@@ -156,7 +156,7 @@ impl McpPicker {
     /// The selected server at a glance: where it points and how each provider sees it.
     fn glance(s: &Listed, width: usize, lk: &Look) -> Vec<String> {
         if s.place == Place::Kael {
-            return vec![lk.secondary(&truncate_to_width("lets the lead model hand work to other providers", width)), lk.secondary("/orchestrate off turns it off")];
+            return vec![lk.secondary(&truncate_to_width("lets the lead model hand work to other providers", width)), lk.secondary("/agents turns it off")];
         }
         let mut seen: Vec<(&str, Vec<&str>)> = Vec::new();
         for held in &s.held {

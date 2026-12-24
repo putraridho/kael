@@ -9,7 +9,7 @@ async fn settings_commands_change_the_engine_and_say_so() {
     assert_eq!(r.repl.engine.pin().to_string(), "codex");
     run(&mut r, "/provider off").await;
     assert!(!r.repl.engine.enabled());
-    run(&mut r, "/orchestrate on").await;
+    run(&mut r, "/agents on").await;
     assert!(r.repl.engine.orchestrate());
     run(&mut r, "/thinking on").await;
     assert!(r.repl.console.show_thinking());
@@ -19,7 +19,7 @@ async fn settings_commands_change_the_engine_and_say_so() {
     run(&mut r, "/model").await;
     run(&mut r, "/model nonsense").await;
     let o = r.out.text();
-    assert!(o.contains("model: codex") && o.contains("routing: off (by tier)") && o.contains("orchestrate: on"), "{o}");
+    assert!(o.contains("model: codex") && o.contains("routing: off (by tier)") && o.contains("workers: on"), "{o}");
     assert!(o.contains("thinking: on") && o.contains("thinking: off"), "{o}");
     assert!(o.contains("✗ unknown provider"), "{o}");
     run(&mut r, "/providers").await;
@@ -223,7 +223,7 @@ async fn session_configs_persist_across_commands() {
     run(&mut r, "/model codex").await;
     run(&mut r, "/effort high").await;
     run(&mut r, "/verify cargo check").await;
-    run(&mut r, "/orchestrate off").await;
+    run(&mut r, "/agents off").await;
     run(&mut r, "/provider off").await;
     run(&mut r, "/thinking on").await;
     run(&mut r, "/settings grilling always").await;

@@ -186,6 +186,8 @@ fn live(app: &App, width: usize, budget: usize, now: Instant, style: Style, plac
         let mut card = asking::card(a, w, room.saturating_sub(1).max(1), &th).0;
         card.push(desk_footer(app, a, w, now, &th));
         rows.extend(open(card, Edge::Left));
+    } else if place == Place::Full && app.agents_have_keys() {
+        rows.extend(agent_screen::footer(app, w, now, &th));
     } else {
         let (box_rows, at) = input_box(app, w, now, &th);
         if let Some(m) = &app.menu {
@@ -212,7 +214,7 @@ pub fn render_full(app: &App, cols: usize, height: usize, now: Instant, style: S
     let header = usize::from(height > live.rows.len());
     let room = height - live.rows.len() - header;
     let wide = side_panel::has_panel(cols);
-    let (mut team, mut plans) = if wide || room < STRIPS_MIN_CHAT {
+    let (mut team, mut plans) = if wide || room < STRIPS_MIN_CHAT || app.agents_listed() {
         (Vec::new(), Vec::new())
     } else {
         (side_panel::team_strip(app, now, w, &lk), side_panel::plans_strip(app, now, w, &lk))
@@ -233,7 +235,7 @@ pub fn render_full(app: &App, cols: usize, height: usize, now: Instant, style: S
         None => chat_rows(app, width, chat_h, now, style),
     };
     let mut panes = Vec::new();
-    if let Some((body, body_panes)) = agent_screen::body(app, w, rows.len(), chat_h, &lk, &draw_chat) {
+    if let Some((body, body_panes)) = agent_screen::body(app, w, rows.len(), chat_h, style) {
         rows.extend(body);
         panes = body_panes;
     } else if wide || fold.is_some() {

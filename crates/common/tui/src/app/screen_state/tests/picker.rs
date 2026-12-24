@@ -109,7 +109,7 @@ fn choosing_a_worker_in_agents_opens_its_view_in_place() {
     let mut a = app();
     a.fullscreen = true;
     a.workers = vec![crate::app::screen_state::WorkerChip { id: "w7-1".into(), provider: "codex".into(), running: true, ..Default::default() }];
-    let agents = Picker { title: "agents".into(), choices: vec![Choice::new("w7-1", "codex", true).runs("/worker w7-1")], ..Picker::default() };
+    let agents = Picker { title: "agents".into(), choices: vec![Choice::new("w7-1", "codex", true).runs("/agents w7-1")], ..Picker::default() };
     pick(&mut a, agents);
     let out = a.on_key(key(KeyCode::Enter), Instant::now());
     assert!(out.is_empty(), "nothing goes to the session: {out:?}");

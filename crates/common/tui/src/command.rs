@@ -55,10 +55,8 @@ pub enum Command {
     ModelAsks { clear: bool },
     /// `/provider auto|off`: routing on (true), or off (the tier rule only, every provider).
     SetRouting(bool),
-    /// `/orchestrate on|off`: a planner that delegates pieces to workers, for this session.
+    /// `/agents on|off`: whether Kael splits big tasks across workers.
     SetOrchestrate(bool),
-    /// `/orchestrate` with no argument: show whether it is on.
-    ShowOrchestrate,
     /// `/settings uncensored [<model>|auto]`: the model uncensored turns go to, or `auto`;
     /// without one, the list to pick from.
     UncensoredModel(Option<String>),
@@ -118,8 +116,6 @@ pub enum Command {
     Project(crate::repl::project_command::ProjectCmd),
     /// `/rename [name]`: name this session; with no name, say what it is called.
     Rename(Option<String>),
-    /// `/workflows` (also `/workers`): what orchestration is doing in this project.
-    Workflows,
     /// `/permissions [allow <rule> | remove <rule or folder> | dir <path>]`.
     Permissions(PermissionsCmd),
     /// `/plan`: the plan beside the chat.
@@ -156,14 +152,9 @@ pub enum Command {
     Review(Option<String>),
     /// `/config`: the effective settings.
     Config,
-    /// `/agents`: the workers a planner handed pieces to.
-    Agents,
-    /// `/worker [id]`: a worker's logged steps (the full screen shows them live instead).
-    Worker(Option<String>),
-    /// `/agentview`: every agent and saved session on one screen (the full-screen layout).
-    AgentView(Option<String>),
-    /// `/orchestration`: whether orchestration is on, and the turn as a flow diagram.
-    Orchestration,
+    /// `/agents`: this conversation's workers and the switch for them. With a worker's name
+    /// (`/agents w1`): that worker's steps.
+    Agents(Option<String>),
     /// `/terminal-setup [install]`: Shift-Enter for a new line.
     TerminalSetup { install: bool },
     /// `!command`: run it in the shell; its output goes with the next message.
@@ -243,6 +234,9 @@ pub fn parse(line: &str) -> Command {
     if let crate::input::shortcuts::Shortcut::Note(note) = crate::input::shortcuts::parse(line) {
         return Command::Note(note);
     }
+    if let Some(now) = retired::renamed(line) {
+        return parse(&now);
+    }
     let rest = || {
         let r = line[head.len()..].trim();
         (!r.is_empty()).then(|| r.to_string())
@@ -259,7 +253,7 @@ pub fn parse(line: &str) -> Command {
         "/quit" | "/exit" => Command::Quit,
         "/new" => Command::New,
         "/help" | "/status" | "/doctor" | "/update" | "/uninstall" | "/undo" | "/clear" | "/context" | "/cost" | "/usage" | "/why" | "/copy" | "/edit" | "/cache"
-        | "/init" | "/memory" | "/config" | "/agents" | "/orchestration"
+        | "/init" | "/memory" | "/config"
             if arg.is_some() =>
         {
             usage_error(if head == "/usage" { "/cost" } else { head })
@@ -291,10 +285,13 @@ pub fn parse(line: &str) -> Command {
         "/memory" => Command::Memory,
         "/review" => Command::Review(rest()),
         "/config" => Command::Config,
-        "/agents" => Command::Agents,
-        "/worker" => Command::Worker(arg.map(str::to_string)),
-        "/agentview" => Command::AgentView(rest()),
-        "/orchestration" => Command::Orchestration,
+        "/agents" => match (arg.map(str::to_ascii_lowercase).as_deref(), extra) {
+            (None, _) => Command::Agents(None),
+            (Some("on"), false) => Command::SetOrchestrate(true),
+            (Some("off"), false) => Command::SetOrchestrate(false),
+            (Some(_), false) => Command::Agents(arg.map(str::to_string)),
+            _ => invalid("usage: /agents, /agents on|off, or /agents <worker>"),
+        },
         "/terminal-setup" => match (arg, extra) {
             (None, _) => Command::TerminalSetup { install: false },
             (Some("install"), false) => Command::TerminalSetup { install: true },
@@ -318,7 +315,6 @@ pub fn parse(line: &str) -> Command {
         },
         "/resume" => Command::Resume(rest()),
         "/rename" => Command::Rename(rest()),
-        "/workflows" | "/workers" => Command::Workflows,
         "/sessions" => crate::repl::library_command::parse(&line[head.len()..]).map_or_else(|e| Command::Invalid(e.to_string()), Command::Sessions),
         "/project" => crate::repl::project_command::parse(&line[head.len()..]).map_or_else(Command::Invalid, Command::Project),
         "/diff" => {
@@ -338,12 +334,6 @@ pub fn parse(line: &str) -> Command {
             (Some("auto" | "on"), false) => Command::SetRouting(true),
             (Some("off"), false) => Command::SetRouting(false),
             _ => invalid("usage: /provider auto|off"),
-        },
-        "/orchestrate" => match (arg, extra) {
-            (None, _) => Command::ShowOrchestrate,
-            (Some("on"), false) => Command::SetOrchestrate(true),
-            (Some("off"), false) => Command::SetOrchestrate(false),
-            _ => invalid("usage: /orchestrate on|off"),
         },
         "/verify" => match rest() {
             None => Command::Verify(None),

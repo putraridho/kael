@@ -57,7 +57,6 @@ fn commands_sorted() -> Vec<&'static Cmd> {
 fn arg_choices(command: &str, ctx: &CompleteCtx) -> Vec<String> {
     let words: Vec<&str> = match command {
         "/provider" => vec!["auto", "off"],
-        "/orchestrate" => vec!["on", "off"],
         "/verify" => vec!["auto", "off"],
         "/thinking" => vec!["on", "off"],
         "/mode" => vec!["ask", "edit", "plan", "auto"],
@@ -90,7 +89,7 @@ fn arg_choices(command: &str, ctx: &CompleteCtx) -> Vec<String> {
 /// Candidates for the word under the cursor (the end of `line`): slash commands for the
 /// first word; for the first argument of a command, its choices: `/model` takes `auto`,
 /// each ready provider, `provider:model`, and the Claude aliases; `/provider` `auto|off`;
-/// `/orchestrate` `on|off`; `/providers` `refresh`; `/diff` the changed files. Matching
+/// `/providers` `refresh`; `/diff` the changed files. Matching
 /// ignores case. Prose (a line not starting with `/`) completes nothing.
 pub fn complete(line: &str, ctx: &CompleteCtx) -> Vec<Candidate> {
     if !line.starts_with('/') {
@@ -223,8 +222,6 @@ mod tests {
         assert_eq!(replacements("/model a"), vec!["auto", "asks"]);
         assert_eq!(replacements("/provider "), vec!["auto", "off"]);
         assert_eq!(replacements("/provider o"), vec!["off"]);
-        assert_eq!(replacements("/orchestrate "), vec!["on", "off"]);
-        assert_eq!(replacements("/orchestrate of"), vec!["off"]);
         assert_eq!(replacements("/providers r"), vec!["refresh"]);
         assert_eq!(replacements("/providers "), vec!["refresh", "probe", "claude", "deepseek", "codex", "antigravity", "grok", "oathbreaker", "nanogpt"]);
         assert_eq!(replacements("/providers co"), vec!["codex"]);
@@ -256,7 +253,6 @@ mod tests {
             ("/model ", Some("auto|codex|claude:...")),
             ("/model", Some(" auto|codex|claude:...")),
             ("/provider ", Some("auto|off")),
-            ("/orchestrate ", Some("on|off")),
             ("/providers ", Some("[refresh|probe|<name> on|off]")),
             ("/diff ", Some("[--all|--turn N|--review] [file]")),
             ("/mode ", Some("ask|edit|plan|auto")),

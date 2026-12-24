@@ -1,50 +1,81 @@
-//! Agent View on the full screen: the list of agents (with the selected row's digest under
-//! it) in place of the chat, or beside it. Pure rows, like the rest of the frame.
+//! `/agents` on the full screen: the list of workers, and beside it (under it on a narrow
+//! terminal) what the selected one does. Pure rows, like the rest of the frame.
 
-use super::side_panel;
+use std::time::Instant;
+
+use super::{desk_waits, question_waits, side_panel, theme::Theme, worker_view};
 use crate::app::screen_state::App;
-use crate::render::look::Look;
-use crate::views::agent_view::{self, Layout};
+use crate::render::look::{dashed, menu_top, rule, Look};
+use crate::render::truncate_to_width;
+use crate::views::agent_view::{self, At, State};
 use crate::views::screen_selection::Pane;
 
-/// The widest the list gets beside the chat.
-const LIST_MAX: usize = 46;
-/// The narrowest the chat is left beside the list: under it the list has the whole screen.
-const CHAT_MIN: usize = 40;
+/// From this many columns the details stand beside the list, else under it.
+const BESIDE_MIN: usize = 100;
+/// The widest and narrowest the list gets beside the details.
+const LIST_W: std::ops::RangeInclusive<usize> = 48..=78;
+/// The fewest rows the details get under the list; with fewer the list has them all.
+const DETAILS_MIN: usize = 6;
 
-/// The list column `width` wide and `height` rows tall: the list, a rule, the digest.
-fn column(app: &App, width: usize, height: usize, lk: &Look) -> Vec<String> {
-    let Some(state) = app.agent_view.as_ref() else { return Vec::new() };
-    let rows = app.agent_rows();
-    let digest = state.current(&rows).map(|row| agent_view::digest_rows(row, width, app.agent_preview_text(), lk)).unwrap_or_default();
-    let digest_h = if digest.is_empty() { 0 } else { (digest.len() + 1).min(height / 2) };
-    let mut out = agent_view::list_rows(&rows, state, width, height - digest_h, lk);
-    out.resize(height - digest_h, String::new());
-    if digest_h > 0 {
-        out.push(lk.faint(&"─".repeat(width.min(40))));
-        out.extend(digest.into_iter().take(digest_h - 1));
+/// What the selected worker does (its steps, and its question at the bottom), or what the switch
+/// does: at most `height` rows.
+fn details(app: &App, view: &State, width: usize, height: usize, style: crate::render::Style) -> Vec<String> {
+    let lk = Look::new(style);
+    match (&view.at, &view.peek) {
+        (At::Switch, _) => agent_view::switch_rows(app.orchestrate, app.team_rule.as_ref(), width, &lk).into_iter().take(height).collect(),
+        (At::Worker(id), Some(peek)) if peek.id == *id => worker_view::peek_rows(app, peek, width, height, style),
+        _ => Vec::new(),
     }
-    out
 }
 
-/// The body of the screen (`h` rows, `cols` wide) while Agent View is open, with the panes
-/// the mouse selects within; `None` in the chat-only layout, where the chat draws as usual.
-/// `chat` draws the conversation (or the watched worker) at the width it is given.
-pub(super) fn body(app: &App, cols: usize, top: usize, h: usize, lk: &Look, chat: &dyn Fn(usize) -> Vec<String>) -> Option<(Vec<String>, Vec<Pane>)> {
-    let state = app.agent_view.as_ref()?;
-    match state.layout {
-        Layout::Chat => None,
-        Layout::List => Some((column(app, cols, h, lk), Vec::new())),
-        Layout::SplitList | Layout::SplitChat => {
-            let list_w = (cols / 3).clamp(24, LIST_MAX);
-            let chat_w = cols.saturating_sub(list_w + side_panel::GAP);
-            if chat_w < CHAT_MIN {
-                return Some((column(app, cols, h, lk), Vec::new()));
-            }
-            let mut right = chat(chat_w);
-            right.resize(h, String::new());
-            let left = column(app, list_w, h, lk);
-            Some((side_panel::beside(left, &right, list_w, lk), side_panel::panes(top, h, list_w).into()))
-        }
+/// The body of the screen (`h` rows from row `top`, `cols` wide) while the list is open, with the
+/// panes the mouse selects within: the list first.
+pub(super) fn body(app: &App, cols: usize, top: usize, h: usize, style: crate::render::Style) -> Option<(Vec<String>, Vec<Pane>)> {
+    let view = app.agent_view.as_ref().filter(|_| app.agents_listed())?;
+    let lk = Look::new(style);
+    let rows = view.listed(&app.workers);
+    let everyone = agent_view::rows(&app.workers, &[]);
+    let mut out = vec![String::new(), menu_top("agents", &agent_view::summary(&everyone), cols, &lk), String::new()];
+    out.truncate(h);
+    let (from, room) = (top + out.len(), h - out.len());
+    if cols >= BESIDE_MIN {
+        let list_w = (cols * 9 / 20).clamp(*LIST_W.start(), *LIST_W.end());
+        let list = agent_view::list_rows(&rows, view, app.orchestrate, list_w, room, &lk);
+        let side = details(app, view, cols.saturating_sub(list_w + side_panel::GAP), room, style);
+        out.extend(side_panel::beside(list, &side, list_w, &lk));
+        return Some((out, side_panel::panes(from, room, list_w).into()));
     }
+    let shared = agent_view::list_height(&rows, view).min(room * 3 / 5);
+    let list_h = if room < shared + 1 + DETAILS_MIN { room } else { shared };
+    out.extend(agent_view::list_rows(&rows, view, app.orchestrate, cols, list_h, &lk));
+    let mut panes = vec![Pane { top: from, bottom: from + list_h, left: 0, right: usize::MAX }];
+    if list_h < room {
+        out.push(dashed(cols, &lk));
+        let mut under = details(app, view, cols, room - list_h - 1, style);
+        under.resize(room - list_h - 1, String::new());
+        out.extend(under);
+        panes.push(Pane { top: from + list_h + 1, bottom: from + room, left: 0, right: usize::MAX });
+    }
+    Some((out, panes))
+}
+
+/// The two rows under the list, where the box stands otherwise: a rule (or that Kael has a
+/// question), then the keys that work here, or for a moment what the last one did.
+pub(super) fn footer(app: &App, w: usize, now: Instant, th: &Theme) -> Vec<String> {
+    let lk = th.look();
+    let style = lk.style;
+    let over = if app.question_up() {
+        question_waits(w, style)
+    } else if app.desk_waits() {
+        desk_waits(app, w, style)
+    } else {
+        lk.empty(&rule(w))
+    };
+    let said = app.notice.as_ref().filter(|(_, at)| now.duration_since(*at) < crate::app::screen_state::NOTICE_FOR);
+    let last = match (said, app.agent_view.as_ref()) {
+        (Some((text, _)), _) => crate::views::screen_selection::paint_copy_notice(text, &lk).unwrap_or_else(|| truncate_to_width(&th.warning(text), w)),
+        (None, Some(view)) => agent_view::keys_row(view, &view.listed(&app.workers), app.orchestrate, w, &lk),
+        _ => String::new(),
+    };
+    vec![over, last]
 }

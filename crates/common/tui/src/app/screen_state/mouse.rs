@@ -40,6 +40,9 @@ impl App {
                     }
                 } else if let Some(sheet) = self.sheet.as_mut() {
                     sheet.scroll_by(-by);
+                } else if self.agents_have_keys() {
+                    let code = if by > 0 { KeyCode::Up } else { KeyCode::Down };
+                    self.agent_view_key(&KeyEvent::new(code, KeyModifiers::NONE));
                 } else if let Some(view) = self.worker_view.as_mut() {
                     view.scroll = if by > 0 { view.scroll.saturating_add(by as usize) } else { view.scroll.saturating_sub(by.unsigned_abs()) };
                 } else {
@@ -89,6 +92,13 @@ impl App {
     /// A click: a worker's id opens its view, a link opens in the browser.
     fn click(&mut self, (r, c): (usize, usize)) -> Vec<Action> {
         let Some(row) = self.screen_rows.get(r) else { return Vec::new() };
+        if self.agents_have_keys() {
+            let list = self.screen_panes.first().copied();
+            if list.is_some_and(|p| (p.top..p.bottom).contains(&r) && c < p.right) {
+                let line = sel::text_between(row, 0, list.map_or(usize::MAX, |p| p.right));
+                return self.agents_click(&line);
+            }
+        }
         let word = sel::word_text(row, c);
         let named = word.and_then(|w| self.worker_named(&w)).or_else(|| self.worker_row_at((r, c)));
         if let Some(id) = named {
@@ -134,6 +144,7 @@ impl App {
                         let worker = view.id.clone();
                         view.question = None;
                         view.answered = Some(number);
+                        self.agent_answered.insert(worker.clone(), number);
                         return Some(vec![Action::Pilot { worker, message }]);
                     }
                 }
@@ -151,32 +162,27 @@ impl App {
         Some(Vec::new())
     }
 
-    /// `/worker [id]` on the full screen: watch that worker, or the first one waiting on the
-    /// person ([`App::needs_you`]), else the newest running one, else the newest. The text is the whole line typed;
-    /// `None` when it is not this command.
-    pub(super) fn worker_command(&mut self, line: &str) -> Option<Vec<Action>> {
-        let mut words = line.split_whitespace();
-        if words.next() != Some("/worker") || !self.fullscreen {
-            return None;
+    /// Ctrl-T: watch the first worker that waits on the person ([`App::needs_you`]), else the
+    /// newest running one, else the newest.
+    pub(super) fn watch_next_worker(&mut self) {
+        let first = self.needs_you().first().map(|n| n.worker()).or_else(|| self.workers.iter().rev().find(|x| x.running)).or_else(|| self.workers.last()).map(|x| x.id.clone());
+        match first {
+            Some(id) => self.open_worker(&id),
+            None => self.notice = Some(("no worker to watch: this conversation has none open".to_string(), Instant::now())),
         }
-        let wanted = words.next();
-        let id = match wanted {
-            Some(w) => match self.workers_named(w).as_slice() {
-                [one] => Some(one.clone()),
-                [] => None,
-                many => {
-                    self.notice = Some((format!("{w} names {} workers here: /agents tells them apart", many.len()), Instant::now()));
-                    return Some(Vec::new());
-                }
-            },
-            None => self.needs_you().first().map(|n| n.worker()).or_else(|| self.workers.iter().rev().find(|x| x.running)).or_else(|| self.workers.last()).map(|x| x.id.clone()),
-        };
-        match (id, wanted) {
-            (Some(id), _) => self.open_worker(&id),
-            (None, Some(w)) => self.notice = Some((format!("no worker {w} in this conversation: /agents lists its workers"), Instant::now())),
-            (None, None) => self.notice = Some(("no worker to watch: this conversation has none open".to_string(), Instant::now())),
+    }
+
+    /// `/agents <worker>` on the full screen: watch the worker that `name` names.
+    pub(super) fn open_named_worker(&mut self, name: &str) {
+        match self.workers_named(name).as_slice() {
+            [one] => {
+                let id = one.clone();
+                self.agent_view = None;
+                self.open_worker(&id);
+            }
+            [] => self.notice = Some((format!("no worker {name} in this conversation: /agents lists its workers"), Instant::now())),
+            many => self.notice = Some((format!("{name} names {} workers here: /agents tells them apart", many.len()), Instant::now())),
         }
-        Some(Vec::new())
     }
 
     /// This conversation's workers that `w` names: the one whose whole id it is, else every
@@ -230,6 +236,7 @@ impl App {
                 }
                 _ => {
                     self.worker_view = None;
+                    self.agent_view = None;
                     return None;
                 }
             },
@@ -268,6 +275,6 @@ impl App {
         if let Some(w) = self.workers.iter_mut().find(|w| w.id == id) {
             w.away = None;
         }
-        self.worker_view = Some(WorkerView { id: id.to_string(), steps: Vec::new(), scroll: 0, question: None, answered: None, stop_asked: None });
+        self.worker_view = Some(WorkerView { id: id.to_string(), steps: Vec::new(), scroll: 0, question: None, answered: self.agent_answered.get(id).copied(), stop_asked: None });
     }
 }

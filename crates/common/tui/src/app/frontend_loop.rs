@@ -25,19 +25,19 @@ use crate::repl::session::{Flow, Repl};
 use crate::render::Style;
 
 mod actions;
-mod agents;
+pub(crate) mod agents;
 mod beside;
 mod call_back;
 mod desk;
 mod signal;
-mod status;
+pub(crate) mod status;
 mod tty_io;
 mod turn;
 #[cfg(test)]
 mod tests;
 
 use actions::carry_out;
-use agents::read_agent_view;
+use agents::{catch_up, read_agent_view};
 use beside::Beside;
 use status::{provider_chips, refresh, route_label, team_done_text, worker_chips};
 use tty_io::{draw, fullscreen_wanted, keys_off, keys_on, term_env, width, KeyModes, FULLSCREEN};
@@ -120,7 +120,7 @@ fn read_workers(app: &mut App, state_dir: Option<&std::path::Path>, project: &st
             view.question = kael_orchestration::infrastructure::worker_pilot_file::question(state, &view.id).filter(|q| Some(q.number) != view.answered);
         }
     }
-    read_agent_view(app, state_dir);
+    read_agent_view(app, state_dir, project);
 }
 
 fn key_after_updates(app: &mut App, rx: &mut mpsc::UnboundedReceiver<FrontMsg>, key: crossterm::event::KeyEvent, now: Instant) -> Vec<Action> {
@@ -265,6 +265,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                 }
             }
         }
+        catch_up(&mut app, state_dir.as_deref(), &project);
         app.plan_panel.note_mode(app.mode, Instant::now());
         app.checking = beside.checks();
         app.drop_withdrawn_cards();

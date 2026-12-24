@@ -211,7 +211,7 @@ pub fn profiles(user: &Path) -> Vec<String> {
 pub fn settings_text(layered: &Layered, active: Option<&str>, available: &[String], style: crate::render::Style) -> String {
     let mut lines = vec![style.bold("settings"), style.dim("  Choose a command to view or change a setting.")];
     for (heading, rows) in [
-        ("models and routing", &[("Model and effort", "/model · /effort"), ("Providers and failover", "/provider · /providers · /failover"), ("Workers and checks", "/orchestrate · /verify")][..]),
+        ("models and routing", &[("Model and effort", "/model · /effort"), ("Providers and failover", "/provider · /providers · /failover"), ("Workers and checks", "/agents · /verify")][..]),
         ("permissions and privacy", &[("Permission mode and rules", "/mode · /profile · /permissions"), ("Privacy", "/privacy"), ("Project instructions and hooks", "/memory · /hooks")][..]),
         ("connections and display", &[("MCP servers and skills", "/mcp · /skill · /extensions"), ("Reasoning and terminal keys", "/thinking · /terminal-setup · /keys"), ("Current values and files", "/config")][..]),
     ] {

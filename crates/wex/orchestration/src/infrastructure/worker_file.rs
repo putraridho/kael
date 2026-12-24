@@ -1,5 +1,5 @@
 //! The worker registry on disk: one JSON file per worker under `<state dir>/workers`, what
-//! `/workflows` and `/agents` read from it, and the scan startup recovery makes.
+//! `/agents` reads from it, and the scan startup recovery makes.
 
 use std::path::{Path, PathBuf};
 
@@ -289,7 +289,7 @@ pub fn stored_workers(state: &Path, conversation: &str) -> Vec<StoredWorker> {
 }
 
 /// A worker that is still open (running, or done and waiting for the planner to merge or
-/// discard it), as `/workflows` lists it.
+/// discard it), as `/agents` lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenWorker {
     pub worker_id: String,

@@ -62,7 +62,6 @@ pub mod test_facts;
 mod perf_tests;
 pub mod text;
 pub mod width;
-pub mod workflows;
 pub mod wrap;
 
 pub use ansi::{clear_line, hide_cursor, restore_cursor, save_cursor, show_cursor, strip_ansi, up_row};
@@ -95,7 +94,6 @@ pub use summary::{turn_closing, turn_summary, SummaryFacts};
 pub use text::{clock_12h, grouped, human_count, human_duration, local_clock};
 pub use width::{char_width, clean, clean_keep_tabs, display_width, fold_to_width, printable, set_no_colour_anywhere, terminal_width, truncate_to_width, width_from_env, wrap_styled, DEFAULT_WIDTH, MIN_WIDTH};
 pub use wrap::wrap_to_width;
-pub use workflows::{workflows_text, DelegationRow, OpenWorkerRow, WorkflowFacts};
 pub use agents_list::{agents_list_text, AgentRow};
 
 #[cfg(test)]

@@ -8,6 +8,25 @@ const RETIRED: [(&str, &str); 3] = [
     ("/budget", "Kael no longer caps spending, so set a limit with your API provider; /cost shows what this session used"),
 ];
 
+/// The names `/agents` took over. They are in no menu and no help any more, and typing one still
+/// does what it did, on the one screen.
+const AGENTS: [&str; 6] = ["/worker", "/workers", "/workflows", "/agentview", "/orchestration", "/orchestrate"];
+
+/// The line to run in place of `line` when its command has another name now: `/orchestrate off`
+/// is `/agents off`, `/worker w1` is `/agents w1`, and the others are `/agents`.
+pub fn renamed(line: &str) -> Option<String> {
+    let (typed, rest) = line.trim().split_once(char::is_whitespace).unwrap_or((line.trim(), ""));
+    let old = AGENTS.iter().find(|name| typed.eq_ignore_ascii_case(name))?;
+    let rest = if matches!(*old, "/worker" | "/orchestrate") { rest.trim() } else { "" };
+    Some(format!("/agents {rest}").trim_end().to_string())
+}
+
+/// The command that took over the old name `typed` starts, for a menu that is asked for it.
+pub fn now_called(typed: &str) -> Option<&'static str> {
+    let typed = typed.to_ascii_lowercase();
+    (typed.len() > 2 && AGENTS.iter().any(|name| name.starts_with(&typed))).then_some("/agents")
+}
+
 /// What to do instead of the removed command `typed`; `None` for any other word.
 pub fn instead_of(typed: &str) -> Option<&'static str> {
     RETIRED.iter().find(|(name, _)| typed.eq_ignore_ascii_case(name)).map(|(_, instead)| *instead)
@@ -26,6 +45,23 @@ mod tests {
         for typed in ["/commits", "/p", "commit", "/cost", ""] {
             assert_eq!(instead_of(typed), None, "{typed}");
         }
+    }
+
+    #[test]
+    fn the_old_names_of_agents_still_do_what_they_did() {
+        for old in AGENTS {
+            assert_eq!(parse(old), Command::Agents(None), "{old}");
+            assert!(!crate::command_table::COMMANDS.iter().any(|c| c.name == old), "{old} is in no menu");
+            assert_eq!(now_called(&old[..5]), Some("/agents"), "{old}");
+        }
+        assert_eq!(parse("/orchestrate on"), Command::SetOrchestrate(true));
+        assert_eq!(parse("/Orchestrate OFF"), Command::SetOrchestrate(false));
+        assert_eq!(parse("/worker w3-1"), Command::Agents(Some("w3-1".into())));
+        assert_eq!(parse("/agentview s:needs w:api"), Command::Agents(None), "its filters went with it");
+        for other in ["/agents", "/work", "/workers2", "worker", "orchestrate this", ""] {
+            assert_eq!(renamed(other), None, "{other}");
+        }
+        assert_eq!((now_called("/"), now_called("/w"), now_called("/model")), (None, None, None));
     }
 
     #[test]

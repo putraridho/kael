@@ -3,7 +3,7 @@
 Every setting Kael and its tools read, grouped by what it changes. You need none of them to
 start: [`.kael.env.example`](../.kael.env.example) has the keys, and `kael doctor`
 says what is ready and what is missing. Everyday choices are not settings: change them inside
-Kael with `/provider`, `/orchestrate`, `/settings grilling`, `/verify` and `/mode` (or Shift-Tab), and each is kept
+Kael with `/provider`, `/agents on|off`, `/settings grilling`, `/verify` and `/mode` (or Shift-Tab), and each is kept
 for the next session.
 
 ## Where settings live
@@ -272,7 +272,7 @@ Kael no longer reads these. It starts with the default instead, and `kael doctor
 | Setting | Use instead |
 | --- | --- |
 | `JEV_PROVIDERS` | `/provider on\|off` in a session; routing is on by default. |
-| `JEV_ORCHESTRATE` | `/orchestrate on\|off` in a session; on by default, off in one-shot runs. |
+| `JEV_ORCHESTRATE` | `/agents on\|off` in a session; on by default, off in one-shot runs. |
 | `JEV_VERIFY` | `/verify off\|auto\|<command>` in a session; `auto` by default. |
 | `CODE_PERMISSION_MODE` | `/mode` or Shift-Tab in a session, or `--mode`; `ask` in a first session. |
 | `JEV_ALLOW_CREDITS` | Nothing: Fable is used on a Claude Max or Ultra plan, which include it, and not on Pro. |

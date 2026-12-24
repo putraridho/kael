@@ -1,4 +1,4 @@
-//! The orchestration log: one row per worker attempt, and the reads `/workflows` makes of it.
+//! The orchestration log: one row per worker attempt, and the reads `/agents` makes of it.
 
 use std::path::Path;
 

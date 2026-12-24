@@ -41,7 +41,7 @@ struct Fact {
 }
 
 /// How turns are routed, what each subscription has left and how full the context window is,
-/// `auto · claude 32% · codex 71% · gemini (agy) cooling 1h20m · orchestrate on · context 12%`,
+/// `auto · claude 32% · codex 71% · gemini (agy) cooling 1h20m · workers on · context 12%`,
 /// cut to `room` columns by leaving off whole facts. A plan window at 80% or more is amber: the
 /// person decides (move off it). The context says what happens as it fills, as the panel does
 /// ([`super::side_panel::compaction`]): amber only when `/compact` is the person's to run.
@@ -66,7 +66,7 @@ fn router_text(app: &App, lk: &Look, room: usize, panel: bool) -> String {
         facts.push(Fact { text: lk.decide("no provider ready · /doctor"), drop: 0 });
     }
     if app.orchestrate {
-        facts.push(Fact { text: "orchestrate on".into(), drop: u8::MAX });
+        facts.push(Fact { text: "workers on".into(), drop: u8::MAX });
     }
     if let Some(pct) = app.context.filter(|_| !panel) {
         use super::side_panel::Compaction;

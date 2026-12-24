@@ -12,6 +12,7 @@
 | Ctrl-T                         | Full screen: watch the worker that needs you, else the newest; again for the next that needs you, or back                                     |
 | In a picker or list            | Up/Down or Ctrl-P/Ctrl-N move, PageUp/PageDown, Home/End, Enter choose, Esc close (Ctrl-P and Ctrl-N move here; `/resume` differs, below)      |
 | `/resume` list (full screen)   | Type to search; Ctrl-P pins or unpins, Ctrl-T tags, Delete archives the selected session                                                      |
+| `/agents` list (full screen)   | Up/Down choose, Enter opens a worker or flips the switch, `y`/`n` answer its question, `s` twice stops it, `/` finds, Esc goes back           |
 | `@`                            | Pick a file or folder to point the agent at                                                                                                   |
 | Esc                            | Stop the running turn; what you typed is sent right after. While workers run (full screen) it opens a STOP menu; Esc again stops the turn     |
 | Esc on an empty box, no turn   | While workers run: the STOP menu in the full screen, otherwise Esc again within 5 seconds stops them                                          |

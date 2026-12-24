@@ -367,7 +367,7 @@ mod tests {
         let s = help_text(OFF, 100);
         no_esc(&s);
         for c in [
-            "/help", "/status", "/providers [refresh|probe|<name> on|off]", "/doctor", "/model [target]", "/provider auto|off", "/orchestrate [on|off]",
+            "/help", "/status", "/providers [refresh|probe|<name> on|off]", "/doctor", "/model [target]", "/provider auto|off", "/agents",
             "/diff [--all|--turn N|--review|--split|--export F] [file]", "/undo", "/rewind [turn]", "/resume", "/new", "/quit",
         ] {
             assert!(s.contains(c), "{c}\n{s}");
@@ -462,12 +462,12 @@ mod tests {
         let items = vec![
             item(Severity::Fail, "codex is not logged in", "The probe could not see a login.", &["codex login", "/providers refresh"]),
             item(Severity::Warn, "No Jev key", "", &[]),
-            item(Severity::Info, "Orchestration is off", "", &["/orchestrate on"]),
+            item(Severity::Info, "Workers are off", "", &["/agents on"]),
             item(Severity::Ok, "claude ready", "", &[]),
         ];
         assert_eq!(
             doctor_report(&items, OFF, 80),
-            "✗ codex is not logged in   $ codex login\n  The probe could not see a login.\n  ⏎ /providers refresh\n◆ No Jev key\n○ Orchestration is off   ⏎ /orchestrate on\n✓ claude ready"
+            "✗ codex is not logged in   $ codex login\n  The probe could not see a login.\n  ⏎ /providers refresh\n◆ No Jev key\n○ Workers are off   ⏎ /agents on\n✓ claude ready"
         );
         assert_eq!(doctor_report(&[], OFF, 80), "");
         let lk = truecolor();

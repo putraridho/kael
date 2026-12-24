@@ -42,7 +42,7 @@ fn settings_picker(mode: &str, model: &str, routing: bool, orchestrate: bool, gr
         ("Model and routing", "Effort", "Set reasoning effort".into(), "/effort"),
         ("Model and routing", "Persistent", "Let Codex work for hours".into(), "/persistent"),
         ("Model and routing", "Routing", format!("{} · select to turn {}", state(routing), state(!routing)), if routing { "/provider off" } else { "/provider auto" }),
-        ("Model and routing", "Orchestration", format!("Workers {}", state(orchestrate)), "/orchestrate"),
+        ("Model and routing", "Workers", format!("{} · who is working, and the switch", state(orchestrate)), "/agents"),
         ("Model and routing", "Grilling risky work", format!("{} · another worker checks it before it merges", grilling.as_str()), "/settings grilling"),
         ("Model and routing", "Uncensored model", format!("{uncensored} · for uncensored tasks"), "/settings uncensored"),
         ("Model and routing", "Verification", "Checks after a turn".into(), "/verify"),

@@ -1,173 +1,165 @@
-//! Agent View on the full screen: `/agentview` opens the list of every agent and saved
-//! session; these are its rows and its keys. The grouping and the drawing are in
-//! [`crate::views::agent_view`]; this only gathers the rows and acts on a key.
+//! `/agents` on the full screen: the list of this conversation's workers and its keys. What it
+//! lists and how it is drawn are in [`crate::views::agent_view`]; this only acts on a key.
 
 use super::*;
-use crate::views::agent_view::{Filter, Kind, Layout, Row, State};
+use crate::views::agent_view::{At, Row, State};
 use kael_orchestration::domain::worker_pilot::PilotMessage;
 
+/// A second `s` this soon after the first stops the worker.
+const STOP_AGAIN_WITHIN: Duration = Duration::from_secs(10);
+
 impl App {
-    /// The rows of Agent View: this conversation's workers, then the saved sessions.
-    pub fn agent_rows(&self) -> Vec<Row> {
-        let place = self.place.rsplit('/').next().unwrap_or_default().to_string();
-        let mut rows: Vec<Row> = self
-            .workers
-            .iter()
-            .map(|w| {
-                let finished = !w.status().live();
-                Row::from_worker(w, finished && !self.away_seen.contains(&w.id), false, &place)
-            })
-            .collect();
-        rows.extend(self.agent_saved.iter().flatten().cloned());
-        rows
+    /// The `/agents` list is on screen and has the keys: no worker is open over it, and nothing
+    /// is typed in the box or its menu.
+    pub fn agents_listed(&self) -> bool {
+        self.fullscreen && self.agent_view.is_some() && self.worker_view.is_none()
     }
 
-    /// How many agents wait on the person: the footer's `⚑ N need you`.
-    pub fn agents_needing_you(&self) -> usize {
-        self.workers.iter().filter(|w| w.asks.is_some()).count()
+    /// The list has the keys: with something in the box, the box has them.
+    pub fn agents_have_keys(&self) -> bool {
+        self.agents_listed() && self.editor.is_empty() && self.menu.is_none()
     }
 
-    /// The latest step of the selected row, when `Space` asked to preview it.
-    pub fn agent_preview_text(&self) -> Option<&str> {
-        let view = self.agent_view.as_ref().filter(|v| v.preview)?;
-        let (key, text) = self.agent_preview.as_ref()?;
-        (view.selected.as_deref() == Some(key.as_str())).then_some(text.as_str())
-    }
-
-    /// `/agentview [filter]` on the full screen; `None` when it is not this command.
-    pub(super) fn agent_view_command(&mut self, line: &str) -> Option<Vec<Action>> {
-        let rest = line.strip_prefix("/agentview")?;
-        if !self.fullscreen || !(rest.is_empty() || rest.starts_with(char::is_whitespace)) {
+    /// `/agents`, or a name it took over, on the full screen: opens the list, or with a worker's
+    /// name that worker. `None` for any other line, `/agents on` and `/agents off` included: those
+    /// are the session's.
+    pub fn agents_command(&mut self, line: &str) -> Option<Vec<Action>> {
+        if !self.fullscreen {
             return None;
         }
-        let mut state = State { filter: Filter::parse(rest), ..State::default() };
-        state.step(&self.agent_rows(), 0);
-        self.worker_view = None;
-        self.agent_view = Some(state);
-        self.agent_saved = None;
+        let now = crate::command::retired::renamed(line);
+        let crate::command::Command::Agents(worker) = crate::command::parse(line) else { return None };
+        match worker {
+            Some(name) => self.open_named_worker(&name),
+            None => {
+                let watched = self.worker_view.take().map(|v| At::Worker(v.id));
+                let mut state = State::open(&self.workers);
+                state.at = watched.unwrap_or(state.at);
+                self.agent_view = Some(state);
+                self.team_focus = None;
+                self.sheet = None;
+            }
+        }
+        if now.is_some() && self.notice.is_none() {
+            let old = line.split_whitespace().next().unwrap_or_default();
+            self.notice = Some((format!("{old} is now /agents"), Instant::now()));
+        }
         Some(Vec::new())
     }
 
-    /// A key while Agent View is open: layouts on Alt+[ and Alt+], and, while the list has
-    /// the keys, moving, folding, opening, previewing, answering and searching. `None` lets
-    /// the key through to the chat and the box.
+    /// A key while the list has the keys; `None` lets it through (Ctrl and Alt keys, and Shift-Tab).
     pub(super) fn agent_view_key(&mut self, k: &KeyEvent) -> Option<Vec<Action>> {
-        let layout = self.agent_view.as_ref()?.layout;
-        let empty = self.editor.is_empty();
-        match k.code {
-            KeyCode::Char('[') if alt(k) => return Some(self.agent_layout(Layout::prev)),
-            KeyCode::Char(']') if alt(k) => return Some(self.agent_layout(Layout::next)),
-            _ => {}
-        }
-        if matches!(layout, Layout::SplitChat | Layout::Chat) {
-            if k.code == KeyCode::Esc && self.worker_view.is_none() && self.menu.is_none() {
-                self.agent_layout(|_| Layout::SplitList);
-                return Some(Vec::new());
-            }
+        if !self.agents_have_keys() || ctrl(k) || alt(k) || k.code == KeyCode::BackTab {
             return None;
         }
-        if self.agent_view.as_ref().is_some_and(|v| v.search.is_some()) {
-            return Some(self.agent_search_key(k));
+        if self.agent_view.as_ref()?.finding {
+            return Some(self.agents_find_key(k));
         }
-        if !empty || ctrl(k) || alt(k) {
-            return None;
-        }
-        let rows = self.agent_rows();
+        let page = self.pane_rows.max(4) / 2;
+        let rows = self.agent_view.as_ref()?.listed(&self.workers);
+        let on = self.orchestrate;
         let view = self.agent_view.as_mut()?;
+        if !matches!(k.code, KeyCode::Char('s')) {
+            view.stop_asked = None;
+        }
         match k.code {
             KeyCode::Up | KeyCode::Char('k') => view.step(&rows, -1),
             KeyCode::Down | KeyCode::Char('j') => view.step(&rows, 1),
-            KeyCode::Left | KeyCode::Right | KeyCode::Char('h' | 'l') => view.toggle_selected_group(&rows),
-            KeyCode::Char('[') => return Some(self.agent_layout(Layout::prev)),
-            KeyCode::Char(']') => return Some(self.agent_layout(Layout::next)),
-            KeyCode::Char(' ') => view.preview = !view.preview,
-            KeyCode::Char('/') => view.search = Some(String::new()),
-            KeyCode::Char('?') => {
-                self.notice = Some(("↑↓ move  ←→ fold  ⏎ open  space preview  1/2 allow/deny  / search (s:needs s:running s:unread s:pinned w:name)  [ ] layout  esc close".into(), Instant::now()));
-            }
-            KeyCode::Char(c @ ('1' | '2')) => return Some(self.agent_answer(&rows, c == '1')),
-            KeyCode::Enter => return Some(self.agent_open(&rows)),
-            KeyCode::Esc | KeyCode::Char('q') => {
-                if view.filter.is_empty() || k.code != KeyCode::Esc {
-                    self.agent_view = None;
-                } else {
-                    view.filter = Filter::default();
+            KeyCode::Home => view.step(&rows, isize::MIN),
+            KeyCode::End => view.step(&rows, isize::MAX),
+            KeyCode::PageUp | KeyCode::PageDown => {
+                if let Some(peek) = view.peek.as_mut() {
+                    peek.scroll = if k.code == KeyCode::PageUp { peek.scroll + page } else { peek.scroll.saturating_sub(page) };
                 }
             }
-            _ => return None,
+            KeyCode::Char('/') => view.finding = true,
+            KeyCode::Enter | KeyCode::Char(' ') if view.at == At::Switch => {
+                self.orchestrate = !on;
+                return Some(vec![Action::Submit(if on { "/agents off" } else { "/agents on" }.into())]);
+            }
+            KeyCode::Enter | KeyCode::Right => {
+                if let Some(id) = view.current(&rows).map(|r| r.id.clone()) {
+                    self.open_worker(&id);
+                }
+            }
+            KeyCode::Char(c @ ('y' | 'n' | 'Y' | 'N')) => return Some(self.agents_answer(c.eq_ignore_ascii_case(&'y'))),
+            KeyCode::Char('s') => return Some(self.agents_stop(&rows)),
+            KeyCode::Esc if !view.find.is_empty() => view.find.clear(),
+            KeyCode::Esc | KeyCode::Left | KeyCode::Char('q') => self.agent_view = None,
+            _ => {}
         }
         Some(Vec::new())
     }
 
-    fn agent_layout(&mut self, step: fn(Layout) -> Layout) -> Vec<Action> {
-        if let Some(v) = self.agent_view.as_mut() {
-            v.layout = step(v.layout);
-        }
-        Vec::new()
-    }
-
-    /// A key in the search box (`/`): text narrows the list live, Enter keeps the filter,
-    /// Esc drops what was typed.
-    fn agent_search_key(&mut self, k: &KeyEvent) -> Vec<Action> {
-        let rows = self.agent_rows();
+    /// A key while `/` finds: text narrows the list at once, Enter keeps what was typed, Esc drops
+    /// it, and the arrows go back to the list.
+    fn agents_find_key(&mut self, k: &KeyEvent) -> Vec<Action> {
         let Some(view) = self.agent_view.as_mut() else { return Vec::new() };
-        let Some(text) = view.search.as_mut() else { return Vec::new() };
         match k.code {
-            KeyCode::Esc => view.search = None,
-            KeyCode::Enter => {
-                view.filter = Filter::parse(text);
-                view.search = None;
+            KeyCode::Esc => {
+                view.find.clear();
+                view.finding = false;
             }
+            KeyCode::Enter | KeyCode::Up | KeyCode::Down => view.finding = false,
             KeyCode::Backspace => {
-                text.pop();
+                view.find.pop();
             }
-            KeyCode::Char(c) if !ctrl(k) => text.push(c),
+            KeyCode::Char(c) => view.find.extend(c.to_lowercase()),
             _ => {}
         }
-        if view.current(&rows).is_none() {
-            view.selected = None;
-            view.step(&rows, 0);
-        }
+        let rows = view.listed(&self.workers);
+        view.settle(&rows);
         Vec::new()
     }
 
-    /// `1` allows and `2` denies the question the selected worker waits on.
-    fn agent_answer(&mut self, rows: &[Row], allow: bool) -> Vec<Action> {
-        let Some(row) = self.agent_view.as_ref().and_then(|v| v.current(rows)) else { return Vec::new() };
-        let worker = row.key.clone();
-        match self.agent_questions.remove(&worker) {
-            Some(q) => {
-                let short = short_worker_id(&worker);
-                self.agent_answered.insert(worker.clone(), q.number);
-                self.notice = Some((format!("{short}: {}", if allow { "allowed once" } else { "denied" }), Instant::now()));
-                vec![Action::Pilot { worker, message: PilotMessage::Answer { question: q.number, allow } }]
-            }
-            None => {
-                self.notice = Some(("nothing waits on an answer in this row".into(), Instant::now()));
-                Vec::new()
-            }
-        }
+    /// `y` allows and `n` refuses what the selected worker asks, as its details show it.
+    fn agents_answer(&mut self, allow: bool) -> Vec<Action> {
+        let peek = self.agent_view.as_mut().and_then(|v| {
+            let At::Worker(id) = &v.at else { return None };
+            v.peek.as_mut().filter(|p| p.id == *id)
+        });
+        let Some((worker, q)) = peek.and_then(|p| p.question.take().map(|q| (p.id.clone(), q))) else {
+            self.notice = Some(("this worker isn't asking anything".into(), Instant::now()));
+            return Vec::new();
+        };
+        self.agent_answered.insert(worker.clone(), q.number);
+        let short = short_worker_id(&worker);
+        self.notice = Some((format!("{short}: {}", if allow { "allowed, this once" } else { "refused" }), Instant::now()));
+        vec![Action::Pilot { worker, message: PilotMessage::Answer { question: q.number, allow } }]
     }
 
-    /// Enter: a worker opens in the chat's place beside the list; a saved session resumes.
-    fn agent_open(&mut self, rows: &[Row]) -> Vec<Action> {
-        let Some(row) = self.agent_view.as_ref().and_then(|v| v.current(rows)).cloned() else { return Vec::new() };
-        match row.kind {
-            Kind::Worker => {
-                self.open_worker(&row.key);
-                if let Some(v) = self.agent_view.as_mut() {
-                    v.layout = Layout::SplitChat;
-                }
-                Vec::new()
-            }
-            Kind::Saved if self.working.is_some() => {
-                self.notice = Some(("a turn is running: resume once it ends".into(), Instant::now()));
-                Vec::new()
-            }
-            Kind::Saved => {
-                self.agent_view = None;
-                vec![Action::Submit(format!("/resume {}", row.title))]
-            }
+    /// `s` stops the selected worker, once it was pressed twice: its work is thrown away.
+    fn agents_stop(&mut self, rows: &[Row]) -> Vec<Action> {
+        let Some(view) = self.agent_view.as_mut() else { return Vec::new() };
+        let Some(row) = view.current(rows).filter(|r| r.running) else {
+            self.notice = Some(("only a worker that runs can be stopped".into(), Instant::now()));
+            return Vec::new();
+        };
+        let asked = view.stop_asked.take().is_some_and(|(id, at)| id == row.id && at.elapsed() < STOP_AGAIN_WITHIN);
+        if !asked {
+            view.stop_asked = Some((row.id.clone(), Instant::now()));
+            self.notice = Some((format!("stopping {} throws its work away: press s again to stop it", row.name), Instant::now()));
+            return Vec::new();
         }
+        self.notice = Some((format!("stopping {}: its work will not be kept", row.name), Instant::now()));
+        vec![Action::Pilot { worker: row.id.clone(), message: PilotMessage::Stop }]
+    }
+
+    /// A click on the list: the switch, or a worker's row, which opens it. `line` is the text of the
+    /// list's row under the pointer.
+    pub(super) fn agents_click(&mut self, line: &str) -> Vec<Action> {
+        let line = line.trim_start().trim_start_matches(['▸', ' ']);
+        if line.starts_with("Split ") && crate::views::agent_view::SWITCH.starts_with(line.chars().take(9).collect::<String>().as_str()) {
+            if let Some(view) = self.agent_view.as_mut() {
+                view.at = At::Switch;
+            }
+            return Vec::new();
+        }
+        let name = line.split_whitespace().nth(1).unwrap_or_default();
+        let rows = self.agent_view.as_ref().map(|v| v.listed(&self.workers)).unwrap_or_default();
+        if let Some(row) = rows.iter().find(|r| r.name == name) {
+            self.open_worker(&row.id);
+        }
+        Vec::new()
     }
 }

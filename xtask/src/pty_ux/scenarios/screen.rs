@@ -26,6 +26,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(left_on_an_empty_box_reaches_the_workers_and_esc_comes_back_through_the_list),
     scenario!(a_running_workers_view_messages_answers_stops_and_restarts_it_through_its_pilot_files),
     scenario!(agents_lists_only_this_conversations_workers_marks_what_ran_while_away_and_enter_opens_one),
+    scenario!(agents_answers_finds_stops_and_switches_without_leaving_the_list),
     scenario!(a_file_another_conversation_changed_during_the_turn_is_not_listed_shown_or_undone),
 ];
 
@@ -714,7 +715,7 @@ fn the_side_panel_names_each_workers_part_and_the_worker_view_switches_with_arro
     if !wait_until(&mut p, |p| p.printed().contains("w1 codex") && p.printed().contains("w2 codex"), 5)? {
         fail!("the panel should name the workers by their short ids:\n{}", p.screen_tail());
     }
-    p.send("/worker w1\r")?;
+    p.send("/agents w1\r")?;
     p.expect("running 0:", 10, "the worker view's status")?;
     p.expect("other worker", 10, "the ←→ key, since there is another worker")?;
     p.send("\x1b[C")?;
@@ -815,7 +816,7 @@ fn a_running_workers_view_messages_answers_stops_and_restarts_it_through_its_pil
     std::fs::write(path_in(&config, "hooks.json"), serde_json::json!({"hooks":[{"event":"needs_you","run":format!("cat > '{told}'")}]}).to_string())?;
     let mut p = Pty::start(w, &["-c", &w.repo], "pilot", Some(w.env(FULL)), 140, 34)?;
     p.expect("ask anything", 15, "the input")?;
-    p.send("/worker w1\r")?;
+    p.send("/agents w1\r")?;
     p.expect("running 0:", 10, "the worker view's status")?;
     p.expect("message it", 10, "the key that says typing reaches the worker")?;
     let watch = path_in(&pilot, "w8-1.watch");
@@ -958,6 +959,75 @@ fn a_running_workers_view_messages_answers_stops_and_restarts_it_through_its_pil
     Ok(())
 }
 
+/// The `/agents` screen does what the old commands did without leaving it: `y` answers the worker
+/// that asks (against the files it reads), `s` twice stops one, `/` finds, and Enter on the switch
+/// turns workers off for this session and the next.
+fn agents_answers_finds_stops_and_switches_without_leaving_the_list(w: &World) -> R {
+    let workers = path_in(&w.jev_state(), "workers");
+    let pilot = path_in(&workers, "pilot");
+    std::fs::create_dir_all(&pilot)?;
+    let owner = serde_json::json!({"pid": std::process::id(), "start": null});
+    let conversation = w.seed_conversation()?;
+    let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e| Fail(e.to_string()))?.as_millis() as u64;
+    for (wid, part) in [("w8-1", "importer"), ("w8-2", "parser")] {
+        let record = serde_json::json!({
+            "worker_id": wid, "path": w.repo, "repo": w.repo, "provider": "claude", "model": "sonnet-x", "created_ms": now_ms - 30_000,
+            "running": true, "owner": owner, "conversation": conversation, "part": {"title": part, "attempt": 1, "took_over": null}
+        });
+        std::fs::write(path_in(&workers, &format!("{wid}.json")), record.to_string())?;
+        std::fs::write(path_in(&workers, &format!("{wid}.activity")), "2\nBash cargo test")?;
+        std::fs::write(path_in(&pilot, &format!("{wid}.open")), "")?;
+    }
+    std::fs::write(path_in(&pilot, "w8-2.ask"), r#"{"n":7,"tool":"Bash","detail":"rm -rf target"}"#)?;
+    let inbox = |id: &str| std::fs::read_to_string(path_in(&pilot, &format!("{id}.in"))).unwrap_or_default();
+    let mut p = Pty::start(w, &["-c", &w.repo], "agents-list", Some(w.env(FULL)), 140, 34)?;
+    p.expect("ask anything", 15, "the input")?;
+    p.send("/agents\r")?;
+    p.expect("w2 asks to run", 10, "the list opens on the worker that asks, its question beside it")?;
+    let watch = path_in(&pilot, "w8-2.watch");
+    if !wait_until(&mut p, |_| std::fs::metadata(&watch).is_ok(), 4)? {
+        fail!("the question should keep waiting while the list is open");
+    }
+    p.send("y")?;
+    if !wait_until(&mut p, |_| inbox("w8-2").contains(r#""answer":7"#) && inbox("w8-2").contains(r#""allow":true"#), 3)? {
+        fail!("y should answer question 7, got {:?}", inbox("w8-2"));
+    }
+    std::fs::remove_file(path_in(&pilot, "w8-2.ask"))?;
+
+    p.send("/")?;
+    p.expect("find a worker", 5, "the line to find with")?;
+    p.send("importer\r")?;
+    p.expect("show all", 5, "Esc shows all again")?;
+    p.send("s")?;
+    p.expect("press s again", 5, "stopping asks once more")?;
+    p.send("s")?;
+    if !wait_until(&mut p, |_| inbox("w8-1").contains(r#""stop":true"#), 3)? {
+        fail!("s twice should stop the worker that was found, got {:?}", inbox("w8-1"));
+    }
+    if inbox("w8-2").contains("stop") {
+        fail!("and no other worker: {:?}", inbox("w8-2"));
+    }
+
+    p.send("\x1b[H")?;
+    p.expect("Workers are on", 5, "Home goes to the switch")?;
+    p.send("\r")?;
+    p.expect("Workers are off", 5, "Enter turns it off")?;
+    let kept = path_in(&w.jev_state(), "orchestrate");
+    if !wait_until(&mut p, |_| std::fs::read_to_string(&kept).is_ok_and(|t| t.trim() == "off"), 5)? {
+        fail!("the choice should be kept for the next session");
+    }
+    p.send("\x1b")?;
+    p.expect("parser", 5, "the first Esc shows every worker again")?;
+    p.send("\x1b")?;
+    p.expect("ask anything", 5, "then the chat is back")?;
+    p.send("\x04")?;
+    let code = p.wait_exit(10)?;
+    if code != 0 {
+        fail!("Ctrl-D should exit with 0, got {code}");
+    }
+    Ok(())
+}
+
 /// `/agents` in a resumed conversation: only its own workers are listed, ones that went on
 /// while it was closed are marked until opened, Enter opens one live, and another
 /// conversation's worker can be neither seen nor opened.
@@ -984,9 +1054,9 @@ fn agents_lists_only_this_conversations_workers_marks_what_ran_while_away_and_en
     on_screen(&mut p, "◆ w2 codex finished while away", 10, "the NEEDS YOU line of the worker that finished")?;
 
     p.send("/agents\r")?;
-    p.expect("This conversation's workers.", 10, "the picker")?;
-    p.expect("2 open · 1 running", 5, "its count leaves the other conversation's worker out")?;
-    p.expect("done, waiting for review", 5, "the finished worker's row")?;
+    p.expect("Split big tasks across workers", 10, "the list")?;
+    p.expect("1 working", 5, "its count leaves the other conversation's worker out")?;
+    p.expect("done, waiting for", 5, "the finished worker's row")?;
     p.settle(0.3)?;
     if p.printed().contains("elsewhere") {
         fail!("another conversation's worker should not show anywhere:\n{}", p.screen_tail());
@@ -995,16 +1065,18 @@ fn agents_lists_only_this_conversations_workers_marks_what_ran_while_away_and_en
     p.expect("running 0:", 10, "Enter opens the running worker live")?;
     p.expect("message it", 5, "the view takes messages")?;
     p.send("\x1b")?;
+    p.expect("open and message", 5, "Esc comes back to the list")?;
+    p.send("\x1b")?;
     let fresh = redrawn(&mut p)?;
     if fresh.contains("ran on while away") || !fresh.contains("finished while away") {
         fail!("opening a worker should clear its mark and only its mark:\n{fresh}");
     }
 
     for id in ["w5-3", "w3"] {
-        p.send(&format!("/worker {id}\r"))?;
+        p.send(&format!("/agents {id}\r"))?;
         p.expect(&format!("no worker {id} in this conversation"), 5, "another conversation's worker is refused")?;
     }
-    p.send("/worker w2\r")?;
+    p.send("/agents w2\r")?;
     p.expect("done, waiting for the planner", 10, "a finished worker of this conversation opens")?;
     p.send("\x1b")?;
     let fresh = redrawn(&mut p)?;

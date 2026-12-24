@@ -52,6 +52,10 @@ pub(super) fn carry_out(
                 }
             }
             Action::Submit(line) => {
+                if let Some(opened) = app.agents_command(&line) {
+                    todo.extend(opened);
+                    continue;
+                }
                 app.clear_plan_auto_on_submit(&line);
                 if idle.is_some() && beside.is_open() {
                     app.after_stop.push_back(line);

@@ -78,6 +78,7 @@ pub(super) fn refresh(app: &mut App, repl: &Repl) {
     app.session_name = repl.engine.sessions.name().map(String::from);
     app.providers = provider_chips(repl);
     app.orchestrate = repl.engine.orchestrate();
+    app.team_rule = Some(repl.team_rule());
     app.panel_pick.clone_from(&repl.panel);
     app.last_turn.clone_from(&repl.last_summary);
     app.last_route = repl.console.last_route();
@@ -96,7 +97,7 @@ pub(super) fn refresh(app: &mut App, repl: &Repl) {
 /// attempts that failed since `since_ms` (the team's start) from the orchestration log, each
 /// before the worker that took its part over. Another terminal's workers are not shown.
 /// How long an orphaned failed worker stays visible in the live panel before aging out
-/// (still accessible via `/worker <id>` and `orchestration.jsonl`).
+/// (still accessible via `/agents` and `orchestration.jsonl`).
 const FAILED_GRACE_MS: u64 = 60_000;
 
 /// Keeps only failed attempts that either back a currently open retry worker or failed within
@@ -120,7 +121,7 @@ fn live_failed_chips(
     failed_chips(keep)
 }
 
-pub(super) fn worker_chips(state_dir: Option<&std::path::Path>, project: &std::path::Path, conversation: Option<&str>, since_ms: Option<u64>, taken_up: Option<&crate::app::screen_state::TakenUp>) -> (Vec<crate::app::screen_state::WorkerChip>, Vec<String>) {
+pub(crate) fn worker_chips(state_dir: Option<&std::path::Path>, project: &std::path::Path, conversation: Option<&str>, since_ms: Option<u64>, taken_up: Option<&crate::app::screen_state::TakenUp>) -> (Vec<crate::app::screen_state::WorkerChip>, Vec<String>) {
     let now = log::now_ms();
     let mut open: Vec<_> = state_dir
         .zip(conversation)

@@ -1,5 +1,5 @@
 //! Choices that carry over to the next `kael`: what the person set with `/mode`,
-//! `/model`, `/effort`, `/verify`, `/orchestrate`, `/provider`, `/thinking` and `/panel` (or Shift-Tab)
+//! `/model`, `/effort`, `/verify`, `/agents`, `/provider`, `/thinking` and `/panel` (or Shift-Tab)
 //! stays set. One small file each in the state folder, replaced whole so a crash never leaves
 //! half a word; a missing or unreadable file is no choice at all, and the environment or the
 //! default decides.
@@ -23,7 +23,7 @@ const UNCENSORED_MODEL_FILE: &str = "uncensored-model";
 /// An on/off setting that is kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Flag {
-    /// `/orchestrate on|off`.
+    /// `/agents on|off`.
     Orchestrate,
     /// `/provider auto|off`: whether the router picks among providers.
     Routing,

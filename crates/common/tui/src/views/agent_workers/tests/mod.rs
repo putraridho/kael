@@ -2,7 +2,6 @@ use super::*;
 use crate::render::Style;
 
 mod conflicts;
-mod panel;
 mod result;
 mod timeline;
 mod transcript;

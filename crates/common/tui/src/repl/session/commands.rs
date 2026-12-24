@@ -1,5 +1,4 @@
-//! Commands that read or change the setup: `/providers`, `/doctor`, `/permissions`,
-//! `/workflows`.
+//! Commands that read or change the setup: `/providers`, `/doctor`, `/permissions`.
 
 use crate::render::Notice;
 use kael_doctor::infrastructure::gather_inputs::gather;
@@ -9,7 +8,6 @@ use kael_approval::domain::listing::Listing;
 use kael_approval::domain::settings_document;
 use kael_approval::domain::visible_text::visible;
 use crate::permissions_command::PermissionsCmd;
-use kael_shared::infrastructure::jsonl_log as log;
 use crate::render as uifmt;
 use crate::repl::session::Repl;
 use crate::views::status_facts as views;
@@ -130,47 +128,5 @@ impl Repl {
             }
             Err(message) => self.console.out(&format!("{} {message}", Notice::Failed.paint(style))),
         }
-    }
-
-    /// `/workflows`: orchestration in this project, from the worker registry (this
-    /// conversation's workers) and the log.
-    pub(super) fn workflows_text(&self) -> String {
-        let now = self.now();
-        let dir = self.engine.dir().to_path_buf();
-        let conversation = self.engine.conversation_key();
-        let open = self
-            .state_dir
-            .as_deref()
-            .zip(conversation.as_deref())
-            .map(|(s, conversation)| kael_orchestration::infrastructure::worker_file::open_workers(s, &dir, conversation))
-            .unwrap_or_default()
-            .into_iter()
-            .map(|w| uifmt::OpenWorkerRow { id: w.worker_id, provider: w.provider, model: w.model, age_ms: now.saturating_sub(w.created_ms), running: w.running, shown: w.shown, merged: w.merged })
-            .collect();
-        let log = log::path_from_env("JEV_DELEGATE_LOG", "orchestration.jsonl");
-        let rows = log.map(|p| kael_orchestration::infrastructure::delegation_log::recent_delegations(std::path::Path::new(&p), &dir, 200)).unwrap_or_default();
-        let day_ago = now.saturating_sub(24 * 60 * 60 * 1000);
-        let today: Vec<_> = rows.iter().filter(|d| d.ts_ms >= day_ago).collect();
-        let day = (today.len(), today.iter().filter(|d| d.ok).count(), today.iter().map(|d| d.wall_ms).sum());
-        let skip = rows.len().saturating_sub(10);
-        let recent = rows
-            .into_iter()
-            .skip(skip)
-            .map(|d| uifmt::DelegationRow {
-                ago: views::startup::human_ago(now.saturating_sub(d.ts_ms)),
-                id: d.worker_id.unwrap_or_else(|| "-".into()),
-                task: d.task.unwrap_or_else(|| "-".into()),
-                provider: d.provider,
-                model: d.model,
-                ok: d.ok,
-                error_kind: d.error_kind,
-                wall_ms: d.wall_ms,
-                files: d.files_changed.len(),
-                tools: d.tool_calls.len(),
-                attempt: d.attempt.unwrap_or(1),
-            })
-            .collect();
-        let facts = uifmt::WorkflowFacts { orchestrate: self.engine.orchestrate(), open, recent, day };
-        uifmt::workflows_text(&facts, self.out_style(), self.console.width())
     }
 }

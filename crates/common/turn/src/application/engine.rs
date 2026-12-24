@@ -139,7 +139,7 @@ pub struct Engine {
     /// Legacy (routing off) stickiness.
     sticky: Sticky,
     downgrade_after: u32,
-    /// `/orchestrate`: off until asked for, because a planner plus workers costs more
+    /// `/agents on`: off until asked for, because a planner plus workers costs more
     /// than one model on a small task.
     orchestrate: bool,
     /// The uncensored model picked in `/settings`, for turns that ask for uncensored (see

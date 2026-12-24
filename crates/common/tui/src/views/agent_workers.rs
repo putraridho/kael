@@ -1,4 +1,4 @@
-//! The subagent visuals: panel, footer cue, nested transcript, conflicts, result card and
+//! The subagent visuals: nested transcript, conflicts, result card and
 //! timeline.
 //!
 //! The worker types live here, with the few shapes every worker visual shares (the state
@@ -40,10 +40,6 @@ impl WorkerState {
             Self::Cancelled => "■",
             Self::Done => "✓",
         }
-    }
-
-    fn live(self) -> bool {
-        matches!(self, Self::Running | Self::WaitingApproval | Self::Queued)
     }
 
     /// The colour role of this state: failed is alert, waiting on you is decide, running is
@@ -152,7 +148,6 @@ pub(crate) fn conflict_rule(title: &str, right: &str, width: usize, lk: &Look) -
 }
 
 pub mod conflicts;
-pub mod panel;
 pub mod result;
 pub mod timeline;
 pub mod transcript;

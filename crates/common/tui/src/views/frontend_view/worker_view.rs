@@ -23,20 +23,30 @@ const ARG: usize = 9;
 /// workers on the right, a secondary status line, then the newest steps that fit (or older
 /// ones as far as the view is scrolled back).
 pub(super) fn worker_rows(app: &App, view: &WorkerView, width: usize, height: usize, style: Style) -> Vec<String> {
+    rows(app, view, true, width, height, style)
+}
+
+/// [`worker_rows`] beside the `/agents` list: without the keys and the neighbours, which are the
+/// list's.
+pub(super) fn peek_rows(app: &App, view: &WorkerView, width: usize, height: usize, style: Style) -> Vec<String> {
+    rows(app, view, false, width, height, style)
+}
+
+fn rows(app: &App, view: &WorkerView, open: bool, width: usize, height: usize, style: Style) -> Vec<String> {
     let lk = Look::new(style);
     let at = app.workers.iter().position(|w| w.id == view.id);
     let chip = at.map(|i| &app.workers[i]);
     let who = chip.map_or(String::new(), |c| if c.model.is_empty() { format!(" · {}", c.provider) } else { format!(" · {} {}", c.provider, c.model) });
     let calls = view.steps.iter().filter(|s| matches!(s, WorkerStep::Tool(_))).count();
     let status = status_line(chip, calls);
-    let back = keys(&worker_keys(app, at), width.saturating_sub(display_width(&status) + 2), &lk);
+    let back = keys(&if open { worker_keys(app, at) } else { Vec::new() }, width.saturating_sub(display_width(&status) + 2), &lk);
     let status = lk.secondary(&status);
     let short = crate::app::screen_state::short_worker_id(&view.id);
-    let mut out = vec![title_row(&format!("{short}{who}"), &neighbours(app, at), width, &lk), spread(&status, &back, width), String::new()];
+    let mut out = vec![title_row(&format!("{short}{who}"), &if open { neighbours(app, at) } else { String::new() }, width, &lk), truncate_to_width(&spread(&status, &back, width), width), String::new()];
 
-    let body = step_lines(&view.id, &view.steps, width, &lk);
+    let body = step_lines(&short, &view.steps, width, &lk);
     let card = view.question.as_ref().map(|q| question_rows(&short, q, !app.editor.is_empty(), width, &lk)).unwrap_or_default();
-    let room = height.saturating_sub(out.len() + card.len());
+    let room = height.saturating_sub(out.len() + card.len() + usize::from(!open && !card.is_empty()));
     let scrolled = view.scroll.min(body.len().saturating_sub(room));
     let end = body.len() - scrolled;
     let start = end.saturating_sub(room);
@@ -44,7 +54,10 @@ pub(super) fn worker_rows(app: &App, view: &WorkerView, width: usize, height: us
         out.extend(crate::render::wrap_to_width("No steps logged yet. A worker started before this version logs none.", width.max(1)).iter().map(|l| lk.faint(l)));
     }
     out.extend(body[start..end].iter().cloned());
-    while out.len() + card.len() < height && !card.is_empty() {
+    if !open && !card.is_empty() {
+        out.push(String::new());
+    }
+    while open && out.len() + card.len() < height && !card.is_empty() {
         out.push(String::new());
     }
     out.extend(card);
@@ -127,7 +140,7 @@ fn question_rows(short: &str, q: &kael_orchestration::domain::worker_pilot::Pilo
     out
 }
 
-/// A worker's steps as printed text (`/worker` outside the full screen).
+/// A worker's steps as printed text (`/agents w1` outside the full screen).
 pub fn worker_log_text(id: &str, steps: &[WorkerStep], width: usize, style: Style) -> String {
     let lk = Look::new(style);
     let width = width.saturating_sub(1).max(20);
@@ -280,7 +293,7 @@ mod tests {
         assert_eq!(rows.len(), 10);
         assert!(rows[0].starts_with("w1 ─"), "{}", rows[0]);
         assert!(rows[1].contains("finished · 31 calls") && rows[1].ends_with("[esc] back"), "{}", rows[1]);
-        assert!(rows.iter().any(|r| r.starts_with("w1-1") && r.contains("All done.")), "{rows:?}");
+        assert!(rows.iter().any(|r| r.starts_with("w1 ") && r.contains("All done.")), "{rows:?}");
         assert!(!rows[1].contains("other worker"), "no other worker to go to: no ←→ key");
         view.scroll = 1000;
         let top = worker_rows(&app, &view, 80, 10, Style::off());

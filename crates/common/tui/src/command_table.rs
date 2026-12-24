@@ -38,12 +38,11 @@ pub struct Cmd {
     pub hint: &'static str,
 }
 
-pub const COMMANDS: [Cmd; 65] = [
+pub const COMMANDS: [Cmd; 60] = [
     Cmd { name: "/model", args: "[target]", group: Group::Model, about: "Pin a model or provider, or `auto` to let the router choose", short: "Pin a model or provider", example: "/model codex:gpt-6.1-sol", hint: "auto|codex|claude:..." },
     Cmd { name: "/provider", args: "auto|off", group: Group::Model, about: "Route by task (auto), or by tier only (off)", short: "Route by task or by tier only", example: "/provider off", hint: "auto|off" },
-    Cmd { name: "/orchestrate", args: "[on|off]", group: Group::Model, about: "Let a planner split a big task across cheaper workers", short: "Orchestration: planner and workers", example: "/orchestrate on", hint: "on|off" },
+    Cmd { name: "/agents", args: "", group: Group::Model, about: "Your workers on one screen: who is working, who needs you, what each one did, and the switch that lets Kael split big tasks across them (orchestration)", short: "Your workers, and the on/off switch", example: "", hint: "" },
     Cmd { name: "/verify", args: "[off|auto|<command>]", group: Group::Model, about: "Check a turn's changes with a cheap project check (auto) or your command; accepted work then steers routing", short: "Check each turn's changes", example: "/verify auto", hint: "off|auto|<command>" },
-    Cmd { name: "/workflows", args: "", group: Group::Model, about: "Show orchestration: running workers, ones waiting for review, recent delegations (also /workers)", short: "Running workers and delegations", example: "", hint: "" },
     Cmd { name: "/effort", args: "[default|auto|low|medium|high]", group: Group::Model, about: "Set how hard the model thinks (a thinking budget or reasoning effort)", short: "How hard the model thinks", example: "/effort high", hint: "default|auto|low|medium|high" },
     Cmd { name: "/persistent", args: "[on|off]", group: Group::Model, about: "Codex persistent mode: let Codex work on one request for hours (`CODEX_PERSISTENT` sets the default)", short: "Let Codex work for hours", example: "/persistent on", hint: "on|off" },
     Cmd { name: "/thinking", args: "[on|off]", group: Group::Model, about: "Print the model's whole reasoning; kept for the next session", short: "Print the model's whole reasoning", example: "/thinking on", hint: "on|off" },
@@ -87,10 +86,6 @@ pub const COMMANDS: [Cmd; 65] = [
     Cmd { name: "/status", args: "", group: Group::Info, about: "Show the project, routing, providers and the last turn", short: "Project, routing and providers", example: "", hint: "" },
     Cmd { name: "/cost", args: "", group: Group::Info, about: "Show tokens and time used this session, by model (also /usage)", short: "Tokens and time used, by model", example: "", hint: "" },
     Cmd { name: "/cache", args: "", group: Group::Info, about: "Show cache hit rate per provider, when it expires, and why a turn missed", short: "Cache hit rate per provider", example: "", hint: "" },
-    Cmd { name: "/worker", args: "[id]", group: Group::Info, about: "Watch a worker live: every tool call, what it returned, what it wrote (Esc goes back)", short: "Watch a worker", example: "/worker w3-1", hint: "id" },
-    Cmd { name: "/agentview", args: "[filter]", group: Group::Info, about: "Every agent and saved session on one screen, grouped by what needs you (Alt+[ and Alt+] change the layout)", short: "All agents on one screen", example: "/agentview s:needs", hint: "filter" },
-    Cmd { name: "/agents", args: "", group: Group::Info, about: "Show the workers a planner handed pieces to, and their state", short: "The workers and their state", example: "", hint: "" },
-    Cmd { name: "/orchestration", args: "", group: Group::Info, about: "Show whether orchestration is on and draw the turn as a flow", short: "Orchestration state and flow", example: "", hint: "" },
     Cmd { name: "/privacy", args: "[audit | local-only on|off]", group: Group::Info, about: "Show the privacy rules, the audit trail, local-only mode", short: "Privacy rules and audit trail", example: "/privacy audit", hint: "[audit|local-only on|off]" },
     Cmd { name: "/failover", args: "[max-attempts all|<n> | paid-fallback on|off]", group: Group::Info, about: "Show or change how a turn fails over to another model (by default every usable one)", short: "How a turn fails over", example: "/failover paid-fallback off", hint: "[max-attempts all|<n>|paid-fallback on|off]" },
     Cmd { name: "/scoreboard", args: "", group: Group::Info, about: "Show how each provider did this session: answers, failures, speed", short: "How each provider did", example: "", hint: "" },
@@ -112,7 +107,7 @@ pub const KEYS: [(&str, &str); 25] = [
     ("/", "open the command menu: ↑↓ choose, Tab complete, Enter run, Esc close"),
     ("Ctrl-P", "open the command menu (on an empty box, as / does)"),
     ("Ctrl-N", "start a new session (as /new does)"),
-    ("←", "full screen, on an empty box: go to the list of workers; ↑↓ choose, Enter open, Esc back"),
+    ("←", "full screen, on an empty box: go to your workers (`/agents` lists them all); ↑↓ choose, Enter open, Esc back"),
     ("Ctrl-T", "full screen: watch the worker that needs you, else the newest; again for the next that needs you, or back"),
     ("Ctrl-O", "go to the plan beside the chat: ↑↓ choose, e edit, a add, d remove, Space done, s skip, J/K move, Esc back"),
     ("Ctrl-G", "start building the plan: leaves Plan mode for the mode you were in before"),

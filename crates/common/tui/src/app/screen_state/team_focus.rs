@@ -14,7 +14,7 @@ const MARKS: [&str; 7] = ["◌", "▶", "◆", "✗", "■", "?", crate::views::
 
 impl App {
     /// Whether `k` moves from the box to the list of workers: a plain `←` on the full screen,
-    /// with nothing typed, at least one worker, and no worker or Agent View open.
+    /// with nothing typed, at least one worker, and no worker or `/agents` open.
     pub(super) fn may_enter_team(&self, k: &KeyEvent) -> bool {
         self.fullscreen && k.code == KeyCode::Left && k.modifiers.is_empty() && self.editor.is_empty() && !self.workers.is_empty() && self.worker_view.is_none() && self.agent_view.is_none()
     }
@@ -77,6 +77,9 @@ impl App {
     /// opened from the list, else back to the chat.
     pub(super) fn leave_worker_view(&mut self) {
         let Some(view) = self.worker_view.take() else { return };
+        if let Some(list) = self.agent_view.as_mut() {
+            list.at = crate::views::agent_view::At::Worker(view.id.clone());
+        }
         if self.team_focus.is_some() {
             self.team_focus = Some(view.id);
         }

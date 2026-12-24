@@ -1,136 +1,174 @@
 use super::*;
-use crate::render::Style;
+use crate::app::screen_state::Asked;
+use crate::render::strip_ansi;
 
 fn lk() -> Look {
     Look::new(Style::off())
 }
 
-fn worker(id: &str, running: bool, asks: bool, age_ms: u64) -> WorkerChip {
-    WorkerChip { id: id.into(), provider: "codex".into(), model: "gpt".into(), running, asks: asks.then(|| crate::app::screen_state::Asked { tool: "Bash".into(), detail: "rm -rf target".into(), answers_in_ms: None }), age_ms, tools: 3, ..Default::default() }
+fn worker(id: &str, running: bool, asks: bool) -> WorkerChip {
+    let mut w = WorkerChip { id: id.into(), provider: "codex".into(), model: "gpt".into(), running, age_ms: 62_000, activity: Some("Edit src/a.rs".into()), ..Default::default() };
+    w.asks = asks.then(|| Asked { tool: "Bash".into(), detail: "rm -rf target".into(), answers_in_ms: None });
+    w.state = if running { WorkerState::Running } else { WorkerState::Done };
+    w.part.title = format!("part of {id}");
+    w
 }
 
-fn rows() -> Vec<Row> {
-    vec![
-        Row::from_worker(&worker("w1-1", true, true, 5_000), false, false, "api"),
-        Row::from_worker(&worker("w1-2", true, false, 60_000), false, false, "api"),
-        Row::from_worker(&worker("w1-3", false, false, 120_000), true, false, "web"),
-        Row::saved("/s/a.json", "fix flaky test", 3 * 60 * 60 * 1000, false, "api", 12),
-        Row::saved("/s/b.json", "old idea", 5 * DAY_MS, false, "web", 4),
-        Row::saved("/s/c.json", "release notes", 2 * DAY_MS, true, "api", 9),
-    ]
+fn past(id: &str, ok: bool) -> Earlier {
+    Earlier { id: id.into(), provider: "claude".into(), model: "sonnet".into(), part: "docs".into(), ok, why: (!ok).then(|| "quota".into()), wall_ms: 72_000, files: 2, ago: "2h ago".into() }
+}
+
+fn team() -> Vec<WorkerChip> {
+    vec![worker("w7-1", false, false), worker("w7-2", true, false), worker("w7-3", true, true)]
 }
 
 #[test]
-fn rows_land_in_their_groups_in_order() {
-    let rows = rows();
+fn what_needs_the_person_comes_first_then_working_finished_and_earlier() {
+    let rows = rows(&team(), &[past("w7-0", false)]);
+    let got: Vec<(&str, Group)> = rows.iter().map(|r| (r.name.as_str(), r.group)).collect();
+    assert_eq!(got, [("w3", Group::NeedsYou), ("w2", Group::Working), ("w1", Group::Finished), ("w0", Group::Earlier)]);
+    assert_eq!(rows[0].says, "asks · Bash rm -rf target");
+    assert_eq!((rows[1].says.as_str(), rows[1].time.as_str()), ("Editing src/a.rs", "1:02"));
+    assert_eq!(rows[3].says, "failed after 1m12s: quota");
+    assert_eq!(summary(&rows), "1 working · 1 needs you");
+}
+
+#[test]
+fn a_worker_on_screen_keeps_its_short_name_and_is_not_listed_twice() {
+    let rows = rows(&team(), &[past("w7-2", true), past("w5-2", true), past("w5-9", true)]);
+    let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, ["w3", "w2", "w1", "w5-2", "w9"], "an older w2 goes by its whole id");
+}
+
+#[test]
+fn a_failed_worker_says_why_and_a_grilled_one_says_so() {
+    let mut failed = worker("w1-1", false, false);
+    failed.state = WorkerState::Failed;
+    failed.failure = Some("hit its\nlimit".into());
+    let mut grilled = worker("w1-2", true, false);
+    grilled.grilling = true;
+    let mut away = worker("w1-3", false, false);
+    away.away = Some(Away::Finished);
+    let mut landed = worker("w1-4", false, false);
+    landed.collected = true;
+    let says: Vec<String> = rows(&[failed, grilled, away, landed], &[]).into_iter().map(|r| r.says).collect();
+    assert_eq!(says, ["its work is being grilled", "failed: hit its limit", "done, waiting for the planner · while you were away", "done"]);
+}
+
+#[test]
+fn it_opens_on_what_needs_the_person_and_the_switch_is_one_step_above_the_list() {
+    let team = team();
+    let mut state = State::open(&team);
+    let rows = state.listed(&team);
+    assert_eq!(state.at, At::Worker("w7-3".into()));
+    state.step(&rows, 1);
+    assert_eq!(state.at, At::Worker("w7-2".into()));
+    state.step(&rows, isize::MIN);
+    assert_eq!(state.at, At::Switch);
+    state.step(&rows, -1);
+    assert_eq!(state.at, At::Switch, "it stays inside the list");
+    state.step(&rows, isize::MAX);
+    assert_eq!(state.at, At::Worker("w7-1".into()));
+    assert_eq!(State::open(&[]).at, At::Switch);
+}
+
+#[test]
+fn a_worker_that_left_the_list_is_never_the_switch() {
+    let team = team();
+    let mut state = State { at: At::Worker("gone".into()), ..State::default() };
+    let rows = state.listed(&team);
+    assert!(state.current(&rows).is_none());
+    assert!(!keys_row(&state, &rows, true, 200, &lk()).contains("turn off"));
+    state.settle(&rows);
+    assert_eq!(state.at, At::Worker("w7-3".into()));
+}
+
+#[test]
+fn finding_keeps_what_matches_in_any_column() {
+    let team = team();
+    let found = |find: &str| State { find: find.into(), ..State::default() }.listed(&team).into_iter().map(|r| r.name).collect::<Vec<_>>();
+    assert_eq!(found("w7-2"), ["w2"], "its part");
+    assert_eq!(found("codex rm"), ["w3"], "who it is and what it asks");
+    assert_eq!(found("finished"), ["w1"], "its group");
+    assert!(found("nope").is_empty());
+}
+
+#[test]
+fn the_list_shows_the_switch_and_scrolls_to_the_selected_worker() {
+    let team: Vec<WorkerChip> = (1..=30).map(|i| worker(&format!("w7-{i}"), true, false)).collect();
+    let mut state = State::open(&team);
+    let rows = state.listed(&team);
+    state.step(&rows, isize::MAX);
+    for height in [1, 2, 3, 8, 20, 60] {
+        let drawn = list_rows(&rows, &state, true, 60, height, &lk());
+        assert_eq!(drawn.len(), height);
+        assert!(drawn[0].starts_with("  Split big tasks across workers") && drawn[0].ends_with("● on"), "{drawn:#?}");
+        assert!(height < 2 || drawn.iter().any(|r| r.starts_with("▸ ▶ w30")), "{height}: {drawn:#?}");
+    }
+    state.step(&rows, isize::MIN);
+    assert!(list_rows(&rows, &state, false, 60, 8, &lk())[0].starts_with("▸ Split"));
+}
+
+#[test]
+fn rows_fit_every_width_with_and_without_colour() {
+    let team = team();
+    let state = State::open(&team);
+    let rows = rows(&team, &[past("w7-0", false)]);
+    let rule = TeamRule { cutoff: 0.6, top_only: true, planner: Some("opus".into()) };
+    for width in [20, 24, 40, 60, 100, 200] {
+        for style in [Style::off(), Style::on()] {
+            let lk = Look::new(style);
+            let mut drawn = list_rows(&rows, &state, true, width, 20, &lk);
+            drawn.extend(switch_rows(true, Some(&rule), width, &lk));
+            drawn.push(keys_row(&state, &rows, true, width, &lk));
+            drawn.extend(agents_text(&team, &[past("w7-0", true)], false, width, style).lines().map(String::from));
+            for row in drawn {
+                assert!(display_width(&row) <= width, "{width}: {:?}", strip_ansi(&row));
+            }
+        }
+    }
+}
+
+#[test]
+fn an_empty_list_says_how_workers_come_or_that_they_are_off() {
     let state = State::default();
-    let heads: Vec<(Group, usize)> = state.lines(&rows).iter().filter_map(|l| if let Line::Header { group, count, .. } = l { Some((*group, *count)) } else { None }).collect();
-    assert_eq!(heads, vec![(Group::Pinned, 1), (Group::NeedsYou, 1), (Group::Working, 1), (Group::Unread, 1), (Group::Recent, 1), (Group::Older, 1)]);
+    let text = |on| list_rows(&[], &state, on, 60, 12, &lk()).join("\n");
+    assert!(text(true).contains("Ask for something with several"), "{}", text(true));
+    assert!(text(false).contains("○ off") && text(false).contains("the switch is off"), "{}", text(false));
+    let find = State { find: "x".into(), ..State::default() };
+    assert!(list_rows(&[], &find, true, 60, 12, &lk()).join("\n").contains("Nothing matches."));
 }
 
 #[test]
-fn a_question_beats_running_and_pinned_beats_both() {
-    let asking = Row::from_worker(&worker("w1-1", true, true, 0), false, false, "");
-    assert_eq!(asking.group, Group::NeedsYou);
-    assert_eq!(asking.approval.as_deref(), Some("Bash rm -rf target"), "the digest names the call it asks about, not its last step");
-    assert_eq!(Row::from_worker(&worker("w1-1", true, true, 0), false, true, "").group, Group::Pinned);
-    assert_eq!(Row::from_worker(&worker("w1-1", false, false, 0), false, false, "").group, Group::Recent);
+fn the_keys_are_the_ones_that_work_and_the_way_out_always_fits() {
+    let team = team();
+    let mut state = State::open(&team);
+    let rows = state.listed(&team);
+    assert_eq!(keys_row(&state, &rows, true, 200, &lk()), "[y] allow   [n] refuse   [⏎] open and message   [s] stop   [↑↓] move   [/] find   [esc] close");
+    let narrow = keys_row(&state, &rows, true, 79, &lk());
+    assert!(narrow.contains("[esc] close") && !narrow.contains("find"), "{narrow}");
+    state.step(&rows, isize::MAX);
+    assert_eq!(keys_row(&state, &rows, true, 200, &lk()), "[⏎] open   [↑↓] move   [/] find   [esc] close");
+    state.at = At::Switch;
+    assert!(keys_row(&state, &rows, true, 200, &lk()).starts_with("[⏎] turn off"));
+    assert!(keys_row(&state, &rows, false, 200, &lk()).starts_with("[⏎] turn on"));
 }
 
 #[test]
-fn filters_narrow_by_state_workspace_and_words() {
-    let rows = rows();
-    let f = Filter::parse("s:needs");
-    assert_eq!(rows.iter().filter(|r| f.keeps(r)).count(), 1);
-    let f = Filter::parse("w:web");
-    assert_eq!(rows.iter().filter(|r| f.keeps(r)).count(), 2);
-    let f = Filter::parse("flaky");
-    assert_eq!(rows.iter().filter(|r| f.keeps(r)).map(|r| r.key.as_str()).collect::<Vec<_>>(), vec!["/s/a.json"]);
-    assert!(Filter::parse("").is_empty());
-    assert_eq!(Filter::parse("s:bogus").words, vec!["s:bogus"]);
+fn printed_it_lists_the_workers_and_the_lines_to_type() {
+    let text = agents_text(&team(), &[past("w7-0", true)], true, 80, Style::off());
+    assert!(text.starts_with("━━ AGENTS ─") && text.lines().next().unwrap().ends_with("1 working · 1 needs you"), "{text}");
+    for part in ["● on", "NEEDS YOU ─", "WORKING ─", "FINISHED ─", "EARLIER ─", "✓ w0", "done in 1m12s · 2 files", "/agents w3 shows what it did", "/agents off stops splitting tasks"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert!(!text.contains('▸'), "nothing is selected on paper: {text}");
+    let none = agents_text(&[], &[], false, 80, Style::off());
+    assert!(none.contains("no workers running") && none.contains("/agents on splits big tasks again") && !none.contains("shows what"), "{none}");
+    assert_eq!(strip_ansi(&agents_text(&team(), &[], true, 80, Style::on())), agents_text(&team(), &[], true, 80, Style::off()));
 }
 
 #[test]
-fn stepping_walks_the_rows_and_skips_headers() {
-    let rows = rows();
-    let mut state = State::default();
-    state.step(&rows, 1);
-    assert_eq!(state.selected.as_deref(), Some("/s/c.json"), "the first row is the pinned one");
-    state.step(&rows, 1);
-    assert_eq!(state.selected.as_deref(), Some("w1-1"));
-    state.step(&rows, 99);
-    assert_eq!(state.selected.as_deref(), Some("/s/b.json"), "stops at the last row");
-    state.step(&rows, -99);
-    assert_eq!(state.selected.as_deref(), Some("/s/c.json"));
-}
-
-#[test]
-fn a_collapsed_group_shows_its_header_alone() {
-    let rows = rows();
-    let mut state = State::default();
-    state.step(&rows, 1);
-    state.step(&rows, 1);
-    state.toggle_selected_group(&rows);
-    assert!(state.collapsed.contains(&Group::NeedsYou));
-    let lines = state.lines(&rows);
-    assert!(lines.contains(&Line::Header { group: Group::NeedsYou, count: 1, collapsed: true }));
-    assert_eq!(lines.iter().filter(|l| matches!(l, Line::Item(_))).count(), 5);
-}
-
-#[test]
-fn the_list_draws_glyphs_ages_and_counts() {
-    let rows = rows();
-    let mut state = State::default();
-    state.step(&rows, 1);
-    state.step(&rows, 1);
-    let text = list_rows(&rows, &state, 40, 20, &lk()).join("\n");
-    assert!(text.contains("▾ Needs you  1"), "{text}");
-    assert!(text.contains("◆"), "{text}");
-    assert!(text.contains("○"), "{text}");
-    assert!(text.contains("●"), "{text}");
-    assert!(text.contains("▸ ◆ w1"), "the selected row is marked: {text}");
-    assert!(text.contains("3h"), "{text}");
-    assert!(list_rows(&rows, &state, 40, 6, &lk()).len() <= 6);
-}
-
-#[test]
-fn the_digest_names_the_approval_and_the_keys() {
-    let rows = rows();
-    let digest = digest_rows(&rows[0], 60, Some("ran cargo test"), &lk()).join("\n");
-    assert!(digest.contains("Approval"), "{digest}");
-    assert!(digest.contains("allow once"), "{digest}");
-    assert!(digest.contains("Context"), "{digest}");
-    assert!(digest.contains("ran cargo test"), "{digest}");
-}
-
-#[test]
-fn ages_read_short() {
-    assert_eq!(short_age(10_000), "now");
-    assert_eq!(short_age(5 * 60_000), "5m");
-    assert_eq!(short_age(3 * 3_600_000), "3h");
-    assert_eq!(short_age(5 * DAY_MS), "5d");
-}
-
-#[test]
-fn layouts_step_and_stop_at_the_ends() {
-    assert_eq!(Layout::List.prev(), Layout::List);
-    assert_eq!(Layout::List.next().next().next(), Layout::Chat);
-    assert_eq!(Layout::Chat.next(), Layout::Chat);
-    assert!(Layout::SplitList.shows_list() && Layout::SplitList.shows_chat());
-    assert!(!Layout::Chat.shows_list() && !Layout::List.shows_chat());
-}
-
-#[test]
-fn the_footer_counts_what_needs_you() {
-    assert_eq!(needing(&rows()), 1);
-    assert_eq!(need_note(&rows(), &lk()).as_deref(), Some("⚑ 1 need you"));
-    assert!(need_note(&rows()[1..2], &lk()).is_none());
-}
-
-#[test]
-fn the_preview_is_the_last_step_on_one_line() {
-    use kael_orchestration::domain::worker_step::WorkerStep as S;
-    assert_eq!(latest_step(&[]), None);
-    assert_eq!(latest_step(&[S::Said("done".into()), S::Tool("Bash cargo test".into())]).as_deref(), Some("→ Bash cargo test"));
-    assert_eq!(latest_step(&[S::Result { ok: false, text: "exit 101\nmore".into() }]).as_deref(), Some("✗ exit 101"));
+fn printed_it_warns_of_two_finished_workers_on_one_file() {
+    let both: Vec<WorkerChip> = ["w7-1", "w7-2"].iter().map(|id| WorkerChip { files: vec!["docs/a.md".into()], ..worker(id, false, false) }).collect();
+    assert!(agents_text(&both, &[], true, 80, Style::off()).contains("w1 and w2 both changed docs/a.md"));
 }
