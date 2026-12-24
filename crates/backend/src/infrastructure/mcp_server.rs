@@ -15,7 +15,7 @@ pub enum McpHealth {
     Connected,
     /// It needs an OAuth sign-in (`<provider> mcp login <name>`).
     NeedsLogin,
-    /// A project server Claude will not start until the person approves it in Claude Code.
+    /// A project's server that no turn gets until the person says yes (`/mcp approve`).
     NeedsApproval,
     /// The provider could not use it; the reason, as the provider said it.
     Failed(String),

@@ -66,6 +66,7 @@ impl Repl {
     pub async fn run_recorded(&mut self, sent: &str, label: &str, io: &mut Io<'_>) -> Flow {
         self.mark_turn_started(label);
         self.tell_open_work();
+        self.tell_project_servers();
         self.plan_before = views::turns::plan_readings(&self.engine.runtime);
         let started = Instant::now();
         let end = run_turn(&mut self.engine, &self.console, sent, io.interrupt).await;

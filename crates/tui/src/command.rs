@@ -31,6 +31,9 @@ pub enum McpCmd {
     Add(Option<(String, String)>),
     /// `/mcp remove <server> [place]`: without a place, only a server configured in one.
     Remove { server: String, place: Option<String> },
+    /// `/mcp approve`: the project's servers that wait for a yes; `/mcp approve <server | all>`
+    /// gives it.
+    Approve(Option<String>),
     /// `/mcp reload`: read the configs again and check every server afresh.
     Reload,
 }
@@ -195,6 +198,11 @@ fn usage_error(name: &str) -> Command {
     Command::Invalid(format!("usage: {}", uifmt::command_usage(name).unwrap_or_else(|| name.to_string())))
 }
 
+/// A name typed whole, with the quotes one around a space may have.
+fn unquoted(name: &str) -> &str {
+    ['"', '\''].iter().find_map(|q| name.strip_prefix(*q)?.strip_suffix(*q)).unwrap_or(name)
+}
+
 /// Read one input line.
 pub fn parse(line: &str) -> Command {
     let line = line.trim();
@@ -351,6 +359,8 @@ pub fn parse(line: &str) -> Command {
             (None, _) | (Some("login" | "auth"), false) => Command::Mcp(McpCmd::Browse),
             (Some("list"), false) => Command::Mcp(McpCmd::List),
             (Some("reload"), false) => Command::Mcp(McpCmd::Reload),
+            (Some("approve"), false) => Command::Mcp(McpCmd::Approve(None)),
+            (Some("approve"), true) => Command::Mcp(McpCmd::Approve(line.split_once("approve").map(|(_, name)| unquoted(name.trim()).to_string()))),
             (Some("login" | "auth"), true) => {
                 let rest_words: Vec<&str> = line[head.len()..].split_whitespace().collect();
                 if rest_words.len() == 2 {
@@ -369,7 +379,7 @@ pub fn parse(line: &str) -> Command {
                     _ => invalid("usage: /mcp remove <server> [project | claude | codex | all]"),
                 }
             }
-            _ => invalid("usage: /mcp [list | login <server> | add [<name> <url | command…>] | remove <server> | reload]"),
+            _ => invalid("usage: /mcp [list | login <server> | add [<name> <url | command…>] | remove <server> | approve [<server>] | reload]"),
         },
         "/settings" if arg == Some("uncensored") => match rest().as_deref().and_then(|r| r.strip_prefix("uncensored")).map(str::trim) {
             Some("") | None => Command::UncensoredModel(None),

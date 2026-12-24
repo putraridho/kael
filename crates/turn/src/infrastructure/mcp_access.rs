@@ -4,6 +4,7 @@ use std::path::Path;
 
 use crate::domain::mcp_access::McpAccess;
 use kael_backend::infrastructure::mcp_discovery::{discover as discover_rows, McpScope};
+use kael_backend::infrastructure::mcp_project_servers::{self, Approval, ProjectFile};
 use kael_shared::ProviderId;
 
 /// The providers that read a scope's servers.
@@ -16,11 +17,14 @@ fn readers(scope: McpScope) -> &'static [ProviderId] {
     }
 }
 
-/// Every server configured for `dir`, with the providers that can use it.
+/// Every server configured for `dir`, with the providers that can use it. A project's server
+/// the person has not said yes to is not there for anyone.
 pub fn discover(dir: &Path) -> Vec<McpAccess> {
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
     let mut servers: Vec<McpAccess> = Vec::new();
-    for row in discover_rows(dir, home.as_deref(), false) {
+    let project = mcp_project_servers::read(dir, &[]);
+    let approved = |name: &str| project.of(ProjectFile::Shared).any(|s| s.name == name && s.approval == Approval::Approved);
+    for row in discover_rows(dir, home.as_deref(), false).into_iter().filter(|r| r.scope != McpScope::Project || approved(&r.name)) {
         let providers = readers(row.scope);
         match servers.iter_mut().find(|s| s.name == row.name) {
             Some(server) => {

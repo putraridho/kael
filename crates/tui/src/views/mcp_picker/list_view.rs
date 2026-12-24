@@ -37,6 +37,10 @@ impl McpPicker {
             out.push(dashed(width, &lk));
             out.extend(Self::glance(&self.servers[i], width, &lk));
         }
+        if let Some(waiting) = &self.waiting {
+            out.push(String::new());
+            out.extend(crate::render::wrap_to_width(waiting, width).iter().map(|line| lk.paint(Role::Decide, line)));
+        }
         out.push(String::new());
         out.push(keys(&[("↑↓", "move"), ("⏎", "open"), ("esc", "close"), ("/mcp add", "adds a server")], width, &lk));
         out

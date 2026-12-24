@@ -25,7 +25,7 @@ impl McpPicker {
             );
             match &p.health {
                 McpHealth::Failed(why) => line.push_str(&lk.faint(&format!(" — {}", clean(why)))),
-                McpHealth::NeedsApproval => line.push_str(&lk.faint(" — run `claude` in this folder and approve it")),
+                McpHealth::NeedsApproval => line.push_str(&lk.faint(": /mcp approve")),
                 _ => {}
             }
             out.push(fit(&line));

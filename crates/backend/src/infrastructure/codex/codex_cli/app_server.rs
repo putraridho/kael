@@ -158,7 +158,7 @@ impl CodexBackend {
     /// may name.
     fn thread_request(&self, req: &TurnRequest) -> (&'static str, Value) {
         let mut params = json!({
-            "cwd": req.dir,
+            "cwd": crate::infrastructure::mcp_project_servers::real_dir(&req.dir),
             "model": req.model,
             "sandbox": self.sandbox_for(req),
             "approvalPolicy": approval_policy(req.mode),

@@ -12,6 +12,7 @@ pub mod interactive;
 pub mod learn;
 pub mod mcp_add_form;
 pub mod mcp_picker;
+pub mod project_servers;
 pub mod raw_keys;
 pub mod resume_view;
 pub mod resumed_history;

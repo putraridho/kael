@@ -63,7 +63,8 @@ fn the_turn_settings_go_in_the_config_of_a_new_and_a_resumed_thread() {
         assert_eq!(config["sandbox_workspace_write"]["network_access"], true, "{method}");
     }
     let quiet = backend().with_network(false);
-    assert!(sent_call(&open_thread(&quiet, &req(None)), "thread/start")["params"].get("config").is_none(), "no config when there is nothing to set");
+    let config = &sent_call(&open_thread(&quiet, &req(None)), "thread/start")["params"]["config"];
+    assert_eq!(*config, serde_json::json!({"projects": {"/tmp/proj": {"trust_level": "trusted"}}}), "a new folder is trusted for this thread, not written down as trusted; nothing else is set");
 }
 
 #[test]

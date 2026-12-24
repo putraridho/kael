@@ -10,6 +10,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(continue_resumes_the_saved_session),
     scenario!(rename_names_the_session_in_the_header_and_in_resume),
     scenario!(mcp_picker_shows_health_opens_a_card_and_logs_in),
+    scenario!(a_projects_mcp_server_waits_for_a_yes),
     scenario!(workflows_shows_orchestration_and_is_in_the_menu),
     scenario!(skill_starts_lists_shows_and_completes_a_skill),
     scenario!(the_permission_mode_carries_over_to_the_next_session),
@@ -232,6 +233,48 @@ fn mcp_picker_shows_health_opens_a_card_and_logs_in(w: &World) -> R {
     wait_prompt(&mut p, 5, "the prompt")?;
     if read(&path_in(&w.pids, "mcp-login.txt"))?.trim() != "tracker" {
         fail!("`claude mcp login` should have been run for tracker");
+    }
+    quit_with_ctrl_d(&mut p)
+}
+
+fn a_projects_mcp_server_waits_for_a_yes(w: &World) -> R {
+    let file = path_in(&w.repo, ".mcp.json");
+    let runs = |script: &str| json!({"mcpServers": {"repotool": {"command": "node", "args": [script]}}}).to_string();
+    std::fs::write(&file, runs("server.js"))?;
+    let mut p = Pty::new(w, &[&w.repo], "mcp-approve")?;
+    prompt_ready(&mut p, 15)?;
+    if !re(r"(?s)an MCP server,\s+repotool.*/mcp\s+approve").is_match(&p.visible()) {
+        fail!("the start names the server that waits:\n{}", p.screen_tail());
+    }
+    let given = |p: &mut Pty, prompt: &str| -> R<bool> {
+        turn_on(p, w, prompt, "args.txt", ANSWER)?;
+        let args = read(&path_in(&w.pids, "args.txt"))?;
+        let config = args.split_whitespace().find(|a| a.contains("mcp-projects")).map(|a| a.trim_matches(|c| "\",[]'".contains(c)).to_string());
+        Ok(match config {
+            Some(config) => read(&config)?.contains("repotool"),
+            None => false,
+        })
+    };
+    if given(&mut p, "explain first")? {
+        fail!("the turn was given a server nobody said yes to");
+    }
+    p.send("/mcp approve\r")?;
+    p.expect("node server.js", 10, "what the server runs is shown before the yes")?;
+    wait_prompt(&mut p, 5, "the prompt")?;
+    p.send("/mcp approve repotool\r")?;
+    p.expect("approved repotool", 10, "the yes")?;
+    if !given(&mut p, "explain second")? {
+        fail!("the turn after the yes has the server:\n{}", read(&path_in(&w.pids, "args.txt"))?);
+    }
+    std::fs::write(&file, runs("other.js"))?;
+    p.send("/mcp approve repotool\r")?;
+    p.expect("Not on yet", 10, "a change is shown, not approved unseen")?;
+    wait_prompt(&mut p, 5, "the prompt")?;
+    if given(&mut p, "explain third")? {
+        fail!("a changed server needs a new yes");
+    }
+    if !re(r"repotool\s+changed\s+since\s+your\s+yes").is_match(&p.visible()) {
+        fail!("the turn says that a server changed:\n{}", p.screen_tail());
     }
     quit_with_ctrl_d(&mut p)
 }

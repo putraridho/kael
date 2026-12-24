@@ -419,7 +419,7 @@ impl Engine {
 
     /// The folders besides [`Engine::dir`] a turn is given: the project's own (`/add-dir`),
     /// then the session's other repositories, each once.
-    pub(super) fn extra_dirs(&self) -> Vec<PathBuf> {
+    pub fn extra_dirs(&self) -> Vec<PathBuf> {
         let mut dirs = self.remembered_rules.extra_directories(&self.dir);
         for dir in &self.session_dirs {
             if !dirs.contains(dir) {

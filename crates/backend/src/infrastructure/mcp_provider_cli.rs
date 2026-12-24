@@ -8,6 +8,7 @@ use std::process::{Command, ExitStatus};
 
 use super::mcp_discovery::McpScope;
 use super::mcp_project_file::{self, McpSpec};
+use super::mcp_project_servers::{self, Approval, ProjectFile, ProjectServer};
 use kael_shared::infrastructure::env_file;
 
 /// The provider CLI that manages `scope`'s servers (`$CLAUDE_BIN` / `$CODEX_BIN` or the
@@ -125,11 +126,9 @@ pub fn add(
     add_in(project_dir, server, spec, user.as_deref(), run)
 }
 
-/// [`add`], keeping approvals in `user` (none: the new server is still approved for Claude,
-/// but checking the folder's servers is not). The person asked for this server here, so
-/// Claude may start it without asking again. Adding one is not a reason to start the
-/// others: the folder's servers become checkable only if they already were, or this is the
-/// first.
+/// [`add`], keeping approvals in `user` (none: Kael's turns go without the new server until it
+/// is approved). The person asked for this server here, which is their yes to it; the project's
+/// others keep the approvals they had, one given to the whole file by an older Kael included.
 pub fn add_in(
     project_dir: &Path,
     server: &str,
@@ -149,11 +148,14 @@ pub fn add_in(
             Ok(Added::ClaudeLocal)
         }
         _ => {
-            let checkable = user.is_some_and(|u| super::mcp_health_check::project_trusted_by(u, project_dir)) || mcp_project_file::names(project_dir).is_empty();
+            let approved = |s: &ProjectServer| s.approval == Approval::Approved;
+            let before = mcp_project_servers::read_by(user, project_dir);
             let path = mcp_project_file::add(project_dir, server, spec)?;
             super::mcp_claude_approval::approve(project_dir, server)?;
-            if let Some(user) = user.filter(|_| checkable) {
-                super::mcp_health_check::approve_project_servers_by(user, project_dir)?;
+            if let Some(user) = user {
+                let after = mcp_project_servers::read_by(Some(user), project_dir);
+                let added = after.of(ProjectFile::Shared).filter(|s| s.name == server && s.is_in(project_dir));
+                mcp_project_servers::approve_by(user, before.servers.iter().filter(|s| approved(s)).chain(added))?;
             }
             Ok(Added::ProjectFile(path))
         }
@@ -170,7 +172,8 @@ pub fn remove(
     run: impl FnOnce(&mut Command) -> std::io::Result<ExitStatus>,
 ) -> Result<(), String> {
     if scope == McpScope::Project {
-        return mcp_project_file::remove(project_dir, server).map(drop);
+        mcp_project_file::remove(project_dir, server)?;
+        return mcp_project_servers::forget(project_dir, server);
     }
     let mut cmd = remove_command(scope, project_dir, server)?;
     let status = run(&mut cmd);
