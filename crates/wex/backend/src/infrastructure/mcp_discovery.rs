@@ -269,8 +269,7 @@ pub fn discover(project_dir: &Path, home: Option<&Path>, orchestrate_on: bool) -
     let Some(home) = home else { return rows };
     let claude_json = own_text(&home.join(".claude.json")).and_then(|c| serde_json::from_str::<ClaudeConfigFile>(&c).ok());
     if let Some(cfg) = claude_json {
-        let mut keys = super::mcp_project_servers::repository_keys(project_dir);
-        keys.push(project_dir.to_string_lossy().into_owned());
+        let keys = super::mcp_project_servers::folder_keys(project_dir);
         let projects: Vec<&ClaudeProjectConfig> = cfg.projects.iter().filter(|(folder, _)| keys.contains(folder)).map(|(_, held)| held).collect();
         let switched_off = |name: &str| projects.iter().any(|p| p.disabled.iter().any(|d| d == name));
         let mut claude_rows: Vec<McpRow> = cfg.mcp_servers.iter().map(|(name, entry)| entry.row(name.clone(), McpScope::Claude)).collect();

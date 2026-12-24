@@ -1,4 +1,4 @@
-//! An interactive view a command opened over the full screen (`/diff`, `/mcp add`,
+//! An interactive view a command opened over the full screen (`/diff`,
 //! `/skill`, `/resume`): it takes every key until it is done, then the screen is as it was.
 //! Inline there is no such view: it is dropped, and the command prints what it always did.
 

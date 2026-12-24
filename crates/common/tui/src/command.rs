@@ -3,10 +3,12 @@
 //! unit test. The names come from the one command table in [`crate::render`], which also
 //! drives `/help` and Tab completion.
 
+pub mod mcp_add;
 pub mod retired;
 pub mod typo;
 pub mod while_working;
 
+pub use mcp_add::McpAddLine;
 use typo::closest_command;
 use crate::permissions_command;
 use crate::repl::guard_commands::GuardCmd;
@@ -26,10 +28,10 @@ pub enum McpCmd {
     List,
     /// `/mcp login <server> [provider]`: without one, the first that can sign in to it.
     Login { server: String, provider: Option<String> },
-    /// `/mcp add`: the form on the full screen; with a name and a URL or a command after it, or
-    /// what a README says to paste, it adds that straight away anywhere.
-    Add(Option<String>),
-    /// `/mcp remove <server> [place]`: without a place, only a server configured in one.
+    /// `/mcp add`: the form; with a name and a URL or a command after it, or what a README says to
+    /// paste, it adds that straight away.
+    Add(Option<McpAddLine>),
+    /// `/mcp remove <server> [place]`: without a place, it asks first.
     Remove { server: String, place: Option<String> },
     /// `/mcp approve`: the project's servers that wait for a yes; `/mcp approve <server | all>`
     /// gives it.
@@ -199,12 +201,21 @@ fn usage_error(name: &str) -> Command {
 }
 
 /// What a `/mcp add` line leaves in the history file: only its first words when it may hold a
-/// key, as nobody can tell every key from a word. `None` for any other line.
+/// key, as nobody can tell every key from a word, and less when the command is mistyped. `None` for any other line.
 pub fn without_a_servers_key(line: &str) -> Option<&'static str> {
-    let (command, rest) = line.trim().split_once(char::is_whitespace)?;
-    let rest = rest.trim_start().strip_prefix("add").filter(|_| command.eq_ignore_ascii_case("/mcp"))?;
-    let harmless = kael_backend::infrastructure::mcp_new_server::named_in(rest).is_ok_and(|found| !found.iter().any(|(_, server)| server.private()));
-    (!harmless && !rest.trim().is_empty()).then_some("/mcp add")
+    let line = line.trim();
+    let (command, rest) = line.split_once(char::is_whitespace)?;
+    let is_mcp = |word: &str| word.get(..4).is_some_and(|start| start.eq_ignore_ascii_case("/mcp"));
+    if !is_mcp(command) {
+        return None;
+    }
+    let rest = rest.trim_start();
+    if command.len() > 4 || !rest.get(..3).is_some_and(|word| word.eq_ignore_ascii_case("add")) {
+        let mistyped = matches!(parse(line), Command::Invalid(_) | Command::Unknown { .. });
+        return (mistyped && rest.contains(|c: char| !c.is_ascii_alphabetic())).then_some("/mcp");
+    }
+    let rest = &rest[3..];
+    (!rest.trim().is_empty() && McpAddLine::parse(rest).map_or(true, |line| line.may_hold_a_key())).then_some("/mcp add")
 }
 
 /// A name typed whole, with the quotes one around a space may have.
@@ -375,13 +386,8 @@ pub fn parse(line: &str) -> Command {
         "/mcp" => match (arg, extra) {
             (Some("add"), false) => Command::Mcp(McpCmd::Add(None)),
             (Some("add"), true) => {
-                let rest = line[head.len()..].trim_start().strip_prefix("add").unwrap_or_default().trim();
-                let names_itself = rest.contains("://") || rest.starts_with(['{', '[', '"', '`']);
-                if names_itself || rest.contains(char::is_whitespace) {
-                    Command::Mcp(McpCmd::Add(Some(rest.to_string())))
-                } else {
-                    invalid("usage: /mcp add [<name> <url | command…>], or paste a README's JSON or `mcp add` line after it")
-                }
+                let rest = line[head.len()..].trim_start().strip_prefix("add").unwrap_or_default();
+                McpAddLine::parse(rest).map_or_else(|why| invalid(&why), |line| Command::Mcp(McpCmd::Add(Some(line))))
             }
             (None, _) | (Some("login" | "auth"), false) => Command::Mcp(McpCmd::Browse),
             (Some("list"), false) => Command::Mcp(McpCmd::List),
@@ -394,7 +400,8 @@ pub fn parse(line: &str) -> Command {
                     _ => invalid("usage: /mcp login <server> [claude | codex]"),
                 }
             }
-            (Some("remove" | "rm"), _) => match server_and_word(&line[head.len()..]) {
+            (Some("edit"), _) => invalid("Kael can't edit a server yet: delete it and add it again"),
+            (Some("remove" | "rm" | "delete"), _) => match server_and_word(&line[head.len()..]) {
                 Some((server, place @ (None | Some("project" | "claude" | "codex" | "all")))) => Command::Mcp(McpCmd::Remove { server, place: place.map(str::to_string) }),
                 _ => invalid("usage: /mcp remove <server> [project | claude | codex | all]"),
             },

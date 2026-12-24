@@ -8,7 +8,7 @@ use kael_shared::domain::sha256;
 use kael_shared::infrastructure::private_file;
 use serde_json::Value;
 
-use super::{files, repository_keys, Approval, Entries, KeptOut, ProjectFile, ProjectServers};
+use super::{files, folder_keys, repository_keys, Approval, Entries, KeptOut, ProjectFile, ProjectServers};
 
 /// Why something may bring servers of its own, and what the person can do about it.
 type Found = Option<(String, &'static str)>;
@@ -113,7 +113,7 @@ fn own_config() -> Value {
 /// Where Claude Code's own config holds `server`, as its `--scope` names them, the one in force
 /// first: `local` (only for `dir`'s repository), then `user` (for every project).
 pub(in crate::infrastructure) fn scopes_of(dir: &Path, server: &str) -> Vec<&'static str> {
-    scopes_in(&own_config(), &repository_keys(dir), server)
+    scopes_in(&own_config(), &folder_keys(dir), server)
 }
 
 pub(super) fn scopes_in(config: &Value, folders: &[String], server: &str) -> Vec<&'static str> {

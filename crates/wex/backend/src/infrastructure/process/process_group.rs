@@ -61,6 +61,22 @@ pub fn end_all() {
     }
 }
 
+/// A command that is not a turn's, told to end by [`end_all`] while this lives.
+pub(in crate::infrastructure) struct Registered(u32);
+
+impl Registered {
+    pub(in crate::infrastructure) fn new(pid: u32) -> Self {
+        running().insert(pid);
+        Self(pid)
+    }
+}
+
+impl Drop for Registered {
+    fn drop(&mut self) {
+        running().remove(&self.0);
+    }
+}
+
 /// One stopped CLI that has not ended yet, counted in [`ENDING`].
 struct Ending;
 
