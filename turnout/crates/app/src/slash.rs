@@ -54,6 +54,8 @@ pub(crate) enum Shut {
 /// The most that can be said after `/compact`, in bytes.
 const MOST_FOCUS: usize = 4_000;
 
+const NOT_PINNED: &str = "This chat isn\u{2019}t pinned.";
+
 /// What the composer's text asks of the menu.
 pub(crate) struct Asked {
     pub(crate) entries: Vec<Entry>,
@@ -85,7 +87,7 @@ impl Workspace {
                 // "/pin" does both, so "/unpin" would pin one that isn't.
                 let unpins = !name.is_empty() && !now.pinned && "unpin".starts_with(&name);
                 let is_pin = || by_name(text).is_some_and(|e| e.action == Action::Pin);
-                let not_pinned = (unpins && is_pin()).then_some("This chat isn\u{2019}t pinned.");
+                let not_pinned = (unpins && is_pin()).then_some(NOT_PINNED);
                 let named = || by_name(text).and_then(|e| unavailable(e.action, &now));
                 let named = not_pinned.or_else(named);
                 match named.or_else(|| none_yet(text, &now)) {
@@ -93,7 +95,10 @@ impl Workspace {
                     None => {
                         let (mut found, _) = matching(text, &all).unwrap_or_default();
                         found.retain(|e| !(unpins && e.action == Action::Pin));
-                        let none = found.is_empty().then(|| self.no_such(&name));
+                        let none = found.is_empty().then(|| match unpins {
+                            true => NOT_PINNED.to_owned(),
+                            false => self.no_such(&name),
+                        });
                         (found, Arg::None, none)
                     }
                 }
@@ -461,7 +466,6 @@ impl Workspace {
             )
     }
 }
-
 
 /// The name after the "/" in `text`, all of it or not.
 fn typed_name(text: &str) -> Option<&str> {

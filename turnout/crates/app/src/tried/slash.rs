@@ -516,7 +516,7 @@ fn a_row_that_is_clicked_does_it_with_the_words_and_up_brings_what_ran() -> Resu
 fn unpin_never_pins() -> Result<()> {
     let (w, _) = ready()?;
     let pinned = |w: &Tried| is(w, |w| w.pinned());
-    for (line, says) in [("/unpin", "This chat isn\u{2019}t pinned."), ("/unp", "This chat isn\u{2019}t pinned.")] {
+    for (line, says) in [("/unpin", "This chat isn\u{2019}t pinned."), ("/unp", "This chat isn\u{2019}t pinned."), ("/un", "This chat isn\u{2019}t pinned.")] {
         enters(&w, line)?;
         assert_eq!((w.typed()?.as_str(), why(&w)?.as_str(), pinned(&w)?), (line, says, false));
     }
