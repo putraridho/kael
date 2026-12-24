@@ -383,6 +383,30 @@ fn what_was_not_changed_stays_as_it_was() {
 }
 
 #[test]
+fn a_paste_into_the_values_stands_by_itself_and_the_last_of_a_name_counts() {
+    let mut f = editing(Place::Everywhere, &[(Provider::Claude, "KEY=abc MODE=fast npx srv")]);
+    press(&mut f, &[KeyCode::Tab]);
+    f.paste("KEY=new\nNEW=1\n");
+    let add = press(&mut f, &[KeyCode::Enter]).unwrap();
+    assert_eq!(add.server.values(), [("MODE", "fast"), ("KEY", "new"), ("NEW", "1")].map(|(name, value)| (name.to_string(), value.to_string())));
+    let mut f = editing(Place::Everywhere, &[(Provider::Claude, "npx srv")]);
+    press(&mut f, &[KeyCode::Home]);
+    let drawn = f.draw(77, 40, &Look::with(Style::off(), crate::render::ColorDepth::TrueColor, crate::render::look::DARK));
+    assert_eq!(drawn.cursor, Some((1, 2)), "the cursor is where typing goes");
+    f.paste(r#"{"mine": {"command": "npx", "args": ["new"], "disabledTools": ["rm"]}}"#);
+    assert!(shows(&f, "not saved with it: disabledTools"), "{:#?}", rows(&f));
+    let mut f = editing(Place::Everywhere, &[(Provider::Claude, "npx srv")]);
+    if let Some(Ok(entry)) = f.was.as_mut().map(|was| was.entries[0].1.as_mut()) {
+        entry.others = vec!["cwd".into(), "timeout".into()];
+    }
+    press(&mut f, &[KeyCode::Tab, KeyCode::Tab, KeyCode::Right, KeyCode::Char(' ')]);
+    assert!(shows(&f, "adds it to codex without its cwd and timeout"), "{:#?}", rows(&f));
+    f.field = Field::Target;
+    f.paste("https://x.example/mcp");
+    assert!(shows(&f, "changes claude and takes out cwd"), "{:#?}", rows(&f));
+}
+
+#[test]
 fn what_is_pasted_takes_the_place_of_what_was_there_but_not_its_name() {
     let mut f = editing(Place::Project, &[(Provider::Claude, "npx srv")]);
     assert_eq!(f.key(&crate::views::interactive::plain(KeyCode::Enter)), Step::Done(None), "nothing was changed");

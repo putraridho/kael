@@ -179,12 +179,13 @@ impl McpAddForm {
         let text = self.target.text();
         let values = match same_values {
             Some(pasted) => pasted.server.values().to_vec(),
-            None if self.is_url() => headers(self.values.text())?,
-            None => parse_env(self.values.text()).map_err(|e| format!("env: {e}"))?,
+            None if self.is_url() => last_of_each(headers(self.values.text())?),
+            None => last_of_each(parse_env(self.values.text()).map_err(|e| format!("env: {e}"))?),
         };
-        let server = match self.pasted_now() {
-            Some(pasted) => pasted.server.with_values(values),
-            None => mcp_new_server::typed(text, values)?,
+        let server = match (self.pasted_now(), &self.pasted) {
+            (Some(pasted), _) => pasted.server.with_values(values),
+            (None, Some(pasted)) => NewServer::typed_over(&pasted.server, text, values)?,
+            (None, None) => mcp_new_server::typed(text, values)?,
         };
         Ok(match &self.pasted {
             Some(Pasted { server: pasted, target, .. }) => NewServer { sse: self.is_url() && if speaks_sse(target) == speaks_sse(text) { pasted.sse } else { server.sse }, place: pasted.place, left_out: pasted.left_out.clone(), ..server },
@@ -481,15 +482,22 @@ impl McpAddForm {
         }
         let text = &if self.field == Field::Values && text.trim().contains('\n') { settings_of(text) } else { text.to_string() };
         let mut one_line = text.replace("\\\n", " ").split_whitespace().collect::<Vec<_>>().join(" ");
+        let after_a_hidden_one = self.was.is_some() && self.field == Field::Values && !self.open.contains(&self.field);
         self.open.push(self.field);
         if let Some(editor) = self.editor() {
-            if text.starts_with(char::is_whitespace) && !editor.before_cursor().is_empty() && !editor.before_cursor().ends_with(char::is_whitespace) {
+            if (text.starts_with(char::is_whitespace) || after_a_hidden_one) && !editor.before_cursor().is_empty() && !editor.before_cursor().ends_with(char::is_whitespace) {
                 one_line.insert(0, ' ');
             }
             editor.insert_str(&one_line);
             self.edited();
         }
     }
+}
+
+/// The values as a file can hold them: of a name that is there twice, the last one counts.
+fn last_of_each(values: Vec<(String, String)>) -> Vec<(String, String)> {
+    let is_last = |at: usize| !values[at + 1..].iter().any(|later| later.0 == values[at].0);
+    (0..values.len()).filter(|&at| is_last(at)).map(|at| values[at].clone()).collect()
 }
 
 /// `values` as the field for `server`'s holds them.

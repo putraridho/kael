@@ -10,7 +10,7 @@ mod pasted;
 mod secrets;
 
 pub(super) use config::strict as without_comments;
-pub(super) use config::{as_it_is as entry_of, matters};
+pub(super) use config::{as_it_is as entry_of, does_something};
 pub use masked::{text_without_keys, without_keys};
 pub(super) use name::suggested as suggested_name;
 pub use pasted::{is_url, named_in, read, speaks_sse, typed, Named};
@@ -64,26 +64,37 @@ impl NewServer {
         self.values().iter().any(|(_, value)| !secrets::is_a_reference(value)) || secrets::in_target(&self.spec)
     }
 
-    /// The same server, with every word and value that `old` has too as it is there: reading what a
-    /// person types fills in their home folder and writes a variable as `${NAME}`.
-    pub(super) fn keeping(&self, old: &Self) -> Self {
-        let words = |spec: &McpSpec| match spec {
-            McpSpec::Http { url } => vec![url.clone()],
-            McpSpec::Stdio { command, args, .. } => std::iter::once(command).chain(args).cloned().collect(),
-        };
-        let mut new = self.clone();
-        let mut old_words: Vec<&String> = Vec::new();
-        let of_old = words(&old.spec);
-        old_words.extend(&of_old);
-        match &mut new.spec {
-            McpSpec::Http { url } => as_before(url, &old_words),
+    /// What the person made of `old`, whose address or command is `text` now. Reading what is typed
+    /// fills in their home folder and writes a variable as `${NAME}`; what they left alone stays as
+    /// it was written.
+    pub fn typed_over(old: &Self, text: &str, values: Vec<(String, String)>) -> Result<Self, String> {
+        let left: Vec<String> = pasted::words_of(text)?.into_iter().filter(|word| old.words().contains(&word.as_str())).collect();
+        let same: Vec<(String, String)> = values.iter().filter(|value| old.values().contains(value)).cloned().collect();
+        Ok(typed(text, values)?.with(&left, &same))
+    }
+
+    /// This server with those words and values as they are written there that it has in another way.
+    fn with(mut self, words: &[String], values: &[(String, String)]) -> Self {
+        let read = |text: &str| pasted::from_home(pasted::for_claude(text));
+        let as_there = |word: &mut String| if let Some(there) = words.iter().find(|there| read(there) == *word) { word.clone_from(there) };
+        let value_as_there = |(name, value): &mut (String, String)| if let Some((_, there)) = values.iter().find(|(of, there)| of == name && read(there) == read(value)) { value.clone_from(there) };
+        match &mut self.spec {
+            McpSpec::Http { url } => as_there(url),
             McpSpec::Stdio { command, args, env } => {
-                std::iter::once(command).chain(args).for_each(|word| as_before(word, &old_words));
-                env.iter_mut().for_each(|value| value_as_before(value, old));
+                std::iter::once(command).chain(args).for_each(as_there);
+                env.iter_mut().for_each(value_as_there);
             }
         }
-        new.headers.iter_mut().for_each(|value| value_as_before(value, old));
-        new
+        self.headers.iter_mut().for_each(value_as_there);
+        self
+    }
+
+    /// Its address, or the words of its command.
+    fn words(&self) -> Vec<&str> {
+        match &self.spec {
+            McpSpec::Http { url } => vec![url],
+            McpSpec::Stdio { command, args, .. } => std::iter::once(command).chain(args).map(String::as_str).collect(),
+        }
     }
 
     /// Whether it has something that looks like a key and that `old` has not.
@@ -106,7 +117,7 @@ impl NewServer {
 
     /// The same server with these environment values or headers in place of its own.
     pub fn with_values(&self, values: Vec<(String, String)>) -> Self {
-        let values = values.into_iter().map(|(name, value)| (name, pasted::for_claude(&value))).collect();
+        let values = values.into_iter().map(|value| if self.values().contains(&value) { value } else { (value.0, pasted::for_claude(&value.1)) }).collect();
         let mut server = self.clone();
         match &mut server.spec {
             McpSpec::Http { .. } => server.headers = values,
@@ -150,19 +161,6 @@ impl NewServer {
         }
         json
     }
-}
-
-/// `word` as it stands among `old`, when it is only read in another way.
-fn as_before(word: &mut String, old: &[&String]) {
-    let read = |word: &str| pasted::from_home(pasted::for_claude(word));
-    if let Some(old) = old.iter().find(|old| read(old) == *word).filter(|_| !old.contains(&&*word)) {
-        *word = old.to_string();
-    }
-}
-
-fn value_as_before((name, value): &mut (String, String), old: &NewServer) {
-    let of_it: Vec<&String> = old.values().iter().filter(|(of, _)| of == name).map(|(_, value)| value).collect();
-    as_before(value, &of_it);
 }
 
 #[cfg(test)]

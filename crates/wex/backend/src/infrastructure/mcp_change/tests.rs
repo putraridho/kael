@@ -170,8 +170,11 @@ fn changes_a_server_in_its_home() {
         assert_eq!(entry.others, ["cwd", "disabled_tools"]);
         entry.change(&dir, "x", server, &Stop::default())
     };
-    codexs(&server(r#"{"command": "npx", "args": ["a"], "env": {"PW": "${ECRET9}"}}"#)).unwrap();
+    let typed = |text: &str, value: &str| NewServer::typed_over(&entries(Place::Everywhere)[1].server, text, vec![("PW".into(), value.into())]).unwrap();
+    codexs(&typed("npx a", "$ECRET9")).unwrap();
     assert_eq!(text("codex/config.toml"), "[mcp_servers.x]\ncommand = \"npx\"\ncwd = \"/srv\"\ndisabled_tools = [\"rm\"]\nenv = { PW = \"$ECRET9\" }\nargs = [\"a\"]\n", "what was not changed is left as it was");
+    assert!(!entries(Place::Everywhere)[1].is(&typed("npx a", "${ECRET9}")), "a variable that is written right now is a change");
+    assert_eq!(entries(Place::Everywhere)[1].loses(&server("https://x.example/mcp")), ["cwd"]);
     codexs(&server("https://x.example/mcp")).unwrap();
     assert_eq!(text("codex/config.toml"), "[mcp_servers.x]\ndisabled_tools = [\"rm\"]\nurl = \"https://x.example/mcp\"\n", "an address has no folder to run in");
     write("codex/config.toml", "[mcp_servers.x]\ncommand = \"npx\"\nenv = { A = \"${B}\" }\n");
@@ -186,9 +189,28 @@ fn changes_a_server_in_its_home() {
     let held = read(&below, Some(&home), &mcp_project_servers::read(&below, &[]), false).servers.iter().find_map(|s| s.by(Provider::Claude).cloned()).unwrap();
     let entry = Entry::read(&below, "x", &held, Place::Project).unwrap();
     assert_eq!(entry.server.target(), "npx '~/a' '$HOME/b' root");
-    entry.change(&below, "x", &server(&format!("npx {}/a ${{HOME}}/b new", home.display())), &Stop::default()).unwrap();
+    entry.change(&below, "x", &NewServer::typed_over(&entry.server, "npx '~/a' '$HOME/b' new", Vec::new()).unwrap(), &Stop::default()).unwrap();
     let config: serde_json::Value = serde_json::from_str(&text(".claude.json")).unwrap();
     assert_eq!(config, serde_json::json!({"projects": {dir.to_str().unwrap(): folder("new")}}), "it stays where it was, as it was written");
+
+    let tree = home.join("a-tree");
+    std::fs::create_dir_all(dir.join(".git/worktrees/a-tree")).unwrap();
+    std::fs::create_dir_all(&tree).unwrap();
+    std::fs::write(tree.join(".git"), format!("gitdir: {}\n", dir.join(".git/worktrees/a-tree").display())).unwrap();
+    std::fs::write(dir.join(".git/worktrees/a-tree/commondir"), "../..\n").unwrap();
+    std::fs::write(dir.join(".git/worktrees/a-tree/gitdir"), format!("{}\n", tree.join(".git").display())).unwrap();
+    for (theirs, first) in [("a-tree", "tree"), ("z-tree", "tree")] {
+        let tree = home.join(theirs);
+        if theirs != "a-tree" {
+            std::fs::rename(home.join("a-tree"), &tree).unwrap();
+        }
+        write(".claude.json", &serde_json::json!({"projects": {dir.to_str().unwrap(): folder("main"), tree.to_str().unwrap(): folder("tree")}, "cost": 0.9723907243531227}).to_string());
+        let held = read(&tree, Some(&home), &mcp_project_servers::read(&tree, &[]), false).servers.iter().find_map(|s| s.by(Provider::Claude).cloned()).unwrap();
+        let entry = Entry::read(&tree, "x", &held, Place::Project).unwrap();
+        assert!(entry.server.target().ends_with(first) && held.target.ends_with(first), "a worktree's own comes first: {held:?}");
+        entry.change(&tree, "x", &server("npx new"), &Stop::default()).unwrap();
+        assert!(text(".claude.json").contains("main") && text(".claude.json").contains("0.9723907243531227"), "{}", text(".claude.json"));
+    }
     write(".claude.json", "{}");
     write(".gemini/config/mcp_config.json", "{}");
     write(".grok/config.toml", "");

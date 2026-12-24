@@ -169,12 +169,15 @@ impl Repl {
             [_] => format!("Changing `{shown}` needs a terminal to fill in a form"),
             [_, _, ..] => format!("`{shown}` is there for all your projects and for this one: say which, as in `/mcp edit {typed} project` or `/mcp edit {typed} all`"),
             [] if of_it.is_empty() => {
-                let other = list.iter().find(|listed| listed.name == server).map(|other| if other.place == Place::Project { ": it is there for this project" } else { ": it is there for all your projects" });
-                format!("Server `{shown}` is not configured{}", if place.is_some() { other.unwrap_or(" in any provider") } else { " in any provider" })
+                match (list.iter().any(|listed| listed.name == server), place) {
+                    (true, Some(Place::Project)) => format!("`{shown}` is not there for this project, only for all your projects"),
+                    (true, Some(_)) => format!("`{shown}` is not there for all your projects, only for this one"),
+                    _ => format!("Server `{shown}` is not configured in any provider"),
+                }
             }
             [] => format!("Kael can't change `{shown}`: see where it comes from with /mcp"),
         };
-        self.mcp_changed(&[Said { done: false, text: why }]);
+        self.mcp_changed(&[Said { done: false, half: false, text: why }]);
     }
 
     /// `/mcp remove <server> [place]`: from the place that was named. Without one it asks first,
@@ -217,7 +220,7 @@ impl Repl {
             let and = if place == Some("all") { AndThen::TakeThatToo } else { AndThen::Tell };
             return self.mcp_changed(&host.change(&Change::Remove { name: server.to_string(), from, left, and }, &Stop::default()));
         };
-        self.mcp_changed(&[Said { done: false, text: why }]);
+        self.mcp_changed(&[Said { done: false, half: false, text: why }]);
     }
 
     /// `/mcp add` with nothing after it: the form; where nobody can fill it in, how to add one in
@@ -235,12 +238,12 @@ impl Repl {
         match typed.read(&host.takers()) {
             Ok(adding) => {
                 let said: Vec<Said> = adding.into_iter().flat_map(|(add, left_out)| {
-                    let left_out = left_out.into_iter().map(|text| Said { done: false, text });
+                    let left_out = left_out.into_iter().map(|text| Said { done: false, half: false, text });
                     host.change(&Change::Add(add), &Stop::default()).into_iter().chain(left_out).collect::<Vec<_>>()
                 }).collect();
                 self.mcp_changed(&said);
             }
-            Err(why) => self.mcp_changed(&[Said { done: false, text: format!("not added: {why}") }]),
+            Err(why) => self.mcp_changed(&[Said { done: false, half: false, text: format!("not added: {why}") }]),
         }
     }
 

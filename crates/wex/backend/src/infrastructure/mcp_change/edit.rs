@@ -4,17 +4,20 @@
 //!
 //! Claude Code's own config is changed here too, because it has no command for it: taking a server
 //! out and adding it again would lose it, and its key, when Kael ends in between. Claude reads the
-//! file again before each change, under the same lock file as Kael's.
+//! file again before each change, but where it can't have the lock, whose file is Kael's too, it
+//! goes on without: so Kael looks once more a moment later.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use serde_json::{Map, Value};
 
 use super::{entries, files, half, leads_out, waits, Failure, Stop};
 use crate::infrastructure::json_file::{self, Json};
 use crate::infrastructure::mcp_list::{Held, Place, Provider};
-use crate::infrastructure::mcp_new_server::{entry_of, matters, NewServer};
+use crate::infrastructure::mcp_new_server::{does_something, entry_of, NewServer};
+use crate::infrastructure::mcp_project_file::McpSpec;
 use crate::infrastructure::mcp_project_servers::{self, folder_keys, kaels_own, settings, Approval, ProjectFile};
 use crate::infrastructure::{mcp_provider_cli, toml_tables};
 
@@ -25,7 +28,13 @@ const TARGET: [&str; 7] = ["type", "transport", "command", "args", "url", "serve
 const VALUES: [&str; 7] = ["env", "environment", "env_vars", "headers", "http_headers", "env_http_headers", "bearer_token_env_var"];
 
 /// What only a command or only an address can have: it goes when one becomes the other.
-const OF_ONE_KIND: [&str; 7] = ["cwd", "headersHelper", "oauth", "oauth_resource", "scopes", "bearer_token_file", "experimental_environment"];
+const OF_ONE_KIND: [&str; 10] = [
+    "cwd", "headersHelper", "oauth", "oauth_resource", "oauth_client_id", "oauth_client_secret_env_var", "oauth_scopes", "scopes", "bearer_token_file", "experimental_environment",
+];
+
+/// How often Kael looks whether its change of Claude's config is still there, and how long after.
+const LOOKS: usize = 2;
+const A_MOMENT: Duration = Duration::from_millis(150);
 
 /// The server `name` as `held` has it, to change.
 #[derive(Debug, Clone, PartialEq)]
@@ -33,7 +42,7 @@ pub struct Entry {
     pub held: Held,
     pub place: Place,
     pub server: NewServer,
-    /// What else is set that matters where the server is added too, because it stays behind.
+    /// What else is set and does something, which another provider doesn't get.
     pub others: Vec<String>,
     /// The tables that its entry stands in.
     pub lists: Vec<String>,
@@ -43,7 +52,7 @@ impl Entry {
     /// `Err`: why Kael can't change it.
     pub fn read(dir: &Path, name: &str, held: &Held, place: Place) -> Result<Self, String> {
         let (lists, whole) = whole(dir, name, held, place)?;
-        let others = whole.iter().filter(|(key, value)| *key == "cwd" || matters(key, value)).map(|(key, _)| key.clone()).collect();
+        let others = whole.iter().filter(|(key, value)| !TARGET.contains(&key.as_str()) && !VALUES.contains(&key.as_str()) && does_something(key, value)).map(|(key, _)| key.clone()).collect();
         let reached: Map<String, Value> = whole.into_iter().filter(|(key, _)| TARGET.contains(&key.as_str()) || VALUES.contains(&key.as_str())).collect();
         let is_filled = |key: &str| reached.get(key).and_then(Value::as_object).is_some_and(|values| values.values().any(|value| value.as_str().is_some_and(|value| value.contains("${"))));
         if held.provider == Provider::Codex && (is_filled("env") || is_filled("http_headers")) {
@@ -56,8 +65,12 @@ impl Entry {
 
     /// Whether it is reached as `server` is.
     pub fn is(&self, server: &NewServer) -> bool {
-        let new = server.keeping(&self.server);
-        self.is_there(&new) && self.has_the_values(&new)
+        self.is_there(server) && self.has_the_values(server)
+    }
+
+    /// Which of its other settings go when `server` takes its place.
+    pub fn loses(&self, server: &NewServer) -> Vec<String> {
+        if is_a_url(&self.server) == is_a_url(server) { Vec::new() } else { self.others.iter().filter(|other| OF_ONE_KIND.contains(&other.as_str())).cloned().collect() }
     }
 
     fn is_there(&self, new: &NewServer) -> bool {
@@ -83,11 +96,10 @@ impl Entry {
         if let Some(why) = files::by_hand(self.held.provider, file, !shared) {
             return Some(files::shown(&why, file, dir));
         }
-        let new = server.keeping(&self.server);
-        if shared && new.adds_a_key(&self.server) {
+        if shared && server.adds_a_key(&self.server) {
             return Some(super::KEY_IN_GIT.into());
         }
-        self.entry(&new).err()
+        self.entry(server).err()
     }
 
     /// The folder of the project whose shared file it is in.
@@ -127,7 +139,13 @@ impl Entry {
         }
         let shared = [ProjectFile::Shared, ProjectFile::Codex].into_iter().find(|shared| shared.name() == self.held.provider.project_file()).zip(folder.as_deref());
         let before = shared.map(|(_, folder)| mcp_project_servers::read(folder, &[]).servers).unwrap_or_default();
-        self.write(&file, folder.is_none(), name, &server.keeping(&self.server))?;
+        self.write(&file, folder.is_none(), name, server)?;
+        for _ in 0..if self.held.provider == Provider::Claude && folder.is_none() { LOOKS } else { 0 } {
+            std::thread::sleep(A_MOMENT);
+            if now().is_ok_and(|now| now == *self) {
+                self.write(&file, true, name, server)?;
+            }
+        }
         if !now().is_ok_and(|now| now.is(server) && now.others.iter().all(|other| self.others.contains(other))) {
             return Err(half(format!("{} has it in another way than you wrote it: look it over", file.display())));
         }
@@ -140,14 +158,16 @@ impl Entry {
     }
 
     fn write(&self, file: &Path, own: bool, name: &str, new: &NewServer) -> Result<(), String> {
-        let is_a_url = |server: &NewServer| matches!(server.spec, crate::infrastructure::mcp_project_file::McpSpec::Http { .. });
         let other_kind = is_a_url(&self.server) != is_a_url(new);
         let mut keys: Vec<&str> = Vec::new();
-        for (changes, its) in [(!self.is_there(new), &TARGET), (other_kind || !self.has_the_values(new), &VALUES), (other_kind, &OF_ONE_KIND)] {
+        for (changes, its) in [(!self.is_there(new), &TARGET[..]), (other_kind || !self.has_the_values(new), &VALUES), (other_kind, &OF_ONE_KIND)] {
             keys.extend(its.iter().filter(|_| changes));
         }
         let mut entry = self.entry(new)?;
         let entry = entry.as_object_mut().ok_or("it has no settings")?;
+        if !other_kind && !is_a_url(new) {
+            keys.retain(|key| !["type", "transport"].contains(key));
+        }
         entry.retain(|key, _| keys.contains(&key.as_str()));
         if file.extension().is_some_and(|ext| ext == "toml") {
             let entry = entry.iter().map(|(key, value)| Ok((key.clone(), serde_json::to_value(value).map_err(|e| e.to_string())?))).collect::<Result<_, String>>()?;
@@ -165,6 +185,10 @@ impl Entry {
     }
 }
 
+fn is_a_url(server: &NewServer) -> bool {
+    matches!(server.spec, McpSpec::Http { .. })
+}
+
 /// All that the file of `held` has for `name`, and the tables that it stands in.
 fn whole(dir: &Path, name: &str, held: &Held, place: Place) -> Result<(Vec<String>, Map<String, Value>), String> {
     let file = held.file.as_deref().ok_or("is not in a file of yours")?;
@@ -177,9 +201,7 @@ fn whole(dir: &Path, name: &str, held: &Held, place: Place) -> Result<(Vec<Strin
     let found = match held.provider {
         Provider::Codex | Provider::Grok => at(vec!["mcp_servers".into()]),
         Provider::Claude if place == Place::Project && !shared => {
-            let keys = folder_keys(dir);
-            let folders = config["projects"].as_object().into_iter().flatten().map(|(folder, _)| folder).filter(|folder| keys.contains(folder));
-            folders.map(|folder| vec!["projects".into(), folder.clone(), "mcpServers".into()]).find_map(at)
+            folder_keys(dir).into_iter().map(|folder| vec!["projects".into(), folder, "mcpServers".into()]).find_map(at)
         }
         _ => at(vec!["mcpServers".into()]),
     };

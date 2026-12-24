@@ -79,12 +79,12 @@ impl McpHost {
             if and == AndThen::Tell {
                 for (place, held) in now.drain(..) {
                     let file = held.file.as_deref().map(|file| self.shown(file)).unwrap_or_default();
-                    said.push(Said { done: false, text: format!("{} has another {shown}, in {file} for {}, which it takes now: {}", held.provider.name(), in_place(place), if can_remove(place, &held, &self.dir) { "delete that one too, or keep it" } else { "take it out there by hand, or keep it" }) });
+                    said.push(Said { done: false, half: false, text: format!("{} has another {shown}, in {file} for {}, which it takes now: {}", held.provider.name(), in_place(place), if can_remove(place, &held, &self.dir) { "delete that one too, or keep it" } else { "take it out there by hand, or keep it" }) });
                 }
             }
         }
         if !gone.is_empty() {
-            said.insert(0, Said { done: true, text: format!("removed {shown} from {}", in_a_row(&gone)) });
+            said.insert(0, Said { done: true, half: false, text: format!("removed {shown} from {}", in_a_row(&gone)) });
         }
         said
     }
@@ -93,7 +93,7 @@ impl McpHost {
         let text = if failure.changed { format!("{provider}: {}", failure.why) } else { format!("not {what} {provider}: {}", failure.why) };
         let short = |text: String, folder: &Path, short: &str| if folder.parent().is_some() { text.replace(&format!("{}/", folder.display()), short) } else { text };
         let text = short(text, &self.dir, "");
-        Said { done: false, text: self.home.as_deref().map_or(text.clone(), |home| short(text, home, "~/")) }
+        Said { done: false, half: failure.changed, text: self.home.as_deref().map_or(text.clone(), |home| short(text, home, "~/")) }
     }
 
     /// What has come to light under this name where those that are `done` stood before it.
@@ -140,7 +140,7 @@ impl Servers for McpHost {
         let add = match change {
             Change::Remove { name, from, left, and } => {
                 let mut said = self.remove(name, from, *and, stop);
-                said.extend(left.iter().map(|held| Said { done: false, text: format!("still in {}, which Kael can't change: take it out there by hand", self.shown_in(held)) }));
+                said.extend(left.iter().map(|held| Said { done: false, half: false, text: format!("still in {}, which Kael can't change: take it out there by hand", self.shown_in(held)) }));
                 return said;
             },
             Change::Add(add) => add,
@@ -157,7 +157,7 @@ impl Servers for McpHost {
                             here if here.is_empty() => "this project's git repository".to_string(),
                             elsewhere => format!("the git repository {elsewhere}"),
                         };
-                        not.push(Said { done: false, text: format!("{} is in {whose}: its key must not be committed", self.shown(&file)) });
+                        not.push(Said { done: false, half: false, text: format!("{} is in {whose}: its key must not be committed", self.shown(&file)) });
                     }
                 }
                 Err(failure) => {
@@ -174,9 +174,9 @@ impl Servers for McpHost {
         let trust = if shared && add.providers.contains(&Provider::Grok) && to.iter().any(|to| to.starts_with("grok")) { ". Grok starts it only in a folder that you trust in Grok" } else { "" };
         let place = if shared { "this project, shared in git" } else { in_place(add.place) };
         let change = (!changed.is_empty()).then(|| {
-            Said { done: true, text: format!("changed {} for {} · {} · in {}", visible(&add.name), in_place(add.place), add.server.spec.about(), in_a_row(&changed)) }
+            Said { done: true, half: false, text: format!("changed {} for {} · {} · in {}", visible(&add.name), in_place(add.place), add.server.spec.about(), in_a_row(&changed)) }
         });
-        let done = (!to.is_empty()).then(|| Said { done: true, text: format!("added {} for {place} · {} · to {}{trust}", add.name, add.server.spec.about(), in_a_row(&to)) });
+        let done = (!to.is_empty()).then(|| Said { done: true, half: false, text: format!("added {} for {place} · {} · to {}{trust}", add.name, add.server.spec.about(), in_a_row(&to)) });
         change.into_iter().chain(done).chain(not).collect()
     }
 }

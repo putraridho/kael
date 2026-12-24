@@ -96,6 +96,8 @@ pub enum AndThen {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Said {
     pub done: bool,
+    /// It was not done as asked, but a file was changed.
+    pub half: bool,
     pub text: String,
 }
 
@@ -226,7 +228,7 @@ impl McpPicker {
         match McpAddForm::edit(self.takers(), Was { name: server.name.clone(), place: server.place, entries }) {
             Ok(form) => (self.form, self.screen) = (Some(form), Screen::Add),
             Err(why) => {
-                let said = Said { done: false, text: format!("{} {why}", server.name) };
+                let said = Said { done: false, half: false, text: format!("{} {why}", server.name) };
                 self.said.push(said);
                 self.screen = Screen::List;
             }
@@ -242,7 +244,7 @@ impl McpPicker {
     pub fn changed(&mut self, change: &Change, said: Vec<Said>, list: Vec<Listed>, around: Around) -> bool {
         (self.list, self.around) = (list, around);
         let takers = self.takers();
-        let failed = !said.iter().any(|said| said.done);
+        let failed = !said.iter().any(|said| said.done || said.half);
         let form = self.form.as_mut().filter(|_| matches!(change, Change::Add(_)));
         let again = form.is_some_and(|form| {
             if failed {

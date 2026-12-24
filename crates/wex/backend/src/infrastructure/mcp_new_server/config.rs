@@ -23,14 +23,19 @@ pub(super) const LIMITS: [&str; 9] = ["disabled", "enabled", "tools", "enabled_t
 /// How long a provider waits for the server: a first start that downloads it can need more.
 const TIMES: [&str; 4] = ["timeout", "startup_timeout_sec", "startup_timeout_ms", "tool_timeout_sec"];
 
-pub(in crate::infrastructure) fn matters(key: &str, value: &Value) -> bool {
+/// Whether a setting that says nothing of where the server is changes what it does.
+pub(in crate::infrastructure) fn does_something(key: &str, value: &Value) -> bool {
     let nothing = match value {
         Value::Bool(on) => *on == (key == "enabled"),
         Value::Array(list) => list.iter().all(|tool| tool == "*"),
         Value::Object(map) => map.is_empty(),
         _ => value.is_null(),
     };
-    (LIMITS.contains(&key) || TIMES.contains(&key)) && !nothing
+    !nothing && !["description", "name", "gallery", "source"].contains(&key)
+}
+
+fn matters(key: &str, value: &Value) -> bool {
+    (LIMITS.contains(&key) || TIMES.contains(&key)) && does_something(key, value)
 }
 
 /// The servers of a JSON text: a whole settings file, its list, or one server with or without
@@ -116,23 +121,11 @@ fn servers(value: Value) -> Result<Vec<Named>, String> {
 
 /// One entry of a provider's settings, with its texts as they stand there.
 pub(in crate::infrastructure) fn as_it_is(name: &str, entry: Map<String, Value>) -> Result<NewServer, String> {
-    let texts = |value: &Value| -> Vec<String> {
-        match value {
-            Value::Array(list) => list.iter().filter_map(Value::as_str).map(str::to_string).collect(),
-            other => other.as_str().map(str::to_string).into_iter().collect(),
-        }
-    };
+    let texts = |value: &Value| -> Vec<String> { value.as_array().map_or(std::slice::from_ref(value), Vec::as_slice).iter().filter_map(Value::as_str).map(str::to_string).collect() };
     let words: Vec<String> = ["command", "args", "url", "serverUrl", "httpUrl"].iter().filter_map(|key| entry.get(*key)).flat_map(texts).collect();
-    let values = |key: &str| entry.get(key).and_then(Value::as_object).into_iter().flatten().filter_map(|(name, value)| Some((name.clone(), value.as_str()?.to_string()))).collect::<Vec<_>>();
-    let (env, headers) = ([values("env"), values("environment")].concat(), [values("headers"), values("http_headers")].concat());
-    let read = server(name, entry)?;
-    let (command, args) = words.split_first().map(|(command, args)| (command.clone(), args.to_vec())).unwrap_or_default();
-    let spec = McpSpec::Stdio { command, args, env };
-    let old = match read.spec {
-        McpSpec::Http { .. } => NewServer { headers, ..McpSpec::Http { url: words.first().cloned().unwrap_or_default() }.into() },
-        McpSpec::Stdio { .. } => spec.into(),
-    };
-    Ok(read.keeping(&old))
+    let values = |key: &&str| entry.get(*key).and_then(Value::as_object).into_iter().flatten().filter_map(|(name, value)| Some((name.clone(), value.as_str()?.to_string()))).collect::<Vec<_>>();
+    let values: Vec<(String, String)> = ["env", "environment", "headers", "http_headers"].iter().flat_map(values).collect();
+    Ok(server(name, entry)?.with(&words, &values))
 }
 
 /// One entry. A setting that changes what runs, and that Kael cannot save, refuses it.
@@ -161,7 +154,7 @@ pub(super) fn server(name: &str, mut entry: Map<String, Value>) -> Result<NewSer
         env.extend(texts(name, "env_vars", variables)?.into_iter().map(|variable| (variable.clone(), of_the_variable(&variable))));
     }
     if let Some(key) = entry.keys().find(|key| !LEFT_OUT.contains(&key.as_str())) {
-        return Err(format!("{name} sets `{key}`, which /mcp add can't save yet: take it out and paste the rest"));
+        return Err(format!("{name} sets `{key}`, which Kael can't save yet: take it out and paste the rest"));
     }
     let left_out: Vec<String> = entry.iter().filter(|(key, value)| matters(key, value)).map(|(key, _)| key.clone()).collect();
     if let [line] = command.as_slice() {

@@ -109,7 +109,7 @@ pub(super) fn command_line<'a>(words: impl Iterator<Item = &'a String> + Clone) 
 }
 
 /// `text` split into words as a shell would. A Windows path keeps its `\`.
-fn words_of(text: &str) -> Result<Vec<String>, String> {
+pub(super) fn words_of(text: &str) -> Result<Vec<String>, String> {
     if has_a_windows_path(text) { quoted_words(text) } else { shlex::split(text).ok_or_else(|| "a quote is not closed".into()) }
 }
 

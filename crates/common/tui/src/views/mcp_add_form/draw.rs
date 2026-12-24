@@ -38,10 +38,11 @@ impl McpAddForm {
         let mut rows = vec![Row(0, top, None)];
         self.field(Field::Target, width, lk, &mut rows);
         match self.found() {
-            Some(found) if self.was.is_some() && self.pasted_now().is_some() => rows.push(Row(40, truncate_to_width(&lk.secondary(&visible(&found.spec.about())), width), None)),
             Some(found) => {
+                let as_it_was = self.was.is_some() && self.pasted_now().is_some();
                 let how = if self.pasted_now().is_some() { "✓ read what you pasted:" } else { "✓ found" };
-                rows.push(Row(40, truncate_to_width(&format!("{} {}   {}", lk.added(how), lk.ink(&self.name()), lk.secondary(&visible(&found.spec.about()))), width), None));
+                let about = lk.secondary(&visible(&found.spec.about()));
+                rows.push(Row(40, truncate_to_width(&if as_it_was { about } else { format!("{} {}   {about}", lk.added(how), lk.ink(&self.name())) }, width), None));
                 if let Some(not_saved) = found.not_saved() {
                     rows.extend(wrap_to_width(&format!("! {}", visible(&not_saved)), width).iter().enumerate().map(|(at, line)| Row(later(MORE, at), lk.decide(line), None)));
                 }
@@ -97,14 +98,14 @@ impl McpAddForm {
             rows.push(Row(30, lk.faint(&look::caps(label)), None));
         }
         let focused = self.field == field;
-        let whole = focused && (self.was.is_none() || self.open.contains(&field));
-        let shown = match field {
-            _ if whole => editor.text().to_string(),
+        let hidden = match field {
             Field::Name => self.name(),
             Field::Values if editor.text().trim().is_empty() => String::new(),
             Field::Values => self.server().map_or_else(|_| "••••".into(), |server| server.values_without_keys()),
             _ => text_without_keys(editor.text()),
         };
+        let whole = focused && (self.was.is_none() || self.open.contains(&field) || hidden == editor.text());
+        let shown = if whole { editor.text().to_string() } else { hidden };
         let before = if whole { visible(&editor.text()[..editor.cursor()]) } else if focused { visible(&shown) } else { String::new() };
         let (text, column) = look::in_view(&visible(&shown), &before, width);
         let [line, under] = look::input_line("›", &text, placeholder, width, focused, lk);
@@ -176,7 +177,8 @@ impl McpAddForm {
             let (there, new): (Vec<Provider>, Vec<Provider>) = self.ticked().into_iter().partition(|provider| has(provider).is_some());
             let other: Vec<Provider> = there.into_iter().filter(|provider| has(provider).is_some_and(|entry| !entry.is(&server))).collect();
             let old = other.iter().filter_map(has).flat_map(|entry| entry.server.values()).map(|(name, _)| visible(name)).collect::<std::collections::BTreeSet<_>>();
-            let gone: Vec<String> = old.into_iter().filter(|name| !server.values().iter().any(|(kept, _)| visible(kept) == *name)).collect();
+            let mut gone: Vec<String> = old.into_iter().filter(|name| !server.values().iter().any(|(kept, _)| visible(kept) == *name)).collect();
+            gone.extend(other.iter().filter_map(has).flat_map(|entry| entry.loses(&server)).map(|name| visible(&name)).collect::<std::collections::BTreeSet<_>>());
             if !other.is_empty() {
                 said.push(format!("changes {}{}", names(&other), if gone.is_empty() { String::new() } else { format!(" and takes out {}", in_a_row(&gone)) }));
             }

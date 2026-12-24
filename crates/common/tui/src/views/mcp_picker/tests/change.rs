@@ -2,7 +2,7 @@ use super::*;
 use crossterm::event::KeyCode;
 
 fn said(done: bool, text: &str) -> Said {
-    Said { done, text: text.into() }
+    Said { done, half: false, text: text.into() }
 }
 
 #[test]
@@ -159,6 +159,9 @@ fn a_opens_the_form_and_the_new_server_is_under_the_cursor() {
     assert!(matches!(&change, Change::Add(add) if add.name == "new" && add.providers == [Claude, Codex]), "{change:?}");
     assert!(p.changed(&change, vec![said(false, "not added to claude: why")], servers(), around(None)));
     assert!(p.draw(200, Style::off()).rows.join(" ").contains("✗ not added to claude: why"), "saved nowhere: the form stays");
+    let mut half = picker();
+    half.ask_to_add();
+    assert!(!half.changed(&change, vec![Said { half: true, ..said(false, "claude: it is in the file, but waits for your yes") }], servers(), around(None)) && half.take_said().len() == 1, "a file was changed: it is told");
     let mut list = servers();
     list.insert(1, server("new", Place::Everywhere, vec![held(Claude, "x", McpHealth::Checking)]));
     assert!(p.changed(&change, vec![said(true, "added new"), said(false, "not added to codex: why")], list.clone(), around(None)), "the next one of the paste");
