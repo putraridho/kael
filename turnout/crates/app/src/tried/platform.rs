@@ -135,8 +135,9 @@ struct Asked {
     input: Option<OnInput>,
     typing: Option<PlatformInputHandler>,
     resize: Option<OnResize>,
-    /// How wide it was made since it was opened.
+    /// How wide and how high it was made since it was opened.
     wide: Option<f32>,
+    tall: Option<f32>,
 }
 
 /// The window, as the system would hold it.
@@ -166,10 +167,16 @@ impl Screen {
 
     /// Makes the window `wide`.
     pub(super) fn widen(&self, wide: f32) {
+        self.resizes(wide, TALL);
+    }
+
+    /// Makes the window `wide` by `tall`.
+    pub(super) fn resizes(&self, wide: f32, tall: f32) {
         self.0.borrow_mut().wide = Some(wide);
+        self.0.borrow_mut().tall = Some(tall);
         let taken = self.0.borrow_mut().resize.take();
         if let Some(mut resize) = taken {
-            resize(size(px(wide), px(TALL)), 1.0);
+            resize(size(px(wide), px(tall)), 1.0);
             self.0.borrow_mut().resize.get_or_insert(resize);
         }
     }
@@ -199,7 +206,8 @@ impl HasDisplayHandle for Screen {
 impl PlatformWindow for Screen {
     fn bounds(&self) -> Bounds<Pixels> {
         let wide = self.0.borrow().wide.unwrap_or(WIDE);
-        Bounds::new(Point::default(), size(px(wide), px(TALL)))
+        let tall = self.0.borrow().tall.unwrap_or(TALL);
+        Bounds::new(Point::default(), size(px(wide), px(tall)))
     }
     fn is_maximized(&self) -> bool {
         false

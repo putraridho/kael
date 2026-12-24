@@ -173,9 +173,16 @@ fn a_model_is_picked_by_its_name_when_it_can_be_used() -> Result<()> {
         name: name.into(),
         ready,
         detail: String::new(),
+        back_ms: None,
+        guess: false,
+        set_up: ready,
     };
     w.says(engine, Update::Providers(vec![provider("claude", "Claude", true), provider("codex", "Codex", false)]));
     assert_eq!(why(&w)?, "Codex isn\u{2019}t set up here.", "it says so as it learns it");
+    let off = Provider { set_up: true, detail: "turned off in the terminal".into(), ..provider("grok", "Grok", false) };
+    w.says(engine, Update::Providers(vec![provider("claude", "Claude", true), off]));
+    enters(&w, "/model grok")?;
+    assert_eq!(why(&w)?, "Grok can\u{2019}t take a turn now: turned off in the terminal.");
     enters(&w, "/model claude")?;
     assert_eq!(is(&w, |w| w.session.pick.clone())?, Pick::Provider("claude".into()));
     assert_eq!(kept(&w, engine).map(|s| s.pick), Some(Pick::Provider("claude".into())));

@@ -154,9 +154,11 @@ impl Workspace {
             Pick::Auto => return Ok(pick),
             Pick::Provider(p) | Pick::Model { provider: p, .. } => p,
         };
-        match self.providers.iter().any(|p| p.id == *provider && p.ready) {
-            true => Ok(pick),
-            false => Err(format!("{} isn\u{2019}t set up here.", provider_name(provider))),
+        match self.providers.iter().find(|p| p.id == *provider) {
+            Some(p) if p.ready => Ok(pick),
+            // Turned off in the terminal, say, or paused after it failed.
+            Some(p) if p.set_up => Err(format!("{} can\u{2019}t take a turn now: {}.", p.name, p.detail.trim_end_matches('.'))),
+            _ => Err(format!("{} isn\u{2019}t set up here.", provider_name(provider))),
         }
     }
 

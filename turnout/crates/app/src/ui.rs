@@ -1,6 +1,8 @@
 //! Turnout's shared pieces: buttons, key caps, menus, the usage ring and bar, status dots and
 //! the +/- counts. Every screen builds from these, so a change to one shows everywhere.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
@@ -37,8 +39,11 @@ pub struct Button {
     kind: Kind,
     disabled: bool,
     tip: Option<SharedString>,
+    /// Why it is disabled.
+    why_not: Option<SharedString>,
     icon_only: bool,
     wraps: bool,
+    on_click: Option<OnClick>,
 }
 
 /// A button's fill, text colour and outline for its kind. A disabled button of any kind drops
@@ -82,8 +87,10 @@ impl Button {
             kind: Kind::Secondary,
             disabled: false,
             tip: None,
+            why_not: None,
             icon_only: false,
             wraps: false,
+            on_click: None,
         }
     }
 
@@ -123,9 +130,26 @@ impl Button {
         self
     }
 
-    /// Greyed and not clickable.
+    /// Greyed, and a press does nothing: what one does has to be given with [`Self::on_click`],
+    /// for a listener put on the element that [`Self::render`] gives hears a press either way.
+    /// [`Self::disabled_for`] also says why.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// [`Self::disabled`] while there is a reason `why`, which its tooltip then gives.
+    pub fn disabled_for(mut self, why: Option<&'static str>) -> Self {
+        self.why_not = why.map(Into::into);
+        self.disabled(why.is_some())
+    }
+
+    /// What a press does, while the button isn't disabled.
+    pub fn on_click(
+        mut self,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Box::new(on_click));
         self
     }
 
@@ -187,7 +211,17 @@ impl Button {
                 .tab_index(0)
                 .focus_visible(focus_ring);
         }
-        if let Some(tip) = self.tip.or(self.icon_only.then_some(self.label)) {
+        if let Some(on_click) = self.on_click {
+            // Also while disabled: a press that began before is over then, rather than kept for
+            // the next time the button can be pressed.
+            let disabled = self.disabled;
+            el = el.on_click(move |event, window, cx| {
+                if !disabled {
+                    on_click(event, window, cx);
+                }
+            });
+        }
+        if let Some(tip) = self.why_not.or(self.tip).or(self.icon_only.then_some(self.label)) {
             el = el.tooltip(crate::tooltip::text(tip));
         }
         el
@@ -198,10 +232,7 @@ impl Button {
 type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 /// A button on an [`AskCard`] and what a click on it does.
-pub struct Action {
-    button: Button,
-    on_click: OnClick,
-}
+pub struct Action(Button);
 
 impl Action {
     /// `button`, running `on_click` when clicked.
@@ -209,21 +240,11 @@ impl Action {
         button: Button,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        Self {
-            button,
-            on_click: Box::new(on_click),
-        }
+        Self(button.on_click(on_click))
     }
 
     fn render(self, kind: Kind, t: Type) -> Stateful<Div> {
-        let on_click = self.on_click;
-        let disabled = self.button.disabled;
-        let el = self.button.kind(kind).render(t);
-        if disabled {
-            el
-        } else {
-            el.on_click(move |e, w, cx| on_click(e, w, cx))
-        }
+        self.0.kind(kind).render(t)
     }
 }
 
@@ -354,7 +375,7 @@ impl AskCard {
             .others
             .into_iter()
             .map(|a| {
-                let kind = second(a.button.kind);
+                let kind = second(a.0.kind);
                 a.render(kind, t)
             })
             .collect();
@@ -841,15 +862,17 @@ pub fn enter(id: impl Into<ElementId>, el: Div, rise: f32) -> AnimationElement<D
 /// A side pane that slides in from its own edge (`left` or right) and back out: its width
 /// follows a spring with no bounce, so a second click halfway turns it around from where it is.
 /// Shut, there is nothing of it, or Tab would go through it unseen. `whole` tells whether
-/// something in it has the keyboard.
+/// something in it has the keyboard, and `shown` is told how much of it shows, from 0 to 1.
 pub fn slide(
     left: bool,
     id: &'static str,
     open: bool,
     width: Pixels,
     whole: &FocusHandle,
+    shown: &Rc<Cell<f32>>,
     pane: impl IntoElement + 'static,
 ) -> SpringAnimationElement<Div> {
+    let shown = shown.clone();
     div()
         .track_focus(whole)
         .flex()
@@ -862,6 +885,7 @@ pub fn slide(
             SpringAnimation::new(SpringConfig::new(500.0, 2.0 * 500f32.sqrt(), 1.0)).to(open),
             move |el, phase| {
                 let shows = phase.0.clamp(0.0, 1.0);
+                shown.set(shows);
                 el.w(width * shows).when(open || shows > 0.0, |el| el.child(pane))
             },
         )

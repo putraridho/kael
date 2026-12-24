@@ -3,13 +3,14 @@
 //! is narrow it folds away by itself and opens over the conversation from the title bar.
 
 use gpui::{div, prelude::*, Context, Div, FontWeight};
+use turnout_core::application::{PlanRow, PlanWindow, Provider};
 use turnout_core::infrastructure::engine::{now_ms, provider_name};
 
 use crate::commands::tokens;
-use crate::conversation::clock;
+use crate::conversation::{clock, limit_words, state_color, state_words};
 use crate::icon::{self, Icon};
 use crate::theme::{Palette, Radius, Type};
-use crate::ui::{counts, icon_button, pane_header, usage_bar, Button, Kind};
+use crate::ui::{counts, icon_button, pane_header, rich, usage_bar, Button, Kind};
 use crate::window::Workspace;
 
 fn fact(label: &str, value: String, t: Type) -> Div {
@@ -63,7 +64,110 @@ pub fn resets(at_ms: u64, now: u64) -> String {
     }
 }
 
+/// The section that lists the AIs.
+pub(crate) const MODELS: &str = "Models";
+
+/// What Usage shows of one AI.
+pub(crate) struct Used {
+    pub(crate) name: String,
+    /// The windows of its plan, the shorter one first.
+    pub(crate) windows: Vec<PlanWindow>,
+    /// Its limit in words, while it is past that.
+    pub(crate) limit: Option<String>,
+}
+
+/// The windows of `plan`, without the readings that no longer hold: while its AI is past a limit
+/// that is over at `back`, the window that ends then was read before it was full. With no such
+/// window any may be the one, so only a full one counts.
+fn windows(plan: PlanRow, back: Option<u64>) -> Vec<PlanWindow> {
+    /// How far apart two words on the same end may be.
+    const SAME_MS: u64 = 5 * 60_000;
+    let first = PlanWindow { window: plan.window, used: plan.used, resets_ms: plan.resets_ms };
+    let mut all: Vec<PlanWindow> = std::iter::once(first).chain(plan.other).collect();
+    // Show shorter window first (e.g. 5h before 7d / 30d).
+    all.sort_by_key(|w| window_minutes(&w.window));
+    if let Some(back) = back {
+        let ends = |w: &PlanWindow| w.resets_ms.is_some_and(|at| at.abs_diff(back) < SAME_MS);
+        let known = all.iter().any(|w| ends(w) || w.used >= 100);
+        all.retain(|w| w.used >= 100 || known && !ends(w));
+    }
+    all
+}
+
+/// "1 of 7 ready".
+fn ready_note(providers: &[Provider], now: u64) -> String {
+    let ready = providers.iter().filter(|p| p.ready && p.limited(now).is_none()).count();
+    format!("{ready} of {} ready", providers.len())
+}
+
 impl Workspace {
+    /// What Usage shows: each AI with a reading of its plan, or past its usage limit.
+    pub(crate) fn plan_rows(&self, now: u64) -> Vec<Used> {
+        let mut rows: Vec<Used> = self
+            .plans
+            .iter()
+            .filter_map(|p| p.as_of(now))
+            .map(|plan| {
+                let provider = self.providers.iter().find(|p| p.name == plan.provider);
+                Used {
+                    name: plan.provider.clone(),
+                    windows: windows(plan, provider.and_then(|p| p.limited(now))),
+                    limit: provider.and_then(|p| limit_words(p, now)),
+                }
+            })
+            .collect();
+        for p in &self.providers {
+            if let Some(limit) = limit_words(p, now).filter(|_| !rows.iter().any(|r| r.name == p.name)) {
+                rows.push(Used { name: p.name.clone(), windows: Vec::new(), limit: Some(limit) });
+            }
+        }
+        rows.sort_by(|a, b| a.name.cmp(&b.name));
+        rows
+    }
+
+    /// Where the list of AIs is among the pane's scrolled items: the header is the first, then
+    /// Usage, when it has something to show.
+    pub(crate) fn models_item(&self) -> usize {
+        1 + usize::from(!self.plan_rows(now_ms()).is_empty())
+    }
+
+    /// Every AI, and whether it can take a turn now or why not: beside its name, or under it in a
+    /// pane too narrow, `width` px, for whole words there.
+    fn models_list(&self, now: u64, width: f32, t: Type) -> Div {
+        /// The least width of the pane with a line's worth of words beside the names.
+        const BESIDE: f32 = 260.0;
+        let under = gpui::px(width) < t.len(BESIDE);
+        let mut list = div();
+        for p in &self.providers {
+            let name = div().flex_none().text_color(Palette::text2()).child(p.name.clone());
+            let color = if p.ready { Palette::text2() } else { Palette::faint() };
+            list = list.child(
+                div()
+                    .flex()
+                    .gap(t.len(8.0))
+                    .text_size(t.small())
+                    .child(div().flex_none().mt(gpui::px(1.0)).child(icon::provider(&p.id, t.icon(), color)))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .when(under, |d| d.flex_col())
+                            .when(!under, |d| d.gap(t.len(8.0)))
+                            .child(if under { name } else { name.w(t.len(76.0)) })
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .when(!under, |d| d.flex_1())
+                                    .text_color(state_color(p, now))
+                                    .child(rich(&state_words(p, now))),
+                            ),
+                    ),
+            );
+        }
+        list
+    }
+
     /// A section of the pane that folds: its name, a few muted words at the right, and its
     /// body under it while open. `open` is how it starts; a click turns it over.
     fn fold(
@@ -179,18 +283,11 @@ impl Workspace {
         // Usage: every active model's plan, with 5h and 7d windows when reported.
         // A reading whose window has reset since it came in is left out, as the engine does:
         // its share is from before the reset.
-        let plans: Vec<_> = self.plans.iter().filter_map(|p| p.as_of(now)).collect();
+        // An AI past its limit says so, and when it's back.
+        let plans = self.plan_rows(now);
         let mut usage = div();
-        for p in &plans {
-            let id = p.provider.to_lowercase();
-            let mut windows: Vec<(&str, u8, Option<u64>)> =
-                vec![(p.window.as_str(), p.used, p.resets_ms)];
-            if let Some(o) = &p.other {
-                windows.push((o.window.as_str(), o.used, o.resets_ms));
-            }
-            // Show shorter window first (e.g. 5h before 7d / 30d).
-            windows.sort_by_key(|(w, _, _)| window_minutes(w));
-
+        for Used { name, windows, limit } in &plans {
+            let id = name.to_lowercase();
             let mut block = div()
                 .flex()
                 .flex_col()
@@ -201,9 +298,13 @@ impl Workspace {
                         .items_center()
                         .gap(t.len(8.0))
                         .child(icon::provider(&id, t.icon(), Palette::text2()))
-                        .child(div().flex_1().child(p.provider.clone())),
-                );
-            for (win, used, resets_ms) in windows {
+                        .child(div().flex_1().child(name.clone())),
+                )
+                .children(limit.as_ref().map(|limit| {
+                    div().text_size(t.small()).text_color(Palette::needs_text()).child(limit.clone())
+                }));
+            for PlanWindow { window, used, resets_ms } in windows {
+                let used = *used;
                 block = block.child(
                     div()
                         .flex()
@@ -219,9 +320,9 @@ impl Workspace {
                                         .flex_1()
                                         .text_size(t.small())
                                         .text_color(Palette::muted())
-                                        .child(window_label(win)),
+                                        .child(window_label(window)),
                                 )
-                                .when_some(resets_ms, |d, at| {
+                                .when_some(*resets_ms, |d, at| {
                                     d.child(
                                         div()
                                             .text_size(t.small())
@@ -246,7 +347,20 @@ impl Workspace {
             usage = usage.child(block);
         }
         if !plans.is_empty() {
-            pane = pane.child(self.fold("Usage", true, String::new(), usage, t, cx));
+            // Folded away, it still says that a limit was reached.
+            let folded = self.folds.contains("Usage");
+            let note = match plans.iter().any(|p| p.limit.is_some()) {
+                true if folded => "limit reached".to_owned(),
+                _ => String::new(),
+            };
+            pane = pane.child(self.fold("Usage", true, note, usage, t, cx));
+        }
+
+        // Every AI, for when one is missing: what each needs before it can take a turn.
+        if !self.providers.is_empty() {
+            let list = self.models_list(now, width, t);
+            let note = ready_note(&self.providers, now);
+            pane = pane.child(self.fold(MODELS, false, note, list, t, cx));
         }
 
         // Why this model: the engine's own reason for the last turn's route, which the
@@ -364,12 +478,10 @@ impl Workspace {
                         Button::new("compact", "Compact")
                             .icon(Icon::Layers)
                             .kind(Kind::Secondary)
-                            .disabled(self.session.busy())
-                            .render(t)
-                            .tooltip(crate::tooltip::text(
-                                "Summarizes the chat; your next message starts fresh from the summary",
-                            ))
-                            .on_click(cx.listener(|this, _, _, cx| this.compact(None, cx))),
+                            .disabled_for(self.session.busy().then_some("Wait for the running turn to finish first."))
+                            .tooltip("Summarizes the chat; your next message starts fresh from the summary")
+                            .on_click(cx.listener(|this, _, _, cx| this.compact(None, cx)))
+                            .render(t),
                     ),
                 );
             let note = if self.session.context_estimated {
@@ -482,6 +594,24 @@ mod tests {
         assert_eq!(super::cost_summary(spent), "48k tokens");
         let none = Spent { turns: 2, input: 0, output: 0, unreported: 2, ms: 28_000 };
         assert_eq!(super::cost_summary(none), "2 turns");
+    }
+
+    #[test]
+    fn a_reading_from_before_the_limit_is_left_out() {
+        use super::{windows, PlanRow, PlanWindow};
+        let plan = |five, week| PlanRow {
+            provider: "Claude".into(),
+            window: "seven_day".into(),
+            used: week,
+            resets_ms: Some(90_000_000),
+            other: Some(PlanWindow { window: "five_hour".into(), used: five, resets_ms: Some(9_000_000) }),
+        };
+        let left = |plan, back| windows(plan, back).iter().map(|w| w.used).collect::<Vec<_>>();
+        assert_eq!(left(plan(84, 31), None), [84, 31], "no limit, and the shorter one first");
+        assert_eq!(left(plan(84, 31), Some(9_060_000)), [31], "the five hours are full by now");
+        assert_eq!(left(plan(84, 96), Some(90_000_000)), [84]);
+        assert!(left(plan(84, 31), Some(40_000_000)).is_empty(), "either may be full");
+        assert_eq!(left(plan(100, 31), Some(40_000_000)), [100, 31]);
     }
 
     #[test]
