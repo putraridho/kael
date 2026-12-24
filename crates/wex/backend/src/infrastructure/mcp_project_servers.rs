@@ -350,7 +350,7 @@ pub fn claude_may_list(dir: &Path) -> bool {
 /// `kael__x` could pass for a tool of `kael`.
 const KAELS_OWN: [&str; 4] = ["kael", "kaelplan", "kael-mail", "jev"];
 
-pub(super) fn kaels_own(name: &str) -> bool {
+pub(in crate::infrastructure) fn kaels_own(name: &str) -> bool {
     KAELS_OWN.iter().any(|own| name == *own || name.strip_prefix(own).is_some_and(|rest| rest.starts_with("__")))
 }
 

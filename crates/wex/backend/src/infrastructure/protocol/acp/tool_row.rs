@@ -19,6 +19,12 @@ pub(super) fn tool_row_summary(call: &Value) -> Option<String> {
     if let Some(command) = raw["command"].as_str().or(raw["CommandLine"].as_str()).filter(|c| !c.trim().is_empty()) {
         return Some(format!("Bash {}", short(command)));
     }
+    if let Some(tool) = groks_call(raw).filter(|_| call["title"] == "use_tool" || raw["variant"] == "UseTool") {
+        return Some(format!("mcp__{tool} {}", telling_arg(&raw["tool_input"]).map(short).unwrap_or_default()).trim_end().to_string());
+    }
+    if call["title"] == "use_tool" {
+        return None;
+    }
     if let Some((server, tool)) = connected_tool(raw) {
         let args = raw.get("Arguments").or_else(|| raw.get("arguments")).unwrap_or(&Value::Null);
         if matches!(server, "kael" | "jev") && tool == "delegate" {
@@ -88,6 +94,11 @@ fn telling_arg(raw: &Value) -> Option<&str> {
 pub(super) fn connected_tool(raw: &Value) -> Option<(&str, &str)> {
     let field = |keys: [&str; 3]| keys.iter().find_map(|k| raw[*k].as_str()).map(str::trim).filter(|v| !v.is_empty() && !v.contains(char::is_whitespace));
     Some((field(["ServerName", "server_name", "serverName"])?, field(["ToolName", "tool_name", "toolName"])?))
+}
+
+/// The `<server>__<tool>` that a call of Grok's `use_tool` names.
+pub(super) fn groks_call(raw: &Value) -> Option<&str> {
+    raw["tool_name"].as_str().filter(|name| name.split_once("__").is_some_and(|(server, tool)| !server.is_empty() && !tool.is_empty()) && !name.contains(char::is_whitespace))
 }
 
 /// The file a call names outside its raw input: its first `locations` entry, else the path

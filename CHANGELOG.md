@@ -10,6 +10,8 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 - **`/permissions remove` takes a folder away too.** Before, only a rule could be removed.
 - **Add and delete MCP servers from the `/mcp` list.** `a` adds one to Claude, Codex, Antigravity and Grok at once, and `d` deletes it from all of them, after it asks. A server is now saved for all your projects; choose "this project" in the form, or `/mcp add --here`, for one that only this project has. Before, `/mcp add` saved it to the project's `.mcp.json`, and only for Claude. `--in codex` adds it to one of them.
 - **Change an MCP server.** `e` in the `/mcp` list, or `/mcp edit <server>`, opens the form with what it is now. `Enter` saves the change to every provider that is ticked and leaves the server's other settings alone.
+- **Grok uses its MCP servers in Kael.** Grok started them in each turn but refused calls to those that weren't up yet, and now it waits up to 2 seconds for them. A question about one of their tools names the server and the tool, and `a` saves your yes for the next time.
+- **A prompt that names an MCP server goes to a provider that can use it.** Kael now counts Grok and what Codex has for this project. It no longer counts a server that is off, waits for your yes, or is replaced by another of the same name.
 - **What you delete stays out.** `/mcp remove` also takes your yes back, so a server that a pull brings back asks again. `/mcp remove <server> project` takes out only what this project has.
 - **`/mcp add` stops at more examples and never uses a key as a name.** `{API_KEY}` in an address or `/path/to/dir` is taken out with the cursor in its place. It also reads lines copied with their shell prompt, and names a timeout that it can't save.
 

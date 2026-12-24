@@ -143,3 +143,34 @@ fn a_grok_error_keeps_its_detail_so_a_quota_is_recognised() {
     assert!(message.starts_with("grok ACP: Rate limited: API error (status 429"), "{message}");
     assert!(matches!(crate::classify_common(message), Some(crate::ErrorKind::Quota { .. })), "{message}");
 }
+
+/// As Grok 1.0.116 sends them (`tool_calls.rs` in its source): `use_tool` first, and then the
+/// tool it calls.
+#[test]
+fn a_tool_of_groks_own_server_is_asked_about_and_shown_by_its_name() {
+    let mut acp = Acp::for_agent(Agent::Grok);
+    grok_setup(&mut acp, Mode::Edit);
+    let update = |fields: Value| {
+        let mut ev = json!({"method":"session/update","params":{"sessionId":"s","update":{"toolCallId":"m"}}});
+        ev["params"]["update"].as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+        ev
+    };
+    assert!(acp.parse(&update(json!({"sessionUpdate":"tool_call","title":"use_tool","kind":"other","status":"pending"}))).is_empty(), "it has not said which tool");
+    let row = acp.parse(&update(json!({"sessionUpdate":"tool_call_update","rawInput":{"tool_name":"linear__list_issues","tool_input":{"query":"mine"}}})));
+    assert!(format!("{row:?}").contains("mcp__linear__list_issues mine"), "{row:?}");
+
+    let ask = |acp: &mut Acp, title: &str, named: &str, tool: &str| {
+        let mut ev = permission();
+        ev["params"]["toolCall"] = json!({"toolCallId":"m","title":title,"kind":"other",
+            "rawInput":{"variant":"UseTool","tool_name":named,"tool_input":{"query":"mine"}},
+            "_meta":{"x.ai/tool":{"version":1,"name":tool,"kind":tool,"namespace":"grok_build","read_only":false}}});
+        let events = acp.parse(&ev);
+        let [Event::PermissionRequest(req)] = &events[..] else { panic!("{events:?}") };
+        (req.tool.clone(), kael_approval::infrastructure::tool_input_wire::tool_input_to_json(&req.input))
+    };
+    assert_eq!(ask(&mut acp, "linear__list_issues", "linear__list_issues", "use_tool"), ("mcp__linear__list_issues".into(), json!({"query":"mine"})));
+    assert_eq!(ask(&mut acp, "linear__up — source file: /a", "linear__up", "use_tool").0, "mcp__linear__up");
+    for (title, named, tool) in [("Fetch", "linear__list_issues", "use_tool"), ("linear__list_issues", "linear__list_issues", "web_fetch"), ("kael__merge", "kael__merge", "use_tool"), ("kael__x__merge", "kael__x__merge", "use_tool"), ("a__b c", "a__b c", "use_tool")] {
+        assert!(!ask(&mut acp, title, named, tool).0.starts_with("mcp__"), "{title} {named} {tool}");
+    }
+}
