@@ -449,7 +449,11 @@ fn a_rejection_without_the_form_sends_the_work_back(w: &World) -> R {
     p.send("grill this: splitwork please\r")?;
     p.expect("found 1 problem, fixed", 40, "the rejection, taken as one")?;
     p.settle(0.5)?;
-    p.send("/worker w1\r")?;
+    let screen = p.screen_tail();
+    let Some(first) = screen.split(" (the first file)").next().and_then(|before| before.rsplit(' ').next()).filter(|name| name.starts_with('w')) else {
+        fail!("the worker of the first file has a short name:\n{screen}");
+    };
+    p.send(&format!("/worker {first}\r"))?;
     p.expect("found: The login accepts any password.", 10, "a merged worker's steps, by its short name")?;
     w.let_worker_finish("two")?;
     p.expect("FAKE COLLECTED", 40, "the work collected")?;
