@@ -175,7 +175,7 @@ mod tests {
     }
 
     #[test]
-    fn skill_completes_its_words_and_the_skills() {
+    fn skill_completes_the_skills() {
         assert_eq!(replacements("/skill "), ["db"]);
         assert_eq!(replacements("/skill d"), ["db"]);
     }

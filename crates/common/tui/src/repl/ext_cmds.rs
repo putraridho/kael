@@ -7,7 +7,7 @@ use crate::repl::session::{Flow, Io, Repl};
 use kael_approval::application::extension_hooks as hooks;
 use kael_approval::application::extension_hooks::Hooks;
 use kael_approval::application::extension_library as library;
-use kael_approval::application::extension_library::{Invocation, Kind, Library};
+use kael_approval::application::extension_library::{Entry, Invocation, Kind, Library};
 use kael_approval::application::extension_market as market;
 use crate::render::extension_view as view;
 use crate::repl::skill_host::Skills;
@@ -222,9 +222,14 @@ impl Repl {
                 runtime: tokio::runtime::Handle::current(),
             };
             match self.console.view(SkillScreen::open(Box::new(host), door).saying(said.take())).flatten() {
-                Some(Leave::Run { name, more }) => {
+                Some(Leave::Run { skill, more }) => {
                     let lib = Library::discover(&self.ext_places(), &crate::render::command_names());
-                    let Some(entry) = lib.find(&name) else { return Flow::Continue };
+                    let same = |e: &&Entry| e.path == skill.file && e.steps.first().is_some_and(|s| s.body == skill.body);
+                    let Some(entry) = lib.find(&skill.name).filter(same) else {
+                        said = Some(Err("it changed on disk while you read it, so it did not run".into()));
+                        door = Door::Skill(skill.name);
+                        continue;
+                    };
                     let run = entry.invoke(&more);
                     if !self.console.is_beside() {
                         let lk = Look::new(self.out_style());
@@ -232,9 +237,9 @@ impl Repl {
                     }
                     return self.run_invocation(run, io).await;
                 }
-                Some(Leave::Edit { name, file }) => {
+                Some(Leave::Edit(file)) => {
                     said = self.console.with_terminal(|| crate::app::host::editor::edit_file(&file)).err().map(Err);
-                    door = Door::Skill(name);
+                    door = Door::File(file);
                 }
                 None => return Flow::Continue,
             }
@@ -248,8 +253,8 @@ impl Repl {
         if self.engine.guards_and_settings().0.privacy.local_only() {
             return self.console.out(&failed("local-only privacy is on: cannot browse skills.sh", &lk));
         }
-        if query.as_ref().is_some_and(|q| q.chars().count() < 2) {
-            return self.console.out(&format!("{} {}", lk.faint("usage:"), lk.ink("/skill add [search of two or more letters]")));
+        if query.as_ref().map_or(!skills_registry::browsing_enabled(), |q| q.chars().count() < 2) {
+            return self.console.out(&format!("{} {}", lk.faint("usage:"), lk.ink("/skill add <search of two or more letters>")));
         }
         let client = skills_registry::client();
         let listed = match &query {

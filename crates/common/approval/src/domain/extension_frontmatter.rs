@@ -55,7 +55,8 @@ pub fn parse(text: &str) -> Result<Document, String> {
             closed = true;
             break;
         }
-        let Some((key, value)) = line.split_once(':') else { continue };
+        // An indented line belongs to the key above it (`metadata:`), which is not one of these.
+        let Some((key, value)) = line.split_once(':').filter(|_| !line.starts_with([' ', '\t'])) else { continue };
         let mut value = unquote(value).to_string();
         if matches!(value.as_str(), ">" | ">-" | ">+" | "|" | "|-" | "|+") {
             let mut folded: Vec<&str> = Vec::new();
@@ -96,6 +97,8 @@ mod tests {
         let d = parse("---\r\ndescription: |\r\n  One.\r\n\r\n  Two.\r\n---\r\nDo it.").unwrap();
         assert_eq!((d.meta.description.as_str(), d.body.as_str()), ("One.  Two.", "Do it."));
         assert_eq!(parse("---\ndescription: >\n---\nDo it.").unwrap().body, "Do it.");
+        let d = parse("---\ndescription: Mine\nmetadata:\n  description: other\n  mode: fast\n---\nDo it.").unwrap();
+        assert_eq!(d.meta, Meta { description: "Mine".into(), ..Meta::default() });
     }
 
     #[test]

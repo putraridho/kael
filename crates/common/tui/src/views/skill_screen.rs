@@ -6,7 +6,7 @@
 //! ━━ SKILLS ─────────────────────────────────────── 2 skills
 //! A skill is a saved how-to that the AI follows when you run it.
 //!
-//! › type to find one
+//! › search your skills
 //! ──────────────────────────────────────────────────────────
 //!   + Find more on skills.sh
 //!   + Write your own
@@ -21,13 +21,13 @@
 //! The files and the network are behind [`SkillHost`], so the screen is unit-tested like every
 //! view. What the network answers is taken in on the front's ticks ([`Interactive::poll`]).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use kael_approval::application::extension_library::SkillTarget;
 use kael_approval::domain::extension_frontmatter::{self as frontmatter, Document};
 use kael_backend::infrastructure::skills_registry::{Skill, SkillFile};
@@ -59,20 +59,15 @@ pub struct SkillItem {
     pub off: bool,
     /// An extension brought it, so it can only be turned off.
     pub from_extension: bool,
-}
-
-/// The skills there are, and why some files are not among them.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Shelf {
-    pub skills: Vec<SkillItem>,
-    pub problems: Vec<String>,
+    /// Why its file cannot be run as it is.
+    pub broken: Option<String>,
 }
 
 pub type Answer<T> = Receiver<Result<T, String>>;
 
 /// What the screen asks of the session: the skills on disk, skills.sh and GitHub.
 pub trait SkillHost: Send {
-    fn shelf(&self) -> Shelf;
+    fn shelf(&self) -> Vec<SkillItem>;
     /// Why skills.sh is out of reach whatever is typed (local-only privacy).
     fn closed(&self) -> Option<String>;
     /// Search skills.sh; no text asks for the most installed, `None` when those are not to be listed.
@@ -85,7 +80,14 @@ pub trait SkillHost: Send {
     fn add(&self, target: SkillTarget, name: &str, files: &[SkillFile]) -> Result<(), String>;
     fn write(&self, target: SkillTarget, name: &str, text: &str) -> Result<(), String>;
     fn turn(&self, name: &str, on: bool) -> Result<(), String>;
-    fn delete(&self, name: &str) -> Result<(), String>;
+    /// What deleting the skill with this file takes away, in a sentence.
+    fn deletes(&self, file: &Path) -> String;
+    fn delete(&self, file: &Path) -> Result<(), String>;
+    /// The program that Edit opens.
+    fn editor(&self) -> String;
+    /// The name and text of the skill being written when the screen was last closed.
+    fn draft(&self) -> (String, String);
+    fn keep_draft(&self, name: &str, text: &str);
 }
 
 /// Where the screen opens.
@@ -99,14 +101,17 @@ pub enum Door {
     Write { name: String, text: String },
     /// One skill's page; the person's skills when there is none of this name.
     Skill(String),
+    /// The page of the skill with this file, also when it cannot be run.
+    File(PathBuf),
 }
 
 /// What the session does once the screen has closed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Leave {
-    Run { name: String, more: String },
-    /// Open its file in the editor, then come back to its page.
-    Edit { name: String, file: PathBuf },
+    /// Run the skill as it was shown, with what the person added.
+    Run { skill: Box<SkillItem>, more: String },
+    /// Open this file in the editor, then come back to its page.
+    Edit(PathBuf),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,8 +120,9 @@ enum Page {
     Find,
     /// A skill of skills.sh, to read before it is added.
     Offer(Skill),
-    Skill(String),
-    Delete(String),
+    /// One of the person's skills, by its file: a name can be in more than one folder.
+    Skill(PathBuf),
+    Delete(PathBuf),
     Write,
 }
 
@@ -137,9 +143,13 @@ enum Act {
 const DOORS: usize = 2;
 /// How long typing rests before skills.sh is asked.
 const REST: Duration = Duration::from_millis(250);
-/// How long a page with buttons stands before Enter presses one: an Enter meant for the page
-/// before it, or held down, must not add or run what nobody has seen.
+/// How long a page with buttons stands before Enter presses one, so that an Enter meant for the
+/// page before it does nothing.
 const SEEN: Duration = Duration::from_millis(250);
+/// The same once a skill of someone else has come, or a button has just been pressed: longer
+/// than a key held down takes to repeat, and each early Enter starts it again. A held Enter
+/// then never adds or runs what nobody has read.
+const LET_GO: Duration = Duration::from_millis(800);
 /// The fewest letters skills.sh searches for.
 const FEWEST: usize = 2;
 
@@ -158,36 +168,63 @@ struct Find {
     error: Option<String>,
 }
 
+/// A skill of skills.sh as it was read, or why Kael cannot use it.
+struct Offered {
+    files: Vec<SkillFile>,
+    says: Result<Document, String>,
+}
+
+impl Offered {
+    fn new(files: Vec<SkillFile>) -> Self {
+        let text = files.iter().find(|f| f.path == "SKILL.md").map_or("", |f| f.contents.as_str());
+        let says = frontmatter::parse(text).and_then(|doc| if doc.body.is_empty() { Err("it has no text".to_string()) } else { Ok(doc) });
+        Self { files, says }
+    }
+}
+
 pub struct SkillScreen {
     host: Box<dyn SkillHost>,
-    shelf: Shelf,
+    shelf: Vec<SkillItem>,
     /// The page shown last, and the ones Esc goes back to.
     pages: Vec<Page>,
     filter: Editor,
     cursor: ListCursor,
     find: Find,
     /// What was read of the skills of skills.sh, by source and name.
-    read: HashMap<(String, String), Vec<SkillFile>>,
+    read: HashMap<(String, String), Offered>,
+    /// Why the one shown cannot be added.
+    refused: Option<String>,
     reading: Option<Answer<Vec<SkillFile>>>,
     read_error: Option<String>,
     /// What the person adds when they run a skill.
     more: Editor,
     name: Editor,
     text: Editor,
+    /// What is wrong with the name.
+    name_wrong: Option<String>,
     /// Which part of the new skill is being filled in: its name, its text, the buttons.
     field: usize,
     button: usize,
     scroll: Cell<usize>,
-    /// When what the buttons are about last changed.
-    changed: Option<Instant>,
+    /// The text of the page in rows of this width, so a long one is wrapped once.
+    rows: RefCell<Option<(usize, Vec<String>)>>,
+    /// Whether some of that text is on the screen.
+    legible: Cell<bool>,
+    /// Since when, and for how long, Enter presses no button.
+    guard: Option<(Instant, Duration)>,
     /// The outcome of the last button.
     said: Option<Result<String, String>>,
 }
 
-/// A name as it can be typed after a slash, from what the person wrote.
-fn as_name(typed: &str) -> String {
-    let dashed: String = typed.trim().to_lowercase().chars().map(|c| if c.is_whitespace() { '-' } else { c }).collect();
-    dashed.chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_')).collect()
+/// A name as it can be typed after a slash, from what the person wrote: spaces become dashes
+/// and marks go. A letter that a name cannot have is not dropped in silence.
+fn as_name(typed: &str) -> Result<String, String> {
+    if typed.chars().any(|c| c.is_alphanumeric() && !c.is_ascii()) {
+        return Err("use a to z, digits, - and _ in the name".into());
+    }
+    let words = typed.split_whitespace().collect::<Vec<_>>().join("-").to_ascii_lowercase();
+    let name: String = words.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).collect();
+    if name.is_empty() { Err("give it a name first".into()) } else { Ok(name) }
 }
 
 /// How a place is called in `added …`, `saved …`.
@@ -205,6 +242,7 @@ fn key_of(skill: &Skill) -> (String, String) {
 impl SkillScreen {
     pub fn open(host: Box<dyn SkillHost>, door: Door) -> Self {
         let shelf = host.shelf();
+        let (name, text) = host.draft();
         let mut screen = Self {
             host,
             shelf,
@@ -213,27 +251,39 @@ impl SkillScreen {
             cursor: ListCursor::default(),
             find: Find::default(),
             read: HashMap::new(),
+            refused: None,
             reading: None,
             read_error: None,
             more: Editor::default(),
             name: Editor::default(),
             text: Editor::default(),
+            name_wrong: None,
             field: 0,
             button: 0,
             scroll: Cell::new(0),
-            changed: None,
+            rows: RefCell::new(None),
+            legible: Cell::new(false),
+            guard: None,
             said: None,
         };
+        screen.name.set(&name);
+        screen.text.set(&text);
         match door {
             Door::Home(text) => screen.filter.set(&text),
             Door::Find(text) => screen.go_find(&text),
             Door::Write { name, text } => {
-                screen.go(Page::Write);
-                screen.name.set(&name);
-                screen.text.set(&text);
+                if !name.is_empty() {
+                    screen.name.set(&name);
+                    screen.text.set(&text);
+                }
+                screen.go_write();
             }
-            Door::Skill(name) if screen.skill(&name).is_some() => screen.go(Page::Skill(name)),
-            Door::Skill(name) => screen.filter.set(&name),
+            Door::Skill(name) => match screen.shelf.iter().find(|s| s.name == name) {
+                Some(s) => screen.go(Page::Skill(s.file.clone())),
+                None => screen.filter.set(&name),
+            },
+            Door::File(file) if screen.skill(&file).is_some() => screen.go(Page::Skill(file)),
+            Door::File(_) => {}
         }
         screen.home_cursor();
         screen
@@ -249,8 +299,18 @@ impl SkillScreen {
         self.pages.last().unwrap_or(&Page::Home)
     }
 
-    fn skill(&self, name: &str) -> Option<&SkillItem> {
-        self.shelf.skills.iter().find(|s| s.name == name)
+    fn skill(&self, file: &Path) -> Option<&SkillItem> {
+        self.shelf.iter().find(|s| s.file == file)
+    }
+
+    fn has(&self, name: &str) -> bool {
+        self.shelf.iter().any(|s| s.name == name)
+    }
+
+    /// The name of the skill being written, when some of it is there.
+    fn draft(&self) -> Option<&str> {
+        let name = self.name.text().trim();
+        (!name.is_empty() || !self.text.text().trim().is_empty()).then_some(if name.is_empty() { "no name yet" } else { name })
     }
 
     /// The person's skills that match the filter: every word is in the name, the description or
@@ -261,7 +321,7 @@ impl SkillScreen {
             let hay = format!("{} {} {}", s.name, s.description, s.from).to_lowercase();
             words.iter().all(|w| hay.contains(w))
         };
-        self.shelf.skills.iter().filter(matches).collect()
+        self.shelf.iter().filter(matches).collect()
     }
 
     /// The first skill that matches, or the way to skills.sh when none does.
@@ -277,7 +337,8 @@ impl SkillScreen {
     fn fresh_page(&mut self) {
         self.button = 0;
         self.scroll.set(0);
-        self.changed = Some(Instant::now());
+        self.guard = Some((Instant::now(), SEEN));
+        self.rows.replace(None);
         self.said = None;
         self.more.take();
     }
@@ -323,7 +384,22 @@ impl SkillScreen {
         self.find.asked = answer.map(|a| (text, a));
     }
 
+    fn go_write(&mut self) {
+        self.go(Page::Write);
+        self.field = 0;
+        self.check_name();
+    }
+
+    fn check_name(&mut self) {
+        self.name_wrong = match as_name(self.name.text()) {
+            _ if self.name.text().trim().is_empty() => None,
+            Ok(name) => self.host.taken(&name),
+            Err(why) => Some(why),
+        };
+    }
+
     fn go_offer(&mut self, skill: Skill) {
+        self.refused = self.host.taken(&skill.skill_id);
         self.go(Page::Offer(skill));
         self.read_offer();
     }
@@ -336,16 +412,9 @@ impl SkillScreen {
         };
     }
 
-    /// What a skill of skills.sh says, once it is read; the error is why Kael cannot use it.
-    fn offered(&self, skill: &Skill) -> Option<Result<Document, String>> {
-        let files = self.read.get(&key_of(skill))?;
-        let text = files.iter().find(|f| f.path == "SKILL.md").map_or("", |f| f.contents.as_str());
-        Some(frontmatter::parse(text).and_then(|doc| if doc.body.is_empty() { Err("it has no text".to_string()) } else { Ok(doc) }))
-    }
-
     /// Why a skill that was read cannot be added.
-    fn refused(&self, skill: &Skill) -> Option<String> {
-        self.host.taken(&skill.skill_id).or_else(|| self.offered(skill)?.err().map(|e| format!("Kael can't use this skill: {e}")))
+    fn refused(&self, offered: &Offered) -> Option<String> {
+        self.refused.clone().or_else(|| offered.says.as_ref().err().map(|e| format!("Kael can't use this skill: {e}")))
     }
 
     /// The buttons of the page, the first one chosen when it opens.
@@ -355,17 +424,18 @@ impl SkillScreen {
             own.into_iter().chain([act(SkillTarget::Project)]).collect()
         };
         match self.page() {
-            Page::Skill(name) => match self.skill(name) {
+            Page::Skill(file) => match self.skill(file) {
                 Some(s) => {
-                    let first = if s.off { vec![Act::Turn(true)] } else { vec![Act::Run] };
+                    let runs = !s.off && s.broken.is_none();
+                    let first = if s.off { vec![Act::Turn(true)] } else if runs { vec![Act::Run] } else { vec![] };
                     let own = if s.from_extension { vec![] } else { vec![Act::Edit] };
-                    let off = if s.off { vec![] } else { vec![Act::Turn(false)] };
+                    let off = if runs { vec![Act::Turn(false)] } else { vec![] };
                     let delete = if s.from_extension { vec![] } else { vec![Act::AskDelete] };
                     [first, own, off, delete].concat()
                 }
                 None => Vec::new(),
             },
-            Page::Offer(skill) if self.offered(skill).is_some() && self.refused(skill).is_none() => both(Act::Add),
+            Page::Offer(skill) if self.read.get(&key_of(skill)).is_some_and(|o| self.refused(o).is_none()) => both(Act::Add),
             Page::Delete(_) => vec![Act::Keep, Act::Delete],
             Page::Write => both(Act::Save),
             _ => Vec::new(),
@@ -373,52 +443,72 @@ impl SkillScreen {
     }
 
     fn press(&mut self) -> Step<Option<Leave>> {
+        let step = self.act();
+        self.guard = Some((Instant::now(), LET_GO));
+        step
+    }
+
+    fn act(&mut self) -> Step<Option<Leave>> {
         let Some(act) = self.buttons().get(self.button).copied() else { return Step::Stay };
         match (act, self.page().clone()) {
-            (Act::Run, Page::Skill(name)) => return Step::Done(Some(Leave::Run { name, more: self.more.text().trim().to_string() })),
-            (Act::Edit, Page::Skill(name)) => {
-                if let Some(s) = self.skill(&name) {
-                    return Step::Done(Some(Leave::Edit { file: s.file.clone(), name }));
-                }
+            (Act::Run, Page::Skill(file)) => {
+                let run = |s: &SkillItem| Leave::Run { skill: Box::new(s.clone()), more: self.more.text().trim().to_string() };
+                return self.skill(&file).map(run).map_or(Step::Stay, |leave| Step::Done(Some(leave)));
             }
-            (Act::Turn(on), Page::Skill(name)) => {
+            (Act::Edit, Page::Skill(file)) => return Step::Done(Some(Leave::Edit(file))),
+            (Act::Turn(on), Page::Skill(file)) => {
+                let name = self.skill(&file).map(|s| s.name.clone()).unwrap_or_default();
                 let done = self.host.turn(&name, on);
                 self.shelf = self.host.shelf();
+                self.rows.replace(None);
                 self.button = 0;
-                self.changed = Some(Instant::now());
-                self.said = Some(done.map(|()| format!("turned {} in all your projects", if on { "on" } else { "off" })));
+                self.said = Some(done.map(|()| format!("turned {}", if on { "on" } else { "off" })));
+                if self.skill(&file).is_none() {
+                    self.pages.pop();
+                    self.home_cursor();
+                    self.said = Some(Err(format!("{name} is not there any more")));
+                }
             }
-            (Act::AskDelete, Page::Skill(name)) => self.go(Page::Delete(name)),
+            (Act::AskDelete, Page::Skill(file)) => self.go(Page::Delete(file)),
             (Act::Keep, _) => return self.back(),
-            (Act::Delete, Page::Delete(name)) => match self.host.delete(&name) {
+            (Act::Delete, Page::Delete(file)) => match self.host.delete(&file) {
                 Ok(()) => {
+                    let name = self.skill(&file).map(|s| s.name.clone()).unwrap_or_default();
                     self.pages.truncate(self.pages.len() - 2);
                     self.settled(format!("deleted {name}"));
                 }
                 Err(e) => self.said = Some(Err(e)),
             },
+            (Act::Add(_), Page::Offer(_)) if !self.legible.get() => self.said = Some(Err("make the window taller first, so you can read it".into())),
             (Act::Add(target), Page::Offer(skill)) => {
-                let files = self.read.get(&key_of(&skill)).cloned().unwrap_or_default();
-                self.kept(self.host.add(target, &skill.skill_id, &files), &skill.skill_id, format!("added {}", place(target)));
+                let files = self.read.get(&key_of(&skill)).map(|o| o.files.as_slice()).unwrap_or_default();
+                let added = self.host.add(target, &skill.skill_id, files);
+                self.kept(added, &skill.skill_id, format!("added {}", place(target)));
             }
             (Act::Save(target), Page::Write) => {
-                let name = as_name(self.name.text());
-                let saved = self.new_name(&name).and_then(|()| match self.text.text().trim() {
-                    "" => Err("say what the AI should do first".to_string()),
-                    text => self.host.write(target, &name, text),
-                });
-                self.kept(saved, &name, format!("saved {}", place(target)));
+                let named = as_name(self.name.text()).and_then(|name| self.host.taken(&name).map_or(Ok(name), Err));
+                match named {
+                    Err(why) => {
+                        self.field = 0;
+                        self.said = Some(Err(why));
+                    }
+                    Ok(_) if self.text.text().trim().is_empty() => {
+                        self.field = 1;
+                        self.said = Some(Err("say what the AI should do first".into()));
+                    }
+                    Ok(name) => {
+                        let saved = self.host.write(target, &name, self.text.text().trim());
+                        if saved.is_ok() {
+                            self.name.take();
+                            self.text.take();
+                        }
+                        self.kept(saved, &name, format!("saved {}", place(target)));
+                    }
+                }
             }
             _ => {}
         }
         Step::Stay
-    }
-
-    fn new_name(&self, name: &str) -> Result<(), String> {
-        match name {
-            "" => Err("give it a name first".into()),
-            _ => self.host.taken(name).map_or(Ok(()), Err),
-        }
     }
 
     /// A new skill is on disk (or not): its own page takes the place of the one it came from.
@@ -429,12 +519,9 @@ impl SkillScreen {
         }
         self.pages.pop();
         self.settled(said);
-        if self.skill(name).is_some() {
-            self.pages.push(Page::Skill(name.to_string()));
+        if let Some(file) = self.shelf.iter().find(|s| s.name == name).map(|s| s.file.clone()) {
+            self.pages.push(Page::Skill(file));
         }
-        self.name.take();
-        self.text.take();
-        self.field = 0;
     }
 
     /// The skills changed: read them again and say what happened.
@@ -452,14 +539,14 @@ impl SkillScreen {
         }
         if k.code == KeyCode::Enter {
             match self.cursor.selected {
-                0 => self.go_find(&self.filter.text().trim().to_string()),
-                1 => {
-                    self.go(Page::Write);
-                    self.field = 0;
+                0 => {
+                    let typed = self.filter.text().trim().to_string();
+                    self.go_find(&typed);
                 }
+                1 => self.go_write(),
                 n => {
-                    if let Some(name) = self.visible().get(n - DOORS).map(|s| s.name.clone()) {
-                        self.go(Page::Skill(name));
+                    if let Some(file) = self.visible().get(n - DOORS).map(|s| s.file.clone()) {
+                        self.go(Page::Skill(file));
                     }
                 }
             }
@@ -474,14 +561,25 @@ impl SkillScreen {
             return;
         }
         if k.code == KeyCode::Enter {
-            if self.find.error.is_some() {
+            // What is listed answers older words until skills.sh has answered these.
+            if self.find.error.is_some() || self.find.typed.is_some() {
                 self.ask();
+            } else if self.find.asked.is_some() {
             } else if let Some(skill) = self.find.found.get(self.find.cursor.selected).cloned() {
                 self.go_offer(skill);
             }
         } else if field_key(&mut self.find.text, k) {
             self.find.typed = Some(Instant::now());
         }
+    }
+
+    /// Whether this Enter came before the page could be read ([`SEEN`], [`LET_GO`]).
+    fn too_soon(&mut self) -> bool {
+        let soon = self.guard.is_some_and(|(at, long)| at.elapsed() < long);
+        if soon && self.guard.is_some_and(|(_, long)| long == LET_GO) {
+            self.guard = Some((Instant::now(), LET_GO));
+        }
+        soon
     }
 
     /// The keys of a page with a text to read and buttons under it.
@@ -497,7 +595,7 @@ impl SkillScreen {
             KeyCode::End => self.scroll.set(usize::MAX),
             KeyCode::Left | KeyCode::BackTab => self.button = self.button.saturating_sub(1),
             KeyCode::Right | KeyCode::Tab => self.button = (self.button + 1).min(buttons.saturating_sub(1)),
-            KeyCode::Enter if self.changed.is_some_and(|at| at.elapsed() < SEEN) => {}
+            KeyCode::Enter if self.too_soon() => {}
             KeyCode::Enter if self.read_error.is_some() && matches!(self.page(), Page::Offer(_)) => self.read_offer(),
             KeyCode::Enter => return self.press(),
             _ if self.takes_more() => {
@@ -510,12 +608,13 @@ impl SkillScreen {
 
     /// Whether the page has a line for what the person adds to the skill.
     fn takes_more(&self) -> bool {
-        matches!(self.page(), Page::Skill(name) if self.skill(name).is_some_and(|s| !s.off))
+        matches!(self.page(), Page::Skill(file) if self.skill(file).is_some_and(|s| !s.off && s.broken.is_none()))
     }
 
     fn write_key(&mut self, k: &KeyEvent) -> Step<Option<Leave>> {
         const BUTTONS: usize = 2;
         match k.code {
+            KeyCode::Enter if self.field == 1 && k.modifiers.intersects(KeyModifiers::ALT | KeyModifiers::SHIFT) => self.text.insert_char('\n'),
             KeyCode::Enter if self.field == BUTTONS => return self.press(),
             KeyCode::Enter | KeyCode::Down | KeyCode::Tab => self.field = (self.field + 1).min(BUTTONS),
             KeyCode::Up | KeyCode::BackTab => self.field = self.field.saturating_sub(1),
@@ -525,6 +624,7 @@ impl SkillScreen {
                 let field = if self.field == 0 { &mut self.name } else { &mut self.text };
                 if self.field < BUTTONS && field_key(field, k) {
                     self.said = None;
+                    self.check_name();
                 }
             }
         }
@@ -532,10 +632,8 @@ impl SkillScreen {
     }
 }
 
-impl Interactive for SkillScreen {
-    type Out = Option<Leave>;
-
-    fn key(&mut self, k: &KeyEvent) -> Step<Self::Out> {
+impl SkillScreen {
+    fn pressed(&mut self, k: &KeyEvent) -> Step<Option<Leave>> {
         if k.code == KeyCode::Esc {
             return self.back();
         }
@@ -550,8 +648,21 @@ impl Interactive for SkillScreen {
         }
         Step::Stay
     }
+}
+
+impl Interactive for SkillScreen {
+    type Out = Option<Leave>;
+
+    fn key(&mut self, k: &KeyEvent) -> Step<Self::Out> {
+        let step = self.pressed(k);
+        if matches!(step, Step::Done(_)) {
+            self.host.keep_draft(self.name.text(), self.text.text());
+        }
+        step
+    }
 
     fn paste(&mut self, text: &str) {
+        let text = crate::render::clean(text);
         let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
         match self.page() {
             Page::Home => {
@@ -562,8 +673,11 @@ impl Interactive for SkillScreen {
                 self.find.text.insert_str(&line);
                 self.find.typed = Some(Instant::now());
             }
-            Page::Write if self.field == 0 => self.name.insert_str(&line),
-            Page::Write if self.field == 1 => self.text.insert_str(text),
+            Page::Write if self.field == 0 => {
+                self.name.insert_str(&line);
+                self.check_name();
+            }
+            Page::Write if self.field == 1 => self.text.insert_str(&text),
             Page::Skill(_) if self.takes_more() => self.more.insert_str(&line),
             _ => {}
         }
@@ -590,12 +704,13 @@ impl Interactive for SkillScreen {
         }
         if let Some(answer) = self.reading.as_ref().and_then(arrived) {
             self.reading = None;
-            self.changed = Some(Instant::now());
+            self.rows.replace(None);
+            self.guard = Some((Instant::now(), LET_GO));
             if let Page::Offer(skill) = self.page() {
                 let key = key_of(skill);
                 match answer {
                     Ok(files) => {
-                        self.read.insert(key, files);
+                        self.read.insert(key, Offered::new(files));
                     }
                     Err(e) => self.read_error = Some(e),
                 }

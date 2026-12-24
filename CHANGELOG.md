@@ -9,7 +9,9 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
   - A Codex conversation keeps every folder it once had. When one of them waits, or you took it back, Kael goes on in a new Codex thread, and the model gets a summary of the conversation so far.
 - **`/skill` is one screen, with nothing more to type.** It mixed your skills with 40 or more from skills.sh, and Enter ran one kind but installed the other, unread. Now it opens on your own skills. From there you find one on skills.sh, write your own, or open one to read, run, edit, turn off or delete it.
   - The search covers all of skills.sh, not only what was listed. You read a skill before you add it, and choose whether it is for all your projects or only this one. Before, it always went into the project.
-  - Kael asks skills.sh only when you open that search, so `/skill` opens at once.
+  - Kael asks skills.sh only when you open that search, so `/skill` opens at once. What you type in the search goes to skills.sh as you type.
+  - A skill whose file has a mistake is listed as "needs fixing", with the reason. Before, it was just missing.
+  - `/skill` now reads descriptions that span several lines, as many skills on skills.sh have.
   - `/skill add`, `show`, `new` and `list` still work and open the same screen. `/skill <name>` and `/<name>` still run a skill.
 - **`/permissions remove` takes a folder away too.** Before, only a rule could be removed.
 

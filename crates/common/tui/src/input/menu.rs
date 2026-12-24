@@ -8,6 +8,7 @@ use crate::input::line_editor::completion::path_candidates;
 use crate::render as uifmt;
 use crate::render::{CompleteCtx, COMMANDS};
 use crate::input::fuzzy;
+use kael_approval::application::extension_library::SKILL_WORDS;
 
 /// The most rows the menu shows at once; the selection scrolls through the rest.
 pub const MENU_ROWS: usize = 8;
@@ -131,6 +132,10 @@ fn skill_menu(before: &str, ctx: &CompleteCtx, from: usize) -> Option<Menu> {
         return None;
     }
     let typed = &before[from..];
+    // The words `/skill` reads itself are done as typed: Enter must not take a skill for them.
+    if SKILL_WORDS.contains(&typed) {
+        return None;
+    }
     let items: Vec<Item> = ctx
         .skills
         .iter()
@@ -255,6 +260,9 @@ mod tests {
         assert_eq!(m.items[1].then, Then::Run, "a skill with no arguments runs at once");
         assert_eq!(labels(&menu("/skill l").unwrap()), vec!["lint"]);
         assert!(menu("/skill db ").is_none() && menu("/skill db l").is_none() && menu("/skill zzz").is_none());
+        let ctx = CompleteCtx { skills: vec![uifmt::SkillChoice { name: "address".into(), ..Default::default() }], ..Default::default() };
+        let at = |line: &str| build(line, &ctx, Path::new("/none"), &[]);
+        assert!(at("/skill add").is_none() && at("/skill ad").is_some(), "Enter after an old word runs the word, not a skill that starts like it");
     }
 
     #[test]
