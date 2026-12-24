@@ -1,0 +1,36 @@
+[package]
+name = "kael-gateway"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+doctest = false
+
+[features]
+# Test helpers other crates' tests use.
+testing = ["kael-catalog/testing", "kael-judgment/testing", "kael-orchestration/testing", "kael-routing/testing", "kael-shared/testing"]
+
+[dependencies]
+kael-catalog = { path = "../../quas/catalog" }
+kael-judgment = { path = "../../quas/judgment" }
+kael-orchestration = { path = "../../wex/orchestration" }
+kael-routing = { path = "../../quas/routing" }
+kael-shared = { path = "../../common/shared" }
+anyhow = { workspace = true }
+axum = { workspace = true }
+futures-util = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+kael-testkit = { path = "../../common/testkit" }
+tokio = { workspace = true, features = ["net"] }
+kael-catalog = { path = "../../quas/catalog", features = ["testing"] }
+kael-judgment = { path = "../../quas/judgment", features = ["testing"] }
+kael-orchestration = { path = "../../wex/orchestration", features = ["testing"] }
+kael-routing = { path = "../../quas/routing", features = ["testing"] }
+kael-shared = { path = "../../common/shared", features = ["testing"] }

@@ -1,4 +1,4 @@
-//! Finding the Rust files to measure: a root folder, or a glob such as `crates/*/src`.
+//! Finding the Rust files to measure: a root folder, or a glob such as `crates/*/*/src`.
 
 use std::path::{Component, Path, PathBuf};
 

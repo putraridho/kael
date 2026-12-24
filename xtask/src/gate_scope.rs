@@ -31,7 +31,7 @@ const FULL_PREFIXES: &[&str] = &[
     "rust-toolchain",
     "src/",
     "tests/",
-    "crates/testkit/",
+    "crates/common/testkit/",
     "scripts/check.sh",
     "xtask/",
     "scripts/cached-test.sh",

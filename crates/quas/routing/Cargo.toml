@@ -1,0 +1,25 @@
+[package]
+name = "kael-routing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+doctest = false
+
+[features]
+# Test helpers other crates' tests use.
+testing = ["kael-catalog/testing", "kael-judgment/testing", "kael-shared/testing"]
+
+[dependencies]
+kael-catalog = { path = "../../quas/catalog" }
+kael-judgment = { path = "../../quas/judgment" }
+kael-shared = { path = "../../common/shared" }
+
+[dev-dependencies]
+kael-testkit = { path = "../../common/testkit" }
+tokio = { workspace = true, features = ["net"] }
+kael-catalog = { path = "../../quas/catalog", features = ["testing"] }
+kael-judgment = { path = "../../quas/judgment", features = ["testing"] }
+kael-shared = { path = "../../common/shared", features = ["testing"] }

@@ -1,7 +1,7 @@
 # Feature map
 
 Every user-facing slash command in Kael, in one place. The command table
-`crates/tui/src/command_table.rs` is the source of truth; `kael check feature-map`
+`crates/common/tui/src/command_table.rs` is the source of truth; `kael check feature-map`
 (`cargo xtask feature-map` in the gate) fails the build when a command is missing here or a name here is absent from the
 table, so this map cannot go stale unnoticed.
 
@@ -39,7 +39,7 @@ not-yet-asserted proof).
 | `/undo` | Undo the last turn's file changes | `diff_and_undo_review_what_a_turn_changed` |
 | `/rewind` | Go back to before an earlier turn | `rewind_asks_before_putting_files_back` |
 | `/mode` | How much the agent may do unasked | `the_permission_mode_carries_over_to_the_next_session` |
-| `/plan` | The plan beside the chat: change it, start its build | `a_plan_is_written_by_hand_built_and_still_there_after_a_restart` |
+| `/plan` | The plan beside the chat: change it, start its build, or auto-build across turns | `a_plan_is_written_by_hand_built_and_still_there_after_a_restart` |
 | `/panel` | Pick the side panel: the built-in one or a program of yours | `panel_lists_picks_draws_and_sets_aside_a_panel_of_your_own` |
 | `/permissions` | Tool calls allowed without asking | `permissions_command_lists_adds_and_removes_rules` |
 | `/quit` | Quit | `piped_stdin_still_works_line_by_line` |

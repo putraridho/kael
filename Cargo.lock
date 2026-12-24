@@ -856,7 +856,6 @@ dependencies = [
  "kael-acp",
  "kael-approval",
  "kael-backend",
- "kael-calibration",
  "kael-catalog",
  "kael-changes",
  "kael-chat",
@@ -919,14 +918,6 @@ dependencies = [
  "shlex",
  "tokio",
  "toml",
-]
-
-[[package]]
-name = "kael-calibration"
-version = "1.70.0"
-dependencies = [
- "kael-testkit",
- "tokio",
 ]
 
 [[package]]
@@ -1077,6 +1068,7 @@ dependencies = [
  "kael-backend",
  "kael-shared",
  "kael-testkit",
+ "libc",
  "rusqlite",
  "serde",
  "serde_json",

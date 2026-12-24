@@ -28,7 +28,7 @@ pub(crate) static WORKING_METER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r
 static KNOWN_ESCAPES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[78]").unwrap());
 
 /// A card or a full-screen view drops keys pressed in its first moments (`CARD_GRACE` in
-/// crates/tui/src/app/screen_state.rs, 250 ms): a test waits this long after it is drawn.
+/// crates/common/tui/src/app/screen_state.rs, 250 ms): a test waits this long after it is drawn.
 pub(crate) const CARD_GRACE: f64 = 0.4;
 
 /// Whether `row` opens with the status line's mode word.

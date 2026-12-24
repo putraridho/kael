@@ -384,7 +384,7 @@ pub(crate) fn alive(pid: u32) -> bool {
 
 /// End the process `pid` at once.
 pub(crate) fn kill(pid: u32) {
-    if let Ok(pid) = i32::try_from(pid) {
+    if let Some(pid) = i32::try_from(pid).ok().filter(|&p| p > 0) {
         // SAFETY: a plain signal to one process id.
         unsafe { libc::kill(pid, libc::SIGKILL) };
     }
