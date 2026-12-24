@@ -17,6 +17,7 @@ pub mod paths;
 pub mod plan;
 pub mod reveal;
 pub mod session;
+pub mod settings;
 pub mod shorten;
 pub mod sidebar;
 pub mod steer_menu;

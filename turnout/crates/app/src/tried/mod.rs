@@ -16,6 +16,7 @@ mod plan;
 mod platform;
 mod safety;
 mod settings;
+mod settings_pages;
 mod unsent;
 mod slash;
 mod steer;

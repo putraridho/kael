@@ -226,6 +226,21 @@ impl Chats {
         self.kept.as_ref().map(|kept| &kept.check)
     }
 
+    /// What a new chat starts with, once it is known.
+    pub(crate) fn for_new(&self) -> Option<&Steer> {
+        self.kept.as_ref()
+    }
+
+    /// The number of the choice made here last.
+    pub(crate) fn keeps(&self) -> u64 {
+        self.keeps
+    }
+
+    /// Goes by `steer` for new chats until the first news of what is kept.
+    pub(crate) fn know(&mut self, steer: &Steer) {
+        self.kept.get_or_insert_with(|| steer.clone());
+    }
+
     /// Notes the choice made here last, one of `steer`, and says its number.
     pub(crate) fn keep(&mut self, steer: &Steer, choice: SteerPart) -> u64 {
         // Until the first news of what is kept, which is on its way, the others are the chat's.

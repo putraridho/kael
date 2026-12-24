@@ -31,6 +31,11 @@ pub fn settings_files_problems() -> &'static [String] {
     SETTINGS_FILES.get().map_or(&[], |files| &files.problems)
 }
 
+/// The folder that Kael's settings are kept in, whether it is there yet or not.
+pub fn settings_folder() -> Option<PathBuf> {
+    kael_embed::workspace::Places::from_env(Path::new("")).user
+}
+
 /// The names this program's environment has from those files. A terminal started from here reads
 /// them itself: given these, it would go on with what they said when Turnout started.
 pub fn names_from_settings_files() -> &'static [String] {

@@ -7,6 +7,7 @@ use super::entries::ENTRIES;
 use super::find::Words;
 use super::rank::asked;
 use crate::domain::session::Mode;
+use crate::domain::settings::Setting;
 
 /// What a command does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,6 +86,8 @@ pub enum Action {
     Privacy,
     /// Show every command and what it takes.
     Help,
+    /// Open Settings at this.
+    Setting(Setting),
 }
 
 /// What the window is up to, as far as it decides which commands can run.
@@ -205,7 +208,24 @@ pub fn with_slash() -> impl Iterator<Item = &'static Entry> {
     ENTRIES.iter().filter(|e| e.slash)
 }
 
-/// The commands that can run now, in the menu's order, each saying what it would do now.
+/// `setting` as Cmd-K has it.
+const fn to_setting(setting: Setting) -> Entry {
+    Entry {
+        action: Action::Setting(setting),
+        slug: setting.title(),
+        aliases: &[],
+        label: setting.in_full(),
+        hint: "",
+        group: Group::Settings,
+        words: setting.words(),
+        takes: "",
+        slash: false,
+        careful: false,
+    }
+}
+
+/// The commands that can run now, in the menu's order, each saying what it would do now, and then
+/// what Settings has.
 #[must_use]
 pub fn offered(now: &State) -> Vec<Entry> {
     let can = ENTRIES.iter().filter(|e| unavailable(e.action, now).is_none());
@@ -220,6 +240,7 @@ pub fn offered(now: &State) -> Vec<Entry> {
         careful: e.careful || matches!(e.action, Action::Mode(m) if m.leave() > now.mode.leave()),
         ..*e
     })
+    .chain(Setting::ALL.iter().map(|setting| to_setting(*setting)))
     .collect()
 }
 
@@ -236,6 +257,8 @@ pub enum Group {
     Changes,
     /// The app.
     App,
+    /// What Settings has.
+    Settings,
 }
 
 impl Group {
@@ -248,6 +271,7 @@ impl Group {
             Self::Model => "Model",
             Self::Changes => "Changes",
             Self::App => "Turnout",
+            Self::Settings => "Settings",
         }
     }
 }
@@ -333,6 +357,7 @@ impl Entry {
             Action::Allowed => "shows it in Settings",
             Action::Privacy => "shows how, in Settings",
             Action::Help => "shows them all",
+            Action::Setting(_) => "opens Settings there",
         }
     }
 

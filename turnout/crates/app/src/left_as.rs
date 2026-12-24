@@ -7,6 +7,7 @@ use std::time::Duration;
 use gpui::{px, size, Context, Pixels, Size, Task, Window, WindowBounds};
 use serde_json::{Map, Value};
 
+use crate::settings::Page;
 use crate::window::{default_panel_width, PanelSide, Workspace, LEAST};
 
 /// How long the window stays as it is before that is written down: a window being pulled larger
@@ -23,6 +24,10 @@ pub(crate) struct LeftAs {
     maximized: bool,
     pub(crate) details: bool,
     pub(crate) details_width: f32,
+    /// The page of Settings that was open last.
+    pub(crate) settings_page: Page,
+    /// The newest change in Turnout that the person has seen; none before a first start with news.
+    news: Option<String>,
 }
 
 impl Default for LeftAs {
@@ -33,6 +38,8 @@ impl Default for LeftAs {
             maximized: false,
             details: true,
             details_width: default_panel_width(PanelSide::Right),
+            settings_page: Page::default(),
+            news: None,
         }
     }
 }
@@ -44,17 +51,20 @@ impl LeftAs {
             let number = all.get(name).and_then(Value::as_f64).map(|n| n as f32);
             number.filter(|n| n.is_finite() && *n > 0.0)
         };
+        let word = |name: &str| all.get(name).and_then(Value::as_str);
         let on = |name: &str| all.get(name).and_then(Value::as_bool);
         Self {
-            folder: all.get("folder").and_then(Value::as_str).map(str::to_owned),
+            folder: word("folder").map(str::to_owned),
             size: number("width").zip(number("height")),
             maximized: on("maximized").unwrap_or(usual.maximized),
             details: on("details").unwrap_or(usual.details),
             details_width: number("details_width").unwrap_or(usual.details_width),
+            settings_page: word("settings_page").and_then(Page::called).unwrap_or_default(),
+            news: word("news").map(str::to_owned),
         }
     }
 
-    fn words(&self) -> [(&'static str, Value); 6] {
+    fn words(&self) -> [(&'static str, Value); 8] {
         [
             ("folder", self.folder.clone().into()),
             ("width", self.size.map(|s| s.0).into()),
@@ -62,6 +72,8 @@ impl LeftAs {
             ("maximized", self.maximized.into()),
             ("details", self.details.into()),
             ("details_width", self.details_width.into()),
+            ("settings_page", self.settings_page.label().into()),
+            ("news", self.news.clone().into()),
         ]
     }
 
@@ -115,6 +127,8 @@ pub(crate) struct Left {
     file: Option<PathBuf>,
     written: LeftAs,
     now: LeftAs,
+    /// The newest change the person looked at in this run.
+    seen: Option<String>,
     due: Option<Task<()>>,
 }
 
@@ -122,11 +136,22 @@ impl Left {
     /// The one beside Turnout's settings.
     pub(crate) fn usual() -> Self {
         let written = load();
-        Self { file: file(), now: written.clone(), written, due: None }
+        Self { file: file(), now: written.clone(), written, seen: None, due: None }
     }
 
     pub(crate) fn was(&self) -> &LeftAs {
         &self.written
+    }
+
+    /// The person looks at the news, of which `newest` is the newest.
+    pub(crate) fn see_news(&mut self, newest: String) {
+        self.seen = Some(newest);
+    }
+
+    /// Whether there are news the person hasn't seen, `newest` being the newest.
+    pub(crate) fn has_news(&self, newest: &str) -> bool {
+        let seen = self.seen.as_ref().or(self.now.news.as_ref());
+        seen.is_some_and(|seen| seen != newest)
     }
 
     /// What is to be written, and where. It counts as written: a failure only means that it isn't
@@ -157,6 +182,9 @@ impl Workspace {
             maximized: window.is_maximized(),
             details: self.right_open,
             details_width: self.right_width,
+            settings_page: self.settings_page,
+            // What is in a first copy is not news.
+            news: self.left.seen.clone().or_else(|| was.news.clone()).or_else(|| Some(crate::settings::newest())),
         };
         if now == self.left.now || self.resizing.is_some() {
             return;
@@ -196,6 +224,8 @@ mod tests {
             maximized: true,
             details: false,
             details_width: 410.0,
+            settings_page: Page::Appearance,
+            news: Some("Something".into()),
         }
     }
 

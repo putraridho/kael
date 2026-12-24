@@ -83,7 +83,11 @@ impl Finder {
     }
 
     fn pick_first(&mut self) {
-        let first = self.rows.iter().find(|r| r.at_hand() && !self.early(r));
+        let careful = |r: &Row| matches!(r, Row::Command(e) if e.careful);
+        // A setting under a careful command isn't what was typed for: that has to be gone to.
+        let below = |at: usize, r: &Row| r.is_setting() && self.rows[..at].iter().any(careful);
+        let first = self.rows.iter().enumerate().find(|(at, r)| r.at_hand() && !self.early(r) && !below(*at, r));
+        let first = first.map(|(_, r)| r);
         self.picked = first.map(Row::id);
     }
 

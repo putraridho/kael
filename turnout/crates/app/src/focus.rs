@@ -406,7 +406,7 @@ impl Workspace {
 
 /// Scrolls `scroll` just far enough to show `item` (where it is now on screen), with a little
 /// room around it, on the next frame: from where it is, or as if from the top.
-fn scroll_into_view(
+pub(crate) fn scroll_into_view(
     scroll: &impl Scrolls,
     item: Bounds<Pixels>,
     from_top: bool,

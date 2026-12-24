@@ -211,9 +211,10 @@ fn a_command_leads_to_the_open_chat_in_the_list() -> Result<()> {
 #[test]
 fn tab_reaches_every_choice_in_settings() -> Result<()> {
     let mut reached = std::collections::BTreeSet::new();
-    for stop in 1..=26 {
+    for stop in 1..=28 {
         let w = Tried::with(some())?;
         w.keys("ctrl-,")?;
+        w.look(|w, _, _| w.settings_page = crate::settings::Page::Appearance)?;
         let look = |w: &Tried| {
             w.look(|w, _, cx| {
                 let t = crate::window::Workspace::t(cx);

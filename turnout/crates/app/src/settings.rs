@@ -1,24 +1,37 @@
-//! Turnout's own settings (text size, code size, theme and spacing), in a small JSON file beside jev-code's config, and
-//! the Settings screen. Mode, models and always-allow rules are jev-code's and live there.
+//! Turnout's own settings (text size, code size, theme and spacing), in a small JSON file beside
+//! Kael's, and the Settings screen, which shows and changes what the terminal keeps too.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
-use gpui::{div, prelude::*, px, Context, Div, FontWeight, Pixels};
-use turnout_core::infrastructure::allowed::{local_only, LocalOnly};
+use gpui::{div, prelude::*, px, Context, Div, FocusHandle, Pixels, Window};
+use turnout_core::application::Steer;
+use turnout_core::domain::settings::Setting;
 
+pub(crate) use about::newest;
+pub use dropdown::Drop;
 pub use file::{first_run, load};
+pub use turnout_core::domain::settings::Page;
 
+use crate::icon::Icon;
 use crate::theme::{face, Palette, Radius, Theme, Type};
+use crate::ui::Kind;
 use crate::window::{Centre, Menu, Workspace};
 
-mod allowed;
+mod about;
 mod appearance;
-mod code_size;
+mod connections;
+mod dropdown;
 pub(crate) mod file;
+mod find;
 mod held;
-mod keys;
+mod models;
 pub(crate) mod more;
-mod news;
+mod new_chats;
+mod parts;
+mod permissions;
+mod read;
+mod shortcuts;
 
 /// The folder Turnout keeps its own files in, beside jev-code's config.
 pub(crate) fn folder() -> Option<PathBuf> {
@@ -33,56 +46,64 @@ pub(crate) fn folder() -> Option<PathBuf> {
     Some(base.join("turnout"))
 }
 
-/// The sections of Settings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Page {
-    #[default]
-    Appearance,
-    Shared,
-    Allowed,
-    Shortcuts,
-    Commands,
-    WhatsNew,
-    About,
-}
-
-impl Page {
-    const ALL: [Page; 7] = [
-        Page::Appearance,
-        Page::Shared,
-        Page::Allowed,
-        Page::Shortcuts,
-        Page::Commands,
-        Page::WhatsNew,
-        Page::About,
-    ];
-
-    fn label(self) -> &'static str {
-        match self {
-            Page::Appearance => "Appearance",
-            Page::Shared => "Shared with Kael",
-            Page::Allowed => "Always allowed",
-            Page::Shortcuts => "Shortcuts",
-            Page::Commands => "Commands",
-            Page::WhatsNew => "What's new",
-            Page::About => "About",
-        }
-    }
-}
-
 /// The widest a page gets, so that a control stays near what it is called.
 const WIDEST: Pixels = px(700.0);
+
+/// What a reset changed, to take it back.
+enum Undo {
+    Look(Type),
+    NewChats(Steer),
+}
 
 /// What Settings keeps between frames.
 #[derive(Default)]
 pub(crate) struct State {
     /// The page the last frame showed, and the folder of the chat then.
     shown: Option<(Page, String)>,
+    /// What the notice said as Settings opened: another one since then is about Settings.
+    said: Option<String>,
+    /// What has the keyboard, as of this frame.
+    keyboard: Option<FocusHandle>,
     pub(crate) hold: std::rc::Rc<held::Hold>,
-    pub(crate) code: code_size::CodeMenu,
-    pub(crate) allowed: allowed::AllowedView,
-    /// Whether local-only mode is on, as the page about it opened.
-    local_only: LocalOnly,
+    pub(crate) drop: dropdown::DropMenu,
+    pub(crate) allowed: permissions::AllowedView,
+    pub(crate) keys: models::KeysView,
+    pub(crate) spending: models::SpendingView,
+    pub(crate) connections: connections::ConnectionsView,
+    /// The AIs that were switched just now, until the engine says so too.
+    switching: HashMap<String, bool>,
+    check: Option<new_chats::CheckField>,
+    /// "My command" was picked, and none is typed yet.
+    own_check: bool,
+    find: Option<find::Find>,
+    goal: parts::Goal,
+    undo: Option<Undo>,
+    /// The versions were copied on this visit.
+    copied: bool,
+    /// Why the terminal that checks the setup didn't open.
+    no_terminal: Option<String>,
+}
+
+impl State {
+    /// Whether something is searched for.
+    fn finding(&self) -> bool {
+        self.find.as_ref().is_some_and(|find| !find.query.is_empty())
+    }
+
+    /// Whether something of the page is still to come from files, which may move the rest.
+    fn reading(&self) -> bool {
+        self.allowed.seen.first() || self.connections.all.first()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn query(&self) -> &str {
+        self.find.as_ref().map(|find| find.query.as_str()).unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn goal(&self) -> Option<Setting> {
+        self.goal.marked()
+    }
 }
 
 /// The theme the sun and moon button switches to: the other of dark and light from the one
@@ -113,87 +134,215 @@ impl Workspace {
         more::PageScroll(self.settings_scroll.clone(), t)
     }
 
+    /// Opens Settings, or goes back to the chat: at the AIs when none of them can work, else at the
+    /// page that was open last.
+    pub(crate) fn flip_settings(&mut self, cx: &mut Context<Self>) {
+        if self.centre == Centre::Settings {
+            self.centre = Centre::Conversation;
+        } else {
+            self.centre = Centre::Settings;
+            if models::none_works(&self.providers) {
+                self.settings_page = Page::Models;
+            }
+        }
+        cx.notify();
+    }
+
+    /// Opens Settings at `setting`, and marks it.
+    pub(crate) fn open_settings_at(&mut self, setting: Setting, cx: &mut Context<Self>) {
+        self.stop_finding(cx);
+        self.settings_page = setting.page();
+        self.centre = Centre::Settings;
+        // The keys and the AIs are at the top of their page.
+        self.prefs.goal.set(Some(setting));
+    }
+
+    fn go_to_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.stop_finding(cx);
+        self.prefs.goal.set(None);
+        self.settings_page = page;
+        cx.notify();
+    }
+
     /// Before each frame, whatever it shows: a page starts at its top, however it was opened, and
     /// nothing of one that was left stays open.
-    pub(crate) fn settings_frame(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn settings_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.centre != Centre::Conversation {
             // It shows only over a chat, and would take keys unseen.
             self.shut_session_menu();
         }
         let on = !self.welcome && self.centre == Centre::Settings;
+        self.prefs.keyboard = window.focused(cx).filter(|_| on);
+        if on {
+            self.find_frame(window, cx);
+            self.check_field_frame(window, cx);
+        }
         let shows = on.then(|| (self.settings_page, self.session.folder.clone()));
         if shows == self.prefs.shown {
             return;
         }
+        let opens = on && self.prefs.shown.is_none();
         self.prefs.shown = shows;
         self.settings_scroll.set_offset(gpui::Point::default());
         self.prefs.hold.let_go();
-        if self.menu == Some(Menu::CodeSize) {
+        if matches!(self.menu, Some(Menu::Setting(_))) {
             self.menu = None;
         }
         self.forget_allowed();
-        if on && self.settings_page == Page::Shared && !cfg!(test) {
-            self.prefs.local_only = local_only(std::path::Path::new(&self.session.folder));
+        self.forget_connections();
+        self.prefs.keys.shut();
+        (self.prefs.copied, self.prefs.no_terminal, self.prefs.undo, self.prefs.own_check) = (false, None, None, false);
+        if !on {
+            self.stop_finding(cx);
+            self.prefs.goal.set(None);
+            self.prefs.switching.clear();
+            return;
         }
-        if on && self.settings_page == Page::Allowed {
-            self.read_allowed(cx);
+        if opens {
+            self.prefs.said.clone_from(&self.notice);
+        }
+        self.read_spending(cx);
+        match self.settings_page {
+            Page::Models => self.read_keys(cx),
+            Page::Permissions => self.read_allowed(cx),
+            Page::Connections => self.read_connections(cx),
+            Page::About => self.left.see_news(about::newest()),
+            Page::NewChats | Page::Appearance | Page::Shortcuts => {}
         }
     }
 
-    pub(crate) fn settings_view(
+    /// The person is back in the window: what they changed elsewhere shows.
+    pub(crate) fn back_in_settings(&mut self, cx: &mut Context<Self>) {
+        if self.centre != Centre::Settings || self.welcome {
+            return;
+        }
+        self.read_spending(cx);
+        match self.settings_page {
+            Page::Models => self.read_keys(cx),
+            Page::Permissions => self.read_allowed(cx),
+            Page::Connections => self.read_connections(cx),
+            Page::NewChats | Page::Appearance | Page::Shortcuts | Page::About => {}
+        }
+    }
+
+    /// The engine said how the AIs are: a switch that waited for it shows what is so.
+    pub(crate) fn ais_are(&mut self) {
+        let all = &self.providers;
+        self.prefs.switching.retain(|id, on| all.iter().any(|p| p.id == *id && p.off == *on));
+    }
+
+    /// "Reset to standard" under a page, or the way back after it was pressed.
+    fn reset_button(
         &self,
+        differs: bool,
+        reset: impl Fn(&mut Self, &mut Context<Self>) + 'static,
         t: Type,
-        viewport_w: f32,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let nav_w = crate::window::clamp_panel_width(
-            crate::window::PanelSide::Settings,
-            self.settings_width,
-            viewport_w,
-        );
+    ) -> Option<Div> {
+        let button = if self.prefs.undo.is_some() {
+            self.press("undo-reset", "Undo the reset", Kind::Quiet, t, cx, |this, _, cx| match this.prefs.undo.take() {
+                Some(Undo::Look(look)) => this.set_look(look, cx),
+                Some(Undo::NewChats(steer)) => this.undo_new_chats(steer, cx),
+                None => {}
+            })
+        } else if differs {
+            self.press("reset", "Reset to standard", Kind::Quiet, t, cx, move |this, _, cx| reset(this, cx))
+        } else {
+            return None;
+        };
+        Some(div().flex().child(button))
+    }
+
+    /// The pages by name, under the way back to the chat and the search.
+    fn settings_nav(&self, wide: f32, t: Type, cx: &mut Context<Self>) -> Div {
+        let item = |id: String| {
+            div()
+                .id(gpui::ElementId::Name(id.into()))
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(t.len(30.0))
+                .px(t.len(10.0))
+                .rounded(Radius::ROW)
+                .cursor_pointer()
+                .tab_index(0)
+                .focus_visible(crate::ui::focus_ring)
+        };
+        let back = item("settings-back".into())
+            .gap(t.len(6.0))
+            .text_color(Palette::text2())
+            .hover(|s| s.bg(Palette::hover()))
+            .child(Icon::ArrowLeft.view(t.icon(), Palette::text2()))
+            .child("Back to chat")
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.centre = Centre::Conversation;
+                this.type_message(window, cx);
+            }));
         let mut nav = div()
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(nav_w))
+            .w(px(wide))
             .p(t.len(8.0))
             .gap(t.len(2.0))
             .bg(Palette::chrome())
             .border_r_1()
-            .border_color(Palette::line());
+            .border_color(Palette::line())
+            .child(back)
+            .children(self.find_field(wide, t, cx));
         for page in Page::ALL {
-            let on = page == self.settings_page;
+            let on = page == self.settings_page && !self.prefs.finding();
+            let news = page == Page::About && self.left.has_news(&about::newest());
+            // From here on they are about Turnout, not about the AIs.
+            nav = nav.when(page == Page::Appearance, |d| d.child(crate::ui::divider().mx(t.len(8.0))));
             nav = nav.child(
-                div()
-                    .id(gpui::ElementId::Name(
-                        format!("settings-{}", page.label()).into(),
-                    ))
-                    .flex()
-                    .items_center()
-                    .h(t.len(30.0))
-                    .px(t.len(10.0))
-                    .rounded(Radius::ROW)
+                item(format!("settings-{}", page.label()))
+                    .justify_between()
                     .map(|d| crate::ui::chosen(d, on))
-                    .cursor_pointer()
-                    .tab_index(0)
-                    .focus_visible(crate::ui::focus_ring)
                     .child(page.label())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.settings_page = page;
-                        cx.notify();
-                    })),
+                    .when(news, |d| {
+                        d.child(div().size(t.len(6.0)).rounded_full().bg(Palette::text2()))
+                            .tooltip(crate::tooltip::text("Something is new in Turnout"))
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| this.go_to_page(page, cx))),
             );
         }
-        let body = match self.settings_page {
-            Page::Appearance => self.appearance(t, cx).into_any_element(),
-            Page::Shared => shared(&self.prefs.local_only, t).into_any_element(),
-            Page::Allowed => self.always_allowed(t, cx).into_any_element(),
-            Page::Shortcuts => keys::shortcuts(t, cx).into_any_element(),
-            Page::Commands => commands(t).into_any_element(),
-            Page::WhatsNew => self.whats_new(t, cx).into_any_element(),
-            Page::About => news::about(t).into_any_element(),
+        nav
+    }
+
+    /// What went wrong or is to be known since Settings opened: the chat, which says it too, is
+    /// behind them.
+    fn said_since(&self) -> Option<&String> {
+        self.notice.as_ref().filter(|now| self.prefs.said.as_ref() != Some(*now) && !self.look_unsaved)
+    }
+
+    pub(crate) fn settings_view(&self, t: Type, viewport_w: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let nav_w = crate::window::clamp_panel_width(crate::window::PanelSide::Settings, self.settings_width, viewport_w);
+        let nav = self.settings_nav(nav_w, t, cx);
+        let query = self.prefs.find.as_ref().map(|find| find.query.clone()).filter(|query| !query.is_empty());
+        let (title, about, body) = match &query {
+            Some(query) => (format!("Results for \u{201c}{query}\u{201d}"), "", self.results(query, t, cx)),
+            None => {
+                let page = self.settings_page;
+                let body = match page {
+                    Page::Models => self.models_page(t, cx),
+                    Page::NewChats => self.new_chats_page(t, cx),
+                    Page::Permissions => self.permissions_page(t, cx),
+                    Page::Connections => self.connections_page(t, cx),
+                    Page::Appearance => self.appearance_page(t, cx),
+                    Page::Shortcuts => self.shortcuts_page(t, cx),
+                    Page::About => self.about_page(t, cx),
+                };
+                (page.label().to_owned(), page.about(), body)
+            }
         };
-        let side = if viewport_w < ROOMY { px(24.0) } else { px(48.0) };
+        let side = if viewport_w < ROOMY { px(20.0) } else { px(48.0) };
+        let head = div()
+            .flex()
+            .flex_col()
+            .gap(t.len(4.0))
+            .child(div().font_family(face::SERIF).text_size(t.headline()).child(title))
+            .children((!about.is_empty()).then(|| div().text_color(Palette::text2()).child(about)));
         let page = div()
             .flex()
             .flex_col()
@@ -201,21 +350,22 @@ impl Workspace {
             .w_full()
             .max_w(WIDEST)
             .gap(t.len(20.0))
-            .child(
-                div()
-                    .font_family(face::SERIF)
-                    .text_size(t.headline())
-                    .child(self.settings_page.label()),
-            )
+            .child(head)
             .when(self.look_unsaved, |d| {
-                d.child(
-                    div()
-                        .text_color(Palette::failed())
-                        .child("Couldn't save this. It lasts until you close Turnout."),
-                )
+                d.child(parts::failure("Couldn't save this. It lasts until you close Turnout.", t))
             })
+            .children(self.said_since().map(|said| {
+                parts::padded(div().child(said.clone()), t)
+                    .rounded(Radius::CARD)
+                    .border_1()
+                    .border_color(Palette::line_strong())
+            }))
             .child(body);
-        let page = crate::ui::enter(gpui::SharedString::from(self.settings_page.label()), page, 4.0);
+        // The results change with each letter: only a page comes in.
+        let page = match query {
+            Some(_) => page.into_any_element(),
+            None => crate::ui::enter(gpui::SharedString::from(self.settings_page.label()), page, 4.0).into_any_element(),
+        };
         let room = self.prefs.hold.room();
         let scrolls = div()
             .id("settings")
@@ -228,7 +378,7 @@ impl Workspace {
             .pt(held::PAD + room.over)
             .pb(held::PAD + room.under)
             .on_scroll(cx.listener(|this, _, _, cx| {
-                if this.menu.take_if(|m| *m == Menu::CodeSize).is_some() {
+                if this.menu.take_if(|m| matches!(m, Menu::Setting(_))).is_some() {
                     cx.notify();
                 }
             }))
@@ -257,109 +407,12 @@ impl Workspace {
                             .child(more::edges(&self.settings_scroll, room, t)),
                     ),
             )
-            .children(self.code_size_menu(t, cx))
+            .children(self.drop_menu(t, cx))
     }
 }
 
 /// From this wide on the window has room to spare beside a page, in px.
 const ROOMY: f32 = 760.0;
-
-fn heading(text: &'static str) -> Div {
-    div().font_weight(FontWeight::MEDIUM).child(text)
-}
-
-fn note(text: &'static str, t: Type) -> Div {
-    note_of(text.into(), t)
-}
-
-fn note_of(text: String, t: Type) -> Div {
-    div()
-        .text_size(t.small())
-        .text_color(Palette::text2())
-        .child(text)
-}
-
-fn row(title: &'static str, body: impl Into<String>, t: Type) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(t.len(2.0))
-        .child(heading(title))
-        .child(note_of(body.into(), t))
-}
-
-fn shared(local_only: &LocalOnly, t: Type) -> impl IntoElement {
-    let local_only = match local_only {
-        LocalOnly::On => "It is on: nothing you write leaves this computer.".to_owned(),
-        LocalOnly::AfterRestart => "It is off now, and on once you start Turnout again.".to_owned(),
-        LocalOnly::Kept(why) => format!("Nothing you write leaves this computer for now. {}.", why.trim_end_matches('.')),
-        LocalOnly::Off => "It is off now. Turnout can't switch it for you.".to_owned(),
-    };
-    div()
-        .flex()
-        .flex_col()
-        .gap(t.len(18.0))
-        .child(note(
-            "Turnout is Kael in a window. The two share what is below.",
-            t,
-        ))
-        .child(row("Chats", "Every chat started here or in the terminal shows in both, within two seconds.", t))
-        .child(row("Mode and model", "New chats start with what you picked last, here or in the terminal. A terminal that is open already uses it after a restart. Each chat keeps its own mode. While a chat is open in both, a stricter mode counts in both, and a looser one only where you picked it. When you open it again, it has the mode picked last.", t))
-        .child(row("Always allow", "A command you always allow here is allowed in the terminal too, for the same folder.", t))
-        .child(row("Local-only mode", local_only, t).child(note("To keep every message on this computer, put the line KAEL_LOCAL_ONLY=1 in config.env, in Kael's settings folder (~/.config/kael), and start Turnout again. Every AI Kael can use is online, so none takes a turn while it is on.", t)))
-        .child(row("Settings files", "Local-only mode, your profile and Kael's settings for models and privacy in config.env count here too. The theme and the bell are the terminal's own. Turnout reads config.env when it starts, so restart Turnout after you change it.", t))
-        .children(turnout_core::infrastructure::engine::settings_files_problems().iter().map(|why| {
-            div()
-                .text_size(t.small())
-                .text_color(Palette::failed())
-                .child(format!("Doesn't count: {why}"))
-        }))
-}
-
-/// Every command "/" has, with the words it takes.
-fn commands(t: Type) -> impl IntoElement {
-    let mut list = div().flex().flex_col();
-    for entry in turnout_core::domain::palette::with_slash() {
-        let names: Vec<String> = entry.names().map(|n| format!("/{n}")).collect();
-        let takes = (!entry.takes.is_empty()).then(|| note_of(format!("Takes {}", entry.takes), t));
-        list = list.child(
-            div()
-                .flex()
-                // In a narrow window what it does goes under the name.
-                .flex_wrap()
-                .items_start()
-                .gap_x(t.len(16.0))
-                .gap_y(t.len(2.0))
-                .py(t.len(8.0))
-                .border_b_1()
-                .border_color(Palette::line())
-                .child(
-                    div()
-                        .flex_none()
-                        .w(t.len(190.0))
-                        .font_family(face::MONO)
-                        .text_size(t.mono())
-                        .child(names.join(" ")),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w(t.len(200.0))
-                        .child(entry.label)
-                        .children(takes),
-                ),
-        );
-    }
-    let say = format!("Type / in the message box. {} runs these too, and finds your chats.", crate::ui::shortcut("K"));
-    div()
-        .flex()
-        .flex_col()
-        .gap(t.len(12.0))
-        .child(note_of(say, t))
-        .child(list)
-}
 
 #[cfg(test)]
 mod tests {
