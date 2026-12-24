@@ -1992,7 +1992,7 @@ fn styled_link(
         .marks
         .iter()
         .filter(|(_, mark)| matches!(mark, Mark::Code))
-        .map(|(range, _)| (range.clone(), SharedString::from(face::MONO)))
+        .map(|(range, _)| (range.clone(), crate::theme::code_face()))
         .collect::<Vec<_>>();
     StyledText::new(SharedString::from(text))
         .with_highlights(highlights)

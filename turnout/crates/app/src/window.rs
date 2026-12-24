@@ -1688,6 +1688,7 @@ impl Render for Workspace {
         let t = Self::t(cx);
         let still = t.motion.still(self.system_still);
         crate::theme::set_still(still);
+        crate::theme::set_code_face(t);
         cx.set_reduce_motion(still);
         self.watch_turn();
         // One whose turn went, as after Compact, shows nothing and must not hold the keys.

@@ -2,16 +2,18 @@
 //! light, warm greys, amber only for "needs you", red for failures, green for added lines. No glow; the
 //! only things that loop are the slow marks of a running turn (see `crate::mark`).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use gpui::{hsla, px, rgb, Global, Hsla, Pixels, Rgba};
+use gpui::{hsla, px, rgb, Global, Hsla, Pixels, Rgba, SharedString};
 use turnout_core::domain::motion::Motion;
 
 static LIGHT: AtomicBool = AtomicBool::new(false);
 thread_local! {
     /// Only the window's own thread draws, so only that one asks.
     static STILL: Cell<bool> = const { Cell::new(false) };
+    /// The face of the code inside a sentence.
+    static CODE_FACE: RefCell<SharedString> = const { RefCell::new(SharedString::new_static(face::MONO)) };
 }
 
 /// Whether motion is reduced: what moves or fades changes at once instead.
@@ -22,6 +24,22 @@ pub fn still() -> bool {
 /// Turns reduced motion on or off for everything drawn after this.
 pub fn set_still(on: bool) {
     STILL.set(on);
+}
+
+/// The face of the code inside a sentence: the code face, its letters as large as the code text
+/// size has them beside the text around.
+pub fn code_face() -> SharedString {
+    CODE_FACE.with_borrow(Clone::clone)
+}
+
+/// Has the code inside sentences drawn after this follow the look `t`.
+pub fn set_code_face(t: Type) {
+    let face = crate::code_face::in_sentence(t);
+    CODE_FACE.with_borrow_mut(|now| {
+        if now.as_ref() != face {
+            *now = face.into();
+        }
+    });
 }
 
 /// Draws everything after this with the light palette, or the dark one.

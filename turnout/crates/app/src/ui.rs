@@ -645,7 +645,7 @@ pub fn rich(text: &str) -> gpui::StyledText {
         .with_highlights(code.iter().map(|r| (r.clone(), chip)))
         .with_font_family_overrides(
             code.into_iter()
-                .map(|r| (r, SharedString::from(crate::theme::face::MONO)))
+                .map(|r| (r, crate::theme::code_face()))
                 .collect::<Vec<_>>(),
         )
 }
