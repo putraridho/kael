@@ -227,7 +227,7 @@ impl Repl {
                     let same = |e: &&Entry| e.path == skill.file && e.steps.first().is_some_and(|s| s.body == skill.body);
                     let Some(entry) = lib.find(&skill.name).filter(same) else {
                         said = Some(Err("it changed on disk while you read it, so it did not run".into()));
-                        door = Door::Skill(skill.name);
+                        door = Door::File { file: skill.file, more };
                         continue;
                     };
                     let run = entry.invoke(&more);
@@ -237,9 +237,9 @@ impl Repl {
                     }
                     return self.run_invocation(run, io).await;
                 }
-                Some(Leave::Edit(file)) => {
+                Some(Leave::Edit { file, more }) => {
                     said = self.console.with_terminal(|| crate::app::host::editor::edit_file(&file)).err().map(Err);
-                    door = Door::File(file);
+                    door = Door::File { file, more };
                 }
                 None => return Flow::Continue,
             }

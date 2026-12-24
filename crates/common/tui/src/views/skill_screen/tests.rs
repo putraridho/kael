@@ -130,7 +130,7 @@ impl Rig {
     /// Press keys, each once the page has stood for a while.
     fn press(&mut self, keys: &[KeyCode]) -> &mut Self {
         for k in keys {
-            self.screen.guard = None;
+            self.screen.changed = None;
             self.press_at_once(*k);
         }
         self
@@ -199,8 +199,8 @@ fn enter_opens_a_skill_to_read_and_a_second_enter_runs_it_with_what_was_added() 
     assert_eq!(rig.left.take(), Some(Some(Leave::Run { skill: Box::new(rig.host.shelf.lock().unwrap()[0].clone()), more: "1.4.0".into() })));
     let mut rig = open(fake(), home());
     rig.press(&[Down, Enter, Right]).shows(&["Edit opens the file in vi. To save and leave it, press Esc"]);
-    rig.press(&[Enter]);
-    assert_eq!(rig.left.take(), Some(Some(Leave::Edit("/p/.kael/skills/db/SKILL.md".into()))));
+    rig.text("users").press(&[Enter]);
+    assert_eq!(rig.left.take(), Some(Some(Leave::Edit { file: "/p/.kael/skills/db/SKILL.md".into(), more: "users".into() })));
 }
 
 #[test]
@@ -226,7 +226,7 @@ fn a_skill_of_skills_sh_is_read_before_it_can_be_added_and_then_opens() {
     rig.press(&[Right]).shown_at(60, 8);
     rig.press(&[Enter]);
     assert!(rig.did().is_empty(), "nothing is added while its text has no room on the screen");
-    rig.shows(&["make the window taller"]);
+    rig.shows(&["make the window bigger"]);
     rig.press(&[Enter]).shows(&["✓ added to this project", "▸ Run it"]);
     assert_eq!(rig.did(), ["add react Project 2"]);
     rig.press(&[Esc]).shows(&["MOST ADDED", "you have one"]);
@@ -243,10 +243,23 @@ fn an_enter_held_down_neither_adds_nor_runs() {
     rig.press(&[Enter]).press_at_once(Enter).press_at_once(Enter).shows(&["✓ added for all your projects"]);
     assert_eq!((rig.did().len(), rig.left.take()), (1, None), "added, and not run by the same press");
     rig.press(&[Right, Right, Enter]).press_at_once(Enter).shows(&["▸ Turn on"]);
-    let nearly = LET_GO - Duration::from_millis(100);
-    rig.screen.guard = Instant::now().checked_sub(nearly).map(|at| (at, LET_GO));
+
+    // One of the person's own, from the list and after a delete: held for a second and a half.
+    let hold = |rig: &mut Rig| {
+        for _ in 0..3 {
+            rig.screen.changed = rig.screen.changed.and_then(|at| at.checked_sub(Duration::from_millis(500)));
+            rig.press_at_once(Enter);
+        }
+        assert_eq!(rig.left.take(), None, "nothing ran");
+    };
+    let mut rig = open(fake(), home());
     rig.press_at_once(Enter);
-    assert!(rig.screen.guard.unwrap().0.elapsed() < nearly, "an early Enter starts the wait again");
+    hold(&mut rig);
+    rig.shows(&["━━ RELEASE ─", "[⏎] press again to run"]);
+    rig.press(&[Right, Right, Right, Enter, Right, Enter]).shows(&["✓ deleted release"]);
+    rig.press_at_once(Enter);
+    hold(&mut rig);
+    rig.shows(&["━━ DB ─"]);
 }
 
 #[test]
@@ -307,6 +320,8 @@ fn a_skill_half_written_is_there_when_the_screen_opens_again() {
     rig.poll().press(&[Esc]);
     let drafted = Mutex::new(rig.host.drafted.lock().unwrap().clone());
     let mut again = open(Fake { drafted, ..fake() }, home());
+    let drafted = Mutex::new(rig.host.drafted.lock().unwrap().clone());
+    open(Fake { drafted, ..fake() }, Door::Write { name: "other".into(), text: String::new() }).shows(&["› tidy", "› Take out"]);
     again.press(&[Up, Enter]).shows(&["› tidy", "› Take out"]);
     again.press(&[Down, Down, Enter]).shows(&["✓ saved for all your projects"]);
     again.press(&[Esc]).shows(&["+ Write your own"]);
@@ -321,7 +336,7 @@ fn a_skill_that_is_broken_can_be_mended_or_deleted_but_not_run() {
     rig.shows(&["▸ fast", "needs fixing"]);
     rig.press(&[Enter]).text("x").shows(&["✗ It can't run: unknown mode", "▸ Edit     Delete"]);
     rig.press(&[Enter]);
-    assert!(matches!(rig.left.take(), Some(Some(Leave::Edit(_)))));
+    assert!(matches!(rig.left.take(), Some(Some(Leave::Edit { .. }))));
 }
 
 #[test]
@@ -343,7 +358,8 @@ fn a_skill_is_written_in_the_screen() {
     rig.screen.paste("Take out debug prints.");
     rig.screen.key(&KeyEvent::new(Enter, KeyModifiers::ALT));
     rig.text("Say which.").shows(&["› Take out debug prints.\n  Say which.\n"]);
-    rig.press(&[Enter, Enter]).shows(&["✓ saved for all your projects", "━━ TIDY-UP", "┆ Say which."]);
+    rig.press(&[Up]).text("!").shows(&["› Take out d!ebug prints.\n", "you'll type /tidy-up"]);
+    rig.press(&[KeyCode::Backspace, Down, Enter, Enter]).shows(&["✓ saved for all your projects", "━━ TIDY-UP", "┆ Say which."]);
     assert_eq!(rig.did(), ["write tidy-up User Take out debug prints.\nSay which."]);
     let mut rig = open(fake(), Door::Write { name: "db".into(), text: "x".into() });
     rig.press(&[Down, Down, Enter]).shows(&["✗ db is taken", "› db"]);

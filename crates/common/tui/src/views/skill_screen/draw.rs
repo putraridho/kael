@@ -271,7 +271,8 @@ fn reading(screen: &SkillScreen, title: &str, text: &str, room: usize, width: us
 /// The keys of a page with a text and buttons; Enter says what the chosen one does.
 fn page_keys(screen: &SkillScreen, width: usize, lk: &Look) -> String {
     let all = screen.buttons();
-    let mut hints: Vec<(&str, &str)> = all.get(screen.button).map(|a| ("⏎", verb(*a))).into_iter().collect();
+    let does = all.get(screen.button).map(|a| if screen.again { format!("press again to {}", verb(*a)) } else { verb(*a).to_string() });
+    let mut hints: Vec<(&str, &str)> = does.iter().map(|does| ("⏎", does.as_str())).collect();
     hints.extend([("esc", "back"), ("↑↓", "scroll")]);
     if all.len() > 1 {
         hints.push(("←→", "choose"));

@@ -101,8 +101,8 @@ pub enum Door {
     Write { name: String, text: String },
     /// One skill's page; the person's skills when there is none of this name.
     Skill(String),
-    /// The page of the skill with this file, also when it cannot be run.
-    File(PathBuf),
+    /// The page of the skill with this file, also when it cannot be run, with what was added.
+    File { file: PathBuf, more: String },
 }
 
 /// What the session does once the screen has closed.
@@ -111,7 +111,7 @@ pub enum Leave {
     /// Run the skill as it was shown, with what the person added.
     Run { skill: Box<SkillItem>, more: String },
     /// Open this file in the editor, then come back to its page.
-    Edit(PathBuf),
+    Edit { file: PathBuf, more: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,12 +143,9 @@ enum Act {
 const DOORS: usize = 2;
 /// How long typing rests before skills.sh is asked.
 const REST: Duration = Duration::from_millis(250);
-/// How long a page with buttons stands before Enter presses one, so that an Enter meant for the
-/// page before it does nothing.
-const SEEN: Duration = Duration::from_millis(250);
-/// The same once a skill of someone else has come, or a button has just been pressed: longer
-/// than a key held down takes to repeat, and each early Enter starts it again. A held Enter
-/// then never adds or runs what nobody has read.
+/// How long a page with buttons stands before Enter presses one: longer than a key held down
+/// takes to repeat, and each early Enter starts it again. A held Enter then never adds or runs
+/// what nobody has read.
 const LET_GO: Duration = Duration::from_millis(800);
 /// The fewest letters skills.sh searches for.
 const FEWEST: usize = 2;
@@ -210,8 +207,10 @@ pub struct SkillScreen {
     rows: RefCell<Option<(usize, Vec<String>)>>,
     /// Whether some of that text is on the screen.
     legible: Cell<bool>,
-    /// Since when, and for how long, Enter presses no button.
-    guard: Option<(Instant, Duration)>,
+    /// When the page last changed; for [`LET_GO`] after it, Enter presses no button.
+    changed: Option<Instant>,
+    /// An Enter came too soon: the keys say to press it again.
+    again: bool,
     /// The outcome of the last button.
     said: Option<Result<String, String>>,
 }
@@ -263,7 +262,8 @@ impl SkillScreen {
             scroll: Cell::new(0),
             rows: RefCell::new(None),
             legible: Cell::new(false),
-            guard: None,
+            changed: None,
+            again: false,
             said: None,
         };
         screen.name.set(&name);
@@ -272,7 +272,8 @@ impl SkillScreen {
             Door::Home(text) => screen.filter.set(&text),
             Door::Find(text) => screen.go_find(&text),
             Door::Write { name, text } => {
-                if !name.is_empty() {
+                // One half-written stays: it is on nobody's disk yet.
+                if !name.is_empty() && screen.text.text().trim().is_empty() {
                     screen.name.set(&name);
                     screen.text.set(&text);
                 }
@@ -282,8 +283,11 @@ impl SkillScreen {
                 Some(s) => screen.go(Page::Skill(s.file.clone())),
                 None => screen.filter.set(&name),
             },
-            Door::File(file) if screen.skill(&file).is_some() => screen.go(Page::Skill(file)),
-            Door::File(_) => {}
+            Door::File { file, more } if screen.skill(&file).is_some() => {
+                screen.go(Page::Skill(file));
+                screen.more.set(&more);
+            }
+            Door::File { .. } => {}
         }
         screen.home_cursor();
         screen
@@ -337,7 +341,7 @@ impl SkillScreen {
     fn fresh_page(&mut self) {
         self.button = 0;
         self.scroll.set(0);
-        self.guard = Some((Instant::now(), SEEN));
+        self.stands_from_now();
         self.rows.replace(None);
         self.said = None;
         self.more.take();
@@ -360,10 +364,10 @@ impl SkillScreen {
 
     fn go_find(&mut self, text: &str) {
         self.go(Page::Find);
-        if self.find.answered.is_none() || !text.is_empty() {
+        if !text.is_empty() {
             self.find.text.set(text);
-            self.ask();
         }
+        self.ask();
     }
 
     /// Ask skills.sh for what is typed now.
@@ -444,7 +448,7 @@ impl SkillScreen {
 
     fn press(&mut self) -> Step<Option<Leave>> {
         let step = self.act();
-        self.guard = Some((Instant::now(), LET_GO));
+        self.stands_from_now();
         step
     }
 
@@ -455,7 +459,7 @@ impl SkillScreen {
                 let run = |s: &SkillItem| Leave::Run { skill: Box::new(s.clone()), more: self.more.text().trim().to_string() };
                 return self.skill(&file).map(run).map_or(Step::Stay, |leave| Step::Done(Some(leave)));
             }
-            (Act::Edit, Page::Skill(file)) => return Step::Done(Some(Leave::Edit(file))),
+            (Act::Edit, Page::Skill(file)) => return Step::Done(Some(Leave::Edit { file, more: self.more.text().to_string() })),
             (Act::Turn(on), Page::Skill(file)) => {
                 let name = self.skill(&file).map(|s| s.name.clone()).unwrap_or_default();
                 let done = self.host.turn(&name, on);
@@ -479,7 +483,7 @@ impl SkillScreen {
                 }
                 Err(e) => self.said = Some(Err(e)),
             },
-            (Act::Add(_), Page::Offer(_)) if !self.legible.get() => self.said = Some(Err("make the window taller first, so you can read it".into())),
+            (Act::Add(_), Page::Offer(_)) if !self.legible.get() => self.said = Some(Err("make the window bigger first, so you can read it".into())),
             (Act::Add(target), Page::Offer(skill)) => {
                 let files = self.read.get(&key_of(&skill)).map(|o| o.files.as_slice()).unwrap_or_default();
                 let added = self.host.add(target, &skill.skill_id, files);
@@ -573,11 +577,17 @@ impl SkillScreen {
         }
     }
 
-    /// Whether this Enter came before the page could be read ([`SEEN`], [`LET_GO`]).
+    fn stands_from_now(&mut self) {
+        self.changed = Some(Instant::now());
+        self.again = false;
+    }
+
+    /// Whether this Enter came before the page could be read ([`LET_GO`]).
     fn too_soon(&mut self) -> bool {
-        let soon = self.guard.is_some_and(|(at, long)| at.elapsed() < long);
-        if soon && self.guard.is_some_and(|(_, long)| long == LET_GO) {
-            self.guard = Some((Instant::now(), LET_GO));
+        let soon = self.changed.is_some_and(|at| at.elapsed() < LET_GO);
+        if soon {
+            self.changed = Some(Instant::now());
+            self.again = true;
         }
         soon
     }
@@ -616,6 +626,8 @@ impl SkillScreen {
         match k.code {
             KeyCode::Enter if self.field == 1 && k.modifiers.intersects(KeyModifiers::ALT | KeyModifiers::SHIFT) => self.text.insert_char('\n'),
             KeyCode::Enter if self.field == BUTTONS => return self.press(),
+            KeyCode::Up if self.field == 1 && self.text.up() => {}
+            KeyCode::Down if self.field == 1 && self.text.down() => {}
             KeyCode::Enter | KeyCode::Down | KeyCode::Tab => self.field = (self.field + 1).min(BUTTONS),
             KeyCode::Up | KeyCode::BackTab => self.field = self.field.saturating_sub(1),
             KeyCode::Left if self.field == BUTTONS => self.button = self.button.saturating_sub(1),
@@ -705,7 +717,7 @@ impl Interactive for SkillScreen {
         if let Some(answer) = self.reading.as_ref().and_then(arrived) {
             self.reading = None;
             self.rows.replace(None);
-            self.guard = Some((Instant::now(), LET_GO));
+            self.stands_from_now();
             if let Page::Offer(skill) = self.page() {
                 let key = key_of(skill);
                 match answer {

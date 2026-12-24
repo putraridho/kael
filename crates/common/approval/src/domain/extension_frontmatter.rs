@@ -9,8 +9,8 @@
 //! the body
 //! ```
 //!
-//! A value may also stand on the indented lines after `description: >-`, as many skills on
-//! skills.sh write it. Only these keys are read; others are ignored so files written for other tools still load.
+//! A value may go on in the lines after it that stand further in, also after `description: >-`,
+//! as many skills on skills.sh write it. Only these keys are read; others are ignored so files written for other tools still load.
 
 use crate::domain::mode::Mode;
 
@@ -37,6 +37,10 @@ fn unquote(value: &str) -> &str {
         .unwrap_or(v)
 }
 
+fn indent(line: &str) -> usize {
+    line.len() - line.trim_start().len()
+}
+
 /// Split `text` into its header and body. A file with no header is all body. A header that is
 /// opened and never closed, or names a mode that does not exist, is an error with a reason.
 pub fn parse(text: &str) -> Result<Document, String> {
@@ -47,6 +51,7 @@ pub fn parse(text: &str) -> Result<Document, String> {
     let mut meta = Meta::default();
     let mut consumed = 0;
     let mut closed = false;
+    let mut keys_at = None;
     let mut lines = rest.split_inclusive('\n').peekable();
     while let Some(line) = lines.next() {
         consumed += line.len();
@@ -55,17 +60,23 @@ pub fn parse(text: &str) -> Result<Document, String> {
             closed = true;
             break;
         }
-        // An indented line belongs to the key above it (`metadata:`), which is not one of these.
-        let Some((key, value)) = line.split_once(':').filter(|_| !line.starts_with([' ', '\t'])) else { continue };
-        let mut value = unquote(value).to_string();
-        if matches!(value.as_str(), ">" | ">-" | ">+" | "|" | "|-" | "|+") {
-            let mut folded: Vec<&str> = Vec::new();
-            while let Some(more) = lines.next_if(|l| l.starts_with([' ', '\t']) || l.trim().is_empty()) {
-                consumed += more.len();
-                folded.push(more.trim());
-            }
-            value = folded.join(" ").trim().to_string();
+        // The first key says how far in the keys stand. A line further in belongs to the key
+        // above it: more of its text, or a key of its own (`metadata:`), which is not one of these.
+        if line.trim().is_empty() || indent(line) > *keys_at.get_or_insert(indent(line)) {
+            continue;
         }
+        let Some((key, value)) = line.split_once(':') else { continue };
+        let mut value = value.trim().to_string();
+        if !value.is_empty() {
+            let block = matches!(value.as_str(), ">" | ">-" | ">+" | "|" | "|-" | "|+");
+            let mut text = vec![if block { "" } else { value.as_str() }];
+            while let Some(more) = lines.next_if(|l| Some(indent(l)) > keys_at || l.trim().is_empty()) {
+                consumed += more.len();
+                text.push(more.trim());
+            }
+            value = text.into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" ");
+        }
+        let value = unquote(&value).to_string();
         match key.trim() {
             "description" => meta.description = value,
             "hint" | "argument-hint" => meta.hint = value,
@@ -95,10 +106,18 @@ mod tests {
         let d = parse("---\ndescription: >-\n  Merge PDF files.\n  Use it for: PDFs.\nmode: plan\n---\nDo it.").unwrap();
         assert_eq!((d.meta.description.as_str(), d.meta.mode, d.body.as_str()), ("Merge PDF files. Use it for: PDFs.", Some(Mode::Plan), "Do it."));
         let d = parse("---\r\ndescription: |\r\n  One.\r\n\r\n  Two.\r\n---\r\nDo it.").unwrap();
-        assert_eq!((d.meta.description.as_str(), d.body.as_str()), ("One.  Two.", "Do it."));
+        assert_eq!((d.meta.description.as_str(), d.body.as_str()), ("One. Two.", "Do it."));
         assert_eq!(parse("---\ndescription: >\n---\nDo it.").unwrap().body, "Do it.");
         let d = parse("---\ndescription: Mine\nmetadata:\n  description: other\n  mode: fast\n---\nDo it.").unwrap();
         assert_eq!(d.meta, Meta { description: "Mine".into(), ..Meta::default() });
+        let d = parse("---\ndescription: \"Merge PDFs\n  and split them.\"\nhint: [file]\n---\nDo it.").unwrap();
+        assert_eq!((d.meta.description.as_str(), d.meta.hint.as_str()), ("Merge PDFs and split them.", "[file]"));
+    }
+
+    #[test]
+    fn a_header_that_is_indented_as_a_whole_keeps_its_mode() {
+        let d = parse("---\n  description: Look\n  mode: plan\n---\nLook only.").unwrap();
+        assert_eq!((d.meta.description.as_str(), d.meta.mode), ("Look", Some(Mode::Plan)));
     }
 
     #[test]
