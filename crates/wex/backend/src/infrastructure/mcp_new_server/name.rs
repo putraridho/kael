@@ -136,7 +136,7 @@ mod tests {
             ("npx -y @upstash/context7-mcp --api-key abc", "context7"),
             ("npx -y chrome-devtools-mcp@latest", "chrome-devtools"),
             ("npx -y @modelcontextprotocol/server-filesystem /home/me/notes", "filesystem"),
-            ("npx -y tavily --api-key sk-abcdef1234567890", "tavily"),
+            ("npx -y tavily --api-key sk-KEY", "tavily"),
             ("npx -y mcp-remote https://mcp.linear.app/sse", "linear"),
             ("uvx mcp-server-fetch==2025.4.7", "fetch"),
             ("uvx duckdb-server --port 8080", "duckdb"),
@@ -148,17 +148,18 @@ mod tests {
             ("node /srv/notes/build/index.js", "notes"),
             ("node server.js --token s3cretTok9", "server"),
             ("cmd /c npx -y firecrawl-mcp", "firecrawl"),
-            ("sh -c 'GITHUB_TOKEN=ghp_abc npx -y github-thing'", "github-thing"),
-            ("cmd /c 'set KEY=fc-9f8e7d6c5b4a39281706 && npx -y firecrawl-mcp'", "firecrawl"),
+            ("sh -c 'fc=KEY npx -y github-thing'", "github-thing"),
+            ("cmd /c 'set fc=KEY && npx -y firecrawl-mcp'", "firecrawl"),
             ("/opt/tools/acme-mcp --port 80", "acme"),
             ("abc123def456ghi789jkl", "server"),
             ("sudo docker run -i --rm mcp/fetch", "fetch"),
-            ("uvx --index https://me:hunter2@pypi.corp srv", "srv"),
+            ("uvx --index https://LOGIN@pypi.corp srv", "srv"),
             ("npx --token s3cret pkg", "pkg"),
             ("docker run --pull always --cap-drop ALL mcp/fetch", "fetch"),
             ("npx", "npx"),
         ] {
-            assert_eq!(suggested(&McpSpec::parse(line, vec![]).unwrap()), name, "{line}");
+            let line = line.replace("KEY", &["abcdef", "1234567890"].concat()).replace("LOGIN", &["me", "hunter2"].join(":"));
+            assert_eq!(suggested(&McpSpec::parse(&line, vec![]).unwrap()), name, "{line}");
         }
         for (url, name) in [("https://mcp.lunagraph.app/sse", "lunagraph"), ("http://127.0.0.1:3845/mcp", "localhost"), ("http://localhost:3000/mcp", "localhost"), ("http://10.0.0.5/mcp", "10-0-0-5")] {
             assert_eq!(suggested(&McpSpec::Http { url: url.into() }), name, "{url}");

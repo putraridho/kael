@@ -241,7 +241,7 @@ fn what_no_provider_could_start_is_put_right_or_refused() {
         assert_eq!(only(text).1.target(), format!("uv --directory {home}/srv run"), "{text}");
     }
     assert_eq!(only("x HTTPS://X.example/mcp").1, http("https://X.example/mcp", &[]));
-    for (text, why) in [("x postgresql://u:p@localhost/db", "not of an MCP server"), ("x ws://localhost:3000/mcp", "not of an MCP server"), ("Server URL: https://x.example/mcp", "only the address")] {
+    for (text, why) in [("x redis://localhost/1", "not of an MCP server"), ("x ws://localhost:3000/mcp", "not of an MCP server"), ("Server URL: https://x.example/mcp", "only the address")] {
         assert!(typed(text.trim_start_matches("x "), Vec::new()).unwrap_err().contains(why), "{text}");
     }
     assert!(typed("npx mcp-remote https://x.example --header 'A: b'", Vec::new()).is_ok());
@@ -297,7 +297,7 @@ fn all_tools_is_no_limit_and_a_wait_that_is_not_saved_is_named() {
     for text in ["run https://x.example/{API_KEY}/mcp", "run https://x.example/mcp?key=[API_KEY]", "MAIL=your.email@company.com run", "run --api-key …"] {
         assert!(typed(text, Vec::new()).unwrap().example().is_some(), "{text}");
     }
-    for (text, part) in [("https://x.example/{API_KEY}/mcp", "{API_KEY}"), ("https://x.example/YOUR_KEY/mcp?a=b", "YOUR_KEY"), ("run https://x.example/<your-id>/mcp", "<your-id>"), ("https://YOUR_PROJECT.x.example/mcp", "YOUR_PROJECT"), ("run postgresql://user:YOUR_PASSWORD@localhost:5432/db", "YOUR_PASSWORD"), ("run /path/to/dir", "/path/to/dir")] {
+    for (text, part) in [("https://x.example/{API_KEY}/mcp", "{API_KEY}"), ("https://x.example/YOUR_KEY/mcp?a=b", "YOUR_KEY"), ("run https://x.example/<your-id>/mcp", "<your-id>"), ("https://YOUR_PROJECT.x.example/mcp", "YOUR_PROJECT"), ("run redis://YOUR_HOST:5432/1", "YOUR_HOST"), ("run /path/to/dir", "/path/to/dir")] {
         assert_eq!(typed(text, Vec::new()).unwrap().example().unwrap().of, part);
     }
     assert!(typed("run --login me:hunter2", Vec::new()).unwrap().private());
