@@ -4,6 +4,10 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+## 1.70.0
+
+Plans become a list you can work on, risky work can be grilled before it merges, and slash commands run at once.
+
 - **Risky work can be grilled before it merges.** When workers get a job that Jev finds risky (logins, payments, stored data, a public API), Kael asks whether another worker should grill the code first: this time, always, or not. The workers go on meanwhile, only the merge waits for your answer, and you can keep typing. Grilling means that the project's tests run, then a second worker, from another provider when you have one, looks for what is wrong in a copy of the work and sends it back; the first one fixes it or says why it is right, for up to three rounds. The chat then says what it caught (`w3 grilled w1: found 2 problems, both fixed`). If they still do not agree, Kael shows what is wrong and you choose: merge it anyway, keep fixing, or drop it. Say "grill this" or "no grilling" in a message to settle it for that message, and change what happens to risky work with `/settings grilling` (`ask`, `always`, `never`).
 - **Jev picks between a few workers and a swarm.** A job made of many small, similar pieces now becomes a swarm by itself; anything else that splits gets a few workers, as before. "Orchestrate this", "swarm this", "no swarm" and "no orchestration" in a message win over Jev, also with `/orchestrate off`. While every plan you have is 80% used or more, Jev starts no swarms. "No swarm" used to start one, and so did a message about something called a swarm.
 - **Agents' messages have their own limit in each conversation.** One limit of 60 messages counted for every conversation there ever was, so after a few swarms no worker could send any.
