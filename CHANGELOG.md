@@ -104,6 +104,7 @@ Antigravity mid-turn usage-limit failover and Oathbreaker tool-rejection failove
 
 - **Antigravity mid-turn third-party usage limits now auto-reroute to Gemini models.** When an Antigravity-hosted third-party model hits its 5-hour usage limit after already running tools and reporting usage, Antigravity appends a `⚠ ... third-party usage limit reached` line and stops normally with `end_turn`. Kael now detects that trailing notice regardless of prior tool calls or reported usage, classifies it as a model quota limit, and fails over to a Gemini model with partial activity handed off.
 - **Oathbreaker tool-count rejections now skip the provider for the turn.** When Oathbreaker returns its 1–128 function-tools validation error, Kael no longer retries other Oathbreaker models with the same tool setup and can immediately fail over to another provider.
+
 ## 1.66.1
 
 Serialized worker verification, stoppable verification runs, and Antigravity worker permission fixes.

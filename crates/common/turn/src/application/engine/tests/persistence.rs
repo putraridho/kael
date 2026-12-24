@@ -507,6 +507,7 @@ async fn forking_leaves_the_conversation_in_the_mode_picked_last_in_another_prog
     here.engine.take_over_mode(picked);
     there.engine.set_mode(Mode::Auto);
     there.turn("two", want(TaskType::Feature)).await;
+    assert_eq!(here.engine.mode_left_elsewhere(), Some(Mode::Auto), "heard, and not taken over");
     here.engine.fork(None, Some("copy")).unwrap();
     assert_eq!(session_file::left_in(&key), Some(Mode::Auto));
     assert_eq!(here.engine.persons_mode(), Mode::Ask, "the copy goes on as this one was");
