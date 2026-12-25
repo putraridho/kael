@@ -56,7 +56,7 @@ fn thoughts_stay_out_of_the_chat_and_the_closing_row_counts_them() {
     c.turn_end(&SummaryFacts { ok: true, provider: "codex".into(), elapsed_ms: 2_000, ..Default::default() }, &[]);
     let e = printed(&mut heard);
     assert!(!e.contains("parser") && !e.contains("thought ·"), "{e}");
-    assert!(e.contains("Worked for 2s · ✓ codex · 2 thoughts in /thinking"), "{e}");
+    assert!(e.contains("Worked for 2s · ✓ codex · 2 thoughts hidden by /thinking off"), "{e}");
 }
 
 #[test]

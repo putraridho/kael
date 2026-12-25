@@ -164,6 +164,11 @@ fn a_turn_without_token_usage_finishes_with_consumption_unavailable() {
         let reasoning = |item: serde_json::Value| b.parse_line(&note("item/completed", json!({"item": item})));
         assert_eq!(reasoning(json!({"type": "reasoning", "id": "r", "summary": ["x"], "content": ["raw"]})), vec![Event::Thinking("x".into())], "reasoning is shown apart, never as the answer");
         assert_eq!(reasoning(json!({"type": "reasoning", "id": "r", "summary": [], "content": ["raw"]})), vec![Event::Thinking("raw".into())]);
+        assert_eq!(
+            reasoning(json!({"type": "reasoning", "id": "r", "summary": ["**Reading**\n\nfirst", " ", "**Checking**\n\nsecond"], "content": []})),
+            vec![Event::Thinking("**Reading**\n\nfirst".into()), Event::Thinking("**Checking**\n\nsecond".into())],
+            "each part keeps its title"
+        );
     }
 
     #[test]
