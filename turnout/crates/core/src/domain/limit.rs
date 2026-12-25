@@ -10,8 +10,8 @@ pub struct Limit {
     pub most: Mode,
     /// The file that says so, as the project has it (".kael/team.json").
     pub file: String,
-    /// Why the file can't be read. A limit that can't be read must not lift itself, so then
-    /// `most` is Plan.
+    /// Why the file can't be read, in words that the project can have a part in. A limit that can't
+    /// be read must not lift itself, so then `most` is Plan.
     pub broken: Option<String>,
 }
 
@@ -50,7 +50,7 @@ impl Limit {
     pub fn told(&self) -> String {
         let (file, most) = (&self.file, self.most.label());
         match &self.broken {
-            Some(why) => format!("{file} can't be read, so only {most} is allowed until it is fixed: {}.", why.trim_end_matches('.')),
+            Some(_) => format!("{file} can't be read, so only {most} is allowed until it is fixed. Settings > Permissions says why."),
             None => format!("This project allows no more than {most} ({file}), so the chat is in {most}."),
         }
     }
@@ -84,7 +84,8 @@ mod tests {
             "This project allows no more than Ask (.kael/team.json), so the chat is in Ask."
         );
         let broken = Limit { broken: Some("expected value at line 1".into()), ..limit(Mode::Plan) };
-        assert!(broken.told().starts_with(".kael/team.json can't be read, so only Plan is allowed"));
+        assert_eq!(broken.told(), ".kael/team.json can't be read, so only Plan is allowed until it is fixed. Settings > Permissions says why.");
+        assert_eq!(broken.refused(), broken.told());
         assert_eq!(broken.why(), ".kael/team.json can't be read");
     }
 }

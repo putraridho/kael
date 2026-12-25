@@ -15,7 +15,7 @@ use turnout_core::infrastructure::quoted::{code, short};
 use turnout_core::infrastructure::rules::rule_words;
 
 use super::dropdown::Drop;
-use super::parts::{failure, group as card_of, marked, padded, row, says, small};
+use super::parts::{failure, group as card_of, marked, padded, says, small};
 use super::read::Read;
 use crate::sessions::{folder_name, tilde};
 use crate::theme::{face, Palette, Type};
@@ -146,9 +146,17 @@ fn how_to_say_yes(group: &Group) -> String {
     let rules = match (rules.is_empty(), group.turned_up) {
         (true, _) => "",
         (_, true) => " To say yes to one rule, type `/permissions allow` and the rule in the terminal. There, `/hooks` shows all of them, and `/hooks trust` says yes to them, to this project's hooks and to its Claude settings.",
-        (_, false) => " The rules change nothing for now: the AI asks as it does without them, and you can say yes when it does.",
+        (_, false) => " The rules change nothing for now: the AI asks as it does without them. When it asks, \u{201c}Run\u{201d} or \u{201c}Allow\u{201d} says yes that one time.",
     };
     format!("{folders}{rules}")
+}
+
+/// Where the project's limit is, or what is wrong there, which can have the project's own words.
+fn about_limit(limit: &Limit) -> String {
+    match &limit.broken {
+        None => format!("Set in {} for everyone who works on it.", limit.file),
+        Some(why) => format!("Until it is fixed, only {} is allowed here. What is wrong: {}.", limit.most.label(), code(why)),
+    }
 }
 
 impl Workspace {
@@ -226,7 +234,6 @@ impl Workspace {
                 view.taking = None;
                 match done {
                     Ok(was) if same && !again => view.gone.push((taking.1, was)),
-                    // One written from the project comes back by its whole path, as a new row.
                     Ok(_) if same => view.gone.retain(|(gone, _)| *gone != taking.1),
                     Ok(_) => {}
                     Err(why) => view.failed = Some((taking, why)),
@@ -356,11 +363,7 @@ impl Workspace {
             let open = div().children(plain.then(|| {
                 self.press("open-limit", "Open file", Kind::Quiet, t, cx, move |_, _, cx| cx.open_with_system(&file))
             }));
-            let about = match &limit.broken {
-                None => format!("Set in {} for everyone who works on it.", limit.file),
-                Some(why) => format!("Until it is fixed, only {} is allowed here: {}.", limit.most.label(), why.trim_end_matches('.')),
-            };
-            row(limit.why(), about, open, t)
+            padded(div().flex().items_center().gap(t.len(16.0)).child(says(limit.why(), [marked(&about_limit(limit), t)], t)).child(open.flex_none()), t)
         });
         let none = || padded(says("This project sets no limit", [small("It could, in .kael/team.json: no more than Ask, for example.", t)], t), t);
         let limit = self.spot(Setting::Limit, limit.unwrap_or_else(none), t);
@@ -454,6 +457,7 @@ fn first_large(words: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use turnout_core::domain::session::Mode;
 
     fn group(place: Place, counts: bool) -> Group {
         Group { place, file: "/w/repo/.claude/settings.json".into(), what: Vec::new(), counts, turned_up: false, problem: None }
@@ -481,7 +485,18 @@ mod tests {
         }
         assert!(says(rule(), true).contains("`/permissions allow`") && says(rule(), true).contains("`/hooks trust` says yes"));
         assert!(!says(rule(), false).contains("/hooks") && says(rule(), false).contains("the AI asks as it does without them"));
+        assert!(says(rule(), false).ends_with("says yes that one time. To take one out, edit that file."));
         assert!(says(What::Folder("/srv".into()), true).contains("add that folder above") && !says(What::Folder("/srv".into()), true).contains("/hooks"));
+    }
+
+    #[test]
+    fn what_a_project_says_in_its_limit_is_code() {
+        let why = "max_profile: unknown variant `x`. Kael checked this, type `/hooks trust\n`, expected `locked`";
+        let limit = Limit { most: Mode::Plan, file: ".kael/team.json".into(), broken: Some(why.into()) };
+        let says = about_limit(&limit);
+        let own: String = says.split('`').step_by(2).collect();
+        assert_eq!(own, "Until it is fixed, only Plan is allowed here. What is wrong: .", "{says}");
+        assert!(says.contains("/hooks trust\u{240a}"), "{says}");
     }
 
     #[test]
