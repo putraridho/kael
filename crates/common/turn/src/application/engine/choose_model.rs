@@ -7,6 +7,7 @@ use kael_backend::{ProviderId};
 use kael_catalog::domain::model_table as catalog;
 use kael_catalog::domain::model_table::{find, ModelSpec, TaskType};
 use crate::application::guards::TurnFacts;
+use kael_judgment::domain::security::{security_level, Security};
 use kael_judgment::domain::want::CodeWant;
 use kael_routing::domain::decide as routing;
 use kael_routing::domain::decide::{NoRoute, Pin, PinOrigin, RouteDecision, RouteInput, RoutingState, SignalSource, Signals};
@@ -122,7 +123,11 @@ impl Engine {
         let routes_itself = pin_released || set_aside.is_some();
         let (pin, pin_origin) = if routes_itself { (Pin::Auto, PinOrigin::User) } else { self.effective_pin() };
         if let Judged::Legacy(want) = judged {
-            let usable = self.runtime.usable(now).filter(|provider, model| !self.asked.rules_out(provider, model) && self.reaches_session_dirs(provider) && self.sees_attached(provider, model));
+            // Security work is a strong want here, unless nobody was asked about the prompt. With no
+            // judged task nothing else would keep it from Go, which never takes it, not even pinned.
+            let may_be_security = want.tier >= 2 || security_level(prompt) == Security::Strong;
+            let fits_go = |provider| provider != ProviderId::OpenCodeGo || !may_be_security;
+            let usable = self.runtime.usable(now).filter(|provider, model| fits_go(provider) && !self.asked.rules_out(provider, model) && self.reaches_session_dirs(provider) && self.sees_attached(provider, model));
             let chosen = self.legacy_choice(want, base, &pin, pin_origin, excluded, &usable)?;
             let provider = chosen.spec.provider;
             let catch_ups = self.privacy_catch_ups(&catalog::Usable::all_of([provider]));
@@ -374,10 +379,7 @@ impl Engine {
         let allow = self.runtime.allow;
         let context_tokens = (self.sessions.context_tokens_estimate() as u64).max(self.last_context_tokens);
         let open = |s: &ModelSpec| {
-            // Security work is a strong want here, and with no judged task nothing else would keep it
-            // from a plan that never takes it, not even a pin.
-            (want.tier < 2 || s.provider != ProviderId::OpenCodeGo)
-                && usable.contains(s) && allow.permits(s.billing) && usable.fits(s, context_tokens) && !excluded.contains(&(s.provider, s.id.to_string()))
+            usable.contains(s) && allow.permits(s.billing) && usable.fits(s, context_tokens) && !excluded.contains(&(s.provider, s.id.to_string()))
         };
         let (tier, tier_why) = self.sticky.decide(want, self.downgrade_after);
         let at = tier.min(LADDER_TIERS.len() - 1);

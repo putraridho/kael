@@ -65,9 +65,24 @@ async fn security_work_stays_away_from_it_with_routing_off_too() {
         r.engine.run_judged("check the login code for holes", Judged::Legacy(strong()), &mut r.ui).await;
         assert!(r.started().iter().all(|s| s.provider != OpenCodeGo), "{others:?} {pin}: {:?}", r.started());
     }
+    let mut unasked = with_go(&[Claude], OK);
+    unasked.engine.set_enabled(false);
+    unasked.engine.set_pin(Pin::Provider(OpenCodeGo));
+    let nobody_asked = CodeWant { tier: 1, confident: false, reason: "jev not asked (privacy policy)".into(), signals: Value::Null.into() };
+    let report = unasked.engine.run_judged("check the login code for security vulnerabilities", Judged::Legacy(nobody_asked), &mut unasked.ui).await;
+    assert_eq!(report.provider, Some(Claude), "{}", report.message);
     let mut r = with_go(&[], OK);
     r.engine.set_enabled(false);
     let plain = CodeWant { tier: 1, confident: true, reason: "everyday".into(), signals: Value::Null.into() };
     let report = r.engine.run_judged("add a retry", Judged::Legacy(plain), &mut r.ui).await;
     assert_eq!(report.provider, Some(OpenCodeGo), "{}", report.message);
+}
+
+#[test]
+fn a_message_typed_during_its_turn_waits_when_it_may_be_security_work() {
+    let r = with_go(&[Claude], OK);
+    let taken = |text: &str, p| r.engine.guards.steer_text(Path::new("/tmp"), text, p, "m", 0).is_some();
+    assert!(taken("also add a test", OpenCodeGo));
+    assert!(!taken("now check the login code for security vulnerabilities", OpenCodeGo));
+    assert!(taken("now check the login code for security vulnerabilities", Claude));
 }

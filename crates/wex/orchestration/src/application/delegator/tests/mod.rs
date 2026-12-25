@@ -55,7 +55,7 @@ mod ids_and_logs;
 mod pilot;
 mod mailbox;
 
-const PROVIDERS: [ProviderId; 5] = [Claude, DeepSeek, Codex, Gemini, Grok];
+const PROVIDERS: [ProviderId; 6] = [Claude, DeepSeek, Codex, Gemini, Grok, ProviderId::OpenCodeGo];
 const NOW: u64 = 1_760_000_000_000;
 
 /// A "CLI" that is a shell script with canned lines: `FIN:text`, `FAIL:message`.

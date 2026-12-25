@@ -66,17 +66,18 @@ fn probe_uncensored_host(provider: ProviderId) -> Availability {
 }
 
 
-/// The `claude` CLI and the plan's key, from this machine alone; with a key, also the CLI's version and which of Kael's
-/// models Go still lists (asked without the key). Without one nothing is asked of anyone.
+/// The `claude` CLI and the plan's key, from this machine alone; with a key, also the CLI's version
+/// and which of Kael's models Go still lists (asked without the key). Without one nothing is asked of anyone.
 async fn probe_opencode_go() -> Availability {
-    use crate::domain::availability::opencode_go::{decide_opencode_go, too_old};
+    use crate::domain::availability::opencode_go::{decide_opencode_go, new_enough};
     let key_set = kael_catalog::domain::opencode_go::key(&envfile::lookup).is_some();
-    let installed = installed_for_real("claude");
+    let bin = super::readiness_facts::cli_bin(ProviderId::OpenCodeGo);
+    let installed = installed_for_real(&bin);
     if !installed || !key_set || cfg!(test) {
-        return decide_opencode_go(installed.then_some(false), key_set);
+        return decide_opencode_go(installed.then_some(true), key_set);
     }
-    let (version, models) = tokio::join!(run_capture("claude", &["--version"]), super::opencode_go::models::still_offered());
-    let found = decide_opencode_go(Some(version.is_some_and(|v| too_old(&v.text))), key_set);
+    let (version, models) = tokio::join!(run_capture(&bin, &["--version"]), super::opencode_go::models::still_offered());
+    let found = decide_opencode_go(Some(version.is_some_and(|v| new_enough(&v.text))), key_set);
     Availability { models: models.filter(|_| found.state == State::Ready), ..found }
 }
 

@@ -26,7 +26,9 @@ pub fn cli_bin(provider: ProviderId) -> String {
         ProviderId::Codex => "codex".to_string(),
         ProviderId::Gemini => super::backend_factory::gemini_via().to_string(),
         ProviderId::Grok => "grok".to_string(),
-        ProviderId::OpenCodeGo | ProviderId::Oathbreaker | ProviderId::NanoGpt | ProviderId::Uncensored => "claude".to_string(),
+        // The version of the one that runs matters here (`domain/availability/opencode_go`).
+        ProviderId::OpenCodeGo => kael_shared::infrastructure::env_file::lookup("CLAUDE_BIN").unwrap_or_else(|| "claude".to_string()),
+        ProviderId::Oathbreaker | ProviderId::NanoGpt | ProviderId::Uncensored => "claude".to_string(),
     }
 }
 

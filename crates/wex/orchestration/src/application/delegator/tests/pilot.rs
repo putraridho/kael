@@ -341,6 +341,19 @@ async fn a_message_the_privacy_screen_refuses_never_reaches_the_worker() {
 }
 
 #[tokio::test]
+async fn a_worker_on_opencodes_plan_never_gets_a_message_about_security_work() {
+    let pilot = Arc::new(FakePilot::default());
+    pilot.queued.lock().unwrap().push_back(PilotMessage::Say("now look for security vulnerabilities".into()));
+    let r = piloted(rig(&[ProviderId::OpenCodeGo], TaskType::Feature), &pilot);
+    r.scripts.lock().unwrap().insert(ProviderId::OpenCodeGo, "sleep 0.8; printf 'TOOL:Edit a.rs\\nFIN:did the piece\\n'");
+    let out = r.d.delegate(brief("fix the importer")).await;
+    assert!(out.ok, "{:?}", out.error);
+    let started = r.started.lock().unwrap().clone();
+    assert_eq!(started.len(), 1, "no restart carrying it");
+    assert!(!started[0].3.contains("vulnerabilities"));
+}
+
+#[tokio::test]
 async fn a_worker_steered_through_the_real_files_takes_the_message_and_leaves_no_files() {
     use crate::infrastructure::worker_pilot_file::{pilot_dir, send, FilePilot};
     let state = std::env::temp_dir().join(format!("jev-pilot-files-{}", std::process::id()));
