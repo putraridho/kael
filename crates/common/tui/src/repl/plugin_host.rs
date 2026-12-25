@@ -106,7 +106,7 @@ fn said(news: News, names: &[String], at: &str) -> String {
     let shown = if more > 0 { format!("{} and {more} more", names[..3].join(", ")) } else { in_a_row(names) };
     match news {
         News::Project => format!("this project turns on the {plugins} {shown}. {} off until you say yes: {at}/plugins", if one { "It is" } else { "They are" }),
-        News::Changed if one => format!("what the plugin {shown} runs changed since your yes, so it is off again: {at}/plugins"),
+        News::Changed if one => format!("something in the plugin {shown} changed since your yes, so it is off again: {at}/plugins"),
         News::Changed => format!("what the plugins {shown} run changed since your yes, so they are off again: {at}/plugins"),
         News::Unheld => format!("Antigravity runs this project's {plugins} {shown} without asking, and Kael can't hold {them} back: {at}/plugins"),
         News::Unclear => format!("Kael can't read all that the {plugins} {shown} run{}, so {} off: {at}/plugins", if one { "s" } else { "" }, if one { "it stays" } else { "they stay" }),

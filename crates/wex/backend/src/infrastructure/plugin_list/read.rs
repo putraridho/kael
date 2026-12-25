@@ -10,6 +10,7 @@ use super::asked::Sources;
 use super::left_out::{hook_key, without};
 use super::market::{Entry, Markets};
 use super::parts::{self, Manifest};
+use super::whole::Whole;
 use super::yes::{Answer, For};
 use super::{CodexHook, Files, Held, Hook, Listed, Pack, Parts, State, Waits, Why, Yes};
 use crate::infrastructure::mcp_list::{shown_file, Place, Provider};
@@ -20,6 +21,8 @@ mod grok;
 
 const GONE: &str = "its files are missing: install it again";
 const NOT_HERE: &str = "this project turns it on, but you haven't installed it";
+/// How much longer all the files of the plugins that take a yes are read.
+const PATIENCE_FOR_ALL: Duration = Duration::from_secs(3);
 /// The most plugins of one folder that are looked at.
 const MOST: usize = 200;
 /// How long the files of plugins are read: the screen waits for them, and a repository can bring
@@ -62,10 +65,10 @@ impl From<State> for Stands {
 fn reason(why: Why, can_say_yes: bool) -> String {
     match why {
         Why::Project => "this project turns it on, so it stays off until you say yes",
-        Why::Changed => "what it runs changed since your yes, so it is off again",
-        Why::Unclear => "Kael can't read all that it runs, so it stays off",
+        Why::Changed => "something in it changed since your yes, so it is off again",
+        Why::Unclear => "Kael can't read all of it, so it stays off",
         Why::Hooks if can_say_yes => "Codex runs its hooks once you say yes",
-        Why::Hooks => "Codex runs its hooks once you say yes there: open codex, then /hooks. Kael can't read all that it runs",
+        Why::Hooks => "Codex runs its hooks once you say yes there: open codex, then /hooks. Kael can't read all of the plugin",
         Why::Unheld => "Antigravity runs it in this project without asking, and Kael can't hold it back",
     }
     .into()
@@ -75,9 +78,14 @@ impl Sources {
     /// How a copy stands that is `on` once the person has said the yes that it takes, if it takes
     /// one: one that a project turns on always does, and another once there was a yes to
     /// something else.
-    fn stands(&self, provider: Provider, id: &str, of_project: Option<Of>, files: Option<&Files>, on: State) -> Stands {
+    /// The files of one that takes a yes are looked at whole, until `end`.
+    fn stands(&self, provider: Provider, id: &str, of_project: Option<Of>, files: Option<&mut Files>, on: State, end: Instant) -> Stands {
         let Some(files) = files else { return State::Broken(if of_project.is_some() { NOT_HERE } else { GONE }.into()).into() };
         let given_for = if of_project.is_some() { For::ThisProject } else { For::Everywhere };
+        if of_project.is_none() && !self.yeses.was_given(given_for, provider, id) {
+            return on.into();
+        }
+        files.look_at_all(end);
         let can_be_read = files.parts.unread.is_empty();
         let is_off = of_project == Some(Of::TurnedOff);
         let why = match self.yeses.answer(given_for, provider, id, Some(files), is_off) {
@@ -93,12 +101,21 @@ impl Sources {
     }
 }
 
+impl Reading<'_> {
+    /// Until when the files of plugins are looked at whole.
+    fn end_of_all(&self) -> Instant {
+        self.end + PATIENCE_FOR_ALL
+    }
+}
+
 /// The list while it is put together.
 struct Reading<'a> {
     from: &'a Sources,
     read: Read,
     end: Instant,
     markets: Markets,
+    /// The marketplaces that settings of Claude Code's name: it gets one that it doesn't know yet.
+    named_markets: Vec<String>,
     /// The plugins that each one of Claude Code's needs.
     needs: Vec<(String, Vec<String>)>,
 }
@@ -111,8 +128,8 @@ pub fn read(from: &Sources) -> Read {
 
 pub(super) fn read_until(from: &Sources, end: Instant) -> Read {
     let markets = from.plugins_of_claude().map(|plugins| Markets::of(&plugins)).unwrap_or_default();
-    let mut reading = Reading { from, read: Read::default(), end, markets, needs: Vec::new() };
     let claudes = from.claudes(&[]);
+    let mut reading = Reading { from, read: Read::default(), end, markets, named_markets: claudes.named_markets.clone(), needs: Vec::new() };
     reading.claudes(&claudes);
     reading.codexs();
     reading.kaels();
@@ -254,22 +271,22 @@ impl Reading<'_> {
     /// Put `found` in its row: that of the other providers' plugin with its name, from the same
     /// marketplace where there are two. `stands` is how it stands, given what it holds, unless its
     /// files are gone.
-    fn add(&mut self, found: Found, through_claude: bool, stands: impl FnOnce(Option<&Files>) -> Stands) {
+    fn add(&mut self, found: Found, through_claude: bool, stands: impl FnOnce(Option<&mut Files>) -> Stands) {
         let had_a_folder = found.folder.is_some();
         let folder = found.folder.filter(|folder| found.is_closed || folder.is_dir());
         let known = found.manifest.or_else(|| self.manifest(folder.as_deref().filter(|_| !found.is_closed)?, found.provider));
         let refused = known.as_ref().filter(|_| folder.is_some()).and_then(|manifest| manifest.refused_by(found.provider));
         let is_read = known.is_some() && self.has_time();
         let manifest = known.unwrap_or_default();
-        let files = folder.map(|folder| {
+        let mut files = folder.map(|folder| {
             let parts = if is_read {
                 parts::of(&folder, &manifest, found.provider)
             } else {
                 Parts { unread: vec!["its files".into()], ..Parts::default() }
             };
-            Files { parts, folder }
+            Files { parts, folder, whole: Whole::of(manifest.says()) }
         });
-        let stands = match stands(files.as_ref()) {
+        let stands = match stands(files.as_mut()) {
             Stands { state: State::On | State::Installed, .. } if files.is_none() => State::Broken(GONE.into()).into(),
             Stands { state: State::Broken(_), .. } if files.is_none() && had_a_folder => State::Broken(GONE.into()).into(),
             Stands { state: State::On | State::Installed | State::NeedsYes(_), .. } if refused.is_some() => State::Broken(refused.unwrap_or_default().into()).into(),
@@ -327,9 +344,10 @@ impl Reading<'_> {
             let version = newest.as_deref().map(file_name).unwrap_or_default();
             let folder = newest.or(copies.filter(|_| is_closed));
             let place = if codexs.own.contains_key(id) || folder.is_some() { Place::Everywhere } else { Place::Project };
-            let is_from_here = market.as_ref().is_some_and(|market| config["marketplaces"][market.as_str()]["source_type"] == "local");
+            let is_from_here = market.as_ref().map(|market| &config["marketplaces"][market.as_str()]).is_some_and(|market| market["source_type"] == "local" && of_project.is_none() && !from.is_in_the_project(market["source"].as_str().unwrap_or_default().as_ref()));
             let found = Found { provider: Provider::Codex, place, id: id.clone(), version, folder, from: market, manifest: None, is_closed, is_from_here };
-            self.add(found, false, |files| {
+            let end = self.end_of_all();
+            self.add(found, false, |mut files| {
                 if of_project.is_none() && codexs.own.get(id) != Some(&true) || codexs.off_here.contains(id) {
                     return State::Off.into();
                 }
@@ -337,14 +355,17 @@ impl Reading<'_> {
                     return State::Unused("your Codex settings turn off all plugins".into()).into();
                 }
                 let named = |hook: &Hook| Some(CodexHook { key: format!("{id}{}", hook_key(hook).filter(|_| !no_hooks)?), command: hook.entry["command"].as_str()?.into() });
-                let hooks: Vec<CodexHook> = files.iter().flat_map(|files| &files.parts.hooks).filter_map(named).collect();
-                let on = if files.is_some_and(|files| files.parts.unread.is_empty()) { State::On } else { State::Installed };
-                let stands = from.stands(Provider::Codex, id, of_project, files, on);
+                let hooks: Vec<CodexHook> = files.iter().flat_map(|files| files.parts.hooks.iter()).filter_map(named).collect();
+                let on = if files.as_ref().is_some_and(|files| files.parts.unread.is_empty()) { State::On } else { State::Installed };
+                let stands = from.stands(Provider::Codex, id, of_project, files.as_deref_mut(), on, end);
                 match stands {
                     Stands { waits: Some(waits), .. } => Stands { waits: Some(Waits { hooks, ..waits }), ..stands },
                     Stands { state: State::On | State::Installed, .. } if hooks.iter().any(|hook| !settled.contains(&&hook.key)) => {
                         let given_for = if of_project.is_some() { For::ThisProject } else { For::Everywhere };
-                        let yes = from.yeses.to(given_for, Provider::Codex, id, files, of_project == Some(Of::TurnedOff));
+                        if let Some(files) = &mut files {
+                            files.look_at_all(end);
+                        }
+                        let yes = from.yeses.to(given_for, Provider::Codex, id, files.as_deref(), of_project == Some(Of::TurnedOff));
                         Stands { state: State::NeedsYes(reason(Why::Hooks, yes.is_some())), waits: Some(Waits { why: Why::Hooks, yes, hooks }), given: stands.given }
                     }
                     stands => stands,
@@ -361,11 +382,11 @@ impl Reading<'_> {
         for (at, place) in theirs.into_iter().chain([projects]) {
             for folder in self.folders(&at).unwrap_or_default().into_iter().filter(|folder| ["plugin.json", ".antigravity-plugin/plugin.json"].iter().any(|file| folder.join(file).is_file())) {
                 let Some(manifest) = self.manifest(&folder, Provider::Antigravity) else { break };
-                let (id, starts_off, from) = (file_name(&folder), manifest.starts_off, self.from);
+                let (id, starts_off, from, end) = (file_name(&folder), manifest.starts_off, self.from, self.end_of_all());
                 self.add(Found::at(Provider::Antigravity, place, id.clone(), folder, manifest), false, |files| match place {
                     _ if starts_off => State::Off.into(),
                     Place::Project => {
-                        let stands = from.stands(Provider::Antigravity, &id, Some(Of::NotTheirs), files, State::Installed);
+                        let stands = from.stands(Provider::Antigravity, &id, Some(Of::NotTheirs), files, State::Installed, end);
                         Stands { state: State::Installed, waits: stands.waits.map(|waits| Waits { why: Why::Unheld, ..waits }), given: stands.given }
                     }
                     _ => State::Installed.into(),
@@ -384,7 +405,7 @@ impl Reading<'_> {
                 PackState::Changed(files) => files,
             };
             let (parts, description) = parts::of_pack(&folder);
-            let pack = (pack.name, Pack { version: pack.version, files: Files { folder, parts }, changed });
+            let pack = (pack.name, Pack { version: pack.version, files: Files { folder, parts, whole: Whole::default() }, changed });
             self.read.plugins.push(Listed { name: pack.0, place: Place::Kael, description, held: Vec::new(), pack: Some(pack.1) });
         }
     }

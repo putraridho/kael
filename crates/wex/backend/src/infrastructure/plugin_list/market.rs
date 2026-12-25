@@ -23,6 +23,18 @@ pub(super) struct Entry {
     pub in_place: Option<PathBuf>,
 }
 
+/// What can be told of a plugin's entry.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Told {
+    Entry(Entry),
+    /// Claude Code doesn't know the marketplace, or finds no such plugin in it, and then loads nothing.
+    /// FOUND with claude 2.1.358 (2026-12-25).
+    NoMarket,
+    NotListed,
+    /// Nobody can tell what it says.
+    Unknown,
+}
+
 struct Market {
     list: Value,
     /// Its folder, when that is one of this computer.
@@ -33,6 +45,8 @@ struct Market {
 #[derive(Default)]
 pub(super) struct Markets {
     known: Vec<Value>,
+    /// A file that names marketplaces can't be read.
+    is_partly_read: bool,
     read: BTreeMap<String, Option<Market>>,
 }
 
@@ -40,7 +54,8 @@ impl Markets {
     /// Those in `plugins`, the folder that Claude Code keeps plugins in.
     pub fn of(plugins: &Path) -> Self {
         let files = ["known_marketplaces.json", "known_marketplaces_claudeai.json"];
-        Self { known: files.iter().filter_map(|file| settings(&plugins.join(file), true).ok().flatten()).collect(), read: BTreeMap::new() }
+        let read = files.map(|file| settings(&plugins.join(file), true));
+        Self { is_partly_read: read.iter().any(Result::is_err), known: read.into_iter().filter_map(|text| text.ok().flatten()).collect(), read: BTreeMap::new() }
     }
 
     /// The folder of the marketplace `name`, or of what is here of it.
@@ -53,18 +68,44 @@ impl Markets {
         self.known.iter().find_map(|known| known.get(name)).is_some_and(is_a_folder)
     }
 
-    /// The entry of the plugin `id`; `None` when it can't be told what it says.
-    pub fn entry(&mut self, id: &str) -> Option<Entry> {
-        let (name, market) = id.rsplit_once('@')?;
-        let known = &self.known;
-        let market = self.read.entry(market.into()).or_insert_with(|| known.iter().find_map(|known| known.get(market)).and_then(Market::of)).as_ref()?;
-        let whole = market.list["plugins"].as_array()?.iter().find(|entry| entry["name"] == name)?.clone();
+    /// The entry of the plugin `id`.
+    pub fn entry(&mut self, id: &str) -> Told {
+        let Some((name, market)) = id.rsplit_once('@') else { return Told::Unknown };
+        let Some(known) = self.known.iter().find_map(|known| known.get(market)) else { return if self.is_partly_read { Told::Unknown } else { Told::NoMarket } };
+        let Some(market) = self.read.entry(market.into()).or_insert_with(|| Market::of(known)) else { return Told::Unknown };
+        let Some(plugins) = market.list["plugins"].as_array() else { return Told::Unknown };
+        let Some(whole) = plugins.iter().find(|entry| entry["name"] == name).cloned() else { return Told::NotListed };
         let in_place = match (&market.here, whole["source"].as_str()) {
-            (Some(root), Some(source)) => Some(below(root, source, market.list["metadata"]["pluginRoot"].as_str())?),
+            (Some(root), Some(source)) => match below(root, source, market.list["metadata"]["pluginRoot"].as_str()) {
+                Some(folder) => Some(folder),
+                None => return Told::Unknown,
+            },
             _ => None,
         };
-        Some(Entry { whole, in_place })
+        Told::Entry(Entry { whole, in_place })
     }
+}
+
+/// What a marketplace says of a plugin that starts nothing and names no part of it.
+const ABOUT: [&str; 14] = ["name", "source", "version", "description", "displayName", "author", "homepage", "repository", "license", "keywords", "category", "tags", "defaultEnabled", "relevance"];
+
+/// `entry` as it counts for an installed copy: the parts are those that it had then, which the
+/// `install` keeps, until the plugin itself is updated. A server that the marketplace has taken out
+/// since is gone.
+/// FOUND with claude 2.1.358 (2026-12-25).
+pub(super) fn as_installed(entry: Value, install: &Value) -> Value {
+    let (Some(then), Value::Object(mut now)) = (install["entryDeclarations"].as_object(), entry.clone()) else { return entry };
+    let servers = now.remove("mcpServers").unwrap_or_default();
+    now.retain(|key, _| ABOUT.contains(&key.as_str()));
+    for (key, value) in then {
+        let key = if key == "relativeSource" { "source" } else { key };
+        let left = match (value.as_object(), &servers) {
+            (Some(all), Value::Null | Value::Object(_)) if key == "mcpServers" => all.iter().filter(|(name, _)| servers.get(name).is_some()).map(|(name, server)| (name.clone(), server.clone())).collect::<serde_json::Map<_, _>>().into(),
+            _ => value.clone(),
+        };
+        now.insert(key.into(), left);
+    }
+    now.into()
 }
 
 /// The folder of the plugin `id` in what is here of its marketplace, for Grok: it looks by the
@@ -104,5 +145,6 @@ fn place(known: &Value) -> Option<(PathBuf, PathBuf)> {
 fn below(root: &Path, source: &str, plugins: Option<&str>) -> Option<PathBuf> {
     let path = plugins.filter(|_| !source.contains('/')).map_or_else(|| PathBuf::from(source), |plugins| Path::new(plugins).join(source));
     let plain = |part| matches!(part, Component::Normal(_) | Component::CurDir);
-    path.components().all(plain).then(|| root.join(path))
+    let named = path.components().filter(|part| *part != Component::CurDir);
+    path.components().all(plain).then(|| root.join(named.collect::<PathBuf>()))
 }

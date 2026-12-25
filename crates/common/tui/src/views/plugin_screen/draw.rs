@@ -344,7 +344,7 @@ fn card(shelf: &Shelf, plugin: &Listed, width: usize, lk: &Look) -> Vec<String> 
     }
     if !plugin.takes_a_yes().is_empty() {
         rows.push(String::new());
-        rows.extend(wrapped("A yes is for what you see here, and for the plugin's own files that these commands name, as they are now. What those files start in turn, Kael can't tell.", width, |l| lk.secondary(l)));
+        rows.extend(wrapped("A yes is for all that is in the plugin's folder now, also the files that you don't see here. When one of them changes, the plugin is off again until your next yes. What it fetches or starts from elsewhere, Kael can't tell.", width, |l| lk.secondary(l)));
     }
     let mut folders: Vec<String> = files(plugin).map(|(_, files)| files.folder.display().to_string()).collect();
     folders.sort();
@@ -396,11 +396,11 @@ fn stand(provider: Provider, held: Option<&Held>, width: usize, lk: &Look) -> Ve
     let (mark, role) = mark(held);
     let why = match (&held.state, held.waits.as_ref()) {
         (State::NeedsYes(why) | State::Broken(why) | State::Unused(why), _) => Some(why.as_str()),
-        (State::Off, Some(Waits { why: Why::Changed, .. })) => Some("what it runs changed since your yes, so it is off again"),
-        (State::Off, Some(Waits { why: Why::Unclear, .. })) => Some("Kael can't read all that it runs, so it stays off"),
+        (State::Off, Some(Waits { why: Why::Changed, .. })) => Some("something in it changed since your yes, so it is off again"),
+        (State::Off, Some(Waits { why: Why::Unclear, .. })) => Some("Kael can't read all of it, so it stays off"),
         (State::Off, Some(_)) => Some("this project turns it on, but it is off for you. It stays off unless you say yes"),
         (_, Some(Waits { why: Why::Unheld, yes: Some(_), .. })) => Some("Antigravity runs it in this project without asking, and Kael can't hold it back. Your yes only stops Kael from telling you"),
-        (_, Some(Waits { why: Why::Unheld, .. })) => Some("Antigravity runs it in this project without asking. Kael can't hold it back, and can't read all that it runs"),
+        (_, Some(Waits { why: Why::Unheld, .. })) => Some("Antigravity runs it in this project without asking. Kael can't hold it back, and can't read all of it"),
         _ if held.given.as_ref().is_some_and(|yes| yes.given_for == For::ThisProject) => Some("you said yes to it for this project"),
         (State::Installed, _) => Some("Kael can't see whether it is on"),
         _ => None,
@@ -450,6 +450,7 @@ fn short(kind: &str) -> &str {
         "programs for the shell" => "programs",
         "code in Claude" => "code",
         "also says" => "also",
+        "tools allowed without asking" => "allows",
         _ => kind,
     }
 }

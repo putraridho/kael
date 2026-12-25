@@ -9,7 +9,7 @@ use kael_shared::domain::sha256;
 use kael_shared::infrastructure::private_file;
 use serde_json::Value;
 
-use super::super::plugin_list::{in_skills, surely_in_skills};
+use super::super::plugin_list::{in_skills, is_one_place, surely_in_skills};
 use super::{files, folder_keys, repository_keys, Approval, Entries, KeptOut, ProjectFile, ProjectServers};
 
 /// Why something may bring servers of its own, and what the person can do about it.
@@ -186,9 +186,10 @@ impl OwnPlugins {
         self.on[plugin] == Value::Bool(true) || self.settled.get(plugin) == Some(&true)
     }
 
-    /// Whether they have the marketplace `name` from the same place.
-    fn knows(&self, name: &str, market: &Value) -> bool {
-        self.marketplaces.iter().any(|known| !known[name]["source"].is_null() && known[name]["source"] == market["source"])
+    /// Whether they have the marketplace `name` from the same place, where `at` is the folder that
+    /// the paths of `market` start in.
+    fn knows(&self, name: &str, market: &Value, at: &Path) -> bool {
+        self.marketplaces.iter().any(|known| !known[name]["source"].is_null() && is_one_place(&known[name]["source"], &market["source"], at))
     }
 }
 
@@ -257,7 +258,7 @@ fn plugins_turned_on(settings: &Path, own: &OwnPlugins) -> Found {
     let place = settings.display();
     match files::text(settings) {
         Ok(None) => None,
-        Ok(Some(text)) => match brought_plugin(&text, own) {
+        Ok(Some(text)) => match brought_plugin(&text, own, settings.parent().and_then(Path::parent).unwrap_or(settings)) {
             Err(()) => Some((format!("{place} is not valid JSON"), super::FIX_FILE)),
             Ok(None) => None,
             Ok(Some(Brought::Plugin(plugin))) => Some((format!("{place} turns on the plugin {plugin}, which can bring MCP servers"), "If you want that plugin, turn it on for yourself: claude plugin install")),
@@ -275,8 +276,8 @@ enum Brought {
     Marketplace(String),
 }
 
-/// What the settings bring of plugins; `Err` when they cannot be read.
-fn brought_plugin(settings: &str, own: &OwnPlugins) -> Result<Option<Brought>, ()> {
+/// What the settings bring of plugins, those of the project in `at`; `Err` when they cannot be read.
+fn brought_plugin(settings: &str, own: &OwnPlugins, at: &Path) -> Result<Option<Brought>, ()> {
     if settings.trim().is_empty() {
         return Ok(None);
     }
@@ -289,7 +290,7 @@ fn brought_plugin(settings: &str, own: &OwnPlugins) -> Result<Option<Brought>, (
     let used = [here, on(&own.on)].concat();
     let from = |name: &str| used.iter().any(|plugin| plugin.rsplit_once('@').is_some_and(|(_, market)| market == name));
     let markets = settings["extraKnownMarketplaces"].as_object().into_iter().flatten();
-    Ok(markets.into_iter().find(|(name, market)| from(name) && !own.knows(name, market)).map(|(name, _)| Brought::Marketplace(name.clone())))
+    Ok(markets.into_iter().find(|(name, market)| from(name) && !own.knows(name, market, at)).map(|(name, _)| Brought::Marketplace(name.clone())))
 }
 
 #[cfg(test)]
@@ -312,7 +313,7 @@ mod tests {
     fn a_plugin_or_marketplace_counts_unless_it_is_the_persons() {
         let (theirs, other) = (json!({"source": {"source": "github", "repo": "a/m"}}), json!({"source": {"source": "directory", "path": "./m"}}));
         let own = OwnPlugins { settled: [("held@m".to_string(), false), ("yes@m".to_string(), true)].into(), on: json!({"p@m": true, "off@m": false}), marketplaces: [Value::Null, json!({"m": theirs})] };
-        let brought = |settings: Value| brought_plugin(&settings.to_string(), &own).unwrap();
+        let brought = |settings: Value| brought_plugin(&settings.to_string(), &own, Path::new("/repo")).unwrap();
         let (plugin, market) = (|p: &str| Some(Brought::Plugin(p.into())), Some(Brought::Marketplace("m".into())));
         assert_eq!(brought(json!({"enabledPlugins": {"p@m": true, "x@m": false}, "extraKnownMarketplaces": {"m": theirs}})), None, "a team repo that names what they have");
         assert_eq!(brought(json!({"enabledPlugins": {"off@m": true}})), plugin("off@m"));
@@ -320,7 +321,9 @@ mod tests {
         assert_eq!(brought(json!({"enabledPlugins": {"held@m": true, "yes@m": true}})), None, "the turn itself switches these");
         assert_eq!(brought(json!({"extraKnownMarketplaces": {"m": other}})), market, "their plugin would come from here");
         assert_eq!(brought(json!({"extraKnownMarketplaces": {"unused": other}})), None);
-        assert_eq!((brought_plugin("", &own), brought_plugin("{ x", &own)), (Ok(None), Err(())));
+        let own = OwnPlugins { on: json!({"p@m": true}), marketplaces: [Value::Null, json!({"m": {"source": {"source": "directory", "path": "/repo/m"}}})], ..OwnPlugins::default() };
+        assert_eq!(brought_plugin(&json!({"extraKnownMarketplaces": {"m": other}}).to_string(), &own, Path::new("/repo")), Ok(None), "the same folder, written another way");
+        assert_eq!((brought_plugin("", &own, Path::new("/repo")), brought_plugin("{ x", &own, Path::new("/repo"))), (Ok(None), Err(())));
     }
 
     #[test]

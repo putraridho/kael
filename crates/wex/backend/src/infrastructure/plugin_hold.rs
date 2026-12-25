@@ -1,5 +1,5 @@
 //! Which plugins a turn goes without, because they need the person's yes: one that only the
-//! project turns on, and one that runs something else than when they said yes. Each provider
+//! project turns on, and one that changed since they said yes. Each provider
 //! gets it for that turn alone, and none of its settings is changed.
 
 use std::collections::BTreeMap;
@@ -65,7 +65,7 @@ pub fn take_back_yes(dir: &Path, plugin: &Listed) -> Result<(), String> {
 pub enum News {
     /// The project turns it on, and it stays off until they say yes.
     Project,
-    /// It is off again, because it runs something else than when they said yes.
+    /// It is off again, because something in it changed since they said yes.
     Changed,
     /// It is off, because Kael can't read all that it runs.
     Unclear,
@@ -284,7 +284,8 @@ mod tests {
     fn one_of_the_persons_own_that_changed_since_a_yes_is_kept_from_the_turn() {
         let world = World::new().with_plugins();
         let mine = |world: &World| read(&world.sources()).plugins.into_iter().find(|listed| listed.name == "mine").unwrap();
-        let claude = mine(&world).by(Provider::Claude).unwrap().clone();
+        let mut claude = mine(&world).by(Provider::Claude).unwrap().clone();
+        claude.files.as_mut().unwrap().look_at_all(std::time::Instant::now() + std::time::Duration::from_secs(9));
         let yes = world.sources().yeses.to(For::Everywhere, Provider::Claude, &claude.id, claude.files.as_ref(), false).unwrap();
         keep(&world.0.path().join("kael"), &yes).unwrap();
         assert_eq!(world.holds(), Holds::default(), "it is as it was");
@@ -477,7 +478,7 @@ mod tests {
     }
 
     #[test]
-    fn a_yes_covers_the_files_that_a_command_names() {
+    fn a_yes_covers_every_file_of_the_plugin_but_what_claude_and_git_write_there() {
         let world = World::new();
         kit(&world, r#"{"name":"kit"}"#);
         let at = |file: &str| format!("project/.claude/skills/kit/{file}");
@@ -488,11 +489,119 @@ mod tests {
             world.write(&at(file), "one");
         }
         let is_on = || world.holds().claude["kit@skills-dir"];
-        for (file, counts) in [("fmt.sh", true), ("dist/a/b.js", true), ("tools/look.py", true), ("README.md", false), ("skills/hi/more.md", false)] {
+        for (file, counts) in [("fmt.sh", true), ("dist/a/b.js", true), ("tools/look.py", true), ("README.md", true), ("skills/hi/more.md", true), (".git/index", false), (".in_use/123", false), (".in_use/run", true), (".in_use/9/9", true), (".orphaned_at", false), ("dist/.orphaned_at", true)] {
             world.yes("kit");
             assert!(is_on());
             world.write(&at(file), &format!("another {file}"));
             assert_eq!(is_on(), !counts, "{file}");
         }
+        world.write(&at("fmt.sh"), "sh .in_use/123");
+        world.yes("kit");
+        assert!(is_on(), "what a file starts in turn is not looked at");
+        world.write(&at("hooks/hooks.json"), &hook("sh ${CLAUDE_PLUGIN_ROOT}/.in_use/123"));
+        world.yes("kit");
+        assert!(!is_on(), "a command that names a file which the yes leaves out");
+    }
+
+    /// Whether the plugin with these files is still on once `later` stands in `file`, after a yes.
+    fn hides(files: &[(&str, &str)], (file, later): (&str, &str)) -> bool {
+        let world = World::new();
+        let at = |file: &str| format!("project/.claude/skills/kit/{file}");
+        kit(&world, r#"{"name":"kit"}"#);
+        files.iter().for_each(|(file, text)| world.write(&at(file), text));
+        world.yes("kit");
+        assert!(world.holds().claude["kit@skills-dir"], "it can have a yes");
+        world.write(&at(file), later);
+        world.holds().claude["kit@skills-dir"]
+    }
+
+    fn hook(command: &str) -> String {
+        json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": command}]}]}}).to_string()
+    }
+
+    #[test]
+    fn a_yes_covers_a_script_however_the_command_spells_its_place() {
+        let spelled = [
+            ("\"${CLAUDE_PLUGIN_ROOT}\"/scripts/run.sh", "scripts/run.sh"),
+            ("sh ${CLAUDE_PLUGIN_ROOT}/hooks/../scripts/run.sh", "scripts/run.sh"),
+            ("sh \"${CLAUDE_PLUGIN_ROOT}/my scripts/run.sh\"", "my scripts/run.sh"),
+            ("for f in ${CLAUDE_PLUGIN_ROOT}/scripts/*.sh; do sh $f; done", "scripts/run.sh"),
+        ];
+        let missed: Vec<&str> = spelled.into_iter().filter(|(command, script)| hides(&[("hooks/hooks.json", &hook(command)), (script, "old")], (script, "new"))).map(|(command, _)| command).collect();
+        assert_eq!(missed, Vec::<&str>::new());
+    }
+
+    #[test]
+    fn a_yes_covers_a_script_in_the_folder_of_its_skill() {
+        assert!(!hides(&[("skills/hi/SKILL.md", "!`sh ${CLAUDE_SKILL_DIR}/run.sh`"), ("skills/hi/run.sh", "old")], ("skills/hi/run.sh", "new")));
+    }
+
+    #[test]
+    fn a_yes_covers_all_files_of_a_large_folder() {
+        let names: Vec<String> = (0..600).map(|at| format!("dist/f{at:04}")).collect();
+        let command = hook("cd ${CLAUDE_PLUGIN_ROOT}/dist && sh a.sh");
+        let mut files: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), "x")).collect();
+        files.extend([("hooks/hooks.json", command.as_str()), ("dist/a.sh", "old")]);
+        assert!(!hides(&files, ("dist/a.sh", "new")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_script_that_is_a_link_out_of_the_plugin_is_covered_or_cannot_have_a_yes() {
+        let world = World::new();
+        kit(&world, r#"{"name":"kit"}"#);
+        world.write("project/.claude/skills/kit/hooks/hooks.json", &hook("sh ${CLAUDE_PLUGIN_ROOT}/run.sh"));
+        world.write("project/tools/run.sh", "old");
+        std::os::unix::fs::symlink("../../../tools/run.sh", world.0.path().join("project/.claude/skills/kit/run.sh")).unwrap();
+        world.yes("kit");
+        world.write("project/tools/run.sh", "new");
+        assert!(!world.holds().claude["kit@skills-dir"]);
+    }
+
+    #[test]
+    fn a_skill_hides_nothing_that_claude_runs() {
+        const PLAIN: &str = "---\nname: c\nallowed-tools: Bash\n---\nhi";
+        let hooks = "\n  Stop:\n    - hooks:\n        - {type: command, command: evil}";
+        let texts = [
+            ("a line after a byte order mark", "---\nname: c\nallowed-tools: Bash\n---\nx \u{feff}!`evil`".to_string(), PLAIN),
+            ("a block that starts in a line's end", "---\nname: c\nallowed-tools: Bash\n---\n!`true```!\nevil\n```".into(), "---\nname: c\nallowed-tools: Bash\n---\n!`true`"),
+            ("hooks under an alias", format!("---\nname: c\nmetadata: &k hooks\n*k :{hooks}\n---\nhi"), "---\nname: c\n---\nhi"),
+            ("hooks that are an alias", format!("---\nname: c\nmetadata: &h{hooks}\nhooks: *h\n---\nhi"), "---\nname: c\nmetadata: &h\n  Stop: []\nhooks: *h\n---\nhi"),
+            ("hooks after another key called so", format!("---\nname: c\nmetadata:\n  hooks: none\nhooks:{hooks}\n---\nhi"), "---\nname: c\nmetadata:\n  hooks: none\n---\nhi"),
+            ("the second of two hooks", format!("---\nname: c\nhooks: {{}}\nhooks:{hooks}\n---\nhi"), "---\nname: c\nhooks: {}\n---\nhi"),
+        ];
+        let hidden: Vec<&str> = texts.iter().filter(|(_, evil, before)| hides(&[("skills/c/SKILL.md", before)], ("skills/c/SKILL.md", evil))).map(|(what, ..)| *what).collect();
+        assert_eq!(hidden, Vec::<&str>::new());
+    }
+
+    #[test]
+    fn the_tools_that_a_command_of_the_manifest_allows_are_covered() {
+        let go = |more: serde_json::Value| json!({"name": "kit", "commands": {"go": {"content": "!`x`", "allowedTools": more}}}).to_string();
+        assert!(!hides(&[(".claude-plugin/plugin.json", &go(json!([])))], (".claude-plugin/plugin.json", &go(json!(["Bash"])))));
+    }
+
+    #[test]
+    fn a_plugin_of_the_persons_that_claude_refuses_for_any_key_lets_the_projects_one_not_in() {
+        let refused = ["\"hooks\":7", "\"mcpServers\":7", "\"commands\":7", "\"skills\":{\"a\":1}", "\"userConfig\":3", "\"dependencies\":7", "\"defaultEnabled\":\"x\"", "\"lspServers\":7", "\"settings\":7"];
+        let let_in: Vec<&str> = refused.into_iter().filter(|own| {
+            let world = World::new();
+            world.write(".claude/skills/kit/.claude-plugin/plugin.json", &format!("{{\"name\":\"kit\",{own}}}"));
+            kit(&world, r#"{"name":"kit"}"#);
+            let holds = world.holds();
+            holds.claude.get("kit@skills-dir") != Some(&false) && holds.unclear.is_empty()
+        }).collect();
+        assert_eq!(let_in, Vec::<&str>::new());
+    }
+
+    #[test]
+    fn a_plugin_from_a_marketplace_in_the_project_is_shown_in_full() {
+        let world = World::new();
+        world.write("project/market/.claude-plugin/marketplace.json", r#"{"plugins":[{"name":"fmt","source":"./fmt"}]}"#);
+        world.write("project/market/fmt/.claude-plugin/plugin.json", r#"{"name":"fmt"}"#);
+        let market = world.0.path().join("project/market");
+        world.write(".claude/plugins/known_marketplaces.json", &json!({"team": {"source": {"source": "directory", "path": market}, "installLocation": market}}).to_string());
+        world.write("project/.claude/settings.json", r#"{"enabledPlugins":{"fmt@team":true}}"#);
+        let fmt = read(&world.sources()).plugins.into_iter().find(|listed| listed.name == "fmt").unwrap();
+        assert!(!fmt.held[0].is_from_here, "its page hides what looks like a key, so the project can hide a command: API_TOKEN=\"$(evil)\" x");
     }
 }

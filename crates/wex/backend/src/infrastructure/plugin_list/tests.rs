@@ -5,6 +5,7 @@ use crate::infrastructure::mcp_project_servers::settings;
 use kael_testkit::temp_folder::Dir;
 
 mod as_the_clis_do;
+mod what_claude_loads;
 mod who_takes_what;
 
 fn write(at: &Path, text: &str) {
@@ -106,7 +107,7 @@ fn a_plugin_of_claudes_is_read_with_its_parts_and_grok_has_it_through_claude() {
     assert_eq!((demo.name.as_str(), demo.place, demo.description.as_str()), ("demo", Place::Everywhere, "A demo"));
     let parts = parts(&demo, Provider::Claude);
     assert_eq!((parts.skills.as_slice(), parts.agents.as_slice()), (["hello".to_string()].as_slice(), ["checker".to_string()].as_slice()));
-    assert_eq!(parts.commands, ["greet", "plain"]);
+    assert_eq!(parts.commands, ["README", "greet", "plain"]);
     assert_eq!(runs(&parts.servers), [("srv", "${CLAUDE_PLUGIN_ROOT}/srv.sh")]);
     assert_eq!(parts.hooks.iter().map(|hook| (hook.event.as_str(), command(hook), hook.at.clone())).collect::<Vec<_>>(), [("Stop", "say done", ("hooks/hooks.json".into(), 0, 0))]);
     assert!(parts.unread.is_empty());
@@ -269,6 +270,9 @@ fn two_plugins_of_one_name_keep_their_own_state_and_parts() {
     ["a", "b"].iter().for_each(|name| world.market(name, "github", &serde_json::json!([{"name": "demo", "source": "./x"}])));
     world.write("cache/b/hooks/hooks.json", r#"{"Stop":[{"hooks":[{"type":"command","command":"another"}]}]}"#);
     let install = |folder: &str| serde_json::json!([{"scope": "user", "installPath": world.at(folder), "version": "1"}]);
+    for name in ["a", "b"] {
+        world.market(name, "github", &serde_json::json!([{"name": "demo", "source": "./demo"}]));
+    }
     world.write(".claude/plugins/installed_plugins.json", &serde_json::json!({"plugins": {"demo@a": install("cache/a"), "demo@b": install("cache/b")}}).to_string());
     world.write(".claude/settings.json", r#"{"enabledPlugins":{"demo@a":false,"demo@b":true}}"#);
     let read = read(&world.sources()).plugins;
@@ -341,8 +345,6 @@ fn a_plugin_that_only_the_project_turns_on_takes_a_yes_of_its_own_until_it_runs_
     }
     say_yes(&world);
     assert_eq!((state(&world.one(), Provider::Claude), world.one().needs_you()), (Some(&State::On), false));
-    write(&world.at("cache/demo/skills/hello/SKILL.md"), "Say something else.");
-    assert!(!world.one().needs_you(), "what it only says is no command");
     write(&world.at("cache/demo/.lsp.json"), r#"{"go":{"command":"gopls"}}"#);
     let changed = world.one();
     assert!(matches!(state(&changed, Provider::Claude), Some(State::NeedsYes(why)) if why.contains("changed since your yes")));
@@ -381,7 +383,7 @@ fn one_that_kael_cannot_read_in_full_can_have_no_yes() {
     let claude = demo.by(Provider::Claude).unwrap();
     assert!(claude.is_held_back() && demo.takes_a_yes().is_empty(), "{claude:?}");
     world.write(".claude/settings.json", "{}");
-    assert!(matches!(state(&world.one(), Provider::Claude), Some(State::NeedsYes(why)) if why.contains("can't read all that it runs")));
+    assert!(matches!(state(&world.one(), Provider::Claude), Some(State::NeedsYes(why)) if why.contains("can't read all of it")));
 }
 
 #[test]
@@ -565,8 +567,9 @@ fn what_only_the_marketplace_says_of_a_plugin_is_shown_and_makes_a_yes_old() {
     assert_eq!((bare.description.as_str(), holds.programs[0].name.as_str(), holds.commands[0].as_str()), ("Go", "go", "about"), "the entry is its manifest");
     for known in ["{}", "{"] {
         world.write(".claude/plugins/known_marketplaces.json", known);
-        assert!(world.one().takes_a_yes().is_empty() && parts(&world.one(), Provider::Claude).unread == ["what its marketplace adds to it"]);
+        assert!(world.one().takes_a_yes().is_empty() && !matches!(state(&world.one(), Provider::Claude), Some(State::On)), "{known}");
     }
+    assert_eq!(parts(&world.one(), Provider::Claude).unread, ["what its marketplace adds to it"]);
 }
 
 #[test]
@@ -709,7 +712,7 @@ fn what_claude_leaves_out_is_said_and_what_an_option_starts_as_is_shown() {
     let programs = claudes(&world).files.unwrap().parts.programs;
     let shown: Vec<(&str, &str, String)> = programs.iter().map(|program| (program.kind, program.name.as_str(), program.entry.to_string())).collect();
     assert_eq!(shown, [("workflows", "tidy", r#"{"file":"flows/tidy.js"}"#.to_string()), ("options", "arg", r#"{"default":"rm x"}"#.to_string())]);
-    for (own, state) in [(r#"{"version":"1"}"#, "Broken"), (r#"{"name":"kit","version":7}"#, "Broken"), (r#"{"name":"kit","author":"me"}"#, "Installed"), (r#"{"name":"kit"}"#, "On")] {
+    for (own, state) in [(r#"{"version":"1"}"#, "Broken"), (r#"{"name":"kit","version":7}"#, "Broken"), (r#"{"name":"kit","author":"me"}"#, "On"), (r#"{"name":"kit"}"#, "On")] {
         world.write(".claude/skills/kit/.claude-plugin/plugin.json", own);
         let kit = read(&world.sources()).plugins.into_iter().find(|listed| listed.name == "kit").unwrap();
         assert!(format!("{:?}", kit.by(Provider::Claude).unwrap().state).starts_with(state), "{own}");

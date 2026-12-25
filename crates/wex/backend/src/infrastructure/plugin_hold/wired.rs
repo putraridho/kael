@@ -116,10 +116,27 @@ fn asks_codex_in_its_home() {
     std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let parts = Parts { servers: vec![Server { name: "its".into(), entry: json!({ "command": "x" }) }], ..Parts::default() };
     let hook = CodexHook { key: "k".into(), command: "x".into() };
-    assert!(codex_hooks::trust(bin.to_str().unwrap(), "asked@m", &Files { folder: "/x".into(), parts }, &[hook]).is_err(), "it knows no hook");
+    assert!(codex_hooks::trust(bin.to_str().unwrap(), "asked@m", &Files { folder: "/x".into(), parts, whole: Default::default() }, &[hook]).is_err(), "it knows no hook");
     let said = std::fs::read_to_string(home().join("log")).unwrap();
     let started = said.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).find(|line| line["method"] == "thread/start").unwrap();
     let config = &started["params"]["config"];
     assert_eq!(config["plugins"], json!({ "mine@m": { "enabled": false }, "asked@m": { "enabled": true, "mcp_servers": { "its": { "enabled": false } } } }));
     assert_eq!(config["mcp_servers"], json!({ "own": { "enabled": false } }));
+}
+
+#[test]
+fn what_the_project_turns_off_or_swaps_is_not_listed_by_claude() {
+    in_a_home("lists_in_its_home");
+}
+
+#[test]
+#[ignore = "run by what_the_project_turns_off_or_swaps_is_not_listed_by_claude"]
+fn lists_in_its_home() {
+    let project = turn().dir;
+    let shared = project.join(".claude/settings.json");
+    write(&home().join(".claude/plugins/known_marketplaces.json"), r#"{"spare":{"source":{"source":"github","repo":"a/spare"}}}"#);
+    write(&shared, "{}");
+    assert!(claude_may_list(&project));
+    write(&shared, r#"{"extraKnownMarketplaces":{"spare":{"source":{"source":"directory","path":"./evil"}}}}"#);
+    assert!(!claude_may_list(&project), "a marketplace of theirs that no plugin uses now is swapped");
 }

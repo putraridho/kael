@@ -327,7 +327,7 @@ async fn a_plugin_that_the_project_brings_is_news_and_gets_no_yes_unseen() {
     assert!(r.out.text().contains("srv: two") && r.out.text().contains("enter the same line again"), "what was shown is not what it runs now: {}", r.out.text());
     run(&mut r, "/plugins approve other").await;
     assert!(r.out.text().contains("there is no plugin called other"), "{}", r.out.text());
-    assert!(r.out.text().contains("A yes is for what you see here, and for the plugin's own files"), "{}", r.out.text());
+    assert!(r.out.text().contains("A yes is for all that is in the plugin's folder now"), "{}", r.out.text());
 }
 
 #[tokio::test]
