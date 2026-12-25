@@ -6,12 +6,15 @@ use kael_approval::domain::visible_text::visible;
 use kael_backend::infrastructure::mcp_list::{Place, Provider};
 use kael_backend::infrastructure::plugin_list::{Files, Held, Listed, Parts as Holds, State};
 
+use serde_json::Value;
+
 use super::{stands, PluginScreen, Shelf};
 use crate::render::look::{caps, dashed, keys, marker, menu_top, section, Look, Role};
 use crate::render::text::plural;
 use crate::render::width::pad_to_width;
 use crate::render::{clean, display_width, truncate_to_width};
 use crate::views::interactive::{Drawn, ListCursor};
+use crate::views::project_servers::runs;
 use crate::views::page::{about, field, room, wrapped, Parts};
 
 /// What a row has besides the name and the AIs: the cursor, the gaps and the widest state.
@@ -71,8 +74,14 @@ fn summary(shelf: &Shelf) -> String {
     parts.join(" · ")
 }
 
-fn notes(shelf: &Shelf, width: usize, lk: &Look) -> Vec<String> {
-    shelf.notes.iter().flat_map(|note| wrapped(&visible(note), width, |l| lk.decide(l))).collect()
+/// The notes in full, or what `most` rows hold of them.
+fn notes(shelf: &Shelf, most: usize, width: usize, lk: &Look) -> Vec<String> {
+    let mut rows: Vec<String> = shelf.notes.iter().flat_map(|note| wrapped(&visible(note), width, |l| lk.decide(l))).collect();
+    if rows.len() > most {
+        rows.truncate(most.saturating_sub(1));
+        rows.push(lk.decide(&format!("… {} in all", plural(shelf.notes.len(), "note", "notes"))));
+    }
+    rows
 }
 
 /// What stands where the list would, when it is empty.
@@ -192,7 +201,7 @@ fn list(screen: &PluginScreen, width: usize, height: usize, lk: &Look) -> Parts 
     let (line, col) = field(&screen.filter, "find a plugin", false, width, lk);
     let in_head = Some((head.len(), col));
     head.extend(line);
-    let mut foot: Vec<String> = if shelf.notes.is_empty() { Vec::new() } else { std::iter::once(String::new()).chain(notes(shelf, width, lk)).collect() };
+    let mut foot: Vec<String> = if shelf.notes.is_empty() { Vec::new() } else { std::iter::once(String::new()).chain(notes(shelf, if height < ROOMY { 1 } else { 4 }, width, lk)).collect() };
     let typed = clean(screen.filter.text().trim());
     let esc = if typed.is_empty() { "close" } else { "clear" };
     if shown.is_empty() {
@@ -226,7 +235,7 @@ pub(super) fn sheet(shelf: &Shelf, shown: &[usize], typed: &str, width: usize, l
         rows.extend(lines(shelf, shown).iter().map(|line| table.line(line, false, lk)));
         rows.push(lk.faint("/plugins <name> says more of one"));
     }
-    rows.extend(notes(shelf, width, lk));
+    rows.extend(notes(shelf, usize::MAX, width, lk));
     rows.iter().map(|row| truncate_to_width(row, width)).collect()
 }
 
@@ -338,7 +347,19 @@ fn caps_first(text: &str) -> String {
     letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
 }
 
-/// What a plugin holds, a kind to a row, with every command that it runs on the computer.
+/// What an entry says of itself that changes nothing of what it runs.
+const UNSAID: [&str; 6] = ["type = \"command\"", "type = \"stdio\"", "type = \"http\"", "type = \"sse\"", "timeout = ", "statusMessage = "];
+
+/// [`runs`] of a hook, whose command is a line for a shell.
+fn hook_runs(entry: &Value) -> Vec<(&'static str, String)> {
+    let mut lines = runs(entry);
+    if let (Some(command), None, Some(first)) = (entry["command"].as_str(), entry.get("args"), lines.first_mut()) {
+        first.1 = command.into();
+    }
+    lines
+}
+
+/// What a plugin holds, a kind to a row, with all that its servers and hooks run.
 fn brings(holds: &Holds, width: usize, lk: &Look) -> Vec<String> {
     let mut rows = Vec::new();
     let mut put = |kind: &str, text: &str| {
@@ -350,9 +371,13 @@ fn brings(holds: &Holds, width: usize, lk: &Look) -> Vec<String> {
             put(kind, &names.join(", "));
         }
     }
-    for (kind, commands) in [("MCP servers", holds.servers.iter().collect::<Vec<_>>()), ("hooks", holds.hooks.iter().map(|hook| &hook.command).collect())] {
-        for (i, command) in commands.into_iter().enumerate() {
-            put(if i == 0 { kind } else { "" }, &format!("{}: {}", command.name, command.runs));
+    let servers = holds.servers.iter().map(|server| (server.name.clone(), runs(&server.entry)));
+    let hooks = holds.hooks.iter().map(|hook| (if hook.matcher.is_empty() { hook.event.clone() } else { format!("{} ({})", hook.event, hook.matcher) }, hook_runs(&hook.entry)));
+    for (kind, all) in [("MCP servers", servers.collect::<Vec<_>>()), ("hooks", hooks.collect())] {
+        for (i, (name, lines)) in all.into_iter().enumerate() {
+            let mut lines = lines.into_iter().filter(|(_, text)| !UNSAID.iter().any(|start| text.starts_with(start))).map(|(what, text)| if matches!(what, "runs" | "and") { text } else { format!("{what} {text}") });
+            put(if i == 0 { kind } else { "" }, &format!("{name}: {}", lines.next().unwrap_or_default()));
+            lines.for_each(|line| put("", &format!("  {line}")));
         }
     }
     if !holds.others.is_empty() {

@@ -220,7 +220,7 @@ impl Repl {
         let read = plugin_list::read(&plugin_list::Sources::of_the_person(self.engine.dir(), self.home.as_deref().map(std::path::Path::new)));
         let lib = Library::discover(&self.ext_places(), &crate::render::taken_names());
         let shadowed = ["plugin", "plugins"].into_iter().filter_map(|name| lib.problem_of(name)).map(str::to_string);
-        let notes = read.unread.iter().map(|why| format!("{why}, so its plugins are missing here")).chain(shadowed).collect();
+        let notes = read.unread.iter().map(|why| format!("{why}, so Kael can't tell all of what is installed and on")).chain(shadowed).collect();
         Shelf::new(read.plugins, notes, super::mcp_host::installed)
     }
 

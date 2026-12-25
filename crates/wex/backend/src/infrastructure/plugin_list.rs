@@ -11,14 +11,14 @@ mod read;
 #[cfg(test)]
 mod tests;
 
-pub use parts::{Command, Hook, Other, Parts};
+pub use parts::{Hook, Other, Parts, Server};
 pub use read::{read, Read, Sources};
 
 /// How a plugin stands with a provider.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
     On,
-    /// It is there, and the provider doesn't say whether it is on.
+    /// It is there, and nothing that Kael can read says whether it is on.
     Installed,
     Off,
     /// It, or a part of it, waits for the person: what for, and what to do.
@@ -28,7 +28,7 @@ pub enum State {
 }
 
 /// A provider's copy of a plugin.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Held {
     pub provider: Provider,
     pub state: State,
@@ -45,14 +45,14 @@ pub struct Held {
     pub through_claude: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Files {
     pub folder: PathBuf,
     pub parts: Parts,
 }
 
 /// A plugin in one place.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Listed {
     pub name: String,
     pub place: Place,
@@ -65,7 +65,7 @@ pub struct Listed {
 }
 
 /// A pack that Kael installed itself (`kael ext install`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Pack {
     pub version: String,
     pub files: Files,

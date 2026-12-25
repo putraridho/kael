@@ -8,39 +8,52 @@ use serde_json::Value;
 use crate::infrastructure::mcp_list::Provider;
 use crate::infrastructure::mcp_project_servers::settings;
 
-/// Where a manifest can be, the one read first ahead.
-const MANIFESTS: [&str; 4] = [".claude-plugin/plugin.json", ".codex-plugin/plugin.json", ".antigravity-plugin/plugin.json", "plugin.json"];
-/// The most files of one kind that are looked at, and how deep.
-const MOST: usize = 500;
+/// Where a manifest can be. Each provider reads its own first.
+/// FOUND with codex 0.180.0 (2026-12-25) for `.codex-plugin`.
+const MANIFESTS: [(&str, Option<Provider>); 4] = [
+    (".claude-plugin/plugin.json", Some(Provider::Claude)),
+    (".codex-plugin/plugin.json", Some(Provider::Codex)),
+    (".antigravity-plugin/plugin.json", Some(Provider::Antigravity)),
+    ("plugin.json", None),
+];
+/// The most files and folders of one kind that are looked at, and how deep.
+const MOST: usize = 1000;
 const DEEPEST: usize = 4;
 
-/// Something that a plugin runs on the computer, or an address it connects to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Command {
-    /// The server's name, or the event that a hook runs at.
+/// A server or a hook as the plugin's files have it, so that all it runs can be shown: no key of
+/// the person's is there.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Server {
     pub name: String,
-    /// The command or address in full: the person reads it before they say yes, and it comes from
-    /// the plugin's files, where no key of theirs is.
-    pub runs: String,
+    pub entry: Value,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Hook {
-    pub command: Command,
-    /// It asks a model instead of running a command.
-    pub asks: bool,
-    /// Its group among those of the event, and its place in the group.
-    pub at: (usize, usize),
+    /// The event it runs at, and the tools it is for.
+    pub event: String,
+    pub matcher: String,
+    pub entry: Value,
+    /// The file it is in, as Codex names it, its group among those of the event, and its place in
+    /// the group.
+    pub at: (String, usize, usize),
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+impl Hook {
+    /// It runs a command, and doesn't ask a model or call a server's tool.
+    pub fn is_a_command(&self) -> bool {
+        self.entry["type"].as_str().map_or(self.entry["command"].is_string(), |kind| kind == "command")
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Parts {
     pub skills: Vec<String>,
     pub commands: Vec<String>,
     pub agents: Vec<String>,
     /// Only a pack of Kael's own has these.
     pub recipes: Vec<String>,
-    pub servers: Vec<Command>,
+    pub servers: Vec<Server>,
     pub hooks: Vec<Hook>,
     pub others: Vec<Other>,
     /// The files of servers and hooks that cannot be read, so there may be more of them.
@@ -78,13 +91,14 @@ pub(super) struct Manifest {
 }
 
 impl Manifest {
-    pub fn of(folder: &Path) -> Self {
+    pub fn of(folder: &Path, provider: Provider) -> Self {
         let mut unread = None;
         let mut read = |file: &str| settings(&within(folder, file)?, false).unwrap_or_else(|_| {
             unread = Some(file.to_string());
             None
         });
-        let whole = MANIFESTS.iter().find_map(|file| read(file)).unwrap_or_default();
+        let (own, others): (Vec<_>, Vec<_>) = MANIFESTS.iter().partition(|(_, of)| *of == Some(provider));
+        let whole = own.iter().chain(&others).find_map(|(file, _)| read(file)).unwrap_or_default();
         Self { unread, ..Self::from(whole) }
     }
 
@@ -124,25 +138,40 @@ fn entries(folder: &Path) -> Vec<PathBuf> {
 /// folders it is in (`docs:check`).
 type Named = (String, PathBuf);
 
-fn markdown(at: &Path, before: &str, deep: usize, found: &mut Vec<Named>) {
+fn markdown(at: &Path, before: &str, deep: usize, left: &mut usize, found: &mut Vec<Named>) {
+    if *left == 0 {
+        return;
+    }
+    *left -= 1;
     let stem = at.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
     if at.is_file() {
-        if at.extension().is_some_and(|ext| ext == "md") && !stem.eq_ignore_ascii_case("readme") && found.len() < MOST {
+        if at.extension().is_some_and(|ext| ext == "md") && !stem.eq_ignore_ascii_case("readme") {
             found.push((format!("{before}{stem}"), at.into()));
         }
     } else if deep < DEEPEST {
         for entry in entries(at).into_iter().filter(|entry| !entry.is_symlink()) {
             let before = if deep == 0 { String::new() } else { format!("{before}{stem}:") };
-            markdown(&entry, &before, deep + 1, found);
+            markdown(&entry, &before, deep + 1, left, found);
         }
     }
 }
 
-/// The files of a kind: those in its own folder and those that the manifest names.
+/// Where the parts of a kind are: in its own folder, and where the manifest says.
+fn places(folder: &Path, manifest: &Manifest, kind: &str) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = Vec::new();
+    for path in std::iter::once(kind).chain(paths(&manifest.whole[kind])).take(MOST).filter_map(|path| within(folder, path)) {
+        if !found.contains(&path) {
+            found.push(path);
+        }
+    }
+    found
+}
+
+/// The files of a kind.
 fn files(folder: &Path, manifest: &Manifest, kind: &str) -> Vec<Named> {
-    let mut found = Vec::new();
-    for path in std::iter::once(kind).chain(paths(&manifest.whole[kind])).filter_map(|path| within(folder, path)) {
-        markdown(&path, "", 0, &mut found);
+    let (mut found, mut left) = (Vec::new(), MOST);
+    for path in places(folder, manifest, kind) {
+        markdown(&path, "", 0, &mut left, &mut found);
     }
     found.sort();
     found.dedup();
@@ -153,10 +182,10 @@ fn names(files: Vec<Named>) -> Vec<String> {
     files.into_iter().map(|(name, _)| name).collect()
 }
 
-/// The folders with a `SKILL.md`: in `skills/`, and where the manifest says.
+/// The folders with a `SKILL.md`.
 fn skills(folder: &Path, manifest: &Manifest) -> Vec<String> {
     let mut found: Vec<PathBuf> = Vec::new();
-    for at in std::iter::once("skills").chain(paths(&manifest.whole["skills"])).filter_map(|path| within(folder, path)) {
+    for at in places(folder, manifest, "skills") {
         let has_one = |folder: &PathBuf| folder.join("SKILL.md").is_file();
         if has_one(&at) {
             found.push(at);
@@ -178,12 +207,14 @@ pub(super) fn filled_in(folder: &Path, manifest: &Manifest) -> usize {
     texts.filter(|text| is_filled_in(text.clone())).count()
 }
 
-/// The settings of a kind: those in its files, those in the files that the manifest names, and
-/// those in the manifest itself.
-fn declared(folder: &Path, files: &[&str], value: &Value, unread: &mut Vec<String>) -> Vec<Value> {
+/// The settings of a kind, each with the file it is in: those in its files, those in the files
+/// that the manifest names, and those in the manifest itself, which Codex calls `<file>#hooks[0]`.
+fn declared(folder: &Path, files: &[&str], manifest: &Manifest, key: &str, unread: &mut Vec<String>) -> Vec<(String, Value)> {
+    let value = &manifest.whole[key];
     let mut seen = Vec::new();
     let mut found = Vec::new();
-    for (path, optional) in files.iter().map(|file| (*file, true)).chain(paths(value).map(|path| (path, false))) {
+    for (path, optional) in files.iter().map(|file| (*file, true)).chain(paths(value).take(MOST).map(|path| (path, false))) {
+        let path = path.trim_start_matches("./");
         let missing = optional && folder.join(path).symlink_metadata().is_err();
         let Some(at) = within(folder, path) else {
             unread.extend((!missing).then(|| path.to_string()));
@@ -193,59 +224,52 @@ fn declared(folder: &Path, files: &[&str], value: &Value, unread: &mut Vec<Strin
             continue;
         }
         match settings(&at, false) {
-            Ok(text) => found.extend(text),
+            Ok(text) => found.extend(text.map(|text| (path.to_string(), text))),
             Err(_) => unread.push(path.to_string()),
         }
         seen.push(at);
     }
-    let inline = std::iter::once(value).chain(value.as_array().into_iter().flatten());
-    found.extend(inline.filter(|value| value.is_object()).cloned());
+    let inline = std::iter::once(value).chain(value.as_array().into_iter().flatten()).filter(|value| value.is_object());
+    found.extend(inline.enumerate().map(|(at, value)| (format!("plugin.json#{key}[{at}]"), value.clone())));
     found
 }
 
-/// The command of a server or a hook, or the address it connects to.
-fn runs(entry: &Value) -> Option<String> {
-    let args = entry["args"].as_array().into_iter().flatten().filter_map(Value::as_str);
-    let words: Vec<&str> = ["url", "serverUrl", "httpUrl", "command"].iter().find_map(|key| entry[*key].as_str()).into_iter().chain(args).collect();
-    (!words.is_empty()).then(|| words.join(" "))
-}
-
 /// The servers of a file, where the outer `mcpServers` can be missing.
-fn servers_in(file: &Value) -> Vec<Command> {
+fn servers_in(file: &Value) -> impl Iterator<Item = Server> + '_ {
     let servers = if file["mcpServers"].is_object() { &file["mcpServers"] } else { file };
-    servers.as_object().into_iter().flatten().filter_map(|(name, entry)| Some(Command { name: name.clone(), runs: runs(entry)? })).collect()
+    servers.as_object().into_iter().flatten().filter(|(_, entry)| entry.is_object()).map(|(name, entry)| Server { name: name.clone(), entry: entry.clone() })
 }
 
 /// The hooks of a file: `{"hooks": {"Stop": [{"hooks": [{"command": …}]}]}}`, where the outer
 /// `hooks` and the inner list can be missing.
-fn hooks_in(file: &Value) -> Vec<Hook> {
+fn hooks_in((name, file): &(String, Value)) -> Vec<Hook> {
     let events = if file["hooks"].is_object() { &file["hooks"] } else { file };
     let mut found = Vec::new();
     for (event, groups) in events.as_object().into_iter().flatten() {
         for (group, entry) in groups.as_array().into_iter().flatten().enumerate() {
-            let handlers = entry["hooks"].as_array().map_or_else(|| vec![entry], |hooks| hooks.iter().collect());
-            for (place, hook) in handlers.into_iter().enumerate() {
-                let asks = hook["prompt"].is_string();
-                let Some(runs) = hook["prompt"].as_str().map(|prompt| format!("asks a model: {prompt}")).or_else(|| runs(hook)) else { continue };
-                found.push(Hook { command: Command { name: event.clone(), runs }, asks, at: (group, place) });
-            }
+            let hooks = entry["hooks"].as_array().map_or_else(|| vec![entry], |hooks| hooks.iter().collect());
+            let matcher = entry["matcher"].as_str().unwrap_or_default();
+            found.extend(hooks.into_iter().enumerate().filter(|(_, hook)| hook.is_object()).map(|(place, hook)| Hook { event: event.clone(), matcher: matcher.into(), entry: hook.clone(), at: (name.clone(), group, place) }));
         }
     }
     found
 }
 
 /// What the plugin in `folder` holds.
-pub(super) fn of(folder: &Path, manifest: &Manifest) -> Parts {
+/// FOUND with codex 0.180.0 (2026-12-25): where a manifest names hooks, Codex doesn't look for
+/// the others.
+pub(super) fn of(folder: &Path, manifest: &Manifest, provider: Provider) -> Parts {
     let mut unread: Vec<String> = manifest.unread.iter().cloned().collect();
-    let mut servers: Vec<Command> = Vec::new();
-    for file in declared(folder, &[".mcp.json", "mcp_config.json", "mcp.json"], &manifest.whole["mcpServers"], &mut unread) {
+    let mut servers: Vec<Server> = Vec::new();
+    for (_, file) in declared(folder, &[".mcp.json", "mcp_config.json", "mcp.json"], manifest, "mcpServers", &mut unread) {
         for server in servers_in(&file) {
-            if servers.iter().all(|known| known.name != server.name) {
+            if !servers.contains(&server) {
                 servers.push(server);
             }
         }
     }
-    let hooks = declared(folder, &["hooks/hooks.json", "hooks.json"], &manifest.whole["hooks"], &mut unread).iter().flat_map(hooks_in).collect();
+    let found = if provider == Provider::Codex && !manifest.whole["hooks"].is_null() { &[][..] } else { &["hooks/hooks.json", "hooks.json"][..] };
+    let hooks = declared(folder, found, manifest, "hooks", &mut unread).iter().flat_map(hooks_in).collect();
     let has = |file: &str, key: &str| folder.join(file).exists() || !manifest.whole[key].is_null();
     Parts {
         skills: skills(folder, manifest),
