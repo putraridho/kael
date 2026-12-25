@@ -318,10 +318,10 @@ async fn settings_that_change_after_codex_worked_are_told_about_once_and_used_af
     kael_approval::infrastructure::claude_settings_file::before_codex_writes(&host, std::slice::from_ref(&dir));
     std::fs::write(dir.join(".claude/settings.local.json"), r#"{"permissions":{"allow":["Bash(cargo doc:*)"]}}"#).unwrap();
     r.repl.tell_folders();
-    assert!(r.out.text().contains("changed after Codex worked there"), "{}", r.out.text());
+    assert!(r.out.text().contains("had not seen before Codex worked there"), "{}", r.out.text());
     r.out.clear();
     send(&mut r, "hello").await;
-    assert!(!r.out.text().contains("changed after Codex"), "said once: {}", r.out.text());
+    assert!(!r.out.text().contains("had not seen"), "said once: {}", r.out.text());
     run(&mut r, "/permissions").await;
     assert!(r.out.text().contains("waits for your yes"), "{}", r.out.text());
     r.out.clear();

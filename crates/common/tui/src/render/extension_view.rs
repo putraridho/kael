@@ -321,7 +321,8 @@ pub fn new_settings_text(new: &[NewSettings], approved: bool, style: Style, widt
         let file = visible(&new.file.display().to_string());
         lines.extend(match approved {
             true => vec![section("your claude settings approved", "", width, &lk), truncate_to_width(&lk.faint(&format!("  from {file}")), width)],
-            false => needs_you_rows(&format!("{file} changed after Codex worked there. If this is yours, say so: /hooks trust. New in it:"), width, &lk),
+            false if new.is_broken => needs_you_rows(&new.why(), width, &lk),
+            false => needs_you_rows(&format!("{}. /hooks trust says yes to them, and to this project's hooks and settings. They are:", new.why()), width, &lk),
         });
         lines.extend(new.lines.iter().flat_map(|(what, value)| setting_rows(what, value, width, &lk)));
     }
@@ -505,7 +506,7 @@ mod tests {
     #[test]
     fn new_settings_are_shown_whole_with_what_says_yes() {
         let rule = format!("Bash(cargo run -- {}:*)", "x".repeat(90));
-        let new = NewSettings { holder: "/p".into(), file: "/p/.claude/settings.local.json".into(), rules: vec![rule.clone()], lines: vec![("permissions.allow".into(), rule.clone())], marks: vec![] };
+        let new = NewSettings { holder: "/p".into(), is_broken: false, file: "/p/.claude/settings.local.json".into(), rules: vec![rule.clone()], lines: vec![("permissions.allow".into(), rule.clone())], marks: vec![] };
         assert_eq!(new_settings_text(&[], false, Style::off(), W), "");
         for approved in [false, true] {
             let text = new_settings_text(std::slice::from_ref(&new), approved, Style::off(), W);

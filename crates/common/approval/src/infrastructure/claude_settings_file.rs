@@ -26,11 +26,16 @@ use folders::Whose;
 /// folder it runs in, of the repository's root and, in a worktree, of the main checkout, all as
 /// one source, so each of them has to be the person's, with nothing new since Codex worked there.
 pub fn local_settings_trusted(host: &dyn Host, project: &Path) -> bool {
-    are_the_persons(host, project) && new_settings(host, project).is_empty()
+    are_the_persons(host, project) && read_in(project).iter().all(|folder| contents::new_in(host, folder).is_none())
 }
 
 fn are_the_persons(host: &dyn Host, project: &Path) -> bool {
-    read_in(project).iter().all(|folder| local_settings_of(host, folder))
+    let holders = read_in(project);
+    let are = holders.iter().all(|folder| local_settings_of(host, folder));
+    if are {
+        holders.iter().for_each(|folder| contents::remember(host, folder));
+    }
+    are
 }
 
 /// The folders whose local settings Claude Code reads in `project`: that one, and the others that
@@ -46,7 +51,7 @@ fn read_in(project: &Path) -> Vec<PathBuf> {
 /// What turned up in the person's local settings that Claude Code reads in `project` after Codex
 /// worked there. It waits for their yes ([`trust_settings`]).
 pub fn new_settings(host: &dyn Host, project: &Path) -> Vec<NewSettings> {
-    read_in(project).iter().filter(|folder| local_settings_of(host, folder)).filter_map(|folder| contents::new_in(host, folder)).collect()
+    read_in(project).iter().filter_map(|folder| contents::new_in(host, folder)).filter(|new| local_settings_of(host, &new.holder)).collect()
 }
 
 /// Keep the person's yes to what [`new_settings`] found.
@@ -74,7 +79,7 @@ fn whose_settings(host: &dyn Host, folder: &Path) -> Whose {
         return Whose::Persons;
     }
     let origin = origin_of(host, folder, LOCAL_SETTINGS, "*etting*.local.j*on");
-    whose(origin, folder, local_settings_trusted(origin, || host.state_dir().is_some_and(|state| written_by_jev(&state, folder))))
+    whose(origin, folder, local_settings_trusted(origin, || host.state_dir().is_some_and(|state| written_by_jev(&state, folder)) || contents::has_known(host, folder)))
 }
 
 /// A file counted as the project's only for want of an answer from git is not known to be: the
@@ -368,7 +373,7 @@ pub fn before_codex_writes(host: &dyn Host, writable: &[PathBuf]) {
         let named = folders::Named { project: holder, holder, file: LOCAL_SETTINGS, entries: entries.clone().unwrap_or_default() };
         folders::settle(host, named, || whose_settings(host, holder), |entry| path_of(entry, holder, home.as_deref()));
         if local_settings_of(host, holder) {
-            contents::new_in(host, holder);
+            contents::remember(host, holder);
         }
     }
     for (holder, entries) in holders.iter().zip(entries) {

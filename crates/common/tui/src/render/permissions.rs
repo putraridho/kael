@@ -219,7 +219,7 @@ fn rule_rows<'a>(l: &'a kael_approval::domain::listing::Listing, project_dir: &P
     l.allow
         .iter()
         .map(|r| match l.new_rules.contains(r) {
-            true => RuleRow { rule: one_line(r), from: NEW_IN_PROJECT, saved: format!("not in use: it came into {project} after Codex worked here") },
+            true => RuleRow { rule: one_line(r), from: NEW_IN_PROJECT, saved: format!("not in use: new in {project} since Codex worked here") },
             false => RuleRow { rule: one_line(r), from: FROM_PROJECT, saved: format!("saved in {project}") },
         })
         .chain(l.user_allow.iter().map(|r| RuleRow {
@@ -561,7 +561,7 @@ mod tests {
         let rule = "Bash(cargo test:*)";
         let l = kael_approval::domain::listing::Listing { new_rules: vec![rule.into()], ..listing() };
         let text = permissions_text(&l, "edit", OFF, 72, Path::new("/proj"));
-        assert!(text.contains("waits for your yes") && text.contains("not in use: it came into") && !text.contains("saved in"), "{text}");
+        assert!(text.contains("waits for your yes") && text.contains("not in use: new in") && !text.contains("saved in"), "{text}");
         let picker = permissions_picker(&l, "edit", Path::new("/proj"), &Look::new(OFF));
         assert_eq!(picker.choices[0].actions, [
             (PickKey::Backspace, PickAction::Run(format!("/permissions remove {rule}"))),

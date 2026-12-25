@@ -792,17 +792,36 @@ fn any_other_setting_that_changes_after_codex_began_waits() {
         assert!(!local_settings_trusted(&SystemHost, &asks.project) && !claude_may_read_local(&SystemHost, &asks.project), "{settings}");
         new_settings(&SystemHost, &asks.project).remove(0).lines
     };
-    assert_eq!(shown(&json!({ "env": { "A": "1" }, "hooks": hook })), [("env".to_string(), "A=1".to_string()), ("hook Stop[*]".to_string(), "make done".to_string())]);
-    assert_eq!(shown(&json!({ "permissions": { "allow": ["Bash(ls:*)", 1] } })).len(), 2, "a rule that is no text is shown too");
-    for whole in [&b"{ broken"[..], b"\xff\xfe{}"] {
+    assert_eq!(shown(&json!({ "env": { "A": "1" }, "hooks": hook })), [("hook Stop[*]".to_string(), "make done".to_string())], "only what is new");
+    assert_eq!(shown(&json!({ "permissions": { "allow": ["Bash(ls:*)", 1], "deny": [] } })).len(), 3, "a rule that is no text is shown too");
+    for whole in [&b"{ broken"[..], b"\xff\xfe{}", b"[]"] {
         std::fs::write(local_settings_path(&asks.project), whole).unwrap();
-        assert_eq!(new_settings(&SystemHost, &asks.project)[0].lines.len(), 1, "nobody can tell what it holds");
+        let new = new_settings(&SystemHost, &asks.project);
+        trust_settings(&new).unwrap();
+        assert!(new[0].is_broken && !local_settings_trusted(&SystemHost, &asks.project), "nobody can tell what it holds");
         before_codex_writes(&SystemHost, std::slice::from_ref(&asks.project));
     }
     for same in [json!({ "env": { "A": "1" } }), json!({}), json!({ "permissions": { "allow": [], "additionalDirectories": [] } })] {
         write_settings(&asks, &same);
         assert!(new_settings(&SystemHost, &asks.project).is_empty(), "{same}");
     }
+}
+
+#[test]
+fn outside_git_what_kael_knew_stays_the_persons_after_codex_began() {
+    let asks = Asks::new("rules-codex-no-git", false);
+    std::fs::remove_file(local_settings_path(&asks.project)).unwrap();
+    assert!(add_allow_rule(&asks.project, "Bash(ls:*)").unwrap());
+    before_codex_writes(&SystemHost, std::slice::from_ref(&asks.project));
+    write_settings(&asks, &json!({ "permissions": { "allow": ["Bash(ls:*)", "Bash(cargo build:*)"] } }));
+    assert!(runs(&asks, "ls -a") && !runs(&asks, "cargo build"));
+    assert_eq!(new_settings(&SystemHost, &asks.project)[0].rules, ["Bash(cargo build:*)"]);
+    assert!(add_allow_rule(&asks.project, "Bash(cargo build:*)").unwrap() && runs(&asks, "cargo build"));
+
+    let shipped = Asks::new("rules-codex-shipped", false);
+    write_settings(&shipped, &json!({ "permissions": { "allow": ["Bash(ls:*)"] } }));
+    before_codex_writes(&SystemHost, std::slice::from_ref(&shipped.project));
+    assert!(!runs(&shipped, "ls -a") && !claude_may_read_local(&SystemHost, &shipped.project), "it never was");
 }
 
 #[test]

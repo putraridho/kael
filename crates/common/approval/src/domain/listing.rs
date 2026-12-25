@@ -47,27 +47,39 @@ pub struct NewSettings {
     /// The folder that has the file.
     pub holder: PathBuf,
     pub file: PathBuf,
+    /// Nobody can tell what it holds, so there is nothing to say yes to.
+    pub is_broken: bool,
     pub rules: Vec<String>,
-    /// What to show of it, as `(what, value)`: the new rules, and all other settings when one of
-    /// them is new.
+    /// What to show of it, as `(what, value)`.
     pub lines: Vec<(String, String)>,
     /// How Kael remembers it.
     pub marks: Vec<String>,
 }
 
 impl NewSettings {
-    /// The file with what is new in it: another one once that changes.
-    pub fn version(&self) -> String {
-        format!("{}\t{}", self.file.display(), self.marks.join("\n"))
+    /// Each thing that is new, by its file.
+    pub fn each(&self) -> impl Iterator<Item = String> + '_ {
+        self.marks.iter().map(|mark| format!("{}\t{mark}", self.file.display()))
+    }
+
+    /// What there is to say of it, in words that end where the way to a yes comes.
+    pub fn why(&self) -> String {
+        let file = visible(&self.file.display().to_string());
+        match self.is_broken {
+            true => format!("{file} is not valid JSON, so Claude Code runs without it until you repair it"),
+            false => format!("{file} has settings that Kael had not seen before Codex worked there, so it can't tell whose they are"),
+        }
     }
 }
 
 /// What the person is told of `new`, `None` when there is none. `at`: see [`waiting_notice`].
 pub fn settings_notice(new: &[NewSettings], at: &str) -> Option<String> {
-    let first = new.first()?;
-    let file = visible(&first.file.display().to_string());
-    let more = if new.len() > 1 { format!(" and {} more", new.len() - 1) } else { String::new() };
-    Some(format!("{file}{more} changed after Codex worked there, and Kael can't tell who changed it. What is new is not used, and Claude Code runs without the file, until you say yes: {at}/hooks shows it, /hooks trust says yes"))
+    let first = new.iter().find(|new| !new.is_broken).or(new.first())?;
+    let more = if new.len() > 1 { format!(". {} more like it", new.len() - 1) } else { String::new() };
+    Some(match first.is_broken {
+        true => format!("{}{more}", first.why()),
+        false => format!("{}{more}. They are not used, and Claude Code runs without the file, until you say yes: {at}/hooks shows them, /hooks trust says yes", first.why()),
+    })
 }
 
 /// What the person is told of the folders that wait, `None` when none does; one that is not on

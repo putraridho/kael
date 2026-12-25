@@ -454,7 +454,7 @@ impl Engine {
     /// there, once for each change. `at` as for [`Engine::folder_news`].
     pub fn settings_news(&mut self, at: &str) -> Option<String> {
         let new = self.remembered_rules.new_settings(&self.dir);
-        let now: std::collections::BTreeSet<String> = new.iter().map(|new| new.version()).collect();
+        let now: std::collections::BTreeSet<String> = new.iter().flat_map(|new| new.each()).collect();
         let news = !now.is_subset(&self.settings_told);
         self.settings_told = now;
         settings_notice(&new, at).filter(|_| news)

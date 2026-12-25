@@ -279,7 +279,7 @@ impl Repl {
         let new = new_settings(&SystemHost, self.engine.dir());
         let parts = [view::hooks_text(&Hooks::load(places), style, width), view::codex_rules_text(&waiting, false, style, width), view::new_settings_text(&new, false, style, width)];
         self.page_out(&parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n"));
-        self.project_servers.shown.extend(waiting.iter().map(|r| r.version()).chain(new.iter().map(|new| new.version())));
+        self.project_servers.shown.extend(waiting.iter().map(|r| r.version()).chain(new.iter().flat_map(|new| new.each())));
     }
 
     /// `/hooks trust`. Rules for Codex and new settings that were not on the screen as they are now
@@ -292,8 +292,9 @@ impl Repl {
             return;
         };
         let found = mcp_project_servers::read(self.engine.dir(), &[]);
-        let new = new_settings(&SystemHost, self.engine.dir());
-        if found.waiting_rules().map(|r| r.version()).chain(new.iter().map(|new| new.version())).any(|version| !self.project_servers.shown.contains(&version)) {
+        let mut new = new_settings(&SystemHost, self.engine.dir());
+        new.retain(|new| !new.is_broken);
+        if found.waiting_rules().map(|r| r.version()).chain(new.iter().flat_map(|new| new.each())).any(|version| !self.project_servers.shown.contains(&version)) {
             self.show_hooks(places);
             self.console.out(&lk.faint("Nothing new is trusted yet: this is what you would say yes to. If you trust it, enter the same line again: /hooks trust"));
             return;
