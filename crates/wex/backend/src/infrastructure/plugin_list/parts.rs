@@ -3,11 +3,13 @@
 
 use std::path::{Component, Path, PathBuf};
 
+use kael_approval::domain::extension_frontmatter::hooks_in_header;
+use kael_approval::domain::plugin_text::shell_lines;
 use kael_shared::domain::sha256;
 use serde_json::{json, Value};
 
 use crate::infrastructure::mcp_list::Provider;
-use crate::infrastructure::mcp_project_servers::{settings, sorted};
+use crate::infrastructure::mcp_project_servers::{settings, settings_text, sorted};
 
 /// Where a manifest can be. Each provider reads its own first, which can be `plugin.json` for
 /// Antigravity.
@@ -32,6 +34,11 @@ const MODULES: &str = "code in Claude";
 const SHELL: &str = "programs for the shell";
 /// Settings of Claude Code's that a plugin brings, like a command for its status line.
 const SETTINGS: &str = "settings";
+
+/// Lines of a skill or command that Claude Code runs by itself before the AI reads the text, and
+/// the hooks in its header.
+const SHELL_LINES: &str = "shell lines";
+const HEADER_HOOKS: &str = "skill hooks";
 
 /// What else the manifest says, in keys that Kael doesn't know. One of them could start something
 /// one day, so they are shown, and a yes covers them.
@@ -132,7 +139,7 @@ const OTHERS: [(&str, &str, Other); 7] = [
 /// What the manifest says of the plugin.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Manifest {
-    name: Option<String>,
+    pub name: Option<String>,
     pub version: String,
     pub description: String,
     /// It starts off, until the person turns it on.
@@ -195,7 +202,29 @@ impl Manifest {
         Self { whole, ..self }
     }
 
-    fn from(whole: Value) -> Self {
+    /// The plugins that it can't work without, as `name@marketplace` or only the name. Claude Code
+    /// installs those by itself.
+    /// <https://code.claude.com/docs/en/plugins/dependencies.md>
+    pub fn needs(&self) -> Vec<String> {
+        let one = |plugin: &Value| match (plugin.as_str(), plugin["name"].as_str(), plugin["marketplace"].as_str()) {
+            (Some(id), ..) => id.to_string(),
+            (_, Some(name), Some(market)) => format!("{name}@{market}"),
+            (_, Some(name), _) => name.into(),
+            _ => plugin.to_string(),
+        };
+        self.whole["dependencies"].as_array().into_iter().flatten().map(one).collect()
+    }
+
+    /// The settings that it asks the person for.
+    pub fn asks_for(&self) -> Vec<String> {
+        self.whole["userConfig"].as_object().into_iter().flatten().map(|(name, _)| name.clone()).collect()
+    }
+
+    pub fn is_there(&self) -> bool {
+        self.whole.is_object() || self.unread.is_some()
+    }
+
+    pub(super) fn from(whole: Value) -> Self {
         let text = |key: &str| whole[key].as_str().unwrap_or_default().trim().to_string();
         Self {
             name: Some(text("name")).filter(|name| !name.is_empty()),
@@ -447,14 +476,44 @@ fn programs(folder: &Path, manifest: &Manifest, hooks: &[(String, Value)], unrea
     found
 }
 
+/// What the texts of the plugin have run once they are called.
+fn in_texts(folder: &Path, texts: &[TextFile], unread: &mut Vec<String>) -> Vec<Program> {
+    let mut found = Vec::new();
+    for text in texts {
+        let whole = match &text.inline {
+            Some(inline) => inline["content"].as_str().unwrap_or_default().to_string(),
+            None if !text.file.canonicalize().is_ok_and(|file| folder.canonicalize().is_ok_and(|folder| file.starts_with(folder))) => continue,
+            None => match settings_text(&text.file, true) {
+                Ok(whole) => whole.unwrap_or_default(),
+                Err(_) => {
+                    unread.push(text.file.strip_prefix(folder).unwrap_or(&text.file).display().to_string());
+                    continue;
+                }
+            },
+        };
+        let lines = shell_lines(&whole).into_iter().map(|line| Program { kind: SHELL_LINES, name: text.name.clone(), entry: json!({ "command": line }) });
+        found.extend(lines.chain(hooks_in_header(&whole).map(|hooks| Program { kind: HEADER_HOOKS, name: text.name.clone(), entry: json!({ "command": hooks }) })));
+    }
+    found.sort_by_key(|program| program.kind);
+    if found.len() > MOST_LISTED {
+        found.truncate(MOST_LISTED);
+        unread.push("more than the first shell lines".into());
+    }
+    found
+}
+
 /// What the plugin in `folder` holds.
 /// FOUND with codex 0.180.0 (2026-12-25): where a manifest names or holds hooks, Codex doesn't
-/// look for the others; an empty text or list names none.
+/// look for the others; an empty text or list names none. Like Claude Code, it reads no servers or
+/// hooks from files that only Antigravity has.
+/// <https://code.claude.com/docs/en/plugins/manifest-reference.md>
 pub(super) fn of(folder: &Path, manifest: &Manifest, provider: Provider) -> Parts {
     let mut unread: Vec<String> = manifest.unread.iter().cloned().collect();
     let mut servers: Vec<Server> = Vec::new();
     let mut known = std::collections::BTreeSet::new();
-    for (_, file) in declared(folder, &[".mcp.json", "mcp_config.json", "mcp.json"], manifest, "mcpServers", &mut unread) {
+    let only_these = matches!(provider, Provider::Claude | Provider::Codex);
+    let servers_are_in = if only_these { &[".mcp.json"][..] } else { &[".mcp.json", "mcp_config.json", "mcp.json"][..] };
+    for (_, file) in declared(folder, servers_are_in, manifest, "mcpServers", &mut unread) {
         for server in servers_in(&file) {
             if known.insert((server.name.clone(), server.entry.to_string())) {
                 servers.push(server);
@@ -464,16 +523,20 @@ pub(super) fn of(folder: &Path, manifest: &Manifest, provider: Provider) -> Part
     let named = |value: &Value| value.is_object() || value.as_str().is_some_and(|path| !path.is_empty());
     let hooks = &manifest.whole["hooks"];
     let names_some = named(hooks) || hooks.as_array().is_some_and(|hooks| hooks.iter().any(named));
-    let found = if provider == Provider::Codex && names_some { &[][..] } else { &["hooks/hooks.json", "hooks.json"][..] };
+    let found = match provider {
+        Provider::Codex if names_some => &[][..],
+        _ if only_these => &["hooks/hooks.json"][..],
+        _ => &["hooks/hooks.json", "hooks.json"][..],
+    };
     let texts = declared(folder, found, manifest, "hooks", &mut unread);
-    let programs = programs(folder, manifest, &texts, &mut unread);
+    let texts_of_it = [skills(folder, manifest), commands(folder, manifest)].concat();
+    let programs = [programs(folder, manifest, &texts, &mut unread), in_texts(folder, &texts_of_it, &mut unread)].concat();
     let mut hooks: Vec<Hook> = texts.iter().flat_map(|file| hooks_in(file, &mut unread)).collect();
     if servers.len() > MOST_LISTED || hooks.len() > MOST_LISTED {
         unread.push("more than the first ones".into());
     }
     servers.truncate(MOST_LISTED);
     hooks.truncate(MOST_LISTED);
-    let texts_of_it = [skills(folder, manifest), commands(folder, manifest)].concat();
     let has = |file: &str, key: &str| folder.join(file).exists() || !manifest.whole[key].is_null();
     Parts {
         skills: names_of(&texts_of_it, true),

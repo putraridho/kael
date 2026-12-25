@@ -1,0 +1,253 @@
+//! The marketplaces to look for a plugin in: Claude's official one, whose plugins fit the most
+//! AIs, and those that the person added to Claude Code or Codex.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde_json::Value;
+
+use super::{is_a_name, is_below, kaels, Download, Marketplace, Offer, Origin, Repo, Source, Stop};
+use crate::infrastructure::mcp_list::Provider;
+use crate::infrastructure::mcp_project_servers::settings;
+use crate::infrastructure::plugin_list::Sources;
+
+pub const OFFICIAL: &str = "anthropics/claude-plugins-official";
+/// The lists of a marketplace. Codex reads its own first.
+/// FOUND with codex 0.180.0 (2026-12-25).
+const CLAUDES: &str = ".claude-plugin/marketplace.json";
+const CODEXS: &str = ".agents/plugins/marketplace.json";
+/// Where a plugin says what it is: read with the lists, to tell a repository that is one plugin.
+const FIRST: [&str; 3] = [".claude-plugin", ".agents/plugins", ".codex-plugin"];
+
+/// What was found, and what of it couldn't be read, each in a sentence.
+#[derive(Debug, Clone, Default)]
+pub struct Marketplaces {
+    pub found: Vec<Marketplace>,
+    pub problems: Vec<String>,
+}
+
+/// One that an AI knows: its name there, where it is, and the copy that the AI keeps.
+struct Known {
+    name: String,
+    origin: Origin,
+    copy: Option<PathBuf>,
+}
+
+/// The origin of a marketplace as Claude Code has it in its settings.
+/// <https://code.claude.com/docs/en/plugins/marketplace-reference.md>
+fn of_claude(source: &Value) -> Origin {
+    let at = source["ref"].as_str();
+    let repo = match source["source"].as_str() {
+        Some("github") => source["repo"].as_str().map(Repo::on_github),
+        Some("git") => source["url"].as_str().map(|url| Repo { url: url.into(), at: None }),
+        Some("directory") => return source["path"].as_str().map_or(Origin::OnlyIn(Provider::Claude), |path| Origin::Folder(path.into())),
+        _ => None,
+    };
+    let has_its_place = source["path"].is_null();
+    repo.map(|repo| repo.at(at)).filter(|repo| repo.is_plain() && has_its_place).map_or(Origin::OnlyIn(Provider::Claude), Origin::Repo)
+}
+
+fn of_codex(source: &Value) -> Origin {
+    let text = source["source"].as_str().unwrap_or_default();
+    match source["source_type"].as_str() {
+        Some("local") if !text.is_empty() => Origin::Folder(text.into()),
+        Some("git") => Repo::read(text).map(|repo| repo.at(source["ref"].as_str())).filter(Repo::is_plain).map_or(Origin::OnlyIn(Provider::Codex), Origin::Repo),
+        _ => Origin::OnlyIn(Provider::Codex),
+    }
+}
+
+impl Origin {
+    pub(super) fn is(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Repo(one), Self::Repo(other)) => one.is(other),
+            (Self::Folder(one), Self::Folder(other)) => one == other || one.canonicalize().ok().zip(other.canonicalize().ok()).is_some_and(|(one, other)| one == other),
+            (one, other) => one == other,
+        }
+    }
+}
+
+/// Those that `provider` knows.
+fn known(from: &Sources, provider: Provider) -> Vec<Known> {
+    match provider {
+        Provider::Claude => {
+            let Some(home) = &from.claude else { return Vec::new() };
+            let lists = ["known_marketplaces.json", "known_marketplaces_claudeai.json"].map(|file| settings(&home.join("plugins").join(file), true).ok().flatten().unwrap_or_default());
+            let one = |(name, known): (&String, &Value)| Known { name: name.clone(), origin: of_claude(&known["source"]), copy: known["installLocation"].as_str().map(PathBuf::from) };
+            lists.iter().filter_map(Value::as_object).flatten().map(one).collect()
+        }
+        Provider::Codex => {
+            let Some(home) = &from.codex else { return Vec::new() };
+            let config = settings(&home.join("config.toml"), true).ok().flatten().unwrap_or_default();
+            let copy = |name: &str| home.join(".tmp/marketplaces").join(name);
+            let one = |(name, known): (&String, &Value)| {
+                let origin = of_codex(known);
+                let copy = if let Origin::Folder(folder) = &origin { folder.clone() } else { copy(name) };
+                Known { name: name.clone(), origin, copy: Some(copy) }
+            };
+            let theirs = home.join(".tmp/plugins");
+            let curated = theirs.join(CODEXS).is_file().then(|| Known { name: "openai-curated".into(), origin: Origin::OnlyIn(Provider::Codex), copy: Some(theirs) });
+            config["marketplaces"].as_object().into_iter().flatten().map(one).chain(curated).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// How `provider` has the marketplace called `name`.
+pub(super) fn known_as(from: &Sources, provider: Provider, name: &str) -> Option<Origin> {
+    known(from, provider).into_iter().find(|known| known.name == name).map(|known| known.origin)
+}
+
+/// Every marketplace, the official one first. Those in a repository are read as they are now, and
+/// one that can't be reached as the AI has it.
+pub fn all(from: &Sources, stop: &Stop) -> Marketplaces {
+    let mut all = vec![Known { name: "claude-plugins-official".into(), origin: Origin::Repo(Repo::on_github(OFFICIAL)), copy: None }];
+    let is_kaels = |known: &Known| matches!(&known.origin, Origin::Folder(folder) if from.kael.as_ref().is_some_and(|user| kaels::folder(user) == *folder));
+    for known in [Provider::Claude, Provider::Codex].into_iter().flat_map(|provider| known(from, provider)).filter(|known| !is_kaels(known)) {
+        match all.iter_mut().find(|other| other.name == known.name && other.origin.is(&known.origin)) {
+            Some(other) => other.copy = other.copy.take().or(known.copy),
+            None => all.push(known),
+        }
+    }
+    let answers: Vec<_> = std::thread::scope(|scope| {
+        let asked: Vec<_> = all.iter().map(|known| scope.spawn(|| now_or_before(known, stop))).collect();
+        asked.into_iter().map(|answer| answer.join().unwrap_or_else(|_| Err("something went wrong".into()))).collect()
+    });
+    let mut found = Marketplaces::default();
+    for (known, answer) in all.iter().zip(answers) {
+        match answer {
+            Ok((marketplace, old)) => {
+                found.found.push(marketplace);
+                found.problems.extend(old.map(|why| format!("{}: {why}", known.name)));
+            }
+            Err(why) => found.problems.push(format!("{}: {why}", known.name)),
+        }
+    }
+    found
+}
+
+/// The marketplace as it is now, or else as the AI has it, with why.
+fn now_or_before(known: &Known, stop: &Stop) -> Result<(Marketplace, Option<String>), String> {
+    let copy = || known.copy.as_deref().map(|copy| in_folder(copy, &known.origin));
+    let Origin::Repo(repo) = &known.origin else { return copy().ok_or("it is not there")?.map(|before| (before, None)) };
+    let now = first_files(repo, stop).and_then(|(files, commit)| of_repo(repo, &files, &commit));
+    match (now, copy) {
+        (Ok(now), _) => Ok((now, None)),
+        (Err(why), copy) => match copy() {
+            Some(Ok(before)) => Ok((before, Some(format!("{why}. This is how it was before")))),
+            _ => Err(why),
+        },
+    }
+}
+
+pub(super) fn first_files(repo: &Repo, stop: &Stop) -> Result<(Download, String), String> {
+    repo.download(&FIRST, stop)
+}
+
+/// The marketplace whose lists are in `files`. Its plugins are read at that `commit`.
+pub(super) fn of_repo(repo: &Repo, files: &Download, commit: &str) -> Result<Marketplace, String> {
+    let whole = Repo { url: repo.url.clone(), at: Some(commit.into()) };
+    listed(files.path(), &Origin::Repo(repo.clone()), |path| Source::Repo { repo: whole.clone(), folder: path.filter(|path| *path != Path::new(".")).map(|path| path.display().to_string()) })
+}
+
+/// The marketplace in a folder of this computer.
+pub(super) fn in_folder(root: &Path, origin: &Origin) -> Result<Marketplace, String> {
+    let root = if root.is_file() { root.parent().map(|folder| if folder.ends_with(".claude-plugin") { folder.parent().unwrap_or(folder) } else { folder }).unwrap_or(root) } else { root };
+    listed(root, origin, |path| Source::Folder(path.map_or_else(|| root.to_path_buf(), |path| root.join(path))))
+}
+
+pub(super) fn has_a_list(root: &Path) -> bool {
+    [CLAUDES, CODEXS].iter().any(|list| root.join(list).is_file())
+}
+
+fn listed(root: &Path, origin: &Origin, below: impl Fn(Option<&Path>) -> Source) -> Result<Marketplace, String> {
+    let read = |list: &str| settings(&root.join(list), true).map_err(|why| why.replacen(&format!("{}/", root.display()), "", 1));
+    let (claudes, codexs) = (read(CLAUDES)?, read(CODEXS)?);
+    let first = claudes.as_ref().or(codexs.as_ref()).ok_or("it has no list of plugins")?;
+    let name = first["name"].as_str().filter(|name| is_a_name(name)).ok_or("its list has no name that an AI takes")?.to_string();
+    let mut offers: Vec<Offer> = Vec::new();
+    let has_codexs = codexs.is_some();
+    for (list, of) in [(&claudes, Provider::Claude), (&codexs, Provider::Codex)] {
+        let Some(list) = list else { continue };
+        let is_the_same = list["name"] == name.as_str();
+        for entry in list["plugins"].as_array().into_iter().flatten() {
+            let Some(plugin) = entry["name"].as_str().filter(|name| is_a_name(name)) else { continue };
+            let (source, codex_can) = source(entry, list["metadata"]["pluginRoot"].as_str(), &below);
+            let mut takers = match of {
+                Provider::Claude if codex_can && !has_codexs => vec![Provider::Claude, Provider::Codex],
+                Provider::Codex if !is_the_same => Vec::new(),
+                of => vec![of],
+            };
+            if let Origin::OnlyIn(provider) = origin {
+                takers.retain(|taker| taker == provider);
+            }
+            match offers.iter_mut().find(|offer| offer.name == plugin) {
+                Some(offer) if of == Provider::Codex => offer.takers.extend(takers),
+                Some(_) => {}
+                None if takers.is_empty() => {}
+                None => offers.push(Offer {
+                    name: plugin.into(),
+                    description: entry["description"].as_str().unwrap_or_default().trim().into(),
+                    marketplace: name.clone(),
+                    origin: origin.clone(),
+                    entry: entry.clone(),
+                    source,
+                    takers,
+                }),
+            }
+        }
+    }
+    Ok(Marketplace { name, origin: origin.clone(), offers })
+}
+
+/// Where the plugin of an `entry` is, and whether Codex can get it from there.
+/// FOUND with codex 0.180.0 (2026-12-25): it leaves out those with a `github`, `archive` or
+/// `command` source.
+fn source(entry: &Value, plugins: Option<&str>, below: &impl Fn(Option<&Path>) -> Source) -> (Source, bool) {
+    let source = &entry["source"];
+    let kind = source["source"].as_str().unwrap_or_default();
+    let unseen = |why: &str| (Source::Unseen(why.into()), false);
+    let path = source.as_str().or_else(|| source["path"].as_str().filter(|_| kind == "local"));
+    if let Some(path) = path {
+        let path = plugins.filter(|_| !path.contains('/') && path != ".").map_or_else(|| PathBuf::from(path), |plugins| Path::new(plugins).join(path));
+        let path: PathBuf = path.components().filter(|part| *part != std::path::Component::CurDir).collect();
+        return match () {
+            () if !is_below(&path) => unseen("its marketplace says that it is outside the marketplace"),
+            () if path.as_os_str().is_empty() => (below(None), true),
+            () => (below(Some(&path)), true),
+        };
+    }
+    let text = |key: &str| source[key].as_str();
+    let repo = match kind {
+        "github" => text("repo").and_then(Repo::read),
+        "url" | "git-subdir" => text("url").and_then(Repo::read),
+        "command" => return unseen("a command on your computer puts it together, so Kael can't show you what it runs. Add it in Claude Code"),
+        "npm" | "archive" => return unseen("Kael can't read a plugin from npm or a zip file before it is added. Add it in Claude Code"),
+        _ => return unseen("Kael doesn't know the kind of place it is in"),
+    };
+    let folder = text("path").filter(|_| kind == "git-subdir").map(str::to_string);
+    let repo = repo.map(|repo| repo.at(text("sha").or(text("ref")))).filter(Repo::is_plain);
+    match repo {
+        Some(repo) if kind != "git-subdir" || folder.is_some() => (Source::Repo { repo, folder }, kind != "github"),
+        _ => unseen("Kael can't read the address that its marketplace gives"),
+    }
+}
+
+/// The files of a source, kept in `files` where they had to be downloaded.
+pub(super) fn files_of(source: &Source, files: &mut Vec<Download>, stop: &Stop) -> Result<PathBuf, String> {
+    let folder = match source {
+        Source::Folder(folder) => folder.clone(),
+        Source::Unseen(why) => return Err(why.clone()),
+        Source::Repo { repo, folder } => {
+            let (download, _) = repo.download(&folder.iter().map(String::as_str).collect::<Vec<_>>(), stop)?;
+            let at = folder.as_ref().map_or_else(|| download.path().to_path_buf(), |folder| download.path().join(folder));
+            files.push(download);
+            at
+        }
+    };
+    if folder.is_dir() { Ok(folder) } else { Err("its files are not where its marketplace says".into()) }
+}
+
+/// Keeps `files` for as long as something needs them.
+pub(super) fn kept(files: Vec<Download>) -> Arc<Vec<Download>> {
+    Arc::new(files)
+}

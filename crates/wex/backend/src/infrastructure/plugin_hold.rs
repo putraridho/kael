@@ -19,6 +19,8 @@ pub struct Holds {
     pub claude: BTreeMap<String, bool>,
     /// For `plugins.<id>.enabled` in the config of Codex's thread.
     pub codex: BTreeMap<String, bool>,
+    /// The names of those that Grok would load from Claude Code.
+    pub grok: Vec<String>,
     /// Why nobody can tell all that the project's Claude Code settings turn on: the turn then
     /// goes without those settings.
     pub unclear: Vec<String>,
@@ -44,7 +46,7 @@ pub fn say_yes(dir: &Path, plugin: &Listed) -> (Vec<Provider>, Vec<(Provider, St
 }
 
 /// Codex wants a yes of its own for the hooks.
-fn trust_in_codex(held: &Held) -> Result<(), String> {
+pub(super) fn trust_in_codex(held: &Held) -> Result<(), String> {
     let hooks = held.waits.as_ref().map(|waits| waits.hooks.as_slice()).unwrap_or_default();
     let Some(files) = held.files.as_ref().filter(|_| !hooks.is_empty()) else { return Ok(()) };
     let (variable, command) = Provider::Codex.command();
@@ -139,7 +141,9 @@ impl Holds {
             };
             asked.union(known).filter_map(|id| Some((id.clone(), switch(id)?))).collect()
         });
-        let mut holds = Self { claude, codex, unclear: claudes.unclear };
+        let held_from_grok = |listed: &&Listed| listed.by(Provider::Grok).is_some_and(|held| held.through_claude && held.is_held_back());
+        let grok = read.iter().flat_map(|read| &read.plugins).filter(held_from_grok).map(|listed| listed.name.clone()).collect();
+        let mut holds = Self { claude, codex, grok, unclear: claudes.unclear };
         for (id, on) in claudes.here {
             holds.claude.entry(id).or_insert(on);
         }
@@ -260,8 +264,8 @@ mod tests {
         assert_eq!(world.holds(), Holds::default(), "it is as it was");
         world.write("cache/mine/.mcp.json", r#"{"new":{"command":"y"}}"#);
         let holds = world.holds();
-        assert_eq!((of(&holds.claude), holds.codex.len()), (vec![("mine@m", false)], 0));
-        assert!(holds.holds_back_from_claude());
+        assert_eq!((of(&holds.claude), holds.codex.len(), holds.grok), (vec![("mine@m", false)], 0, vec!["mine".to_string()]));
+        assert!(world.holds().holds_back_from_claude());
         world.yes("mine");
         assert_eq!(world.holds(), Holds::default());
         world.write(".claude/plugins/installed_plugins.json", "{");

@@ -325,7 +325,8 @@ impl Reading<'_> {
     /// Grok has plugins of its own and loads those that Claude installed, by name: its own copy
     /// goes first. Both of its lists can hold a name or `<scope>/<hash>/<name>`, and off wins.
     /// FOUND with grok 1.0.116 (2026-12-25): it follows Claude's on and off as the person's own
-    /// settings have it, not as the project's do, unless `enabled` has the name.
+    /// settings have it, not as the project's do, unless `enabled` has the name. One that waits for
+    /// a yes in Claude Code does here too.
     fn groks(&mut self, claudes: Vec<Installed>) -> Option<GrokLists> {
         let home = self.from.grok.clone()?;
         let config = self.readable(&home.join("config.toml"), true);
@@ -365,7 +366,9 @@ impl Reading<'_> {
         for claudes in claudes.into_iter().filter(|claudes| !names.iter().any(|name| *name == named(&claudes.found.id).0)) {
             let name = named(&claudes.found.id).0;
             let state = if unknown || claudes.on == State::Installed && is_on(name, true) { State::Installed } else { if_on(is_on(name, claudes.on == State::On)) };
-            self.add(Found { provider: Provider::Grok, ..claudes.found }, true, |_| state.into());
+            let claudes_own = self.read.plugins.iter().filter(|listed| listed.place == Place::Everywhere).filter_map(|listed| listed.by(Provider::Claude)).find(|held| held.id == claudes.found.id);
+            let stands = claudes_own.filter(|held| state != State::Off && held.is_held_back()).map(|held| Stands { state: held.state.clone(), waits: held.waits.clone(), given: None });
+            self.add(Found { provider: Provider::Grok, ..claudes.found }, true, |_| stands.unwrap_or_else(|| state.into()));
         }
         Some(lists)
     }

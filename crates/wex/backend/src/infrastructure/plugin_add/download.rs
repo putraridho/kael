@@ -1,0 +1,151 @@
+//! Getting the files of a git repository, or of one folder in it, to read them.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, SystemTime};
+
+use kael_shared::infrastructure::jsonl_log::state_dir;
+
+use super::{is_below, Stop};
+use crate::infrastructure::mcp_health_check::run_command;
+
+/// Claude Code gives a clone as long.
+const TIMEOUT: Duration = Duration::from_secs(120);
+/// A download that is left behind by a Kael that was killed goes after this.
+const OLD: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// A repository, and the branch, tag or commit of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Repo {
+    pub url: String,
+    pub at: Option<String>,
+}
+
+impl Repo {
+    pub fn on_github(name: &str) -> Self {
+        Self { url: format!("https://github.com/{name}.git"), at: None }
+    }
+
+    /// The repository that `text` names, as `owner/repo`, `owner/repo@branch` or an address, which
+    /// can end in `#branch`.
+    pub fn read(text: &str) -> Option<Self> {
+        let text = text.trim();
+        let (address, at) = text.split_once('#').map_or((text, None), |(address, at)| (address, Some(at)));
+        let repo = match address.split_once('@') {
+            Some((name, at)) if is_on_github(name) => Self { at: Some(at.into()), ..Self::on_github(name) },
+            _ if is_on_github(address) => Self { at: at.map(str::to_string), ..Self::on_github(address) },
+            _ => Self { url: address.into(), at: at.map(str::to_string) },
+        };
+        repo.is_plain().then_some(repo)
+    }
+
+    pub fn at(self, at: Option<&str>) -> Self {
+        Self { at: at.map(str::to_string).or(self.at), ..self }
+    }
+
+    /// Whether git can be given it: nothing in it is an option, another program or a login.
+    pub fn is_plain(&self) -> bool {
+        let is_odd = |c: char| c.is_whitespace() || c.is_control();
+        let address = |rest: &str| !rest.starts_with(['/', '-', '.']) && rest.contains('/');
+        let url = match self.url.split_once("://") {
+            Some(("https", rest)) => address(rest) && !rest.split('/').next().unwrap_or_default().contains('@'),
+            Some(("ssh", rest)) => address(rest),
+            Some(("file", rest)) => cfg!(test) && rest.starts_with('/'),
+            Some(_) => false,
+            None => self.url.split_once(':').is_some_and(|(host, path)| host.contains('@') && !host.starts_with('-') && !host.contains("@-") && !host.contains('/') && !path.is_empty() && !path.starts_with('-')),
+        };
+        let at = self.at.as_ref().is_none_or(|at| !at.is_empty() && !at.starts_with(['-', '+', '/']) && !at.contains("..") && at.chars().all(|c| c.is_ascii_alphanumeric() || "._/-@+".contains(c)));
+        url && at && !self.url.contains(is_odd)
+    }
+
+    /// `owner/repo` for one on GitHub.
+    pub fn github_name(&self) -> Option<&str> {
+        let name = self.url.strip_prefix("https://github.com/").or_else(|| self.url.strip_prefix("git@github.com:")).or_else(|| self.url.strip_prefix("ssh://git@github.com/"))?;
+        Some(name.trim_end_matches('/')).map(|name| name.strip_suffix(".git").unwrap_or(name)).filter(|name| is_on_github(name))
+    }
+
+    /// Whether both are the same repository at the same place in it, however they are written.
+    pub fn is(&self, other: &Self) -> bool {
+        let plain = |repo: &Self| repo.github_name().map_or_else(|| repo.url.trim_end_matches('/').trim_end_matches(".git").to_string(), str::to_lowercase);
+        plain(self) == plain(other) && self.at == other.at
+    }
+
+    /// As the person would write it.
+    pub fn shown(&self) -> String {
+        let name = self.github_name().unwrap_or(&self.url);
+        self.at.as_ref().map_or_else(|| name.to_string(), |at| format!("{name}@{at}"))
+    }
+
+    fn command(folder: &Path, words: &[&str]) -> Command {
+        let mut git = Command::new("git");
+        git.arg("-C").arg(folder).args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never", "-c", "submodule.recurse=false"]).args(words);
+        git.env("GIT_TERMINAL_PROMPT", "0");
+        if std::env::var_os("GIT_SSH_COMMAND").is_none() {
+            git.env("GIT_SSH_COMMAND", "ssh -oBatchMode=yes");
+        }
+        for variable in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_COMMON_DIR"] {
+            git.env_remove(variable);
+        }
+        git
+    }
+
+    /// The files under `paths` as they are now, or all of them, without what the repository was
+    /// before; and the commit.
+    pub(super) fn download(&self, paths: &[&str], stop: &Stop) -> Result<(Download, String), String> {
+        let is_odd = |path: &&str| !is_below(Path::new(path)) || path.contains(['*', '?', '[', '!', '\\', '\n']);
+        if !self.is_plain() || paths.iter().any(is_odd) {
+            return Err(format!("Kael can't read {}", self.shown()));
+        }
+        let into = Download::new()?;
+        let git = |words: &[&str]| run_command(Self::command(into.path(), words), None, TIMEOUT, stop, |_| {}).map_err(|failure| failure.why);
+        let fetched = |why: String| if why.contains("was not found") { "git is not installed, and Kael needs it to download a plugin".to_string() } else { format!("couldn't download {}: {}", self.shown(), why.rsplit("fatal: ").next().unwrap_or(&why)) };
+        git(&["init", "-q"]).map_err(fetched)?;
+        git(&["remote", "add", "origin", &self.url])?;
+        git(&["fetch", "-q", "--depth", "1", "--filter=blob:none", "--no-tags", "origin", self.at.as_deref().unwrap_or("HEAD")]).map_err(fetched)?;
+        if !paths.is_empty() {
+            let anchored: Vec<String> = paths.iter().map(|path| format!("/{}", path.trim_start_matches("./").trim_matches('/'))).collect();
+            git(&[vec!["sparse-checkout", "set", "--no-cone"], anchored.iter().map(String::as_str).collect()].concat())?;
+        }
+        git(&["-c", "advice.detachedHead=false", "checkout", "-q", "--detach", "FETCH_HEAD"]).map_err(fetched)?;
+        let commit = git(&["rev-parse", "HEAD"])?.trim().to_string();
+        Ok((into, commit))
+    }
+}
+
+/// `owner/repo`, as GitHub names them.
+fn is_on_github(name: &str) -> bool {
+    let is_name = |part: &str| part.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.') && part.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) && !matches!(part, "." | "..");
+    name.split_once('/').is_some_and(|(owner, repo)| is_name(owner) && !owner.starts_with('.') && is_name(repo))
+}
+
+/// A folder of Kael's own for the files of one download, which goes with this.
+#[derive(Debug)]
+pub(super) struct Download(PathBuf);
+
+static NEXT: AtomicU32 = AtomicU32::new(0);
+
+impl Download {
+    pub fn new() -> Result<Self, String> {
+        let all = state_dir().ok_or("there is no folder to download to")?.join("plugin-downloads");
+        std::fs::create_dir_all(&all).map_err(|e| format!("{}: {e}", all.display()))?;
+        let is_old = |folder: &std::fs::DirEntry| folder.metadata().and_then(|about| about.modified()).is_ok_and(|at| SystemTime::now().duration_since(at).is_ok_and(|age| age > OLD));
+        for left in std::fs::read_dir(&all).into_iter().flatten().flatten().filter(is_old) {
+            let _ = std::fs::remove_dir_all(left.path());
+        }
+        let since = SystemTime::UNIX_EPOCH.elapsed().map_or(0, |since| since.as_nanos());
+        let folder = all.join(format!("{}-{}-{since}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+        Ok(Self(folder))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Download {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}

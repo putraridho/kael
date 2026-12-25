@@ -87,6 +87,20 @@ pub fn parse_of_plugin(text: &str) -> Result<(Document, OfPlugin), String> {
     Ok((Document { meta, body }, more))
 }
 
+/// What the header of a plugin's skill or command says of hooks, as it is written: Claude Code runs
+/// those while the text is in use.
+pub fn hooks_in_header(text: &str) -> Option<String> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut lines = text.lines();
+    lines.next().filter(|line| *line == "---")?;
+    let is_hooks = |line: &str| line.trim_start_matches(['"', '\'']).strip_prefix("hooks").is_some_and(|rest| rest.trim_start_matches(['"', '\'']).trim_start().starts_with(':'));
+    let mut header = lines.take_while(|line| line.trim_end() != "---").skip_while(|line| !is_hooks(line));
+    let first = header.next()?.split_once(':')?.1.trim();
+    let more = header.take_while(|line| line.trim().is_empty() || line.starts_with([' ', '\t', '-', '#', '}', ']']));
+    let said = std::iter::once(first).chain(more).filter(|line| !line.trim().is_empty()).collect::<Vec<_>>().join("\n");
+    (!said.is_empty()).then_some(said)
+}
+
 /// Give `each` every key of the header of `text` with its value, and return the body.
 fn read(text: &str, mut each: impl FnMut(&str, String) -> Result<(), String>) -> Result<String, String> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
@@ -137,6 +151,14 @@ mod tests {
         let d = parse("---\ndescription: \"Fix tests\"\nargument-hint: [name]\nmode: plan\nother: x\n---\n\nDo it.\n").unwrap();
         assert_eq!(d.meta, Meta { description: "Fix tests".into(), hint: "[name]".into(), mode: Some(Mode::Plan) });
         assert_eq!(d.body, "Do it.");
+    }
+
+    #[test]
+    fn hooks_in_a_header_are_told_as_they_are_written() {
+        let hooks = hooks_in_header("---\nname: x\nhooks:\n  Stop:\n    - command: ./x.sh\nmodel: y\n---\nhooks: no");
+        assert_eq!(hooks.as_deref(), Some("  Stop:\n    - command: ./x.sh"));
+        assert_eq!(hooks_in_header("---\n\"hooks\": {Stop: []}\n---\n").as_deref(), Some("{Stop: []}"));
+        assert_eq!((hooks_in_header("---\nname: hooks\n---\nhooks: x"), hooks_in_header("hooks: x")), (None, None));
     }
 
     #[test]

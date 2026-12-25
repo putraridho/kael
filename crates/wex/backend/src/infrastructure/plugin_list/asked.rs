@@ -103,6 +103,11 @@ impl Sources {
         from
     }
 
+    /// These with the yeses that the person has given by now.
+    pub(in crate::infrastructure) fn with_the_yeses_of_now(&self) -> Self {
+        Self { yeses: Yeses::of(self.kael.as_deref(), &self.dir), ..self.clone() }
+    }
+
     /// The project's shared settings files of Claude Code and its local ones, the nearest last.
     /// They count in every folder of the repository, and for a worktree in the repository that it
     /// belongs to: which of them Claude Code reads is up to it.

@@ -1,0 +1,119 @@
+//! Finding, adding and deleting a plugin for `/plugins`.
+//!
+//! A plugin is downloaded first, so that the person can read all that it runs, and then each
+//! AI's own command installs it: it works outside Kael too, and Kael keeps no list of its own. The
+//! person's yes is kept before that and only for what they read, so that a copy that came out
+//! different stays off (see [`super::plugin_hold`]). Nothing of a plugin is run here.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde_json::Value;
+
+use super::mcp_list::Provider;
+use super::plugin_list::Unpacked;
+
+mod change;
+mod download;
+mod kaels;
+mod look;
+mod marketplaces;
+mod own_command;
+#[cfg(test)]
+mod tests;
+
+pub use super::mcp_health_check::Stop;
+pub use change::{add, delete, keeps};
+pub use download::Repo;
+use download::Download;
+pub use look::{is_a_place, look_in, read_offer, Found};
+pub use marketplaces::{all, Marketplaces};
+
+/// The AIs whose plugins Kael adds and deletes, through their own commands.
+pub const ADDS_TO: [Provider; 2] = [Provider::Claude, Provider::Codex];
+
+/// Where a marketplace is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Origin {
+    Repo(Repo),
+    /// A folder of this computer.
+    Folder(PathBuf),
+    /// One that only this AI knows, and gets by itself.
+    OnlyIn(Provider),
+}
+
+/// The plugins that a marketplace offers.
+#[derive(Debug, Clone)]
+pub struct Marketplace {
+    pub name: String,
+    pub origin: Origin,
+    pub offers: Vec<Offer>,
+}
+
+/// Where the files of a plugin are.
+#[derive(Debug, Clone, PartialEq)]
+enum Source {
+    Folder(PathBuf),
+    Repo { repo: Repo, folder: Option<String> },
+    /// Kael can't read it before it is installed, and why.
+    Unseen(String),
+}
+
+/// A plugin that is not read yet.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Offer {
+    pub name: String,
+    pub description: String,
+    pub marketplace: String,
+    origin: Origin,
+    /// What the marketplace says of it.
+    entry: Value,
+    source: Source,
+    /// The AIs that can read the marketplace and this kind of source.
+    takers: Vec<Provider>,
+}
+
+impl Offer {
+    pub fn id(&self) -> String {
+        format!("{}@{}", self.name, self.marketplace)
+    }
+}
+
+/// A plugin that was read, and can be added as it is.
+#[derive(Debug, Clone)]
+pub struct ToAdd {
+    pub offer: Offer,
+    /// What each AI would have of it, or why it can't take it.
+    pub of: Vec<(Provider, Result<Unpacked, String>)>,
+    /// What else there is to know before the yes, each a sentence.
+    pub notes: Vec<String>,
+    folder: PathBuf,
+    /// It is in no marketplace, so Kael puts it in one of its own.
+    is_bare: bool,
+    /// Keeps the files there.
+    _files: Arc<Vec<Download>>,
+}
+
+impl ToAdd {
+    /// The AIs that can take it.
+    pub fn takers(&self) -> impl Iterator<Item = Provider> + '_ {
+        self.of.iter().filter(|(_, of)| of.is_ok()).map(|(provider, _)| *provider)
+    }
+
+    fn of(&self, provider: Provider) -> Result<&Unpacked, String> {
+        let (_, of) = self.of.iter().find(|(of, _)| *of == provider).ok_or("Kael can't add it there")?;
+        of.as_ref().map_err(Clone::clone)
+    }
+}
+
+/// The path of a file or folder below another one, by its words alone.
+fn is_below(path: &Path) -> bool {
+    use std::path::Component;
+    path.components().all(|part| matches!(part, Component::Normal(_) | Component::CurDir))
+}
+
+/// Whether Claude Code and Codex can have a plugin or a marketplace of this name.
+/// <https://code.claude.com/docs/en/plugins/marketplace-reference.md>
+fn is_a_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_alphanumeric()) && name.len() <= 100 && !name.contains("..") && name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+}

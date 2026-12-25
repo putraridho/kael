@@ -159,6 +159,25 @@ pub fn take_back(user: &Path, yes: &Yes) -> Result<(), String> {
     change(user, |given| given.retain(|(key, _)| !yes.counts.contains(key)))
 }
 
+/// Take back every yes for all projects to the plugin `id` of `provider`.
+pub(in crate::infrastructure) fn forget(user: &Path, provider: Provider, id: &str) -> Result<(), String> {
+    let key = key(EVERYWHERE, provider, id);
+    change(user, |given| given.retain(|(known, _)| *known != key))
+}
+
+/// Keep the person's yes to all that the plugin `id` with these files runs, which is not
+/// installed yet: only one that is the same is then on. Without files it is one to something
+/// that no plugin is, so that it waits for them.
+pub(in crate::infrastructure) fn expect(user: &Path, provider: Provider, id: &str, files: Option<&Files>) -> Result<(), String> {
+    forget(user, provider, id)?;
+    let mark = match files {
+        Some(files) if !files.parts.unread.is_empty() => return Err(format!("Kael can't read {}", files.parts.unread.join(", "))),
+        Some(files) => files.parts.mark(),
+        None => "nothing".into(),
+    };
+    change(user, |given| given.extend([(key(EVERYWHERE, provider, id), mark)]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

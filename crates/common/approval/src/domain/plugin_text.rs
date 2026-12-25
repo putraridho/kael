@@ -54,12 +54,30 @@ fn words_of(typed: &str) -> Vec<String> {
 
 /// `body` where each shell line asks the AI to run it.
 pub fn without_shell_lines(body: &str) -> String {
+    with_shell_lines(body, |lines, is_a_block| match is_a_block {
+        true => format!("Run this first and use its output here:\n```\n{lines}```\n"),
+        false => format!("(run `{lines}` first and use its output here)"),
+    })
+}
+
+/// The shell lines of `body`, which Claude Code runs by itself when the text is called.
+pub fn shell_lines(body: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    with_shell_lines(body, |lines, _| {
+        found.push(lines.trim().to_string());
+        String::new()
+    });
+    found
+}
+
+/// `body` with what `put` makes of each shell line, or of a block of them.
+fn with_shell_lines(body: &str, mut put: impl FnMut(&str, bool) -> String) -> String {
     let mut out = String::with_capacity(body.len());
     let mut lines = body.split_inclusive('\n');
     while let Some(line) = lines.next() {
         if line.trim() == "```!" {
             let block: Vec<&str> = lines.by_ref().take_while(|line| line.trim() != "```").collect();
-            out.push_str(&format!("Run this first and use its output here:\n```\n{}```\n", block.concat()));
+            out.push_str(&put(&block.concat(), true));
             continue;
         }
         let mut rest = line;
@@ -71,7 +89,8 @@ pub fn without_shell_lines(body: &str) -> String {
                 rest = &rest[at + 2..];
                 continue;
             };
-            out.push_str(&format!("{}(run `{command}` first and use its output here)", &rest[..at]));
+            out.push_str(&rest[..at]);
+            out.push_str(&put(command, false));
             rest = after;
         }
         out.push_str(rest);
@@ -177,4 +196,10 @@ mod tests {
         let want = "- Now: (run `git diff HEAD` first and use its output here) and (run `ls` first and use its output here)\nHi!`x` !`` `!`\nRun this first and use its output here:\n```\nnode -v\n```\nend";
         assert_eq!(filled(text, "HEAD"), want);
     }
+
+    #[test]
+    fn the_shell_lines_of_a_text_are_told() {
+        assert_eq!(shell_lines("Now !`git status` and !`` no\n!`a b`!`c`\n```!\nx\ny\n```\nend"), ["git status", "a b", "x\ny"]);
+    }
+
 }
