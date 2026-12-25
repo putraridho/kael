@@ -1440,13 +1440,20 @@ fn a_folder_that_waited_in_a_repository_that_git_refused_goes_on_waiting() {
     let asks = Asks::new("owner-folder", false);
     run_git(&asks.project, &["init", "-q"]);
     write_settings(&asks, &json!({ "permissions": { "additionalDirectories": ["../first"] } }));
+    std::fs::create_dir_all(asks.project.join(".codex")).unwrap();
+    std::fs::write(asks.project.join(".codex/config.toml"), "").unwrap();
+    let in_codex = || {
+        let named = folders::Named { project: &asks.project, holder: &asks.project, file: ".codex/config.toml", entries: vec!["../first".into()] };
+        let settled = folders::settle(&SystemHost, named, || whose_codex_config(&SystemHost, &asks.project), |entry| asks.project.join(entry));
+        (settled.own.len(), settled.waiting.len())
+    };
     let git = asks.project.join(".git");
     let me = std::os::unix::fs::MetadataExt::uid(&git.metadata().unwrap());
     let owned_by = |uid: u32| [&asks.project, &git].iter().all(|path| std::os::unix::fs::chown(path, Some(uid), None).is_ok());
     if !owned_by(me + 1234) {
         return; // only root can give a folder away
     }
-    assert!(asks.given().is_empty());
+    assert_eq!((asks.given().len(), in_codex()), (0, (0, 1)));
     assert!(owned_by(me));
-    assert_eq!((asks.given().len(), asks.waiting().len()), (0, 1));
+    assert_eq!((asks.given().len(), asks.waiting().len(), in_codex()), (0, 1, (0, 1)));
 }

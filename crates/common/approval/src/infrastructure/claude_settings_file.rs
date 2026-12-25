@@ -96,7 +96,8 @@ pub fn trust_settings(new: &[NewSettings]) -> Result<(), SettingsError> {
 /// taken for something new.
 pub fn while_kael_writes<T>(project: &Path, change: impl FnOnce() -> T) -> T {
     let project = &real(project);
-    if whose_settings(&SystemHost, project) == Whose::Unknown {
+    let is_refused = || origin_of(&SystemHost, project, LOCAL_SETTINGS, SETTINGS_PATTERN) == LocalSettingsOrigin::OthersRepository;
+    if whose_settings(&SystemHost, project) == Whose::Unknown || is_refused() {
         return change();
     }
     contents::while_kael_writes(&SystemHost, project, change)
@@ -114,6 +115,9 @@ fn local_settings_of(host: &dyn Host, folder: &Path) -> bool {
 /// The local settings' name for git ([`committed`]).
 const SETTINGS_PATTERN: &str = "*etting*.local.j*on";
 
+/// Whose the local settings in `folder` are, kept for what git says of them later: what is in the
+/// project's, folders included, goes on waiting then. Git cannot look into a `.claude` that is gone,
+/// which says nothing outside a repository.
 fn whose_settings(host: &dyn Host, folder: &Path) -> Whose {
     use crate::domain::rule_policy::local_settings_trusted;
     let is_there = local_settings_path(folder).symlink_metadata().is_ok();
@@ -122,12 +126,10 @@ fn whose_settings(host: &dyn Host, folder: &Path) -> Whose {
     }
     let origin = origin_of(host, folder, LOCAL_SETTINGS, SETTINGS_PATTERN);
     match origin {
-        // git cannot look into a `.claude` that is gone, so outside a repository that says nothing.
         LocalSettingsOrigin::Untracked if is_there || in_repository(folder) => settle_as_the_persons(host, folder),
         _ => drop(seen_from(host, folder, origin)),
     }
     if is_there && matches!(origin, LocalSettingsOrigin::Tracked | LocalSettingsOrigin::OthersRepository) {
-        // The folders in it are the project's too, and wait for a yes whatever git says of the file later.
         let _ = settled_in(host, folder, folder, || Whose::Projects);
     }
     if !is_there {
@@ -167,7 +169,7 @@ fn in_repository(folder: &Path) -> bool {
 fn whose(origin: LocalSettingsOrigin, folder: &Path, theirs: bool) -> Whose {
     match origin {
         _ if theirs => Whose::Persons,
-        LocalSettingsOrigin::Unsure | LocalSettingsOrigin::OthersRepository => Whose::Unknown,
+        LocalSettingsOrigin::Unsure => Whose::Unknown,
         LocalSettingsOrigin::NoGit if in_repository(folder) => Whose::Unknown,
         _ => Whose::Projects,
     }
