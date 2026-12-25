@@ -338,9 +338,9 @@ fn shapes_workers(name: &str) -> bool {
 }
 
 fn shapes_workers_at_all(name: &str) -> bool {
-    ["JEV_", "CODE_", "CODEX_", "ORCH_", "WORKER_", "ANTHROPIC_"].iter().any(|start| name.starts_with(start))
+    ["JEV_", "CODE_", "CODEX_", "ORCH_", "WORKER_", "ANTHROPIC_", "CLAUDE_CODE_USE_"].iter().any(|start| name.starts_with(start))
         || ["_API_KEY", "_BASE_URL", "_AUTH_TOKEN", "_BIN"].iter().any(|end| name.ends_with(end))
-        || ["CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "GEMINI_CLI_HOME"].contains(&name)
+        || ["KAEL_CLAUDE_ELSEWHERE", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "GEMINI_CLI_HOME"].contains(&name)
 }
 
 /// A short print of the variables that shape workers ([`shapes_workers`]), the same for

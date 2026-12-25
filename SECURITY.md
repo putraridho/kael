@@ -29,8 +29,8 @@ Two things matter enough to state plainly, because they change how you can trust
   your MCP servers. `kael-claude` runs a local gateway that relays Claude Code's own requests,
   including its login headers, to the Anthropic API, as Claude Code itself would. When Kael runs
   another service (DeepSeek, NanoGPT, Oathbreaker) through Claude Code, it relays the requests on
-  this computer and stops your Claude login there. Keys you give
-  Kael live only in `~/.kael.env` (or your shell).
+  this computer and stops your Claude login there; for that it reads Claude Code's settings files
+  (yours and your company's). Keys you give Kael live only in `~/.kael.env` (or your shell).
 - **There is no telemetry.** No analytics or crash reporting phones home. Besides the provider CLI
   a turn is routed to, the network calls are: the optional judgment service (`api.typesafe.ai`),
   only when `JEV_API_KEY` or `TYPESAFE_API_KEY` is set; an update check at most once a day

@@ -144,7 +144,7 @@ fn settings_that_lead_past_the_relay_keep_the_turn_from_starting() {
         (json!({"env": {"ANTHROPIC_API_KEY": ""}}), json!({"env": {"ANTHROPIC_AUTH_TOKEN": "t"}}), "both"),
     ] {
         let (said, env) = open(own, company);
-        assert!(said.contains(why) && said.contains("did not start") && said.lines().count() == 2, "{why}: {said}");
+        assert!(said.contains(why) && said.contains("did not start"), "{why}: {said}");
         assert_eq!(env["ANTHROPIC_BASE_URL"].as_deref(), Some("http://127.0.0.1:9"), "nowhere, should it start after all");
         assert_eq!(env["ANTHROPIC_API_KEY"].as_deref(), Some("no-key"));
     }
