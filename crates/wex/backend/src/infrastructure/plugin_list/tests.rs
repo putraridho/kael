@@ -408,6 +408,8 @@ fn a_plugin_among_the_projects_skills_waits_and_antigravitys_can_only_be_told_of
     world.write(".claude/skills/kit/.claude-plugin/plugin.json", r#"{"name":"kit"}"#);
     let mine = world.one();
     assert_eq!((mine.place, state(&mine, Provider::Claude)), (Place::Everywhere, Some(&State::On)), "the person's own goes first");
+    world.write("project/.claude/settings.local.json", r#"{"enabledPlugins":{"kit@skills-dir":false}}"#);
+    assert_eq!(state(&world.one(), Provider::Claude), Some(&State::On), "a file that isn't theirs switches off none of theirs");
     let world = World::new();
     world.write("project/.agents/plugins/theirs/plugin.json", r#"{"name":"theirs"}"#);
     let theirs = world.one();

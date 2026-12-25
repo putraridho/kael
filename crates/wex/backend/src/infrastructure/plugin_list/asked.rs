@@ -132,13 +132,13 @@ impl Sources {
         });
         let [shared, local] = self.files_of_the_project().map(&mut all);
         let added = all(added.iter().flat_map(|folder| settings_files(folder)).collect());
-        let has_on = |id: &String| own.as_ref().is_some_and(|own| own.get(id) == Some(&true));
+        let skills = self.claude.as_ref().map(|home| home.join("skills"));
+        let own_skills: BTreeSet<String> = skills.iter().flat_map(|skills| in_skills(skills)).filter_map(|(id, _)| id).collect();
+        let has_on = |id: &String| own.as_ref().is_some_and(|own| own.get(id).copied().unwrap_or(own_skills.contains(id)));
         let (theirs, local): (Switches, Switches) = local.into_iter().partition(|(id, on)| self.local_counts || !on && !has_on(id));
         let mut mine = own.clone().unwrap_or_default();
         mine.extend(theirs.clone());
 
-        let skills = self.claude.as_ref().map(|home| home.join("skills"));
-        let own_skills: BTreeSet<String> = skills.iter().flat_map(|skills| in_skills(skills)).filter_map(|(id, _)| id).collect();
         let is_theirs = |id: &String| mine.get(id) == Some(&true) || own_skills.contains(id) && mine.get(id) != Some(&false);
         let turned_on = || shared.iter().chain(&local).chain(&added).filter(|(_, on)| **on).map(|(id, _)| id);
         found.asked = turned_on().filter(|id| !is_theirs(id)).cloned().collect();
