@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use kael_approval::application::extension_hooks::trust::project_settings_trusted;
 use kael_approval::application::extensions::Places;
 use kael_approval::infrastructure::claude_settings_file::local_settings_trusted;
+use kael_shared::infrastructure::platform::managed_claude_settings;
 use kael_shared::infrastructure::project_folders::in_main_repository;
 use kael_shared::infrastructure::system_host::SystemHost;
 use serde_json::Value;
@@ -16,15 +17,6 @@ use crate::infrastructure::mcp_change::files::{own_file, same_file};
 use crate::infrastructure::mcp_discovery::settings_files;
 use crate::infrastructure::mcp_list::Provider;
 use crate::infrastructure::mcp_project_servers::{claude_home, folders_of_the_repository, plugins_of_the_project, real_dir, settings};
-
-/// <https://code.claude.com/docs/en/settings.md>
-const MANAGED: &str = if cfg!(target_os = "macos") {
-    "/Library/Application Support/ClaudeCode/managed-settings.json"
-} else if cfg!(windows) {
-    r"C:\Program Files\ClaudeCode\managed-settings.json"
-} else {
-    "/etc/claude-code/managed-settings.json"
-};
 
 /// Where the plugins are looked for.
 #[derive(Debug, Clone, Default)]
@@ -151,7 +143,7 @@ impl Sources {
             dir: dir.into(),
             home: home.map(Path::to_path_buf),
             claude: claude_home(),
-            claude_managed: Some(MANAGED.into()),
+            claude_managed: Some(managed_claude_settings()),
             claude_plugins: variable("CLAUDE_CODE_PLUGIN_CACHE_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from),
             grok_system: Some("/etc/grok".into()),
             grok_trusts_all: variable("GROK_FOLDER_TRUST").is_some_and(|trust| matches!(trust.as_str(), "0" | "false")),
