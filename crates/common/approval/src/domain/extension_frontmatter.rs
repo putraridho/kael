@@ -9,7 +9,9 @@
 //! the body
 //! ```
 //!
-//! Only these keys are read; others are ignored so files written for other tools still load.
+//! A value may go on in the lines after it that stand further in, also after `description: >-`,
+//! as many skills on skills.sh write it. Outside such a block a line with a key or a comment is
+//! never text, so that a `mode` cannot get lost. Only these keys are read; others are ignored so files written for other tools still load.
 
 use crate::domain::mode::Mode;
 
@@ -36,6 +38,10 @@ fn unquote(value: &str) -> &str {
         .unwrap_or(v)
 }
 
+fn indent(line: &str) -> usize {
+    line.len() - line.trim_start().len()
+}
+
 /// Split `text` into its header and body. A file with no header is all body. A header that is
 /// opened and never closed, or names a mode that does not exist, is an error with a reason.
 pub fn parse(text: &str) -> Result<Document, String> {
@@ -46,7 +52,8 @@ pub fn parse(text: &str) -> Result<Document, String> {
     let mut meta = Meta::default();
     let mut consumed = 0;
     let mut closed = false;
-    for line in rest.split_inclusive('\n') {
+    let mut lines = rest.split_inclusive('\n').peekable();
+    while let Some(line) = lines.next() {
         consumed += line.len();
         let line = line.trim_end_matches(['\n', '\r']);
         if line.trim_end() == "---" {
@@ -54,10 +61,21 @@ pub fn parse(text: &str) -> Result<Document, String> {
             break;
         }
         let Some((key, value)) = line.split_once(':') else { continue };
-        let value = unquote(value);
+        let mut value = value.trim().to_string();
+        if !value.is_empty() && key.trim() != "mode" {
+            let block = matches!(value.as_str(), ">" | ">-" | ">+" | "|" | "|-" | "|+");
+            let mut text = vec![if block { "" } else { value.as_str() }];
+            let goes_on = |l: &str| l.trim().is_empty() || (indent(l) > indent(line) && (block || !l.contains(':') && !l.trim_start().starts_with('#')));
+            while let Some(more) = lines.next_if(|l| goes_on(l)) {
+                consumed += more.len();
+                text.push(more.trim());
+            }
+            value = text.into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" ");
+        }
+        let value = unquote(&value).to_string();
         match key.trim() {
-            "description" => meta.description = value.to_string(),
-            "hint" | "argument-hint" => meta.hint = value.to_string(),
+            "description" => meta.description = value,
+            "hint" | "argument-hint" => meta.hint = value,
             "mode" => meta.mode = Some(value.parse().map_err(|e: crate::domain::mode::UnknownMode| e.to_string())?),
             _ => {}
         }
@@ -77,6 +95,25 @@ mod tests {
         let d = parse("---\ndescription: \"Fix tests\"\nargument-hint: [name]\nmode: plan\nother: x\n---\n\nDo it.\n").unwrap();
         assert_eq!(d.meta, Meta { description: "Fix tests".into(), hint: "[name]".into(), mode: Some(Mode::Plan) });
         assert_eq!(d.body, "Do it.");
+    }
+
+    #[test]
+    fn a_folded_description_is_read_from_the_lines_after_it() {
+        let d = parse("---\ndescription: >-\n  Merge PDF files.\n  Use it for: PDFs.\nmode: plan\n---\nDo it.").unwrap();
+        assert_eq!((d.meta.description.as_str(), d.meta.mode, d.body.as_str()), ("Merge PDF files. Use it for: PDFs.", Some(Mode::Plan), "Do it."));
+        let d = parse("---\r\ndescription: |\r\n  One.\r\n\r\n  Two.\r\n---\r\nDo it.").unwrap();
+        assert_eq!((d.meta.description.as_str(), d.body.as_str()), ("One. Two.", "Do it."));
+        assert_eq!(parse("---\ndescription: >\n---\nDo it.").unwrap().body, "Do it.");
+        let d = parse("---\ndescription: \"Merge PDFs\n  and split them.\"\nhint: [file]\n---\nDo it.").unwrap();
+        assert_eq!((d.meta.description.as_str(), d.meta.hint.as_str()), ("Merge PDFs and split them.", "[file]"));
+    }
+
+    #[test]
+    fn a_mode_is_read_wherever_it_stands_in_the_header() {
+        for header in ["  description: Look\n  mode: plan", "# note\n  description: Look\n  mode: plan", "description: Look\n mode: plan", "mode: plan\n  # read only\ndescription: Look", "hint:\n  mode: plan\ndescription: Look", "mode: plan\n  more\ndescription: Look"] {
+            let d = parse(&format!("---\n{header}\n---\nLook only.")).unwrap();
+            assert_eq!((d.meta.description.as_str(), d.meta.mode), ("Look", Some(Mode::Plan)), "{header}");
+        }
     }
 
     #[test]
