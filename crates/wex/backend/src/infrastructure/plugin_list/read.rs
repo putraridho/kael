@@ -154,8 +154,11 @@ impl Reading<'_> {
         self.read.unread.push(what.replacen(&file.display().to_string(), &shown, 1));
     }
 
-    /// The folders in `folder`, by name; hidden ones are not plugins.
+    /// The folders in `folder`, by name, while there is time; hidden ones are not plugins.
     fn folders(&mut self, folder: &Path) -> Vec<PathBuf> {
+        if !self.has_time() {
+            return Vec::new();
+        }
         let visible = |path: &PathBuf| path.is_dir() && !file_name(path).starts_with('.');
         let mut found: Vec<PathBuf> = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()).filter(visible).collect();
         found.sort();
