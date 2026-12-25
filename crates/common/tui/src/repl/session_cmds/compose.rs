@@ -6,12 +6,22 @@ use crate::repl::session::{Flow, Io, Repl};
 use kael_turn::application::attach;
 use crate::app::host;
 use kael_approval::domain::mode::Mode;
+use kael_session::infrastructure::repository_map as repomap;
+use super::context::COMPACT_NOTE;
 
 impl Repl {
 
-    /// `text` with the waiting notes in front of it, which do not count when it is judged.
+    /// Of the next message, `words` and what the person's commands printed are theirs; what else
+    /// waits in front of it, Kael wrote.
+    fn only_theirs(&mut self, words: &str) {
+        let kaels = |note: &&String| note.starts_with(COMPACT_NOTE) || note.starts_with(repomap::NOTE);
+        let theirs: Vec<&str> = self.carry.iter().filter(|note| !kaels(note)).map(String::as_str).chain([words]).collect();
+        self.engine.judge_by(&theirs.join("\n\n"));
+    }
+
+    /// `text` with the waiting notes in front of it.
     pub(in crate::repl) fn with_carry(&mut self, text: &str) -> String {
-        self.engine.judge_by(text);
+        self.only_theirs(text);
         let memory = if self.is_fresh() { self.memory_note() } else { None };
         let notes: Vec<&str> = memory.iter().chain(self.carry.iter()).map(String::as_str).collect();
         if notes.is_empty() {
@@ -112,8 +122,8 @@ impl Repl {
     }
 
     /// A prompt the command writes for the person, run under `mode` when given (then put
-    /// back), and kept in the log under the command's name. It is judged by `words`, what it asks
-    /// for in short.
+    /// back), and kept in the log under the command's name. `words` say what the
+    /// person asks for with it.
     pub(in crate::repl) async fn canned(&mut self, prompt: &str, words: &str, label: &str, mode: Option<Mode>, io: &mut Io<'_>) -> Flow {
         if let Some(m) = mode {
             self.engine.lend_mode(m);
@@ -121,7 +131,7 @@ impl Repl {
         }
         self.engine.read_command_prompt(prompt);
         let sent = self.with_carry(prompt);
-        self.engine.judge_by(words);
+        self.only_theirs(words);
         let flow = self.run_recorded(&sent, label, io).await;
         if mode.is_some() {
             self.engine.take_back_mode();

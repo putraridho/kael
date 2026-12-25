@@ -251,7 +251,7 @@ pub struct Engine {
     surface: kael_shared::domain::audit::Surface,
     /// Where a running turn hears of settings the person changed meanwhile.
     feed: Option<settings::Feed>,
-    /// What the next message is judged by, when Kael wrote a part of it ([`Engine::judge_by`]).
+    /// What the person wrote of the next message, when Kael wrote a part of it ([`Engine::judge_by`]).
     own_words: Option<String>,
     /// What the turn in progress is asked, for what must not go to every provider.
     work: TurnWork,
@@ -266,14 +266,17 @@ pub struct Engine {
     plan_starts: Vec<(usize, Option<kael_session::domain::work_plan::WorkPlan>)>,
 }
 
-/// What a request for a summary is judged by: its history is no request.
+/// What a request for a summary asks for: its history is no request.
 const SUMMARY_WORDS: &str = "Summarise our conversation so far.";
 
 /// What a turn is asked.
 #[derive(Clone, Default)]
 struct TurnWork {
-    /// The message as it is judged: the person's own words, and a plan's build by its steps.
+    /// The person's own words, and a plan's build by its steps.
     text: String,
+    /// How [`TurnWork::text`] was judged by itself, when only what Kael wrote around it made the
+    /// message security work.
+    alone: Option<std::sync::Arc<super::judged::Judged>>,
     /// What the person typed while it ran, as far as a model took it.
     typed: Vec<String>,
 }
@@ -314,9 +317,10 @@ impl Drop for SummaryContext<'_> {
 impl Engine {
     /// Borrow a fresh, read-only CLI context without changing the saved conversation,
     /// even if the summary fails or its future is dropped. Usage is still metered.
-    pub fn summary_context(&mut self) -> SummaryContext<'_> {
+    /// `focus` is what the person wants kept.
+    pub fn summary_context(&mut self, focus: Option<&str>) -> SummaryContext<'_> {
         self.lend_mode(Mode::Plan);
-        self.judge_by(SUMMARY_WORDS);
+        self.judge_by(&format!("{SUMMARY_WORDS} {}", focus.unwrap_or_default()));
         let known = Sessions::default().with_security_of(&self.sessions);
         SummaryContext {
             sessions: std::mem::replace(&mut self.sessions, known),
@@ -334,8 +338,8 @@ impl Engine {
         }
     }
 
-    /// The next message is judged by `words`, what the person wrote of it: the rest is Kael's own
-    /// (project notes, a summary, a command's instructions).
+    /// Of the next message, only `words` are the person's: the rest is Kael's own (project notes, a
+    /// summary, a command's instructions), and does not by itself keep a provider out of the turn.
     pub fn judge_by(&mut self, words: &str) {
         self.own_words = Some(words.to_string());
     }

@@ -470,7 +470,7 @@ async fn engine_auto_compact_triggers_past_ninety_percent_after_two_turns() {
     let prompt = r.engine.compact_prompt(None);
     assert!(prompt.contains("first turn") && prompt.contains("second turn"));
     let summary_report = {
-        let context = r.engine.summary_context();
+        let context = r.engine.summary_context(None);
         let mut ui = Recorder::default();
         context.engine.run_judged(&prompt, Judged::Providers(Some(want(TaskType::Feature))), &mut ui).await
     };

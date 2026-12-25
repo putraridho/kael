@@ -54,14 +54,6 @@ pub(super) struct ChooseInput<'a> {
     pub(super) now: u64,
 }
 
-/// Whether the message was judged to be security work.
-pub(super) fn is_judged_security(judged: &Judged, signals: Option<&Signals>) -> bool {
-    match judged {
-        Judged::Legacy(want) => want.security,
-        Judged::Providers(_) => signals.is_some_and(routing::is_security_work),
-    }
-}
-
 impl Engine {
     /// The model for one attempt. A model the person asked for that cannot take the turn is
     /// said so, and the turn routes automatically among what was not ruled out; what was
@@ -106,15 +98,25 @@ impl Engine {
         self.images.is_empty() || find(provider, model).is_none_or(catalog::sees_images)
     }
 
+    /// Whether there is a key for OpenCode's Go plan, whatever it is worth now.
+    pub(super) fn has_go_key(&self) -> bool {
+        self.runtime.avail.iter().any(|a| a.provider == ProviderId::OpenCodeGo && a.state != kael_providers::domain::availability::State::NoKey)
+    }
+
     /// Why OpenCode's Go plan, which is ready, takes no part in this turn by itself.
     pub(super) fn kept_from_go(&self, judged: &Judged, signals: Option<&Signals>, now: u64) -> Option<KeptFromGo> {
         self.runtime.usable(now).has_provider(ProviderId::OpenCodeGo).then(|| self.security_here(judged, signals))?
     }
 
+    /// Whether the person's message is security work, whatever Kael wrote around it.
+    fn asked_for_security(&self, judged: &Judged, signals: Option<&Signals>) -> bool {
+        self.work.alone.is_none() && judged.is_security_by(signals)
+    }
+
     /// The security work in the message or in what was typed since, else what the conversation had.
     fn security_here(&self, judged: &Judged, signals: Option<&Signals>) -> Option<KeptFromGo> {
         let typed = || self.work.typed.iter().find(|text| is_security_sensitive(text)).map(|text| security_reason(text, "what you typed meanwhile", false));
-        let work = is_judged_security(judged, signals).then(|| self.reads_as_security("your message")).or_else(typed);
+        let work = self.asked_for_security(judged, signals).then(|| self.reads_as_security("your message")).or_else(typed);
         work.map(KeptFromGo::Work).or_else(|| self.sessions.security().map(|how| KeptFromGo::Before(how.to_string())))
     }
 
@@ -136,7 +138,11 @@ impl Engine {
     pub(super) fn left_out(&self, judged: &Judged, signals: Option<&Signals>, error: &NoRoute, now: u64) -> String {
         let barred = if self.runtime.usable(now).has_provider(ProviderId::OpenCodeGo) { "deepseek, grok or opencode-go" } else { "deepseek or grok" };
         match (error, self.kept_from_go(judged, signals, now)) {
-            (NoRoute::NothingUsable { task: TaskType::Security }, _) => format!("Security work never goes to {barred}: {}{ANOTHER_WAY}.", self.reads_as_security("your message")),
+            (NoRoute::NothingUsable { .. }, Some(kept @ KeptFromGo::Before(_))) => kept.sentence(),
+            (NoRoute::NothingUsable { task: TaskType::Security }, _) => match self.sessions.security().filter(|_| self.work.alone.is_some()) {
+                Some(how) => format!("Security work never goes to {barred}, and this conversation had some ({how})."),
+                None => format!("Security work never goes to {barred}: {}{ANOTHER_WAY}.", self.reads_as_security("your message")),
+            },
             (NoRoute::NothingUsable { .. }, Some(kept)) => kept.sentence(),
             _ => String::new(),
         }
@@ -171,8 +177,18 @@ impl Engine {
     }
 
     /// One route decision. `set_aside` says why the target asked for cannot take the turn,
-    /// which then routes automatically.
+    /// which then routes automatically. When nothing can take a turn that is security work only by
+    /// what Kael wrote, the person's words decide, unless the conversation had such work: then what
+    /// Kael sends along tells of it, and only a pinned OpenCode Go gets that.
     fn choose_asked(&mut self, input: ChooseInput<'_>, set_aside: Option<String>) -> Result<Chosen, NoRoute> {
+        let found = self.choose_once(input, set_aside.clone());
+        let told = self.sessions.security().is_some() && self.effective_pin().0.provider() != Some(ProviderId::OpenCodeGo);
+        let Some(alone) = self.work.alone.clone().filter(|_| found.is_err() && !told) else { return found };
+        let signals = alone.signals(&self.work.text);
+        self.choose_once(ChooseInput { judged: &alone, signals: signals.as_ref(), ..input }, set_aside)
+    }
+
+    fn choose_once(&mut self, input: ChooseInput<'_>, set_aside: Option<String>) -> Result<Chosen, NoRoute> {
         let ChooseInput { judged, signals, prompt, base, excluded, attempts, pin_released, failed, now } = input;
         self.git_snapshot = None;
         let conversation = self.start_conversation();
@@ -332,7 +348,7 @@ impl Engine {
         if self.collects_work() && matches!(plan.outcome, kael_orchestration::domain::orchestration_gate::Outcome::Unavailable(_)) {
             return Err(NoRoute::NothingUsable { task: decision.task });
         }
-        let without_go = self.runtime.avail.iter().any(|a| a.provider == ProviderId::OpenCodeGo && a.state != kael_providers::domain::availability::State::NoKey) && self.security_here(judged, signals).is_some();
+        let without_go = self.has_go_key() && self.security_here(judged, signals).is_some();
         let team = self.team_score(signals, &decision, &plan);
         let team_notice = plan.notice();
         let Applied { spec, reason, mcp, planner_note, grill } = self.apply_orchestration(plan, &decision, &conversation, without_go);

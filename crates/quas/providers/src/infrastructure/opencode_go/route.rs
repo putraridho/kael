@@ -22,7 +22,8 @@ use crate::infrastructure::uncensored_route::NOWHERE_URL;
 /// (another service's key, a header, who the person is, their memory in another app) or go to
 /// instead of it (a cloud, a gateway, a socket). Inside Claude's desktop app or a remote session
 /// (`CLAUDE_CODE_ENTRYPOINT`, `CLAUDE_CODE_REMOTE`), it puts the email and account id of the saved
-/// Claude login into each request, whoever answers it.
+/// Claude login into each request, whoever answers it. A `CLAUDE_PROJECT_DIR` of a Claude Code
+/// that Kael runs under would make [`shell_script`] take the model's commands for hooks.
 pub const KEPT_OUT: &[&str] = &[
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_BETAS",
@@ -52,6 +53,7 @@ pub const KEPT_OUT: &[&str] = &[
     "CLAUDE_CODE_USE_MANTLE",
     "CLAUDE_CODE_USE_VERTEX",
     "CLAUDE_CODE_WEBSOCKET_AUTH_FILE_DESCRIPTOR",
+    "CLAUDE_PROJECT_DIR",
     "CLAUDE_COWORK_MEMORY_EXTRA_GUIDELINES",
     "CLAUDE_COWORK_MEMORY_GUIDELINES",
     "CLAUDE_COWORK_MEMORY_INDEX_CONTENT",
@@ -225,7 +227,8 @@ mod tests {
     }
 
     /// By name, so that one that leaves [`KEPT_OUT`] fails here, with what happens when it is set.
-    const NEVER_INHERITED: [(&str, &[&str]); 4] = [
+    const NEVER_INHERITED: [(&str, &[&str]); 5] = [
+        ("the commands of a worker, whose background process an MCP server started, run in sh", &["CLAUDE_PROJECT_DIR"]),
         (
             "another key or login goes along",
             &[

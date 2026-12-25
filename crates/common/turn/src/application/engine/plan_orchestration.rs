@@ -13,9 +13,10 @@ use super::Engine;
 
 impl Engine {
     /// Providers whose CLI can have the delegate tool attached. A backend is cheap to
-    /// build and says it itself, so no list of providers is kept here to drift.
+    /// build and says it itself, so no list of providers is kept here to drift. Without its key
+    /// nobody hears of OpenCode Go.
     pub(super) fn mcp_providers(&self) -> Vec<ProviderId> {
-        kael_shared::ALL_PROVIDERS.into_iter().filter(|p| (self.backend_factory)(*p).capabilities().mcp.is_supported()).collect()
+        kael_shared::ALL_PROVIDERS.into_iter().filter(|p| *p != ProviderId::OpenCodeGo || self.has_go_key()).filter(|p| (self.backend_factory)(*p).capabilities().mcp.is_supported()).collect()
     }
 
     /// Whether this turn may have a planner at all. Plan mode changes nothing, and the

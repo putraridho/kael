@@ -5,14 +5,16 @@ use kael_changes::application::track_turn::{snapshot_until, summarize_until};
 use kael_changes::domain::change_set::ChangeSummary;
 use kael_changes::domain::snapshot::Snapshot;
 use kael_changes::domain::turn_activity::TurnActivity;
+use kael_judgment::domain::local_judge::is_security_work;
 use kael_judgment::domain::want::CodeWant;
+use kael_providers::domain::availability::{Availability, State};
+use kael_shared::ProviderId;
 use crate::application::cancel::{stop_signal, Cancel};
 use crate::application::judged::Judged;
 use crate::application::ports::Ui;
 use crate::application::turn_report::TurnReport;
 use crate::domain::checkpoints::Checkpoint;
 use crate::domain::plan_notes;
-use super::choose_model::is_judged_security;
 use super::{Engine, TurnWork};
 
 impl Engine {
@@ -33,24 +35,38 @@ impl Engine {
         if let Some(news) = self.settings_news(at) {
             ui.note(&format!("[settings] {news}"));
         }
-        let asked = self.judged_text(prompt);
+        let words = self.own_words.take();
         let judged = tokio::select! {
-            j = self.judge(&asked, ui) => j,
+            j = self.judge_with_words(prompt, words.as_deref(), ui) => j,
             _ = cancel.cancelled() => {
                 self.images.clear();
-                self.own_words = None;
                 self.settle_asks();
                 return self.cancelled_report(prompt, None, 0, ui);
             }
         };
-        let report = self.run_judged_cancellable(prompt, judged, ui, cancel).await;
+        let (judged, work) = judged;
+        let report = self.run_work(prompt, judged, work, ui, cancel).await;
         self.images.clear();
         report
     }
 
-    /// `prompt` as it is judged ([`Engine::judge_by`], [`plan_notes::for_judging`]).
-    fn judged_text(&self, prompt: &str) -> String {
-        let prompt = self.own_words.as_deref().unwrap_or(prompt);
+    /// Judge `prompt`, and by themselves the `words` in it that the person wrote, when the whole is
+    /// security work and they do not say so. It is asked only where it makes a difference: with a
+    /// provider that gets no security work.
+    async fn judge_with_words(&self, prompt: &str, words: Option<&str>, ui: &mut dyn Ui) -> (Judged, TurnWork) {
+        let whole = self.judged_text(prompt);
+        let judged = self.judge(&whole, ui).await;
+        let mut work = TurnWork { text: words.map_or_else(|| whole.clone(), |words| self.judged_text(words)), ..TurnWork::default() };
+        let barred = |a: &Availability| matches!(a.provider, ProviderId::DeepSeek | ProviderId::Grok | ProviderId::OpenCodeGo) && a.state == State::Ready;
+        if work.text != whole && judged.is_security(&whole) && !is_security_work(&work.text) && self.runtime.avail.iter().any(barred) {
+            let alone = self.judge(&work.text, ui).await;
+            work.alone = (!alone.is_security(&work.text)).then(|| alone.into());
+        }
+        (judged, work)
+    }
+
+    /// `prompt` as it is judged ([`plan_notes::for_judging`]).
+    pub(super) fn judged_text(&self, prompt: &str) -> String {
         let plan = if prompt.trim() == plan_notes::BUILD { self.plan() } else { None };
         plan_notes::for_judging(prompt, &plan.unwrap_or_default())
     }
@@ -119,11 +135,15 @@ impl Engine {
     /// [`Engine::run_judged`] that `cancel` can stop. Around the turn proper it takes
     /// the working-tree snapshots (for [`TurnReport::changes`]) and saves the session.
     pub async fn run_judged_cancellable(&mut self, prompt: &str, judged: Judged, ui: &mut dyn Ui, cancel: &Cancel) -> TurnReport {
+        let work = TurnWork { text: self.judged_text(prompt), ..TurnWork::default() };
+        self.run_work(prompt, judged, work, ui, cancel).await
+    }
+
+    async fn run_work(&mut self, prompt: &str, judged: Judged, work: TurnWork, ui: &mut dyn Ui, cancel: &Cancel) -> TurnReport {
         if let Some(ignored) = self.asked.unclear_clause() {
             ui.note(&format!("[route] {ignored}"));
         }
-        self.work = TurnWork { text: self.judged_text(prompt), typed: Vec::new() };
-        self.own_words = None;
+        self.work = work;
         let mut before: Option<Snapshot> = None;
         let logged_from = self.sessions.turns();
         self.rewound = None;
@@ -136,7 +156,7 @@ impl Engine {
         }
         self.quality.begin_turn();
         self.begin_plan(ui);
-        if judged.signals(&self.work.text).is_some_and(|s| s.source == kael_routing::domain::decide::SignalSource::Jev && s.correction_p.is_some_and(|p| p >= 0.8))
+        if judged.signals(prompt).is_some_and(|s| s.source == kael_routing::domain::decide::SignalSource::Jev && s.correction_p.is_some_and(|p| p >= 0.8))
             && self.previous.is_some() && self.quality.prior.is_some()
         {
             self.quality.corrected = true;
@@ -147,7 +167,7 @@ impl Engine {
         self.turn_trial = self.begin_trial_turn(&judged);
         self.turn_route = None;
         self.tell_check_context();
-        let security = is_judged_security(&judged, judged.signals(&self.work.text).as_ref());
+        let security = self.work.alone.is_none() && judged.is_security(&self.judged_text(prompt));
         let mut report = self.run_attempts(prompt, judged, ui, cancel, &mut before).await;
         report.route = self.turn_route.take();
         report.attempt_usage = std::mem::take(&mut self.quality.attempt_usage);

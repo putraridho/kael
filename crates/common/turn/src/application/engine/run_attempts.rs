@@ -32,7 +32,7 @@ impl Engine {
         cancel: &Cancel,
         before: &mut Option<Snapshot>,
     ) -> TurnReport {
-        let signals = judged.signals(&self.work.text);
+        let signals = judged.signals(&self.judged_text(prompt));
         let jev = judged.log_signals();
         let base = self.routing.clone();
         let mut excluded: HashSet<(ProviderId, String)> = HashSet::new();

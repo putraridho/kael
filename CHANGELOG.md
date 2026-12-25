@@ -10,7 +10,7 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
   - Turns run in the `claude` program (2.1.260 or newer), so tools, modes and your MCP servers work as on Claude. OpenCode gets the plan's key and never your Claude login. The connectors of your claude.ai account need that login, so they are not there on these turns.
   - Only models that OpenCode lists as neither training on your requests nor keeping them are used.
   - At one of the plan's limits, Kael leaves out only `opencode-go`, until that limit resets, and goes on with another provider. If "Use balance" is on in your OpenCode settings, OpenCode charges your credit instead of stopping. It starts on in Go Teams, so check it once.
-- **What Kael itself writes no longer counts as security work.** `/review`, `/compact`, project notes and the summary after `/compact` have words such as "security" in them. A message is now judged by what you wrote, so `/review` also runs when only DeepSeek, Grok or OpenCode Go is left.
+- **What Kael itself writes no longer keeps a turn from running.** `/review`, `/compact`, project notes and the summary after `/compact` have words such as "security" in them, and with only DeepSeek or Grok left, Kael refused such a turn as security work. Now your own words and what your `!command` printed decide. After security work in a conversation, `/compact` still goes to neither.
 - **A message that your privacy rules keep from a worker stays away from it.** Kael said "not sent", but when that worker started over, it read the message in the summary of its last steps.
 - **Building a plan is judged by its steps also when Jev gives no answer.** Security work in a step now counts as security work then, and a hard plan as hard.
 

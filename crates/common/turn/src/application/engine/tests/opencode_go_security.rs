@@ -76,7 +76,7 @@ async fn work_that_was_only_judged_to_be_security_counts_too_also_after_a_restar
         let mut r = open();
         r.turn("can a viewer see the private boards of others", judged()).await;
         if compact {
-            assert!(r.engine.summary_context().engine.sessions.security().is_some(), "the summary is not Go's either");
+            assert!(r.engine.summary_context(None).engine.sessions.security().is_some(), "the summary is not Go's either");
             r.engine.continue_session();
             r.engine.now = Arc::new(Box::new(|| NOW + 60_000));
             r.engine.set_pin(Pin::Provider(Claude));
@@ -230,7 +230,7 @@ async fn a_conversation_can_be_compacted_on_go_and_goes_on_there() {
             }
             r.engine.run("add a retry", &mut r.ui).await;
             let prompt = r.engine.compact_prompt(None);
-            let report = r.engine.summary_context().engine.run(&prompt, &mut r.ui).await;
+            let report = r.engine.summary_context(None).engine.run(&prompt, &mut r.ui).await;
             assert_eq!(report.provider, Some(OpenCodeGo), "routing {routing} {others:?}: {}", report.message);
             r.engine.continue_session();
             let report = say_after(&mut r, &Engine::compact_note(&report.text), "add a page for the team").await;
@@ -246,10 +246,10 @@ async fn after_security_work_a_pin_compacts_and_goes_on_with_one_note() {
         let mut r = after_security_work(routing, false).await;
         r.script(Claude, QUOTA);
         let prompt = r.engine.compact_prompt(None);
-        let report = r.engine.summary_context().engine.run(&prompt, &mut r.ui).await;
+        let report = r.engine.summary_context(None).engine.run(&prompt, &mut r.ui).await;
         assert_eq!((report.status, sent_to_go(&r).len()), (TurnStatus::NoRoute, 0), "by itself Kael does not pick it");
         r.engine.set_pin(Pin::Provider(OpenCodeGo));
-        let report = r.engine.summary_context().engine.run(&prompt, &mut r.ui).await;
+        let report = r.engine.summary_context(None).engine.run(&prompt, &mut r.ui).await;
         assert_eq!(report.provider, Some(OpenCodeGo), "{}", report.message);
         r.engine.continue_session();
         let report = say_after(&mut r, "Summary: two security vulnerabilities were found.", "add a page for the team").await;
@@ -294,4 +294,53 @@ async fn workers_avoid_go_after_security_work_also_while_it_rests_and_without_a_
     let mut barred = rig_with(&[(DeepSeek, State::Ready), (OpenCodeGo, State::NoKey)], OK);
     let refused = barred.engine.run(AUDIT, &mut barred.ui).await.message;
     assert!(refused.contains("Security work never goes to deepseek or grok: \"audit\" in your message") && !refused.contains("opencode"), "{refused}");
+}
+
+#[tokio::test]
+async fn a_summary_of_security_work_goes_to_none_that_gets_no_such_work() {
+    for other in [Grok, DeepSeek, OpenCodeGo] {
+        let mut r = rig_with(&[(Claude, State::Ready), (other, State::Ready)], OK);
+        r.engine.set_pin(Pin::Provider(Claude));
+        r.script(Claude, FOUND);
+        r.engine.run(AUDIT, &mut r.ui).await;
+        r.engine.set_pin(Pin::Auto);
+        r.script(Claude, QUOTA);
+        let prompt = r.engine.compact_prompt(None);
+        let report = r.engine.summary_context(None).engine.run(&prompt, &mut r.ui).await;
+        assert_eq!(report.status, TurnStatus::NoRoute, "{other}: {}", report.message);
+        assert!(r.started().iter().all(|s| s.provider == Claude), "{other}");
+        let why = if other == OpenCodeGo { "conversation had security work" } else { "never goes to deepseek or grok, and this conversation had some" };
+        assert!(report.message.contains(&format!("{why} (\"audit\" in an earlier message")), "{}", report.message);
+    }
+}
+
+#[tokio::test]
+async fn what_the_person_asks_a_summary_to_keep_is_theirs() {
+    let mut r = with_go(&[], OK);
+    r.engine.run("add a retry", &mut r.ui).await;
+    let focus = Some("the SQL injection and the leaked password in login.rs");
+    let prompt = r.engine.compact_prompt(focus);
+    assert_eq!(r.engine.summary_context(focus).engine.run(&prompt, &mut r.ui).await.status, TurnStatus::NoRoute);
+}
+
+#[tokio::test]
+async fn what_kael_writes_still_counts_for_the_model_and_only_the_last_resort_goes_by_the_persons_words() {
+    let review = "Review the uncommitted changes. Look for security vulnerabilities, too.";
+    for (ready, takes) in [(&[Claude, Grok, OpenCodeGo][..], Claude), (&[Grok], Grok), (&[DeepSeek], DeepSeek), (&[OpenCodeGo], OpenCodeGo)] {
+        let ready: Vec<_> = ready.iter().map(|p| (*p, State::Ready)).collect();
+        let mut r = rig_with(&ready, OK);
+        r.engine.judge_by("Review the uncommitted changes.");
+        let report = r.engine.run(review, &mut r.ui).await;
+        assert_eq!(report.provider, Some(takes), "{}", report.message);
+        assert_eq!(r.engine.sessions.security(), None, "the person asked for no security work");
+        let whole = rig_with(&ready, OK).engine.run(review, &mut r.ui).await;
+        assert_eq!((whole.provider, whole.model), if takes == Claude { (report.provider, report.model) } else { (None, None) }, "as if Kael had written none of it");
+    }
+}
+
+#[tokio::test]
+async fn go_that_is_asked_for_takes_a_message_that_only_kaels_notes_make_security_work() {
+    let mut r = with_go(&[Claude], OK);
+    r.engine.read_prompt_route("use opencode-go: add a page for the team");
+    assert_eq!(say_after(&mut r, "- run cargo xtask audit before a release", "use opencode-go: add a page for the team").await.provider, Some(OpenCodeGo));
 }

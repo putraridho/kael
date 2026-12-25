@@ -12,7 +12,8 @@
 //! and is not here yet. The list changes often, so Kael reads it again and drops a model that is
 //! gone or no longer qualifies ([`still_offered`]).
 //!
-//! None is [`Tier::Top`]: Go takes everyday turns and workers, not planning or the hardest work.
+//! None is [`Tier::Top`]: Go takes everyday turns and workers, the hardest work only when
+//! no top model can, and no planning.
 //! This module performs no IO.
 
 use crate::domain::model_table::{Billing, ModelSpec, Tier};
