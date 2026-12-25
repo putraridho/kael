@@ -226,3 +226,31 @@ fn leaving_it_out_by_the_name_it_is_called_is_heard() {
     r.engine.read_prompt_route("avoid opencode go for this");
     assert!(r.engine.asked.rules_out(OpenCodeGo, "glm-5.4"));
 }
+
+#[tokio::test]
+async fn a_conversation_that_had_security_work_since_is_not_named_by_it() {
+    for (second, names) in [(AUDIT, false), ("add a retry", true)] {
+        let mut r = with_go(&[Claude], OK);
+        for (pin, message) in [(OpenCodeGo, "look at the importer"), (Claude, second)] {
+            r.engine.set_pin(Pin::Provider(pin));
+            r.engine.run(message, &mut r.ui).await;
+        }
+        r.engine.runtime.cool_down(Claude, None, NOW);
+        assert_eq!(r.engine.name_session().await != crate::application::engine::Naming::NoModel, names, "{second}");
+    }
+}
+
+#[tokio::test]
+async fn with_routing_off_what_was_judged_to_be_security_work_counts_later_too() {
+    for (security, reason) in [(true, "changes auth/session code (standard 0.90, edit p 0.90, sec p 0.60)"), (false, "everyday (standard 0.90, edit p 0.90, sec p 0.10)")] {
+        let mut r = with_go(&[Claude], OK);
+        r.engine.set_enabled(false);
+        r.engine.set_pin(Pin::Provider(Claude));
+        let judged = CodeWant { tier: 1, confident: true, security, reason: reason.into(), signals: Value::Null.into() };
+        r.engine.run_judged("keep people on the page after they come back", Judged::Legacy(judged), &mut r.ui).await;
+        r.engine.set_pin(Pin::Auto);
+        r.script(Claude, QUOTA);
+        r.engine.run("fix the first two", &mut r.ui).await;
+        assert_eq!(sent_to_go(&r).len(), usize::from(!security), "{reason}");
+    }
+}
