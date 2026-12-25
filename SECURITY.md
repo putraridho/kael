@@ -27,7 +27,9 @@ Two things matter enough to state plainly, because they change how you can trust
   to, it reads `~/.codex/auth.json` (to find the sign-in type and the plan in its ID token),
   checks that the other CLIs' login files exist, and reads the CLIs' MCP config files to list
   your MCP servers. `kael-claude` runs a local gateway that relays Claude Code's own requests,
-  including its login headers, to the Anthropic API, as Claude Code itself would. Keys you give
+  including its login headers, to the Anthropic API, as Claude Code itself would. When Kael runs
+  another service (DeepSeek, NanoGPT, Oathbreaker) through Claude Code, it relays the requests on
+  this computer and stops your Claude login there. Keys you give
   Kael live only in `~/.kael.env` (or your shell).
 - **There is no telemetry.** No analytics or crash reporting phones home. Besides the provider CLI
   a turn is routed to, the network calls are: the optional judgment service (`api.typesafe.ai`),

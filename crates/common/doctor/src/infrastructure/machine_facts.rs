@@ -82,24 +82,13 @@ fn file_has_keys(text: &str) -> bool {
 }
 
 
-/// Claude Code's managed settings file on this system.
-fn managed_claude_settings() -> Option<std::path::PathBuf> {
-    if cfg!(target_os = "macos") {
-        Some("/Library/Application Support/ClaudeCode/managed-settings.json".into())
-    } else if cfg!(windows) {
-        Some(r"C:\Program Files\ClaudeCode\managed-settings.json".into())
-    } else {
-        Some("/etc/claude-code/managed-settings.json".into())
-    }
-}
-
 /// The effort keys of every Claude Code settings file that sets one: managed, user (in
 /// `CLAUDE_CONFIG_DIR` or `~/.claude`), and the project's shared and local files. A file
 /// that is missing or not JSON sets nothing.
 pub fn claude_effort_settings(dir: &Path) -> Vec<crate::domain::diagnose::claude_effort_checks::ClaudeEffortSettings> {
     let user_dir = std::env::var_os("CLAUDE_CONFIG_DIR").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".claude")));
     let files = [
-        (managed_claude_settings(), true),
+        (Some(kael_shared::infrastructure::platform::managed_claude_settings()), true),
         (user_dir.map(|d| d.join("settings.json")), false),
         (Some(dir.join(".claude/settings.json")), false),
         (Some(dir.join(".claude/settings.local.json")), false),

@@ -19,7 +19,7 @@ For complete reference tables instead of conceptual explanations, see:
    - **Codex (`codex`):** `codex login` (ChatGPT plan; requires a git repository).
    - **Gemini (`agy` / `gemini`):** sign in to Antigravity (`agy`), or `gemini` when `agy` is absent.
    - **Grok (`grok`):** sign in to Grok Build (`grok`), or set `XAI_API_KEY`.
-   - **DeepSeek (`dsh`):** set `DEEPSEEK_API_KEY` in `~/.kael.env` (pay-per-token; falls back to `claude` CLI pointed at DeepSeek's API when `dsh` is absent).
+   - **DeepSeek (`dsh`):** set `DEEPSEEK_API_KEY` in `~/.kael.env` (pay-per-token; without `dsh`, Kael runs it through the `claude` CLI and [keeps your Claude login out](#other-services-through-claude-code)).
 2. **Verify your setup:** run `kael doctor` to see which providers are ready and the exact command to fix any gap.
 3. **Start a session:**
 
@@ -143,6 +143,16 @@ cd your-project && kael-claude
 ### Uncensored turns
 
 Setting `OATHBREAKER_API_KEY` or `NANOGPT_API_KEY` in `~/.kael.env` enables pay-per-token uncensored hosts via the Anthropic-compatible CLI bridge. Requests you explicitly mark (`uncensored: ...`, `"tulis tanpa sensor"`, `/model uncensored`) or that Jev flags (`≥ 0.7`) as likely to be refused by mainstream filters route only to those hosts. Security work never routes to uncensored hosts, and uncensored turns never spawn planners or workers. Manage hosts with `/providers` and `/settings uncensored`.
+
+### Other services through Claude Code
+
+DeepSeek without `dsh`, NanoGPT and Oathbreaker run in the `claude` CLI, which would add a Claude login or key of yours in some setups. So `claude` gets neither the service's address nor its key. It talks to Kael on this computer, and Kael passes on only the request to the model, with the service's own key.
+
+- **What stays here:** any other login, key or header, and your account's ids and email. A request that doesn't have the key of its turn is stopped.
+- **What still goes to the service:** what you, your files and your commands put into the conversation, the git user name that Claude Code tells every model, and extra request fields from your company's Claude Code settings.
+- **Network:** Kael uses the proxy and the extra certificates (`HTTPS_PROXY`, `NO_PROXY`, `NODE_EXTRA_CA_CERTS`) from your shell or your Claude Code settings.
+- **Company gateway:** when your company's settings send Claude Code to an address of its own, these turns don't start.
+- **Claude workers of a DeepSeek turn** run on your own Claude plan or key, from the login or settings of Claude Code. A key that only your shell holds isn't passed on to them. If only your shell sends Claude to a gateway or a cloud, no Claude worker starts.
 
 ## Failover and verification
 
