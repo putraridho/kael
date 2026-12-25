@@ -1,5 +1,5 @@
 use super::{cell, clean, fit, mark, state, tone, word, McpPicker, Part};
-use crate::render::look::{dashed, input_line, keys, marker, menu_top, Look, Role};
+use crate::render::look::{dashed, in_view, input_line, key_rows, marker, menu_top, Look, Role};
 use crate::render::{display_width, truncate_to_width, wrap_to_width, Style};
 use kael_backend::infrastructure::mcp_list::{Listed, Place, Provider};
 use kael_backend::infrastructure::mcp_server::McpHealth;
@@ -52,15 +52,21 @@ impl McpPicker {
         let lk = Look::new(style);
         let (lines, selected) = self.lines();
         let mut top = vec![menu_top("mcp servers", &self.summary(), width, &lk)];
+        for said in &self.said[self.earlier..] {
+            top.extend(wrap_to_width(&format!("{} {}", if said.done { "✓" } else { "✗" }, clean(&said.text)), width).iter().map(|line| if said.done { lk.added(line) } else { lk.alert(line) }));
+        }
         if self.finding || !self.cursor.filter.is_empty() {
             let typed = if self.cursor.filter.is_empty() { String::new() } else { clean(&self.cursor.filter) };
-            top.extend(input_line("/", &truncate_to_width(&typed, width.saturating_sub(2)), "find a server", width, self.finding, &lk));
+            top.extend(input_line("/", &in_view(&typed, &typed, width).0, "find a server", width, self.finding, &lk));
         } else {
             top.push(String::new());
         }
         let (columns, name) = self.columns(width);
         let mut heads = Vec::new();
-        if lines.is_empty() {
+        if self.has_none() {
+            let words = "You have no servers yet. A server gives your agents more tools, like a database or an issue tracker. Press a, then paste a URL, a command, or the JSON from a server's README.";
+            top.extend(wrap_to_width(words, width.min(72)).iter().map(|line| lk.secondary(line)));
+        } else if lines.is_empty() {
             top.push(lk.faint("  No server matches."));
         } else if columns {
             let names: Vec<&str> = self.around.providers.iter().map(|p| p.name()).collect();
@@ -71,9 +77,14 @@ impl McpPicker {
         if !notes.is_empty() {
             notes.insert(0, String::new());
         }
-        let narrow = usize::from(width < 48);
-        let pairs = [("↑↓", "move"), ("⏎", "open"), ("/", "find"), ("esc", if self.finding { "stop finding" } else { "close" })];
-        let end = vec![String::new(), keys(&pairs[narrow..], width, &lk)];
+        let pairs: Vec<(&str, &str)> = if self.finding {
+            vec![("↑↓", "move"), ("⏎", "open"), ("esc", "stop finding")]
+        } else if self.has_none() {
+            vec![("a", "add a server"), ("esc", "close")]
+        } else {
+            vec![("⏎", "open"), ("a", "add"), ("d", "delete"), ("/", "find"), ("esc", "close")]
+        };
+        let end = [vec![String::new()], key_rows(&pairs, width, &lk)].concat();
         let around = top.len() + heads.len() + glance.len() + notes.len() + end.len() + 1;
         let page = lines.len().min(PAGE).min(most.saturating_sub(around).max(SHORT_PAGE)).min(most.saturating_sub(top.len() + end.len() + 1));
         let first = selected.saturating_sub(page / 2).min(lines.len() - page);
@@ -89,6 +100,11 @@ impl McpPicker {
             rows.push(lk.faint(&format!("  {} of {}", self.cursor.selected() + 1, self.visible().len())));
         }
         fit(vec![Part(0, top), Part(1, heads), Part(0, rows), Part(3, glance), Part(2, notes), Part(0, end)], most)
+    }
+
+    /// Whether there is nothing but Kael's own.
+    fn has_none(&self) -> bool {
+        self.list.iter().all(|server| server.place == Place::Kael)
     }
 
     /// The menu's right side: `2 connected · 1 needs you`, and `checking…` while answers are
@@ -111,8 +127,11 @@ impl McpPicker {
         if self.checking() {
             parts.push("checking…".into());
         }
+        if self.has_none() {
+            parts = vec!["none yet".into()];
+        }
         if parts.is_empty() {
-            parts.push(crate::render::text::plural(self.list.len(), "server", "servers"));
+            parts.push(crate::render::text::plural(self.list.iter().filter(|server| server.place != Place::Kael).count(), "server", "servers"));
         }
         parts.join(" · ")
     }

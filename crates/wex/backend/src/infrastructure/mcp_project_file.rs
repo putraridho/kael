@@ -30,26 +30,7 @@ impl McpSpec {
     /// A short name for the server from what it runs: `@linear/mcp-server` → `linear`,
     /// `https://mcp.lunagraph.app/x` → `lunagraph`.
     pub fn suggested_name(&self) -> String {
-        let raw = match self {
-            Self::Http { url } => {
-                let host = url.split("://").nth(1).unwrap_or(url).split(['/', ':']).next().unwrap_or_default();
-                let parts: Vec<&str> = host.split('.').filter(|p| !p.is_empty() && !matches!(*p, "www" | "mcp" | "api")).collect();
-                parts.get(parts.len().saturating_sub(2)).copied().unwrap_or(host).to_string()
-            }
-            Self::Stdio { command, args, .. } => {
-                let words = || args.iter().filter(|a| !a.starts_with('-'));
-                let package = words().find(|a| a.contains('/') || a.contains("mcp"));
-                let pkg = package.or_else(|| words().next_back()).unwrap_or(command);
-                let pkg = pkg.trim_start_matches('@');
-                let scope = pkg.split('/').next().unwrap_or(pkg);
-                let last = pkg.rsplit('/').next().unwrap_or(pkg);
-                let generic = ["mcp", "server", "mcp-server", "server-mcp"];
-                let pick = if generic.contains(&last) || pkg.contains('/') && last.contains("mcp") { scope } else { last };
-                pick.trim_start_matches("mcp-").trim_start_matches("server-").trim_end_matches("-mcp").trim_end_matches("-mcp-server").to_string()
-            }
-        };
-        let name: String = raw.to_ascii_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).collect();
-        name.trim_matches('-').to_string()
+        super::mcp_new_server::suggested_name(self)
     }
 
     /// Where it runs, in a few words: `runs locally (npx)` or `over http`.
@@ -85,7 +66,7 @@ pub fn parse_env(text: &str) -> Result<Vec<(String, String)>, String> {
         .iter()
         .map(|w| match w.split_once('=') {
             Some((k, v)) if !k.is_empty() => Ok((k.to_string(), v.to_string())),
-            _ => Err(format!("`{w}` is not KEY=value")),
+            _ => Err("write each one as KEY=value, and a value with a space in quotes".into()),
         })
         .collect()
 }
@@ -152,15 +133,15 @@ pub(super) fn add_entry(project_dir: &Path, name: &str, entry: Json) -> Result<P
         return Err(format!("`{name}` is not a usable name (letters, digits, - and _)"));
     }
     let file = path(project_dir);
-    let mut root = json_file::read_object(&file)?;
-    let Some(obj) = root.as_object_mut() else { return Err(format!("{} is not a JSON object", file.display())) };
-    let servers = obj.entry("mcpServers".to_string()).or_insert_with(Json::object);
-    let Some(servers) = servers.as_object_mut() else { return Err(format!("mcpServers in {} is not an object", file.display())) };
-    if servers.contains_key(name) {
-        return Err(format!("`{name}` is already in {}", file.display()));
-    }
-    servers.insert(name.to_string(), entry);
-    json_file::write(&file, &root)?;
+    json_file::update(&file, |root| {
+        let servers = root.entry("mcpServers".to_string()).or_insert_with(Json::object);
+        let servers = servers.as_object_mut().ok_or_else(|| format!("mcpServers in {} is not an object", file.display()))?;
+        if servers.contains_key(name) {
+            return Err(format!("`{name}` is already in {}", file.display()));
+        }
+        servers.insert(name.to_string(), entry);
+        Ok(())
+    })?;
     Ok(file)
 }
 
@@ -168,15 +149,14 @@ pub(super) fn add_entry(project_dir: &Path, name: &str, entry: Json) -> Result<P
 /// name that is not in the file; on failure nothing changes.
 pub fn remove(project_dir: &Path, name: &str) -> Result<PathBuf, String> {
     let file = path(project_dir);
+    let missing = || format!("`{name}` is not in {}", file.display());
     if !file.exists() {
-        return Err(format!("`{name}` is not in {}", file.display()));
+        return Err(missing());
     }
-    let mut root = json_file::read_object(&file)?;
-    let removed = root.as_object_mut().and_then(|o| o.get_mut("mcpServers")).and_then(|s| s.as_object_mut()).and_then(|s| s.shift_remove(name));
-    if removed.is_none() {
-        return Err(format!("`{name}` is not in {}", file.display()));
-    }
-    json_file::write(&file, &root)?;
+    json_file::update(&file, |root| {
+        let servers = root.get_mut("mcpServers").and_then(Json::as_object_mut);
+        servers.and_then(|servers| servers.shift_remove(name)).map(|_| ()).ok_or_else(missing)
+    })?;
     Ok(file)
 }
 
@@ -191,6 +171,8 @@ mod tests {
         assert_eq!(linear.suggested_name(), "linear");
         assert_eq!(linear.about(), "runs locally (npx)");
         assert_eq!(McpSpec::parse("uvx mcp-server-git", vec![]).unwrap().suggested_name(), "git");
+        assert_eq!(McpSpec::parse("npx -y srv /home/me/notes", vec![]).unwrap().suggested_name(), "srv");
+        assert_eq!(McpSpec::parse("node /srv/notes", vec![]).unwrap().suggested_name(), "notes");
         let luna = McpSpec::parse(" https://mcp.lunagraph.app/sse ", vec![]).unwrap();
         assert_eq!(luna, McpSpec::Http { url: "https://mcp.lunagraph.app/sse".into() });
         assert_eq!(luna.suggested_name(), "lunagraph");

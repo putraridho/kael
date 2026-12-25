@@ -1,5 +1,5 @@
 use super::{cell, clean, fit, mark, tone, word, Action, McpPicker, Part};
-use crate::render::look::{dashed, keys, list_row, menu_top, section, Look, Role};
+use crate::render::look::{dashed, key_rows, list_row, menu_top, section, Look, Role};
 use crate::render::{display_width, wrap_to_width, Style};
 use kael_backend::infrastructure::mcp_list::{Held, Listed, Place, Provider};
 use kael_backend::infrastructure::mcp_server::McpHealth;
@@ -7,7 +7,7 @@ use kael_backend::infrastructure::mcp_server::McpHealth;
 /// How wide the state's column of a card is: its longest word.
 const STATE: usize = 14;
 
-fn title(place: Place) -> &'static str {
+pub(super) fn title(place: Place) -> &'static str {
     match place {
         Place::Everywhere => "all my projects",
         Place::Project => "this project",
@@ -38,21 +38,24 @@ impl McpPicker {
             }
         }
         let mut actions = vec![section("actions", "", width, &lk)];
-        for (i, a) in Self::actions(s).iter().enumerate() {
+        for (i, a) in self.actions(s).iter().enumerate() {
             let text = match a {
                 Action::Login(provider) => format!("Log in with {}", provider.name()),
+                Action::Delete => "Delete".to_string(),
                 Action::Back => "Back".to_string(),
             };
             actions.push(list_row(i == action, &text, width, &lk));
         }
-        let mut help = vec![dashed(width, &lk)];
-        help.extend(self.what_to_do(s).iter().flat_map(|line| wrap_to_width(line, width)).map(|line| lk.faint(&line)));
+        let mut help: Vec<String> = self.what_to_do(s).iter().flat_map(|line| wrap_to_width(line, width)).map(|line| lk.faint(&line)).collect();
+        if !help.is_empty() {
+            help.insert(0, dashed(width, &lk));
+        }
         let gap = || vec![String::new()];
-        let end = vec![keys(&[("↑↓", "choose"), ("⏎", "run"), ("esc", "back")], width, &lk)];
+        let end = key_rows(&[("↑↓", "choose"), ("⏎", "run"), ("esc", "back")], width, &lk);
         fit(vec![Part(0, top), Part(1, target), Part(2, providers), Part(4, gap()), Part(0, actions), Part(3, help), Part(4, gap()), Part(0, end)], most)
     }
 
-    fn provider_width(&self) -> usize {
+    pub(super) fn provider_width(&self) -> usize {
         self.around.providers.iter().map(|p| p.name().len()).max().unwrap_or(0)
     }
 
@@ -90,7 +93,7 @@ impl McpPicker {
         std::iter::once(row).chain(self.under(more, Role::Faint, width, lk)).collect()
     }
 
-    fn under(&self, text: &str, role: Role, width: usize, lk: &Look) -> Vec<String> {
+    pub(super) fn under(&self, text: &str, role: Role, width: usize, lk: &Look) -> Vec<String> {
         let indent = self.provider_width() + 6;
         wrap_to_width(&clean(text), width.saturating_sub(indent).max(12)).iter().map(|line| format!("{}{}", " ".repeat(indent), lk.paint(role, line))).collect()
     }
@@ -108,10 +111,7 @@ impl McpPicker {
         if s.held.iter().any(|held| held.health == McpHealth::NeedsApproval && held.hidden.is_none()) {
             lines.push(format!("It came with this project and runs on your computer. See what it runs, and say yes: /mcp approve {name}"));
         }
-        let removable = s.removable(&self.around.dir).len();
-        if removable > 0 {
-            lines.push(format!("Remove it: /mcp remove {name}"));
-        }
+        let removable = self.removable(s).count();
         if removable < s.held.len() {
             lines.push(if removable > 0 { "In the other files above, take it out by hand" } else { "To change it or take it out, edit the file above" }.into());
         }

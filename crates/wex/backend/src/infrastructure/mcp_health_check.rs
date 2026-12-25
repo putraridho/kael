@@ -17,7 +17,8 @@ use serde::Deserialize;
 
 use super::mcp_discovery::McpScope;
 use super::mcp_list::{Answer as Told, Listed, Place, Provider};
-use super::mcp_new_server::text_without_keys;
+use super::process::process_group::Registered;
+use super::mcp_new_server::{text_without_keys, without_keys};
 use super::mcp_project_servers::{self, ProjectFile};
 use super::mcp_server::{McpHealth, McpServer};
 use kael_shared::infrastructure::env_file;
@@ -123,6 +124,9 @@ pub struct RunFailure {
     pub partial: String,
 }
 
+/// More than any list of servers; what a command prints beyond it is read and forgotten.
+const MOST_OUTPUT: usize = 1024 * 1024;
+
 /// Reads a pipe on its own thread, telling `each` every line as it comes; the whole text arrives
 /// on the channel when the pipe closes.
 fn drain(pipe: Option<impl Read + Send + 'static>, each: impl Fn(&str) + Send + 'static) -> Receiver<String> {
@@ -135,7 +139,9 @@ fn drain(pipe: Option<impl Read + Send + 'static>, each: impl Fn(&str) + Send + 
             while std::io::BufRead::read_until(&mut lines, b'\n', &mut line).is_ok_and(|read| read > 0) {
                 let shown = String::from_utf8_lossy(&line);
                 each(&shown);
-                text.push_str(&shown);
+                if text.len() < MOST_OUTPUT {
+                    text.push_str(&shown);
+                }
                 line.clear();
             }
         }
@@ -156,27 +162,38 @@ fn stop(child: &mut std::process::Child) {
 const PIPE_GRACE: Duration = Duration::from_secs(2);
 
 /// Set once nobody waits for a check any more.
-type Stop = Arc<AtomicBool>;
+pub type Stop = Arc<AtomicBool>;
 
-/// Run `program args` (in `dir` when given), telling `each` every line of its stdout as it comes,
-/// and stop it (and what it started) after `timeout` or when it is `stopped`: its stdout, or why
-/// it failed with what it printed by then.
+/// [`run_command`] for `program args`, in `dir` when given.
 fn run_telling(program: &str, args: &[&str], dir: Option<&Path>, timeout: Duration, stopped: &Stop, each: impl Fn(&str) + Send + 'static) -> Result<String, RunFailure> {
-    let shown = format!("{program} {}", args.join(" "));
-    let failed = |why: String| RunFailure { why, partial: String::new() };
     let mut command = Command::new(program);
+    command.args(args);
     if let Some(dir) = dir {
         command.current_dir(dir);
     }
+    run_command(command, None, timeout, stopped, each)
+}
+
+/// Run `command` with `input` to read, telling `each` every line of its stdout as it comes, and
+/// stop it (and what it started) after `timeout` or when it is `stopped`: its stdout, or why it
+/// failed with what it printed by then.
+pub(super) fn run_command(mut command: Command, input: Option<String>, timeout: Duration, stopped: &Stop, each: impl Fn(&str) + Send + 'static) -> Result<String, RunFailure> {
+    let program = command.get_program().to_string_lossy().into_owned();
+    let words: Vec<String> = std::iter::once(program.clone()).chain(command.get_args().map(|arg| arg.to_string_lossy().into_owned())).collect();
+    let shown = without_keys(&words.iter().map(String::as_str).collect::<Vec<_>>());
+    let failed = |why: String| RunFailure { why, partial: String::new() };
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let mut child = command
-        .args(args)
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| failed(if e.kind() == std::io::ErrorKind::NotFound { format!("`{program}` was not found") } else { format!("could not run `{shown}`: {e}") }))?;
+    let _registered = Registered::new(child.id());
+    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+        std::thread::spawn(move || std::io::Write::write_all(&mut stdin, input.as_bytes()));
+    }
     let out = drain(child.stdout.take(), each);
     let err = drain(child.stderr.take(), |_| {});
     let started = Instant::now();
@@ -186,7 +203,8 @@ fn run_telling(program: &str, args: &[&str], dir: Option<&Path>, timeout: Durati
             Ok(None) if started.elapsed() >= timeout || stopped.load(Ordering::Relaxed) => {
                 stop(&mut child);
                 let partial = out.recv_timeout(PIPE_GRACE).unwrap_or_default();
-                return Err(RunFailure { why: format!("`{shown}` took longer than {}s", timeout.as_secs()), partial });
+                let why = if stopped.load(Ordering::Relaxed) { format!("`{shown}` was stopped") } else { format!("`{shown}` took longer than {}s", timeout.as_secs()) };
+                return Err(RunFailure { why, partial });
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(50)),
             Err(e) => return Err(failed(format!("`{shown}`: {e}"))),
@@ -588,7 +606,7 @@ mine: node m.js - ○ Not checked (folder not trusted; run `claude` here)\n";
     #[ignore = "run by servers_without_a_yes_are_neither_started_nor_vouched_for"]
     fn asks_a_fake_claude() {
         let project = PathBuf::from(std::env::var("KAEL_TEST_PROJECT").unwrap());
-        let held = || Held { provider: Provider::Claude, file: None, target: String::new(), remote: false, health: McpHealth::Checking, hidden: None };
+        let held = || Held { provider: Provider::Claude, file: None, values: Vec::new(), target: String::new(), remote: false, health: McpHealth::Checking, hidden: None };
         let server = |name: &str, place| Listed { name: name.into(), place, held: vec![held()] };
         let list = [server("db", Place::Everywhere), server("db", Place::Project), server("fresh", Place::Everywhere), server("slow", Place::Everywhere)];
         let ask = |settled: bool| {

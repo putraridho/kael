@@ -11,7 +11,16 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 - **Folders that a repo's settings ask for wait for your yes.** `.claude/settings.local.json`, or `.codex/config.toml` on Codex, could name folders outside the project, and the model could then read and edit them without a question. Now each one waits. Kael says so at the start, `/permissions` lists them, and `/permissions dir <folder>` says yes. A folder that Kael saw waiting goes on waiting, also when the file later looks like yours, such as after `git init` on an unpacked zip.
   - Folders you added yourself keep working. Kael asks once more where it can't tell that they are yours: in a settings file that is committed or staged, in a repo that another user owns, and outside git in a file that something other than Kael changed last or in any `.codex/config.toml`.
   - A Codex conversation keeps every folder it once had. When one of them waits, or you took it back, Kael goes on in a new Codex thread, and the model gets a summary of the conversation so far.
+- **`/skill` is one screen, with nothing more to type.** It mixed your skills with 40 or more from skills.sh, and Enter ran one kind but installed the other, unread. Now it opens on your own skills. From there you find one on skills.sh, write your own, or open one to read, run, edit, turn off or delete it.
+  - The search covers all of skills.sh, not only what was listed. You read a skill before you add it, and choose whether it is for all your projects or only this one. Before, it always went into the project.
+  - Kael asks skills.sh only when you open that search, so `/skill` opens at once. What you type in the search goes to skills.sh as you type.
+  - A skill whose file has a mistake is listed as "needs fixing", with the reason. Before, it was just missing.
+  - `/skill` now reads descriptions that span several lines, as many skills on skills.sh have.
+  - `/skill add`, `show`, `new` and `list` still work and open the same screen. `/skill <name>` and `/<name>` still run a skill.
 - **`/permissions remove` takes a folder away too.** Before, only a rule could be removed.
+- **Add and delete MCP servers from the `/mcp` list.** `a` adds one to Claude and Codex at once and `d` deletes one from both, after it asks. A server is now saved for all your projects; choose "this project" in the form, or `/mcp add --here`, for one that only this project has. Before, `/mcp add` saved it to the project's `.mcp.json`, and only for Claude. `--in codex` adds it to one of them.
+- **What you delete stays out.** `/mcp remove` also takes your yes back, so a server that a pull brings back asks again. `/mcp remove <server> project` takes out only what this project has.
+- **`/mcp add` stops at more examples and never uses a key as a name.** `{API_KEY}` in an address or `/path/to/dir` is taken out with the cursor in its place. It also reads lines copied with their shell prompt, and names a timeout that it can't save.
 
 ## 1.71.0
 

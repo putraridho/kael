@@ -1,4 +1,4 @@
-//! An interactive view a command opened over the full screen (`/diff`, `/mcp add`,
+//! An interactive view a command opened over the full screen (`/diff`,
 //! `/skill`, `/resume`): it takes every key until it is done, then the screen is as it was.
 //! Inline there is no such view: it is dropped, and the command prints what it always did.
 
@@ -10,6 +10,13 @@ impl App {
         if self.fullscreen {
             self.sheet = None;
             self.view = Some((view, Instant::now()));
+        }
+    }
+
+    /// Let an open view take in what it waits for.
+    pub fn poll_view(&mut self) {
+        if let Some((view, _)) = self.view.as_mut() {
+            view.0.poll();
         }
     }
 

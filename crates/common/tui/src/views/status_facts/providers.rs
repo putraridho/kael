@@ -111,7 +111,7 @@ pub fn complete_ctx(engine: &Engine, now_ms: u64) -> CompleteCtx {
         models: usable.iter().map(|(p, m)| format!("{p}:{m}")).collect(),
         changed_files: engine.last_changes().map(|c| c.files.iter().map(|f| f.path.clone()).collect()).unwrap_or_default(),
         skills: skill_choices(engine.dir()),
-        mcp_servers: names(&|listed| !listed.removable(engine.dir()).is_empty() && listed.place.is_a_file()),
+        mcp_servers: names(&|listed| listed.held.iter().any(|held| listed.can_remove(held, engine.dir()))),
         mcp_logins: names(&|listed| !listed.logins().is_empty()),
         panels: panel_names(),
     }

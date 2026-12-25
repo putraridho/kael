@@ -2,7 +2,7 @@
 
 use serde_json::{Map, Value};
 
-use super::pasted::{for_claude, is_url, LAUNCHERS, speaks_sse, usable_name, Named};
+use super::pasted::{for_claude, from_home, is_url, LAUNCHERS, speaks_sse, usable_name, Named};
 use super::NewServer;
 use crate::infrastructure::mcp_project_file::McpSpec;
 
@@ -10,12 +10,28 @@ use crate::infrastructure::mcp_project_file::McpSpec;
 /// Codex and Zed.
 const LISTS: [&str; 4] = ["mcpServers", "servers", "mcp_servers", "context_servers"];
 
-/// Settings of other programs, or of when a server is used: leaving them out changes nothing
-/// about what runs.
+/// Settings of other programs, or of when a server is used. Leaving out one of [`LIMITS`] or
+/// [`TIMES`] is said.
 const LEFT_OUT: [&str; 20] = [
     "disabled", "enabled", "autoApprove", "alwaysAllow", "trust", "description", "name", "timeout", "startup_timeout_sec", "startup_timeout_ms", "tool_timeout_sec",
     "tools", "enabled_tools", "disabled_tools", "enabledTools", "disabledTools", "includeTools", "excludeTools", "gallery", "source",
 ];
+
+/// Those that turn a server or some of its tools off, or ask before one runs.
+pub(super) const LIMITS: [&str; 9] = ["disabled", "enabled", "tools", "enabled_tools", "disabled_tools", "enabledTools", "disabledTools", "includeTools", "excludeTools"];
+
+/// How long a provider waits for the server: a first start that downloads it can need more.
+const TIMES: [&str; 4] = ["timeout", "startup_timeout_sec", "startup_timeout_ms", "tool_timeout_sec"];
+
+fn matters(key: &str, value: &Value) -> bool {
+    let nothing = match value {
+        Value::Bool(on) => *on == (key == "enabled"),
+        Value::Array(list) => list.iter().all(|tool| tool == "*"),
+        Value::Object(map) => map.is_empty(),
+        _ => value.is_null(),
+    };
+    (LIMITS.contains(&key) || TIMES.contains(&key)) && !nothing
+}
 
 /// The servers of a JSON text: a whole settings file, its list, or one server with or without
 /// its name. Comments and commas before a closing bracket are fine.
@@ -112,28 +128,41 @@ pub(super) fn server(name: &str, mut entry: Map<String, Value>) -> Result<NewSer
         Some(Value::Array(args)) => command.extend(texts(name, "args", args)?),
         Some(_) => return Err(format!("{name}: `args` is not a list")),
     }
-    let env = pairs(name, "env", take(&["env", "environment"]))?;
-    let headers = pairs(name, "headers", take(&["headers", "http_headers"]))?;
-    if let Some(key) = entry.keys().find(|key| !LEFT_OUT.contains(&key.as_str())) {
-        return Err(format!("{name} sets `{key}`, which /mcp add can't save yet"));
+    let mut env = pairs(name, "env", take(&["env", "environment"]))?;
+    let mut headers = pairs(name, "headers", take(&["headers", "http_headers"]))?;
+    let of_the_variable = |variable: &str| format!("${{{variable}}}");
+    headers.extend(pairs(name, "env_http_headers", take(&["env_http_headers"]))?.into_iter().map(|(name, variable)| (name, of_the_variable(&variable))));
+    if let Some(variable) = text(name, "bearer_token_env_var", take(&["bearer_token_env_var"]))? {
+        headers.push(("Authorization".into(), format!("Bearer {}", of_the_variable(&variable))));
     }
+    if let Some(variables) = take(&["env_vars"]) {
+        let Value::Array(variables) = variables else { return Err(format!("{name}: `env_vars` is not a list")) };
+        env.extend(texts(name, "env_vars", variables)?.into_iter().map(|variable| (variable.clone(), of_the_variable(&variable))));
+    }
+    if let Some(key) = entry.keys().find(|key| !LEFT_OUT.contains(&key.as_str())) {
+        return Err(format!("{name} sets `{key}`, which /mcp add can't save yet: take it out and paste the rest"));
+    }
+    let left_out: Vec<String> = entry.iter().filter(|(key, value)| matters(key, value)).map(|(key, _)| key.clone()).collect();
     if let [line] = command.as_slice() {
         let words = shlex::split(line).unwrap_or_default();
         if words.len() > 1 && LAUNCHERS.contains(&words[0].as_str()) {
             command = words;
         }
     }
-    let mut command = command.into_iter();
+    let mut command = command.into_iter().map(from_home);
     match (command.next(), url, transport.as_deref()) {
         (Some(command_name), None, None | Some("stdio" | "local")) if headers.is_empty() && !command_name.trim().is_empty() => {
-            Ok(NewServer::from(McpSpec::Stdio { command: command_name, args: command.collect(), env }))
+            Ok(NewServer { left_out, ..McpSpec::Stdio { command: command_name, args: command.collect(), env }.into() })
         }
         (None, Some(url), None | Some("http" | "streamablehttp" | "sse" | "remote")) if env.is_empty() => {
+            if url.starts_with('$') {
+                return Err(format!("{name} has an address that starts with a variable: put the address itself there"));
+            }
             if !is_url(&url) {
                 return Err(format!("{name} has an address without https:// in front"));
             }
             let sse = transport.map_or_else(|| speaks_sse(&url), |t| t == "sse" || t == "remote" && speaks_sse(&url));
-            Ok(NewServer { headers, sse, ..McpSpec::Http { url }.into() })
+            Ok(NewServer { headers, sse, left_out, ..McpSpec::Http { url }.into() })
         }
         _ => Err(format!("{name} is neither a command nor an http address that /mcp add can save")),
     }

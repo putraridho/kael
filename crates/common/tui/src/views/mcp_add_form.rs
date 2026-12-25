@@ -1,43 +1,46 @@
-//! `/mcp add` on the full screen: a form for a new MCP server, saved to the project's
-//! `.mcp.json`.
+//! The form for a new MCP server: `a` in the `/mcp` list, or `/mcp add`.
 //!
 //! ```text
-//! ━━ ADD AN MCP SERVER ──────────────────────── /mcp add
+//! ━━ ADD AN MCP SERVER ────────────────────────────── /mcp add
 //! › npx -y @linear/mcp-server
-//! ──────────────────────────────────────────────────────
-//! Paste a URL, a command, or the JSON from a README.
+//! ────────────────────────────────────────────────────────────
 //! ✓ found linear   runs locally (npx)
 //!
 //! NAME
 //! › linear
-//! ──────────────────────────────────────────────────────
+//! ────────────────────────────────────────────────────────────
+//!
 //! ENV
 //! › KEY=value, space apart (optional)
-//! ──────────────────────────────────────────────────────
-//! saved to .mcp.json in this project, shared in git (or, with keys, Claude's local config)
-//! [⏎] Add   [tab] next field   [esc] cancel
+//! ────────────────────────────────────────────────────────────
+//!
+//! USE IN
+//!   ✓ claude   ✓ codex
+//!
+//! SAVE FOR
+//!   ● all my projects   ○ this project
+//!
+//! saved to your own settings of each, not in git
+//! [⏎] Add   [tab] next field   [space] tick   [esc] cancel
 //! ```
 //!
-//! Tab and Shift-Tab move between the fields (the focused one has an ink underline), Enter
-//! adds the server, Esc cancels. The name fills itself in from what was pasted until typed. A
-//! README's JSON or `mcp add` line is read into the fields, to look over before it is added.
+//! Tab and Shift-Tab move between the fields, Enter adds the server from any of them, Esc
+//! cancels, or skips to the next server when several were pasted. The name fills itself in from what was pasted until typed. A README's JSON or
+//! `mcp add` line is read into the fields, to look over before it is added; when it holds
+//! several servers, the form comes back for each.
+
+mod draw;
+#[cfg(test)]
+mod tests;
 
 use crossterm::event::{KeyCode, KeyEvent};
-use kael_backend::infrastructure::mcp_new_server::{self, Named, NewServer};
+use kael_backend::infrastructure::mcp_change::{can_add, Adding, Refusal, Takers};
+use kael_backend::infrastructure::mcp_list::{Place, Provider};
+use kael_backend::infrastructure::mcp_new_server::{self, Example, Named, NewServer};
 use kael_backend::infrastructure::mcp_project_file::{parse_env, valid_name, write_env, McpSpec};
 
 use crate::input::editor::Editor;
-use crate::render::display_width;
-use crate::render::look::{self, Look};
-use crate::render::truncate_to_width;
-use crate::views::interactive::{field_key, is_cancel, Drawn, Interactive, Step};
-
-/// The server to add, as the form gives it back.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct McpAdd {
-    pub name: String,
-    pub server: NewServer,
-}
+use crate::views::interactive::{field_key, is_cancel, typed, Step};
 
 /// The fields, in Tab order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,28 +49,50 @@ enum Field {
     Name,
     /// Environment values, or a URL's headers.
     Values,
+    /// The providers, with the cursor on the one at this index.
+    UseIn(usize),
+    SaveFor,
 }
 
-/// The widest the form is drawn.
-const FORM_MAX: usize = 72;
+/// What was pasted, whole: what the fields do not show of it stays with it until the first one is
+/// emptied.
+struct Pasted {
+    server: NewServer,
+    /// The first field and the values as they were filled in.
+    target: String,
+    values: String,
+}
+
+/// An example that was taken out for the person's own value: the first field and the values as they
+/// were and as they are without it.
+struct Doubted {
+    before: (String, String),
+    after: (String, String),
+    example: Example,
+}
 
 pub struct McpAddForm {
     target: Editor,
     name: Editor,
     values: Editor,
-    /// The first field as a paste filled it in, and the whole server it held: what the fields do
-    /// not show of it stays with it until that field is emptied.
-    pasted: Option<(String, NewServer)>,
+    pasted: Option<Pasted>,
     /// The name was typed: it no longer follows what was pasted.
     name_typed: bool,
     field: Field,
-    /// Servers already configured: a new one may not take their names.
-    taken: Vec<String>,
+    takers: Takers,
+    /// The providers that the person took the tick off.
+    unticked: Vec<Provider>,
+    /// Where to save it, once the person chose.
+    place: Option<Place>,
     problem: Option<String>,
+    doubted: Option<Doubted>,
+    /// The other servers of what was pasted, and how many it had.
+    waiting: Vec<Named>,
+    of: usize,
 }
 
 impl McpAddForm {
-    pub fn new(taken: Vec<String>) -> Self {
+    pub fn new(takers: Takers) -> Self {
         Self {
             target: Editor::default(),
             name: Editor::default(),
@@ -75,74 +100,113 @@ impl McpAddForm {
             pasted: None,
             name_typed: false,
             field: Field::Target,
-            taken,
+            takers,
+            unticked: Vec::new(),
+            place: None,
             problem: None,
+            doubted: None,
+            waiting: Vec::new(),
+            of: 1,
         }
     }
 
+    /// The form for the next server of the same paste, with the ticks and the place as they were.
+    pub fn next(&mut self, takers: Takers) -> bool {
+        if self.waiting.is_empty() {
+            return false;
+        }
+        self.takers = takers;
+        let Named { name, server } = self.waiting.remove(0);
+        self.fill(name, &server);
+        true
+    }
+
+    /// Nothing was saved, and why.
+    pub fn failed(&mut self, why: String) {
+        self.problem = Some(why);
+    }
+
     fn is_url(&self) -> bool {
-        let text = self.target.text().trim_start();
+        let text = self.target.text().trim_start().to_ascii_lowercase();
         text.starts_with("http://") || text.starts_with("https://")
     }
 
-    /// The server the fields describe, or what is wrong with them.
+    /// The server the fields describe, or what is wrong with them. One that was pasted and not
+    /// changed is saved as it came.
     fn server(&self) -> Result<NewServer, String> {
+        if let Some(pasted) = self.pasted_now().filter(|pasted| pasted.values == self.values.text()) {
+            return Ok(pasted.server.clone());
+        }
         let text = self.target.text();
         let values = if self.is_url() { headers(self.values.text())? } else { parse_env(self.values.text()).map_err(|e| format!("env: {e}"))? };
-        let server = mcp_new_server::typed(text, values)?;
+        let server = match self.pasted_now() {
+            Some(pasted) => pasted.server.with_values(values),
+            None => mcp_new_server::typed(text, values)?,
+        };
         Ok(match &self.pasted {
-            Some((_, pasted)) => NewServer { sse: self.is_url() && pasted.sse, all_projects: pasted.all_projects, ..server },
+            Some(Pasted { server: pasted, .. }) => NewServer { sse: self.is_url() && pasted.sse, place: pasted.place, left_out: pasted.left_out.clone(), ..server },
             None => server,
         })
     }
 
-    /// The server a paste held, while its address or command stands as it was filled in.
-    fn pasted_now(&self) -> Option<&NewServer> {
-        self.pasted.as_ref().filter(|(target, _)| target == self.target.text()).map(|(_, server)| server)
+    /// What was pasted, while its address or command stands as it was filled in.
+    fn pasted_now(&self) -> Option<&Pasted> {
+        self.pasted.as_ref().filter(|pasted| pasted.target == self.target.text())
     }
 
     /// What the target alone describes, while the other fields are still being typed.
     fn found(&self) -> Option<NewServer> {
-        mcp_new_server::typed(self.target.text(), Vec::new()).ok()
+        self.pasted_now().map(|pasted| pasted.server.clone()).or_else(|| mcp_new_server::typed(self.target.text(), Vec::new()).ok())
+    }
+
+    /// Where it is saved: as chosen, or as the pasted line has it.
+    fn place(&self) -> Place {
+        self.place.or(self.pasted.as_ref().and_then(|pasted| pasted.server.place)).unwrap_or(Place::Everywhere)
+    }
+
+    /// The providers that Kael can add to, each with why it cannot take this server.
+    fn choices(&self) -> Vec<(Provider, Option<Refusal>)> {
+        let (name, server, place) = (self.name(), self.server().ok(), self.place());
+        Provider::ALL.into_iter().filter(|provider| can_add(*provider)).map(|provider| (provider, self.takers.refused(provider, &name, server.as_ref(), place))).collect()
     }
 
     /// Fill the fields in from a README's JSON or `mcp add` line. Whether `text` was one.
     fn read_in(&mut self, text: &str) -> bool {
-        let one = match mcp_new_server::read(text) {
+        match mcp_new_server::read(text) {
             None => return false,
-            Some(Err(why)) => Err(why),
-            Some(Ok(mut found)) if found.len() == 1 => Ok(found.remove(0)),
-            Some(Ok(found)) => {
-                let names: Vec<String> = found.iter().filter_map(|n| n.name.clone()).collect();
-                Err(format!("this has {} servers ({}): paste one, or close this and paste them after /mcp add", found.len(), names.join(", ")))
-            }
-        };
-        match one {
-            Ok(Named { name, server }) => self.fill(name, &server),
-            Err(why) => {
+            Some(Err(why)) => {
                 self.clear();
                 self.problem = Some(why);
+            }
+            Some(Ok(found)) => {
+                self.clear();
+                if found.len() > 1 || self.waiting.is_empty() {
+                    self.of = found.len();
+                    self.waiting.clear();
+                }
+                self.waiting.splice(..0, found);
+                self.next(self.takers.clone());
             }
         }
         true
     }
 
-    /// Nothing of what stood here belongs to what was pasted now.
+    /// Nothing of what stood here belongs to what was pasted now, but the ticks and the place do,
+    /// and the others of an earlier paste still wait.
     fn clear(&mut self) {
-        *self = Self::new(std::mem::take(&mut self.taken));
+        let (unticked, waiting) = (std::mem::take(&mut self.unticked), std::mem::take(&mut self.waiting));
+        *self = Self { unticked, waiting, of: self.of, place: self.place, ..Self::new(std::mem::take(&mut self.takers)) };
     }
 
     fn fill(&mut self, name: Option<String>, server: &NewServer) {
         let target = server.target();
-        let values = match &server.spec {
-            McpSpec::Http { .. } => server.headers.iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join("  "),
-            McpSpec::Stdio { env, .. } => write_env(env),
-        };
+        let values = values_text(server, server.values());
         self.target.set(&target);
         self.values.set(&values);
         self.name_typed = name.is_some();
         self.name.set(&name.unwrap_or_default());
-        self.pasted = Some((target, server.clone()));
+        self.target.home();
+        self.pasted = Some(Pasted { server: server.clone(), target, values });
         self.field = Field::Target;
         self.problem = None;
     }
@@ -156,13 +220,10 @@ impl McpAddForm {
         }
     }
 
-    fn fields() -> [Field; 3] {
-        [Field::Target, Field::Name, Field::Values]
-    }
-
     fn step_field(&mut self, forward: bool) {
-        let fields = Self::fields();
-        let at = fields.iter().position(|f| *f == self.field).unwrap_or(0);
+        let fields = [Field::Target, Field::Name, Field::Values, Field::UseIn(0), Field::SaveFor];
+        let same = |field: &Field| std::mem::discriminant(field) == std::mem::discriminant(&self.field);
+        let at = fields.iter().position(same).unwrap_or(0);
         let n = fields.len();
         self.field = fields[if forward { (at + 1) % n } else { (at + n - 1) % n }];
         if self.field == Field::Name && !self.name_typed {
@@ -170,133 +231,177 @@ impl McpAddForm {
         }
     }
 
-    fn editor(&mut self) -> &mut Editor {
+    fn editor(&mut self) -> Option<&mut Editor> {
         match self.field {
-            Field::Target => &mut self.target,
-            Field::Name => &mut self.name,
-            Field::Values => &mut self.values,
+            Field::Target => Some(&mut self.target),
+            Field::Name => Some(&mut self.name),
+            Field::Values => Some(&mut self.values),
+            Field::UseIn(_) | Field::SaveFor => None,
         }
     }
 
-    /// Enter: the server, or why it cannot be added yet.
-    fn save(&self) -> Result<McpAdd, String> {
+    /// Enter: what to add to which providers, or why it cannot be added yet.
+    fn save(&mut self) -> Result<Adding, String> {
+        if let Some(Doubted { before, .. }) = self.doubted.as_ref().filter(|doubted| doubted.after == self.typed()) {
+            self.target.set(&before.0);
+            self.values.set(&before.1);
+        }
         let server = self.server()?;
         let name = self.name();
         if !valid_name(&name) {
             return Err(format!("name: `{name}` is not usable (letters, digits, - and _)"));
         }
-        if self.taken.contains(&name) {
-            return Err(format!("name: {name} is already configured"));
+        let now = self.typed();
+        if let Some(Doubted { after, example, .. }) = self.doubted.take_if(|doubted| doubted.before != now) {
+            let no_value = |(_, value): &(String, String)| value.is_empty() || value.ends_with("Bearer") || value.ends_with("Basic");
+            let missing = if example.of_a_value { server.values().iter().any(|value| value.0 == example.of && no_value(value)) } else { after.0 == now.0 };
+            if missing {
+                let what = if example.of_a_value { format!("{} has no value yet", example.of) } else { format!("nothing stands in place of {} yet", example.of) };
+                return Err(format!("{what}: put your own there, or press Enter again to add it without one"));
+            }
         }
-        if let Some(example) = server.example() {
-            return Err(format!("{example} is only an example, or needs a shell: put the value itself in"));
+        if let Some(example) = server.example().filter(|_| self.doubted.is_none()) {
+            self.take_out(&example, &server);
+            let asks = format!("{example}, or press Enter again to keep it as it was");
+            self.doubted = Some(Doubted { before: now, after: self.typed(), example });
+            return Err(asks);
         }
-        Ok(McpAdd { name, server })
+        let ticked: Vec<Provider> = self.choices().into_iter().map(|(provider, _)| provider).filter(|provider| !self.unticked.contains(provider)).collect();
+        if ticked.is_empty() {
+            return Err("tick a provider to use it in".into());
+        }
+        let (providers, _) = self.takers.split(&ticked, &name, &server, self.place())?;
+        Ok(Adding { name, server, place: self.place(), providers })
     }
 
-    /// A field: its label (faint capitals, none for the first), the `›` line and its underline.
-    fn field_rows(&self, field: Field, width: usize, lk: &Look, rows: &mut Vec<String>, cursor: &mut Option<(usize, usize)>) {
-        let (label, editor, placeholder) = match field {
-            Field::Target => ("", &self.target, "paste a URL, a command, or JSON from a README"),
-            Field::Name => ("name", &self.name, "made from what you pasted"),
-            Field::Values if self.is_url() => ("headers", &self.values, "Authorization: Bearer … (optional)"),
-            Field::Values => ("env", &self.values, "KEY=value, space apart (optional)"),
+    fn typed(&self) -> (String, String) {
+        (self.target.text().to_string(), self.values.text().to_string())
+    }
+
+    /// Puts the cursor where the person's own value goes, in place of the example. What stands
+    /// before a header's key, like `Bearer`, stays.
+    fn take_out(&mut self, example: &Example, server: &NewServer) {
+        let (editor, text, at) = if example.of_a_value {
+            self.field = Field::Values;
+            let mut values = server.values().to_vec();
+            let Some(which) = values.iter().position(|(name, _)| *name == example.of) else { return };
+            let kept = values[which].1.rsplit_once(' ').filter(|_| self.is_url()).map(|(scheme, _)| format!("{scheme} "));
+            values[which].1 = kept.unwrap_or_default();
+            (&mut self.values, values_text(server, &values), values_text(server, &values[..=which]).len())
+        } else {
+            self.field = Field::Target;
+            let value = &example.of[example.of.rfind('=').map_or(0, |at| at + 1)..];
+            let Some(at) = self.target.text().find(&example.of).map(|at| at + example.of.len() - value.len()) else { return };
+            let text = format!("{}{}", &self.target.text()[..at], &self.target.text()[at + value.len()..]);
+            (&mut self.target, text, at)
         };
-        if !label.is_empty() {
-            rows.push(lk.faint(&look::caps(label)));
+        editor.set(&text);
+        while editor.cursor() > at {
+            editor.left();
         }
-        let focused = self.field == field;
-        let shown = if field == Field::Name && !self.name_typed && !focused { self.name() } else { editor.text().to_string() };
-        let text = crate::render::clean(&shown).to_string();
-        if focused {
-            let before = display_width(&crate::render::clean(&editor.text()[..editor.cursor()]));
-            *cursor = Some((rows.len(), (2 + before).min(width.saturating_sub(1))));
-        }
-        rows.extend(look::input_line("›", &text, placeholder, width, focused, lk));
     }
-}
 
-impl Interactive for McpAddForm {
-    type Out = Option<McpAdd>;
+    /// Space or an arrow on the ticks. Whether the key was theirs.
+    fn choose(&mut self, k: &KeyEvent) -> bool {
+        let space = typed(k) == Some(' ');
+        match self.field {
+            Field::UseIn(at) => {
+                let choices = self.choices();
+                match k.code {
+                    KeyCode::Left => self.field = Field::UseIn(at.saturating_sub(1)),
+                    KeyCode::Right => self.field = Field::UseIn((at + 1).min(choices.len().saturating_sub(1))),
+                    _ if space => match choices.get(at) {
+                        Some((provider, Some(why))) => self.problem = Some(Takers::advice(&[(*provider, why.clone())])),
+                        Some((provider, None)) if self.unticked.contains(provider) => self.unticked.retain(|unticked| unticked != provider),
+                        Some((provider, None)) => self.unticked.push(*provider),
+                        None => {}
+                    },
+                    _ => return false,
+                }
+            }
+            Field::SaveFor => match k.code {
+                KeyCode::Left => self.place = Some(Place::Everywhere),
+                KeyCode::Right => self.place = Some(Place::Project),
+                _ if space => self.place = Some(if self.place() == Place::Project { Place::Everywhere } else { Place::Project }),
+                _ => return false,
+            },
+            _ => return false,
+        }
+        true
+    }
 
-    fn key(&mut self, k: &KeyEvent) -> Step<Self::Out> {
+    /// A key; [`Step::Done`] with what to add, or with nothing when the person left.
+    pub fn key(&mut self, k: &KeyEvent) -> Step<Option<Adding>> {
         match k.code {
+            KeyCode::Esc if self.next(self.takers.clone()) => return Step::Stay,
             _ if is_cancel(k) => return Step::Done(None),
             KeyCode::Enter => {
-                let typed = self.target.text().to_string();
-                if typed.is_empty() && self.problem.is_some() {
+                let text = self.target.text().to_string();
+                if text.is_empty() && self.problem.is_some() && self.doubted.is_none() {
                     return Step::Stay;
                 }
-                if !self.read_in(&typed) {
+                if self.pasted_now().is_some() || !self.read_in(&text) {
                     match self.save() {
                         Ok(add) => return Step::Done(Some(add)),
                         Err(e) => self.problem = Some(e),
                     }
                 }
+                return Step::Stay;
             }
             KeyCode::Tab | KeyCode::Down => self.step_field(true),
             KeyCode::BackTab | KeyCode::Up => self.step_field(false),
             _ => {
-                if field_key(self.editor(), k) {
-                    self.problem = None;
-                    if self.field == Field::Name {
-                        self.name_typed = true;
-                    }
-                    if self.target.text().trim().is_empty() {
-                        self.pasted = None;
-                    }
+                self.problem = None;
+                if !self.choose(k) && self.editor().is_some_and(|editor| field_key(editor, k)) {
+                    self.edited();
                 }
             }
         }
         Step::Stay
     }
 
-    fn paste(&mut self, text: &str) {
+    fn edited(&mut self) {
+        if self.field == Field::Name {
+            self.name_typed = true;
+        }
+        if self.target.text().trim().is_empty() && self.pasted.is_some() {
+            self.clear();
+        }
+    }
+
+    /// Letters that came together, as if each was typed.
+    pub fn text(&mut self, text: &str) {
+        for c in text.chars() {
+            self.key(&crate::views::interactive::plain(KeyCode::Char(c)));
+        }
+    }
+
+    pub fn paste(&mut self, text: &str) {
+        self.problem = None;
         let a_server = self.field == Field::Target || matches!(mcp_new_server::read(text), Some(Ok(_)));
         if a_server && self.read_in(text) {
             return;
         }
-        if self.field == Field::Target && self.pasted_now().is_some() {
+        if self.field == Field::Target && self.target.cursor() == 0 && self.pasted_now().is_some() {
             self.clear();
         }
         let text = &if self.field == Field::Values && text.trim().contains('\n') { settings_of(text) } else { text.to_string() };
-        let one_line = text.replace("\\\n", " ").split_whitespace().collect::<Vec<_>>().join(" ");
-        self.editor().insert_str(&one_line);
-        if self.field == Field::Name {
-            self.name_typed = true;
+        let mut one_line = text.replace("\\\n", " ").split_whitespace().collect::<Vec<_>>().join(" ");
+        if let Some(editor) = self.editor() {
+            if text.starts_with(char::is_whitespace) && !editor.before_cursor().is_empty() && !editor.before_cursor().ends_with(char::is_whitespace) {
+                one_line.insert(0, ' ');
+            }
+            editor.insert_str(&one_line);
+            self.edited();
         }
     }
+}
 
-    fn draw(&self, width: usize, _height: usize, lk: &Look) -> Drawn {
-        let width = width.min(FORM_MAX);
-        let fit = |s: String| truncate_to_width(&s, width);
-        let mut rows = vec![look::menu_top("add an mcp server", "/mcp add", width, lk)];
-        let mut cursor = None;
-        self.field_rows(Field::Target, width, lk, &mut rows, &mut cursor);
-        rows.push(fit(lk.secondary("Paste a URL, a command, or the JSON from a README.")));
-        if let Some(found) = self.found() {
-            let how = if self.pasted_now().is_some() { "✓ read what you pasted:" } else { "✓ found" };
-            rows.push(fit(format!("{} {}   {}", lk.added(how), lk.ink(&self.name()), lk.secondary(&found.spec.about()))));
-        }
-        for field in Self::fields().into_iter().skip(1) {
-            rows.push(String::new());
-            self.field_rows(field, width, lk, &mut rows, &mut cursor);
-        }
-        if let Some(p) = &self.problem {
-            rows.extend(crate::render::wrap_to_width(&format!("✗ {}", crate::render::clean(p)), width).iter().map(|line| lk.alert(line)));
-        }
-        let everywhere = self.pasted.as_ref().is_some_and(|(_, server)| server.all_projects);
-        let keyed = self.server().map_or(!self.values.text().trim().is_empty(), |server| server.private());
-        rows.push(fit(lk.faint(if everywhere {
-            "saved to Claude's own config for all your projects, not in git"
-        } else if keyed {
-            "has keys: saved to Claude's local config for this project, not in git"
-        } else {
-            "saved to .mcp.json in this project, shared in git"
-        })));
-        rows.push(String::new());
-        rows.push(look::keys(&[("⏎", "Add"), ("tab", "next field"), ("esc", "cancel")], width, lk));
-        Drawn { rows, cursor }
+/// `values` as the field for `server`'s holds them.
+fn values_text(server: &NewServer, values: &[(String, String)]) -> String {
+    match &server.spec {
+        McpSpec::Http { .. } => values.iter().map(|(name, value)| format!("{name}: {value}")).collect::<Vec<_>>().join("  "),
+        McpSpec::Stdio { .. } => write_env(values),
     }
 }
 
@@ -315,147 +420,9 @@ fn headers(text: &str) -> Result<Vec<(String, String)>, String> {
             (_, Some((_, value))) => *value = format!("{value} {word}").trim_start().to_string(),
             _ => match word.split_once(':') {
                 Some((name, value)) if !name.is_empty() => found.push((name.to_string(), value.to_string())),
-                _ => return Err(format!("headers: `{word}` is not Name: value")),
+                _ => return Err("headers: write each one as Name: value".into()),
             },
         }
     }
     Ok(found)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::render::Style;
-    use crate::views::interactive::{plain, press_all};
-    use crossterm::event::KeyModifiers;
-
-    fn lk() -> Look {
-        Look::with(Style::off(), crate::render::ColorDepth::TrueColor, crate::render::look::DARK)
-    }
-
-    fn type_in(f: &mut McpAddForm, text: &str) {
-        for c in text.chars() {
-            f.key(&plain(KeyCode::Char(c)));
-        }
-    }
-
-    #[test]
-    fn the_form_recognises_a_command_and_names_it() {
-        let mut f = McpAddForm::new(vec![]);
-        type_in(&mut f, "npx -y @linear/mcp-server");
-        let d = f.draw(60, 30, &lk());
-        assert_eq!(
-            d.rows,
-            [
-                "━━ ADD AN MCP SERVER ────────────────────────────── /mcp add",
-                "› npx -y @linear/mcp-server",
-                "────────────────────────────────────────────────────────────",
-                "Paste a URL, a command, or the JSON from a README.",
-                "✓ found linear   runs locally (npx)",
-                "",
-                "NAME",
-                "› linear",
-                "────────────────────────────────────────────────────────────",
-                "",
-                "ENV",
-                "› KEY=value, space apart (optional)",
-                "────────────────────────────────────────────────────────────",
-                "saved to .mcp.json in this project, shared in git",
-                "",
-                "[⏎] Add   [tab] next field   [esc] cancel",
-            ]
-        );
-        assert_eq!(d.cursor, Some((1, 27)), "after what was typed");
-    }
-
-    #[test]
-    fn tab_moves_between_fields_and_enter_adds() {
-        let mut f = McpAddForm::new(vec![]);
-        type_in(&mut f, "npx srv");
-        f.key(&plain(KeyCode::Tab));
-        f.key(&plain(KeyCode::Tab));
-        type_in(&mut f, "TOKEN=abc");
-        f.key(&KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
-        for _ in 0..3 {
-            f.key(&plain(KeyCode::Backspace));
-        }
-        type_in(&mut f, "mine");
-        let got = press_all(&mut f, &[plain(KeyCode::Enter)]);
-        assert_eq!(got, Some(Some(McpAdd { name: "mine".into(), server: McpSpec::Stdio { command: "npx".into(), args: vec!["srv".into()], env: vec![("TOKEN".into(), "abc".into())] }.into() })));
-    }
-
-    #[test]
-    fn a_url_has_headers_and_problems_keep_the_form_open() {
-        let mut f = McpAddForm::new(vec!["lunagraph".into()]);
-        assert_eq!(f.key(&plain(KeyCode::Enter)), Step::Stay);
-        assert!(f.draw(60, 30, &lk()).rows.iter().any(|r| r.contains("paste a URL or a command first")));
-        f.paste("https://mcp.lunagraph.app/sse\n");
-        let rows = f.draw(60, 30, &lk()).rows;
-        assert!(rows.iter().any(|r| r == "HEADERS") && !rows.iter().any(|r| r == "ENV") && rows.iter().any(|r| r.contains("over http")), "{rows:#?}");
-        assert_eq!(f.key(&plain(KeyCode::Enter)), Step::Stay, "the name is taken");
-        assert!(f.draw(60, 30, &lk()).rows.iter().any(|r| r.contains("already configured")));
-        assert_eq!(f.key(&plain(KeyCode::Esc)), Step::Done(None));
-    }
-
-    const README: &str = "{\n  \"mcpServers\": {\n    \"linear\": {\n      \"command\": \"npx\",\n      \"args\": [\"-y\", \"@linear/mcp-server\"],\n      \"env\": {\"LINEAR_API_KEY\": \"lin_abc\"}\n    }\n  }\n}\n";
-
-    #[test]
-    fn a_readme_s_json_fills_the_fields_in() {
-        let mut f = McpAddForm::new(vec![]);
-        f.paste(README);
-        let rows = f.draw(72, 30, &lk()).rows;
-        for row in ["› npx -y @linear/mcp-server", "✓ read what you pasted: linear   runs locally (npx)", "› LINEAR_API_KEY=lin_abc", "has keys: saved to Claude's local config for this project, not in git"] {
-            assert!(rows.iter().any(|r| r == row), "{row}: {rows:#?}");
-        }
-        let env = vec![("LINEAR_API_KEY".to_string(), "lin_abc".to_string())];
-        let server = McpSpec::Stdio { command: "npx".into(), args: vec!["-y".into(), "@linear/mcp-server".into()], env }.into();
-        assert_eq!(press_all(&mut f, &[plain(KeyCode::Enter)]), Some(Some(McpAdd { name: "linear".into(), server })));
-    }
-
-    #[test]
-    fn typed_json_is_read_first_and_added_after_a_look() {
-        let mut f = McpAddForm::new(vec![]);
-        type_in(&mut f, r#"{"api": {"url": "https://x.example/mcp", "headers": {"Authorization": "Bearer YOUR_KEY", "X-Team": "a"}}}"#);
-        assert!(!f.draw(72, 30, &lk()).rows.iter().any(|r| r.contains("✓")), "a brace is no command");
-        assert_eq!(f.key(&plain(KeyCode::Enter)), Step::Stay);
-        assert!(f.draw(72, 30, &lk()).rows.iter().any(|r| r == "› Authorization: Bearer YOUR_KEY  X-Team: a"), "{:#?}", f.draw(72, 30, &lk()).rows);
-        assert_eq!(f.key(&plain(KeyCode::Enter)), Step::Stay, "the example value is not a key");
-        assert!(f.draw(72, 30, &lk()).rows.iter().any(|r| r.contains("Authorization=Bearer YOUR_KEY is only an example")));
-        f.values.set("Authorization: Bearer abc X-Team: a");
-        let Some(Some(add)) = press_all(&mut f, &[plain(KeyCode::Enter)]) else { panic!("not added") };
-        assert_eq!(add.server.headers, [("Authorization".to_string(), "Bearer abc".to_string()), ("X-Team".to_string(), "a".to_string())]);
-    }
-
-    #[test]
-    fn what_cannot_be_read_stays_out_of_the_form() {
-        let mut f = McpAddForm::new(vec![]);
-        f.paste(README);
-        for (text, why) in [("{\"mcpServers\": {", "paste all of it"), ("{\"a\": {\"command\": \"x\"}, \"b\": {\"command\": \"y\"}}", "2 servers (a, b)"), ("claude mcp list", "adds no server"), ("claude mcp add a -- x\nclaude mcp add b -- y", "2 servers (a, b)")] {
-            f.paste(text);
-            let rows = f.draw(100, 30, &lk()).rows;
-            assert!(rows.join(" ").contains(why) && !rows.iter().any(|r| r.contains("✓")), "{rows:#?}");
-        }
-        f.paste("claude mcp add --scope user every -- npx srv");
-        assert!(f.draw(72, 30, &lk()).rows.iter().any(|r| r.contains("for all your projects")));
-        f.paste("claude mcp add --scope user every -- npx srv --api-key YOUR_KEY");
-        for _ in 0.."YOUR_KEY".len() {
-            f.key(&plain(KeyCode::Backspace));
-        }
-        type_in(&mut f, "abc");
-        let Ok(McpAdd { server, .. }) = f.save() else { panic!("the example is filled in") };
-        assert!(server.all_projects && server.target() == "npx srv --api-key abc", "{server:?}");
-        f.field = Field::Values;
-        f.paste("# mine\nexport A_KEY=1\nB=2");
-        assert_eq!((f.target.text(), f.values.text()), ("npx srv --api-key abc", "A_KEY=1 B=2"), "lines of a .env file");
-        f.paste("#x");
-        assert_eq!(f.values.text(), "A_KEY=1 B=2#x", "a value may start with #");
-        f.paste(r#"{"gh": {"url": "https://x.example/mcp", "headers": {"Authorization": "Bearer ${GITHUB_PAT}"}}}"#);
-        assert!(f.draw(72, 30, &lk()).rows.iter().any(|r| r.starts_with("saved to .mcp.json")), "a variable's name is no key");
-        f.field = Field::Target;
-        f.target.set("");
-        f.key(&plain(KeyCode::Backspace));
-        f.paste("npx srv --api-key abc");
-        assert_eq!(f.target.text(), "npx srv --api-key abc", "a new paste replaces the last one");
-        assert!(f.draw(72, 30, &lk()).rows.iter().any(|r| r.starts_with("has keys:")));
-    }
 }

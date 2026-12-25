@@ -362,6 +362,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
             _ = next_tick(&mut tick, &mut slow_tick, app.animating(Instant::now())), if app.needs_ticks() => {
                 app.expire(Instant::now());
                 app.step_scroll();
+                app.poll_view();
                 if workers_read.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
                     workers_read = Some(Instant::now());
                     read_workers(&mut app, state_dir.as_deref(), &project, last_input);
