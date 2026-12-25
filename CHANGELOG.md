@@ -4,10 +4,12 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
-- **OpenCode's Go plan is a provider: `opencode-go`.** Put its key in `~/.kael.env` as `OPENCODE_API_KEY`, and Kael uses the plan's open models (Kimi, MiniMax, Qwen, GLM and others) for everyday work and workers, never for security work. Without a key, no turn goes there and the other models keep their order. `kael doctor` says how to set it up, and the [guide](docs/guide.md#opencode-go) has the details.
-  - Turns run in the `claude` program (2.1.200 or newer), so tools, modes and your MCP servers work as on Claude. OpenCode gets the plan's key and never your Claude login. The connectors of your claude.ai account need that login, so they are not there on these turns.
+- **OpenCode's Go plan is a provider: `opencode-go`.** Put its key in `~/.kael.env` as `OPENCODE_API_KEY`, and Kael uses the plan's open models (Kimi, MiniMax, Qwen, GLM and others) for everyday work and workers, never for security work. Without a key, no turn goes there and the other models keep their order. The [guide](docs/guide.md#opencode-go) has the details.
+  - Kael asks OpenCode whether the key has the Go plan. With a key of OpenCode's pay-as-you-go service, or one that OpenCode refuses, `opencode-go` stays off, and `/providers` and `kael doctor` say why.
+  - Turns run in the `claude` program (2.1.260 or newer), so tools, modes and your MCP servers work as on Claude. OpenCode gets the plan's key and never your Claude login or its email address. The connectors of your claude.ai account need that login, so they are not there on these turns.
   - Only models that OpenCode lists as neither training on your requests nor keeping them are used. Kael reads that list again when it checks your providers.
-  - At one of the plan's limits, Kael leaves out only `opencode-go`, until that limit resets, and goes on with another provider. If "Use balance" is on in your OpenCode settings, OpenCode charges your credit instead of stopping, so check it once.
+  - At one of the plan's limits, Kael leaves out only `opencode-go`, until that limit resets (8 days at most), and goes on with another provider. If "Use balance" is on in your OpenCode settings, OpenCode charges your credit instead of stopping. It starts on in Go Teams, so check it once.
+- **A provider that is left out says when `/providers refresh` brings it back:** after a failed login, and without credit or a plan.
 - **A message that your privacy rules keep from a worker stays away from it.** Kael said "not sent", but when that worker started over, it read the message in the summary of its last steps.
 
 ## 1.71.0

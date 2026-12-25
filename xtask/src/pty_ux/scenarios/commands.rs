@@ -944,6 +944,9 @@ fn go_turns_carry_only_the_plans_key_and_nothing_shows_without_it(w: &World) -> 
     if url != "https://opencode.ai/inference/go/anthropic" || key != "oc_sk_fake" {
         fail!("the turn should go to the Go plan with its key only, it went to {url:?} with {key:?}");
     }
+    if read(&path_in(&w.pids, "claude-env.txt"))?.contains("sk-ant-mine") {
+        fail!("the shell's own Anthropic key must not go along");
+    }
     p.send("/providers\r")?;
     p.expect("opencode-go", 10, "/providers has a row for the plan")?;
     wait_prompt(&mut p, 10, "the prompt")?;

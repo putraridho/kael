@@ -2,7 +2,7 @@
 
 Kael is a Rust LLM router and terminal coding agent with two main products:
 
-- **`kael`** — a terminal coding agent that routes each turn across the provider CLIs you already use (Claude Code, Codex, Gemini/Antigravity, Grok, and DeepSeek), fails over on limits or errors, and coordinates parallel workers.
+- **`kael`** — a terminal coding agent that routes each turn across the provider CLIs you already use (Claude Code, Codex, Gemini/Antigravity, Grok, and DeepSeek) and OpenCode's Go plan, fails over on limits or errors, and coordinates parallel workers.
 - **`kael-claude`** — a local Anthropic-format gateway (`kael-gateway`) in front of stock Claude Code that routes turns across Haiku, Sonnet, and Opus and attaches cross-provider delegation.
 
 For complete reference tables instead of conceptual explanations, see:
@@ -143,16 +143,19 @@ cd your-project && kael-claude
 
 ### OpenCode Go
 
-[OpenCode's Go plan](https://opencode.ai/docs/go/) is a flat price a month for open coding models such as Kimi, MiniMax, Qwen and GLM. Kael runs them through the `claude` CLI, so tools, modes, MCP servers and workers behave as on Claude, and no Claude login is needed. It needs `claude` 2.1.200 or newer: older ones can send OpenCode a key from settings that a company manages on the machine.
+[OpenCode's Go plan](https://opencode.ai/docs/go/) is a flat price a month for open coding models such as Kimi, MiniMax, Qwen and GLM. Kael runs them through the `claude` CLI, so tools, modes, MCP servers and workers behave as on Claude, and no Claude login is needed. It needs `claude` 2.1.260 or newer, and Kael checks that in the turn's own folder before each turn. Older ones can hand the plan's key to an MCP server, or send OpenCode an Anthropic key that you saved in Claude Code or that your company set.
 
-1. Create an API key in [OpenCode's console](https://opencode.ai/console), in the workspace that has the Go plan.
+1. Create an API key in [OpenCode's console](https://opencode.ai/console), in the workspace that has the Go plan. A key alone is not the plan: the keys of OpenCode's pay-as-you-go service look the same, and with one of those `opencode-go` stays off.
 2. Add `OPENCODE_API_KEY=<key>` to `~/.kael.env` (`chmod 600 ~/.kael.env` keeps it yours).
 3. Run `kael doctor`, then `/providers`: `opencode-go` should be ready. `/model opencode-go` stays on the plan, `/model opencode-go:glm-5.4` on one model, and `/providers opencode-go off` leaves it out.
 
 - **What goes where:** Such a turn sends OpenCode its prompt and the plan's key, and never your Claude login or another key from your shell. Your own MCP servers work as on Claude; the connectors of your claude.ai account need the Claude login, so they are not there. A conversation that moves to OpenCode Go takes along a summary of what was said and done, as with every provider, also of earlier security work in it.
+- **What Kael itself asks OpenCode:** Only with the key set. When it checks your providers, it asks whether the key has the plan and which models the plan lists (that list without the key). After a limit, it asks when the limit ends. If OpenCode can't be reached, what it said last about the key and the models stands, and without that a turn finds out.
+- **Company settings and proxies:** Settings that a company manages for Claude Code can still add to a request: extra fields (`CLAUDE_CODE_EXTRA_BODY`, `CLAUDE_CODE_EXTRA_METADATA`), names of betas (`ANTHROPIC_BETAS`) and notes for the model. Set a proxy in your shell (`HTTPS_PROXY`): on these turns, Claude Code ignores one from its own settings.
 - **What it is used for:** Everyday work and workers. Never security work or planning big tasks, and very hard turns only when nothing else can take them. A message about security that you type while Go works waits for a turn of its own. Workers go there only with a Jev key: a worker's task that Jev did not judge counts as security work.
-- **Which models:** The ones OpenCode lists as neither training on your requests nor keeping them. Kael reads that list again when it checks your providers and drops a model that no longer fits.
-- **Limits:** The plan has a limit per 5 hours, week and month. At one, Kael leaves out OpenCode Go until that limit resets, 8 days at most, and goes on with another provider. OpenCode's own "Use balance" setting changes this: with it on, OpenCode charges your credit past a limit instead of stopping. Kael can't see that setting, so check it on OpenCode's Go page.
+- **Which models:** The ones OpenCode lists as neither training on your requests nor keeping them, and as open to every country. Kael reads that list again when it checks your providers and drops a model that no longer fits. Until the first time it can read the list, it goes by the one built into Kael (25 December 2026).
+- **Limits:** The plan has a limit per 5 hours, week and month. At one, Kael leaves out OpenCode Go until that limit resets, 8 days at most, and goes on with another provider. All models share these limits, and some use them up much faster: at the same price per token, OpenCode counts GLM-5.4 against $15 a month on Go and GLM-5.3 against $200. Kael picks GLM-5.4 by itself and GLM-5.3 only when you name it.
+- **"Use balance":** With this OpenCode setting on, OpenCode charges your credit past a limit instead of stopping. It starts on in Go Teams. Kael can't see it, so check it on OpenCode's Go page.
 
 ### Uncensored turns
 
