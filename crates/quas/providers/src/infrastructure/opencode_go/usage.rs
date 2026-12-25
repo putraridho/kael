@@ -9,7 +9,7 @@ use kael_catalog::domain::opencode_go::{key, ADDRESS};
 use kael_shared::infrastructure::env_file as envfile;
 use serde::Deserialize;
 
-use crate::domain::opencode_go::{asks_usage, says_no_plan, settle as settled, without_key, without_plan, Meter, Usage};
+use crate::domain::opencode_go::{asks_usage, says_no_plan, settle as settled, without_key, as_the_plan_says, Meter, Usage};
 use crate::infrastructure::clock_facts::parse_iso8601_with_offset;
 
 #[derive(Deserialize)]
@@ -63,8 +63,8 @@ pub fn settle(error: TurnError) -> Pin<Box<dyn Future<Output = TurnError> + Send
 }
 
 async fn settle_at(address: &str, key: Option<String>, error: TurnError, now_s: u64) -> TurnError {
-    let Some(key) = key else { return without_plan(error) };
-    let error = without_plan(without_key(error, &key));
+    let Some(key) = key else { return as_the_plan_says(error) };
+    let error = as_the_plan_says(without_key(error, &key));
     if !asks_usage(&error) {
         return error;
     }

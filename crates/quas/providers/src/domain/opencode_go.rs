@@ -43,12 +43,24 @@ pub fn says_no_plan(text: &str) -> bool {
     lower.contains("subscription") && lower.contains("required")
 }
 
-/// `error` as a failure without the plan: every model fails until there is one.
-pub fn without_plan(error: TurnError) -> TurnError {
-    if says_no_plan(&error.message) {
-        return TurnError { kind: ErrorKind::PlanExcluded, ..error };
-    }
-    error
+/// Whether `text` says that the plan no longer has the model: OpenCode's "Model glm-5 is not
+/// supported", which it sends as a 401 like a refused key, or Claude Code's words for a 404.
+fn says_no_such_model(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let words: Vec<&str> = lower.split_whitespace().collect();
+    let named = |end: &[&str]| words.windows(2 + end.len()).any(|w| w[0].trim_end_matches(':').ends_with("model") && w[2..].iter().zip(end).all(|(word, want)| word.starts_with(want)));
+    lower.contains("modelerror") || lower.contains("issue with the selected model") || named(&["is", "not", "supported"]) || named(&["not", "found"])
+}
+
+/// `error` as what its text says of the plan: there is none, so every model fails, or it lacks the
+/// turn's model, so only that one does.
+pub fn as_the_plan_says(error: TurnError) -> TurnError {
+    let kind = match &error.kind {
+        _ if says_no_plan(&error.message) => ErrorKind::PlanExcluded,
+        ErrorKind::Auth | ErrorKind::Denied | ErrorKind::Other if says_no_such_model(&error.message) => ErrorKind::NotEntitled,
+        kind => kind.clone(),
+    };
+    TurnError { kind, ..error }
 }
 
 /// Whether OpenCode refused `error`'s turn for where it came from. That stays so for a while.
@@ -164,9 +176,27 @@ mod tests {
         assert_eq!(settle(error, &Usage::NoPlan, NOW).kind, ErrorKind::PlanExcluded);
         let refused = TurnError::new(ErrorKind::Denied, "API Error: 403 An active OpenCode Go subscription is required to use OpenCode Go models.");
         assert!(!asks_usage(&refused));
-        assert_eq!(without_plan(refused).kind, ErrorKind::PlanExcluded);
+        assert_eq!(as_the_plan_says(refused).kind, ErrorKind::PlanExcluded);
         let other = TurnError::new(ErrorKind::Denied, "API Error: 403 not available in your region");
-        assert_eq!(without_plan(other.clone()), other);
+        assert_eq!(as_the_plan_says(other.clone()), other);
+    }
+
+    #[test]
+    fn a_model_that_left_the_plan_is_no_refused_key() {
+        let kind = |kind, text: &str| as_the_plan_says(TurnError::new(kind, text)).kind;
+        for text in [
+            r#"Failed to authenticate. API Error: 401 {"type":"error","error":{"type":"ModelError","message":"Model glm-5 is not supported"}}"#,
+            "API Error: 401 Model glm-5 is not supported",
+            "There's an issue with the selected model (glm-5). It may not exist or you may not have access to it.",
+            "API Error: 404 model: glm-5 not found",
+        ] {
+            assert_eq!(kind(ErrorKind::Auth, text), ErrorKind::NotEntitled, "{text}");
+            assert_eq!(kind(ErrorKind::Other, text), ErrorKind::NotEntitled, "{text}");
+            assert_eq!(kind(ErrorKind::Network, text), ErrorKind::Network);
+        }
+        for text in ["API Error: 401 Invalid API key.", "API Error: 400 this model does not take images: input is not supported", "file not found"] {
+            assert_eq!(kind(ErrorKind::Auth, text), ErrorKind::Auth, "{text}");
+        }
     }
 
     #[test]

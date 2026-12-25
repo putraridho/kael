@@ -145,7 +145,7 @@ cd your-project && kael-claude
 
 ### OpenCode Go
 
-[OpenCode's Go plan](https://opencode.ai/docs/go/) is a flat price a month for open coding models such as Kimi, MiniMax, Qwen and GLM. Kael runs them in the `claude` CLI (no Claude login needed), so tools, modes, workers and your own MCP servers work as on Claude.
+[OpenCode's Go plan](https://opencode.ai/docs/go/) is a flat price a month for open coding models such as Kimi, MiniMax, Qwen and GLM. Kael runs them in the `claude` CLI (no Claude login needed), so tools, modes and your own MCP servers work as on Claude. Its models can be workers, but don't lead them.
 
 1. Create an API key in [OpenCode's console](https://opencode.ai/console), in the workspace that has the Go plan. OpenCode's pay-as-you-go keys look the same and don't work here.
 2. Add `OPENCODE_API_KEY=<key>` to `~/.kael.env`.
@@ -169,7 +169,7 @@ DeepSeek without `dsh`, OpenCode Go, NanoGPT and Oathbreaker run in the `claude`
 - **What still goes to the service:** what you, your files and your commands put into the conversation, and the git user name that Claude Code tells every model. OpenCode Go also gets a random id for each conversation, which it asks for.
 - **Network:** Kael uses the proxy and the extra certificates (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY`, `NODE_EXTRA_CA_CERTS`) from your shell or your Claude Code settings, but not a SOCKS proxy or `NODE_TLS_REJECT_UNAUTHORIZED`.
 - **When these turns don't start:** your company's settings say where Claude Code sends its requests, or name a `no_proxy` without `127.0.0.1`, or your settings hold both `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN`. Kael says which it is.
-- **Claude workers of a DeepSeek or OpenCode Go turn** run on your own Claude plan or key, from the login or settings of Claude Code. A key that only your shell holds isn't passed on to them. If only your shell names your Claude's gateway or cloud, or the key for it, no Claude worker starts: put both in Claude Code's settings.
+- **Claude workers of a DeepSeek turn** run on your own Claude plan or key, from the login or settings of Claude Code. A key that only your shell holds isn't passed on to them. If only your shell names your Claude's gateway or cloud, or the key for it, no Claude worker starts: put both in Claude Code's settings.
 - **A `claude` that a command of the turn starts** talks to Kael too, by your own settings. If those name both a proxy and `NO_PROXY`, add `127.0.0.1` to `NO_PROXY`, or its requests go to the proxy unencrypted.
 
 ## Failover and verification

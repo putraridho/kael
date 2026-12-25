@@ -153,7 +153,7 @@ pub fn effect(provider: ProviderId, effort: Effort) -> String {
         ProviderId::DeepSeek => format!("reasoning effort {}", effort.deepseek_name()),
         ProviderId::Codex | ProviderId::Grok => format!("reasoning effort {}", effort.name()),
         ProviderId::Gemini => format!("thinking level {} when agy offers one", effort.name()),
-        ProviderId::OpenCodeGo => format!("thinking budget {} tokens when the model honours it", effort.thinking_tokens()),
+        ProviderId::OpenCodeGo => format!("reasoning effort {} when the model honours it", effort.name()),
         ProviderId::Oathbreaker | ProviderId::NanoGpt | ProviderId::Uncensored => format!("thinking budget {} tokens when the host honours it", effort.thinking_tokens()),
     }
 }

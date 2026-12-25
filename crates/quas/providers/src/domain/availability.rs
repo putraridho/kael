@@ -86,7 +86,7 @@ fn is_verified(provider: ProviderId) -> bool {
 
 impl Availability {
     /// The state in words. OpenCode Go is no program of its own, so it is never "not installed":
-    /// `claude` is missing or too old, as [`Availability::detail`] says.
+    /// `claude` is missing, as [`Availability::detail`] says.
     fn state_label(&self) -> &'static str {
         match (self.provider, self.state) {
             (ProviderId::OpenCodeGo, State::NotInstalled) => opencode_go::NOT_READY,

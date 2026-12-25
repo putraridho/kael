@@ -104,18 +104,11 @@ fn agy_oauth_token_stamp(home: Option<&str>) -> Option<(u64, u64, u32)> {
     Some((meta.len(), modified.0, modified.1))
 }
 
-/// What the answer for OpenCode Go hangs on, once there is a key: which key it is, since OpenCode
-/// was asked about it, and the `claude` file, since an update makes an old one new enough.
-fn opencode_go_stamp(lookup: &dyn Fn(&str) -> Option<String>) -> Option<(String, String)> {
-    let mark = super::opencode_go::mark_of_key(lookup)?;
-    let bin = lookup("CLAUDE_BIN").unwrap_or_else(|| "claude".to_string());
-    Some((mark, super::readiness_facts::cli_stamp(&bin)))
-}
-
 /// A number that changes when what a probe would find changes. `lookup` reads one setting.
 /// Whether a DeepSeek key exists matters (it decides that provider), its value does not and is
-/// never hashed; of an OpenCode key it is [`opencode_go_stamp`]. Includes the `agy` OAuth token file's existence, size, and mtime so
-/// logging out invalidates cached `Gemini: Ready` entries.
+/// never hashed; of an OpenCode key its mark is, since OpenCode was asked about that key. Includes the
+/// `agy` OAuth token file's existence, size, and mtime so logging out invalidates cached
+/// `Gemini: Ready` entries.
 pub fn fingerprint(lookup: &dyn Fn(&str) -> Option<String>) -> u64 {
     let mut h = DefaultHasher::new();
     "provider-readiness-v6".hash(&mut h);
@@ -125,7 +118,7 @@ pub fn fingerprint(lookup: &dyn Fn(&str) -> Option<String>) -> u64 {
     }
     agy_oauth_token_stamp(lookup("HOME").as_deref()).hash(&mut h);
     lookup("DEEPSEEK_API_KEY").is_some_and(|k| !k.trim().is_empty()).hash(&mut h);
-    opencode_go_stamp(lookup).hash(&mut h);
+    super::opencode_go::mark_of_key(lookup).hash(&mut h);
     lookup("XAI_API_KEY").is_some_and(|k| !k.trim().is_empty()).hash(&mut h);
     for host in kael_catalog::domain::uncensored::HOSTS {
         kael_catalog::domain::uncensored::key_of(*host, lookup).is_some().hash(&mut h);
@@ -267,30 +260,6 @@ mod tests {
             })
         };
         assert_ne!(with_agy(None), with_agy(Some("/usr/local/bin/agy")));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn an_updated_claude_is_asked_again_when_go_needs_its_version() {
-        use std::os::unix::fs::PermissionsExt;
-        let claude = kael_testkit::scratch_dir::scratch_dir("probecache-claude", "bin").join("claude");
-        let install = |text: &str| {
-            std::fs::write(&claude, text).unwrap();
-            std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
-        };
-        let bin = claude.to_string_lossy().into_owned();
-        let with_key = |key: Option<&str>| {
-            fingerprint(&|name| match name {
-                "OPENCODE_API_KEY" => key.map(String::from),
-                "CLAUDE_BIN" => Some(bin.clone()),
-                _ => None,
-            })
-        };
-        install("old");
-        let (keyed, keyless) = (with_key(Some("k")), with_key(None));
-        install("much newer");
-        assert_ne!(with_key(Some("k")), keyed);
-        assert_eq!(with_key(None), keyless, "nobody else waits for a new probe");
     }
 
     #[test]
