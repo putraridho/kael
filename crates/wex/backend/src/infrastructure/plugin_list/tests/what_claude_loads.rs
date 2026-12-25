@@ -299,13 +299,13 @@ fn a_plugin_among_the_skills_needs_one_of_any_marketplace() {
 /// FOUND with claude 2.1.358 (2026-12-25): `name@market@^1` is a need for `name@market`, and it loads.
 #[test]
 fn a_need_can_end_in_a_version() {
-    for needed in ["base@^1", "base@1.x", "base@skills-dir@^1", "base@skills-dir@latest"] {
+    for (needed, is_found) in [("base@^1", true), ("base@skills-dir@1.0", true), ("base@skills-dir@latest", true), ("base@1.0.0", false)] {
         let world = World::new();
         a_plugin(&world, ".claude/skills/base", r#"{"name":"base"}"#);
         a_plugin(&world, ".claude/skills/top", &serde_json::json!({"name": "top", "dependencies": [needed]}).to_string());
         let all = read(&world.sources());
         let top = all.plugins.iter().find(|listed| listed.name == "top").unwrap();
-        assert_eq!(state(top, Provider::Claude), Some(&State::Installed), "{needed}");
+        assert_eq!(state(top, Provider::Claude) == Some(&State::Installed), is_found, "{needed}");
     }
 }
 
@@ -330,4 +330,72 @@ fn an_odd_word_about_the_plugin_doesnt_stop_it() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// A repository names as many plugins and needs as it likes: the list doesn't wait for that.
+#[test]
+fn many_needs_do_not_make_the_list_wait() {
+    let world = World::new();
+    let needs = vec!["\"a\""; 16_000].join(",");
+    for at in 0..20 {
+        for folder in ["project/.claude/skills", ".claude/skills"] {
+            world.write(&format!("{folder}/p{at}/.claude-plugin/plugin.json"), &format!(r#"{{"name":"p{at}","dependencies":[{needs}]}}"#));
+        }
+    }
+    let on: Vec<String> = (0..4500).map(|at| format!("\"{at:x}@\":true")).collect();
+    world.write("project/.claude/settings.json", &format!(r#"{{"enabledPlugins":{{{}}}}}"#, on.join(",")));
+    let start = std::time::Instant::now();
+    let all = read(&world.sources());
+    assert!(start.elapsed() < std::time::Duration::from_secs(10), "{:?}", start.elapsed());
+    assert!(all.plugins.iter().filter_map(|listed| state(listed, Provider::Claude)).all(|state| *state != State::On));
+}
+
+/// FOUND with claude 2.1.358 (2026-12-25), each of them.
+#[test]
+fn a_mistake_in_a_part_of_the_manifest_stops_the_whole_plugin() {
+    let is_on = |more: &str| {
+        let world = World::new();
+        a_plugin(&world, ".claude/skills/demo", &format!(r#"{{"name":"demo",{more}}}"#));
+        state(&world.one(), Provider::Claude) == Some(&State::On)
+    };
+    for bad in [
+        r#""mcpServers":{"s":{}}"#, r#""mcpServers":{"s":{"command":5}}"#, r#""mcpServers":{"s":{"type":"zz","url":"u"}}"#, r#""mcpServers":"https://x/m.json""#, r#""mcpServers":["m.json"]"#, r#""mcpServers":[3]"#,
+        r#""hooks":"https://x/h.json""#, r#""hooks":["h.json"]"#, r#""hooks":[5]"#, r#""lspServers":"l.json""#, r#""lspServers":"https://x/l.json""#, r#""lspServers":{"s":{"command":"x"}}"#,
+        r#""commands":{"x":{"content":"a","source":"./a.md"}}"#, r#""commands":{"x":{"content":"a","description":5}}"#, r#""userConfig":{"a":5}"#, r#""userConfig":[]"#, r#""userConfig":{"a":{"type":"string"}}"#, r#""settings":[]"#,
+        r#""outputStyles":"s""#, r#""outputStyles":5"#, r#""themes":"t""#, r#""monitors":"m.json""#, r#""workflows":5"#, r#""channels":5"#, r#""experimental":{"monitors":5}"#,
+    ] {
+        assert!(!is_on(bad), "{bad}");
+    }
+    for good in [r#""mcpServers":{"s":{"command":"c"},"t":{"type":"http","url":"u"}}"#, r#""mcpServers":"https://x/m.mcpb""#, r#""hooks":["./h.json",{"Stop":[]}]"#, r#""lspServers":{"s":{"command":"x","extensionToLanguage":{".a":"a"}}}"#, r#""userConfig":{"a":{"type":"string","title":"t","description":"d"}}"#, r#""experimental":5"#, r#""outputStyles":"./s""#] {
+        assert!(is_on(good), "{good}");
+    }
+    for name in ["a\u{7}b", "a\\b", "a b"] {
+        let world = World::new();
+        a_plugin(&world, ".claude/skills/demo", &serde_json::json!({"name": name}).to_string());
+        assert_ne!(state(&world.one(), Provider::Claude), Some(&State::On), "{name:?}");
+    }
+}
+
+#[test]
+fn a_skill_in_the_usual_folder_that_is_named_again_goes_by_its_folder() {
+    let world = World::new();
+    a_plugin(&world, ".claude/skills/demo", r#"{"name":"demo","skills":["./skills/s1"]}"#);
+    world.write(".claude/skills/demo/skills/s1/SKILL.md", "---\nname: other\n---\nx");
+    assert_eq!(parts(&world.one(), Provider::Claude).skills, ["s1"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_marketplace_with_an_odd_name_or_a_folder_that_leads_out_of_it_brings_nothing() {
+    for name in ["", "my market"] {
+        let world = World::new();
+        in_a_folder_market(&world, &serde_json::json!({"name": "demo", "source": "./demo"}));
+        world.write("markets/market/.claude-plugin/marketplace.json", &serde_json::json!({"name": name, "owner": {"name": "me"}, "plugins": [{"name": "demo", "source": "./demo"}]}).to_string());
+        assert!(matches!(state(&world.one(), Provider::Claude), Some(State::Broken(why)) if why.contains("can't read the marketplace")), "{name:?}");
+    }
+    let world = World::new();
+    in_a_folder_market(&world, &serde_json::json!({"name": "demo", "source": "./out"}));
+    demo(&world.at("elsewhere"));
+    std::os::unix::fs::symlink(world.at("elsewhere"), world.at("markets/market/out")).unwrap();
+    assert!(matches!(state(&world.one(), Provider::Claude), Some(State::Broken(why)) if why.contains("outside of itself")));
 }
