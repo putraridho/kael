@@ -94,9 +94,10 @@ esac
 # A worker that grills a piece says the next line of the scenario's `verdicts`, or accepts it.
 case "$prompt" in
   *'WORKERPIECE '*'VERDICT: ACCEPT'*)
-    # Two workers may grill at once: each takes the next line of its own.
+    # Two workers may grill at once: each takes the next line of its own. The shell makes the file
+    # only where there is none; Ubuntu 26.04's `mkdir` can tell two at once that they made a folder.
     nth=1
-    until mkdir "$FAKE_PIDS/grill-$nth" 2> /dev/null; do nth=$((nth + 1)); done
+    until (set -C && : > "$FAKE_PIDS/grill-$nth") 2> /dev/null; do nth=$((nth + 1)); done
     verdict=$(sed -n "${nth}p" "$FAKE_PIDS/verdicts" 2> /dev/null)
     printf 'grilled\n' >> "$FAKE_PIDS/grills"
     left=$(cat "$FAKE_PIDS/grill-seconds" 2> /dev/null || echo 0)
