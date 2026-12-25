@@ -164,6 +164,7 @@ fn tidy(bytes: &[u8], cut: &mut bool) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     fn go(command: &str) -> Ran {
         run(command, Path::new("."), &|| false, &mut |_| {})
     }
