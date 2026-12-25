@@ -215,7 +215,7 @@ fn rename_alone_names_the_session_from_the_whole_chat(w: &World) -> R {
     wait_prompt(&mut p, 5, "the prompt")?;
     std::fs::write(path_in(&w.pids, "renaming-slow"), "")?;
     p.send("/rename\r")?;
-    p.expect("naming this session from the whole chat", 5, "word that it is at it")?;
+    p.expect("naming this session from what is answered so far", 5, "word that it is at it")?;
     p.send("hello there\r")?;
     p.expect("now called \u{201c}Fake title of it all\u{201d} (it was \u{201c}parser work\u{201d})", 10, "the new name with the old one")?;
     p.expect(ANSWER, 20, "the answer to a message sent meanwhile")?;

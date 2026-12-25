@@ -539,7 +539,7 @@ fn a_name_that_comes_while_the_chat_is_compacted_is_saved(w: &World) -> R {
     p.expect("compacted 1 turn", 15, "the end of the compaction")?;
     wait_prompt(&mut p, 5, "the prompt")?;
     p.send("/rename\r")?;
-    p.expect("you compacted the chat and sent no message since", 5, "why there is nothing to name it from")?;
+    p.expect("nothing is answered since you compacted the chat", 5, "why there is nothing to name it from")?;
     quit_with_ctrl_d(&mut p)?;
     drop(p);
     let mut q = Pty::new(w, &[&w.repo], "rename-auto-compact-2")?;
