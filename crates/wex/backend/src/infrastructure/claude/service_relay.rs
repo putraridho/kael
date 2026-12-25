@@ -186,7 +186,7 @@ async fn relay(State(services): State<Services>, request: Request) -> Response {
     let (parts, body) = request.into_parts();
     let body = to_bytes(body, LARGEST_BODY).await;
     let Some((service, http)) = service_of(&services, &parts.headers) else {
-        return stopped("it came with another login or key", "A script around `claude` or your company's settings can cause that, or its turn is over.");
+        return stopped("it came with another login or key", "A script around `claude` or your company's settings can cause that.\nSo can a program that goes on after its turn.");
     };
     if !is_known(&parts.method, parts.uri.path()) {
         return refused(StatusCode::NOT_FOUND, "Kael passes on only requests to a model");
