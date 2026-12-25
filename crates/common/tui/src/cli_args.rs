@@ -314,6 +314,9 @@ A provider is used only if it is installed and logged in (or has its key), is no
 cooling down after a usage limit, and its billing is allowed. When a turn hits a limit
 or fails, the next best model gets the same prompt; the failed attempt's output is
 never shown as an answer. Security work never goes to DeepSeek, Grok or OpenCode Go.
+After security work in a conversation, Kael does not pick OpenCode Go by itself for the
+rest of it. If you pick it with /model, it gets what was said and done before, the
+security work included (a long history whole, as a file), and Kael says so once first.
 
 ENVIRONMENT (each may also be a KEY=VALUE line in ~/.kael.env):
   TYPESAFE_API_KEY | JEV_API_KEY   the Jev key (optional: without one, local rules route)
