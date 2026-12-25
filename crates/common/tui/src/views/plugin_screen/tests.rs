@@ -236,7 +236,7 @@ fn plugin_at(name: &str) -> Listed {
 fn asks(commands: usize) -> Listed {
     let parts = Parts { hooks: (0..commands).map(|n| hook("Stop", &format!("command {n}"))).collect(), programs: vec![Program { kind: "monitors", name: "log".into(), entry: json!({"name": "log", "command": "tail -f log"}) }], ..Parts::default() };
     let files = Files { folder: "/x".into(), parts };
-    let yes = Yeses::of(None, std::path::Path::new("/x")).to(For::ThisProject, Provider::Claude, "demo@market", Some(&files));
+    let yes = Yeses::of(None, std::path::Path::new("/x")).to(For::ThisProject, Provider::Claude, "demo@market", Some(&files), false);
     assert!(yes.is_some());
     let waits = Some(Waits { why: Why::Project, yes, hooks: vec![] });
     plugin("demo", Place::Project, vec![Held { waits, files: Some(files), ..held(Provider::Claude, State::NeedsYes("this project turns it on".into())) }])

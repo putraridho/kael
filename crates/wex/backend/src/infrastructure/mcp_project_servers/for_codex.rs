@@ -219,14 +219,14 @@ fn sets_below(project: &Value, own: &Value) -> bool {
     project.iter().any(|(key, value)| own.get(key).is_none_or(|own| sets_below(value, own)))
 }
 
-const FIX_ROLE: &str = "Move its servers to .codex/config.toml, then /mcp approve";
+const FIX_ROLE: &str = "Move them to the top of .codex/config.toml, then /mcp approve, or /plugins for a plugin";
 
-/// Why the `.codex` folder in `folder` brings servers besides those of its config's
-/// `mcp_servers`, if it does: a profile, or a role with a config of its own.
+/// Why the `.codex` folder in `folder` brings servers or plugins besides those of its config's
+/// `mcp_servers` and `plugins`, if it does: a profile, or a role with a config of its own.
 pub(super) fn servers_besides(folder: &Path, config: &toml::Table) -> Found {
     let codex = folder.join(".codex");
-    if config.iter().any(|(key, value)| key != "mcp_servers" && names_servers(value)) {
-        return Some((format!("{} brings MCP servers outside mcp_servers", codex.join("config.toml").display()), FIX_ROLE));
+    if config.iter().any(|(key, value)| key != "mcp_servers" && names_some(value)) {
+        return Some((format!("{} brings MCP servers or plugins in a profile or a role", codex.join("config.toml").display()), FIX_ROLE));
     }
     let mut roles = match files::below(&codex.join("agents"), ".toml") {
         Ok(found) => found,
@@ -245,16 +245,16 @@ pub(super) fn servers_besides(folder: &Path, config: &toml::Table) -> Found {
         let role = files::text(&file).and_then(|text| text.unwrap_or_default().parse::<toml::Table>().map_err(|_| format!("{} is not valid TOML", file.display())));
         match role {
             Err(why) => Some((why, super::FIX_FILE)),
-            Ok(role) => names_servers(&toml::Value::Table(role)).then(|| (format!("the role {} brings MCP servers of its own", file.display()), FIX_ROLE)),
+            Ok(role) => names_some(&toml::Value::Table(role)).then(|| (format!("the role {} brings MCP servers or plugins of its own", file.display()), FIX_ROLE)),
         }
     })
 }
 
-/// Whether there is an `mcp_servers` anywhere in `value`.
-fn names_servers(value: &toml::Value) -> bool {
+/// Whether there is an `mcp_servers` or a `plugins` anywhere in `value`.
+fn names_some(value: &toml::Value) -> bool {
     match value {
-        toml::Value::Table(table) => table.iter().any(|(key, value)| key == "mcp_servers" || names_servers(value)),
-        toml::Value::Array(values) => values.iter().any(names_servers),
+        toml::Value::Table(table) => table.iter().any(|(key, value)| ["mcp_servers", "plugins"].contains(&key.as_str()) || names_some(value)),
+        toml::Value::Array(values) => values.iter().any(names_some),
         _ => false,
     }
 }

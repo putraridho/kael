@@ -55,8 +55,9 @@ pub(in crate::infrastructure) struct Claudes {
     /// Those that a file of the project, or a folder added to the turn, turns on while the person
     /// doesn't have them on. A yes to the project's settings is none to these.
     pub(in crate::infrastructure) asked: BTreeSet<String>,
-    /// Those that the project turns on too, and the person did for this project themselves.
-    pub(in crate::infrastructure) on_here: BTreeSet<String>,
+    /// What the person's own local settings switch where Claude Code may not see that it is theirs:
+    /// one that the project turns on too, or one that only another folder's file says.
+    pub(in crate::infrastructure) here: Switches,
     /// Those that the person turned off, for all projects or this one.
     pub(super) turned_off: BTreeSet<String>,
     /// Those that a file which cannot be read may turn on: all that are installed and not on.
@@ -138,7 +139,10 @@ impl Sources {
         let is_theirs = |id: &String| mine.get(id) == Some(&true) || own_skills.contains(id) && mine.get(id) != Some(&false);
         let turned_on = || shared.iter().chain(&local).chain(&added).filter(|(_, on)| **on).map(|(id, _)| id);
         found.asked = turned_on().filter(|id| !is_theirs(id)).cloned().collect();
-        found.on_here = turned_on().filter(|id| theirs.get(*id) == Some(&true)).cloned().collect();
+        let [_, nearest] = settings_files(&self.dir);
+        let nearest = switches(&settings(&nearest, false).ok().flatten().unwrap_or_default());
+        let on_too: BTreeSet<&String> = turned_on().collect();
+        found.here = theirs.iter().filter(|(id, on)| **on && on_too.contains(id) || nearest.get(*id) != Some(on)).map(|(id, on)| (id.clone(), *on)).collect();
         found.turned_off = mine.iter().filter(|(_, on)| !**on).map(|(id, _)| id.clone()).collect();
         let (mut nameless, mut projects) = (Vec::new(), Vec::new());
         for (id, folder) in self.skills_of_the_project().iter().flat_map(|skills| in_skills(skills)) {

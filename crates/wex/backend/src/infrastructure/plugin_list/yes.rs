@@ -13,12 +13,15 @@ use crate::infrastructure::mcp_list::Provider;
 use crate::infrastructure::mcp_project_servers::{folders_of_the_repository, real_dir};
 
 /// `where<TAB>provider<TAB>"id"<TAB>mark of what it runs`, a line for each yes. `where` is a
-/// project's folder, or `*` for every project.
+/// project's folder, or `*` for every project. The mark starts with [`WHILE_OFF`] where the person
+/// had the plugin off themselves.
 fn file(user: &Path) -> PathBuf {
     user.join("plugins-approved")
 }
 
 const EVERYWHERE: &str = "*";
+/// A yes without it is none once the person has turned the plugin off.
+const WHILE_OFF: &str = "off:";
 
 /// Whether the yes to a plugin is for one project, because its files turn the plugin on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +36,8 @@ pub struct Yes {
     key: String,
     mark: String,
     pub given_for: For,
+    /// Every key under which a yes to the plugin counts here.
+    counts: Vec<String>,
 }
 
 impl Yes {
@@ -99,12 +104,19 @@ impl Yeses {
         folders.iter().map(String::as_str).chain(everywhere)
     }
 
-    pub(super) fn answer(&self, given_for: For, provider: Provider, id: &str, files: Option<&Files>) -> Answer {
-        let keys: Vec<String> = self.places(given_for, id).map(|at| key(at, provider, id)).collect();
+    fn keys(&self, given_for: For, provider: Provider, id: &str) -> Vec<String> {
+        self.places(given_for, id).map(|at| key(at, provider, id)).collect()
+    }
+
+    /// `is_off`: the person turned the plugin off themselves, after which only a yes to one that
+    /// was off counts.
+    pub(super) fn answer(&self, given_for: For, provider: Provider, id: &str, files: Option<&Files>, is_off: bool) -> Answer {
+        let keys = self.keys(given_for, provider, id);
         let mark = files.filter(|files| files.parts.unread.is_empty()).map(|files| files.parts.mark());
-        let to_this = mark.and_then(|mark| keys.iter().map(|key| (key.clone(), mark.clone())).find(|yes| self.given.contains(yes)));
+        let marks = mark.iter().filter(|_| !is_off).cloned().chain(mark.iter().map(|mark| format!("{WHILE_OFF}{mark}")));
+        let to_this = marks.flat_map(|mark| keys.iter().map(move |key| (key.clone(), mark.clone()))).find(|yes| self.given.contains(yes));
         match to_this {
-            Some((key, mark)) => Answer::Yes(Yes { key, mark, given_for }),
+            Some((key, mark)) => Answer::Yes(Yes { key, mark, given_for, counts: keys }),
             None if self.given.iter().any(|(known, _)| keys.contains(known)) => Answer::Changed,
             None => Answer::Never,
         }
@@ -112,10 +124,11 @@ impl Yeses {
 
     /// The yes to a plugin with these files; `None` when it can't be told what it runs, or the
     /// folder's name cannot be kept.
-    pub fn to(&self, given_for: For, provider: Provider, id: &str, files: Option<&Files>) -> Option<Yes> {
+    pub fn to(&self, given_for: For, provider: Provider, id: &str, files: Option<&Files>, is_off: bool) -> Option<Yes> {
         let parts = &files?.parts;
-        let at = self.places(given_for, id).next()?;
-        parts.unread.is_empty().then(|| Yes { key: key(at, provider, id), mark: parts.mark(), given_for })
+        let counts = self.keys(given_for, provider, id);
+        let key = counts.first()?.clone();
+        parts.unread.is_empty().then(|| Yes { key, mark: format!("{}{}", if is_off { WHILE_OFF } else { "" }, parts.mark()), given_for, counts })
     }
 
     /// The ids of the provider's plugins that ever got a yes that counts here.
@@ -139,7 +152,33 @@ pub fn keep(user: &Path, yes: &Yes) -> Result<(), String> {
     change(user, |given| given.extend([(yes.key.clone(), yes.mark.clone())]))
 }
 
-/// Take back every yes to the plugin of `yes`, also those to what it ran before.
+/// Take back every yes to the plugin of `yes` that counts where it does, also those to what it ran
+/// before.
 pub fn take_back(user: &Path, yes: &Yes) -> Result<(), String> {
-    change(user, |given| given.retain(|(key, _)| *key != yes.key))
+    change(user, |given| given.retain(|(key, _)| !yes.counts.contains(key)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::infrastructure::plugin_list::Parts;
+    use kael_testkit::temp_folder::Dir;
+
+    #[test]
+    fn a_yes_taken_back_counts_nowhere_that_it_did() {
+        let world = Dir::new();
+        let (user, main, tree) = (world.path().join("kael"), world.path().join("main"), world.path().join("tree"));
+        std::fs::create_dir_all(main.join(".git/worktrees/tree")).unwrap();
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::write(tree.join(".git"), format!("gitdir: {}\n", main.join(".git/worktrees/tree").display())).unwrap();
+        std::fs::write(main.join(".git/worktrees/tree/gitdir"), format!("{}\n", tree.join(".git").display())).unwrap();
+        let files = Files { folder: "/x".into(), parts: Parts::default() };
+        let answer = |dir: &Path| Yeses::of(Some(&user), dir).answer(For::ThisProject, Provider::Claude, "p@m", Some(&files), false);
+        for dir in [&tree, &main] {
+            keep(&user, &Yeses::of(Some(&user), dir).to(For::ThisProject, Provider::Claude, "p@m", Some(&files), false).unwrap()).unwrap();
+        }
+        let Answer::Yes(yes) = answer(&tree) else { panic!("there is none") };
+        take_back(&user, &yes).unwrap();
+        assert_eq!((answer(&tree), answer(&main)), (Answer::Never, Answer::Never));
+    }
 }

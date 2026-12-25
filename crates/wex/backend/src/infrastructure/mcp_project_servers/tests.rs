@@ -189,6 +189,7 @@ fn a_file_whose_servers_cannot_be_told_keeps_the_providers_settings_out() {
     assert!(codex(config, "not = [valid").unwrap().ends_with("is not valid TOML"));
     assert!(codex(config, "mcp_servers = 1").is_some());
     assert!(codex(config, "[profiles.p.mcp_servers.x]\ncommand = 'x'").is_some());
+    assert!(codex(config, "[profiles.p.plugins.'x@m']\nenabled = true").is_some());
     assert!(codex("project/.codex/agents/deep/role.toml", "[\"mcp\\u005fservers\".x]\ncommand = 'x'").unwrap().contains("the role"));
     assert_eq!(codex("project/.codex/agents/role.toml", "developer_instructions = 'mcp_servers'"), None);
     w.write("project/roles/a.toml", "[mcp_servers.x]\ncommand = 'x'");

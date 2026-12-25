@@ -77,14 +77,15 @@ impl Sources {
         let Some(files) = files else { return State::Broken(if of_project.is_some() { NOT_HERE } else { GONE }.into()).into() };
         let given_for = if of_project.is_some() { For::ThisProject } else { For::Everywhere };
         let can_be_read = files.parts.unread.is_empty();
-        let why = match self.yeses.answer(given_for, provider, id, Some(files)) {
+        let is_off = of_project == Some(Of::TurnedOff);
+        let why = match self.yeses.answer(given_for, provider, id, Some(files), is_off) {
             Answer::Yes(yes) => return Stands { state: on, waits: None, given: Some(yes) },
             Answer::Never if of_project.is_none() => return on.into(),
             _ if !can_be_read => Why::Unclear,
             Answer::Changed => Why::Changed,
             Answer::Never => Why::Project,
         };
-        let yes = self.yeses.to(given_for, provider, id, Some(files));
+        let yes = self.yeses.to(given_for, provider, id, Some(files), is_off);
         let state = if matches!(of_project, Some(Of::TurnedOff | Of::StartsOff)) { State::Off } else { State::NeedsYes(reason(why, yes.is_some())) };
         Stands { state, waits: Some(Waits { why, yes, hooks: Vec::new() }), given: None }
     }
@@ -291,7 +292,7 @@ impl Reading<'_> {
                     Stands { waits: Some(waits), .. } => Stands { waits: Some(Waits { hooks, ..waits }), ..stands },
                     Stands { state: State::On | State::Installed, .. } if hooks.iter().any(|hook| !approved.contains(&&hook.key)) => {
                         let given_for = if of_project.is_some() { For::ThisProject } else { For::Everywhere };
-                        let yes = from.yeses.to(given_for, Provider::Codex, id, files);
+                        let yes = from.yeses.to(given_for, Provider::Codex, id, files, of_project == Some(Of::TurnedOff));
                         Stands { state: State::NeedsYes(reason(Why::Hooks, yes.is_some())), waits: Some(Waits { why: Why::Hooks, yes, hooks }), given: stands.given }
                     }
                     stands => stands,

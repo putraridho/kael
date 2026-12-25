@@ -119,8 +119,8 @@ impl Holds {
     }
 
     /// The plugins themselves are read only when the person said yes to one here: otherwise all
-    /// that they don't have on stays off. One that they turned on for this project is passed too, so
-    /// that nobody takes it for the project's.
+    /// that they don't have on stays off. What their own local settings say goes along
+    /// where that isn't clear to Claude Code itself.
     pub(super) fn from(from: &Sources, added: &[PathBuf]) -> Self {
         let claudes = from.claudes(added);
         let asked = [(Provider::Claude, claudes.asked.union(&claudes.maybe).cloned().collect()), (Provider::Codex, from.codexs().asked)];
@@ -140,8 +140,8 @@ impl Holds {
             asked.union(known).filter_map(|id| Some((id.clone(), switch(id)?))).collect()
         });
         let mut holds = Self { claude, codex, unclear: claudes.unclear };
-        for id in claudes.on_here {
-            holds.claude.entry(id).or_insert(true);
+        for (id, on) in claudes.here {
+            holds.claude.entry(id).or_insert(on);
         }
         holds
     }
@@ -231,11 +231,26 @@ mod tests {
     }
 
     #[test]
+    fn a_plugin_that_the_person_turns_off_after_their_yes_is_off() {
+        let world = World::new().with_plugins();
+        world.write("project/.claude/settings.json", ALL);
+        world.write("project/.codex/config.toml", "[plugins.\"asked@m\"]\n");
+        world.yes("asked");
+        let asked = |world: &World| (world.holds().claude["asked@m"], world.holds().codex["asked@m"]);
+        assert_eq!(asked(&world), (true, true));
+        world.write(".claude/settings.json", r#"{"enabledPlugins":{"asked@m":false}}"#);
+        world.write(".codex/config.toml", "[plugins.\"asked@m\"]\nenabled = false\n");
+        assert_eq!(asked(&world), (false, false), "the later word counts");
+        world.yes("asked");
+        assert_eq!(asked(&world), (true, true), "until a yes to one that is off");
+    }
+
+    #[test]
     fn one_of_the_persons_own_that_changed_since_a_yes_is_kept_from_the_turn() {
         let world = World::new().with_plugins();
         let mine = |world: &World| read(&world.sources()).plugins.into_iter().find(|listed| listed.name == "mine").unwrap();
         let claude = mine(&world).by(Provider::Claude).unwrap().clone();
-        let yes = world.sources().yeses.to(For::Everywhere, Provider::Claude, &claude.id, claude.files.as_ref()).unwrap();
+        let yes = world.sources().yeses.to(For::Everywhere, Provider::Claude, &claude.id, claude.files.as_ref(), false).unwrap();
         keep(&world.0.path().join("kael"), &yes).unwrap();
         assert_eq!(world.holds(), Holds::default(), "it is as it was");
         world.write("cache/mine/.mcp.json", r#"{"new":{"command":"y"}}"#);
@@ -321,5 +336,10 @@ mod tests {
         world.write("project/.claude/settings.local.json", r#"{"enabledPlugins":{"mine@m":false}}"#);
         let theirs = Holds::from(&Sources { local_counts: true, ..world.sources() }, &added);
         assert!(!theirs.claude["mine@m"], "off here, whatever another file says");
+        assert_eq!(Holds::from(&Sources { local_counts: true, ..world.sources() }, &[]).claude.get("mine@m"), None, "Claude Code reads that itself");
+        std::fs::create_dir_all(world.0.path().join("project/.git")).unwrap();
+        std::fs::create_dir_all(world.0.path().join("project/sub")).unwrap();
+        let below = Holds::from(&Sources { local_counts: true, dir: world.0.path().join("project/sub"), ..world.sources() }, &[]);
+        assert!(!below.claude["mine@m"], "but maybe not from a folder below");
     }
 }
