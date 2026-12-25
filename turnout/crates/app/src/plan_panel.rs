@@ -46,7 +46,7 @@ pub(crate) struct Presses {
     /// When the AI's change last moved the rows.
     pub moved_ms: u64,
     /// When the person last changed the plan: what moves right after that was moved by them.
-    own_ms: u64,
+    pub own_ms: u64,
     /// The step moved last.
     last_move: Option<Moved>,
 }
