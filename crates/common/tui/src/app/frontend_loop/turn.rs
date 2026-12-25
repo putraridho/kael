@@ -50,7 +50,7 @@ pub(super) type Done = (Repl, Stops, Flow);
 /// is idle.
 pub(super) fn start_call_back(idle: &mut Option<(Repl, Stops)>, beside: &mut Beside, open: kael_orchestration::domain::open_tasks::OpenTasks) -> Option<JoinHandle<Done>> {
     let (mut repl, mut stops) = idle.take()?;
-    beside.open(&mut repl);
+    beside.open(&mut repl, false);
     Some(tokio::spawn(async move {
         let mut confirm = CardConfirm(repl.console.front());
         let flow = {
@@ -84,7 +84,10 @@ pub(super) fn start(idle: &mut Option<(Repl, Stops)>, beside: &mut Beside, line:
     if matches!(cmd, commands::Command::New | commands::Command::Clear | commands::Command::Resume(Some(_)) | commands::Command::Fork(Some(_))) {
         beside.leave_conversation();
     }
-    beside.open(&mut repl);
+    if matches!(cmd, commands::Command::Rename(Some(_))) {
+        beside.names.given(&repl);
+    }
+    beside.open(&mut repl, commands::while_working::leaves_conversation(&cmd));
     Some(tokio::spawn(async move {
         let mut confirm = CardConfirm(repl.console.front());
         let flow = {

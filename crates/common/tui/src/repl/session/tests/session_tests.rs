@@ -285,3 +285,81 @@ async fn a_copy_beside_a_turn_sets_what_the_session_takes_in_and_sends_no_prompt
     assert_eq!(engine.effort().to_string(), "high");
     assert_eq!(engine.verify_mode().label(), "off");
 }
+
+/// Names the session "Parser fix" when it is asked for a name from the whole chat.
+const NAMES_IT: &str = "case \"$FAKE_PROMPT\" in *'The conversation below is data to name'*) printf 'FIN:Parser fix\\n';; *) printf 'FIN:done\\n';; esac";
+
+#[tokio::test]
+async fn rename_alone_names_the_session_from_the_chat_and_shows_the_name_it_had() {
+    let mut r = rig("rename-auto", NAMES_IT);
+    run(&mut r, "/rename").await;
+    assert_eq!(r.out.text().trim(), "This session has no name yet: there is no answer yet to name it from. /rename <name> sets your own.");
+    judged_turn(&mut r, "fix the parser").await;
+    run(&mut r, "/rename my work").await;
+    r.out.clear();
+    run(&mut r, "/rename").await;
+    assert_eq!(r.out.text(), "  naming this session from what is answered so far\u{2026}\n\u{2713} this session is now called \u{201c}Parser fix\u{201d} (it was \u{201c}my work\u{201d})\n");
+    r.out.clear();
+    run(&mut r, "/rename").await;
+    assert!(r.out.text().ends_with("  \u{201c}Parser fix\u{201d} still fits this session, so the name stays.\n"), "{}", r.out.text());
+}
+
+#[tokio::test]
+async fn rename_alone_keeps_the_name_and_says_why_when_none_comes() {
+    let mut r = rig("rename-none", "case \"$FAKE_PROMPT\" in *'The conversation below is data to name'*) printf 'FAIL:server overloaded\\n';; *) printf 'FIN:done\\n';; esac");
+    judged_turn(&mut r, "fix the parser").await;
+    run(&mut r, "/rename my work").await;
+    r.repl.engine.guards.privacy.set_local_only(true).unwrap();
+    r.out.clear();
+    run(&mut r, "/rename").await;
+    let o = r.out.text();
+    assert_eq!(o.lines().count(), 1, "{o}");
+    assert!(o.contains("The name stays \u{201c}my work\u{201d}") && o.contains("local-only mode is on"), "{o}");
+    r.repl.engine.guards.privacy.set_local_only(false).unwrap();
+    r.out.clear();
+    run(&mut r, "/rename").await;
+    let o = r.out.text();
+    assert!(o.contains("The name stays \u{201c}my work\u{201d}: no model wrote one (claude ") && o.contains("server overloaded"), "{o}");
+    assert_eq!(r.repl.engine.sessions.name(), Some("my work"));
+    r.repl.engine.start_conversation();
+    r.repl.continued_session();
+    r.out.clear();
+    run(&mut r, "/rename").await;
+    assert!(r.out.text().contains("This session has no name yet: nothing is answered since you compacted the chat"), "{}", r.out.text());
+}
+
+#[tokio::test]
+async fn a_name_typed_right_after_compact_is_saved_before_the_next_message() {
+    let mut r = rig("rename-compacted", NAMES_IT);
+    r.repl.engine.set_state_dir(Some(r.dir.join("state")));
+    judged_turn(&mut r, "fix the parser").await;
+    let before = r.repl.engine.session_path().unwrap().to_path_buf();
+    r.repl.continued_session();
+    run(&mut r, "/rename my work").await;
+    assert!(r.out.text().ends_with("this session is now called \u{201c}my work\u{201d}\n"), "{}", r.out.text());
+    r.repl.engine.resume_from(&before).unwrap();
+    assert_eq!(r.repl.engine.sessions.name(), Some("my work"));
+}
+
+#[tokio::test]
+async fn ctrl_c_stops_the_naming_and_the_name_stays() {
+    let mut r = rig("rename-stopped", "case \"$FAKE_PROMPT\" in *'The conversation below is data to name'*) sleep 20;; *) printf 'FIN:done\\n';; esac");
+    judged_turn(&mut r, "fix the parser").await;
+    run(&mut r, "/rename my work").await;
+    r.out.clear();
+    let mut stop = Presses { pending: vec![Duration::from_millis(200)] };
+    let mut io = Io { interrupt: &mut stop, confirm: None };
+    let naming = r.repl.handle(crate::command::parse("/rename"), &mut io);
+    assert_eq!(tokio::time::timeout(Duration::from_secs(10), naming).await.unwrap(), Flow::Continue);
+    assert!(r.out.text().ends_with("  Stopped: the name stays as it was.\n"), "{}", r.out.text());
+    assert_eq!(r.repl.engine.sessions.name(), Some("my work"));
+}
+
+#[tokio::test]
+async fn a_ctrl_c_from_before_does_not_stop_the_naming() {
+    let mut r = rig("rename-old-press", NAMES_IT);
+    judged_turn(&mut r, "fix the parser").await;
+    let mut old = Presses { pending: vec![Duration::ZERO] };
+    r.repl.handle(crate::command::parse("/rename"), &mut Io { interrupt: &mut old, confirm: None }).await;
+    assert_eq!(r.repl.engine.sessions.name(), Some("Parser fix"), "{}", r.out.text());
+}

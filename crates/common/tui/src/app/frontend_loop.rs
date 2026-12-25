@@ -29,6 +29,7 @@ pub(crate) mod agents;
 mod beside;
 mod call_back;
 mod desk;
+mod names;
 mod signal;
 pub(crate) mod status;
 mod tty_io;
@@ -205,7 +206,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
             }
         }
         if let Some((repl, _)) = idle.as_mut().filter(|_| !beside.is_open()) {
-            beside.take_name(&mut app, repl);
+            beside.take_names(&mut app, repl);
             repl.engine.runtime.absorb_late();
             repl.console.flush_notices();
             hooks = Some(repl.engine.hooks().clone());
@@ -390,8 +391,11 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                         if std::mem::take(&mut app.stopping_all) {
                             app.notice = None;
                         }
+                        if repl.take_rename_asked() {
+                            beside.names.rename(&repl);
+                        }
                         if repl.take_naming_due() && !app.quit_after_turn && flow_code.is_none() {
-                            beside.name(&repl);
+                            beside.names.name(&repl);
                         }
                         workers_read = None;
                         read_workers(&mut app, state_dir.as_deref(), &project, last_input);
@@ -450,7 +454,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
         }
     };
 
-    beside.end().await;
+    let unnamed = beside.end().await;
     if status.is_some() {
         screen.raw(&status_clear());
     }
@@ -474,6 +478,9 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
     }
     if let Some(text) = call_back::on_quit(&app, state_dir.as_deref(), cut_off) {
         eprintln!("  {text}");
+    }
+    if unnamed {
+        eprintln!("  Kael quit before the new name came, so the chat keeps its name.");
     }
     if let Some((mut repl, _)) = idle {
         if app.mode != repl.engine.mode() {

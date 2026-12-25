@@ -261,6 +261,7 @@ mod tests {
             ("/prov", Some("ider")),
             ("/provider", Some(" auto|off")),
             ("/", Some("agents")),
+            ("/rename ", Some("[your own name, or Enter to name it from the chat]")),
             ("/new", None),
             ("/new ", None),
             ("/model co", None),

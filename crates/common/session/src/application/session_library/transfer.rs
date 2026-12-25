@@ -71,10 +71,7 @@ pub fn adopt(store: &dyn SessionStore, _host: &dyn Host, state_dir: &Path, proje
 /// The same dialogue with no provider CLI session ids and nobody marked as caught up, so
 /// the first turn on any provider is handed the whole conversation.
 fn strip_cli_ids(old: Sessions) -> Sessions {
-    let mut fresh = Sessions::new();
+    let mut fresh = old.forked(old.turns());
     fresh.set_name(old.name());
-    for turn in old.log() {
-        fresh.push_unseen(turn.clone());
-    }
     fresh
 }
