@@ -13,7 +13,7 @@ pub struct CompleteCtx {
     pub changed_files: Vec<String>,
     /// The skills `/skill` may name.
     pub skills: Vec<SkillChoice>,
-    /// The MCP servers that `/mcp remove` can take out.
+    /// The MCP servers that `/mcp edit` and `/mcp remove` can change.
     pub mcp_servers: Vec<String>,
     /// Those that can be signed in to.
     pub mcp_logins: Vec<String>,
@@ -62,7 +62,7 @@ fn arg_choices(command: &str, ctx: &CompleteCtx) -> Vec<String> {
         "/mode" => vec!["ask", "edit", "plan", "auto"],
         "/effort" => vec!["default", "auto", "low", "medium", "high"],
         "/providers" => ["refresh", "probe"].into_iter().chain(kael_shared::ALL_PROVIDERS.iter().map(|p| p.as_str())).collect(),
-        "/mcp" => vec!["list", "login", "add", "remove", "approve", "reload"],
+        "/mcp" => vec!["list", "login", "add", "edit", "remove", "approve", "reload"],
         "/terminal-setup" => vec!["install"],
         "/permissions" => vec!["allow", "remove", "dir", "list"],
         "/plan" => vec!["build", "auto", "fly", "stop", "add", "edit", "remove", "done", "skip", "todo", "clear"],
@@ -109,7 +109,7 @@ pub fn complete(line: &str, ctx: &CompleteCtx) -> Vec<Candidate> {
     let choices = match (arg_index, words[0], words.get(1).copied()) {
         (0, command, _) => arg_choices(command, ctx),
         (1, "/mcp", Some("login" | "auth")) => ctx.mcp_logins.clone(),
-        (1, "/mcp", Some("remove" | "rm" | "delete")) => ctx.mcp_servers.clone(),
+        (1, "/mcp", Some("edit" | "remove" | "rm" | "delete")) => ctx.mcp_servers.clone(),
         _ => return Vec::new(),
     };
     choices
@@ -188,7 +188,7 @@ mod tests {
         let mut every: Vec<&str> = COMMANDS.iter().map(|c| c.name).collect();
         every.sort_unstable();
         assert_eq!(replacements("/"), every);
-        assert_eq!(replacements("/mcp "), vec!["list", "login", "add", "remove", "approve", "reload"]);
+        assert_eq!(replacements("/mcp "), vec!["list", "login", "add", "edit", "remove", "approve", "reload"]);
         assert_eq!(replacements("/mcp remove p"), ["posthog"]);
         assert_eq!(replacements("/terminal-setup "), vec!["install"]);
         assert_eq!(replacements("/mo"), vec!["/mode", "/model"]);

@@ -33,6 +33,11 @@ impl McpPicker {
             }
             Key::Char('/') if !self.finding => self.finding = true,
             Key::Char('a' | 'A') if !self.finding => self.ask_to_add(),
+            Key::Char('e' | 'E') if !self.finding => {
+                if let Some(&server) = shown.get(self.cursor.selected()) {
+                    self.edit(server);
+                }
+            }
             Key::Char('d' | 'D') if !self.finding => {
                 if let Some(&server) = shown.get(self.cursor.selected()) {
                     self.screen = Screen::Detail { server, action: 0 };
@@ -53,10 +58,12 @@ impl McpPicker {
             Key::Down => self.screen = Screen::Detail { server, action: (action + 1).min(last) },
             Key::Enter => match actions.get(action) {
                 Some(Action::Login(provider)) => return Outcome::Login { server: self.list[server].name.clone(), place: self.list[server].place, provider: *provider },
+                Some(Action::Edit) => self.edit(server),
                 Some(Action::Delete) => self.delete(vec![server]),
                 Some(Action::Back) | None => self.screen = Screen::List,
             },
             Key::Left | Key::Cancel | Key::Backspace => self.screen = Screen::List,
+            Key::Char('e' | 'E') => self.edit(server),
             Key::Char('d' | 'D') => self.delete(vec![server]),
             Key::Interrupt => return Outcome::Cancelled,
             Key::Right | Key::PageUp | Key::PageDown | Key::Char(_) => {}
@@ -78,7 +85,7 @@ impl McpPicker {
                 let gone = self.doomed.iter().filter(|doomed| !doomed.spared);
                 let from: Vec<_> = gone.filter_map(|doomed| self.list[doomed.server].by(doomed.provider).map(|held| (self.list[doomed.server].place, held.clone()))).collect();
                 if let Some(first) = self.doomed.first().filter(|_| !from.is_empty()) {
-                    return Outcome::Change(Change::Remove { name: self.list[first.server].name.clone(), from, and: AndThen::Tell });
+                    return Outcome::Change(Change::Remove { name: self.list[first.server].name.clone(), from, left: self.doomed_servers().flat_map(|server| self.stays(server)).cloned().collect(), and: AndThen::Tell });
                 }
             }
             Key::Char('n' | 'N') | Key::Left | Key::Cancel | Key::Backspace => self.screen = Screen::List,

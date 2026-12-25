@@ -14,7 +14,8 @@ tokio = { version = "1", features = ["time", "macros", "rt-multi-thread", "io-st
 reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls", "stream"] }
 axum = "0.8"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# float_roundtrip: a config that Kael changes keeps its other numbers as they are.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 indexmap = "2"
 shlex = "2"
 toml = { version = "1.2", default-features = false, features = ["parse", "serde"] }

@@ -72,7 +72,7 @@ pub fn parse_env(text: &str) -> Result<Vec<(String, String)>, String> {
 }
 
 /// `text` split at its spaces, but for those in quotes. A `\` is only itself, as in a path.
-pub(super) fn quoted_words(text: &str) -> Result<Vec<String>, String> {
+pub fn quoted_words(text: &str) -> Result<Vec<String>, String> {
     let (mut words, mut word, mut quote) = (Vec::new(), None::<String>, None);
     for c in text.chars() {
         match quote {
@@ -95,7 +95,7 @@ pub fn write_env(pairs: &[(String, String)]) -> String {
 }
 
 /// `word` in quotes when [`quoted_words`] would split it.
-pub(super) fn quoted(word: &str) -> String {
+pub fn quoted(word: &str) -> String {
     if !word.is_empty() && !word.contains(|c: char| c.is_whitespace() || c == '"' || c == '\'') {
         return word.to_string();
     }
@@ -133,7 +133,14 @@ pub(super) fn add_entry(project_dir: &Path, name: &str, entry: Json) -> Result<P
         return Err(format!("`{name}` is not a usable name (letters, digits, - and _)"));
     }
     let file = path(project_dir);
-    json_file::update(&file, |root| {
+    put(&file, false, name, entry)?;
+    Ok(file)
+}
+
+/// Adds `name` to the `mcpServers` of a JSON file, which only its owner reads when it is their
+/// `own`. Refuses a name already in it; on failure nothing changes.
+pub(super) fn put(file: &Path, own: bool, name: &str, entry: Json) -> Result<(), String> {
+    json_file::update(file, own, |root| {
         let servers = root.entry("mcpServers".to_string()).or_insert_with(Json::object);
         let servers = servers.as_object_mut().ok_or_else(|| format!("mcpServers in {} is not an object", file.display()))?;
         if servers.contains_key(name) {
@@ -141,23 +148,27 @@ pub(super) fn add_entry(project_dir: &Path, name: &str, entry: Json) -> Result<P
         }
         servers.insert(name.to_string(), entry);
         Ok(())
-    })?;
-    Ok(file)
+    })
 }
 
 /// Take `name` out of the project's `.mcp.json`, keeping what else the file holds. Refuses a
 /// name that is not in the file; on failure nothing changes.
 pub fn remove(project_dir: &Path, name: &str) -> Result<PathBuf, String> {
     let file = path(project_dir);
+    take(&file, false, name)?;
+    Ok(file)
+}
+
+/// Takes `name` out of the `mcpServers` of a JSON file, see [`put`].
+pub(super) fn take(file: &Path, own: bool, name: &str) -> Result<(), String> {
     let missing = || format!("`{name}` is not in {}", file.display());
     if !file.exists() {
         return Err(missing());
     }
-    json_file::update(&file, |root| {
+    json_file::update(file, own, |root| {
         let servers = root.get_mut("mcpServers").and_then(Json::as_object_mut);
         servers.and_then(|servers| servers.shift_remove(name)).map(|_| ()).ok_or_else(missing)
-    })?;
-    Ok(file)
+    })
 }
 
 #[cfg(test)]

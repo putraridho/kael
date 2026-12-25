@@ -302,3 +302,30 @@ fn all_tools_is_no_limit_and_a_wait_that_is_not_saved_is_named() {
     }
     assert!(typed("run --login me:hunter2", Vec::new()).unwrap().private());
 }
+
+#[test]
+fn a_change_keeps_every_other_word_and_only_a_new_key_is_one() {
+    let there = |entry: serde_json::Value| super::entry_of("x", entry.as_object().unwrap().clone()).unwrap();
+    let args = |server: &NewServer| server.words()[1..].iter().map(|word| word.to_string()).collect::<Vec<_>>();
+    let twice = there(serde_json::json!({"command": "srv", "args": ["--a=$T", "--a=${T}", "~/a", "one"]}));
+    assert_eq!(args(&twice), ["--a=$T", "--a=${T}", "~/a", "one"]);
+    assert_eq!(args(&NewServer::typed_over(&twice, "srv '--a=$T' '--a=${T}' '~/a' two", Vec::new()).unwrap()), ["--a=$T", "--a=${T}", "~/a", "two"]);
+
+    let url = there(serde_json::json!({"url": "https://a.example/o'b"}));
+    assert_eq!(NewServer::typed_over(&url, "https://a.example/o'bc", Vec::new()).unwrap().target(), "https://a.example/o'bc");
+
+    let key = there(serde_json::json!({"command": "srv", "args": ["--api-key", "abc", "one"]}));
+    for (text, adds) in [("srv --api-key abc two", false), ("srv --api-key new one", true), ("srv --api-key abc one --token new", true), ("srv --api-key abc --db=redis://:pw@host one", true), ("srv --token abc one", false), ("srv --api-key one", true), ("srv one --api-key abc", false)] {
+        assert_eq!(NewServer::typed_over(&key, text, Vec::new()).unwrap().adds_a_key(&key), adds, "{text}");
+    }
+    for (old, new) in [("srv --auth basic --user ${U}", "srv --user admin:hunter2"), ("srv --auth basic -e A=${K}", "srv -e A=hunter2")] {
+        let there = typed(old, Vec::new()).unwrap();
+        assert!(NewServer::typed_over(&there, new, Vec::new()).unwrap().adds_a_key(&there), "{new}");
+    }
+    for before in ["--header Authorization: Bearer", "--header Authorization: Basic", "--header X-Api-Key:", "--auth bearer", "--api-key=", "--api-key", "-H", "'{\"key\":'", "-e", "--header 'Authorization: Bearer'", "--header Authorization:Bearer", "--header=Authorization:Bearer", "'run --api-key'"] {
+        let there = typed(&format!("srv {before} ${{K}} one"), Vec::new()).unwrap();
+        let becomes = |value: &str| NewServer::typed_over(&there, &format!("srv {before} {value}"), Vec::new()).unwrap().adds_a_key(&there);
+        assert!(becomes(if before == "-e" { "K=hunter2 one" } else { "hunter2 one" }), "{before}");
+        assert!(!becomes("'${K}' one"), "{before}");
+    }
+}

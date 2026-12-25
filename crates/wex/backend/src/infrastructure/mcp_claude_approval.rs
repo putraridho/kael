@@ -14,7 +14,7 @@ pub fn path(project_dir: &Path) -> PathBuf {
 /// Let Claude start the project server `name`. On failure nothing changes.
 pub fn approve(project_dir: &Path, name: &str) -> Result<(), String> {
     let file = path(project_dir);
-    json_file::update(&file, |root| {
+    json_file::update(&file, false, |root| {
         let list = root.entry("enabledMcpjsonServers".to_string()).or_insert_with(|| Json::Array(Vec::new()));
         let list = list.as_array_mut().ok_or_else(|| format!("enabledMcpjsonServers in {} is not a list", file.display()))?;
         if !list.iter().any(|v| v.as_str() == Some(name)) {
@@ -42,7 +42,7 @@ pub fn forget(project_dir: &Path, name: &str) -> Result<(), String> {
     if !std::fs::read_to_string(&file).is_ok_and(|text| text.contains("enabledMcpjsonServers")) {
         return Ok(());
     }
-    json_file::update(&file, |root| {
+    json_file::update(&file, false, |root| {
         if let Some(list) = root.get_mut("enabledMcpjsonServers").and_then(Json::as_array_mut) {
             list.retain(|v| v.as_str() != Some(name));
         }

@@ -8,8 +8,7 @@ use kael_shared::infrastructure::system_host::SystemHost;
 use serde_json::Value;
 
 use super::{shown_file, Held, Listed, Place, Provider};
-use crate::infrastructure::codex::codex_plan::codex_home;
-use crate::infrastructure::grok::grok_cli::key_home::real_home;
+use crate::infrastructure::mcp_change::files::{own_file, same_file};
 use crate::infrastructure::mcp_discovery;
 use crate::infrastructure::mcp_new_server;
 use crate::infrastructure::mcp_project_servers::{self, Approval, Owner, ProjectFile, ProjectServer, ProjectServers};
@@ -48,9 +47,9 @@ pub fn read(dir: &Path, home: Option<&Path>, project: &ProjectServers, orchestra
     let counts = |file: &PathBuf| file.exists() && if *file == shared { project_settings_trusted(dir) } else { local_settings_trusted(&SystemHost, dir) };
     let settings: Vec<PathBuf> = [shared.clone(), local].into_iter().filter(counts).collect();
     let sources = Sources {
-        claude: mcp_project_servers::claude_config_file().unwrap_or_default(),
-        codex: codex_home().map(|home| home.join("config.toml")),
-        grok: real_home(&|name| std::env::var(name).ok(), home).map(|home| home.join("config.toml")),
+        claude: own_file(Provider::Claude).unwrap_or_default(),
+        codex: own_file(Provider::Codex),
+        grok: own_file(Provider::Grok),
         plugins: mcp_project_servers::claude_home().map(|claude| mcp_discovery::claude_plugins(dir, &claude, &settings)).unwrap_or_default(),
     };
     read_from(&sources, project, dir, home, orchestrate)
@@ -121,7 +120,7 @@ fn held(provider: Provider, file: Option<PathBuf>, entry: &Value, on: McpHealth)
 fn claudes(list: &mut Vec<Listed>, dir: &Path, sources: &Sources, config: &Value, project: &ProjectServers) {
     let file = &sources.claude;
     let keys = mcp_project_servers::folder_keys(dir);
-    let here: Vec<&Value> = config["projects"].as_object().into_iter().flatten().filter(|(folder, _)| keys.contains(folder)).map(|(_, held)| held).collect();
+    let here: Vec<&Value> = keys.iter().filter_map(|folder| config["projects"].get(folder)).collect();
     let off = |name: &str| here.iter().any(|held| held["disabledMcpServers"].as_array().is_some_and(|off| off.iter().any(|o| o == name)));
     let on = |name: &str| if off(name) { McpHealth::Disabled } else { McpHealth::Checking };
     let own = |held: &Value| held["mcpServers"].as_object().cloned().unwrap_or_default();
@@ -178,17 +177,20 @@ fn of_the_project(provider: Provider, server: &ProjectServer, yours_is_off: bool
 
 /// The files of the providers that have no list command that Kael may run without starting
 /// their servers. Grok reads the project's in every folder up to the repository's root, a nearer
-/// one first.
+/// one first, but takes no home folder for a repository, nor its own file for a project's.
 fn others(dir: &Path, home: Option<&Path>, grok: Option<&Path>) -> Vec<(Provider, Place, PathBuf)> {
     let real = mcp_project_servers::real_dir;
     let theirs = home.map(real);
-    let the_projects = |folder: &PathBuf| theirs.as_ref() != Some(folder);
     let mut files = Vec::new();
-    if the_projects(&real(dir)) {
-        files.push((Provider::Antigravity, Place::Project, dir.join(".agents/mcp_config.json")));
+    if theirs != Some(real(dir)) {
+        files.push((Provider::Antigravity, Place::Project, dir.join(Provider::Antigravity.project_file())));
     }
-    let folders = mcp_project_servers::folders_of_the_repository(dir).into_iter().filter(the_projects);
-    files.extend(folders.map(|folder| (Provider::Grok, Place::Project, folder.join(".grok/config.toml"))));
+    let mut folders = mcp_project_servers::folders_of_the_repository(dir);
+    if folders.last() == theirs.as_ref() {
+        folders.truncate(1);
+    }
+    let groks = folders.into_iter().map(|folder| folder.join(Provider::Grok.project_file()));
+    files.extend(groks.filter(|file| !grok.is_some_and(|own| same_file(own, file))).map(|file| (Provider::Grok, Place::Project, file)));
     files.extend(home.map(|home| (Provider::Antigravity, Place::Everywhere, home.join(".gemini/config/mcp_config.json"))));
     files.extend(grok.map(|grok| (Provider::Grok, Place::Everywhere, grok.to_path_buf())));
     files

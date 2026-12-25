@@ -2,7 +2,7 @@ use super::*;
 use crossterm::event::KeyCode;
 
 fn said(done: bool, text: &str) -> Said {
-    Said { done, text: text.into() }
+    Said { done, half: false, text: text.into() }
 }
 
 #[test]
@@ -16,7 +16,12 @@ fn d_asks_and_only_y_deletes() {
     let t = text(&p);
     assert!(t.starts_with("━━ DELETE LUNA? ─") && t.contains("https://luna.example/mcp"), "{t}");
     assert!(t.contains("▸ ✗ claude  goes from ~/.claude.json") && t.contains("  ✗ codex   goes from ~/.codex/config.toml\n            https://other.example/mcp?key=••••"), "{t}");
-    assert!(t.contains("LUNA_KEY goes too, with what it is set to. Kael keeps no copy.") && t.contains("It stays in ~/.grok/config.toml") && t.contains("[y] delete from 2"), "{t}");
+    assert!(t.contains("LUNA_KEY goes too, with what it is set to. Kael keeps no copy.") && t.contains("✗ grok    goes from ~/.grok/config.toml") && t.contains("[y] delete from 3"), "{t}");
+    p.press(Key::Down);
+    p.press(Key::Down);
+    p.press(Key::Char(' '));
+    p.press(Key::Up);
+    p.press(Key::Up);
     for key in [Key::Enter, Key::Right, Key::Char('d')] {
         assert_eq!(p.press(key), Outcome::Continue);
         assert!(text(&p).contains("DELETE LUNA?"), "{key:?}");
@@ -52,6 +57,37 @@ fn d_asks_and_only_y_deletes() {
 }
 
 #[test]
+fn a_short_window_shows_where_it_goes_from_and_how_to_answer() {
+    let mut list = servers();
+    list[0].held = [Claude, Codex, Antigravity, Grok].map(|provider| held(provider, &format!("https://{}.example", provider.name()), McpHealth::Unknown)).to_vec();
+    let around = |rows| Around { providers: Provider::ALL.to_vec(), ..around(Some(rows)) };
+    let mut p = McpPicker::new(list, around(12));
+    p.press(Key::Char('d'));
+    let t = text(&p);
+    assert!(["claude", "codex", "antigravity", "grok"].iter().all(|name| t.contains(&format!("✗ {name}"))) && t.contains("[y] delete from 4"), "{t}");
+    p = McpPicker::new(p.list.clone(), around(7));
+    p.press(Key::Char('d'));
+    (0..3).for_each(|_| { p.press(Key::Down); });
+    let t = text(&p);
+    assert!(t.contains("4 of 4") && t.contains("▸ ✗ grok") && !t.contains("✗ claude") && t.contains("[y] delete from 4") && t.lines().count() <= 5, "{t}");
+}
+
+#[test]
+fn a_file_that_kael_can_t_change_is_named() {
+    let dir = std::env::temp_dir().join(format!("kael-by-hand-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("mcp_config.json");
+    std::fs::write(&file, "{} // mine").unwrap();
+    let mut list = servers();
+    list[0].held.push(Held { file: Some(file.clone()), ..held(Antigravity, "x", McpHealth::Unknown) });
+    let mut p = McpPicker::new(list, around(None));
+    p.press(Key::Char('d'));
+    let t = p.render(200, Style::off()).join("\n");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(t.contains(&format!("It stays in {}: take it out there by hand.", file.display())) && t.contains("[y] delete from 2"), "{t}");
+}
+
+#[test]
 fn what_is_managed_elsewhere_opens_its_card_instead() {
     let mut p = McpPicker::new(vec![server("tools", Place::Plugin, vec![Held { file: None, ..held(Claude, "x", McpHealth::Connected) }])], around(None));
     p.press(Key::Char('d'));
@@ -67,8 +103,7 @@ fn a_card_deletes_too_and_a_name_in_two_places_is_one_question() {
     list.push(server("luna", Place::Project, vec![Held { file: Some("/p/.mcp.json".into()), ..held(Claude, "npx luna", McpHealth::Checking) }]));
     let mut p = McpPicker::new(list, around(None));
     p.press(Key::Enter);
-    p.press(Key::Down);
-    p.press(Key::Down);
+    (0..3).for_each(|_| { p.press(Key::Down); });
     assert!(text(&p).contains("▸ Delete"));
     p.press(Key::Enter);
     let t = text(&p);
@@ -77,6 +112,36 @@ fn a_card_deletes_too_and_a_name_in_two_places_is_one_question() {
     let t = text(&p);
     assert!(t.contains("in more than one place") && t.contains("goes from .mcp.json") && t.contains("shared in git") && t.contains("[y] delete from 3"), "{t}");
     p.ask_to_delete("nobody");
+}
+
+#[test]
+fn e_opens_the_form_with_what_is_there_and_a_card_where_nothing_can_be_changed() {
+    let dir = std::env::temp_dir().join(format!("kael-edit-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("config.toml");
+    std::fs::write(&file, "[mcp_servers.luna]\nurl = \"https://luna.example/mcp\"\n").unwrap();
+    let mut list = servers();
+    list[0].held = vec![Held { file: Some(file.clone()), ..held(Codex, "https://luna.example/mcp", McpHealth::Unknown) }];
+    for card in [false, true] {
+        let mut p = McpPicker::new(list.clone(), around(None));
+        if card {
+            p.press(Key::Enter);
+            p.press(Key::Char('e'));
+        } else {
+            p.press(Key::Char('e'));
+        }
+        assert!(p.is_adding() && p.draw(77, Style::off()).rows.concat().contains("EDIT LUNA"));
+        assert_eq!(p.take(event(KeyCode::Enter)), Outcome::Continue, "nothing was changed");
+        assert!(text(&p).contains("▸ luna"));
+    }
+    std::fs::write(&file, "[mcp_servers.other]\n").unwrap();
+    let mut p = McpPicker::new(list, around(None));
+    p.press(Key::Char('e'));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(text(&p).contains("✗ luna is not there any more"), "{}", text(&p));
+    let mut p = McpPicker::new(vec![server("tools", Place::Plugin, vec![Held { file: None, ..held(Claude, "x", McpHealth::Connected) }])], around(None));
+    p.press(Key::Char('e'));
+    assert!(text(&p).contains("Turn it off with its plugin"));
 }
 
 #[test]
@@ -94,6 +159,9 @@ fn a_opens_the_form_and_the_new_server_is_under_the_cursor() {
     assert!(matches!(&change, Change::Add(add) if add.name == "new" && add.providers == [Claude, Codex]), "{change:?}");
     assert!(p.changed(&change, vec![said(false, "not added to claude: why")], servers(), around(None)));
     assert!(p.draw(200, Style::off()).rows.join(" ").contains("✗ not added to claude: why"), "saved nowhere: the form stays");
+    let mut half = picker();
+    half.ask_to_add();
+    assert!(!half.changed(&change, vec![Said { half: true, ..said(false, "claude: it is in the file, but waits for your yes") }], servers(), around(None)) && half.take_said().len() == 1, "a file was changed: it is told");
     let mut list = servers();
     list.insert(1, server("new", Place::Everywhere, vec![held(Claude, "x", McpHealth::Checking)]));
     assert!(p.changed(&change, vec![said(true, "added new"), said(false, "not added to codex: why")], list.clone(), around(None)), "the next one of the paste");

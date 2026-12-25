@@ -82,7 +82,7 @@ impl McpPicker {
         } else if self.has_none() {
             vec![("a", "add a server"), ("esc", "close")]
         } else {
-            vec![("⏎", "open"), ("a", "add"), ("d", "delete"), ("/", "find"), ("esc", "close")]
+            vec![("⏎", "open"), ("a", "add"), ("e", "edit"), ("d", "delete"), ("/", "find"), ("esc", "close")]
         };
         let end = [vec![String::new()], key_rows(&pairs, width, &lk)].concat();
         let around = top.len() + heads.len() + glance.len() + notes.len() + end.len() + 1;

@@ -9,6 +9,7 @@ pub mod typo;
 pub mod while_working;
 
 pub use mcp_add::McpAddLine;
+use kael_backend::infrastructure::mcp_list::{Place, Provider};
 use typo::closest_command;
 use crate::permissions_command;
 use crate::repl::guard_commands::GuardCmd;
@@ -31,6 +32,9 @@ pub enum McpCmd {
     /// `/mcp add`: the form; with a name and a URL or a command after it, or what a README says to
     /// paste, it adds that straight away.
     Add(Option<McpAddLine>),
+    /// `/mcp edit <server> [project | all]`: the form, filled in with the one for this project or
+    /// for all of them.
+    Edit { server: String, place: Option<Place> },
     /// `/mcp remove <server> [place]`: without a place, it asks first.
     Remove { server: String, place: Option<String> },
     /// `/mcp approve`: the project's servers that wait for a yes; `/mcp approve <server | all>`
@@ -390,12 +394,18 @@ pub fn parse(line: &str) -> Command {
                     _ => invalid("usage: /mcp login <server> [claude | codex]"),
                 }
             }
-            (Some("edit"), _) => invalid("Kael can't edit a server yet: delete it and add it again"),
-            (Some("remove" | "rm" | "delete"), _) => match server_and_word(&line[head.len()..]) {
-                Some((server, place @ (None | Some("project" | "claude" | "codex" | "all")))) => Command::Mcp(McpCmd::Remove { server, place: place.map(str::to_string) }),
-                _ => invalid("usage: /mcp remove <server> [project | claude | codex | all]"),
+            (Some("edit"), _) => match server_and_word(&line[head.len()..]) {
+                Some((server, place @ (None | Some("project" | "all")))) => Command::Mcp(McpCmd::Edit { server, place: place.map(|place| if place == "all" { Place::Everywhere } else { Place::Project }) }),
+                _ => invalid("usage: /mcp edit <server> [project | all]"),
             },
-            _ => invalid("usage: /mcp [list | login <server> [claude | codex] | add [<name> <url | command…>] | remove <server> | approve [<server>] | reload]"),
+            (Some("remove" | "rm" | "delete"), _) => match server_and_word(&line[head.len()..]) {
+                Some((server, place)) if place.is_none_or(|place| place == "project" || place == "all" || Provider::named(place).is_some()) => {
+                    let place = place.map(|place| Provider::named(place).map_or_else(|| place.to_string(), |provider| provider.name().to_string()));
+                    Command::Mcp(McpCmd::Remove { server, place })
+                }
+                _ => invalid("usage: /mcp remove <server> [project | claude | codex | antigravity | grok | all]"),
+            },
+            _ => invalid("usage: /mcp [list | login <server> [claude | codex] | add [<name> <url | command…>] | edit <server> | remove <server> | approve [<server>] | reload]"),
         },
         "/settings" if arg == Some("uncensored") => match rest().as_deref().and_then(|r| r.strip_prefix("uncensored")).map(str::trim) {
             Some("") | None => Command::UncensoredModel(None),

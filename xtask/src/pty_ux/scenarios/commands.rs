@@ -16,6 +16,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(a_readmes_mcp_server_is_pasted_and_its_key_stays_out_of_git),
     scenario!(agents_is_the_one_name_in_the_menu_and_the_old_ones_still_open_it),
     scenario!(an_mcp_server_is_added_and_deleted_from_the_list),
+    scenario!(an_mcp_server_goes_to_antigravity_and_grok_too_and_is_edited),
     scenario!(skill_starts_lists_shows_and_completes_a_skill),
     scenario!(skill_writes_and_runs_a_skill_on_one_screen),
     scenario!(the_permission_mode_carries_over_to_the_next_session),
@@ -456,6 +457,44 @@ fn an_mcp_server_is_added_and_deleted_from_the_list(w: &World) -> R {
     let changes = read(&path_in(&w.pids, "mcp-changes.txt"))?;
     if !changes.contains("--scope user") || changes.matches("--scope local").count() != 2 {
         fail!("each of the two goes once:\n{changes}");
+    }
+    quit_with_ctrl_d(&mut p)
+}
+
+fn an_mcp_server_goes_to_antigravity_and_grok_too_and_is_edited(w: &World) -> R {
+    w.add_silent(&["agy", "grok"])?;
+    let files = [path_in(&w.home, ".gemini/config/mcp_config.json"), path_in(&w.home, ".grok/config.toml")];
+    std::fs::create_dir_all(path_in(&w.home, ".grok"))?;
+    std::fs::write(&files[1], "# mine\n[ui]\ntheme = \"dark\"\n")?;
+    let mut p = Pty::new(w, &[&w.repo], "mcp-all")?;
+    prompt_ready(&mut p, 15)?;
+    p.send("/mcp add --in agy,grok docs K=v npx docs-mcp\r")?;
+    p.expect("added docs", 10, "it is added to both")?;
+    wait_prompt(&mut p, 5, "the prompt after the command")?;
+    if !read(&files[0])?.contains("docs-mcp") || !read(&files[1])?.starts_with("# mine\n[ui]\ntheme = \"dark\"\n") || !read(&files[1])?.contains("docs-mcp") {
+        fail!("both files have it, and what was there:\n{}\n{}", read(&files[0])?, read(&files[1])?);
+    }
+    p.settle(0.5)?;
+    p.send("/mcp edit docs\r")?;
+    p.expect("EDIT DOCS", 10, "the form has what is there")?;
+    p.expect("K=••••", 5, "with its key hidden")?;
+    p.send(" --more")?;
+    p.expect("changes antigravity and grok", 5, "it says what Enter does")?;
+    p.send("\r")?;
+    p.expect("changed docs", 10, "Enter saves it")?;
+    wait_prompt(&mut p, 5, "the prompt after the form")?;
+    if !read(&files[0])?.contains("--more") || !read(&files[1])?.contains("--more") {
+        fail!("both files have the change:\n{}\n{}", read(&files[0])?, read(&files[1])?);
+    }
+    p.settle(0.5)?;
+    p.send("/mcp remove docs\r")?;
+    p.expect("DELETE DOCS?", 10, "it asks")?;
+    p.expect("delete from 2", 5, "it goes from both")?;
+    p.send("y")?;
+    p.expect("removed docs from antigravity", 10, "y deletes it")?;
+    wait_prompt(&mut p, 5, "the prompt after the question")?;
+    if read(&files[0])?.contains("docs-mcp") || read(&files[1])?.contains("docs-mcp") {
+        fail!("neither file has it any more");
     }
     quit_with_ctrl_d(&mut p)
 }

@@ -1,4 +1,4 @@
-//! Adding a server to one provider's settings and taking it out again, for all the person's
+//! Adding a server to one provider's settings, changing it ([`Entry`]) and taking it out again, for all the person's
 //! projects or for one. Claude Code rewrites its own config while it runs, so there its command
 //! makes the change; other files are changed here. A change counts once it is read back. Must
 //! not write a key into a file that a project shares.
@@ -8,18 +8,22 @@ use std::process::Command;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use serde_json::{json, Map, Value};
-
-use super::codex::codex_plan::codex_home;
 use super::mcp_health_check::run_command;
 pub use super::mcp_health_check::Stop;
 use super::mcp_list::{Held, Listed, Place, Provider};
-use super::mcp_new_server::{text_without_keys, NewServer};
-use super::mcp_project_file::{self, valid_name, McpSpec};
-use super::mcp_project_servers::{self, claude_config_file, claude_scopes, real_dir, ProjectFile};
+use super::mcp_new_server::NewServer;
+use super::mcp_project_file::{self, valid_name};
+use super::mcp_project_servers::{self, claude_scopes, real_dir, ProjectFile};
 use super::mcp_provider_cli;
 use super::{mcp_claude_approval, toml_tables};
 use kael_shared::infrastructure::settings_file;
+
+pub use edit::Entry;
+pub use files::by_hand;
+
+mod edit;
+mod entries;
+pub(super) mod files;
 
 /// Claude Code waits for others to finish with its config.
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -45,24 +49,38 @@ fn half(why: String) -> Failure {
     Failure { why, changed: true }
 }
 
+/// Why a key can't be in a project's file, and what can.
+const KEY_IN_GIT: &str = "its file for one project is shared in git: put a variable's name there, like ${NAME}, in place of a key";
+
 fn waits(why: String) -> Failure {
     half(format!("it is in the file, but waits for your yes: {why}"))
 }
 
 /// A server to add, and to what.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Adding {
     pub name: String,
     pub server: NewServer,
     pub place: Place,
     pub providers: Vec<Provider>,
+    /// What those of them that have it already have, which it takes the place of.
+    pub was: Vec<Entry>,
 }
 
 impl Adding {
     /// Adds it to each of its providers: the file it is in then, or why it is not. One that fails
     /// leaves the others as they are.
     pub fn run(&self, dir: &Path, stop: &Stop) -> Vec<(Provider, Result<PathBuf, Failure>)> {
-        self.providers.iter().map(|provider| (*provider, add(dir, &self.name, &self.server, *provider, self.place, stop))).collect()
+        let one = |provider: &Provider| match self.of(*provider) {
+            Some(entry) => entry.change(dir, &self.name, &self.server, stop),
+            None => add(dir, &self.name, &self.server, *provider, self.place, stop),
+        };
+        self.providers.iter().map(|provider| (*provider, one(provider))).collect()
+    }
+
+    /// What `provider` has of it already.
+    pub fn of(&self, provider: Provider) -> Option<&Entry> {
+        self.was.iter().find(|entry| entry.held.provider == provider)
     }
 }
 
@@ -142,27 +160,38 @@ impl Takers {
     }
 }
 
-/// Whether Kael can add a server to `provider`.
-pub fn can_add(provider: Provider) -> bool {
-    matches!(provider, Provider::Claude | Provider::Codex)
-}
-
 /// Why `provider` cannot keep such a server in `place`; `None` when it can.
 fn refused(dir: &Path, name: &str, server: Option<&NewServer>, provider: Provider, place: Place) -> Option<String> {
     if mcp_project_servers::kaels_own(name) {
         return Some(format!("can't call it {name}: Kael gives that name to servers of its own"));
     }
-    if provider != Provider::Codex {
+    if provider == Provider::Grok && !name.is_empty() && (!name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') || name.ends_with('_') || name.contains("__")) {
+        return Some("needs a name that starts with a letter, with no __ in it and no _ at its end".into());
+    }
+    if provider == Provider::Claude {
         return None;
     }
-    if place == Place::Project && codex_home().is_some_and(|home| real_dir(&home) == real_dir(&dir.join(".codex"))) {
+    let is_home = || std::env::var_os("HOME").is_some_and(|home| real_dir(Path::new(&home)) == real_dir(dir));
+    let own = files::own_file(provider);
+    let projects = dir.join(provider.project_file());
+    let is_own = || own.as_deref().is_some_and(|own| files::same_file(own, &projects));
+    if place == Place::Project && (is_own() || provider == Provider::Antigravity && is_home()) {
         return Some("this folder's settings are the ones for all your projects: save it for those".into());
+    }
+    let file = if place == Place::Project { &projects } else { own.as_ref()? };
+    if let Some(why) = files::by_hand(provider, file, place != Place::Project) {
+        return Some(files::shown(&why, file, dir));
     }
     let server = server?;
     if place == Place::Project && server.private() {
-        return Some("its file for one project is shared in git, so a key can't go there".into());
+        return Some(KEY_IN_GIT.into());
     }
-    codex_entry(server).err()
+    match provider {
+        Provider::Codex => entries::of_codex(server, None).err(),
+        Provider::Antigravity => entries::of_antigravity(server, None).err(),
+        Provider::Grok => entries::of_grok(server, None).err().or_else(|| own.and_then(|own| files::with_it_on(&own, name).err().map(|why| files::shown(&why, &own, dir)))),
+        Provider::Claude => None,
+    }
 }
 
 /// Adds `server` as `name` to `provider`, for every project of the person's or for the one in
@@ -177,10 +206,10 @@ pub fn add(dir: &Path, name: &str, server: &NewServer, provider: Provider, place
     if let Some(why) = refused(dir, name, Some(server), provider, place) {
         return Err(why.into());
     }
-    let written = match provider {
-        Provider::Codex => vec![dir.join(ProjectFile::Codex.name())],
-        _ => vec![dir.join(ProjectFile::Shared.name()), mcp_claude_approval::path(dir)],
-    };
+    let mut written = vec![dir.join(provider.project_file())];
+    if provider == Provider::Claude {
+        written.push(mcp_claude_approval::path(dir));
+    }
     if let Some(link) = written.iter().find(|file| place == Place::Project && !server.private() && leads_out(file, dir)) {
         return Err(format!("{} is behind a link that leads out of the project: change it by hand", link.display()).into());
     }
@@ -198,17 +227,30 @@ pub fn add(dir: &Path, name: &str, server: &NewServer, provider: Provider, place
             }
             let user = mcp_project_servers::user_dir(dir).ok_or("there is no folder to keep your yes in")?;
             let file = dir.join(ProjectFile::Codex.name());
-            change(&file, false, |text| toml_tables::put(text, "mcp_servers", name, &codex_entry(server)?))?;
+            put_table(&file, false, name, &entries::of_codex(server, None)?)?;
             mcp_provider_cli::approved(&user, dir, name, ProjectFile::Codex, &before.servers).map_err(waits)?;
             Ok(file)
         }
-        (Provider::Codex, _) => {
-            let file = codex_home().ok_or("there is no home folder")?.join("config.toml");
-            change(&file, true, |text| toml_tables::put(text, "mcp_servers", name, &codex_entry(server)?))?;
+        _ => {
+            let own = files::own_file(provider).ok_or("there is no home folder")?;
+            let file = if place == Place::Project { dir.join(provider.project_file()) } else { own.clone() };
+            match provider {
+                Provider::Antigravity => mcp_project_file::put(&file, place != Place::Project, name, entries::of_antigravity(server, None)?)?,
+                Provider::Grok => {
+                    put_table(&file, place != Place::Project, name, &entries::of_grok(server, None)?)?;
+                    if files::with_it_on(&own, name).is_ok_and(|on| on.is_some()) {
+                        change(&own, true, |text| toml_tables::without(text, "disabled_mcp_servers", name)).map_err(|why| half(format!("it is in the file, but still switched off: {why}")))?;
+                    }
+                }
+                Provider::Claude | Provider::Codex => put_table(&file, true, name, &entries::of_codex(server, None)?)?,
+            }
             Ok(file)
         }
-        _ => Err(format!("Kael can't add a server to {} yet", provider.name()).into()),
     }
+}
+
+fn put_table(file: &Path, own: bool, name: &str, entry: &serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
+    change(file, own, |text| toml_tables::put(text, "mcp_servers", name, entry))
 }
 
 /// Takes the server `name`, as `held` in `place`, out of its provider's settings.
@@ -217,13 +259,16 @@ pub fn remove(dir: &Path, name: &str, held: &Held, place: Place, stop: &Stop) ->
         return Err("you stopped it".into());
     }
     let file = held.file.as_deref().ok_or("it is not in a file of yours")?;
-    let shared = [ProjectFile::Shared, ProjectFile::Codex].into_iter().find(|shared| place == Place::Project && file.ends_with(shared.name()));
-    let shared = shared.and_then(|shared| Some((shared, file.ancestors().nth(Path::new(shared.name()).components().count())?)));
-    if shared.is_some_and(|(_, folder)| leads_out(file, folder)) {
+    let is_shared = place == Place::Project && file.ends_with(held.provider.project_file());
+    let folder = is_shared.then(|| file.ancestors().nth(Path::new(held.provider.project_file()).components().count())).flatten();
+    if folder.is_some_and(|folder| leads_out(file, folder)) {
         return Err("it is behind a link that leads out of the project: change it by hand".into());
     }
-    match (held.provider, shared) {
-        (Provider::Claude, Some((_, folder))) => {
+    if let Some(why) = files::by_hand(held.provider, file, folder.is_none()) {
+        return Err(why.into());
+    }
+    match (held.provider, folder) {
+        (Provider::Claude, Some(folder)) => {
             mcp_project_file::remove(folder, name)?;
         }
         (Provider::Claude, None) => {
@@ -237,10 +282,11 @@ pub fn remove(dir: &Path, name: &str, held: &Held, place: Place, stop: &Stop) ->
                 return Err(format!("claude says it is gone, but it is still in {}", file.display()).into());
             }
         }
-        (Provider::Codex, shared) => change(file, shared.is_none(), |text| toml_tables::take(text, "mcp_servers", name))?,
-        (provider, _) => return Err(format!("Kael can't change {}'s settings yet", provider.name()).into()),
+        (Provider::Antigravity, _) => mcp_project_file::take(file, folder.is_none(), name)?,
+        (Provider::Codex | Provider::Grok, _) => change(file, folder.is_none(), |text| toml_tables::take(text, "mcp_servers", name))?,
     }
-    let Some((shared, folder)) = shared else { return Ok(()) };
+    let shared = [ProjectFile::Shared, ProjectFile::Codex].into_iter().find(|shared| shared.name() == held.provider.project_file());
+    let (Some(folder), Some(shared)) = (folder, shared) else { return Ok(()) };
     let claudes = shared == ProjectFile::Shared && !leads_out(&mcp_claude_approval::path(folder), folder);
     let forgotten = if claudes { mcp_claude_approval::forget(folder, name) } else { Ok(()) };
     forgotten.and(mcp_project_servers::forget_from(folder, name, shared)).map_err(|e| half(format!("it is out of the file, but your yes to it could not be taken back: {e}")))
@@ -268,7 +314,7 @@ fn run(command: Command, input: Option<String>, stop: &Stop) -> Result<String, S
 /// A server with a key goes through a pipe, because others on the computer can read a command
 /// line. Only a Claude Code that is known to be too old for that gets it in its arguments.
 fn add_to_claude(dir: &Path, name: &str, server: &NewServer, scope: &str, stop: &Stop) -> Result<PathBuf, Failure> {
-    let file = claude_config_file().ok_or("there is no home folder")?;
+    let file = files::own_file(Provider::Claude).ok_or("there is no home folder")?;
     if claude_scopes(dir, name).contains(&scope) {
         return Err(format!("`{name}` is already in {}", file.display()).into());
     }
@@ -300,7 +346,7 @@ fn version(text: &str) -> Option<[u32; 3]> {
 
 /// What a command said, without the keys it was given, which it may repeat.
 fn without_values(mut said: String, server: &NewServer) -> String {
-    for (name, value) in server.values().iter().filter(|(_, value)| !value.is_empty() && variable(value).is_none()) {
+    for (name, value) in server.values().iter().filter(|(_, value)| !value.is_empty() && entries::variable(value).is_none()) {
         for between in ["=", ": "] {
             said = said.replace(&format!("{name}{between}{value}"), &format!("{name}{between}••••"));
         }
@@ -323,65 +369,6 @@ fn change(file: &Path, own: bool, new: impl FnOnce(&str) -> Result<String, Strin
 fn leads_out(file: &Path, project: &Path) -> bool {
     let there = file.ancestors().find(|path| path.symlink_metadata().is_ok());
     !there.is_some_and(|there| there.canonicalize().is_ok() && real_dir(there).starts_with(real_dir(project)))
-}
-
-/// The entry Codex reads for `server`. It fills no `${NAME}` in, but takes a variable by its name
-/// for a whole environment value or header, and for a bearer token.
-fn codex_entry(server: &NewServer) -> Result<Map<String, Value>, String> {
-    let mut entry = Map::new();
-    let mut set = |key: &str, value: Value| {
-        if !(value.as_object().is_some_and(Map::is_empty) || value.as_array().is_some_and(Vec::is_empty)) {
-            entry.insert(key.into(), value);
-        }
-    };
-    let (mut plain, mut named) = (Map::new(), Map::new());
-    let mut bearer = None;
-    for (name, value) in server.values() {
-        let bearers = value.strip_prefix("Bearer ").and_then(variable).filter(|_| name.eq_ignore_ascii_case("authorization"));
-        match (variable(value), bearers) {
-            (_, Some(token)) => bearer = Some(token),
-            (Some(variable), _) => {
-                named.insert(name.clone(), variable.into());
-            }
-            _ => {
-                plain.insert(name.clone(), value.as_str().into());
-            }
-        }
-    }
-    let mut words = Vec::new();
-    match &server.spec {
-        McpSpec::Http { .. } if server.sse => return Err("can't use a server of the older SSE kind".into()),
-        McpSpec::Http { url } => {
-            words.push(url.clone());
-            set("url", json!(url));
-            set("bearer_token_env_var", bearer.map_or(json!([]), Value::from));
-            set("http_headers", plain.clone().into());
-            set("env_http_headers", named.into());
-        }
-        McpSpec::Stdio { command, args, .. } => {
-            if let Some((name, _)) = named.iter().find(|(name, variable)| variable.as_str() != Some(name)) {
-                return Err(format!("can't fill in {name} from a variable of another name"));
-            }
-            words.extend(std::iter::once(command).chain(args).cloned());
-            set("command", json!(command));
-            set("args", json!(args));
-            set("env", plain.clone().into());
-            set("env_vars", named.keys().cloned().collect::<Vec<_>>().into());
-        }
-    }
-    if let Some((name, _)) = plain.iter().find(|(_, value)| value.as_str().is_some_and(|value| value.contains("${"))) {
-        return Err(format!("can't fill in the ${{…}} in {name}: put the value itself there"));
-    }
-    match words.iter().find(|word| word.contains("${")) {
-        Some(word) => Err(format!("can't fill in the ${{…}} in {}: put the value itself there", text_without_keys(word))),
-        None => Ok(entry),
-    }
-}
-
-/// The variable that is all of `value`: `${NAME}`.
-fn variable(value: &str) -> Option<&str> {
-    let name = value.strip_prefix("${")?.strip_suffix('}')?;
-    (!name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).then_some(name)
 }
 
 #[cfg(test)]

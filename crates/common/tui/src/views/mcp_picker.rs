@@ -1,7 +1,7 @@
 //! The `/mcp` list: every MCP server once for each place it is set up in, with a column for each
 //! provider that fills in as the providers answer. Arrow keys move, Enter or → opens a server's
 //! card (where it points, the file each provider has it in, how it stands there and how to sign
-//! in), `a` adds one, `d` deletes one after a question, `/` finds one by name, and ← or Esc goes
+//! in), `a` adds one, `e` changes one, `d` deletes one after a question, `/` finds one by name, and ← or Esc goes
 //! back.
 //!
 //! ```text
@@ -15,7 +15,7 @@
 //! npx files-mcp
 //! claude connected · codex, grok set up
 //!
-//! [↑↓] move   [⏎] open   [a] add   [d] delete   [/] find   [esc] close
+//! [↑↓] move   [⏎] open   [a] add   [e] edit   [d] delete   [/] find   [esc] close
 //! ```
 //!
 //! The state, the key decoding and the drawing are plain functions of their input so they
@@ -27,6 +27,7 @@ mod input;
 mod keys;
 mod list_view;
 pub mod session;
+pub use detail_view::title;
 #[cfg(test)]
 mod tests;
 
@@ -36,12 +37,12 @@ use crate::input::list_cursor::FilteredCursor;
 use crate::render::look::{in_view, Role};
 use crate::render::{display_width, strip_ansi, truncate_to_width, Style};
 use kael_approval::domain::visible_text::visible;
-use kael_backend::infrastructure::mcp_change::{Adding, Takers};
+use kael_backend::infrastructure::mcp_change::{by_hand, Adding, Entry, Takers};
 use kael_backend::infrastructure::mcp_new_server::{is_url, read};
 use kael_backend::infrastructure::mcp_list::{shown_file, take_in, Answer, Held, Listed, Place, Provider};
 use kael_backend::infrastructure::mcp_server::McpHealth;
 use crate::views::interactive::{Drawn, Step};
-use crate::views::mcp_add_form::McpAddForm;
+use crate::views::mcp_add_form::{McpAddForm, Was};
 use crate::views::raw_events::Event;
 
 /// A key the list and the cards understand.
@@ -77,8 +78,9 @@ pub enum Outcome {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Change {
     Add(Adding),
-    /// Take the server of this name out of each of these files.
-    Remove { name: String, from: Vec<(Place, Held)>, and: AndThen },
+    /// Take the server of this name out of each of these files. Kael can't change those it is
+    /// `left` in.
+    Remove { name: String, from: Vec<(Place, Held)>, left: Vec<Held>, and: AndThen },
 }
 
 /// What a provider can still have of a server's name for the same place once one is gone: Claude
@@ -94,6 +96,8 @@ pub enum AndThen {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Said {
     pub done: bool,
+    /// It was not done as asked, but a file was changed.
+    pub half: bool,
     pub text: String,
 }
 
@@ -101,6 +105,7 @@ pub struct Said {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Action {
     Login(Provider),
+    Edit,
     Delete,
     Back,
 }
@@ -170,13 +175,18 @@ impl McpPicker {
     }
 
     fn actions(&self, server: &Listed) -> Vec<Action> {
-        let delete = self.removable(server).next().map(|_| Action::Delete);
-        server.logins().into_iter().map(Action::Login).chain(delete).chain([Action::Back]).collect()
+        let changes: &[Action] = if self.removable(server).next().is_some() { &[Action::Edit, Action::Delete] } else { &[] };
+        server.logins().into_iter().map(Action::Login).chain(changes.iter().copied()).chain([Action::Back]).collect()
     }
 
     /// What Kael can take out of the files that `server` is in.
     fn removable<'a>(&'a self, server: &'a Listed) -> impl Iterator<Item = &'a Held> {
         server.held.iter().filter(|held| server.can_remove(held, &self.around.dir))
+    }
+
+    /// Where `server` stays when it is deleted: the files that Kael can't change.
+    fn stays<'a>(&'a self, server: &'a Listed) -> impl Iterator<Item = &'a Held> {
+        server.held.iter().filter(|held| held.file.is_some() && !server.can_remove(held, &self.around.dir))
     }
 
     /// Ask whether to delete the server of this name, wherever it is.
@@ -199,6 +209,32 @@ impl McpPicker {
         self.earlier = self.said.len();
     }
 
+    /// Fill the form in with the server of this name in `place`.
+    pub fn ask_to_edit(&mut self, name: &str, place: Place) {
+        if let Some(at) = self.list.iter().position(|server| server.name == name && server.place == place) {
+            self.edit(at);
+        }
+    }
+
+    /// Its card when nothing of it can be changed here.
+    fn edit(&mut self, at: usize) {
+        let server = &self.list[at];
+        let entries = self.removable(server).map(|held| (held.provider, Entry::read(&self.around.dir, &server.name, held, server.place))).chain(self.stays(server).map(|held| (held.provider, Err(can_t_change(held, &self.around, server.place))))).collect::<Vec<_>>();
+        self.screen = Screen::Detail { server: at, action: 0 };
+        if self.removable(server).next().is_none() {
+            return;
+        }
+        self.earlier = self.said.len();
+        match McpAddForm::edit(self.takers(), Was { name: server.name.clone(), place: server.place, entries }) {
+            Ok(form) => (self.form, self.screen) = (Some(form), Screen::Add),
+            Err(why) => {
+                let said = Said { done: false, half: false, text: format!("{} {why}", server.name) };
+                self.said.push(said);
+                self.screen = Screen::List;
+            }
+        }
+    }
+
     fn takers(&self) -> Takers {
         Takers { dir: self.around.dir.clone(), installed: self.around.installed.clone(), list: self.list.clone() }
     }
@@ -208,7 +244,7 @@ impl McpPicker {
     pub fn changed(&mut self, change: &Change, said: Vec<Said>, list: Vec<Listed>, around: Around) -> bool {
         (self.list, self.around) = (list, around);
         let takers = self.takers();
-        let failed = !said.iter().any(|said| said.done);
+        let failed = !said.iter().any(|said| said.done || said.half);
         let form = self.form.as_mut().filter(|_| matches!(change, Change::Add(_)));
         let again = form.is_some_and(|form| {
             if failed {
@@ -360,6 +396,14 @@ impl McpPicker {
     }
 }
 
+/// Why Kael can't change the file that `held` is in.
+fn can_t_change(held: &Held, around: &Around, place: Place) -> String {
+    let file = held.file.as_deref().map(|file| shown_file(file, &around.dir, around.home.as_deref())).unwrap_or_default();
+    let shared = place == Place::Project && held.file.as_deref().is_some_and(|file| file.ends_with(held.provider.project_file()));
+    let why = held.file.as_deref().and_then(|whole| Some(by_hand(held.provider, whole, !shared)?.replacen(&whole.display().to_string(), &file, 1)));
+    why.unwrap_or_else(|| format!("{file} is not this project's: change it by hand"))
+}
+
 /// Part of a screen, and how soon it gives way on a short one: 0 never, the highest first.
 struct Part(u8, Vec<String>);
 
@@ -376,6 +420,14 @@ fn fit(mut parts: Vec<Part>, most: usize) -> Vec<String> {
         }
     }
     in_rows(parts.into_iter().flat_map(|part| part.1).collect(), most)
+}
+
+/// `a, b and c`.
+pub fn in_a_row(items: &[String]) -> String {
+    match items {
+        [others @ .., last] if !others.is_empty() => format!("{} and {last}", others.join(", ")),
+        _ => items.concat(),
+    }
 }
 
 /// `rows` cut to `most` above the last one, which says how to get out: one row too many would

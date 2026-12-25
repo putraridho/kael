@@ -25,7 +25,7 @@ fn a_row_for_each_server_with_a_column_for_each_provider() {
             "https://luna.example/mcp",
             "claude connected · codex set up",
             "",
-            "[⏎] open   [a] add   [d] delete   [/] find   [esc] close",
+            "[⏎] open   [a] add   [e] edit   [d] delete   [/] find   [esc] close",
         ],
         "an answer about a server that waits for a yes changes nothing"
     );
@@ -81,6 +81,7 @@ fn the_card_has_the_whole_address_each_file_and_each_reason() {
             "ACTIONS ────────────────────────────────────────────────────",
             "▸ Log in with claude",
             "  Log in with codex",
+            "  Edit, or add it to more providers",
             "  Delete",
             "  Back",
             "",

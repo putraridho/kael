@@ -1,7 +1,7 @@
 //! Telling a key, or the example that stands for one, from the rest of a server's address and
 //! arguments. When in doubt it is a key: then it is kept out of git, and still works.
 
-use super::masked::{without_keys, HIDDEN};
+use super::masked::{ends_before_a_secret, without_keys, HIDDEN};
 use super::pasted::assignment;
 use crate::infrastructure::mcp_project_file::McpSpec;
 
@@ -115,8 +115,29 @@ pub(super) fn holds_a_key(word: &str) -> bool {
 
 /// Whether the address, the command or an argument of `spec` looks like it holds a key.
 pub(super) fn in_target(spec: &McpSpec) -> bool {
-    let words = words(spec);
-    sets_a_secret(&words) || words.iter().any(|word| has_a_login(word) || has_a_token(word)) || sets_a_value(&words) || without_keys(&words).contains(HIDDEN)
+    in_words(&words(spec))
+}
+
+/// Whether `new` has a key that the words of `old` have not: one that is there already may stay,
+/// also in another place.
+pub(super) fn adds_one(old: &[&str], new: &[&str]) -> bool {
+    let mut keys = Vec::new();
+    let mut before = Vec::new();
+    for word in old {
+        before.push(*word);
+        let flag = !word.contains('=') && (word.starts_with("--") || word.starts_with('-') && word.chars().count() < 3);
+        if in_words(&before) && !flag && !ends_before_a_secret(word) {
+            keys.push(*word);
+            before.pop();
+            before.push("$THERE");
+        }
+    }
+    in_words(&new.iter().map(|word| if keys.contains(word) { "$THERE" } else { word }).collect::<Vec<_>>())
+}
+
+/// [`in_target`], for its words.
+pub(super) fn in_words(words: &[&str]) -> bool {
+    sets_a_secret(words) || words.iter().any(|word| has_a_login(word) || has_a_token(word)) || sets_a_value(words) || without_keys(words).contains(HIDDEN)
 }
 
 /// Whether one of `words` gives a program that the command starts an environment value, as

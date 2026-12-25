@@ -28,6 +28,7 @@ pub trait Servers: Sync {
 pub enum Start {
     List,
     Add,
+    Edit(String, Place),
     Delete(String),
 }
 
@@ -51,6 +52,7 @@ pub fn run(servers: &impl Servers, start: &Start, style: Style) -> Option<Left> 
     match start {
         Start::List => {}
         Start::Add => picker.ask_to_add(),
+        Start::Edit(name, place) => picker.ask_to_edit(name, *place),
         Start::Delete(name) => picker.ask_to_delete(name),
     }
     let (mut block, mut decoder) = (Block::default(), Decoder::default());
@@ -141,7 +143,11 @@ fn carry_out(servers: &impl Servers, change: &Change, (keys, decoder): (&RawKeys
 
 fn under_way(change: &Change, asked: bool, width: usize, style: Style) -> String {
     let text = match change {
-        Change::Add(add) => format!("Adding {} to {}…", add.name, add.providers.iter().map(|provider| provider.name()).collect::<Vec<_>>().join(" and ")),
+        Change::Add(add) => {
+            let (doing, to) = if add.was.is_empty() { ("Adding", "to") } else { ("Changing", "in") };
+            let names: Vec<&str> = add.providers.iter().map(|provider| provider.name()).collect();
+            format!("{doing} {} {to} {}…", super::clean(&add.name), if names.len() > 2 { format!("{} providers", names.len()) } else { names.join(" and ") })
+        }
         Change::Remove { name, .. } => format!("Deleting {}…", super::clean(name)),
     };
     let how = if asked { "stopping…" } else { "ctrl-c stops it" };

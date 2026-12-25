@@ -9,11 +9,12 @@ use std::path::{Path, PathBuf};
 
 use kael_backend::infrastructure::mcp_change::Stop;
 use kael_backend::infrastructure::mcp_discovery::McpScope;
-use kael_backend::infrastructure::mcp_list::{shown_file, Held, Listed, Place, Provider};
+use kael_backend::infrastructure::mcp_list::{Held, Listed, Place, Provider};
 use kael_backend::infrastructure::mcp_project_servers::{self, CodexRules, Owner, ProjectFile, ProjectServer, ProjectServers};
 use kael_backend::infrastructure::mcp_server::McpHealth;
 use kael_backend::infrastructure::{mcp_health_check, mcp_provider_cli};
 use kael_approval::domain::visible_text::visible;
+use crate::views::mcp_picker::in_a_row;
 use crate::views::mcp_picker::session::{self, Servers, Start};
 use crate::views::mcp_picker::{AndThen, Change, Said};
 use crate::views::project_servers;
@@ -54,7 +55,7 @@ fn why_none(project: &ProjectServers, name: &str) -> String {
 }
 
 impl Repl {
-    /// `/mcp [list | login [<server>] | add … | remove <server> | approve [<server>] | reload]`.
+    /// `/mcp [list | login [<server>] | add … | edit <server> | remove <server> | approve [<server>] | reload]`.
     pub(super) fn mcp(&mut self, cmd: McpCmd) {
         match cmd {
             McpCmd::Browse if self.on_a_terminal() => self.mcp_session(&Start::List),
@@ -68,6 +69,7 @@ impl Repl {
             McpCmd::Login { server, provider } => self.mcp_login(&server, provider.as_deref()),
             McpCmd::Add(Some(line)) => self.mcp_add_typed(&line),
             McpCmd::Add(None) => self.mcp_add_form(),
+            McpCmd::Edit { server, place } => self.mcp_edit(&server, place),
             McpCmd::Remove { server, place } => self.mcp_remove(&server, place.as_deref()),
             McpCmd::Approve(server) => self.mcp_approve(server.as_deref()),
             McpCmd::Reload => self.mcp_reload(),
@@ -154,6 +156,30 @@ impl Repl {
         self.project_servers_settled();
     }
 
+    /// `/mcp edit <server> [place]`: the form with what it has now.
+    fn mcp_edit(&mut self, server: &str, place: Option<Place>) {
+        let host = self.mcp_host();
+        let list = self.mcp_listed();
+        let of_it: Vec<&Listed> = list.iter().filter(|listed| listed.name == server && place.is_none_or(|place| listed.place == place)).collect();
+        let can = |listed: &&&Listed| listed.held.iter().any(|held| listed.can_remove(held, &host.dir));
+        let shown = visible(server);
+        let typed = visible(&as_typed(server));
+        let why = match of_it.iter().filter(can).collect::<Vec<_>>().as_slice() {
+            [one] if self.on_a_terminal() => return self.mcp_session(&Start::Edit(server.to_string(), one.place)),
+            [_] => format!("Changing `{shown}` needs a terminal to fill in a form"),
+            [_, _, ..] => format!("`{shown}` is there for all your projects and for this one: say which, as in `/mcp edit {typed} project` or `/mcp edit {typed} all`"),
+            [] if of_it.is_empty() => {
+                match (list.iter().any(|listed| listed.name == server), place) {
+                    (true, Some(Place::Project)) => format!("`{shown}` is not there for this project, only for all your projects"),
+                    (true, Some(_)) => format!("`{shown}` is not there for all your projects, only for this one"),
+                    _ => format!("Server `{shown}` is not configured in any provider"),
+                }
+            }
+            [] => format!("Kael can't change `{shown}`: see where it comes from with /mcp"),
+        };
+        self.mcp_changed(&[Said { done: false, half: false, text: why }]);
+    }
+
     /// `/mcp remove <server> [place]`: from the place that was named. Without one it asks first,
     /// and where nobody can be asked it only takes a server out of the one file it is in.
     fn mcp_remove(&mut self, server: &str, place: Option<&str>) {
@@ -167,32 +193,34 @@ impl Repl {
         };
         let from: Vec<(Place, Held)> = removable.iter().filter(|held| place.is_none_or(|place| is_in(held, place))).cloned().collect();
         let shown = visible(server);
-        let shown_in = |held: &Held| held.file.as_deref().map(|file| format!("{} ({})", held.provider.name(), visible(&shown_file(file, &host.dir, host.home.as_deref()))));
-        let found: Vec<String> = removable.iter().filter_map(|(_, held)| shown_in(held)).collect();
+        let left: Vec<Held> = list.iter().flat_map(|listed| listed.held.iter().filter(|held| held.file.is_some() && !listed.can_remove(held, &host.dir)).map(|held| (listed.place, held.clone()))).filter(|held| place.is_none_or(|place| is_in(&held, place))).map(|(_, held)| held).collect();
+        let found: Vec<String> = removable.iter().map(|(_, held)| host.shown_in(held)).collect();
         let why = if list.is_empty() {
             let mut names: Vec<String> = self.mcp_listed().iter().filter(|listed| listed.held.iter().any(|held| listed.can_remove(held, &host.dir))).map(|listed| visible(&as_typed(&listed.name))).collect();
             names.sort();
             names.dedup();
             let known = if names.is_empty() { String::new() } else { format!(" These can be removed: {}.", names.join(", ")) };
             format!("Server `{shown}` is not configured in any provider.{known}")
+        } else if from.is_empty() && !left.is_empty() {
+            format!("`{shown}` is in {}, which Kael can't change: take it out there by hand", in_a_row(&left.iter().map(|held| host.shown_in(held)).collect::<Vec<_>>()))
         } else if removable.is_empty() {
             match list[0].place {
                 Place::Plugin => format!("`{shown}` comes from a Claude plugin: turn the plugin off in Claude Code"),
                 Place::ClaudeAi => format!("`{shown}` is a claude.ai connector: remove it in your connector settings on claude.ai"),
-                Place::Kael => format!("`{shown}` is built in: /agents off turns it off"),
-                _ => format!("`{shown}` is only in {}, which Kael can't change: take it out there", list.iter().flat_map(|listed| &listed.held).filter_map(shown_in).collect::<Vec<_>>().join(" and ")),
+                _ => format!("`{shown}` is built in: /agents off turns it off"),
             }
         } else if from.is_empty() {
-            format!("`{shown}` is not there, only in {}", found.join(" and "))
+            let all: Vec<String> = list.iter().flat_map(|listed| &listed.held).map(|held| host.shown_in(held)).collect();
+            format!("`{shown}` is not there, only in {}", in_a_row(&all))
         } else if place.is_none() && self.on_a_terminal() {
             return self.mcp_session(&Start::Delete(server.to_string()));
         } else if place.is_none() && from.len() > 1 {
-            format!("`{shown}` is in {}: say which, as in `/mcp remove {} {}`, or `all`", found.join(" and "), visible(&as_typed(server)), from[0].1.provider.name())
+            format!("`{shown}` is in {}: say which, as in `/mcp remove {} {}`, or `all`", in_a_row(&found), visible(&as_typed(server)), from[0].1.provider.name())
         } else {
             let and = if place == Some("all") { AndThen::TakeThatToo } else { AndThen::Tell };
-            return self.mcp_changed(&host.change(&Change::Remove { name: server.to_string(), from, and }, &Stop::default()));
+            return self.mcp_changed(&host.change(&Change::Remove { name: server.to_string(), from, left, and }, &Stop::default()));
         };
-        self.mcp_changed(&[Said { done: false, text: why }]);
+        self.mcp_changed(&[Said { done: false, half: false, text: why }]);
     }
 
     /// `/mcp add` with nothing after it: the form; where nobody can fill it in, how to add one in
@@ -210,12 +238,12 @@ impl Repl {
         match typed.read(&host.takers()) {
             Ok(adding) => {
                 let said: Vec<Said> = adding.into_iter().flat_map(|(add, left_out)| {
-                    let left_out = left_out.into_iter().map(|text| Said { done: false, text });
+                    let left_out = left_out.into_iter().map(|text| Said { done: false, half: false, text });
                     host.change(&Change::Add(add), &Stop::default()).into_iter().chain(left_out).collect::<Vec<_>>()
                 }).collect();
                 self.mcp_changed(&said);
             }
-            Err(why) => self.mcp_changed(&[Said { done: false, text: format!("not added: {why}") }]),
+            Err(why) => self.mcp_changed(&[Said { done: false, half: false, text: format!("not added: {why}") }]),
         }
     }
 
@@ -252,7 +280,11 @@ impl Repl {
             return self.mcp(McpCmd::List);
         };
         if left.said.is_empty() && *start != Start::List {
-            self.say_dim(if *start == Start::Add { "No server added." } else { "Nothing removed." });
+            self.say_dim(match start {
+                Start::Add => "No server added.",
+                Start::Edit(..) => "Nothing changed.",
+                _ => "Nothing removed.",
+            });
         }
         self.mcp_changed(&left.said);
         if let Some((server, place, provider)) = left.login {
