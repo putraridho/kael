@@ -182,6 +182,7 @@ mod tests {
             let install = |name: &str| (format!("{name}@m"), json!([{"installPath": self.0.path().join("cache").join(name)}]));
             for name in ["mine", "off", "asked"] {
                 self.write(&format!("cache/{name}/hooks/hooks.json"), r#"{"Stop":[{"hooks":[{"type":"command","command":"x"}]}]}"#);
+                self.write(&format!(".codex/plugins/cache/m/{name}/1/.codex-plugin/plugin.json"), &json!({ "name": name }).to_string());
                 self.write(&format!(".codex/plugins/cache/m/{name}/1/.mcp.json"), r#"{"srv":{"command":"x"}}"#);
             }
             let installed: serde_json::Map<String, serde_json::Value> = ["mine", "off", "asked"].map(install).into_iter().collect();
@@ -195,7 +196,7 @@ mod tests {
 
         fn sources(&self) -> Sources {
             let at = |path: &str| self.0.path().join(path);
-            Sources { dir: at("project"), claude: Some(at(".claude")), codex: Some(at(".codex")), grok: Some(at(".grok")), kael: Some(at("kael")), yeses: super::super::plugin_list::Yeses::of(Some(&at("kael")), &at("project")), ..Sources::default() }
+            Sources { dir: at("project"), home: Some(at("")), claude: Some(at(".claude")), codex: Some(at(".codex")), grok: Some(at(".grok")), kael: Some(at("kael")), yeses: super::super::plugin_list::Yeses::of(Some(&at("kael")), &at("project")), ..Sources::default() }
         }
 
         fn holds(&self) -> Holds {
@@ -232,6 +233,29 @@ mod tests {
         world.write(".codex/plugins/cache/m/asked/1/.mcp.json", "{");
         let holds = world.holds();
         assert_eq!((holds.claude["asked@m"], holds.codex["asked@m"]), (false, false), "it runs something else, or nobody can tell");
+    }
+
+    #[test]
+    fn what_an_organization_sets_needs_no_yes_and_is_not_passed_along() {
+        let world = World::new().with_plugins();
+        world.write("project/.claude/settings.json", ALL);
+        world.write("managed.json", r#"{"enabledPlugins":{"asked@m":true,"off@m":false}}"#);
+        let from = Sources { claude_managed: Some(world.0.path().join("managed.json")), ..world.sources() };
+        assert_eq!(of(&Holds::from(&from, &[]).claude), [("gone@m", false)], "Claude Code goes by that itself");
+        world.write("managed.json", "{");
+        assert_eq!((of(&Holds::from(&from, &[]).claude).len(), Holds::from(&from, &[]).unclear.len()), (3, 0), "one that can't be read lets nothing in");
+    }
+
+    #[test]
+    fn a_project_that_codex_was_told_not_to_trust_asks_for_nothing() {
+        let world = World::new().with_plugins();
+        world.write("project/.codex/config.toml", "[plugins.\"asked@m\"]\n");
+        assert_eq!(of(&world.holds().codex), [("asked@m", false)]);
+        let root = world.0.path().join("project").canonicalize().unwrap();
+        for (level, held) in [("trusted", 1), ("untrusted", 0)] {
+            world.write(".codex/config.toml", &format!("[projects.{root:?}]\ntrust_level = \"{level}\"\n"));
+            assert_eq!(world.holds().codex.len(), held, "{level}");
+        }
     }
 
     #[test]

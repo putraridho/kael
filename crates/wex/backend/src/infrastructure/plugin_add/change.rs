@@ -10,7 +10,7 @@ use super::files::is_same;
 use super::{kaels, own_command, Origin, Stop, ToAdd, ADDS_TO};
 use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::plugin_hold::trust_in_codex;
-use crate::infrastructure::plugin_list::{expect, forget, read, Held, Listed, Sources, State, Why};
+use crate::infrastructure::plugin_list::{expect, forget, read, Files, Held, Listed, Sources, State, Why};
 
 const STOPPED: &str = "you stopped it";
 const NO_FOLDER: &str = "there is no folder to keep your yes in";
@@ -20,7 +20,11 @@ type Done = Vec<(Provider, Result<(), String>)>;
 /// Add `plugin` to each of `providers`, with the person's yes to what they read. One that fails
 /// leaves the others as they are.
 pub fn add(from: &Sources, plugin: &ToAdd, providers: &[Provider], stop: &Stop) -> Done {
-    let put = if plugin.is_bare { put(from, plugin) } else { Ok(()) };
+    let put = match () {
+        () if !plugin.is_as_read() => Err("its files changed since you read them. Open it again to read it as it is now".into()),
+        () if plugin.is_bare => put(from, plugin),
+        () => Ok(()),
+    };
     let done: Done = providers.iter().map(|provider| (*provider, put.clone().and_then(|()| add_to(from, plugin, *provider, stop)))).collect();
     if plugin.is_bare {
         tidy(from, &plugin.offer.name);
@@ -55,7 +59,7 @@ fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &Stop) -> Re
         return Err(done.err().unwrap_or_else(|| "it says that it added the plugin, but it isn't there".into()));
     };
     let files = held.files.as_ref().ok_or("its files are missing")?;
-    if !is_same(&plugin.folder, &files.folder) || held.is_held_back() {
+    if !is_same(&plugin.folder, &files.folder) || !plugin.is_as_read() || brings_more(&read_by.files, files) || held.is_held_back() {
         return Err(take_out_again(from, user, provider, &id));
     }
     if held.state == State::Off {
@@ -67,6 +71,12 @@ fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &Stop) -> Re
     done
 }
 
+/// Whether the installed files have a skill, a command or an agent that the person didn't read.
+fn brings_more(read: &Files, installed: &Files) -> bool {
+    let all = |files: &Files| [files.parts.skills.clone(), files.parts.commands.clone(), files.parts.agents.clone()];
+    all(read).iter().zip(all(installed)).any(|(read, installed)| installed.iter().any(|name| !read.contains(name)))
+}
+
 /// Delete the plugin `id` that `provider` installed with other files than the ones that the person
 /// read, and say so. Where that fails Kael keeps it off, but the provider by itself doesn't.
 fn take_out_again(from: &Sources, user: &Path, provider: Provider, id: &str) -> String {
@@ -75,7 +85,7 @@ fn take_out_again(from: &Sources, user: &Path, provider: Provider, id: &str) -> 
     let _ = own_command::uninstall(&from.dir, provider, id, &Stop::default());
     if held(from, provider, id).is_none() {
         let _ = forget(user, provider, id);
-        return format!("{OTHERS}, so Kael deleted it there again. Try once more, to read those");
+        return format!("{OTHERS}, so Kael deleted it there again. Open it again to read the new ones");
     }
     let off = if not_kept.is_none() { "Kael keeps it off, but" } else { "Careful:" };
     format!("{OTHERS}, and Kael couldn't delete it there again. {off} {name} itself uses it until you delete it in {name}", name = provider.name())

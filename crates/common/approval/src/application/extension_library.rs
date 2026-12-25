@@ -389,6 +389,8 @@ pub struct Library {
     pub broken: Vec<(Entry, String)>,
     /// Files that were skipped and why, one line each.
     pub problems: Vec<String>,
+    /// Those of [`Self::problems`] that keep something of a plugin from running, by its name.
+    pub of_plugins: Vec<(String, String)>,
 }
 
 struct Root {
@@ -476,13 +478,15 @@ impl Library {
 
     /// With what the plugins bring: the first of a name counts, and none can have a name of the
     /// person's own.
-    pub fn with_plugins(mut self, places: &Places, found: Vec<Entry>) -> Self {
+    pub fn with_plugins(mut self, places: &Places, found: Vec<Entry>, problems: Vec<(String, String)>) -> Self {
         for entry in found.into_iter().filter(|entry| is_of_a_plugin(&entry.name) && can_be_called(&entry.name)) {
             if self.entries.iter().all(|known| known.name != entry.name) {
                 self.entries.push(entry);
             }
         }
         self.set_off_aside(&disabled_skills(places));
+        self.problems.extend(problems.iter().map(|(_, why)| why.clone()));
+        self.of_plugins = problems;
         self
     }
 
@@ -520,11 +524,16 @@ impl Library {
         self.entries.iter().find(|e| e.name == name).or_else(of_a_plugin)
     }
 
-    /// Why nothing can be run by `name`, though there is a file for it.
+    /// Why nothing can be run by `name`, though there is a file for it. Its name can be one that
+    /// nobody can type: with capitals, or with spaces, for which `-` stands here.
     pub fn problem_of(&self, name: &str) -> Option<&str> {
+        if is_of_a_plugin(name) {
+            return self.of_plugins.iter().find(|(of, _)| of.eq_ignore_ascii_case(name)).map(|(_, why)| why.as_str());
+        }
+        let is_called = |file: &std::ffi::OsStr| file.to_string_lossy().replace(' ', "-").eq_ignore_ascii_case(name);
         let is_its_file = |file: &Path| match file.file_name()?.to_str()? {
-            "SKILL.md" => Some(file.parent()?.file_name()? == name),
-            _ => Some(file.file_stem()? == name),
+            "SKILL.md" => Some(is_called(file.parent()?.file_name()?)),
+            _ => Some(is_called(file.file_stem()?)),
         };
         let of_its_file = |problem: &&String| problem.split_once(": ").and_then(|(file, _)| is_its_file(Path::new(file))) == Some(true);
         self.problems.iter().find(of_its_file).map(String::as_str)
@@ -660,6 +669,7 @@ mod tests {
         let problems = lib.problems.join("\n");
         assert!(problems.contains("built-in") && problems.contains("not a usable name") && problems.contains("no body"), "{problems}");
         assert!(lib.problem_of("empty").is_some_and(|why| why.contains("no body")), "{problems}");
+        assert!(lib.problem_of("bad-name").is_some_and(|why| why.contains("`Bad Name` is not a usable name")), "{problems}");
         assert_eq!(lib.problem_of("legacy"), None);
         assert_eq!(lib.of_kind(Kind::Command).count(), 2);
     }

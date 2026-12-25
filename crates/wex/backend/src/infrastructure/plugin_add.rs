@@ -94,6 +94,8 @@ pub struct ToAdd {
     /// What else there is to know before the yes, each a sentence.
     pub notes: Vec<String>,
     folder: PathBuf,
+    /// That of its files as they were when it was read.
+    mark: String,
     /// It is in no marketplace, so Kael puts it in one of its own.
     is_bare: bool,
     /// Keeps the files there.
@@ -108,7 +110,18 @@ impl ToAdd {
 
     /// A mark of it with all its files: another one once anything in it changes.
     pub fn version(&self) -> String {
-        format!("{} {:?} {}", self.offer.id(), self.offer.source, files::mark(&self.folder))
+        format!("{} {:?} {}", self.offer.id(), self.offer.source, self.mark)
+    }
+
+    /// Whether it is in a folder of this computer, so that the person can have written it, with keys
+    /// of theirs in it.
+    pub fn is_from_here(&self) -> bool {
+        matches!(self.offer.source, Source::Folder(_))
+    }
+
+    /// Whether its files are still the ones that the person read.
+    fn is_as_read(&self) -> bool {
+        files::mark(&self.folder) == self.mark
     }
 
     fn of(&self, provider: Provider) -> Result<&Unpacked, String> {

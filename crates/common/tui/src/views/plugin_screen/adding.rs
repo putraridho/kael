@@ -13,7 +13,7 @@ use crossterm::event::{KeyCode, KeyEvent};
 use kael_approval::domain::visible_text::visible;
 use kael_backend::infrastructure::mcp_list::{Place, Provider};
 use kael_backend::infrastructure::plugin_add::{is_a_place, Found, Marketplaces, Offer, ToAdd};
-use kael_backend::infrastructure::plugin_list::{Parts as PluginParts, Unpacked};
+use kael_backend::infrastructure::plugin_list::{Parts as PluginParts, Program, Unpacked};
 
 use super::draw::{brings, caps_first};
 use super::reader::Reader;
@@ -289,6 +289,14 @@ impl Offering {
     }
 }
 
+/// `a, b and c`.
+fn in_words(parts: &[&str]) -> String {
+    match parts {
+        [before @ .., last] if !before.is_empty() => format!("{} and {last}", before.join(", ")),
+        parts => parts.concat(),
+    }
+}
+
 /// All that there is to read of a plugin before it is added.
 pub(super) fn page(plugin: &ToAdd, width: usize, lk: &Look) -> Vec<String> {
     let mut copies: Vec<(Vec<&str>, &Unpacked)> = Vec::new();
@@ -302,17 +310,18 @@ pub(super) fn page(plugin: &ToAdd, width: usize, lk: &Look) -> Vec<String> {
     let mut rows = Vec::new();
     for (names, of) in &copies {
         rows.push(section("what it brings", &if copies.len() > 1 { names.join(", ") } else { String::new() }, width, lk));
-        rows.extend(brings(&of.files.parts, width, lk));
+        rows.extend(brings(&of.files.parts, !plugin.is_from_here(), width, lk));
         rows.push(String::new());
     }
     let left = plugin.of.iter().filter_map(|(provider, of)| Some((provider, of.as_ref().ok()?))).filter(|(_, of)| !of.without.is_empty());
     let left = left.map(|(provider, of)| format!("{} leaves out: {}", caps_first(provider.name()), of.without.join(", ")));
     let parts = || copies.iter().map(|(_, of)| &of.files.parts);
-    let starts = |parts: &PluginParts| !(parts.hooks.is_empty() && parts.programs.is_empty()) || parts.servers.iter().any(|server| server.entry["command"].is_string());
+    let starts = |parts: &PluginParts| !parts.hooks.is_empty() || parts.programs.iter().any(|program| !program.is_leave()) || parts.servers.iter().any(|server| server.entry["command"].is_string());
     let runs = parts().any(starts).then_some("run the commands above on your computer");
     let connects = parts().any(|parts| parts.servers.iter().any(|server| !server.entry["command"].is_string())).then_some("connect to the servers above");
-    let does: Vec<&str> = runs.into_iter().chain(connects).collect();
-    let says = if does.is_empty() { "It starts nothing by itself. Its texts tell the AI what to do, under your rules for commands.".to_string() } else { format!("Once added, it can {} by itself. Your yes covers that as it is now: when it changes, the plugin stays off until you have seen it.", does.join(" and ")) };
+    let allows = parts().any(|parts| parts.programs.iter().any(Program::is_leave)).then_some("have the AI use the tools above without asking you");
+    let does: Vec<&str> = runs.into_iter().chain(connects).chain(allows).collect();
+    let says = if does.is_empty() { "It starts nothing by itself. Its texts tell the AI what to do, under your rules for commands.".to_string() } else { format!("Once added, it can {} by itself. Your yes covers that as it is now: when it changes, the plugin stays off until you have seen it.", in_words(&does)) };
     let notes: Vec<String> = left.chain(plugin.notes.iter().cloned()).chain((!copies.is_empty()).then_some(says)).collect();
     rows.extend(notes.iter().flat_map(|note| wrapped(&visible(note), width, |l| lk.secondary(l))));
     rows

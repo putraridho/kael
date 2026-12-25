@@ -67,12 +67,13 @@ impl Shelf {
         Self { plugins, providers, notes }
     }
 
-    /// The plugins that have every word of `text` in their name, description or marketplace.
+    /// The plugins that have every word of `text` in their name, id, description or marketplace, or
+    /// that an AI of that name has.
     fn matching(&self, text: &str) -> Vec<usize> {
         let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
         let has_all = |plugin: &Listed| {
-            let markets: Vec<&str> = plugin.held.iter().filter_map(|held| held.from.as_deref()).collect();
-            let hay = format!("{} {} {}", plugin.name, plugin.description, markets.join(" ")).to_lowercase();
+            let held: Vec<String> = plugin.held.iter().map(|held| format!("{} {} {}", held.id, held.from.as_deref().unwrap_or_default(), held.provider.name())).collect();
+            let hay = format!("{} {} {}", plugin.name, plugin.description, held.join(" ")).to_lowercase();
             words.iter().all(|word| hay.contains(word))
         };
         (0..self.plugins.len()).filter(|at| has_all(&self.plugins[*at])).collect()
@@ -90,8 +91,10 @@ impl Shelf {
         self.named(name).next().is_some()
     }
 
+    /// Those called `name`, or `name@marketplace` as the AIs have it.
     fn named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = usize> + 'a {
-        self.plugins.iter().enumerate().filter(|(_, plugin)| plugin.name.eq_ignore_ascii_case(name.trim())).map(|(at, _)| at)
+        let is_it = |known: &str| known.eq_ignore_ascii_case(name.trim());
+        self.plugins.iter().enumerate().filter(move |(_, plugin)| is_it(&plugin.name) || plugin.held.iter().any(|held| is_it(&held.id))).map(|(at, _)| at)
     }
 }
 
@@ -118,6 +121,8 @@ fn stands(plugin: &Listed) -> (&'static str, Role) {
         ("on", Role::Ink)
     } else if any(|state| *state == State::Installed) {
         ("installed", Role::Ink)
+    } else if any(|state| matches!(state, State::Unused(_))) {
+        ("not used", Role::Faint)
     } else {
         ("off", Role::Faint)
     }
@@ -272,7 +277,9 @@ impl PluginScreen {
                 self.only.clear();
                 self.home();
             }
-        } else if self.open.take().is_some() {
+        } else if let Some(open) = self.open.take() {
+            let row = self.visible().iter().position(|at| *at == open);
+            self.cursor = row.map_or(self.cursor, |row| ListCursor::at(self.doors() + row));
             self.only.clear();
             self.reader.turned();
         } else if self.filter.is_empty() {

@@ -24,7 +24,7 @@ one of three kinds:
 | Compaction notice | `compact_boundary` -> `Event::Hint` | `thread/compacted` & `contextCompaction` -> `Event::Hint` | — | — | — |
 | Native sub-agents | `parent_tool_use_id` isolation | `collabAgentToolCall` (all `receiverThreadIds` + `thread/read` nicknames) | — | — | — |
 | User questions & elicitation | `AskUserQuestion` + `elicitation` | `requestUserInput` + `elicitation` | ACP `elicitation/create` | ACP `elicitation/create` | ACP `elicitation/create` |
-| Plugins in `/plugins` | On, off, project's | On, off, hooks that wait | Installed (on or off is not known) | Its own and Claude's | — |
+| Plugins in `/plugins` | On, off, project's | On, off, project's, hooks that wait | Installed (on or off is not known) | Its own, the project's and Claude's | — |
 | Adding and deleting a plugin | `claude plugin install`, `uninstall` | `codex plugin add`, `remove` | — | Has what is added to Claude | — |
 | A plugin's skills and commands | Text sent by Kael | Text sent by Kael | Text sent by Kael | Text sent by Kael | Text sent by Kael |
 | Plugins that only a repo turns on | `enabledPlugins` in `--settings`, off until a yes | `config.plugins`, off until a yes | Told about, can't be held back | Grok's own folder trust | — |

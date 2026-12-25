@@ -1,13 +1,27 @@
 //! What a provider doesn't take of a plugin.
 
+use std::time::Instant;
+
 use super::parts::{self, Manifest};
 use super::{Files, Hook};
 use crate::infrastructure::mcp_list::Provider;
 
+/// Whether no one can tell which tools `matcher` is for. One that would take long to read counts
+/// as a pattern: a plugin can bring as many as it likes.
+fn is_no_pattern(matcher: &str) -> bool {
+    const MOST_BYTES: usize = 1 << 16;
+    let is_plain = |c: char| c.is_alphanumeric() || "_-| ".contains(c);
+    if matcher == "*" || matcher.chars().all(is_plain) || matcher.len() > 1000 {
+        return false;
+    }
+    let read = regex::RegexBuilder::new(matcher).size_limit(MOST_BYTES).build();
+    matches!(read, Err(why) if !matches!(why, regex::Error::CompiledTooBig(_)))
+}
+
 /// How Codex's config names a hook, after its plugin; `None` for one that Codex never
 /// runs.
 /// FOUND with codex 0.180.0 (2026-12-25): it knows these events, and leaves out a hook that asks
-/// a model. The file is as the manifest names it, without `./`.
+/// a model, runs nothing, or is for tools that no one can tell. The file is as the manifest names it, without `./`.
 pub(super) fn hook_key(hook: &Hook) -> Option<String> {
     const KNOWN: [(&str, &str); 11] = [
         ("PreToolUse", "pre_tool_use"),
@@ -22,7 +36,9 @@ pub(super) fn hook_key(hook: &Hook) -> Option<String> {
         ("SubagentStop", "subagent_stop"),
         ("Stop", "stop"),
     ];
-    let (_, event) = KNOWN.iter().find(|(name, _)| hook.is_plain && hook.is_a_command() && *name == hook.event)?;
+    let runs = hook.is_plain && hook.is_a_command() && hook.entry["command"].as_str().is_some_and(|command| !command.trim().is_empty());
+    let has_a_matcher = !["Stop", "UserPromptSubmit"].contains(&hook.event.as_str());
+    let (_, event) = KNOWN.iter().find(|(name, _)| runs && *name == hook.event && !(has_a_matcher && is_no_pattern(&hook.matcher)))?;
     Some(format!(":{}:{event}:{}:{}", hook.at.0, hook.at.1, hook.at.2))
 }
 
@@ -30,14 +46,16 @@ pub(super) fn hook_key(hook: &Hook) -> Option<String> {
 ///
 /// FOUND with codex 0.180.0 (2026-12-25): it reads no agents, makes skills of the commands that
 /// are not filled in, and doesn't fill in the plugin's folder in a server's command.
-pub(super) fn without(provider: Provider, files: &Files, manifest: &Manifest) -> Vec<String> {
+pub(super) fn without(provider: Provider, files: &Files, manifest: &Manifest, end: Instant) -> Vec<String> {
     let holds = &files.parts;
     let mut left = Vec::new();
     if provider == Provider::Codex {
         let servers = holds.servers.iter().filter(|server| [&server.entry["command"], &server.entry["args"]].iter().any(|words| words.to_string().contains("PLUGIN_ROOT}"))).count();
         let hooks = holds.hooks.iter().filter(|hook| hook_key(hook).is_none()).count();
-        let counts = [(holds.agents.len(), "agent"), (parts::filled_in(&files.folder, manifest), "command"), (servers, "MCP server"), (hooks, "hook")];
+        let (commands, is_all) = parts::filled_in(&files.folder, manifest, end);
+        let counts = [(holds.agents.len(), "agent"), (commands, "command"), (servers, "MCP server"), (hooks, "hook")];
         left.extend(counts.into_iter().filter(|(count, _)| *count > 0).map(|(count, kind)| format!("{count} {kind}{}", if count == 1 { "" } else { "s" })));
+        left.extend((!is_all).then(|| "maybe more commands".to_string()));
     }
     left.extend(holds.others.iter().filter(|other| !other.by.contains(&provider)).map(|other| other.kind.to_string()));
     left

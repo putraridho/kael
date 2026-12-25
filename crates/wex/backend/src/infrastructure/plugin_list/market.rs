@@ -7,9 +7,11 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::infrastructure::mcp_project_servers::settings;
+use crate::infrastructure::mcp_project_servers::{settings, settings_up_to};
 
 const LIST: &str = ".claude-plugin/marketplace.json";
+/// The largest list that is read. The official one has a twentieth of this.
+const MOST_BYTES: u64 = 4 * 1024 * 1024;
 
 /// What is known of a plugin from its marketplace.
 #[derive(Debug, Clone, PartialEq)]
@@ -35,9 +37,20 @@ pub(super) struct Markets {
 }
 
 impl Markets {
-    pub fn of(claude: &Path) -> Self {
+    /// Those in `plugins`, the folder that Claude Code keeps plugins in.
+    pub fn of(plugins: &Path) -> Self {
         let files = ["known_marketplaces.json", "known_marketplaces_claudeai.json"];
-        Self { known: files.iter().filter_map(|file| settings(&claude.join("plugins").join(file), true).ok().flatten()).collect(), read: BTreeMap::new() }
+        Self { known: files.iter().filter_map(|file| settings(&plugins.join(file), true).ok().flatten()).collect(), read: BTreeMap::new() }
+    }
+
+    /// The folder of the marketplace `name`, or of what is here of it.
+    pub fn root(&self, name: &str) -> Option<PathBuf> {
+        place(self.known.iter().find_map(|known| known.get(name))?).map(|(_, root)| root)
+    }
+
+    /// Whether the marketplace `name` is a folder of this computer.
+    pub fn is_here(&self, name: &str) -> bool {
+        self.known.iter().find_map(|known| known.get(name)).is_some_and(is_a_folder)
     }
 
     /// The entry of the plugin `id`; `None` when it can't be told what it says.
@@ -54,13 +67,24 @@ impl Markets {
     }
 }
 
+/// The folder of the plugin `id` in what is here of its marketplace, for Grok: it looks by the
+/// name, whatever the list says.
+/// FOUND with grok 1.0.116 (2026-12-25).
+pub(super) fn by_name(root: &Path, name: &str) -> Option<PathBuf> {
+    ["plugins", "external_plugins"].iter().map(|kind| root.join(kind).join(name)).find(|folder| folder.is_dir())
+}
+
 impl Market {
     /// The marketplace that `known` says is there, a folder or only its list.
     fn of(known: &Value) -> Option<Self> {
         let (list, root) = place(known)?;
-        let here = matches!(known["source"]["source"].as_str(), Some("directory" | "file")).then_some(root);
-        Some(Self { list: settings(&list, true).ok().flatten()?, here })
+        let here = is_a_folder(known).then_some(root);
+        Some(Self { list: settings_up_to(&list, MOST_BYTES).ok().flatten()?, here })
     }
+}
+
+fn is_a_folder(known: &Value) -> bool {
+    matches!(known["source"]["source"].as_str(), Some("directory" | "file"))
 }
 
 /// The list of the marketplace that `known` says is there, and its folder.

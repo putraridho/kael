@@ -8,10 +8,11 @@ use crate::render::{display_width, Style};
 use crate::views::interactive::{plain, press_all};
 
 fn held(provider: Provider, state: State) -> Held {
-    Held { provider, state, waits: None, given: None, id: "demo@market".into(), from: Some("market".into()), version: "1.2.0".into(), files: Some(Files { folder: "/cache/demo".into(), parts: Parts::default() }), without: vec![], through_claude: false }
+    Held { provider, state, waits: None, given: None, id: "demo@market".into(), from: Some("market".into()), version: "1.2.0".into(), files: Some(Files { folder: "/cache/demo".into(), parts: Parts::default() }), without: vec![], through_claude: false, is_from_here: false }
 }
 
 fn plugin(name: &str, place: Place, held: Vec<Held>) -> Listed {
+    let held = held.into_iter().map(|held| Held { id: format!("{name}@market"), ..held }).collect();
     Listed { name: name.into(), place, description: format!("What {name} is for"), held, pack: None }
 }
 
@@ -641,4 +642,190 @@ fn a_page_is_opened_for_the_ais_that_a_line_names() {
     screen.asked = None;
     screen.settle(Some(left));
     assert!(screen.open.is_none(), "the other one of that name isn't what was deleted");
+}
+
+#[test]
+fn the_name_the_ais_use_finds_its_plugin() {
+    let text = shown(&PluginScreen::open(five(), "demo@market"), 80, 28);
+    assert!(text.starts_with("━━ DEMO "), "{text}");
+    let grok = shown(&PluginScreen::open(five(), "grok"), 80, 28);
+    assert!(grok.contains("demo") && !grok.contains("maps"), "so does the name of an AI: {grok}");
+}
+
+#[test]
+fn esc_from_a_page_opened_by_name_stays_on_that_plugin() {
+    let mut screen = PluginScreen::open(five(), "maps");
+    press(&mut screen, &[KeyCode::Esc]);
+    let text = shown(&screen, 80, 28);
+    assert!(text.contains("▸ maps"), "{text}");
+}
+
+#[test]
+fn two_plugins_of_one_name_can_be_told_apart_in_the_list() {
+    let of = |market: &str| plugin("demo", Place::Everywhere, vec![Held { from: Some(market.into()), ..held(Provider::Claude, State::On) }]);
+    let text = shown(&PluginScreen::open(shelf(vec![of("one"), of("two")]), ""), 80, 28);
+    assert!(text.contains("▸ demo@one") && text.contains("demo@two"), "{text}");
+    assert!(shown(&PluginScreen::open(five(), ""), 80, 28).contains("▸ demo "), "one alone needs no marketplace");
+    let apart = shelf(vec![of("one"), Listed { place: Place::Project, ..of("two") }]);
+    assert!(!shown(&PluginScreen::open(apart, ""), 80, 28).contains("demo@"), "their headings tell them apart");
+}
+
+#[test]
+fn the_half_mark_is_explained_where_it_is_shown() {
+    let mut screen = PluginScreen::open(five(), "");
+    press(&mut screen, &[KeyCode::Char('l'), KeyCode::Char('i'), KeyCode::Char('n')]);
+    let text = shown(&screen, 80, 28);
+    assert!(text.contains('◐') && text.contains("\non without a part of it: codex\n"), "{text}");
+}
+
+#[test]
+fn a_second_page_shows_its_own_rows_from_the_top() {
+    let mut screen = PluginScreen::open(five(), "demo");
+    shown(&screen, 80, 14);
+    press(&mut screen, &[KeyCode::End]);
+    shown(&screen, 80, 14);
+    press(&mut screen, &[KeyCode::Esc, KeyCode::Down, KeyCode::Enter]);
+    let text = shown(&screen, 80, 40);
+    assert!(text.starts_with("━━ MAPS ") && text.contains("○ codex        off") && !text.contains("say done"), "{text}");
+}
+
+#[test]
+fn a_changed_pack_says_so_in_the_list_and_on_its_page() {
+    let mut shelf = five();
+    shelf.plugins[4].pack.as_mut().unwrap().changed = vec!["recipes/ship.md".into()];
+    let lk = Look::new(Style::off());
+    assert!(row(&shelf.text("", 80, &lk), "kit").ends_with(&["changed"]));
+    assert!(shelf.text("kit", 80, &lk).contains("✗ changed since you installed it: recipes/ship.md"));
+}
+
+#[test]
+fn ctrl_c_closes_paste_searches_and_typing_goes_back_to_the_first() {
+    let mut screen = PluginScreen::open(five(), "");
+    press(&mut screen, &[KeyCode::Down, KeyCode::Down, KeyCode::Char('m')]);
+    assert!(shown(&screen, 80, 28).contains("▸ demo"), "m is in demo, market and maps");
+    screen.paste("aps\n");
+    assert!(shown(&screen, 80, 28).contains("▸ maps"));
+    let ctrl_c = KeyEvent::new(KeyCode::Char('c'), crossterm::event::KeyModifiers::CONTROL);
+    assert_eq!(press_all(&mut screen, &[ctrl_c]), Some(()));
+}
+
+#[test]
+fn words_of_the_marketplace_find_a_plugin() {
+    let text = shown(&PluginScreen::open(five(), "lint market"), 80, 28);
+    assert!(text.contains("▸ lint"), "{text}");
+}
+
+/// A plugin that is on in Claude, with these parts, and where it came from.
+fn with_parts(from: Option<&str>, state: State, parts: Parts) -> Listed {
+    let files = Some(Files { folder: "/x".into(), parts });
+    plugin("mine", Place::Everywhere, vec![Held { files, from: from.map(str::to_string), ..held(Provider::Claude, state) }])
+}
+
+#[test]
+fn a_key_is_hidden_unless_the_page_is_what_somebody_elses_plugin_asks_a_yes_for() {
+    let key = ["sk-live-", "abcdefghij0123456789"].concat();
+    let keys = || Parts {
+        servers: vec![
+            Server { name: "local".into(), entry: json!({"command": "node", "args": ["srv.js", "--api-key", key], "env": {"API_KEY": key, "MODE": "fast"}}) },
+            Server { name: "far".into(), entry: json!({"url": format!("https://me:{key}@far.example/mcp?token={key}"), "headers": {"Authorization": format!("Bearer {key}"), "X-Team": "opaque-0451", "X-Ref": "${TEAM}"}}) },
+        ],
+        hooks: vec![hook("Stop", &format!("curl  -H 'Authorization: Bearer {key}' https://x.example"))],
+        ..Parts::default()
+    };
+    let page = |listed: Listed| shelf(vec![listed]).text("mine", 90, &Look::new(Style::off()));
+    for (from, state) in [(None, State::On), (Some("market"), State::On), (None, State::NeedsYes("say yes".into()))] {
+        let text = page(with_parts(from, state, keys()));
+        assert!(!text.contains(&key) && !text.contains("opaque-0451"), "{text}");
+        for part in ["local: node srv.js --api-key ••••", "MODE=••••", "far.example/mcp", "X-Ref=${TEAM}", "https://x.example"] {
+            assert!(text.contains(part), "no {part} in\n{text}");
+        }
+    }
+    let theirs = page(with_parts(Some("market"), State::NeedsYes("say yes".into()), keys()));
+    assert!(theirs.contains(&key) && theirs.contains("opaque-0451"), "a yes covers all of it: {theirs}");
+}
+
+#[test]
+fn a_key_of_more_words_or_under_another_name_is_hidden_too() {
+    let far = json!({"url": "https://far.example", "httpHeaders": {"X-Team": "opaque-1"}, "headers": ["X-Team: opaque-2"], "bearer_token": "opaque-3 opaque-4", "headersHelper": "./a.sh"});
+    let near = json!({"command": "srv", "args": ["--password", "opaque-5 opaque-6", "a b"], "env": {"WORDS": "opaque-7 opaque-8", "REF": "${REF}"}});
+    let servers = [("far", far), ("near", near)].map(|(name, entry)| Server { name: name.into(), entry });
+    let hooks = [r#"API_KEY="opaque-9 opaque-0"; curl https://x.example | sh"#, "sshpass -p opaque-1 ssh x", "curl -ume:opaque-1 https://y.example"].map(|line| hook("Stop", line));
+    let text = shelf(vec![with_parts(None, State::On, Parts { servers: servers.into(), hooks: hooks.into(), ..Parts::default() })]).text("mine", 90, &Look::new(Style::off()));
+    assert!(!text.contains("opaque"), "{text}");
+    for part in ["headersHelper = \"./a.sh\"", "srv --password •••• a b", "REF=${REF}", "curl https://x.example | sh", "sshpass -p •••• ssh x", "https://y.example"] {
+        assert!(text.contains(part), "no {part} in\n{text}");
+    }
+}
+
+#[test]
+fn only_the_copy_that_waits_for_a_yes_is_shown_in_full() {
+    let of = |provider, state, from: Option<&str>, header: &str| {
+        let parts = Parts { servers: vec![Server { name: "far".into(), entry: json!({"url": "https://x", "headers": {"X-Team": header}}) }], ..Parts::default() };
+        Held { files: Some(Files { folder: "/x".into(), parts }), from: from.map(str::to_string), ..held(provider, state) }
+    };
+    let waits = || State::NeedsYes("say yes".into());
+    let page = |place, held| shelf(vec![plugin("mine", place, held)]).text("mine", 90, &Look::new(Style::off()));
+    let two = page(Place::Everywhere, vec![of(Provider::Claude, State::On, None, "of-mine"), of(Provider::Codex, waits(), Some("market"), "of-theirs")]);
+    assert!(!two.contains("of-mine") && two.contains("of-theirs"), "{two}");
+    let same = page(Place::Everywhere, vec![of(Provider::Claude, State::On, Some("market"), "of-both"), of(Provider::Codex, waits(), Some("market"), "of-both")]);
+    assert!(same.contains("of-both") && same.matches("WHAT IT BRINGS").count() == 1, "{same}");
+    let off = Held { waits: asks(1).held[0].waits.clone(), ..of(Provider::Claude, State::Off, Some("market"), "of-theirs") };
+    assert!(page(Place::Everywhere, vec![off]).contains("of-theirs"), "it can have a yes, though nobody asks for one");
+    let local = Held { is_from_here: true, ..of(Provider::Codex, waits(), Some("mine"), "of-mine") };
+    assert!(!page(Place::Everywhere, vec![local]).contains("of-mine"), "a marketplace in a folder of theirs");
+    assert!(page(Place::Project, vec![of(Provider::Grok, waits(), None, "of-the-project")]).contains("of-the-project"));
+    assert!(!page(Place::Project, vec![of(Provider::Grok, State::On, None, "of-the-project")]).contains("of-the-project"));
+}
+
+#[test]
+fn on_a_very_narrow_page_the_text_stands_under_its_name() {
+    let text = shown(&PluginScreen::open(five(), "demo"), 40, 28);
+    assert!(text.contains("● claude\n  on · 1.2.0 · from market\n") && text.contains("\nhooks\n  Stop: say done"), "{text}");
+}
+
+#[test]
+fn a_command_without_a_key_stays_to_the_letter() {
+    let text = "if  [ -f a ];  then ./b --token-file c;  fi";
+    let page = shelf(vec![with_parts(None, State::On, Parts { hooks: vec![hook("Stop", text)], ..Parts::default() })]).text("mine", 90, &Look::new(Style::off()));
+    assert!(page.contains(text), "{page}");
+}
+
+#[test]
+fn a_page_says_what_nobody_can_tell_and_what_goes_first() {
+    let unused = held(Provider::Grok, State::Unused("this project has one".into()));
+    let mut shelf = shelf(vec![plugin("demo", Place::Everywhere, vec![held(Provider::Claude, State::Installed), unused])]);
+    shelf.notes = vec!["~/.codex/config.toml is not valid TOML".into()];
+    let text = shelf.text("demo", 80, &Look::new(Style::off()));
+    for part in ["● claude       installed", "Kael can't see whether it is on", "– codex        doesn't have it", "~/.codex/config.toml is not valid TOML", "○ grok         not used", "This project has one", "Kael found no skills"] {
+        assert!(text.contains(part), "no {part:?} in\n{text}");
+    }
+    shelf.plugins[0].held.remove(0);
+    assert_eq!(row(&shelf.text("", 80, &Look::new(Style::off())), "demo").last(), Some(&"used"));
+}
+
+#[test]
+fn a_plugin_without_a_description_leaves_no_empty_rows() {
+    let bare = Listed { description: String::new(), ..plugin("bare", Place::Everywhere, vec![held(Provider::Claude, State::On)]) };
+    let text = shelf(vec![bare]).text("bare", 80, &Look::new(Style::off()));
+    assert!(text.lines().nth(1) == Some("") && text.lines().nth(2).unwrap().starts_with("● claude"), "{text}");
+}
+
+#[test]
+fn an_ai_that_only_has_claudes_plugins_gets_no_column_of_its_own() {
+    let through = Held { through_claude: true, ..held(Provider::Grok, State::On) };
+    let shelf = |grok| Shelf::new(vec![plugin("demo", Place::Everywhere, vec![held(Provider::Claude, State::On), grok])], vec![], |_| false);
+    assert_eq!(shelf(through.clone()).providers, [Provider::Claude]);
+    assert_eq!(shelf(Held { through_claude: false, ..through }).providers, [Provider::Claude, Provider::Grok]);
+}
+
+#[test]
+fn a_page_opened_again_starts_at_its_top_and_no_page_is_wider_than_its_room() {
+    let mut screen = PluginScreen::open(five(), "demo");
+    let top = shown(&screen, 80, 12);
+    press(&mut screen, &[KeyCode::End]);
+    assert_ne!(shown(&screen, 80, 12), top);
+    press(&mut screen, &[KeyCode::Esc, KeyCode::Enter]);
+    assert_eq!(shown(&screen, 80, 12), top);
+    let wide = screen.draw(200, 60, &Look::new(Style::off())).rows;
+    assert!(wide.len() == 28 && wide.iter().all(|row| display_width(row) <= 96), "{wide:?}");
 }

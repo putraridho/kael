@@ -87,20 +87,19 @@ pub fn parse_of_plugin(text: &str) -> Result<(Document, OfPlugin), String> {
     Ok((Document { meta, body }, more))
 }
 
-/// What the header of a plugin's skill or command says of hooks, as it is written: Claude Code runs
-/// those while the text is in use. A header that writes its keys in another way than one a line is
-/// told whole.
-pub fn hooks_in_header(text: &str) -> Option<String> {
+/// What the header of a plugin's skill or command says of `word` (`hooks`, `allowed-tools`), as it is
+/// written. A header that writes its keys in another way than one a line is told whole.
+pub fn in_header(text: &str, word: &str) -> Option<String> {
     let header: Vec<&str> = opened(text)?.lines().take_while(|line| line.trim_end() != "---").collect();
     let is_odd = |line: &str| {
         let (line, key) = (line.trim_start(), line.split_once(':').map_or("", |(key, _)| key));
-        ["{", "? ", "<<"].iter().any(|start| line.starts_with(start)) || line.starts_with(['"', '!', '&']) && (key.contains('\\') || !line.starts_with('"') && key.contains("hooks"))
+        ["{", "? ", "<<"].iter().any(|start| line.starts_with(start)) || line.starts_with(['"', '!', '&']) && (key.contains('\\') || !line.starts_with('"') && key.contains(word))
     };
     if header.iter().any(|line| is_odd(line)) {
         return Some(header.join("\n"));
     }
-    let is_hooks = |line: &&str| line.trim_start().trim_start_matches(['"', '\'']).strip_prefix("hooks").is_some_and(|rest| rest.trim_start_matches(['"', '\'']).trim_start().starts_with(':'));
-    let at = header.iter().position(is_hooks)?;
+    let is_it = |line: &&str| line.trim_start().trim_start_matches(['"', '\'']).strip_prefix(word).is_some_and(|rest| rest.trim_start_matches(['"', '\'']).trim_start().starts_with(':'));
+    let at = header.iter().position(is_it)?;
     let goes_on = |line: &&&str| line.trim().is_empty() || indent(line) > indent(header[at]) || line.trim_start().starts_with(['-', '#', '}', ']']);
     let first = header[at].split_once(':')?.1.trim();
     let said = std::iter::once(first).chain(header[at + 1..].iter().take_while(goes_on).copied()).filter(|line| !line.trim().is_empty()).collect::<Vec<_>>().join("\n");
@@ -164,13 +163,15 @@ mod tests {
 
     #[test]
     fn hooks_in_a_header_are_told_as_they_are_written() {
-        let hooks = hooks_in_header("---\nname: x\nhooks:\n  Stop:\n    - command: ./x.sh\nmodel: y\n---\nhooks: no");
+        let tools = |header: &str| in_header(&format!("---\n{header}\nname: x\n---\n"), "allowed-tools");
+        assert_eq!((tools("allowed-tools: Bash(git:*), Read").as_deref(), tools("allowed-tools:\n- Bash").as_deref(), tools("description: x")), (Some("Bash(git:*), Read"), Some("- Bash"), None));
+        let hooks = in_header("---\nname: x\nhooks:\n  Stop:\n    - command: ./x.sh\nmodel: y\n---\nhooks: no", "hooks");
         assert_eq!(hooks.as_deref(), Some("  Stop:\n    - command: ./x.sh"));
-        assert_eq!(hooks_in_header("---\n\"hooks\": {Stop: []}\n---\n").as_deref(), Some("{Stop: []}"));
-        assert_eq!(hooks_in_header("---\ndescription: |\n  <example>\n  * a: b\n  \"c\\d\n---\n"), None);
-        assert_eq!((hooks_in_header("---\nname: hooks\n---\nhooks: x"), hooks_in_header("hooks: x")), (None, None));
+        assert_eq!(in_header("---\n\"hooks\": {Stop: []}\n---\n", "hooks").as_deref(), Some("{Stop: []}"));
+        assert_eq!(in_header("---\ndescription: |\n  <example>\n  * a: b\n  \"c\\d\n---\n", "hooks"), None);
+        assert_eq!((in_header("---\nname: hooks\n---\nhooks: x", "hooks"), in_header("hooks: x", "hooks")), (None, None));
         for header in ["--- \n hooks:\n   Stop: x\n name: y", "---\n{name: s, hooks: {Stop: x}}", "---\n\"\\x68ooks\":\n  Stop: x", "---\n<<: {hooks: {Stop: x}}", "---\n? hooks\n: {Stop: x}", "---\n!!str hooks: {Stop: x}", "\u{feff}---\r\nhooks:\r\n- Stop: x"] {
-            assert!(hooks_in_header(&format!("{header}\n---\nbody")).is_some_and(|hooks| hooks.contains("Stop: x")), "{header}");
+            assert!(in_header(&format!("{header}\n---\nbody"), "hooks").is_some_and(|hooks| hooks.contains("Stop: x")), "{header}");
         }
     }
 

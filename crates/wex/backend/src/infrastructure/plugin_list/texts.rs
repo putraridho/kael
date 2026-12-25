@@ -1,7 +1,7 @@
 //! The skills and commands of the plugins that are on, for Kael to run with any AI: it reads the
 //! text and sends it itself, whichever AI the plugin is installed in.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use kael_approval::application::extension_library::{can_be_called, Entry, Fills, Kind, Library, Origin, Step};
 use kael_approval::application::extensions::Places;
@@ -18,9 +18,7 @@ use crate::infrastructure::mcp_project_servers::settings_text;
 pub fn library(dir: &Path, home: Option<&Path>, builtin: &[&str]) -> Library {
     let places = Places::from_env(dir);
     let (entries, problems) = texts(&read(&Sources::of_the_person(dir, home)).plugins, dir);
-    let mut library = Library::discover(&places, builtin).with_plugins(&places, entries);
-    library.problems.extend(problems);
-    library
+    Library::discover(&places, builtin).with_plugins(&places, entries, problems)
 }
 
 /// Whether what the plugin says may go to an AI: it is on for this one, and it doesn't wait for a
@@ -32,9 +30,9 @@ fn is_on(held: &Held) -> bool {
     }
 }
 
-/// Those of `plugins`, each from the first AI that has the plugin on, and what is wrong with the
-/// ones that can't be run.
-pub(super) fn texts(plugins: &[Listed], dir: &Path) -> (Vec<Entry>, Vec<String>) {
+/// Those of `plugins`, each from the first AI that has the plugin on, and the names of those that
+/// can't be run with what is wrong.
+pub(super) fn texts(plugins: &[Listed], dir: &Path) -> (Vec<Entry>, Vec<(String, String)>) {
     let (mut found, mut problems) = (Vec::new(), Vec::new());
     for listed in plugins {
         let is_on_in_claude = listed.by(Provider::Claude).is_none_or(is_on);
@@ -43,7 +41,7 @@ pub(super) fn texts(plugins: &[Listed], dir: &Path) -> (Vec<Entry>, Vec<String>)
         for text in &files.parts.texts {
             match entry(text, files, dir) {
                 Ok(entry) => found.extend(entry),
-                Err(why) => problems.push(format!("{}: {why}", text.file.display())),
+                Err(why) => problems.push((format!("{}:{}", files.parts.prefix, text.name), format!("{}: {why}", text.file.display()))),
             }
         }
     }
@@ -93,9 +91,9 @@ fn said(text: &TextFile, plugin: &Path) -> Result<(Document, OfPlugin), String> 
         (doc.meta.description, doc.meta.hint) = (says("description"), says("argumentHint"));
         return Ok((doc, OfPlugin::default()));
     }
-    let real = |path: &Path| -> Option<PathBuf> { path.canonicalize().ok() };
-    if !real(&text.file).zip(real(plugin)).is_some_and(|(file, plugin)| file.starts_with(plugin)) {
-        return Err("it is a link to a file outside the plugin".into());
+    let real = |path: &Path| path.canonicalize().map_err(|why| why.to_string());
+    if !real(&text.file)?.starts_with(real(plugin)?) {
+        return Err("the file is outside the plugin".into());
     }
     parse_of_plugin(&settings_text(&text.file, true)?.unwrap_or_default())
 }

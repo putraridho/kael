@@ -7,7 +7,7 @@ use std::sync::Arc;
 use serde_json::json;
 
 use super::marketplaces::{called, files_of, first_files, has_a_list, in_folder, of_repo};
-use super::files::has_packages;
+use super::files::{self, has_packages};
 use super::{is_a_name, kaels, Marketplace, Offer, Origin, Repo, Source, Stop, ToAdd, ADDS_TO};
 use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::plugin_list::{Listed, Sources, State, Unpacked};
@@ -92,7 +92,7 @@ fn bare(source: Source, called: &Path, have: &[Listed], stop: &Stop) -> Result<F
     }
     let own = ADDS_TO.into_iter().find_map(|provider| Unpacked::read(&folder, &json!({}), provider).own_name);
     let name = own.or_else(|| Some(called.file_name()?.to_string_lossy().into_owned())).filter(|name| is_a_name(name)).ok_or("its name is not one that an AI takes: letters, digits, dots, - and _")?;
-    let entry = json!({ "name": name, "source": kaels::source(&source, &name) });
+    let entry = json!({ "name": name, "source": kaels::source(&source, &name), "description": "Added in Kael" });
     let offer = Offer {
         description: String::new(),
         marketplace: kaels::NAME.into(),
@@ -120,8 +120,8 @@ pub fn read_again(from: &Sources, id: &str, have: &[Listed], stop: &Stop) -> Res
     read_offer(offer, have, stop)
 }
 
-fn to_add(mut offer: Offer, folder: PathBuf, files: Vec<super::Download>, is_bare: bool, have: &[Listed]) -> ToAdd {
-    let id = offer.id();
+fn to_add(mut offer: Offer, folder: PathBuf, downloads: Vec<super::Download>, is_bare: bool, have: &[Listed]) -> ToAdd {
+    let (id, mark) = (offer.id(), files::mark(&folder));
     let of: Vec<(Provider, Result<Unpacked, String>)> = ADDS_TO.into_iter().map(|provider| {
         let plugin = Unpacked::read(&folder, &offer.entry, provider);
         let why = why_not(&offer, &id, provider, &plugin, &folder, have);
@@ -140,7 +140,7 @@ fn to_add(mut offer: Offer, folder: PathBuf, files: Vec<super::Download>, is_bar
             notes.push("Claude Code also downloads the npm packages that it lists, and runs none of their install scripts.".into());
         }
     }
-    ToAdd { offer, of, notes, folder, is_bare, _files: Arc::new(files) }
+    ToAdd { offer, of, notes, folder, mark, is_bare, _files: Arc::new(downloads) }
 }
 
 /// Why `provider` can't have the plugin.
@@ -164,6 +164,9 @@ fn why_not(offer: &Offer, id: &str, provider: Provider, plugin: &Unpacked, folde
     }
     if let Some(own) = plugin.own_name.as_ref().filter(|own| provider == Provider::Codex && **own != offer.name) {
         return Some(format!("it takes a plugin only under its own name, which is {own}"));
+    }
+    if let Some(why) = plugin.refused {
+        return Some(why.into());
     }
     if !plugin.files.parts.unread.is_empty() {
         return Some(format!("Kael can't read all that it runs: {}", plugin.files.parts.unread.join(", ")));

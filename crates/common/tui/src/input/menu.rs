@@ -99,13 +99,10 @@ fn rank(name: &str, typed: &str) -> Option<u8> {
     typed.chars().all(|t| letters.any(|n| n == t)).then_some(3)
 }
 
-/// The groups of the commands that the person and their plugins added.
-const OWN: &str = "Yours";
-const OF_PLUGINS: &str = "From plugins";
-
 /// Kael's commands that match, then those that were added. A word that runs one of Kael's without
 /// being in the menu (`/exit`) gets no other command under it.
 fn commands(typed: &str, ctx: &CompleteCtx) -> Vec<Item> {
+    const MANY: usize = 1 << 20;
     let mut found: Vec<(u8, usize, Item)> = COMMANDS
         .iter()
         .enumerate()
@@ -122,8 +119,8 @@ fn commands(typed: &str, ctx: &CompleteCtx) -> Vec<Item> {
         let r = rank(&c.name, typed.trim_start_matches('/'))?;
         let name = format!("/{}", c.name);
         let then = if c.hint.is_empty() { Then::Run } else { Then::Arguments };
-        let detail = if c.description.is_empty() { "No description".to_string() } else { c.description.clone() };
-        Some((r, COMMANDS.len() + i, Item { label: name.clone(), usage: c.hint.clone(), detail, replacement: name, then, group: Some(if c.is_of_a_plugin { OF_PLUGINS } else { OWN }) }))
+        let detail = c.about();
+        Some((r, (1 + c.of as usize) * MANY + i, Item { label: name.clone(), usage: c.hint.clone(), detail, replacement: name, then, group: Some(c.of.title()) }))
     }));
     if found.iter().any(|(r, _, _)| *r < 3) {
         found.retain(|(r, _, _)| *r < 3);
@@ -210,9 +207,10 @@ pub fn build(before: &str, ctx: &CompleteCtx, project: &Path, tracked: &[String]
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render::Whose;
 
     fn menu(before: &str) -> Option<Menu> {
-        let ctx = CompleteCtx { ready_providers: vec!["claude".into(), "codex".into()], models: vec!["claude:claude-opus-5-5".into()], changed_files: vec!["src/a.rs".into()], skills: vec![uifmt::SkillChoice { name: "db".into(), description: "Query the db".into(), hint: "[table]".into(), ..Default::default() }, uifmt::SkillChoice { name: "lint".into(), ..Default::default() }], mcp_servers: Vec::new(), mcp_logins: Vec::new(), panels: Vec::new(), own_commands: vec![uifmt::SkillChoice { name: "tidy".into(), description: "Tidy up".into(), ..Default::default() }, uifmt::SkillChoice { name: "kit:help-me".into(), hint: "[who]".into(), is_of_a_plugin: true, ..Default::default() }, uifmt::SkillChoice { name: "exit-survey".into(), ..Default::default() }] };
+        let ctx = CompleteCtx { ready_providers: vec!["claude".into(), "codex".into()], models: vec!["claude:claude-opus-5-5".into()], changed_files: vec!["src/a.rs".into()], skills: vec![uifmt::SkillChoice { name: "db".into(), description: "Query the db".into(), hint: "[table]".into(), ..Default::default() }, uifmt::SkillChoice { name: "lint".into(), ..Default::default() }], mcp_servers: Vec::new(), mcp_logins: Vec::new(), panels: Vec::new(), own_commands: vec![uifmt::SkillChoice { name: "tidy".into(), description: "Tidy up".into(), ..Default::default() }, uifmt::SkillChoice { name: "kit:help-me".into(), hint: "[who]".into(), of: Whose::Plugin, ..Default::default() }, uifmt::SkillChoice { name: "exit-survey".into(), of: Whose::Project, ..Default::default() }, uifmt::SkillChoice { name: "tidy-all".into(), ..Default::default() }] };
         build(before, &ctx, Path::new("/nonexistent-project"), &["src/lib.rs".into(), "src/tui/menu.rs".into()])
     }
 
@@ -223,7 +221,7 @@ mod tests {
     #[test]
     fn a_slash_lists_every_command_in_table_order_with_its_description() {
         let m = menu("/").expect("a menu");
-        assert_eq!(m.items.len(), COMMANDS.len() + 3, "and what was added, last");
+        assert_eq!(m.items.len(), COMMANDS.len() + 4, "and what was added, last");
         assert_eq!(m.items[0].replacement, "/model", "grouped by purpose, not alphabetical: /clear is not first");
         assert!(m.items[0].detail.contains("Pin a model"));
         assert_eq!(m.title, "commands");
@@ -259,8 +257,13 @@ mod tests {
         assert_eq!(labels(&m), ["/help", "/kit:help-me"]);
         assert_eq!((m.items[1].group, m.items[1].usage.as_str(), m.items[1].then), (Some("From plugins"), "[who]", Then::Arguments));
         let m = menu("/tid").expect("a menu");
-        assert_eq!((labels(&m), m.items[0].group, m.items[0].then), (vec!["/tidy"], Some("Yours"), Then::Run));
-        assert!(menu("/exit").is_none() && menu("/exi").is_some(), "Enter after /exit quits");
+        assert_eq!((labels(&m), m.items[0].group, m.items[0].then), (vec!["/tidy", "/tidy-all"], Some("Yours"), Then::Run));
+        assert_eq!(m.items.iter().map(|item| item.detail.as_str()).collect::<Vec<_>>(), ["Tidy up", "No description"]);
+        let all = menu("/").unwrap().items;
+        assert_eq!(all[COMMANDS.len()..].iter().map(|item| item.group.unwrap()).collect::<Vec<_>>(), ["Yours", "Yours", "From this project", "From plugins"], "each heading once");
+        let theirs = menu("/exi").unwrap().items.remove(0);
+        assert_eq!((theirs.group, theirs.detail.as_str()), (Some("From this project"), "From this project: No description"));
+        assert!(menu("/exit").is_none(), "Enter after /exit quits");
     }
 
     #[test]

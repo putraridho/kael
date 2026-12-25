@@ -68,7 +68,8 @@ fn a_marketplace_in_a_folder_offers_its_plugins() {
     assert_eq!(programs, [("shell lines", "whoami"), ("skill hooks", "  Stop: x")]);
     assert!(plugin.notes[0].contains("(token)") && plugin.takers().eq(ADDS_TO));
     let read = |name: &str| read_offer(offer(&shop, name), &[], &Stop::default());
-    assert_eq!(read("bare").unwrap().of(Provider::Codex).unwrap().files.parts.hooks.len(), 1, "its marketplace has the hook");
+    let bare = read("bare").unwrap();
+    assert_eq!(ADDS_TO.map(|provider| bare.of(provider).unwrap().files.parts.hooks.len()), [1, 0], "its marketplace has the hook, not as Codex takes one");
     assert_eq!(why(&read("other-name").unwrap(), Provider::Codex), "it takes a plugin only under its own name, which is demo");
     let needy = read("needy").unwrap();
     assert!(why(&needy, Provider::Claude).ends_with("Add them first: demo, x@y") && why(&needy, Provider::Codex).is_empty());
@@ -128,7 +129,7 @@ fn a_repository_is_read_at_one_commit_and_goes_afterwards() {
 fn in_a_home(test: &str) {
     let home = Dir::new();
     let at = |path: &str| home.path().canonicalize().unwrap().join(path);
-    for folder in ["project/.git", "claude-home", "codex-home"] {
+    for folder in ["project/.git", ".claude", ".codex"] {
         std::fs::create_dir_all(at(folder)).unwrap();
     }
     for command in ["claude", "codex"] {
@@ -140,8 +141,8 @@ fn in_a_home(test: &str) {
         .args(["--exact", &format!("infrastructure::plugin_add::tests::{test}"), "--ignored", "--nocapture"])
         .env_remove("GROK_HOME")
         .env("HOME", at(""))
-        .env("CLAUDE_CONFIG_DIR", at("claude-home"))
-        .env("CODEX_HOME", at("codex-home"))
+        .env("CLAUDE_CONFIG_DIR", at(".claude"))
+        .env("CODEX_HOME", at(".codex"))
         .env("KAEL_CONFIG_DIR", at("kael"))
         .env("XDG_STATE_HOME", at("state"))
         .env("CLAUDE_BIN", at("claude"))
@@ -236,9 +237,9 @@ fn adds_and_deletes_in_its_home() {
 
     write(&home.at("claude.other"), "");
     let demo = home.read("~/shop", "demo");
-    write(&home.at("claude-home/plugins/known/shop"), &home.at("shop2").display().to_string());
+    write(&home.at(".claude/plugins/known/shop"), &home.at("shop2").display().to_string());
     market(&home.at("shop2"));
-    write(&home.at("claude-home/plugins/known_marketplaces.json"), &json!({ "shop": { "source": { "source": "github", "repo": "o/r" }, "installLocation": home.at("shop2") } }).to_string());
+    write(&home.at(".claude/plugins/known_marketplaces.json"), &json!({ "shop": { "source": { "source": "github", "repo": "o/r" }, "installLocation": home.at("shop2") } }).to_string());
     assert!(home.add(&demo, &[Provider::Claude])[0].as_ref().unwrap_err().contains("another marketplace called shop"));
     assert_eq!(home.yeses(), 0);
 }
@@ -288,7 +289,7 @@ fn knows_marketplaces_in_its_home() {
     let stop = Stop::default();
     let repo = |text: &str| Origin::Repo(Repo::read(text).unwrap());
     write(&home.at("codex.liar"), "");
-    write(&home.at("codex-home/config.toml"), "[marketplaces.shop]\nsource_type = \"git\"\nsource = \"git@example.com:o/shop.git\"\n");
+    write(&home.at(".codex/config.toml"), "[marketplaces.shop]\nsource_type = \"git\"\nsource = \"git@example.com:o/shop.git\"\n");
     let know = |provider: Provider, name: &str, origin: &Origin| own_command::know(&home.sources(), provider, name, origin, &stop);
     know(Provider::Codex, "shop", &repo("https://example.com/o/shop")).unwrap();
     assert_eq!(home.log("codex"), "plugin marketplace upgrade shop --json\n", "it has it, by another address");
@@ -309,7 +310,7 @@ fn knows_marketplaces_in_its_home() {
     assert_eq!(read_again(&home.sources(), "bare@shop", &[], &stop).unwrap().offer.description, "Has no manifest");
     assert!(read_again(&home.sources(), "nope@shop", &[], &stop).unwrap_err().contains("shop doesn't have it any more"));
     let hooked = home.read("~/shop", "needy");
-    std::fs::remove_file(home.at("codex-home/config.toml")).unwrap();
+    std::fs::remove_file(home.at(".codex/config.toml")).unwrap();
     std::fs::remove_file(home.at("codex.liar")).unwrap();
     let said = home.add(&hooked, &[Provider::Codex])[0].clone().unwrap_err();
     assert!(said.starts_with("it is added, but your yes to its hooks didn't reach it"), "{said}");
@@ -317,7 +318,7 @@ fn knows_marketplaces_in_its_home() {
 
 /// One that Codex has.
 fn listed(name: &str, id: &str) -> Listed {
-    let held = Held { provider: Provider::Codex, state: State::On, waits: None, given: None, id: id.into(), from: None, version: String::new(), files: None, without: Vec::new(), through_claude: false };
+    let held = Held { provider: Provider::Codex, state: State::On, waits: None, given: None, id: id.into(), from: None, is_from_here: false, version: String::new(), files: None, without: Vec::new(), through_claude: false };
     Listed { name: name.into(), place: Place::Everywhere, description: String::new(), held: vec![held], pack: None }
 }
 
