@@ -100,12 +100,14 @@ struct Found {
     folder: Option<PathBuf>,
     version: String,
     from: Option<String>,
+    /// Its manifest where that had to be read to name it.
+    manifest: Option<Manifest>,
 }
 
 impl Found {
     /// One that is only a folder.
-    fn at(provider: Provider, place: Place, id: String, folder: PathBuf) -> Self {
-        Self { provider, place, id, folder: Some(folder), version: String::new(), from: None }
+    fn at(provider: Provider, place: Place, id: String, folder: PathBuf, manifest: Manifest) -> Self {
+        Self { provider, place, id, folder: Some(folder), version: String::new(), from: None, manifest: Some(manifest) }
     }
 }
 
@@ -174,20 +176,31 @@ impl Reading<'_> {
         self.readable(file, own).unwrap_or_default()
     }
 
+    /// Whether there is time to read more; the first time there is none is noted.
+    fn has_time(&mut self) -> bool {
+        const LATE: &str = "reading all plugins takes too long";
+        let has = self.started.elapsed() < PATIENCE;
+        if !has && !self.read.unread.iter().any(|why| why == LATE) {
+            self.read.unread.push(LATE.into());
+        }
+        has
+    }
+
+    /// The manifest in `folder`, while there is time.
+    fn manifest(&mut self, folder: &Path, provider: Provider) -> Option<Manifest> {
+        self.has_time().then(|| Manifest::of(folder, provider))
+    }
+
     /// Put `found` in its row: that of the other providers' plugin with its name, from the same
     /// marketplace where there are two. `state` is how it stands, given what it holds, unless its
     /// files are gone.
     fn add(&mut self, found: Found, through_claude: bool, state: impl FnOnce(&Parts) -> State) {
         let folder = found.folder.filter(|folder| folder.is_dir());
-        let manifest = folder.as_deref().map(|folder| Manifest::of(folder, found.provider)).unwrap_or_default();
+        let manifest = found.manifest.or_else(|| self.manifest(folder.as_deref()?, found.provider)).unwrap_or_default();
         let files = folder.map(|folder| {
-            let parts = if self.started.elapsed() < PATIENCE {
+            let parts = if self.has_time() {
                 parts::of(&folder, &manifest, found.provider)
             } else {
-                let late = "reading all plugins takes too long";
-                if !self.read.unread.iter().any(|why| why == late) {
-                    self.read.unread.push(late.into());
-                }
                 Parts { unread: vec!["its files in the time there is".into()], ..Parts::default() }
             };
             Files { parts, folder }
@@ -254,6 +267,7 @@ impl Reading<'_> {
                     folder: install["installPath"].as_str().map(PathBuf::from),
                     version: install["version"].as_str().unwrap_or_default().into(),
                     from: market(id),
+                    manifest: None,
                 };
                 let state = if !is(&on, id) && is(&asked, id) { State::NeedsYes(TRUST.into()) } else { stands(&on, id) };
                 self.add(found.clone(), false, |_| state);
@@ -262,13 +276,13 @@ impl Reading<'_> {
         }
         for (id, _) in asked.iter().filter(|(id, on)| **on && installed.iter().all(|known| known.found.id != **id)) {
             let state = if is(&on, id) { State::Broken("this project turns it on, but you haven't installed it".into()) } else { State::NeedsYes(TRUST.into()) };
-            self.add(Found { provider: Provider::Claude, place: Place::Project, id: id.clone(), folder: None, version: String::new(), from: market(id) }, false, |_| state);
+            self.add(Found { provider: Provider::Claude, place: Place::Project, id: id.clone(), folder: None, version: String::new(), from: market(id), manifest: None }, false, |_| state);
         }
         for folder in self.folders(&home.join("skills")).into_iter().filter(|folder| folder.join(".claude-plugin/plugin.json").is_file()) {
-            let manifest = Manifest::of(&folder, Provider::Claude);
-            let id = format!("{}@skills-dir", manifest.name.unwrap_or_else(|| file_name(&folder)));
+            let Some(manifest) = self.manifest(&folder, Provider::Claude) else { break };
+            let id = format!("{}@skills-dir", manifest.name_in(&folder));
             let state = if readable.is_none() && !on.contains_key(&id) { State::Installed } else { if_on(on.get(&id).copied().unwrap_or(!manifest.starts_off)) };
-            self.add(Found::at(Provider::Claude, Place::Everywhere, id, folder), false, |_| state);
+            self.add(Found::at(Provider::Claude, Place::Everywhere, id, folder, manifest), false, |_| state);
         }
         installed
     }
@@ -283,7 +297,7 @@ impl Reading<'_> {
             let from = market(id);
             let versions = from.as_ref().map(|market| self.folders(&home.join("plugins/cache").join(market).join(named(id).0))).unwrap_or_default();
             let folder = versions.into_iter().max_by_key(|version| numbers(version));
-            let found = Found { provider: Provider::Codex, place: Place::Everywhere, id: id.clone(), version: folder.as_deref().map(file_name).unwrap_or_default(), folder, from };
+            let found = Found { provider: Provider::Codex, place: Place::Everywhere, id: id.clone(), version: folder.as_deref().map(file_name).unwrap_or_default(), folder, from, manifest: None };
             let is_approved = |hook: &Hook| hook_key(hook).is_none_or(|key| approved.iter().any(|known| known.strip_prefix(id.as_str()) == Some(&key)));
             self.add(found, false, |holds| match () {
                 () if entry["enabled"] == false => State::Off,
@@ -300,8 +314,9 @@ impl Reading<'_> {
         let projects = (self.from.dir.join(".agents/plugins"), Place::Project);
         for (at, place) in theirs.into_iter().chain([projects]) {
             for folder in self.folders(&at).into_iter().filter(|folder| ["plugin.json", ".antigravity-plugin/plugin.json"].iter().any(|file| folder.join(file).is_file())) {
-                let state = if Manifest::of(&folder, Provider::Antigravity).starts_off { State::Off } else { State::Installed };
-                self.add(Found::at(Provider::Antigravity, place, file_name(&folder), folder), false, |_| state);
+                let Some(manifest) = self.manifest(&folder, Provider::Antigravity) else { break };
+                let state = if manifest.starts_off { State::Off } else { State::Installed };
+                self.add(Found::at(Provider::Antigravity, place, file_name(&folder), folder, manifest), false, |_| state);
             }
         }
     }
@@ -330,11 +345,14 @@ impl Reading<'_> {
                     folder: nested.or_else(|| root.clone()),
                     version: plugin["version"].as_str().unwrap_or_default().into(),
                     from: repo["marketplace"]["source_display_name"].as_str().map(str::to_string),
+                    manifest: None,
                 });
             }
         }
-        let name_of = |folder: &Path| Manifest::of(folder, Provider::Grok).name.unwrap_or_else(|| file_name(folder));
-        own.extend(self.folders(&home.join("plugins")).into_iter().map(|folder| Found::at(Provider::Grok, Place::Everywhere, name_of(&folder), folder)));
+        for folder in self.folders(&home.join("plugins")) {
+            let Some(manifest) = self.manifest(&folder, Provider::Grok) else { break };
+            own.push(Found::at(Provider::Grok, Place::Everywhere, manifest.name_in(&folder), folder, manifest));
+        }
         let mut names: Vec<String> = Vec::new();
         for found in own {
             if !names.contains(&found.id) {
@@ -349,9 +367,10 @@ impl Reading<'_> {
             let turns_on = |id: &str| theirs.as_ref().is_none_or(|theirs| listed(theirs, "enabled", id));
             let projects = [".grok/plugins", ".claude/plugins"].map(|kind| at.join(kind));
             for folder in projects.iter().filter(|at| !persons.iter().any(|own| same_file(at, own))).flat_map(|at| self.folders(at)).collect::<Vec<_>>() {
-                let id = name_of(&folder);
+                let Some(manifest) = self.manifest(&folder, Provider::Grok) else { break };
+                let id = manifest.name_in(&folder);
                 let state = if is_on(&id, turns_on(&id)) { State::NeedsYes("Grok uses it only in a folder that you trust in Grok".into()) } else { State::Off };
-                self.add(Found::at(Provider::Grok, Place::Project, id, folder), false, |_| state);
+                self.add(Found::at(Provider::Grok, Place::Project, id, folder, manifest), false, |_| state);
             }
         }
         for claudes in claudes.into_iter().filter(|claudes| !names.iter().any(|name| *name == named(&claudes.found.id).0)) {

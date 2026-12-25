@@ -84,7 +84,7 @@ const OTHERS: [(&str, &str, Other); 6] = [
 /// What the manifest says of the plugin.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Manifest {
-    pub name: Option<String>,
+    name: Option<String>,
     pub version: String,
     pub description: String,
     /// It starts off, until the person turns it on.
@@ -104,6 +104,11 @@ impl Manifest {
         let (own, others): (Vec<_>, Vec<_>) = MANIFESTS.iter().partition(|(_, of)| *of == Some(provider) || of.is_none() && provider == Provider::Antigravity);
         let whole = own.iter().chain(&others).find_map(|(file, _)| read(file)).unwrap_or_default();
         Self { unread, ..Self::from(whole) }
+    }
+
+    /// The name of the plugin in `folder`: that of the folder where the manifest says none.
+    pub fn name_in(&self, folder: &Path) -> String {
+        self.name.clone().unwrap_or_else(|| folder.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default())
     }
 
     fn from(whole: Value) -> Self {
