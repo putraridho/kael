@@ -22,6 +22,7 @@ pub(super) fn no_provider_check(ready: &[ProviderId]) -> Option<Check> {
 /// Kael can't see this setting, and with it on OpenCode charges credit instead of stopping.
 const USE_BALANCE_STEP: &str = "On OpenCode's Go page, check that \"Use balance\" is off, or work past a limit is charged to your credit";
 
+/// How `a` stands. OpenCode Go without a key is no fault: most people have no such plan.
 pub(super) fn provider_check(a: &Availability, env_path: &str, funding: Option<Funding>) -> Check {
     let name = a.provider.as_str();
     let (severity, title, mut fix) = match a.state {
@@ -30,7 +31,6 @@ pub(super) fn provider_check(a: &Availability, env_path: &str, funding: Option<F
         State::Ready => (Severity::Ok, format!("{name} is ready"), Vec::new()),
         State::NotInstalled => (Severity::Info, format!("{name} is not installed"), fix_steps(a.provider, a.state, env_path)),
         State::NotLoggedIn => (Severity::Warn, format!("{name} is installed but not logged in"), fix_steps(a.provider, a.state, env_path)),
-        // A plan most people don't have: no key is not a fault.
         State::NoKey if a.provider == ProviderId::OpenCodeGo => (Severity::Info, format!("{name} is not set up"), fix_steps(a.provider, a.state, env_path)),
         State::NoKey => (Severity::Warn, format!("{name} has no API key"), fix_steps(a.provider, a.state, env_path)),
         State::NoPlan => (Severity::Warn, format!("{name} is logged in, but its plan cannot use it"), fix_steps(a.provider, a.state, env_path)),

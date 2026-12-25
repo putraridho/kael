@@ -240,7 +240,8 @@ impl Delegator {
     /// What the person sent the worker since the last look, acted on: answers handed to the
     /// question that waits, messages screened and added to `held` (the run loop passes them
     /// into a steerable run, or restarts with them), and a stop or a restart returned. A stop
-    /// wins over a restart sent with it.
+    /// wins over a restart sent with it. A message that is held back is only noted: what the person
+    /// wrote is told again to a worker that starts over.
     pub(super) fn steer(
         &self,
         sent: Vec<PilotMessage>,
@@ -269,7 +270,6 @@ impl Delegator {
                     } else {
                         screen.refusal
                     };
-                    // As a note: what the person wrote is told again to a worker that starts over.
                     step(WorkerStep::Note(format!("not sent, {why}: {text}")));
                 }
                 PilotMessage::Stop => end = Some(Leg::Stop),

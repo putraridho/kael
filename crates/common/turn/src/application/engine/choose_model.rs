@@ -123,10 +123,7 @@ impl Engine {
         let routes_itself = pin_released || set_aside.is_some();
         let (pin, pin_origin) = if routes_itself { (Pin::Auto, PinOrigin::User) } else { self.effective_pin() };
         if let Judged::Legacy(want) = judged {
-            // Security work is a strong want here, unless nobody was asked about the prompt. With no
-            // judged task nothing else would keep it from Go, which never takes it, not even pinned.
-            let may_be_security = want.tier >= 2 || is_security_work(prompt);
-            let fits_go = |provider| provider != ProviderId::OpenCodeGo || !may_be_security;
+            let fits_go = |provider| provider != ProviderId::OpenCodeGo || !may_be_security(want, prompt);
             let usable = self.runtime.usable(now).filter(|provider, model| fits_go(provider) && !self.asked.rules_out(provider, model) && self.reaches_session_dirs(provider) && self.sees_attached(provider, model));
             let chosen = self.legacy_choice(want, base, &pin, pin_origin, excluded, &usable)?;
             let provider = chosen.spec.provider;
@@ -414,6 +411,12 @@ impl Engine {
         Ok(Chosen { spec, reason, facts, state: base.clone(), legacy_tier, mcp: None, planner_note: None, grill: crate::domain::team_choice::GrillPick::Off, notice: None, effort: EffortFacts::of_tier(spec.tier), route })
     }
 
+}
+
+/// Whether a turn without a judged task may be security work, which Go never takes, not even
+/// pinned. Such work is a strong want, unless nobody was asked about the prompt.
+fn may_be_security(want: &CodeWant, prompt: &str) -> bool {
+    want.tier >= 2 || is_security_work(prompt)
 }
 
 /// The reason with what the person asked right after its first clause (the task), so the

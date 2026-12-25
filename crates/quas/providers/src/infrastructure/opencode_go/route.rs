@@ -50,6 +50,14 @@ const MODEL_SLOTS: [&str; 7] = [
 /// holds a turn for minutes before Kael can go on with another model.
 const RETRIES: &str = "CLAUDE_CODE_MAX_RETRIES";
 
+/// The `env` of the person's Claude Code settings may name another address or key, and wins over
+/// the environment unless this is set.
+const OVER_SETTINGS: &str = "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST";
+
+/// By default a session's MCP tools are only names that Anthropic's own service can turn into
+/// tools. Other models need them listed like any tool, so this is off.
+const TOOL_SEARCH: &str = "ENABLE_TOOL_SEARCH";
+
 /// [`route_with`] reading settings from the environment or `~/.kael.env`; the
 /// [`kael_backend::infrastructure::claude::claude_cli::Route`] of Go turns.
 pub fn route(model: &str) -> (String, Vec<(String, String)>) {
@@ -67,13 +75,9 @@ pub fn route_with(model: &str, lookup: &dyn Fn(&str) -> Option<String>) -> (Stri
     let mut env = vec![
         ("ANTHROPIC_BASE_URL".to_string(), address.to_string()),
         ("ANTHROPIC_AUTH_TOKEN".to_string(), key),
-        // The `env` of the person's Claude Code settings may name another address or key, and
-        // wins over the environment unless this is set.
-        ("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST".to_string(), "1".to_string()),
+        (OVER_SETTINGS.to_string(), "1".to_string()),
         ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC".to_string(), "1".to_string()),
-        // By default a session's MCP tools are only names that Anthropic's own service can turn into
-        // tools. Other models need them listed like any tool.
-        ("ENABLE_TOOL_SEARCH".to_string(), "false".to_string()),
+        (TOOL_SEARCH.to_string(), "false".to_string()),
         ("CLAUDE_AGENT_SDK_CLIENT_APP".to_string(), CLIENT.to_string()),
     ];
     if lookup(RETRIES).is_none() {

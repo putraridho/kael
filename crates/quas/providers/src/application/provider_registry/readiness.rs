@@ -94,7 +94,8 @@ impl Runtime {
     }
 
     /// Why routing leaves `p` out, in words that name the rung; `None` when it may be used.
-    /// A pinned provider gets this text as its error.
+    /// A pinned provider gets this text as its error. For OpenCode Go its probe says what is missing:
+    /// the key, `claude`, or a newer `claude`.
     pub fn exclusion(&self, p: ProviderId, now_ms: u64) -> Option<String> {
         if self.switched_off(p) {
             return Some(format!("you turned it off; /providers {p} on turns it back on"));
@@ -131,7 +132,6 @@ impl Runtime {
         if ladder.ready_for(needed_rung(p)) {
             return None;
         }
-        // Its probe says what is missing: the key, `claude`, or a newer `claude`.
         let missing = self.avail.iter().find(|a| a.provider == p && p == ProviderId::OpenCodeGo && a.state != State::Ready);
         Some(missing.map_or_else(|| format!("below the {} rung it needs", needed_rung(p).label()), |a| a.detail.clone()))
     }

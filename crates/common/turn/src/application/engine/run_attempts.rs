@@ -26,6 +26,8 @@ use super::choose_model::ChooseInput;
 use super::Engine;
 
 impl Engine {
+    /// Runs the turn, on another model where one fails. Go takes no part once another model took a
+    /// message that may be security work, since the next one gets all of it.
     pub(super) async fn run_attempts(
         &mut self,
         prompt: &str,
@@ -128,7 +130,6 @@ impl Engine {
             self.quality.answer_checked = false;
             let asked = Asked { judged: &judged, signals: signals.as_ref(), prompt, base: &base, excluded: &excluded, attempts: tries - 1 };
             let mut attempt = self.run_attempt(chosen, &with_steered(prompt, &allowed), asked, ui, cancel, may_escalate).await;
-            // Another model took a message that may be security work, and the next one gets all of it.
             if attempt.steered.iter().any(|text| security_level(text) != Security::None) {
                 excluded.extend(opencode_go::MODELS.iter().map(|m| (m.provider, m.id.to_string())));
             }

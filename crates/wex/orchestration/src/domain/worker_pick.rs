@@ -73,7 +73,8 @@ fn candidate_lists(task: TaskType, floor: Tier, overrides: &Overrides) -> [Vec<&
 
 /// Among serving models (best first), one per provider at its best, prefer the least
 /// busy provider; but a provider within [`SPREAD_SLACK`] of the least busy keeps its
-/// chain position.
+/// chain position. Go does not say how much of its plan is used: it counts as used as the others
+/// are, or every worker would go there first.
 fn spread(serving: &[&'static ModelSpec], view: &WorkerView) -> &'static ModelSpec {
     let mut firsts: Vec<&'static ModelSpec> = Vec::new();
     for s in serving {
@@ -81,8 +82,6 @@ fn spread(serving: &[&'static ModelSpec], view: &WorkerView) -> &'static ModelSp
             firsts.push(s);
         }
     }
-    // Go does not say how much of its plan is used: it counts as used as the others are, or every
-    // worker would go there first.
     let known: Vec<f64> = firsts.iter().filter_map(|s| (view.plan_utilization)(s.provider)).collect();
     let usual = known.iter().sum::<f64>() / known.len().max(1) as f64;
     let unsaid = |p: ProviderId| if p == ProviderId::OpenCodeGo { usual } else { 0.0 };

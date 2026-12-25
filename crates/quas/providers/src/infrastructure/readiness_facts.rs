@@ -19,6 +19,7 @@ use super::probe_host::{find_binary, home, installed_for_real, probe_command, ru
 const STEP_CAP: Duration = Duration::from_secs(8);
 
 /// The CLI a provider's turns run (DeepSeek is `dsh`, or the `claude` CLI on a machine without it).
+/// For OpenCode Go it is the very `claude` that runs, since its version matters there.
 pub fn cli_bin(provider: ProviderId) -> String {
     match provider {
         ProviderId::Claude => "claude".to_string(),
@@ -26,7 +27,6 @@ pub fn cli_bin(provider: ProviderId) -> String {
         ProviderId::Codex => "codex".to_string(),
         ProviderId::Gemini => super::backend_factory::gemini_via().to_string(),
         ProviderId::Grok => "grok".to_string(),
-        // The version of the one that runs matters here (`domain/availability/opencode_go`).
         ProviderId::OpenCodeGo => kael_shared::infrastructure::env_file::lookup("CLAUDE_BIN").unwrap_or_else(|| "claude".to_string()),
         ProviderId::Oathbreaker | ProviderId::NanoGpt | ProviderId::Uncensored => "claude".to_string(),
     }
