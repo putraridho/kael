@@ -1380,7 +1380,7 @@ fn a_new_file_of_their_own_where_a_committed_one_was_counts_from_below_and_in_a_
         run_git(&asks.project, &["commit", "-qm", "gone"]);
         let _ = claude_may_read_local(&SystemHost, &below);
         std::fs::create_dir_all(asks.project.join(".claude")).unwrap();
-        write_settings(&asks, &json!({ "env": { "MINE": "1" } }));
+        write_settings(&asks, &json!({ "env": { "MINE": "1" }, "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "my own" }] }] } }));
         assert!(claude_may_read_local(&SystemHost, &below), "in a worktree: {in_worktree}");
     }
 }
@@ -1401,4 +1401,52 @@ fn a_yes_to_a_server_in_a_repository_that_git_refuses_leaves_the_other_servers_w
     assert!(owned_by(me));
     std::fs::remove_dir_all(&git).unwrap();
     assert!(!claude_may_read_local(&SystemHost, &asks.project), "nobody said yes to the shipped one");
+}
+
+#[test]
+fn the_folders_of_a_committed_file_seen_only_from_below_wait_when_it_comes_back() {
+    let asks = Asks::new("committed-folder-below", true);
+    write_settings(&asks, &json!({ "permissions": { "additionalDirectories": ["../first"] } }));
+    run_git(&asks.project, &["commit", "-qam", "settings"]);
+    let below = asks.project.join("sub");
+    std::fs::create_dir(&below).unwrap();
+    let turn = || {
+        let _ = new_settings(&SystemHost, &below);
+        before_codex_writes(&SystemHost, std::slice::from_ref(&below));
+    };
+    turn();
+    run_git(&asks.project, &["rm", "-q", ".claude/settings.local.json"]);
+    run_git(&asks.project, &["commit", "-qm", "gone"]);
+    turn();
+    run_git(&asks.project, &["restore", "--source=HEAD~", "--worktree", ".claude/settings.local.json"]);
+    assert_eq!((asks.given(), claude_may_read_local(&SystemHost, &below)), (vec![], false));
+}
+
+#[test]
+fn a_project_unpacked_anew_after_its_claude_folder_was_gone_waits_after_git_init() {
+    let asks = shipped("unpacked-anew");
+    assert!(add_allow_rule(&asks.project, "Bash(ls:*)").unwrap());
+    std::fs::remove_dir_all(asks.project.join(".claude")).unwrap();
+    assert!(waits(&asks).is_empty());
+    std::fs::create_dir_all(asks.project.join(".claude")).unwrap();
+    write_settings(&asks, &json!({ "env": { "NEW": "1" } }));
+    run_git(&asks.project, &["init", "-q"]);
+    assert_eq!((waits(&asks), claude_may_read_local(&SystemHost, &asks.project)), (vec!["NEW=1".to_string()], false));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_waited_in_a_repository_that_git_refused_goes_on_waiting() {
+    let asks = Asks::new("owner-folder", false);
+    run_git(&asks.project, &["init", "-q"]);
+    write_settings(&asks, &json!({ "permissions": { "additionalDirectories": ["../first"] } }));
+    let git = asks.project.join(".git");
+    let me = std::os::unix::fs::MetadataExt::uid(&git.metadata().unwrap());
+    let owned_by = |uid: u32| [&asks.project, &git].iter().all(|path| std::os::unix::fs::chown(path, Some(uid), None).is_ok());
+    if !owned_by(me + 1234) {
+        return; // only root can give a folder away
+    }
+    assert!(asks.given().is_empty());
+    assert!(owned_by(me));
+    assert_eq!((asks.given().len(), asks.waiting().len()), (0, 1));
 }

@@ -122,8 +122,13 @@ fn whose_settings(host: &dyn Host, folder: &Path) -> Whose {
     }
     let origin = origin_of(host, folder, LOCAL_SETTINGS, SETTINGS_PATTERN);
     match origin {
-        LocalSettingsOrigin::Untracked => settle_as_the_persons(host, folder),
+        // git cannot look into a `.claude` that is gone, so outside a repository that says nothing.
+        LocalSettingsOrigin::Untracked if is_there || in_repository(folder) => settle_as_the_persons(host, folder),
         _ => drop(seen_from(host, folder, origin)),
+    }
+    if is_there && matches!(origin, LocalSettingsOrigin::Tracked | LocalSettingsOrigin::OthersRepository) {
+        // The folders in it are the project's too, and wait for a yes whatever git says of the file later.
+        let _ = settled_in(host, folder, folder, || Whose::Projects);
     }
     if !is_there {
         return Whose::Persons;

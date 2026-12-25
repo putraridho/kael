@@ -149,11 +149,11 @@ fn say_yes<'a>(kept: &mut Kept, marks: impl IntoIterator<Item = &'a String>) {
 }
 
 /// Have those of `marks` wait, whatever the file is taken for later, that have no yes and never
-/// counted as the person's.
-fn bring(kept: &mut Kept, marks: &[String]) {
+/// counted as the person's. `with_any_value`: so does what else those settings hold by then.
+fn bring(kept: &mut Kept, marks: &[String], with_any_value: bool) {
     let is_theirs = |mark: &String| [YES, THEIRS].iter().any(|how| kept.known.contains(&format!("{how}{mark}")));
     for mark in marks.iter().filter(|mark| !is_theirs(mark)).cloned().collect::<Vec<_>>() {
-        kept.brought.extend(any_value(&mark));
+        kept.brought.extend(any_value(&mark).filter(|_| with_any_value));
         kept.brought.insert(mark);
     }
 }
@@ -180,7 +180,7 @@ pub(super) fn count_only_a_yes(host: &dyn Host, holder: &Path, outside: bool) ->
             kept.forget_places();
         }
         if is_first || !codex_could_write(host, kept, holder, LOCAL_SETTINGS) {
-            bring(kept, &marks);
+            bring(kept, &marks, outside);
         }
         kept.known.insert(ONLY_A_YES_COUNTS.into());
         if outside {
@@ -200,7 +200,7 @@ pub(super) fn now_the_persons(host: &dyn Host, holder: &Path) {
     let marks = contents.map(|contents| contents.marks()).unwrap_or_default();
     let _ = Kept::change(host, holder, |kept| {
         if kept.known.remove(ONLY_A_YES_COUNTS) {
-            bring(kept, &marks);
+            bring(kept, &marks, true);
         }
     });
 }
