@@ -43,6 +43,11 @@ pub fn while_working(cmd: &Command) -> WhileWorking {
     }
 }
 
+/// Whether `cmd` goes on in another conversation, or may: `/resume` and `/fork` let the person pick.
+pub fn leaves_conversation(cmd: &Command) -> bool {
+    matches!(cmd, Command::New | Command::Clear | Command::Resume(_) | Command::Fork(_))
+}
+
 /// Whether `cmd` changes something the session keeps, so the next command and the session itself
 /// have to see it. The rest only show something, however long that takes.
 pub fn leaves_a_mark(cmd: &Command) -> bool {
@@ -115,6 +120,16 @@ mod tests {
     fn help_quit_and_copy_are_the_screens_own() {
         for line in ["/help", "/help diff", "/keys", "/tips", "/whatsnew", "/quit", "/exit", "/copy", "/model nope:x:y"] {
             assert_eq!(typed(line), WhileWorking::Screen, "{line}");
+        }
+    }
+
+    #[test]
+    fn what_may_open_another_conversation_is_known() {
+        for line in ["/new", "/clear", "/resume", "/resume 2", "/fork", "/fork 2"] {
+            assert!(leaves_conversation(&parse(line)), "{line}");
+        }
+        for line in ["/undo", "/compact", "/rename", "fix it"] {
+            assert!(!leaves_conversation(&parse(line)), "{line}");
         }
     }
 

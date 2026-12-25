@@ -10,6 +10,10 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
   - Where there is no full screen, as in a pipe, `/init` prints the two commands instead of asking. A script that pipes its lines into Kael and wants the AI to update existing instructions needs `/init update`. An `/init` that waited for an answer to end prints them too.
   - After you edit, Kael says when Claude does not read the file yet: Claude reads a project's instructions only after `/hooks trust`. That was so before, too, but `/memory` said that every model reads it.
   - In plan mode, Kael no longer writes `.kael/checks` for `/init`.
+- **`/rename` alone names the chat for you.** A small model gets the chat (of a long one, the first message and the newest part), goes by what it is about now, and writes a new name. It also works while an answer is running, and then goes by what is answered so far, not by the message being answered. The old name is shown next to the new one, so you can type yours back with `/rename <name>`. If no name comes, one line says why, also when you quit before it is there. Before, `/rename` alone only showed the current name.
+- **Your privacy rules go by all messages, answers and edited files of a chat before Kael asks a model for its name**, also for the first name it gives by itself: a chat that the rules keep from a model is not sent to it, and secrets are blanked in the whole text first. Kael keeps only the start of a long file path that a model read or used in a shell command, so the rules can miss such a file. A chat that had answers from an uncensored model still counts as one after `/compact`, also once it is exported and imported.
+- **A name that comes during or right after `/compact` is saved at once**, whether you typed it, asked for it, or Kael gave it by itself. Before, it was lost if you quit before your next message.
+- **`/rename` typed after `/new`, `/clear`, `/resume` or `/fork` while a turn is still stopping names the next chat**, not the one you are leaving.
 
 ## 1.71.0
 

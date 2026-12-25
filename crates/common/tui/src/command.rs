@@ -121,7 +121,7 @@ pub enum Command {
     Sessions(crate::repl::library_command::SessionsCmd),
     /// `/project ...`: kind, repo map, checks and notes of this project.
     Project(crate::repl::project_command::ProjectCmd),
-    /// `/rename [name]`: name this session; with no name, say what it is called.
+    /// `/rename [name]`: name this session; with no name, a model names it from the whole chat.
     Rename(Option<String>),
     /// `/permissions [allow <rule> | remove <rule or folder> | dir <path>]`.
     Permissions(PermissionsCmd),

@@ -8,6 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::domain::saved_session::{ResumeError, SavedSession, SessionEntry};
+use crate::domain::session::Sessions;
 use crate::domain::session_meta::MetaStore;
 use crate::domain::work_plan::WorkPlan;
 
@@ -35,6 +36,9 @@ pub trait SessionStore: Send + Sync {
     /// Keep `mode` as the one the session under `key` was left in, and nothing else: whoever has
     /// it open saves over it as before. False when there is no such session.
     fn leave_in(&self, state_dir: &Path, key: &Path, mode: kael_backend::Mode) -> std::io::Result<bool>;
+    /// Have `rename` name the session under `key`, and change nothing else of it: whoever has it
+    /// open saves over it as before. False when there is no such session.
+    fn name_in(&self, state_dir: &Path, key: &Path, rename: &mut dyn FnMut(&mut Sessions)) -> std::io::Result<bool>;
     /// The revision of the session stored under `key`.
     fn revision(&self, key: &Path) -> Option<u64>;
     /// The most recent session of the project other than `current`.
