@@ -24,7 +24,7 @@ pub struct Steer {
     pub pick: Pick,
     pub effort: Effort,
     pub orchestrate: bool,
-    /// Show the model's reasoning; kept as jev-code's `/thinking`.
+    /// Ask the model for its reasoning, and show it; kept as jev-code's `/thinking`.
     pub reasoning: bool,
     /// How the turn's changes are checked; kept as jev-code's `/verify`.
     pub check: Check,

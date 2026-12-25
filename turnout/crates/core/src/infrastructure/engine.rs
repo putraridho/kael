@@ -1682,6 +1682,7 @@ fn apply_steer(eng: &mut engine::Engine, steer: &Steer) {
     eng.set_effort(prefs::effort(steer.effort));
     eng.set_orchestrate(steer.orchestrate);
     eng.set_verify_mode(prefs::verify(&steer.check));
+    eng.set_show_thinking(steer.reasoning);
 }
 
 fn is_image(path: &Path) -> bool {

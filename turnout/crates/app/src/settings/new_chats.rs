@@ -256,7 +256,7 @@ impl Workspace {
         let control = self.flip("new-reasoning", on, t, cx, |this, on, cx| {
             this.set_for_new_chats(SteerPart::Reasoning, |steer| steer.reasoning = on, cx);
         });
-        row(Setting::Reasoning.title(), "The AI's own notes, over each answer.", control, t)
+        row(Setting::Reasoning.title(), "The AI's own notes, over each answer. Claude and Codex are asked for them only while this is on, and an answer can start a little later then.", control, t)
     }
 
     pub(super) fn check_setting(&self, t: Type, cx: &mut Context<Self>) -> Div {

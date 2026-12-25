@@ -224,7 +224,7 @@ impl Workspace {
             )
             .child(self.compact_row(t, cx))
             .child(
-                MenuRow::new("session-reasoning", "Open the model's reasoning")
+                MenuRow::new("session-reasoning", "Show the model's reasoning")
                     .lead(lead(Icon::Brain))
                     .toggle(self.session.reasoning)
                     .render(t)

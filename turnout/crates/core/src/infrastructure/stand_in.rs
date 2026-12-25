@@ -87,6 +87,25 @@ impl Chat {
 }
 
 #[test]
+fn an_ai_is_asked_for_its_reasoning_only_while_that_is_on() -> std::io::Result<()> {
+    let Some(home) = home_of_its_own("infrastructure::stand_in::an_ai_is_asked_for_its_reasoning_only_while_that_is_on") else {
+        return Ok(());
+    };
+    both(&home)?;
+    std::fs::create_dir_all(home.join("repo"))?;
+    let mut chat = Chat::open(&home.join("repo"))?;
+    for on in [true, false, true] {
+        chat.told_by("claude", on);
+        let args = std::fs::read_to_string(home.join("args.txt"))?;
+        assert_eq!(args.contains("showThinkingSummaries"), on, "{args}");
+        chat.told_by("codex", on);
+        let turn = std::fs::read_to_string(home.join("turn.txt"))?;
+        assert!(turn.contains(if on { r#""summary":"auto""# } else { r#""summary":"none""# }), "{turn}");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_chat_says_what_waits_with_a_message_and_with_a_compact() -> std::io::Result<()> {
     let Some(home) = home_of_its_own("infrastructure::stand_in::a_chat_says_what_waits_with_a_message_and_with_a_compact") else {
         return Ok(());

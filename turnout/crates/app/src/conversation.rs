@@ -900,7 +900,7 @@ impl Workspace {
     /// The model's reasoning for turn `index`, as Claude's own app shows it: a row that says
     /// "Thinking" and the thought it's on while the model thinks, or "Thought for 12s" and where
     /// it started once it answered. A click opens the whole text, and another closes it. It
-    /// starts open only when "Open the model's reasoning" is on for the session.
+    /// starts open only when "Show the model's reasoning" is on for the session.
     fn reasoning_block(
         &self,
         index: usize,
