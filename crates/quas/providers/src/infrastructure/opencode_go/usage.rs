@@ -1,5 +1,5 @@
-//! The plan's usage page, asked at a provider check whether the key has the plan, and after a
-//! limit for the time that limit ends.
+//! The plan's usage page, asked at a provider check whether the key has the plan, after a limit for
+//! the time that limit ends, and after a refused key whether the key is what OpenCode refused.
 
 use std::future::Future;
 use std::pin::Pin;

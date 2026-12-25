@@ -72,8 +72,8 @@ pub fn refused_region(error: &TurnError) -> bool {
 
 /// The failure `error` read against `usage`:
 ///
-/// - the key is refused only when the page refuses it too; with a key that works, OpenCode turned
-///   this turn down;
+/// - the key is refused when the page refuses it too or doesn't answer; with a key that works,
+///   OpenCode turned this turn down;
 /// - an allowance is used up: the whole plan waits until the last one of those starts again;
 /// - the text speaks of one model: only that model waits (a budget the person set);
 /// - the text only says too many requests at once: that passes by itself, so nothing waits for long;
@@ -159,7 +159,7 @@ mod tests {
     }
 
     #[test]
-    fn a_key_is_refused_only_when_the_page_refuses_it_too() {
+    fn a_key_that_the_page_takes_is_not_refused() {
         let error = TurnError::new(ErrorKind::Auth, "Failed to authenticate. API Error: 401 Your workspace has reached its monthly spending limit");
         assert!(asks_usage(&error));
         for (usage, want) in [
