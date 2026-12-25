@@ -4,9 +4,12 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
-- **`/init` now also edits the project's instructions, and `/memory` is gone.** In a folder without any, the AI writes `AGENTS.md`, as before. Where there is an `AGENTS.md`, `CLAUDE.md` or `GEMINI.md`, `/init` asks first: open them in your editor, or have the AI update them. Before, it sent them to the AI at once. `/init edit` and `/init update` skip the question.
+- **`/init` now also edits the project's instructions, and takes the place of `/memory`.** Where there is an `AGENTS.md`, `CLAUDE.md` or `GEMINI.md`, `/init` asks first: open the file in your editor, or have the AI update them. Before, it sent them to the AI at once. Where there are none, the AI writes `AGENTS.md`, as before. `/init edit` and `/init update` skip the question.
+  - In a subfolder of a git repository, instructions in a folder above count too. You can edit that file, or have the AI write new ones for the subfolder. The AI is now told which folder to write in, and to leave the file above alone.
   - `/memory` is no longer in the menu or `/help`. Typed, it still opens this choice.
-  - Piped, `/init` prints the two commands to choose from, so a script that wants the AI to update existing instructions needs `/init update`.
+  - Piped, `/init` prints the two commands to choose from, so a script that wants the AI to update existing instructions needs `/init update`. No editor starts in a pipe any more, also not a scripted one that `/memory` used to start.
+  - After you edit a file, Kael says which of Codex, Claude and Gemini don't read it yet.
+  - In plan mode, `/init` no longer writes `.kael/checks`.
 
 ## 1.71.0
 

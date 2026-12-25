@@ -265,6 +265,61 @@ async fn model_asks_shows_and_drops_what_messages_asked_for_the_session() {
     assert!(r.out.text().contains("session: no asks to drop"), "{}", r.out.text());
 }
 
+/// What `line` tells the front, run by a copy of the session when `beside`: each picker,
+/// each line handed over, and what was printed.
+async fn told(r: &mut Rig, cmd: crate::command::Command, beside: bool) -> Vec<String> {
+    use crate::console::front::{Front, FrontMsg};
+    let (front, mut heard) = Front::channel();
+    r.repl.console = r.repl.console.clone().with_front(front);
+    let mut int = Presses { pending: vec![] };
+    let mut io = Io { interrupt: &mut int, confirm: None };
+    let flow = if beside { r.repl.beside().handle(cmd, &mut io).await } else { r.repl.handle(cmd, &mut io).await };
+    assert_eq!(flow, Flow::Continue);
+    let mut told = Vec::new();
+    while let Ok(msg) = heard.try_recv() {
+        match msg {
+            FrontMsg::Pick { picker, .. } => told.push(format!("choice: {}", picker.title)),
+            FrontMsg::Submit(line) => told.push(format!("handed over: {line}")),
+            FrontMsg::Print(text) => told.push(text),
+            _ => {}
+        }
+    }
+    told
+}
+
+#[tokio::test]
+async fn init_opens_its_choice_when_typed_and_only_prints_it_when_it_waited() {
+    use crate::command::Command;
+    use crate::repl::session_cmds::instructions::InitCmd;
+    let mut r = rig("init-waited", ANSWER);
+    std::fs::write(r.dir.join("CLAUDE.md"), "rules").unwrap();
+    assert_eq!(told(&mut r, Command::Init(InitCmd::WriteOrChoose), false).await, ["choice: project instructions"]);
+    let waited = told(&mut r, Command::Init(InitCmd::Waited), false).await.join("\n");
+    assert!(!waited.contains("choice:"), "an open choice would take the keys of someone who types: {waited}");
+    for want in ["CLAUDE.md is there now, so nothing was sent to the AI", "/init edit    opens CLAUDE.md in your editor", "/init update  writes AGENTS.md and points CLAUDE.md at it"] {
+        assert!(waited.contains(want), "{want:?}: {waited}");
+    }
+    assert!(r.repl.log.turns().is_empty() && !r.dir.join(".kael").exists(), "nothing was sent or written");
+}
+
+#[tokio::test]
+async fn init_that_waited_asks_the_model_where_there_are_still_no_instructions() {
+    use crate::repl::session_cmds::instructions::InitCmd;
+    let mut r = rig("init-still-none", ANSWER);
+    told(&mut r, crate::command::Command::Init(InitCmd::Waited), false).await;
+    assert_eq!(r.repl.log.turns().len(), 1);
+    assert!(r.dir.join(".kael/checks").exists());
+}
+
+#[tokio::test]
+async fn a_copy_hands_init_over_as_typed_and_writes_nothing_itself() {
+    let mut r = rig("init-copy", ANSWER);
+    for line in ["/init", "/init update"] {
+        assert_eq!(told(&mut r, crate::command::parse(line), true).await, [format!("handed over: {line}")]);
+    }
+    assert!(!r.dir.join(".kael").exists());
+}
+
 #[tokio::test]
 async fn a_copy_beside_a_turn_sets_what_the_session_takes_in_and_sends_no_prompt() {
     let mut r = rig("beside", ANSWER);

@@ -14,6 +14,8 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(init_asks_the_model_to_write_agents_md),
     scenario!(init_offers_to_edit_or_update_the_instructions_there_are),
     scenario!(init_during_a_turn_opens_the_choice_and_only_the_update_waits),
+    scenario!(init_in_a_subfolder_asks_first_and_writes_only_there),
+    scenario!(init_that_waited_takes_no_keys_from_the_next_message),
     scenario!(memory_opens_the_choice_of_init_and_a_pipe_starts_no_editor),
     scenario!(review_runs_in_plan_mode_on_the_uncommitted_changes),
     scenario!(recipe_lists_a_recipe_and_runs_one_turn_per_step),
@@ -135,6 +137,7 @@ fn init_offers_to_edit_or_update_the_instructions_there_are(w: &World) -> R {
     if !opened.ends_with("/AGENTS.md") || asked_the_model(w) {
         fail!("the first choice should only open AGENTS.md in the editor, opened {opened:?}");
     }
+    on_screen(&mut p, "Gemini does not read it yet: there is no GEMINI.md.", 5, "who does not read it")?;
     p.send("/init\r")?;
     on_screen(&mut p, "Have the AI update them", 10, "the choice again")?;
     p.send("\x1b[B\r")?;
@@ -170,6 +173,70 @@ fn init_during_a_turn_opens_the_choice_and_only_the_update_waits(w: &World) -> R
             fail!("the update should follow the turn:\n{}", p.tail());
         }
         p.settle(0.3)?;
+    }
+    Ok(())
+}
+
+fn init_in_a_subfolder_asks_first_and_writes_only_there(w: &World) -> R {
+    write(w, "AGENTS.md", "root rules\n")?;
+    write(w, "sub/a.txt", "x\n")?;
+    let sub = path_in(&w.repo, "sub");
+    let seen = path_in(&w.pids, "edited.txt");
+    let editor = write_editor(w, &format!("#!/bin/sh\nprintf \"%s\" \"$1\" > \"{seen}\"\n"))?;
+    let mut p = Pty::start(w, &[&sub], "init-sub", Some(w.env(&[("JEV_INLINE", None), ("EDITOR", Some(&editor))])), 100, 30)?;
+    p.expect("ask anything", 15, "the input")?;
+    p.send("/init\r")?;
+    on_screen(&mut p, "opens ../AGENTS.md in your editor", 10, "the choice, for the instructions above")?;
+    if asked_the_model(w) {
+        fail!("nothing may go to a model before the person chose:\n{}", last_prompt(w)?);
+    }
+    p.send("\r")?;
+    on_screen(&mut p, "../AGENTS.md saved", 10, "the editor, done")?;
+    let opened = read(&seen)?;
+    if !opened.ends_with("/AGENTS.md") || opened.ends_with("/sub/AGENTS.md") {
+        fail!("the instructions above should be opened, opened {opened:?}");
+    }
+    p.send("/init update\r")?;
+    on_screen(&mut p, ANSWER, 20, "the model's answer")?;
+    let prompt = last_prompt(w)?;
+    if !prompt.contains("/sub`: every file named below goes in that folder") || !prompt.contains("in ../AGENTS.md are for the whole repository") {
+        fail!("the model should write in the subfolder and leave the rest alone:\n{prompt}");
+    }
+    let checks = |dir: &str| std::path::Path::new(&path_in(dir, ".kael/checks")).exists();
+    if !checks(&sub) || checks(&w.repo) {
+        fail!("Kael's checks belong beside the new instructions");
+    }
+    Ok(())
+}
+
+fn init_that_waited_takes_no_keys_from_the_next_message(w: &World) -> R {
+    let mut p = full_screen(w, "init-waited", 100, 30)?;
+    p.expect("ask anything", 15, "the input")?;
+    p.send("lingering work please\r")?;
+    p.expect("a.txt", 15, "the turn at work")?;
+    p.settle(0.5)?;
+    p.send("/init\r")?;
+    p.settle(0.5)?;
+    write(w, "CLAUDE.md", "made by the turn\n")?;
+    let mut typed = String::new();
+    let mut after = 0;
+    let deadline = Instant::now() + Duration::from_secs(40);
+    while after < 2 {
+        if Instant::now() > deadline {
+            fail!("the waiting /init should say that there are instructions now:\n{}", p.tail());
+        }
+        for c in "add 2 tests ".chars() {
+            p.send(&c.to_string())?;
+            typed.push(c);
+            p.settle(0.1)?;
+        }
+        after += i32::from(p.printed().contains("CLAUDE.md is there now"));
+    }
+    p.send("\r")?;
+    on_screen(&mut p, ANSWER, 20, "the answer to the message")?;
+    let prompt = last_prompt(w)?;
+    if !prompt.contains(typed.trim_end()) {
+        fail!("the message should arrive as typed, {typed:?}:\n{prompt}");
     }
     Ok(())
 }

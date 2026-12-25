@@ -59,7 +59,7 @@ pub(super) fn carry_out(
                 app.clear_plan_auto_on_submit(&line);
                 if idle.is_some() && beside.is_open() {
                     app.after_stop.push_back(line);
-                } else if let Some(started) = start(idle, beside, &line, style, screen, app) {
+                } else if let Some(started) = start(idle, beside, &line, false, style, screen, app) {
                     next.start = Some(started);
                 } else if app.ending {
                     app.typed_while_ending(line);

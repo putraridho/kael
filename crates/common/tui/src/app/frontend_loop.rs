@@ -238,9 +238,9 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
             say(&mut screen, &mut app, &news, style);
         }
         if task.is_none() && !app.suspended && !beside.is_open() {
-            let next = if app.quit_after_turn { None } else { app.after_stop.pop_front().or_else(|| app.queue.pop_front()) };
-            if let Some(line) = next {
-                if let Some(started) = start(&mut idle, &mut beside, &line, style, &mut screen, &mut app) {
+            let next = if app.quit_after_turn { None } else { app.after_stop.pop_front().map(|line| (line, false)).or_else(|| app.queue.pop_front().map(|line| (line, true))) };
+            if let Some((line, queued)) = next {
+                if let Some(started) = start(&mut idle, &mut beside, &line, queued, style, &mut screen, &mut app) {
                     task = Some(started);
                 }
             } else if !app.quit_after_turn && app.waiting_since().is_none() && rx.is_empty() {
@@ -252,7 +252,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                                 if let Some((repl, _)) = idle.as_mut().filter(|(r, _)| app.mode != r.engine.mode()) {
                                     app.mode = repl.adopt_mode(app.mode);
                                 }
-                                if let Some(started) = start(&mut idle, &mut beside, &line, style, &mut screen, &mut app) {
+                                if let Some(started) = start(&mut idle, &mut beside, &line, false, style, &mut screen, &mut app) {
                                     task = Some(started);
                                 }
                             }

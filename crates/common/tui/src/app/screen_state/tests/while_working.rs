@@ -50,6 +50,19 @@ fn what_a_command_beside_the_turn_makes_for_the_session_goes_on_as_if_typed() {
 }
 
 #[test]
+fn an_init_handed_over_waits_for_the_turn_or_opens_its_choice_but_never_stops_it() {
+    let dir = kael_testkit::scratch_dir::unique_scratch_dir("while-working", "init");
+    let mut a = App::new(dir.clone(), History::from_entries(&[]), Mode::Edit, "auto".into(), Vec::new());
+    a.on_front(FrontMsg::TurnStarted);
+    a.on_front(FrontMsg::Submit("/init".into()));
+    assert_eq!(a.queue, ["/init"], "the model writes them after the turn");
+    std::fs::write(dir.join("AGENTS.md"), "back by now").unwrap();
+    assert!(matches!(a.on_front(FrontMsg::Submit("/init".into())).as_slice(), [Action::RunNow(t)] if t == "/init"));
+    assert!(a.after_stop.is_empty() && !a.stopping_all);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn quit_stops_the_turn_first_and_copy_takes_the_last_answer() {
     let mut a = app();
     assert!(matches!(sent_during_a_turn(&mut a, "/quit").as_slice(), [Action::Stop]));

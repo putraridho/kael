@@ -26,11 +26,13 @@ impl App {
         }
     }
 
-    /// `text`, which a copy of the session handed over: it needs the session itself.
+    /// `text`, which a copy of the session handed over: it needs the session itself. `/init` is
+    /// judged again, for the instructions may be there by now.
     pub(super) fn handed_over(&mut self, text: String) -> Vec<Action> {
         let cmd = crate::command::parse(&text);
         match while_working(&cmd, &self.project) {
             WhileWorking::Queue => self.while_working(text),
+            _ if matches!(cmd, Command::Init(_)) => self.while_working(text),
             _ => self.stop_first(&cmd, text),
         }
     }
