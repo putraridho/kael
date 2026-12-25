@@ -36,7 +36,7 @@ impl SettingsFiles {
     /// What "Always allow" has saved for `folder`: what counts, and what the engine leaves out. That
     /// is what came with the project, or turned up after Codex worked there, until the person says
     /// yes to it.
-    fn own(folder: &str) -> [Group; 2] {
+    fn own(folder: &str) -> [Group; 3] {
         let project = Path::new(folder);
         let kept = workspace::permission_listing(project, None);
         let theirs = workspace::local_settings_are_the_persons(&SystemHost, project);
@@ -48,8 +48,13 @@ impl SettingsFiles {
             counts,
             problem: None,
         };
-        let waiting = kept.waiting.iter().map(engine::workspace::WaitingFolder::shown).collect();
-        [Group { problem: kept.problems.first().cloned(), ..group(used, kept.directories.clone(), true) }, group(left, waiting, false)]
+        let shown = |waiting: &[workspace::WaitingFolder]| waiting.iter().map(workspace::WaitingFolder::shown).collect();
+        let codex = workspace::mcp_project_servers::writable_roots(project).waiting;
+        [
+            Group { problem: kept.problems.first().cloned(), ..group(used, kept.directories.clone(), true) },
+            group(left, shown(&kept.waiting), false),
+            Group { file: project.join(".codex").join("config.toml").display().to_string(), ..group(Vec::new(), shown(&codex), false) },
+        ]
     }
 
     /// What Kael's own setting allows, read as the engine reads it.
@@ -116,7 +121,8 @@ impl AllowedPort for SettingsFiles {
                 Self::may_change(project)?;
                 workspace::add_allow_rule(project, rule)
             }
-            What::Folder(dir) => workspace::add_directory(project, Path::new(dir)),
+            // As the file has it, which can start from the project or the home folder.
+            What::Folder(dir) => workspace::add_directory(project, &workspace::resolve_dir(dir, project, self.home.as_deref())?),
         };
         back.map(|_| ()).map_err(|why| why.to_string())
     }
@@ -128,7 +134,9 @@ impl AllowedPort for SettingsFiles {
         if !dir.is_dir() {
             return Err(format!("{} is not a folder", dir.display()));
         }
-        if dir.starts_with(&inside) {
+        // One in a hidden folder of the project waits for a yes like one outside.
+        let waits = || Self::own(folder).iter().any(|group| !group.counts && group.what.contains(&What::Folder(dir.display().to_string())));
+        if dir.starts_with(&inside) && !waits() {
             return Err("the AI can work there already, as it is in the project".into());
         }
         let home = self.home.as_ref().map(|home| home.canonicalize().map_or_else(|_| home.clone(), engine::plain_path));
@@ -265,6 +273,26 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_written_from_the_project_comes_back_as_the_one_it_was() -> std::io::Result<()> {
+        let Some(home) = home_of_its_own("infrastructure::allowed::tests::a_folder_written_from_the_project_comes_back_as_the_one_it_was") else {
+            return Ok(());
+        };
+        let (project, other) = (home.join("work/repo"), home.join("work/shared"));
+        std::fs::create_dir_all(project.join(".claude"))?;
+        std::fs::create_dir_all(&other)?;
+        std::process::Command::new("git").arg("-C").arg(&project).args(["init", "-q"]).status()?;
+        std::fs::write(project.join(".claude/settings.local.json"), r#"{"permissions":{"additionalDirectories":["../shared"]}}"#)?;
+        let (files, dir) = (SettingsFiles { home: None }, project.display().to_string());
+        let as_written = What::Folder("../shared".into());
+        assert_eq!(files.always_allowed(&dir, &[])[0].what, std::slice::from_ref(&as_written));
+        assert_eq!(files.take_back(&dir, &as_written), Ok(()));
+        assert_eq!(files.allow_again(&dir, &as_written), Ok(()));
+        assert_eq!(files.always_allowed(&dir, &[])[0].what, [What::Folder(other.canonicalize()?.display().to_string())]);
+        assert!(files.allow_again(&dir, &What::Folder("../gone".into())).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn a_folder_the_project_asks_for_waits_until_it_is_added() -> std::io::Result<()> {
         let Some(home) = home_of_its_own("infrastructure::allowed::tests::a_folder_the_project_asks_for_waits_until_it_is_added") else {
             return Ok(());
@@ -286,6 +314,12 @@ mod tests {
         assert_eq!(shown(), waits, "it waits again");
         assert!(files.take_back(&dir, &rule("Bash(ls:*)")).is_err());
         assert_eq!(std::fs::read_to_string(&file)?, asks, "the project's file stays as it is");
+        std::fs::create_dir_all(project.join(".cache/x"))?;
+        assert!(files.add_folder(&dir, &project.join(".cache")).is_err(), "nothing asks for it");
+        std::fs::create_dir_all(project.join(".codex"))?;
+        std::fs::write(project.join(".codex/config.toml"), "[sandbox_workspace_write]\nwritable_roots = [\"../.cache/x\"]\n")?;
+        let hidden = What::Folder(project.join(".cache/x").canonicalize()?.display().to_string());
+        assert_eq!(shown().last(), Some(&(false, vec![hidden])), "what Codex's settings ask for waits too");
         Ok(())
     }
 

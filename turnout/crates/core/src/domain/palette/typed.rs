@@ -207,7 +207,7 @@ const IN_THE_TERMINAL: [(&[&str], &str); 5] = [
     (&["provider"], "works in the terminal only. What you set there counts here from the next message on."),
     (&["thinking"], "is in the \u{2026} menu here, as \u{201c}Open the model's reasoning\u{201d}."),
     (
-        &["agents", "worker", "workers", "workflows", "agentview"],
+        &["agents", "worker", "workers", "workflows", "agentview", "orchestration"],
         "works in the terminal only. Here the helpers show above the message box, and /orchestrate turns them on or off.",
     ),
     (&["usage", "status"], "shows here in Details, under Usage and Models. /details opens it."),

@@ -179,7 +179,7 @@ fn a_tool_of_groks_own_server_is_asked_about_and_shown_by_its_name() {
         (req.tool.clone(), kael_approval::infrastructure::tool_input_wire::tool_input_to_json(&req.input))
     };
     assert_eq!(ask(&mut acp, "linear__list_issues", "linear__list_issues", "use_tool"), ("mcp__linear__list_issues".into(), json!({"query":"mine"})));
-    for (title, named, tool) in [("linear__up — hook 'h' asks: prod data", "linear__up", "use_tool"), ("Fetch", "linear__list_issues", "use_tool"), ("linear__list_issues", "linear__list_issues", "web_fetch"), ("kael__merge", "kael__merge", "use_tool"), ("kael__x__merge", "kael__x__merge", "use_tool"), ("a__b c", "a__b c", "use_tool")] {
+    for (title, named, tool) in [("linear__up — hook 'h' asks: prod data", "linear__up", "use_tool"), ("Fetch", "linear__list_issues", "use_tool"), ("linear__list_issues", "linear__list_issues", "web_fetch"), ("kael__merge", "kael__merge", "use_tool"), ("kael__x__merge", "kael__x__merge", "use_tool"), ("jevask__ask_user", "jevask__ask_user", "use_tool"), ("a__b c", "a__b c", "use_tool")] {
         let (name, input) = ask(&mut acp, title, named, tool);
         assert!(!name.starts_with("mcp__") && input["tool_name"] == named, "a call that no MCP rule judges keeps all that Grok says of it: {title} {named} {tool}");
     }

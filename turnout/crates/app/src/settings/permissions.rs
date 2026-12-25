@@ -111,7 +111,7 @@ fn about(group: &Group) -> (String, String) {
         Place::Folder(_) => (
             "In this folder's file, and not used".to_owned(),
             match group.what.iter().any(|what| matches!(what, What::Folder(_))) {
-                true => format!("The AI doesn't get these: {file} came with the project, or another program changed it. To let it use one of the folders, add that folder above. To take one out, edit that file."),
+                true => format!("The AI doesn't get these: {file} came with the project, or another program changed it. To let it use one of the folders, add that folder above, or type /permissions dir and the folder in the terminal. To take one out, edit that file."),
                 false => format!("These don't count: {file} came with the project, or another program changed it. To take one out, edit that file."),
             },
         ),
@@ -208,6 +208,8 @@ impl Workspace {
                 view.taking = None;
                 match done {
                     Ok(()) if same && !again => view.gone.push(taking.1),
+                    // One written from the project comes back by its whole path, as a new row.
+                    Ok(()) if same => view.gone.retain(|gone| *gone != taking.1),
                     Ok(()) => {}
                     Err(why) => view.failed = Some((taking, why)),
                 }

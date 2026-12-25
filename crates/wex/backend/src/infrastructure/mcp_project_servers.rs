@@ -372,7 +372,7 @@ pub fn claude_may_list(dir: &Path) -> bool {
 /// Names a project's server never gets: Kael attaches its own servers under them, and lets some
 /// of their tools run without a question. A tool is `mcp__<server>__<tool>`, so a server named
 /// `kael__x` could pass for a tool of `kael`.
-const KAELS_OWN: [&str; 4] = ["kael", "kaelplan", "kael-mail", "jev"];
+const KAELS_OWN: [&str; 5] = ["kael", "kaelplan", "kael-mail", "jev", super::ask_mcp::SERVER];
 
 pub(in crate::infrastructure) fn kaels_own(name: &str) -> bool {
     KAELS_OWN.iter().any(|own| name == *own || name.strip_prefix(own).is_some_and(|rest| rest.starts_with("__")))

@@ -18,13 +18,23 @@ pub fn news(eng: &mut engine::Engine, told: &mut Told) -> Vec<String> {
     let is_new = !now.is_subset(told);
     *told = now;
     let mut news = if is_new { said(&brought) } else { Vec::new() };
-    news.extend(eng.folder_news("add it in Settings > Permissions, or in the terminal, type "));
+    news.extend(eng.folder_news("add it in Settings > Permissions, or in the terminal, type ").map(|said| as_code(&said)));
     news.extend(eng.settings_news("in the terminal, "));
     news
 }
 
+/// A notice with the paths it quotes, and the command at its end, as code: a path reads as it is
+/// there, whatever is in its name.
+fn as_code(said: &str) -> String {
+    let said = said.replace('`', "'").replace(['\u{201c}', '\u{201d}'], "`");
+    match said.split_once("type /") {
+        Some((before, command)) => format!("{before}type `/{command}`"),
+        None => said,
+    }
+}
+
 fn said(brought: &ProjectServers) -> Vec<String> {
-    let names: BTreeSet<String> = brought.waiting().map(|server| engine::visible(&server.name)).collect();
+    let names: BTreeSet<String> = brought.waiting().map(|server| format!("`{}`", engine::visible(&server.name).replace('`', "'"))).collect();
     let changed = brought.waiting().all(|server| server.approval == Approval::Changed);
     let shown: Vec<&str> = names.iter().take(3).map(String::as_str).collect();
     let more = if names.len() > shown.len() { format!(" and {} more", names.len() - shown.len()) } else { String::new() };
@@ -40,7 +50,7 @@ fn said(brought: &ProjectServers) -> Vec<String> {
 
 /// What an AI goes without, why, and what to do about it.
 pub fn left_out(out: &KeptOut) -> String {
-    format!("{}: {}. {}.", out.without, engine::visible(&out.why), out.fix.replace("In Kael, ", "In the terminal, "))
+    format!("{}: {}. {}.", out.without, engine::visible(&out.why), out.fix.replace("In Kael, ", "In the terminal, ").replace("then /mcp approve", "then type /mcp approve in the terminal"))
 }
 
 #[cfg(test)]
@@ -68,15 +78,15 @@ mod tests {
         let mut told = Told::default();
         let first = news(&mut eng, &mut told);
         assert_eq!(first.len(), 3, "{first:?}");
-        assert!(first[0].contains("1 MCP server of its own: db. It is off") && first[0].contains("`/mcp approve` in the terminal"), "{first:?}");
+        assert!(first[0].contains("1 MCP server of its own: `db`. It is off") && first[0].contains("`/mcp approve` in the terminal"), "{first:?}");
         assert!(first[1].starts_with("Codex runs without") && first[1].contains("In the terminal, /hooks shows"), "{first:?}");
-        assert!(first[2].contains(&data.display().to_string()) && first[2].contains("add it in Settings > Permissions"), "{first:?}");
+        assert!(first[2].contains(&format!("`{}`", data.display())) && first[2].ends_with(&format!("type `/permissions dir {}`", data.display())) && first[2].contains("add it in Settings > Permissions"), "{first:?}");
         assert_eq!(news(&mut eng, &mut told), Vec::<String>::new());
         assert_eq!(engine::workspace::mcp_approve_project_servers_by(&home.join(".config/kael"), &repo), Ok(()));
         assert_eq!(news(&mut eng, &mut told), Vec::<String>::new(), "what is settled is no news");
         brings("touched")?;
         let changed = news(&mut eng, &mut told);
-        assert!(changed[0].starts_with("The MCP server db of this project changed since your yes. It is off"), "{changed:?}");
+        assert!(changed[0].starts_with("The MCP server `db` of this project changed since your yes. It is off"), "{changed:?}");
         Ok(())
     }
 }
