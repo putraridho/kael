@@ -151,8 +151,8 @@ DeepSeek without `dsh`, NanoGPT and Oathbreaker run in the `claude` CLI, which w
 - **What stays here:** any other login, key or header, your account's ids and email, and request fields that a setting adds. A request that doesn't have the key of its turn is stopped.
 - **What still goes to the service:** what you, your files and your commands put into the conversation, and the git user name that Claude Code tells every model.
 - **Network:** Kael uses the proxy and the extra certificates (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY`, `NODE_EXTRA_CA_CERTS`) from your shell or your Claude Code settings, but not a SOCKS proxy or `NODE_TLS_REJECT_UNAUTHORIZED`.
-- **When these turns don't start:** your company's settings send Claude Code to a gateway or cloud of its own, or name a `NO_PROXY` without `127.0.0.1`, or your settings hold both `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN`. Kael says which it is.
-- **Claude workers of a DeepSeek turn** run on your own Claude plan or key, from the login or settings of Claude Code. A key that only your shell holds isn't passed on to them. If only your shell sends Claude to a gateway or a cloud, no Claude worker starts.
+- **When these turns don't start:** your company's settings say where Claude Code sends its requests, or name a `no_proxy` without `127.0.0.1`, or your settings hold both `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN`. Kael says which it is.
+- **Claude workers of a DeepSeek turn** run on your own Claude plan or key, from the login or settings of Claude Code. A key that only your shell holds isn't passed on to them. If only your shell names your Claude's gateway or cloud, or the key for it, no Claude worker starts: put both in Claude Code's settings.
 - **A `claude` that a command of the turn starts** talks to Kael too, by your own settings. If those name both a proxy and `NO_PROXY`, add `127.0.0.1` to `NO_PROXY`, or its requests go to the proxy unencrypted.
 
 ## Failover and verification

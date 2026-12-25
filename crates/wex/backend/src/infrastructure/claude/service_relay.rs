@@ -52,12 +52,15 @@ pub(super) struct Network {
 }
 
 impl Network {
+    fn extra_pem(&self) -> Vec<u8> {
+        self.extra_certificates.as_ref().and_then(|file| std::fs::read(file).ok()).unwrap_or_default()
+    }
+
     /// A client that takes this way and no other, and follows no redirect, which would take the
     /// key to an address nobody chose. Like Claude Code, it goes on without certificates that
     /// cannot be read.
-    fn client(&self) -> reqwest::Result<reqwest::Client> {
-        let pem = self.extra_certificates.as_ref().and_then(|file| std::fs::read(file).ok()).unwrap_or_default();
-        let extra = certificates(&pem);
+    fn client(&self, pem: &[u8]) -> reqwest::Result<reqwest::Client> {
+        let extra = certificates(pem);
         self.client_that_trusts(extra.clone()).or_else(|_| {
             let usable = |one: &reqwest::Certificate| self.client_that_trusts(vec![one.clone()]).is_ok();
             self.client_that_trusts(extra.into_iter().filter(usable).collect())
@@ -115,13 +118,14 @@ impl Drop for Door {
 /// An error says why there is none, in words for the person.
 pub(super) fn open(service: Service, network: Network) -> Result<Door, String> {
     static RELAY: Mutex<Option<(String, Services)>> = Mutex::new(None);
-    static LAST_CLIENT: Mutex<Option<(Network, reqwest::Client)>> = Mutex::new(None);
+    static LAST_CLIENT: Mutex<Option<(Network, Vec<u8>, reqwest::Client)>> = Mutex::new(None);
+    let pem = network.extra_pem();
     let mut last = LAST_CLIENT.lock().unwrap_or_else(PoisonError::into_inner);
     let client = match &*last {
-        Some((of, client)) if *of == network => client.clone(),
-        _ => network.client().map_err(|e| format!("Kael cannot connect with this computer's proxy or certificate settings: {}", causes(&e)))?,
+        Some((of, with, client)) if *of == network && *with == pem => client.clone(),
+        _ => network.client(&pem).map_err(|e| format!("Kael cannot connect with this computer's proxy or certificate settings: {}", causes(&e)))?,
     };
-    *last = Some((network, client.clone()));
+    *last = Some((network, pem, client.clone()));
     drop(last);
     let mut relay = RELAY.lock().unwrap_or_else(PoisonError::into_inner);
     if relay.is_none() {

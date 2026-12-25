@@ -67,8 +67,13 @@ pub(super) struct Settings {
     pub company: Vec<Value>,
 }
 
-fn variable_in<'a>(files: &'a [Value], name: &str) -> Option<&'a str> {
-    files.iter().rev().find_map(|file| file["env"][name].as_str())
+fn variable_in(files: &[Value], name: &str) -> Option<String> {
+    files.iter().rev().find_map(|file| match &file["env"][name] {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        Value::Bool(yes) => Some(yes.to_string()),
+        _ => None,
+    })
 }
 
 impl Settings {
@@ -87,7 +92,8 @@ impl Settings {
             }
         };
         let mut more: Vec<PathBuf> = std::fs::read_dir(company.with_extension("d")).into_iter().flatten().flatten().map(|entry| entry.path()).collect();
-        more.retain(|file| file.extension().is_some_and(|ending| ending == "json"));
+        let counts = |file: &PathBuf| file.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.ends_with(".json") && !name.starts_with('.'));
+        more.retain(counts);
         more.sort();
         Self {
             own: sources.split(',').flat_map(files).filter_map(read).collect(),
@@ -95,21 +101,36 @@ impl Settings {
         }
     }
 
-    fn variable(&self, name: &str) -> Option<&str> {
+    fn variable(&self, name: &str) -> Option<String> {
         variable_in(&self.company, name).or_else(|| variable_in(&self.own, name))
     }
 
-    /// Why the turn cannot go through the relay with these, if it cannot.
+    /// Why the turn cannot go through the relay with these, if it cannot. Of the two names for the
+    /// hosts without a proxy, the first counts, and the turn sets it; on Windows they are one.
     fn against_the_relay(&self, network: &Network) -> Option<&'static str> {
-        let companys = |name: &str| variable_in(&self.company, name).map(String::from);
-        if claude_elsewhere(&companys) {
-            return Some("Your company's settings send Claude Code to a gateway or cloud of its own");
+        let companys = |name: &str| variable_in(&self.company, name);
+        if companys(ADDRESS).is_some() || claude_elsewhere(&companys) {
+            return Some("Your company's settings decide where Claude Code sends its requests");
         }
-        let straight = NOT_BY_PROXY.iter().any(|name| companys(name).is_some()) && !leaves_out_the_relay(&network.not_by_proxy);
-        if network.proxy.is_some() && straight {
-            return Some("Your company's proxy settings for Claude Code need 127.0.0.1 in NO_PROXY");
+        let companys_hosts = companys(NOT_BY_PROXY[0]).or_else(|| companys(NOT_BY_PROXY[1]).filter(|_| cfg!(windows)));
+        if network.proxy.is_some() && companys_hosts.is_some_and(|hosts| !leaves_out_the_relay(&hosts)) {
+            return Some("Your company's proxy settings for Claude Code need 127.0.0.1 in no_proxy");
         }
         KEYS.iter().all(|name| self.variable(name).is_some()).then_some("Your Claude settings hold ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN both")
+    }
+
+    /// Whether a Claude worker of the turn would miss where the person's Claude is, or the key for
+    /// it, because only `shell` holds that and the turn takes it away. It would go to Anthropic, or
+    /// show the gateway the saved Claude login.
+    fn miss_what_the_shell_holds(&self, shell: &dyn Fn(&str) -> Option<String>) -> bool {
+        let here = |name: &str| self.variable(name);
+        if !claude_elsewhere(&here) {
+            return claude_elsewhere(&|name| here(name).or_else(|| shell(name)));
+        }
+        let set = |value: Option<String>| value.is_some_and(|value| !value.is_empty());
+        let helper = self.own.iter().chain(&self.company).any(|file| file["apiKeyHelper"].as_str().is_some_and(|run| !run.is_empty()));
+        let with_a_key = helper || KEYS.iter().any(|name| set(here(name)));
+        set(here(ADDRESS)) && !with_a_key && KEYS.iter().chain(&["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS"]).any(|name| set(shell(name)))
     }
 }
 
@@ -133,7 +154,7 @@ pub(super) fn point_at(cmd: &mut Command, env: &[(String, String)], settings: &S
     cmd.env(ADDRESS, address).envs(KEYS.map(|name| (name, token))).envs(others.clone().map(|(k, v)| (k, v)));
     let set = [ADDRESS].into_iter().chain(KEYS).chain(others.map(|(name, _)| name.as_str()));
     cmd.env(TURN_VAR, mark(address, set.chain(KEPT_OUT.iter().copied())));
-    if claude_elsewhere(shell) && !claude_elsewhere(&|name| settings.variable(name).map(String::from)) {
+    if settings.miss_what_the_shell_holds(shell) {
         cmd.env(CLAUDE_ELSEWHERE_VAR, "1");
     } else {
         cmd.env_remove(CLAUDE_ELSEWHERE_VAR);
@@ -145,13 +166,13 @@ pub(super) fn point_at(cmd: &mut Command, env: &[(String, String)], settings: &S
 /// Why no Claude turn may start in this process: another service's turn started it, and that took
 /// away the gateway or cloud that the person's Claude is.
 pub(super) fn claude_is_out_of_reach(lookup: &dyn Fn(&str) -> Option<String>) -> Option<String> {
-    let why = "Your shell sends Claude to a gateway or cloud, which this worker can't use\nName it in Claude Code's settings, and workers of other services can use it too.";
+    let why = "Your shell holds what Claude needs for its gateway or cloud, and this worker\ncan't use that. Put the address and the key in Claude Code's settings.";
     lookup(CLAUDE_ELSEWHERE_VAR).map(|_| why.to_string())
 }
 
 /// The way that Claude Code would take out of this machine, by `settings` and then the shell.
 pub(super) fn network(settings: &Settings, shell: &dyn Fn(&str) -> Option<String>) -> Network {
-    let set = |name: &str| settings.variable(name).map(String::from).or_else(|| shell(name)).filter(|value| !value.trim().is_empty());
+    let set = |name: &str| settings.variable(name).or_else(|| shell(name)).filter(|value| !value.trim().is_empty());
     let first = |names: &[&str]| names.iter().find_map(|name| set(name));
     let any = || first(&["all_proxy", "ALL_PROXY"]).filter(|proxy| !proxy.starts_with("socks"));
     Network {

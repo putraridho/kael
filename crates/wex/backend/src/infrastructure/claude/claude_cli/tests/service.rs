@@ -116,6 +116,7 @@ fn the_settings_of_a_turn_are_read_in_their_order() {
     dir.write("managed.json", r#"{"a":"company"}"#);
     dir.write("managed.d/20.json", r#"{"a":"20"}"#);
     dir.write("managed.d/10.json", r#"{"a":"10"}"#);
+    dir.write("managed.d/.hidden.json", r#"{"a":"no"}"#);
     dir.write("managed.d/notes.txt", r#"{"a":"no"}"#);
     let read = |sources| Settings::read(sources, &dir.path().join("repo/sub"), &dir.path().join("managed.json"));
     let names = |files: Vec<Value>| files.iter().map(|file| file["a"].as_str().unwrap().to_string()).collect::<Vec<_>>();
@@ -135,9 +136,11 @@ fn settings_that_lead_past_the_relay_keep_the_turn_from_starting() {
         (door.err().unwrap_or_default(), env_of(&cmd))
     };
     for (own, company, why) in [
-        (json!({}), json!({"env": {"ANTHROPIC_BASE_URL": "https://gateway.example"}}), "gateway or cloud"),
-        (json!({}), json!({"env": {"CLAUDE_CODE_USE_BEDROCK": "1"}}), "gateway or cloud"),
-        (json!({}), proxy("corp.example"), "127.0.0.1 in NO_PROXY"),
+        (json!({}), json!({"env": {"ANTHROPIC_BASE_URL": "https://gateway.example"}}), "decide where"),
+        (json!({}), json!({"env": {"ANTHROPIC_BASE_URL": "https://api.anthropic.com"}}), "decide where"),
+        (json!({}), json!({"env": {"ANTHROPIC_BASE_URL": ""}}), "decide where"),
+        (json!({}), json!({"env": {"CLAUDE_CODE_USE_BEDROCK": 1}}), "decide where"),
+        (json!({}), proxy("corp.example"), "127.0.0.1 in no_proxy"),
         (json!({"env": {"ANTHROPIC_API_KEY": ""}}), json!({"env": {"ANTHROPIC_AUTH_TOKEN": "t"}}), "both"),
     ] {
         let (said, env) = open(own, company);
@@ -146,7 +149,9 @@ fn settings_that_lead_past_the_relay_keep_the_turn_from_starting() {
         assert_eq!(env["ANTHROPIC_API_KEY"].as_deref(), Some("no-key"));
     }
     for (own, company) in [
-        (json!({"env": {"ANTHROPIC_BASE_URL": "https://gateway.example", "ANTHROPIC_AUTH_TOKEN": "t"}}), json!({"env": {"ANTHROPIC_BASE_URL": ""}})),
+        (json!({"env": {"ANTHROPIC_BASE_URL": "https://gateway.example", "ANTHROPIC_AUTH_TOKEN": "t"}}), json!({})),
+        #[cfg(not(windows))]
+        (json!({}), json!({"env": {"HTTPS_PROXY": "http://proxy.example:1", "NO_PROXY": "corp.example"}})),
         (proxy("corp.example"), json!({})),
         (json!({}), proxy("corp.example, 127.0.0.1")),
         (json!({}), json!({"env": {"no_proxy": "corp.example"}})),
@@ -155,18 +160,26 @@ fn settings_that_lead_past_the_relay_keep_the_turn_from_starting() {
     }
 }
 
-/// Only the shell knows of it, and the turn takes the shell's words away.
+/// A worker would go to Anthropic, or show the saved Claude login to the gateway.
 #[test]
-fn a_gateway_of_the_shell_alone_is_told_to_the_turns_programs() {
-    let told = |own: Value, names: &'static str| {
+fn what_only_the_shell_holds_for_claude_keeps_a_worker_from_starting() {
+    const GATEWAY: (&str, &str) = ("ANTHROPIC_BASE_URL", "https://gateway.example");
+    const KEY: (&str, &str) = ("ANTHROPIC_AUTH_TOKEN", "k");
+    let told = |own: Value, held: &'static [(&'static str, &'static str)]| {
         let mut cmd = Command::new("claude");
-        let shell = move |name: &str| (name == names).then(|| "https://gateway.example".to_string());
+        let shell = move |name: &str| held.iter().find(|(n, _)| *n == name).map(|(_, v)| v.to_string());
         point_at(&mut cmd, &deepseek().env, &Settings { own: vec![own], company: vec![] }, &shell).unwrap();
         env_of(&cmd)["KAEL_CLAUDE_ELSEWHERE"].is_some()
     };
-    assert!(told(json!({}), "ANTHROPIC_BASE_URL"));
-    assert!(!told(json!({}), "ANTHROPIC_API_KEY"));
-    assert!(!told(json!({"env": {"ANTHROPIC_BASE_URL": "https://gateway.example"}}), "ANTHROPIC_BASE_URL"), "a worker finds it in the settings");
+    let gateway = json!({"env": {"ANTHROPIC_BASE_URL": GATEWAY.1}});
+    assert!(told(json!({}), &[GATEWAY]));
+    assert!(told(gateway.clone(), &[GATEWAY, KEY]) && told(gateway.clone(), &[KEY]) && told(gateway.clone(), &[("ANTHROPIC_CUSTOM_HEADERS", "x: k")]), "the key is only in the shell");
+    assert!(!told(json!({}), &[KEY]) && !told(json!({}), &[]), "Claude is at Anthropic");
+    assert!(!told(gateway.clone(), &[]), "as in any other Claude turn");
+    assert!(!told(json!({"env": {"ANTHROPIC_BASE_URL": GATEWAY.1, "ANTHROPIC_API_KEY": "k"}}), &[GATEWAY, KEY]));
+    assert!(!told(json!({"env": {"ANTHROPIC_BASE_URL": GATEWAY.1}, "apiKeyHelper": "run"}), &[KEY]));
+    assert!(!told(json!({"env": {"CLAUDE_CODE_USE_BEDROCK": "1"}}), &[KEY]));
+    assert!(!told(json!({"env": {"ANTHROPIC_BASE_URL": "https://api.anthropic.com"}}), &[GATEWAY]), "the settings count more");
     let lookup = |set: bool| move |name: &str| (set && name == "KAEL_CLAUDE_ELSEWHERE").then(|| "1".to_string());
     assert!(claude_is_out_of_reach(&lookup(true)).unwrap().contains("Claude Code's settings"));
     assert_eq!(claude_is_out_of_reach(&lookup(false)), None);
@@ -177,6 +190,8 @@ fn the_relay_leaves_this_machine_as_claude_code_would() {
     let of = |own: Value, shell: &'static [(&'static str, &'static str)]| {
         network(&Settings { own: vec![own], company: vec![] }, &|name| shell.iter().find(|(n, _)| *n == name).map(|(_, v)| v.to_string()))
     };
+    let both = Settings { own: vec![json!({"env": {"HTTPS_PROXY": "own"}})], company: vec![json!({"env": {"HTTPS_PROXY": "company"}})] };
+    assert_eq!(network(&both, &|_| None).proxy.as_deref(), Some("company"));
     let proxy = |own: Value, shell| of(own, shell).proxy.unwrap_or_default();
     assert_eq!(proxy(json!({}), &[("HTTP_PROXY", "http"), ("HTTPS_PROXY", "https"), ("ALL_PROXY", "all")]), "https");
     assert_eq!(proxy(json!({"env": {"HTTPS_PROXY": "settings"}}), &[("HTTPS_PROXY", "shell")]), "settings");

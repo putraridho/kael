@@ -157,6 +157,17 @@ async fn a_request_that_kael_cannot_read_stays_here() {
     assert!(seen.lock().unwrap().is_empty());
 }
 
+/// Pictures travel in the request.
+#[tokio::test]
+async fn a_request_of_many_megabytes_goes_through() {
+    let (service, seen) = service(ok).await;
+    let door = open(service, Network::default()).unwrap();
+    let body = format!(r#"{{"messages":"{}"}}"#, "a".repeat(30 * 1024 * 1024));
+    let answer = ask(&door, Method::POST, "/v1/messages").header("x-api-key", &door.token).body(body.clone()).send().await.unwrap();
+    assert_eq!(answer.status().as_u16(), 200);
+    assert!(seen.lock().unwrap()[0].3 == body);
+}
+
 #[tokio::test]
 async fn the_key_does_not_follow_a_service_to_another_address() {
     let (elsewhere, seen_elsewhere) = service(ok).await;
@@ -253,7 +264,7 @@ fn a_damaged_certificate_does_not_keep_the_turn_from_starting() {
     for pem in ["-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n", "-----BEGIN CERTIFICATE-----\n*\n-----END CERTIFICATE-----\n", "", "\u{0}"] {
         dir.write("ca.pem", &format!("{pem}{CERTIFICATE}"));
         let network = Network { extra_certificates: Some(dir.path().join("ca.pem")), ..Network::default() };
-        assert!(network.client().is_ok(), "{pem:?}");
+        assert!(network.client(&network.extra_pem()).is_ok(), "{pem:?}");
     }
 }
 

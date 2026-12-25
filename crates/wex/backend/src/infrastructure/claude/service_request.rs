@@ -110,6 +110,8 @@ mod tests {
         let body = r##"{"system":"# userEmail\nThe user's email address is me@example.com. Use it only to identify them.\nmail bob@example.com","messages":"the user's email address is unknown"}"##;
         let clean = without_the_person(body.as_bytes()).unwrap();
         assert_eq!(clean, r##"{"system":"# userEmail\nThe user's email address is not shared. Use it only to identify them.\nmail bob@example.com","messages":"the user's email address is unknown"}"##);
+        let twice = r##"{"messages":["# userEmail\nThe user's email address is a@example.com. x","# userEmail\nThe user's email address is b@example.com. y"]}"##;
+        assert!(!without_the_person(twice.as_bytes()).unwrap().contains('@'));
         let last = without_the_person(br##"{"messages":"# userEmail\nThe user's email address is me@example.com"}"##).unwrap();
         assert_eq!(last, r##"{"messages":"# userEmail\nThe user's email address is not shared."}"##);
         let own_words = r#"{"messages":"The user's email address is bob@acme.example,plan=pro and their login fails"}"#;
