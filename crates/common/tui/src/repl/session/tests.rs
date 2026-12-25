@@ -33,6 +33,7 @@ fn fake_cli(provider: ProviderId, script: &str) -> ScriptedCli {
 
 /// An interrupt that never fires, or fires after a delay, once or twice.
 struct Presses {
+    /// How long after the last wait each press comes; at once for one from before it.
     pending: Vec<Duration>,
 }
 
@@ -46,7 +47,9 @@ impl Interrupt for Presses {
             }
         })
     }
-    fn drain(&mut self) {}
+    fn drain(&mut self) {
+        self.pending.retain(|delay| !delay.is_zero());
+    }
 }
 
 struct Answer(bool, Arc<Mutex<Vec<String>>>);

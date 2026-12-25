@@ -94,6 +94,8 @@ struct SessionsWire<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     name_source: Option<&'static str>,
     seen: BTreeMap<&'a str, usize>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    uncensored_before: bool,
 }
 
 #[derive(Serialize)]
@@ -138,6 +140,7 @@ fn sessions_wire(sessions: &Sessions, reply_cap: Option<usize>) -> SessionsWire<
             .collect(),
         name: sessions.name(),
         name_source: sessions.name_source().map(NameSource::as_str),
+        uncensored_before: sessions.uncensored_before,
     }
 }
 
@@ -146,7 +149,11 @@ fn sessions_wire(sessions: &Sessions, reply_cap: Option<usize>) -> SessionsWire<
 /// file gives a shorter session rather than an error.
 fn sessions_from_json(v: &Value) -> Sessions {
     let provider = |s: &str| s.parse::<ProviderId>().ok();
-    let mut out = Sessions { carries_on: v.get("carries_on").and_then(Value::as_str).map(String::from), ..Sessions::default() };
+    let mut out = Sessions {
+        carries_on: v.get("carries_on").and_then(Value::as_str).map(String::from),
+        uncensored_before: v.get("uncensored_before").and_then(Value::as_bool).unwrap_or(false),
+        ..Sessions::default()
+    };
     if let Some(entries) = v.get("log").and_then(Value::as_array) {
         for e in entries {
             let text = |k: &str| e.get(k).and_then(Value::as_str);
@@ -320,6 +327,18 @@ mod tests {
         assert_eq!(back.log[1].reply.chars().count(), SAVED_REPLY_CHARS + 1, "capped, with an ellipsis");
         assert_eq!(back.providers_used(), [ProviderId::Claude, ProviderId::Codex]);
         assert_eq!(back.last_answered(), Some(("one", "r1")));
+    }
+
+    #[test]
+    fn what_a_compacted_session_carries_on_survives_saving() {
+        let mut s = Sessions::new();
+        s.record(rec(ProviderId::NanoGpt, "one", "r1", &[], true));
+        let mut compacted = s.compacted(Some("1-1".into()));
+        compacted.record(rec(ProviderId::Claude, "two", "r2", &[], true));
+        let back = sessions_from_json(&sessions_to_json(&compacted, None));
+        assert_eq!(back.carries_on(), Some("1-1"));
+        assert!(back.ran_uncensored() && back.forked(1).ran_uncensored() && back.compacted(None).ran_uncensored());
+        assert!(!sessions_from_json(&sessions_to_json(&Sessions::new().compacted(None), None)).ran_uncensored());
     }
 
     #[test]

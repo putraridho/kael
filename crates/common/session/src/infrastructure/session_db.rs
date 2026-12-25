@@ -8,6 +8,7 @@
 //! The first open imports the JSON files and the marks file the store used to keep, then leaves
 //! them where they are as a backup.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -15,6 +16,8 @@ use kael_backend::Mode;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
 use crate::domain::saved_session::SavedSession;
+use crate::domain::session::Sessions;
+use crate::domain::session_name::NameSource;
 use crate::domain::session_meta::{Meta, MetaStore};
 use crate::infrastructure::{plan_db, saved_session_wire};
 
@@ -379,28 +382,28 @@ fn to_u64(n: i64) -> u64 {
 /// session). When the stored session has moved on since (another program saved it), the
 /// save goes to `fork_key()` instead, so neither side's turns are lost. The mode the stored
 /// session was left in stays: only [`leave_in`] changes it, for a program that has the session
-/// open too may not have heard of it.
+/// open too may not have heard of it. So does its name, unless this program changed its own.
 pub fn save(conn: &mut Connection, key: &Path, saved: &SavedSession, base: Option<u64>, fork_key: impl Fn(&Connection) -> PathBuf) -> std::io::Result<Written> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(io)?;
-    let stored: Option<i64> = tx
-        .query_row("SELECT rev FROM sessions WHERE key = ?1", params![key_text(key)], |r| r.get(0))
-        .optional()
-        .map_err(io)?;
-    let kept: Option<Mode> = tx
-        .query_row("SELECT json_extract(body, '$.mode') FROM sessions WHERE key = ?1", params![key_text(key)], |r| r.get::<_, Option<String>>(0))
-        .optional()
-        .map_err(io)?
-        .flatten()
-        .and_then(|mode| mode.parse().ok());
-    let written = match (stored.map(to_u64), base) {
+    let left = "SELECT rev, json_extract(body, '$.mode'), json_extract(body, '$.sessions.name'), json_extract(body, '$.sessions.name_source') FROM sessions WHERE key = ?1";
+    let stored: Option<(i64, [Option<String>; 3])> =
+        tx.query_row(left, params![key_text(key)], |r| Ok((r.get(0)?, [r.get(1)?, r.get(2)?, r.get(3)?]))).optional().map_err(io)?;
+    let written = match (stored.as_ref().map(|(rev, _)| to_u64(*rev)), base) {
         (None, _) => Written { key: key.to_path_buf(), rev: 1 },
         (Some(now), Some(read)) if now == read => Written { key: key.to_path_buf(), rev: now + 1 },
         _ => Written { key: fork_key(&tx), rev: 1 },
     };
-    match kept.filter(|mode| written.key == key && saved.mode != Some(*mode)) {
-        Some(mode) => insert(&tx, &written.key, &SavedSession { mode: Some(mode), ..saved.clone() }, written.rev)?,
-        None => insert(&tx, &written.key, saved, written.rev)?,
+    let mut saved = Cow::Borrowed(saved);
+    if let Some((_, [mode, name, source])) = stored.filter(|_| written.key == key) {
+        if let Some(mode) = mode.and_then(|m| m.parse().ok()).filter(|m| saved.mode != Some(*m)) {
+            saved.to_mut().mode = Some(mode);
+        }
+        let (name, source) = (name.as_deref(), source.as_deref().and_then(NameSource::parse));
+        if !saved.sessions.renamed && (saved.sessions.name(), saved.sessions.name_source()) != (name, source) {
+            saved.to_mut().sessions.restore_name(name, source);
+        }
     }
+    insert(&tx, &written.key, &saved, written.rev)?;
     tx.commit().map_err(io)?;
     Ok(written)
 }
@@ -424,10 +427,25 @@ pub fn get(conn: &Connection, key: &Path) -> std::io::Result<Option<Row>> {
 /// Keeps `mode` as the one the session stored under `key` was left in. The revision stays, so a
 /// turn that runs in it somewhere else still saves here and not in a second session.
 pub fn leave_in(conn: &mut Connection, key: &Path, mode: Mode) -> std::io::Result<bool> {
+    amend(conn, key, |saved| saved.mode.replace(mode) != Some(mode))
+}
+
+/// Has `rename` name the session stored under `key`, with the turns it has by now. The revision
+/// stays, as in [`leave_in`].
+pub fn name_in(conn: &mut Connection, key: &Path, rename: impl FnOnce(&mut Sessions)) -> std::io::Result<bool> {
+    amend(conn, key, |saved| {
+        let was = saved.sessions.full_name().cloned();
+        rename(&mut saved.sessions);
+        saved.sessions.full_name() != was.as_ref()
+    })
+}
+
+/// Reads the session stored under `key` and writes it back as `change` leaves it (`false`: as it
+/// was), with nobody writing in between and at the revision it has. `false` when there is none.
+fn amend(conn: &mut Connection, key: &Path, change: impl FnOnce(&mut SavedSession) -> bool) -> std::io::Result<bool> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(io)?;
     let Some(mut row) = get(&tx, key)? else { return Ok(false) };
-    if row.saved.mode != Some(mode) {
-        row.saved.mode = Some(mode);
+    if change(&mut row.saved) {
         insert(&tx, key, &row.saved, row.rev)?;
     }
     tx.commit().map_err(io)?;
@@ -807,6 +825,27 @@ mod tests {
         save(&mut db, &key, &there, Some(2), |_| unreachable!()).unwrap();
         assert_eq!(get(&db, &key).unwrap().unwrap().saved.mode, Some(Mode::Plan), "nobody picked auto since");
         assert!(!leave_in(&mut db, &dir.join("sessions/a/none.json"), Mode::Ask).unwrap());
+    }
+
+    #[test]
+    fn a_session_named_from_elsewhere_keeps_its_turns_and_a_turn_from_elsewhere_still_lands_in_it() {
+        let dir = temp("name-in");
+        let mut db = open(&dir).unwrap();
+        let key = dir.join("sessions/a/1-1.json");
+        save(&mut db, &key, &saved("/p", "fix the parser", "done", 5), None, |_| unreachable!()).unwrap();
+        let other = Connection::open(dir.join(DB_FILE)).unwrap();
+        other.busy_timeout(Duration::ZERO).unwrap();
+        let named = name_in(&mut db, &key, |s| {
+            s.set_name(Some("Parser fix"));
+            assert!(other.execute("UPDATE sessions SET rev = rev + 1", []).is_err(), "nobody saves a turn between the read and the write");
+        });
+        assert!(named.unwrap());
+        let row = get(&db, &key).unwrap().unwrap();
+        assert_eq!((row.saved.sessions.name(), row.saved.sessions.turns(), row.saved.saved_ms, row.rev), (Some("Parser fix"), 1, 5, 1));
+        assert_eq!(summary(&db, &key).unwrap().unwrap().title, "Parser fix", "what the lists show");
+        let next = save(&mut db, &key, &saved("/p", "fix the parser", "done", 9), Some(1), |_| unreachable!()).unwrap();
+        assert_eq!((next.key.as_path(), next.rev), (key.as_path(), 2));
+        assert!(!name_in(&mut db, &dir.join("sessions/a/none.json"), |s| s.set_name(Some("x"))).unwrap());
     }
 
     #[test]

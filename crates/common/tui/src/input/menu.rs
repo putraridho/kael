@@ -100,7 +100,8 @@ fn rank(name: &str, typed: &str) -> Option<u8> {
 }
 
 /// Kael's commands that match, then those that were added. A word that runs one of Kael's without
-/// being in the menu (`/exit`) gets no other command under it.
+/// being in the menu (`/exit`) gets no other command under it. The start of `/memory` finds `/init`
+/// but runs `/memory`, which asks no model.
 fn commands(typed: &str, ctx: &CompleteCtx) -> Vec<Item> {
     const MANY: usize = 1 << 20;
     let mut found: Vec<(u8, usize, Item)> = COMMANDS
@@ -108,9 +109,11 @@ fn commands(typed: &str, ctx: &CompleteCtx) -> Vec<Item> {
         .enumerate()
         .filter_map(|(i, c)| {
             let took_over = crate::command::retired::now_called(typed) == Some(c.name);
-            let r = rank(&c.name[1..], typed.trim_start_matches('/')).or(took_over.then_some(1))?;
+            let own = rank(&c.name[1..], typed.trim_start_matches('/'));
+            let r = own.or(took_over.then_some(1))?;
+            let runs = if own.is_none() && c.name == "/init" { crate::command::retired::MEMORY } else { c.name };
             let then = if c.args.is_empty() { Then::Run } else { Then::Arguments };
-            Some((r, i, Item { label: c.name.to_string(), usage: c.args.to_string(), detail: c.about.to_string(), replacement: c.name.to_string(), then, group: Some(c.group.title()) }))
+            Some((r, i, Item { label: c.name.to_string(), usage: c.args.to_string(), detail: c.about.to_string(), replacement: runs.to_string(), then, group: Some(c.group.title()) }))
         })
         .collect();
     let is_kaels = || found.is_empty() && !matches!(crate::command::parse(typed), Command::Unknown { .. } | Command::Prompt(_) | Command::Empty);

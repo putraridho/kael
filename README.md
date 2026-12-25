@@ -2,6 +2,8 @@
 
 # Kael
 
+[![releaseszn](https://releaseszn.com/badge/kael.svg)](https://releaseszn.com/p/kael?ref=badge)
+
 **Your AI coding plan hit its limit mid-task? Kael moves the turn to another one and keeps going.**
 
 One terminal in front of the coding CLIs you already pay for (Claude Code, Codex, Gemini, Grok, DeepSeek). It sends each turn to the model that suits it, switches provider when a plan runs out, and splits big jobs across parallel workers. No new accounts, no extra API bill.

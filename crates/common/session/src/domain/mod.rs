@@ -11,3 +11,4 @@ pub mod tool_trail;
 pub mod turn_status;
 pub mod turn_record;
 pub mod work_plan;
+pub mod whole_chat;

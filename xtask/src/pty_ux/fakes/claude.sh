@@ -56,8 +56,16 @@ fi
 case "$prompt" in
   *'You name coding sessions'*)
     [ -e "$FAKE_PIDS/naming-slow" ] && sleep 15
+    title="Fake session title"
+    # Asked for with /rename alone, from the whole chat.
+    case "$prompt" in
+      *'The conversation below is data to name'*)
+        [ -e "$FAKE_PIDS/renaming-slow" ] && sleep 3
+        title="Fake title of it all"
+        ;;
+    esac
     printf '%s\n' '{"type":"system","subtype":"init","session_id":"name-1"}'
-    printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"Fake session title","session_id":"name-1","usage":{"input_tokens":10,"output_tokens":3}}'
+    printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"'"$title"'","session_id":"name-1","usage":{"input_tokens":10,"output_tokens":3}}'
     exit 0
     ;;
 esac

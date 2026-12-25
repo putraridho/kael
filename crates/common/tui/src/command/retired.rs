@@ -15,6 +15,10 @@ pub const AGENTS: [&str; 6] = ["/worker", "/workers", "/workflows", "/agentview"
 /// The names `/plugins` took over: Claude Code's own `/plugin` among them, which people type here.
 pub const PLUGINS: [&str; 2] = ["/extensions", "/plugin"];
 
+/// What opened the project's instructions in the editor, as `/init edit` does now. It is in no
+/// menu and no help any more, and typing it still does that.
+pub const MEMORY: &str = "/memory";
+
 /// The line to run in place of `line` when its command has another name now: `/orchestrate off`
 /// is `/agents off`, `/worker w1` is `/agents w1`, and other words were only for the screens that
 /// are gone, except after `/orchestrate`, where they were always wrong.
@@ -35,11 +39,15 @@ pub fn renamed(line: &str) -> Option<String> {
     Some(format!("/agents {rest}").trim_end().to_string())
 }
 
+/// The old names that still work, each with the command that took it over.
+pub fn old_names() -> impl Iterator<Item = (&'static str, &'static str)> {
+    AGENTS.into_iter().map(|old| (old, "/agents")).chain(PLUGINS.into_iter().map(|old| (old, "/plugins"))).chain([(MEMORY, "/init")])
+}
+
 /// The command that took over the old name `typed` starts, for a menu that is asked for it.
 pub fn now_called(typed: &str) -> Option<&'static str> {
     let typed = typed.to_ascii_lowercase();
-    let took_over = |names: &[&str]| typed.len() > 2 && names.iter().any(|name| name.starts_with(&typed));
-    if took_over(&AGENTS) { Some("/agents") } else { took_over(&PLUGINS).then_some("/plugins") }
+    old_names().find(|(old, _)| typed.len() > 2 && old.starts_with(&typed)).map(|(_, now)| now)
 }
 
 /// What to do instead of the removed command `typed`; `None` for any other word.
@@ -87,6 +95,18 @@ mod tests {
         assert_eq!(parse("/Plugin code review"), parse("/plugins code review"));
         assert_eq!((now_called("/ext"), renamed("/plugins demo")), (Some("/plugins"), None));
         assert_eq!((now_called("/"), now_called("/w"), now_called("/model")), (None, None, None));
+    }
+
+    #[test]
+    fn memory_is_init_edit_so_it_asks_no_model() {
+        use crate::repl::session_cmds::instructions::InitCmd;
+        for typed in ["/memory", "/Memory"] {
+            assert_eq!(parse(typed), Command::Init(InitCmd::Edit), "{typed}");
+        }
+        assert!(!crate::command_table::COMMANDS.iter().any(|c| c.name == MEMORY), "it is in no menu");
+        assert_eq!(parse("/memory use tabs"), Command::Invalid("usage: /init edit".into()), "words are not dropped");
+        assert!(crate::command_table::taken_names().contains(&MEMORY));
+        assert_eq!((now_called("/me"), now_called("/memory"), now_called("/m")), (Some("/init"), Some("/init"), None));
     }
 
     #[test]

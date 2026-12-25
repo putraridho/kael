@@ -13,6 +13,9 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(compact_summarises_and_the_next_message_starts_from_the_summary),
     scenario!(context_shows_the_window_and_the_turns_so_far),
     scenario!(init_asks_the_model_to_write_agents_md),
+    scenario!(init_offers_to_edit_or_update_the_instructions_there_are),
+    scenario!(init_in_a_subfolder_asks_first_and_writes_only_there),
+    scenario!(init_that_waited_takes_no_keys_from_the_next_message),
     scenario!(memory_opens_the_projects_instructions_in_the_editor),
     scenario!(review_runs_in_plan_mode_on_the_uncommitted_changes),
     scenario!(recipe_lists_a_recipe_and_runs_one_turn_per_step),
@@ -113,9 +116,120 @@ fn init_asks_the_model_to_write_agents_md(w: &World) -> R {
     quit_with_ctrl_d(&mut p)
 }
 
+fn asked_the_model(w: &World) -> bool {
+    std::path::Path::new(&path_in(&w.pids, "prompt.txt")).exists()
+}
+
+fn init_offers_to_edit_or_update_the_instructions_there_are(w: &World) -> R {
+    write(w, "AGENTS.md", "old rules\n")?;
+    write(w, "CLAUDE.md", "@AGENTS.md\n")?;
+    let seen = path_in(&w.pids, "edited.txt");
+    let editor = write_editor(w, &format!("#!/bin/sh\nprintf \"%s\" \"$1\" > \"{seen}\"\nPATH=/usr/bin:/bin stty -a < /dev/tty >> \"{seen}.stty\"\necho more >> \"$1\"\n"))?;
+    let piped = run_cli_with(w, &[&w.repo], None, Some("/init\n/quit\n"), 30)?;
+    if piped.code != 0 || !piped.stdout.contains("/init edit by you   /init update by AI") || asked_the_model(w) {
+        fail!("a pipe should only get the choice as text, exit {}:\n{}{}", piped.code, piped.stdout, piped.stderr);
+    }
+    expect_no_escapes("the piped choice", &piped.stdout)?;
+    let mut p = Pty::start(w, &[&w.repo], "init-choice", Some(w.env(&[("JEV_INLINE", None), ("EDITOR", Some(&editor))])), 100, 30)?;
+    p.expect("ask anything", 15, "the input")?;
+    p.send("/init\r")?;
+    on_screen(&mut p, "Have the AI update them", 10, "the choice")?;
+    if asked_the_model(w) {
+        fail!("nothing may go to a model before the person chose:\n{}", last_prompt(w)?);
+    }
+    p.send("\r")?;
+    on_screen(&mut p, "AGENTS.md saved", 10, "the first choice, the editor, done")?;
+    on_screen(&mut p, "/hooks trust", 5, "that Claude does not read the project's file yet")?;
+    let terminal = read(&format!("{seen}.stty"))?;
+    if terminal.contains("-icanon") || !terminal.contains("icanon") {
+        fail!("the editor should get the terminal as the shell had it:\n{terminal}");
+    }
+    let opened = read(&seen)?;
+    if !opened.ends_with("/AGENTS.md") || asked_the_model(w) {
+        fail!("the first choice should only open AGENTS.md in the editor, opened {opened:?}");
+    }
+    p.send("/init\r")?;
+    on_screen(&mut p, "Have the AI update them", 10, "the choice again")?;
+    p.send("\x1b[B\r")?;
+    on_screen(&mut p, ANSWER, 20, "the model's answer")?;
+    let prompt = last_prompt(w)?;
+    if !prompt.contains("update it if it exists") {
+        fail!("the second choice should ask the model to update AGENTS.md:\n{prompt}");
+    }
+    p.send("\x15\x04")?;
+    match p.wait_exit(10)? {
+        0 => Ok(()),
+        code => fail!("Ctrl-D should quit with 0, got {code}"),
+    }
+}
+
+fn init_in_a_subfolder_asks_first_and_writes_only_there(w: &World) -> R {
+    write(w, "AGENTS.md", "root rules\n")?;
+    write(w, "sub/a.txt", "x\n")?;
+    let sub = path_in(&w.repo, "sub");
+    let seen = path_in(&w.pids, "edited.txt");
+    let editor = write_editor(w, &format!("#!/bin/sh\nprintf \"%s\" \"$1\" > \"{seen}\"\necho more >> \"$1\"\n"))?;
+    let mut p = Pty::start(w, &[&sub], "init-sub", Some(w.env(&[("JEV_INLINE", None), ("EDITOR", Some(&editor))])), 100, 30)?;
+    p.expect("ask anything", 15, "the input")?;
+    p.send("/init\r")?;
+    on_screen(&mut p, "opens ../AGENTS.md in your editor", 10, "the choice, for the instructions above")?;
+    if asked_the_model(w) {
+        fail!("nothing may go to a model before the person chose:\n{}", last_prompt(w)?);
+    }
+    p.send("\r")?;
+    on_screen(&mut p, "../AGENTS.md saved", 10, "the editor, done")?;
+    let opened = read(&seen)?;
+    if !opened.ends_with("/AGENTS.md") || opened.ends_with("/sub/AGENTS.md") {
+        fail!("the instructions above should be opened, opened {opened:?}");
+    }
+    p.send("/init update\r")?;
+    on_screen(&mut p, ANSWER, 20, "the model's answer")?;
+    let prompt = last_prompt(w)?;
+    if !prompt.contains("every file named above goes in that folder") || !prompt.contains("in ../AGENTS.md also count here") {
+        fail!("the model should write in the subfolder and leave the rest alone:\n{prompt}");
+    }
+    let checks = |dir: &str| std::path::Path::new(&path_in(dir, ".kael/checks")).exists();
+    if !checks(&sub) || checks(&w.repo) {
+        fail!("Kael's checks belong beside the new instructions");
+    }
+    Ok(())
+}
+
+fn init_that_waited_takes_no_keys_from_the_next_message(w: &World) -> R {
+    let mut p = full_screen(w, "init-waited", 100, 30)?;
+    p.expect("ask anything", 15, "the input")?;
+    p.send("lingering work please\r")?;
+    p.expect("a.txt", 15, "the turn at work")?;
+    p.settle(0.5)?;
+    p.send("/init\r")?;
+    p.settle(0.5)?;
+    write(w, "CLAUDE.md", "made by the turn\n")?;
+    let mut typed = String::new();
+    let mut after = 0;
+    let deadline = Instant::now() + Duration::from_secs(40);
+    while after < 2 {
+        if Instant::now() > deadline {
+            fail!("the waiting /init should say that there are instructions now:\n{}", p.tail());
+        }
+        for c in "add 2 tests ".chars() {
+            p.send(&c.to_string())?;
+            typed.push(c);
+            p.settle(0.1)?;
+        }
+        after += i32::from(p.printed().contains("opens CLAUDE.md in your editor"));
+    }
+    p.send("\r")?;
+    on_screen(&mut p, ANSWER, 20, "the answer to the message")?;
+    let prompt = last_prompt(w)?;
+    if !prompt.contains(typed.trim_end()) {
+        fail!("the message should arrive as typed, {typed:?}:\n{prompt}");
+    }
+    Ok(())
+}
+
 fn memory_opens_the_projects_instructions_in_the_editor(w: &World) -> R {
     let seen = path_in(&w.pids, "edited.txt");
-    let editor = write_editor(w, &format!("#!/bin/sh\nprintf \"%s\" \"$1\" > \"{seen}\"\n"))?;
+    let editor = write_editor(w, &format!("#!/bin/sh\nprintf \"%s\" \"$1\" > \"{seen}\"\necho more >> \"$1\"\n"))?;
     let mut p = started(w, "memory", Some(w.env(&[("EDITOR", Some(&editor))])))?;
     p.send("/memory\r")?;
     // Wait for what the editor wrote, not only its file: `>` creates the file before printf

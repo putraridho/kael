@@ -33,6 +33,24 @@ pub enum SecretKind {
 }
 
 impl SecretKind {
+    const ALL: [Self; 10] = [
+        Self::PrivateKey,
+        Self::AnthropicKey,
+        Self::OpenAiStyleKey,
+        Self::GithubToken,
+        Self::AwsAccessKey,
+        Self::SlackToken,
+        Self::GoogleKey,
+        Self::Jwt,
+        Self::BearerToken,
+        Self::NamedSecret,
+    ];
+
+    /// What stands in a text where a secret was.
+    fn mark(self) -> String {
+        format!("[REDACTED:{self}]")
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::PrivateKey => "private-key",
@@ -105,11 +123,16 @@ pub fn redact(text: &str) -> Redacted {
     let mut at = 0;
     for f in &findings {
         out.push_str(&text[at..f.range.start]);
-        out.push_str(&format!("[REDACTED:{}]", f.kind));
+        out.push_str(&f.kind.mark());
         at = f.range.end;
     }
     out.push_str(&text[at..]);
     Redacted { text: out, kinds: findings.iter().map(|f| f.kind).collect() }
+}
+
+/// The kind of each secret that stands blanked in `text`.
+pub fn blanked(text: &str) -> Vec<SecretKind> {
+    SecretKind::ALL.into_iter().flat_map(|kind| std::iter::repeat_n(kind, text.matches(&kind.mark()).count())).collect()
 }
 
 #[cfg(test)]

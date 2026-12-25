@@ -181,7 +181,20 @@ impl Guards {
     /// The prompt as it may leave for `provider`, after the secret scan; the audit log
     /// gets a line saying what was sent.
     pub fn outgoing(&self, prompt: &str, provider: ProviderId, model: &str, now_ms: u64) -> Outgoing {
-        let out = outgoing::prepare(&self.privacy, prompt);
+        self.sent(outgoing::prepare(&self.privacy, prompt), provider, model, now_ms)
+    }
+
+    /// [`Guards::outgoing`] for a prompt put together from texts that were cut, whose secrets were
+    /// blanked before that ([`Guards::blank_secrets`]): the audit log names those that stand in it.
+    pub fn outgoing_of_blanked(&self, prompt: &str, provider: ProviderId, model: &str, now_ms: u64) -> Outgoing {
+        let mut out = outgoing::prepare(&self.privacy, prompt);
+        if self.privacy.redacts() {
+            out.redacted = kael_shared::domain::secrets::blanked(&out.prompt);
+        }
+        self.sent(out, provider, model, now_ms)
+    }
+
+    fn sent(&self, out: Outgoing, provider: ProviderId, model: &str, now_ms: u64) -> Outgoing {
         if let Some(log) = &self.audit {
             log.record(&AuditRecord::sent(now_ms, provider, model, &out));
         }
