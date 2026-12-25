@@ -544,4 +544,6 @@ fn what_a_project_has_for_an_ai_that_is_not_there_is_left_out() {
     let codexs = plugin("maps", Place::Everywhere, vec![held(Provider::Codex, State::On)]);
     let shelf = Shelf::new(vec![groks, codexs], vec![], |provider| provider == Provider::Claude);
     assert_eq!((shelf.plugins.len(), shelf.providers.as_slice()), (1, [Provider::Claude, Provider::Codex].as_slice()), "one of the person's own is shown");
+    let shelf = Shelf::new(vec![asks(1)], vec![], |_| false);
+    assert_eq!((shelf.plugins.len(), shelf.providers.as_slice()), (1, [Provider::Claude].as_slice()), "Kael tells of one that waits, so it is there");
 }
