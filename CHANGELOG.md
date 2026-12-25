@@ -4,6 +4,7 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **A repo's command rules for Codex wait for your yes.** A file in `.codex/rules` can let commands run outside Codex's sandbox without a question, also in ask mode, and Kael had Codex use it. Now Kael names the file at the start, `/hooks` shows what it says, and `/hooks trust` says yes. One that changes asks again. Until your yes, Codex runs without the repo's `.codex` settings and AGENTS.md, since it can't leave out the rules alone. Your own rules in `~/.codex` stay.
 - **`/agents` is the one screen for workers, and it replaces six commands.** `/worker`, `/workers`, `/workflows`, `/agentview`, `/orchestrate` and `/orchestration` showed parts of the same thing. Now `/agents` lists this conversation's workers with the ones that need you first, shows what the selected one is doing beside the list, and holds the switch that lets Kael split big tasks. Answer a worker with `y` or `n`, stop it with `s` twice, find one with `/`, and press Enter to watch it.
   - You can read all of what a worker asks to run before you allow it. A long command used to be cut after four rows, and only the first line of a longer script showed. When it does not fit beside the list, Kael opens the worker first.
   - The old names are gone from the menu and `/help`. Typed, they still open `/agents`, and `/orchestrate off` still works.

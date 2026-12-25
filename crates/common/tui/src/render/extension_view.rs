@@ -7,6 +7,7 @@ use kael_approval::application::extension_hooks::{HookDef, Hooks};
 use kael_approval::application::extension_library::{Entry, Kind, Library};
 use kael_approval::application::extension_market::listing::{Listing, State};
 use kael_approval::domain::visible_text::visible;
+use kael_backend::infrastructure::mcp_project_servers::CodexRules;
 use kael_backend::infrastructure::skills_registry::Skill;
 use crate::render::look::{dashed, menu_top, section, Look};
 use crate::render::{display_width, fold_to_width, truncate_to_width, wrap_to_width, Style};
@@ -291,6 +292,25 @@ pub fn approved_settings_text(preview: &[(String, String)], style: Style, width:
     lines.join("\n")
 }
 
+/// A project's command rules for Codex, whole: the files that wait for a yes, or those that
+/// `/hooks trust` gave one. Empty without any.
+pub fn codex_rules_text(rules: &[&CodexRules], approved: bool, style: Style, width: usize) -> String {
+    if rules.is_empty() {
+        return String::new();
+    }
+    let lk = Look::new(style);
+    let mut lines = match approved {
+        true => vec![section("codex rules approved", &rules.len().to_string(), width, &lk)],
+        false => needs_you_rows("this project's rules for Codex are off until you trust them: /hooks trust. A command they allow runs outside Codex's sandbox without a question. They say:", width, &lk),
+    };
+    for file in rules {
+        lines.extend(fold_to_width(&visible(&file.path().display().to_string()), width.saturating_sub(2)).iter().map(|row| format!("  {}", lk.ink(row))));
+        let text = file.text.lines().flat_map(|line| fold_to_width(&visible(line), width.saturating_sub(4)));
+        lines.extend(text.map(|row| format!("    {}", lk.secondary(&row))));
+    }
+    lines.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -448,6 +468,21 @@ mod tests {
             }
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rules_for_codex_are_shown_whole() {
+        use kael_backend::infrastructure::mcp_project_servers::Approval;
+        let allow = format!("prefix_rule(pattern=[\"{}\"], decision=\"allow\")", "x".repeat(90));
+        let rules = CodexRules { folder: "/p".into(), name: "a.rules".into(), text: format!("# why\n\n{allow}\n"), approval: Approval::Waiting };
+        assert_eq!(codex_rules_text(&[], false, Style::off(), W), "");
+        for approved in [false, true] {
+            let text = codex_rules_text(&[&rules], approved, Style::off(), W);
+            fits(&text, W);
+            let squashed: String = text.split_whitespace().collect();
+            assert!(squashed.contains(&allow.split_whitespace().collect::<String>()) && text.contains("a.rules") && text.contains("# why"), "{text}");
+            assert_eq!(text.contains("/hooks trust"), !approved, "{text}");
+        }
     }
 
     #[test]
