@@ -37,8 +37,14 @@ fn login_hint(provider: &str) -> String {
     }
 }
 
+/// [`login_hint`] after a login or a key was refused.
+fn login_again_hint(provider: &str) -> String {
+    provider.parse::<ProviderId>().map_or_else(|_| login_hint(provider), kael_providers::domain::login_hints::login_again)
+}
+
 fn unusable_here_hint(provider: &str) -> String {
     match provider {
+        GO => "the `claude` here is too old; run `claude update`, then `/new`".into(),
         "codex" => "it only works in folders tracked by git (optional: run `git init` here to allow it)".into(),
         "antigravity" | "gemini" => "it needs a trusted folder (run `agy` here once and trust it)".into(),
         _ => "it refuses to run in this directory".into(),
@@ -92,7 +98,7 @@ fn entitlement_text(provider: &str, model: &str) -> KindText {
 }
 
 fn auth_text(provider: &str) -> KindText {
-    let hint = login_hint(provider);
+    let hint = login_again_hint(provider);
     let need = if matches!(provider, "deepseek" | "opencode-go") { "needs a valid API key" } else { "needs a login" };
     KindText {
         inline: format!("{provider} {need}"),
@@ -483,12 +489,18 @@ pub fn no_route_message_for(task: &str, tried: &[String], rows: &[AvailRow], sty
                 steps.push(format!("Wait for {name}'s limit to reset, or use another provider"));
             }
             (None, ProviderStatus::Ready) => {}
+            (None, ProviderStatus::NoKey) if name == GO => {}
+            (None, ProviderStatus::NotLoggedIn) if name == GO => {
+                details.push(format!("{name}: OpenCode refused its key"));
+                steps.push(capitalised(&login_again_hint(name)));
+                fixable = true;
+            }
+            (None, ProviderStatus::NotInstalled | ProviderStatus::NoPlan | ProviderStatus::Unknown) if name == GO => details.push(format!("{name}: {}", one_line(&r.detail))),
             (None, ProviderStatus::NotLoggedIn) => {
                 details.push(format!("{name}: not logged in"));
                 steps.push(capitalised(&login_hint(name)));
                 fixable = true;
             }
-            (None, ProviderStatus::NoKey) if name == "opencode-go" => {}
             (None, ProviderStatus::NoKey) => {
                 details.push(format!("{name}: no API key"));
                 steps.push(capitalised(&login_hint(name)));
@@ -556,7 +568,7 @@ mod tests {
             (ErrorKind::Auth, "codex", "gpt", None, false, "◌ codex needs a login: run `codex login`"),
             (ErrorKind::Auth, "claude", "x", Some(("codex", "g")), false, "◌ claude needs a login: run `claude auth login` → trying codex · g"),
             (ErrorKind::Auth, "deepseek", "x", None, false, "◌ deepseek needs a valid API key: add `DEEPSEEK_API_KEY` to ~/.kael.env"),
-            (ErrorKind::Auth, "opencode-go", "x", None, false, "◌ opencode-go needs a valid API key: add `OPENCODE_API_KEY` to ~/.kael.env"),
+            (ErrorKind::Auth, "opencode-go", "x", None, false, "◌ opencode-go needs a valid API key: correct `OPENCODE_API_KEY` in ~/.kael.env; if your shell sets it, correct it there and start Kael again"),
             (ErrorKind::Empty, "codex", "gpt", to, false, "✗ codex:gpt gave an empty answer → trying codex · gpt-6.1-sol"),
             (ErrorKind::Stalled, "codex", "gpt", to, false, "✗ codex:gpt stopped answering → trying codex · gpt-6.1-sol"),
             (ErrorKind::UnusableHere, "codex", "gpt", Some(("claude", "sonnet")), false, "✗ codex can't run in this directory: it only works in folders tracked by git (optional: run `git init` here to allow it) → trying claude · sonnet"),
@@ -651,6 +663,24 @@ mod tests {
             assert!(s.starts_with("✗ "));
             assert!(s.contains("Try:"));
         }
+    }
+
+    #[test]
+    fn opencode_go_failures_have_their_own_words() {
+        assert!(kind_text(&ErrorKind::PlanExcluded, GO, "m").inline.contains("no Go plan"));
+        assert!(kind_text(&ErrorKind::Network, GO, "m").inline.contains("busy"));
+        let old = kind_text(&ErrorKind::UnusableHere, GO, "m");
+        assert!(old.hint.as_deref().is_some_and(|h| h.contains("claude update") && h.contains("/new")), "{:?}", old.hint);
+    }
+
+    #[test]
+    fn with_nothing_to_run_opencode_go_is_named_only_to_who_has_a_key() {
+        let text = |status, detail: &str| no_route_message("feature", &[], &[AvailRow { detail: detail.into(), ..AvailRow::new(GO, status) }], OFF);
+        assert!(!text(ProviderStatus::NoKey, "set OPENCODE_API_KEY").to_lowercase().contains("opencode"));
+        assert!(text(ProviderStatus::NotInstalled, "needs `claude` 2.1.260 or newer").contains("opencode-go: needs `claude` 2.1.260 or newer"));
+        assert!(text(ProviderStatus::NoPlan, "this OpenCode key has no Go plan").contains("opencode-go: this OpenCode key has no Go plan"));
+        let refused = text(ProviderStatus::NotLoggedIn, "");
+        assert!(refused.contains("opencode-go: OpenCode refused its key") && refused.contains("Correct `OPENCODE_API_KEY`"), "{refused}");
     }
 
     #[test]

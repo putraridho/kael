@@ -22,6 +22,22 @@ fn rows_carry_the_probe_and_what_happened_since() {
 }
 
 #[test]
+fn opencode_go_rows_name_claude_and_what_to_do_about_the_key() {
+    use kael_providers::domain::availability::{Availability, State};
+    use kael_shared::ProviderId::OpenCodeGo;
+    let go = Availability { provider: OpenCodeGo, state: State::Ready, plan: Some("go".into()), models: None, detail: String::new(), verified: false };
+    let mut rt = kael_providers::application::provider_registry::Runtime::for_tests(vec![go]);
+    assert_eq!(avail_rows(&rt, NOW)[0].via.as_deref(), Some("claude"));
+    rt.blocked.insert(OpenCodeGo, BlockReason::Auth);
+    let refused = &avail_rows(&rt, NOW)[0];
+    assert_eq!(refused.status, ProviderStatus::NotLoggedIn);
+    assert!(refused.detail.starts_with("correct `OPENCODE_API_KEY`"), "{}", refused.detail);
+    rt.blocked.insert(OpenCodeGo, BlockReason::UnusableHere);
+    let old = &avail_rows(&rt, NOW)[0];
+    assert!(old.detail.contains("claude update") && old.detail.contains("/new"), "{}", old.detail);
+}
+
+#[test]
 fn holds_name_only_what_keeps_a_provider_back_now() {
     assert!(holds(&runtime(), NOW).is_empty(), "{:?}", holds(&runtime(), NOW));
     let mut rt = runtime();

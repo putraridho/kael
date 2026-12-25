@@ -133,3 +133,35 @@ fn a_ready_provider_shows_how_it_is_funded_and_is_not_called_a_plan_when_it_is_n
     assert!(codex.detail.contains("billing: custom endpoint (billing unknown); counts as paid use"), "{}", codex.detail);
     assert!(!find(&diagnose(&inputs(vec![av(Codex, State::Ready)])), provider_id(Codex)).detail.contains("billing:"), "not inspected, not claimed");
 }
+
+#[test]
+fn opencode_go_says_what_is_missing_and_warns_only_whose_key_is_meant_for_it() {
+    use State::*;
+    let go = |state, detail: &str| find(&diagnose(&inputs(vec![Availability { detail: detail.into(), ..av(ProviderId::OpenCodeGo, state) }])), "provider-opencode-go").clone();
+
+    let ready = go(Ready, "OPENCODE_API_KEY set");
+    assert!(ready.fix.join(" ").contains("\"Use balance\" is off"), "{:?}", ready.fix);
+
+    let no_key = go(NoKey, "set OPENCODE_API_KEY");
+    assert_eq!((no_key.severity, no_key.fix.len()), (Severity::Info, 0), "one line for a plan nobody bought");
+    assert!(no_key.detail.contains("OPENCODE_API_KEY=<key>") && !no_key.detail.contains("Use balance"), "{}", no_key.detail);
+
+    let no_plan = go(NoPlan, "this OpenCode key has no Go plan");
+    assert_eq!(no_plan.severity, Severity::Info, "a key for OpenCode's other service is no fault");
+    assert_eq!(no_plan.fix, ["Use a key from the OpenCode workspace that has the Go plan"]);
+
+    let refused = go(NotLoggedIn, "OpenCode refused OPENCODE_API_KEY");
+    assert_eq!(refused.severity, Severity::Warn);
+    assert!(refused.fix.join(" ").contains("correct `OPENCODE_API_KEY`"), "{:?}", refused.fix);
+
+    let old = go(NotInstalled, "needs `claude` 2.1.260 or newer; run `claude update`");
+    assert!(!old.title.contains("not installed") && old.detail.contains("2.1.260"), "{old:?}");
+    assert!(old.fix.join(" ").contains("claude update") && !old.fix.join(" ").contains("OPENCODE_API_KEY"), "the key is there: {:?}", old.fix);
+}
+
+#[test]
+fn a_service_that_lists_none_of_kaels_models_is_not_said_to_have_all() {
+    let a = Availability { models: Some(Vec::new()), ..av(ProviderId::OpenCodeGo, State::Ready) };
+    let detail = find(&diagnose(&inputs(vec![a])), "provider-opencode-go").detail.clone();
+    assert!(detail.contains("lists no model that Kael can use now") && !detail.contains("all the router knows"), "{detail}");
+}

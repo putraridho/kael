@@ -51,6 +51,15 @@ pub struct AvailRow {
 }
 
 impl AvailRow {
+    /// The status in words. OpenCode Go is no program of its own, so it is never "not installed".
+    fn label(&self) -> &'static str {
+        match (self.provider.as_str(), self.status) {
+            ("opencode-go", ProviderStatus::NotInstalled) => "not ready",
+            ("opencode-go", ProviderStatus::NotLoggedIn) => "key refused",
+            _ => self.status.label(),
+        }
+    }
+
     /// Whether routing may use it now: ready, not cooling down and not turned off.
     pub fn usable(&self) -> bool {
         self.status == ProviderStatus::Ready && self.cooldown.is_none() && !self.off
@@ -131,13 +140,17 @@ pub(crate) fn readiness(r: &AvailRow) -> String {
         return format!("off — /providers {} on turns it back on", r.provider);
     }
     if r.status == ProviderStatus::Ready {
-        return r.models.as_ref().map_or("ready".to_string(), |m| format!("ready · {}", one_line(&m.join(", "))));
+        return match r.models.as_deref() {
+            None => "ready".to_string(),
+            Some([]) => "no model it lists can be used now".to_string(),
+            Some(models) => format!("ready · {}", one_line(&models.join(", "))),
+        };
     }
     let detail = one_line(&r.detail);
-    if detail.is_empty() || detail == r.status.label() {
-        r.status.label().to_string()
+    if detail.is_empty() || detail == r.label() {
+        r.label().to_string()
     } else {
-        format!("{} — {detail}", r.status.label())
+        format!("{} — {detail}", r.label())
     }
 }
 
@@ -241,6 +254,15 @@ mod tests {
         assert_eq!(strip_ansi(&providers_table(&rows(), ON, 100)), providers_table(&rows(), OFF, 100));
         let all = AvailRow::new("claude", ProviderStatus::Ready);
         assert!(providers_table_in(&[all], &lk, 80).contains(&lk.ink("●")));
+    }
+
+    #[test]
+    fn opencode_go_is_never_called_not_installed_and_an_empty_list_is_not_ready() {
+        let go = |status| AvailRow { detail: "why".into(), via: Some("claude".into()), ..AvailRow::new("opencode-go", status) };
+        let line = |r: AvailRow| lines(&providers_table(&[r], OFF, 80))[3].to_string();
+        assert_eq!(line(go(ProviderStatus::NotInstalled)), "  ○ opencode-go  claude  —      —     not ready — why");
+        assert_eq!(line(go(ProviderStatus::NotLoggedIn)), "  ◌ opencode-go  claude  no     —     key refused — why");
+        assert!(line(AvailRow { models: Some(Vec::new()), ..go(ProviderStatus::Ready) }).ends_with("no model it lists can be used now"));
     }
 
     #[test]

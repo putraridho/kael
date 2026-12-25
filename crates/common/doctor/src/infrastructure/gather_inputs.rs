@@ -55,8 +55,10 @@ fn blocked(runtime: &Runtime) -> Vec<(ProviderId, String)> {
 
 fn block_reason_text(provider: ProviderId, reason: BlockReason) -> String {
     match reason {
+        BlockReason::Auth if provider == ProviderId::OpenCodeGo => format!("{}. Then /providers refresh", kael_providers::domain::login_hints::login_again(provider)),
         BlockReason::Auth => "its login failed; log in again, then /providers refresh".to_string(),
         BlockReason::UnusableHere => match provider {
+            ProviderId::OpenCodeGo => "needs a newer `claude` here: run `claude update`, then /new".to_string(),
             ProviderId::Codex => "needs a git repository here; /new or another folder clears it".to_string(),
             ProviderId::Gemini => "needs a trusted workspace here; /new or another folder clears it".to_string(),
             _ => "refuses to run in this directory; /new or another folder clears it".to_string(),

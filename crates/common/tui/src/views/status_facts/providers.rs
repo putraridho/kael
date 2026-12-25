@@ -7,6 +7,7 @@ use kael_backend::ProviderId;
 use kael_catalog::domain::model_table as catalog;
 use kael_providers::application::provider_registry::{BlockReason, Runtime};
 use kael_providers::domain::availability::{Availability, State};
+use kael_providers::domain::login_hints::{login_again, unusable_here_hint};
 use kael_shared::domain::duration_text::format_left;
 use kael_shared::ALL_PROVIDERS;
 use kael_turn::application::engine::Engine;
@@ -44,7 +45,18 @@ fn avail_row(a: &Availability, rt: &Runtime, now_ms: u64) -> AvailRow {
     if a.provider == ProviderId::DeepSeek {
         row.via = Some(kael_providers::infrastructure::backend_factory::deepseek_via().to_string());
     }
+    if a.provider == ProviderId::OpenCodeGo {
+        row.via = Some("claude".to_string());
+    }
     match rt.blocked.get(&a.provider) {
+        Some(BlockReason::Auth) if a.provider == ProviderId::OpenCodeGo => {
+            row.status = ProviderStatus::NotLoggedIn;
+            row.detail = format!("{}. Then /providers refresh", login_again(a.provider));
+        }
+        Some(BlockReason::UnusableHere) if a.provider == ProviderId::OpenCodeGo => {
+            row.status = ProviderStatus::NotInstalled;
+            row.detail = format!("{}. Then /new", unusable_here_hint(a.provider));
+        }
         Some(BlockReason::Auth) => {
             row.status = ProviderStatus::NotLoggedIn;
             row.detail = "its login failed this session; log in again, then /providers refresh".into();
