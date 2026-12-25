@@ -125,6 +125,12 @@ pub fn all(from: &Sources, stop: &Stop) -> Marketplaces {
     found
 }
 
+/// The marketplace that an AI knows by this name.
+pub(super) fn called(from: &Sources, name: &str, stop: &Stop) -> Result<Marketplace, String> {
+    let known = [Provider::Claude, Provider::Codex].into_iter().flat_map(|provider| known(from, provider)).find(|known| known.name == name);
+    now_or_before(&known.ok_or_else(|| format!("no AI knows the marketplace {name}"))?, stop).map(|(marketplace, _)| marketplace)
+}
+
 /// The marketplace as it is now, or else as the AI has it, with why.
 fn now_or_before(known: &Known, stop: &Stop) -> Result<(Marketplace, Option<String>), String> {
     let copy = || known.copy.as_deref().map(|copy| in_folder(copy, &known.origin));

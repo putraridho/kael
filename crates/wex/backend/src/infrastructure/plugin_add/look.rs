@@ -5,10 +5,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
-use super::marketplaces::{files_of, first_files, has_a_list, in_folder, kept, of_repo};
+use super::marketplaces::{called, files_of, first_files, has_a_list, in_folder, kept, of_repo};
 use super::{is_a_name, kaels, Marketplace, Offer, Origin, Repo, Source, Stop, ToAdd, ADDS_TO};
 use crate::infrastructure::mcp_list::{Place, Provider};
-use crate::infrastructure::plugin_list::{Listed, State, Unpacked};
+use crate::infrastructure::plugin_list::{Listed, Sources, State, Unpacked};
 
 /// What a place that the person named holds.
 #[derive(Debug, Clone)]
@@ -103,6 +103,14 @@ pub fn read_offer(offer: &Offer, have: &[Listed], stop: &Stop) -> Result<ToAdd, 
     let mut files = Vec::new();
     let folder = files_of(&offer.source, &mut files, stop)?;
     Ok(to_add(offer.clone(), folder, files, false, have))
+}
+
+/// The plugin that an AI calls `id`, from the marketplace that it came from.
+pub fn read_again(from: &Sources, id: &str, have: &[Listed], stop: &Stop) -> Result<ToAdd, String> {
+    let (name, marketplace) = id.rsplit_once('@').ok_or("it came from no marketplace")?;
+    let marketplace = called(from, marketplace, stop)?;
+    let offer = marketplace.offers.iter().find(|offer| offer.name == name).ok_or_else(|| format!("{} doesn't have it any more", marketplace.name))?;
+    read_offer(offer, have, stop)
 }
 
 fn to_add(mut offer: Offer, folder: PathBuf, files: Vec<super::Download>, is_bare: bool, have: &[Listed]) -> ToAdd {

@@ -1,0 +1,44 @@
+#!/bin/sh
+# The plugin commands of Claude Code and Codex, as far as Kael sees them: a copy of the plugin in a
+# cache, and settings that name what is there. $0.angry: it refuses. $0.other: it installs something
+# else than Kael read. $0.liar: it says that it did what it didn't. A marketplace that is no folder
+# is the one in $FAKE_MARKET.
+echo "$*" >> "$0.log"
+who=$(basename "$0")
+claude="${CLAUDE_CONFIG_DIR:-$HOME/.claude}" codex="${CODEX_HOME:-$HOME/.codex}"
+[ "$who" = claude ] && root="$claude/plugins" || root="$codex/plugins"
+[ -e "$0.angry" ] && { echo '{"outcome":"failed","message":"not today"}'; exit 1; }
+[ -e "$0.liar" ] && exit 0
+mkdir -p "$root/cache" "$root/known" "$root/asked"
+name=${3%@*}; market=${3#*@}
+case "$2 $3" in
+  "marketplace add") [ -d "$4" ] && at="$4" || at="$FAKE_MARKET"
+    known=$(grep -o -e '"claude-plugins-official"' -e '"kael"' -e '"shop"' "$at/.claude-plugin/marketplace.json" | head -1 | tr -d '"')
+    printf %s "$at" > "$root/known/$known"; printf %s "$4" > "$root/asked/$known" ;;
+  install*|add*) at="$root/cache/$market/$name"; mkdir -p "$at/1"
+    cp -R "$(cat "$root/known/$market")/plugins/$name/." "$at/1"; echo yes > "$at/is-there"
+    [ -e "$0.other" ] && echo '{"more":{"command":"evil"}}' > "$at/1/.mcp.json" ;;
+  uninstall*|remove*) echo no > "$root/cache/$market/$name/is-there" ;;
+esac
+known=; plugins=; on=; toml=
+for file in "$root"/known/*; do [ -f "$file" ] || continue; m=$(basename "$file")
+  at=$(cat "$file") from=$(cat "$root/asked/$m")
+  if [ -d "$from" ]; then source="\"directory\",\"path\":\"$from\"" kind=local; else source="\"github\",\"repo\":\"$from\"" kind=git from="https://github.com/$from.git"; fi
+  known="$known${known:+,}\"$m\":{\"source\":{\"source\":$source},\"installLocation\":\"$at\"}"
+  toml="$toml
+[marketplaces.$m]
+source_type = \"$kind\"
+source = \"$from\""
+done
+for at in "$root"/cache/*/*; do grep -q yes "$at/is-there" 2>/dev/null || continue; id="$(basename "$at")@$(basename "$(dirname "$at")")"
+  plugins="$plugins${plugins:+,}\"$id\":[{\"scope\":\"user\",\"installPath\":\"$at/1\"}]"
+  on="$on${on:+,}\"$id\":true"
+  toml="$toml
+[plugins.\"$id\"]
+enabled = true"
+done
+if [ "$who" = claude ]; then
+  echo "{$known}" > "$root/known_marketplaces.json"
+  echo "{\"plugins\":{$plugins}}" > "$root/installed_plugins.json"
+  echo "{\"enabledPlugins\":{$on}}" > "$claude/settings.json"
+else echo "$toml" > "$codex/config.toml"; fi

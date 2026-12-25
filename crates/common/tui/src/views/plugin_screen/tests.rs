@@ -3,6 +3,7 @@ use kael_backend::infrastructure::plugin_list::{Files, For, Held, Hook, Other, P
 use serde_json::json;
 
 use super::*;
+use kael_backend::infrastructure::plugin_add;
 use crate::render::{display_width, Style};
 use crate::views::interactive::{plain, press_all};
 
@@ -200,7 +201,8 @@ fn as_text_it_is_the_same_list_and_the_same_page() {
     assert!(list.ends_with("/plugins <name> says more of one") && !list.contains('▸'), "{list}");
     assert!(five().text("demo", 80, &lk).contains("MCP servers  srv: node srv.js"));
     assert!(five().text("nothing", 80, &lk).contains("No plugin matches “nothing”."));
-    assert!(five().text("install demo@market", 80, &lk).contains("in the AI's own CLI"));
+    assert!(five().text("install demo@market", 80, &lk).contains("No plugin matches"));
+    assert!(five().text("update demo", 80, &lk).contains("Kael adds and deletes plugins"));
 }
 
 #[test]
@@ -218,13 +220,52 @@ fn text_of_a_plugin_cannot_change_the_screen() {
 struct Host(Option<Listed>);
 
 impl PluginHost for Host {
-    fn answer(&self, plugin: &Listed, answer: Answer) -> Receiver<Said> {
-        let (tell, said) = std::sync::mpsc::channel();
-        if let Some(after) = &self.0 {
-            assert_eq!(plugin.name, after.name);
-            tell.send(Said { shelf: shelf(vec![plugin_at("another"), after.clone()]), line: Ok(format!("{answer:?}")) }).unwrap();
-        }
-        said
+    fn answer(&self, plugin: &Listed, answer: Answer) -> Job<Said> {
+        let (name, after) = (plugin.name.clone(), self.0.clone());
+        Job::new(move |_| {
+            let after = after.unwrap_or_else(|| panic!("no answer"));
+            assert_eq!(name, after.name);
+            Said { shelf: shelf(vec![plugin_at("another"), after]), line: Ok(format!("{answer:?}")) }
+        })
+        .that_goes_on()
+    }
+
+    fn closed(&self) -> Option<String> {
+        Some("no".into())
+    }
+
+    fn marketplaces(&self) -> Job<Marketplaces> {
+        unreachable!()
+    }
+
+    fn look_in(&self, _: &str, _: &[Listed]) -> Job<Result<Found, String>> {
+        unreachable!()
+    }
+
+    fn read(&self, _: &Offer, _: &[Listed]) -> Job<Result<ToAdd, String>> {
+        unreachable!()
+    }
+
+    fn read_again(&self, _: &str, _: &[Listed]) -> Job<Result<ToAdd, String>> {
+        unreachable!()
+    }
+
+    fn add(&self, _: &ToAdd, _: &[Provider]) -> Job<Said> {
+        unreachable!()
+    }
+
+    fn delete(&self, _: &Listed, _: &[Provider]) -> Job<Said> {
+        unreachable!()
+    }
+}
+
+/// Take in what is asked, once it is answered.
+fn answered(screen: &mut PluginScreen) {
+    let started = Instant::now();
+    while screen.waiting() {
+        assert!(started.elapsed() < Duration::from_secs(20), "no answer");
+        std::thread::sleep(Duration::from_millis(2));
+        screen.poll();
     }
 }
 
@@ -257,7 +298,7 @@ fn a_yes_is_said_and_taken_back_on_the_page_which_stays_open_with_what_came_of_i
     assert!(text.contains("[y] say yes: claude") && text.contains("Stop: command 0") && text.contains("monitors     log: tail -f log"), "{text}");
     press(&mut screen, &[KeyCode::Char('y'), KeyCode::Esc]);
     assert!(screen.waiting() && shown(&screen, 80, 28).contains("One moment"), "it stays until the answer is there");
-    screen.poll();
+    answered(&mut screen);
     let after = shown(&screen, 80, 28);
     assert!(!screen.waiting() && after.starts_with("━━ DEMO") && after.contains("✓ Yes") && after.contains("You said yes to it for this project") && !after.contains("say yes:"), "{after}");
     for _ in 0..3 {
@@ -267,7 +308,7 @@ fn a_yes_is_said_and_taken_back_on_the_page_which_stays_open_with_what_came_of_i
     }
     wait_for(&mut screen, PAUSE);
     press(&mut screen, &[KeyCode::Char('n')]);
-    screen.poll();
+    answered(&mut screen);
     assert!(after.contains("[n] take back") && shown(&screen, 80, 28).contains("✓ TakeBack"));
 }
 
@@ -288,7 +329,7 @@ fn a_long_page_takes_a_yes_only_once_every_row_was_on_the_screen() {
     press(&mut screen, &[KeyCode::Home]);
     assert!(shown(&screen, 80, 20).contains("[y] say yes"), "it was read");
     press(&mut screen, &[KeyCode::Char('y')]);
-    screen.poll();
+    answered(&mut screen);
     let text = shown(&screen, 80, 20);
     assert!(text.contains("✗ Something went wrong") && text.contains("[y]"), "{text}");
 }
@@ -299,11 +340,11 @@ fn a_screen_too_low_for_the_page_takes_no_yes() {
     for height in 1..12 {
         let screen = PluginScreen::open(shelf(vec![long.clone()]), "demo").with(Box::new(Host(None)));
         for from in 0..40 {
-            screen.scroll.set(from);
+            screen.reader.scroll.set(from);
             let text = shown(&screen, 80, height);
-            screen.scroll.set(from);
-            assert!(screen.read.get() <= from + height, "{height}");
-            assert!(screen.read.get() == 0 || height > 4, "{height}\n{text}");
+            screen.reader.scroll.set(from);
+            assert!(screen.reader.read.get() <= from + height, "{height}");
+            assert!(screen.reader.read.get() == 0 || height > 4, "{height}\n{text}");
         }
     }
 }
@@ -327,4 +368,213 @@ fn what_antigravity_runs_anyway_is_worth_a_look() {
     assert!(all.text("", 80, &Look::new(Style::off())).contains("take a look"));
     let page = all.text("theirs", 80, &Look::new(Style::off()));
     assert!(page.contains("without asking") && page.ends_with("To say yes: /plugins approve theirs"), "{page}");
+}
+
+/// A folder with a marketplace of two plugins, and one with a plugin that is in none.
+fn shop() -> kael_testkit::temp_folder::Dir {
+    let shop = kael_testkit::temp_folder::Dir::new();
+    let plugins = json!([{ "name": "docs", "source": "./docs", "description": "Looks things up" }, { "name": "timer", "source": "./timer", "description": "Counts, like docs of time" }]);
+    shop.write("market/.claude-plugin/marketplace.json", &json!({ "name": "shop", "plugins": plugins }).to_string());
+    shop.write("market/docs/.claude-plugin/plugin.json", r#"{"name":"docs"}"#);
+    shop.write("market/docs/hooks/hooks.json", &json!({ "hooks": { "Stop": (0..20).map(|n| json!({ "hooks": [{ "type": "command", "command": format!("say {n}") }] })).collect::<Vec<_>>() } }).to_string());
+    shop.write("market/timer/.claude-plugin/plugin.json", r#"{"name":"clock"}"#);
+    shop.write("market/timer/skills/x/SKILL.md", "X");
+    shop
+}
+
+/// Reads for real from the folder, and tells what it was asked to add or delete.
+struct Shop {
+    root: std::path::PathBuf,
+    asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    /// Whether what is asked is done.
+    works: bool,
+    is_closed: bool,
+}
+
+impl Shop {
+    fn told(&self, verb: &str, name: &str, providers: &[Provider], after: Vec<Listed>) -> Job<Said> {
+        let names = providers.iter().map(|provider| provider.name()).collect::<Vec<_>>().join("+");
+        self.asked.lock().unwrap().push(format!("{verb} {name} {names}"));
+        let line = if self.works { Ok(format!("{verb} it")) } else { Err("claude: no".into()) };
+        Job::new(move |_| Said { shelf: shelf(after), line })
+    }
+}
+
+impl PluginHost for Shop {
+    fn answer(&self, _: &Listed, _: Answer) -> Job<Said> {
+        unreachable!()
+    }
+
+    fn closed(&self) -> Option<String> {
+        self.is_closed.then(|| "Local-only privacy is on.".into())
+    }
+
+    fn marketplaces(&self) -> Job<Marketplaces> {
+        let root = self.root.join("market");
+        Job::new(move |stop| {
+            let Ok(Found::Marketplace(marketplace)) = plugin_add::look_in(root.to_str().unwrap(), None, &root, &[], stop) else { panic!("no marketplace") };
+            Marketplaces { found: vec![marketplace], problems: vec!["far: couldn't be reached".into()] }
+        })
+    }
+
+    fn look_in(&self, place: &str, have: &[Listed]) -> Job<Result<Found, String>> {
+        let (root, place, have) = (self.root.clone(), place.to_string(), have.to_vec());
+        Job::new(move |stop| plugin_add::look_in(&place, None, &root, &have, stop))
+    }
+
+    fn read(&self, offer: &Offer, have: &[Listed]) -> Job<Result<ToAdd, String>> {
+        let (offer, have) = (offer.clone(), have.to_vec());
+        Job::new(move |stop| plugin_add::read_offer(&offer, &have, stop))
+    }
+
+    fn read_again(&self, id: &str, _: &[Listed]) -> Job<Result<ToAdd, String>> {
+        let why = format!("{id} is gone");
+        Job::new(move |_| Err(why))
+    }
+
+    fn add(&self, plugin: &ToAdd, to: &[Provider]) -> Job<Said> {
+        let new = Listed { held: vec![Held { id: plugin.offer.id(), ..held(Provider::Codex, State::On) }], ..plugin_at(&plugin.offer.name) };
+        self.told("added", &plugin.offer.name, to, if self.works { vec![demo(), new] } else { vec![demo()] })
+    }
+
+    fn delete(&self, plugin: &Listed, from: &[Provider]) -> Job<Said> {
+        self.told("deleted", &plugin.name, from, if self.works { vec![] } else { vec![plugin.clone()] })
+    }
+}
+
+type Asked = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+
+fn in_shop(shop: &kael_testkit::temp_folder::Dir, plugins: Vec<Listed>, works: bool) -> (PluginScreen, Asked) {
+    let asked = Asked::default();
+    let host = Shop { root: shop.path().into(), asked: asked.clone(), works, is_closed: false };
+    (PluginScreen::open(shelf(plugins), "").with(Box::new(host)), asked)
+}
+
+fn type_in(screen: &mut PluginScreen, text: &str) {
+    press(screen, &text.chars().map(KeyCode::Char).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_plugin_is_found_read_and_added_to_the_ticked_ais() {
+    let shop = shop();
+    let (mut screen, asked) = in_shop(&shop, vec![demo()], true);
+    let list = shown(&screen, 80, 28);
+    assert!(list.contains("  + Add a plugin") && list.contains("▸ demo"), "{list}");
+    press(&mut screen, &[KeyCode::Up, KeyCode::Enter]);
+    assert!(shown(&screen, 80, 28).contains("Looking in the marketplaces"));
+    answered(&mut screen);
+    let found = shown(&screen, 80, 28);
+    assert!(found.contains("2 plugins in 1 marketplace") && found.contains("▸ docs    Looks things up") && found.contains("from shop") && found.contains("far: couldn't be reached"), "{found}");
+    type_in(&mut screen, "tim");
+    assert!(shown(&screen, 80, 28).contains("▸ timer") && !shown(&screen, 80, 28).contains("  docs"));
+    press(&mut screen, &[KeyCode::Esc]);
+    type_in(&mut screen, "docs");
+    assert!(shown(&screen, 80, 28).contains("▸ docs"), "the one of that name goes first");
+    press(&mut screen, &[KeyCode::Enter]);
+    assert!(shown(&screen, 80, 28).contains("Nothing is added yet"));
+    answered(&mut screen);
+    let page = shown(&screen, 80, 20);
+    assert!(page.contains("▸ ✓ claude   ✓ codex") && page.contains("grok uses Claude's") && page.contains("read it all to add it") && !page.contains("[y]"), "{page}");
+    press(&mut screen, &[KeyCode::Char('y')]);
+    assert!(asked.lock().unwrap().is_empty(), "it isn't read yet");
+    for _ in 0..12 {
+        press(&mut screen, &[KeyCode::PageDown]);
+        shown(&screen, 80, 20);
+    }
+    let end = shown(&screen, 80, 20);
+    assert!(end.contains("[y] add it to claude, codex") && end.contains("Your yes covers them"), "{end}");
+    press(&mut screen, &[KeyCode::Char(' '), KeyCode::Char('y')]);
+    assert_eq!(press(&mut screen, &[KeyCode::Esc]), None, "it stays until it is done");
+    answered(&mut screen);
+    let card = shown(&screen, 80, 28);
+    assert_eq!(*asked.lock().unwrap(), ["added docs codex"]);
+    assert!(card.starts_with("━━ DOCS") && card.contains("✓ added it") && card.contains("[a] add to claude") && card.contains("[d] delete"), "{card}");
+    press(&mut screen, &[KeyCode::Char('a')]);
+    answered(&mut screen);
+    assert!(shown(&screen, 80, 28).contains("✗ Docs@shop is gone"));
+    assert_eq!(press(&mut screen, &[KeyCode::Esc, KeyCode::Esc, KeyCode::Esc]), Some(()));
+}
+
+#[test]
+fn an_ai_that_cannot_have_it_says_why_and_a_failure_stays_on_the_page() {
+    let shop = shop();
+    let (mut screen, _) = in_shop(&shop, vec![], false);
+    let empty = shown(&screen, 80, 28);
+    assert!(empty.contains("▸ + Add a plugin") && empty.contains("You have no plugins yet") && empty.contains("[⏎] add"), "{empty}");
+    type_in(&mut screen, "timer");
+    assert!(shown(&screen, 80, 28).contains("▸ + Look for “timer” to add"));
+    press(&mut screen, &[KeyCode::Enter]);
+    answered(&mut screen);
+    press(&mut screen, &[KeyCode::Enter]);
+    answered(&mut screen);
+    let page = shown(&screen, 80, 28);
+    assert!(page.contains("✓ claude   ○ codex") && page.contains("codex: codex wants one name") && page.contains("It starts nothing by itself") && !page.contains("choose"), "{page}");
+    press(&mut screen, &[KeyCode::Char('y')]);
+    answered(&mut screen);
+    let after = shown(&screen, 80, 28);
+    assert!(after.starts_with("━━ TIMER") && after.contains("✗ claude: no") && after.contains("[y]"), "{after}");
+}
+
+#[test]
+fn a_place_is_looked_in() {
+    let shop = shop();
+    let (screen, _) = in_shop(&shop, vec![], true);
+    let mut screen = screen.adding("./market");
+    assert!(shown(&screen, 80, 28).contains("Looking in ./market…"));
+    answered(&mut screen);
+    let text = shown(&screen, 80, 28);
+    assert!(text.contains("2 plugins in shop") && text.contains("[esc] clear"), "{text}");
+    press(&mut screen, &[KeyCode::Esc]);
+    assert!(shown(&screen, 80, 28).contains("in 1 marketplace"));
+    screen.paste("./market/docs");
+    assert!(shown(&screen, 80, 28).contains("▸ Look in ./market/docs"));
+    press(&mut screen, &[KeyCode::Enter]);
+    answered(&mut screen);
+    assert!(shown(&screen, 80, 28).starts_with("━━ DOCS ") && shown(&screen, 80, 28).contains("from kael"));
+    press(&mut screen, &[KeyCode::Esc, KeyCode::Esc]);
+    screen.paste("./none");
+    press(&mut screen, &[KeyCode::Enter]);
+    answered(&mut screen);
+    let none = shown(&screen, 80, 28);
+    assert!(none.contains("✗") && none.contains("is not there"), "{none}");
+}
+
+#[test]
+fn a_plugin_is_deleted_from_the_ticked_ais_after_a_yes() {
+    let shop = shop();
+    let (screen, asked) = in_shop(&shop, vec![demo()], false);
+    let mut screen = PluginScreen { open: Some(0), ..screen }.deleting();
+    let page = shown(&screen, 80, 28);
+    assert!(page.starts_with("━━ DELETE DEMO") && page.contains("✓ claude   ✓ codex   ○ grok") && page.contains("grok: grok uses Claude's") && page.contains("[y] delete it from claude, codex"), "{page}");
+    press(&mut screen, &[KeyCode::Right, KeyCode::Char(' '), KeyCode::Char('y')]);
+    answered(&mut screen);
+    assert_eq!(*asked.lock().unwrap(), ["deleted demo claude"]);
+    let text = shown(&screen, 80, 28);
+    assert!(text.starts_with("━━ DEMO") && text.contains("✗ claude: no"), "{text}");
+    let (screen, asked) = in_shop(&shop, vec![demo()], true);
+    let mut screen = PluginScreen { open: Some(0), ..screen };
+    press(&mut screen, &[KeyCode::Char('d'), KeyCode::Esc, KeyCode::Char('d'), KeyCode::Char('y')]);
+    answered(&mut screen);
+    let list = shown(&screen, 80, 28);
+    assert!(list.contains("✓ deleted it") && list.contains("You have no plugins yet"), "{list}");
+    assert_eq!(*asked.lock().unwrap(), ["deleted demo claude+codex"]);
+}
+
+#[test]
+fn the_pages_fit_every_screen_and_local_only_closes_the_search() {
+    let shop = shop();
+    let (mut screen, _) = in_shop(&shop, vec![demo()], true);
+    press(&mut screen, &[KeyCode::Up, KeyCode::Enter]);
+    answered(&mut screen);
+    for page in 0..2 {
+        for (width, height) in [(96, 28), (60, 14), (30, 10), (12, 5), (20, 1)] {
+            shown(&screen, width, height);
+        }
+        assert!(page == 1 || shown(&screen, 40, 12).contains("▸ docs"));
+        press(&mut screen, &[KeyCode::Enter]);
+        answered(&mut screen);
+    }
+    let host = Shop { root: shop.path().into(), asked: Asked::default(), works: true, is_closed: true };
+    let closed = PluginScreen::open(five(), "").with(Box::new(host)).adding("o/r");
+    assert!(!closed.waiting() && shown(&closed, 80, 28).contains("Local-only privacy is on."));
 }

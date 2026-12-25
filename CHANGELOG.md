@@ -8,6 +8,9 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
   - It takes the place of `/extensions`, which opens it now, and so does `/plugin`. Your own commands still run by their names, and your skills and recipes are in `/skill` and `/recipe`. A command or recipe with a mistake in its file now says what is wrong when you type it.
   - If you have a command of your own called `plugin` or `plugins`, rename its file: those names open the screen now, and it says so.
 
+- **Find, add and delete plugins in `/plugins`.** `+ Add a plugin` searches Claude's official marketplace and yours, or takes a GitHub repo, a link or a folder. Before anything is added you see every command that the plugin runs by itself. Then tick Claude, Codex or both, and `y` adds it to all of them with one yes. `d` deletes one.
+  - Claude Code and Codex do it with their own commands, so the plugin is theirs. If one of them installs something else than you read, it stays off until you say yes to that.
+  - `/plugins add <name>` and `/plugins delete <name>` do the same without the full screen. A plugin of yours called `add` or `delete` still opens by its name.
 - **A plugin's skills and commands work with every AI.** `/<plugin>:<name>` runs one, whichever AI has the turn and whichever of them the plugin is installed in: Kael reads the text and sends it itself, with your words filled in as Claude does. `/skill` has them under their plugin's name, where you can read one, run it or turn it off.
   - Where such a text has Claude run a shell line first (`` !`git status` ``), Kael asks the AI to run it, so your rules for commands apply.
   - The `/` menu now also shows your own commands, skills and recipes, after Kael's.

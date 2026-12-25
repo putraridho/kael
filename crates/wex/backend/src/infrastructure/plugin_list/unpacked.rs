@@ -39,6 +39,11 @@ impl Unpacked {
         Self { own_name, without: without(provider, &files, &manifest), needs: manifest.needs(), asks_for: manifest.asks_for(), description: manifest.description, version: manifest.version, files }
     }
 
+    /// A mark of all that it runs.
+    pub(in crate::infrastructure) fn version_of_all(&self) -> String {
+        self.files.parts.mark()
+    }
+
     /// Whether there is a plugin in `folder`: a manifest, or a part of one.
     pub(in crate::infrastructure) fn is_in(folder: &Path) -> bool {
         let parts = ["skills", "commands", "agents", "hooks", ".mcp.json", "SKILL.md"];

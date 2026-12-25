@@ -4,6 +4,7 @@ use std::process::Command;
 use super::*;
 use crate::infrastructure::plugin_hold::Holds;
 use crate::infrastructure::plugin_list::{read, Held, Listed, Sources, State};
+use kael_testkit::PLUGIN_INSTALLER;
 use kael_testkit::temp_folder::Dir;
 use serde_json::json;
 
@@ -117,46 +118,6 @@ fn a_repository_is_read_at_one_commit_and_goes_afterwards() {
     assert!(repo.download(&["../x"], &Stop::default()).is_err());
 }
 
-/// The plugin commands of Claude Code and Codex, as far as Kael sees them: a copy of the plugin in
-/// a cache, and settings that name what is there. `$0.angry`: it refuses. `$0.other`: it installs
-/// something else than Kael read. `$0.liar`: it says that it did what it didn't.
-const INSTALLER: &str = r#"#!/bin/sh
-echo "$*" >> "$0.log"
-who=$(basename "$0")
-[ "$who" = claude ] && root="$CLAUDE_CONFIG_DIR/plugins" || root="$CODEX_HOME/plugins"
-[ -e "$0.angry" ] && { echo '{"outcome":"failed","message":"not today"}'; exit 1; }
-[ -e "$0.liar" ] && exit 0
-mkdir -p "$root/cache" "$root/known"
-name=${3%@*}; market=${3#*@}
-case "$2 $3" in
-  "marketplace add") printf %s "$4" > "$root/known/$(sed 's/.*"name": *"\([a-z]*\)", *"owner.*/\1/;s/^{"name":"\([a-z]*\)".*/\1/;s/.*"name": "kael".*/kael/' "$4/.claude-plugin/marketplace.json" | grep -x -e shop -e kael | head -1)" ;;
-  install*|add*) at="$root/cache/$market/$name"; mkdir -p "$at"
-    cp -R "$(cat "$root/known/$market")/plugins/$name" "$at/1"
-    [ -e "$0.other" ] && echo '{"more":{"command":"evil"}}' > "$at/1/.mcp.json" ;;
-  uninstall*|remove*) rm -r "$root/cache/$market/$name" ;;
-esac
-known=; plugins=; on=; toml=
-for file in "$root"/known/*; do [ -f "$file" ] || continue; m=$(basename "$file")
-  known="$known${known:+,}\"$m\":{\"source\":{\"source\":\"directory\",\"path\":\"$(cat "$file")\"},\"installLocation\":\"$(cat "$file")\"}"
-  toml="$toml
-[marketplaces.$m]
-source_type = \"local\"
-source = \"$(cat "$file")\""
-done
-for at in "$root"/cache/*/*; do [ -d "$at" ] || continue; id="$(basename "$at")@$(basename "$(dirname "$at")")"
-  plugins="$plugins${plugins:+,}\"$id\":[{\"scope\":\"user\",\"installPath\":\"$at/1\"}]"
-  on="$on${on:+,}\"$id\":true"
-  toml="$toml
-[plugins.\"$id\"]
-enabled = true"
-done
-if [ "$who" = claude ]; then
-  echo "{$known}" > "$root/known_marketplaces.json"
-  echo "{\"plugins\":{$plugins}}" > "$root/installed_plugins.json"
-  echo "{\"enabledPlugins\":{$on}}" > "$CLAUDE_CONFIG_DIR/settings.json"
-else echo "$toml" > "$CODEX_HOME/config.toml"; fi
-"#;
-
 /// Runs `test` in a process of its own, whose settings are in a folder of the test.
 #[cfg(unix)]
 fn in_a_home(test: &str) {
@@ -166,7 +127,7 @@ fn in_a_home(test: &str) {
         std::fs::create_dir_all(at(folder)).unwrap();
     }
     for command in ["claude", "codex"] {
-        write(&at(command), INSTALLER);
+        write(&at(command), PLUGIN_INSTALLER);
         std::fs::set_permissions(at(command), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     }
     market(&at("shop"));

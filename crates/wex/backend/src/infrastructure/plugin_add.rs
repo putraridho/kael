@@ -26,7 +26,7 @@ pub use super::mcp_health_check::Stop;
 pub use change::{add, delete, keeps};
 pub use download::Repo;
 use download::Download;
-pub use look::{is_a_place, look_in, read_offer, Found};
+pub use look::{is_a_place, look_in, read_again, read_offer, Found};
 pub use marketplaces::{all, Marketplaces};
 
 /// The AIs whose plugins Kael adds and deletes, through their own commands.
@@ -98,6 +98,11 @@ impl ToAdd {
     /// The AIs that can take it.
     pub fn takers(&self) -> impl Iterator<Item = Provider> + '_ {
         self.of.iter().filter(|(_, of)| of.is_ok()).map(|(provider, _)| *provider)
+    }
+
+    /// What there was to read: another text once anything that it runs changes.
+    pub fn version(&self) -> String {
+        self.of.iter().filter_map(|(provider, of)| Some(format!("{} {} {}", provider.name(), self.offer.id(), of.as_ref().ok()?.version_of_all()))).collect::<Vec<_>>().join("\n")
     }
 
     fn of(&self, provider: Provider) -> Result<&Unpacked, String> {

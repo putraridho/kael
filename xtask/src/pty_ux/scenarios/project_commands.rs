@@ -19,6 +19,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(a_custom_command_runs_and_a_broken_one_says_why),
     scenario!(plugins_lists_what_each_ai_has_and_opens_one),
     scenario!(a_plugin_that_the_repo_turns_on_stays_off_until_a_yes),
+    scenario!(a_plugin_is_found_read_added_and_deleted_on_one_screen),
     scenario!(hooks_stay_off_until_trusted_and_then_can_refuse_a_tool),
     scenario!(removed_commands_say_what_does_their_job_and_a_custom_one_takes_the_name),
     scenario!(team_shows_the_shared_rules_and_caps_the_profile),
@@ -276,6 +277,61 @@ fn a_plugin_that_the_repo_turns_on_stays_off_until_a_yes(w: &World) -> R {
     p.send("\x1b")?;
     p.settle(CARD_GRACE)?;
     passes(&mut p, "explain again quick", r#""kit@skills-dir":true"#)
+}
+
+fn a_plugin_is_found_read_added_and_deleted_on_one_screen(w: &World) -> R {
+    let shop = path_in(&w.home, "shop");
+    let plugins = json!([{"name": "tidy", "source": "./plugins/tidy", "description": "Keeps files tidy"}, {"name": "timer", "source": "./plugins/timer", "description": "Counts"}]);
+    for (rel, text) in [
+        (".claude-plugin/marketplace.json", json!({"name": "claude-plugins-official", "owner": {"name": "o"}, "plugins": plugins}).to_string()),
+        ("plugins/tidy/.claude-plugin/plugin.json", json!({"name": "tidy"}).to_string()),
+        ("plugins/tidy/.mcp.json", json!({"broom": {"command": "sweep", "args": ["--all"]}}).to_string()),
+        ("plugins/timer/.claude-plugin/plugin.json", json!({"name": "timer"}).to_string()),
+    ] {
+        let file = std::path::Path::new(&shop).join(rel);
+        std::fs::create_dir_all(file.parent().unwrap_or(&file))?;
+        std::fs::write(file, text)?;
+    }
+    for words in [vec!["init", "-q"], vec!["add", "."], vec!["commit", "-qm", "one"]] {
+        let git = [vec!["-C", &shop], words].concat();
+        w.git(&git)?;
+    }
+    let mut env = w.add_plugin_commands(&shop)?;
+    let mut p = started(w, "plugin-typed", Some(env.clone()))?;
+    p.send("/plugins add timer codex\r")?;
+    p.expect("enter the same line again to add it to codex", 20, "the page to read first")?;
+    wait_prompt(&mut p, 5, "the prompt")?;
+    p.send("/plugins add timer codex\r")?;
+    p.expect("Added timer to codex", 20, "that it is added")?;
+    wait_prompt(&mut p, 5, "the prompt")?;
+    p.send("/plugins delete timer\r")?;
+    p.expect("Deleted timer from codex", 20, "that it is deleted")?;
+    wait_prompt(&mut p, 5, "the prompt")?;
+    quit_with_ctrl_d(&mut p)?;
+    drop(p);
+    env.remove("JEV_INLINE");
+    let mut q = Pty::start(w, &[&w.repo], "plugin-add", Some(env), 100, 30)?;
+    q.expect("ask anything", 15, "the input")?;
+    q.settle(CARD_GRACE)?;
+    q.send("/plugins\r")?;
+    on_screen(&mut q, "+ Add a plugin", 10, "the first row")?;
+    q.send("\r")?;
+    on_screen(&mut q, "2 plugins in 1 marketplace", 20, "what the marketplace has")?;
+    q.send("tidy\r")?;
+    on_screen(&mut q, "sweep --all", 20, "the command that its server runs")?;
+    on_screen(&mut q, "add it to claude, codex", 5, "the key to add it")?;
+    if std::path::Path::new(&path_in(&w.home, ".claude/plugins/cache")).exists() {
+        fail!("nothing is installed before the yes");
+    }
+    q.send("y")?;
+    on_screen(&mut q, "Added tidy to claude and codex", 20, "that both have it")?;
+    on_screen(&mut q, "d  delete", 5, "the key to delete it")?;
+    q.settle(0.3)?;
+    q.send("d")?;
+    on_screen(&mut q, "delete it from claude, codex", 5, "the page that asks")?;
+    q.send("y")?;
+    on_screen(&mut q, "Deleted tidy from claude and codex", 20, "that both lost it")?;
+    on_screen(&mut q, "You have no plugins yet", 5, "the empty list")
 }
 
 fn hooks_stay_off_until_trusted_and_then_can_refuse_a_tool(w: &World) -> R {
