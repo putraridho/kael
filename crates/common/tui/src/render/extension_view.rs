@@ -299,7 +299,7 @@ pub fn codex_rules_text(rules: &[&CodexRules], approved: bool, style: Style, wid
     lines.join("\n")
 }
 
-/// What is new in the person's own Claude settings since Codex worked there, whole: what waits for
+/// What waits in the person's own Claude settings since it may not be theirs, whole: what waits for
 /// a yes, or what `/hooks trust` gave one. Empty without any.
 pub fn new_settings_text(new: &[NewSettings], approved: bool, style: Style, width: usize) -> String {
     let lk = Look::new(style);
@@ -488,7 +488,7 @@ mod tests {
     #[test]
     fn new_settings_are_shown_whole_with_what_says_yes() {
         let rule = format!("Bash(cargo run -- {}:*)", "x".repeat(90));
-        let new = NewSettings { holder: "/p".into(), is_broken: false, file: "/p/.claude/settings.local.json".into(), rules: vec![rule.clone()], lines: vec![("permissions.allow".into(), rule.clone())], marks: vec![] };
+        let new = NewSettings { holder: "/p".into(), reason: kael_approval::domain::listing::WhyNew::AfterCodex, is_broken: false, file: "/p/.claude/settings.local.json".into(), rules: vec![rule.clone()], lines: vec![("permissions.allow".into(), rule.clone())], marks: vec![], missing: vec![] };
         assert_eq!(new_settings_text(&[], false, Style::off(), W), "");
         for approved in [false, true] {
             let text = new_settings_text(std::slice::from_ref(&new), approved, Style::off(), W);

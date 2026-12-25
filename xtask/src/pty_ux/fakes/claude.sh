@@ -215,6 +215,21 @@ case "$last" in
         ;;
     esac
     ;;
+  *needsfolder*)
+    # A command that needs the folder named last. Like Claude Code run without the project's local
+    # settings, it asks the host each time, and names the folder while the turn does not have it.
+    folder=${last##*needsfolder }
+    folder=${folder%%\"*}
+    blocked=",\"blocked_path\":\"$folder\""
+    grep -qx -- "$folder" "$FAKE_PIDS/args.txt" && blocked=""
+    emit "{\"type\":\"control_request\",\"request_id\":\"req-1\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"input\":{\"command\":\"cargo test --quiet\"}$blocked}}"
+    IFS= read -r reply
+    printf '%s\n' "$reply" > "$FAKE_PIDS/reply.json"
+    case "$reply" in
+      *'"behavior":"allow"'*) answer="FAKE ALLOWED${blocked:+ outside}" ;;
+      *) answer="FAKE DENIED" ;;
+    esac
+    ;;
   *approve*)
     case "$last" in *asklater*) sleep 2.5 ;; esac
     emit '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t9","name":"Bash","input":{"command":"cargo test --quiet"}}]}}'

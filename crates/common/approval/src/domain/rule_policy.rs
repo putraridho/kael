@@ -20,8 +20,10 @@ const NOT_THEIR_REPOSITORY: [&str; 2] = ["fatal: detected dubious ownership", "f
 /// committed under `.claude`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocalSettingsOrigin {
-    /// Committed to the repository, or in one that someone else owns: not the person's.
+    /// Committed to the repository: not the person's.
     Tracked,
+    /// In a repository that someone else owns, as far as git knows: not the person's.
+    OthersRepository,
     /// Git failed in another way the repository could cause (a damaged index): not the person's
     /// for now.
     Unsure,
@@ -43,19 +45,20 @@ pub fn local_settings_origin(code: Option<i32>, brings: bool, stderr: &str) -> L
         Some(0) => LocalSettingsOrigin::Untracked,
         _ if stderr.starts_with("fatal: not a git repository") => LocalSettingsOrigin::NoRepository,
         _ if PASSING_GIT_FAILURES.iter().any(|start| stderr.starts_with(start)) => LocalSettingsOrigin::Untracked,
-        _ if NOT_THEIR_REPOSITORY.iter().any(|start| stderr.starts_with(start)) => LocalSettingsOrigin::Tracked,
+        _ if NOT_THEIR_REPOSITORY.iter().any(|start| stderr.starts_with(start)) => LocalSettingsOrigin::OthersRepository,
         _ => LocalSettingsOrigin::Unsure,
     }
 }
 
 /// Whether the local settings may be passed to Claude Code and read for remembered rules.
 /// Outside a repository a shipped file would look just like the person's own, so there the
-/// file counts only when Kael wrote it as it is now (`written_by_jev`, asked only then).
-pub fn local_settings_trusted(origin: LocalSettingsOrigin, written_by_jev: impl FnOnce() -> bool) -> bool {
+/// file counts only once they said yes in Kael to something in it (`has_a_yes`, asked only then),
+/// and then no further than that yes goes.
+pub fn local_settings_trusted(origin: LocalSettingsOrigin, has_a_yes: impl FnOnce() -> bool) -> bool {
     match origin {
-        LocalSettingsOrigin::Tracked | LocalSettingsOrigin::Unsure => false,
+        LocalSettingsOrigin::Tracked | LocalSettingsOrigin::OthersRepository | LocalSettingsOrigin::Unsure => false,
         LocalSettingsOrigin::Untracked => true,
-        LocalSettingsOrigin::NoRepository | LocalSettingsOrigin::NoGit => written_by_jev(),
+        LocalSettingsOrigin::NoRepository | LocalSettingsOrigin::NoGit => has_a_yes(),
     }
 }
 
