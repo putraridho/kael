@@ -7,6 +7,7 @@ use crate::render::look::Look;
 use crate::render::picker::{Choice, Picker};
 use crate::render::Notice;
 use crate::repl::session::{Flow, Io, Repl};
+use kael_approval::application::extension_hooks::trust::project_settings_trusted;
 use kael_approval::domain::mode::Mode;
 use std::path::Path;
 
@@ -63,6 +64,27 @@ fn readers(file: &str) -> &'static str {
     }
 }
 
+/// Why the file that was opened is not saved: what it was `before` and is `now`.
+fn unsaved(before: Option<&[u8]>, now: Option<&[u8]>) -> Option<&'static str> {
+    match (before, now) {
+        (None, None) => Some("was not created."),
+        (Some(_), None) => Some("is gone."),
+        (before, now) => (before == now).then_some("is as it was."),
+    }
+}
+
+/// What is said of `file` once it is saved. Claude is started without what an untrusted project
+/// brings, its CLAUDE.md too, and from below it does not follow a CLAUDE.md that only points to
+/// AGENTS.md (seen with claude 2.1.358).
+fn saved(file: &str, trusted: bool) -> &'static str {
+    match (is_above(file), trusted) {
+        (true, true) => "saved.",
+        (false, true) => "saved; it counts from the next turn.",
+        (true, false) => "saved. Claude reads this project's CLAUDE.md only after /hooks trust.",
+        (false, false) => "saved; it counts from the next turn. Claude reads this project's CLAUDE.md only after /hooks trust.",
+    }
+}
+
 /// The choice for a project with the instructions `found`.
 fn choice(found: &str, lk: &Look) -> Picker {
     let mut detail = vec![
@@ -84,7 +106,7 @@ fn choice(found: &str, lk: &Look) -> Picker {
         enter: "choose".into(),
         esc: "close".into(),
         numbers: true,
-        printed_keys: keys(&[("/init edit", "by hand"), ("/init update", "with the AI")]),
+        printed_keys: keys(&[("/init edit", "by you"), ("/init update", "by AI")]),
         ..Picker::default()
     }
 }
@@ -112,9 +134,15 @@ impl Repl {
         let style = self.out_style();
         let path = self.engine.dir().join(file);
         self.console.out(&format!("  {}", style.dim(readers(file))));
+        let before = std::fs::read(&path).ok();
         match self.console.with_terminal(|| host::editor::edit_file(&path)) {
-            Ok(()) if path.is_file() => self.console.out(&format!("{} {file} saved; it counts from the next turn", Notice::Done.paint(style))),
-            Ok(()) => self.console.out(&format!("  {}", style.dim(&format!("{file} was not created.")))),
+            Ok(()) => {
+                let now = std::fs::read(&path).ok();
+                match unsaved(before.as_deref(), now.as_deref()) {
+                    Some(why) => self.console.out(&format!("  {}", style.dim(&format!("{file} {why}")))),
+                    None => self.console.out(&format!("{} {file} {}", Notice::Done.paint(style), saved(file, project_settings_trusted(self.engine.dir())))),
+                }
+            }
             Err(e) => self.console.out(&format!("{} {e}", Notice::Failed.paint(style))),
         }
     }
@@ -155,7 +183,7 @@ mod tests {
         ] {
             let picker = choice(found, &lk);
             let sheet = picker.printed(80, &lk);
-            for want in wants.into_iter().chain(["/init edit by hand   /init update with the AI", "docs/features.md"]) {
+            for want in wants.into_iter().chain(["/init edit by you   /init update by AI", "docs/features.md"]) {
                 assert!(sheet.contains(want), "{found} wants {want:?}:\n{sheet}");
             }
             assert!(!sheet.contains('…'), "every line fits:\n{sheet}");
@@ -168,6 +196,31 @@ mod tests {
     #[test]
     fn only_the_folders_own_file_is_said_to_be_brought_up_to_date() {
         assert!(readers("CLAUDE.md").contains("/init update") && !readers("../AGENTS.md").contains("/init update"));
+    }
+
+    #[test]
+    fn what_is_said_after_the_edit_is_what_happened() {
+        let (old, new) = (Some(&b"old"[..]), Some(&b"new"[..]));
+        let said = |before, now| unsaved(before, now).unwrap_or("saved");
+        assert_eq!([said(None, None), said(old, None), said(old, old), said(old, new), said(None, new)], ["was not created.", "is gone.", "is as it was.", "saved", "saved"]);
+        for (file, trusted, counts, tells) in [("AGENTS.md", true, true, false), ("CLAUDE.md", false, true, true), ("../AGENTS.md", true, false, false), ("../AGENTS.md", false, false, true)] {
+            let text = saved(file, trusted);
+            assert_eq!((text.contains("counts"), text.contains("/hooks trust")), (counts, tells), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_narrow_printed_choice_still_names_both_commands() {
+        let lk = Look::with(Style::off(), ColorDepth::TrueColor, crate::render::look::DARK);
+        let sheet = choice("AGENTS.md", &lk).printed(40, &lk);
+        assert!(sheet.contains("/init edit") && sheet.contains("/init update"), "{sheet}");
+    }
+
+    #[test]
+    fn help_finds_the_command_by_the_words_that_found_memory() {
+        for words in ["editor", "claude.md"] {
+            assert!(crate::views::learn::help_search(words, Style::off(), 80).contains("/init"), "{words}");
+        }
     }
 
     #[test]

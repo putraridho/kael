@@ -279,7 +279,7 @@ async fn init_opens_its_choice_when_typed_and_only_prints_it_when_it_waited() {
     assert!(matches!(heard.try_recv(), Ok(FrontMsg::Pick { .. })));
     r.repl.handle(crate::command::Command::Init(InitCmd::Waited), &mut io).await;
     let Ok(FrontMsg::Print(text)) = heard.try_recv() else { panic!("an open choice would take the keys of someone who types") };
-    assert!(text.contains("opens CLAUDE.md in your editor") && text.contains("/init update with the AI"), "{text}");
+    assert!(text.contains("opens CLAUDE.md in your editor") && text.contains("/init update by AI"), "{text}");
     assert!(heard.try_recv().is_err() && r.repl.log.turns().is_empty() && !r.dir.join(".kael").exists(), "nothing was sent or written");
 }
 

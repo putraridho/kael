@@ -124,7 +124,7 @@ fn init_offers_to_edit_or_update_the_instructions_there_are(w: &World) -> R {
     let seen = path_in(&w.pids, "edited.txt");
     let editor = write_editor(w, &format!("#!/bin/sh\nprintf \"%s\" \"$1\" > \"{seen}\"\n"))?;
     let piped = run_cli_with(w, &[&w.repo], None, Some("/init\n/quit\n"), 30)?;
-    if piped.code != 0 || !piped.stdout.contains("/init edit by hand   /init update with the AI") || asked_the_model(w) {
+    if piped.code != 0 || !piped.stdout.contains("/init edit by you   /init update by AI") || asked_the_model(w) {
         fail!("a pipe should only get the choice as text, exit {}:\n{}{}", piped.code, piped.stdout, piped.stderr);
     }
     expect_no_escapes("the piped choice", &piped.stdout)?;
