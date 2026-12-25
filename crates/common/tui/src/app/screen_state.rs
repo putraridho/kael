@@ -426,7 +426,7 @@ pub struct App {
     /// The pin or routing state, shown in the footer: `auto`, `codex`, `by tier`.
     pub route: String,
     pub ctx: CompleteCtx,
-    project: PathBuf,
+    pub(crate) project: PathBuf,
     /// The project folder as the header shows it: `~/Playground/kael`.
     pub place: String,
     tracked: Vec<String>,

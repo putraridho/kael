@@ -4,6 +4,10 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **`/init` now also edits the project's instructions, and `/memory` is gone.** In a folder without any, the AI writes `AGENTS.md`, as before. Where there is an `AGENTS.md`, `CLAUDE.md` or `GEMINI.md`, `/init` asks first: open them in your editor, or have the AI update them. Before, it sent them to the AI at once. `/init edit` and `/init update` skip the question.
+  - `/memory` is no longer in the menu or `/help`. Typed, it still opens this choice.
+  - Piped, `/init` prints the two commands to choose from, so a script that wants the AI to update existing instructions needs `/init update`.
+
 ## 1.71.0
 
 What a project brings along now waits for your yes, `/agents`, `/skill` and `/mcp` are one screen each, and a plan can build itself to the end.

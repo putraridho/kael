@@ -1,8 +1,9 @@
-//! Scenarios: the project commands (/clear, /compact, /context, /init, /memory, /review,
+//! Scenarios: the project commands (/clear, /compact, /context, /init, /review,
 //! /recipe, /extensions, /hooks, /team) and the removed ones. Each asserts what
 //! the command did, not just that it printed.
 
 use super::prelude::*;
+use super::screen::{full_screen, on_screen};
 use super::session_commands::write_editor;
 use std::collections::BTreeMap;
 
@@ -11,7 +12,9 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(compact_summarises_and_the_next_message_starts_from_the_summary),
     scenario!(context_shows_the_window_and_the_turns_so_far),
     scenario!(init_asks_the_model_to_write_agents_md),
-    scenario!(memory_opens_the_projects_instructions_in_the_editor),
+    scenario!(init_offers_to_edit_or_update_the_instructions_there_are),
+    scenario!(init_during_a_turn_opens_the_choice_and_only_the_update_waits),
+    scenario!(memory_opens_the_choice_of_init_and_a_pipe_starts_no_editor),
     scenario!(review_runs_in_plan_mode_on_the_uncommitted_changes),
     scenario!(recipe_lists_a_recipe_and_runs_one_turn_per_step),
     scenario!(extensions_lists_a_custom_command_and_runs_it),
@@ -110,28 +113,86 @@ fn init_asks_the_model_to_write_agents_md(w: &World) -> R {
     quit_with_ctrl_d(&mut p)
 }
 
-fn memory_opens_the_projects_instructions_in_the_editor(w: &World) -> R {
+fn asked_the_model(w: &World) -> bool {
+    std::path::Path::new(&path_in(&w.pids, "prompt.txt")).exists()
+}
+
+fn init_offers_to_edit_or_update_the_instructions_there_are(w: &World) -> R {
+    write(w, "AGENTS.md", "old rules\n")?;
+    write(w, "CLAUDE.md", "@AGENTS.md\n")?;
     let seen = path_in(&w.pids, "edited.txt");
     let editor = write_editor(w, &format!("#!/bin/sh\nprintf \"%s\" \"$1\" > \"{seen}\"\n"))?;
-    let mut p = started(w, "memory", Some(w.env(&[("EDITOR", Some(&editor))])))?;
+    let mut p = Pty::start(w, &[&w.repo], "init-choice", Some(w.env(&[("JEV_INLINE", None), ("EDITOR", Some(&editor))])), 100, 30)?;
+    p.expect("ask anything", 15, "the input")?;
+    p.send("/init\r")?;
+    on_screen(&mut p, "Have the AI update them", 10, "the choice")?;
+    if asked_the_model(w) {
+        fail!("nothing may go to a model before the person chose:\n{}", last_prompt(w)?);
+    }
+    p.send("\r")?;
+    on_screen(&mut p, "AGENTS.md saved", 10, "the first choice, the editor, done")?;
+    let opened = read(&seen)?;
+    if !opened.ends_with("/AGENTS.md") || asked_the_model(w) {
+        fail!("the first choice should only open AGENTS.md in the editor, opened {opened:?}");
+    }
+    p.send("/init\r")?;
+    on_screen(&mut p, "Have the AI update them", 10, "the choice again")?;
+    p.send("\x1b[B\r")?;
+    on_screen(&mut p, ANSWER, 20, "the model's answer")?;
+    let prompt = last_prompt(w)?;
+    if !prompt.contains("update it if it exists") {
+        fail!("the second choice should ask the model to update AGENTS.md:\n{prompt}");
+    }
+    p.send("\x15\x04")?;
+    match p.wait_exit(10)? {
+        0 => Ok(()),
+        code => fail!("Ctrl-D should quit with 0, got {code}"),
+    }
+}
+
+fn init_during_a_turn_opens_the_choice_and_only_the_update_waits(w: &World) -> R {
+    write(w, "CLAUDE.md", "old rules\n")?;
+    let mut p = full_screen(w, "init-during", 100, 30)?;
+    p.expect("ask anything", 15, "the input")?;
+    p.send("lingering work please\r")?;
+    p.expect("a.txt", 15, "the turn at work")?;
+    p.settle(0.5)?;
+    p.send("/init\r")?;
+    on_screen(&mut p, "writes AGENTS.md and points CLAUDE.md at it", 5, "the choice, while the turn works")?;
+    p.send("\x1b[B\r")?;
+    on_screen(&mut p, "/init update", 5, "the update, waiting for the turn")?;
+    if last_prompt(w)?.contains("project instructions file") {
+        fail!("the update should wait for the turn:\n{}", last_prompt(w)?);
+    }
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !last_prompt(w)?.contains("project instructions file") {
+        if Instant::now() > deadline {
+            fail!("the update should follow the turn:\n{}", p.tail());
+        }
+        p.settle(0.3)?;
+    }
+    Ok(())
+}
+
+fn memory_opens_the_choice_of_init_and_a_pipe_starts_no_editor(w: &World) -> R {
+    let mut p = started(w, "memory", None)?;
     p.send("/memory\r")?;
-    // Wait for what the editor wrote, not only its file: `>` creates the file before printf
-    // fills it, and a read in between saw it empty.
-    let written = || read(&seen).unwrap_or_default();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while written().is_empty() && Instant::now() < deadline {
-        p.pump(0.1)?;
-    }
-    let opened = written();
-    if opened.is_empty() {
-        fail!("the editor was never started:\n{}", p.tail());
-    }
-    let opened = opened.rsplit('/').next().unwrap_or("");
-    if !["AGENTS.md", "CLAUDE.md", "GEMINI.md"].contains(&opened) {
-        fail!("/memory should open the project's instructions file, opened {opened:?}");
-    }
+    p.expect("PROJECT INSTRUCTIONS", 10, "the choice")?;
+    p.expect("Write them yourself", 10, "for a project that has none yet")?;
     wait_prompt(&mut p, 10, "the prompt")?;
-    quit_with_ctrl_d(&mut p)
+    quit_with_ctrl_d(&mut p)?;
+    write(w, "AGENTS.md", "old rules\n")?;
+    let seen = path_in(&w.pids, "edited.txt");
+    let editor = write_editor(w, &format!("#!/bin/sh\ncat > \"{seen}\"\n"))?;
+    let r = run_cli_with(w, &[&w.repo], Some(w.env(&[("EDITOR", Some(&editor))])), Some("/init\n/memory\n/init edit\n/quit\n"), 30)?;
+    if r.code != 0 || r.stdout.matches("/init update").count() != 2 || !r.stdout.contains("an editor needs a terminal") {
+        fail!("a pipe should get the choice as text and no editor, exit {}:\n{}{}", r.code, r.stdout, r.stderr);
+    }
+    expect_no_escapes("the piped choice", &r.stdout)?;
+    if std::path::Path::new(&seen).exists() || asked_the_model(w) {
+        fail!("neither an editor nor a model may start:\n{}", r.stdout);
+    }
+    Ok(())
 }
 
 fn review_runs_in_plan_mode_on_the_uncommitted_changes(w: &World) -> R {

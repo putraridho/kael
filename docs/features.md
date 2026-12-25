@@ -57,8 +57,7 @@ not-yet-asserted proof).
 
 | Command | What it does | Proves it |
 |---|---|---|
-| `/init` | Write AGENTS.md for this project | `init_asks_the_model_to_write_agents_md` |
-| `/memory` | Edit the project's instructions | `memory_opens_the_projects_instructions_in_the_editor` |
+| `/init` | Write or edit the project's instructions | `init_asks_the_model_to_write_agents_md`, `init_offers_to_edit_or_update_the_instructions_there_are`, `init_during_a_turn_opens_the_choice_and_only_the_update_waits`, `memory_opens_the_choice_of_init_and_a_pipe_starts_no_editor` |
 | `/review` | Review uncommitted changes for bugs | `review_runs_in_plan_mode_on_the_uncommitted_changes` |
 | `/recipe` | Recipes: saved sequences of steps | `recipe_lists_a_recipe_and_runs_one_turn_per_step` |
 | `/skill` | Skills | `skill_starts_lists_shows_and_completes_a_skill`, `skill_writes_and_runs_a_skill_on_one_screen` |

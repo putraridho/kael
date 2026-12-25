@@ -14,7 +14,7 @@ impl App {
     /// `text`, sent while the session works (a turn, or a command that takes a while).
     pub fn while_working(&mut self, text: String) -> Vec<Action> {
         let cmd = crate::command::parse(&text);
-        match while_working(&cmd) {
+        match while_working(&cmd, &self.project) {
             WhileWorking::Queue if self.no_such_command(&cmd) => vec![Action::Explain(text)],
             WhileWorking::Queue => {
                 self.queue.push_back(text.clone());
@@ -29,7 +29,7 @@ impl App {
     /// `text`, which a copy of the session handed over: it needs the session itself.
     pub(super) fn handed_over(&mut self, text: String) -> Vec<Action> {
         let cmd = crate::command::parse(&text);
-        match while_working(&cmd) {
+        match while_working(&cmd, &self.project) {
             WhileWorking::Queue => self.while_working(text),
             _ => self.stop_first(&cmd, text),
         }
@@ -73,7 +73,7 @@ impl App {
 
     /// `text`, typed in the moment between a turn's end on the screen and the session's return.
     pub fn typed_while_ending(&mut self, text: String) {
-        self.stopping_all |= while_working(&crate::command::parse(&text)) == WhileWorking::StopFirst;
+        self.stopping_all |= while_working(&crate::command::parse(&text), &self.project) == WhileWorking::StopFirst;
         self.after_stop.push_back(text);
     }
 

@@ -6,6 +6,8 @@
 //! `/new` and `/clear` at once, `/resume`, `/fork`, `/undo`, `/rewind` and `/diff --review` once the copy
 //! found what they are to work on.
 
+use std::path::Path;
+
 use crate::command::Command;
 use crate::permissions_command::PermissionsCmd;
 use crate::repl::extended_commands::ExtCmd as TeamCmd;
@@ -29,12 +31,15 @@ pub enum WhileWorking {
 /// What `cmd`, typed while a turn works, does. A custom command, skill or recipe is
 /// [`Command::Unknown`] until the session looks it up: it is for the model, so it queues; the
 /// screen tells a typo apart first ([`WhileWorking::Screen`] then says so at once).
-pub fn while_working(cmd: &Command) -> WhileWorking {
+///
+/// `/init` asks the model only in a `project` that has no instructions yet; else it opens a choice.
+pub fn while_working(cmd: &Command, project: &Path) -> WhileWorking {
     use WhileWorking::{Now, Queue, Screen, StopFirst};
     match cmd {
         Command::Empty | Command::Quit | Command::Help | Command::Learn(_) | Command::Invalid(_) | Command::Copy => Screen,
         Command::Prompt(_) | Command::Shell(_) | Command::Note(_) | Command::Unknown { .. } => Queue,
-        Command::Compact(_) | Command::Init | Command::Review(_) => Queue,
+        Command::Compact(_) | Command::Review(_) => Queue,
+        Command::Init(cmd) if cmd.asks_the_model(project) => Queue,
         Command::Ext(ExtCmd::RunRecipe { .. } | ExtCmd::RunSkill { .. }) => Queue,
         Command::Project(ProjectCmd::Check { fix: true, .. }) => Queue,
         Command::New | Command::Clear => StopFirst,
@@ -76,14 +81,25 @@ mod tests {
     use crate::command::parse;
 
     fn typed(line: &str) -> WhileWorking {
-        while_working(&parse(line))
+        while_working(&parse(line), Path::new("/no such project"))
     }
 
     #[test]
     fn messages_skills_and_commands_that_ask_the_model_wait_for_the_turn() {
-        for line in ["fix the parser", "/compact keep the API", "/review", "/init", "/skill tidy src", "/recipe fix-tests", "/my-command arg", "!cargo test", "/project check test fix"] {
+        for line in ["fix the parser", "/compact keep the API", "/review", "/init", "/init update", "/skill tidy src", "/recipe fix-tests", "/my-command arg", "!cargo test", "/project check test fix"] {
             assert_eq!(typed(line), WhileWorking::Queue, "{line}");
         }
+    }
+
+    #[test]
+    fn init_waits_only_where_it_asks_the_model() {
+        let dir = kael_testkit::scratch_dir::unique_scratch_dir("init", "waits");
+        let init = parse("/init");
+        assert_eq!(while_working(&init, &dir), WhileWorking::Queue, "the model writes them");
+        std::fs::write(dir.join("CLAUDE.md"), "rules").unwrap();
+        assert_eq!(while_working(&init, &dir), WhileWorking::Now, "the person chooses first");
+        assert_eq!(while_working(&parse("/init update"), &dir), WhileWorking::Queue);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -98,7 +114,7 @@ mod tests {
 
     #[test]
     fn views_and_settings_run_at_once_and_only_settings_leave_a_mark() {
-        for line in ["/status", "/usage", "/model", "/effort", "/mode", "/settings", "/doctor", "/sessions", "/diff", "/diff --all", "/diff --review", "/undo", "/rewind 2", "/resume 2", "/fork", "/fork 2", "/export", "/providers refresh", "/resume", "/rewind", "/edit", "/memory", "/mcp", "/update"] {
+        for line in ["/status", "/usage", "/model", "/effort", "/mode", "/settings", "/doctor", "/sessions", "/diff", "/diff --all", "/diff --review", "/undo", "/rewind 2", "/resume 2", "/fork", "/fork 2", "/export", "/providers refresh", "/resume", "/rewind", "/edit", "/init edit", "/memory", "/mcp", "/update"] {
             assert_eq!(typed(line), WhileWorking::Now, "{line}");
         }
         for line in ["/model codex", "/effort high", "/mode plan", "/thinking on", "/provider off", "/failover paid-fallback off", "/rename parser fix", "/permissions allow Bash(ls:*)", "/providers codex off", "/project map", "/hooks trust"] {

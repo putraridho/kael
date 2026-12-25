@@ -238,7 +238,7 @@ impl Repl {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::{review_prompt, INIT_PROMPT};
+    use super::super::review_prompt;
 
     #[test]
     fn canned_prompts_say_what_to_do_and_take_a_focus() {
@@ -246,7 +246,6 @@ mod tests {
         assert!(review_prompt(Some("the parser")).ends_with("Focus on: the parser."));
         assert!(compact_prompt(Some("API"), &kael_session::domain::session::Sessions::new()).contains("Pay special attention to: API."));
         assert!(compact_note(" s \n").ends_with("not sent again):\n\ns"));
-        assert!(INIT_PROMPT.contains("AGENTS.md") && INIT_PROMPT.contains("`@AGENTS.md`"));
     }
 
     #[test]

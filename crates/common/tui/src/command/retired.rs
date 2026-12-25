@@ -12,6 +12,10 @@ const RETIRED: [(&str, &str); 3] = [
 /// does what it did, on the one screen.
 pub const AGENTS: [&str; 6] = ["/worker", "/workers", "/workflows", "/agentview", "/orchestration", "/orchestrate"];
 
+/// What opened the project's instructions in the editor. It is in no menu and no help any more:
+/// typing it opens the choice that `/init` has ([`crate::repl::session_cmds::instructions`]).
+pub const MEMORY: &str = "/memory";
+
 /// The line to run in place of `line` when its command has another name now: `/orchestrate off`
 /// is `/agents off`, `/worker w1` is `/agents w1`, and other words were only for the screens that
 /// are gone, except after `/orchestrate`, where they were always wrong.
@@ -32,7 +36,11 @@ pub fn renamed(line: &str) -> Option<String> {
 /// The command that took over the old name `typed` starts, for a menu that is asked for it.
 pub fn now_called(typed: &str) -> Option<&'static str> {
     let typed = typed.to_ascii_lowercase();
-    (typed.len() > 2 && AGENTS.iter().any(|name| name.starts_with(&typed))).then_some("/agents")
+    if typed.len() <= 2 {
+        return None;
+    }
+    let agents = AGENTS.iter().any(|name| name.starts_with(&typed)).then_some("/agents");
+    agents.or(MEMORY.starts_with(&typed).then_some("/init"))
 }
 
 /// What to do instead of the removed command `typed`; `None` for any other word.
@@ -74,6 +82,16 @@ mod tests {
             assert_eq!(renamed(other), None, "{other}");
         }
         assert_eq!((now_called("/"), now_called("/w"), now_called("/model")), (None, None, None));
+    }
+
+    #[test]
+    fn memory_opens_the_choice_of_init_and_asks_no_model_by_itself() {
+        use crate::repl::session_cmds::instructions::InitCmd;
+        for typed in ["/memory", "/Memory", "/memory now"] {
+            assert_eq!(parse(typed), Command::Init(InitCmd::Choose), "{typed}");
+        }
+        assert!(!crate::command_table::COMMANDS.iter().any(|c| c.name == MEMORY), "it is in no menu");
+        assert_eq!((now_called("/me"), now_called("/memory"), now_called("/m")), (Some("/init"), Some("/init"), None));
     }
 
     #[test]

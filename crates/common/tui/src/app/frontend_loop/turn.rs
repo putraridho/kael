@@ -63,9 +63,9 @@ pub(super) fn start_call_back(idle: &mut Option<(Repl, Stops)>, beside: &mut Bes
 
 /// Whether `cmd` may ask a model, and so hand work to workers that ask the person things: the
 /// conversation has to be known while it runs, also when it is the first line of one.
-fn may_start_a_turn(cmd: &commands::Command) -> bool {
+fn may_start_a_turn(cmd: &commands::Command, project: &std::path::Path) -> bool {
     use commands::Command as C;
-    matches!(cmd, C::Prompt(_) | C::Ext(_) | C::Init | C::Review(_) | C::Project(_) | C::Edit | C::Unknown { .. })
+    matches!(cmd, C::Init(init) if init.asks_the_model(project)) || matches!(cmd, C::Prompt(_) | C::Ext(_) | C::Review(_) | C::Project(_) | C::Edit | C::Unknown { .. })
 }
 
 /// Start running `line` on its own task, if the session is idle. The line is printed above
@@ -78,7 +78,7 @@ pub(super) fn start(idle: &mut Option<(Repl, Stops)>, beside: &mut Beside, line:
         app.session_name = repl.engine.name_from_first_message(line).map(String::from);
     }
     let cmd = commands::parse(line);
-    if may_start_a_turn(&cmd) {
+    if may_start_a_turn(&cmd, &app.project) {
         app.conversation = Some(repl.engine.start_conversation());
     }
     if matches!(cmd, commands::Command::New | commands::Command::Clear | commands::Command::Resume(Some(_)) | commands::Command::Fork(Some(_))) {
