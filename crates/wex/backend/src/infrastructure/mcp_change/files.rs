@@ -46,7 +46,7 @@ pub fn by_hand(provider: Provider, file: &Path, own: bool) -> Option<String> {
     }
     let text = match settings_text(file, own) {
         Ok(text) => text.filter(|text| !text.trim().is_empty())?,
-        Err(why) => return Some(why),
+        Err(why) => return Some(why.into()),
     };
     let as_json = |text: &str| serde_json::from_str::<Json>(text);
     match provider {

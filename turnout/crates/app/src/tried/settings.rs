@@ -1,6 +1,6 @@
 //! Settings, tried: its pages, the controls on them and the keys they hear.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use gpui::{point, px, Result};
@@ -59,7 +59,7 @@ impl AllowedPort for Files {
         self.kept.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    fn take_back(&self, folder: &str, what: &What) -> std::result::Result<(), String> {
+    fn take_back(&self, folder: &str, what: &What) -> std::result::Result<Option<PathBuf>, String> {
         if let Some(why) = &self.stuck {
             return Err(why.clone());
         }
@@ -67,13 +67,17 @@ impl AllowedPort for Files {
         for group in kept.iter_mut().filter(|g| g.takes_back() == Some(folder)) {
             group.what.retain(|w| w != what);
         }
-        Ok(())
+        Ok(match what {
+            What::Rule(_) => None,
+            What::Folder(dir) => Some(Path::new("/w").join(dir)),
+        })
     }
 
-    fn allow_again(&self, folder: &str, what: &What) -> std::result::Result<(), String> {
+    fn allow_again(&self, folder: &str, what: &What, was: Option<&Path>) -> std::result::Result<(), String> {
+        let back = was.map_or_else(|| what.clone(), |was| What::Folder(was.display().to_string()));
         let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
         for group in kept.iter_mut().filter(|g| g.takes_back() == Some(folder)) {
-            group.what.push(what.clone());
+            group.what.push(back.clone());
         }
         Ok(())
     }
@@ -96,7 +100,7 @@ impl AllowedPort for Files {
 
 fn group(place: Place, rules: &[&str]) -> Group {
     let what = rules.iter().map(|r| What::Rule((*r).into())).collect();
-    Group { place, file: "/w/repo/.claude/x.json".into(), what, counts: true, problem: None }
+    Group { place, file: "/w/repo/.claude/x.json".into(), what, counts: true, turned_up: false, problem: None }
 }
 
 /// Two rules for this folder and one for every folder, on the page.
@@ -169,6 +173,23 @@ fn a_folder_is_added_and_taken_out_for_the_folder_the_page_is_of() -> Result<()>
     add(&w)?;
     w.pass(100);
     assert_eq!(w.look(|w, _, _| w.prefs.allowed.not_added().map(str::to_owned))?.as_deref(), Some("the disk is full"));
+    Ok(())
+}
+
+#[test]
+fn undo_gives_back_the_folder_that_was_removed_and_its_old_row_goes() -> Result<()> {
+    let (w, _) = with_rules(None)?;
+    let gone = |w: &Tried| w.look(|w, _, _| format!("{:?}", w.prefs.allowed.gone()));
+    w.look(|w, _, cx| w.allow_folder("/w/repo".into(), "shared".into(), cx))?;
+    w.pass(100);
+    assert!(focus(&w, "take-back-2")?);
+    w.keys("enter")?;
+    w.pass(100);
+    assert_eq!(gone(&w)?, r#"[Folder("shared")]"#);
+    w.keys("enter")?;
+    w.pass(100);
+    assert!(rules(&w)?.contains(&r#"Folder("/w/shared")"#.to_owned()), "the one it was");
+    assert_eq!(gone(&w)?, "[]", "no row says removed any more");
     Ok(())
 }
 

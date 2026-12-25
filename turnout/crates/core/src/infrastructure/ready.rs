@@ -27,6 +27,19 @@ pub(super) fn providers(eng: &engine::Engine) -> Vec<Provider> {
         .collect()
 }
 
+/// Whether the program that `r` is about isn't on this computer.
+fn is_missing(r: &engine::ProviderReadiness) -> bool {
+    !r.ready && ["PATH", "no installed"].iter().any(|word| r.detail.contains(word))
+}
+
+/// Whether none of the AIs that read the settings of `program` is on this computer, as far as `eng`
+/// knows by now.
+pub(super) fn nobody_reads(eng: &engine::Engine, program: engine::workspace::McpProvider) -> bool {
+    let readers = engine::workspace::mcp_readers(program);
+    let known: Vec<_> = engine::provider_readiness(eng).into_iter().filter(|r| readers.contains(&r.provider)).collect();
+    !known.is_empty() && known.iter().all(is_missing)
+}
+
 /// How long after the very moment an AI hit its limit the engine tries it again, when the AI didn't
 /// say when that is over. What one does say is mostly in whole seconds, or further off.
 const GUESS_MS: u64 = 60 * 60 * 1000;
@@ -36,7 +49,7 @@ const GUESS_MS: u64 = 60 * 60 * 1000;
 fn provider(r: engine::ProviderReadiness, left_ms: Option<u64>, why_not: Option<String>, now_ms: u64) -> Provider {
     let id = r.provider.to_string();
     // One that isn't there at all has nothing to sign in to yet.
-    let missing = ["PATH", "no installed"].iter().any(|word| r.detail.contains(word));
+    let missing = is_missing(&r);
     let sign_in = engine::login_command(r.provider).filter(|_| !r.ready && !missing);
     let why_not = why_not.filter(|_| r.ready).map(|why| reason(&why));
     let back_ms = left_ms.map(|left| now_ms.saturating_add(left));
@@ -44,7 +57,7 @@ fn provider(r: engine::ProviderReadiness, left_ms: Option<u64>, why_not: Option<
     Provider {
         name: provider_name(&id),
         ready: r.ready && why_not.is_none(),
-        detail: match missing && !r.ready {
+        detail: match missing {
             // Some work by way of Claude Code, and are never installed themselves.
             true if r.detail.starts_with("needs ") => "needs Claude Code installed on this computer".to_owned(),
             true => "not installed on this computer".to_owned(),

@@ -35,7 +35,7 @@ pub fn waiting(project: &ProjectServers) -> Option<String> {
 
 /// What a provider goes without, why, and what to do about it.
 pub fn left_out(out: &KeptOut) -> String {
-    format!("{}: {}. {}.", out.without, visible(&out.why), out.fix)
+    format!("{}: {}. {}.", out.without, visible(&out.why.to_string()), out.fix)
 }
 
 /// A server's name and file, and under it what it runs, everything in its entry shown.
@@ -84,7 +84,7 @@ fn quoted(word: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kael_backend::infrastructure::mcp_project_servers::{Owner, ProjectFile};
+    use kael_backend::infrastructure::mcp_project_servers::{Owner, ProjectFile, Why};
     use serde_json::json;
 
     fn server(name: &str, approval: Approval) -> ProjectServer {
@@ -102,7 +102,7 @@ mod tests {
         assert_eq!(told(vec![server("db", Approval::Changed)]), ["this project's MCP server db changed since your yes, so it is off again: /mcp approve"]);
         let many = told(["a", "b", "c", "d", "e"].map(|n| server(n, Approval::Waiting)).to_vec());
         assert_eq!(many, ["this project comes with MCP servers, a, b, c and 2 more (extra tools for the model). They are off until you say yes: /mcp approve"]);
-        let out = KeptOut { without: "Codex runs without x".into(), why: "/p/.codex/config.toml is not valid TOML".into(), fix: "Fix the file and they come back" };
+        let out = KeptOut { without: "Codex runs without x".into(), why: Why::of(Path::new("/p/.codex/config.toml"), "is not valid TOML"), fix: "Fix the file and they come back" };
         let project = ProjectServers { kept_out: [(ProjectFile::Codex, out)].into(), ..Default::default() };
         assert_eq!(notices(&project, ""), ["Codex runs without x: /p/.codex/config.toml is not valid TOML. Fix the file and they come back."]);
     }

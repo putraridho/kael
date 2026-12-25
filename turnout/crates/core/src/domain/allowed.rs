@@ -34,6 +34,9 @@ pub struct Group {
     /// Whether the engine goes by the file. It leaves out one that may have come with somebody
     /// else's project.
     pub counts: bool,
+    /// Whether this is what doesn't count of a file that does otherwise: it turned up there since
+    /// Codex worked in the folder.
+    pub turned_up: bool,
     /// Why the file can't be read.
     pub problem: Option<String>,
 }
@@ -113,6 +116,7 @@ mod tests {
             file: String::new(),
             what: vec![What::Rule("Bash(ls:*)".into())],
             counts,
+            turned_up: false,
             problem: None,
         }
     }

@@ -11,7 +11,7 @@ use kael_shared::infrastructure::system_host::SystemHost;
 use serde_json::Value;
 
 use super::super::codex::codex_plan::codex_home;
-use super::{files, trust_keys, Approval, Entries, Owner, ProjectFile, ProjectServer, ProjectServers};
+use super::{files, trust_keys, Approval, Entries, Owner, ProjectFile, ProjectServer, ProjectServers, Why};
 
 /// For the thread's `config`.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -170,7 +170,7 @@ pub(super) fn merge(far: &mut Value, near: Value) {
     }
 }
 
-type Found = Option<(String, &'static str)>;
+type Found = Option<(Why, &'static str)>;
 
 /// Why a project's entry cannot be held back by one of the same name in the thread's config: it
 /// sets something the person's own entry (or Kael's) does not, which would stay.
@@ -181,7 +181,8 @@ pub(super) fn cannot_be_replaced(server: &ProjectServer, person: &toml::Table) -
         Owner::Person if sets_more(&server.entry, &own()) => "a server of yours",
         Owner::Person => return None,
     };
-    Some((format!("{} has a server {}, which is also the name of {whose}", server.folder.join(server.file.name()).display(), server.name), "Rename one of them"))
+    let file = server.folder.join(server.file.name());
+    Some((Why::new(format!("{{}} has a server {{}}, which is also the name of {whose}"), [&file.display(), &server.name]), "Rename one of them"))
 }
 
 /// Settings that change when a server is used, not what it runs or may do without a question.
@@ -204,7 +205,7 @@ const FIX_ROLE: &str = "Move its servers to .codex/config.toml, then /mcp approv
 pub(super) fn servers_besides(folder: &Path, config: &toml::Table) -> Found {
     let codex = folder.join(".codex");
     if config.iter().any(|(key, value)| key != "mcp_servers" && names_servers(value)) {
-        return Some((format!("{} brings MCP servers outside mcp_servers", codex.join("config.toml").display()), FIX_ROLE));
+        return Some((Why::of(&codex.join("config.toml"), "brings MCP servers outside mcp_servers"), FIX_ROLE));
     }
     let mut roles = match files::below(&codex.join("agents"), ".toml") {
         Ok(found) => found,
@@ -215,15 +216,15 @@ pub(super) fn servers_besides(folder: &Path, config: &toml::Table) -> Found {
         let path = codex.join(file);
         let plain = !file.starts_with('~') && Path::new(file).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir | Component::ParentDir));
         if !(plain && path.is_file() && files::real(&path).starts_with(files::real(folder))) {
-            return Some((format!("a role in {} is in a file outside the project or missing ({file})", codex.join("config.toml").display()), "Put the file into the project"));
+            return Some((Why::new("a role in {} is in a file outside the project or missing ({})", [&codex.join("config.toml").display(), &file]), "Put the file into the project"));
         }
         roles.push(path);
     }
     roles.into_iter().find_map(|file| {
-        let role = files::text(&file).and_then(|text| text.unwrap_or_default().parse::<toml::Table>().map_err(|_| format!("{} is not valid TOML", file.display())));
+        let role = files::text(&file).and_then(|text| text.unwrap_or_default().parse::<toml::Table>().map_err(|_| Why::of(&file, "is not valid TOML")));
         match role {
             Err(why) => Some((why, super::FIX_FILE)),
-            Ok(role) => names_servers(&toml::Value::Table(role)).then(|| (format!("the role {} brings MCP servers of its own", file.display()), FIX_ROLE)),
+            Ok(role) => names_servers(&toml::Value::Table(role)).then(|| (Why::new("the role {} brings MCP servers of its own", [&file.display()]), FIX_ROLE)),
         }
     })
 }

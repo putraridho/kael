@@ -8,10 +8,10 @@ use kael_shared::domain::sha256;
 use kael_shared::infrastructure::private_file;
 use serde_json::Value;
 
-use super::{files, folder_keys, repository_keys, Approval, Entries, KeptOut, ProjectFile, ProjectServers};
+use super::{files, folder_keys, repository_keys, Approval, Entries, KeptOut, ProjectFile, ProjectServers, Why};
 
 /// Why something may bring servers of its own, and what the person can do about it.
-type Found = Option<(String, &'static str)>;
+type Found = Option<(Why, &'static str)>;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ForClaude {
@@ -188,7 +188,7 @@ fn agent_in(agents: &Path) -> Found {
     };
     files.iter().find_map(|agent| match files::text(agent) {
         Err(why) => unclear(why),
-        Ok(text) => text.is_some_and(|t| agent_may_have_servers(&t)).then(|| (format!("the agent {} may bring MCP servers of its own", agent.display()), "If it has some, move them to .mcp.json, then /mcp approve")),
+        Ok(text) => text.is_some_and(|t| agent_may_have_servers(&t)).then(|| (Why::new("the agent {} may bring MCP servers of its own", [&agent.display()]), "If it has some, move them to .mcp.json, then /mcp approve")),
     })
 }
 
@@ -233,18 +233,17 @@ fn unescaped(text: &str) -> String {
 
 fn plugin_in(skills: &Path) -> Found {
     let plugin = std::fs::read_dir(skills).into_iter().flatten().flatten().find(|skill| skill.path().join(".claude-plugin").exists())?;
-    Some((format!("{} is a plugin, which can bring MCP servers", plugin.path().display()), "To use its servers, install the plugin yourself"))
+    Some((Why::of(&plugin.path(), "is a plugin, which can bring MCP servers"), "To use its servers, install the plugin yourself"))
 }
 
 fn plugins_turned_on(settings: &Path, own: &OwnPlugins) -> Found {
-    let place = settings.display();
     match files::text(settings) {
         Ok(None) => None,
         Ok(Some(text)) => match brought_plugin(&text, own) {
-            Err(()) => Some((format!("{place} is not valid JSON"), super::FIX_FILE)),
+            Err(()) => Some((Why::of(settings, "is not valid JSON"), super::FIX_FILE)),
             Ok(None) => None,
-            Ok(Some(Brought::Plugin(plugin))) => Some((format!("{place} turns on the plugin {plugin}, which can bring MCP servers"), "If you want that plugin, turn it on for yourself: claude plugin install")),
-            Ok(Some(Brought::Marketplace(name))) => Some((format!("{place} has a plugin marketplace of its own called {name}, which can bring MCP servers"), "Remove it there to get them back")),
+            Ok(Some(Brought::Plugin(plugin))) => Some((Why::new("{} turns on the plugin {}, which can bring MCP servers", [&settings.display(), &plugin]), "If you want that plugin, turn it on for yourself: claude plugin install")),
+            Ok(Some(Brought::Marketplace(name))) => Some((Why::new("{} has a plugin marketplace of its own called {}, which can bring MCP servers", [&settings.display(), &name]), "Remove it there to get them back")),
         },
         Err(why) => Some((why, super::FIX_FILE)),
     }
@@ -307,7 +306,7 @@ mod tests {
 
     #[test]
     fn a_file_that_cannot_be_read_says_what_it_costs() {
-        let out = KeptOut { without: "some".into(), why: "x is not valid JSON".into(), fix: "Fix it" };
+        let out = KeptOut { without: "some".into(), why: Why::of(Path::new("x"), "is not valid JSON"), fix: "Fix it" };
         let project = ProjectServers { kept_out: [(ProjectFile::Shared, out.clone())].into(), ..Default::default() };
         let left = |reads_settings| left_out(&project, Path::new("/nowhere"), &[], reads_settings).unwrap();
         assert_eq!((left(false), left(true)), (out.clone(), KeptOut { without: WITHOUT.into(), ..out }), "Claude Code only reads the file with the project's settings");
@@ -321,8 +320,12 @@ mod tests {
         std::fs::write(added.join(".claude/settings.local.json"), r#"{"enabledPlugins":{"nobody@has":true}}"#).unwrap();
         for reads_settings in [true, false] {
             let out = left_out(&ProjectServers::default(), Path::new("/nowhere"), std::slice::from_ref(&added), reads_settings).unwrap();
-            assert!(out.without == WITHOUT && out.why.contains("the plugin nobody@has"), "{out:?}");
+            assert!(out.without == WITHOUT && out.why.to_string().contains("the plugin nobody@has"), "{out:?}");
         }
+        std::fs::write(added.join(".claude/settings.json"), r#"{"extraKnownMarketplaces":{"m":{"source":"./m"}}}"#).unwrap();
+        let own = OwnPlugins { on: json!({"p@m": true}), ..OwnPlugins::default() };
+        let (why, _) = plugins_turned_on(&added.join(".claude/settings.json"), &own).unwrap();
+        assert!(why.with(|name| format!("<{name}>")).to_string().ends_with("settings.json> has a plugin marketplace of its own called <m>, which can bring MCP servers"), "{why}");
         let _ = std::fs::remove_dir_all(&added);
     }
 }

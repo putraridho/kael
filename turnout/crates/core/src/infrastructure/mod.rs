@@ -15,10 +15,13 @@ pub mod plan;
 mod mode_news;
 mod plainly;
 pub mod prefs;
+pub mod quoted;
 mod ready;
 pub mod rules;
 pub mod shell;
 pub mod spending;
+#[cfg(all(test, unix))]
+mod stand_in;
 pub mod system_motion;
 pub mod team;
 mod waiting;

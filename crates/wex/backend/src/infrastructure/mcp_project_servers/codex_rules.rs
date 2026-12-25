@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use kael_shared::domain::sha256;
 
 use super::approvals::Approvals;
-use super::{files, key_of, Approval};
+use super::{files, key_of, Approval, Why};
 
 /// Where a folder has them.
 const PLACE: &str = ".codex/rules";
@@ -49,14 +49,14 @@ impl CodexRules {
 }
 
 /// The rules in `folder`'s own `.codex/rules`; `Err` when it cannot be told what they are.
-pub(super) fn in_folder(folder: &Path, approvals: &Approvals) -> Result<Vec<CodexRules>, String> {
+pub(super) fn in_folder(folder: &Path, approvals: &Approvals) -> Result<Vec<CodexRules>, Why> {
     let place = folder.join(PLACE);
     let mut found = Vec::new();
     for path in files::below(&place, ".rules")? {
         let Some(name) = path.strip_prefix(&place).ok().and_then(Path::to_str) else {
-            return Err(format!("{} has a name that cannot be read", path.display()));
+            return Err(Why::of(&path, "has a name that cannot be read"));
         };
-        let text = files::text(&path)?.ok_or_else(|| format!("{} cannot be read", path.display()))?;
+        let text = files::text(&path)?.ok_or_else(|| Why::of(&path, "cannot be read"))?;
         let mut rules = CodexRules { folder: folder.to_path_buf(), name: name.to_string(), text, approval: Approval::Waiting };
         rules.approval = approvals.of_rules(&rules);
         found.push(rules);
@@ -67,11 +67,11 @@ pub(super) fn in_folder(folder: &Path, approvals: &Approvals) -> Result<Vec<Code
 }
 
 /// Why Codex may not read the project with `rules` as they are, if one has no yes.
-pub(super) fn wait(rules: &[CodexRules]) -> Option<(String, &'static str)> {
+pub(super) fn wait(rules: &[CodexRules]) -> Option<(Why, &'static str)> {
     let waiting: Vec<&CodexRules> = rules.iter().filter(|r| r.approval != Approval::Approved).collect();
     let first = waiting.first()?;
     let more = if waiting.len() > 1 { format!(" and {} more", waiting.len() - 1) } else { String::new() };
     let changed = if waiting.iter().all(|r| r.approval == Approval::Changed) { " changed since your yes and" } else { "" };
-    let why = format!("{}{more}{changed} can let commands run outside Codex's sandbox without asking you", first.path().display());
+    let why = Why::new(format!("{{}}{more}{changed} can let commands run outside Codex's sandbox without asking you"), [&first.path().display()]);
     Some((why, "In Kael, /hooks shows what is in there, and /hooks trust says yes to it, to this project's hooks and to its Claude settings"))
 }

@@ -19,6 +19,7 @@ mod codex_rules;
 mod files;
 mod for_claude;
 mod for_codex;
+mod why;
 
 pub(super) use approvals::forget_from;
 pub use approvals::{approve, approve_by, approve_rules, forget, forget_by};
@@ -27,6 +28,7 @@ pub use codex_rules::CodexRules;
 pub(super) use for_claude::{claude_home, own_config_file as claude_config_file, scopes_of as claude_scopes};
 pub use for_claude::{for_claude, ForClaude};
 pub use for_codex::{for_codex, writable_roots, ForCodex, WritableRoots};
+pub use why::Why;
 
 /// The file a project server is written in, which decides who reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -85,7 +87,7 @@ pub enum Owner {
 pub struct KeptOut {
     /// What is missing: `Codex runs without …`.
     pub without: String,
-    pub why: String,
+    pub why: Why,
     /// What the person can do about it.
     pub fix: &'static str,
 }
@@ -170,7 +172,7 @@ impl ProjectServers {
     }
 
     /// `why` and what to do about it; the first reason stands.
-    fn keep_out(&mut self, file: ProjectFile, why: Option<(String, &'static str)>) {
+    fn keep_out(&mut self, file: ProjectFile, why: Option<(Why, &'static str)>) {
         let without = match file {
             ProjectFile::Shared => "Claude runs without some of this project's MCP servers",
             ProjectFile::Codex => "Codex runs without this project's .codex settings and AGENTS.md",
@@ -248,7 +250,7 @@ fn read_shared(found: &mut ProjectServers, dir: &Path, approvals: &Approvals, pe
         let path = folder.join(file.name());
         let entries = match files::text(&path) {
             Ok(None) => continue,
-            Ok(Some(text)) => shared_entries(&text).map_err(|why| format!("{} {why}", path.display())),
+            Ok(Some(text)) => shared_entries(&text).map_err(|why| Why::of(&path, why)),
             Err(why) => Err(why),
         };
         let entries = match entries {
@@ -293,10 +295,10 @@ fn read_codex(found: &mut ProjectServers, dir: &Path, approvals: &Approvals, per
             Err(why) => found.keep_out(file, Some((why, FIX_FILE))),
         }
         let path = folder.join(file.name());
-        let config = files::text(&path).and_then(|text| text.unwrap_or_default().parse::<toml::Table>().map_err(|_| format!("{} is not valid TOML", path.display())));
+        let config = files::text(&path).and_then(|text| text.unwrap_or_default().parse::<toml::Table>().map_err(|_| Why::of(&path, "is not valid TOML")));
         let entries = config.and_then(|config| {
             found.keep_out(file, for_codex::servers_besides(folder, &config));
-            codex_entries(&config).map_err(|why| format!("{} {why}", path.display()))
+            codex_entries(&config).map_err(|why| Why::of(&path, why))
         });
         match entries {
             Err(why) => found.keep_out(file, Some((why, FIX_FILE))),

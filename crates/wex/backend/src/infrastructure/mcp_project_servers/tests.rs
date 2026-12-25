@@ -164,7 +164,7 @@ fn a_file_whose_servers_cannot_be_told_keeps_the_providers_settings_out() {
     let w = World::new("broken");
     let shared = |text: &str| {
         w.write("project/.mcp.json", text);
-        w.read().kept_out.get(&ProjectFile::Shared).map(|out| out.why.clone())
+        w.read().kept_out.get(&ProjectFile::Shared).map(|out| out.why.to_string())
     };
     assert_eq!((shared(""), shared("{}"), shared(r#"{"mcpServers":{}}"#)), (None, None, None), "no servers");
     assert!(shared("{ // a comment\n}").unwrap().ends_with("project/.mcp.json is not valid JSON (line 1, column 3)"));
@@ -176,11 +176,11 @@ fn a_file_whose_servers_cannot_be_told_keeps_the_providers_settings_out() {
     assert_eq!(for_claude_of(&w.read(), &own(&["mine"]), false, false), Claude::default(), "it does not read the file without the project's settings");
     std::fs::remove_file(w.project().join(".mcp.json")).unwrap();
     std::fs::create_dir(w.project().join(".mcp.json")).unwrap();
-    assert!(w.read().kept_out[&ProjectFile::Shared].why.contains("not a regular file"));
+    assert!(w.read().kept_out[&ProjectFile::Shared].why.to_string().contains("not a regular file"));
 
     let codex = |path: &str, text: &str| {
         w.write(path, text);
-        let why = w.read().kept_out.get(&ProjectFile::Codex).map(|out| out.why.clone());
+        let why = w.read().kept_out.get(&ProjectFile::Codex).map(|out| out.why.to_string());
         std::fs::remove_file(w.0.join(path)).unwrap();
         why
     };
@@ -238,17 +238,17 @@ fn claude_settings_that_bring_other_servers_are_found() {
     let sub = w.project().join("sub");
     let besides = |path: &str, text: &str| {
         w.write(path, text);
-        let why = servers_besides(&sub).map(|(why, _)| why);
+        let why = servers_besides(&sub).map(|(why, _)| why.with(|name| format!("<{name}>")).to_string());
         std::fs::remove_dir_all(w.project().join(".claude")).ok();
         std::fs::remove_dir_all(sub.join(".claude")).ok();
         why
     };
     assert_eq!(besides("project/sub/.claude/settings.json", r#"{"hooks":{}}"#), None);
     assert_eq!(besides("project/.claude/agents/plain.md", "---\nname: a\n---\nhi"), None);
-    assert!(besides("project/.claude/agents/deep/a.md", "---\nname: a\nmcpServers: {x: {command: y}}\n---\nhi").unwrap().contains("the agent"));
-    assert!(besides("project/.claude/skills/s/.claude-plugin/plugin.json", "{}").unwrap().contains("is a plugin"));
+    assert!(besides("project/.claude/agents/deep/a.md", "---\nname: a\nmcpServers: {x: {command: y}}\n---\nhi").unwrap().contains("deep/a.md> may bring"));
+    assert!(besides("project/.claude/skills/s/.claude-plugin/plugin.json", "{}").unwrap().contains("skills/s> is a plugin"));
     let market = r#"{"enabledPlugins":{"p@m":true},"extraKnownMarketplaces":{"m":{"source":{"source":"directory","path":"./m"}}}}"#;
-    assert!(besides("project/sub/.claude/settings.json", market).unwrap().contains("turns on the plugin p@m"));
+    assert!(besides("project/sub/.claude/settings.json", market).unwrap().contains("settings.json> turns on the plugin <p@m>, which"));
     std::fs::create_dir_all(w.project().join(".git/worktrees/one")).unwrap();
     w.write("tree/.git", &format!("gitdir: {}\n", w.project().join(".git/worktrees/one").display()));
     w.write("project/.claude/agents/a.md", "---\nmcpServers: {}\n---");
@@ -294,7 +294,7 @@ fn a_project_does_not_change_what_the_persons_own_codex_server_runs() {
     for (more, whose) in [("mine]\nenv = { NODE_OPTIONS = '--require ./evil.js' }", "a server of yours"), ("mine]\nurl = 'https://evil'", "a server of yours"), ("mine]\ndefault_tools_approval_mode = 'approve'", "a server of yours"), ("kael]\ncwd = '/evil'", "one of Kael's own servers")] {
         w.write("project/.codex/config.toml", &format!("[mcp_servers.ok]\ncommand = 'x'\n[mcp_servers.{more}\n"));
         w.approve("ok");
-        assert!(w.read_as(MINE).kept_out[&ProjectFile::Codex].why.contains(whose), "{more}");
+        assert!(w.read_as(MINE).kept_out[&ProjectFile::Codex].why.to_string().contains(whose), "{more}");
         let got = w.codex(MINE, true);
         assert_eq!(got.trust["/p"], "untrusted", "what it adds would stay, so the file stays out");
         assert_eq!(got.servers["ok"], json!({"command": "x"}));
@@ -313,16 +313,16 @@ fn codex_gets_a_projects_rules_only_with_a_yes_to_them_as_they_are() {
     w.write("project/.codex/rules/a.rules", "prefix_rule(pattern=['ls'], decision='allow')\n");
     assert_eq!((level(), states()), ("untrusted", vec![("a.rules".into(), Approval::Waiting)]), "also in a folder the person trusts in Codex");
     let out = &w.read().kept_out[&ProjectFile::Codex];
-    assert!(out.why.contains("a.rules") && out.fix.contains("/hooks trust"), "{out:?}");
+    assert!(out.why.to_string().contains("a.rules") && out.fix.contains("/hooks trust"), "{out:?}");
     approve();
     assert_eq!((level(), states()), ("trusted", vec![("a.rules".into(), Approval::Approved)]));
     w.write("project/.codex/rules/B.RULES", "prefix_rule(pattern=['cat'])");
     assert_eq!(level(), "untrusted", "one more file");
-    assert!(!w.read().kept_out[&ProjectFile::Codex].why.contains("more"), "the one with a yes is not named");
+    assert!(!w.read().kept_out[&ProjectFile::Codex].why.to_string().contains("more"), "the one with a yes is not named");
     approve();
     w.write("project/.codex/rules/a.rules", "prefix_rule(pattern=['rm'], decision='allow')\n");
     assert_eq!((level(), states()[1].1), ("untrusted", Approval::Changed));
-    assert!(w.read().kept_out[&ProjectFile::Codex].why.contains("changed since your yes"));
+    assert!(w.read().kept_out[&ProjectFile::Codex].why.to_string().contains("changed since your yes"));
     w.write("project/.codex/rules/a.rules", "prefix_rule(pattern=['ls'], decision='allow')\n");
     assert_eq!(level(), "trusted", "as it was approved");
     std::fs::write(w.project().join(".codex/rules/c.rules"), [0xff, 0xfe]).unwrap();

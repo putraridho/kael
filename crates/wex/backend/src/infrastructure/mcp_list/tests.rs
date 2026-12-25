@@ -108,8 +108,8 @@ fn a_file_that_cannot_be_read_is_named_and_stops_nothing() {
     let large = read_from(&Sources::default(), &ProjectServers::default(), &dir, None, false);
     let _ = std::fs::remove_dir_all(&home);
     assert!(read.servers.is_empty());
-    assert!(large.unread[0].contains("larger than 64 KB"), "a repo's file cannot slow Kael down: {:?}", large.unread);
-    assert_eq!(read.unread, ["~/claude.json is not valid JSON", "~/codex.toml is not valid TOML", ".agents/mcp_config.json is not valid JSON", ".grok/config.toml is not a regular file", "~/grok/config.toml is not valid TOML"]);
+    assert!(large.unread[0].to_string().contains("larger than 64 KB"), "a repo's file cannot slow Kael down: {:?}", large.unread);
+    assert_eq!(read.unread.iter().map(ToString::to_string).collect::<Vec<_>>(), ["~/claude.json is not valid JSON", "~/codex.toml is not valid TOML", ".agents/mcp_config.json is not valid JSON", ".grok/config.toml is not a regular file", "~/grok/config.toml is not valid TOML"]);
 }
 
 #[test]
@@ -133,7 +133,7 @@ fn groks_project_servers_are_found_from_a_folder_below_and_take_the_place_of_you
 
 #[test]
 fn what_claude_goes_without_is_not_shown_as_there() {
-    let out = |without: &str| ProjectServers { kept_out: [(ProjectFile::Shared, KeptOut { without: without.into(), why: String::new(), fix: "" })].into(), ..Default::default() };
+    let out = |without: &str| ProjectServers { kept_out: [(ProjectFile::Shared, KeptOut { without: without.into(), why: Default::default(), fix: "" })].into(), ..Default::default() };
     let (home, dir) = home("left-out", &[("claude.json", r#"{"claudeAiMcpEverConnected": ["claude.ai Mail"]}"#)]);
     let sources = || Sources { claude: home.join("claude.json"), plugins: vec![("plugin:pw:pw".into(), json!({"command": "npx", "args": ["--port", 80]}))], ..Default::default() };
     let shown = |project: &ProjectServers| read_from(&sources(), project, &dir, None, false);

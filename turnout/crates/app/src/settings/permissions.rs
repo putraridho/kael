@@ -11,10 +11,11 @@ use turnout_core::domain::allowed::{others, Group, Place, What};
 use turnout_core::domain::limit::Limit;
 use turnout_core::domain::settings::Setting;
 use turnout_core::infrastructure::allowed::{local_only, LocalOnly, SettingsFiles};
+use turnout_core::infrastructure::quoted::{code, short};
 use turnout_core::infrastructure::rules::rule_words;
 
 use super::dropdown::Drop;
-use super::parts::{failure, group as card_of, padded, row, says, small};
+use super::parts::{failure, group as card_of, marked, padded, row, says, small};
 use super::read::Read;
 use crate::sessions::{folder_name, tilde};
 use crate::theme::{face, Palette, Type};
@@ -45,8 +46,8 @@ pub(crate) struct AllowedView {
     /// What the folder's own file has allowed on this visit, in the order it was first seen: a row
     /// stays where it is, so that nothing comes under the pointer in its place.
     rows: Vec<What>,
-    /// The ones of them that were taken back here.
-    gone: Vec<What>,
+    /// The ones of them that were taken back here, a folder with the one it was then.
+    gone: Vec<(What, Option<PathBuf>)>,
 }
 
 /// A test's window reads none of the files of who runs it, but those the test gives it.
@@ -82,6 +83,12 @@ impl AllowedView {
         self.failed.as_ref().map(|(_, why)| why.as_str())
     }
 
+    /// What shows as removed.
+    #[cfg(test)]
+    pub(crate) fn gone(&self) -> Vec<&What> {
+        self.gone.iter().map(|(what, _)| what).collect()
+    }
+
     #[cfg(test)]
     pub(crate) fn not_added(&self) -> Option<&str> {
         self.not_added.as_deref()
@@ -96,24 +103,22 @@ fn is_of(group: &Group, folder: &str) -> bool {
 /// What the row of `what` says: the rule itself, when there are no plainer words for it.
 fn words(what: &What) -> String {
     match what {
-        What::Rule(rule) => rule_words(rule),
-        What::Folder(folder) => tilde(folder),
+        What::Rule(rule) => short(&rule_words(rule)),
+        What::Folder(folder) => short(&tilde(folder)),
     }
 }
 
-/// Where a group is kept, and what to know about it.
+/// Where a group is kept, and what to know about it, with its file as code: a project picks the
+/// names of its folders.
 fn about(group: &Group) -> (String, String) {
-    let file = tilde(&group.file);
+    let file = code(&tilde(&group.file));
     match &group.place {
         Place::Folder(folder) if group.counts => {
             (folder_name(folder).to_owned(), format!("Only in this folder. Kept in {file}."))
         }
         Place::Folder(_) => (
-            "In this folder's file, and not used".to_owned(),
-            match group.what.iter().any(|what| matches!(what, What::Folder(_))) {
-                true => format!("The AI doesn't get these: {file} came with the project, or another program changed it. To let it use one of the folders, add that folder above, or type /permissions dir and the folder in the terminal. To take one out, edit that file."),
-                false => format!("These don't count: {file} came with the project, or another program changed it. To take one out, edit that file."),
-            },
+            "In a file of this project, and not used".to_owned(),
+            format!("Kael can't tell whether you put these in {file}: it came with the project, or something other than Kael changed it.{} To take one out, edit that file.", how_to_say_yes(group)),
         ),
         Place::Project(folder) if group.counts => (
             format!("{}, for everyone who works on it", folder_name(folder)),
@@ -132,6 +137,18 @@ fn about(group: &Group) -> (String, String) {
             format!("Kept in KAEL_ALLOWED_TOOLS, in {file} or your shell. To take one out, change it there and start Turnout again."),
         ),
     }
+}
+
+/// How the person says yes to what Kael leaves out of `group`.
+fn how_to_say_yes(group: &Group) -> String {
+    let (folders, rules): (Vec<_>, Vec<_>) = group.what.iter().partition(|what| matches!(what, What::Folder(_)));
+    let folders = if folders.is_empty() { "" } else { " To let the AI use one of the folders, add that folder above, or type `/permissions dir` and the folder in the terminal." };
+    let rules = match (rules.is_empty(), group.turned_up) {
+        (true, _) => "",
+        (_, true) => " To say yes to one rule, type `/permissions allow` and the rule in the terminal. There, `/hooks` shows all of them, and `/hooks trust` says yes to them, to this project's hooks and to its Claude settings.",
+        (_, false) => " The rules change nothing for now: the AI asks as it does without them, and you can say yes when it does.",
+    };
+    format!("{folders}{rules}")
 }
 
 impl Workspace {
@@ -167,7 +184,7 @@ impl Workspace {
                 if !view.rows.contains(what) {
                     view.rows.push(what.clone());
                 }
-                view.gone.retain(|gone| gone != what);
+                view.gone.retain(|(gone, _)| gone != what);
             }
         };
         Read::ask_then(|w| &mut w.prefs.allowed.seen, read, news, self, cx);
@@ -190,13 +207,14 @@ impl Workspace {
         if view.taking.is_some() {
             return;
         }
+        let was = view.gone.iter().find(|(gone, _)| *gone == what).and_then(|(_, was)| was.clone());
         let taking = (folder, what);
         view.taking = Some(taking.clone());
         view.failed = None;
         let (files, (of, what)) = (view.files.clone(), taking.clone());
         let done = cx.background_executor().spawn(async move {
             match again {
-                true => files.allow_again(&of, &what),
+                true => files.allow_again(&of, &what, was.as_deref()).map(|()| None),
                 false => files.take_back(&of, &what),
             }
         });
@@ -207,10 +225,10 @@ impl Workspace {
                 let view = &mut this.prefs.allowed;
                 view.taking = None;
                 match done {
-                    Ok(()) if same && !again => view.gone.push(taking.1),
+                    Ok(was) if same && !again => view.gone.push((taking.1, was)),
                     // One written from the project comes back by its whole path, as a new row.
-                    Ok(()) if same => view.gone.retain(|gone| *gone != taking.1),
-                    Ok(()) => {}
+                    Ok(_) if same => view.gone.retain(|(gone, _)| *gone != taking.1),
+                    Ok(_) => {}
                     Err(why) => view.failed = Some((taking, why)),
                 }
                 this.read_allowed(cx);
@@ -278,12 +296,12 @@ impl Workspace {
         };
         let of = self.permissions_of();
         let mine = seen.groups.iter().find(|group| is_of(group, of) && group.counts);
-        let kept = mine.map_or_else(String::new, |group| format!(" They are kept in {}.", tilde(&group.file)));
+        let kept = mine.map_or_else(String::new, |group| format!(" They are kept in {}.", code(&tilde(&group.file))));
         let (mut rules, mut folders) = (Vec::new(), Vec::new());
         let has = |what: &What| mine.is_some_and(|group| group.what.contains(what));
         for (i, what) in self.prefs.allowed.rows.iter().enumerate() {
             let gone = !has(what);
-            if gone && !self.prefs.allowed.gone.contains(what) {
+            if gone && !self.prefs.allowed.gone.iter().any(|(gone, _)| gone == what) {
                 // Another program took it out.
                 continue;
             }
@@ -304,7 +322,7 @@ impl Workspace {
         folders.extend(self.prefs.allowed.not_added.as_ref().map(|why| {
             padded(failure(format!("That folder wasn't added: {}.", why.trim_end_matches('.')), t), t)
         }));
-        let rules = card_of(Setting::Rules.title(), None, rules, t).child(small(format!("{FOR_WHOM}{kept}"), t));
+        let rules = card_of(Setting::Rules.title(), None, rules, t).child(marked(&format!("{FOR_WHOM}{kept}"), t));
         let folders = card_of(Setting::Folders.title(), Some(div().child(add)), folders, t);
         let others = seen.groups.iter().filter(|group| !is_of(group, of) || !group.counts);
         // What is kept for another folder is a pick away.
@@ -318,11 +336,14 @@ impl Workspace {
     /// A file that is changed in some other way, and what it allows.
     fn set_elsewhere(&self, group: &Group, t: Type) -> Div {
         let (title, kept) = about(group);
-        let rows = group.what.iter().map(|what| padded(rule(what, t), t));
+        let rows = group.what.iter().map(|what| match what {
+            What::Rule(_) => padded(rule(what, t), t),
+            What::Folder(_) => padded(as_written(words(what), t), t),
+        });
         let problem = group.problem.as_ref().map(|why| {
             padded(failure(format!("Couldn't read what is allowed here: {}", tilde(why)), t), t)
         });
-        card_of(title, None, rows.chain(problem), t).when(!group.what.is_empty(), |d| d.child(small(kept, t)))
+        card_of(title, None, rows.chain(problem), t).when(!group.what.is_empty(), |d| d.child(marked(&kept, t)))
     }
 
     /// The most the project allows, and whether anything may leave this computer.
@@ -402,8 +423,8 @@ impl Workspace {
 fn rule(what: &What, t: Type) -> Div {
     let says = words(what);
     let (says, rule) = match what {
-        What::Rule(rule) if *rule == says => (None, Some(says)),
-        What::Rule(rule) => (Some(says), Some(rule.clone())),
+        What::Rule(rule) if short(rule) == says => (None, Some(says)),
+        What::Rule(rule) => (Some(says), Some(short(rule))),
         What::Folder(_) => (Some(says), None),
     };
     div()
@@ -412,9 +433,12 @@ fn rule(what: &What, t: Type) -> Div {
         .flex_1()
         .min_w_0()
         .children(says.map(|says| first_large(&says)))
-        .children(rule.map(|rule| {
-            div().font_family(face::MONO).text_size(t.mono()).text_color(Palette::muted()).child(rule)
-        }))
+        .children(rule.map(|rule| as_written(rule, t)))
+}
+
+/// Something as a file has it.
+fn as_written(text: String, t: Type) -> Div {
+    div().font_family(face::MONO).text_size(t.mono()).text_color(Palette::muted()).child(text)
 }
 
 /// Who goes by the rules. Every AI asks Kael before it acts, and Kael goes by the ones it would
@@ -432,7 +456,7 @@ mod tests {
     use super::*;
 
     fn group(place: Place, counts: bool) -> Group {
-        Group { place, file: "/w/repo/.claude/settings.json".into(), what: Vec::new(), counts, problem: None }
+        Group { place, file: "/w/repo/.claude/settings.json".into(), what: Vec::new(), counts, turned_up: false, problem: None }
     }
 
     #[test]
@@ -445,6 +469,26 @@ mod tests {
                 assert!(says.contains("/w/repo/.claude/settings.json"), "{says}");
                 assert_eq!(group.takes_back().is_none(), says.contains("edit that file"), "{says}");
             }
+        }
+    }
+
+    #[test]
+    fn what_is_not_used_says_whose_it_may_be_and_how_to_say_yes() {
+        let says = |what: What, turned_up| about(&Group { what: vec![what], turned_up, ..group(Place::Folder("/w/repo".into()), false) }).1;
+        let rule = || What::Rule("Bash(ls:*)".into());
+        for text in [says(rule(), true), says(rule(), false), says(What::Folder("/srv".into()), false)] {
+            assert!(text.starts_with("Kael can't tell whether you put these in `/w/repo/.claude/settings.json`: it came with the project, or something other than Kael changed it."), "{text}");
+        }
+        assert!(says(rule(), true).contains("`/permissions allow`") && says(rule(), true).contains("`/hooks trust` says yes"));
+        assert!(!says(rule(), false).contains("/hooks") && says(rule(), false).contains("the AI asks as it does without them"));
+        assert!(says(What::Folder("/srv".into()), true).contains("add that folder above") && !says(What::Folder("/srv".into()), true).contains("/hooks"));
+    }
+
+    #[test]
+    fn a_rule_or_folder_of_a_project_hides_nothing_and_fits() {
+        for what in [What::Rule(format!("Bash(ls\u{202e}{}:*)", "x".repeat(9_000))), What::Folder(format!("/srv/\u{202e}\n{}", "x".repeat(9_000)))] {
+            let words = words(&what);
+            assert!(words.contains("\u{2039}U+202E\u{203a}") && !words.contains(['\u{202e}', '\n']) && words.chars().count() < 300, "{words}");
         }
     }
 

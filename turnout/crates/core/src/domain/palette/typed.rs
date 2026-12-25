@@ -360,7 +360,9 @@ mod tests {
         assert_eq!(say("undo,"), "Did you mean /undo?");
         assert_eq!(say("provider"), "/provider works in the terminal only. What you set there counts here from the next message on.");
         assert_eq!(say("mcp"), "/mcp works in the terminal only.");
-        assert!(say("agents").contains("/orchestrate turns them on or off"));
+        for old in ["agents", "worker", "workers", "workflows", "agentview", "orchestration"] {
+            assert_eq!(say(old), format!("/{old} works in the terminal only. Here the helpers show above the message box, and /orchestrate turns them on or off."));
+        }
         for name in ["xyzzy", "review", "init", "foo", "q", "tools:run", "dark", "codex", "todo", "test", "list", "info", "redo"] {
             assert_eq!(say(name), format!("Turnout has no /{name}."));
         }

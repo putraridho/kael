@@ -11,7 +11,7 @@ use super::{shown_file, Held, Listed, Place, Provider};
 use crate::infrastructure::mcp_change::files::{own_file, same_file};
 use crate::infrastructure::mcp_discovery;
 use crate::infrastructure::mcp_new_server;
-use crate::infrastructure::mcp_project_servers::{self, Approval, Owner, ProjectFile, ProjectServer, ProjectServers};
+use crate::infrastructure::mcp_project_servers::{self, Approval, Owner, ProjectFile, ProjectServer, ProjectServers, Why};
 use crate::infrastructure::mcp_server::McpHealth;
 
 const BY_THE_PROJECTS: &str = "this project has one of the same name, which runs in its place";
@@ -26,7 +26,7 @@ pub struct Read {
     pub servers: Vec<Listed>,
     /// The files that cannot be read, each in a few words: `~/.grok/config.toml is not valid
     /// TOML`. Those of [`ProjectServers::kept_out`] are not among them.
-    pub unread: Vec<String>,
+    pub unread: Vec<Why>,
 }
 
 /// Where the servers are written.
@@ -65,9 +65,9 @@ fn plugins(dir: &Path) -> Vec<(String, Value)> {
 }
 
 pub(super) fn read_from(sources: &Sources, project: &ProjectServers, dir: &Path, home: Option<&Path>, orchestrate: bool) -> Read {
-    let mut unread: Vec<String> = Vec::new();
+    let mut unread: Vec<Why> = Vec::new();
     let mut settings = |file: &Path, own: bool| {
-        let shown = |why: String| why.replacen(&file.display().to_string(), &shown_file(file, dir, home), 1);
+        let shown = |why: Why| why.with(|_| shown_file(file, dir, home));
         mcp_project_servers::settings(file, own).map_err(|why| unread.push(shown(why))).ok().flatten().unwrap_or_default()
     };
     let mut list = Vec::new();
