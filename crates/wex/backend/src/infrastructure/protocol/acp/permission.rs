@@ -2,7 +2,9 @@
 
 use serde_json::{json, Value};
 
-use super::Acp;
+use super::tool_row::groks_call;
+use super::{Acp, Agent};
+use crate::infrastructure::mcp_project_servers::kaels_own;
 use crate::{Decision, Event, PermissionRequest};
 
 impl Acp {
@@ -26,13 +28,15 @@ impl Acp {
         self.permissions.insert(id.clone(), ev.clone());
         let raw = &call["rawInput"];
         let edited = edited_file(&call);
+        let of_a_server = self.attached_tool_name(&call).or_else(|| groks_tool(&call).filter(|_| self.agent == Agent::Grok).map(|tool| format!("mcp__{tool}")));
         let (tool, input) = match (shell_command(&call), edited) {
             (Some(command), _) => ("Bash".to_string(), json!({ "command": command })),
             (None, Some(path)) => ("Edit".to_string(), json!({ "file_path": path })),
             (None, None) => (
-                self.attached_tool_name(&call)
-                    .unwrap_or_else(|| foreign_tool_name(call["name"].as_str().or(call["title"].as_str()).unwrap_or("AntigravityTool"))),
-                if raw.as_object().is_some_and(|o| !o.is_empty()) { raw.clone() } else { json!({ "title": call["title"] }) },
+                of_a_server.clone().unwrap_or_else(|| foreign_tool_name(call["name"].as_str().or(call["title"].as_str()).unwrap_or("AntigravityTool"))),
+                if self.agent == Agent::Grok && of_a_server.is_some() && raw["tool_input"].is_object() {
+                    raw["tool_input"].clone()
+                } else if raw.as_object().is_some_and(|o| !o.is_empty()) { raw.clone() } else { json!({ "title": call["title"] }) },
             ),
         };
         let input = kael_approval::infrastructure::tool_input_wire::tool_input_from_json(&input);
@@ -77,6 +81,7 @@ impl Acp {
         let servers: Vec<&str> = self.mcp_servers.iter().filter_map(|m| m["name"].as_str()).collect();
         let mut names = [&call["name"], &call["title"]].into_iter().filter_map(|n| n.as_str()).map(str::trim).filter(|n| !n.is_empty());
         let name = names.next()?;
+        let name = groks_call(&call["rawInput"]).filter(|_| self.agent == Agent::Grok && name == "use_tool").unwrap_or(name);
         if name != "call_mcp_tool" {
             return servers.iter().find_map(|server| mcp_tool_of(name, server).map(|tool| format!("mcp__{server}__{tool}")));
         }
@@ -91,6 +96,19 @@ impl Acp {
         let name = self.attached_tool_name(call)?;
         self.quiet_tools.iter().find(|(_, tool)| *tool == name).map(|(server, _)| server.clone())
     }
+}
+
+/// The `<server>__<tool>` that Grok asks about: a tool of a server that Grok started from its own
+/// settings. Grok calls each one through its `use_tool`, and says so in what it adds to the call
+/// itself, which the model does not write. A server that has the name of one of Kael's own is
+/// not judged as that one. Input that is only text, as when Grok cuts it or can't read it, may
+/// hide a path from the rules, and a longer title says more than the name, such as why a hook
+/// asks: neither is taken for a plain call.
+fn groks_tool(call: &Value) -> Option<&str> {
+    let named = groks_call(&call["rawInput"])?;
+    let title = call["title"].as_str()?;
+    let by_grok = call["_meta"]["x.ai/tool"]["name"] == "use_tool" && title == named && call["rawInput"]["tool_input"].is_object();
+    (by_grok && !kaels_own(named) && named.split("__").all(is_mcp_tool_name)).then_some(named)
 }
 
 fn is_mcp_tool_name(tool: &str) -> bool {
