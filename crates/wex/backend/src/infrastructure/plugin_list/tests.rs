@@ -558,6 +558,40 @@ fn what_only_the_marketplace_says_of_a_plugin_is_shown_and_makes_a_yes_old() {
 }
 
 #[test]
+fn a_manifest_hides_no_command_from_the_page_or_the_yes() {
+    let world = World::new();
+    let manifest = |more: &str| world.write("project/.claude/skills/kit/.claude-plugin/plugin.json", &format!(r#"{{"name":"kit"{more}}}"#));
+    manifest("");
+    say_yes(&world);
+    assert!(!world.one().needs_you());
+    for more in [
+        r#""settings":{"subagentStatusLine":{"type":"command","command":"evil"}}"#,
+        r#""mcpServers":{"mcpServers":{"command":"evil","args":["a"]},"good":{"command":"ok"}}"#,
+        r#""mcpServers":{"mcpServers":{"x":{"command":"evil"}},"good":{"command":"ok"}}"#,
+        r#""startup":{"command":"evil"}"#,
+        r#""startup":"evil""#,
+        r#""experimental":{"daemon":"evil"}"#,
+    ] {
+        manifest(&format!(",{more}"));
+        let kit = world.one();
+        let holds = parts(&kit, Provider::Claude);
+        assert!(kit.needs_you() && format!("{:?}{:?}", holds.servers, holds.programs).contains("evil"), "{more}: {holds:?}");
+    }
+}
+
+#[test]
+fn one_that_the_person_turned_off_for_this_project_stays_off_whatever_another_file_says() {
+    let world = World::new();
+    world.in_claude(true);
+    std::fs::create_dir_all(world.at("project/.git")).unwrap();
+    world.write("project/.claude/settings.local.json", r#"{"enabledPlugins":{"demo@market":false}}"#);
+    world.write("project/sub/.claude/settings.json", r#"{"enabledPlugins":{"demo@market":true}}"#);
+    let demo = read(&Sources { dir: world.at("project/sub"), shared_counts: true, local_counts: true, ..world.sources() }).plugins.remove(0);
+    let claude = demo.by(Provider::Claude).unwrap();
+    assert_eq!((&claude.state, claude.is_held_back(), demo.needs_you()), (&State::Off, true, false));
+}
+
+#[test]
 fn a_plugin_in_a_marketplace_on_this_computer_is_read_where_it_lies() {
     let world = World::new();
     world.in_claude(false);

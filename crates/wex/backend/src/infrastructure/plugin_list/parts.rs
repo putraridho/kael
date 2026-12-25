@@ -33,6 +33,18 @@ const SHELL: &str = "programs for the shell";
 /// Settings of Claude Code's that a plugin brings, like a command for its status line.
 const SETTINGS: &str = "settings";
 
+/// What else the manifest says, in keys that Kael doesn't know. One of them could start something
+/// one day, so they are shown, and a yes covers them.
+const ELSE: &str = "also says";
+/// The keys of a manifest, or of a marketplace's entry, that Kael reads or that start nothing.
+/// <https://code.claude.com/docs/en/plugins/manifest-reference.md>
+const KNOWN: [&str; 46] = [
+    "$schema", "name", "displayName", "version", "description", "author", "homepage", "repository", "license", "keywords", "metadata", "icon", "documentationUrl", "supportUrl",
+    "privacyPolicyUrl", "termsOfServiceUrl", "defaultEnabled", "disabled", "engines", "network", "userConfig", "types", "skills", "commands", "agents", "hooks", "mcpServers",
+    "lspServers", "outputStyles", "workflows", "experimental", "themes", "monitors", "settings", "apps", "rules", "interface", "source", "category", "tags", "strict", "relevance",
+    "policy", "id", "logo", "title",
+];
+
 /// A server or a hook as the plugin's files have it, so that all it runs can be shown: no key of
 /// the person's is there.
 #[derive(Debug, Clone, PartialEq)]
@@ -104,10 +116,11 @@ pub struct Other {
 }
 
 /// The file or folder of a kind, and the word for it in a manifest.
-const OTHERS: [(&str, &str, Other); 6] = [
+const OTHERS: [(&str, &str, Other); 7] = [
     (".lsp.json", "lspServers", Other { kind: LANGUAGE_SERVERS, by: &[Provider::Claude, Provider::Grok] }),
     ("monitors", "monitors", Other { kind: MONITORS, by: &[Provider::Claude] }),
     ("themes", "themes", Other { kind: "themes", by: &[Provider::Claude] }),
+    ("workflows", "workflows", Other { kind: "workflows", by: &[Provider::Claude] }),
     ("bin", "bin", Other { kind: SHELL, by: &[Provider::Claude, Provider::Antigravity] }),
     (".app.json", "apps", Other { kind: "ChatGPT apps", by: &[Provider::Codex] }),
     ("rules", "rules", Other { kind: "rules", by: &[Provider::Antigravity] }),
@@ -329,10 +342,15 @@ fn declared(folder: &Path, files: &[&str], manifest: &Manifest, key: &str, unrea
     found
 }
 
-/// The servers of a file, where the outer `mcpServers` can be missing.
-fn servers_in(file: &Value) -> impl Iterator<Item = Server> + '_ {
-    let servers = if file["mcpServers"].is_object() { &file["mcpServers"] } else { file };
-    servers.as_object().into_iter().flatten().filter(|(_, entry)| entry.is_object()).map(|(name, entry)| Server { name: name.clone(), entry: entry.clone() })
+/// The servers of a file, or those that a manifest has itself. The outer `mcpServers` can be
+/// missing, and a server can have that name: whatever could be one is.
+fn servers_in(file: &Value) -> Vec<Server> {
+    const OUTER: &str = "mcpServers";
+    let starts = |entry: &Value| ["command", "url", "serverUrl", "httpUrl"].iter().any(|key| entry[*key].is_string());
+    let has_outer = file[OUTER].is_object();
+    let within = file[OUTER].as_object().into_iter().flatten().filter(|(_, entry)| entry.is_object());
+    let beside = file.as_object().into_iter().flatten().filter(|(name, entry)| if has_outer { starts(entry) } else { entry.is_object() && *name != OUTER });
+    within.chain(beside).map(|(name, entry)| Server { name: name.clone(), entry: entry.clone() }).collect()
 }
 
 /// The hooks of a file: `{"hooks": {"Stop": [{"hooks": [{"command": …}]}]}}`, where the outer
@@ -385,9 +403,12 @@ fn programs(folder: &Path, manifest: &Manifest, hooks: &[(String, Value)], unrea
         let name = name.to_string_lossy();
         Program { kind: SHELL, entry: json!({ "file": format!("bin/{name}") }), name: name.into_owned() }
     }));
-    for (_, file) in declared(folder, &["settings.json"], &Manifest::default(), SETTINGS, unread) {
+    for (_, file) in declared(folder, &["settings.json"], manifest, SETTINGS, unread) {
         found.extend(file.as_object().into_iter().flatten().map(|(key, value)| Program { kind: SETTINGS, name: key.clone(), entry: value.clone() }));
     }
+    let besides = |whole: &Value, known: &[&str]| whole.as_object().into_iter().flatten().filter(|(key, value)| !known.contains(&key.as_str()) && !value.is_null()).map(|(key, value)| (key.clone(), value.clone())).collect::<Vec<_>>();
+    let unknown = [besides(&manifest.whole, &KNOWN), besides(&manifest.whole["experimental"], &["themes", "monitors", "evals"])].concat();
+    found.extend(unknown.into_iter().map(|(key, value)| Program { kind: ELSE, name: key, entry: value }));
     if found.len() > MOST_LISTED {
         found.truncate(MOST_LISTED);
         unread.push("more than the first programs".into());

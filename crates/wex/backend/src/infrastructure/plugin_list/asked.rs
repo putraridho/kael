@@ -55,6 +55,10 @@ pub(in crate::infrastructure) struct Claudes {
     /// Those that a file of the project, or a folder added to the turn, turns on while the person
     /// doesn't have them on. A yes to the project's settings is none to these.
     pub(in crate::infrastructure) asked: BTreeSet<String>,
+    /// Those that the project turns on too, and the person did for this project themselves.
+    pub(in crate::infrastructure) on_here: BTreeSet<String>,
+    /// Those that the person turned off, for all projects or this one.
+    pub(super) turned_off: BTreeSet<String>,
     /// Those that a file which cannot be read may turn on: all that are installed and not on.
     pub(in crate::infrastructure) maybe: BTreeSet<String>,
     /// The settings files that cannot be read, each with why.
@@ -131,8 +135,11 @@ impl Sources {
 
         let skills = self.claude.as_ref().map(|home| home.join("skills"));
         let own_skills: BTreeSet<String> = skills.iter().flat_map(|skills| in_skills(skills)).filter_map(|(id, _)| id).collect();
-        let is_theirs = |id: &String| mine.get(id) == Some(&true) || theirs.contains_key(id) || own_skills.contains(id) && mine.get(id) != Some(&false);
-        found.asked = shared.iter().chain(&local).chain(&added).filter(|(id, on)| **on && !is_theirs(id)).map(|(id, _)| id.clone()).collect();
+        let is_theirs = |id: &String| mine.get(id) == Some(&true) || own_skills.contains(id) && mine.get(id) != Some(&false);
+        let turned_on = || shared.iter().chain(&local).chain(&added).filter(|(_, on)| **on).map(|(id, _)| id);
+        found.asked = turned_on().filter(|id| !is_theirs(id)).cloned().collect();
+        found.on_here = turned_on().filter(|id| theirs.get(*id) == Some(&true)).cloned().collect();
+        found.turned_off = mine.iter().filter(|(_, on)| !**on).map(|(id, _)| id.clone()).collect();
         let (mut nameless, mut projects) = (Vec::new(), Vec::new());
         for (id, folder) in self.skills_of_the_project().iter().flat_map(|skills| in_skills(skills)) {
             match id {

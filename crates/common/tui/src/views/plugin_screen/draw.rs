@@ -413,6 +413,7 @@ fn short(kind: &str) -> &str {
         "language servers" => "languages",
         "programs for the shell" => "programs",
         "code in Claude" => "code",
+        "also says" => "also",
         _ => kind,
     }
 }

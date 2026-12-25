@@ -39,7 +39,7 @@ impl Reading<'_> {
         let none = Switches::new();
         let own = claudes.own.as_ref().unwrap_or(&none);
         let stands = |switches: &Switches, id: &str| if claudes.own.is_none() && !switches.contains_key(id) { State::Installed } else { if_on(switches.get(id) == Some(&true)) };
-        let of_project = |id: &str| claudes.asked.contains(id).then(|| if own.get(id) == Some(&false) { Of::TurnedOff } else { Of::NotTheirs });
+        let of_project = |id: &str| claudes.asked.contains(id).then(|| if claudes.turned_off.contains(id) { Of::TurnedOff } else { Of::NotTheirs });
         let in_claude = |id: &str, on: State, files: Option<&Files>| match (on, of_project(id)) {
             (State::Off, None) => State::Off.into(),
             (_, Some(of)) => from.stands(Provider::Claude, id, Some(of), files, State::On),
@@ -86,16 +86,19 @@ impl Reading<'_> {
             if !claudes.asked.contains(&id) {
                 continue;
             }
-            let of = match claudes.own.as_ref().and_then(|own| own.get(&id)) {
-                Some(false) => Of::TurnedOff,
-                None if manifest.starts_off => Of::StartsOff,
+            let of = match claudes.own.as_ref().is_some_and(|own| own.contains_key(&id)) {
+                _ if claudes.turned_off.contains(&id) => Of::TurnedOff,
+                false if manifest.starts_off => Of::StartsOff,
                 _ => Of::NotTheirs,
             };
             self.add(Found::at(Provider::Claude, Place::Project, id.clone(), folder, manifest), false, |files| from.stands(Provider::Claude, &id, Some(of), files, State::On));
         }
         for id in claudes.asked.iter().filter(|id| !is_listed(&self.read, id)).cloned().collect::<Vec<_>>() {
             let found = self.with_its_entry(Found { provider: Provider::Claude, place: Place::Project, id: id.clone(), folder: None, version: String::new(), from: market(&id), manifest: None });
-            let of = if claudes.own.as_ref().and_then(|own| own.get(&id)) == Some(&false) { Of::TurnedOff } else { Of::NotTheirs };
+            let of = if claudes.turned_off.contains(&id) { Of::TurnedOff } else { Of::NotTheirs };
+            if of == Of::TurnedOff && found.folder.is_none() {
+                continue;
+            }
             self.add(found, false, |files| from.stands(Provider::Claude, &id, Some(of), files, State::On));
         }
     }

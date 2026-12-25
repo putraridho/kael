@@ -246,7 +246,8 @@ fn claude_settings_that_bring_other_servers_are_found() {
     assert_eq!(besides("project/sub/.claude/settings.json", r#"{"hooks":{}}"#), None);
     assert_eq!(besides("project/.claude/agents/plain.md", "---\nname: a\n---\nhi"), None);
     assert!(besides("project/.claude/agents/deep/a.md", "---\nname: a\nmcpServers: {x: {command: y}}\n---\nhi").unwrap().contains("the agent"));
-    assert!(besides("project/.claude/skills/s/.claude-plugin/plugin.json", "{}").unwrap().contains("is a plugin"));
+    assert!(besides("project/sub/.claude/skills/s/.claude-plugin/plugin.json", "{}").unwrap().contains("is a plugin"));
+    assert_eq!(besides("project/.claude/skills/s/.claude-plugin/plugin.json", "{}"), None, "Claude Code loads one only in the folder it works in");
     let market = r#"{"enabledPlugins":{"p@m":true},"extraKnownMarketplaces":{"m":{"source":{"source":"directory","path":"./m"}}}}"#;
     assert!(besides("project/sub/.claude/settings.json", market).unwrap().contains("turns on the plugin p@m"));
     std::fs::create_dir_all(w.project().join(".git/worktrees/one")).unwrap();

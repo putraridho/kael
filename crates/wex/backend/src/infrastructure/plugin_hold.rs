@@ -119,7 +119,8 @@ impl Holds {
     }
 
     /// The plugins themselves are read only when the person said yes to one here: otherwise all
-    /// that they don't have on stays off.
+    /// that they don't have on stays off. One that they turned on for this project is passed too, so
+    /// that nobody takes it for the project's.
     pub(super) fn from(from: &Sources, added: &[PathBuf]) -> Self {
         let claudes = from.claudes(added);
         let asked = [(Provider::Claude, claudes.asked.union(&claudes.maybe).cloned().collect()), (Provider::Codex, from.codexs().asked)];
@@ -138,7 +139,11 @@ impl Holds {
             };
             asked.union(known).filter_map(|id| Some((id.clone(), switch(id)?))).collect()
         });
-        Self { claude, codex, unclear: claudes.unclear }
+        let mut holds = Self { claude, codex, unclear: claudes.unclear };
+        for id in claudes.on_here {
+            holds.claude.entry(id).or_insert(true);
+        }
+        holds
     }
 
     /// Whether Claude Code goes without some plugin that it would load by itself.
@@ -312,6 +317,9 @@ mod tests {
         assert_eq!(of(&holds().claude), [("asked@m", true), ("gone@m", false), ("off@m", false)], "the yes for the project counts");
         world.write("project/.claude/settings.local.json", r#"{"enabledPlugins":{"off@m":true}}"#);
         let theirs = Holds::from(&Sources { local_counts: true, ..world.sources() }, &added);
-        assert_eq!(of(&theirs.claude), [("asked@m", true), ("gone@m", false)], "they turned it on in this project");
+        assert_eq!(of(&theirs.claude), [("asked@m", true), ("gone@m", false), ("off@m", true)], "they turned it on in this project");
+        world.write("project/.claude/settings.local.json", r#"{"enabledPlugins":{"mine@m":false}}"#);
+        let theirs = Holds::from(&Sources { local_counts: true, ..world.sources() }, &added);
+        assert!(!theirs.claude["mine@m"], "off here, whatever another file says");
     }
 }

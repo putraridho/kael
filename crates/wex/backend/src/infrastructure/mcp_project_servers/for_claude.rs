@@ -137,7 +137,9 @@ pub(super) fn own_servers_of(config: &Value, folders: &[String]) -> Entries {
 /// Whether the project's Claude Code settings may bring servers besides those of `.mcp.json`:
 /// from an agent, a plugin among the skills, or a plugin that the settings turn on and the person
 /// did not. FOUND with 2.1.357 (2026-12-24): each started its server without a question once the
-/// project's settings were read. When in doubt the answer is yes.
+/// project's settings were read. A plugin among the skills counts only in the folder that is worked
+/// in: Claude Code doesn't look for one above it.
+/// <https://code.claude.com/docs/en/plugins/loading.md> When in doubt the answer is yes.
 pub(super) fn servers_besides(dir: &Path, settled: &Settled) -> Found {
     let own = claude_home().as_deref().map(files::real);
     let plugins = OwnPlugins::from_env(settled);
@@ -145,7 +147,8 @@ pub(super) fn servers_besides(dir: &Path, settled: &Settled) -> Found {
     let main = root.and_then(files::main_repository);
     let folders = files::upwards(dir).chain(main.as_deref()).map(|folder| folder.join(".claude")).filter(|c| c.is_dir() && own.as_ref() != Some(&files::real(c)));
     for claude in folders {
-        let found = agent_in(&claude.join("agents")).or_else(|| plugin_in(&claude.join("skills"), settled)).or_else(|| plugins_turned_on(&claude.join("settings.json"), &plugins));
+        let is_worked_in = claude.parent() == Some(dir);
+        let found = agent_in(&claude.join("agents")).or_else(|| is_worked_in.then(|| plugin_in(&claude.join("skills"), settled)).flatten()).or_else(|| plugins_turned_on(&claude.join("settings.json"), &plugins));
         if found.is_some() {
             return found;
         }
