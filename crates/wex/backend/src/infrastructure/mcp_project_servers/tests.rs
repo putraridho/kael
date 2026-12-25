@@ -185,7 +185,7 @@ fn a_file_whose_servers_cannot_be_told_keeps_the_providers_settings_out() {
         why
     };
     let config = "project/.codex/config.toml";
-    assert_eq!((codex(config, ""), codex(config, "model = 'm'")), (None, None));
+    assert_eq!((codex(config, ""), codex(config, "model = 'm'"), codex(config, "[features]\nplugins = true")), (None, None, None));
     assert!(codex(config, "not = [valid").unwrap().ends_with("is not valid TOML"));
     assert!(codex(config, "mcp_servers = 1").is_some());
     assert!(codex(config, "[profiles.p.mcp_servers.x]\ncommand = 'x'").is_some());

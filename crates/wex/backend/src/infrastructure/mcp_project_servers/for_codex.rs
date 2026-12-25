@@ -226,7 +226,7 @@ const FIX_ROLE: &str = "Move them to the top of .codex/config.toml, then /mcp ap
 pub(super) fn servers_besides(folder: &Path, config: &toml::Table) -> Found {
     let codex = folder.join(".codex");
     if config.iter().any(|(key, value)| key != "mcp_servers" && names_some(value)) {
-        return Some((format!("{} brings MCP servers or plugins in a profile or a role", codex.join("config.toml").display()), FIX_ROLE));
+        return Some((format!("{} has MCP servers or plugins in a place where Kael can't hold them back", codex.join("config.toml").display()), FIX_ROLE));
     }
     let mut roles = match files::below(&codex.join("agents"), ".toml") {
         Ok(found) => found,
@@ -253,7 +253,7 @@ pub(super) fn servers_besides(folder: &Path, config: &toml::Table) -> Found {
 /// Whether there is an `mcp_servers` or a `plugins` anywhere in `value`.
 fn names_some(value: &toml::Value) -> bool {
     match value {
-        toml::Value::Table(table) => table.iter().any(|(key, value)| ["mcp_servers", "plugins"].contains(&key.as_str()) || names_some(value)),
+        toml::Value::Table(table) => table.iter().any(|(key, value)| key == "mcp_servers" || key == "plugins" && value.is_table() || names_some(value)),
         toml::Value::Array(values) => values.iter().any(names_some),
         _ => false,
     }

@@ -113,11 +113,12 @@ impl Yeses {
     pub(super) fn answer(&self, given_for: For, provider: Provider, id: &str, files: Option<&Files>, is_off: bool) -> Answer {
         let keys = self.keys(given_for, provider, id);
         let mark = files.filter(|files| files.parts.unread.is_empty()).map(|files| files.parts.mark());
+        let is_old = mark.as_ref().is_some_and(|mark| is_off && keys.iter().any(|key| self.given.contains(&(key.clone(), mark.clone()))));
         let marks = mark.iter().filter(|_| !is_off).cloned().chain(mark.iter().map(|mark| format!("{WHILE_OFF}{mark}")));
         let to_this = marks.flat_map(|mark| keys.iter().map(move |key| (key.clone(), mark.clone()))).find(|yes| self.given.contains(yes));
         match to_this {
             Some((key, mark)) => Answer::Yes(Yes { key, mark, given_for, counts: keys }),
-            None if self.given.iter().any(|(known, _)| keys.contains(known)) => Answer::Changed,
+            None if !is_old && self.given.iter().any(|(known, _)| keys.contains(known)) => Answer::Changed,
             None => Answer::Never,
         }
     }
@@ -180,5 +181,8 @@ mod tests {
         let Answer::Yes(yes) = answer(&tree) else { panic!("there is none") };
         take_back(&user, &yes).unwrap();
         assert_eq!((answer(&tree), answer(&main)), (Answer::Never, Answer::Never));
+        keep(&user, &Yeses::of(Some(&user), &main).to(For::ThisProject, Provider::Claude, "p@m", Some(&files), false).unwrap()).unwrap();
+        let off = Yeses::of(Some(&user), &main).answer(For::ThisProject, Provider::Claude, "p@m", Some(&files), true);
+        assert_eq!(off, Answer::Never, "the person turned it off, and nothing in it changed");
     }
 }

@@ -243,6 +243,11 @@ mod tests {
         assert_eq!(asked(&world), (false, false), "the later word counts");
         world.yes("asked");
         assert_eq!(asked(&world), (true, true), "until a yes to one that is off");
+        let world = World::new().with_plugins();
+        world.write("project/.claude/settings.json", ALL);
+        world.yes("asked");
+        world.write("project/.claude/settings.local.json", r#"{"enabledPlugins":{"asked@m":false,"mine@m":false}}"#);
+        assert_eq!(of(&world.holds().claude), [("asked@m", false), ("gone@m", false), ("off@m", false)], "also in a local file that waits for a yes, but it switches off none of theirs");
     }
 
     #[test]

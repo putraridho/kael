@@ -15,7 +15,7 @@ use super::yes::Yeses;
 use crate::infrastructure::mcp_change::files::{own_file, same_file};
 use crate::infrastructure::mcp_discovery::settings_files;
 use crate::infrastructure::mcp_list::Provider;
-use crate::infrastructure::mcp_project_servers::{claude_home, folders_of_the_repository, plugins_of_the_project, real_dir, settings};
+use crate::infrastructure::mcp_project_servers::{claude_home, folders_of_the_repository, plugins_of_the_project, settings};
 
 /// Where the plugins are looked for.
 #[derive(Debug, Clone, Default)]
@@ -55,8 +55,9 @@ pub(in crate::infrastructure) struct Claudes {
     /// Those that a file of the project, or a folder added to the turn, turns on while the person
     /// doesn't have them on. A yes to the project's settings is none to these.
     pub(in crate::infrastructure) asked: BTreeSet<String>,
-    /// What the person's own local settings switch where Claude Code may not see that it is theirs:
-    /// one that the project turns on too, or one that only another folder's file says.
+    /// What the person's own local settings switch, and what the shared ones that count switch off,
+    /// where Claude Code may not see it: only another folder's file says it, or the project turns
+    /// the same one on.
     pub(in crate::infrastructure) here: Switches,
     /// Those that the person turned off, for all projects or this one.
     pub(super) turned_off: BTreeSet<String>,
@@ -107,8 +108,9 @@ impl Sources {
     /// belongs to: which of them Claude Code reads is up to it.
     fn files_of_the_project(&self) -> [Vec<PathBuf>; 2] {
         let persons = self.claude.as_ref().map(|home| home.join("settings.json"));
-        let main = in_main_repository(&real_dir(&self.dir));
-        let folders = main.into_iter().chain(folders_of_the_repository(&self.dir).into_iter().rev());
+        let here: Vec<PathBuf> = folders_of_the_repository(&self.dir).into_iter().rev().collect();
+        let main: Vec<PathBuf> = here.iter().filter_map(|folder| in_main_repository(folder)).collect();
+        let folders = main.into_iter().chain(here);
         let (shared, local): (Vec<PathBuf>, Vec<PathBuf>) = folders.map(|folder| settings_files(&folder)).map(|[shared, local]| (shared, local)).unzip();
         [shared, local].map(|files| files.into_iter().filter(|file| !persons.as_ref().is_some_and(|own| same_file(file, own))).collect())
     }
@@ -130,7 +132,8 @@ impl Sources {
         });
         let [shared, local] = self.files_of_the_project().map(&mut all);
         let added = all(added.iter().flat_map(|folder| settings_files(folder)).collect());
-        let (theirs, local) = if self.local_counts { (local, Switches::new()) } else { (Switches::new(), local) };
+        let has_on = |id: &String| own.as_ref().is_some_and(|own| own.get(id) == Some(&true));
+        let (theirs, local): (Switches, Switches) = local.into_iter().partition(|(id, on)| self.local_counts || !on && !has_on(id));
         let mut mine = own.clone().unwrap_or_default();
         mine.extend(theirs.clone());
 
@@ -139,10 +142,11 @@ impl Sources {
         let is_theirs = |id: &String| mine.get(id) == Some(&true) || own_skills.contains(id) && mine.get(id) != Some(&false);
         let turned_on = || shared.iter().chain(&local).chain(&added).filter(|(_, on)| **on).map(|(id, _)| id);
         found.asked = turned_on().filter(|id| !is_theirs(id)).cloned().collect();
-        let [_, nearest] = settings_files(&self.dir);
-        let nearest = switches(&settings(&nearest, false).ok().flatten().unwrap_or_default());
+        let off: Switches = shared.iter().filter(|(id, on)| self.shared_counts && !**on && !theirs.contains_key(*id)).map(|(id, on)| (id.clone(), *on)).collect();
+        let nearest = settings_files(&self.dir).map(|file| switches(&settings(&file, false).ok().flatten().unwrap_or_default()));
+        let is_near = |id: &String, on: &bool| nearest.iter().any(|file| file.get(id) == Some(on));
         let on_too: BTreeSet<&String> = turned_on().collect();
-        found.here = theirs.iter().filter(|(id, on)| **on && on_too.contains(id) || nearest.get(*id) != Some(on)).map(|(id, on)| (id.clone(), *on)).collect();
+        found.here = theirs.iter().chain(&off).filter(|(id, on)| **on && on_too.contains(id) || !is_near(id, on)).map(|(id, on)| (id.clone(), *on)).collect();
         found.turned_off = mine.iter().filter(|(_, on)| !**on).map(|(id, _)| id.clone()).collect();
         let (mut nameless, mut projects) = (Vec::new(), Vec::new());
         for (id, folder) in self.skills_of_the_project().iter().flat_map(|skills| in_skills(skills)) {
