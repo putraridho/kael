@@ -141,6 +141,11 @@ pub enum Event {
     Steered(String),
 }
 
+/// Why Kael kept a turn in, one [`Event::Hint`] for each line of `why`: the screen cuts a long one.
+pub(crate) fn hints(why: &str) -> Vec<Event> {
+    why.lines().enumerate().map(|(i, line)| Event::Hint(format!("{} {line}", if i == 0 { "\u{2717}" } else { " " }))).collect()
+}
+
 /// `events` as the screen shows them, for tests that are not about which call is which.
 #[cfg(test)]
 pub(crate) fn without_calls(events: Vec<Event>) -> Vec<Event> {

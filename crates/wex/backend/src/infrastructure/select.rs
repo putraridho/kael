@@ -5,17 +5,21 @@ use crate::infrastructure::gemini::gemini_cli::Flavor;
 
 const DEEPSEEK_BASE_URL: &str = "https://api.deepseek.com/anthropic";
 
-/// Environment that points the `claude` CLI at DeepSeek's Anthropic-compatible API.
-///
-/// The key goes in both `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_API_KEY` because some
-/// Claude Code versions read one and some the other.
-///
-/// UNVERIFIED: that `claude -p` with these variables bypasses the user's Claude
-/// login and really talks to DeepSeek. The availability probe only checks that the
-/// key exists, not that this wiring works.
+/// Where a turn goes when its service or key is missing: a local port nothing listens on, so neither
+/// the prompt nor the user's own Claude login leaves the machine. Kael refuses such a turn before it
+/// starts; this is the backstop.
+pub const NOWHERE_URL: &str = "http://127.0.0.1:9";
+
+/// DeepSeek's Anthropic-compatible API and the person's key for it, as the variables that name them
+/// for the `claude` CLI. The CLI gets neither: [`crate::infrastructure::claude::service_relay`] adds
+/// them to its requests. Without a key the turn goes nowhere.
 pub fn deepseek_env(key: &str) -> Vec<(String, String)> {
+    let (address, key) = match key.trim() {
+        "" => (NOWHERE_URL, "no-key"),
+        key => (DEEPSEEK_BASE_URL, key),
+    };
     vec![
-        ("ANTHROPIC_BASE_URL".to_string(), DEEPSEEK_BASE_URL.to_string()),
+        ("ANTHROPIC_BASE_URL".to_string(), address.to_string()),
         ("ANTHROPIC_AUTH_TOKEN".to_string(), key.to_string()),
         ("ANTHROPIC_API_KEY".to_string(), key.to_string()),
     ]
@@ -84,6 +88,15 @@ pub fn gemini_env(lookup: &dyn Fn(&str) -> Option<String>) -> Vec<(String, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn without_a_key_a_deepseek_turn_goes_nowhere() {
+        for none in ["", "  "] {
+            let env = deepseek_env(none);
+            assert!(env.contains(&("ANTHROPIC_BASE_URL".into(), "http://127.0.0.1:9".into())), "{env:?}");
+            assert!(env.contains(&("ANTHROPIC_AUTH_TOKEN".into(), "no-key".into())), "{env:?}");
+        }
+    }
 
     #[test]
     fn explicit_gemini_flavor_override_wins_over_path_detection() {

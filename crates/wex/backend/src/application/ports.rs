@@ -14,6 +14,7 @@ use crate::domain::elicitation::{ElicitationRequest, ElicitationAnswer};
 use crate::domain::error_kind::ErrorKind;
 use crate::domain::event::Event;
 use crate::domain::mcp_attachment::McpAttachment;
+use crate::domain::turn_error::TurnError;
 use crate::domain::turn_request::TurnRequest;
 use kael_shared::ProviderId;
 
@@ -204,6 +205,11 @@ pub trait Backend: Send + Sync {
     /// Classify an error message from the CLI (a `Failed` text or a stderr tail).
     /// Implementations call [`classify_common`] first and may add their own rules.
     fn classify_error(&self, message: &str) -> ErrorKind;
+
+    /// Why the turn that [`Backend::command`] was just asked for must not start, if anything.
+    fn refusal(&self) -> Option<TurnError> {
+        None
+    }
 
     /// Called by [`run_turn`] once the turn is over, whatever its result: remove
     /// anything [`Backend::command`] left on disk (see [`PromptFiles`]).

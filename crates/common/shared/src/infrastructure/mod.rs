@@ -6,6 +6,8 @@ pub mod jsonl_lines;
 pub mod platform;
 pub mod private_file;
 pub mod project_folders;
+pub mod secret;
+pub mod service_turn;
 pub mod settings_file;
 pub mod system_host;
 pub mod audit_wire;

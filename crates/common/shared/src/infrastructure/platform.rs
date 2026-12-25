@@ -72,6 +72,17 @@ pub fn kill_tree(pid: u32) {
     }
 }
 
+/// Claude Code's managed settings file on this system: a company's, which win over any other.
+pub fn managed_claude_settings() -> std::path::PathBuf {
+    if cfg!(target_os = "macos") {
+        "/Library/Application Support/ClaudeCode/managed-settings.json".into()
+    } else if cfg!(windows) {
+        r"C:\Program Files\ClaudeCode\managed-settings.json".into()
+    } else {
+        "/etc/claude-code/managed-settings.json".into()
+    }
+}
+
 /// Windows programs find the home folder in `USERPROFILE`; everything here reads `HOME`. Call
 /// once at the start of a program (before it reads settings) so `HOME` is set on Windows too.
 /// A `HOME` that is already set (Git Bash, MSYS) is left alone, and nothing changes on Unix.
