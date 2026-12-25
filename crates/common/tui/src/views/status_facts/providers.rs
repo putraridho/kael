@@ -1,6 +1,8 @@
 //! Owns the provider facts of `/providers`, `/status`, the banner rows and Tab completion, read
 //! from the runtime and the engine. Must not print or read the clock (`now_ms` is passed in).
 
+use kael_approval::application::extension_library::{Entry, Library, Origin};
+use kael_approval::domain::visible_text::visible;
 use kael_backend::infrastructure::mcp_list::{self, Listed};
 use kael_backend::infrastructure::mcp_project_servers;
 use kael_backend::ProviderId;
@@ -10,9 +12,8 @@ use kael_providers::domain::availability::{Availability, State};
 use kael_shared::domain::duration_text::format_left;
 use kael_shared::ALL_PROVIDERS;
 use kael_turn::application::engine::Engine;
-use crate::render::{AvailRow, CompleteCtx, ProviderStatus, ReadyProvider, SkillChoice, StatusFacts, SummaryFacts};
-use kael_approval::application::extension_library::{Entry, Origin};
-use kael_approval::domain::visible_text::visible;
+use crate::render::{truncate_to_width, AvailRow, CompleteCtx, ProviderStatus, ReadyProvider, SkillChoice, StatusFacts, SummaryFacts, Whose};
+use crate::command::Command;
 use kael_backend::infrastructure::plugin_list;
 use super::startup::display_path;
 
@@ -109,7 +110,8 @@ pub fn complete_ctx(engine: &Engine, now_ms: u64) -> CompleteCtx {
     }
     let servers = mcp_servers(engine);
     let names = |wanted: &dyn Fn(&Listed) -> bool| mcp_names(&servers, wanted);
-    let (skills, own_commands) = added(engine.dir());
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let (skills, own_commands) = added(&plugin_list::library(engine.dir(), home.as_deref(), &crate::render::taken_names()));
     CompleteCtx {
         ready_providers,
         models: usable.iter().map(|(p, m)| format!("{p}:{m}")).collect(),
@@ -147,12 +149,20 @@ pub(super) fn mcp_names(servers: &[Listed], wanted: &dyn Fn(&Listed) -> bool) ->
     names
 }
 
-/// What the person and their plugins added, for the completion of `/skill`, and of `/` itself.
-fn added(project: &std::path::Path) -> (Vec<SkillChoice>, Vec<SkillChoice>) {
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    let lib = plugin_list::library(project, home.as_deref(), &crate::render::taken_names());
-    let choice = |e: &Entry| SkillChoice { name: e.name.clone(), description: visible(&e.meta.description), hint: visible(&e.meta.hint), is_of_a_plugin: matches!(e.origin, Origin::Plugin(_)) };
-    (lib.skills().map(choice).collect(), lib.entries.iter().map(choice).collect())
+/// The most columns of a description that are kept: the menu shows two rows of it.
+const LONGEST: usize = 240;
+
+/// What the person, the project and the plugins added, for the completion of `/skill`, and of `/` itself: there
+/// without what another command goes before (`/usage`), which `/skill usage` still runs.
+pub(super) fn added(lib: &Library) -> (Vec<SkillChoice>, Vec<SkillChoice>) {
+    let of = |e: &Entry| match e.origin {
+        Origin::Project => Whose::Project,
+        Origin::User => Whose::Person,
+        Origin::Extension(_) | Origin::Plugin(_) => Whose::Plugin,
+    };
+    let choice = |e: &Entry| SkillChoice { name: e.name.clone(), description: truncate_to_width(&visible(&e.meta.description), LONGEST), hint: visible(&e.meta.hint), of: of(e) };
+    let runs = |e: &&Entry| matches!(crate::command::parse(&format!("/{}", e.name)), Command::Unknown { .. });
+    (lib.skills().map(choice).collect(), lib.entries.iter().filter(runs).map(choice).collect())
 }
 
 /// The facts of `/status`.

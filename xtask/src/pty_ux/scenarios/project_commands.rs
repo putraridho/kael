@@ -182,7 +182,9 @@ fn a_custom_command_runs_and_a_broken_one_says_why(w: &World) -> R {
     p.send("/empty\r")?;
     p.expect("no body", 10, "why the command cannot run")?;
     wait_prompt(&mut p, 5, "the prompt")?;
-    p.send("/greet world\r")?;
+    p.send("/gree")?;
+    p.expect("From this project", 10, "the command in the menu, and whose it is")?;
+    p.send("t world\r")?;
     p.expect(ANSWER, 20, "the answer")?;
     wait_prompt(&mut p, 10, "the prompt")?;
     if !last_prompt(w)?.contains("Say hello to world") {

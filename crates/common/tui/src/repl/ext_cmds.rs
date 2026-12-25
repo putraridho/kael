@@ -114,6 +114,9 @@ fn skill_started(name: &str, path: &std::path::Path, width: usize, lk: &Look) ->
 /// The line for a skill name that is not one: the closest real name when there is one.
 fn no_skill(lib: &Library, name: &str, style: crate::render::Style) -> String {
     let lk = Look::new(style);
+    if let Some(why) = lib.problem_of(name) {
+        return failed(&visible(why), &lk);
+    }
     let near = lib
         .skills()
         .map(|e| (crate::command::typo::edit_distance(name, &e.name), e.name.as_str()))
@@ -505,6 +508,8 @@ mod settings_tests {
             let files = picker.choices.iter().find(|choice| choice.name == "Settings files").unwrap();
             assert_eq!(files.action(PickKey::Enter), Some(&PickAction::Run("/settings files".into())));
             assert!(picker.choices.iter().any(|choice| choice.matches("permission mode")));
+            let plugins = picker.choices.iter().find(|choice| choice.name == "Plugins").unwrap();
+            assert_eq!(plugins.action(PickKey::Enter), Some(&PickAction::Run("/plugins".into())));
         }
         let picker = settings_picker("ask", "auto", true, false, Grilling::Always, "glm-5.3-uncensored (NanoGPT)", &[]);
         let row = picker.choices.iter().find(|choice| choice.name == "Uncensored model").unwrap();

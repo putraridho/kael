@@ -76,6 +76,8 @@ pub enum Action {
     StopChecks,
     /// Show help, a usage line or a typo's note: it needs no session.
     Explain(String),
+    /// Say why a command can't run.
+    Problem(String),
     /// Run this command at once, though the session works, on a copy of it.
     RunNow(String),
     /// End the program.

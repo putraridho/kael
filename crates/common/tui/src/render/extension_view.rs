@@ -87,7 +87,8 @@ pub fn installed_text(listing: &[Listing], style: Style) -> String {
 /// The files called `name`, or right in the folder `name`, that cannot be run, and why.
 fn problems(lib: &Library, name: &str, width: usize, lk: &Look) -> Vec<String> {
     let is_one = |p: &&String| p.split_once(": ").is_some_and(|(file, _)| Path::new(file).ends_with(name) || Path::new(file).parent().is_some_and(|folder| folder.ends_with(name)));
-    lib.problems.iter().filter(is_one).map(|p| truncate_to_width(&problem(p, lk), width)).collect()
+    let row = |(at, row): (usize, String)| if at == 0 { problem(&row, lk) } else { format!("  {}", lk.alert(&row)) };
+    lib.problems.iter().filter(is_one).flat_map(|p| wrap_to_width(&visible(p), width.saturating_sub(2)).into_iter().enumerate().map(row)).collect()
 }
 
 /// `/recipe`: the recipes, and how to run one.
@@ -117,6 +118,7 @@ pub fn skills_text(lib: &Library, style: Style, width: usize) -> String {
         lines.push(lk.faint("  a skill is a saved know-how the agent follows when you call it by name"));
         lines.extend(next_steps(&[("start one", "/skill new <name> [what it is for]")], width, &lk));
         lines.push(truncate_to_width(&format!("{} {} {}", lk.faint("or add"), lk.ink(".kael/skills/<name>/SKILL.md"), lk.faint("(also read from ~/.config/kael/skills)")), width));
+        lines.extend(problems(lib, "SKILL.md", width, &lk));
         return lines.iter().map(|l| truncate_to_width(l, width)).collect::<Vec<_>>().join("\n");
     }
     lines.extend(entry_table(&skills, width, &lk));

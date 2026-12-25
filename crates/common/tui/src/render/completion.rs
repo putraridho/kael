@@ -30,7 +30,38 @@ pub struct SkillChoice {
     pub description: String,
     /// What it takes after its name (`[table]`); empty when nothing.
     pub hint: String,
-    pub is_of_a_plugin: bool,
+    pub of: Whose,
+}
+
+/// Where what was added to Kael's own commands comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Whose {
+    /// The person's own files.
+    #[default]
+    Person,
+    /// The repository.
+    Project,
+    Plugin,
+}
+
+impl Whose {
+    /// The heading over what comes from there.
+    pub fn title(self) -> &'static str {
+        match self {
+            Whose::Person => "Yours",
+            Whose::Project => "From this project",
+            Whose::Plugin => "From plugins",
+        }
+    }
+}
+
+impl SkillChoice {
+    /// What it does, after whose it is where that is somebody else: a repository can call its
+    /// command like one of the person's.
+    pub fn about(&self) -> String {
+        let about = if self.description.is_empty() { "No description" } else { &self.description };
+        if self.of == Whose::Person { about.into() } else { format!("{}: {about}", self.of.title()) }
+    }
 }
 
 /// One completion. `replacement` replaces the word being completed (the text from
@@ -103,7 +134,7 @@ pub fn complete(line: &str, ctx: &CompleteCtx) -> Vec<Candidate> {
     if words.len() == 1 && !typing_next {
         let col = COMMANDS.iter().map(|c| c.name.len()).max().unwrap_or(0) + 2;
         let kaels = commands_sorted().into_iter().map(|c| (c.name.to_string(), c.about.to_string()));
-        let own = ctx.own_commands.iter().map(|c| (format!("/{}", c.name), c.description.clone()));
+        let own = ctx.own_commands.iter().map(|c| (format!("/{}", c.name), c.about()));
         return kaels
             .chain(own)
             .filter(|(name, _)| starts_with_ci(name, words[0]))
@@ -164,6 +195,15 @@ mod tests {
             panels: vec!["team".into(), "plans-only".into()],
             own_commands: Vec::new(),
         }
+    }
+
+    #[test]
+    fn tab_offers_what_was_added_after_kaels_own_and_says_when_it_is_the_projects() {
+        let own = |name: &str, of| SkillChoice { name: name.into(), description: "Tidy up".into(), of, ..Default::default() };
+        let ctx = CompleteCtx { own_commands: vec![own("modest", Whose::Person), own("mode-all", Whose::Project)], ..ctx() };
+        let rows: Vec<(String, String)> = complete("/mod", &ctx).into_iter().map(|c| (c.replacement, c.display)).collect();
+        assert_eq!(rows.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["/mode", "/model", "/modest", "/mode-all"]);
+        assert!(rows[2].1.ends_with("  Tidy up") && rows[3].1.ends_with("  From this project: Tidy up"), "{rows:?}");
     }
 
     #[test]
