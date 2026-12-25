@@ -149,7 +149,7 @@ fn why_not(offer: &Offer, id: &str, provider: Provider, plugin: &Unpacked, folde
     if !offer.takers.contains(&provider) {
         return Some(match provider {
             Provider::Claude => "it was made for Codex only".into(),
-            _ => format!("{} can't get it from where it is", provider.name()),
+            _ => "it can't get it from where it is".into(),
         });
     }
     let made_for_codex = [".codex-plugin/plugin.json"].iter().any(|file| folder.join(file).is_file()) && !folder.join(".claude-plugin/plugin.json").is_file();
@@ -157,7 +157,7 @@ fn why_not(offer: &Offer, id: &str, provider: Provider, plugin: &Unpacked, folde
         return Some("it was made for Codex only".into());
     }
     if let Some(own) = plugin.own_name.as_ref().filter(|own| provider == Provider::Codex && **own != offer.name) {
-        return Some(format!("codex wants one name, but the plugin calls itself {own}"));
+        return Some(format!("it takes a plugin only under its own name, which is {own}"));
     }
     if !plugin.files.parts.unread.is_empty() {
         return Some(format!("Kael can't read all that it runs: {}", plugin.files.parts.unread.join(", ")));

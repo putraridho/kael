@@ -77,7 +77,8 @@ pub fn about(description: &str, width: usize, lk: &Look) -> Vec<String> {
     let mut rows = wrapped(&visible(description), width, str::to_string);
     if rows.len() > ROWS {
         rows.truncate(ROWS);
-        rows[ROWS - 1] = format!("{} …", truncate_to_width(&rows[ROWS - 1], width.saturating_sub(2)));
+        let last = truncate_to_width(&rows[ROWS - 1], width.saturating_sub(2));
+        rows[ROWS - 1] = format!("{} …", last.trim_end_matches([' ', '…']));
     }
     rows.iter().map(|r| lk.ink(r)).collect()
 }

@@ -64,7 +64,7 @@ fn a_marketplace_in_a_folder_offers_its_plugins() {
     assert!(plugin.notes[0].contains("(token)") && plugin.takers().eq(ADDS_TO));
     let read = |name: &str| read_offer(offer(&shop, name), &[], &Stop::default());
     assert_eq!(read("bare").unwrap().of(Provider::Codex).unwrap().files.parts.hooks.len(), 1, "its marketplace has the hook");
-    assert_eq!(why(&read("other-name").unwrap(), Provider::Codex), "codex wants one name, but the plugin calls itself demo");
+    assert_eq!(why(&read("other-name").unwrap(), Provider::Codex), "it takes a plugin only under its own name, which is demo");
     let needy = read("needy").unwrap();
     assert!(why(&needy, Provider::Claude).ends_with("Add them first: demo, x@y") && why(&needy, Provider::Codex).is_empty());
     for (name, reason) in [("gone", "not where its marketplace says"), ("outside", "outside the marketplace"), ("made", "a command on your computer"), ("odd", "can't read the address")] {

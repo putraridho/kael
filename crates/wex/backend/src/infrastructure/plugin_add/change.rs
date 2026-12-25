@@ -100,7 +100,7 @@ fn is_same(read: &Path, installed: &Path) -> bool {
 pub fn keeps(listed: &Listed, held: &Held) -> Option<String> {
     let name = held.provider.name();
     match held.provider {
-        _ if held.through_claude => Some(format!("{name} uses Claude's, so it goes with that one")),
+        _ if held.through_claude => Some("it uses Claude's, so it goes with that one".into()),
         _ if listed.place != Place::Everywhere => Some("this project brings it: take it out of the project's own files".into()),
         Provider::Claude if held.id.ends_with("@skills-dir") => Some(format!("it is a folder of yours: delete {}", held.files.as_ref().map_or_else(|| "it in ~/.claude/skills".into(), |files| files.folder.display().to_string()))),
         provider if !ADDS_TO.contains(&provider) => Some(format!("delete it in {name} itself")),

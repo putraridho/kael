@@ -482,7 +482,7 @@ fn a_plugin_is_found_read_and_added_to_the_ticked_ais() {
         shown(&screen, 80, 20);
     }
     let end = shown(&screen, 80, 20);
-    assert!(end.contains("[y] add it to claude, codex") && end.contains("Your yes covers them"), "{end}");
+    assert!(end.contains("[y] add it to claude, codex") && end.contains("Once added, it can run the commands above"), "{end}");
     press(&mut screen, &[KeyCode::Char(' '), KeyCode::Char('y')]);
     assert_eq!(press(&mut screen, &[KeyCode::Esc]), None, "it stays until it is done");
     answered(&mut screen);
@@ -508,7 +508,7 @@ fn an_ai_that_cannot_have_it_says_why_and_a_failure_stays_on_the_page() {
     press(&mut screen, &[KeyCode::Enter]);
     answered(&mut screen);
     let page = shown(&screen, 80, 28);
-    assert!(page.contains("✓ claude   ○ codex") && page.contains("codex: codex wants one name") && page.contains("It starts nothing by itself") && !page.contains("choose"), "{page}");
+    assert!(page.contains("✓ claude   ○ codex") && page.contains("codex: it takes a plugin only under its own name") && page.contains("It starts nothing by itself") && !page.contains("choose"), "{page}");
     press(&mut screen, &[KeyCode::Char('y')]);
     answered(&mut screen);
     let after = shown(&screen, 80, 28);
@@ -545,7 +545,7 @@ fn a_plugin_is_deleted_from_the_ticked_ais_after_a_yes() {
     let (screen, asked) = in_shop(&shop, vec![demo()], false);
     let mut screen = PluginScreen { open: Some(0), ..screen }.deleting();
     let page = shown(&screen, 80, 28);
-    assert!(page.starts_with("━━ DELETE DEMO") && page.contains("✓ claude   ✓ codex   ○ grok") && page.contains("grok: grok uses Claude's") && page.contains("[y] delete it from claude, codex"), "{page}");
+    assert!(page.starts_with("━━ DELETE DEMO") && page.contains("✓ claude   ✓ codex   ○ grok") && page.contains("grok: it uses Claude's") && page.contains("[y] delete it from claude, codex"), "{page}");
     press(&mut screen, &[KeyCode::Right, KeyCode::Char(' '), KeyCode::Char('y')]);
     answered(&mut screen);
     assert_eq!(*asked.lock().unwrap(), ["deleted demo claude"]);
