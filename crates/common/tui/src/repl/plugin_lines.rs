@@ -1,0 +1,271 @@
+//! `/plugins add` and `/plugins delete` as typed lines, for where there is no full screen: a plugin
+//! is shown first, and added once the same line is entered again.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use kael_approval::domain::visible_text::visible;
+use kael_backend::infrastructure::mcp_list::Provider;
+use kael_backend::infrastructure::plugin_add::{self, folder_there, is_a_place, Found, Offer, Stop, ToAdd, ADDS_TO};
+use kael_backend::infrastructure::plugin_list::Listed;
+
+use super::plugin_host::Plugins;
+use crate::render::look::Look;
+use crate::render::truncate_to_width;
+use crate::views::mcp_picker::in_a_row;
+use crate::views::plugin_screen::{matching, offer_text, PluginHost, Shelf};
+
+/// The most plugins that are named where words match more than one.
+const MOST_NAMED: usize = 20;
+/// What the marks of the plugins that were shown start with.
+const SHOWN: &str = "plugin to add ";
+
+/// What a line is about: `/plugins add [place] [name or words] [ai…]`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(super) struct Line {
+    /// The repository or folder to look in.
+    pub place: Option<String>,
+    pub words: String,
+    /// The AIs that it is for, when not for all.
+    pub only: Vec<Provider>,
+}
+
+/// What came of it.
+#[derive(Debug, PartialEq)]
+pub(super) enum Typed {
+    Done(String),
+    /// To read first; with the mark of what is shown, where the same line adds it then.
+    ToRead { page: String, mark: Option<String> },
+}
+
+/// Take what was shown to add out of `shown`: a yes is for one time.
+pub(super) fn forget(shown: &mut BTreeSet<String>) {
+    shown.retain(|mark| !mark.starts_with(SHOWN));
+}
+
+fn names(providers: &[Provider]) -> String {
+    in_a_row(&providers.iter().map(|provider| provider.name().to_string()).collect::<Vec<_>>())
+}
+
+impl Line {
+    /// `is_there`: whether a folder is; its name can have spaces.
+    pub fn read(typed: &str, is_there: impl Fn(&str) -> bool) -> Self {
+        let words: Vec<&str> = typed.split_whitespace().collect();
+        let place = words.first().is_some_and(|first| is_a_place(first)).then(|| (1..=words.len()).rev().find(|end| is_there(&words[..*end].join(" "))).unwrap_or(1));
+        let (place, mut rest) = (place.map(|end| words[..end].join(" ")), words[place.unwrap_or(0)..].to_vec());
+        let mut only = Vec::new();
+        while let Some(provider) = rest.last().and_then(|word| Provider::named(word)).filter(|_| place.is_some() || rest.len() > 1) {
+            only.insert(0, provider);
+            rest.pop();
+        }
+        Self { place, words: rest.join(" "), only }
+    }
+
+    pub fn of(typed: &str, home: Option<&Path>, dir: &Path) -> Self {
+        Self::read(typed, |folder| folder_there(folder, home, dir).is_some())
+    }
+
+    /// The line as it is typed, after `/plugins add`.
+    fn shown(&self) -> String {
+        let only = self.only.iter().map(|provider| provider.name());
+        let words = self.place.iter().map(String::as_str).chain([self.words.as_str()]).chain(only).filter(|word| !word.is_empty());
+        visible(&words.collect::<Vec<_>>().join(" "))
+    }
+}
+
+/// `line` in a marketplace with these `offers`: a plugin there can have the name of an AI.
+fn read_there(line: &Line, offers: &[Offer]) -> Line {
+    match line.only.as_slice() {
+        [one] if line.words.is_empty() && offers.iter().any(|offer| offer.name == one.name()) => Line { words: one.name().into(), only: Vec::new(), ..line.clone() },
+        _ => line.clone(),
+    }
+}
+
+/// The one of `offers` that `line` names, or `None` when it names none of them.
+fn named<'a>(offers: &'a [Offer], line: &Line) -> Result<Option<&'a Offer>, String> {
+    let is_for = |offer: &&Offer| line.only.is_empty() || line.only.iter().any(|provider| offer.is_for(*provider));
+    let all: Vec<&Offer> = offers.iter().filter(|offer| offer.name == line.words || offer.id() == line.words).collect();
+    let fit: Vec<&Offer> = all.iter().copied().filter(is_for).collect();
+    let mut ids: Vec<String> = fit.iter().map(|offer| offer.id()).collect();
+    ids.dedup();
+    match (fit.as_slice(), ids.as_slice()) {
+        ([], _) => Ok(all.first().copied()),
+        ([one], _) => Ok(Some(one)),
+        (_, [id]) => Err(format!("two marketplaces are called {}. Name the AI that it is for too, like /plugins add {id} {}", fit[0].marketplace, ADDS_TO[0].name())),
+        _ => Err(format!("more than one marketplace has {}. Name one: {}", visible(&line.words), ids.join(", "))),
+    }
+}
+
+impl Plugins {
+    /// Add the plugin of `line`, or show it first. `shown`: the marks of what the person has read.
+    pub fn typed_add(&self, shelf: &Shelf, line: &Line, shown: &BTreeSet<String>, stop: &Stop, (width, lk): (usize, &Look)) -> Result<Typed, String> {
+        if let Some(why) = self.closed() {
+            return Err(why);
+        }
+        if !line.only.is_empty() && !line.only.iter().any(|provider| ADDS_TO.contains(provider)) {
+            let grok = if line.only.contains(&Provider::Grok) { ". Grok also has what you add to Claude" } else { "" };
+            return Err(format!("Kael adds plugins to {}{grok}. For {}, use its own command", names(&ADDS_TO), names(&line.only)));
+        }
+        let (offers, problems) = match &line.place {
+            Some(place) => match plugin_add::look_in(place, self.home.as_deref(), &self.dir, &shelf.plugins, stop)? {
+                Found::Plugin(plugin) => return self.put_or_show(shelf, *plugin, line, shown, stop, (width, lk)),
+                Found::Marketplace(marketplace) => (marketplace.offers, Vec::new()),
+            },
+            None => {
+                let all = plugin_add::all(&self.sources(), stop);
+                (all.found.into_iter().flat_map(|marketplace| marketplace.offers).collect(), all.problems)
+            }
+        };
+        let line = &read_there(line, &offers);
+        if let Some(offer) = named(&offers, line)? {
+            return self.put_or_show(shelf, plugin_add::read_offer(offer, &shelf.plugins, stop)?, line, shown, stop, (width, lk));
+        }
+        let found = matching(&offers, &line.words);
+        if found.is_empty() {
+            let missing = if problems.is_empty() { String::new() } else { format!(". Not every marketplace could be read: {}", problems.join("; ")) };
+            return Err(format!("no plugin matches “{}”{missing}", visible(&line.words)));
+        }
+        let mut rows: Vec<String> = found.iter().take(MOST_NAMED).map(|offer| truncate_to_width(&format!("{}  {}", offer.name, visible(&offer.description)), width)).collect();
+        if found.len() > MOST_NAMED {
+            rows.push(lk.faint(&format!("and {} more", found.len() - MOST_NAMED)));
+        }
+        rows.extend(problems.iter().map(|why| lk.decide(&visible(why))));
+        let place = line.place.as_ref().map(|place| format!("{} ", visible(place))).unwrap_or_default();
+        rows.push(lk.faint(&format!("/plugins add {place}<name> shows one before it is added")));
+        Ok(Typed::ToRead { page: rows.join("\n"), mark: None })
+    }
+
+    fn put_or_show(&self, shelf: &Shelf, plugin: ToAdd, line: &Line, shown: &BTreeSet<String>, stop: &Stop, (width, lk): (usize, &Look)) -> Result<Typed, String> {
+        let plugin = self.with_clashes(plugin);
+        let can: Vec<Provider> = plugin.takers().filter(|provider| shelf.providers.contains(provider)).collect();
+        let to: Vec<Provider> = can.iter().copied().filter(|provider| line.only.is_empty() || line.only.contains(provider)).collect();
+        let mark = format!("{SHOWN}{} to {}", plugin.version(), names(&to));
+        if !to.is_empty() && shown.contains(&mark) {
+            return self.put(&plugin, &to, stop).line.map(Typed::Done);
+        }
+        let end = match () {
+            () if !to.is_empty() => lk.faint(&format!("That is what you would say yes to. If you trust it, enter the same line again to add it to {}: /plugins add {}", names(&to), line.shown())),
+            () if !can.is_empty() => lk.decide(&format!("{} can't take it, but {} can.", names(&line.only), names(&can))),
+            () => lk.decide("No AI that you have can take it."),
+        };
+        Ok(Typed::ToRead { page: format!("{}\n{end}", offer_text(&plugin, width, lk)), mark: (!to.is_empty()).then_some(mark) })
+    }
+
+    /// Delete the plugin of `line`, by its name or by what an AI calls it.
+    pub fn typed_delete(&self, shelf: &Shelf, line: &Line, stop: &Stop) -> Result<Typed, String> {
+        let (plugin, from) = to_delete(shelf, line)?;
+        self.delete_from(plugin, &from, stop).line.map(Typed::Done)
+    }
+}
+
+/// The plugin that `line` names, and the AIs to delete it from.
+fn to_delete<'a>(shelf: &'a Shelf, line: &Line) -> Result<(&'a Listed, Vec<Provider>), String> {
+    let name = visible(&line.words);
+    let is_it = |plugin: &&Listed| plugin.name.eq_ignore_ascii_case(&line.words) || plugin.held.iter().any(|held| held.id == line.words);
+    let all: Vec<&Listed> = shelf.plugins.iter().filter(is_it).collect();
+    let is_wanted = |provider: &Provider| line.only.is_empty() || line.only.contains(provider);
+    let can = |plugin: &Listed| -> Vec<Provider> { plugin.held.iter().filter(|held| is_wanted(&held.provider) && plugin_add::keeps(plugin, held).is_none()).map(|held| held.provider).collect() };
+    let fit: Vec<&Listed> = all.iter().copied().filter(|plugin| plugin.pack.is_some() || !can(plugin).is_empty()).collect();
+    match fit.as_slice() {
+        [plugin] if plugin.pack.is_some() && !line.only.is_empty() => Err(format!("{name} is a pack of Kael's own that works with every AI, so it goes from all of them: /plugins delete {name}")),
+        [plugin] => Ok((plugin, can(plugin))),
+        [] if all.is_empty() => Err(format!("there is no plugin called {name}")),
+        [] => {
+            let why = |plugin: &&Listed| plugin.held.iter().filter(|held| is_wanted(&held.provider)).find_map(|held| Some(format!("{}: {}", held.provider.name(), plugin_add::keeps(plugin, held)?)));
+            Err(all.iter().find_map(why).unwrap_or_else(|| format!("{} doesn't have {name}", names(&line.only))))
+        }
+        several => {
+            let ids: Vec<&str> = several.iter().filter_map(|plugin| plugin.held.first()).map(|held| held.id.as_str()).collect();
+            Err(format!("you have more than one plugin called {name}. Name one: {}", visible(&ids.join(", "))))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kael_backend::infrastructure::mcp_list::Place;
+    use kael_backend::infrastructure::plugin_list::{Held, State};
+    use kael_testkit::temp_folder::Dir;
+    use serde_json::json;
+
+    fn line(place: &str, words: &str, only: &[Provider]) -> Line {
+        Line { place: Some(place).filter(|place| !place.is_empty()).map(str::to_string), words: words.into(), only: only.into() }
+    }
+
+    #[test]
+    fn a_line_names_a_place_a_plugin_and_its_ais() {
+        let read = |typed: &str| Line::read(typed, |folder| folder == "/my shop");
+        for (typed, wanted) in [
+            ("docs", line("", "docs", &[])),
+            ("docs codex claude", line("", "docs", &[Provider::Codex, Provider::Claude])),
+            ("codex", line("", "codex", &[])),
+            ("o/r", line("o/r", "", &[])),
+            ("o/r docs codex", line("o/r", "docs", &[Provider::Codex])),
+            ("o/r codex", line("o/r", "", &[Provider::Codex])),
+            ("/my shop docs", line("/my shop", "docs", &[])),
+            ("/my shop codex", line("/my shop", "", &[Provider::Codex])),
+            ("/none docs", line("/none", "docs", &[])),
+        ] {
+            assert_eq!(read(typed), wanted, "{typed}");
+            assert_eq!(wanted.shown(), typed);
+        }
+    }
+
+    fn shop() -> Dir {
+        let shop = Dir::new();
+        let plugins: Vec<_> = ["docs", "codex"].iter().map(|name| json!({ "name": name, "source": format!("./{name}"), "description": "Reads papers" })).collect();
+        shop.write("shop/.claude-plugin/marketplace.json", &json!({ "name": "shop", "plugins": plugins }).to_string());
+        for name in ["docs", "codex"] {
+            shop.write(&format!("shop/{name}/.claude-plugin/plugin.json"), &json!({ "name": name }).to_string());
+            shop.write(&format!("shop/{name}/skills/a/SKILL.md"), "A");
+        }
+        shop
+    }
+
+    #[test]
+    fn what_is_added_was_shown_with_all_its_files_and_for_these_ais() {
+        let shop = shop();
+        let host = Plugins { dir: shop.path().into(), home: Some(shop.path().into()), local_only: false };
+        let shelf = Shelf { providers: ADDS_TO.to_vec(), ..Shelf::default() };
+        let (lk, stop) = (Look::new(crate::render::style::Style::off()), Stop::default());
+        let add = |line: Line| host.typed_add(&shelf, &line, &BTreeSet::new(), &stop, (80, &lk));
+        let page = |line: Line| match add(line).unwrap() {
+            Typed::ToRead { page, mark } => (page, mark),
+            done => panic!("{done:?}"),
+        };
+        let (text, codexs) = page(line("./shop", "docs", &[Provider::Codex]));
+        assert!(text.contains("DOCS") && text.contains("add it to codex: /plugins add ./shop docs codex"), "{text}");
+        let (_, both) = page(line("./shop", "docs", &[]));
+        assert!(codexs.is_some() && both != codexs, "the yes for one AI is none for the others");
+        shop.write("shop/docs/skills/a/SKILL.md", "B");
+        assert_ne!(page(line("./shop", "docs", &[])).1, both, "another text is to be read again");
+        assert!(page(line("./shop", "", &[Provider::Codex])).0.contains("CODEX"), "it is the plugin's name");
+        let (list, none) = page(line("./shop", "papers", &[]));
+        assert!(list.contains("docs  Reads papers") && list.ends_with("/plugins add ./shop <name> shows one before it is added") && none.is_none(), "{list}");
+        assert!(add(line("./shop", "maps", &[])).unwrap_err().contains("no plugin matches “maps”"));
+        assert!(add(line("./shop", "docs", &[Provider::Grok])).unwrap_err().contains("Kael adds plugins to claude and codex. Grok also has what you add to Claude"));
+        let only_claude = Shelf { providers: vec![Provider::Claude], ..Shelf::default() };
+        let said = host.typed_add(&only_claude, &line("./shop", "docs", &[Provider::Codex]), &BTreeSet::new(), &stop, (80, &lk));
+        assert!(matches!(said, Ok(Typed::ToRead { page, mark: None }) if page.ends_with("codex can't take it, but claude can.")));
+        assert!(Plugins { local_only: true, ..host.clone() }.typed_add(&shelf, &line("./shop", "docs", &[]), &BTreeSet::new(), &stop, (80, &lk)).unwrap_err().contains("Local-only"));
+        let mut shown = BTreeSet::from(["a server".to_string(), both.unwrap()]);
+        forget(&mut shown);
+        assert_eq!(shown.len(), 1);
+    }
+
+    #[test]
+    fn a_plugin_is_deleted_only_when_the_line_names_one() {
+        let held = |provider, id: &str| Held { provider, state: State::On, waits: None, given: None, id: id.into(), from: None, version: String::new(), files: None, without: vec![], through_claude: false };
+        let listed = |name: &str, place, held: Vec<Held>| Listed { name: name.into(), place, description: String::new(), held, pack: None };
+        let demo = |market: &str| listed("demo", Place::Everywhere, vec![held(Provider::Claude, &format!("demo@{market}")), held(Provider::Codex, &format!("demo@{market}"))]);
+        let shelf = Shelf { plugins: vec![demo("one"), demo("two"), listed("solo", Place::Everywhere, vec![held(Provider::Codex, "solo@one")]), listed("maps", Place::Project, vec![held(Provider::Claude, "maps@one")])], ..Shelf::default() };
+        let of = |words: &str, only: &[Provider]| to_delete(&shelf, &line("", words, only)).map(|(plugin, from)| (plugin.held[0].id.clone(), from));
+        assert_eq!(of("demo", &[]).unwrap_err(), "you have more than one plugin called demo. Name one: demo@one, demo@two");
+        assert_eq!(of("demo@two", &[Provider::Codex]).unwrap(), ("demo@two".to_string(), vec![Provider::Codex]));
+        assert_eq!(of("SOLO", &[]).unwrap().1, [Provider::Codex]);
+        assert_eq!(of("solo", &[Provider::Claude]).unwrap_err(), "claude doesn't have solo");
+        assert!(of("maps", &[]).unwrap_err().starts_with("claude: this project brings it"));
+        assert_eq!(of("none", &[]).unwrap_err(), "there is no plugin called none");
+    }
+}

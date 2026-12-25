@@ -24,11 +24,11 @@ pub(super) fn is_same(read: &Path, installed: &Path) -> bool {
     read == installed || is_in(&read, &installed, &read, &|name| name == ".git" || its_own && name == PACKAGES, 0)
 }
 
-/// `root`: the plugin that `read` is in, which a link in it can lead to.
+/// `root`: the plugin that `read` is in, which a link in it can lead to. Git keeps no empty folders,
+/// so one in `read` is that of another repository, whose files weren't read.
 fn is_in(read: &Path, installed: &Path, root: &Path, left_out: &dyn Fn(&str) -> bool, deep: usize) -> bool {
     const DEEPEST: usize = 64;
     let (Some(entries), true) = (entries(read), deep < DEEPEST) else { return false };
-    // Git keeps no empty folders: one is that of another repository, whose files weren't read.
     if entries.is_empty() {
         return self::entries(installed).is_none_or(|others| others.is_empty());
     }

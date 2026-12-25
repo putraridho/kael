@@ -36,7 +36,7 @@ pub(super) fn draw(screen: &PluginScreen, width: usize, height: usize, lk: &Look
         return offering.draw(&screen.shelf, said(), under_way, (width, height), lk).drawn(width, height).0;
     }
     if let Some((deleting, plugin)) = screen.deleting.as_ref().zip(screen.opened()) {
-        return deleting.draw(plugin, said(), under_way, width, lk).drawn(width, height).0;
+        return deleting.draw(plugin, said(), under_way, (width, height), lk).drawn(width, height).0;
     }
     if let Some(finding) = &screen.finding {
         return finding.draw(&screen.shelf, screen.host.as_ref().and_then(|host| host.closed()), width, height, lk).drawn(width, height).0;
@@ -255,7 +255,7 @@ pub(super) fn sheet(shelf: &Shelf, shown: &[usize], typed: &str, width: usize, l
         let table = Table::new(shelf, width);
         rows.extend(table.heads(lk));
         rows.extend(lines(shelf, shown).iter().map(|line| table.line(line, false, lk)));
-        rows.push(lk.faint("/plugins <name> says more of one"));
+        rows.push(lk.faint("/plugins <name> says more of one · /plugins add <words> finds more"));
         if shown.iter().any(|at| !shelf.plugins[*at].takes_a_yes().is_empty()) {
             rows.push(lk.faint("/plugins approve <name> says yes to one that waits"));
         }

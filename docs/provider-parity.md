@@ -28,7 +28,7 @@ one of three kinds:
 | Adding and deleting a plugin | `claude plugin install`, `uninstall` | `codex plugin add`, `remove` | — | Has what is added to Claude | — |
 | A plugin's skills and commands | Text sent by Kael | Text sent by Kael | Text sent by Kael | Text sent by Kael | Text sent by Kael |
 | Plugins that only a repo turns on | `enabledPlugins` in `--settings`, off until a yes | `config.plugins`, off until a yes | Told about, can't be held back | Grok's own folder trust | — |
-| A plugin that changed since a yes | `enabledPlugins` in `--settings` | `config.plugins` | — | — | — |
+| A plugin that changed since a yes | `enabledPlugins` in `--settings` | `config.plugins` | — | Claude's: `disabled` in a `GROK_HOME` of its own | — |
 | User's own MCP, skills, hooks, plugins | `--setting-sources` | User config loaded | User config loaded | User config loaded | User config loaded |
 | Web search | `WebSearch` tool | `webSearch` (`query`, `action`, `result`) | CLI default | CLI default | CLI default |
 

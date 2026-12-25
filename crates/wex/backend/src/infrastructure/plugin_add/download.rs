@@ -65,9 +65,9 @@ impl Repo {
         Some(name.trim_end_matches('/')).map(|name| name.strip_suffix(".git").unwrap_or(name)).filter(|name| is_on_github(name))
     }
 
-    /// Whether both are the same repository at the same place in it, however they are written.
+    /// Whether both are the same repository at the same place in it, however they are written:
+    /// `https://host/a/b.git`, `ssh://git@host/a/b` and `git@host:a/b` are.
     pub fn is(&self, other: &Self) -> bool {
-        // `https://host/a/b.git`, `ssh://git@host/a/b` and `git@host:a/b` are the same one.
         let plain = |repo: &Self| match repo.github_name() {
             Some(name) => format!("github.com/{}", name.to_lowercase()),
             None => {

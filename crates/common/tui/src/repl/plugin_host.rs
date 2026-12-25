@@ -1,7 +1,6 @@
 //! The plugins as `/plugins` shows them and takes a yes to one, apart from the conversation: the
 //! screen asks for them while it has the terminal.
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use kael_approval::application::extension_hooks::trust::project_settings_trusted;
@@ -9,16 +8,14 @@ use kael_approval::application::extension_library::Library;
 use kael_approval::application::extensions::Places;
 use kael_backend::infrastructure::mcp_list::{self, Place, Provider};
 use kael_backend::infrastructure::mcp_project_servers;
-use kael_backend::infrastructure::plugin_add::{self, is_a_place, Found, Marketplaces, Offer, Stop, ToAdd};
+use kael_backend::infrastructure::plugin_add::{self, Found, Marketplaces, Offer, Stop, ToAdd};
 use kael_backend::infrastructure::plugin_hold::{self, News};
 use kael_backend::infrastructure::plugin_list::{self, Held, Listed, Sources};
 use kael_approval::domain::visible_text::visible;
 
 use super::mcp_host::installed;
 use crate::views::mcp_picker::in_a_row;
-use crate::render::look::Look;
-use crate::render::truncate_to_width;
-use crate::views::plugin_screen::{offer_text, Answer, Job, PluginHost, Said, Shelf};
+use crate::views::plugin_screen::{Answer, Job, PluginHost, Said, Shelf};
 
 #[derive(Clone)]
 pub(super) struct Plugins {
@@ -28,7 +25,7 @@ pub(super) struct Plugins {
 }
 
 impl Plugins {
-    fn sources(&self) -> Sources {
+    pub fn sources(&self) -> Sources {
         Sources::of_the_person(&self.dir, self.home.as_deref())
     }
 
@@ -99,7 +96,7 @@ impl Plugins {
     }
 
     /// `plugin` with a note of the servers that Codex has others for: those of the person win there.
-    fn with_clashes(&self, mut plugin: ToAdd) -> ToAdd {
+    pub fn with_clashes(&self, mut plugin: ToAdd) -> ToAdd {
         let have = mcp_list::read_without_plugins(&self.dir, self.home.as_deref(), &mcp_project_servers::read(&self.dir, &[])).servers;
         let brings = plugin.of.iter().filter(|(of, _)| *of == Provider::Codex).filter_map(|(_, of)| of.as_ref().ok()).flat_map(|of| &of.files.parts.servers);
         let has_one = |name: &str| have.iter().any(|own| own.name == name && own.by(Provider::Codex).is_some());
@@ -110,82 +107,6 @@ impl Plugins {
         plugin
     }
 }
-
-/// What came of a line that adds or deletes a plugin.
-pub(super) enum Typed {
-    Done(String),
-    /// To read first; with the `version` of what is shown, where the same line adds it then.
-    ToRead { page: String, version: Option<String> },
-}
-
-/// Such a line: what the plugin is called or where it is, and `only` these AIs when it names some.
-pub(super) struct Line {
-    pub what: String,
-    pub only: Vec<Provider>,
-    /// The versions that the person has read.
-    pub shown: BTreeSet<String>,
-    pub width: usize,
-}
-
-impl Plugins {
-    /// Add the plugin of `line`, or show it first.
-    pub fn typed_add(&self, shelf: &Shelf, line: &Line, lk: &Look) -> Result<Typed, String> {
-        let what = line.what.as_str();
-        if let Some(why) = self.closed() {
-            return Err(why);
-        }
-        let stop = Stop::default();
-        let (place, named) = what.split_once(' ').filter(|(place, _)| is_a_place(place)).unwrap_or((what, ""));
-        let (offers, words) = if is_a_place(place) {
-            match plugin_add::look_in(place, self.home.as_deref(), &self.dir, &shelf.plugins, &stop)? {
-                Found::Plugin(plugin) => return self.put_or_show(shelf, *plugin, line, lk),
-                Found::Marketplace(marketplace) => (marketplace.offers, named),
-            }
-        } else {
-            (plugin_add::all(&self.sources(), &stop).found.into_iter().flat_map(|marketplace| marketplace.offers).collect(), what)
-        };
-        let named: Vec<&Offer> = offers.iter().filter(|offer| offer.name == words || offer.id() == words).collect();
-        match named.as_slice() {
-            [offer] => self.put_or_show(shelf, plugin_add::read_offer(offer, &shelf.plugins, &stop)?, line, lk),
-            [] => {
-                let has = |offer: &&Offer| words.to_lowercase().split_whitespace().all(|word| format!("{} {}", offer.name, offer.description).to_lowercase().contains(word));
-                let found: Vec<String> = offers.iter().filter(has).take(MOST_NAMED).map(|offer| truncate_to_width(&format!("{}  {}", offer.name, visible(&offer.description)), line.width)).collect();
-                if found.is_empty() {
-                    return Err(format!("no plugin matches “{}”", visible(words)));
-                }
-                let end = if is_a_place(place) { format!("/plugins add {place} <name> shows one before it is added") } else { "/plugins add <name> shows one before it is added".into() };
-                Ok(Typed::ToRead { page: format!("{}\n{}", found.join("\n"), lk.faint(&end)), version: None })
-            }
-            several => Err(format!("more than one marketplace has {}. Name one: {}", visible(words), several.iter().map(|offer| offer.id()).collect::<Vec<_>>().join(", "))),
-        }
-    }
-
-    fn put_or_show(&self, shelf: &Shelf, plugin: ToAdd, Line { what, only, shown, width }: &Line, lk: &Look) -> Result<Typed, String> {
-        let plugin = self.with_clashes(plugin);
-        let to: Vec<Provider> = plugin.takers().filter(|provider| shelf.providers.contains(provider) && (only.is_empty() || only.contains(provider))).collect();
-        let version = plugin.version();
-        if !to.is_empty() && shown.contains(&version) {
-            return self.put(&plugin, &to, &Stop::default()).line.map(Typed::Done);
-        }
-        let mut page = offer_text(&plugin, *width, lk);
-        let names: Vec<String> = to.iter().map(|provider| provider.name().to_string()).collect();
-        page.push_str(&if to.is_empty() { format!("\n{}", lk.decide("No AI that you have can take it.")) } else { format!("\n{}", lk.faint(&format!("That is what you would say yes to. If you trust it, enter the same line again to add it to {}: /plugins add {}", in_a_row(&names), visible(what)))) });
-        Ok(Typed::ToRead { page, version: (!to.is_empty()).then_some(version) })
-    }
-
-    pub fn typed_delete(&self, shelf: &Shelf, Line { what: name, only, .. }: &Line) -> Result<Typed, String> {
-        let named: Vec<&Listed> = shelf.plugins.iter().filter(|plugin| plugin.name.eq_ignore_ascii_case(name)).collect();
-        let can = |plugin: &Listed| -> Vec<Provider> { plugin.held.iter().filter(|held| plugin_add::keeps(plugin, held).is_none() && (only.is_empty() || only.contains(&held.provider))).map(|held| held.provider).collect() };
-        let Some(plugin) = named.iter().find(|plugin| plugin.pack.is_some() || !can(plugin).is_empty()) else {
-            let why = named.iter().flat_map(|plugin| &plugin.held).find_map(|held| Some(format!("{}: {}", held.provider.name(), plugin_add::keeps(named.iter().find(|plugin| plugin.held.contains(held))?, held)?)));
-            return Err(why.unwrap_or_else(|| format!("there is no plugin called {}", visible(name))));
-        };
-        self.delete_from(plugin, &can(plugin), &Stop::default()).line.map(Typed::Done)
-    }
-}
-
-/// The most plugins that are named where words match more than one.
-const MOST_NAMED: usize = 20;
 
 /// What came of adding or deleting the plugin `name`, an AI at a time.
 fn told(done: &[(Provider, Result<(), String>)], verb: &str, where_to: &str, name: &str, then: &str) -> Result<String, String> {

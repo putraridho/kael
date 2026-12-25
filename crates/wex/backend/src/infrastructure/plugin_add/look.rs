@@ -54,6 +54,12 @@ pub fn is_a_place(text: &str) -> bool {
     named(text, Some(Path::new("/"))).is_some()
 }
 
+/// The folder that `text` names, when it is there.
+pub fn folder_there(text: &str, home: Option<&Path>, dir: &Path) -> Option<PathBuf> {
+    let Some(Named::Folder(folder)) = named(text, home) else { return None };
+    Some(dir.join(folder)).filter(|folder| folder.is_dir())
+}
+
 /// What is in the place that the person names: a marketplace, or one plugin.
 pub fn look_in(text: &str, home: Option<&Path>, dir: &Path, have: &[Listed], stop: &Stop) -> Result<Found, String> {
     match named(text, home).ok_or("that is no folder, no GitHub repository and no address of one")? {
@@ -130,7 +136,6 @@ fn to_add(mut offer: Offer, folder: PathBuf, files: Vec<super::Download>, is_bar
         if !plugin.asks_for.is_empty() {
             notes.push(format!("It asks for settings ({}). Once it is added, give them in Claude Code: /plugin", plugin.asks_for.join(", ")));
         }
-        // <https://code.claude.com/docs/en/plugins/loading.md>
         if has_packages(&folder) {
             notes.push("Claude Code also downloads the npm packages that it lists, and runs none of their install scripts.".into());
         }

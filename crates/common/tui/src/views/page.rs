@@ -73,12 +73,16 @@ pub fn wrapped(text: &str, width: usize, paint: impl Fn(&str) -> String) -> Vec<
 
 /// What a skill or a plugin is for, in a few rows at most.
 pub fn about(description: &str, width: usize, lk: &Look) -> Vec<String> {
-    const ROWS: usize = 3;
-    let mut rows = wrapped(&visible(description), width, str::to_string);
-    if rows.len() > ROWS {
-        rows.truncate(ROWS);
-        let last = truncate_to_width(&rows[ROWS - 1], width.saturating_sub(2));
-        rows[ROWS - 1] = format!("{} …", last.trim_end_matches([' ', '…']));
+    in_short(description, 3, width, lk)
+}
+
+/// The first `most` rows of `text`.
+pub fn in_short(text: &str, most: usize, width: usize, lk: &Look) -> Vec<String> {
+    let mut rows = wrapped(&visible(text), width, str::to_string);
+    if rows.len() > most {
+        rows.truncate(most);
+        let last = truncate_to_width(&rows[most - 1], width.saturating_sub(2));
+        rows[most - 1] = format!("{} …", last.trim_end_matches([' ', '…']));
     }
     rows.iter().map(|r| lk.ink(r)).collect()
 }

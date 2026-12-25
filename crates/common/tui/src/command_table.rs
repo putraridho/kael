@@ -73,7 +73,7 @@ pub const COMMANDS: [Cmd; 60] = [
     Cmd { name: "/help", args: "", group: Group::Info, about: "Show this help, or search it: /help <words>", short: "Help, or search it", example: "/help diff", hint: "" },
     Cmd { name: "/recipe", args: "[name args]", group: Group::Project, about: "List recipes, or run one: a saved sequence of steps, one turn each", short: "Recipes: saved sequences of steps", example: "/recipe fix-tests the parser", hint: "[name] [args]" },
     Cmd { name: "/skill", args: "", group: Group::Project, about: "Find, read, add, write, run or delete a skill, all on one screen", short: "Skills", example: "", hint: "" },
-    Cmd { name: "/plugins", args: "", group: Group::Project, about: "Find, read, add or delete a plugin of Claude, Codex, Antigravity and Grok, all on one screen", short: "Plugins of all four AIs", example: "", hint: "" },
+    Cmd { name: "/plugins", args: "", group: Group::Project, about: "See the plugins of all four AIs, and find, add or delete one on Claude and Codex", short: "Plugins of all four AIs", example: "", hint: "" },
     Cmd { name: "/hooks", args: "[trust]", group: Group::Project, about: "Show the hooks that run on tool calls; `trust` lets this project's hooks, Claude settings and Codex rules work", short: "Hooks that run on tool calls", example: "/hooks trust", hint: "[trust]" },
     Cmd { name: "/settings", args: "[files]", group: Group::Info, about: "Browse settings controls, or show file settings and profiles", short: "Settings and controls", example: "", hint: "[files]" },
     Cmd { name: "/team", args: "", group: Group::Project, about: "Show the repo's shared rules from .kael/team.json", short: "The repo's shared team rules", example: "", hint: "" },

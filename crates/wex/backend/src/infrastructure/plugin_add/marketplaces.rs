@@ -110,7 +110,8 @@ pub(super) fn known_as(from: &Sources, provider: Provider, name: &str) -> Option
 }
 
 /// Every marketplace, the official one first. Those in a repository are read as they are now, and
-/// one that can't be reached as the AI has it.
+/// one that can't be reached as the AI has it. An AI can have one marketplace of a name, so another
+/// one of that name is only for the AIs without it.
 pub fn all(from: &Sources, stop: &Stop) -> Marketplaces {
     let mut all = vec![Known { name: "claude-plugins-official".into(), origin: Origin::Repo(Repo::on_github(OFFICIAL)), copy: None, list: None }];
     let is_kaels = |known: &Known| matches!(&known.origin, Origin::Folder(folder) if from.kael.as_ref().is_some_and(|user| kaels::folder(user) == *folder));
@@ -134,7 +135,6 @@ pub fn all(from: &Sources, stop: &Stop) -> Marketplaces {
             Err(why) => found.problems.push(format!("{}: {why}", known.name)),
         }
     }
-    // An AI can have one marketplace of a name, so another one is only for the AIs without it.
     for provider in [Provider::Claude, Provider::Codex] {
         for own in known(from, provider) {
             let others = found.found.iter_mut().filter(|other| other.name == own.name && !other.origin.is(&own.origin));
@@ -193,7 +193,8 @@ pub(super) fn has_a_list(root: &Path) -> bool {
     [CLAUDES, CODEXS].iter().any(|list| root.join(list).is_file())
 }
 
-/// `list`: that of Claude Code, where it isn't in its usual place.
+/// `list`: that of Claude Code, where it isn't in its usual place. Of a plugin that is in both lists
+/// only Claude Code's is read and shown, so Codex can have it where its own is the same.
 fn listed(root: &Path, list: Option<&Path>, origin: &Origin, below: impl Fn(Option<&Path>) -> Source) -> Result<Marketplace, String> {
     let read = |file: &str| settings(&list.filter(|_| file == CLAUDES).map_or_else(|| root.join(file), Path::to_path_buf), true).map_err(|why| why.replacen(&format!("{}/", root.display()), "", 1));
     let (claudes, codexs) = (read(CLAUDES)?, read(CODEXS)?);
@@ -216,7 +217,6 @@ fn listed(root: &Path, list: Option<&Path>, origin: &Origin, below: impl Fn(Opti
                 takers.retain(|taker| taker == provider);
             }
             match offers.iter_mut().find(|offer| offer.name == plugin) {
-                // Only Claude Code's is read and shown, so Codex can have it where its own is the same.
                 Some(offer) => offer.takers.extend(takers.into_iter().filter(|_| of == Provider::Codex && offer.source == source)),
                 None if takers.is_empty() => {}
                 None => offers.push(Offer {

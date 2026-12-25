@@ -12,13 +12,13 @@ use kael_approval::infrastructure::claude_settings_file::{new_settings, trust_se
 use kael_shared::infrastructure::system_host::SystemHost;
 use crate::render::extension_view as view;
 use crate::repl::skill_host::Skills;
-use crate::repl::plugin_host::{Line, Plugins, Typed};
+use crate::repl::plugin_host::Plugins;
+use crate::repl::plugin_lines::{self, Line, Typed};
 use crate::views::plugin_screen::{Answer, PluginScreen, Shelf};
 use crate::views::skill_screen::{Door, Leave, SkillScreen};
 use crate::render::look::{menu_top, Look};
 use kael_backend::infrastructure::mcp_project_servers::{self, CodexRules};
 use kael_approval::domain::visible_text::visible;
-use kael_backend::infrastructure::mcp_list::Provider;
 use kael_backend::infrastructure::plugin_list::{self, Listed};
 use kael_backend::infrastructure::skills_registry;
 use kael_approval::application::extensions::{ExtCmd, Places};
@@ -157,7 +157,7 @@ impl Repl {
         let (lk, width) = (Look::new(style), self.console.width());
         let places = self.ext_places();
         match cmd {
-            ExtCmd::Plugins(words) => self.plugins(&words).await,
+            ExtCmd::Plugins(words) => self.plugins(&words, io).await,
             ExtCmd::Recipes => self.page_out(&view::recipes_text(&Library::discover(&places, &crate::render::taken_names()), style, width)),
             ExtCmd::RunRecipe { name, args } => {
                 let lib = Library::discover(&places, &crate::render::taken_names());
@@ -219,7 +219,7 @@ impl Repl {
     /// `/plugins [name or words]`, `/plugins add [words, repository or folder]` and
     /// `/plugins delete <name>`. Where there is no full screen to do it on, also
     /// `/plugins approve <name>` and `/plugins forget <name>`.
-    async fn plugins(&mut self, words: &str) {
+    async fn plugins(&mut self, words: &str, io: &mut Io<'_>) {
         let local_only = self.engine.guards_and_settings().0.privacy.local_only();
         let host = Plugins { dir: self.engine.dir().to_path_buf(), home: self.home.as_deref().map(std::path::PathBuf::from), local_only };
         let shelf = host.shelf();
@@ -231,44 +231,43 @@ impl Repl {
             "forget" => Some(Answer::TakeBack),
             _ => None,
         };
-        let words = if adds || deletes || answer.is_some() { name } else { words };
+        let words = if answer.is_some() { name } else { words };
+        let line = Line::of(name, host.home.as_deref(), &host.dir);
         if self.console.full_screen() {
-            let screen = PluginScreen::open(shelf, if adds { "" } else { words }).with(Box::new(host));
-            self.console.view(if adds { screen.adding(words) } else if deletes { screen.deleting() } else { screen });
+            let open = |words: &str, host: Plugins| PluginScreen::open(shelf, words).with(Box::new(host));
+            self.console.view(match () {
+                () if adds => open("", host).only(line.only).adding(line.place.as_deref(), &line.words),
+                () if deletes => open(&line.words, host).only(line.only).deleting(),
+                () => open(words, host),
+            });
             return self.project_servers_settled();
         }
         match answer.filter(|_| !name.is_empty()) {
             Some(answer) => self.answer_plugin(&host, &shelf, name, answer),
-            None if (adds || deletes) && !name.is_empty() => self.change_plugin(host, shelf, name, adds).await,
+            None if (adds || deletes) && !name.is_empty() => self.change_plugin(host, shelf, line, adds, io).await,
             None => {
-                let page = shelf.text(words, self.console.width(), &Look::new(self.out_style()));
+                let page = shelf.text(if adds || deletes { "" } else { words }, self.console.width(), &Look::new(self.out_style()));
                 self.page_out(&page);
             }
         }
     }
 
-    /// Add or delete a plugin by a typed line: `named` is what it is called, or where it is, and
-    /// then the AIs it is for, when not for all. One that is added is shown first, and added once
-    /// the same line is entered again.
-    async fn change_plugin(&mut self, host: Plugins, shelf: Shelf, named: &str, adds: bool) {
-        let lk = Look::new(self.out_style());
-        let mut words: Vec<&str> = named.split_whitespace().collect();
-        let mut only: Vec<Provider> = Vec::new();
-        while let Some(provider) = words.last().and_then(|word| Provider::named(word)).filter(|_| words.len() > 1) {
-            only.push(provider);
-            words.pop();
-        }
-        let line = Line { what: words.join(" "), only, shown: self.project_servers.shown.clone(), width: self.console.width() };
-        self.console.out(&lk.faint(if adds { "One moment, Kael reads it first…" } else { "One moment…" }));
-        let work = move || if adds { host.typed_add(&shelf, &line, &lk) } else { host.typed_delete(&shelf, &line) };
-        let lk = Look::new(self.out_style());
-        match tokio::task::spawn_blocking(work).await.unwrap_or_else(|_| Err("something went wrong. Try again".into())) {
+    /// Add or delete the plugin of `line`. One that is added is shown first, and added once the
+    /// same line is entered again.
+    async fn change_plugin(&mut self, host: Plugins, shelf: Shelf, line: Line, adds: bool, io: &mut Io<'_>) {
+        let (shown, width, style) = (self.project_servers.shown.clone(), self.console.width(), self.out_style());
+        let label = if adds { "reading the plugin" } else { "deleting the plugin" };
+        let work = move |stop: &Arc<_>| if adds { host.typed_add(&shelf, &line, &shown, stop, (width, &Look::new(style))) } else { host.typed_delete(&shelf, &line, stop) };
+        let came = crate::repl::session::turn_race::run_job(&self.console, label, io.interrupt, work).await;
+        let lk = Look::new(style);
+        plugin_lines::forget(&mut self.project_servers.shown);
+        match came {
             Ok(Typed::Done(line)) => self.console.out(&done(&line, &lk)),
-            Ok(Typed::ToRead { page, version }) => {
-                self.project_servers.shown.extend(version);
+            Ok(Typed::ToRead { page, mark }) => {
+                self.project_servers.shown.extend(mark);
                 self.page_out(&page);
             }
-            Err(why) => self.console.out(&failed(&why, &lk)),
+            Err(why) => self.console.out(&failed(&visible(&why), &lk)),
         }
         self.project_servers_settled();
     }

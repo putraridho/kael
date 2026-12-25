@@ -3,7 +3,7 @@ use kael_backend::infrastructure::plugin_list::{Files, For, Held, Hook, Other, P
 use serde_json::json;
 
 use super::*;
-use kael_backend::infrastructure::plugin_add;
+use kael_backend::infrastructure::plugin_add::{self, Found, Marketplaces, Offer};
 use crate::render::{display_width, Style};
 use crate::views::interactive::{plain, press_all};
 
@@ -198,7 +198,7 @@ fn as_text_it_is_the_same_list_and_the_same_page() {
     let lk = Look::new(Style::off());
     let list = five().text("", 80, &lk);
     assert_eq!(row(&list, "demo"), ["demo", "●", "◌", "●", "needs", "your", "yes"]);
-    assert!(list.ends_with("/plugins <name> says more of one") && !list.contains('▸'), "{list}");
+    assert!(list.ends_with("/plugins add <words> finds more") && !list.contains('▸'), "{list}");
     assert!(five().text("demo", 80, &lk).contains("MCP servers  srv: node srv.js"));
     assert!(five().text("nothing", 80, &lk).contains("No plugin matches “nothing”."));
     assert!(five().text("install demo@market", 80, &lk).contains("No plugin matches"));
@@ -410,10 +410,11 @@ impl PluginHost for Shop {
     }
 
     fn marketplaces(&self) -> Job<Marketplaces> {
-        let root = self.root.join("market");
+        let (root, gone) = (self.root.join("market"), self.root.join("market/gone").exists());
         Job::new(move |stop| {
             let Ok(Found::Marketplace(marketplace)) = plugin_add::look_in(root.to_str().unwrap(), None, &root, &[], stop) else { panic!("no marketplace") };
-            Marketplaces { found: vec![marketplace], problems: vec!["far: couldn't be reached".into()] }
+            let found = if gone { Vec::new() } else { vec![marketplace] };
+            Marketplaces { found, problems: vec!["far: couldn't be reached".into()] }
         })
     }
 
@@ -519,7 +520,7 @@ fn an_ai_that_cannot_have_it_says_why_and_a_failure_stays_on_the_page() {
 fn a_place_is_looked_in() {
     let shop = shop();
     let (screen, _) = in_shop(&shop, vec![], true);
-    let mut screen = screen.adding("./market");
+    let mut screen = screen.adding(Some("./market"), "");
     assert!(shown(&screen, 80, 28).contains("Looking in ./market…"));
     answered(&mut screen);
     let text = shown(&screen, 80, 28);
@@ -546,14 +547,18 @@ fn a_plugin_is_deleted_from_the_ticked_ais_after_a_yes() {
     let mut screen = PluginScreen { open: Some(0), ..screen }.deleting();
     let page = shown(&screen, 80, 28);
     assert!(page.starts_with("━━ DELETE DEMO") && page.contains("✓ claude   ✓ codex   ○ grok") && page.contains("grok: it uses Claude's") && page.contains("[y] delete it from claude, codex"), "{page}");
-    press(&mut screen, &[KeyCode::Right, KeyCode::Char(' '), KeyCode::Char('y')]);
+    press(&mut screen, &[KeyCode::Right, KeyCode::Char(' ')]);
+    shown(&screen, 80, 28);
+    press(&mut screen, &[KeyCode::Char('y')]);
     answered(&mut screen);
     assert_eq!(*asked.lock().unwrap(), ["deleted demo claude"]);
     let text = shown(&screen, 80, 28);
     assert!(text.starts_with("━━ DEMO") && text.contains("✗ claude: no"), "{text}");
     let (screen, asked) = in_shop(&shop, vec![demo()], true);
     let mut screen = PluginScreen { open: Some(0), ..screen };
-    press(&mut screen, &[KeyCode::Char('d'), KeyCode::Esc, KeyCode::Char('d'), KeyCode::Char('y')]);
+    press(&mut screen, &[KeyCode::Char('d'), KeyCode::Esc, KeyCode::Char('d')]);
+    shown(&screen, 80, 28);
+    press(&mut screen, &[KeyCode::Char('y')]);
     answered(&mut screen);
     let list = shown(&screen, 80, 28);
     assert!(list.contains("✓ deleted it") && list.contains("You have no plugins yet"), "{list}");
@@ -575,6 +580,65 @@ fn the_pages_fit_every_screen_and_local_only_closes_the_search() {
         answered(&mut screen);
     }
     let host = Shop { root: shop.path().into(), asked: Asked::default(), works: true, is_closed: true };
-    let closed = PluginScreen::open(five(), "").with(Box::new(host)).adding("o/r");
+    let closed = PluginScreen::open(five(), "").with(Box::new(host)).adding(Some("o/r"), "");
     assert!(!closed.waiting() && shown(&closed, 80, 28).contains("Local-only privacy is on."));
+}
+
+#[test]
+fn what_cannot_be_done_says_why() {
+    let shop = shop();
+    let host = |is_closed| Box::new(Shop { root: shop.path().into(), asked: Asked::default(), works: true, is_closed });
+    let only_claudes = || Listed { held: vec![held(Provider::Claude, State::On)], ..demo() };
+    let open = |plugin: Listed, is_closed| PluginScreen { open: Some(0), ..PluginScreen::open(shelf(vec![plugin]), "").with(host(is_closed)) };
+    assert!(shown(&open(only_claudes(), false), 80, 28).contains("[a] add to codex"));
+    let mut closed = open(only_claudes(), true);
+    assert!(!shown(&closed, 80, 28).contains("[a]"));
+    press(&mut closed, &[KeyCode::Char('a')]);
+    assert!(closed.offering.is_none(), "local-only privacy lets nothing look on the web");
+
+    let mut theirs = open(Listed { held: vec![held(Provider::Antigravity, State::Installed)], ..demo() }, false);
+    press(&mut theirs, &[KeyCode::Char('d')]);
+    let page = shown(&theirs, 80, 28);
+    assert!(page.contains("antigravity: delete it in antigravity itself") && page.contains("[esc] back") && !page.contains("[y]") && !page.contains("add it again"), "{page}");
+
+    let mut low = open(demo(), false).deleting();
+    assert!(!shown(&low, 40, 9).contains("[y]"));
+    press(&mut low, &[KeyCode::Char('y')]);
+    assert!(low.asked.is_none(), "the page isn't read yet");
+    for _ in 0..3 {
+        press(&mut low, &[KeyCode::PageDown]);
+        shown(&low, 40, 9);
+    }
+    assert!(shown(&low, 40, 9).contains("[y] delete it"), "{}", shown(&low, 40, 9));
+
+    shop.write("market/gone", "");
+    let mut none = PluginScreen::open(shelf(vec![]), "").with(host(false)).adding(None, "context7");
+    answered(&mut none);
+    assert!(shown(&none, 80, 28).contains("No marketplace could be read.") && shown(&none, 80, 28).contains("far: couldn't be reached"));
+
+    let bare = Shelf { providers: vec![Provider::Grok], ..Shelf::default() };
+    let mut nobody = PluginScreen::open(bare, "").with(host(false)).adding(Some("./market/docs"), "");
+    answered(&mut nobody);
+    assert!(shown(&nobody, 80, 28).contains("neither is installed here") && !shown(&nobody, 80, 28).contains("[y]"));
+}
+
+#[test]
+fn a_page_is_opened_for_the_ais_that_a_line_names() {
+    let shop = shop();
+    let (screen, _) = in_shop(&shop, vec![demo()], true);
+    let mut screen = screen.only(vec![Provider::Codex]).adding(Some("./market"), "docs");
+    answered(&mut screen);
+    assert!(shown(&screen, 80, 28).contains("› docs") && shown(&screen, 80, 28).contains("▸ docs"));
+    press(&mut screen, &[KeyCode::Enter]);
+    answered(&mut screen);
+    assert!(shown(&screen, 80, 28).contains("○ claude ▸ ✓ codex"), "{}", shown(&screen, 80, 28));
+    let twin = |market: &str| Listed { held: vec![Held { id: format!("demo@{market}"), ..held(Provider::Codex, State::On) }], ..plugin_at("demo") };
+    let (screen, _) = in_shop(&shop, vec![twin("one"), twin("two")], true);
+    let mut screen = PluginScreen { open: Some(0), ..screen }.deleting();
+    shown(&screen, 80, 28);
+    press(&mut screen, &[KeyCode::Char('y')]);
+    let left = Said { shelf: shelf(vec![twin("two")]), line: Ok("deleted it".into()) };
+    screen.asked = None;
+    screen.settle(Some(left));
+    assert!(screen.open.is_none(), "the other one of that name isn't what was deleted");
 }

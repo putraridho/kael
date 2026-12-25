@@ -68,6 +68,7 @@ impl Reader {
         let is_cut = rows.len() > room;
         let place = format!("{}–{to} of {}", from + 1, rows.len());
         let under = match yes {
+            _ if room == 0 && !rows.is_empty() => lk.decide(&truncate_to_width("Make the window higher to read this", width)),
             _ if !is_cut => String::new(),
             Some(yes) if self.read.get() < rows.len() => lk.decide(&truncate_to_width(&format!("{place} · read it all to {yes}"), width)),
             _ => lk.faint(&place),

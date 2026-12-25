@@ -22,29 +22,29 @@
 //!
 //! A plugin is added on two pages of their own ([`adding`]) and deleted on another ([`deleting`]).
 
-use std::sync::atomic::Ordering;
-use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent};
 use kael_backend::infrastructure::mcp_list::{Place, Provider};
-use kael_backend::infrastructure::plugin_add::{Found, Marketplaces, Offer, Stop, ToAdd, ADDS_TO};
+use kael_backend::infrastructure::plugin_add::{ToAdd, ADDS_TO};
 use kael_backend::infrastructure::plugin_list::{Listed, State};
 
 use crate::input::editor::Editor;
 use crate::render::look::{menu_top, Look, Role};
-use crate::render::truncate_to_width;
-use crate::views::page::about;
+use crate::views::page::{about, wrapped};
 use kael_approval::domain::visible_text::visible;
 use crate::views::interactive::{ctrl, field_key, Drawn, Interactive, ListCursor, Step};
 
+pub use adding::matching;
 use adding::{Finding, Next, Offering};
-use deleting::{can_be_deleted, Deleting};
+use deleting::Deleting;
+pub use host::{Answer, Job, PluginHost, Said};
 use reader::Reader;
 
 mod adding;
 mod deleting;
 mod draw;
+mod host;
 mod reader;
 #[cfg(test)]
 mod tests;
@@ -97,7 +97,7 @@ impl Shelf {
 
 /// The page of a plugin that is to be added, as text.
 pub fn offer_text(plugin: &ToAdd, width: usize, lk: &Look) -> String {
-    let refused = plugin.of.iter().filter_map(|(provider, of)| Some(lk.decide(&truncate_to_width(&visible(&format!("{}: {}", provider.name(), of.as_ref().err()?)), width))));
+    let refused = plugin.of.iter().filter_map(|(provider, of)| Some(wrapped(&visible(&format!("{}: {}", provider.name(), of.as_ref().err()?)), width, |l| lk.decide(l)))).flatten();
     let head = [menu_top(&visible(&plugin.offer.name), &format!("from {}", plugin.offer.marketplace), width, lk)];
     let rows = head.into_iter().chain(about(&plugin.offer.description, width, lk)).chain(refused).chain([String::new()]);
     rows.chain(adding::page(plugin, width, lk)).collect::<Vec<_>>().join("\n")
@@ -126,77 +126,6 @@ fn stands(plugin: &Listed) -> (&'static str, Role) {
 /// How long after an answer, and the keys that went on after it, the next one counts.
 const PAUSE: Duration = Duration::from_secs(1);
 
-/// Something that is asked and answered later. Whatever still works on it is stopped once nobody
-/// waits for it any more, unless it `goes_on`.
-pub struct Job<T> {
-    answer: Receiver<T>,
-    stop: Stop,
-    goes_on: bool,
-}
-
-impl<T: Send + 'static> Job<T> {
-    /// Answer with what `work` comes to, without holding up the screen.
-    pub fn new(work: impl FnOnce(&Stop) -> T + Send + 'static) -> Self {
-        let (tell, answer) = std::sync::mpsc::channel();
-        let stop = Stop::default();
-        let stopped = stop.clone();
-        std::thread::spawn(move || drop(tell.send(work(&stopped))));
-        Self { answer, stop, goes_on: false }
-    }
-
-    pub fn that_goes_on(mut self) -> Self {
-        self.goes_on = true;
-        self
-    }
-
-    /// The answer, once it is there; an inner `None` when there will be none.
-    fn take(job: &mut Option<Self>) -> Option<Option<T>> {
-        let answer = match job.as_ref()?.answer.try_recv() {
-            Err(TryRecvError::Empty) => return None,
-            Err(TryRecvError::Disconnected) => None,
-            Ok(answer) => Some(answer),
-        };
-        *job = None;
-        Some(answer)
-    }
-}
-
-impl<T> Drop for Job<T> {
-    fn drop(&mut self) {
-        if !self.goes_on {
-            self.stop.store(true, Ordering::Relaxed);
-        }
-    }
-}
-
-/// What the screen asks of the session.
-pub trait PluginHost: Send {
-    /// Keep the person's yes to `plugin` as it is shown, or take back the ones they gave it.
-    fn answer(&self, plugin: &Listed, answer: Answer) -> Job<Said>;
-    /// Why no plugin can be looked for (local-only privacy).
-    fn closed(&self) -> Option<String>;
-    fn marketplaces(&self) -> Job<Marketplaces>;
-    /// What is in the place that the person typed. `have`: the plugins there are.
-    fn look_in(&self, place: &str, have: &[Listed]) -> Job<Result<Found, String>>;
-    fn read(&self, offer: &Offer, have: &[Listed]) -> Job<Result<ToAdd, String>>;
-    /// The plugin that an AI calls `id`, from its marketplace.
-    fn read_again(&self, id: &str, have: &[Listed]) -> Job<Result<ToAdd, String>>;
-    fn add(&self, plugin: &ToAdd, to: &[Provider]) -> Job<Said>;
-    fn delete(&self, plugin: &Listed, from: &[Provider]) -> Job<Said>;
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Answer {
-    Yes,
-    TakeBack,
-}
-
-/// What came of it: a line for the page, or why it is missing, and the plugins as they are now.
-pub struct Said {
-    pub shelf: Shelf,
-    pub line: Result<String, String>,
-}
-
 pub struct PluginScreen {
     shelf: Shelf,
     host: Option<Box<dyn PluginHost>>,
@@ -212,6 +141,8 @@ pub struct PluginScreen {
     finding: Option<Finding>,
     offering: Option<Offering>,
     deleting: Option<Deleting>,
+    /// The only AIs that a page has ticked at first, when there are any.
+    only: Vec<Provider>,
 }
 
 impl PluginScreen {
@@ -225,7 +156,7 @@ impl PluginScreen {
         if open.is_none() {
             filter.set(words);
         }
-        Self { shelf, host: None, asked: None, said: None, filter, cursor: ListCursor::default(), open, reader: Reader::default(), finding: None, offering: None, deleting: None }
+        Self { shelf, host: None, asked: None, said: None, filter, cursor: ListCursor::default(), open, reader: Reader::default(), finding: None, offering: None, deleting: None, only: Vec::new() }
     }
 
     /// The screen with somebody to say yes to, and to add and delete a plugin.
@@ -235,12 +166,17 @@ impl PluginScreen {
         screen
     }
 
-    /// Open the page that adds a plugin: the one called `words`, or what is in that place.
-    pub fn adding(mut self, words: &str) -> Self {
+    /// The screen for `only` these AIs, or for all when there are none.
+    pub fn only(self, only: Vec<Provider>) -> Self {
+        Self { only, ..self }
+    }
+
+    /// Open the page that adds a plugin: the one called `words`, best of those in this `place`.
+    pub fn adding(mut self, place: Option<&str>, words: &str) -> Self {
         if let Some(host) = &self.host {
-            let mut finding = Finding::new(host.as_ref(), words.trim());
-            if finding.is_a_place() && host.closed().is_none() {
-                finding.look(host.as_ref(), &self.shelf);
+            let mut finding = Finding::new(host.as_ref(), place.unwrap_or(words));
+            if place.is_some() && host.closed().is_none() {
+                finding.look(host.as_ref(), &self.shelf, words);
             }
             self.open = None;
             self.finding = Some(finding);
@@ -248,7 +184,7 @@ impl PluginScreen {
         self
     }
 
-    /// Open the page that deletes the open plugin, if there is one that can be.
+    /// Open the page that deletes the open plugin, if there is one.
     pub fn deleting(mut self) -> Self {
         self.delete_page();
         self
@@ -278,12 +214,12 @@ impl PluginScreen {
     }
 
     fn can_delete(&self) -> bool {
-        self.host.is_some() && self.asked.is_none() && self.opened().is_some_and(can_be_deleted)
+        self.host.is_some() && self.asked.is_none() && self.opened().is_some_and(|plugin| plugin.pack.is_some() || !plugin.held.is_empty())
     }
 
     /// The id by which the open plugin can go to another AI, and to which.
     fn can_go_to(&self) -> Option<(String, Vec<Provider>)> {
-        let plugin = self.opened().filter(|plugin| self.host.is_some() && self.asked.is_none() && plugin.place == Place::Everywhere)?;
+        let plugin = self.opened().filter(|plugin| self.host.as_ref().is_some_and(|host| host.closed().is_none()) && self.asked.is_none() && plugin.place == Place::Everywhere)?;
         let has = |provider: Provider| plugin.by(provider).filter(|held| !held.through_claude);
         let id = ADDS_TO.into_iter().find_map(|provider| has(provider).filter(|held| held.from.as_deref().is_some_and(|from| from != "skills-dir" && from != "synced")))?.id.clone();
         let to: Vec<Provider> = ADDS_TO.into_iter().filter(|provider| has(*provider).is_none() && self.shelf.providers.contains(provider)).collect();
@@ -333,9 +269,11 @@ impl PluginScreen {
         } else if let Some(finding) = &mut self.finding {
             if !finding.back() {
                 self.finding = None;
+                self.only.clear();
                 self.home();
             }
         } else if self.open.take().is_some() {
+            self.only.clear();
             self.reader.turned();
         } else if self.filter.is_empty() {
             return Step::Done(());
@@ -368,7 +306,7 @@ impl PluginScreen {
 
     fn delete_page(&mut self) {
         if self.can_delete() {
-            self.deleting = self.opened().map(Deleting::of);
+            self.deleting = self.opened().map(|plugin| Deleting::of(plugin, &self.only));
             self.said = None;
         }
     }
@@ -410,8 +348,12 @@ impl PluginScreen {
         let is_too_soon = k.code == KeyCode::Char('y') && self.is_too_soon();
         let (Some(deleting), Some(host), None) = (&mut self.deleting, &self.host, &self.asked) else { return };
         if k.code != KeyCode::Char('y') || ctrl(k) {
-            deleting.ticks.key(k);
-        } else if let Some(plugin) = self.open.and_then(|at| self.shelf.plugins.get(at)).filter(|_| !is_too_soon && deleting.can_go()) {
+            if deleting.ticks.key(k) {
+                deleting.reader.turned();
+            } else {
+                deleting.reader.key(k);
+            }
+        } else if let Some(plugin) = self.open.and_then(|at| self.shelf.plugins.get(at)).filter(|_| !is_too_soon && deleting.can_go() && deleting.reader.is_read()) {
             self.asked = Some(host.delete(plugin, &deleting.ticks.ticked()));
             self.said = None;
         }
@@ -422,7 +364,7 @@ impl PluginScreen {
         self.said = None;
         self.offering = Some(match next {
             Next::Offer(offer) => Offering::asked(&offer.name, host.read(&offer, &self.shelf.plugins)),
-            Next::Plugin(plugin) => Offering::of(plugin, &self.shelf.providers),
+            Next::Plugin(plugin) => Offering::of(plugin, &self.shelf.providers, &self.only),
         });
     }
 
@@ -433,16 +375,18 @@ impl PluginScreen {
             return;
         };
         let added = self.offering.as_ref().and_then(|offering| offering.plugin.as_ref()).map(|plugin| (plugin.offer.name.clone(), plugin.offer.id()));
+        let ids: Vec<String> = self.opened().into_iter().flat_map(|plugin| &plugin.held).map(|held| held.id.clone()).collect();
         self.show(shelf);
+        let is_another = |plugin: &Listed| !plugin.held.is_empty() && !plugin.held.iter().any(|held| ids.contains(&held.id));
+        if self.deleting.take().is_some() && self.opened().is_some_and(is_another) {
+            self.open = None;
+        }
         if let Some((name, id)) = added {
             let is_there = self.shelf.plugins.iter().any(|plugin| plugin.held.iter().any(|held| held.id == id));
             if let Some(at) = self.at(&name, Place::Everywhere, Some(&id)).filter(|_| is_there) {
                 (self.open, self.offering, self.finding) = (Some(at), None, None);
                 self.filter.take();
             }
-        }
-        if self.deleting.is_some() {
-            self.deleting = None;
         }
         self.said = Some((line, Instant::now()));
         if self.open.is_none() && self.finding.is_none() {
@@ -456,13 +400,7 @@ impl Interactive for PluginScreen {
 
     fn key(&mut self, k: &KeyEvent) -> Step<()> {
         if k.code == KeyCode::Char('c') && ctrl(k) {
-            return match &self.asked {
-                Some(job) if !job.goes_on => {
-                    job.stop.store(true, Ordering::Relaxed);
-                    Step::Stay
-                }
-                _ => Step::Done(()),
-            };
+            return if self.asked.as_ref().is_some_and(Job::stop) { Step::Stay } else { Step::Done(()) };
         }
         if k.code == KeyCode::Esc {
             return self.back();
@@ -503,7 +441,7 @@ impl Interactive for PluginScreen {
             self.settle(answer);
         }
         if let Some(offering) = &mut self.offering {
-            offering.poll(&self.shelf.providers);
+            offering.poll(&self.shelf.providers, &self.only);
         }
         if let Some(next) = self.finding.as_mut().and_then(Finding::poll) {
             self.next(next);

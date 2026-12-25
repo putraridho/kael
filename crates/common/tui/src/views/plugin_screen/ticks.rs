@@ -16,9 +16,12 @@ pub(super) struct Ticks {
 }
 
 impl Ticks {
-    /// Those that can be ticked start so.
-    pub fn new(all: impl IntoIterator<Item = (Provider, Option<String>)>) -> Self {
-        let all: Vec<_> = all.into_iter().map(|(provider, why_not)| (provider, why_not.is_none(), why_not)).collect();
+    /// Those that can be ticked start so: `only` these, unless that is none of them.
+    pub fn new(all: impl IntoIterator<Item = (Provider, Option<String>)>, only: &[Provider]) -> Self {
+        let mut all: Vec<_> = all.into_iter().map(|(provider, why_not)| (provider, why_not.is_none(), why_not)).collect();
+        if all.iter().any(|(provider, can, _)| *can && only.contains(provider)) {
+            all.iter_mut().for_each(|(provider, on, _)| *on &= only.contains(provider));
+        }
         let at = all.iter().position(|(_, on, _)| *on).unwrap_or(0);
         Self { all, at }
     }
@@ -27,7 +30,19 @@ impl Ticks {
         self.all.iter().filter(|(_, on, _)| *on).map(|(provider, ..)| *provider).collect()
     }
 
-    pub fn names(&self) -> String {
+    pub fn is_empty(&self) -> bool {
+        self.all.is_empty()
+    }
+
+    /// What a yes does: `add it to claude, codex`, or `add it` where a row has no room for that next
+    /// to the way out.
+    pub fn yes(&self, does: &str, whom: &str, width: usize) -> String {
+        const BESIDES: usize = 22;
+        let whole = format!("{does} {whom} {}", self.names());
+        if self.all.is_empty() || display_width(&whole) + BESIDES > width { does.into() } else { whole }
+    }
+
+    fn names(&self) -> String {
         self.ticked().into_iter().map(Provider::name).collect::<Vec<_>>().join(", ")
     }
 

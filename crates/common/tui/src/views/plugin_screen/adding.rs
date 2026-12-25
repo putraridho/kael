@@ -25,7 +25,7 @@ use crate::render::text::plural;
 use crate::render::width::pad_to_width;
 use crate::render::{clean, display_width, truncate_to_width};
 use crate::views::interactive::{field_key, ListCursor};
-use crate::views::page::{about, field, wrapped, Parts};
+use crate::views::page::{about, field, in_short, wrapped, Parts};
 
 /// The widest a plugin's name is in the list.
 const NAME: usize = 28;
@@ -42,6 +42,8 @@ pub(super) struct Finding {
     only: Option<(String, Vec<Offer>)>,
     asked: Option<Job<Marketplaces>>,
     looking: Option<Job<Result<Found, String>>>,
+    /// What to look for in that place.
+    then: String,
     error: Option<String>,
     cursor: ListCursor,
 }
@@ -59,9 +61,10 @@ impl Finding {
         finding
     }
 
-    /// Look in the place that is typed.
-    pub fn look(&mut self, host: &dyn PluginHost, shelf: &Shelf) {
+    /// Look in the place that is typed, and there for `then`.
+    pub fn look(&mut self, host: &dyn PluginHost, shelf: &Shelf, then: &str) {
         self.error = None;
+        self.then = then.into();
         self.looking = Some(host.look_in(self.text.text().trim(), &shelf.plugins));
     }
 
@@ -69,19 +72,8 @@ impl Finding {
         is_a_place(self.text.text())
     }
 
-    /// Those that match: the ones whose name starts with what is typed go first, and then the
-    /// ones that have it in their name.
     fn visible(&self) -> Vec<&Offer> {
-        let typed = self.text.text().trim().to_lowercase();
-        let words: Vec<&str> = typed.split_whitespace().collect();
-        let mut found: Vec<(usize, &Offer)> = self.only.as_ref().map_or(&self.all, |(_, offers)| offers).iter().filter_map(|offer| {
-            let name = offer.name.to_lowercase();
-            let hay = format!("{name} {} {}", offer.marketplace, offer.description).to_lowercase();
-            let rank = if name == typed { 0 } else if name.starts_with(&typed) { 1 } else if words.iter().all(|word| name.contains(word)) { 2 } else { 3 };
-            words.iter().all(|word| hay.contains(word)).then_some((rank, offer))
-        }).collect();
-        found.sort_by_key(|(rank, _)| *rank);
-        found.into_iter().map(|(_, offer)| offer).collect()
+        matching(self.only.as_ref().map_or(&self.all, |(_, offers)| offers), self.text.text())
     }
 
     pub fn typed(&mut self, text: &str) {
@@ -116,7 +108,7 @@ impl Finding {
         }
         if k.code == KeyCode::Enter {
             match self.visible().get(self.cursor.selected) {
-                _ if self.is_a_place() && host.closed().is_none() => self.look(host, shelf),
+                _ if self.is_a_place() && host.closed().is_none() => self.look(host, shelf, ""),
                 Some(offer) => return Some(Next::Offer(Box::new((*offer).clone()))),
                 None => {}
             }
@@ -140,7 +132,7 @@ impl Finding {
         match Job::take(&mut self.looking)?.unwrap_or_else(|| Err("something went wrong. Try again".into())) {
             Ok(Found::Plugin(plugin)) => return Some(Next::Plugin(plugin)),
             Ok(Found::Marketplace(marketplace)) => {
-                self.text.take();
+                self.text.set(&std::mem::take(&mut self.then));
                 self.cursor.reset();
                 self.only = Some((marketplace.name, marketplace.offers));
             }
@@ -167,18 +159,19 @@ impl Finding {
         if let Some(why) = &self.error {
             foot.extend(wrapped(&visible(&format!("✗ {}", caps_first(why))), width, |l| lk.alert(l)));
         }
+        let problems = || self.problems.iter().flat_map(|why| wrapped(&visible(why), width, |l| lk.decide(l)));
         let (body, enter) = match () {
             () if closed.is_some() => (message(&closed.unwrap_or_default()), None),
             () if self.looking.is_some() => (message(&format!("Looking in {typed}…")), None),
             () if self.is_a_place() => (vec![format!("{}{}", lk.ink(marker(true)), lk.strong(&truncate_to_width(&format!("Look in {typed}"), width.saturating_sub(2))))], Some("look")),
             () if shown.is_empty() && self.asked.is_some() => (message("Looking in the marketplaces…"), None),
-            () if shown.is_empty() && self.all.is_empty() && self.only.is_none() => (message("No marketplace could be read."), None),
+            () if shown.is_empty() && self.all.is_empty() && self.only.is_none() => ([message("No marketplace could be read."), problems().collect()].concat(), None),
+            () if shown.is_empty() && self.only.is_none() && !self.problems.is_empty() => ([message(&format!("No plugin matches “{typed}”, but not every marketplace could be read.")), problems().collect()].concat(), None),
             () if shown.is_empty() => (message(&format!("No plugin matches “{typed}”. You can also paste a GitHub repo, a link or a folder.")), None),
             () => {
                 let at = self.cursor.selected.min(shown.len() - 1);
                 foot.splice(0..0, self.glance(shown[at], width, lk));
-                let problems: Vec<String> = self.problems.iter().flat_map(|why| wrapped(&visible(why), width, |l| lk.decide(l))).collect();
-                foot.extend(problems.into_iter().take(2));
+                foot.extend(problems().take(2));
                 let room = height.saturating_sub(head.len() + foot.len() + 2).max(1);
                 let page = if shown.len() > room { (room - 1).max(1) } else { room };
                 let name = shown.iter().map(|offer| display_width(&offer.name)).max().unwrap_or(0).min(NAME).min(width / 2);
@@ -203,15 +196,25 @@ impl Finding {
     /// The selected one: what it is for, and where it is from.
     fn glance(&self, offer: &Offer, width: usize, lk: &Look) -> Vec<String> {
         const ROWS: usize = 2;
-        let mut text = wrapped(&visible(&offer.description), width, str::to_string);
-        if text.len() > ROWS {
-            text.truncate(ROWS);
-            text[ROWS - 1] = format!("{} …", truncate_to_width(&text[ROWS - 1], width.saturating_sub(2)).trim_end_matches([' ', '…']));
-        }
-        text.iter_mut().for_each(|row| *row = lk.ink(row));
+        let mut text = in_short(&offer.description, ROWS, width, lk);
         text.resize(ROWS, String::new());
         [vec![dashed(width, lk)], text, vec![lk.secondary(&truncate_to_width(&format!("from {}", offer.marketplace), width))]].concat()
     }
+}
+
+/// The `offers` that have every word of `typed`: the ones whose name starts with what is typed go
+/// first, and then the ones that have it in their name.
+pub fn matching<'a>(offers: &'a [Offer], typed: &str) -> Vec<&'a Offer> {
+    let typed = typed.trim().to_lowercase();
+    let words: Vec<&str> = typed.split_whitespace().collect();
+    let mut found: Vec<(usize, &Offer)> = offers.iter().filter_map(|offer| {
+        let name = offer.name.to_lowercase();
+        let hay = format!("{name} {} {}", offer.marketplace, offer.description).to_lowercase();
+        let rank = if name == typed { 0 } else if name.starts_with(&typed) { 1 } else if words.iter().all(|word| name.contains(word)) { 2 } else { 3 };
+        words.iter().all(|word| hay.contains(word)).then_some((rank, offer))
+    }).collect();
+    found.sort_by_key(|(rank, _)| *rank);
+    found.into_iter().map(|(_, offer)| offer).collect()
 }
 
 /// The page of a plugin that is to be added.
@@ -229,8 +232,9 @@ impl Offering {
         Self { name: name.into(), asked: Some(asked), plugin: None, error: None, ticks: Ticks::default(), reader: Reader::default() }
     }
 
-    pub fn of(plugin: Box<ToAdd>, providers: &[Provider]) -> Self {
-        let ticks = Ticks::new(plugin.of.iter().filter(|(provider, _)| providers.contains(provider)).map(|(provider, of)| (*provider, of.as_ref().err().cloned())));
+    /// `only`: the AIs that are ticked at first, when there are any.
+    pub fn of(plugin: Box<ToAdd>, providers: &[Provider], only: &[Provider]) -> Self {
+        let ticks = Ticks::new(plugin.of.iter().filter(|(provider, _)| providers.contains(provider)).map(|(provider, of)| (*provider, of.as_ref().err().cloned())), only);
         Self { name: plugin.offer.name.clone(), asked: None, plugin: Some(plugin), error: None, ticks, reader: Reader::default() }
     }
 
@@ -238,10 +242,10 @@ impl Offering {
         self.asked.is_some()
     }
 
-    pub fn poll(&mut self, providers: &[Provider]) {
+    pub fn poll(&mut self, providers: &[Provider], only: &[Provider]) {
         match Job::take(&mut self.asked) {
             None => {}
-            Some(Some(Ok(plugin))) => *self = Self::of(Box::new(plugin), providers),
+            Some(Some(Ok(plugin))) => *self = Self::of(Box::new(plugin), providers, only),
             Some(Some(Err(why))) => self.error = Some(why),
             Some(None) => self.error = Some("something went wrong. Try again".into()),
         }
@@ -265,6 +269,9 @@ impl Offering {
         head.extend(about(&plugin.offer.description, width, lk));
         head.push(String::new());
         head.push(section("add it to", "", width, lk));
+        if self.ticks.is_empty() {
+            head.extend(wrapped("Kael adds plugins to Claude Code and Codex, and neither is installed here.", width.saturating_sub(2), |l| format!("  {}", lk.decide(l))));
+        }
         head.extend(self.ticks.rows(width, lk));
         if self.ticks.ticked().contains(&Provider::Claude) && shelf.providers.contains(&Provider::Grok) {
             head.extend(wrapped("grok uses Claude's, so it has it too", width.saturating_sub(2), |l| format!("  {}", lk.faint(l))));
@@ -272,7 +279,7 @@ impl Offering {
         head.push(String::new());
         let room = height.saturating_sub(head.len() + 3 + said.len());
         let shown = self.reader.shown(|| page(plugin, width, lk), width, room, self.can_be_added().then_some("add it"), lk);
-        let yes = format!("add it to {}", self.ticks.names());
+        let yes = self.ticks.yes("add it", "to", width);
         let can = self.can_be_added() && !is_under_way;
         let mut hints = vec![("esc", "back")];
         hints.extend((can && self.reader.is_read()).then_some(("y", yes.as_str())));

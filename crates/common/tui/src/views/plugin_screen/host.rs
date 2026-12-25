@@ -1,0 +1,89 @@
+//! What the screen asks of the session, and how it waits for the answer.
+
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{Receiver, TryRecvError};
+
+use kael_backend::infrastructure::mcp_list::Provider;
+use kael_backend::infrastructure::plugin_add::{Found, Marketplaces, Offer, Stop, ToAdd};
+use kael_backend::infrastructure::plugin_list::Listed;
+
+use super::Shelf;
+
+/// Something that is asked and answered later. Whatever still works on it is stopped once nobody
+/// waits for it any more, unless it `goes_on`.
+pub struct Job<T> {
+    answer: Receiver<T>,
+    stop: Stop,
+    pub(super) goes_on: bool,
+}
+
+impl<T: Send + 'static> Job<T> {
+    /// Answer with what `work` comes to, without holding up the screen.
+    pub fn new(work: impl FnOnce(&Stop) -> T + Send + 'static) -> Self {
+        let (tell, answer) = std::sync::mpsc::channel();
+        let stop = Stop::default();
+        let stopped = stop.clone();
+        std::thread::spawn(move || drop(tell.send(work(&stopped))));
+        Self { answer, stop, goes_on: false }
+    }
+
+    pub fn that_goes_on(mut self) -> Self {
+        self.goes_on = true;
+        self
+    }
+
+    /// The answer, once it is there; an inner `None` when there will be none.
+    pub(super) fn take(job: &mut Option<Self>) -> Option<Option<T>> {
+        let answer = match job.as_ref()?.answer.try_recv() {
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => None,
+            Ok(answer) => Some(answer),
+        };
+        *job = None;
+        Some(answer)
+    }
+}
+
+impl<T> Job<T> {
+    /// Have it stop, unless it goes on whatever happens; whether it does stop.
+    pub(super) fn stop(&self) -> bool {
+        if !self.goes_on {
+            self.stop.store(true, Ordering::Relaxed);
+        }
+        !self.goes_on
+    }
+}
+
+impl<T> Drop for Job<T> {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// What the screen asks of the session.
+pub trait PluginHost: Send {
+    /// Keep the person's yes to `plugin` as it is shown, or take back the ones they gave it.
+    fn answer(&self, plugin: &Listed, answer: Answer) -> Job<Said>;
+    /// Why no plugin can be looked for (local-only privacy).
+    fn closed(&self) -> Option<String>;
+    fn marketplaces(&self) -> Job<Marketplaces>;
+    /// What is in the place that the person typed. `have`: the plugins there are.
+    fn look_in(&self, place: &str, have: &[Listed]) -> Job<Result<Found, String>>;
+    fn read(&self, offer: &Offer, have: &[Listed]) -> Job<Result<ToAdd, String>>;
+    /// The plugin that an AI calls `id`, from its marketplace.
+    fn read_again(&self, id: &str, have: &[Listed]) -> Job<Result<ToAdd, String>>;
+    fn add(&self, plugin: &ToAdd, to: &[Provider]) -> Job<Said>;
+    fn delete(&self, plugin: &Listed, from: &[Provider]) -> Job<Said>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    Yes,
+    TakeBack,
+}
+
+/// What came of it: a line for the page, or why it is missing, and the plugins as they are now.
+pub struct Said {
+    pub shelf: Shelf,
+    pub line: Result<String, String>,
+}

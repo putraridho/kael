@@ -34,11 +34,11 @@ fn run(dir: &Path, provider: Provider, words: &[&str], stop: &Stop) -> Result<()
     })
 }
 
-/// How `provider` is told of the marketplace.
+/// How `provider` is told of the marketplace. An address for ssh stays one, because a private
+/// repository can need it.
 fn address(provider: Provider, origin: &Origin) -> Option<Vec<String>> {
     match origin {
         Origin::Folder(folder) => Some(vec![folder.to_str()?.into()]),
-        // An address for ssh stays one: a private repository can need it.
         Origin::Repo(repo @ Repo { url, at }) => Some(match (repo.github_name().filter(|_| url.starts_with("https:")), at) {
             (Some(name), None) => vec![name.into()],
             (Some(name), Some(at)) => vec![format!("{name}@{at}")],
@@ -50,14 +50,14 @@ fn address(provider: Provider, origin: &Origin) -> Option<Vec<String>> {
     }
 }
 
-/// Have `provider` know the marketplace called `name`.
+/// Have `provider` know the marketplace called `name`, as it is now. Codex installs from the copy
+/// that it has, which can be an old one, and Claude Code gets a new one first. When Codex can't,
+/// what it installs is compared all the same.
+/// <https://code.claude.com/docs/en/plugins/loading.md>
+/// FOUND with codex 0.180.0 (2026-12-25).
 pub fn know(from: &Sources, provider: Provider, name: &str, origin: &Origin, stop: &Stop) -> Result<(), String> {
     match known_as(from, provider, name) {
         Some(known) if known.is(origin) => {
-            // Codex installs from the copy that it has, which can be an old one. Claude Code gets
-            // a new one first. When this fails, what comes out is compared all the same.
-            // <https://code.claude.com/docs/en/plugins/loading.md>
-            // FOUND with codex 0.180.0 (2026-12-25).
             if provider == Provider::Codex && matches!(origin, Origin::Repo(_)) {
                 let _ = run(&from.dir, provider, &["marketplace", "upgrade", name], stop);
             }

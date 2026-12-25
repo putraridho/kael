@@ -176,7 +176,7 @@ fn run_telling(program: &str, args: &[&str], dir: Option<&Path>, timeout: Durati
 
 /// Run `command` with `input` to read, telling `each` every line of its stdout as it comes, and
 /// stop it (and what it started) after `timeout` or when it is `stopped`: its stdout, or why it
-/// failed with what it printed by then.
+/// failed with what it printed by then. Git says why in a `fatal: ` line, and more after that.
 pub(super) fn run_command(mut command: Command, input: Option<String>, timeout: Duration, stopped: &Stop, each: impl Fn(&str) + Send + 'static) -> Result<String, RunFailure> {
     let program = command.get_program().to_string_lossy().into_owned();
     let words: Vec<String> = std::iter::once(program.clone()).chain(command.get_args().map(|arg| arg.to_string_lossy().into_owned())).collect();
@@ -216,7 +216,6 @@ pub(super) fn run_command(mut command: Command, input: Option<String>, timeout: 
         Ok(stdout)
     } else {
         let stderr = plain(&stderr);
-        // Git says why, and then in more lines what one could look at.
         let why = stderr.lines().rev().find(|line| line.starts_with("fatal: "));
         let said = text_without_keys(why.or(stderr.trim().lines().last()).unwrap_or(""));
         let why = if said.is_empty() { format!("`{shown}` failed ({status})") } else { format!("`{shown}` failed: {said}") };

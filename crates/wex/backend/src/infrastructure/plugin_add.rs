@@ -27,7 +27,7 @@ pub use super::mcp_health_check::Stop;
 pub use change::{add, delete, keeps};
 pub use download::Repo;
 use download::Download;
-pub use look::{is_a_place, look_in, read_again, read_offer, Found};
+pub use look::{folder_there, is_a_place, look_in, read_again, read_offer, Found};
 pub use marketplaces::{all, Marketplaces};
 
 /// The AIs whose plugins Kael adds and deletes, through their own commands.
