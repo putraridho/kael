@@ -12,6 +12,7 @@ use crate::infrastructure::mcp_project_servers::{folders_of_the_repository, real
 use kael_shared::infrastructure::project_folders::in_main_repository;
 
 const TAKEN: &str = "Claude Code has another plugin on with the same name, and takes that one";
+const NO_MANIFEST: &str = "Claude Code leaves out a plugin among your skills whose plugin.json has no name, or a version that is no text";
 const NOT_FETCHED: &str = "it is on, but its files aren't here: Claude Code gets them when it starts, or install it again";
 
 /// Those of the `installs` of a plugin that count in `dir`: the ones for every project, and the
@@ -92,6 +93,8 @@ impl Reading<'_> {
             let name = manifest.name_in(&folder);
             let id = format!("{name}@skills-dir");
             let on = match stands(&id, !manifest.starts_off) {
+                State::On if manifest.is_left_out_of_skills() => State::Broken(NO_MANIFEST.into()),
+                State::On if !manifest.is_surely_claudes() => State::Installed,
                 State::On if taken.contains(&name) => State::Unused(TAKEN.into()),
                 on => on,
             };
@@ -148,6 +151,20 @@ impl Reading<'_> {
                 continue;
             }
             self.add(found, false, |files| from.stands(Provider::Claude, &id, Some(of), files, State::On));
+        }
+    }
+
+    /// Claude Code loads a plugin only with the ones on that it needs.
+    /// <https://code.claude.com/docs/en/plugins/dependencies.md>
+    pub(super) fn leave_out_the_needy(&mut self) {
+        for (id, needs) in std::mem::take(&mut self.needs) {
+            let on: Vec<String> = self.read.plugins.iter().filter_map(|listed| listed.by(Provider::Claude)).filter(|held| held.state == State::On).map(|held| held.id.clone()).collect();
+            let market = market(&id).unwrap_or_default();
+            let missing: Vec<&str> = needs.iter().filter(|needed| !on.iter().any(|on| on == *needed || *on == format!("{needed}@{market}"))).map(String::as_str).collect();
+            let its = self.read.plugins.iter_mut().flat_map(|listed| &mut listed.held).filter(|held| held.provider == Provider::Claude && held.id == id && held.state == State::On);
+            if !missing.is_empty() {
+                its.for_each(|held| held.state = State::Broken(format!("Claude Code loads it only once you have on what it needs: {}", missing.join(", "))));
+            }
         }
     }
 

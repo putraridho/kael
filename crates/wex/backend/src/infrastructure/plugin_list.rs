@@ -11,14 +11,16 @@ mod left_out;
 mod market;
 mod parts;
 mod read;
+mod started;
 #[cfg(test)]
 mod tests;
 mod yes;
 
 pub use parts::{Hook, Other, Parts, Program, Server};
-pub(in crate::infrastructure) use asked::in_skills;
+pub(in crate::infrastructure) use asked::{in_skills, surely_in_skills};
 pub use asked::Sources;
 pub use read::{read, Read};
+pub(in crate::infrastructure) use yes::settle;
 pub use yes::{keep, take_back, For, Yes, Yeses};
 
 /// How a plugin stands with a provider.
@@ -152,8 +154,13 @@ impl Listed {
         self.held.iter().filter(|held| held.can_have_a_yes() && held.needs_you() == waits).collect()
     }
 
-    /// The yeses to it for this project, which can be taken back.
-    pub fn given_here(&self) -> Vec<&Held> {
-        self.held.iter().filter(|held| held.given.as_ref().is_some_and(|yes| yes.given_for == For::ThisProject)).collect()
+    /// The copies with a yes, which can be taken back.
+    pub fn given(&self) -> Vec<&Held> {
+        self.held.iter().filter(|held| held.given.is_some()).collect()
+    }
+
+    /// Whether a yes to it is all that has it on here: without one it is off again.
+    pub fn is_on_by_a_yes(&self) -> bool {
+        self.held.iter().any(|held| held.given.as_ref().is_some_and(|yes| yes.given_for == For::ThisProject))
     }
 }

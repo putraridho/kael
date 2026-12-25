@@ -53,7 +53,7 @@ pub(super) fn text(path: &Path) -> Result<Option<String>, String> {
 }
 
 /// [`text`] of a file of `most` bytes at most.
-fn text_up_to(path: &Path, most: u64) -> Result<Option<String>, String> {
+pub(in crate::infrastructure) fn text_up_to(path: &Path, most: u64) -> Result<Option<String>, String> {
     let missing = |e: &std::io::Error| matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory);
     let cannot = |e: std::io::Error| format!("{} cannot be read ({e})", path.display());
     match std::fs::metadata(path) {

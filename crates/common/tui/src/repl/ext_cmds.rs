@@ -244,7 +244,7 @@ impl Repl {
         let named: Vec<&Listed> = shelf.plugins.iter().filter(|plugin| plugin.name.eq_ignore_ascii_case(name)).collect();
         let can = |plugin: &&&Listed| match answer {
             Answer::Yes => !plugin.takes_a_yes().is_empty(),
-            Answer::TakeBack => !plugin.given_here().is_empty(),
+            Answer::TakeBack => !plugin.given().is_empty(),
         };
         let wanted: Vec<&Listed> = named.iter().filter(can).copied().collect();
         if wanted.is_empty() {

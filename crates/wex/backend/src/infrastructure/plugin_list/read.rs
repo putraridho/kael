@@ -99,6 +99,8 @@ struct Reading<'a> {
     read: Read,
     end: Instant,
     markets: Markets,
+    /// The plugins that each one of Claude Code's needs.
+    needs: Vec<(String, Vec<String>)>,
 }
 
 /// Every plugin of the person and of the project. Those that the project brings come last, so that
@@ -109,7 +111,7 @@ pub fn read(from: &Sources) -> Read {
 
 pub(super) fn read_until(from: &Sources, end: Instant) -> Read {
     let markets = from.plugins_of_claude().map(|plugins| Markets::of(&plugins)).unwrap_or_default();
-    let mut reading = Reading { from, read: Read::default(), end, markets };
+    let mut reading = Reading { from, read: Read::default(), end, markets, needs: Vec::new() };
     let claudes = from.claudes(&[]);
     reading.claudes(&claudes);
     reading.codexs();
@@ -117,6 +119,7 @@ pub(super) fn read_until(from: &Sources, end: Instant) -> Read {
     let groks = reading.groks();
     reading.antigravitys();
     reading.claudes_of_the_project(&claudes);
+    reading.leave_out_the_needy();
     if let Some(groks) = groks {
         reading.groks_of_the_project(&groks);
     }
@@ -285,6 +288,9 @@ impl Reading<'_> {
             through_claude,
             is_from_here: found.is_from_here,
         };
+        if held.provider == Provider::Claude && !manifest.needs().is_empty() {
+            self.needs.push((held.id.clone(), manifest.needs()));
+        }
         let name = named(&held.id).0.to_string();
         let same = |listed: &&mut Listed| listed.name == name && listed.place == found.place && listed.by(held.provider).is_none();
         let near = |listed: &&mut Listed| listed.held.iter().any(|other| other.from == held.from);

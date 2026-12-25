@@ -8,12 +8,13 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
   - It takes the place of `/extensions`, which opens it now, and so does `/plugin`. Your own commands are in the `/` menu now, after Kael's, with those that the project brings apart. Your skills and recipes are in `/skill` and `/recipe` too. A command or recipe with a mistake in its file now says what is wrong when you type it.
   - If you have a command, recipe or skill of your own called `plugin` or `plugins`, rename it: those names open the screen now, and Kael says so.
 
-- **A plugin that a repo turns on stays off until you say yes.** Kael names it at the start and before a turn. Its page in `/plugins` shows every command it runs, `y` says yes for each AI in which it waits, and `n` takes that back. When it runs something else later, it is off again until you've seen it. This is for Claude and Codex, in Turnout too; Grok uses a repo's plugins only in a folder that you trust in Grok.
+- **A plugin that a repo turns on stays off until you say yes.** Kael names it at the start and before a turn. Its page in `/plugins` shows every command it runs, also those in its skills, `y` says yes for each AI in which it waits, and `n` takes that back. When one of those commands changes later, or a file of the plugin that one names, it is off again until you've seen it. This is for Claude and Codex, in Turnout too, where you say yes in Kael itself; Grok uses a repo's plugins only in a folder that you trust in Grok.
   - `/hooks trust` no longer turns on a repo's plugins. If you relied on it, say yes to each once. Claude now keeps the servers of your own plugins and claude.ai while such a plugin waits.
   - A repo's `.codex/config.toml` can't turn a plugin back on that you turned off.
   - Codex wants a yes of its own for a plugin's hooks. `y` gives it that one too, so you don't have to open Codex.
   - Antigravity runs the plugins in a repo's `.agents/plugins` without asking, and Kael can't hold them back. It tells you when there is one.
   - A plugin that a folder added with `/permissions dir` turns on stays off, unless you have it on yourself.
+  - When a repo's settings put a plugin marketplace in the place of one of yours, Claude goes without those settings. Your plugins would come from the repo's one from then on, in every project.
 
 ## 1.71.0
 

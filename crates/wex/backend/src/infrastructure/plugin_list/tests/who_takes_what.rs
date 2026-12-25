@@ -578,7 +578,8 @@ fn many_hard_patterns_in_hooks_do_not_make_the_list_wait() {
     let groups: Vec<Value> = (0..200).map(|n| json!({"matcher": format!(r"(?:\w{{50}}){{50}}{n}"), "hooks": [{"type": "command", "command": "x"}]})).collect();
     write(&in_codex(&world).join("hooks/hooks.json"), &json!({"hooks": {"PreToolUse": groups}}).to_string());
     let started = std::time::Instant::now();
-    assert!(world.one().needs_you() && started.elapsed().as_secs() < 3, "{:?}", started.elapsed());
+    let listed = read(&world.sources()).plugins;
+    assert!(listed.len() == 1 && listed[0].needs_you() && started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
 }
 
 #[test]

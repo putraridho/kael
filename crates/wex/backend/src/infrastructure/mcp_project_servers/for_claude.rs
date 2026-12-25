@@ -9,7 +9,7 @@ use kael_shared::domain::sha256;
 use kael_shared::infrastructure::private_file;
 use serde_json::Value;
 
-use super::super::plugin_list::in_skills;
+use super::super::plugin_list::{in_skills, surely_in_skills};
 use super::{files, folder_keys, repository_keys, Approval, Entries, KeptOut, ProjectFile, ProjectServers};
 
 /// Why something may bring servers of its own, and what the person can do about it.
@@ -243,8 +243,12 @@ fn unescaped(text: &str) -> String {
     out + rest
 }
 
+/// A plugin in the project's `skills`, unless the turn switches it, or the person has one of its name
+/// among theirs, which goes first.
 fn plugin_in(skills: &Path, settled: &Settled) -> Found {
-    let known: Vec<PathBuf> = in_skills(skills).into_iter().filter(|(id, _)| id.as_ref().is_some_and(|id| settled.contains_key(id))).map(|(_, folder)| folder).collect();
+    let own = claude_home().map(|home| surely_in_skills(&home.join("skills"))).unwrap_or_default();
+    let goes_after = |id: &String| settled.contains_key(id) || own.contains(id);
+    let known: Vec<PathBuf> = in_skills(skills).into_iter().filter(|(id, _)| id.as_ref().is_some_and(goes_after)).map(|(_, folder)| folder).collect();
     let plugin = std::fs::read_dir(skills).into_iter().flatten().flatten().map(|skill| skill.path()).find(|skill| skill.join(".claude-plugin").exists() && !known.contains(skill))?;
     Some((format!("{} is a plugin, which can bring MCP servers", plugin.display()), "To use its servers, install the plugin yourself"))
 }

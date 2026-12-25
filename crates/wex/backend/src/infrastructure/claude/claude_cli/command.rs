@@ -10,6 +10,8 @@ use crate::infrastructure::mcp_project_servers;
 use crate::infrastructure::plugin_hold::Holds;
 use crate::{Backend, TurnRequest};
 use kael_approval::domain::mode::Mode;
+use kael_shared::domain::sha256;
+use kael_shared::infrastructure::private_file;
 
 /// Turns off Claude Code's background shells and monitors (see [`ClaudeBackend::build_command`]).
 pub(super) const NO_BACKGROUND_ENV: &str = "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS";
@@ -75,7 +77,7 @@ impl ClaudeBackend {
         }
         let planning = req.mode == Mode::Plan;
         if let Some(settings) = settings_arg(planning, &project.switched_off, &plugins.claude, self.show_thinking) {
-            cmd.args(["--settings", &settings]);
+            cmd.arg("--settings").arg(for_the_line(&req.dir, settings));
         }
         if self.asks_host(req.mode) || self.steering || sends_image_blocks(self.provider, req) {
             cmd.args(["--input-format", "stream-json"]);
@@ -107,6 +109,17 @@ impl ClaudeBackend {
         }
         cmd
     }
+}
+
+/// `settings` for the command line, or the file that has them where they are too long for it: a
+/// repository can name any number of plugins.
+fn for_the_line(dir: &std::path::Path, settings: String) -> std::ffi::OsString {
+    const LONGEST: usize = 16 * 1024;
+    let in_a_file = || {
+        let file = mcp_project_servers::user_dir(dir)?.join("claude-settings").join(format!("{}.json", &sha256::hex(settings.as_bytes())[..32]));
+        private_file::write_atomic(&file, &settings).ok().map(|()| file.into_os_string())
+    };
+    if settings.len() <= LONGEST { settings.into() } else { in_a_file().unwrap_or_else(|| settings.into()) }
 }
 
 /// The one `--settings` value of a turn (Claude Code keeps only the last one it is given): what

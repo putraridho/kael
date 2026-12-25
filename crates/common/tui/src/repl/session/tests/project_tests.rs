@@ -1,7 +1,9 @@
 //! `/project`, project memory and auto-compaction, through the REPL with the fake model.
 
 use super::*;
+use crate::repl::plugin_host::Plugins;
 use crate::repl::project_cmds;
+use crate::views::plugin_screen::Answer;
 use kael_session::domain::context_intelligence::AutoCompact;
 use kael_orchestration::infrastructure::project_kind::Check;
 
@@ -325,6 +327,27 @@ async fn a_plugin_that_the_project_brings_is_news_and_gets_no_yes_unseen() {
     assert!(r.out.text().contains("srv: two") && r.out.text().contains("enter the same line again"), "what was shown is not what it runs now: {}", r.out.text());
     run(&mut r, "/plugins approve other").await;
     assert!(r.out.text().contains("there is no plugin called other"), "{}", r.out.text());
+    assert!(r.out.text().contains("A yes is for what you see here, and for the plugin's own files"), "{}", r.out.text());
+}
+
+#[tokio::test]
+async fn a_yes_to_a_plugin_that_changed_meanwhile_or_that_claude_cannot_load_says_so() {
+    let r = rig("plugin-late", ANSWER);
+    let folder = r.repl.engine.dir().join(".claude/skills/late");
+    std::fs::create_dir_all(folder.join(".claude-plugin")).unwrap();
+    let manifest = |more: &str| std::fs::write(folder.join(".claude-plugin/plugin.json"), format!(r#"{{"name":"late"{more}}}"#)).unwrap();
+    let runs = |command: &str| std::fs::write(folder.join(".mcp.json"), format!(r#"{{"srv":{{"command":"{command}"}}}}"#)).unwrap();
+    let host = Plugins { dir: r.repl.engine.dir().to_path_buf(), home: None };
+    let late = || host.shelf().plugins.into_iter().find(|plugin| plugin.name == "late").unwrap();
+    manifest("");
+    runs("one");
+    let seen = late();
+    runs("two");
+    assert!(host.take(&seen, Answer::Yes).line.unwrap_err().contains("changed while you were reading it"));
+    assert!(host.take(&late(), Answer::Yes).line.unwrap().contains("You said yes to late"));
+    assert!(host.take(&late(), Answer::TakeBack).line.unwrap().contains("You took back your yes to late."));
+    manifest(r#","dependencies":["base"]"#);
+    assert!(host.take(&late(), Answer::Yes).line.unwrap_err().contains("claude can't use it: Claude Code loads it only once you have on what it needs: base"));
 }
 
 #[tokio::test]
