@@ -30,23 +30,29 @@ fn is_on(held: &Held) -> bool {
     }
 }
 
-/// Those of `plugins`, each from the first AI that has the plugin on.
+/// Those of `plugins`, each from the first AI that has the plugin on with a text of that name: two
+/// can have different copies.
 pub(super) fn texts(plugins: &[Listed], sources: &Sources) -> OfPlugins {
     let mut found = OfPlugins::default();
     for listed in plugins {
         let is_on_in_claude = listed.by(Provider::Claude).is_none_or(is_on);
         let counts = |held: &&Held| is_on(held) && (is_on_in_claude || !held.through_claude);
-        let Some((held, files)) = listed.held.iter().filter(counts).find_map(|held| Some((held, held.files.as_ref()?))) else {
+        let copies: Vec<(&Held, &Files)> = listed.held.iter().filter(counts).filter_map(|held| Some((held, held.files.as_ref()?))).collect();
+        if copies.is_empty() {
             found.asleep.extend(asleep(listed));
-            continue;
-        };
-        let texts = &files.parts.texts;
-        for text in texts.iter().filter(|text| !text.is_skill).chain(texts.iter().filter(|text| text.is_skill)) {
-            let name = called(&files.parts.prefix, &text.name);
-            match entry(name.clone(), text, files, data(held, sources), &sources.dir) {
-                Ok(Some(entry)) => found.entries.push(entry),
-                Ok(None) => found.asleep.push((name.clone(), format!("/{name} is for the AI to use by itself, so you can't run it"))),
-                Err(why) => found.problems.push((name, format!("{}: {why}", files.folder.join(&text.file).display()))),
+        }
+        let mut known: Vec<String> = Vec::new();
+        for (held, files) in copies {
+            let texts = &files.parts.texts;
+            let all = texts.iter().filter(|text| !text.is_skill).chain(texts.iter().filter(|text| text.is_skill)).map(|text| (called(&files.parts.prefix, &text.name), text));
+            let new: Vec<(String, &TextFile)> = all.filter(|(name, _)| !known.contains(name)).collect();
+            known.extend(new.iter().map(|(name, _)| name.clone()));
+            for (name, text) in new {
+                match entry(name.clone(), text, files, data(held, sources), &sources.dir) {
+                    Ok(Some(entry)) => found.entries.push(entry),
+                    Ok(None) => found.asleep.push((name.clone(), format!("/{name} is for the AI to use by itself, so you can't run it"))),
+                    Err(why) => found.problems.push((name, format!("{}: {why}", files.folder.join(&text.file).display()))),
+                }
             }
         }
     }

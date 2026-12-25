@@ -250,7 +250,12 @@ impl Repl {
     pub(in crate::repl) fn begin_shot(&mut self, prompt: &str) -> Option<String> {
         self.one_shot = true;
         let (sent, typed) = match self.of_a_plugin(prompt) {
-            Some(Ok(called)) => called,
+            Some(Ok((sent, typed))) => {
+                let text = self.take_attachments(&typed);
+                let name = prompt.split_whitespace().next().unwrap_or_default();
+                let again = (text != typed).then(|| self.of_a_plugin(&format!("{name} {text}"))).flatten();
+                again.and_then(Result::ok).unwrap_or((sent, typed))
+            }
             Some(Err(why)) => {
                 self.console.err(&format!("{} {why}", Notice::Failed.paint(self.console.err_style())));
                 return None;

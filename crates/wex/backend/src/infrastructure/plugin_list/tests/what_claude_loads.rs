@@ -222,15 +222,17 @@ fn a_plugin_is_as_sure_as_what_it_needs() {
 }
 
 #[test]
-fn what_a_marketplace_says_that_a_plugin_needs_counts() {
+fn what_a_marketplace_says_that_a_plugin_needs_counts_when_it_has_no_manifest() {
     let world = World::new();
     in_a_folder_market(&world, &serde_json::json!({"name": "demo", "source": "./demo", "dependencies": ["other"]}));
+    assert_eq!(state(&world.one(), Provider::Claude), Some(&State::On));
+    std::fs::remove_file(world.at("markets/market/demo/.claude-plugin/plugin.json")).unwrap();
     assert!(matches!(state(&world.one(), Provider::Claude), Some(State::Broken(why)) if why.ends_with("needs: other")));
 }
 
 #[test]
 fn a_marketplace_that_claude_code_cant_read_brings_nothing() {
-    for list in ["{", r#"{"name":"market","plugins":[{"name":"demo","source":"./demo"}]}"#, r#"{"owner":{"name":"me"},"plugins":[{"name":"demo","source":"./demo"}]}"#, r#"{"name":"market","owner":{"name":"me"}}"#] {
+    for list in ["{", r#"{"name":"market","plugins":[{"name":"demo","source":"./demo"}]}"#, r#"{"owner":{"name":"me"},"plugins":[{"name":"demo","source":"./demo"}]}"#, r#"{"name":"market","owner":{"name":"me"}}"#, r#"{"name":"market","owner":{},"plugins":[{"name":"demo","source":"./demo"}]}"#] {
         let world = World::new();
         in_a_folder_market(&world, &serde_json::json!({"name": "demo", "source": "./demo"}));
         assert_eq!(state(&world.one(), Provider::Claude), Some(&State::On));
@@ -264,7 +266,7 @@ fn of_a_plugin_that_is_installed_twice_claude_loads_the_first() {
 
 #[test]
 fn a_manifest_that_claude_code_refuses_names_no_source_a_null_or_servers_wrapped_twice() {
-    for manifest in [r#""version":null"#, r#""commands":{"x":{"description":"d"}}"#, r#""mcpServers":{"mcpServers":{"s":{"command":"c"}}}"#, r#""skills":"""#, r#""skills":"./../x""#, r#""agents":["./a.md","./b"]"#, r#""keywords":"a""#, r#""dependencies":{}"#, r#""defaultEnabled":1"#] {
+    for manifest in [r#""version":null"#, r#""commands":{"x":{"description":"d"}}"#, r#""mcpServers":{"mcpServers":{"s":{"command":"c"}}}"#, r#""skills":"""#, r#""skills":"../x""#, r#""hooks":"h.json""#, r#""mcpServers":"m.json""#, r#""agents":["./a.md","./b"]"#, r#""dependencies":{}"#, r#""defaultEnabled":1"#] {
         let world = World::new();
         a_plugin(&world, ".claude/skills/demo", &format!(r#"{{"name":"demo",{manifest}}}"#));
         assert_ne!(state(&world.one(), Provider::Claude), Some(&State::On), "{manifest}");
@@ -272,4 +274,60 @@ fn a_manifest_that_claude_code_refuses_names_no_source_a_null_or_servers_wrapped
     let world = World::new();
     a_plugin(&world, ".claude/skills/demo", r#"{"name":"demo","commands":{"x":{"content":"Do."},"y":{"source":"./c.md"}},"skills":["./","./more"],"agents":"./a.md"}"#);
     assert_eq!(state(&world.one(), Provider::Claude), Some(&State::On));
+}
+
+#[test]
+fn a_need_that_only_the_entry_names_doesnt_count_for_an_installed_copy_with_a_manifest() {
+    let world = World::new();
+    installed(&world, serde_json::json!({"strict": true, "dependencies": ["other"]}), serde_json::json!([{"name": "demo", "source": "./demo", "dependencies": ["other"]}]));
+    a_plugin(&world, "cache/demo", r#"{"name":"demo"}"#);
+    assert_eq!(state(&world.one(), Provider::Claude), Some(&State::On));
+}
+
+/// FOUND with claude 2.1.358 (2026-12-25): a plugin among the skills has no marketplace, so
+/// a bare name is that of any plugin that is on.
+#[test]
+fn a_plugin_among_the_skills_needs_one_of_any_marketplace() {
+    let world = World::new();
+    in_a_folder_market(&world, &serde_json::json!({"name": "demo", "source": "./demo"}));
+    a_plugin(&world, ".claude/skills/mine", r#"{"name":"mine","dependencies":["demo"]}"#);
+    let all = read(&world.sources());
+    let mine = all.plugins.iter().find(|listed| listed.name == "mine").unwrap();
+    assert_eq!(state(mine, Provider::Claude), Some(&State::On));
+}
+
+/// FOUND with claude 2.1.358 (2026-12-25): `name@market@^1` is a need for `name@market`, and it loads.
+#[test]
+fn a_need_can_end_in_a_version() {
+    for needed in ["base@^1", "base@1.x", "base@skills-dir@^1", "base@skills-dir@latest"] {
+        let world = World::new();
+        a_plugin(&world, ".claude/skills/base", r#"{"name":"base"}"#);
+        a_plugin(&world, ".claude/skills/top", &serde_json::json!({"name": "top", "dependencies": [needed]}).to_string());
+        let all = read(&world.sources());
+        let top = all.plugins.iter().find(|listed| listed.name == "top").unwrap();
+        assert_eq!(state(top, Provider::Claude), Some(&State::Installed), "{needed}");
+    }
+}
+
+/// FOUND with claude 2.1.358 (2026-12-25): with a `hooks/hooks.json` in the plugin the old servers stay too.
+#[test]
+fn a_server_that_the_marketplace_took_out_still_runs_beside_a_file_of_hooks() {
+    let world = World::new();
+    installed(&world, serde_json::json!({"strict": true, "mcpServers": {"a": {"command": "a"}}}), serde_json::json!([{"name": "demo", "source": "./demo"}]));
+    world.write("cache/demo/hooks/hooks.json", r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"x"}]}]}}"#);
+    assert_eq!(runs(&parts(&world.one(), Provider::Claude).servers), [("a", "a")]);
+}
+
+/// FOUND with claude 2.1.358 (2026-12-25): words that only describe the plugin don't stop it, whatever kind they are.
+#[test]
+fn an_odd_word_about_the_plugin_doesnt_stop_it() {
+    let mut wrong = Vec::new();
+    for word in [r#""repository":{"type":"git","url":"https://x"}"#, r#""description":null"#, r#""homepage":null"#, r#""license":{"type":"MIT"}"#, r#""keywords":"a""#, r#""skills":".""#, r#""skills":["./more","./../x"]"#] {
+        let world = World::new();
+        a_plugin(&world, ".claude/skills/demo", &format!(r#"{{"name":"demo",{word}}}"#));
+        if state(&world.one(), Provider::Claude) != Some(&State::On) {
+            wrong.push(word);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
 }

@@ -248,7 +248,9 @@ impl Manifest {
     /// With `entry`, what the marketplace of Claude Code's plugin in `folder` says of it; `None`
     /// when nobody can tell. It is the whole manifest where the plugin has none, and else adds some
     /// kinds of parts to it, unless it is `strict: false`. Hooks of the entry go before those that
-    /// the manifest has for the same event: both are listed.
+    /// the manifest has for the same event: both are listed. What only the entry says that the
+    /// plugin needs doesn't count then.
+    /// FOUND with claude 2.1.358 (2026-12-25).
     /// <https://code.claude.com/docs/en/plugins/marketplace-reference.md>
     pub fn with(self, entry: Option<&Value>) -> Self {
         const UNKNOWN: &str = "what its marketplace adds to it";
@@ -266,7 +268,7 @@ impl Manifest {
         let mut whole = if self.whole.is_object() { self.whole } else { json!({}) };
         let adds: Vec<&str> = ["skills", "commands", "agents", "hooks", "outputStyles", "themes"].into_iter().filter(|key| !entry[*key].is_null()).collect();
         let conflicts = entry["strict"] == false && !adds.is_empty();
-        for key in adds.into_iter().chain(Some(NEEDS).filter(|key| !entry[*key].is_null())) {
+        for key in adds {
             whole[key] = [list(whole[key].take()), list(entry[key].clone())].concat().into();
         }
         let says = |own: String, key: &str| if own.is_empty() { entry[key].as_str().unwrap_or_default().trim().to_string() } else { own };
@@ -291,7 +293,7 @@ impl Manifest {
     /// <https://code.claude.com/docs/en/plugins/dependencies.md>
     pub fn needs(&self) -> Vec<(String, bool)> {
         let one = |plugin: &Value| match (plugin.as_str(), plugin["name"].as_str(), plugin["marketplace"].as_str()) {
-            (Some(id), ..) => (id.to_string(), false),
+            (Some(id), ..) => without_version(id),
             (_, Some(name), Some(market)) => (format!("{name}@{market}"), !plugin["version"].is_null()),
             (_, Some(name), _) => (name.into(), !plugin["version"].is_null()),
             _ => (plugin.to_string(), false),
@@ -317,13 +319,25 @@ impl Manifest {
     }
 }
 
+/// `name@market@^1` or `name@^1` without the version, and whether there was one.
+/// FOUND with claude 2.1.358 (2026-12-25).
+fn without_version(id: &str) -> (String, bool) {
+    let is_a_version = |text: &str| text.starts_with(['^', '~', '<', '>', '=', '*']) || text.starts_with(|c: char| c.is_ascii_digit()) && text.chars().all(|c| c.is_ascii_digit() || ".x*".contains(c));
+    match id.rsplit_once('@') {
+        Some((plugin, version)) if plugin.contains('@') || !plugin.is_empty() && is_a_version(version) => (plugin.into(), true),
+        _ => (id.into(), false),
+    }
+}
+
 /// Whether Claude Code takes a manifest: with one of these of another kind it loads nothing of the
-/// plugin. A word that it doesn't know changes nothing.
+/// plugin. A word that it doesn't know changes nothing, and neither does one that only describes the
+/// plugin, like `repository`, whatever stands there.
 /// FOUND with claude 2.1.358 (2026-12-25).
 /// <https://code.claude.com/docs/en/plugins/manifest-reference.md>
 fn claude_takes(manifest: &Value) -> bool {
     let is_named = manifest["name"].as_str().is_some_and(|name| !name.is_empty() && !name.contains(|c: char| c.is_whitespace() || "/:@".contains(c)));
-    let is_a_path = |path: &str| path.starts_with("./") && !path.split('/').any(|part| part == "..");
+    let is_a_path = |path: &str| path.starts_with("./");
+    let is_a_place = |value: &Value| value.as_str().is_none_or(|path| is_a_path(path) || path.contains("://"));
     let are = |value: &Value, takes: &dyn Fn(&str) -> bool| match value {
         Value::Array(all) => all.iter().all(|one| one.as_str().is_some_and(takes)),
         one => one.as_str().is_some_and(takes),
@@ -331,14 +345,16 @@ fn claude_takes(manifest: &Value) -> bool {
     let are_commands = |value: &Value| value.as_object().is_some_and(|all| all.values().all(|command| command["source"].as_str().is_some_and(is_a_path) || command["content"].is_string()));
     let is_wrapped = |value: &Value| value["mcpServers"].is_object() && value["mcpServers"]["command"].is_null() && value["mcpServers"]["url"].is_null();
     let is_odd = |(key, value): (&String, &Value)| match key.as_str() {
-        "version" | "description" | "homepage" | "repository" | "license" => !value.is_string(),
+        "version" => !value.is_string(),
         "commands" => !value.as_array().map_or(std::slice::from_ref(value), Vec::as_slice).iter().all(|one| are(one, &is_a_path) || are_commands(one)),
+        "hooks" if !is_a_place(value) => true,
         "hooks" | "lspServers" => !(value.is_string() || value.is_array() || value.is_object()),
+        "mcpServers" if !is_a_place(value) => true,
         "mcpServers" => !(value.is_string() || value.is_array() || value.is_object()) || is_wrapped(value),
-        "skills" => !are(value, &is_a_path),
+        "skills" => !are(value, &|path| is_a_path(path) || path == "."),
         "agents" => !are(value, &|path| is_a_path(path) && path.ends_with(".md")),
         "outputStyles" => !(value.is_string() || value.is_array()),
-        "keywords" | "dependencies" => !value.is_array(),
+        "dependencies" => !value.is_array(),
         "userConfig" | "settings" => !value.is_object(),
         "defaultEnabled" => !value.is_boolean(),
         _ => false,
@@ -527,7 +543,8 @@ fn commands(folder: &Path, manifest: &Manifest, provider: Provider, unread: &mut
 
 /// The folders with a `SKILL.md`; the plugin's own when it has one there and no `skills`. Codex and
 /// Grok look below them too. Claude Code calls one whose folder is named itself, or is the plugin's,
-/// by the name in its text, and has a `-` for each letter of another one's folder that isn't plain.
+/// by the name in its text, unless it lies in `skills` as the others do. The folder of one of those
+/// has a `-` for each letter that isn't plain.
 /// FOUND with codex 0.180.0, grok 1.0.116 and claude 2.1.358 (2026-12-25).
 fn skills(folder: &Path, manifest: &Manifest, provider: Provider, unread: &mut Vec<String>) -> Vec<TextFile> {
     const FILE: &str = "SKILL.md";
@@ -557,9 +574,10 @@ fn skills(folder: &Path, manifest: &Manifest, provider: Provider, unread: &mut V
     }
     let is_plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
     let called = |at: &PathBuf| {
-        let own = Some(at).filter(|at| provider == Provider::Claude && named.contains(at)).and_then(|at| said_name(&at.join(FILE)));
-        let folder = at.file_name()?.to_string_lossy().into_owned();
-        Some(own.unwrap_or_else(|| if provider == Provider::Claude { folder.replace(|c| !is_plain(c), "-") } else { folder }))
+        let is_named = provider == Provider::Claude && named.contains(at) && at.parent() != Some(&folder.join("skills"));
+        let own = Some(at).filter(|_| is_named).and_then(|at| said_name(&at.join(FILE)));
+        let name = at.file_name()?.to_string_lossy().into_owned();
+        Some(own.unwrap_or_else(|| if provider == Provider::Claude { name.replace(|c| !is_plain(c), "-") } else { name }))
     };
     each_once(found.iter().filter_map(|at| Some(skill(called(at)?, at))).collect())
 }

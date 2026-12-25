@@ -14,8 +14,10 @@ use super::Files;
 const MOST_FILES: usize = 20_000;
 const MOST_BYTES: u64 = 128 * 1024 * 1024;
 
-/// What git keeps for itself. No repository can bring such a folder, and git writes in it all the
-/// time.
+/// What git keeps for itself in the folder of a plugin that is a repository. Git writes in it all the
+/// time, and no repository can bring one. A plugin from npm can bring one below its folder, and
+/// Claude Code leaves none at the top of its own copies.
+/// FOUND with claude 2.1.358 (2026-12-25).
 const GITS: &str = ".git";
 /// What Claude Code writes into the folder of a plugin in its cache: a file for each program that
 /// uses it, called by its number, and one that says when it left the folder for a newer one.
@@ -66,7 +68,7 @@ fn all_of(folder: &Path, has_notes: bool, end: Instant) -> Result<String, String
     let cant = |at: &Path| at.display().to_string();
     let root = folder.canonicalize().map_err(|_| cant(folder))?;
     let short = |at: &Path| at.strip_prefix(&root).unwrap_or(at).to_path_buf();
-    let is_gits = |at: &Path| at.components().any(|part| part.as_os_str() == GITS);
+    let is_gits = |at: &Path| !has_notes && at.starts_with(GITS);
     let (mut lines, mut left) = (Vec::new(), MOST_BYTES);
     let mut folders: Vec<PathBuf> = vec![root.clone()];
     while let Some(at) = folders.pop() {

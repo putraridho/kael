@@ -560,7 +560,7 @@ fn what_only_the_marketplace_says_of_a_plugin_is_shown_and_makes_a_yes_old() {
     say_yes(&world);
     assert_eq!(state(&world.one(), Provider::Claude), Some(&State::On));
     entry(serde_json::json!({"hooks": hooks("other")}));
-    assert_eq!(state(&world.one(), Provider::Claude), Some(&State::Off));
+    assert!(matches!(state(&world.one(), Provider::Claude), Some(State::NeedsYes(why)) if why.contains("changed since your yes")));
     std::fs::remove_dir_all(world.at("cache/demo/.claude-plugin")).unwrap();
     entry(serde_json::json!({"description": "Go", "lspServers": {"go": {"command": "gopls"}}, "commands": {"about": {"content": "Hi"}}}));
     let bare = world.one();
@@ -767,6 +767,30 @@ fn what_plugins_say_is_read_for_every_ai_under_the_plugins_name() {
         let found = of(&world);
         assert!(found.entries.iter().all(|entry| entry.steps[0].body != "Theirs") && found.problems.iter().any(|(_, why)| why.contains("outside the plugin")));
     }
+}
+
+#[test]
+fn a_skill_that_only_the_second_ais_copy_has_runs_too() {
+    let world = World::new();
+    world.in_claude(true);
+    let codexs = ".codex/plugins/cache/market/demo/2.0.0";
+    world.write(&format!("{codexs}/.codex-plugin/plugin.json"), r#"{"name":"demo"}"#);
+    world.write(&format!("{codexs}/skills/only/SKILL.md"), "Only in ${CLAUDE_PLUGIN_DATA}");
+    world.write(&format!("{codexs}/skills/hello/SKILL.md"), "Codex's");
+    world.write(".codex/config.toml", "[plugins.\"demo@market\"]\nenabled = true\n");
+    world.write("cache/demo/commands/wide name.md", "---\nname: other\n---\nWide");
+    world.write("cache/demo/commands/a\u{202e}b.md", "Turned");
+    let of = || texts::texts(&read(&world.sources()).plugins, &world.sources());
+    let found = of();
+    let body = |name: &str| found.entries.iter().filter(|entry| entry.name == name).map(|entry| entry.steps[0].body.clone()).collect::<Vec<_>>();
+    assert_eq!((body("demo:only").len(), body("demo:hello").len(), body("demo:wide-name")), (1, 1, vec!["Wide".into()]));
+    assert_ne!(body("demo:hello"), ["Codex's"], "Claude's goes first");
+    let fills = |name: &str| found.entries.iter().find(|entry| entry.name == name).and_then(|entry| entry.fills.clone()).unwrap();
+    assert_eq!(fills("demo:only").folders.data, world.at(".codex/plugins/data/demo-market").display().to_string());
+    assert_eq!(fills("demo:wide-name").also, None, "a command goes by its file");
+    assert!(found.problems.iter().any(|(_, why)| why.ends_with("nobody can type its name")), "{:?}", found.problems);
+    world.write(".claude/settings.json", r#"{"enabledPlugins":{"demo@market":false}}"#);
+    assert_eq!(of().entries.iter().map(|entry| entry.name.as_str()).collect::<Vec<_>>(), ["demo:hello", "demo:only"]);
 }
 
 #[test]

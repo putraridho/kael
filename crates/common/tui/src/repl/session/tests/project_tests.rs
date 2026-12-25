@@ -424,6 +424,44 @@ async fn a_plugins_text_asks_for_no_workers_and_runs_with_dash_p() {
 }
 
 #[tokio::test]
+async fn a_plugins_command_takes_a_picture_and_its_text_is_none_of_claudes_commands() {
+    let mut r = rig("plugin-shot", "printf 'FIN:%s\\n' \"at$(printf '%s' \"$FAKE_PROMPT\" | tr '\\n' '~')\"");
+    let dir = r.repl.engine.dir().to_path_buf();
+    let folder = dir.join(".claude/skills/kit");
+    std::fs::create_dir_all(folder.join(".claude-plugin")).unwrap();
+    std::fs::create_dir_all(folder.join("commands")).unwrap();
+    std::fs::write(folder.join(".claude-plugin/plugin.json"), r#"{"name":"kit"}"#).unwrap();
+    std::fs::write(folder.join("commands/alias.md"), "/kit:mk $ARGUMENTS").unwrap();
+    std::fs::write(dir.join("shot.png"), "png").unwrap();
+    run(&mut r, "/plugins approve kit").await;
+    run(&mut r, "/plugins approve kit").await;
+    r.out.clear();
+    r.err.clear();
+    assert_eq!(r.repl.one_shot(&format!("/kit:alias look at {}", dir.join("shot.png").display()), &mut Presses { pending: vec![] }).await, 0);
+    assert!(r.err.text().contains("image: shot.png"), "{}", r.err.text());
+    assert!(r.out.text().contains("at~/kit:mk look at [image: shot.png]"), "{}", r.out.text());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn why_a_plugins_command_does_not_run_is_said_without_control_characters() {
+    let mut r = rig("plugin-odd", ANSWER);
+    let folder = r.repl.engine.dir().join(".claude/skills/od\u{1b}d");
+    std::fs::create_dir_all(folder.join(".claude-plugin")).unwrap();
+    std::fs::create_dir_all(folder.join("commands")).unwrap();
+    std::fs::write(folder.join(".claude-plugin/plugin.json"), r#"{"name":"odd"}"#).unwrap();
+    std::fs::write(folder.join("commands/empty.md"), "").unwrap();
+    run(&mut r, "/plugins approve odd").await;
+    run(&mut r, "/plugins approve odd").await;
+    r.out.clear();
+    run(&mut r, "/odd:empty").await;
+    assert_eq!(r.repl.one_shot("/odd:empty", &mut Presses { pending: vec![] }).await, 1);
+    for said in [r.out.text(), r.err.text()] {
+        assert!(said.contains("od␛d/commands/empty.md: nothing to run"), "{said:?}");
+    }
+}
+
+#[tokio::test]
 async fn settings_that_change_after_codex_worked_are_told_about_once_and_used_after_a_yes() {
     let mut r = rig("new-settings", ANSWER);
     let dir = r.repl.engine.dir().canonicalize().unwrap();

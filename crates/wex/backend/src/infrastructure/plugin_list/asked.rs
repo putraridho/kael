@@ -265,9 +265,10 @@ impl Sources {
         let of_the_persons = |file: &Path| self.claude.as_ref().is_some_and(|home| file.starts_with(home)) || managed_files.iter().any(|managed| managed == file);
         let replaced = |files: &[PathBuf]| self.replaced(files, &mine);
         let foreign = [&shared_files[..], if self.local_counts { &[] } else { &local_files }].concat();
-        let (by_the_project, by_added) = (replaced(&foreign), replaced(&added_files));
-        nameless.extend(by_the_project.iter().chain(&by_added).map(|(file, market)| format!("{} puts another marketplace in the place of {market}", file.display())));
-        for (id, _) in mine.iter().filter(|(id, on)| **on && !managed.contains_key(*id) && by_added.iter().any(|(_, market)| id.rsplit_once('@').is_some_and(|(_, of)| of == market))) {
+        let (by_the_project, mut by_added) = (replaced(&foreign), replaced(&added_files));
+        by_added.retain(|by| by.is_sure);
+        nameless.extend(by_the_project.iter().chain(&by_added).map(Replaced::to_string));
+        for (id, _) in mine.iter().filter(|(id, on)| **on && !managed.contains_key(*id) && by_added.iter().any(|by| id.rsplit_once('@').is_some_and(|(_, of)| of == by.market))) {
             found.here.insert(id.clone(), false);
         }
         let odd: Vec<String> = found.unread.iter().filter(|(file, _)| !of_the_persons(file)).map(|(_, why)| why.clone()).chain(nameless).collect();
@@ -284,9 +285,11 @@ impl Sources {
 
     /// The marketplaces that these settings files put in the place of one that the person has, or that
     /// a plugin they have `on` comes from: Claude Code takes it from there from then on, in every
-    /// project.
+    /// project. It goes by the name in the marketplace's own list, whatever the settings call it. That
+    /// of one behind an address nobody can tell, and it can take the place of one that the person's
+    /// own settings don't name.
     /// FOUND with claude 2.1.358 (2026-12-25).
-    fn replaced(&self, files: &[PathBuf], on: &Switches) -> Vec<(PathBuf, String)> {
+    fn replaced(&self, files: &[PathBuf], on: &Switches) -> Vec<Replaced> {
         let markets_in = |file: &PathBuf| Some((file.clone(), settings(file, false).ok()??[MARKETS].as_object()?.clone()));
         let named: Vec<_> = files.iter().filter_map(markets_in).filter(|(_, markets)| !markets.is_empty()).collect();
         if named.is_empty() {
@@ -295,16 +298,21 @@ impl Sources {
         let read = |file: Option<PathBuf>| file.and_then(|file| settings(&file, true).ok().flatten()).unwrap_or_default();
         let own = read(self.claude.as_ref().map(|home| home.join("settings.json")))[MARKETS].take();
         let known = [read(self.plugins_of_claude().map(|plugins| plugins.join("known_marketplaces.json"))), own];
-        let is_used = |name: &str| on.iter().any(|(id, on)| *on && id.rsplit_once('@').is_some_and(|(_, market)| market == name));
+        let used: BTreeSet<&str> = on.iter().filter(|(_, on)| **on).filter_map(|(id, _)| Some(id.rsplit_once('@')?.1)).collect();
         let mut found = Vec::new();
         for (file, markets) in named {
             let at = file.parent().and_then(Path::parent).unwrap_or(&file);
-            for (name, market) in markets {
-                let mut theirs = known.iter().map(|known| &known[&name]["source"]).filter(|source| !source.is_null()).peekable();
-                let is_theirs = if theirs.peek().is_some() { theirs.any(|theirs| is_one_place(theirs, &market["source"], at)) } else { !is_used(&name) };
-                if !is_theirs {
-                    found.push((file.clone(), name));
-                }
+            for (key, market) in markets {
+                let source = &market["source"];
+                let theirs = |name: &str| known.iter().map(|known| known[name]["source"].clone()).filter(|theirs| !theirs.is_null()).collect::<Vec<_>>();
+                let is_theirs = |name: &str| theirs(name).iter().any(|theirs| is_one_place(theirs, source, at));
+                let own_names: Vec<_> = [at, &self.dir].iter().map(|at| own_name(source, at)).chain([Ok(source["name"].as_str().map(str::to_string))]).collect();
+                let is_untold = !is_theirs(&key) && (own_names.contains(&Err(())) || !matches!(source["source"].as_str(), Some("directory" | "file" | "github" | "git" | "settings")));
+                let names: BTreeSet<String> = own_names.into_iter().filter_map(|name| name.ok().flatten()).chain([key]).collect();
+                let replaces = |name: &String| !is_theirs(name) && (!theirs(name).is_empty() || used.contains(name.as_str()));
+                found.extend(names.into_iter().filter(replaces).map(|market| Replaced { file: file.clone(), market, is_sure: true }));
+                let could_be = used.iter().filter(|name| is_untold && !["skills-dir", "inline", "synced"].contains(name) && known[1][**name].is_null());
+                found.extend(could_be.map(|name| Replaced { file: file.clone(), market: (*name).into(), is_sure: false }));
             }
         }
         found
@@ -343,6 +351,31 @@ impl Sources {
 /// The names of the marketplaces that a settings file names.
 fn markets_of(settings: &Value) -> impl Iterator<Item = String> + '_ {
     settings[MARKETS].as_object().into_iter().flatten().map(|(name, _)| name.clone())
+}
+
+/// A settings file that puts another marketplace in the place of `market`, or could.
+struct Replaced {
+    file: PathBuf,
+    market: String,
+    is_sure: bool,
+}
+
+impl std::fmt::Display for Replaced {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let does = if self.is_sure { "puts another marketplace in" } else { "names a marketplace that could take" };
+        write!(out, "{} {does} the place of {}", self.file.display(), self.market)
+    }
+}
+
+/// What a marketplace on this computer calls itself in its list; `Err` when there is one that Kael
+/// can't read. `at` is where a path of its source starts.
+fn own_name(source: &Value, at: &Path) -> Result<Option<String>, ()> {
+    let list = match (source["source"].as_str(), source["path"].as_str()) {
+        (Some("directory"), Some(path)) => at.join(path).join(".claude-plugin/marketplace.json"),
+        (Some("file"), Some(path)) => at.join(path),
+        _ => return Ok(None),
+    };
+    settings(&list, false).map(|list| list.and_then(|list| Some(list["name"].as_str()?.into()))).map_err(drop)
 }
 
 /// Whether two sources of a marketplace are the same place, however they are written: `at` is where

@@ -138,14 +138,16 @@ fn read(text: &str, is_of_a_plugin: bool, mut each: impl FnMut(&str, String) -> 
             }
             value = text.into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" ");
         }
-        while value.is_empty() || value.starts_with("- ") {
+        let mut items = vec![std::mem::take(&mut value)];
+        while items[0].is_empty() || items[0].starts_with("- ") {
             while let Some(between) = lines.next_if(|line| line.trim().is_empty() || line.trim_start().starts_with('#')) {
                 consumed += between.len();
             }
             let Some(item) = lines.next_if(|line| line.trim_start().starts_with("- ")) else { break };
             consumed += item.len();
-            value = format!("{value} {}", item.trim()).trim().to_string();
+            items.push(item.trim().into());
         }
+        value = items.join(" ").trim().into();
         each(key.trim(), unquote(&value).to_string())?;
     }
     if !closed {
@@ -321,6 +323,15 @@ mod tests {
         let (doc, more) = of("name: own\ndescription: Own\nmetadata:\n  name: other\n  description: Other");
         assert_eq!((more.name.as_deref(), doc.meta.description.as_str()), (Some("own"), "Own"));
         assert!(of("user-invocable: n").1.is_hidden && of("user-invocable:").1.is_hidden);
+    }
+
+    /// A repo's `.kael/skills` is read at the start and after each line, before any yes.
+    #[test]
+    fn a_long_list_in_a_header_takes_no_time() {
+        let text = format!("---\ntags:\n{}---\nx", "- a\n".repeat(100_000));
+        let start = std::time::Instant::now();
+        assert_eq!(parse(&text).unwrap().body, "x");
+        assert!(start.elapsed() < std::time::Duration::from_secs(1), "400 KB took {:?}", start.elapsed());
     }
 
     #[test]

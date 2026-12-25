@@ -156,13 +156,21 @@ pub fn expand(body: &str, args: &str) -> String {
 }
 
 impl Entry {
+    /// What runs when it is called with `args`. A plugin's text that starts with `/` gets a line
+    /// break before it: the command line of Claude Code takes `/name` for a command of its own
+    /// there, and runs that one's shell lines without the AI.
+    /// FOUND with claude 2.1.358 (2026-12-25).
     pub fn invoke(&self, args: &str) -> Invocation {
         let label = if args.trim().is_empty() { format!("/{}", self.name) } else { format!("/{} {}", self.name, args.trim()) };
         let text = |body: &str| match &self.fills {
             None => expand(body, args),
             Some(Fills { names, folders, has_files, .. }) => {
                 let text = plugin_text::filled_in(body, args, names, folders);
-                if *has_files { format!("The files that this skill names are in {}.\n\n{text}", folders.skill) } else { text }
+                match text {
+                    text if *has_files => format!("The files that this skill names are in {}.\n\n{text}", folders.skill),
+                    text if text.starts_with('/') => format!("\n{text}"),
+                    text => text,
+                }
             }
         };
         let prompts = self.steps.iter().map(|s| (s.title.clone(), text(&s.body))).collect();
@@ -698,6 +706,14 @@ mod tests {
         assert!(lib.problem_of("bad-name").is_some_and(|why| why.contains("`Bad Name` is not a usable name")), "{problems}");
         assert_eq!(lib.problem_of("legacy"), None);
         assert_eq!(lib.of_kind(Kind::Command).count(), 2);
+    }
+
+    #[test]
+    fn a_name_of_a_plugins_command_is_one_that_can_be_typed_and_shown() {
+        assert!(can_be_called("kit:Go.x") && can_be_called(&format!("kit:{}", "a".repeat(196))));
+        for bad in ["kit:", ":go", "kit:a b", "kit:a/b", "kit:a\u{1b}[2J", "kit:a\u{202e}b", &format!("kit:{}", "a".repeat(197))] {
+            assert!(!can_be_called(bad), "{bad:?}");
+        }
     }
 
     #[test]
