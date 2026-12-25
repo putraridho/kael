@@ -1,7 +1,11 @@
 use super::*;
 use crate::app::frontend_loop::beside::Beside;
+use crate::app::frontend_loop::turn::{start, Stops};
+use crate::command::parse;
 use crate::input::history::History;
+use crate::render::Style;
 use crate::repl::session::tests::{rig, run, Rig};
+use crate::tty::frontend_screen::Screen;
 
 const NAMES_IT: &str = "case \"$FAKE_PROMPT\" in *'You name coding sessions'*) printf 'FIN:Parser fix\\n';; *) printf 'FIN:done\\n';; esac";
 const FAILS: &str = "case \"$FAKE_PROMPT\" in *'You name coding sessions'*) printf 'FAIL:server overloaded\\n';; *) printf 'FIN:done\\n';; esac";
@@ -42,7 +46,7 @@ async fn asking_twice_asks_one_model_once() {
     names.rename(&r.repl);
     names.rename(&r.repl);
     names.name(&r.repl);
-    assert_eq!(names.asking.len(), 1);
+    assert_eq!(names.tasks.len(), 1);
     let ended = names.ended().await;
     names.take(ended);
     names.settle(&mut app, &mut r.repl);
@@ -69,7 +73,7 @@ async fn a_name_the_person_gives_meanwhile_wins_also_when_it_is_the_one_they_had
         names.settle(&mut app, &mut r.repl);
         assert_eq!(r.repl.engine.sessions.name(), Some("my work"));
         assert_eq!(r.out.text(), "", "nothing to say about the name they no longer want");
-        assert!(names.awaited.is_empty() && names.answered.is_empty());
+        assert!(names.asking.is_empty() && names.answered.is_empty());
     }
 }
 
@@ -89,7 +93,7 @@ async fn a_name_that_comes_while_the_session_may_leave_is_for_the_chat_it_was_as
     assert!(beside.close(&mut r.repl));
     beside.take_names(&mut app, &mut r.repl);
     assert_eq!(r.repl.engine.sessions.name(), Some("other"));
-    assert!(r.out.text().contains("the chat you left is now called \u{201c}Parser fix\u{201d}"), "{}", r.out.text());
+    assert!(r.out.text().contains("the chat you left is now called \u{201c}Parser fix\u{201d} (it was \u{201c}my work\u{201d})"), "{}", r.out.text());
     r.repl.engine.resume_from(&asked_in).unwrap();
     assert_eq!(r.repl.engine.sessions.name(), Some("Parser fix"));
 }
@@ -99,7 +103,7 @@ async fn a_name_that_comes_during_a_turn_is_shown_at_once_and_kept_after_it() {
     let (mut r, mut app) = session("names-turn", NAMES_IT).await;
     let mut beside = Beside::default();
     beside.open(&mut r.repl, false);
-    beside.run(crate::command::parse("/rename"));
+    beside.run(parse("/rename"));
     let ended = beside.ended().await;
     beside.take(ended, &mut app, None);
     assert!(r.out.text().contains("now called \u{201c}Parser fix\u{201d} (it was \u{201c}my work\u{201d})"), "{}", r.out.text());
@@ -111,8 +115,53 @@ async fn a_name_that_comes_during_a_turn_is_shown_at_once_and_kept_after_it() {
     assert_eq!(r.repl.engine.sessions.name(), Some("Parser fix"), "saved");
 }
 
+/// Take in what ends beside the session's work until no command and no model runs there.
+async fn all_ended(beside: &mut Beside, app: &mut App) {
+    while !beside.names.tasks.is_empty() || beside.is_setting() {
+        let ended = beside.ended().await;
+        beside.take(ended, app, None);
+    }
+}
+
 #[tokio::test]
-async fn local_only_stops_the_asking_and_says_what_the_session_is_called_now() {
+async fn a_name_that_comes_while_the_session_is_compacted_is_saved_at_once() {
+    for (line, name) in [("/rename", "Parser fix"), ("/rename typed name", "typed name")] {
+        let (mut r, mut app) = session("names-compacting", NAMES_IT).await;
+        let before = r.repl.engine.session_path().unwrap().to_path_buf();
+        let mut beside = Beside::default();
+        beside.open(&mut r.repl, false);
+        beside.run(parse(line));
+        all_ended(&mut beside, &mut app).await;
+        assert!(r.out.text().contains(&format!("now called \u{201c}{name}\u{201d}")), "{}", r.out.text());
+        r.repl.engine.continue_session();
+        assert!(beside.close(&mut r.repl));
+        assert_eq!(r.repl.engine.sessions.name(), Some(name));
+        r.repl.engine.resume_from(&before).unwrap();
+        assert_eq!(r.repl.engine.sessions.name(), Some(name), "Kael may quit before the next message");
+    }
+}
+
+#[tokio::test]
+async fn a_name_asked_for_after_a_compaction_is_not_for_the_chat_before_it() {
+    let (mut r, mut app) = session("names-compacted", NAMES_IT).await;
+    let before = r.repl.engine.session_path().unwrap().to_path_buf();
+    r.repl.engine.continue_session();
+    run(&mut r, "another topic").await;
+    run(&mut r, "/rename topic two").await;
+    let mut names = Names::default();
+    names.rename(&r.repl);
+    r.repl.engine.resume_from(&before).unwrap();
+    names.given(&r.repl);
+    let ended = names.ended().await;
+    names.take(ended);
+    r.out.clear();
+    names.settle(&mut app, &mut r.repl);
+    assert_eq!(r.repl.engine.sessions.name(), Some("my work"));
+    assert!(r.out.text().contains("the chat you left is now called \u{201c}Parser fix\u{201d} (it was \u{201c}topic two\u{201d})"), "{}", r.out.text());
+}
+
+#[tokio::test]
+async fn local_only_stops_the_asking_and_says_so_for_each_chat_that_waits() {
     let (mut r, _) = session("names-private", NAMES_IT).await;
     let mut names = Names::default();
     names.rename(&r.repl);
@@ -128,5 +177,63 @@ async fn local_only_stops_the_asking_and_says_what_the_session_is_called_now() {
     r.repl.fresh_session();
     r.out.clear();
     names.keep_private(&r.repl);
-    assert_eq!(r.out.text(), "", "the open chat did not ask");
+    let o = r.out.text();
+    assert!(o.lines().count() == 1 && o.contains("The chat you left keeps its name") && o.contains("local-only"), "{o}");
+}
+
+#[tokio::test]
+async fn local_only_set_during_a_turn_stops_the_asking() {
+    let (mut r, mut app) = session("names-private-turn", &NAMES_IT.replace("printf 'FIN:Parser", "sleep 5; printf 'FIN:Parser")).await;
+    let mut beside = Beside::default();
+    beside.open(&mut r.repl, false);
+    beside.run(parse("/rename"));
+    beside.run(parse("/privacy local-only on"));
+    while beside.is_setting() {
+        let ended = beside.ended().await;
+        beside.take(ended, &mut app, None);
+    }
+    let o = r.out.text();
+    assert!(o.contains("The name stays \u{201c}my work\u{201d}") && !o.contains("Parser fix"), "{o}");
+    assert!(beside.names.asking.is_empty());
+}
+
+#[tokio::test]
+async fn a_name_typed_during_a_turn_wins_also_when_it_is_the_one_they_had() {
+    let (mut r, mut app) = session("names-given-turn", NAMES_IT).await;
+    let mut beside = Beside::default();
+    beside.open(&mut r.repl, false);
+    beside.run(parse("/rename"));
+    beside.run(parse("/rename my work"));
+    all_ended(&mut beside, &mut app).await;
+    assert!(!r.out.text().contains("Parser fix"), "{}", r.out.text());
+}
+
+/// The screen as the loop has it, with nothing written to the terminal.
+fn screen(app: &mut App) -> Screen<std::io::Stdout> {
+    app.fullscreen = true;
+    Screen::new(std::io::stdout(), false)
+}
+
+#[tokio::test]
+async fn a_name_typed_between_turns_wins_also_when_it_is_the_one_they_had() {
+    let (r, mut app) = session("names-given-idle", NAMES_IT).await;
+    let (_, stops) = tokio::sync::mpsc::unbounded_channel();
+    let (mut beside, mut screen) = (Beside::default(), screen(&mut app));
+    beside.names.rename(&r.repl);
+    let mut idle = Some((r.repl, Stops(stops)));
+    let line = start(&mut idle, &mut beside, "/rename my work", Style::off(), &mut screen, &mut app).unwrap();
+    let (mut repl, _, _) = line.await.unwrap();
+    all_ended(&mut beside, &mut app).await;
+    assert!(beside.close(&mut repl));
+    beside.take_names(&mut app, &mut repl);
+    assert_eq!(repl.engine.sessions.name(), Some("my work"));
+}
+
+#[tokio::test]
+async fn quitting_tells_whether_a_name_was_still_wanted() {
+    let (r, _) = session("names-quit", NAMES_IT).await;
+    let mut names = Names::default();
+    assert!(!names.end().await);
+    names.rename(&r.repl);
+    assert!(names.end().await && names.tasks.is_empty());
 }

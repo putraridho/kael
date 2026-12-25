@@ -1,5 +1,5 @@
 use super::*;
-use crate::domain::session_name::{NameSource, NAMING_INSTRUCTIONS};
+use crate::domain::session_name::{NameSource, NewName, NAMING_INSTRUCTIONS};
 use crate::domain::turn_record::{TurnRecord, CALL_BACK_MARK, UNDO_NOTE};
 use kael_shared::ProviderId;
 
@@ -75,15 +75,20 @@ fn what_compact_kept_is_shown_first_and_once() {
 
 #[test]
 fn each_text_is_masked_before_it_is_cut() {
-    let secret = format!("{}TOPSECRET", "a".repeat(NEWEST_CHARS.0 - 3));
-    let request = chat(vec![turn(&secret, "done", true)]).whole_chat_request(|t| t.replace("TOPSECRET", "*")).unwrap();
+    let secret = |chars: usize| format!("{}TOPSECRET", "a".repeat(chars - 3));
+    let summary = format!("{SUMMARY_START}; the earlier turns are not sent again):\n\n{}{NOTES_END}{}", secret(SUMMARY_CHARS), secret(NEWEST_CHARS.0));
+    let request = chat(vec![turn(&summary, &secret(NEWEST_CHARS.1), true)]).whole_chat_request(|t| t.replace("TOPSECRET", "*")).unwrap();
+    assert_eq!(request.matches("aaa*").count(), 3, "{request}");
     assert!(!request.contains("TOP"), "half a secret would not be known as one");
 }
 
 #[test]
-fn the_privacy_rules_see_all_of_it_with_the_tool_calls() {
-    let text = chat(vec![turn("first", "one", true), turn("second", "two", false)]).whole_text();
-    for part in ["first", "one", "second", "two", "Read secrets/key.pem"] {
+fn the_privacy_rules_see_all_of_it_with_the_tool_calls_and_the_files_edited() {
+    let mut edit = turn("second", "two", false);
+    edit.shown.call();
+    edit.shown.edit(None, "a/long/path/deploy.key", &[], &[]);
+    let text = chat(vec![turn("first", "one", true), edit]).whole_text();
+    for part in ["first", "one", "second", "two", "Read secrets/key.pem", "\na/long/path/deploy.key\n"] {
         assert!(text.contains(part), "{part}");
     }
 }
@@ -97,15 +102,25 @@ fn both_requests_open_alike() {
 #[test]
 fn an_asked_name_replaces_any_name_but_one_given_since() {
     let mut s = chat(vec![turn("fix it", "done", true)]);
-    assert!(s.take_asked_name("Parser fix", None));
+    assert_eq!(s.take_asked_name("Parser fix", None), NewName::Taken { was: None });
     assert_eq!(s.name_source(), Some(NameSource::Generated));
     let was = s.full_name().cloned();
-    assert!(s.take_asked_name("Lexer fix", was.as_ref()), "one a model wrote");
+    assert_eq!(s.take_asked_name("Lexer fix", was.as_ref()), NewName::Taken { was: Some("Parser fix".into()) }, "one a model wrote");
     s.set_name(Some("mine"));
-    assert!(!s.take_asked_name("Late", was.as_ref()), "the person named it meanwhile");
-    let was = s.full_name().cloned();
-    assert!(!s.take_asked_name("  ", was.as_ref()));
+    assert_eq!(s.take_asked_name("Late", was.as_ref()), NewName::NamedMeanwhile);
     assert_eq!(s.name(), Some("mine"));
-    assert!(s.take_asked_name("Release notes", was.as_ref()), "they asked for another one");
+    let was = s.full_name().cloned();
+    assert_eq!(s.take_asked_name("mine", was.as_ref()), NewName::Same);
+    assert_eq!(s.name_source(), Some(NameSource::Person), "it is still the one they gave");
+    assert_eq!(s.take_asked_name("Release notes", was.as_ref()), NewName::Taken { was: Some("mine".into()) }, "they asked for another one");
     assert!(!s.wants_generated_name(), "nothing automatic replaces it later");
+}
+
+#[test]
+fn an_asked_name_that_is_the_provisional_one_is_kept_from_then_on() {
+    let mut s = chat(vec![turn("parser fix", "done", true)]);
+    s.offer_name("Parser fix", NameSource::FirstMessage);
+    let was = s.full_name().cloned();
+    assert_eq!(s.take_asked_name("Parser fix", was.as_ref()), NewName::Same);
+    assert!(!s.wants_generated_name());
 }

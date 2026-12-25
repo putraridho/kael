@@ -131,7 +131,7 @@ impl Repl {
         let renamed = copy.engine.sessions.full_name() != before.name.as_ref();
         self.engine.take_settings(&before.settings, copy.engine.settings());
         if renamed {
-            let saved = self.engine.save_now();
+            let saved = self.engine.save_name();
             self.said_if_failed(saved, "the name");
         }
         self.engine.runtime.take_probe(&copy.engine.runtime);

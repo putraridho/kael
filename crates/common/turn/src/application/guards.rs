@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 
 use kael_backend::ProviderId;
 use kael_shared::application::host::Host;
-use kael_shared::domain::secrets::SecretKind;
 use crate::domain::spend::{Meter, PriceTable};
 use kael_backend::Usage;
 use kael_catalog::domain::model_table::{TaskType, Usable};
@@ -182,18 +181,20 @@ impl Guards {
     /// The prompt as it may leave for `provider`, after the secret scan; the audit log
     /// gets a line saying what was sent.
     pub fn outgoing(&self, prompt: &str, provider: ProviderId, model: &str, now_ms: u64) -> Outgoing {
-        self.outgoing_of_parts(prompt, &[], provider, model, now_ms)
+        self.sent(outgoing::prepare(&self.privacy, prompt), provider, model, now_ms)
     }
 
-    /// [`Guards::outgoing`] for a prompt put together from cut texts whose secrets were blanked
-    /// before the cut ([`Guards::prepared`]): the audit log names those, `blanked`, too.
-    pub fn outgoing_of_parts(&self, prompt: &str, blanked: &[SecretKind], provider: ProviderId, model: &str, now_ms: u64) -> Outgoing {
+    /// [`Guards::outgoing`] for a prompt put together from texts that were cut, whose secrets were
+    /// blanked before that ([`Guards::blank_secrets`]): the audit log names those that stand in it.
+    pub fn outgoing_of_blanked(&self, prompt: &str, provider: ProviderId, model: &str, now_ms: u64) -> Outgoing {
         let mut out = outgoing::prepare(&self.privacy, prompt);
-        for kind in blanked {
-            if !out.redacted.contains(kind) {
-                out.redacted.push(*kind);
-            }
+        if self.privacy.redacts() {
+            out.redacted = kael_shared::domain::secrets::blanked(&out.prompt);
         }
+        self.sent(out, provider, model, now_ms)
+    }
+
+    fn sent(&self, out: Outgoing, provider: ProviderId, model: &str, now_ms: u64) -> Outgoing {
         if let Some(log) = &self.audit {
             log.record(&AuditRecord::sent(now_ms, provider, model, &out));
         }
@@ -208,15 +209,10 @@ impl Guards {
         self.check(root, text, &[]).permits(provider).then(|| self.outgoing(text, provider, model, now_ms).prompt)
     }
 
-    /// `text` with its secrets blanked as a prompt's are, and which there were; nothing audited.
-    pub fn prepared(&self, text: &str) -> Outgoing {
-        outgoing::prepare(&self.privacy, text)
-    }
-
     /// `text` with its secrets blanked as a prompt's are, nothing audited (for a file a model
     /// may read, not a message sent).
     pub fn blank_secrets(&self, text: &str) -> String {
-        self.prepared(text).prompt
+        outgoing::prepare(&self.privacy, text).prompt
     }
 
     /// Whether the privacy policy lets `text` go to `provider` (nothing is audited or changed).

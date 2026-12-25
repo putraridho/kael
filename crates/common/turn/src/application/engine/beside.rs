@@ -179,6 +179,8 @@ impl Engine {
             settings: self.settings.clone(),
             git_snapshot: None,
             session_file: self.session_file.clone(),
+            compacted_from: self.compacted_from.clone(),
+            opened: self.opened,
             conversation_ms: self.conversation_ms,
             session_rev: self.session_rev,
             mode: self.persons_mode(),

@@ -16,8 +16,8 @@ impl Repl {
         let Some(set) = self.engine.sessions.name().map(String::from) else {
             return self.console.out(&format!("  {}", style.dim("A name needs at least one word.")));
         };
-        let saved = self.engine.sessions.turns() > 0;
-        let saving = self.engine.save_now();
+        let saved = self.engine.sessions.turns() > 0 || self.engine.sessions.carries_on().is_some();
+        let saving = self.engine.save_name();
         self.said_if_failed(saving, "the name");
         let when = if saved || self.engine.is_beside() { "" } else { " (kept with your first message)" };
         self.console.out(&format!("{} this session is now called \u{201c}{set}\u{201d}{}", Notice::Done.paint(style), style.dim(when)));

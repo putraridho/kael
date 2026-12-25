@@ -48,6 +48,17 @@ pub const MAX_PROVISIONAL_CHARS: usize = 48;
 /// Longest generated name kept, in characters.
 pub const MAX_GENERATED_CHARS: usize = 60;
 
+/// What became of a name a model wrote because the person asked for one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NewName {
+    /// The session is called that now; the name it had.
+    Taken { was: Option<String> },
+    /// It is the name the session has.
+    Same,
+    /// The person named the session themselves meanwhile: theirs stays.
+    NamedMeanwhile,
+}
+
 impl SessionName {
     /// `None` for a name with no words. Whitespace is collapsed.
     pub fn new(text: &str, source: NameSource) -> Option<Self> {

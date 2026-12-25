@@ -45,24 +45,17 @@ impl Sessions {
     /// or a message's later attempts.
     pub fn asked_messages(&self) -> Vec<AskedMessage> {
         let log = self.log();
-        self.message_spans().into_iter().map(|(at, end)| AskedMessage { text: typed(&log[at].prompt).to_string(), end }).collect()
-    }
-
-    /// Where each of [`Sessions::asked_messages`] stands in the log, and the turn after the last
-    /// one that came of it.
-    pub(super) fn message_spans(&self) -> Vec<(usize, usize)> {
-        let log = self.log();
-        let mut spans: Vec<(usize, usize)> = Vec::new();
+        let mut asked: Vec<AskedMessage> = Vec::new();
         for (at, record) in log.iter().enumerate() {
             let again = at > 0 && goes_on(&log[at - 1], record);
             if !again && !record.is_note() && !record.is_call_back() {
-                spans.push((at, at));
+                asked.push(AskedMessage { text: typed(&record.prompt).to_string(), end: at });
             }
-            if let Some((_, end)) = spans.last_mut() {
-                *end = at + 1;
+            if let Some(last) = asked.last_mut() {
+                last.end = at + 1;
             }
         }
-        spans
+        asked
     }
 }
 

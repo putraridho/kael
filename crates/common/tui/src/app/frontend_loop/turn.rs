@@ -68,12 +68,6 @@ fn may_start_a_turn(cmd: &commands::Command) -> bool {
     matches!(cmd, C::Prompt(_) | C::Ext(_) | C::Init | C::Review(_) | C::Project(_) | C::Edit | C::Unknown { .. })
 }
 
-/// Whether the session may be in another conversation once `cmd` is done.
-fn may_leave(cmd: &commands::Command) -> bool {
-    use commands::Command as C;
-    matches!(cmd, C::New | C::Clear | C::Resume(_) | C::Fork(_))
-}
-
 /// Start running `line` on its own task, if the session is idle. The line is printed above
 /// first, as it stays in the scrollback.
 pub(super) fn start(idle: &mut Option<(Repl, Stops)>, beside: &mut Beside, line: &str, style: Style, screen: &mut Screen<std::io::Stdout>, app: &mut App) -> Option<JoinHandle<Done>> {
@@ -93,7 +87,7 @@ pub(super) fn start(idle: &mut Option<(Repl, Stops)>, beside: &mut Beside, line:
     if matches!(cmd, commands::Command::Rename(Some(_))) {
         beside.names.given(&repl);
     }
-    beside.open(&mut repl, may_leave(&cmd));
+    beside.open(&mut repl, commands::while_working::leaves_conversation(&cmd));
     Some(tokio::spawn(async move {
         let mut confirm = CardConfirm(repl.console.front());
         let flow = {

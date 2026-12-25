@@ -163,10 +163,8 @@ impl Beside {
             }
             Ended::Naming(done) => self.names.take(done),
         }
-        if let Some((news, repl)) = self.copy.as_mut().filter(|c| !c.leaving).and_then(|c| c.repl.as_mut().map(|repl| (&c.news, repl))) {
-            if self.names.give(app, repl) {
-                news.send_replace(repl.engine.settings());
-            }
+        if let Some(repl) = self.copy.as_mut().filter(|c| !c.leaving).and_then(|c| c.repl.as_mut()) {
+            self.names.give(app, repl);
         }
         let copy = self.copy.as_mut().and_then(|c| c.repl.as_mut());
         if let Some(to) = session.or(copy) {
@@ -198,6 +196,12 @@ impl Beside {
             repl.take_in(&copy.before, from);
         }
         true
+    }
+
+    /// Whether a command sets something now.
+    #[cfg(test)]
+    pub(super) fn is_setting(&self) -> bool {
+        self.copy.as_ref().is_some_and(|c| c.running.is_some())
     }
 
     /// Whether the session is back but a command still sets something.
@@ -232,9 +236,10 @@ impl Beside {
         }
     }
 
-    /// Kael quits: leave no `/project check` and no model running behind it.
-    pub(super) async fn end(&mut self) {
-        self.names.end().await;
+    /// Kael quits: leave no `/project check` and no model running behind it. `true` when the
+    /// person still waited for a name.
+    pub(super) async fn end(&mut self) -> bool {
+        let unnamed = self.names.end().await;
         self.stop_checks();
         let ended = async {
             while self.checks() && self.shown.join_next().await.is_some() {
@@ -242,6 +247,7 @@ impl Beside {
             }
         };
         let _ = tokio::time::timeout(CHECKS_END, ended).await;
+        unnamed
     }
 }
 

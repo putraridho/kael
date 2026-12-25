@@ -391,11 +391,10 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                         if std::mem::take(&mut app.stopping_all) {
                             app.notice = None;
                         }
-                        let goes_on = !app.quit_after_turn && flow_code.is_none();
-                        if repl.take_rename_asked() && goes_on {
+                        if repl.take_rename_asked() {
                             beside.names.rename(&repl);
                         }
-                        if repl.take_naming_due() && goes_on {
+                        if repl.take_naming_due() && !app.quit_after_turn && flow_code.is_none() {
                             beside.names.name(&repl);
                         }
                         workers_read = None;
@@ -455,7 +454,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
         }
     };
 
-    beside.end().await;
+    let unnamed = beside.end().await;
     if status.is_some() {
         screen.raw(&status_clear());
     }
@@ -479,6 +478,9 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
     }
     if let Some(text) = call_back::on_quit(&app, state_dir.as_deref(), cut_off) {
         eprintln!("  {text}");
+    }
+    if unnamed {
+        eprintln!("  Kael quit before the new name came, so the chat keeps its name.");
     }
     if let Some((mut repl, _)) = idle {
         if app.mode != repl.engine.mode() {

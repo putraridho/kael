@@ -10,10 +10,26 @@ use kael_routing::domain::decide::RoutingState;
 use kael_routing::domain::sticky::Sticky;
 use super::Engine;
 
+/// A conversation an engine has or had open, to tell it from another one. A compacted one is still
+/// the same until the person opens another.
+#[derive(Debug, Clone)]
+pub struct Chat {
+    opened: u64,
+    file: Option<std::path::PathBuf>,
+}
+
+impl Chat {
+    pub fn is(&self, other: &Self) -> bool {
+        self.opened == other.opened || (self.file.is_some() && self.file == other.file)
+    }
+}
+
 impl Engine {
     /// `/new`: forget the conversation and every provider session. The pin, the
     /// routing switch and what is known about providers stay.
     pub fn new_session(&mut self) {
+        self.opened += 1;
+        self.compacted_from = None;
         self.sessions.reset();
         self.routing = RoutingState::default();
         self.sticky = Sticky::default();
@@ -34,12 +50,16 @@ impl Engine {
 
     /// `/compact`: a new session that carries on the running conversation, workers included.
     pub fn continue_session(&mut self) {
-        let (conversation, lifted) = (self.conversation_key(), std::mem::take(&mut self.lifted));
+        let (opened, lifted) = (self.opened, std::mem::take(&mut self.lifted));
+        let sessions = self.sessions.compacted(self.conversation_key());
+        let from = self.session_file.take().or(self.compacted_from.take());
         self.new_session();
-        self.lifted = lifted;
-        if let Some(conversation) = conversation {
-            self.sessions.carry_on(conversation);
-        }
+        (self.opened, self.lifted, self.sessions, self.compacted_from) = (opened, lifted, sessions, from);
+    }
+
+    /// The conversation that is open.
+    pub fn chat(&self) -> Chat {
+        Chat { opened: self.opened, file: self.session_file.clone() }
     }
 
     /// Point a test engine at a state folder after it was built.
@@ -112,10 +132,19 @@ impl Engine {
             self.sessions.carry_on(conversation);
         }
         self.so_far.saved(Some(&at.key));
+        self.compacted_from = None;
         self.session_file = Some(at.key);
         self.session_rev = Some(at.rev);
         self.saved_mode = saved.mode;
         Ok(())
+    }
+
+    /// Save the name the session has now. One just compacted is saved with its next message: until
+    /// then the session it was compacted from is what `/resume` lists, and gets the name.
+    pub fn save_name(&mut self) -> std::io::Result<()> {
+        let (Some(state), Some(from)) = (&self.persist, self.compacted_from.as_ref().filter(|_| self.sessions.turns() == 0 && !self.copied)) else { return self.save_now() };
+        let name = self.sessions.full_name();
+        self.session_store.name_in(state, from, &mut |saved| saved.put_name(name.cloned())).map(|_| ())
     }
 
     /// Saves the conversation a copy is made of. One that another program saved since keeps what
@@ -212,6 +241,8 @@ impl Engine {
         if self.saves_mode && !self.only_opened && self.session_file.as_ref().is_some_and(|f| *f != path) && self.saved_mode != Some(self.persons_mode()) {
             self.save_mode();
         }
+        self.opened += 1;
+        self.compacted_from = None;
         self.session_rev = self.session_store.revision(&path);
         self.conversation_ms = path.file_stem().and_then(|s| s.to_str()?.split('-').next()?.parse().ok());
         self.so_far.saved(Some(&path));
