@@ -33,14 +33,15 @@ pub fn renamed(line: &str) -> Option<String> {
     Some(format!("/agents {rest}").trim_end().to_string())
 }
 
+/// The old names that still work, each with the command that took it over.
+pub fn old_names() -> impl Iterator<Item = (&'static str, &'static str)> {
+    AGENTS.into_iter().map(|old| (old, "/agents")).chain([(MEMORY, "/init")])
+}
+
 /// The command that took over the old name `typed` starts, for a menu that is asked for it.
 pub fn now_called(typed: &str) -> Option<&'static str> {
     let typed = typed.to_ascii_lowercase();
-    if typed.len() <= 2 {
-        return None;
-    }
-    let agents = AGENTS.iter().any(|name| name.starts_with(&typed)).then_some("/agents");
-    agents.or(MEMORY.starts_with(&typed).then_some("/init"))
+    old_names().find(|(old, _)| typed.len() > 2 && old.starts_with(&typed)).map(|(_, now)| now)
 }
 
 /// What to do instead of the removed command `typed`; `None` for any other word.

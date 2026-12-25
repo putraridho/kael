@@ -67,7 +67,7 @@ pub const COMMANDS: [Cmd; 59] = [
     Cmd { name: "/context", args: "", group: Group::Context, about: "Show how full the model's context window is", short: "How full the context window is", example: "", hint: "" },
     Cmd { name: "/copy", args: "", group: Group::Context, about: "Copy the last answer to the clipboard", short: "Copy the last answer", example: "", hint: "" },
     Cmd { name: "/export", args: "[file]", group: Group::Context, about: "Save this session's conversation as Markdown", short: "Save the conversation as Markdown", example: "/export notes/session.md", hint: "[file]" },
-    Cmd { name: "/init", args: "", group: Group::Project, about: "The project's instructions (AGENTS.md), which every CLI reads: the agent writes them, or you edit them or have them updated (`/init edit`, `/init update`)", short: "Write or edit the project's instructions", example: "", hint: "" },
+    Cmd { name: "/init", args: "", group: Group::Project, about: "The project's instructions for the AIs (AGENTS.md): the AI writes them, or you edit them or have them updated (`/init edit`, `/init update`)", short: "Write or edit the project's instructions", example: "", hint: "" },
     Cmd { name: "/review", args: "[focus]", group: Group::Project, about: "Review the uncommitted changes for bugs, without editing", short: "Review uncommitted changes for bugs", example: "/review the parser changes", hint: "[focus]" },
     Cmd { name: "/help", args: "", group: Group::Info, about: "Show this help, or search it: /help <words>", short: "Help, or search it", example: "/help diff", hint: "" },
     Cmd { name: "/recipe", args: "[name args]", group: Group::Project, about: "List recipes, or run one: a saved sequence of steps, one turn each", short: "Recipes: saved sequences of steps", example: "/recipe fix-tests the parser", hint: "[name] [args]" },
@@ -145,7 +145,7 @@ pub fn command_names() -> Vec<&'static str> {
 /// The names no command, recipe or skill of the person's own can have: every command, and the old
 /// names that still open the command that took them over.
 pub fn taken_names() -> Vec<&'static str> {
-    command_names().into_iter().chain(crate::command::retired::AGENTS).chain([crate::command::retired::MEMORY]).collect()
+    command_names().into_iter().chain(crate::command::retired::old_names().map(|(old, _)| old)).collect()
 }
 
 /// `/diff [file]`: the command with its argument synopsis, or `None` for a name that is
