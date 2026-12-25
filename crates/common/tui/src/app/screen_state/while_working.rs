@@ -2,13 +2,8 @@
 //! any other command never does (see [`crate::command::while_working`]).
 
 use super::*;
-use crate::command::while_working::{while_working, WhileWorking};
+use crate::command::while_working::{leaves_conversation, while_working, WhileWorking};
 use crate::command::Command;
-
-/// Whether `cmd` goes on in another conversation.
-fn leaves(cmd: &Command) -> bool {
-    matches!(cmd, Command::New | Command::Clear | Command::Resume(_) | Command::Fork(_))
-}
 
 impl App {
     /// `text`, sent while the session works (a turn, or a command that takes a while).
@@ -39,7 +34,7 @@ impl App {
     /// it does not go on in another one.
     fn stop_first(&mut self, cmd: &Command, text: String) -> Vec<Action> {
         let mut out = Vec::new();
-        if leaves(cmd) {
+        if leaves_conversation(cmd) {
             out = self.drop_queue("they were for this conversation; ↑ brings them back");
         }
         self.notice = Some((format!("stopping, then {}", text.split_whitespace().next().unwrap_or_default()), Instant::now()));
@@ -68,7 +63,7 @@ impl App {
 
     /// Whether what runs was stopped to go to another conversation.
     pub fn leaves_conversation(&self) -> bool {
-        self.after_stop.front().is_some_and(|line| leaves(&crate::command::parse(line)))
+        self.after_stop.front().is_some_and(|line| leaves_conversation(&crate::command::parse(line)))
     }
 
     /// `text`, typed in the moment between a turn's end on the screen and the session's return.

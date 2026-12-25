@@ -10,6 +10,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(arguments_help_version_and_errors_never_panic),
     scenario!(continue_resumes_the_saved_session),
     scenario!(rename_names_the_session_in_the_header_and_in_resume),
+    scenario!(rename_alone_names_the_session_from_the_whole_chat),
     scenario!(mcp_picker_shows_health_opens_a_card_and_logs_in),
     scenario!(a_projects_mcp_server_waits_for_a_yes),
     scenario!(a_projects_rules_for_codex_wait_for_a_yes),
@@ -182,7 +183,7 @@ fn rename_names_the_session_in_the_header_and_in_resume(w: &World) -> R {
     let mut p = Pty::new(w, &[&w.repo], "rename-1")?;
     prompt_ready(&mut p, 15)?;
     p.send("/rename\r")?;
-    p.expect("This session has no name yet", 10, "/rename alone says how")?;
+    p.expect("This session has no name yet: there is no answer yet to name it from", 10, "/rename alone says why")?;
     wait_prompt(&mut p, 5, "the prompt")?;
     ask(&mut p, "explain quick")?;
     p.send("/rename parser   fix\r")?;
@@ -204,6 +205,31 @@ fn rename_names_the_session_in_the_header_and_in_resume(w: &World) -> R {
     if !wait_until(&mut q, header_names_session, 5)? {
         fail!("a resumed session keeps its name in the header row:\n{}", q.screen_tail());
     }
+    quit_with_ctrl_d(&mut q)
+}
+
+fn rename_alone_names_the_session_from_the_whole_chat(w: &World) -> R {
+    let mut p = Pty::new(w, &["--model", "claude", &w.repo], "rename-auto-1")?;
+    prompt_ready(&mut p, 15)?;
+    ask(&mut p, "explain quick")?;
+    p.send("/rename parser work\r")?;
+    p.expect("this session is now called \u{201c}parser work\u{201d}", 10, "a name of their own")?;
+    wait_prompt(&mut p, 5, "the prompt")?;
+    std::fs::write(path_in(&w.pids, "renaming-slow"), "")?;
+    p.send("/rename\r")?;
+    p.expect("naming this session from what is answered so far", 5, "word that it is at it")?;
+    p.send("hello there\r")?;
+    p.expect("now called \u{201c}Fake title of it all\u{201d} (it was \u{201c}parser work\u{201d})", 10, "the new name with the old one")?;
+    p.expect(ANSWER, 20, "the answer to a message sent meanwhile")?;
+    wait_prompt(&mut p, 5, "the prompt")?;
+    p.send("/rename\r")?;
+    p.expect("still fits this session", 10, "the same name again is no news")?;
+    quit_with_ctrl_d(&mut p)?;
+    drop(p);
+    let mut q = Pty::new(w, &[&w.repo], "rename-auto-2")?;
+    prompt_ready(&mut q, 15)?;
+    q.send("/sessions\r")?;
+    q.expect("Fake title of it all", 10, "the name in the saved sessions")?;
     quit_with_ctrl_d(&mut q)
 }
 

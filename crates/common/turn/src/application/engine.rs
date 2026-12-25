@@ -62,7 +62,8 @@ mod trial;
 mod uncensored;
 pub use accessors::CallBackBlocked;
 pub use uncensored::uncensored_blocker;
-pub use session_naming::Naming;
+pub use session_commands::Chat;
+pub use session_naming::{Landed, Naming, NoName};
 pub use settings::Settings;
 pub use trial::{fresh_draw, Coin};
 #[cfg(test)]
@@ -207,6 +208,10 @@ pub struct Engine {
     /// The file this session saves to: chosen at its first save, or the one `/resume` took
     /// over. `/new` clears it, so the next save starts another file and the old one stays.
     session_file: Option<PathBuf>,
+    /// The session `/compact` made this one of, until this one is saved itself.
+    compacted_from: Option<PathBuf>,
+    /// How many conversations were opened before this one ([`Engine::chat`]).
+    opened: u64,
     /// When this conversation's first attempt began: the number that tells its turn-log rows
     /// from another conversation's. Kept across `/resume` through the saved session's name.
     conversation_ms: Option<u64>,

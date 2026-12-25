@@ -280,10 +280,25 @@ fn esc_with_workers_and_submit_clear_plan_auto() {
     inline.on_key(key(KeyCode::Esc), now);
     assert!(!inline.plan_auto);
 
-    for line in ["/compact", "/init", "/review", "!echo hi"] {
+    for line in ["/compact", "/init", "/init update", "/review", "!echo hi"] {
         let mut a = app();
         a.plan_auto = true;
         a.clear_plan_auto_on_submit(line);
         assert!(!a.plan_auto, "{line} should clear plan_auto");
+    }
+    let mut a = app();
+    a.plan_auto = true;
+    a.clear_plan_auto_on_submit("/init edit");
+    assert!(a.plan_auto, "editing the instructions starts no turn");
+}
+
+#[test]
+fn the_start_of_memory_runs_memory_and_never_a_plain_init() {
+    for (line, sent) in [("/me", "/memory"), ("/mem", "/memory"), ("/memory", "/memory"), ("/ini", "/init"), ("/init", "/init")] {
+        let mut a = app();
+        typed(&mut a, line);
+        assert_eq!(a.menu.as_ref().and_then(|m| m.current()).expect("a row").label, "/init", "{line}");
+        let actions = a.on_key(key(KeyCode::Enter), Instant::now());
+        assert!(matches!(actions.as_slice(), [Action::Submit(ran)] if ran == sent), "{line}");
     }
 }

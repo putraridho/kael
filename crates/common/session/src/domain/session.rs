@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use super::catch_up::{self, char_count, CHARS_PER_TOKEN};
-use super::session_name::{legacy_source, NameSource, SessionName};
+use super::session_name::{legacy_source, NameSource, NewName, SessionName};
 use super::turn_record::{TurnRecord, TurnShown, INTERRUPTED_NOTE, ROLLBACK_NOTE, UNDO_NOTE};
 use kael_shared::ProviderId;
 
@@ -25,7 +25,11 @@ pub struct Sessions {
     /// What showed that this conversation, or the one it carries on, had security work.
     pub( crate) security: Option<String>,
     /// The person heard that OpenCode Go is told of it. Not saved: a reopened conversation says it again.
-    pub( crate) go_told: bool }
+    pub( crate) go_told: bool,
+    /// Part of what this session carries on ran on an uncensored model.
+    pub( crate) uncensored_before: bool,
+    /// The name was changed here since the session was read or saved.
+    pub( crate) renamed: bool }
 
 fn record_chars(r: &TurnRecord) -> usize {
     char_count(&r.prompt) +
@@ -186,6 +190,11 @@ impl Sessions {
         self.name.as_ref().map(SessionName::text)
     }
 
+    /// The name with where it came from, to give to a copy ([`Sessions::put_name`]).
+    pub fn full_name(&self) -> Option<&SessionName> {
+        self.name.as_ref()
+    }
+
     /// Where the name came from, when there is one.
     pub fn name_source(&self) -> Option<NameSource> {
         self.name.as_ref().map(SessionName::source)
@@ -194,7 +203,7 @@ impl Sessions {
     /// The person names the session (`None` takes the name away, so it is named automatically
     /// again). Whitespace is collapsed.
     pub fn set_name(&mut self, name: Option<&str>) {
-        self.name = name.and_then(|n| SessionName::new(n, NameSource::Person));
+        self.put_name(name.and_then(|n| SessionName::new(n, NameSource::Person)));
     }
 
     /// An automatic name from `source`, kept only if the current name yields to it (see
@@ -204,8 +213,34 @@ impl Sessions {
         if self.name.as_ref().is_some_and(|current| !current.yields_to(source)) {
             return false;
         }
-        self.name = Some(offered);
+        self.put_name(Some(offered));
         true
+    }
+
+    /// The name another holder of this conversation has.
+    pub fn put_name(&mut self, name: Option<SessionName>) {
+        self.name = name;
+        self.renamed = true;
+    }
+
+    /// The session is saved under the name it has.
+    pub fn name_saved(&mut self) {
+        self.renamed = false;
+    }
+
+    /// A name a model wrote because the person asked for one while the session was called `was`.
+    /// It takes the place of any name but one they gave it since.
+    pub fn take_asked_name(&mut self, text: &str, was: Option<&SessionName>) -> NewName {
+        if self.name_source() == Some(NameSource::Person) && self.full_name() != was {
+            return NewName::NamedMeanwhile;
+        }
+        let had = self.name().or(was.map(SessionName::text)).map(String::from);
+        if had.as_deref() == Some(text) {
+            self.offer_name(text, NameSource::Generated);
+            return NewName::Same;
+        }
+        self.put_name(SessionName::new(text, NameSource::Generated));
+        NewName::Taken { was: had }
     }
 
     /// A name as it was saved, with its source. A name saved before sources were kept gets the
@@ -245,6 +280,11 @@ impl Sessions {
             }
         }
         out
+    }
+
+    /// Whether part of the conversation ran on an uncensored model, also before `/compact`.
+    pub fn ran_uncensored(&self) -> bool {
+        self.uncensored_before || self.providers_used().iter().any(|p| p.is_uncensored_host())
     }
 
     /// The prompt and reply of the last turn that was answered, for Jev's correction question.
@@ -300,7 +340,7 @@ impl Sessions {
     /// A new conversation with the logged turns before `len` and no CLI session: every
     /// provider is owed those turns (a fork).
     pub fn forked(&self, len: usize) -> Self {
-        Self { log: self.log.iter().take(len).cloned().collect(), security: self.security.clone(), ..Self::default() }
+        Self { log: self.log.iter().take(len).cloned().collect(), uncensored_before: self.uncensored_before, ..Self::default() }.with_security_of(self)
     }
 
     /// Takes back the note [`Sessions::record_undo`] left, while it is still the last turn
@@ -348,6 +388,12 @@ impl Sessions {
     /// Whether the person still has to hear that OpenCode Go is told of it; once.
     pub fn go_untold(&mut self) -> bool {
         !std::mem::replace(&mut self.go_told, true)
+    }
+
+    /// Start over with nothing but a summary of what was said (`/compact`), as part of the same
+    /// `conversation`.
+    pub fn compacted(&self, conversation: Option<String>) -> Self {
+        Self { carries_on: conversation, uncensored_before: self.ran_uncensored(), ..Self::default() }.with_security_of(self)
     }
 
     pub fn reset(&mut self) {

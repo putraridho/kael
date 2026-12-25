@@ -181,7 +181,7 @@ carried out, leave the mode first.
 | `CLAUDE_BIN`, `CODEX_BIN`, `GROK_BIN`, `GEMINI_BIN`, `AGY_BIN`, `DSH_BIN` | found on `PATH` | Paths, only if a tool is not on your `PATH`. |
 | `KAEL_GEMINI_CLI`, `GEMINI_FLAVOR` | automatic (`agy` when installed, else `gemini` if configured) | Overrides which Gemini CLI runs: `gemini` (`gemini-cli`) or `agy` (`antigravity`). `KAEL_GEMINI_CLI` wins when both are set. |
 | `PAGER` | `less -R` | What `/diff` pipes long output through on a terminal. |
-| `VISUAL`, `EDITOR` | `vi` | The editor of `/edit` and `/memory`. `VISUAL` wins over `EDITOR`. |
+| `VISUAL`, `EDITOR` | `vi` | The editor of `/edit` and `/init`. `VISUAL` wins over `EDITOR`. |
 | `KAEL_UPDATE_CHECK` | `on` | Says at startup when a newer Kael is on main (checked at most once a day). `off` disables it. |
 | `KAEL_SOURCE_DIR` | found automatically | The checkout `/update` uses, only if it cannot locate the installed source. |
 

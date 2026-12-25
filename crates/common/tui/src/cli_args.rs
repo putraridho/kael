@@ -343,7 +343,7 @@ ENVIRONMENT (each may also be a KEY=VALUE line in ~/.kael.env):
   CODE_STRONG_THRESHOLD      with routing off: Jev reasoning confidence for Opus (default 0.85)
   DOWNGRADE_AFTER            with routing off: easier turns before stepping back to Sonnet (default 2)
   PAGER                      what /diff pipes long output through (default: less -R)
-  VISUAL | EDITOR            the editor of /edit and /memory (default: vi)
+  VISUAL | EDITOR            the editor of /edit and /init (default: vi)
   JEV_BELL                   off: no bell when a long turn ends or something waits
   NO_COLOR                   set to turn colours off
   JEV_THEME                  light|dark: the palette (default: the terminal's background); mono: no colour

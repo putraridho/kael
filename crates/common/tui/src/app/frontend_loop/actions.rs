@@ -8,7 +8,8 @@ use super::tty_io::{keys_off, keys_on, show};
 use super::beside::{typed, Beside};
 use super::turn::{start, Done, Stops};
 use crate::app::screen_state::{Action, App};
-use crate::command::while_working::{while_working, WhileWorking};
+use crate::command::while_working::{leaves_conversation, while_working, WhileWorking};
+use crate::command::Command;
 use crate::render::Style;
 use crate::repl::session::Repl;
 use crate::tty::frontend_screen::Screen;
@@ -59,7 +60,7 @@ pub(super) fn carry_out(
                 app.clear_plan_auto_on_submit(&line);
                 if idle.is_some() && beside.is_open() {
                     app.after_stop.push_back(line);
-                } else if let Some(started) = start(idle, beside, &line, style, screen, app) {
+                } else if let Some(started) = start(idle, beside, &line, false, style, screen, app) {
                     next.start = Some(started);
                 } else if app.ending {
                     app.typed_while_ending(line);
@@ -75,8 +76,10 @@ pub(super) fn carry_out(
                 }
             }
             Action::RunNow(line) => {
-                if beside.is_open() {
-                    beside.run(typed(&line));
+                let cmd = typed(&line);
+                let for_the_next_chat = matches!(cmd, Command::Rename(_)) && (beside.is_leaving() || app.after_stop.iter().any(|l| leaves_conversation(&typed(l))));
+                if beside.is_open() && !for_the_next_chat {
+                    beside.run(cmd);
                 } else {
                     app.after_stop.push_back(line);
                 }

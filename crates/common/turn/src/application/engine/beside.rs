@@ -33,7 +33,7 @@ struct Written {
 pub(super) struct SoFar {
     work: Arc<Mutex<Option<Began>>>,
     asks: Arc<Mutex<Option<SessionAsks>>>,
-    /// Where the session was saved last.
+    /// Where the session was saved last. The copies of one that is left keep theirs.
     saved: Arc<Mutex<Option<std::path::PathBuf>>>,
     attempt: Arc<Mutex<Written>>,
     /// The model the person picked cannot take the running answer over.
@@ -113,6 +113,15 @@ impl SoFar {
         *self.saved.lock().unwrap_or_else(PoisonError::into_inner) = at.map(std::path::Path::to_path_buf);
     }
 
+    pub(super) fn saved_at(&self) -> Option<std::path::PathBuf> {
+        self.saved.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Another conversation is open from now on.
+    pub(super) fn leave(&mut self) {
+        self.saved = Arc::default();
+    }
+
     pub(super) fn end(&self) {
         self.with(|now| *now = None);
     }
@@ -190,6 +199,8 @@ impl Engine {
             settings: self.settings.clone(),
             git_snapshot: None,
             session_file: self.session_file.clone(),
+            compacted_from: self.compacted_from.clone(),
+            opened: self.opened,
             conversation_ms: self.conversation_ms,
             session_rev: self.session_rev,
             mode: self.persons_mode(),
@@ -231,8 +242,7 @@ impl Engine {
     /// On a copy: what became of the session since, which the copy cannot know: what the message
     /// that runs asks of all to come ("from now on use codex"), and where the session is saved.
     pub fn hear_session(&mut self) {
-        let saved = self.so_far.saved.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        self.session_file = saved.or(self.session_file.take());
+        self.session_file = self.so_far.saved_at().or(self.session_file.take());
         let heard = self.so_far.asks.lock().unwrap_or_else(PoisonError::into_inner).take();
         if let Some(asks) = heard {
             self.session_asks = asks;

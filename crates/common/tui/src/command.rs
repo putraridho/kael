@@ -13,6 +13,7 @@ use kael_backend::infrastructure::mcp_list::{Place, Provider};
 use typo::closest_command;
 use crate::permissions_command;
 use crate::repl::guard_commands::GuardCmd;
+use crate::repl::session_cmds::instructions::InitCmd;
 use kael_approval::application::extensions as ext;
 use kael_approval::application::extensions::ExtCmd;
 use kael_approval::domain::mode::Mode;
@@ -120,7 +121,7 @@ pub enum Command {
     Sessions(crate::repl::library_command::SessionsCmd),
     /// `/project ...`: kind, repo map, checks and notes of this project.
     Project(crate::repl::project_command::ProjectCmd),
-    /// `/rename [name]`: name this session; with no name, say what it is called.
+    /// `/rename [name]`: name this session; with no name, a model names it from the whole chat.
     Rename(Option<String>),
     /// `/permissions [allow <rule> | remove <rule or folder> | dir <path>]`.
     Permissions(PermissionsCmd),
@@ -150,10 +151,8 @@ pub enum Command {
     Copy,
     /// `/edit`: write the message in `$EDITOR`.
     Edit,
-    /// `/init`: have the agent write the project's instructions file.
-    Init,
-    /// `/memory`: open the project's instructions file in `$EDITOR`.
-    Memory,
+    /// `/init [edit|update]`: the project's instructions, written, edited or updated.
+    Init(InitCmd),
     /// `/review [focus]`: review the uncommitted changes, read-only.
     Review(Option<String>),
     /// `/config`: the effective settings.
@@ -281,7 +280,7 @@ pub fn parse(line: &str) -> Command {
         "/quit" | "/exit" => Command::Quit,
         "/new" => Command::New,
         "/help" | "/status" | "/doctor" | "/update" | "/uninstall" | "/undo" | "/clear" | "/context" | "/cost" | "/usage" | "/why" | "/copy" | "/edit" | "/cache"
-        | "/init" | "/memory" | "/config"
+        | "/config"
             if arg.is_some() =>
         {
             usage_error(if head == "/usage" { "/cost" } else { head })
@@ -309,8 +308,14 @@ pub fn parse(line: &str) -> Command {
         "/export" => Command::Export(rest()),
         "/copy" => Command::Copy,
         "/edit" => Command::Edit,
-        "/init" => Command::Init,
-        "/memory" => Command::Memory,
+        "/init" => match (arg.map(str::to_ascii_lowercase).as_deref(), extra) {
+            (None, _) => Command::Init(InitCmd::WriteOrChoose),
+            (Some("edit"), false) => Command::Init(InitCmd::Edit),
+            (Some("update"), false) => Command::Init(InitCmd::Update),
+            _ => invalid("usage: /init [edit|update]"),
+        },
+        retired::MEMORY if arg.is_some() => invalid("usage: /init edit"),
+        retired::MEMORY => Command::Init(InitCmd::Edit),
         "/review" => Command::Review(rest()),
         "/config" => Command::Config,
         "/agents" => match (arg.map(str::to_ascii_lowercase).as_deref(), extra) {

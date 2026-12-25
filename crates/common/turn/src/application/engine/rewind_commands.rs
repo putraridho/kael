@@ -134,7 +134,10 @@ impl Engine {
             self.checkpoints.push(one.checkpoint);
         }
         self.restamp(count);
-        self.sessions = sessions;
+        let name = std::mem::replace(&mut self.sessions, sessions).full_name().cloned();
+        if self.sessions.full_name() != name.as_ref() {
+            self.sessions.put_name(name);
+        }
         self.previous = previous;
         self.last_changes = self.checkpoints.last().cloned();
         self.routing.warm = None;
@@ -211,6 +214,7 @@ impl Engine {
         self.forget_checkpoints();
         if let Some((at, mode)) = copy {
             self.so_far.saved(Some(&at.key));
+            self.sessions.name_saved();
             self.session_file = Some(at.key);
             self.session_rev = Some(at.rev);
             self.saved_mode = mode;

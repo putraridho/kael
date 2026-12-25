@@ -1,6 +1,7 @@
 //! Session, info and permission commands.
 
 use super::*;
+use crate::repl::session_cmds::instructions::InitCmd;
 
 #[test]
 fn session_and_info_commands() {
@@ -63,8 +64,12 @@ fn new_session_and_context_commands() {
     assert_eq!(parse("/export notes/session.md"), Command::Export(Some("notes/session.md".into())));
     assert_eq!(parse("/copy"), Command::Copy);
     assert_eq!(parse("/edit"), Command::Edit);
-    assert_eq!(parse("/init"), Command::Init);
-    assert_eq!(parse("/memory"), Command::Memory);
+    assert_eq!(parse("/init"), Command::Init(InitCmd::WriteOrChoose));
+    assert_eq!(parse("/init Edit"), Command::Init(InitCmd::Edit));
+    assert_eq!(parse("/init update"), Command::Init(InitCmd::Update));
+    for wrong in ["/init now", "/init edit AGENTS.md"] {
+        assert_eq!(parse(wrong), Command::Invalid("usage: /init [edit|update]".into()), "{wrong}");
+    }
     assert_eq!(parse("/review"), Command::Review(None));
     assert_eq!(parse("/review only the parser"), Command::Review(Some("only the parser".into())));
     assert_eq!(parse("/config"), Command::Config);

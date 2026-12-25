@@ -1,6 +1,6 @@
 //! The session commands beyond the core loop: context (`/compact`, `/context`, `/cost`,
 //! `/export`, `/copy`), composing (`/edit`, `!command`, attachments), the project
-//! (`/init`, `/memory`, `/review`) and setup (`/config`, `/terminal-setup`). Wording comes
+//! (`/init`, `/review`) and setup (`/config`, `/terminal-setup`). Wording comes
 //! from [`crate::render`]; the programs they start come from [`crate::app::host`].
 
 
@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 mod compose;
 mod context;
+pub mod instructions;
 pub(super) use context::{Compacted, COMPACT_NOTE};
 pub(super) mod pickers;
 mod setup;
