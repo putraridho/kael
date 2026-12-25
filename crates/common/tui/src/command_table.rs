@@ -73,7 +73,7 @@ pub const COMMANDS: [Cmd; 60] = [
     Cmd { name: "/help", args: "", group: Group::Info, about: "Show this help, or search it: /help <words>", short: "Help, or search it", example: "/help diff", hint: "" },
     Cmd { name: "/recipe", args: "[name args]", group: Group::Project, about: "List recipes, or run one: a saved sequence of steps, one turn each", short: "Recipes: saved sequences of steps", example: "/recipe fix-tests the parser", hint: "[name] [args]" },
     Cmd { name: "/skill", args: "", group: Group::Project, about: "Find, read, add, write, run or delete a skill, all on one screen", short: "Skills", example: "", hint: "" },
-    Cmd { name: "/extensions", args: "", group: Group::Project, about: "List custom commands, skills, recipes and installed extensions", short: "Custom commands, skills and recipes", example: "", hint: "" },
+    Cmd { name: "/plugins", args: "", group: Group::Project, about: "See the plugins of Claude, Codex, Antigravity and Grok, all on one screen", short: "Plugins of all four AIs", example: "", hint: "" },
     Cmd { name: "/hooks", args: "[trust]", group: Group::Project, about: "Show the hooks that run on tool calls; `trust` lets this project's hooks, Claude settings and Codex rules work", short: "Hooks that run on tool calls", example: "/hooks trust", hint: "[trust]" },
     Cmd { name: "/settings", args: "[files]", group: Group::Info, about: "Browse settings controls, or show file settings and profiles", short: "Settings and controls", example: "", hint: "[files]" },
     Cmd { name: "/team", args: "", group: Group::Project, about: "Show the repo's shared rules from .kael/team.json", short: "The repo's shared team rules", example: "", hint: "" },
@@ -144,9 +144,9 @@ pub fn command_names() -> Vec<&'static str> {
 }
 
 /// The names no command, recipe or skill of the person's own can have: every command, and the names
-/// `/agents` took over, which still open it.
+/// `/agents` and `/plugins` took over, which still open them.
 pub fn taken_names() -> Vec<&'static str> {
-    command_names().into_iter().chain(crate::command::retired::AGENTS).collect()
+    command_names().into_iter().chain(crate::command::retired::AGENTS).chain(crate::command::retired::PLUGINS).collect()
 }
 
 /// `/diff [file]`: the command with its argument synopsis, or `None` for a name that is

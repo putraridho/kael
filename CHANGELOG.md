@@ -4,6 +4,9 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **`/plugins` shows the plugins of all four AIs on one screen.** Each plugin has a mark for Claude, Codex, Antigravity and Grok: on, off, waiting for your yes or not there. Typing finds one, and `Enter` opens its page with what an AI leaves out of it and every command that it runs on your computer. Grok's list has Claude's plugins too, because Grok loads them.
+  - It takes the place of `/extensions`, which opens it now, and so does `/plugin`. Your own commands, skills and recipes stay in the `/` menu, `/skill` and `/recipe`. A command or recipe with a mistake in its file now says what is wrong when you type it.
+
 ## 1.71.0
 
 What a project brings along now waits for your yes, `/agents`, `/skill` and `/mcp` are one screen each, and a plan can build itself to the end.

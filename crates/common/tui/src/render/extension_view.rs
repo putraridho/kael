@@ -1,4 +1,4 @@
-//! The wording of `/extensions`, `/skill`, `/recipe`, `/hooks` and `kael ext list`, in the
+//! The wording of `/skill`, `/recipe`, `/hooks` and `kael ext list`, in the
 //! jev look: a sheet opens under one bright rule (`━━ SKILLS ──── 2 found`), kinds sit under
 //! spaced-capital sections, columns are named in faint above the rows, and what to type next
 //! sits below a dashed rule.
@@ -60,29 +60,6 @@ fn entry_table(entries: &[&Entry], width: usize, lk: &Look) -> Vec<String> {
     rows
 }
 
-/// Commands, skills and recipes found, each kind under its section, then what was skipped.
-pub fn library_text(lib: &Library, style: Style, width: usize) -> String {
-    let lk = Look::new(style);
-    let found = Kind::ALL.iter().map(|k| count(lib.of_kind(*k).count(), k.noun())).collect::<Vec<_>>().join(" · ");
-    let mut lines = vec![menu_top("extensions", &found, width, &lk)];
-    for kind in Kind::ALL {
-        let entries: Vec<&Entry> = lib.of_kind(kind).collect();
-        lines.push(String::new());
-        lines.push(section(&format!("{}s", kind.noun()), &entries.len().to_string(), width, &lk));
-        if entries.is_empty() {
-            lines.push(truncate_to_width(&lk.faint(&format!("  none · .kael/{}/", kind.dir())), width));
-        } else {
-            lines.push(truncate_to_width(&lk.faint(&format!("  .kael/{}/", kind.dir())), width));
-            lines.extend(entry_table(&entries, width, &lk));
-        }
-    }
-    if !lib.problems.is_empty() {
-        lines.push(String::new());
-    }
-    lines.extend(lib.problems.iter().map(|p| truncate_to_width(&problem(p, &lk), width)));
-    lines.join("\n")
-}
-
 /// The installed extensions with whether their files still match: `✓ verified` in faint, or
 /// `✗ changed: files` in alert (the check failed).
 pub fn installed_text(listing: &[Listing], style: Style) -> String {
@@ -105,6 +82,11 @@ pub fn installed_text(listing: &[Listing], style: Style) -> String {
         .join("\n")
 }
 
+/// The files with `part` in their path that cannot be run, and why.
+fn problems(lib: &Library, part: &str, width: usize, lk: &Look) -> Vec<String> {
+    lib.problems.iter().filter(|p| p.contains(part)).map(|p| truncate_to_width(&problem(p, lk), width)).collect()
+}
+
 /// `/recipe`: the recipes, and how to run one.
 pub fn recipes_text(lib: &Library, style: Style, width: usize) -> String {
     let lk = Look::new(style);
@@ -112,9 +94,11 @@ pub fn recipes_text(lib: &Library, style: Style, width: usize) -> String {
     let mut lines = vec![menu_top("recipes", &format!("{} found", recipes.len()), width, &lk)];
     if recipes.is_empty() {
         lines.push(lk.faint("  no recipes yet"));
+        lines.extend(problems(lib, "recipes", width, &lk));
         lines.extend(next_steps(&[("write one in", ".kael/recipes/<name>.md"), ("with a heading per turn:", "## step")], width, &lk));
     } else {
         lines.extend(entry_table(&recipes, width, &lk));
+        lines.extend(problems(lib, "recipes", width, &lk));
         lines.extend(next_steps(&[("run one", "/recipe <name> [arguments]")], width, &lk));
     }
     lines.join("\n")
@@ -133,9 +117,7 @@ pub fn skills_text(lib: &Library, style: Style, width: usize) -> String {
         return lines.iter().map(|l| truncate_to_width(l, width)).collect::<Vec<_>>().join("\n");
     }
     lines.extend(entry_table(&skills, width, &lk));
-    for p in lib.problems.iter().filter(|p| p.contains("SKILL.md")) {
-        lines.push(truncate_to_width(&problem(p, &lk), width));
-    }
+    lines.extend(problems(lib, "SKILL.md", width, &lk));
     lines.extend(next_steps(&[("run", "/skill <name> [arguments]"), ("or", "/<name>"), ("read", "/skill show <name>"), ("start", "/skill new <name>"), ("find", "/skill add <search>")], width, &lk));
     lines.join("\n")
 }
@@ -350,18 +332,12 @@ mod tests {
     fn rows_name_the_usage_the_origin_and_the_steps() {
         let lib = Library {
             entries: vec![Entry { name: "ship".into(), kind: Kind::Recipe, origin: Origin::User, meta: Meta { description: "Ship".into(), hint: "[tag]".into(), mode: None }, steps: vec![], path: PathBuf::new() }],
-            problems: vec!["x.md: no body".into()],
+            problems: vec![".kael/recipes/x.md: no body".into(), "commands/y.md: no body".into()],
             ..Library::default()
         };
-        let text = library_text(&lib, Style::off(), W);
-        assert!(text.starts_with("━━ EXTENSIONS ─"), "{text}");
-        assert!(text.lines().next().unwrap().ends_with(" 0 commands · 0 skills · 1 recipe"), "{text}");
-        assert!(text.contains("\nRECIPES ─") && text.contains("  none · .kael/skills/"), "{text}");
-        assert!(text.contains("  name          from             about\n  /ship [tag]   user · 0 steps   Ship"), "{text}");
-        assert!(text.ends_with("✗ x.md: no body"), "{text}");
-        fits(&text, W);
         assert!(recipes_text(&Library::default(), Style::off(), W).contains("no recipes yet"));
         let recipes = recipes_text(&lib, Style::off(), W);
+        assert!(recipes.contains("  /ship [tag]   user · 0 steps   Ship") && recipes.contains("✗ .kael/recipes/x.md: no body") && !recipes.contains("y.md"), "{recipes}");
         assert!(recipes.starts_with("━━ RECIPES ─") && recipes.ends_with("┄\nrun one /recipe <name> [arguments]"), "{recipes}");
         fits(&recipes, W);
     }

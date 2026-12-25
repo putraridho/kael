@@ -161,7 +161,7 @@ fn json(path: &Path) -> Option<Value> {
 
 /// The servers a plugin brings: its `.mcp.json` (under `mcpServers` or at the top level) and
 /// the `mcpServers` of its `.claude-plugin/plugin.json` (inline, or a path to a file).
-fn plugin_servers(dir: &Path) -> BTreeMap<String, Value> {
+pub(super) fn plugin_servers(dir: &Path) -> BTreeMap<String, Value> {
     let entries = |mut file: Value| -> BTreeMap<String, Value> {
         let servers = file.get_mut("mcpServers").map(Value::take).unwrap_or(file);
         servers.as_object().into_iter().flatten().filter(|(_, entry)| entry.is_object()).map(|(name, entry)| (name.clone(), entry.clone())).collect()
@@ -182,7 +182,7 @@ fn plugin_servers(dir: &Path) -> BTreeMap<String, Value> {
 
 /// Which plugins are switched on: the user's `~/.claude/settings.json`, then the settings `of`
 /// the project, later files winning.
-fn enabled_plugins(claude_home: &Path, of: &[PathBuf]) -> BTreeMap<String, bool> {
+pub(super) fn enabled_plugins(claude_home: &Path, of: &[PathBuf]) -> BTreeMap<String, bool> {
     let mut on = BTreeMap::new();
     for file in std::iter::once(&claude_home.join("settings.json")).chain(of) {
         let Some(settings) = json(file) else { continue };

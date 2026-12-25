@@ -1,9 +1,11 @@
 //! Scenarios: the project commands (/clear, /compact, /context, /init, /memory, /review,
-//! /recipe, /extensions, /hooks, /team) and the removed ones. Each asserts what
+//! /recipe, custom commands, /plugins, /hooks, /team) and the removed ones. Each asserts what
 //! the command did, not just that it printed.
 
 use super::prelude::*;
+use super::screen::{full_screen, on_screen};
 use super::session_commands::write_editor;
+use serde_json::json;
 use std::collections::BTreeMap;
 
 pub(super) const SCENARIOS: &[Scenario] = &[
@@ -14,7 +16,8 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(memory_opens_the_projects_instructions_in_the_editor),
     scenario!(review_runs_in_plan_mode_on_the_uncommitted_changes),
     scenario!(recipe_lists_a_recipe_and_runs_one_turn_per_step),
-    scenario!(extensions_lists_a_custom_command_and_runs_it),
+    scenario!(a_custom_command_runs_and_a_broken_one_says_why),
+    scenario!(plugins_lists_what_each_ai_has_and_opens_one),
     scenario!(hooks_stay_off_until_trusted_and_then_can_refuse_a_tool),
     scenario!(removed_commands_say_what_does_their_job_and_a_custom_one_takes_the_name),
     scenario!(team_shows_the_shared_rules_and_caps_the_profile),
@@ -171,12 +174,12 @@ fn recipe_lists_a_recipe_and_runs_one_turn_per_step(w: &World) -> R {
     quit_with_ctrl_d(&mut p)
 }
 
-fn extensions_lists_a_custom_command_and_runs_it(w: &World) -> R {
+fn a_custom_command_runs_and_a_broken_one_says_why(w: &World) -> R {
     write(w, ".jev/commands/greet.md", "Say hello to $ARGUMENTS and nothing else.\n")?;
-    let mut p = started(w, "extensions", None)?;
-    p.send("/extensions\r")?;
-    p.expect("1 command", 10, "the command count")?;
-    p.expect("greet", 10, "the command in the list")?;
+    write(w, ".jev/commands/empty.md", "---\ndescription: Nothing\n---\n")?;
+    let mut p = started(w, "custom", None)?;
+    p.send("/empty\r")?;
+    p.expect("no body", 10, "why the command cannot run")?;
     wait_prompt(&mut p, 5, "the prompt")?;
     p.send("/greet world\r")?;
     p.expect(ANSWER, 20, "the answer")?;
@@ -185,6 +188,47 @@ fn extensions_lists_a_custom_command_and_runs_it(w: &World) -> R {
         fail!("the command should fill $ARGUMENTS in:\n{}", last_prompt(w)?);
     }
     quit_with_ctrl_d(&mut p)
+}
+
+/// A plugin that Claude has on, so Grok has it too, and that Codex has off.
+fn plugins_lists_what_each_ai_has_and_opens_one(w: &World) -> R {
+    let at = |rel: &str| path_in(&w.home, rel);
+    for (rel, text) in [
+        ("cache/demo/.claude-plugin/plugin.json", json!({"name": "demo", "description": "Greets people"}).to_string()),
+        ("cache/demo/skills/hello/SKILL.md", "---\nname: hello\n---\nSay hello.\n".into()),
+        (".claude/plugins/installed_plugins.json", json!({"version": 2, "plugins": {"demo@market": [{"scope": "user", "installPath": at("cache/demo"), "version": "1.2.0"}]}}).to_string()),
+        (".claude/settings.json", json!({"enabledPlugins": {"demo@market": true}}).to_string()),
+        (".grok/config.toml", "[plugins]\nenabled = ['notes']\n".into()),
+        (".grok/plugins/notes/plugin.json", json!({"name": "notes"}).to_string()),
+        (".codex/config.toml", "[plugins.'demo@market']\nenabled = false\n".into()),
+    ] {
+        let file = std::path::PathBuf::from(at(rel));
+        std::fs::create_dir_all(file.parent().unwrap_or(&file))?;
+        std::fs::write(file, text)?;
+    }
+    let mut p = started(w, "plugins", None)?;
+    p.send("/extensions\r")?;
+    p.expect("2 plugins", 10, "the old name opens the list")?;
+    wait_prompt(&mut p, 5, "the prompt")?;
+    let screen = p.visible();
+    for row in ["claude +codex .*grok", "demo +● +○ .*● +on", "notes +– +– .*● +on"] {
+        if !re(row).is_match(&screen) {
+            fail!("the list should have a row matching {row:?}:\n{}", p.screen_tail());
+        }
+    }
+    quit_with_ctrl_d(&mut p)?;
+    drop(p);
+    let mut q = full_screen(w, "plugins-screen", 100, 30)?;
+    q.expect("ask anything", 15, "the input")?;
+    q.settle(CARD_GRACE)?;
+    q.send("/plugins\r")?;
+    on_screen(&mut q, "2 plugins", 10, "the screen")?;
+    q.send("gree\r")?;
+    on_screen(&mut q, "Greets people", 10, "the page of the plugin that was looked for")?;
+    on_screen(&mut q, "uses Claude's", 5, "how Grok has it")?;
+    on_screen(&mut q, "hello", 5, "its skill")?;
+    q.send("\x1b\x1b")?;
+    Ok(())
 }
 
 fn hooks_stay_off_until_trusted_and_then_can_refuse_a_tool(w: &World) -> R {

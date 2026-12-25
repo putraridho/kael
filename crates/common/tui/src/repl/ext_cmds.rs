@@ -1,4 +1,4 @@
-//! The session side of [`kael_approval::application::extensions`]: `/extensions`, `/recipe`, `/hooks`, and the custom
+//! The session side of [`kael_approval::application::extensions`]: `/plugins`, `/skill`, `/recipe`, `/hooks`, and the custom
 //! commands, skills and recipes typed as `/<name> [arguments]`.
 
 use std::sync::Arc;
@@ -8,15 +8,15 @@ use kael_approval::application::extension_hooks as hooks;
 use kael_approval::application::extension_hooks::Hooks;
 use kael_approval::application::extension_library as library;
 use kael_approval::application::extension_library::{Entry, Invocation, Kind, Library};
-use kael_approval::application::extension_market as market;
 use kael_approval::infrastructure::claude_settings_file::{new_settings, trust_settings};
 use kael_shared::infrastructure::system_host::SystemHost;
 use crate::render::extension_view as view;
 use crate::repl::skill_host::Skills;
+use crate::views::plugin_screen::{PluginScreen, Shelf};
 use crate::views::skill_screen::{Door, Leave, SkillScreen};
 use crate::render::look::{menu_top, Look};
 use kael_backend::infrastructure::mcp_project_servers::{self, CodexRules};
-use kael_backend::infrastructure::skills_registry;
+use kael_backend::infrastructure::{plugin_list, skills_registry};
 use kael_approval::application::extensions::{ExtCmd, Places};
 use crate::app::layered_settings as layers;
 use kael_approval::domain::profile::Profile;
@@ -57,6 +57,7 @@ fn settings_picker(mode: &str, model: &str, routing: bool, orchestrate: bool, gr
         ("Project and connections", "Hooks", "Review project hooks".into(), "/hooks"),
         ("Project and connections", "MCP servers", "Manage connections".into(), "/mcp"),
         ("Project and connections", "Skills", "Browse and manage skills".into(), "/skill"),
+        ("Project and connections", "Plugins", "What each AI has installed".into(), "/plugins"),
         ("Display and files", "Thinking", "Show or hide reasoning".into(), "/thinking"),
         ("Display and files", "Side panel", "Pick the side panel".into(), "/panel"),
         ("Display and files", "Terminal setup", "Configure Shift-Enter".into(), "/terminal-setup"),
@@ -147,12 +148,13 @@ impl Repl {
         let (lk, width) = (Look::new(style), self.console.width());
         let places = self.ext_places();
         match cmd {
-            ExtCmd::List => {
-                let lib = Library::discover(&places, &crate::render::taken_names());
-                let installed = places.user.as_deref().map(market::listing::list).unwrap_or_default();
-                let installed_title = crate::render::look::section("installed", &installed.len().to_string(), width, &lk);
-                let text = format!("{}\n\n{installed_title}\n{}", view::library_text(&lib, style, width), view::installed_text(&installed, style));
-                self.page_out(&text);
+            ExtCmd::Plugins(words) => {
+                let shelf = self.plugins();
+                if self.console.full_screen() {
+                    self.console.view(PluginScreen::open(shelf, &words));
+                } else {
+                    self.page_out(&shelf.text(&words, width, &lk));
+                }
             }
             ExtCmd::Recipes => self.page_out(&view::recipes_text(&Library::discover(&places, &crate::render::taken_names()), style, width)),
             ExtCmd::RunRecipe { name, args } => {
@@ -210,6 +212,13 @@ impl Repl {
             ExtCmd::TrustHooks => self.trust_hooks(&places),
         }
         Flow::Continue
+    }
+
+    /// The plugins of every AI, as their files are now.
+    fn plugins(&self) -> Shelf {
+        let read = plugin_list::read(&plugin_list::Sources::of_the_person(self.engine.dir(), self.home.as_deref().map(std::path::Path::new)));
+        let notes = read.unread.iter().map(|why| format!("{why}, so its plugins are missing here")).collect();
+        Shelf::new(read.plugins, notes, super::mcp_host::installed)
     }
 
     /// `/skill` on the full screen, opened at `door`: everything about skills happens there. It
@@ -343,7 +352,12 @@ impl Repl {
     /// `/<name> [arguments]` for a custom command, skill or recipe. `None`: no such entry.
     pub(super) async fn custom(&mut self, typed: &str, args: &str, io: &mut Io<'_>) -> Option<Flow> {
         let lib = Library::discover(&self.ext_places(), &crate::render::taken_names());
-        let entry = lib.find(typed.trim_start_matches('/'))?;
+        let name = typed.trim_start_matches('/');
+        let Some(entry) = lib.find(name) else {
+            let why = lib.problem_of(name)?;
+            self.console.out(&failed(why, &Look::new(self.out_style())));
+            return Some(Flow::Continue);
+        };
         Some(self.run_invocation(entry.invoke(args), io).await)
     }
 

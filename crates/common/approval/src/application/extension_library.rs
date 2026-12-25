@@ -456,6 +456,16 @@ impl Library {
         self.entries.iter().find(|e| e.name == name)
     }
 
+    /// Why nothing can be run by `name`, though there is a file for it.
+    pub fn problem_of(&self, name: &str) -> Option<&str> {
+        let is_its_file = |file: &Path| match file.file_name()?.to_str()? {
+            "SKILL.md" => Some(file.parent()?.file_name()? == name),
+            _ => Some(file.file_stem()? == name),
+        };
+        let of_its_file = |problem: &&String| problem.split_once(": ").and_then(|(file, _)| is_its_file(Path::new(file))) == Some(true);
+        self.problems.iter().find(of_its_file).map(String::as_str)
+    }
+
     pub fn of_kind(&self, kind: Kind) -> impl Iterator<Item = &Entry> {
         self.entries.iter().filter(move |e| e.kind == kind)
     }
@@ -585,6 +595,8 @@ mod tests {
         assert!(lib.find("help").is_none() && lib.broken.is_empty());
         let problems = lib.problems.join("\n");
         assert!(problems.contains("built-in") && problems.contains("not a usable name") && problems.contains("no body"), "{problems}");
+        assert!(lib.problem_of("empty").is_some_and(|why| why.contains("no body")), "{problems}");
+        assert_eq!(lib.problem_of("legacy"), None);
         assert_eq!(lib.of_kind(Kind::Command).count(), 2);
     }
 
