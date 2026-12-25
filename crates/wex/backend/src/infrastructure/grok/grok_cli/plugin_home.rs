@@ -3,10 +3,12 @@
 //! Grok has no switch for a plugin on its command line, and its `GROK_CONFIG` overlay leaves
 //! `plugins` out. So such a turn runs under a `GROK_HOME` of its own, with a link for each entry
 //! of the person's, as in [`key_home`](super::key_home), and a copy of their `config.toml` that
-//! has the plugin in `[plugins] disabled`. `GROK_AUTH_PATH` leaves the login where it is, so that
-//! Grok renews it there.
+//! has the plugin in `[plugins] disabled`.
 //! FOUND with grok 1.0.116 (2026-12-25, `grok inspect`): a plugin in `disabled` there is off, also
 //! one that Grok takes from Claude Code.
+//!
+//! `GROK_AUTH_PATH` leaves the login where it is, so that Grok renews it there. From the guide that
+//! comes with grok 1.0.116: "a login file moved with `GROK_AUTH_PATH`".
 
 use std::path::{Path, PathBuf};
 
@@ -34,9 +36,11 @@ pub(super) fn without(names: &[String], env: &[(String, String)]) -> Vec<(String
 fn without_in(state: &Path, names: &[String], real: &Path, has_login: bool) -> Vec<(String, String)> {
     let mark = sha256::hex(format!("{}\n{}", real.display(), names.join("\n")).as_bytes());
     let mirror = state.join("grok-plugin-homes").join(&mark[..16]);
-    let made = sync_mirror_without(real, &mirror, Some(CONFIG)).and_then(|()| private_file::write_atomic(&mirror.join(CONFIG), &config_of(&std::fs::read_to_string(real.join(CONFIG)).unwrap_or_default(), names)));
-    if made.is_err() {
-        let _ = private_file::write_atomic(&mirror.join(CONFIG), &config_of("", names));
+    let config = mirror.join(CONFIG);
+    let put = |text: &str| std::fs::read_to_string(&config).is_ok_and(|there| there == text) || private_file::write_atomic(&config, text).is_ok();
+    let synced = sync_mirror_without(real, &mirror, Some(CONFIG));
+    if !put(&config_of(&std::fs::read_to_string(real.join(CONFIG)).unwrap_or_default(), names)) || synced.is_err() && !config.is_file() {
+        let _ = put(&config_of("", names));
     }
     let login = real.join("auth.json");
     let login = (!has_login && login.exists()).then(|| (LOGIN_ENV.to_string(), login.to_string_lossy().into_owned()));
@@ -84,6 +88,18 @@ mod tests {
         assert!(std::fs::read_to_string(real.join(CONFIG)).unwrap().contains("[\"old\"]"), "the person's own stays as it is");
         assert_eq!(without_in(&state, &names, &real, true).len(), 1, "a login that they moved stays there");
         assert!(without(&[], &[]).is_empty());
+        std::fs::create_dir_all(real.join("skills")).unwrap();
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for round in 0..50 {
+                        let mirror = without_in(&state.join((round / 2).to_string()), &names, &real, false)[0].1.clone();
+                        let config = std::fs::read_to_string(Path::new(&mirror).join(CONFIG)).unwrap();
+                        assert!(config.contains("model") && config.contains("demo") && Path::new(&mirror).join("skills").exists(), "{config}");
+                    }
+                });
+            }
+        });
         std::fs::write(real.join(CONFIG), "not toml").unwrap();
         let env = without_in(&state, &names, &real, false);
         assert!(std::fs::read_to_string(Path::new(&env[0].1).join(CONFIG)).unwrap().contains("demo"));

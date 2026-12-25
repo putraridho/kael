@@ -38,7 +38,8 @@ fn run(dir: &Path, provider: Provider, words: &[&str], stop: &Stop) -> Result<()
 fn address(provider: Provider, origin: &Origin) -> Option<Vec<String>> {
     match origin {
         Origin::Folder(folder) => Some(vec![folder.to_str()?.into()]),
-        Origin::Repo(repo @ Repo { url, at }) => Some(match (repo.github_name(), at) {
+        // An address for ssh stays one: a private repository can need it.
+        Origin::Repo(repo @ Repo { url, at }) => Some(match (repo.github_name().filter(|_| url.starts_with("https:")), at) {
             (Some(name), None) => vec![name.into()],
             (Some(name), Some(at)) => vec![format!("{name}@{at}")],
             (None, None) => vec![url.clone()],
@@ -52,8 +53,17 @@ fn address(provider: Provider, origin: &Origin) -> Option<Vec<String>> {
 /// Have `provider` know the marketplace called `name`.
 pub fn know(from: &Sources, provider: Provider, name: &str, origin: &Origin, stop: &Stop) -> Result<(), String> {
     match known_as(from, provider, name) {
-        Some(known) if known.is(origin) => return Ok(()),
-        Some(_) => return Err(format!("it has another marketplace called {name}")),
+        Some(known) if known.is(origin) => {
+            // Codex installs from the copy that it has, which can be an old one. Claude Code gets
+            // a new one first. When this fails, what comes out is compared all the same.
+            // <https://code.claude.com/docs/en/plugins/loading.md>
+            // FOUND with codex 0.180.0 (2026-12-25).
+            if provider == Provider::Codex && matches!(origin, Origin::Repo(_)) {
+                let _ = run(&from.dir, provider, &["marketplace", "upgrade", name], stop);
+            }
+            return Ok(());
+        }
+        Some(known) => return Err(format!("it has another marketplace called {name}{}. To use this one instead, run {} plugin marketplace remove {name}, which can also delete the plugins from there", known.shown().map(|from| format!(", from {from}")).unwrap_or_default(), provider.name())),
         None => {}
     }
     let address = address(provider, origin).ok_or_else(|| format!("it doesn't know the marketplace {name}"))?;

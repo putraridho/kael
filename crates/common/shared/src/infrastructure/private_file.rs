@@ -5,6 +5,7 @@
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// `<root>/<dirs…>`, each folder under `root` made if missing. Refused when any of them is a
 /// symlink or not a folder: a repository could commit `.jev` (or a folder in it) as a symlink
@@ -50,7 +51,8 @@ pub fn replace(path: &Path, text: &str) -> std::io::Result<()> {
 fn write_through(path: &Path, text: &str, mode: Option<u32>) -> std::io::Result<()> {
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
-    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let tmp = path.with_extension(format!("tmp-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create(true).truncate(true);
     #[cfg(unix)]

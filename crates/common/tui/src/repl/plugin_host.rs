@@ -84,13 +84,13 @@ impl Plugins {
 
     /// Add `plugin` with the person's yes to it.
     pub fn put(&self, plugin: &ToAdd, to: &[Provider], stop: &Stop) -> Said {
-        let done = plugin_add::add(&self.sources(), plugin, to, stop, |_| {});
+        let done = plugin_add::add(&self.sources(), plugin, to, stop);
         let line = told(&done, "Added", "to", &plugin.offer.name, "It works from your next message.");
         Said { shelf: self.shelf(), line }
     }
 
     pub fn delete_from(&self, plugin: &Listed, from: &[Provider], stop: &Stop) -> Said {
-        let line = match plugin_add::delete(&self.sources(), plugin, from, stop, |_| {}) {
+        let line = match plugin_add::delete(&self.sources(), plugin, from, stop) {
             Err(why) => Err(format!("{} is still there: {why}.", visible(&plugin.name))),
             Ok(_) if plugin.pack.is_some() => Ok(format!("Deleted {}.", visible(&plugin.name))),
             Ok(done) => told(&done, "Deleted", "from", &plugin.name, ""),

@@ -57,14 +57,22 @@ impl Markets {
 impl Market {
     /// The marketplace that `known` says is there, a folder or only its list.
     fn of(known: &Value) -> Option<Self> {
-        let at = PathBuf::from(known["installLocation"].as_str()?);
-        let source = &known["source"];
-        let is_a_file = at.is_file();
-        let file = if is_a_file { at.clone() } else { at.join(source["path"].as_str().filter(|path| path.ends_with(".json")).unwrap_or(LIST)) };
-        let root = if is_a_file { at.parent().map(|folder| if folder.ends_with(".claude-plugin") { folder.parent().unwrap_or(folder) } else { folder })?.to_path_buf() } else { at };
-        let here = matches!(source["source"].as_str(), Some("directory" | "file")).then_some(root);
-        Some(Self { list: settings(&file, true).ok().flatten()?, here })
+        let (list, root) = place(known)?;
+        let here = matches!(known["source"]["source"].as_str(), Some("directory" | "file")).then_some(root);
+        Some(Self { list: settings(&list, true).ok().flatten()?, here })
     }
+}
+
+/// The list of the marketplace that `known` says is there, and its folder.
+pub(in crate::infrastructure) fn place(known: &Value) -> Option<(PathBuf, PathBuf)> {
+    let at = PathBuf::from(known["installLocation"].as_str()?);
+    if at.is_file() {
+        let folder = at.parent()?;
+        let root = folder.parent().filter(|_| folder.ends_with(".claude-plugin")).unwrap_or(folder).to_path_buf();
+        return Some((at, root));
+    }
+    let list = known["source"]["path"].as_str().filter(|path| path.ends_with(".json")).unwrap_or(LIST);
+    Some((at.join(list), at))
 }
 
 /// The folder that a plugin's `source` names in the marketplace at `root`: a path from there, or a

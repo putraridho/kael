@@ -15,6 +15,7 @@ use super::plugin_list::Unpacked;
 
 mod change;
 mod download;
+mod files;
 mod kaels;
 mod look;
 mod marketplaces;
@@ -77,6 +78,11 @@ impl Offer {
     pub fn id(&self) -> String {
         format!("{}@{}", self.name, self.marketplace)
     }
+
+    /// Whether this AI can read its marketplace and get it from there.
+    pub fn is_for(&self, provider: Provider) -> bool {
+        self.takers.contains(&provider)
+    }
 }
 
 /// A plugin that was read, and can be added as it is.
@@ -100,9 +106,9 @@ impl ToAdd {
         self.of.iter().filter(|(_, of)| of.is_ok()).map(|(provider, _)| *provider)
     }
 
-    /// What there was to read: another text once anything that it runs changes.
+    /// A mark of it with all its files: another one once anything in it changes.
     pub fn version(&self) -> String {
-        self.of.iter().filter_map(|(provider, of)| Some(format!("{} {} {}", provider.name(), self.offer.id(), of.as_ref().ok()?.version_of_all()))).collect::<Vec<_>>().join("\n")
+        format!("{} {:?} {}", self.offer.id(), self.offer.source, files::mark(&self.folder))
     }
 
     fn of(&self, provider: Provider) -> Result<&Unpacked, String> {

@@ -215,7 +215,10 @@ pub(super) fn run_command(mut command: Command, input: Option<String>, timeout: 
     if status.success() {
         Ok(stdout)
     } else {
-        let said = text_without_keys(plain(&stderr).trim().lines().last().unwrap_or(""));
+        let stderr = plain(&stderr);
+        // Git says why, and then in more lines what one could look at.
+        let why = stderr.lines().rev().find(|line| line.starts_with("fatal: "));
+        let said = text_without_keys(why.or(stderr.trim().lines().last()).unwrap_or(""));
         let why = if said.is_empty() { format!("`{shown}` failed ({status})") } else { format!("`{shown}` failed: {said}") };
         Err(RunFailure { why, partial: stdout })
     }

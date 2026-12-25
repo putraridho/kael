@@ -29,7 +29,7 @@ pub(super) fn args(cmd: &Command) -> Vec<String> {
     cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect()
 }
 
-pub(super) fn req(session: Option<&str>) -> TurnRequest {
+pub(in crate::infrastructure) fn req(session: Option<&str>) -> TurnRequest {
     TurnRequest {
         dir: "/tmp".into(),
         model: "grok-4.6".into(),

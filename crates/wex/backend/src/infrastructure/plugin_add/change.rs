@@ -6,6 +6,7 @@ use std::sync::atomic::Ordering;
 use kael_approval::application::extension_market::installer;
 use kael_shared::infrastructure::system_host::SystemHost;
 
+use super::files::is_same;
 use super::{kaels, own_command, Origin, Stop, ToAdd, ADDS_TO};
 use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::plugin_hold::trust_in_codex;
@@ -18,13 +19,9 @@ type Done = Vec<(Provider, Result<(), String>)>;
 
 /// Add `plugin` to each of `providers`, with the person's yes to what they read. One that fails
 /// leaves the others as they are.
-pub fn add(from: &Sources, plugin: &ToAdd, providers: &[Provider], stop: &Stop, mut now: impl FnMut(Provider)) -> Done {
+pub fn add(from: &Sources, plugin: &ToAdd, providers: &[Provider], stop: &Stop) -> Done {
     let put = if plugin.is_bare { put(from, plugin) } else { Ok(()) };
-    let mut one = |provider: Provider| {
-        now(provider);
-        put.clone().and_then(|()| add_to(from, plugin, provider, stop))
-    };
-    let done: Done = providers.iter().map(|provider| (*provider, one(*provider))).collect();
+    let done: Done = providers.iter().map(|provider| (*provider, put.clone().and_then(|()| add_to(from, plugin, *provider, stop)))).collect();
     if plugin.is_bare {
         tidy(from, &plugin.offer.name);
     }
@@ -37,7 +34,7 @@ fn put(from: &Sources, plugin: &ToAdd) -> Result<(), String> {
     let user = from.kael.as_deref().ok_or(NO_FOLDER)?;
     let has_it = |provider: &Provider| held(from, *provider, &plugin.offer.id()).is_some();
     match ADDS_TO.iter().find(|provider| has_it(provider)) {
-        Some(provider) if !kaels::has(user, plugin, is_same) => Err(format!("{} has another plugin called {} that you added in Kael: delete that one first", provider.name(), plugin.offer.name)),
+        Some(provider) if !kaels::has(user, plugin) => Err(format!("{} has another plugin called {} that you added in Kael: delete that one first", provider.name(), plugin.offer.name)),
         Some(_) => Ok(()),
         None => kaels::put(user, plugin),
     }
@@ -59,8 +56,7 @@ fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &Stop) -> Re
     };
     let files = held.files.as_ref().ok_or("its files are missing")?;
     if !is_same(&plugin.folder, &files.folder) || held.is_held_back() {
-        expect(user, provider, &id, None)?;
-        return Err("it got other files than the ones you read, so the plugin stays off there until you say yes to those".into());
+        return Err(take_out_again(from, user, provider, &id));
     }
     if held.state == State::Off {
         return Err("it is added, but turned off there".into());
@@ -71,29 +67,25 @@ fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &Stop) -> Re
     done
 }
 
+/// Delete the plugin `id` that `provider` installed with other files than the ones that the person
+/// read, and say so. Where that fails Kael keeps it off, but the provider by itself doesn't.
+fn take_out_again(from: &Sources, user: &Path, provider: Provider, id: &str) -> String {
+    const OTHERS: &str = "it got other files than the ones you read";
+    let not_kept = expect(user, provider, id, None).err();
+    let _ = own_command::uninstall(&from.dir, provider, id, &Stop::default());
+    if held(from, provider, id).is_none() {
+        let _ = forget(user, provider, id);
+        return format!("{OTHERS}, so Kael deleted it there again. Try once more, to read those");
+    }
+    let off = if not_kept.is_none() { "Kael keeps it off, but" } else { "Careful:" };
+    format!("{OTHERS}, and Kael couldn't delete it there again. {off} {name} itself uses it until you delete it in {name}", name = provider.name())
+}
+
 /// The provider's own copy of the plugin `id` for all projects, as it is now.
 fn held(from: &Sources, provider: Provider, id: &str) -> Option<Held> {
     let now = from.with_the_yeses_of_now();
     let own = |listed: Listed| listed.held.into_iter().find(|held| held.provider == provider && held.id == id && !held.through_claude);
     read(&now).plugins.into_iter().filter(|listed| listed.place == Place::Everywhere).find_map(own)
-}
-
-/// Whether each file of `read` is in `installed` as it was. What an installer adds doesn't count,
-/// as what a plugin runs is compared by itself, nor does a link that it left out.
-/// FOUND with codex 0.180.0 (2026-12-25): it copies no links.
-fn is_same(read: &Path, installed: &Path) -> bool {
-    if read.canonicalize().ok().zip(installed.canonicalize().ok()).is_some_and(|(read, installed)| read == installed) {
-        return true;
-    }
-    let Ok(entries) = std::fs::read_dir(read) else { return false };
-    entries.flatten().filter(|entry| entry.file_name() != ".git" && entry.file_name() != "node_modules").all(|entry| {
-        let (one, other) = (entry.path(), installed.join(entry.file_name()));
-        match entry.file_type() {
-            Ok(kind) if kind.is_symlink() => other.symlink_metadata().is_err() || std::fs::read_link(&one).ok() == std::fs::read_link(&other).ok() || std::fs::read(&one).ok() == std::fs::read(&other).ok(),
-            Ok(kind) if kind.is_dir() => is_same(&one, &other),
-            _ => std::fs::read(&one).ok().zip(std::fs::read(&other).ok()).is_some_and(|(one, other)| one == other),
-        }
-    })
 }
 
 /// Why Kael doesn't delete this copy of a plugin, in a sentence.
@@ -110,13 +102,12 @@ pub fn keeps(listed: &Listed, held: &Held) -> Option<String> {
 
 /// Delete `listed` from each of `providers`; a pack of Kael's own from Kael, and then the list is
 /// empty.
-pub fn delete(from: &Sources, listed: &Listed, providers: &[Provider], stop: &Stop, mut now: impl FnMut(Provider)) -> Result<Done, String> {
+pub fn delete(from: &Sources, listed: &Listed, providers: &[Provider], stop: &Stop) -> Result<Done, String> {
     let user = from.kael.as_deref().ok_or("there is no folder with Kael's settings")?;
     if listed.pack.is_some() {
         return installer::remove(&SystemHost, user, &listed.name).map(|()| Vec::new()).map_err(|e| e.to_string());
     }
-    let mut one = |held: &Held| {
-        now(held.provider);
+    let one = |held: &Held| {
         if let Some(why) = keeps(listed, held) {
             return Err(why);
         }
@@ -129,8 +120,9 @@ pub fn delete(from: &Sources, listed: &Listed, providers: &[Provider], stop: &St
         }
         forget(user, held.provider, &held.id)
     };
-    let done = listed.held.iter().filter(|held| providers.contains(&held.provider)).map(|held| (held.provider, one(held))).collect();
-    if listed.held.iter().any(|held| held.from.as_deref() == Some(kaels::NAME)) {
+    let done: Done = listed.held.iter().filter(|held| providers.contains(&held.provider)).map(|held| (held.provider, one(held))).collect();
+    let is_kaels = |provider: &Provider| listed.by(*provider).is_some_and(|held| held.id == format!("{}@{}", listed.name, kaels::NAME));
+    if done.iter().any(|(provider, done)| done.is_ok() && is_kaels(provider)) {
         tidy(from, &listed.name);
     }
     Ok(done)

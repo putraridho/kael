@@ -67,7 +67,16 @@ impl Repo {
 
     /// Whether both are the same repository at the same place in it, however they are written.
     pub fn is(&self, other: &Self) -> bool {
-        let plain = |repo: &Self| repo.github_name().map_or_else(|| repo.url.trim_end_matches('/').trim_end_matches(".git").to_string(), str::to_lowercase);
+        // `https://host/a/b.git`, `ssh://git@host/a/b` and `git@host:a/b` are the same one.
+        let plain = |repo: &Self| match repo.github_name() {
+            Some(name) => format!("github.com/{}", name.to_lowercase()),
+            None => {
+                let (scheme, rest) = repo.url.split_once("://").unwrap_or(("", &repo.url));
+                let rest = rest.split_once('@').filter(|(user, _)| !user.contains('/')).map_or(rest, |(_, rest)| rest);
+                let (host, path) = rest.split_once(if scheme.is_empty() { ':' } else { '/' }).unwrap_or((rest, ""));
+                format!("{}/{}", host.to_lowercase(), path.trim_matches('/').trim_end_matches(".git"))
+            }
+        };
         plain(self) == plain(other) && self.at == other.at
     }
 

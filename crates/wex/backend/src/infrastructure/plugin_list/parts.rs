@@ -43,6 +43,9 @@ const HEADER_HOOKS: &str = "skill hooks";
 /// What else the manifest says, in keys that Kael doesn't know. One of them could start something
 /// one day, so they are shown, and a yes covers them.
 const ELSE: &str = "also says";
+/// Where a manifest names other plugins. Claude Code has the second one too, which its pages don't
+/// name.
+const NEEDS: [&str; 2] = ["dependencies", "optionalDependencies"];
 /// The keys of a manifest, or of a marketplace's entry, that Kael reads or that start nothing.
 /// <https://code.claude.com/docs/en/plugins/manifest-reference.md>
 const KNOWN: [&str; 46] = [
@@ -196,14 +199,14 @@ impl Manifest {
             one => vec![one],
         };
         let mut whole = if self.whole.is_object() { self.whole } else { json!({}) };
-        for key in ["skills", "commands", "agents", "hooks"].into_iter().filter(|key| !entry[*key].is_null()) {
+        for key in [&["skills", "commands", "agents", "hooks"][..], &NEEDS].concat().into_iter().filter(|key| !entry[*key].is_null()) {
             whole[key] = [list(whole[key].take()), list(entry[key].clone())].concat().into();
         }
         Self { whole, ..self }
     }
 
     /// The plugins that it can't work without, as `name@marketplace` or only the name. Claude Code
-    /// installs those by itself.
+    /// installs those by itself, also when the marketplace names them.
     /// <https://code.claude.com/docs/en/plugins/dependencies.md>
     pub fn needs(&self) -> Vec<String> {
         let one = |plugin: &Value| match (plugin.as_str(), plugin["name"].as_str(), plugin["marketplace"].as_str()) {
@@ -212,7 +215,13 @@ impl Manifest {
             (_, Some(name), _) => name.into(),
             _ => plugin.to_string(),
         };
-        self.whole["dependencies"].as_array().into_iter().flatten().map(one).collect()
+        let in_a_map = |plugins: &Value| plugins.as_object().filter(|_| plugins["name"].is_null()).map(|plugins| plugins.keys().cloned().collect::<Vec<_>>());
+        let of = |plugins: &Value| match plugins {
+            Value::Null => Vec::new(),
+            Value::Array(list) => list.iter().flat_map(|one_of| in_a_map(one_of).unwrap_or_else(|| vec![one(one_of)])).collect(),
+            other => in_a_map(other).unwrap_or_else(|| vec![one(other)]),
+        };
+        NEEDS.iter().flat_map(|key| of(&self.whole[*key])).collect()
     }
 
     /// The settings that it asks the person for.
@@ -476,25 +485,68 @@ fn programs(folder: &Path, manifest: &Manifest, hooks: &[(String, Value)], unrea
     found
 }
 
-/// What the texts of the plugin have run once they are called.
-fn in_texts(folder: &Path, texts: &[TextFile], unread: &mut Vec<String>) -> Vec<Program> {
-    let mut found = Vec::new();
-    for text in texts {
-        let whole = match &text.inline {
-            Some(inline) => inline["content"].as_str().unwrap_or_default().to_string(),
-            None if !text.file.canonicalize().is_ok_and(|file| folder.canonicalize().is_ok_and(|folder| file.starts_with(folder))) => continue,
-            None => match settings_text(&text.file, true) {
-                Ok(whole) => whole.unwrap_or_default(),
-                Err(_) => {
-                    unread.push(text.file.strip_prefix(folder).unwrap_or(&text.file).display().to_string());
-                    continue;
-                }
-            },
+/// The texts that could be a skill or a command, however its AI finds those: each markdown file
+/// where commands are, and each `SKILL.md`. A link there that leads out of the plugin, or nowhere,
+/// is one that an AI may read all the same once the plugin is installed.
+fn could_be_texts(folder: &Path, manifest: &Manifest, unread: &mut Vec<String>) -> Vec<PathBuf> {
+    let Ok(root) = folder.canonicalize() else { return Vec::new() };
+    let mut left: Vec<(PathBuf, bool)> = ["commands", "skills"].iter().flat_map(|kind| places(folder, manifest, kind).into_iter().map(|at| (at, *kind == "commands"))).collect();
+    left.push((root.join("SKILL.md"), false));
+    let (mut seen, mut found) = (std::collections::BTreeSet::new(), Vec::new());
+    while let Some((at, is_of_commands)) = left.pop() {
+        let shown = || at.strip_prefix(&root).unwrap_or(&at).display().to_string();
+        let real = at.canonicalize().ok().filter(|real| real.starts_with(&root));
+        let Some(real) = real else {
+            unread.extend(at.is_symlink().then(shown));
+            continue;
         };
-        let lines = shell_lines(&whole).into_iter().map(|line| Program { kind: SHELL_LINES, name: text.name.clone(), entry: json!({ "command": line }) });
-        found.extend(lines.chain(hooks_in_header(&whole).map(|hooks| Program { kind: HEADER_HOOKS, name: text.name.clone(), entry: json!({ "command": hooks }) })));
+        if !seen.insert((real.clone(), is_of_commands)) {
+            continue;
+        }
+        if seen.len() > MOST {
+            unread.push("more than the first files of its skills and commands".into());
+            break;
+        }
+        if real.is_dir() {
+            left.extend(std::fs::read_dir(&at).into_iter().flatten().flatten().map(|entry| (entry.path(), is_of_commands)).filter(|(at, _)| at.is_symlink() || at.is_dir() || could_be_text(at, is_of_commands)));
+        } else if could_be_text(&at, is_of_commands) {
+            found.push(at);
+        }
     }
-    found.sort_by_key(|program| program.kind);
+    found.sort();
+    found.dedup();
+    found
+}
+
+fn could_be_text(at: &Path, is_of_commands: bool) -> bool {
+    let name = at.file_name().map(|name| name.to_string_lossy().to_lowercase()).unwrap_or_default();
+    name == "skill.md" || is_of_commands && name.ends_with(".md")
+}
+
+/// What the texts of the plugin have run once they are called.
+fn in_texts(folder: &Path, manifest: &Manifest, texts: &[TextFile], unread: &mut Vec<String>) -> Vec<Program> {
+    let mut files: Vec<(String, PathBuf)> = Vec::new();
+    let real = |file: &Path| file.canonicalize().ok();
+    let known: Vec<(Option<PathBuf>, &TextFile)> = texts.iter().filter(|text| text.inline.is_none()).map(|text| (real(&text.file), text)).collect();
+    let root = folder.canonicalize().unwrap_or_else(|_| folder.into());
+    for file in could_be_texts(folder, manifest, unread) {
+        let name = known.iter().find(|(known, _)| *known == real(&file)).map(|(_, text)| text.name.clone());
+        files.push((name.unwrap_or_else(|| file.strip_prefix(&root).unwrap_or(&file).display().to_string()), file));
+    }
+    files.extend(known.iter().filter(|(file, _)| file.as_ref().is_some_and(|file| file.starts_with(&root) && !files.iter().any(|(_, known)| real(known).as_ref() == Some(file)))).map(|(_, text)| (text.name.clone(), text.file.clone())).collect::<Vec<_>>());
+    let mut wholes: Vec<(String, String)> = texts.iter().filter_map(|text| Some((text.name.clone(), text.inline.as_ref()?["content"].as_str()?.to_string()))).collect();
+    for (name, file) in files {
+        match settings_text(&file, true) {
+            Ok(whole) => wholes.push((name, whole.unwrap_or_default())),
+            Err(_) => unread.push(file.strip_prefix(&root).unwrap_or(&file).display().to_string()),
+        }
+    }
+    let mut found = Vec::new();
+    for (name, whole) in wholes {
+        let lines = shell_lines(&whole).into_iter().map(|line| Program { kind: SHELL_LINES, name: name.clone(), entry: json!({ "command": line }) });
+        found.extend(lines.chain(hooks_in_header(&whole).map(|hooks| Program { kind: HEADER_HOOKS, name: name.clone(), entry: json!({ "command": hooks }) })));
+    }
+    found.sort_by(|a, b| (a.kind, &a.name).cmp(&(b.kind, &b.name)));
     if found.len() > MOST_LISTED {
         found.truncate(MOST_LISTED);
         unread.push("more than the first shell lines".into());
@@ -530,7 +582,7 @@ pub(super) fn of(folder: &Path, manifest: &Manifest, provider: Provider) -> Part
     };
     let texts = declared(folder, found, manifest, "hooks", &mut unread);
     let texts_of_it = [skills(folder, manifest), commands(folder, manifest)].concat();
-    let programs = [programs(folder, manifest, &texts, &mut unread), in_texts(folder, &texts_of_it, &mut unread)].concat();
+    let programs = [programs(folder, manifest, &texts, &mut unread), in_texts(folder, manifest, &texts_of_it, &mut unread)].concat();
     let mut hooks: Vec<Hook> = texts.iter().flat_map(|file| hooks_in(file, &mut unread)).collect();
     if servers.len() > MOST_LISTED || hooks.len() > MOST_LISTED {
         unread.push("more than the first ones".into());

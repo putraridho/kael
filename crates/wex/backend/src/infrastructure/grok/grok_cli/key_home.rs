@@ -48,19 +48,20 @@ pub fn sync_mirror(real: &Path, mirror: &Path) -> io::Result<()> {
     sync_mirror_without(real, mirror, None)
 }
 
-/// [`sync_mirror`] with a file called `own` that is the mirror's, not a link.
+/// [`sync_mirror`] with a file called `own` that is the mirror's, not a link. Another turn can do the
+/// same at the same time, and then what is there already, or gone already, is as it should be.
 pub(super) fn sync_mirror_without(real: &Path, mirror: &Path, own: Option<&str>) -> io::Result<()> {
     std::fs::create_dir_all(mirror)?;
     for entry in std::fs::read_dir(mirror)? {
         let entry = entry?;
         let name = entry.file_name();
         let path = entry.path();
-        let is_link = entry.file_type()?.is_symlink();
+        let Ok(is_link) = entry.file_type().map(|kind| kind.is_symlink()) else { continue };
         let wanted = !is_login_file(&name.to_string_lossy()) && own.is_none_or(|own| name != own) && real.join(&name).symlink_metadata().is_ok();
         if is_link && !wanted {
-            std::fs::remove_file(&path)?;
+            unless(io::ErrorKind::NotFound, std::fs::remove_file(&path))?;
         } else if !is_link && is_login_file(&name.to_string_lossy()) {
-            remove_any(&path)?;
+            unless(io::ErrorKind::NotFound, remove_any(&path))?;
         }
     }
     for entry in std::fs::read_dir(real)? {
@@ -70,10 +71,14 @@ pub(super) fn sync_mirror_without(real: &Path, mirror: &Path, own: Option<&str>)
         }
         let link = mirror.join(&name);
         if link.symlink_metadata().is_err() {
-            symlink(&real.join(&name), &link)?;
+            unless(io::ErrorKind::AlreadyExists, symlink(&real.join(&name), &link))?;
         }
     }
     Ok(())
+}
+
+fn unless(fine: io::ErrorKind, done: io::Result<()>) -> io::Result<()> {
+    done.or_else(|e| if e.kind() == fine { Ok(()) } else { Err(e) })
 }
 
 fn remove_any(path: &Path) -> io::Result<()> {

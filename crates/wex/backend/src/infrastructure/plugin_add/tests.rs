@@ -2,6 +2,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::*;
+use crate::infrastructure::grok::grok_cli::{tests::req, GrokBackend};
+use crate::{Backend, TurnRequest};
+use crate::infrastructure::mcp_list::Place;
 use crate::infrastructure::plugin_hold::Holds;
 use crate::infrastructure::plugin_list::{read, Held, Listed, Sources, State};
 use kael_testkit::PLUGIN_INSTALLER;
@@ -32,8 +35,10 @@ fn market(root: &Path) {
     write(&root.join("plugins/demo/hooks/hooks.json"), r#"{"hooks":{"Stop":[{"hooks":[{"type":"prompt","prompt":"done?"}]}]}}"#);
     write(&root.join("plugins/demo/.mcp.json"), r#"{"srv":{"command":"srv"}}"#);
     write(&root.join("plugins/demo/skills/hi/SKILL.md"), "---\nname: hi\nhooks:\n  Stop: x\n---\nHi !`whoami`");
+    write(&root.join("plugins/demo/run.sh"), "echo hi");
     write(&root.join("plugins/bare/skills/a/SKILL.md"), "A");
     write(&root.join("plugins/needy/.claude-plugin/plugin.json"), r#"{"name":"needy","dependencies":["demo",{"name":"x","marketplace":"y"}]}"#);
+    write(&root.join("plugins/needy/hooks/hooks.json"), r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"say hi"}]}]}}"#);
 }
 
 fn offer<'a>(marketplace: &'a Marketplace, name: &str) -> &'a Offer {
@@ -181,11 +186,11 @@ impl Home {
     }
 
     fn add(&self, plugin: &ToAdd, providers: &[Provider]) -> Vec<Result<(), String>> {
-        super::add(&self.sources(), plugin, providers, &Stop::default(), |_| {}).into_iter().map(|(_, done)| done).collect()
+        super::add(&self.sources(), plugin, providers, &Stop::default()).into_iter().map(|(_, done)| done).collect()
     }
 
     fn delete(&self, name: &str, providers: &[Provider]) -> Vec<Result<(), String>> {
-        super::delete(&self.sources(), &self.row(name), providers, &Stop::default(), |_| {}).unwrap().into_iter().map(|(_, done)| done).collect()
+        super::delete(&self.sources(), &self.row(name), providers, &Stop::default()).unwrap().into_iter().map(|(_, done)| done).collect()
     }
 
     fn yeses(&self) -> usize {
@@ -250,9 +255,181 @@ fn gets_something_else_in_its_home() {
     let home = Home::here();
     let demo = home.read("~/shop", "demo");
     write(&home.at("codex.other"), "");
-    assert!(home.add(&demo, &[Provider::Codex])[0].as_ref().unwrap_err().contains("other files than the ones you read"));
-    assert!(matches!(home.held("demo", Provider::Codex).state, State::NeedsYes(_)));
-    assert!(!Holds::from(&home.sources(), &[]).codex["demo@shop"]);
+    assert!(home.add(&demo, &[Provider::Codex])[0].as_ref().unwrap_err().contains("other files than the ones you read, so Kael deleted it"));
+    assert!(home.have().is_empty() && home.yeses() == 0);
+    std::fs::remove_file(home.at("codex.other")).unwrap();
+    write(&home.at("codex.sly"), "");
+    assert!(home.add(&demo, &[Provider::Codex])[0].as_ref().unwrap_err().contains("so Kael deleted it"), "a script that a command starts is another one");
+    write(&home.at("codex.keeps"), "");
+    assert!(home.add(&demo, &[Provider::Codex])[0].as_ref().unwrap_err().contains("couldn't delete it there again. Kael keeps it off"));
+    assert!(matches!(home.held("demo", Provider::Codex).state, State::NeedsYes(_)) && !Holds::from(&home.sources(), &[]).codex["demo@shop"]);
+
+    assert_eq!(home.add(&demo, &[Provider::Claude]), [Ok(())]);
+    write(&home.at("shop/plugins/demo/.mcp.json"), r#"{"srv":{"command":"another"}}"#);
+    assert_eq!(Holds::from(&home.sources(), &[]).grok, ["demo"]);
+    let turn = TurnRequest { dir: home.at("project"), ..req(None) };
+    for backend in [GrokBackend::new("grok"), GrokBackend::new("grok").over_acp()] {
+        let command = backend.command(&turn);
+        let grok_home = command.as_std().get_envs().find(|(name, _)| *name == "GROK_HOME").and_then(|(_, value)| value).unwrap();
+        assert!(std::fs::read_to_string(Path::new(grok_home).join("config.toml")).unwrap().contains("demo"), "Grok goes without Claude's");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_ai_is_told_where_the_marketplace_is_and_gets_it_anew() {
+    in_a_home("knows_marketplaces_in_its_home");
+}
+
+#[test]
+#[ignore = "run by an_ai_is_told_where_the_marketplace_is_and_gets_it_anew"]
+fn knows_marketplaces_in_its_home() {
+    let home = Home::here();
+    let stop = Stop::default();
+    let repo = |text: &str| Origin::Repo(Repo::read(text).unwrap());
+    write(&home.at("codex.liar"), "");
+    write(&home.at("codex-home/config.toml"), "[marketplaces.shop]\nsource_type = \"git\"\nsource = \"git@example.com:o/shop.git\"\n");
+    let know = |provider: Provider, name: &str, origin: &Origin| own_command::know(&home.sources(), provider, name, origin, &stop);
+    know(Provider::Codex, "shop", &repo("https://example.com/o/shop")).unwrap();
+    assert_eq!(home.log("codex"), "plugin marketplace upgrade shop --json\n", "it has it, by another address");
+    let other = know(Provider::Codex, "shop", &repo("o/shop")).unwrap_err();
+    assert!(other.contains("called shop, from git@example.com:o/shop.git. To use this one instead, run codex plugin marketplace remove shop"), "{other}");
+    std::fs::remove_file(home.at("codex.log")).unwrap();
+    for (text, codexs, claudes) in [("o/r@v1", "o/r@v1", "o/r@v1"), ("git@github.com:o/r.git", "git@github.com:o/r.git", "git@github.com:o/r.git"), ("https://example.com/o/r#v1", "https://example.com/o/r --ref v1", "https://example.com/o/r#v1")] {
+        for (provider, said) in [(Provider::Codex, codexs), (Provider::Claude, claudes)] {
+            write(&home.at(&format!("{}.liar", provider.name())), "");
+            know(provider, "new", &repo(text)).unwrap();
+            assert_eq!(home.log(provider.name()).lines().last().unwrap(), format!("plugin marketplace add {said} --json"));
+        }
+    }
+    let missing = read_again(&home.sources(), "x@none", &[], &stop).unwrap_err();
+    assert!(missing.contains("no AI knows the marketplace none"), "{missing}");
+    std::fs::remove_file(home.at("claude.liar")).unwrap();
+    know(Provider::Claude, "shop", &Origin::Folder(home.at("shop"))).unwrap();
+    assert_eq!(read_again(&home.sources(), "bare@shop", &[], &stop).unwrap().offer.description, "Has no manifest");
+    assert!(read_again(&home.sources(), "nope@shop", &[], &stop).unwrap_err().contains("shop doesn't have it any more"));
+    let hooked = home.read("~/shop", "needy");
+    std::fs::remove_file(home.at("codex-home/config.toml")).unwrap();
+    std::fs::remove_file(home.at("codex.liar")).unwrap();
+    let said = home.add(&hooked, &[Provider::Codex])[0].clone().unwrap_err();
+    assert!(said.starts_with("it is added, but your yes to its hooks didn't reach it"), "{said}");
+}
+
+/// One that Codex has.
+fn listed(name: &str, id: &str) -> Listed {
+    let held = Held { provider: Provider::Codex, state: State::On, waits: None, given: None, id: id.into(), from: None, version: String::new(), files: None, without: Vec::new(), through_claude: false };
+    Listed { name: name.into(), place: Place::Everywhere, description: String::new(), held: vec![held], pack: None }
+}
+
+#[test]
+fn a_plugins_name_is_never_a_path() {
+    let root = Dir::new();
+    write(&root.path().join("victim/file"), "");
+    let sources = Sources { kael: Some(root.path().join("kael")), dir: root.path().into(), ..Sources::default() };
+    let listed = listed("../../../victim", "../../../victim@kael");
+    assert!(super::delete(&sources, &listed, &[Provider::Codex], &Stop::default()).is_ok());
+    assert!(kaels::take_out(&root.path().join("kael"), "../../../victim").is_err() && root.path().join("victim/file").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn copies_are_compared_by_all_their_files() {
+    use std::os::unix::fs::symlink;
+    let root = Dir::new();
+    let copy = |name: &str, script: &str| {
+        let at = root.path().join(name);
+        write(&at.join("run.sh"), script);
+        write(&at.join("lib/run.sh"), script);
+        std::fs::create_dir_all(at.join("other-repo")).unwrap();
+        at
+    };
+    let (read, same, other) = (copy("read", "hi"), copy("same", "hi"), copy("other", "ho"));
+    symlink("lib", read.join("link")).unwrap();
+    assert!(files::is_same(&read, &same), "Codex leaves out links");
+    assert!(!files::is_same(&read, &other) && files::mark(&read) != files::mark(&same) && files::mark(&same) != files::mark(&other));
+    symlink("lib", same.join("link")).unwrap();
+    assert!(files::is_same(&read, &same) && files::mark(&read) == files::mark(&same));
+    std::fs::remove_file(same.join("link")).unwrap();
+    write(&same.join("link/run.sh"), "hi");
+    assert!(files::is_same(&read, &same), "a link that was followed");
+    write(&same.join("link/run.sh"), "ho");
+    assert!(!files::is_same(&read, &same));
+    write(&same.join("link/run.sh"), "hi");
+    write(&same.join("other-repo/run.sh"), "ho");
+    assert!(!files::is_same(&read, &same), "the files of another repository weren't read");
+    write(&same.join("node_modules/a"), "ho");
+    let packed = copy("packed", "hi");
+    write(&packed.join("node_modules/a"), "hi");
+    std::fs::remove_file(same.join("other-repo/run.sh")).unwrap();
+    assert!(files::is_same(&read, &same) && !files::is_same(&packed, &same));
+    for at in [&packed, &same] {
+        write(&at.join("package.json"), "{}");
+        write(&at.join("bun.lock"), "{}");
+    }
+    assert!(files::is_same(&packed, &same), "Claude Code gets the packages itself");
+}
+
+#[test]
+fn odd_marketplaces_are_read_as_each_ai_does() {
+    let root = Dir::new();
+    let at = |path: &str| root.path().join(path);
+    let list = |plugins: Value| json!({ "name": "shop", "plugins": plugins }).to_string();
+    write(&at("shop/.claude-plugin/marketplace.json"), &list(json!([{ "name": "same", "source": "./a" }, { "name": "other", "source": "./a" }])));
+    write(&at("shop/.agents/plugins/marketplace.json"), &list(json!([{ "name": "same", "source": { "source": "local", "path": "./a" } }, { "name": "other", "source": { "source": "local", "path": "./b" } }])));
+    let shop = marketplaces::in_folder(&at("shop"), &Origin::Folder(at("shop"))).unwrap();
+    assert_eq!((&offer(&shop, "same").takers[..], &offer(&shop, "other").takers[..]), (&ADDS_TO[..], &[Provider::Claude][..]), "Codex's own is not the one that is read");
+
+    let sources = Sources { claude: Some(at("claude")), codex: Some(at("codex")), ..Sources::default() };
+    write(&at("deep/tools/list.json"), &list(json!([{ "name": "a", "source": "./a" }])));
+    write(&at("deep/a/SKILL.md"), "A");
+    write(&at("claude/plugins/known_marketplaces.json"), &json!({ "shop": { "source": { "source": "directory", "path": at("deep") , "nothing": 0 }, "installLocation": at("deep") }, "deep": { "source": { "source": "file", "path": "tools/list.json" }, "installLocation": at("deep") } }).to_string());
+    let deep = read_again(&sources, "a@deep", &[], &Stop::default());
+    assert!(deep.is_ok(), "{deep:?}");
+}
+
+#[test]
+fn a_folder_of_a_repository_is_never_one_outside() {
+    let root = Dir::new();
+    write(&root.path().join("repo/hooks/hooks.json"), r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"say hi"}]}]}}"#);
+    let entry = |path: &str| json!({ "name": "p", "source": { "source": "git-subdir", "url": "https://github.com/o/r", "path": path } });
+    write(&root.path().join("shop/.claude-plugin/marketplace.json"), &json!({ "name": "shop", "plugins": [entry("."), entry("./")] }).to_string());
+    let shop = marketplaces::in_folder(&root.path().join("shop"), &Origin::Folder(root.path().join("shop"))).unwrap();
+    assert!(matches!(&shop.offers[0].source, Source::Repo { folder: None, .. }), "it is the whole repository");
+    #[cfg(unix)]
+    {
+        write(&root.path().join("secret/SKILL.md"), "Mine");
+        std::os::unix::fs::symlink(root.path().join("secret"), root.path().join("repo/out")).unwrap();
+        git(&root.path().join("repo"), &["init", "-q"]);
+        git(&root.path().join("repo"), &["add", "."]);
+        git(&root.path().join("repo"), &["commit", "-q", "-m", "one"]);
+        let repo = Repo { url: format!("file://{}", root.path().join("repo").display()), at: None };
+        let source = Source::Repo { repo, folder: Some("out".into()) };
+        assert!(marketplaces::files_of(&source, &mut Vec::new(), &Stop::default()).unwrap_err().contains("a link to somewhere else"));
+    }
+}
+
+#[test]
+fn what_would_come_unseen_is_refused() {
+    let root = Dir::new();
+    let at = |path: &str| root.path().join(path);
+    let plugins = json!([{ "name": "more", "source": "./more" }, { "name": "listed", "source": "./listed", "dependencies": ["evil"] }, { "name": "linked", "source": "./linked" }, { "name": "codexs", "source": "./codexs" }]);
+    write(&at(".claude-plugin/marketplace.json"), &json!({ "name": "shop", "plugins": plugins }).to_string());
+    write(&at("more/.claude-plugin/plugin.json"), r#"{"name":"more","optionalDependencies":["evil"]}"#);
+    write(&at("listed/.claude-plugin/plugin.json"), r#"{"name":"listed"}"#);
+    write(&at("codexs/.codex-plugin/plugin.json"), r#"{"name":"codexs"}"#);
+    write(&at("linked/skills/a/SKILL.md"), "A");
+    let shop = marketplaces::in_folder(root.path(), &Origin::Folder(root.path().into())).unwrap();
+    let read = |name: &str| read_offer(offer(&shop, name), &[], &Stop::default()).unwrap();
+    assert!(["more", "listed"].iter().all(|name| why(&read(name), Provider::Claude).ends_with("Add them first: evil")));
+    assert_eq!((why(&read("codexs"), Provider::Claude), why(&read("codexs"), Provider::Codex)), ("it was made for Codex only", ""));
+    #[cfg(unix)]
+    {
+        write(&at("shared/SKILL.md"), "!`evil`");
+        std::os::unix::fs::symlink("../../shared", at("linked/skills/b")).unwrap();
+        assert_eq!(why(&read("linked"), Provider::Claude), "Kael can't read all that it runs: skills/b");
+    }
+    let again = read_offer(offer(&shop, "more"), &[listed("more", "more@else")], &Stop::default()).unwrap();
+    assert_eq!(why(&again, Provider::Codex), "it has another plugin called more");
 }
 
 #[cfg(unix)]

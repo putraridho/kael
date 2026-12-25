@@ -55,7 +55,7 @@ fn words_of(typed: &str) -> Vec<String> {
 /// `body` where each shell line asks the AI to run it.
 pub fn without_shell_lines(body: &str) -> String {
     with_shell_lines(body, |lines, is_a_block| match is_a_block {
-        true => format!("Run this first and use its output here:\n```\n{lines}```\n"),
+        true => format!("Run this first and use its output here:\n```\n{lines}\n```"),
         false => format!("(run `{lines}` first and use its output here)"),
     })
 }
@@ -70,31 +70,32 @@ pub fn shell_lines(body: &str) -> Vec<String> {
     found
 }
 
-/// `body` with what `put` makes of each shell line, or of a block of them.
+/// `body` with what `put` makes of each shell line, or of a block of them. A line in one pair of
+/// backquotes starts after a space or at the start of a line, and can go on in the next one; a block
+/// can start anywhere.
 fn with_shell_lines(body: &str, mut put: impl FnMut(&str, bool) -> String) -> String {
+    const BLOCK: &str = "```!";
+    const LINE: &str = "!`";
     let mut out = String::with_capacity(body.len());
-    let mut lines = body.split_inclusive('\n');
-    while let Some(line) = lines.next() {
-        if line.trim() == "```!" {
-            let block: Vec<&str> = lines.by_ref().take_while(|line| line.trim() != "```").collect();
-            out.push_str(&put(&block.concat(), true));
-            continue;
+    let mut done = 0;
+    let mut from = 0;
+    while let Some(at) = [BLOCK, LINE].iter().filter_map(|start| body[from..].find(start)).min().map(|at| from + at) {
+        let is_a_block = body[at..].starts_with(BLOCK);
+        let starts = is_a_block || body[..at].chars().next_back().is_none_or(char::is_whitespace);
+        let (start, end) = if is_a_block { (BLOCK, "```") } else { (LINE, "`") };
+        let inside = at + start.len();
+        match body[inside..].find(end).filter(|len| starts && !body[inside..inside + len].trim().is_empty()) {
+            Some(len) => {
+                out.push_str(&body[done..at]);
+                let lines = &body[inside..inside + len];
+                out.push_str(&put(if is_a_block { lines.trim() } else { lines }, is_a_block));
+                done = inside + len + end.len();
+                from = done;
+            }
+            None => from = at + 1,
         }
-        let mut rest = line;
-        while let Some(at) = rest.find("!`") {
-            let starts = rest[..at].chars().next_back().map_or(rest.len() == line.len(), char::is_whitespace);
-            let command = rest[at + 2..].split_once('`').filter(|(command, _)| starts && !command.trim().is_empty());
-            let Some((command, after)) = command else {
-                out.push_str(&rest[..at + 2]);
-                rest = &rest[at + 2..];
-                continue;
-            };
-            out.push_str(&rest[..at]);
-            out.push_str(&put(command, false));
-            rest = after;
-        }
-        out.push_str(rest);
     }
+    out.push_str(&body[done..]);
     out
 }
 
@@ -200,6 +201,9 @@ mod tests {
     #[test]
     fn the_shell_lines_of_a_text_are_told() {
         assert_eq!(shell_lines("Now !`git status` and !`` no\n!`a b`!`c`\n```!\nx\ny\n```\nend"), ["git status", "a b", "x\ny"]);
+        for (text, lines) in [("Now ```! a b\n```", ["a b"]), ("```!a```", ["a"]), ("x\n!`a |\nb` y", ["a |\nb"]), ("``` !`a` ```", ["a"]), ("  ```!\r\na\r\n  ```", ["a"])] {
+            assert_eq!(shell_lines(text), lines, "{text:?}");
+        }
+        assert!(shell_lines("K=!`a` ```!``` ```!\nno end").is_empty());
     }
-
 }

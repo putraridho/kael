@@ -2,10 +2,12 @@
 //! that the person names.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde_json::json;
 
-use super::marketplaces::{called, files_of, first_files, has_a_list, in_folder, kept, of_repo};
+use super::marketplaces::{called, files_of, first_files, has_a_list, in_folder, of_repo};
+use super::files::has_packages;
 use super::{is_a_name, kaels, Marketplace, Offer, Origin, Repo, Source, Stop, ToAdd, ADDS_TO};
 use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::plugin_list::{Listed, Sources, State, Unpacked};
@@ -85,14 +87,13 @@ fn bare(source: Source, called: &Path, have: &[Listed], stop: &Stop) -> Result<F
     let own = ADDS_TO.into_iter().find_map(|provider| Unpacked::read(&folder, &json!({}), provider).own_name);
     let name = own.or_else(|| Some(called.file_name()?.to_string_lossy().into_owned())).filter(|name| is_a_name(name)).ok_or("its name is not one that an AI takes: letters, digits, dots, - and _")?;
     let entry = json!({ "name": name, "source": kaels::source(&source, &name) });
-    let codex_can = !matches!(entry["source"]["source"].as_str(), Some("github"));
     let offer = Offer {
         description: String::new(),
         marketplace: kaels::NAME.into(),
         origin: Origin::Folder(PathBuf::new()),
         entry,
         source,
-        takers: ADDS_TO.into_iter().filter(|provider| *provider != Provider::Codex || codex_can).collect(),
+        takers: ADDS_TO.to_vec(),
         name,
     };
     Ok(Found::Plugin(Box::new(to_add(offer, folder, files, true, have))))
@@ -129,12 +130,12 @@ fn to_add(mut offer: Offer, folder: PathBuf, files: Vec<super::Download>, is_bar
         if !plugin.asks_for.is_empty() {
             notes.push(format!("It asks for settings ({}). Once it is added, give them in Claude Code: /plugin", plugin.asks_for.join(", ")));
         }
-        let has = |files: &[&str]| files.iter().any(|file| folder.join(file).is_file());
-        if has(&["package.json"]) && has(&["bun.lock", "npm-shrinkwrap.json", "package-lock.json"]) {
+        // <https://code.claude.com/docs/en/plugins/loading.md>
+        if has_packages(&folder) {
             notes.push("Claude Code also downloads the npm packages that it lists, and runs none of their install scripts.".into());
         }
     }
-    ToAdd { offer, of, notes, folder, is_bare, _files: kept(files) }
+    ToAdd { offer, of, notes, folder, is_bare, _files: Arc::new(files) }
 }
 
 /// Why `provider` can't have the plugin.
@@ -152,7 +153,7 @@ fn why_not(offer: &Offer, id: &str, provider: Provider, plugin: &Unpacked, folde
             _ => "it can't get it from where it is".into(),
         });
     }
-    let made_for_codex = [".codex-plugin/plugin.json"].iter().any(|file| folder.join(file).is_file()) && !folder.join(".claude-plugin/plugin.json").is_file();
+    let made_for_codex = folder.join(".codex-plugin/plugin.json").is_file() && !folder.join(".claude-plugin/plugin.json").is_file();
     if provider == Provider::Claude && made_for_codex {
         return Some("it was made for Codex only".into());
     }

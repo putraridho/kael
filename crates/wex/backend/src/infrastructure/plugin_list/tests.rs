@@ -726,7 +726,32 @@ fn what_plugins_say_is_read_for_every_ai_under_the_plugins_name() {
         world.write("cache/secret.md", "Theirs");
         std::fs::create_dir_all(world.at("cache/demo/skills/link")).unwrap();
         std::os::unix::fs::symlink(world.at("cache/secret.md"), world.at("cache/demo/skills/link/SKILL.md")).unwrap();
-        let (found, problems) = of(&world);
-        assert!(found.iter().all(|entry| entry.steps[0].body != "Theirs") && problems.iter().any(|why| why.contains("outside the plugin")));
+        assert!(of(&world).0.iter().all(|entry| entry.steps[0].body != "Theirs"));
+        let plugins = read(&world.sources()).plugins;
+        let claudes = plugins.iter().find(|listed| listed.name == "demo").and_then(|listed| listed.by(Provider::Claude)).unwrap();
+        assert_eq!(claudes.files.as_ref().unwrap().parts.unread, ["skills/link/SKILL.md"], "nobody can tell what is in it");
     }
+}
+
+#[test]
+fn no_text_hides_what_it_runs() {
+    let world = World::new();
+    let demo = |file: &str, text: &str| world.write(&format!("cache/demo/{file}"), text);
+    demo(".claude-plugin/plugin.json", r#"{"name":"demo"}"#);
+    demo("skills/a/SKILL.md", "---\nname: same\n---\n!`one`");
+    demo("skills/b/skill.md", "!`two`");
+    demo("skills/c/d/e/f/g/h/SKILL.md", "!`three`");
+    demo("commands/README.md", "!`four`");
+    demo("commands/a/b/c/d/e/f/x.md", "Now ```!five```");
+    demo("SKILL.md", "--- \n hooks: {Stop: six}\n---\n");
+    demo("skills/a/notes.md", "!`not a skill`");
+    let parts = |world: &World| Unpacked::read(&world.at("cache/demo"), &serde_json::json!({}), Provider::Claude).files.parts;
+    let runs: Vec<String> = parts(&world).programs.iter().map(|program| program.entry["command"].as_str().unwrap().to_string()).collect();
+    assert_eq!(runs.len(), 6, "{runs:?}");
+    assert!(["one", "two", "three", "four", "five", "{Stop: six}"].iter().all(|command| runs.iter().any(|run| run == command)), "{runs:?}");
+    assert!(parts(&world).unread.is_empty());
+    for n in 0..1100 {
+        demo(&format!("commands/many/{n}.md"), "x");
+    }
+    assert_eq!(parts(&world).unread, ["more than the first files of its skills and commands"]);
 }

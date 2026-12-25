@@ -8,7 +8,7 @@ use super::mcp_list::{Place, Provider};
 
 mod asked;
 mod left_out;
-mod market;
+pub(in crate::infrastructure) mod market;
 mod parts;
 mod read;
 #[cfg(test)]

@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use kael_shared::infrastructure::settings_file;
 use serde_json::{json, Value};
 
-use super::{Source, ToAdd};
+use super::files::is_same;
+use super::{is_a_name, Source, ToAdd};
 use crate::infrastructure::mcp_project_servers::settings;
 
 pub const NAME: &str = "kael";
@@ -49,7 +50,7 @@ fn change(user: &Path, edit: impl FnOnce(&mut Vec<Value>)) -> Result<(), String>
 }
 
 /// Whether `plugin` is in the marketplace as it is now.
-pub fn has(user: &Path, plugin: &ToAdd, is_same: impl Fn(&Path, &Path) -> bool) -> bool {
+pub fn has(user: &Path, plugin: &ToAdd) -> bool {
     let list = settings(&folder(user).join(LIST), true).ok().flatten().unwrap_or_default();
     let is_listed = list["plugins"].as_array().is_some_and(|plugins| plugins.contains(&plugin.offer.entry));
     is_listed && (!matches!(plugin.offer.source, Source::Folder(_)) || is_same(&plugin.folder, &folder(user).join(PLUGINS).join(&plugin.offer.name)))
@@ -71,6 +72,9 @@ pub fn put(user: &Path, plugin: &ToAdd) -> Result<(), String> {
 
 /// Take the plugin called `name` out again.
 pub fn take_out(user: &Path, name: &str) -> Result<(), String> {
+    if !is_a_name(name) {
+        return Err("that is no plugin's name".into());
+    }
     change(user, |plugins| plugins.retain(|entry| entry["name"] != name))?;
     clear(&folder(user).join(PLUGINS).join(name))
 }

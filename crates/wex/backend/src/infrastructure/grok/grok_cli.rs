@@ -26,7 +26,7 @@ pub mod key_home;
 mod plugin_home;
 mod stream_events;
 #[cfg(test)]
-mod tests;
+pub(in crate::infrastructure) mod tests;
 
 
 /// The variable the Grok CLI reads an xAI API key from, as an alternative to `grok login`.
