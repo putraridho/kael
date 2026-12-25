@@ -6,6 +6,7 @@ pub mod trial_export;
 pub mod turn_check;
 pub mod thrashing;
 pub mod outcomes;
+pub mod party_event;
 pub mod cache;
 pub mod delivered_context;
 pub mod effort;

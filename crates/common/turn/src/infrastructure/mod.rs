@@ -5,6 +5,7 @@ pub mod privacy_audit;
 pub mod git_status;
 pub mod inflight;
 pub mod ask_files;
+pub mod party_wire;
 pub mod turn_log;
 pub mod trial_export;
 pub mod worker_policy;
