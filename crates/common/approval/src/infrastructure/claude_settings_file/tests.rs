@@ -584,6 +584,179 @@ fn what_a_turn_below_the_root_saw_in_the_roots_file_goes_on_waiting() {
     assert_eq!((asks.given(), asks.waiting().len()), (NONE, 3));
 }
 
+/// The project of `asks` as the person's own: a repository that has not committed the file.
+fn persons_own(name: &str, entries: &[&str]) -> Asks {
+    let asks = Asks::new(name, false);
+    run_git(&asks.project, &["init", "-q"]);
+    asks.write(entries);
+    asks
+}
+
+#[test]
+fn a_folder_that_turns_up_after_codex_began_waits() {
+    let asks = persons_own("folders-codex", &["../first"]);
+    let second = asks.second.to_str().unwrap();
+    asks.write(&["../first", "/not/here"]);
+    before_codex_writes(&SystemHost, std::slice::from_ref(&asks.project));
+    assert_eq!((asks.given().len(), asks.waiting()), (2, vec![]), "what was there before stays the person's");
+    asks.write(&["../first", "/not/here", second]);
+    assert_eq!((asks.given().len(), asks.waiting()), (2, vec![Some(asks.second.clone())]));
+    assert!(!claude_may_read_local(&SystemHost, &asks.project), "Claude Code would use it too");
+    before_codex_writes(&SystemHost, std::slice::from_ref(&asks.project));
+    assert_eq!(asks.waiting(), [Some(asks.second.clone())], "another turn does not make it the person's");
+    assert!(add_directory(&asks.project, &asks.second).unwrap());
+    assert_eq!((asks.given().len(), asks.waiting()), (3, vec![]));
+    assert!(claude_may_read_local(&SystemHost, &asks.project));
+}
+
+#[test]
+fn a_folder_added_in_kael_after_codex_began_is_the_persons() {
+    let asks = persons_own("folders-codex-own", &[]);
+    before_codex_writes(&SystemHost, std::slice::from_ref(&asks.project));
+    assert!(add_directory(&asks.project, &asks.first).unwrap());
+    assert_eq!((asks.given(), asks.waiting()), (vec![asks.first.clone()], vec![]));
+    before_codex_writes(&SystemHost, std::slice::from_ref(&asks.project));
+    assert!(remove_directory(&asks.project, asks.first.to_str().unwrap()).unwrap());
+    assert!(load(&local_settings_path(&asks.project)).unwrap().list(List::Directories).is_empty());
+    asks.write(&["../first"]);
+    assert_eq!((asks.given(), asks.waiting()), (NONE, vec![Some(asks.first.clone())]), "taken away, so not known any more");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_entry_that_leads_elsewhere_after_codex_began_waits() {
+    let asks = persons_own("folders-codex-link", &["link"]);
+    let link = asks.project.join("link");
+    std::os::unix::fs::symlink(&asks.first, &link).unwrap();
+    before_codex_writes(&SystemHost, std::slice::from_ref(&asks.project));
+    assert_eq!(asks.waiting(), []);
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&asks.second, &link).unwrap();
+    assert_eq!((asks.given(), asks.waiting()), (NONE, vec![Some(asks.second.clone())]));
+
+    let missing = persons_own("folders-codex-link-later", &["link"]);
+    before_codex_writes(&SystemHost, std::slice::from_ref(&missing.project));
+    std::os::unix::fs::symlink(&missing.second, missing.project.join("link")).unwrap();
+    assert_eq!((missing.given(), missing.waiting()), (NONE, vec![Some(missing.second.clone())]));
+}
+
+#[test]
+fn files_below_a_folder_where_codex_works_are_not_taken_for_the_persons() {
+    let asks = persons_own("folders-codex-below", &[]);
+    let sub = asks.project.join("sub");
+    std::fs::create_dir_all(sub.join(".claude")).unwrap();
+    std::fs::write(local_settings_path(&sub), json!({ "permissions": { "additionalDirectories": [asks.first] } }).to_string()).unwrap();
+    let codex = |holder: &Path| {
+        let named = folders::Named { project: &sub, holder, file: ".codex/config.toml", entries: vec!["first".into()] };
+        folders::settle(&SystemHost, named, || Whose::Persons, |_| asks.first.clone()).waiting.len()
+    };
+    before_codex_writes(&SystemHost, std::slice::from_ref(&asks.project));
+    assert_eq!((project_folders(&SystemHost, &sub).0, project_folders(&SystemHost, &sub).1.len()), (NONE, 1));
+    assert_eq!((codex(&sub), codex(&asks.project)), (1, 0), "Codex cannot write its own settings where it works, only below");
+    assert!(add_directory(&sub, &asks.first).unwrap());
+    assert_eq!((project_folders(&SystemHost, &sub), codex(&sub)), ((vec![asks.first.clone()], vec![]), 0));
+}
+
+#[test]
+fn what_kael_saw_before_codex_worked_above_stays_the_persons() {
+    let asks = persons_own("folders-codex-seen", &["../first"]);
+    assert_eq!(asks.given().len(), 1);
+    before_codex_writes(&SystemHost, &[asks.project.parent().unwrap().to_path_buf()]);
+    asks.write(&["../first", "../second"]);
+    assert_eq!((asks.given().len(), asks.waiting()), (1, vec![Some(asks.second.clone())]));
+    before_codex_writes(&SystemHost, std::slice::from_ref(&asks.project));
+    assert_eq!((asks.given().len(), asks.waiting().len()), (1, 1));
+}
+
+#[test]
+fn a_folder_taken_away_leaves_the_persons_file_however_it_got_there() {
+    let asks = persons_own("folders-codex-remove", &[]);
+    before_codex_writes(&SystemHost, std::slice::from_ref(&asks.project));
+    let first = asks.first.to_str().unwrap();
+    let gone = || {
+        assert_eq!(remove_directory(&asks.project, first), Ok(true));
+        assert_eq!(load(&local_settings_path(&asks.project)).unwrap().list(List::Directories), Vec::<String>::new());
+        assert_eq!((asks.given(), asks.waiting()), (NONE, vec![]));
+        assert!(claude_may_read_local(&SystemHost, &asks.project));
+    };
+    for _ in 0..2 {
+        assert!(add_directory(&asks.project, &asks.first).unwrap());
+        gone();
+    }
+    asks.write(&["../first"]);
+    assert_eq!(asks.waiting().len(), 1);
+    let always = Always { rules: vec!["Bash(ls:*)".into()], folder: Some(asks.first.clone()) };
+    assert!(save_always(&asks.project, &always).unwrap());
+    gone();
+    asks.write(&["../first"]);
+    assert_eq!(asks.waiting().len(), 1);
+    gone();
+}
+
+#[test]
+fn a_folder_that_comes_and_goes_stays_the_persons() {
+    let asks = persons_own("folders-codex-missing", &["../first", "../later", "build"]);
+    let build = asks.project.join("build");
+    std::fs::create_dir_all(&build).unwrap();
+    before_codex_writes(&SystemHost, std::slice::from_ref(&asks.project));
+    std::fs::remove_dir(&asks.first).unwrap();
+    std::fs::remove_dir(&build).unwrap();
+    std::fs::create_dir_all(asks.first.with_file_name("later")).unwrap();
+    assert_eq!((asks.given().len(), asks.waiting()), (3, vec![]));
+    before_codex_writes(&SystemHost, std::slice::from_ref(&asks.project));
+    std::fs::create_dir_all(&asks.first).unwrap();
+    assert_eq!((asks.given().len(), asks.waiting()), (3, vec![]));
+    std::fs::remove_dir(&asks.first).unwrap();
+    asks.write(&["../first", asks.first.to_str().unwrap()]);
+    assert_eq!(remove_directory(&asks.project, "../first"), Ok(true), "also while it is away");
+    assert!(load(&local_settings_path(&asks.project)).unwrap().list(List::Directories).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_folder_that_was_away_when_codex_started_stays_the_persons() {
+    let asks = persons_own("folders-codex-away", &["link"]);
+    std::os::unix::fs::symlink(&asks.first, asks.project.join("link")).unwrap();
+    assert_eq!(asks.waiting(), []);
+    std::fs::remove_dir(&asks.first).unwrap();
+    before_codex_writes(&SystemHost, std::slice::from_ref(&asks.project));
+    std::fs::create_dir_all(&asks.first).unwrap();
+    assert_eq!((asks.given().len(), asks.waiting()), (1, vec![]));
+}
+
+#[test]
+fn a_folder_codex_may_write_to_inside_another_keeps_its_own() {
+    let asks = persons_own("folders-codex-nested", &["../first"]);
+    before_codex_writes(&SystemHost, &[asks.project.parent().unwrap().to_path_buf(), asks.project.clone()]);
+    assert_eq!((asks.given().len(), asks.waiting()), (1, vec![]));
+}
+
+#[test]
+fn what_is_kept_for_a_folder_that_no_longer_exists_goes_unless_it_holds_an_answer() {
+    let [worker, answered, next] = ["worker", "answered", "next"].map(|name| persons_own(&format!("folders-codex-gone-{name}"), &[]));
+    let kept = [&worker, &answered].map(|asks| folders::kept_file(&SystemHost, &asks.project).unwrap());
+    before_codex_writes(&SystemHost, &[worker.project.clone(), answered.project.clone()]);
+    assert!(add_directory(&answered.project, &answered.first).unwrap());
+    assert_eq!(kept.each_ref().map(|file| file.exists()), [true, true]);
+    drop((worker, answered));
+    before_codex_writes(&SystemHost, std::slice::from_ref(&next.project));
+    assert_eq!(kept.map(|file| file.exists()), [false, true]);
+}
+
+#[test]
+fn a_file_that_is_broken_when_codex_starts_keeps_what_was_known() {
+    let asks = persons_own("folders-codex-broken", &["../first"]);
+    assert_eq!(asks.given().len(), 1);
+    std::fs::write(local_settings_path(&asks.project), "{ broken").unwrap();
+    before_codex_writes(&SystemHost, std::slice::from_ref(&asks.project));
+    asks.write(&["../first", "../second"]);
+    assert_eq!((asks.given().len(), asks.waiting()), (1, vec![Some(asks.second.clone())]));
+    assert!(add_directory(&asks.project, &asks.second).unwrap());
+    std::fs::write(local_settings_path(&asks.project), "{ broken").unwrap();
+    assert_eq!(remove_directory(&asks.project, asks.second.to_str().unwrap()), Ok(true), "a yes can be taken back anyway");
+    assert_eq!(asks.given(), NONE);
+}
+
 #[test]
 fn a_settings_file_with_a_byte_order_mark_is_read_as_claude_code_reads_it() {
     let asks = Asks::new("folders-bom", false);
@@ -599,7 +772,7 @@ fn a_settings_file_with_a_byte_order_mark_is_read_as_claude_code_reads_it() {
 fn a_git_that_gives_no_answer_leaves_nothing_behind() {
     let asks = Asks::new("folders-no-answer", false);
     let named = || folders::Named { project: &asks.project, holder: &asks.project, file: LOCAL_SETTINGS, entries: vec!["../first".into()] };
-    let settled = |whose| folders::settle(&SystemHost, named(), || whose, |_| Some(asks.first.clone()));
+    let settled = |whose| folders::settle(&SystemHost, named(), || whose, |_| asks.first.clone());
     assert_eq!((settled(Whose::Unknown).waiting.len(), settled(Whose::Persons).own.len()), (1, 1));
     assert_eq!((settled(Whose::Projects).waiting.len(), settled(Whose::Persons).waiting.len()), (1, 1));
 }

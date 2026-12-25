@@ -72,7 +72,7 @@ pub(super) fn writable_roots_of(dir: &Path, person: &toml::Table, home: Option<&
         let entries = named(&config);
         let count = entries.len();
         let named = folders::Named { project: dir, holder: folder, file: ProjectFile::Codex.name(), entries };
-        let settled = folders::settle(&SystemHost, named, || whose_codex_config(&SystemHost, folder), |entry| in_codex(&codex, entry).canonicalize().ok().filter(|root| root.is_dir()));
+        let settled = folders::settle(&SystemHost, named, || whose_codex_config(&SystemHost, folder), |entry| in_codex(&codex, entry));
         roots.named |= settled.own.len() < count;
         roots.allowed.extend(settled.given);
         roots.waiting.extend(settled.waiting);

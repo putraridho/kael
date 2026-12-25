@@ -155,6 +155,24 @@ impl CodexBackend {
         roots.iter().filter_map(Value::as_str).map(|root| real(Path::new(root))).any(|root| held.contains(&root) && !given.contains(&root))
     }
 
+    /// The folders that commands of this turn may write to without a question, as far as Kael
+    /// knows: `sandbox` is what the server answered for the thread. The temporary folders are
+    /// always among them (VERIFIED against codex 0.180.0, 2026-12-25).
+    pub(super) fn writable_folders(&self, req: &TurnRequest, sandbox: &Value) -> Vec<PathBuf> {
+        if self.sandbox_for(req) == "read-only" {
+            return vec![];
+        }
+        let roots = sandbox["writableRoots"].as_array().into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from);
+        let temporary = [std::env::temp_dir()].into_iter().chain(cfg!(unix).then(|| "/tmp".into()));
+        let mut folders: Vec<PathBuf> = Vec::new();
+        for folder in std::iter::once(req.dir.clone()).chain(req.extra_dirs.iter().cloned()).chain(roots).chain(temporary) {
+            if !folders.contains(&folder) {
+                folders.push(folder);
+            }
+        }
+        folders
+    }
+
     /// The sandbox of this turn: read-only in plan mode (so `/review` and `/compact` cannot
     /// edit), else the configured one. In ask mode it is the policy that has Codex ask first;
     /// a read-only sandbox there stopped the very command the person had said yes to.
