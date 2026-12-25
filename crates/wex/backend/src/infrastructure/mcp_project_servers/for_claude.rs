@@ -241,7 +241,7 @@ fn unescaped(text: &str) -> String {
 }
 
 fn plugin_in(skills: &Path, settled: &Settled) -> Found {
-    let known: Vec<PathBuf> = in_skills(skills).into_iter().filter(|(id, _)| settled.contains_key(id)).map(|(_, folder)| folder).collect();
+    let known: Vec<PathBuf> = in_skills(skills).into_iter().filter(|(id, _)| id.as_ref().is_some_and(|id| settled.contains_key(id))).map(|(_, folder)| folder).collect();
     let plugin = std::fs::read_dir(skills).into_iter().flatten().flatten().map(|skill| skill.path()).find(|skill| skill.join(".claude-plugin").exists() && !known.contains(skill))?;
     Some((format!("{} is a plugin, which can bring MCP servers", plugin.display()), "To use its servers, install the plugin yourself"))
 }

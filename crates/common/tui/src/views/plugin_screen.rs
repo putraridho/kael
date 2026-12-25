@@ -21,6 +21,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent};
 use kael_backend::infrastructure::mcp_list::{Place, Provider};
@@ -94,13 +95,22 @@ fn stands(plugin: &Listed) -> (&'static str, Role) {
     }
 }
 
+/// How long after an answer the next one counts.
+const PAUSE: Duration = Duration::from_secs(1);
+
 /// What the screen asks of the session.
 pub trait PluginHost: Send {
-    /// Keep the person's yes to `plugin` as it is shown, for every AI in which it waits.
-    fn say_yes(&self, plugin: &Listed) -> Receiver<Said>;
+    /// Keep the person's yes to `plugin` as it is shown, or take back the ones they gave it.
+    fn answer(&self, plugin: &Listed, answer: Answer) -> Receiver<Said>;
 }
 
-/// What came of a yes: a line for the page, or why it is missing, and the plugins as they are now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    Yes,
+    TakeBack,
+}
+
+/// What came of it: a line for the page, or why it is missing, and the plugins as they are now.
 pub struct Said {
     pub shelf: Shelf,
     pub line: Result<String, String>,
@@ -110,10 +120,11 @@ pub struct PluginScreen {
     shelf: Shelf,
     host: Option<Box<dyn PluginHost>>,
     asked: Option<Receiver<Said>>,
-    said: Option<Result<String, String>>,
-    /// Whether the end of the open page was on the screen: only then can it have a yes, since
-    /// what the plugin runs may stand there.
-    read: Cell<bool>,
+    /// What came of the last answer, and when: a key that is held down is no second one.
+    said: Option<(Result<String, String>, Instant)>,
+    /// How many of the open page's rows were on the screen, from the first one on. It can have a
+    /// yes once all were, since what the plugin runs may stand in any of them.
+    read: Cell<usize>,
     filter: Editor,
     cursor: ListCursor,
     /// The plugin whose page is open.
@@ -134,7 +145,7 @@ impl PluginScreen {
         if open.is_none() {
             filter.set(words);
         }
-        Self { shelf, host: None, asked: None, said: None, read: Cell::new(false), filter, cursor: ListCursor::default(), open, scroll: Cell::new(0), rows: RefCell::new(None) }
+        Self { shelf, host: None, asked: None, said: None, read: Cell::new(0), filter, cursor: ListCursor::default(), open, scroll: Cell::new(0), rows: RefCell::new(None) }
     }
 
     /// The screen with somebody to say yes to.
@@ -146,14 +157,25 @@ impl PluginScreen {
         self.shelf.plugins.get(self.open?)
     }
 
-    /// Whether `y` says yes to the open plugin now, once its page was read to the end.
-    fn takes_a_yes(&self) -> bool {
-        self.host.is_some() && self.asked.is_none() && self.opened().is_some_and(Listed::can_have_a_yes)
+    /// Whether the open plugin can have `answer`. For a yes its page has to be read first.
+    fn takes(&self, answer: Answer) -> bool {
+        let can = |plugin: &Listed| match answer {
+            Answer::Yes => !plugin.takes_a_yes().is_empty(),
+            Answer::TakeBack => !plugin.given_here().is_empty(),
+        };
+        self.host.is_some() && self.asked.is_none() && self.opened().is_some_and(can)
     }
 
-    fn say_yes(&mut self) {
-        if let (true, Some(host), Some(plugin)) = (self.takes_a_yes() && self.read.get(), &self.host, self.opened()) {
-            self.asked = Some(host.say_yes(plugin));
+    /// Whether every row of the open page was on the screen.
+    fn is_read(&self) -> bool {
+        self.rows.borrow().as_ref().is_some_and(|(_, rows)| self.read.get() >= rows.len())
+    }
+
+    fn answer(&mut self, answer: Answer) {
+        let is_too_soon = self.said.as_ref().is_some_and(|(_, at)| at.elapsed() < PAUSE);
+        let ready = self.takes(answer) && !is_too_soon && (answer == Answer::TakeBack || self.is_read());
+        if let (true, Some(host), Some(plugin)) = (ready, &self.host, self.opened()) {
+            self.asked = Some(host.answer(plugin, answer));
             self.said = None;
         }
     }
@@ -175,14 +197,18 @@ impl PluginScreen {
     fn turned(&self) {
         self.scroll.set(0);
         self.rows.replace(None);
-        self.read.set(false);
+        self.read.set(0);
     }
 
     fn visible(&self) -> Vec<usize> {
         self.shelf.matching(self.filter.text())
     }
 
+    /// Nothing is left while an answer is on its way, so that nobody misses what came of it.
     fn back(&mut self) -> Step<()> {
+        if self.asked.is_some() {
+            return Step::Stay;
+        }
         if self.open.take().is_some() {
             self.said = None;
             self.turned();
@@ -231,7 +257,8 @@ impl Interactive for PluginScreen {
         }
         match k.code {
             KeyCode::Esc => return self.back(),
-            KeyCode::Char('y') if self.open.is_some() && !ctrl(k) => self.say_yes(),
+            KeyCode::Char('y') if self.open.is_some() && !ctrl(k) => self.answer(Answer::Yes),
+            KeyCode::Char('n') if self.open.is_some() && !ctrl(k) => self.answer(Answer::TakeBack),
             _ if self.open.is_some() => self.page_key(k),
             _ => self.list_key(k),
         }
@@ -259,9 +286,9 @@ impl Interactive for PluginScreen {
         match answer {
             Some(Said { shelf, line }) => {
                 self.show(shelf);
-                self.said = Some(line);
+                self.said = Some((line, Instant::now()));
             }
-            None => self.said = Some(Err("your yes was not kept: try again".into())),
+            None => self.said = Some((Err("Something went wrong. Try again.".into()), Instant::now())),
         }
     }
 

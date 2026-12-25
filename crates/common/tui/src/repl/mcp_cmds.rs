@@ -38,8 +38,12 @@ pub(in crate::repl) struct ProjectServersSeen {
 /// What a notice says of `project`, as something to compare: a server that waits, with what it
 /// runs, a file of rules that waits, and a reason why something is left out; and the plugins.
 fn worth_telling(project: &ProjectServers, plugins: &[(News, String)]) -> BTreeSet<String> {
-    let plugins = plugins.iter().map(|(news, name)| format!("{news:?}\t{name}"));
+    let plugins = plugins.iter().map(plugin_key);
     project.waiting().map(ProjectServer::version).chain(project.waiting_rules().map(CodexRules::version)).chain(project.kept_out.values().map(project_servers::left_out)).chain(plugins).collect()
+}
+
+fn plugin_key((news, name): &(News, String)) -> String {
+    format!("{news:?}\t{name}")
 }
 
 /// Why `/mcp approve <name>` has nothing to say yes to.
@@ -99,11 +103,13 @@ impl Repl {
     /// plugins. `at` is where a command is to be typed, when that is not here.
     pub fn project_servers_news(&mut self, at: &str) -> Vec<String> {
         let project = self.project_servers_now();
-        let plugins = self.plugin_news();
+        let mut plugins = self.plugin_news();
+        let servers = worth_telling(&project, &[]);
         let now = worth_telling(&project, &plugins);
-        let news = !now.is_subset(&self.project_servers.told);
-        self.project_servers.told = now;
-        if news { project_servers::notices(&project, &format!("{at}/mcp approve")).into_iter().chain(plugin_host::notices(&plugins, at)).collect() } else { Vec::new() }
+        let told = std::mem::replace(&mut self.project_servers.told, now);
+        plugins.retain(|news| !told.contains(&plugin_key(news)));
+        let servers = if servers.is_subset(&told) { Vec::new() } else { project_servers::notices(&project, &format!("{at}/mcp approve")) };
+        servers.into_iter().chain(plugin_host::notices(&plugins, at)).collect()
     }
 
     fn plugin_news(&self) -> Vec<(News, String)> {

@@ -13,7 +13,7 @@ use kael_approval::domain::visible_text::visible;
 
 use super::mcp_host::installed;
 use crate::views::mcp_picker::in_a_row;
-use crate::views::plugin_screen::{PluginHost, Said, Shelf};
+use crate::views::plugin_screen::{Answer, PluginHost, Said, Shelf};
 
 #[derive(Clone)]
 pub(super) struct Plugins {
@@ -32,28 +32,48 @@ impl Plugins {
         Shelf::new(read.plugins, notes, installed)
     }
 
-    /// Keep the yes to `plugin`, and say what came of it.
-    pub fn keep(&self, plugin: &Listed) -> Result<String, String> {
+    /// Keep the person's answer to `plugin` as it was shown, and say what came of it.
+    pub fn take(&self, plugin: &Listed, answer: Answer) -> Said {
+        let (line, given) = match answer {
+            Answer::Yes => self.keep(plugin),
+            Answer::TakeBack => (self.take_back(plugin), Vec::new()),
+        };
+        let shelf = self.shelf();
+        let waits_still = |now: &&Listed| now.name == plugin.name && now.place == plugin.place && now.takes_a_yes().iter().any(|held| given.contains(&held.provider));
+        let changed = shelf.plugins.iter().any(|now| waits_still(&now));
+        let line = if changed { Err(format!("{} changed while you were reading it, so your yes doesn't count for it. Read it again.", visible(&plugin.name))) } else { line };
+        Said { shelf, line }
+    }
+
+    fn keep(&self, plugin: &Listed) -> (Result<String, String>, Vec<Provider>) {
         let (given, failed) = plugin_hold::say_yes(&self.dir, plugin);
-        let names: Vec<String> = given.iter().map(|provider| provider.name().to_string()).collect();
-        let kept = format!("✓ You said yes to {}. It counts from your next message: {}.", visible(&plugin.name), in_a_row(&names));
-        match (names.is_empty(), failed.is_empty()) {
-            (false, true) => Ok(kept),
-            (false, false) => Err(format!("{}, but {kept}", failed.join(", "))),
-            (true, _) => Err(format!("Your yes was not kept: {}", failed.join(", "))),
+        let users: Vec<String> = given.iter().filter(|provider| **provider != Provider::Antigravity).map(|provider| provider.name().to_string()).collect();
+        let name = visible(&plugin.name);
+        let mut kept = Vec::new();
+        if !users.is_empty() {
+            kept.push(format!("You said yes to {name}. {} can use it from your next message.", in_a_row(&users)));
         }
+        if given.contains(&Provider::Antigravity) {
+            kept.push(format!("Kael won't tell you about {name} in antigravity again, unless it changes."));
+        }
+        let kept = kept.join(" ");
+        let missing: Vec<String> = failed.iter().map(|(provider, why)| format!("Your yes didn't reach {}: {why}.", provider.name())).collect();
+        let line = if missing.is_empty() { Ok(kept) } else { Err(format!("{} {kept}", missing.join(" ")).trim().to_string()) };
+        (line, given)
+    }
+
+    fn take_back(&self, plugin: &Listed) -> Result<String, String> {
+        let name = visible(&plugin.name);
+        plugin_hold::take_back_yes(&self.dir, plugin).map(|()| format!("You took back your yes to {name}.")).map_err(|why| format!("Your yes to {name} is still there: {why}."))
     }
 }
 
 impl PluginHost for Plugins {
-    fn say_yes(&self, plugin: &Listed) -> Receiver<Said> {
-        let (tell, answer) = channel();
+    fn answer(&self, plugin: &Listed, answer: Answer) -> Receiver<Said> {
+        let (tell, said) = channel();
         let (host, plugin) = (self.clone(), plugin.clone());
-        std::thread::spawn(move || {
-            let line = host.keep(&plugin);
-            let _ = tell.send(Said { shelf: host.shelf(), line });
-        });
-        answer
+        std::thread::spawn(move || drop(tell.send(host.take(&plugin, answer))));
+        said
     }
 }
 
@@ -80,6 +100,8 @@ fn said(news: News, names: &[String], at: &str) -> String {
         News::Changed if one => format!("what the plugin {shown} runs changed since your yes, so it is off again: {at}/plugins"),
         News::Changed => format!("what the plugins {shown} run changed since your yes, so they are off again: {at}/plugins"),
         News::Unheld => format!("Antigravity runs this project's {plugins} {shown} without asking, and Kael can't hold {them} back: {at}/plugins"),
+        News::Unclear => format!("Kael can't read all that the {plugins} {shown} run{}, so {} off: {at}/plugins", if one { "s" } else { "" }, if one { "it stays" } else { "they stay" }),
+        News::NoSettings => format!("Claude runs without this project's settings, because Kael can't tell which plugins they turn on: {}. Fix that and they come back", names.join(", ")),
         News::Added => format!("a folder you added turns on the {plugins} {shown}. Kael leaves {them} off: if you want {them}, turn {them} on for yourself in Claude Code"),
     }
 }
@@ -96,5 +118,7 @@ mod tests {
         assert_eq!(many, ["this project turns on the plugins a, b, c and 1 more. They are off until you say yes: /plugins", "what the plugins e and f run changed since your yes, so they are off again: /plugins"]);
         assert!(notices(&[(News::Unheld, "x".into())], "run kael here, then ")[0].ends_with("can't hold it back: run kael here, then /plugins"));
         assert!(of(&[(News::Added, "x@m")])[0].contains("leaves it off") && of(&[]).is_empty());
+        assert_eq!(of(&[(News::Unclear, "a"), (News::Unclear, "b")]), ["Kael can't read all that the plugins a and b run, so they stay off: /plugins"]);
+        assert!(of(&[(News::NoSettings, "x is not valid JSON")])[0].contains("because Kael can't tell which plugins they turn on: x is not valid JSON."));
     }
 }

@@ -45,21 +45,13 @@ pub fn needs_mirror(env: &[(String, String)], real: &Path) -> bool {
 /// (one listing of each folder), so an entry Grok added to the real home since the last
 /// turn shows up.
 pub fn sync_mirror(real: &Path, mirror: &Path) -> io::Result<()> {
-    sync_mirror_without(real, mirror, "")
-}
-
-/// [`sync_mirror`] that leaves the file `own` of the mirror as it is.
-pub(super) fn sync_mirror_without(real: &Path, mirror: &Path, own: &str) -> io::Result<()> {
     std::fs::create_dir_all(mirror)?;
     for entry in std::fs::read_dir(mirror)? {
         let entry = entry?;
         let name = entry.file_name();
         let path = entry.path();
         let is_link = entry.file_type()?.is_symlink();
-        if !is_link && name == own {
-            continue;
-        }
-        let wanted = name != own && !is_login_file(&name.to_string_lossy()) && real.join(&name).symlink_metadata().is_ok();
+        let wanted = !is_login_file(&name.to_string_lossy()) && real.join(&name).symlink_metadata().is_ok();
         if is_link && !wanted {
             std::fs::remove_file(&path)?;
         } else if !is_link && is_login_file(&name.to_string_lossy()) {
@@ -68,7 +60,7 @@ pub(super) fn sync_mirror_without(real: &Path, mirror: &Path, own: &str) -> io::
     }
     for entry in std::fs::read_dir(real)? {
         let name = entry?.file_name();
-        if name == own || is_login_file(&name.to_string_lossy()) {
+        if is_login_file(&name.to_string_lossy()) {
             continue;
         }
         let link = mirror.join(&name);

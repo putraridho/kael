@@ -4,11 +4,11 @@ use std::borrow::Cow;
 
 use kael_approval::domain::visible_text::visible;
 use kael_backend::infrastructure::mcp_list::{Place, Provider};
-use kael_backend::infrastructure::plugin_list::{Files, Held, Listed, Parts as Holds, State, Why};
+use kael_backend::infrastructure::plugin_list::{Files, For, Held, Listed, Parts as Holds, State, Waits, Why};
 
 use serde_json::Value;
 
-use super::{stands, PluginScreen, Shelf};
+use super::{stands, Answer, PluginScreen, Shelf};
 use crate::render::look::{caps, dashed, keys, marker, menu_top, section, Look, Role};
 use crate::render::text::plural;
 use crate::render::width::pad_to_width;
@@ -234,58 +234,76 @@ pub(super) fn sheet(shelf: &Shelf, shown: &[usize], typed: &str, width: usize, l
         rows.extend(table.heads(lk));
         rows.extend(lines(shelf, shown).iter().map(|line| table.line(line, false, lk)));
         rows.push(lk.faint("/plugins <name> says more of one"));
+        if shown.iter().any(|at| !shelf.plugins[*at].takes_a_yes().is_empty()) {
+            rows.push(lk.faint("/plugins approve <name> says yes to one that waits"));
+        }
     }
     rows.extend(notes(shelf, usize::MAX, width, lk));
     rows.iter().map(|row| truncate_to_width(row, width)).collect()
 }
 
 fn opened(screen: &PluginScreen, plugin: &Listed, width: usize, height: usize, lk: &Look) -> Parts {
-    let head = card_head(plugin, width, lk);
+    let (head, what) = card_head(plugin, width, lk);
+    let mut head = vec![head];
     let mut kept = screen.rows.borrow_mut();
     if kept.as_ref().is_none_or(|(wide, _)| *wide != width) {
+        screen.read.set(0);
         *kept = Some((width, card(&screen.shelf, plugin, width, lk)));
     }
     let rows = kept.as_ref().map(|(_, rows)| rows.as_slice()).unwrap_or_default();
+    if height >= ROOMY {
+        head.extend(what);
+    }
     let said = said(screen, width, lk);
-    let room = height.saturating_sub(head.len() + 3 + said.len()).max(1);
-    let from = screen.scroll.get().min(rows.len().saturating_sub(room));
+    let room = height.saturating_sub(head.len() + 3 + said.len());
+    let from = screen.scroll.get().min(rows.len().saturating_sub(room.max(1)));
     screen.scroll.set(from);
     let to = (from + room).min(rows.len());
+    if from <= screen.read.get() {
+        screen.read.set(screen.read.get().max(to));
+    }
+    let is_read = screen.read.get() >= rows.len();
     let cut = rows.len() > room;
-    screen.read.set(screen.read.get() || to == rows.len());
-    let takes = screen.takes_a_yes();
     let place = format!("{}–{to} of {}", from + 1, rows.len());
     let first = match () {
         () if !cut => String::new(),
-        () if takes && !screen.read.get() => lk.decide(&truncate_to_width(&format!("{place} · read on to say yes"), width)),
+        () if screen.takes(Answer::Yes) && !is_read => lk.decide(&truncate_to_width(&format!("{place} · read it all to say yes"), width)),
         () => lk.faint(&place),
     };
+    let names: Vec<&str> = plugin.takes_a_yes().iter().map(|held| held.provider.name()).collect();
+    let yes = format!("say yes: {}", names.join(", "));
     let mut hints = vec![("esc", "back")];
-    hints.extend((takes && screen.read.get()).then_some(("y", "say yes")));
+    hints.extend((screen.takes(Answer::Yes) && is_read).then_some(("y", yes.as_str())));
+    hints.extend(screen.takes(Answer::TakeBack).then_some(("n", "take back your yes")));
     hints.extend(cut.then_some(("↑↓", "scroll")));
-    Parts { head, body: rows[from..to].to_vec(), foot: std::iter::once(first).chain(said).collect(), keys: keys(&hints, width, lk), ..Parts::default() }
+    Parts { head, body: rows[from.min(to)..to].to_vec(), foot: std::iter::once(first).chain(said).collect(), keys: keys(&hints, width, lk), ..Parts::default() }
 }
 
-/// What came of the person's yes.
+/// What came of the person's answer.
 fn said(screen: &PluginScreen, width: usize, lk: &Look) -> Vec<String> {
     match &screen.said {
-        _ if screen.asked.is_some() => vec![lk.faint("Keeping your yes…")],
-        Some(Ok(line)) => wrapped(&visible(line), width, |l| lk.ink(l)),
-        Some(Err(why)) => wrapped(&visible(&format!("✗ {why}")), width, |l| lk.alert(l)),
+        _ if screen.asked.is_some() => vec![lk.faint("One moment…")],
+        Some((Ok(line), _)) => wrapped(&visible(&format!("✓ {line}")), width, |l| lk.ink(l)),
+        Some((Err(why), _)) => wrapped(&visible(&format!("✗ {why}")), width, |l| lk.alert(l)),
         None => Vec::new(),
     }
 }
 
 /// The page of a plugin as text.
 pub(super) fn page(shelf: &Shelf, plugin: &Listed, width: usize, lk: &Look) -> Vec<String> {
-    [card_head(plugin, width, lk), card(shelf, plugin, width, lk)].concat()
+    let (head, what) = card_head(plugin, width, lk);
+    let mut rows = [vec![head], what, card(shelf, plugin, width, lk)].concat();
+    let commands = [(!plugin.takes_a_yes().is_empty(), "To say yes", "approve"), (!plugin.given_here().is_empty(), "To take back your yes", "forget")];
+    let commands = commands.into_iter().filter(|(can, ..)| *can).map(|(_, what, word)| format!("{what}: /plugins {word} {}", visible(&plugin.name)));
+    rows.extend(commands.flat_map(|line| wrapped(&line, width, |l| lk.decide(l))));
+    rows
 }
 
-fn card_head(plugin: &Listed, width: usize, lk: &Look) -> Vec<String> {
-    let mut head = vec![menu_top(&visible(&plugin.name), group(plugin.place), width, lk)];
-    head.extend(about(&plugin.description, width, lk));
-    head.push(String::new());
-    head
+/// The title of a plugin's page, and what the plugin is for.
+fn card_head(plugin: &Listed, width: usize, lk: &Look) -> (String, Vec<String>) {
+    let mut what = about(&plugin.description, width, lk);
+    what.push(String::new());
+    (menu_top(&visible(&plugin.name), group(plugin.place), width, lk), what)
 }
 
 /// The page of a plugin under its name: each AI, then what the plugin brings.
@@ -344,11 +362,14 @@ fn stand(provider: Provider, held: Option<&Held>, width: usize, lk: &Look) -> Ve
     let who = pad_to_width(provider.name(), WHO);
     let Some(held) = held else { return vec![lk.faint(&format!("– {who}doesn't have it"))] };
     let (mark, role) = mark(held);
-    let why = match (&held.state, held.waits.as_ref().map(|waits| waits.why)) {
+    let why = match (&held.state, held.waits.as_ref()) {
         (State::NeedsYes(why) | State::Broken(why), _) => Some(why.as_str()),
-        (State::Off, Some(Why::Project)) => Some("this project turns it on, but you turned it off: a yes turns it on here"),
-        (State::Off, Some(Why::Changed)) => Some("what it runs changed since your yes"),
-        (_, Some(Why::Unheld)) => Some("Antigravity runs it in this project without asking, and Kael can't hold it back: a yes only says that you know"),
+        (State::Off, Some(Waits { why: Why::Changed, .. })) => Some("what it runs changed since your yes, so it is off again"),
+        (State::Off, Some(Waits { why: Why::Unclear, .. })) => Some("Kael can't read all that it runs, so it stays off"),
+        (State::Off, Some(_)) => Some("this project turns it on, but it is off for you. It stays off unless you say yes"),
+        (_, Some(Waits { why: Why::Unheld, yes: Some(_), .. })) => Some("Antigravity runs it in this project without asking, and Kael can't hold it back. Your yes only stops Kael from telling you"),
+        (_, Some(Waits { why: Why::Unheld, .. })) => Some("Antigravity runs it in this project without asking. Kael can't hold it back, and can't read all that it runs"),
+        _ if held.given.as_ref().is_some_and(|yes| yes.given_for == For::ThisProject) => Some("you said yes to it for this project"),
         _ => None,
     };
     let from = match &held.from {
@@ -388,7 +409,12 @@ fn hook_runs(entry: &Value) -> Vec<(&'static str, String)> {
 
 /// A kind of program in the width of a page's first column.
 fn short(kind: &str) -> &str {
-    if kind == "language servers" { "languages" } else { kind }
+    match kind {
+        "language servers" => "languages",
+        "programs for the shell" => "programs",
+        "code in Claude" => "code",
+        _ => kind,
+    }
 }
 
 /// What a plugin holds, a kind to a row, with all that its servers and hooks run.

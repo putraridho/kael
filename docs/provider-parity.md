@@ -26,7 +26,7 @@ one of three kinds:
 | User questions & elicitation | `AskUserQuestion` + `elicitation` | `requestUserInput` + `elicitation` | ACP `elicitation/create` | ACP `elicitation/create` | ACP `elicitation/create` |
 | Plugins in `/plugins` | On, off, project's | On, off, hooks that wait | Installed (on or off is not known) | Its own and Claude's | — |
 | Plugins that only a repo turns on | `enabledPlugins` in `--settings`, off until a yes | `config.plugins`, off until a yes | Told about, can't be held back | Grok's own folder trust | — |
-| A plugin that changed since a yes | `enabledPlugins` in `--settings` | `config.plugins` | — | `disabled` in a `GROK_HOME` of its own | — |
+| A plugin that changed since a yes | `enabledPlugins` in `--settings` | `config.plugins` | — | — | — |
 | User's own MCP, skills, hooks, plugins | `--setting-sources` | User config loaded | User config loaded | User config loaded | User config loaded |
 | Web search | `WebSearch` tool | `webSearch` (`query`, `action`, `result`) | CLI default | CLI default | CLI default |
 

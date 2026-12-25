@@ -33,7 +33,7 @@ impl GrokBackend {
         if let Some(id) = &req.session_id {
             cmd.args(["--resume", id]);
         }
-        cmd.envs(self.env_in(&req.dir));
+        cmd.envs(self.extra_env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
         cmd
     }
 

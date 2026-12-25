@@ -74,12 +74,6 @@ pub fn without(text: &str, list: &str, name: &str) -> Result<String, String> {
     checked(format!("{}{list} = {}{line_end}{}", &text[..start], inline(&names), &text[end..]), &wanted).map_err(|_| by_hand())
 }
 
-/// The text of a file with all of `config`, for a copy that nobody edits.
-pub fn whole(config: &toml::Table) -> Result<String, String> {
-    let values: Map<String, Value> = config.iter().map(|(name, value)| Ok((name.clone(), serde_json::to_value(value)?))).collect::<serde_json::Result<_>>().map_err(|e| e.to_string())?;
-    checked(values.iter().map(|(name, value)| format!("{} = {}\n", key(name), inline(value))).collect(), config)
-}
-
 fn parsed(text: &str) -> Result<toml::Table, String> {
     text.parse().map_err(|_| "it is not valid TOML".to_string())
 }

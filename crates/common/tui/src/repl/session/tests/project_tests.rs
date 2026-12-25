@@ -318,13 +318,13 @@ async fn a_plugin_that_the_project_brings_is_news_and_gets_no_yes_unseen() {
     assert!(news.iter().any(|n| n == "this project turns on the plugin kit. It is off until you say yes: /plugins"), "{news:?}");
     assert!(r.repl.project_servers_news("").is_empty(), "it is said once");
     run(&mut r, "/plugins approve kit").await;
-    assert!(r.out.text().contains("srv: one") && r.out.text().contains("Not on yet"), "{}", r.out.text());
+    assert!(r.out.text().contains("srv: one") && r.out.text().contains("enter the same line again"), "{}", r.out.text());
     runs("two");
     r.out.clear();
     run(&mut r, "/plugins approve kit").await;
-    assert!(r.out.text().contains("srv: two") && r.out.text().contains("Not on yet"), "what was shown is not what it runs now: {}", r.out.text());
+    assert!(r.out.text().contains("srv: two") && r.out.text().contains("enter the same line again"), "what was shown is not what it runs now: {}", r.out.text());
     run(&mut r, "/plugins approve other").await;
-    assert!(r.out.text().contains("no plugin called other waits for your yes"), "{}", r.out.text());
+    assert!(r.out.text().contains("there is no plugin called other"), "{}", r.out.text());
 }
 
 #[tokio::test]

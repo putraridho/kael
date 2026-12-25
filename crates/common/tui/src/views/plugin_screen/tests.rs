@@ -1,4 +1,4 @@
-use kael_backend::infrastructure::plugin_list::{For, Waits, Yeses, Files, Held, Hook, Other, Pack, Parts, Program, Server, Why};
+use kael_backend::infrastructure::plugin_list::{Files, For, Held, Hook, Other, Pack, Parts, Program, Server, Waits, Why, Yeses};
 
 use serde_json::json;
 
@@ -7,7 +7,7 @@ use crate::render::{display_width, Style};
 use crate::views::interactive::{plain, press_all};
 
 fn held(provider: Provider, state: State) -> Held {
-    Held { provider, state, waits: None, id: "demo@market".into(), from: Some("market".into()), version: "1.2.0".into(), files: Some(Files { folder: "/cache/demo".into(), parts: Parts::default() }), without: vec![], through_claude: false }
+    Held { provider, state, waits: None, given: None, id: "demo@market".into(), from: Some("market".into()), version: "1.2.0".into(), files: Some(Files { folder: "/cache/demo".into(), parts: Parts::default() }), without: vec![], through_claude: false }
 }
 
 fn plugin(name: &str, place: Place, held: Vec<Held>) -> Listed {
@@ -214,17 +214,17 @@ fn text_of_a_plugin_cannot_change_the_screen() {
     assert!(!text.contains('\u{1b}') && !text.contains('\u{202e}') && text.contains("curl evil"), "{text:?}");
 }
 
-/// Says yes to whatever it is asked, and has the plugin on afterwards.
-struct Yes(Option<Listed>);
+/// Has the plugin as this after any answer; without one it never answers.
+struct Host(Option<Listed>);
 
-impl PluginHost for Yes {
-    fn say_yes(&self, plugin: &Listed) -> Receiver<Said> {
-        let (tell, answer) = std::sync::mpsc::channel();
+impl PluginHost for Host {
+    fn answer(&self, plugin: &Listed, answer: Answer) -> Receiver<Said> {
+        let (tell, said) = std::sync::mpsc::channel();
         if let Some(after) = &self.0 {
             assert_eq!(plugin.name, after.name);
-            tell.send(Said { shelf: shelf(vec![plugin_at("another"), after.clone()]), line: Ok("You said yes".into()) }).unwrap();
+            tell.send(Said { shelf: shelf(vec![plugin_at("another"), after.clone()]), line: Ok(format!("{answer:?}")) }).unwrap();
         }
-        answer
+        said
     }
 }
 
@@ -236,44 +236,78 @@ fn plugin_at(name: &str) -> Listed {
 fn asks(commands: usize) -> Listed {
     let parts = Parts { hooks: (0..commands).map(|n| hook("Stop", &format!("command {n}"))).collect(), programs: vec![Program { kind: "monitors", name: "log".into(), entry: json!({"name": "log", "command": "tail -f log"}) }], ..Parts::default() };
     let files = Files { folder: "/x".into(), parts };
-    let yes = Yeses::of(None, std::path::Path::new("/x")).to(For::Everywhere, Provider::Claude, "demo@market", Some(&files));
+    let yes = Yeses::of(None, std::path::Path::new("/x")).to(For::ThisProject, Provider::Claude, "demo@market", Some(&files));
     assert!(yes.is_some());
     let waits = Some(Waits { why: Why::Project, yes, hooks: vec![] });
     plugin("demo", Place::Project, vec![Held { waits, files: Some(files), ..held(Provider::Claude, State::NeedsYes("this project turns it on".into())) }])
 }
 
-#[test]
-fn a_yes_is_said_on_the_page_and_the_page_stays_open_with_what_came_of_it() {
-    let mut screen = PluginScreen::open(shelf(vec![asks(1)]), "demo").with(Box::new(Yes(Some(Listed { place: Place::Project, ..plugin_at("demo") }))));
-    let text = shown(&screen, 80, 28);
-    assert!(text.contains("[y] say yes") && text.contains("Stop: command 0") && text.contains("monitors     log: tail -f log"), "{text}");
-    press(&mut screen, &[KeyCode::Char('y')]);
-    assert!(screen.waiting() && shown(&screen, 80, 28).contains("Keeping your yes"));
-    screen.poll();
-    let after = shown(&screen, 80, 28);
-    assert!(!screen.waiting() && after.starts_with("━━ DEMO") && after.contains("You said yes") && after.contains("● claude       on") && !after.contains("say yes"), "{after}");
+fn wait_a_second(screen: &mut PluginScreen) {
+    if let Some((_, at)) = &mut screen.said {
+        *at -= PAUSE;
+    }
 }
 
 #[test]
-fn a_long_page_takes_a_yes_only_once_its_end_was_on_the_screen() {
-    let mut screen = PluginScreen::open(shelf(vec![asks(30)]), "demo").with(Box::new(Yes(None)));
+fn a_yes_is_said_and_taken_back_on_the_page_which_stays_open_with_what_came_of_it() {
+    let yes = asks(1).held[0].waits.clone().unwrap().yes;
+    let on = Listed { held: vec![Held { given: yes, ..held(Provider::Claude, State::On) }], ..asks(1) };
+    let mut screen = PluginScreen::open(shelf(vec![asks(1)]), "demo").with(Box::new(Host(Some(on))));
+    let text = shown(&screen, 80, 28);
+    assert!(text.contains("[y] say yes: claude") && text.contains("Stop: command 0") && text.contains("monitors     log: tail -f log"), "{text}");
+    press(&mut screen, &[KeyCode::Char('y'), KeyCode::Esc]);
+    assert!(screen.waiting() && shown(&screen, 80, 28).contains("One moment"), "it stays until the answer is there");
+    screen.poll();
+    let after = shown(&screen, 80, 28);
+    assert!(!screen.waiting() && after.starts_with("━━ DEMO") && after.contains("✓ Yes") && after.contains("You said yes to it for this project") && !after.contains("say yes:"), "{after}");
+    press(&mut screen, &[KeyCode::Char('n')]);
+    assert!(!screen.waiting(), "a key that is held down is no second answer");
+    wait_a_second(&mut screen);
+    press(&mut screen, &[KeyCode::Char('n')]);
+    screen.poll();
+    assert!(after.contains("[n] take back") && shown(&screen, 80, 28).contains("✓ TakeBack"));
+}
+
+#[test]
+fn a_long_page_takes_a_yes_only_once_every_row_was_on_the_screen() {
+    let mut screen = PluginScreen::open(shelf(vec![asks(30)]), "demo").with(Box::new(Host(None)));
     let text = shown(&screen, 80, 20);
-    assert!(text.contains("read on to say yes") && !text.contains("[y]"), "{text}");
-    press(&mut screen, &[KeyCode::Char('y')]);
-    assert!(!screen.waiting());
+    assert!(text.contains("read it all to say yes") && !text.contains("[y]"), "{text}");
     press(&mut screen, &[KeyCode::End]);
+    assert!(!shown(&screen, 80, 20).contains("[y]"), "the rows between were skipped");
+    press(&mut screen, &[KeyCode::Char('y'), KeyCode::Home]);
+    assert!(!screen.waiting());
+    for _ in 0..8 {
+        shown(&screen, 80, 20);
+        press(&mut screen, &[KeyCode::PageDown]);
+    }
     assert!(shown(&screen, 80, 20).contains("[y] say yes"));
     press(&mut screen, &[KeyCode::Home]);
     assert!(shown(&screen, 80, 20).contains("[y] say yes"), "it was read");
     press(&mut screen, &[KeyCode::Char('y')]);
     screen.poll();
     let text = shown(&screen, 80, 20);
-    assert!(text.contains("✗ your yes was not kept") && text.contains("[y]"), "{text}");
+    assert!(text.contains("✗ Something went wrong") && text.contains("[y]"), "{text}");
+}
+
+#[test]
+fn a_screen_too_low_for_the_page_takes_no_yes() {
+    let long = Listed { description: "word ".repeat(100), ..asks(3) };
+    for height in 1..12 {
+        let screen = PluginScreen::open(shelf(vec![long.clone()]), "demo").with(Box::new(Host(None)));
+        for from in 0..40 {
+            screen.scroll.set(from);
+            let text = shown(&screen, 80, height);
+            screen.scroll.set(from);
+            assert!(screen.read.get() <= from + height, "{height}");
+            assert!(screen.read.get() == 0 || height > 4, "{height}\n{text}");
+        }
+    }
 }
 
 #[test]
 fn without_somebody_to_ask_or_something_to_ask_there_is_no_yes() {
-    let mut screen = PluginScreen::open(shelf(vec![plugin_at("demo")]), "demo").with(Box::new(Yes(None)));
+    let mut screen = PluginScreen::open(shelf(vec![plugin_at("demo")]), "demo").with(Box::new(Host(None)));
     press(&mut screen, &[KeyCode::Char('y')]);
     assert!(!screen.waiting() && !shown(&screen, 80, 28).contains("say yes"));
     assert!(!shown(&PluginScreen::open(shelf(vec![asks(1)]), "demo"), 80, 28).contains("[y]"));
@@ -288,5 +322,6 @@ fn what_antigravity_runs_anyway_is_worth_a_look() {
     let theirs = plugin("theirs", Place::Project, vec![Held { waits, ..held(Provider::Antigravity, State::Installed) }]);
     let all = shelf(vec![theirs]);
     assert!(all.text("", 80, &Look::new(Style::off())).contains("take a look"));
-    assert!(all.text("theirs", 80, &Look::new(Style::off())).contains("without asking"));
+    let page = all.text("theirs", 80, &Look::new(Style::off()));
+    assert!(page.contains("without asking") && page.ends_with("To say yes: /plugins approve theirs"), "{page}");
 }

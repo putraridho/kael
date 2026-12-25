@@ -13,7 +13,7 @@ use kael_shared::infrastructure::system_host::SystemHost;
 use crate::render::extension_view as view;
 use crate::repl::skill_host::Skills;
 use crate::repl::plugin_host::Plugins;
-use crate::views::plugin_screen::PluginScreen;
+use crate::views::plugin_screen::{Answer, PluginScreen, Shelf};
 use crate::views::skill_screen::{Door, Leave, SkillScreen};
 use crate::render::look::{menu_top, Look};
 use kael_backend::infrastructure::mcp_project_servers::{self, CodexRules};
@@ -210,32 +210,60 @@ impl Repl {
         Flow::Continue
     }
 
-    /// `/plugins [name or words]`, and `/plugins approve <name>` where there is no full screen to
-    /// say yes on: nothing that was not printed as it is now gets one.
+    /// `/plugins [name or words]`, and `/plugins approve <name>` and `/plugins forget <name>` where
+    /// there is no full screen to do it on.
     fn plugins(&mut self, words: &str) {
         let host = Plugins { dir: self.engine.dir().to_path_buf(), home: self.home.as_deref().map(std::path::PathBuf::from) };
         let shelf = host.shelf();
-        let wanted = words.strip_prefix("approve ").map(str::trim);
+        let (first, name) = words.split_once(char::is_whitespace).map_or((words, ""), |(first, name)| (first, name.trim()));
+        let answer = match first {
+            "approve" => Some(Answer::Yes),
+            "forget" => Some(Answer::TakeBack),
+            _ => None,
+        };
+        let words = if answer.is_some() { name } else { words };
         if self.console.full_screen() {
-            self.console.view(PluginScreen::open(shelf, wanted.unwrap_or(words)).with(Box::new(host)));
+            self.console.view(PluginScreen::open(shelf, words).with(Box::new(host)));
             return self.project_servers_settled();
         }
-        let (lk, width) = (Look::new(self.out_style()), self.console.width());
-        let mut page = shelf.text(wanted.unwrap_or(words), width, &lk);
-        let Some(name) = wanted else { return self.page_out(&page) };
-        let waiting: Vec<&Listed> = shelf.plugins.iter().filter(|plugin| plugin.name.eq_ignore_ascii_case(name) && plugin.can_have_a_yes()).collect();
-        let versions: Vec<String> = waiting.iter().flat_map(|plugin| &plugin.held).filter_map(|held| Some(held.waits.as_ref()?.yes.as_ref()?.version())).collect();
-        if waiting.is_empty() {
-            return self.console.out(&failed(&format!("no plugin called {} waits for your yes", visible(name)), &lk));
+        match answer.filter(|_| !name.is_empty()) {
+            Some(answer) => self.answer_plugin(&host, &shelf, name, answer),
+            None => {
+                let page = shelf.text(words, self.console.width(), &Look::new(self.out_style()));
+                self.page_out(&page);
+            }
         }
-        if !versions.iter().all(|version| self.project_servers.shown.contains(version)) {
+    }
+
+    /// Nothing that was not printed as it is now gets a yes.
+    fn answer_plugin(&mut self, host: &Plugins, shelf: &Shelf, name: &str, answer: Answer) {
+        let lk = Look::new(self.out_style());
+        let named: Vec<&Listed> = shelf.plugins.iter().filter(|plugin| plugin.name.eq_ignore_ascii_case(name)).collect();
+        let can = |plugin: &&&Listed| match answer {
+            Answer::Yes => !plugin.takes_a_yes().is_empty(),
+            Answer::TakeBack => !plugin.given_here().is_empty(),
+        };
+        let wanted: Vec<&Listed> = named.iter().filter(can).copied().collect();
+        if wanted.is_empty() {
+            let name = visible(name);
+            let why = match answer {
+                _ if named.is_empty() => format!("there is no plugin called {name}"),
+                Answer::Yes if named.iter().any(|plugin| plugin.needs_you()) => format!("Kael can't give your yes to {name}: /plugins {name} says why"),
+                Answer::Yes => format!("{name} doesn't wait for your yes"),
+                Answer::TakeBack => format!("{name} has no yes of yours for this project"),
+            };
+            return self.console.out(&failed(&why, &lk));
+        }
+        let versions: Vec<String> = wanted.iter().flat_map(|plugin| plugin.takes_a_yes()).filter_map(|held| Some(held.waits.as_ref()?.yes.as_ref()?.version())).collect();
+        if answer == Answer::Yes && !versions.iter().all(|version| self.project_servers.shown.contains(version)) {
             self.project_servers.shown.extend(versions);
-            page.push_str(&format!("\n{}", lk.faint(&format!("Not on yet: this is what you would say yes to. If you trust it, enter the same line again: /plugins approve {}", visible(name)))));
-            return self.page_out(&page);
+            let page = shelf.text(name, self.console.width(), &lk);
+            let end = lk.faint(&format!("That is what you would say yes to. If you trust it, enter the same line again: /plugins approve {}", visible(name)));
+            return self.page_out(&format!("{page}\n{end}"));
         }
-        for plugin in waiting {
-            let line = host.keep(plugin).unwrap_or_else(|why| failed(&why, &lk));
-            self.console.out(&line);
+        for plugin in wanted {
+            let line = host.take(plugin, answer).line;
+            self.console.out(&line.map_or_else(|why| failed(&why, &lk), |line| done(&line, &lk)));
         }
         self.project_servers_settled();
     }

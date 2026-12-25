@@ -61,9 +61,10 @@ impl ClaudeBackend {
         if let Some(id) = &req.session_id {
             cmd.args(["--resume", id]);
         }
-        let plugins = Holds::of(&req.dir, &req.extra_dirs).claude;
-        let project = mcp_project_servers::for_claude(&req.dir, &req.extra_dirs, req.trust_project_settings, &plugins);
-        let sources = setting_sources(kael_approval::infrastructure::claude_settings_file::claude_may_read_local(&kael_shared::infrastructure::system_host::SystemHost, &req.dir), req.trust_project_settings);
+        let plugins = Holds::of(&req.dir, &req.extra_dirs);
+        let reads_settings = req.trust_project_settings && plugins.unclear.is_empty();
+        let project = mcp_project_servers::for_claude(&req.dir, &req.extra_dirs, reads_settings, &plugins.claude);
+        let sources = setting_sources(kael_approval::infrastructure::claude_settings_file::claude_may_read_local(&kael_shared::infrastructure::system_host::SystemHost, &req.dir), reads_settings);
         cmd.args(["--setting-sources", sources, "--permission-mode", req.mode.claude_flag()]);
         let has_mcp = self.mcp_configs(req.mode).next().is_some();
         if let Some(tools) = self.builtin_tools.arg_for(req.mode, self.questions, has_mcp) {
@@ -73,7 +74,7 @@ impl ClaudeBackend {
             cmd.args(["--effort", effort.name()]);
         }
         let planning = req.mode == Mode::Plan;
-        if let Some(settings) = settings_arg(planning, &project.switched_off, &plugins, self.show_thinking) {
+        if let Some(settings) = settings_arg(planning, &project.switched_off, &plugins.claude, self.show_thinking) {
             cmd.args(["--settings", &settings]);
         }
         if self.asks_host(req.mode) || self.steering || sends_image_blocks(self.provider, req) {

@@ -6,6 +6,8 @@ use std::path::PathBuf;
 
 use super::mcp_list::{Place, Provider};
 
+mod asked;
+mod left_out;
 mod parts;
 mod read;
 #[cfg(test)]
@@ -13,9 +15,10 @@ mod tests;
 mod yes;
 
 pub use parts::{Hook, Other, Parts, Program, Server};
-pub(in crate::infrastructure) use read::in_skills;
-pub use read::{read, Read, Sources};
-pub use yes::{keep, For, Yes, Yeses};
+pub(in crate::infrastructure) use asked::in_skills;
+pub use asked::Sources;
+pub use read::{read, Read};
+pub use yes::{keep, take_back, For, Yes, Yeses};
 
 /// How a plugin stands with a provider.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +49,8 @@ pub enum Why {
     Project,
     /// It runs something else than when the person said yes.
     Changed,
+    /// It takes a yes, and Kael can't read all that it runs.
+    Unclear,
     /// Codex runs its hooks only after a yes.
     Hooks,
     /// Antigravity runs what a project brings, and nothing can hold it back.
@@ -65,6 +70,8 @@ pub struct Held {
     pub provider: Provider,
     pub state: State,
     pub waits: Option<Waits>,
+    /// The person's yes to it as it is.
+    pub given: Option<Yes>,
     /// What the provider calls it: `name@marketplace` where it has one.
     pub id: String,
     /// The marketplace it came from.
@@ -85,13 +92,17 @@ pub struct Files {
 }
 
 impl Held {
+    fn needs_you(&self) -> bool {
+        matches!(self.state, State::NeedsYes(_)) || self.waits.is_some() && self.state != State::Off
+    }
+
     pub fn can_have_a_yes(&self) -> bool {
         self.waits.as_ref().is_some_and(|waits| waits.yes.is_some())
     }
 
     /// Whether Kael keeps it from the provider's turns.
     pub fn is_held_back(&self) -> bool {
-        self.waits.as_ref().is_some_and(|waits| matches!(waits.why, Why::Project | Why::Changed))
+        self.waits.as_ref().is_some_and(|waits| matches!(waits.why, Why::Project | Why::Changed | Why::Unclear))
     }
 }
 
@@ -122,14 +133,21 @@ impl Listed {
         self.held.iter().find(|held| held.provider == provider)
     }
 
-    /// Whether something of it waits for the person. One that they turned off themselves
+    /// Whether something of it waits for the person. One that is off without them being asked
     /// doesn't, though they can still say yes to it.
     pub fn needs_you(&self) -> bool {
-        self.held.iter().any(|held| matches!(held.state, State::NeedsYes(_)) || held.can_have_a_yes() && held.state != State::Off)
+        self.held.iter().any(Held::needs_you)
     }
 
-    /// Whether the person can say yes to it in Kael.
-    pub fn can_have_a_yes(&self) -> bool {
-        self.held.iter().any(Held::can_have_a_yes)
+    /// The copies that a yes in Kael is for: those that wait, or else those that are off.
+    pub fn takes_a_yes(&self) -> Vec<&Held> {
+        let can: Vec<&Held> = self.held.iter().filter(|held| held.can_have_a_yes()).collect();
+        let waiting: Vec<&Held> = can.iter().copied().filter(|held| held.needs_you()).collect();
+        if waiting.is_empty() { can } else { waiting }
+    }
+
+    /// The yeses to it for this project, which can be taken back.
+    pub fn given_here(&self) -> Vec<&Held> {
+        self.held.iter().filter(|held| held.given.as_ref().is_some_and(|yes| yes.given_for == For::ThisProject)).collect()
     }
 }

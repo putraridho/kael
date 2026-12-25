@@ -28,6 +28,10 @@ const LANGUAGE_SERVERS: &str = "language servers";
 const MONITORS: &str = "monitors";
 /// JavaScript that Claude Code runs in its own process.
 const MODULES: &str = "code in Claude";
+/// Commands that the AI can call by their name while the plugin is on.
+const SHELL: &str = "programs for the shell";
+/// Settings of Claude Code's that a plugin brings, like a command for its status line.
+const SETTINGS: &str = "settings";
 
 /// A server or a hook as the plugin's files have it, so that all it runs can be shown: no key of
 /// the person's is there.
@@ -104,7 +108,7 @@ const OTHERS: [(&str, &str, Other); 6] = [
     (".lsp.json", "lspServers", Other { kind: LANGUAGE_SERVERS, by: &[Provider::Claude, Provider::Grok] }),
     ("monitors", "monitors", Other { kind: MONITORS, by: &[Provider::Claude] }),
     ("themes", "themes", Other { kind: "themes", by: &[Provider::Claude] }),
-    ("bin", "bin", Other { kind: "programs for the shell", by: &[Provider::Claude, Provider::Antigravity] }),
+    ("bin", "bin", Other { kind: SHELL, by: &[Provider::Claude, Provider::Antigravity] }),
     (".app.json", "apps", Other { kind: "ChatGPT apps", by: &[Provider::Codex] }),
     ("rules", "rules", Other { kind: "rules", by: &[Provider::Antigravity] }),
 ];
@@ -125,10 +129,14 @@ pub(super) struct Manifest {
 impl Manifest {
     pub fn of(folder: &Path, provider: Provider) -> Self {
         let mut unread = None;
-        let mut read = |file: &str| settings(&within(folder, file)?, false).unwrap_or_else(|_| {
-            unread = Some(file.to_string());
-            None
-        });
+        let mut read = |file: &str| {
+            let is_there = folder.join(file).symlink_metadata().is_ok();
+            let text = within(folder, file).ok_or(()).and_then(|at| settings(&at, false).map_err(drop));
+            text.unwrap_or_else(|()| {
+                unread = unread.take().or(is_there.then(|| file.to_string()));
+                None
+            })
+        };
         let (own, others): (Vec<_>, Vec<_>) = MANIFESTS.iter().partition(|(_, of)| *of == Some(provider) || of.is_none() && provider == Provider::Antigravity);
         let whole = own.iter().chain(&others).find_map(|(file, _)| read(file)).unwrap_or_default();
         Self { unread, ..Self::from(whole) }
@@ -137,6 +145,15 @@ impl Manifest {
     /// The name of the plugin in `folder`: that of the folder where the manifest says none.
     pub fn name_in(&self, folder: &Path) -> String {
         self.name.clone().unwrap_or_else(|| folder.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default())
+    }
+
+    /// That name to the letter; `None` when the manifest can't be read or has something else there.
+    pub fn exact_name(&self, folder: &Path) -> Option<String> {
+        match &self.whole["name"] {
+            _ if self.unread.is_some() => None,
+            Value::Null => Some(folder.file_name()?.to_string_lossy().into_owned()),
+            name => name.as_str().map(str::to_string),
+        }
     }
 
     fn from(whole: Value) -> Self {
@@ -250,7 +267,7 @@ fn declared(folder: &Path, files: &[&str], manifest: &Manifest, key: &str, unrea
     let value = &manifest.whole[key];
     let mut seen = Vec::new();
     let mut found = Vec::new();
-    for (path, optional) in files.iter().map(|file| (*file, true)).chain(paths(value).take(MOST).map(|path| (path, false))) {
+    for (path, optional) in files.iter().map(|file| (*file, true)).chain(paths(value).map(|path| (path, false))) {
         let path = path.trim_start_matches("./");
         let missing = optional && folder.join(path).symlink_metadata().is_err();
         let Some(at) = within(folder, path) else {
@@ -261,7 +278,10 @@ fn declared(folder: &Path, files: &[&str], manifest: &Manifest, key: &str, unrea
             continue;
         }
         if seen.len() == MOST_FILES {
-            unread.push("the rest of its files".into());
+            const REST: &str = "the rest of its files";
+            if !unread.iter().any(|known| known == REST) {
+                unread.push(REST.into());
+            }
             break;
         }
         match settings(&at, false) {
@@ -326,6 +346,13 @@ fn programs(folder: &Path, manifest: &Manifest, hooks: &[(String, Value)], unrea
         let modules = &file["modules"];
         let each = modules.as_array().cloned().unwrap_or_else(|| vec![modules.clone()]);
         found.extend(each.into_iter().filter(|module| !module.is_null()).map(|entry| Program { kind: MODULES, name: "module".into(), entry }));
+    }
+    found.extend(entries(&folder.join("bin")).iter().filter_map(|file| file.file_name()).map(|name| {
+        let name = name.to_string_lossy();
+        Program { kind: SHELL, entry: json!({ "file": format!("bin/{name}") }), name: name.into_owned() }
+    }));
+    for (_, file) in declared(folder, &["settings.json"], &Manifest::default(), SETTINGS, unread) {
+        found.extend(file.as_object().into_iter().flatten().map(|(key, value)| Program { kind: SETTINGS, name: key.clone(), entry: value.clone() }));
     }
     if found.len() > MOST_LISTED {
         found.truncate(MOST_LISTED);
