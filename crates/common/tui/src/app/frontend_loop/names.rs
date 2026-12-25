@@ -28,10 +28,9 @@ pub(super) struct Names {
     asking: Vec<Asking>,
     /// Kael asked, and has an answer: the session takes the name once it is back.
     named: Vec<Repl>,
-    /// The person asked, and there is an answer: whoever stands for the session takes it.
-    answered: Vec<(Repl, Result<String, NoName>)>,
-    /// What these used is still to be counted, by the session once it is back.
-    spent: Vec<Repl>,
+    /// The person asked: the answer, until whoever stands for the session took it or it is not
+    /// wanted any more. What these used is counted by the session once it is back.
+    answered: Vec<(Repl, Answer)>,
 }
 
 impl Names {
@@ -78,9 +77,9 @@ impl Names {
             }
             !unwanted
         });
-        let (unwanted, wanted): (Vec<_>, Vec<_>) = std::mem::take(&mut self.answered).into_iter().partition(|(copy, _)| copy.engine.chat().is(&of));
-        self.answered = wanted;
-        self.spent.extend(unwanted.into_iter().map(|(copy, _)| copy));
+        for (_, answer) in self.answered.iter_mut().filter(|(copy, _)| copy.engine.chat().is(&of)) {
+            *answer = None;
+        }
     }
 
     /// The next copy that has asked, or never.
@@ -96,25 +95,25 @@ impl Names {
         let wanted = self.asking.iter().position(|a| a.task.id() == id).map(|at| self.asking.remove(at)).is_some();
         match asked {
             Some((copy, None)) => self.named.push(copy),
-            Some((copy, Some(answer))) if wanted => self.answered.push((copy, answer)),
-            Some((copy, Some(_))) => self.spent.push(copy),
+            Some((copy, answer)) => self.answered.push((copy, answer.filter(|_| wanted))),
             None => {}
         }
     }
 
     /// Give `to`, the session or the copy that stands in for it, the names the person asked for.
     pub(super) fn give(&mut self, app: &mut App, to: &mut Repl) {
-        for (copy, answer) in self.answered.drain(..) {
-            to.take_asked_name(&copy, answer);
-            app.session_name = to.engine.sessions.name().map(String::from);
-            self.spent.push(copy);
+        for (copy, answer) in &mut self.answered {
+            if let Some(answer) = answer.take() {
+                to.take_asked_name(copy, answer);
+                app.session_name = to.engine.sessions.name().map(String::from);
+            }
         }
     }
 
     /// The session is back: it takes the names that have come, and counts what they used.
     pub(super) fn settle(&mut self, app: &mut App, repl: &mut Repl) {
         self.give(app, repl);
-        for copy in self.spent.drain(..) {
+        for (copy, _) in self.answered.drain(..) {
             repl.engine.take_naming_spend(&copy.engine);
         }
         for copy in self.named.drain(..) {
@@ -138,7 +137,7 @@ impl Names {
     /// Leave no model running. `true` when the person still waited for a name.
     pub(super) async fn end(&mut self) -> bool {
         self.tasks.shutdown().await;
-        !self.answered.is_empty() || self.asking.iter().any(|a| a.by_person)
+        self.answered.iter().any(|(_, answer)| answer.is_some()) || self.asking.iter().any(|a| a.by_person)
     }
 }
 

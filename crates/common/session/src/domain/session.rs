@@ -23,7 +23,9 @@ pub struct Sessions {
     /// compacted conversation is a new session, and its workers still belong to it.
     pub( crate) carries_on: Option<String>,
     /// Part of what this session carries on ran on an uncensored model.
-    pub( crate) uncensored_before: bool }
+    pub( crate) uncensored_before: bool,
+    /// The name was changed here since the session was read or saved.
+    pub( crate) renamed: bool }
 
 fn record_chars(r: &TurnRecord) -> usize {
     char_count(&r.prompt) +
@@ -197,7 +199,7 @@ impl Sessions {
     /// The person names the session (`None` takes the name away, so it is named automatically
     /// again). Whitespace is collapsed.
     pub fn set_name(&mut self, name: Option<&str>) {
-        self.name = name.and_then(|n| SessionName::new(n, NameSource::Person));
+        self.put_name(name.and_then(|n| SessionName::new(n, NameSource::Person)));
     }
 
     /// An automatic name from `source`, kept only if the current name yields to it (see
@@ -207,13 +209,19 @@ impl Sessions {
         if self.name.as_ref().is_some_and(|current| !current.yields_to(source)) {
             return false;
         }
-        self.name = Some(offered);
+        self.put_name(Some(offered));
         true
     }
 
     /// The name another holder of this conversation has.
     pub fn put_name(&mut self, name: Option<SessionName>) {
         self.name = name;
+        self.renamed = true;
+    }
+
+    /// The session is saved under the name it has.
+    pub fn name_saved(&mut self) {
+        self.renamed = false;
     }
 
     /// A name a model wrote because the person asked for one while the session was called `was`.
@@ -227,7 +235,7 @@ impl Sessions {
             self.offer_name(text, NameSource::Generated);
             return NewName::Same;
         }
-        self.name = SessionName::new(text, NameSource::Generated);
+        self.put_name(SessionName::new(text, NameSource::Generated));
         NewName::Taken { was: had }
     }
 

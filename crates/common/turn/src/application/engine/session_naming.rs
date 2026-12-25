@@ -102,7 +102,7 @@ impl Engine {
             }
         }
         let request = naming_request(&self.guards.blank_secrets(&first_message), &self.guards.blank_secrets(&first_answer));
-        let candidates = if self.sessions.ran_uncensored() { Vec::new() } else { self.naming_candidates().unwrap_or_default() };
+        let candidates = if self.sessions.ran_uncensored() { Vec::new() } else { self.naming_candidates().await.unwrap_or_default() };
         if candidates.is_empty() {
             self.save_quietly();
             return Naming::NoModel;
@@ -127,7 +127,7 @@ impl Engine {
         if self.sessions.ran_uncensored() {
             return Err(NoName::Uncensored);
         }
-        let candidates = self.naming_candidates().map_err(NoName::Private)?;
+        let candidates = self.naming_candidates().await.map_err(NoName::Private)?;
         if candidates.is_empty() {
             return Err(NoName::NoModel);
         }
@@ -136,16 +136,14 @@ impl Engine {
     }
 
     /// Give the conversation the `name` that `copy` asked a model for ([`Engine::ask_for_a_name`]),
-    /// in place of any but one the person gave it since the copy was made. An engine that is a copy
-    /// itself saves nothing: the session does once it takes in what was set.
+    /// in place of any but one the person gave it since the copy was made. [`Engine::save_name`] then
+    /// saves it with the conversation that is open here.
     pub fn take_asked_name(&mut self, copy: &Self, name: &str) -> Landed {
         let was = copy.sessions.full_name();
         if !self.chat().is(&copy.chat()) {
             return Landed::Left(self.name_left_session(copy, |left| left.take_asked_name(name, was)));
         }
-        let new = self.sessions.take_asked_name(name, was);
-        let _ = self.save_name();
-        Landed::Here(new)
+        Landed::Here(self.sessions.take_asked_name(name, was))
     }
 
     /// Count what the naming requests of `copy` used.
@@ -184,7 +182,7 @@ impl Engine {
         if !self.sessions.offer_name(name, NameSource::Generated) {
             return None;
         }
-        self.save_quietly();
+        let _ = self.save_name();
         self.sessions.name()
     }
 
@@ -192,22 +190,30 @@ impl Engine {
     /// here. `None` when it is not saved.
     fn name_left_session<T>(&self, copy: &Self, mut rename: impl FnMut(&mut Sessions) -> T) -> Option<T> {
         let mut done = None;
-        let named = self.session_store.name_in(self.persist.as_ref()?, copy.session_file.as_ref()?, &mut |left| done = Some(rename(left)));
+        let named = self.session_store.name_in(self.persist.as_ref()?, copy.chat().file.as_ref()?, &mut |left| done = Some(rename(left)));
         done.filter(|_| named.is_ok())
     }
 
     /// The models that may be asked: usable now, and admitted by the privacy policy for all of the
-    /// chat. `Err` is what the policy says when it alone leaves none.
-    fn naming_candidates(&self) -> Result<Vec<&'static ModelSpec>, String> {
+    /// chat. `Err` is what the policy says when it alone leaves none. A long chat takes seconds to
+    /// check, so whoever quits can stop it between two turns.
+    async fn naming_candidates(&mut self) -> Result<Vec<&'static ModelSpec>, String> {
         let now = (self.now)();
         let usable = self.runtime.usable(now);
         let allow = self.runtime.allow;
-        let chat = self.sessions.whole_text();
-        let turn = TurnFacts { root: &self.dir, prompt: &chat, catch_ups: &[], task: None, attached: &[], pinned: false, attempts: 0 };
-        let verdict = self.guards.verdict(&turn);
-        let ready = naming_candidates(&usable, |spec| allow.permits(spec.billing));
-        let refused = ready.first().and_then(|spec| verdict.denial(spec.provider));
-        let admitted: Vec<_> = ready.into_iter().filter(|spec| verdict.permits(spec.provider)).collect();
+        let mut admitted = naming_candidates(&usable, |spec| allow.permits(spec.billing));
+        let mut refused = None;
+        for text in self.sessions.whole_text() {
+            tokio::task::yield_now().await;
+            let turn = TurnFacts { root: &self.dir, prompt: &text, catch_ups: &[], task: None, attached: &[], pinned: false, attempts: 0 };
+            let verdict = self.guards.verdict(&turn);
+            admitted.retain(|spec| {
+                let denial = verdict.denial(spec.provider);
+                let keep = denial.is_none();
+                refused = refused.take().or(denial);
+                keep
+            });
+        }
         match refused {
             Some(why) if admitted.is_empty() => Err(why),
             _ => Ok(admitted),

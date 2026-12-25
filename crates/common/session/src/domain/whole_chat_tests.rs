@@ -87,7 +87,7 @@ fn the_privacy_rules_see_all_of_it_with_the_tool_calls_and_the_files_edited() {
     let mut edit = turn("second", "two", false);
     edit.shown.call();
     edit.shown.edit(None, "a/long/path/deploy.key", &[], &[]);
-    let text = chat(vec![turn("first", "one", true), edit]).whole_text();
+    let text = chat(vec![turn("first", "one", true), edit]).whole_text().concat();
     for part in ["first", "one", "second", "two", "Read secrets/key.pem", "\na/long/path/deploy.key\n"] {
         assert!(text.contains(part), "{part}");
     }

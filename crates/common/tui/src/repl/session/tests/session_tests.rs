@@ -298,7 +298,7 @@ async fn rename_alone_names_the_session_from_the_chat_and_shows_the_name_it_had(
     run(&mut r, "/rename my work").await;
     r.out.clear();
     run(&mut r, "/rename").await;
-    assert_eq!(r.out.text(), "  naming this session from the whole chat\u{2026}\n\u{2713} this session is now called \u{201c}Parser fix\u{201d} (it was \u{201c}my work\u{201d})\n");
+    assert_eq!(r.out.text(), "  naming this session from what is answered so far\u{2026}\n\u{2713} this session is now called \u{201c}Parser fix\u{201d} (it was \u{201c}my work\u{201d})\n");
     r.out.clear();
     run(&mut r, "/rename").await;
     assert!(r.out.text().ends_with("  \u{201c}Parser fix\u{201d} still fits this session, so the name stays.\n"), "{}", r.out.text());
@@ -325,7 +325,7 @@ async fn rename_alone_keeps_the_name_and_says_why_when_none_comes() {
     r.repl.continued_session();
     r.out.clear();
     run(&mut r, "/rename").await;
-    assert!(r.out.text().contains("This session has no name yet: you compacted the chat and sent no message since"), "{}", r.out.text());
+    assert!(r.out.text().contains("This session has no name yet: nothing is answered since you compacted the chat"), "{}", r.out.text());
 }
 
 #[tokio::test]
@@ -353,4 +353,13 @@ async fn ctrl_c_stops_the_naming_and_the_name_stays() {
     assert_eq!(tokio::time::timeout(Duration::from_secs(10), naming).await.unwrap(), Flow::Continue);
     assert!(r.out.text().ends_with("  Stopped: the name stays as it was.\n"), "{}", r.out.text());
     assert_eq!(r.repl.engine.sessions.name(), Some("my work"));
+}
+
+#[tokio::test]
+async fn a_ctrl_c_from_before_does_not_stop_the_naming() {
+    let mut r = rig("rename-old-press", NAMES_IT);
+    judged_turn(&mut r, "fix the parser").await;
+    let mut old = Presses { pending: vec![Duration::ZERO] };
+    r.repl.handle(crate::command::parse("/rename"), &mut Io { interrupt: &mut old, confirm: None }).await;
+    assert_eq!(r.repl.engine.sessions.name(), Some("Parser fix"), "{}", r.out.text());
 }

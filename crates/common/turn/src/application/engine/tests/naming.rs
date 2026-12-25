@@ -222,6 +222,16 @@ async fn an_asked_name_has_its_secrets_blanked_before_a_cut_and_the_audit_log_na
 
 const RETRY: &str = "printf 'FIN:Retry on timeout\\n'";
 
+fn saved_name(file: &std::path::Path) -> Option<String> {
+    kael_session::infrastructure::session_file::load_moved(file).unwrap().sessions.name().map(String::from)
+}
+
+/// Another Kael names the chat it left, which is open here too.
+fn name_elsewhere(file: &std::path::Path) {
+    use kael_session::infrastructure::{session_db::state_of_key, session_file::name_in};
+    assert!(name_in(&state_of_key(file).unwrap(), file, |s| s.set_name(Some("Elsewhere"))).unwrap());
+}
+
 /// A saved session called "mine" with one answer, and where it is saved.
 async fn saved_rig(name: &str) -> (Repo, StateDir, Rig, PathBuf) {
     let (repo, state) = (Repo::new(name, true), StateDir::new(name));
@@ -249,7 +259,26 @@ async fn an_asked_name_goes_to_its_conversation_and_no_turn_another_kael_saves_t
     assert_eq!((r.engine.sessions.name(), r.engine.sessions.turns()), (Some("Retry on timeout"), 2));
     other.turn("and on", want(TaskType::Feature)).await;
     assert_eq!(other.engine.session_path(), Some(left.as_path()), "one chat, not two in /resume");
+    assert_eq!(saved_name(&left).as_deref(), Some("Retry on timeout"), "the other Kael has not heard of it");
+    other.engine.sessions.set_name(Some("theirs"));
+    other.engine.save_now().unwrap();
+    other.turn("and on", want(TaskType::Feature)).await;
+    assert_eq!(saved_name(&left).as_deref(), Some("theirs"), "one they give there counts");
+    name_elsewhere(&left);
+    other.turn("and on", want(TaskType::Feature)).await;
+    assert_eq!(saved_name(&left).as_deref(), Some("Elsewhere"), "until the chat is named again");
     assert_eq!(r.engine.take_asked_name(&copy, "Retry on timeout"), Landed::Here(NewName::Same), "it is open again");
+}
+
+#[tokio::test]
+async fn a_fork_keeps_the_name_that_another_kael_gives_it() {
+    let (_repo, _state, mut r, first) = saved_rig("asked-fork").await;
+    r.engine.fork(None, Some("mine (fork)")).unwrap();
+    let fork = r.engine.session_path().unwrap().to_path_buf();
+    assert_ne!(fork, first);
+    name_elsewhere(&fork);
+    r.turn("go on", want(TaskType::Feature)).await;
+    assert_eq!(saved_name(&fork).as_deref(), Some("Elsewhere"));
 }
 
 #[tokio::test]
@@ -267,6 +296,7 @@ async fn an_asked_name_that_comes_after_a_compaction_is_saved_before_the_next_me
     let (copy, _) = asks(&r).await;
     r.engine.continue_session();
     assert_eq!(r.engine.take_asked_name(&copy, "Retry on timeout"), Landed::Here(taken("mine")));
+    r.engine.save_name().unwrap();
     assert_eq!(r.engine.sessions.name(), Some("Retry on timeout"));
     r.engine.resume_from(&before).unwrap();
     assert_eq!((r.engine.sessions.name(), r.engine.sessions.turns()), (Some("Retry on timeout"), 1));
@@ -295,8 +325,50 @@ async fn an_asked_name_finds_its_chat_also_when_that_was_saved_apart_from_anothe
     other.engine.resume_from(&first).unwrap();
     other.turn("go on", want(TaskType::Feature)).await;
     r.turn("go on here", want(TaskType::Feature)).await;
-    assert_ne!(r.engine.session_path(), Some(first.as_path()));
-    assert_eq!(r.engine.take_asked_name(&copy, "Retry on timeout"), Landed::Here(taken("mine")));
+    let mine = r.engine.session_path().unwrap().to_path_buf();
+    assert_ne!(mine, first);
+    assert_eq!(r.engine.beside().take_asked_name(&copy, "Retry on timeout"), Landed::Here(taken("mine")));
+    r.engine.resume_from(&first).unwrap();
+    assert_eq!(r.engine.take_asked_name(&copy, "Retry on timeout"), Landed::Left(Some(taken("mine"))));
+    assert_eq!((saved_name(&mine).as_deref(), saved_name(&first).as_deref()), (Some("Retry on timeout"), Some("mine")));
+    r.engine.resume_from(&mine).unwrap();
+    assert_eq!(r.engine.take_asked_name(&copy, "Retry on timeout"), Landed::Here(NewName::Same));
+}
+
+#[tokio::test]
+async fn an_asked_name_reaches_the_compacted_chat_that_was_left_and_not_the_one_before_it() {
+    let (_repo, _state, mut r, before) = saved_rig("asked-compact-left").await;
+    let (copy, _) = asks(&r).await;
+    r.engine.continue_session();
+    r.turn("now the docs", want(TaskType::Feature)).await;
+    let compacted = r.engine.session_path().unwrap().to_path_buf();
+    r.engine.new_session();
+    assert!(matches!(r.engine.take_asked_name(&copy, "Retry on timeout"), Landed::Left(Some(_))));
+    assert_eq!((saved_name(&compacted).as_deref(), saved_name(&before).as_deref()), (Some("Retry on timeout"), Some("mine")));
+}
+
+#[tokio::test]
+async fn a_first_name_that_comes_after_a_compaction_is_saved_before_the_next_message() {
+    let (_repo, _state, mut r, before) = saved_rig("first-compact").await;
+    r.engine.sessions.set_name(None);
+    r.engine.name_from_first_message("add a retry");
+    let mut copy = r.engine.beside();
+    assert_eq!(copy.name_session().await, Naming::Named("Retry on timeout".into()));
+    r.engine.continue_session();
+    assert_eq!(r.engine.take_name(&copy), Some("Retry on timeout"));
+    assert_eq!(saved_name(&before).as_deref(), Some("Retry on timeout"));
+}
+
+#[tokio::test]
+async fn whoever_quits_can_stop_the_privacy_check_before_a_model_is_asked() {
+    let mut r = naming_rig(&[Claude], NAMES_IT);
+    r.turn("fix the parser", want(TaskType::Feature)).await;
+    let mut copy = r.engine.beside();
+    tokio::select! {
+        biased;
+        _ = copy.ask_for_a_name(|| panic!("a model is asked")) => panic!("it ended"),
+        () = std::future::ready(()) => {}
+    }
 }
 
 #[tokio::test]

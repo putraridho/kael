@@ -29,8 +29,9 @@ const SUMMARY_START: &str = "Summary of our conversation so far (made by /compac
 
 impl Sessions {
     /// What was said in the chat, with the tool calls and the files edited: what the privacy rules
-    /// go by, for a file they cover may be named only in a part the model is not shown.
-    pub fn whole_text(&self) -> String {
+    /// go by, for a file they cover may be named only in a part the model is not shown. A tool row
+    /// holds only the start of a long path or command, so a file named only there can be missed.
+    pub fn whole_text(&self) -> Vec<String> {
         let edited = |r: &TurnRecord| r.shown.steps.iter().filter_map(|s| s.edit.as_ref()).map(|e| format!("{}\n", e.path)).collect::<String>();
         self.records().iter().map(|r| format!("{}\n{}\n{}\n{}", r.prompt, r.reply, r.tools.join("\n"), edited(r))).collect()
     }

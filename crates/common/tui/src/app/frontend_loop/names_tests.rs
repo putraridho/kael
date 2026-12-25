@@ -80,6 +80,31 @@ async fn a_name_the_person_gives_meanwhile_wins_also_when_it_is_the_one_they_had
 }
 
 #[tokio::test]
+async fn an_answer_that_was_there_before_the_person_gave_a_name_is_not_taken() {
+    let (mut r, mut app) = session("names-too-late", NAMES_IT).await;
+    let mut names = Names::default();
+    names.rename(&r.repl);
+    while !names.asking[0].task.is_finished() {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    names.given(&r.repl);
+    let ended = names.ended().await;
+    names.take(ended);
+    names.settle(&mut app, &mut r.repl);
+    assert_eq!(r.repl.engine.sessions.name(), Some("my work"));
+}
+
+#[tokio::test]
+async fn a_name_that_cannot_be_saved_is_said() {
+    let (mut r, mut app) = session("names-unsaved", NAMES_IT).await;
+    let mut names = Names::default();
+    asked(&mut names, &r.repl).await;
+    kael_session::infrastructure::session_file::refuse_new_sessions(r.repl.engine.state_dir().unwrap());
+    names.settle(&mut app, &mut r.repl);
+    assert!(r.err.text().contains("could not keep the name for the next session"), "{}", r.out.text());
+}
+
+#[tokio::test]
 async fn a_name_that_comes_while_the_session_may_leave_is_for_the_chat_it_was_asked_in() {
     let (mut r, mut app) = session("names-leaving", NAMES_IT).await;
     let asked_in = r.repl.engine.session_path().unwrap().to_path_buf();
@@ -117,9 +142,9 @@ async fn a_name_that_comes_during_a_turn_is_shown_at_once_and_kept_after_it() {
     assert_eq!(r.repl.engine.sessions.name(), Some("Parser fix"), "saved");
 }
 
-/// Take in what ends beside the session's work until no command and no model runs there.
-async fn all_ended(beside: &mut Beside, app: &mut App) {
-    while !beside.names.tasks.is_empty() || beside.is_setting() {
+/// Take in the next `count` commands and models that end beside the session's work.
+async fn take_ended(beside: &mut Beside, app: &mut App, count: usize) {
+    for _ in 0..count {
         let ended = beside.ended().await;
         beside.take(ended, app, None);
     }
@@ -133,7 +158,7 @@ async fn a_name_that_comes_while_the_session_is_compacted_is_saved_at_once() {
         let mut beside = Beside::default();
         beside.open(&mut r.repl, false);
         beside.run(parse(line));
-        all_ended(&mut beside, &mut app).await;
+        take_ended(&mut beside, &mut app, 1).await;
         assert!(r.out.text().contains(&format!("now called \u{201c}{name}\u{201d}")), "{}", r.out.text());
         r.repl.engine.continue_session();
         assert!(beside.close(&mut r.repl));
@@ -184,16 +209,23 @@ async fn local_only_stops_the_asking_and_says_so_for_each_chat_that_waits() {
 }
 
 #[tokio::test]
+async fn local_only_set_between_turns_stops_the_asking() {
+    let (mut r, mut app) = session("names-private-idle", NAMES_IT).await;
+    let mut beside = Beside::default();
+    beside.names.rename(&r.repl);
+    run(&mut r, "/privacy local-only on").await;
+    beside.take_names(&mut app, &mut r.repl);
+    assert!(beside.names.asking.is_empty() && r.out.text().contains("The name stays \u{201c}my work\u{201d}"), "{}", r.out.text());
+}
+
+#[tokio::test]
 async fn local_only_set_during_a_turn_stops_the_asking() {
     let (mut r, mut app) = session("names-private-turn", &NAMES_IT.replace("printf 'FIN:Parser", "sleep 5; printf 'FIN:Parser")).await;
     let mut beside = Beside::default();
     beside.open(&mut r.repl, false);
     beside.run(parse("/rename"));
     beside.run(parse("/privacy local-only on"));
-    while beside.is_setting() {
-        let ended = beside.ended().await;
-        beside.take(ended, &mut app, None);
-    }
+    take_ended(&mut beside, &mut app, 1).await;
     let o = r.out.text();
     assert!(o.contains("The name stays \u{201c}my work\u{201d}") && !o.contains("Parser fix"), "{o}");
     assert!(beside.names.asking.is_empty());
@@ -206,7 +238,7 @@ async fn a_name_typed_during_a_turn_wins_also_when_it_is_the_one_they_had() {
     beside.open(&mut r.repl, false);
     beside.run(parse("/rename"));
     beside.run(parse("/rename my work"));
-    all_ended(&mut beside, &mut app).await;
+    take_ended(&mut beside, &mut app, 2).await;
     assert!(!r.out.text().contains("Parser fix"), "{}", r.out.text());
 }
 
@@ -225,7 +257,7 @@ async fn a_name_typed_between_turns_wins_also_when_it_is_the_one_they_had() {
     let mut idle = Some((r.repl, Stops(stops)));
     let line = start(&mut idle, &mut beside, "/rename my work", Style::off(), &mut screen, &mut app).unwrap();
     let (mut repl, _, _) = line.await.unwrap();
-    all_ended(&mut beside, &mut app).await;
+    take_ended(&mut beside, &mut app, 1).await;
     assert!(beside.close(&mut repl));
     beside.take_names(&mut app, &mut repl);
     assert_eq!(repl.engine.sessions.name(), Some("my work"));
@@ -243,15 +275,15 @@ async fn a_rename_typed_after_a_command_that_leaves_the_chat_waits_for_the_next_
     let mut beside = Beside::default();
     beside.open(&mut r.repl, false);
     now(&mut app, &mut beside, "/rename for this one");
-    assert!(app.after_stop.is_empty() && beside.is_setting(), "nothing leaves the chat");
-    all_ended(&mut beside, &mut app).await;
+    assert!(app.after_stop.is_empty(), "nothing leaves the chat");
+    take_ended(&mut beside, &mut app, 1).await;
     app.after_stop.extend(["/undo".into(), "/new".into()]);
     for line in ["/rename", "/rename next", "/status"] {
         now(&mut app, &mut beside, line);
     }
     assert_eq!(app.after_stop, ["/undo", "/new", "/rename", "/rename next"]);
     app.after_stop.clear();
-    all_ended(&mut beside, &mut app).await;
+    take_ended(&mut beside, &mut app, 1).await;
     assert!(beside.close(&mut r.repl));
     let mut idle = Some((r.repl, Stops(stops)));
     let line = start(&mut idle, &mut beside, "/new", Style::off(), &mut Screen::new(std::io::stdout(), false), &mut app).unwrap();
@@ -267,4 +299,9 @@ async fn quitting_tells_whether_a_name_was_still_wanted() {
     assert!(!names.end().await);
     names.rename(&r.repl);
     assert!(names.end().await && names.tasks.is_empty());
+    let mut names = Names::default();
+    asked(&mut names, &r.repl).await;
+    assert!(names.end().await, "it came, and nobody has taken it");
+    names.given(&r.repl);
+    assert!(!names.end().await, "they gave their own");
 }

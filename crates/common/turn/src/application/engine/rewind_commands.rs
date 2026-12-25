@@ -211,6 +211,7 @@ impl Engine {
         self.forget_checkpoints();
         if let Some((at, mode)) = copy {
             self.so_far.saved(Some(&at.key));
+            self.sessions.name_saved();
             self.session_file = Some(at.key);
             self.session_rev = Some(at.rev);
             self.saved_mode = mode;

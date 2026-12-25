@@ -8,6 +8,7 @@
 //! The first open imports the JSON files and the marks file the store used to keep, then leaves
 //! them where they are as a backup.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -16,6 +17,7 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
 use crate::domain::saved_session::SavedSession;
 use crate::domain::session::Sessions;
+use crate::domain::session_name::NameSource;
 use crate::domain::session_meta::{Meta, MetaStore};
 use crate::infrastructure::{plan_db, saved_session_wire};
 
@@ -380,28 +382,28 @@ fn to_u64(n: i64) -> u64 {
 /// session). When the stored session has moved on since (another program saved it), the
 /// save goes to `fork_key()` instead, so neither side's turns are lost. The mode the stored
 /// session was left in stays: only [`leave_in`] changes it, for a program that has the session
-/// open too may not have heard of it.
+/// open too may not have heard of it. So does its name, unless this program changed its own.
 pub fn save(conn: &mut Connection, key: &Path, saved: &SavedSession, base: Option<u64>, fork_key: impl Fn(&Connection) -> PathBuf) -> std::io::Result<Written> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(io)?;
-    let stored: Option<i64> = tx
-        .query_row("SELECT rev FROM sessions WHERE key = ?1", params![key_text(key)], |r| r.get(0))
-        .optional()
-        .map_err(io)?;
-    let kept: Option<Mode> = tx
-        .query_row("SELECT json_extract(body, '$.mode') FROM sessions WHERE key = ?1", params![key_text(key)], |r| r.get::<_, Option<String>>(0))
-        .optional()
-        .map_err(io)?
-        .flatten()
-        .and_then(|mode| mode.parse().ok());
-    let written = match (stored.map(to_u64), base) {
+    let left = "SELECT rev, json_extract(body, '$.mode'), json_extract(body, '$.sessions.name'), json_extract(body, '$.sessions.name_source') FROM sessions WHERE key = ?1";
+    let stored: Option<(i64, [Option<String>; 3])> =
+        tx.query_row(left, params![key_text(key)], |r| Ok((r.get(0)?, [r.get(1)?, r.get(2)?, r.get(3)?]))).optional().map_err(io)?;
+    let written = match (stored.as_ref().map(|(rev, _)| to_u64(*rev)), base) {
         (None, _) => Written { key: key.to_path_buf(), rev: 1 },
         (Some(now), Some(read)) if now == read => Written { key: key.to_path_buf(), rev: now + 1 },
         _ => Written { key: fork_key(&tx), rev: 1 },
     };
-    match kept.filter(|mode| written.key == key && saved.mode != Some(*mode)) {
-        Some(mode) => insert(&tx, &written.key, &SavedSession { mode: Some(mode), ..saved.clone() }, written.rev)?,
-        None => insert(&tx, &written.key, saved, written.rev)?,
+    let mut saved = Cow::Borrowed(saved);
+    if let Some((_, [mode, name, source])) = stored.filter(|_| written.key == key) {
+        if let Some(mode) = mode.and_then(|m| m.parse().ok()).filter(|m| saved.mode != Some(*m)) {
+            saved.to_mut().mode = Some(mode);
+        }
+        let (name, source) = (name.as_deref(), source.as_deref().and_then(NameSource::parse));
+        if !saved.sessions.renamed && (saved.sessions.name(), saved.sessions.name_source()) != (name, source) {
+            saved.to_mut().sessions.restore_name(name, source);
+        }
     }
+    insert(&tx, &written.key, &saved, written.rev)?;
     tx.commit().map_err(io)?;
     Ok(written)
 }

@@ -20,6 +20,7 @@ impl Repl {
             return;
         }
         let mut copy = self.beside();
+        io.interrupt.drain();
         let answer = tokio::select! {
             answer = copy.ask_for_a_name() => Some(answer),
             () = io.interrupt.wait() => None,
@@ -51,7 +52,11 @@ impl Repl {
             Err(why) => return self.say_no_name(&copy.engine.chat(), &why),
         };
         let (chat, new) = match self.engine.take_asked_name(&copy.engine, &name) {
-            Landed::Here(new) => ("this session", Some(new)),
+            Landed::Here(new) => {
+                let saving = self.engine.save_name();
+                self.said_if_failed(saving, "the name");
+                ("this session", Some(new))
+            }
             Landed::Left(new) => ("the chat you left", new),
         };
         let name = clean(&name);
@@ -80,14 +85,14 @@ impl Repl {
 }
 
 fn say_naming(console: &Console) {
-    console.out(&format!("  {}", console.out_style().dim("naming this session from the whole chat\u{2026}")));
+    console.out(&format!("  {}", console.out_style().dim("naming this session from what is answered so far\u{2026}")));
 }
 
 /// Why there is no new name, as the end of a sentence.
 fn because(why: &NoName) -> String {
     match why {
         NoName::NothingAnswered => "there is no answer yet to name it from".to_string(),
-        NoName::JustCompacted => "you compacted the chat and sent no message since, so there is nothing yet to name it from".to_string(),
+        NoName::JustCompacted => "nothing is answered since you compacted the chat, so there is nothing yet to name it from".to_string(),
         NoName::Uncensored => "part of the chat ran on an uncensored model, so no other model is asked to name it".to_string(),
         NoName::Private(rule) => format!("the privacy rules keep the chat from the models that write names ({}; see /privacy)", clean(rule)),
         NoName::NoModel => "no model that writes names is ready (see /providers)".to_string(),

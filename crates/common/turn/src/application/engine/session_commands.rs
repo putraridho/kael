@@ -15,7 +15,7 @@ use super::Engine;
 #[derive(Debug, Clone)]
 pub struct Chat {
     opened: u64,
-    file: Option<std::path::PathBuf>,
+    pub(super) file: Option<std::path::PathBuf>,
 }
 
 impl Chat {
@@ -29,6 +29,11 @@ impl Engine {
     /// routing switch and what is known about providers stay.
     pub fn new_session(&mut self) {
         self.opened += 1;
+        self.so_far.leave();
+        self.start_over();
+    }
+
+    fn start_over(&mut self) {
         self.compacted_from = None;
         self.sessions.reset();
         self.routing = RoutingState::default();
@@ -50,16 +55,16 @@ impl Engine {
 
     /// `/compact`: a new session that carries on the running conversation, workers included.
     pub fn continue_session(&mut self) {
-        let (opened, lifted) = (self.opened, std::mem::take(&mut self.lifted));
+        let lifted = std::mem::take(&mut self.lifted);
         let sessions = self.sessions.compacted(self.conversation_key());
         let from = self.session_file.take().or(self.compacted_from.take());
-        self.new_session();
-        (self.opened, self.lifted, self.sessions, self.compacted_from) = (opened, lifted, sessions, from);
+        self.start_over();
+        (self.lifted, self.sessions, self.compacted_from) = (lifted, sessions, from);
     }
 
-    /// The conversation that is open.
+    /// The conversation that is open; on a copy, the one it was made of, where that was saved last.
     pub fn chat(&self) -> Chat {
-        Chat { opened: self.opened, file: self.session_file.clone() }
+        Chat { opened: self.opened, file: self.so_far.saved_at().or(self.session_file.clone()) }
     }
 
     /// Point a test engine at a state folder after it was built.
@@ -132,6 +137,7 @@ impl Engine {
             self.sessions.carry_on(conversation);
         }
         self.so_far.saved(Some(&at.key));
+        self.sessions.name_saved();
         self.compacted_from = None;
         self.session_file = Some(at.key);
         self.session_rev = Some(at.rev);
@@ -242,6 +248,7 @@ impl Engine {
             self.save_mode();
         }
         self.opened += 1;
+        self.so_far.leave();
         self.compacted_from = None;
         self.session_rev = self.session_store.revision(&path);
         self.conversation_ms = path.file_stem().and_then(|s| s.to_str()?.split('-').next()?.parse().ok());
