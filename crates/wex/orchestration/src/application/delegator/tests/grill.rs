@@ -497,3 +497,42 @@ async fn partial_unclear_reviewer_in_parallel_round_never_auto_merges() {
     let res = g.r.d.delegate(brief("add paging")).await;
     assert!(matches!(res.landing, Landing::Review(ReviewReason::Grill(_))), "unclear reviewer must block auto-merge: {:?}", res.landing);
 }
+
+#[tokio::test]
+async fn opencode_go_never_grills_whatever_the_work_is() {
+    use ProviderId::OpenCodeGo;
+    let g = grilling(&[Claude, OpenCodeGo], &[ACCEPT]);
+    g.r.d.delegate(brief("add paging")).await;
+    assert!(g.prompts().iter().filter(|p| p.1.contains("You are grilling")).all(|p| p.0 == Claude) && g.prompts().len() > 1, "{:?}", g.prompts());
+    let alone = grilling(&[OpenCodeGo], &[ACCEPT]);
+    let res = alone.r.d.delegate(brief("add paging")).await;
+    assert!(matches!(res.landing, Landing::Review(ReviewReason::Grill(_))) && alone.prompts().len() == 1, "{:?} {:?}", res.landing, alone.prompts());
+}
+
+#[tokio::test]
+async fn a_go_builder_is_not_sent_the_security_holes_a_reviewer_found() {
+    use ProviderId::OpenCodeGo;
+    const HOLE: &str = "printf 'FIN:PROBLEM: a.rs:1 - SQL injection in the search\\\\nVERDICT: REJECT\\n'";
+    for (review, sent) in [(HOLE, false), (REJECT, true)] {
+        let g = grilling(&[Codex, OpenCodeGo], &[review, ACCEPT]);
+        let res = g.r.d.delegate(brief("add paging")).await;
+        let prompts = g.prompts();
+        assert_eq!((prompts[0].0, prompts[1].0, prompts.len() > 2), (OpenCodeGo, Codex, sent), "{prompts:?}");
+        let text = res.render();
+        let told = "\"injection\" in it reads as security work, which opencode-go never gets";
+        assert_eq!(matches!(res.landing, Landing::Review(_)) && text.contains(told) && text.contains("SQL injection in the search"), !sent, "{text}");
+    }
+}
+
+#[tokio::test]
+async fn work_told_about_security_while_it_ran_is_not_grilled_by_opencode_go() {
+    use ProviderId::OpenCodeGo;
+    let mut g = grilling(&[Claude, OpenCodeGo], &[REJECT, ACCEPT]);
+    let pilot = Arc::new(FakePilot::default());
+    pilot.queued.lock().unwrap().push_back(PilotMessage::Say("now check the login code for security vulnerabilities".into()));
+    g.r.d = g.r.d.with_pilot(pilot);
+    g.r.d.delegate(brief("add paging")).await;
+    let prompts = g.prompts();
+    assert!(prompts.iter().any(|p| p.0 == Claude && p.1.contains("security vulnerabilities")), "{prompts:?}");
+    assert!(prompts.iter().all(|p| p.0 != OpenCodeGo), "{prompts:?}");
+}

@@ -20,6 +20,7 @@ use serde_json::Value;
 use kael_backend::{ProviderId, TurnError, TurnOutcome};
 use kael_catalog::domain::model_table::{every_model_of, ModelSpec, TaskType};
 
+use kael_judgment::domain::security::kept_from_worker;
 use kael_shared::domain::secrets::redact;
 
 use crate::application::ports::{AttemptLog, GrillDesk};
@@ -349,6 +350,9 @@ impl Delegator {
                 }
             }
             let from = reviewer.as_ref().map(|r| r.id.clone()).or_else(|| (!tally.last_reviewer_id.is_empty()).then(|| tally.last_reviewer_id.clone())).unwrap_or_else(|| tally.reviewer.clone());
+            if let Some(why) = kept_from_worker(built.spec.provider, &sent_back(&review)) {
+                return handed_over(&tally, format!("what was found was not sent to the builder ({why}); {}", tally.still_wrong()));
+            }
             self.note_words(&built.id, &from, "found", &sent_back(&review));
             let mail = self.pass_on(&from, &built.id, sent_back(&review)).await;
             let words = take_said(said);
@@ -380,7 +384,7 @@ impl Delegator {
         }
         let step = |s: WorkerStep| self.note_step(&built.id, s);
         let mut held = lock(said);
-        match self.steer(sent, &self.worktrees.repo(), built.spec, &Answers::default(), &step, &mut held) {
+        match self.steer(sent, (&built.id, built.spec), &self.worktrees.repo(), &Answers::default(), &step, &mut held) {
             Some(Leg::Stop) => {
                 step(WorkerStep::Note("you stopped it".into()));
                 true
@@ -452,7 +456,7 @@ impl Delegator {
         }
     }
 
-    async fn tell(&self, news: String) {
+    pub(super) async fn tell(&self, news: String) {
         if let Some((desk, conversation)) = self.front() {
             let _ = Self::off_thread(move || desk.tell(&conversation, &news)).await;
         }
@@ -877,14 +881,15 @@ impl Delegator {
     /// Take a reviewer for `built`: on another provider when one can serve, else another model of
     /// the builder's, else the builder's own model afresh. Reviewing is never below the tier that
     /// writes code, and what bars a provider from the work bars it here too. `replaced` others
-    /// failed at it before: a paid provider may be kept from taking over.
+    /// failed at it before: a paid provider may be kept from taking over. OpenCode Go reviews
+    /// nobody's work: every reviewer is asked to look for security holes.
     fn seat_reviewer(&self, req: &DelegateRequest, signals: &BriefSignals, excluded: &HashSet<(ProviderId, String)>, built: &Built, prompt: &str, replaced: u32) -> Result<Reviewer<'_>, String> {
         let screen = self.policy.screen(&self.worktrees.repo(), prompt, &req.brief);
         if screen.permitted.is_empty() {
             return Err(format!("{NOBODY}{}", screen.refusal));
         }
         let mut barred = excluded.clone();
-        for p in kael_shared::ALL_PROVIDERS.into_iter().filter(|p| !screen.permitted.contains(p)) {
+        for p in kael_shared::ALL_PROVIDERS.into_iter().filter(|p| *p == ProviderId::OpenCodeGo || !screen.permitted.contains(p)) {
             barred.extend(every_model_of(p));
         }
         let task = if worker_task(signals) == TaskType::Security { TaskType::Security } else { TaskType::Review };
@@ -909,6 +914,7 @@ impl Delegator {
             pilot.finish(&reviewer.id);
         }
         self.take(&reviewer.id).await;
+        lock(&self.kept_back).remove(&reviewer.id);
         reviewer.seat.disarm();
     }
 

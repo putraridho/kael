@@ -1,6 +1,6 @@
 //! Picking a worker model for a brief. Pure: by default, the only inputs are Jev's signals
 //! and the live view of what is usable, enforcing hard safety rules (never Top tier, never
-//! Fable/Astra/Carbon, security work never to DeepSeek/Grok, code-writing work never below
+//! Fable/Astra/Carbon, security work never to DeepSeek, Grok or OpenCode Go, code-writing work never below
 //! Everyday). The planner never names the worker's provider or model: no client picks its own.
 
 use kael_backend::ProviderId;
@@ -35,10 +35,14 @@ pub struct NoWorker {
 
 impl std::fmt::Display for NoWorker {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let security = if self.task == TaskType::Security { " (security work never goes to deepseek, grok or opencode-go)" } else { "" };
+        let barred = match self.task {
+            TaskType::Security => " (security work never goes to deepseek, grok or opencode-go)",
+            TaskType::Review => " (opencode-go reviews no other model's work)",
+            _ => "",
+        };
         write!(
             f,
-            "no usable worker model for {} work at {:?} tier or above{security}; workers are never top-tier models. \
+            "no usable worker model for {} work at {:?} tier or above{barred}; workers are never top-tier models. \
              Do this piece yourself.",
             self.task, self.floor
         )
@@ -61,10 +65,10 @@ pub struct WorkerView<'a> {
 }
 
 /// Models Jev's chain for the task lists that may be workers, then every other eligible
-/// model, strongest tier first. The tail is only used when the chain has no usable
+/// model, strongest tier first. OpenCode Go is nobody's second opinion, so it gets no review. The tail is only used when the chain has no usable
 /// worker (the Security and Review chains are all Top tier).
 fn candidate_lists(task: TaskType, floor: Tier, overrides: &Overrides) -> [Vec<&'static ModelSpec>; 2] {
-    let ok = |s: &&'static ModelSpec| worker_eligible(s, floor) && allowed_for(task, s);
+    let ok = |s: &&'static ModelSpec| worker_eligible(s, floor) && allowed_for(task, s) && !(task == TaskType::Review && s.provider == ProviderId::OpenCodeGo);
     let chain: Vec<_> = chain_with(task, false, overrides).into_iter().filter(ok).collect();
     let mut rest: Vec<_> = models().iter().filter(ok).collect();
     rest.sort_by_key(|s| std::cmp::Reverse(s.tier));
@@ -209,6 +213,15 @@ mod tests {
         assert_eq!(world.pick(&brief).unwrap().provider, Claude, "the chain's first keeps its place");
         world.live.insert(Claude, 3);
         assert_eq!(world.pick(&brief).unwrap().provider, ProviderId::OpenCodeGo);
+    }
+
+    #[test]
+    fn opencode_go_gets_no_review_of_anothers_work_and_the_refusal_says_so() {
+        let review = BriefSignals::editing(TaskType::Review);
+        let refused = World::new(&[ProviderId::OpenCodeGo]).pick(&review).unwrap_err().to_string();
+        assert!(refused.contains("opencode-go reviews no other model's work"), "{refused}");
+        assert_eq!(World::new(&[ProviderId::OpenCodeGo, Grok]).pick(&review).unwrap().provider, Grok);
+        assert_eq!(World::new(&[ProviderId::OpenCodeGo]).pick(&BriefSignals::editing(TaskType::HardDebug)).unwrap().provider, ProviderId::OpenCodeGo);
     }
 
     #[test]

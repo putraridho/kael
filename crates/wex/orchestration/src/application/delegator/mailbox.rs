@@ -10,6 +10,8 @@ use std::sync::Arc;
 
 use kael_backend::{Approver, Backend, Decision, ElicitationAnswer, ElicitationRequest, McpAttachment, PermissionRequest, ProviderId, Questioner};
 
+use kael_judgment::domain::security::kept_from_worker;
+
 use crate::application::ports::{BoxFut, Mailbox, MailboxApi};
 use crate::domain::worker_mailbox::{inbox_text, Envelope, PLANNER};
 
@@ -124,6 +126,10 @@ impl Delegator {
 
     async fn send_message(&self, me: String, to: String, text: String) -> Result<String, String> {
         let known: Vec<String> = lock(&self.live).keys().cloned().collect();
+        let reader = lock(&self.live).get(&to).map(|w| w.provider);
+        if let Some(why) = reader.and_then(|p| kept_from_worker(p, &text)) {
+            return Err(format!("not sent ({why}): see to it without {to}"));
+        }
         let message = Envelope { from: me, to: to.clone(), text, sent_ms: (self.now)(), grilling: false };
         self.with_mail(move |mail| mail.send(&message, &known)).await?.map_err(|refused| refused.reason())?;
         let reminder = if to == PLANNER { "" } else { " A change to a shared interface, a name or the scope of a piece must also go to `planner`." };

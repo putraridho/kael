@@ -13,12 +13,13 @@ use serde_json::Value;
 
 use kael_backend::{self as backend, Approver, Effort, Event, ProviderId, Steering, TurnError, TurnOutcome};
 use kael_catalog::domain::model_table::ModelSpec;
-use kael_judgment::domain::local_judge::is_security_work;
+use kael_judgment::domain::security::kept_from_worker;
 use crate::domain::brief_signals::{worker_task, BriefSignals};
 use crate::domain::delegation::{DelegateRequest, DelegateResult, Landing, ReviewReason};
 use crate::domain::grilling::GrillMode;
 use crate::domain::file_patch::{split_patch, truncate_report, FileDiff, FileStat, MAX_SUMMARY_CHARS};
 use crate::domain::worker_prompt::{plan_mode_enforced, worker_prompt_with};
+use crate::domain::worker::short_name;
 use crate::domain::worker_part::Part;
 use crate::domain::worker_pilot::{continue_prompt, restart_prompt, tool_denied_recovery_prompt, PilotMessage};
 use crate::domain::worker_step::WorkerStep;
@@ -162,7 +163,7 @@ impl Delegator {
                     loop {
                         tokio::select! {
                             result = &mut turn => {
-                                let asked = self.steer(look().await, &repo, spec, &answers, &step, &mut held);
+                                let asked = self.steer(look().await, (id, spec), &repo, &answers, &step, &mut held);
                                 let mut left: Vec<String> = lock(&unsteered).drain(..).collect();
                                 left.append(&mut held);
                                 break match asked {
@@ -178,7 +179,7 @@ impl Delegator {
                             }
                             () = tokio::time::sleep(LOOK_EVERY) => {
                                 let before = held.len();
-                                let asked = self.steer(look().await, &repo, spec, &answers, &step, &mut held);
+                                let asked = self.steer(look().await, (id, spec), &repo, &answers, &step, &mut held);
                                 if held.len() > before {
                                     last_said = Instant::now();
                                 }
@@ -240,13 +241,14 @@ impl Delegator {
     /// What the person sent the worker since the last look, acted on: answers handed to the
     /// question that waits, messages screened and added to `held` (the run loop passes them
     /// into a steerable run, or restarts with them), and a stop or a restart returned. A stop
-    /// wins over a restart sent with it. A message that is held back is only noted: what the person
-    /// wrote is told again to a worker that starts over.
+    /// wins over a restart sent with it. A message that is held back is noted, not told as the
+    /// person's: that is told again to a worker that starts over. The result says that it was
+    /// ([`Delegator::kept_back`]).
     pub(super) fn steer(
         &self,
         sent: Vec<PilotMessage>,
+        (id, spec): (&str, &'static ModelSpec),
         repo: &Path,
-        spec: &'static ModelSpec,
         answers: &Answers,
         step: &dyn Fn(WorkerStep),
         held: &mut Vec<String>,
@@ -259,8 +261,8 @@ impl Delegator {
                 }
                 PilotMessage::Say(text) => {
                     let screen = self.policy.screen(repo, &text, &text);
-                    let why = if spec.provider == ProviderId::OpenCodeGo && is_security_work(&text) {
-                        "this looks like security work, which opencode-go never gets".to_string()
+                    let why = if let Some(why) = kept_from_worker(spec.provider, &text) {
+                        why
                     } else if screen.permitted.contains(&spec.provider) {
                         step(WorkerStep::You(text.clone()));
                         held.push(text);
@@ -270,7 +272,8 @@ impl Delegator {
                     } else {
                         screen.refusal
                     };
-                    step(WorkerStep::Note(format!("not sent, {why}: {text}")));
+                    step(WorkerStep::Note(format!("not sent ({why}): {text}")));
+                    lock(&self.kept_back).entry(id.to_string()).or_default().push(why);
                 }
                 PilotMessage::Stop => end = Some(Leg::Stop),
                 PilotMessage::Restart => {
@@ -281,6 +284,15 @@ impl Delegator {
             }
         }
         end
+    }
+
+    /// Why messages of the person's did not reach worker `id`, taken; the person is told.
+    pub(super) async fn kept_back(&self, id: &str) -> Vec<String> {
+        let kept = lock(&self.kept_back).remove(id).unwrap_or_default();
+        for why in &kept {
+            self.tell(format!("{} did not get a message of yours ({why}). Say it here if you still want it.", short_name(id))).await;
+        }
+        kept
     }
 
     pub(super) fn log_attempt(&self, a: &AttemptLog) {
@@ -307,8 +319,11 @@ impl Delegator {
             .map_err(|e| AttemptOutcome::Stop(e.to_string()))?;
         self.step_given(req.step.as_deref(), &id).await;
         let reservation = Reservation::new(self, &id);
-        let out = self.run_attempt(req, signals, jev, excluded, spec, id, &reservation, (attempt, part)).await;
+        let out = self.run_attempt(req, signals, jev, excluded, spec, id.clone(), &reservation, (attempt, part)).await;
         reservation.disarm();
+        if matches!(out, Err(AttemptOutcome::Stop(_))) {
+            lock(&self.kept_back).remove(&id);
+        }
         out
     }
 
@@ -408,6 +423,7 @@ impl Delegator {
             retries: vec![],
             took_over: None,
             grilled: None,
+            kept_back: vec![],
             landing,
         };
         if in_place {
