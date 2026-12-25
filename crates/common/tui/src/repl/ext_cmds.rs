@@ -54,7 +54,7 @@ fn settings_picker(mode: &str, model: &str, routing: bool, orchestrate: bool, gr
         ("Permissions and privacy", "Permission profiles", "Choose a permission profile".into(), "/profile"),
         ("Permissions and privacy", "Permission rules", "Review allowed tools and folders".into(), "/permissions"),
         ("Permissions and privacy", "Privacy", "Privacy rules and local-only mode".into(), "/privacy"),
-        ("Project and connections", "Instructions", "Edit project instructions".into(), "/memory"),
+        ("Project and connections", "Instructions", "Edit project instructions".into(), "/init edit"),
         ("Project and connections", "Hooks", "Review project hooks".into(), "/hooks"),
         ("Project and connections", "MCP servers", "Manage connections".into(), "/mcp"),
         ("Project and connections", "Skills", "Browse and manage skills".into(), "/skill"),

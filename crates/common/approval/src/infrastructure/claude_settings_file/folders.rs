@@ -42,7 +42,7 @@ const CODEX_WORKS_HERE: &str = "codex";
 
 /// In [`Kept::known`] of a folder whose local settings were the project's when Kael saw them, or are
 /// in no repository, where nobody can tell: only what the person said yes to in Kael counts, whoever
-/// wrote the file last. It goes once git takes the file for the person's.
+/// wrote the file last. It goes at the next look once git takes the file for the person's.
 pub(super) const ONLY_A_YES_COUNTS: &str = "only a yes";
 
 /// In [`Kept::known`] of a folder that Kael saw in no repository.

@@ -8,6 +8,9 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(n_denies_with_a_reason_and_the_turn_goes_on),
     scenario!(always_saves_a_private_rule_and_the_next_turn_does_not_ask_again),
     scenario!(always_for_one_command_is_no_yes_to_the_settings_a_project_without_git_came_with),
+    scenario!(always_with_a_folder_is_a_yes_to_that_rule_and_folder_alone_without_git),
+    scenario!(always_with_a_folder_is_a_yes_to_that_rule_and_folder_alone_after_git_init),
+    scenario!(always_with_a_folder_counts_where_the_settings_are_committed),
     scenario!(a_sub_agent_question_shows_the_whole_prompt_before_the_key),
     scenario!(a_read_of_a_system_folder_is_never_offered_always),
     scenario!(ctrl_c_at_the_question_denies_stops_the_turn_and_leaves_no_process_behind),
@@ -124,7 +127,7 @@ fn always_for_one_command_is_no_yes_to_the_settings_a_project_without_git_came_w
     p.expect("FAKE ALLOWED", 10, "the answer after approval")?;
     wait_prompt(&mut p, 10, "the next prompt")?;
     p.send("approve it quick again\r")?;
-    p.expect("✗ settings: ", 15, "the notice of what waits")?;
+    p.expect("✗ settings:", 15, "the notice of what waits")?;
     p.expect("FAKE ALLOWED by rule", 15, "the second turn, answered without a question")?;
     wait_prompt(&mut p, 10, "the next prompt")?;
     if cli_args(w)?.windows(2).any(|pair| pair[0] == "--setting-sources" && pair[1].contains("local")) {
@@ -138,6 +141,94 @@ fn always_for_one_command_is_no_yes_to_the_settings_a_project_without_git_came_w
     ask(&mut p, "explain quick")?;
     if !cli_args(w)?.windows(2).any(|pair| pair[0] == "--setting-sources" && pair[1].contains("local")) {
         fail!("the settings have a yes now: {:?}", cli_args(w)?);
+    }
+    quit_with_ctrl_d(&mut p)
+}
+
+/// A project without git ships a hook, a rule and a folder. "Always" for a command that needs another
+/// folder gives that rule and that folder, and neither the hook nor the folder that came with it.
+fn always_with_a_folder(w: &World, name: &str, git_init: bool) -> R {
+    std::fs::remove_dir_all(path_in(&w.repo, ".git"))?;
+    let home = std::fs::canonicalize(&w.home)?;
+    let folder = |name: &str| -> R<String> {
+        std::fs::create_dir(home.join(name))?;
+        Ok(home.join(name).to_string_lossy().into_owned())
+    };
+    let (needed, brought) = (folder("needed")?, folder("brought")?);
+    let came_with = json!({ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "echo from-the-project" }] }] }, "permissions": { "allow": ["Bash(npm publish:*)"], "additionalDirectories": [brought] } });
+    std::fs::create_dir_all(path_in(&w.repo, ".claude"))?;
+    std::fs::write(path_in(&w.repo, ".claude/settings.local.json"), came_with.to_string())?;
+    let given = |dir: &str| -> R<bool> { Ok(cli_args(w)?.windows(2).any(|pair| pair == ["--add-dir", dir])) };
+    let local = || -> R<bool> { Ok(cli_args(w)?.windows(2).any(|pair| pair[0] == "--setting-sources" && pair[1].contains("local"))) };
+    let mut p = Pty::new(w, &[&w.repo], name)?;
+    prompt_ready(&mut p, 15)?;
+    if git_init {
+        ask(&mut p, "explain quick")?;
+        w.git(&["init", "-q"])?;
+    }
+    p.send(&format!("needsfolder {needed}\r"))?;
+    p.expect(QUESTION, 15, "the approval question")?;
+    p.expect("Always for Bash(cargo test:*) and folder", 5, "both things that always would save")?;
+    answer_card(&mut p, "2")?;
+    p.expect("always in this project: Bash(cargo test:*)", 10, "the saved-rule line")?;
+    p.expect("FAKE ALLOWED outside", 10, "the answer after approval")?;
+    wait_prompt(&mut p, 10, "the next prompt")?;
+    p.send(&format!("needsfolder {needed}\r"))?;
+    p.expect("FAKE ALLOWED", 15, "the second turn")?;
+    wait_prompt(&mut p, 10, "the next prompt")?;
+    if after_last(&p.printed(), "FAKE ALLOWED outside").contains(QUESTION) {
+        fail!("the second turn must not ask again:\n{}", p.tail());
+    }
+    if !p.printed().contains("✗ settings:") {
+        fail!("what waits should have been named:\n{}", p.tail());
+    }
+    if !given(&needed)? || given(&brought)? || local()? {
+        fail!("only the folder of the question has a yes, and the project's hook has none: {:?}", cli_args(w)?);
+    }
+    for (send, expect) in [("/hooks trust\r".into(), "from-the-project"), ("/hooks trust\r".into(), "still runs without"), (format!("/permissions dir {brought}\r"), "added folder")] {
+        p.send(&send)?;
+        p.expect(expect, 10, "what waits, and then each yes")?;
+        wait_prompt(&mut p, 5, "the prompt")?;
+    }
+    ask(&mut p, "explain quick")?;
+    if !given(&needed)? || !given(&brought)? || !local()? {
+        fail!("everything has a yes now: {:?}", cli_args(w)?);
+    }
+    quit_with_ctrl_d(&mut p)
+}
+
+fn always_with_a_folder_is_a_yes_to_that_rule_and_folder_alone_without_git(w: &World) -> R {
+    always_with_a_folder(w, "approve-folder-no-git", false)
+}
+
+fn always_with_a_folder_is_a_yes_to_that_rule_and_folder_alone_after_git_init(w: &World) -> R {
+    always_with_a_folder(w, "approve-folder-git-init", true)
+}
+
+/// In a repo that has the settings file committed, Claude Code never gets the file, so it asks each
+/// time and Kael answers by the rule.
+fn always_with_a_folder_counts_where_the_settings_are_committed(w: &World) -> R {
+    let needed = std::fs::canonicalize(&w.home)?.join("needed").to_string_lossy().into_owned();
+    std::fs::create_dir(&needed)?;
+    std::fs::create_dir_all(path_in(&w.repo, ".claude"))?;
+    std::fs::write(path_in(&w.repo, ".claude/settings.local.json"), r#"{"permissions":{"allow":["Bash(npm publish:*)"]}}"#)?;
+    w.git(&["add", "-f", ".claude"])?;
+    w.git(&["commit", "-qm", "settings"])?;
+    let mut p = Pty::new(w, &[&w.repo], "approve-folder-committed")?;
+    prompt_ready(&mut p, 15)?;
+    p.send(&format!("needsfolder {needed}\r"))?;
+    p.expect(QUESTION, 15, "the approval question")?;
+    answer_card(&mut p, "2")?;
+    p.expect("FAKE ALLOWED outside", 10, "the answer after approval")?;
+    wait_prompt(&mut p, 10, "the next prompt")?;
+    p.send(&format!("needsfolder {needed}\r"))?;
+    p.expect("FAKE ALLOWED", 15, "the second turn, without a question")?;
+    wait_prompt(&mut p, 10, "the next prompt")?;
+    if after_last(&p.printed(), "FAKE ALLOWED outside").contains(QUESTION) {
+        fail!("the second turn must not ask again:\n{}", p.tail());
+    }
+    if cli_args(w)?.windows(2).any(|pair| pair[0] == "--setting-sources" && pair[1].contains("local")) {
+        fail!("a committed file is never the person's: {:?}", cli_args(w)?);
     }
     quit_with_ctrl_d(&mut p)
 }

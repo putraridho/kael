@@ -4,11 +4,21 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
-- **"Always allow" says yes to that one rule only.** This is about a project without git, such as an unpacked zip, that comes with its own `.claude/settings.local.json`. A yes that Kael saved there could count for more than the rule it named. Now everything else in the file waits: Kael says so on your next message, `/hooks` shows what waits, `/hooks trust` says yes to it, and `/permissions dir <folder>` to a folder. Until then Claude Code runs without the file, and Kael goes by the rules you approved.
-  - If you used "always allow" in such a folder before, Kael asks about the whole file once, also about rules of your own, since it can't tell them from what came with the project.
-  - What Kael saw in a folder without git, or in a committed file, goes on waiting after `git init`, or once the file is no longer committed.
+- **"Always allow" says yes only to what it names.** This is about a project without git, such as an unpacked zip, that comes with its own `.claude/settings.local.json`. A yes that Kael saved there could count for more than that. Now everything else in the file waits: Kael says so on your next message, `/hooks` shows what waits, `/hooks trust` says yes to it, and `/permissions dir <folder>` to a folder. Until then Claude Code runs without the file, and Kael goes by the rules you approved.
+  - Where you used "always allow" in such a folder before and it still has no git, Kael asks about the whole file once, also about rules of your own, since it can't tell them from what came with the project.
+  - What waits goes on waiting after `git init`. The same goes for a committed file once it is no longer committed.
   - "Always allow" now also counts for Kael's own questions in a repo that has the file committed. Before, Kael saved the rule there and asked again.
-  - `/permissions` shows which saved rules are not in use.
+  - `/permissions` shows which saved rules are not in use, and `/hooks` shows a hook whole when more than its command says what it runs.
+- **`/init` now also edits the project's instructions, and takes the place of `/memory`.** Where there is an `AGENTS.md`, `CLAUDE.md` or `GEMINI.md`, `/init` asks first: open the file in your editor, or have the AI update them. Before, it went to the AI at once. Where there are none, the AI writes them, as before. `/init edit` and `/init update` skip the question.
+  - In a subfolder of a git repository, instructions in a folder above count too. You can edit that file, or have the AI write new ones for the subfolder. The AI is told to leave the file above alone.
+  - `/memory` is no longer in the menu or `/help`. Typed, it still opens the instructions in your editor: the nearest ones, so in a subfolder without its own that is the file above.
+  - Where there is no full screen, as in a pipe, `/init` prints the two commands instead of asking. A script that pipes its lines into Kael and wants the AI to update existing instructions needs `/init update`. An `/init` that waited for an answer to end prints them too.
+  - After you edit, Kael says when Claude does not read the file yet: Claude reads a project's instructions only after `/hooks trust`. That was so before, too, but `/memory` said that every model reads it.
+  - In plan mode, Kael no longer writes `.kael/checks` for `/init`.
+- **`/rename` alone names the chat for you.** A small model gets the chat (of a long one, the first message and the newest part), goes by what it is about now, and writes a new name. It also works while an answer is running, and then goes by what is answered so far, not by the message being answered. The old name is shown next to the new one, so you can type yours back with `/rename <name>`. If no name comes, one line says why, also when you quit before it is there. Before, `/rename` alone only showed the current name.
+- **Your privacy rules go by all messages, answers and edited files of a chat before Kael asks a model for its name**, also for the first name it gives by itself: a chat that the rules keep from a model is not sent to it, and secrets are blanked in the whole text first. Kael keeps only the start of a long file path that a model read or used in a shell command, so the rules can miss such a file. A chat that had answers from an uncensored model still counts as one after `/compact`, also once it is exported and imported.
+- **A name that comes during or right after `/compact` is saved at once**, whether you typed it, asked for it, or Kael gave it by itself. Before, it was lost if you quit before your next message.
+- **`/rename` typed after `/new`, `/clear`, `/resume` or `/fork` while a turn is still stopping names the next chat**, not the one you are leaving.
 
 ## 1.71.0
 

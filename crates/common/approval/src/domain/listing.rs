@@ -64,12 +64,15 @@ pub struct NewSettings {
     pub lines: Vec<(String, String)>,
     /// How Kael remembers it.
     pub marks: Vec<String>,
+    /// Entries that name a folder which is not on this computer.
+    pub missing: Vec<String>,
 }
 
 impl NewSettings {
     /// Each thing that is new, by its file.
     pub fn each(&self) -> impl Iterator<Item = String> + '_ {
-        self.marks.iter().map(|mark| format!("{}\t{mark}", self.file.display()))
+        let missing = self.missing.iter().map(|entry| format!("missing\t{entry}"));
+        self.marks.iter().cloned().chain(missing).map(|each| format!("{}\t{each}", self.file.display()))
     }
 
     /// What there is to say of it, in words that end where the way to a yes comes.

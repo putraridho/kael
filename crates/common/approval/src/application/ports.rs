@@ -22,7 +22,7 @@ pub trait RememberedRules: Send + Sync {
     /// provider's turn is given, and those that files of the project ask for besides, which no
     /// turn is given.
     fn folders(&self, project: &Path) -> (Vec<std::path::PathBuf>, Vec<WaitingFolder>);
-    /// What turned up in the person's local settings after Codex worked there, and waits.
+    /// What waits in the person's local settings, since something else may have written it.
     fn new_settings(&self, project: &Path) -> Vec<NewSettings>;
     /// Claude Code's `plansDirectory` setting, from the files it reads as the person's own.
     fn plans_directory(&self, project: &Path, home: Option<&Path>) -> Option<String>;

@@ -20,7 +20,8 @@ pub fn edit_distance(a: &str, b: &str) -> usize {
 
 /// The command a mistyped one most likely meant: one that starts with what was typed
 /// (`/mod` is `/model`), else the nearest by edit distance when it is close enough to be
-/// a typo and not a different word (`/provders` is `/providers`, `/xyz` is nothing).
+/// a typo and not a different word (`/provders` is `/providers`, `/xyz` is nothing). An old name
+/// that still works counts too, as the command it opens now (`/memry` is `/init`).
 pub fn closest_command(typed: &str) -> Option<&'static str> {
     let typed = typed.to_ascii_lowercase();
     let names = uifmt::command_names();
@@ -34,7 +35,9 @@ pub fn closest_command(typed: &str) -> Option<&'static str> {
     }
     names
         .into_iter()
-        .map(|n| (edit_distance(&typed, n), n))
+        .map(|n| (n, n))
+        .chain(super::retired::old_names())
+        .map(|(name, now)| (edit_distance(&typed, name), now))
         .filter(|(d, _)| *d <= 2 && *d < typed.chars().count())
         .min_by_key(|(d, _)| *d)
         .map(|(_, n)| n)
@@ -66,6 +69,9 @@ mod tests {
             ("/Model", Some("/model")),
             ("/work", Some("/agents")),
             ("/orch", Some("/agents")),
+            ("/wrkers", Some("/agents")),
+            ("/memry", Some("/init")),
+            ("/memroy", Some("/init")),
             ("/xyzzy", None),
             ("/", None),
             ("/q", None),

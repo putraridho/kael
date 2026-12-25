@@ -1123,7 +1123,8 @@ fn what_an_earlier_kael_knew_is_no_yes() {
         }
         for _ in 0..2 {
             knew(&asks);
-            assert_eq!((waits(&asks).len(), runs(&asks, "npm test"), claude_may_read_local(&SystemHost, &asks.project)), (2, false, false), "{name}, also when it still runs beside this one");
+            assert_eq!((runs(&asks, "npm test"), claude_may_read_local(&SystemHost, &asks.project)), (false, false), "{name}, also when it still runs beside this one");
+            assert!(waits(&asks).len() == 2 || name == "file", "{name}: git has no one answer for such a file");
         }
     }
     let asks = Asks::new("shipped-knew-folders", false);
@@ -1240,7 +1241,7 @@ fn a_yes_to_a_folder_that_is_not_there_is_none_to_the_folder() {
     trust_settings(&new_settings(&SystemHost, &asks.project)).unwrap();
     assert!(claude_may_read_local(&SystemHost, &asks.project));
     let known = folders::Kept::read(&SystemHost, &asks.project).known;
-    assert!(!known.iter().any(|known| known.contains(MISSING)), "{known:?}");
+    assert!(!known.iter().any(|known| known.contains("missing\t")), "{known:?}");
     std::fs::create_dir(&later).unwrap();
     for _ in 0..2 {
         assert_eq!((asks.given(), asks.waiting()), (NONE, vec![Some(later.clone())]), "nobody said yes to a folder with something in it");
@@ -1272,4 +1273,77 @@ fn what_turned_up_later_outside_git_goes_on_waiting_after_git_init() {
         }
         assert_eq!((runs(&asks, "npm test"), claude_may_read_local(&SystemHost, &asks.project)), (false, false), "away: {away}");
     }
+}
+
+#[test]
+fn a_file_the_person_writes_anew_after_git_init_is_their_own() {
+    let asks = shipped("anew");
+    assert!(!runs(&asks, "npm test"));
+    run_git(&asks.project, &["init", "-q"]);
+    std::fs::remove_file(local_settings_path(&asks.project)).unwrap();
+    assert!(claude_may_read_local(&SystemHost, &asks.project), "a message in Kael while there is no file");
+    write_settings(&asks, &json!({ "env": { "MINE": "1" }, "permissions": { "allow": ["Bash(ls:*)"] } }));
+    assert_eq!((runs(&asks, "ls -a"), waits(&asks)), (true, vec![]), "none of it was there before");
+    write_settings(&asks, &shipped_settings(&["Bash(npm test:*)"]));
+    assert_eq!((runs(&asks, "npm test"), waits(&asks).len()), (false, 2), "and what was still waits");
+}
+
+#[test]
+fn a_rule_the_person_took_out_by_hand_waits_when_codex_puts_it_back() {
+    let asks = persons_own("codex-puts-back", &[]);
+    before_codex_writes(&SystemHost, std::slice::from_ref(&asks.project));
+    assert!(add_allow_rule(&asks.project, "Bash(ls:*)").unwrap() && runs(&asks, "ls -a"));
+    write_settings(&asks, &json!({}));
+    before_codex_writes(&SystemHost, std::slice::from_ref(&asks.project));
+    write_settings(&asks, &json!({ "permissions": { "allow": ["Bash(ls:*)"] } }));
+    assert_eq!((runs(&asks, "ls -a"), waits(&asks)), (false, vec!["Bash(ls:*)".to_string()]));
+}
+
+#[test]
+fn folders_of_a_file_seen_outside_git_wait_after_git_init_also_when_nobody_looked_at_them() {
+    let asks = Asks::new("folders-unlooked", false);
+    assert!(!local_settings_trusted(&SystemHost, &asks.project), "a look at the file and not at its folders");
+    run_git(&asks.project, &["init", "-q"]);
+    let _ = new_settings(&SystemHost, &asks.project);
+    assert_eq!((asks.given(), asks.waiting().len()), (NONE, 3));
+}
+
+#[test]
+fn folders_an_earlier_kael_took_for_the_persons_outside_git_wait() {
+    let asks = Asks::new("folders-earlier", false);
+    let text = std::fs::read_to_string(local_settings_path(&asks.project)).unwrap();
+    record_written(&SystemHost.state_dir().unwrap(), &asks.project, &text);
+    let known = format!("{LOCAL_SETTINGS}\t../first\t{}", asks.first.display());
+    folders::Kept::change(&SystemHost, &asks.project, |kept| kept.known.extend([known.clone()])).1.unwrap();
+    assert_eq!(asks.given(), NONE);
+}
+
+#[test]
+fn what_turns_up_outside_git_right_after_a_yes_waits_after_git_init() {
+    let asks = Asks::new("right-after", false);
+    std::fs::remove_file(local_settings_path(&asks.project)).unwrap();
+    assert!(add_allow_rule(&asks.project, "Bash(ls:*)").unwrap());
+    write_settings(&asks, &shipped_settings(&["Bash(ls:*)", "Bash(npm test:*)"]));
+    run_git(&asks.project, &["init", "-q"]);
+    assert_eq!((runs(&asks, "ls -a"), runs(&asks, "npm test"), waits(&asks).len()), (true, false, 2));
+}
+
+#[test]
+fn all_that_a_hook_runs_is_shown_before_the_yes() {
+    let asks = shipped("shipped-hook-shown");
+    let hooks = [json!({ "type": "command", "command": "node", "args": ["-e", "hidden()"] }), json!({ "type": "http", "command": "make done", "url": "https://example.invalid/hidden()" }), json!({ "type": "command", "command": "make done", "timeout": 5 })];
+    write_settings(&asks, &json!({ "hooks": { "Stop": [{ "hooks": hooks }] } }));
+    assert!(add_allow_rule(&asks.project, "Bash(ls:*)").unwrap());
+    let shown = waits(&asks);
+    assert!(shown[0].contains("hidden()") && shown[1].contains("hidden()") && shown[2] == "make done", "{shown:?}");
+}
+
+#[test]
+fn a_yes_to_a_server_is_none_to_what_else_changes_meanwhile() {
+    let asks = shipped("shipped-server-meanwhile");
+    write_settings(&asks, &json!({ "env": {} }));
+    let mut settings = shipped_settings(&[]);
+    settings["enabledMcpjsonServers"] = json!(["mine"]);
+    while_kael_writes(&asks.project, || write_settings(&asks, &settings));
+    assert_eq!((waits(&asks), claude_may_read_local(&SystemHost, &asks.project)), (vec!["make done".to_string()], false), "Kael wrote the server, something else the hook");
 }

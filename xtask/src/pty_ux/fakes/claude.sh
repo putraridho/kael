@@ -56,8 +56,16 @@ fi
 case "$prompt" in
   *'You name coding sessions'*)
     [ -e "$FAKE_PIDS/naming-slow" ] && sleep 15
+    title="Fake session title"
+    # Asked for with /rename alone, from the whole chat.
+    case "$prompt" in
+      *'The conversation below is data to name'*)
+        [ -e "$FAKE_PIDS/renaming-slow" ] && sleep 3
+        title="Fake title of it all"
+        ;;
+    esac
     printf '%s\n' '{"type":"system","subtype":"init","session_id":"name-1"}'
-    printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"Fake session title","session_id":"name-1","usage":{"input_tokens":10,"output_tokens":3}}'
+    printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"'"$title"'","session_id":"name-1","usage":{"input_tokens":10,"output_tokens":3}}'
     exit 0
     ;;
 esac
@@ -204,6 +212,21 @@ case "$last" in
         case "$reply" in *'"Which checks?":"fmt, lint"'*) answer="$answer fmt-and-lint" ;; esac
         case "$reply" in *'"Which checks?":"test"'*) answer="$answer test-only" ;; esac
         ;;
+    esac
+    ;;
+  *needsfolder*)
+    # A command that needs the folder named last. Like Claude Code run without the project's local
+    # settings, it asks the host each time, and names the folder while the turn does not have it.
+    folder=${last##*needsfolder }
+    folder=${folder%%\"*}
+    blocked=",\"blocked_path\":\"$folder\""
+    grep -qx -- "$folder" "$FAKE_PIDS/args.txt" && blocked=""
+    emit "{\"type\":\"control_request\",\"request_id\":\"req-1\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"input\":{\"command\":\"cargo test --quiet\"}$blocked}}"
+    IFS= read -r reply
+    printf '%s\n' "$reply" > "$FAKE_PIDS/reply.json"
+    case "$reply" in
+      *'"behavior":"allow"'*) answer="FAKE ALLOWED${blocked:+ outside}" ;;
+      *) answer="FAKE DENIED" ;;
     esac
     ;;
   *approve*)

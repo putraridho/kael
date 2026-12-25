@@ -19,10 +19,12 @@ use crate::domain::settings_document::{local_settings_path, SettingsError, LOCAL
 
 const RULE: &str = "rule\t";
 const REST: &str = "rest\t";
-/// Before one of those two: the person said yes to it in Kael. An earlier Kael has them without, also
+/// The [`rest_mark`]s of the only setting that Kael itself writes there.
+const SERVERS: &str = "rest\tenabledMcpjsonServers\t";
+/// Before a [`RULE`] or a [`REST`]: the person said yes to it in Kael. An earlier Kael has them without, also
 /// for what came with the project.
 const YES: &str = "yes\t";
-/// Before one of those two: it counted while git said that the file is the person's.
+/// Before a [`RULE`] or a [`REST`]: it counted while git said that the file is the person's.
 const THEIRS: &str = "theirs\t";
 
 /// The settings in one file.
@@ -189,18 +191,16 @@ pub(super) fn count_only_a_yes(host: &dyn Host, holder: &Path, outside: bool) ->
 }
 
 /// Git takes the local settings in `holder` for the person's now: what they add from here on counts,
-/// and what is in them without a yes goes on waiting. With no file now, one that was in no repository
-/// can still come back.
+/// and what is in them without a yes goes on waiting, as does what Kael saw there before.
 pub(super) fn now_the_persons(host: &dyn Host, holder: &Path) {
     let contents = Contents::read(holder);
     if matches!(contents, Some(Contents::Broken)) {
         return;
     }
-    let marks = contents.as_ref().map(Contents::marks);
+    let marks = contents.map(|contents| contents.marks()).unwrap_or_default();
     let _ = Kept::change(host, holder, |kept| {
-        if (marks.is_some() || !kept.known.contains(IN_NO_REPOSITORY)) && kept.known.remove(ONLY_A_YES_COUNTS) {
-            let marks = marks.as_deref().unwrap_or_default();
-            bring(kept, marks);
+        if kept.known.remove(ONLY_A_YES_COUNTS) {
+            bring(kept, &marks);
         }
     });
 }
@@ -230,6 +230,13 @@ pub(super) fn rules_in_use(host: &dyn Host, holder: &Path, theirs: bool) -> Vec<
     rules.into_iter().filter(|rule| !counts.waits(&kept, &rule_mark(rule))).collect()
 }
 
+/// [`NewSettings`] of the file in `holder` with nothing in them yet. The reason is for what turned up
+/// there last.
+pub(super) fn nothing_new(host: &dyn Host, holder: &Path, kept: &Kept) -> NewSettings {
+    let reason = if codex_could_write(host, kept, holder, LOCAL_SETTINGS) { WhyNew::AfterCodex } else { WhyNew::MayHaveComeWithTheProject };
+    NewSettings { holder: holder.to_path_buf(), file: local_settings_path(holder), reason, is_broken: false, rules: Vec::new(), lines: Vec::new(), marks: Vec::new(), missing: Vec::new() }
+}
+
 /// What in the local settings in `holder` waits for a yes.
 pub(super) fn new_in(host: &dyn Host, holder: &Path) -> Option<NewSettings> {
     let contents = Contents::read(holder)?;
@@ -238,8 +245,7 @@ pub(super) fn new_in(host: &dyn Host, holder: &Path) -> Option<NewSettings> {
     if counts == Counts::Theirs && kept.brought.is_empty() {
         return None;
     }
-    let reason = if codex_could_write(host, &kept, holder, LOCAL_SETTINGS) { WhyNew::AfterCodex } else { WhyNew::MayHaveComeWithTheProject };
-    let mut new = NewSettings { holder: holder.to_path_buf(), file: local_settings_path(holder), reason, is_broken: false, rules: Vec::new(), lines: Vec::new(), marks: Vec::new() };
+    let mut new = nothing_new(host, holder, &kept);
     let Contents::Settings { rules, rest } = contents else { return Some(NewSettings { is_broken: true, marks: vec!["broken".into()], ..new }) };
     new.rules = rules.into_iter().filter(|rule| counts.waits(&kept, &rule_mark(rule))).collect();
     new.marks.extend(new.rules.iter().map(|rule| rule_mark(rule)));
@@ -301,13 +307,13 @@ pub(super) fn wrote(host: &dyn Host, holder: &Path, rules: &[String], there: boo
     Ok(there && waited)
 }
 
-/// Run `change`, which has Kael write other settings into the file. What waited before goes on
+/// Run `change`, which has Kael write the servers that may start into the file. What waited before goes on
 /// waiting, also when `change` adds to it.
 pub(super) fn while_kael_writes<T>(host: &dyn Host, holder: &Path, change: impl FnOnce() -> T) -> T {
     let before = marks_in(holder);
     let new: Vec<String> = new_in(host, holder).into_iter().flat_map(|new| new.marks).filter_map(|mark| any_value(&mark)).collect();
     let done = change();
-    let written: Vec<String> = marks_in(holder).into_iter().filter(|mark| !before.contains(mark) && any_value(mark).is_some_and(|any| !new.contains(&any))).collect();
+    let written: Vec<String> = marks_in(holder).into_iter().filter(|mark| mark.starts_with(SERVERS) && !before.contains(mark) && any_value(mark).is_some_and(|any| !new.contains(&any))).collect();
     let _ = Kept::change(host, holder, |kept| say_yes(kept, &written));
     done
 }

@@ -63,6 +63,7 @@ fn arg_choices(command: &str, ctx: &CompleteCtx) -> Vec<String> {
         "/effort" => vec!["default", "auto", "low", "medium", "high"],
         "/providers" => ["refresh", "probe"].into_iter().chain(kael_shared::ALL_PROVIDERS.iter().map(|p| p.as_str())).collect(),
         "/mcp" => vec!["list", "login", "add", "edit", "remove", "approve", "reload"],
+        "/init" => vec!["edit", "update"],
         "/terminal-setup" => vec!["install"],
         "/permissions" => vec!["allow", "remove", "dir", "list"],
         "/plan" => vec!["build", "auto", "fly", "stop", "add", "edit", "remove", "done", "skip", "todo", "clear"],
@@ -191,6 +192,7 @@ mod tests {
         assert_eq!(replacements("/mcp "), vec!["list", "login", "add", "edit", "remove", "approve", "reload"]);
         assert_eq!(replacements("/mcp remove p"), ["posthog"]);
         assert_eq!(replacements("/terminal-setup "), vec!["install"]);
+        assert_eq!(replacements("/init "), vec!["edit", "update"]);
         assert_eq!(replacements("/mo"), vec!["/mode", "/model"]);
         assert_eq!(replacements("/model"), vec!["/model"]);
         assert_eq!(replacements("/prov"), vec!["/provider", "/providers"]);
@@ -261,6 +263,7 @@ mod tests {
             ("/prov", Some("ider")),
             ("/provider", Some(" auto|off")),
             ("/", Some("agents")),
+            ("/rename ", Some("[your own name, or Enter to name it from the chat]")),
             ("/new", None),
             ("/new ", None),
             ("/model co", None),

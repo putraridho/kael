@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::domain::always_plan::Always;
 use crate::domain::grantable::Places;
-use crate::domain::listing::{Listing, NewSettings, WaitingFolder, WhyNew};
+use crate::domain::listing::{Listing, NewSettings, WaitingFolder};
 use crate::domain::rule_policy::{rules_for, LocalSettingsOrigin};
 use kael_shared::application::host::Host;
 use crate::domain::settings_document::{local_settings_path, user_settings_path, List, SettingsError, LOCAL_SETTINGS};
@@ -33,18 +33,15 @@ fn are_the_persons(host: &dyn Host, project: &Path) -> bool {
     let holders = read_in(project);
     let are = holders.iter().all(|folder| local_settings_of(host, folder));
     if are {
-        for folder in &holders {
-            settle_as_the_persons(host, folder);
-            contents::remember(host, folder);
-        }
+        holders.iter().for_each(|folder| contents::remember(host, folder));
     }
     are
 }
 
-/// Where only a yes counted for the local settings in `folder`, and git takes the file for the person's
-/// now, what is in it without one goes on waiting and what comes to it counts.
+/// To be called when git takes the local settings in `folder` for the person's. Where only a yes counted,
+/// what is in them without one goes on waiting and what comes to them counts.
 fn settle_as_the_persons(host: &dyn Host, folder: &Path) {
-    if folders::Kept::read(host, folder).only_a_yes_counts() && origin_of(host, folder, LOCAL_SETTINGS, SETTINGS_PATTERN) == LocalSettingsOrigin::Untracked && settled_in(host, folder, folder, || Whose::Persons).is_ok() {
+    if folders::Kept::read(host, folder).only_a_yes_counts() && settled_in(host, folder, folder, || Whose::Persons).is_ok() {
         contents::now_the_persons(host, folder);
     }
 }
@@ -62,18 +59,8 @@ fn read_in(project: &Path) -> Vec<PathBuf> {
 /// What is in the person's local settings that Claude Code reads in `project` but may not be theirs: it
 /// turned up after Codex worked there, or may have come with the project. It waits for their yes ([`trust_settings`]).
 pub fn new_settings(host: &dyn Host, project: &Path) -> Vec<NewSettings> {
-    let theirs = |folder: &PathBuf| {
-        let are = local_settings_of(host, folder);
-        if are {
-            settle_as_the_persons(host, folder);
-        }
-        are
-    };
-    read_in(project).into_iter().filter(theirs).filter_map(|folder| new_with_missing(host, &folder)).collect()
+    read_in(project).into_iter().filter(|folder| local_settings_of(host, folder)).filter_map(|folder| new_with_missing(host, &folder)).collect()
 }
-
-/// In [`NewSettings::marks`]: a folder of this entry waits and is not on this computer.
-const MISSING: &str = "missing\t";
 
 /// [`contents::new_in`], with the folders that wait but are not there: `/permissions dir` cannot add
 /// them, and Claude Code runs without the file because of them.
@@ -89,13 +76,9 @@ fn new_with_missing(host: &dyn Host, holder: &Path) -> Option<NewSettings> {
     if missing.is_empty() {
         return new;
     }
-    let kept = folders::Kept::read(host, holder);
-    let since_codex = !kept.only_a_yes_counts() && folders::codex_could_write(host, &kept, holder, LOCAL_SETTINGS);
-    let reason = if since_codex { WhyNew::AfterCodex } else { WhyNew::MayHaveComeWithTheProject };
-    let empty = || NewSettings { holder: holder.to_path_buf(), file: local_settings_path(holder), reason, is_broken: false, rules: Vec::new(), lines: Vec::new(), marks: Vec::new() };
-    let mut new = new.unwrap_or_else(empty);
+    let mut new = new.unwrap_or_else(|| contents::nothing_new(host, holder, &folders::Kept::read(host, holder)));
     new.lines.extend(missing.iter().map(|entry| ("permissions.additionalDirectories, not on this computer".to_string(), entry.clone())));
-    new.marks.extend(missing.iter().map(|entry| format!("{MISSING}{entry}")));
+    new.missing = missing;
     Some(new)
 }
 
@@ -103,9 +86,8 @@ fn new_with_missing(host: &dyn Host, holder: &Path) -> Option<NewSettings> {
 pub fn trust_settings(new: &[NewSettings]) -> Result<(), SettingsError> {
     let home = SystemHost.home().map(PathBuf::from);
     new.iter().try_for_each(|new| {
-        let missing: Vec<String> = new.marks.iter().filter_map(|mark| mark.strip_prefix(MISSING)).map(String::from).collect();
-        contents::trust(&SystemHost, &NewSettings { marks: new.marks.iter().filter(|mark| !mark.starts_with(MISSING)).cloned().collect(), ..new.clone() })?;
-        folders::accept_missing(&SystemHost, &new.holder, missing, |entry| path_of(entry, &new.holder, home.as_deref()))
+        contents::trust(&SystemHost, new)?;
+        folders::accept_missing(&SystemHost, &new.holder, new.missing.clone(), |entry| path_of(entry, &new.holder, home.as_deref()))
     })
 }
 
@@ -116,11 +98,7 @@ pub fn while_kael_writes<T>(project: &Path, change: impl FnOnce() -> T) -> T {
     if whose_settings(&SystemHost, project) == Whose::Unknown {
         return change();
     }
-    contents::while_kael_writes(&SystemHost, project, || {
-        let done = change();
-        let _ = settings_changed(&SystemHost, project);
-        done
-    })
+    contents::while_kael_writes(&SystemHost, project, change)
 }
 
 /// Whether the local settings of this one folder are the person's own ([`origin_of`]). Outside a
@@ -137,11 +115,18 @@ const SETTINGS_PATTERN: &str = "*etting*.local.j*on";
 
 fn whose_settings(host: &dyn Host, folder: &Path) -> Whose {
     use crate::domain::rule_policy::local_settings_trusted;
-    if local_settings_path(folder).symlink_metadata().is_err() {
+    let is_there = local_settings_path(folder).symlink_metadata().is_ok();
+    if !is_there && !folders::Kept::read(host, folder).only_a_yes_counts() {
         return Whose::Persons;
     }
     let origin = origin_of(host, folder, LOCAL_SETTINGS, SETTINGS_PATTERN);
-    let _ = seen_from(host, folder, origin);
+    match origin {
+        LocalSettingsOrigin::Untracked => settle_as_the_persons(host, folder),
+        _ => drop(seen_from(host, folder, origin)),
+    }
+    if !is_there {
+        return Whose::Persons;
+    }
     let written = || host.state_dir().is_some_and(|state| written_by_jev(&state, folder));
     let has_a_yes = || {
         let kept = folders::Kept::read(host, folder);
@@ -249,6 +234,9 @@ fn git_in(host: &dyn Host, folder: &Path, args: &[&str]) -> std::io::Result<std:
         .args(args)
         .env("LC_ALL", "C")
         .env_remove("GIT_LITERAL_PATHSPECS")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
         .output()
 }
 
