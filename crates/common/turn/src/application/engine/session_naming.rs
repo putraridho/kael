@@ -183,7 +183,9 @@ impl Engine {
         if !self.sessions.offer_name(name, NameSource::Generated) {
             return None;
         }
-        let _ = self.save_name_by(&mut |saved| drop(saved.offer_name(name, NameSource::Generated)));
+        let _ = self.save_name_by(&mut |saved| {
+            saved.offer_name(name, NameSource::Generated);
+        });
         self.sessions.name()
     }
 
