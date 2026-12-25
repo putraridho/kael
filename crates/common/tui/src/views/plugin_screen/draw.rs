@@ -241,7 +241,11 @@ pub(super) fn sheet(shelf: &Shelf, shown: &[usize], typed: &str, width: usize, l
 
 fn opened(screen: &PluginScreen, plugin: &Listed, width: usize, height: usize, lk: &Look) -> Parts {
     let head = card_head(plugin, width, lk);
-    let rows = card(&screen.shelf, plugin, width, lk);
+    let mut kept = screen.rows.borrow_mut();
+    if kept.as_ref().is_none_or(|(wide, _)| *wide != width) {
+        *kept = Some((width, card(&screen.shelf, plugin, width, lk)));
+    }
+    let rows = kept.as_ref().map(|(_, rows)| rows.as_slice()).unwrap_or_default();
     let room = height.saturating_sub(head.len() + 3).max(1);
     let from = screen.scroll.get().min(rows.len().saturating_sub(room));
     screen.scroll.set(from);

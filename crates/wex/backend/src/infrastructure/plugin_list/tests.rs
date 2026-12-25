@@ -167,6 +167,8 @@ fn a_yes_in_codex_is_for_one_hook_and_the_newest_copy_counts() {
     let files = world.one();
     assert_eq!(parts(&files, Provider::Codex).hooks.iter().map(command).collect::<Vec<_>>(), ["a", "b"], "its own manifest goes first, and names the only hooks");
     assert!(files.needs_you(), "the yes to one file is none to the other");
+    write(&newest.join("b.json"), "{");
+    assert_eq!(state(&world.one(), Provider::Codex), Some(&State::Installed), "a hook that cannot be read may wait");
 }
 
 #[test]
@@ -193,6 +195,36 @@ fn too_many_servers_or_odd_hooks_are_said_and_not_waited_for() {
     let one = world.one();
     let holds = parts(&one, Provider::Claude);
     assert_eq!((holds.servers.len(), holds.unread.as_slice()), (200, ["the rest of its files".to_string(), "plugin.json#hooks[0]".into(), "more than the first ones".into()].as_slice()));
+}
+
+#[test]
+fn hooks_in_another_shape_are_said_to_be_unread() {
+    for (text, is_read) in [
+        (r#"{"description":"mine","hooks":{"Stop":[{"matcher":"","hooks":[{"command":"x"}]}]}}"#, true),
+        (r#"{"Stop":[{"command":"x"}]}"#, true),
+        (r#"{"hooks":{}}"#, true),
+        (r#"{"hooks":{"Stop":[{"command":"x","hooks":[]}]}}"#, false),
+        (r#"{"hooks":{},"Stop":[{"command":"x"}]}"#, false),
+        (r#"{"hooks":{"Stop":"x"}}"#, false),
+        (r#"{"hooks":{"Stop":[{"hooks":["x"]}]}}"#, false),
+        (r#"["x"]"#, false),
+    ] {
+        let world = World::new();
+        world.in_claude(true);
+        world.write("cache/demo/hooks/hooks.json", text);
+        assert_eq!(parts(&world.one(), Provider::Claude).unread.is_empty(), is_read, "{text}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn many_ways_to_one_folder_are_one_plugin() {
+    let world = World::new();
+    world.write("project/.grok/plugins/a/plugin.json", "{}");
+    for n in 0..5 {
+        std::os::unix::fs::symlink(world.at("project/.grok/plugins/a"), world.at(&format!("project/.grok/plugins/b{n}"))).unwrap();
+    }
+    assert_eq!(world.one().name, "a");
 }
 
 #[test]
@@ -302,6 +334,9 @@ fn a_plugin_in_the_repository_waits_for_the_trust_of_grok() {
     world.write("project/.grok/config.toml", "[plugins]\nenabled = [\"theirs\"]\n");
     let theirs = world.one();
     assert!(theirs.needs_you() && theirs.place == Place::Project);
+    world.write("project/.grok/config.toml", &format!("[plugins]\nenabled = [\"theirs\"]\n#{}", "x".repeat(70_000)));
+    let long = read(&world.sources());
+    assert!(long.plugins[0].needs_you() && long.unread[0].contains("larger than 64 KB"), "{long:?}");
 }
 
 #[test]

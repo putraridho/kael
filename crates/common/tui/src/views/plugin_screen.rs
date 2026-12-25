@@ -19,7 +19,7 @@
 //! [↑↓] move   [⏎] open   [esc] close
 //! ```
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use crossterm::event::{KeyCode, KeyEvent};
 use kael_backend::infrastructure::mcp_list::{Place, Provider};
@@ -98,6 +98,8 @@ pub struct PluginScreen {
     /// The plugin whose page is open.
     open: Option<usize>,
     scroll: Cell<usize>,
+    /// The rows of that page at this width, so that a long one is wrapped once.
+    rows: RefCell<Option<(usize, Vec<String>)>>,
 }
 
 impl PluginScreen {
@@ -111,7 +113,7 @@ impl PluginScreen {
         if open.is_none() {
             filter.set(words);
         }
-        Self { shelf, filter, cursor: ListCursor::default(), open, scroll: Cell::new(0) }
+        Self { shelf, filter, cursor: ListCursor::default(), open, scroll: Cell::new(0), rows: RefCell::new(None) }
     }
 
     fn visible(&self) -> Vec<usize> {
@@ -121,6 +123,7 @@ impl PluginScreen {
     fn back(&mut self) -> Step<()> {
         if self.open.take().is_some() {
             self.scroll.set(0);
+            self.rows.replace(None);
         } else if self.filter.is_empty() {
             return Step::Done(());
         } else {

@@ -1,7 +1,8 @@
 //! Reading the plugins of all four providers, and Kael's own packs, into one list.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use kael_approval::application::extension_hooks::trust::project_settings_trusted;
 use kael_approval::application::extension_market::listing::{self, State as PackState};
@@ -21,6 +22,9 @@ const GONE: &str = "its files are missing: install it again";
 const TRUST: &str = "this project's settings turn it on: /hooks shows them, and /hooks trust lets them count";
 /// The most plugins of one folder that are looked at.
 const MOST: usize = 200;
+/// How long the files of plugins are read: the screen waits for them, and a repository can bring
+/// as many as it likes.
+const PATIENCE: Duration = Duration::from_secs(1);
 
 /// What the settings hold.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -68,11 +72,12 @@ impl Sources {
 struct Reading<'a> {
     from: &'a Sources,
     read: Read,
+    started: Instant,
 }
 
 /// Every plugin of the person and of the project.
 pub fn read(from: &Sources) -> Read {
-    let mut reading = Reading { from, read: Read::default() };
+    let mut reading = Reading { from, read: Read::default(), started: Instant::now() };
     let installed = reading.claudes();
     reading.codexs();
     reading.antigravitys();
@@ -128,11 +133,14 @@ fn market(id: &str) -> Option<String> {
     named(id).1.map(str::to_string)
 }
 
-/// The folders in `folder`, by name; hidden ones are not plugins.
+/// The folders in `folder`, by name; hidden ones are not plugins, and neither is another way to
+/// one that is there.
 fn folders(folder: &Path) -> Vec<PathBuf> {
     let visible = |path: &PathBuf| path.is_dir() && !path.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.'));
     let mut found: Vec<PathBuf> = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()).filter(visible).take(MOST).collect();
     found.sort();
+    let mut seen = BTreeSet::new();
+    found.retain(|folder| seen.insert(real_dir(folder)));
     found
 }
 
@@ -169,7 +177,10 @@ impl Reading<'_> {
     fn add(&mut self, found: Found, through_claude: bool, state: impl FnOnce(&Parts) -> State) {
         let folder = found.folder.filter(|folder| folder.is_dir());
         let manifest = folder.as_deref().map(|folder| Manifest::of(folder, found.provider)).unwrap_or_default();
-        let files = folder.map(|folder| Files { parts: parts::of(&folder, &manifest, found.provider), folder });
+        let files = folder.map(|folder| {
+            let late = || Parts { unread: vec!["its files in the time there is".into()], ..Parts::default() };
+            Files { parts: if self.started.elapsed() < PATIENCE { parts::of(&folder, &manifest, found.provider) } else { late() }, folder }
+        });
         let state = match state(files.as_ref().map_or(&Parts::default(), |files| &files.parts)) {
             State::On | State::Installed if files.is_none() => State::Broken(GONE.into()),
             state => state,
@@ -265,7 +276,7 @@ impl Reading<'_> {
             let is_approved = |hook: &Hook| hook_key(hook).is_none_or(|key| approved.iter().any(|known| known.strip_prefix(id.as_str()) == Some(&key)));
             self.add(found, false, |holds| match () {
                 () if entry["enabled"] == false => State::Off,
-                () if holds.hooks.iter().all(is_approved) => State::On,
+                () if holds.hooks.iter().all(is_approved) => if holds.unread.is_empty() { State::On } else { State::Installed },
                 () => State::NeedsYes("Codex runs its hooks once you say yes to them there: open codex, then /hooks".into()),
             });
         }
@@ -323,11 +334,12 @@ impl Reading<'_> {
         }
         let persons: Vec<PathBuf> = std::iter::once(home).chain(self.from.claude.clone()).map(|home| home.join("plugins")).collect();
         for at in folders_of_the_repository(&self.from.dir) {
-            let theirs = settings(&at.join(".grok/config.toml"), false).ok().flatten().unwrap_or_default();
+            let theirs = self.readable(&at.join(".grok/config.toml"), false);
+            let turns_on = |id: &str| theirs.as_ref().is_none_or(|theirs| listed(theirs, "enabled", id));
             let projects = [".grok/plugins", ".claude/plugins"].map(|kind| at.join(kind));
             for folder in projects.iter().filter(|at| !persons.iter().any(|own| same_file(at, own))).flat_map(|at| folders(at)) {
                 let id = name_of(&folder);
-                let state = if is_on(&id, listed(&theirs, "enabled", &id)) { State::NeedsYes("Grok uses it only in a folder that you trust in Grok".into()) } else { State::Off };
+                let state = if is_on(&id, turns_on(&id)) { State::NeedsYes("Grok uses it only in a folder that you trust in Grok".into()) } else { State::Off };
                 self.add(Found::at(Provider::Grok, Place::Project, id, folder), false, |_| state);
             }
         }

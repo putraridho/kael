@@ -129,7 +129,7 @@ fn within(folder: &Path, path: &str) -> Option<PathBuf> {
 
 /// The paths under `key`, which is one or a list of them.
 fn paths(value: &Value) -> impl Iterator<Item = &str> {
-    value.as_str().into_iter().chain(value.as_array().into_iter().flatten().filter_map(Value::as_str))
+    value.as_str().into_iter().chain(value.as_array().into_iter().flatten().filter_map(Value::as_str)).filter(|path| !path.is_empty())
 }
 
 fn entries(folder: &Path) -> Vec<PathBuf> {
@@ -255,8 +255,14 @@ fn servers_in(file: &Value) -> impl Iterator<Item = Server> + '_ {
 fn hooks_in((name, file): &(String, Value), unread: &mut Vec<String>) -> Vec<Hook> {
     let events = if file["hooks"].is_null() { file } else { &file["hooks"] };
     let mut found = Vec::new();
-    let odd = |groups: &Value| groups.is_object() || groups.as_array().is_some_and(|groups| groups.iter().any(|group| !group.is_object()));
-    if events.as_object().is_none_or(|events| events.values().any(odd)) {
+    let known = |hook: &Value| hook.is_object();
+    let is_a_group = |group: &Value| match &group["hooks"] {
+        Value::Null => known(group),
+        hooks => group["command"].is_null() && hooks.as_array().is_some_and(|hooks| hooks.iter().all(known)),
+    };
+    let is_an_event = |groups: &Value| groups.as_array().is_some_and(|groups| groups.iter().all(is_a_group));
+    let besides = !file["hooks"].is_null() && file.as_object().is_some_and(|file| file.iter().any(|(key, value)| key != "hooks" && (value.is_array() || value.is_object())));
+    if besides || !events.as_object().is_some_and(|events| events.values().all(is_an_event)) {
         unread.push(name.clone());
     }
     for (event, groups) in events.as_object().into_iter().flatten() {
