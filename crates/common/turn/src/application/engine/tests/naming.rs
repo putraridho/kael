@@ -487,3 +487,14 @@ async fn a_first_name_leaves_the_name_typed_in_another_kael() {
     r.engine.take_name(&copy);
     assert_eq!(saved_name(&file).as_deref(), Some("typed there"));
 }
+
+#[tokio::test]
+async fn a_first_name_leaves_the_name_typed_in_a_chat_that_was_left() {
+    let (_repo, _state, mut r, left) = saved_rig("first-left").await;
+    let mut copy = r.engine.beside();
+    copy.sessions.set_name(None);
+    assert_eq!(copy.name_session().await, Naming::Named("Retry on timeout".into()));
+    r.engine.new_session();
+    assert_eq!(r.engine.take_name(&copy), None);
+    assert_eq!(saved_name(&left).as_deref(), Some("mine"));
+}
