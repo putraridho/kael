@@ -411,7 +411,7 @@ impl Repl {
         let Some(entry) = lib.find(name) else {
             let lk = Look::new(self.out_style());
             let why = match lib.problem_of(name) {
-                Some(why) => why.to_string(),
+                Some(why) => visible(why),
                 None => {
                     let of_a_plugin = self.library().entries.into_iter().find(|entry| entry.name.split_once(':').is_some_and(|(_, last)| last == name))?;
                     format!("unknown command {typed}. Did you mean {}?", lk.ink(&format!("/{}", of_a_plugin.name)))
@@ -421,6 +421,18 @@ impl Repl {
             return Some(Flow::Continue);
         };
         Some(self.run_invocation(entry.invoke(args), io).await)
+    }
+
+    /// The text of a plugin's skill or command that `prompt` calls, filled in, and what was typed
+    /// after its name, or why it doesn't run. `None` where `prompt` calls none.
+    pub(super) fn of_a_plugin(&self, prompt: &str) -> Option<Result<(String, String), String>> {
+        let line = prompt.trim().strip_prefix('/')?;
+        let (name, args) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+        let lib = library::is_of_a_plugin(name).then(|| self.library())?;
+        match lib.find(name) {
+            Some(entry) => Some(Ok((entry.invoke(args).prompts.into_iter().next()?.1, args.trim().to_string()))),
+            None => lib.problem_of(name).map(|why| Err(visible(why))),
+        }
     }
 
     /// Run the prompts of an invocation as turns, one after the other, under its mode (then
@@ -452,7 +464,7 @@ impl Repl {
             } else {
                 inv.label.clone()
             };
-            self.engine.read_command_prompt(prompt);
+            self.engine.read_command_prompt(inv.typed.as_deref().unwrap_or(prompt));
             let sent = self.with_carry(prompt);
             self.engine.set_waits_for_workers(i + 1 < total || self.engine.mode() != self.engine.persons_mode());
             flow = self.run_recorded(&sent, &label, io).await;

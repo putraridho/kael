@@ -480,7 +480,7 @@ fn a_link_among_the_files_is_no_command() {
     let world = World::new();
     world.in_claude(true);
     std::os::unix::fs::symlink(world.at("cache/demo/commands/plain.md"), world.at("cache/demo/commands/link.md")).unwrap();
-    assert_eq!(parts(&world.one(), Provider::Claude).commands, ["greet", "plain"]);
+    assert_eq!(parts(&world.one(), Provider::Claude).commands, ["README", "greet", "plain"]);
 }
 
 #[test]

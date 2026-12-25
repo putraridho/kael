@@ -6,12 +6,14 @@
 //! A shell line in the text (`` !`git status` ``) is one that Claude Code runs by itself before the
 //! AI reads the text. Kael runs nothing: the AI is told to, under the rules for its commands.
 
-/// What stands for a folder in the text.
+/// What stands for a folder in the text. An empty one stays as it is written.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Folders {
     /// `${CLAUDE_PLUGIN_ROOT}`: the plugin's own.
     pub plugin: String,
-    /// `${CLAUDE_SKILL_DIR}`: that of the skill's file.
+    /// `${CLAUDE_PLUGIN_DATA}`: where it keeps files that outlive an update.
+    pub data: String,
+    /// `${CLAUDE_SKILL_DIR}`: that of the skill's file. A command has none.
     pub skill: String,
     /// `${CLAUDE_PROJECT_DIR}`.
     pub project: String,
@@ -20,99 +22,106 @@ pub struct Folders {
 /// `body` with `args`, what was typed after the name, and the `folders` filled in. `names`: what
 /// the header calls the arguments, in their order. Arguments that the text has no place for go to
 /// its end.
+/// FOUND with claude 2.1.358 (2026-12-25), here and below, where the page above says nothing of it.
 pub fn filled_in(body: &str, args: &str, names: &[String], folders: &Folders) -> String {
-    let args = args.trim();
-    let words = words_of(args);
+    let args = with_folders(args.trim(), folders);
+    let words = words_of(&args);
     let mut out = String::with_capacity(body.len() + args.len());
-    let mut placed = false;
-    for line in without_shell_lines(body).split_inclusive('\n') {
-        placed |= fill(line, args, &words, names, folders, &mut out);
-    }
+    let placed = fill(&without_shell_lines(body), &args, &words, names, folders, &mut out);
     if !placed && !args.is_empty() {
         out.push_str(&format!("\n\nARGUMENTS: {args}"));
     }
     out
 }
 
-/// What `typed` holds, by its quotes: `"a b" c` is two words.
-fn words_of(typed: &str) -> Vec<String> {
-    let (mut words, mut word, mut quote) = (Vec::new(), None::<String>, None);
-    for c in typed.chars() {
-        match quote {
-            Some(open) if c == open => quote = None,
-            None if matches!(c, '"' | '\'') => {
-                quote = Some(c);
-                word.get_or_insert_with(String::new);
-            }
-            None if c.is_whitespace() => words.extend(word.take()),
-            _ => word.get_or_insert_with(String::new).push(c),
-        }
+fn with_folders(text: &str, folders: &Folders) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("${") {
+        let (len, value) = folder_at(&rest[at..], folders).unwrap_or((2, "${"));
+        out.push_str(&rest[..at]);
+        out.push_str(value);
+        rest = &rest[at + len..];
     }
-    words.extend(word);
+    out + rest
+}
+
+/// What `typed` holds, by the quotes at the start of a word: `"a b" c` is two words, and so is
+/// `don't stop`. One that is never closed belongs to its word, which then has all the rest.
+fn words_of(typed: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut rest = typed.trim_start();
+    while let Some(first) = rest.chars().next() {
+        let quoted = matches!(first, '"' | '\'').then(|| closing(&rest[1..], first).map(|end| (&rest[1..=end], &rest[end + 2..])));
+        let (mut word, mut left) = match quoted {
+            Some(None) => (rest.trim_end().to_string(), ""),
+            Some(Some((inside, after))) => (inside.to_string(), after),
+            None => (String::new(), rest),
+        };
+        while let Some(c) = left.chars().next().filter(|c| !c.is_whitespace()) {
+            let escaped = left[c.len_utf8()..].chars().next().filter(|next| c == '\\' && (next.is_whitespace() || matches!(next, '"' | '\'')));
+            word.push(escaped.unwrap_or(c));
+            left = &left[c.len_utf8() + escaped.map_or(0, char::len_utf8)..];
+        }
+        words.push(word);
+        rest = left.trim_start();
+    }
     words
+}
+
+/// Where `quote` closes in `text`: not after a backslash in double quotes.
+fn closing(text: &str, quote: char) -> Option<usize> {
+    let mut is_escaped = false;
+    text.char_indices().find(|(_, c)| {
+        let closes = *c == quote && !is_escaped;
+        is_escaped = quote == '"' && *c == '\\' && !is_escaped;
+        closes
+    }).map(|(at, _)| at)
 }
 
 /// `body` where each shell line asks the AI to run it.
 pub fn without_shell_lines(body: &str) -> String {
-    let mut out = String::with_capacity(body.len());
-    let mut lines = body.split_inclusive('\n');
-    while let Some(line) = lines.next() {
-        if line.trim() == "```!" {
-            let block: Vec<&str> = lines.by_ref().take_while(|line| line.trim() != "```").collect();
-            out.push_str(&format!("Run this first and use its output here:\n```\n{}```\n", block.concat()));
-            continue;
-        }
-        let mut rest = line;
-        while let Some(at) = rest.find("!`") {
-            let starts = rest[..at].chars().next_back().map_or(rest.len() == line.len(), char::is_whitespace);
-            let command = rest[at + 2..].split_once('`').filter(|(command, _)| starts && !command.trim().is_empty());
-            let Some((command, after)) = command else {
-                out.push_str(&rest[..at + 2]);
-                rest = &rest[at + 2..];
-                continue;
-            };
-            out.push_str(&format!("{}(run `{command}` first and use its output here)", &rest[..at]));
-            rest = after;
-        }
-        out.push_str(rest);
-    }
-    out
+    with_shell_lines(body, |lines, _| match lines.contains(['\n', '`']) {
+        true => format!("Run this first and use its output here:\n```\n{lines}\n```"),
+        false => format!("(run `{lines}` first and use its output here)"),
+    })
 }
 
-/// Append `text` to `out`, filled in; whether an argument was.
+/// Append `text` to `out`, filled in; whether an argument was. One backslash before a place for an
+/// argument keeps it as it is, and more of them stay.
 fn fill(text: &str, args: &str, words: &[String], names: &[String], folders: &Folders, out: &mut String) -> bool {
     let mut placed = false;
     let mut rest = text;
     while let Some(at) = rest.find('$') {
         let (before, tail) = rest.split_at(at);
-        let folder = folder_at(tail, folders).map(|(len, value)| (len, Some(value)));
-        let is_argument = folder.is_none();
-        match folder.or_else(|| argument_at(tail, args, words, names)) {
-            Some((len, _)) if is_argument && before.ends_with('\\') => {
-                out.push_str(&before[..before.len() - 1]);
-                out.push_str(&tail[..len]);
-                rest = &tail[len..];
-            }
-            Some((len, value)) => {
-                out.push_str(before);
-                out.push_str(value.unwrap_or(&tail[..len]));
-                placed |= is_argument && value.is_some();
-                rest = &tail[len..];
-            }
-            None => {
-                out.push_str(before);
-                out.push('$');
-                rest = &tail[1..];
-            }
+        let backslashes = before.len() - before.trim_end_matches('\\').len();
+        let could_be_a_place = || tail[1..].starts_with(|c: char| c.is_ascii_digit()) || tail[1..].starts_with("ARGUMENTS") || argument_at(tail, args, words, names).is_some();
+        if let Some((len, value)) = folder_at(tail, folders) {
+            out.push_str(before);
+            out.push_str(value);
+            rest = &tail[len..];
+        } else if let Some((len, value)) = argument_at(tail, args, words, names).filter(|_| backslashes % 2 == 0) {
+            out.push_str(before);
+            out.push_str(value.unwrap_or(&tail[..len]));
+            placed |= value.is_some();
+            rest = &tail[len..];
+        } else {
+            out.push_str(if backslashes == 1 && could_be_a_place() { &before[..before.len() - 1] } else { before });
+            out.push('$');
+            rest = &tail[1..];
         }
     }
     out.push_str(rest);
     placed
 }
 
-/// The folder that `text` starts with the name of, and how long that name is.
+/// The folder that `text` starts with the name of, and how long that name is. Grok has names of its
+/// own for them: the guide of grok 1.0.116 (2026-12-25), `08-skills.md`.
 fn folder_at<'a>(text: &str, folders: &'a Folders) -> Option<(usize, &'a str)> {
-    let all = [("CLAUDE_PLUGIN_ROOT", &folders.plugin), ("CLAUDE_SKILL_DIR", &folders.skill), ("CLAUDE_PROJECT_DIR", &folders.project)];
+    let all = [
+        ("CLAUDE_PLUGIN_ROOT", &folders.plugin), ("GROK_PLUGIN_ROOT", &folders.plugin), ("CLAUDE_PLUGIN_DATA", &folders.data), ("GROK_PLUGIN_DATA", &folders.data),
+        ("CLAUDE_SKILL_DIR", &folders.skill), ("SKILL_DIR", &folders.skill), ("CLAUDE_PROJECT_DIR", &folders.project),
+    ];
     let name = text.strip_prefix("${")?;
     let is_it = |known: &str| name.strip_prefix(known).is_some_and(|rest| rest.starts_with('}'));
     all.into_iter().find(|(known, value)| is_it(known) && !value.is_empty()).map(|(known, value)| (known.len() + 3, value.as_str()))
@@ -120,25 +129,25 @@ fn folder_at<'a>(text: &str, folders: &'a Folders) -> Option<(usize, &'a str)> {
 
 /// The place of an argument that `text` starts with, `$ARGUMENTS`, `$ARGUMENTS[0]`, `$0` or `$name`:
 /// how long it is and what goes there. A numbered one that was not typed has nothing, and stays as
-/// it is; one with a name is empty.
+/// it is; one with a name is empty. An amount like `$1.50` or `$1k` is no place.
 fn argument_at<'a>(text: &str, args: &'a str, words: &'a [String], names: &[String]) -> Option<(usize, Option<&'a str>)> {
     let after = &text[1..];
+    let is_of_a_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let named = |name: &&String| !name.is_empty() && after.strip_prefix(name.as_str()).is_some_and(|rest| !rest.starts_with(|c| is_of_a_word(c) || c == '['));
+    if let Some(name) = names.iter().filter(named).max_by_key(|name| name.len()) {
+        let at = names.iter().position(|known| known == name)?;
+        return Some((1 + name.len(), Some(words.get(at).map_or("", String::as_str))));
+    }
+    let digits = |text: &str| text.len() - text.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let is_a_number = |text: &str| !text.is_empty() && (text == "0" || !text.starts_with('0'));
+    let word = |number: &str| words.get(number.parse::<usize>().ok()?).map(String::as_str);
     if let Some(more) = after.strip_prefix("ARGUMENTS") {
-        let digits = |more: &'_ str| more.len() - more.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-        let index = more.strip_prefix('[').map(|more| (&more[..digits(more)], &more[digits(more)..])).filter(|(index, rest)| !index.is_empty() && rest.starts_with(']')).map(|(index, _)| index);
-        return match index {
-            Some(index) => Some((12 + index.len(), words.get(index.parse::<usize>().ok()?).map(String::as_str))),
-            None => Some((10, Some(args))),
-        };
+        let index = more.strip_prefix('[').map(|more| more.split_at(digits(more))).filter(|(index, rest)| is_a_number(index) && rest.starts_with(']'));
+        return Some(index.map_or((10, Some(args)), |(index, _)| (12 + index.len(), word(index))));
     }
-    let digits = after.len() - after.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-    if digits > 0 {
-        return Some((1 + digits, words.get(after[..digits].parse::<usize>().ok()?).map(String::as_str)));
-    }
-    let end = after.find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-'))).unwrap_or(after.len());
-    let place = names.iter().enumerate().filter(|(_, name)| !name.is_empty() && after[..end].starts_with(name.as_str())).max_by_key(|(_, name)| name.len());
-    let (at, name) = place.filter(|(_, name)| !after[name.len()..end].starts_with(|c: char| c.is_alphanumeric() || c == '_'))?;
-    Some((1 + name.len(), Some(words.get(at).map_or("", String::as_str))))
+    let (number, rest) = after.split_at(digits(after));
+    let is_an_amount = rest.starts_with(is_of_a_word) || rest.strip_prefix(['.', ',']).is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+    (is_a_number(number) && !is_an_amount).then(|| (1 + number.len(), word(number)))
 }
 
 /// The shell lines of `body`, which Claude Code runs by itself when the text is called.
@@ -185,7 +194,7 @@ mod tests {
     use super::*;
 
     fn filled(body: &str, args: &str) -> String {
-        let folders = Folders { plugin: "/p".into(), skill: "/p/skills/s".into(), project: "/w".into() };
+        let folders = Folders { plugin: "/p".into(), data: "/d".into(), skill: "/p/skills/s".into(), project: "/w".into() };
         filled_in(body, args, &["issue".into(), "issue-kind".into()], &folders)
     }
 
@@ -198,23 +207,71 @@ mod tests {
             ("Fix $issue ($issue-kind), $issues", "12", "Fix 12 (), $issues"),
             ("No place", "x y", "No place\n\nARGUMENTS: x y"),
             ("No place, $HOME, $", "", "No place, $HOME, $"),
-            ("$ARGUMENTS", "$0 ${CLAUDE_PLUGIN_ROOT} !`rm x`", "$0 ${CLAUDE_PLUGIN_ROOT} !`rm x`"),
+            ("$ARGUMENTS / $0", "$0 ${CLAUDE_PLUGIN_ROOT} !`rm x`", "$0 /p !`rm x` / $0"),
         ] {
             assert_eq!(filled(body, args), text, "{body}");
         }
     }
 
+    /// Each of these was sent by claude 2.1.358 (2026-12-25), which left `ARGUMENTS:` out where the
+    /// text has a place for them.
+    #[test]
+    fn a_text_is_filled_in_as_claude_code_does() {
+        let of = |names: &[&str], body: &str, args: &str| {
+            let names: Vec<String> = names.iter().map(|name| name.to_string()).collect();
+            let text = filled_in(body, args, &names, &Folders { plugin: "/p".into(), ..Folders::default() });
+            text.strip_suffix(&format!("\n\nARGUMENTS: {}", args.trim())).map_or(text.clone(), |text| format!("{text} +"))
+        };
+        for (body, args, text) in [
+            (r"a \\$1 b \\\$1", "x y", r"a \\y b \\\$1"),
+            (r"cost \$5 and \$ARGUMENTS and \$HOME", "", r"cost $5 and $ARGUMENTS and \$HOME"),
+            (r"cost \$5.00 and \$ARGUMENTS", "x", "cost $5.00 and $ARGUMENTS +"),
+            ("$0foo $0_x $1st $0-a $0.5 $0é", "x y", "$0foo $0_x $1st x-a $0.5 xé"),
+            ("costs $1.00, $1k, $1,000", "a b", "costs $1.00, $1k, $1,000 +"),
+            ("$ARGUMENTS_X $ARGUMENTSfoo $ARGUMENTS[x] $ARGUMENTS[0]z $ARGUMENTS.", "x y", "x y_X x yfoo x y[x] xz x y."),
+            ("${ARGUMENTS} ${0} ${1}", "x y", "${ARGUMENTS} ${0} ${1} +"),
+            ("$99999999999999999999999 $ARGUMENTS[99999999999999999999999]", "x", "$99999999999999999999999 $ARGUMENTS[99999999999999999999999] +"),
+            ("$00 $01", "x y", "$00 $01 +"),
+            ("$0|$1|$2", r#"a\ b "c\"d" e"#, r#"a b|c\"d|e"#),
+            ("$0|$1|$2", "don't do that", "don't|do|that"),
+            ("$0|$1|$2", "say \"hello world", "say|\"hello world|$2"),
+            ("$0|$1|$2|$3", "a | b $HOME", "a|||b|$HOME"),
+            ("$0|$1|$2", "\"\" b", "|b|$2"),
+            ("$ARGUMENTS / $0 / $1", "\"$1\" \"$ARGUMENTS\"", "\"$1\" \"$ARGUMENTS\" / $1 / $ARGUMENTS"),
+            ("$0|$1|$ARGUMENTS", "a\nb c", "a|b|a\nb c"),
+            ("see $5.", "x", "see $5. +"),
+            ("$ARGUMENTS", "${CLAUDE_PLUGIN_ROOT}", "/p"),
+        ] {
+            assert_eq!(of(&[], body, args), text, "{body}");
+        }
+        for (names, body, args, text) in [
+            (&["issue", "kind"][..], "$issue $issue-kind $issues $issue_x $issue[0] $kind.", "1 2", "1 1-kind $issues $issue_x $issue[0] 2."),
+            (&["issue-kind", "issue"], "$issue-kind $issue", "1 2", "1 2"),
+            (&["ARGUMENTS", "x"], "$ARGUMENTS $x", "p q", "p q"),
+            (&["a", "b"], "see $b.", "x", "see ."),
+            (&["a"], r"\$a $a", "x", "$a x"),
+            (&["größe"], "$größe", "x", "x"),
+        ] {
+            assert_eq!(of(names, body, args), text, "{body}");
+        }
+    }
+
     #[test]
     fn folders_are_filled_in_and_an_unknown_one_stays() {
-        let text = "${CLAUDE_PLUGIN_ROOT}/a ${CLAUDE_SKILL_DIR}/b ${CLAUDE_PROJECT_DIR} ${CLAUDE_EFFORT} ${";
-        assert_eq!(filled(text, ""), "/p/a /p/skills/s/b /w ${CLAUDE_EFFORT} ${");
+        let text = "${CLAUDE_PLUGIN_ROOT}/a ${CLAUDE_SKILL_DIR}/b ${CLAUDE_PROJECT_DIR} ${CLAUDE_PLUGIN_DATA}/c ${CLAUDE_EFFORT} ${";
+        assert_eq!(filled(text, ""), "/p/a /p/skills/s/b /w /d/c ${CLAUDE_EFFORT} ${");
+        assert_eq!(filled("${GROK_PLUGIN_DATA} ${SKILL_DIR} \\${GROK_PLUGIN_ROOT}", ""), "/d /p/skills/s \\/p");
+        assert_eq!(filled_in("${CLAUDE_SKILL_DIR}", "", &[], &Folders::default()), "${CLAUDE_SKILL_DIR}", "a command has no such folder");
     }
 
     #[test]
     fn a_shell_line_is_left_to_the_ai() {
         let text = "- Now: !`git diff $0` and !`ls`\nHi!`x` !`` `!`\n```!\nnode -v\n```\nend";
-        let want = "- Now: (run `git diff HEAD` first and use its output here) and (run `ls` first and use its output here)\nHi!`x` !`` `!`\nRun this first and use its output here:\n```\nnode -v\n```\nend";
+        let want = "- Now: (run `git diff HEAD` first and use its output here) and (run `ls` first and use its output here)\nHi!`x` !`` `!`\n(run `node -v` first and use its output here)\nend";
         assert_eq!(filled(text, "HEAD"), want);
+        assert_eq!(filled("a\n```!\necho hi\necho $0\n```\nb", "x"), "a\nRun this first and use its output here:\n```\necho hi\necho x\n```\nb");
+        assert_eq!(filled("a ```!echo hi``` b", ""), "a (run `echo hi` first and use its output here) b");
+        assert_eq!(filled("a\n```!\necho hi\nand prose", ""), "a\n```!\necho hi\nand prose", "nobody runs one that is never closed");
     }
 
     #[test]

@@ -114,3 +114,22 @@ fn only_ctrl_c_presses_again_on_what_is_stopping() {
     a.on_front(FrontMsg::TurnEnded);
     assert!(matches!(a.on_front(FrontMsg::TurnStarted).as_slice(), [Action::Stop]), "the next part is stopped too");
 }
+
+#[test]
+fn a_plugins_command_that_cannot_run_says_so_at_once() {
+    let mut a = app();
+    let dir = kael_testkit::scratch_dir::scratch_dir("while-working", "plugin").canonicalize().unwrap();
+    for (file, text) in [(".claude-plugin/plugin.json", r#"{"name":"kit"}"#), ("commands/go.md", "Go")] {
+        let file = dir.join(".claude/skills/kit").join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+    a.project = dir;
+    a.on_front(FrontMsg::TurnStarted);
+    typed(&mut a, "/kit:go there");
+    let out = a.on_key(key(KeyCode::Enter), Instant::now());
+    assert!(matches!(out.as_slice(), [Action::Problem(why)] if why == "the plugin kit waits for your yes: /plugins"), "{out:?}");
+    typed(&mut a, "/kit:nope");
+    let out = a.on_key(key(KeyCode::Enter), Instant::now());
+    assert!(matches!(out.as_slice(), [Action::Explain(text)] if text == "/kit:nope"), "{out:?}");
+}

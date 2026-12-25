@@ -58,7 +58,7 @@ pub struct OfPlugin {
 /// opened and never closed, or names a mode that does not exist, is an error with a reason.
 pub fn parse(text: &str) -> Result<Document, String> {
     let mut meta = Meta::default();
-    let body = read(text, |key, value| {
+    let body = read(text, false, |key, value| {
         match key {
             "description" => meta.description = value,
             "hint" | "argument-hint" => meta.hint = value,
@@ -70,25 +70,42 @@ pub fn parse(text: &str) -> Result<Document, String> {
     Ok(Document { meta, body })
 }
 
-/// [`parse`] for the skill or command of a plugin.
-pub fn parse_of_plugin(text: &str) -> Result<(Document, OfPlugin), String> {
+/// [`parse`] for the skill or command of a plugin. A header that is never closed is none, so all of
+/// the file is the text.
+/// FOUND with claude 2.1.358 (2026-12-25), as is what counts as a no and as a name of an argument.
+pub fn parse_of_plugin(text: &str) -> (Document, OfPlugin) {
     let (mut meta, mut more) = (Meta::default(), OfPlugin::default());
-    let body = read(text, |key, value| {
+    let plain = |value: &str| value.split(" #").next().unwrap_or_default().trim().to_string();
+    let body = read(text, true, |key, value| {
         match key {
             "description" => meta.description = value,
             "argument-hint" => meta.hint = value,
-            "name" => more.name = Some(value).filter(|name| !name.is_empty()),
-            "arguments" => more.arguments = value.split(|c: char| c.is_whitespace() || "[],\"'".contains(c)).filter(|name| !matches!(*name, "" | "-")).map(str::to_string).collect(),
-            "user-invocable" => more.is_hidden = value == "false",
+            "name" => more.name = Some(plain(&value)).filter(|name| !name.is_empty()),
+            "arguments" => more.arguments = names_of_arguments(&plain(&value)),
+            "user-invocable" => more.is_hidden = ["false", "no", "off", "0"].contains(&unquote(&plain(&value)).to_lowercase().as_str()),
             _ => {}
         }
         Ok(())
-    })?;
-    Ok((Document { meta, body }, more))
+    });
+    match body {
+        Ok(body) => (Document { meta, body }, more),
+        Err(_) => (Document { meta: Meta::default(), body: text.strip_prefix('\u{feff}').unwrap_or(text).trim().to_string() }, OfPlugin::default()),
+    }
 }
 
-/// Give `each` every key of the header of `text` with its value, and return the body.
-fn read(text: &str, mut each: impl FnMut(&str, String) -> Result<(), String>) -> Result<String, String> {
+/// The names in `[a, b]`, in a list of one a line, or in `a b`. A number is none.
+fn names_of_arguments(value: &str) -> Vec<String> {
+    let names: Vec<&str> = match value.strip_prefix('[') {
+        Some(list) => list.trim_end_matches(']').split(',').collect(),
+        None if value.starts_with("- ") => value.split("- ").collect(),
+        None => value.split_whitespace().collect(),
+    };
+    names.into_iter().map(unquote).filter(|name| !name.is_empty() && !name.chars().all(|c| c.is_ascii_digit())).map(str::to_string).collect()
+}
+
+/// Give `each` every key of the header of `text` with its value, and return the body. In one of a
+/// plugin all lines further in belong to a description, which may start below its key.
+fn read(text: &str, is_of_a_plugin: bool, mut each: impl FnMut(&str, String) -> Result<(), String>) -> Result<String, String> {
     let Some(rest) = opened(text) else {
         return Ok(text.strip_prefix('\u{feff}').unwrap_or(text).trim().to_string());
     };
@@ -104,9 +121,11 @@ fn read(text: &str, mut each: impl FnMut(&str, String) -> Result<(), String>) ->
         }
         let Some((key, value)) = line.split_once(':') else { continue };
         let mut value = value.trim().to_string();
-        if !value.is_empty() && key.trim() != "mode" {
-            let block = matches!(value.as_str(), ">" | ">-" | ">+" | "|" | "|-" | "|+");
-            let mut text = vec![if block { "" } else { value.as_str() }];
+        let has_all_below = is_of_a_plugin && key.trim() == "description";
+        if (!value.is_empty() || has_all_below) && key.trim() != "mode" {
+            let is_marked = matches!(value.as_str(), ">" | ">-" | ">+" | "|" | "|-" | "|+");
+            let block = is_marked || has_all_below;
+            let mut text = vec![if is_marked { "" } else { value.as_str() }];
             let goes_on = |l: &str| l.trim().is_empty() || (indent(l) > indent(line) && (block || !l.contains(':') && !l.trim_start().starts_with('#')));
             while let Some(more) = lines.next_if(|l| goes_on(l)) {
                 consumed += more.len();
@@ -205,11 +224,19 @@ mod tests {
 
     #[test]
     fn the_header_of_a_plugins_skill_is_read_as_claude_code_does() {
-        let (doc, more) = parse_of_plugin("---\nname: kit:go\nmode: fast\narguments:\n  - issue\n  - 'kind'\nargument-hint: [n]\nuser-invocable: false\n---\nGo.").unwrap();
+        let (doc, more) = parse_of_plugin("---\nname: kit:go\nmode: fast\narguments:\n  - issue\n  - 'kind'\nargument-hint: [n]\nuser-invocable: false\n---\nGo.");
         assert_eq!((doc.meta.hint.as_str(), doc.meta.mode, doc.body.as_str()), ("[n]", None, "Go."));
         assert_eq!(more, OfPlugin { name: Some("kit:go".into()), arguments: vec!["issue".into(), "kind".into()], is_hidden: true });
-        assert_eq!(parse_of_plugin("---\narguments: [a, b]\n---\nx").unwrap().1.arguments, ["a", "b"]);
-        assert_eq!(parse_of_plugin("---\narguments: a b\n---\nx").unwrap().1.arguments, ["a", "b"]);
+        let of = |header: &str| parse_of_plugin(&format!("---\n{header}\n---\nx"));
+        for (header, names) in [("[a, \"b\"]", &["a", "b"][..]), ("a b", &["a", "b"]), ("a, b", &["a,", "b"]), ("[1, a]", &["a"]), ("issue # its number", &["issue"])] {
+            assert_eq!(of(&format!("arguments: {header}")).1.arguments, names, "{header}");
+        }
+        for no in ["false", "False", "\"false\"", "no", "off", "0", "false # for the AI"] {
+            assert!(of(&format!("user-invocable: {no}")).1.is_hidden, "{no}");
+        }
+        assert!(!of("user-invocable: true").1.is_hidden);
+        assert_eq!(of("description:\n  \"Two: a\n  lines\"\nargument-hint: b").0.meta, Meta { description: "Two: a lines".into(), hint: "b".into(), mode: None });
+        assert_eq!(parse_of_plugin("---\ndescription: x\nbody").0, Document { body: "---\ndescription: x\nbody".into(), ..Document::default() });
     }
 
     #[test]

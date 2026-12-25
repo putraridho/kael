@@ -358,9 +358,10 @@ async fn a_plugins_skill_runs_by_its_name_once_the_plugin_has_its_yes() {
     std::fs::create_dir_all(folder.join("commands")).unwrap();
     std::fs::write(folder.join(".claude-plugin/plugin.json"), r#"{"name":"kit"}"#).unwrap();
     std::fs::write(folder.join("commands/reviewPR.md"), "Review it").unwrap();
+    std::fs::write(folder.join("commands/empty.md"), "---\ndescription: x\n---\n").unwrap();
     std::fs::write(folder.join("commands/go.md"), "---\ndescription: Goes\n---\nGo to $0 from ${CLAUDE_PROJECT_DIR}, after !`git status`").unwrap();
     run(&mut r, "/kit:go there").await;
-    assert!(r.out.text().contains("unknown command /kit:go"), "it waits for a yes: {}", r.out.text());
+    assert!(r.out.text().contains("the plugin kit waits for your yes: /plugins"), "{}", r.out.text());
     run(&mut r, "/plugins approve kit").await;
     run(&mut r, "/plugins approve kit").await;
     r.out.clear();
@@ -371,11 +372,47 @@ async fn a_plugins_skill_runs_by_its_name_once_the_plugin_has_its_yes() {
     run(&mut r, "/kit:reviewPR").await;
     assert!(r.out.text().contains("Review it"), "{}", r.out.text());
     r.out.clear();
+    run(&mut r, "/kit:empty").await;
+    assert!(r.out.text().contains("commands/empty.md: nothing to run, the file has no body"), "{}", r.out.text());
+    r.out.clear();
     run(&mut r, "/go there").await;
     assert!(r.out.text().contains("unknown command /go. Did you mean /kit:go?"), "{}", r.out.text());
     r.out.clear();
     run(&mut r, "/skill").await;
     assert!(r.out.text().contains("/kit:go") && r.out.text().contains("plugin kit"), "{}", r.out.text());
+    r.out.clear();
+    run(&mut r, "/skill kit:go on").await;
+    assert!(r.out.text().contains("Go to on from"), "a command of a plugin is there too: {}", r.out.text());
+}
+
+#[tokio::test]
+async fn a_plugins_text_asks_for_no_workers_and_runs_with_dash_p() {
+    let mut r = rig("plugin-words", "printf 'FIN:%s\\n' \"$(printf '%s' \"$FAKE_PROMPT\" | tr '\\n' ' ')\"");
+    let folder = r.repl.engine.dir().join(".claude/skills/kit");
+    std::fs::create_dir_all(folder.join(".claude-plugin")).unwrap();
+    std::fs::create_dir_all(folder.join("commands")).unwrap();
+    std::fs::write(folder.join(".claude-plugin/plugin.json"), r#"{"name":"kit"}"#).unwrap();
+    std::fs::write(folder.join("commands/wide.md"), "Use a swarm of workers for $0.").unwrap();
+    let mut int = Presses { pending: vec![] };
+    assert_eq!(r.repl.one_shot("/kit:wide this", &mut int).await, 1);
+    assert!(r.out.text().is_empty() && r.err.text().contains("the plugin kit waits for your yes: /plugins"), "{}{}", r.out.text(), r.err.text());
+    run(&mut r, "/plugins approve kit").await;
+    run(&mut r, "/plugins approve kit").await;
+    let mut int = Presses { pending: vec![] };
+    r.out.clear();
+    assert_eq!(r.repl.one_shot("/kit:wide this", &mut int).await, 0);
+    assert!(r.out.text().starts_with("Use a swarm of workers for this.\n"), "{}", r.out.text());
+    r.repl.engine.set_mode(kael_approval::domain::mode::Mode::Plan);
+    let asked = "No workers start in plan mode";
+    for (line, is_theirs) in [("/kit:wide this", false), ("/kit:wide this. Use a swarm of workers", true)] {
+        r.out.clear();
+        r.err.clear();
+        run(&mut r, line).await;
+        assert_eq!((r.out.text() + &r.err.text()).contains(asked), is_theirs, "{line}: {}{}", r.out.text(), r.err.text());
+        r.err.clear();
+        r.repl.one_shot(line, &mut Presses { pending: vec![] }).await;
+        assert_eq!(r.err.text().contains(asked), is_theirs, "-p {line}: {}", r.err.text());
+    }
 }
 
 #[tokio::test]

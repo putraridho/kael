@@ -404,14 +404,19 @@ fn places(folder: &Path, manifest: &Manifest, kind: &str, provider: Provider, un
     found
 }
 
-/// The files of a kind. Grok looks into no folder below, and takes a `README.md` for a command.
-/// FOUND with grok 1.0.116 (2026-12-25).
+/// The files of a kind. Grok looks into no folder below. Claude Code and Grok take a `README.md`
+/// for a command, and Claude Code calls one in `commands/x/SKILL.md` by its folder.
+/// FOUND with grok 1.0.116 and claude 2.1.358 (2026-12-25).
 fn files(folder: &Path, manifest: &Manifest, kind: &str, provider: Provider, unread: &mut Vec<String>) -> Vec<Named> {
     let (mut found, mut left, is_groks) = (Vec::new(), MOST, provider == Provider::Grok);
     for path in places(folder, manifest, kind, provider, unread) {
         markdown(&path, "", 0, if is_groks { 1 } else { DEEPEST }, &mut left, &mut found, unread);
     }
-    found.retain(|(name, _)| is_groks && kind == "commands" || !name.rsplit(':').next().is_some_and(|name| name.eq_ignore_ascii_case("readme")));
+    let are_commands = kind == "commands";
+    found.retain(|(name, _)| are_commands && matches!(provider, Provider::Claude | Provider::Grok) || !name.rsplit(':').next().is_some_and(|name| name.eq_ignore_ascii_case("readme")));
+    if are_commands && provider == Provider::Claude {
+        found.iter_mut().for_each(|(name, _)| name.truncate(name.strip_suffix(":SKILL").unwrap_or(name).len()));
+    }
     found.sort();
     found.dedup();
     found
@@ -427,6 +432,7 @@ pub struct TextFile {
     pub is_skill: bool,
     /// Its name by where it lies: that of a skill's folder, or of a command's file.
     pub name: String,
+    /// In the plugin's folder.
     pub file: PathBuf,
     /// A command that the manifest has itself.
     pub inline: Option<Value>,
@@ -772,6 +778,10 @@ pub(super) fn of(folder: &Path, manifest: &Manifest, provider: Provider) -> Part
     let has = |file: &str, key: &str| folder.join(file).exists() || [&manifest.whole[key], &manifest.whole["experimental"][key]].iter().any(|value| !value.is_null());
     let agents = names(files(folder, manifest, "agents", provider, &mut unread));
     unread.dedup();
+    let real = folder.canonicalize().unwrap_or_else(|_| folder.into());
+    for text in &mut all {
+        text.file = text.file.strip_prefix(folder).or_else(|_| text.file.strip_prefix(&real)).unwrap_or(&text.file).into();
+    }
     Parts {
         skills: names_of(&all, true),
         commands: names_of(&all, false),
