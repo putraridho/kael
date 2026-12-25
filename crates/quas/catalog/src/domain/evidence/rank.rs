@@ -2,14 +2,16 @@
 //! settled by cost; unmeasured models after them.
 
 use std::cmp::{Ordering, Reverse};
+use std::collections::HashMap;
+use std::sync::{LazyLock, OnceLock};
 
 use super::benchmark::Benchmark;
-use super::families::{family_of, Family, FAMILIES};
+use super::families::{family_of, Family, FAMILIES, GO_FAMILIES};
 use super::figures::{Figure, FIGURES};
-use super::predictors::{predictors, Basis};
+use super::predictors::{predictors, Basis, Situation};
 use super::source::Origin;
 use super::seating::seat;
-use crate::domain::model_table::ModelSpec;
+use crate::domain::model_table::{ModelSpec, TaskType};
 use kael_shared::ProviderId;
 
 /// The share of its value a vendor-reported figure keeps. Vendors' own numbers sit at the top
@@ -67,9 +69,21 @@ pub struct Measured {
     pub lead: &'static Figure,
 }
 
+/// The score of each measured model for each kind of work, worked out when it is first asked for.
+type Scores = HashMap<&'static str, Vec<(Basis, OnceLock<Option<Measured>>)>>;
+static SCORES: LazyLock<Scores> = LazyLock::new(|| {
+    let bases = || TaskType::ALL.into_iter().map(Basis::Task).chain([Situation::Video, Situation::LongContext].map(Basis::Situation));
+    FAMILIES.iter().chain(GO_FAMILIES).map(|f| (f.name, bases().map(|b| (b, OnceLock::new())).collect())).collect()
+});
+
 /// `spec`'s score for `basis`, or `None` when no figure measures it for that work.
 pub fn measured(spec: &ModelSpec, basis: Basis) -> Option<Measured> {
     let (family, _) = family_of(spec.id)?;
+    let (_, score) = SCORES.get(family.name)?.iter().find(|(b, _)| *b == basis)?;
+    *score.get_or_init(|| scored(family, basis))
+}
+
+fn scored(family: &Family, basis: Basis) -> Option<Measured> {
     let weights = predictors(basis).weights;
     let total: f64 = weights.iter().map(|(_, w)| w).sum();
     let mut sum = 0.0;

@@ -184,7 +184,8 @@ pub static VALS_OPEN_MODELS: Source =
 pub static ARENA_WEBDEV_OPEN: Source =
     source("LMArena", "https://arena.ai/leaderboard/code/webdev", Day::new(2026, 12, 15), Independent);
 /// The price list of OpenCode's Go plan (read 2026-12-25). The plan is paid by the month and
-/// gives each model an allowance of its own, so a price alone does not say how long it lasts.
+/// counts some models more heavily than others against its limits, so a price alone does not say how
+/// long it lasts.
 pub static OPENCODE_GO_LIST: Source =
     source("OpenCode", "https://opencode.ai/inference/go/v1/models", Day::new(2026, 12, 25), Vendor);
 
