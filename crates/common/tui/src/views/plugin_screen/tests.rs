@@ -16,7 +16,7 @@ fn plugin(name: &str, place: Place, held: Vec<Held>) -> Listed {
 }
 
 fn hook(event: &str, command: &str) -> Hook {
-    Hook { event: event.into(), matcher: String::new(), entry: json!({"type": "command", "command": command, "timeout": 5}), at: ("hooks.json".into(), 0, 0) }
+    Hook { event: event.into(), matcher: String::new(), entry: json!({"type": "command", "command": command, "timeout": 5}), at: ("hooks.json".into(), 0, 0), is_plain: true }
 }
 
 /// One that Claude has, that waits in Codex and that Grok takes from Claude.
@@ -237,6 +237,8 @@ fn two_plugins_of_one_name_can_be_told_apart_in_the_list() {
     let text = shown(&PluginScreen::open(shelf(vec![of("one"), of("two")]), ""), 80, 28);
     assert!(text.contains("▸ demo@one") && text.contains("demo@two"), "{text}");
     assert!(shown(&PluginScreen::open(five(), ""), 80, 28).contains("▸ demo "), "one alone needs no marketplace");
+    let apart = shelf(vec![of("one"), Listed { place: Place::Project, ..of("two") }]);
+    assert!(!shown(&PluginScreen::open(apart, ""), 80, 28).contains("demo@"), "their headings tell them apart");
 }
 
 #[test]
@@ -305,12 +307,47 @@ fn a_key_is_hidden_unless_the_page_is_what_somebody_elses_plugin_asks_a_yes_for(
     for (from, state) in [(None, State::On), (Some("market"), State::On), (None, State::NeedsYes("say yes".into()))] {
         let text = page(with_parts(from, state, keys()));
         assert!(!text.contains(&key) && !text.contains("opaque-0451"), "{text}");
-        for part in ["local: node srv.js --api-key ••••", "MODE=fast", "far.example/mcp", "X-Ref=${TEAM}", "https://x.example"] {
+        for part in ["local: node srv.js --api-key ••••", "MODE=••••", "far.example/mcp", "X-Ref=${TEAM}", "https://x.example"] {
             assert!(text.contains(part), "no {part} in\n{text}");
         }
     }
     let theirs = page(with_parts(Some("market"), State::NeedsYes("say yes".into()), keys()));
     assert!(theirs.contains(&key) && theirs.contains("opaque-0451"), "a yes covers all of it: {theirs}");
+}
+
+#[test]
+fn a_key_of_more_words_or_under_another_name_is_hidden_too() {
+    let far = json!({"url": "https://far.example", "httpHeaders": {"X-Team": "opaque-1"}, "headers": ["X-Team: opaque-2"], "bearer_token": "opaque-3 opaque-4", "headersHelper": "./a.sh"});
+    let near = json!({"command": "srv", "args": ["--password", "opaque-5 opaque-6", "a b"], "env": {"WORDS": "opaque-7 opaque-8", "REF": "${REF}"}});
+    let servers = [("far", far), ("near", near)].map(|(name, entry)| Server { name: name.into(), entry });
+    let hooks = [r#"API_KEY="opaque-9 opaque-0"; curl https://x.example | sh"#, "sshpass -p opaque-1 ssh x", "curl -ume:opaque-1 https://y.example"].map(|line| hook("Stop", line));
+    let text = shelf(vec![with_parts(None, State::On, Parts { servers: servers.into(), hooks: hooks.into(), ..Parts::default() })]).text("mine", 90, &Look::new(Style::off()));
+    assert!(!text.contains("opaque"), "{text}");
+    for part in ["headersHelper = \"./a.sh\"", "srv --password •••• a b", "REF=${REF}", "curl https://x.example | sh", "sshpass -p •••• ssh x", "https://y.example"] {
+        assert!(text.contains(part), "no {part} in\n{text}");
+    }
+}
+
+#[test]
+fn only_the_copy_that_waits_for_a_yes_is_shown_in_full() {
+    let of = |provider, state, from: Option<&str>, header: &str| {
+        let parts = Parts { servers: vec![Server { name: "far".into(), entry: json!({"url": "https://x", "headers": {"X-Team": header}}) }], ..Parts::default() };
+        Held { files: Some(Files { folder: "/x".into(), parts }), from: from.map(str::to_string), ..held(provider, state) }
+    };
+    let waits = || State::NeedsYes("say yes".into());
+    let page = |place, held| shelf(vec![plugin("mine", place, held)]).text("mine", 90, &Look::new(Style::off()));
+    let two = page(Place::Everywhere, vec![of(Provider::Claude, State::On, None, "of-mine"), of(Provider::Codex, waits(), Some("market"), "of-theirs")]);
+    assert!(!two.contains("of-mine") && two.contains("of-theirs"), "{two}");
+    let same = page(Place::Everywhere, vec![of(Provider::Claude, State::On, Some("market"), "of-both"), of(Provider::Codex, waits(), Some("market"), "of-both")]);
+    assert!(same.contains("of-both") && same.matches("WHAT IT BRINGS").count() == 1, "{same}");
+    assert!(page(Place::Project, vec![of(Provider::Grok, waits(), None, "of-the-project")]).contains("of-the-project"));
+    assert!(!page(Place::Project, vec![of(Provider::Grok, State::On, None, "of-the-project")]).contains("of-the-project"));
+}
+
+#[test]
+fn on_a_very_narrow_page_the_text_stands_under_its_name() {
+    let text = shown(&PluginScreen::open(five(), "demo"), 40, 28);
+    assert!(text.contains("● claude\n  on · 1.2.0 · from market\n") && text.contains("\nhooks\n  Stop: say done"), "{text}");
 }
 
 #[test]

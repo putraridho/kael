@@ -143,10 +143,10 @@ pub fn command_names() -> Vec<&'static str> {
     COMMANDS.iter().map(|c| c.name).collect()
 }
 
-/// The names no command, recipe or skill of the person's own can have: every command, and the names
-/// `/agents` and `/plugins` took over, which still open them.
+/// The names no command, recipe or skill of the person's own can have: every command, the other
+/// names of two of them, and the names `/agents` and `/plugins` took over, which still open them.
 pub fn taken_names() -> Vec<&'static str> {
-    command_names().into_iter().chain(crate::command::retired::AGENTS).chain(crate::command::retired::PLUGINS).collect()
+    command_names().into_iter().chain(["/exit", "/usage"]).chain(crate::command::retired::AGENTS).chain(crate::command::retired::PLUGINS).collect()
 }
 
 /// `/diff [file]`: the command with its argument synopsis, or `None` for a name that is
@@ -171,7 +171,7 @@ mod tests {
     fn the_command_table_gives_names_and_usage_to_parsing() {
         let names = command_names();
         assert!(names.contains(&"/model") && names.contains(&"/help") && names.contains(&"/undo"));
-        assert!(["/model", "/extensions", "/plugin", "/plugins"].iter().all(|name| taken_names().contains(name)));
+        assert!(["/model", "/extensions", "/plugin", "/plugins", "/exit", "/usage"].iter().all(|name| taken_names().contains(name)));
         assert_eq!(command_usage("/diff").as_deref(), Some("/diff [--all|--turn N|--review|--split|--export F] [file]"));
         assert_eq!(command_usage("/new").as_deref(), Some("/new"));
         assert_eq!(command_usage("/nope"), None);

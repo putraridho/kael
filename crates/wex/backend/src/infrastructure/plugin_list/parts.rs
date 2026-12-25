@@ -49,6 +49,8 @@ pub struct Hook {
     /// The file it is in, as Codex names it, its group among those of the event, and its place in
     /// the group.
     pub at: (String, usize, usize),
+    /// Codex takes the file it is in, and its shape.
+    pub is_plain: bool,
 }
 
 impl Hook {
@@ -92,7 +94,7 @@ const OTHERS: [(&str, &str, Other); 6] = [
 /// What the manifest says of the plugin.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Manifest {
-    name: Option<String>,
+    pub name: Option<String>,
     pub version: String,
     pub description: String,
     /// It starts off, until the person turns it on.
@@ -121,7 +123,8 @@ impl Manifest {
     pub fn refused_by(&self, provider: Provider) -> Option<&'static str> {
         match provider {
             Provider::Codex if !self.is_there => Some("Codex finds no manifest in it, so it loads nothing of it"),
-            Provider::Grok if self.unread.is_some() || self.whole["commands"].is_object() => Some("Grok can't read its manifest, so it loads nothing of it"),
+            Provider::Codex if self.unread.is_some() => Some("Codex can't read its manifest, so it loads nothing of it"),
+            Provider::Grok if self.is_there && !grok_takes(&self.whole) => Some("Grok can't read its manifest, so it loads nothing of it"),
             _ => None,
         }
     }
@@ -153,6 +156,13 @@ impl Manifest {
         Self { version: says(self.version, "version"), description: says(self.description, "description"), starts_off, whole, only_named_skills, ..self }
     }
 
+    /// [`Self::name_in`] for Grok, which makes a name of its own of a folder's.
+    /// FOUND with grok 1.0.116 (2026-12-25).
+    pub fn name_in_grok(&self, folder: &Path) -> String {
+        let plain = |c: char| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' };
+        self.name.clone().unwrap_or_else(|| self.name_in(folder).chars().map(plain).collect())
+    }
+
     /// The name of the plugin in `folder`: that of the folder where the manifest says none.
     pub fn name_in(&self, folder: &Path) -> String {
         self.name.clone().unwrap_or_else(|| folder.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default())
@@ -169,6 +179,20 @@ impl Manifest {
             ..Self::default()
         }
     }
+}
+
+/// Whether Grok takes a manifest: with one of these of another kind it takes nothing of it.
+/// FOUND with grok 1.0.116 (2026-12-25).
+fn grok_takes(manifest: &Value) -> bool {
+    let is_text = |value: &Value| value.is_null() || value.is_string();
+    let are_texts = |value: &Value| value.is_null() || value.as_array().is_some_and(|list| list.iter().all(Value::is_string));
+    let is_named = manifest["name"].as_str().is_some_and(|name| !name.is_empty() && name.trim() == name);
+    let author = &manifest["author"];
+    is_named
+        && ["version", "description", "homepage", "repository", "license"].iter().all(|key| is_text(&manifest[*key]))
+        && ["skills", "commands", "agents"].iter().all(|key| manifest[*key].is_string() || are_texts(&manifest[*key]))
+        && are_texts(&manifest["keywords"])
+        && (author.is_null() || author["name"].is_string())
 }
 
 /// The file or folder that `path` names in a plugin; `None` when it is missing, or leads out of
@@ -211,7 +235,7 @@ fn entries(folder: &Path, unread: &mut Vec<String>) -> Vec<PathBuf> {
 /// folders it is in (`docs:check`).
 type Named = (String, PathBuf);
 
-fn markdown(at: &Path, before: &str, deep: usize, left: &mut usize, found: &mut Vec<Named>, unread: &mut Vec<String>) {
+fn markdown(at: &Path, before: &str, deep: usize, deepest: usize, left: &mut usize, found: &mut Vec<Named>, unread: &mut Vec<String>) {
     if *left == 0 {
         unread.push(MORE.into());
         return;
@@ -219,15 +243,21 @@ fn markdown(at: &Path, before: &str, deep: usize, left: &mut usize, found: &mut 
     *left -= 1;
     let stem = at.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
     if at.is_file() {
-        if at.extension().is_some_and(|ext| ext == "md") && !stem.eq_ignore_ascii_case("readme") {
+        if at.extension().is_some_and(|ext| ext == "md") {
             found.push((format!("{before}{stem}"), at.into()));
         }
-    } else if deep < DEEPEST {
+    } else if deep < deepest {
         for entry in entries(at, unread).into_iter().filter(|entry| !entry.is_symlink()) {
             let before = if deep == 0 { String::new() } else { format!("{before}{stem}:") };
-            markdown(&entry, &before, deep + 1, left, found, unread);
+            markdown(&entry, &before, deep + 1, deepest, left, found, unread);
         }
     }
+}
+
+/// Whether Codex goes by a path of a manifest.
+/// FOUND with codex 0.180.0 (2026-12-25).
+fn is_codexs(path: &str) -> bool {
+    path.starts_with("./")
 }
 
 /// Where the parts of a kind are: in its own folder, and where the manifest says. A provider can
@@ -239,13 +269,14 @@ fn places(folder: &Path, manifest: &Manifest, kind: &str, provider: Provider, un
     let only_named = match provider {
         Provider::Claude if kind == "skills" => manifest.only_named_skills,
         Provider::Claude | Provider::Grok => !named.is_null(),
-        Provider::Codex => paths(named).next().is_some(),
+        Provider::Codex => paths(named).any(is_codexs),
         Provider::Antigravity => false,
     };
     let mut found: Vec<PathBuf> = Vec::new();
-    for path in (!only_named).then_some(kind).into_iter().chain(paths(named)).take(MOST) {
+    let named = paths(named).filter(|path| provider != Provider::Codex || is_codexs(path));
+    for path in (!only_named).then_some(kind).into_iter().chain(named).take(MOST) {
         match within(folder, path) {
-            Some(at) if provider == Provider::Grok && kind == "agents" && at.is_file() => {}
+            Some(at) if provider == Provider::Grok && at.is_file() => {}
             Some(at) if !found.contains(&at) => found.push(at),
             None if folder.join(path).symlink_metadata().is_err_and(|why| !is_missing(&why)) => unread.push(path.into()),
             _ => {}
@@ -254,12 +285,14 @@ fn places(folder: &Path, manifest: &Manifest, kind: &str, provider: Provider, un
     found
 }
 
-/// The files of a kind.
+/// The files of a kind. Grok looks into no folder below, and takes a `README.md` for a command.
+/// FOUND with grok 1.0.116 (2026-12-25).
 fn files(folder: &Path, manifest: &Manifest, kind: &str, provider: Provider, unread: &mut Vec<String>) -> Vec<Named> {
-    let (mut found, mut left) = (Vec::new(), MOST);
+    let (mut found, mut left, is_groks) = (Vec::new(), MOST, provider == Provider::Grok);
     for path in places(folder, manifest, kind, provider, unread) {
-        markdown(&path, "", 0, &mut left, &mut found, unread);
+        markdown(&path, "", 0, if is_groks { 1 } else { DEEPEST }, &mut left, &mut found, unread);
     }
+    found.retain(|(name, _)| is_groks && kind == "commands" || !name.rsplit(':').next().is_some_and(|name| name.eq_ignore_ascii_case("readme")));
     found.sort();
     found.dedup();
     found
@@ -276,15 +309,26 @@ fn mapped(manifest: &Manifest) -> impl Iterator<Item = String> + '_ {
     maps.flat_map(|map| map.keys().cloned())
 }
 
-/// The folders with a `SKILL.md`; the plugin's own when it has one there and no `skills`.
+/// The folders with a `SKILL.md`; the plugin's own when it has one there and no `skills`. Codex and
+/// Grok look below them too.
+/// FOUND with codex 0.180.0 and grok 1.0.116 (2026-12-25).
 fn skills(folder: &Path, manifest: &Manifest, provider: Provider, unread: &mut Vec<String>) -> Vec<String> {
     let mut found: Vec<PathBuf> = Vec::new();
     let has_one = |folder: &PathBuf| folder.join("SKILL.md").is_file();
-    for at in places(folder, manifest, "skills", provider, unread) {
+    let deepest = if matches!(provider, Provider::Codex | Provider::Grok) { DEEPEST } else { 1 };
+    let mut left: Vec<(PathBuf, usize)> = places(folder, manifest, "skills", provider, unread).into_iter().map(|at| (at, 0)).collect();
+    let mut looked = 0;
+    while let Some((at, deep)) = left.pop() {
+        looked += 1;
+        if looked > MOST {
+            unread.push(MORE.into());
+            break;
+        }
+        if deep < deepest && (deep > 0 || !has_one(&at)) {
+            left.extend(entries(&at, unread).into_iter().filter(|at| at.is_dir()).map(|at| (at, deep + 1)));
+        }
         if has_one(&at) {
             found.push(at);
-        } else {
-            found.extend(entries(&at, unread).into_iter().filter(has_one));
         }
     }
     if provider == Provider::Claude && manifest.whole["skills"].is_null() && !folder.join("skills").exists() && has_one(&folder.to_path_buf()) {
@@ -314,8 +358,7 @@ pub(super) fn filled_in(folder: &Path, manifest: &Manifest, end: Instant) -> (us
 
 /// The settings of a kind, each with the file it is in: those in its files, those in the files
 /// that the manifest names, and those in the manifest itself, which Codex calls `<file>#hooks[0]`.
-fn declared(folder: &Path, files: &[&str], manifest: &Manifest, key: &str, unread: &mut Vec<String>) -> Vec<(String, Value)> {
-    let value = &manifest.whole[key];
+fn declared(folder: &Path, files: &[&str], value: &Value, key: &str, unread: &mut Vec<String>) -> Vec<(String, Value)> {
     let mut seen = Vec::new();
     let mut found = Vec::new();
     for (path, optional) in files.iter().map(|file| (*file, true)).chain(paths(value).take(MOST).map(|path| (path, false))) {
@@ -343,6 +386,49 @@ fn declared(folder: &Path, files: &[&str], manifest: &Manifest, key: &str, unrea
     found
 }
 
+/// The servers or hooks of a plugin as `provider` finds them, `file` being where it looks by itself.
+/// FOUND with codex 0.180.0 and grok 1.0.116 (2026-12-25).
+fn found_by(provider: Provider, folder: &Path, file: &str, manifest: &Manifest, key: &str, unread: &mut Vec<String>) -> Vec<(String, Value)> {
+    let value = &manifest.whole[key];
+    let (own, none) = ([file], Value::Null);
+    let are_hooks = key == "hooks";
+    let (files, value) = match (provider, value) {
+        (Provider::Codex, value) if are_hooks => if codex_takes_from_a_manifest(value) { (&[][..], value) } else { (&own[..], &none) },
+        (Provider::Codex, value) => if value.is_object() || value.as_str().is_some_and(is_codexs) { (&[][..], value) } else { (&own[..], &none) },
+        (Provider::Grok, value) if are_hooks && !value.is_null() => (&[][..], if value.is_array() { &none } else { value }),
+        (Provider::Grok, Value::String(_)) => (&[][..], value),
+        (Provider::Grok, Value::Array(_)) => (&own[..], &none),
+        _ => (&own[..], value),
+    };
+    let mut found = declared(folder, files, value, key, unread);
+    let is_inline = |name: &str| name.contains('#');
+    found.retain(|(name, file)| provider != Provider::Grok || are_hooks || is_inline(name) || file["mcpServers"].is_object());
+    found
+}
+
+/// Whether Codex takes the hooks that a manifest names or has: paths, or files of hooks. With
+/// anything else among them it looks where it does by itself.
+/// FOUND with codex 0.180.0 (2026-12-25).
+fn codex_takes_from_a_manifest(hooks: &Value) -> bool {
+    let is_a_path = |value: &Value| value.as_str().is_some_and(is_codexs);
+    match hooks {
+        Value::Array(all) => !all.is_empty() && (all.iter().all(is_a_path) || all.iter().all(codex_takes)),
+        one => is_a_path(one) || codex_takes(one),
+    }
+}
+
+/// Whether Codex takes a file of hooks: with one hook in it that it can't read it takes none.
+/// FOUND with codex 0.180.0 (2026-12-25).
+fn codex_takes(file: &Value) -> bool {
+    let is_a_hook = |hook: &Value| match hook["type"].as_str() {
+        Some("command") => hook["command"].is_string() && (hook["timeout"].is_null() || hook["timeout"].is_u64()),
+        kind => matches!(kind, Some("mcp_tool" | "prompt" | "agent")),
+    };
+    let is_a_group = |group: &Value| group.is_object() && (group["hooks"].is_null() || group["hooks"].as_array().is_some_and(|hooks| hooks.iter().all(is_a_hook)));
+    let takes = |events: &serde_json::Map<String, Value>| events.values().all(|groups| groups.as_array().is_some_and(|groups| groups.iter().all(is_a_group)));
+    file.as_object().is_some_and(|file| file.keys().all(|key| matches!(key.as_str(), "description" | "hooks"))) && file["hooks"].as_object().is_some_and(takes)
+}
+
 /// The servers of a file, where the outer `mcpServers` can be missing.
 fn servers_in(file: &Value) -> impl Iterator<Item = Server> + '_ {
     let servers = if file["mcpServers"].is_object() { &file["mcpServers"] } else { file };
@@ -356,6 +442,7 @@ fn servers_in(file: &Value) -> impl Iterator<Item = Server> + '_ {
 fn hooks_in((name, file): &(String, Value), unread: &mut Vec<String>) -> Vec<Hook> {
     let events = if file["hooks"].is_null() { file } else { &file["hooks"] };
     let mut found = Vec::new();
+    let is_taken = codex_takes(file);
     let known = |hook: &Value| hook.is_object();
     let is_a_group = |group: &Value| match &group["hooks"] {
         Value::Null => known(group),
@@ -370,39 +457,28 @@ fn hooks_in((name, file): &(String, Value), unread: &mut Vec<String>) -> Vec<Hoo
         for (group, entry) in groups.as_array().into_iter().flatten().enumerate() {
             let hooks = entry["hooks"].as_array().map_or_else(|| vec![entry], |hooks| hooks.iter().collect());
             let matcher = entry["matcher"].as_str().unwrap_or_default();
-            found.extend(hooks.into_iter().enumerate().filter(|(_, hook)| hook.is_object()).map(|(place, hook)| Hook { event: event.clone(), matcher: matcher.into(), entry: hook.clone(), at: (name.clone(), group, place) }));
+            found.extend(hooks.into_iter().enumerate().filter(|(_, hook)| hook.is_object()).map(|(place, hook)| Hook { event: event.clone(), matcher: matcher.into(), entry: hook.clone(), at: (name.clone(), group, place), is_plain: is_taken && entry["hooks"].is_array() }));
         }
     }
     found
 }
 
-/// What the plugin in `folder` holds, as `provider` reads it.
-/// FOUND with codex 0.180.0 and grok 1.0.116 (2026-12-25): both read only `.mcp.json` and
-/// `hooks/hooks.json`, and where a manifest names or holds some, Codex doesn't look there. Claude
-/// Code's docs name the same files, and Antigravity's other ones.
+/// What the plugin in `folder` holds, as `provider` reads it. Codex, Grok and Claude Code read
+/// servers and hooks from the same files, and Antigravity from others.
 /// <https://antigravity.google/docs/build-plugins.md>
 pub(super) fn of(folder: &Path, manifest: &Manifest, provider: Provider) -> Parts {
     let mut unread: Vec<String> = manifest.unread.iter().cloned().collect();
-    let named = |value: &Value| value.is_object() || value.as_str().is_some_and(|path| !path.is_empty());
-    let has_own = |key: &str| {
-        let value = &manifest.whole[key];
-        named(value) || value.as_array().is_some_and(|all| all.iter().any(named))
-    };
-    let look_in = |key: &str, file: &'static str, antigravitys: &'static str| match provider {
-        Provider::Codex if has_own(key) => None,
-        Provider::Antigravity => Some(antigravitys),
-        _ => Some(file),
-    };
+    let (its_servers, its_hooks) = if provider == Provider::Antigravity { ("mcp_config.json", "hooks.json") } else { (".mcp.json", "hooks/hooks.json") };
     let mut servers: Vec<Server> = Vec::new();
     let mut known = std::collections::BTreeSet::new();
-    for (_, file) in declared(folder, look_in("mcpServers", ".mcp.json", "mcp_config.json").as_slice(), manifest, "mcpServers", &mut unread) {
+    for (_, file) in found_by(provider, folder, its_servers, manifest, "mcpServers", &mut unread) {
         for server in servers_in(&file) {
             if known.insert((server.name.clone(), server.entry.to_string())) {
                 servers.push(server);
             }
         }
     }
-    let texts = declared(folder, look_in("hooks", "hooks/hooks.json", "hooks.json").as_slice(), manifest, "hooks", &mut unread);
+    let texts = found_by(provider, folder, its_hooks, manifest, "hooks", &mut unread);
     let mut hooks: Vec<Hook> = texts.iter().flat_map(|file| hooks_in(file, &mut unread)).collect();
     if servers.len() > MOST_LISTED || hooks.len() > MOST_LISTED {
         unread.push("more than the first ones".into());

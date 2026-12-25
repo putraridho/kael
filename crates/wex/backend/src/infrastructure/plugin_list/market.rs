@@ -7,9 +7,11 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::infrastructure::mcp_project_servers::settings;
+use crate::infrastructure::mcp_project_servers::{settings, settings_up_to};
 
 const LIST: &str = ".claude-plugin/marketplace.json";
+/// The largest list that is read. The official one has a twentieth of this.
+const MOST_BYTES: u64 = 4 * 1024 * 1024;
 
 /// What is known of a plugin from its marketplace.
 #[derive(Debug, Clone, PartialEq)]
@@ -19,15 +21,12 @@ pub(super) struct Entry {
     /// a folder of this computer. It works without being installed.
     /// <https://code.claude.com/docs/en/plugins/loading.md>
     pub in_place: Option<PathBuf>,
-    /// Its folder in the marketplace, on this computer or a copy of one on the web.
-    pub in_market: Option<PathBuf>,
 }
 
 struct Market {
     list: Value,
-    root: PathBuf,
-    /// It is a folder of this computer, and no copy.
-    is_here: bool,
+    /// Its folder, when that is one of this computer.
+    here: Option<PathBuf>,
 }
 
 /// The marketplaces that Claude Code knows, each read once.
@@ -44,26 +43,38 @@ impl Markets {
         Self { known: files.iter().filter_map(|file| settings(&plugins.join(file), true).ok().flatten()).collect(), read: BTreeMap::new() }
     }
 
+    /// The folder of the marketplace `name`, or of what is here of it.
+    pub fn root(&self, name: &str) -> Option<PathBuf> {
+        place(self.known.iter().find_map(|known| known.get(name))?).map(|(_, root)| root)
+    }
+
     /// The entry of the plugin `id`; `None` when it can't be told what it says.
     pub fn entry(&mut self, id: &str) -> Option<Entry> {
         let (name, market) = id.rsplit_once('@')?;
         let known = &self.known;
         let market = self.read.entry(market.into()).or_insert_with(|| known.iter().find_map(|known| known.get(market)).and_then(Market::of)).as_ref()?;
         let whole = market.list["plugins"].as_array()?.iter().find(|entry| entry["name"] == name)?.clone();
-        let in_market = match whole["source"].as_str() {
-            Some(source) => Some(below(&market.root, source, market.list["metadata"]["pluginRoot"].as_str())?),
-            None => None,
+        let in_place = match (&market.here, whole["source"].as_str()) {
+            (Some(root), Some(source)) => Some(below(root, source, market.list["metadata"]["pluginRoot"].as_str())?),
+            _ => None,
         };
-        Some(Entry { whole, in_place: in_market.clone().filter(|_| market.is_here), in_market })
+        Some(Entry { whole, in_place })
     }
+}
+
+/// The folder of the plugin `id` in what is here of its marketplace, for Grok: it looks by the
+/// name, whatever the list says.
+/// FOUND with grok 1.0.116 (2026-12-25).
+pub(super) fn by_name(root: &Path, name: &str) -> Option<PathBuf> {
+    ["plugins", "external_plugins"].iter().map(|kind| root.join(kind).join(name)).find(|folder| folder.is_dir())
 }
 
 impl Market {
     /// The marketplace that `known` says is there, a folder or only its list.
     fn of(known: &Value) -> Option<Self> {
         let (list, root) = place(known)?;
-        let is_here = matches!(known["source"]["source"].as_str(), Some("directory" | "file"));
-        Some(Self { list: settings(&list, true).ok().flatten()?, root, is_here })
+        let here = matches!(known["source"]["source"].as_str(), Some("directory" | "file")).then_some(root);
+        Some(Self { list: settings_up_to(&list, MOST_BYTES).ok().flatten()?, here })
     }
 }
 

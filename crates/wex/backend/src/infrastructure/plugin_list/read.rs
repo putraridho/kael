@@ -8,6 +8,7 @@ use kael_approval::application::extension_hooks::trust::project_settings_trusted
 use kael_approval::application::extension_market::listing::{self, State as PackState};
 use kael_approval::application::extensions::Places;
 use kael_approval::infrastructure::claude_settings_file::local_settings_trusted;
+use kael_shared::infrastructure::project_folders::in_main_repository;
 use kael_shared::infrastructure::system_host::SystemHost;
 use serde_json::Value;
 
@@ -17,11 +18,12 @@ use super::{Files, Held, Hook, Listed, Pack, Parts, State};
 use crate::infrastructure::mcp_change::files::{own_file, same_file};
 use crate::infrastructure::mcp_discovery::settings_files;
 use crate::infrastructure::mcp_list::{shown_file, Place, Provider};
-use crate::infrastructure::mcp_project_servers::{claude_home, real_dir, settings};
+use crate::infrastructure::mcp_project_servers::{claude_home, folders_of_the_repository, plugins_of_the_project, real_dir, settings};
 
 mod grok;
 
 const GONE: &str = "its files are missing: install it again";
+const NOT_HERE: &str = "this project turns it on, but you haven't installed it";
 const TRUST: &str = "this project's settings turn it on: /hooks shows them, and /hooks trust lets them count";
 const IN_SKILLS: &str = "this project brings it: Claude Code loads it once you trust the folder there, and Kael's own turns go without it";
 const TAKEN: &str = "Claude Code has another plugin on with the same name, and takes that one";
@@ -171,9 +173,20 @@ fn file_name(path: &Path) -> String {
     path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-/// Whether an install of Claude Code's counts in `dir`: it is for every project, or for this one.
-fn of_the_dir(install: &Value, dir: &Path) -> bool {
-    install["projectPath"].as_str().is_none_or(|path| real_dir(Path::new(path)) == real_dir(dir))
+/// Those of the `installs` of a plugin that count in `dir`: the ones for every project, and the
+/// nearest of those for one. That is an install for the folder, for one above it in its
+/// repository, or, in a worktree, for the main one: a yes holds in all of these.
+fn counting<'a>(installs: &'a Value, dir: &Path) -> Vec<&'a Value> {
+    let above = folders_of_the_repository(dir);
+    let main: Vec<PathBuf> = above.iter().filter_map(|folder| in_main_repository(folder)).collect();
+    let folders: Vec<PathBuf> = above.into_iter().chain(main).collect();
+    let far = |install: &Value| {
+        let project = real_dir(Path::new(install["projectPath"].as_str()?));
+        folders.iter().position(|folder| *folder == project)
+    };
+    let (projects, everywhere): (Vec<_>, Vec<_>) = installs.as_array().into_iter().flatten().partition(|install| install["projectPath"].is_string());
+    let nearest = projects.into_iter().filter_map(|install| Some((far(install)?, install))).min_by_key(|(far, _)| *far);
+    everywhere.into_iter().chain(nearest.map(|(_, install)| install)).collect()
 }
 
 /// The numbers of a version, whether it is no early one, what makes it an early one, and the build.
@@ -355,7 +368,13 @@ impl Reading<'_> {
         let list = self.settings(&plugins.join("installed_plugins.json"), true);
         let mut known: Vec<String> = Vec::new();
         for (id, installs) in list["plugins"].as_object().into_iter().flatten() {
-            for install in installs.as_array().into_iter().flatten().filter(|install| of_the_dir(install, &self.from.dir)) {
+            let mut seen: Vec<(bool, &Value)> = Vec::new();
+            for install in counting(installs, &self.from.dir) {
+                let which = (install["projectPath"].is_string(), &install["installPath"]);
+                if seen.contains(&which) {
+                    continue;
+                }
+                seen.push(which);
                 let found = self.with_its_entry(Found {
                     provider: Provider::Claude,
                     place: if install["projectPath"].is_string() { Place::Project } else { Place::Everywhere },
@@ -380,7 +399,7 @@ impl Reading<'_> {
             let place = if is_the_projects { Place::Project } else { Place::Everywhere };
             let found = self.with_its_entry(Found { provider: Provider::Claude, place, id: id.clone(), folder: None, version: String::new(), from: market(&id), manifest: None, is_closed: false });
             let state = match stands(&id, false) {
-                State::On if found.folder.is_none() && is_the_projects => State::Broken("this project turns it on, but you haven't installed it".into()),
+                State::On if found.folder.is_none() && is_the_projects => State::Broken(NOT_HERE.into()),
                 State::On if found.folder.is_none() => State::Broken("it is on, but its files aren't here: Claude Code gets them when it starts, or install it again".into()),
                 state => state,
             };
@@ -425,13 +444,22 @@ impl Reading<'_> {
     }
 
     /// Codex names its plugins in its config and keeps a copy of each version it installed.
+    /// The project's config counts too: Kael lets Codex read it in a folder that the person hasn't
+    /// turned down.
     /// FOUND with codex 0.180.0 (2026-12-25): it asks nothing about a hook that is switched off.
     fn codexs(&mut self) {
         let Some(home) = self.from.codex.clone() else { return };
         let config = self.settings(&home.join("config.toml"), true);
         let is_settled = |state: &Value| state["trusted_hash"].is_string() || state["enabled"] == false;
         let settled: Vec<&String> = config["hooks"]["state"].as_object().into_iter().flatten().filter(|(_, state)| is_settled(state)).map(|(hook, _)| hook).collect();
-        for (id, entry) in config["plugins"].as_object().into_iter().flatten() {
+        let no_hooks = ["hooks", "codex_hooks"].iter().any(|feature| config["features"][*feature] == false);
+        let mut on: Switches = config["plugins"].as_object().into_iter().flatten().map(|(id, entry)| (id.clone(), entry["enabled"] != false)).collect();
+        let own: Vec<String> = on.keys().cloned().collect();
+        let said = |folder: &PathBuf| config["projects"][folder.display().to_string()]["trust_level"].as_str().map(|says| says == "trusted");
+        if folders_of_the_repository(&self.from.dir).iter().find_map(said).unwrap_or(true) {
+            on.extend(plugins_of_the_project(&self.from.dir, Some(&home)).into_iter().filter(|(id, on)| *on || own.contains(id)));
+        }
+        for (id, is_on) in &on {
             let from = market(id);
             let copies = from.as_ref().map(|market| home.join("plugins/cache").join(market).join(named(id).0));
             let versions = copies.as_ref().map_or(Some(Vec::new()), |copies| self.folders(copies));
@@ -439,10 +467,13 @@ impl Reading<'_> {
             let newest = versions.unwrap_or_default().into_iter().max_by(|a, b| by_codex(&file_name(a), &file_name(b)));
             let version = newest.as_deref().map(file_name).unwrap_or_default();
             let folder = newest.or(copies.filter(|_| is_closed));
-            let found = Found { provider: Provider::Codex, place: Place::Everywhere, id: id.clone(), version, folder, from, manifest: None, is_closed };
-            let is_settled = |hook: &Hook| hook_key(hook).is_none_or(|key| settled.iter().any(|known| known.strip_prefix(id.as_str()) == Some(&key)));
+            let place = if folder.is_some() || own.contains(id) { Place::Everywhere } else { Place::Project };
+            let found = Found { provider: Provider::Codex, place, id: id.clone(), version, folder, from, manifest: None, is_closed };
+            let is_settled = |hook: &Hook| no_hooks || hook_key(hook).is_none_or(|key| settled.iter().any(|known| known.strip_prefix(id.as_str()) == Some(&key)));
             self.add(found, false, |holds| match () {
-                () if entry["enabled"] == false => State::Off,
+                () if !is_on => State::Off,
+                () if config["features"]["plugins"] == false => State::Unused("your Codex settings turn off all plugins".into()),
+                () if place == Place::Project => State::Broken(NOT_HERE.into()),
                 () if holds.hooks.iter().all(is_settled) => if holds.unread.is_empty() { State::On } else { State::Installed },
                 () => State::NeedsYes("Codex runs its hooks once you say yes to them there: open codex, then /hooks".into()),
             });
@@ -489,7 +520,7 @@ fn plugins_of_claude_ai(home: &Path) -> usize {
 /// How Codex's config names a hook, after its plugin; `None` for one that Codex never
 /// runs.
 /// FOUND with codex 0.180.0 (2026-12-25): it knows these events, and leaves out a hook that asks
-/// a model. The file is as the manifest names it, without `./`.
+/// a model, runs nothing, or is for tools that no one can tell. The file is as the manifest names it, without `./`.
 fn hook_key(hook: &Hook) -> Option<String> {
     const KNOWN: [(&str, &str); 11] = [
         ("PreToolUse", "pre_tool_use"),
@@ -504,7 +535,12 @@ fn hook_key(hook: &Hook) -> Option<String> {
         ("SubagentStop", "subagent_stop"),
         ("Stop", "stop"),
     ];
-    let (_, event) = KNOWN.iter().find(|(name, _)| hook.is_a_command() && *name == hook.event)?;
+    let runs = hook.is_plain && hook.is_a_command() && hook.entry["command"].as_str().is_some_and(|command| !command.trim().is_empty());
+    let is_for_tools = matches!(hook.event.as_str(), "PreToolUse" | "PostToolUse" | "PermissionRequest");
+    if is_for_tools && hook.matcher != "*" && regex::Regex::new(&hook.matcher).is_err() {
+        return None;
+    }
+    let (_, event) = KNOWN.iter().find(|(name, _)| runs && *name == hook.event)?;
     Some(format!(":{}:{event}:{}:{}", hook.at.0, hook.at.1, hook.at.2))
 }
 

@@ -5,6 +5,7 @@ use crate::infrastructure::mcp_project_servers::settings;
 use kael_testkit::temp_folder::Dir;
 
 mod as_the_clis_do;
+mod who_takes_what;
 
 fn write(at: &Path, text: &str) {
     std::fs::create_dir_all(at.parent().unwrap()).unwrap();
@@ -174,7 +175,7 @@ fn a_yes_in_codex_is_for_one_hook_and_the_newest_copy_counts() {
     assert!(two.needs_you(), "the second command has none");
     let codex = two.by(Provider::Codex).unwrap();
     assert_eq!((codex.version.as_str(), codex.without.last().unwrap().as_str()), ("1.10.0", "2 hooks"), "Codex knows no Notification and asks no model");
-    let stop = |command: &str| format!(r#"{{"Stop":[{{"hooks":[{{"type":"command","command":"{command}","prompt":"done?"}}]}}]}}"#);
+    let stop = |command: &str| format!(r#"{{"hooks":{{"Stop":[{{"hooks":[{{"type":"command","command":"{command}","prompt":"done?"}}]}}]}}}}"#);
     write(&newest.join("a.json"), &stop("a"));
     write(&newest.join("b.json"), &stop("b"));
     write(&newest.join(".codex-plugin/plugin.json"), r#"{"name":"demo","hooks":["./a.json","./b.json"]}"#);

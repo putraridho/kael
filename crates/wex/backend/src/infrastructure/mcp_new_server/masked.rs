@@ -1,6 +1,8 @@
 //! A server's command or address, or what a provider says of it, as it may stand on the screen:
 //! with what looks like a key hidden and the rest readable. When in doubt it is hidden.
 
+use serde_json::Value;
+
 use super::secrets::{has_a_token, holds_a_key, is_a_reference, is_a_secrets_flag, is_a_secrets_value, names_a_secret};
 
 /// What stands for a key on the screen.
@@ -34,7 +36,7 @@ pub fn without_keys(words: &[&str]) -> String {
         };
         if hide {
             next = match next {
-                Next::Quoted(quote) if !word.ends_with(quote) => Next::Quoted(quote),
+                Next::Quoted(quote) if !closes(word, quote) => Next::Quoted(quote),
                 Next::Quoted(_) => Next::Plain,
                 _ if SCHEMES.contains(&bare(word).to_ascii_lowercase().as_str()) => Next::Secret,
                 _ if says_a_secret_follows(word) => Next::Secret,
@@ -50,6 +52,7 @@ pub fn without_keys(words: &[&str]) -> String {
             Some((_, value)) if seen.ends_with(HIDDEN) => opened(value).map_or(Next::Plain, Next::Quoted),
             _ if ["-u", "--user", "--login"].contains(word) => Next::Login,
             _ if ["-c", "-lc", "-ic", "/c", "/C"].contains(word) => Next::Shell,
+            _ if *word == "-p" && shown.last().is_some_and(|last| last.ends_with("sshpass")) => Next::Secret,
             _ if says_a_secret_follows(word) => Next::Secret,
             _ => Next::Plain,
         };
@@ -61,6 +64,29 @@ pub fn without_keys(words: &[&str]) -> String {
 /// [`without_keys`] for a sentence or a shell's line.
 pub fn text_without_keys(text: &str) -> String {
     without_keys(&text.split_whitespace().collect::<Vec<_>>())
+}
+
+/// The entry of a server or of a hook with every value hidden that could be a key: those of its
+/// environment and of its headers, and what is named like one. The name of a variable stays, and so does what gets a key
+/// (`headersHelper`).
+pub fn entry_without_keys(entry: &Value) -> Value {
+    let Some(entry) = entry.as_object() else { return entry.clone() };
+    let holds_keys = |key: &str| {
+        let low = key.to_ascii_lowercase();
+        !["helper", "_vars"].iter().any(|end| low.ends_with(end)) && (names_a_secret(key) || ["env", "header"].iter().any(|word| low.contains(word)))
+    };
+    entry.iter().map(|(key, value)| (key.clone(), if holds_keys(key) { without_values(value) } else { value.clone() })).collect::<serde_json::Map<_, _>>().into()
+}
+
+/// `value` with all that it says hidden, besides the names of variables.
+fn without_values(value: &Value) -> Value {
+    match value {
+        Value::Object(all) => all.iter().map(|(name, value)| (name.clone(), without_values(value))).collect::<serde_json::Map<_, _>>().into(),
+        Value::Array(all) => all.iter().map(without_values).collect::<Vec<_>>().into(),
+        Value::String(text) if is_a_reference(text) => value.clone(),
+        Value::Null | Value::Bool(_) => value.clone(),
+        _ => HIDDEN.into(),
+    }
 }
 
 /// `word` without the quotes and brackets around it.
@@ -75,7 +101,17 @@ fn unquoted(word: &str) -> &str {
 /// The quote that `text` starts with and does not close.
 fn opened(text: &str) -> Option<char> {
     let quote = text.chars().next().filter(|c| ['"', '\''].contains(c))?;
-    (text.len() == 1 || !text.ends_with(quote)).then_some(quote)
+    (!closes(&text[1..], quote)).then_some(quote)
+}
+
+/// Whether `quote` ends in `text`: a `"` after a `\` is one of the words.
+fn closes(text: &str, quote: char) -> bool {
+    let mut is_said = false;
+    text.chars().any(|c| {
+        let ends = c == quote && !is_said;
+        is_said = c == '\\' && !is_said && quote == '"';
+        ends
+    })
 }
 
 /// `--api-key`, `Authorization:`, `Bearer`.
@@ -94,6 +130,7 @@ pub(super) fn ends_before_a_secret(word: &str) -> bool {
 fn without_key(word: &str) -> String {
     let shown = match word.split_once("://") {
         _ if word.contains(char::is_whitespace) => return spaced(word),
+        None if word.strip_prefix("-u").is_some_and(|login| !login.starts_with('-') && login.contains(':')) => return format!("-u{HIDDEN}"),
         Some((scheme, rest)) => format!("{scheme}://{}", address(rest)),
         None if word.contains(['/', '\\']) && !word.contains(['=', ':']) => return path(word),
         None => setting(word),

@@ -60,11 +60,16 @@ fn claude_loads_a_local_marketplaces_plugin_from_its_own_folder_installed_or_not
 fn grok_takes_the_copy_of_a_marketplace_and_claude_what_it_installed() {
     let world = World::new();
     world.in_claude(true);
-    demo(&world.at("markets/market/demo"));
-    world.write("markets/market/demo/hooks/hooks.json", &hook("newer"));
-    let one = world.one();
-    let first = |provider| command(&parts(&one, provider).hooks[0]);
-    assert_eq!((first(Provider::Claude), first(Provider::Grok)), ("say done", "newer"));
+    for (folder, groks) in [("demo", "say done"), ("external_plugins/demo", "newer"), ("plugins/demo", "newest")] {
+        demo(&world.at(&format!("markets/market/{folder}")));
+        world.write(&format!("markets/market/{folder}/hooks/hooks.json"), &hook(if groks == "newest" { groks } else { "newer" }));
+        let one = world.one();
+        let first = |provider| command(&parts(&one, provider).hooks[0]).to_string();
+        assert_eq!((first(Provider::Claude).as_str(), first(Provider::Grok).as_str()), ("say done", groks), "it looks by the name, whatever the list says");
+    }
+    world.write(".claude/plugins/installed_plugins.json", "{}");
+    std::fs::remove_file(world.at("markets/market/.claude-plugin/marketplace.json")).unwrap();
+    assert_eq!(command(&parts(&world.one(), Provider::Grok).hooks[0]), "newest", "it is on, and here");
 }
 
 #[test]

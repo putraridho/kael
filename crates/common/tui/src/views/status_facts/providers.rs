@@ -13,7 +13,7 @@ use kael_providers::domain::availability::{Availability, State};
 use kael_shared::domain::duration_text::format_left;
 use kael_shared::ALL_PROVIDERS;
 use kael_turn::application::engine::Engine;
-use crate::render::{AvailRow, CompleteCtx, ProviderStatus, ReadyProvider, SkillChoice, StatusFacts, SummaryFacts, Whose};
+use crate::render::{truncate_to_width, AvailRow, CompleteCtx, ProviderStatus, ReadyProvider, SkillChoice, StatusFacts, SummaryFacts, Whose};
 use super::startup::display_path;
 
 fn status_of(state: State) -> ProviderStatus {
@@ -147,11 +147,18 @@ pub(super) fn mcp_names(servers: &[Listed], wanted: &dyn Fn(&Listed) -> bool) ->
     names
 }
 
+/// The most columns of a description that are kept: the menu shows two rows of it.
+const LONGEST: usize = 240;
+
 /// What the person and the project added, for the completion of `/skill`, and of `/` itself.
 pub(super) fn added(places: &Places) -> (Vec<SkillChoice>, Vec<SkillChoice>) {
     let lib = Library::discover(places, &crate::render::taken_names());
-    let of = |e: &Entry| if e.origin == Origin::Project { Whose::Project } else { Whose::Person };
-    let choice = |e: &Entry| SkillChoice { name: e.name.clone(), description: visible(&e.meta.description), hint: visible(&e.meta.hint), of: of(e) };
+    let of = |e: &Entry| match e.origin {
+        Origin::Project => Whose::Project,
+        Origin::User => Whose::Person,
+        Origin::Extension(_) => Whose::Plugin,
+    };
+    let choice = |e: &Entry| SkillChoice { name: e.name.clone(), description: truncate_to_width(&visible(&e.meta.description), LONGEST), hint: visible(&e.meta.hint), of: of(e) };
     (lib.of_kind(Kind::Skill).map(choice).collect(), lib.entries.iter().map(choice).collect())
 }
 

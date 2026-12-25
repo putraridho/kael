@@ -4,7 +4,7 @@ use std::borrow::Cow;
 
 use kael_approval::domain::visible_text::visible;
 use kael_backend::infrastructure::mcp_list::{Place, Provider};
-use kael_backend::infrastructure::mcp_new_server::text_without_keys;
+use kael_backend::infrastructure::mcp_new_server::{entry_without_keys, text_without_keys, without_keys};
 use kael_backend::infrastructure::plugin_list::{Files, Held, Listed, Parts as Holds, State};
 
 use serde_json::Value;
@@ -24,14 +24,14 @@ const BESIDES: usize = 20;
 const NAME: usize = 20;
 /// Words that people know from the providers' own plugin commands.
 const CHANGES: [&str; 9] = ["install", "add", "uninstall", "remove", "update", "enable", "disable", "marketplace", "validate"];
-/// What stands for a key.
-const HIDDEN: &str = "••••";
 /// The most rows of notes that stay on the screen.
 const NOTES: usize = 4;
 /// The height from which the list has room for what a plugin is, and for the selected one.
 const ROOMY: usize = 16;
-/// The column of an AI's name on a plugin's page.
+/// The column of an AI's name, or of a kind of part, on a plugin's page.
 const WHO: usize = 13;
+/// The width under which nothing stands beside that column.
+const NARROW: usize = 50;
 
 pub(super) fn draw(screen: &PluginScreen, width: usize, height: usize, lk: &Look) -> Drawn {
     let (width, height) = room(width, height);
@@ -322,21 +322,23 @@ fn files(plugin: &Listed) -> impl Iterator<Item = (&'static str, &Files)> {
     held.chain(plugin.pack.iter().map(|pack| ("every AI", &pack.files)))
 }
 
-/// Whether nothing of a plugin may be hidden, also what looks like a key: somebody else wrote it,
+/// Whether nothing of a copy may be hidden, also what looks like a key: somebody else wrote it,
 /// and it waits for a yes.
-fn is_in_full(plugin: &Listed) -> bool {
-    let is_theirs = plugin.place == Place::Project || plugin.held.iter().all(|held| held.from.is_some());
-    is_theirs && plugin.needs_you()
+fn is_in_full(held: &Held, place: Place) -> bool {
+    (place == Place::Project || held.from.is_some()) && matches!(held.state, State::NeedsYes(_))
 }
 
 /// What the copies of a plugin hold, once for all that hold the same, whose they are, and whether
-/// they are shown in full.
+/// they are shown in full: a yes for one of them is for all of it.
 fn copies(plugin: &Listed) -> Vec<(Vec<&'static str>, &Holds, bool)> {
-    let in_full = is_in_full(plugin);
     let mut copies: Vec<(Vec<&'static str>, &Holds, bool)> = Vec::new();
     for (name, files) in files(plugin) {
+        let in_full = plugin.held.iter().any(|held| held.provider.name() == name && is_in_full(held, plugin.place));
         match copies.iter_mut().find(|(_, holds, _)| **holds == files.parts) {
-            Some((names, ..)) => names.push(name),
+            Some((names, _, full)) => {
+                names.push(name);
+                *full |= in_full;
+            }
             None => copies.push((vec![name], &files.parts, in_full)),
         }
     }
@@ -363,15 +365,18 @@ fn stand(provider: Provider, held: Option<&Held>, width: usize, lk: &Look) -> Ve
         None => String::new(),
     };
     let version = if held.version.is_empty() { String::new() } else { format!(" · {}", visible(&held.version)) };
-    let indent = " ".repeat(WHO + 2);
+    let is_narrow = width < NARROW;
+    let indent = " ".repeat(if is_narrow { 2 } else { WHO + 2 });
+    let room = width.saturating_sub(indent.len());
     let word = word(&held.state);
-    let details = wrapped(&format!("{word}{version}{from}"), width.saturating_sub(WHO + 2), str::to_string);
+    let details = wrapped(&format!("{word}{version}{from}"), room, str::to_string);
     let first = details.first().and_then(|row| row.strip_prefix(word)).unwrap_or_default();
-    let mut rows = vec![format!("{} {}{}{}", lk.paint(role, mark), lk.ink(&who), lk.paint(role, word), lk.secondary(first))];
+    let (name, stands) = (format!("{} {}", lk.paint(role, mark), lk.ink(if is_narrow { who.trim_end() } else { &who })), format!("{}{}", lk.paint(role, word), lk.secondary(first)));
+    let mut rows = if is_narrow { vec![name, format!("{indent}{stands}")] } else { vec![format!("{name}{stands}")] };
     rows.extend(details.iter().skip(1).map(|row| format!("{indent}{}", lk.secondary(row))));
     let left = format!("{} leaves out: {}", caps_first(provider.name()), held.without.join(", "));
     let under = why.map(caps_first).into_iter().chain((!held.without.is_empty()).then_some(left));
-    rows.extend(under.flat_map(|text| wrapped(&text, width.saturating_sub(WHO + 2), |l| format!("{indent}{}", lk.secondary(l)))));
+    rows.extend(under.flat_map(|text| wrapped(&text, room, |l| format!("{indent}{}", lk.secondary(l)))));
     rows
 }
 
@@ -392,31 +397,33 @@ fn hook_runs(entry: &Value) -> Vec<(&'static str, String)> {
     lines
 }
 
-/// An entry whose headers say nothing that could be a key: a plugin that the person wrote has their
+/// The lines of a server or a hook with every key hidden: a plugin that the person wrote has their
 /// own in it, as in `/mcp`.
-fn without_headers(entry: &Value) -> Value {
-    let mut entry = entry.clone();
-    for key in ["headers", "http_headers"] {
-        let values = entry.get_mut(key).and_then(Value::as_object_mut).into_iter().flat_map(|headers| headers.values_mut());
-        values.filter(|value| !value.as_str().is_some_and(|text| text.contains("${"))).for_each(|value| *value = HIDDEN.into());
-    }
-    entry
-}
-
-/// `text` as it is, unless it has what looks like a key in it.
-fn masked(text: String) -> String {
-    let shown = text_without_keys(&text);
-    if shown.split_whitespace().eq(text.split_whitespace()) { text } else { shown }
+fn without_its_keys(entry: &Value, lines: fn(&Value) -> Vec<(&'static str, String)>) -> Vec<(&'static str, String)> {
+    let args: Option<Vec<&str>> = entry["args"].as_array().and_then(|args| args.iter().map(Value::as_str).collect());
+    let words: Option<Vec<&str>> = entry["command"].as_str().zip(args).map(|(command, args)| [vec![command], args].concat());
+    let shown = |(what, text): (&'static str, String)| {
+        let shown = match &words {
+            Some(words) if what == "runs" => Some(without_keys(words)).filter(|shown| *shown != words.join(" ")),
+            _ if what == "with" => None,
+            _ => Some(text_without_keys(&text)).filter(|shown| !shown.split_whitespace().eq(text.split_whitespace())),
+        };
+        (what, shown.unwrap_or(text))
+    };
+    lines(&entry_without_keys(entry)).into_iter().map(shown).collect()
 }
 
 /// What a plugin holds, a kind to a row, with all that its servers and hooks run. Keys are hidden,
 /// unless it is shown `in_full`.
 fn brings(holds: &Holds, in_full: bool, width: usize, lk: &Look) -> Vec<String> {
-    let lines = |entry: &Value, runs: fn(&Value) -> Vec<(&'static str, String)>| {
-        if in_full { runs(entry) } else { runs(&without_headers(entry)).into_iter().map(|(what, text)| (what, masked(text))).collect() }
-    };
+    let lines = |entry: &Value, runs: fn(&Value) -> Vec<(&'static str, String)>| if in_full { runs(entry) } else { without_its_keys(entry, runs) };
     let mut rows = Vec::new();
     let mut put = |kind: &str, text: &str| {
+        if width < NARROW {
+            rows.extend((!kind.is_empty()).then(|| lk.faint(kind)));
+            rows.extend(wrapped(&visible(text), width.saturating_sub(2), |l| format!("  {}", lk.ink(l))));
+            return;
+        }
         let texts = wrapped(&visible(text), width.saturating_sub(WHO), |l| lk.ink(l));
         rows.extend(texts.iter().enumerate().map(|(i, text)| format!("{}{text}", if i == 0 { lk.faint(&pad_to_width(kind, WHO)) } else { " ".repeat(WHO) })));
     };

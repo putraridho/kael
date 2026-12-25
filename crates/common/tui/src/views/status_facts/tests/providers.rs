@@ -75,14 +75,16 @@ fn what_the_person_and_the_project_added_is_offered_with_whose_it_is() {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, text).unwrap();
     };
-    write("mine/commands/tidy.md", "---\ndescription: Tidy\u{202e} up\nhint: [what]\n---\nTidy $1");
+    write("mine/commands/tidy.md", "---\ndescription: Tidy\u{202e} up\nhint: [what\u{202e}]\n---\nTidy $1");
     write("repo/.claude/commands/greet.md", "Greet");
     write("repo/.kael/skills/db/SKILL.md", "Query");
+    write("mine/extensions/kit/commands/pack.md", &format!("---\ndescription: {}\n---\nPack", "long ".repeat(200)));
     let (skills, all) = super::super::providers::added(&kael_approval::application::extensions::Places { project: root.join("repo"), user: Some(root.join("mine")) });
     assert_eq!(skills.iter().map(|skill| skill.name.as_str()).collect::<Vec<_>>(), ["db"]);
     let mut rows: Vec<(&str, Whose)> = all.iter().map(|one| (one.name.as_str(), one.of)).collect();
     rows.sort_by_key(|(name, _)| *name);
-    assert_eq!(rows, [("db", Whose::Project), ("greet", Whose::Project), ("tidy", Whose::Person)]);
+    assert_eq!(rows, [("db", Whose::Project), ("greet", Whose::Project), ("pack", Whose::Plugin), ("tidy", Whose::Person)]);
+    assert!(all.iter().all(|one| one.description.chars().count() <= 240), "{all:?}");
     let tidy = all.iter().find(|one| one.name == "tidy").unwrap();
-    assert!(tidy.hint == "[what]" && !tidy.description.contains('\u{202e}'), "{tidy:?}");
+    assert!(!tidy.hint.contains('\u{202e}') && tidy.hint.starts_with("[what") && !tidy.description.contains('\u{202e}'), "{tidy:?}");
 }
