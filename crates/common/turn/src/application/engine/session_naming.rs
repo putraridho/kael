@@ -76,8 +76,8 @@ pub enum NewName {
     Same,
     /// The person named the session themselves meanwhile: theirs stays.
     NamedMeanwhile,
-    /// Another conversation is open here; the one the name is for has it now.
-    Elsewhere,
+    /// Another conversation is open here: whether the one the name is for has it now.
+    Elsewhere { named: bool },
 }
 
 /// What a naming model is asked, and which secrets were blanked to put it together.
@@ -165,10 +165,8 @@ impl Engine {
     /// itself saves nothing: the session does once it takes in what was set.
     pub fn take_asked_name(&mut self, copy: &Self, name: &str) -> NewName {
         if self.conversation_key() != copy.conversation_key() {
-            if let Some(path) = copy.session_file.as_deref() {
-                self.name_left_session(path, |left| left.take_asked_name(name, copy.sessions.full_name()));
-            }
-            return NewName::Elsewhere;
+            let named = copy.session_file.as_deref().is_some_and(|path| self.name_left_session(path, |left| left.take_asked_name(name, copy.sessions.full_name())));
+            return NewName::Elsewhere { named };
         }
         if self.sessions.name() == Some(name) {
             return NewName::Same;
@@ -227,14 +225,12 @@ impl Engine {
     }
 
     /// Name the saved session at `path`, which is not open here, with `named` (`false`: it keeps
-    /// its name). Nobody is told of a failure: the name it has stays.
-    fn name_left_session(&self, path: &std::path::Path, named: impl FnOnce(&mut Sessions) -> bool) {
-        let Some(state) = &self.persist else { return };
-        let Ok(mut saved) = self.session_store.load_path(&self.dir, path) else { return };
+    /// its name). `true` once it is saved with it.
+    fn name_left_session(&self, path: &std::path::Path, named: impl FnOnce(&mut Sessions) -> bool) -> bool {
+        let Some(state) = &self.persist else { return false };
+        let Ok(mut saved) = self.session_store.load_path(&self.dir, path) else { return false };
         let revision = self.session_store.revision(path);
-        if named(&mut saved.sessions) {
-            let _ = self.session_store.save_session(state, path, &saved, revision);
-        }
+        named(&mut saved.sessions) && self.session_store.save_session(state, path, &saved, revision).is_ok()
     }
 
     /// The models that may be asked: usable now, and admitted by the privacy policy for a request

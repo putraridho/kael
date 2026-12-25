@@ -191,7 +191,7 @@ async fn an_asked_name_goes_to_its_conversation_when_another_one_is_open() {
     let (copy, asked) = asks(&r).await;
     assert_eq!(asked, AskedName::Written("Retry on timeout".into()));
     r.engine.new_session();
-    assert_eq!(r.engine.take_asked_name(&copy, "Retry on timeout"), NewName::Elsewhere);
+    assert_eq!(r.engine.take_asked_name(&copy, "Retry on timeout"), NewName::Elsewhere { named: true });
     assert_eq!(r.engine.sessions.name(), None);
     r.engine.resume_from(&left).unwrap();
     assert_eq!(r.engine.sessions.name(), Some("Retry on timeout"));
@@ -211,4 +211,15 @@ async fn a_name_a_copy_took_during_a_turn_reaches_the_session_with_its_source() 
     let was = spent(&r.engine);
     r.engine.take_naming_spend(&copy);
     assert_ne!(spent(&r.engine), was, "what it used is counted");
+}
+
+#[tokio::test]
+async fn a_chat_that_ran_uncensored_is_sent_to_no_other_model_for_a_name() {
+    let mut r = naming_rig(&[Claude, Codex], NAMES_IT);
+    r.turn("fix the parser", want(TaskType::Feature)).await;
+    let mut uncensored = r.engine.sessions.records()[0].clone();
+    uncensored.provider = ProviderId::NanoGpt;
+    r.engine.sessions.record(uncensored);
+    assert_eq!(asks(&r).await.1, AskedName::None(NoName::Uncensored));
+    assert!(naming_asks(&r).is_empty());
 }

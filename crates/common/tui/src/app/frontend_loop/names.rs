@@ -1,24 +1,22 @@
 //! The copies of the session that ask a model for its name: by itself after an answer, or because
 //! the person asked for a new one (`/rename` alone). Nothing waits for them.
 
-use kael_session::domain::session_name::SessionName;
 use kael_turn::application::engine::{AskedName, NewName, NoName};
-use tokio::task::{AbortHandle, JoinSet};
+use tokio::task::{AbortHandle, Id, JoinSet};
 
 use crate::app::screen_state::App;
-use crate::console::terminal_ui::Console;
-use crate::repl::session::{say_no_name, Repl};
+use crate::repl::session::Repl;
 
 /// A copy that has asked. No name with it: Kael asked by itself, and the copy holds what came of it.
-pub(super) type Asked = (Repl, Option<AskedName>);
+type Asked = (Repl, Option<AskedName>);
 
-/// A name the person asked for that has not come yet.
+/// What ended: which one, and what it asked for (`None`: it was stopped).
+pub(super) type Ended = (Id, Option<Asked>);
+
+/// A name the person asked for that has not come yet, and the conversation it is for.
 struct Awaited {
-    /// The conversation, and what it was called when they asked.
     of: Option<String>,
-    was: Option<SessionName>,
-    console: Console,
-    stop: AbortHandle,
+    asking: AbortHandle,
 }
 
 #[derive(Default)]
@@ -39,7 +37,7 @@ impl Names {
     /// Have a copy of `repl` ask a model for the session's first name.
     pub(super) fn name(&mut self, repl: &Repl) {
         let of = repl.engine.conversation_key();
-        if repl.engine.guards.privacy.local_only() || self.unasked.contains(&of) || self.awaited.iter().any(|a| a.of == of) {
+        if repl.engine.guards.privacy.local_only() || self.unasked.contains(&of) || self.awaits(&of) {
             return;
         }
         self.unasked.push(of);
@@ -51,54 +49,66 @@ impl Names {
     }
 
     /// The person asked for a new name: have a copy of `repl` ask a model for one from the whole
-    /// chat. One that is on its way is enough, unless they named the session since.
+    /// chat. One that is on its way is enough.
     pub(super) fn rename(&mut self, repl: &Repl) {
         let of = repl.engine.conversation_key();
-        let was = repl.engine.sessions.full_name().cloned();
         if repl.engine.guards.privacy.local_only() {
-            return say_no_name(&repl.console, repl.engine.sessions.name(), &local_only());
+            return repl.say_no_name(&local_only());
         }
-        if let Some(at) = self.awaited.iter().position(|a| a.of == of) {
-            if self.awaited[at].was == was {
-                return repl.say_naming();
-            }
-            self.awaited.remove(at).stop.abort();
+        if self.awaits(&of) {
+            return repl.say_naming();
         }
         let mut copy = repl.beside();
-        let console = copy.console.clone();
-        let stop = self.asking.spawn(async move {
+        let asking = self.asking.spawn(async move {
             let asked = copy.ask_for_a_name().await;
             (copy, Some(asked))
         });
-        self.awaited.push(Awaited { of, was, console, stop });
+        self.awaited.push(Awaited { of, asking });
     }
 
-    /// The next copy that has asked (`None`: it was stopped), or never.
-    pub(super) async fn asked(&mut self) -> Option<Asked> {
-        match self.asking.join_next().await {
-            Some(asked) => asked.ok(),
+    fn awaits(&self, of: &Option<String>) -> bool {
+        self.awaited.iter().any(|a| a.of == *of)
+    }
+
+    /// The person names the session of `repl` themselves: the name they asked for before is not
+    /// wanted any more.
+    pub(super) fn given(&mut self, repl: &Repl) {
+        let of = repl.engine.conversation_key();
+        self.awaited.retain(|a| {
+            if a.of == of {
+                a.asking.abort();
+            }
+            a.of != of
+        });
+        for (copy, asked) in std::mem::take(&mut self.answered) {
+            if copy.engine.conversation_key() == of {
+                self.spent.push(copy);
+            } else {
+                self.answered.push((copy, asked));
+            }
+        }
+    }
+
+    /// The next copy that has asked, or never.
+    pub(super) async fn ended(&mut self) -> Ended {
+        match self.asking.join_next_with_id().await {
+            Some(Ok((id, asked))) => (id, Some(asked)),
+            Some(Err(stopped)) => (stopped.id(), None),
             None => std::future::pending().await,
         }
     }
 
-    pub(super) fn take(&mut self, asked: Option<Asked>) {
-        let Some((copy, asked)) = asked else { return };
-        let of = copy.engine.conversation_key();
+    pub(super) fn take(&mut self, (id, asked): Ended) {
+        let awaited = self.awaited.iter().position(|a| a.asking.id() == id).map(|at| self.awaited.remove(at));
         match asked {
-            None => {
+            Some((copy, None)) => {
+                let of = copy.engine.conversation_key();
                 self.unasked.retain(|u| *u != of);
                 self.named.push(copy);
             }
-            Some(asked) => {
-                let was = copy.engine.sessions.full_name();
-                match self.awaited.iter().position(|a| a.of == of && a.was.as_ref() == was) {
-                    Some(at) => {
-                        self.awaited.remove(at);
-                        self.answered.push((copy, asked));
-                    }
-                    None => self.spent.push(copy),
-                }
-            }
+            Some((copy, Some(asked))) if awaited.is_some() => self.answered.push((copy, asked)),
+            Some((copy, Some(_))) => self.spent.push(copy),
+            None => {}
         }
     }
 
@@ -130,13 +140,14 @@ impl Names {
     }
 
     /// Only local models may be sent anything from now on: none is asked for a name any more, and
-    /// a person who waits for one hears of it.
-    pub(super) fn keep_private(&mut self) {
+    /// the person hears of it when they wait for one for the conversation of `repl`.
+    pub(super) fn keep_private(&mut self, repl: &Repl) {
         self.asking.abort_all();
         self.unasked.clear();
-        for awaited in self.awaited.drain(..) {
-            say_no_name(&awaited.console, awaited.was.as_ref().map(SessionName::text), &local_only());
+        if self.awaits(&repl.engine.conversation_key()) {
+            repl.say_no_name(&local_only());
         }
+        self.awaited.clear();
     }
 
     /// Leave no model running.
@@ -148,3 +159,7 @@ impl Names {
 fn local_only() -> NoName {
     NoName::Private("local-only mode is on".into())
 }
+
+#[cfg(test)]
+#[path = "names_tests.rs"]
+mod tests;

@@ -51,7 +51,9 @@ impl Repl {
             AskedName::Written(name) => name,
             AskedName::None(why) => {
                 if self.engine.conversation_key() == copy.engine.conversation_key() {
-                    say_no_name(&self.console, self.engine.sessions.name(), &why);
+                    self.say_no_name(&why);
+                } else {
+                    self.console.out(&format!("  {}", style.dim(&format!("The chat you left keeps its name: {}.", because(&why)))));
                 }
                 return None;
             }
@@ -63,9 +65,20 @@ impl Repl {
                 self.console.out(&format!("{} this session is now called \u{201c}{}\u{201d}{}", Notice::Done.paint(style), clean(&name), style.dim(&was)));
             }
             NewName::Same => self.console.out(&format!("  {}", style.dim(&format!("\u{201c}{}\u{201d} still fits this session, so the name stays.", clean(&name))))),
-            NewName::NamedMeanwhile | NewName::Elsewhere => {}
+            NewName::Elsewhere { named: true } => self.console.out(&format!("{} the chat you left is now called \u{201c}{}\u{201d}", Notice::Done.paint(style), clean(&name))),
+            NewName::NamedMeanwhile | NewName::Elsewhere { named: false } => {}
         }
         Some(taken)
+    }
+
+    /// Say why there is no new name for the session.
+    pub fn say_no_name(&self, why: &NoName) {
+        let why = because(why);
+        let text = match self.engine.sessions.name() {
+            Some(name) => format!("The name stays \u{201c}{}\u{201d}: {why}. /rename <name> sets your own.", clean(name)),
+            None => format!("This session has no name yet: {why}. /rename <name> sets your own."),
+        };
+        self.console.out(&format!("  {}", self.out_style().dim(&text)));
     }
 }
 
@@ -73,11 +86,11 @@ fn say_naming(console: &Console) {
     console.out(&format!("  {}", console.out_style().dim("naming this session from the whole chat\u{2026}")));
 }
 
-/// Say why there is no new name for the session, which is called `name`.
-pub fn say_no_name(console: &Console, name: Option<&str>, why: &NoName) {
-    let why = match why {
+/// Why there is no new name, as the end of a sentence.
+fn because(why: &NoName) -> String {
+    match why {
         NoName::NothingAnswered => "there is no answer yet to name it from".to_string(),
-        NoName::Uncensored => "part of the chat ran on the uncensored model, and no other model is shown that".to_string(),
+        NoName::Uncensored => "part of the chat ran on an uncensored model, so no other model is asked to name it".to_string(),
         NoName::Private(rule) => format!("the privacy rules keep the chat from the models that write names ({}; see /privacy)", clean(rule)),
         NoName::NoModel => "no model that writes names is ready (see /providers)".to_string(),
         NoName::Failed(failure) => {
@@ -86,10 +99,5 @@ pub fn say_no_name(console: &Console, name: Option<&str>, why: &NoName) {
             let more = if shown.len() < failure.len() { "\u{2026}" } else { "" };
             format!("no model wrote one ({shown}{more})")
         }
-    };
-    let text = match name {
-        Some(name) => format!("The name stays \u{201c}{}\u{201d}: {why}. /rename <name> sets your own.", clean(name)),
-        None => format!("This session has no name yet: {why}. /rename <name> sets your own."),
-    };
-    console.out(&format!("  {}", console.out_style().dim(&text)));
+    }
 }

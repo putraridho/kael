@@ -50,7 +50,7 @@ pub(super) type Done = (Repl, Stops, Flow);
 /// is idle.
 pub(super) fn start_call_back(idle: &mut Option<(Repl, Stops)>, beside: &mut Beside, open: kael_orchestration::domain::open_tasks::OpenTasks) -> Option<JoinHandle<Done>> {
     let (mut repl, mut stops) = idle.take()?;
-    beside.open(&mut repl);
+    beside.open(&mut repl, false);
     Some(tokio::spawn(async move {
         let mut confirm = CardConfirm(repl.console.front());
         let flow = {
@@ -66,6 +66,12 @@ pub(super) fn start_call_back(idle: &mut Option<(Repl, Stops)>, beside: &mut Bes
 fn may_start_a_turn(cmd: &commands::Command) -> bool {
     use commands::Command as C;
     matches!(cmd, C::Prompt(_) | C::Ext(_) | C::Init | C::Review(_) | C::Project(_) | C::Edit | C::Unknown { .. })
+}
+
+/// Whether the session may be in another conversation once `cmd` is done.
+fn may_leave(cmd: &commands::Command) -> bool {
+    use commands::Command as C;
+    matches!(cmd, C::New | C::Clear | C::Resume(_) | C::Fork(_))
 }
 
 /// Start running `line` on its own task, if the session is idle. The line is printed above
@@ -84,7 +90,10 @@ pub(super) fn start(idle: &mut Option<(Repl, Stops)>, beside: &mut Beside, line:
     if matches!(cmd, commands::Command::New | commands::Command::Clear | commands::Command::Resume(Some(_)) | commands::Command::Fork(Some(_))) {
         beside.leave_conversation();
     }
-    beside.open(&mut repl);
+    if matches!(cmd, commands::Command::Rename(Some(_))) {
+        beside.names.given(&repl);
+    }
+    beside.open(&mut repl, may_leave(&cmd));
     Some(tokio::spawn(async move {
         let mut confirm = CardConfirm(repl.console.front());
         let flow = {

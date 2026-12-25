@@ -17,7 +17,6 @@ use kael_session::domain::session_log::SessionLog;
 
 mod commands;
 mod handle;
-pub use asked_name::say_no_name;
 pub use handle::sessionless;
 mod asked_name;
 mod saved_session;
