@@ -30,13 +30,36 @@ impl<'de> serde::Deserialize<'de> for Fields {
     }
 }
 
-/// `body` without its `metadata` (the ids of the person's account and of their Claude Code) and
-/// without their email, which Claude Code writes into the prompt when it runs inside Claude's own
+/// The parts of a request to a model. Left out: `metadata` (the ids of the person's account and of
+/// their Claude Code), and anything else that a setting can add.
+const PARTS: [&str; 19] = [
+    "cache_control",
+    "context_management",
+    "max_tokens",
+    "messages",
+    "model",
+    "output_config",
+    "output_format",
+    "service_tier",
+    "speed",
+    "stop_sequences",
+    "stream",
+    "system",
+    "temperature",
+    "thinking",
+    "tool_choice",
+    "tools",
+    "top_k",
+    "top_p",
+    "betas",
+];
+
+/// `body` with its [`PARTS`] only, and without the person's email, which Claude Code writes into the prompt when it runs inside Claude's own
 /// apps, and again when such a conversation goes on. An error when it is no JSON object.
 pub(super) fn without_the_person(body: &[u8]) -> serde_json::Result<String> {
     let Fields(fields) = serde_json::from_slice(body)?;
     let mut out = String::with_capacity(body.len());
-    for (name, value) in fields.iter().filter(|(name, _)| name != "metadata") {
+    for (name, value) in fields.iter().filter(|(name, _)| PARTS.contains(&name.as_str())) {
         out.push(if out.is_empty() { '{' } else { ',' });
         out.push_str(&serde_json::to_string(name)?);
         out.push(':');
@@ -78,18 +101,18 @@ mod tests {
 
     #[test]
     fn a_request_loses_who_the_person_is_and_keeps_every_other_byte() {
-        let body = r#"{"model":"m","metadata":{"user_id":"{\"account_uuid\":\"a-1\"}"},"messages":[{"role":"user","content":"b  \u00e9 1.0"}],"b":1.10,"a":[ 1 ],"meta\u0064ata":2}"#;
-        assert_eq!(without_the_person(body.as_bytes()).unwrap(), r#"{"model":"m","messages":[{"role":"user","content":"b  \u00e9 1.0"}],"b":1.10,"a":[ 1 ]}"#);
+        let body = r#"{"model":"m","metadata":{"user_id":"{\"account_uuid\":\"a-1\"}"},"messages":[{"role":"user","content":"b  \u00e9 1.0"}],"temperature":1.10,"stop_sequences":[ 1 ],"meta\u0064ata":2,"user":"me","anything_new":1}"#;
+        assert_eq!(without_the_person(body.as_bytes()).unwrap(), r#"{"model":"m","messages":[{"role":"user","content":"b  \u00e9 1.0"}],"temperature":1.10,"stop_sequences":[ 1 ]}"#);
     }
 
     #[test]
     fn the_accounts_email_goes_and_other_addresses_stay() {
-        let body = r##"{"system":"# userEmail\nThe user's email address is me@example.com. Use it only to identify them.\nmail bob@example.com","m":"the user's email address is unknown"}"##;
+        let body = r##"{"system":"# userEmail\nThe user's email address is me@example.com. Use it only to identify them.\nmail bob@example.com","messages":"the user's email address is unknown"}"##;
         let clean = without_the_person(body.as_bytes()).unwrap();
-        assert_eq!(clean, r##"{"system":"# userEmail\nThe user's email address is not shared. Use it only to identify them.\nmail bob@example.com","m":"the user's email address is unknown"}"##);
-        let last = without_the_person(br##"{"m":"# userEmail\nThe user's email address is me@example.com"}"##).unwrap();
-        assert_eq!(last, r##"{"m":"# userEmail\nThe user's email address is not shared."}"##);
-        let own_words = r#"{"m":"The user's email address is bob@acme.example,plan=pro and their login fails"}"#;
+        assert_eq!(clean, r##"{"system":"# userEmail\nThe user's email address is not shared. Use it only to identify them.\nmail bob@example.com","messages":"the user's email address is unknown"}"##);
+        let last = without_the_person(br##"{"messages":"# userEmail\nThe user's email address is me@example.com"}"##).unwrap();
+        assert_eq!(last, r##"{"messages":"# userEmail\nThe user's email address is not shared."}"##);
+        let own_words = r#"{"messages":"The user's email address is bob@acme.example,plan=pro and their login fails"}"#;
         assert_eq!(without_the_person(own_words.as_bytes()).unwrap(), own_words, "what a person writes stays");
     }
 

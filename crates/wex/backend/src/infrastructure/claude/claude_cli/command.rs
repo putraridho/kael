@@ -50,14 +50,15 @@ impl ClaudeBackend {
             .current_dir(&req.dir)
             .env(NO_BACKGROUND_ENV, "1");
         let sources = setting_sources(kael_approval::infrastructure::claude_settings_file::claude_may_read_local(&kael_shared::infrastructure::system_host::SystemHost, &req.dir), req.trust_project_settings);
+        let shell = |name: &str| std::env::var(name).ok();
         let door;
         let mut kept_out = None;
         if self.provider == crate::ProviderId::Claude {
             cmd.envs(env.iter().map(|(k, v)| (k, v)));
-            door = service::claude_is_out_of_reach(&|name| std::env::var(name).ok()).map(Err);
+            door = service::claude_is_out_of_reach(&shell).map(Err);
         } else {
-            let own = service::Settings::read(sources, &req.dir);
-            let opened = service::point_at(&mut cmd, &env, &own);
+            let own = service::Settings::read(sources, &req.dir, &kael_shared::infrastructure::platform::managed_claude_settings());
+            let opened = service::point_at(&mut cmd, &env, &own, &shell);
             kept_out = Some((opened.as_ref().map_or(NOWHERE_URL, |door| &door.address).to_string(), own));
             door = Some(opened);
         }
@@ -83,7 +84,7 @@ impl ClaudeBackend {
         let planning = req.mode == Mode::Plan;
         let mut settings = settings_arg(planning, &project.switched_off, self.show_thinking);
         if let Some((relay, own)) = &kept_out {
-            settings = Some(service::kept_out(settings, relay, own));
+            settings = Some(service::kept_out(settings, relay, own, &shell));
         }
         if let Some(settings) = settings {
             cmd.args(["--settings", &settings]);

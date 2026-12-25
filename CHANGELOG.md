@@ -11,7 +11,7 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 - **Your Claude login stays out of turns on DeepSeek, NanoGPT and Oathbreaker.** Kael runs these services through Claude Code (DeepSeek only without its own `dsh`). In some setups, Claude Code also sent the service your Claude login, your account's email, or a key from your Claude settings. Now Claude Code gives its requests to Kael on your computer, and Kael passes them on with only that service's own key. A request without the key of its turn is stopped, and Kael says so.
   - If you used one of these services in an earlier version, sign out of Claude Code and in again, to be safe. Also replace any key or token that you gave Claude Code yourself: an Anthropic key in its settings, a `CLAUDE_CODE_OAUTH_TOKEN`, or a secret in `ANTHROPIC_CUSTOM_HEADERS`.
   - Claude workers that a DeepSeek turn starts now run on your own Claude plan or key. Before, they ran on DeepSeek. They need a login, or a key in Claude Code's settings: they can't use a key, gateway or cloud (Bedrock, Vertex and the like) that only your shell names. With such a gateway or cloud, no Claude worker starts.
-  - If your company's settings send Claude Code to a gateway, Kael no longer runs these services through it.
+  - Some Claude Code settings now keep these turns from starting, and Kael says which: a gateway, a cloud, or a `NO_PROXY` without `127.0.0.1` that your company sets, and both `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` in your settings. `NODE_TLS_REJECT_UNAUTHORIZED=0` has no effect on these turns: put your company's certificate in `NODE_EXTRA_CA_CERTS`.
 
 ## 1.71.0
 

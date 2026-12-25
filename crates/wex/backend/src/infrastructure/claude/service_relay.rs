@@ -53,19 +53,41 @@ pub(super) struct Network {
 
 impl Network {
     /// A client that takes this way and no other, and follows no redirect, which would take the
-    /// key to an address nobody chose. Like Claude Code, it goes on without a file of certificates
-    /// that cannot be read.
+    /// key to an address nobody chose. Like Claude Code, it goes on without certificates that
+    /// cannot be read.
     fn client(&self) -> reqwest::Result<reqwest::Client> {
+        let pem = self.extra_certificates.as_ref().and_then(|file| std::fs::read(file).ok()).unwrap_or_default();
+        let extra = certificates(&pem);
+        self.client_that_trusts(extra.clone()).or_else(|_| {
+            let usable = |one: &reqwest::Certificate| self.client_that_trusts(vec![one.clone()]).is_ok();
+            self.client_that_trusts(extra.into_iter().filter(usable).collect())
+        })
+    }
+
+    fn client_that_trusts(&self, extra: Vec<reqwest::Certificate>) -> reqwest::Result<reqwest::Client> {
         let mut client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).connect_timeout(CONNECT_WITHIN).pool_idle_timeout(IDLE_CONNECTION);
         if let Some(proxy) = &self.proxy {
-            client = client.proxy(reqwest::Proxy::all(proxy)?.no_proxy(reqwest::NoProxy::from_string(&self.not_by_proxy)));
+            client = client.proxy(reqwest::Proxy::all(proxy)?.no_proxy(reqwest::NoProxy::from_string(&without_ports(&self.not_by_proxy))));
         }
-        let more = self.extra_certificates.as_ref().and_then(|file| std::fs::read(file).ok());
-        if let Some(certificates) = more.and_then(|pem| reqwest::Certificate::from_pem_bundle(&pem).ok()) {
-            client = client.tls_certs_merge(certificates);
-        }
-        client.build()
+        client.tls_certs_merge(extra).build()
     }
+}
+
+/// `hosts` of a `NO_PROXY` in the forms that reqwest knows: no port (a service is always on 443), and
+/// a domain with a dot in front for the hosts below it, not a star.
+fn without_ports(hosts: &str) -> String {
+    let form = |host: &str| {
+        let host = host.strip_suffix(":443").unwrap_or(host);
+        host.strip_prefix("*.").map_or(host.to_string(), |domain| format!(".{domain}"))
+    };
+    hosts.split([',', ' ', '\t']).map(form).filter(|host| !host.is_empty()).collect::<Vec<_>>().join(",")
+}
+
+/// The certificates in `pem`, each read by itself: one that is damaged costs only itself.
+fn certificates(pem: &[u8]) -> Vec<reqwest::Certificate> {
+    let pem = String::from_utf8_lossy(pem);
+    let each = pem.split_inclusive("-----END CERTIFICATE-----").filter(|one| one.contains("-----BEGIN CERTIFICATE-----"));
+    each.filter_map(|one| reqwest::Certificate::from_pem(one.as_bytes()).ok()).collect()
 }
 
 type Services = Arc<Mutex<HashMap<String, (Service, reqwest::Client)>>>;
@@ -183,9 +205,8 @@ async fn relay(State(services): State<Services>, request: Request) -> Response {
             up = up.header(name, value);
         }
     }
-    if let Some(program) = parts.headers.get(header::USER_AGENT).and_then(|value| value.to_str().ok()).and_then(program) {
-        up = up.header(header::USER_AGENT, program);
-    }
+    let user_agent = parts.headers.get(header::USER_AGENT).and_then(|value| value.to_str().ok()).unwrap_or_default();
+    up = up.header(header::USER_AGENT, program(user_agent));
     match up.bearer_auth(&service.key).header("x-api-key", &service.key).body(body).send().await {
         Ok(answer) if answer.status().is_redirection() => refused(StatusCode::BAD_REQUEST, &format!("{UNREACHED}it named another address")),
         Ok(answer) => passed_back(answer),
@@ -197,17 +218,20 @@ async fn relay(State(services): State<Services>, request: Request) -> Response {
     }
 }
 
-/// Which program asks, from its `user-agent`: the name and version. What Claude Code adds in
-/// brackets can name an app of the person's or their company's.
-fn program(user_agent: &str) -> Option<String> {
-    let name = user_agent.split_whitespace().next()?;
-    Some(if name.starts_with("claude-cli/") { format!("{name} (external, sdk-cli)") } else { name.to_string() })
+/// The `user-agent` for a request that came with `user_agent`: Claude Code's version and no more. It
+/// can name an app of the person's or their company's too.
+fn program(user_agent: &str) -> String {
+    let version = user_agent.strip_prefix("claude-cli/").unwrap_or_default();
+    match version.split(|c: char| !c.is_ascii_digit() && c != '.').next() {
+        Some(version) if !version.is_empty() => format!("claude-cli/{version} (external, sdk-cli)"),
+        _ => "kael".to_string(),
+    }
 }
 
 /// Whether a connection that failed for the reason `why` would fail again: Claude Code tries a 502
 /// for minutes.
 fn lasts(why: &str) -> bool {
-    ["certificate", "unsupported scheme"].iter().any(|sign| why.contains(sign))
+    ["certificate", "unsupported scheme", "proxy auth"].iter().any(|sign| why.contains(sign))
 }
 
 /// The service's answer as it comes in.

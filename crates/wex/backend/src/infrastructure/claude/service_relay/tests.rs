@@ -225,11 +225,41 @@ async fn a_service_that_cannot_be_reached_says_why_without_its_address() {
 }
 
 #[test]
-fn only_a_programs_name_and_version_go_along() {
-    let named = |user_agent| program(user_agent).unwrap_or_default();
-    assert_eq!(named("claude-cli/2.1.358 (external, claude-desktop, client-app/our-app)"), "claude-cli/2.1.358 (external, sdk-cli)");
-    assert_eq!(named("python/3 me@example.com"), "python/3");
-    assert_eq!(program(" "), None);
+fn only_claude_codes_version_goes_along() {
+    assert_eq!(program("claude-cli/2.1.358 (external, claude-desktop, client-app/our-app)"), "claude-cli/2.1.358 (external, sdk-cli)");
+    assert_eq!(program("claude-cli/2.1me@example.com"), "claude-cli/2.1 (external, sdk-cli)");
+    for other in ["", "me@example.com", "claude-cli/me"] {
+        assert_eq!(program(other), "kael");
+    }
+}
+
+/// Made for this test; its key was never kept.
+const CERTIFICATE: &str = "-----BEGIN CERTIFICATE-----\n\
+    MIIBgDCCASWgAwIBAgIUHs7GkQ/l3aeAW0bw5kS9fqWU9KEwCgYIKoZIzj0EAwIw\n\
+    FDESMBAGA1UEAwwJS2FlbCB0ZXN0MCAXDTI2MTIyNTE5NDAyM1oYDzIxMjYxMjAx\n\
+    MTk0MDIzWjAUMRIwEAYDVQQDDAlLYWVsIHRlc3QwWTATBgcqhkjOPQIBBggqhkjO\n\
+    PQMBBwNCAATvO/U1x9AVHGIWfP1pmEArRvJ0ZHFWg5GsE/UHUsV/NjZLkQ3fENMT\n\
+    IbpC1NLKVyt2p2uO3Rtpa+0+muY5QTkuo1MwUTAdBgNVHQ4EFgQUCMuFMVOmDcv4\n\
+    OG2G4DGWFYTgtcEwHwYDVR0jBBgwFoAUCMuFMVOmDcv4OG2G4DGWFYTgtcEwDwYD\n\
+    VR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAgNJADBGAiEA27xAY6oUMSBh6M6cqafF\n\
+    RYNGdh+Od/zevfDblc+xvCUCIQDii0jNS0fea0d41+TUmkCvdQp+oPBIiatRoS+f\n\
+    3IBHLQ==\n\
+    -----END CERTIFICATE-----\n";
+
+#[test]
+fn a_damaged_certificate_does_not_keep_the_turn_from_starting() {
+    assert_eq!(certificates(format!("# ours\n{CERTIFICATE}text\n{CERTIFICATE}").as_bytes()).len(), 2);
+    let dir = kael_testkit::temp_folder::Dir::new();
+    for pem in ["-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n", "-----BEGIN CERTIFICATE-----\n*\n-----END CERTIFICATE-----\n", "", "\u{0}"] {
+        dir.write("ca.pem", &format!("{pem}{CERTIFICATE}"));
+        let network = Network { extra_certificates: Some(dir.path().join("ca.pem")), ..Network::default() };
+        assert!(network.client().is_ok(), "{pem:?}");
+    }
+}
+
+#[test]
+fn exceptions_from_a_proxy_are_put_as_the_client_knows_them() {
+    assert_eq!(without_ports(" *.corp.example, a.example:443 .b.example:443\t10.0.0.0/8,[::1] * c.example:8080"), ".corp.example,a.example,.b.example,10.0.0.0/8,[::1],*,c.example:8080");
 }
 
 /// `lasts` keeps `claude` from trying for minutes what cannot work.
@@ -240,7 +270,7 @@ async fn a_connection_that_cannot_work_is_not_tried_again() {
     let door = open(service, socks).unwrap();
     let (status, why) = reason(message(&door).header("x-api-key", &door.token).send().await.unwrap()).await;
     assert!(status == 400 && why.starts_with(UNREACHED), "{status} {why}");
-    assert!(lasts("client error (Connect): invalid peer certificate: UnknownIssuer") && !lasts("Connection refused (os error 111)"));
+    assert!(lasts("tunnel error: proxy authorization required") && lasts("client error (Connect): invalid peer certificate: UnknownIssuer") && !lasts("Connection refused (os error 111)"));
 }
 
 #[tokio::test]
