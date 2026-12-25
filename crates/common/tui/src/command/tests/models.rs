@@ -49,17 +49,15 @@ fn verify_takes_off_auto_or_a_command() {
 }
 
 #[test]
-fn orchestrate_toggle() {
-    assert_eq!(parse("/orchestrate on"), Command::SetOrchestrate(true));
-    assert_eq!(parse("/orchestrate off"), Command::SetOrchestrate(false));
-    assert_eq!(parse("/orchestrate"), Command::ShowOrchestrate);
+fn the_workers_switch_and_modes() {
+    assert_eq!(parse("/agents on"), Command::SetOrchestrate(true));
+    assert_eq!(parse("/agents OFF"), Command::SetOrchestrate(false));
     assert_eq!(parse("/mode"), Command::ShowMode);
     assert_eq!(parse("/mode auto"), Command::SetMode(Mode::Auto));
     assert_eq!(parse("/mode acceptEdits"), Command::SetMode(Mode::Edit));
     assert!(matches!(parse("/mode yolo"), Command::Invalid(m) if m.contains("ask, edit, plan or auto")));
     assert!(matches!(parse("/mode auto plan"), Command::Invalid(_)));
-    assert!(matches!(parse("/orchestrate maybe"), Command::Invalid(m) if m.contains("on|off")));
-    assert!(matches!(parse("/orchestrate on now"), Command::Invalid(_)));
+    assert!(matches!(parse("/agents on now"), Command::Invalid(m) if m.contains("on|off")));
 }
 
 #[test]

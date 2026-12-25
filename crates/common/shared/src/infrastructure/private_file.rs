@@ -55,6 +55,15 @@ pub fn new_private_dir(path: &Path) -> std::io::Result<()> {
 /// Write `text` to `path` through a temp file and a rename, so a crash never leaves half a
 /// file; owner-only, because prompts can be private.
 pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    write_through(path, text, Some(0o600))
+}
+
+/// [`write_atomic`] for a file that others may read as well: it stays as readable as it is.
+pub fn replace(path: &Path, text: &str) -> std::io::Result<()> {
+    write_through(path, text, None)
+}
+
+fn write_through(path: &Path, text: &str, mode: Option<u32>) -> std::io::Result<()> {
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
     let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
@@ -63,9 +72,15 @@ pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        opts.mode(mode.unwrap_or(0o666)).custom_flags(libc::O_NOFOLLOW);
     }
-    let written = opts.open(&tmp).and_then(|mut f| f.write_all(text.as_bytes()).and_then(|()| f.sync_all()));
+    let shared = std::fs::metadata(path).ok().filter(|_| mode.is_none()).map(|file| file.permissions());
+    let written = opts.open(&tmp).and_then(|mut f| {
+        if let Some(shared) = shared {
+            f.set_permissions(shared)?;
+        }
+        f.write_all(text.as_bytes()).and_then(|()| f.sync_all())
+    });
     match written.and_then(|()| std::fs::rename(&tmp, path)) {
         Ok(()) => Ok(()),
         Err(e) => {

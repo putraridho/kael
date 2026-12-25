@@ -8,6 +8,7 @@ use crate::input::line_editor::completion::path_candidates;
 use crate::render as uifmt;
 use crate::render::{CompleteCtx, COMMANDS};
 use crate::input::fuzzy;
+use kael_approval::application::extension_library::SKILL_WORDS;
 
 /// The most rows the menu shows at once; the selection scrolls through the rest.
 pub const MENU_ROWS: usize = 8;
@@ -102,7 +103,8 @@ fn commands(typed: &str) -> Vec<Item> {
         .iter()
         .enumerate()
         .filter_map(|(i, c)| {
-            let r = rank(&c.name[1..], typed.trim_start_matches('/'))?;
+            let took_over = crate::command::retired::now_called(typed) == Some(c.name);
+            let r = rank(&c.name[1..], typed.trim_start_matches('/')).or(took_over.then_some(1))?;
             let then = if c.args.is_empty() { Then::Run } else { Then::Arguments };
             Some((r, i, Item { label: c.name.to_string(), usage: c.args.to_string(), detail: c.about.to_string(), replacement: c.name.to_string(), then, group: Some(c.group.title()) }))
         })
@@ -125,33 +127,23 @@ fn choice_runs(command: &str, choice: &str) -> bool {
     )
 }
 
-/// `/skill `: its three words and every skill with its description; `/skill show `: the skills.
+/// `/skill `: every skill with its description. Nothing at a word `/skill` reads itself, which is
+/// done as typed: Enter must not take a skill for it.
 fn skill_menu(before: &str, ctx: &CompleteCtx, from: usize) -> Option<Menu> {
-    let words: Vec<&str> = before.split_whitespace().collect();
-    let typing_next = before.ends_with(char::is_whitespace);
-    let index = if typing_next { words.len() } else { words.len() - 1 };
-    let prefix = if typing_next { "" } else { words[words.len() - 1] };
-    let skill_item = |s: &uifmt::SkillChoice, runs_now: bool| Item {
-        label: s.name.clone(),
-        usage: if runs_now { s.hint.clone() } else { String::new() },
-        detail: s.description.clone(),
-        replacement: s.name.clone(),
-        then: if runs_now && !s.hint.is_empty() { Then::Arguments } else { Then::Run },
-        group: None,
-    };
-    let items: Vec<Item> = match (index, words.get(1).copied()) {
-        (1, _) => {
-            let word = |w: &str, about: &str, then| Item { label: w.to_string(), usage: String::new(), detail: about.to_string(), replacement: w.to_string(), then, group: None };
-            [word("list", "every skill, and how to use them", Then::Run), word("show", "read a skill before running it", Then::Arguments), word("add", "install a skill from skills.sh", Then::Arguments), word("new", "start a skill in this project", Then::Arguments)]
-                .into_iter()
-                .chain(ctx.skills.iter().map(|s| skill_item(s, true)))
-                .filter(|i| i.replacement.starts_with(&prefix.to_lowercase()))
-                .collect()
-        }
-        (2, Some("show")) => ctx.skills.iter().filter(|s| s.name.starts_with(&prefix.to_lowercase())).map(|s| skill_item(s, false)).collect(),
-        _ => Vec::new(),
-    };
-    (!items.is_empty()).then(|| Menu { items, selected: 0, from, title: "skills".into(), typed: before[from..].to_string(), navigated: false })
+    if before.split_whitespace().count() > if from == before.len() { 1 } else { 2 } {
+        return None;
+    }
+    let typed = &before[from..];
+    if SKILL_WORDS.contains(&typed) {
+        return None;
+    }
+    let items: Vec<Item> = ctx
+        .skills
+        .iter()
+        .filter(|s| s.name.starts_with(&typed.to_lowercase()))
+        .map(|s| Item { label: s.name.clone(), usage: s.hint.clone(), detail: s.description.clone(), replacement: s.name.clone(), then: if s.hint.is_empty() { Then::Run } else { Then::Arguments }, group: None })
+        .collect();
+    (!items.is_empty()).then(|| Menu { items, selected: 0, from, title: "skills".into(), typed: typed.to_string(), navigated: false })
 }
 
 /// The menu for the text before the cursor, or `None` when there is nothing to offer.
@@ -198,7 +190,7 @@ mod tests {
     use super::*;
 
     fn menu(before: &str) -> Option<Menu> {
-        let ctx = CompleteCtx { ready_providers: vec!["claude".into(), "codex".into()], models: vec!["claude:claude-opus-5-5".into()], changed_files: vec!["src/a.rs".into()], skills: vec![uifmt::SkillChoice { name: "db".into(), description: "Query the db".into(), hint: "[table]".into() }, uifmt::SkillChoice { name: "lint".into(), ..Default::default() }], mcp_servers: Vec::new(), panels: Vec::new() };
+        let ctx = CompleteCtx { ready_providers: vec!["claude".into(), "codex".into()], models: vec!["claude:claude-opus-5-5".into()], changed_files: vec!["src/a.rs".into()], skills: vec![uifmt::SkillChoice { name: "db".into(), description: "Query the db".into(), hint: "[table]".into() }, uifmt::SkillChoice { name: "lint".into(), ..Default::default() }], mcp_servers: Vec::new(), mcp_logins: Vec::new(), panels: Vec::new() };
         build(before, &ctx, Path::new("/nonexistent-project"), &["src/lib.rs".into(), "src/tui/menu.rs".into()])
     }
 
@@ -261,19 +253,17 @@ mod tests {
     }
 
     #[test]
-    fn skill_offers_its_words_then_the_skills_with_their_descriptions() {
+    fn skill_offers_the_skills_with_their_descriptions() {
         let m = menu("/skill ").expect("choices");
-        assert_eq!(labels(&m), vec!["list", "show", "add", "new", "db", "lint"]);
-        assert_eq!(m.title, "skills");
-        assert_eq!((m.items[4].label.as_str(), m.items[4].usage.as_str(), m.items[4].detail.as_str(), m.items[4].then), ("db", "[table]", "Query the db", Then::Arguments));
-        assert_eq!(menu("/skill show ").expect("skills").items[0].usage, "", "only a skill run now takes arguments");
-        assert_eq!(m.items[5].then, Then::Run, "a skill with no arguments runs at once");
-        assert_eq!(labels(&menu("/skill l").unwrap()), vec!["list", "lint"]);
-        let m = menu("/skill show ").expect("skills only");
         assert_eq!(labels(&m), vec!["db", "lint"]);
-        assert!(m.items.iter().all(|i| i.then == Then::Run));
-        assert_eq!(menu("/skill show d").unwrap().from, 12);
-        assert!(menu("/skill db ").is_none() && menu("/skill zzz").is_none());
+        assert_eq!(m.title, "skills");
+        assert_eq!((m.items[0].usage.as_str(), m.items[0].detail.as_str(), m.items[0].then), ("[table]", "Query the db", Then::Arguments));
+        assert_eq!(m.items[1].then, Then::Run, "a skill with no arguments runs at once");
+        assert_eq!(labels(&menu("/skill l").unwrap()), vec!["lint"]);
+        assert!(menu("/skill db ").is_none() && menu("/skill db l").is_none() && menu("/skill zzz").is_none());
+        let ctx = CompleteCtx { skills: vec![uifmt::SkillChoice { name: "address".into(), ..Default::default() }], ..Default::default() };
+        let at = |line: &str| build(line, &ctx, Path::new("/none"), &[]);
+        assert!(at("/skill add").is_none() && at("/skill ad").is_some(), "Enter after an old word runs the word, not a skill that starts like it");
     }
 
     #[test]

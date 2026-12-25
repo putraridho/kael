@@ -77,17 +77,16 @@ fn a_click_opens_a_link_or_a_worker() {
 }
 
 #[test]
-fn slash_worker_watches_the_newest_running_worker() {
+fn ctrl_t_watches_the_newest_running_worker() {
     let mut a = app();
     screen(&mut a);
-    typed(&mut a, "/worker");
-    let out = a.on_key(key(KeyCode::Enter), Instant::now());
+    let ctrl_t = with(KeyCode::Char('t'), KeyModifiers::CONTROL);
+    let out = a.on_key(ctrl_t, Instant::now());
     assert!(out.is_empty(), "{out:?}");
     assert_eq!(a.worker_view.as_ref().map(|v| v.id.as_str()), Some("w7-1"));
     a.worker_view = None;
     a.workers.clear();
-    typed(&mut a, "/worker");
-    a.on_key(key(KeyCode::Enter), Instant::now());
+    a.on_key(ctrl_t, Instant::now());
     assert!(a.worker_view.is_none() && a.notice.is_some());
 }
 
@@ -108,7 +107,7 @@ fn left_and_right_go_to_the_other_workers_when_the_box_is_empty() {
     let wk = |id: &str| WorkerChip { id: id.into(), provider: "codex".into(), running: true, ..Default::default() };
     a.workers = vec![wk("w7-1"), wk("w7-2"), wk("w7-3")];
     let now = Instant::now();
-    typed(&mut a, "/worker w2");
+    typed(&mut a, "/agents w2");
     a.on_key(key(KeyCode::Enter), now);
     assert_eq!(a.worker_view.as_ref().map(|v| v.id.as_str()), Some("w7-2"), "the short id the panel shows opens the worker");
     a.on_key(key(KeyCode::Right), now);
@@ -145,14 +144,17 @@ fn what_is_typed_in_a_running_workers_view_goes_to_that_worker() {
     typed(&mut a, "/stop");
     let out = a.on_key(key(KeyCode::Enter), now);
     assert!(matches!(out.as_slice(), [Action::Pilot { message: PilotMessage::Stop, .. }]), "the second one stops it: {out:?}");
-    typed(&mut a, "/worker");
+    typed(&mut a, "/agents");
     assert!(!matches!(a.on_key(key(KeyCode::Enter), now).as_slice(), [Action::Pilot { .. }]), "other commands still run as commands");
+    a.on_key(key(KeyCode::Enter), now);
 
     a.worker_view.as_mut().unwrap().question = Some(PilotQuestion { number: 4, tool: "Bash".into(), detail: "rm -rf target".into() });
-    let out = a.on_key(key(KeyCode::Char('y')), now);
+    a.note_question(now);
+    assert!(a.on_key(key(KeyCode::Char('y')), now).is_empty() && a.editor.is_empty(), "a key pressed as it came up is not meant for it");
+    let out = a.on_key(key(KeyCode::Char('y')), now + CARD_GRACE);
     assert!(matches!(out.as_slice(), [Action::Pilot { message: PilotMessage::Answer { question: 4, allow: true }, .. }]), "{out:?}");
     assert!(a.worker_view.as_ref().unwrap().question.is_none());
-    assert_eq!(a.worker_view.as_ref().unwrap().answered, Some(4), "kept off the screen until the worker takes the question away");
+    assert_eq!(a.agent_answered.get("w7-1").map(|q| q.number), Some(4), "kept off the screen until the worker takes the question away");
 
     a.workers[0].running = false;
     typed(&mut a, "too late");
@@ -205,7 +207,8 @@ fn careless_typing_in_a_workers_view_still_does_what_was_meant() {
 
     a.open_worker("w7-1");
     a.worker_view.as_mut().unwrap().question = Some(PilotQuestion { number: 2, tool: "Bash".into(), detail: "rm -rf target".into() });
-    let out = a.on_key(KeyEvent::new(KeyCode::Char('N'), KeyModifiers::SHIFT), now);
+    a.note_question(now);
+    let out = a.on_key(KeyEvent::new(KeyCode::Char('N'), KeyModifiers::SHIFT), now + CARD_GRACE);
     assert!(matches!(out.as_slice(), [Action::Pilot { message: PilotMessage::Answer { question: 2, allow: false }, .. }]), "caps or shift still answers: {out:?}");
 
     let paste = "x".repeat(40 * 1024);
@@ -222,28 +225,31 @@ fn careless_typing_in_a_workers_view_still_does_what_was_meant() {
 }
 
 #[test]
-fn ctrl_t_and_slash_worker_open_the_worker_that_waits_on_a_question_first() {
+fn ctrl_t_opens_the_worker_that_waits_on_a_question_first() {
     let mut a = app();
     a.fullscreen = true;
     let wk = |id: &str, asks: bool| WorkerChip { id: id.into(), provider: "codex".into(), running: true, asks: asks.then(|| crate::app::screen_state::Asked { tool: "Bash".into(), detail: "rm -rf target".into(), answers_in_ms: None }), ..Default::default() };
     a.workers = vec![wk("w7-1", true), wk("w7-2", false)];
-    typed(&mut a, "/worker");
-    a.on_key(key(KeyCode::Enter), Instant::now());
+    a.on_key(with(KeyCode::Char('t'), KeyModifiers::CONTROL), Instant::now());
     assert_eq!(a.worker_view.as_ref().map(|v| v.id.as_str()), Some("w7-1"));
 }
 
 #[test]
-fn slash_worker_opens_only_this_conversations_workers() {
+fn agents_with_a_name_opens_only_this_conversations_workers() {
     let mut a = app();
     screen(&mut a);
     a.collected = vec!["w5-2".into()];
-    typed(&mut a, "/worker w9-9");
+    typed(&mut a, "/agents w9-9");
     a.on_key(key(KeyCode::Enter), Instant::now());
     assert!(a.worker_view.is_none(), "another conversation's worker is not opened");
     assert!(a.notice.as_ref().is_some_and(|(n, _)| n.contains("no worker w9-9 in this conversation") && n.contains("/agents")), "{:?}", a.notice);
-    typed(&mut a, "/worker w5-2");
+    typed(&mut a, "/agents w5-2");
     a.on_key(key(KeyCode::Enter), Instant::now());
     assert_eq!(a.worker_view.as_ref().map(|v| v.id.as_str()), Some("w5-2"), "a collected worker of this conversation still opens");
+    a.collected = vec!["w5-1".into(), "w7-1".into()];
+    typed(&mut a, "/agents w1");
+    a.on_key(key(KeyCode::Enter), Instant::now());
+    assert_eq!(a.worker_view.as_ref().map(|v| v.id.as_str()), Some("w7-1"), "the open one is the w1 on screen");
 }
 
 #[test]
@@ -253,16 +259,16 @@ fn a_short_id_two_workers_share_opens_neither_and_their_whole_ids_still_open_eac
     let wk = |id: &str| WorkerChip { id: id.into(), provider: "codex".into(), running: true, ..Default::default() };
     a.workers = vec![wk("wa1_b2_0-1"), wk("wc3_d4_0-1"), wk("wc3_d4_0-2")];
     for name in ["w1", "1"] {
-        typed(&mut a, &format!("/worker {name}"));
+        typed(&mut a, &format!("/agents {name}"));
         a.on_key(key(KeyCode::Enter), Instant::now());
         assert!(a.worker_view.is_none(), "{name} is not guessed between two workers");
-        assert!(a.notice.as_ref().is_some_and(|(n, _)| n.contains(&format!("{name} names 2 workers here")) && n.contains("/agents")), "{:?}", a.notice);
+        assert!(a.notice.as_ref().is_some_and(|(n, _)| n.contains(&format!("{name} names 2 workers here: wa1_b2_0-1, wc3_d4_0-1"))), "{:?}", a.notice);
     }
-    typed(&mut a, "/worker w2");
+    typed(&mut a, "/agents w2");
     a.on_key(key(KeyCode::Enter), Instant::now());
     assert_eq!(a.worker_view.as_ref().map(|v| v.id.as_str()), Some("wc3_d4_0-2"), "a short id only one worker has still opens it");
     a.worker_view = None;
-    typed(&mut a, "/worker wa1_b2_0-1");
+    typed(&mut a, "/agents wa1_b2_0-1");
     a.on_key(key(KeyCode::Enter), Instant::now());
     assert_eq!(a.worker_view.as_ref().map(|v| v.id.as_str()), Some("wa1_b2_0-1"));
 }
@@ -294,4 +300,27 @@ fn a_conversation_started_here_was_never_away_and_a_resumed_one_was() {
     assert_eq!((t.key.as_str(), t.at_ms, t.left_ms), ("500-12", 9_000, Some(600)), "an older one, resumed: taken up now");
     a.take_up("not-a-time", 9_500, None);
     assert_eq!(a.taken_up.as_ref().map(|t| t.at_ms), Some(9_500));
+}
+
+#[test]
+fn a_click_on_the_agents_list_opens_that_worker_and_a_click_on_the_switch_only_selects_it() {
+    use crate::views::agent_view::At;
+    let mut a = app();
+    a.fullscreen = true;
+    let wk = |id: &str| WorkerChip { id: id.into(), provider: "codex".into(), running: true, ..Default::default() };
+    a.workers = vec![wk("w7-1"), wk("w7-2")];
+    typed(&mut a, "/agents");
+    a.on_key(key(KeyCode::Enter), Instant::now());
+    a.screen_rows = ["header", "  Split big tasks across workers      ● on ┊", "▸ ▶ w1  gpt  Thinking ┊ → read w2", "  ▶ w2  gpt  Thinking ┊"].map(String::from).to_vec();
+    a.set_screen_panes(&[crate::views::screen_selection::Pane { top: 1, bottom: 4, left: 0, right: 22 }, crate::views::screen_selection::Pane { top: 1, bottom: 4, left: 25, right: usize::MAX }]);
+    let click = |a: &mut App, row: u16, column: u16| {
+        for kind in [MouseEventKind::Down(MouseButton::Left), MouseEventKind::Up(MouseButton::Left)] {
+            a.on_mouse(MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE }, Instant::now());
+        }
+    };
+    click(&mut a, 1, 6);
+    assert_eq!(a.agent_view.as_ref().unwrap().at, At::Switch);
+    assert!(a.worker_view.is_none());
+    click(&mut a, 3, 12);
+    assert_eq!(a.worker_view.as_ref().map(|v| v.id.as_str()), Some("w7-2"), "anywhere on its row");
 }

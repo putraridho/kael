@@ -18,7 +18,7 @@ impl Repl {
             Command::Empty => {}
             Command::Quit => return Flow::Quit,
             Command::Prompt(text) => return self.prompt(&text, io).await,
-            Command::Help | Command::Learn(_) | Command::Invalid(_) | Command::AgentView(_) => {
+            Command::Help | Command::Learn(_) | Command::Invalid(_) => {
                 for shown in sessionless(&cmd, style, self.console.width()).unwrap_or_default() {
                     self.console.show(shown);
                 }
@@ -47,10 +47,10 @@ impl Repl {
             }
             Command::SetOrchestrate(on) => {
                 self.engine.set_orchestrate(on);
-                self.remember_flag(crate::app::preferences::Flag::Orchestrate, on, "orchestrate");
-                self.console.out(&format!("  orchestrate: {}", on_off(on)));
+                self.remember_flag(crate::app::preferences::Flag::Orchestrate, on, "the workers switch");
+                let then = if on { "big tasks are split across them; /agents off turns that off" } else { "every message goes to one model, unless it asks for workers; /agents on turns them on" };
+                self.console.out(&format!("  workers: {}   {}", on_off(on), style.dim(&format!("({then})"))));
             }
-            Command::ShowOrchestrate => self.show_orchestrate(),
             Command::UncensoredModel(model) => self.uncensored_model(model).await,
             Command::Grilling(None) => self.show_grilling(),
             Command::Grilling(Some(grilling)) => {
@@ -66,8 +66,10 @@ impl Repl {
             }
             Command::SetThinking(on) => {
                 self.console.set_show_thinking(on);
+                self.engine.set_show_thinking(on);
                 self.remember_flag(crate::app::preferences::Flag::Thinking, on, "thinking");
-                self.console.out(&format!("  thinking: {}", on_off(on)));
+                let then = if on && self.engine.is_beside() { format!("   {}", style.dim("(Claude and Codex send theirs from your next message on)")) } else { String::new() };
+                self.console.out(&format!("  thinking: {}{then}", on_off(on)));
             }
             Command::ShowThinking => self.show_thinking(),
             Command::Panel(name) => self.panel(name),
@@ -121,17 +123,11 @@ impl Repl {
                 return self.canned(&prompt, "/review", Some(kael_approval::domain::mode::Mode::Plan), io).await;
             }
             Command::Config => self.page_out(&self.config_text()),
-            Command::Worker(id) => {
-                let text = self.worker_text(id.as_deref(), style);
-                self.page_out(&text);
-            }
-            Command::Agents => {
-                let text = crate::views::agent_stored::agents_text(&self.stored_workers(), self.now(), self.console.width(), style);
-                let (open, asking) = self.open_workers();
-                self.pick_out(crate::views::agent_stored::agents_picker(&open, &asking, self.now()), &text);
-            }
-            Command::Orchestration => {
-                let text = crate::views::agent_stored::orchestration_text(self.engine.orchestrate(), &self.stored_workers(), self.now(), self.console.width(), style);
+            Command::Agents(worker) => {
+                let text = match worker {
+                    Some(name) => self.worker_text(&name, style),
+                    None => self.agents_text(style),
+                };
                 self.page_out(&text);
             }
             Command::TerminalSetup { install } => self.terminal_setup(install, io),
@@ -141,10 +137,6 @@ impl Repl {
             Command::Note(note) => self.note(&note),
             Command::Resume(query) => self.resume(query.as_deref()),
             Command::Rename(name) => self.rename(name.as_deref()),
-            Command::Workflows => {
-                let text = self.workflows_text();
-                self.page_out(&text);
-            }
             Command::Sessions(cmd) => self.sessions(cmd),
             Command::Project(cmd) => return self.project(cmd, io).await,
             Command::Permissions(cmd) => self.permissions(cmd),
@@ -207,14 +199,13 @@ impl Repl {
 }
 
 /// What a command that needs no session shows: help, the learning sheets, a usage line, a
-/// slash word that is no command, `/agentview` inline. `None` for any other command. The
+/// slash word that is no command. `None` for any other command. The
 /// screen shows these at once while a turn holds the session.
 pub fn sessionless(cmd: &Command, style: crate::render::Style, width: usize) -> Option<Vec<Shown>> {
     Some(match cmd {
         Command::Help => Shown::page(&uifmt::help_text(style, width)),
         Command::Learn(learn) => Shown::page(&learn.render(style, width)),
         Command::Invalid(message) => vec![Shown::Print(format!("{} {message}", Notice::Failed.paint(style)))],
-        Command::AgentView(_) => vec![Shown::Print("  /agentview needs the full-screen layout".to_string())],
         Command::Unknown { typed, suggestion, .. } => {
             if let Some(instead) = crate::command::retired::instead_of(typed) {
                 return Some(vec![Shown::Print(format!("{} {typed} was removed: {instead}", Notice::Failed.paint(style)))]);

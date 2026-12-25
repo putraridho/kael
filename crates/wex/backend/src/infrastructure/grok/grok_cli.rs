@@ -30,6 +30,11 @@ mod tests;
 /// The variable the Grok CLI reads an xAI API key from, as an alternative to `grok login`.
 pub const API_KEY_ENV: &str = "XAI_API_KEY";
 
+/// How Grok starts a prompt whose MCP servers are not up yet. Left alone it begins at once and
+/// refuses calls to them, and every turn is a new process with new servers; `blocking` has it
+/// wait for them, 2 seconds at most (`MCP_STARTUP_GRACE` in Grok's source, not in its docs).
+const MCP_START_ENV: &str = "MCP_INIT_STRATEGY";
+
 pub struct GrokBackend {
     pub bin: String,
     /// Prompt files of the current turn; one instance serves one turn.
@@ -101,6 +106,9 @@ impl Backend for GrokBackend {
         }
         let mut cmd = Command::new(&self.bin);
         cmd.args(["agent", "stdio"]).current_dir(&req.dir).envs(self.extra_env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+        if std::env::var_os(MCP_START_ENV).is_none() {
+            cmd.env(MCP_START_ENV, "blocking");
+        }
         cmd
     }
 

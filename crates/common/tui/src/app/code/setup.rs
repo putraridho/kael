@@ -227,7 +227,7 @@ pub(super) fn stay_here_when_unsure(guards: &mut kael_turn::application::guards:
 /// `past`: what past turns came to, loading since [`PastOutcomes::start`]; the engine waits
 /// for it at its first routed turn.
 /// `session`: what the last session left (`/mode`, `/model`, `/effort`, `/verify`,
-/// `/orchestrate`, `/settings grilling`, `/provider`, `/thinking`) for an interactive session; a one-shot run
+/// `/agents`, `/settings grilling`, `/provider`, `/thinking`) for an interactive session; a one-shot run
 /// nobody can answer passes `None` and starts from the flags and the defaults alone.
 pub(super) fn engine_for(args: &Args, runtime: Runtime, router: Router, dir: PathBuf, console: &Console, session: Option<Saved>, past: PastOutcomes) -> Engine {
     let (can_ask, can_question) = (console.can_ask(), console.can_question());
@@ -264,6 +264,9 @@ pub(super) fn engine_for(args: &Args, runtime: Runtime, router: Router, dir: Pat
     }
     if let Some(effort) = saved.effort {
         engine.set_effort(effort);
+    }
+    if console.show_thinking() || saved.thinking.is_some() {
+        engine.set_show_thinking(console.show_thinking());
     }
     engine.set_uncensored_model(saved.uncensored_model);
     engine.set_grilling(saved.grilling.unwrap_or_default());

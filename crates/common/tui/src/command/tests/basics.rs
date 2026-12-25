@@ -31,23 +31,41 @@ fn simple_commands() {
         assert_eq!(parse(typed), Command::Mcp(McpCmd::Approve(Some("my db".into()))), "{typed}");
     }
     assert_eq!(parse("/mcp list"), Command::Mcp(McpCmd::List));
-    assert_eq!(parse("/mcp login my-server"), Command::Mcp(McpCmd::Login("my-server".into())));
-    assert_eq!(parse("/mcp auth my-server"), Command::Mcp(McpCmd::Login("my-server".into())));
+    assert_eq!(parse("/mcp login my-server"), Command::Mcp(McpCmd::Login { server: "my-server".into(), provider: None }));
+    assert_eq!(parse("/mcp login my-server codex"), Command::Mcp(McpCmd::Login { server: "my-server".into(), provider: Some("codex".into()) }));
+    assert_eq!(parse("/mcp login \"my server\" codex"), Command::Mcp(McpCmd::Login { server: "my server".into(), provider: Some("codex".into()) }));
+    assert_eq!(parse("/mcp remove 'my server'"), Command::Mcp(McpCmd::Remove { server: "my server".into(), place: None }));
+    assert_eq!((as_typed("db"), as_typed("my server"), as_typed("my \"s\" x")), ("db".into(), "\"my server\"".into(), "'my \"s\" x'".into()));
+    assert!(matches!(parse("/mcp login my-server grok"), Command::Invalid(_)));
+    assert_eq!(parse("/mcp auth my-server"), Command::Mcp(McpCmd::Login { server: "my-server".into(), provider: None }));
     assert_eq!(parse("/mcp login"), Command::Mcp(McpCmd::Browse));
     assert!(matches!(parse("/mcp login a b"), Command::Invalid(_)));
     assert!(matches!(parse("/mcp nope"), Command::Invalid(_)));
     assert_eq!(parse("/mcp add"), Command::Mcp(McpCmd::Add(None)));
-    assert_eq!(parse("/mcp add linear npx -y @linear/mcp-server"), Command::Mcp(McpCmd::Add(Some("linear npx -y @linear/mcp-server".into()))));
-    assert_eq!(parse("/mcp add {\"a\":1}"), Command::Mcp(McpCmd::Add(Some("{\"a\":1}".into()))));
+    assert_eq!(parse("/mcp add linear npx -y @linear/mcp-server"), Command::Mcp(McpCmd::Add(McpAddLine::parse("linear npx -y @linear/mcp-server").ok())));
+    assert_eq!(parse("/mcp add {\"a\":1}"), Command::Mcp(McpCmd::Add(McpAddLine::parse("{\"a\":1}").ok())));
     assert_eq!(without_a_servers_key("/mcp add x npx srv --api-key abc"), Some("/mcp add"));
     assert_eq!(without_a_servers_key("/MCP  add x npx srv redis://:pw@host"), Some("/mcp add"));
+    assert_eq!(without_a_servers_key("/mcp Add x KEY=abc npx srv"), Some("/mcp add"), "also where it is no command");
     assert_eq!(without_a_servers_key("/mcp add x KEY='abc"), Some("/mcp add"), "nor one that cannot be read");
+    assert_eq!((without_a_servers_key("/mcp ad x KEY=abc npx"), without_a_servers_key("/mcpadd x KEY=abc npx")), (Some("/mcp"), Some("/mcp")));
+    assert_eq!(without_a_servers_key("/mcp https://x.example/abc/mcp"), Some("/mcp"));
+    assert_eq!((without_a_servers_key("/mcp remove x all"), without_a_servers_key("/mcp lst")), (None, None));
     assert_eq!((without_a_servers_key("/mcp add x npx srv"), without_a_servers_key("/mcp add"), without_a_servers_key("KEY=abc")), (None, None, None));
-    assert_eq!(parse("/mcp add https://x.example/mcp"), Command::Mcp(McpCmd::Add(Some("https://x.example/mcp".into()))));
+    assert_eq!(parse("/mcp add https://x.example/mcp"), Command::Mcp(McpCmd::Add(McpAddLine::parse("https://x.example/mcp").ok())));
     assert!(matches!(parse("/mcp add linear"), Command::Invalid(_)));
     assert_eq!(parse("/mcp remove linear"), Command::Mcp(McpCmd::Remove { server: "linear".into(), place: None }));
     assert_eq!(parse("/mcp rm linear codex"), Command::Mcp(McpCmd::Remove { server: "linear".into(), place: Some("codex".into()) }));
+    assert_eq!(parse("/mcp delete linear all"), Command::Mcp(McpCmd::Remove { server: "linear".into(), place: Some("all".into()) }));
     assert!(matches!(parse("/mcp remove"), Command::Invalid(_)));
+    for (typed, place) in [("", None), (" project", Some(Place::Project)), (" all", Some(Place::Everywhere))] {
+        assert_eq!(parse(&format!("/mcp edit linear{typed}")), Command::Mcp(McpCmd::Edit { server: "linear".into(), place }));
+    }
+    assert!(matches!(parse("/mcp edit linear codex"), Command::Invalid(_)) && matches!(parse("/mcp edit"), Command::Invalid(_)));
+    for (typed, place) in [("antigravity", "antigravity"), ("agy", "antigravity"), ("grok", "grok"), ("project", "project"), ("all", "all")] {
+        assert_eq!(parse(&format!("/mcp remove linear {typed}")), Command::Mcp(McpCmd::Remove { server: "linear".into(), place: Some(place.into()) }));
+    }
+    assert!(matches!(parse("/mcp remove linear gemini"), Command::Invalid(_)));
     assert_eq!(parse("/mcp reload"), Command::Mcp(McpCmd::Reload));
     assert!(matches!(parse("/mcp reload now"), Command::Invalid(_)));
     assert!(matches!(parse("/mcp remove linear nowhere"), Command::Invalid(_)));

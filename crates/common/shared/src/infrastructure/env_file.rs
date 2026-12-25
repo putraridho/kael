@@ -193,7 +193,7 @@ pub fn remove_settings(text: &str, names: &[&str]) -> String {
 
 /// The file a write to `path` lands in: `path` itself, or the file it points to when it is a
 /// symlink (a key file kept in a dotfiles folder), so the link stays a link.
-fn link_target(path: &Path) -> PathBuf {
+pub(super) fn link_target(path: &Path) -> PathBuf {
     let mut at = path.to_path_buf();
     for _ in 0..8 {
         match std::fs::read_link(&at) {
@@ -212,7 +212,7 @@ const SAVE_WAIT: std::time::Duration = std::time::Duration::from_secs(6);
 const STALE_LOCK: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Held while one program saves the key file; the lock file goes when it is dropped.
-struct SaveLock(PathBuf);
+pub(super) struct SaveLock(PathBuf);
 
 impl Drop for SaveLock {
     fn drop(&mut self) {
@@ -220,8 +220,30 @@ impl Drop for SaveLock {
     }
 }
 
+/// Whether the lock is older than [`STALE_LOCK`], or has a time that no clock gave it.
+fn is_stale(lock: &Path) -> bool {
+    std::fs::symlink_metadata(lock).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().map_or(true, |age| age > STALE_LOCK))
+}
+
+/// Takes a stale lock away. Another program can do that at the same moment and have a lock of
+/// its own by now, so it is moved aside and looked at once more.
+fn clear_stale(lock: &Path) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(lock).is_ok_and(|m| m.is_dir()) {
+        return Err(std::io::Error::other(format!("the folder {} is in the way", lock.display())));
+    }
+    let aside = lock.with_extension(format!("lock-{}", std::process::id()));
+    match std::fs::rename(lock, &aside) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        moved => moved?,
+    }
+    if !is_stale(&aside) {
+        let _ = std::fs::hard_link(&aside, lock);
+    }
+    std::fs::remove_file(&aside)
+}
+
 /// Take `<file>.lock` next to `target`, so two programs saving at once do not undo each other.
-fn lock(target: &Path) -> std::io::Result<SaveLock> {
+pub(super) fn lock(target: &Path) -> std::io::Result<SaveLock> {
     let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let lock = target.with_file_name(format!("{name}.lock"));
     let started = std::time::Instant::now();
@@ -229,11 +251,10 @@ fn lock(target: &Path) -> std::io::Result<SaveLock> {
         match super::private_file::new_private_file(&lock) {
             Ok(_) => return Ok(SaveLock(lock)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                let age = std::fs::symlink_metadata(&lock).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
-                if age.is_some_and(|age| age > STALE_LOCK) {
-                    let _ = std::fs::remove_file(&lock);
-                } else if started.elapsed() > SAVE_WAIT {
-                    return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, format!("another program is saving {}", target.display())));
+                if started.elapsed() > SAVE_WAIT {
+                    return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, format!("another program is saving {}, or left {} behind", target.display(), lock.display())));
+                } else if is_stale(&lock) {
+                    clear_stale(&lock)?;
                 } else {
                     std::thread::sleep(std::time::Duration::from_millis(25));
                 }
@@ -271,7 +292,7 @@ pub fn update_settings(path: &Path, edit: impl FnOnce(&str) -> String) -> std::i
 /// Run `write` again a few times while Windows says the file is held (an antivirus or indexer
 /// that has it open for a moment makes the rename fail with access denied).
 #[cfg(windows)]
-fn retry_while_held(write: impl Fn() -> std::io::Result<()>) -> std::io::Result<()> {
+pub(super) fn retry_while_held(write: impl Fn() -> std::io::Result<()>) -> std::io::Result<()> {
     let mut tries = 0;
     loop {
         match write() {
@@ -286,7 +307,7 @@ fn retry_while_held(write: impl Fn() -> std::io::Result<()>) -> std::io::Result<
 
 /// On Unix a refused write is final.
 #[cfg(not(windows))]
-fn retry_while_held(write: impl Fn() -> std::io::Result<()>) -> std::io::Result<()> {
+pub(super) fn retry_while_held(write: impl Fn() -> std::io::Result<()>) -> std::io::Result<()> {
     write()
 }
 

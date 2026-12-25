@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use engine::workspace::{self, mcp_project_servers as project_servers, LibraryKind, LibraryOrigin, McpHealth, McpOrigin, McpRow, McpScope, McpServer, Places};
+use engine::workspace::{self, mcp_project_servers as project_servers, LibraryKind, LibraryOrigin, McpHealth, McpOrigin, McpProvider, McpRow, McpScope, McpServer, Places};
 use kael_embed as engine;
 
 use crate::application::ConnectionsPort;
@@ -49,7 +49,13 @@ impl Connected {
 
 /// The names of the AIs that read the servers of `scope`.
 fn readers(scope: McpScope) -> Vec<String> {
-    workspace::mcp_readers(scope).iter().map(|provider| provider_name(&provider.to_string())).collect()
+    let program = match scope {
+        McpScope::Claude | McpScope::Project => McpProvider::Claude,
+        McpScope::Codex => McpProvider::Codex,
+        McpScope::Gemini => McpProvider::Antigravity,
+        McpScope::Orchestrate => return Vec::new(),
+    };
+    workspace::mcp_readers(program).iter().map(|provider| provider_name(&provider.to_string())).collect()
 }
 
 fn of_project(server: &project_servers::ProjectServer) -> Server {

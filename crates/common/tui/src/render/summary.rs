@@ -24,7 +24,7 @@ pub struct SummaryFacts {
     pub plan_added: Option<(f64, String)>,
     /// (files, lines added, lines removed)
     pub files_changed: Option<(usize, u32, u32)>,
-    /// The model's thoughts this turn that the chat left out (they are on `/thinking`);
+    /// The model's thoughts this turn that the chat left out (`/thinking` is off);
     /// 0 when there were none or they were shown in full.
     pub thoughts: usize,
 }
@@ -94,7 +94,7 @@ fn turn_summary_in(f: &SummaryFacts, lk: &Look) -> String {
 
 /// The turn's closing row on the interactive screen: one quiet faint row with only what a
 /// person looks for, so the next prompt stands out: `  Worked for 14s · ✓ codex · 3 files
-/// +12 −4 · 8 thoughts in /thinking`; `  ■ Stopped after 3s` when cancelled. The model is on the route row that led the
+/// +12 −4 · 8 thoughts hidden by /thinking off`; `  ■ Stopped after 3s` when cancelled. The model is on the route row that led the
 /// turn; token counts live in `/cost`; the plan window shows only once it is 80% used or more.
 pub fn turn_closing(f: &SummaryFacts, style: Style) -> String {
     turn_closing_in(f, &Look::new(style))
@@ -122,7 +122,7 @@ fn turn_closing_in(f: &SummaryFacts, lk: &Look) -> String {
         parts.push(lk.faint(&files));
     }
     if f.thoughts > 0 {
-        parts.push(lk.faint(&format!("{} in /thinking", plural(f.thoughts, "thought", "thoughts"))));
+        parts.push(lk.faint(&format!("{} hidden by /thinking off", plural(f.thoughts, "thought", "thoughts"))));
     }
     format!("{}{}", " ".repeat(GUTTER), parts.join(&lk.faint(" · ")))
 }
@@ -219,8 +219,8 @@ mod tests {
     #[test]
     fn the_closing_row_says_how_long_it_worked_and_who() {
         assert_eq!(turn_closing(&facts(), OFF), "       Worked for 14s · ✓ codex");
-        assert_eq!(turn_closing(&SummaryFacts { thoughts: 8, ..facts() }, OFF), "       Worked for 14s · ✓ codex · 8 thoughts in /thinking");
-        assert_eq!(turn_closing(&SummaryFacts { thoughts: 1, ..facts() }, OFF), "       Worked for 14s · ✓ codex · 1 thought in /thinking");
+        assert_eq!(turn_closing(&SummaryFacts { thoughts: 8, ..facts() }, OFF), "       Worked for 14s · ✓ codex · 8 thoughts hidden by /thinking off");
+        assert_eq!(turn_closing(&SummaryFacts { thoughts: 1, ..facts() }, OFF), "       Worked for 14s · ✓ codex · 1 thought hidden by /thinking off");
         let busy = SummaryFacts { plan: Some(("claude".into(), "5h".into(), 0.91)), files_changed: Some((2, 5, 1)), ..facts() };
         assert_eq!(turn_closing(&busy, OFF), "       Worked for 14s · ✓ codex · claude 5h 91% · 2 files +5 −1");
         let share = SummaryFacts { plan: Some(("codex".into(), "5h".into(), 0.2)), plan_added: Some((0.02, "5h".into())), ..facts() };

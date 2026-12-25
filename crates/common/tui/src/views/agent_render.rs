@@ -1,6 +1,6 @@
-//! Pure renderers for the agent pillars: the workers panel, nested worker transcript,
+//! Pure renderers for the agent pillars: nested worker transcript,
 //! result cards, timeline and conflict warnings ([`workers`]); the orchestration decision
-//! card, plan, phase ribbon, review loop, savings meter and flow diagram ([`orch`]); and
+//! card, plan, phase ribbon, review loop and savings meter ([`orch`]); and
 //! the live task list ([`tasks`]).
 //!
 //! Same conventions as [`crate::render`]: plain facts in, a `String` out (no trailing
@@ -8,8 +8,8 @@
 //! the only cue (every state has a glyph AND a word). Text that came from a model or a
 //! worker is cleaned to one plain line first.
 //!
-//! Only the workers panel and the task list are on a screen today. The orchestration cards
-//! (decision, plan approval, review, result and conflict cards, flow diagram) wait for the
+//! Only the task list is on a screen today. The orchestration cards
+//! (decision, plan approval, review, result and conflict cards) wait for the
 //! screens that will answer their keys; until then nothing draws them.
 
 

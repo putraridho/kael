@@ -28,6 +28,13 @@ impl Engine {
     pub async fn run_cancellable(&mut self, prompt: &str, ui: &mut dyn Ui, cancel: &Cancel) -> TurnReport {
         self.turn_asked_ms = Some((self.now)());
         self.refresh_guards();
+        let at = if self.surface == Default::default() { "" } else { "in the kael terminal, " };
+        if let Some(news) = self.folder_news(at) {
+            ui.note(&format!("[folders] {news}"));
+        }
+        if let Some(news) = self.settings_news(at) {
+            ui.note(&format!("[settings] {news}"));
+        }
         let asked = plan_notes::for_judging(prompt, &self.plan().unwrap_or_default());
         let judged = tokio::select! {
             j = self.judge(&asked, ui) => j,

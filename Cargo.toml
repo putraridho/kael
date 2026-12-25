@@ -5,7 +5,7 @@ exclude = [".claude"]
 resolver = "2"
 
 [workspace.package]
-version = "1.70.0"
+version = "1.71.0"
 edition = "2021"
 license = "Apache-2.0"
 
@@ -14,7 +14,8 @@ tokio = { version = "1", features = ["time", "macros", "rt-multi-thread", "io-st
 reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls", "stream"] }
 axum = "0.8"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# float_roundtrip: a config that Kael changes keeps its other numbers as they are.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 indexmap = "2"
 shlex = "2"
 toml = { version = "1.2", default-features = false, features = ["parse", "serde"] }
@@ -31,7 +32,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 [package]
 name = "kael"
 publish = false
-version = "1.70.0"
+version = "1.71.0"
 edition = "2021"
 license.workspace = true
 description = "Route every coding-agent turn to the best available model across Claude Code, Codex, Gemini, Grok, and DeepSeek—with automatic failover and multi-agent orchestration."

@@ -94,6 +94,9 @@ impl Engine {
             undone: None,
             images: Vec::new(),
             session_dirs: Vec::new(),
+            next_folders: None,
+            folders_told: Default::default(),
+            settings_told: Default::default(),
             turn_activity: TurnActivity::default(),
             turn_started_ms: 0,
             persist: None,
@@ -111,6 +114,7 @@ impl Engine {
             effort: EffortSetting::default(),
             last_effort: None,
             persistent: None,
+            show_thinking: None,
             allowed_tools,
             quality: super::quality::QualityState::default(),
             trial,
@@ -180,7 +184,7 @@ impl Engine {
         self
     }
 
-    /// Start with orchestration on or off (the last session's `/orchestrate`, else on in a session).
+    /// Start with orchestration on or off (the last session's `/agents on|off`, else on in a session).
     pub fn with_orchestrate(mut self, on: bool) -> Self {
         self.orchestrate = on;
         self

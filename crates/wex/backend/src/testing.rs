@@ -41,6 +41,7 @@ pub struct ScriptedCli {
     on_fail: Option<OnFail>,
     attached: Option<Attached>,
     steering: bool,
+    asks: bool,
     effort: Option<Arc<Mutex<Vec<Effort>>>>,
 }
 
@@ -58,6 +59,7 @@ impl ScriptedCli {
             on_fail: None,
             attached: None,
             steering: false,
+            asks: false,
             effort: None,
         }
     }
@@ -66,6 +68,12 @@ impl ScriptedCli {
     /// took by printing `ECHO:<text>`.
     pub fn steering(mut self) -> Self {
         self.steering = true;
+        self
+    }
+
+    /// Behave like a Grok whose questions about tools reach the person.
+    pub fn asking(mut self) -> Self {
+        self.asks = true;
         self
     }
 
@@ -190,7 +198,7 @@ impl Backend for ScriptedCli {
     }
 
     fn supports_mcp(&self) -> bool {
-        self.attached.is_some() && matches!(self.provider, ProviderId::Claude | ProviderId::DeepSeek | ProviderId::Codex)
+        self.attached.is_some() && matches!(self.provider, ProviderId::Claude | ProviderId::DeepSeek | ProviderId::Codex) || self.asks
     }
 
     /// Like the real CLIs: Grok's headless CLI has no flag for extra folders.

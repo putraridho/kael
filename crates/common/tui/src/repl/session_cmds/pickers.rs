@@ -1,4 +1,4 @@
-//! The setting sheets: what `/model`, `/effort`, `/orchestrate` and `/thinking` show when
+//! The setting sheets: what `/model`, `/effort` and `/thinking` show when
 //! asked without an argument (`/mode` and `/profile` are in `repl::team_cmds`). Each opens under a bright titled rule
 //! ([`look::menu_top`]), lists the choices in groups with the current one marked
 //! ([`look::list_row`]), puts its detail below a dashed rule and ends with the commands
@@ -9,8 +9,7 @@ use crate::render::look::{self, Look, Role};
 use crate::render::display_width;
 use crate::repl::session::Repl;
 use kael_catalog::domain::model_table as catalog;
-use kael_catalog::domain::model_table::{Billing, Tier};
-use kael_orchestration::domain::orchestration_gate::GateSettings;
+use kael_catalog::domain::model_table::Billing;
 use kael_routing::domain::decide::Pin;
 use kael_shared::domain::wording::human_count;
 use kael_shared::ProviderId;
@@ -167,65 +166,6 @@ pub(in crate::repl) fn effort_sheet(setting: EffortSetting, detail: &str, width:
 }
 
 
-/// What `/orchestrate` shows besides on or off.
-pub(in crate::repl) struct OrchestrateFacts {
-    pub on: bool,
-    pub gate: GateSettings,
-    /// The top models that could plan now.
-    pub planners: Vec<&'static str>,
-}
-
-/// `/orchestrate`: on (with the cutoff as a dot meter) or off, then who plans and how
-/// workers land their work.
-pub(in crate::repl) fn orchestrate_picker(f: &OrchestrateFacts, width: usize, lk: &Look) -> Picker {
-    let w = sheet_width(width);
-    let cutoff = f.gate.cutoff;
-    let line = format!(
-        "team when a request scores over {} {}",
-        look::dots((cutoff * 10.0).round() as usize, 10, Role::Ink, lk),
-        lk.ink(&format!("{cutoff:.2}"))
-    );
-    let mut planner = vec![
-        look::section("planner", "", w, lk),
-        String::new(),
-        lk.secondary("a top model: the turn's own when it can take the delegate tool"),
-    ];
-    planner.push(lk.secondary(if f.gate.require_top {
-        "a multi-part request on an everyday route stays with one model"
-    } else {
-        "a multi-part request on an everyday route gets a top planner"
-    }));
-    if !f.planners.is_empty() {
-        planner.push(lk.ink(&f.planners.join(" · ")));
-    }
-    let workers = [
-        look::section("workers", "", w, lk),
-        String::new(),
-        lk.secondary("each works in its own worktree"),
-        lk.secondary("work whose tests pass lands on its own"),
-        lk.secondary("JEV_AUTO_MERGE=0 sends every result to review"),
-    ];
-    Picker {
-        title: "orchestrate".into(),
-        right: "/orchestrate".into(),
-        choices: on_off("orchestrate", f.on, line, "one model per turn, never a team"),
-        note: vec!["JEV_ORCH_TRIGGER_P moves the line · lower means teams more often".into()],
-        blocks: vec![planner.join("\n"), workers.join("\n")],
-        detail: vec![lk.faint("Kept for the next session.")],
-        enter: "use".into(),
-        esc: "keep".into(),
-        printed_keys: keys(&[("/orchestrate on", "teams when it pays"), ("/orchestrate off", "never")]),
-        ..Picker::default()
-    }
-}
-
-/// `/orchestrate` printed.
-#[cfg(test)]
-pub(in crate::repl) fn orchestrate_sheet(f: &OrchestrateFacts, width: usize, lk: &Look) -> String {
-    orchestrate_picker(f, width, lk).printed(width, lk)
-}
-
-
 /// What each choice of `/settings grilling` does, as a sentence.
 pub(in crate::repl) fn grilling_about(g: Grilling) -> &'static str {
     match g {
@@ -251,13 +191,13 @@ pub(in crate::repl) fn grilling_picker(now: Grilling, lk: &Look) -> Picker {
     }
 }
 
-/// `/thinking`: whether the model's whole reasoning is printed.
+/// `/thinking`: whether the model's reasoning is asked for and printed.
 pub(in crate::repl) fn thinking_picker(on: bool, lk: &Look) -> Picker {
     Picker {
         title: "thinking".into(),
         right: "/thinking".into(),
-        choices: on_off("thinking", on, "print the model's whole reasoning".into(), "its latest line on the working row, one trace line after"),
-        detail: vec![lk.faint("Kept for the next session.")],
+        choices: on_off("thinking", on, "show the model's reasoning as it works".into(), "at most its latest line; answers can start sooner"),
+        detail: vec![lk.faint("Claude and Codex send a summary of it."), lk.faint("Kept for the next session.")],
         enter: "use".into(),
         esc: "keep".into(),
         printed_keys: keys(&[("/thinking on", "show"), ("/thinking off", "fold")]),
@@ -309,15 +249,6 @@ impl Repl {
     /// `/effort` with an argument, once set: the sheet, printed or over the screen.
     pub(in crate::repl) fn effort_sheet(&self, detail: &str) -> String {
         effort_sheet(self.engine.effort(), detail, self.console.width(), &self.sheet_look())
-    }
-
-    /// `/orchestrate` with no argument.
-    pub(in crate::repl) fn show_orchestrate(&self) {
-        let gate = self.engine.gate();
-        let usable = self.engine.runtime.usable(self.now());
-        let planners = catalog::models().iter().filter(|m| m.tier == Tier::Top && usable.contains(m)).map(|m| m.id).collect();
-        let facts = OrchestrateFacts { on: self.engine.orchestrate(), gate, planners };
-        self.offer(orchestrate_picker(&facts, self.console.width(), &self.sheet_look()));
     }
 
     /// `/settings grilling` with no argument.
@@ -415,38 +346,6 @@ effort: auto
 
 /effort <setting> set it";
         assert_eq!(text, expected);
-    }
-
-    #[test]
-    fn orchestrate_sheet_draws_the_cutoff_and_the_team() {
-        let facts = OrchestrateFacts { on: true, gate: GateSettings::default(), planners: vec!["claude-opus-5-5", "gpt-6.1-sol"] };
-        let text = orchestrate_sheet(&facts, 72, &plain());
-        let expected = "\
-━━ ORCHESTRATE ──────────────────────────────────────────── /orchestrate
-
-▸ on   team when a request scores over ●●●●●●○○○○ 0.60
-  off  one model per turn, never a team
-       JEV_ORCH_TRIGGER_P moves the line · lower means teams more often
-
-PLANNER ────────────────────────────────────────────────────────────────
-
-a top model: the turn's own when it can take the delegate tool
-a multi-part request on an everyday route stays with one model
-claude-opus-5-5 · gpt-6.1-sol
-
-WORKERS ────────────────────────────────────────────────────────────────
-
-each works in its own worktree
-work whose tests pass lands on its own
-JEV_AUTO_MERGE=0 sends every result to review
-┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
-Kept for the next session.
-
-/orchestrate on teams when it pays   /orchestrate off never";
-        assert_eq!(text, expected);
-        let lk = Look::with(Style::on(), ColorDepth::TrueColor, crate::render::look::DARK);
-        let painted = orchestrate_sheet(&facts, 72, &lk);
-        assert_eq!(painted.matches("\x1b[38;2;74;72;68m○○○○").count(), 1, "four empty dots after six filled");
     }
 
     #[test]

@@ -45,7 +45,7 @@ impl Repl {
             row("mode", self.engine.mode().to_string(), "/mode, Shift-Tab"),
             row("model", self.engine.pin().to_string(), "/model"),
             row("routing", on_off(self.engine.enabled()), "/provider auto|off"),
-            row("orchestrate", on_off(self.engine.orchestrate()), "/orchestrate on|off"),
+            row("workers", on_off(self.engine.orchestrate()), "/agents"),
             row("grilling", self.engine.grilling().as_str().into(), "/settings grilling"),
             row("uncensored model", crate::repl::session_cmds::uncensored::setting_name(self.engine.uncensored_model()), "/settings uncensored"),
         ];

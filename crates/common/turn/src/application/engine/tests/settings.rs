@@ -270,9 +270,11 @@ async fn what_was_changed_and_changed_back_is_as_the_person_left_it() {
     beside.set_pin(Pin::Provider(Codex));
     beside.set_effort(EffortSetting::Fixed(Effort::Low));
     beside.set_orchestrate(!r.engine.orchestrate());
+    beside.set_show_thinking(true);
     to.send_replace(beside.settings());
     r.engine.take_news();
     assert_eq!((r.engine.mode(), r.engine.pin().clone()), (Mode::Auto, Pin::Provider(Codex)));
+    assert_eq!(r.engine.show_thinking, Some(true), "/thinking during a turn counts for the next one");
     beside.set_mode(base.mode);
     beside.set_pin(base.pin.clone());
     beside.set_effort(base.effort);
@@ -283,7 +285,7 @@ async fn what_was_changed_and_changed_back_is_as_the_person_left_it() {
 
 /// Nothing `rule` keeps from Codex goes there, and Claude is not stopped for it.
 async fn refused_by(rule: Option<&str>, change: impl FnOnce(&mut Engine)) -> (Rig, TurnReport) {
-    let repo = Repo::new(if rule.is_some() { "moved-refused" } else { "moved-local-only" }, true);
+    let repo = Repo::new(if rule.is_some() { "moved-refused-by-a-rule" } else { "moved-refused" }, true);
     let mut r = ready_in(&repo.0, &[Claude, Codex]);
     r.engine.set_pin(Pin::Provider(Claude));
     if let Some(rule) = rule {

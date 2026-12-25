@@ -13,7 +13,7 @@ fn the_header_shows_each_subscription_and_what_it_has_left() {
     a.orchestrate = true;
     let header = render(&a, 160, Instant::now(), OFF).rows[0].clone();
     assert!(header.starts_with("KAEL ── /nonexistent ─"), "{header}");
-    assert!(header.ends_with("─ auto · claude 32% · codex 85% · gemini (agy) cooling 1h20m · deepseek $4.20 left · orchestrate on"), "the CLI is named only when it differs: {header}");
+    assert!(header.ends_with("─ auto · claude 32% · codex 85% · gemini (agy) cooling 1h20m · deepseek $4.20 left · workers on"), "the CLI is named only when it differs: {header}");
     assert_eq!(display_width(&header), 159, "the rule fills the row");
     let on = render(&a, 160, Instant::now(), ON).rows[0].clone();
     assert!(on.contains(&format!("{}85%{}", crate::render::look_tests::sgr::DECIDE, crate::render::look_tests::sgr::RESET)), "a plan window at 80% or more is amber: {on:?}");

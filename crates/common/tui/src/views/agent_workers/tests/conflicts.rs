@@ -9,12 +9,8 @@ fn conflicts_name_files_two_workers_touch_and_ignore_cancelled_ones() {
     b.files = vec!["src/b.rs".into()];
     let mut c = w("w3", WorkerState::Cancelled);
     c.files = vec!["src/a.rs".into()];
-    let cs = file_conflicts(&[a.clone(), b, c]);
+    let cs = file_conflicts(&[a, b, c]);
     assert_eq!(cs, vec![Conflict { path: "src/b.rs".into(), workers: vec!["w1".into(), "w2".into()] }]);
-    let warn = conflict_warning(&cs, OFF).unwrap_or_default();
-    assert!(warn.starts_with("  ── SAME FILE, TWO WORKERS ── src/b.rs"), "{warn}");
-    assert!(warn.contains("w1, w2 changed it") && warn.contains("will conflict"));
-    assert_eq!(conflict_warning(&file_conflicts(&[a]), OFF), None);
 }
 
 fn card(selected: usize) -> ConflictCard {

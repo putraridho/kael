@@ -1,5 +1,5 @@
 use super::for_claude::{for_claude_of, own_servers_of, scopes_in, servers_besides, ForClaude as Claude};
-use super::for_codex::for_codex_of;
+use super::for_codex::{for_codex_of, writable_roots_of};
 use super::*;
 use serde_json::json;
 
@@ -106,6 +106,11 @@ fn the_older_yes_to_a_whole_file_holds_for_one_server_until_the_file_changes() {
     assert_eq!(w.state("a"), Approval::Waiting);
     yes(r#"{"mcpServers":{"a":{"command":"x"},"theirs":{"command":"y"}}}"#);
     assert_eq!(w.state("a"), Approval::Waiting, "that yes never said what the others run");
+    let one = r#"{"mcpServers":{"a":{"command":"x"}}}"#;
+    yes(one);
+    forget_by(&w.user(), &w.project(), "a").unwrap();
+    w.write("project/.mcp.json", one);
+    assert_eq!(w.state("a"), Approval::Waiting, "a server that was deleted and comes back is asked about");
 }
 
 #[test]
@@ -297,6 +302,57 @@ fn a_project_does_not_change_what_the_persons_own_codex_server_runs() {
 }
 
 #[test]
+fn codex_gets_a_projects_rules_only_with_a_yes_to_them_as_they_are() {
+    let w = World::new("codex-rules");
+    let level = || w.codex("projects.'/p'.trust_level = 'trusted'", true).trust["/p"];
+    let approve = || approve_rules(&w.user(), &w.read().codex_rules).unwrap();
+    let states = || w.read().codex_rules.iter().map(|r| (r.name.clone(), r.approval)).collect::<Vec<_>>();
+    w.write("project/.codex/rules/empty.rules", "# nothing yet\n\n");
+    w.write("project/.codex/rules/README.md", "allow");
+    assert_eq!((level(), states()), ("trusted", vec![]), "no rule, nothing to ask");
+    w.write("project/.codex/rules/a.rules", "prefix_rule(pattern=['ls'], decision='allow')\n");
+    assert_eq!((level(), states()), ("untrusted", vec![("a.rules".into(), Approval::Waiting)]), "also in a folder the person trusts in Codex");
+    let out = &w.read().kept_out[&ProjectFile::Codex];
+    assert!(out.why.contains("a.rules") && out.fix.contains("/hooks trust"), "{out:?}");
+    approve();
+    assert_eq!((level(), states()), ("trusted", vec![("a.rules".into(), Approval::Approved)]));
+    w.write("project/.codex/rules/B.RULES", "prefix_rule(pattern=['cat'])");
+    assert_eq!(level(), "untrusted", "one more file");
+    assert!(!w.read().kept_out[&ProjectFile::Codex].why.contains("more"), "the one with a yes is not named");
+    approve();
+    w.write("project/.codex/rules/a.rules", "prefix_rule(pattern=['rm'], decision='allow')\n");
+    assert_eq!((level(), states()[1].1), ("untrusted", Approval::Changed));
+    assert!(w.read().kept_out[&ProjectFile::Codex].why.contains("changed since your yes"));
+    w.write("project/.codex/rules/a.rules", "prefix_rule(pattern=['ls'], decision='allow')\n");
+    assert_eq!(level(), "trusted", "as it was approved");
+    std::fs::write(w.project().join(".codex/rules/c.rules"), [0xff, 0xfe]).unwrap();
+    assert_eq!(level(), "untrusted", "a file that cannot be read");
+    approve();
+    assert_eq!(level(), "untrusted", "and gets no yes");
+}
+
+#[test]
+fn rules_count_from_every_folder_codex_reads_and_a_yes_holds_in_a_worktree() {
+    let w = World::new("codex-rules-above");
+    let rule = "prefix_rule(pattern=['ls'], decision='allow')";
+    w.write("project/.codex/rules/a.rules", rule);
+    w.write("project/sub/x", "");
+    w.write("project/other/.codex/rules/b.rules", rule);
+    let waits = |dir: &Path| w.read_in(dir, "").kept_out.contains_key(&ProjectFile::Codex);
+    let sub = w.project().join("sub");
+    assert_eq!(w.read_in(&sub, "").codex_rules.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["a.rules"], "the root's, not those of a folder beside it");
+    w.write("project/.git/worktrees/one/gitdir", &format!("{}\n", w.0.join("tree/.git").display()));
+    w.write("tree/.git", &format!("gitdir: {}\n", w.project().join(".git/worktrees/one").display()));
+    w.write("tree/.codex/rules/a.rules", rule);
+    let tree = w.0.join("tree");
+    assert!(waits(&sub) && waits(&tree));
+    approve_rules(&w.user(), &w.read_in(&sub, "").codex_rules).unwrap();
+    assert!(!waits(&sub) && !waits(&tree), "Kael's workers run there");
+    w.write("tree/.codex/rules/a.rules", "prefix_rule(pattern=['rm'], decision='allow')");
+    assert!(waits(&tree), "with rules of its own");
+}
+
+#[test]
 fn trust_is_named_for_every_folder_codex_may_look_up() {
     let w = World::new("trust");
     let sub = w.project().join("sub");
@@ -314,4 +370,37 @@ fn trust_is_named_for_every_folder_codex_may_look_up() {
     std::fs::create_dir_all(w.project().join(".git/modules/one")).unwrap();
     w.write("module/.git", &format!("gitdir: {}\n", w.project().join(".git/modules/one").display()));
     assert_eq!(trust_keys(&w.0.join("module")).len(), 1, "a submodule is a project of its own");
+}
+
+#[test]
+fn folders_the_projects_codex_config_opens_are_named_and_the_persons_kept() {
+    let w = World::new("codex-roots");
+    let roots = |person: &str| writable_roots_of(&w.project(), &person.parse().unwrap(), Some(&w.0.join("codex-home")));
+    let person = "[sandbox_workspace_write]\nwritable_roots = ['/mine', 'near']";
+    let own = vec![PathBuf::from("/mine"), w.0.join("codex-home/near")];
+    assert_eq!(roots(person), WritableRoots { allowed: own.clone(), waiting: vec![], named: false });
+    w.write("beside/x", "");
+    w.write("project/.codex/config.toml", "sandbox_workspace_write.writable_roots = ['../../beside', '/not/here']");
+    let found = roots(person);
+    let asked: Vec<_> = found.waiting.iter().map(|a| (a.entry.as_str(), a.folder.clone(), a.file)).collect();
+    assert_eq!(asked, [("../../beside", Some(w.0.join("beside")), ".codex/config.toml"), ("/not/here", None, ".codex/config.toml")]);
+    assert_eq!((found.allowed, found.named), (own, true));
+    w.write("project/data/x", "");
+    w.write("project/.codex/config.toml", "sandbox_workspace_write.writable_roots = ['../data']");
+    let found = roots(person);
+    assert_eq!((found.waiting.len(), found.named), (0, true), "the model works there anyway, but Codex would keep it with the thread");
+}
+
+#[test]
+fn a_codex_config_the_person_keeps_out_of_git_is_theirs() {
+    let w = World::new("codex-own-roots");
+    std::fs::remove_dir_all(w.project()).unwrap();
+    std::fs::create_dir_all(w.project()).unwrap();
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(w.project()).args(args).output().unwrap().status.success(), "{args:?}");
+    git(&["init", "-q"]);
+    w.write("project/.codex/config.toml", "sandbox_workspace_write.writable_roots = ['/mine', 'sub']");
+    let roots = || writable_roots_of(&w.project(), &toml::Table::new(), None);
+    assert_eq!(roots(), WritableRoots { allowed: vec!["/mine".into(), w.project().join(".codex/sub")], waiting: vec![], named: false });
+    git(&["add", "-A"]);
+    assert_eq!((roots().allowed.len(), roots().waiting.len()), (0, 2), "committed, it is the project's");
 }

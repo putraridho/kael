@@ -34,7 +34,7 @@ Sleep 2s
 Type "/mode auto"
 Enter
 Sleep 2s
-Type "/orchestrate on"
+Type "/agents on"
 Enter
 Sleep 2s
 Type "/clear"

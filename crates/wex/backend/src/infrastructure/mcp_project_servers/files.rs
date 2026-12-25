@@ -3,11 +3,39 @@
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
-pub(super) use kael_shared::infrastructure::project_folders::{known_main_repository, main_repository, plain, real, up_to, upwards};
+use crate::infrastructure::mcp_new_server::without_comments;
+pub(super) use kael_shared::infrastructure::project_folders::{in_main_repository, main_repository, plain, real, up_to, upwards};
 
 /// The largest file that is read. The servers go to a provider on its command line, which holds
 /// little more than this for one argument.
 const MOST_BYTES: u64 = 64 * 1024;
+
+/// The same for a file of the person's own, or of a program they installed.
+const MOST_OF_THEIRS: u64 = 64 * 1024 * 1024;
+
+/// The text of a file that is not the project's; nothing when it is missing or cannot be read.
+pub(in crate::infrastructure) fn own_text(path: &Path) -> Option<String> {
+    text_up_to(path, MOST_OF_THEIRS).ok().flatten()
+}
+
+/// The text of a settings file, the project's or the person's `own`.
+pub(in crate::infrastructure) fn settings_text(path: &Path, own: bool) -> Result<Option<String>, String> {
+    text_up_to(path, if own { MOST_OF_THEIRS } else { MOST_BYTES })
+}
+
+/// The settings in a TOML or JSON file, see [`settings_text`]; `Ok(None)` when it is missing or
+/// empty. Antigravity reads its file with comments and last commas.
+pub(in crate::infrastructure) fn settings(path: &Path, own: bool) -> Result<Option<serde_json::Value>, String> {
+    let Some(text) = settings_text(path, own)?.filter(|text| !text.trim().is_empty()) else { return Ok(None) };
+    let (config, kind) = if path.extension().is_some_and(|ext| ext == "toml") {
+        (text.parse::<toml::Table>().ok().and_then(|table| serde_json::to_value(table).ok()), "TOML")
+    } else {
+        let antigravitys = path.file_name().is_some_and(|name| name == "mcp_config.json");
+        let text = if antigravitys { without_comments(&text) } else { text };
+        (serde_json::from_str(&text).ok(), "JSON")
+    };
+    config.map(Some).ok_or_else(|| format!("{} is not valid {kind}", path.display()))
+}
 
 /// How far a folder of the project is searched.
 const DEEPEST: usize = 8;
@@ -16,6 +44,11 @@ const MOST_ENTRIES: usize = 4000;
 /// The text of a file that may be missing (`Ok(None)`), without a byte order mark, which Claude
 /// Code reads past too. `Err` says why it cannot be told what the file holds.
 pub(super) fn text(path: &Path) -> Result<Option<String>, String> {
+    text_up_to(path, MOST_BYTES)
+}
+
+/// [`text`] of a file of `most` bytes at most.
+fn text_up_to(path: &Path, most: u64) -> Result<Option<String>, String> {
     let missing = |e: &std::io::Error| matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory);
     let cannot = |e: std::io::Error| format!("{} cannot be read ({e})", path.display());
     match std::fs::metadata(path) {
@@ -26,9 +59,9 @@ pub(super) fn text(path: &Path) -> Result<Option<String>, String> {
     }
     let mut text = String::new();
     let file = std::fs::File::open(path).map_err(cannot)?;
-    file.take(MOST_BYTES + 1).read_to_string(&mut text).map_err(cannot)?;
-    if text.len() as u64 > MOST_BYTES {
-        return Err(format!("{} is larger than {} KB", path.display(), MOST_BYTES / 1024));
+    file.take(most + 1).read_to_string(&mut text).map_err(cannot)?;
+    if text.len() as u64 > most {
+        return Err(format!("{} is larger than {} KB", path.display(), most / 1024));
     }
     Ok(Some(text.trim_start_matches('\u{feff}').to_string()))
 }

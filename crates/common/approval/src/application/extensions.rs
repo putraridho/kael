@@ -15,7 +15,6 @@ use std::path::{Path, PathBuf};
 use kael_shared::application::kael_paths;
 use kael_shared::domain::kael_names;
 
-use crate::application::extension_library as library;
 
 /// Where extension files are looked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,15 +51,16 @@ pub enum ExtCmd {
     Recipes,
     /// `/recipe <name> [arguments]`.
     RunRecipe { name: String, args: String },
-    /// `/skill`: the skills, local and popular on skills.sh.
+    /// `/skill`: the screen for everything about skills; without one, the list of them.
     Skills,
-    /// `/skill <name> [arguments]`: run a skill.
+    /// `/skill <name> [arguments]`: run a skill. This and the words below are not needed on the
+    /// full screen, where they open the page of the screen that does the same.
     RunSkill { name: String, args: String },
     /// `/skill show <name>`: read a skill before running it.
     ShowSkill(String),
-    /// `/skill add [search]`: browse the skills.sh registry and install one.
+    /// `/skill add [search]`: search skills.sh.
     AddSkill { query: Option<String> },
-    /// `/skill new <name> [description]`: start a skill in this project.
+    /// `/skill new [<name> [description]]`: start a skill in this project. The name is as typed.
     NewSkill { name: String, description: String },
     /// `/hooks`.
     Hooks,
@@ -83,20 +83,15 @@ pub fn parse_command(head: &str, rest: Option<&str>) -> Option<Result<ExtCmd, St
             let (name, args) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
             Ok(ExtCmd::RunRecipe { name: name.to_string(), args: args.trim().to_string() })
         }
-        ("/skill", None) | ("/skill", Some("list")) => Ok(ExtCmd::Skills),
+        ("/skill", None | Some("list" | "show")) => Ok(ExtCmd::Skills),
         ("/skill", Some(text)) => {
             let (word, tail) = text.split_once(char::is_whitespace).map_or((text, ""), |(w, t)| (w, t.trim()));
             match (word, tail) {
-                ("show", name) if library::valid_name(name) => Ok(ExtCmd::ShowSkill(name.to_string())),
-                ("show", _) => Err("usage: /skill show <name>".into()),
+                ("show", name) => Ok(ExtCmd::ShowSkill(name.to_string())),
                 ("add", query) => Ok(ExtCmd::AddSkill { query: (!query.is_empty()).then(|| query.to_string()) }),
                 ("new", t) => {
                     let (name, description) = t.split_once(char::is_whitespace).map_or((t, ""), |(n, d)| (n, d.trim()));
-                    if library::valid_name(name) && !library::SKILL_WORDS.contains(&name) {
-                        Ok(ExtCmd::NewSkill { name: name.to_string(), description: description.to_string() })
-                    } else {
-                        Err("usage: /skill new <name> [what it is for] (name: lowercase letters, digits, - and _; not list, show, new or add)".into())
-                    }
+                    Ok(ExtCmd::NewSkill { name: name.to_string(), description: description.to_string() })
                 }
                 (name, args) => Ok(ExtCmd::RunSkill { name: name.to_string(), args: args.to_string() }),
             }
@@ -132,15 +127,14 @@ mod tests {
         assert_eq!(parse_command("/skill", None), Some(Ok(ExtCmd::Skills)));
         assert_eq!(parse_command("/skill", Some("list")), Some(Ok(ExtCmd::Skills)));
         assert_eq!(parse_command("/skill", Some("show db")), Some(Ok(ExtCmd::ShowSkill("db".into()))));
-        assert!(matches!(parse_command("/skill", Some("show")), Some(Err(_))));
+        assert_eq!(parse_command("/skill", Some("show")), Some(Ok(ExtCmd::Skills)));
         assert_eq!(parse_command("/skill", Some("add")), Some(Ok(ExtCmd::AddSkill { query: None })));
         assert_eq!(parse_command("/skill", Some("add react native")), Some(Ok(ExtCmd::AddSkill { query: Some("react native".into()) })));
         assert_eq!(
             parse_command("/skill", Some("new db  query the db ")),
             Some(Ok(ExtCmd::NewSkill { name: "db".into(), description: "query the db".into() }))
         );
-        assert!(matches!(parse_command("/skill", Some("new")), Some(Err(_))));
-        assert!(matches!(parse_command("/skill", Some("new list")), Some(Err(_))));
+        assert_eq!(parse_command("/skill", Some("new")), Some(Ok(ExtCmd::NewSkill { name: String::new(), description: String::new() })));
         assert_eq!(
             parse_command("/skill", Some("db the users table")),
             Some(Ok(ExtCmd::RunSkill { name: "db".into(), args: "the users table".into() }))

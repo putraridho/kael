@@ -63,9 +63,9 @@ fn remove_never_deletes_outside_its_root_whatever_the_record_says() {
 }
 
 #[test]
-fn workflows_read_this_projects_open_workers_and_logged_delegations_only() {
-    let state = temp_dir("workflows-state");
-    let repo = temp_dir("workflows-repo");
+fn agents_reads_this_projects_open_workers_and_logged_delegations_only() {
+    let state = temp_dir("agents-state");
+    let repo = temp_dir("agents-repo");
     let other = temp_dir("workflows-other");
     let workers = state.join("workers");
     let _ = std::fs::create_dir_all(&workers);

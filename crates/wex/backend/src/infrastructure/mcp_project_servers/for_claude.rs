@@ -8,7 +8,7 @@ use kael_shared::domain::sha256;
 use kael_shared::infrastructure::private_file;
 use serde_json::Value;
 
-use super::{files, repository_keys, Approval, Entries, KeptOut, ProjectFile, ProjectServers};
+use super::{files, folder_keys, repository_keys, Approval, Entries, KeptOut, ProjectFile, ProjectServers};
 
 /// Why something may bring servers of its own, and what the person can do about it.
 type Found = Option<(String, &'static str)>;
@@ -37,7 +37,7 @@ pub fn for_claude(dir: &Path, added: &[PathBuf], reads_settings: bool) -> ForCla
 }
 
 /// What a turn that can use no servers but those Kael passes goes without.
-const WITHOUT: &str = "Claude runs here without the MCP servers of your plugins and claude.ai";
+pub(super) const WITHOUT: &str = "Claude runs here without the MCP servers of your plugins and claude.ai";
 
 /// What Claude Code goes without in `dir`, and why: [`WITHOUT`] when something it reads there may
 /// bring servers that cannot be switched off by name.
@@ -82,7 +82,7 @@ impl ForClaude {
 }
 
 /// The person's own folder of Claude Code settings.
-fn claude_home() -> Option<PathBuf> {
+pub(in crate::infrastructure) fn claude_home() -> Option<PathBuf> {
     set("CLAUDE_CONFIG_DIR").or_else(|| Some(set("HOME")?.join(".claude")))
 }
 
@@ -91,25 +91,29 @@ fn set(name: &str) -> Option<PathBuf> {
 }
 
 fn json(path: &Path) -> Value {
-    std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    files::own_text(path).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
 /// The servers in Claude Code's own config: the person's, and those only for `dir`, which it
 /// keeps under the repository's folder.
 pub(super) fn own_servers(dir: &Path) -> Entries {
-    own_config().map(|config| own_servers_of(&config, &repository_keys(dir))).unwrap_or_default()
+    own_servers_of(&own_config(), &repository_keys(dir))
 }
 
-fn own_config() -> Option<Value> {
+/// The file of Claude Code's own config.
+pub(in crate::infrastructure) fn own_config_file() -> Option<PathBuf> {
     let older = claude_home().map(|home| home.join(".config.json")).filter(|file| file.is_file());
-    let file = older.or_else(|| Some(set("CLAUDE_CONFIG_DIR").or_else(|| set("HOME"))?.join(".claude.json")))?;
-    Some(json(&file))
+    older.or_else(|| Some(set("CLAUDE_CONFIG_DIR").or_else(|| set("HOME"))?.join(".claude.json")))
+}
+
+fn own_config() -> Value {
+    own_config_file().map(|file| json(&file)).unwrap_or_default()
 }
 
 /// Where Claude Code's own config holds `server`, as its `--scope` names them, the one in force
 /// first: `local` (only for `dir`'s repository), then `user` (for every project).
 pub(in crate::infrastructure) fn scopes_of(dir: &Path, server: &str) -> Vec<&'static str> {
-    own_config().map(|config| scopes_in(&config, &repository_keys(dir), server)).unwrap_or_default()
+    scopes_in(&own_config(), &folder_keys(dir), server)
 }
 
 pub(super) fn scopes_in(config: &Value, folders: &[String], server: &str) -> Vec<&'static str> {

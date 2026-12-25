@@ -119,3 +119,20 @@ async fn a_symlinked_handoff_folder_is_never_written_through() {
     assert_eq!(std::fs::read_dir(&victim).unwrap().count(), 0, "nothing lands where the symlink points");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn a_thread_that_keeps_old_folders_is_left_for_a_new_one_with_the_whole_conversation() {
+    let mut r = rig(&[Codex]);
+    r.turn("first request", want(TaskType::Feature)).await;
+    let refuses_once = std::env::temp_dir().join(format!("kael-old-folders-{}", std::process::id()));
+    std::fs::write(&refuses_once, "").unwrap();
+    let script = format!("if [ -e {0} ]; then rm {0}; printf 'FAIL:{1}\\n'; else {OK}; fi", refuses_once.display(), kael_backend::KEEPS_OLD_FOLDERS);
+    r.script(Codex, script.leak());
+    let report = r.turn("second request", want(TaskType::Feature)).await;
+    let tried = r.started();
+    assert_eq!((report.status, tried.len()), (TurnStatus::Answered, 3), "{}", report.message);
+    assert_eq!((tried[1].session.as_deref(), tried[2].session.as_deref()), (Some("sess-codex"), None));
+    assert!(tried[2].prompt.contains("first request") && tried[2].prompt.contains("Now the user says:\nsecond request"), "{}", tried[2].prompt);
+    assert!(r.ui.notes.iter().any(|note| note.contains("goes on in a new thread")), "{:?}", r.ui.notes);
+    assert!(!r.engine.sessions.log().iter().any(|turn| turn.reply.contains("no yes now")));
+}

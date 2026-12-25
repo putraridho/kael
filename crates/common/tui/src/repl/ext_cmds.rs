@@ -7,12 +7,15 @@ use crate::repl::session::{Flow, Io, Repl};
 use kael_approval::application::extension_hooks as hooks;
 use kael_approval::application::extension_hooks::Hooks;
 use kael_approval::application::extension_library as library;
-use kael_approval::application::extension_library::{Invocation, Kind, Library};
+use kael_approval::application::extension_library::{Entry, Invocation, Kind, Library};
 use kael_approval::application::extension_market as market;
+use kael_approval::infrastructure::claude_settings_file::{new_settings, trust_settings};
+use kael_shared::infrastructure::system_host::SystemHost;
 use crate::render::extension_view as view;
-use crate::views::skill_library::{Chosen, SkillItem, SkillLibrary};
-use crate::views::skill_registry::SkillRegistry;
+use crate::repl::skill_host::Skills;
+use crate::views::skill_screen::{Door, Leave, SkillScreen};
 use crate::render::look::{menu_top, Look};
+use kael_backend::infrastructure::mcp_project_servers::{self, CodexRules};
 use kael_backend::infrastructure::skills_registry;
 use kael_approval::application::extensions::{ExtCmd, Places};
 use crate::app::layered_settings as layers;
@@ -42,7 +45,7 @@ fn settings_picker(mode: &str, model: &str, routing: bool, orchestrate: bool, gr
         ("Model and routing", "Effort", "Set reasoning effort".into(), "/effort"),
         ("Model and routing", "Persistent", "Let Codex work for hours".into(), "/persistent"),
         ("Model and routing", "Routing", format!("{} · select to turn {}", state(routing), state(!routing)), if routing { "/provider off" } else { "/provider auto" }),
-        ("Model and routing", "Orchestration", format!("Workers {}", state(orchestrate)), "/orchestrate"),
+        ("Model and routing", "Workers", format!("{} · who is working, and the switch", state(orchestrate)), "/agents"),
         ("Model and routing", "Grilling risky work", format!("{} · another worker checks it before it merges", grilling.as_str()), "/settings grilling"),
         ("Model and routing", "Uncensored model", format!("{uncensored} · for uncensored tasks"), "/settings uncensored"),
         ("Model and routing", "Verification", "Checks after a turn".into(), "/verify"),
@@ -79,9 +82,6 @@ fn settings_picker(mode: &str, model: &str, routing: bool, orchestrate: bool, gr
         ..Picker::default()
     }
 }
-
-/// How many skills.sh rows are printed under the local list without a terminal.
-const PRINTED_OFFERS: usize = 20;
 
 /// A command that could not do what was asked: the alert mark and its reason.
 fn failed(text: &str, lk: &Look) -> String {
@@ -148,38 +148,46 @@ impl Repl {
         let places = self.ext_places();
         match cmd {
             ExtCmd::List => {
-                let lib = Library::discover(&places, &crate::render::command_names());
+                let lib = Library::discover(&places, &crate::render::taken_names());
                 let installed = places.user.as_deref().map(market::listing::list).unwrap_or_default();
                 let installed_title = crate::render::look::section("installed", &installed.len().to_string(), width, &lk);
                 let text = format!("{}\n\n{installed_title}\n{}", view::library_text(&lib, style, width), view::installed_text(&installed, style));
                 self.page_out(&text);
             }
-            ExtCmd::Recipes => self.page_out(&view::recipes_text(&Library::discover(&places, &crate::render::command_names()), style, width)),
+            ExtCmd::Recipes => self.page_out(&view::recipes_text(&Library::discover(&places, &crate::render::taken_names()), style, width)),
             ExtCmd::RunRecipe { name, args } => {
-                let lib = Library::discover(&places, &crate::render::command_names());
+                let lib = Library::discover(&places, &crate::render::taken_names());
                 match lib.find(&name).filter(|e| e.kind == kael_approval::application::extension_library::Kind::Recipe) {
                     Some(entry) => return self.run_invocation(entry.invoke(&args), io).await,
                     None => self.console.out(&failed(&format!("no recipe named {name}. {}", lk.faint("/recipe lists them")), &lk)),
                 }
             }
-            ExtCmd::Skills => return self.list_skills(&places, io).await,
             ExtCmd::RunSkill { name, args } => {
-                let lib = Library::discover(&places, &crate::render::command_names());
+                let lib = Library::discover(&places, &crate::render::taken_names());
                 match lib.find(&name).filter(|e| e.kind == Kind::Skill) {
                     Some(entry) => return self.run_invocation(entry.invoke(&args), io).await,
+                    None if self.console.full_screen() => return self.skill_screen(Door::Home(name), io).await,
                     None => self.console.out(&no_skill(&lib, &name, style)),
                 }
             }
+            ExtCmd::Skills if self.console.full_screen() => return self.skill_screen(Door::Home(String::new()), io).await,
+            ExtCmd::ShowSkill(name) if self.console.full_screen() => return self.skill_screen(Door::Skill(name), io).await,
+            ExtCmd::AddSkill { query } if self.console.full_screen() => return self.skill_screen(Door::Find(query.unwrap_or_default()), io).await,
+            ExtCmd::NewSkill { name, description } if self.console.full_screen() => return self.skill_screen(Door::Write { name, text: description }, io).await,
+            ExtCmd::Skills => self.page_out(&view::skills_text(&Library::discover(&places, &crate::render::taken_names()), style, width)),
             ExtCmd::ShowSkill(name) => {
-                let lib = Library::discover(&places, &crate::render::command_names());
+                let lib = Library::discover(&places, &crate::render::taken_names());
                 match lib.find(&name).filter(|e| e.kind == Kind::Skill) {
                     Some(entry) => self.page_out(&view::skill_text(entry, style, width)),
                     None => self.console.out(&no_skill(&lib, &name, style)),
                 }
             }
-            ExtCmd::AddSkill { query } => self.add_skill(query).await,
+            ExtCmd::AddSkill { query } => self.print_registry(query).await,
+            ExtCmd::NewSkill { name, .. } if !library::valid_name(&name) || library::SKILL_WORDS.contains(&name.as_str()) => {
+                self.console.out(&failed("usage: /skill new <name> [what it is for] (name: lowercase letters, digits, - and _; not list, show, new or add)", &lk));
+            }
             ExtCmd::NewSkill { name, description } => {
-                let taken = Library::discover(&places, &crate::render::command_names()).find(&name).map(|e| format!("/{name} is already a {} ({})", e.kind.noun(), e.origin));
+                let taken = Library::discover(&places, &crate::render::taken_names()).find(&name).map(|e| format!("/{name} is already a {} ({})", e.kind.noun(), e.origin));
                 match taken.map_or_else(|| library::create_skill(&places, &name, &description), Err) {
                     Ok(path) => self.page_out(&skill_started(&name, &path, width, &lk).join("\n")),
                     Err(e) => self.console.out(&failed(&e, &lk)),
@@ -198,134 +206,84 @@ impl Repl {
                     self.pick_out(picker, &text);
                 }
             }
-            ExtCmd::Hooks => self.page_out(&view::hooks_text(&Hooks::load(&places), style, width)),
+            ExtCmd::Hooks => self.show_hooks(&places),
             ExtCmd::TrustHooks => self.trust_hooks(&places),
         }
         Flow::Continue
     }
 
-    /// `/skill`: the local skills, then the popular ones on skills.sh. On the full screen Enter
-    /// runs a local skill or installs a skills.sh one; without a terminal both are printed.
-    async fn list_skills(&mut self, places: &Places, io: &mut Io<'_>) -> Flow {
-        let style = self.out_style();
-        let width = self.console.width();
-        let lib = Library::discover(places, &crate::render::command_names());
-        let local_only = self.engine.guards_and_settings().0.privacy.local_only();
-        let client = skills_registry::client();
-        let listed = match skills_registry::browsing_enabled() && !local_only {
-            true => Some(self.popular_skills(&client).await),
-            false => None,
-        };
-        if local_only {
-            self.console.out(&Look::new(style).faint("local-only privacy is on: skills.sh is skipped"));
-        }
-        if !self.console.full_screen() {
-            self.page_out(&view::skills_text(&lib, style, width));
-            if let Some(listed) = listed {
-                self.print_registry(listed.map(|mut s| {
-                    s.truncate(PRINTED_OFFERS);
-                    s
-                }));
-            }
-            return Flow::Continue;
-        }
-        let dir = self.engine.dir().to_path_buf();
-        let skills: Vec<SkillItem> = lib.of_kind(Kind::Skill).map(|e| SkillItem::from(e).relative_to(&dir)).collect();
-        let mut screen = SkillLibrary::new(skills);
-        if let Some(listed) = listed {
-            screen = screen.with_registry(listed);
-        }
-        if screen.is_empty() {
-            self.page_out(&view::skills_text(&lib, style, width));
-            return Flow::Continue;
-        }
-        match self.console.view(screen).flatten() {
-            Some(Chosen::Run(name)) => {
-                if let Some(entry) = lib.find(&name) {
-                    return self.run_invocation(entry.invoke(""), io).await;
+    /// `/skill` on the full screen, opened at `door`: everything about skills happens there. It
+    /// closes to run a skill, and comes back after the editor.
+    async fn skill_screen(&mut self, mut door: Door, io: &mut Io<'_>) -> Flow {
+        let mut said = None;
+        loop {
+            let host = Skills {
+                places: self.ext_places(),
+                home: self.home.clone(),
+                local_only: self.engine.guards_and_settings().0.privacy.local_only(),
+                client: skills_registry::client(),
+                runtime: tokio::runtime::Handle::current(),
+            };
+            match self.console.view(SkillScreen::open(Box::new(host), door).saying(said.take())).flatten() {
+                Some(Leave::Run { skill, more }) => {
+                    let lib = Library::discover(&self.ext_places(), &crate::render::taken_names());
+                    let same = |e: &&Entry| e.path == skill.file && e.steps.first().is_some_and(|s| s.body == skill.body);
+                    let Some(entry) = lib.find(&skill.name).filter(same) else {
+                        said = Some(Err("it changed on disk while you read it, so it did not run".into()));
+                        door = Door::File { file: skill.file, more };
+                        continue;
+                    };
+                    let run = entry.invoke(&more);
+                    if !self.console.is_beside() {
+                        let lk = Look::new(self.out_style());
+                        self.console.out(&format!("{} {}", lk.faint("→ running"), lk.ink(&crate::render::clean(&run.label))));
+                    }
+                    return self.run_invocation(run, io).await;
                 }
+                Some(Leave::Edit { file, more }) => {
+                    said = self.console.with_terminal(|| crate::app::host::editor::edit_file(&file)).err().map(Err);
+                    door = Door::File { file, more };
+                }
+                None => return Flow::Continue,
             }
-            Some(Chosen::Install(skill)) => self.install_skill(&client, &skill).await,
-            None => {}
         }
-        Flow::Continue
     }
 
-    async fn popular_skills(&mut self, client: &skills_registry::Client) -> Result<Vec<skills_registry::Skill>, String> {
-        let lk = Look::new(self.out_style());
-        if self.console.full_screen() {
-            self.console.out(&lk.faint("→ reading skills.sh…"));
-        }
-        skills_registry::fetch_popular(client).await
-    }
-
-    fn print_registry(&mut self, listed: Result<Vec<skills_registry::Skill>, String>) {
+    /// `/skill add [search]` without a full screen: what skills.sh has, as a table.
+    async fn print_registry(&mut self, query: Option<String>) {
         let style = self.out_style();
+        let lk = Look::new(style);
+        if self.engine.guards_and_settings().0.privacy.local_only() {
+            return self.console.out(&failed("local-only privacy is on: cannot browse skills.sh", &lk));
+        }
+        if query.as_ref().map_or(!skills_registry::browsing_enabled(), |q| q.chars().count() < 2) {
+            return self.console.out(&format!("{} {}", lk.faint("usage:"), lk.ink("/skill add <search of two or more letters>")));
+        }
+        let client = skills_registry::client();
+        let listed = match &query {
+            Some(query) => skills_registry::fetch_search(&client, query).await,
+            None => skills_registry::fetch_popular(&client).await,
+        };
         let text = match listed {
             Ok(skills) => view::registry_text(&skills, style, self.console.width()),
-            Err(e) => failed(&e, &Look::new(style)),
+            Err(e) => failed(&e, &lk),
         };
         self.page_out(&text);
     }
 
-    /// `/skill add [search]`: search the skills.sh registry (the popular skills without a
-    /// search) on the full screen and install the skill chosen. Without a terminal it prints
-    /// the registry as a table.
-    async fn add_skill(&mut self, query: Option<String>) {
-        let lk = Look::new(self.out_style());
-        if self.engine.guards_and_settings().0.privacy.local_only() {
-            self.console.out(&failed("local-only privacy is on: cannot browse or install skills from skills.sh", &lk));
-            return;
-        }
-        if query.as_ref().is_some_and(|q| q.chars().count() < 2) {
-            self.console.out(&format!("{} {}", lk.faint("usage:"), lk.ink("/skill add [search of two or more letters]")));
-            return;
-        }
-        let client = skills_registry::client();
-        let listed = match &query {
-            Some(query) => {
-                if self.console.full_screen() {
-                    self.console.out(&format!("{} {}", lk.faint("→ searching skills.sh"), lk.secondary(&format!("· {query}…"))));
-                }
-                skills_registry::fetch_search(&client, query).await
-            }
-            None => self.popular_skills(&client).await,
-        };
-        if !self.console.full_screen() {
-            self.print_registry(listed);
-            return;
-        }
-        let (skills, error) = match listed {
-            Ok(skills) => (skills, None),
-            Err(e) => (Vec::new(), Some(e)),
-        };
-        if let Some(Some(skill)) = self.console.view(SkillRegistry::new(skills, error)) {
-            self.install_skill(&client, &skill).await;
-        }
+    /// `/hooks`, with the project's rules for Codex that wait, and the settings that do.
+    fn show_hooks(&mut self, places: &Places) {
+        let (style, width) = (self.out_style(), self.console.width());
+        let found = mcp_project_servers::read(self.engine.dir(), &[]);
+        let waiting: Vec<&CodexRules> = found.waiting_rules().collect();
+        let new = new_settings(&SystemHost, self.engine.dir());
+        let parts = [view::hooks_text(&Hooks::load(places), style, width), view::codex_rules_text(&waiting, false, style, width), view::new_settings_text(&new, false, style, width)];
+        self.page_out(&parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n"));
+        self.project_servers.shown.extend(waiting.iter().map(|r| r.version()).chain(new.iter().flat_map(|new| new.each())));
     }
 
-    /// Fetch a skills.sh skill's files and write them to `.jev/skills/<name>`.
-    async fn install_skill(&mut self, client: &skills_registry::Client, skill: &skills_registry::Skill) {
-        let lk = Look::new(self.out_style());
-        let root = self.engine.dir().to_path_buf();
-        self.console.out(&format!("{} {}", lk.faint("→ installing"), lk.secondary(&crate::render::clean(&skill.skill_id))));
-        let installed = match skills_registry::fetch_skill_files(client, skill).await {
-            Ok(files) => {
-                let files: Vec<(String, String)> = files.into_iter().map(|f| (f.path, f.contents)).collect();
-                library::install_skill_files(&root, &skill.skill_id, &files)
-            }
-            Err(e) => Err(e),
-        };
-        match installed {
-            Ok(path) => {
-                let shown = path.strip_prefix(&root).unwrap_or(&path).display().to_string();
-                self.console.out(&format!("{} {} {}", lk.added("✓"), lk.ink(&format!("installed /{}", crate::render::clean(&skill.skill_id))), lk.faint(&format!("· {shown}"))));
-                self.console.out(&format!("  {} {}", lk.faint("run it:"), lk.ink(&format!("/skill {}", crate::render::clean(&skill.skill_id)))));
-            }
-            Err(e) => self.console.out(&failed(&e, &lk)),
-        }
-    }
-
+    /// `/hooks trust`. Rules for Codex and new settings that were not on the screen as they are now
+    /// get no yes: they are shown first, and nothing is saved.
     fn trust_hooks(&mut self, places: &Places) {
         let style = self.out_style();
         let (lk, width) = (Look::new(style), self.console.width());
@@ -333,6 +291,31 @@ impl Repl {
             self.console.out(&failed("no config folder to remember the trust in (HOME is not set)", &lk));
             return;
         };
+        let found = mcp_project_servers::read(self.engine.dir(), &[]);
+        let mut new = new_settings(&SystemHost, self.engine.dir());
+        new.retain(|new| !new.is_broken);
+        if found.waiting_rules().map(|r| r.version()).chain(new.iter().flat_map(|new| new.each())).any(|version| !self.project_servers.shown.contains(&version)) {
+            self.show_hooks(places);
+            self.console.out(&lk.faint("Nothing new is trusted yet: this is what you would say yes to. If you trust it, enter the same line again: /hooks trust"));
+            return;
+        }
+        let new_rules = found.waiting_rules().next().is_some();
+        if new_rules {
+            if let Err(e) = mcp_project_servers::approve_rules(user, &found.codex_rules) {
+                self.console.out(&failed(&format!("nothing new is trusted: {e}"), &lk));
+                return;
+            }
+            self.project_servers_settled();
+            let rules: Vec<&CodexRules> = found.codex_rules.iter().collect();
+            self.page_out(&view::codex_rules_text(&rules, true, style, width));
+        }
+        if let Err(e) = trust_settings(&new) {
+            self.console.out(&failed(&format!("the new settings are not trusted: {e}"), &lk));
+            return;
+        }
+        if !new.is_empty() {
+            self.page_out(&view::new_settings_text(&new, true, style, width));
+        }
         match hooks::trust::trust_project_full(user, &places.project) {
             Ok((newly, approved, settings_lines)) => {
                 let loaded = Hooks::load(places);
@@ -345,16 +328,21 @@ impl Repl {
                     self.page_out(&view::hooks_text(&loaded, style, width));
                 }
                 self.engine.set_hooks(Arc::new(loaded));
-                let said = if newly { "saved trust for this project's hooks" } else { "this project's current hooks were already trusted" };
+                let said = match (new_rules, newly) {
+                    (true, _) => "saved trust for this project's hooks, settings and rules for Codex",
+                    (false, _) if !new.is_empty() => "saved trust for this project's hooks and settings",
+                    (false, true) => "saved trust for this project's hooks",
+                    (false, false) => "this project's current hooks were already trusted",
+                };
                 self.console.out(&done(said, &lk));
             }
-            Err(e) => self.console.out(&failed(&format!("could not save the trust: {e}"), &lk)),
+            Err(e) => self.console.out(&failed(&format!("could not save the trust in the hooks and Claude settings: {e}"), &lk)),
         }
     }
 
     /// `/<name> [arguments]` for a custom command, skill or recipe. `None`: no such entry.
     pub(super) async fn custom(&mut self, typed: &str, args: &str, io: &mut Io<'_>) -> Option<Flow> {
-        let lib = Library::discover(&self.ext_places(), &crate::render::command_names());
+        let lib = Library::discover(&self.ext_places(), &crate::render::taken_names());
         let entry = lib.find(typed.trim_start_matches('/'))?;
         Some(self.run_invocation(entry.invoke(args), io).await)
     }

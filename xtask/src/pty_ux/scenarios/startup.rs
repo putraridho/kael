@@ -16,7 +16,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(ctrl_c_twice_far_apart_does_not_exit),
     scenario!(ctrl_d_exits_cleanly_and_saves_the_session),
     scenario!(help_lists_every_command_and_the_keys),
-    scenario!(agents_and_orchestration_views_show_recorded_workers),
+    scenario!(agents_prints_the_recorded_workers_of_this_conversation),
 ];
 
 fn the_banner_is_one_line_naming_the_ready_providers(w: &World) -> R {
@@ -285,7 +285,7 @@ fn help_lists_every_command_and_the_keys(w: &World) -> R {
     p.expect("KEYS", 10, "the keys section of /help")?;
     wait_prompt(&mut p, 5, "the prompt")?;
     let shown = p.visible();
-    for name in ["/model", "/provider", "/orchestrate", "/new", "/resume", "/diff", "/undo", "/quit", "/help", "/status", "/providers", "/doctor"] {
+    for name in ["/model", "/provider", "/agents", "/new", "/resume", "/diff", "/undo", "/quit", "/help", "/status", "/providers", "/doctor"] {
         if !shown.contains(name) {
             fail!("/help should list {name}:\n{}", p.tail_of(2500));
         }
@@ -298,7 +298,7 @@ fn help_lists_every_command_and_the_keys(w: &World) -> R {
     quit_with_ctrl_d(&mut p)
 }
 
-fn agents_and_orchestration_views_show_recorded_workers(w: &World) -> R {
+fn agents_prints_the_recorded_workers_of_this_conversation(w: &World) -> R {
     let workers = path_in(&w.jev_state(), "workers");
     std::fs::create_dir_all(&workers)?;
     let conversation = w.seed_conversation()?;
@@ -309,16 +309,17 @@ fn agents_and_orchestration_views_show_recorded_workers(w: &World) -> R {
     let mut p = Pty::new(w, &["-c", &w.repo], "agents")?;
     prompt_ready(&mut p, 15)?;
     p.send("/agents\r")?;
-    p.expect("codex gpt-x", 10, "the recorded worker in /agents")?;
-    if !wait_until(&mut p, |p| p.visible().contains("running"), 5)? {
+    p.expect("gpt-x", 10, "the recorded worker in /agents")?;
+    p.expect("stops splitting tasks", 5, "the end of the list")?;
+    if !p.visible().contains("FINISHED") && !p.visible().contains("WORKING") {
         fail!("/agents should name the worker's state in words:\n{}", p.tail());
     }
     if p.visible().contains("grok-y") {
         fail!("/agents should not list another conversation's worker:\n{}", p.tail());
     }
     wait_prompt(&mut p, 5, "the prompt")?;
-    p.send("/orchestration\r")?;
-    p.expect("merge → review → report", 10, "the flow diagram in /orchestration")?;
+    p.send("/agents w1\r")?;
+    p.expect("No steps logged", 10, "the worker's own steps")?;
     wait_prompt(&mut p, 5, "the prompt")?;
     quit_with_ctrl_d(&mut p)
 }

@@ -1,34 +1,27 @@
+use crossterm::event::{KeyCode, KeyEvent};
+
 use super::Key;
+use crate::views::interactive::ctrl;
 
-/// The keys in one read from the terminal: an escape sequence arrives whole, typed or
-/// pasted text arrives as many characters.
-pub(super) fn decode(bytes: &[u8]) -> Vec<Key> {
-    match bytes {
-        [] => vec![],
-        [0x1b] => vec![Key::Cancel],
-        [0x1b, b'[' | b'O', b'A'] => vec![Key::Up],
-        [0x1b, b'[' | b'O', b'B'] => vec![Key::Down],
-        [0x1b, b'[' | b'O', b'C'] => vec![Key::Right],
-        [0x1b, b'[' | b'O', b'D'] => vec![Key::Left],
-        [0x1b, b'[', b'5', b'~'] => vec![Key::PageUp],
-        [0x1b, b'[', b'6', b'~'] => vec![Key::PageDown],
-        [0x1b, ..] => vec![],
-        _ => String::from_utf8_lossy(bytes)
-            .chars()
-            .filter_map(key_for_char)
-            .collect(),
-    }
-}
-
-fn key_for_char(c: char) -> Option<Key> {
-    match c {
-        '\r' | '\n' => Some(Key::Enter),
-        '\u{7f}' | '\u{8}' => Some(Key::Backspace),
-        '\u{3}' => Some(Key::Interrupt),
-        '\u{4}' => Some(Key::Cancel),
-        '\u{10}' => Some(Key::Up),
-        '\u{e}' => Some(Key::Down),
-        c if c.is_control() => None,
-        c => Some(Key::Char(c)),
+impl Key {
+    pub(super) fn of(key: &KeyEvent) -> Option<Self> {
+        Some(match key.code {
+            KeyCode::Char('c') if ctrl(key) => Self::Interrupt,
+            KeyCode::Char('d') if ctrl(key) => Self::Cancel,
+            KeyCode::Char('p') if ctrl(key) => Self::Up,
+            KeyCode::Char('n') if ctrl(key) => Self::Down,
+            KeyCode::Char(_) if ctrl(key) => return None,
+            KeyCode::Char(c) => Self::Char(c),
+            KeyCode::Up => Self::Up,
+            KeyCode::Down => Self::Down,
+            KeyCode::Left => Self::Left,
+            KeyCode::Right => Self::Right,
+            KeyCode::PageUp => Self::PageUp,
+            KeyCode::PageDown => Self::PageDown,
+            KeyCode::Enter => Self::Enter,
+            KeyCode::Esc => Self::Cancel,
+            KeyCode::Backspace => Self::Backspace,
+            _ => return None,
+        })
     }
 }

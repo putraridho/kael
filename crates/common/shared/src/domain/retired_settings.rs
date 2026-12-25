@@ -4,7 +4,7 @@
 /// Each retired name and what to use instead.
 pub const RETIRED_SETTINGS: [(&str, &str); 5] = [
     ("JEV_PROVIDERS", "/provider on|off in a session, which is kept"),
-    ("JEV_ORCHESTRATE", "/orchestrate on|off in a session, which is kept"),
+    ("JEV_ORCHESTRATE", "/agents on|off in a session, which is kept"),
     ("JEV_VERIFY", "/verify off|auto|<command> in a session, which is kept"),
     ("CODE_PERMISSION_MODE", "/mode or Shift-Tab in a session, which is kept, or --mode"),
     ("JEV_ALLOW_CREDITS", "nothing: Fable is used on a Claude Max or Ultra plan, which include it"),

@@ -1,7 +1,7 @@
 use crate::render::Notice;
 use super::*;
 
-/// `JEV_SHOW_THINKING=1` seeds whether the model's whole reasoning is printed; `/thinking`
+/// `JEV_SHOW_THINKING=1` seeds whether the model's reasoning is printed; `/thinking`
 /// changes it for the session and keeps the choice.
 pub(super) fn show_thinking_from_env() -> bool {
     kael_shared::infrastructure::env_file::lookup("JEV_SHOW_THINKING").is_some_and(|v| !v.is_empty() && v != "0")
@@ -56,7 +56,7 @@ pub fn note_line(line: &str, style: Style) -> String {
             format!("  {} {text}", Notice::Done.paint(style))
         }
         Some(("verify", rest)) if rest.starts_with("running ") => format!("  {}", style.dim(&format!("\u{b7} {text}"))),
-        Some(("team", rest)) => format!("  {} {rest}", Notice::NeedsYou.paint(style)),
+        Some(("team" | "folders", rest)) => format!("  {} {rest}", Notice::NeedsYou.paint(style)),
         _ => format!("  {} {text}", Notice::Failed.paint(style)),
     }
 }

@@ -1,7 +1,7 @@
 //! The STOP menu: what Esc offers while workers run, instead of stopping at once.
 //!
 //! A planner's turn and its workers stop apart: the workers run in the delegate daemon and
-//! outlive the turn, unless the daemon is off. Stopping one worker is `/stop` in its own view.
+//! outlive the turn, unless the daemon is off. Stopping one worker is `s` in `/agents`.
 
 use crate::render::look::{dashed, list_row, menu_top, Look};
 use crate::render::width::pad_to_width;
@@ -56,7 +56,7 @@ pub fn stop_menu_text(selected: usize, planner: Option<&str>, apart: bool, runni
     }
     rows.push(String::new());
     rows.push(dashed(width, &lk));
-    for line in ["Nothing a worker did lands until its work is collected.", "To stop one worker, open it and type /stop."] {
+    for line in ["Nothing a worker did lands until its work is collected.", "To stop one worker, press s on it in /agents."] {
         rows.push(truncate_to_width(&lk.secondary(line), width));
     }
     rows.join("\n")

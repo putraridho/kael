@@ -13,14 +13,13 @@ not-yet-asserted proof).
 
 | Command | What it does | Proves it |
 |---|---|---|
-| `/model` | Pin a model or provider; `asks` shows or drops what your messages asked for the session | `orchestrate_starts_on_and_it_and_provider_carry_over_to_the_next_session`, `a_message_steers_routing_for_one_turn_or_for_the_session` |
-| `/provider` | Route by task or by tier only | `orchestrate_starts_on_and_it_and_provider_carry_over_to_the_next_session` |
-| `/orchestrate` | Orchestration: planner and workers | `orchestrate_starts_on_and_it_and_provider_carry_over_to_the_next_session` |
-| `/verify` | Check each turn's changes | `orchestrate_starts_on_and_it_and_provider_carry_over_to_the_next_session` |
-| `/workflows` | Running workers and delegations | `workflows_shows_orchestration_and_is_in_the_menu` |
-| `/effort` | How hard the model thinks | `orchestrate_starts_on_and_it_and_provider_carry_over_to_the_next_session` |
+| `/model` | Pin a model or provider; `asks` shows or drops what your messages asked for the session | `workers_start_on_and_the_switch_and_provider_carry_over_to_the_next_session`, `a_message_steers_routing_for_one_turn_or_for_the_session` |
+| `/provider` | Route by task or by tier only | `workers_start_on_and_the_switch_and_provider_carry_over_to_the_next_session` |
+| `/verify` | Check each turn's changes | `workers_start_on_and_the_switch_and_provider_carry_over_to_the_next_session` |
+| `/agents` | Your workers on one screen, and the on/off switch | `agents_answers_finds_stops_and_switches_without_leaving_the_list`, `agents_is_the_one_name_in_the_menu_and_the_old_ones_still_open_it`, `agents_prints_the_recorded_workers_of_this_conversation` |
+| `/effort` | How hard the model thinks | `workers_start_on_and_the_switch_and_provider_carry_over_to_the_next_session` |
 | `/persistent` | Let Codex work for hours | `persistent_starts_off_and_turns_on_for_the_session` |
-| `/thinking` | Print the model's whole reasoning | `thinking_shows_the_whole_reasoning_when_turned_on_and_the_choice_is_kept` |
+| `/thinking` | Show the model's reasoning as it works | `thinking_shows_the_whole_reasoning_when_turned_on_and_the_choice_is_kept` |
 | `/why` | Why the router picked the model | `a_sheet_opens_over_the_full_screen_and_esc_or_q_closes_it` |
 
 ## Session
@@ -62,9 +61,9 @@ not-yet-asserted proof).
 | `/memory` | Edit the project's instructions | `memory_opens_the_projects_instructions_in_the_editor` |
 | `/review` | Review uncommitted changes for bugs | `review_runs_in_plan_mode_on_the_uncommitted_changes` |
 | `/recipe` | Recipes: saved sequences of steps | `recipe_lists_a_recipe_and_runs_one_turn_per_step` |
-| `/skill` | Skills | `skill_starts_lists_shows_and_completes_a_skill` |
+| `/skill` | Skills | `skill_starts_lists_shows_and_completes_a_skill`, `skill_writes_and_runs_a_skill_on_one_screen` |
 | `/extensions` | Custom commands, skills and recipes | `extensions_lists_a_custom_command_and_runs_it` |
-| `/hooks` | Hooks that run on tool calls | `hooks_stay_off_until_trusted_and_then_can_refuse_a_tool` |
+| `/hooks` | Hooks that run on tool calls | `hooks_stay_off_until_trusted_and_then_can_refuse_a_tool`, `a_projects_rules_for_codex_wait_for_a_yes` |
 | `/team` | The repo's shared team rules | `team_shows_the_shared_rules_and_caps_the_profile` |
 
 ## Info
@@ -81,16 +80,12 @@ not-yet-asserted proof).
 | `/status` | Project, routing and providers | `piped_stdin_still_works_line_by_line` |
 | `/cost` | Tokens and time used, by model | `cost_adds_up_the_session_by_model_and_cache` |
 | `/cache` | Cache hit rate per provider | `cache_reports_the_hit_rate_and_what_is_warm` |
-| `/worker` | Watch a worker | `agents_and_orchestration_views_show_recorded_workers` |
-| `/agents` | The workers and their state | `agents_and_orchestration_views_show_recorded_workers` |
-| `/agentview` | Every agent and saved session on one screen, grouped by what needs you | `slash_agentview_opens_the_list_on_the_first_row_and_needs_the_full_screen`, `one_and_two_answer_the_selected_workers_question_once` |
-| `/orchestration` | Orchestration state and flow | `workflows_shows_orchestration_and_is_in_the_menu` |
 | `/privacy` | Privacy rules and audit trail | `privacy_local_only_switches_on_and_the_sheet_says_so` |
 | `/failover` | How a turn fails over | `failover_changes_how_many_models_a_turn_may_try` |
 | `/scoreboard` | How each provider did | `scoreboard_counts_answers_per_provider` |
 | `/config` | Effective settings | `config_shows_the_effective_settings_without_the_key_value` |
 | `/providers` | Providers and what was detected | `the_banner_is_one_line_naming_the_ready_providers` |
-| `/mcp` | MCP servers | `mcp_picker_shows_health_opens_a_card_and_logs_in`, `a_projects_mcp_server_waits_for_a_yes` |
+| `/mcp` | MCP servers | `mcp_picker_shows_health_opens_a_card_and_logs_in`, `an_mcp_server_is_added_and_deleted_from_the_list`, `an_mcp_server_goes_to_antigravity_and_grok_too_and_is_edited`, `a_projects_mcp_server_waits_for_a_yes` |
 | `/tips` | Tips | `help_search_tips_cheat_sheet_and_whatsnew_teach_the_tool` |
 | `/keys` | Key cheat sheet | `help_lists_every_command_and_the_keys` |
 | `/whatsnew` | What changed in this version | `help_search_tips_cheat_sheet_and_whatsnew_teach_the_tool` |

@@ -114,7 +114,7 @@ fn status_text_in(f: &StatusFacts, lk: &Look, width: usize) -> String {
     let routing = if f.routing_on { on_off(true, lk) } else { format!("{} {}", on_off(false, lk), lk.faint("(by tier)")) };
     rows.push(status_row("Routing", &routing, lk));
     rows.push(status_row("Model", &lk.secondary(&one_line(&f.pin)), lk));
-    rows.push(status_row("Orchestrate", &on_off(f.orchestrate, lk), lk));
+    rows.push(status_row("Workers", &on_off(f.orchestrate, lk), lk));
     if f.ready.is_empty() {
         rows.push(status_row("Providers", &lk.decide("none ready: see /providers or `kael doctor`"), lk));
     }
@@ -367,7 +367,7 @@ mod tests {
         let s = help_text(OFF, 100);
         no_esc(&s);
         for c in [
-            "/help", "/status", "/providers [refresh|probe|<name> on|off]", "/doctor", "/model [target]", "/provider auto|off", "/orchestrate [on|off]",
+            "/help", "/status", "/providers [refresh|probe|<name> on|off]", "/doctor", "/model [target]", "/provider auto|off", "/agents",
             "/diff [--all|--turn N|--review|--split|--export F] [file]", "/undo", "/rewind [turn]", "/resume", "/new", "/quit",
         ] {
             assert!(s.contains(c), "{c}\n{s}");
@@ -433,12 +433,12 @@ mod tests {
         };
         assert_eq!(
             status_text(&f, OFF, 200),
-            "━━ STATUS ─────────────────────────────── 4 turns\n\n  Project      /home/me/proj\n  Routing      on\n  Model        auto\n  Orchestrate  off\n  Providers    ● claude  max_5x  plan 5h 32% used\n               ● codex\n               ● deepseek  $4.20 left\n  Cooling down ■ gemini for 1h 5m\n  Last turn    ✓ codex · g · 2s"
+            "━━ STATUS ─────────────────────────────── 4 turns\n\n  Project      /home/me/proj\n  Routing      on\n  Model        auto\n  Workers      off\n  Providers    ● claude  max_5x  plan 5h 32% used\n               ● codex\n               ● deepseek  $4.20 left\n  Cooling down ■ gemini for 1h 5m\n  Last turn    ✓ codex · g · 2s"
         );
         let bare = StatusFacts { project: "/p".into(), pin: "codex".into(), turns: 1, ..Default::default() };
         assert_eq!(
             status_text(&bare, OFF, 200),
-            "━━ STATUS ───────────────────────────────────────── 1 turn\n\n  Project      /p\n  Routing      off (by tier)\n  Model        codex\n  Orchestrate  off\n  Providers    none ready: see /providers or `kael doctor`\n  Last turn    none yet"
+            "━━ STATUS ───────────────────────────────────────── 1 turn\n\n  Project      /p\n  Routing      off (by tier)\n  Model        codex\n  Workers      off\n  Providers    none ready: see /providers or `kael doctor`\n  Last turn    none yet"
         );
         let fresh = StatusFacts { ..Default::default() };
         assert!(status_text(&fresh, OFF, 200).starts_with("━━ STATUS ─") && status_text(&fresh, OFF, 200).lines().next().unwrap().ends_with(" no turns yet"));
@@ -462,12 +462,12 @@ mod tests {
         let items = vec![
             item(Severity::Fail, "codex is not logged in", "The probe could not see a login.", &["codex login", "/providers refresh"]),
             item(Severity::Warn, "No Jev key", "", &[]),
-            item(Severity::Info, "Orchestration is off", "", &["/orchestrate on"]),
+            item(Severity::Info, "Workers are off", "", &["/agents on"]),
             item(Severity::Ok, "claude ready", "", &[]),
         ];
         assert_eq!(
             doctor_report(&items, OFF, 80),
-            "✗ codex is not logged in   $ codex login\n  The probe could not see a login.\n  ⏎ /providers refresh\n◆ No Jev key\n○ Orchestration is off   ⏎ /orchestrate on\n✓ claude ready"
+            "✗ codex is not logged in   $ codex login\n  The probe could not see a login.\n  ⏎ /providers refresh\n◆ No Jev key\n○ Workers are off   ⏎ /agents on\n✓ claude ready"
         );
         assert_eq!(doctor_report(&[], OFF, 80), "");
         let lk = truecolor();

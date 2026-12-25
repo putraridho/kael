@@ -1,4 +1,4 @@
-//! Interactive views over the full screen: a command (`/diff`, `/mcp add`, `/skill`,
+//! Interactive views over the full screen: a command (`/diff`, `/skill`,
 //! `/resume`) hands the front a view and waits for what the person chose, the way a yes/no
 //! question waits. The view is plain state: a key changes it ([`Interactive::key`]) and it
 //! draws itself into the box it is given ([`Interactive::draw`]), so every view is a unit test.
@@ -42,6 +42,13 @@ pub trait Interactive: Send + 'static {
     fn key(&mut self, k: &KeyEvent) -> Step<Self::Out>;
     /// Pasted text; views without a field ignore it.
     fn paste(&mut self, _text: &str) {}
+    /// Whether something was asked that has not answered yet: the front then calls
+    /// [`Interactive::poll`] on its ticks, and draws again.
+    fn waiting(&self) -> bool {
+        false
+    }
+    /// Take in what has answered.
+    fn poll(&mut self) {}
     /// The rows for a box at most `width` columns by `height` rows (every row cut to `width`).
     fn draw(&self, width: usize, height: usize, lk: &Look) -> Drawn;
 }
@@ -51,6 +58,8 @@ pub trait LiveView: Send {
     /// A key; `true` when the view is done (its answer has gone back).
     fn key(&mut self, k: &KeyEvent) -> bool;
     fn paste(&mut self, text: &str);
+    fn waiting(&self) -> bool;
+    fn poll(&mut self);
     fn draw(&self, width: usize, height: usize, lk: &Look) -> Drawn;
 }
 
@@ -81,6 +90,14 @@ impl<V: Interactive> LiveView for Hosted<V> {
 
     fn paste(&mut self, text: &str) {
         self.view.paste(text);
+    }
+
+    fn waiting(&self) -> bool {
+        self.view.waiting()
+    }
+
+    fn poll(&mut self) {
+        self.view.poll();
     }
 
     fn draw(&self, width: usize, height: usize, lk: &Look) -> Drawn {

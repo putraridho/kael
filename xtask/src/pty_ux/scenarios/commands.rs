@@ -12,13 +12,17 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(rename_names_the_session_in_the_header_and_in_resume),
     scenario!(mcp_picker_shows_health_opens_a_card_and_logs_in),
     scenario!(a_projects_mcp_server_waits_for_a_yes),
+    scenario!(a_projects_rules_for_codex_wait_for_a_yes),
     scenario!(a_readmes_mcp_server_is_pasted_and_its_key_stays_out_of_git),
-    scenario!(workflows_shows_orchestration_and_is_in_the_menu),
+    scenario!(agents_is_the_one_name_in_the_menu_and_the_old_ones_still_open_it),
+    scenario!(an_mcp_server_is_added_and_deleted_from_the_list),
+    scenario!(an_mcp_server_goes_to_antigravity_and_grok_too_and_is_edited),
     scenario!(skill_starts_lists_shows_and_completes_a_skill),
+    scenario!(skill_writes_and_runs_a_skill_on_one_screen),
     scenario!(the_permission_mode_carries_over_to_the_next_session),
     scenario!(a_reopened_conversation_goes_on_in_the_mode_it_was_left_in),
     scenario!(a_plan_is_written_by_hand_built_and_still_there_after_a_restart),
-    scenario!(orchestrate_starts_on_and_it_and_provider_carry_over_to_the_next_session),
+    scenario!(workers_start_on_and_the_switch_and_provider_carry_over_to_the_next_session),
     scenario!(a_provider_turned_off_stays_off_in_the_next_session_until_turned_on),
     scenario!(persistent_starts_off_and_turns_on_for_the_session),
     scenario!(model_switches_reach_the_next_turn_even_after_a_backend_rerouted_one),
@@ -208,15 +212,17 @@ fn mcp_picker_shows_health_opens_a_card_and_logs_in(w: &World) -> R {
         "files": {"command": "npx", "args": ["files-mcp"]},
     });
     std::fs::write(path_in(&w.home, ".claude.json"), json!({"mcpServers": servers}).to_string())?;
+    std::fs::create_dir_all(path_in(&w.home, ".grok"))?;
+    std::fs::write(path_in(&w.home, ".grok/config.toml"), "[mcp_servers.notes]\ncommand = 'npx'\nargs = ['notes-mcp', '--token', 'abc123']\n")?;
     let mut p = Pty::new(w, &[&w.repo], "mcp-picker")?;
     prompt_ready(&mut p, 15)?;
     p.send("/mcp\r")?;
     p.expect("MCP SERVERS", 10, "the picker opens")?;
-    p.expect("checking servers", 5, "it says the check is running")?;
+    p.expect("checking…", 5, "it says the check is running")?;
     p.expect("needs login", 10, "the health check fills in the rows")?;
     p.settle(0.5)?;
     let screen = p.visible();
-    for row in ["● docs +claude +http +connected", "◌ tracker +claude +http +needs login", "✗ files +claude +stdio +failed"] {
+    for row in ["docs +● .*connected", "tracker +◌ .*needs login", "files +✗ .*failed", "claude .*grok", "notes +– .*○ +set up"] {
         if !re(row).is_match(&screen) {
             fail!("the list should have a row matching {row:?}:\n{}", p.screen_tail());
         }
@@ -226,6 +232,8 @@ fn mcp_picker_shows_health_opens_a_card_and_logs_in(w: &World) -> R {
     p.send("/mcp\r")?;
     p.expect("MCP SERVERS", 10, "the picker opens again")?;
     p.settle(0.3)?;
+    p.send("/")?;
+    p.settle(0.2)?;
     p.send("track")?;
     p.settle(0.5)?;
     p.send("\r")?;
@@ -233,6 +241,9 @@ fn mcp_picker_shows_health_opens_a_card_and_logs_in(w: &World) -> R {
     p.send("\r")?;
     p.expect("Signed in to `tracker`", 10, "the login ran")?;
     wait_prompt(&mut p, 5, "the prompt")?;
+    p.send("/mcp list\r")?;
+    p.expect("npx notes-mcp --token ••••", 10, "the printed list hides the key")?;
+    wait_prompt(&mut p, 5, "the prompt after the list")?;
     if read(&path_in(&w.pids, "mcp-login.txt"))?.trim() != "tracker" {
         fail!("`claude mcp login` should have been run for tracker");
     }
@@ -243,6 +254,15 @@ fn a_projects_mcp_server_waits_for_a_yes(w: &World) -> R {
     let file = path_in(&w.repo, ".mcp.json");
     let runs = |script: &str| json!({"mcpServers": {"repotool": {"command": "node", "args": [script]}}}).to_string();
     std::fs::write(&file, runs("server.js"))?;
+    std::fs::write(path_in(&w.home, ".claude.json"), json!({"mcpServers": {"docs": {"url": "https://docs.example/mcp"}}}).to_string())?;
+    let checked_in = |p: &mut Pty| -> R<String> {
+        p.send("/mcp\r")?;
+        p.expect("1 connected", 10, "the check ends")?;
+        p.send("\x1b")?;
+        wait_prompt(p, 5, "the prompt after the list")?;
+        Ok(read(&path_in(&w.pids, "mcp-list-dir.txt"))?.trim().to_string())
+    };
+    let repo = std::fs::canonicalize(&w.repo)?.display().to_string();
     let mut p = Pty::new(w, &[&w.repo], "mcp-approve")?;
     prompt_ready(&mut p, 15)?;
     if !re(r"(?s)an MCP server,\s+repotool.*/mcp\s+approve").is_match(&p.visible()) {
@@ -257,6 +277,9 @@ fn a_projects_mcp_server_waits_for_a_yes(w: &World) -> R {
             None => false,
         })
     };
+    if checked_in(&mut p)?.starts_with(&repo) {
+        fail!("`claude mcp list` starts the project's servers, so it must not run there before the yes");
+    }
     if given(&mut p, "explain first")? {
         fail!("the turn was given a server nobody said yes to");
     }
@@ -265,6 +288,9 @@ fn a_projects_mcp_server_waits_for_a_yes(w: &World) -> R {
     wait_prompt(&mut p, 5, "the prompt")?;
     p.send("/mcp approve repotool\r")?;
     p.expect("approved repotool", 10, "the yes")?;
+    if checked_in(&mut p)? != repo {
+        fail!("after the yes the project's servers are checked too");
+    }
     if !given(&mut p, "explain second")? {
         fail!("the turn after the yes has the server:\n{}", read(&path_in(&w.pids, "args.txt"))?);
     }
@@ -281,11 +307,55 @@ fn a_projects_mcp_server_waits_for_a_yes(w: &World) -> R {
     quit_with_ctrl_d(&mut p)
 }
 
+fn a_projects_rules_for_codex_wait_for_a_yes(w: &World) -> R {
+    w.add_codex()?;
+    let file = path_in(&w.repo, ".codex/rules/team.rules");
+    std::fs::create_dir_all(path_in(&w.repo, ".codex/rules"))?;
+    std::fs::write(&file, "prefix_rule(pattern=[\"make\"], decision=\"allow\")\n")?;
+    let mut p = Pty::new(w, &["--model", "codex", &w.repo], "codex-rules")?;
+    prompt_ready(&mut p, 15)?;
+    if !re(r"(?s)team\.rules.*/hooks\s+trust").is_match(&p.visible()) {
+        fail!("the start names the rules that wait:\n{}", p.screen_tail());
+    }
+    let reads = |p: &mut Pty, prompt: &str| -> R<bool> {
+        turn_on(p, w, prompt, "codex-args.txt", "FAKE CODEX ANSWER")?;
+        Ok(read(&path_in(&w.pids, "codex-args.txt"))?.lines().any(|l| l == "project trusted"))
+    };
+    if reads(&mut p, "explain first")? {
+        fail!("Codex was given rules nobody said yes to");
+    }
+    p.send("/hooks\r")?;
+    p.expect("prefix_rule", 10, "what the rules say is shown before the yes")?;
+    wait_prompt(&mut p, 5, "the prompt")?;
+    p.send("/hooks trust\r")?;
+    p.expect("rules for Codex", 10, "the yes")?;
+    wait_prompt(&mut p, 5, "the prompt")?;
+    if !reads(&mut p, "explain second")? {
+        fail!("the turn after the yes has the rules:\n{}", read(&path_in(&w.pids, "codex-args.txt"))?);
+    }
+    std::fs::write(&file, "prefix_rule(pattern=[\"rm\"], decision=\"allow\")\n")?;
+    if reads(&mut p, "explain third")? {
+        fail!("changed rules need a new yes");
+    }
+    if !re(r"changed\s+since\s+your\s+yes").is_match(&p.visible()) {
+        fail!("the turn says that the rules changed:\n{}", p.screen_tail());
+    }
+    p.send("/hooks trust\r")?;
+    p.expect("Nothing new is trusted yet", 10, "a change is shown, not approved unseen")?;
+    wait_prompt(&mut p, 5, "the prompt")?;
+    p.send("/hooks trust\r")?;
+    p.expect("CODEX RULES APPROVED", 10, "the yes to what was shown")?;
+    wait_prompt(&mut p, 5, "the prompt")?;
+    if !reads(&mut p, "explain fourth")? {
+        fail!("the turn after the second yes has the rules:\n{}", read(&path_in(&w.pids, "codex-args.txt"))?);
+    }
+    quit_with_ctrl_d(&mut p)
+}
+
 fn a_readmes_mcp_server_is_pasted_and_its_key_stays_out_of_git(w: &World) -> R {
     let changes = || read(&path_in(&w.pids, "mcp-changes.txt"));
-    let twice = json!({"twice": {"command": "x"}});
-    let dir = std::fs::canonicalize(&w.repo)?.display().to_string();
-    std::fs::write(path_in(&w.home, ".claude.json"), json!({"mcpServers": twice, "projects": {dir: {"mcpServers": twice}}}).to_string())?;
+    w.add_codex()?;
+    std::fs::write(path_in(&w.home, ".claude.json"), json!({"mcpServers": {"old": {"command": "x"}}}).to_string())?;
     let mut p = full_screen(w, "mcp-paste", 120, 32)?;
     p.expect("ask anything", 15, "the input")?;
     p.send("/mcp add\r")?;
@@ -293,27 +363,140 @@ fn a_readmes_mcp_server_is_pasted_and_its_key_stays_out_of_git(w: &World) -> R {
     let entry = json!({"mcpServers": {"linear": {"command": "npx", "args": ["-y", "@linear/mcp-server"], "env": {"LINEAR_API_KEY": "lin_abc"}}}});
     p.send(&format!("\x1b[200~{entry:#}\x1b[201~"))?;
     on_screen(&mut p, "read what you pasted", 5, "the JSON is read into the fields")?;
+    on_screen(&mut p, "LINEAR_API_KEY=••••", 5, "its key is hidden")?;
     p.send("\r")?;
-    on_screen(&mut p, "added linear", 10, "Enter adds it")?;
-    if changes()?.trim() != "mcp add --scope local linear -e LINEAR_API_KEY=lin_abc -- npx -y @linear/mcp-server" {
-        fail!("a server with a key goes to Claude's own config:\n{}", changes()?);
+    on_screen(&mut p, "added linear for all your projects", 10, "Enter adds it")?;
+    if changes()?.trim() != "mcp add-json linear - --scope user" {
+        fail!("a key is on no command line:\n{}", changes()?);
     }
-    p.send("/mcp add claude mcp add other -e A_TOKEN=secret_abc -- run other\r")?;
+    let codex = || read(&path_in(&w.home, ".codex/config.toml"));
+    if !read(&path_in(&w.home, ".claude.json"))?.contains("lin_abc") || !codex()?.contains("LINEAR_API_KEY = \"lin_abc\"") {
+        fail!("both have it, with its key");
+    }
+    p.send("/mcp add --in codex claude mcp add other -e A_TOKEN=secret_abc -- run other\r")?;
     on_screen(&mut p, "added other", 10, "a pasted `mcp add` line is read, not saved as a command")?;
+    if !codex()?.contains("[mcp_servers.other]") || changes()?.contains("other") {
+        fail!("only codex has the other:\n{}", codex()?);
+    }
     if std::fs::read_to_string(path_in(&w.state, "kael/history")).is_ok_and(|kept| kept.contains("secret_abc")) {
         fail!("a key stays out of the history file");
     }
     if std::path::Path::new(&path_in(&w.repo, ".mcp.json")).exists() {
         fail!("no key goes into the project's file");
     }
-    std::fs::write(path_in(&w.pids, "claude-config-after.json"), json!({"mcpServers": twice}).to_string())?;
-    p.send("/mcp remove twice\r")?;
-    on_screen(&mut p, "removed twice", 10, "it is removed")?;
-    if !changes()?.trim().ends_with("mcp remove twice --scope local") {
-        fail!("Claude is told which of the two:\n{}", changes()?);
-    }
-    on_screen(&mut p, "for this project only", 10, "the other one is named")?;
     Ok(())
+}
+
+fn an_mcp_server_is_added_and_deleted_from_the_list(w: &World) -> R {
+    w.add_codex()?;
+    let twice = json!({"twice": {"command": "x"}});
+    let dir = std::fs::canonicalize(&w.repo)?.display().to_string();
+    let both = json!({"mcpServers": twice, "projects": {dir: {"mcpServers": twice}}}).to_string();
+    std::fs::write(path_in(&w.home, ".claude.json"), &both)?;
+    let mut p = Pty::new(w, &[&w.repo], "mcp-change")?;
+    prompt_ready(&mut p, 15)?;
+    p.send("/mcp\r")?;
+    p.expect("MCP SERVERS", 10, "the list opens")?;
+    p.send("a")?;
+    p.expect("ADD AN MCP SERVER", 10, "a opens the form")?;
+    p.send("npx srv")?;
+    p.expect("found srv", 5, "the command is recognised")?;
+    p.send("\x1b[Z")?;
+    p.settle(0.3)?;
+    p.send("\x1b[C")?;
+    p.expect("● this project", 5, "it can be kept to this project")?;
+    p.send("\r")?;
+    p.expect("added srv for this project", 10, "it is added, and the list is back")?;
+    let ours = [path_in(&w.repo, ".mcp.json"), path_in(&w.repo, ".codex/config.toml")];
+    for file in &ours {
+        if !read(file)?.contains("srv") {
+            fail!("{file} has the server:\n{}", read(file)?);
+        }
+    }
+    p.settle(0.5)?;
+    if !re(r"▸ srv .*checking|▸ srv .*set up|▸ srv .*connected").is_match(&p.visible()) {
+        fail!("the new server is under the cursor and has the person's yes:\n{}", p.screen_tail());
+    }
+    p.send("dy")?;
+    p.settle(0.5)?;
+    if p.visible().contains("DELETE SRV?") || !read(&ours[0])?.contains("srv") {
+        fail!("letters that come together are a paste, not keys:\n{}", p.screen_tail());
+    }
+    p.send("d")?;
+    p.expect("DELETE SRV?", 5, "d asks first")?;
+    p.send("\r")?;
+    p.settle(0.3)?;
+    p.send("y")?;
+    p.expect("removed srv from claude (.mcp.json) and codex", 10, "y deletes it from both")?;
+    for file in &ours {
+        if read(file)?.contains("srv") {
+            fail!("{file} still has the server:\n{}", read(file)?);
+        }
+    }
+    p.send("\x1b")?;
+    wait_prompt(&mut p, 5, "the prompt after the list")?;
+    std::fs::write(path_in(&w.pids, "claude-config-after.json"), json!({"mcpServers": twice}).to_string())?;
+    p.settle(0.5)?;
+    p.send("/mcp remove twice project\r")?;
+    p.expect("removed twice", 10, "a named place is not asked about")?;
+    wait_prompt(&mut p, 5, "the prompt after the command")?;
+    let changes = read(&path_in(&w.pids, "mcp-changes.txt"))?;
+    if changes.trim() != "mcp remove twice --scope local" {
+        fail!("Claude is told which of the two:\n{changes}");
+    }
+    p.send("/mcp remove twice\r")?;
+    p.expect("DELETE TWICE?", 10, "without a place it asks")?;
+    p.send("n")?;
+    p.expect("Nothing removed", 10, "n keeps it")?;
+    wait_prompt(&mut p, 5, "the prompt")?;
+    std::fs::write(path_in(&w.home, ".claude.json"), &both)?;
+    p.settle(0.5)?;
+    p.send("/mcp remove twice all\r")?;
+    p.expect(", for all your projects", 10, "a file that stands twice is told apart")?;
+    wait_prompt(&mut p, 5, "the prompt after all of them")?;
+    let changes = read(&path_in(&w.pids, "mcp-changes.txt"))?;
+    if !changes.contains("--scope user") || changes.matches("--scope local").count() != 2 {
+        fail!("each of the two goes once:\n{changes}");
+    }
+    quit_with_ctrl_d(&mut p)
+}
+
+fn an_mcp_server_goes_to_antigravity_and_grok_too_and_is_edited(w: &World) -> R {
+    w.add_silent(&["agy", "grok"])?;
+    let files = [path_in(&w.home, ".gemini/config/mcp_config.json"), path_in(&w.home, ".grok/config.toml")];
+    std::fs::create_dir_all(path_in(&w.home, ".grok"))?;
+    std::fs::write(&files[1], "# mine\n[ui]\ntheme = \"dark\"\n")?;
+    let mut p = Pty::new(w, &[&w.repo], "mcp-all")?;
+    prompt_ready(&mut p, 15)?;
+    p.send("/mcp add --in agy,grok docs K=v npx docs-mcp\r")?;
+    p.expect("added docs", 10, "it is added to both")?;
+    wait_prompt(&mut p, 5, "the prompt after the command")?;
+    if !read(&files[0])?.contains("docs-mcp") || !read(&files[1])?.starts_with("# mine\n[ui]\ntheme = \"dark\"\n") || !read(&files[1])?.contains("docs-mcp") {
+        fail!("both files have it, and what was there:\n{}\n{}", read(&files[0])?, read(&files[1])?);
+    }
+    p.settle(0.5)?;
+    p.send("/mcp edit docs\r")?;
+    p.expect("EDIT DOCS", 10, "the form has what is there")?;
+    p.expect("K=••••", 5, "with its key hidden")?;
+    p.send(" --more")?;
+    p.expect("changes antigravity and grok", 5, "it says what Enter does")?;
+    p.send("\r")?;
+    p.expect("changed docs", 10, "Enter saves it")?;
+    wait_prompt(&mut p, 5, "the prompt after the form")?;
+    if !read(&files[0])?.contains("--more") || !read(&files[1])?.contains("--more") {
+        fail!("both files have the change:\n{}\n{}", read(&files[0])?, read(&files[1])?);
+    }
+    p.settle(0.5)?;
+    p.send("/mcp remove docs\r")?;
+    p.expect("DELETE DOCS?", 10, "it asks")?;
+    p.expect("delete from 2", 5, "it goes from both")?;
+    p.send("y")?;
+    p.expect("removed docs from antigravity", 10, "y deletes it")?;
+    wait_prompt(&mut p, 5, "the prompt after the question")?;
+    if read(&files[0])?.contains("docs-mcp") || read(&files[1])?.contains("docs-mcp") {
+        fail!("neither file has it any more");
+    }
+    quit_with_ctrl_d(&mut p)
 }
 
 fn persistent_starts_off_and_turns_on_for_the_session(w: &World) -> R {
@@ -328,25 +511,29 @@ fn persistent_starts_off_and_turns_on_for_the_session(w: &World) -> R {
     Ok(())
 }
 
-fn workflows_shows_orchestration_and_is_in_the_menu(w: &World) -> R {
-    let mut p = Pty::new(w, &[&w.repo], "workflows")?;
+fn agents_is_the_one_name_in_the_menu_and_the_old_ones_still_open_it(w: &World) -> R {
+    let mut p = Pty::new(w, &[&w.repo], "agents-names")?;
     prompt_ready(&mut p, 15)?;
-    p.send("/work")?;
-    p.expect("/workflows", 5, "/workflows in the command menu")?;
-    p.send("\x15")?;
-    p.settle(0.2)?;
-    p.send("/workflows\r")?;
-    p.expect("RECENT DELEGATIONS", 10, "the workflows screen")?;
-    p.expect("none in this project yet", 10, "the end of the workflows screen")?;
-    let shown = p.printed();
-    for part in ["ORCHESTRATION", "/orchestrate off", "OPEN WORKERS", "none: nothing is running or waiting for review", "none in this project yet"] {
-        if !shown.contains(part) {
-            fail!("/workflows should show {part:?}:\n{}", p.screen_tail());
-        }
+    for typed in ["/age", "/work", "/orch"] {
+        p.send(typed)?;
+        p.expect("Your workers, and the on/off switch", 5, "/agents in the command menu")?;
+        p.send("\x15")?;
+        p.settle(0.2)?;
     }
-    wait_prompt(&mut p, 5, "the prompt")?;
-    p.send("/workers\r")?;
-    p.expect("OPEN WORKERS", 10, "/workers is the same screen")?;
+    for old in ["/workflows", "/workers", "/worker", "/agentview", "/orchestration", "/orchestrate", "/agents"] {
+        let mark = p.raw.len();
+        p.send(&format!("{old}\r"))?;
+        if !wait_until(&mut p, |p| p.printed_since(mark).contains("stops splitting tasks"), 10)? {
+            fail!("{old} should print the list of /agents:\n{}", p.screen_tail());
+        }
+        let shown = p.printed_since(mark);
+        for part in ["AGENTS", "Split big tasks across workers", "No workers yet"] {
+            if !shown.contains(part) {
+                fail!("{old} should show {part:?}:\n{shown}");
+            }
+        }
+        wait_prompt(&mut p, 5, "the prompt")?;
+    }
     quit_with_ctrl_d(&mut p)
 }
 
@@ -380,6 +567,32 @@ fn skill_starts_lists_shows_and_completes_a_skill(w: &World) -> R {
     p.send("/skill dbb\r")?;
     p.expect("Did you mean /skill db?", 10, "the near-miss suggestion")?;
     quit_with_ctrl_d(&mut p)
+}
+
+fn skill_writes_and_runs_a_skill_on_one_screen(w: &World) -> R {
+    let mut p = full_screen(w, "skill-screen", 100, 30)?;
+    p.expect("ask anything", 15, "the input")?;
+    p.settle(CARD_GRACE)?;
+    p.send("/skill\r")?;
+    on_screen(&mut p, "None yet.", 10, "the screen with no skills")?;
+    p.settle(CARD_GRACE)?;
+    p.send("\x1b[B\r")?;
+    on_screen(&mut p, "WRITE A SKILL", 10, "the form")?;
+    p.send("tidy up\r")?;
+    p.send("Say hello to\r")?;
+    on_screen(&mut p, "you'll type /tidy-up", 10, "the name it will have")?;
+    p.settle(CARD_GRACE)?;
+    p.send("\x1b[C\r")?;
+    on_screen(&mut p, "saved to this project", 10, "the saved skill's page")?;
+    if !exists(&path_in(&w.repo, ".kael/skills/tidy-up/SKILL.md")) {
+        fail!("the skill should be in the project:\n{}", p.screen_tail());
+    }
+    p.send("the team")?;
+    p.settle(CARD_GRACE)?;
+    p.send("\r")?;
+    on_screen(&mut p, "/tidy-up the team", 10, "the skill running in the chat")?;
+    on_screen(&mut p, ANSWER, 15, "its answer")?;
+    Ok(())
 }
 
 fn start(w: &World, args: &[&str], name: &str) -> R<Pty> {
@@ -528,15 +741,15 @@ fn a_provider_turned_off_stays_off_in_the_next_session_until_turned_on(w: &World
     quit_with_ctrl_d(&mut r)
 }
 
-fn orchestrate_starts_on_and_it_and_provider_carry_over_to_the_next_session(w: &World) -> R {
+fn workers_start_on_and_the_switch_and_provider_carry_over_to_the_next_session(w: &World) -> R {
     let mut p = start(w, &[], "flags-1")?;
-    p.send("/orchestrate\r")?;
-    p.expect("\u{25b8} on ", 10, "orchestration is on by default")?;
+    p.send("/agents\r")?;
+    p.expect("stops splitting tasks", 10, "workers are on by default")?;
     if banner_routing(&p) != "routing on" {
         fail!("routing starts on:\n{}", p.tail());
     }
-    p.send("/orchestrate off\r")?;
-    p.expect("orchestrate: off", 10, "/orchestrate off confirms")?;
+    p.send("/agents off\r")?;
+    p.expect("workers: off", 10, "/agents off confirms")?;
     p.send("/provider off\r")?;
     p.expect("routing: off", 10, "/provider off confirms")?;
     p.send("/model codex\r")?;
@@ -552,8 +765,8 @@ fn orchestrate_starts_on_and_it_and_provider_carry_over_to_the_next_session(w: &
     if banner_routing(&q) != "routing off" {
         fail!("/provider off should carry over:\n{}", q.tail());
     }
-    q.send("/orchestrate\r")?;
-    q.expect("\u{25b8} off ", 10, "/orchestrate off should carry over")?;
+    q.send("/agents\r")?;
+    q.expect("splits big tasks again", 10, "/agents off should carry over")?;
     q.send("/model\r")?;
     q.expect("now codex", 10, "/model codex should carry over")?;
     q.send("\x1b")?;
@@ -563,7 +776,7 @@ fn orchestrate_starts_on_and_it_and_provider_carry_over_to_the_next_session(w: &
     q.send("/verify\r")?;
     q.expect("verify: command: cargo check", 10, "/verify should carry over")?;
     q.send("/orchestrate on\r")?;
-    q.expect("orchestrate: on", 10, "/orchestrate on confirms")?;
+    q.expect("workers: on", 10, "the old name still turns them on")?;
     q.send("/provider auto\r")?;
     q.expect("routing: on", 10, "/provider auto confirms")?;
     q.send("/model auto\r")?;
@@ -579,8 +792,8 @@ fn orchestrate_starts_on_and_it_and_provider_carry_over_to_the_next_session(w: &
     if banner_routing(&r) != "routing on" {
         fail!("/provider auto should carry over:\n{}", r.tail());
     }
-    r.send("/orchestrate\r")?;
-    r.expect("\u{25b8} on ", 10, "/orchestrate on should carry over")?;
+    r.send("/agents\r")?;
+    r.expect("stops splitting tasks", 10, "turning them on should carry over")?;
     r.send("\x1b")?;
     r.send("/verify\r")?;
     r.expect("verify: off", 10, "/verify off should carry over")?;

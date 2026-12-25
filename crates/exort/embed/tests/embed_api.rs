@@ -70,7 +70,7 @@ fn the_keys_spending_and_connections_exports_keep_their_signatures() {
     let _ = |state: &Path| -> std::io::Result<spending::FailoverPolicy> { spending::load_failover(&SystemHost, Some(state)) };
     let _ = |state: &Path, policy: &spending::FailoverPolicy| -> std::io::Result<()> { spending::save_failover(&SystemHost, policy, state) };
     assert!(spending::FailoverPolicy::default().paid_fallback);
-    let _: fn(workspace::McpScope) -> &'static [kael_embed::ProviderId] = workspace::mcp_readers;
+    let _: fn(workspace::McpProvider) -> &'static [kael_embed::ProviderId] = workspace::mcp_readers;
     let _: fn(&workspace::Places, &[&str]) -> workspace::Library = workspace::Library::found;
     let _: fn(&Path, &Path) -> Result<bool, _> = workspace::add_directory;
 }

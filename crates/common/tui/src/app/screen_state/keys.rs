@@ -49,10 +49,10 @@ impl App {
             }
         }
         if self.menu.is_none() {
-            if let Some(actions) = self.agent_view_key(&k) {
+            if let Some(actions) = self.agent_view_key(&k, now) {
                 return actions;
             }
-            if let Some(actions) = self.worker_view_key(&k) {
+            if let Some(actions) = self.worker_view_key(&k, now) {
                 return actions;
             }
             if let Some(actions) = self.team_key(&k) {
@@ -89,11 +89,7 @@ impl App {
         if text.trim().is_empty() {
             return Vec::new();
         }
-        if let Some(actions) = self.worker_command(text.trim()) {
-            self.history.remember(&text);
-            return actions;
-        }
-        if let Some(actions) = self.agent_view_command(text.trim()) {
+        if let Some(actions) = self.agents_command(text.trim()) {
             self.history.remember(&text);
             return actions;
         }
@@ -105,6 +101,7 @@ impl App {
             self.history.remember(&text);
             return actions;
         }
+        self.agent_view = None;
         self.suggestion = None;
         self.history.remember(&text);
         self.clear_plan_auto_on_submit(&text);

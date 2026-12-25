@@ -122,6 +122,9 @@ impl Engine {
         if let Some(on) = self.persistent {
             backend.set_persistent(on);
         }
+        if let Some(on) = self.show_thinking {
+            backend.set_show_thinking(on);
+        }
         backend.set_streaming(self.stream_text);
         if let Some(mcp) = chosen.mcp.as_ref().filter(|_| backend.capabilities().mcp.is_supported()) {
             match (self.write_mcp)(mcp) {
@@ -143,6 +146,7 @@ impl Engine {
         } else if called_back {
             sent = format!("{}\n\n{sent}", orchestrate::CALL_BACK_NOTE);
         }
+        let extra_dirs = self.next_folders.take().unwrap_or_else(|| self.extra_dirs());
         let req = TurnRequest {
             dir: self.dir.clone(),
             model: chosen.spec.id.to_string(),
@@ -151,7 +155,7 @@ impl Engine {
             session_id: self.sessions.session_id(provider).map(String::from),
             mode: self.mode,
             trust_project_settings: hooks::trust::project_settings_trusted(&self.dir),
-            extra_dirs: self.extra_dirs(),
+            extra_dirs,
         };
         let mut tools: Vec<String> = Vec::new();
         let mut seen = kael_session::domain::turn_record::TurnShown::default();

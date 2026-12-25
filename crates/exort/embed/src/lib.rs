@@ -191,6 +191,7 @@ pub mod workspace {
         McpHealth, McpPresence, McpServer,
     };
     pub use kael_backend::infrastructure::skills_registry;
-    /// The AIs that get the servers of each kind of config.
+    /// The AIs that get the servers in the settings of each program.
+    pub use kael_backend::infrastructure::mcp_list::Provider as McpProvider;
     pub use kael_turn::infrastructure::mcp_access::readers as mcp_readers;
 }

@@ -130,6 +130,13 @@ impl Engine {
             self.quality.answer_checked = false;
             let asked = Asked { judged: &judged, signals: signals.as_ref(), prompt, base: &base, excluded: &excluded, attempts: tries - 1 };
             let mut attempt = self.run_attempt(chosen, &with_steered(prompt, &allowed), asked, ui, cancel, may_escalate).await;
+            if self.sessions.session_id(provider).is_some() && attempt.result.as_ref().is_err_and(|e| e.message == kael_backend::KEEPS_OLD_FOLDERS) {
+                self.sessions.start_anew(provider);
+                ui.note(&format!("[folders] {provider} goes on in a new thread: {}", kael_backend::KEEPS_OLD_FOLDERS));
+                moves += 1;
+                next = Some(attempt.chosen);
+                continue;
+            }
             if let (Some(by), false) = (attempt.blocked, attempt.cancelled) {
                 let reroute = self.reroute_target(ChooseInput {
                     judged: &judged,
