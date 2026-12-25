@@ -86,8 +86,9 @@ const SHELL_PREFIX: &str = "CLAUDE_CODE_SHELL_PREFIX";
 
 /// Claude Code hands [`MESSAGES_ADDRESS`] on to what it starts, so a program with an Anthropic key of
 /// its own (the person's app, its tests) would send that key to the plan. This takes the address out
-/// again. The model's commands run in the shell that Claude Code wrote them for, which it names in
-/// `SHELL`; the rest in `sh`, as without this. VERIFIED with claude 2.1.260 and 2.1.358 on Linux.
+/// again. Hooks and MCP servers, which get `CLAUDE_PROJECT_DIR`, run in `sh` as without this; the
+/// model's commands in the shell that Claude Code wrote them for, which it names in `SHELL`.
+/// VERIFIED with claude 2.1.260 and 2.1.358 on Linux.
 #[cfg(unix)]
 fn shell_script() -> String {
     format!(
@@ -95,8 +96,8 @@ fn shell_script() -> String {
 if [ "$ANTHROPIC_BASE_URL" = "{MESSAGES_ADDRESS}" ]; then
   unset ANTHROPIC_BASE_URL {OVER_SETTINGS} {}
 fi
-case "$*" in *" && pwd -P >| "*) exec "${{SHELL:-/bin/sh}}" -c "$*" ;; esac
-exec /bin/sh -c "$*"
+if [ -n "$CLAUDE_PROJECT_DIR" ]; then exec /bin/sh -c "$*"; fi
+exec "${{SHELL:-/bin/sh}}" -c "$*"
 "#,
         MODEL_SLOTS.join(" ")
     )
@@ -198,15 +199,20 @@ mod tests {
         let state = kael_testkit::scratch_dir::scratch_dir("go-shell", "a folder");
         let file = shell_file(&state).unwrap();
         assert_eq!(shell_file(&state).unwrap(), file, "it can be there already");
-        let run = |address: &str, command: &str| {
+        let run = |address: &str, project: &str, command: &str| {
             let mut child = std::process::Command::new("/bin/sh");
-            child.args([&file, command]).env("ANTHROPIC_BASE_URL", address).env("ANTHROPIC_MODEL", "glm-5.4").env("SHELL", "/bin/bash");
+            child.args([&file, command]).env("ANTHROPIC_BASE_URL", address).env("ANTHROPIC_MODEL", "glm-5.4");
+            child.env("SHELL", "/bin/bash").env("CLAUDE_PROJECT_DIR", project);
             String::from_utf8(child.output().unwrap().stdout).unwrap()
         };
         let print = "printf '%s|' \"${ANTHROPIC_BASE_URL-none}\" \"${ANTHROPIC_MODEL-none}\" 'it is  \"two\"  $HOME' \"it's\"";
-        assert_eq!(run(MESSAGES_ADDRESS, print), "none|none|it is  \"two\"  $HOME|it's|");
-        assert_eq!(run("https://proxy.example", print), "https://proxy.example|glm-5.4|it is  \"two\"  $HOME|it's|", "another address is somebody's own");
-        assert_eq!(run(MESSAGES_ADDRESS, "eval 'printf ${BASH_VERSION:+bash}' && pwd -P >| /dev/null"), "bash", "a command of the model's runs in its own shell");
+        for project in ["", "/repo"] {
+            assert_eq!(run(MESSAGES_ADDRESS, project, print), "none|none|it is  \"two\"  $HOME|it's|");
+        }
+        assert_eq!(run("https://proxy.example", "", print), "https://proxy.example|glm-5.4|it is  \"two\"  $HOME|it's|", "another address is somebody's own");
+        let shell = "printf \"${0##*/}\"";
+        assert_eq!(run(MESSAGES_ADDRESS, "", shell), "bash", "a command of the model's runs in its own shell");
+        assert_eq!(run(MESSAGES_ADDRESS, "/repo", shell), "sh", "a hook or an MCP server runs in sh, as Claude Code runs it");
     }
 
     #[test]
