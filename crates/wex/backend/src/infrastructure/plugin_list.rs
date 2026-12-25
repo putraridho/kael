@@ -10,9 +10,12 @@ mod parts;
 mod read;
 #[cfg(test)]
 mod tests;
+mod yes;
 
-pub use parts::{Hook, Other, Parts, Server};
+pub use parts::{Hook, Other, Parts, Program, Server};
+pub(in crate::infrastructure) use read::in_skills;
 pub use read::{read, Read, Sources};
+pub use yes::{keep, For, Yes, Yeses};
 
 /// How a plugin stands with a provider.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,11 +30,41 @@ pub enum State {
     Broken(String),
 }
 
+/// What waits for the person's yes in a provider's copy of a plugin.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Waits {
+    pub why: Why,
+    /// The yes to all that it runs now; `None` when Kael can't read all of that.
+    pub yes: Option<Yes>,
+    /// The hooks that Codex wants a yes to as well.
+    pub hooks: Vec<CodexHook>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// A file of the project turns it on.
+    Project,
+    /// It runs something else than when the person said yes.
+    Changed,
+    /// Codex runs its hooks only after a yes.
+    Hooks,
+    /// Antigravity runs what a project brings, and nothing can hold it back.
+    Unheld,
+}
+
+/// A hook as Codex's config names it, and its command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodexHook {
+    pub key: String,
+    pub command: String,
+}
+
 /// A provider's copy of a plugin.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Held {
     pub provider: Provider,
     pub state: State,
+    pub waits: Option<Waits>,
     /// What the provider calls it: `name@marketplace` where it has one.
     pub id: String,
     /// The marketplace it came from.
@@ -49,6 +82,17 @@ pub struct Held {
 pub struct Files {
     pub folder: PathBuf,
     pub parts: Parts,
+}
+
+impl Held {
+    pub fn can_have_a_yes(&self) -> bool {
+        self.waits.as_ref().is_some_and(|waits| waits.yes.is_some())
+    }
+
+    /// Whether Kael keeps it from the provider's turns.
+    pub fn is_held_back(&self) -> bool {
+        self.waits.as_ref().is_some_and(|waits| matches!(waits.why, Why::Project | Why::Changed))
+    }
 }
 
 /// A plugin in one place.
@@ -78,7 +122,14 @@ impl Listed {
         self.held.iter().find(|held| held.provider == provider)
     }
 
+    /// Whether something of it waits for the person. One that they turned off themselves
+    /// doesn't, though they can still say yes to it.
     pub fn needs_you(&self) -> bool {
-        self.held.iter().any(|held| matches!(held.state, State::NeedsYes(_)))
+        self.held.iter().any(|held| matches!(held.state, State::NeedsYes(_)) || held.can_have_a_yes() && held.state != State::Off)
+    }
+
+    /// Whether the person can say yes to it in Kael.
+    pub fn can_have_a_yes(&self) -> bool {
+        self.held.iter().any(Held::can_have_a_yes)
     }
 }

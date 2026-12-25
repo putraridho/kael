@@ -232,7 +232,7 @@ async fn a_projects_server_that_waits_is_news_once_and_again_after_it_was_gone()
     let file = r.repl.engine.dir().join(".mcp.json");
     let brings = r#"{"mcpServers":{"repotool":{"command":"x"}}}"#;
     std::fs::write(&file, brings).unwrap();
-    let news = |r: &mut Rig| r.repl.project_servers_news("/mcp approve").len();
+    let news = |r: &mut Rig| r.repl.project_servers_news("").len();
     assert_eq!((news(&mut r), news(&mut r)), (1, 0));
     let (before, copy) = (r.repl.before(), r.repl.beside());
     std::fs::write(&file, "{}").unwrap();
@@ -301,11 +301,30 @@ async fn a_folder_added_to_the_session_that_turns_on_a_plugin_is_told_about() {
     run(&mut r, "/mcp remove old").await;
     assert!(r.out.text().contains("removed old"), "{}", r.out.text());
     let news = r.repl.project_servers_news("");
-    assert!(news.iter().any(|n| n.contains("without the MCP servers of your plugins") && n.contains("formatter@team-tools")), "a command in between does not swallow it: {news:?}");
+    assert!(news.iter().any(|n| n.contains("a folder you added turns on the plugin formatter@team-tools. Kael leaves it off")), "a command in between does not swallow it: {news:?}");
     run(&mut r, "/mcp remove kept").await;
     assert!(r.repl.project_servers_news("").is_empty(), "and it is said once");
-    run(&mut r, "/mcp approve").await;
-    assert!(r.out.text().contains("formatter@team-tools"), "{}", r.out.text());
+}
+
+#[tokio::test]
+async fn a_plugin_that_the_project_brings_is_news_and_gets_no_yes_unseen() {
+    let mut r = rig("plugin-news", ANSWER);
+    let folder = r.repl.engine.dir().join(".claude/skills/kit");
+    std::fs::create_dir_all(folder.join(".claude-plugin")).unwrap();
+    let runs = |command: &str| std::fs::write(folder.join(".mcp.json"), format!(r#"{{"srv":{{"command":"{command}"}}}}"#)).unwrap();
+    std::fs::write(folder.join(".claude-plugin/plugin.json"), r#"{"name":"kit"}"#).unwrap();
+    runs("one");
+    let news = r.repl.project_servers_news("");
+    assert!(news.iter().any(|n| n == "this project turns on the plugin kit. It is off until you say yes: /plugins"), "{news:?}");
+    assert!(r.repl.project_servers_news("").is_empty(), "it is said once");
+    run(&mut r, "/plugins approve kit").await;
+    assert!(r.out.text().contains("srv: one") && r.out.text().contains("Not on yet"), "{}", r.out.text());
+    runs("two");
+    r.out.clear();
+    run(&mut r, "/plugins approve kit").await;
+    assert!(r.out.text().contains("srv: two") && r.out.text().contains("Not on yet"), "what was shown is not what it runs now: {}", r.out.text());
+    run(&mut r, "/plugins approve other").await;
+    assert!(r.out.text().contains("no plugin called other waits for your yes"), "{}", r.out.text());
 }
 
 #[tokio::test]

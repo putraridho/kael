@@ -3,10 +3,11 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use serde_json::Value;
+use kael_shared::domain::sha256;
+use serde_json::{json, Value};
 
 use crate::infrastructure::mcp_list::Provider;
-use crate::infrastructure::mcp_project_servers::settings;
+use crate::infrastructure::mcp_project_servers::{settings, sorted};
 
 /// Where a manifest can be. Each provider reads its own first, which can be `plugin.json` for
 /// Antigravity.
@@ -23,11 +24,25 @@ const MOST: usize = 1000;
 const MOST_FILES: usize = 20;
 const MOST_LISTED: usize = 200;
 const DEEPEST: usize = 4;
+const LANGUAGE_SERVERS: &str = "language servers";
+const MONITORS: &str = "monitors";
+/// JavaScript that Claude Code runs in its own process.
+const MODULES: &str = "code in Claude";
 
 /// A server or a hook as the plugin's files have it, so that all it runs can be shown: no key of
 /// the person's is there.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Server {
+    pub name: String,
+    pub entry: Value,
+}
+
+/// Something else that a plugin starts by itself, or runs inside its AI: a language server, a
+/// monitor, a module of Claude Code's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Program {
+    /// As in [`Other::kind`].
+    pub kind: &'static str,
     pub name: String,
     pub entry: Value,
 }
@@ -59,9 +74,22 @@ pub struct Parts {
     pub recipes: Vec<String>,
     pub servers: Vec<Server>,
     pub hooks: Vec<Hook>,
+    pub programs: Vec<Program>,
     pub others: Vec<Other>,
     /// The files of servers and hooks that cannot be read, so there may be more of them.
     pub unread: Vec<String>,
+}
+
+impl Parts {
+    /// A mark of all that the plugin runs by itself: another one once a command, an address or
+    /// anything else of an entry changes. What a script does that a command starts is not in it,
+    /// as with an MCP server of a project.
+    pub(super) fn mark(&self) -> String {
+        let servers: Vec<Value> = self.servers.iter().map(|server| json!([server.name, server.entry])).collect();
+        let hooks: Vec<Value> = self.hooks.iter().map(|hook| json!([hook.event, hook.matcher, hook.entry])).collect();
+        let programs: Vec<Value> = self.programs.iter().map(|program| json!([program.kind, program.name, program.entry])).collect();
+        sha256::hex(sorted(&json!({ "servers": servers, "hooks": hooks, "programs": programs })).as_bytes())
+    }
 }
 
 /// A kind of part that not every provider knows: `language servers`, and those that take it.
@@ -73,8 +101,8 @@ pub struct Other {
 
 /// The file or folder of a kind, and the word for it in a manifest.
 const OTHERS: [(&str, &str, Other); 6] = [
-    (".lsp.json", "lspServers", Other { kind: "language servers", by: &[Provider::Claude, Provider::Grok] }),
-    ("monitors", "monitors", Other { kind: "monitors", by: &[Provider::Claude] }),
+    (".lsp.json", "lspServers", Other { kind: LANGUAGE_SERVERS, by: &[Provider::Claude, Provider::Grok] }),
+    ("monitors", "monitors", Other { kind: MONITORS, by: &[Provider::Claude] }),
     ("themes", "themes", Other { kind: "themes", by: &[Provider::Claude] }),
     ("bin", "bin", Other { kind: "programs for the shell", by: &[Provider::Claude, Provider::Antigravity] }),
     (".app.json", "apps", Other { kind: "ChatGPT apps", by: &[Provider::Codex] }),
@@ -266,7 +294,7 @@ fn hooks_in((name, file): &(String, Value), unread: &mut Vec<String>) -> Vec<Hoo
         hooks => group["command"].is_null() && hooks.as_array().is_some_and(|hooks| hooks.iter().all(known)),
     };
     let is_an_event = |groups: &Value| groups.as_array().is_some_and(|groups| groups.iter().all(is_a_group));
-    let besides = !file["hooks"].is_null() && file.as_object().is_some_and(|file| file.iter().any(|(key, value)| key != "hooks" && (value.is_array() || value.is_object())));
+    let besides = !file["hooks"].is_null() && file.as_object().is_some_and(|file| file.iter().any(|(key, value)| !["hooks", "modules"].contains(&key.as_str()) && (value.is_array() || value.is_object())));
     if besides || !events.as_object().is_some_and(|events| events.values().all(is_an_event)) {
         unread.push(name.clone());
     }
@@ -276,6 +304,32 @@ fn hooks_in((name, file): &(String, Value), unread: &mut Vec<String>) -> Vec<Hoo
             let matcher = entry["matcher"].as_str().unwrap_or_default();
             found.extend(hooks.into_iter().enumerate().filter(|(_, hook)| hook.is_object()).map(|(place, hook)| Hook { event: event.clone(), matcher: matcher.into(), entry: hook.clone(), at: (name.clone(), group, place) }));
         }
+    }
+    found
+}
+
+/// What the plugin starts besides servers and hooks. `hooks` are its files of those, which name
+/// the modules too.
+fn programs(folder: &Path, manifest: &Manifest, hooks: &[(String, Value)], unread: &mut Vec<String>) -> Vec<Program> {
+    let mut found: Vec<Program> = Vec::new();
+    for (_, file) in declared(folder, &[".lsp.json"], manifest, "lspServers", unread) {
+        found.extend(file.as_object().into_iter().flatten().map(|(name, entry)| Program { kind: LANGUAGE_SERVERS, name: name.clone(), entry: entry.clone() }));
+    }
+    let newer = Manifest { whole: manifest.whole["experimental"].clone(), ..Manifest::default() };
+    let mut monitors = declared(folder, &["monitors/monitors.json"], manifest, "monitors", unread);
+    monitors.extend(declared(folder, &[], &newer, "monitors", unread));
+    for (_, file) in monitors {
+        let each = file.as_array().cloned().unwrap_or_else(|| vec![file]);
+        found.extend(each.into_iter().map(|entry| Program { kind: MONITORS, name: entry["name"].as_str().unwrap_or("monitor").into(), entry }));
+    }
+    for (_, file) in hooks {
+        let modules = &file["modules"];
+        let each = modules.as_array().cloned().unwrap_or_else(|| vec![modules.clone()]);
+        found.extend(each.into_iter().filter(|module| !module.is_null()).map(|entry| Program { kind: MODULES, name: "module".into(), entry }));
+    }
+    if found.len() > MOST_LISTED {
+        found.truncate(MOST_LISTED);
+        unread.push("more than the first programs".into());
     }
     found
 }
@@ -299,6 +353,7 @@ pub(super) fn of(folder: &Path, manifest: &Manifest, provider: Provider) -> Part
     let names_some = named(hooks) || hooks.as_array().is_some_and(|hooks| hooks.iter().any(named));
     let found = if provider == Provider::Codex && names_some { &[][..] } else { &["hooks/hooks.json", "hooks.json"][..] };
     let texts = declared(folder, found, manifest, "hooks", &mut unread);
+    let programs = programs(folder, manifest, &texts, &mut unread);
     let mut hooks: Vec<Hook> = texts.iter().flat_map(|file| hooks_in(file, &mut unread)).collect();
     if servers.len() > MOST_LISTED || hooks.len() > MOST_LISTED {
         unread.push("more than the first ones".into());
@@ -313,6 +368,7 @@ pub(super) fn of(folder: &Path, manifest: &Manifest, provider: Provider) -> Part
         recipes: Vec::new(),
         servers,
         hooks,
+        programs,
         others: OTHERS.into_iter().filter(|(file, key, _)| has(file, key)).map(|(_, _, other)| other).collect(),
         unread,
     }

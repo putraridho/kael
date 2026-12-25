@@ -238,7 +238,7 @@ fn claude_settings_that_bring_other_servers_are_found() {
     let sub = w.project().join("sub");
     let besides = |path: &str, text: &str| {
         w.write(path, text);
-        let why = servers_besides(&sub).map(|(why, _)| why);
+        let why = servers_besides(&sub, &BTreeMap::new()).map(|(why, _)| why);
         std::fs::remove_dir_all(w.project().join(".claude")).ok();
         std::fs::remove_dir_all(sub.join(".claude")).ok();
         why
@@ -252,7 +252,7 @@ fn claude_settings_that_bring_other_servers_are_found() {
     std::fs::create_dir_all(w.project().join(".git/worktrees/one")).unwrap();
     w.write("tree/.git", &format!("gitdir: {}\n", w.project().join(".git/worktrees/one").display()));
     w.write("project/.claude/agents/a.md", "---\nmcpServers: {}\n---");
-    assert!(servers_besides(&w.0.join("tree")).is_some(), "Claude Code reads the repository's agents in a worktree too");
+    assert!(servers_besides(&w.0.join("tree"), &BTreeMap::new()).is_some(), "Claude Code reads the repository's agents in a worktree too");
 }
 
 const MINE: &str = "[mcp_servers.mine]\ncommand = 'm'\nenv = { K = '1' }\n";
@@ -261,7 +261,7 @@ const MINE: &str = "[mcp_servers.mine]\ncommand = 'm'\nenv = { K = '1' }\n";
 fn codex_trusts_a_new_folder_for_the_thread_only_and_starts_no_waiting_server() {
     let w = World::new("codex");
     let trust = |level| BTreeMap::from([("/p".to_string(), level)]);
-    assert_eq!(w.codex(MINE, true), ForCodex { trust: trust("trusted"), servers: Entries::new() }, "Codex would write its trust down otherwise");
+    assert_eq!(w.codex(MINE, true), ForCodex { trust: trust("trusted"), servers: Entries::new(), plugins: BTreeMap::new() }, "Codex would write its trust down otherwise");
     assert_eq!(w.codex(MINE, false), ForCodex::default(), "it trusts nothing for a thread that only reads");
     w.write("project/.codex/config.toml", "[mcp_servers.a]\ncommand = 'x'\nargs = ['1']\n[mcp_servers.b]\ncommand = 'y'\n[mcp_servers.c]\nurl = 'https://c'\n[mcp_servers.d]\nargs = []\n");
     w.approve("b");

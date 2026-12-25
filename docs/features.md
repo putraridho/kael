@@ -62,7 +62,7 @@ not-yet-asserted proof).
 | `/review` | Review uncommitted changes for bugs | `review_runs_in_plan_mode_on_the_uncommitted_changes` |
 | `/recipe` | Recipes: saved sequences of steps | `recipe_lists_a_recipe_and_runs_one_turn_per_step` |
 | `/skill` | Skills | `skill_starts_lists_shows_and_completes_a_skill`, `skill_writes_and_runs_a_skill_on_one_screen` |
-| `/plugins` | Plugins of all four AIs | `plugins_lists_what_each_ai_has_and_opens_one` |
+| `/plugins` | Plugins of all four AIs | `plugins_lists_what_each_ai_has_and_opens_one`, `a_plugin_that_the_repo_turns_on_stays_off_until_a_yes` |
 | Custom commands | Run a prompt of your own as `/<name>` | `a_custom_command_runs_and_a_broken_one_says_why` |
 | `/hooks` | Hooks that run on tool calls | `hooks_stay_off_until_trusted_and_then_can_refuse_a_tool`, `a_projects_rules_for_codex_wait_for_a_yes` |
 | `/team` | The repo's shared team rules | `team_shows_the_shared_rules_and_caps_the_profile` |

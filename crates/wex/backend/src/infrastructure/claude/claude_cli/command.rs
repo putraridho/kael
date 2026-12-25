@@ -1,10 +1,13 @@
 //! The `claude` command line of one turn.
 
+use std::collections::BTreeMap;
+
 use tokio::process::Command;
 
 use super::{ClaudeBackend, SESSION_NOTE, SESSION_NOTE_ASKING, THINKING_ENV};
 use super::stream_input::sends_image_blocks;
 use crate::infrastructure::mcp_project_servers;
+use crate::infrastructure::plugin_hold::Holds;
 use crate::{Backend, TurnRequest};
 use kael_approval::domain::mode::Mode;
 
@@ -58,7 +61,8 @@ impl ClaudeBackend {
         if let Some(id) = &req.session_id {
             cmd.args(["--resume", id]);
         }
-        let project = mcp_project_servers::for_claude(&req.dir, &req.extra_dirs, req.trust_project_settings);
+        let plugins = Holds::of(&req.dir, &req.extra_dirs).claude;
+        let project = mcp_project_servers::for_claude(&req.dir, &req.extra_dirs, req.trust_project_settings, &plugins);
         let sources = setting_sources(kael_approval::infrastructure::claude_settings_file::claude_may_read_local(&kael_shared::infrastructure::system_host::SystemHost, &req.dir), req.trust_project_settings);
         cmd.args(["--setting-sources", sources, "--permission-mode", req.mode.claude_flag()]);
         let has_mcp = self.mcp_configs(req.mode).next().is_some();
@@ -69,7 +73,7 @@ impl ClaudeBackend {
             cmd.args(["--effort", effort.name()]);
         }
         let planning = req.mode == Mode::Plan;
-        if let Some(settings) = settings_arg(planning, &project.switched_off, self.show_thinking) {
+        if let Some(settings) = settings_arg(planning, &project.switched_off, &plugins, self.show_thinking) {
             cmd.args(["--settings", &settings]);
         }
         if self.asks_host(req.mode) || self.steering || sends_image_blocks(self.provider, req) {
@@ -111,20 +115,26 @@ impl ClaudeBackend {
 /// enable it, the person's server of that name still runs, and so does one of that name from
 /// `--mcp-config`, with the sign-in saved for it.
 ///
+/// `plugins` are switched by their ids: a word here goes before that of every settings file but
+/// an organization's. <https://code.claude.com/docs/en/plugins/loading.md>
+///
 /// `show_thinking` asks for a summary of the thinking, which newer models leave out otherwise.
 /// It costs nothing more and keeps the prompt cache, but the answer starts later, so it is sent
 /// only for a person who reads it. VERIFIED (2026-12-25, a local stand-in for the API): with it,
 /// `-p` asks for the summary in 2.1.339 to 2.1.358 and does not in 2.1.150 to 2.1.337, of which
 /// 2.1.332 to 2.1.337 then leave out Claude's progress notes too. The hidden `--thinking-display`
 /// flag works in all of those, but a `claude` that does not know a flag stops there.
-pub(super) fn settings_arg(planning: bool, switched_off: &[String], show_thinking: bool) -> Option<String> {
-    if switched_off.is_empty() && !show_thinking {
+pub(super) fn settings_arg(planning: bool, switched_off: &[String], plugins: &BTreeMap<String, bool>, show_thinking: bool) -> Option<String> {
+    if switched_off.is_empty() && plugins.is_empty() && !show_thinking {
         return planning.then(|| PLAN_SETTINGS.to_string());
     }
     let base = if planning { PLAN_SETTINGS } else { "{}" };
     let mut settings: serde_json::Value = serde_json::from_str(base).unwrap_or_default();
     if !switched_off.is_empty() {
         settings["disabledMcpjsonServers"] = switched_off.into();
+    }
+    if !plugins.is_empty() {
+        settings["enabledPlugins"] = serde_json::json!(plugins);
     }
     if show_thinking {
         settings["showThinkingSummaries"] = true.into();

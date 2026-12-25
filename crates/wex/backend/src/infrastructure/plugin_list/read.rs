@@ -8,18 +8,20 @@ use kael_approval::application::extension_hooks::trust::project_settings_trusted
 use kael_approval::application::extension_market::listing::{self, State as PackState};
 use kael_approval::application::extensions::Places;
 use kael_approval::infrastructure::claude_settings_file::local_settings_trusted;
+use kael_shared::infrastructure::project_folders::in_main_repository;
 use kael_shared::infrastructure::system_host::SystemHost;
 use serde_json::Value;
 
 use super::parts::{self, Manifest};
-use super::{Files, Held, Hook, Listed, Pack, Parts, State};
+use super::yes::{Answer, For, Yeses};
+use super::{CodexHook, Files, Held, Hook, Listed, Pack, Parts, State, Waits, Why};
 use crate::infrastructure::mcp_change::files::{own_file, same_file};
 use crate::infrastructure::mcp_discovery::settings_files;
 use crate::infrastructure::mcp_list::{shown_file, Place, Provider};
-use crate::infrastructure::mcp_project_servers::{claude_home, folders_of_the_repository, real_dir, settings};
+use crate::infrastructure::mcp_project_servers::{claude_home, folders_of_the_repository, plugins_of_the_project, real_dir, settings};
 
 const GONE: &str = "its files are missing: install it again";
-const TRUST: &str = "this project's settings turn it on: /hooks shows them, and /hooks trust lets them count";
+const NOT_HERE: &str = "this project turns it on, but you haven't installed it";
 /// The most plugins of one folder that are looked at.
 const MOST: usize = 200;
 /// How long the files of plugins are read: the screen waits for them, and a repository can bring
@@ -49,22 +51,167 @@ pub struct Sources {
     /// ones are theirs.
     pub shared_counts: bool,
     pub local_counts: bool,
+    /// The plugins that they said yes to.
+    pub yeses: Yeses,
 }
 
 impl Sources {
     pub fn of_the_person(dir: &Path, home: Option<&Path>) -> Self {
         let folder = |provider| own_file(provider)?.parent().map(Path::to_path_buf);
         let [shared, local] = settings_files(dir);
+        let user = Places::from_env(dir).user;
         Self {
+            yeses: Yeses::of(user.as_deref(), dir),
             dir: dir.into(),
             home: home.map(Path::to_path_buf),
             claude: claude_home(),
             codex: folder(Provider::Codex),
             grok: folder(Provider::Grok),
-            kael: Places::from_env(dir).user,
+            kael: user,
             shared_counts: shared.exists() && project_settings_trusted(dir),
             local_counts: local.exists() && local_settings_trusted(&SystemHost, dir),
         }
+    }
+
+    /// The plugins that the project turns on for Claude Code while the person doesn't have them
+    /// on: a yes to the project's settings is none to these.
+    pub(in crate::infrastructure) fn claudes_of_the_project(&self) -> Vec<String> {
+        let own = self.claude.as_ref().map(|home| home.join("settings.json"));
+        let read = |file: &Path, own| switches(&settings(file, own).ok().flatten().unwrap_or_default());
+        let mut asked = Switched::of(self, own.as_deref().map(|file| read(file, true)).unwrap_or_default(), |file| read(file, false)).asked;
+        let own = self.own_in_skills();
+        asked.extend(self.skills_of_the_project().iter().flat_map(|skills| in_skills(skills)).map(|(id, _)| id).filter(|id| !own.contains(id)));
+        asked
+    }
+
+    /// The project's folder of Claude Code's skills, unless that is the person's own. A plugin
+    /// among them is loaded, and one of the person's own of that name goes before it.
+    /// <https://code.claude.com/docs/en/plugins/loading.md>
+    fn skills_of_the_project(&self) -> Option<PathBuf> {
+        let skills = self.dir.join(".claude/skills");
+        let own = self.claude.as_ref().map(|home| home.join("skills"));
+        Some(skills).filter(|skills| !own.is_some_and(|own| same_file(&own, skills)))
+    }
+
+    fn own_in_skills(&self) -> Vec<String> {
+        self.claude.iter().flat_map(|home| in_skills(&home.join("skills"))).map(|(id, _)| id).collect()
+    }
+
+    /// Those that the folders `added` to a turn turn on while the person doesn't have them on.
+    pub(in crate::infrastructure) fn claudes_of(&self, added: &[PathBuf]) -> Vec<String> {
+        if added.is_empty() {
+            return Vec::new();
+        }
+        let read = |file: &Path, own| switches(&settings(file, own).ok().flatten().unwrap_or_default());
+        let own = self.claude.as_ref().map(|home| read(&home.join("settings.json"), true)).unwrap_or_default();
+        let on = added.iter().flat_map(|folder| settings_files(folder)).flat_map(|file| read(&file, false));
+        on.filter(|(id, on)| *on && own.get(id) != Some(&true)).map(|(id, _)| id).collect()
+    }
+
+    /// Those of Codex, see [`Sources::claudes_of_the_project`].
+    pub(in crate::infrastructure) fn codexs_of_the_project(&self) -> Vec<String> {
+        let own = self.codex.as_ref().and_then(|home| settings(&home.join("config.toml"), true).ok().flatten()).unwrap_or_default();
+        self.codexs_besides(&own)
+    }
+
+    fn codexs_besides(&self, own: &Value) -> Vec<String> {
+        let is_on = |id: &String| own["plugins"].get(id).is_some_and(|entry| entry["enabled"] != false);
+        plugins_of_the_project(&self.dir, self.codex.as_deref()).into_iter().filter(|(id, on)| *on && !is_on(id)).map(|(id, _)| id).collect()
+    }
+
+    /// How a yes stands that this copy needs, if it needs one: one that a project turns on
+    /// always does, and another once there was a yes to something else.
+    fn needs(&self, provider: Provider, id: &str, for_project: bool, files: Option<&Files>) -> Option<Why> {
+        let given_for = if for_project { For::ThisProject } else { For::Everywhere };
+        match self.yeses.answer(given_for, provider, id, files) {
+            Answer::Yes => None,
+            Answer::Changed => Some(Why::Changed),
+            Answer::Never => for_project.then_some(Why::Project),
+        }
+    }
+
+    /// `on` once the person has said the yes that it takes, if it takes one.
+    fn stands(&self, provider: Provider, id: &str, of_project: Option<Of>, files: Option<&Files>, on: State) -> Stands {
+        let why = self.needs(provider, id, of_project.is_some(), files);
+        let Some(why) = why else { return (on, None) };
+        let given_for = if of_project.is_some() { For::ThisProject } else { For::Everywhere };
+        let yes = self.yeses.to(given_for, provider, id, files);
+        let state = match () {
+            () if files.is_none() => State::Broken(if of_project.is_some() { NOT_HERE } else { GONE }.into()),
+            () if of_project == Some(Of::TurnedOff) => State::Off,
+            () => State::NeedsYes(reason(why, yes.is_some())),
+        };
+        (state, Some(Waits { why, yes, hooks: Vec::new() }))
+    }
+}
+
+/// A plugin that lies among the skills of Claude Code, and its id.
+fn is_plugin(folder: &Path) -> bool {
+    folder.join(".claude-plugin/plugin.json").is_file()
+}
+
+fn id_in_skills(manifest: &Manifest, folder: &Path) -> String {
+    format!("{}@skills-dir", manifest.name_in(folder))
+}
+
+/// The plugins in a folder of Claude Code's skills, with their ids.
+pub(in crate::infrastructure) fn in_skills(skills: &Path) -> Vec<(String, PathBuf)> {
+    let folders = std::fs::read_dir(skills).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|folder| is_plugin(folder));
+    folders.map(|folder| (id_in_skills(&Manifest::of(&folder, Provider::Claude), &folder), folder)).collect()
+}
+
+/// Of a plugin that the project turns on: whether the person turned it off themselves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Of {
+    NotTheirs,
+    TurnedOff,
+}
+
+type Stands = (State, Option<Waits>);
+
+fn reason(why: Why, can_say_yes: bool) -> String {
+    let why = match why {
+        Why::Project => "this project turns it on, so it stays off until you say yes",
+        Why::Changed => "what it runs changed since your yes, so it is off again",
+        Why::Hooks => "Codex runs its hooks once you say yes",
+        Why::Unheld => "Antigravity runs it in this project without asking, and Kael can't hold it back",
+    };
+    if can_say_yes { why.into() } else { format!("{why}. Kael can't read all that it runs, so it can't ask you") }
+}
+
+/// The plugins that Claude Code's settings files switch.
+struct Switched {
+    /// Those of the person, with the project's local ones that are theirs, and those of the
+    /// shared ones that they let count.
+    on: Switches,
+    /// Those that a file of the project turns on while the person doesn't have them on.
+    asked: Vec<String>,
+}
+
+impl Switched {
+    /// The shared file counts in every folder of the repository, the nearest last, and for a
+    /// worktree in the repository that it belongs to: which of them Claude Code reads is up to it.
+    fn of(from: &Sources, own: Switches, mut read: impl FnMut(&Path) -> Switches) -> Self {
+        let persons = from.claude.as_ref().map(|home| home.join("settings.json"));
+        let mut read = |file: &Path| if persons.as_ref().is_some_and(|own| same_file(file, own)) { Switches::new() } else { read(file) };
+        let main = in_main_repository(&real_dir(&from.dir));
+        let mut shared = Switches::new();
+        for folder in main.into_iter().chain(folders_of_the_repository(&from.dir).into_iter().rev()) {
+            let [file, _] = settings_files(&folder);
+            shared.extend(read(&file));
+        }
+        let [_, local] = settings_files(&from.dir);
+        let local = read(&local);
+        let (theirs, local) = if from.local_counts { (local, Switches::new()) } else { (Switches::new(), local) };
+        let mut mine = own;
+        mine.extend(theirs.clone());
+        let mut asked: Vec<String> = shared.iter().chain(&local).filter(|(id, on)| **on && mine.get(*id) != Some(&true) && !theirs.contains_key(*id)).map(|(id, _)| id.clone()).collect();
+        asked.sort();
+        asked.dedup();
+        if from.shared_counts {
+            mine.extend(shared.into_iter().filter(|(id, on)| !on && !theirs.contains_key(id)));
+        }
+        Self { on: mine, asked }
     }
 }
 
@@ -197,7 +344,7 @@ impl Reading<'_> {
     /// Put `found` in its row: that of the other providers' plugin with its name, from the same
     /// marketplace where there are two. `state` is how it stands, given what it holds, unless its
     /// files are gone.
-    fn add(&mut self, found: Found, through_claude: bool, state: impl FnOnce(&Parts) -> State) {
+    fn add(&mut self, found: Found, through_claude: bool, stands: impl FnOnce(Option<&Files>) -> Stands) {
         let folder = found.folder.filter(|folder| folder.is_dir());
         let manifest = found.manifest.or_else(|| self.manifest(folder.as_deref()?, found.provider)).unwrap_or_default();
         let files = folder.map(|folder| {
@@ -208,13 +355,14 @@ impl Reading<'_> {
             };
             Files { parts, folder }
         });
-        let state = match state(files.as_ref().map_or(&Parts::default(), |files| &files.parts)) {
-            State::On | State::Installed if files.is_none() => State::Broken(GONE.into()),
-            state => state,
+        let (state, waits) = match stands(files.as_ref()) {
+            (State::On | State::Installed, _) if files.is_none() => (State::Broken(GONE.into()), None),
+            stands => stands,
         };
         let held = Held {
             provider: found.provider,
             state,
+            waits,
             version: if matches!(found.version.as_str(), "" | "unknown" | "local") { manifest.version.clone() } else { found.version },
             without: files.as_ref().map(|files| without(found.provider, files, &manifest)).unwrap_or_default(),
             id: found.id,
@@ -245,23 +393,15 @@ impl Reading<'_> {
         let Some(home) = self.from.claude.clone() else { return Vec::new() };
         let readable = self.readable(&home.join("settings.json"), true);
         let own = switches(readable.as_ref().unwrap_or(&Value::Null));
-        let (mut on, mut asked) = (own.clone(), Switches::new());
-        for (file, counts) in settings_files(&self.from.dir).into_iter().zip([self.from.shared_counts, self.from.local_counts]) {
-            if same_file(&file, &home.join("settings.json")) {
-                continue;
-            }
-            let theirs = switches(&self.settings(&file, false));
-            asked.extend(theirs.clone());
-            if counts {
-                on.extend(theirs);
-            }
-        }
+        let from = self.from;
+        let Switched { on, asked } = Switched::of(from, own.clone(), |file| switches(&self.settings(file, false)));
         let is = |switches: &Switches, id: &str| switches.get(id) == Some(&true);
         let stands = |switches: &Switches, id: &str| if readable.is_none() && !switches.contains_key(id) { State::Installed } else { if_on(is(switches, id)) };
+        let of_project = |id: &str| asked.iter().any(|asked| asked == id).then(|| if own.get(id) == Some(&false) { Of::TurnedOff } else { Of::NotTheirs });
         let mut installed = Vec::new();
         let list = self.settings(&home.join("plugins/installed_plugins.json"), true);
         for (id, installs) in list["plugins"].as_object().into_iter().flatten() {
-            let of_the_dir = |install: &&Value| install["projectPath"].as_str().is_none_or(|path| real_dir(Path::new(path)) == real_dir(&self.from.dir));
+            let of_the_dir = |install: &&Value| install["projectPath"].as_str().is_none_or(|path| real_dir(Path::new(path)) == real_dir(&from.dir));
             for install in installs.as_array().into_iter().flatten().filter(of_the_dir) {
                 let found = Found {
                     provider: Provider::Claude,
@@ -272,20 +412,32 @@ impl Reading<'_> {
                     from: market(id),
                     manifest: None,
                 };
-                let state = if !is(&on, id) && is(&asked, id) { State::NeedsYes(TRUST.into()) } else { stands(&on, id) };
-                self.add(found.clone(), false, |_| state);
+                self.add(found.clone(), false, |files| match (stands(&on, id), of_project(id)) {
+                    (State::Off, None) => (State::Off, None),
+                    (_, Some(of)) => from.stands(Provider::Claude, id, Some(of), files, State::On),
+                    (on, None) => from.stands(Provider::Claude, id, None, files, on),
+                });
                 installed.push(Installed { found, on: stands(&own, id) });
             }
         }
-        for (id, _) in asked.iter().filter(|(id, on)| **on && installed.iter().all(|known| known.found.id != **id)) {
-            let state = if is(&on, id) { State::Broken("this project turns it on, but you haven't installed it".into()) } else { State::NeedsYes(TRUST.into()) };
-            self.add(Found { provider: Provider::Claude, place: Place::Project, id: id.clone(), folder: None, version: String::new(), from: market(id), manifest: None }, false, |_| state);
+        for id in asked.iter().filter(|id| installed.iter().all(|known| known.found.id != **id)) {
+            self.add(Found { provider: Provider::Claude, place: Place::Project, id: id.clone(), folder: None, version: String::new(), from: market(id), manifest: None }, false, |_| (State::Broken(NOT_HERE.into()), None));
         }
-        for folder in self.folders(&home.join("skills")).into_iter().filter(|folder| folder.join(".claude-plugin/plugin.json").is_file()) {
+        for folder in self.folders(&home.join("skills")).into_iter().filter(|folder| is_plugin(folder)) {
             let Some(manifest) = self.manifest(&folder, Provider::Claude) else { break };
-            let id = format!("{}@skills-dir", manifest.name_in(&folder));
+            let id = id_in_skills(&manifest, &folder);
             let state = if readable.is_none() && !on.contains_key(&id) { State::Installed } else { if_on(on.get(&id).copied().unwrap_or(!manifest.starts_off)) };
-            self.add(Found::at(Provider::Claude, Place::Everywhere, id, folder, manifest), false, |_| state);
+            self.add(Found::at(Provider::Claude, Place::Everywhere, id.clone(), folder, manifest), false, |files| if state == State::Off { (state, None) } else { from.stands(Provider::Claude, &id, None, files, state) });
+        }
+        let mine = from.own_in_skills();
+        for folder in from.skills_of_the_project().map(|skills| self.folders(&skills)).unwrap_or_default().into_iter().filter(|folder| is_plugin(folder)) {
+            let Some(manifest) = self.manifest(&folder, Provider::Claude) else { break };
+            let id = id_in_skills(&manifest, &folder);
+            if mine.contains(&id) {
+                continue;
+            }
+            let of = if own.get(&id) == Some(&false) || manifest.starts_off { Of::TurnedOff } else { Of::NotTheirs };
+            self.add(Found::at(Provider::Claude, Place::Project, id.clone(), folder, manifest), false, |files| from.stands(Provider::Claude, &id, Some(of), files, State::On));
         }
         installed
     }
@@ -296,16 +448,35 @@ impl Reading<'_> {
         let Some(home) = self.from.codex.clone() else { return };
         let config = self.settings(&home.join("config.toml"), true);
         let approved: Vec<&String> = config["hooks"]["state"].as_object().into_iter().flatten().filter(|(_, state)| state["trusted_hash"].is_string()).map(|(hook, _)| hook).collect();
-        for (id, entry) in config["plugins"].as_object().into_iter().flatten() {
-            let from = market(id);
-            let versions = from.as_ref().map(|market| self.folders(&home.join("plugins/cache").join(market).join(named(id).0))).unwrap_or_default();
+        let from = self.from;
+        let own: Switches = config["plugins"].as_object().into_iter().flatten().map(|(id, entry)| (id.clone(), entry["enabled"] != false)).collect();
+        let asked = from.codexs_besides(&config);
+        for id in own.keys().chain(asked.iter().filter(|id| !own.contains_key(*id))) {
+            let of_project = asked.contains(id).then(|| if own.contains_key(id) { Of::TurnedOff } else { Of::NotTheirs });
+            let market = market(id);
+            let versions = market.as_ref().map(|market| self.folders(&home.join("plugins/cache").join(market).join(named(id).0))).unwrap_or_default();
             let folder = versions.into_iter().max_by_key(|version| numbers(version));
-            let found = Found { provider: Provider::Codex, place: Place::Everywhere, id: id.clone(), version: folder.as_deref().map(file_name).unwrap_or_default(), folder, from, manifest: None };
-            let is_approved = |hook: &Hook| hook_key(hook).is_none_or(|key| approved.iter().any(|known| known.strip_prefix(id.as_str()) == Some(&key)));
-            self.add(found, false, |holds| match () {
-                () if entry["enabled"] == false => State::Off,
-                () if holds.hooks.iter().all(is_approved) => if holds.unread.is_empty() { State::On } else { State::Installed },
-                () => State::NeedsYes("Codex runs its hooks once you say yes to them there: open codex, then /hooks".into()),
+            let place = if own.contains_key(id) { Place::Everywhere } else { Place::Project };
+            let found = Found { provider: Provider::Codex, place, id: id.clone(), version: folder.as_deref().map(file_name).unwrap_or_default(), folder, from: market, manifest: None };
+            let waiting = |holds: &Parts| -> Vec<CodexHook> {
+                let named = holds.hooks.iter().filter_map(|hook| Some(CodexHook { key: format!("{id}{}", hook_key(hook)?), command: hook.entry["command"].as_str()?.into() }));
+                named.filter(|hook| !approved.contains(&&hook.key)).collect()
+            };
+            self.add(found, false, |files| {
+                if of_project.is_none() && own.get(id) != Some(&true) {
+                    return (State::Off, None);
+                }
+                let hooks = files.map(|files| waiting(&files.parts)).unwrap_or_default();
+                let on = if files.is_some_and(|files| files.parts.unread.is_empty()) { State::On } else { State::Installed };
+                match from.stands(Provider::Codex, id, of_project, files, on) {
+                    (state, Some(waits)) => (state, Some(Waits { hooks, ..waits })),
+                    (State::On | State::Installed, None) if !hooks.is_empty() => {
+                        let given_for = if of_project.is_some() { For::ThisProject } else { For::Everywhere };
+                        let yes = from.yeses.to(given_for, Provider::Codex, id, files);
+                        (State::NeedsYes(reason(Why::Hooks, yes.is_some())), Some(Waits { why: Why::Hooks, yes, hooks }))
+                    }
+                    stands => stands,
+                }
             });
         }
     }
@@ -318,8 +489,15 @@ impl Reading<'_> {
         for (at, place) in theirs.into_iter().chain([projects]) {
             for folder in self.folders(&at).into_iter().filter(|folder| ["plugin.json", ".antigravity-plugin/plugin.json"].iter().any(|file| folder.join(file).is_file())) {
                 let Some(manifest) = self.manifest(&folder, Provider::Antigravity) else { break };
-                let state = if manifest.starts_off { State::Off } else { State::Installed };
-                self.add(Found::at(Provider::Antigravity, place, file_name(&folder), folder, manifest), false, |_| state);
+                let (id, starts_off, from) = (file_name(&folder), manifest.starts_off, self.from);
+                self.add(Found::at(Provider::Antigravity, place, id.clone(), folder, manifest), false, |files| {
+                    if starts_off {
+                        return (State::Off, None);
+                    }
+                    let is_unseen = place == Place::Project && from.needs(Provider::Antigravity, &id, true, files).is_some();
+                    let waits = is_unseen.then(|| Waits { why: Why::Unheld, yes: from.yeses.to(For::ThisProject, Provider::Antigravity, &id, files), hooks: Vec::new() });
+                    (State::Installed, waits)
+                });
             }
         }
     }
@@ -361,7 +539,7 @@ impl Reading<'_> {
             if !names.contains(&found.id) {
                 names.push(found.id.clone());
                 let state = if unknown { State::Installed } else { if_on(is_on(&found.id, false)) };
-                self.add(found, false, |_| state);
+                self.add(found, false, |_| (state, None));
             }
         }
         let persons: Vec<PathBuf> = std::iter::once(home).chain(self.from.claude.clone()).map(|home| home.join("plugins")).collect();
@@ -373,13 +551,14 @@ impl Reading<'_> {
                 let Some(manifest) = self.manifest(&folder, Provider::Grok) else { break };
                 let id = manifest.name_in(&folder);
                 let state = if is_on(&id, turns_on(&id)) { State::NeedsYes("Grok uses it only in a folder that you trust in Grok".into()) } else { State::Off };
-                self.add(Found::at(Provider::Grok, Place::Project, id, folder, manifest), false, |_| state);
+                self.add(Found::at(Provider::Grok, Place::Project, id, folder, manifest), false, |_| (state, None));
             }
         }
         for claudes in claudes.into_iter().filter(|claudes| !names.iter().any(|name| *name == named(&claudes.found.id).0)) {
             let name = named(&claudes.found.id).0;
             let state = if unknown || claudes.on == State::Installed && is_on(name, true) { State::Installed } else { if_on(is_on(name, claudes.on == State::On)) };
-            self.add(Found { provider: Provider::Grok, ..claudes.found }, true, |_| state);
+            let (id, from) = (claudes.found.id.clone(), self.from);
+            self.add(Found { provider: Provider::Grok, ..claudes.found }, true, |files| if state == State::Off { (state, None) } else { from.stands(Provider::Claude, &id, None, files, state) });
         }
     }
 

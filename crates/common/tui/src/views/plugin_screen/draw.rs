@@ -4,7 +4,7 @@ use std::borrow::Cow;
 
 use kael_approval::domain::visible_text::visible;
 use kael_backend::infrastructure::mcp_list::{Place, Provider};
-use kael_backend::infrastructure::plugin_list::{Files, Held, Listed, Parts as Holds, State};
+use kael_backend::infrastructure::plugin_list::{Files, Held, Listed, Parts as Holds, State, Why};
 
 use serde_json::Value;
 
@@ -246,14 +246,34 @@ fn opened(screen: &PluginScreen, plugin: &Listed, width: usize, height: usize, l
         *kept = Some((width, card(&screen.shelf, plugin, width, lk)));
     }
     let rows = kept.as_ref().map(|(_, rows)| rows.as_slice()).unwrap_or_default();
-    let room = height.saturating_sub(head.len() + 3).max(1);
+    let said = said(screen, width, lk);
+    let room = height.saturating_sub(head.len() + 3 + said.len()).max(1);
     let from = screen.scroll.get().min(rows.len().saturating_sub(room));
     screen.scroll.set(from);
     let to = (from + room).min(rows.len());
     let cut = rows.len() > room;
-    let foot = vec![if cut { lk.faint(&format!("{}–{to} of {}", from + 1, rows.len())) } else { String::new() }];
-    let hints: &[(&str, &str)] = if cut { &[("esc", "back"), ("↑↓", "scroll")] } else { &[("esc", "back")] };
-    Parts { head, body: rows[from..to].to_vec(), foot, keys: keys(hints, width, lk), ..Parts::default() }
+    screen.read.set(screen.read.get() || to == rows.len());
+    let takes = screen.takes_a_yes();
+    let place = format!("{}–{to} of {}", from + 1, rows.len());
+    let first = match () {
+        () if !cut => String::new(),
+        () if takes && !screen.read.get() => lk.decide(&truncate_to_width(&format!("{place} · read on to say yes"), width)),
+        () => lk.faint(&place),
+    };
+    let mut hints = vec![("esc", "back")];
+    hints.extend((takes && screen.read.get()).then_some(("y", "say yes")));
+    hints.extend(cut.then_some(("↑↓", "scroll")));
+    Parts { head, body: rows[from..to].to_vec(), foot: std::iter::once(first).chain(said).collect(), keys: keys(&hints, width, lk), ..Parts::default() }
+}
+
+/// What came of the person's yes.
+fn said(screen: &PluginScreen, width: usize, lk: &Look) -> Vec<String> {
+    match &screen.said {
+        _ if screen.asked.is_some() => vec![lk.faint("Keeping your yes…")],
+        Some(Ok(line)) => wrapped(&visible(line), width, |l| lk.ink(l)),
+        Some(Err(why)) => wrapped(&visible(&format!("✗ {why}")), width, |l| lk.alert(l)),
+        None => Vec::new(),
+    }
 }
 
 /// The page of a plugin as text.
@@ -324,9 +344,12 @@ fn stand(provider: Provider, held: Option<&Held>, width: usize, lk: &Look) -> Ve
     let who = pad_to_width(provider.name(), WHO);
     let Some(held) = held else { return vec![lk.faint(&format!("– {who}doesn't have it"))] };
     let (mark, role) = mark(held);
-    let why = match &held.state {
-        State::NeedsYes(why) | State::Broken(why) => Some(why),
-        State::On | State::Installed | State::Off => None,
+    let why = match (&held.state, held.waits.as_ref().map(|waits| waits.why)) {
+        (State::NeedsYes(why) | State::Broken(why), _) => Some(why.as_str()),
+        (State::Off, Some(Why::Project)) => Some("this project turns it on, but you turned it off: a yes turns it on here"),
+        (State::Off, Some(Why::Changed)) => Some("what it runs changed since your yes"),
+        (_, Some(Why::Unheld)) => Some("Antigravity runs it in this project without asking, and Kael can't hold it back: a yes only says that you know"),
+        _ => None,
     };
     let from = match &held.from {
         _ if held.through_claude => " · uses Claude's".to_string(),
@@ -341,7 +364,7 @@ fn stand(provider: Provider, held: Option<&Held>, width: usize, lk: &Look) -> Ve
     let mut rows = vec![format!("{} {}{}{}", lk.paint(role, mark), lk.ink(&who), lk.paint(role, word), lk.secondary(first))];
     rows.extend(details.iter().skip(1).map(|row| format!("{indent}{}", lk.secondary(row))));
     let left = format!("{} leaves out: {}", caps_first(provider.name()), held.without.join(", "));
-    let under = why.map(|why| caps_first(why)).into_iter().chain((!held.without.is_empty()).then_some(left));
+    let under = why.map(caps_first).into_iter().chain((!held.without.is_empty()).then_some(left));
     rows.extend(under.flat_map(|text| wrapped(&text, width.saturating_sub(WHO + 2), |l| format!("{indent}{}", lk.secondary(l)))));
     rows
 }
@@ -361,6 +384,11 @@ fn hook_runs(entry: &Value) -> Vec<(&'static str, String)> {
         first.1 = command.into();
     }
     lines
+}
+
+/// A kind of program in the width of a page's first column.
+fn short(kind: &str) -> &str {
+    if kind == "language servers" { "languages" } else { kind }
 }
 
 /// What a plugin holds, a kind to a row, with all that its servers and hooks run.
@@ -384,8 +412,16 @@ fn brings(holds: &Holds, width: usize, lk: &Look) -> Vec<String> {
             lines.for_each(|line| put("", &format!("  {line}")));
         }
     }
-    if !holds.others.is_empty() {
-        put("also", &holds.others.iter().map(|other| other.kind).collect::<Vec<_>>().join(", "));
+    let mut kind = "";
+    for program in &holds.programs {
+        let lines: Vec<String> = hook_runs(&program.entry).into_iter().filter(|(what, text)| *what != "and" || !text.starts_with("name = ")).map(|(what, text)| if matches!(what, "runs" | "and" | "holds") { text } else { format!("{what} {text}") }).collect();
+        put(if kind == program.kind { "" } else { short(program.kind) }, &format!("{}: {}", program.name, lines.first().map_or("", String::as_str)));
+        lines.iter().skip(1).for_each(|line| put("", &format!("  {line}")));
+        kind = program.kind;
+    }
+    let others: Vec<&str> = holds.others.iter().map(|other| other.kind).filter(|kind| holds.programs.iter().all(|program| program.kind != *kind)).collect();
+    if !others.is_empty() {
+        put("also", &others.join(", "));
     }
     if !holds.unread.is_empty() {
         rows.extend(wrapped(&format!("✗ Kael can't read {}, so there may be more.", visible(&holds.unread.join(", "))), width, |l| lk.alert(l)));

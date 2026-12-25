@@ -26,6 +26,7 @@ pub(super) use files::{own_text, settings, settings_text};
 pub use codex_rules::CodexRules;
 pub(super) use for_claude::{claude_home, own_config_file as claude_config_file, scopes_of as claude_scopes};
 pub use for_claude::{for_claude, ForClaude};
+pub(super) use for_codex::plugins_of_the_project;
 pub use for_codex::{for_codex, writable_roots, ForCodex, WritableRoots};
 
 /// The file a project server is written in, which decides who reads it.
@@ -126,7 +127,7 @@ fn key_of(folder: &Path, file: &str, name: &str) -> Option<String> {
 
 /// `value` as JSON with every object's keys in order, so that the same entry reads the same
 /// whatever order a file has it in and a build keeps.
-fn sorted(value: &Value) -> String {
+pub(super) fn sorted(value: &Value) -> String {
     match value {
         Value::Object(map) => {
             let keys: BTreeMap<&String, &Value> = map.iter().collect();
@@ -330,7 +331,7 @@ pub(super) fn user_dir(dir: &Path) -> Option<PathBuf> {
 pub fn read(dir: &Path, added: &[PathBuf]) -> ProjectServers {
     let mut found = read_by(user_dir(dir).as_deref(), dir);
     let reads_settings = kael_approval::application::extension_hooks::trust::project_settings_trusted(dir);
-    if let Some(out) = for_claude::left_out(&found, &files::real(dir), added, reads_settings) {
+    if let Some(out) = for_claude::left_out(&found, &files::real(dir), added, reads_settings, &super::plugin_hold::Holds::of(dir, added).claude) {
         found.kept_out.insert(ProjectFile::Shared, out);
     }
     found
@@ -361,7 +362,8 @@ pub fn outside(dir: &Path) -> Option<PathBuf> {
 /// kept from.
 pub fn claude_may_list(dir: &Path) -> bool {
     use kael_approval::infrastructure::claude_settings_file::local_settings_trusted;
-    read(dir, &[]).settled_for(ProjectFile::Shared) && for_claude::servers_besides(&files::real(dir)).is_none() && local_settings_trusted(&kael_shared::infrastructure::system_host::SystemHost, dir)
+    let holds = super::plugin_hold::Holds::of(dir, &[]);
+    read(dir, &[]).settled_for(ProjectFile::Shared) && !holds.holds_back_from_claude() && for_claude::servers_besides(&files::real(dir), &Default::default()).is_none() && local_settings_trusted(&kael_shared::infrastructure::system_host::SystemHost, dir)
 }
 
 /// Names a project's server never gets: Kael attaches its own servers under them, and lets some

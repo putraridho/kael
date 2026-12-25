@@ -12,11 +12,14 @@ use kael_approval::infrastructure::claude_settings_file::{new_settings, trust_se
 use kael_shared::infrastructure::system_host::SystemHost;
 use crate::render::extension_view as view;
 use crate::repl::skill_host::Skills;
-use crate::views::plugin_screen::{PluginScreen, Shelf};
+use crate::repl::plugin_host::Plugins;
+use crate::views::plugin_screen::PluginScreen;
 use crate::views::skill_screen::{Door, Leave, SkillScreen};
 use crate::render::look::{menu_top, Look};
 use kael_backend::infrastructure::mcp_project_servers::{self, CodexRules};
-use kael_backend::infrastructure::{plugin_list, skills_registry};
+use kael_approval::domain::visible_text::visible;
+use kael_backend::infrastructure::plugin_list::Listed;
+use kael_backend::infrastructure::skills_registry;
 use kael_approval::application::extensions::{ExtCmd, Places};
 use crate::app::layered_settings as layers;
 use kael_approval::domain::profile::Profile;
@@ -148,14 +151,7 @@ impl Repl {
         let (lk, width) = (Look::new(style), self.console.width());
         let places = self.ext_places();
         match cmd {
-            ExtCmd::Plugins(words) => {
-                let shelf = self.plugins();
-                if self.console.full_screen() {
-                    self.console.view(PluginScreen::open(shelf, &words));
-                } else {
-                    self.page_out(&shelf.text(&words, width, &lk));
-                }
-            }
+            ExtCmd::Plugins(words) => self.plugins(&words),
             ExtCmd::Recipes => self.page_out(&view::recipes_text(&Library::discover(&places, &crate::render::taken_names()), style, width)),
             ExtCmd::RunRecipe { name, args } => {
                 let lib = Library::discover(&places, &crate::render::taken_names());
@@ -214,14 +210,34 @@ impl Repl {
         Flow::Continue
     }
 
-    /// The plugins of every AI, as their files are now, and a command of the person's own that lost
-    /// its name to this screen.
-    fn plugins(&self) -> Shelf {
-        let read = plugin_list::read(&plugin_list::Sources::of_the_person(self.engine.dir(), self.home.as_deref().map(std::path::Path::new)));
-        let lib = Library::discover(&self.ext_places(), &crate::render::taken_names());
-        let shadowed = ["plugin", "plugins"].into_iter().filter_map(|name| lib.problem_of(name)).map(str::to_string);
-        let notes = read.unread.iter().map(|why| format!("{why}, so Kael can't tell all of what is installed and on")).chain(shadowed).collect();
-        Shelf::new(read.plugins, notes, super::mcp_host::installed)
+    /// `/plugins [name or words]`, and `/plugins approve <name>` where there is no full screen to
+    /// say yes on: nothing that was not printed as it is now gets one.
+    fn plugins(&mut self, words: &str) {
+        let host = Plugins { dir: self.engine.dir().to_path_buf(), home: self.home.as_deref().map(std::path::PathBuf::from) };
+        let shelf = host.shelf();
+        let wanted = words.strip_prefix("approve ").map(str::trim);
+        if self.console.full_screen() {
+            self.console.view(PluginScreen::open(shelf, wanted.unwrap_or(words)).with(Box::new(host)));
+            return self.project_servers_settled();
+        }
+        let (lk, width) = (Look::new(self.out_style()), self.console.width());
+        let mut page = shelf.text(wanted.unwrap_or(words), width, &lk);
+        let Some(name) = wanted else { return self.page_out(&page) };
+        let waiting: Vec<&Listed> = shelf.plugins.iter().filter(|plugin| plugin.name.eq_ignore_ascii_case(name) && plugin.can_have_a_yes()).collect();
+        let versions: Vec<String> = waiting.iter().flat_map(|plugin| &plugin.held).filter_map(|held| Some(held.waits.as_ref()?.yes.as_ref()?.version())).collect();
+        if waiting.is_empty() {
+            return self.console.out(&failed(&format!("no plugin called {} waits for your yes", visible(name)), &lk));
+        }
+        if !versions.iter().all(|version| self.project_servers.shown.contains(version)) {
+            self.project_servers.shown.extend(versions);
+            page.push_str(&format!("\n{}", lk.faint(&format!("Not on yet: this is what you would say yes to. If you trust it, enter the same line again: /plugins approve {}", visible(name)))));
+            return self.page_out(&page);
+        }
+        for plugin in waiting {
+            let line = host.keep(plugin).unwrap_or_else(|why| failed(&why, &lk));
+            self.console.out(&line);
+        }
+        self.project_servers_settled();
     }
 
     /// `/skill` on the full screen, opened at `door`: everything about skills happens there. It

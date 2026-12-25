@@ -16,12 +16,14 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use tokio::process::Command;
 
+use crate::infrastructure::plugin_hold::Holds;
 use crate::infrastructure::protocol::acp::{Acp, Agent};
 use crate::{Backend, Decision, ErrorKind, Event, PermissionRequest, PromptFiles, ProviderId, TurnRequest};
 
 mod command;
 mod errors;
 pub mod key_home;
+mod plugin_home;
 mod stream_events;
 #[cfg(test)]
 mod tests;
@@ -75,6 +77,16 @@ impl GrokBackend {
         self
     }
 
+    /// The variables of a turn in `dir`, which may have to go without a plugin.
+    fn env_in(&self, dir: &Path) -> Vec<(String, String)> {
+        let mut env = self.extra_env.clone();
+        for (name, value) in plugin_home::without(&Holds::of(dir, &[]).grok, &self.extra_env) {
+            env.retain(|(known, _)| *known != name);
+            env.push((name, value));
+        }
+        env
+    }
+
     /// Grok Build with the user's own login or `XAI_API_KEY`; the binary can be
     /// overridden with `GROK_BIN`.
     pub fn grok() -> Self {
@@ -105,7 +117,7 @@ impl Backend for GrokBackend {
             return self.turn_command(req);
         }
         let mut cmd = Command::new(&self.bin);
-        cmd.args(["agent", "stdio"]).current_dir(&req.dir).envs(self.extra_env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+        cmd.args(["agent", "stdio"]).current_dir(&req.dir).envs(self.env_in(&req.dir));
         if std::env::var_os(MCP_START_ENV).is_none() {
             cmd.env(MCP_START_ENV, "blocking");
         }

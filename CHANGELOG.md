@@ -8,6 +8,13 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
   - It takes the place of `/extensions`, which opens it now, and so does `/plugin`. Your own commands, skills and recipes stay in the `/` menu, `/skill` and `/recipe`. A command or recipe with a mistake in its file now says what is wrong when you type it.
   - If you have a command of your own called `plugin` or `plugins`, rename its file: those names open the screen now, and it says so.
 
+- **A plugin that a repo turns on stays off until you say yes.** Kael names it at the start and before a turn. Its page in `/plugins` shows every command it runs, and `y` says yes for each AI in which it waits. When it runs something else later, it is off again until you've seen it. This is for Claude and Codex, in Turnout too; Grok uses a repo's plugins only in a folder that you trust in Grok.
+  - `/hooks trust` no longer turns on a repo's plugins. If you relied on it, say yes to each once. Claude now keeps the servers of your own plugins and claude.ai while such a plugin waits.
+  - A repo's `.codex/config.toml` can't turn a plugin back on that you turned off.
+  - Codex wants a yes of its own for a plugin's hooks. `y` gives it that one too, so you don't have to open Codex.
+  - Antigravity runs the plugins in a repo's `.agents/plugins` without asking, and Kael can't hold them back. It tells you when there is one.
+  - A plugin that a folder added with `/permissions dir` turns on stays off, unless you have it on yourself.
+
 ## 1.71.0
 
 What a project brings along now waits for your yes, `/agents`, `/skill` and `/mcp` are one screen each, and a plan can build itself to the end.

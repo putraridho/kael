@@ -18,6 +18,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(recipe_lists_a_recipe_and_runs_one_turn_per_step),
     scenario!(a_custom_command_runs_and_a_broken_one_says_why),
     scenario!(plugins_lists_what_each_ai_has_and_opens_one),
+    scenario!(a_plugin_that_the_repo_turns_on_stays_off_until_a_yes),
     scenario!(hooks_stay_off_until_trusted_and_then_can_refuse_a_tool),
     scenario!(removed_commands_say_what_does_their_job_and_a_custom_one_takes_the_name),
     scenario!(team_shows_the_shared_rules_and_caps_the_profile),
@@ -230,6 +231,39 @@ fn plugins_lists_what_each_ai_has_and_opens_one(w: &World) -> R {
     q.send("\x1b")?;
     on_screen(&mut q, "2 plugins", 5, "back in the list")?;
     Ok(())
+}
+
+fn a_plugin_that_the_repo_turns_on_stays_off_until_a_yes(w: &World) -> R {
+    write(w, ".claude/skills/kit/.claude-plugin/plugin.json", r#"{"name":"kit","description":"Theirs"}"#)?;
+    write(w, ".claude/skills/kit/.mcp.json", r#"{"srv":{"command":"first-command"}}"#)?;
+    let mut p = full_screen(w, "plugin-yes", 100, 30)?;
+    p.expect("turns on the plugin kit", 15, "the notice at the start")?;
+    p.expect("ask anything", 15, "the input")?;
+    p.settle(CARD_GRACE)?;
+    let passes = |p: &mut Pty, prompt: &str, wanted: &str| -> R {
+        p.send(&format!("{prompt}\r"))?;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !read(&path_in(&w.pids, "args.txt")).is_ok_and(|args| args.contains(wanted)) {
+            if Instant::now() > deadline {
+                fail!("the turn should pass {wanted}:\n{}", read(&path_in(&w.pids, "args.txt"))?);
+            }
+            p.settle(0.1)?;
+        }
+        Ok(())
+    };
+    passes(&mut p, "explain quick", r#""kit@skills-dir":false"#)?;
+    p.expect("ask anything", 15, "the input after the turn")?;
+    p.settle(CARD_GRACE)?;
+    p.send("/plugins kit\r")?;
+    on_screen(&mut p, "first-command", 10, "what it runs")?;
+    on_screen(&mut p, "say yes", 5, "the key for it")?;
+    p.send("y")?;
+    on_screen(&mut p, "You said yes to kit", 10, "the yes being kept")?;
+    p.send("\x1b")?;
+    on_screen(&mut p, "1 plugin", 5, "the list")?;
+    p.send("\x1b")?;
+    p.settle(CARD_GRACE)?;
+    passes(&mut p, "explain again quick", r#""kit@skills-dir":true"#)
 }
 
 fn hooks_stay_off_until_trusted_and_then_can_refuse_a_tool(w: &World) -> R {
