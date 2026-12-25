@@ -13,6 +13,7 @@ mod mcp_config;
 mod permission_wire;
 mod elicitation;
 mod question_wire;
+mod service;
 mod stream_events;
 mod stream_input;
 mod perf;
@@ -46,6 +47,7 @@ fn backend() -> ClaudeBackend {
         show_thinking: false,
         effort: None,
         outbound: Default::default(),
+        door: Default::default(),
     }
 }
 
@@ -98,11 +100,20 @@ fn json_of(line: &str) -> Value {
 }
 
 /// One golden case: `=== name`, then the arguments as a JSON array on one line. The
-/// `--setting-sources` value depends on the developer's trust settings, so it is masked.
+/// `--setting-sources` value depends on the developer's trust settings, so it is masked, and so is
+/// the port of Kael's relay in `--settings`.
 fn golden_case(name: &str, cmd: &Command) -> String {
     let mut a = args(cmd);
     if let Some(i) = a.iter().position(|x| x == "--setting-sources") {
         a[i + 1] = "<SOURCES>".into();
+    }
+    if let Some(i) = a.iter().position(|x| x == "--settings") {
+        let mut settings = json_of(&a[i + 1]);
+        let env = settings["env"].as_object_mut().unwrap();
+        env.retain(|name, _| !name.eq_ignore_ascii_case("no_proxy"));
+        assert!(env["ANTHROPIC_BASE_URL"].as_str().unwrap().starts_with("http://127.0.0.1:"));
+        env["ANTHROPIC_BASE_URL"] = "<RELAY>".into();
+        a[i + 1] = settings.to_string();
     }
     format!("=== {name}\n{}\n", serde_json::to_string(&a).unwrap())
 }

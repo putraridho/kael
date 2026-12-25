@@ -969,8 +969,8 @@ fn a_message_that_asks_for_uncensored_goes_to_the_picked_host(w: &World) -> R {
         fail!("a message asking for uncensored should reach NanoGPT's own model id, claude got {got:?}:\n{}", p.tail());
     }
     let (url, key) = claude_env(w)?;
-    if url != "https://api.nano-gpt.com/api" || key != "sk-fake-nano" {
-        fail!("the turn should go to NanoGPT with NanoGPT's key only, it went to {url:?} with {key:?}");
+    if !url.starts_with("http://127.0.0.1:") || key.is_empty() || key.contains("sk-") {
+        fail!("claude should be told only Kael's own address and a key for this turn, it got {url:?} with {key:?}");
     }
     p.send("/new\r")?;
     p.expect("✓ new session", 10, "a fresh session, so routing is not held by the last turn")?;
