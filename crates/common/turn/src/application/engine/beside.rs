@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use kael_changes::domain::snapshot::Snapshot;
 use kael_changes::domain::turn_activity::TurnActivity;
+use kael_judgment::domain::security::{security_level, Security};
 use kael_routing::domain::route_intent::SessionAsks;
 use crate::application::cancel::Cancel;
 use crate::domain::checkpoints::Checkpoint;
@@ -24,6 +25,8 @@ struct Written {
     tools: Vec<String>,
     said: Vec<String>,
     saying: String,
+    /// It took a message that may be security work.
+    told_security: bool,
 }
 
 /// What the running turn did so far; nothing while none runs.
@@ -77,6 +80,15 @@ impl SoFar {
         let mut written = self.attempt.lock().unwrap_or_else(PoisonError::into_inner);
         written.said.push(text.trim().to_string());
         written.saying.clear();
+    }
+
+    /// A message the person typed meanwhile, which the attempt took.
+    pub(super) fn took(&self, text: &str) {
+        self.attempt.lock().unwrap_or_else(PoisonError::into_inner).told_security |= security_level(text) != Security::None;
+    }
+
+    pub(super) fn told_security(&self) -> bool {
+        self.attempt.lock().unwrap_or_else(PoisonError::into_inner).told_security
     }
 
     /// The next bit of a text that streams; [`SoFar::said`] follows once it is whole.

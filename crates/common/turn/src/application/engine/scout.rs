@@ -131,6 +131,9 @@ impl Scout<'_> {
                 let Asked { judged, signals, prompt, base, excluded, attempts } = self.asked;
                 let input = ChooseInput { judged, signals, prompt, base, excluded, attempts, pin_released: false, failed: None, now: (engine.now)() };
                 match copy.choose(input) {
+                    _ if pin.provider() == Some(ProviderId::OpenCodeGo) && self.so_far.told_security() => {
+                        say(&format!("{pin} can't take this answer over (it gets no security work), so {running} goes on with it"));
+                    }
                     Ok(next) if runs(&pin, next.spec.provider, next.spec.id) => return true,
                     Ok(_) => say(&format!("{pin} can't take this answer over (it can't do this kind of turn), so {running} goes on with it")),
                     Err(e) => say(&format!("{pin} can't take this answer over ({}), so {running} goes on with it", copy.why_not(e, prompt))),

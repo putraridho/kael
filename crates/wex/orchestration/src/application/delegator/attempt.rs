@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use kael_backend::{self as backend, Approver, Effort, Event, ProviderId, Steering, TurnError, TurnOutcome};
 use kael_catalog::domain::model_table::ModelSpec;
-use kael_judgment::domain::security::{security_level, Security};
+use kael_judgment::domain::local_judge::is_security_work;
 use crate::domain::brief_signals::{worker_task, BriefSignals};
 use crate::domain::delegation::{DelegateRequest, DelegateResult, Landing, ReviewReason};
 use crate::domain::grilling::GrillMode;
@@ -258,7 +258,7 @@ impl Delegator {
                 }
                 PilotMessage::Say(text) => {
                     let screen = self.policy.screen(repo, &text, &text);
-                    let why = if spec.provider == ProviderId::OpenCodeGo && security_level(&text) == Security::Strong {
+                    let why = if spec.provider == ProviderId::OpenCodeGo && is_security_work(&text) {
                         "this looks like security work, which opencode-go never gets".to_string()
                     } else if screen.permitted.contains(&spec.provider) {
                         step(WorkerStep::You(text.clone()));

@@ -250,7 +250,10 @@ impl Engine {
                             hooks::runner::fire(hooks, hooks::Event::PostTool, name, Some(summary));
                         }
                         Event::Plan(plan) => runtime.note_plan(provider, plan.clone()),
-                        Event::Steered(text) => steered.push(text.clone()),
+                        Event::Steered(text) => {
+                            so_far.took(text);
+                            steered.push(text.clone());
+                        }
                         Event::ToolResult { ok: false, text, .. } => {
                             tool_errors += 1;
                             if failed_tools.len() < KEPT_FAILED_TOOLS {

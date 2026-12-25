@@ -102,3 +102,18 @@ async fn it_does_not_take_over_a_turn_that_was_told_about_security_work() {
         }
     }
 }
+
+#[tokio::test]
+async fn picking_it_does_not_stop_an_answer_that_was_told_about_security_work() {
+    let mut r = with_go(&[Claude], OK);
+    r.script(Claude, "read a; read b; printf 'ECHO:%s\\nTOOL:Read a.rs\\n' \"${b#MSG:}\"; sleep 0.1; printf 'TEXT:reading\\n'; sleep 0.1; printf 'FIN:looked at both\\n'");
+    let (to, news) = tokio::sync::watch::channel(r.engine.settings());
+    r.engine.follow_settings(Some(news));
+    let mut after = r.engine.settings();
+    after.pin = Pin::Provider(OpenCodeGo);
+    r.ui.typed = Some("now check the login code for security vulnerabilities");
+    r.ui.set_on_tool = Some((to, after));
+    let report = r.turn("add a retry", want(TaskType::Feature)).await;
+    assert_eq!((report.status, report.provider, r.started().len()), (TurnStatus::Answered, Some(Claude), 1), "{:?}", r.ui.notes);
+    assert!(r.ui.notes.iter().any(|n| n.contains("it gets no security work")), "{:?}", r.ui.notes);
+}

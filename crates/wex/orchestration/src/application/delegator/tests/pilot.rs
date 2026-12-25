@@ -342,7 +342,7 @@ async fn a_message_the_privacy_screen_refuses_never_reaches_the_worker() {
 
 #[tokio::test]
 async fn a_refused_message_never_reaches_the_worker_not_even_when_it_starts_over() {
-    for (provider, text) in [(ProviderId::OpenCodeGo, "now look for security vulnerabilities"), (Grok, "paste the secret token in")] {
+    for (provider, text) in [(ProviderId::OpenCodeGo, "now look for security vulnerabilities"), (ProviderId::OpenCodeGo, "add oauth login with a session cookie"), (Grok, "paste the secret token in")] {
         let (script, marker) = hangs_once("refused");
         let pilot = Arc::new(FakePilot::default());
         pilot.queued.lock().unwrap().extend([PilotMessage::Say(text.into()), PilotMessage::Restart]);
