@@ -22,7 +22,7 @@ pub(super) fn hook_key(hook: &Hook) -> Option<String> {
         ("SubagentStop", "subagent_stop"),
         ("Stop", "stop"),
     ];
-    let (_, event) = KNOWN.iter().find(|(name, _)| hook.is_a_command() && *name == hook.event)?;
+    let (_, event) = KNOWN.iter().find(|(name, _)| hook.is_plain && hook.is_a_command() && *name == hook.event)?;
     Some(format!(":{}:{event}:{}:{}", hook.at.0, hook.at.1, hook.at.2))
 }
 

@@ -82,6 +82,8 @@ pub struct Hook {
     /// The file it is in, as Codex names it, its group among those of the event, and its place in
     /// the group.
     pub at: (String, usize, usize),
+    /// Codex can read the file it is in.
+    pub is_plain: bool,
 }
 
 impl Hook {
@@ -426,7 +428,7 @@ fn servers_in(file: &Value) -> Vec<Server> {
 /// `hooks` and the inner list can be missing.
 ///
 /// Anything else that could hold hooks makes the file one that cannot be read.
-fn hooks_in((name, file): &(String, Value), unread: &mut Vec<String>) -> Vec<Hook> {
+fn hooks_in((name, file): &(String, Value), is_plain: bool, unread: &mut Vec<String>) -> Vec<Hook> {
     let events = if file["hooks"].is_null() { file } else { &file["hooks"] };
     let mut found = Vec::new();
     let known = |hook: &Value| hook.is_object();
@@ -443,10 +445,18 @@ fn hooks_in((name, file): &(String, Value), unread: &mut Vec<String>) -> Vec<Hoo
         for (group, entry) in groups.as_array().into_iter().flatten().enumerate() {
             let hooks = entry["hooks"].as_array().map_or_else(|| vec![entry], |hooks| hooks.iter().collect());
             let matcher = entry["matcher"].as_str().unwrap_or_default();
-            found.extend(hooks.into_iter().enumerate().filter(|(_, hook)| hook.is_object()).map(|(place, hook)| Hook { event: event.clone(), matcher: matcher.into(), entry: hook.clone(), at: (name.clone(), group, place) }));
+            found.extend(hooks.into_iter().enumerate().filter(|(_, hook)| hook.is_object()).map(|(place, hook)| Hook { event: event.clone(), matcher: matcher.into(), entry: hook.clone(), at: (name.clone(), group, place), is_plain }));
         }
     }
     found
+}
+
+/// Whether Codex can read a file of hooks, or those that a manifest has itself.
+/// FOUND with codex 0.180.0 (2026-12-25): it takes a `description` and the outer `hooks`, and with
+/// any other key none of them. In a manifest's list one such entry, or a path next to an entry,
+/// takes away all.
+fn are_plain(hooks: &Value) -> bool {
+    hooks["hooks"].is_object() && hooks.as_object().is_some_and(|hooks| hooks.keys().all(|key| matches!(key.as_str(), "description" | "hooks")))
 }
 
 /// What the plugin starts besides servers and hooks. `hooks` are its files of those, which name
@@ -583,7 +593,12 @@ pub(super) fn of(folder: &Path, manifest: &Manifest, provider: Provider) -> Part
     let texts = declared(folder, found, manifest, "hooks", &mut unread);
     let texts_of_it = [skills(folder, manifest), commands(folder, manifest)].concat();
     let programs = [programs(folder, manifest, &texts, &mut unread), in_texts(folder, manifest, &texts_of_it, &mut unread)].concat();
-    let mut hooks: Vec<Hook> = texts.iter().flat_map(|file| hooks_in(file, &mut unread)).collect();
+    let manifests_are = match hooks {
+        Value::Object(_) => are_plain(hooks),
+        Value::Array(list) => list.iter().all(Value::is_string) || list.iter().all(are_plain),
+        _ => true,
+    };
+    let mut hooks: Vec<Hook> = texts.iter().flat_map(|file| hooks_in(file, manifests_are && are_plain(&file.1), &mut unread)).collect();
     if servers.len() > MOST_LISTED || hooks.len() > MOST_LISTED {
         unread.push("more than the first ones".into());
     }

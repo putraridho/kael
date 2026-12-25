@@ -16,7 +16,7 @@ fn plugin(name: &str, place: Place, held: Vec<Held>) -> Listed {
 }
 
 fn hook(event: &str, command: &str) -> Hook {
-    Hook { event: event.into(), matcher: String::new(), entry: json!({"type": "command", "command": command, "timeout": 5}), at: ("hooks.json".into(), 0, 0) }
+    Hook { event: event.into(), matcher: String::new(), entry: json!({"type": "command", "command": command, "timeout": 5}), at: ("hooks.json".into(), 0, 0), is_plain: true }
 }
 
 /// One that Claude has, that waits in Codex and that Grok takes from Claude.

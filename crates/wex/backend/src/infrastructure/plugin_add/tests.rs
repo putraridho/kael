@@ -481,8 +481,11 @@ fn the_real_codex_adds_from_the_official_marketplace() {
         let runs = plugin.of(Provider::Codex).map(|of| (of.files.parts.servers.len(), of.files.parts.hooks.len(), of.files.parts.programs.len()));
         println!("{name}: claude {:?}, codex {runs:?}, notes {:?}, read in {read:?}", why(&plugin, Provider::Claude), plugin.notes);
         if runs.is_ok() {
-            println!("  added: {:?} {:?}", home.add(&plugin, &[Provider::Codex]), home.held(name, Provider::Codex).state);
-            println!("  deleted: {:?}", home.delete(name, &[Provider::Codex]));
+            let added = home.add(&plugin, &[Provider::Codex]);
+            println!("  added: {added:?}");
+            if added == [Ok(())] {
+                println!("  {:?}, deleted: {:?}", home.held(name, Provider::Codex).state, home.delete(name, &[Provider::Codex]));
+            }
         }
     }
 }

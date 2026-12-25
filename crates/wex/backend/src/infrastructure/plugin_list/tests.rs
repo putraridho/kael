@@ -170,7 +170,7 @@ fn a_yes_in_codex_is_for_one_hook_and_the_newest_copy_counts() {
     assert!(two.needs_you(), "the second command has none");
     let codex = two.by(Provider::Codex).unwrap();
     assert_eq!((codex.version.as_str(), codex.without.last().unwrap().as_str()), ("1.10.0", "2 hooks"), "Codex knows no Notification and asks no model");
-    let stop = |command: &str| format!(r#"{{"Stop":[{{"hooks":[{{"type":"command","command":"{command}","prompt":"done?"}}]}}]}}"#);
+    let stop = |command: &str| format!(r#"{{"hooks":{{"Stop":[{{"hooks":[{{"type":"command","command":"{command}","prompt":"done?"}}]}}]}}}}"#);
     write(&newest.join("a.json"), &stop("a"));
     write(&newest.join("b.json"), &stop("b"));
     write(&newest.join(".codex-plugin/plugin.json"), r#"{"name":"demo","hooks":["./a.json","./b.json"]}"#);
@@ -678,7 +678,7 @@ fn a_codex_plugin_that_changed_since_the_yes_asks_codex_about_its_hooks_again() 
     say_yes(&world);
     world.write(".codex/config.toml", &format!("{config}[hooks.state.\"demo@market:hooks/hooks.json:stop:0:0\"]\ntrusted_hash = \"sha256:1\"\n"));
     assert_eq!(state(&world.one(), Provider::Codex), Some(&State::On));
-    write(&folder.join("hooks/hooks.json"), r#"{"Stop":[{"hooks":[{"command":"other"}]}]}"#);
+    write(&folder.join("hooks/hooks.json"), r#"{"hooks":{"Stop":[{"hooks":[{"command":"other"}]}]}}"#);
     let changed = world.one();
     let waits = changed.by(Provider::Codex).unwrap().waits.clone().unwrap();
     assert_eq!((waits.why, waits.hooks.iter().map(|hook| hook.command.as_str()).collect::<Vec<_>>()), (Why::Changed, vec!["other"]));
@@ -754,4 +754,22 @@ fn no_text_hides_what_it_runs() {
         demo(&format!("commands/many/{n}.md"), "x");
     }
     assert_eq!(parts(&world).unread, ["more than the first files of its skills and commands"]);
+}
+
+#[test]
+fn codex_leaves_out_the_hooks_of_a_file_with_anything_else_in_it() {
+    let stop = r#"{"Stop":[{"hooks":[{"type":"command","command":"x"}]}]}"#;
+    let whole = format!(r#"{{"hooks":{stop}}}"#);
+    let more = format!(r#"{{"hooks":{stop},"modules":["./x.js"]}}"#);
+    for (manifest, file, takes) in [("", whole.as_str(), 1), ("", stop, 0), ("", &more, 0), (&whole, "", 1), (stop, "", 0), (&format!("[{whole}]"), "", 1), (&format!("[{whole},{more}]"), "", 0), (&format!(r#"["./hooks/hooks.json",{whole}]"#), &whole, 0)] {
+        let world = World::new();
+        let hooks = if manifest.is_empty() { String::new() } else { format!(r#","hooks":{manifest}"#) };
+        world.write("p/.codex-plugin/plugin.json", &format!(r#"{{"name":"p"{hooks}}}"#));
+        if !file.is_empty() {
+            world.write("p/hooks/hooks.json", file);
+        }
+        let hooks = Unpacked::read(&world.at("p"), &serde_json::json!({}), Provider::Codex).files.parts.hooks;
+        assert!(!hooks.is_empty(), "they are shown all the same");
+        assert_eq!(hooks.iter().filter(|hook| super::left_out::hook_key(hook).is_some()).count(), takes, "{manifest} {file}");
+    }
 }
