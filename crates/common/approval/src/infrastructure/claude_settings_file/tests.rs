@@ -441,7 +441,7 @@ struct Asks {
 impl Asks {
     /// In a repository with the file committed, or in no repository.
     fn new(name: &str, committed: bool) -> Self {
-        let root = tmp(name).canonicalize().unwrap();
+        let root = real(&tmp(name));
         let _ = std::fs::remove_dir_all(&root);
         let [project, first, second] = ["project", "first", "second"].map(|folder| root.join(folder));
         for folder in [&project, &first, &second] {
