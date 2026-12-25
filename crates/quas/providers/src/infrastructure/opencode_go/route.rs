@@ -3,9 +3,11 @@
 //! their shell or Claude Code settings that would add a key or send the turn elsewhere.
 //!
 //! VERIFIED with claude 2.1.260, 2.1.310 and 2.1.358 (2026-12-25, a local stand-in for every host, a
-//! made-up Claude login): a turn sent only the key given here, only to the address given here, and
-//! nothing of who the person is, whatever the shell, the person's Claude Code settings or those a
-//! company manages named. Company settings can still add to the requests: fields
+//! made-up Claude login): of all keys and logins, a turn sent only the key given here, and its
+//! requests went only to the address given here, whatever the shell, the person's Claude Code
+//! settings or those a company manages named. They carry the name that git commits under and Claude
+//! Code's id of this machine, as on every provider, and not the login's email or account. WebFetch
+//! asks api.anthropic.com about each site, without a key. Company settings can still add to the requests: fields
 //! (`CLAUDE_CODE_EXTRA_BODY`, `CLAUDE_CODE_EXTRA_METADATA`), names of betas (`ANTHROPIC_BETAS`) and
 //! notes for the model, since `--settings` does not win over them. Older versions send more, so
 //! Kael does not use them here (`domain/availability/opencode_go`).
@@ -79,10 +81,55 @@ const OVER_SETTINGS: &str = "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST";
 /// tools. Other models need them listed like any tool, so this is off.
 const TOOL_SEARCH: &str = "ENABLE_TOOL_SEARCH";
 
+/// A program that Claude Code runs each command, hook and MCP server through.
+const SHELL_PREFIX: &str = "CLAUDE_CODE_SHELL_PREFIX";
+
+/// Claude Code hands [`MESSAGES_ADDRESS`] on to what it starts, so a program with an Anthropic key of
+/// its own (the person's app, its tests) would send that key to the plan. This takes the address out
+/// again. The model's commands run in the shell that Claude Code wrote them for, which it names in
+/// `SHELL`; the rest in `sh`, as without this. VERIFIED with claude 2.1.260 and 2.1.358 on Linux.
+#[cfg(unix)]
+fn shell_script() -> String {
+    format!(
+        r#"#!/bin/sh
+if [ "$ANTHROPIC_BASE_URL" = "{MESSAGES_ADDRESS}" ]; then
+  unset ANTHROPIC_BASE_URL {OVER_SETTINGS} {}
+fi
+case "$*" in *" && pwd -P >| "*) exec "${{SHELL:-/bin/sh}}" -c "$*" ;; esac
+exec /bin/sh -c "$*"
+"#,
+        MODEL_SLOTS.join(" ")
+    )
+}
+
+/// [`shell_script`] as a file in `state`, written when it is not there as it should be.
+#[cfg(unix)]
+fn shell_file(state: &std::path::Path) -> std::io::Result<String> {
+    use std::os::unix::fs::PermissionsExt;
+    let (file, script) = (state.join("opencode-go-shell"), shell_script());
+    let runs = std::fs::metadata(&file).is_ok_and(|m| m.permissions().mode() & 0o100 != 0);
+    if !runs || std::fs::read_to_string(&file).ok().as_ref() != Some(&script) {
+        let new = file.with_extension(std::process::id().to_string());
+        kael_shared::infrastructure::private_file::write_atomic(&new, &script)?;
+        std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o700))?;
+        std::fs::rename(&new, &file)?;
+    }
+    Ok(file.to_string_lossy().into_owned())
+}
+
+#[cfg(not(unix))]
+fn shell_file(_: &std::path::Path) -> std::io::Result<String> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
 /// [`route_with`] reading settings from the environment or `~/.kael.env`; the
-/// [`kael_backend::infrastructure::claude::claude_cli::Route`] of Go turns.
+/// [`kael_backend::infrastructure::claude::claude_cli::Route`] of Go turns. A prefix of the person's
+/// own stays: it may be what guards their commands.
 pub fn route(model: &str) -> (String, Vec<(String, String)>) {
-    route_with(model, &envfile::lookup)
+    let (model, mut env) = route_with(model, &envfile::lookup);
+    let state = kael_shared::infrastructure::jsonl_log::state_dir().filter(|_| envfile::lookup(SHELL_PREFIX).is_none());
+    env.extend(state.and_then(|state| shell_file(&state).ok()).map(|file| (SHELL_PREFIX.to_string(), file)));
+    (model, env)
 }
 
 /// The plan's model id and the environment that sends the turn to the plan. Without the key, or
@@ -143,6 +190,23 @@ mod tests {
             "no other setting goes along, and the person's own number of tries stands"
         );
         assert_eq!(get(&route_with("glm-5.4", &|_| None).1, RETRIES), Some("3"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_a_go_turn_starts_does_not_get_the_plans_address_and_its_words_stay_whole() {
+        let state = kael_testkit::scratch_dir::scratch_dir("go-shell", "a folder");
+        let file = shell_file(&state).unwrap();
+        assert_eq!(shell_file(&state).unwrap(), file, "it can be there already");
+        let run = |address: &str, command: &str| {
+            let mut child = std::process::Command::new("/bin/sh");
+            child.args([&file, command]).env("ANTHROPIC_BASE_URL", address).env("ANTHROPIC_MODEL", "glm-5.4").env("SHELL", "/bin/bash");
+            String::from_utf8(child.output().unwrap().stdout).unwrap()
+        };
+        let print = "printf '%s|' \"${ANTHROPIC_BASE_URL-none}\" \"${ANTHROPIC_MODEL-none}\" 'it is  \"two\"  $HOME' \"it's\"";
+        assert_eq!(run(MESSAGES_ADDRESS, print), "none|none|it is  \"two\"  $HOME|it's|");
+        assert_eq!(run("https://proxy.example", print), "https://proxy.example|glm-5.4|it is  \"two\"  $HOME|it's|", "another address is somebody's own");
+        assert_eq!(run(MESSAGES_ADDRESS, "eval 'printf ${BASH_VERSION:+bash}' && pwd -P >| /dev/null"), "bash", "a command of the model's runs in its own shell");
     }
 
     #[test]
