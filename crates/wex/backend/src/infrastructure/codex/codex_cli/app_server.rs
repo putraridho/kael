@@ -124,7 +124,7 @@ impl CodexBackend {
                     return vec![Event::Failed { message: crate::KEEPS_OLD_FOLDERS.into() }];
                 }
                 state.thread_id = Some(thread.to_string());
-                let turn = turn_request(thread, &req, state.summary.as_deref());
+                let turn = turn_request(thread, &turn_input(&req), state.summary.as_deref());
                 state.outbound.push(turn);
             }
             _ => state.turn_id = result["turn"]["id"].as_str().map(String::from),
@@ -292,15 +292,16 @@ impl CodexBackend {
     /// Start the turn once more with no reasoning summary, when it failed because Kael asked for
     /// one: an OpenAI API organization that is not verified may be refused them, with "Your
     /// organization must be verified to generate reasoning summaries". That is refused before the
-    /// model runs. A summary the person's own settings ask for fails as it does in Codex itself.
+    /// model runs, and the thread keeps the prompt, so it is not sent again (VERIFIED against codex
+    /// 0.180.0). A summary the person's own settings ask for fails as it does in Codex itself.
     fn again_without_summary(&self, failure: &str) -> bool {
         let mut state = self.state();
         if !state.summary_is_kaels || state.summary.as_deref() == Some("none") || !failure.to_ascii_lowercase().contains("verified to generate reasoning summar") {
             return false;
         }
-        let (Some(thread), Some(req)) = (state.thread_id.clone(), state.request.clone()) else { return false };
+        let Some(thread) = state.thread_id.clone() else { return false };
         (state.summary, state.last_error, state.turn_id) = (Some("none".into()), None, None);
-        state.outbound.push(turn_request(&thread, &req, Some("none")));
+        state.outbound.push(turn_request(&thread, &json!([]), Some("none")));
         true
     }
 
@@ -360,8 +361,8 @@ impl CodexBackend {
     }
 }
 
-fn turn_request(thread: &str, req: &TurnRequest, summary: Option<&str>) -> String {
-    let mut params = json!({"threadId": thread, "input": turn_input(req)});
+fn turn_request(thread: &str, input: &Value, summary: Option<&str>) -> String {
+    let mut params = json!({"threadId": thread, "input": input});
     if let Some(summary) = summary {
         params["summary"] = json!(summary);
     }
