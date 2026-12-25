@@ -6,7 +6,8 @@ use std::path::Path;
 
 use crate::input::line_editor::completion::path_candidates;
 use crate::render as uifmt;
-use crate::render::{CompleteCtx, COMMANDS};
+use crate::command::Command;
+use crate::render::{CompleteCtx, Whose, COMMANDS};
 use crate::input::fuzzy;
 use kael_approval::application::extension_library::SKILL_WORDS;
 
@@ -98,7 +99,18 @@ fn rank(name: &str, typed: &str) -> Option<u8> {
     typed.chars().all(|t| letters.any(|n| n == t)).then_some(3)
 }
 
-fn commands(typed: &str) -> Vec<Item> {
+/// The groups of the commands that the person and their plugins added.
+fn added_by(whose: Whose) -> &'static str {
+    match whose {
+        Whose::Person => "Yours",
+        Whose::Project => "From this project",
+        Whose::Plugin => "From plugins",
+    }
+}
+
+/// Kael's commands that match, then those that were added. A word that runs one of Kael's without
+/// being in the menu (`/exit`) gets no other command under it.
+fn commands(typed: &str, ctx: &CompleteCtx) -> Vec<Item> {
     let mut found: Vec<(u8, usize, Item)> = COMMANDS
         .iter()
         .enumerate()
@@ -109,6 +121,15 @@ fn commands(typed: &str) -> Vec<Item> {
             Some((r, i, Item { label: c.name.to_string(), usage: c.args.to_string(), detail: c.about.to_string(), replacement: c.name.to_string(), then, group: Some(c.group.title()) }))
         })
         .collect();
+    let is_kaels = || found.is_empty() && !matches!(crate::command::parse(typed), Command::Unknown { .. } | Command::Prompt(_) | Command::Empty);
+    let own = if is_kaels() { &[][..] } else { &ctx.own_commands[..] };
+    found.extend(own.iter().enumerate().filter_map(|(i, c)| {
+        let r = rank(&c.name, typed.trim_start_matches('/'))?;
+        let name = format!("/{}", c.name);
+        let then = if c.hint.is_empty() { Then::Run } else { Then::Arguments };
+        let detail = if c.description.is_empty() { "No description".to_string() } else { c.description.clone() };
+        Some((r, COMMANDS.len() + i, Item { label: name.clone(), usage: c.hint.clone(), detail, replacement: name, then, group: Some(added_by(c.of)) }))
+    }));
     if found.iter().any(|(r, _, _)| *r < 3) {
         found.retain(|(r, _, _)| *r < 3);
     }
@@ -127,6 +148,12 @@ fn choice_runs(command: &str, choice: &str) -> bool {
     )
 }
 
+/// Whether `name` starts with what was typed, or the part after its plugin does.
+fn starts_with(name: &str, typed: &str) -> bool {
+    let (name, typed) = (name.to_lowercase(), typed.to_lowercase());
+    name.starts_with(&typed) || name.split_once(':').is_some_and(|(_, name)| name.starts_with(&typed))
+}
+
 /// `/skill `: every skill with its description. Nothing at a word `/skill` reads itself, which is
 /// done as typed: Enter must not take a skill for it.
 fn skill_menu(before: &str, ctx: &CompleteCtx, from: usize) -> Option<Menu> {
@@ -140,7 +167,7 @@ fn skill_menu(before: &str, ctx: &CompleteCtx, from: usize) -> Option<Menu> {
     let items: Vec<Item> = ctx
         .skills
         .iter()
-        .filter(|s| s.name.starts_with(&typed.to_lowercase()))
+        .filter(|s| starts_with(&s.name, typed))
         .map(|s| Item { label: s.name.clone(), usage: s.hint.clone(), detail: s.description.clone(), replacement: s.name.clone(), then: if s.hint.is_empty() { Then::Run } else { Then::Arguments }, group: None })
         .collect();
     (!items.is_empty()).then(|| Menu { items, selected: 0, from, title: "skills".into(), typed: typed.to_string(), navigated: false })
@@ -168,7 +195,7 @@ pub fn build(before: &str, ctx: &CompleteCtx, project: &Path, tracked: &[String]
         return None;
     }
     if from == 0 {
-        let items = commands(word);
+        let items = commands(word, ctx);
         return (!items.is_empty()).then(|| Menu { items, selected: 0, from, title: "commands".into(), typed: word.to_string(), navigated: false });
     }
     let command = before.split_whitespace().next().unwrap_or_default();
@@ -190,7 +217,7 @@ mod tests {
     use super::*;
 
     fn menu(before: &str) -> Option<Menu> {
-        let ctx = CompleteCtx { ready_providers: vec!["claude".into(), "codex".into()], models: vec!["claude:claude-opus-5-5".into()], changed_files: vec!["src/a.rs".into()], skills: vec![uifmt::SkillChoice { name: "db".into(), description: "Query the db".into(), hint: "[table]".into() }, uifmt::SkillChoice { name: "lint".into(), ..Default::default() }], mcp_servers: Vec::new(), mcp_logins: Vec::new(), panels: Vec::new() };
+        let ctx = CompleteCtx { ready_providers: vec!["claude".into(), "codex".into()], models: vec!["claude:claude-opus-5-5".into()], changed_files: vec!["src/a.rs".into()], skills: vec![uifmt::SkillChoice { name: "db".into(), description: "Query the db".into(), hint: "[table]".into(), ..Default::default() }, uifmt::SkillChoice { name: "lint".into(), ..Default::default() }], mcp_servers: Vec::new(), mcp_logins: Vec::new(), panels: Vec::new(), own_commands: vec![uifmt::SkillChoice { name: "tidy".into(), description: "Tidy up".into(), ..Default::default() }, uifmt::SkillChoice { name: "kit:help-me".into(), hint: "[who]".into(), of: Whose::Plugin, ..Default::default() }, uifmt::SkillChoice { name: "exit-survey".into(), of: Whose::Project, ..Default::default() }] };
         build(before, &ctx, Path::new("/nonexistent-project"), &["src/lib.rs".into(), "src/tui/menu.rs".into()])
     }
 
@@ -201,7 +228,7 @@ mod tests {
     #[test]
     fn a_slash_lists_every_command_in_table_order_with_its_description() {
         let m = menu("/").expect("a menu");
-        assert_eq!(m.items.len(), COMMANDS.len());
+        assert_eq!(m.items.len(), COMMANDS.len() + 3, "and what was added, last");
         assert_eq!(m.items[0].replacement, "/model", "grouped by purpose, not alphabetical: /clear is not first");
         assert!(m.items[0].detail.contains("Pin a model"));
         assert_eq!(m.title, "commands");
@@ -227,8 +254,19 @@ mod tests {
         let m = menu("/he").expect("a menu");
         assert_eq!(labels(&m)[0], "/help", "a prefix match comes before orc-he-strate");
         let m = menu("/hl").expect("letters in order");
-        assert_eq!(labels(&m), vec!["/help", "/health"]);
+        assert_eq!(labels(&m), vec!["/help", "/health", "/kit:help-me"]);
         assert!(menu("/zzz").is_none());
+    }
+
+    #[test]
+    fn what_the_person_and_their_plugins_added_is_there_after_kaels_own() {
+        let m = menu("/help").expect("a menu");
+        assert_eq!(labels(&m), ["/help", "/kit:help-me"]);
+        assert_eq!((m.items[1].group, m.items[1].usage.as_str(), m.items[1].then), (Some("From plugins"), "[who]", Then::Arguments));
+        let m = menu("/tid").expect("a menu");
+        assert_eq!((labels(&m), m.items[0].group, m.items[0].then), (vec!["/tidy"], Some("Yours"), Then::Run));
+        assert_eq!(menu("/exi").unwrap().items[0].group, Some("From this project"));
+        assert!(menu("/exit").is_none(), "Enter after /exit quits");
     }
 
     #[test]
@@ -261,8 +299,9 @@ mod tests {
         assert_eq!(m.items[1].then, Then::Run, "a skill with no arguments runs at once");
         assert_eq!(labels(&menu("/skill l").unwrap()), vec!["lint"]);
         assert!(menu("/skill db ").is_none() && menu("/skill db l").is_none() && menu("/skill zzz").is_none());
-        let ctx = CompleteCtx { skills: vec![uifmt::SkillChoice { name: "address".into(), ..Default::default() }], ..Default::default() };
+        let ctx = CompleteCtx { skills: ["address", "kit:go"].map(|name| uifmt::SkillChoice { name: name.into(), ..Default::default() }).to_vec(), ..Default::default() };
         let at = |line: &str| build(line, &ctx, Path::new("/none"), &[]);
+        assert_eq!(labels(&at("/skill g").unwrap()), ["kit:go"], "by the part after its plugin too");
         assert!(at("/skill add").is_none() && at("/skill ad").is_some(), "Enter after an old word runs the word, not a skill that starts like it");
     }
 

@@ -1,6 +1,9 @@
 //! Owns the provider facts of `/providers`, `/status`, the banner rows and Tab completion, read
 //! from the runtime and the engine. Must not print or read the clock (`now_ms` is passed in).
 
+use kael_approval::application::extension_library::{Entry, Kind, Library, Origin};
+use kael_approval::application::extensions::Places;
+use kael_approval::domain::visible_text::visible;
 use kael_backend::infrastructure::mcp_list::{self, Listed};
 use kael_backend::infrastructure::mcp_project_servers;
 use kael_backend::ProviderId;
@@ -10,7 +13,7 @@ use kael_providers::domain::availability::{Availability, State};
 use kael_shared::domain::duration_text::format_left;
 use kael_shared::ALL_PROVIDERS;
 use kael_turn::application::engine::Engine;
-use crate::render::{AvailRow, CompleteCtx, ProviderStatus, ReadyProvider, StatusFacts, SummaryFacts};
+use crate::render::{AvailRow, CompleteCtx, ProviderStatus, ReadyProvider, SkillChoice, StatusFacts, SummaryFacts, Whose};
 use super::startup::display_path;
 
 fn status_of(state: State) -> ProviderStatus {
@@ -106,11 +109,13 @@ pub fn complete_ctx(engine: &Engine, now_ms: u64) -> CompleteCtx {
     }
     let servers = mcp_servers(engine);
     let names = |wanted: &dyn Fn(&Listed) -> bool| mcp_names(&servers, wanted);
+    let (skills, own_commands) = added(&Places::from_env(engine.dir()));
     CompleteCtx {
         ready_providers,
         models: usable.iter().map(|(p, m)| format!("{p}:{m}")).collect(),
         changed_files: engine.last_changes().map(|c| c.files.iter().map(|f| f.path.clone()).collect()).unwrap_or_default(),
-        skills: skill_choices(engine.dir()),
+        skills,
+        own_commands,
         mcp_servers: names(&|listed| listed.held.iter().any(|held| listed.can_remove(held, engine.dir()))),
         mcp_logins: names(&|listed| !listed.logins().is_empty()),
         panels: panel_names(),
@@ -142,12 +147,12 @@ pub(super) fn mcp_names(servers: &[Listed], wanted: &dyn Fn(&Listed) -> bool) ->
     names
 }
 
-/// The skills of this project and the user, for `/skill` completion.
-fn skill_choices(project: &std::path::Path) -> Vec<crate::render::SkillChoice> {
-    let lib = kael_approval::application::extension_library::Library::discover(&kael_approval::application::extensions::Places::from_env(project), &crate::render::taken_names());
-    lib.of_kind(kael_approval::application::extension_library::Kind::Skill)
-        .map(|e| crate::render::SkillChoice { name: e.name.clone(), description: e.meta.description.clone(), hint: e.meta.hint.clone() })
-        .collect()
+/// What the person and the project added, for the completion of `/skill`, and of `/` itself.
+pub(super) fn added(places: &Places) -> (Vec<SkillChoice>, Vec<SkillChoice>) {
+    let lib = Library::discover(places, &crate::render::taken_names());
+    let of = |e: &Entry| if e.origin == Origin::Project { Whose::Project } else { Whose::Person };
+    let choice = |e: &Entry| SkillChoice { name: e.name.clone(), description: visible(&e.meta.description), hint: visible(&e.meta.hint), of: of(e) };
+    (lib.of_kind(Kind::Skill).map(choice).collect(), lib.entries.iter().map(choice).collect())
 }
 
 /// The facts of `/status`.

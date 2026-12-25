@@ -13,6 +13,8 @@ pub struct CompleteCtx {
     pub changed_files: Vec<String>,
     /// The skills `/skill` may name.
     pub skills: Vec<SkillChoice>,
+    /// All that the person and their plugins added and `/<name>` runs: commands, skills, recipes.
+    pub own_commands: Vec<SkillChoice>,
     /// The MCP servers that `/mcp edit` and `/mcp remove` can change.
     pub mcp_servers: Vec<String>,
     /// Those that can be signed in to.
@@ -28,6 +30,18 @@ pub struct SkillChoice {
     pub description: String,
     /// What it takes after its name (`[table]`); empty when nothing.
     pub hint: String,
+    pub of: Whose,
+}
+
+/// Where what was added to Kael's own commands comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Whose {
+    /// The person's own files.
+    #[default]
+    Person,
+    /// The repository.
+    Project,
+    Plugin,
 }
 
 /// One completion. `replacement` replaces the word being completed (the text from
@@ -99,10 +113,12 @@ pub fn complete(line: &str, ctx: &CompleteCtx) -> Vec<Candidate> {
     let typing_next = line.ends_with(char::is_whitespace);
     if words.len() == 1 && !typing_next {
         let col = COMMANDS.iter().map(|c| c.name.len()).max().unwrap_or(0) + 2;
-        return commands_sorted()
-            .into_iter()
-            .filter(|c| starts_with_ci(c.name, words[0]))
-            .map(|c| Candidate { replacement: c.name.to_string(), display: format!("{:<col$}{}", c.name, c.about) })
+        let kaels = commands_sorted().into_iter().map(|c| (c.name.to_string(), c.about.to_string()));
+        let own = ctx.own_commands.iter().map(|c| (format!("/{}", c.name), c.description.clone()));
+        return kaels
+            .chain(own)
+            .filter(|(name, _)| starts_with_ci(name, words[0]))
+            .map(|(name, about)| Candidate { display: format!("{name:<col$}{about}"), replacement: name })
             .collect();
     }
     let (arg_index, prefix) = if typing_next { (words.len() - 1, "") } else { (words.len() - 2, words[words.len() - 1]) };
@@ -157,6 +173,7 @@ mod tests {
             mcp_servers: vec!["lunagraph".into(), "lunagraph-remote".into(), "posthog".into(), "files".into()],
             mcp_logins: vec!["lunagraph".into(), "lunagraph-remote".into(), "posthog".into()],
             panels: vec!["team".into(), "plans-only".into()],
+            own_commands: Vec::new(),
         }
     }
 

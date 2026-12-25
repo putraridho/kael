@@ -50,12 +50,13 @@ impl Shelf {
         Self { plugins, providers, notes }
     }
 
-    /// The plugins that have every word of `text` in their name, description or marketplace.
+    /// The plugins that have every word of `text` in their name, id, description or marketplace, or
+    /// that an AI of that name has.
     fn matching(&self, text: &str) -> Vec<usize> {
         let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
         let has_all = |plugin: &Listed| {
-            let markets: Vec<&str> = plugin.held.iter().filter_map(|held| held.from.as_deref()).collect();
-            let hay = format!("{} {} {}", plugin.name, plugin.description, markets.join(" ")).to_lowercase();
+            let held: Vec<String> = plugin.held.iter().map(|held| format!("{} {} {}", held.id, held.from.as_deref().unwrap_or_default(), held.provider.name())).collect();
+            let hay = format!("{} {} {}", plugin.name, plugin.description, held.join(" ")).to_lowercase();
             words.iter().all(|word| hay.contains(word))
         };
         (0..self.plugins.len()).filter(|at| has_all(&self.plugins[*at])).collect()
@@ -68,8 +69,10 @@ impl Shelf {
         if pages.is_empty() { draw::sheet(self, &self.matching(words), words.trim(), width, lk).join("\n") } else { pages.join("\n\n") }
     }
 
+    /// Those called `name`, or `name@marketplace` as the AIs have it.
     fn named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = usize> + 'a {
-        self.plugins.iter().enumerate().filter(|(_, plugin)| plugin.name.eq_ignore_ascii_case(name.trim())).map(|(at, _)| at)
+        let is_it = |known: &str| known.eq_ignore_ascii_case(name.trim());
+        self.plugins.iter().enumerate().filter(move |(_, plugin)| is_it(&plugin.name) || plugin.held.iter().any(|held| is_it(&held.id))).map(|(at, _)| at)
     }
 }
 
@@ -86,6 +89,8 @@ fn stands(plugin: &Listed) -> (&'static str, Role) {
         ("on", Role::Ink)
     } else if any(|state| *state == State::Installed) {
         ("installed", Role::Ink)
+    } else if any(|state| matches!(state, State::Unused(_))) {
+        ("not used", Role::Faint)
     } else {
         ("off", Role::Faint)
     }
@@ -113,7 +118,7 @@ impl PluginScreen {
         if open.is_none() {
             filter.set(words);
         }
-        Self { shelf, filter, cursor: ListCursor::default(), open, scroll: Cell::new(0), rows: RefCell::new(None) }
+        Self { shelf, filter, cursor: ListCursor::at(open.unwrap_or(0)), open, scroll: Cell::new(0), rows: RefCell::new(None) }
     }
 
     fn visible(&self) -> Vec<usize> {

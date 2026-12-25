@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use super::mcp_list::{Place, Provider};
 
+mod market;
 mod parts;
 mod read;
 #[cfg(test)]
@@ -23,6 +24,8 @@ pub enum State {
     Off,
     /// It, or a part of it, waits for the person: what for, and what to do.
     NeedsYes(String),
+    /// It is on, and something else goes before it: what does.
+    Unused(String),
     /// It can't work as it is.
     Broken(String),
 }

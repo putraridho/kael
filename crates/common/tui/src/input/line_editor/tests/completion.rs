@@ -10,6 +10,7 @@ fn ctx() -> CompleteCtx {
         skills: Vec::new(),
         mcp_servers: Vec::new(), mcp_logins: Vec::new(),
         panels: Vec::new(),
+        own_commands: Vec::new(),
     }
 }
 

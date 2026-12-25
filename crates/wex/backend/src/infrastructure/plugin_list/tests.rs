@@ -1,7 +1,10 @@
 use std::path::{Path, PathBuf};
 
 use super::*;
+use crate::infrastructure::mcp_project_servers::settings;
 use kael_testkit::temp_folder::Dir;
+
+mod as_the_clis_do;
 
 fn write(at: &Path, text: &str) {
     std::fs::create_dir_all(at.parent().unwrap()).unwrap();
@@ -42,16 +45,28 @@ impl World {
             dir: self.at("project"),
             home: Some(self.0.path().into()),
             claude: Some(self.at(".claude")),
+            claude_managed: Some(self.at("managed.json")),
+            claude_plugins: None,
             codex: Some(self.at(".codex")),
             grok: Some(self.at(".grok")),
+            grok_trusts_all: false,
             kael: Some(self.at(".config/kael")),
             shared_counts: false,
             local_counts: false,
         }
     }
 
+    /// A marketplace that Claude Code knows, from `source`, with these entries.
+    fn market(&self, name: &str, source: &str, plugins: &serde_json::Value) {
+        self.write(&format!("markets/{name}/.claude-plugin/marketplace.json"), &serde_json::json!({"name": name, "plugins": plugins}).to_string());
+        let mut known = settings(&self.at(".claude/plugins/known_marketplaces.json"), true).unwrap().unwrap_or(serde_json::json!({}));
+        known[name] = serde_json::json!({"source": {"source": source}, "installLocation": self.at(&format!("markets/{name}"))});
+        self.write(".claude/plugins/known_marketplaces.json", &known.to_string());
+    }
+
     fn in_claude(&self, on: bool) {
         demo(&self.at("cache/demo"));
+        self.market("market", "github", &serde_json::json!([{"name": "demo", "source": "./demo"}]));
         self.write(".claude/plugins/installed_plugins.json", &serde_json::json!({"version": 2, "plugins": {"demo@market": [{"scope": "user", "installPath": self.at("cache/demo"), "version": "1.2.0"}]}}).to_string());
         self.write(".claude/settings.json", &serde_json::json!({"enabledPlugins": {"demo@market": on}}).to_string());
     }
@@ -105,7 +120,7 @@ fn grok_follows_claudes_switch_unless_its_own_lists_name_the_plugin() {
         (false, "", State::Off),
         (true, "disabled = [\"demo\"]", State::Off),
         (false, "enabled = [\"demo\"]", State::On),
-        (true, "enabled = [\"demo\"]\ndisabled = [\"user/a1b2/demo\"]", State::Off),
+        (true, "enabled = [\"demo\"]\ndisabled = [\"user/a1b2c3d4/demo\"]", State::On),
     ] {
         let world = World::new();
         world.in_claude(claude_on);
@@ -220,7 +235,7 @@ fn hooks_in_another_shape_are_said_to_be_unread() {
 fn a_folder_with_too_many_plugins_is_named() {
     let world = World::new();
     for n in 0..201 {
-        std::fs::create_dir_all(world.at(&format!("project/.grok/plugins/p{n}"))).unwrap();
+        std::fs::create_dir_all(world.at(&format!("project/.grok/plugins/p{n}/skills"))).unwrap();
     }
     let read = read(&world.sources());
     assert_eq!((read.plugins.len(), read.unread), (200, vec![".grok/plugins holds more than 200 plugins".to_string()]));
@@ -255,9 +270,8 @@ fn two_plugins_of_one_name_keep_their_own_state_and_parts() {
     let read = read(&world.sources()).plugins;
     let of = |market: &str| read.iter().find(|listed| listed.by(Provider::Claude).unwrap().from.as_deref() == Some(market)).unwrap();
     assert_eq!(read.len(), 2);
-    for provider in [Provider::Claude, Provider::Grok] {
-        assert_eq!((state(of("a"), provider), state(of("b"), provider)), (Some(&State::Off), Some(&State::On)), "{provider:?}");
-    }
+    assert_eq!((state(of("a"), Provider::Claude), state(of("b"), Provider::Claude)), (Some(&State::Off), Some(&State::On)));
+    assert_eq!((state(of("a"), Provider::Grok), state(of("b"), Provider::Grok)), (Some(&State::Off), Some(&State::Off)), "Grok goes by the name, and off wins");
     assert_eq!(parts(of("b"), Provider::Claude).hooks[0].entry["command"], "another");
 }
 
@@ -374,6 +388,9 @@ fn a_manifest_cannot_name_files_outside_its_plugin() {
 fn kaels_own_packs_are_listed_without_a_provider() {
     let world = World::new();
     world.write("src/commands/docs/review.md", "Review it.\n");
+    world.write("src/commands/tidy.md", "Tidy it.\n");
+    world.write("src/commands/Bad Name.md", "Nobody can type this.\n");
+    world.write("src/commands/empty.md", "---\ndescription: none\n---\n");
     world.write("src/recipes/ship.md", "## Ship\nShip it.\n");
     kael_approval::application::extension_market::manifest::pack(&world.at("src"), "kit", "1.0.0").unwrap();
     kael_approval::application::extension_market::installer::install(&kael_shared::infrastructure::system_host::SystemHost, &world.at(".config/kael"), &world.at("src")).unwrap();
@@ -381,7 +398,7 @@ fn kaels_own_packs_are_listed_without_a_provider() {
     assert_eq!((kit.name.as_str(), kit.place, kit.held.len()), ("kit", Place::Kael, 0));
     let pack = kit.pack.unwrap();
     assert_eq!((pack.version.as_str(), pack.changed.len()), ("1.0.0", 0));
-    assert_eq!((pack.files.parts.commands, pack.files.parts.recipes), (vec!["docs:review".to_string()], vec!["ship".to_string()]));
+    assert_eq!((pack.files.parts.commands, pack.files.parts.recipes), (vec!["tidy".to_string()], vec!["ship".to_string()]));
     world.write(".config/kael/extensions/kit/recipes/ship.md", "Do something else.\n");
     assert_eq!(world.one().pack.unwrap().changed, ["recipes/ship.md"]);
 }

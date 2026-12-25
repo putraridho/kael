@@ -11,20 +11,34 @@ use kael_approval::infrastructure::claude_settings_file::local_settings_trusted;
 use kael_shared::infrastructure::system_host::SystemHost;
 use serde_json::Value;
 
+use super::market::{Entry, Markets};
 use super::parts::{self, Manifest};
 use super::{Files, Held, Hook, Listed, Pack, Parts, State};
 use crate::infrastructure::mcp_change::files::{own_file, same_file};
 use crate::infrastructure::mcp_discovery::settings_files;
 use crate::infrastructure::mcp_list::{shown_file, Place, Provider};
-use crate::infrastructure::mcp_project_servers::{claude_home, folders_of_the_repository, real_dir, settings};
+use crate::infrastructure::mcp_project_servers::{claude_home, real_dir, settings};
+
+mod grok;
 
 const GONE: &str = "its files are missing: install it again";
 const TRUST: &str = "this project's settings turn it on: /hooks shows them, and /hooks trust lets them count";
+const IN_SKILLS: &str = "this project brings it: Claude Code loads it once you trust the folder there, and Kael's own turns go without it";
+const TAKEN: &str = "Claude Code has another plugin on with the same name, and takes that one";
 /// The most plugins of one folder that are looked at.
 const MOST: usize = 200;
 /// How long the files of plugins are read: the screen waits for them, and a repository can bring
 /// as many as it likes.
 const PATIENCE: Duration = Duration::from_secs(1);
+
+/// <https://code.claude.com/docs/en/settings.md>
+const MANAGED: &str = if cfg!(target_os = "macos") {
+    "/Library/Application Support/ClaudeCode/managed-settings.json"
+} else if cfg!(windows) {
+    r"C:\Program Files\ClaudeCode\managed-settings.json"
+} else {
+    "/etc/claude-code/managed-settings.json"
+};
 
 /// What the settings hold.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -32,6 +46,8 @@ pub struct Read {
     pub plugins: Vec<Listed>,
     /// The settings files that cannot be read, each in a few words.
     pub unread: Vec<String>,
+    /// What is not in the list, each in a sentence.
+    pub left_out: Vec<String>,
 }
 
 /// Where the plugins are looked for.
@@ -41,8 +57,14 @@ pub struct Sources {
     pub home: Option<PathBuf>,
     /// The folders of the providers' own settings.
     pub claude: Option<PathBuf>,
+    /// What an organization sets for Claude Code: nothing else goes before it.
+    pub claude_managed: Option<PathBuf>,
+    /// Where Claude Code keeps plugins, when that is not `plugins` in its own folder.
+    pub claude_plugins: Option<PathBuf>,
     pub codex: Option<PathBuf>,
     pub grok: Option<PathBuf>,
+    /// Grok asks for no trust in a folder.
+    pub grok_trusts_all: bool,
     /// Kael's.
     pub kael: Option<PathBuf>,
     /// Whether the person said yes to the project's shared Claude settings, and whether the local
@@ -59,6 +81,9 @@ impl Sources {
             dir: dir.into(),
             home: home.map(Path::to_path_buf),
             claude: claude_home(),
+            claude_managed: Some(PathBuf::from(MANAGED)),
+            claude_plugins: std::env::var_os("CLAUDE_CODE_PLUGIN_CACHE_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from),
+            grok_trusts_all: std::env::var("GROK_FOLDER_TRUST").is_ok_and(|trust| matches!(trust.as_str(), "0" | "false")),
             codex: folder(Provider::Codex),
             grok: folder(Provider::Grok),
             kael: Places::from_env(dir).user,
@@ -68,21 +93,33 @@ impl Sources {
     }
 }
 
+impl Sources {
+    fn plugins_of_claude(&self) -> Option<PathBuf> {
+        self.claude_plugins.clone().or_else(|| Some(self.claude.as_ref()?.join("plugins")))
+    }
+}
+
 /// The list while it is put together.
 struct Reading<'a> {
     from: &'a Sources,
     read: Read,
-    started: Instant,
+    end: Instant,
+    markets: Markets,
 }
 
 /// Every plugin of the person and of the project.
 pub fn read(from: &Sources) -> Read {
-    let mut reading = Reading { from, read: Read::default(), started: Instant::now() };
-    let installed = reading.claudes();
+    read_until(from, Instant::now() + PATIENCE)
+}
+
+pub(super) fn read_until(from: &Sources, end: Instant) -> Read {
+    let markets = from.plugins_of_claude().map(|plugins| Markets::of(&plugins)).unwrap_or_default();
+    let mut reading = Reading { from, read: Read::default(), end, markets };
+    reading.claudes();
     reading.codexs();
-    reading.antigravitys();
-    reading.groks(installed);
     reading.kaels();
+    reading.antigravitys();
+    reading.groks();
     let mut read = reading.read;
     for listed in &mut read.plugins {
         listed.held.sort_by_key(|held| held.provider);
@@ -102,20 +139,15 @@ struct Found {
     from: Option<String>,
     /// Its manifest where that had to be read to name it.
     manifest: Option<Manifest>,
+    /// Nobody can look into its folder.
+    is_closed: bool,
 }
 
 impl Found {
     /// One that is only a folder.
     fn at(provider: Provider, place: Place, id: String, folder: PathBuf, manifest: Manifest) -> Self {
-        Self { provider, place, id, folder: Some(folder), version: String::new(), from: None, manifest: Some(manifest) }
+        Self { provider, place, id, folder: Some(folder), version: String::new(), from: None, manifest: Some(manifest), is_closed: false }
     }
-}
-
-/// A plugin that Claude Code installed, and how it stands in the person's own settings: the
-/// project's don't count for Grok.
-struct Installed {
-    found: Found,
-    on: State,
 }
 
 /// What a settings file switches on and off.
@@ -139,9 +171,34 @@ fn file_name(path: &Path) -> String {
     path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-/// The numbers of a version, to put `1.10.0` after `1.9.0`.
-fn numbers(version: &Path) -> Vec<u64> {
-    file_name(version).split(|c: char| !c.is_ascii_digit()).filter_map(|number| number.parse().ok()).collect()
+/// Whether an install of Claude Code's counts in `dir`: it is for every project, or for this one.
+fn of_the_dir(install: &Value, dir: &Path) -> bool {
+    install["projectPath"].as_str().is_none_or(|path| real_dir(Path::new(path)) == real_dir(dir))
+}
+
+/// The numbers of a version, whether it is no early one, what makes it an early one, and the build.
+type Version<'a> = ([u64; 3], bool, Vec<(bool, u64, &'a str)>, &'a str);
+
+/// `1.2.0-beta.3+7`, by the rules of <https://semver.org>.
+fn semver(text: &str) -> Option<Version<'_>> {
+    let number = |text: &str| (text == "0" || !text.starts_with('0')).then(|| text.parse::<u64>().ok()).flatten();
+    let (text, build) = text.split_once('+').unwrap_or((text, ""));
+    let (numbers, early) = text.split_once('-').map_or((text, None), |(numbers, early)| (numbers, Some(early)));
+    let numbers: Vec<u64> = numbers.split('.').map(number).collect::<Option<_>>()?;
+    let word = |part| number(part).map_or((true, 0, part), |number| (false, number, ""));
+    Some((numbers.try_into().ok()?, early.is_none(), early.into_iter().flat_map(|early| early.split('.')).map(word).collect(), build))
+}
+
+/// Which of two copies Codex takes, the greater one: `local`, then the higher version, and what is
+/// no version by its letters.
+/// FOUND with codex 0.180.0 (2026-12-25).
+fn by_codex(a: &str, b: &str) -> std::cmp::Ordering {
+    const LOCAL: &str = "local";
+    match (semver(a), semver(b)) {
+        _ if a == LOCAL || b == LOCAL => (a == LOCAL).cmp(&(b == LOCAL)),
+        (Some(a), Some(b)) => a.cmp(&b),
+        _ => a.cmp(b),
+    }
 }
 
 fn if_on(on: bool) -> State {
@@ -154,19 +211,28 @@ impl Reading<'_> {
         self.read.unread.push(what.replacen(&file.display().to_string(), &shown, 1));
     }
 
-    /// The folders in `folder`, by name, while there is time; hidden ones are not plugins.
-    fn folders(&mut self, folder: &Path) -> Vec<PathBuf> {
+    /// The folders in `folder`, by name; hidden ones are not plugins. `None` when there is no time
+    /// to look, or it can't be read, which is noted.
+    fn folders(&mut self, folder: &Path) -> Option<Vec<PathBuf>> {
         if !self.has_time() {
-            return Vec::new();
+            return None;
         }
+        let entries = match std::fs::read_dir(folder) {
+            Ok(entries) => entries,
+            Err(why) if parts::is_missing(&why) => return Some(Vec::new()),
+            Err(_) => {
+                self.note_file(folder, &format!("{} can't be read", folder.display()));
+                return None;
+            }
+        };
         let visible = |path: &PathBuf| path.is_dir() && !file_name(path).starts_with('.');
-        let mut found: Vec<PathBuf> = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()).filter(visible).collect();
+        let mut found: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).filter(visible).collect();
         found.sort();
         if found.len() > MOST {
             self.note_file(folder, &format!("{} holds more than {MOST} plugins", folder.display()));
             found.truncate(MOST);
         }
-        found
+        Some(found)
     }
 
     /// What a settings file holds; `None` when it cannot be read, which is noted.
@@ -182,7 +248,7 @@ impl Reading<'_> {
     /// Whether there is time to read more; the first time there is none is noted.
     fn has_time(&mut self) -> bool {
         const LATE: &str = "reading all plugins takes too long";
-        let has = self.started.elapsed() < PATIENCE;
+        let has = Instant::now() < self.end;
         if !has && !self.read.unread.iter().any(|why| why == LATE) {
             self.read.unread.push(LATE.into());
         }
@@ -198,25 +264,29 @@ impl Reading<'_> {
     /// marketplace where there are two. `state` is how it stands, given what it holds, unless its
     /// files are gone.
     fn add(&mut self, found: Found, through_claude: bool, state: impl FnOnce(&Parts) -> State) {
-        let folder = found.folder.filter(|folder| folder.is_dir());
-        let manifest = found.manifest.or_else(|| self.manifest(folder.as_deref()?, found.provider)).unwrap_or_default();
+        let folder = found.folder.filter(|folder| found.is_closed || folder.is_dir());
+        let known = found.manifest.or_else(|| self.manifest(folder.as_deref().filter(|_| !found.is_closed)?, found.provider));
+        let refused = known.as_ref().filter(|_| folder.is_some()).and_then(|manifest| manifest.refused_by(found.provider));
+        let is_read = known.is_some() && self.has_time();
+        let manifest = known.unwrap_or_default();
         let files = folder.map(|folder| {
-            let parts = if self.has_time() {
+            let parts = if is_read {
                 parts::of(&folder, &manifest, found.provider)
             } else {
-                Parts { unread: vec!["its files in the time there is".into()], ..Parts::default() }
+                Parts { unread: vec!["its files".into()], ..Parts::default() }
             };
             Files { parts, folder }
         });
         let state = match state(files.as_ref().map_or(&Parts::default(), |files| &files.parts)) {
             State::On | State::Installed if files.is_none() => State::Broken(GONE.into()),
+            State::On | State::Installed | State::NeedsYes(_) if refused.is_some() => State::Broken(refused.unwrap_or_default().into()),
             state => state,
         };
         let held = Held {
             provider: found.provider,
             state,
             version: if matches!(found.version.as_str(), "" | "unknown" | "local") { manifest.version.clone() } else { found.version },
-            without: files.as_ref().map(|files| without(found.provider, files, &manifest)).unwrap_or_default(),
+            without: files.as_ref().map(|files| without(found.provider, files, &manifest, self.end)).unwrap_or_default(),
             id: found.id,
             from: found.from,
             files,
@@ -239,13 +309,26 @@ impl Reading<'_> {
         row.held.push(held);
     }
 
+    /// `found` with what its marketplace says of it, in the folder that Claude Code loads it from.
+    fn with_its_entry(&mut self, mut found: Found) -> Found {
+        let entry = self.markets.entry(&found.id);
+        if let Some(Entry { in_place: Some(folder), .. }) = &entry {
+            (found.folder, found.version) = (Some(folder.clone()), String::new());
+        }
+        if let Some(folder) = found.folder.as_deref().filter(|folder| folder.is_dir()) {
+            found.manifest = self.manifest(folder, found.provider).map(|manifest| manifest.with(entry.as_ref().map(|entry| &entry.whole)));
+        }
+        found
+    }
+
     /// Claude Code keeps what it installed in one file and what is on in its settings, where
-    /// those of the project win once they count.
-    fn claudes(&mut self) -> Vec<Installed> {
-        let Some(home) = self.from.claude.clone() else { return Vec::new() };
+    /// those of the project win once they count. What is on in a marketplace that is a folder of
+    /// this computer needs no install.
+    fn claudes(&mut self) {
+        let (Some(home), Some(plugins)) = (self.from.claude.clone(), self.from.plugins_of_claude()) else { return };
         let readable = self.readable(&home.join("settings.json"), true);
         let own = switches(readable.as_ref().unwrap_or(&Value::Null));
-        let (mut on, mut asked) = (own.clone(), Switches::new());
+        let (mut on, mut asked) = (own, Switches::new());
         for (file, counts) in settings_files(&self.from.dir).into_iter().zip([self.from.shared_counts, self.from.local_counts]) {
             if same_file(&file, &home.join("settings.json")) {
                 continue;
@@ -256,14 +339,24 @@ impl Reading<'_> {
                 on.extend(theirs);
             }
         }
+        if let Some(file) = self.from.claude_managed.clone() {
+            let managed = switches(&self.settings(&file, true));
+            asked.retain(|id, _| !managed.contains_key(id));
+            on.extend(managed);
+        }
         let is = |switches: &Switches, id: &str| switches.get(id) == Some(&true);
-        let stands = |switches: &Switches, id: &str| if readable.is_none() && !switches.contains_key(id) { State::Installed } else { if_on(is(switches, id)) };
-        let mut installed = Vec::new();
-        let list = self.settings(&home.join("plugins/installed_plugins.json"), true);
+        let stands = |id: &str, else_on: bool| match on.get(id) {
+            Some(true) => State::On,
+            _ if is(&asked, id) => State::NeedsYes(TRUST.into()),
+            Some(false) => State::Off,
+            None if readable.is_none() => State::Installed,
+            None => if_on(else_on),
+        };
+        let list = self.settings(&plugins.join("installed_plugins.json"), true);
+        let mut known: Vec<String> = Vec::new();
         for (id, installs) in list["plugins"].as_object().into_iter().flatten() {
-            let of_the_dir = |install: &&Value| install["projectPath"].as_str().is_none_or(|path| real_dir(Path::new(path)) == real_dir(&self.from.dir));
-            for install in installs.as_array().into_iter().flatten().filter(of_the_dir) {
-                let found = Found {
+            for install in installs.as_array().into_iter().flatten().filter(|install| of_the_dir(install, &self.from.dir)) {
+                let found = self.with_its_entry(Found {
                     provider: Provider::Claude,
                     place: if install["projectPath"].is_string() { Place::Project } else { Place::Everywhere },
                     id: id.clone(),
@@ -271,40 +364,86 @@ impl Reading<'_> {
                     version: install["version"].as_str().unwrap_or_default().into(),
                     from: market(id),
                     manifest: None,
-                };
-                let state = if !is(&on, id) && is(&asked, id) { State::NeedsYes(TRUST.into()) } else { stands(&on, id) };
-                self.add(found.clone(), false, |_| state);
-                installed.push(Installed { found, on: stands(&own, id) });
+                    is_closed: false,
+                });
+                self.add(found, false, |_| stands(id, false));
+                known.push(id.clone());
             }
         }
-        for (id, _) in asked.iter().filter(|(id, on)| **on && installed.iter().all(|known| known.found.id != **id)) {
-            let state = if is(&on, id) { State::Broken("this project turns it on, but you haven't installed it".into()) } else { State::NeedsYes(TRUST.into()) };
-            self.add(Found { provider: Provider::Claude, place: Place::Project, id: id.clone(), folder: None, version: String::new(), from: market(id), manifest: None }, false, |_| state);
+        let wanted: Vec<String> = asked.iter().chain(&on).filter(|(_, on)| **on).map(|(id, _)| id.clone()).collect();
+        for id in wanted {
+            let has_a_market = market(&id).is_some_and(|market| !["skills-dir", "inline", "synced"].contains(&market.as_str()));
+            if known.contains(&id) || !has_a_market {
+                continue;
+            }
+            let is_the_projects = is(&asked, &id);
+            let place = if is_the_projects { Place::Project } else { Place::Everywhere };
+            let found = self.with_its_entry(Found { provider: Provider::Claude, place, id: id.clone(), folder: None, version: String::new(), from: market(&id), manifest: None, is_closed: false });
+            let state = match stands(&id, false) {
+                State::On if found.folder.is_none() && is_the_projects => State::Broken("this project turns it on, but you haven't installed it".into()),
+                State::On if found.folder.is_none() => State::Broken("it is on, but its files aren't here: Claude Code gets them when it starts, or install it again".into()),
+                state => state,
+            };
+            self.add(found, false, |_| state);
+            known.push(id);
         }
-        for folder in self.folders(&home.join("skills")).into_iter().filter(|folder| folder.join(".claude-plugin/plugin.json").is_file()) {
-            let Some(manifest) = self.manifest(&folder, Provider::Claude) else { break };
-            let id = format!("{}@skills-dir", manifest.name_in(&folder));
-            let state = if readable.is_none() && !on.contains_key(&id) { State::Installed } else { if_on(on.get(&id).copied().unwrap_or(!manifest.starts_off)) };
-            self.add(Found::at(Provider::Claude, Place::Everywhere, id, folder, manifest), false, |_| state);
+        self.claudes_in_skills(&home, stands);
+        let synced = plugins_of_claude_ai(&home);
+        if synced > 0 {
+            self.read.left_out.push(format!("{synced} of your plugins from claude.ai {} not in this list. See {} in Claude Code: /plugin", if synced == 1 { "is" } else { "are" }, if synced == 1 { "it" } else { "them" }));
         }
-        installed
+    }
+
+    /// The plugins among Claude Code's skills: the person's, and those of the project, which it
+    /// takes only from the very folder it runs in. An installed one of a name goes before those,
+    /// and the person's before the project's.
+    /// <https://code.claude.com/docs/en/plugins/loading.md>
+    fn claudes_in_skills(&mut self, home: &Path, stands: impl Fn(&str, bool) -> State) {
+        let is_on = |held: &Held| held.provider == Provider::Claude && held.state == State::On;
+        let mut taken: Vec<String> = self.read.plugins.iter().filter(|listed| listed.held.iter().any(is_on)).map(|listed| listed.name.clone()).collect();
+        let theirs = (home.join("skills"), Place::Everywhere);
+        let projects = (self.from.dir.join(".claude/skills"), Place::Project);
+        for (at, place) in [theirs.clone(), projects] {
+            if place == Place::Project && same_file(&at, &theirs.0) {
+                continue;
+            }
+            for folder in self.folders(&at).unwrap_or_default().into_iter().filter(|folder| folder.join(".claude-plugin/plugin.json").is_file()) {
+                let Some(manifest) = self.manifest(&folder, Provider::Claude) else { break };
+                let name = manifest.name_in(&folder);
+                let id = format!("{name}@skills-dir");
+                let state = match stands(&id, !manifest.starts_off) {
+                    State::On if taken.contains(&name) => State::Unused(TAKEN.into()),
+                    State::On if place == Place::Project => State::NeedsYes(IN_SKILLS.into()),
+                    state => state,
+                };
+                if matches!(state, State::On | State::NeedsYes(_)) {
+                    taken.push(name);
+                }
+                self.add(Found::at(Provider::Claude, place, id, folder, manifest), false, |_| state);
+            }
+        }
     }
 
     /// Codex names its plugins in its config and keeps a copy of each version it installed.
-    /// FOUND with codex 0.180.0 (2026-12-25): of several copies it takes the newest.
+    /// FOUND with codex 0.180.0 (2026-12-25): it asks nothing about a hook that is switched off.
     fn codexs(&mut self) {
         let Some(home) = self.from.codex.clone() else { return };
         let config = self.settings(&home.join("config.toml"), true);
-        let approved: Vec<&String> = config["hooks"]["state"].as_object().into_iter().flatten().filter(|(_, state)| state["trusted_hash"].is_string()).map(|(hook, _)| hook).collect();
+        let is_settled = |state: &Value| state["trusted_hash"].is_string() || state["enabled"] == false;
+        let settled: Vec<&String> = config["hooks"]["state"].as_object().into_iter().flatten().filter(|(_, state)| is_settled(state)).map(|(hook, _)| hook).collect();
         for (id, entry) in config["plugins"].as_object().into_iter().flatten() {
             let from = market(id);
-            let versions = from.as_ref().map(|market| self.folders(&home.join("plugins/cache").join(market).join(named(id).0))).unwrap_or_default();
-            let folder = versions.into_iter().max_by_key(|version| numbers(version));
-            let found = Found { provider: Provider::Codex, place: Place::Everywhere, id: id.clone(), version: folder.as_deref().map(file_name).unwrap_or_default(), folder, from, manifest: None };
-            let is_approved = |hook: &Hook| hook_key(hook).is_none_or(|key| approved.iter().any(|known| known.strip_prefix(id.as_str()) == Some(&key)));
+            let copies = from.as_ref().map(|market| home.join("plugins/cache").join(market).join(named(id).0));
+            let versions = copies.as_ref().map_or(Some(Vec::new()), |copies| self.folders(copies));
+            let is_closed = versions.is_none();
+            let newest = versions.unwrap_or_default().into_iter().max_by(|a, b| by_codex(&file_name(a), &file_name(b)));
+            let version = newest.as_deref().map(file_name).unwrap_or_default();
+            let folder = newest.or(copies.filter(|_| is_closed));
+            let found = Found { provider: Provider::Codex, place: Place::Everywhere, id: id.clone(), version, folder, from, manifest: None, is_closed };
+            let is_settled = |hook: &Hook| hook_key(hook).is_none_or(|key| settled.iter().any(|known| known.strip_prefix(id.as_str()) == Some(&key)));
             self.add(found, false, |holds| match () {
                 () if entry["enabled"] == false => State::Off,
-                () if holds.hooks.iter().all(is_approved) => if holds.unread.is_empty() { State::On } else { State::Installed },
+                () if holds.hooks.iter().all(is_settled) => if holds.unread.is_empty() { State::On } else { State::Installed },
                 () => State::NeedsYes("Codex runs its hooks once you say yes to them there: open codex, then /hooks".into()),
             });
         }
@@ -316,70 +455,11 @@ impl Reading<'_> {
         let theirs = self.from.home.as_ref().map(|home| (home.join(".gemini/config/plugins"), Place::Everywhere));
         let projects = (self.from.dir.join(".agents/plugins"), Place::Project);
         for (at, place) in theirs.into_iter().chain([projects]) {
-            for folder in self.folders(&at).into_iter().filter(|folder| ["plugin.json", ".antigravity-plugin/plugin.json"].iter().any(|file| folder.join(file).is_file())) {
+            for folder in self.folders(&at).unwrap_or_default().into_iter().filter(|folder| ["plugin.json", ".antigravity-plugin/plugin.json"].iter().any(|file| folder.join(file).is_file())) {
                 let Some(manifest) = self.manifest(&folder, Provider::Antigravity) else { break };
                 let state = if manifest.starts_off { State::Off } else { State::Installed };
                 self.add(Found::at(Provider::Antigravity, place, file_name(&folder), folder, manifest), false, |_| state);
             }
-        }
-    }
-
-    /// Grok has plugins of its own and loads those that Claude installed, by name: its own copy
-    /// goes first. Both of its lists can hold a name or `<scope>/<hash>/<name>`, and off wins.
-    /// FOUND with grok 1.0.116 (2026-12-25): it follows Claude's on and off as the person's own
-    /// settings have it, not as the project's do, unless `enabled` has the name.
-    fn groks(&mut self, claudes: Vec<Installed>) {
-        let Some(home) = self.from.grok.clone() else { return };
-        let config = self.readable(&home.join("config.toml"), true);
-        let unknown = config.is_none();
-        let config = config.unwrap_or_default();
-        let listed = |config: &Value, list: &str, name: &str| config["plugins"][list].as_array().into_iter().flatten().filter_map(Value::as_str).any(|entry| entry.rsplit('/').next() == Some(name));
-        let is_on = |name: &str, else_on: bool| !listed(&config, "disabled", name) && (else_on || listed(&config, "enabled", name));
-        let mut own: Vec<Found> = Vec::new();
-        let registry = self.settings(&home.join("installed-plugins/registry.json"), true);
-        for repo in registry["repos"].as_object().into_iter().flat_map(|repos| repos.values()) {
-            let root = repo["path"].as_str().map(PathBuf::from);
-            for (name, plugin) in repo["plugins"].as_object().into_iter().flatten() {
-                let nested = root.as_ref().map(|root| root.join("plugins").join(name)).filter(|folder| folder.is_dir());
-                own.push(Found {
-                    provider: Provider::Grok,
-                    place: Place::Everywhere,
-                    id: name.clone(),
-                    folder: nested.or_else(|| root.clone()),
-                    version: plugin["version"].as_str().unwrap_or_default().into(),
-                    from: repo["marketplace"]["source_display_name"].as_str().map(str::to_string),
-                    manifest: None,
-                });
-            }
-        }
-        for folder in self.folders(&home.join("plugins")) {
-            let Some(manifest) = self.manifest(&folder, Provider::Grok) else { break };
-            own.push(Found::at(Provider::Grok, Place::Everywhere, manifest.name_in(&folder), folder, manifest));
-        }
-        let mut names: Vec<String> = Vec::new();
-        for found in own {
-            if !names.contains(&found.id) {
-                names.push(found.id.clone());
-                let state = if unknown { State::Installed } else { if_on(is_on(&found.id, false)) };
-                self.add(found, false, |_| state);
-            }
-        }
-        let persons: Vec<PathBuf> = std::iter::once(home).chain(self.from.claude.clone()).map(|home| home.join("plugins")).collect();
-        for at in folders_of_the_repository(&self.from.dir) {
-            let theirs = self.readable(&at.join(".grok/config.toml"), false);
-            let turns_on = |id: &str| theirs.as_ref().is_none_or(|theirs| listed(theirs, "enabled", id));
-            let projects = [".grok/plugins", ".claude/plugins"].map(|kind| at.join(kind));
-            for folder in projects.iter().filter(|at| !persons.iter().any(|own| same_file(at, own))).flat_map(|at| self.folders(at)).collect::<Vec<_>>() {
-                let Some(manifest) = self.manifest(&folder, Provider::Grok) else { break };
-                let id = manifest.name_in(&folder);
-                let state = if is_on(&id, turns_on(&id)) { State::NeedsYes("Grok uses it only in a folder that you trust in Grok".into()) } else { State::Off };
-                self.add(Found::at(Provider::Grok, Place::Project, id, folder, manifest), false, |_| state);
-            }
-        }
-        for claudes in claudes.into_iter().filter(|claudes| !names.iter().any(|name| *name == named(&claudes.found.id).0)) {
-            let name = named(&claudes.found.id).0;
-            let state = if unknown || claudes.on == State::Installed && is_on(name, true) { State::Installed } else { if_on(is_on(name, claudes.on == State::On)) };
-            self.add(Found { provider: Provider::Grok, ..claudes.found }, true, |_| state);
         }
     }
 
@@ -397,6 +477,13 @@ impl Reading<'_> {
             self.read.plugins.push(Listed { name: pack.0, place: Place::Kael, description, held: Vec::new(), pack: Some(pack.1) });
         }
     }
+}
+
+/// How many plugins Claude Code has from the person's account at claude.ai.
+/// <https://code.claude.com/docs/en/plugins/loading.md>
+fn plugins_of_claude_ai(home: &Path) -> usize {
+    let folders = std::fs::read_dir(home.join("plugins/synced")).into_iter().flatten().flatten();
+    folders.filter(|entry| entry.path().is_dir() && !entry.file_name().to_string_lossy().starts_with('.')).take(MOST).count()
 }
 
 /// How Codex's config names a hook, after its plugin; `None` for one that Codex never
@@ -425,14 +512,16 @@ fn hook_key(hook: &Hook) -> Option<String> {
 ///
 /// FOUND with codex 0.180.0 (2026-12-25): it reads no agents, makes skills of the commands that
 /// are not filled in, and doesn't fill in the plugin's folder in a server's command.
-fn without(provider: Provider, files: &Files, manifest: &Manifest) -> Vec<String> {
+fn without(provider: Provider, files: &Files, manifest: &Manifest, end: Instant) -> Vec<String> {
     let holds = &files.parts;
     let mut left = Vec::new();
     if provider == Provider::Codex {
         let servers = holds.servers.iter().filter(|server| [&server.entry["command"], &server.entry["args"]].iter().any(|words| words.to_string().contains("PLUGIN_ROOT}"))).count();
         let hooks = holds.hooks.iter().filter(|hook| hook_key(hook).is_none()).count();
-        let counts = [(holds.agents.len(), "agent"), (parts::filled_in(&files.folder, manifest), "command"), (servers, "MCP server"), (hooks, "hook")];
+        let (commands, is_all) = parts::filled_in(&files.folder, manifest, end);
+        let counts = [(holds.agents.len(), "agent"), (commands, "command"), (servers, "MCP server"), (hooks, "hook")];
         left.extend(counts.into_iter().filter(|(count, _)| *count > 0).map(|(count, kind)| format!("{count} {kind}{}", if count == 1 { "" } else { "s" })));
+        left.extend((!is_all).then(|| "maybe more commands".to_string()));
     }
     left.extend(holds.others.iter().filter(|other| !other.by.contains(&provider)).map(|other| other.kind.to_string()));
     left

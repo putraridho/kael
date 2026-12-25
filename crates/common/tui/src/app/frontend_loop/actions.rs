@@ -74,6 +74,7 @@ pub(super) fn carry_out(
                     todo.extend(app.on_front(shown.message()));
                 }
             }
+            Action::Problem(why) => super::report_problem(screen, app, &why, style),
             Action::RunNow(line) => {
                 if beside.is_open() {
                     beside.run(typed(&line));

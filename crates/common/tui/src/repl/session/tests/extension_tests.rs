@@ -46,3 +46,48 @@ async fn a_recipe_stops_at_the_first_step_that_fails() {
     run(&mut r, "/recipe two").await;
     assert_eq!(r.repl.log().turns().len(), 1, "the second step was not sent");
 }
+
+#[tokio::test]
+async fn a_command_file_with_a_name_that_cannot_be_used_says_why() {
+    let mut r = rig("bad-name", ECHO_PROMPT);
+    write_ext(&r, ".kael/commands/Fix-Bug.md", "Fix the bug");
+    for typed in ["/Fix-Bug", "/fix-bug"] {
+        r.out.clear();
+        run(&mut r, typed).await;
+        assert!(r.out.text().contains("not a usable name"), "{typed}: {}", r.out.text());
+    }
+}
+
+#[tokio::test]
+async fn a_broken_command_and_one_that_lost_its_name_say_why() {
+    let mut r = rig("broken-cmd", ECHO_PROMPT);
+    write_ext(&r, ".kael/commands/empty.md", "---\ndescription: x\n---\n");
+    write_ext(&r, ".kael/commands/plugin.md", "mine");
+    write_ext(&r, ".kael/recipes/bad.md", "---\ndescription: x\n---\n");
+    run(&mut r, "/empty").await;
+    assert!(r.out.text().contains("no body"), "{}", r.out.text());
+    r.out.clear();
+    run(&mut r, "/plugins").await;
+    assert!(r.out.text().contains("/plugin is a built-in"), "{}", r.out.text());
+    r.out.clear();
+    run(&mut r, "/recipe").await;
+    assert!(r.out.text().contains("bad.md: nothing to run"), "{}", r.out.text());
+}
+
+#[tokio::test]
+async fn a_settings_file_that_cannot_be_read_is_named_under_the_plugins() {
+    let mut r = rig("plugins-unread", ECHO_PROMPT);
+    write_ext(&r, ".claude/settings.json", "{");
+    run(&mut r, "/plugins").await;
+    let text = r.out.text().split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(text.contains(".claude/settings.json is not valid JSON, so Kael can't tell all of what is installed and on"), "{text}");
+}
+
+#[tokio::test]
+async fn skill_as_text_names_a_broken_skill_when_there_is_no_good_one() {
+    let mut r = rig("skill-broken", ECHO_PROMPT);
+    write_ext(&r, ".kael/skills/empty/SKILL.md", "---\ndescription: x\n---\n");
+    run(&mut r, "/skill").await;
+    let text = r.out.text().split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(text.contains("no skills yet") && text.contains("nothing to run, the file has no body"), "{text}");
+}

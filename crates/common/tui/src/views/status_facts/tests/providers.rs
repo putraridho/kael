@@ -65,3 +65,24 @@ fn completion_offers_each_server_once_and_in_quotes_when_it_needs_them() {
     let servers = [server("db", Place::Everywhere), server("db", Place::Project), server("my notes", Place::Project), server("kael", Place::Kael)];
     assert_eq!(super::super::providers::mcp_names(&servers, &|listed| listed.place != Place::Kael), ["db", "\"my notes\""]);
 }
+
+#[test]
+fn what_the_person_and_the_project_added_is_offered_with_whose_it_is() {
+    use crate::render::Whose;
+    let root = kael_testkit::scratch_dir::unique_scratch_dir("status-facts", "added");
+    let write = |file: &str, text: &str| {
+        let file = root.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    };
+    write("mine/commands/tidy.md", "---\ndescription: Tidy\u{202e} up\nhint: [what]\n---\nTidy $1");
+    write("repo/.claude/commands/greet.md", "Greet");
+    write("repo/.kael/skills/db/SKILL.md", "Query");
+    let (skills, all) = super::super::providers::added(&kael_approval::application::extensions::Places { project: root.join("repo"), user: Some(root.join("mine")) });
+    assert_eq!(skills.iter().map(|skill| skill.name.as_str()).collect::<Vec<_>>(), ["db"]);
+    let mut rows: Vec<(&str, Whose)> = all.iter().map(|one| (one.name.as_str(), one.of)).collect();
+    rows.sort_by_key(|(name, _)| *name);
+    assert_eq!(rows, [("db", Whose::Project), ("greet", Whose::Project), ("tidy", Whose::Person)]);
+    let tidy = all.iter().find(|one| one.name == "tidy").unwrap();
+    assert!(tidy.hint == "[what]" && !tidy.description.contains('\u{202e}'), "{tidy:?}");
+}

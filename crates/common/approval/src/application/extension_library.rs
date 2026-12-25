@@ -456,11 +456,13 @@ impl Library {
         self.entries.iter().find(|e| e.name == name)
     }
 
-    /// Why nothing can be run by `name`, though there is a file for it.
+    /// Why nothing can be run by `name`, though there is a file for it. Its name can be one that
+    /// nobody can type: with capitals, or with spaces, for which `-` stands here.
     pub fn problem_of(&self, name: &str) -> Option<&str> {
+        let is_called = |file: &std::ffi::OsStr| file.to_string_lossy().replace(' ', "-").eq_ignore_ascii_case(name);
         let is_its_file = |file: &Path| match file.file_name()?.to_str()? {
-            "SKILL.md" => Some(file.parent()?.file_name()? == name),
-            _ => Some(file.file_stem()? == name),
+            "SKILL.md" => Some(is_called(file.parent()?.file_name()?)),
+            _ => Some(is_called(file.file_stem()?)),
         };
         let of_its_file = |problem: &&String| problem.split_once(": ").and_then(|(file, _)| is_its_file(Path::new(file))) == Some(true);
         self.problems.iter().find(of_its_file).map(String::as_str)
@@ -596,6 +598,7 @@ mod tests {
         let problems = lib.problems.join("\n");
         assert!(problems.contains("built-in") && problems.contains("not a usable name") && problems.contains("no body"), "{problems}");
         assert!(lib.problem_of("empty").is_some_and(|why| why.contains("no body")), "{problems}");
+        assert!(lib.problem_of("bad-name").is_some_and(|why| why.contains("`Bad Name` is not a usable name")), "{problems}");
         assert_eq!(lib.problem_of("legacy"), None);
         assert_eq!(lib.of_kind(Kind::Command).count(), 2);
     }
