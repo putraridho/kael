@@ -44,7 +44,7 @@ fn login_again_hint(provider: &str) -> String {
 
 fn unusable_here_hint(provider: &str) -> String {
     match provider {
-        GO => "the `claude` here is too old; run `claude update`, then `/new`".into(),
+        GO => format!("it {}", kael_providers::domain::login_hints::unusable_here_hint(ProviderId::OpenCodeGo)),
         "codex" => "it only works in folders tracked by git (optional: run `git init` here to allow it)".into(),
         "antigravity" | "gemini" => "it needs a trusted folder (run `agy` here once and trust it)".into(),
         _ => "it refuses to run in this directory".into(),
@@ -486,7 +486,8 @@ pub fn no_route_message_for(task: &str, tried: &[String], why: &str, rows: &[Ava
         match (&r.cooldown, r.status) {
             (Some(left), _) => {
                 details.push(format!("{name}: cooling down after a usage limit ({left} left)"));
-                steps.push(format!("Wait for {name}'s limit to reset, or use another provider"));
+                let or = if name == GO { "try it again with `/providers refresh` in `kael`" } else { "use another provider" };
+                steps.push(format!("Wait for {name}'s limit to reset, or {or}"));
             }
             (None, ProviderStatus::Ready) => {}
             (None, ProviderStatus::NoKey) if name == GO => {}
@@ -495,7 +496,12 @@ pub fn no_route_message_for(task: &str, tried: &[String], why: &str, rows: &[Ava
                 steps.push(capitalised(&login_again_hint(name)));
                 fixable = true;
             }
-            (None, ProviderStatus::NotInstalled | ProviderStatus::NoPlan | ProviderStatus::Unknown) if name == GO => details.push(format!("{name}: {}", one_line(&r.detail))),
+            (None, ProviderStatus::NoPlan) if name == GO => {
+                details.push(format!("{name}: this OpenCode key has no Go plan"));
+                steps.push(NO_GO_PLAN_STEP.to_string());
+                fixable = true;
+            }
+            (None, ProviderStatus::NotInstalled | ProviderStatus::Unknown) if name == GO => details.push(format!("{name}: {}", one_line(&r.detail))),
             (None, ProviderStatus::NotLoggedIn) => {
                 details.push(format!("{name}: not logged in"));
                 steps.push(capitalised(&login_hint(name)));
@@ -670,7 +676,7 @@ mod tests {
         assert!(kind_text(&ErrorKind::PlanExcluded, GO, "m").inline.contains("no Go plan"));
         assert!(kind_text(&ErrorKind::Network, GO, "m").inline.contains("busy"));
         let old = kind_text(&ErrorKind::UnusableHere, GO, "m");
-        assert!(old.hint.as_deref().is_some_and(|h| h.contains("claude update") && h.contains("/new")), "{:?}", old.hint);
+        assert!(old.hint.as_deref().is_some_and(|h| h.contains("claude update") && h.contains("/providers refresh")), "{:?}", old.hint);
     }
 
     #[test]
@@ -679,6 +685,7 @@ mod tests {
         assert!(!text(ProviderStatus::NoKey, "set OPENCODE_API_KEY").to_lowercase().contains("opencode"));
         assert!(text(ProviderStatus::NotInstalled, "needs `claude` 2.1.260 or newer").contains("opencode-go: needs `claude` 2.1.260 or newer"));
         assert!(text(ProviderStatus::NoPlan, "this OpenCode key has no Go plan").contains("opencode-go: this OpenCode key has no Go plan"));
+        assert!(text(ProviderStatus::NoPlan, "").contains("Use a key from the OpenCode workspace that has the Go plan"));
         let refused = text(ProviderStatus::NotLoggedIn, "");
         assert!(refused.contains("opencode-go: OpenCode refused its key") && refused.contains("Correct `OPENCODE_API_KEY`"), "{refused}");
     }

@@ -21,7 +21,7 @@ pub(super) fn no_provider_check(ready: &[ProviderId]) -> Option<Check> {
 }
 
 /// Kael can't see this setting, and with it on OpenCode charges credit instead of stopping.
-const USE_BALANCE_STEP: &str = "On OpenCode's Go page, check that \"Use balance\" is off, or work past a limit is charged to your credit";
+const USE_BALANCE: &str = "check on OpenCode's Go page that \"Use balance\" is off, or work past a limit is charged to your credit";
 
 /// How `a` stands.
 pub(super) fn provider_check(a: &Availability, env_path: &str, funding: Option<Funding>) -> Check {
@@ -31,7 +31,6 @@ pub(super) fn provider_check(a: &Availability, env_path: &str, funding: Option<F
     }
     let (severity, title, mut fix) = match a.state {
         State::Ready if funding.is_some_and(|f| !f.is_native()) => (Severity::Info, format!("{name} is ready, billing is not a plan"), Vec::new()),
-        State::Ready if a.provider == ProviderId::OpenCodeGo => (Severity::Info, format!("{name} is ready"), vec![USE_BALANCE_STEP.to_string()]),
         State::Ready => (Severity::Ok, format!("{name} is ready"), Vec::new()),
         State::NotInstalled => (Severity::Info, format!("{name} is not installed"), fix_steps(a.provider, a.state, env_path)),
         State::NotLoggedIn => (Severity::Warn, format!("{name} is installed but not logged in"), fix_steps(a.provider, a.state, env_path)),
@@ -99,6 +98,9 @@ fn provider_detail(a: &Availability, funding: Option<Funding>) -> String {
     }
     if a.provider == ProviderId::DeepSeek && a.state != State::NotInstalled {
         parts.push("billed per token; adding a key creates no subscription".to_string());
+    }
+    if a.provider == ProviderId::OpenCodeGo && a.state == State::Ready {
+        parts.push(USE_BALANCE.to_string());
     }
     parts.join("; ")
 }

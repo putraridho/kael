@@ -1,6 +1,8 @@
 //! Providers as the user sees them: the shared row type, the startup glyph line and
 //! the `/providers` table.
 
+use kael_providers::domain::availability::opencode_go::{KEY_REFUSED, NOT_READY};
+
 use crate::render::look::{marker, menu_top, Look, Role};
 use crate::render::style::Style;
 use crate::render::text::one_line;
@@ -54,8 +56,8 @@ impl AvailRow {
     /// The status in words. OpenCode Go is no program of its own, so it is never "not installed".
     fn label(&self) -> &'static str {
         match (self.provider.as_str(), self.status) {
-            ("opencode-go", ProviderStatus::NotInstalled) => "not ready",
-            ("opencode-go", ProviderStatus::NotLoggedIn) => "key refused",
+            ("opencode-go", ProviderStatus::NotInstalled) => NOT_READY,
+            ("opencode-go", ProviderStatus::NotLoggedIn) => KEY_REFUSED,
             _ => self.status.label(),
         }
     }

@@ -12,8 +12,8 @@ use std::collections::BTreeMap;
 
 use kael_backend::{ErrorKind, ProviderId};
 
-use super::availability::{opencode_go::first_claude, Availability, State};
-use super::login_hints::{install_hint, login_again};
+use super::availability::{Availability, State};
+use super::login_hints::{install_hint, login_instruction};
 
 /// How long a lasting failure holds a provider when nothing it depends on changes.
 pub const HOLD_MS: u64 = 24 * 60 * 60 * 1000;
@@ -366,22 +366,16 @@ impl Ladder {
 /// What to do when OpenCode says that the key has no Go plan.
 pub const NO_GO_PLAN_STEP: &str = "Use a key from the OpenCode workspace that has the Go plan";
 
-/// What to do when OpenCode refuses the key's workspace: it has no Go plan, or not from here.
-const GO_WORKSPACE_STEP: &str = "Check the Go plan and the regions of this key's workspace in OpenCode's console";
-
 /// What to do about a rung that failed, for `provider`.
 pub fn fix_steps(provider: ProviderId, rung: Rung) -> Vec<String> {
     match rung {
         Rung::Installed => vec![install_hint(provider).to_string()],
-        Rung::Authenticated if provider == ProviderId::OpenCodeGo => vec![format!("Check the key: {}", login_again(provider)), "Then /providers refresh".to_string()],
-        Rung::Authenticated => vec![format!("Log in: {}", login_again(provider)), "Then /providers refresh".to_string()],
-        Rung::Entitled if provider == ProviderId::OpenCodeGo => vec![GO_WORKSPACE_STEP.to_string(), "Then /providers refresh".to_string()],
+        Rung::Authenticated => vec![format!("Log in: {}", login_instruction(provider)), "Then /providers refresh".to_string()],
         Rung::Entitled => vec!["Pick a model your plan includes, upgrade the plan, or top up the account's credit".to_string(), "Then /providers refresh".to_string()],
         Rung::ProtocolCompatible => {
             vec!["Update the CLI (or replace it, as for Gemini: use Antigravity `agy`)".to_string(), "Then /providers probe checks it again".to_string()]
         }
         Rung::ValidatedForProject => match provider {
-            ProviderId::OpenCodeGo => vec![format!("Run `claude update`, or use a `claude` {} or newer in this folder", first_claude()), "Then /new".to_string()],
             ProviderId::Codex => vec!["Work inside a git repository (git init)".to_string()],
             ProviderId::Gemini => vec!["Trust this folder: run `agy` (or `gemini`) here once and accept the trust prompt".to_string()],
             _ => vec!["Work in another folder, or start the CLI here once to see what it asks for".to_string()],

@@ -31,10 +31,31 @@ fn opencode_go_rows_name_claude_and_what_to_do_about_the_key() {
     rt.blocked.insert(OpenCodeGo, BlockReason::Auth);
     let refused = &avail_rows(&rt, NOW)[0];
     assert_eq!(refused.status, ProviderStatus::NotLoggedIn);
-    assert!(refused.detail.starts_with("correct `OPENCODE_API_KEY`"), "{}", refused.detail);
+    assert!(refused.detail.contains("OpenCode refused the key (correct `OPENCODE_API_KEY`"), "{}", refused.detail);
     rt.blocked.insert(OpenCodeGo, BlockReason::UnusableHere);
     let old = &avail_rows(&rt, NOW)[0];
-    assert!(old.detail.contains("claude update") && old.detail.contains("/new"), "{}", old.detail);
+    assert!(old.detail.contains("claude update") && old.detail.contains("/providers refresh"), "{}", old.detail);
+}
+
+#[test]
+fn a_go_that_is_held_is_not_shown_as_ready_and_says_why() {
+    use kael_providers::domain::availability::{Availability, State};
+    use kael_shared::ProviderId::OpenCodeGo;
+    let go = Availability { provider: OpenCodeGo, state: State::Ready, plan: Some("go".into()), models: None, detail: String::new(), verified: false };
+    let runtime = || kael_providers::application::provider_registry::Runtime::for_tests(vec![go.clone()]);
+    assert!(avail_rows(&runtime(), NOW)[0].usable());
+    for (kind, message, status, says) in [
+        (kael_backend::ErrorKind::Denied, "API Error: 403 This model is not available in your region.", ProviderStatus::Unknown, "refused each of its models"),
+        (kael_backend::ErrorKind::PlanExcluded, "403 OpenCode Go subscription required.", ProviderStatus::NoPlan, "Use a key from the OpenCode workspace that has the Go plan"),
+    ] {
+        let mut rt = runtime();
+        for model in kael_catalog::domain::model_table::models().iter().filter(|m| m.provider == OpenCodeGo) {
+            rt.react(OpenCodeGo, model.id, &kael_backend::TurnError::new(kind.clone(), message), &mut Default::default(), NOW);
+        }
+        let row = &avail_rows(&rt, NOW)[0];
+        assert_eq!((row.status, row.usable()), (status, false));
+        assert!(row.detail.contains(says) && row.detail.contains("`/providers refresh`"), "{}", row.detail);
+    }
 }
 
 #[test]

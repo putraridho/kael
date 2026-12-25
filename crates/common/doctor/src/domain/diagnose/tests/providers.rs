@@ -140,7 +140,7 @@ fn opencode_go_says_what_is_missing_and_warns_only_whose_key_is_meant_for_it() {
     let go = |state, detail: &str| find(&diagnose(&inputs(vec![Availability { detail: detail.into(), ..av(ProviderId::OpenCodeGo, state) }])), "provider-opencode-go").clone();
 
     let ready = go(Ready, "OPENCODE_API_KEY set");
-    assert!(ready.fix.join(" ").contains("\"Use balance\" is off"), "{:?}", ready.fix);
+    assert!(ready.severity == Severity::Ok && ready.fix.is_empty() && ready.detail.contains("\"Use balance\" is off"), "{ready:?}");
 
     let no_key = go(NoKey, "set OPENCODE_API_KEY");
     assert_eq!((no_key.severity, no_key.fix.len()), (Severity::Info, 0), "one line for a plan nobody bought");

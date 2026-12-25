@@ -9,7 +9,6 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use kael_backend::ProviderId;
-use kael_shared::infrastructure::env_file::lookup;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use crate::domain::handshake::{acp_args, decide_acp, decide_flags, decide_project, required_flags, FolderFact, Handshake};
@@ -20,19 +19,14 @@ use super::probe_host::{find_binary, home, installed_for_real, probe_command, ru
 const STEP_CAP: Duration = Duration::from_secs(8);
 
 /// The CLI a provider's turns run (DeepSeek is `dsh`, or the `claude` CLI on a machine without it).
-/// For OpenCode Go it is the very `claude` that runs, since its version matters there.
 pub fn cli_bin(provider: ProviderId) -> String {
-    cli_bin_with(provider, &lookup)
-}
-
-fn cli_bin_with(provider: ProviderId, lookup: &dyn Fn(&str) -> Option<String>) -> String {
     match provider {
         ProviderId::Claude => "claude".to_string(),
         ProviderId::DeepSeek => super::backend_factory::deepseek_via().to_string(),
         ProviderId::Codex => "codex".to_string(),
         ProviderId::Gemini => super::backend_factory::gemini_via().to_string(),
         ProviderId::Grok => "grok".to_string(),
-        ProviderId::OpenCodeGo => lookup("CLAUDE_BIN").unwrap_or_else(|| "claude".to_string()),
+        ProviderId::OpenCodeGo => kael_shared::infrastructure::env_file::lookup("CLAUDE_BIN").unwrap_or_else(|| "claude".to_string()),
         ProviderId::Oathbreaker | ProviderId::NanoGpt | ProviderId::Uncensored => "claude".to_string(),
     }
 }
@@ -59,19 +53,11 @@ fn login_path(provider: ProviderId, bin: &str) -> Option<&'static str> {
 /// The CLI and the account of `provider`, for [`ReadinessKey`]; the backend is filled in by
 /// the caller, who knows how the CLI is funded. A login kept somewhere this cannot see (the
 /// macOS keychain, an API key) leaves the account empty: a verdict then ends by its expiry
-/// or `/providers refresh`, not by the account changing. For OpenCode Go it is the mark of its key,
-/// wherever that is set.
+/// or `/providers refresh`, not by the account changing.
 pub fn key_of(provider: ProviderId) -> ReadinessKey {
-    key_with(provider, &lookup)
-}
-
-fn key_with(provider: ProviderId, lookup: &dyn Fn(&str) -> Option<String>) -> ReadinessKey {
-    let bin = cli_bin_with(provider, lookup);
-    let account = match provider {
-        ProviderId::OpenCodeGo => super::opencode_go::mark_of_key(lookup),
-        _ => login_path(provider, &bin).and_then(|rel| home().map(|h| file_stamp(&h.join(rel)))),
-    };
-    ReadinessKey { cli: cli_stamp(&bin), backend: String::new(), account: account.unwrap_or_default() }
+    let bin = cli_bin(provider);
+    let account = login_path(provider, &bin).and_then(|rel| home().map(|h| file_stamp(&h.join(rel)))).unwrap_or_default();
+    ReadinessKey { cli: cli_stamp(&bin), backend: String::new(), account }
 }
 
 /// Where the CLI `bin` is and its file's stamp, which an update changes; empty when it is not there.
@@ -193,32 +179,6 @@ mod tests {
         let stamp = file_stamp(&d.join("auth.json"));
         assert!(stamp.ends_with(":6") && !stamp.contains("secret"), "{stamp}");
         assert_eq!(file_stamp(&d.join("missing")), "");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_go_hold_ends_with_another_key_or_an_updated_claude() {
-        use std::os::unix::fs::PermissionsExt;
-        let claude = kael_testkit::scratch_dir::scratch_dir("readiness-facts", "go").join("claude");
-        let install = |text: &str| {
-            std::fs::write(&claude, text).unwrap();
-            std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
-        };
-        let bin = claude.to_string_lossy().into_owned();
-        let key = |key: &str| {
-            key_with(ProviderId::OpenCodeGo, &|name| match name {
-                "OPENCODE_API_KEY" => Some(key.to_string()),
-                "CLAUDE_BIN" => Some(bin.clone()),
-                _ => None,
-            })
-        };
-        install("old");
-        let first = key("oc_sk_one");
-        assert_eq!(first, key("oc_sk_one"));
-        assert_ne!(first.account, key("oc_sk_two").account);
-        assert!(!format!("{first:?}").contains("oc_sk"), "{first:?}");
-        install("much newer");
-        assert_ne!(first.cli, key("oc_sk_one").cli);
     }
 
     /// The handshake against the real CLIs named in `JEV_LIVE_CLIS` (`claude,codex`, …): each

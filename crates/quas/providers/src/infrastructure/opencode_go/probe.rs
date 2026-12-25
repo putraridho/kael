@@ -31,18 +31,20 @@ enum PlanWire {
 
 /// `bin` is the `claude` that turns run, `address` the plan's, `state` Kael's state folder.
 pub async fn probe(bin: &str, key: Option<String>, address: &str, state: Option<&Path>) -> Availability {
-    let Some(key) = key else { return decide_opencode_go(false, &Claude::Missing, None) };
+    let Some(key) = key else { return decide_opencode_go(false, &Claude::Missing, None, false) };
     if !installed_for_real(bin) {
-        return decide_opencode_go(true, &Claude::Missing, None);
+        return decide_opencode_go(true, &Claude::Missing, None, false);
     }
     let (version, models, usage) = tokio::join!(run_capture(bin, &["--version"]), models::still_offered(address, state), usage::fetch_from(address, &key));
-    let plan = or_last_said(plan_in(&usage), &key_mark(&key), state);
-    let found = decide_opencode_go(true, &Claude::Printed(version.map(|v| v.text).unwrap_or_default()), plan);
+    let said = plan_in(&usage);
+    let plan = or_last_said(said, &key_mark(&key), state);
+    let found = decide_opencode_go(true, &Claude::Printed(version.map(|v| v.text).unwrap_or_default()), plan, said.is_some());
     Availability { models: models.filter(|_| found.state == State::Ready), ..found }
 }
 
 fn plan_in(usage: &Usage) -> Option<KeyPlan> {
     match usage {
+        Usage::Meters(meters) if meters.iter().any(|m| m.used_up) => Some(KeyPlan::AtLimit),
         Usage::Meters(_) => Some(KeyPlan::Go),
         Usage::NoPlan => Some(KeyPlan::NoGo),
         Usage::BadKey => Some(KeyPlan::Refused),
@@ -62,7 +64,7 @@ fn or_last_said(plan: Option<KeyPlan>, mark: &str, state: Option<&Path>) -> Opti
         });
     };
     let wire = match plan {
-        KeyPlan::Go => PlanWire::Go,
+        KeyPlan::Go | KeyPlan::AtLimit => PlanWire::Go,
         KeyPlan::NoGo => PlanWire::None,
         KeyPlan::Refused => PlanWire::Refused,
     };
@@ -113,6 +115,10 @@ mod tests {
         let found = probe(&bin, with_key("oc_sk_x"), &address, Some(&dir)).await;
         assert_eq!((found.state, found.plan.as_deref(), found.models), (State::Ready, Some("go"), Some(vec!["glm-5.4".to_string()])));
         assert_eq!(got.lock().unwrap().len(), 2);
+        let used_up = PLAN.replace("ok", "rate-limited");
+        let (address, _) = answering(&[("/v1/usage", "200 OK", &used_up)]).await;
+        let found = probe(&bin, with_key("oc_sk_x"), &address, Some(&dir)).await;
+        assert_eq!((found.state, found.plan.as_deref()), (State::Ready, Some("go, at a limit")));
     }
 
     #[tokio::test]
@@ -140,7 +146,7 @@ mod tests {
             let (address, _) = answering(&[("/v1/usage", status, body)]).await;
             assert_eq!(probe(&bin, with_key("oc_sk_x"), &address, Some(&dir)).await.state, want, "{status}");
             let later = probe(&bin, with_key("oc_sk_x"), away, Some(&dir)).await;
-            assert_eq!((later.state, later.plan.is_some()), (want, want == State::Ready), "{status}");
+            assert_eq!((later.state, later.plan.is_some(), later.verified), (want, want == State::Ready, false), "{status}");
             let other = probe(&bin, with_key("oc_sk_other"), away, Some(&dir)).await;
             assert_eq!((other.state, other.plan), (State::Ready, None), "that was about another key");
         }

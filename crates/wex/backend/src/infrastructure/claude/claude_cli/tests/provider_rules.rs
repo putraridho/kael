@@ -29,11 +29,12 @@ fn backend_in(dir: &Path) -> ClaudeBackend {
     ClaudeBackend { bin: dir.join("claude").to_string_lossy().into_owned(), ..backend() }
 }
 
+fn only_two(printed: &str) -> Result<(), crate::TurnError> {
+    printed.starts_with("2.0.0 ").then_some(()).ok_or_else(|| crate::TurnError::new(ErrorKind::UnusableHere, printed.trim()))
+}
+
 #[tokio::test]
 async fn the_version_in_the_turns_folder_decides_before_the_turn_starts() {
-    fn only_two(printed: &str) -> Result<(), crate::TurnError> {
-        printed.starts_with("2.0.0 ").then_some(()).ok_or_else(|| crate::TurnError::new(ErrorKind::UnusableHere, printed.trim()))
-    }
     let dir = folder("version");
     let backend = backend_in(&dir).needing_version(only_two);
     assert_eq!(failure(&backend, &dir).await.kind, ErrorKind::Other, "it ran, and its own failure came back");
@@ -55,4 +56,15 @@ async fn a_failed_turn_comes_back_as_its_provider_settles_it() {
     let error = failure(&backend_in(&dir).settling_errors(settled), &dir).await;
     assert_eq!(error.kind, ErrorKind::PlanExcluded);
     assert!(error.message.starts_with("settled: ") && error.message.contains("You hit a limit"), "{}", error.message);
+}
+
+/// A wrapper that leaves something running with its output open (an update check, a shell's `&`).
+#[tokio::test]
+async fn a_wrapper_that_leaves_a_child_running_still_tells_its_version() {
+    let dir = folder("wrapper");
+    let script = "#!/bin/sh\nsleep 20 &\nif [ \"$1\" = --version ]; then cat version; exit; fi\n: > ran\nexit 1\n";
+    std::fs::write(dir.join("claude"), script).unwrap();
+    let started = std::time::Instant::now();
+    let error = failure(&backend_in(&dir).needing_version(only_two), &dir).await;
+    assert!(dir.join("project/ran").exists() && started.elapsed().as_secs() < 15, "{:?}: {}", started.elapsed(), error.message);
 }

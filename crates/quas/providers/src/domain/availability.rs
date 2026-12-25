@@ -89,8 +89,8 @@ impl Availability {
     /// `claude` is missing or too old, as [`Availability::detail`] says.
     fn state_label(&self) -> &'static str {
         match (self.provider, self.state) {
-            (ProviderId::OpenCodeGo, State::NotInstalled) => "not ready",
-            (ProviderId::OpenCodeGo, State::NotLoggedIn) => "key refused",
+            (ProviderId::OpenCodeGo, State::NotInstalled) => opencode_go::NOT_READY,
+            (ProviderId::OpenCodeGo, State::NotLoggedIn) => opencode_go::KEY_REFUSED,
             _ => self.state.label(),
         }
     }

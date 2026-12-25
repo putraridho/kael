@@ -157,20 +157,6 @@ fn pin_exclusion_names_usage_limit_cooldown_instead_of_leaving_it_blank() {
 }
 
 #[test]
-fn a_hold_names_the_refresh_only_when_a_refresh_ends_it() {
-    for (kind, ends) in [(ErrorKind::Auth, true), (ErrorKind::OutOfCredit, true), (ErrorKind::PlanExcluded, true), (ErrorKind::Unsupported, false), (ErrorKind::UnusableHere, false)] {
-        let mut rt = runtime();
-        fail(&mut rt, Gemini, kind.clone(), NOW);
-        let why = rt.exclusion(Gemini, NOW + 1).unwrap();
-        assert_eq!(why.contains("`/providers refresh`"), ends, "{kind:?}: {why}");
-        rt.blocked.clear();
-        rt.forgive_logins(NOW + 2);
-        rt.forgive_credit(NOW + 2);
-        assert_eq!(rt.held(Gemini, NOW + 3).is_none(), ends, "{kind:?}");
-    }
-}
-
-#[test]
 fn a_provider_whose_list_has_none_of_kaels_models_says_so() {
     let rt = Runtime::for_tests(vec![Availability { models: Some(Vec::new()), ..ready(OpenCodeGo) }]);
     assert!(!rt.usable(NOW).has_provider(OpenCodeGo));

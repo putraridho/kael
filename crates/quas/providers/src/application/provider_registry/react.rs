@@ -18,7 +18,7 @@ impl Runtime {
     /// A turn learned that the key has no Go plan, so `/providers` no longer calls it ready.
     fn lost_go_plan(&mut self) {
         for a in self.avail.iter_mut().filter(|a| a.provider == ProviderId::OpenCodeGo) {
-            *a = decide_opencode_go(true, &Claude::Missing, Some(KeyPlan::NoGo));
+            *a = decide_opencode_go(true, &Claude::Missing, Some(KeyPlan::NoGo), true);
         }
     }
 
@@ -64,6 +64,9 @@ impl Runtime {
         match &err.kind {
             ErrorKind::Quota { resets_at } => {
                 self.cool_down(provider, resets_at.as_deref(), now);
+                if provider == ProviderId::OpenCodeGo {
+                    self.go_limited_ms = now;
+                }
                 let when = resets_at.as_deref().map(|r| format!(" (resets {r})")).unwrap_or_default();
                 Some(format!("{provider} hit its limit{when}: trying the next model"))
             }
@@ -114,9 +117,8 @@ impl Runtime {
                 Some(format!("{provider} {}: trying the next model", unsupported_hint(provider)))
             }
             ErrorKind::Denied if provider == ProviderId::OpenCodeGo && refused_region(err) => {
-                skip_provider(excluded);
-                self.hold_refused_region(provider, &err.message, now);
-                Some(format!("{provider} is not served from here: trying the next model"))
+                self.mark_unusable(provider, model);
+                Some(format!("{provider}:{model} is not offered in your region: trying the next model"))
             }
             ErrorKind::Denied => {
                 skip_provider(excluded);

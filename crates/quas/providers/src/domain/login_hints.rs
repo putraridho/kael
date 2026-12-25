@@ -76,7 +76,7 @@ pub fn unsupported_hint(provider: ProviderId) -> &'static str {
 /// What the user can do about a provider blocked as unusable here (`BlockReason::UnusableHere`) for `provider`.
 pub fn unusable_here_hint(provider: ProviderId) -> &'static str {
     match provider {
-        ProviderId::OpenCodeGo => "needs a newer `claude` here (run `claude update`)",
+        ProviderId::OpenCodeGo => "needs a newer `claude` here (run `claude update`; a running Kael then needs `/providers refresh`)",
         ProviderId::Codex => "needs a git repository here (git init, or work in a repo)",
         ProviderId::Gemini => "needs a trusted workspace here (run agy in this directory once to trust it)",
         _ => "refuses to run in this directory",

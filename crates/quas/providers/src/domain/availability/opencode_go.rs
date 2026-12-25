@@ -9,6 +9,10 @@ use kael_catalog::domain::opencode_go::KEY_SETTING;
 /// in Claude Code or one that a company sets (2.1.150, 2.1.170). VERIFIED 2026-12-25.
 const FIRST_CLAUDE: [u32; 3] = [2, 1, 260];
 
+/// How the states read that OpenCode Go has under another name than the other providers.
+pub const NOT_READY: &str = "not ready";
+pub const KEY_REFUSED: &str = "key refused";
+
 /// What Kael found of the `claude` CLI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Claude {
@@ -21,6 +25,8 @@ pub enum Claude {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyPlan {
     Go,
+    /// It has the plan, and one of the plan's allowances is used up.
+    AtLimit,
     /// The key works, and its workspace has no Go plan: OpenCode's pay-as-you-go keys look the same.
     NoGo,
     /// OpenCode does not take the key.
@@ -59,8 +65,22 @@ pub fn version_rule(printed: &str) -> Result<(), TurnError> {
     Err(TurnError::new(kind, format!("{} {why}", ProviderId::OpenCodeGo)))
 }
 
-/// `plan` is `None` when OpenCode never said: then a turn finds out.
-pub fn decide_opencode_go(key_set: bool, claude: &Claude, plan: Option<KeyPlan>) -> Availability {
+/// The plan as `/providers` shows it.
+const FREE: &str = "go";
+const AT_LIMIT: &str = "go, at a limit";
+
+/// Whether `answer`, just given, says that the plan is there and nothing of it is used up.
+pub fn says_free(answer: &Availability) -> bool {
+    answer.provider == ProviderId::OpenCodeGo && answer.verified && answer.plan.as_deref() == Some(FREE)
+}
+
+/// `plan` is `None` when OpenCode never said: then a turn finds out. The answer counts as verified
+/// when OpenCode said it just `now`, and not some time ago.
+pub fn decide_opencode_go(key_set: bool, claude: &Claude, plan: Option<KeyPlan>, now: bool) -> Availability {
+    Availability { verified: now && plan.is_some(), ..decided(key_set, claude, plan) }
+}
+
+fn decided(key_set: bool, claude: &Claude, plan: Option<KeyPlan>) -> Availability {
     let id = ProviderId::OpenCodeGo;
     if !key_set {
         return avail(id, State::NoKey, format!("set {KEY_SETTING} (environment or ~/.kael.env)"));
@@ -68,7 +88,7 @@ pub fn decide_opencode_go(key_set: bool, claude: &Claude, plan: Option<KeyPlan>)
     match plan {
         Some(KeyPlan::Refused) => return avail(id, State::NotLoggedIn, format!("OpenCode refused {KEY_SETTING}")),
         Some(KeyPlan::NoGo) => return avail(id, State::NoPlan, "this OpenCode key has no Go plan"),
-        Some(KeyPlan::Go) | None => {}
+        Some(KeyPlan::Go | KeyPlan::AtLimit) | None => {}
     }
     let (state, detail) = match claude {
         Claude::Missing => (State::NotInstalled, "needs the `claude` CLI on PATH (no Claude login needed)".to_string()),
@@ -77,7 +97,8 @@ pub fn decide_opencode_go(key_set: bool, claude: &Claude, plan: Option<KeyPlan>)
             (State::Ready, format!("{KEY_SETTING} set (via the `claude` CLI){checked}"))
         }),
     };
-    Availability { plan: plan.map(|_| "go".into()), ..avail(id, state, detail) }
+    let plan = plan.map(|plan| if plan == KeyPlan::AtLimit { AT_LIMIT } else { FREE }.to_string());
+    Availability { plan, ..avail(id, state, detail) }
 }
 
 #[cfg(test)]
@@ -91,7 +112,7 @@ mod tests {
     #[test]
     fn ready_only_with_the_key_its_plan_and_the_cli() {
         let decide = |key_set, claude: &Claude, plan| {
-            let a = decide_opencode_go(key_set, claude, plan);
+            let a = decide_opencode_go(key_set, claude, plan, true);
             (a.state, a.plan)
         };
         let go = || Some("go".to_string());
@@ -99,11 +120,15 @@ mod tests {
         assert_eq!(decide(true, &Claude::Missing, None), (State::NotInstalled, None));
         assert_eq!(decide(true, &new(), Some(KeyPlan::Go)), (State::Ready, go()));
         assert_eq!(decide(true, &new(), None), (State::Ready, None), "a plan nobody confirmed is not shown");
+        for (plan, now, free) in [(KeyPlan::Go, true, true), (KeyPlan::Go, false, false), (KeyPlan::AtLimit, true, false)] {
+            let found = decide_opencode_go(true, &new(), Some(plan), now);
+            assert_eq!((found.state, says_free(&found)), (State::Ready, free), "{plan:?} {now}");
+        }
         assert_eq!(decide(true, &new(), Some(KeyPlan::NoGo)), (State::NoPlan, None));
         assert_eq!(decide(true, &new(), Some(KeyPlan::Refused)), (State::NotLoggedIn, None));
         assert_eq!(decide(true, &Claude::Printed("2.1.259 (Claude Code)".into()), Some(KeyPlan::Go)), (State::NotInstalled, go()));
         assert_eq!(decide(true, &Claude::Printed(String::new()), Some(KeyPlan::Go)), (State::Unknown, go()));
-        assert!(decide_opencode_go(false, &new(), None).detail.contains("OPENCODE_API_KEY"));
+        assert!(decide_opencode_go(false, &new(), None, true).detail.contains("OPENCODE_API_KEY"));
     }
 
     #[test]
