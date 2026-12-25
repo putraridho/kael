@@ -164,9 +164,13 @@ impl Engine {
     /// in place of any but one the person gave it since the copy was made. An engine that is a copy
     /// itself saves nothing: the session does once it takes in what was set.
     pub fn take_asked_name(&mut self, copy: &Self, name: &str) -> NewName {
+        let there = || copy.session_file.as_deref().is_some_and(|path| self.name_left_session(path, |left| left.take_asked_name(name, copy.sessions.full_name())));
         if self.conversation_key() != copy.conversation_key() {
-            let named = copy.session_file.as_deref().is_some_and(|path| self.name_left_session(path, |left| left.take_asked_name(name, copy.sessions.full_name())));
-            return NewName::Elsewhere { named };
+            return NewName::Elsewhere { named: there() };
+        }
+        // Compacted since, and not saved again before its next message.
+        if self.sessions.turns() == 0 {
+            there();
         }
         if self.sessions.name() == Some(name) {
             return NewName::Same;

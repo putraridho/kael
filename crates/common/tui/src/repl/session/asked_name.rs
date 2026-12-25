@@ -66,7 +66,8 @@ impl Repl {
             }
             NewName::Same => self.console.out(&format!("  {}", style.dim(&format!("\u{201c}{}\u{201d} still fits this session, so the name stays.", clean(&name))))),
             NewName::Elsewhere { named: true } => self.console.out(&format!("{} the chat you left is now called \u{201c}{}\u{201d}", Notice::Done.paint(style), clean(&name))),
-            NewName::NamedMeanwhile | NewName::Elsewhere { named: false } => {}
+            NewName::Elsewhere { named: false } => self.console.out(&format!("  {}", style.dim("The chat you left keeps its name."))),
+            NewName::NamedMeanwhile => {}
         }
         Some(taken)
     }

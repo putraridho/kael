@@ -198,6 +198,21 @@ async fn an_asked_name_goes_to_its_conversation_when_another_one_is_open() {
 }
 
 #[tokio::test]
+async fn an_asked_name_that_comes_after_a_compaction_is_saved_before_the_next_message() {
+    let (repo, state) = (Repo::new("asked-compact", true), super::persistence::StateDir::new("asked-compact"));
+    let mut r = super::persistence::persisting(&repo, &state, &[Claude]);
+    r.script(Claude, "printf 'FIN:Retry on timeout\\n'");
+    r.turn("add a retry", want(TaskType::Feature)).await;
+    let saved = r.engine.session_path().unwrap().to_path_buf();
+    let (copy, _) = asks(&r).await;
+    r.engine.continue_session();
+    assert!(matches!(r.engine.take_asked_name(&copy, "Retry on timeout"), NewName::Taken { .. }));
+    assert_eq!(r.engine.sessions.name(), Some("Retry on timeout"));
+    r.engine.resume_from(&saved).unwrap();
+    assert_eq!(r.engine.sessions.name(), Some("Retry on timeout"));
+}
+
+#[tokio::test]
 async fn a_name_a_copy_took_during_a_turn_reaches_the_session_with_its_source() {
     let mut r = naming_rig(&[Claude], NAMES_IT);
     r.turn("fix the parser", want(TaskType::Feature)).await;
