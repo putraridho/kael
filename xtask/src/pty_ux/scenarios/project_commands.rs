@@ -122,7 +122,7 @@ fn init_offers_to_edit_or_update_the_instructions_there_are(w: &World) -> R {
     write(w, "AGENTS.md", "old rules\n")?;
     write(w, "CLAUDE.md", "@AGENTS.md\n")?;
     let seen = path_in(&w.pids, "edited.txt");
-    let editor = write_editor(w, &format!("#!/bin/sh\nprintf \"%s\" \"$1\" > \"{seen}\"\n"))?;
+    let editor = write_editor(w, &format!("#!/bin/sh\nprintf \"%s\" \"$1\" > \"{seen}\"\necho more >> \"$1\"\n"))?;
     let piped = run_cli_with(w, &[&w.repo], None, Some("/init\n/quit\n"), 30)?;
     if piped.code != 0 || !piped.stdout.contains("/init edit by you   /init update by AI") || asked_the_model(w) {
         fail!("a pipe should only get the choice as text, exit {}:\n{}{}", piped.code, piped.stdout, piped.stderr);
@@ -137,6 +137,7 @@ fn init_offers_to_edit_or_update_the_instructions_there_are(w: &World) -> R {
     }
     p.send("\r")?;
     on_screen(&mut p, "AGENTS.md saved", 10, "the first choice, the editor, done")?;
+    on_screen(&mut p, "after /hooks trust", 5, "that Claude does not read the project's file yet")?;
     let opened = read(&seen)?;
     if !opened.ends_with("/AGENTS.md") || asked_the_model(w) {
         fail!("the first choice should only open AGENTS.md in the editor, opened {opened:?}");
@@ -161,7 +162,7 @@ fn init_in_a_subfolder_asks_first_and_writes_only_there(w: &World) -> R {
     write(w, "sub/a.txt", "x\n")?;
     let sub = path_in(&w.repo, "sub");
     let seen = path_in(&w.pids, "edited.txt");
-    let editor = write_editor(w, &format!("#!/bin/sh\nprintf \"%s\" \"$1\" > \"{seen}\"\n"))?;
+    let editor = write_editor(w, &format!("#!/bin/sh\nprintf \"%s\" \"$1\" > \"{seen}\"\necho more >> \"$1\"\n"))?;
     let mut p = Pty::start(w, &[&sub], "init-sub", Some(w.env(&[("JEV_INLINE", None), ("EDITOR", Some(&editor))])), 100, 30)?;
     p.expect("ask anything", 15, "the input")?;
     p.send("/init\r")?;
@@ -222,7 +223,7 @@ fn init_that_waited_takes_no_keys_from_the_next_message(w: &World) -> R {
 
 fn memory_opens_the_projects_instructions_in_the_editor(w: &World) -> R {
     let seen = path_in(&w.pids, "edited.txt");
-    let editor = write_editor(w, &format!("#!/bin/sh\nprintf \"%s\" \"$1\" > \"{seen}\"\n"))?;
+    let editor = write_editor(w, &format!("#!/bin/sh\nprintf \"%s\" \"$1\" > \"{seen}\"\necho more >> \"$1\"\n"))?;
     let mut p = started(w, "memory", Some(w.env(&[("EDITOR", Some(&editor))])))?;
     p.send("/memory\r")?;
     // Wait for what the editor wrote, not only its file: `>` creates the file before printf
