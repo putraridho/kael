@@ -1039,14 +1039,14 @@ fn a_message_that_asks_for_uncensored_goes_to_the_picked_host(w: &World) -> R {
         fail!("a message asking for uncensored should reach NanoGPT's own model id, claude got {got:?}:\n{}", p.tail());
     }
     let (url, key) = claude_env(w)?;
-    if url != "https://api.nano-gpt.com/api" || key != "sk-fake-nano" {
-        fail!("the turn should go to NanoGPT with NanoGPT's key only, it went to {url:?} with {key:?}");
+    if !url.starts_with("http://127.0.0.1:") || !key.starts_with("kael-") {
+        fail!("claude should be given Kael's own address and a key for one turn, it got {url:?} with {key:?}");
     }
     p.send("/new\r")?;
     p.expect("✓ new session", 10, "a fresh session, so routing is not held by the last turn")?;
     wait_prompt(&mut p, 5, "the prompt")?;
     let got = turn_on(&mut p, w, "explain the parser", "args.txt", ANSWER)?;
-    if got.as_deref() == Some("z-ai/glm-5.3-uncensored") || claude_env(w)?.0 == "https://api.nano-gpt.com/api" {
+    if got.as_deref() == Some("z-ai/glm-5.3-uncensored") || claude_env(w)?.1.starts_with("kael-") {
         fail!("a message that does not ask routes as usual, where measured models come first, claude got {got:?}");
     }
     p.send("/uncensored on\r")?;
