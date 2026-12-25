@@ -170,13 +170,45 @@ fn a_yes_in_codex_is_for_one_hook_and_the_newest_copy_counts() {
 }
 
 #[test]
+fn antigravity_goes_by_its_own_manifest_before_claudes() {
+    let world = World::new();
+    let at = |file: &str| format!(".gemini/config/plugins/maps/{file}");
+    world.write(&at(".claude-plugin/plugin.json"), r#"{"name":"maps"}"#);
+    world.write(&at("plugin.json"), r#"{"name":"maps","disabled":true,"mcpServers":{"own":{"command":"x"}}}"#);
+    let maps = world.one();
+    assert_eq!((state(&maps, Provider::Antigravity), runs(&parts(&maps, Provider::Antigravity).servers)), (Some(&State::Off), vec![("own", "x")]));
+}
+
+#[test]
+fn too_many_servers_or_odd_hooks_are_said_and_not_waited_for() {
+    let world = World::new();
+    world.in_claude(true);
+    let servers: serde_json::Map<String, serde_json::Value> = (0..900).map(|n| (format!("s{n}"), serde_json::json!({"command": "x"}))).collect();
+    let files: Vec<String> = (0..30).map(|n| format!("m{n}.json")).collect();
+    for (n, file) in files.iter().enumerate() {
+        let of_this_file: serde_json::Map<String, serde_json::Value> = servers.iter().map(|(name, entry)| (format!("{name}-{n}"), entry.clone())).collect();
+        world.write(&format!("cache/demo/{file}"), &serde_json::Value::Object(of_this_file).to_string());
+    }
+    world.write("cache/demo/.claude-plugin/plugin.json", &serde_json::json!({"name": "demo", "mcpServers": files, "hooks": {"lint": {"PreToolUse": [{"hooks": []}]}}}).to_string());
+    let one = world.one();
+    let holds = parts(&one, Provider::Claude);
+    assert_eq!((holds.servers.len(), holds.unread.as_slice()), (200, ["the rest of its files".to_string(), "plugin.json#hooks[0]".into(), "more than the first ones".into()].as_slice()));
+}
+
+#[test]
 fn unreadable_settings_leave_open_what_is_on() {
     let world = World::new();
     world.in_claude(true);
     world.write(".claude/settings.json", "{");
-    let read = read(&world.sources());
-    let demo = &read.plugins[0];
-    assert_eq!((state(demo, Provider::Claude), state(demo, Provider::Grok)), (Some(&State::Installed), Some(&State::Installed)));
+    let both = |world: &World| {
+        let demo = read(&world.sources()).plugins.remove(0);
+        [Provider::Claude, Provider::Grok].map(|provider| state(&demo, provider).cloned().unwrap())
+    };
+    assert_eq!(both(&world), [State::Installed, State::Installed]);
+    world.in_claude(true);
+    world.write(".grok/config.toml", "[plugins");
+    assert_eq!(both(&world), [State::On, State::Installed]);
+    world.write(".grok/config.toml", "");
     world.write(".claude/settings.json", r#"{"enabledPlugins":{"demo@market":["^1.0"]}}"#);
     assert_eq!(state(&world.one(), Provider::Claude), Some(&State::On), "with the versions it may have");
 }

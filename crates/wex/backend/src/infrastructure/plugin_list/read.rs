@@ -224,18 +224,19 @@ impl Reading<'_> {
         let list = self.settings(&home.join("plugins/installed_plugins.json"), true);
         for (id, installs) in list["plugins"].as_object().into_iter().flatten() {
             let of_the_dir = |install: &&Value| install["projectPath"].as_str().is_none_or(|path| real_dir(Path::new(path)) == real_dir(&self.from.dir));
-            let Some(install) = installs.as_array().and_then(|installs| installs.iter().find(of_the_dir)) else { continue };
-            let found = Found {
-                provider: Provider::Claude,
-                place: if install["projectPath"].is_string() { Place::Project } else { Place::Everywhere },
-                id: id.clone(),
-                folder: install["installPath"].as_str().map(PathBuf::from),
-                version: install["version"].as_str().unwrap_or_default().into(),
-                from: market(id),
-            };
-            let state = if !is(&on, id) && is(&asked, id) { State::NeedsYes(TRUST.into()) } else { stands(&on, id) };
-            self.add(found.clone(), false, |_| state);
-            installed.push(Installed { found, on: stands(&own, id) });
+            for install in installs.as_array().into_iter().flatten().filter(of_the_dir) {
+                let found = Found {
+                    provider: Provider::Claude,
+                    place: if install["projectPath"].is_string() { Place::Project } else { Place::Everywhere },
+                    id: id.clone(),
+                    folder: install["installPath"].as_str().map(PathBuf::from),
+                    version: install["version"].as_str().unwrap_or_default().into(),
+                    from: market(id),
+                };
+                let state = if !is(&on, id) && is(&asked, id) { State::NeedsYes(TRUST.into()) } else { stands(&on, id) };
+                self.add(found.clone(), false, |_| state);
+                installed.push(Installed { found, on: stands(&own, id) });
+            }
         }
         for (id, _) in asked.iter().filter(|(id, on)| **on && installed.iter().all(|known| known.found.id != **id)) {
             let state = if is(&on, id) { State::Broken("this project turns it on, but you haven't installed it".into()) } else { State::NeedsYes(TRUST.into()) };
@@ -244,7 +245,7 @@ impl Reading<'_> {
         for folder in folders(&home.join("skills")).into_iter().filter(|folder| folder.join(".claude-plugin/plugin.json").is_file()) {
             let manifest = Manifest::of(&folder, Provider::Claude);
             let id = format!("{}@skills-dir", manifest.name.unwrap_or_else(|| file_name(&folder)));
-            let state = if_on(on.get(&id).copied().unwrap_or(!manifest.starts_off));
+            let state = if readable.is_none() && !on.contains_key(&id) { State::Installed } else { if_on(on.get(&id).copied().unwrap_or(!manifest.starts_off)) };
             self.add(Found::at(Provider::Claude, Place::Everywhere, id, folder), false, |_| state);
         }
         installed
@@ -289,7 +290,9 @@ impl Reading<'_> {
     /// settings have it, not as the project's do, unless `enabled` has the name.
     fn groks(&mut self, claudes: Vec<Installed>) {
         let Some(home) = self.from.grok.clone() else { return };
-        let config = self.settings(&home.join("config.toml"), true);
+        let config = self.readable(&home.join("config.toml"), true);
+        let unknown = config.is_none();
+        let config = config.unwrap_or_default();
         let listed = |config: &Value, list: &str, name: &str| config["plugins"][list].as_array().into_iter().flatten().filter_map(Value::as_str).any(|entry| entry.rsplit('/').next() == Some(name));
         let is_on = |name: &str, else_on: bool| !listed(&config, "disabled", name) && (else_on || listed(&config, "enabled", name));
         let mut own: Vec<Found> = Vec::new();
@@ -314,7 +317,7 @@ impl Reading<'_> {
         for found in own {
             if !names.contains(&found.id) {
                 names.push(found.id.clone());
-                let state = if_on(is_on(&found.id, false));
+                let state = if unknown { State::Installed } else { if_on(is_on(&found.id, false)) };
                 self.add(found, false, |_| state);
             }
         }
@@ -330,7 +333,7 @@ impl Reading<'_> {
         }
         for claudes in claudes.into_iter().filter(|claudes| !names.iter().any(|name| *name == named(&claudes.found.id).0)) {
             let name = named(&claudes.found.id).0;
-            let state = if claudes.on == State::Installed && is_on(name, true) { State::Installed } else { if_on(is_on(name, claudes.on == State::On)) };
+            let state = if unknown || claudes.on == State::Installed && is_on(name, true) { State::Installed } else { if_on(is_on(name, claudes.on == State::On)) };
             self.add(Found { provider: Provider::Grok, ..claudes.found }, true, |_| state);
         }
     }

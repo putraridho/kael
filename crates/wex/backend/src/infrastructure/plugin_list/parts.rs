@@ -8,7 +8,8 @@ use serde_json::Value;
 use crate::infrastructure::mcp_list::Provider;
 use crate::infrastructure::mcp_project_servers::settings;
 
-/// Where a manifest can be. Each provider reads its own first.
+/// Where a manifest can be. Each provider reads its own first, which can be `plugin.json` for
+/// Antigravity.
 /// FOUND with codex 0.180.0 (2026-12-25) for `.codex-plugin`.
 const MANIFESTS: [(&str, Option<Provider>); 4] = [
     (".claude-plugin/plugin.json", Some(Provider::Claude)),
@@ -18,6 +19,9 @@ const MANIFESTS: [(&str, Option<Provider>); 4] = [
 ];
 /// The most files and folders of one kind that are looked at, and how deep.
 const MOST: usize = 1000;
+/// The most files of settings that are read, and the most servers or hooks that are listed.
+const MOST_FILES: usize = 20;
+const MOST_LISTED: usize = 200;
 const DEEPEST: usize = 4;
 
 /// A server or a hook as the plugin's files have it, so that all it runs can be shown: no key of
@@ -97,7 +101,7 @@ impl Manifest {
             unread = Some(file.to_string());
             None
         });
-        let (own, others): (Vec<_>, Vec<_>) = MANIFESTS.iter().partition(|(_, of)| *of == Some(provider));
+        let (own, others): (Vec<_>, Vec<_>) = MANIFESTS.iter().partition(|(_, of)| *of == Some(provider) || of.is_none() && provider == Provider::Antigravity);
         let whole = own.iter().chain(&others).find_map(|(file, _)| read(file)).unwrap_or_default();
         Self { unread, ..Self::from(whole) }
     }
@@ -223,6 +227,10 @@ fn declared(folder: &Path, files: &[&str], manifest: &Manifest, key: &str, unrea
         if seen.contains(&at) {
             continue;
         }
+        if seen.len() == MOST_FILES {
+            unread.push("the rest of its files".into());
+            break;
+        }
         match settings(&at, false) {
             Ok(text) => found.extend(text.map(|text| (path.to_string(), text))),
             Err(_) => unread.push(path.to_string()),
@@ -242,9 +250,15 @@ fn servers_in(file: &Value) -> impl Iterator<Item = Server> + '_ {
 
 /// The hooks of a file: `{"hooks": {"Stop": [{"hooks": [{"command": …}]}]}}`, where the outer
 /// `hooks` and the inner list can be missing.
-fn hooks_in((name, file): &(String, Value)) -> Vec<Hook> {
-    let events = if file["hooks"].is_object() { &file["hooks"] } else { file };
+///
+/// Anything else that could hold hooks makes the file one that cannot be read.
+fn hooks_in((name, file): &(String, Value), unread: &mut Vec<String>) -> Vec<Hook> {
+    let events = if file["hooks"].is_null() { file } else { &file["hooks"] };
     let mut found = Vec::new();
+    let odd = |groups: &Value| groups.is_object() || groups.as_array().is_some_and(|groups| groups.iter().any(|group| !group.is_object()));
+    if events.as_object().is_none_or(|events| events.values().any(odd)) {
+        unread.push(name.clone());
+    }
     for (event, groups) in events.as_object().into_iter().flatten() {
         for (group, entry) in groups.as_array().into_iter().flatten().enumerate() {
             let hooks = entry["hooks"].as_array().map_or_else(|| vec![entry], |hooks| hooks.iter().collect());
@@ -256,20 +270,30 @@ fn hooks_in((name, file): &(String, Value)) -> Vec<Hook> {
 }
 
 /// What the plugin in `folder` holds.
-/// FOUND with codex 0.180.0 (2026-12-25): where a manifest names hooks, Codex doesn't look for
-/// the others.
+/// FOUND with codex 0.180.0 (2026-12-25): where a manifest names or holds hooks, Codex doesn't
+/// look for the others; an empty text or list names none.
 pub(super) fn of(folder: &Path, manifest: &Manifest, provider: Provider) -> Parts {
     let mut unread: Vec<String> = manifest.unread.iter().cloned().collect();
     let mut servers: Vec<Server> = Vec::new();
+    let mut known = std::collections::BTreeSet::new();
     for (_, file) in declared(folder, &[".mcp.json", "mcp_config.json", "mcp.json"], manifest, "mcpServers", &mut unread) {
         for server in servers_in(&file) {
-            if !servers.contains(&server) {
+            if known.insert((server.name.clone(), server.entry.to_string())) {
                 servers.push(server);
             }
         }
     }
-    let found = if provider == Provider::Codex && !manifest.whole["hooks"].is_null() { &[][..] } else { &["hooks/hooks.json", "hooks.json"][..] };
-    let hooks = declared(folder, found, manifest, "hooks", &mut unread).iter().flat_map(hooks_in).collect();
+    let named = |value: &Value| value.is_object() || value.as_str().is_some_and(|path| !path.is_empty());
+    let hooks = &manifest.whole["hooks"];
+    let names_some = named(hooks) || hooks.as_array().is_some_and(|hooks| hooks.iter().any(named));
+    let found = if provider == Provider::Codex && names_some { &[][..] } else { &["hooks/hooks.json", "hooks.json"][..] };
+    let texts = declared(folder, found, manifest, "hooks", &mut unread);
+    let mut hooks: Vec<Hook> = texts.iter().flat_map(|file| hooks_in(file, &mut unread)).collect();
+    if servers.len() > MOST_LISTED || hooks.len() > MOST_LISTED {
+        unread.push("more than the first ones".into());
+    }
+    servers.truncate(MOST_LISTED);
+    hooks.truncate(MOST_LISTED);
     let has = |file: &str, key: &str| folder.join(file).exists() || !manifest.whole[key].is_null();
     Parts {
         skills: skills(folder, manifest),

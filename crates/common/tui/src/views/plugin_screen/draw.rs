@@ -375,7 +375,7 @@ fn brings(holds: &Holds, width: usize, lk: &Look) -> Vec<String> {
     let hooks = holds.hooks.iter().map(|hook| (if hook.matcher.is_empty() { hook.event.clone() } else { format!("{} ({})", hook.event, hook.matcher) }, hook_runs(&hook.entry)));
     for (kind, all) in [("MCP servers", servers.collect::<Vec<_>>()), ("hooks", hooks.collect())] {
         for (i, (name, lines)) in all.into_iter().enumerate() {
-            let mut lines = lines.into_iter().filter(|(_, text)| !UNSAID.iter().any(|start| text.starts_with(start))).map(|(what, text)| if matches!(what, "runs" | "and") { text } else { format!("{what} {text}") });
+            let mut lines = lines.into_iter().filter(|(what, text)| *what != "and" || !UNSAID.iter().any(|start| text.starts_with(start))).map(|(what, text)| if matches!(what, "runs" | "and") { text } else { format!("{what} {text}") });
             put(if i == 0 { kind } else { "" }, &format!("{name}: {}", lines.next().unwrap_or_default()));
             lines.for_each(|line| put("", &format!("  {line}")));
         }
