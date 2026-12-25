@@ -1361,6 +1361,8 @@ mod tests {
     fn asking_for_grilling_counts() {
         for yes in [
             "grill this",
+            "grill it with opencode-go",
+            "grill it with OpenCode Go",
             "Grill this: move the login check into middleware",
             "Move the login check into middleware. Grill it.",
             "add rate limiting to the API and grill it",

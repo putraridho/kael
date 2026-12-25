@@ -251,6 +251,8 @@ pub struct Engine {
     surface: kael_shared::domain::audit::Surface,
     /// Where a running turn hears of settings the person changed meanwhile.
     feed: Option<settings::Feed>,
+    /// What the turn in progress is asked, for what must not go to every provider.
+    work: TurnWork,
     /// What the running turn did so far, shared with the copies that answer commands meanwhile.
     so_far: beside::SoFar,
     /// This engine is such a copy: it runs no turn and never saves the conversation.
@@ -260,6 +262,15 @@ pub struct Engine {
     /// The plan as each turn since the checkpoints began found it, with the logged turn it
     /// started at.
     plan_starts: Vec<(usize, Option<kael_session::domain::work_plan::WorkPlan>)>,
+}
+
+/// What a turn is asked.
+#[derive(Clone, Default)]
+struct TurnWork {
+    /// The message as it is judged: a plan's build by its steps.
+    text: String,
+    /// What the person typed while it ran, as far as a model took it.
+    typed: Vec<String>,
 }
 
 pub struct SummaryContext<'a> {
@@ -299,7 +310,8 @@ impl Engine {
     /// even if the summary fails or its future is dropped. Usage is still metered.
     pub fn summary_context(&mut self) -> SummaryContext<'_> {
         self.lend_mode(Mode::Plan);
-        SummaryContext {
+        let security = crate::domain::go_rule::earlier(&self.sessions, self.sessions.turns());
+        let context = SummaryContext {
             sessions: std::mem::take(&mut self.sessions),
             routing: std::mem::take(&mut self.routing),
             sticky: std::mem::take(&mut self.sticky),
@@ -312,6 +324,8 @@ impl Engine {
             settings_told: self.settings_told.clone(),
             track_changes: std::mem::replace(&mut self.track_changes, false),
             engine: self,
-        }
+        };
+        context.engine.sessions.had_security_before(security);
+        context
     }
 }

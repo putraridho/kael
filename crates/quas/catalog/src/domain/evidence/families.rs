@@ -126,11 +126,11 @@ pub static FAMILIES: &[Family] = &[
 /// The measured models that only OpenCode's Go plan runs. They are scored against [`FAMILIES`]
 /// and never the other way round: what most people have keeps its order when a plan is added.
 pub static GO_FAMILIES: &[Family] = &[
-    family(KIMI_K3_1_PRO, &["kimi-k3.1-pro"], cost(3.68, &AA_MINIMAX_M4), price(2.0, 10.0, &OPENCODE_GO_LIST)),
+    family(KIMI_K3_1_PRO, &["kimi-k3.1-pro"], cost(4.55, &AA_OPEN_MODELS), price(2.0, 10.0, &OPENCODE_GO_LIST)),
     family(KIMI_K3_2_FLASH, &["kimi-k3.2-flash"], cost(1.64, &AA_OPEN_MODELS), price(0.30, 1.20, &OPENCODE_GO_LIST)),
-    family(MINIMAX_M4, &["minimax-m4"], cost(1.74, &AA_MINIMAX_M4), price(0.80, 3.10, &OPENCODE_GO_LIST)),
+    family(MINIMAX_M4, &["minimax-m4"], cost(1.80, &AA_OPEN_MODELS), price(0.80, 3.10, &OPENCODE_GO_LIST)),
     family(QWEN4_MAX, &["qwen4-max"], cost(3.65, &AA_OPEN_MODELS), price(1.50, 4.50, &OPENCODE_GO_LIST)),
-    family(GLM_5_4, &["glm-5.4"], cost(5.08, &AA_GLM_5_4), price(1.40, 4.40, &OPENCODE_GO_LIST)),
+    family(GLM_5_4, &["glm-5.4"], cost(6.57, &AA_OPEN_MODELS), price(1.40, 4.40, &OPENCODE_GO_LIST)),
     family(GLM_5_3_FLASH, &["glm-5.3-flash"], cost(0.81, &AA_OPEN_MODELS), price(0.15, 0.50, &OPENCODE_GO_LIST)),
     family(HY4, &["hy4"], cost(1.19, &AA_OPEN_MODELS), price(0.834, 2.501, &OPENCODE_GO_LIST)),
 ];

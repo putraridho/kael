@@ -130,3 +130,29 @@ async fn code_mode_sends_the_picture_with_its_batch() {
     assert_eq!(seen.len(), 1, "still one request");
     assert_eq!(seen[0]["assets"]["attached-image-1"]["format"], "jpeg");
 }
+
+#[tokio::test]
+async fn hard_work_is_not_called_security_work_and_security_work_says_so_in_its_reason() {
+    use crate::application::judge::code_want::tier_want;
+    use crate::domain::want::SECURITY_REASONS;
+    let (url, _) = fake_jev(reasoning_hard).await;
+    let jev = router_at(&url, 2000).with_strong_threshold(0.85).with_top_threshold(Some(0.9));
+    let offline = Router::new(TypeSafe::unconfigured(), 1.0);
+    for (request, security) in [
+        ("design the retry and backoff strategy for the sync engine", false),
+        ("please review the changes in the parser module", false),
+        ("hash passwords with bcrypt", true),
+    ] {
+        for router in [&jev, &offline] {
+            let want = router.code_want(request, "", 1).await;
+            assert!(want.tier >= 1 && want.security == security, "{request}: {}", want.reason);
+            assert_eq!(SECURITY_REASONS.iter().any(|r| want.reason.contains(r)), security, "{request}: {}", want.reason);
+        }
+    }
+    let edits_auth = |confidence: f64, choice: &str| json!({ Q_TIER: { "choice": choice, "confidence": confidence, "probabilities": {} }, Q_EDIT: { "noul": 0.9 }, Q_SECURITY: { "noul": 0.1 } });
+    for answers in [edits_auth(0.9, "reasoning"), edits_auth(0.9, "standard")] {
+        let want = tier_want(&answers, Security::Weak, 0.85).unwrap();
+        assert!(want.security && want.reason.contains("changes auth/session code"), "{}", want.reason);
+        assert!(!tier_want(&answers, Security::None, 0.85).unwrap().security);
+    }
+}

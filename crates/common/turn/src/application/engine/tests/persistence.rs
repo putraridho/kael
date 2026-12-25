@@ -19,7 +19,7 @@ async fn new_session_forgets_the_conversation_but_not_the_pin_or_cooldowns() {
 }
 
 
-pub(super) struct StateDir(PathBuf);
+pub(super) struct StateDir(pub(super) PathBuf);
 
 impl StateDir {
     pub(super) fn new(name: &str) -> Self {

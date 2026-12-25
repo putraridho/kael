@@ -1,7 +1,5 @@
 //! One turn from prompt to report: judge it, snapshot the tree, run the attempts.
 
-use serde_json::Value;
-
 use kael_session::domain::turn_status::TurnStatus;
 use kael_changes::application::track_turn::{snapshot_until, summarize_until};
 use kael_changes::domain::change_set::ChangeSummary;
@@ -14,7 +12,7 @@ use crate::application::ports::Ui;
 use crate::application::turn_report::TurnReport;
 use crate::domain::checkpoints::Checkpoint;
 use crate::domain::plan_notes;
-use super::Engine;
+use super::{Engine, TurnWork};
 
 impl Engine {
     /// Run one user turn that cannot be cancelled.
@@ -34,7 +32,7 @@ impl Engine {
         if let Some(news) = self.settings_news(at) {
             ui.note(&format!("[settings] {news}"));
         }
-        let asked = plan_notes::for_judging(prompt, &self.plan().unwrap_or_default());
+        let asked = self.judged_text(prompt);
         let judged = tokio::select! {
             j = self.judge(&asked, ui) => j,
             _ = cancel.cancelled() => {
@@ -48,13 +46,19 @@ impl Engine {
         report
     }
 
+    /// `prompt` as it is judged ([`plan_notes::for_judging`]).
+    fn judged_text(&self, prompt: &str) -> String {
+        let plan = if prompt.trim() == plan_notes::BUILD { self.plan() } else { None };
+        plan_notes::for_judging(prompt, &plan.unwrap_or_default())
+    }
+
     /// Ask Jev. The only network call of a turn before the CLI starts.
     pub(super) async fn judge(&self, prompt: &str, ui: &mut dyn Ui) -> Judged {
         if self.uncensored_asked() || self.calling_back.is_some() {
             return if self.enabled {
                 Judged::Providers(None)
             } else {
-                Judged::Legacy(CodeWant { tier: self.sticky.tier.unwrap_or(1), confident: false, reason: "no judgment needed (Jev not asked)".into(), signals: Value::Null.into() })
+                Judged::Legacy(CodeWant::unasked(self.sticky.tier.unwrap_or(1), "no judgment needed (Jev not asked)", prompt))
             };
         }
         let recent_raw = self.sessions.recent_context(3, 300);
@@ -65,8 +69,7 @@ impl Engine {
             return if self.enabled {
                 Judged::Providers(None)
             } else {
-                let tier = self.sticky.tier.unwrap_or(1);
-                Judged::Legacy(CodeWant { tier, confident: false, reason: "jev not asked (privacy policy)".into(), signals: Value::Null.into() })
+                Judged::Legacy(CodeWant::unasked(self.sticky.tier.unwrap_or(1), "jev not asked (privacy policy)", prompt))
             };
         }
         let cascade_off = kael_shared::domain::switch::switched_off(self.host.env("JEV_CASCADE").as_deref());
@@ -76,7 +79,7 @@ impl Engine {
             return if self.enabled {
                 Judged::Providers(None)
             } else {
-                Judged::Legacy(CodeWant { tier: self.sticky.tier.unwrap_or(1), confident: false, reason: "short follow-up, same model (Jev not asked)".into(), signals: Value::Null.into() })
+                Judged::Legacy(CodeWant::unasked(self.sticky.tier.unwrap_or(1), "short follow-up, same model (Jev not asked)", prompt))
             };
         }
         let images = if self.router.jev_configured() && self.guards.privacy.rule_count() == 0 {
@@ -116,6 +119,7 @@ impl Engine {
         if let Some(ignored) = self.asked.unclear_clause() {
             ui.note(&format!("[route] {ignored}"));
         }
+        self.work = TurnWork { text: self.judged_text(prompt), typed: Vec::new() };
         let mut before: Option<Snapshot> = None;
         let logged_from = self.sessions.turns();
         self.rewound = None;
@@ -128,7 +132,7 @@ impl Engine {
         }
         self.quality.begin_turn();
         self.begin_plan(ui);
-        if judged.signals(prompt).is_some_and(|s| s.source == kael_routing::domain::decide::SignalSource::Jev && s.correction_p.is_some_and(|p| p >= 0.8))
+        if judged.signals(&self.work.text).is_some_and(|s| s.source == kael_routing::domain::decide::SignalSource::Jev && s.correction_p.is_some_and(|p| p >= 0.8))
             && self.previous.is_some() && self.quality.prior.is_some()
         {
             self.quality.corrected = true;

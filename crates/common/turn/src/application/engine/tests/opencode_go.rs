@@ -7,7 +7,7 @@ use ProviderId::OpenCodeGo;
 
 const LIMIT: &str = "printf 'FAIL:Go usage limit exceeded, usage limit reached · resets in 2h 10m\\n'";
 
-fn with_go(others: &[ProviderId], script: &'static str) -> Rig {
+pub(super) fn with_go(others: &[ProviderId], script: &'static str) -> Rig {
     let states: Vec<_> = others.iter().chain([&OpenCodeGo]).map(|p| (*p, State::Ready)).collect();
     rig_with(&states, script)
 }
@@ -52,11 +52,31 @@ async fn it_names_only_a_conversation_it_took_part_in() {
     let mut own = with_go(&[], OK);
     own.turn("add a retry", want(TaskType::Feature)).await;
     assert!(!matches!(own.engine.name_session().await, Naming::NoModel));
+    for (reply, names) in [("done", true), ("I found a leaked password", false)] {
+        let mut own = with_go(&[], if names { OK } else { "printf 'FIN:I found a leaked password\\n'" });
+        own.turn("look at the importer", want(TaskType::Feature)).await;
+        assert_eq!(!matches!(own.engine.name_session().await, Naming::NoModel), names, "{reply}");
+    }
+}
+
+#[tokio::test]
+async fn it_does_not_count_among_the_plans_that_are_nearly_used_up() {
+    use kael_backend::{PlanUsage, PlanWindow};
+    use kael_judgment::domain::orchestration::Orchestration;
+    use kael_providers::domain::funding::{Funding, Fundings};
+    let mut r = super::orchestration::orchestrating(with_go(&[Claude], OK));
+    r.engine.runtime.fundings = Fundings::default().with(Claude, Funding::Login);
+    let later = 4_000_000_000;
+    let week = PlanWindow { window: "week".into(), utilization: 0.85, resets_at: Some(later) };
+    r.engine.runtime.note_plan(Claude, PlanUsage { other: Some(week), ..PlanUsage::single("5h", 0.1, Some(later)) });
+    let swarm = Orchestration { swarm_p: Some(0.97), ..Orchestration::new(0.9, 0.1) };
+    r.turn("port every handler", ProviderWant { orchestration: swarm, ..new_task(TaskType::Review) }).await;
+    assert!(r.ui.notes.iter().any(|n| n.contains("plans are nearly used up")), "{:?} {:?}", r.ui.notes, r.ui.routes);
 }
 
 #[tokio::test]
 async fn security_work_stays_away_from_it_with_routing_off_too() {
-    let strong = || CodeWant { tier: 2, confident: true, reason: "security-sensitive".into(), signals: Value::Null.into() };
+    let strong = || CodeWant { tier: 2, confident: true, security: true, reason: "security-sensitive".into(), signals: Value::Null.into() };
     for (others, pin) in [(&[Claude][..], Pin::Auto), (&[], Pin::Auto), (&[Claude], Pin::Provider(OpenCodeGo)), (&[Claude], Pin::Model(OpenCodeGo, "glm-5.4".into()))] {
         let mut r = with_go(others, OK);
         r.script(Claude, QUOTA);
@@ -68,14 +88,13 @@ async fn security_work_stays_away_from_it_with_routing_off_too() {
     let mut unasked = with_go(&[Claude], OK);
     unasked.engine.set_enabled(false);
     unasked.engine.set_pin(Pin::Provider(OpenCodeGo));
-    let nobody_asked = || CodeWant { tier: 1, confident: false, reason: "jev not asked (privacy policy)".into(), signals: Value::Null.into() };
     for prompt in ["check the login code for security vulnerabilities", "change the login code so that session tokens and cookies are checked before the admin redirect"] {
-        let report = unasked.engine.run_judged(prompt, Judged::Legacy(nobody_asked()), &mut unasked.ui).await;
+        let report = unasked.engine.run_judged(prompt, Judged::Legacy(CodeWant::unasked(1, "jev not asked (privacy policy)", prompt)), &mut unasked.ui).await;
         assert_eq!(report.provider, Some(Claude), "{}", report.message);
     }
     let mut r = with_go(&[], OK);
     r.engine.set_enabled(false);
-    let plain = CodeWant { tier: 1, confident: true, reason: "everyday".into(), signals: Value::Null.into() };
+    let plain = CodeWant { tier: 1, confident: true, security: false, reason: "everyday".into(), signals: Value::Null.into() };
     let report = r.engine.run_judged("add a retry", Judged::Legacy(plain), &mut r.ui).await;
     assert_eq!(report.provider, Some(OpenCodeGo), "{}", report.message);
 }
@@ -115,5 +134,5 @@ async fn picking_it_does_not_stop_an_answer_that_was_told_about_security_work() 
     r.ui.set_on_tool = Some((to, after));
     let report = r.turn("add a retry", want(TaskType::Feature)).await;
     assert_eq!((report.status, report.provider, r.started().len()), (TurnStatus::Answered, Some(Claude), 1), "{:?}", r.ui.notes);
-    assert!(r.ui.notes.iter().any(|n| n.contains("it gets no security work")), "{:?}", r.ui.notes);
+    assert!(r.ui.notes.iter().any(|n| n.contains("(\"security\" in what you typed meanwhile reads as security work, which opencode-go never gets)")), "{:?}", r.ui.notes);
 }

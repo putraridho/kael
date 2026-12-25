@@ -237,17 +237,15 @@ Its work so far is in the files: look at what changed before you change anything
 
     /// Plain words for "no model can take this turn", never a guess at one.
     /// Why nothing could be started. After failed attempts (`tried`), the message says which
-    /// models were tried and why each failed.
-    pub(super) fn no_route_message(&self, e: &NoRoute, now: u64, excluded: &HashSet<(ProviderId, String)>, tried: &[Tried]) -> String {
+    /// models were tried and why each failed. `why` is [`Engine::left_out`]'s.
+    pub(super) fn no_route_message(&self, e: &NoRoute, now: u64, excluded: &HashSet<(ProviderId, String)>, tried: &[Tried], why: &str) -> String {
         if !tried.is_empty() {
             let reason = match e {
                 NoRoute::Refused { why } => why.clone(),
                 NoRoute::Asked { why } => format!("{why} ({ASKED_HINT})"),
                 NoRoute::PinUnusable { what } => what.clone(),
-                NoRoute::NothingUsable { task: catalog::TaskType::Security } => {
-                    "every usable model failed or was skipped (security work never goes to deepseek, grok or opencode-go)".to_string()
-                }
-                NoRoute::NothingUsable { .. } => "every usable model failed or was skipped".to_string(),
+                NoRoute::NothingUsable { .. } if why.is_empty() => "every usable model failed or was skipped".to_string(),
+                NoRoute::NothingUsable { .. } => format!("every usable model failed or was skipped. {}", why.trim_end_matches('.')),
             };
             return exhausted_message(&reason, tried);
         }
@@ -270,13 +268,9 @@ Its work so far is in the files: look at what changed before you change anything
                 } else {
                     ready.iter().map(|p| p.as_str()).collect::<Vec<_>>().join(", ")
                 };
-                let security = if *task == catalog::TaskType::Security {
-                    " Security work never goes to deepseek, grok or opencode-go."
-                } else {
-                    ""
-                };
+                let why = if why.is_empty() { String::new() } else { format!(" {why}") };
                 let failed = if excluded.is_empty() { "" } else { " Models that failed this turn are skipped for the rest of it." };
-                format!("[error] Nothing can take this {task} turn.{security}{failed} Providers able to run now: {ready}. {PROVIDERS_HINT}")
+                format!("[error] Nothing can take this {task} turn.{why}{failed} Providers able to run now: {ready}. {PROVIDERS_HINT}")
             }
         }
     }

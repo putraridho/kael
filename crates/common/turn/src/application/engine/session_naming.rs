@@ -18,6 +18,7 @@ use kael_judgment::domain::security::{security_level, Security};
 use kael_shared::{Measurement, ProviderId, Usage};
 
 use crate::application::guards::TurnFacts;
+use crate::domain::go_rule;
 use crate::domain::naming_model::{naming_candidates, NAMING_REASON};
 use super::Engine;
 
@@ -133,7 +134,7 @@ impl Engine {
 
     /// The models that may be asked: usable now, and admitted by the privacy policy for this
     /// exact text. OpenCode Go gets no security work, so it names only a conversation that it took
-    /// part in and that does not read like such work.
+    /// part in and that had no such work.
     fn naming_candidates(&self, request: &str) -> Vec<&'static ModelSpec> {
         let now = (self.now)();
         let usable = self.runtime.usable(now);
@@ -141,7 +142,8 @@ impl Engine {
         let turn = TurnFacts { root: &self.dir, prompt: request, catch_ups: &[], task: None, attached: &[], pinned: false, attempts: 0 };
         let verdict = self.guards.verdict(&turn);
         let used = self.sessions.providers_used();
-        let may_read = |p: ProviderId| p != ProviderId::OpenCodeGo || (used.contains(&p) && security_level(request) != Security::Strong);
+        let go = used.contains(&ProviderId::OpenCodeGo) && security_level(request) != Security::Strong && go_rule::earlier(&self.sessions, self.sessions.turns()).is_none();
+        let may_read = |p: ProviderId| p != ProviderId::OpenCodeGo || go;
         naming_candidates(&usable, |spec| allow.permits(spec.billing) && verdict.permits(spec.provider) && may_read(spec.provider))
     }
 

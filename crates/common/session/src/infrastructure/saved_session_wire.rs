@@ -93,6 +93,8 @@ struct SessionsWire<'a> {
     name: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     name_source: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    security_before: Option<&'a str>,
     seen: BTreeMap<&'a str, usize>,
 }
 
@@ -138,6 +140,7 @@ fn sessions_wire(sessions: &Sessions, reply_cap: Option<usize>) -> SessionsWire<
             .collect(),
         name: sessions.name(),
         name_source: sessions.name_source().map(NameSource::as_str),
+        security_before: sessions.security_before(),
     }
 }
 
@@ -146,7 +149,8 @@ fn sessions_wire(sessions: &Sessions, reply_cap: Option<usize>) -> SessionsWire<
 /// file gives a shorter session rather than an error.
 fn sessions_from_json(v: &Value) -> Sessions {
     let provider = |s: &str| s.parse::<ProviderId>().ok();
-    let mut out = Sessions { carries_on: v.get("carries_on").and_then(Value::as_str).map(String::from), ..Sessions::default() };
+    let kept = |k: &str| v.get(k).and_then(Value::as_str).map(String::from);
+    let mut out = Sessions { carries_on: kept("carries_on"), security_before: kept("security_before"), ..Sessions::default() };
     if let Some(entries) = v.get("log").and_then(Value::as_array) {
         for e in entries {
             let text = |k: &str| e.get(k).and_then(Value::as_str);
@@ -309,9 +313,11 @@ mod tests {
         s.set_session_id(ProviderId::Codex, "xyz".into());
         s.record(rec(ProviderId::Claude, "one", "r1", &["Edit src/a.rs"], true));
         s.record(rec(ProviderId::Codex, "two", &"r".repeat(SAVED_REPLY_CHARS + 500), &[], false));
+        s.had_security_before(Some("a word".into()));
         let back = sessions_from_json(&sessions_to_json(&s, Some(SAVED_REPLY_CHARS)));
         assert_eq!(back.session_id(ProviderId::Claude), Some("abc"));
         assert_eq!(back.session_id(ProviderId::Codex), Some("xyz"));
+        assert_eq!(back.security_before(), Some("a word"));
         assert_eq!(back.turns(), 2);
         assert_eq!(back.missed_turns(ProviderId::Codex), 0);
         assert_eq!(back.missed_turns(ProviderId::Claude), 1, "who has seen what survives");

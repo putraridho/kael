@@ -355,6 +355,42 @@ async fn a_refused_message_never_reaches_the_worker_not_even_when_it_starts_over
         let started = r.started.lock().unwrap().clone();
         assert_eq!(started.len(), 2, "{provider}: started over");
         assert!(started.iter().all(|s| !s.3.contains(text)), "{provider}: {}", started[1].3);
+        assert_eq!(out.kept_back.len(), 1, "{provider}");
+        assert!(!out.render().contains(text), "the planner may not read it either: {}", out.render());
+    }
+}
+
+#[tokio::test]
+async fn a_go_worker_takes_what_the_main_chat_takes_and_says_what_it_was_not_told() {
+    use crate::infrastructure::grill_desk_file::DeskFiles;
+    for (text, word) in [
+        ("the login cookie should expire after a day", Some("login")),
+        ("the token refresh must also handle expired sessions", Some("token")),
+        ("press escape closes the modal", Some("escape")),
+        ("also handle an empty file", None),
+    ] {
+        let (script, marker) = hangs_once("go-told");
+        let pilot = Arc::new(FakePilot::default());
+        pilot.queued.lock().unwrap().extend([PilotMessage::Say(text.into()), PilotMessage::Restart]);
+        let mut r = piloted(tested(rig(&[ProviderId::OpenCodeGo], TaskType::Feature), CheckRun::Passed).0, &pilot);
+        let state = temp_dir("go-told-desk");
+        let desk = Arc::new(DeskFiles::new(&state));
+        r.d = r.d.with_session(Some("c".into())).with_desk(desk.clone());
+        r.scripts.lock().unwrap().insert(ProviderId::OpenCodeGo, script);
+        let out = r.d.delegate(brief("fix the importer")).await;
+        let _ = std::fs::remove_file(&marker);
+        assert_eq!(r.started.lock().unwrap().iter().any(|s| s.3.contains(text)), word.is_none(), "{text}");
+        let (said, news) = (out.render(), desk.take_news("c").join("\n"));
+        let _ = std::fs::remove_dir_all(&state);
+        match word {
+            Some(word) => {
+                let why = format!("\"{word}\" in it reads as security work, which opencode-go never gets");
+                assert_eq!(out.landing, Landing::Review(ReviewReason::KeptBack), "{text}");
+                assert!(said.lines().next().unwrap().ends_with("without a message the person sent it") && said.contains(&format!("NOT TOLD: Kael did not send the worker a message of the person's ({why})")), "{said}");
+                assert!(news.contains(&why) && news.contains("Say it here if you still want it"), "{news}");
+            }
+            None => assert!(matches!(out.landing, Landing::AutoMerged { .. }) && !said.contains("NOT TOLD") && news.is_empty(), "{said} {news}"),
+        }
     }
 }
 

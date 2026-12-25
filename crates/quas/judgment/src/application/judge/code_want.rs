@@ -99,7 +99,7 @@ impl Router {
 
 /// A request the security keywords mark as strong: the strong model, whatever Jev says.
 fn strong_security_want() -> CodeWant {
-    CodeWant { tier: 2, confident: true, reason: "security-sensitive".into(), signals: json!({ "security": "strong" }).into() }
+    CodeWant { tier: 2, confident: true, security: true, reason: "security-sensitive".into(), signals: json!({ "security": "strong" }).into() }
 }
 
 /// Offline fallback when Jev is unconfigured or unavailable: classify with `local_judge::judge()`
@@ -111,6 +111,7 @@ fn local_fallback_want(request: &str, security: Security, cheap_threshold: f64, 
         return CodeWant {
             tier: 2,
             confident: true,
+            security: true,
             reason: format!("jev unavailable ({why}); local: changes auth/session code"),
             signals: Value::Null.into(),
         };
@@ -127,6 +128,7 @@ fn local_fallback_want(request: &str, security: Security, cheap_threshold: f64, 
     CodeWant {
         tier,
         confident,
+        security: local.task == TaskType::Security,
         reason: format!("jev unavailable ({why}); local: {} ({:.2})", local.task, local.task_confidence),
         signals: Value::Null.into(),
     }
@@ -134,7 +136,7 @@ fn local_fallback_want(request: &str, security: Security, cheap_threshold: f64, 
 
 /// The tier from the batch's answers: security review, confident reasoning (at or above
 /// `strong_threshold`) and edits to auth code go strong; everything else is everyday work.
-fn tier_want(answers: &Value, security: Security, strong_threshold: f64) -> anyhow::Result<CodeWant> {
+pub(super) fn tier_want(answers: &Value, security: Security, strong_threshold: f64) -> anyhow::Result<CodeWant> {
     let ans = decode_choice(answers, Q_TIER)?;
     let edit_p = decode_noul(answers, Q_EDIT)?;
     let sec_p = decode_noul(answers, Q_SECURITY)?;
@@ -144,17 +146,19 @@ fn tier_want(answers: &Value, security: Security, strong_threshold: f64) -> anyh
         "security": format!("{security:?}").to_lowercase(),
     }).into();
     if sec_p >= CODE_SECURITY_P {
-        return Ok(CodeWant { tier: 2, confident: true, reason: format!("security review ({tag})"), signals });
+        return Ok(CodeWant { tier: 2, confident: true, security: true, reason: format!("security review ({tag})"), signals });
     }
+    let changes_auth = security == Security::Weak && edit_p >= CODE_EDIT_P;
     if ans.choice == "reasoning" && ans.confidence >= strong_threshold {
-        return Ok(CodeWant { tier: 2, confident: true, reason: format!("confidently reasoning ({tag})"), signals });
+        let also = if changes_auth { ", changes auth/session code" } else { "" };
+        return Ok(CodeWant { tier: 2, confident: true, security: changes_auth, reason: format!("confidently reasoning{also} ({tag})"), signals });
     }
-    if security == Security::Weak && edit_p >= CODE_EDIT_P {
-        return Ok(CodeWant { tier: 2, confident: true, reason: format!("changes auth/session code ({tag})"), signals });
+    if changes_auth {
+        return Ok(CodeWant { tier: 2, confident: true, security: true, reason: format!("changes auth/session code ({tag})"), signals });
     }
     let confident = (matches!(ans.choice.as_str(), "simple" | "standard") && ans.confidence >= 0.5)
         || (ans.choice == "unclear" && edit_p < 0.2);
-    Ok(CodeWant { tier: 1, confident, reason: format!("everyday ({tag})"), signals })
+    Ok(CodeWant { tier: 1, confident, security: false, reason: format!("everyday ({tag})"), signals })
 }
 
 /// `want` (headed to the strong model) with `very_hard`'s answer: logged as `hard_p`, and

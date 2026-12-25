@@ -44,9 +44,25 @@ pub struct Decision {
 pub struct CodeWant {
     pub tier: usize,
     pub confident: bool,
+    /// It is security work, and not only hard. `reason` then has one of [`SECURITY_REASONS`].
+    pub security: bool,
     pub reason: String,
     /// Jev's raw signals for the usage log (null when Jev wasn't asked).
     pub signals: JevSignals,
+}
+
+/// What the reason of a [`CodeWant`] says when it is security work. The reason is saved with the
+/// turn, so a reopened conversation still tells.
+pub const SECURITY_REASONS: [&str; 4] = ["security-sensitive", "security review", "changes auth/session code", "local: security"];
+
+impl CodeWant {
+    /// The judgment of a turn that Jev was not asked about, `why`: the words of `request` say
+    /// whether it is security work, and nothing says how hard it is.
+    pub fn unasked(tier: usize, why: &str, request: &str) -> Self {
+        let security = super::local_judge::is_security_work(request);
+        let reason = if security { format!("{why}; {}", SECURITY_REASONS[0]) } else { why.to_string() };
+        Self { tier, confident: false, security, reason, signals: JevSignals::default() }
+    }
 }
 
 /// Jev's reading of one turn for provider routing (see [`Router::provider_want`]).
@@ -99,6 +115,14 @@ pub fn worker_alias(tier: usize, signals: &JevSignals, cheap: Option<f64>, allow
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_turn_nobody_judged_says_in_its_reason_when_its_words_are_security_work() {
+        for (request, security) in [("rotate the leaked password", true), ("add a login page with a session cookie", true), ("rewrite the parser", false)] {
+            let want = CodeWant::unasked(1, "jev not asked (privacy policy)", request);
+            assert_eq!((want.security, SECURITY_REASONS.iter().any(|r| want.reason.contains(r))), (security, security), "{request}: {}", want.reason);
+        }
+    }
 
     #[test]
     fn workers_follow_the_planner_haiku_only_for_read_only_lookups_when_enabled() {
