@@ -51,15 +51,16 @@ fn with_folders(text: &str, folders: &Folders) -> String {
 /// rest.
 fn words_of(typed: &str) -> Vec<String> {
     let mut words = Vec::new();
-    let mut rest = typed.trim_start();
+    let is_blank = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r');
+    let mut rest = typed.trim_start_matches(is_blank);
     while !rest.is_empty() {
         let mut word = String::new();
         let mut is_new = true;
-        while let Some(c) = rest.chars().next().filter(|c| !c.is_whitespace()) {
+        while let Some(c) = rest.chars().next().filter(|c| !is_blank(*c)) {
             let after = &rest[c.len_utf8()..];
             let is_a_quote = matches!(c, '"' | '\'');
             let end = is_a_quote.then(|| closing(after, c)).flatten();
-            let escaped = after.chars().next().filter(|next| c == '\\' && (next.is_whitespace() || matches!(next, '"' | '\'' | '\\')));
+            let escaped = after.chars().next().filter(|next| c == '\\' && !is_of_a_word(*next));
             rest = match end {
                 Some(end) => {
                     word.push_str(&after[..end]);
@@ -77,7 +78,7 @@ fn words_of(typed: &str) -> Vec<String> {
             is_new = false;
         }
         words.push(word);
-        rest = rest.trim_start();
+        rest = rest.trim_start_matches(is_blank);
     }
     words
 }
@@ -111,7 +112,7 @@ fn fill(text: &str, args: &str, words: &[String], names: &[String], folders: &Fo
         let (before, tail) = rest.split_at(at);
         let backslashes = before.len() - before.trim_end_matches('\\').len();
         let could_be_a_place = || tail[1..].starts_with(|c: char| c.is_ascii_digit()) || tail[1..].starts_with("ARGUMENTS") || argument_at(tail, args, words, names).is_some();
-        if is_awks(text.len() - tail.len()) {
+        if is_awks(text.len() - tail.len()) || is_after_capitals(before, tail) {
             out.push_str(before);
             out.push('$');
             rest = &tail[1..];
@@ -134,6 +135,16 @@ fn fill(text: &str, args: &str, words: &[String], names: &[String], folders: &Fo
     placed
 }
 
+/// Whether the number in `tail` is one after one or two capitals, like `US$5`. Claude Code leaves it.
+fn is_after_capitals(before: &str, tail: &str) -> bool {
+    let word = before.trim_end_matches(|c: char| c.is_ascii_uppercase());
+    matches!(before.len() - word.len(), 1 | 2) && !word.ends_with(is_of_a_word) && tail[1..].starts_with(|c: char| c.is_ascii_digit())
+}
+
+fn is_of_a_word(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
 /// Where `text` has a program for `awk` that only prints fields, like `awk -F: '{print $1, $2}'`:
 /// Claude Code leaves those, and only those, to `awk`.
 fn fields_of_awk(text: &str) -> Vec<std::ops::Range<usize>> {
@@ -154,7 +165,7 @@ fn fields_of_awk(text: &str) -> Vec<std::ops::Range<usize>> {
     };
     let mut found = Vec::new();
     for (at, awk) in text.match_indices("awk") {
-        let before = text[..at].strip_suffix(['g', 'm']).unwrap_or(&text[..at]);
+        let before = text[..at].strip_suffix(['g', 'm', 'n']).unwrap_or(&text[..at]);
         if before.ends_with(|c: char| c.is_alphanumeric() || c == '_') {
             continue;
         }
@@ -182,7 +193,6 @@ fn folder_at<'a>(text: &str, folders: &'a Folders) -> Option<(usize, &'a str)> {
 /// it is; one with a name is empty. An amount like `$1.50`, `$1,000`, `$1k` or `$10` is no place.
 fn argument_at<'a>(text: &str, args: &'a str, words: &'a [String], names: &[String]) -> Option<(usize, Option<&'a str>)> {
     let after = &text[1..];
-    let is_of_a_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
     let named = |name: &&String| !name.is_empty() && after.strip_prefix(name.as_str()).is_some_and(|rest| !rest.starts_with(|c| is_of_a_word(c) || c == '['));
     if let Some(name) = names.iter().filter(named).max_by_key(|name| name.len()) {
         let at = names.iter().position(|known| known == name)?;
@@ -204,17 +214,21 @@ fn argument_at<'a>(text: &str, args: &'a str, words: &'a [String], names: &[Stri
 /// pair of backquotes, which start after a space or at the start of a line and can go on in the next
 /// one, and then the blocks, which can start anywhere. Claude Code looks for each kind in the whole
 /// text, so that a block can start in the end of a line.
+/// A line that only shows one, in inline code, is among them: where that starts and ends isn't
+/// always clear, and none that runs may be missing.
 /// FOUND with claude 2.1.358 (2026-12-25).
 pub fn shell_lines(body: &str) -> Vec<String> {
     [between(body, "!`", "`", true), between(body, "```!", "```", false)].concat()
 }
 
-/// `body` with what `put` makes of each shell line, or of a block of them, one after the other.
+/// `body` with what `put` makes of each shell line, or of a block of them, one after the other. One
+/// in inline code stays as it is.
 fn with_shell_lines(body: &str, mut put: impl FnMut(&str, bool) -> String) -> String {
     const BLOCK: &str = "```!";
     const LINE: &str = "!`";
     let mut out = String::with_capacity(body.len());
     let (mut done, mut from) = (0, 0);
+    let mut quotes = Backquotes::default();
     let mut next = [BLOCK, LINE].map(|start| body.find(start));
     loop {
         for (at, start) in next.iter_mut().zip([BLOCK, LINE]) {
@@ -224,7 +238,7 @@ fn with_shell_lines(body: &str, mut put: impl FnMut(&str, bool) -> String) -> St
         }
         let Some(at) = next.into_iter().flatten().min() else { break };
         let is_a_block = body[at..].starts_with(BLOCK);
-        let starts = is_a_block || body[..at].chars().next_back().is_none_or(is_space);
+        let starts = is_a_block || body[..at].chars().next_back().is_none_or(is_space) && !quotes.leave_one_open(body, at);
         let (start, end) = if is_a_block { (BLOCK, "```") } else { (LINE, "`") };
         let inside = at + start.len();
         match body[inside..].find(end).filter(|len| starts && !body[inside..inside + len].trim_matches(is_space).is_empty()) {
@@ -240,6 +254,36 @@ fn with_shell_lines(body: &str, mut put: impl FnMut(&str, bool) -> String) -> St
     }
     out.push_str(&body[done..]);
     out
+}
+
+/// The backquotes of a line up to some place in it.
+#[derive(Default)]
+struct Backquotes {
+    read_to: usize,
+    in_a_row: usize,
+    single: usize,
+    has_more_in_a_row: bool,
+}
+
+impl Backquotes {
+    /// Whether inline code is open at `at`: a single one has no other after it in its line. With
+    /// two or more in a row nobody can tell, and then it isn't.
+    fn leave_one_open(&mut self, body: &str, at: usize) -> bool {
+        for byte in body[self.read_to..at].bytes().chain([b' ']) {
+            if byte == b'`' {
+                self.in_a_row += 1;
+                continue;
+            }
+            self.single += usize::from(self.in_a_row == 1);
+            self.has_more_in_a_row |= self.in_a_row > 1;
+            self.in_a_row = 0;
+            if byte == b'\n' {
+                (self.single, self.has_more_in_a_row) = (0, false);
+            }
+        }
+        self.read_to = at;
+        self.single % 2 == 1 && !self.has_more_in_a_row
+    }
 }
 
 /// A space as JavaScript has it.
@@ -404,5 +448,32 @@ mod tests {
         let start = std::time::Instant::now();
         shell_lines(&text);
         assert!(start.elapsed() < std::time::Duration::from_millis(500), "60 KB took {:?}", start.elapsed());
+    }
+
+    /// FOUND with claude 2.1.358 (2026-12-25). Its changelog has the first for 2.1.347.
+    #[test]
+    fn what_claude_code_leaves_and_kael_fills_in() {
+        let of = |body: &str, args: &str| filled_in(body, args, &[], &Folders::default());
+        for (body, args, text) in [
+            ("under US$5, ticket ID$0, $ARGUMENTS[1]", "a b c d e f", "under US$5, ticket ID$0, b"),
+            ("under US$0 per run", "crash now", "under US$0 per run\n\nARGUMENTS: crash now"),
+            ("ARG$0 Us$0 x_US$0", "a", "ARGa Usa x_USa"),
+            ("$0|$1", "\\$HOME\\.x src/\\*.rs", "$HOME.x|src/*.rs"),
+            ("$0|$1", "東京\u{3000}大阪 a\u{a0}b", "東京\u{3000}大阪|a\u{a0}b"),
+            ("nawk '{print $1}' $0", "a b", "nawk '{print $1}' a"),
+        ] {
+            assert_eq!(of(body, args), text, "{body}");
+        }
+    }
+
+    /// FOUND with claude 2.1.358 (2026-12-25): it runs no line inside inline code.
+    #[test]
+    fn a_shell_line_in_inline_code_is_only_shown() {
+        for text in ["One looks like ` !`touch x` ` here.", "it`s !`echo a`"] {
+            assert_eq!(filled_in(text, "", &[], &Folders::default()), text);
+            assert_eq!(shell_lines(text).len(), 1, "the page has it all the same: {text}");
+        }
+        let runs = |text: &str| without_shell_lines(text).matches("first and use its output here").count();
+        assert_eq!((runs("`x` !`echo a`\nit`s\n!`echo b` and !`echo c`"), runs("`` !`echo a` ``"), runs("it`s ```! echo a\n```")), (3, 1, 1));
     }
 }

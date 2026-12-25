@@ -62,6 +62,11 @@ impl Repl {
         std::mem::take(&mut self.naming_due)
     }
 
+    /// Whether the person asked for a new name since this was last asked.
+    pub fn take_rename_asked(&mut self) -> bool {
+        std::mem::take(&mut self.rename_asked)
+    }
+
     /// Run `sent` as a turn and keep it in the session's log under `label`. The waiting
     /// notes are dropped once a model was started (they went with it).
     pub async fn run_recorded(&mut self, sent: &str, label: &str, io: &mut Io<'_>) -> Flow {

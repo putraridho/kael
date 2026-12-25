@@ -103,6 +103,8 @@ impl Engine {
             settings: None,
             git_snapshot: None,
             session_file: None,
+            compacted_from: None,
+            opened: 0,
             conversation_ms: None,
             session_rev: None,
             mode: Mode::default(),

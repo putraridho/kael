@@ -131,11 +131,6 @@ pub struct Parts {
 }
 
 impl Parts {
-    /// All that it runs by itself.
-    pub(super) fn entries(&self) -> impl Iterator<Item = &Value> {
-        self.servers.iter().map(|server| &server.entry).chain(self.hooks.iter().map(|hook| &hook.entry)).chain(self.programs.iter().map(|program| &program.entry))
-    }
-
     /// A mark of that: another one once a command, an address or anything else of an entry changes.
     pub(super) fn mark(&self) -> String {
         let servers: Vec<Value> = self.servers.iter().map(|server| json!([server.name, server.entry])).collect();
@@ -182,6 +177,10 @@ pub(super) struct Manifest {
     conflicts: bool,
     /// The plugin is a whole marketplace, whose entry names the skills that are in it.
     only_named_skills: bool,
+    /// The keys of its own file. What only its marketplace names comes besides what lies in the folders
+    /// of the plugin.
+    /// FOUND with claude 2.1.358 (2026-12-25).
+    own_keys: Vec<String>,
 }
 
 impl Manifest {
@@ -193,7 +192,7 @@ impl Manifest {
             Some(Ok(text)) => {
                 let read = Self::from(text.unwrap_or_default());
                 let is_off = provider == Provider::Antigravity && read.whole["disabled"] == true;
-                Self { is_there: true, is_refused: !claude_takes(&read.whole), starts_off: read.starts_off || is_off, ..read }
+                Self { is_there: true, is_refused: !claude_takes(&read.whole), starts_off: read.starts_off || is_off, own_keys: read.whole.as_object().into_iter().flatten().map(|(key, _)| key.clone()).collect(), ..read }
             }
             Some(Err(file)) => Self { is_there: true, is_refused: true, unread: Some(file), ..Self::default() },
         }
@@ -287,17 +286,17 @@ impl Manifest {
         self.name.clone().unwrap_or_else(|| folder.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default())
     }
 
-    /// The plugins that it needs, as `name@marketplace` or only the name: Claude Code loads it only
-    /// with those on.
+    /// The plugins that it needs, as `name@marketplace` or only the name, and whether of some version:
+    /// Claude Code loads it only with those on.
     /// <https://code.claude.com/docs/en/plugins/dependencies.md>
-    pub fn needs(&self) -> Vec<String> {
+    pub fn needs(&self) -> Vec<(String, bool)> {
         let one = |plugin: &Value| match (plugin.as_str(), plugin["name"].as_str(), plugin["marketplace"].as_str()) {
-            (Some(id), ..) => id.to_string(),
-            (_, Some(name), Some(market)) => format!("{name}@{market}"),
-            (_, Some(name), _) => name.into(),
-            _ => plugin.to_string(),
+            (Some(id), ..) => (id.to_string(), false),
+            (_, Some(name), Some(market)) => (format!("{name}@{market}"), !plugin["version"].is_null()),
+            (_, Some(name), _) => (name.into(), !plugin["version"].is_null()),
+            _ => (plugin.to_string(), false),
         };
-        let in_a_map = |plugins: &Value| plugins.as_object().filter(|_| plugins["name"].is_null()).map(|plugins| plugins.keys().cloned().collect::<Vec<_>>());
+        let in_a_map = |plugins: &Value| plugins.as_object().filter(|_| plugins["name"].is_null()).map(|plugins| plugins.keys().map(|id| (id.clone(), true)).collect::<Vec<_>>());
         match &self.whole[NEEDS] {
             Value::Null => Vec::new(),
             Value::Array(list) => list.iter().flat_map(|one_of| in_a_map(one_of).unwrap_or_else(|| vec![one(one_of)])).collect(),
@@ -323,12 +322,22 @@ impl Manifest {
 /// FOUND with claude 2.1.358 (2026-12-25).
 /// <https://code.claude.com/docs/en/plugins/manifest-reference.md>
 fn claude_takes(manifest: &Value) -> bool {
-    let is_named = manifest["name"].as_str().is_some_and(|name| !name.is_empty() && !name.contains(char::is_whitespace));
+    let is_named = manifest["name"].as_str().is_some_and(|name| !name.is_empty() && !name.contains(|c: char| c.is_whitespace() || "/:@".contains(c)));
+    let is_a_path = |path: &str| path.starts_with("./") && !path.split('/').any(|part| part == "..");
+    let are = |value: &Value, takes: &dyn Fn(&str) -> bool| match value {
+        Value::Array(all) => all.iter().all(|one| one.as_str().is_some_and(takes)),
+        one => one.as_str().is_some_and(takes),
+    };
+    let are_commands = |value: &Value| value.as_object().is_some_and(|all| all.values().all(|command| command["source"].as_str().is_some_and(is_a_path) || command["content"].is_string()));
+    let is_wrapped = |value: &Value| value["mcpServers"].is_object() && value["mcpServers"]["command"].is_null() && value["mcpServers"]["url"].is_null();
     let is_odd = |(key, value): (&String, &Value)| match key.as_str() {
-        _ if value.is_null() => false,
         "version" | "description" | "homepage" | "repository" | "license" => !value.is_string(),
-        "commands" | "hooks" | "mcpServers" | "lspServers" => !(value.is_string() || value.is_array() || value.is_object()),
-        "skills" | "agents" | "outputStyles" => !(value.is_string() || value.is_array()),
+        "commands" => !value.as_array().map_or(std::slice::from_ref(value), Vec::as_slice).iter().all(|one| are(one, &is_a_path) || are_commands(one)),
+        "hooks" | "lspServers" => !(value.is_string() || value.is_array() || value.is_object()),
+        "mcpServers" => !(value.is_string() || value.is_array() || value.is_object()) || is_wrapped(value),
+        "skills" => !are(value, &is_a_path),
+        "agents" => !are(value, &|path| is_a_path(path) && path.ends_with(".md")),
+        "outputStyles" => !(value.is_string() || value.is_array()),
         "keywords" | "dependencies" => !value.is_array(),
         "userConfig" | "settings" => !value.is_object(),
         "defaultEnabled" => !value.is_boolean(),
@@ -404,7 +413,8 @@ fn markdown(at: &Path, before: &str, deep: usize, deepest: usize, left: &mut usi
         }
     } else if deep < deepest {
         for entry in entries(at, unread).into_iter().filter(|entry| !entry.is_symlink()) {
-            let before = if deep == 0 { String::new() } else { format!("{before}{stem}:") };
+            let folder = at.file_name().unwrap_or_default().to_string_lossy();
+            let before = if deep == 0 { String::new() } else { format!("{before}{folder}:") };
             markdown(&entry, &before, deep + 1, deepest, left, found, unread);
         }
     }
@@ -433,7 +443,8 @@ fn places(folder: &Path, manifest: &Manifest, kind: &str, provider: Provider, un
     let named = &manifest.whole[kind];
     let only_named = match provider {
         Provider::Claude if kind == "skills" => manifest.only_named_skills,
-        Provider::Claude | Provider::Grok => !named.is_null(),
+        Provider::Claude => manifest.own_keys.iter().any(|key| key == kind),
+        Provider::Grok => !named.is_null(),
         Provider::Codex => paths(named).any(is_codexs),
         Provider::Antigravity => false,
     };
@@ -515,7 +526,8 @@ fn commands(folder: &Path, manifest: &Manifest, provider: Provider, unread: &mut
 }
 
 /// The folders with a `SKILL.md`; the plugin's own when it has one there and no `skills`. Codex and
-/// Grok look below them too. Claude Code has a `-` for a `:` in the name of a folder.
+/// Grok look below them too. Claude Code calls one whose folder is named itself, or is the plugin's,
+/// by the name in its text, and has a `-` for each letter of another one's folder that isn't plain.
 /// FOUND with codex 0.180.0, grok 1.0.116 and claude 2.1.358 (2026-12-25).
 fn skills(folder: &Path, manifest: &Manifest, provider: Provider, unread: &mut Vec<String>) -> Vec<TextFile> {
     const FILE: &str = "SKILL.md";
@@ -523,7 +535,8 @@ fn skills(folder: &Path, manifest: &Manifest, provider: Provider, unread: &mut V
     let mut found: Vec<PathBuf> = Vec::new();
     let has_one = |folder: &PathBuf| folder.join(FILE).is_file();
     let deepest = if matches!(provider, Provider::Codex | Provider::Grok) { DEEPEST } else { 1 };
-    let mut left: Vec<(PathBuf, usize)> = places(folder, manifest, "skills", provider, unread).into_iter().map(|at| (at, 0)).collect();
+    let named = places(folder, manifest, "skills", provider, unread);
+    let mut left: Vec<(PathBuf, usize)> = named.iter().map(|at| (at.clone(), 0)).collect();
     let mut looked = 0;
     while let Some((at, deep)) = left.pop() {
         looked += 1;
@@ -539,10 +552,16 @@ fn skills(folder: &Path, manifest: &Manifest, provider: Provider, unread: &mut V
         }
     }
     if provider == Provider::Claude && manifest.whole["skills"].is_null() && !folder.join("skills").exists() && has_one(&folder.to_path_buf()) {
-        return vec![skill(manifest.name_in(folder), folder)];
+        let own = said_name(&folder.join(FILE)).unwrap_or_else(|| manifest.name_in(folder));
+        return vec![skill(own, folder)];
     }
-    let called = |name: std::borrow::Cow<'_, str>| if provider == Provider::Claude { name.replace(':', "-") } else { name.into_owned() };
-    each_once(found.iter().filter_map(|at| Some(skill(called(at.file_name()?.to_string_lossy()), at))).collect())
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    let called = |at: &PathBuf| {
+        let own = Some(at).filter(|at| provider == Provider::Claude && named.contains(at)).and_then(|at| said_name(&at.join(FILE)));
+        let folder = at.file_name()?.to_string_lossy().into_owned();
+        Some(own.unwrap_or_else(|| if provider == Provider::Claude { folder.replace(|c| !is_plain(c), "-") } else { folder }))
+    };
+    each_once(found.iter().filter_map(|at| Some(skill(called(at)?, at))).collect())
 }
 
 fn names_of(texts: &[TextFile], is_skill: bool) -> Vec<String> {
@@ -838,7 +857,11 @@ pub(super) fn of(folder: &Path, manifest: &Manifest, provider: Provider) -> Part
     hooks.truncate(MOST_LISTED);
     let has = |file: &str, key: &str| folder.join(file).exists() || [&manifest.whole[key], &manifest.whole["experimental"][key]].iter().any(|value| !value.is_null());
     let agents = files(folder, manifest, "agents", provider, &mut unread);
-    let agents = if provider == Provider::Claude { agents.into_iter().map(|(name, file)| said_name(&file).unwrap_or(name)).collect() } else { names(agents) };
+    let said = |(name, file): Named| match (said_name(&file), name.rsplit_once(':')) {
+        (Some(own), Some((folders, _))) => format!("{folders}:{own}"),
+        (own, _) => own.unwrap_or(name),
+    };
+    let agents = if provider == Provider::Claude { agents.into_iter().map(said).collect() } else { names(agents) };
     unread.dedup();
     let real = folder.canonicalize().unwrap_or_else(|_| folder.into());
     for text in &mut all {

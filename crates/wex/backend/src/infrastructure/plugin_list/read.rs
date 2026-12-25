@@ -119,8 +119,8 @@ struct Reading<'a> {
     markets: Markets,
     /// The marketplaces that settings of Claude Code's name: it gets one that it doesn't know yet.
     named_markets: Vec<String>,
-    /// The plugins that each one of Claude Code's needs.
-    needs: Vec<(String, Vec<String>)>,
+    /// The plugins that each one of Claude Code's needs, and whether of some version.
+    needs: Vec<(String, Vec<(String, bool)>)>,
 }
 
 /// Every plugin of the person and of the project. Those that the project brings come last, so that
@@ -172,6 +172,16 @@ impl Found {
     fn at(provider: Provider, place: Place, id: String, folder: PathBuf, manifest: Manifest) -> Self {
         Self { provider, place, id, folder: Some(folder), version: String::new(), from: None, manifest: Some(manifest), is_closed: false, is_from_here: false }
     }
+}
+
+/// What Claude Code makes of a plugin, by its marketplace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fate {
+    Loads,
+    /// Nobody can tell from its files.
+    Unsure,
+    /// It loads nothing of it, for this reason.
+    LoadsNothing(&'static str),
 }
 
 /// `name@marketplace` in two.
@@ -281,13 +291,14 @@ impl Reading<'_> {
         let refused = known.as_ref().filter(|_| folder.is_some()).and_then(|manifest| manifest.refused_by(found.provider));
         let is_read = known.is_some() && self.has_time();
         let manifest = known.unwrap_or_default();
+        let has_notes = |folder: &Path| found.provider == Provider::Claude && self.from.is_in_claudes_cache(folder);
         let mut files = folder.map(|folder| {
             let parts = if is_read {
                 parts::of(&folder, &manifest, found.provider)
             } else {
                 Parts { unread: vec!["its files".into()], ..Parts::default() }
             };
-            Files { parts, folder, whole: Whole::of(manifest.says()) }
+            Files { parts, whole: Whole::of(manifest.says(), has_notes(&folder)), folder }
         });
         let stands = match stands(files.as_mut()) {
             Stands { state: State::On | State::Installed, .. } if files.is_none() => State::Broken(GONE.into()).into(),

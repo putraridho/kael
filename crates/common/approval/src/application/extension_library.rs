@@ -535,11 +535,15 @@ impl Library {
         }
     }
 
-    /// The one called `name`; capitals count only where two of a plugin differ in them.
+    /// The one called `name`; capitals count only where two of a plugin differ in them. The name of
+    /// one that is turned off runs no other that also has it.
     pub fn find(&self, name: &str) -> Option<&Entry> {
         let also = |entry: &Entry| entry.fills.as_ref().and_then(|fills| fills.also.clone());
         let is_almost = |known: &str| is_of_a_plugin(known) && known.eq_ignore_ascii_case(name);
         let by = |is_it: &dyn Fn(&Entry) -> bool| self.entries.iter().find(|entry| is_it(entry));
+        if self.disabled.iter().any(|entry| is_of_a_plugin(name) && entry.name == name) {
+            return None;
+        }
         by(&|entry| entry.name == name)
             .or_else(|| by(&|entry| also(entry).as_deref() == Some(name)))
             .or_else(|| by(&|entry| is_almost(&entry.name)))
@@ -727,6 +731,10 @@ mod tests {
         let lib = library();
         assert!(lib.find("kit:go").is_none() && lib.disabled.iter().any(|entry| entry.name == "kit:go"), "it stays off");
         assert_eq!((lib.problem_of("kit:go"), lib.problem_of("kit:run")), (Some("you turned /kit:go off in /skill"), Some("you turned /kit:run off in /skill")));
+        let found = OfPlugins { entries: vec![entry("kit:go", "first", None), entry("kit:two", "second", Some("kit:go"))], ..OfPlugins::default() };
+        let lib = Library::discover(&places, BUILTIN).with_plugins(&places, found);
+        assert!(lib.find("kit:go").is_none() && lib.find("kit:two").is_some());
+        assert_eq!(lib.problem_of("kit:go"), Some("you turned /kit:go off in /skill"));
         let _ = std::fs::remove_dir_all(&root);
     }
 

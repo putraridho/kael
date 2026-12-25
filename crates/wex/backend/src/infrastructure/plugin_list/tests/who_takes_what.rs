@@ -303,12 +303,12 @@ fn only_the_person_turns_on_what_a_project_has_in_a_marketplace_of_its_own() {
 }
 
 #[test]
-fn a_switch_with_versions_is_on_in_claude_and_none_in_grok() {
+fn a_switch_with_versions_is_off_in_both() {
     let world = World::new();
     world.in_claude(true);
     world.write(".claude/settings.json", r#"{"enabledPlugins":{"demo@market":["^1"]}}"#);
     let one = world.one();
-    assert_eq!((state(&one, Provider::Claude), state(&one, Provider::Grok)), (Some(&State::On), Some(&State::Off)));
+    assert_eq!((state(&one, Provider::Claude), state(&one, Provider::Grok)), (Some(&State::Off), Some(&State::Off)));
 }
 
 #[cfg(unix)]
@@ -419,7 +419,10 @@ fn a_marketplace_can_be_one_file_have_a_folder_for_plugins_and_be_one_of_the_acc
         assert!(files.folder.ends_with(folder), "{:?} is not {folder}", files.folder);
         files.parts.unread
     };
-    let list = |file: &str, plugins: Value| world.write(file, &plugins.to_string());
+    let list = |file: &str, mut list: Value| {
+        (list["name"], list["owner"]) = ("market".into(), json!({"name": "me"}));
+        world.write(file, &list.to_string());
+    };
     for at in ["mine/tools/demo", "mine/demo", "list/tools/demo"] {
         demo(&world.at(at));
     }
@@ -436,7 +439,8 @@ fn a_marketplace_can_be_one_file_have_a_folder_for_plugins_and_be_one_of_the_acc
     known("known_marketplaces.json", json!({"source": {"source": "file"}, "installLocation": world.at("list/all.json")}));
     loaded_from("list/tools/demo");
     list("list/all.json", json!({"plugins": [{"name": "demo", "source": "../mine/demo"}]}));
-    assert_eq!(loaded_from("cache/demo"), ["what its marketplace adds to it"], "a path that leads out of it is not followed");
+    loaded_from("cache/demo");
+    assert!(matches!(state(&world.one(), Provider::Claude), Some(State::Broken(why)) if why.contains("names a folder outside of itself")));
     known("known_marketplaces_claudeai.json", json!({"source": {"source": "github"}, "installLocation": world.at("mine")}));
     assert!(loaded_from("cache/demo").is_empty());
 }
