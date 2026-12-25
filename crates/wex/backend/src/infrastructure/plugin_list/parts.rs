@@ -329,7 +329,7 @@ fn claude_takes(manifest: &Value) -> bool {
     let is_wrapped = |value: &Value| value["mcpServers"].is_object() && value["mcpServers"]["command"].is_null() && value["mcpServers"]["url"].is_null();
     let is_odd = |(key, value): (&String, &Value)| match key.as_str() {
         "version" | "description" | "homepage" | "repository" | "license" => !value.is_string(),
-        "commands" => !(are(value, &is_a_path) || are_commands(value)),
+        "commands" => !value.as_array().map_or(std::slice::from_ref(value), Vec::as_slice).iter().all(|one| are(one, &is_a_path) || are_commands(one)),
         "hooks" | "lspServers" => !(value.is_string() || value.is_array() || value.is_object()),
         "mcpServers" => !(value.is_string() || value.is_array() || value.is_object()) || is_wrapped(value),
         "skills" => !are(value, &is_a_path),
