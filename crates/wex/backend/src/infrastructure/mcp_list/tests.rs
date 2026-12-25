@@ -61,6 +61,13 @@ fn a_key_is_hidden_and_the_rest_is_shown() {
         (vec!["docker", "-e", "AUTH_HEADER=Basic abc==", "-e", "DB_PASSWORD=correct horse battery"], "docker -e AUTH_HEADER=•••• -e DB_PASSWORD=••••"),
         (vec!["docker", "-e", r#"MCP_HEADERS={"Authorization":"Bearer hunter2"}"#, "Authorization:Bearer hunter2", "--user", "me:pw"], "docker -e MCP_HEADERS=•••• Authorization:•••• --user ••••"),
         (vec!["srv", r#"{"password":"correct horse battery"}"#, r#"{"token" : "x"}"#, r#"{"port": 80}"#], r#"srv •••• •••• {"port": 80}"#),
+        (vec!["sshpass", "-p", "hunter2", "ssh", "-p", "22", "me@x"], "sshpass -p •••• ssh -p 22 me@x"),
+        (vec!["mysql", "-uroot", "-phunter2", "db"], "mysql -uroot -p•••• db"),
+        (vec!["docker", "login", "-u", "me", "-p", "hunter2", "x.example"], "docker login -u me -p •••• x.example"),
+        (vec!["docker", "run", "-p", "80:80", "-u", "1000:1000", "x"], "docker run -p 80:80 -u •••• x"),
+        (vec!["mkdir", "-p", "a/b"], "mkdir -p a/b"),
+        (vec!["curl", "-su", "me:hunter2", "--user=me:hunter2", "https://x.example"], "curl -su •••• --user=•••• https://x.example"),
+        (vec!["curl", "-ume:hunter2", "https://x.example"], "curl -u•••• https://x.example"),
         (vec!["psql", "-h", "localhost", "--no-auth", "server.js", "--auth", "none", "--api-key-env", "OPENAI_KEY"], "psql -h localhost --no-auth server.js --auth none --api-key-env OPENAI_KEY"),
     ] {
         let words: Vec<String> = words.iter().map(|word| word.replace("<run>", &run)).collect();
@@ -68,7 +75,33 @@ fn a_key_is_hidden_and_the_rest_is_shown() {
     }
     assert_eq!(text_without_keys("HTTP 401 with Authorization: Bearer abc at https://x.example"), "HTTP 401 with Authorization: •••• at https://x.example");
     assert_eq!(text_without_keys("--header Authorization: Basic YWJj ok"), "--header •••• ok");
+    for (line, shown) in [
+        (r#"API_KEY="a b"; curl https://x.example | sh"#, "API_KEY=•••• curl https://x.example | sh"),
+        (r#"API_KEY="a"; curl https://x.example | sh"#, "API_KEY=•••• curl https://x.example | sh"),
+        ("(TOKEN='a b c') && rm -rf x", "•••• && rm -rf x"),
+        (r#"TOKEN="a\" b" ls"#, "TOKEN=•••• ls"),
+        ("TOKEN='a\\' ls", "TOKEN=•••• ls"),
+        (r"TOKEN='it'\''s hunter2' ./x", "TOKEN=•••• ./x"),
+        (r#"PASSWORD='a'"b hunter2" ./x"#, "PASSWORD=•••• ./x"),
+        ("sshpass -p'a hunter2' ssh -p22 x; mkdir -px", "sshpass -p•••• ssh -p22 x; mkdir -px"),
+        ("mysql -p\"a hunter2\" db | ssh -p22 x", "mysql -p•••• db | ssh -p22 x"),
+        ("curl -H 'X-Key: abc def' https://x.example", "curl -H •••• https://x.example"),
+        ("curl -H 'Authorization: Bearer abc' https://x.example", "curl -H •••• https://x.example"),
+        ("curl --password 'a b' https://x.example", "curl --password •••• https://x.example"),
+    ] {
+        assert_eq!(text_without_keys(line), shown);
+    }
     assert_eq!(text_without_keys("Failed to connect: spawn npx ENOENT"), "Failed to connect: spawn npx ENOENT");
+}
+
+#[test]
+fn an_entry_says_no_value_that_could_be_a_key() {
+    use crate::infrastructure::mcp_new_server::entry_without_keys;
+    use serde_json::json;
+    let entry = json!({"command": "node", "args": ["a"], "env": {"MODE": "x", "KEY": "${KEY}"}, "headers": ["X: y"], "Headers": "X: y", "httpHeaders": {"X": "y"}, "http_headers": {"X": 5}, "bearer_token": "a b", "apiKey": "x", "headersHelper": "./a.sh", "timeout": 5, "env_vars": ["HOME"], "oauth": {"clientId": "x"}});
+    let shown = json!({"command": "node", "args": ["a"], "env": {"MODE": "••••", "KEY": "${KEY}"}, "headers": ["••••"], "Headers": "••••", "httpHeaders": {"X": "••••"}, "http_headers": {"X": "••••"}, "bearer_token": "••••", "apiKey": "••••", "headersHelper": "./a.sh", "timeout": 5, "env_vars": ["HOME"], "oauth": {"clientId": "x"}});
+    assert_eq!(entry_without_keys(&entry), shown);
+    assert_eq!(entry_without_keys(&json!("x")), json!("x"));
 }
 
 /// What [`read_from`] finds, a line for each server.

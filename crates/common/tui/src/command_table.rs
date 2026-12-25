@@ -73,7 +73,7 @@ pub const COMMANDS: [Cmd; 60] = [
     Cmd { name: "/help", args: "", group: Group::Info, about: "Show this help, or search it: /help <words>", short: "Help, or search it", example: "/help diff", hint: "" },
     Cmd { name: "/recipe", args: "[name args]", group: Group::Project, about: "List recipes, or run one: a saved sequence of steps, one turn each", short: "Recipes: saved sequences of steps", example: "/recipe fix-tests the parser", hint: "[name] [args]" },
     Cmd { name: "/skill", args: "", group: Group::Project, about: "Find, read, add, write, run or delete a skill, all on one screen", short: "Skills", example: "", hint: "" },
-    Cmd { name: "/plugins", args: "", group: Group::Project, about: "See the plugins of Claude, Codex, Antigravity and Grok, all on one screen", short: "Plugins of all four AIs", example: "", hint: "" },
+    Cmd { name: "/plugins", args: "", group: Group::Project, about: "See the plugins of Claude, Codex, Antigravity and Grok, all on one screen. `/plugins <name>` opens one", short: "Plugins of all four AIs", example: "", hint: "" },
     Cmd { name: "/hooks", args: "[trust]", group: Group::Project, about: "Show the hooks that run on tool calls; `trust` lets this project's hooks, Claude settings and Codex rules work", short: "Hooks that run on tool calls", example: "/hooks trust", hint: "[trust]" },
     Cmd { name: "/settings", args: "[files]", group: Group::Info, about: "Browse settings controls, or show file settings and profiles", short: "Settings and controls", example: "", hint: "[files]" },
     Cmd { name: "/team", args: "", group: Group::Project, about: "Show the repo's shared rules from .kael/team.json", short: "The repo's shared team rules", example: "", hint: "" },
@@ -104,7 +104,7 @@ pub const COMMANDS: [Cmd; 60] = [
 pub const KEYS: [(&str, &str); 25] = [
     ("Enter", "send; while a turn runs, a message waits for it and a command runs at once"),
     ("Shift-Enter", "new line inside your message (also Alt-Enter, Ctrl-J, or \\ then Enter)"),
-    ("/", "open the command menu: ↑↓ choose, Tab complete, Enter run, Esc close"),
+    ("/", "open the command menu, with your custom commands after Kael's: ↑↓ choose, Tab complete, Enter run, Esc close"),
     ("Ctrl-P", "open the command menu (on an empty box, as / does)"),
     ("Ctrl-N", "start a new session (as /new does)"),
     ("←", "full screen, on an empty box: go to your workers (`/agents` lists them all); ↑↓ choose, Enter open, Esc back"),
@@ -171,6 +171,7 @@ mod tests {
     fn the_command_table_gives_names_and_usage_to_parsing() {
         let names = command_names();
         assert!(names.contains(&"/model") && names.contains(&"/help") && names.contains(&"/undo"));
+        assert!(["/model", "/extensions", "/plugin", "/plugins"].iter().all(|name| taken_names().contains(name)));
         assert_eq!(command_usage("/diff").as_deref(), Some("/diff [--all|--turn N|--review|--split|--export F] [file]"));
         assert_eq!(command_usage("/new").as_deref(), Some("/new"));
         assert_eq!(command_usage("/nope"), None);

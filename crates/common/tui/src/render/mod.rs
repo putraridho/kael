@@ -67,7 +67,7 @@ pub mod wrap;
 pub use ansi::{clear_line, hide_cursor, restore_cursor, save_cursor, show_cursor, strip_ansi, up_row};
 pub use changes::{changes_block, diff_colorize, relativize_paths, FileChange, MAX_CHANGE_ROWS};
 pub use crate::command_table::{command_names, command_usage, taken_names, Cmd, Group, COMMANDS, KEYS};
-pub use completion::{complete, completion_start, hint, Candidate, CompleteCtx, SkillChoice};
+pub use completion::{complete, completion_start, hint, Candidate, CompleteCtx, SkillChoice, Whose};
 pub use diffview::word_diff::{word_diff, Piece};
 pub use diffview::{render_diff, render_hunk, DiffOpts, Fold, Layout, FOLD_AFTER, SPLIT_MIN_WIDTH};
 pub use failure::{error_block, failover_block, failover_note, next_steps_for, no_route_message, no_route_message_for, problem_block};

@@ -1,29 +1,38 @@
 //! What a plugin holds, read from its folder. The four providers share one layout: a manifest,
 //! `skills/`, `commands/`, `agents/`, a file of servers and one of hooks.
 
+use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
+use std::time::Instant;
 
+use kael_approval::application::extension_library::valid_name;
 use kael_shared::domain::sha256;
 use serde_json::{json, Value};
 
 use crate::infrastructure::mcp_list::Provider;
-use crate::infrastructure::mcp_project_servers::{settings, sorted};
+use crate::infrastructure::mcp_project_servers::{settings, settings_text, sorted};
 
-/// Where a manifest can be. Each provider reads its own first, which can be `plugin.json` for
-/// Antigravity.
-/// FOUND with codex 0.180.0 (2026-12-25) for `.codex-plugin`.
-const MANIFESTS: [(&str, Option<Provider>); 4] = [
-    (".claude-plugin/plugin.json", Some(Provider::Claude)),
-    (".codex-plugin/plugin.json", Some(Provider::Codex)),
-    (".antigravity-plugin/plugin.json", Some(Provider::Antigravity)),
-    ("plugin.json", None),
-];
+const CLAUDES: &str = ".claude-plugin/plugin.json";
+
+/// Where `provider` looks for a manifest: the first one that is there counts.
+/// FOUND with codex 0.180.0 and grok 1.0.116 (2026-12-25). <https://antigravity.google/docs/plugins>
+fn manifests(provider: Provider) -> &'static [&'static str] {
+    match provider {
+        Provider::Claude => &[CLAUDES],
+        Provider::Codex => &[".codex-plugin/plugin.json", CLAUDES],
+        Provider::Antigravity => &[".antigravity-plugin/plugin.json", "plugin.json"],
+        Provider::Grok => &["plugin.json", ".grok-plugin/plugin.json", CLAUDES],
+    }
+}
+
 /// The most files and folders of one kind that are looked at, and how deep.
 const MOST: usize = 1000;
 /// The most files of settings that are read, and the most servers or hooks that are listed.
 const MOST_FILES: usize = 20;
 const MOST_LISTED: usize = 200;
 const DEEPEST: usize = 4;
+const MORE: &str = "more than the first files of a kind";
+
 const LANGUAGE_SERVERS: &str = "language servers";
 const MONITORS: &str = "monitors";
 /// JavaScript that Claude Code runs in its own process.
@@ -45,8 +54,8 @@ const KNOWN: [&str; 46] = [
     "policy", "id", "logo", "title",
 ];
 
-/// A server or a hook as the plugin's files have it, so that all it runs can be shown: no key of
-/// the person's is there.
+/// A server or a hook as the plugin's files have it, so that all it runs can be shown. A plugin
+/// that the person wrote can have a key of theirs in it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Server {
     pub name: String,
@@ -72,6 +81,8 @@ pub struct Hook {
     /// The file it is in, as Codex names it, its group among those of the event, and its place in
     /// the group.
     pub at: (String, usize, usize),
+    /// Codex takes the file it is in, and its shape.
+    pub is_plain: bool,
 }
 
 impl Hook {
@@ -129,35 +140,42 @@ const OTHERS: [(&str, &str, Other); 7] = [
 /// What the manifest says of the plugin.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Manifest {
-    name: Option<String>,
+    pub name: Option<String>,
     pub version: String,
     pub description: String,
     /// It starts off, until the person turns it on.
     pub starts_off: bool,
     whole: Value,
+    is_there: bool,
     /// The manifest that is there and cannot be read.
     unread: Option<String>,
+    /// Its marketplace names parts of it too and says that it must not.
+    conflicts: bool,
+    /// The plugin is a whole marketplace, whose entry names the skills that are in it.
+    only_named_skills: bool,
 }
 
 impl Manifest {
     pub fn of(folder: &Path, provider: Provider) -> Self {
-        let mut unread = None;
-        let mut read = |file: &str| {
-            let is_there = folder.join(file).symlink_metadata().is_ok();
-            let text = within(folder, file).ok_or(()).and_then(|at| settings(&at, false).map_err(drop));
-            text.unwrap_or_else(|()| {
-                unread = unread.take().or(is_there.then(|| file.to_string()));
-                None
-            })
-        };
-        let (own, others): (Vec<_>, Vec<_>) = MANIFESTS.iter().partition(|(_, of)| *of == Some(provider) || of.is_none() && provider == Provider::Antigravity);
-        let whole = own.iter().chain(&others).find_map(|(file, _)| read(file)).unwrap_or_default();
-        Self { unread, ..Self::from(whole) }
+        let there = manifests(provider).iter().find(|file| folder.join(file).symlink_metadata().is_ok());
+        let read = there.map(|file| within(folder, file).ok_or(()).and_then(|at| settings(&at, false).map_err(drop)).map_err(|()| file.to_string()));
+        match read {
+            None => Self::default(),
+            Some(Ok(text)) => Self { is_there: true, ..Self::from(text.unwrap_or_default()) },
+            Some(Err(file)) => Self { is_there: true, unread: Some(file), ..Self::default() },
+        }
     }
 
-    /// The name of the plugin in `folder`: that of the folder where the manifest says none.
-    pub fn name_in(&self, folder: &Path) -> String {
-        self.name.clone().unwrap_or_else(|| folder.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default())
+    /// Why `provider` loads nothing of a plugin with this manifest.
+    /// FOUND with codex 0.180.0 and grok 1.0.116 (2026-12-25).
+    pub fn refused_by(&self, provider: Provider) -> Option<&'static str> {
+        match provider {
+            Provider::Claude if self.conflicts => Some("its marketplace and its own manifest both name its parts, and Claude Code then loads nothing of it"),
+            Provider::Codex if !self.is_there => Some("Codex finds no manifest in it, so it loads nothing of it"),
+            Provider::Codex if self.unread.is_some() => Some("Codex can't read its manifest, so it loads nothing of it"),
+            Provider::Grok if self.is_there && !grok_takes(&self.whole) => Some("Grok can't read its manifest, so it loads nothing of it"),
+            _ => None,
+        }
     }
 
     /// That name to the letter; `None` when the manifest can't be read or has something else there.
@@ -170,15 +188,17 @@ impl Manifest {
     }
 
     /// With `entry`, what the marketplace of Claude Code's plugin in `folder` says of it; `None`
-    /// when nobody can tell. It is the whole manifest where the plugin has none, and else adds to
-    /// it. Hooks of the entry go before those that the manifest has for the same event: both are
-    /// listed.
+    /// when nobody can tell. It is the whole manifest where the plugin has none, and else adds some
+    /// kinds of parts to it, unless it is `strict: false`. Hooks of the entry go before those that
+    /// the manifest has for the same event: both are listed.
     /// <https://code.claude.com/docs/en/plugins/marketplace-reference.md>
-    pub fn with(self, entry: Option<&Value>, folder: &Path) -> Self {
+    pub fn with(self, entry: Option<&Value>) -> Self {
         const UNKNOWN: &str = "what its marketplace adds to it";
         let Some(entry) = entry else { return Self { unread: self.unread.or(Some(UNKNOWN.into())), ..self } };
-        if folder.join(MANIFESTS[0].0).symlink_metadata().is_err() {
-            return Self { unread: self.unread, ..Self::from(entry.clone()) };
+        let is_all_of_it = matches!(entry["source"].as_str(), Some("." | "./"));
+        let only_named_skills = is_all_of_it && !entry["skills"].is_null();
+        if !self.is_there {
+            return Self { only_named_skills, ..Self::from(entry.clone()) };
         }
         let list = |value: Value| match value {
             Value::Null => Vec::new(),
@@ -186,10 +206,26 @@ impl Manifest {
             one => vec![one],
         };
         let mut whole = if self.whole.is_object() { self.whole } else { json!({}) };
-        for key in ["skills", "commands", "agents", "hooks"].into_iter().filter(|key| !entry[*key].is_null()) {
+        let adds: Vec<&str> = ["skills", "commands", "agents", "hooks", "outputStyles", "themes"].into_iter().filter(|key| !entry[*key].is_null()).collect();
+        let conflicts = entry["strict"] == false && !adds.is_empty();
+        for key in adds {
             whole[key] = [list(whole[key].take()), list(entry[key].clone())].concat().into();
         }
-        Self { whole, ..self }
+        let says = |own: String, key: &str| if own.is_empty() { entry[key].as_str().unwrap_or_default().trim().to_string() } else { own };
+        let starts_off = entry["defaultEnabled"].as_bool().map_or(self.starts_off, |on| !on);
+        Self { conflicts, version: says(self.version, "version"), description: says(self.description, "description"), starts_off, whole, only_named_skills, ..self }
+    }
+
+    /// [`Self::name_in`] for Grok, which makes a name of its own of a folder's.
+    /// FOUND with grok 1.0.116 (2026-12-25).
+    pub fn name_in_grok(&self, folder: &Path) -> String {
+        let plain = |c: char| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' };
+        self.name.clone().unwrap_or_else(|| self.name_in(folder).chars().map(plain).collect())
+    }
+
+    /// The name of the plugin in `folder`: that of the folder where the manifest says none.
+    pub fn name_in(&self, folder: &Path) -> String {
+        self.name.clone().unwrap_or_else(|| folder.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default())
     }
 
     fn from(whole: Value) -> Self {
@@ -200,9 +236,23 @@ impl Manifest {
             description: text("description"),
             starts_off: whole["defaultEnabled"] == false || whole["disabled"] == true,
             whole,
-            unread: None,
+            ..Self::default()
         }
     }
+}
+
+/// Whether Grok takes a manifest: with one of these of another kind it takes nothing of it.
+/// FOUND with grok 1.0.116 (2026-12-25).
+fn grok_takes(manifest: &Value) -> bool {
+    let is_text = |value: &Value| value.is_null() || value.is_string();
+    let are_texts = |value: &Value| value.is_null() || value.as_array().is_some_and(|list| list.iter().all(Value::is_string));
+    let is_named = manifest["name"].as_str().is_some_and(|name| !name.is_empty() && name.trim() == name);
+    let author = &manifest["author"];
+    is_named
+        && ["version", "description", "homepage", "repository", "license"].iter().all(|key| is_text(&manifest[*key]))
+        && ["skills", "commands", "agents"].iter().all(|key| manifest[*key].is_string() || are_texts(&manifest[*key]))
+        && are_texts(&manifest["keywords"])
+        && (author.is_null() || author["name"].is_string())
 }
 
 /// The file or folder that `path` names in a plugin; `None` when it is missing, or leads out of
@@ -218,8 +268,25 @@ fn paths(value: &Value) -> impl Iterator<Item = &str> {
     value.as_str().into_iter().chain(value.as_array().into_iter().flatten().filter_map(Value::as_str)).filter(|path| !path.is_empty())
 }
 
-fn entries(folder: &Path) -> Vec<PathBuf> {
-    let mut found: Vec<PathBuf> = std::fs::read_dir(folder).into_iter().flatten().flatten().take(MOST).map(|entry| entry.path()).collect();
+pub(super) fn is_missing(why: &std::io::Error) -> bool {
+    matches!(why.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+}
+
+/// What is in `folder`, by name.
+fn entries(folder: &Path, unread: &mut Vec<String>) -> Vec<PathBuf> {
+    let name = folder.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let listed = match std::fs::read_dir(folder) {
+        Ok(listed) => listed,
+        Err(why) => {
+            unread.extend((!is_missing(&why)).then_some(name));
+            return Vec::new();
+        }
+    };
+    let mut found: Vec<PathBuf> = listed.flatten().take(MOST + 1).map(|entry| entry.path()).collect();
+    if found.len() > MOST {
+        found.truncate(MOST);
+        unread.push(format!("more than {MOST} files of {name}"));
+    }
     found.sort();
     found
 }
@@ -228,41 +295,64 @@ fn entries(folder: &Path) -> Vec<PathBuf> {
 /// folders it is in (`docs:check`).
 type Named = (String, PathBuf);
 
-fn markdown(at: &Path, before: &str, deep: usize, left: &mut usize, found: &mut Vec<Named>) {
+fn markdown(at: &Path, before: &str, deep: usize, deepest: usize, left: &mut usize, found: &mut Vec<Named>, unread: &mut Vec<String>) {
     if *left == 0 {
+        unread.push(MORE.into());
         return;
     }
     *left -= 1;
     let stem = at.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
     if at.is_file() {
-        if at.extension().is_some_and(|ext| ext == "md") && !stem.eq_ignore_ascii_case("readme") {
+        if at.extension().is_some_and(|ext| ext == "md") {
             found.push((format!("{before}{stem}"), at.into()));
         }
-    } else if deep < DEEPEST {
-        for entry in entries(at).into_iter().filter(|entry| !entry.is_symlink()) {
+    } else if deep < deepest {
+        for entry in entries(at, unread).into_iter().filter(|entry| !entry.is_symlink()) {
             let before = if deep == 0 { String::new() } else { format!("{before}{stem}:") };
-            markdown(&entry, &before, deep + 1, left, found);
+            markdown(&entry, &before, deep + 1, deepest, left, found, unread);
         }
     }
 }
 
-/// Where the parts of a kind are: in its own folder, and where the manifest says.
-fn places(folder: &Path, manifest: &Manifest, kind: &str) -> Vec<PathBuf> {
+/// Whether Codex goes by a path of a manifest.
+/// FOUND with codex 0.180.0 (2026-12-25).
+fn is_codexs(path: &str) -> bool {
+    path.starts_with("./")
+}
+
+/// Where the parts of a kind are: in its own folder, and where the manifest says. A provider can
+/// leave out the first where there is the second.
+/// FOUND with codex 0.180.0 and grok 1.0.116 (2026-12-25), and in
+/// <https://code.claude.com/docs/en/plugins/manifest-reference.md> for Claude Code.
+fn places(folder: &Path, manifest: &Manifest, kind: &str, provider: Provider, unread: &mut Vec<String>) -> Vec<PathBuf> {
+    let named = &manifest.whole[kind];
+    let only_named = match provider {
+        Provider::Claude if kind == "skills" => manifest.only_named_skills,
+        Provider::Claude | Provider::Grok => !named.is_null(),
+        Provider::Codex => paths(named).any(is_codexs),
+        Provider::Antigravity => false,
+    };
     let mut found: Vec<PathBuf> = Vec::new();
-    for path in std::iter::once(kind).chain(paths(&manifest.whole[kind])).take(MOST).filter_map(|path| within(folder, path)) {
-        if !found.contains(&path) {
-            found.push(path);
+    let named = paths(named).filter(|path| provider != Provider::Codex || is_codexs(path));
+    for path in (!only_named).then_some(kind).into_iter().chain(named).take(MOST) {
+        match within(folder, path) {
+            Some(at) if provider == Provider::Grok && at.is_file() => {}
+            Some(at) if !found.contains(&at) => found.push(at),
+            None if folder.join(path).symlink_metadata().is_err_and(|why| !is_missing(&why)) => unread.push(path.into()),
+            _ => {}
         }
     }
     found
 }
 
-/// The files of a kind.
-fn files(folder: &Path, manifest: &Manifest, kind: &str) -> Vec<Named> {
-    let (mut found, mut left) = (Vec::new(), MOST);
-    for path in places(folder, manifest, kind) {
-        markdown(&path, "", 0, &mut left, &mut found);
+/// The files of a kind. Grok looks into no folder below, and takes a `README.md` for a command.
+/// FOUND with grok 1.0.116 (2026-12-25).
+fn files(folder: &Path, manifest: &Manifest, kind: &str, provider: Provider, unread: &mut Vec<String>) -> Vec<Named> {
+    let (mut found, mut left, is_groks) = (Vec::new(), MOST, provider == Provider::Grok);
+    for path in places(folder, manifest, kind, provider, unread) {
+        markdown(&path, "", 0, if is_groks { 1 } else { DEEPEST }, &mut left, &mut found, unread);
     }
+    found.retain(|(name, _)| is_groks && kind == "commands" || !name.rsplit(':').next().is_some_and(|name| name.eq_ignore_ascii_case("readme")));
     found.sort();
     found.dedup();
     found
@@ -272,27 +362,37 @@ fn names(files: Vec<Named>) -> Vec<String> {
     files.into_iter().map(|(name, _)| name).collect()
 }
 
-/// The commands: those that are files, and those that the manifest has by their names.
-fn commands(folder: &Path, manifest: &Manifest) -> Vec<String> {
+/// The commands that a manifest of Claude Code's has by their names.
+fn mapped(manifest: &Manifest) -> impl Iterator<Item = String> + '_ {
     let value = &manifest.whole["commands"];
     let maps = std::iter::once(value).chain(value.as_array().into_iter().flatten()).filter_map(Value::as_object);
-    let mut found = names(files(folder, manifest, "commands"));
-    found.extend(maps.flat_map(|map| map.keys().cloned()));
-    found.sort();
-    found.dedup();
-    found
+    maps.flat_map(|map| map.keys().cloned())
 }
 
-/// The folders with a `SKILL.md`.
-fn skills(folder: &Path, manifest: &Manifest) -> Vec<String> {
+/// The folders with a `SKILL.md`; the plugin's own when it has one there and no `skills`. Codex and
+/// Grok look below them too.
+/// FOUND with codex 0.180.0 and grok 1.0.116 (2026-12-25).
+fn skills(folder: &Path, manifest: &Manifest, provider: Provider, unread: &mut Vec<String>) -> Vec<String> {
     let mut found: Vec<PathBuf> = Vec::new();
-    for at in places(folder, manifest, "skills") {
-        let has_one = |folder: &PathBuf| folder.join("SKILL.md").is_file();
+    let has_one = |folder: &PathBuf| folder.join("SKILL.md").is_file();
+    let deepest = if matches!(provider, Provider::Codex | Provider::Grok) { DEEPEST } else { 1 };
+    let mut left: Vec<(PathBuf, usize)> = places(folder, manifest, "skills", provider, unread).into_iter().map(|at| (at, 0)).collect();
+    let mut looked = 0;
+    while let Some((at, deep)) = left.pop() {
+        looked += 1;
+        if looked > MOST {
+            unread.push(MORE.into());
+            break;
+        }
+        if deep < deepest && (deep > 0 || !has_one(&at)) {
+            left.extend(entries(&at, unread).into_iter().filter(|at| at.is_dir()).map(|at| (at, deep + 1)));
+        }
         if has_one(&at) {
             found.push(at);
-        } else {
-            found.extend(entries(&at).into_iter().filter(has_one));
         }
+    }
+    if provider == Provider::Claude && manifest.whole["skills"].is_null() && !folder.join("skills").exists() && has_one(&folder.to_path_buf()) {
+        return vec![manifest.name_in(folder)];
     }
     let mut names: Vec<String> = found.iter().filter_map(|folder| Some(folder.file_name()?.to_string_lossy().into_owned())).collect();
     names.sort();
@@ -301,17 +401,24 @@ fn skills(folder: &Path, manifest: &Manifest) -> Vec<String> {
 }
 
 /// How many commands have a text that is filled in when they are called: Codex leaves those out.
+/// `false` with it when there may be more: it reads until `end`, and no file that is very large.
 /// FOUND with codex 0.180.0 (2026-12-25): `$ARGUMENTS` and a shell line in `` !`…` `` are.
-pub(super) fn filled_in(folder: &Path, manifest: &Manifest) -> usize {
-    let is_filled_in = |text: String| (1..=9).any(|n| text.contains(&format!("${n}"))) || text.contains("$ARGUMENTS") || text.contains("!`");
-    let texts = files(folder, manifest, "commands").into_iter().filter_map(|(_, file)| std::fs::read_to_string(file).ok());
-    texts.filter(|text| is_filled_in(text.clone())).count()
+pub(super) fn filled_in(folder: &Path, manifest: &Manifest, end: Instant) -> (usize, bool) {
+    let is_filled_in = |text: &str| (1..=9).any(|n| text.contains(&format!("${n}"))) || text.contains("$ARGUMENTS") || text.contains("!`");
+    let (mut found, mut is_all) = (0, true);
+    for (_, file) in files(folder, manifest, "commands", Provider::Codex, &mut Vec::new()) {
+        match settings_text(&file, false) {
+            _ if Instant::now() >= end => return (found, false),
+            Ok(text) => found += usize::from(is_filled_in(&text.unwrap_or_default())),
+            Err(_) => is_all = false,
+        }
+    }
+    (found, is_all)
 }
 
 /// The settings of a kind, each with the file it is in: those in its files, those in the files
 /// that the manifest names, and those in the manifest itself, which Codex calls `<file>#hooks[0]`.
-fn declared(folder: &Path, files: &[&str], manifest: &Manifest, key: &str, unread: &mut Vec<String>) -> Vec<(String, Value)> {
-    let value = &manifest.whole[key];
+fn declared(folder: &Path, files: &[&str], value: &Value, key: &str, unread: &mut Vec<String>) -> Vec<(String, Value)> {
     let mut seen = Vec::new();
     let mut found = Vec::new();
     for (path, optional) in files.iter().map(|file| (*file, true)).chain(paths(value).map(|path| (path, false))) {
@@ -342,6 +449,49 @@ fn declared(folder: &Path, files: &[&str], manifest: &Manifest, key: &str, unrea
     found
 }
 
+/// The servers or hooks of a plugin as `provider` finds them, `file` being where it looks by itself.
+/// FOUND with codex 0.180.0 and grok 1.0.116 (2026-12-25).
+fn found_by(provider: Provider, folder: &Path, file: &str, manifest: &Manifest, key: &str, unread: &mut Vec<String>) -> Vec<(String, Value)> {
+    let value = &manifest.whole[key];
+    let (own, none) = ([file], Value::Null);
+    let are_hooks = key == "hooks";
+    let (files, value) = match (provider, value) {
+        (Provider::Codex, value) if are_hooks => if codex_takes_from_a_manifest(value) { (&[][..], value) } else { (&own[..], &none) },
+        (Provider::Codex, value) => if value.is_object() || value.as_str().is_some_and(is_codexs) { (&[][..], value) } else { (&own[..], &none) },
+        (Provider::Grok, value) if are_hooks && !value.is_null() => (&[][..], if value.is_array() { &none } else { value }),
+        (Provider::Grok, Value::String(_)) => (&[][..], value),
+        (Provider::Grok, Value::Array(_)) => (&own[..], &none),
+        _ => (&own[..], value),
+    };
+    let mut found = declared(folder, files, value, key, unread);
+    let is_inline = |name: &str| name.contains('#');
+    found.retain(|(name, file)| provider != Provider::Grok || are_hooks || is_inline(name) || file["mcpServers"].is_object());
+    found
+}
+
+/// Whether Codex takes the hooks that a manifest names or has: paths, or files of hooks. With
+/// anything else among them it looks where it does by itself.
+/// FOUND with codex 0.180.0 (2026-12-25).
+fn codex_takes_from_a_manifest(hooks: &Value) -> bool {
+    let is_a_path = |value: &Value| value.as_str().is_some_and(is_codexs);
+    match hooks {
+        Value::Array(all) => !all.is_empty() && (all.iter().all(is_a_path) || all.iter().all(codex_takes)),
+        one => is_a_path(one) || codex_takes(one),
+    }
+}
+
+/// Whether Codex takes a file of hooks: with one hook in it that it can't read it takes none.
+/// FOUND with codex 0.180.0 (2026-12-25).
+fn codex_takes(file: &Value) -> bool {
+    let is_a_hook = |hook: &Value| match hook["type"].as_str() {
+        Some("command") => hook["command"].is_string() && (hook["timeout"].is_null() || hook["timeout"].is_u64()),
+        kind => matches!(kind, Some("mcp_tool" | "prompt" | "agent")),
+    };
+    let is_a_group = |group: &Value| group.is_object() && (group["hooks"].is_null() || group["hooks"].as_array().is_some_and(|hooks| hooks.iter().all(is_a_hook)));
+    let takes = |events: &serde_json::Map<String, Value>| events.values().all(|groups| groups.as_array().is_some_and(|groups| groups.iter().all(is_a_group)));
+    file.as_object().is_some_and(|file| file.keys().all(|key| matches!(key.as_str(), "description" | "hooks"))) && file["hooks"].as_object().is_some_and(takes)
+}
+
 /// The servers of a file, or those that a manifest has itself. The outer `mcpServers` can be
 /// missing, and a server can have that name: whatever could be one is.
 fn servers_in(file: &Value) -> Vec<Server> {
@@ -360,6 +510,7 @@ fn servers_in(file: &Value) -> Vec<Server> {
 fn hooks_in((name, file): &(String, Value), unread: &mut Vec<String>) -> Vec<Hook> {
     let events = if file["hooks"].is_null() { file } else { &file["hooks"] };
     let mut found = Vec::new();
+    let is_taken = codex_takes(file);
     let known = |hook: &Value| hook.is_object();
     let is_a_group = |group: &Value| match &group["hooks"] {
         Value::Null => known(group),
@@ -374,7 +525,7 @@ fn hooks_in((name, file): &(String, Value), unread: &mut Vec<String>) -> Vec<Hoo
         for (group, entry) in groups.as_array().into_iter().flatten().enumerate() {
             let hooks = entry["hooks"].as_array().map_or_else(|| vec![entry], |hooks| hooks.iter().collect());
             let matcher = entry["matcher"].as_str().unwrap_or_default();
-            found.extend(hooks.into_iter().enumerate().filter(|(_, hook)| hook.is_object()).map(|(place, hook)| Hook { event: event.clone(), matcher: matcher.into(), entry: hook.clone(), at: (name.clone(), group, place) }));
+            found.extend(hooks.into_iter().enumerate().filter(|(_, hook)| hook.is_object()).map(|(place, hook)| Hook { event: event.clone(), matcher: matcher.into(), entry: hook.clone(), at: (name.clone(), group, place), is_plain: is_taken && entry["hooks"].is_array() }));
         }
     }
     found
@@ -384,12 +535,11 @@ fn hooks_in((name, file): &(String, Value), unread: &mut Vec<String>) -> Vec<Hoo
 /// the modules too.
 fn programs(folder: &Path, manifest: &Manifest, hooks: &[(String, Value)], unread: &mut Vec<String>) -> Vec<Program> {
     let mut found: Vec<Program> = Vec::new();
-    for (_, file) in declared(folder, &[".lsp.json"], manifest, "lspServers", unread) {
+    for (_, file) in declared(folder, &[".lsp.json"], &manifest.whole["lspServers"], "lspServers", unread) {
         found.extend(file.as_object().into_iter().flatten().map(|(name, entry)| Program { kind: LANGUAGE_SERVERS, name: name.clone(), entry: entry.clone() }));
     }
-    let newer = Manifest { whole: manifest.whole["experimental"].clone(), ..Manifest::default() };
-    let mut monitors = declared(folder, &["monitors/monitors.json"], manifest, "monitors", unread);
-    monitors.extend(declared(folder, &[], &newer, "monitors", unread));
+    let mut monitors = declared(folder, &["monitors/monitors.json"], &manifest.whole["monitors"], "monitors", unread);
+    monitors.extend(declared(folder, &[], &manifest.whole["experimental"]["monitors"], "monitors", unread));
     for (_, file) in monitors {
         let each = file.as_array().cloned().unwrap_or_else(|| vec![file]);
         found.extend(each.into_iter().map(|entry| Program { kind: MONITORS, name: entry["name"].as_str().unwrap_or("monitor").into(), entry }));
@@ -399,11 +549,11 @@ fn programs(folder: &Path, manifest: &Manifest, hooks: &[(String, Value)], unrea
         let each = modules.as_array().cloned().unwrap_or_else(|| vec![modules.clone()]);
         found.extend(each.into_iter().filter(|module| !module.is_null()).map(|entry| Program { kind: MODULES, name: "module".into(), entry }));
     }
-    found.extend(entries(&folder.join("bin")).iter().filter_map(|file| file.file_name()).map(|name| {
+    found.extend(entries(&folder.join("bin"), unread).iter().filter_map(|file| file.file_name()).map(|name| {
         let name = name.to_string_lossy();
         Program { kind: SHELL, entry: json!({ "file": format!("bin/{name}") }), name: name.into_owned() }
     }));
-    for (_, file) in declared(folder, &["settings.json"], manifest, SETTINGS, unread) {
+    for (_, file) in declared(folder, &["settings.json"], &manifest.whole[SETTINGS], SETTINGS, unread) {
         found.extend(file.as_object().into_iter().flatten().map(|(key, value)| Program { kind: SETTINGS, name: key.clone(), entry: value.clone() }));
     }
     let besides = |whole: &Value, known: &[&str]| whole.as_object().into_iter().flatten().filter(|(key, value)| !known.contains(&key.as_str()) && !value.is_null()).map(|(key, value)| (key.clone(), value.clone())).collect::<Vec<_>>();
@@ -416,25 +566,22 @@ fn programs(folder: &Path, manifest: &Manifest, hooks: &[(String, Value)], unrea
     found
 }
 
-/// What the plugin in `folder` holds.
-/// FOUND with codex 0.180.0 (2026-12-25): where a manifest names or holds hooks, Codex doesn't
-/// look for the others; an empty text or list names none.
+/// What the plugin in `folder` holds, as `provider` reads it. Codex, Grok and Claude Code read
+/// servers and hooks from the same files, and Antigravity from others.
+/// <https://antigravity.google/docs/build-plugins.md>
 pub(super) fn of(folder: &Path, manifest: &Manifest, provider: Provider) -> Parts {
     let mut unread: Vec<String> = manifest.unread.iter().cloned().collect();
+    let (its_servers, its_hooks) = if provider == Provider::Antigravity { ("mcp_config.json", "hooks.json") } else { (".mcp.json", "hooks/hooks.json") };
     let mut servers: Vec<Server> = Vec::new();
     let mut known = std::collections::BTreeSet::new();
-    for (_, file) in declared(folder, &[".mcp.json", "mcp_config.json", "mcp.json"], manifest, "mcpServers", &mut unread) {
+    for (_, file) in found_by(provider, folder, its_servers, manifest, "mcpServers", &mut unread) {
         for server in servers_in(&file) {
             if known.insert((server.name.clone(), server.entry.to_string())) {
                 servers.push(server);
             }
         }
     }
-    let named = |value: &Value| value.is_object() || value.as_str().is_some_and(|path| !path.is_empty());
-    let hooks = &manifest.whole["hooks"];
-    let names_some = named(hooks) || hooks.as_array().is_some_and(|hooks| hooks.iter().any(named));
-    let found = if provider == Provider::Codex && names_some { &[][..] } else { &["hooks/hooks.json", "hooks.json"][..] };
-    let texts = declared(folder, found, manifest, "hooks", &mut unread);
+    let texts = found_by(provider, folder, its_hooks, manifest, "hooks", &mut unread);
     let programs = programs(folder, manifest, &texts, &mut unread);
     let mut hooks: Vec<Hook> = texts.iter().flat_map(|file| hooks_in(file, &mut unread)).collect();
     if servers.len() > MOST_LISTED || hooks.len() > MOST_LISTED {
@@ -442,11 +589,20 @@ pub(super) fn of(folder: &Path, manifest: &Manifest, provider: Provider) -> Part
     }
     servers.truncate(MOST_LISTED);
     hooks.truncate(MOST_LISTED);
-    let has = |file: &str, key: &str| folder.join(file).exists() || !manifest.whole[key].is_null();
+    let has = |file: &str, key: &str| folder.join(file).exists() || [&manifest.whole[key], &manifest.whole["experimental"][key]].iter().any(|value| !value.is_null());
+    let skills = skills(folder, manifest, provider, &mut unread);
+    let mut commands = names(files(folder, manifest, "commands", provider, &mut unread));
+    if provider == Provider::Claude {
+        commands.extend(mapped(manifest));
+        commands.sort();
+        commands.dedup();
+    }
+    let agents = names(files(folder, manifest, "agents", provider, &mut unread));
+    unread.dedup();
     Parts {
-        skills: skills(folder, manifest),
-        commands: commands(folder, manifest),
-        agents: names(files(folder, manifest, "agents")),
+        skills,
+        commands,
+        agents,
         recipes: Vec::new(),
         servers,
         hooks,
@@ -456,16 +612,27 @@ pub(super) fn of(folder: &Path, manifest: &Manifest, provider: Provider) -> Part
     }
 }
 
+/// Whether Kael runs this command or recipe of a pack: it takes none in a folder of its own, with
+/// a name that nobody can type or with nothing to run.
+fn can_be_run((name, file): &Named) -> bool {
+    use kael_approval::domain::extension_frontmatter::parse;
+    let text = settings_text(file, false).ok().flatten().unwrap_or_default();
+    valid_name(name) && parse(&text).is_ok_and(|doc| !doc.body.is_empty())
+}
+
 /// What a pack of Kael's own holds, and what it is for.
 pub(super) fn of_pack(folder: &Path) -> (Parts, String) {
     use kael_approval::application::extension_market::{MANIFEST, OLD_MANIFEST};
     let manifest = [MANIFEST, OLD_MANIFEST].iter().find_map(|file| settings(&within(folder, file)?, false).ok().flatten()).unwrap_or_default();
     let nothing = Manifest::default();
     let others = ["themes", "mods"].into_iter().filter(|kind| folder.join(kind).is_dir());
+    let mut unread = Vec::new();
+    let mut all = |kind| names(files(folder, &nothing, kind, Provider::Claude, &mut unread).into_iter().filter(can_be_run).collect());
     let parts = Parts {
-        skills: skills(folder, &nothing),
-        commands: names(files(folder, &nothing, "commands")),
-        recipes: names(files(folder, &nothing, "recipes")),
+        commands: all("commands"),
+        recipes: all("recipes"),
+        skills: skills(folder, &nothing, Provider::Claude, &mut unread),
+        unread,
         others: others.map(|kind| Other { kind, by: &Provider::ALL }).collect(),
         ..Parts::default()
     };

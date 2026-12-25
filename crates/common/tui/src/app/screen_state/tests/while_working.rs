@@ -66,8 +66,10 @@ fn a_typo_is_said_at_once_and_a_custom_command_waits_for_the_turn() {
     let commands = dir.join(".jev/commands");
     std::fs::create_dir_all(&commands).unwrap();
     std::fs::write(commands.join("ship.md"), "Ship it: $ARGUMENTS\n").unwrap();
+    std::fs::write(commands.join("Fix-Bug.md"), "Fix it\n").unwrap();
     let mut a = App::new(dir.clone(), History::from_entries(&[]), Mode::Edit, "auto".into(), Vec::new());
     assert!(matches!(sent_during_a_turn(&mut a, "/stauts").as_slice(), [Action::Explain(t)] if t == "/stauts"));
+    assert!(matches!(sent_during_a_turn(&mut a, "/fix-bug").as_slice(), [Action::Problem(why)] if why.contains("`Fix-Bug` is not a usable name")));
     assert!(matches!(sent_during_a_turn(&mut a, "/ship now").as_slice(), [Action::Steer(t)] if t == "/ship now"));
     assert_eq!(a.queue.iter().cloned().collect::<Vec<_>>(), vec!["/ship now".to_string()]);
 }

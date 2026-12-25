@@ -5,8 +5,8 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 ## Unreleased
 
 - **`/plugins` shows the plugins of all four AIs on one screen.** Each plugin has a mark for Claude, Codex, Antigravity and Grok: on, off, waiting for your yes or not there. Typing finds one, and `Enter` opens its page with what an AI leaves out of it and the commands of its MCP servers and hooks. Grok's column has Claude's plugins too, because Grok loads them.
-  - It takes the place of `/extensions`, which opens it now, and so does `/plugin`. Your own commands still run by their names, and your skills and recipes are in `/skill` and `/recipe`. A command or recipe with a mistake in its file now says what is wrong when you type it.
-  - If you have a command of your own called `plugin` or `plugins`, rename its file: those names open the screen now, and it says so.
+  - It takes the place of `/extensions`, which opens it now, and so does `/plugin`. Your own commands are in the `/` menu now, after Kael's, with those that the project brings apart. Your skills and recipes are in `/skill` and `/recipe` too. A command or recipe with a mistake in its file now says what is wrong when you type it.
+  - If you have a command, recipe or skill of your own called `plugin` or `plugins`, rename it: those names open the screen now, and Kael says so.
 
 - **A plugin that a repo turns on stays off until you say yes.** Kael names it at the start and before a turn. Its page in `/plugins` shows every command it runs, `y` says yes for each AI in which it waits, and `n` takes that back. When it runs something else later, it is off again until you've seen it. This is for Claude and Codex, in Turnout too; Grok uses a repo's plugins only in a folder that you trust in Grok.
   - `/hooks trust` no longer turns on a repo's plugins. If you relied on it, say yes to each once. Claude now keeps the servers of your own plugins and claude.ai while such a plugin waits.
