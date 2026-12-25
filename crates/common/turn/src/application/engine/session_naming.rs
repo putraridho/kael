@@ -1,7 +1,8 @@
 //! Naming the session automatically: a provisional name from the first message at once, then
 //! a name a cheap model writes from the first exchange, saved with the session. Every front end
 //! (the terminal, `-p`, Flashboard, Turnout) gets the same name the same way; a name the person
-//! gives is never replaced.
+//! gives is never replaced. When the person asks for a new name (`/rename` alone), the same models
+//! write one from the whole chat, and it may take the place of any name.
 //!
 //! The naming call is an ordinary routed request under the session's rules: only usable
 //! models, cheapest tier first; the privacy policy decides what may leave and to whom
@@ -13,7 +14,9 @@ use std::time::Duration;
 use kael_approval::domain::mode::Mode;
 use kael_backend::{self as backend, Event, TurnRequest};
 use kael_catalog::domain::model_table::ModelSpec;
+use kael_session::domain::session::Sessions;
 use kael_session::domain::session_name::{clean_generated_name, naming_request, provisional_name, NameSource};
+use kael_shared::domain::secrets::SecretKind;
 use kael_shared::{Measurement, Usage};
 
 use crate::application::guards::TurnFacts;
@@ -38,6 +41,49 @@ pub enum Naming {
     NoModel,
     /// Every model asked failed; the provisional name stays and a later turn tries again.
     Failed(String),
+}
+
+/// What asking a model for a name from the whole chat came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AskedName {
+    /// The name it wrote; the session does not have it yet ([`Engine::take_asked_name`]).
+    Written(String),
+    /// No model was asked or none wrote one, and why.
+    None(NoName),
+}
+
+/// Why there is no name from the whole chat. The session keeps the one it has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoName {
+    /// Nothing is answered yet.
+    NothingAnswered,
+    /// Part of the chat ran on the uncensored model: no other model is asked about it.
+    Uncensored,
+    /// The privacy rules keep the chat from every model that could be asked, and what they say.
+    Private(String),
+    /// No model that writes names is usable now.
+    NoModel,
+    /// Every model asked failed: what the first one said.
+    Failed(String),
+}
+
+/// What became of a name a model wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NewName {
+    /// The session is called that now; the name it had.
+    Taken { was: Option<String> },
+    /// It is the name the session has.
+    Same,
+    /// The person named the session themselves meanwhile: theirs stays.
+    NamedMeanwhile,
+    /// Another conversation is open here; the one the name is for has it now.
+    Elsewhere,
+}
+
+/// What a naming model is asked, and which secrets were blanked to put it together.
+struct NameRequest {
+    text: String,
+    blanked: Vec<SecretKind>,
 }
 
 impl Engine {
@@ -73,27 +119,90 @@ impl Engine {
                 self.sessions.offer_name(&name, NameSource::FirstMessage);
             }
         }
-        let request = naming_request(&first_message, &first_answer);
-        let candidates = if self.sessions.providers_used().iter().any(|p| p.is_uncensored_host()) { Vec::new() } else { self.naming_candidates(&request) };
+        let request = NameRequest { text: naming_request(&first_message, &first_answer), blanked: Vec::new() };
+        let candidates = if self.ran_uncensored() { Vec::new() } else { self.naming_candidates(&request.text).unwrap_or_default() };
         if candidates.is_empty() {
             self.save_quietly();
             return Naming::NoModel;
         }
+        let named = match self.first_name(candidates, &request).await {
+            Ok(name) if self.sessions.offer_name(&name, NameSource::Generated) => Naming::Named(name),
+            Ok(_) => return Naming::NotNeeded,
+            Err(failures) => Naming::Failed(failures.join("; ")),
+        };
+        self.save_quietly();
+        named
+    }
+
+    /// Ask a cheap model for a name from the whole chat, because the person asked for one
+    /// (`/rename` alone). Call it on a copy ([`Engine::beside`]): the session takes the name with
+    /// [`Engine::take_asked_name`]. `asking` is called once a model is to be asked.
+    pub async fn ask_for_a_name(&mut self, asking: impl FnOnce()) -> AskedName {
+        let mut blanked = Vec::new();
+        let text = self.sessions.whole_chat_request(|text| {
+            let masked = self.guards.prepared(text);
+            blanked.extend(masked.redacted);
+            masked.prompt
+        });
+        let Some(text) = text else { return AskedName::None(NoName::NothingAnswered) };
+        if self.ran_uncensored() {
+            return AskedName::None(NoName::Uncensored);
+        }
+        let candidates = match self.naming_candidates(&self.sessions.whole_text()) {
+            Ok(candidates) if candidates.is_empty() => return AskedName::None(NoName::NoModel),
+            Ok(candidates) => candidates,
+            Err(refused) => return AskedName::None(NoName::Private(refused)),
+        };
+        asking();
+        match self.first_name(candidates, &NameRequest { text, blanked }).await {
+            Ok(name) => AskedName::Written(name),
+            Err(failures) => AskedName::None(NoName::Failed(failures.into_iter().next().unwrap_or_default())),
+        }
+    }
+
+    /// Give the conversation the `name` that `copy` asked a model for ([`Engine::ask_for_a_name`]),
+    /// in place of any but one the person gave it since the copy was made. An engine that is a copy
+    /// itself saves nothing: the session does once it takes in what was set.
+    pub fn take_asked_name(&mut self, copy: &Self, name: &str) -> NewName {
+        if self.conversation_key() != copy.conversation_key() {
+            if let Some(path) = copy.session_file.as_deref() {
+                self.name_left_session(path, |left| left.take_asked_name(name, copy.sessions.full_name()));
+            }
+            return NewName::Elsewhere;
+        }
+        if self.sessions.name() == Some(name) {
+            return NewName::Same;
+        }
+        let was = self.sessions.name().map(String::from);
+        if !self.sessions.take_asked_name(name, copy.sessions.full_name()) {
+            return NewName::NamedMeanwhile;
+        }
+        self.save_quietly();
+        NewName::Taken { was }
+    }
+
+    /// Count what the naming requests of `copy` used.
+    pub fn take_naming_spend(&mut self, copy: &Self) {
+        for (spec, usage) in &copy.naming_spend {
+            self.guards.record_spend(spec.provider, spec.id, usage);
+        }
+    }
+
+    /// The first name one of `candidates` writes, or what each of them failed with.
+    async fn first_name(&mut self, candidates: Vec<&'static ModelSpec>, request: &NameRequest) -> Result<String, Vec<String>> {
         let mut failures = Vec::new();
         for spec in candidates.into_iter().take(NAMING_ATTEMPTS) {
-            match self.ask_for_name(spec, &request).await {
-                Ok(name) => {
-                    if self.sessions.offer_name(&name, NameSource::Generated) {
-                        self.save_quietly();
-                        return Naming::Named(name);
-                    }
-                    return Naming::NotNeeded;
-                }
+            match self.ask_for_name(spec, request).await {
+                Ok(name) => return Ok(name),
                 Err(why) => failures.push(format!("{} {}: {why}", spec.provider, spec.id)),
             }
         }
-        self.save_quietly();
-        Naming::Failed(failures.join("; "))
+        Err(failures)
+    }
+
+    /// Whether part of the conversation ran on the uncensored model.
+    fn ran_uncensored(&self) -> bool {
+        self.sessions.providers_used().iter().any(|p| p.is_uncensored_host())
     }
 
     /// Take the name a copy of this engine asked a model for ([`Engine::name_session`] on
@@ -101,15 +210,13 @@ impl Engine {
     /// none or the person named the session. Once another conversation is open, the one that was
     /// left gets it, and `None` is the answer too.
     pub fn take_name(&mut self, copy: &Self) -> Option<&str> {
-        for (spec, usage) in &copy.naming_spend {
-            self.guards.record_spend(spec.provider, spec.id, usage);
-        }
+        self.take_naming_spend(copy);
         if copy.sessions.wants_generated_name() {
             return None;
         }
         let name = copy.sessions.name()?;
         if self.conversation_key() != copy.conversation_key() {
-            self.name_left_session(copy.session_file.as_deref()?, name);
+            self.name_left_session(copy.session_file.as_deref()?, |left| left.offer_name(name, NameSource::Generated));
             return None;
         }
         if !self.sessions.offer_name(name, NameSource::Generated) {
@@ -119,33 +226,39 @@ impl Engine {
         self.sessions.name()
     }
 
-    /// Name the saved session at `path`, which is not open here. Nobody is told of a failure: the
-    /// name it has stays.
-    fn name_left_session(&self, path: &std::path::Path, name: &str) {
+    /// Name the saved session at `path`, which is not open here, with `named` (`false`: it keeps
+    /// its name). Nobody is told of a failure: the name it has stays.
+    fn name_left_session(&self, path: &std::path::Path, named: impl FnOnce(&mut Sessions) -> bool) {
         let Some(state) = &self.persist else { return };
         let Ok(mut saved) = self.session_store.load_path(&self.dir, path) else { return };
         let revision = self.session_store.revision(path);
-        if saved.sessions.offer_name(name, NameSource::Generated) {
+        if named(&mut saved.sessions) {
             let _ = self.session_store.save_session(state, path, &saved, revision);
         }
     }
 
-    /// The models that may be asked: usable now, and admitted by the privacy policy for this
-    /// exact text.
-    fn naming_candidates(&self, request: &str) -> Vec<&'static ModelSpec> {
+    /// The models that may be asked: usable now, and admitted by the privacy policy for a request
+    /// about `text`. `Err` is what the policy says when it alone leaves none.
+    fn naming_candidates(&self, text: &str) -> Result<Vec<&'static ModelSpec>, String> {
         let now = (self.now)();
         let usable = self.runtime.usable(now);
         let allow = self.runtime.allow;
-        let turn = TurnFacts { root: &self.dir, prompt: request, catch_ups: &[], task: None, attached: &[], pinned: false, attempts: 0 };
+        let turn = TurnFacts { root: &self.dir, prompt: text, catch_ups: &[], task: None, attached: &[], pinned: false, attempts: 0 };
         let verdict = self.guards.verdict(&turn);
-        naming_candidates(&usable, |spec| allow.permits(spec.billing) && verdict.permits(spec.provider))
+        let ready = naming_candidates(&usable, |spec| allow.permits(spec.billing));
+        let refused = ready.first().and_then(|spec| verdict.denial(spec.provider));
+        let admitted: Vec<_> = ready.into_iter().filter(|spec| verdict.permits(spec.provider)).collect();
+        match refused {
+            Some(why) if admitted.is_empty() => Err(why),
+            _ => Ok(admitted),
+        }
     }
 
     /// One naming request to `spec`: plan mode, no saved CLI session, secrets blanked and
     /// audited and metered like any attempt.
-    async fn ask_for_name(&mut self, spec: &'static ModelSpec, request: &str) -> Result<String, String> {
+    async fn ask_for_name(&mut self, spec: &'static ModelSpec, request: &NameRequest) -> Result<String, String> {
         let now = (self.now)();
-        let sent = self.guards.outgoing(request, spec.provider, spec.id, now).prompt;
+        let sent = self.guards.outgoing_of_parts(&request.text, &request.blanked, spec.provider, spec.id, now).prompt;
         let mut cli = (self.backend_factory)(spec.provider);
         cli.set_effort(kael_backend::Effort::Low);
         let req = TurnRequest {

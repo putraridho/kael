@@ -10,6 +10,7 @@ use kael_turn::application::engine::Settings;
 use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
+use super::names::{Asked, Names};
 use super::status::refresh;
 use super::turn::{CardConfirm, Stops};
 use crate::app::screen_state::App;
@@ -42,11 +43,8 @@ pub(super) struct Beside {
     shown: JoinSet<(u64, Repl)>,
     /// What only shows something and has ended, until the session or its copy can take it in.
     ended: Vec<Repl>,
-    /// The copies that ask a model for a session's name, and the conversations they are for.
-    naming: JoinSet<Repl>,
-    names_for: Vec<Option<String>>,
-    /// They have asked: the session takes the name once it is back.
-    named: Vec<Repl>,
+    /// The copies that ask a model for the session's name.
+    pub(super) names: Names,
     /// Where to stop each `/project check` that runs.
     checks: Vec<mpsc::UnboundedSender<()>>,
     /// How often the person went on in another conversation: what runs since before then has
@@ -58,7 +56,7 @@ pub(super) struct Beside {
 pub(super) enum Ended {
     Setting(Result<Repl, tokio::task::JoinError>),
     Shown(Option<(u64, Repl)>),
-    Naming(Option<Repl>),
+    Naming(Option<Asked>),
 }
 
 impl Beside {
@@ -87,7 +85,10 @@ impl Beside {
                 copy.repl = Some(repl);
                 return;
             };
-            if leaves_a_mark(&cmd) {
+            if matches!(cmd, Command::Rename(None)) {
+                self.names.rename(&repl);
+                copy.repl = Some(repl);
+            } else if leaves_a_mark(&cmd) {
                 let (_, stops) = mpsc::unbounded_channel();
                 copy.running = Some(tokio::task::spawn_blocking(move || carry(repl, cmd, stops)));
             } else {
@@ -117,15 +118,9 @@ impl Beside {
                 None => std::future::pending().await,
             }
         };
-        let naming = async {
-            match self.naming.join_next().await {
-                Some(named) => named.ok(),
-                None => std::future::pending().await,
-            }
-        };
         tokio::select! {
             done = setting => Ended::Setting(done),
-            done = naming => Ended::Naming(done),
+            done = self.names.asked() => Ended::Naming(done),
             done = shown => Ended::Shown(done),
         }
     }
@@ -159,11 +154,11 @@ impl Beside {
                     repl
                 }));
             }
-            Ended::Naming(done) => {
-                if let Some(done) = &done {
-                    self.names_for.retain(|of| *of != done.engine.conversation_key());
-                }
-                self.named.extend(done);
+            Ended::Naming(done) => self.names.take(done),
+        }
+        if let Some((news, repl)) = self.copy.as_mut().and_then(|c| c.repl.as_mut().map(|repl| (&c.news, repl))) {
+            if self.names.give(app, repl) {
+                news.send_replace(repl.engine.settings());
             }
         }
         let copy = self.copy.as_mut().and_then(|c| c.repl.as_mut());
@@ -203,35 +198,16 @@ impl Beside {
         self.copy.is_some()
     }
 
-    /// Have a copy of `repl` ask a model for the session's name.
-    pub(super) fn name(&mut self, repl: &Repl) {
-        let of = repl.engine.conversation_key();
-        if repl.engine.guards.privacy.local_only() || self.names_for.contains(&of) {
-            return;
-        }
-        self.names_for.push(of);
-        let mut copy = repl.beside();
-        self.naming.spawn(async move {
-            copy.name_session().await;
-            copy
-        });
-    }
-
     /// Once only local models may be sent anything, none is asked for a name.
     fn keep_private(&mut self, local_only: bool) {
         if local_only {
-            self.naming.abort_all();
-            self.names_for.clear();
+            self.names.keep_private();
         }
     }
 
-    /// The session is back: it takes the name a copy asked for, if that has come.
-    pub(super) fn take_name(&mut self, app: &mut App, repl: &mut Repl) {
-        for copy in std::mem::take(&mut self.named) {
-            if let Some(name) = repl.engine.take_name(&copy.engine) {
-                app.session_name = Some(name.to_string());
-            }
-        }
+    /// The session is back: it takes the names that copies asked for, if they have come.
+    pub(super) fn take_names(&mut self, app: &mut App, repl: &mut Repl) {
+        self.names.settle(app, repl);
         self.keep_private(repl.engine.guards.privacy.local_only());
     }
 
@@ -256,7 +232,7 @@ impl Beside {
 
     /// Kael quits: leave no `/project check` and no model running behind it.
     pub(super) async fn end(&mut self) {
-        self.naming.shutdown().await;
+        self.names.end().await;
         self.stop_checks();
         let ended = async {
             while self.checks() && self.shown.join_next().await.is_some() {

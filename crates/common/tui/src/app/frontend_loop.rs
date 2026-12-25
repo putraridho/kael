@@ -29,6 +29,7 @@ pub(crate) mod agents;
 mod beside;
 mod call_back;
 mod desk;
+mod names;
 mod signal;
 pub(crate) mod status;
 mod tty_io;
@@ -205,7 +206,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
             }
         }
         if let Some((repl, _)) = idle.as_mut().filter(|_| !beside.is_open()) {
-            beside.take_name(&mut app, repl);
+            beside.take_names(&mut app, repl);
             repl.engine.runtime.absorb_late();
             repl.console.flush_notices();
             hooks = Some(repl.engine.hooks().clone());
@@ -390,8 +391,12 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                         if std::mem::take(&mut app.stopping_all) {
                             app.notice = None;
                         }
-                        if repl.take_naming_due() && !app.quit_after_turn && flow_code.is_none() {
-                            beside.name(&repl);
+                        let goes_on = !app.quit_after_turn && flow_code.is_none();
+                        if repl.take_rename_asked() && goes_on {
+                            beside.names.rename(&repl);
+                        }
+                        if repl.take_naming_due() && goes_on {
+                            beside.names.name(&repl);
                         }
                         workers_read = None;
                         read_workers(&mut app, state_dir.as_deref(), &project, last_input);

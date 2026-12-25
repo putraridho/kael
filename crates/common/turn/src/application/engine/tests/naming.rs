@@ -1,7 +1,7 @@
 //! Naming the session: the provisional name at once, then a cheap model's name, saved.
 
 use super::*;
-use crate::application::engine::Naming;
+use crate::application::engine::{AskedName, Naming, NewName, NoName};
 use kael_session::domain::session_name::NameSource;
 
 /// A CLI that answers the naming request with a title and every other prompt as usual.
@@ -93,3 +93,122 @@ async fn secrets_are_blanked_before_the_exchange_is_sent_for_a_name() {
     assert!(!asked[0].prompt.contains("hunter2hunter2"), "{}", asked[0].prompt);
 }
 
+
+/// `/rename` alone: a copy asks, and what came of it.
+async fn asks(r: &Rig) -> (Engine, AskedName) {
+    let mut copy = r.engine.beside();
+    let asked = copy.ask_for_a_name(|| {}).await;
+    (copy, asked)
+}
+
+fn written() -> AskedName {
+    AskedName::Written("Parser fix".into())
+}
+
+#[tokio::test]
+async fn an_asked_name_comes_from_the_whole_chat_and_replaces_one_the_person_gave() {
+    let mut r = naming_rig(&[Claude, Codex], NAMES_IT);
+    let (_, none) = asks(&r).await;
+    assert_eq!(none, AskedName::None(NoName::NothingAnswered));
+    r.turn("write the lexer", want(TaskType::Feature)).await;
+    r.turn("now fix the parser", want(TaskType::Feature)).await;
+    r.engine.sessions.set_name(Some("my work"));
+    let (copy, asked) = asks(&r).await;
+    assert_eq!(asked, written());
+    let ask = &naming_asks(&r)[0];
+    assert!(ask.prompt.contains("write the lexer") && ask.prompt.contains("now fix the parser"), "{}", ask.prompt);
+    assert_ne!(catalog::find(ask.provider, &ask.model).unwrap().tier, catalog::Tier::Top, "a name never costs a top model");
+    assert_eq!(ask.session, None);
+    assert_eq!(r.engine.sessions.name(), Some("my work"), "the copy only asks");
+    assert_eq!(r.engine.take_asked_name(&copy, "Parser fix"), NewName::Taken { was: Some("my work".into()) });
+    assert_eq!((r.engine.sessions.name(), r.engine.sessions.name_source()), (Some("Parser fix"), Some(NameSource::Generated)));
+    assert_eq!(r.engine.take_asked_name(&copy, "Parser fix"), NewName::Same);
+    assert_eq!(r.engine.name_session().await, Naming::NotNeeded, "nothing automatic replaces it");
+}
+
+#[tokio::test]
+async fn a_name_the_person_gives_meanwhile_wins_over_the_one_they_asked_for() {
+    let mut r = naming_rig(&[Claude], NAMES_IT);
+    r.turn("fix the parser", want(TaskType::Feature)).await;
+    let (copy, asked) = asks(&r).await;
+    assert_eq!(asked, written());
+    r.engine.sessions.set_name(Some("mine"));
+    assert_eq!(r.engine.take_asked_name(&copy, "Parser fix"), NewName::NamedMeanwhile);
+    assert_eq!(r.engine.sessions.name(), Some("mine"));
+}
+
+#[tokio::test]
+async fn asking_for_a_name_says_why_none_came() {
+    let mut r = naming_rig(&[Claude, Codex], NAMES_IT);
+    r.turn("fix the parser", want(TaskType::Feature)).await;
+    let mut offline = r.engine.beside();
+    offline.runtime = Runtime::for_tests(Vec::new());
+    assert_eq!(offline.ask_for_a_name(|| panic!("no model is asked")).await, AskedName::None(NoName::NoModel));
+    r.engine.guards.privacy.set_local_only(true).unwrap();
+    assert!(matches!(asks(&r).await.1, AskedName::None(NoName::Private(why)) if why.contains("local-only")));
+    r.engine.guards.privacy.set_local_only(false).unwrap();
+    assert!(naming_asks(&r).is_empty(), "nothing left the machine");
+    for p in [Claude, Codex] {
+        r.script(p, "printf 'FAIL:server overloaded\\n'");
+    }
+    assert!(matches!(asks(&r).await.1, AskedName::None(NoName::Failed(why)) if why.contains("overloaded")));
+    assert!(naming_asks(&r).len() > 1, "the next model was tried");
+}
+
+#[tokio::test]
+async fn a_chat_that_touched_what_the_privacy_rules_cover_is_not_sent_for_a_name() {
+    let mut r = naming_rig(&[Claude], NAMES_IT);
+    r.script(Claude, "printf 'TOOL:Read secrets/plan.md\\nFIN:done\\n'");
+    r.turn("fix the parser", want(TaskType::Feature)).await;
+    r.script(Claude, NAMES_IT);
+    r.engine.guards.privacy = crate::domain::privacy::Policy::parse("block secrets/** from cloud", crate::domain::privacy::Source::User).0;
+    let (_, asked) = asks(&r).await;
+    assert!(matches!(&asked, AskedName::None(NoName::Private(_))), "{asked:?}");
+    assert!(naming_asks(&r).is_empty());
+}
+
+#[tokio::test]
+async fn an_asked_name_has_its_secrets_blanked_and_the_audit_log_names_those_blanked_before_a_cut() {
+    let mut r = naming_rig(&[Claude], NAMES_IT);
+    r.turn("DB_PASSWORD=hunter2hunter2 is in the env", want(TaskType::Feature)).await;
+    assert_eq!(asks(&r).await.1, written());
+    assert!(!naming_asks(&r)[0].prompt.contains("hunter2"), "{}", naming_asks(&r)[0].prompt);
+    let guards = &r.engine.guards;
+    let blanked = guards.prepared("DB_PASSWORD=hunter2hunter2").redacted;
+    assert!(!blanked.is_empty());
+    assert_eq!(guards.outgoing_of_parts("the cut text", &blanked, Claude, "m", 0).redacted, blanked);
+}
+
+#[tokio::test]
+async fn an_asked_name_goes_to_its_conversation_when_another_one_is_open() {
+    let (repo, state) = (Repo::new("asked-name", true), super::persistence::StateDir::new("asked-name"));
+    let mut r = super::persistence::persisting(&repo, &state, &[Claude]);
+    r.script(Claude, "printf 'FIN:Retry on timeout\\n'");
+    r.turn("add a retry", want(TaskType::Feature)).await;
+    r.engine.sessions.set_name(Some("mine"));
+    r.engine.save_now().unwrap();
+    let left = r.engine.session_path().unwrap().to_path_buf();
+    let (copy, asked) = asks(&r).await;
+    assert_eq!(asked, AskedName::Written("Retry on timeout".into()));
+    r.engine.new_session();
+    assert_eq!(r.engine.take_asked_name(&copy, "Retry on timeout"), NewName::Elsewhere);
+    assert_eq!(r.engine.sessions.name(), None);
+    r.engine.resume_from(&left).unwrap();
+    assert_eq!(r.engine.sessions.name(), Some("Retry on timeout"));
+}
+
+#[tokio::test]
+async fn a_name_a_copy_took_during_a_turn_reaches_the_session_with_its_source() {
+    let mut r = naming_rig(&[Claude], NAMES_IT);
+    r.turn("fix the parser", want(TaskType::Feature)).await;
+    let before = r.engine.settings();
+    let mut stand_in = r.engine.beside();
+    let (copy, _) = asks(&r).await;
+    assert!(matches!(stand_in.take_asked_name(&copy, "Parser fix"), NewName::Taken { .. }));
+    r.engine.take_settings(&before, stand_in.settings());
+    assert_eq!((r.engine.sessions.name(), r.engine.sessions.name_source()), (Some("Parser fix"), Some(NameSource::Generated)));
+    let spent = |e: &Engine| format!("{:?}", e.guards.meter);
+    let was = spent(&r.engine);
+    r.engine.take_naming_spend(&copy);
+    assert_ne!(spent(&r.engine), was, "what it used is counted");
+}

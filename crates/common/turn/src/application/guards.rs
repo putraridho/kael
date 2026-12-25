@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use kael_backend::ProviderId;
 use kael_shared::application::host::Host;
+use kael_shared::domain::secrets::SecretKind;
 use crate::domain::spend::{Meter, PriceTable};
 use kael_backend::Usage;
 use kael_catalog::domain::model_table::{TaskType, Usable};
@@ -181,7 +182,18 @@ impl Guards {
     /// The prompt as it may leave for `provider`, after the secret scan; the audit log
     /// gets a line saying what was sent.
     pub fn outgoing(&self, prompt: &str, provider: ProviderId, model: &str, now_ms: u64) -> Outgoing {
-        let out = outgoing::prepare(&self.privacy, prompt);
+        self.outgoing_of_parts(prompt, &[], provider, model, now_ms)
+    }
+
+    /// [`Guards::outgoing`] for a prompt put together from cut texts whose secrets were blanked
+    /// before the cut ([`Guards::prepared`]): the audit log names those, `blanked`, too.
+    pub fn outgoing_of_parts(&self, prompt: &str, blanked: &[SecretKind], provider: ProviderId, model: &str, now_ms: u64) -> Outgoing {
+        let mut out = outgoing::prepare(&self.privacy, prompt);
+        for kind in blanked {
+            if !out.redacted.contains(kind) {
+                out.redacted.push(*kind);
+            }
+        }
         if let Some(log) = &self.audit {
             log.record(&AuditRecord::sent(now_ms, provider, model, &out));
         }
@@ -196,10 +208,15 @@ impl Guards {
         self.check(root, text, &[]).permits(provider).then(|| self.outgoing(text, provider, model, now_ms).prompt)
     }
 
+    /// `text` with its secrets blanked as a prompt's are, and which there were; nothing audited.
+    pub fn prepared(&self, text: &str) -> Outgoing {
+        outgoing::prepare(&self.privacy, text)
+    }
+
     /// `text` with its secrets blanked as a prompt's are, nothing audited (for a file a model
     /// may read, not a message sent).
     pub fn blank_secrets(&self, text: &str) -> String {
-        outgoing::prepare(&self.privacy, text).prompt
+        self.prepared(text).prompt
     }
 
     /// Whether the privacy policy lets `text` go to `provider` (nothing is audited or changed).

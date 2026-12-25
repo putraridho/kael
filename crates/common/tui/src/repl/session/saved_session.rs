@@ -1,4 +1,4 @@
-//! Commands on the session itself: `/rename` and `/resume`.
+//! Commands on the session itself: `/rename <name>` and `/resume`.
 
 use crate::render::Notice;
 use kael_session::domain::saved_session::ResumeError;
@@ -9,16 +9,9 @@ use crate::views::status_facts as views;
 use crate::tty::terminal_guard as terminal;
 
 impl Repl {
-    /// `/rename [name]`: name the session, or say what it is called.
-    pub(super) fn rename(&mut self, name: Option<&str>) {
+    /// `/rename <name>`: call the session what the person says.
+    pub(super) fn rename(&mut self, name: &str) {
         let style = self.out_style();
-        let Some(name) = name else {
-            let text = match self.engine.sessions.name() {
-                Some(n) => format!("This session is called \u{201c}{n}\u{201d}. Rename it with /rename <name>."),
-                None => "This session has no name yet. Name it with /rename <name>; /resume then lists it by that name.".to_string(),
-            };
-            return self.console.out(&format!("  {}", style.dim(&text)));
-        };
         self.engine.sessions.set_name(Some(name));
         let Some(set) = self.engine.sessions.name().map(String::from) else {
             return self.console.out(&format!("  {}", style.dim("A name needs at least one word.")));
@@ -29,7 +22,6 @@ impl Repl {
         let when = if saved || self.engine.is_beside() { "" } else { " (kept with your first message)" };
         self.console.out(&format!("{} this session is now called \u{201c}{set}\u{201d}{}", Notice::Done.paint(style), style.dim(when)));
     }
-
 
     /// `/resume [number | words]`: continue one of this folder's saved sessions. A terminal
     /// gets the list to pick from (even of one); any other output gets it numbered, and

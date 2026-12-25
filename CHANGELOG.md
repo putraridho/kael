@@ -4,6 +4,8 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **`/rename` alone names the chat for you.** A small model reads the whole chat, goes by what it is about now, and writes a new name. It also works while an answer is running. The old name is shown next to the new one, so you can type yours back with `/rename <name>`. The same privacy rules apply as for the first name: secrets are blanked, and a chat that your rules keep from a model is not sent to it. Before, `/rename` alone only showed the current name.
+
 ## 1.71.0
 
 What a project brings along now waits for your yes, `/agents`, `/skill` and `/mcp` are one screen each, and a plan can build itself to the end.

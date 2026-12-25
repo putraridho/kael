@@ -17,7 +17,9 @@ use kael_session::domain::session_log::SessionLog;
 
 mod commands;
 mod handle;
+pub use asked_name::say_no_name;
 pub use handle::sessionless;
+mod asked_name;
 mod saved_session;
 mod turn;
 mod undo;
@@ -54,7 +56,7 @@ pub struct Before {
     pub settings: kael_turn::application::engine::Settings,
     library: crate::repl::library_cmds::LibraryState,
     panel: crate::app::panel_mod::PanelPick,
-    name: Option<String>,
+    name: Option<kael_session::domain::session_name::SessionName>,
     project_servers: mcp_cmds::ProjectServersSeen,
 }
 
@@ -81,6 +83,8 @@ pub struct Repl {
     /// The mode before Plan mode, which building the plan goes back to.
     pub(super) before_plan: Option<kael_approval::domain::mode::Mode>,
     naming_due: bool,
+    /// The person asked for a new name (`/rename` alone), which a copy sees to.
+    rename_asked: bool,
     /// Whether `--mode` set the mode of this session, whatever conversation it opens.
     pub(in crate::repl) mode_by_flag: bool,
     /// The mode to go back to for the next conversation, while one was reopened in its own.
@@ -93,7 +97,7 @@ pub struct Repl {
 
 impl Repl {
     pub fn new(engine: Engine, console: Console, home: Option<String>, paging: bool) -> Self {
-        Self { engine, console, home, paging, last_summary: None, log: SessionLog::default(), carry: Vec::new(), state_dir: None, library: Default::default(), plan_before: Vec::new(), panel: Default::default(), before_plan: None, naming_due: false, mode_by_flag: false, mode_before_chat: None, project_servers: Default::default(), one_shot: false }
+        Self { engine, console, home, paging, last_summary: None, log: SessionLog::default(), carry: Vec::new(), state_dir: None, library: Default::default(), plan_before: Vec::new(), panel: Default::default(), before_plan: None, naming_due: false, rename_asked: false, mode_by_flag: false, mode_before_chat: None, project_servers: Default::default(), one_shot: false }
     }
 
     /// A copy that runs commands while this session runs a turn ([`Engine::beside`]): it shows
@@ -113,6 +117,7 @@ impl Repl {
             panel: self.panel.clone(),
             before_plan: self.before_plan,
             naming_due: false,
+            rename_asked: false,
             mode_by_flag: self.mode_by_flag,
             mode_before_chat: self.mode_before_chat,
             project_servers: self.project_servers.clone(),
@@ -124,7 +129,7 @@ impl Repl {
     /// What the session itself set meanwhile (`/panel team`, run while a copy stood by) stays.
     pub fn take_in(&mut self, before: &Before, copy: Self) {
         (self.mode_by_flag, self.mode_before_chat) = (copy.mode_by_flag, copy.mode_before_chat);
-        let renamed = copy.engine.sessions.name() != before.name.as_deref();
+        let renamed = copy.engine.sessions.full_name() != before.name.as_ref();
         self.engine.take_settings(&before.settings, copy.engine.settings());
         if renamed {
             let saved = self.engine.save_now();
@@ -145,7 +150,7 @@ impl Repl {
 
     /// What is set now, for [`Repl::take_in`].
     pub fn before(&self) -> Before {
-        Before { settings: self.engine.settings(), library: self.library.clone(), panel: self.panel.clone(), name: self.engine.sessions.name().map(String::from), project_servers: self.project_servers.clone() }
+        Before { settings: self.engine.settings(), library: self.library.clone(), panel: self.panel.clone(), name: self.engine.sessions.full_name().cloned(), project_servers: self.project_servers.clone() }
     }
 
     /// Take in what a command that only shows something found out on a copy: the providers it

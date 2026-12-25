@@ -182,6 +182,11 @@ impl Sessions {
         self.name.as_ref().map(SessionName::text)
     }
 
+    /// The name with where it came from, to give to a copy ([`Sessions::put_name`]).
+    pub fn full_name(&self) -> Option<&SessionName> {
+        self.name.as_ref()
+    }
+
     /// Where the name came from, when there is one.
     pub fn name_source(&self) -> Option<NameSource> {
         self.name.as_ref().map(SessionName::source)
@@ -201,6 +206,20 @@ impl Sessions {
             return false;
         }
         self.name = Some(offered);
+        true
+    }
+
+    /// The name another holder of this conversation has.
+    pub fn put_name(&mut self, name: Option<SessionName>) {
+        self.name = name;
+    }
+
+    /// A name a model wrote because the person asked for one while the session was called `was`.
+    /// It takes the place of any name but one they gave it since. True when it was taken.
+    pub fn take_asked_name(&mut self, text: &str, was: Option<&SessionName>) -> bool {
+        let given_since = self.name_source() == Some(NameSource::Person) && self.full_name() != was;
+        let Some(asked) = SessionName::new(text, NameSource::Generated).filter(|_| !given_since) else { return false };
+        self.name = Some(asked);
         true
     }
 

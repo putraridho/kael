@@ -25,6 +25,8 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(a_new_conversation_asked_for_while_the_turn_stops_opens),
     scenario!(an_undo_asked_for_while_the_turn_stops_takes_it_back),
     scenario!(a_name_given_while_kael_names_the_session_is_kept),
+    scenario!(rename_alone_during_a_turn_names_the_session_before_the_turn_ends),
+    scenario!(a_name_given_after_rename_alone_is_kept),
     scenario!(the_first_answer_can_be_undone_while_kael_names_the_session),
     scenario!(plan_mode_reaches_every_step_of_a_recipe_with_a_mode_of_its_own),
     scenario!(a_setting_changed_back_during_a_turn_stays_changed_back),
@@ -478,6 +480,45 @@ fn a_name_given_while_kael_names_the_session_is_kept(w: &World) -> R {
     p.settle(0.3)?;
     p.send("/sessions\r")?;
     p.expect("my own name", 10, "the name in the saved sessions")?;
+    quit_with_ctrl_d(&mut p)
+}
+
+fn rename_alone_during_a_turn_names_the_session_before_the_turn_ends(w: &World) -> R {
+    let mut p = Pty::new(w, &["--model", "claude", &w.repo], "rename-auto-during")?;
+    prompt_ready(&mut p, 15)?;
+    p.send("hello quick\r")?;
+    p.expect(ANSWER, 20, "the first answer")?;
+    p.expect("✓ claude", 10, "the end of the first turn")?;
+    wait_prompt(&mut p, 10, "the prompt")?;
+    p.send("lingering work please\r")?;
+    working(&mut p)?;
+    p.send("/rename\r")?;
+    p.expect("now called \u{201c}Fake title of it all\u{201d}", 5, "the name")?;
+    if p.visible().matches("✓ claude").count() > 1 {
+        fail!("the name should not wait for the turn:\n{}", p.screen_tail());
+    }
+    p.expect("✓ claude", 20, "the end of the turn")?;
+    wait_prompt(&mut p, 10, "the prompt")?;
+    p.send("/sessions\r")?;
+    p.expect("Fake title of it all", 10, "the name is saved with the turn")?;
+    quit_with_ctrl_d(&mut p)
+}
+
+fn a_name_given_after_rename_alone_is_kept(w: &World) -> R {
+    let mut p = Pty::new(w, &["--model", "claude", &w.repo], "rename-auto-given")?;
+    prompt_ready(&mut p, 15)?;
+    p.send("hello quick\r")?;
+    p.expect(ANSWER, 20, "the answer")?;
+    wait_prompt(&mut p, 10, "the prompt")?;
+    std::fs::write(path_in(&w.pids, "renaming-slow"), "")?;
+    p.send("/rename\r")?;
+    p.expect("naming this session", 5, "word that it is at it")?;
+    p.send("/rename my own name\r")?;
+    p.expect("now called \u{201c}my own name\u{201d}", 5, "their own name, at once")?;
+    p.settle(4.5)?;
+    if !p.visible().lines().any(|row| row.starts_with("KAEL") && row.contains("\u{201c}my own name\u{201d}")) || p.printed().contains("Fake title of it all") {
+        fail!("the name given meanwhile stays:\n{}", p.screen_tail());
+    }
     quit_with_ctrl_d(&mut p)
 }
 

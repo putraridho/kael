@@ -62,7 +62,7 @@ mod trial;
 mod uncensored;
 pub use accessors::CallBackBlocked;
 pub use uncensored::uncensored_blocker;
-pub use session_naming::Naming;
+pub use session_naming::{AskedName, Naming, NewName, NoName};
 pub use settings::Settings;
 pub use trial::{fresh_draw, Coin};
 #[cfg(test)]
