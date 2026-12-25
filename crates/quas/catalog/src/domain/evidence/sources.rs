@@ -167,24 +167,10 @@ pub static DATASTUDIOS_PRICES: Source = source(
     Independent,
 );
 
-/// MiniMax M4's launch as The Decoder reports it from Artificial Analysis (Dec 5, 2026): it and
-/// Kimi K3.1 Pro at 47 on the Intelligence Index, $1.74 and $3.68 per Index task.
-pub static AA_MINIMAX_M4: Source = source(
-    "Artificial Analysis",
-    "https://the-decoder.com/minimax-m4-ties-kimi-k3-1-pro-as-the-top-open-chinese-ai-model-while-cutting-task-costs-by-more-than-half/",
-    Day::new(2026, 12, 5),
-    Independent,
-);
-/// GLM-5.4 on the Intelligence Index v5.0.2 (Dec 18, 2026), as a comparison on DEV quotes it.
-pub static AA_GLM_5_4: Source = source(
-    "Artificial Analysis",
-    "https://dev.to/buluo/minimax-m4-kimi-k31-pro-glm-54-and-deepseek-v41-flash-december-2026-llm-benchmarks-and-api-2563",
-    Day::new(2026, 12, 18),
-    Independent,
-);
-/// The Intelligence Index for open models that only the page of 2026-12-25 has. The index moved
-/// on since [`AA_LEADERBOARD`] was read: models on both read 0 to 4 points lower here and cost
-/// more per task, so the models that have only this figure are held back a little, never put ahead.
+/// The Intelligence Index and its cost per task for all seven ranked models of OpenCode's Go plan,
+/// from one reading of the leaderboard, on 2026-12-25 (the page carries no date of its own). The
+/// index moved on since [`AA_LEADERBOARD`] was read: models on both read 0 to 4 points lower here
+/// and cost more per task, so the plan's models are held back a little, never put ahead.
 pub static AA_OPEN_MODELS: Source =
     source("Artificial Analysis", "https://artificialanalysis.ai/leaderboards/models", Day::new(2026, 12, 25), Independent);
 /// The Coding Agent Index as the BenchLM mirror captured it on 2026-12-24. Its DeepSeek Flash
@@ -197,14 +183,14 @@ pub static VALS_OPEN_MODELS: Source =
 /// LMArena's WebDev board of Dec 15, 2026: MiniMax M4 and Qwen4 Max.
 pub static ARENA_WEBDEV_OPEN: Source =
     source("LMArena", "https://arena.ai/leaderboard/code/webdev", Day::new(2026, 12, 15), Independent);
-/// The price list of OpenCode's Go plan (read 2026-12-25). The plan is paid by the month; these
-/// prices say how fast a model uses up its allowance.
+/// The price list of OpenCode's Go plan (read 2026-12-25). The plan is paid by the month and
+/// gives each model an allowance of its own, so a price alone does not say how long it lasts.
 pub static OPENCODE_GO_LIST: Source =
     source("OpenCode", "https://opencode.ai/inference/go/v1/models", Day::new(2026, 12, 25), Vendor);
 
 /// Every source above, so tests can check each one is used and well formed.
 #[cfg(test)]
-pub static ALL: [&Source; 41] = [
+pub static ALL: [&Source; 39] = [
     &AA_LEADERBOARD,
     &AA_CODING_AGENTS,
     &AA_INDEX_V5,
@@ -239,8 +225,6 @@ pub static ALL: [&Source; 41] = [
     &OPENAI_PRICING,
     &DEEPSEEK_PRICING,
     &DATASTUDIOS_PRICES,
-    &AA_MINIMAX_M4,
-    &AA_GLM_5_4,
     &AA_OPEN_MODELS,
     &AA_CODING_AGENTS_OPEN,
     &VALS_OPEN_MODELS,

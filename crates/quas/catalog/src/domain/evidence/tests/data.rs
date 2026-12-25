@@ -28,6 +28,14 @@ fn every_listed_source_is_cited_once_listed_and_well_formed() {
 }
 
 #[test]
+fn the_go_plans_models_share_one_reading_of_the_index() {
+    for fam in GO_FAMILIES {
+        let index = FIGURES.iter().find(|f| f.family == fam.name && f.benchmark == Benchmark::IntelligenceIndex).unwrap();
+        assert!([index.source, fam.cost_per_task.as_ref().unwrap().source].iter().all(|s| std::ptr::eq(*s, &sources::AA_OPEN_MODELS)), "{}", fam.name);
+    }
+}
+
+#[test]
 fn figures_are_in_range_for_their_scale() {
     for f in FIGURES {
         let ok = match f.benchmark {
