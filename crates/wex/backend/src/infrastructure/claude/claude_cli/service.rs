@@ -119,7 +119,7 @@ impl Settings {
         if network.proxy.is_some() && companys_hosts.is_some_and(|hosts| !leaves_out_the_relay(&hosts)) {
             return Some("Your company's proxy settings for Claude Code need 127.0.0.1 in no_proxy");
         }
-        KEYS.iter().all(|name| self.variable(name).is_some()).then_some("Your Claude settings hold ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN both")
+        KEYS.iter().all(|name| self.variable(name).is_some()).then_some("Your Claude settings hold ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN both\nAn empty one counts too.")
     }
 
     /// Whether a Claude worker of the turn would miss where the person's Claude is, or the key for
@@ -149,7 +149,7 @@ pub(super) fn point_at(cmd: &mut Command, env: &[(String, String)], settings: &S
     let network = network(settings, shell);
     let hosts = with_the_relay(&network.not_by_proxy);
     let door = match settings.against_the_relay(&network) {
-        Some(why) => Err(why.to_string()),
+        Some(why) => Err(format!("{why}\nKael did not start this turn, to keep your Claude login out of it.")),
         None => open(service, network),
     };
     let (address, token) = door.as_ref().map_or((NOWHERE_URL, "no-key"), |door| (&door.address, &door.token));
@@ -163,7 +163,7 @@ pub(super) fn point_at(cmd: &mut Command, env: &[(String, String)], settings: &S
         cmd.env_remove(CLAUDE_ELSEWHERE_VAR);
     }
     cmd.envs(NOT_BY_PROXY.map(|name| (name, &hosts)));
-    door.map_err(|why| format!("{why}\nKael did not start this turn, to keep your Claude login out of it."))
+    door
 }
 
 /// Why no Claude turn may start in this process: another service's turn started it, and that took

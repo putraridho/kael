@@ -12,12 +12,12 @@ const ADDRESS: &str = "ANTHROPIC_BASE_URL";
 /// cloud. The turn takes that away, so a Claude worker would go to Anthropic instead.
 pub const CLAUDE_ELSEWHERE_VAR: &str = "KAEL_CLAUDE_ELSEWHERE";
 
-/// Whether the shell that `lookup` reads sends Claude Code to a gateway or a cloud.
+/// Whether what `lookup` reads sends Claude Code to a gateway or a cloud.
 pub fn claude_elsewhere(lookup: &dyn Fn(&str) -> Option<String>) -> bool {
     const CLOUDS: [&str; 7] = ["ANTHROPIC_AWS", "ANTHROPIC_GOOGLE_CLOUD", "BEDROCK", "FOUNDRY", "GATEWAY", "MANTLE", "VERTEX"];
     let set = |name: &str| lookup(name).is_some_and(|value| !["", "0", "false"].contains(&value.trim()));
     let gateway = lookup(ADDRESS).is_some_and(|address| !["", "https://api.anthropic.com"].contains(&address.trim().trim_end_matches('/')));
-    set(CLAUDE_ELSEWHERE_VAR) || gateway || CLOUDS.iter().any(|cloud| set(&format!("CLAUDE_CODE_USE_{cloud}")))
+    set(CLAUDE_ELSEWHERE_VAR) || set("ANTHROPIC_UNIX_SOCKET") || gateway || CLOUDS.iter().any(|cloud| set(&format!("CLAUDE_CODE_USE_{cloud}")))
 }
 
 /// The value of [`TURN_VAR`] for a turn at `address` that sets the variables `names`.
@@ -58,7 +58,7 @@ mod tests {
         for cloud in clouds {
             assert!(claude_elsewhere(&|name| (name == format!("CLAUDE_CODE_USE_{cloud}")).then(|| "true".into())), "{cloud}");
         }
-        for (name, value) in [(ADDRESS, "https://gateway.example"), ("CLAUDE_CODE_USE_BEDROCK", "1"), (CLAUDE_ELSEWHERE_VAR, "1")] {
+        for (name, value) in [(ADDRESS, "https://gateway.example"), ("ANTHROPIC_UNIX_SOCKET", "/run/gateway.sock"), (CLAUDE_ELSEWHERE_VAR, "1")] {
             assert!(elsewhere(name, value), "{name}");
         }
         for (name, value) in [(ADDRESS, ""), (ADDRESS, "https://api.anthropic.com/"), ("CLAUDE_CODE_USE_BEDROCK", "0"), ("ANTHROPIC_API_KEY", "k")] {
