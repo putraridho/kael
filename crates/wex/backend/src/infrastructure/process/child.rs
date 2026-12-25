@@ -104,6 +104,10 @@ async fn run_child(
 ) -> Result<TurnOutcome, TurnError> {
     let idle_timeout = crate::longest_silence(idle_timeout, backend.persistent());
     let mut cmd = backend.command(req);
+    if let Some(why) = backend.refusal() {
+        crate::domain::event::hints(&why.message).iter().for_each(on_event);
+        return Err(why);
+    }
     let (mark, since) = (super::left_running::new_mark(), std::time::SystemTime::now());
     cmd.env(super::left_running::MARK_VAR, &mark);
     let failure_log = super::failure_record::path_for_command(&cmd);

@@ -4,10 +4,11 @@ use std::collections::BTreeMap;
 
 use tokio::process::Command;
 
-use super::{ClaudeBackend, SESSION_NOTE, SESSION_NOTE_ASKING, THINKING_ENV};
+use super::{service, ClaudeBackend, SESSION_NOTE, SESSION_NOTE_ASKING, THINKING_ENV};
 use super::stream_input::sends_image_blocks;
 use crate::infrastructure::mcp_project_servers;
 use crate::infrastructure::plugin_hold::Holds;
+use crate::infrastructure::select::NOWHERE_URL;
 use crate::{Backend, TurnRequest};
 use kael_approval::domain::mode::Mode;
 use kael_shared::domain::sha256;
@@ -52,8 +53,23 @@ impl ClaudeBackend {
         let (model, env) = self.target(req);
         cmd.args(["-p", "--model", &model, "--output-format", "stream-json", "--verbose"])
             .current_dir(&req.dir)
-            .env(NO_BACKGROUND_ENV, "1")
-            .envs(env.iter().map(|(k, v)| (k, v)));
+            .env(NO_BACKGROUND_ENV, "1");
+        let plugins = Holds::of(&req.dir, &req.extra_dirs);
+        let reads_settings = req.trust_project_settings && plugins.unclear.is_empty();
+        let sources = setting_sources(kael_approval::infrastructure::claude_settings_file::claude_may_read_local(&kael_shared::infrastructure::system_host::SystemHost, &req.dir), reads_settings);
+        let shell = |name: &str| std::env::var(name).ok();
+        let door;
+        let mut kept_out = None;
+        if self.provider == crate::ProviderId::Claude {
+            cmd.envs(env.iter().map(|(k, v)| (k, v)));
+            door = service::claude_is_out_of_reach(&shell).map(Err);
+        } else {
+            let own = service::Settings::read(sources, &req.dir, &kael_shared::infrastructure::platform::managed_claude_settings());
+            let opened = service::point_at(&mut cmd, &env, &own, &shell);
+            kept_out = Some((opened.as_ref().map_or(NOWHERE_URL, |door| &door.address).to_string(), own));
+            door = Some(opened);
+        }
+        *self.door.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = door;
         if self.provider == crate::ProviderId::Claude && self.effort.is_some() {
             cmd.env_remove(THINKING_ENV);
         }
@@ -63,10 +79,7 @@ impl ClaudeBackend {
         if let Some(id) = &req.session_id {
             cmd.args(["--resume", id]);
         }
-        let plugins = Holds::of(&req.dir, &req.extra_dirs);
-        let reads_settings = req.trust_project_settings && plugins.unclear.is_empty();
         let project = mcp_project_servers::for_claude(&req.dir, &req.extra_dirs, reads_settings, &plugins.claude);
-        let sources = setting_sources(kael_approval::infrastructure::claude_settings_file::claude_may_read_local(&kael_shared::infrastructure::system_host::SystemHost, &req.dir), reads_settings);
         cmd.args(["--setting-sources", sources, "--permission-mode", req.mode.claude_flag()]);
         let has_mcp = self.mcp_configs(req.mode).next().is_some();
         if let Some(tools) = self.builtin_tools.arg_for(req.mode, self.questions, has_mcp) {
@@ -76,7 +89,11 @@ impl ClaudeBackend {
             cmd.args(["--effort", effort.name()]);
         }
         let planning = req.mode == Mode::Plan;
-        if let Some(settings) = settings_arg(planning, &project.switched_off, &plugins.claude, self.show_thinking) {
+        let mut settings = settings_arg(planning, &project.switched_off, &plugins.claude, self.show_thinking);
+        if let Some((relay, own)) = &kept_out {
+            settings = Some(service::kept_out(settings, relay, own, &shell));
+        }
+        if let Some(settings) = settings {
             cmd.arg("--settings").arg(for_the_line(&req.dir, settings));
         }
         if self.asks_host(req.mode) || self.steering || sends_image_blocks(self.provider, req) {

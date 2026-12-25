@@ -15,7 +15,7 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "que
 axum = "0.8"
 serde = { version = "1", features = ["derive"] }
 # float_roundtrip: a config that Kael changes keeps its other numbers as they are.
-serde_json = { version = "1", features = ["float_roundtrip"] }
+serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
 indexmap = "2"
 shlex = "2"
 toml = { version = "1.2", default-features = false, features = ["parse", "serde"] }
