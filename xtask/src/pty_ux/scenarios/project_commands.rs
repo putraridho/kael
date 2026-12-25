@@ -122,7 +122,7 @@ fn init_offers_to_edit_or_update_the_instructions_there_are(w: &World) -> R {
     write(w, "AGENTS.md", "old rules\n")?;
     write(w, "CLAUDE.md", "@AGENTS.md\n")?;
     let seen = path_in(&w.pids, "edited.txt");
-    let editor = write_editor(w, &format!("#!/bin/sh\nprintf \"%s\" \"$1\" > \"{seen}\"\necho more >> \"$1\"\n"))?;
+    let editor = write_editor(w, &format!("#!/bin/sh\nprintf \"%s\" \"$1\" > \"{seen}\"\nPATH=/usr/bin:/bin stty -a < /dev/tty >> \"{seen}.stty\"\necho more >> \"$1\"\n"))?;
     let piped = run_cli_with(w, &[&w.repo], None, Some("/init\n/quit\n"), 30)?;
     if piped.code != 0 || !piped.stdout.contains("/init edit by you   /init update by AI") || asked_the_model(w) {
         fail!("a pipe should only get the choice as text, exit {}:\n{}{}", piped.code, piped.stdout, piped.stderr);
@@ -138,6 +138,10 @@ fn init_offers_to_edit_or_update_the_instructions_there_are(w: &World) -> R {
     p.send("\r")?;
     on_screen(&mut p, "AGENTS.md saved", 10, "the first choice, the editor, done")?;
     on_screen(&mut p, "/hooks trust", 5, "that Claude does not read the project's file yet")?;
+    let terminal = read(&format!("{seen}.stty"))?;
+    if terminal.contains("-icanon") || !terminal.contains("icanon") {
+        fail!("the editor should get the terminal as the shell had it:\n{terminal}");
+    }
     let opened = read(&seen)?;
     if !opened.ends_with("/AGENTS.md") || asked_the_model(w) {
         fail!("the first choice should only open AGENTS.md in the editor, opened {opened:?}");

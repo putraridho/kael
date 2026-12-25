@@ -74,14 +74,14 @@ fn unsaved(before: Option<&[u8]>, now: Option<&[u8]>) -> Option<&'static str> {
 }
 
 /// What is said of `file` once it is saved. Claude is started without what an untrusted project
-/// brings, its CLAUDE.md too, and from below it does not follow a CLAUDE.md that only points to
+/// brings, its instructions too, and from below it does not follow a CLAUDE.md that only points to
 /// AGENTS.md (seen with claude 2.1.358).
 fn saved(file: &str, trusted: bool) -> &'static str {
     match (is_above(file), trusted) {
         (true, true) => "saved.",
         (false, true) => "saved; it counts from the next turn.",
-        (true, false) => "saved. Claude reads this project's CLAUDE.md only after /hooks trust.",
-        (false, false) => "saved; it counts from the next turn. Claude reads this project's CLAUDE.md only after /hooks trust.",
+        (true, false) => "saved. Claude reads this project's instructions only after /hooks trust.",
+        (false, false) => "saved; it counts from the next turn, but for Claude only after /hooks trust.",
     }
 }
 

@@ -8,7 +8,7 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
   - In a subfolder of a git repository, instructions in a folder above count too. You can edit that file, or have the AI write new ones for the subfolder. The AI is told to leave the file above alone.
   - `/memory` is no longer in the menu or `/help`. Typed, it still opens the instructions in your editor: the nearest ones, so in a subfolder without its own that is the file above.
   - Where there is no full screen, as in a pipe, `/init` prints the two commands instead of asking. A script that pipes its lines into Kael and wants the AI to update existing instructions needs `/init update`. An `/init` that waited for an answer to end prints them too.
-  - After you edit, Kael says when Claude does not read the file yet: Claude reads a project's `CLAUDE.md` only after `/hooks trust`. That was so before, too, but `/memory` said that every model reads it.
+  - After you edit, Kael says when Claude does not read the file yet: Claude reads a project's instructions only after `/hooks trust`. That was so before, too, but `/memory` said that every model reads it.
   - In plan mode, Kael no longer writes `.kael/checks` for `/init`.
 
 ## 1.71.0
