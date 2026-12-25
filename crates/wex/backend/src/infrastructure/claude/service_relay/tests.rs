@@ -50,7 +50,7 @@ async fn a_service_gets_its_own_key_and_nothing_of_the_persons() {
     let door = open(service, Network::default()).unwrap();
     let person = r##"{"model":"m","metadata":{"user_id":"an-account"},"system":"# userEmail\nThe user's email address is me@example.com.","messages":[]}"##;
     let theirs = [
-        ("authorization", "Bearer sk-ant-oat01-login"),
+        ("authorization", "Bearer the-persons-login"),
         ("cookie", "session=mine"),
         ("proxy-authorization", "Basic mine"),
         ("x-client-app", "mine"),
@@ -97,8 +97,8 @@ async fn a_request_with_the_persons_own_login_or_key_stays_here() {
     drop(over);
     let own = [
         message(&door),
-        message(&door).bearer_auth("sk-ant-oat01-login"),
-        message(&door).header("x-api-key", "sk-ant-api03-key"),
+        message(&door).bearer_auth("the-persons-login"),
+        message(&door).header("x-api-key", "the-persons-key"),
         message(&door).header("x-api-key", ""),
         message(&door).header("authorization", &door.token),
         message(&door).header("cookie", &door.token),
