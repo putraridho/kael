@@ -1,4 +1,4 @@
-//! Turns that the `claude` CLI runs for another service (DeepSeek, NanoGPT, Oathbreaker), seen from
+//! Turns that the `claude` CLI runs for another service (DeepSeek, OpenCode Go, NanoGPT, Oathbreaker), seen from
 //! a program such a turn starts: Kael's own delegate server and the workers it starts must get out of
 //! it again, or a Claude worker would run at that service.
 

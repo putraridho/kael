@@ -497,3 +497,14 @@ async fn partial_unclear_reviewer_in_parallel_round_never_auto_merges() {
     let res = g.r.d.delegate(brief("add paging")).await;
     assert!(matches!(res.landing, Landing::Review(ReviewReason::Grill(_))), "unclear reviewer must block auto-merge: {:?}", res.landing);
 }
+
+#[tokio::test]
+async fn opencode_go_never_grills_whatever_the_work_is() {
+    use ProviderId::OpenCodeGo;
+    let g = grilling(&[Claude, OpenCodeGo], &[ACCEPT]);
+    g.r.d.delegate(brief("add paging")).await;
+    assert!(g.prompts().iter().filter(|p| p.1.contains("You are grilling")).all(|p| p.0 == Claude) && g.prompts().len() > 1, "{:?}", g.prompts());
+    let alone = grilling(&[OpenCodeGo], &[ACCEPT]);
+    let res = alone.r.d.delegate(brief("add paging")).await;
+    assert!(matches!(res.landing, Landing::Review(ReviewReason::Grill(_))) && alone.prompts().len() == 1, "{:?} {:?}", res.landing, alone.prompts());
+}

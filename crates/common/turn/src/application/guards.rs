@@ -10,6 +10,7 @@ use kael_backend::ProviderId;
 use kael_shared::application::host::Host;
 use crate::domain::spend::{Meter, PriceTable};
 use kael_backend::Usage;
+use kael_judgment::domain::security::is_security_sensitive;
 use kael_catalog::domain::model_table::{TaskType, Usable};
 use crate::domain::failover_policy::FailoverPolicy;
 use crate::domain::privacy::outgoing::{self, Outgoing};
@@ -202,10 +203,13 @@ impl Guards {
     }
 
     /// A message the person typed while a turn runs on `provider`, as it may be added to that
-    /// turn: `None` when the privacy policy does not let this text go to `provider` (it then
-    /// waits as a turn of its own, where routing decides), else with its secrets blanked and
-    /// the audit log told, as for a prompt.
+    /// turn: `None` when the privacy policy does not let this text go to `provider`, or when it
+    /// may be security work and that is OpenCode's Go plan (it then waits as a turn of its own,
+    /// where routing decides), else with its secrets blanked and the audit log told, as for a prompt.
     pub fn steer_text(&self, root: &Path, text: &str, provider: ProviderId, model: &str, now_ms: u64) -> Option<String> {
+        if provider == ProviderId::OpenCodeGo && is_security_sensitive(text) {
+            return None;
+        }
         self.check(root, text, &[]).permits(provider).then(|| self.outgoing(text, provider, model, now_ms).prompt)
     }
 

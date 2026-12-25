@@ -50,6 +50,7 @@ use crate::render::look::Look;
         assert_eq!(speaker_name("claude", ""), "claude");
         assert_eq!(speaker_name("codex", "gpt-6.1-sol"), "codex");
         assert_eq!(speaker_name("antigravity", "gemini-3"), "agy");
+        assert_eq!(speaker_name("opencode-go", "glm-5.4"), "go");
         assert_eq!(speaker_name("deepseek", "v4"), "deepse", "cut to the column");
         assert_eq!(speaker_from_label("codex · gpt-6.1-sol"), "codex");
         assert_eq!(speaker_from_label("claude · claude-opus-5-5"), "opus");

@@ -9,7 +9,8 @@ use super::stickiness::{stay, sticky};
 use super::task::TaskSource;
 use super::{Choice, NoRoute, RouteInput, RoutingState, Rule, Shaping};
 use kael_catalog::domain::evidence::{rank, standing, Basis, Situation, Standing, Unmeasured};
-use kael_catalog::domain::model_table::{ModelSpec, TaskType, pick};
+use kael_catalog::domain::model_table::{ModelSpec, TaskType, Tier, pick};
+use kael_judgment::domain::thresholds::TOP_THRESHOLD;
 use crate::domain::track_record::order_by_evidence;
 use kael_shared::{ProviderId, ALL_PROVIDERS};
 
@@ -76,6 +77,9 @@ pub(super) fn auto_choice(
         choice.why = format!("{}; {note}", choice.why);
         choice.shaped_by.push(Shaping::SteeredOff);
     }
+    if choice.spec.provider == ProviderId::OpenCodeGo && choice.spec.tier < task.needed_tier() {
+        choice.why = format!("{}; no top model can take it now", choice.why);
+    }
     if choice.spec == best.spec {
         let learned = learned_note.is_some().then_some(Shaping::Learned);
         let situation = situation_led.then_some(Shaping::Situation);
@@ -92,7 +96,8 @@ pub(super) fn auto_choice(
 /// The chain minus the providers the session is steering away from, and why. Two reasons
 /// steer: a provider's plan nearly used up, and a provider whose backend just served a different
 /// model than asked. If nothing else can serve, `chain` is `None` and the steering is dropped,
-/// so it never leaves the user without an answer.
+/// so it never leaves the user without an answer. Nor is a turn steered to OpenCode's Go plan
+/// when it needs a top model, which that plan has none of.
 struct Steer {
     chain: Option<Vec<&'static ModelSpec>>,
     excluded: Vec<ProviderId>,
@@ -116,7 +121,9 @@ fn steered(chain: &[&'static ModelSpec], task: TaskType, input: &RouteInput, ste
         return Steer { chain: None, excluded: vec![], note: None };
     }
     let others: Vec<_> = chain.iter().copied().filter(|s| !excluded.contains(&s.provider)).collect();
-    if pick(&others, task, input.usable, input.allow, input.context_tokens).is_none() {
+    let hardest = task.needed_tier() == Tier::Top || input.signals.is_some_and(|s| s.very_hard_p >= TOP_THRESHOLD);
+    let as_good: Vec<_> = others.iter().copied().filter(|s| !hardest || s.provider != ProviderId::OpenCodeGo).collect();
+    if pick(&as_good, task, input.usable, input.allow, input.context_tokens).is_none() {
         return Steer { chain: None, excluded: vec![], note: None };
     }
     Steer { chain: Some(others), excluded, note: Some(notes.join("; ")) }

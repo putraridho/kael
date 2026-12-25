@@ -170,7 +170,7 @@ fn a_mode_picked_while_a_message_is_compacted_first_counts_for_its_answer() {
     let (mut beside, base, to) = following(&mut r);
     beside.set_mode(Mode::Plan);
     {
-        let context = r.engine.summary_context();
+        let context = r.engine.summary_context(None);
         assert!(context.engine.stays_read_only());
         to.send_replace(beside.settings());
         context.engine.take_news();

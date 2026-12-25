@@ -14,16 +14,17 @@ where
     P: Fn(ProviderId) -> Fut,
     Fut: Future<Output = Availability>,
 {
-    let (claude, deepseek, codex, gemini, grok, oathbreaker, nanogpt) = tokio::join!(
+    let (claude, deepseek, codex, gemini, grok, opencode_go, oathbreaker, nanogpt) = tokio::join!(
         capped(PROBE_CAP, ProviderId::Claude, probe(ProviderId::Claude)),
         capped(PROBE_CAP, ProviderId::DeepSeek, probe(ProviderId::DeepSeek)),
         capped(PROBE_CAP, ProviderId::Codex, probe(ProviderId::Codex)),
         capped(PROBE_CAP, ProviderId::Gemini, probe(ProviderId::Gemini)),
         capped(PROBE_CAP, ProviderId::Grok, probe(ProviderId::Grok)),
+        capped(PROBE_CAP, ProviderId::OpenCodeGo, probe(ProviderId::OpenCodeGo)),
         capped(PROBE_CAP, ProviderId::Oathbreaker, probe(ProviderId::Oathbreaker)),
         capped(PROBE_CAP, ProviderId::NanoGpt, probe(ProviderId::NanoGpt)),
     );
-    vec![claude, deepseek, codex, gemini, grok, oathbreaker, nanogpt]
+    vec![claude, deepseek, codex, gemini, grok, opencode_go, oathbreaker, nanogpt]
 }
 
 /// Probe every provider concurrently under [`PROBE_CAP`], calling `on_done` the instant each
@@ -98,6 +99,7 @@ mod tests {
                 ProviderId::Codex => 20,
                 ProviderId::Grok => 30,
                 ProviderId::DeepSeek => 35,
+                ProviderId::OpenCodeGo => 38,
                 ProviderId::Oathbreaker => 40,
                 ProviderId::NanoGpt => 45,
                 ProviderId::Claude => 70,
@@ -117,6 +119,7 @@ mod tests {
             ProviderId::Codex,
             ProviderId::Gemini,
             ProviderId::Grok,
+            ProviderId::OpenCodeGo,
             ProviderId::Oathbreaker,
             ProviderId::NanoGpt,
         ];

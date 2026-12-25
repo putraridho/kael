@@ -57,6 +57,7 @@ pub fn note_line(line: &str, style: Style) -> String {
         }
         Some(("verify", rest)) if rest.starts_with("running ") => format!("  {}", style.dim(&format!("\u{b7} {text}"))),
         Some(("team" | "folders", rest)) => format!("  {} {rest}", Notice::NeedsYou.paint(style)),
+        Some((tag @ "opencode-go", rest)) => format!("  {} {tag} {rest}", Notice::NeedsYou.paint(style)),
         _ => format!("  {} {text}", Notice::Failed.paint(style)),
     }
 }

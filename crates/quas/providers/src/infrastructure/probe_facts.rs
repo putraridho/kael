@@ -29,6 +29,7 @@ pub async fn probe_provider(provider: ProviderId) -> Availability {
         ProviderId::Codex => probe_codex().await,
         ProviderId::Gemini => probe_gemini().await,
         ProviderId::Grok => probe_grok().await,
+        ProviderId::OpenCodeGo => probe_opencode_go().await,
         ProviderId::Oathbreaker | ProviderId::NanoGpt => probe_uncensored_host(provider),
         ProviderId::Uncensored => probe_uncensored_host(ProviderId::Uncensored),
     }
@@ -64,6 +65,14 @@ fn probe_uncensored_host(provider: ProviderId) -> Availability {
     crate::domain::availability::uncensored::decide_uncensored(provider, installed_for_real("claude"), keyed)
 }
 
+/// Tests of the runtime probe this machine: they must not ask OpenCode about a developer's key.
+async fn probe_opencode_go() -> Availability {
+    use kael_catalog::domain::opencode_go::{key, ADDRESS};
+    let bin = super::readiness_facts::cli_bin(ProviderId::OpenCodeGo);
+    let state = kael_shared::infrastructure::jsonl_log::state_dir();
+    let key = key(&envfile::lookup).filter(|_| !cfg!(test));
+    super::opencode_go::probe::probe(&bin, key, ADDRESS, state.as_deref()).await
+}
 
 async fn probe_deepseek() -> Availability {
     decide_deepseek(

@@ -9,6 +9,8 @@ fn routing_note_by_ready_count() {
     assert!(none.routing_note.starts_with("No provider is ready"));
     let one = diagnose(&inputs(all([Ready, NoKey, NotInstalled, NotInstalled, NotInstalled])));
     assert_eq!(one.routing_note, "Only claude is ready, so every turn runs on claude. Add a second provider to route by task type.");
+    let go = diagnose(&inputs(vec![av(kael_shared::ProviderId::OpenCodeGo, State::Ready)]));
+    assert!(go.routing_note.contains("except security work"), "{}", go.routing_note);
     let two = diagnose(&inputs(all([Ready, NoKey, Ready, NotInstalled, NotInstalled])));
     assert_eq!(two.routing_note, "Routing across claude, codex.");
     assert_eq!(two.ready_providers, vec![Claude, Codex]);

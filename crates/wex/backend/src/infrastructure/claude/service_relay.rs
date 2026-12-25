@@ -1,4 +1,4 @@
-//! The way from the `claude` CLI to another service (DeepSeek, NanoGPT, Oathbreaker): a relay in
+//! The way from the `claude` CLI to another service (DeepSeek, OpenCode Go, NanoGPT, Oathbreaker): a relay in
 //! this process, on this machine only.
 //!
 //! Claude Code decides by itself which login or key it sends to the address it is given, and what it
@@ -23,6 +23,10 @@ use super::service_request::without_the_person;
 /// The headers of a request that a service gets as they are, beside its key and [`program`].
 const PASSED_ON: [&str; 5] = ["accept", "accept-encoding", "anthropic-beta", "anthropic-version", "content-type"];
 
+/// Which conversation of the CLI's a request belongs to: a random id of that conversation alone.
+/// OpenCode requires one on Go, to keep a conversation where its prompt cache is, and knows this header.
+const CONVERSATION: &str = "x-claude-code-session-id";
+
 /// The headers of an answer that belong to one connection only.
 const OF_THE_CONNECTION: [&str; 5] = ["connection", "keep-alive", "transfer-encoding", "upgrade", "set-cookie"];
 
@@ -39,6 +43,8 @@ const IDLE_CONNECTION: Duration = Duration::from_secs(20);
 pub(super) struct Service {
     pub address: String,
     pub key: String,
+    /// How Kael names itself there, beside `claude`; not said to a service that doesn't ask.
+    pub app: Option<String>,
 }
 
 /// How Claude Code would leave this machine, by the person's shell and Claude settings.
@@ -209,8 +215,11 @@ async fn relay(State(services): State<Services>, request: Request) -> Response {
             up = up.header(name, value);
         }
     }
+    if let Some(conversation) = parts.headers.get(CONVERSATION).filter(|_| service.app.is_some()) {
+        up = up.header(CONVERSATION, conversation);
+    }
     let user_agent = parts.headers.get(header::USER_AGENT).and_then(|value| value.to_str().ok()).unwrap_or_default();
-    up = up.header(header::USER_AGENT, program(user_agent));
+    up = up.header(header::USER_AGENT, program(user_agent, service.app.as_deref()));
     match up.bearer_auth(&service.key).header("x-api-key", &service.key).body(body).send().await {
         Ok(answer) if answer.status().is_redirection() => refused(StatusCode::BAD_REQUEST, &format!("{UNREACHED}it named another address")),
         Ok(answer) => passed_back(answer),
@@ -223,11 +232,12 @@ async fn relay(State(services): State<Services>, request: Request) -> Response {
 }
 
 /// The `user-agent` for a request that came with `user_agent`: Claude Code's version and no more. It
-/// can name an app of the person's or their company's too.
-fn program(user_agent: &str) -> String {
+/// can name an app of the person's or their company's too. `app` is Kael's own name.
+fn program(user_agent: &str, app: Option<&str>) -> String {
     let version = user_agent.strip_prefix("claude-cli/").unwrap_or_default();
+    let app = app.map(|app| format!(", client-app/{app}")).unwrap_or_default();
     match version.split(|c: char| !c.is_ascii_digit() && c != '.').next() {
-        Some(version) if !version.is_empty() => format!("claude-cli/{version} (external, sdk-cli)"),
+        Some(version) if !version.is_empty() => format!("claude-cli/{version} (external, sdk-cli{app})"),
         _ => "kael".to_string(),
     }
 }

@@ -105,18 +105,20 @@ fn agy_oauth_token_stamp(home: Option<&str>) -> Option<(u64, u64, u32)> {
 }
 
 /// A number that changes when what a probe would find changes. `lookup` reads one setting.
-/// Whether a DeepSeek key exists matters (it decides that provider), its value does not
-/// and is never hashed. Includes the `agy` OAuth token file's existence, size, and mtime so
-/// logging out invalidates cached `Gemini: Ready` entries.
+/// Whether a DeepSeek key exists matters (it decides that provider), its value does not and is
+/// never hashed; of an OpenCode key its mark is, since OpenCode was asked about that key. Includes the
+/// `agy` OAuth token file's existence, size, and mtime so logging out invalidates cached
+/// `Gemini: Ready` entries.
 pub fn fingerprint(lookup: &dyn Fn(&str) -> Option<String>) -> u64 {
     let mut h = DefaultHasher::new();
-    "provider-readiness-v4".hash(&mut h);
+    "provider-readiness-v6".hash(&mut h);
     for name in FINGERPRINT_VARS {
         name.hash(&mut h);
         lookup(name).hash(&mut h);
     }
     agy_oauth_token_stamp(lookup("HOME").as_deref()).hash(&mut h);
     lookup("DEEPSEEK_API_KEY").is_some_and(|k| !k.trim().is_empty()).hash(&mut h);
+    super::opencode_go::mark_of_key(lookup).hash(&mut h);
     lookup("XAI_API_KEY").is_some_and(|k| !k.trim().is_empty()).hash(&mut h);
     for host in kael_catalog::domain::uncensored::HOSTS {
         kael_catalog::domain::uncensored::key_of(*host, lookup).is_some().hash(&mut h);
@@ -242,6 +244,15 @@ mod tests {
         assert_eq!(with("/a", Some("k1")), with("/a", Some("k2")));
         assert_ne!(with("/a", None), with("/a", Some("k1")));
         assert_ne!(with("/a", None), with("/b", None));
+        let with_go = |key: Option<&'static str>, claude: &'static str| {
+            fingerprint(&move |name| match name {
+                "OPENCODE_API_KEY" => key.map(String::from),
+                "CLAUDE_BIN" => Some(claude.to_string()),
+                _ => None,
+            })
+        };
+        assert_ne!(with_go(None, "/x"), with_go(Some("k1"), "/x"));
+        assert_ne!(with_go(Some("k1"), "/x"), with_go(Some("k2"), "/x"), "OpenCode was asked about this very key");
         let with_agy = |agy: Option<&'static str>| {
             fingerprint(&move |name| match name {
                 "AGY_BIN" => agy.map(String::from),

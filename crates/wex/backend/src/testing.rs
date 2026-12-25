@@ -198,7 +198,7 @@ impl Backend for ScriptedCli {
     }
 
     fn supports_mcp(&self) -> bool {
-        self.attached.is_some() && matches!(self.provider, ProviderId::Claude | ProviderId::DeepSeek | ProviderId::Codex) || self.asks
+        self.attached.is_some() && matches!(self.provider, ProviderId::Claude | ProviderId::DeepSeek | ProviderId::OpenCodeGo | ProviderId::Codex) || self.asks
     }
 
     /// Like the real CLIs: Grok's headless CLI has no flag for extra folders.

@@ -313,7 +313,9 @@ exit); Alt-Enter or \\ then Enter adds a line; Enter while a turn runs queues th
 A provider is used only if it is installed and logged in (or has its key), is not
 cooling down after a usage limit, and its billing is allowed. When a turn hits a limit
 or fails, the next best model gets the same prompt; the failed attempt's output is
-never shown as an answer. Security work never goes to DeepSeek or Grok.
+never shown as an answer. Security work never goes to DeepSeek or Grok. Kael keeps it from
+OpenCode Go as far as it can tell from your words and Jev's judgment. It does not read
+answers, so when that matters: /providers opencode-go off (see OpenCode Go in the guide).
 
 ENVIRONMENT (each may also be a KEY=VALUE line in ~/.kael.env):
   TYPESAFE_API_KEY | JEV_API_KEY   the Jev key (optional: without one, local rules route)
@@ -328,6 +330,7 @@ ENVIRONMENT (each may also be a KEY=VALUE line in ~/.kael.env):
                              with it; default on: a background process keeps them going
   JEV_CHAINS                 JSON file replacing the model order per task type
   DEEPSEEK_API_KEY           enables DeepSeek (billed per token; used through the claude CLI)
+  OPENCODE_API_KEY           enables OpenCode's Go plan (used through the claude CLI)
   JEV_TIMEOUT_MS             longest wait for Jev before routing without it (default 3000)
   CODE_IDLE_TIMEOUT_SECS     stop a turn when the CLI prints nothing for this long (default 900)
   JEV_CODE_LOG               turn log file (default <state dir>/code-turns.jsonl)

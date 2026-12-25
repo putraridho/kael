@@ -99,6 +99,8 @@ pub const MIN_WIDTH: usize = 40;
 pub const MIN_HEIGHT: usize = 7;
 
 /// The 7 providers in balanced display order: top row of 4 (38 cols), bottom row of 3 (38 cols).
+/// OpenCode Go joins the bottom row only once it is ready ([`BootState::record`]): it is a plan
+/// most people don't have.
 const DISPLAY_PROVIDERS: [(ProviderId, &str); 7] = [
     (ProviderId::Claude, "claude"),
     (ProviderId::Codex, "codex"),
@@ -170,6 +172,9 @@ impl BootState {
     /// Record one provider's probe result as it streams in at elapsed time `at`.
     pub fn record(&mut self, avail: &Availability, at: Duration) {
         let status = ProbeStatus::from(avail.state);
+        if avail.provider == ProviderId::OpenCodeGo && status == ProbeStatus::Ready && self.providers.iter().all(|c| c.provider != avail.provider) {
+            self.providers.push(ProbeChip { provider: avail.provider, name: "opencode-go", status, plan: None, answered_at: None });
+        }
         if let Some(chip) = self.providers.iter_mut().find(|c| c.provider == avail.provider) {
             chip.status = status;
             chip.plan = avail.plan.clone();
@@ -222,7 +227,8 @@ pub fn screen(
         return vec![meter_row];
     }
 
-    if width >= FULL_MIN_WIDTH && height >= FULL_MIN_HEIGHT {
+    let chips_width = provider_matrix_rows(look, motion, since, state).iter().map(|row| display_width(row)).max().unwrap_or(0);
+    if width >= FULL_MIN_WIDTH.max(chips_width) && height >= FULL_MIN_HEIGHT {
         return full_screen(look, motion, version, since, state, width, meter_row);
     }
 
@@ -394,7 +400,7 @@ fn tagline_line(look: &Look, motion: Motion, since: Duration, state: &BootState,
     look.paint(role, TAGLINE)
 }
 
-/// Two balanced provider telemetry rows: first 4 chips on row 0, remaining 3 chips on row 1.
+/// Two balanced provider telemetry rows: first 4 chips on row 0, the others on row 1.
 fn provider_matrix_rows(look: &Look, motion: Motion, since: Duration, state: &BootState) -> [String; 2] {
     let split = state.providers.len().min(4);
     let top = join_chips(&state.providers[..split], 0, look, motion, since);
@@ -858,6 +864,21 @@ mod tests {
                 assert!(display_width(row) <= w, "row width > {w} for {w}x{h}: {row:?}");
             }
         }
+    }
+
+    #[test]
+    fn opencode_go_shows_only_when_it_is_ready() {
+        let mut state = mid_probe_state();
+        state.record(&avail(ProviderId::OpenCodeGo, State::NoKey), Duration::from_millis(430));
+        assert_eq!(state, mid_probe_state(), "without its key the screen is as before");
+        for _ in 0..2 {
+            state.record(&avail(ProviderId::OpenCodeGo, State::Ready), Duration::from_millis(440));
+        }
+        let rows = screen(&plain(), Motion::STILL, "1.66.2", Duration::from_millis(600), &state, 80, 24);
+        assert_eq!(rows[9].trim(), "· deepseek   ◌ oathbreaker   · nanogpt   ● opencode-go");
+        assert!(rows[11].contains("5/8"), "{}", rows[11]);
+        let narrow = screen(&plain(), Motion::STILL, "1.66.2", Duration::from_millis(600), &state, 48, 24);
+        assert_eq!(narrow.len(), 6, "too narrow for its row: the compact layout, not a clipped name");
     }
 
     #[test]

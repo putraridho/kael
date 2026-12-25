@@ -94,7 +94,7 @@ impl Repl {
         let prompt = compact_prompt(focus, &self.engine.sessions);
         self.tell_open_work();
         let end = {
-            let context = self.engine.summary_context();
+            let context = self.engine.summary_context(focus);
             run_turn(context.engine, &self.console, &prompt, io.interrupt).await
         };
         self.engine.set_open_work(None);
