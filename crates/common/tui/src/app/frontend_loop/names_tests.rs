@@ -1,6 +1,8 @@
 use super::*;
+use crate::app::frontend_loop::actions::carry_out;
 use crate::app::frontend_loop::beside::Beside;
 use crate::app::frontend_loop::turn::{start, Stops};
+use crate::app::screen_state::Action;
 use crate::command::parse;
 use crate::input::history::History;
 use crate::render::Style;
@@ -227,6 +229,35 @@ async fn a_name_typed_between_turns_wins_also_when_it_is_the_one_they_had() {
     assert!(beside.close(&mut repl));
     beside.take_names(&mut app, &mut repl);
     assert_eq!(repl.engine.sessions.name(), Some("my work"));
+}
+
+#[tokio::test]
+async fn a_rename_typed_after_a_command_that_leaves_the_chat_waits_for_the_next_one() {
+    let (mut r, mut app) = session("names-next", NAMES_IT).await;
+    let console = r.repl.console.clone();
+    let (stop, stops) = tokio::sync::mpsc::unbounded_channel();
+    let mut screen = screen(&mut app);
+    let mut now = |app: &mut App, beside: &mut Beside, line: &str| {
+        carry_out(vec![Action::RunNow(line.into())], app, &mut screen, &mut None, &stop, &mut None, beside, Style::off(), &console, None);
+    };
+    let mut beside = Beside::default();
+    beside.open(&mut r.repl, false);
+    now(&mut app, &mut beside, "/rename for this one");
+    assert!(app.after_stop.is_empty() && beside.is_setting(), "nothing leaves the chat");
+    all_ended(&mut beside, &mut app).await;
+    app.after_stop.extend(["/undo".into(), "/new".into()]);
+    for line in ["/rename", "/rename next", "/status"] {
+        now(&mut app, &mut beside, line);
+    }
+    assert_eq!(app.after_stop, ["/undo", "/new", "/rename", "/rename next"]);
+    app.after_stop.clear();
+    all_ended(&mut beside, &mut app).await;
+    assert!(beside.close(&mut r.repl));
+    let mut idle = Some((r.repl, Stops(stops)));
+    let line = start(&mut idle, &mut beside, "/new", Style::off(), &mut Screen::new(std::io::stdout(), false), &mut app).unwrap();
+    now(&mut app, &mut beside, "/rename");
+    assert_eq!(app.after_stop, ["/rename"]);
+    drop(line.await);
 }
 
 #[tokio::test]

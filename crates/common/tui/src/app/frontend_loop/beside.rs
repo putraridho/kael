@@ -204,6 +204,11 @@ impl Beside {
         self.copy.as_ref().is_some_and(|c| c.running.is_some())
     }
 
+    /// Whether the session works on something that may open another conversation.
+    pub(super) fn is_leaving(&self) -> bool {
+        self.copy.as_ref().is_some_and(|c| c.leaving)
+    }
+
     /// Whether the session is back but a command still sets something.
     pub(super) fn is_open(&self) -> bool {
         self.copy.is_some()
