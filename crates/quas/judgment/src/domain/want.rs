@@ -44,9 +44,19 @@ pub struct Decision {
 pub struct CodeWant {
     pub tier: usize,
     pub confident: bool,
+    /// It is security work, and not only hard.
+    pub security: bool,
     pub reason: String,
     /// Jev's raw signals for the usage log (null when Jev wasn't asked).
     pub signals: JevSignals,
+}
+
+impl CodeWant {
+    /// The judgment of a turn that Jev was not asked about, `why`: the words of `request` say
+    /// whether it is security work, and nothing says how hard it is.
+    pub fn unasked(tier: usize, why: &str, request: &str) -> Self {
+        Self { tier, confident: false, security: super::local_judge::is_security_work(request), reason: why.to_string(), signals: JevSignals::default() }
+    }
 }
 
 /// Jev's reading of one turn for provider routing (see [`Router::provider_want`]).
@@ -99,6 +109,13 @@ pub fn worker_alias(tier: usize, signals: &JevSignals, cheap: Option<f64>, allow
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_words_of_a_turn_nobody_judged_say_whether_it_is_security_work() {
+        for (request, security) in [("rotate the leaked password", true), ("add a login page with a session cookie", true), ("rewrite the parser", false)] {
+            assert_eq!(CodeWant::unasked(1, "jev not asked (privacy policy)", request).security, security, "{request}");
+        }
+    }
 
     #[test]
     fn workers_follow_the_planner_haiku_only_for_read_only_lookups_when_enabled() {

@@ -115,7 +115,7 @@ impl Repl {
             Command::Init(cmd) => return self.init(cmd, io).await,
             Command::Review(focus) => {
                 let prompt = session_cmds::review_prompt(focus.as_deref());
-                return self.canned(&prompt, "/review", Some(kael_approval::domain::mode::Mode::Plan), io).await;
+                return self.canned(&prompt, &session_cmds::review_words(focus.as_deref()), "/review", Some(kael_approval::domain::mode::Mode::Plan), io).await;
             }
             Command::Config => self.page_out(&self.config_text()),
             Command::Agents(worker) => {

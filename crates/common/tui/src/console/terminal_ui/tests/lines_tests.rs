@@ -18,3 +18,9 @@ fn gutter_is_off_unless_asked_for() {
     assert!(!gutter_setting(Some("0")));
     assert!(gutter_setting(Some("1")));
 }
+
+#[test]
+fn what_go_is_told_of_security_work_is_no_failure() {
+    let line = note_line("[opencode-go] gets what was said and done before, and that has security work in it", Style::off());
+    assert_eq!(line, format!("  {} opencode-go gets what was said and done before, and that has security work in it", crate::render::Notice::NeedsYou.paint(Style::off())));
+}

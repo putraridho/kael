@@ -19,7 +19,7 @@ pub fn discover(dir: &Path) -> Vec<McpAccess> {
 /// The providers that read what `provider` has in its settings.
 fn readers(provider: Provider) -> &'static [ProviderId] {
     match provider {
-        Provider::Claude => &[ProviderId::Claude, ProviderId::DeepSeek],
+        Provider::Claude => &[ProviderId::Claude, ProviderId::DeepSeek, ProviderId::OpenCodeGo],
         Provider::Codex => &[ProviderId::Codex],
         Provider::Antigravity => &[ProviderId::Gemini],
         Provider::Grok => &[ProviderId::Grok],
@@ -66,7 +66,7 @@ mod tests {
             listed("off", Place::Everywhere, vec![held(Provider::Grok, McpHealth::Disabled, None)]),
         ]);
         let expect = [
-            ("linear", vec![ProviderId::Claude, ProviderId::DeepSeek, ProviderId::Grok]),
+            ("linear", vec![ProviderId::Claude, ProviderId::DeepSeek, ProviderId::OpenCodeGo, ProviderId::Grok]),
             ("both", vec![ProviderId::Codex, ProviderId::Gemini]),
             ("docs", vec![ProviderId::Grok]),
         ];

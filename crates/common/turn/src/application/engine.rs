@@ -256,6 +256,10 @@ pub struct Engine {
     surface: kael_shared::domain::audit::Surface,
     /// Where a running turn hears of settings the person changed meanwhile.
     feed: Option<settings::Feed>,
+    /// What the person wrote of the next message, when Kael wrote a part of it ([`Engine::judge_by`]).
+    own_words: Option<String>,
+    /// What the turn in progress is asked, for what must not go to every provider.
+    work: TurnWork,
     /// What the running turn did so far, shared with the copies that answer commands meanwhile.
     so_far: beside::SoFar,
     /// This engine is such a copy: it runs no turn and never saves the conversation.
@@ -265,6 +269,21 @@ pub struct Engine {
     /// The plan as each turn since the checkpoints began found it, with the logged turn it
     /// started at.
     plan_starts: Vec<(usize, Option<kael_session::domain::work_plan::WorkPlan>)>,
+}
+
+/// What a request for a summary asks for: its history is no request.
+const SUMMARY_WORDS: &str = "Summarise our conversation so far.";
+
+/// What a turn is asked.
+#[derive(Clone, Default)]
+struct TurnWork {
+    /// The person's own words, and a plan's build by its steps.
+    text: String,
+    /// How [`TurnWork::text`] was judged by itself, when only what Kael wrote around it made the
+    /// message security work.
+    alone: Option<std::sync::Arc<super::judged::Judged>>,
+    /// What the person typed while it ran, as far as a model took it.
+    typed: Vec<String>,
 }
 
 pub struct SummaryContext<'a> {
@@ -284,7 +303,7 @@ pub struct SummaryContext<'a> {
 
 impl Drop for SummaryContext<'_> {
     fn drop(&mut self) {
-        self.engine.sessions = std::mem::take(&mut self.sessions);
+        self.engine.sessions = std::mem::take(&mut self.sessions).with_security_of(&self.engine.sessions);
         self.engine.routing = std::mem::take(&mut self.routing);
         self.engine.sticky = std::mem::take(&mut self.sticky);
         self.engine.previous = self.previous.take();
@@ -296,16 +315,20 @@ impl Drop for SummaryContext<'_> {
         self.engine.track_changes = self.track_changes;
         self.engine.folders_told = std::mem::take(&mut self.folders_told);
         self.engine.settings_told = std::mem::take(&mut self.settings_told);
+        self.engine.own_words = None;
     }
 }
 
 impl Engine {
     /// Borrow a fresh, read-only CLI context without changing the saved conversation,
     /// even if the summary fails or its future is dropped. Usage is still metered.
-    pub fn summary_context(&mut self) -> SummaryContext<'_> {
+    /// `focus` is what the person wants kept.
+    pub fn summary_context(&mut self, focus: Option<&str>) -> SummaryContext<'_> {
         self.lend_mode(Mode::Plan);
+        self.judge_by(&format!("{SUMMARY_WORDS} {}", focus.unwrap_or_default()));
+        let known = Sessions::default().with_security_of(&self.sessions);
         SummaryContext {
-            sessions: std::mem::take(&mut self.sessions),
+            sessions: std::mem::replace(&mut self.sessions, known),
             routing: std::mem::take(&mut self.routing),
             sticky: std::mem::take(&mut self.sticky),
             previous: self.previous.take(),
@@ -318,5 +341,11 @@ impl Engine {
             track_changes: std::mem::replace(&mut self.track_changes, false),
             engine: self,
         }
+    }
+
+    /// Of the next message, only `words` are the person's: the rest is Kael's own (project notes, a
+    /// summary, a command's instructions), and does not by itself keep a provider out of the turn.
+    pub fn judge_by(&mut self, words: &str) {
+        self.own_words = Some(words.to_string());
     }
 }

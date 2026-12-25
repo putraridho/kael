@@ -158,6 +158,7 @@ impl Scout<'_> {
         let mut copy = engine.stand_in();
         let (tools, said) = self.so_far.attempt();
         copy.record_moved(self.asked.prompt, &self.chosen, &tools, Default::default(), &said);
+        copy.work.typed.extend(self.so_far.taken());
         copy
     }
 

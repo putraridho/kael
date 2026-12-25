@@ -7,6 +7,8 @@ use kael_backend::ProviderId;
 fn model_pins() {
     assert_eq!(parse("/model"), Command::ShowModel);
     assert_eq!(parse("/model auto"), Command::SetPin(Pin::Auto));
+    assert_eq!(parse("/model opencode go"), Command::SetPin(Pin::Provider(ProviderId::OpenCodeGo)));
+    assert_eq!(parse("/model opencode go:glm-5.4"), Command::SetPin(Pin::Model(ProviderId::OpenCodeGo, "glm-5.4".into())));
     assert_eq!(parse("/model codex"), Command::SetPin(Pin::Provider(ProviderId::Codex)));
     assert_eq!(
         parse("/model sonnet"),

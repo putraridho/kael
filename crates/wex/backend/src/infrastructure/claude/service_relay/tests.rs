@@ -20,7 +20,7 @@ async fn service(answer: impl Fn() -> Response + Clone + Send + Sync + 'static) 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = format!("http://{}/anthropic", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await });
-    (Service { address, key: "the-services-key".into() }, seen)
+    (Service { address, key: "the-services-key".into(), app: None }, seen)
 }
 
 fn ok() -> Response {
@@ -217,7 +217,7 @@ async fn an_answer_comes_back_while_it_is_written() {
         wanted.recv().await;
         socket.write_all(b"6\r\nsecond\r\n0\r\n\r\n").await.unwrap();
     });
-    let door = open(Service { address, key: "k".into() }, Network::default()).unwrap();
+    let door = open(Service { address, key: "k".into(), app: None }, Network::default()).unwrap();
     let mut answer = message(&door).header("x-api-key", &door.token).send().await.unwrap();
     assert_eq!(answer.headers()["content-type"], "text/event-stream");
     let first = tokio::time::timeout(Duration::from_secs(20), answer.chunk()).await.expect("the first half does not wait for the second");
@@ -229,7 +229,7 @@ async fn an_answer_comes_back_while_it_is_written() {
 #[tokio::test]
 async fn a_service_that_cannot_be_reached_says_why_without_its_address() {
     let nobody = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
-    let door = open(Service { address: format!("http://{nobody}/secret-path"), key: "the-services-key".into() }, Network::default()).unwrap();
+    let door = open(Service { address: format!("http://{nobody}/secret-path"), key: "the-services-key".into(), app: None }, Network::default()).unwrap();
     let (status, why) = reason(message(&door).header("x-api-key", &door.token).send().await.unwrap()).await;
     assert!(status == 502 && why.starts_with(UNREACHED) && why.len() > 40, "{status} {why}");
     assert!(!why.contains("secret-path") && !why.contains("the-services-key"), "{why}");
@@ -237,10 +237,11 @@ async fn a_service_that_cannot_be_reached_says_why_without_its_address() {
 
 #[test]
 fn only_claude_codes_version_goes_along() {
-    assert_eq!(program("claude-cli/2.1.358 (external, claude-desktop, client-app/our-app)"), "claude-cli/2.1.358 (external, sdk-cli)");
-    assert_eq!(program("claude-cli/2.1me@example.com"), "claude-cli/2.1 (external, sdk-cli)");
+    assert_eq!(program("claude-cli/2.1.358 (external, claude-desktop, client-app/our-app)", None), "claude-cli/2.1.358 (external, sdk-cli)");
+    assert_eq!(program("claude-cli/2.1me@example.com", None), "claude-cli/2.1 (external, sdk-cli)");
+    assert_eq!(program("claude-cli/2.1.358 (external, sdk-cli)", Some("kael/1.0")), "claude-cli/2.1.358 (external, sdk-cli, client-app/kael/1.0)");
     for other in ["", "me@example.com", "claude-cli/me"] {
-        assert_eq!(program(other), "kael");
+        assert_eq!(program(other, None), "kael");
     }
 }
 
@@ -276,7 +277,7 @@ fn exceptions_from_a_proxy_are_put_as_the_client_knows_them() {
 /// `lasts` keeps `claude` from trying for minutes what cannot work.
 #[tokio::test]
 async fn a_connection_that_cannot_work_is_not_tried_again() {
-    let service = Service { address: "https://service.example".into(), key: "k".into() };
+    let service = Service { address: "https://service.example".into(), key: "k".into(), app: None };
     let socks = Network { proxy: Some("socks5://127.0.0.1:1".into()), ..Network::default() };
     let door = open(service, socks).unwrap();
     let (status, why) = reason(message(&door).header("x-api-key", &door.token).send().await.unwrap()).await;
@@ -289,11 +290,25 @@ async fn the_persons_proxy_is_used_but_for_the_hosts_they_except() {
     let (proxy, seen) = service(ok).await;
     let proxy = proxy.address.trim_end_matches("/anthropic").to_string();
     let network = |not_by_proxy: &str| Network { proxy: Some(proxy.clone()), not_by_proxy: not_by_proxy.into(), extra_certificates: Some("/no/such/file".into()) };
-    let far = Service { address: "http://service.invalid".into(), key: "k".into() };
+    let far = Service { address: "http://service.invalid".into(), key: "k".into(), app: None };
     let door = open(far.clone(), network("other.example")).unwrap();
     assert_eq!(message(&door).header("x-api-key", &door.token).send().await.unwrap().status().as_u16(), 200);
     assert_eq!(seen.lock().unwrap()[0].1, "http://service.invalid/v1/messages");
     let door = open(far, network("service.invalid,other.example")).unwrap();
     assert_eq!(message(&door).header("x-api-key", &door.token).send().await.unwrap().status().as_u16(), 502, "straight to a host that is not there");
     assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+/// OpenCode's docs ask clients of Go for a stable id of each conversation, and know this header.
+#[tokio::test]
+async fn only_a_service_that_asks_who_calls_is_told_which_conversation_it_is() {
+    for (app, want) in [(Some("kael/1".to_string()), Some("c-1")), (None, None)] {
+        let (service, seen) = service(ok).await;
+        let door = open(Service { app, ..service }, Network::default()).unwrap();
+        message(&door).header("x-api-key", &door.token).header("x-claude-code-session-id", "c-1").header("user-agent", "claude-cli/2.1.358").send().await.unwrap();
+        let seen = seen.lock().unwrap();
+        let header = |name: &str| seen[0].2.get(name).and_then(|v| v.to_str().ok());
+        assert_eq!(header("x-claude-code-session-id"), want);
+        assert_eq!(header("user-agent").is_some_and(|agent| agent.contains("client-app/kael/1")), want.is_some());
+    }
 }

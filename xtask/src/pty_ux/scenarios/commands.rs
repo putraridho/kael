@@ -28,6 +28,8 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(persistent_starts_off_and_turns_on_for_the_session),
     scenario!(model_switches_reach_the_next_turn_even_after_a_backend_rerouted_one),
     scenario!(a_message_steers_routing_for_one_turn_or_for_the_session),
+    scenario!(go_turns_carry_only_the_plans_key_and_nothing_shows_without_it),
+    scenario!(security_work_stays_away_from_the_go_plan_and_a_pin_is_told_what_goes_along),
     scenario!(a_message_that_asks_for_uncensored_goes_to_the_picked_host),
 ];
 
@@ -953,6 +955,74 @@ fn claude_env(w: &World) -> R<(String, String)> {
     Ok((lines.next().unwrap_or_default().to_string(), lines.next().unwrap_or_default().to_string()))
 }
 
+fn security_work_stays_away_from_the_go_plan_and_a_pin_is_told_what_goes_along(w: &World) -> R {
+    let shell = [("OPENCODE_API_KEY", Some("oc_sk_fake")), ("HTTPS_PROXY", Some("http://127.0.0.1:9"))];
+    let mut p = Pty::start(w, &[&w.repo], "opencode-go-security", Some(w.env(&shell)), 110, 40)?;
+    prompt_ready(&mut p, 15)?;
+    p.send("/model opencode go\r")?;
+    p.expect("opencode-go", 10, "the pin, written as two words")?;
+    wait_prompt(&mut p, 10, "the prompt")?;
+    p.send("close the modal when I press escape\r")?;
+    p.expect("\"escape\" in your message reads as security work", 20, "why the pin can't take it")?;
+    p.expect("say it another way", 5, "what helps")?;
+    wait_prompt(&mut p, 10, "the prompt")?;
+    p.send("/project note run the audit before a release\r")?;
+    wait_prompt(&mut p, 10, "the prompt")?;
+    for message in ["explain the parser", "/review", "/compact", "explain the printer"] {
+        let got = turn_on(&mut p, w, message, "args.txt", ANSWER)?;
+        if !got.is_some_and(|model| kael_catalog::domain::opencode_go::MODELS.iter().any(|m| m.id == model)) {
+            fail!("{message}: only Kael's own words are of security, so the pin takes it:\n{}", p.tail());
+        }
+    }
+    p.send("/model claude\r")?;
+    wait_prompt(&mut p, 10, "the prompt")?;
+    turn_on(&mut p, w, "look for vulnerabilities in the parser", "args.txt", ANSWER)?;
+    p.send("/model opencode-go:glm-5.4\r")?;
+    wait_prompt(&mut p, 10, "the prompt")?;
+    let got = turn_on(&mut p, w, "fix the first two", "args.txt", ANSWER)?;
+    if got.as_deref() != Some("glm-5.4") {
+        fail!("the pin should get the turn, claude got {got:?}:\n{}", p.tail());
+    }
+    p.expect("◆ opencode-go gets what was said and done before", 5, "what goes along is said, not as a failure")?;
+    quit_with_ctrl_d(&mut p)
+}
+
+fn go_turns_carry_only_the_plans_key_and_nothing_shows_without_it(w: &World) -> R {
+    // The proxy that is not there keeps the plan's model list from being asked of the real one.
+    let shell = [("OPENCODE_API_KEY", Some("oc_sk_fake")), ("ANTHROPIC_API_KEY", Some("sk-ant-mine")), ("HTTPS_PROXY", Some("http://127.0.0.1:9"))];
+    let mut p = Pty::start(w, &[&w.repo], "opencode-go-1", Some(w.env(&shell)), 100, 30)?;
+    prompt_ready(&mut p, 15)?;
+    p.send("/model opencode-go:glm-5.4\r")?;
+    p.expect("glm-5.4", 10, "/model pins a model of the plan")?;
+    wait_prompt(&mut p, 10, "the prompt")?;
+    let got = turn_on(&mut p, w, "explain the parser", "args.txt", ANSWER)?;
+    if got.as_deref() != Some("glm-5.4") {
+        fail!("the pinned Go model should run, claude got {got:?}:\n{}", p.tail());
+    }
+    let (url, key) = claude_env(w)?;
+    if !url.starts_with("http://127.0.0.1:") || !key.starts_with("kael-") {
+        fail!("claude should be given Kael's own address and a key for one turn, it got {url:?} with {key:?}");
+    }
+    let given = read(&path_in(&w.pids, "claude-env.txt"))?;
+    if ["sk-ant-mine", "oc_sk_fake"].iter().any(|key| given.contains(key)) {
+        fail!("neither the shell's own Anthropic key nor the plan's reaches claude");
+    }
+    p.send("/providers\r")?;
+    p.expect("opencode-go", 10, "/providers has a row for the plan")?;
+    wait_prompt(&mut p, 10, "the prompt")?;
+    p.send("/model auto\r")?;
+    wait_prompt(&mut p, 10, "the prompt")?;
+    quit_with_ctrl_d(&mut p)?;
+    drop(p);
+    let mut q = Pty::start(w, &[&w.repo], "opencode-go-2", Some(w.env(&[("OPENCODE_API_KEY", None)])), 100, 30)?;
+    prompt_ready(&mut q, 15)?;
+    let got = turn_on(&mut q, w, "explain the printer", "args.txt", ANSWER)?;
+    if got.as_deref().is_some_and(|model| kael_catalog::domain::opencode_go::MODELS.iter().any(|m| m.id == model)) {
+        fail!("without the key no turn goes to the plan, claude got {got:?}");
+    }
+    quit_with_ctrl_d(&mut q)
+}
+
 fn a_message_that_asks_for_uncensored_goes_to_the_picked_host(w: &World) -> R {
     const PICK: &str = "nanogpt/z-ai/glm-5.3-uncensored";
     let keys = [("NANOGPT_API_KEY", Some("sk-fake-nano")), ("OATHBREAKER_API_KEY", Some("sk-fake-oath")), ("DEEPSEEK_API_KEY", Some("sk-fake-deep"))];
@@ -976,7 +1046,7 @@ fn a_message_that_asks_for_uncensored_goes_to_the_picked_host(w: &World) -> R {
     p.expect("✓ new session", 10, "a fresh session, so routing is not held by the last turn")?;
     wait_prompt(&mut p, 5, "the prompt")?;
     let got = turn_on(&mut p, w, "explain the parser", "args.txt", ANSWER)?;
-    if got.as_deref() == Some("z-ai/glm-5.3-uncensored") || claude_env(w)?.0 == "https://api.nano-gpt.com/api" {
+    if got.as_deref() == Some("z-ai/glm-5.3-uncensored") || claude_env(w)?.1.starts_with("kael-") {
         fail!("a message that does not ask routes as usual, where measured models come first, claude got {got:?}");
     }
     p.send("/uncensored on\r")?;

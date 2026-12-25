@@ -10,6 +10,7 @@ use kael_shared::ProviderId::{Claude, Codex, DeepSeek, Gemini, Grok};
 mod evidence;
 mod evidence_rules;
 mod holding;
+mod opencode_go;
 mod pins;
 mod rules;
 mod properties;

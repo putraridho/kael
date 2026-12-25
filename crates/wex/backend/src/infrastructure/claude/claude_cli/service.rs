@@ -1,4 +1,4 @@
-//! What a turn that runs for another service (DeepSeek, NanoGPT, Oathbreaker) changes in the
+//! What a turn that runs for another service (DeepSeek, OpenCode Go, NanoGPT, Oathbreaker) changes in the
 //! `claude` command line. The CLI gets neither the service's address nor its key but Kael's relay
 //! ([`crate::infrastructure::claude::service_relay`]), where a login or key of the person's ends.
 //! Every provider but Claude is such a service, so a new one is covered without a word here.
@@ -16,6 +16,9 @@ use kael_shared::infrastructure::service_turn::{claude_elsewhere, mark, CLAUDE_E
 
 const ADDRESS: &str = "ANTHROPIC_BASE_URL";
 const KEYS: [&str; 2] = ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"];
+/// How Kael names itself to a service that asks for it. The relay does, so `claude` gets it as little
+/// as the key.
+const APP: &str = "CLAUDE_AGENT_SDK_CLIENT_APP";
 
 /// What Claude Code would read from the person's shell or settings and use in place of the relay (a
 /// cloud, a gateway, a socket, the saved Claude login), or write into the request (who they are,
@@ -142,7 +145,7 @@ pub(super) fn point_at(cmd: &mut Command, env: &[(String, String)], settings: &S
         cmd.env_remove(name);
     }
     let value = |name: &str| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
-    let service = Service { address: value(ADDRESS).unwrap_or_else(|| NOWHERE_URL.to_string()), key: value(KEYS[0]).unwrap_or_default() };
+    let service = Service { address: value(ADDRESS).unwrap_or_else(|| NOWHERE_URL.to_string()), key: value(KEYS[0]).unwrap_or_default(), app: value(APP) };
     let network = network(settings, shell);
     let hosts = with_the_relay(&network.not_by_proxy);
     let door = match settings.against_the_relay(&network) {
@@ -150,7 +153,7 @@ pub(super) fn point_at(cmd: &mut Command, env: &[(String, String)], settings: &S
         None => open(service, network),
     };
     let (address, token) = door.as_ref().map_or((NOWHERE_URL, "no-key"), |door| (&door.address, &door.token));
-    let others = env.iter().filter(|(name, _)| name != ADDRESS && !KEYS.contains(&name.as_str()));
+    let others = env.iter().filter(|(name, _)| ![ADDRESS, APP].contains(&name.as_str()) && !KEYS.contains(&name.as_str()));
     cmd.env(ADDRESS, address).envs(KEYS.map(|name| (name, token))).envs(others.clone().map(|(k, v)| (k, v)));
     let set = [ADDRESS].into_iter().chain(KEYS).chain(others.map(|(name, _)| name.as_str()));
     cmd.env(TURN_VAR, mark(address, set.chain(KEPT_OUT.iter().copied())));
@@ -200,11 +203,15 @@ fn with_the_relay(hosts: &str) -> String {
 }
 
 /// `value` (the turn's `--settings`) with what keeps the person's settings from pointing the turn
-/// elsewhere, or from adding a login, a key or who they are. `address` is the relay's.
-pub(super) fn kept_out(value: Option<String>, address: &str, settings: &Settings, shell: &dyn Fn(&str) -> Option<String>) -> String {
+/// elsewhere, or from adding a login, a key or who they are. `address` is the relay's. `env` is what
+/// names the service: its models count more than those of the settings, which it may not have.
+pub(super) fn kept_out(value: Option<String>, address: &str, settings: &Settings, env: &[(String, String)], shell: &dyn Fn(&str) -> Option<String>) -> String {
     let mut value: Value = value.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_else(|| serde_json::json!({}));
     value["env"] = KEPT_OUT.iter().map(|name| (name.to_string(), Value::from(""))).collect();
     value["env"][ADDRESS] = address.into();
+    for (name, model) in env.iter().filter(|(name, _)| name.ends_with("_MODEL")) {
+        value["env"][name] = model.as_str().into();
+    }
     for name in NOT_BY_PROXY {
         value["env"][name] = with_the_relay(&network(settings, shell).not_by_proxy).into();
     }

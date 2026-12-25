@@ -24,6 +24,8 @@ struct Written {
     tools: Vec<String>,
     said: Vec<String>,
     saying: String,
+    /// The messages it took that the person typed meanwhile.
+    took: Vec<String>,
 }
 
 /// What the running turn did so far; nothing while none runs.
@@ -77,6 +79,15 @@ impl SoFar {
         let mut written = self.attempt.lock().unwrap_or_else(PoisonError::into_inner);
         written.said.push(text.trim().to_string());
         written.saying.clear();
+    }
+
+    /// A message the person typed meanwhile, which the attempt took.
+    pub(super) fn took(&self, text: &str) {
+        self.attempt.lock().unwrap_or_else(PoisonError::into_inner).took.push(text.to_string());
+    }
+
+    pub(super) fn taken(&self) -> Vec<String> {
+        self.attempt.lock().unwrap_or_else(PoisonError::into_inner).took.clone()
     }
 
     /// The next bit of a text that streams; [`SoFar::said`] follows once it is whole.
@@ -207,6 +218,8 @@ impl Engine {
             trial_coin: self.trial_coin.clone(),
             turn_trial: self.turn_trial,
             turn_route: None,
+            own_words: None,
+            work: self.work.clone(),
             surface: self.surface,
             feed: None,
             so_far: self.so_far.clone(),

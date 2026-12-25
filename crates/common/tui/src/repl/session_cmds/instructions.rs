@@ -124,7 +124,8 @@ impl Repl {
                     let wrote = scaffold_checks(self.engine.dir());
                     self.console.out(&format!("  {}", self.out_style().dim(&wrote)));
                 }
-                return self.canned(&prompt(found.as_deref()), "/init", None, io).await;
+                let prompt = prompt(found.as_deref());
+                return self.canned(&prompt, &prompt, "/init", None, io).await;
             }
         }
         Flow::Continue

@@ -12,7 +12,7 @@ mod usable;
 use kael_backend::ProviderId;
 use kael_catalog::domain::model_table as catalog;
 use crate::domain::availability::{Availability, State};
-use ProviderId::{Claude, Codex, DeepSeek, Gemini};
+use ProviderId::{Claude, Codex, DeepSeek, Gemini, OpenCodeGo};
 
 use super::Runtime;
 

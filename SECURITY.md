@@ -28,16 +28,19 @@ Two things matter enough to state plainly, because they change how you can trust
   checks that the other CLIs' login files exist, and reads the CLIs' MCP config files to list
   your MCP servers. `kael-claude` runs a local gateway that relays Claude Code's own requests,
   including its login headers, to the Anthropic API, as Claude Code itself would. When Kael runs
-  another service (DeepSeek, NanoGPT, Oathbreaker) through Claude Code, it relays the requests on
+  another service (DeepSeek, OpenCode Go, NanoGPT, Oathbreaker) through Claude Code, it relays the requests on
   this computer and stops your Claude login there; for that it reads Claude Code's settings files
   (yours and your company's). Keys you give Kael live only in `~/.kael.env` (or your shell).
 - **There is no telemetry.** No analytics or crash reporting phones home. Besides the provider CLI
   a turn is routed to, the network calls are: the optional judgment service (`api.typesafe.ai`),
   only when `JEV_API_KEY` or `TYPESAFE_API_KEY` is set; an update check at most once a day
-  (`KAEL_UPDATE_CHECK=off`); the DeepSeek balance, only if `DEEPSEEK_API_KEY` is set; and the
-  skill registry (skills.sh, and GitHub for a skill's text), only when you look for one in `/skill`. See the README's "Data flow & privacy" section.
+  (`KAEL_UPDATE_CHECK=off`); the balance of DeepSeek, Oathbreaker and NanoGPT, each only if its
+  key is set; NanoGPT's model list, when you open the uncensored models; OpenCode (`opencode.ai`),
+  only if `OPENCODE_API_KEY` is set, for the models of its Go plan (asked without the key), whether
+  the key has the plan, and when a limit ends; and the skill registry (skills.sh, and GitHub for a
+  skill's text), only when you look for one in `/skill`. See the README's "Data flow & privacy" section.
 
 ## Scope
 
 Report vulnerabilities in Kael itself here. A vulnerability in a provider CLI (Claude Code,
-Codex, Antigravity, Grok, DeepSeek) or in the Jev judgment service belongs with that vendor.
+Codex, Antigravity, Grok, DeepSeek), in OpenCode or in the Jev judgment service belongs with that vendor.

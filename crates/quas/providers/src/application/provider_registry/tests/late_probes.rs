@@ -178,8 +178,8 @@ use crate::application::provider_registry::{LateMerge, LateProbes};
         let mut live_seen = Vec::new();
         let (rt, src) = Runtime::start_cached_with_progress(None, live_host, |a| live_seen.push(a.provider)).await;
         assert_eq!(src, ProbeSource::Live);
-        assert_eq!(live_seen.len(), 7, "all 7 providers streamed live: {live_seen:?}");
-        assert_eq!(rt.avail.len(), 7);
+        assert_eq!(live_seen.len(), 8, "all 8 providers streamed live: {live_seen:?}");
+        assert_eq!(rt.avail.len(), 8);
         assert_eq!(rt.avail[0].provider, ProviderId::Claude, "canonical order preserved");
 
         let cached_host = std::sync::Arc::new(FakeProbeHost { cached: Some(rt.avail.clone()) });

@@ -14,6 +14,9 @@
 //! where the CLI itself denies what is not allowed.
 
 
+use std::future::Future;
+use std::pin::Pin;
+
 use serde_json::{json, Value};
 use tokio::process::Command;
 
@@ -70,6 +73,9 @@ const THINKING_ENV: &str = "MAX_THINKING_TOKENS";
 /// hosts): the id to pass with `--model` and the environment that points at the API.
 pub type Route = fn(&str) -> (String, Vec<(String, String)>);
 
+/// Asks a provider's own service about a failed turn (see [`Backend::settle_error`]).
+pub type Settle = fn(TurnError) -> Pin<Box<dyn Future<Output = TurnError> + Send>>;
+
 pub struct ClaudeBackend {
     pub bin: String,
     pub provider: ProviderId,
@@ -80,6 +86,7 @@ pub struct ClaudeBackend {
     /// Set for a profile whose API depends on the turn's model; then [`ClaudeBackend::env`]
     /// is not used.
     route: Option<Route>,
+    settle: Option<Settle>,
     pub allowed_tools: Option<String>,
     /// The built-in tools offered to the model (`--tools`), from `CODE_CLAUDE_TOOLS`.
     pub builtin_tools: builtin_tools::BuiltinTools,
@@ -102,8 +109,7 @@ pub struct ClaudeBackend {
     streaming: bool,
     /// Ask for a summary of the model's thinking (see [`command::settings_arg`]).
     show_thinking: bool,
-    /// The effort of later turns. Claude itself takes it as `--effort`; the other providers
-    /// that run through this CLI get a thinking budget in the environment instead.
+    /// The effort of later turns (see [`Backend::set_effort`]).
     effort: Option<crate::Effort>,
     /// Protocol replies queued while parsing stdout (e.g. errors for unknown `control_request` subtypes).
     outbound: std::sync::Mutex<Vec<String>>,
@@ -126,6 +132,7 @@ impl ClaudeBackend {
             provider,
             env,
             route: None,
+            settle: None,
             allowed_tools: kael_shared::infrastructure::env_file::lookup("CODE_ALLOWED_TOOLS"),
             builtin_tools: builtin_tools::BuiltinTools::from_setting(kael_shared::infrastructure::env_file::lookup(builtin_tools::SETTING).as_deref()),
             mcp: Vec::new(),
@@ -144,6 +151,12 @@ impl ClaudeBackend {
     /// The same CLI for a provider whose API comes with each turn's model (see [`Route`]).
     pub fn with_route(provider: ProviderId, route: Route) -> Self {
         Self { route: Some(route), ..Self::with_profile(provider, Vec::new()) }
+    }
+
+    /// Have `settle` look at each failed turn.
+    pub fn settling_errors(mut self, settle: Settle) -> Self {
+        self.settle = Some(settle);
+        self
     }
 
     /// For a `kael` session: the CLI asks the host before a tool that needs approval
@@ -267,8 +280,9 @@ impl Backend for ClaudeBackend {
         self.mcp.push(mcp.clone());
     }
 
-    /// Claude Code takes `--effort <level>` (checked against its `--help`); the providers that
-    /// borrow its CLI have no such level and read `MAX_THINKING_TOKENS` instead.
+    /// Claude Code takes `--effort <level>` (checked against its `--help`), and so does OpenCode Go;
+    /// the other providers that borrow its CLI have no such level. All of them get
+    /// `MAX_THINKING_TOKENS`: newer versions of the CLI no longer read it for a model they don't know.
     fn set_effort(&mut self, effort: crate::Effort) {
         self.effort = Some(effort);
         self.env.retain(|(k, _)| k != THINKING_ENV);
@@ -341,6 +355,13 @@ impl Backend for ClaudeBackend {
 
     fn cleanup(&self) {
         *self.door.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
+    fn settle_error<'a>(&'a self, error: TurnError) -> Pin<Box<dyn Future<Output = TurnError> + Send + 'a>> {
+        match self.settle {
+            Some(settle) => settle(error),
+            None => Box::pin(std::future::ready(error)),
+        }
     }
 
     fn classify_error(&self, message: &str) -> ErrorKind {

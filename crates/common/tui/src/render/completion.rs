@@ -271,7 +271,7 @@ mod tests {
         assert_eq!(replacements("/provider "), vec!["auto", "off"]);
         assert_eq!(replacements("/provider o"), vec!["off"]);
         assert_eq!(replacements("/providers r"), vec!["refresh"]);
-        assert_eq!(replacements("/providers "), vec!["refresh", "probe", "claude", "deepseek", "codex", "antigravity", "grok", "oathbreaker", "nanogpt"]);
+        assert_eq!(replacements("/providers "), vec!["refresh", "probe", "claude", "deepseek", "codex", "antigravity", "grok", "opencode-go", "oathbreaker", "nanogpt"]);
         assert_eq!(replacements("/providers co"), vec!["codex"]);
         assert_eq!(replacements("/diff "), vec!["src/a.rs", "src/b.rs", "README.md"]);
         assert_eq!(replacements("/diff src/b"), vec!["src/b.rs"]);
