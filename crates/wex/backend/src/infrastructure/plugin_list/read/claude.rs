@@ -1,13 +1,15 @@
 //! Reading the plugins of Claude Code.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use serde_json::Value;
 
 use super::super::asked::{id_in_skills, is_plugin, Allowed, Claudes};
 use super::super::market::{as_installed, Told};
 use super::super::{Files, Listed, State, Waits};
-use super::{if_on, market, named, Entry, Fate, Found, Held, Of, Reading, Stands, MOST};
+use super::{if_on, market, named, Entry, Fate, Found, Of, Reading, Stands, MOST};
 use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::mcp_project_servers::{folders_of_the_repository, real_dir};
 use kael_shared::infrastructure::project_folders::in_main_repository;
@@ -52,6 +54,20 @@ fn counting<'a>(installs: &'a Value, dir: &Path) -> Vec<&'a Value> {
     let (projects, everywhere): (Vec<_>, Vec<_>) = installs.as_array().into_iter().flatten().partition(|install| install["projectPath"].is_string());
     let nearest = projects.into_iter().filter_map(|install| Some((far(install)?, install))).min_by_key(|(far, _)| *far).map(|(_, install)| install);
     installs.as_array().into_iter().flatten().filter(|install| everywhere.contains(install) || nearest == Some(*install)).collect()
+}
+
+/// How the plugin `id` stands because of those that it needs; `None` when they are all on. `has` are
+/// the ids of those that are on and of those that are installed, and `names` their names.
+fn by_its_needs(id: &str, needs: &[(String, bool)], has: &[BTreeSet<String>; 2], names: &[BTreeSet<String>; 2]) -> Option<State> {
+    const MOST_NAMED: usize = 5;
+    let market = market(id).unwrap_or_default();
+    let is = |needed: &str, at: usize| has[at].contains(needed) || has[at].contains(&format!("{needed}@{market}")) || market == "skills-dir" && names[at].contains(needed);
+    let missing: Vec<&str> = needs.iter().map(|(needed, _)| needed.as_str()).filter(|needed| !is(needed, 0) && !is(needed, 1)).collect();
+    if !missing.is_empty() {
+        let more = if missing.len() > MOST_NAMED { format!(" and {} more", missing.len() - MOST_NAMED) } else { String::new() };
+        return Some(State::Broken(format!("Claude Code loads it only once you have on what it needs: {}{more}", missing[..missing.len().min(MOST_NAMED)].join(", "))));
+    }
+    (!needs.iter().all(|(needed, has_a_version)| !has_a_version && is(needed, 0))).then_some(State::Installed)
 }
 
 impl Reading<'_> {
@@ -191,26 +207,25 @@ impl Reading<'_> {
     /// <https://code.claude.com/docs/en/plugins/dependencies.md>
     pub(super) fn leave_out_the_needy(&mut self) {
         let needs = std::mem::take(&mut self.needs);
-        while needs.iter().any(|(id, needs)| self.stands_by_its_needs(id, needs)) {}
-    }
-
-    /// Whether the plugin `id` stands in another way now, since it `needs` those.
-    fn stands_by_its_needs(&mut self, id: &str, needs: &[(String, bool)]) -> bool {
-        let market = market(id).unwrap_or_default();
-        let claudes = || self.read.plugins.iter().filter_map(|listed| listed.by(Provider::Claude));
-        let is = |needed: &str, wanted: State| claudes().any(|held| held.state == wanted && (held.id == needed || held.id == format!("{needed}@{market}") || market == "skills-dir" && named(&held.id).0 == needed));
-        let missing: Vec<&str> = needs.iter().map(|(needed, _)| needed.as_str()).filter(|needed| !is(needed, State::On) && !is(needed, State::Installed)).collect();
-        let is_sure = needs.iter().all(|(needed, has_a_version)| !has_a_version && is(needed, State::On));
-        let state = match missing.as_slice() {
-            [] if is_sure => return false,
-            [] => State::Installed,
-            missing => State::Broken(format!("Claude Code loads it only once you have on what it needs: {}", missing.join(", "))),
-        };
-        let its = self.read.plugins.iter_mut().flat_map(|listed| &mut listed.held).filter(|held| held.provider == Provider::Claude && held.id == id);
-        let its: Vec<&mut Held> = its.filter(|held| held.state != state && matches!(held.state, State::On | State::Installed)).collect();
-        let changed = !its.is_empty();
-        its.into_iter().for_each(|held| held.state = state.clone());
-        changed
+        loop {
+            let claudes = || self.read.plugins.iter().filter_map(|listed| listed.by(Provider::Claude));
+            let ids = |wanted: State| claudes().filter(|held| held.state == wanted).map(|held| held.id.clone()).collect::<BTreeSet<String>>();
+            let has = [ids(State::On), ids(State::Installed)];
+            let names = has.each_ref().map(|ids| ids.iter().map(|id| named(id).0.to_string()).collect::<BTreeSet<String>>());
+            let mut changed = false;
+            for (id, needs) in needs.iter().filter(|(id, _)| has.iter().any(|ids| ids.contains(id))) {
+                let is_late = Instant::now() >= self.end_of_all() && !self.has_time();
+                let state = if is_late { Some(State::Installed) } else { by_its_needs(id, needs, &has, &names) };
+                let its = self.read.plugins.iter_mut().flat_map(|listed| &mut listed.held).filter(|held| held.provider == Provider::Claude && held.id == *id);
+                let its = its.filter(|held| state.as_ref().is_some_and(|state| held.state != *state) && matches!(held.state, State::On | State::Installed));
+                for (held, state) in its.zip(std::iter::repeat(state.clone().unwrap_or(State::Installed))) {
+                    (held.state, changed) = (state, !is_late);
+                }
+            }
+            if !changed {
+                return;
+            }
+        }
     }
 
     /// `found`, installed as `install` says, with what its marketplace says of it, in the folder
@@ -246,4 +261,29 @@ impl Reading<'_> {
 fn plugins_of_claude_ai(home: &Path) -> usize {
     let folders = std::fs::read_dir(home.join("plugins/synced")).into_iter().flatten().flatten();
     folders.filter(|entry| entry.path().is_dir() && !entry.file_name().to_string_lossy().starts_with('.')).take(MOST).count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::asked::Sources;
+    use super::super::super::market::Markets;
+    use super::super::{Held, Read, PATIENCE, PATIENCE_FOR_ALL};
+    use super::*;
+
+    #[test]
+    fn a_plugin_with_needs_is_not_called_on_when_there_is_no_time_to_look_at_them() {
+        let listed = |name: &str| {
+            let held = Held { provider: Provider::Claude, state: State::On, id: format!("{name}@skills-dir"), version: String::new(), from: None, files: None, without: Vec::new(), through_claude: false, is_from_here: false, waits: None, given: None };
+            Listed { name: name.into(), place: Place::Everywhere, description: String::new(), held: vec![held], pack: None }
+        };
+        let states = |end: Instant| {
+            let from = Sources::default();
+            let read = Read { plugins: vec![listed("base"), listed("top")], ..Read::default() };
+            let mut reading = Reading { from: &from, read, end, markets: Markets::default(), named_markets: Vec::new(), needs: vec![("top@skills-dir".into(), vec![("base".into(), false)])] };
+            reading.leave_out_the_needy();
+            (reading.read.plugins.iter().map(|listed| listed.held[0].state.clone()).collect::<Vec<_>>(), reading.read.unread.len())
+        };
+        assert_eq!(states(Instant::now() + PATIENCE), (vec![State::On, State::On], 0));
+        assert_eq!(states(Instant::now() - PATIENCE_FOR_ALL), (vec![State::On, State::Installed], 1));
+    }
 }

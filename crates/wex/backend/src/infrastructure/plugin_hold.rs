@@ -449,11 +449,11 @@ mod tests {
         let world = World::new().with_plugins();
         world.write(".claude/plugins/known_marketplaces.json", &json!({"m": {"source": {"source": "github", "repo": "A/m"}, "installLocation": world.0.path().join("market")}}).to_string());
         let unclear = |source: serde_json::Value| {
-            world.write("project/.claude/settings.json", &json!({"extraKnownMarketplaces": {"m": {"source": source}, "new": {"source": {"source": "github", "repo": "x/y"}}}}).to_string());
+            world.write("project/.claude/settings.json", &json!({"extraKnownMarketplaces": {"m": {"source": source}}}).to_string());
             world.holds().unclear
         };
         for source in [json!({"source": "github", "repo": "a/m"}), json!({"source": "git", "url": "https://github.com/a/m.git"}), json!({"source": "git", "url": "git@github.com:a/m"})] {
-            assert_eq!(unclear(source), Vec::<String>::new(), "and nobody has the other one");
+            assert_eq!(unclear(source), Vec::<String>::new());
         }
         for source in [json!({"source": "github", "repo": "b/m"}), json!({"source": "github", "repo": "a/m", "ref": "x"}), json!({"source": "directory", "path": "./m"})] {
             assert!(unclear(source)[0].ends_with("settings.json puts another marketplace in the place of m"));
@@ -652,15 +652,65 @@ mod tests {
         for source in [json!({"source": "directory", "path": "./market"}), json!({"source": "file", "path": "./market/.claude-plugin/marketplace.json"}), json!({"source": "settings", "name": "m", "plugins": []})] {
             assert!(unclear(source).ends_with("puts another marketplace in the place of m"));
         }
-        for untold in [json!({"source": "url", "url": "https://x.example/marketplace.json"}), json!({"source": "directory", "path": "./broken"})] {
-            assert!(unclear(untold.clone()).ends_with("names a marketplace that could take the place of m"));
+        for untold in [json!({"source": "github", "repo": "x/y"}), json!({"source": "git", "url": "https://git.example/x/y.git"}), json!({"source": "url", "url": "https://x.example/marketplace.json"}), json!({"source": "directory", "path": "./broken"})] {
+            assert!(unclear(untold.clone()).contains("names a marketplace that could take the place of m, which your own"));
+            world.write(".claude/settings.json", &json!({"enabledPlugins": {"mine@m": true}, "extraKnownMarketplaces": {"m": {"source": {"source": "github", "repo": "a/m"}}}}).to_string());
+            assert_eq!(unclear(untold.clone()), "", "Claude Code keeps theirs then");
+            world.write(".claude/settings.json", r#"{"enabledPlugins":{"mine@claude-plugins-official":true}}"#);
+            assert_eq!(unclear(untold.clone()), "", "no other one can have that name");
             world.write(".claude/settings.json", r#"{"enabledPlugins":{"mine@m":false}}"#);
             assert_eq!(unclear(untold), "", "nothing of theirs comes from another one");
             world.write(".claude/settings.json", r#"{"enabledPlugins":{"mine@m":true}}"#);
         }
-        for harmless in [json!({"source": "directory", "path": "./other"}), json!({"source": "github", "repo": "x/y"}), json!({"source": "directory", "path": "./gone"})] {
+        for harmless in [json!({"source": "directory", "path": "./other"}), json!({"source": "directory", "path": "./gone"})] {
             assert_eq!(unclear(harmless), "");
         }
+    }
+
+    #[test]
+    fn a_marketplace_that_claude_fetched_before_is_told() {
+        let world = World::new().with_plugins();
+        let known = json!({"m": {"source": {"source": "github"}, "installLocation": world.0.path().join("market")}, "team": {"source": {"source": "github", "repo": "acme/tools"}}});
+        world.write(".claude/plugins/known_marketplaces.json", &known.to_string());
+        world.write("project/.claude/settings.json", r#"{"extraKnownMarketplaces":{"tools":{"source":{"source":"github","repo":"acme/tools"}}}}"#);
+        assert_eq!(world.holds().unclear, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_marketplace_in_the_repository_is_the_same_one_in_its_worktrees_and_not_the_persons_in_another_clone() {
+        let world = World::new().with_plugins();
+        let at = |path: &str| world.0.path().canonicalize().unwrap().join(path);
+        let team = json!({"extraKnownMarketplaces": {"team": {"source": {"source": "directory", "path": "./tools"}}}}).to_string();
+        for folder in ["project", "tree", "clone"] {
+            world.write(&format!("{folder}/.claude/settings.json"), &team);
+            world.write(&format!("{folder}/tools/.claude-plugin/marketplace.json"), r#"{"name":"team","owner":{"name":"x"},"plugins":[]}"#);
+        }
+        world.write("clone/.git/HEAD", "ref: refs/heads/main\n");
+        world.write("project/.git/HEAD", "ref: refs/heads/main\n");
+        world.write("project/.git/worktrees/tree/gitdir", &format!("{}\n", at("tree/.git").display()));
+        world.write("tree/.git", &format!("gitdir: {}\n", at("project/.git/worktrees/tree").display()));
+        let known = |path: &str| world.write(".claude/plugins/known_marketplaces.json", &json!({"team": {"source": {"source": "directory", "path": at(path)}, "installLocation": at(path)}}).to_string());
+        let unclear = |folder: &str| Holds::from(&Sources { dir: at(folder), ..world.sources() }, &[]).unclear;
+        known("project/tools");
+        for folder in ["project", "tree", "clone"] {
+            assert_eq!(unclear(folder), Vec::<String>::new(), "in {folder}");
+        }
+        known("gone/tools");
+        assert_eq!(unclear("project"), Vec::<String>::new(), "its folder has another name now");
+        world.write(".claude/settings.json", r#"{"enabledPlugins":{"x@team":true}}"#);
+        assert_eq!(unclear("project").len(), 1, "a plugin of theirs would come from there");
+        world.write(".claude/settings.json", "{}");
+        world.write("own/.claude-plugin/marketplace.json", r#"{"name":"team","owner":{"name":"me"},"plugins":[]}"#);
+        known("own");
+        assert_eq!(unclear("project").len(), 1, "no project brought that one");
+    }
+
+    #[test]
+    fn local_settings_that_are_not_the_persons_put_no_marketplace_in_the_place_of_theirs() {
+        let world = World::new().with_plugins();
+        world.write("project/.claude/settings.local.json", r#"{"extraKnownMarketplaces":{"m":{"source":{"source":"directory","path":"./market"}}}}"#);
+        assert_eq!(world.holds().unclear.len(), 1);
+        assert_eq!(Holds::from(&Sources { local_counts: true, ..world.sources() }, &[]).unclear, Vec::<String>::new());
     }
 
     /// FOUND with claude 2.1.358 and npm 10 (2026-12-25): a plugin from npm keeps a `.git` below its

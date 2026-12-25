@@ -121,6 +121,8 @@ impl Engine {
             trial_coin: Arc::new(Box::new(super::trial::fresh_draw)),
             turn_trial: Default::default(),
             turn_route: None,
+            own_words: None,
+            work: Default::default(),
             surface: Default::default(),
             feed: None,
             so_far: Default::default(),

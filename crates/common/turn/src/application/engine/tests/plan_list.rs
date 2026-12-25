@@ -602,3 +602,45 @@ async fn a_plan_taken_away_does_not_come_back_with_the_clis_own_list() {
     d.say("do it", "echo TODO:one; echo CLEAR:; echo TODO:one; echo FIN:ok").await;
     assert!(d.engine.plan().is_none());
 }
+
+#[tokio::test]
+async fn a_plan_with_a_security_step_open_or_done_keeps_opencode_go_out_unless_it_is_pinned() {
+    use ProviderId::OpenCodeGo;
+    const PLAN: &str = "echo 'ADD:audit the login code for security vulnerabilities'; echo 'ADD:rename it'; echo FIN:ok";
+    const DONE: &str = "echo 'ADD:audit the login code for security vulnerabilities'; echo 'ADD:rename it'; echo 'SET:1 done'; echo FIN:ok";
+    for (routing, plan) in [(true, PLAN), (true, DONE), (false, PLAN), (false, DONE)] {
+        let mut d = desk("security-step", Claude);
+        d.say("plan it", plan).await;
+        d.engine.set_enabled(routing);
+        d.engine.runtime = Runtime::for_tests(vec![availability(OpenCodeGo, State::Ready)]);
+        for message in [BUILD, "go on"] {
+            let report = d.engine.run(message, &mut d.ui).await;
+            assert_eq!(report.status, TurnStatus::NoRoute, "routing {routing} {message}: {:?}", report.provider);
+            assert!(report.message.contains("\"audit\" in the plan reads as security work"), "{}", report.message);
+        }
+        d.engine.set_pin(Pin::Provider(OpenCodeGo));
+        assert_eq!(d.engine.run("go on", &mut d.ui).await.provider, Some(OpenCodeGo), "routing {routing}");
+        assert!(!d.engine.sessions.go_untold(), "the person was told, once");
+        let built = d.engine.run(BUILD, &mut d.ui).await.provider;
+        assert_eq!(built, (plan == DONE).then_some(OpenCodeGo), "the build is judged by the steps that are open");
+    }
+}
+
+#[tokio::test]
+async fn a_build_is_judged_by_its_steps_when_jev_gives_no_answer() {
+    let mut d = desk_with("judged-build", &[Claude, Grok]);
+    d.say("plan it", "echo 'ADD:rotate the leaked password'; echo FIN:ok").await;
+    d.engine.set_pin(Pin::Provider(Grok));
+    let report = d.engine.run(BUILD, &mut d.ui).await;
+    assert!(report.status == TurnStatus::NoRoute && report.message.contains("security"), "{:?} {}", report.provider, report.message);
+}
+
+#[tokio::test]
+async fn opencode_go_is_told_of_background_work_by_its_cli_and_not_in_the_message() {
+    for (provider, told) in [(ProviderId::OpenCodeGo, false), (Codex, true)] {
+        let mut d = desk("background-note", provider);
+        d.engine.runtime = Runtime::for_tests(vec![availability(provider, State::Ready)]);
+        let (prompt, _) = d.say("add a retry", "echo FIN:ok").await;
+        assert_eq!(prompt.contains("(kael: "), told, "{prompt}");
+    }
+}

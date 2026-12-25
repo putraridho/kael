@@ -40,10 +40,17 @@ impl ClaudeBackend {
     }
 
     /// The model id the CLI is given and the environment that points it at its API: the
-    /// profile's own, or what its [`Route`](super::Route) makes of each turn's model.
+    /// profile's own, or what its [`Route`](super::Route) makes of each turn's model. A routed
+    /// provider takes only the thinking budget along, and an uncensored host not even that.
     fn target(&self, req: &TurnRequest) -> (String, Vec<(String, String)>) {
         match self.route {
-            Some(route) => route(&req.model),
+            Some(route) => {
+                let (model, mut env) = route(&req.model);
+                if !self.provider.is_or_hosts(crate::ProviderId::Uncensored) {
+                    env.extend(self.env.iter().filter(|(k, _)| k == THINKING_ENV).cloned());
+                }
+                (model, env)
+            }
             None => (req.model.clone(), self.env.clone()),
         }
     }
@@ -85,13 +92,13 @@ impl ClaudeBackend {
         if let Some(tools) = self.builtin_tools.arg_for(req.mode, self.questions, has_mcp) {
             cmd.args(["--tools", &tools]);
         }
-        if let Some(effort) = self.effort.filter(|_| self.provider == crate::ProviderId::Claude) {
+        if let Some(effort) = self.effort.filter(|_| [crate::ProviderId::Claude, crate::ProviderId::OpenCodeGo].contains(&self.provider)) {
             cmd.args(["--effort", effort.name()]);
         }
         let planning = req.mode == Mode::Plan;
         let mut settings = settings_arg(planning, &project.switched_off, &plugins.claude, self.show_thinking);
         if let Some((relay, own)) = &kept_out {
-            settings = Some(service::kept_out(settings, relay, own, &shell));
+            settings = Some(service::kept_out(settings, relay, own, &env, &shell));
         }
         if let Some(settings) = settings {
             cmd.arg("--settings").arg(for_the_line(&req.dir, settings));

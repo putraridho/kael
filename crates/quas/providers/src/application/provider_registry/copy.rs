@@ -2,6 +2,8 @@
 
 use std::sync::{Mutex, PoisonError};
 
+use kael_backend::ProviderId;
+
 use super::Runtime;
 
 impl Runtime {
@@ -36,6 +38,7 @@ impl Runtime {
             keys: self.keys.clone(),
             project_keys: self.project_keys.clone(),
             probed_ms: self.probed_ms,
+            go_limited_ms: self.go_limited_ms,
             windows: self.windows.clone(),
             late: None,
             switch_watch: Mutex::new(self.switch_watch.lock().unwrap_or_else(PoisonError::into_inner).clone()),
@@ -51,6 +54,9 @@ impl Runtime {
             self.apply_probe(copy.avail.clone());
             self.forgive_logins(copy.probed_ms);
             self.forgive_credit(copy.probed_ms);
+            if copy.cooldown_left(ProviderId::OpenCodeGo, copy.probed_ms).is_none() {
+                self.forgive_go();
+            }
         }
         self.readiness = copy.readiness.merged(&self.readiness);
     }

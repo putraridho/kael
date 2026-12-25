@@ -138,7 +138,7 @@ impl Engine {
             }
         }
         let called_back = chosen.mcp.as_ref().is_some_and(orchestrate::calls_back);
-        if !matches!(provider, ProviderId::Claude | ProviderId::DeepSeek) {
+        if !matches!(provider, ProviderId::Claude | ProviderId::DeepSeek | ProviderId::OpenCodeGo) {
             sent = kael_shared::domain::background::with_note(&sent);
             if called_back {
                 sent = format!("{sent}\n\n{}", orchestrate::CALL_BACK_NOTE);
@@ -250,7 +250,10 @@ impl Engine {
                             hooks::runner::fire(hooks, hooks::Event::PostTool, name, Some(summary));
                         }
                         Event::Plan(plan) => runtime.note_plan(provider, plan.clone()),
-                        Event::Steered(text) => steered.push(text.clone()),
+                        Event::Steered(text) => {
+                            so_far.took(text);
+                            steered.push(text.clone());
+                        }
                         Event::ToolResult { ok: false, text, .. } => {
                             tool_errors += 1;
                             if failed_tools.len() < KEPT_FAILED_TOOLS {

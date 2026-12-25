@@ -12,6 +12,8 @@ mod hidden_tools;
 mod mcp_config;
 mod permission_wire;
 mod elicitation;
+#[cfg(unix)]
+mod provider_rules;
 mod question_wire;
 mod service;
 mod stream_events;
@@ -36,6 +38,7 @@ fn backend() -> ClaudeBackend {
         provider: ProviderId::Claude,
         env: vec![],
         route: None,
+        settle: None,
         allowed_tools: None,
         builtin_tools: builtin_tools::BuiltinTools::All,
         mcp: Vec::new(),

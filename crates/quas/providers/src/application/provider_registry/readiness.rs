@@ -11,7 +11,8 @@ use kael_shared::ALL_PROVIDERS;
 use crate::domain::availability::State;
 use crate::domain::breaker::Admission;
 use crate::domain::handshake::{Check, Handshake};
-use crate::domain::readiness::{classify, needed_rung, Failed, FailureClass, Ladder, ReadinessKey, RetryPolicy, Rung, Scope};
+use crate::domain::login_hints::login_again;
+use crate::domain::readiness::{classify, needed_rung, Failed, FailureClass, Ladder, ReadinessKey, RetryPolicy, Rung, Scope, NO_GO_PLAN_STEP};
 use crate::domain::readiness_view::{describe, ReadinessView};
 
 use super::Runtime;
@@ -94,7 +95,8 @@ impl Runtime {
     }
 
     /// Why routing leaves `p` out, in words that name the rung; `None` when it may be used.
-    /// A pinned provider gets this text as its error.
+    /// A pinned provider gets this text as its error. For OpenCode Go its probe says what is missing:
+    /// the key or `claude`.
     pub fn exclusion(&self, p: ProviderId, now_ms: u64) -> Option<String> {
         if self.switched_off(p) {
             return Some(format!("you turned it off; /providers {p} on turns it back on"));
@@ -128,7 +130,26 @@ impl Runtime {
             Admission::Closed | Admission::HalfOpen => {}
         }
         let ladder = self.ladder(p, now_ms)?;
-        (!ladder.ready_for(needed_rung(p))).then(|| format!("below the {} rung it needs", needed_rung(p).label()))
+        if ladder.ready_for(needed_rung(p)) {
+            return self.no_model_left(p, now_ms);
+        }
+        let missing = self.avail.iter().find(|a| a.provider == p && p == ProviderId::OpenCodeGo && a.state != State::Ready);
+        let step = match missing.map(|a| a.state) {
+            Some(State::NotLoggedIn) => format!(". To fix it, {}. Then `/providers refresh`", login_again(p)),
+            Some(State::NoPlan) => format!(". {NO_GO_PLAN_STEP}, then `/providers refresh`"),
+            _ => String::new(),
+        };
+        Some(missing.map_or_else(|| format!("below the {} rung it needs", needed_rung(p).label()), |a| format!("{}{step}", a.detail)))
+    }
+
+    /// Why OpenCode Go, which is ready, has no model to run.
+    fn no_model_left(&self, p: ProviderId, now_ms: u64) -> Option<String> {
+        let go = self.avail.iter().find(|a| a.provider == p && p == ProviderId::OpenCodeGo)?;
+        if go.models.as_ref().is_some_and(Vec::is_empty) {
+            return Some("its service lists no model that Kael can use now".to_string());
+        }
+        let refused = self.cooldown_left(p, now_ms).is_none() && !self.blocked.contains_key(&p) && !self.usable_ignoring_switches(now_ms).has_provider(p);
+        refused.then(|| "OpenCode refused each of its models in this session; `/providers refresh` tries them again".to_string())
     }
 
     /// Why a `/model` pin on `p` cannot run right now: a usage-limit cooldown, a session
@@ -136,7 +157,8 @@ impl Runtime {
     /// that show cooldowns and blocks in their own sections do not repeat them.
     pub fn pin_exclusion(&self, p: ProviderId, now_ms: u64) -> Option<String> {
         if let Some(left) = self.cooldown_left(p, now_ms) {
-            return Some(format!("hit its usage limit (cooling down for {})", format_left(left)));
+            let again = if p == ProviderId::OpenCodeGo { "; `/providers refresh` tries it again now" } else { "" };
+            return Some(format!("hit its usage limit (cooling down for {}){again}", format_left(left)));
         }
         if let Some(reason) = self.blocked.get(&p) {
             return Some(match reason {
@@ -164,9 +186,10 @@ impl Runtime {
 
     /// What a failed attempt says about the ladder: a lasting failure holds the provider (until
     /// a fact changes), a model refusal is remembered for the project, a transient one is the
-    /// breaker's business.
+    /// breaker's business. Nothing of OpenCode Go is saved: OpenCode is asked about its key and its
+    /// models at each provider check.
     pub(super) fn note_readiness_failure(&mut self, p: ProviderId, model: &str, kind: &ErrorKind, now_ms: u64) {
-        let Some(class) = classify(kind) else { return };
+        let Some(class) = classify(kind).filter(|_| p != ProviderId::OpenCodeGo) else { return };
         let (project, key) = self.scope(p);
         let changed = match class.scope {
             Scope::Provider => {

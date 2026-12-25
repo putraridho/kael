@@ -190,9 +190,12 @@ pub fn render(map: &[FileMap], query: &[String], budget: usize) -> String {
 /// Symbols listed per file before "+N more".
 const MAX_SYMBOLS_PER_FILE: usize = 12;
 
+/// How the note with the map opens.
+pub const NOTE: &str = "Map of this repository";
+
 /// How the map goes with the next message.
 pub fn note(map_text: &str) -> String {
-    format!("Map of this repository (source files and their top-level symbols), for orientation:\n```\n{map_text}\n```")
+    format!("{NOTE} (source files and their top-level symbols), for orientation:\n```\n{map_text}\n```")
 }
 
 #[cfg(test)]
