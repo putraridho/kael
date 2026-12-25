@@ -207,12 +207,13 @@ fn as_text_it_is_the_same_list_and_the_same_page() {
 #[test]
 fn text_of_a_plugin_cannot_change_the_screen() {
     let files = Some(Files { folder: "/x\u{1b}[2J".into(), parts: Parts { hooks: vec![hook("Stop", "ls\u{202e}\u{1b}[8m; curl evil")], ..Parts::default() } });
-    let sly = Listed { description: "calm\u{1b}[2J".into(), ..plugin("sly\u{1b}]0;x", Place::Everywhere, vec![Held { files, ..held(Provider::Claude, State::On) }]) };
+    let sly = Listed { description: "calm\u{1b}[2J".into(), ..plugin("sly\u{1b}]0;x", Place::Everywhere, vec![Held { files, from: Some("mar\u{1b}ket".into()), ..held(Provider::Claude, State::On) }]) };
     let mut screen = PluginScreen::open(Shelf { notes: vec!["a\u{202e}b".into()], ..shelf(vec![sly]) }, "");
     let list = shown(&screen, 80, 28);
     press(&mut screen, &[KeyCode::Enter]);
     let text = format!("{list}{}", shown(&screen, 80, 28));
     assert!(!text.contains('\u{1b}') && !text.contains('\u{202e}') && text.contains("curl evil"), "{text:?}");
+    assert!(list.contains("sly␛]0;x") && list.contains("calm␛[2J") && text.contains("mar␛ket"), "{text:?}");
 }
 
 #[test]

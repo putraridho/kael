@@ -219,10 +219,11 @@ impl Manifest {
     }
 }
 
-/// `name@market@^1` or `name@^1` without the version, and whether there was one.
+/// `name@market@1.0` or `name@^1` without the version, and whether there was one. A plain number after
+/// the name is that of a marketplace.
 /// FOUND with claude 2.1.358 (2026-12-25).
 fn without_version(id: &str) -> (String, bool) {
-    let is_a_version = |text: &str| text.starts_with(['^', '~', '<', '>', '=', '*']) || text.starts_with(|c: char| c.is_ascii_digit()) && text.chars().all(|c| c.is_ascii_digit() || ".x*".contains(c));
+    let is_a_version = |text: &str| text.starts_with(['^', '~', '<', '>', '=', '*']);
     match id.rsplit_once('@') {
         Some((plugin, version)) if plugin.contains('@') || !plugin.is_empty() && is_a_version(version) => (plugin.into(), true),
         _ => (id.into(), false),
@@ -235,28 +236,38 @@ fn without_version(id: &str) -> (String, bool) {
 /// FOUND with claude 2.1.358 (2026-12-25).
 /// <https://code.claude.com/docs/en/plugins/manifest-reference.md>
 fn claude_takes(manifest: &Value) -> bool {
-    let is_named = manifest["name"].as_str().is_some_and(|name| !name.is_empty() && !name.contains(|c: char| c.is_whitespace() || "/:@".contains(c)));
+    const SERVERS: [&str; 9] = ["stdio", "sse", "http", "streamable-http", "ws", "sse-ide", "ws-ide", "sdk", "claudeai-proxy"];
+    let is_named = manifest["name"].as_str().is_some_and(|name| !name.is_empty() && !name.contains(|c: char| c.is_whitespace() || c.is_control() || "/:@\\".contains(c)));
     let is_a_path = |path: &str| path.starts_with("./");
-    let is_a_place = |value: &Value| value.as_str().is_none_or(|path| is_a_path(path) || path.contains("://"));
-    let are = |value: &Value, takes: &dyn Fn(&str) -> bool| match value {
-        Value::Array(all) => all.iter().all(|one| one.as_str().is_some_and(takes)),
-        one => one.as_str().is_some_and(takes),
+    let is_a_bundle = |path: &str| path.contains("://") && path.ends_with(".mcpb");
+    let list = |value: &Value| value.as_array().cloned().unwrap_or_else(|| vec![value.clone()]);
+    let are = |value: &Value, takes: &dyn Fn(&str) -> bool| list(value).iter().all(|one| one.as_str().is_some_and(takes));
+    let is_text = |value: &Value| value.is_null() || value.is_string();
+    let is_a_command = |command: &Value| match (command["source"].as_str(), command["content"].is_string()) {
+        (Some(source), false) => is_a_path(source) && is_text(&command["description"]),
+        (source, has_a_text) => source.is_none() && has_a_text && is_text(&command["description"]),
     };
-    let are_commands = |value: &Value| value.as_object().is_some_and(|all| all.values().all(|command| command["source"].as_str().is_some_and(is_a_path) || command["content"].is_string()));
-    let is_wrapped = |value: &Value| value["mcpServers"].is_object() && value["mcpServers"]["command"].is_null() && value["mcpServers"]["url"].is_null();
+    let is_a_server = |server: &Value| {
+        let is_known = server["type"].as_str().map_or(server["type"].is_null(), |kind| SERVERS.contains(&kind));
+        is_known && is_text(&server["command"]) && !(server["type"].is_null() && server["command"].is_null() && !server["url"].is_string())
+    };
+    let is_wrapped = |all: &Value| all["mcpServers"].is_object() && all["mcpServers"]["command"].is_null() && all["mcpServers"]["url"].is_null();
+    let are_all = |map: &Value, takes: &dyn Fn(&Value) -> bool| map.as_object().is_some_and(|all| all.values().all(takes));
+    let are_places = |value: &Value| list(value).iter().all(|one| one.is_object() || one.as_str().is_some_and(is_a_path));
+    let is_told = |option: &Value| option.is_object() && !(option["title"].is_null() && option["description"].is_null());
     let is_odd = |(key, value): (&String, &Value)| match key.as_str() {
         "version" => !value.is_string(),
-        "commands" => !value.as_array().map_or(std::slice::from_ref(value), Vec::as_slice).iter().all(|one| are(one, &is_a_path) || are_commands(one)),
-        "hooks" if !is_a_place(value) => true,
-        "hooks" | "lspServers" => !(value.is_string() || value.is_array() || value.is_object()),
-        "mcpServers" if !is_a_place(value) => true,
-        "mcpServers" => !(value.is_string() || value.is_array() || value.is_object()) || is_wrapped(value),
+        "commands" => !list(value).iter().all(|one| one.as_str().is_some_and(is_a_path) || are_all(one, &is_a_command)),
+        "hooks" | "outputStyles" | "themes" | "monitors" | "workflows" => !are_places(value),
+        "lspServers" => !list(value).iter().all(|one| one.as_str().is_some_and(is_a_path) || are_all(one, &|server| server["extensionToLanguage"].is_object())),
+        "mcpServers" => is_wrapped(value) || !list(value).iter().all(|one| one.as_str().is_some_and(|path| is_a_path(path) || is_a_bundle(path)) || are_all(one, &is_a_server)),
         "skills" => !are(value, &|path| is_a_path(path) || path == "."),
         "agents" => !are(value, &|path| is_a_path(path) && path.ends_with(".md")),
-        "outputStyles" => !(value.is_string() || value.is_array()),
-        "dependencies" => !value.is_array(),
-        "userConfig" | "settings" => !value.is_object(),
+        "dependencies" | "channels" => !value.is_array(),
+        "userConfig" => !are_all(value, &is_told),
+        "settings" => !value.is_object(),
         "defaultEnabled" => !value.is_boolean(),
+        "experimental" => value["monitors"].is_number(),
         _ => false,
     };
     is_named && manifest.as_object().is_some_and(|all| !all.iter().any(is_odd))

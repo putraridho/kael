@@ -1,6 +1,6 @@
 //! Reading the plugins of all four providers, and Kael's own packs, into one list.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -219,6 +219,20 @@ type Switches = BTreeMap<String, bool>;
 /// FOUND with claude 2.1.358 (2026-12-25).
 fn switches(settings: &Value) -> Switches {
     settings["enabledPlugins"].as_object().into_iter().flatten().filter(|(_, on)| !on.is_null()).map(|(id, on)| (id.clone(), *on == true)).collect()
+}
+
+/// How the plugin `id` stands because of those that it needs; `None` when they are all on. `has` are
+/// the ids of those that are on and of those that are installed, and `names` their names.
+fn by_its_needs(id: &str, needs: &[(String, bool)], has: &[BTreeSet<String>; 2], names: &[BTreeSet<String>; 2]) -> Option<State> {
+    const MOST_NAMED: usize = 5;
+    let market = market(id).unwrap_or_default();
+    let is = |needed: &str, at: usize| has[at].contains(needed) || has[at].contains(&format!("{needed}@{market}")) || market == "skills-dir" && names[at].contains(needed);
+    let missing: Vec<&str> = needs.iter().map(|(needed, _)| needed.as_str()).filter(|needed| !is(needed, 0) && !is(needed, 1)).collect();
+    if !missing.is_empty() {
+        let more = if missing.len() > MOST_NAMED { format!(" and {} more", missing.len() - MOST_NAMED) } else { String::new() };
+        return Some(State::Broken(format!("Claude Code loads it only once you have on what it needs: {}{more}", missing[..missing.len().min(MOST_NAMED)].join(", "))));
+    }
+    (!needs.iter().all(|(needed, has_a_version)| !has_a_version && is(needed, 0))).then_some(State::Installed)
 }
 
 /// `name@marketplace` in two.
@@ -528,26 +542,25 @@ impl Reading<'_> {
     /// <https://code.claude.com/docs/en/plugins/dependencies.md>
     fn leave_out_the_needy(&mut self) {
         let needs = std::mem::take(&mut self.needs);
-        while needs.iter().any(|(id, needs)| self.stands_by_its_needs(id, needs)) {}
-    }
-
-    /// Whether the plugin `id` stands in another way now, since it `needs` those.
-    fn stands_by_its_needs(&mut self, id: &str, needs: &[(String, bool)]) -> bool {
-        let market = market(id).unwrap_or_default();
-        let claudes = || self.read.plugins.iter().filter_map(|listed| listed.by(Provider::Claude));
-        let is = |needed: &str, wanted: State| claudes().any(|held| held.state == wanted && (held.id == needed || held.id == format!("{needed}@{market}") || market == "skills-dir" && named(&held.id).0 == needed));
-        let missing: Vec<&str> = needs.iter().map(|(needed, _)| needed.as_str()).filter(|needed| !is(needed, State::On) && !is(needed, State::Installed)).collect();
-        let is_sure = needs.iter().all(|(needed, has_a_version)| !has_a_version && is(needed, State::On));
-        let state = match missing.as_slice() {
-            [] if is_sure => return false,
-            [] => State::Installed,
-            missing => State::Broken(format!("Claude Code loads it only once you have on what it needs: {}", missing.join(", "))),
-        };
-        let its = self.read.plugins.iter_mut().flat_map(|listed| &mut listed.held).filter(|held| held.provider == Provider::Claude && held.id == id);
-        let its: Vec<&mut Held> = its.filter(|held| held.state != state && matches!(held.state, State::On | State::Installed)).collect();
-        let changed = !its.is_empty();
-        its.into_iter().for_each(|held| held.state = state.clone());
-        changed
+        loop {
+            let claudes = || self.read.plugins.iter().filter_map(|listed| listed.by(Provider::Claude));
+            let ids = |wanted: State| claudes().filter(|held| held.state == wanted).map(|held| held.id.clone()).collect::<BTreeSet<String>>();
+            let has = [ids(State::On), ids(State::Installed)];
+            let names = has.each_ref().map(|ids| ids.iter().map(|id| named(id).0.to_string()).collect::<BTreeSet<String>>());
+            let mut changed = false;
+            for (id, needs) in needs.iter().filter(|(id, _)| has.iter().any(|ids| ids.contains(id))) {
+                let is_late = !self.has_time();
+                let state = if is_late { Some(State::Installed) } else { by_its_needs(id, needs, &has, &names) };
+                let its = self.read.plugins.iter_mut().flat_map(|listed| &mut listed.held).filter(|held| held.provider == Provider::Claude && held.id == *id);
+                let its = its.filter(|held| state.as_ref().is_some_and(|state| held.state != *state) && matches!(held.state, State::On | State::Installed));
+                for (held, state) in its.zip(std::iter::repeat(state.clone().unwrap_or(State::Installed))) {
+                    (held.state, changed) = (state, !is_late);
+                }
+            }
+            if !changed {
+                return;
+            }
+        }
     }
 
     /// The plugins among Claude Code's skills: the person's, and those of the project, which it
@@ -710,4 +723,26 @@ fn without(provider: Provider, files: &Files, manifest: &Manifest, end: Instant)
     }
     left.extend(holds.others.iter().filter(|other| !other.by.contains(&provider)).map(|other| other.kind.to_string()));
     left
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plugin_with_needs_is_not_called_on_when_there_is_no_time_to_look_at_them() {
+        let listed = |name: &str| {
+            let held = Held { provider: Provider::Claude, state: State::On, id: format!("{name}@skills-dir"), version: String::new(), from: None, files: None, without: Vec::new(), through_claude: false, is_from_here: false };
+            Listed { name: name.into(), place: Place::Everywhere, description: String::new(), held: vec![held], pack: None }
+        };
+        let states = |end: Instant| {
+            let from = Sources::default();
+            let read = Read { plugins: vec![listed("base"), listed("top")], ..Read::default() };
+            let mut reading = Reading { from: &from, read, end, markets: Markets::default(), named_markets: Vec::new(), needs: vec![("top@skills-dir".into(), vec![("base".into(), false)])] };
+            reading.leave_out_the_needy();
+            (reading.read.plugins.iter().map(|listed| listed.held[0].state.clone()).collect::<Vec<_>>(), reading.read.unread.len())
+        };
+        assert_eq!(states(Instant::now() + PATIENCE), (vec![State::On, State::On], 0));
+        assert_eq!(states(Instant::now()), (vec![State::On, State::Installed], 1));
+    }
 }
