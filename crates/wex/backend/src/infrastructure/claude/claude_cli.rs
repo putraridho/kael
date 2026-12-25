@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use tokio::process::Command;
 
 use crate::{
-    classify, Backend, Decision, ErrorKind, Event, McpAttachment, PermissionRequest, ProviderId, TurnError, TurnRequest,
+    classify, Backend, Decision, ErrorKind, Event, McpAttachment, PermissionRequest, ProviderId, TurnError, TurnRequest, VersionRule,
 };
 
 pub mod builtin_tools;
@@ -85,6 +85,7 @@ pub struct ClaudeBackend {
     /// Variables that must not reach the child ([`ClaudeBackend::keeping_out`]).
     kept_out: &'static [&'static str],
     settle: Option<Settle>,
+    version_rule: Option<VersionRule>,
     pub allowed_tools: Option<String>,
     /// The built-in tools offered to the model (`--tools`), from `CODE_CLAUDE_TOOLS`.
     pub builtin_tools: builtin_tools::BuiltinTools,
@@ -130,6 +131,7 @@ impl ClaudeBackend {
             route: None,
             kept_out: &[],
             settle: None,
+            version_rule: None,
             allowed_tools: kael_shared::infrastructure::env_file::lookup("CODE_ALLOWED_TOOLS"),
             builtin_tools: builtin_tools::BuiltinTools::from_setting(kael_shared::infrastructure::env_file::lookup(builtin_tools::SETTING).as_deref()),
             mcp: Vec::new(),
@@ -160,6 +162,12 @@ impl ClaudeBackend {
     /// Have `settle` look at each failed turn.
     pub fn settling_errors(mut self, settle: Settle) -> Self {
         self.settle = Some(settle);
+        self
+    }
+
+    /// Run only a `claude` whose version passes `rule`, asked before each turn.
+    pub fn needing_version(mut self, rule: VersionRule) -> Self {
+        self.version_rule = Some(rule);
         self
     }
 
@@ -336,6 +344,10 @@ impl Backend for ClaudeBackend {
         };
         events.extend(from_hidden);
         events
+    }
+
+    fn version_rule(&self) -> Option<VersionRule> {
+        self.version_rule
     }
 
     fn settle_error<'a>(&'a self, error: TurnError) -> Pin<Box<dyn Future<Output = TurnError> + Send + 'a>> {

@@ -341,3 +341,16 @@ fn claude_code_does_not_read_a_file_in_which_a_folder_waits() {
     assert_eq!(sources().as_deref(), Some("user"), "it would use the folder, whoever the file seems to be from now");
     let _ = std::fs::remove_dir_all(project);
 }
+
+#[test]
+fn a_routed_provider_gets_the_thinking_budget_and_an_uncensored_host_does_not() {
+    fn route(model: &str) -> (String, Vec<(String, String)>) {
+        (model.to_string(), Vec::new())
+    }
+    for (provider, gets) in [(ProviderId::OpenCodeGo, true), (ProviderId::NanoGpt, false), (ProviderId::Oathbreaker, false)] {
+        let mut backend = ClaudeBackend::with_route(provider, route);
+        backend.set_effort(crate::Effort::High);
+        let given = backend.command(&req(None)).as_std().get_envs().any(|(k, v)| k == "MAX_THINKING_TOKENS" && v.is_some());
+        assert_eq!(given, gets, "{provider}");
+    }
+}

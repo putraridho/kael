@@ -23,6 +23,9 @@ use crate::domain::turn_error::TurnError;
 use crate::domain::turn_outcome::TurnOutcome;
 use crate::domain::turn_request::TurnRequest;
 
+/// How long a CLI may take to print its version.
+const VERSION_WAIT: Duration = Duration::from_secs(8);
+
 /// After the CLI has answered or died, how long to wait for it to be reaped.
 const REAP_WAIT: Duration = Duration::from_secs(2);
 
@@ -104,6 +107,9 @@ async fn run_child(
 ) -> Result<TurnOutcome, TurnError> {
     let idle_timeout = crate::longest_silence(idle_timeout, backend.persistent());
     let mut cmd = backend.command(req);
+    if let Some(rule) = backend.version_rule() {
+        rule(&printed_version(&cmd).await?)?;
+    }
     let (mark, since) = (super::left_running::new_mark(), std::time::SystemTime::now());
     cmd.env(super::left_running::MARK_VAR, &mark);
     let failure_log = super::failure_record::path_for_command(&cmd);
@@ -177,6 +183,23 @@ async fn run_child(
     }
 }
 
+
+/// What the program of `turn` prints for `--version` in the turn's folder, where a version manager
+/// may pick another one than elsewhere.
+async fn printed_version(turn: &tokio::process::Command) -> Result<String, TurnError> {
+    let (program, dir) = (turn.as_std().get_program(), turn.as_std().get_current_dir());
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.arg("--version").stdin(Stdio::null()).kill_on_drop(true);
+    if let Some(dir) = dir {
+        cmd.current_dir(dir);
+    }
+    let program = program.to_string_lossy();
+    match tokio::time::timeout(VERSION_WAIT, cmd.output()).await {
+        Ok(Ok(out)) => Ok(format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))),
+        Ok(Err(e)) => Err(spawn_failure(&program, dir, &e)),
+        Err(_) => Err(TurnError::new(ErrorKind::Other, format!("`{program} --version` printed nothing for {}s", VERSION_WAIT.as_secs()))),
+    }
+}
 
 /// Why a CLI did not start. A working folder that no longer exists fails the spawn with the
 /// same "No such file or directory" as a missing program, so it is named instead, as
