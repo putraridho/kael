@@ -3,7 +3,8 @@
 //! MCP tool approval; the app server instead asks its client and waits, so jev passes each
 //! question to its approver and writes the answer back (see `approvals`).
 //!
-//! One turn: `initialize`, the `initialized` notification, `thread/start` (or `thread/resume`
+//! One turn: `initialize`, the `initialized` notification, `config/read` when `/thinking` has a
+//! say (see [`summary_for`]), `thread/start` (or `thread/resume`
 //! with the saved thread id), then `turn/start`. The server streams `item/*` notifications and
 //! sends its questions as requests until `turn/completed`; stdin then closes and it exits.
 //! Protocol: `codex app-server generate-json-schema` (checked against codex 0.177.1: its
@@ -25,6 +26,7 @@ mod user_input;
 const INITIALIZE: u64 = 1;
 const THREAD: u64 = 2;
 const TURN: u64 = 3;
+const CONFIG: u64 = 4;
 /// The first id a `turn/steer` (a message typed during the turn) may use; each one takes the
 /// next id, below [`FIRST_LOOKUP_ID`].
 pub(super) const FIRST_STEER_ID: u64 = 500;
@@ -46,6 +48,17 @@ fn request(id: u64, method: &str, params: Value) -> String {
 pub fn initialize_request() -> String {
     let version = env!("CARGO_PKG_VERSION");
     request(INITIALIZE, "initialize", json!({"clientInfo": {"name": "kael", "title": "Kael", "version": version}}))
+}
+
+/// The `summary` of `turn/start`: the person's own `model_reasoning_summary` when they set one,
+/// else a summary only when `/thinking` shows it. Off says so too, since a thread keeps the
+/// summary it was once asked for. `None`, so Codex decides, when it could not say what the
+/// person set. VERIFIED against codex 0.180.0 (2026-12-25, a local stand-in for the API): its
+/// models default to `none`, `auto` returns text, and a resumed thread goes on with `auto`.
+fn summary_for(show: bool, config_read: &Value) -> Option<String> {
+    let config = config_read["result"]["config"].as_object()?;
+    let own = config.get("model_reasoning_summary").and_then(Value::as_str);
+    Some(own.unwrap_or(if show { "auto" } else { "none" }).to_string())
 }
 
 impl CodexBackend {
@@ -75,8 +88,11 @@ impl CodexBackend {
         if id >= FIRST_STEER_ID {
             return self.steer_response(id, message);
         }
-        if !(INITIALIZE..=TURN).contains(&id) {
+        if !(INITIALIZE..=CONFIG).contains(&id) {
             return vec![];
+        }
+        if id == CONFIG {
+            return self.config_read(message);
         }
         if let Some(error) = message.get("error") {
             let text = error["message"].as_str().filter(|m| !m.trim().is_empty()).unwrap_or("request failed");
@@ -87,9 +103,13 @@ impl CodexBackend {
         let Some(req) = state.request.clone() else { return vec![] };
         match id {
             INITIALIZE => {
-                let (method, params) = self.thread_request(&req);
                 state.outbound.push(line(json!({"method": "initialized"})));
-                state.outbound.push(request(THREAD, method, params));
+                state.outbound.push(if self.show_thinking.is_some() {
+                    let cwd = crate::infrastructure::mcp_project_servers::real_dir(&req.dir);
+                    request(CONFIG, "config/read", json!({"cwd": cwd}))
+                } else {
+                    self.open_thread(&req)
+                });
             }
             THREAD => {
                 let Some(thread) = result["thread"]["id"].as_str() else {
@@ -99,11 +119,29 @@ impl CodexBackend {
                     return vec![Event::Failed { message: crate::KEEPS_OLD_FOLDERS.into() }];
                 }
                 state.thread_id = Some(thread.to_string());
-                state.outbound.push(request(TURN, "turn/start", json!({"threadId": thread, "input": turn_input(&req)})));
+                let mut params = json!({"threadId": thread, "input": turn_input(&req)});
+                if let Some(summary) = &state.summary {
+                    params["summary"] = json!(summary);
+                }
+                state.outbound.push(request(TURN, "turn/start", params));
             }
             _ => state.turn_id = result["turn"]["id"].as_str().map(String::from),
         }
         vec![]
+    }
+
+    /// The answer to `config/read`, also a refusal: the thread opens either way.
+    fn config_read(&self, message: &Value) -> Vec<Event> {
+        let mut state = self.state();
+        let Some(req) = state.request.clone() else { return vec![] };
+        state.summary = self.show_thinking.and_then(|show| summary_for(show, message));
+        state.outbound.push(self.open_thread(&req));
+        vec![]
+    }
+
+    fn open_thread(&self, req: &TurnRequest) -> String {
+        let (method, params) = self.thread_request(req);
+        request(THREAD, method, params)
     }
 
     /// A spawned agent's name, once seen as a `collabAgentToolCall`'s `receiverThreadIds`, is

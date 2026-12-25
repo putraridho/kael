@@ -67,6 +67,54 @@ fn the_turn_settings_go_in_the_config_of_a_new_and_a_resumed_thread() {
     assert_eq!(*config, serde_json::json!({"projects": {"/tmp/proj": {"trust_level": "trusted"}}}), "a new folder is trusted for this thread, not written down as trusted; nothing else is set");
 }
 
+/// What a turn sends once Codex answered `config/read` with `answer`.
+fn sent_after_config(show: bool, session: Option<&str>, answer: &str) -> Vec<String> {
+    let mut b = backend();
+    b.set_show_thinking(show);
+    b.stdin_payload(&req(session));
+    b.parse_line(r#"{"id":1,"result":{}}"#);
+    let asked = b.take_responses();
+    assert_eq!(sent_call(&asked, "config/read")["params"]["cwd"], "/tmp/proj");
+    assert!(!asked.iter().any(|l| l.contains("\"thread/")), "the thread waits for the answer: {asked:?}");
+    assert_eq!(b.parse_line(answer), vec![]);
+    let mut sent = b.take_responses();
+    b.parse_line(r#"{"id":2,"result":{"thread":{"id":"t"}}}"#);
+    sent.extend(b.take_responses());
+    sent
+}
+
+#[test]
+fn codex_is_asked_for_a_reasoning_summary_only_while_the_person_reads_it() {
+    let unset = r#"{"id":4,"result":{"config":{"model":"gpt-x","model_reasoning_summary":null}}}"#;
+    for (session, method) in [(None, "thread/start"), (Some("thread-1"), "thread/resume")] {
+        for (show, summary) in [(true, "auto"), (false, "none")] {
+            let sent = sent_after_config(show, session, unset);
+            assert_eq!(sent_call(&sent, method)["id"], 2);
+            assert_eq!(sent_call(&sent, "turn/start")["params"]["summary"], summary, "{method}, shown: {show}");
+        }
+    }
+    let sent = open_thread(&backend(), &req(None));
+    assert!(sent_call(&sent, "turn/start")["params"].get("summary").is_none() && !sent.iter().any(|l| l.contains("config/read")), "a worker keeps what Codex does: {sent:?}");
+}
+
+#[test]
+fn the_persons_own_reasoning_summary_setting_wins() {
+    for own in ["none", "concise", "detailed"] {
+        let answer = json!({"id": 4, "result": {"config": {"model_reasoning_summary": own}}}).to_string();
+        for show in [true, false] {
+            assert_eq!(sent_call(&sent_after_config(show, None, &answer), "turn/start")["params"]["summary"], own);
+        }
+    }
+}
+
+#[test]
+fn a_codex_that_cannot_say_its_settings_runs_the_turn_as_before() {
+    for answer in [r#"{"id":4,"error":{"code":-32600,"message":"unknown variant `config/read`"}}"#, r#"{"id":4,"result":{}}"#] {
+        let sent = sent_after_config(true, None, answer);
+        assert!(sent_call(&sent, "turn/start")["params"].get("summary").is_none(), "{sent:?}");
+    }
+}
+
 #[test]
 fn every_image_is_attached_by_path_even_one_with_a_comma() {
     let mut r = req(Some("thread-1"));

@@ -19,7 +19,7 @@ not-yet-asserted proof).
 | `/agents` | Your workers on one screen, and the on/off switch | `agents_answers_finds_stops_and_switches_without_leaving_the_list`, `agents_is_the_one_name_in_the_menu_and_the_old_ones_still_open_it`, `agents_prints_the_recorded_workers_of_this_conversation` |
 | `/effort` | How hard the model thinks | `workers_start_on_and_the_switch_and_provider_carry_over_to_the_next_session` |
 | `/persistent` | Let Codex work for hours | `persistent_starts_off_and_turns_on_for_the_session` |
-| `/thinking` | Print the model's whole reasoning | `thinking_shows_the_whole_reasoning_when_turned_on_and_the_choice_is_kept` |
+| `/thinking` | Show the model's reasoning as it works | `thinking_shows_the_whole_reasoning_when_turned_on_and_the_choice_is_kept` |
 | `/why` | Why the router picked the model | `a_sheet_opens_over_the_full_screen_and_esc_or_q_closes_it` |
 
 ## Session

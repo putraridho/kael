@@ -66,6 +66,7 @@ impl Repl {
             }
             Command::SetThinking(on) => {
                 self.console.set_show_thinking(on);
+                self.engine.set_show_thinking(on);
                 self.remember_flag(crate::app::preferences::Flag::Thinking, on, "thinking");
                 self.console.out(&format!("  thinking: {}", on_off(on)));
             }

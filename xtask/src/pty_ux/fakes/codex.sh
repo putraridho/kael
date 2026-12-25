@@ -10,6 +10,8 @@ while IFS= read -r line; do
   case "$line" in
     *'"method":"initialize"'*)
       printf '%s\n' '{"id":1,"result":{"userAgent":"fake-codex"}}' ;;
+    *'"method":"config/read"'*)
+      printf '%s\n' '{"id":4,"result":{"config":{"model_reasoning_summary":null},"origins":{}}}' ;;
     *'"method":"thread/start"'*|*'"method":"thread/resume"'*)
       case "$line" in *'"method":"thread/resume"'*) echo resume >> "$args" ;; esac
       model=$(printf '%s' "$line" | sed -n 's/.*"model":"\([^"]*\)".*/\1/p')
@@ -17,6 +19,8 @@ while IFS= read -r line; do
       printf '%s' "$line" | sed -n 's/.*"trust_level":"\([^"]*\)".*/project \1/p' >> "$args"
       printf '%s\n' '{"id":2,"result":{"thread":{"id":"thread-1"}}}' ;;
     *'"method":"turn/start"'*)
+      summary=$(printf '%s' "$line" | sed -n 's/.*"summary":"\([^"]*\)".*/\1/p')
+      printf '\nsummary %s\n' "$summary" >> "$args"
       prompt=$(printf '%s' "$line" | sed -n 's/.*"text":"\(.*\)","text_elements".*/\1/p')
       # The request that names the session: answered with a title, and the files the
       # scenarios read back are left as the last turn wrote them.
@@ -39,6 +43,9 @@ while IFS= read -r line; do
           esac ;;
       esac
       printf '%s\n' '{"id":3,"result":{"turn":{"id":"turn-1","items":[],"status":"inProgress"}}}'
+      # Like the real models: reasoning without a word of it unless a summary is asked for.
+      thought=""; [ "$summary" = auto ] && thought='"**Reading the parser**\n\nAn empty input has no first token."'
+      printf '%s\n' "{\"method\":\"item/completed\",\"params\":{\"threadId\":\"thread-1\",\"item\":{\"id\":\"r1\",\"type\":\"reasoning\",\"summary\":[$thought],\"content\":[]}}}"
       printf '%s\n' "{\"method\":\"item/completed\",\"params\":{\"threadId\":\"thread-1\",\"item\":{\"id\":\"i1\",\"type\":\"agentMessage\",\"text\":\"$text\"}}}"
       printf '%s\n' '{"method":"thread/tokenUsage/updated","params":{"threadId":"thread-1","tokenUsage":{"total":{"inputTokens":10,"cachedInputTokens":0,"outputTokens":3},"last":{"inputTokens":10,"cachedInputTokens":0,"outputTokens":3}}}}'
       printf '%s\n' '{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn-1","items":[],"status":"completed"}}}' ;;
