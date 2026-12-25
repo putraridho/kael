@@ -59,12 +59,12 @@ impl SettingsFiles {
             Group { turned_up: theirs, ..left },
         ];
         // One that is in use for another reason waits for nothing.
-        let used_ones: Vec<PathBuf> = kept.directories.iter().filter_map(|dir| self.folder_of(dir, project).ok()).collect();
+        let used_ones: Vec<&Path> = kept.directories.iter().map(Path::new).collect();
         // Codex reads the settings of the folders above too.
         let asked = kept.waiting.iter().map(|waiting| (kept.local_path.clone(), waiting));
         let codex = workspace::mcp_project_servers::writable_roots(project).waiting;
         let asked = asked.chain(codex.iter().map(|waiting| (waiting.holder.join(waiting.file), waiting)));
-        for (file, waiting) in asked.filter(|(_, waiting)| waiting.folder.as_ref().is_none_or(|folder| !used_ones.contains(folder))) {
+        for (file, waiting) in asked.filter(|(_, waiting)| waiting.folder.as_ref().is_none_or(|folder| !used_ones.contains(&folder.as_path()))) {
             let what = What::Folder(waiting.shown());
             match groups.iter_mut().skip(1).find(|group| Path::new(&group.file) == file) {
                 Some(group) => group.what.push(what),
@@ -77,6 +77,11 @@ impl SettingsFiles {
     /// The folder that `dir`, as a settings file of `project` has it, is now.
     fn folder_of(&self, dir: &str, project: &Path) -> Result<PathBuf, String> {
         workspace::resolve_dir(dir, project, self.home.as_deref()).map(engine::plain_path)
+    }
+
+    /// Whether the AI may use `dir`, as it is on disk, when it works in `project`.
+    fn is_in_use(dir: &Path, project: &Path) -> bool {
+        workspace::permission_listing(project, None).directories.iter().any(|used| Path::new(used) == dir)
     }
 
     /// Why the AI had better not get all of `dir` when it works in `project`, both as they are on
@@ -135,7 +140,7 @@ impl AllowedPort for SettingsFiles {
         let project = Path::new(folder);
         let was = match what {
             What::Rule(_) => None,
-            What::Folder(dir) => self.folder_of(dir, project).ok(),
+            What::Folder(dir) => self.folder_of(dir, project).ok().filter(|dir| Self::is_in_use(dir, project)),
         };
         let gone = match what {
             What::Rule(rule) => {
@@ -154,12 +159,13 @@ impl AllowedPort for SettingsFiles {
                 Self::may_change(project)?;
                 workspace::add_allow_rule(project, rule)
             }
-            // As the file had it, which can start from the project or the home folder. By now a link to
-            // somewhere else can be in its place.
+            // By now a link to somewhere else can be in its place.
             What::Folder(dir) => {
-                let now = self.folder_of(dir, project)?;
+                let Ok(now) = self.folder_of(dir, project) else {
+                    return Err("that folder isn't on this computer now. Once it is there again, add it with \u{201c}Add a folder\u{201d}".into());
+                };
                 if was != Some(now.as_path()) {
-                    return Err("the folder there now isn't the one you removed. If you do want it, add it with \u{201c}Add a folder\u{201d}".into());
+                    return Err("the folder there now may not be the one you removed. If you do want it, add it with \u{201c}Add a folder\u{201d}".into());
                 }
                 let inside = project.canonicalize().map_or_else(|_| project.to_path_buf(), engine::plain_path);
                 if let Some(why) = self.too_broad(&now, &inside) {
@@ -330,13 +336,13 @@ mod tests {
         std::process::Command::new("git").arg("-C").arg(&project).args(["init", "-q"]).status()?;
         std::fs::write(project.join(".claude/settings.local.json"), r#"{"permissions":{"additionalDirectories":["../shared"]}}"#)?;
         let (files, dir) = (SettingsFiles { home: None }, project.display().to_string());
-        let as_written = What::Folder("../shared".into());
-        assert_eq!(files.always_allowed(&dir, &[])[0].what, std::slice::from_ref(&as_written));
-        let was = files.take_back(&dir, &as_written);
+        let shared = What::Folder(other.canonicalize()?.display().to_string());
+        assert_eq!(files.always_allowed(&dir, &[])[0].what, std::slice::from_ref(&shared));
+        let was = files.take_back(&dir, &shared);
         assert_eq!(was, Ok(Some(other.canonicalize()?)));
-        assert_eq!(files.allow_again(&dir, &as_written, was.ok().flatten().as_deref()), Ok(()));
-        assert_eq!(files.always_allowed(&dir, &[])[0].what, [What::Folder(other.canonicalize()?.display().to_string())]);
-        assert!(files.allow_again(&dir, &What::Folder("../gone".into()), None).is_err());
+        assert_eq!(files.always_allowed(&dir, &[]), []);
+        assert_eq!(files.allow_again(&dir, &shared, was.ok().flatten().as_deref()), Ok(()));
+        assert_eq!(files.always_allowed(&dir, &[])[0].what, [shared]);
         Ok(())
     }
 
@@ -355,9 +361,12 @@ mod tests {
         let what = files.always_allowed(&dir, &[])[0].what[0].clone();
         let was = files.take_back(&dir, &what).ok().flatten();
         std::fs::remove_dir(&other)?;
-        assert!(files.allow_again(&dir, &what, was.as_deref()).is_err(), "there is none now");
+        assert_eq!(
+            files.allow_again(&dir, &what, was.as_deref()),
+            Err("that folder isn't on this computer now. Once it is there again, add it with \u{201c}Add a folder\u{201d}".into())
+        );
         std::os::unix::fs::symlink(&elsewhere, &other)?;
-        assert!(files.allow_again(&dir, &what, was.as_deref()).is_err_and(|why| why.contains("isn't the one you removed")));
+        assert!(files.allow_again(&dir, &what, was.as_deref()).is_err_and(|why| why.contains("may not be the one you removed")));
         assert!(files.allow_again(&dir, &what, None).is_err(), "nor one that was not there when it was removed");
         assert_eq!(files.always_allowed(&dir, &[]), []);
         assert_eq!(workspace::add_directory(&project, &keys).map_err(|why| why.to_string()), Ok(true));
@@ -389,7 +398,7 @@ mod tests {
         let shown = || files.always_allowed(&sub.display().to_string(), &[]).into_iter().map(|group| (group.file, group.counts, group.what)).collect::<Vec<_>>();
         let file = |folder: &Path, name: &str| folder.join(name).display().to_string();
         let is = |name: &str| What::Folder(home.join(name).display().to_string());
-        let used = (file(&sub, ".claude/settings.local.json"), true, vec![What::Folder("~/shared".into())]);
+        let used = (file(&sub, ".claude/settings.local.json"), true, vec![is("shared")]);
         let far = (file(&root, ".codex/config.toml"), false, vec![is("far")]);
         assert_eq!(shown(), [used.clone(), far.clone()]);
         asks(&sub, r#""~/near""#)?;

@@ -516,7 +516,7 @@ fn a_folder_in_use_does_not_wait_where_another_file_asks_for_it_too() {
     use crate::application::ports::RememberedRules;
     let asks = Asks::new("folders-in-use-twice", false);
     run_git(&asks.project, &["init", "-q"]);
-    asks.write(&["~"]);
+    asks.write(&["~", "../first", asks.first.to_str().unwrap()]);
     let asked_elsewhere = |project: &Path| {
         let home = SystemHost.home().expect("a home folder");
         let asked = [PathBuf::from(home), project.with_file_name("second")];
@@ -524,7 +524,8 @@ fn a_folder_in_use_does_not_wait_where_another_file_asks_for_it_too() {
     };
     let files = ClaudeSettingsFiles { host: std::sync::Arc::new(SystemHost), asked_elsewhere };
     let (given, waiting) = files.folders(&asks.project);
-    assert_eq!((given, waiting.into_iter().map(|w| w.folder).collect()), (vec!["~".into()], vec![Some(asks.second.clone())]));
+    let home = real(Path::new(&SystemHost.home().expect("a home folder")));
+    assert_eq!((given, waiting.into_iter().map(|w| w.folder).collect()), (vec![home, asks.first.clone()], vec![Some(asks.second.clone())]), "each once, as the folder it is");
 }
 
 #[test]
@@ -547,7 +548,7 @@ fn folders_in_the_persons_own_settings_need_no_second_yes() {
     std::fs::create_dir_all(project.join(".claude")).unwrap();
     std::fs::write(local_settings_path(&project), r#"{"permissions":{"additionalDirectories":["../by-hand"]}}"#).unwrap();
     assert!(add_directory(&project, &folder).unwrap());
-    assert_eq!(project_folders(&SystemHost, &project), (vec![PathBuf::from("../by-hand"), folder], vec![]));
+    assert_eq!(project_folders(&SystemHost, &project), (vec![project.with_file_name("by-hand"), folder], vec![]));
     assert!(claude_may_read_local(&SystemHost, &project));
     assert_eq!((remove_directory(&project, "../by-hand"), remove_directory(&project, "sub")), (Ok(true), Ok(true)));
     assert!(load(&local_settings_path(&project)).unwrap().list(List::Directories).is_empty());

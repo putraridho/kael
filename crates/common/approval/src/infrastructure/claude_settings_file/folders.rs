@@ -169,8 +169,8 @@ pub struct Named<'a> {
 /// What becomes of the folders of a [`Named`] file.
 #[derive(Debug, Default)]
 pub struct Settled {
-    /// The person's own entries, as they are.
-    pub own: Vec<String>,
+    /// The folders the person's own entries mean, also one that isn't there now.
+    pub own: Vec<PathBuf>,
     /// Those of the project's that got a yes.
     pub given: Vec<PathBuf>,
     pub waiting: Vec<WaitingFolder>,
@@ -211,7 +211,7 @@ pub fn settle(host: &dyn Host, named: Named<'_>, whose: impl FnOnce() -> Whose, 
     for (entry, waits) in entries.into_iter().zip(waits) {
         let folder = entry.folder().map(Path::to_path_buf);
         match folder {
-            _ if !waits => settled.own.push(entry.entry),
+            _ if !waits => settled.own.push(entry.place),
             Some(folder) if kept.gives(&folder) || main.gives(&folder) => settled.given.push(folder),
             Some(folder) if is_plainly_inside(&folder, &project) => {}
             folder => settled.waiting.push(WaitingFolder { entry: entry.entry, folder, holder: holder.to_path_buf(), file }),

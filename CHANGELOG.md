@@ -4,7 +4,7 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
-- **A folder you already use no longer waits for your yes.** With `~/shared` in your settings, and the same folder in the project's `.codex/config.toml`, Kael said that it waits. Now it doesn't, as you said yes to it before.
+- **A folder you already use no longer waits for your yes.** With `~/shared` in your settings, and the same folder in the project's `.codex/config.toml`, Kael said that it waits, and Codex went on in a new thread with every message. Now neither happens, as you said yes to it before. `/permissions` lists the folder with its full path, also when your settings have it as `~/shared` or `../shared`.
 - **A key you put aside stays in its file.** With an old key behind a `#` in `~/.kael.env`, adding a new one wrote over the old. Now the new key gets a line of its own.
 - **Stopping an answer keeps what was already written.** Esc or Ctrl-C took the half-written answer off the screen, and the saved chat only said that you had stopped it. Now the text stays on the screen, and it is there after `/resume`, in `/export`, and for the next model, which gets the end of it with your next message. `/copy` still takes the last whole answer. Answers you stopped before this update stay lost.
 - **Kael finds more keys and passwords to mask.** A key inside a web address or a path, or right after a `_`, was shown, saved and sent as it was, and so were `DB_PASS=…`, `ADMIN_PWD=…`, a `passphrase` and a password in an address without a user, as in `redis://:…@host`. They are masked now.

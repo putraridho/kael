@@ -106,6 +106,39 @@ fn an_ai_is_asked_for_its_reasoning_only_while_that_is_on() -> std::io::Result<(
 }
 
 #[test]
+fn codex_keeps_its_thread_with_a_folder_the_settings_name_from_the_home_folder() -> std::io::Result<()> {
+    let Some(home) = home_of_its_own("infrastructure::stand_in::codex_keeps_its_thread_with_a_folder_the_settings_name_from_the_home_folder") else {
+        return Ok(());
+    };
+    both(&home)?;
+    // As the real one, it answers with the folders besides the project that a thread may write to.
+    let answers = r#"printf '%s\n' "$line" > "$HOME/thread.txt"
+      printf '%s\n' "$line" | grep -o 'thread/[a-z]*"' >> "$HOME/threads.txt"
+      printf '{"id":2,"result":{"thread":{"id":"t-1"},"sandbox":{"type":"workspaceWrite","writableRoots":["%s/shared"]}}}\n' "$HOME""#;
+    program(&home, "codex", &CODEX.replace(r#"echo '{"id":2,"result":{"thread":{"id":"t-1"}}}'"#, answers))?;
+    let repo = home.join("repo");
+    for folder in [repo.join(".claude"), repo.join(".codex"), home.join("shared")] {
+        std::fs::create_dir_all(folder)?;
+    }
+    std::fs::write(repo.join(".codex/config.toml"), "[sandbox_workspace_write]\nwritable_roots = [\"~/shared\"]\n")?;
+    for args in [&["init", "-q"][..], &["add", "-f", ".codex"]] {
+        std::process::Command::new("git").arg("-C").arg(&repo).args(args).status()?;
+    }
+    std::fs::write(repo.join(".claude/settings.local.json"), r#"{"permissions":{"additionalDirectories":["~/shared"]}}"#)?;
+    let mut chat = Chat::open(&repo)?;
+    for _ in 0..2 {
+        assert_eq!(chat.told_by("codex", false), Vec::<String>::new());
+    }
+    assert_eq!(std::fs::read_to_string(home.join("threads.txt"))?, "thread/start\"\nthread/resume\"\n");
+    let sent = std::fs::read_to_string(home.join("thread.txt"))?;
+    assert!(sent.contains(&format!("\"writable_roots\":[{:?}]", home.join("shared").canonicalize()?)), "{sent}");
+    chat.told_by("claude", false);
+    let args = std::fs::read_to_string(home.join("args.txt"))?;
+    assert!(args.lines().any(|arg| Path::new(arg) == home.join("shared")), "{args}");
+    Ok(())
+}
+
+#[test]
 fn a_chat_says_what_waits_with_a_message_and_with_a_compact() -> std::io::Result<()> {
     let Some(home) = home_of_its_own("infrastructure::stand_in::a_chat_says_what_waits_with_a_message_and_with_a_compact") else {
         return Ok(());
@@ -148,5 +181,34 @@ fn what_turns_up_in_the_persons_settings_after_codex_worked_there_waits_and_says
     assert!(told[0].ends_with("until you say yes: in the terminal, `/hooks` shows them, and `/hooks trust` says yes."), "{told:?}");
     assert_eq!(chat.told_by("claude", false), Vec::<String>::new(), "once");
     assert_eq!(kept(), [(true, false, vec![rule("Bash(ls:*)")]), (false, true, vec![rule("Bash(make:*)")])]);
+    Ok(())
+}
+
+#[test]
+fn undo_gives_no_folder_that_was_not_in_use_when_it_was_removed() -> std::io::Result<()> {
+    let Some(home) = home_of_its_own("infrastructure::stand_in::undo_gives_no_folder_that_was_not_in_use_when_it_was_removed") else {
+        return Ok(());
+    };
+    both(&home)?;
+    let (project, mine, private) = (home.join("repo"), home.join("mine"), home.join("private"));
+    for folder in [&project.join(".claude"), &mine, &private] {
+        std::fs::create_dir_all(folder)?;
+    }
+    std::process::Command::new("git").arg("-C").arg(&project).args(["init", "-q"]).status()?;
+    let link = project.join("link");
+    std::os::unix::fs::symlink(&mine, &link)?;
+    std::fs::write(project.join(".claude/settings.local.json"), r#"{"permissions":{"additionalDirectories":["link"]}}"#)?;
+    let (files, dir) = (SettingsFiles::of_this_person(), project.display().to_string());
+    let folder = |at: &Path| at.canonicalize().map(|at| What::Folder(at.display().to_string()));
+    assert_eq!(files.always_allowed(&dir, &[])[0].what, [folder(&mine)?]);
+    Chat::open(&project)?.told_by("codex", false);
+    std::fs::remove_file(&link)?;
+    std::os::unix::fs::symlink(&private, &link)?;
+    for what in [folder(&mine)?, folder(&private)?, What::Folder("link".into())] {
+        let was = files.take_back(&dir, &what);
+        assert_eq!(was, Ok(None), "{what:?}");
+        assert!(files.allow_again(&dir, &what, None).is_err_and(|why| why.contains("may not be the one you removed")));
+        assert!(files.always_allowed(&dir, &[]).iter().all(|group| !group.counts), "{what:?}");
+    }
     Ok(())
 }

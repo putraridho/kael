@@ -384,21 +384,17 @@ pub fn before_codex_writes(host: &dyn Host, writable: &[PathBuf]) {
     }
 }
 
-/// The folders besides `project` its turns may use, and those of its local settings that wait.
+/// The folders besides `project` its turns may use, each once with links resolved, and those of its
+/// local settings that wait.
 fn project_folders(host: &dyn Host, project: &Path) -> (Vec<PathBuf>, Vec<WaitingFolder>) {
     let settled = settled(host, project);
-    let mut given: Vec<PathBuf> = settled.own.iter().map(PathBuf::from).collect();
-    for folder in settled.given.into_iter().chain(folders::given(host, project)) {
-        if !given.iter().any(|known| leads_to(host, project, known, &folder)) {
+    let mut given: Vec<PathBuf> = Vec::new();
+    for folder in settled.own.into_iter().chain(settled.given).chain(folders::given(host, project)) {
+        if !given.contains(&folder) {
             given.push(folder);
         }
     }
     (given, settled.waiting)
-}
-
-/// Whether `entry`, a folder as the settings in `project` can have it, is `folder`.
-fn leads_to(host: &dyn Host, project: &Path, entry: &Path, folder: &Path) -> bool {
-    real(&path_of(&entry.to_string_lossy(), project, host.home().as_deref().map(Path::new))) == folder
 }
 
 /// Whether Claude Code may read the local settings in `project` as the person's
@@ -522,7 +518,7 @@ impl crate::application::ports::RememberedRules for ClaudeSettingsFiles {
                 waiting.push(asked);
             }
         }
-        waiting.retain(|w| !w.folder.as_ref().is_some_and(|folder| given.iter().any(|given| leads_to(&*self.host, project, given, folder))));
+        waiting.retain(|w| !w.folder.as_ref().is_some_and(|folder| given.contains(folder)));
         (given, waiting)
     }
 

@@ -77,7 +77,7 @@ pub(super) fn writable_roots_of(dir: &Path, person: &toml::Table, home: Option<&
         roots.allowed.extend(settled.given);
         roots.waiting.extend(settled.waiting);
         if own.is_empty() {
-            own = settled.own.iter().map(|entry| in_codex(&codex, entry)).collect();
+            own = settled.own;
         }
     }
     if let Some(home) = home.filter(|_| own.is_empty()) {
