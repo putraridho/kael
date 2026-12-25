@@ -167,9 +167,31 @@ pub static DATASTUDIOS_PRICES: Source = source(
     Independent,
 );
 
+/// The Intelligence Index and its cost per task for all seven ranked models of OpenCode's Go plan,
+/// from one reading of the leaderboard, on 2026-12-25 (the page carries no date of its own). The
+/// index moved on since [`AA_LEADERBOARD`] was read: models on both read 0 to 4 points lower here
+/// and cost more per task, so the plan's models are held back a little, never put ahead.
+pub static AA_OPEN_MODELS: Source =
+    source("Artificial Analysis", "https://artificialanalysis.ai/leaderboards/models", Day::new(2026, 12, 25), Independent);
+/// The Coding Agent Index as the BenchLM mirror captured it on 2026-12-24. Its DeepSeek Flash
+/// 1017 row reads the same 36.8 as [`AA_CODING_AGENTS`].
+pub static AA_CODING_AGENTS_OPEN: Source =
+    source("Artificial Analysis", "https://benchlm.ai/benchmarks/aacodingagents", Day::new(2026, 12, 24), Independent);
+/// Terminal-Bench 4.1 on Vals AI, the open models' rows (updated 2026-12-22).
+pub static VALS_OPEN_MODELS: Source =
+    source("Vals AI", "https://www.vals.ai/benchmarks/terminal-bench-4-1", Day::new(2026, 12, 22), Independent).of_edition("4.1");
+/// LMArena's WebDev board of Dec 15, 2026: MiniMax M4 and Qwen4 Max.
+pub static ARENA_WEBDEV_OPEN: Source =
+    source("LMArena", "https://arena.ai/leaderboard/code/webdev", Day::new(2026, 12, 15), Independent);
+/// The price list of OpenCode's Go plan (read 2026-12-25). The plan is paid by the month and
+/// counts some models more heavily than others against its limits, so a price alone does not say how
+/// long it lasts.
+pub static OPENCODE_GO_LIST: Source =
+    source("OpenCode", "https://opencode.ai/inference/go/v1/models", Day::new(2026, 12, 25), Vendor);
+
 /// Every source above, so tests can check each one is used and well formed.
 #[cfg(test)]
-pub static ALL: [&Source; 34] = [
+pub static ALL: [&Source; 39] = [
     &AA_LEADERBOARD,
     &AA_CODING_AGENTS,
     &AA_INDEX_V5,
@@ -204,4 +226,9 @@ pub static ALL: [&Source; 34] = [
     &OPENAI_PRICING,
     &DEEPSEEK_PRICING,
     &DATASTUDIOS_PRICES,
+    &AA_OPEN_MODELS,
+    &AA_CODING_AGENTS_OPEN,
+    &VALS_OPEN_MODELS,
+    &ARENA_WEBDEV_OPEN,
+    &OPENCODE_GO_LIST,
 ];

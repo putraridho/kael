@@ -53,3 +53,20 @@ fn deepseek_without_a_key_is_not_nagged_when_two_others_are_ready() {
     let hint = first_run_hint(&all([State::Ready, State::NoKey, State::Ready, State::NotInstalled, State::NotInstalled]));
     assert_eq!(hint, None);
 }
+
+#[test]
+fn opencode_go_is_in_the_hint_only_for_who_has_the_plan_or_a_refused_key() {
+    let hint = |state, plan: Option<&str>, detail: &str| {
+        let go = Availability { plan: plan.map(String::from), detail: detail.into(), ..av(ProviderId::OpenCodeGo, state) };
+        first_run_hint(&[av(Claude, State::Ready), av(Codex, State::Ready), go])
+    };
+    assert_eq!(hint(State::NoKey, None, ""), None);
+    assert_eq!(hint(State::NoPlan, None, "this OpenCode key has no Go plan"), None, "a key for OpenCode's other service");
+    assert_eq!(hint(State::NotInstalled, None, "needs the `claude` CLI on PATH"), None);
+    assert_eq!(hint(State::NotInstalled, Some("go"), "needs a newer `claude`").as_deref(), Some("opencode-go: needs a newer `claude`"));
+    let refused = hint(State::NotLoggedIn, None, "OpenCode refused OPENCODE_API_KEY").unwrap();
+    assert!(refused.starts_with("opencode-go: OpenCode refused OPENCODE_API_KEY: correct `OPENCODE_API_KEY`"), "{refused}");
+
+    let alone = first_run_hint(&[av(Claude, State::Ready), av(ProviderId::OpenCodeGo, State::NoKey)]).unwrap();
+    assert!(!alone.contains("opencode"), "{alone}");
+}

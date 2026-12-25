@@ -233,6 +233,16 @@ fn server_and_word(rest: &str) -> Option<(String, Option<&str>)> {
     (!server.is_empty() && !more.contains(char::is_whitespace)).then(|| (server.to_string(), (!more.is_empty()).then_some(more)))
 }
 
+/// `line` with "opencode go" as the one word that the provider is called.
+fn opencode_go_joined(line: &str) -> Option<String> {
+    let mut words: Vec<String> = line.split_whitespace().map(str::to_string).collect();
+    let is_go = |w: &str| w.to_ascii_lowercase().split(':').next() == Some("go");
+    let at = words.windows(2).position(|w| w[0].eq_ignore_ascii_case("opencode") && is_go(&w[1]))?;
+    let go = words.remove(at + 1);
+    words[at] = format!("{}-{go}", words[at]);
+    Some(words.join(" "))
+}
+
 /// Read one input line.
 pub fn parse(line: &str) -> Command {
     let line = line.trim();
@@ -257,6 +267,9 @@ pub fn parse(line: &str) -> Command {
     };
     let lower = head.to_ascii_lowercase();
     let head = lower.as_str();
+    if let Some(joined) = opencode_go_joined(line).filter(|_| matches!(head, "/model" | "/providers")) {
+        return parse(&joined);
+    }
     if let Some(learn) = crate::views::learn::Learn::parse(head, rest().as_deref()) {
         return learn.map_or_else(Command::Invalid, Command::Learn);
     }

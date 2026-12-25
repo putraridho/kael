@@ -340,6 +340,28 @@ async fn a_message_the_privacy_screen_refuses_never_reaches_the_worker() {
     assert!(!started[0].3.contains("secret"));
 }
 
+/// The first message stays away from the worker, also when it starts over with the second one,
+/// and the work merges as ever.
+#[tokio::test]
+async fn a_refused_message_never_reaches_the_worker_and_does_not_hold_its_work_up() {
+    let secret = ("paste the secret token in", "use the other path");
+    for (provider, (refused, again)) in [(ProviderId::OpenCodeGo, ("press escape closes the modal", "press esc closes the modal")), (Grok, secret), (Claude, secret)] {
+        let (script, marker) = hangs_once("refused");
+        let pilot = Arc::new(FakePilot::default());
+        pilot.queued.lock().unwrap().extend([PilotMessage::Say(refused.into()), PilotMessage::Say(again.into()), PilotMessage::Restart]);
+        let mut r = piloted(tested(rig(&[provider], TaskType::Feature), CheckRun::Passed).0, &pilot);
+        r.d.policy = Arc::new(NoSecrets);
+        r.scripts.lock().unwrap().insert(provider, script);
+        let out = r.d.delegate(brief("fix the importer")).await;
+        let _ = std::fs::remove_file(&marker);
+        let started = r.started.lock().unwrap().clone();
+        assert_eq!((started.len(), started[1].3.contains(again)), (2, true), "{provider}: started over");
+        assert!(started.iter().all(|s| !s.3.contains(refused)), "{provider}: {}", started[1].3);
+        assert!(matches!(out.landing, Landing::AutoMerged { .. }), "{provider}: {:?}", out.landing);
+        assert!(!out.render().contains(refused), "the planner may not read it either: {}", out.render());
+    }
+}
+
 #[tokio::test]
 async fn a_worker_steered_through_the_real_files_takes_the_message_and_leaves_no_files() {
     use crate::infrastructure::worker_pilot_file::{pilot_dir, send, FilePilot};

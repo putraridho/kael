@@ -44,6 +44,9 @@ fn avail_row(a: &Availability, rt: &Runtime, now_ms: u64) -> AvailRow {
     if a.provider == ProviderId::DeepSeek {
         row.via = Some(kael_providers::infrastructure::backend_factory::deepseek_via().to_string());
     }
+    if a.provider == ProviderId::OpenCodeGo {
+        return go_row(row, rt, now_ms);
+    }
     match rt.blocked.get(&a.provider) {
         Some(BlockReason::Auth) => {
             row.status = ProviderStatus::NotLoggedIn;
@@ -59,6 +62,20 @@ fn avail_row(a: &Availability, rt: &Runtime, now_ms: u64) -> AvailRow {
         }
         None => {}
     }
+    row
+}
+
+/// OpenCode Go's row: why Kael leaves it out, with the step, whatever its probe said.
+fn go_row(mut row: AvailRow, rt: &Runtime, now_ms: u64) -> AvailRow {
+    let go = ProviderId::OpenCodeGo;
+    row.via = Some("claude".to_string());
+    let Some(why) = rt.pin_exclusion(go, now_ms).filter(|_| !row.off && row.cooldown.is_none()) else { return row };
+    row.detail = why;
+    row.status = match rt.blocked.get(&go) {
+        Some(BlockReason::Auth) => ProviderStatus::NotLoggedIn,
+        _ if row.status == ProviderStatus::Ready => ProviderStatus::Unknown,
+        _ => row.status,
+    };
     row
 }
 

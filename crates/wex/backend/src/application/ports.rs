@@ -211,6 +211,13 @@ pub trait Backend: Send + Sync {
         None
     }
 
+    /// A last look at a failed turn, once its CLI has stopped: a service that says nothing in the
+    /// error of when a limit ends can be asked here. It must answer within a few seconds, and
+    /// gives `error` back when it learns nothing.
+    fn settle_error<'a>(&'a self, error: TurnError) -> Pin<Box<dyn Future<Output = TurnError> + Send + 'a>> {
+        Box::pin(std::future::ready(error))
+    }
+
     /// Called by [`run_turn`] once the turn is over, whatever its result: remove
     /// anything [`Backend::command`] left on disk (see [`PromptFiles`]).
     fn cleanup(&self) {}

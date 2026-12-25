@@ -6,7 +6,8 @@ use kael_judgment::domain::want::{CodeWant, ProviderWant};
 use kael_judgment::domain::orchestration::Orchestration;
 use kael_judgment::domain::local_judge;
 use kael_judgment::domain::security::{security_level, Security};
-use kael_routing::domain::decide::{SignalSource, Signals};
+use kael_routing::domain::decide::{is_security_work, SignalSource, Signals};
+
 /// What Jev (or the legacy tier judgment) said about one turn.
 pub enum Judged {
     /// Provider routing; `None` when Jev was unavailable or not asked.
@@ -27,6 +28,19 @@ impl Judged {
             signals.security_keywords = signals.security_keywords.max(security);
         }
         signals
+    }
+
+    /// Whether `prompt`, which this judges, is security work.
+    pub(super) fn is_security(&self, prompt: &str) -> bool {
+        self.is_security_by(self.signals(prompt).as_ref())
+    }
+
+    /// [`Judged::is_security`] by the `signals` of the prompt.
+    pub(super) fn is_security_by(&self, signals: Option<&Signals>) -> bool {
+        match self {
+            Self::Legacy(want) => want.security,
+            Self::Providers(_) => signals.is_some_and(is_security_work),
+        }
     }
 
     /// Jev's numbers for the turn log; the local rules' when Jev gave none.

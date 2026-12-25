@@ -16,7 +16,7 @@ use kael_backend::{self as backend, Event, TurnRequest};
 use kael_catalog::domain::model_table::ModelSpec;
 use kael_session::domain::session::Sessions;
 use kael_session::domain::session_name::{clean_generated_name, naming_request, provisional_name, NameSource, NewName};
-use kael_shared::{Measurement, Usage};
+use kael_shared::{Measurement, ProviderId, Usage};
 
 use crate::application::guards::TurnFacts;
 use crate::domain::naming_model::{naming_candidates, NAMING_REASON};
@@ -199,12 +199,14 @@ impl Engine {
 
     /// The models that may be asked: usable now, and admitted by the privacy policy for all of the
     /// chat. `Err` is what the policy says when it alone leaves none. A long chat takes seconds to
-    /// check, so whoever quits can stop it between two turns.
+    /// check, so whoever quits can stop it between two turns. OpenCode Go names only a chat that it
+    /// took part in and that had no security work.
     async fn naming_candidates(&mut self) -> Result<Vec<&'static ModelSpec>, String> {
         let now = (self.now)();
         let usable = self.runtime.usable(now);
         let allow = self.runtime.allow;
-        let mut admitted = naming_candidates(&usable, |spec| allow.permits(spec.billing));
+        let go = self.sessions.security().is_none() && self.sessions.providers_used().contains(&ProviderId::OpenCodeGo);
+        let mut admitted = naming_candidates(&usable, |spec| allow.permits(spec.billing) && (go || spec.provider != ProviderId::OpenCodeGo));
         let mut refused = None;
         for text in self.sessions.whole_text() {
             tokio::task::yield_now().await;

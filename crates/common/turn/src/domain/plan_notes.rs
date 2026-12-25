@@ -55,13 +55,16 @@ A step is doing while you work on it, done only once its work is there and check
     )
 }
 
+/// How the build of a plan opens as routing judges it.
+pub const CARRY_OUT: &str = "Carry out this plan: ";
+
 /// `prompt` as routing judges it: the build of a plan is as hard as its steps say.
 pub fn for_judging(prompt: &str, plan: &WorkPlan) -> String {
     if prompt.trim() != BUILD || plan.is_empty() {
         return prompt.to_string();
     }
     let steps = plan.steps.iter().filter(|s| !s.state.settled()).map(|s| format!("\n- {}", s.text));
-    format!("Carry out this plan: {}{}", plan.title, steps.collect::<String>())
+    format!("{CARRY_OUT}{}{}", plan.title, steps.collect::<String>())
 }
 
 #[cfg(test)]

@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use kael_backend::{self as backend, Approver, Effort, Event, ProviderId, Steering, TurnError, TurnOutcome};
 use kael_catalog::domain::model_table::ModelSpec;
+use kael_judgment::domain::security::kept_from_worker;
 use crate::domain::brief_signals::{worker_task, BriefSignals};
 use crate::domain::delegation::{DelegateRequest, DelegateResult, Landing, ReviewReason};
 use crate::domain::grilling::GrillMode;
@@ -239,7 +240,8 @@ impl Delegator {
     /// What the person sent the worker since the last look, acted on: answers handed to the
     /// question that waits, messages screened and added to `held` (the run loop passes them
     /// into a steerable run, or restarts with them), and a stop or a restart returned. A stop
-    /// wins over a restart sent with it.
+    /// wins over a restart sent with it. A message that is held back is a note and not the
+    /// person's word, which a worker that starts over is told again.
     pub(super) fn steer(
         &self,
         sent: Vec<PilotMessage>,
@@ -256,14 +258,18 @@ impl Delegator {
                     answers.give(question, allow);
                 }
                 PilotMessage::Say(text) => {
-                    step(WorkerStep::You(text.clone()));
                     let screen = self.policy.screen(repo, &text, &text);
-                    if screen.permitted.contains(&spec.provider) {
-                        held.push(text);
-                    } else {
-                        let why = if screen.refusal.is_empty() { format!("{} may not have it", spec.provider) } else { screen.refusal };
-                        step(WorkerStep::Note(format!("not sent: {why}")));
-                    }
+                    let why = match kept_from_worker(spec.provider, &text) {
+                        Some(why) => why,
+                        None if screen.permitted.contains(&spec.provider) => {
+                            step(WorkerStep::You(text.clone()));
+                            held.push(text);
+                            continue;
+                        }
+                        None if screen.refusal.is_empty() => format!("{} may not have it", spec.provider),
+                        None => screen.refusal,
+                    };
+                    step(WorkerStep::Note(format!("not sent ({why}): {text}")));
                 }
                 PilotMessage::Stop => end = Some(Leg::Stop),
                 PilotMessage::Restart => {

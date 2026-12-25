@@ -126,7 +126,7 @@ struct Inner {
     pending: Option<Pending>,
     /// Set when no model could take the turn: the task and the models tried before nothing
     /// was left. The caller prints the full message, which needs facts the console does not have.
-    no_route_task: Option<(String, Vec<String>)>,
+    no_route_task: Option<(String, Vec<String>, String)>,
     /// Without a front: the plan as the turn last changed it, printed when it is over.
     plan_to_print: Option<kael_session::domain::work_plan::WorkPlan>,
     /// The pager owns the screen: everything printed meanwhile waits here (in order) and the

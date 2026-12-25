@@ -35,7 +35,7 @@ fn claude_gets_neither_the_address_nor_the_key_of_the_service() {
     assert!(token.starts_with("kael-") && token.len() > 30, "{token}");
     assert_eq!(env["ANTHROPIC_API_KEY"].as_ref(), Some(&token), "some versions read one and some the other");
     assert_eq!(env["ANTHROPIC_MODEL"].as_deref(), Some("m-1"), "the rest of the profile stays");
-    assert_eq!(settings_of(&cmd)["env"]["ANTHROPIC_BASE_URL"], relay, "whatever the person's settings name");
+    assert_eq!((&settings_of(&cmd)["env"]["ANTHROPIC_BASE_URL"], &settings_of(&cmd)["env"]["ANTHROPIC_MODEL"]), (&json!(relay), &json!("m-1")), "whatever the person's settings name");
     let all = format!("{env:?} {:?}", args(&cmd));
     assert!(!all.contains(KEY) && !all.contains("service.example"), "{all}");
     assert_ne!(env_of(&b.command(&req(None)))["ANTHROPIC_AUTH_TOKEN"], Some(token), "each turn has a token of its own");
@@ -94,7 +94,7 @@ fn a_proxy_is_not_asked_for_the_relay_and_the_persons_exceptions_stay() {
         let settings = Settings { own, company: vec![] };
         let mut cmd = Command::new("claude");
         point_at(&mut cmd, &deepseek().env, &settings, &lookup).unwrap();
-        let (env, value) = (env_of(&cmd), json_of(&kept_out(None, "http://127.0.0.1:1", &settings, &lookup)));
+        let (env, value) = (env_of(&cmd), json_of(&kept_out(None, "http://127.0.0.1:1", &settings, &[], &lookup)));
         let hosts = env["NO_PROXY"].clone().unwrap();
         assert!(env["no_proxy"].as_ref() == Some(&hosts) && value["env"]["NO_PROXY"] == hosts && value["env"]["no_proxy"] == hosts, "one value for whatever reads it: {env:?} {value}");
         hosts
@@ -205,7 +205,7 @@ fn the_relay_leaves_this_machine_as_claude_code_would() {
 /// Every provider but Claude is another service.
 #[test]
 fn each_service_goes_through_the_relay() {
-    for provider in [ProviderId::DeepSeek, ProviderId::Oathbreaker, ProviderId::NanoGpt, ProviderId::Uncensored] {
+    for provider in [ProviderId::DeepSeek, ProviderId::OpenCodeGo, ProviderId::Oathbreaker, ProviderId::NanoGpt, ProviderId::Uncensored] {
         let b = ClaudeBackend { provider, ..deepseek() };
         let env = env_of(&b.command(&req(None)));
         assert!(env["ANTHROPIC_BASE_URL"].as_ref().unwrap().starts_with("http://127.0.0.1:"), "{provider}");

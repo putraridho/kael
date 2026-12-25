@@ -133,7 +133,7 @@ impl Ui for Console {
     fn no_route(&mut self, info: &NoRouteInfo, _text: &str) {
         let mut g = self.lock();
         match info {
-            NoRouteInfo::Nothing { task, tried } => g.no_route_task = Some(((*task).to_string(), tried.iter().map(ToString::to_string).collect())),
+            NoRouteInfo::Nothing { task, tried, why } => g.no_route_task = Some(((*task).to_string(), tried.iter().map(ToString::to_string).collect(), (*why).to_string())),
             NoRouteInfo::Refused { why } => {
                 let steps = ["See your rules and the audit trail: `/privacy`".to_string(), "See when a failover may use a paid model: `/failover`".to_string()];
                 let block = uifmt::problem_block("Your own rules left no model for this turn", &[one_sentence(why)], &steps, g.cfg.err_style);

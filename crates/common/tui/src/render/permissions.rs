@@ -235,7 +235,7 @@ const FROM_PROJECT: &str = "this project";
 const NEW_IN_PROJECT: &str = "waits for your yes";
 
 /// Which tools the rules bind, under each rule's detail.
-const BINDS: [&str; 2] = ["for Claude and DeepSeek, which run through Claude Code", "Codex, Gemini and Grok decide for themselves"];
+const BINDS: [&str; 2] = ["for Claude, DeepSeek and OpenCode Go, run by Claude Code", "Codex, Gemini and Grok decide for themselves"];
 
 /// `/permissions` to choose from on the full screen: the Allowed and Folders tabs, ⌫ removes
 /// one of this project's rules (`/permissions remove <rule>`), `n` starts a new rule or
@@ -536,7 +536,7 @@ mod tests {
             "  Bash(git status:*)                         you · read only",
             "┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄",
             "Bash(cargo test:*)  saved in .claude/settings.local.json",
-            "for Claude and DeepSeek, which run through Claude Code",
+            "for Claude, DeepSeek and OpenCode Go, run by Claude Code",
             "Codex, Gemini and Grok decide for themselves",
             "",
             "FOLDERS ────────────────────────────────────────────────── 1",

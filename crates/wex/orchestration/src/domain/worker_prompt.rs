@@ -48,12 +48,12 @@ pub fn worker_prompt_with(brief: &str, files: &[String], read_only: bool, messag
 }
 
 /// Whether the provider's CLI is held to plan mode by the CLI itself, so a read-only worker
-/// can run in the user's own folder. Claude Code (and DeepSeek, which runs on it) has a real
+/// can run in the user's own folder. Claude Code (and DeepSeek and OpenCode Go, which run on it) has a real
 /// plan mode and Codex a read-only sandbox; Gemini and Grok only fall back to their default
 /// approval mode, which is not a guarantee, so their read-only workers get a worktree.
 pub fn plan_mode_enforced(provider: ProviderId) -> bool {
     match provider {
-        ProviderId::Claude | ProviderId::Codex | ProviderId::DeepSeek | ProviderId::Oathbreaker | ProviderId::NanoGpt | ProviderId::Uncensored => true,
+        ProviderId::Claude | ProviderId::Codex | ProviderId::DeepSeek | ProviderId::OpenCodeGo | ProviderId::Oathbreaker | ProviderId::NanoGpt | ProviderId::Uncensored => true,
         ProviderId::Gemini | ProviderId::Grok => false,
     }
 }

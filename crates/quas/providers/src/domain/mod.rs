@@ -5,6 +5,7 @@ pub mod plan_headroom;
 pub mod funding;
 pub mod handshake;
 pub mod login_hints;
+pub mod opencode_go;
 pub mod probe_source;
 pub mod readiness;
 pub mod readiness_view;

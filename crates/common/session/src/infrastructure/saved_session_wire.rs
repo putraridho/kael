@@ -93,6 +93,11 @@ struct SessionsWire<'a> {
     name: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     name_source: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    security: Option<&'a str>,
+    /// A turn was routed as security work only for what Kael wrote around the message.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    security_by_kael: bool,
     seen: BTreeMap<&'a str, usize>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     uncensored_before: bool,
@@ -140,17 +145,25 @@ fn sessions_wire(sessions: &Sessions, reply_cap: Option<usize>) -> SessionsWire<
             .collect(),
         name: sessions.name(),
         name_source: sessions.name_source().map(NameSource::as_str),
+        security: sessions.security(),
+        security_by_kael: sessions.security().is_none() && sessions.log.iter().any(|turn| turn.shown.route.starts_with(ROUTED_AS_SECURITY)),
         uncensored_before: sessions.uncensored_before,
     }
 }
+
+/// How the route of a security turn begins: a conversation saved before `security` was kept has
+/// only that to tell.
+const ROUTED_AS_SECURITY: &str = "task: security";
 
 /// Read what `sessions_wire` wrote. Tolerant: a field that is missing or the
 /// wrong type is skipped, and an entry that cannot be read is dropped, so a damaged
 /// file gives a shorter session rather than an error.
 fn sessions_from_json(v: &Value) -> Sessions {
     let provider = |s: &str| s.parse::<ProviderId>().ok();
+    let kept = |k: &str| v.get(k).and_then(Value::as_str).map(String::from);
     let mut out = Sessions {
-        carries_on: v.get("carries_on").and_then(Value::as_str).map(String::from),
+        carries_on: kept("carries_on"),
+        security: kept("security"),
         uncensored_before: v.get("uncensored_before").and_then(Value::as_bool).unwrap_or(false),
         ..Sessions::default()
     };
@@ -178,6 +191,10 @@ fn sessions_from_json(v: &Value) -> Sessions {
                 },
             });
         }
+    }
+    let old = v.get("security_by_kael").is_none();
+    if old && out.security.is_none() && out.log.iter().any(|turn| turn.shown.route.starts_with(ROUTED_AS_SECURITY)) {
+        out.security = Some("an earlier message was judged to be security work".into());
     }
     if let Some(ids) = v.get("ids").and_then(Value::as_object) {
         for (k, id) in ids {
@@ -316,9 +333,18 @@ mod tests {
         s.set_session_id(ProviderId::Codex, "xyz".into());
         s.record(rec(ProviderId::Claude, "one", "r1", &["Edit src/a.rs"], true));
         s.record(rec(ProviderId::Codex, "two", &"r".repeat(SAVED_REPLY_CHARS + 500), &[], false));
+        s.had_security("a word".into());
         let back = sessions_from_json(&sessions_to_json(&s, Some(SAVED_REPLY_CHARS)));
         assert_eq!(back.session_id(ProviderId::Claude), Some("abc"));
         assert_eq!(back.session_id(ProviderId::Codex), Some("xyz"));
+        assert_eq!(back.security(), Some("a word"));
+        let mut older = Sessions::new();
+        older.record(TurnRecord { shown: TurnShown { route: "task: security (local)".into(), ..TurnShown::default() }, ..rec(ProviderId::Claude, "one", "r1", &[], true) });
+        let mut saved = sessions_to_json(&older, None);
+        assert_eq!(sessions_from_json(&saved).security(), None, "Kael's own words made it security work");
+        saved.as_object_mut().unwrap().remove("security_by_kael");
+        assert!(sessions_from_json(&saved).security().is_some(), "saved before either was kept");
+        assert!(sessions_from_json(&sessions_to_json(&Sessions::new(), None)).security().is_none());
         assert_eq!(back.turns(), 2);
         assert_eq!(back.missed_turns(ProviderId::Codex), 0);
         assert_eq!(back.missed_turns(ProviderId::Claude), 1, "who has seen what survives");

@@ -13,9 +13,10 @@ use super::Engine;
 
 impl Engine {
     /// Providers whose CLI can have the delegate tool attached. A backend is cheap to
-    /// build and says it itself, so no list of providers is kept here to drift.
+    /// build and says it itself, so no list of providers is kept here to drift. Without its key
+    /// nobody hears of OpenCode Go.
     pub(super) fn mcp_providers(&self) -> Vec<ProviderId> {
-        kael_shared::ALL_PROVIDERS.into_iter().filter(|p| (self.backend_factory)(*p).capabilities().mcp.is_supported()).collect()
+        kael_shared::ALL_PROVIDERS.into_iter().filter(|p| *p != ProviderId::OpenCodeGo || self.has_go_key()).filter(|p| (self.backend_factory)(*p).capabilities().mcp.is_supported()).collect()
     }
 
     /// Whether this turn may have a planner at all. Plan mode changes nothing, and the
@@ -92,9 +93,10 @@ impl Engine {
         plan
     }
 
-    /// Whether every provider the turn could use has nearly used up its plan.
+    /// Whether every provider the turn could use has nearly used up its plan; Go does not say how
+    /// much is used, so it does not count.
     fn plans_low(&self, input: &RouteInput) -> bool {
-        let mut usable = kael_shared::ALL_PROVIDERS.into_iter().filter(|p| catalog::models().iter().any(|m| m.provider == *p && input.usable.contains(m))).peekable();
+        let mut usable = kael_shared::ALL_PROVIDERS.into_iter().filter(|p| *p != ProviderId::OpenCodeGo && catalog::models().iter().any(|m| m.provider == *p && input.usable.contains(m))).peekable();
         usable.peek().is_some() && usable.all(|p| self.runtime.plan_used_to(p, PLANS_LOW_AT))
     }
 
@@ -116,8 +118,9 @@ impl Engine {
     }
 
     /// The model, the `[route]` line, the tool to attach and what goes with it once orchestration
-    /// has had its say. A planner's workers carry `conversation`, the conversation's key.
-    pub(super) fn apply_orchestration(&self, plan: TeamPlan, normal: &RouteDecision, conversation: &str) -> Applied {
+    /// has had its say. A planner's workers carry `conversation`, the conversation's key, and none
+    /// is OpenCode Go's when `without_go`.
+    pub(super) fn apply_orchestration(&self, plan: TeamPlan, normal: &RouteDecision, conversation: &str, without_go: bool) -> Applied {
         let alone = |reason: String| Applied { spec: normal.spec, reason, mcp: None, planner_note: None, grill: GrillPick::Off };
         let spec = match &plan.outcome {
             Outcome::Normal => return alone(normal.reason.clone()),
@@ -125,7 +128,8 @@ impl Engine {
             Outcome::Planner(spec) => *spec,
         };
         let mut avoid = self.asked.ruled_out_models();
-        for (p, m) in self.runtime.unusable_pairs() {
+        let go = catalog::models().iter().filter(|m| without_go && m.provider == ProviderId::OpenCodeGo).map(|m| (m.provider, m.id.to_string()));
+        for (p, m) in self.runtime.unusable_pairs().into_iter().chain(go) {
             let pair = format!("{p}:{m}");
             if !avoid.contains(&pair) {
                 avoid.push(pair);

@@ -26,6 +26,7 @@ pub fn cli_bin(provider: ProviderId) -> String {
         ProviderId::Codex => "codex".to_string(),
         ProviderId::Gemini => super::backend_factory::gemini_via().to_string(),
         ProviderId::Grok => "grok".to_string(),
+        ProviderId::OpenCodeGo => kael_shared::infrastructure::env_file::lookup("CLAUDE_BIN").unwrap_or_else(|| "claude".to_string()),
         ProviderId::Oathbreaker | ProviderId::NanoGpt | ProviderId::Uncensored => "claude".to_string(),
     }
 }
@@ -45,7 +46,7 @@ fn login_path(provider: ProviderId, bin: &str) -> Option<&'static str> {
         (ProviderId::Gemini, "agy") => Some(".gemini/antigravity-cli/antigravity-oauth-token"),
         (ProviderId::Gemini, _) => Some(".gemini/oauth_creds.json"),
         (ProviderId::Grok, _) => Some(".grok/auth.json"),
-        (ProviderId::DeepSeek | ProviderId::Oathbreaker | ProviderId::NanoGpt | ProviderId::Uncensored, _) => None,
+        (ProviderId::DeepSeek | ProviderId::OpenCodeGo | ProviderId::Oathbreaker | ProviderId::NanoGpt | ProviderId::Uncensored, _) => None,
     }
 }
 

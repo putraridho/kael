@@ -40,7 +40,7 @@ const fn listed_only(spec: ModelSpec) -> ModelSpec {
 }
 
 use Billing::{Credits, PerToken, Subscription};
-use ProviderId::{Claude, Codex, DeepSeek, Gemini, Grok, NanoGpt, Oathbreaker};
+use ProviderId::{Claude, Codex, DeepSeek, Gemini, Grok, NanoGpt, Oathbreaker, OpenCodeGo};
 use Tier::{Everyday, Light, Top};
 
 /// Facts verified against the provider CLIs, caches and API endpoints on 2026-12-01; GPT-6.3
@@ -136,11 +136,12 @@ static MODELS: &[ModelSpec] = &[
     spec(Grok, "grok-4.5", Everyday, Subscription, 500 * K, false),
 ];
 
-/// Every known model: the providers' own, then the uncensored models typed into the built-in
-/// hosts' files ([`crate::domain::uncensored::routed_models`]), which route like any other.
+/// Every known model: the providers' own, OpenCode Go's ([`crate::domain::opencode_go::MODELS`]),
+/// then the uncensored models typed into the built-in hosts' files
+/// ([`crate::domain::uncensored::routed_models`]), which route like any other.
 pub fn models() -> &'static [ModelSpec] {
     static ALL: std::sync::LazyLock<Vec<ModelSpec>> =
-        std::sync::LazyLock::new(|| MODELS.iter().cloned().chain(crate::domain::uncensored::routed_models()).collect());
+        std::sync::LazyLock::new(|| MODELS.iter().chain(crate::domain::opencode_go::MODELS).cloned().chain(crate::domain::uncensored::routed_models()).collect());
     &ALL
 }
 
@@ -164,8 +165,9 @@ pub(super) fn by_id(id: &str) -> &'static ModelSpec {
 
 /// Models whose provider drops attached images before the model sees them: DeepSeek V4 Pro
 /// replaces every image with the text `[Unsupported Image]` (DeepSeek's Anthropic API guide,
-/// read 2026-12-12), while DeepSeek Flash takes images. Every other model here reads images.
-const BLIND_TO_IMAGES: &[&str] = &["deepseek-v4-pro"];
+/// read 2026-12-12), while DeepSeek Flash takes images. GLM-5.3 takes text only (OpenCode Go's
+/// model list, read 2026-12-25). Every other model here reads images.
+const BLIND_TO_IMAGES: &[&str] = &["deepseek-v4-pro", "glm-5.3"];
 
 /// Whether this model sees the images attached to a turn.
 pub fn sees_images(spec: &ModelSpec) -> bool {
@@ -174,10 +176,11 @@ pub fn sees_images(spec: &ModelSpec) -> bool {
 
 /// Hard rules that no chain, override or fallback may break. Security work must
 /// never leave a vendor whose data handling the user has not vetted for it: no
-/// DeepSeek (third-party API, per-token key), no Grok and no uncensored host.
+/// DeepSeek (third-party API, per-token key), no Grok, no OpenCode Go (it hands each request to
+/// one of several hosts) and no uncensored host.
 pub fn allowed_for(task: TaskType, spec: &ModelSpec) -> bool {
     match task {
-        TaskType::Security => !matches!(spec.provider, DeepSeek | Grok | Oathbreaker | NanoGpt),
+        TaskType::Security => !matches!(spec.provider, DeepSeek | Grok | OpenCodeGo | Oathbreaker | NanoGpt),
         _ => true,
     }
 }

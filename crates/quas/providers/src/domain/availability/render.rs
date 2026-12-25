@@ -23,7 +23,7 @@ fn render_line(a: &Availability) -> String {
     format!(
         "{:<9} {:<13} plan: {}  models: {}  {}{}",
         a.provider.as_str(),
-        a.state.label(),
+        a.state_label(),
         plan,
         models,
         a.detail,

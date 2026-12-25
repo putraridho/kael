@@ -175,9 +175,11 @@ async fn run_child(
         Ok(Ended::Eof) => Err(classified(explain_eof(&mut cli, stderr).await)),
     };
     cli.stop().await;
-    result.map_err(|e| empty_after_denial(e, &denied_unasked))
+    match result.map_err(|e| empty_after_denial(e, &denied_unasked)) {
+        Err(error) => Err(backend.settle_error(error).await),
+        done => done,
+    }
 }
-
 
 /// Why a CLI did not start. A working folder that no longer exists fails the spawn with the
 /// same "No such file or directory" as a missing program, so it is named instead, as
