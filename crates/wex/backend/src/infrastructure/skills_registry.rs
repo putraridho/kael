@@ -122,13 +122,13 @@ pub async fn fetch_search(client: &reqwest::Client, query: &str) -> Result<Vec<S
     fetch_listing(client.get(format!("{BASE}/search")).query(&[("q", query)])).await
 }
 
-/// The most installed skills, for browsing without a search. Gives up sooner than the other
-/// calls, since the local skill list waits on it.
+/// The most installed skills, for browsing without a search. Gives up sooner than the other calls.
 pub async fn fetch_popular(client: &reqwest::Client) -> Result<Vec<Skill>, String> {
     fetch_listing(client.get(format!("{BASE}/skills/all-time/0")).timeout(Duration::from_secs(5))).await
 }
 
-/// Whether the leaderboard may be listed: `JEV_SKILLS_REGISTRY=off` keeps `/skill` offline.
+/// Whether the leaderboard may be listed: with `JEV_SKILLS_REGISTRY=off` skills.sh is asked
+/// only for what the person types.
 pub fn browsing_enabled() -> bool {
     std::env::var("JEV_SKILLS_REGISTRY").map_or(true, |v| v != "off")
 }
@@ -172,6 +172,15 @@ fn parse_commit_sha(body: &str) -> Result<String, String> {
     Ok(resp.sha)
 }
 
+/// Why GitHub's API gave nothing: it answers 403 or 429 once a network has asked its 60 times
+/// in an hour without an account.
+fn github_said(status: reqwest::StatusCode) -> String {
+    match status.as_u16() {
+        403 | 429 => "GitHub has had too many questions from your network. Try again within the hour".into(),
+        _ => format!("GitHub answered {status}"),
+    }
+}
+
 /// Resolve `HEAD` to its commit SHA so both the tree query and `raw.githubusercontent.com`
 /// fetches pin to an immutable commit (raw fetches 404 on Git tree SHAs).
 async fn fetch_head_commit_sha(client: &reqwest::Client, owner: &str, repo: &str) -> Result<String, String> {
@@ -181,7 +190,7 @@ async fn fetch_head_commit_sha(client: &reqwest::Client, owner: &str, repo: &str
         return Err(format!("{owner}/{repo} is not a public repository"));
     }
     if !resp.status().is_success() {
-        return Err(format!("GitHub answered {}", resp.status()));
+        return Err(github_said(resp.status()));
     }
     let body = resp.text().await.map_err(|e| format!("could not read GitHub's answer: {e}"))?;
     parse_commit_sha(&body)
@@ -195,7 +204,7 @@ async fn fetch_tree(client: &reqwest::Client, owner: &str, repo: &str, commit_sh
         return Err(format!("{owner}/{repo} is not a public repository"));
     }
     if !resp.status().is_success() {
-        return Err(format!("GitHub answered {}", resp.status()));
+        return Err(github_said(resp.status()));
     }
     let body = resp.text().await.map_err(|e| format!("could not read GitHub's answer: {e}"))?;
     parse_tree(&body)
@@ -284,7 +293,7 @@ async fn fetch_raw(client: &reqwest::Client, owner: &str, repo: &str, sha: &str,
 }
 
 /// Every file of `skill` (`source` is `owner/repo`), each relative to the skill's folder, so
-/// it can be written under `.jev/skills/<skill_id>/`. Errors when the repo cannot be read,
+/// it can be read, then written to a skills folder. Errors when the repo cannot be read,
 /// the skill has no `SKILL.md`, or limits are exceeded.
 pub async fn fetch_skill_files(client: &reqwest::Client, skill: &Skill) -> Result<Vec<SkillFile>, String> {
     let (owner, repo) = parse_source(&skill.source)?;
@@ -326,6 +335,12 @@ mod tests {
         assert_eq!(skills[0].installs, 294293);
         assert_eq!(skills[2].name, "stitch::react-native", "a display name may differ from the id");
         assert_eq!(skills[2].skill_id, "stitchreact-native");
+    }
+
+    #[test]
+    fn a_limit_of_github_is_said_in_words() {
+        assert!(github_said(reqwest::StatusCode::FORBIDDEN).contains("Try again"));
+        assert_eq!(github_said(reqwest::StatusCode::BAD_GATEWAY), "GitHub answered 502 Bad Gateway");
     }
 
     #[test]

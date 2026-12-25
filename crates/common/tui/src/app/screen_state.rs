@@ -835,6 +835,7 @@ impl App {
             || self.working.is_some() || self.notice.is_some() || self.scroll_pending != 0 || self.workers.iter().any(|w| w.running) || self.open_tasks.is_some() || self.worker_view.is_some()
             || !self.background_pgids.is_empty()
             || self.panel_mod.as_ref().is_some_and(crate::app::panel_mod::PanelMod::waiting)
+            || self.view.as_ref().is_some_and(|(view, _)| view.0.waiting())
     }
 
     /// Something moves between frames at `now` (a turn's meter, a notice, an eased scroll, a

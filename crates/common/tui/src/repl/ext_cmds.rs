@@ -7,11 +7,11 @@ use crate::repl::session::{Flow, Io, Repl};
 use kael_approval::application::extension_hooks as hooks;
 use kael_approval::application::extension_hooks::Hooks;
 use kael_approval::application::extension_library as library;
-use kael_approval::application::extension_library::{Invocation, Kind, Library};
+use kael_approval::application::extension_library::{Entry, Invocation, Kind, Library};
 use kael_approval::application::extension_market as market;
 use crate::render::extension_view as view;
-use crate::views::skill_library::{Chosen, SkillItem, SkillLibrary};
-use crate::views::skill_registry::SkillRegistry;
+use crate::repl::skill_host::Skills;
+use crate::views::skill_screen::{Door, Leave, SkillScreen};
 use crate::render::look::{menu_top, Look};
 use kael_backend::infrastructure::skills_registry;
 use kael_approval::application::extensions::{ExtCmd, Places};
@@ -79,9 +79,6 @@ fn settings_picker(mode: &str, model: &str, routing: bool, orchestrate: bool, gr
         ..Picker::default()
     }
 }
-
-/// How many skills.sh rows are printed under the local list without a terminal.
-const PRINTED_OFFERS: usize = 20;
 
 /// A command that could not do what was asked: the alert mark and its reason.
 fn failed(text: &str, lk: &Look) -> String {
@@ -162,14 +159,19 @@ impl Repl {
                     None => self.console.out(&failed(&format!("no recipe named {name}. {}", lk.faint("/recipe lists them")), &lk)),
                 }
             }
-            ExtCmd::Skills => return self.list_skills(&places, io).await,
             ExtCmd::RunSkill { name, args } => {
                 let lib = Library::discover(&places, &crate::render::command_names());
                 match lib.find(&name).filter(|e| e.kind == Kind::Skill) {
                     Some(entry) => return self.run_invocation(entry.invoke(&args), io).await,
+                    None if self.console.full_screen() => return self.skill_screen(Door::Home(name), io).await,
                     None => self.console.out(&no_skill(&lib, &name, style)),
                 }
             }
+            ExtCmd::Skills if self.console.full_screen() => return self.skill_screen(Door::Home(String::new()), io).await,
+            ExtCmd::ShowSkill(name) if self.console.full_screen() => return self.skill_screen(Door::Skill(name), io).await,
+            ExtCmd::AddSkill { query } if self.console.full_screen() => return self.skill_screen(Door::Find(query.unwrap_or_default()), io).await,
+            ExtCmd::NewSkill { name, description } if self.console.full_screen() => return self.skill_screen(Door::Write { name, text: description }, io).await,
+            ExtCmd::Skills => self.page_out(&view::skills_text(&Library::discover(&places, &crate::render::command_names()), style, width)),
             ExtCmd::ShowSkill(name) => {
                 let lib = Library::discover(&places, &crate::render::command_names());
                 match lib.find(&name).filter(|e| e.kind == Kind::Skill) {
@@ -177,7 +179,10 @@ impl Repl {
                     None => self.console.out(&no_skill(&lib, &name, style)),
                 }
             }
-            ExtCmd::AddSkill { query } => self.add_skill(query).await,
+            ExtCmd::AddSkill { query } => self.print_registry(query).await,
+            ExtCmd::NewSkill { name, .. } if !library::valid_name(&name) || library::SKILL_WORDS.contains(&name.as_str()) => {
+                self.console.out(&failed("usage: /skill new <name> [what it is for] (name: lowercase letters, digits, - and _; not list, show, new or add)", &lk));
+            }
             ExtCmd::NewSkill { name, description } => {
                 let taken = Library::discover(&places, &crate::render::command_names()).find(&name).map(|e| format!("/{name} is already a {} ({})", e.kind.noun(), e.origin));
                 match taken.map_or_else(|| library::create_skill(&places, &name, &description), Err) {
@@ -204,126 +209,63 @@ impl Repl {
         Flow::Continue
     }
 
-    /// `/skill`: the local skills, then the popular ones on skills.sh. On the full screen Enter
-    /// runs a local skill or installs a skills.sh one; without a terminal both are printed.
-    async fn list_skills(&mut self, places: &Places, io: &mut Io<'_>) -> Flow {
-        let style = self.out_style();
-        let width = self.console.width();
-        let lib = Library::discover(places, &crate::render::command_names());
-        let local_only = self.engine.guards_and_settings().0.privacy.local_only();
-        let client = skills_registry::client();
-        let listed = match skills_registry::browsing_enabled() && !local_only {
-            true => Some(self.popular_skills(&client).await),
-            false => None,
-        };
-        if local_only {
-            self.console.out(&Look::new(style).faint("local-only privacy is on: skills.sh is skipped"));
-        }
-        if !self.console.full_screen() {
-            self.page_out(&view::skills_text(&lib, style, width));
-            if let Some(listed) = listed {
-                self.print_registry(listed.map(|mut s| {
-                    s.truncate(PRINTED_OFFERS);
-                    s
-                }));
-            }
-            return Flow::Continue;
-        }
-        let dir = self.engine.dir().to_path_buf();
-        let skills: Vec<SkillItem> = lib.of_kind(Kind::Skill).map(|e| SkillItem::from(e).relative_to(&dir)).collect();
-        let mut screen = SkillLibrary::new(skills);
-        if let Some(listed) = listed {
-            screen = screen.with_registry(listed);
-        }
-        if screen.is_empty() {
-            self.page_out(&view::skills_text(&lib, style, width));
-            return Flow::Continue;
-        }
-        match self.console.view(screen).flatten() {
-            Some(Chosen::Run(name)) => {
-                if let Some(entry) = lib.find(&name) {
-                    return self.run_invocation(entry.invoke(""), io).await;
+    /// `/skill` on the full screen, opened at `door`: everything about skills happens there. It
+    /// closes to run a skill, and comes back after the editor.
+    async fn skill_screen(&mut self, mut door: Door, io: &mut Io<'_>) -> Flow {
+        let mut said = None;
+        loop {
+            let host = Skills {
+                places: self.ext_places(),
+                home: self.home.clone(),
+                local_only: self.engine.guards_and_settings().0.privacy.local_only(),
+                client: skills_registry::client(),
+                runtime: tokio::runtime::Handle::current(),
+            };
+            match self.console.view(SkillScreen::open(Box::new(host), door).saying(said.take())).flatten() {
+                Some(Leave::Run { skill, more }) => {
+                    let lib = Library::discover(&self.ext_places(), &crate::render::command_names());
+                    let same = |e: &&Entry| e.path == skill.file && e.steps.first().is_some_and(|s| s.body == skill.body);
+                    let Some(entry) = lib.find(&skill.name).filter(same) else {
+                        said = Some(Err("it changed on disk while you read it, so it did not run".into()));
+                        door = Door::File { file: skill.file, more };
+                        continue;
+                    };
+                    let run = entry.invoke(&more);
+                    if !self.console.is_beside() {
+                        let lk = Look::new(self.out_style());
+                        self.console.out(&format!("{} {}", lk.faint("→ running"), lk.ink(&crate::render::clean(&run.label))));
+                    }
+                    return self.run_invocation(run, io).await;
                 }
+                Some(Leave::Edit { file, more }) => {
+                    said = self.console.with_terminal(|| crate::app::host::editor::edit_file(&file)).err().map(Err);
+                    door = Door::File { file, more };
+                }
+                None => return Flow::Continue,
             }
-            Some(Chosen::Install(skill)) => self.install_skill(&client, &skill).await,
-            None => {}
         }
-        Flow::Continue
     }
 
-    async fn popular_skills(&mut self, client: &skills_registry::Client) -> Result<Vec<skills_registry::Skill>, String> {
-        let lk = Look::new(self.out_style());
-        if self.console.full_screen() {
-            self.console.out(&lk.faint("→ reading skills.sh…"));
-        }
-        skills_registry::fetch_popular(client).await
-    }
-
-    fn print_registry(&mut self, listed: Result<Vec<skills_registry::Skill>, String>) {
+    /// `/skill add [search]` without a full screen: what skills.sh has, as a table.
+    async fn print_registry(&mut self, query: Option<String>) {
         let style = self.out_style();
-        let text = match listed {
-            Ok(skills) => view::registry_text(&skills, style, self.console.width()),
-            Err(e) => failed(&e, &Look::new(style)),
-        };
-        self.page_out(&text);
-    }
-
-    /// `/skill add [search]`: search the skills.sh registry (the popular skills without a
-    /// search) on the full screen and install the skill chosen. Without a terminal it prints
-    /// the registry as a table.
-    async fn add_skill(&mut self, query: Option<String>) {
-        let lk = Look::new(self.out_style());
+        let lk = Look::new(style);
         if self.engine.guards_and_settings().0.privacy.local_only() {
-            self.console.out(&failed("local-only privacy is on: cannot browse or install skills from skills.sh", &lk));
-            return;
+            return self.console.out(&failed("local-only privacy is on: cannot browse skills.sh", &lk));
         }
-        if query.as_ref().is_some_and(|q| q.chars().count() < 2) {
-            self.console.out(&format!("{} {}", lk.faint("usage:"), lk.ink("/skill add [search of two or more letters]")));
-            return;
+        if query.as_ref().map_or(!skills_registry::browsing_enabled(), |q| q.chars().count() < 2) {
+            return self.console.out(&format!("{} {}", lk.faint("usage:"), lk.ink("/skill add <search of two or more letters>")));
         }
         let client = skills_registry::client();
         let listed = match &query {
-            Some(query) => {
-                if self.console.full_screen() {
-                    self.console.out(&format!("{} {}", lk.faint("→ searching skills.sh"), lk.secondary(&format!("· {query}…"))));
-                }
-                skills_registry::fetch_search(&client, query).await
-            }
-            None => self.popular_skills(&client).await,
+            Some(query) => skills_registry::fetch_search(&client, query).await,
+            None => skills_registry::fetch_popular(&client).await,
         };
-        if !self.console.full_screen() {
-            self.print_registry(listed);
-            return;
-        }
-        let (skills, error) = match listed {
-            Ok(skills) => (skills, None),
-            Err(e) => (Vec::new(), Some(e)),
+        let text = match listed {
+            Ok(skills) => view::registry_text(&skills, style, self.console.width()),
+            Err(e) => failed(&e, &lk),
         };
-        if let Some(Some(skill)) = self.console.view(SkillRegistry::new(skills, error)) {
-            self.install_skill(&client, &skill).await;
-        }
-    }
-
-    /// Fetch a skills.sh skill's files and write them to `.jev/skills/<name>`.
-    async fn install_skill(&mut self, client: &skills_registry::Client, skill: &skills_registry::Skill) {
-        let lk = Look::new(self.out_style());
-        let root = self.engine.dir().to_path_buf();
-        self.console.out(&format!("{} {}", lk.faint("→ installing"), lk.secondary(&crate::render::clean(&skill.skill_id))));
-        let installed = match skills_registry::fetch_skill_files(client, skill).await {
-            Ok(files) => {
-                let files: Vec<(String, String)> = files.into_iter().map(|f| (f.path, f.contents)).collect();
-                library::install_skill_files(&root, &skill.skill_id, &files)
-            }
-            Err(e) => Err(e),
-        };
-        match installed {
-            Ok(path) => {
-                let shown = path.strip_prefix(&root).unwrap_or(&path).display().to_string();
-                self.console.out(&format!("{} {} {}", lk.added("✓"), lk.ink(&format!("installed /{}", crate::render::clean(&skill.skill_id))), lk.faint(&format!("· {shown}"))));
-                self.console.out(&format!("  {} {}", lk.faint("run it:"), lk.ink(&format!("/skill {}", crate::render::clean(&skill.skill_id)))));
-            }
-            Err(e) => self.console.out(&failed(&e, &lk)),
-        }
+        self.page_out(&text);
     }
 
     fn trust_hooks(&mut self, places: &Places) {
