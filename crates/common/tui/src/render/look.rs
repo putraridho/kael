@@ -510,6 +510,28 @@ pub fn keys(pairs: &[(&str, &str)], width: usize, lk: &Look) -> String {
     row
 }
 
+/// [`keys`] on two rows where one is too short for them; the last one, the way out, always shows.
+pub fn key_rows(pairs: &[(&str, &str)], width: usize, lk: &Look) -> Vec<String> {
+    let all = keys(pairs, usize::MAX, lk);
+    let Some((last, others)) = pairs.split_last().filter(|_| display_width(&all) > width) else { return vec![all] };
+    let first = keys(others, width, lk);
+    let shown = (1..=others.len()).rev().find(|n| keys(&others[..*n], usize::MAX, lk) == first).unwrap_or(0);
+    let end = keys(&[*last], width, lk);
+    let rest = keys(&others[shown..], width.saturating_sub(display_width(&end) + 3), lk);
+    vec![first, if rest.is_empty() { end } else { format!("{rest}   {end}") }]
+}
+
+/// The part of `text` that shows in a field of `width` columns after its prompt, when the cursor
+/// is after `before`, and the cursor's column.
+pub fn in_view(text: &str, before: &str, width: usize) -> (String, usize) {
+    let room = width.saturating_sub(3);
+    if display_width(before) <= room {
+        return (text.to_string(), 2 + display_width(before));
+    }
+    let from = before.char_indices().map(|(at, _)| at).find(|at| display_width(&before[*at..]) < room).unwrap_or(before.len());
+    (format!("…{}", &text[from..]), 3 + display_width(&before[from..]))
+}
+
 /// A dot meter: `filled` of `total` dots in ink (or `role`), the rest as `○` in the empty
 /// colour so meaning never relies on colour alone: `●●●●○○○○○○`.
 pub fn dots(filled: usize, total: usize, role: Role, lk: &Look) -> String {
@@ -628,6 +650,21 @@ mod tests {
         let lk = Look::with(Style::on(), ColorDepth::Ansi16, DARK);
         assert!(lk.faint("x").starts_with("\x1b[2m"));
         assert!(lk.keycap("esc").contains("\x1b[7m"));
+    }
+
+    #[test]
+    fn keys_take_a_second_row_and_the_last_one_stays() {
+        let pairs = [("a", "add"), ("d", "delete"), ("esc", "close")];
+        assert_eq!(key_rows(&pairs, 60, &plain()), ["[a] add   [d] delete   [esc] close"]);
+        assert_eq!(key_rows(&pairs, 25, &plain()), ["[a] add   [d] delete", "[esc] close"]);
+        assert_eq!(key_rows(&pairs, 14, &plain()), ["[a] add", "[esc] close"]);
+    }
+
+    #[test]
+    fn a_field_shows_what_is_before_the_cursor() {
+        assert_eq!(in_view("abcdef", "abc", 20), ("abcdef".into(), 5));
+        assert_eq!(in_view("abcdefghij", "abcdefghij", 9), ("…fghij".into(), 8));
+        assert_eq!(in_view("漢字漢字漢字", "漢字漢字漢字", 9), ("…漢字".into(), 7));
     }
 
     #[test]

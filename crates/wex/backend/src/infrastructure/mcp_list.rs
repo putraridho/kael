@@ -5,8 +5,8 @@
 
 use std::path::{Path, PathBuf};
 
-use super::mcp_discovery::McpScope;
-use super::mcp_project_servers::real_dir;
+use super::mcp_change::can_add;
+use super::mcp_project_servers::{folders_of_the_repository, real_dir, ProjectFile};
 use super::mcp_server::McpHealth;
 
 mod read;
@@ -78,6 +78,8 @@ pub struct Held {
     /// It is reached over the network, where a sign-in may be needed.
     pub remote: bool,
     pub health: McpHealth,
+    /// The names of its environment values and headers, which can be keys.
+    pub values: Vec<String>,
     /// Why the provider goes without it, though it is there.
     pub hidden: Option<&'static str>,
 }
@@ -112,16 +114,12 @@ impl Listed {
         if self.place == Place::ClaudeAi { Vec::new() } else { self.held.iter().filter(can).map(|held| held.provider).collect() }
     }
 
-    /// Where `/mcp remove` can take it out, for the project in `dir`: not a file of a folder
-    /// above, nor one that Kael does not change yet.
-    pub fn removable(&self, dir: &Path) -> Vec<McpScope> {
-        let from = |held: &Held| match (held.provider, held.file.as_deref()) {
-            (Provider::Claude, Some(file)) if file.ends_with(".mcp.json") => (file.parent() == Some(dir) || file.parent() == Some(&real_dir(dir))).then_some(McpScope::Project),
-            (Provider::Claude, _) => Some(McpScope::Claude),
-            (Provider::Codex, _) if self.place == Place::Everywhere => Some(McpScope::Codex),
-            _ => None,
-        };
-        if self.place == Place::Kael { vec![McpScope::Orchestrate] } else { self.held.iter().filter_map(from).collect() }
+    /// Whether Kael can take `held` out of the file it is in: one of the person's, or the
+    /// project's in `dir` or a folder above it in the same repository.
+    pub fn can_remove(&self, held: &Held, dir: &Path) -> bool {
+        let Some(file) = held.file.as_deref().filter(|_| self.place.is_a_file() && can_add(held.provider)) else { return false };
+        let shared = [ProjectFile::Shared, ProjectFile::Codex].into_iter().find(|project| self.place == Place::Project && file.ends_with(project.name()));
+        shared.is_none_or(|project| std::iter::once(dir.to_path_buf()).chain(folders_of_the_repository(dir)).any(|folder| folder.join(project.name()) == file))
     }
 }
 

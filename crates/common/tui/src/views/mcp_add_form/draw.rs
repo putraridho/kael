@@ -1,0 +1,138 @@
+use super::{Field, McpAddForm};
+use crate::render::look::{self, Look};
+use crate::render::{truncate_to_width, wrap_to_width};
+use crate::views::interactive::Drawn;
+use crate::views::mcp_picker::in_rows;
+use kael_approval::domain::visible_text::visible;
+use kael_backend::infrastructure::mcp_change::{in_words, Refusal, Refused};
+use kael_backend::infrastructure::mcp_list::{Place, Provider};
+use kael_backend::infrastructure::mcp_new_server::text_without_keys;
+
+/// The widest the form is drawn.
+const FORM_MAX: usize = 72;
+
+/// A row, how soon it gives way on a short screen (0 never, the highest first), and the column
+/// of the text cursor in it.
+struct Row(u8, String, Option<usize>);
+
+/// What the cursor is not in, and the rest of a long text.
+const MORE: u8 = 1;
+
+impl McpAddForm {
+    /// The form in at most `most` rows of `width` columns.
+    pub fn draw(&self, width: usize, most: usize, lk: &Look) -> Drawn {
+        let width = width.min(FORM_MAX);
+        let right = if self.of > 1 { format!("{} of {}", self.of - self.waiting.len(), self.of) } else { "/mcp add".into() };
+        let mut rows = vec![Row(0, look::menu_top("add an mcp server", &right, width, lk), None)];
+        self.field(Field::Target, width, lk, &mut rows);
+        match self.found() {
+            Some(found) => {
+                let how = if self.pasted_now().is_some() { "✓ read what you pasted:" } else { "✓ found" };
+                rows.push(Row(4, truncate_to_width(&format!("{} {}   {}", lk.added(how), lk.ink(&self.name()), lk.secondary(&visible(&found.spec.about()))), width), None));
+                if let Some(not_saved) = found.not_saved() {
+                    rows.extend(wrap_to_width(&format!("! {}", visible(&not_saved)), width).iter().map(|line| Row(MORE, lk.decide(line), None)));
+                }
+            }
+            None => rows.push(Row(4, truncate_to_width(&lk.secondary("Paste a URL, a command, or the JSON from a README."), width), None)),
+        }
+        for field in [Field::Name, Field::Values] {
+            rows.push(Row(5, String::new(), None));
+            self.field(field, width, lk, &mut rows);
+        }
+        self.use_in(width, lk, &mut rows);
+        self.save_for(width, lk, &mut rows);
+        rows.push(Row(5, String::new(), None));
+        if let Some(problem) = &self.problem {
+            let lines = wrap_to_width(&format!("✗ {}", visible(problem)), width);
+            rows.extend(lines.iter().enumerate().map(|(at, line)| Row(if at == 0 { 0 } else { MORE }, lk.alert(line), None)));
+        }
+        rows.extend(wrap_to_width(&self.where_to(), width).iter().map(|line| Row(3, lk.faint(line), None)));
+        let leave = if self.waiting.is_empty() { "cancel" } else { "skip this one" };
+        let on_ticks = matches!(self.field, Field::UseIn(_) | Field::SaveFor);
+        let keys: &[(&str, &str)] = if on_ticks { &[("⏎", "Add"), ("←→ space", "choose"), ("tab", "next field"), ("esc", leave)] } else { &[("⏎", "Add"), ("tab", "next field"), ("esc", leave)] };
+        rows.extend(look::key_rows(keys, width, lk).into_iter().map(|row| Row(MORE, row, None)));
+        if let Some(leave) = rows.last_mut() {
+            leave.0 = 0;
+        }
+        while rows.len() > most {
+            let Some(at) = (0..rows.len()).rev().filter(|&at| rows[at].0 > 0).max_by_key(|&at| rows[at].0) else { break };
+            rows.remove(at);
+        }
+        let cursor = rows.iter().enumerate().find_map(|(at, row)| row.2.map(|column| (at, column)));
+        Drawn { rows: in_rows(rows.into_iter().map(|row| row.1).collect(), most), cursor }
+    }
+
+    /// A field: its label (faint capitals, none for the first), the `›` line and its underline.
+    /// What looks like a key is hidden once the cursor has left it.
+    fn field(&self, field: Field, width: usize, lk: &Look, rows: &mut Vec<Row>) {
+        let (label, editor, placeholder) = match field {
+            Field::Name => ("name", &self.name, "made from what you pasted"),
+            Field::Values if self.is_url() => ("headers", &self.values, "Authorization: Bearer … (optional)"),
+            Field::Values => ("env", &self.values, "KEY=value, space apart (optional)"),
+            _ => ("", &self.target, "paste a URL, a command, or JSON from a README"),
+        };
+        if !label.is_empty() {
+            rows.push(Row(3, lk.faint(&look::caps(label)), None));
+        }
+        let focused = self.field == field;
+        let shown = match field {
+            _ if focused => editor.text().to_string(),
+            Field::Name => self.name(),
+            Field::Values if editor.text().trim().is_empty() => String::new(),
+            Field::Values => self.server().map_or_else(|_| "••••".into(), |server| server.values_without_keys()),
+            _ => text_without_keys(editor.text()),
+        };
+        let before = if focused { visible(&editor.text()[..editor.cursor()]) } else { String::new() };
+        let (text, column) = look::in_view(&visible(&shown), &before, width);
+        let [line, under] = look::input_line("›", &text, placeholder, width, focused, lk);
+        rows.push(Row(if focused { 0 } else { MORE }, line, focused.then_some(column)));
+        rows.push(Row(if focused { 0 } else { 6 }, under, None));
+    }
+
+    /// `✓ claude   ○ codex`, and why one can't be ticked.
+    fn use_in(&self, width: usize, lk: &Look, rows: &mut Vec<Row>) {
+        let known = self.found().is_some();
+        let mut why = Vec::new();
+        let shown = |(at, (provider, refused)): (usize, &(Provider, Option<Refusal>))| {
+            let on = refused.is_none() && !self.unticked.contains(provider);
+            let text = format!("{} {}", if on { "✓" } else { "○" }, provider.name());
+            let here = self.field == Field::UseIn(at);
+            format!("{}{}", look::marker(here), if here { lk.strong(&text) } else if on { lk.secondary(&text) } else { lk.faint(&text) })
+        };
+        let choices = self.choices();
+        let ticks: Vec<String> = choices.iter().enumerate().map(shown).collect();
+        let refused: Refused = choices.into_iter().filter_map(|(provider, why)| Some((provider, why?))).filter(|(_, why)| known || *why == Refusal::NotInstalled).collect();
+        for reason in in_words(&refused) {
+            why.extend(wrap_to_width(&visible(&reason), width.saturating_sub(2)));
+        }
+        rows.push(Row(5, String::new(), None));
+        rows.push(Row(3, lk.faint(&look::caps("use in")), None));
+        rows.push(Row(if matches!(self.field, Field::UseIn(_)) { 0 } else { MORE }, truncate_to_width(&ticks.join(" "), width), None));
+        rows.extend(why.iter().map(|line| Row(2, format!("  {}", lk.faint(line)), None)));
+    }
+
+    fn save_for(&self, width: usize, lk: &Look, rows: &mut Vec<Row>) {
+        let shown = |(place, text): (Place, &str)| {
+            let on = self.place() == place;
+            let here = on && self.field == Field::SaveFor;
+            let text = format!("{} {text}", if on { "●" } else { "○" });
+            format!("{}{}", look::marker(here), if here { lk.strong(&text) } else if on { lk.secondary(&text) } else { lk.faint(&text) })
+        };
+        rows.push(Row(5, String::new(), None));
+        rows.push(Row(3, lk.faint(&look::caps("save for")), None));
+        rows.push(Row(if self.field == Field::SaveFor { 0 } else { MORE }, truncate_to_width(&[(Place::Everywhere, "all my projects"), (Place::Project, "this project")].map(shown).join(" "), width), None));
+    }
+
+    /// Where it ends up, in words.
+    fn where_to(&self) -> String {
+        let keyed = self.server().map_or(!self.values.text().trim().is_empty(), |server| server.private());
+        let ticked: Vec<Provider> = self.choices().into_iter().filter(|(provider, why)| why.is_none() && !self.unticked.contains(provider)).map(|(provider, _)| provider).collect();
+        let files: Vec<&str> = [(Provider::Claude, ".mcp.json"), (Provider::Codex, ".codex/config.toml")].into_iter().filter(|(provider, _)| ticked.contains(provider)).map(|(_, file)| file).collect();
+        match self.place() {
+            Place::Project if keyed && ticked.contains(&Provider::Claude) => "has keys: saved to your own Claude settings, for this project only".into(),
+            Place::Project if !files.is_empty() => format!("saved to {} in this project, shared in git", files.join(" and ")),
+            Place::Project => String::new(),
+            _ => "saved to your own settings, not in this project".into(),
+        }
+    }
+}

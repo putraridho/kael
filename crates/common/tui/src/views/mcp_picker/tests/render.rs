@@ -25,7 +25,7 @@ fn a_row_for_each_server_with_a_column_for_each_provider() {
             "https://luna.example/mcp",
             "claude connected · codex set up",
             "",
-            "[↑↓] move   [⏎] open   [/] find   [esc] close",
+            "[⏎] open   [a] add   [d] delete   [/] find   [esc] close",
         ],
         "an answer about a server that waits for a yes changes nothing"
     );
@@ -81,9 +81,8 @@ fn the_card_has_the_whole_address_each_file_and_each_reason() {
             "ACTIONS ────────────────────────────────────────────────────",
             "▸ Log in with claude",
             "  Log in with codex",
+            "  Delete",
             "  Back",
-            &"┄".repeat(60),
-            "Remove it: /mcp remove luna",
             "",
             "[↑↓] choose   [⏎] run   [esc] back",
         ]
@@ -104,7 +103,7 @@ fn a_card_says_what_to_do_about_a_server_it_cannot_change() {
     assert!(card(server("kael", Place::Kael, Vec::new())).contains("/orchestrate off"));
     assert!(card(server("g", Place::Everywhere, vec![held(Grok, "x", McpHealth::Unknown)])).contains("~/.grok/config.toml"));
     let above = server("up", Place::Project, vec![Held { file: Some("/.mcp.json".into()), ..held(Claude, "x", McpHealth::Unknown) }]);
-    assert!(card(above.clone()).contains("edit the file above") && !card(above).contains("/mcp remove"));
+    assert!(card(above.clone()).contains("edit the file above") && !card(above).contains("Delete"));
 }
 
 #[test]

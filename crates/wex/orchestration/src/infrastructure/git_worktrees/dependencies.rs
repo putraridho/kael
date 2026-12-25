@@ -209,17 +209,14 @@ fn link_entry(repo: &Path, worktree: &Path, from: &Path, to: &Path) {
 }
 
 fn is_dir_entry(path: &Path) -> bool {
-    if path.is_dir() {
-        return true;
-    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
         const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
-        return std::fs::symlink_metadata(path).is_ok_and(|m| (m.file_attributes() & FILE_ATTRIBUTE_DIRECTORY) != 0);
+        path.is_dir() || std::fs::symlink_metadata(path).is_ok_and(|m| (m.file_attributes() & FILE_ATTRIBUTE_DIRECTORY) != 0)
     }
     #[cfg(not(windows))]
-    false
+    path.is_dir()
 }
 
 #[cfg(windows)]
@@ -335,7 +332,9 @@ mod tests {
 
     use kael_testkit::temp_folder::Dir;
 
-    use super::{ canonicalize_path, empty_js_bins_note, failed_note, install_command, link_entry, package_dirs, run_install, setup, stays_inside };
+    #[cfg(unix)]
+    use super::{canonicalize_path, link_entry};
+    use super::{empty_js_bins_note, failed_note, install_command, package_dirs, run_install, setup, stays_inside};
 
     #[test]
     fn only_ignored_package_folders_are_picked() {

@@ -1,19 +1,12 @@
 use super::*;
 
 #[test]
-fn arrows_and_text_decode_to_keys() {
-    assert_eq!(decode(b"\x1b[A"), vec![Key::Up]);
-    assert_eq!(decode(b"\x1bOB"), vec![Key::Down]);
-    assert_eq!(decode(b"\x1b[C"), vec![Key::Right]);
-    assert_eq!(decode(b"\x1bOD"), vec![Key::Left]);
-    assert_eq!(decode(b"\x1b[5~"), vec![Key::PageUp]);
-    assert_eq!(decode(b"\x1b"), vec![Key::Cancel]);
-    assert_eq!(decode(b"\x1b[H"), vec![]);
-    assert_eq!(decode(b"\r"), vec![Key::Enter]);
-    assert_eq!(decode(b"\x03"), vec![Key::Interrupt]);
-    assert_eq!(decode(b"\x1b[B\x1b[Bx\x1b[200~\x1bq\x1b"), vec![Key::Down, Key::Down, Key::Char('x'), Key::Cancel], "a held key");
-    assert_eq!(decode(b"\x1b\x1b"), vec![Key::Cancel, Key::Cancel], "two quick ones");
-    assert_eq!(decode(b"lu"), vec![Key::Char('l'), Key::Char('u')]);
+fn the_keys_of_the_list_are_the_same_in_every_screen() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let ctrl = |c| Key::of(&KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
+    assert_eq!([ctrl('c'), ctrl('d'), ctrl('p'), ctrl('n'), ctrl('a')], [Some(Key::Interrupt), Some(Key::Cancel), Some(Key::Up), Some(Key::Down), None]);
+    let plain = |code| Key::of(&crate::views::interactive::plain(code));
+    assert_eq!([plain(KeyCode::Esc), plain(KeyCode::Char('d')), plain(KeyCode::Tab)], [Some(Key::Cancel), Some(Key::Char('d')), None]);
 }
 
 #[test]

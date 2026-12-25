@@ -62,7 +62,7 @@ not-yet-asserted proof).
 | `/memory` | Edit the project's instructions | `memory_opens_the_projects_instructions_in_the_editor` |
 | `/review` | Review uncommitted changes for bugs | `review_runs_in_plan_mode_on_the_uncommitted_changes` |
 | `/recipe` | Recipes: saved sequences of steps | `recipe_lists_a_recipe_and_runs_one_turn_per_step` |
-| `/skill` | Skills | `skill_starts_lists_shows_and_completes_a_skill` |
+| `/skill` | Skills | `skill_starts_lists_shows_and_completes_a_skill`, `skill_writes_and_runs_a_skill_on_one_screen` |
 | `/extensions` | Custom commands, skills and recipes | `extensions_lists_a_custom_command_and_runs_it` |
 | `/hooks` | Hooks that run on tool calls | `hooks_stay_off_until_trusted_and_then_can_refuse_a_tool`, `a_projects_rules_for_codex_wait_for_a_yes` |
 | `/team` | The repo's shared team rules | `team_shows_the_shared_rules_and_caps_the_profile` |
@@ -90,7 +90,7 @@ not-yet-asserted proof).
 | `/scoreboard` | How each provider did | `scoreboard_counts_answers_per_provider` |
 | `/config` | Effective settings | `config_shows_the_effective_settings_without_the_key_value` |
 | `/providers` | Providers and what was detected | `the_banner_is_one_line_naming_the_ready_providers` |
-| `/mcp` | MCP servers | `mcp_picker_shows_health_opens_a_card_and_logs_in`, `a_projects_mcp_server_waits_for_a_yes` |
+| `/mcp` | MCP servers | `mcp_picker_shows_health_opens_a_card_and_logs_in`, `an_mcp_server_is_added_and_deleted_from_the_list`, `a_projects_mcp_server_waits_for_a_yes` |
 | `/tips` | Tips | `help_search_tips_cheat_sheet_and_whatsnew_teach_the_tool` |
 | `/keys` | Key cheat sheet | `help_lists_every_command_and_the_keys` |
 | `/whatsnew` | What changed in this version | `help_search_tips_cheat_sheet_and_whatsnew_teach_the_tool` |

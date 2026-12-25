@@ -89,7 +89,7 @@ pub enum FrontMsg {
     Bell,
     /// The model took this queued message into the running turn: it no longer waits.
     Steered(String),
-    /// An interactive view over the full screen (`/diff`, `/mcp add`, …); its answer goes back
+    /// An interactive view over the full screen (`/diff`, `/skill`, …); its answer goes back
     /// through the view itself. Inline the front drops it and the command hears nothing.
     View(crate::views::interactive::ViewBox),
     /// A line that a command run beside the turn made for the session: the message written in

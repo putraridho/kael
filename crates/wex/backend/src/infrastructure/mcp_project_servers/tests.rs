@@ -106,6 +106,11 @@ fn the_older_yes_to_a_whole_file_holds_for_one_server_until_the_file_changes() {
     assert_eq!(w.state("a"), Approval::Waiting);
     yes(r#"{"mcpServers":{"a":{"command":"x"},"theirs":{"command":"y"}}}"#);
     assert_eq!(w.state("a"), Approval::Waiting, "that yes never said what the others run");
+    let one = r#"{"mcpServers":{"a":{"command":"x"}}}"#;
+    yes(one);
+    forget_by(&w.user(), &w.project(), "a").unwrap();
+    w.write("project/.mcp.json", one);
+    assert_eq!(w.state("a"), Approval::Waiting, "a server that was deleted and comes back is asked about");
 }
 
 #[test]

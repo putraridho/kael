@@ -65,6 +65,14 @@ pub fn note_keyboard_protocol(on: bool) -> bool {
     KEYBOARD_PROTOCOL.swap(on, Ordering::SeqCst)
 }
 
+/// Set while a list with the terminal to itself has it mark pastes.
+static PASTES_MARKED: AtomicBool = AtomicBool::new(false);
+
+/// Record that the terminal was asked to mark pastes outside the full screen, or to stop.
+pub fn note_pastes_marked(on: bool) {
+    PASTES_MARKED.store(on, Ordering::SeqCst);
+}
+
 /// What puts the keyboard and the cursor back: pop the keyboard protocol (when it was pushed),
 /// stop bracketed paste, show the cursor.
 fn front_restore_bytes(keyboard_protocol: bool) -> &'static [u8] {
@@ -164,6 +172,10 @@ pub fn restore() {
         let mut out = std::io::stdout();
         let _ = out.write_all(front_restore_bytes(KEYBOARD_PROTOCOL.swap(false, Ordering::SeqCst)));
         let _ = out.flush();
+    }
+    if PASTES_MARKED.swap(false, Ordering::SeqCst) {
+        let mut out = std::io::stdout();
+        let _ = out.write_all(b"\x1b[?2004l").and_then(|()| out.flush());
     }
     if CURSOR_HIDDEN.swap(false, Ordering::SeqCst) {
         let mut err = std::io::stderr();

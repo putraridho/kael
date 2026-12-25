@@ -1,6 +1,7 @@
 use super::*;
 use kael_backend::infrastructure::mcp_list::Provider::{Antigravity, Claude, Codex, Grok};
 
+mod change;
 mod input;
 mod keys;
 mod render;
@@ -12,7 +13,7 @@ fn held(provider: Provider, target: &str, health: McpHealth) -> Held {
         Antigravity => "/home/me/.gemini/config/mcp_config.json",
         Grok => "/home/me/.grok/config.toml",
     };
-    Held { provider, file: Some(file.into()), target: target.into(), remote: target.starts_with("https://"), health, hidden: None }
+    Held { provider, file: Some(file.into()), values: Vec::new(), target: target.into(), remote: target.starts_with("https://"), health, hidden: None }
 }
 
 fn server(name: &str, place: Place, held: Vec<Held>) -> Listed {
@@ -32,7 +33,7 @@ fn servers() -> Vec<Listed> {
 }
 
 fn around(rows: Option<usize>) -> Around {
-    Around { providers: vec![Claude, Codex, Grok], notes: Vec::new(), dir: "/p".into(), home: Some("/home/me".into()), rows }
+    Around { providers: vec![Claude, Codex, Grok], installed: vec![Claude, Codex], notes: Vec::new(), dir: "/p".into(), home: Some("/home/me".into()), rows }
 }
 
 fn picker() -> McpPicker {
@@ -46,6 +47,10 @@ fn answer(p: &mut McpPicker, provider: Provider, name: &str, health: McpHealth) 
 
 fn text(p: &McpPicker) -> String {
     p.render(77, Style::off()).join("\n")
+}
+
+fn event(code: crossterm::event::KeyCode) -> Event {
+    Event::Key(crate::views::interactive::plain(code))
 }
 
 fn type_in(p: &mut McpPicker, letters: &str) {

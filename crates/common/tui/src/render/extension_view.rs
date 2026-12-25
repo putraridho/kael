@@ -135,7 +135,7 @@ pub fn skills_text(lib: &Library, style: Style, width: usize) -> String {
     for p in lib.problems.iter().filter(|p| p.contains("SKILL.md")) {
         lines.push(truncate_to_width(&problem(p, &lk), width));
     }
-    lines.extend(next_steps(&[("run", "/skill <name> [arguments]"), ("or", "/<name>"), ("read", "/skill show <name>"), ("start", "/skill new <name>")], width, &lk));
+    lines.extend(next_steps(&[("run", "/skill <name> [arguments]"), ("or", "/<name>"), ("read", "/skill show <name>"), ("start", "/skill new <name>"), ("find", "/skill add <search>")], width, &lk));
     lines.join("\n")
 }
 
@@ -150,7 +150,7 @@ pub(crate) fn compact(n: u64) -> String {
     }
 }
 
-/// `/skill` and `/skill add` without a terminal: the skills.sh registry as an aligned table.
+/// `/skill add` without a full screen: the skills.sh registry as an aligned table.
 pub fn registry_text(skills: &[Skill], style: Style, width: usize) -> String {
     let lk = Look::new(style);
     let mut lines = vec![menu_top("skill registry", &format!("{} skills", skills.len()), width, &lk)];
@@ -167,7 +167,7 @@ pub fn registry_text(skills: &[Skill], style: Style, width: usize) -> String {
         lines.push(truncate_to_width(&format!("  {}   {}   {}", lk.ink(&pad(&name, name_w)), lk.secondary(&pad(&s.source, from_w)), lk.secondary(&compact(s.installs))), width));
     }
     lines.push(dashed(width, &lk));
-    lines.push(truncate_to_width(&format!("{} {}", lk.faint("install"), lk.ink("/skill add <search>")), width));
+    lines.push(truncate_to_width(&format!("{} {} {}", lk.faint("add one in"), lk.ink("/skill"), lk.faint("on the full screen")), width));
     lines.join("\n")
 }
 

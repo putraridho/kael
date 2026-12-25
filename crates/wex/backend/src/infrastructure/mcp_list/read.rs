@@ -114,13 +114,13 @@ fn held(provider: Provider, file: Option<PathBuf>, entry: &Value, on: McpHealth)
     let url = ["url", "serverUrl", "httpUrl"].iter().find_map(|key| entry[*key].as_str());
     let args: Vec<String> = entry["args"].as_array().into_iter().flatten().map(|arg| arg.as_str().map_or_else(|| arg.to_string(), str::to_string)).collect();
     let words: Vec<&str> = url.or(entry["command"].as_str()).into_iter().chain(args.iter().map(String::as_str)).collect();
-    Held { provider, file, target: mcp_new_server::without_keys(&words), remote: url.is_some(), health: if is_off(entry) { McpHealth::Disabled } else { on }, hidden: None }
+    let values = ["env", "headers", "http_headers"].iter().filter_map(|key| entry[*key].as_object()).flat_map(|values| values.keys().cloned()).collect();
+    Held { provider, file, values, target: mcp_new_server::without_keys(&words), remote: url.is_some(), health: if is_off(entry) { McpHealth::Disabled } else { on }, hidden: None }
 }
 
 fn claudes(list: &mut Vec<Listed>, dir: &Path, sources: &Sources, config: &Value, project: &ProjectServers) {
     let file = &sources.claude;
-    let mut keys = mcp_project_servers::repository_keys(dir);
-    keys.push(dir.to_string_lossy().into_owned());
+    let keys = mcp_project_servers::folder_keys(dir);
     let here: Vec<&Value> = config["projects"].as_object().into_iter().flatten().filter(|(folder, _)| keys.contains(folder)).map(|(_, held)| held).collect();
     let off = |name: &str| here.iter().any(|held| held["disabledMcpServers"].as_array().is_some_and(|off| off.iter().any(|o| o == name)));
     let on = |name: &str| if off(name) { McpHealth::Disabled } else { McpHealth::Checking };
@@ -140,7 +140,7 @@ fn claudes(list: &mut Vec<Listed>, dir: &Path, sources: &Sources, config: &Value
     let hidden = project.kept_out.get(&ProjectFile::Shared).filter(|out| out.plugins_too()).map(|_| LEFT_OUT);
     let connectors = config["claudeAiMcpEverConnected"].as_array().into_iter().flatten().filter_map(Value::as_str);
     for name in connectors {
-        let connector = Held { provider: Provider::Claude, file: None, target: "claude.ai connector".into(), remote: true, health: on(name), hidden };
+        let connector = Held { provider: Provider::Claude, file: None, values: Vec::new(), target: "claude.ai connector".into(), remote: true, health: on(name), hidden };
         add(list, name, Place::ClaudeAi, connector);
     }
     for (name, entry) in &sources.plugins {

@@ -5,10 +5,13 @@
 
 use indexmap::IndexMap;
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde_json::ser::PrettyFormatter;
 use serde::ser::{SerializeMap, SerializeSeq, Serializer};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::Path;
+
+use kael_shared::infrastructure::settings_file;
 
 /// A JSON value whose objects keep their key order.
 #[derive(Debug, Clone, PartialEq)]
@@ -146,28 +149,27 @@ impl<'de> Visitor<'de> for JsonVisitor {
     }
 }
 
-/// The JSON object in `file`: an empty object when the file is missing or blank. Refuses a
-/// file that is not JSON or not an object.
-pub fn read_object(file: &Path) -> Result<Json, String> {
-    let root = match std::fs::read_to_string(file) {
-        Ok(text) if !text.trim().is_empty() => serde_json::from_str::<Json>(&text).map_err(|e| format!("{} is not valid JSON: {e}", file.display()))?,
-        Ok(_) => Json::object(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Json::object(),
-        Err(e) => return Err(format!("could not read {}: {e}", file.display())),
-    };
-    match root {
-        Json::Object(_) => Ok(root),
-        _ => Err(format!("{} is not a JSON object", file.display())),
-    }
+/// Changes the JSON object in `file` with `edit`, which gets an empty one when the file is missing
+/// or blank. Refuses a file that is not JSON or not an object. Written pretty-printed, as
+/// deep as it was indented and with its line ends, and a final newline.
+pub fn update(file: &Path, edit: impl FnOnce(&mut IndexMap<String, Json>) -> Result<(), String>) -> Result<(), String> {
+    settings_file::update(file, false, |text| {
+        let mut root = match text.trim() {
+            "" => Json::object(),
+            text => serde_json::from_str::<Json>(text).map_err(|e| format!("{} is not valid JSON: {e}", file.display()))?,
+        };
+        edit(root.as_object_mut().ok_or_else(|| format!("{} is not a JSON object", file.display()))?)?;
+        let mut out = Vec::new();
+        root.serialize(&mut serde_json::Serializer::with_formatter(&mut out, PrettyFormatter::with_indent(indent(text).as_bytes()))).map_err(|e| e.to_string())?;
+        let new = String::from_utf8(out).map_err(|e| e.to_string())? + "\n";
+        Ok(if text.contains("\r\n") { new.replace('\n', "\r\n") } else { new })
+    })
 }
 
-/// Writes `root` to `file`, pretty-printed with a final newline, creating its folder.
-pub fn write(file: &Path, root: &Json) -> Result<(), String> {
-    let text = serde_json::to_string_pretty(root).map_err(|e| e.to_string())? + "\n";
-    if let Some(dir) = file.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::create_dir_all(dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
-    }
-    std::fs::write(file, text).map_err(|e| format!("could not write {}: {e}", file.display()))
+/// What the first indented line of `text` starts with; two spaces when there is none.
+fn indent(text: &str) -> &str {
+    let spaces = |line: &str| line.len() - line.trim_start_matches([' ', '\t']).len();
+    text.lines().find(|line| spaces(line) > 0 && spaces(line) < line.len()).map_or("  ", |line| &line[..spaces(line)])
 }
 
 #[cfg(test)]
@@ -182,17 +184,25 @@ mod tests {
     }
 
     #[test]
-    fn reading_a_missing_or_blank_file_gives_an_empty_object_and_a_list_is_refused() {
+    fn a_missing_or_blank_file_is_an_empty_object_and_a_list_is_refused() {
         let dir = std::env::temp_dir().join(format!("jev-json-file-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(read_object(&dir.join("none.json")).unwrap(), Json::object());
-        std::fs::create_dir_all(&dir).unwrap();
+        let put = |name: &str| update(&dir.join(name), |root| root.insert("b".into(), Json::from("x")).map_or(Ok(()), |_| Err("there already".into())));
+        put("sub/none.json").unwrap();
         std::fs::write(dir.join("blank.json"), "  \n").unwrap();
-        assert_eq!(read_object(&dir.join("blank.json")).unwrap(), Json::object());
+        put("blank.json").unwrap();
+        for file in ["sub/none.json", "blank.json"] {
+            assert_eq!(std::fs::read_to_string(dir.join(file)).unwrap(), "{\n  \"b\": \"x\"\n}\n");
+        }
+        std::fs::write(dir.join("deep.json"), "{\n    \"a\": 1\n}").unwrap();
+        put("deep.json").unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("deep.json")).unwrap(), "{\n    \"a\": 1,\n    \"b\": \"x\"\n}\n");
+        std::fs::write(dir.join("dos.json"), "{\r\n  \"a\": 1\r\n}\r\n").unwrap();
+        put("dos.json").unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("dos.json")).unwrap(), "{\r\n  \"a\": 1,\r\n  \"b\": \"x\"\r\n}\r\n");
+        assert_eq!(put("blank.json"), Err("there already".into()));
         std::fs::write(dir.join("list.json"), "[1]").unwrap();
-        assert!(read_object(&dir.join("list.json")).unwrap_err().contains("not a JSON object"));
-        write(&dir.join("sub/out.json"), &Json::from_iter([("b", Json::from("x")), ("a", Json::Null)])).unwrap();
-        assert_eq!(std::fs::read_to_string(dir.join("sub/out.json")).unwrap(), "{\n  \"b\": \"x\",\n  \"a\": null\n}\n");
+        assert!(put("list.json").unwrap_err().contains("not a JSON object"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
