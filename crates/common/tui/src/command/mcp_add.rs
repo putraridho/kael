@@ -88,7 +88,7 @@ impl McpAddLine {
                 return Err(Takers::advice(&without));
             }
             let without = in_words(&without).into_iter().map(|why| format!("left out: {why}")).chain(server.not_saved().map(|what| format!("{name}: {what}"))).collect();
-            Ok((Adding { name, server, place, providers }, without))
+            Ok((Adding { name, server, place, providers, was: Vec::new() }, without))
         }).collect()
     }
 }

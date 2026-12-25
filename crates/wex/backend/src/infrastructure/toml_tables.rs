@@ -1,8 +1,11 @@
-//! Putting a table into a TOML settings file and taking one out, with every other byte of the
+//! Putting a table into a TOML settings file, changing it ([`set`]) and taking one out, with every other byte of the
 //! file left as it is: comments, order and spacing. The change is made in the text and then read
 //! back; where it would change anything else, the file is refused. Must not know what is in it.
 
 use serde_json::{Map, Value};
+
+mod set;
+pub use set::set;
 
 /// `text` with the table `[<list>.<name>]` added at its end.
 pub fn put(text: &str, list: &str, name: &str, entry: &Map<String, Value>) -> Result<String, String> {
@@ -112,6 +115,7 @@ fn inline(value: &Value) -> String {
     match value {
         Value::String(text) => quoted(text),
         Value::Array(items) => format!("[{}]", items.iter().map(inline).collect::<Vec<_>>().join(", ")),
+        Value::Object(values) => format!("{{ {} }}", values.iter().map(|(name, value)| format!("{} = {}", key(name), inline(value))).collect::<Vec<_>>().join(", ")),
         plain => plain.to_string(),
     }
 }

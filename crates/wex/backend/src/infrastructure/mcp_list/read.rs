@@ -120,7 +120,7 @@ fn held(provider: Provider, file: Option<PathBuf>, entry: &Value, on: McpHealth)
 fn claudes(list: &mut Vec<Listed>, dir: &Path, sources: &Sources, config: &Value, project: &ProjectServers) {
     let file = &sources.claude;
     let keys = mcp_project_servers::folder_keys(dir);
-    let here: Vec<&Value> = config["projects"].as_object().into_iter().flatten().filter(|(folder, _)| keys.contains(folder)).map(|(_, held)| held).collect();
+    let here: Vec<&Value> = keys.iter().filter_map(|folder| config["projects"].get(folder)).collect();
     let off = |name: &str| here.iter().any(|held| held["disabledMcpServers"].as_array().is_some_and(|off| off.iter().any(|o| o == name)));
     let on = |name: &str| if off(name) { McpHealth::Disabled } else { McpHealth::Checking };
     let own = |held: &Value| held["mcpServers"].as_object().cloned().unwrap_or_default();

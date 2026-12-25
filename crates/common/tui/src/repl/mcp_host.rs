@@ -79,12 +79,12 @@ impl McpHost {
             if and == AndThen::Tell {
                 for (place, held) in now.drain(..) {
                     let file = held.file.as_deref().map(|file| self.shown(file)).unwrap_or_default();
-                    said.push(Said { done: false, text: format!("{} has another {shown}, in {file} for {}, which it takes now: {}", held.provider.name(), in_place(place), if can_remove(place, &held, &self.dir) { "delete that one too, or keep it" } else { "take it out there by hand, or keep it" }) });
+                    said.push(Said { done: false, half: false, text: format!("{} has another {shown}, in {file} for {}, which it takes now: {}", held.provider.name(), in_place(place), if can_remove(place, &held, &self.dir) { "delete that one too, or keep it" } else { "take it out there by hand, or keep it" }) });
                 }
             }
         }
         if !gone.is_empty() {
-            said.insert(0, Said { done: true, text: format!("removed {shown} from {}", in_a_row(&gone)) });
+            said.insert(0, Said { done: true, half: false, text: format!("removed {shown} from {}", in_a_row(&gone)) });
         }
         said
     }
@@ -93,7 +93,7 @@ impl McpHost {
         let text = if failure.changed { format!("{provider}: {}", failure.why) } else { format!("not {what} {provider}: {}", failure.why) };
         let short = |text: String, folder: &Path, short: &str| if folder.parent().is_some() { text.replace(&format!("{}/", folder.display()), short) } else { text };
         let text = short(text, &self.dir, "");
-        Said { done: false, text: self.home.as_deref().map_or(text.clone(), |home| short(text, home, "~/")) }
+        Said { done: false, half: failure.changed, text: self.home.as_deref().map_or(text.clone(), |home| short(text, home, "~/")) }
     }
 
     /// What has come to light under this name where those that are `done` stood before it.
@@ -140,36 +140,43 @@ impl Servers for McpHost {
         let add = match change {
             Change::Remove { name, from, left, and } => {
                 let mut said = self.remove(name, from, *and, stop);
-                said.extend(left.iter().map(|held| Said { done: false, text: format!("still in {}, which Kael can't change: take it out there by hand", self.shown_in(held)) }));
+                said.extend(left.iter().map(|held| Said { done: false, half: false, text: format!("still in {}, which Kael can't change: take it out there by hand", self.shown_in(held)) }));
                 return said;
             },
             Change::Add(add) => add,
         };
-        let (mut to, mut not) = (Vec::new(), Vec::new());
-        let mut failed: Vec<(Vec<String>, Failure)> = Vec::new();
+        let (mut to, mut changed, mut not) = (Vec::new(), Vec::new(), Vec::new());
+        let mut failed: Vec<(&str, Vec<String>, Failure)> = Vec::new();
         for (provider, result) in add.run(&self.dir, stop) {
             match result {
                 Ok(file) => {
-                    to.push(format!("{} ({})", provider.name(), self.shown(&file)));
+                    let there = format!("{} ({})", provider.name(), self.shown(&file));
+                    if add.of(provider).is_some() { changed.push(there) } else { to.push(there) }
                     if let Some(repository) = mcp_change::repository_of(&file).filter(|_| add.server.private()) {
                         let whose = match self.shown(&repository) {
                             here if here.is_empty() => "this project's git repository".to_string(),
                             elsewhere => format!("the git repository {elsewhere}"),
                         };
-                        not.push(Said { done: false, text: format!("{} is in {whose}: its key must not be committed", self.shown(&file)) });
+                        not.push(Said { done: false, half: false, text: format!("{} is in {whose}: its key must not be committed", self.shown(&file)) });
                     }
                 }
-                Err(failure) => match failed.iter_mut().find(|(_, same)| *same == failure) {
-                    Some((providers, _)) => providers.push(provider.name().into()),
-                    None => failed.push((vec![provider.name().into()], failure)),
-                },
+                Err(failure) => {
+                    let what = if add.of(provider).is_some() { "changed in" } else { "added to" };
+                    match failed.iter_mut().find(|(did, _, same)| *did == what && *same == failure) {
+                        Some((_, providers, _)) => providers.push(provider.name().into()),
+                        None => failed.push((what, vec![provider.name().into()], failure)),
+                    }
+                }
             }
         }
-        not.extend(failed.into_iter().map(|(providers, failure)| self.not_done("added to", &in_a_row(&providers), failure)));
+        not.extend(failed.into_iter().map(|(what, providers, failure)| self.not_done(what, &in_a_row(&providers), failure)));
         let shared = add.place == Place::Project && !add.server.private();
         let trust = if shared && add.providers.contains(&Provider::Grok) && to.iter().any(|to| to.starts_with("grok")) { ". Grok starts it only in a folder that you trust in Grok" } else { "" };
         let place = if shared { "this project, shared in git" } else { in_place(add.place) };
-        let done = (!to.is_empty()).then(|| Said { done: true, text: format!("added {} for {place} · {} · to {}{trust}", add.name, add.server.spec.about(), in_a_row(&to)) });
-        done.into_iter().chain(not).collect()
+        let change = (!changed.is_empty()).then(|| {
+            Said { done: true, half: false, text: format!("changed {} for {} · {} · in {}", visible(&add.name), in_place(add.place), add.server.spec.about(), in_a_row(&changed)) }
+        });
+        let done = (!to.is_empty()).then(|| Said { done: true, half: false, text: format!("added {} for {place} · {} · to {}{trust}", add.name, add.server.spec.about(), in_a_row(&to)) });
+        change.into_iter().chain(done).chain(not).collect()
     }
 }

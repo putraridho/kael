@@ -1,4 +1,4 @@
-//! Adding a server to one provider's settings and taking it out again, for all the person's
+//! Adding a server to one provider's settings, changing it ([`Entry`]) and taking it out again, for all the person's
 //! projects or for one. Claude Code rewrites its own config while it runs, so there its command
 //! makes the change; other files are changed here. A change counts once it is read back. Must
 //! not write a key into a file that a project shares.
@@ -18,6 +18,10 @@ use super::mcp_provider_cli;
 use super::{mcp_claude_approval, toml_tables};
 use kael_shared::infrastructure::settings_file;
 
+pub use edit::Entry;
+pub use files::by_hand;
+
+mod edit;
 mod entries;
 pub(super) mod files;
 
@@ -45,24 +49,38 @@ fn half(why: String) -> Failure {
     Failure { why, changed: true }
 }
 
+/// Why a key can't be in a project's file, and what can.
+const KEY_IN_GIT: &str = "its file for one project is shared in git: put a variable's name there, like ${NAME}, in place of a key";
+
 fn waits(why: String) -> Failure {
     half(format!("it is in the file, but waits for your yes: {why}"))
 }
 
 /// A server to add, and to what.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Adding {
     pub name: String,
     pub server: NewServer,
     pub place: Place,
     pub providers: Vec<Provider>,
+    /// What those of them that have it already have, which it takes the place of.
+    pub was: Vec<Entry>,
 }
 
 impl Adding {
     /// Adds it to each of its providers: the file it is in then, or why it is not. One that fails
     /// leaves the others as they are.
     pub fn run(&self, dir: &Path, stop: &Stop) -> Vec<(Provider, Result<PathBuf, Failure>)> {
-        self.providers.iter().map(|provider| (*provider, add(dir, &self.name, &self.server, *provider, self.place, stop))).collect()
+        let one = |provider: &Provider| match self.of(*provider) {
+            Some(entry) => entry.change(dir, &self.name, &self.server, stop),
+            None => add(dir, &self.name, &self.server, *provider, self.place, stop),
+        };
+        self.providers.iter().map(|provider| (*provider, one(provider))).collect()
+    }
+
+    /// What `provider` has of it already.
+    pub fn of(&self, provider: Provider) -> Option<&Entry> {
+        self.was.iter().find(|entry| entry.held.provider == provider)
     }
 }
 
@@ -166,12 +184,12 @@ fn refused(dir: &Path, name: &str, server: Option<&NewServer>, provider: Provide
     }
     let server = server?;
     if place == Place::Project && server.private() {
-        return Some("its file for one project is shared in git, so a key can't go there: save it for all your projects".into());
+        return Some(KEY_IN_GIT.into());
     }
     match provider {
-        Provider::Codex => entries::of_codex(server).err(),
-        Provider::Antigravity => entries::of_antigravity(server).err(),
-        Provider::Grok => entries::of_grok(server).err().or_else(|| own.and_then(|own| files::with_it_on(&own, name).err().map(|why| files::shown(&why, &own, dir)))),
+        Provider::Codex => entries::of_codex(server, None).err(),
+        Provider::Antigravity => entries::of_antigravity(server, None).err(),
+        Provider::Grok => entries::of_grok(server, None).err().or_else(|| own.and_then(|own| files::with_it_on(&own, name).err().map(|why| files::shown(&why, &own, dir)))),
         Provider::Claude => None,
     }
 }
@@ -209,7 +227,7 @@ pub fn add(dir: &Path, name: &str, server: &NewServer, provider: Provider, place
             }
             let user = mcp_project_servers::user_dir(dir).ok_or("there is no folder to keep your yes in")?;
             let file = dir.join(ProjectFile::Codex.name());
-            put_table(&file, false, name, &entries::of_codex(server)?)?;
+            put_table(&file, false, name, &entries::of_codex(server, None)?)?;
             mcp_provider_cli::approved(&user, dir, name, ProjectFile::Codex, &before.servers).map_err(waits)?;
             Ok(file)
         }
@@ -217,14 +235,14 @@ pub fn add(dir: &Path, name: &str, server: &NewServer, provider: Provider, place
             let own = files::own_file(provider).ok_or("there is no home folder")?;
             let file = if place == Place::Project { dir.join(provider.project_file()) } else { own.clone() };
             match provider {
-                Provider::Antigravity => mcp_project_file::put(&file, place != Place::Project, name, entries::of_antigravity(server)?)?,
+                Provider::Antigravity => mcp_project_file::put(&file, place != Place::Project, name, entries::of_antigravity(server, None)?)?,
                 Provider::Grok => {
-                    put_table(&file, place != Place::Project, name, &entries::of_grok(server)?)?;
+                    put_table(&file, place != Place::Project, name, &entries::of_grok(server, None)?)?;
                     if files::with_it_on(&own, name).is_ok_and(|on| on.is_some()) {
                         change(&own, true, |text| toml_tables::without(text, "disabled_mcp_servers", name)).map_err(|why| half(format!("it is in the file, but still switched off: {why}")))?;
                     }
                 }
-                Provider::Claude | Provider::Codex => put_table(&file, true, name, &entries::of_codex(server)?)?,
+                Provider::Claude | Provider::Codex => put_table(&file, true, name, &entries::of_codex(server, None)?)?,
             }
             Ok(file)
         }

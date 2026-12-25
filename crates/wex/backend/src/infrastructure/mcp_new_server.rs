@@ -10,9 +10,10 @@ mod pasted;
 mod secrets;
 
 pub(super) use config::strict as without_comments;
+pub(super) use config::{as_it_is as entry_of, does_something};
 pub use masked::{text_without_keys, without_keys};
 pub(super) use name::suggested as suggested_name;
-pub use pasted::{is_url, named_in, read, typed, Named};
+pub use pasted::{is_url, named_in, read, speaks_sse, typed, Named};
 
 use super::json_file::Json;
 use super::mcp_list::Place;
@@ -63,6 +64,55 @@ impl NewServer {
         self.values().iter().any(|(_, value)| !secrets::is_a_reference(value)) || secrets::in_target(&self.spec)
     }
 
+    /// What the person made of `old`, whose address or command is `text` now. Reading what is typed
+    /// fills in their home folder and writes a variable as `${NAME}`; what they left alone stays as
+    /// it was written.
+    pub fn typed_over(old: &Self, text: &str, values: Vec<(String, String)>) -> Result<Self, String> {
+        let words = if is_url(text.trim()) { vec![text.trim().to_string()] } else { pasted::words_of(text)? };
+        let same: Vec<(String, String)> = values.iter().filter(|value| old.values().contains(value)).cloned().collect();
+        Ok(typed(text, values)?.with(&words, |word| old.words().contains(&word), &same))
+    }
+
+    /// This server with its words as they stand in `words`, in the same order, where `keep` says
+    /// so, and its values as they stand in `values`.
+    fn with(mut self, words: &[String], keep: impl Fn(&str) -> bool, values: &[(String, String)]) -> Self {
+        let read = |text: &str| pasted::from_home(pasted::for_claude(text));
+        let mut rest = words.iter();
+        let mut as_there = |word: &mut String| {
+            let mut ahead = rest.clone();
+            if let Some(there) = ahead.find(|there| read(there) == *word) {
+                rest = ahead;
+                if keep(there) {
+                    word.clone_from(there);
+                }
+            }
+        };
+        let value_as_there = |(name, value): &mut (String, String)| if let Some((_, there)) = values.iter().find(|(of, there)| of == name && read(there) == read(value)) { value.clone_from(there) };
+        match &mut self.spec {
+            McpSpec::Http { url } => as_there(url),
+            McpSpec::Stdio { command, args, env } => {
+                std::iter::once(command).chain(args).for_each(&mut as_there);
+                env.iter_mut().for_each(value_as_there);
+            }
+        }
+        self.headers.iter_mut().for_each(value_as_there);
+        self
+    }
+
+    /// Its address, or the words of its command.
+    fn words(&self) -> Vec<&str> {
+        match &self.spec {
+            McpSpec::Http { url } => vec![url],
+            McpSpec::Stdio { command, args, .. } => std::iter::once(command).chain(args).map(String::as_str).collect(),
+        }
+    }
+
+    /// Whether it has something that looks like a key and that `old` has not.
+    pub(super) fn adds_a_key(&self, old: &Self) -> bool {
+        let is_new = |value: &&(String, String)| !secrets::is_a_reference(&value.1) && !old.values().contains(value);
+        self.values().iter().any(|value| is_new(&value)) || self.target() != old.target() && secrets::adds_one(&old.words(), &self.words())
+    }
+
     /// Whether a part of it is still a README's example (`YOUR_API_KEY`), and which.
     pub fn example(&self) -> Option<Example> {
         let value = self.values().iter().find(|(_, value)| secrets::example_value(value)).map(|(name, _)| Example { of_a_value: true, of: name.clone() });
@@ -77,7 +127,7 @@ impl NewServer {
 
     /// The same server with these environment values or headers in place of its own.
     pub fn with_values(&self, values: Vec<(String, String)>) -> Self {
-        let values = values.into_iter().map(|(name, value)| (name, pasted::for_claude(&value))).collect();
+        let values = values.into_iter().map(|value| if self.values().contains(&value) { value } else { (value.0, pasted::for_claude(&value.1)) }).collect();
         let mut server = self.clone();
         match &mut server.spec {
             McpSpec::Http { .. } => server.headers = values,

@@ -1,8 +1,8 @@
-use super::{Field, McpAddForm};
+use super::{Field, McpAddForm, Was};
 use crate::render::look::{self, Look};
 use crate::render::{display_width, truncate_to_width, wrap_to_width};
 use crate::views::interactive::Drawn;
-use crate::views::mcp_picker::{in_a_row, in_rows};
+use crate::views::mcp_picker::{in_a_row, in_rows, title};
 use kael_approval::domain::visible_text::visible;
 use kael_backend::infrastructure::mcp_change::{in_words, Refusal, Refused};
 use kael_backend::infrastructure::mcp_list::{Place, Provider};
@@ -18,6 +18,9 @@ struct Row(u8, String, Option<usize>);
 /// What the cursor is not in, and the rest of a long text.
 const MORE: u8 = 10;
 
+/// The providers it goes to, when the cursor is not on them.
+const TICKS: u8 = 5;
+
 /// How soon row `at` of a text gives way whose first one does so at `first`.
 fn later(first: u8, at: usize) -> u8 {
     first + at.min(9) as u8
@@ -28,24 +31,33 @@ impl McpAddForm {
     pub fn draw(&self, width: usize, most: usize, lk: &Look) -> Drawn {
         let width = width.min(FORM_MAX);
         let right = if self.of > 1 { format!("{} of {}", self.of - self.waiting.len(), self.of) } else { "/mcp add".into() };
-        let mut rows = vec![Row(0, look::menu_top("add an mcp server", &right, width, lk), None)];
+        let top = match &self.was {
+            Some(was) => look::menu_top(&format!("edit {}", visible(&was.name)), title(was.place), width, lk),
+            None => look::menu_top("add an mcp server", &right, width, lk),
+        };
+        let mut rows = vec![Row(0, top, None)];
         self.field(Field::Target, width, lk, &mut rows);
         match self.found() {
             Some(found) => {
+                let as_it_was = self.was.is_some() && self.pasted_now().is_some();
                 let how = if self.pasted_now().is_some() { "✓ read what you pasted:" } else { "✓ found" };
-                rows.push(Row(40, truncate_to_width(&format!("{} {}   {}", lk.added(how), lk.ink(&self.name()), lk.secondary(&visible(&found.spec.about()))), width), None));
+                let about = lk.secondary(&visible(&found.spec.about()));
+                rows.push(Row(40, truncate_to_width(&if as_it_was { about } else { format!("{} {}   {about}", lk.added(how), lk.ink(&self.name())) }, width), None));
                 if let Some(not_saved) = found.not_saved() {
                     rows.extend(wrap_to_width(&format!("! {}", visible(&not_saved)), width).iter().enumerate().map(|(at, line)| Row(later(MORE, at), lk.decide(line), None)));
                 }
             }
             None => rows.push(Row(40, truncate_to_width(&lk.secondary("Paste a URL, a command, or the JSON from a README."), width), None)),
         }
-        for field in [Field::Name, Field::Values] {
+        let fields: &[Field] = if self.was.is_some() { &[Field::Values] } else { &[Field::Name, Field::Values] };
+        for &field in fields {
             rows.push(Row(50, String::new(), None));
             self.field(field, width, lk, &mut rows);
         }
         self.use_in(width, lk, &mut rows);
-        self.save_for(width, lk, &mut rows);
+        if self.was.is_none() {
+            self.save_for(width, lk, &mut rows);
+        }
         rows.push(Row(50, String::new(), None));
         if let Some(problem) = &self.problem {
             let lines = wrap_to_width(&format!("✗ {}", visible(problem)), width);
@@ -54,8 +66,11 @@ impl McpAddForm {
         rows.extend(wrap_to_width(&self.where_to(), width).iter().enumerate().map(|(at, line)| Row(later(30, at), lk.faint(line), None)));
         let leave = if self.waiting.is_empty() { "cancel" } else { "skip this one" };
         let on_ticks = matches!(self.field, Field::UseIn(_) | Field::SaveFor);
-        let keys: &[(&str, &str)] = if on_ticks { &[("⏎", "Add"), ("←→ space", "choose"), ("tab", "next field"), ("esc", leave)] } else { &[("⏎", "Add"), ("tab", "next field"), ("esc", leave)] };
-        rows.extend(look::key_rows(keys, width, lk).into_iter().map(|row| Row(MORE, row, None)));
+        let mut keys = vec![("⏎", if self.was.is_some() { "Save" } else { "Add" }), ("←→ space", "choose"), ("tab", "next field"), ("esc", leave)];
+        if !on_ticks {
+            keys.remove(1);
+        }
+        rows.extend(look::key_rows(&keys, width, lk).into_iter().map(|row| Row(MORE, row, None)));
         if let Some(leave) = rows.last_mut() {
             leave.0 = 0;
         }
@@ -83,18 +98,24 @@ impl McpAddForm {
             rows.push(Row(30, lk.faint(&look::caps(label)), None));
         }
         let focused = self.field == field;
-        let shown = match field {
-            _ if focused => editor.text().to_string(),
-            Field::Name => self.name(),
-            Field::Values if editor.text().trim().is_empty() => String::new(),
-            Field::Values => self.server().map_or_else(|_| "••••".into(), |server| server.values_without_keys()),
-            _ => text_without_keys(editor.text()),
-        };
-        let before = if focused { visible(&editor.text()[..editor.cursor()]) } else { String::new() };
+        let hidden = self.without_keys(field, editor.text());
+        let whole = focused && (self.was.is_none() || self.open.contains(&field) || hidden == editor.text());
+        let shown = if whole { editor.text().to_string() } else { hidden };
+        let before = if whole { visible(&editor.text()[..editor.cursor()]) } else if focused { visible(&shown) } else { String::new() };
         let (text, column) = look::in_view(&visible(&shown), &before, width);
         let [line, under] = look::input_line("›", &text, placeholder, width, focused, lk);
         rows.push(Row(if focused { 0 } else { MORE }, line, focused.then_some(column)));
         rows.push(Row(if focused { 0 } else { 60 }, under, None));
+    }
+
+    /// `field`, which holds `text`, as it is shown while the cursor is elsewhere.
+    pub(super) fn without_keys(&self, field: Field, text: &str) -> String {
+        match field {
+            Field::Name => self.name(),
+            Field::Values if text.trim().is_empty() => String::new(),
+            Field::Values => self.server().map_or_else(|_| "••••".into(), |server| server.values_without_keys()),
+            _ => text_without_keys(text),
+        }
     }
 
     /// `✓ claude   ○ codex`, and why one can't be ticked.
@@ -112,8 +133,12 @@ impl McpAddForm {
         let ticked = self.ticked();
         let refused: Refused = choices.into_iter().filter_map(|(provider, why)| Some((provider, why?))).filter(|(_, why)| known || *why == Refusal::NotInstalled).collect();
         let mut reasons = in_words(&refused);
-        if self.unticked.contains(&Provider::Grok) && ticked.contains(&Provider::Claude) {
+        if self.unticked.contains(&Provider::Grok) && ticked.contains(&Provider::Claude) && self.was.as_ref().is_none_or(|was| was.of(Provider::Grok).is_none()) {
             reasons.push("grok also reads what claude has".into());
+        }
+        let other: Vec<String> = self.was.iter().flat_map(|was| was.others()).filter(|provider| self.unticked.contains(provider) && !refused.iter().any(|(of, _)| of == provider)).map(|provider| provider.name().to_string()).collect();
+        if !other.is_empty() {
+            reasons.push(format!("{} {} it in another way: tick {} to make it the same", in_a_row(&other), if other.len() > 1 { "have" } else { "has" }, if other.len() > 1 { "them" } else { "it" }));
         }
         for reason in reasons {
             why.extend(wrap_to_width(&visible(&reason), width.saturating_sub(2)).into_iter().enumerate());
@@ -127,7 +152,7 @@ impl McpAddForm {
             lines.pop();
             lines.extend(if display_width(&both) <= width { vec![both] } else { vec![line, tick.clone()] });
         }
-        rows.extend(lines.iter().map(|line| Row(if matches!(self.field, Field::UseIn(_)) { 0 } else { MORE }, truncate_to_width(line, width), None)));
+        rows.extend(lines.iter().map(|line| Row(if matches!(self.field, Field::UseIn(_)) { 0 } else { TICKS }, truncate_to_width(line, width), None)));
         rows.extend(why.iter().map(|(at, line)| Row(later(20, *at), format!("  {}", lk.faint(line)), None)));
     }
 
@@ -147,8 +172,40 @@ impl McpAddForm {
         self.choices().into_iter().filter(|(provider, why)| why.is_none() && !self.unticked.contains(provider)).map(|(provider, _)| provider).collect()
     }
 
+    /// `changes claude and codex · adds it to grok`
+    fn what_changes(&self, was: &Was) -> String {
+        let names = |providers: &[Provider]| in_a_row(&providers.iter().map(|provider| provider.name().to_string()).collect::<Vec<_>>());
+        let has = |provider: &Provider| was.of(*provider).and_then(|entry| entry.as_ref().ok());
+        let stays: Vec<Provider> = was.entries.iter().map(|(provider, _)| *provider).filter(|provider| self.unticked.contains(provider)).collect();
+        let mut said = Vec::new();
+        if let Ok(server) = self.server() {
+            let (there, new): (Vec<Provider>, Vec<Provider>) = self.ticked().into_iter().partition(|provider| has(provider).is_some());
+            let other: Vec<Provider> = there.into_iter().filter(|provider| has(provider).is_some_and(|entry| !entry.is(&server))).collect();
+            let old = other.iter().filter_map(has).flat_map(|entry| entry.server.values()).map(|(name, _)| visible(name)).collect::<std::collections::BTreeSet<_>>();
+            let mut gone: Vec<String> = old.into_iter().filter(|name| !server.values().iter().any(|(kept, _)| visible(kept) == *name)).collect();
+            gone.extend(other.iter().filter_map(has).flat_map(|entry| entry.loses(&server)).map(|name| visible(&name)).collect::<std::collections::BTreeSet<_>>());
+            if !other.is_empty() {
+                said.push(format!("changes {}{}", names(&other), if gone.is_empty() { String::new() } else { format!(" and takes out {}", in_a_row(&gone)) }));
+            }
+            if !new.is_empty() {
+                let left: Vec<String> = was.entries.iter().find_map(|(_, entry)| entry.as_ref().ok()).map(|first| first.others.clone()).unwrap_or_default();
+                said.push(format!("adds it to {}{}", names(&new), if left.is_empty() { String::new() } else { format!(" without its {}", in_a_row(&left)) }));
+            }
+        }
+        if said.is_empty() {
+            said.push("nothing is changed yet".into());
+        }
+        if !stays.is_empty() {
+            said.push(format!("{} {} it as it is", names(&stays), if stays.len() > 1 { "keep" } else { "keeps" }));
+        }
+        said.join(" · ")
+    }
+
     /// Where it ends up, in words.
     fn where_to(&self) -> String {
+        if let Some(was) = &self.was {
+            return self.what_changes(was);
+        }
         let keyed = self.server().map_or(!self.values.text().trim().is_empty(), |server| server.private());
         let ticked = self.ticked();
         let files: Vec<String> = ticked.iter().map(|provider| provider.project_file().to_string()).collect();

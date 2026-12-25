@@ -39,7 +39,7 @@ pub(in crate::infrastructure) fn same_file(a: &Path, b: &Path) -> bool {
 
 /// Why Kael can't change `file`, which `provider` reads and is the project's or the person's
 /// `own`. Claude's are left to its command.
-pub(in crate::infrastructure) fn by_hand(provider: Provider, file: &Path, own: bool) -> Option<String> {
+pub fn by_hand(provider: Provider, file: &Path, own: bool) -> Option<String> {
     let said = |why: &str| Some(format!("{} {why}", file.display()));
     if provider == Provider::Claude {
         return None;
