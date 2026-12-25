@@ -108,6 +108,32 @@ fn the_persons_own_reasoning_summary_setting_wins() {
 }
 
 #[test]
+fn an_account_without_summaries_gets_the_turn_once_more_without_one() {
+    let refused = |b: &CodexBackend| {
+        let error = json!({"message": "Your organization must be verified to generate reasoning summaries. Please go to: ..."});
+        b.parse_line(&note("error", json!({"error": error, "willRetry": false})));
+        b.parse_line(&note("turn/completed", json!({"turn": {"id": "u", "status": "failed", "error": error}})))
+    };
+    let asked = |config: &str| {
+        let mut b = backend();
+        b.set_show_thinking(true);
+        b.stdin_payload(&req(None));
+        for line in [r#"{"id":1,"result":{}}"#, config, r#"{"id":2,"result":{"thread":{"id":"t"}}}"#] {
+            b.parse_line(line);
+        }
+        b.take_responses();
+        b
+    };
+    let b = asked(r#"{"id":4,"result":{"config":{}}}"#);
+    assert!(matches!(&refused(&b)[..], [Event::Hint(h)] if h.contains("/thinking off")));
+    let again = sent_call(&b.take_responses(), "turn/start");
+    assert_eq!((&again["params"]["summary"], &again["params"]["input"][0]["text"]), (&json!("none"), &json!("hi")));
+    assert!(matches!(&refused(&b)[..], [Event::Failed { .. }]), "once, not for ever");
+    let own = asked(r#"{"id":4,"result":{"config":{"model_reasoning_summary":"detailed"}}}"#);
+    assert!(matches!(&refused(&own)[..], [Event::Failed { .. }]) && own.take_responses().is_empty(), "the person's own setting is theirs to change");
+}
+
+#[test]
 fn a_codex_that_cannot_say_its_settings_runs_the_turn_as_before() {
     for answer in [r#"{"id":4,"error":{"code":-32600,"message":"unknown variant `config/read`"}}"#, r#"{"id":4,"result":{}}"#] {
         let sent = sent_after_config(true, None, answer);

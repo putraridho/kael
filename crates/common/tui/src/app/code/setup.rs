@@ -253,7 +253,9 @@ pub(super) fn engine_for(args: &Args, runtime: Runtime, router: Router, dir: Pat
     if let Some(effort) = saved.effort {
         engine.set_effort(effort);
     }
-    engine.set_show_thinking(console.show_thinking());
+    if console.show_thinking() || saved.thinking.is_some() {
+        engine.set_show_thinking(console.show_thinking());
+    }
     engine.set_uncensored_model(saved.uncensored_model);
     engine.set_grilling(saved.grilling.unwrap_or_default());
     if let Some(line) = trial_line(engine.trial_problem(), engine.trial_control()) {

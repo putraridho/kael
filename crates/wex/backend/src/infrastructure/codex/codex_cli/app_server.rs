@@ -50,16 +50,21 @@ pub fn initialize_request() -> String {
     request(INITIALIZE, "initialize", json!({"clientInfo": {"name": "kael", "title": "Kael", "version": version}}))
 }
 
-/// The `summary` of `turn/start`: the person's own `model_reasoning_summary` when they set one,
-/// else a summary only when `/thinking` shows it. Off says so too, since a thread keeps the
-/// summary it was once asked for. `None`, so Codex decides, when it could not say what the
-/// person set. VERIFIED against codex 0.180.0 (2026-12-25, a local stand-in for the API): its
-/// models default to `none`, `auto` returns text, and a resumed thread goes on with `auto`.
-fn summary_for(show: bool, config_read: &Value) -> Option<String> {
+/// The `summary` of `turn/start`, and whether it is Kael's own: the person's
+/// `model_reasoning_summary` when they set one, else a summary only when `/thinking` shows it. Off
+/// says so too, since a thread keeps the summary it was once asked for. `None`, so Codex decides,
+/// when it could not say what the person set. VERIFIED against codex 0.180.0 (2026-12-25, a local
+/// stand-in for the API): the models it lists default to `none` (one it does not know, to `auto`),
+/// `auto` returns text, and a resumed thread goes on with `auto`. `config/read` leaves out a
+/// project's config that is trusted for this thread only.
+fn summary_for(show: bool, config_read: &Value) -> Option<(String, bool)> {
     let config = config_read["result"]["config"].as_object()?;
     let own = config.get("model_reasoning_summary").and_then(Value::as_str);
-    Some(own.unwrap_or(if show { "auto" } else { "none" }).to_string())
+    Some((own.unwrap_or(if show { "auto" } else { "none" }).to_string(), own.is_none()))
 }
+
+/// What the person is told when the account may not have reasoning summaries.
+const SUMMARY_REFUSED: &str = "This OpenAI account gets no reasoning summaries. /thinking off stops asking.";
 
 impl CodexBackend {
     /// Forget the previous turn and open this one.
@@ -119,11 +124,8 @@ impl CodexBackend {
                     return vec![Event::Failed { message: crate::KEEPS_OLD_FOLDERS.into() }];
                 }
                 state.thread_id = Some(thread.to_string());
-                let mut params = json!({"threadId": thread, "input": turn_input(&req)});
-                if let Some(summary) = &state.summary {
-                    params["summary"] = json!(summary);
-                }
-                state.outbound.push(request(TURN, "turn/start", params));
+                let turn = turn_request(thread, &req, state.summary.as_deref());
+                state.outbound.push(turn);
             }
             _ => state.turn_id = result["turn"]["id"].as_str().map(String::from),
         }
@@ -134,7 +136,9 @@ impl CodexBackend {
     fn config_read(&self, message: &Value) -> Vec<Event> {
         let mut state = self.state();
         let Some(req) = state.request.clone() else { return vec![] };
-        state.summary = self.show_thinking.and_then(|show| summary_for(show, message));
+        if let Some((summary, kaels)) = self.show_thinking.and_then(|show| summary_for(show, message)) {
+            (state.summary, state.summary_is_kaels) = (Some(summary), kaels);
+        }
         state.outbound.push(self.open_thread(&req));
         vec![]
     }
@@ -277,9 +281,27 @@ impl CodexBackend {
             }
             status => {
                 let message = failure.unwrap_or_else(|| format!("codex turn {}", status.unwrap_or("ended")));
+                if self.again_without_summary(&message) {
+                    return vec![Event::Hint(SUMMARY_REFUSED.into())];
+                }
                 vec![Event::Failed { message }]
             }
         }
+    }
+
+    /// Start the turn once more with no reasoning summary, when it failed because Kael asked for
+    /// one: an OpenAI API organization that is not verified may be refused them, with "Your
+    /// organization must be verified to generate reasoning summaries". That is refused before the
+    /// model runs. A summary the person's own settings ask for fails as it does in Codex itself.
+    fn again_without_summary(&self, failure: &str) -> bool {
+        let mut state = self.state();
+        if !state.summary_is_kaels || state.summary.as_deref() == Some("none") || !failure.to_ascii_lowercase().contains("verified to generate reasoning summar") {
+            return false;
+        }
+        let (Some(thread), Some(req)) = (state.thread_id.clone(), state.request.clone()) else { return false };
+        (state.summary, state.last_error, state.turn_id) = (Some("none".into()), None, None);
+        state.outbound.push(turn_request(&thread, &req, Some("none")));
+        true
     }
 
     /// The turn's consumption from the last `thread/tokenUsage/updated`, as `codex exec`
@@ -336,6 +358,14 @@ impl CodexBackend {
         }
         exec
     }
+}
+
+fn turn_request(thread: &str, req: &TurnRequest, summary: Option<&str>) -> String {
+    let mut params = json!({"threadId": thread, "input": turn_input(req)});
+    if let Some(summary) = summary {
+        params["summary"] = json!(summary);
+    }
+    request(TURN, "turn/start", params)
 }
 
 /// The prompt, with every image attached by path: the protocol takes a path as JSON, so even

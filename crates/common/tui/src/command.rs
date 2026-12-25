@@ -71,7 +71,7 @@ pub enum Command {
     Grilling(Option<kael_turn::domain::team_choice::Grilling>),
     /// `/verify [off|auto|<command>]`: check each turn's changes; `None` shows the setting.
     Verify(Option<kael_turn::domain::verify_mode::VerifyMode>),
-    /// `/thinking on|off`: print the model's whole reasoning, for this and later sessions.
+    /// `/thinking on|off`: print the model's reasoning, for this and later sessions.
     SetThinking(bool),
     /// `/thinking` with no argument: show whether it is on.
     ShowThinking,

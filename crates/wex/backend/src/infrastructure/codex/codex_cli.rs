@@ -37,6 +37,8 @@ struct TurnState {
     /// The reasoning summary this turn asks for (see [`app_server::summary_for`]); `None` leaves
     /// it to Codex.
     summary: Option<String>,
+    /// Kael asked for that summary, not the person's own Codex settings.
+    summary_is_kaels: bool,
     /// The last `agent_message` text: codex's final answer.
     answer: String,
     /// The sandbox hint (see `stream_events::blocked_by_sandbox`) went out already this turn.

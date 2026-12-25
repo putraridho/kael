@@ -113,8 +113,9 @@ impl ClaudeBackend {
 ///
 /// `show_thinking` asks for a summary of the thinking, which newer models leave out otherwise.
 /// It costs nothing more and keeps the prompt cache, but the answer starts later, so it is sent
-/// only for a person who reads it. VERIFIED (2026-12-25, a local stand-in for the API): in `-p`
-/// 2.1.339 to 2.1.358 send it on, 2.1.150 to 2.1.337 ignore it. The hidden `--thinking-display`
+/// only for a person who reads it. VERIFIED (2026-12-25, a local stand-in for the API): with it,
+/// `-p` asks for the summary in 2.1.339 to 2.1.358 and does not in 2.1.150 to 2.1.337, of which
+/// 2.1.332 to 2.1.337 then leave out Claude's progress notes too. The hidden `--thinking-display`
 /// flag works in all of those, but a `claude` that does not know a flag stops there.
 pub(super) fn settings_arg(planning: bool, switched_off: &[String], show_thinking: bool) -> Option<String> {
     if switched_off.is_empty() && !show_thinking {

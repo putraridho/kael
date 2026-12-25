@@ -1,7 +1,7 @@
 use crate::render::Notice;
 use super::*;
 
-/// `JEV_SHOW_THINKING=1` seeds whether the model's whole reasoning is printed; `/thinking`
+/// `JEV_SHOW_THINKING=1` seeds whether the model's reasoning is printed; `/thinking`
 /// changes it for the session and keeps the choice.
 pub(super) fn show_thinking_from_env() -> bool {
     kael_shared::infrastructure::env_file::lookup("JEV_SHOW_THINKING").is_some_and(|v| !v.is_empty() && v != "0")

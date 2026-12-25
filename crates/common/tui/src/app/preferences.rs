@@ -27,7 +27,7 @@ pub enum Flag {
     Orchestrate,
     /// `/provider auto|off`: whether the router picks among providers.
     Routing,
-    /// `/thinking on|off`: print the model's whole reasoning.
+    /// `/thinking on|off`: print the model's reasoning.
     Thinking,
 }
 
