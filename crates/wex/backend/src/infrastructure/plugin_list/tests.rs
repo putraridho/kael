@@ -560,7 +560,7 @@ fn what_only_the_marketplace_says_of_a_plugin_is_shown_and_makes_a_yes_old() {
     say_yes(&world);
     assert_eq!(state(&world.one(), Provider::Claude), Some(&State::On));
     entry(serde_json::json!({"hooks": hooks("other")}));
-    assert_eq!(state(&world.one(), Provider::Claude), Some(&State::Off));
+    assert!(matches!(state(&world.one(), Provider::Claude), Some(State::NeedsYes(why)) if why.contains("changed since your yes")));
     std::fs::remove_dir_all(world.at("cache/demo/.claude-plugin")).unwrap();
     entry(serde_json::json!({"description": "Go", "lspServers": {"go": {"command": "gopls"}}, "commands": {"about": {"content": "Hi"}}}));
     let bare = world.one();

@@ -91,7 +91,9 @@ impl Sources {
         }
         let can_be_read = files.parts.unread.is_empty();
         let is_off = of_project == Some(Of::TurnedOff);
-        let why = match self.yeses.answer(given_for, provider, id, Some(files), is_off) {
+        let answer = self.yeses.answer(given_for, provider, id, Some(files), is_off);
+        let is_off_unasked = answer != Answer::Changed && matches!(of_project, Some(Of::TurnedOff | Of::StartsOff));
+        let why = match answer {
             Answer::Yes(yes) => return Stands { state: on, waits: None, given: Some(yes) },
             Answer::Never if of_project.is_none() => return on.into(),
             _ if !can_be_read => Why::Unclear,
@@ -99,7 +101,7 @@ impl Sources {
             Answer::Never => Why::Project,
         };
         let yes = self.yeses.to(given_for, provider, id, Some(files), is_off);
-        let state = if matches!(of_project, Some(Of::TurnedOff | Of::StartsOff)) { State::Off } else { State::NeedsYes(reason(why, yes.is_some())) };
+        let state = if is_off_unasked { State::Off } else { State::NeedsYes(reason(why, yes.is_some())) };
         Stands { state, waits: Some(Waits { why, yes, hooks: Vec::new() }), given: None }
     }
 }

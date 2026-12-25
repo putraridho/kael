@@ -109,14 +109,14 @@ impl Yeses {
     }
 
     /// `is_off`: the person turned the plugin off themselves, after which only a yes to one that
-    /// was off counts.
+    /// was off counts, and only that one can have changed.
     pub(super) fn answer(&self, given_for: For, provider: Provider, id: &str, files: Option<&Files>, is_off: bool) -> Answer {
         let keys = self.keys(given_for, provider, id);
         if !self.given.iter().any(|(known, _)| keys.contains(known)) {
             return Answer::Never;
         }
         let mark = files.and_then(Files::mark).map(str::to_string);
-        let is_old = mark.as_ref().is_some_and(|mark| is_off && keys.iter().any(|key| self.given.contains(&(key.clone(), mark.clone()))));
+        let is_old = is_off && !self.given.iter().any(|(known, mark)| keys.contains(known) && mark.starts_with(WHILE_OFF));
         let marks = mark.iter().filter(|_| !is_off).cloned().chain(mark.iter().map(|mark| format!("{WHILE_OFF}{mark}")));
         let to_this = marks.flat_map(|mark| keys.iter().map(move |key| (key.clone(), mark.clone()))).find(|yes| self.given.contains(yes));
         match to_this {

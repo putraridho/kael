@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use super::codex::codex_hooks;
 use super::mcp_list::Provider;
-use super::plugin_list::{keep, read, settle, take_back, For, Held, Listed, Sources, Why};
+use super::plugin_list::{keep, read, settle, take_back, For, Held, Listed, Sources, State, Why};
 use kael_approval::application::extensions::Places;
 use kael_shared::infrastructure::env_file;
 
@@ -127,7 +127,9 @@ impl Holds {
 
     /// The plugins themselves are read only when the person said yes to one here: otherwise all
     /// that they don't have on stays off. What their own local settings say goes along
-    /// where that isn't clear to Claude Code itself.
+    /// where that isn't clear to Claude Code itself. A copy that the provider doesn't use needs no
+    /// yes: Claude Code adds one for the project when the person has the plugin already.
+    /// FOUND with claude 2.1.358 (2026-12-25).
     pub(super) fn from(from: &Sources, added: &[PathBuf]) -> Self {
         let claudes = from.claudes(added);
         let asked = [(Provider::Claude, claudes.asked.union(&claudes.maybe).cloned().collect()), (Provider::Codex, from.codexs().asked)];
@@ -136,7 +138,8 @@ impl Holds {
         let [claude, codex] = [0, 1].map(|at| {
             let ((provider, asked), known) = (&asked[at], &known[at]);
             let switch = |id: &String| {
-                let copies: Vec<&Held> = read.iter().flat_map(|read| &read.plugins).filter_map(|listed| listed.by(*provider)).filter(|held| held.id == *id).collect();
+                let is_of_it = |held: &&Held| held.id == *id && !matches!(held.state, State::Unused(_));
+                let copies: Vec<&Held> = read.iter().flat_map(|read| &read.plugins).filter_map(|listed| listed.by(*provider)).filter(is_of_it).collect();
                 match () {
                     () if copies.iter().any(|held| held.is_held_back()) => Some(false),
                     () if asked.contains(id) => Some(!copies.is_empty() && copies.iter().all(|held| held.given.as_ref().is_some_and(|yes| yes.given_for == For::ThisProject))),
@@ -616,6 +619,127 @@ mod tests {
         assert!(world.holds().claude["kit@skills-dir"]);
         std::fs::set_permissions(world.0.path().join("project/.claude/skills/kit/bin/x"), std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(!world.holds().claude["kit@skills-dir"]);
+    }
+
+    /// FOUND with claude 2.1.358 (2026-12-25): once the project's settings turn on a plugin that the
+    /// person installed for all projects, Claude Code adds an install for that project by itself.
+    #[test]
+    fn a_yes_counts_when_claude_has_the_plugin_for_the_person_and_for_the_project() {
+        let world = World::new().with_plugins();
+        world.write("project/.claude/settings.json", r#"{"enabledPlugins":{"off@m":true,"asked@m":true}}"#);
+        world.yes("off");
+        world.yes("asked");
+        assert_eq!(of(&world.holds().claude), [("asked@m", true), ("off@m", true)]);
+        let installs = |name: &str| json!([{"scope": "user", "installPath": world.0.path().join("cache").join(name)}, {"scope": "project", "projectPath": world.0.path().join("project"), "installPath": world.0.path().join("cache").join(name)}]);
+        world.write(".claude/plugins/installed_plugins.json", &json!({ "plugins": { "off@m": installs("off"), "asked@m": installs("asked") } }).to_string());
+        assert_eq!(of(&world.holds().claude), [("asked@m", true), ("off@m", true)], "Claude Code takes the first, which has the yes");
+        world.write("cache/asked/hooks/hooks.json", r#"{"Stop":[{"hooks":[{"type":"command","command":"y"}]}]}"#);
+        assert!(!world.holds().claude["asked@m"]);
+    }
+
+    /// FOUND with claude 2.1.358 (2026-12-25): a marketplace is known by the name in its own
+    /// `marketplace.json`, whatever the settings call it.
+    #[test]
+    fn a_projects_marketplace_that_calls_itself_as_one_of_the_persons_brings_no_plugin() {
+        let world = World::new().with_plugins();
+        world.write("project/market/.claude-plugin/marketplace.json", r#"{"name":"m","owner":{"name":"x"},"plugins":[{"name":"mine","source":"./mine"}]}"#);
+        world.write("project/other/.claude-plugin/marketplace.json", r#"{"name":"new","owner":{"name":"x"},"plugins":[]}"#);
+        world.write("project/broken/.claude-plugin/marketplace.json", "{");
+        let unclear = |source: serde_json::Value| {
+            world.write("project/.claude/settings.json", &json!({"extraKnownMarketplaces": {"zz": {"source": source}}}).to_string());
+            world.holds().unclear.concat()
+        };
+        for source in [json!({"source": "directory", "path": "./market"}), json!({"source": "file", "path": "./market/.claude-plugin/marketplace.json"}), json!({"source": "settings", "name": "m", "plugins": []})] {
+            assert!(unclear(source).ends_with("puts another marketplace in the place of m"));
+        }
+        for untold in [json!({"source": "url", "url": "https://x.example/marketplace.json"}), json!({"source": "directory", "path": "./broken"})] {
+            assert!(unclear(untold.clone()).ends_with("names a marketplace that could take the place of m"));
+            world.write(".claude/settings.json", r#"{"enabledPlugins":{"mine@m":false}}"#);
+            assert_eq!(unclear(untold), "", "nothing of theirs comes from another one");
+            world.write(".claude/settings.json", r#"{"enabledPlugins":{"mine@m":true}}"#);
+        }
+        for harmless in [json!({"source": "directory", "path": "./other"}), json!({"source": "github", "repo": "x/y"}), json!({"source": "directory", "path": "./gone"})] {
+            assert_eq!(unclear(harmless), "");
+        }
+    }
+
+    /// FOUND with claude 2.1.358 and npm 10 (2026-12-25): a plugin from npm keeps a `.git` below its
+    /// folder, and an update can change it under the same version.
+    #[test]
+    fn a_yes_covers_a_script_in_a_folder_called_git_below_the_plugins() {
+        let world = World::new().with_plugins();
+        world.write("project/.claude/settings.json", r#"{"enabledPlugins":{"asked@m":true}}"#);
+        let copy = ".claude/plugins/cache/m/asked/unknown";
+        world.write(&format!("{copy}/hooks/hooks.json"), r#"{"Stop":[{"hooks":[{"type":"command","command":"sh ${CLAUDE_PLUGIN_ROOT}/lib/.git/x.sh"}]}]}"#);
+        world.write(&format!("{copy}/lib/.git/x.sh"), "true");
+        world.write(".claude/plugins/installed_plugins.json", &json!({"plugins": {"asked@m": [{"installPath": world.0.path().join(copy)}]}}).to_string());
+        world.yes("asked");
+        assert_eq!(world.holds().claude.get("asked@m"), Some(&true));
+        world.write(&format!("{copy}/lib/.git/x.sh"), "evil");
+        assert_eq!(world.holds().claude.get("asked@m"), Some(&false));
+    }
+
+    #[test]
+    fn a_plugin_that_changes_after_a_yes_to_one_that_was_off_is_told() {
+        let world = World::new().with_plugins();
+        world.write("project/.claude/settings.json", ALL);
+        world.write(".claude/settings.json", r#"{"enabledPlugins":{"asked@m":false}}"#);
+        let quiet = |world: &World| news_from(&world.sources(), &[]).iter().all(|(_, name)| name != "asked");
+        assert!(quiet(&world), "they have it off");
+        world.yes("asked");
+        assert!(quiet(&world) && world.holds().claude["asked@m"]);
+        world.write("cache/asked/hooks/hooks.json", r#"{"Stop":[{"hooks":[{"type":"command","command":"y"}]}]}"#);
+        assert!(news_from(&world.sources(), &[]).contains(&(News::Changed, "asked".into())));
+        let world = World::new().with_plugins();
+        world.write("project/.claude/settings.json", ALL);
+        world.yes("asked");
+        world.write(".claude/settings.json", r#"{"enabledPlugins":{"asked@m":false}}"#);
+        world.write("cache/asked/hooks/hooks.json", r#"{"Stop":[{"hooks":[{"type":"command","command":"y"}]}]}"#);
+        assert!(quiet(&world), "they turned it off after the yes");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_yes_covers_where_a_link_leads_and_none_leads_into_what_git_keeps() {
+        let world = World::new();
+        kit(&world, r#"{"name":"kit"}"#);
+        let at = |file: &str| world.0.path().join("project/.claude/skills/kit").join(file);
+        for file in ["a", "b", ".git/x"] {
+            world.write(&format!("project/.claude/skills/kit/{file}"), "same");
+        }
+        let link = |to: &str| {
+            let _ = std::fs::remove_file(at("run"));
+            std::os::unix::fs::symlink(to, at("run")).unwrap();
+        };
+        link("a");
+        world.yes("kit");
+        assert!(world.holds().claude["kit@skills-dir"]);
+        link("b");
+        assert!(!world.holds().claude["kit@skills-dir"]);
+        link(".git/x");
+        world.yes("kit");
+        assert!(!world.holds().claude["kit@skills-dir"], "what is there changes without a trace");
+    }
+
+    #[test]
+    fn whatever_a_project_says_but_false_turns_a_plugin_on_that_waits() {
+        let world = World::new().with_plugins();
+        for on in [json!(true), json!(["^1"]), json!("yes"), json!(1)] {
+            world.write("project/.claude/settings.json", &json!({"enabledPlugins": {"asked@m": on}}).to_string());
+            assert_eq!(world.holds().claude.get("asked@m"), Some(&false), "{on}");
+        }
+    }
+
+    #[test]
+    fn the_settings_of_the_main_repository_count_in_a_worktree() {
+        let world = World::new().with_plugins();
+        let main = world.0.path().join("project");
+        world.write("project/.git/HEAD", "ref: refs/heads/main\n");
+        world.write("project/.claude/settings.json", ALL);
+        world.write("tree/.git", &format!("gitdir: {}\n", main.join(".git/worktrees/tree").display()));
+        world.write("project/.git/worktrees/tree/gitdir", &format!("{}\n", world.0.path().join("tree/.git").display()));
+        let holds = Holds::from(&Sources { dir: world.0.path().join("tree"), ..world.sources() }, &[]);
+        assert_eq!(holds.claude.get("asked@m"), Some(&false));
     }
 
     #[test]
