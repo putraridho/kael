@@ -26,6 +26,17 @@ pub fn default_chain(task: TaskType, very_hard: bool) -> Vec<&'static ModelSpec>
     chain
 }
 
+/// What is left for work that needs a top model when none can take it: the everyday models of
+/// OpenCode's Go plan, which has nothing stronger, best first. Empty for other work, and for
+/// security work.
+pub fn last_resort(task: TaskType) -> Vec<&'static ModelSpec> {
+    if task.needed_tier() < Tier::Top {
+        return Vec::new();
+    }
+    let go = models().iter().filter(|s| s.provider == ProviderId::OpenCodeGo && s.routed && s.tier == Tier::Everyday);
+    rank(&admit(go, task, false), Basis::Task(task), Unmeasured::ByTier)
+}
+
 /// Like [`default_chain`], but an override replaces the default list. The hard filters still
 /// apply to overrides, so a config file cannot send Security to DeepSeek.
 pub fn chain_with(task: TaskType, very_hard: bool, overrides: &Overrides) -> Vec<&'static ModelSpec> {

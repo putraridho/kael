@@ -28,7 +28,7 @@ pub(super) fn why_unusable(spec: &ModelSpec, task: TaskType, input: &RouteInput)
     if !input.usable.contains_for_pin(spec) {
         "not logged in or not entitled"
     } else if !allowed_for(task, spec) {
-        "barred for this kind of work"
+        "it gets no security work"
     } else if !input.usable.fits(spec, input.context_tokens) {
         "the session is larger than its context window"
     } else {
