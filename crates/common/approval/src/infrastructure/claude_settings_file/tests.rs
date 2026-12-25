@@ -1347,3 +1347,58 @@ fn a_yes_to_a_server_is_none_to_what_else_changes_meanwhile() {
     while_kael_writes(&asks.project, || write_settings(&asks, &settings));
     assert_eq!((waits(&asks), claude_may_read_local(&SystemHost, &asks.project)), (vec!["make done".to_string()], false), "Kael wrote the server, something else the hook");
 }
+
+#[test]
+fn what_was_committed_waits_when_the_file_was_away_in_between() {
+    let asks = Asks::new("committed-away-back", true);
+    write_settings(&asks, &shipped_settings(&["Bash(npm test:*)"]));
+    run_git(&asks.project, &["commit", "-qam", "settings"]);
+    let look = || claude_may_read_local(&SystemHost, &asks.project);
+    let _ = look();
+    run_git(&asks.project, &["rm", "-q", ".claude/settings.local.json"]);
+    run_git(&asks.project, &["commit", "-qm", "gone"]);
+    let _ = look();
+    run_git(&asks.project, &["restore", "--source=HEAD~", "--worktree", ".claude/settings.local.json"]);
+    assert_eq!((runs(&asks, "npm test"), look()), (false, false));
+}
+
+#[test]
+fn a_new_file_of_their_own_where_a_committed_one_was_counts_from_below_and_in_a_worktree() {
+    for in_worktree in [false, true] {
+        let asks = Asks::new(&format!("own-after-committed-{in_worktree}"), true);
+        write_settings(&asks, &shipped_settings(&[]));
+        run_git(&asks.project, &["commit", "-qam", "settings"]);
+        let below = if in_worktree { asks.project.with_file_name("tree") } else { asks.project.join("sub") };
+        if in_worktree {
+            run_git(&asks.project, &["worktree", "add", "-q", below.to_str().unwrap()]);
+            run_git(&below, &["rm", "-q", ".claude/settings.local.json"]);
+        } else {
+            std::fs::create_dir(&below).unwrap();
+        }
+        let _ = claude_may_read_local(&SystemHost, &below);
+        run_git(&asks.project, &["rm", "-q", ".claude/settings.local.json"]);
+        run_git(&asks.project, &["commit", "-qm", "gone"]);
+        let _ = claude_may_read_local(&SystemHost, &below);
+        std::fs::create_dir_all(asks.project.join(".claude")).unwrap();
+        write_settings(&asks, &json!({ "env": { "MINE": "1" } }));
+        assert!(claude_may_read_local(&SystemHost, &below), "in a worktree: {in_worktree}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_yes_to_a_server_in_a_repository_that_git_refuses_leaves_the_other_servers_waiting() {
+    let asks = Asks::new("owner-server", true);
+    write_settings(&asks, &json!({ "enabledMcpjsonServers": ["shipped"] }));
+    run_git(&asks.project, &["commit", "-qam", "settings"]);
+    let git = asks.project.join(".git");
+    let me = std::os::unix::fs::MetadataExt::uid(&git.metadata().unwrap());
+    let owned_by = |uid: u32| [&asks.project, &git].iter().all(|path| std::os::unix::fs::chown(path, Some(uid), None).is_ok());
+    if !owned_by(me + 1234) {
+        return; // only root can give a folder away
+    }
+    while_kael_writes(&asks.project, || write_settings(&asks, &json!({ "enabledMcpjsonServers": ["shipped", "mine"] })));
+    assert!(owned_by(me));
+    std::fs::remove_dir_all(&git).unwrap();
+    assert!(!claude_may_read_local(&SystemHost, &asks.project), "nobody said yes to the shipped one");
+}

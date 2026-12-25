@@ -26,11 +26,11 @@ use folders::Whose;
 /// folder it runs in, of the repository's root and, in a worktree, of the main checkout, all as
 /// one source, so each of them has to be the person's, with nothing in it that waits.
 pub fn local_settings_trusted(host: &dyn Host, project: &Path) -> bool {
-    are_the_persons(host, project) && read_in(project).iter().all(|folder| contents::new_in(host, folder).is_none())
+    are_the_persons(host, project) && read_in(host, project).iter().all(|folder| contents::new_in(host, folder).is_none())
 }
 
 fn are_the_persons(host: &dyn Host, project: &Path) -> bool {
-    let holders = read_in(project);
+    let holders = read_in(host, project);
     let are = holders.iter().all(|folder| local_settings_of(host, folder));
     if are {
         holders.iter().for_each(|folder| contents::remember(host, folder));
@@ -47,19 +47,20 @@ fn settle_as_the_persons(host: &dyn Host, folder: &Path) {
 }
 
 /// The folders whose local settings Claude Code reads in `project`: that one, and the others that
-/// have some.
-fn read_in(project: &Path) -> Vec<PathBuf> {
+/// have some, or had the project's: [`whose_settings`] has to see that those are gone.
+fn read_in(host: &dyn Host, project: &Path) -> Vec<PathBuf> {
     let project = &real(project);
     let folders = up_to(project, &[".git"]);
     let main = folders.last().and_then(|root| main_repository(root));
-    let elsewhere = folders.iter().skip(1).copied().chain(main.as_deref()).filter(|folder| local_settings_path(folder).symlink_metadata().is_ok());
+    let has_or_had_some = |folder: &&Path| local_settings_path(folder).symlink_metadata().is_ok() || folders::Kept::read(host, folder).only_a_yes_counts();
+    let elsewhere = folders.iter().skip(1).copied().chain(main.as_deref()).filter(has_or_had_some);
     std::iter::once(project.as_path()).chain(elsewhere).map(Path::to_path_buf).collect()
 }
 
 /// What is in the person's local settings that Claude Code reads in `project` but may not be theirs: it
 /// turned up after Codex worked there, or may have come with the project. It waits for their yes ([`trust_settings`]).
 pub fn new_settings(host: &dyn Host, project: &Path) -> Vec<NewSettings> {
-    read_in(project).into_iter().filter(|folder| local_settings_of(host, folder)).filter_map(|folder| new_with_missing(host, &folder)).collect()
+    read_in(host, project).into_iter().filter(|folder| local_settings_of(host, folder)).filter_map(|folder| new_with_missing(host, &folder)).collect()
 }
 
 /// [`contents::new_in`], with the folders that wait but are not there: `/permissions dir` cannot add
@@ -161,7 +162,7 @@ fn in_repository(folder: &Path) -> bool {
 fn whose(origin: LocalSettingsOrigin, folder: &Path, theirs: bool) -> Whose {
     match origin {
         _ if theirs => Whose::Persons,
-        LocalSettingsOrigin::Unsure => Whose::Unknown,
+        LocalSettingsOrigin::Unsure | LocalSettingsOrigin::OthersRepository => Whose::Unknown,
         LocalSettingsOrigin::NoGit if in_repository(folder) => Whose::Unknown,
         _ => Whose::Projects,
     }

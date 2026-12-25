@@ -4,9 +4,9 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
-- **"Always allow" says yes only to what it names.** This is about a project without git, such as an unpacked zip, that comes with its own `.claude/settings.local.json`. A yes that Kael saved there could count for more than that. Now everything else in the file waits: Kael says so on your next message, `/hooks` shows what waits, `/hooks trust` says yes to it, and `/permissions dir <folder>` to a folder. Until then Claude Code runs without the file, and Kael goes by the rules you approved.
+- **"Always allow" says yes only to what it names.** This is about a project without git, such as an unpacked zip, that comes with its own `.claude/settings.local.json`. A yes that Kael saved there could count for more than that. Now everything else in the file waits: Kael says so on your next message, `/hooks trust` says yes to it, and `/permissions dir <folder>` to a folder. Until then Claude Code runs without the file, and Kael goes by the rules you approved.
   - Where you used "always allow" in such a folder before and it still has no git, Kael asks about the whole file once, also about rules of your own, since it can't tell them from what came with the project.
-  - What waits goes on waiting after `git init`. The same goes for a committed file once it is no longer committed.
+  - What waits goes on waiting after `git init`. So does what was in the file while it was committed, once the file no longer is.
   - "Always allow" now also counts for Kael's own questions in a repo that has the file committed. Before, Kael saved the rule there and asked again.
   - `/permissions` shows which saved rules are not in use, and `/hooks` shows a hook whole when more than its command says what it runs.
 - **`/init` now also edits the project's instructions, and takes the place of `/memory`.** Where there is an `AGENTS.md`, `CLAUDE.md` or `GEMINI.md`, `/init` asks first: open the file in your editor, or have the AI update them. Before, it went to the AI at once. Where there are none, the AI writes them, as before. `/init edit` and `/init update` skip the question.

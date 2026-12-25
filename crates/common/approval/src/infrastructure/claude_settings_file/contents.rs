@@ -173,13 +173,13 @@ fn marks_in(holder: &Path) -> Vec<String> {
 /// `outside`: they are in no repository, so what is in them may have come with the project, unless it
 /// turned up after Codex worked there.
 pub(super) fn count_only_a_yes(host: &dyn Host, holder: &Path, outside: bool) -> Result<(), SettingsError> {
-    let marks = if outside { marks_in(holder) } else { Vec::new() };
+    let marks = marks_in(holder);
     let change = |kept: &mut Kept| {
         let is_first = !kept.only_a_yes_counts();
         if outside && is_first {
             kept.forget_places();
         }
-        if outside && (is_first || !codex_could_write(host, kept, holder, LOCAL_SETTINGS)) {
+        if is_first || !codex_could_write(host, kept, holder, LOCAL_SETTINGS) {
             bring(kept, &marks);
         }
         kept.known.insert(ONLY_A_YES_COUNTS.into());
