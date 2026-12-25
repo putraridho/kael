@@ -12,6 +12,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(rename_names_the_session_in_the_header_and_in_resume),
     scenario!(mcp_picker_shows_health_opens_a_card_and_logs_in),
     scenario!(a_projects_mcp_server_waits_for_a_yes),
+    scenario!(a_projects_rules_for_codex_wait_for_a_yes),
     scenario!(a_readmes_mcp_server_is_pasted_and_its_key_stays_out_of_git),
     scenario!(an_mcp_server_is_added_and_deleted_from_the_list),
     scenario!(workflows_shows_orchestration_and_is_in_the_menu),
@@ -301,6 +302,51 @@ fn a_projects_mcp_server_waits_for_a_yes(w: &World) -> R {
     }
     if !re(r"repotool\s+changed\s+since\s+your\s+yes").is_match(&p.visible()) {
         fail!("the turn says that a server changed:\n{}", p.screen_tail());
+    }
+    quit_with_ctrl_d(&mut p)
+}
+
+fn a_projects_rules_for_codex_wait_for_a_yes(w: &World) -> R {
+    w.add_codex()?;
+    let file = path_in(&w.repo, ".codex/rules/team.rules");
+    std::fs::create_dir_all(path_in(&w.repo, ".codex/rules"))?;
+    std::fs::write(&file, "prefix_rule(pattern=[\"make\"], decision=\"allow\")\n")?;
+    let mut p = Pty::new(w, &["--model", "codex", &w.repo], "codex-rules")?;
+    prompt_ready(&mut p, 15)?;
+    if !re(r"(?s)team\.rules.*/hooks\s+trust").is_match(&p.visible()) {
+        fail!("the start names the rules that wait:\n{}", p.screen_tail());
+    }
+    let reads = |p: &mut Pty, prompt: &str| -> R<bool> {
+        turn_on(p, w, prompt, "codex-args.txt", "FAKE CODEX ANSWER")?;
+        Ok(read(&path_in(&w.pids, "codex-args.txt"))?.lines().any(|l| l == "project trusted"))
+    };
+    if reads(&mut p, "explain first")? {
+        fail!("Codex was given rules nobody said yes to");
+    }
+    p.send("/hooks\r")?;
+    p.expect("prefix_rule", 10, "what the rules say is shown before the yes")?;
+    wait_prompt(&mut p, 5, "the prompt")?;
+    p.send("/hooks trust\r")?;
+    p.expect("rules for Codex", 10, "the yes")?;
+    wait_prompt(&mut p, 5, "the prompt")?;
+    if !reads(&mut p, "explain second")? {
+        fail!("the turn after the yes has the rules:\n{}", read(&path_in(&w.pids, "codex-args.txt"))?);
+    }
+    std::fs::write(&file, "prefix_rule(pattern=[\"rm\"], decision=\"allow\")\n")?;
+    if reads(&mut p, "explain third")? {
+        fail!("changed rules need a new yes");
+    }
+    if !re(r"changed\s+since\s+your\s+yes").is_match(&p.visible()) {
+        fail!("the turn says that the rules changed:\n{}", p.screen_tail());
+    }
+    p.send("/hooks trust\r")?;
+    p.expect("Nothing new is trusted yet", 10, "a change is shown, not approved unseen")?;
+    wait_prompt(&mut p, 5, "the prompt")?;
+    p.send("/hooks trust\r")?;
+    p.expect("CODEX RULES APPROVED", 10, "the yes to what was shown")?;
+    wait_prompt(&mut p, 5, "the prompt")?;
+    if !reads(&mut p, "explain fourth")? {
+        fail!("the turn after the second yes has the rules:\n{}", read(&path_in(&w.pids, "codex-args.txt"))?);
     }
     quit_with_ctrl_d(&mut p)
 }

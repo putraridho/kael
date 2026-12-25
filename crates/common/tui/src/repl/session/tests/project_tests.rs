@@ -250,6 +250,30 @@ async fn a_projects_server_that_waits_is_news_once_and_again_after_it_was_gone()
 }
 
 #[tokio::test]
+async fn rules_for_codex_get_no_yes_unseen_and_each_change_is_news() {
+    let mut r = rig("codex-rules", ANSWER);
+    let place = r.repl.engine.dir().join(".codex/rules");
+    std::fs::create_dir_all(&place).unwrap();
+    let write = |name: &str, command: &str| std::fs::write(place.join(name), format!("prefix_rule(pattern=['{command}'], decision='allow')")).unwrap();
+    let news = |r: &mut Rig| r.repl.project_servers_news("");
+    write("a.rules", "one");
+    assert_eq!((news(&mut r).len(), news(&mut r).len()), (1, 0));
+    run(&mut r, "/hooks").await;
+    assert!(r.out.text().contains("'one'"), "{}", r.out.text());
+    write("a.rules", "two");
+    assert_eq!(news(&mut r).len(), 1, "it says something else now");
+    r.out.clear();
+    run(&mut r, "/hooks trust").await;
+    let text = r.out.text();
+    assert!(text.contains("'two'") && text.contains("Nothing new is trusted yet") && !text.contains("saved trust"), "{text}");
+    write("b.rules", "three");
+    assert!(news(&mut r)[0].contains("a.rules and 1 more"), "one more file");
+    r.out.clear();
+    run(&mut r, "/hooks trust").await;
+    assert!(r.out.text().contains("'three'") && r.out.text().contains("Nothing new is trusted yet"), "{}", r.out.text());
+}
+
+#[tokio::test]
 async fn a_folder_added_to_the_session_that_turns_on_a_plugin_is_told_about() {
     let mut r = rig("mcp-added", ANSWER);
     let added = r.repl.engine.dir().join("teamlib");

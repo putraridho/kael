@@ -13,6 +13,7 @@ use crate::render::extension_view as view;
 use crate::repl::skill_host::Skills;
 use crate::views::skill_screen::{Door, Leave, SkillScreen};
 use crate::render::look::{menu_top, Look};
+use kael_backend::infrastructure::mcp_project_servers::{self, CodexRules};
 use kael_backend::infrastructure::skills_registry;
 use kael_approval::application::extensions::{ExtCmd, Places};
 use crate::app::layered_settings as layers;
@@ -203,7 +204,7 @@ impl Repl {
                     self.pick_out(picker, &text);
                 }
             }
-            ExtCmd::Hooks => self.page_out(&view::hooks_text(&Hooks::load(&places), style, width)),
+            ExtCmd::Hooks => self.show_hooks(&places),
             ExtCmd::TrustHooks => self.trust_hooks(&places),
         }
         Flow::Continue
@@ -268,6 +269,18 @@ impl Repl {
         self.page_out(&text);
     }
 
+    /// `/hooks`, with the project's rules for Codex that wait.
+    fn show_hooks(&mut self, places: &Places) {
+        let (style, width) = (self.out_style(), self.console.width());
+        let found = mcp_project_servers::read(self.engine.dir(), &[]);
+        let waiting: Vec<&CodexRules> = found.waiting_rules().collect();
+        let parts = [view::hooks_text(&Hooks::load(places), style, width), view::codex_rules_text(&waiting, false, style, width)];
+        self.page_out(&parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n"));
+        self.project_servers.shown.extend(waiting.iter().map(|r| r.version()));
+    }
+
+    /// `/hooks trust`. Rules for Codex that were not on the screen as they are now get no yes:
+    /// they are shown first, and nothing is saved.
     fn trust_hooks(&mut self, places: &Places) {
         let style = self.out_style();
         let (lk, width) = (Look::new(style), self.console.width());
@@ -275,6 +288,22 @@ impl Repl {
             self.console.out(&failed("no config folder to remember the trust in (HOME is not set)", &lk));
             return;
         };
+        let found = mcp_project_servers::read(self.engine.dir(), &[]);
+        if found.waiting_rules().any(|r| !self.project_servers.shown.contains(&r.version())) {
+            self.show_hooks(places);
+            self.console.out(&lk.faint("Nothing new is trusted yet: this is what you would say yes to. If you trust it, enter the same line again: /hooks trust"));
+            return;
+        }
+        let new_rules = found.waiting_rules().next().is_some();
+        if new_rules {
+            if let Err(e) = mcp_project_servers::approve_rules(user, &found.codex_rules) {
+                self.console.out(&failed(&format!("nothing new is trusted: {e}"), &lk));
+                return;
+            }
+            self.project_servers_settled();
+            let rules: Vec<&CodexRules> = found.codex_rules.iter().collect();
+            self.page_out(&view::codex_rules_text(&rules, true, style, width));
+        }
         match hooks::trust::trust_project_full(user, &places.project) {
             Ok((newly, approved, settings_lines)) => {
                 let loaded = Hooks::load(places);
@@ -287,10 +316,14 @@ impl Repl {
                     self.page_out(&view::hooks_text(&loaded, style, width));
                 }
                 self.engine.set_hooks(Arc::new(loaded));
-                let said = if newly { "saved trust for this project's hooks" } else { "this project's current hooks were already trusted" };
+                let said = match (new_rules, newly) {
+                    (true, _) => "saved trust for this project's hooks, settings and rules for Codex",
+                    (false, true) => "saved trust for this project's hooks",
+                    (false, false) => "this project's current hooks were already trusted",
+                };
                 self.console.out(&done(said, &lk));
             }
-            Err(e) => self.console.out(&failed(&format!("could not save the trust: {e}"), &lk)),
+            Err(e) => self.console.out(&failed(&format!("could not save the trust in the hooks and Claude settings: {e}"), &lk)),
         }
     }
 

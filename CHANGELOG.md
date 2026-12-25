@@ -4,6 +4,7 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **A repo's command rules for Codex wait for your yes.** A file in `.codex/rules` can let commands run outside Codex's sandbox without a question, also in ask mode, and Kael had Codex use it. Now Kael names the file at the start, `/hooks` shows what it says, and `/hooks trust` says yes. One that changes asks again. Until your yes, Codex runs without the repo's `.codex` settings and AGENTS.md, since it can't leave out the rules alone. Your own rules in `~/.codex` stay.
 - **Folders that a repo's settings ask for wait for your yes.** `.claude/settings.local.json`, or `.codex/config.toml` on Codex, could name folders outside the project, and the model could then read and edit them without a question. Now each one waits. Kael says so at the start, `/permissions` lists them, and `/permissions dir <folder>` says yes. A folder that Kael saw waiting goes on waiting, also when the file later looks like yours, such as after `git init` on an unpacked zip.
   - Folders you added yourself keep working. Kael asks once more where it can't tell that they are yours: in a settings file that is committed or staged, in a repo that another user owns, and outside git in a file that something other than Kael changed last or in any `.codex/config.toml`.
   - A Codex conversation keeps every folder it once had. When one of them waits, or you took it back, Kael goes on in a new Codex thread, and the model gets a summary of the conversation so far.
