@@ -135,7 +135,7 @@ jobs:
         working-directory: turnout
         run: |
           toolchain="$(awk -F'"' '/^channel/{print $2; exit}' rust-toolchain.toml)"
-          rustup toolchain install "$toolchain" --profile minimal
+          rustup toolchain install "$toolchain" --profile minimal --component clippy
           rustup target add --toolchain "$toolchain" "$TURNOUT_TARGET"
       - name: Linux system libraries
         if: runner.os == 'Linux'
@@ -176,6 +176,14 @@ jobs:
             { echo "$v<<__END_$v"; printf '%s\n' "${!v}"; echo "__END_$v"; } >> "$GITHUB_ENV"
           done
           echo "TURNOUT_SIGNING_IDENTITY=$APPLE_SIGNING_IDENTITY" >> "$GITHUB_ENV"
+      # The checks job lints on Linux; this is where the code for macOS and Windows is linted, as
+      # release.yml does. A failure stops the release.
+      - name: Lint the macOS and Windows code
+        if: runner.os == 'Windows' || matrix.platform == 'macos-aarch64'
+        working-directory: turnout
+        run: |
+          cargo clippy --locked -p turnout -p turnout-core --all-targets ${TURNOUT_TARGET:+--target "$TURNOUT_TARGET"} -- -D warnings
+          cargo clippy --locked -p turnout -p turnout-core --all-targets --features turnout/demo ${TURNOUT_TARGET:+--target "$TURNOUT_TARGET"} -- -D warnings
       - name: Build the app
         working-directory: turnout
         run: cargo build --profile dist --locked -p turnout ${TURNOUT_TARGET:+--target "$TURNOUT_TARGET"}

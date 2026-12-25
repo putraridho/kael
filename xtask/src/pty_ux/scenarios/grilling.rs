@@ -194,7 +194,7 @@ fn workers_that_do_not_agree_ask_what_to_do_and_dropped_work_stays_out(w: &World
     p.expect("the empty case is lost", 5, "what is wrong with it")?;
     let builder = p.printed().split("grilled ").nth(1).and_then(|rest| rest.split('\'').next()).unwrap_or_default().to_string();
     p.settle(0.5)?;
-    p.send(&format!("/worker {builder}\r"))?;
+    p.send(&format!("/agents {builder}\r"))?;
     p.expect("found: one.txt:1 - the empty case is lost", 10, "what the reviewer told it, among its steps")?;
     choose(&mut p, 3)?;
     p.expect("is dropped. Nothing of it was merged.", 10, "the answer, taken")?;
@@ -454,7 +454,7 @@ fn a_rejection_without_the_form_sends_the_work_back(w: &World) -> R {
     let Some(first) = screen.split(" (the first file)").next().and_then(|before| before.rsplit(' ').next()).filter(|name| name.starts_with('w')) else {
         fail!("the worker of the first file has a short name:\n{screen}");
     };
-    p.send(&format!("/worker {first}\r"))?;
+    p.send(&format!("/agents {first}\r"))?;
     p.expect("found: The login accepts any password.", 10, "a merged worker's steps, by its short name")?;
     w.let_worker_finish("two")?;
     p.expect("FAKE COLLECTED", 40, "the work collected")?;

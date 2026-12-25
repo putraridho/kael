@@ -3,12 +3,15 @@
 //! when a thread may write there; it then starts every server in it.
 
 use std::collections::BTreeMap;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
+use kael_approval::domain::listing::WaitingFolder;
+use kael_approval::infrastructure::claude_settings_file::{folders, whose_codex_config};
+use kael_shared::infrastructure::system_host::SystemHost;
 use serde_json::Value;
 
 use super::super::codex::codex_plan::codex_home;
-use super::{files, trust_keys, Approval, Entries, Owner, ProjectFile, ProjectServer, ProjectServers};
+use super::{files, trust_keys, Approval, Entries, Owner, ProjectFile, ProjectServer, ProjectServers, Why};
 
 /// For the thread's `config`.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -28,6 +31,70 @@ pub fn for_codex(dir: &Path, writes: bool) -> ForCodex {
     let read_from = files::up_to(&real, &root_markers(&person));
     folders.extend(read_from.iter().map(|f| f.to_string_lossy().into_owned()));
     for_codex_of(&super::read_by(super::user_dir(dir).as_deref(), dir), &folders, &person, writes)
+}
+
+/// The folders that Codex's configs let a thread write to besides its own.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WritableRoots {
+    /// The person's, from the nearest config of theirs that has any, and those of the project's
+    /// that they said yes to.
+    pub allowed: Vec<PathBuf>,
+    /// Those the project's `.codex/config.toml` asks for besides, which Codex would use without a
+    /// question.
+    pub waiting: Vec<WaitingFolder>,
+    /// Whether the project's config names any, so that Codex needs a list from Kael instead.
+    pub named: bool,
+}
+
+/// The [`WritableRoots`] of a thread in `dir`.
+///
+/// VERIFIED against codex 0.180.0 (2026-12-24, `codex app-server`, `thread/start`): once the folder
+/// is trusted, the project's `writable_roots` are in the answer's sandbox; those in the thread's
+/// config take their place, an empty list too, but not those that a resumed thread had. A relative one starts at the `.codex` folder, `~` is
+/// the home folder. A `profile` or `default_permissions` in the project's config adds none.
+pub fn writable_roots(dir: &Path) -> WritableRoots {
+    writable_roots_of(&files::real(dir), &own_config(), codex_home().as_deref())
+}
+
+pub(super) fn writable_roots_of(dir: &Path, person: &toml::Table, home: Option<&Path>) -> WritableRoots {
+    let named = |config: &toml::Table| -> Vec<String> {
+        let roots = config.get("sandbox_workspace_write").and_then(|sandbox| sandbox.get("writable_roots")).and_then(toml::Value::as_array);
+        roots.into_iter().flatten().filter_map(|root| root.as_str().map(String::from)).collect()
+    };
+    let own_home = home.map(files::real);
+    let (mut own, mut roots) = (Vec::new(), WritableRoots::default());
+    for folder in files::up_to(dir, &root_markers(person)) {
+        let codex = folder.join(".codex");
+        if own_home.as_ref() == Some(&files::real(&codex)) {
+            continue;
+        }
+        let config = files::text(&codex.join("config.toml")).ok().flatten().and_then(|text| text.parse::<toml::Table>().ok()).unwrap_or_default();
+        let entries = named(&config);
+        let count = entries.len();
+        let named = folders::Named { project: dir, holder: folder, file: ProjectFile::Codex.name(), entries };
+        let settled = folders::settle(&SystemHost, named, || whose_codex_config(&SystemHost, folder), |entry| in_codex(&codex, entry));
+        roots.named |= settled.own.len() < count;
+        roots.allowed.extend(settled.given);
+        roots.waiting.extend(settled.waiting);
+        if own.is_empty() {
+            own = settled.own;
+        }
+    }
+    if let Some(home) = home.filter(|_| own.is_empty()) {
+        own = named(person).iter().map(|entry| in_codex(home, entry)).collect();
+    }
+    roots.allowed.extend(own);
+    roots
+}
+
+/// The folder that `entry` names in a config of the folder `codex`.
+fn in_codex(codex: &Path, entry: &str) -> PathBuf {
+    let home = std::env::var_os("HOME").filter(|home| !home.is_empty()).map(PathBuf::from);
+    match (entry.strip_prefix("~/"), home) {
+        (Some(rest), Some(home)) => home.join(rest),
+        (None, Some(home)) if entry == "~" => home,
+        _ => codex.join(entry),
+    }
 }
 
 /// `folders`: those whose trust Codex may look up, the nearest first.
@@ -103,7 +170,7 @@ pub(super) fn merge(far: &mut Value, near: Value) {
     }
 }
 
-type Found = Option<(String, &'static str)>;
+type Found = Option<(Why, &'static str)>;
 
 /// Why a project's entry cannot be held back by one of the same name in the thread's config: it
 /// sets something the person's own entry (or Kael's) does not, which would stay.
@@ -114,7 +181,8 @@ pub(super) fn cannot_be_replaced(server: &ProjectServer, person: &toml::Table) -
         Owner::Person if sets_more(&server.entry, &own()) => "a server of yours",
         Owner::Person => return None,
     };
-    Some((format!("{} has a server {}, which is also the name of {whose}", server.folder.join(server.file.name()).display(), server.name), "Rename one of them"))
+    let file = server.folder.join(server.file.name());
+    Some((Why::new(format!("{{}} has a server {{}}, which is also the name of {whose}"), [&file.display(), &server.name]), "Rename one of them"))
 }
 
 /// Settings that change when a server is used, not what it runs or may do without a question.
@@ -137,7 +205,7 @@ const FIX_ROLE: &str = "Move its servers to .codex/config.toml, then /mcp approv
 pub(super) fn servers_besides(folder: &Path, config: &toml::Table) -> Found {
     let codex = folder.join(".codex");
     if config.iter().any(|(key, value)| key != "mcp_servers" && names_servers(value)) {
-        return Some((format!("{} brings MCP servers outside mcp_servers", codex.join("config.toml").display()), FIX_ROLE));
+        return Some((Why::of(&codex.join("config.toml"), "brings MCP servers outside mcp_servers"), FIX_ROLE));
     }
     let mut roles = match files::below(&codex.join("agents"), ".toml") {
         Ok(found) => found,
@@ -148,15 +216,15 @@ pub(super) fn servers_besides(folder: &Path, config: &toml::Table) -> Found {
         let path = codex.join(file);
         let plain = !file.starts_with('~') && Path::new(file).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir | Component::ParentDir));
         if !(plain && path.is_file() && files::real(&path).starts_with(files::real(folder))) {
-            return Some((format!("a role in {} is in a file outside the project or missing ({file})", codex.join("config.toml").display()), "Put the file into the project"));
+            return Some((Why::new("a role in {} is in a file outside the project or missing ({})", [&codex.join("config.toml").display(), &file]), "Put the file into the project"));
         }
         roles.push(path);
     }
     roles.into_iter().find_map(|file| {
-        let role = files::text(&file).and_then(|text| text.unwrap_or_default().parse::<toml::Table>().map_err(|_| format!("{} is not valid TOML", file.display())));
+        let role = files::text(&file).and_then(|text| text.unwrap_or_default().parse::<toml::Table>().map_err(|_| Why::of(&file, "is not valid TOML")));
         match role {
             Err(why) => Some((why, super::FIX_FILE)),
-            Ok(role) => names_servers(&toml::Value::Table(role)).then(|| (format!("the role {} brings MCP servers of its own", file.display()), FIX_ROLE)),
+            Ok(role) => names_servers(&toml::Value::Table(role)).then(|| (Why::new("the role {} brings MCP servers of its own", [&file.display()]), FIX_ROLE)),
         }
     })
 }

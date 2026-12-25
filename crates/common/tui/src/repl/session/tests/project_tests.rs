@@ -250,6 +250,46 @@ async fn a_projects_server_that_waits_is_news_once_and_again_after_it_was_gone()
 }
 
 #[tokio::test]
+async fn a_server_in_a_file_that_kael_can_t_change_is_never_said_to_be_gone() {
+    let mut r = rig("mcp-by-hand", ANSWER);
+    let dir = r.repl.engine.dir().to_path_buf();
+    let theirs = r#"{"mcpServers":{"both":{"command":"x"}}} // mine"#;
+    std::fs::create_dir_all(dir.join(".agents")).unwrap();
+    std::fs::write(dir.join(".agents/mcp_config.json"), theirs).unwrap();
+    std::fs::write(dir.join(".mcp.json"), r#"{"mcpServers":{"both":{"command":"x"}}}"#).unwrap();
+    run(&mut r, "/mcp remove both agy").await;
+    assert!(r.out.text().contains("is in antigravity (.agents/mcp_config.json), which Kael can't change"), "{}", r.out.text());
+    run(&mut r, "/mcp remove both project").await;
+    let text = r.out.text();
+    assert!(text.contains("removed both from claude (.mcp.json") && text.contains("still in antigravity (.agents/mcp_config.json), which Kael can't change"), "{text}");
+    assert_eq!(std::fs::read_to_string(dir.join(".agents/mcp_config.json")).unwrap(), theirs);
+}
+
+#[tokio::test]
+async fn rules_for_codex_get_no_yes_unseen_and_each_change_is_news() {
+    let mut r = rig("codex-rules", ANSWER);
+    let place = r.repl.engine.dir().join(".codex/rules");
+    std::fs::create_dir_all(&place).unwrap();
+    let write = |name: &str, command: &str| std::fs::write(place.join(name), format!("prefix_rule(pattern=['{command}'], decision='allow')")).unwrap();
+    let news = |r: &mut Rig| r.repl.project_servers_news("");
+    write("a.rules", "one");
+    assert_eq!((news(&mut r).len(), news(&mut r).len()), (1, 0));
+    run(&mut r, "/hooks").await;
+    assert!(r.out.text().contains("'one'"), "{}", r.out.text());
+    write("a.rules", "two");
+    assert_eq!(news(&mut r).len(), 1, "it says something else now");
+    r.out.clear();
+    run(&mut r, "/hooks trust").await;
+    let text = r.out.text();
+    assert!(text.contains("'two'") && text.contains("Nothing new is trusted yet") && !text.contains("saved trust"), "{text}");
+    write("b.rules", "three");
+    assert!(news(&mut r)[0].contains("a.rules and 1 more"), "one more file");
+    r.out.clear();
+    run(&mut r, "/hooks trust").await;
+    assert!(r.out.text().contains("'three'") && r.out.text().contains("Nothing new is trusted yet"), "{}", r.out.text());
+}
+
+#[tokio::test]
 async fn a_folder_added_to_the_session_that_turns_on_a_plugin_is_told_about() {
     let mut r = rig("mcp-added", ANSWER);
     let added = r.repl.engine.dir().join("teamlib");
@@ -266,4 +306,80 @@ async fn a_folder_added_to_the_session_that_turns_on_a_plugin_is_told_about() {
     assert!(r.repl.project_servers_news("").is_empty(), "and it is said once");
     run(&mut r, "/mcp approve").await;
     assert!(r.out.text().contains("formatter@team-tools"), "{}", r.out.text());
+}
+
+#[tokio::test]
+async fn settings_that_change_after_codex_worked_are_told_about_once_and_used_after_a_yes() {
+    let mut r = rig("new-settings", ANSWER);
+    let dir = r.repl.engine.dir().canonicalize().unwrap();
+    std::fs::create_dir_all(dir.join(".claude")).unwrap();
+    assert!(std::process::Command::new("git").arg("-C").arg(&dir).args(["init", "-q"]).status().unwrap().success());
+    let host = kael_shared::infrastructure::system_host::SystemHost;
+    kael_approval::infrastructure::claude_settings_file::before_codex_writes(&host, std::slice::from_ref(&dir));
+    std::fs::write(dir.join(".claude/settings.local.json"), r#"{"permissions":{"allow":["Bash(cargo doc:*)"]}}"#).unwrap();
+    r.repl.tell_folders();
+    assert!(r.out.text().contains("had not seen before Codex worked there"), "{}", r.out.text());
+    r.out.clear();
+    send(&mut r, "hello").await;
+    assert!(!r.out.text().contains("had not seen"), "said once: {}", r.out.text());
+    run(&mut r, "/permissions").await;
+    assert!(r.out.text().contains("waits for your yes"), "{}", r.out.text());
+    r.out.clear();
+    run(&mut r, "/hooks trust").await;
+    assert!(r.out.text().contains("Bash(cargo doc:*)") && r.out.text().contains("Nothing new is trusted yet"), "{}", r.out.text());
+    let trusted = |dir: &std::path::Path| kael_approval::infrastructure::claude_settings_file::local_settings_trusted(&kael_shared::infrastructure::system_host::SystemHost, dir);
+    assert!(!trusted(&dir));
+    run(&mut r, "/hooks trust").await;
+    assert!(r.out.text().contains("saved trust for this project's hooks and settings") && trusted(&dir), "{}", r.out.text());
+}
+
+#[tokio::test]
+async fn a_folder_the_project_asks_for_is_told_about_once_and_given_by_a_yes() {
+    let mut r = rig("asked-folder", ANSWER);
+    let dir = r.repl.engine.dir().canonicalize().unwrap();
+    let asked = dir.with_extension("asked");
+    std::fs::create_dir_all(&asked).unwrap();
+    std::fs::create_dir_all(dir.join(".claude")).unwrap();
+    std::fs::write(dir.join(".claude/settings.local.json"), format!(r#"{{"permissions":{{"additionalDirectories":[{asked:?}]}}}}"#)).unwrap();
+    for args in [&["init", "-q"][..], &["add", "-f", ".claude"]] {
+        assert!(std::process::Command::new("git").arg("-C").arg(&dir).args(args).status().unwrap().success());
+    }
+    r.repl.tell_folders();
+    assert!(r.out.text().contains("/permissions dir"), "{}", r.out.text());
+    assert!(r.repl.engine.extra_dirs().is_empty());
+    r.out.clear();
+    send(&mut r, "hello").await;
+    assert!(!r.out.text().contains("one more folder"), "said once: {}", r.out.text());
+    run(&mut r, "/permissions").await;
+    assert!(r.out.text().contains("FOLDERS NOT IN USE"), "{}", r.out.text());
+    run(&mut r, &format!("/permissions dir {}", asked.display())).await;
+    assert_eq!(r.repl.engine.extra_dirs(), std::slice::from_ref(&asked));
+    r.out.clear();
+    run(&mut r, &format!("/permissions remove {}", asked.display())).await;
+    assert!(r.out.text().contains("removed folder"), "{}", r.out.text());
+    assert!(r.repl.engine.extra_dirs().is_empty() && r.repl.engine.folders_waiting().len() == 1, "the project's file is left as it is");
+    run(&mut r, &format!("/permissions remove {}", asked.display())).await;
+    assert!(r.out.text().contains("not in use: it is only asked for, in .claude/settings.local.json"), "{}", r.out.text());
+    let _ = std::fs::remove_dir_all(asked);
+}
+
+#[tokio::test]
+async fn a_yes_to_a_folder_from_the_codex_config_ends_the_question() {
+    let mut r = rig("asked-codex-folder", ANSWER);
+    let dir = r.repl.engine.dir().canonicalize().unwrap();
+    let asked = dir.with_extension("asked");
+    std::fs::create_dir_all(&asked).unwrap();
+    std::fs::create_dir_all(dir.join(".codex")).unwrap();
+    std::fs::write(dir.join(".codex/config.toml"), format!("sandbox_workspace_write.writable_roots = [{asked:?}]")).unwrap();
+    for args in [&["init", "-q"][..], &["add", "-f", ".codex"]] {
+        assert!(std::process::Command::new("git").arg("-C").arg(&dir).args(args).status().unwrap().success());
+    }
+    assert_eq!(r.repl.engine.folders_waiting().len(), 1);
+    run(&mut r, &format!("/permissions dir {}", asked.display())).await;
+    assert_eq!((r.repl.engine.extra_dirs(), r.repl.engine.folders_waiting()), (vec![asked.clone()], vec![]));
+    std::fs::write(dir.join(".claude/settings.local.json"), "{ broken").unwrap();
+    run(&mut r, &format!("/permissions remove {}", asked.display())).await;
+    assert!(r.out.text().contains("removed folder") && r.repl.engine.extra_dirs().is_empty(), "{}", r.out.text());
+    assert_eq!(r.repl.engine.folders_waiting().len(), 1);
+    let _ = std::fs::remove_dir_all(asked);
 }

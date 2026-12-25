@@ -1,0 +1,207 @@
+//! Reading the settings files of all four providers into one list.
+
+use std::path::{Path, PathBuf};
+
+use kael_approval::application::extension_hooks::trust::project_settings_trusted;
+use kael_approval::infrastructure::claude_settings_file::local_settings_trusted;
+use kael_shared::infrastructure::system_host::SystemHost;
+use serde_json::Value;
+
+use super::{shown_file, Held, Listed, Place, Provider};
+use crate::infrastructure::mcp_change::files::{own_file, same_file};
+use crate::infrastructure::mcp_discovery;
+use crate::infrastructure::mcp_new_server;
+use crate::infrastructure::mcp_project_servers::{self, Approval, Owner, ProjectFile, ProjectServer, ProjectServers, Why};
+use crate::infrastructure::mcp_server::McpHealth;
+
+const BY_THE_PROJECTS: &str = "this project has one of the same name, which runs in its place";
+const BY_YOURS: &str = "you have one of the same name, which runs in its place";
+const YOURS_IS_OFF: &str = "you have one of the same name, which is off, so neither runs";
+const BY_KAELS: &str = "Kael has one of the same name, which runs in its place";
+const LEFT_OUT: &str = "Claude runs here without the servers of your plugins and claude.ai";
+
+/// What the settings hold.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Read {
+    pub servers: Vec<Listed>,
+    /// The files that cannot be read, each in a few words: `~/.grok/config.toml is not valid
+    /// TOML`. Those of [`ProjectServers::kept_out`] are not among them.
+    pub unread: Vec<Why>,
+}
+
+/// Where the servers are written.
+#[derive(Default)]
+pub(super) struct Sources {
+    /// Claude Code's own config.
+    pub claude: PathBuf,
+    pub codex: Option<PathBuf>,
+    pub grok: Option<PathBuf>,
+    /// The servers of Claude's plugins, each with its entry.
+    pub plugins: Vec<(String, Value)>,
+}
+
+/// Every server for the project in `dir`: the person's, those of `project`, and those that
+/// something else brings. `orchestrate`: whether Kael gives its own to the providers.
+pub fn read(dir: &Path, home: Option<&Path>, project: &ProjectServers, orchestrate: bool) -> Read {
+    read_from(&Sources { plugins: plugins(dir), ..Sources::of_the_person() }, project, dir, home, orchestrate)
+}
+
+/// [`read`] without the servers of plugins: to know which may count takes a look into git.
+pub fn read_without_plugins(dir: &Path, home: Option<&Path>, project: &ProjectServers) -> Read {
+    read_from(&Sources::of_the_person(), project, dir, home, false)
+}
+
+impl Sources {
+    fn of_the_person() -> Self {
+        Self { claude: own_file(Provider::Claude).unwrap_or_default(), codex: own_file(Provider::Codex), grok: own_file(Provider::Grok), plugins: Vec::new() }
+    }
+}
+
+fn plugins(dir: &Path) -> Vec<(String, Value)> {
+    let [shared, local] = mcp_discovery::settings_files(dir);
+    let counts = |file: &PathBuf| file.exists() && if *file == shared { project_settings_trusted(dir) } else { local_settings_trusted(&SystemHost, dir) };
+    let settings: Vec<PathBuf> = [shared.clone(), local].into_iter().filter(counts).collect();
+    mcp_project_servers::claude_home().map(|claude| mcp_discovery::claude_plugins(dir, &claude, &settings)).unwrap_or_default()
+}
+
+pub(super) fn read_from(sources: &Sources, project: &ProjectServers, dir: &Path, home: Option<&Path>, orchestrate: bool) -> Read {
+    let mut unread: Vec<Why> = Vec::new();
+    let mut settings = |file: &Path, own: bool| {
+        let shown = |why: Why| why.with(|_| shown_file(file, dir, home));
+        mcp_project_servers::settings(file, own).map_err(|why| unread.push(shown(why))).ok().flatten().unwrap_or_default()
+    };
+    let mut list = Vec::new();
+    claudes(&mut list, dir, sources, &settings(&sources.claude, true), project);
+    let codex = sources.codex.as_ref().map(|file| (file, settings(file, true)));
+    codexs(&mut list, codex, project);
+    let mut off_in_grok = Value::Null;
+    for (provider, place, file) in others(dir, home, sources.grok.as_deref()) {
+        let grok = provider == Provider::Grok;
+        let mut config = settings(&file, place == Place::Everywhere);
+        for (name, entry) in config[if grok { "mcp_servers" } else { "mcpServers" }].as_object().into_iter().flatten() {
+            add(&mut list, name, place, held(provider, Some(file.clone()), entry, McpHealth::Unknown));
+        }
+        if place == Place::Everywhere && grok {
+            off_in_grok = config.get_mut("disabled_mcp_servers").map(Value::take).unwrap_or_default();
+        }
+    }
+    settle_groks(&mut list, &off_in_grok);
+    if orchestrate {
+        list.push(Listed { name: "kael".into(), place: Place::Kael, held: Vec::new() });
+    }
+    list.sort_by_key(|listed| listed.place);
+    Read { servers: list, unread }
+}
+
+/// Grok keeps the names of those it has off in one list, and a project's server takes the place
+/// of the person's.
+fn settle_groks(list: &mut [Listed], off: &Value) {
+    let groks = |listed: &&Listed| listed.place == Place::Project && listed.by(Provider::Grok).is_some();
+    let of_the_project: Vec<String> = list.iter().filter(groks).map(|listed| listed.name.clone()).collect();
+    for listed in list {
+        let hidden = listed.place == Place::Everywhere && of_the_project.contains(&listed.name);
+        for held in listed.held.iter_mut().filter(|held| held.provider == Provider::Grok) {
+            held.hidden = hidden.then_some(BY_THE_PROJECTS);
+            if off.as_array().is_some_and(|off| off.iter().any(|name| *name == listed.name)) {
+                held.health = McpHealth::Disabled;
+            }
+        }
+    }
+}
+
+fn add(list: &mut Vec<Listed>, name: &str, place: Place, held: Held) {
+    match list.iter_mut().find(|listed| listed.name == name && listed.place == place) {
+        Some(listed) if listed.by(held.provider).is_none() => listed.held.push(held),
+        Some(_) => {}
+        None => list.push(Listed { name: name.into(), place, held: vec![held] }),
+    }
+}
+
+/// An entry of any provider's settings. `on` is how a server that is not switched off stands.
+fn held(provider: Provider, file: Option<PathBuf>, entry: &Value, on: McpHealth) -> Held {
+    let url = ["url", "serverUrl", "httpUrl"].iter().find_map(|key| entry[*key].as_str());
+    let args: Vec<String> = entry["args"].as_array().into_iter().flatten().map(|arg| arg.as_str().map_or_else(|| arg.to_string(), str::to_string)).collect();
+    let words: Vec<&str> = url.or(entry["command"].as_str()).into_iter().chain(args.iter().map(String::as_str)).collect();
+    let values = ["env", "headers", "http_headers"].iter().filter_map(|key| entry[*key].as_object()).flat_map(|values| values.keys().cloned()).collect();
+    Held { provider, file, values, target: mcp_new_server::without_keys(&words), remote: url.is_some(), health: if is_off(entry) { McpHealth::Disabled } else { on }, hidden: None }
+}
+
+fn claudes(list: &mut Vec<Listed>, dir: &Path, sources: &Sources, config: &Value, project: &ProjectServers) {
+    let file = &sources.claude;
+    let keys = mcp_project_servers::folder_keys(dir);
+    let here: Vec<&Value> = keys.iter().filter_map(|folder| config["projects"].get(folder)).collect();
+    let off = |name: &str| here.iter().any(|held| held["disabledMcpServers"].as_array().is_some_and(|off| off.iter().any(|o| o == name)));
+    let on = |name: &str| if off(name) { McpHealth::Disabled } else { McpHealth::Checking };
+    let own = |held: &Value| held["mcpServers"].as_object().cloned().unwrap_or_default();
+    for (name, entry) in here.iter().flat_map(|held| own(held)) {
+        add(list, &name, Place::Project, held(Provider::Claude, Some(file.clone()), &entry, on(&name)));
+    }
+    for server in project.of(ProjectFile::Shared) {
+        let yours_is_off = off(&server.name) || own(config).get(&server.name).is_some_and(is_off);
+        add(list, &server.name, Place::Project, of_the_project(Provider::Claude, server, yours_is_off));
+    }
+    for (name, entry) in own(config) {
+        let mut yours = held(Provider::Claude, Some(file.clone()), &entry, on(&name));
+        yours.hidden = here.iter().any(|held| own(held).contains_key(&name)).then_some(BY_THE_PROJECTS);
+        add(list, &name, Place::Everywhere, yours);
+    }
+    let hidden = project.kept_out.get(&ProjectFile::Shared).filter(|out| out.plugins_too()).map(|_| LEFT_OUT);
+    let connectors = config["claudeAiMcpEverConnected"].as_array().into_iter().flatten().filter_map(Value::as_str);
+    for name in connectors {
+        let connector = Held { provider: Provider::Claude, file: None, values: Vec::new(), target: "claude.ai connector".into(), remote: true, health: on(name), hidden };
+        add(list, name, Place::ClaudeAi, connector);
+    }
+    for (name, entry) in &sources.plugins {
+        add(list, name, Place::Plugin, Held { hidden, ..held(Provider::Claude, None, entry, on(name)) });
+    }
+}
+
+/// Whether a server's `entry` itself switches it off.
+pub fn is_off(entry: &Value) -> bool {
+    entry["disabled"] == true || entry["enabled"] == false
+}
+
+fn codexs(list: &mut Vec<Listed>, codex: Option<(&PathBuf, Value)>, project: &ProjectServers) {
+    let own = codex.as_ref().and_then(|(file, config)| Some((*file, config["mcp_servers"].as_object()?)));
+    for (name, entry) in own.iter().flat_map(|(_, servers)| *servers) {
+        add(list, name, Place::Everywhere, held(Provider::Codex, own.map(|(file, _)| file.clone()), entry, McpHealth::Checking));
+    }
+    for server in project.of(ProjectFile::Codex) {
+        let yours_is_off = own.and_then(|(_, own)| own.get(&server.name)).is_some_and(is_off);
+        add(list, &server.name, Place::Project, of_the_project(Provider::Codex, server, yours_is_off));
+    }
+}
+
+/// A server that came with the project waits for a yes, unless another of its name runs in its
+/// place.
+fn of_the_project(provider: Provider, server: &ProjectServer, yours_is_off: bool) -> Held {
+    let on = if server.approval == Approval::Approved { McpHealth::Checking } else { McpHealth::NeedsApproval };
+    let mut held = held(provider, Some(server.folder.join(server.file.name())), &server.entry, on);
+    held.hidden = server.taken_by.map(|owner| match owner {
+        Owner::Kael => BY_KAELS,
+        Owner::Person if yours_is_off => YOURS_IS_OFF,
+        Owner::Person => BY_YOURS,
+    });
+    held
+}
+
+/// The files of the providers that have no list command that Kael may run without starting
+/// their servers. Grok reads the project's in every folder up to the repository's root, a nearer
+/// one first, but takes no home folder for a repository, nor its own file for a project's.
+fn others(dir: &Path, home: Option<&Path>, grok: Option<&Path>) -> Vec<(Provider, Place, PathBuf)> {
+    let real = mcp_project_servers::real_dir;
+    let theirs = home.map(real);
+    let mut files = Vec::new();
+    if theirs != Some(real(dir)) {
+        files.push((Provider::Antigravity, Place::Project, dir.join(Provider::Antigravity.project_file())));
+    }
+    let mut folders = mcp_project_servers::folders_of_the_repository(dir);
+    if folders.last() == theirs.as_ref() {
+        folders.truncate(1);
+    }
+    let groks = folders.into_iter().map(|folder| folder.join(Provider::Grok.project_file()));
+    files.extend(groks.filter(|file| !grok.is_some_and(|own| same_file(own, file))).map(|file| (Provider::Grok, Place::Project, file)));
+    files.extend(home.map(|home| (Provider::Antigravity, Place::Everywhere, home.join(".gemini/config/mcp_config.json"))));
+    files.extend(grok.map(|grok| (Provider::Grok, Place::Everywhere, grok.to_path_buf())));
+    files
+}

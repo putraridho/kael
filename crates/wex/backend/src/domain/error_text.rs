@@ -29,6 +29,10 @@ pub fn resets_tail(message: &str) -> Option<String> {
     (!digits.is_empty()).then_some(digits)
 }
 
+/// Why a saved conversation of a provider's CLI is not gone on with: it could still use a folder
+/// that the person took back or never said yes to. Another one can be started in its place.
+pub const KEEPS_OLD_FOLDERS: &str = "the saved thread can still use a folder that has no yes now";
+
 /// True when `lower` contains any of `phrases`.
 pub fn has_any(lower: &str, phrases: &[&str]) -> bool {
     phrases.iter().any(|p| lower.contains(p))

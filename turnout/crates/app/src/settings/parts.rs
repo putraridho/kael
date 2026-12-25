@@ -9,12 +9,17 @@ use turnout_core::domain::settings::Setting;
 use crate::icon::Icon;
 use crate::input::{Height, TextArea};
 use crate::theme::{face, Palette, Radius, Type};
-use crate::ui::{chosen, switch, Button, Kind};
+use crate::ui::{chosen, rich, switch, Button, Kind};
 use crate::window::Workspace;
 
 /// Muted words of one line or more, under something.
 pub(super) fn small(text: impl Into<SharedString>, t: Type) -> Div {
     div().text_size(t.small()).text_color(Palette::text2()).child(text.into())
+}
+
+/// [`small`] words with their `backticked` parts as code.
+pub(super) fn marked(text: &str, t: Type) -> Div {
+    div().text_size(t.small()).text_color(Palette::text2()).child(rich(text))
 }
 
 /// What went wrong.
@@ -28,14 +33,14 @@ pub(super) fn padded(row: Div, t: Type) -> Div {
 }
 
 /// What a row says: its name, and what is under it.
-pub(super) fn says(title: impl Into<SharedString>, under: impl IntoIterator<Item = Div>, t: Type) -> Div {
+pub(super) fn says(title: impl IntoElement, under: impl IntoIterator<Item = Div>, t: Type) -> Div {
     div()
         .flex()
         .flex_col()
         .flex_1()
         .min_w_0()
         .gap(t.len(2.0))
-        .child(div().font_weight(FontWeight::MEDIUM).child(title.into()))
+        .child(div().font_weight(FontWeight::MEDIUM).child(title))
         .children(under)
 }
 
@@ -50,7 +55,7 @@ pub(super) fn row(title: impl Into<SharedString>, about: impl Into<SharedString>
         .items_center()
         .gap_x(t.len(16.0))
         .gap_y(t.len(8.0))
-        .child(says(title, about, t).min_w(t.len(220.0)))
+        .child(says(title.into(), about, t).min_w(t.len(220.0)))
         .child(control);
     padded(row, t)
 }

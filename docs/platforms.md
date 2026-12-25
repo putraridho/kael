@@ -32,7 +32,7 @@ removes a portable copy.
 
 Known gaps:
 
-- Commands you give to `!`, hooks and `/orchestrate` checks are `cmd` commands, not `sh`.
+- Commands you give to `!`, hooks and the checks on workers' changes are `cmd` commands, not `sh`.
 - `kael-claude` is a PowerShell script (`kael-claude.cmd` starts it); `scripts/install.sh` and
   updating a source checkout are Unix only.
 - Bracketed paste is not available in the console, so a multi-line paste while typing ahead

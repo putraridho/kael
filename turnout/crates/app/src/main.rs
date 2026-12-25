@@ -1,5 +1,7 @@
 //! Turnout: jev-code in a desktop window. Sessions, the engine and its settings are jev-code's
 //! own, so the terminal and this window share them.
+// `tried` runs on Linux alone, so in the tests of other systems what only it uses is unused.
+#![cfg_attr(all(test, not(target_os = "linux")), allow(dead_code))]
 
 mod ais;
 mod answers;

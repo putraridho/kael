@@ -194,20 +194,35 @@ pub fn create_skill(places: &Places, name: &str, description: &str) -> Result<Pa
     Ok(path)
 }
 
+/// Save a skill whose text the person wrote, described by its first line. Never overwrites one.
+pub fn write_skill(places: &Places, target: SkillTarget, name: &str, text: &str) -> Result<PathBuf, String> {
+    let dir = skills_dir(places, target).ok_or("there is no config folder to keep it in")?;
+    let text = text.trim();
+    let first: String = text.lines().next().unwrap_or_default().chars().take(DESCRIBED_BY).collect();
+    install_skill_files_in(&dir, name, &[("SKILL.md".to_string(), format!("---\ndescription: {}\n---\n{text}\n", first.trim()))])
+}
+
+/// How much of a skill's first line describes it.
+const DESCRIBED_BY: usize = 100;
+
+/// The most letters a name may have.
+pub const LONGEST_NAME: usize = 40;
+
 /// A name that can be typed after a slash: lowercase letters, digits, `-` and `_`.
 pub fn valid_name(name: &str) -> bool {
-    !name.is_empty() && name.len() <= 40 && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+    !name.is_empty() && name.len() <= LONGEST_NAME && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
 }
 
 /// `rel` joined onto `skill_dir`, staying inside it: rejects absolute paths, `..` and the
-/// other spellings that would write outside the skill's folder. `None` is an unsafe path.
+/// other spellings that would write outside the skill's folder, on Windows too (a drive, and a
+/// name it would shorten to another). `None` is an unsafe path.
 fn safe_skill_path(skill_dir: &Path, rel: &str) -> Option<PathBuf> {
     if rel.is_empty() || rel.starts_with('/') || rel.starts_with('\\') {
         return None;
     }
     let mut out = skill_dir.to_path_buf();
     for part in rel.split('/') {
-        if part.is_empty() || part == "." || part == ".." || part.contains('\\') || part.contains('\0') {
+        if part.is_empty() || part == "." || part == ".." || part.contains(['\\', '\0', ':']) || part.ends_with(['.', ' ']) {
             return None;
         }
         out.push(part);
@@ -240,7 +255,8 @@ pub fn install_skill_files(project: &Path, slug: &str, files: &[(String, String)
     install_skill_files_in(&kael_paths::project_folder(project).join(Kind::Skill.dir()), slug, files)
 }
 
-/// [`install_skill_files`] into any skills folder (see [`skills_dir`]). On failure nothing
+/// [`install_skill_files`] into any skills folder (see [`skills_dir`]). Two names that this disk
+/// holds for one (`SKILL.md`, `skill.md`) are refused, so what was read is what is kept. On failure nothing
 /// stays behind.
 pub fn install_skill_files_in(skills_dir: &Path, slug: &str, files: &[(String, String)]) -> Result<PathBuf, String> {
     if !valid_name(slug) {
@@ -265,7 +281,8 @@ pub fn install_skill_files_in(skills_dir: &Path, slug: &str, files: &[(String, S
     }
     for (path, (_, contents)) in paths.iter().zip(files) {
         let parent = path.parent().expect("a skill file has a parent folder");
-        let written = std::fs::create_dir_all(parent).and_then(|()| std::fs::write(path, contents));
+        let new = || std::fs::OpenOptions::new().write(true).create_new(true).open(path);
+        let written = std::fs::create_dir_all(parent).and_then(|()| std::io::Write::write_all(&mut new()?, contents.as_bytes()));
         if let Err(e) = written {
             let _ = std::fs::remove_dir_all(&dir);
             return Err(format!("{}: {e}", path.display()));
@@ -341,6 +358,8 @@ pub struct Library {
     pub entries: Vec<Entry>,
     /// Skills the person turned off ([`set_skill_enabled`]): found, but never run.
     pub disabled: Vec<Entry>,
+    /// Skill files that cannot be run, without their text, and why: for mending or deleting them.
+    pub broken: Vec<(Entry, String)>,
     /// Files that were skipped and why, one line each.
     pub problems: Vec<String>,
 }
@@ -369,6 +388,19 @@ fn roots(places: &Places, kind: Kind) -> Vec<Root> {
         roots.push(Root { dir: places.project.join(".claude").join(kind.dir()), origin: Origin::Project });
     }
     roots
+}
+
+/// What a definition file says, or why it cannot be run.
+fn read_steps(kind: Kind, name: &str, path: &Path) -> Result<(Meta, Vec<Step>), String> {
+    let doc = frontmatter::parse(&std::fs::read_to_string(path).map_err(|e| e.to_string())?)?;
+    if doc.body.is_empty() {
+        return Err("nothing to run, the file has no body".into());
+    }
+    let steps = match kind {
+        Kind::Recipe => recipe_steps(&doc.body, name),
+        Kind::Command | Kind::Skill => vec![Step { title: name.to_string(), body: doc.body }],
+    };
+    Ok((doc.meta, steps))
 }
 
 /// The files of one root: `(name, path)`. Skills are folders holding `SKILL.md`.
@@ -421,43 +453,25 @@ impl Library {
 
     fn load(&mut self, kind: Kind, origin: &Origin, name: &str, path: &Path, builtin: &[&str]) {
         let shown = path.display();
-        if !valid_name(name) {
-            self.problems.push(format!("{shown}: `{name}` is not a usable name (lowercase letters, digits, - and _)"));
-            return;
-        }
-        if builtin.contains(&format!("/{name}").as_str()) {
-            self.problems.push(format!("{shown}: /{name} is a built-in command and cannot be replaced"));
-            return;
-        }
-        if let Some(held) = self.entries.iter().find(|e| e.name == name) {
+        let why = if !valid_name(name) {
+            format!("`{name}` is not a usable name (at most {LONGEST_NAME} lowercase letters, digits, - and _)")
+        } else if builtin.contains(&format!("/{name}").as_str()) {
+            format!("/{name} is a built-in command and cannot be replaced")
+        } else if let Some(held) = self.entries.iter().find(|e| e.name == name) {
             if *origin == Origin::Project && held.origin != Origin::Project {
                 self.problems.push(format!("{shown}: /{name} is already defined in your own files, which win"));
             }
             return;
-        }
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) => {
-                self.problems.push(format!("{shown}: {e}"));
-                return;
+        } else {
+            match read_steps(kind, name, path) {
+                Ok((meta, steps)) => return self.entries.push(Entry { name: name.to_string(), kind, origin: origin.clone(), meta, steps, path: path.to_path_buf() }),
+                Err(why) => why,
             }
         };
-        let doc = match frontmatter::parse(&text) {
-            Ok(d) => d,
-            Err(e) => {
-                self.problems.push(format!("{shown}: {e}"));
-                return;
-            }
-        };
-        if doc.body.is_empty() {
-            self.problems.push(format!("{shown}: nothing to run, the file has no body"));
-            return;
+        self.problems.push(format!("{shown}: {why}"));
+        if kind == Kind::Skill && path.is_file() {
+            self.broken.push((Entry { name: name.to_string(), kind, origin: origin.clone(), meta: Meta::default(), steps: Vec::new(), path: path.to_path_buf() }, why));
         }
-        let steps = match kind {
-            Kind::Recipe => recipe_steps(&doc.body, name),
-            Kind::Command | Kind::Skill => vec![Step { title: name.to_string(), body: doc.body }],
-        };
-        self.entries.push(Entry { name: name.to_string(), kind, origin: origin.clone(), meta: doc.meta, steps, path: path.to_path_buf() });
     }
 
     pub fn find(&self, name: &str) -> Option<&Entry> {
@@ -531,6 +545,34 @@ mod tests {
     }
 
     #[test]
+    fn a_skill_that_cannot_run_is_kept_apart_with_the_reason_and_can_be_deleted() {
+        let root = temp("broken-skill");
+        let places = Places { project: root.join("proj"), user: None };
+        write(&root.join("proj/.kael/skills/fast/SKILL.md"), "---\nmode: fast\n---\nx");
+        write(&root.join("proj/.kael/skills/Bad Name/SKILL.md"), "x");
+        std::fs::create_dir_all(root.join("proj/.kael/skills/empty")).unwrap();
+        let lib = Library::discover(&places, BUILTIN);
+        assert_eq!(lib.broken.iter().map(|(e, _)| e.name.as_str()).collect::<Vec<_>>(), ["Bad Name", "fast"]);
+        assert!(lib.broken[1].1.contains("unknown mode"), "{}", lib.broken[1].1);
+        assert_eq!(lib.problems.len(), 3);
+        remove_skill(&places, &lib.broken[1].0).unwrap();
+        assert!(!root.join("proj/.kael/skills/fast").exists());
+    }
+
+    #[test]
+    fn a_written_skill_is_described_by_its_first_line() {
+        let root = temp("written-skill");
+        let places = Places { project: root.join("proj"), user: Some(root.join("cfg")) };
+        write_skill(&places, SkillTarget::User, "tidy", "  Read my changes: remove debug prints.\n---\nThen say what you removed.\n").unwrap();
+        let lib = Library::discover(&places, BUILTIN);
+        let skill = lib.find("tidy").expect("it loads");
+        assert_eq!((skill.origin.clone(), skill.meta.description.as_str()), (Origin::User, "Read my changes: remove debug prints."));
+        assert_eq!(skill.steps[0].body, "Read my changes: remove debug prints.\n---\nThen say what you removed.");
+        assert!(write_skill(&places, SkillTarget::User, "tidy", "again").unwrap_err().contains("already a skill"));
+        assert!(write_skill(&Places { user: None, ..places }, SkillTarget::User, "x", "y").is_err());
+    }
+
+    #[test]
     fn arguments_fill_the_placeholders_or_are_appended() {
         assert_eq!(expand("fix $ARGUMENTS now", " the parser "), "fix the parser now");
         assert_eq!(expand("compare $1 with $2 ($3)", "a b"), "compare a with b ()");
@@ -577,7 +619,7 @@ mod tests {
         assert_eq!(lib.find("db").unwrap().kind, Kind::Skill);
         let recipe = lib.find("fix-tests").unwrap();
         assert_eq!((recipe.kind, recipe.steps.len(), recipe.meta.mode), (Kind::Recipe, 2, Some(Mode::Edit)));
-        assert!(lib.find("help").is_none());
+        assert!(lib.find("help").is_none() && lib.broken.is_empty());
         let problems = lib.problems.join("\n");
         assert!(problems.contains("built-in") && problems.contains("not a usable name") && problems.contains("no body"), "{problems}");
         assert_eq!(lib.of_kind(Kind::Command).count(), 2);
@@ -655,7 +697,7 @@ mod tests {
         install_skill_files(&root, "ship", &ok).unwrap();
         assert!(install_skill_files(&root, "ship", &ok).unwrap_err().contains("already a skill"), "never overwrites");
         assert!(install_skill_files(&root, "bad name", &ok).unwrap_err().contains("not a usable skill name"));
-        for evil in ["../escape.md", "/abs.md", "..", "a/../../x.md", "a\\win.md"] {
+        for evil in ["../escape.md", "/abs.md", "..", "a/../../x.md", "a\\win.md", "C:x.md", "SKILL.md."] {
             let files = vec![(evil.to_string(), "x".to_string())];
             assert!(install_skill_files(&root, "evil", &files).unwrap_err().contains("not a safe file path"), "{evil}");
         }

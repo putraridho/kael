@@ -8,10 +8,10 @@ use kael_shared::domain::sha256;
 use kael_shared::infrastructure::private_file;
 use serde_json::Value;
 
-use super::{files, repository_keys, Approval, Entries, KeptOut, ProjectFile, ProjectServers};
+use super::{files, folder_keys, repository_keys, Approval, Entries, KeptOut, ProjectFile, ProjectServers, Why};
 
 /// Why something may bring servers of its own, and what the person can do about it.
-type Found = Option<(String, &'static str)>;
+type Found = Option<(Why, &'static str)>;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ForClaude {
@@ -37,7 +37,7 @@ pub fn for_claude(dir: &Path, added: &[PathBuf], reads_settings: bool) -> ForCla
 }
 
 /// What a turn that can use no servers but those Kael passes goes without.
-const WITHOUT: &str = "Claude runs here without the MCP servers of your plugins and claude.ai";
+pub(super) const WITHOUT: &str = "Claude runs here without the MCP servers of your plugins and claude.ai";
 
 /// What Claude Code goes without in `dir`, and why: [`WITHOUT`] when something it reads there may
 /// bring servers that cannot be switched off by name.
@@ -82,7 +82,7 @@ impl ForClaude {
 }
 
 /// The person's own folder of Claude Code settings.
-fn claude_home() -> Option<PathBuf> {
+pub(in crate::infrastructure) fn claude_home() -> Option<PathBuf> {
     set("CLAUDE_CONFIG_DIR").or_else(|| Some(set("HOME")?.join(".claude")))
 }
 
@@ -91,25 +91,29 @@ fn set(name: &str) -> Option<PathBuf> {
 }
 
 fn json(path: &Path) -> Value {
-    std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    files::own_text(path).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
 /// The servers in Claude Code's own config: the person's, and those only for `dir`, which it
 /// keeps under the repository's folder.
 pub(super) fn own_servers(dir: &Path) -> Entries {
-    own_config().map(|config| own_servers_of(&config, &repository_keys(dir))).unwrap_or_default()
+    own_servers_of(&own_config(), &repository_keys(dir))
 }
 
-fn own_config() -> Option<Value> {
+/// The file of Claude Code's own config.
+pub(in crate::infrastructure) fn own_config_file() -> Option<PathBuf> {
     let older = claude_home().map(|home| home.join(".config.json")).filter(|file| file.is_file());
-    let file = older.or_else(|| Some(set("CLAUDE_CONFIG_DIR").or_else(|| set("HOME"))?.join(".claude.json")))?;
-    Some(json(&file))
+    older.or_else(|| Some(set("CLAUDE_CONFIG_DIR").or_else(|| set("HOME"))?.join(".claude.json")))
+}
+
+fn own_config() -> Value {
+    own_config_file().map(|file| json(&file)).unwrap_or_default()
 }
 
 /// Where Claude Code's own config holds `server`, as its `--scope` names them, the one in force
 /// first: `local` (only for `dir`'s repository), then `user` (for every project).
 pub(in crate::infrastructure) fn scopes_of(dir: &Path, server: &str) -> Vec<&'static str> {
-    own_config().map(|config| scopes_in(&config, &repository_keys(dir), server)).unwrap_or_default()
+    scopes_in(&own_config(), &folder_keys(dir), server)
 }
 
 pub(super) fn scopes_in(config: &Value, folders: &[String], server: &str) -> Vec<&'static str> {
@@ -184,7 +188,7 @@ fn agent_in(agents: &Path) -> Found {
     };
     files.iter().find_map(|agent| match files::text(agent) {
         Err(why) => unclear(why),
-        Ok(text) => text.is_some_and(|t| agent_may_have_servers(&t)).then(|| (format!("the agent {} may bring MCP servers of its own", agent.display()), "If it has some, move them to .mcp.json, then /mcp approve")),
+        Ok(text) => text.is_some_and(|t| agent_may_have_servers(&t)).then(|| (Why::new("the agent {} may bring MCP servers of its own", [&agent.display()]), "If it has some, move them to .mcp.json, then /mcp approve")),
     })
 }
 
@@ -229,18 +233,17 @@ fn unescaped(text: &str) -> String {
 
 fn plugin_in(skills: &Path) -> Found {
     let plugin = std::fs::read_dir(skills).into_iter().flatten().flatten().find(|skill| skill.path().join(".claude-plugin").exists())?;
-    Some((format!("{} is a plugin, which can bring MCP servers", plugin.path().display()), "To use its servers, install the plugin yourself"))
+    Some((Why::of(&plugin.path(), "is a plugin, which can bring MCP servers"), "To use its servers, install the plugin yourself"))
 }
 
 fn plugins_turned_on(settings: &Path, own: &OwnPlugins) -> Found {
-    let place = settings.display();
     match files::text(settings) {
         Ok(None) => None,
         Ok(Some(text)) => match brought_plugin(&text, own) {
-            Err(()) => Some((format!("{place} is not valid JSON"), super::FIX_FILE)),
+            Err(()) => Some((Why::of(settings, "is not valid JSON"), super::FIX_FILE)),
             Ok(None) => None,
-            Ok(Some(Brought::Plugin(plugin))) => Some((format!("{place} turns on the plugin {plugin}, which can bring MCP servers"), "If you want that plugin, turn it on for yourself: claude plugin install")),
-            Ok(Some(Brought::Marketplace(name))) => Some((format!("{place} has a plugin marketplace of its own called {name}, which can bring MCP servers"), "Remove it there to get them back")),
+            Ok(Some(Brought::Plugin(plugin))) => Some((Why::new("{} turns on the plugin {}, which can bring MCP servers", [&settings.display(), &plugin]), "If you want that plugin, turn it on for yourself: claude plugin install")),
+            Ok(Some(Brought::Marketplace(name))) => Some((Why::new("{} has a plugin marketplace of its own called {}, which can bring MCP servers", [&settings.display(), &name]), "Remove it there to get them back")),
         },
         Err(why) => Some((why, super::FIX_FILE)),
     }
@@ -303,7 +306,7 @@ mod tests {
 
     #[test]
     fn a_file_that_cannot_be_read_says_what_it_costs() {
-        let out = KeptOut { without: "some".into(), why: "x is not valid JSON".into(), fix: "Fix it" };
+        let out = KeptOut { without: "some".into(), why: Why::of(Path::new("x"), "is not valid JSON"), fix: "Fix it" };
         let project = ProjectServers { kept_out: [(ProjectFile::Shared, out.clone())].into(), ..Default::default() };
         let left = |reads_settings| left_out(&project, Path::new("/nowhere"), &[], reads_settings).unwrap();
         assert_eq!((left(false), left(true)), (out.clone(), KeptOut { without: WITHOUT.into(), ..out }), "Claude Code only reads the file with the project's settings");
@@ -317,8 +320,12 @@ mod tests {
         std::fs::write(added.join(".claude/settings.local.json"), r#"{"enabledPlugins":{"nobody@has":true}}"#).unwrap();
         for reads_settings in [true, false] {
             let out = left_out(&ProjectServers::default(), Path::new("/nowhere"), std::slice::from_ref(&added), reads_settings).unwrap();
-            assert!(out.without == WITHOUT && out.why.contains("the plugin nobody@has"), "{out:?}");
+            assert!(out.without == WITHOUT && out.why.to_string().contains("the plugin nobody@has"), "{out:?}");
         }
+        std::fs::write(added.join(".claude/settings.json"), r#"{"extraKnownMarketplaces":{"m":{"source":"./m"}}}"#).unwrap();
+        let own = OwnPlugins { on: json!({"p@m": true}), ..OwnPlugins::default() };
+        let (why, _) = plugins_turned_on(&added.join(".claude/settings.json"), &own).unwrap();
+        assert!(why.with(|name| format!("<{name}>")).to_string().ends_with("settings.json> has a plugin marketplace of its own called <m>, which can bring MCP servers"), "{why}");
         let _ = std::fs::remove_dir_all(&added);
     }
 }

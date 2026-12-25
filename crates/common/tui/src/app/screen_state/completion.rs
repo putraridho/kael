@@ -82,7 +82,8 @@ impl App {
         let Some(item) = m.current().cloned() else { return false };
         let typed = self.editor.before_cursor()[m.from..].to_string();
         let already = typed == item.replacement;
-        let as_typed = !item.replacement.to_lowercase().starts_with(&typed.to_lowercase()) || crate::command::retired::instead_of(&typed).is_some();
+        let took_over = crate::command::retired::now_called(&typed) == Some(item.replacement.as_str()) && crate::command::retired::renamed(&typed).is_none();
+        let as_typed = !took_over && !item.replacement.to_lowercase().starts_with(&typed.to_lowercase()) || crate::command::retired::instead_of(&typed).is_some();
         if enter && (already || (!m.navigated && as_typed)) {
             return true;
         }

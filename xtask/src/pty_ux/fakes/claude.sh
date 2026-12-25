@@ -8,8 +8,13 @@ if [ "$1" = "auth" ]; then
   echo '{"loggedIn": true, "planTier": "pro"}'
   exit 0
 fi
+if [ "$1" = "--version" ]; then
+  echo '2.1.400 (Claude Code)'
+  exit 0
+fi
 # `/mcp` asks `claude mcp list` for health; `mcp login <server>` records what it was asked.
 if [ "$1" = "mcp" ] && [ "$2" = "list" ]; then
+  pwd > "$FAKE_PIDS/mcp-list-dir.txt"
   sleep 0.5
   echo 'Checking MCP server health...'
   echo ''
@@ -24,6 +29,11 @@ if [ "$1" = "mcp" ] && [ "$2" = "login" ]; then
 fi
 if [ "$1" = "mcp" ]; then
   echo "$*" >> "$FAKE_PIDS/mcp-changes.txt"
+  # `mcp add-json <name> - --scope user`: the entry is read from stdin.
+  if [ "$2" = "add-json" ]; then
+    config=$(sed "" "$HOME/.claude.json")
+    printf '%s"mcpServers":{"%s":%s,%s' "${config%%\"mcpServers\":\{*}" "$3" "$(sed "")" "${config#*\"mcpServers\":\{}" > "$HOME/.claude.json"
+  fi
   [ "$2" = "remove" ] && [ -f "$FAKE_PIDS/claude-config-after.json" ] && sed "" "$FAKE_PIDS/claude-config-after.json" > "$HOME/.claude.json"
   exit 0
 fi

@@ -34,6 +34,11 @@ struct TurnState {
     request: Option<TurnRequest>,
     thread_id: Option<String>,
     turn_id: Option<String>,
+    /// The reasoning summary this turn asks for (see [`app_server::summary_for`]); `None` leaves
+    /// it to Codex.
+    summary: Option<String>,
+    /// Kael asked for that summary, not the person's own Codex settings.
+    summary_is_kaels: bool,
     /// The last `agent_message` text: codex's final answer.
     answer: String,
     /// The sandbox hint (see `stream_events::blocked_by_sandbox`) went out already this turn.
@@ -100,28 +105,35 @@ pub struct CodexBackend {
     persistent: bool,
     /// Ask for streamed `item/agentMessage/delta` previews.
     streaming: bool,
+    /// Whether the person reads the reasoning (`/thinking`); `None` leaves it to Codex.
+    show_thinking: Option<bool>,
     /// Codex's `sessions` folder, where each thread's rollout records the size of its last
     /// request (see `codex_context`). `None` leaves the context size at the turn's total.
     sessions_dir: Option<std::path::PathBuf>,
+    /// Remember what the settings files name before the turn can write them, see
+    /// [`before_codex_writes`](kael_approval::infrastructure::claude_settings_file::before_codex_writes).
+    /// Off in a backend made for a test, which must not write to the state folder.
+    watch_settings: bool,
 }
 
 impl CodexBackend {
     /// Codex with the user's own ChatGPT login. Binary and sandbox come from the
     /// environment so every front end (code, gateway workers) behaves the same.
     pub fn codex() -> Self {
-        Self::new(
+        let codex = Self::new(
             kael_shared::infrastructure::env_file::lookup("CODEX_BIN").unwrap_or_else(|| "codex".into()),
             kael_shared::infrastructure::env_file::lookup("CODEX_SANDBOX").unwrap_or_else(|| DEFAULT_SANDBOX.into()),
         )
         .with_network(kael_shared::infrastructure::env_file::lookup("CODEX_NETWORK").is_none_or(|v| is_on(&v)))
         .with_git_write(kael_shared::infrastructure::env_file::lookup("CODEX_GIT_WRITE").is_some_and(|v| is_on(&v)))
         .with_persistent(kael_shared::infrastructure::env_file::lookup("CODEX_PERSISTENT").is_some_and(|v| is_on(&v)))
-        .with_sessions_dir(super::codex_plan::codex_home().map(|h| h.join("sessions")))
+        .with_sessions_dir(super::codex_plan::codex_home().map(|h| h.join("sessions")));
+        Self { watch_settings: true, ..codex }
     }
 
     /// Explicit binary and sandbox, for tests and callers that do not read the env.
     pub fn new(bin: impl Into<String>, sandbox: impl Into<String>) -> Self {
-        Self { bin: bin.into(), sandbox: sandbox.into(), network: false, git_write: false, state: Mutex::new(TurnState::default()), mcp: Vec::new(), effort: None, persistent: false, streaming: false, sessions_dir: None }
+        Self { bin: bin.into(), sandbox: sandbox.into(), network: false, git_write: false, state: Mutex::new(TurnState::default()), mcp: Vec::new(), effort: None, persistent: false, streaming: false, show_thinking: None, sessions_dir: None, watch_settings: false }
     }
 
     /// Allow network access inside the `workspace-write` sandbox.
@@ -248,6 +260,10 @@ impl Backend for CodexBackend {
 
     fn set_streaming(&mut self, on: bool) {
         self.streaming = on;
+    }
+
+    fn set_show_thinking(&mut self, on: bool) {
+        self.show_thinking = Some(on);
     }
 
     fn parse_line(&self, line: &str) -> Vec<Event> {

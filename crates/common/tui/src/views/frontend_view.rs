@@ -63,6 +63,8 @@ pub struct Frame {
     /// The panes standing side by side in `rows` (the chat and the side panel), for the mouse:
     /// a selection stays inside one. Empty when the rows are one column of text.
     pub panes: Vec<crate::views::screen_selection::Pane>,
+    /// How the question fits that a worker asks beside the `/agents` list or in its own view.
+    pub question: crate::app::screen_state::QuestionRoom,
 }
 
 /// Where the live area is drawn.
@@ -186,6 +188,8 @@ fn live(app: &App, width: usize, budget: usize, now: Instant, style: Style, plac
         let mut card = asking::card(a, w, room.saturating_sub(1).max(1), &th).0;
         card.push(desk_footer(app, a, w, now, &th));
         rows.extend(open(card, Edge::Left));
+    } else if place == Place::Full && app.agents_have_keys() {
+        rows.extend(agent_screen::footer(app, w, now, &th));
     } else {
         let (box_rows, at) = input_box(app, w, now, &th);
         if let Some(m) = &app.menu {
@@ -195,7 +199,7 @@ fn live(app: &App, width: usize, budget: usize, now: Instant, style: Style, plac
         rows.extend(box_rows);
         rows.push(if app.question_up() || app.desk_card().is_some() { question_waits(w, style) } else if app.desk_waits() { desk_waits(app, w, style) } else { footer(app, w, now, &th) });
     }
-    Frame { rows, cursor, panes: Vec::new() }
+    Frame { rows, cursor, panes: Vec::new(), question: Default::default() }
 }
 
 /// The whole terminal, `cols` by `height`: the header pinned on top, the chat under it, and
@@ -212,7 +216,7 @@ pub fn render_full(app: &App, cols: usize, height: usize, now: Instant, style: S
     let header = usize::from(height > live.rows.len());
     let room = height - live.rows.len() - header;
     let wide = side_panel::has_panel(cols);
-    let (mut team, mut plans) = if wide || room < STRIPS_MIN_CHAT {
+    let (mut team, mut plans) = if wide || room < STRIPS_MIN_CHAT || app.agents_listed() {
         (Vec::new(), Vec::new())
     } else {
         (side_panel::team_strip(app, now, w, &lk), side_panel::plans_strip(app, now, w, &lk))
@@ -233,9 +237,10 @@ pub fn render_full(app: &App, cols: usize, height: usize, now: Instant, style: S
         None => chat_rows(app, width, chat_h, now, style),
     };
     let mut panes = Vec::new();
-    if let Some((body, body_panes)) = agent_screen::body(app, w, rows.len(), chat_h, &lk, &draw_chat) {
+    let mut question = app.worker_view.as_ref().map(|v| worker_view::question_room(app, v, true, cw, chat_h)).unwrap_or_default();
+    if let Some((body, body_panes, room)) = agent_screen::body(app, w, rows.len(), chat_h, style) {
         rows.extend(body);
-        panes = body_panes;
+        (panes, question) = (body_panes, room);
     } else if wide || fold.is_some() {
         let mut chat = draw_chat(cw);
         chat.resize(chat_h, String::new());
@@ -284,7 +289,11 @@ pub fn render_full(app: &App, cols: usize, height: usize, now: Instant, style: S
     if app.sheet.is_some() || app.stop_menu.is_some() || app.view.is_some() || app.picker.is_some() {
         panes.clear();
     }
-    (Frame { rows, cursor, panes }, chat_h)
+    let asks = app.worker_view.as_ref().or_else(|| app.agent_view.as_ref().and_then(|v| v.peek.as_ref()));
+    if let Some(view) = asks.filter(|_| question.all > 0) {
+        question = worker_view::drawn_room(view, question, &rows);
+    }
+    (Frame { rows, cursor, panes, question }, chat_h)
 }
 
 /// The fewest chat rows that leave room for the narrow terminal's strips.

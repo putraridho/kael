@@ -25,10 +25,7 @@ impl CodexBackend {
                 events
             }
             Some("file_change") => file_change_events(item),
-            Some("reasoning") => {
-                let text = item["text"].as_str().unwrap_or("").trim();
-                if text.is_empty() { vec![] } else { vec![Event::Thinking(text.to_string())] }
-            }
+            Some("reasoning") => item["thoughts"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|t| Event::Thinking(t.to_string())).collect(),
             Some("command_execution") => {
                 let exit = item["exit_code"].as_i64().and_then(|c| i32::try_from(c).ok());
                 let ok = exit.is_none_or(|c| c == 0) && item["status"] != "failed";

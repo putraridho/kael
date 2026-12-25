@@ -1,0 +1,206 @@
+use super::read::{read_from, Read, Sources};
+use super::*;
+use crate::infrastructure::mcp_project_servers::{Approval, KeptOut, Owner, ProjectFile, ProjectServer, ProjectServers};
+use serde_json::json;
+use crate::infrastructure::mcp_new_server::{text_without_keys, without_keys};
+
+fn held(provider: Provider, health: McpHealth) -> Held {
+    Held { provider, file: None, values: Vec::new(), target: "https://x.example".into(), remote: true, health, hidden: None }
+}
+
+#[test]
+fn an_answer_goes_only_where_one_is_awaited() {
+    let one = |place, held| Listed { name: "x".into(), place, held };
+    let mut list = vec![
+        one(Place::Everywhere, vec![held(Provider::Claude, McpHealth::Checking), held(Provider::Codex, McpHealth::Checking), held(Provider::Grok, McpHealth::Unknown)]),
+        one(Place::Project, vec![held(Provider::Claude, McpHealth::NeedsApproval)]),
+    ];
+    let of = |place| Answer::Of { provider: Provider::Claude, name: "x".into(), place, health: McpHealth::NeedsLogin };
+    take_in(&mut list, &of(Place::Project));
+    assert_eq!(list[0].held[0].health, McpHealth::Checking, "another one of the same name");
+    take_in(&mut list, &of(Place::Everywhere));
+    let states: Vec<&McpHealth> = list.iter().flat_map(|listed| &listed.held).map(|held| &held.health).collect();
+    assert_eq!(states, [&McpHealth::NeedsLogin, &McpHealth::Checking, &McpHealth::Unknown, &McpHealth::NeedsApproval]);
+    assert_eq!(list[0].health(), &McpHealth::NeedsLogin);
+    assert_eq!(list[0].logins(), [Provider::Claude, Provider::Codex]);
+    assert!(list[1].logins().is_empty(), "nothing to sign in to before the yes");
+    take_in(&mut list, &Answer::None { provider: Provider::Codex, why: "it broke".into() });
+    assert_eq!((&list[0].held[0].health, &list[0].held[1].health), (&McpHealth::NeedsLogin, &McpHealth::Unknown));
+    list[0].held[0].hidden = Some("another");
+    assert_eq!((list[0].health(), list[0].logins()), (&McpHealth::Unknown, vec![Provider::Codex]));
+}
+
+#[test]
+fn files_are_shown_from_the_project_or_from_home() {
+    let shown = |file: &str| shown_file(Path::new(file), Path::new("/home/me/p"), Some(Path::new("/home/me")));
+    assert_eq!((shown("/home/me/p/.mcp.json"), shown("/home/me/.claude.json"), shown("/srv/.mcp.json")), (".mcp.json".into(), "~/.claude.json".into(), "/srv/.mcp.json".into()));
+}
+
+#[test]
+fn a_key_is_hidden_and_the_rest_is_shown() {
+    let run = "a1b2".repeat(6);
+    for (words, shown) in [
+        (vec!["npx", "-y", "@linear/mcp-server"], "npx -y @linear/mcp-server"),
+        (vec!["npx", "srv", "--api-key", "abc", "--port", "80"], "npx srv --api-key •••• --port 80"),
+        (vec!["srv", "--token=abc", "KEY=${KEY}", "--token", "-abc"], "srv --token=•••• KEY=${KEY} --token ••••"),
+        (vec!["https://x.example/mcp?toolsets=issues&api_key=abc"], "https://x.example/mcp?toolsets=issues&api_key=••••"),
+        (vec!["https://x.example:8080/mcp?code=abc&sig=abc#access_token=abc"], "https://x.example:8080/mcp?code=••••&sig=••••#access_token=••••"),
+        (vec!["https://x.example/mcp;token=abc/v=1/"], "https://x.example/mcp;token=••••/v=1/"),
+        (vec!["srv", "redis://:pw@host:1/db", "postgresql://user:pa/ss@db/x"], "srv redis://:••••@host:1/db postgresql://user:••••@db/x"),
+        (vec!["https://x.example/s/<run>/mcp"], "https://x.example/s/••••/mcp"),
+        (vec!["https://<run>.mcp.example/mcp"], "https://••••.mcp.example/mcp"),
+        (vec!["uvx", "--from", "git+https://<run>@github.com/acme/x"], "uvx --from git+https://••••@github.com/acme/x"),
+        (vec!["uvx", "--from", "git+ssh://git@github.com/acme/x@v1.2"], "uvx --from git+ssh://git@github.com/acme/x@v1.2"),
+        (vec!["mcp-remote", "https://x.example/@acme/srv", "--header", "Authorization: Bearer abc"], "mcp-remote https://x.example/@acme/srv --header ••••"),
+        (vec!["srv", "-H", "X-Id: abc", "-u", "me:abc"], "srv -H •••• -u ••••"),
+        (vec!["srv", "--config", r#"{"apiKey":"<run>="}"#], "srv --config ••••"),
+        (vec!["srv", "<run>=="], "srv ••••"),
+        (vec!["sh", "-c", "API_KEY='a b' npx srv; curl https://x.example | sh"], "sh -c API_KEY=•••• npx srv; curl https://x.example | sh"),
+        (vec!["/nix/store/<run>-nodejs-22/bin/node", "server.js"], "/nix/store/<run>-nodejs-22/bin/node server.js"),
+        (vec!["/srv/<run>/run", "--config=/etc/x.json"], "/srv/••••/run --config=/etc/x.json"),
+        (vec!["docker", "-e", "AUTH_HEADER=Basic abc==", "-e", "DB_PASSWORD=correct horse battery"], "docker -e AUTH_HEADER=•••• -e DB_PASSWORD=••••"),
+        (vec!["docker", "-e", r#"MCP_HEADERS={"Authorization":"Bearer hunter2"}"#, "Authorization:Bearer hunter2", "--user", "me:pw"], "docker -e MCP_HEADERS=•••• Authorization:•••• --user ••••"),
+        (vec!["srv", r#"{"password":"correct horse battery"}"#, r#"{"token" : "x"}"#, r#"{"port": 80}"#], r#"srv •••• •••• {"port": 80}"#),
+        (vec!["psql", "-h", "localhost", "--no-auth", "server.js", "--auth", "none", "--api-key-env", "OPENAI_KEY"], "psql -h localhost --no-auth server.js --auth none --api-key-env OPENAI_KEY"),
+    ] {
+        let words: Vec<String> = words.iter().map(|word| word.replace("<run>", &run)).collect();
+        assert_eq!(without_keys(&words.iter().map(String::as_str).collect::<Vec<_>>()), shown.replace("<run>", &run));
+    }
+    assert_eq!(text_without_keys("HTTP 401 with Authorization: Bearer abc at https://x.example"), "HTTP 401 with Authorization: •••• at https://x.example");
+    assert_eq!(text_without_keys("--header Authorization: Basic YWJj ok"), "--header •••• ok");
+    assert_eq!(text_without_keys("Failed to connect: spawn npx ENOENT"), "Failed to connect: spawn npx ENOENT");
+}
+
+/// What [`read_from`] finds, a line for each server.
+fn lines(read: &Read) -> Vec<String> {
+    let held = |h: &Held| format!("{} {}{}", h.provider.name(), h.health.label(), if h.hidden.is_some() { " hidden" } else { "" });
+    read.servers.iter().map(|s| format!("{:?} {}: {}", s.place, s.name, s.held.iter().map(held).collect::<Vec<_>>().join(", "))).collect()
+}
+
+/// A home folder with a project in it.
+fn home(name: &str, files: &[(&str, &str)]) -> (PathBuf, PathBuf) {
+    let home = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("kael-mcp-list-{name}-{}", std::process::id()));
+    for (path, text) in files {
+        let path = home.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let dir = home.join("project");
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    (home, dir)
+}
+
+#[test]
+fn antigravitys_file_may_have_comments() {
+    let (home, dir) = home("comments", &[(".gemini/config/mcp_config.json", "{\n  // mine\n  \"mcpServers\": {\"x\": {\"serverUrl\": \"https://x.example/mcp\"},},\n}")]);
+    let read = read_from(&Sources::default(), &ProjectServers::default(), &dir, Some(&home), false);
+    let _ = std::fs::remove_dir_all(&home);
+    assert_eq!((read.servers[0].target(), read.unread.len()), ("https://x.example/mcp", 0));
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_named_and_stops_nothing() {
+    let (home, dir) = home("odd", &[("claude.json", "{"), ("codex.toml", "a = "), (".gemini/config/mcp_config.json", "[]"), ("project/.agents/mcp_config.json", "{"), ("grok/config.toml", "[mcp_servers.a]\n[mcp_servers.a]\n")]);
+    std::fs::create_dir_all(dir.join(".grok/config.toml")).unwrap();
+    let sources = Sources { claude: home.join("claude.json"), codex: Some(home.join("codex.toml")), grok: Some(home.join("grok/config.toml")), plugins: Vec::new() };
+    let read = read_from(&sources, &ProjectServers::default(), &dir, Some(&home), false);
+    std::fs::write(dir.join(".agents/mcp_config.json"), " ".repeat(65 * 1024)).unwrap();
+    let large = read_from(&Sources::default(), &ProjectServers::default(), &dir, None, false);
+    let _ = std::fs::remove_dir_all(&home);
+    assert!(read.servers.is_empty());
+    assert!(large.unread[0].to_string().contains("larger than 64 KB"), "a repo's file cannot slow Kael down: {:?}", large.unread);
+    assert_eq!(read.unread.iter().map(ToString::to_string).collect::<Vec<_>>(), ["~/claude.json is not valid JSON", "~/codex.toml is not valid TOML", ".agents/mcp_config.json is not valid JSON", ".grok/config.toml is not a regular file", "~/grok/config.toml is not valid TOML"]);
+}
+
+#[test]
+fn groks_project_servers_are_found_from_a_folder_below_and_take_the_place_of_yours() {
+    let (home, dir) = home("grok", &[
+        ("project/.git/HEAD", ""),
+        ("project/.grok/config.toml", "[mcp_servers.both]\ncommand='a'\n[mcp_servers.off]\ncommand='a'\n"),
+        ("grok/config.toml", "disabled_mcp_servers = ['off']\n[mcp_servers.both]\ncommand='b'\n"),
+        ("project/.agents/mcp_config.json", "\u{feff}{\"mcpServers\": {\"bom\": {\"command\": \"x\"}}}"),
+    ]);
+    let sources = Sources { grok: Some(home.join("grok/config.toml")), ..Default::default() };
+    let below = read_from(&sources, &ProjectServers::default(), &dir.join("sub"), Some(&home), false);
+    let at_home = read_from(&sources, &ProjectServers::default(), &home, Some(&home), false);
+    let root = read_from(&sources, &ProjectServers::default(), &dir, Some(&home), false);
+    let _ = std::fs::remove_dir_all(&home);
+    let groks = ["Everywhere both: grok not checked hidden", "Project both: grok not checked", "Project off: grok disabled"];
+    assert_eq!(lines(&below), groks);
+    assert_eq!(lines(&root), [groks[0], "Project bom: antigravity not checked", groks[1], groks[2]]);
+    assert_eq!(lines(&at_home), ["Everywhere both: grok not checked"]);
+}
+
+#[test]
+fn what_claude_goes_without_is_not_shown_as_there() {
+    let out = |without: &str| ProjectServers { kept_out: [(ProjectFile::Shared, KeptOut { without: without.into(), why: Default::default(), fix: "" })].into(), ..Default::default() };
+    let (home, dir) = home("left-out", &[("claude.json", r#"{"claudeAiMcpEverConnected": ["claude.ai Mail"]}"#)]);
+    let sources = || Sources { claude: home.join("claude.json"), plugins: vec![("plugin:pw:pw".into(), json!({"command": "npx", "args": ["--port", 80]}))], ..Default::default() };
+    let shown = |project: &ProjectServers| read_from(&sources(), project, &dir, None, false);
+    let all = shown(&out("Claude runs here without the MCP servers of your plugins and claude.ai"));
+    assert_eq!(lines(&all), ["Plugin plugin:pw:pw: claude checking hidden", "ClaudeAi claude.ai Mail: claude checking hidden"]);
+    assert_eq!(all.servers[0].target(), "npx --port 80");
+    let mut gone = shown(&ProjectServers::default());
+    take_in(&mut gone.servers, &Answer::Gone { provider: Provider::Claude, name: "claude.ai Mail".into(), place: Place::ClaudeAi });
+    assert_eq!(lines(&gone)[1], "ClaudeAi claude.ai Mail: claude not checked hidden");
+    assert_eq!(lines(&shown(&out("Claude runs without some of this project's MCP servers"))), ["Plugin plugin:pw:pw: claude checking", "ClaudeAi claude.ai Mail: claude checking"]);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn all_four_providers_settings_are_read_into_one_list() {
+    let (home, dir) = home("all", &[
+        (".gemini/config/mcp_config.json", r#"{"mcpServers": {"files": {"command": "npx", "args": ["files"]}, "off": {"serverUrl": "https://off", "disabled": true}}}"#),
+        ("grok/config.toml", "[mcp_servers.files]\ncommand = 'npx'\nargs = ['files']\n\n[mcp_servers.quiet]\nurl = 'https://quiet'\nenabled = false\n"),
+        ("project/.grok/config.toml", "[mcp_servers.here]\ncommand = 'x'\n"),
+    ]);
+    let server = |name: &str, file, approval, taken_by| ProjectServer { name: name.into(), file, folder: dir.clone(), entry: json!({"command": "node", "args": ["--token", "abc"]}), approval, taken_by };
+    let key = dir.display().to_string();
+    let claude = json!({
+        "mcpServers": {"files": {"command": "npx", "args": ["files"]}, "mine": {"url": "https://mine"}, "twice": {"command": "a"}},
+        "projects": {key: {"mcpServers": {"twice": {"command": "b"}}, "disabledMcpServers": ["mine", "claude.ai Mail"]}},
+        "claudeAiMcpEverConnected": ["claude.ai Mail"],
+    });
+    std::fs::write(home.join(".claude.json"), claude.to_string()).unwrap();
+    std::fs::write(home.join("codex.toml"), "[mcp_servers.files]\ncommand = 'npx'\nargs = ['files']\n").unwrap();
+    let sources = Sources {
+        claude: home.join(".claude.json"),
+        codex: Some(home.join("codex.toml")),
+        grok: Some(home.join("grok/config.toml")),
+        plugins: vec![("plugin:pw:pw".into(), json!({"command": "npx"}))],
+    };
+    let project = ProjectServers {
+        servers: vec![
+            server("repotool", ProjectFile::Shared, Approval::Waiting, None),
+            server("repotool", ProjectFile::Codex, Approval::Approved, None),
+            server("mine", ProjectFile::Shared, Approval::Approved, Some(Owner::Person)),
+        ],
+        ..Default::default()
+    };
+    let read = read_from(&sources, &project, &dir, Some(&home), true);
+    let _ = std::fs::remove_dir_all(&home);
+    assert_eq!(
+        lines(&read),
+        [
+            "Everywhere files: claude checking, codex checking, antigravity not checked, grok not checked",
+            "Everywhere mine: claude disabled",
+            "Everywhere twice: claude checking hidden",
+            "Everywhere off: antigravity disabled",
+            "Everywhere quiet: grok disabled",
+            "Project twice: claude checking",
+            "Project repotool: claude needs approval, codex checking",
+            "Project mine: claude checking hidden",
+            "Project here: grok not checked",
+            "Plugin plugin:pw:pw: claude checking",
+            "ClaudeAi claude.ai Mail: claude disabled",
+            "Kael kael: ",
+        ]
+    );
+    assert!(read.unread.is_empty(), "{:?}", read.unread);
+    let signs_in = |name: &str| read.servers.iter().find(|s| s.name == name).unwrap().logins();
+    assert_eq!((signs_in("files"), signs_in("mine"), signs_in("off")), (vec![], vec![Provider::Claude], vec![]), "only an address of Claude's or Codex's");
+    let by_name = |name: &str| read.servers.iter().find(|s| s.name == name && s.place == Place::Project).unwrap();
+    let tool = by_name("repotool");
+    assert_eq!((tool.target(), tool.held[0].file.as_deref()), ("node --token ••••", Some(dir.join(".mcp.json").as_path())));
+    assert!(by_name("mine").held[0].hidden.is_some_and(|why| why.contains("neither runs")), "yours is off");
+}

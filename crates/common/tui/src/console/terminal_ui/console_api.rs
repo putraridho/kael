@@ -264,13 +264,13 @@ impl Console {
         self.lock().cfg.out_style
     }
 
-    /// Whether the model's whole reasoning is printed (otherwise only its latest line shows
+    /// Whether the model's reasoning is printed (otherwise only its latest line shows
     /// on the working row).
     pub fn show_thinking(&self) -> bool {
         self.lock().show_thinking
     }
 
-    /// Print the model's whole reasoning from now on, or stop. `/thinking` sets it and keeps
+    /// Print the model's reasoning from now on, or stop. `/thinking` sets it and keeps
     /// the choice for the next session.
     pub fn set_show_thinking(&self, on: bool) {
         self.lock().show_thinking = on;

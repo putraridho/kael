@@ -255,7 +255,7 @@ pub(super) fn workers_rows(app: &App, w: usize, now: Instant, style: Style) -> V
     if waiting > 0 {
         counts.push(format!("{waiting} to review"));
     }
-    let watch = if app.fullscreen { "click an id or /worker to watch" } else { "" };
+    let watch = if app.fullscreen { "click an id or /agents to watch" } else { "" };
     let watch_w = if watch.is_empty() { 0 } else { display_width(watch) + 2 };
     let title = section("team", &counts.join(" · "), w.saturating_sub(2 + watch_w).max(1), &lk);
     let watch = if watch.is_empty() { String::new() } else { format!("  {}", lk.faint(watch)) };

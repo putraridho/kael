@@ -332,7 +332,9 @@ mod tests {
 
     use kael_testkit::temp_folder::Dir;
 
-    use super::{ canonicalize_path, empty_js_bins_note, failed_note, install_command, link_entry, package_dirs, run_install, setup, stays_inside };
+    #[cfg(unix)]
+    use super::{canonicalize_path, link_entry};
+    use super::{empty_js_bins_note, failed_note, install_command, package_dirs, run_install, setup, stays_inside};
 
     #[test]
     fn only_ignored_package_folders_are_picked() {

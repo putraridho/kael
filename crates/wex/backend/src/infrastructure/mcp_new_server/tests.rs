@@ -1,4 +1,5 @@
 use super::*;
+use crate::infrastructure::mcp_list::Place;
 use crate::infrastructure::mcp_project_file::{parse_env, write_env};
 
 fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -59,7 +60,8 @@ fn an_mcp_add_line_of_any_provider_is_read() {
         "codex mcp add linear --env LINEAR_API_KEY=lin_abc -- npx -y @linear/mcp-server",
         "droid mcp add -s project -e LINEAR_API_KEY=lin_abc linear npx -y @linear/mcp-server",
     ] {
-        assert_eq!(only(line), ("linear".into(), keyed.clone()), "{line}");
+        let (name, server) = only(line);
+        assert_eq!((name.as_str(), NewServer { place: None, ..server }), ("linear", keyed.clone()), "{line}");
         assert_eq!(only(&format!("mine {line}")).0, "mine", "a name typed before it wins");
     }
     assert_eq!(only("claude mcp add x -e A=1 B=2 -- run"), ("x".into(), stdio("run", &[("A", "1"), ("B", "2")])));
@@ -67,7 +69,8 @@ fn an_mcp_add_line_of_any_provider_is_read() {
     assert_eq!(only(header), ("api".into(), http("https://x.example/mcp", &[("Authorization", "Bearer t")])));
     assert_eq!(only("codex mcp add api --url https://x.example/mcp"), ("api".into(), http("https://x.example/mcp", &[])));
     assert!(only("claude mcp add --transport sse old https://x.example/old").1.sse);
-    assert!(only("claude mcp add x --scope user -- run").1.all_projects);
+    let place = |scope: &str| only(&format!("claude mcp add x {scope} -- run")).1.place;
+    assert_eq!((place("--scope user"), place("-s local"), place("")), (Some(Place::Everywhere), Some(Place::Project), None));
     assert_eq!(only("claude mcp add x -eA=1 -- run"), ("x".into(), stdio("run", &[("A", "1")])));
     assert_eq!(only("cc claude mcp serve"), ("cc".into(), stdio("claude mcp serve", &[])), "that is a server, not a line that adds one");
     let two = named_in("# add both\nclaude mcp add a -- npx x\nclaude mcp add b -- npx y").unwrap();
@@ -91,7 +94,6 @@ fn what_cannot_be_saved_whole_is_refused_and_never_taken_for_a_command() {
         ("claude mcp add", "names no server"),
         ("claude mcp add x", "no command or address"),
         ("claude mcp add --client-secret abc x https://x.example", "`--client-secret`"),
-        ("codex mcp add x --url https://x.example --bearer-token-env-var T", "`--bearer-token-env-var`"),
         ("codex mcp add x --url --web -H 'A: abc'", "no command or address"),
         ("codex mcp add x --url https://x.example --env A=abc", "no command or address"),
         ("claude mcp add x -- npx y && claude mcp list", "`&&`"),
@@ -126,7 +128,7 @@ fn a_command_may_have_its_keys_in_front_and_a_url_or_a_package_names_itself() {
     assert_eq!(only("npx @playwright/mcp@latest").1, stdio("npx @playwright/mcp@latest", &[]));
     assert_eq!(only("env K=v npx srv"), ("srv".into(), stdio("npx srv", &[("K", "v")])));
     assert_eq!(only("docker docker run image"), ("docker".into(), stdio("docker run image", &[])), "a name, then the command");
-    assert_eq!(only("A=1 npx -y @upstash/context7-mcp --api-key abc").0, "upstash", "never the key");
+    assert_eq!(only("A=1 npx -y @upstash/context7-mcp --api-key abc").0, "context7", "never the key");
     assert_eq!(only(r"win C:\tools\srv.exe --port 1").1, stdio(r"C:\tools\srv.exe --port 1", &[]));
     assert_eq!(typed("A=1 B=2 run", pairs(&[("A", "3")])).unwrap(), stdio("run", &[("B", "2"), ("A", "3")]), "the field wins");
     assert_eq!(only(r#"x "https://x.example/mcp""#).1, http("https://x.example/mcp", &[]));
@@ -208,4 +210,122 @@ fn environment_values_are_written_as_they_are_read() {
     let text = write_env(&values);
     assert_eq!(parse_env(&text), Ok(values), "{text}");
     assert!(parse_env("A='open").is_err());
+}
+
+#[test]
+fn a_key_the_screen_hides_or_a_program_gets_is_private_too() {
+    for text in ["x npx srv -u admin:hunter2", "x https://hunter3@x.example/mcp", "x docker run -i -e DB_CODE=hunter4 img", "x docker run --env=LOG=debug img", "x https://x.example/mcp?code=abc"] {
+        assert!(only(text).1.private(), "{text}");
+    }
+    for text in ["x docker run -i -e DB_CODE img", "x docker run -e DB_CODE=$DB_CODE img", "x npx srv -u admin"] {
+        assert!(!only(text).1.private(), "{text}");
+    }
+}
+
+#[test]
+fn codex_s_settings_are_read_and_what_limits_a_server_is_named() {
+    let server = only("[mcp_servers.gh]\nurl = \"https://x.example/mcp\"\nbearer_token_env_var = \"PAT\"\nenabled = false\ndisabled_tools = [\"delete\"]\nenabled_tools = []\nstartup_timeout_sec = 9\n[mcp_servers.gh.env_http_headers]\nX-Team = \"TEAM\"").1;
+    assert_eq!(server.headers, [("X-Team".to_string(), "${TEAM}".to_string()), ("Authorization".to_string(), "Bearer ${PAT}".to_string())]);
+    assert_eq!(server.left_out, ["disabled_tools", "enabled", "startup_timeout_sec"]);
+    let server = only(r#"{"x": {"command": "run", "env_vars": ["KEY"], "disabled": false, "autoApprove": ["a"]}}"#).1;
+    assert_eq!((server.values(), server.left_out.len()), (&[("KEY".to_string(), "${KEY}".to_string())][..], 0));
+    assert_eq!(typed("run", vec![("KEY".into(), "$KEY".into())]).unwrap().values()[0].1, "${KEY}");
+}
+
+#[test]
+fn what_no_provider_could_start_is_put_right_or_refused() {
+    let vscode = "code --add-mcp '{\"name\":\"playwright\",\"command\":\"npx\",\"args\":[\"@playwright/mcp@latest\"]}'";
+    assert_eq!(only(vscode), ("playwright".into(), stdio("npx @playwright/mcp@latest", &[])));
+    let home = std::env::var("HOME").unwrap();
+    for text in ["t uv --directory ~/srv run", "claude mcp add t -- uv --directory ~/srv run"] {
+        assert_eq!(only(text).1.target(), format!("uv --directory {home}/srv run"), "{text}");
+    }
+    assert_eq!(only("x HTTPS://X.example/mcp").1, http("https://X.example/mcp", &[]));
+    for (text, why) in [("x redis://localhost/1", "not of an MCP server"), ("x ws://localhost:3000/mcp", "not of an MCP server"), ("Server URL: https://x.example/mcp", "only the address")] {
+        assert!(typed(text.trim_start_matches("x "), Vec::new()).unwrap_err().contains(why), "{text}");
+    }
+    assert!(typed("npx mcp-remote https://x.example --header 'A: b'", Vec::new()).is_ok());
+    for text in ["run /path/to/dir", "run /Users/username/Desktop", "H='{\"Authorization\": \"Bearer ntn_****\", \"a\": \"b\"}' run"] {
+        assert!(typed(text, Vec::new()).unwrap().example().is_some(), "{text}");
+    }
+    assert!(only("x docker run -eTEAM=abc img").1.private());
+}
+
+#[test]
+fn a_line_as_a_terminal_or_a_blog_shows_it_is_read() {
+    for line in ["> claude mcp add fetch -- uvx srv", "% claude mcp add fetch -- uvx srv", "me@host:~$ claude mcp add fetch -- uvx srv", "PS C:\\Users\\me> claude mcp add fetch -- uvx srv", "C:\\Users\\me>claude mcp add fetch -- uvx srv", "(base) me@Mac ~ % claude mcp add fetch -- uvx srv", "(.venv) $ claude mcp add fetch -- uvx srv", "➜  proj git:(main) ✗ claude mcp add fetch -- uvx srv", "C:\\Users\\My Name>claude mcp add fetch -- uvx srv", "me@MacBook ~ % claude mcp add fetch -- uvx srv", "`claude mcp add fetch -- uvx srv`", "claude mcp add fetch — uvx srv", "fetch -- uvx srv"] {
+        assert_eq!(only(line), ("fetch".into(), stdio("uvx srv", &[])), "{line}");
+    }
+    assert_eq!(only("npx -y srv --root ./x"), ("srv".into(), stdio("npx -y srv --root ./x", &[])), "its flag is not Claude's");
+    assert_eq!(only("`npx -y srv`").0, "srv");
+    assert_eq!(only("`claude mcp add x -e KEY=<your-key> -- npx srv`").1, stdio("npx srv", &[("KEY", "<your-key>")]));
+    for line in ["docker -- docker run -i mcp/x", "docker -e K=v -- docker run -i mcp/x"] {
+        assert!(matches!(only(line), (name, NewServer { spec: McpSpec::Stdio { args, .. }, .. }) if name == "docker" && args == ["run", "-i", "mcp/x"]), "{line}");
+    }
+    for line in ["docker --transport http https://x.example/mcp", "docker --transport=http https://x.example/mcp", "docker -s user https://x.example/mcp"] {
+        assert_eq!((only(line).0, only(line).1.target()), ("docker".to_string(), "https://x.example/mcp".to_string()), "{line}");
+    }
+    assert_eq!(only("docker -- mcp-server-docker").1.target(), "mcp-server-docker");
+    assert_eq!(only("node -e K=v").1.target(), "node -e 'K=v'");
+    assert_eq!(only("npx @scope/srv@1.0").0, "srv");
+    assert_eq!(only("<https://x.example/mcp>").1, http("https://x.example/mcp", &[]));
+    let escaped = r#"claude mcp add-json weather "{\"type\":\"http\",\"url\":\"https://x.example/mcp\"}""#;
+    assert_eq!(only(escaped).1, http("https://x.example/mcp", &[]));
+    assert_eq!(only(r"cmd /c npx -y srv C:\Users\me"), ("srv".into(), stdio(r"cmd /c npx -y srv C:\Users\me", &[])));
+    let codex = only("codex mcp add x --url https://x.example/mcp --bearer-token-env-var T").1;
+    assert_eq!(codex.headers, [("Authorization".to_string(), "Bearer ${T}".to_string())]);
+    for (line, why) in [
+        ("KEY=abc claude mcp add foo -- npx srv", "with its keys as -e"),
+        ("pip install mcp-server-fetch", "only installs"),
+        ("npm install -g srv", "only installs"),
+        ("yarn global add srv", "only installs"),
+        ("npx -y @smithery/cli install srv --client claude", "only installs"),
+        ("https://github.com/github/github-mcp-server", "a page about the server"),
+        ("x >> npx srv", "not a command"),
+        (r#"{"x": {"url": "${BASE:-https://x.example}/mcp"}}"#, "starts with a variable"),
+    ] {
+        assert!(named_in(line).as_ref().is_err_and(|e| e.contains(why)), "{line}: {:?}", named_in(line));
+    }
+}
+
+#[test]
+fn all_tools_is_no_limit_and_a_wait_that_is_not_saved_is_named() {
+    let entry = |more: &str| only(&format!(r#"{{"x": {{"command": "srv", {more}}}}}"#)).1.not_saved();
+    assert_eq!(entry(r#""tools": ["*"]"#), None);
+    assert_eq!(entry(r#""timeout": 60"#).unwrap(), "not saved with it: timeout");
+    assert!(entry(r#""tools": ["read"]"#).unwrap().ends_with("may do more than what you pasted lets it"));
+    for text in ["run https://x.example/{API_KEY}/mcp", "run https://x.example/mcp?key=[API_KEY]", "MAIL=your.email@company.com run", "run --api-key …"] {
+        assert!(typed(text, Vec::new()).unwrap().example().is_some(), "{text}");
+    }
+    for (text, part) in [("https://x.example/{API_KEY}/mcp", "{API_KEY}"), ("https://x.example/YOUR_KEY/mcp?a=b", "YOUR_KEY"), ("run https://x.example/<your-id>/mcp", "<your-id>"), ("https://YOUR_PROJECT.x.example/mcp", "YOUR_PROJECT"), ("run redis://YOUR_HOST:5432/1", "YOUR_HOST"), ("run /path/to/dir", "/path/to/dir")] {
+        assert_eq!(typed(text, Vec::new()).unwrap().example().unwrap().of, part);
+    }
+    assert!(typed("run --login me:hunter2", Vec::new()).unwrap().private());
+}
+
+#[test]
+fn a_change_keeps_every_other_word_and_only_a_new_key_is_one() {
+    let there = |entry: serde_json::Value| super::entry_of("x", entry.as_object().unwrap().clone()).unwrap();
+    let args = |server: &NewServer| server.words()[1..].iter().map(|word| word.to_string()).collect::<Vec<_>>();
+    let twice = there(serde_json::json!({"command": "srv", "args": ["--a=$T", "--a=${T}", "~/a", "one"]}));
+    assert_eq!(args(&twice), ["--a=$T", "--a=${T}", "~/a", "one"]);
+    assert_eq!(args(&NewServer::typed_over(&twice, "srv '--a=$T' '--a=${T}' '~/a' two", Vec::new()).unwrap()), ["--a=$T", "--a=${T}", "~/a", "two"]);
+
+    let url = there(serde_json::json!({"url": "https://a.example/o'b"}));
+    assert_eq!(NewServer::typed_over(&url, "https://a.example/o'bc", Vec::new()).unwrap().target(), "https://a.example/o'bc");
+
+    let key = there(serde_json::json!({"command": "srv", "args": ["--api-key", "abc", "one"]}));
+    for (text, adds) in [("srv --api-key abc two", false), ("srv --api-key new one", true), ("srv --api-key abc one --token new", true), ("srv --api-key abc --db=redis://:pw@host one", true), ("srv --token abc one", false), ("srv --api-key one", true), ("srv one --api-key abc", false)] {
+        assert_eq!(NewServer::typed_over(&key, text, Vec::new()).unwrap().adds_a_key(&key), adds, "{text}");
+    }
+    for (old, new) in [("srv --auth basic --user ${U}", "srv --user admin:hunter2"), ("srv --auth basic -e A=${K}", "srv -e A=hunter2")] {
+        let there = typed(old, Vec::new()).unwrap();
+        assert!(NewServer::typed_over(&there, new, Vec::new()).unwrap().adds_a_key(&there), "{new}");
+    }
+    for before in ["--header Authorization: Bearer", "--header Authorization: Basic", "--header X-Api-Key:", "--auth bearer", "--api-key=", "--api-key", "-H", "'{\"key\":'", "-e", "--header 'Authorization: Bearer'", "--header Authorization:Bearer", "--header=Authorization:Bearer", "'run --api-key'"] {
+        let there = typed(&format!("srv {before} ${{K}} one"), Vec::new()).unwrap();
+        let becomes = |value: &str| NewServer::typed_over(&there, &format!("srv {before} {value}"), Vec::new()).unwrap().adds_a_key(&there);
+        assert!(becomes(if before == "-e" { "K=hunter2 one" } else { "hunter2 one" }), "{before}");
+        assert!(!becomes("'${K}' one"), "{before}");
+    }
 }

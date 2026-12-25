@@ -675,7 +675,7 @@ dependencies = [
 
 [[package]]
 name = "kael-catalog"
-version = "1.70.0"
+version = "1.71.0"
 dependencies = [
  "kael-shared",
  "serde_json",
@@ -683,14 +683,14 @@ dependencies = [
 
 [[package]]
 name = "kael-checks"
-version = "1.70.0"
+version = "1.71.0"
 dependencies = [
  "regex",
 ]
 
 [[package]]
 name = "kael-judgment"
-version = "1.70.0"
+version = "1.71.0"
 dependencies = [
  "anyhow",
  "image",
@@ -704,7 +704,7 @@ dependencies = [
 
 [[package]]
 name = "kael-shared"
-version = "1.70.0"
+version = "1.71.0"
 dependencies = [
  "libc",
  "regex",

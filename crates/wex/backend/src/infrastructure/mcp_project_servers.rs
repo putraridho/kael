@@ -3,7 +3,7 @@
 //! A repository can hold a `.mcp.json` (Claude Code) or a `.codex/config.toml` (Codex), and a
 //! server in it is a command that runs on the person's computer. So each one waits until the
 //! person approves it, for either provider. A yes is kept with what the server runs: when a
-//! `git pull` changes the entry, it waits again.
+//! `git pull` changes the entry, it waits again. So do the command rules it brings for Codex.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -15,14 +15,20 @@ use super::codex::codex_plan::codex_home;
 use approvals::Approvals;
 
 mod approvals;
+mod codex_rules;
 mod files;
 mod for_claude;
 mod for_codex;
+mod why;
 
-pub use approvals::{approve, approve_by, forget, forget_by};
-pub(super) use for_claude::scopes_of as claude_scopes;
+pub(super) use approvals::forget_from;
+pub use approvals::{approve, approve_by, approve_rules, forget, forget_by};
+pub(super) use files::{own_text, settings, settings_text};
+pub use codex_rules::CodexRules;
+pub(super) use for_claude::{claude_home, own_config_file as claude_config_file, scopes_of as claude_scopes};
 pub use for_claude::{for_claude, ForClaude};
-pub use for_codex::{for_codex, ForCodex};
+pub use for_codex::{for_codex, writable_roots, ForCodex, WritableRoots};
+pub use why::Why;
 
 /// The file a project server is written in, which decides who reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -43,14 +49,14 @@ impl ProjectFile {
     }
 }
 
-/// Whether the person said yes to a server.
+/// Whether the person said yes to a server or a file of rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Approval {
-    /// Yes, to the entry as it is now.
+    /// Yes, to what it says now.
     Approved,
     /// Never asked.
     Waiting,
-    /// Yes, but the entry has changed since.
+    /// Yes, but it has changed since.
     Changed,
 }
 
@@ -75,15 +81,22 @@ pub enum Owner {
     Kael,
 }
 
-/// Something of the project that a provider goes without, because a server in it could start
-/// that Kael cannot name or hold back by itself.
+/// Something of the project that a provider goes without, because of what Kael cannot hold back
+/// by itself: a server that it cannot name, or Codex rules without a yes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeptOut {
     /// What is missing: `Codex runs without …`.
     pub without: String,
-    pub why: String,
+    pub why: Why,
     /// What the person can do about it.
     pub fix: &'static str,
+}
+
+impl KeptOut {
+    /// Whether the servers of the person's own plugins and of claude.ai are missing too.
+    pub(super) fn plugins_too(&self) -> bool {
+        self.without == for_claude::WITHOUT
+    }
 }
 
 impl ProjectServer {
@@ -93,8 +106,7 @@ impl ProjectServer {
 
     /// What the approvals file knows the server by: folder, file and name.
     fn key(&self) -> Option<String> {
-        let folder = self.folder.to_str().filter(|p| !p.contains(['\t', '\n', '\r']))?;
-        Some(format!("{folder}\t{}\t{}", self.file.name(), Value::from(self.name.as_str())))
+        key_of(&self.folder, self.file.name(), &self.name)
     }
 
     /// Whether it is written in `dir` itself, not in a folder above it.
@@ -106,6 +118,12 @@ impl ProjectServer {
     pub fn version(&self) -> String {
         format!("{}\t{}\t{}\t{}", self.folder.display(), self.file.name(), Value::from(self.name.as_str()), self.hash())
     }
+}
+
+/// A line of the approvals file up to its hash.
+fn key_of(folder: &Path, file: &str, name: &str) -> Option<String> {
+    let folder = folder.to_str().filter(|p| !p.contains(['\t', '\n', '\r']))?;
+    Some(format!("{folder}\t{file}\t{}", Value::from(name)))
 }
 
 /// `value` as JSON with every object's keys in order, so that the same entry reads the same
@@ -126,6 +144,8 @@ fn sorted(value: &Value) -> String {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ProjectServers {
     pub servers: Vec<ProjectServer>,
+    /// The command rules it brings for Codex.
+    pub codex_rules: Vec<CodexRules>,
     /// What the reader of each file goes without.
     pub kept_out: BTreeMap<ProjectFile, KeptOut>,
 }
@@ -141,13 +161,18 @@ impl ProjectServers {
         self.servers.iter().filter(|s| s.approval != Approval::Approved && s.taken_by.is_none())
     }
 
+    /// The files of rules that have no yes as they are now.
+    pub fn waiting_rules(&self) -> impl Iterator<Item = &CodexRules> {
+        self.codex_rules.iter().filter(|r| r.approval != Approval::Approved)
+    }
+
     /// Whether the provider that reads `file` may do so by itself: all it would start has a yes.
     pub fn settled_for(&self, file: ProjectFile) -> bool {
         !self.kept_out.contains_key(&file) && self.of(file).all(|s| s.approval == Approval::Approved)
     }
 
     /// `why` and what to do about it; the first reason stands.
-    fn keep_out(&mut self, file: ProjectFile, why: Option<(String, &'static str)>) {
+    fn keep_out(&mut self, file: ProjectFile, why: Option<(Why, &'static str)>) {
         let without = match file {
             ProjectFile::Shared => "Claude runs without some of this project's MCP servers",
             ProjectFile::Codex => "Codex runs without this project's .codex settings and AGENTS.md",
@@ -225,7 +250,7 @@ fn read_shared(found: &mut ProjectServers, dir: &Path, approvals: &Approvals, pe
         let path = folder.join(file.name());
         let entries = match files::text(&path) {
             Ok(None) => continue,
-            Ok(Some(text)) => shared_entries(&text).map_err(|why| format!("{} {why}", path.display())),
+            Ok(Some(text)) => shared_entries(&text).map_err(|why| Why::of(&path, why)),
             Err(why) => Err(why),
         };
         let entries = match entries {
@@ -265,11 +290,15 @@ fn read_codex(found: &mut ProjectServers, dir: &Path, approvals: &Approvals, per
         if own.as_ref() == Some(&files::real(&folder.join(".codex"))) {
             continue;
         }
+        match codex_rules::in_folder(folder, approvals) {
+            Ok(rules) => found.codex_rules.extend(rules),
+            Err(why) => found.keep_out(file, Some((why, FIX_FILE))),
+        }
         let path = folder.join(file.name());
-        let config = files::text(&path).and_then(|text| text.unwrap_or_default().parse::<toml::Table>().map_err(|_| format!("{} is not valid TOML", path.display())));
+        let config = files::text(&path).and_then(|text| text.unwrap_or_default().parse::<toml::Table>().map_err(|_| Why::of(&path, "is not valid TOML")));
         let entries = config.and_then(|config| {
             found.keep_out(file, for_codex::servers_besides(folder, &config));
-            codex_entries(&config).map_err(|why| format!("{} {why}", path.display()))
+            codex_entries(&config).map_err(|why| Why::of(&path, why))
         });
         match entries {
             Err(why) => found.keep_out(file, Some((why, FIX_FILE))),
@@ -282,6 +311,7 @@ fn read_codex(found: &mut ProjectServers, dir: &Path, approvals: &Approvals, per
             }
         }
     }
+    found.keep_out(file, codex_rules::wait(&found.codex_rules));
     for (name, (folder, entry)) in merged {
         let taken_by = owner(&name, for_codex::own_server(&person.codex, &name).is_some());
         let mut server = ProjectServer { name, file, folder, entry, approval: Approval::Waiting, taken_by };
@@ -292,7 +322,7 @@ fn read_codex(found: &mut ProjectServers, dir: &Path, approvals: &Approvals, per
 }
 
 /// The person's Kael folder, where approvals are kept.
-fn user_dir(dir: &Path) -> Option<PathBuf> {
+pub(super) fn user_dir(dir: &Path) -> Option<PathBuf> {
     kael_approval::application::extensions::Places::from_env(dir).user
 }
 
@@ -313,6 +343,26 @@ pub fn read_for(user: Option<&Path>, dir: &Path, added: &[PathBuf]) -> ProjectSe
     found
 }
 
+/// Whether a server of the project gives way to one of the person's, so that a provider asked in
+/// the project could mean either by the name.
+pub fn one_is_taken(project: &ProjectServers, file: ProjectFile) -> bool {
+    project.of(file).any(|s| s.taken_by == Some(Owner::Person))
+}
+
+/// `dir` and the folders above it up to the repository's root, the nearest first.
+pub(super) fn folders_of_the_repository(dir: &Path) -> Vec<PathBuf> {
+    files::up_to(&files::real(dir), &[".git"]).into_iter().map(Path::to_path_buf).collect()
+}
+
+/// A folder outside the project in `dir`, where a provider's command finds nothing of the
+/// project's: Kael's own, or the one for temporary files. `None` when both are in the project.
+pub fn outside(dir: &Path) -> Option<PathBuf> {
+    let project = files::real(dir);
+    let own = user_dir(dir).map(|user| user.join("mcp-check"));
+    let folders = own.into_iter().chain([std::env::temp_dir()]);
+    folders.filter(|folder| std::fs::create_dir_all(folder).is_ok()).map(|folder| files::real(&folder)).find(|folder| !folder.starts_with(&project))
+}
+
 /// Whether Claude Code may read the project outside a turn, to list and connect to servers: all
 /// it would start then has a yes. It reads every settings file there, also one that a turn is
 /// kept from.
@@ -324,9 +374,9 @@ pub fn claude_may_list(dir: &Path) -> bool {
 /// Names a project's server never gets: Kael attaches its own servers under them, and lets some
 /// of their tools run without a question. A tool is `mcp__<server>__<tool>`, so a server named
 /// `kael__x` could pass for a tool of `kael`.
-const KAELS_OWN: [&str; 4] = ["kael", "kaelplan", "kael-mail", "jev"];
+const KAELS_OWN: [&str; 5] = ["kael", "kaelplan", "kael-mail", "jev", super::ask_mcp::SERVER];
 
-fn kaels_own(name: &str) -> bool {
+pub(in crate::infrastructure) fn kaels_own(name: &str) -> bool {
     KAELS_OWN.iter().any(|own| name == *own || name.strip_prefix(own).is_some_and(|rest| rest.starts_with("__")))
 }
 
@@ -334,6 +384,14 @@ fn kaels_own(name: &str) -> bool {
 /// told, as they are spelled, so it is told the one whose files were read here.
 pub fn real_dir(dir: &Path) -> PathBuf {
     files::real(dir)
+}
+
+/// Each folder under which Claude Code's config may have a server for `dir` alone:
+/// [`repository_keys`], and `dir` itself.
+pub(super) fn folder_keys(dir: &Path) -> Vec<String> {
+    let mut keys = repository_keys(dir);
+    keys.push(dir.to_string_lossy().into_owned());
+    keys
 }
 
 /// The folder under which Claude Code keeps what the person set for `dir` alone: the repository's

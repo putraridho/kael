@@ -192,7 +192,7 @@ impl Repl {
         }
     }
 
-    /// Keep an on/off setting the person just chose (`/orchestrate`, `/provider`).
+    /// Keep an on/off setting the person just chose (`/agents`, `/provider`).
     pub(in crate::repl) fn remember_flag(&self, flag: crate::app::preferences::Flag, on: bool, what: &str) {
         self.remember_pref(what, |dir| crate::app::preferences::save_flag(dir, flag, on));
     }
@@ -240,17 +240,33 @@ impl Repl {
         log::now_ms()
     }
 
-    /// `/worker [id]` as text: the worker's logged steps, the newest worker's when no id is
-    /// given.
-    fn worker_text(&self, id: Option<&str>, style: Style) -> String {
+    /// `/agents` as text: this conversation's workers, its earlier work and the switch.
+    fn agents_text(&self, style: Style) -> String {
+        let conversation = self.engine.conversation_key();
+        let dir = self.engine.dir();
+        let (workers, _) = crate::app::frontend_loop::status::worker_chips(self.state_dir.as_deref(), dir, conversation.as_deref(), None, None);
+        let earlier = crate::app::frontend_loop::agents::earlier(dir, conversation.as_deref());
+        crate::views::agent_view::agents_text(&workers, &earlier, self.engine.orchestrate(), self.console.width(), style)
+    }
+
+    /// When this session starts workers by itself.
+    pub(crate) fn team_rule(&self) -> crate::views::agent_view::TeamRule {
+        use kael_catalog::domain::model_table::{models, Tier};
+        let gate = self.engine.gate();
+        let usable = self.engine.runtime.usable(self.now());
+        let planner = models().iter().find(|m| m.tier == Tier::Top && usable.contains(m)).map(|m| m.id.to_string());
+        crate::views::agent_view::TeamRule { cutoff: gate.cutoff, top_only: gate.require_top, planner }
+    }
+
+    /// `/agents <worker>` as text: the worker's logged steps.
+    fn worker_text(&self, name: &str, style: Style) -> String {
         let Some(state) = log::state_dir() else { return "no state directory: workers keep no log".to_string() };
-        let newest = || self.stored_workers().into_iter().max_by_key(|w| w.created_ms).map(|w| w.id);
-        let Some(id) = id.map(|id| self.worker_called(id)).or_else(newest) else { return "no worker to show: none is open".to_string() };
+        let id = self.worker_called(name);
         if !self.is_conversation_worker(&id) {
-            return format!("no worker {id} in this conversation: /agents lists its workers");
+            return format!("no worker {name} in this conversation: /agents lists its workers");
         }
         let steps = kael_orchestration::infrastructure::worker_file::worker_steps(&state, &id);
-        crate::views::frontend_view::worker_log_text(&id, &steps, self.console.width(), style)
+        crate::views::frontend_view::worker_log_text(name, &steps, self.console.width(), style)
     }
 
     /// The id of the newest worker whose short name (`w1`) `name` is, an open one before one whose
@@ -274,13 +290,10 @@ impl Repl {
         logged.into_iter().filter(|d| d.conversation.as_deref() == Some(conversation.as_str())).filter_map(|d| d.worker_id).collect()
     }
 
-    /// This conversation's open workers in this project, oldest first, and the ids of the
-    /// running ones whose question waits for the person.
-    fn open_workers(&self) -> (Vec<kael_orchestration::infrastructure::worker_file::OpenWorker>, Vec<String>) {
-        let (Some(state), Some(conversation)) = (log::state_dir(), self.engine.conversation_key()) else { return (Vec::new(), Vec::new()) };
-        let open = kael_orchestration::infrastructure::worker_file::open_workers(&state, self.engine.dir(), &conversation);
-        let asking = open.iter().filter(|w| w.state.live() && kael_orchestration::infrastructure::worker_pilot_file::question(&state, &w.worker_id).is_some()).map(|w| w.worker_id.clone()).collect();
-        (open, asking)
+    /// This conversation's open workers in this project, oldest first.
+    fn open_workers(&self) -> Vec<kael_orchestration::infrastructure::worker_file::OpenWorker> {
+        let (Some(state), Some(conversation)) = (log::state_dir(), self.engine.conversation_key()) else { return Vec::new() };
+        kael_orchestration::infrastructure::worker_file::open_workers(&state, self.engine.dir(), &conversation)
     }
 
     /// This conversation's worker records on disk: none without a state directory or before

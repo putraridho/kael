@@ -27,6 +27,19 @@ pub(super) fn providers(eng: &engine::Engine) -> Vec<Provider> {
         .collect()
 }
 
+/// Whether the program that `r` is about isn't on this computer.
+fn is_missing(r: &engine::ProviderReadiness) -> bool {
+    !r.ready && ["PATH", "no installed"].iter().any(|word| r.detail.contains(word))
+}
+
+/// Whether none of the AIs that read the settings of `program` is on this computer, as far as `eng`
+/// knows by now.
+pub(super) fn nobody_reads(eng: &engine::Engine, program: engine::workspace::McpProvider) -> bool {
+    let readers = engine::workspace::mcp_readers(program);
+    let known: Vec<_> = engine::provider_readiness(eng).into_iter().filter(|r| readers.contains(&r.provider)).collect();
+    !known.is_empty() && known.iter().all(is_missing)
+}
+
 /// How long after the very moment an AI hit its limit the engine tries it again, when the AI didn't
 /// say when that is over. What one does say is mostly in whole seconds, or further off.
 const GUESS_MS: u64 = 60 * 60 * 1000;
@@ -36,7 +49,7 @@ const GUESS_MS: u64 = 60 * 60 * 1000;
 fn provider(r: engine::ProviderReadiness, left_ms: Option<u64>, why_not: Option<String>, now_ms: u64) -> Provider {
     let id = r.provider.to_string();
     // One that isn't there at all has nothing to sign in to yet.
-    let missing = ["PATH", "no installed"].iter().any(|word| r.detail.contains(word));
+    let missing = is_missing(&r);
     let sign_in = engine::login_command(r.provider).filter(|_| !r.ready && !missing);
     let why_not = why_not.filter(|_| r.ready).map(|why| reason(&why));
     let back_ms = left_ms.map(|left| now_ms.saturating_add(left));
@@ -44,7 +57,7 @@ fn provider(r: engine::ProviderReadiness, left_ms: Option<u64>, why_not: Option<
     Provider {
         name: provider_name(&id),
         ready: r.ready && why_not.is_none(),
-        detail: match missing && !r.ready {
+        detail: match missing {
             // Some work by way of Claude Code, and are never installed themselves.
             true if r.detail.starts_with("needs ") => "needs Claude Code installed on this computer".to_owned(),
             true => "not installed on this computer".to_owned(),
@@ -116,6 +129,23 @@ pub(super) fn in_the_window(message: &str) -> String {
         said.replace_range(from..to, "");
     }
     said
+}
+
+/// What the engine says in a running turn that only helps in the terminal, and what helps here.
+const HERE: [(&str, &str); 7] = [
+    (" /thinking off stops asking.", " To stop asking, turn off \u{201c}Show the model's reasoning\u{201d} in the \u{2026} menu."),
+    ("; review with /hooks and run /hooks trust again", ". In the terminal, `/hooks` shows them, and `/hooks trust` says yes to them again"),
+    (" (/settings grilling)", ""),
+    (", /providers shows why", ""),
+    (", then /providers refresh", ""),
+    (". Then run /providers refresh", ""),
+    (", /providers refresh tries it now", ""),
+];
+
+/// `note`, which the engine writes for the terminal, as it is of use here. It can name a command of
+/// the AI's, so only the engine's own words are touched.
+pub(super) fn said_here(note: &str) -> String {
+    HERE.iter().fold(note.to_owned(), |note, (there, here)| note.replace(there, here))
 }
 
 /// How far the clause at the start of `rest` goes: to the end of its sentence, to the next one
@@ -382,6 +412,24 @@ mod tests {
         for (message, shown) in said {
             assert_eq!(in_the_window(message), shown);
         }
+    }
+
+    #[test]
+    fn a_note_of_the_engine_says_what_helps_here() {
+        let engine = [
+            include_str!("../../../../../crates/wex/backend/src/infrastructure/codex/codex_cli/app_server.rs"),
+            include_str!("../../../../../crates/common/approval/src/application/extension_hooks.rs"),
+            include_str!("../../../../../crates/common/turn/src/domain/team_choice.rs"),
+            include_str!("../../../../../crates/common/turn/src/application/engine/scout.rs"),
+            include_str!("../../../../../crates/quas/providers/src/application/provider_registry/react.rs"),
+            include_str!("../../../../../crates/quas/providers/src/application/provider_registry/health.rs"),
+        ];
+        for (there, here) in HERE {
+            assert!(engine.iter().any(|source| source.contains(there.trim_start_matches([',', ' ']))), "the engine no longer says {there:?}");
+            assert_eq!(said_here(&format!("Before{there}")), format!("Before{here}"));
+        }
+        let ran = "\u{2713} auto-allowed grep -r /settings; review with /model auto (/hooks), /providers";
+        assert_eq!(said_here(ran), ran, "a command stays as it ran");
     }
 
     #[test]

@@ -511,6 +511,21 @@ async fn a_named_mcp_server_prefers_the_providers_configured_with_it() {
 }
 
 #[tokio::test]
+async fn a_grok_that_asks_nobody_is_not_picked_for_its_mcp_server() {
+    for (asks, picked) in [(true, true), (false, false)] {
+        let mut r = rig(&[Claude, Grok]);
+        r.engine.mcp_discovery = linear_on(vec![Grok]).into();
+        let (scripts, started, attached, clock, ms) = (r.scripts.clone(), r.started.clone(), r.attached.clone(), r.clock.clone(), r.attempt_ms.clone());
+        r.engine = r.engine.with_backend_factory(Box::new(move |p| {
+            let cli = fake_cli(p, scripts.lock().unwrap()[&p], &started, &attached, &clock, &ms, Usage::default());
+            Box::new(if asks { cli.asking() } else { cli })
+        }));
+        let report = r.turn("Use Linear to find my issues", want(TaskType::Feature)).await;
+        assert_eq!(report.provider == Some(Grok), picked, "{asks}: {}", report.message);
+    }
+}
+
+#[tokio::test]
 async fn a_named_mcp_server_no_available_provider_has_still_runs() {
     let mut r = rig(&[Claude, Gemini]);
     r.engine.mcp_discovery = linear_on(vec![Codex]).into();

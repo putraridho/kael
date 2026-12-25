@@ -171,7 +171,7 @@ struct Inner {
     /// Messages the turn has written to the CLI and the CLI has not reported taking yet
     /// ([`Event::Steered`]): too late to take back.
     offered: Vec<String>,
-    /// Whether the model's whole reasoning is printed. `/thinking` sets it; the
+    /// Whether the model's reasoning is printed. `/thinking` sets it; the
     /// `JEV_SHOW_THINKING` environment variable seeds it.
     show_thinking: bool,
     /// With a front: the thoughts of this turn the chat left out, for the closing row.

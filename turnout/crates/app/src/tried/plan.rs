@@ -42,6 +42,13 @@ fn a_moment_later(w: &Tried) -> Result<()> {
     w.look(|w, _, _| w.plan_presses.moved_ms = 0)
 }
 
+/// The AI's change moved the rows, and however long the test takes, that was just now.
+fn moved_just_now(w: &Tried) -> Result<()> {
+    let moved = w.look(|w, _, _| std::mem::replace(&mut w.plan_presses.moved_ms, u64::MAX))?;
+    assert!(moved > 0, "nothing moved");
+    Ok(())
+}
+
 /// The changes to its plan the `n`th engine was asked for.
 fn changes(w: &Tried, n: usize) -> Vec<PlanChange> {
     let engines = w.engines.borrow();
@@ -225,6 +232,7 @@ fn a_press_just_after_the_ai_moved_the_rows_does_not_count() -> Result<()> {
     let mut plan = three();
     plan.steps.push(step(4, "say so", StepState::Todo));
     w.says(n, Update::Plan(plan));
+    moved_just_now(&w)?;
     w.click(at);
     assert!(changes(&w, n).is_empty());
     a_moment_later(&w)?;
@@ -300,11 +308,12 @@ fn a_change_of_ones_own_does_not_make_the_ais_next_one_count_as_it() -> Result<(
     let (w, n) = planned()?;
     // Nothing comes of it: the first step has nowhere to go.
     w.look(|w, _, cx| w.change_plan(PlanChange::Move { id: 1, up: true }, cx))?;
-    std::thread::sleep(std::time::Duration::from_millis(450));
+    w.look(|w, _, _| w.plan_presses.own_ms -= 1_000)?;
     let at = on(&w, 1, 50.0)?;
     let mut plan = three();
     plan.steps.insert(0, step(4, "ask first", StepState::Todo));
     w.says(n, Update::Plan(plan));
+    moved_just_now(&w)?;
     w.click(at);
     assert_eq!(changes(&w, n).len(), 1, "the press was meant for another row");
     Ok(())

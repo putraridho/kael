@@ -12,7 +12,8 @@ installers for you.
 2. The version is bumped in `Cargo.toml` (`[package]` and `[workspace.package]`), with
    `Cargo.lock` committed with it, and `xtask/Cargo.lock` too: it pins the engine crates xtask
    uses, and `cargo xtask` runs `--locked`, so CI fails until it is refreshed with
-   `cargo metadata --manifest-path xtask/Cargo.toml --format-version 1 > /dev/null`.
+   `cargo metadata --manifest-path xtask/Cargo.toml --format-version 1 > /dev/null`. The same goes
+   for `turnout/Cargo.lock`, with `turnout/Cargo.toml`.
 3. `## Unreleased` in `CHANGELOG.md` is moved under the new version, per
    `docs/changelog-guide.md`. The release is its own pull request (`release/X.Y.Z`).
 4. Run the workflow with **dry run** ticked first, on `main`: it is the first macOS and Windows

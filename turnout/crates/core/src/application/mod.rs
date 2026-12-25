@@ -2,7 +2,7 @@
 //! engine itself: it sends [`Command`]s through an [`EnginePort`] and folds the [`Update`]s it
 //! receives into its [`Session`](crate::domain::session::Session).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::domain::allowed::{Group, What};
 use crate::domain::asks::{Approval, ApprovalAnswer, Questions, Reply};
@@ -24,7 +24,7 @@ pub struct Steer {
     pub pick: Pick,
     pub effort: Effort,
     pub orchestrate: bool,
-    /// Show the model's reasoning; kept as jev-code's `/thinking`.
+    /// Ask the model for its reasoning, and show it; kept as jev-code's `/thinking`.
     pub reasoning: bool,
     /// How the turn's changes are checked; kept as jev-code's `/verify`.
     pub check: Check,
@@ -380,17 +380,19 @@ pub trait AllowedPort {
     /// A place with nothing kept is left out.
     fn always_allowed(&self, folder: &str, others: &[String]) -> Vec<Group>;
 
-    /// Takes `what`, kept for `folder`, back. One that is gone already is no failure.
+    /// Takes `what`, kept for `folder`, back, and says which folder that was, when it was one that is
+    /// there. One that is gone already is no failure.
     ///
     /// # Errors
     /// Why it is still allowed, in words.
-    fn take_back(&self, folder: &str, what: &What) -> Result<(), String>;
+    fn take_back(&self, folder: &str, what: &What) -> Result<Option<PathBuf>, String>;
 
-    /// Allows `what` for `folder` again, after [`Self::take_back`].
+    /// Allows `what` for `folder` again, after [`Self::take_back`] said that it `was` this folder.
+    /// The path of another one by now is refused.
     ///
     /// # Errors
     /// Why it isn't, in words.
-    fn allow_again(&self, folder: &str, what: &What) -> Result<(), String>;
+    fn allow_again(&self, folder: &str, what: &What, was: Option<&Path>) -> Result<(), String>;
 
     /// Lets the AI work in `dir` too when it works in `folder`. One that is there already is no
     /// failure.

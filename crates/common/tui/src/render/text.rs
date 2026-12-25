@@ -91,6 +91,21 @@ pub fn worker_names<'a>(ids: impl Iterator<Item = &'a str> + Clone) -> Vec<Strin
     ids.zip(&shorts).map(|(id, short)| if shorts.iter().filter(|s| *s == short).count() > 1 { id.to_string() } else { short.clone() }).collect()
 }
 
+/// What to call the `past` workers under the `open` ones, newest first: the short id, unless an
+/// open or a newer worker has it.
+pub fn past_names<'a>(open: &[&str], past: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut taken: Vec<String> = open.iter().map(|id| short_worker_id(id)).collect();
+    past.map(|id| {
+        let short = short_worker_id(id);
+        if taken.contains(&short) {
+            return id.to_string();
+        }
+        taken.push(short.clone());
+        short
+    })
+    .collect()
+}
+
 /// A count with thousands set apart: `41203` → `41,203`.
 pub fn grouped(n: u64) -> String {
     let digits = n.to_string();

@@ -40,6 +40,14 @@ impl App {
                     }
                 } else if let Some(sheet) = self.sheet.as_mut() {
                     sheet.scroll_by(-by);
+                } else if self.agents_have_keys() {
+                    if self.screen_panes.len() > 1 && sel::pane_at(&self.screen_panes, cell).as_ref() == self.screen_panes.get(1) {
+                        self.agents_scroll(by);
+                    } else {
+                        let code = if by > 0 { KeyCode::Up } else { KeyCode::Down };
+                        self.agent_view_key(&KeyEvent::new(code, KeyModifiers::NONE), now);
+                    }
+                } else if self.scroll_question(-by) {
                 } else if let Some(view) = self.worker_view.as_mut() {
                     view.scroll = if by > 0 { view.scroll.saturating_add(by as usize) } else { view.scroll.saturating_sub(by.unsigned_abs()) };
                 } else {
@@ -89,6 +97,13 @@ impl App {
     /// A click: a worker's id opens its view, a link opens in the browser.
     fn click(&mut self, (r, c): (usize, usize)) -> Vec<Action> {
         let Some(row) = self.screen_rows.get(r) else { return Vec::new() };
+        if self.agents_have_keys() {
+            let list = self.screen_panes.first().copied();
+            if list.is_some_and(|p| (p.top..p.bottom).contains(&r) && c < p.right) {
+                let line = sel::text_between(row, 0, list.map_or(usize::MAX, |p| p.right));
+                return self.agents_click(&line);
+            }
+        }
         let word = sel::word_text(row, c);
         let named = word.and_then(|w| self.worker_named(&w)).or_else(|| self.worker_row_at((r, c)));
         if let Some(id) = named {
@@ -109,9 +124,12 @@ impl App {
     /// A key while a worker is watched: Esc goes back to the chat, ← and → (on an empty box)
     /// go to the worker before or after it (← from the first goes back to the chat), the other
     /// arrows and pages scroll its steps. `None` lets the key through to the box.
-    pub(super) fn worker_view_key(&mut self, k: &KeyEvent) -> Option<Vec<Action>> {
+    pub(super) fn worker_view_key(&mut self, k: &KeyEvent, now: Instant) -> Option<Vec<Action>> {
         let page = self.pane_rows.max(2) - 1;
         let at = self.worker_view.as_ref().map(|v| self.workers.iter().position(|w| w.id == v.id))?;
+        if self.answers_twice(k, now) {
+            return Some(Vec::new());
+        }
         let switch = self.editor.is_empty() && k.modifiers.is_empty();
         match (k.code, at) {
             (KeyCode::Left, Some(i)) if switch => match i.checked_sub(1) {
@@ -126,17 +144,34 @@ impl App {
                 self.open_worker(&id);
             }
             _ => {
-                let view = self.worker_view.as_mut()?;
-                if let (Some(q), KeyCode::Char(c @ ('y' | 'n' | 'Y' | 'N'))) = (&view.question, k.code) {
+                let asks = self.worker_view.as_ref().filter(|v| v.question.is_some()).map(|v| v.id.clone());
+                if let (Some(worker), KeyCode::Char(c @ ('y' | 'n' | 'Y' | 'N'))) = (asks, k.code) {
                     if self.editor.is_empty() && (k.modifiers - KeyModifiers::SHIFT).is_empty() {
-                        let number = q.number;
-                        let message = PilotMessage::Answer { question: number, allow: c.eq_ignore_ascii_case(&'y') };
-                        let worker = view.id.clone();
-                        view.question = None;
-                        view.answered = Some(number);
+                        let Some(q) = self.answerable(&worker, now) else { return Some(Vec::new()) };
+                        let allow = c.eq_ignore_ascii_case(&'y');
+                        if allow && self.question_room.cut && !self.asking_worker.as_ref().is_some_and(|a| a.read) {
+                            self.notice = Some(("read all of it first: ↓ or page down to its end".into(), now));
+                            return Some(Vec::new());
+                        }
+                        let message = PilotMessage::Answer { question: q.number, allow };
+                        self.worker_view.as_mut()?.question = None;
+                        (self.asking_worker, self.worker_answered) = (None, Some(now));
+                        self.agent_answered.insert(worker.clone(), q);
                         return Some(vec![Action::Pilot { worker, message }]);
                     }
                 }
+                let shown = self.question_room.page.max(1) as isize;
+                let by = match k.code {
+                    KeyCode::Up => -1,
+                    KeyCode::Down => 1,
+                    KeyCode::PageUp => -shown,
+                    KeyCode::PageDown => shown,
+                    _ => 0,
+                };
+                if by != 0 && self.scroll_question(by) {
+                    return Some(Vec::new());
+                }
+                let view = self.worker_view.as_mut()?;
                 match k.code {
                     KeyCode::Esc => self.leave_worker_view(),
                     KeyCode::Up => view.scroll += 1,
@@ -151,36 +186,31 @@ impl App {
         Some(Vec::new())
     }
 
-    /// `/worker [id]` on the full screen: watch that worker, or the first one waiting on the
-    /// person ([`App::needs_you`]), else the newest running one, else the newest. The text is the whole line typed;
-    /// `None` when it is not this command.
-    pub(super) fn worker_command(&mut self, line: &str) -> Option<Vec<Action>> {
-        let mut words = line.split_whitespace();
-        if words.next() != Some("/worker") || !self.fullscreen {
-            return None;
+    /// Ctrl-T: watch the first worker that waits on the person ([`App::needs_you`]), else the
+    /// newest running one, else the newest.
+    pub(super) fn watch_next_worker(&mut self) {
+        let first = self.needs_you().first().map(|n| n.worker()).or_else(|| self.workers.iter().rev().find(|x| x.running)).or_else(|| self.workers.last()).map(|x| x.id.clone());
+        match first {
+            Some(id) => self.open_worker(&id),
+            None => self.notice = Some(("no worker to watch: this conversation has none open".to_string(), Instant::now())),
         }
-        let wanted = words.next();
-        let id = match wanted {
-            Some(w) => match self.workers_named(w).as_slice() {
-                [one] => Some(one.clone()),
-                [] => None,
-                many => {
-                    self.notice = Some((format!("{w} names {} workers here: /agents tells them apart", many.len()), Instant::now()));
-                    return Some(Vec::new());
-                }
-            },
-            None => self.needs_you().first().map(|n| n.worker()).or_else(|| self.workers.iter().rev().find(|x| x.running)).or_else(|| self.workers.last()).map(|x| x.id.clone()),
-        };
-        match (id, wanted) {
-            (Some(id), _) => self.open_worker(&id),
-            (None, Some(w)) => self.notice = Some((format!("no worker {w} in this conversation: /agents lists its workers"), Instant::now())),
-            (None, None) => self.notice = Some(("no worker to watch: this conversation has none open".to_string(), Instant::now())),
-        }
-        Some(Vec::new())
     }
 
-    /// This conversation's workers that `w` names: the one whose whole id it is, else every
-    /// one whose short id (`w3`) or number (`3`) it is.
+    /// `/agents <worker>` on the full screen: watch the worker that `name` names.
+    pub(super) fn open_named_worker(&mut self, name: &str) {
+        match self.workers_named(name).as_slice() {
+            [one] => {
+                let id = one.clone();
+                self.agent_view = None;
+                self.open_worker(&id);
+            }
+            [] => self.notice = Some((format!("no worker {name} in this conversation: /agents lists its workers"), Instant::now())),
+            many => self.notice = Some((format!("{name} names {} workers here: {}. Type the whole name", many.len(), many.join(", ")), Instant::now())),
+        }
+    }
+
+    /// This conversation's workers that `w` names: the one whose whole id it is, else the open one
+    /// with that short id (`w3`) or number (`3`), else every one that is over with it.
     fn workers_named(&self, w: &str) -> Vec<String> {
         let known = self
             .workers
@@ -191,8 +221,13 @@ impl App {
         if let Some(whole) = known.clone().find(|x| *x == w) {
             return vec![whole.to_string()];
         }
+        let short = |x: &str| short_worker_id(x) == w || x.ends_with(&format!("-{w}"));
+        let open: Vec<String> = self.workers.iter().filter(|x| short(&x.id)).map(|x| x.id.clone()).collect();
+        if !open.is_empty() {
+            return open;
+        }
         let mut found: Vec<String> = Vec::new();
-        for id in known.filter(|x| short_worker_id(x) == w || x.ends_with(&format!("-{w}"))) {
+        for id in known.filter(|x| short(x)) {
             if !found.iter().any(|f| f == id) {
                 found.push(id.to_string());
             }
@@ -205,7 +240,7 @@ impl App {
     /// closes the view and runs where its answer shows; `None` when this is not for the worker.
     pub(super) fn pilot_command(&mut self, text: &str) -> Option<Vec<Action>> {
         let view = self.worker_view.as_ref()?;
-        let short = short_worker_id(&view.id);
+        let short = self.worker_name(&view.id);
         let (head, rest) = text.split_once(char::is_whitespace).map_or((text, ""), |(h, r)| (h, r.trim()));
         if text.len() > MAX_MESSAGE_BYTES {
             self.editor.set(text);
@@ -230,6 +265,7 @@ impl App {
                 }
                 _ => {
                     self.worker_view = None;
+                    self.agent_view = None;
                     return None;
                 }
             },
@@ -261,13 +297,18 @@ impl App {
         Some(messages.into_iter().map(|message| Action::Pilot { worker: worker.clone(), message }).collect())
     }
 
-    /// Watch worker `id` in the chat pane's place.
+    /// Watch worker `id` in the chat pane's place. What the list just showed of it stands until it is
+    /// read again, so a y right after still meets its question and not the box.
     pub fn open_worker(&mut self, id: &str) {
         self.selection = None;
+        self.asking_worker = None;
         self.away_seen.insert(id.to_string());
         if let Some(w) = self.workers.iter_mut().find(|w| w.id == id) {
             w.away = None;
         }
-        self.worker_view = Some(WorkerView { id: id.to_string(), steps: Vec::new(), scroll: 0, question: None, answered: None, stop_asked: None });
+        let shown = self.agent_view.as_ref().and_then(|v| v.peek.as_ref()).filter(|p| p.id == id);
+        let (steps, question) = shown.map(|p| (p.steps.clone(), p.question.clone())).unwrap_or_default();
+        let question = question.filter(|q| self.agent_answered.get(id) != Some(q));
+        self.worker_view = Some(WorkerView { id: id.to_string(), steps, scroll: 0, question, stop_asked: None });
     }
 }

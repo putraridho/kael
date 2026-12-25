@@ -7,6 +7,9 @@ inputs:
   workspaces:
     description: The Cargo workspaces whose target folders the cache keeps (Swatinem/rust-cache's `workspaces`)
     default: ". -> target"
+  save-if:
+    description: Whether to save the cache ('auto' saves on push/schedule, 'true' always saves, 'false' never saves)
+    default: "auto"
 runs:
   using: composite
   steps:
@@ -23,7 +26,7 @@ runs:
       with:
         key: ${{ inputs.key }}
         workspaces: ${{ inputs.workspaces }}
-        save-if: ${{ github.event_name == 'push' || github.event_name == 'schedule' }}
+        save-if: ${{ inputs.save-if == 'auto' && (github.event_name == 'push' || github.event_name == 'schedule') || inputs.save-if == 'true' }}
     # mold links several times faster than the default linker.
     - uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
     # scripts/check.sh runs the tests with nextest when it is installed: every test binary at once.

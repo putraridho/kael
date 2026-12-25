@@ -3,10 +3,13 @@
 //! unit test. The names come from the one command table in [`crate::render`], which also
 //! drives `/help` and Tab completion.
 
+pub mod mcp_add;
 pub mod retired;
 pub mod typo;
 pub mod while_working;
 
+pub use mcp_add::McpAddLine;
+use kael_backend::infrastructure::mcp_list::{Place, Provider};
 use typo::closest_command;
 use crate::permissions_command;
 use crate::repl::guard_commands::GuardCmd;
@@ -24,12 +27,15 @@ pub enum McpCmd {
     Browse,
     /// `/mcp list`: the plain table.
     List,
-    /// `/mcp login <server>`.
-    Login(String),
-    /// `/mcp add`: the form on the full screen; with a name and a URL or a command after it, or
-    /// what a README says to paste, it adds that straight away anywhere.
-    Add(Option<String>),
-    /// `/mcp remove <server> [place]`: without a place, only a server configured in one.
+    /// `/mcp login <server> [provider]`: without one, the first that can sign in to it.
+    Login { server: String, provider: Option<String> },
+    /// `/mcp add`: the form; with a name and a URL or a command after it, or what a README says to
+    /// paste, it adds that straight away.
+    Add(Option<McpAddLine>),
+    /// `/mcp edit <server> [project | all]`: the form, filled in with the one for this project or
+    /// for all of them.
+    Edit { server: String, place: Option<Place> },
+    /// `/mcp remove <server> [place]`: without a place, it asks first.
     Remove { server: String, place: Option<String> },
     /// `/mcp approve`: the project's servers that wait for a yes; `/mcp approve <server | all>`
     /// gives it.
@@ -55,10 +61,8 @@ pub enum Command {
     ModelAsks { clear: bool },
     /// `/provider auto|off`: routing on (true), or off (the tier rule only, every provider).
     SetRouting(bool),
-    /// `/orchestrate on|off`: a planner that delegates pieces to workers, for this session.
+    /// `/agents on|off`: whether Kael splits big tasks across workers.
     SetOrchestrate(bool),
-    /// `/orchestrate` with no argument: show whether it is on.
-    ShowOrchestrate,
     /// `/settings uncensored [<model>|auto]`: the model uncensored turns go to, or `auto`;
     /// without one, the list to pick from.
     UncensoredModel(Option<String>),
@@ -67,7 +71,7 @@ pub enum Command {
     Grilling(Option<kael_turn::domain::team_choice::Grilling>),
     /// `/verify [off|auto|<command>]`: check each turn's changes; `None` shows the setting.
     Verify(Option<kael_turn::domain::verify_mode::VerifyMode>),
-    /// `/thinking on|off`: print the model's whole reasoning, for this and later sessions.
+    /// `/thinking on|off`: print the model's reasoning, for this and later sessions.
     SetThinking(bool),
     /// `/thinking` with no argument: show whether it is on.
     ShowThinking,
@@ -118,9 +122,7 @@ pub enum Command {
     Project(crate::repl::project_command::ProjectCmd),
     /// `/rename [name]`: name this session; with no name, say what it is called.
     Rename(Option<String>),
-    /// `/workflows` (also `/workers`): what orchestration is doing in this project.
-    Workflows,
-    /// `/permissions [allow <rule> | remove <rule> | dir <path>]`.
+    /// `/permissions [allow <rule> | remove <rule or folder> | dir <path>]`.
     Permissions(PermissionsCmd),
     /// `/plan`: the plan beside the chat.
     Plan(PlanCmd),
@@ -156,14 +158,9 @@ pub enum Command {
     Review(Option<String>),
     /// `/config`: the effective settings.
     Config,
-    /// `/agents`: the workers a planner handed pieces to.
-    Agents,
-    /// `/worker [id]`: a worker's logged steps (the full screen shows them live instead).
-    Worker(Option<String>),
-    /// `/agentview`: every agent and saved session on one screen (the full-screen layout).
-    AgentView(Option<String>),
-    /// `/orchestration`: whether orchestration is on, and the turn as a flow diagram.
-    Orchestration,
+    /// `/agents`: this conversation's workers and the switch for them. With a worker's name
+    /// (`/agents w1`): that worker's steps.
+    Agents(Option<String>),
     /// `/terminal-setup [install]`: Shift-Enter for a new line.
     TerminalSetup { install: bool },
     /// `!command`: run it in the shell; its output goes with the next message.
@@ -199,17 +196,42 @@ fn usage_error(name: &str) -> Command {
 }
 
 /// What a `/mcp add` line leaves in the history file: only its first words when it may hold a
-/// key, as nobody can tell every key from a word. `None` for any other line.
+/// key, as nobody can tell every key from a word, and less when the command is mistyped. `None` for any other line.
 pub fn without_a_servers_key(line: &str) -> Option<&'static str> {
-    let (command, rest) = line.trim().split_once(char::is_whitespace)?;
-    let rest = rest.trim_start().strip_prefix("add").filter(|_| command.eq_ignore_ascii_case("/mcp"))?;
-    let harmless = kael_backend::infrastructure::mcp_new_server::named_in(rest).is_ok_and(|found| !found.iter().any(|(_, server)| server.private()));
-    (!harmless && !rest.trim().is_empty()).then_some("/mcp add")
+    let line = line.trim();
+    let (command, rest) = line.split_once(char::is_whitespace)?;
+    let is_mcp = |word: &str| word.get(..4).is_some_and(|start| start.eq_ignore_ascii_case("/mcp"));
+    if !is_mcp(command) {
+        return None;
+    }
+    let rest = rest.trim_start();
+    if command.len() > 4 || !rest.get(..3).is_some_and(|word| word.eq_ignore_ascii_case("add")) {
+        let mistyped = matches!(parse(line), Command::Invalid(_) | Command::Unknown { .. });
+        return (mistyped && rest.contains(|c: char| !c.is_ascii_alphabetic())).then_some("/mcp");
+    }
+    let rest = &rest[3..];
+    (!rest.trim().is_empty() && McpAddLine::parse(rest).map_or(true, |line| line.may_hold_a_key())).then_some("/mcp add")
 }
 
 /// A name typed whole, with the quotes one around a space may have.
 fn unquoted(name: &str) -> &str {
     ['"', '\''].iter().find_map(|q| name.strip_prefix(*q)?.strip_suffix(*q)).unwrap_or(name)
+}
+
+/// `name` as it is typed after a command: in quotes when it has a space.
+pub fn as_typed(name: &str) -> String {
+    let quote = if name.contains('"') { '\'' } else { '"' };
+    if name.contains(char::is_whitespace) { format!("{quote}{name}{quote}") } else { name.to_string() }
+}
+
+/// The server after `login` or `remove` in `rest`, in quotes when its name has a space, and the
+/// word after it.
+fn server_and_word(rest: &str) -> Option<(String, Option<&str>)> {
+    let after = rest.trim_start().split_once(char::is_whitespace)?.1.trim();
+    let quoted = ['"', '\''].iter().find_map(|q| after.strip_prefix(*q)?.split_once(*q));
+    let (server, more) = quoted.unwrap_or_else(|| after.split_once(char::is_whitespace).unwrap_or((after, "")));
+    let more = more.trim();
+    (!server.is_empty() && !more.contains(char::is_whitespace)).then(|| (server.to_string(), (!more.is_empty()).then_some(more)))
 }
 
 /// Read one input line.
@@ -227,6 +249,9 @@ pub fn parse(line: &str) -> Command {
     if let crate::input::shortcuts::Shortcut::Note(note) = crate::input::shortcuts::parse(line) {
         return Command::Note(note);
     }
+    if let Some(now) = retired::renamed(line) {
+        return parse(&now);
+    }
     let rest = || {
         let r = line[head.len()..].trim();
         (!r.is_empty()).then(|| r.to_string())
@@ -243,7 +268,7 @@ pub fn parse(line: &str) -> Command {
         "/quit" | "/exit" => Command::Quit,
         "/new" => Command::New,
         "/help" | "/status" | "/doctor" | "/update" | "/uninstall" | "/undo" | "/clear" | "/context" | "/cost" | "/usage" | "/why" | "/copy" | "/edit" | "/cache"
-        | "/init" | "/memory" | "/config" | "/agents" | "/orchestration"
+        | "/init" | "/memory" | "/config"
             if arg.is_some() =>
         {
             usage_error(if head == "/usage" { "/cost" } else { head })
@@ -275,10 +300,13 @@ pub fn parse(line: &str) -> Command {
         "/memory" => Command::Memory,
         "/review" => Command::Review(rest()),
         "/config" => Command::Config,
-        "/agents" => Command::Agents,
-        "/worker" => Command::Worker(arg.map(str::to_string)),
-        "/agentview" => Command::AgentView(rest()),
-        "/orchestration" => Command::Orchestration,
+        "/agents" => match (arg.map(str::to_ascii_lowercase).as_deref(), extra) {
+            (None, _) => Command::Agents(None),
+            (Some("on"), false) => Command::SetOrchestrate(true),
+            (Some("off"), false) => Command::SetOrchestrate(false),
+            (Some(_), false) => Command::Agents(arg.map(str::to_string)),
+            _ => invalid("usage: /agents, /agents on|off, or /agents <worker>"),
+        },
         "/terminal-setup" => match (arg, extra) {
             (None, _) => Command::TerminalSetup { install: false },
             (Some("install"), false) => Command::TerminalSetup { install: true },
@@ -302,7 +330,6 @@ pub fn parse(line: &str) -> Command {
         },
         "/resume" => Command::Resume(rest()),
         "/rename" => Command::Rename(rest()),
-        "/workflows" | "/workers" => Command::Workflows,
         "/sessions" => crate::repl::library_command::parse(&line[head.len()..]).map_or_else(|e| Command::Invalid(e.to_string()), Command::Sessions),
         "/project" => crate::repl::project_command::parse(&line[head.len()..]).map_or_else(Command::Invalid, Command::Project),
         "/diff" => {
@@ -322,12 +349,6 @@ pub fn parse(line: &str) -> Command {
             (Some("auto" | "on"), false) => Command::SetRouting(true),
             (Some("off"), false) => Command::SetRouting(false),
             _ => invalid("usage: /provider auto|off"),
-        },
-        "/orchestrate" => match (arg, extra) {
-            (None, _) => Command::ShowOrchestrate,
-            (Some("on"), false) => Command::SetOrchestrate(true),
-            (Some("off"), false) => Command::SetOrchestrate(false),
-            _ => invalid("usage: /orchestrate on|off"),
         },
         "/verify" => match rest() {
             None => Command::Verify(None),
@@ -359,13 +380,8 @@ pub fn parse(line: &str) -> Command {
         "/mcp" => match (arg, extra) {
             (Some("add"), false) => Command::Mcp(McpCmd::Add(None)),
             (Some("add"), true) => {
-                let rest = line[head.len()..].trim_start().strip_prefix("add").unwrap_or_default().trim();
-                let names_itself = rest.contains("://") || rest.starts_with(['{', '[', '"', '`']);
-                if names_itself || rest.contains(char::is_whitespace) {
-                    Command::Mcp(McpCmd::Add(Some(rest.to_string())))
-                } else {
-                    invalid("usage: /mcp add [<name> <url | command…>], or paste a README's JSON or `mcp add` line after it")
-                }
+                let rest = line[head.len()..].trim_start().strip_prefix("add").unwrap_or_default();
+                McpAddLine::parse(rest).map_or_else(|why| invalid(&why), |line| Command::Mcp(McpCmd::Add(Some(line))))
             }
             (None, _) | (Some("login" | "auth"), false) => Command::Mcp(McpCmd::Browse),
             (Some("list"), false) => Command::Mcp(McpCmd::List),
@@ -373,24 +389,23 @@ pub fn parse(line: &str) -> Command {
             (Some("approve"), false) => Command::Mcp(McpCmd::Approve(None)),
             (Some("approve"), true) => Command::Mcp(McpCmd::Approve(line.split_once("approve").map(|(_, name)| unquoted(name.trim()).to_string()))),
             (Some("login" | "auth"), true) => {
-                let rest_words: Vec<&str> = line[head.len()..].split_whitespace().collect();
-                if rest_words.len() == 2 {
-                    Command::Mcp(McpCmd::Login(rest_words[1].to_string()))
-                } else {
-                    invalid("usage: /mcp login <server>")
+                match server_and_word(&line[head.len()..]) {
+                    Some((server, provider @ (None | Some("claude" | "codex")))) => Command::Mcp(McpCmd::Login { server, provider: provider.map(str::to_string) }),
+                    _ => invalid("usage: /mcp login <server> [claude | codex]"),
                 }
             }
-            (Some("remove" | "rm"), _) => {
-                let words: Vec<&str> = line[head.len()..].split_whitespace().skip(1).collect();
-                match words.as_slice() {
-                    [server] => Command::Mcp(McpCmd::Remove { server: server.to_string(), place: None }),
-                    [server, place @ ("project" | "claude" | "codex" | "all")] => {
-                        Command::Mcp(McpCmd::Remove { server: server.to_string(), place: Some(place.to_string()) })
-                    }
-                    _ => invalid("usage: /mcp remove <server> [project | claude | codex | all]"),
+            (Some("edit"), _) => match server_and_word(&line[head.len()..]) {
+                Some((server, place @ (None | Some("project" | "all")))) => Command::Mcp(McpCmd::Edit { server, place: place.map(|place| if place == "all" { Place::Everywhere } else { Place::Project }) }),
+                _ => invalid("usage: /mcp edit <server> [project | all]"),
+            },
+            (Some("remove" | "rm" | "delete"), _) => match server_and_word(&line[head.len()..]) {
+                Some((server, place)) if place.is_none_or(|place| place == "project" || place == "all" || Provider::named(place).is_some()) => {
+                    let place = place.map(|place| Provider::named(place).map_or_else(|| place.to_string(), |provider| provider.name().to_string()));
+                    Command::Mcp(McpCmd::Remove { server, place })
                 }
-            }
-            _ => invalid("usage: /mcp [list | login <server> | add [<name> <url | command…>] | remove <server> | approve [<server>] | reload]"),
+                _ => invalid("usage: /mcp remove <server> [project | claude | codex | antigravity | grok | all]"),
+            },
+            _ => invalid("usage: /mcp [list | login <server> [claude | codex] | add [<name> <url | command…>] | edit <server> | remove <server> | approve [<server>] | reload]"),
         },
         "/settings" if arg == Some("uncensored") => match rest().as_deref().and_then(|r| r.strip_prefix("uncensored")).map(str::trim) {
             Some("") | None => Command::UncensoredModel(None),

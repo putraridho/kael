@@ -23,6 +23,12 @@ pub struct RawKeys {
     _owner: std::sync::MutexGuard<'static, ()>,
 }
 
+/// How much one read takes, and all of them for one answer.
+#[cfg(unix)]
+const BUFFER: usize = 64;
+#[cfg(unix)]
+const MOST: usize = 64 * 1024;
+
 #[cfg(unix)]
 impl RawKeys {
     /// Raw mode on stdin, or `None` when stdin is not a terminal.
@@ -49,9 +55,9 @@ impl RawKeys {
         Some(Self { saved, raw, _owner: owner })
     }
 
-    /// Wait for keys, at most `timeout_ms` (`None`: as long as it takes). A lone Esc is a
-    /// key and Esc followed by more is an arrow, so after a lone Esc it waits a tenth of a
-    /// second for the rest.
+    /// Wait for keys, at most `timeout_ms` (`None`: as long as it takes). An Esc alone is a key
+    /// and Esc followed by more is an arrow, so after an Esc at the end it waits a tenth of a
+    /// second for the rest, and after a full buffer, which may have cut a key or a letter.
     pub fn read(&self, timeout_ms: Option<i32>) -> Read {
         let fd = libc::STDIN_FILENO;
         if let Some(ms) = timeout_ms {
@@ -63,7 +69,7 @@ impl RawKeys {
                 _ => {}
             }
         }
-        let mut buf = [0u8; 64];
+        let mut buf = [0u8; BUFFER];
         // SAFETY: reads at most buf.len() bytes into a live local buffer.
         let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
         if n == 0 {
@@ -73,18 +79,25 @@ impl RawKeys {
             return if interrupted() { Read::Timeout } else { Read::Closed };
         }
         let mut bytes = buf[..n as usize].to_vec();
-        if bytes == [0x1b] {
+        let cut = |last: usize, bytes: &[u8]| last == BUFFER || bytes.last() == Some(&0x1b);
+        let mut last = n as usize;
+        if cut(last, &bytes) {
             let mut quick = self.raw;
             quick.c_cc[libc::VMIN] = 0;
             quick.c_cc[libc::VTIME] = 1;
-            // SAFETY: as above, and the read stays inside the buffer.
+            // SAFETY: as above.
             unsafe { libc::tcsetattr(fd, libc::TCSANOW, &quick) };
-            let more = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+            while cut(last, &bytes) && bytes.len() < MOST {
+                // SAFETY: as above, and the read stays inside the buffer.
+                let more = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+                if more <= 0 {
+                    break;
+                }
+                last = more as usize;
+                bytes.extend_from_slice(&buf[..last]);
+            }
             // SAFETY: as above.
             unsafe { libc::tcsetattr(fd, libc::TCSANOW, &self.raw) };
-            if more > 0 {
-                bytes.extend_from_slice(&buf[..more as usize]);
-            }
         }
         Read::Bytes(bytes)
     }
@@ -142,19 +155,35 @@ impl RawKeys {
 /// Lines drawn below the cursor and redrawn in place; [`Block::clear`] takes them away.
 #[derive(Default)]
 pub struct Block {
-    drawn: usize,
+    /// The width of each line that is on the screen.
+    drawn: Vec<usize>,
+    /// The line and column the cursor was left at; the line after them all when there is no text
+    /// to type.
+    at: (usize, usize),
 }
 
 impl Block {
     /// Replace what was drawn with `lines`.
     pub fn draw(&mut self, lines: &[String]) {
+        self.draw_with(lines, None);
+    }
+
+    /// [`Block::draw`] with the cursor left at this line and column of them, where text is typed.
+    pub fn draw_with(&mut self, lines: &[String], cursor: Option<(usize, usize)>) {
         let mut out = std::io::stdout().lock();
         self.erase(&mut out);
         for line in lines {
             let _ = writeln!(out, "{line}");
         }
+        self.at = cursor.filter(|(line, _)| *line < lines.len()).unwrap_or((lines.len(), 0));
+        if self.at.0 < lines.len() {
+            let _ = write!(out, "\x1b[{}A\r", lines.len() - self.at.0);
+        }
+        if self.at.1 > 0 {
+            let _ = write!(out, "\x1b[{}C", self.at.1);
+        }
         let _ = out.flush();
-        self.drawn = lines.len();
+        self.drawn = lines.iter().map(|line| crate::render::display_width(line)).collect();
     }
 
     /// Take the lines off the screen, leaving the cursor where they started.
@@ -162,13 +191,36 @@ impl Block {
         let mut out = std::io::stdout().lock();
         self.erase(&mut out);
         let _ = out.flush();
-        self.drawn = 0;
+        *self = Self::default();
     }
 
+    /// Its first row by itself, and then the rest: where the whole screen is erased at once, tmux
+    /// and others keep a copy to scroll back to, and a key may stand in it.
     fn erase(&self, out: &mut impl Write) {
-        if self.drawn > 0 {
-            let _ = write!(out, "\x1b[{}A", self.drawn);
+        let up = self.above(crate::tty::terminal_guard::width());
+        if up > 0 {
+            let _ = write!(out, "\x1b[{up}A");
         }
-        let _ = write!(out, "\r\x1b[J");
+        let _ = write!(out, "{}", if self.drawn.is_empty() { "\r\x1b[J" } else { "\r\x1b[K\x1b[B\x1b[J\x1b[A" });
+    }
+
+    /// The rows above the cursor on a screen this wide: a line that no longer fits since it was
+    /// drawn takes several.
+    fn above(&self, width: usize) -> usize {
+        let width = width.max(1);
+        self.drawn.iter().take(self.at.0).map(|line| line.div_ceil(width).max(1)).sum::<usize>() + self.at.1 / width
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Block;
+
+    #[test]
+    fn a_narrower_window_puts_more_rows_above_the_cursor() {
+        let block = Block { drawn: vec![80, 0, 40, 80], at: (4, 0) };
+        assert_eq!([block.above(100), block.above(80), block.above(79), block.above(20)], [4, 4, 6, 11]);
+        assert_eq!(Block { at: (2, 30), ..block }.above(20), 6);
+        assert_eq!(Block::default().above(0), 0);
     }
 }

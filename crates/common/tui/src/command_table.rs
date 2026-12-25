@@ -38,15 +38,14 @@ pub struct Cmd {
     pub hint: &'static str,
 }
 
-pub const COMMANDS: [Cmd; 65] = [
+pub const COMMANDS: [Cmd; 60] = [
     Cmd { name: "/model", args: "[target]", group: Group::Model, about: "Pin a model or provider, or `auto` to let the router choose", short: "Pin a model or provider", example: "/model codex:gpt-6.1-sol", hint: "auto|codex|claude:..." },
     Cmd { name: "/provider", args: "auto|off", group: Group::Model, about: "Route by task (auto), or by tier only (off)", short: "Route by task or by tier only", example: "/provider off", hint: "auto|off" },
-    Cmd { name: "/orchestrate", args: "[on|off]", group: Group::Model, about: "Let a planner split a big task across cheaper workers", short: "Orchestration: planner and workers", example: "/orchestrate on", hint: "on|off" },
+    Cmd { name: "/agents", args: "", group: Group::Model, about: "Your workers on one screen: who is working, who needs you, what each one did, and the switch that lets Kael split big tasks across them. `/agents on|off` sets it without the screen, and `/agents w1` goes to one worker", short: "Your workers, and the on/off switch", example: "", hint: "" },
     Cmd { name: "/verify", args: "[off|auto|<command>]", group: Group::Model, about: "Check a turn's changes with a cheap project check (auto) or your command; accepted work then steers routing", short: "Check each turn's changes", example: "/verify auto", hint: "off|auto|<command>" },
-    Cmd { name: "/workflows", args: "", group: Group::Model, about: "Show orchestration: running workers, ones waiting for review, recent delegations (also /workers)", short: "Running workers and delegations", example: "", hint: "" },
     Cmd { name: "/effort", args: "[default|auto|low|medium|high]", group: Group::Model, about: "Set how hard the model thinks (a thinking budget or reasoning effort)", short: "How hard the model thinks", example: "/effort high", hint: "default|auto|low|medium|high" },
     Cmd { name: "/persistent", args: "[on|off]", group: Group::Model, about: "Codex persistent mode: let Codex work on one request for hours (`CODEX_PERSISTENT` sets the default)", short: "Let Codex work for hours", example: "/persistent on", hint: "on|off" },
-    Cmd { name: "/thinking", args: "[on|off]", group: Group::Model, about: "Print the model's whole reasoning; kept for the next session", short: "Print the model's whole reasoning", example: "/thinking on", hint: "on|off" },
+    Cmd { name: "/thinking", args: "[on|off]", group: Group::Model, about: "Show the model's reasoning as it works (Claude and Codex send a summary); kept for the next session", short: "Show the model's reasoning", example: "/thinking on", hint: "on|off" },
     Cmd { name: "/why", args: "", group: Group::Model, about: "Explain why the router picked the last turn's model", short: "Why the router picked the model", example: "", hint: "" },
     Cmd { name: "/new", args: "", group: Group::Session, about: "Start a fresh session on every provider", short: "New session", example: "", hint: "" },
     Cmd { name: "/clear", args: "", group: Group::Session, about: "Clear the screen and start a fresh session", short: "Clear the screen, new session", example: "", hint: "" },
@@ -73,9 +72,9 @@ pub const COMMANDS: [Cmd; 65] = [
     Cmd { name: "/review", args: "[focus]", group: Group::Project, about: "Review the uncommitted changes for bugs, without editing", short: "Review uncommitted changes for bugs", example: "/review the parser changes", hint: "[focus]" },
     Cmd { name: "/help", args: "", group: Group::Info, about: "Show this help, or search it: /help <words>", short: "Help, or search it", example: "/help diff", hint: "" },
     Cmd { name: "/recipe", args: "[name args]", group: Group::Project, about: "List recipes, or run one: a saved sequence of steps, one turn each", short: "Recipes: saved sequences of steps", example: "/recipe fix-tests the parser", hint: "[name] [args]" },
-    Cmd { name: "/skill", args: "[name args | show <name> | add [search] | new <name>]", group: Group::Project, about: "List your skills and skills.sh's, run one, read one, install one, or start a new one", short: "Skills", example: "/skill add react", hint: "[name] [args] | show <name> | add [search] | new <name>" },
+    Cmd { name: "/skill", args: "", group: Group::Project, about: "Find, read, add, write, run or delete a skill, all on one screen", short: "Skills", example: "", hint: "" },
     Cmd { name: "/extensions", args: "", group: Group::Project, about: "List custom commands, skills, recipes and installed extensions", short: "Custom commands, skills and recipes", example: "", hint: "" },
-    Cmd { name: "/hooks", args: "[trust]", group: Group::Project, about: "Show the hooks that run on tool calls; `trust` lets this project's hooks run", short: "Hooks that run on tool calls", example: "/hooks trust", hint: "[trust]" },
+    Cmd { name: "/hooks", args: "[trust]", group: Group::Project, about: "Show the hooks that run on tool calls; `trust` lets this project's hooks, Claude settings and Codex rules work", short: "Hooks that run on tool calls", example: "/hooks trust", hint: "[trust]" },
     Cmd { name: "/settings", args: "[files]", group: Group::Info, about: "Browse settings controls, or show file settings and profiles", short: "Settings and controls", example: "", hint: "[files]" },
     Cmd { name: "/team", args: "", group: Group::Project, about: "Show the repo's shared rules from .kael/team.json", short: "The repo's shared team rules", example: "", hint: "" },
     Cmd { name: "/profile", args: "[name]", group: Group::Session, about: "Set a permission profile: locked, careful, standard or trusted", short: "Set a permission profile", example: "/profile careful", hint: "locked|careful|standard|trusted" },
@@ -87,16 +86,12 @@ pub const COMMANDS: [Cmd; 65] = [
     Cmd { name: "/status", args: "", group: Group::Info, about: "Show the project, routing, providers and the last turn", short: "Project, routing and providers", example: "", hint: "" },
     Cmd { name: "/cost", args: "", group: Group::Info, about: "Show tokens and time used this session, by model (also /usage)", short: "Tokens and time used, by model", example: "", hint: "" },
     Cmd { name: "/cache", args: "", group: Group::Info, about: "Show cache hit rate per provider, when it expires, and why a turn missed", short: "Cache hit rate per provider", example: "", hint: "" },
-    Cmd { name: "/worker", args: "[id]", group: Group::Info, about: "Watch a worker live: every tool call, what it returned, what it wrote (Esc goes back)", short: "Watch a worker", example: "/worker w3-1", hint: "id" },
-    Cmd { name: "/agentview", args: "[filter]", group: Group::Info, about: "Every agent and saved session on one screen, grouped by what needs you (Alt+[ and Alt+] change the layout)", short: "All agents on one screen", example: "/agentview s:needs", hint: "filter" },
-    Cmd { name: "/agents", args: "", group: Group::Info, about: "Show the workers a planner handed pieces to, and their state", short: "The workers and their state", example: "", hint: "" },
-    Cmd { name: "/orchestration", args: "", group: Group::Info, about: "Show whether orchestration is on and draw the turn as a flow", short: "Orchestration state and flow", example: "", hint: "" },
     Cmd { name: "/privacy", args: "[audit | local-only on|off]", group: Group::Info, about: "Show the privacy rules, the audit trail, local-only mode", short: "Privacy rules and audit trail", example: "/privacy audit", hint: "[audit|local-only on|off]" },
     Cmd { name: "/failover", args: "[max-attempts all|<n> | paid-fallback on|off]", group: Group::Info, about: "Show or change how a turn fails over to another model (by default every usable one)", short: "How a turn fails over", example: "/failover paid-fallback off", hint: "[max-attempts all|<n>|paid-fallback on|off]" },
     Cmd { name: "/scoreboard", args: "", group: Group::Info, about: "Show how each provider did this session: answers, failures, speed", short: "How each provider did", example: "", hint: "" },
     Cmd { name: "/config", args: "", group: Group::Info, about: "Show the effective settings and where to change them", short: "Effective settings", example: "/config", hint: "" },
     Cmd { name: "/providers", args: "[refresh|probe|<name> on|off]", group: Group::Info, about: "Show what was detected and how far each provider is proven; `refresh` probes again, `probe` runs the capability check (no quota), `<name> off` leaves a provider out of routing until `<name> on`", short: "Providers and what was detected", example: "/providers codex off", hint: "[refresh|probe|<name> on|off]" },
-    Cmd { name: "/mcp", args: "[list|login <server>|add [name target]|remove <server>|approve [server]|reload]", group: Group::Info, about: "Browse MCP servers: status, details, log in, add, remove, approve the project's, reload", short: "MCP servers", example: "/mcp login lunagraph-remote", hint: "[list|login <server>|add|remove <server>|approve|reload]" },
+    Cmd { name: "/mcp", args: "[list|add|edit <server>|remove <server>|login <server>|approve [server]|reload]", group: Group::Info, about: "Browse MCP servers: status, details, log in, add, change, remove, approve the project's, reload", short: "MCP servers", example: "/mcp login lunagraph-remote", hint: "[list|login <server>|add|edit <server>|remove <server>|approve|reload]" },
     Cmd { name: "/tips", args: "", group: Group::Info, about: "Show short tips for getting more out of Kael", short: "Tips", example: "", hint: "" },
     Cmd { name: "/keys", args: "", group: Group::Info, about: "Show the key cheat sheet (also ? on an empty box)", short: "Key cheat sheet", example: "", hint: "" },
     Cmd { name: "/whatsnew", args: "[all]", group: Group::Info, about: "Show what changed in this version, or in every version", short: "What changed in this version", example: "/whatsnew all", hint: "[all]" },
@@ -112,7 +107,7 @@ pub const KEYS: [(&str, &str); 25] = [
     ("/", "open the command menu: ↑↓ choose, Tab complete, Enter run, Esc close"),
     ("Ctrl-P", "open the command menu (on an empty box, as / does)"),
     ("Ctrl-N", "start a new session (as /new does)"),
-    ("←", "full screen, on an empty box: go to the list of workers; ↑↓ choose, Enter open, Esc back"),
+    ("←", "full screen, on an empty box: go to your workers (`/agents` lists them all); ↑↓ choose, Enter open, Esc back"),
     ("Ctrl-T", "full screen: watch the worker that needs you, else the newest; again for the next that needs you, or back"),
     ("Ctrl-O", "go to the plan beside the chat: ↑↓ choose, e edit, a add, d remove, Space done, s skip, J/K move, Esc back"),
     ("Ctrl-G", "start building the plan: leaves Plan mode for the mode you were in before"),
@@ -146,6 +141,12 @@ pub(super) fn usage(c: &Cmd) -> String {
 /// parsing share.
 pub fn command_names() -> Vec<&'static str> {
     COMMANDS.iter().map(|c| c.name).collect()
+}
+
+/// The names no command, recipe or skill of the person's own can have: every command, and the names
+/// `/agents` took over, which still open it.
+pub fn taken_names() -> Vec<&'static str> {
+    command_names().into_iter().chain(crate::command::retired::AGENTS).collect()
 }
 
 /// `/diff [file]`: the command with its argument synopsis, or `None` for a name that is

@@ -37,6 +37,7 @@ pub struct Settings {
     orchestrate: bool,
     grilling: Grilling,
     persistent: Option<bool>,
+    show_thinking: Option<bool>,
     uncensored_model: Option<&'static ModelSpec>,
     verify: VerifyMode,
     failover: FailoverPolicy,
@@ -90,6 +91,7 @@ impl Engine {
             orchestrate: self.orchestrate,
             grilling: self.grilling,
             persistent: self.persistent,
+            show_thinking: self.show_thinking,
             uncensored_model: self.uncensored_model,
             verify: self.quality.verify.clone(),
             failover: self.guards.failover,
@@ -233,6 +235,9 @@ impl Engine {
         }
         if after.persistent != before.persistent {
             self.persistent = after.persistent;
+        }
+        if after.show_thinking != before.show_thinking {
+            self.show_thinking = after.show_thinking;
         }
         if after.uncensored_model.map(|m| m.id) != before.uncensored_model.map(|m| m.id) {
             self.uncensored_model = after.uncensored_model;

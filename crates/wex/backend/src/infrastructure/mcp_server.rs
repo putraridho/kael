@@ -27,7 +27,7 @@ pub enum McpHealth {
 
 impl McpHealth {
     /// Which state wins when providers disagree: the one that needs the person most.
-    fn urgency(&self) -> u8 {
+    pub(super) fn urgency(&self) -> u8 {
         match self {
             Self::NeedsLogin => 7,
             Self::NeedsApproval => 6,
@@ -91,7 +91,7 @@ impl McpServer {
     }
 
     /// The places it can be removed from here. A plugin's or connector's server is turned off
-    /// where it comes from, and the built-in one with `/orchestrate off`.
+    /// where it comes from, and the built-in one with `/agents off`.
     pub fn removable_scopes(&self) -> Vec<McpScope> {
         if self.origin != McpOrigin::Config {
             return Vec::new();

@@ -8,11 +8,17 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::Receiver;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
 use super::mcp_discovery::McpScope;
+use super::mcp_list::{Answer as Told, Listed, Place, Provider};
+use super::process::process_group::Registered;
+use super::mcp_new_server::{text_without_keys, without_keys};
 use super::mcp_project_servers::{self, ProjectFile};
 use super::mcp_server::{McpHealth, McpServer};
 use kael_shared::infrastructure::env_file;
@@ -59,7 +65,9 @@ fn claude_line(line: &str) -> Option<(String, McpHealth)> {
     }
     let words = status_words(status);
     let lower = words.to_lowercase();
-    let health = if lower.contains("connected") && !lower.contains("failed") {
+    let health = if lower.contains("failed") {
+        McpHealth::Failed(text_without_keys(words))
+    } else if lower.contains("connected") {
         McpHealth::Connected
     } else if lower.contains("auth") {
         McpHealth::NeedsLogin
@@ -70,7 +78,7 @@ fn claude_line(line: &str) -> Option<(String, McpHealth)> {
     } else if lower.starts_with("not checked") {
         McpHealth::Unknown
     } else {
-        McpHealth::Failed(words.to_string())
+        McpHealth::Failed(text_without_keys(words))
     };
     Some((name.to_string(), health))
 }
@@ -116,15 +124,28 @@ pub struct RunFailure {
     pub partial: String,
 }
 
-/// Reads a pipe on its own thread; the text arrives on the channel when the pipe closes.
-fn drain(pipe: Option<impl Read + Send + 'static>) -> std::sync::mpsc::Receiver<String> {
+/// More than any list of servers; what a command prints beyond it is read and forgotten.
+const MOST_OUTPUT: usize = 1024 * 1024;
+
+/// Reads a pipe on its own thread, telling `each` every line as it comes; the whole text arrives
+/// on the channel when the pipe closes.
+fn drain(pipe: Option<impl Read + Send + 'static>, each: impl Fn(&str) + Send + 'static) -> Receiver<String> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let mut s = String::new();
-        if let Some(mut p) = pipe {
-            let _ = p.read_to_string(&mut s);
+        let mut text = String::new();
+        if let Some(pipe) = pipe {
+            let mut lines = std::io::BufReader::new(pipe);
+            let mut line = Vec::new();
+            while std::io::BufRead::read_until(&mut lines, b'\n', &mut line).is_ok_and(|read| read > 0) {
+                let shown = String::from_utf8_lossy(&line);
+                each(&shown);
+                if text.len() < MOST_OUTPUT {
+                    text.push_str(&shown);
+                }
+                line.clear();
+            }
         }
-        let _ = tx.send(s);
+        let _ = tx.send(text);
     });
     rx
 }
@@ -140,34 +161,50 @@ fn stop(child: &mut std::process::Child) {
 /// How long a pipe is waited for once its process has ended or been stopped.
 const PIPE_GRACE: Duration = Duration::from_secs(2);
 
-/// Run `program args` (in `dir` when given), stopping it (and what it started) after
-/// `timeout`: its stdout, or why it failed with what it printed by then.
-fn run(program: &str, args: &[&str], dir: Option<&Path>, timeout: Duration) -> Result<String, RunFailure> {
-    let shown = format!("{program} {}", args.join(" "));
-    let failed = |why: String| RunFailure { why, partial: String::new() };
+/// Set once nobody waits for a check any more.
+pub type Stop = Arc<AtomicBool>;
+
+/// [`run_command`] for `program args`, in `dir` when given.
+fn run_telling(program: &str, args: &[&str], dir: Option<&Path>, timeout: Duration, stopped: &Stop, each: impl Fn(&str) + Send + 'static) -> Result<String, RunFailure> {
     let mut command = Command::new(program);
+    command.args(args);
     if let Some(dir) = dir {
         command.current_dir(dir);
     }
+    run_command(command, None, timeout, stopped, each)
+}
+
+/// Run `command` with `input` to read, telling `each` every line of its stdout as it comes, and
+/// stop it (and what it started) after `timeout` or when it is `stopped`: its stdout, or why it
+/// failed with what it printed by then.
+pub(super) fn run_command(mut command: Command, input: Option<String>, timeout: Duration, stopped: &Stop, each: impl Fn(&str) + Send + 'static) -> Result<String, RunFailure> {
+    let program = command.get_program().to_string_lossy().into_owned();
+    let words: Vec<String> = std::iter::once(program.clone()).chain(command.get_args().map(|arg| arg.to_string_lossy().into_owned())).collect();
+    let shown = without_keys(&words.iter().map(String::as_str).collect::<Vec<_>>());
+    let failed = |why: String| RunFailure { why, partial: String::new() };
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let mut child = command
-        .args(args)
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| failed(format!("could not run `{shown}`: {e}")))?;
-    let out = drain(child.stdout.take());
-    let err = drain(child.stderr.take());
+        .map_err(|e| failed(if e.kind() == std::io::ErrorKind::NotFound { format!("`{program}` was not found") } else { format!("could not run `{shown}`: {e}") }))?;
+    let _registered = Registered::new(child.id());
+    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+        std::thread::spawn(move || std::io::Write::write_all(&mut stdin, input.as_bytes()));
+    }
+    let out = drain(child.stdout.take(), each);
+    let err = drain(child.stderr.take(), |_| {});
     let started = Instant::now();
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if started.elapsed() >= timeout => {
+            Ok(None) if started.elapsed() >= timeout || stopped.load(Ordering::Relaxed) => {
                 stop(&mut child);
                 let partial = out.recv_timeout(PIPE_GRACE).unwrap_or_default();
-                return Err(RunFailure { why: format!("`{shown}` took longer than {}s", timeout.as_secs()), partial });
+                let why = if stopped.load(Ordering::Relaxed) { format!("`{shown}` was stopped") } else { format!("`{shown}` took longer than {}s", timeout.as_secs()) };
+                return Err(RunFailure { why, partial });
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(50)),
             Err(e) => return Err(failed(format!("`{shown}`: {e}"))),
@@ -178,7 +215,7 @@ fn run(program: &str, args: &[&str], dir: Option<&Path>, timeout: Duration) -> R
     if status.success() {
         Ok(stdout)
     } else {
-        let said = plain(&stderr).trim().lines().last().unwrap_or("").to_string();
+        let said = text_without_keys(plain(&stderr).trim().lines().last().unwrap_or(""));
         let why = if said.is_empty() { format!("`{shown}` failed ({status})") } else { format!("`{shown}` failed: {said}") };
         Err(RunFailure { why, partial: stdout })
     }
@@ -209,10 +246,16 @@ impl Said {
 /// Claude prints one line per server as it connects, so a check that runs out of time keeps
 /// the lines it already printed and only the rest are marked with the reason.
 pub fn check(scope: McpScope, dir: Option<&Path>) -> Result<Said, String> {
+    check_telling(scope, dir, &Stop::default(), |_, _| {})
+}
+
+/// [`check`], telling `each` what Claude says of a server as soon as it says it.
+fn check_telling(scope: McpScope, dir: Option<&Path>, stopped: &Stop, each: impl Fn(String, McpHealth) + Send + 'static) -> Result<Said, String> {
     match scope {
         McpScope::Claude => {
             let bin = env_file::lookup("CLAUDE_BIN").unwrap_or_else(|| "claude".into());
-            match run(&bin, &["mcp", "list"], dir, CHECK_TIMEOUT) {
+            let line = move |line: &str| parse_claude_list(line).into_iter().for_each(|(name, health)| each(name, health));
+            match run_telling(&bin, &["mcp", "list"], dir, CHECK_TIMEOUT, stopped, line) {
                 Ok(out) => Ok(Said::complete(parse_claude_list(&out))),
                 Err(f) => {
                     let answers = parse_claude_list(&f.partial);
@@ -226,7 +269,7 @@ pub fn check(scope: McpScope, dir: Option<&Path>) -> Result<Said, String> {
         }
         McpScope::Codex => {
             let bin = env_file::lookup("CODEX_BIN").unwrap_or_else(|| "codex".into());
-            run(&bin, &["mcp", "list", "--json"], dir, CHECK_TIMEOUT).map(|out| Said::complete(parse_codex_json(&out))).map_err(|f| f.why)
+            run_telling(&bin, &["mcp", "list", "--json"], dir, CHECK_TIMEOUT, stopped, |_| {}).map(|out| Said::complete(parse_codex_json(&out))).map_err(|f| f.why)
         }
         McpScope::Orchestrate | McpScope::Project | McpScope::Gemini => Ok(Said::complete(Vec::new())),
     }
@@ -246,16 +289,22 @@ struct Kept {
 /// The last successful check of each provider.
 static RECENT: std::sync::Mutex<Vec<Kept>> = std::sync::Mutex::new(Vec::new());
 
+/// How often the kept answers were dropped: an answer that was on its way then is not kept.
+static FORGOTTEN: AtomicUsize = AtomicUsize::new(0);
+
 /// [`check`], reusing an answer younger than [`REUSE_FOR`]. Failures are not kept.
-fn check_reusing(scope: McpScope, dir: Option<PathBuf>) -> Result<Said, String> {
+fn check_reusing(scope: McpScope, dir: Option<PathBuf>, stopped: &Stop, each: impl Fn(String, McpHealth) + Send + 'static) -> Result<Said, String> {
     let recent = || RECENT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let forgotten = FORGOTTEN.load(Ordering::SeqCst);
     if let Some(k) = recent().iter().find(|k| k.scope == scope && k.dir == dir && k.at.elapsed() < REUSE_FOR) {
         return Ok(k.said.clone());
     }
-    let said = check(scope, dir.as_deref())?;
+    let said = check_telling(scope, dir.as_deref(), stopped, each)?;
     let mut kept = recent();
-    kept.retain(|k| k.scope != scope);
-    kept.push(Kept { scope, dir, at: Instant::now(), said: said.clone() });
+    if forgotten == FORGOTTEN.load(Ordering::SeqCst) && !matches!(said.unnamed, McpHealth::Failed(_)) {
+        kept.retain(|k| k.scope != scope);
+        kept.push(Kept { scope, dir, at: Instant::now(), said: said.clone() });
+    }
     Ok(said)
 }
 
@@ -267,9 +316,10 @@ fn unless_claudes_own(health: McpHealth) -> McpHealth {
 
 /// Where a CLI's list is asked. In the project it also connects to the project's servers, which
 /// starts their commands. Until each has a yes it is asked elsewhere, where it sees only the
-/// person's own.
-fn list_dir(project_dir: &Path, settled: bool) -> PathBuf {
-    if settled { project_dir.to_path_buf() } else { std::env::temp_dir() }
+/// person's own; nowhere when there is no folder for that.
+fn list_dir(project_dir: &Path, settled: bool) -> Result<PathBuf, String> {
+    let elsewhere = || mcp_project_servers::outside(project_dir).ok_or("there is no folder outside this project to ask in".to_string());
+    if settled { Ok(project_dir.to_path_buf()) } else { elsewhere() }
 }
 
 /// Whether the project's servers may be started to check them: the person said yes to each one
@@ -291,34 +341,27 @@ pub fn approve_project_servers_by(user: &Path, dir: &Path) -> Result<(), String>
 
 /// Drop the kept answers, so the next check asks again (after a login, say).
 pub fn forget_checks() {
-    RECENT.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+    let mut kept = RECENT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    FORGOTTEN.fetch_add(1, Ordering::SeqCst);
+    kept.clear();
 }
 
-/// One answer of [`check_in_background`]: this provider's view of this server.
+/// One answer of [`check_in_background_in`]: this provider's view of this server.
 pub type Answer = (String, McpScope, McpHealth);
 
-/// Check every provider the servers are configured under (reusing a check of the last
-/// minute), each on its own thread, and
-/// send one answer per server and provider as each check ends. The channel closes when
-/// every check has. A failed check marks all of that provider's servers failed with its
-/// reason; a server the CLI did not mention becomes [`McpHealth::Unknown`].
-pub fn check_in_background(servers: &[McpServer]) -> std::sync::mpsc::Receiver<Answer> {
-    match std::env::current_dir() {
-        Ok(dir) => check_in_background_in(servers, &dir),
-        Err(_) => check_in_background_in(servers, &std::env::temp_dir()),
-    }
-}
-
-/// [`check_in_background`] for the project in `project_dir` (the desktop app's chat folder,
-/// which is not its working folder): its trust decides where Claude's list is asked, and the
-/// checks run there.
-pub fn check_in_background_in(servers: &[McpServer], project_dir: &Path) -> std::sync::mpsc::Receiver<Answer> {
+/// Check every provider the servers are configured under (reusing a check of the last minute),
+/// each on its own thread, and send one answer per server and provider as each check ends. The
+/// channel closes when every check has. A failed check marks all of that provider's servers
+/// failed with its reason; a server the CLI did not mention becomes [`McpHealth::Unknown`].
+/// `project_dir` is the desktop app's chat folder, which is not its working folder: its trust
+/// decides where Claude's list is asked, and the checks run there.
+pub fn check_in_background_in(servers: &[McpServer], project_dir: &Path) -> Receiver<Answer> {
     let (tx, rx) = std::sync::mpsc::channel::<Answer>();
     let project = mcp_project_servers::read(project_dir, &[]);
     let waiting: Vec<String> = project.waiting().filter(|s| s.file == ProjectFile::Shared).map(|s| s.name.clone()).collect();
-    let checks: [(McpScope, &[McpScope], Option<PathBuf>); 2] = [
-        (McpScope::Claude, &[McpScope::Claude, McpScope::Project], Some(list_dir(project_dir, mcp_project_servers::claude_may_list(project_dir)))),
-        (McpScope::Codex, &[McpScope::Codex], Some(list_dir(project_dir, project.settled_for(ProjectFile::Codex)))),
+    let checks: [(McpScope, &[McpScope], Result<PathBuf, String>); 2] = [
+        (McpScope::Claude, &[McpScope::Claude, McpScope::Project], list_dir(project_dir, mcp_project_servers::claude_may_list(project_dir))),
+        (McpScope::Codex, &[McpScope::Codex], list_dir(project_dir, project.settled_for(ProjectFile::Codex))),
     ];
     for (cli, covers, dir) in checks {
         let wanted: Vec<(String, McpScope)> =
@@ -329,7 +372,7 @@ pub fn check_in_background_in(servers: &[McpServer], project_dir: &Path) -> std:
         let tx = tx.clone();
         let waiting = waiting.clone();
         std::thread::spawn(move || {
-            let said = check_reusing(cli, dir);
+            let said = dir.and_then(|dir| check_reusing(cli, Some(dir), &Stop::default(), |_, _| {}));
             for (name, scope) in wanted {
                 let health = match &said {
                     _ if scope == McpScope::Project && waiting.contains(&name) => McpHealth::NeedsApproval,
@@ -346,9 +389,83 @@ pub fn check_in_background_in(servers: &[McpServer], project_dir: &Path) -> std:
     rx
 }
 
+/// Checks under way. Dropped, they end, with every server they started.
+pub struct Checks {
+    pub answers: Receiver<Told>,
+    stopped: Stop,
+}
+
+impl Drop for Checks {
+    fn drop(&mut self) {
+        self.stopped.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Ask Claude and Codex about those of `list` that wait for an answer, each on its own thread
+/// and where [`check_in_background_in`] asks it. Claude's answers come one by one; the channel
+/// closes when both are done, and by then every awaited server has one. Asked elsewhere, a
+/// provider that names a server means another one than the project's, so of these nothing is said.
+pub fn check_listed(list: &[Listed], project_dir: &Path) -> Checks {
+    let settled = |provider| {
+        let project = mcp_project_servers::read(project_dir, &[]);
+        match provider {
+            Provider::Claude => !mcp_project_servers::one_is_taken(&project, ProjectFile::Shared) && mcp_project_servers::claude_may_list(project_dir),
+            _ => !mcp_project_servers::one_is_taken(&project, ProjectFile::Codex) && project.settled_for(ProjectFile::Codex),
+        }
+    };
+    check_listed_with(list, project_dir, settled)
+}
+
+fn check_listed_with(list: &[Listed], project_dir: &Path, settled: impl Fn(Provider) -> bool) -> Checks {
+    let (tx, answers) = std::sync::mpsc::channel();
+    let stopped = Stop::default();
+    for (provider, scope) in [(Provider::Claude, McpScope::Claude), (Provider::Codex, McpScope::Codex)] {
+        let awaited = list.iter().filter(|listed| listed.by(provider).is_some_and(|held| held.health == McpHealth::Checking));
+        let awaited: Vec<(String, Place)> = awaited.map(|listed| (listed.name.clone(), listed.place)).collect();
+        if awaited.is_empty() {
+            continue;
+        }
+        let settled = settled(provider);
+        let dir = list_dir(project_dir, settled);
+        let (tx, stopped) = (tx.clone(), stopped.clone());
+        std::thread::spawn(move || {
+            let (asked, not_asked): (Vec<_>, Vec<_>) = awaited.into_iter().partition(|(_, place)| settled || *place != Place::Project);
+            let answer = move |name: &str, place, health| Told::Of { provider, name: name.into(), place, health: unless_claudes_own(health) };
+            for (name, place) in &not_asked {
+                let _ = tx.send(answer(name, *place, McpHealth::Unknown));
+            }
+            let (early, wanted) = (tx.clone(), asked.clone());
+            let tell = move |name: String, health: McpHealth| {
+                for (_, place) in wanted.iter().filter(|(asked, _)| *asked == name) {
+                    let _ = early.send(answer(&name, *place, health.clone()));
+                }
+            };
+            let said = dir.and_then(|dir| if asked.is_empty() { Ok(Said::complete(Vec::new())) } else { check_reusing(scope, Some(dir), &stopped, tell) });
+            let (answers, trouble) = match said {
+                Ok(Said { answers, unnamed: McpHealth::Failed(why) }) => (Said::complete(answers), Some(why)),
+                Ok(said) => (said, None),
+                Err(why) => (Said::complete(Vec::new()), Some(why)),
+            };
+            for (name, place) in &asked {
+                let gone = *place == Place::ClaudeAi && trouble.is_none() && !answers.answers.iter().any(|(named, _)| named == name);
+                let _ = tx.send(if gone { Told::Gone { provider, name: name.clone(), place: *place } } else { answer(name, *place, answers.of(name)) });
+            }
+            if let Some(why) = trouble {
+                let _ = tx.send(Told::None { provider, why });
+            }
+        });
+    }
+    Checks { answers, stopped }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::infrastructure::mcp_list::Held;
+
+    fn run(program: &str, args: &[&str], dir: Option<&Path>, timeout: Duration) -> Result<String, RunFailure> {
+        run_telling(program, args, dir, timeout, &Stop::default(), |_| {})
+    }
 
     const CLAUDE: &str = "Checking MCP server health…\n\n\
 plugin:playwright:playwright: npx @playwright/mcp@latest - ✔ Connected\n\
@@ -361,8 +478,9 @@ mine: node m.js - ○ Not checked (folder not trusted; run `claude` here)\n";
     #[test]
     fn a_list_is_asked_outside_a_project_whose_servers_wait() {
         let project = Path::new("/some/project");
-        assert_eq!(list_dir(project, true), project);
-        assert!(!list_dir(project, false).starts_with(project), "servers without a yes are never started");
+        assert_eq!(list_dir(project, true).as_deref(), Ok(project));
+        assert!(!list_dir(project, false).unwrap().starts_with(project), "servers without a yes are never started");
+        assert!(list_dir(Path::new("/"), false).is_err(), "nowhere is outside it");
     }
 
     #[test]
@@ -430,9 +548,9 @@ mine: node m.js - ○ Not checked (folder not trusted; run `claude` here)\n";
     #[test]
     fn a_check_is_kept_for_a_minute_and_forgotten_on_demand() {
         let kept = || RECENT.lock().unwrap().iter().any(|k| k.scope == McpScope::Gemini);
-        assert_eq!(check_reusing(McpScope::Gemini, None), Ok(Said::complete(Vec::new())));
+        assert_eq!(check_reusing(McpScope::Gemini, None, &Stop::default(), |_, _| {}), Ok(Said::complete(Vec::new())));
         assert!(kept(), "a successful check is kept");
-        assert_eq!(check_reusing(McpScope::Gemini, None), Ok(Said::complete(Vec::new())));
+        assert_eq!(check_reusing(McpScope::Gemini, None, &Stop::default(), |_, _| {}), Ok(Said::complete(Vec::new())));
         forget_checks();
         assert!(!kept(), "forgotten");
     }
@@ -443,6 +561,64 @@ mine: node m.js - ○ Not checked (folder not trusted; run `claude` here)\n";
         assert!(slow.as_ref().is_err_and(|e| e.why.contains("longer than")), "{slow:?}");
         let failing = run("sh", &["-c", "echo nope >&2; exit 3"], None, CHECK_TIMEOUT);
         assert!(failing.as_ref().is_err_and(|e| e.why.contains("nope")), "{failing:?}");
-        assert!(run("jev-no-such-program", &[], None, CHECK_TIMEOUT).is_err());
+        assert_eq!(run("jev-no-such-program", &[], None, CHECK_TIMEOUT).unwrap_err().why, "`jev-no-such-program` was not found");
+    }
+
+    #[test]
+    fn a_failure_is_a_failure_and_shows_no_key() {
+        let said = parse_claude_list("docs: https://x (HTTP) - ✗ Failed to connect: 401 auth at https://x.example/mcp?api_key=abc\n");
+        assert_eq!(said, [("docs".to_string(), McpHealth::Failed("Failed to connect: 401 auth at https://x.example/mcp?api_key=••••".into()))]);
+    }
+
+    #[test]
+    fn a_check_nobody_waits_for_ends() {
+        let stopped = Stop::default();
+        stopped.store(true, Ordering::Relaxed);
+        let started = Instant::now();
+        assert!(run_telling("sleep", &["20"], None, CHECK_TIMEOUT, &stopped, |_| {}).is_err());
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    /// Runs its own copy, so that no other test sees the fake command.
+    #[test]
+    fn servers_without_a_yes_are_neither_started_nor_vouched_for() {
+        let test = "infrastructure::mcp_health_check::tests::asks_a_fake_claude";
+        let folder = std::env::temp_dir().join(format!("kael-mcp-check-{}", std::process::id()));
+        let (project, bin) = (folder.join("project"), folder.join("claude"));
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(&bin, "#!/bin/sh\npwd >> \"$0.asked\"\necho 'db: x - ✔ Connected'\necho 'fresh: x - ⏸ Pending approval'\nsleep 3\n").unwrap();
+        assert!(Command::new("chmod").args(["+x", &bin.to_string_lossy()]).status().unwrap().success());
+        let ran = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--ignored", "--nocapture"])
+            .env("CLAUDE_BIN", &bin)
+            .env("KAEL_CONFIG_DIR", folder.join("kael"))
+            .env("KAEL_TEST_PROJECT", &project)
+            .output()
+            .unwrap();
+        let asked = std::fs::read_to_string(folder.join("claude.asked")).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&folder);
+        assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stdout));
+        let asked: Vec<bool> = asked.lines().map(|dir| dir.ends_with("/project")).collect();
+        assert_eq!(asked, [false, true], "outside the project until its servers have a yes");
+    }
+
+    #[test]
+    #[ignore = "run by servers_without_a_yes_are_neither_started_nor_vouched_for"]
+    fn asks_a_fake_claude() {
+        let project = PathBuf::from(std::env::var("KAEL_TEST_PROJECT").unwrap());
+        let held = || Held { provider: Provider::Claude, file: None, values: Vec::new(), target: String::new(), remote: false, health: McpHealth::Checking, hidden: None };
+        let server = |name: &str, place| Listed { name: name.into(), place, held: vec![held()] };
+        let list = [server("db", Place::Everywhere), server("db", Place::Project), server("fresh", Place::Everywhere), server("slow", Place::Everywhere)];
+        let ask = |settled: bool| {
+            let mut now = list.to_vec();
+            let checks = check_listed_with(&list, &project, |_| settled);
+            let first = checks.answers.recv().unwrap();
+            let early = checks.answers.recv_timeout(Duration::from_secs(2)).expect("told before the command ends");
+            [first, early].into_iter().chain(checks.answers.iter()).for_each(|answer| super::super::mcp_list::take_in(&mut now, &answer));
+            now.into_iter().map(|listed| listed.health().clone()).collect::<Vec<_>>()
+        };
+        use McpHealth::{Connected, Unknown};
+        assert_eq!(ask(false), [Connected, Unknown, Unknown, Unknown], "the project's own db was not checked");
+        assert_eq!(ask(true), [Connected, Connected, Unknown, Unknown]);
     }
 }

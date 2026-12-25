@@ -67,6 +67,80 @@ fn the_turn_settings_go_in_the_config_of_a_new_and_a_resumed_thread() {
     assert_eq!(*config, serde_json::json!({"projects": {"/tmp/proj": {"trust_level": "trusted"}}}), "a new folder is trusted for this thread, not written down as trusted; nothing else is set");
 }
 
+/// What a turn sends once Codex answered `config/read` with `answer`.
+fn sent_after_config(show: bool, session: Option<&str>, answer: &str) -> Vec<String> {
+    let mut b = backend();
+    b.set_show_thinking(show);
+    b.stdin_payload(&req(session));
+    b.parse_line(r#"{"id":1,"result":{}}"#);
+    let asked = b.take_responses();
+    assert_eq!(sent_call(&asked, "config/read")["params"]["cwd"], "/tmp/proj");
+    assert!(!asked.iter().any(|l| l.contains("\"thread/")), "the thread waits for the answer: {asked:?}");
+    assert_eq!(b.parse_line(answer), vec![]);
+    let mut sent = b.take_responses();
+    b.parse_line(r#"{"id":2,"result":{"thread":{"id":"t"}}}"#);
+    sent.extend(b.take_responses());
+    sent
+}
+
+#[test]
+fn codex_is_asked_for_a_reasoning_summary_only_while_the_person_reads_it() {
+    let unset = r#"{"id":4,"result":{"config":{"model":"gpt-x","model_reasoning_summary":null}}}"#;
+    for (session, method) in [(None, "thread/start"), (Some("thread-1"), "thread/resume")] {
+        for (show, summary) in [(true, "auto"), (false, "none")] {
+            let sent = sent_after_config(show, session, unset);
+            assert_eq!(sent_call(&sent, method)["id"], 2);
+            assert_eq!(sent_call(&sent, "turn/start")["params"]["summary"], summary, "{method}, shown: {show}");
+        }
+    }
+    let sent = open_thread(&backend(), &req(None));
+    assert!(sent_call(&sent, "turn/start")["params"].get("summary").is_none() && !sent.iter().any(|l| l.contains("config/read")), "a worker keeps what Codex does: {sent:?}");
+}
+
+#[test]
+fn the_persons_own_reasoning_summary_setting_wins() {
+    for own in ["none", "concise", "detailed"] {
+        let answer = json!({"id": 4, "result": {"config": {"model_reasoning_summary": own}}}).to_string();
+        for show in [true, false] {
+            assert_eq!(sent_call(&sent_after_config(show, None, &answer), "turn/start")["params"]["summary"], own);
+        }
+    }
+}
+
+#[test]
+fn an_account_without_summaries_gets_the_turn_once_more_without_one() {
+    let refused = |b: &CodexBackend| {
+        let error = json!({"message": "Your organization must be verified to generate reasoning summaries. Please go to: ..."});
+        b.parse_line(&note("error", json!({"error": error, "willRetry": false})));
+        b.parse_line(&note("turn/completed", json!({"turn": {"id": "u", "status": "failed", "error": error}})))
+    };
+    let asked = |config: &str| {
+        let mut b = backend();
+        b.set_show_thinking(true);
+        b.stdin_payload(&req(None));
+        for line in [r#"{"id":1,"result":{}}"#, config, r#"{"id":2,"result":{"thread":{"id":"t"}}}"#] {
+            b.parse_line(line);
+        }
+        b.take_responses();
+        b
+    };
+    let b = asked(r#"{"id":4,"result":{"config":{}}}"#);
+    assert!(matches!(&refused(&b)[..], [Event::Hint(h)] if h.contains("/thinking off")));
+    let again = sent_call(&b.take_responses(), "turn/start");
+    assert_eq!((&again["params"]["summary"], &again["params"]["input"]), (&json!("none"), &json!([])), "the thread has the prompt already");
+    assert!(matches!(&refused(&b)[..], [Event::Failed { .. }]), "once, not for ever");
+    let own = asked(r#"{"id":4,"result":{"config":{"model_reasoning_summary":"detailed"}}}"#);
+    assert!(matches!(&refused(&own)[..], [Event::Failed { .. }]) && own.take_responses().is_empty(), "the person's own setting is theirs to change");
+}
+
+#[test]
+fn a_codex_that_cannot_say_its_settings_runs_the_turn_as_before() {
+    for answer in [r#"{"id":4,"error":{"code":-32600,"message":"unknown variant `config/read`"}}"#, r#"{"id":4,"result":{}}"#] {
+        let sent = sent_after_config(true, None, answer);
+        assert!(sent_call(&sent, "turn/start")["params"].get("summary").is_none(), "{sent:?}");
+    }
+}
+
 #[test]
 fn every_image_is_attached_by_path_even_one_with_a_comma() {
     let mut r = req(Some("thread-1"));
@@ -182,4 +256,55 @@ fn a_message_typed_during_the_turn_is_steered_into_it_once_the_turn_has_an_id() 
     let id = serde_json::from_str::<serde_json::Value>(&refused).unwrap()["id"].as_u64().unwrap();
     let events = b.parse_line(&json!({"id": id, "error": {"code": -32600, "message": "no active turn"}}).to_string());
     assert!(events.is_empty(), "a refused message is not reported, so it runs as the next turn: {events:?}");
+}
+
+#[test]
+fn a_resumed_thread_that_can_still_write_to_a_folder_held_back_is_refused() {
+    let root = std::fs::canonicalize(kael_testkit::scratch_dir::scratch_dir("codex", "held-back")).unwrap();
+    for folder in ["project/.codex", "asked", "unknown"] {
+        std::fs::create_dir_all(root.join(folder)).unwrap();
+    }
+    std::fs::write(root.join("project/.codex/config.toml"), "sandbox_workspace_write.writable_roots = ['../../asked']").unwrap();
+    let answer = |session: Option<&str>, given: &[&str], roots: &[&str]| {
+        let folders = |names: &[&str]| names.iter().map(|name| root.join(name)).collect::<Vec<_>>();
+        let b = backend();
+        b.stdin_payload(&TurnRequest { dir: root.join("project"), extra_dirs: folders(given), ..req(session) });
+        b.parse_line(r#"{"id":1,"result":{}}"#);
+        let events = b.parse_line(&json!({"id": 2, "result": {"thread": {"id": "t"}, "sandbox": {"type": "workspaceWrite", "writableRoots": folders(roots)}}}).to_string());
+        (events, b.take_responses().iter().any(|line| line.contains("turn/start")))
+    };
+    let refused = (vec![Event::Failed { message: crate::KEEPS_OLD_FOLDERS.into() }], false);
+    assert_eq!(answer(Some("t"), &[], &["asked"]), refused);
+    for (session, given, roots) in [(Some("t"), &["asked"][..], &["asked"][..]), (Some("t"), &[], &["unknown"]), (Some("t"), &[], &[]), (None, &[], &["asked"])] {
+        assert_eq!(answer(session, given, roots), (vec![], true), "{session:?} {given:?} {roots:?}");
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_turn_may_write_to_its_folder_the_added_ones_the_threads_roots_and_temporary_ones() {
+    let folders = |mode| backend().writable_folders(&TurnRequest { mode, dir: "/p".into(), extra_dirs: vec!["/added".into()], ..req(None) }, &json!({"writableRoots": ["/kept", "/added"]}));
+    let writable = folders(crate::Mode::Edit);
+    assert_eq!(writable[..3], ["/p", "/added", "/kept"].map(std::path::PathBuf::from));
+    assert!(writable.contains(&std::env::temp_dir()));
+    assert!(folders(crate::Mode::Plan).is_empty());
+}
+
+#[test]
+fn a_folder_of_the_persons_own_codex_config_is_no_reason_to_leave_a_thread() {
+    let root = std::fs::canonicalize(kael_testkit::scratch_dir::scratch_dir("codex", "own-root")).unwrap();
+    let project = root.join("project");
+    for folder in ["project/.claude", "project/.codex", "mine"] {
+        std::fs::create_dir_all(root.join(folder)).unwrap();
+    }
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&project).args(args).status().unwrap().success());
+    git(&["init", "-q"]);
+    std::fs::write(project.join(".claude/settings.local.json"), r#"{"permissions":{"additionalDirectories":["../mine"]}}"#).unwrap();
+    git(&["add", "-f", ".claude"]);
+    let sandbox = json!({"writableRoots": [root.join("mine")]});
+    let turn = TurnRequest { dir: project.clone(), ..req(Some("t")) };
+    assert!(backend().has_held_back_roots(&turn, &sandbox));
+    std::fs::write(project.join(".codex/config.toml"), "sandbox_workspace_write.writable_roots = ['../../mine']").unwrap();
+    assert!(!backend().has_held_back_roots(&turn, &sandbox), "Codex has it from the person, whatever the project asks for");
+    let _ = std::fs::remove_dir_all(root);
 }

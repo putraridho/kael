@@ -12,7 +12,6 @@ use kael_orchestration::domain::grilling::{Stuck, StuckAnswer};
 use kael_turn::domain::team_choice::GrillQuestion;
 
 use super::*;
-use crate::views::agent_view::Layout;
 
 /// How many problems a card names; the builder's steps have all of them.
 const PROBLEMS_SHOWN: usize = 4;
@@ -110,7 +109,7 @@ fn stuck_question(s: &Stuck) -> Question {
         if cut.len() < one.len() { format!("- {cut}…") } else { format!("- {cut}") }
     }));
     if s.wrong.len() > PROBLEMS_SHOWN {
-        lines.push(format!("… and {} more, in /worker {}", s.wrong.len() - PROBLEMS_SHOWN, s.builder));
+        lines.push(format!("… and {} more, in /agents {}", s.wrong.len() - PROBLEMS_SHOWN, s.builder));
     }
     Question {
         id: s.worker_id.clone(),
@@ -239,8 +238,7 @@ impl App {
 
     /// Another part of the screen has the keyboard.
     pub fn in_a_list(&self) -> bool {
-        let lists_agents = self.agent_view.as_ref().is_some_and(|view| !matches!(view.layout, Layout::SplitChat | Layout::Chat));
-        self.plan_panel.selected().is_some() || self.team_selected().is_some() || lists_agents
+        self.plan_panel.selected().is_some() || self.team_selected().is_some() || self.agents_listed()
     }
 
     /// The card to draw in the box's place; `None` while another card or a message has it.

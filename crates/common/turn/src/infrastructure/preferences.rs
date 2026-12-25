@@ -1,5 +1,5 @@
 //! Choices that carry over to the next `kael`: what the person set with `/mode`,
-//! `/model`, `/effort`, `/verify`, `/orchestrate`, `/provider`, `/thinking` and `/panel` (or Shift-Tab)
+//! `/model`, `/effort`, `/verify`, `/agents`, `/provider`, `/thinking` and `/panel` (or Shift-Tab)
 //! stays set, and Turnout reads and writes the same files, so a choice made in one is the
 //! other's next default. One small file each in the state folder, replaced whole so a crash never leaves
 //! half a word; a missing or unreadable file is no choice at all, and the environment or the
@@ -24,11 +24,11 @@ const UNCENSORED_MODEL_FILE: &str = "uncensored-model";
 /// An on/off setting that is kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Flag {
-    /// `/orchestrate on|off`.
+    /// `/agents on|off`.
     Orchestrate,
     /// `/provider auto|off`: whether the router picks among providers.
     Routing,
-    /// `/thinking on|off`: print the model's whole reasoning.
+    /// `/thinking on|off`: print the model's reasoning.
     Thinking,
 }
 

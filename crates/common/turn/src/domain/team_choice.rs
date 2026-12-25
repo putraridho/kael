@@ -62,7 +62,7 @@ impl TeamWords {
 
     /// Whether the person asks for workers, so Jev's word on whether to split does not count.
     /// Talk of agents is no command, so it asks only while Kael may start workers by itself
-    /// (`by_itself`, `/orchestrate on`).
+    /// (`by_itself`, `/agents on`).
     pub fn wants_team(&self, by_itself: bool) -> bool {
         self.swarm || self.ask.orchestrate == Some(true) || ((self.ask.grill == Some(true) || (self.agents() && by_itself)) && !self.refuses_team())
     }
@@ -277,9 +277,9 @@ mod tests {
     fn asking_for_agents_asks_for_a_team_while_kael_may_start_one() {
         let two = words("do it with 2 agents, one checks the other");
         assert!(two.agents() && two.wants_team(true) && !two.refuses_team());
-        assert!(!two.wants_team(false), "/orchestrate off is kept");
+        assert!(!two.wants_team(false), "/agents off is kept");
         assert_eq!(width(&two, Some(&judged(0.95, 0.1)), false), Width::Parts, "as many as were asked for");
-        assert!(words("orchestrate this with 2 agents").wants_team(false), "a command holds with /orchestrate off");
+        assert!(words("orchestrate this with 2 agents").wants_team(false), "a command holds with /agents off");
         assert_eq!(width(&words("swarm it with 3 agents"), None, false), Width::Swarm);
         for no in ["fix it, don't use subagents", "rename the field without multiple agents", "do it with 2 agents, no orchestration"] {
             assert!(words(no).refuses_team() && !words(no).wants_team(true), "{no}");

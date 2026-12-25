@@ -46,7 +46,7 @@ pub(super) fn settings_hash(project: &Path) -> String {
 /// before trusting it: each hook command on its own line, `env` one variable per line, and
 /// every other key with its value (permissions, helper commands, MCP servers, plugins ...).
 /// Empty for an empty file.
-pub(super) fn settings_preview(bytes: &[u8]) -> Vec<(String, String)> {
+pub(crate) fn settings_preview(bytes: &[u8]) -> Vec<(String, String)> {
     if bytes.is_empty() {
         return Vec::new();
     }

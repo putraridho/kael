@@ -8,11 +8,13 @@ use gpui::{div, prelude::*, Context, Div};
 use turnout_core::application::ConnectionsPort;
 use turnout_core::domain::connections::{Connections, Server, ServerState, Skill, Source};
 use turnout_core::domain::settings::Setting;
+use turnout_core::infrastructure::quoted::code;
 
 use super::parts::{failure, group, padded, says, small};
 use super::read::Read;
 use crate::sessions::folder_name;
 use crate::theme::{face, Palette, Type};
+use crate::ui::rich;
 use crate::window::Workspace;
 
 pub(crate) struct ConnectionsView {
@@ -118,7 +120,7 @@ impl Workspace {
         if skills.is_empty() {
             skills.push(padded(small("No skill is installed here.", t), t));
         }
-        let problems = all.problems.iter().map(|why| failure(why.clone(), t));
+        let problems = all.problems.iter().map(|why| failure("", t).child(rich(why)));
         page.child(self.spot_card(Setting::Servers, group(Setting::Servers.title(), None, servers, t).child(small(here, t)), t))
             .children(problems)
             .child(self.spot_card(Setting::Skills,
@@ -160,18 +162,26 @@ fn server_row(server: &Server, t: Type) -> Div {
     let from = source(&server.source).map_or_else(|| used_by(server), |from| format!("{}. {from}.", used_by(server)));
     let how = (server.state == ServerState::Waits)
         .then(|| {
-            // One with another name is picked from the list that /mcp shows.
+            // Without a name it shows all that wait, and how to say yes to each.
             let simple = server.name != "all" && server.name.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c));
-            let types = if simple { format!("/mcp approve {}", server.name) } else { "/mcp".into() };
-            small(format!("It doesn't start until you say yes: type {types} in the terminal, in this folder."), t)
+            let types = if simple { format!("/mcp approve {}", server.name) } else { "/mcp approve".into() };
+            small(format!("It doesn't start until you say yes: type {types} in the terminal, in this folder. That shows first all that it runs."), t)
         });
-    let under = [command, small(from, t)].into_iter().chain(how);
+    // What Grok has of the project's is in its own hands.
+    let groks = server.source == Source::Project && server.state == ServerState::On && server.used_by.iter().any(|ai| ai == "Grok");
+    let groks = groks.then(|| small("Grok starts it only in a folder that you trust in Grok.", t));
+    // The project picks the name, which can read like a sentence of Turnout's.
+    let name = match server.source {
+        Source::Project => rich(&code(&server.name)).into_any_element(),
+        _ => server.name.clone().into_any_element(),
+    };
+    let under = [command, small(from, t)].into_iter().chain(how).chain(groks);
     padded(
         div()
             .flex()
             .items_center()
             .gap(t.len(16.0))
-            .child(says(server.name.clone(), under, t))
+            .child(says(name, under, t))
             .child(div().flex_none().text_size(t.small()).text_color(color).child(state)),
         t,
     )

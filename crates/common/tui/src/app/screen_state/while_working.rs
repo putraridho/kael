@@ -106,7 +106,7 @@ impl App {
     fn no_such_command(&self, cmd: &Command) -> bool {
         let Command::Unknown { typed, .. } = cmd else { return false };
         let places = kael_approval::application::extensions::Places::from_env(&self.project);
-        kael_approval::application::extension_library::Library::discover(&places, &crate::render::command_names()).find(typed.trim_start_matches('/')).is_none()
+        kael_approval::application::extension_library::Library::discover(&places, &crate::render::taken_names()).find(typed.trim_start_matches('/')).is_none()
     }
 
     /// What the screen does at once by itself: quit once the turn has stopped, copy the last

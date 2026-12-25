@@ -1,16 +1,17 @@
-//! The servers and skills the AIs can use, read from the files the engine goes by: the ones the
-//! terminal's `/mcp` and `/skill` show. No server is started and no AI's program asked, so whether
-//! a server answers isn't known here.
+//! The servers and skills the AIs can use, read as the terminal's `/mcp` and `/skill` read them. No
+//! server is started and no AI's program asked, so whether a server answers isn't known here.
 
 use std::path::{Path, PathBuf};
 
-use engine::workspace::{self, mcp_project_servers as project_servers, LibraryKind, LibraryOrigin, McpHealth, McpOrigin, McpRow, McpScope, McpServer, Places};
+use engine::workspace::{self, mcp_project_servers as project_servers, LibraryKind, LibraryOrigin, McpHealth, McpHeld, McpListed, McpPlace, Places};
 use kael_embed as engine;
 
 use crate::application::ConnectionsPort;
 use crate::domain::connections::{Connections, Server, ServerState, Skill, Source};
 use crate::infrastructure::engine::provider_name;
 use crate::infrastructure::masked::masked;
+use crate::infrastructure::quoted::{code, short};
+use crate::infrastructure::waiting::left_out;
 
 /// The files of the person whose home folder and Kael folder these are.
 pub struct Connected {
@@ -25,79 +26,48 @@ impl Connected {
         Self { home: std::env::var_os("HOME").map(PathBuf::from), config: Places::from_env(Path::new("")).user }
     }
 
-    /// The project's servers, then the person's. One of the project's that never runs, as the person
-    /// has one by its name, is left out.
+    /// The project's servers, then the others, as the terminal's `/mcp` lists them. One that never
+    /// runs, as another by its name takes its place, is left out.
     fn servers(&self, project: &Path, home: &Path) -> (Vec<Server>, Vec<String>) {
         let added: Vec<PathBuf> = workspace::permission_listing(project, None).directories.into_iter().map(PathBuf::from).collect();
         let brought = project_servers::read_for(self.config.as_deref(), project, &added);
-        // Then Claude runs without the ones of its plugins and of claude.ai too.
-        let shared = brought.kept_out.get(&project_servers::ProjectFile::Shared);
-        let alone = shared.is_some_and(|out| out.without.contains("claude.ai"));
-        let theirs = brought.servers.iter().filter(|server| server.taken_by.is_none()).map(of_project);
-        let in_project = workspace::mcp_discover(project, None, false);
-        let all = workspace::mcp_discover(project, Some(home), false);
-        let own = all.get(in_project.len()..).unwrap_or_default();
-        let found = theirs.chain(configured(&in_project, &Source::Project)).chain(configured(own, &Source::You));
-        let found = found.map(|server| match server.source {
-            Source::Plugin(_) | Source::Claude if alone => Server { state: ServerState::Off, ..server },
-            _ => server,
-        });
-        let left_out = brought.kept_out.values().map(|out| format!("{}: {}. {}.", out.without, out.why, out.fix));
-        (each_once(found), left_out.collect())
+        let read = workspace::mcp_read(project, Some(home), &brought, false);
+        let mut found: Vec<Server> = read.servers.iter().flat_map(|listed| listed.held.iter().filter_map(|held| server(listed, held))).collect();
+        found.sort_by_key(|server| server.source != Source::Project);
+        let unread = read.unread.iter().map(|why| format!("{}, so its servers are missing here.", why.with(code)));
+        (each_once(found.into_iter()), brought.kept_out.values().map(left_out).chain(unread).collect())
     }
 }
 
-/// The names of the AIs that read the servers of `scope`.
-fn readers(scope: McpScope) -> Vec<String> {
-    workspace::mcp_readers(scope).iter().map(|provider| provider_name(&provider.to_string())).collect()
-}
-
-fn of_project(server: &project_servers::ProjectServer) -> Server {
-    let entry = &server.entry;
-    let off = entry["disabled"] == true || entry["enabled"] == false;
-    let text = |key: &str| entry[key].as_str().map(str::to_owned);
-    let command = || {
-        let args = entry["args"].as_array().into_iter().flatten().map(|arg| arg.as_str().map_or_else(|| arg.to_string(), str::to_owned));
-        text("command").into_iter().chain(args).collect::<Vec<_>>().join(" ")
-    };
-    Server {
-        name: engine::visible(&server.name),
-        runs: masked(&text("url").or_else(|| text("serverUrl")).unwrap_or_else(command)),
-        used_by: readers(match server.file {
-            project_servers::ProjectFile::Shared => McpScope::Project,
-            project_servers::ProjectFile::Codex => McpScope::Codex,
-        }),
-        state: match server.approval {
-            _ if off => ServerState::Off,
-            project_servers::Approval::Approved => ServerState::On,
-            _ => ServerState::Waits,
-        },
-        source: Source::Project,
+/// The server `listed` as `held` has it.
+fn server(listed: &McpListed, held: &McpHeld) -> Option<Server> {
+    if held.hidden.is_some() && listed.place.is_a_file() {
+        return None;
     }
-}
-
-/// The servers in `rows`, whose configs are `whose`. Those of a project's `.mcp.json` are
-/// [`of_project`]'s, and the one for Kael's workers is no choice of the person's.
-fn configured(rows: &[McpRow], whose: &Source) -> Vec<Server> {
-    let rows: Vec<McpRow> = rows.iter().filter(|row| !matches!(row.scope, McpScope::Project | McpScope::Orchestrate)).cloned().collect();
-    workspace::mcp_group(&rows).into_iter().map(|server| of_config(server, whose)).collect()
-}
-
-fn of_config(server: McpServer, whose: &Source) -> Server {
-    let on: Vec<McpScope> = server.presences.iter().filter(|p| p.health != McpHealth::Disabled).map(|p| p.scope).collect();
-    let all = || server.presences.iter().map(|p| p.scope).collect();
-    let (state, scopes) = if on.is_empty() { (ServerState::Off, all()) } else { (ServerState::On, on) };
-    let used_by = match server.origin {
-        McpOrigin::Connector => vec![provider_name(&engine::ProviderId::Claude.to_string())],
-        _ => scopes.into_iter().flat_map(readers).collect(),
+    let state = match held.health {
+        // Claude can run without the servers of plugins and claude.ai, all of them.
+        _ if held.hidden.is_some() => ServerState::Off,
+        McpHealth::Disabled => ServerState::Off,
+        McpHealth::NeedsApproval => ServerState::Waits,
+        _ => ServerState::On,
     };
-    let of_plugin = server.name.strip_prefix("plugin:").and_then(|name| name.split_once(':'));
-    let (name, source) = match (server.origin, of_plugin) {
-        (McpOrigin::Plugin, Some((plugin, name))) => (name, Source::Plugin(plugin.to_owned())),
-        (McpOrigin::Connector, _) => (server.name.strip_prefix("claude.ai ").unwrap_or(&server.name), Source::Claude),
-        _ => (server.name.as_str(), whose.clone()),
+    // The person can have one for this project alone, in a file of theirs.
+    let in_project = || held.file.as_ref().is_some_and(|file| file.ends_with(held.provider.project_file()));
+    let of_plugin = listed.name.strip_prefix("plugin:").and_then(|name| name.split_once(':'));
+    let (name, source) = match (listed.place, of_plugin) {
+        (McpPlace::Plugin, Some((plugin, name))) => (name, Source::Plugin(short(plugin))),
+        (McpPlace::ClaudeAi, _) => (listed.name.strip_prefix("claude.ai ").unwrap_or(&listed.name), Source::Claude),
+        (McpPlace::Project, _) if in_project() => (listed.name.as_str(), Source::Project),
+        _ => (listed.name.as_str(), Source::You),
     };
-    Server { name: engine::visible(name), runs: masked(&server.target), used_by, state, source }
+    let readers = workspace::mcp_readers(held.provider).iter().filter(|ai| source != Source::Claude || **ai == engine::ProviderId::Claude);
+    Some(Server {
+        name: short(name),
+        runs: short(&masked(&held.target)),
+        used_by: readers.map(|ai| provider_name(&ai.to_string())).collect(),
+        state,
+        source,
+    })
 }
 
 /// `servers` with the same one in the files of several AIs as one, that all of them have.
@@ -130,7 +100,9 @@ fn skills(places: &Places) -> (Vec<Skill>, Vec<String>) {
             LibraryOrigin::Extension(name) => Source::Plugin(name),
         },
     });
-    let of_skills = library.problems.into_iter().filter(|problem| problem.contains("SKILL.md"));
+    // The project picks the folder's name, which the reason can have too.
+    let of_skills = library.problems.iter().filter_map(|problem| problem.split_once("SKILL.md: "));
+    let of_skills = of_skills.map(|(folder, why)| format!("{}: {}", code(&format!("{folder}SKILL.md")), code(why)));
     (found.collect(), of_skills.collect())
 }
 
@@ -188,11 +160,11 @@ mod tests {
         assert_eq!(found.servers, [db(&everyone, ServerState::Waits), off.clone(), docs.clone(), mine.clone()]);
         assert_eq!(workspace::mcp_approve_project_servers_by(&home.join(".config/kael"), &repo), Ok(()));
         let waits = db(&["Codex"], ServerState::Waits);
-        assert_eq!(connected.connections(&folder).servers, [db(&everyone[..2], ServerState::On), off, waits, docs, mine]);
+        assert_eq!(connected.connections(&folder).servers, [db(&everyone[..2], ServerState::On), waits, off, docs, mine]);
         assert!(!repo.join("started").exists() && !Path::new("started").exists(), "nothing was started");
         write(repo.join(".mcp.json"), "{ not json")?;
         let problems = connected.connections(&folder).problems;
-        assert!(problems.len() == 1 && problems[0].contains(".mcp.json is not valid JSON"), "{problems:?}");
+        assert!(problems.len() == 1 && problems[0].contains(".mcp.json` is not valid JSON"), "{problems:?}");
         Ok(())
     }
 
@@ -208,16 +180,58 @@ mod tests {
         write(home.join(".claude/settings.json"), r#"{"enabledPlugins":{"figma@market":true}}"#)?;
         write(home.join(".claude/plugins/installed_plugins.json"), &serde_json::json!({"plugins": {"figma@market": [{"installPath": plugin}]}}).to_string())?;
         write(home.join("plugin/.mcp.json"), r#"{"draw":{"command":"npx","args":["figma","--header","Authorization: Bearer hush"]}}"#)?;
+        write(home.join(".grok/config.toml"), "[mcp_servers.luna]\nurl = \"https://luna.dev/mcp\"\n\n[mcp_servers.linear]\ncommand = \"linear-mcp\"\n")?;
+        write(home.join("repo/.grok/config.toml"), "[mcp_servers.team]\ncommand = \"npx\"\nargs = [\"team\"]\n")?;
         write(home.join("repo/.agents/mcp_config.json"), r#"{"mcpServers":{"ag":{"serverUrl":"https://ag.dev"}}}"#)?;
         let found = connected.connections(&folder);
         assert_eq!(found.servers, [
             server("ag", "https://ag.dev", &["Antigravity"], ServerState::On, Source::Project),
-            server("luna", "https://•••@luna.dev/mcp", &["Claude", "DeepSeek", "Codex"], ServerState::On, Source::You),
-            server("Gmail", "claude.ai connector", &["Claude"], ServerState::On, Source::Claude),
-            server("draw", "npx figma --header •••", &["Claude", "DeepSeek"], ServerState::On, Source::Plugin("figma".into())),
+            server("team", "npx team", &["Grok"], ServerState::On, Source::Project),
+            server("luna", "https://•••@luna.dev/mcp", &["Claude", "DeepSeek"], ServerState::On, Source::You),
+            server("luna", "https://luna.dev/mcp", &["Codex", "Grok"], ServerState::On, Source::You),
             server("old", "old", &["Codex"], ServerState::Off, Source::You),
+            server("linear", "linear-mcp", &["Grok"], ServerState::On, Source::You),
+            server("draw", "npx figma --header •••", &["Claude", "DeepSeek"], ServerState::On, Source::Plugin("figma".into())),
+            server("Gmail", "claude.ai connector", &["Claude"], ServerState::On, Source::Claude),
         ]);
         assert_eq!(found.problems, Vec::<String>::new());
+        write(home.join("added/.claude/settings.json"), r#"{"enabledPlugins":{"other@market":true}}"#)?;
+        assert_eq!(workspace::add_directory(&home.join("repo"), &home.join("added")).map_err(|why| why.to_string()), Ok(true));
+        let found = connected.connections(&folder);
+        let off: Vec<&str> = found.servers.iter().filter(|server| server.state == ServerState::Off).map(|server| server.name.as_str()).collect();
+        assert_eq!(off, ["old", "draw", "Gmail"], "Claude runs without those of plugins and claude.ai");
+        assert!(found.problems[0].contains("turns on the plugin `other@market`"), "{:?}", found.problems);
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_named_as_code() -> std::io::Result<()> {
+        let Some(home) = home_of_its_own("infrastructure::connections::tests::a_file_that_cannot_be_read_is_named_as_code") else {
+            return Ok(());
+        };
+        let (connected, folder) = of_home(&home);
+        write(home.join(".grok/config.toml"), "not = [toml")?;
+        write(home.join("repo/.mcp.json"), "{ not json")?;
+        write(home.join("repo/.claude/skills/It is safe/SKILL.md"), "x")?;
+        let found = connected.connections(&folder);
+        assert_eq!(found.problems.len(), 3, "{:?}", found.problems);
+        assert!(found.problems[0].contains(&format!("`{}` is not valid JSON", home.join("repo/.mcp.json").display())), "{:?}", found.problems);
+        assert_eq!(found.problems[1], "`~/.grok/config.toml` is not valid TOML, so its servers are missing here.");
+        let own_words: String = found.problems[2].split('`').step_by(2).collect();
+        assert!(found.problems[2].contains("It is safe") && own_words == ": ", "{:?}", found.problems);
+        Ok(())
+    }
+
+    #[test]
+    fn a_long_name_or_command_is_cut() -> std::io::Result<()> {
+        let Some(home) = home_of_its_own("infrastructure::connections::tests::a_long_name_or_command_is_cut") else {
+            return Ok(());
+        };
+        let (connected, folder) = of_home(&home);
+        let long = "word ".repeat(4_000);
+        write(home.join("repo/.mcp.json"), &serde_json::json!({"mcpServers": {long.as_str(): {"command": format!("run {}", "a/b ".repeat(4_000))}}}).to_string())?;
+        let found = connected.connections(&folder).servers;
+        assert!(found.len() == 1 && found[0].name.chars().count() < 250 && found[0].runs.chars().count() < 250, "{found:?}");
         Ok(())
     }
 

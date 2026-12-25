@@ -37,7 +37,7 @@ scripts/land.sh                    # push branch, wait for GitHub CI, fast-forwa
 - Reach `main` only via PR on a fresh branch from `origin/main` (`fix/...`, `feat/...`, `docs/...`, `release/X.Y.Z`); fill in `.github/PULL_REQUEST_TEMPLATE.md` (What, Why, Scope, Tests, Checklist) and set PR metadata (assignee, labels, projects, milestone, and development).
 - Review by size: a small PR gets one reviewer. A big PR gets several fresh reviewers at once from the first round, each on a different part; fix their findings together, then one more fresh reviewer accepts or rejects the whole PR.
 - Add a human-readable bullet under `## Unreleased` in `CHANGELOG.md` for every user-visible change (`docs/changelog-guide.md`).
-- CI lints and tests on Linux with `RUSTFLAGS=-D warnings`: fix every warning. macOS also runs on pull requests and pushes touching code plus manual dispatch; Windows is built and linted by the release workflow and manual dispatch (Actions → ci → Run workflow).
+- CI lints and tests on Linux with `RUSTFLAGS=-D warnings`: fix every warning. macOS and Windows are built and linted only by the release workflow; for code only they compile, run `ci` by hand on the branch (Actions → ci → Run workflow).
 - Untested bins in `Cargo.toml` set `test = false`; every crate sets `doctest = false`.
 - Releases bump the version in both `[package]` and `[workspace.package]` in root `Cargo.toml` (plus `CHANGELOG.md` on its own PR; see `docs/release-checklist.md`).
 - Keep terminal output free of escape bytes under pipes, `-p`, `--no-color`, and `NO_COLOR`; respect `KAEL_THEME` (`JEV_THEME`).
@@ -50,4 +50,4 @@ scripts/land.sh                    # push branch, wait for GitHub CI, fast-forwa
 - Git-backed tests need a configured git identity (`git config user.email/name`).
 - Adding fields to `TurnRecord`, `TurnReport`, or `audit::Event::Turn` requires updating test struct literals; new audit fields need `#[serde(default)]` for old `audit.jsonl` lines.
 - Runtime state (including `audit.jsonl` for `/bench`) lives in `~/.local/state/kael/`; real runs need `JEV_API_KEY` (tests use fakes).
-- Grok CLI prefers `~/.grok/auth.json` over `XAI_API_KEY`. When both a key and login exist, Kael sets `GROK_HOME=~/.local/state/kael/grok-key-home` (symlinks to `~/.grok` except `auth.json*`, re-synced per turn in `crates/wex/backend/src/infrastructure/grok/grok_cli/key_home.rs`). Never write real/auth files there or edit `~/.grok`.
+- Grok CLI prefers `~/.grok/auth.json` over `XAI_API_KEY`. When both a key and login exist, Kael sets `GROK_HOME=~/.local/state/kael/grok-key-home` (symlinks to `~/.grok` except `auth.json*`, re-synced per turn in `crates/wex/backend/src/infrastructure/grok/grok_cli/key_home.rs`). Never write real/auth files there or edit `~/.grok`, except its `config.toml` for an MCP server that the person adds, changes or deletes in `/mcp`.

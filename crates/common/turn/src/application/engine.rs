@@ -139,7 +139,7 @@ pub struct Engine {
     /// Legacy (routing off) stickiness.
     sticky: Sticky,
     downgrade_after: u32,
-    /// `/orchestrate`: off until asked for, because a planner plus workers costs more
+    /// `/agents on`: off until asked for, because a planner plus workers costs more
     /// than one model on a small task.
     orchestrate: bool,
     /// The uncensored model picked in `/settings`, for turns that ask for uncensored (see
@@ -184,6 +184,12 @@ pub struct Engine {
     /// The session's other repositories (a multi-repo session): every turn may read and edit
     /// them besides `dir`, and only providers that can reach them are routed to.
     session_dirs: Vec<PathBuf>,
+    /// What [`Engine::extra_dirs`] is for the attempt that starts next, once the turn has looked.
+    next_folders: Option<Vec<PathBuf>>,
+    /// The folders the project asks for that the person was told of ([`Engine::folder_news`]).
+    folders_told: std::collections::BTreeSet<PathBuf>,
+    /// The new settings they were told of ([`Engine::settings_news`]).
+    settings_told: std::collections::BTreeSet<String>,
     /// What the tools of the turn in progress did (all attempts), to tell its changes from
     /// other processes'.
     turn_activity: TurnActivity,
@@ -229,6 +235,9 @@ pub struct Engine {
     /// `/persistent`: Codex's persistent mode for this session, or `None` to keep what the
     /// backend starts with (`CODEX_PERSISTENT`).
     persistent: Option<bool>,
+    /// `/thinking`: whether the models are asked for their reasoning; `None` until someone chooses
+    /// (never where the front end has no such setting), which leaves it to each CLI.
+    show_thinking: Option<bool>,
     /// Shell commands run on tool calls and turn events ([`kael_approval::application::extension_hooks`]).
     hooks: Arc<Hooks>,
     /// `CODE_ALLOWED_TOOLS`, split into rules: what a turn may do without asking, on every CLI.
@@ -269,6 +278,8 @@ pub struct SummaryContext<'a> {
     images: Vec<PathBuf>,
     persist: Option<PathBuf>,
     track_changes: bool,
+    folders_told: std::collections::BTreeSet<PathBuf>,
+    settings_told: std::collections::BTreeSet<String>,
 }
 
 impl Drop for SummaryContext<'_> {
@@ -283,6 +294,8 @@ impl Drop for SummaryContext<'_> {
         self.engine.persist = self.persist.take();
         self.engine.take_back_mode();
         self.engine.track_changes = self.track_changes;
+        self.engine.folders_told = std::mem::take(&mut self.folders_told);
+        self.engine.settings_told = std::mem::take(&mut self.settings_told);
     }
 }
 
@@ -300,6 +313,8 @@ impl Engine {
             last_changes: self.last_changes.take(),
             images: std::mem::take(&mut self.images),
             persist: self.persist.take(),
+            folders_told: self.folders_told.clone(),
+            settings_told: self.settings_told.clone(),
             track_changes: std::mem::replace(&mut self.track_changes, false),
             engine: self,
         }

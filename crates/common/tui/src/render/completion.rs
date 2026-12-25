@@ -13,8 +13,10 @@ pub struct CompleteCtx {
     pub changed_files: Vec<String>,
     /// The skills `/skill` may name.
     pub skills: Vec<SkillChoice>,
-    /// Configured MCP server names, for `/mcp login <server>`.
+    /// The MCP servers that `/mcp edit` and `/mcp remove` can change.
     pub mcp_servers: Vec<String>,
+    /// Those that can be signed in to.
+    pub mcp_logins: Vec<String>,
     /// The person's panels, for `/panel <name>`.
     pub panels: Vec<String>,
 }
@@ -55,13 +57,12 @@ fn commands_sorted() -> Vec<&'static Cmd> {
 fn arg_choices(command: &str, ctx: &CompleteCtx) -> Vec<String> {
     let words: Vec<&str> = match command {
         "/provider" => vec!["auto", "off"],
-        "/orchestrate" => vec!["on", "off"],
         "/verify" => vec!["auto", "off"],
         "/thinking" => vec!["on", "off"],
         "/mode" => vec!["ask", "edit", "plan", "auto"],
         "/effort" => vec!["default", "auto", "low", "medium", "high"],
         "/providers" => ["refresh", "probe"].into_iter().chain(kael_shared::ALL_PROVIDERS.iter().map(|p| p.as_str())).collect(),
-        "/mcp" => vec!["list", "login", "add", "remove", "approve", "reload"],
+        "/mcp" => vec!["list", "login", "add", "edit", "remove", "approve", "reload"],
         "/terminal-setup" => vec!["install"],
         "/permissions" => vec!["allow", "remove", "dir", "list"],
         "/plan" => vec!["build", "auto", "fly", "stop", "add", "edit", "remove", "done", "skip", "todo", "clear"],
@@ -71,7 +72,7 @@ fn arg_choices(command: &str, ctx: &CompleteCtx) -> Vec<String> {
             .chain(ctx.models.iter().map(String::as_str))
             .chain(["sonnet", "opus", "haiku", "asks"])
             .collect(),
-        "/skill" => ["list", "show", "add", "new"].into_iter().chain(ctx.skills.iter().map(|s| s.name.as_str())).collect(),
+        "/skill" => ctx.skills.iter().map(|s| s.name.as_str()).collect(),
         "/panel" => ["default"].into_iter().chain(ctx.panels.iter().map(String::as_str)).collect(),
         "/diff" => ctx.changed_files.iter().map(String::as_str).filter(|f| !f.contains(char::is_whitespace)).collect(),
         _ => Vec::new(),
@@ -88,7 +89,7 @@ fn arg_choices(command: &str, ctx: &CompleteCtx) -> Vec<String> {
 /// Candidates for the word under the cursor (the end of `line`): slash commands for the
 /// first word; for the first argument of a command, its choices: `/model` takes `auto`,
 /// each ready provider, `provider:model`, and the Claude aliases; `/provider` `auto|off`;
-/// `/orchestrate` `on|off`; `/providers` `refresh`; `/diff` the changed files. Matching
+/// `/providers` `refresh`; `/diff` the changed files. Matching
 /// ignores case. Prose (a line not starting with `/`) completes nothing.
 pub fn complete(line: &str, ctx: &CompleteCtx) -> Vec<Candidate> {
     if !line.starts_with('/') {
@@ -107,12 +108,13 @@ pub fn complete(line: &str, ctx: &CompleteCtx) -> Vec<Candidate> {
     let (arg_index, prefix) = if typing_next { (words.len() - 1, "") } else { (words.len() - 2, words[words.len() - 1]) };
     let choices = match (arg_index, words[0], words.get(1).copied()) {
         (0, command, _) => arg_choices(command, ctx),
-        (1, "/mcp", Some("login" | "auth" | "remove" | "rm")) => ctx.mcp_servers.clone(),
+        (1, "/mcp", Some("login" | "auth")) => ctx.mcp_logins.clone(),
+        (1, "/mcp", Some("edit" | "remove" | "rm" | "delete")) => ctx.mcp_servers.clone(),
         _ => return Vec::new(),
     };
     choices
         .into_iter()
-        .filter(|w| starts_with_ci(w, prefix))
+        .filter(|w| starts_with_ci(w, prefix) || starts_with_ci(w.trim_start_matches(['"', '\'']), prefix))
         .map(|w| Candidate { display: w.clone(), replacement: w })
         .collect()
 }
@@ -152,7 +154,8 @@ mod tests {
             models: vec!["claude:claude-sonnet-5-5".into(), "codex:gpt-6.1-sol".into(), "codex:gpt-6-luna".into()],
             changed_files: vec!["src/a.rs".into(), "src/b.rs".into(), "README.md".into(), "has space.txt".into()],
             skills: vec![SkillChoice { name: "db".into(), ..Default::default() }],
-            mcp_servers: vec!["lunagraph".into(), "lunagraph-remote".into(), "posthog".into()],
+            mcp_servers: vec!["lunagraph".into(), "lunagraph-remote".into(), "posthog".into(), "files".into()],
+            mcp_logins: vec!["lunagraph".into(), "lunagraph-remote".into(), "posthog".into()],
             panels: vec!["team".into(), "plans-only".into()],
         }
     }
@@ -171,8 +174,8 @@ mod tests {
     }
 
     #[test]
-    fn skill_completes_its_words_and_the_skills() {
-        assert_eq!(replacements("/skill "), ["list", "show", "add", "new", "db"]);
+    fn skill_completes_the_skills() {
+        assert_eq!(replacements("/skill "), ["db"]);
         assert_eq!(replacements("/skill d"), ["db"]);
     }
 
@@ -185,7 +188,7 @@ mod tests {
         let mut every: Vec<&str> = COMMANDS.iter().map(|c| c.name).collect();
         every.sort_unstable();
         assert_eq!(replacements("/"), every);
-        assert_eq!(replacements("/mcp "), vec!["list", "login", "add", "remove", "approve", "reload"]);
+        assert_eq!(replacements("/mcp "), vec!["list", "login", "add", "edit", "remove", "approve", "reload"]);
         assert_eq!(replacements("/mcp remove p"), ["posthog"]);
         assert_eq!(replacements("/terminal-setup "), vec!["install"]);
         assert_eq!(replacements("/mo"), vec!["/mode", "/model"]);
@@ -219,8 +222,6 @@ mod tests {
         assert_eq!(replacements("/model a"), vec!["auto", "asks"]);
         assert_eq!(replacements("/provider "), vec!["auto", "off"]);
         assert_eq!(replacements("/provider o"), vec!["off"]);
-        assert_eq!(replacements("/orchestrate "), vec!["on", "off"]);
-        assert_eq!(replacements("/orchestrate of"), vec!["off"]);
         assert_eq!(replacements("/providers r"), vec!["refresh"]);
         assert_eq!(replacements("/providers "), vec!["refresh", "probe", "claude", "deepseek", "codex", "antigravity", "grok", "oathbreaker", "nanogpt"]);
         assert_eq!(replacements("/providers co"), vec!["codex"]);
@@ -252,7 +253,6 @@ mod tests {
             ("/model ", Some("auto|codex|claude:...")),
             ("/model", Some(" auto|codex|claude:...")),
             ("/provider ", Some("auto|off")),
-            ("/orchestrate ", Some("on|off")),
             ("/providers ", Some("[refresh|probe|<name> on|off]")),
             ("/diff ", Some("[--all|--turn N|--review] [file]")),
             ("/mode ", Some("ask|edit|plan|auto")),
