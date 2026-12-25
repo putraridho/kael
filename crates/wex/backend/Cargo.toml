@@ -15,6 +15,7 @@ testing = ["kael-approval/testing", "kael-shared/testing"]
 [dependencies]
 kael-approval = { path = "../../common/approval" }
 kael-shared = { path = "../../common/shared" }
+axum = { workspace = true }
 indexmap = { workspace = true }
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-perl", "unicode-case"] }
 reqwest = { workspace = true }
@@ -22,13 +23,12 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 shlex = { workspace = true }
 toml = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["net"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 
 [dev-dependencies]
 kael-testkit = { path = "../../common/testkit" }
-tokio = { workspace = true, features = ["net"] }
 kael-approval = { path = "../../common/approval", features = ["testing"] }
 kael-shared = { path = "../../common/shared", features = ["testing"] }

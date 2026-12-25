@@ -153,6 +153,37 @@ async fn missing_program_is_other() {
     assert_eq!(r.unwrap_err().kind, ErrorKind::Other);
 }
 
+#[tokio::test]
+async fn a_refused_turn_starts_no_program_and_says_why() {
+    struct Refused(std::path::PathBuf);
+    impl Backend for Refused {
+        fn provider(&self) -> ProviderId {
+            ProviderId::DeepSeek
+        }
+        fn command(&self, _: &TurnRequest) -> Command {
+            let mut cmd = Command::new("touch");
+            cmd.arg(&self.0);
+            cmd
+        }
+        fn refusal(&self) -> Option<TurnError> {
+            Some(TurnError::new(ErrorKind::Other, "not safe\nso no"))
+        }
+        fn parse_line(&self, _: &str) -> Vec<Event> {
+            vec![]
+        }
+        fn classify_error(&self, _: &str) -> ErrorKind {
+            ErrorKind::Other
+        }
+    }
+    let dir = kael_testkit::temp_folder::Dir::new();
+    let ran = dir.path().join("ran");
+    let mut seen = Vec::new();
+    let r = run_turn(&Refused(ran.clone()), &req(), Duration::from_secs(5), &mut |e| seen.push(e.clone())).await;
+    assert_eq!(r.unwrap_err().message, "not safe\nso no");
+    assert_eq!(seen, [Event::Hint("\u{2717} not safe".into()), Event::Hint("  so no".into())]);
+    assert!(!ran.exists());
+}
+
 #[test]
 fn provider_ids_round_trip() {
     for p in [ProviderId::Claude, ProviderId::DeepSeek, ProviderId::Codex, ProviderId::Gemini, ProviderId::Grok] {

@@ -305,22 +305,6 @@ pub fn may_exit(connections: usize, counts: TaskCounts, quiet: Duration) -> bool
     connections == 0 && counts.running == 0 && quiet >= if counts.uncollected == 0 { IDLE_EXIT } else { UNCOLLECTED_KEEP }
 }
 
-/// A secret no other user can guess: the standard library's per-process random hash keys,
-/// mixed with the time and the pid.
-pub(super) fn new_token() -> String {
-    use std::hash::{BuildHasher, Hasher};
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    (0..2)
-        .map(|i: u64| {
-            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-            h.write_u128(nanos);
-            h.write_u32(std::process::id());
-            h.write_u64(i);
-            format!("{:016x}", h.finish())
-        })
-        .collect()
-}
-
 /// The name of the file that says where the daemon for environment `env` listens.
 pub fn address_file(env: &str) -> String {
     format!("{ADDRESS_PREFIX}{env}.json")
@@ -354,9 +338,9 @@ fn shapes_workers(name: &str) -> bool {
 }
 
 fn shapes_workers_at_all(name: &str) -> bool {
-    ["JEV_", "CODE_", "CODEX_", "ORCH_", "WORKER_", "ANTHROPIC_"].iter().any(|start| name.starts_with(start))
+    ["JEV_", "CODE_", "CODEX_", "ORCH_", "WORKER_", "ANTHROPIC_", "CLAUDE_CODE_USE_"].iter().any(|start| name.starts_with(start))
         || ["_API_KEY", "_BASE_URL", "_AUTH_TOKEN", "_BIN"].iter().any(|end| name.ends_with(end))
-        || ["CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "GEMINI_CLI_HOME"].contains(&name)
+        || ["KAEL_CLAUDE_ELSEWHERE", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "GEMINI_CLI_HOME"].contains(&name)
 }
 
 /// A short print of the variables that shape workers ([`shapes_workers`]), the same for
@@ -399,7 +383,7 @@ pub(super) async fn run(state: &Path, env: &str, make: Make, idle: IdleRule) -> 
         return Ok(());
     }
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.context("could not listen on a loopback port")?;
-    let me = Address { pid: std::process::id(), port: listener.local_addr()?.port(), token: new_token(), version: VERSION.to_string(), env: env.to_string() };
+    let me = Address { pid: std::process::id(), port: listener.local_addr()?.port(), token: kael_shared::infrastructure::secret::new_token(), version: VERSION.to_string(), env: env.to_string() };
     let list = |me: &Address| -> Result<()> {
         kael_shared::infrastructure::private_file::write_atomic(&state.join(address_file(env)), &serde_json::to_string(me)?).context("could not write the daemon's address")
     };
