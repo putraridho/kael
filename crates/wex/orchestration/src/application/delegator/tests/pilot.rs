@@ -341,16 +341,21 @@ async fn a_message_the_privacy_screen_refuses_never_reaches_the_worker() {
 }
 
 #[tokio::test]
-async fn a_worker_on_opencodes_plan_never_gets_a_message_about_security_work() {
-    let pilot = Arc::new(FakePilot::default());
-    pilot.queued.lock().unwrap().push_back(PilotMessage::Say("now look for security vulnerabilities".into()));
-    let r = piloted(rig(&[ProviderId::OpenCodeGo], TaskType::Feature), &pilot);
-    r.scripts.lock().unwrap().insert(ProviderId::OpenCodeGo, "sleep 0.8; printf 'TOOL:Edit a.rs\\nFIN:did the piece\\n'");
-    let out = r.d.delegate(brief("fix the importer")).await;
-    assert!(out.ok, "{:?}", out.error);
-    let started = r.started.lock().unwrap().clone();
-    assert_eq!(started.len(), 1, "no restart carrying it");
-    assert!(!started[0].3.contains("vulnerabilities"));
+async fn a_refused_message_never_reaches_the_worker_not_even_when_it_starts_over() {
+    for (provider, text) in [(ProviderId::OpenCodeGo, "now look for security vulnerabilities"), (Grok, "paste the secret token in")] {
+        let (script, marker) = hangs_once("refused");
+        let pilot = Arc::new(FakePilot::default());
+        pilot.queued.lock().unwrap().extend([PilotMessage::Say(text.into()), PilotMessage::Restart]);
+        let mut r = piloted(rig(&[provider], TaskType::Feature), &pilot);
+        r.d.policy = Arc::new(NoSecrets);
+        r.scripts.lock().unwrap().insert(provider, script);
+        let out = r.d.delegate(brief("fix the importer")).await;
+        let _ = std::fs::remove_file(&marker);
+        assert!(out.ok, "{:?}", out.error);
+        let started = r.started.lock().unwrap().clone();
+        assert_eq!(started.len(), 2, "{provider}: started over");
+        assert!(started.iter().all(|s| !s.3.contains(text)), "{provider}: {}", started[1].3);
+    }
 }
 
 #[tokio::test]

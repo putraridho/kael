@@ -257,18 +257,20 @@ impl Delegator {
                     answers.give(question, allow);
                 }
                 PilotMessage::Say(text) => {
-                    step(WorkerStep::You(text.clone()));
-                    if spec.provider == ProviderId::OpenCodeGo && security_level(&text) == Security::Strong {
-                        step(WorkerStep::Note("not sent: this looks like security work, which opencode-go never gets".into()));
-                        continue;
-                    }
                     let screen = self.policy.screen(repo, &text, &text);
-                    if screen.permitted.contains(&spec.provider) {
+                    let why = if spec.provider == ProviderId::OpenCodeGo && security_level(&text) == Security::Strong {
+                        "this looks like security work, which opencode-go never gets".to_string()
+                    } else if screen.permitted.contains(&spec.provider) {
+                        step(WorkerStep::You(text.clone()));
                         held.push(text);
+                        continue;
+                    } else if screen.refusal.is_empty() {
+                        format!("{} may not have it", spec.provider)
                     } else {
-                        let why = if screen.refusal.is_empty() { format!("{} may not have it", spec.provider) } else { screen.refusal };
-                        step(WorkerStep::Note(format!("not sent: {why}")));
-                    }
+                        screen.refusal
+                    };
+                    // As a note: what the person wrote is told again to a worker that starts over.
+                    step(WorkerStep::Note(format!("not sent, {why}: {text}")));
                 }
                 PilotMessage::Stop => end = Some(Leg::Stop),
                 PilotMessage::Restart => {

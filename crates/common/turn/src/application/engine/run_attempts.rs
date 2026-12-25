@@ -19,6 +19,8 @@ use crate::application::ports::Ui;
 use crate::application::turn_report::TurnReport;
 use crate::domain::failover::{asked_released_note, capped_tail, pin_released_note, Failover, NoRouteInfo, Tried};
 use kael_routing::domain::prompt_route::named;
+use kael_catalog::domain::opencode_go;
+use kael_judgment::domain::security::{security_level, Security};
 use super::attempt::{with_steered, Attempt};
 use super::choose_model::ChooseInput;
 use super::Engine;
@@ -126,6 +128,10 @@ impl Engine {
             self.quality.answer_checked = false;
             let asked = Asked { judged: &judged, signals: signals.as_ref(), prompt, base: &base, excluded: &excluded, attempts: tries - 1 };
             let mut attempt = self.run_attempt(chosen, &with_steered(prompt, &allowed), asked, ui, cancel, may_escalate).await;
+            // Another model took a message that may be security work, and the next one gets all of it.
+            if attempt.steered.iter().any(|text| security_level(text) != Security::None) {
+                excluded.extend(opencode_go::MODELS.iter().map(|m| (m.provider, m.id.to_string())));
+            }
             if self.sessions.session_id(provider).is_some() && attempt.result.as_ref().is_err_and(|e| e.message == kael_backend::KEEPS_OLD_FOLDERS) {
                 self.sessions.start_anew(provider);
                 ui.note(&format!("[folders] {provider} goes on in a new thread: {}", kael_backend::KEEPS_OLD_FOLDERS));

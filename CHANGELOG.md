@@ -8,6 +8,7 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
   - Turns run in the `claude` program (2.1.200 or newer), so tools, modes and your MCP servers work as on Claude. OpenCode gets the plan's key and never your Claude login. The connectors of your claude.ai account need that login, so they are not there on these turns.
   - Only models that OpenCode lists as neither training on your requests nor keeping them are used. Kael reads that list again when it checks your providers.
   - At one of the plan's limits, Kael leaves out only `opencode-go`, until that limit resets, and goes on with another provider. If "Use balance" is on in your OpenCode settings, OpenCode charges your credit instead of stopping, so check it once.
+- **A message that your privacy rules keep from a worker stays away from it.** Kael said "not sent", but when that worker started over, it read the message in the summary of its last steps.
 
 ## 1.71.0
 

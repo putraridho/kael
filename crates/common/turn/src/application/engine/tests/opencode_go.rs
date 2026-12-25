@@ -68,9 +68,11 @@ async fn security_work_stays_away_from_it_with_routing_off_too() {
     let mut unasked = with_go(&[Claude], OK);
     unasked.engine.set_enabled(false);
     unasked.engine.set_pin(Pin::Provider(OpenCodeGo));
-    let nobody_asked = CodeWant { tier: 1, confident: false, reason: "jev not asked (privacy policy)".into(), signals: Value::Null.into() };
-    let report = unasked.engine.run_judged("check the login code for security vulnerabilities", Judged::Legacy(nobody_asked), &mut unasked.ui).await;
-    assert_eq!(report.provider, Some(Claude), "{}", report.message);
+    let nobody_asked = || CodeWant { tier: 1, confident: false, reason: "jev not asked (privacy policy)".into(), signals: Value::Null.into() };
+    for prompt in ["check the login code for security vulnerabilities", "change the login code so that session tokens and cookies are checked before the admin redirect"] {
+        let report = unasked.engine.run_judged(prompt, Judged::Legacy(nobody_asked()), &mut unasked.ui).await;
+        assert_eq!(report.provider, Some(Claude), "{}", report.message);
+    }
     let mut r = with_go(&[], OK);
     r.engine.set_enabled(false);
     let plain = CodeWant { tier: 1, confident: true, reason: "everyday".into(), signals: Value::Null.into() };
@@ -85,4 +87,18 @@ fn a_message_typed_during_its_turn_waits_when_it_may_be_security_work() {
     assert!(taken("also add a test", OpenCodeGo));
     assert!(!taken("now check the login code for security vulnerabilities", OpenCodeGo));
     assert!(taken("now check the login code for security vulnerabilities", Claude));
+}
+
+#[tokio::test]
+async fn it_does_not_take_over_a_turn_that_was_told_about_security_work() {
+    for (typed, takes_over) in [("now check the login code for security vulnerabilities", false), ("and add a test", true)] {
+        for pin in [Pin::Auto, Pin::Provider(Claude)] {
+            let mut r = with_go(&[Claude], OK);
+            r.script(Claude, "printf 'TOOL:Read a.rs\\n'; read a; read b; printf 'ECHO:%s\\nFAIL:usage limit reached|1794853451\\n' \"${b#MSG:}\"");
+            r.ui.typed = Some(typed);
+            r.engine.set_pin(pin.clone());
+            r.turn("add a retry", want(TaskType::Feature)).await;
+            assert_eq!(r.started().iter().any(|s| s.provider == OpenCodeGo), takes_over, "{pin} {typed}: {:?}", r.started());
+        }
+    }
 }

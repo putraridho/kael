@@ -7,7 +7,7 @@ use kael_backend::{ProviderId};
 use kael_catalog::domain::model_table as catalog;
 use kael_catalog::domain::model_table::{find, ModelSpec, TaskType};
 use crate::application::guards::TurnFacts;
-use kael_judgment::domain::security::{security_level, Security};
+use kael_judgment::domain::local_judge::is_security_work;
 use kael_judgment::domain::want::CodeWant;
 use kael_routing::domain::decide as routing;
 use kael_routing::domain::decide::{NoRoute, Pin, PinOrigin, RouteDecision, RouteInput, RoutingState, SignalSource, Signals};
@@ -125,7 +125,7 @@ impl Engine {
         if let Judged::Legacy(want) = judged {
             // Security work is a strong want here, unless nobody was asked about the prompt. With no
             // judged task nothing else would keep it from Go, which never takes it, not even pinned.
-            let may_be_security = want.tier >= 2 || security_level(prompt) == Security::Strong;
+            let may_be_security = want.tier >= 2 || is_security_work(prompt);
             let fits_go = |provider| provider != ProviderId::OpenCodeGo || !may_be_security;
             let usable = self.runtime.usable(now).filter(|provider, model| fits_go(provider) && !self.asked.rules_out(provider, model) && self.reaches_session_dirs(provider) && self.sees_attached(provider, model));
             let chosen = self.legacy_choice(want, base, &pin, pin_origin, excluded, &usable)?;
