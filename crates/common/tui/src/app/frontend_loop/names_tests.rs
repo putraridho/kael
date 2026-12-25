@@ -255,7 +255,7 @@ async fn a_name_typed_between_turns_wins_also_when_it_is_the_one_they_had() {
     let (mut beside, mut screen) = (Beside::default(), screen(&mut app));
     beside.names.rename(&r.repl);
     let mut idle = Some((r.repl, Stops(stops)));
-    let line = start(&mut idle, &mut beside, "/rename my work", Style::off(), &mut screen, &mut app).unwrap();
+    let line = start(&mut idle, &mut beside, "/rename my work", false, Style::off(), &mut screen, &mut app).unwrap();
     let (mut repl, _, _) = line.await.unwrap();
     take_ended(&mut beside, &mut app, 1).await;
     assert!(beside.close(&mut repl));
@@ -286,7 +286,7 @@ async fn a_rename_typed_after_a_command_that_leaves_the_chat_waits_for_the_next_
     take_ended(&mut beside, &mut app, 1).await;
     assert!(beside.close(&mut r.repl));
     let mut idle = Some((r.repl, Stops(stops)));
-    let line = start(&mut idle, &mut beside, "/new", Style::off(), &mut Screen::new(std::io::stdout(), false), &mut app).unwrap();
+    let line = start(&mut idle, &mut beside, "/new", false, Style::off(), &mut Screen::new(std::io::stdout(), false), &mut app).unwrap();
     now(&mut app, &mut beside, "/rename");
     assert_eq!(app.after_stop, ["/rename"]);
     drop(line.await);

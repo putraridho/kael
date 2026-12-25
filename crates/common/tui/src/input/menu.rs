@@ -98,15 +98,19 @@ fn rank(name: &str, typed: &str) -> Option<u8> {
     typed.chars().all(|t| letters.any(|n| n == t)).then_some(3)
 }
 
+/// The commands that match `typed`. The start of `/memory` finds `/init` but runs `/memory`, which
+/// asks no model.
 fn commands(typed: &str) -> Vec<Item> {
     let mut found: Vec<(u8, usize, Item)> = COMMANDS
         .iter()
         .enumerate()
         .filter_map(|(i, c)| {
             let took_over = crate::command::retired::now_called(typed) == Some(c.name);
-            let r = rank(&c.name[1..], typed.trim_start_matches('/')).or(took_over.then_some(1))?;
+            let own = rank(&c.name[1..], typed.trim_start_matches('/'));
+            let r = own.or(took_over.then_some(1))?;
+            let runs = if own.is_none() && c.name == "/init" { crate::command::retired::MEMORY } else { c.name };
             let then = if c.args.is_empty() { Then::Run } else { Then::Arguments };
-            Some((r, i, Item { label: c.name.to_string(), usage: c.args.to_string(), detail: c.about.to_string(), replacement: c.name.to_string(), then, group: Some(c.group.title()) }))
+            Some((r, i, Item { label: c.name.to_string(), usage: c.args.to_string(), detail: c.about.to_string(), replacement: runs.to_string(), then, group: Some(c.group.title()) }))
         })
         .collect();
     if found.iter().any(|(r, _, _)| *r < 3) {
