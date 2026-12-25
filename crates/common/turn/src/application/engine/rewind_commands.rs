@@ -134,7 +134,8 @@ impl Engine {
             self.checkpoints.push(one.checkpoint);
         }
         self.restamp(count);
-        self.sessions = sessions;
+        let name = std::mem::replace(&mut self.sessions, sessions).full_name().cloned();
+        self.sessions.put_name(name);
         self.previous = previous;
         self.last_changes = self.checkpoints.last().cloned();
         self.routing.warm = None;

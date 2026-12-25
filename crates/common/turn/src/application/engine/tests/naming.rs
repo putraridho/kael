@@ -401,3 +401,33 @@ async fn a_chat_that_ran_uncensored_is_sent_to_no_other_model_for_a_name_also_on
     assert_eq!(r.engine.name_session().await, Naming::NoModel);
     assert!(naming_asks(&r).is_empty());
 }
+
+#[tokio::test]
+async fn a_name_given_to_the_open_chat_leaves_another_kael_in_the_same_one() {
+    for asked in [true, false] {
+        let (repo, state, mut r, file) = saved_rig("both-open").await;
+        let mut other = persisting(&repo, &state, &[Claude]);
+        other.engine.resume_from(&file).unwrap();
+        if asked {
+            let (copy, _) = asks(&r).await;
+            assert_eq!(r.engine.take_asked_name(&copy, "Retry on timeout"), Landed::Here(taken("mine")));
+        } else {
+            r.engine.sessions.set_name(Some("Retry on timeout"));
+        }
+        r.engine.save_name().unwrap();
+        other.turn("go on", want(TaskType::Feature)).await;
+        assert_eq!(other.engine.session_path(), Some(file.as_path()), "one chat, not two in /resume");
+        assert_eq!(saved_name(&file).as_deref(), Some("Retry on timeout"));
+    }
+}
+
+#[tokio::test]
+async fn bringing_rewound_turns_back_keeps_the_name_given_meanwhile() {
+    let (_repo, _state, mut r, file) = saved_rig("rewind-name").await;
+    r.turn("go on", want(TaskType::Feature)).await;
+    r.engine.rewind(1).unwrap();
+    r.engine.sessions.set_name(Some("new name"));
+    r.engine.save_name().unwrap();
+    r.engine.restore_rewound().unwrap();
+    assert_eq!((r.engine.sessions.name(), saved_name(&file).as_deref()), (Some("new name"), Some("new name")));
+}

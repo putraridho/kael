@@ -145,12 +145,21 @@ impl Engine {
         Ok(())
     }
 
-    /// Save the name the session has now. One just compacted is saved with its next message: until
-    /// then the session it was compacted from is what `/resume` lists, and gets the name.
+    /// Save the name the session has now, and nothing else of it: another program that has it open
+    /// too goes on in the same saved session. One just compacted is saved with its next message:
+    /// until then the session it was compacted from is what `/resume` lists, and gets the name.
     pub fn save_name(&mut self) -> std::io::Result<()> {
-        let (Some(state), Some(from)) = (&self.persist, self.compacted_from.as_ref().filter(|_| self.sessions.turns() == 0 && !self.copied)) else { return self.save_now() };
-        let name = self.sessions.full_name();
-        self.session_store.name_in(state, from, &mut |saved| saved.put_name(name.cloned())).map(|_| ())
+        let at = if self.sessions.turns() == 0 { &self.compacted_from } else { &self.session_file };
+        if let (Some(state), Some(at), false) = (&self.persist, at, self.copied) {
+            let name = self.sessions.full_name();
+            if self.session_store.name_in(state, at, &mut |saved| saved.put_name(name.cloned()))? {
+                if self.sessions.turns() > 0 {
+                    self.sessions.name_saved();
+                }
+                return Ok(());
+            }
+        }
+        self.save_now()
     }
 
     /// Saves the conversation a copy is made of. One that another program saved since keeps what
