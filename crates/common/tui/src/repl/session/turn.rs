@@ -139,7 +139,7 @@ impl Repl {
     fn asks_to_collect(&self, typed: &str) -> bool {
         let typed = typed.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
         let asks = typed.contains("collect the finished work") && !typed.contains("n't collect the") && !typed.contains("not collect the");
-        asks && (self.open_workers().0.iter().any(|w| w.state == WorkerState::Done) || self.open_tasks().is_some_and(|open| open.ended > 0))
+        asks && (self.open_workers().iter().any(|w| w.state == WorkerState::Done) || self.open_tasks().is_some_and(|open| open.ended > 0))
     }
 
     /// Whether open work is grilled, with the person's answer when it hung on that.

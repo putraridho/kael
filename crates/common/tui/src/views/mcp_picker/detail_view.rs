@@ -105,7 +105,7 @@ impl McpPicker {
         match s.place {
             Place::Plugin => return vec!["Turn it off with its plugin, in Claude Code: /plugin".into()],
             Place::ClaudeAi => return vec!["Change it in your connector settings on claude.ai".into()],
-            Place::Kael => return vec!["It lets the lead model hand work to other providers. /orchestrate off turns it off".into()],
+            Place::Kael => return vec!["It lets the lead model hand work to other providers. /agents off turns it off".into()],
             Place::Everywhere | Place::Project => {}
         }
         let mut lines = Vec::new();

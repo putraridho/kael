@@ -25,7 +25,7 @@ impl Engine {
         self.orchestrate && self.may_swarm()
     }
 
-    /// Whether a message that asks for workers may have a planner: bypasses `/orchestrate off`,
+    /// Whether a message that asks for workers may have a planner: bypasses `/agents off`,
     /// while still respecting Plan mode (no working-tree edits) and uncensored routes.
     pub(super) fn may_swarm(&self) -> bool {
         self.mode != Mode::Plan && !self.uncensored_asked()

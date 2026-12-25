@@ -121,6 +121,10 @@ impl App {
     pub fn on_paste(&mut self, text: &str) {
         if let Some((view, _)) = self.view.as_mut() {
             view.0.paste(text);
+        } else if let Some(list) = self.agent_view.as_mut().filter(|v| v.finding && self.worker_view.is_none() && self.editor.is_empty()) {
+            list.find.push_str(&text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase());
+            let rows = list.listed(&self.workers);
+            list.found(&rows);
         } else if self.command_over_card || (text.starts_with('/') && self.box_over_card()) {
             self.editor.insert_str(text);
             self.edited();

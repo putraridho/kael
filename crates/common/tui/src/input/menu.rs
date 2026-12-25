@@ -103,7 +103,8 @@ fn commands(typed: &str) -> Vec<Item> {
         .iter()
         .enumerate()
         .filter_map(|(i, c)| {
-            let r = rank(&c.name[1..], typed.trim_start_matches('/'))?;
+            let took_over = crate::command::retired::now_called(typed) == Some(c.name);
+            let r = rank(&c.name[1..], typed.trim_start_matches('/')).or(took_over.then_some(1))?;
             let then = if c.args.is_empty() { Then::Run } else { Then::Arguments };
             Some((r, i, Item { label: c.name.to_string(), usage: c.args.to_string(), detail: c.about.to_string(), replacement: c.name.to_string(), then, group: Some(c.group.title()) }))
         })

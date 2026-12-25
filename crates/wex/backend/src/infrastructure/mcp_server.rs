@@ -91,7 +91,7 @@ impl McpServer {
     }
 
     /// The places it can be removed from here. A plugin's or connector's server is turned off
-    /// where it comes from, and the built-in one with `/orchestrate off`.
+    /// where it comes from, and the built-in one with `/agents off`.
     pub fn removable_scopes(&self) -> Vec<McpScope> {
         if self.origin != McpOrigin::Config {
             return Vec::new();

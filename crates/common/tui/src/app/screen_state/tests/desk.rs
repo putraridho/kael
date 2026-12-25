@@ -234,7 +234,7 @@ fn a_small_window_says_that_problems_are_cut_and_how_many_there_are() {
     for (cols, rows) in [(60, 20), (60, 14), (40, 12)] {
         let (frame, _) = crate::views::frontend_view::render_full(&a, cols, rows, Instant::now(), crate::render::Style::off());
         let text = frame.rows.join("\n");
-        assert!((text.contains(" … +") || text.contains("… and 1 more, in /worker w1")) && text.contains("All 5 problems stay") && text.contains("3 Drop it"), "{cols}x{rows}:\n{text}");
+        assert!((text.contains(" … +") || text.contains("… and 1 more, in /agents w1")) && text.contains("All 5 problems stay") && text.contains("3 Drop it"), "{cols}x{rows}:\n{text}");
     }
 }
 
@@ -289,11 +289,11 @@ fn the_card_leaves_the_keys_to_the_list_of_workers_and_of_agents() {
     assert!(a.worker_view.is_some(), "Enter opens the worker");
     let agents = |a: &mut App| {
         a.fullscreen = true;
-        a.agent_view_command("/agentview");
+        a.agents_command("/agents");
         a.on_key(key(KeyCode::Char('/')), Instant::now());
     };
     let a = stays_away(agents, &"log 3".chars().map(KeyCode::Char).collect::<Vec<_>>());
-    assert_eq!(a.agent_view.unwrap().search.as_deref(), Some("log 3"));
+    assert_eq!(a.agent_view.unwrap().find, "log 3");
 }
 
 #[test]

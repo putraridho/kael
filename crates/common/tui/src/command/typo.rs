@@ -29,6 +29,9 @@ pub fn closest_command(typed: &str) -> Option<&'static str> {
             return Some(prefixed);
         }
     }
+    if let Some(now) = super::retired::now_called(&typed) {
+        return Some(now);
+    }
     names
         .into_iter()
         .map(|n| (edit_distance(&typed, n), n))
@@ -61,6 +64,8 @@ mod tests {
             ("/dif", Some("/diff")),
             ("/staus", Some("/status")),
             ("/Model", Some("/model")),
+            ("/work", Some("/agents")),
+            ("/orch", Some("/agents")),
             ("/xyzzy", None),
             ("/", None),
             ("/q", None),

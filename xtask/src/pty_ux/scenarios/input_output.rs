@@ -93,7 +93,7 @@ fn tab_completes_a_command(w: &World) -> R {
     p.send("/stat\t")?;
     p.settle(0.4)?;
     p.send("\r")?;
-    p.expect("Orchestrate", 10, "`/stat` + Tab to run as /status")?;
+    p.expect("Workers", 10, "`/stat` + Tab to run as /status")?;
     if p.visible().contains("unknown command") {
         fail!("Tab did not complete /stat to /status");
     }

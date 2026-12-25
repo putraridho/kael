@@ -105,6 +105,10 @@ pub fn help_search(query: &str, style: Style, width: usize) -> String {
     }
     hits.sort_by_key(|(score, i, _, _)| (std::cmp::Reverse(*score), *i));
     if hits.is_empty() {
+        let old = format!("/{}", query.trim().trim_start_matches('/'));
+        if let Some(now) = crate::command::retired::now_called(&old) {
+            return help_search(now.trim_start_matches('/'), style, width);
+        }
         return format!("  Nothing in /help matches \"{}\". Try one word, or /help for everything.", query.trim());
     }
     let entries: Vec<(String, &str)> = hits.into_iter().map(|(_, _, k, a)| (k, a)).collect();
@@ -212,6 +216,9 @@ mod tests {
         let all_words = help_search("copy answer", OFF, 100);
         assert!(all_words.contains("/copy") && !all_words.contains("/diff"), "{all_words}");
         assert!(help_search("zzzzqq", OFF, 100).contains("Nothing in /help matches"));
+        for old in ["workflows", "/orchestrate", "agentview"] {
+            assert!(help_search(old, OFF, 100).contains("  /agents "), "{old}: {}", help_search(old, OFF, 100));
+        }
     }
 
     #[test]

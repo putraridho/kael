@@ -4,7 +4,7 @@
 //! [`crate::application::delegator`].)
 //!
 //! Everything that decides is pure, so each rule is a unit test and the engine only
-//! sequences them. Orchestration is ON by default in a session and what `/orchestrate
+//! sequences them. Orchestration is ON by default in a session and what `/agents
 //! on|off` sets is kept for the next one (a one-shot `-p` stays off):
 //! a planner plus workers costs more than one model on a small task, so it only triggers when
 //! Jev says the request splits into pieces.
@@ -213,7 +213,7 @@ pub enum TeamVerdict {
     Vetoed,
     /// The normal route was not a top model (only with `require_top`).
     SingleModelRoute,
-    /// `/orchestrate off` (or plan mode).
+    /// `/agents off` (or plan mode).
     Off,
     /// The message asks for workers, whatever the score.
     Asked,
@@ -266,7 +266,7 @@ pub fn env_choice(env: Option<&str>) -> Option<bool> {
     }
 }
 
-/// Whether orchestration starts on. A session: what the last one left (`/orchestrate`), else
+/// Whether orchestration starts on. A session: what the last one left (`/agents on|off`), else
 /// on. A one-shot (`-p`) has no one to ask and costs what it costs in a script, so it stays off.
 pub fn start(saved: Option<bool>, session: bool) -> bool {
     session && saved.unwrap_or(true)

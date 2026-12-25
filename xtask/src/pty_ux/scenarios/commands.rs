@@ -14,15 +14,15 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(a_projects_mcp_server_waits_for_a_yes),
     scenario!(a_projects_rules_for_codex_wait_for_a_yes),
     scenario!(a_readmes_mcp_server_is_pasted_and_its_key_stays_out_of_git),
+    scenario!(agents_is_the_one_name_in_the_menu_and_the_old_ones_still_open_it),
     scenario!(an_mcp_server_is_added_and_deleted_from_the_list),
     scenario!(an_mcp_server_goes_to_antigravity_and_grok_too_and_is_edited),
-    scenario!(workflows_shows_orchestration_and_is_in_the_menu),
     scenario!(skill_starts_lists_shows_and_completes_a_skill),
     scenario!(skill_writes_and_runs_a_skill_on_one_screen),
     scenario!(the_permission_mode_carries_over_to_the_next_session),
     scenario!(a_reopened_conversation_goes_on_in_the_mode_it_was_left_in),
     scenario!(a_plan_is_written_by_hand_built_and_still_there_after_a_restart),
-    scenario!(orchestrate_starts_on_and_it_and_provider_carry_over_to_the_next_session),
+    scenario!(workers_start_on_and_the_switch_and_provider_carry_over_to_the_next_session),
     scenario!(a_provider_turned_off_stays_off_in_the_next_session_until_turned_on),
     scenario!(persistent_starts_off_and_turns_on_for_the_session),
     scenario!(model_switches_reach_the_next_turn_even_after_a_backend_rerouted_one),
@@ -511,25 +511,29 @@ fn persistent_starts_off_and_turns_on_for_the_session(w: &World) -> R {
     Ok(())
 }
 
-fn workflows_shows_orchestration_and_is_in_the_menu(w: &World) -> R {
-    let mut p = Pty::new(w, &[&w.repo], "workflows")?;
+fn agents_is_the_one_name_in_the_menu_and_the_old_ones_still_open_it(w: &World) -> R {
+    let mut p = Pty::new(w, &[&w.repo], "agents-names")?;
     prompt_ready(&mut p, 15)?;
-    p.send("/work")?;
-    p.expect("/workflows", 5, "/workflows in the command menu")?;
-    p.send("\x15")?;
-    p.settle(0.2)?;
-    p.send("/workflows\r")?;
-    p.expect("RECENT DELEGATIONS", 10, "the workflows screen")?;
-    p.expect("none in this project yet", 10, "the end of the workflows screen")?;
-    let shown = p.printed();
-    for part in ["ORCHESTRATION", "/orchestrate off", "OPEN WORKERS", "none: nothing is running or waiting for review", "none in this project yet"] {
-        if !shown.contains(part) {
-            fail!("/workflows should show {part:?}:\n{}", p.screen_tail());
-        }
+    for typed in ["/age", "/work", "/orch"] {
+        p.send(typed)?;
+        p.expect("Your workers, and the on/off switch", 5, "/agents in the command menu")?;
+        p.send("\x15")?;
+        p.settle(0.2)?;
     }
-    wait_prompt(&mut p, 5, "the prompt")?;
-    p.send("/workers\r")?;
-    p.expect("OPEN WORKERS", 10, "/workers is the same screen")?;
+    for old in ["/workflows", "/workers", "/worker", "/agentview", "/orchestration", "/orchestrate", "/agents"] {
+        let mark = p.raw.len();
+        p.send(&format!("{old}\r"))?;
+        if !wait_until(&mut p, |p| p.printed_since(mark).contains("stops splitting tasks"), 10)? {
+            fail!("{old} should print the list of /agents:\n{}", p.screen_tail());
+        }
+        let shown = p.printed_since(mark);
+        for part in ["AGENTS", "Split big tasks across workers", "No workers yet"] {
+            if !shown.contains(part) {
+                fail!("{old} should show {part:?}:\n{shown}");
+            }
+        }
+        wait_prompt(&mut p, 5, "the prompt")?;
+    }
     quit_with_ctrl_d(&mut p)
 }
 
@@ -737,15 +741,15 @@ fn a_provider_turned_off_stays_off_in_the_next_session_until_turned_on(w: &World
     quit_with_ctrl_d(&mut r)
 }
 
-fn orchestrate_starts_on_and_it_and_provider_carry_over_to_the_next_session(w: &World) -> R {
+fn workers_start_on_and_the_switch_and_provider_carry_over_to_the_next_session(w: &World) -> R {
     let mut p = start(w, &[], "flags-1")?;
-    p.send("/orchestrate\r")?;
-    p.expect("\u{25b8} on ", 10, "orchestration is on by default")?;
+    p.send("/agents\r")?;
+    p.expect("stops splitting tasks", 10, "workers are on by default")?;
     if banner_routing(&p) != "routing on" {
         fail!("routing starts on:\n{}", p.tail());
     }
-    p.send("/orchestrate off\r")?;
-    p.expect("orchestrate: off", 10, "/orchestrate off confirms")?;
+    p.send("/agents off\r")?;
+    p.expect("workers: off", 10, "/agents off confirms")?;
     p.send("/provider off\r")?;
     p.expect("routing: off", 10, "/provider off confirms")?;
     p.send("/model codex\r")?;
@@ -761,8 +765,8 @@ fn orchestrate_starts_on_and_it_and_provider_carry_over_to_the_next_session(w: &
     if banner_routing(&q) != "routing off" {
         fail!("/provider off should carry over:\n{}", q.tail());
     }
-    q.send("/orchestrate\r")?;
-    q.expect("\u{25b8} off ", 10, "/orchestrate off should carry over")?;
+    q.send("/agents\r")?;
+    q.expect("splits big tasks again", 10, "/agents off should carry over")?;
     q.send("/model\r")?;
     q.expect("now codex", 10, "/model codex should carry over")?;
     q.send("\x1b")?;
@@ -772,7 +776,7 @@ fn orchestrate_starts_on_and_it_and_provider_carry_over_to_the_next_session(w: &
     q.send("/verify\r")?;
     q.expect("verify: command: cargo check", 10, "/verify should carry over")?;
     q.send("/orchestrate on\r")?;
-    q.expect("orchestrate: on", 10, "/orchestrate on confirms")?;
+    q.expect("workers: on", 10, "the old name still turns them on")?;
     q.send("/provider auto\r")?;
     q.expect("routing: on", 10, "/provider auto confirms")?;
     q.send("/model auto\r")?;
@@ -788,8 +792,8 @@ fn orchestrate_starts_on_and_it_and_provider_carry_over_to_the_next_session(w: &
     if banner_routing(&r) != "routing on" {
         fail!("/provider auto should carry over:\n{}", r.tail());
     }
-    r.send("/orchestrate\r")?;
-    r.expect("\u{25b8} on ", 10, "/orchestrate on should carry over")?;
+    r.send("/agents\r")?;
+    r.expect("stops splitting tasks", 10, "turning them on should carry over")?;
     r.send("\x1b")?;
     r.send("/verify\r")?;
     r.expect("verify: off", 10, "/verify off should carry over")?;

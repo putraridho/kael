@@ -44,7 +44,7 @@ kael
 ```
 
 - Run **`kael doctor`** to verify your provider CLIs.
-- Use **`/orchestrate on`** to split multi-part tasks across parallel workers in isolated git worktrees.
+- Use **`/agents`** to see the workers that big tasks are split across, answer them, and switch them on or off.
 - Use **`/model`** to pin a model, or **`kael-claude`** to route inside stock Claude Code (Haiku / Sonnet / Opus).
 
 ## New to the terminal?
@@ -61,7 +61,7 @@ Kael can still use a second account if the first hits its limit. Type `/help` in
 
 - **Never stuck on a limit.** When a plan runs out, the same turn continues on the next provider, with what the first one already read. You keep one conversation.
 - **The right model for each turn.** A quick lookup goes to a fast model; a hard bug or a review goes to your strongest. Kael reads your plan meters, so it spends what you have left.
-- **Big jobs in parallel.** `/orchestrate on` lets a planner hand independent pieces to workers, each in its own git worktree, then reviews and merges their work. Risky work can be grilled by another worker before it merges.
+- **Big jobs in parallel.** A planner hands independent pieces to workers, each in its own git worktree, then reviews and merges their work. Risky work can be grilled by another worker before it merges.
 - **Your subscriptions, not a new bill.** It drives the CLIs you have signed in. Nothing to resell, nothing to top up.
 - **Private by default.** Zero telemetry. Routing runs on your machine unless you add an optional `kael key` (secrets are masked first). See [Security](SECURITY.md).
 

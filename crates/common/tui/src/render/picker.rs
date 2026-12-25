@@ -1,4 +1,4 @@
-//! A picker: a setting sheet you choose from. `/model`, `/mode`, `/effort`, `/orchestrate`,
+//! A picker: a setting sheet you choose from. `/model`, `/mode`, `/effort`,
 //! `/thinking`, `/permissions`, `/providers` and `/rewind` describe their choices once as a
 //! [`Picker`]; the full screen opens it over the dimmed screen and lets the person move with
 //! ↑↓ and choose with ⏎ (see `input::picker`), and everywhere else it is printed as the

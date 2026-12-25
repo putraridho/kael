@@ -36,23 +36,6 @@ fn conflict_title(workers: usize) -> String {
     }
 }
 
-/// A warning block for [`file_conflicts`], one amber rule per file with the path on it;
-/// `None` when the workers do not overlap.
-pub fn conflict_warning(conflicts: &[Conflict], style: Style) -> Option<String> {
-    if conflicts.is_empty() {
-        return None;
-    }
-    let lk = Look::new(style);
-    let mut out = Vec::new();
-    for c in conflicts {
-        let (title, path) = (conflict_title(c.workers.len()), clean(&c.path));
-        let w = display_width(&title) + display_width(&path) + 7;
-        out.push(format!("  {}", conflict_rule(&title, &path, w, &lk)));
-        out.push(format!("     {}", lk.secondary(&format!("{} changed it; merging the second will conflict", c.workers.join(", ")))));
-    }
-    Some(out.join("\n"))
-}
-
 /// One worker's side of a conflict: who, what it did, and its hunk (`+`/`-` lines).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConflictSide {

@@ -23,7 +23,7 @@ pub(super) struct Skills {
 
 impl Skills {
     fn library(&self) -> Library {
-        Library::discover(&self.places, &crate::render::command_names())
+        Library::discover(&self.places, &crate::render::taken_names())
     }
 
     /// `path` as the person would write it: from the project, or from their home folder.
@@ -119,7 +119,7 @@ impl SkillHost for Skills {
         if !library::valid_name(name) || library::SKILL_WORDS.contains(&name) {
             return Some(format!("a skill can't be called {}", crate::render::clean(name)));
         }
-        if crate::render::command_names().contains(&format!("/{name}").as_str()) {
+        if crate::render::taken_names().contains(&format!("/{name}").as_str()) {
             return Some(format!("/{name} is already one of Kael's commands"));
         }
         let lib = self.library();

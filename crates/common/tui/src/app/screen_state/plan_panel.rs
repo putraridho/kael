@@ -207,6 +207,7 @@ impl App {
         panel.selected = Some(panel.plan.current().or(panel.plan.steps.first()).map_or(0, |s| s.id));
         panel.typing = panel.plan.is_empty().then(Typing::default);
         self.team_focus = None;
+        self.agent_view = None;
     }
 
     /// Stop auto-building and reset its progress counters.

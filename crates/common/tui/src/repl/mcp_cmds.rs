@@ -207,7 +207,7 @@ impl Repl {
             match list[0].place {
                 Place::Plugin => format!("`{shown}` comes from a Claude plugin: turn the plugin off in Claude Code"),
                 Place::ClaudeAi => format!("`{shown}` is a claude.ai connector: remove it in your connector settings on claude.ai"),
-                _ => format!("`{shown}` is built in: /orchestrate off turns it off"),
+                _ => format!("`{shown}` is built in: /agents off turns it off"),
             }
         } else if from.is_empty() {
             let all: Vec<String> = list.iter().flat_map(|listed| &listed.held).map(|held| host.shown_in(held)).collect();

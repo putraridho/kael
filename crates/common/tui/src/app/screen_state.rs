@@ -109,7 +109,7 @@ pub enum Action {
     Pilot { worker: String, message: kael_orchestration::domain::worker_pilot::PilotMessage },
 }
 
-/// A worker watched in the chat pane's place (`/worker`, or a click on its id): every step
+/// A worker watched in the chat pane's place (opened from `/agents`, or a click on its id): every step
 /// it has logged, read again while it runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerView {
@@ -119,10 +119,40 @@ pub struct WorkerView {
     pub scroll: usize,
     /// The tool call the worker asks the person about, read again while it runs.
     pub question: Option<kael_orchestration::domain::worker_pilot::PilotQuestion>,
-    /// The question last answered here, kept off the screen until the worker takes it away.
-    pub answered: Option<u64>,
     /// When `/stop` was first typed here: a second one soon after stops the worker.
     pub stop_asked: Option<Instant>,
+}
+
+/// A worker's question on the screen with nothing over it.
+#[derive(Debug, Clone)]
+pub struct WorkerAsks {
+    pub worker: String,
+    pub question: kael_orchestration::domain::worker_pilot::PilotQuestion,
+    /// Since when; a key that is ignored for coming too soon starts it again, so a key held down
+    /// never answers.
+    pub since: Instant,
+    /// In the opened worker: how many of its rows are scrolled away above.
+    pub from: usize,
+    /// The rows from the first one that have been on the screen without a gap, at this `width`.
+    pub seen: usize,
+    pub width: usize,
+    /// All of it has been on the screen.
+    pub read: bool,
+}
+
+/// How a worker's question fits the screen.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct QuestionRoom {
+    /// It does not fit whole.
+    pub cut: bool,
+    /// How many rows it has when it is wrapped to `width`.
+    pub all: usize,
+    pub width: usize,
+    /// The first row that shows, and how many show at once.
+    pub from: usize,
+    pub page: usize,
+    /// Something hides part of those rows, such as the side panel while it folds away.
+    pub covered: bool,
 }
 
 /// A tool call waiting for the person: the card that replaces the input box.
@@ -421,7 +451,7 @@ pub struct App {
     pub last_session: Option<(String, String)>,
     /// The subscriptions the router can use right now, for the router row.
     pub providers: Vec<ProviderChip>,
-    /// A planner may hand pieces to workers (`/orchestrate`).
+    /// A planner may hand pieces to workers (the switch in `/agents`).
     pub orchestrate: bool,
     /// The workers the planner has open, oldest first, for the workers rows above the box.
     pub workers: Vec<WorkerChip>,
@@ -440,7 +470,7 @@ pub struct App {
     /// The team whose pieces are open, for the `TEAM DONE` that sums it up once they are collected.
     pub team: Option<TeamSpan>,
     /// This conversation's workers whose work is over and collected (merged, discarded),
-    /// from the orchestration log: `/worker` still opens their steps.
+    /// from the orchestration log: `/agents` still opens their steps.
     pub collected: Vec<String>,
     /// The conversation this terminal took up, when (ms since the epoch), and when it was
     /// last saved before that (about when the person left it), so the workers that ran on
@@ -450,7 +480,7 @@ pub struct App {
     /// shows no more.
     pub away_seen: std::collections::HashSet<String>,
     /// Non-running finished/failed workers the person dismissed from the live worker panel
-    /// (their history/logs stay on disk and open via `/worker <id>`).
+    /// (their history/logs stay on disk and open via `/agents`).
     pub dismissed_workers: std::collections::HashSet<String>,
     /// When this terminal's session began (ms since the epoch; 0 in tests): a conversation
     /// that started later started here, and nothing of it went on while it was away.
@@ -523,16 +553,21 @@ pub struct App {
     plan_auto_last_ok: bool,
     /// The worker being watched, if any.
     pub worker_view: Option<WorkerView>,
-    /// Agent View: the list of every agent and saved session, when open.
+    /// The `/agents` list, when open; a worker opened from it is watched in its place.
     pub agent_view: Option<crate::views::agent_view::State>,
-    /// The saved sessions as Agent View rows; `None` until the loop has read them.
-    pub agent_saved: Option<Vec<crate::views::agent_view::Row>>,
-    /// The question each asking worker waits on, so `1` and `2` in Agent View can answer it.
-    pub agent_questions: HashMap<String, kael_orchestration::domain::worker_pilot::PilotQuestion>,
-    /// The question last answered from Agent View for each worker, so it is not offered twice.
-    pub agent_answered: HashMap<String, u64>,
-    /// The latest step of the selected row, read when `Space` asked for it: (row key, text).
-    pub agent_preview: Option<(String, String)>,
+    /// The question last answered for each worker, so it is not offered again before the worker
+    /// takes it away.
+    pub agent_answered: HashMap<String, kael_orchestration::domain::worker_pilot::PilotQuestion>,
+    /// The worker's question on screen now, and since when: y and n count only a moment later, so
+    /// a key meant for what stood there before answers nothing.
+    pub asking_worker: Option<WorkerAsks>,
+    /// When a worker's question was last answered: a y or n right after it is one press too many,
+    /// and no text for the box.
+    pub worker_answered: Option<Instant>,
+    /// How much of that question the last frame showed.
+    pub question_room: QuestionRoom,
+    /// When Kael starts workers by itself, for the switch in `/agents`.
+    pub team_rule: Option<crate::views::agent_view::TeamRule>,
     /// The last finished turn, how it was routed and the context it filled, for the side panel.
     pub last_turn: Option<crate::render::SummaryFacts>,
     pub last_route: Option<crate::render::RouteFacts>,
@@ -667,6 +702,7 @@ impl App {
         for w in workers.iter().filter(|w| !w.running && !w.collected) {
             self.ready_since.entry(w.id.clone()).or_insert(now);
         }
+        self.agent_answered.retain(|id, _| workers.iter().any(|w| w.id == *id && w.asks.is_some()));
         self.workers = workers;
         if self.team_focus.as_ref().is_some_and(|id| !self.workers.iter().any(|w| &w.id == id)) {
             self.team_focus = None;
@@ -756,10 +792,11 @@ impl App {
             plan_auto_last_ok: true,
             worker_view: None,
             agent_view: None,
-            agent_saved: None,
-            agent_questions: HashMap::new(),
             agent_answered: HashMap::new(),
-            agent_preview: None,
+            asking_worker: None,
+            worker_answered: None,
+            question_room: QuestionRoom::default(),
+            team_rule: None,
             last_turn: None,
             last_route: None,
             context_tokens: None,

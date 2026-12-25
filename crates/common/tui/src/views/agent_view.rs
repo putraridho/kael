@@ -1,404 +1,481 @@
-//! Agent View: every conversation's agents on one screen, grouped by what needs the person
-//! (Pinned, Needs you, Working, Unread, Recent, Older), a row each with a glyph, a title and
-//! an age, and under the list a digest of the selected row. Pure: rows in, rows of text out.
-//!
-//! The rows come from this process's workers and from saved sessions; the caller builds them
-//! ([`Row::from_worker`], [`Row::saved`]) and this module only groups, filters and draws them.
+//! `/agents`: this conversation's workers in one list, what needs the person first, under the
+//! switch that lets Kael split big work across them. Pure: facts in, rows of text out. The
+//! full screen draws it beside the selected worker's steps (`frontend_view::agent_screen`), and
+//! everywhere else [`agents_text`] prints it.
 
-use std::collections::HashSet;
+use std::time::Instant;
 
-use crate::app::screen_state::WorkerChip;
-use crate::render::look::{self, Look};
+use kael_orchestration::domain::{worker_part::WorkerState, worker_pilot::UNWATCHED_GRACE};
+
+use crate::app::screen_state::{Asked, Away, WorkerChip, WorkerView};
+use crate::render::look::{self, Look, Role};
+use crate::render::text::{elapsed_clock, human_duration, past_names, plural, worker_names};
 use crate::render::width::pad_to_width;
-use crate::render::{display_width, truncate_to_width};
+use crate::render::{clean, display_width, truncate_to_width, wrap_to_width, Style};
 
-/// A day, in milliseconds: how long a finished row stays Recent.
-const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+/// What the switch is called on the screen.
+pub const SWITCH: &str = "Split big tasks across workers";
 
-/// The groups a row can sit in, in the order they are listed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// The widest a worker's part gets in the list, so what it does now lines up beside it.
+const TITLE_MAX: usize = 24;
+
+/// The groups a worker can be in, in the order they are listed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Group {
-    Pinned,
+    /// It waits for the person's answer.
     NeedsYou,
     Working,
-    Unread,
-    Recent,
-    Older,
+    /// It ended, and the planner has not started anything new since.
+    Finished,
+    /// Older work of this conversation, from the log.
+    Earlier,
 }
 
 impl Group {
-    pub const ALL: [Group; 6] = [Group::Pinned, Group::NeedsYou, Group::Working, Group::Unread, Group::Recent, Group::Older];
+    pub const ALL: [Group; 4] = [Group::NeedsYou, Group::Working, Group::Finished, Group::Earlier];
 
     pub fn title(self) -> &'static str {
         match self {
-            Group::Pinned => "Pinned",
-            Group::NeedsYou => "Needs you",
-            Group::Working => "Working",
-            Group::Unread => "Unread",
-            Group::Recent => "Recent",
-            Group::Older => "Older",
+            Group::NeedsYou => "needs you",
+            Group::Working => "working",
+            Group::Finished => "finished",
+            Group::Earlier => "earlier",
         }
     }
 }
 
-/// What a row stands for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
-    /// A worker of this conversation: Enter opens its view.
-    Worker,
-    /// A saved session: Enter resumes it.
-    Saved,
+/// Work of this conversation that is over, from the log.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Earlier {
+    pub id: String,
+    pub provider: String,
+    pub model: String,
+    /// The part of the plan it carried.
+    pub part: String,
+    pub ok: bool,
+    /// Why it failed, in a word.
+    pub why: Option<String>,
+    pub wall_ms: u64,
+    pub files: usize,
+    /// `2h ago`.
+    pub ago: String,
 }
 
-/// One agent or session in the list.
+/// One worker in the list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
-    /// Stable id: a worker's id or a saved session's path.
-    pub key: String,
-    pub kind: Kind,
+    /// Its whole id.
+    pub id: String,
+    /// What the screen calls it (`w1`).
+    pub name: String,
     pub title: String,
     pub group: Group,
-    pub age_ms: u64,
-    pub workspace: String,
-    /// The question or tool call waiting for an answer, when the row needs the person.
-    pub approval: Option<String>,
-    /// The last thing the person asked this agent.
-    pub last_prompt: Option<String>,
-    pub steps: usize,
+    glyph: &'static str,
+    tone: Role,
+    /// What it does now, or how it ended.
+    pub says: String,
+    /// Flush right: how long it has run, when it ended, or how soon its rules answer for the
+    /// person.
+    pub time: String,
+    /// It takes messages and can be stopped.
+    pub running: bool,
+    /// The provider and the model.
+    pub who: String,
 }
 
 impl Row {
-    /// A worker's row. `unread` is a finished worker the person has not opened yet; `pinned`
-    /// lifts it into the first group.
-    pub fn from_worker(w: &WorkerChip, unread: bool, pinned: bool, workspace: &str) -> Row {
-        let live = w.status().live();
-        let group = if pinned {
-            Group::Pinned
-        } else if w.asks.is_some() {
-            Group::NeedsYou
-        } else if live {
-            Group::Working
-        } else if unread {
-            Group::Unread
-        } else {
-            age_group(w.age_ms)
+    fn of(w: &WorkerChip, name: String) -> Row {
+        let state = w.status();
+        let (group, glyph, tone, says) = match (&w.asks, state) {
+            (Some(q), _) if w.running => (Group::NeedsYou, "?", Role::Decide, format!("asks · {} {}", q.tool, q.detail)),
+            (_, WorkerState::Starting) => (Group::Working, "◌", Role::Faint, "starting".into()),
+            (_, WorkerState::Running) if w.grilling => (Group::Working, "▶", Role::Ink, "its work is being grilled".into()),
+            (_, WorkerState::Running) => (Group::Working, "▶", Role::Ink, crate::views::frontend_view::doing(w.activity.as_deref())),
+            (_, WorkerState::Done) if w.collected => (Group::Finished, "✓", Role::Added, "done".into()),
+            (_, WorkerState::Done) => (Group::Finished, "◆", Role::Decide, "done, waiting for the planner".into()),
+            (_, WorkerState::Failed) => (Group::Finished, "✗", Role::Alert, w.failure.as_ref().map_or("failed".into(), |why| format!("failed: {why}"))),
+            (_, WorkerState::Stopped) => (Group::Finished, "■", Role::Alert, "stopped".into()),
         };
-        let title = format!("{} {}", w.short_id(), w.role());
+        let away = matches!(w.away, Some(Away::Finished)).then_some(" · while you were away").unwrap_or_default();
         Row {
-            key: w.id.clone(),
-            kind: Kind::Worker,
-            title,
+            id: w.id.clone(),
+            name: one_line(&name),
+            title: one_line(w.role()),
             group,
-            age_ms: w.age_ms,
-            workspace: workspace.to_string(),
-            approval: w.asks.as_ref().map(|q| format!("{} {}", q.tool, q.detail).trim().to_string()),
-            last_prompt: (!w.part.title.is_empty()).then(|| w.part.title.clone()),
-            steps: w.tools,
+            glyph,
+            tone,
+            says: format!("{}{away}", one_line(&says)),
+            time: match (&w.asks, w.running) {
+                (Some(Asked { answers_in_ms: Some(ms), .. }), true) if (1000..UNWATCHED_GRACE.as_millis()).contains(&u128::from(*ms)) => format!("no in {}", elapsed_clock(*ms)),
+                (_, true) => elapsed_clock(w.age_ms),
+                (_, false) => String::new(),
+            },
+            running: w.running,
+            who: one_line(&format!("{} {}", w.provider, w.model)),
         }
     }
 
-    /// A saved session's row.
-    pub fn saved(path: &str, title: &str, age_ms: u64, pinned: bool, workspace: &str, steps: usize) -> Row {
+    fn earlier(e: &Earlier, name: String) -> Row {
+        let took = human_duration(e.wall_ms);
+        let says = match (e.ok, &e.why) {
+            (true, _) => format!("done in {took} · {}", plural(e.files, "file", "files")),
+            (false, Some(why)) => format!("failed after {took}: {why}"),
+            (false, None) => format!("failed after {took}"),
+        };
+        let who = one_line(&format!("{} {}", e.provider, e.model));
         Row {
-            key: path.to_string(),
-            kind: Kind::Saved,
-            title: title.to_string(),
-            group: if pinned { Group::Pinned } else { age_group(age_ms) },
-            age_ms,
-            workspace: workspace.to_string(),
-            approval: None,
-            last_prompt: Some(title.to_string()),
-            steps,
+            id: e.id.clone(),
+            name: one_line(&name),
+            title: if e.part.is_empty() { who.clone() } else { one_line(&e.part) },
+            group: Group::Earlier,
+            glyph: if e.ok { "✓" } else { "✗" },
+            tone: if e.ok { Role::Added } else { Role::Alert },
+            says: one_line(&says),
+            time: e.ago.clone(),
+            running: false,
+            who,
         }
     }
 
-    /// Its glyph: `◆` needs the person, `○` working, `●` unread, none otherwise.
-    fn glyph(&self, lk: &Look) -> String {
-        match self.group {
-            Group::NeedsYou => lk.decide("◆"),
-            Group::Working => lk.secondary("○"),
-            Group::Unread => lk.ink("●"),
-            _ => " ".to_string(),
-        }
+    /// Whether every word of `find` (lower case) is in what the row shows.
+    fn has(&self, find: &str) -> bool {
+        let hay = format!("{} {} {} {} {}", self.name, self.title, self.says, self.who, self.group.title()).to_lowercase();
+        find.split_whitespace().all(|word| hay.contains(word))
     }
 }
 
-fn age_group(age_ms: u64) -> Group {
-    if age_ms < DAY_MS {
-        Group::Recent
-    } else {
-        Group::Older
-    }
+fn one_line(text: &str) -> String {
+    clean(text).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// An age as the list's right edge writes it: `now`, `3m`, `2h`, `4d`.
-pub fn short_age(ms: u64) -> String {
-    match ms / 60_000 {
-        0 => "now".to_string(),
-        m @ 1..=59 => format!("{m}m"),
-        m if m < 48 * 60 => format!("{}h", m / 60),
-        m => format!("{}d", m / (24 * 60)),
-    }
+/// The rows for `workers` (in the order the side panel has them) and the `earlier` work, newest
+/// first: group by group, as they are listed.
+pub fn rows(workers: &[WorkerChip], earlier: &[Earlier]) -> Vec<Row> {
+    let earlier: Vec<&Earlier> = earlier.iter().filter(|e| !workers.iter().any(|w| w.id == e.id)).collect();
+    let open = worker_names(workers.iter().map(|w| w.id.as_str()));
+    let past = past_names(&workers.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), earlier.iter().map(|e| e.id.as_str()));
+    let mut out: Vec<Row> = workers.iter().zip(&open).map(|(w, name)| Row::of(w, name.clone())).collect();
+    out.extend(earlier.iter().zip(past).map(|(e, name)| Row::earlier(e, name)));
+    out.sort_by_key(|r| Group::ALL.iter().position(|g| *g == r.group));
+    out
 }
 
-/// What the search box typed narrows the list to: `s:needs|running|unread|pinned`,
-/// `w:<workspace>` and plain words (all must be in the title, workspace or last prompt).
+/// `3 working · 1 needs you`: the title's right side.
+pub fn summary(rows: &[Row]) -> String {
+    let count = |group| rows.iter().filter(|r| r.group == group).count();
+    let (working, needs) = (count(Group::Working), count(Group::NeedsYou));
+    let mut parts = Vec::new();
+    if working > 0 {
+        parts.push(format!("{working} working"));
+    }
+    if needs > 0 {
+        parts.push(format!("{needs} need{} you", if needs == 1 { "s" } else { "" }));
+    }
+    if parts.is_empty() { "no workers running".into() } else { parts.join(" · ") }
+}
+
+/// What the cursor is on.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Filter {
-    pub state: Option<Group>,
-    pub workspace: Option<String>,
-    pub words: Vec<String>,
-}
-
-impl Filter {
-    pub fn parse(text: &str) -> Filter {
-        let mut f = Filter::default();
-        for token in text.split_whitespace() {
-            match token.split_once(':') {
-                Some(("s", v)) => match v.to_ascii_lowercase().as_str() {
-                    "needs" | "need" => f.state = Some(Group::NeedsYou),
-                    "running" | "working" => f.state = Some(Group::Working),
-                    "unread" => f.state = Some(Group::Unread),
-                    "pinned" => f.state = Some(Group::Pinned),
-                    _ => f.words.push(token.to_lowercase()),
-                },
-                Some(("w", v)) if !v.is_empty() => f.workspace = Some(v.to_lowercase()),
-                _ => f.words.push(token.to_lowercase()),
-            }
-        }
-        f
-    }
-
-    pub fn is_empty(&self) -> bool {
-        *self == Filter::default()
-    }
-
-    pub fn keeps(&self, row: &Row) -> bool {
-        if self.state.is_some_and(|g| g != row.group) {
-            return false;
-        }
-        if self.workspace.as_ref().is_some_and(|w| !row.workspace.to_lowercase().contains(w)) {
-            return false;
-        }
-        let hay = format!("{} {} {}", row.title, row.workspace, row.last_prompt.as_deref().unwrap_or_default()).to_lowercase();
-        self.words.iter().all(|w| hay.contains(w))
-    }
-}
-
-/// How the screen divides between the list and the conversation. Alt+[ and Alt+] step through.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Layout {
-    /// The list fills the screen.
+pub enum At {
+    /// The switch above the list.
     #[default]
-    List,
-    /// List and chat side by side, the list has the keys.
-    SplitList,
-    /// List and chat side by side, the chat has the keys.
-    SplitChat,
-    /// The chat alone.
-    Chat,
+    Switch,
+    /// The worker with this id.
+    Worker(String),
+    /// Nothing: the selected worker left the list, or nothing matches. The next arrow selects
+    /// again, and until then no key reaches a worker the person did not choose.
+    Nothing,
 }
 
-impl Layout {
-    pub fn next(self) -> Layout {
-        match self {
-            Layout::List => Layout::SplitList,
-            Layout::SplitList => Layout::SplitChat,
-            Layout::SplitChat => Layout::Chat,
-            Layout::Chat => Layout::Chat,
-        }
-    }
-
-    pub fn prev(self) -> Layout {
-        match self {
-            Layout::List => Layout::List,
-            Layout::SplitList => Layout::List,
-            Layout::SplitChat => Layout::SplitList,
-            Layout::Chat => Layout::SplitChat,
-        }
-    }
-
-    /// The list is on screen.
-    pub fn shows_list(self) -> bool {
-        self != Layout::Chat
-    }
-
-    /// The chat is on screen.
-    pub fn shows_chat(self) -> bool {
-        self != Layout::List
-    }
-}
-
-/// Where the person is in the list.
+/// The open screen: where the person is in it, and what was read for it.
 #[derive(Debug, Clone, Default)]
 pub struct State {
-    pub layout: Layout,
-    /// The selected row's key.
-    pub selected: Option<String>,
-    pub collapsed: HashSet<Group>,
-    /// What is typed after `/`, while the search box is open.
-    pub search: Option<String>,
-    /// The filter the last search left.
-    pub filter: Filter,
-    /// `Space` previews the selected row's latest step without a model call.
-    pub preview: bool,
-}
-
-/// One line of the list: a group's header or a row of it (an index into the rows).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Line {
-    Header { group: Group, count: usize, collapsed: bool },
-    Item(usize),
+    pub at: At,
+    /// What `/` was asked to find, lower case; the list holds only the workers that match.
+    pub find: String,
+    /// `/` has the keys.
+    pub finding: bool,
+    /// The worker `s` was pressed on, and when: a second press soon after stops it.
+    pub stop_asked: Option<(String, Instant)>,
+    /// The selected worker's steps and question, as last read.
+    pub peek: Option<WorkerView>,
+    /// This conversation's earlier work, once it has been read, and the open workers there were
+    /// then: it is read again when one of them is gone.
+    pub earlier: Option<Vec<Earlier>>,
+    pub open: Vec<String>,
+    /// When the list opened: the Enter that opened it may come twice, and the switch is under it.
+    pub opened: Option<Instant>,
+    /// What the switch was set to here, and when, until the session has done it.
+    pub switched: Option<(bool, Instant)>,
 }
 
 impl State {
-    /// The filter in force: what is being typed, else what the last search left.
-    fn active(&self) -> Filter {
-        self.search.as_deref().map_or_else(|| self.filter.clone(), Filter::parse)
+    /// Open on what needs the person first, else on what works, else on the switch.
+    pub fn open(workers: &[WorkerChip]) -> State {
+        let first = rows(workers, &[]).into_iter().next();
+        State { at: first.map_or(At::Switch, |r| At::Worker(r.id)), opened: Some(Instant::now()), ..State::default() }
     }
 
-    /// The list's lines for `rows`: each non-empty group under a header, newest first, a
-    /// collapsed group as its header alone.
-    pub fn lines(&self, rows: &[Row]) -> Vec<Line> {
-        let filter = self.active();
-        let mut out = Vec::new();
-        for group in Group::ALL {
-            let mut members: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].group == group && filter.keeps(&rows[i])).collect();
-            if members.is_empty() {
-                continue;
-            }
-            members.sort_by_key(|&i| rows[i].age_ms);
-            let collapsed = self.collapsed.contains(&group);
-            out.push(Line::Header { group, count: members.len(), collapsed });
-            if !collapsed {
-                out.extend(members.into_iter().map(Line::Item));
-            }
-        }
-        out
+    /// The rows listed now.
+    pub fn listed(&self, workers: &[WorkerChip]) -> Vec<Row> {
+        let mut rows = rows(workers, self.earlier.as_deref().unwrap_or_default());
+        rows.retain(|r| r.has(&self.find));
+        rows
     }
 
-    /// The row selected, when it is still on the list.
+    /// The selected worker's row; `None` on the switch, and when the worker is not listed.
     pub fn current<'a>(&self, rows: &'a [Row]) -> Option<&'a Row> {
-        let key = self.selected.as_ref()?;
-        let visible = self.lines(rows);
-        visible.iter().find_map(|l| match l {
-            Line::Item(i) if rows[*i].key == *key => Some(&rows[*i]),
-            _ => None,
-        })
+        let At::Worker(id) = &self.at else { return None };
+        rows.iter().find(|r| r.id == *id)
     }
 
-    /// Select the row `by` places down (negative is up), staying inside the list. With no
-    /// selection (or one that left the list) the first row is taken.
+    /// Go `by` places down (negative is up): the switch, then the workers. From nothing, down is
+    /// the first worker and up the switch.
     pub fn step(&mut self, rows: &[Row], by: isize) {
-        let items: Vec<&Row> = self.lines(rows).iter().filter_map(|l| if let Line::Item(i) = l { Some(&rows[*i]) } else { None }).collect();
-        if items.is_empty() {
-            self.selected = None;
-            return;
-        }
-        let at = self.selected.as_ref().and_then(|k| items.iter().position(|r| r.key == *k));
-        let next = match at {
-            Some(i) => (i as isize + by).clamp(0, items.len() as isize - 1) as usize,
-            None => 0,
+        let now = match &self.at {
+            At::Switch => 0,
+            At::Nothing => usize::from(by < 0),
+            At::Worker(id) => rows.iter().position(|r| r.id == *id).map_or(0, |i| i + 1),
         };
-        self.selected = Some(items[next].key.clone());
+        let to = now.saturating_add_signed(by).min(rows.len());
+        self.at = to.checked_sub(1).map_or(At::Switch, |i| At::Worker(rows[i].id.clone()));
     }
 
-    /// Fold or unfold the group the selected row is in.
-    pub fn toggle_selected_group(&mut self, rows: &[Row]) {
-        let Some(group) = self.current(rows).map(|r| r.group) else { return };
-        if !self.collapsed.remove(&group) {
-            self.collapsed.insert(group);
-            self.selected = None;
+    /// Let go of a worker that is not listed any more.
+    pub fn settle(&mut self, rows: &[Row]) {
+        if matches!(self.at, At::Worker(_)) && self.current(rows).is_none() {
+            self.at = At::Nothing;
+        }
+    }
+
+    /// Put the cursor on the first worker found, after what is found changed.
+    pub fn found(&mut self, rows: &[Row]) {
+        if self.current(rows).is_none() {
+            self.at = rows.first().map_or(At::Nothing, |r| At::Worker(r.id.clone()));
         }
     }
 }
 
-/// The latest step of a worker as one line, for the digest's preview: no model is asked.
-pub fn latest_step(steps: &[kael_orchestration::domain::worker_step::WorkerStep]) -> Option<String> {
-    use kael_orchestration::domain::worker_step::WorkerStep as S;
-    let text = match steps.last()? {
-        S::Tool(t) => format!("→ {t}"),
-        S::Result { ok, text } => format!("{} {text}", if *ok { "✓" } else { "✗" }),
-        S::Said(t) | S::Thought(t) | S::You(t) | S::Note(t) => t.clone(),
-    };
-    Some(text.lines().next().unwrap_or_default().trim().to_string())
+/// The switch's row: `▸ Split big tasks across workers      on`.
+fn switch_row(on: bool, selected: bool, width: usize, lk: &Look) -> String {
+    let word = if on { "on" } else { "off" };
+    let label = truncate_to_width(SWITCH, width.saturating_sub(display_width(word) + 3));
+    let label = if selected { lk.strong(&label) } else { lk.secondary(&label) };
+    let state = if on { lk.ink(word) } else { lk.faint(word) };
+    let left = format!("{}{label}", look::marker(selected));
+    let gap = width.saturating_sub(display_width(&left) + display_width(&state));
+    truncate_to_width(&format!("{left}{}{state}", " ".repeat(gap.max(1))), width)
 }
 
-/// How many rows need the person: the footer's `⚑ N need you`.
-pub fn needing(rows: &[Row]) -> usize {
-    rows.iter().filter(|r| r.group == Group::NeedsYou).count()
+/// How wide the name and the title columns of `rows` are in a list `width` wide.
+fn columns(rows: &[Row], width: usize) -> (usize, usize) {
+    let name = rows.iter().map(|r| display_width(&r.name)).max().unwrap_or(0);
+    let title = rows.iter().map(|r| display_width(&r.title)).max().unwrap_or(0);
+    (name, title.min(TITLE_MAX).min((width / 2).max(8)))
 }
 
-/// The footer's count, empty when nothing waits.
-pub fn need_note(rows: &[Row], lk: &Look) -> Option<String> {
-    let n = needing(rows);
-    (n > 0).then(|| lk.decide(&format!("⚑ {n} need you")))
-}
-
-/// The list: a title row, then the groups, `height` rows in all, `width` columns each.
-/// The selected line stays on screen: the window starts so that it is the last line shown
-/// when it would fall below the room.
-pub fn list_rows(rows: &[Row], state: &State, width: usize, height: usize, lk: &Look) -> Vec<String> {
-    let mut out = vec![look::section("Agents", &need_label(rows), width, lk)];
-    let lines = state.lines(rows);
-    let selected_at = lines.iter().position(|l| matches!(l, Line::Item(i) if state.selected.as_deref() == Some(rows[*i].key.as_str())));
-    let room = height.saturating_sub(out.len() + usize::from(state.search.is_some() || !state.filter.is_empty()));
-    let start = selected_at.map_or(0, |at| (at + 1).saturating_sub(room));
-    for line in lines.iter().skip(start).take(room) {
-        out.push(match line {
-            Line::Header { group, count, collapsed } => {
-                let mark = if *collapsed { "▸" } else { "▾" };
-                truncate_to_width(&lk.strong(&format!("{mark} {}  {count}", group.title())), width)
-            }
-            Line::Item(i) => item_row(&rows[*i], state.selected.as_deref() == Some(rows[*i].key.as_str()), width, lk),
-        });
-    }
-    if lines.is_empty() {
-        out.push(lk.faint(if rows.is_empty() { "  no agents yet" } else { "  nothing matches" }));
-    }
-    if let Some(text) = &state.search {
-        out.push(format!("{} {text}", lk.decide("/")));
-    } else if !state.filter.is_empty() {
-        out.push(lk.faint("  filtered: / to change, esc clears"));
-    }
-    out.truncate(height);
-    out
-}
-
-fn need_label(rows: &[Row]) -> String {
-    match needing(rows) {
-        0 => String::new(),
-        n => format!("{n} need you"),
-    }
-}
-
-/// One row: marker, glyph, title, and the age at the right edge.
-fn item_row(row: &Row, selected: bool, width: usize, lk: &Look) -> String {
-    let age = short_age(row.age_ms);
-    let left = format!("{}{} ", look::marker(selected), row.glyph(lk));
-    let room = width.saturating_sub(display_width(&left) + age.len() + 2);
-    let title = pad_to_width(&truncate_to_width(&row.title, room), room);
+/// `▸ ▶ w2  settings page    Editing src/settings.tsx    2:16`.
+fn worker_row(r: &Row, selected: bool, (name_w, title_w): (usize, usize), width: usize, lk: &Look) -> String {
+    let title = pad_to_width(&truncate_to_width(&r.title, title_w), title_w);
     let title = if selected { lk.strong(&title) } else { lk.secondary(&title) };
-    format!("{left}{title}  {}", lk.faint(&age))
+    let left = format!("{}{} {}  {title}", look::marker(selected), lk.paint(r.tone, r.glyph), if selected { lk.strong(&pad_to_width(&r.name, name_w)) } else { lk.ink(&pad_to_width(&r.name, name_w)) });
+    let time_w = display_width(&r.time);
+    let room = width.saturating_sub(display_width(&left) + time_w + 4);
+    let says = truncate_to_width(&r.says, room);
+    let says = if r.time.is_empty() { says } else { pad_to_width(&says, room) };
+    let says = lk.paint(if r.group == Group::NeedsYou { Role::Decide } else { Role::Faint }, &says);
+    let time = if r.time.is_empty() { String::new() } else { format!("  {}", lk.faint(&r.time)) };
+    truncate_to_width(&format!("{left}  {says}{time}"), width)
 }
 
-/// The digest under the list for the selected row: what it waits on, what it was asked, where.
-pub fn digest_rows(row: &Row, width: usize, preview: Option<&str>, lk: &Look) -> Vec<String> {
-    let label = |name: &str, text: &str| truncate_to_width(&format!("{} {text}", lk.faint(&format!("{name:<8}"))), width);
-    let mut out = Vec::new();
-    if let Some(what) = &row.approval {
-        out.push(label("Approval", what));
-        out.push(truncate_to_width(&format!("{} {} {}", lk.keycap("1"), lk.secondary("allow once"), format_args!("{} {}  {} {}", lk.keycap("2"), lk.secondary("deny"), lk.keycap("enter"), lk.secondary("open"))), width));
+/// What the list says while it holds no worker.
+fn nobody(on: bool, finding: bool, width: usize, lk: &Look) -> Vec<String> {
+    let text = match (finding, on) {
+        (true, _) => "No worker matches.",
+        (_, true) => "No workers yet. Ask for something with several parts, like \"fix the importer, write its docs and test both\", and they show up here.",
+        (_, false) => "No workers yet, and Kael won't start any by itself while the switch is off.",
+    };
+    wrap_to_width(text, width.saturating_sub(2).max(10)).iter().map(|l| format!("  {}", lk.faint(l))).collect()
+}
+
+/// How many rows [`list_rows`] needs to show everything.
+pub fn list_height(rows: &[Row], state: &State) -> usize {
+    let groups = Group::ALL.iter().filter(|g| rows.iter().any(|r| r.group == **g)).count();
+    let find = if state.finding || !state.find.is_empty() { 2 } else { 0 };
+    1 + find + if rows.is_empty() { 4 } else { groups * 2 + rows.len() }
+}
+
+/// The list in exactly `height` rows: the switch, what is being found, then the workers group by
+/// group. The switch stays, and the workers scroll so that the selected one shows.
+pub fn list_rows(rows: &[Row], state: &State, on: bool, width: usize, height: usize, lk: &Look) -> Vec<String> {
+    let mut out = vec![switch_row(on, state.at == At::Switch, width, lk)];
+    if state.finding || !state.find.is_empty() {
+        out.push(String::new());
+        out.push(look::input_line("/", &clean(&state.find), "find a worker", width, state.finding, lk)[0].clone());
     }
-    if let Some(prompt) = &row.last_prompt {
-        out.push(label("You", prompt));
+    let cols = columns(rows, width);
+    let (mut lines, mut selected): (Vec<(String, bool)>, usize) = (Vec::new(), 0);
+    for group in Group::ALL {
+        let members: Vec<&Row> = rows.iter().filter(|r| r.group == group).collect();
+        if members.is_empty() {
+            continue;
+        }
+        lines.push((String::new(), false));
+        lines.push((look::section(group.title(), &members.len().to_string(), width, lk), false));
+        for r in members {
+            let here = matches!(&state.at, At::Worker(id) if *id == r.id);
+            if here {
+                selected = lines.len();
+            }
+            lines.push((worker_row(r, here, cols, width, lk), true));
+        }
     }
-    let place = if row.workspace.is_empty() { String::new() } else { format!("{} · ", row.workspace) };
-    out.push(label("Context", &format!("{place}{} steps", row.steps)));
-    if let Some(step) = preview {
-        out.push(label("Latest", step));
+    if rows.is_empty() {
+        lines.push((String::new(), false));
+        lines.extend(nobody(on, !state.find.is_empty(), width, lk).into_iter().map(|l| (l, false)));
     }
+    let room = height.saturating_sub(out.len());
+    out.extend(window(lines, selected, room, lk));
+    out.resize(height, String::new());
     out
+}
+
+/// The `room` rows of `lines` (each with whether it is a worker) around the one at `selected`.
+/// Where workers are left out, the last row of that side says how many: `↓ 4 more`, and no title
+/// stands over nothing.
+fn window(lines: Vec<(String, bool)>, selected: usize, room: usize, lk: &Look) -> Vec<String> {
+    let all = lines.len();
+    if all <= room {
+        return lines.into_iter().map(|(l, _)| l).collect();
+    }
+    let edge = usize::from(room >= 4);
+    let last = room.saturating_sub(1 + edge);
+    let from = if selected <= last { 0 } else { (selected + room / 3 - last).min(all - room).min(selected - edge) };
+    let workers = |part: &[(String, bool)]| part.iter().filter(|(_, worker)| *worker).count();
+    let more = |arrow: &str, n: usize| if n == 0 { String::new() } else { format!("  {}", lk.faint(&format!("{arrow} {n} more"))) };
+    let mut shown: Vec<String> = lines[from..from + room].iter().map(|(l, _)| l.clone()).collect();
+    if edge == 0 {
+        return shown;
+    }
+    if from > 0 {
+        shown[0] = more("↑", workers(&lines[..=from]));
+    }
+    if from + room < all {
+        let mut end = from + room - 1;
+        while end > selected + 1 && !lines[end - 1].1 {
+            end -= 1;
+        }
+        shown.truncate(end - from);
+        shown.push(more("↓", workers(&lines[end..])));
+    }
+    shown
+}
+
+/// When Kael starts workers by itself, for the switch's words.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TeamRule {
+    /// The score from which a message counts as work in several parts.
+    pub cutoff: f64,
+    /// Only work that is hard enough for a top model.
+    pub top_only: bool,
+    /// The model that would plan now.
+    pub planner: Option<String>,
+}
+
+/// What the switch does, beside the list while the cursor is on it.
+pub fn switch_rows(on: bool, rule: Option<&TeamRule>, width: usize, lk: &Look) -> Vec<String> {
+    let mut out = vec![look::titled(&lk.strong(if on { "Workers are on" } else { "Workers are off" }), "", look::Line::SECTION, width, lk), String::new()];
+    let mut say = |text: &str, role: Role| {
+        out.extend(wrap_to_width(text, width.max(10)).iter().map(|l| lk.paint(role, l)));
+        out.push(String::new());
+    };
+    if on {
+        say("When a hard task has several independent parts, a planner hands each part to a worker, and they work at the same time.", Role::Ink);
+        say("Each worker has its own copy of the project. Work that passes your tests is merged. The planner reviews the rest.", Role::Secondary);
+        say("Everything else goes to one model, as usual.", Role::Secondary);
+    } else {
+        say("Every message goes to one model, unless it asks for workers.", Role::Ink);
+        say("Workers already running will finish.", Role::Secondary);
+    }
+    say("Either way, \"orchestrate this\" in a message asks for workers, and \"no workers\" refuses them.", Role::Secondary);
+    say("Your choice is kept for the next session.", Role::Faint);
+    if let Some(rule) = rule.filter(|_| on) {
+        let which = if rule.top_only { "Only work that is hard enough for a top model is split." } else { "Work for an everyday model is split too." };
+        say(&format!("{which} KAEL_ORCH_TRIGGER_P (now {:.2}) sets how sure Kael must be that it has several parts.", rule.cutoff), Role::Faint);
+        if let Some(planner) = &rule.planner {
+            say(&format!("The planner is a top model, like {planner}."), Role::Faint);
+        }
+    }
+    out.pop();
+    out.into_iter().map(|l| truncate_to_width(&l, width)).collect()
+}
+
+/// The keys that do something where the cursor is, as many as fit in `width`: moving and finding
+/// give way first, then stopping, and the way out never does. `question` is there while the
+/// selected worker asks something: whether it is on the screen to its last word. Else it is opened
+/// before it is answered.
+pub fn keys_row(state: &State, rows: &[Row], on: bool, question: Option<bool>, width: usize, lk: &Look) -> String {
+    if state.finding {
+        return look::keys(&[("⏎", "keep"), ("esc", "clear")], width, lk);
+    }
+    let mut keys: Vec<(u8, &str, &str)> = Vec::new();
+    match (&state.at, state.current(rows)) {
+        (At::Switch, _) => keys.push((1, "⏎", if on { "turn off" } else { "turn on" })),
+        (_, Some(r)) => {
+            if question == Some(true) {
+                keys.extend([(1, "y", "allow"), (1, "n", "refuse")]);
+            }
+            keys.push((2, "⏎", if question == Some(false) { "read it all" } else if r.running { "open" } else { "read" }));
+            if r.running {
+                keys.push((3, "s", "stop"));
+            }
+        }
+        _ => {}
+    }
+    if !rows.is_empty() {
+        keys.extend([(4, "↑↓", "move"), (5, "/", "find")]);
+    }
+    keys.push((0, "esc", if state.find.is_empty() { "close" } else { "show all" }));
+    let wide = |keys: &[(u8, &str, &str)]| keys.iter().map(|(_, k, does)| display_width(k) + display_width(does) + 6).sum::<usize>() > width + 3;
+    while keys.len() > 1 && wide(&keys) {
+        let first = keys.iter().map(|k| k.0).max().unwrap_or(0);
+        keys.retain(|k| k.0 != first);
+    }
+    look::keys(&keys.iter().map(|(_, k, does)| (*k, *does)).collect::<Vec<_>>(), width, lk)
+}
+
+/// `/agents` printed: the same list without a cursor, and the lines to type.
+pub fn agents_text(workers: &[WorkerChip], earlier: &[Earlier], on: bool, width: usize, style: Style) -> String {
+    let lk = Look::new(style);
+    let width = crate::views::agent_render::clamp_width(width);
+    let rows = rows(workers, earlier);
+    let cols = columns(&rows, width);
+    let mut out = vec![look::menu_top("agents", &summary(&rows), width, &lk), String::new(), switch_row(on, false, width, &lk)];
+    for group in Group::ALL {
+        let members: Vec<&Row> = rows.iter().filter(|r| r.group == group).collect();
+        if !members.is_empty() {
+            out.push(String::new());
+            out.push(look::section(group.title(), &members.len().to_string(), width, &lk));
+            out.extend(members.iter().map(|r| worker_row(r, false, cols, width, &lk)));
+        }
+    }
+    if rows.is_empty() {
+        out.push(String::new());
+        out.extend(nobody(on, false, width, &lk));
+    }
+    for shared in crate::views::team::shared_files(workers) {
+        out.push(lk.decide(&format!("  {} both changed {}", shared.workers.join(" and "), shared.path)));
+    }
+    out.push(String::new());
+    let watch = rows.first().map(|r| format!("/agents {}", r.name));
+    let mut typed: Vec<(&str, &str)> = watch.iter().map(|line| (line.as_str(), "shows what it did")).collect();
+    if rows.iter().any(|r| r.group == Group::NeedsYou) {
+        out.push(lk.faint("  Answering takes Kael's full screen; without it the worker's own rules say no."));
+        out.push(String::new());
+    }
+    typed.push(if on { ("/agents off", "stops splitting tasks") } else { ("/agents on", "splits big tasks again") });
+    out.push(look::keys(&typed, width, &lk));
+    out.iter().map(|l| truncate_to_width(l, width).trim_end().to_string()).collect::<Vec<_>>().join("\n")
 }
 
 #[cfg(test)]

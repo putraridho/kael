@@ -105,14 +105,14 @@ fn ctrl_t_watches_the_newest_worker_and_goes_back() {
 }
 
 #[test]
-fn choosing_a_worker_in_agents_opens_its_view_in_place() {
+fn workers_in_settings_open_the_agents_list_in_place() {
     let mut a = app();
     a.fullscreen = true;
     a.workers = vec![crate::app::screen_state::WorkerChip { id: "w7-1".into(), provider: "codex".into(), running: true, ..Default::default() }];
-    let agents = Picker { title: "agents".into(), choices: vec![Choice::new("w7-1", "codex", true).runs("/worker w7-1")], ..Picker::default() };
-    pick(&mut a, agents);
+    let settings = Picker { title: "settings".into(), choices: vec![Choice::new("Workers", "on", true).runs("/agents")], ..Picker::default() };
+    pick(&mut a, settings);
     let out = a.on_key(key(KeyCode::Enter), Instant::now());
     assert!(out.is_empty(), "nothing goes to the session: {out:?}");
     assert!(a.picker.is_none());
-    assert_eq!(a.worker_view.as_ref().map(|v| v.id.as_str()), Some("w7-1"));
+    assert!(a.agents_listed());
 }

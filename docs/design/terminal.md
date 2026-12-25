@@ -64,6 +64,9 @@ are in `/home/claude/terminal-design/v2/*.png` (main screens) and `/home/claude/
   that opens under the bright `━━` edge) are a centred box on the panel colour over the screen dimmed to the
   empty ink (blanked with colour off), ending with `[esc] close` (and `[↑↓] scroll` when taller than the
   room). Esc or `q` closes it and the screen is as it was. Inline, in pipes and with `-p` they are printed.
+- **`/agents`** (full screen) takes the chat's place: the list with the switch on top, and what the selected
+  worker does beside it, from 116 columns, or under it. A question gets its room first, and it is answered
+  from the list only when all of it shows. Rows that are left out are counted (`↓ 4 more`).
 - **Meters are dots**: `●●●●●●○○○○` style (filled in ink, the rest in the empty colour).
 - **Side panel** (full screen, ≥110 columns): 34 columns behind a dashed rule, sections THIS TURN / TEAM /
   PLANS / CONTEXT. Under 110 columns it folds into one-line strips above and below the chat. While a card
@@ -72,7 +75,7 @@ are in `/home/claude/terminal-design/v2/*.png` (main screens) and `/home/claude/
   turn's share (`+2% of codex 5h`) when a reading from before the turn exists.
 - **Marks** (never colour alone): `→` step (`→ route` for where a turn went), `⇉` handed to a worker, `»` a CLI's own native sub-agent
   (not Kael's tracked worker: no worktree, merge or cost tracking), `●` working, `▶` worker running,
-  `◆` ready to review / needs you (`◆ waiting for you`), `✓` done, `✗` failed, `■` limit/stopped, `↻` retrying, `◌` needs login,
+  `◆` ready to review / needs you (`◆ waiting for you`), `?` a worker's question, `✓` done, `✗` failed, `■` limit/stopped, `↻` retrying, `◌` needs login,
   `○` off, not checked or a note.
 - **Motion**: under a third of a second, only on change, whole cells only (colour steps empty → faint →
   secondary → final, rules drawn a group of cells at a time). Review blink ×2 and limit blink ×3 are the only

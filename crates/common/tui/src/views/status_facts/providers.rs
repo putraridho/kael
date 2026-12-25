@@ -144,7 +144,7 @@ pub(super) fn mcp_names(servers: &[Listed], wanted: &dyn Fn(&Listed) -> bool) ->
 
 /// The skills of this project and the user, for `/skill` completion.
 fn skill_choices(project: &std::path::Path) -> Vec<crate::render::SkillChoice> {
-    let lib = kael_approval::application::extension_library::Library::discover(&kael_approval::application::extensions::Places::from_env(project), &crate::render::command_names());
+    let lib = kael_approval::application::extension_library::Library::discover(&kael_approval::application::extensions::Places::from_env(project), &crate::render::taken_names());
     lib.of_kind(kael_approval::application::extension_library::Kind::Skill)
         .map(|e| crate::render::SkillChoice { name: e.name.clone(), description: e.meta.description.clone(), hint: e.meta.hint.clone() })
         .collect()

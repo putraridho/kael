@@ -27,7 +27,7 @@ pub fn provider_bin(scope: McpScope) -> Option<String> {
 fn no_remove(scope: McpScope) -> Option<&'static str> {
     match scope {
         McpScope::Gemini => Some("edit ~/.gemini/config/mcp_config.json: gemini has no remove command"),
-        McpScope::Orchestrate => Some("it is built in: /orchestrate off turns it off"),
+        McpScope::Orchestrate => Some("it is built in: /agents off turns it off"),
         McpScope::Project | McpScope::Claude | McpScope::Codex => None,
     }
 }

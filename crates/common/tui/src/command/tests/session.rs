@@ -25,8 +25,6 @@ fn session_and_info_commands() {
     assert_eq!(parse("/resume"), Command::Resume(None));
     assert_eq!(parse("/rename parser fix"), Command::Rename(Some("parser fix".into())));
     assert_eq!(parse("/rename"), Command::Rename(None));
-    assert_eq!(parse("/workflows"), Command::Workflows);
-    assert_eq!(parse("/workers"), Command::Workflows);
     assert_eq!(parse("/resume fix parser"), Command::Resume(Some("fix parser".into())));
     assert_eq!(parse("/HELP"), Command::Help, "commands are not case sensitive");
     assert_eq!(parse("/help me"), Command::Learn(crate::views::learn::Learn::Search("me".into())));
@@ -70,9 +68,8 @@ fn new_session_and_context_commands() {
     assert_eq!(parse("/review"), Command::Review(None));
     assert_eq!(parse("/review only the parser"), Command::Review(Some("only the parser".into())));
     assert_eq!(parse("/config"), Command::Config);
-    assert_eq!(parse("/agents"), Command::Agents);
-    assert_eq!(parse("/orchestration"), Command::Orchestration);
-    assert!(matches!(parse("/agents now"), Command::Invalid(_)));
+    assert_eq!(parse("/agents"), Command::Agents(None));
+    assert_eq!(parse("/agents w2"), Command::Agents(Some("w2".into())));
     assert_eq!(parse("/terminal-setup"), Command::TerminalSetup { install: false });
     assert_eq!(parse("/terminal-setup install"), Command::TerminalSetup { install: true });
     assert!(matches!(parse("/terminal-setup now"), Command::Invalid(_)));

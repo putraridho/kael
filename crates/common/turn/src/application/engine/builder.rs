@@ -180,7 +180,7 @@ impl Engine {
         self
     }
 
-    /// Start with orchestration on or off (the last session's `/orchestrate`, else on in a session).
+    /// Start with orchestration on or off (the last session's `/agents on|off`, else on in a session).
     pub fn with_orchestrate(mut self, on: bool) -> Self {
         self.orchestrate = on;
         self

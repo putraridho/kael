@@ -32,7 +32,7 @@ pub enum WhileWorking {
 pub fn while_working(cmd: &Command) -> WhileWorking {
     use WhileWorking::{Now, Queue, Screen, StopFirst};
     match cmd {
-        Command::Empty | Command::Quit | Command::Help | Command::Learn(_) | Command::Invalid(_) | Command::Copy | Command::AgentView(_) => Screen,
+        Command::Empty | Command::Quit | Command::Help | Command::Learn(_) | Command::Invalid(_) | Command::Copy => Screen,
         Command::Prompt(_) | Command::Shell(_) | Command::Note(_) | Command::Unknown { .. } => Queue,
         Command::Compact(_) | Command::Init | Command::Review(_) => Queue,
         Command::Ext(ExtCmd::RunRecipe { .. } | ExtCmd::RunSkill { .. }) => Queue,
@@ -112,7 +112,7 @@ mod tests {
 
     #[test]
     fn help_quit_and_copy_are_the_screens_own() {
-        for line in ["/help", "/help diff", "/keys", "/tips", "/whatsnew", "/quit", "/exit", "/copy", "/agentview", "/model nope:x:y"] {
+        for line in ["/help", "/help diff", "/keys", "/tips", "/whatsnew", "/quit", "/exit", "/copy", "/model nope:x:y"] {
             assert_eq!(typed(line), WhileWorking::Screen, "{line}");
         }
     }
