@@ -186,10 +186,10 @@ impl Runtime {
 
     /// What a failed attempt says about the ladder: a lasting failure holds the provider (until
     /// a fact changes), a model refusal is remembered for the project, a transient one is the
-    /// breaker's business. OpenCode Go is not held: OpenCode is asked about its key at each provider
-    /// check.
+    /// breaker's business. Nothing of OpenCode Go is saved: OpenCode is asked about its key and its
+    /// models at each provider check.
     pub(super) fn note_readiness_failure(&mut self, p: ProviderId, model: &str, kind: &ErrorKind, now_ms: u64) {
-        let Some(class) = classify(kind).filter(|class| p != ProviderId::OpenCodeGo || class.scope == Scope::Model) else { return };
+        let Some(class) = classify(kind).filter(|_| p != ProviderId::OpenCodeGo) else { return };
         let (project, key) = self.scope(p);
         let changed = match class.scope {
             Scope::Provider => {

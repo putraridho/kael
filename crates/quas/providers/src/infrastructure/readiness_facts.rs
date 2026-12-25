@@ -56,13 +56,9 @@ fn login_path(provider: ProviderId, bin: &str) -> Option<&'static str> {
 /// or `/providers refresh`, not by the account changing.
 pub fn key_of(provider: ProviderId) -> ReadinessKey {
     let bin = cli_bin(provider);
+    let cli = find_binary(&bin).map_or(String::new(), |p| format!("{}:{}", p.display(), file_stamp(&p)));
     let account = login_path(provider, &bin).and_then(|rel| home().map(|h| file_stamp(&h.join(rel)))).unwrap_or_default();
-    ReadinessKey { cli: cli_stamp(&bin), backend: String::new(), account }
-}
-
-/// Where the CLI `bin` is and its file's stamp, which an update changes; empty when it is not there.
-pub(super) fn cli_stamp(bin: &str) -> String {
-    find_binary(bin).map_or(String::new(), |p| format!("{}:{}", p.display(), file_stamp(&p)))
+    ReadinessKey { cli, backend: String::new(), account }
 }
 
 /// What `trustedFolders.json` (Gemini CLI and Antigravity) says about `dir`: the folder or an

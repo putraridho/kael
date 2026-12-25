@@ -26,7 +26,7 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
   - At one of the plan's limits, Kael leaves out only `opencode-go`, until that limit resets, and goes on with another provider. If "Use balance" is on in your OpenCode settings, OpenCode charges your credit instead of stopping. It starts on in Go Teams, so check it once.
 - **What Kael itself writes no longer keeps a turn from running.** `/review`, `/compact`, project notes and the summary after `/compact` have words such as "security" in them, and with only DeepSeek or Grok left, Kael refused such a turn as security work. Now your own words and what your `!command` printed decide. After security work in a conversation, `/compact` still goes to neither.
 - **A message that your privacy rules keep from a worker stays away from it.** Kael said "not sent", but when that worker started over, it read the message in the summary of its last steps.
-- **Building a plan is judged by its steps also when Jev gives no answer.** Security work in a step now counts as security work then, and a hard plan as hard.
+- **Building a plan is judged by its steps also when Jev gives no answer.** A step with a security word in it now makes the work security work, as in a message that you type, and a hard plan counts as hard.
 
 ## 1.71.0
 

@@ -95,6 +95,9 @@ struct SessionsWire<'a> {
     name_source: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     security: Option<&'a str>,
+    /// A turn was routed as security work only for what Kael wrote around the message.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    security_by_kael: bool,
     seen: BTreeMap<&'a str, usize>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     uncensored_before: bool,
@@ -143,6 +146,7 @@ fn sessions_wire(sessions: &Sessions, reply_cap: Option<usize>) -> SessionsWire<
         name: sessions.name(),
         name_source: sessions.name_source().map(NameSource::as_str),
         security: sessions.security(),
+        security_by_kael: sessions.security().is_none() && sessions.log.iter().any(|turn| turn.shown.route.starts_with(ROUTED_AS_SECURITY)),
         uncensored_before: sessions.uncensored_before,
     }
 }
@@ -188,7 +192,8 @@ fn sessions_from_json(v: &Value) -> Sessions {
             });
         }
     }
-    if out.security.is_none() && out.log.iter().any(|turn| turn.shown.route.starts_with(ROUTED_AS_SECURITY)) {
+    let old = v.get("security_by_kael").is_none();
+    if old && out.security.is_none() && out.log.iter().any(|turn| turn.shown.route.starts_with(ROUTED_AS_SECURITY)) {
         out.security = Some("an earlier message was judged to be security work".into());
     }
     if let Some(ids) = v.get("ids").and_then(Value::as_object) {
@@ -335,7 +340,10 @@ mod tests {
         assert_eq!(back.security(), Some("a word"));
         let mut older = Sessions::new();
         older.record(TurnRecord { shown: TurnShown { route: "task: security (local)".into(), ..TurnShown::default() }, ..rec(ProviderId::Claude, "one", "r1", &[], true) });
-        assert!(sessions_from_json(&sessions_to_json(&older, None)).security().is_some(), "saved before it was kept");
+        let mut saved = sessions_to_json(&older, None);
+        assert_eq!(sessions_from_json(&saved).security(), None, "Kael's own words made it security work");
+        saved.as_object_mut().unwrap().remove("security_by_kael");
+        assert!(sessions_from_json(&saved).security().is_some(), "saved before either was kept");
         assert!(sessions_from_json(&sessions_to_json(&Sessions::new(), None)).security().is_none());
         assert_eq!(back.turns(), 2);
         assert_eq!(back.missed_turns(ProviderId::Codex), 0);

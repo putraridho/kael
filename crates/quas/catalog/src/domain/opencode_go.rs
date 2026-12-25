@@ -27,8 +27,6 @@ pub const MESSAGES_ADDRESS: &str = "https://opencode.ai/inference/go/anthropic";
 /// The setting that holds the key, in the environment or `~/.kael.env`. Its value is only ever
 /// sent to [`ADDRESS`].
 pub const KEY_SETTING: &str = "OPENCODE_API_KEY";
-/// How people write it.
-pub const LABEL: &str = "OpenCode Go";
 
 const M: u64 = 1_000_000;
 /// The window of the Kimi, MiMo and Hy models: 2^20 tokens.

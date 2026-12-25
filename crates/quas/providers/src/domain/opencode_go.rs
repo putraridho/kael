@@ -24,10 +24,11 @@ pub enum Usage {
     Unknown,
 }
 
-/// Whether `error` may be a limit, whose end only the usage page knows. "No credit" is one too:
-/// the plan's address spends credit only past a used-up allowance.
+/// Whether the usage page can say more of `error`. It may be a limit, whose end only that page knows.
+/// "No credit" is one too: the plan's address spends credit only past a used-up allowance. And
+/// OpenCode answers with the status of a refused key for more than that.
 pub fn asks_usage(error: &TurnError) -> bool {
-    matches!(error.kind, ErrorKind::Quota { .. } | ErrorKind::OutOfCredit)
+    matches!(error.kind, ErrorKind::Quota { .. } | ErrorKind::OutOfCredit | ErrorKind::Auth)
 }
 
 /// `error` without `key`, should the service ever repeat it: the text reaches logs, the screen
@@ -49,7 +50,7 @@ fn says_no_such_model(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     let words: Vec<&str> = lower.split_whitespace().collect();
     let named = |end: &[&str]| words.windows(2 + end.len()).any(|w| w[0].trim_end_matches(':').ends_with("model") && w[2..].iter().zip(end).all(|(word, want)| word.starts_with(want)));
-    lower.contains("modelerror") || lower.contains("issue with the selected model") || named(&["is", "not", "supported"]) || named(&["not", "found"])
+    lower.contains("issue with the selected model") || named(&["is", "not", "supported"]) || named(&["not", "found"])
 }
 
 /// `error` as what its text says of the plan: there is none, so every model fails, or it lacks the
@@ -69,8 +70,10 @@ pub fn refused_region(error: &TurnError) -> bool {
     error.kind == ErrorKind::Denied && ["region", "country", "countries", "territory"].iter().any(|word| lower.contains(word))
 }
 
-/// The limit `error` read against `usage`:
+/// The failure `error` read against `usage`:
 ///
+/// - the key is refused only when the page refuses it too; with a key that works, OpenCode turned
+///   this turn down;
 /// - an allowance is used up: the whole plan waits until the last one of those starts again;
 /// - the text speaks of one model: only that model waits (a budget the person set);
 /// - the text only says too many requests at once: that passes by itself, so nothing waits for long;
@@ -86,6 +89,8 @@ pub fn settle(error: TurnError, usage: &Usage, now_s: u64) -> TurnError {
             let last = meters.iter().filter(|m| m.used_up).filter_map(|m| m.resets_at).max();
             ErrorKind::Quota { resets_at: last.map(|at| wait_words(at.saturating_sub(now_s))) }
         }
+        Usage::Unknown | Usage::BadKey if error.kind == ErrorKind::Auth => ErrorKind::Auth,
+        Usage::Meters(_) if error.kind == ErrorKind::Auth => ErrorKind::Denied,
         _ if error.kind == ErrorKind::OutOfCredit => untold,
         Usage::Unknown | Usage::BadKey => untold,
         Usage::Meters(_) => {
@@ -151,6 +156,21 @@ mod tests {
         }
         assert_eq!(kind("API Error: Request rejected (429) · Too many requests"), ErrorKind::Network);
         assert_eq!(kind("429 Rate limit exceeded, slow down"), ErrorKind::Network);
+    }
+
+    #[test]
+    fn a_key_is_refused_only_when_the_page_refuses_it_too() {
+        let error = TurnError::new(ErrorKind::Auth, "Failed to authenticate. API Error: 401 Your workspace has reached its monthly spending limit");
+        assert!(asks_usage(&error));
+        for (usage, want) in [
+            (Usage::BadKey, ErrorKind::Auth),
+            (Usage::Unknown, ErrorKind::Auth),
+            (Usage::NoPlan, ErrorKind::PlanExcluded),
+            (meters(&[(false, 60)]), ErrorKind::Denied),
+            (meters(&[(true, 3_600)]), ErrorKind::Quota { resets_at: Some("in 1h".into()) }),
+        ] {
+            assert_eq!(settle(error.clone(), &usage, NOW).kind, want, "{usage:?}");
+        }
     }
 
     #[test]

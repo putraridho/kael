@@ -118,8 +118,8 @@ mod tests {
 
         let no_plan = settle(ErrorKind::Denied, "403 OpenCode Go subscription required.").await;
         assert_eq!(no_plan.kind, ErrorKind::PlanExcluded);
-        let bad_key = settle(ErrorKind::Auth, "401 bad key oc_sk_test").await;
-        assert_eq!(bad_key, TurnError::new(ErrorKind::Auth, "401 bad key [key]"));
-        assert_eq!(got.lock().unwrap().len(), 1, "only a limit asks the page");
+        let other = settle(ErrorKind::Other, "500 oops oc_sk_test").await;
+        assert_eq!(other, TurnError::new(ErrorKind::Other, "500 oops [key]"));
+        assert_eq!(got.lock().unwrap().len(), 1, "only a limit or a refused key asks the page");
     }
 }

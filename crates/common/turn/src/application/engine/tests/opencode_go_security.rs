@@ -344,3 +344,28 @@ async fn go_that_is_asked_for_takes_a_message_that_only_kaels_notes_make_securit
     r.engine.read_prompt_route("use opencode-go: add a page for the team");
     assert_eq!(say_after(&mut r, "- run cargo xtask audit before a release", "use opencode-go: add a page for the team").await.provider, Some(OpenCodeGo));
 }
+
+#[tokio::test]
+async fn a_reopened_conversation_still_knows_that_kaels_words_were_not_the_persons() {
+    for reopened in [false, true] {
+        let (repo, state) = (Repo::new("go-reopened", false), StateDir::new("go-reopened"));
+        let open = || {
+            let mut r = rig_in(repo.0.clone(), &[(Claude, State::Ready), (OpenCodeGo, State::Ready)], OK);
+            r.engine = r.engine.with_persistence(Some(state.0.clone()));
+            r
+        };
+        let mut r = open();
+        r.engine.judge_by("Review the uncommitted changes in this repository.");
+        let report = r.engine.run("Review the uncommitted changes. Look for security holes and hardcoded secrets.", &mut r.ui).await;
+        assert_eq!(report.provider, Some(Claude));
+        if reopened {
+            r = open();
+            r.engine.now = Arc::new(Box::new(|| NOW + 120_000));
+            r.engine.resume().unwrap();
+            assert_eq!(r.engine.sessions.turns(), 1);
+        }
+        r.script(Claude, QUOTA);
+        let report = r.engine.run("add a page for the team", &mut r.ui).await;
+        assert_eq!(report.provider, Some(OpenCodeGo), "reopened {reopened}: {}", report.message);
+    }
+}

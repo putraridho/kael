@@ -353,8 +353,8 @@ fn a_go_plan_that_opencode_confirms_again_is_used_again() {
     assert!(rt.usable(NOW + MINUTE_MS).has_provider(OpenCodeGo), "{:?}", rt.exclusion(OpenCodeGo, NOW + MINUTE_MS));
 }
 
-#[test]
-fn a_go_region_refusal_holds_that_model_until_a_refresh() {
+#[tokio::test]
+async fn a_go_region_refusal_holds_that_model_until_a_refresh() {
     let refused = TurnError::new(ErrorKind::Denied, "API Error: 403 This model is\nnot available in your region.");
     let (mut rt, note) = after_go_failure(ErrorKind::Denied, &refused.message);
     assert!(note.contains("glm-5.4 is not offered in your region"), "{note}");
@@ -365,7 +365,9 @@ fn a_go_region_refusal_holds_that_model_until_a_refresh() {
     }
     let why = rt.exclusion(OpenCodeGo, NOW).unwrap();
     assert!(why.contains("refused each of its models") && why.contains("`/providers refresh`"), "{why}");
-    rt.forgive_go();
+    let avail = rt.avail.clone();
+    rt.refresh().await;
+    rt.avail = avail;
     assert!(rt.usable(NOW).contains(glm));
 
     let (rt, _) = after_go_failure(ErrorKind::Denied, "API Error: 403 Forbidden");
@@ -408,5 +410,21 @@ fn a_go_limit_ends_when_opencode_says_later_that_nothing_is_used_up() {
         copy.forgive_go();
         rt.take_probe(&copy);
         assert!(rt.usable(now_ms).has_provider(OpenCodeGo), "a refresh beside a running turn counts for it too");
+    }
+}
+
+#[test]
+fn a_go_model_refused_once_is_tried_again_in_the_next_session() {
+    let dir = kael_testkit::scratch_dir::scratch_dir("go", "refused");
+    let path = dir.join("provider-readiness.json");
+    for (provider, model, saved) in [(OpenCodeGo, "glm-5.4", false), (Codex, "gpt-6.1-sol", true)] {
+        let mut rt = Runtime::for_tests(vec![availability(provider, State::Ready)]);
+        (rt.readiness_path, rt.project_dir) = (Some(path.clone()), Some(dir.clone()));
+        let refused = TurnError::new(ErrorKind::NotEntitled, format!("401 Model {model} is not supported"));
+        rt.react(provider, model, &refused, &mut HashSet::new(), NOW);
+        assert!(!rt.usable(NOW).contains(catalog::find(provider, model).unwrap()));
+        let (project, key) = rt.scope(provider);
+        let read = rt.host.load_readiness(&path);
+        assert_eq!(read.record(provider, &project, &key).is_some_and(|record| !record.refused.is_empty()), saved, "{provider}");
     }
 }

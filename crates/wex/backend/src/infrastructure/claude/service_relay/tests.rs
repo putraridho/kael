@@ -305,8 +305,10 @@ async fn only_a_service_that_asks_who_calls_is_told_which_conversation_it_is() {
     for (app, want) in [(Some("kael/1".to_string()), Some("c-1")), (None, None)] {
         let (service, seen) = service(ok).await;
         let door = open(Service { app, ..service }, Network::default()).unwrap();
-        message(&door).header("x-api-key", &door.token).header("x-claude-code-session-id", "c-1").send().await.unwrap();
+        message(&door).header("x-api-key", &door.token).header("x-claude-code-session-id", "c-1").header("user-agent", "claude-cli/2.1.358").send().await.unwrap();
         let seen = seen.lock().unwrap();
-        assert_eq!(seen[0].2.get("x-claude-code-session-id").and_then(|v| v.to_str().ok()), want);
+        let header = |name: &str| seen[0].2.get(name).and_then(|v| v.to_str().ok());
+        assert_eq!(header("x-claude-code-session-id"), want);
+        assert_eq!(header("user-agent").is_some_and(|agent| agent.contains("client-app/kael/1")), want.is_some());
     }
 }
