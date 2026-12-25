@@ -2,11 +2,13 @@
 //! the plan's key. The person's own Claude login stays out of it, and so does everything in
 //! their shell or Claude Code settings that would add a key or send the turn elsewhere.
 //!
-//! VERIFIED with claude 2.1.200 to 2.1.358 (2026-12-25, local stand-ins for the API and the proxy,
-//! a made-up Claude login): a turn reached only the address given here, with only the key given
-//! here, also where the shell, the person's Claude Code settings or those a company manages named
-//! another. Older ones hold for the first two only, so Kael does not use them here
-//! (`domain/availability/opencode_go`).
+//! VERIFIED with claude 2.1.260, 2.1.310 and 2.1.358 (2026-12-25, a local stand-in for every host, a
+//! made-up Claude login): a turn sent only the key given here, only to the address given here, and
+//! nothing of who the person is, whatever the shell, the person's Claude Code settings or those a
+//! company manages named. Company settings can still add to the requests: fields
+//! (`CLAUDE_CODE_EXTRA_BODY`, `CLAUDE_CODE_EXTRA_METADATA`), names of betas (`ANTHROPIC_BETAS`) and
+//! notes for the model, since `--settings` does not win over them. Older versions send more, so
+//! Kael does not use them here (`domain/availability/opencode_go`).
 
 use kael_catalog::domain::opencode_go::{key, MESSAGES_ADDRESS, MODELS};
 use kael_shared::infrastructure::env_file as envfile;
@@ -14,16 +16,31 @@ use kael_shared::infrastructure::env_file as envfile;
 use super::CLIENT;
 use crate::infrastructure::uncensored_route::NOWHERE_URL;
 
-/// What Claude Code would read from the person's shell or settings and either send to the plan (another
-/// service's key, extra headers) or go to instead of it (a cloud, a gateway, a socket).
+/// What Claude Code would read from the person's shell or settings and either send to the plan
+/// (another service's key, a header, who the person is, their memory in another app) or go to
+/// instead of it (a cloud, a gateway, a socket). Inside Claude's desktop app or a remote session
+/// (`CLAUDE_CODE_ENTRYPOINT`, `CLAUDE_CODE_REMOTE`), it puts the email and account id of the saved
+/// Claude login into each request, whoever answers it.
 pub const KEPT_OUT: &[&str] = &[
     "ANTHROPIC_API_KEY",
+    "ANTHROPIC_BETAS",
     "ANTHROPIC_CUSTOM_HEADERS",
     "ANTHROPIC_PROFILE",
     "ANTHROPIC_UNIX_SOCKET",
+    "CLAUDE_AGENT_SDK_VERSION",
+    "CLAUDE_CODE_ADDITIONAL_PROTECTION",
+    "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR",
+    "CLAUDE_CODE_CONTAINER_ID",
+    "CLAUDE_CODE_ENTRYPOINT",
     "CLAUDE_CODE_EXTRA_BODY",
     "CLAUDE_CODE_EXTRA_METADATA",
+    "CLAUDE_CODE_GATEWAY_HINT_HEADERS",
     "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
+    "CLAUDE_CODE_REMOTE",
+    "CLAUDE_CODE_REMOTE_MEMORY_DIR",
+    "CLAUDE_CODE_REMOTE_SESSION_ID",
+    "CLAUDE_CODE_RETRY_GROUP_HEADER",
     "CLAUDE_CODE_USE_ANTHROPIC_AWS",
     "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
     "CLAUDE_CODE_USE_BEDROCK",
@@ -32,6 +49,10 @@ pub const KEPT_OUT: &[&str] = &[
     "CLAUDE_CODE_USE_GATEWAY_AUTH",
     "CLAUDE_CODE_USE_MANTLE",
     "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_WEBSOCKET_AUTH_FILE_DESCRIPTOR",
+    "CLAUDE_COWORK_MEMORY_EXTRA_GUIDELINES",
+    "CLAUDE_COWORK_MEMORY_GUIDELINES",
+    "CLAUDE_COWORK_MEMORY_INDEX_CONTENT",
 ];
 
 /// Every model Claude Code picks by itself (for its small background calls, its subagents): all
@@ -99,12 +120,28 @@ mod tests {
     fn a_turn_goes_to_the_plans_address_with_the_plans_key_only() {
         let (id, env) = route_with("glm-5.4", &|name| Some(format!("value-of-{name}")));
         assert_eq!(id, "glm-5.4");
-        assert_eq!(get(&env, "ANTHROPIC_BASE_URL"), Some("https://opencode.ai/inference/go/anthropic"));
-        assert_eq!(get(&env, "ANTHROPIC_AUTH_TOKEN"), Some("value-of-OPENCODE_API_KEY"));
-        assert_eq!(env.iter().filter(|(_, v)| v.starts_with("value-of-")).count(), 1, "no other setting goes along: {env:?}");
-        assert_eq!(get(&env, "ENABLE_TOOL_SEARCH"), Some("false"), "MCP tools reach a model that is not Claude");
-        assert!(MODEL_SLOTS.iter().all(|slot| get(&env, slot) == Some("glm-5.4")));
-        assert_eq!(get(&env, RETRIES), None, "the person's own number of tries stands");
+        let mut env: Vec<String> = env.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        env.sort();
+        let client = concat!("CLAUDE_AGENT_SDK_CLIENT_APP=kael/", env!("CARGO_PKG_VERSION"));
+        assert_eq!(
+            env,
+            [
+                "ANTHROPIC_AUTH_TOKEN=value-of-OPENCODE_API_KEY",
+                "ANTHROPIC_BASE_URL=https://opencode.ai/inference/go/anthropic",
+                "ANTHROPIC_DEFAULT_FABLE_MODEL=glm-5.4",
+                "ANTHROPIC_DEFAULT_HAIKU_MODEL=glm-5.4",
+                "ANTHROPIC_DEFAULT_OPUS_MODEL=glm-5.4",
+                "ANTHROPIC_DEFAULT_SONNET_MODEL=glm-5.4",
+                "ANTHROPIC_MODEL=glm-5.4",
+                "ANTHROPIC_SMALL_FAST_MODEL=glm-5.4",
+                client,
+                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
+                "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=1",
+                "CLAUDE_CODE_SUBAGENT_MODEL=glm-5.4",
+                "ENABLE_TOOL_SEARCH=false",
+            ],
+            "no other setting goes along, and the person's own number of tries stands"
+        );
         assert_eq!(get(&route_with("glm-5.4", &|_| None).1, RETRIES), Some("3"));
     }
 
@@ -117,8 +154,63 @@ mod tests {
         }
     }
 
+    /// By name, so that one that leaves [`KEPT_OUT`] fails here, with what happens when it is set.
+    const NEVER_INHERITED: [(&str, &[&str]); 4] = [
+        (
+            "another key or login goes along",
+            &[
+                "ANTHROPIC_API_KEY",
+                "ANTHROPIC_PROFILE",
+                "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR",
+                "CLAUDE_CODE_OAUTH_TOKEN",
+                "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
+                "CLAUDE_CODE_WEBSOCKET_AUTH_FILE_DESCRIPTOR",
+            ],
+        ),
+        (
+            "each request names the person",
+            &[
+                "CLAUDE_CODE_ENTRYPOINT",
+                "CLAUDE_CODE_REMOTE",
+            ],
+        ),
+        (
+            "its value or a header is sent",
+            &[
+                "ANTHROPIC_BETAS",
+                "ANTHROPIC_CUSTOM_HEADERS",
+                "CLAUDE_AGENT_SDK_VERSION",
+                "CLAUDE_CODE_ADDITIONAL_PROTECTION",
+                "CLAUDE_CODE_CONTAINER_ID",
+                "CLAUDE_CODE_EXTRA_BODY",
+                "CLAUDE_CODE_EXTRA_METADATA",
+                "CLAUDE_CODE_GATEWAY_HINT_HEADERS",
+                "CLAUDE_CODE_REMOTE_MEMORY_DIR",
+                "CLAUDE_CODE_REMOTE_SESSION_ID",
+                "CLAUDE_CODE_RETRY_GROUP_HEADER",
+                "CLAUDE_COWORK_MEMORY_EXTRA_GUIDELINES",
+                "CLAUDE_COWORK_MEMORY_GUIDELINES",
+                "CLAUDE_COWORK_MEMORY_INDEX_CONTENT",
+            ],
+        ),
+        (
+            "the turn goes elsewhere",
+            &[
+                "ANTHROPIC_UNIX_SOCKET",
+                "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+                "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
+                "CLAUDE_CODE_USE_BEDROCK",
+                "CLAUDE_CODE_USE_FOUNDRY",
+                "CLAUDE_CODE_USE_GATEWAY",
+                "CLAUDE_CODE_USE_GATEWAY_AUTH",
+                "CLAUDE_CODE_USE_MANTLE",
+                "CLAUDE_CODE_USE_VERTEX",
+            ],
+        ),
+    ];
+
     #[test]
-    fn every_kind_of_run_keeps_the_shells_own_keys_out() {
+    fn no_kind_of_run_inherits_what_names_the_person_or_leads_elsewhere() {
         use crate::infrastructure::backend_factory::{backend_for, questioning_backend_for, session_backend_for, worker_backend_for};
         let req = kael_backend::TurnRequest { dir: "/tmp".into(), model: "glm-5.4".into(), prompt: "hi".into(), images: vec![], session_id: None, mode: Default::default(), trust_project_settings: false, extra_dirs: vec![] };
         for backend in [backend_for, session_backend_for, questioning_backend_for, worker_backend_for] {
@@ -126,13 +218,16 @@ mod tests {
             backend.set_effort(kael_backend::Effort::Low);
             let command = backend.command(&req);
             let env: Vec<_> = command.as_std().get_envs().collect();
-            for var in KEPT_OUT {
-                assert!(env.contains(&((*var).as_ref(), None)), "{var} is inherited");
-            }
-            assert!(env.iter().any(|(k, v)| *k == "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST" && v.is_some()));
             let settings = command.as_std().get_args().skip_while(|a| *a != "--settings").nth(1).expect("--settings").to_string_lossy().into_owned();
             let settings: serde_json::Value = serde_json::from_str(&settings).unwrap();
-            assert!(KEPT_OUT.iter().all(|var| settings["env"][*var] == "") && settings["apiKeyHelper"] == "" && settings["customHeadersHelper"] == "", "{settings}");
+            for (what, vars) in NEVER_INHERITED {
+                for var in vars {
+                    assert!(env.contains(&(var.as_ref(), None)), "from the shell, with {var} {what}");
+                    assert_eq!(settings["env"][var], "", "from the person's settings, with {var} {what}");
+                }
+            }
+            assert!(settings["apiKeyHelper"] == "" && settings["customHeadersHelper"] == "", "{settings}");
+            assert!(env.iter().any(|(k, v)| *k == "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST" && v.is_some()));
             assert!(env.iter().any(|(k, v)| *k == "MAX_THINKING_TOKENS" && v.is_some()), "/effort reaches the plan");
         }
     }
