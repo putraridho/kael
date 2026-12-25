@@ -243,14 +243,15 @@ pub fn legacy_source(name: &str, first_message: Option<&str>) -> NameSource {
     if from_first { NameSource::FirstMessage } else { NameSource::Person }
 }
 
-/// The name from a model's answer: its first non-empty line without a `Title:` label,
-/// markdown marks, quotes or a trailing full stop. `None` when nothing usable is left or the
-/// answer is far too long to be a name (the model ignored the instructions).
+/// The name from a model's answer: its first line that is not empty and not a lead-in ("Here is a
+/// title:"), without a `Title:` label, markdown marks, quotes or a trailing full stop. `None` when
+/// nothing usable is left or the answer is far too long to be a name (the model ignored the
+/// instructions).
 pub fn clean_generated_name(raw: &str) -> Option<String> {
-    let line = raw.lines().map(str::trim).find(|l| !l.is_empty())?;
-    let line = line.strip_prefix("Title:").or_else(|| line.strip_prefix("title:")).unwrap_or(line);
-    let line = line.trim_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '*' | '#' | '“' | '”' | '‘' | '’'));
-    let line = line.trim_end_matches(['.', '!', ':', ';', ',']).trim();
+    let bare = |line: &str| line.trim_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '*' | '#' | '“' | '”' | '‘' | '’')).to_string();
+    let line = raw.lines().map(bare).find(|l| !l.is_empty() && !l.ends_with([':', '：']))?;
+    let line = bare(line.strip_prefix("Title:").or_else(|| line.strip_prefix("title:")).unwrap_or(&line));
+    let line = line.trim_end_matches(['.', '!', ';', ',']).trim();
     if line.is_empty() || line.chars().count() > MAX_GENERATED_CHARS * 2 {
         return None;
     }
@@ -370,6 +371,11 @@ mod tests {
         assert_eq!(clean_generated_name("Fix dashboard cache\n").as_deref(), Some("Fix dashboard cache"));
         assert_eq!(clean_generated_name("Title: **Speed up tests.**").as_deref(), Some("Speed up tests"));
         assert_eq!(clean_generated_name("\n\n").as_deref(), None);
+        for led_in in ["Sure! Here is a title for this session:\n\nParser fix", "**Title:**\nParser fix", "**Title:** Parser fix"] {
+            assert_eq!(clean_generated_name(led_in).as_deref(), Some("Parser fix"), "{led_in}");
+        }
+        assert_eq!(clean_generated_name("Here is a title for this session:"), None);
+        assert_eq!(clean_generated_name("Parser: fix the retry\nNote:").as_deref(), Some("Parser: fix the retry"));
         assert_eq!(clean_generated_name(&"word ".repeat(60)), None, "far too long is no title");
         let long = clean_generated_name(&"word ".repeat(20)).unwrap();
         assert!(long.ends_with('…') && long.chars().count() <= MAX_GENERATED_CHARS + 1, "{long}");
