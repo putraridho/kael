@@ -4,11 +4,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
 
+use kael_approval::application::extension_hooks::trust::project_settings_trusted;
 use kael_approval::application::extension_library::Library;
 use kael_approval::application::extensions::Places;
-use kael_backend::infrastructure::mcp_list::Provider;
+use kael_backend::infrastructure::mcp_list::{Place, Provider};
 use kael_backend::infrastructure::plugin_hold::{self, News};
-use kael_backend::infrastructure::plugin_list::{self, Listed};
+use kael_backend::infrastructure::plugin_list::{self, Held, Listed};
 use kael_approval::domain::visible_text::visible;
 
 use super::mcp_host::installed;
@@ -51,7 +52,10 @@ impl Plugins {
         let name = visible(&plugin.name);
         let mut kept = Vec::new();
         if !users.is_empty() {
-            kept.push(format!("You said yes to {name}. {} can use it from your next message.", in_a_row(&users)));
+            let lies_here = plugin.place == Place::Project && plugin.by(Provider::Claude).is_some_and(|held| held.id.ends_with("@skills-dir"));
+            let needs_trust = given.contains(&Provider::Claude) && lies_here && !project_settings_trusted(&self.dir);
+            let when = if needs_trust { "once you trust this project's settings too: /hooks trust" } else { "from your next message" };
+            kept.push(format!("You said yes to {name}. {} can use it {when}.", in_a_row(&users)));
         }
         if given.contains(&Provider::Antigravity) {
             kept.push(format!("Kael won't tell you about {name} in antigravity again, unless it changes."));
@@ -64,7 +68,9 @@ impl Plugins {
 
     fn take_back(&self, plugin: &Listed) -> Result<String, String> {
         let name = visible(&plugin.name);
-        plugin_hold::take_back_yes(&self.dir, plugin).map(|()| format!("You took back your yes to {name}.")).map_err(|why| format!("Your yes to {name} is still there: {why}."))
+        let has_hooks = |held: &&Held| held.provider == Provider::Codex && held.files.as_ref().is_some_and(|files| !files.parts.hooks.is_empty());
+        let codexs = if plugin.given_here().iter().any(has_hooks) { " Codex keeps the one for its hooks, in case you turn it on there: /hooks in codex takes that back." } else { "" };
+        plugin_hold::take_back_yes(&self.dir, plugin).map(|()| format!("You took back your yes to {name}.{codexs}")).map_err(|why| format!("Your yes to {name} is still there: {why}."))
     }
 }
 

@@ -8,6 +8,7 @@ use super::mcp_list::{Place, Provider};
 
 mod asked;
 mod left_out;
+mod market;
 mod parts;
 mod read;
 #[cfg(test)]
@@ -139,11 +140,11 @@ impl Listed {
         self.held.iter().any(Held::needs_you)
     }
 
-    /// The copies that a yes in Kael is for: those that wait, or else those that are off.
+    /// The copies that a yes in Kael is for: those that wait, or those that are off when none
+    /// waits.
     pub fn takes_a_yes(&self) -> Vec<&Held> {
-        let can: Vec<&Held> = self.held.iter().filter(|held| held.can_have_a_yes()).collect();
-        let waiting: Vec<&Held> = can.iter().copied().filter(|held| held.needs_you()).collect();
-        if waiting.is_empty() { can } else { waiting }
+        let waits = self.needs_you();
+        self.held.iter().filter(|held| held.can_have_a_yes() && held.needs_you() == waits).collect()
     }
 
     /// The yeses to it for this project, which can be taken back.

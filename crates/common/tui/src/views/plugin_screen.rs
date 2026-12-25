@@ -95,7 +95,7 @@ fn stands(plugin: &Listed) -> (&'static str, Role) {
     }
 }
 
-/// How long after an answer the next one counts.
+/// How long after an answer, and the keys that went on after it, the next one counts.
 const PAUSE: Duration = Duration::from_secs(1);
 
 /// What the screen asks of the session.
@@ -172,7 +172,7 @@ impl PluginScreen {
     }
 
     fn answer(&mut self, answer: Answer) {
-        let is_too_soon = self.said.as_ref().is_some_and(|(_, at)| at.elapsed() < PAUSE);
+        let is_too_soon = self.said.as_mut().is_some_and(|(_, at)| std::mem::replace(at, Instant::now()).elapsed() < PAUSE);
         let ready = self.takes(answer) && !is_too_soon && (answer == Answer::TakeBack || self.is_read());
         if let (true, Some(host), Some(plugin)) = (ready, &self.host, self.opened()) {
             self.asked = Some(host.answer(plugin, answer));

@@ -156,6 +156,29 @@ impl Manifest {
         }
     }
 
+    /// With `entry`, what the marketplace of Claude Code's plugin in `folder` says of it; `None`
+    /// when nobody can tell. It is the whole manifest where the plugin has none, and else adds to
+    /// it. Hooks of the entry go before those that the manifest has for the same event: both are
+    /// listed.
+    /// <https://code.claude.com/docs/en/plugins/marketplace-reference.md>
+    pub fn with(self, entry: Option<&Value>, folder: &Path) -> Self {
+        const UNKNOWN: &str = "what its marketplace adds to it";
+        let Some(entry) = entry else { return Self { unread: self.unread.or(Some(UNKNOWN.into())), ..self } };
+        if folder.join(MANIFESTS[0].0).symlink_metadata().is_err() {
+            return Self { unread: self.unread, ..Self::from(entry.clone()) };
+        }
+        let list = |value: Value| match value {
+            Value::Null => Vec::new(),
+            Value::Array(list) => list,
+            one => vec![one],
+        };
+        let mut whole = if self.whole.is_object() { self.whole } else { json!({}) };
+        for key in ["skills", "commands", "agents", "hooks"].into_iter().filter(|key| !entry[*key].is_null()) {
+            whole[key] = [list(whole[key].take()), list(entry[key].clone())].concat().into();
+        }
+        Self { whole, ..self }
+    }
+
     fn from(whole: Value) -> Self {
         let text = |key: &str| whole[key].as_str().unwrap_or_default().trim().to_string();
         Self {
@@ -234,6 +257,17 @@ fn files(folder: &Path, manifest: &Manifest, kind: &str) -> Vec<Named> {
 
 fn names(files: Vec<Named>) -> Vec<String> {
     files.into_iter().map(|(name, _)| name).collect()
+}
+
+/// The commands: those that are files, and those that the manifest has by their names.
+fn commands(folder: &Path, manifest: &Manifest) -> Vec<String> {
+    let value = &manifest.whole["commands"];
+    let maps = std::iter::once(value).chain(value.as_array().into_iter().flatten()).filter_map(Value::as_object);
+    let mut found = names(files(folder, manifest, "commands"));
+    found.extend(maps.flat_map(|map| map.keys().cloned()));
+    found.sort();
+    found.dedup();
+    found
 }
 
 /// The folders with a `SKILL.md`.
@@ -390,7 +424,7 @@ pub(super) fn of(folder: &Path, manifest: &Manifest, provider: Provider) -> Part
     let has = |file: &str, key: &str| folder.join(file).exists() || !manifest.whole[key].is_null();
     Parts {
         skills: skills(folder, manifest),
-        commands: names(files(folder, manifest, "commands")),
+        commands: commands(folder, manifest),
         agents: names(files(folder, manifest, "agents")),
         recipes: Vec::new(),
         servers,

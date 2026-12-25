@@ -6,9 +6,26 @@ use serde_json::Value;
 
 use super::super::asked::{id_in_skills, is_plugin, Claudes, Switches};
 use super::super::{Files, State};
-use super::{if_on, market, Found, Installed, Of, Read, Reading, NOT_HERE};
+use super::{if_on, market, Entry, Found, Installed, Of, Read, Reading};
 use crate::infrastructure::mcp_list::{Place, Provider};
-use crate::infrastructure::mcp_project_servers::real_dir;
+use crate::infrastructure::mcp_project_servers::{folders_of_the_repository, real_dir};
+use kael_shared::infrastructure::project_folders::in_main_repository;
+
+/// Those of the `installs` of a plugin that count in `dir`: the ones for every project, and the
+/// nearest of those for one. That is an install for the folder, for one above it in its
+/// repository, or, in a worktree, for the main one: a yes holds in all of these.
+fn counting<'a>(installs: &'a Value, dir: &Path) -> Vec<&'a Value> {
+    let above = folders_of_the_repository(dir);
+    let main: Vec<PathBuf> = above.iter().filter_map(|folder| in_main_repository(folder)).collect();
+    let folders: Vec<PathBuf> = above.into_iter().chain(main).collect();
+    let far = |install: &Value| {
+        let project = real_dir(Path::new(install["projectPath"].as_str()?));
+        folders.iter().position(|folder| *folder == project)
+    };
+    let (projects, everywhere): (Vec<_>, Vec<_>) = installs.as_array().into_iter().flatten().partition(|install| install["projectPath"].is_string());
+    let nearest = projects.into_iter().filter_map(|install| Some((far(install)?, install))).min_by_key(|(far, _)| *far);
+    everywhere.into_iter().chain(nearest.map(|(_, install)| install)).collect()
+}
 
 impl Reading<'_> {
     /// Claude Code keeps what it installed in one file and what is on in its settings, where
@@ -31,8 +48,7 @@ impl Reading<'_> {
         let mut installed = Vec::new();
         let list = self.settings(&home.join("plugins/installed_plugins.json"), true);
         for (id, installs) in list["plugins"].as_object().into_iter().flatten() {
-            let of_the_dir = |install: &&Value| install["projectPath"].as_str().is_none_or(|path| real_dir(Path::new(path)) == real_dir(&from.dir));
-            for install in installs.as_array().into_iter().flatten().filter(of_the_dir) {
+            for install in counting(installs, &from.dir) {
                 let found = Found {
                     provider: Provider::Claude,
                     place: if install["projectPath"].is_string() { Place::Project } else { Place::Everywhere },
@@ -42,7 +58,8 @@ impl Reading<'_> {
                     from: market(id),
                     manifest: None,
                 };
-                self.add(found.clone(), false, |files| in_claude(id, stands(&claudes.on, id), files));
+                let loaded = self.with_its_entry(found.clone());
+                self.add(loaded, false, |files| in_claude(id, stands(&claudes.on, id), files));
                 installed.push(Installed { found, on: stands(own, id) });
             }
         }
@@ -76,10 +93,20 @@ impl Reading<'_> {
             };
             self.add(Found::at(Provider::Claude, Place::Project, id.clone(), folder, manifest), false, |files| from.stands(Provider::Claude, &id, Some(of), files, State::On));
         }
-        for id in &claudes.asked {
-            if !is_listed(&self.read, id) {
-                self.add(Found { provider: Provider::Claude, place: Place::Project, id: id.clone(), folder: None, version: String::new(), from: market(id), manifest: None }, false, |_| State::Broken(NOT_HERE.into()).into());
-            }
+        for id in claudes.asked.iter().filter(|id| !is_listed(&self.read, id)).cloned().collect::<Vec<_>>() {
+            let found = self.with_its_entry(Found { provider: Provider::Claude, place: Place::Project, id: id.clone(), folder: None, version: String::new(), from: market(&id), manifest: None });
+            let of = if claudes.own.as_ref().and_then(|own| own.get(&id)) == Some(&false) { Of::TurnedOff } else { Of::NotTheirs };
+            self.add(found, false, |files| from.stands(Provider::Claude, &id, Some(of), files, State::On));
         }
+    }
+
+    /// `found` with what its marketplace says of it.
+    fn with_its_entry(&mut self, mut found: Found) -> Found {
+        let (entry, in_place) = self.markets.entry(&found.id).map_or((None, None), |Entry { whole, in_place }| (Some(whole), in_place));
+        found.folder = in_place.or(found.folder);
+        if let Some(folder) = found.folder.as_deref().filter(|folder| folder.is_dir()) {
+            found.manifest = self.manifest(folder, found.provider).map(|manifest| manifest.with(entry.as_ref(), folder));
+        }
+        found
     }
 }

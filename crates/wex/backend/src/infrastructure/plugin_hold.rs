@@ -177,6 +177,8 @@ mod tests {
             }
             let installed: serde_json::Map<String, serde_json::Value> = ["mine", "off", "asked"].map(install).into_iter().collect();
             self.write(".claude/plugins/installed_plugins.json", &json!({ "plugins": installed }).to_string());
+            self.write("market/.claude-plugin/marketplace.json", &json!({ "plugins": [{ "name": "mine" }, { "name": "off" }, { "name": "asked" }] }).to_string());
+            self.write(".claude/plugins/known_marketplaces.json", &json!({ "m": { "source": { "source": "github" }, "installLocation": self.0.path().join("market") } }).to_string());
             self.write(".claude/settings.json", r#"{"enabledPlugins":{"mine@m":true,"off@m":false}}"#);
             self.write(".codex/config.toml", "[plugins.\"mine@m\"]\nenabled = true\n[plugins.\"off@m\"]\nenabled = false\n");
             self

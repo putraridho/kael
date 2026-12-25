@@ -242,9 +242,9 @@ fn asks(commands: usize) -> Listed {
     plugin("demo", Place::Project, vec![Held { waits, files: Some(files), ..held(Provider::Claude, State::NeedsYes("this project turns it on".into())) }])
 }
 
-fn wait_a_second(screen: &mut PluginScreen) {
+fn wait_for(screen: &mut PluginScreen, time: Duration) {
     if let Some((_, at)) = &mut screen.said {
-        *at -= PAUSE;
+        *at -= time;
     }
 }
 
@@ -260,9 +260,12 @@ fn a_yes_is_said_and_taken_back_on_the_page_which_stays_open_with_what_came_of_i
     screen.poll();
     let after = shown(&screen, 80, 28);
     assert!(!screen.waiting() && after.starts_with("━━ DEMO") && after.contains("✓ Yes") && after.contains("You said yes to it for this project") && !after.contains("say yes:"), "{after}");
-    press(&mut screen, &[KeyCode::Char('n')]);
-    assert!(!screen.waiting(), "a key that is held down is no second answer");
-    wait_a_second(&mut screen);
+    for _ in 0..3 {
+        press(&mut screen, &[KeyCode::Char('n')]);
+        assert!(!screen.waiting(), "a key that is held down is no second answer, however long");
+        wait_for(&mut screen, PAUSE * 2 / 3);
+    }
+    wait_for(&mut screen, PAUSE);
     press(&mut screen, &[KeyCode::Char('n')]);
     screen.poll();
     assert!(after.contains("[n] take back") && shown(&screen, 80, 28).contains("✓ TakeBack"));

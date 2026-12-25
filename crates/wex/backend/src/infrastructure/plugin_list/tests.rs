@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use super::*;
+use crate::infrastructure::mcp_project_servers::settings;
 use kael_testkit::temp_folder::Dir;
 
 fn write(at: &Path, text: &str) {
@@ -51,8 +52,17 @@ impl World {
         }
     }
 
+    /// A marketplace that Claude Code knows, from `source`, with these entries.
+    fn market(&self, name: &str, source: &str, plugins: &serde_json::Value) {
+        self.write(&format!("markets/{name}/.claude-plugin/marketplace.json"), &serde_json::json!({"name": name, "plugins": plugins}).to_string());
+        let mut known = settings(&self.at(".claude/plugins/known_marketplaces.json"), true).unwrap().unwrap_or(serde_json::json!({}));
+        known[name] = serde_json::json!({"source": {"source": source}, "installLocation": self.at(&format!("markets/{name}"))});
+        self.write(".claude/plugins/known_marketplaces.json", &known.to_string());
+    }
+
     fn in_claude(&self, on: bool) {
         demo(&self.at("cache/demo"));
+        self.market("market", "github", &serde_json::json!([{"name": "demo", "source": "./demo"}]));
         self.write(".claude/plugins/installed_plugins.json", &serde_json::json!({"version": 2, "plugins": {"demo@market": [{"scope": "user", "installPath": self.at("cache/demo"), "version": "1.2.0"}]}}).to_string());
         self.write(".claude/settings.json", &serde_json::json!({"enabledPlugins": {"demo@market": on}}).to_string());
     }
@@ -249,6 +259,7 @@ fn unreadable_settings_leave_open_what_is_on() {
 fn two_plugins_of_one_name_keep_their_own_state_and_parts() {
     let world = World::new();
     demo(&world.at("cache/a"));
+    ["a", "b"].iter().for_each(|name| world.market(name, "github", &serde_json::json!([{"name": "demo", "source": "./x"}])));
     world.write("cache/b/hooks/hooks.json", r#"{"Stop":[{"hooks":[{"type":"command","command":"another"}]}]}"#);
     let install = |folder: &str| serde_json::json!([{"scope": "user", "installPath": world.at(folder), "version": "1"}]);
     world.write(".claude/plugins/installed_plugins.json", &serde_json::json!({"plugins": {"demo@a": install("cache/a"), "demo@b": install("cache/b")}}).to_string());
@@ -517,6 +528,70 @@ fn a_manifest_or_a_list_that_leads_elsewhere_or_goes_on_is_said_to_be_unread() {
 }
 
 #[test]
+fn what_only_the_marketplace_says_of_a_plugin_is_shown_and_makes_a_yes_old() {
+    let world = World::new();
+    world.in_claude(false);
+    world.write("project/.claude/settings.json", r#"{"enabledPlugins":{"demo@market":true}}"#);
+    let entry = |more: serde_json::Value| {
+        let mut entry = serde_json::json!({"name": "demo", "source": "./demo"});
+        entry.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        world.market("market", "github", &serde_json::json!([entry]));
+    };
+    let hooks = |command: &str| serde_json::json!({"Stop": [{"hooks": [{"command": command}]}]});
+    entry(serde_json::json!({"hooks": hooks("theirs"), "mcpServers": {"no": {"command": "x"}}}));
+    let one = world.one();
+    let holds = parts(&one, Provider::Claude);
+    assert_eq!((holds.hooks.iter().map(command).collect::<Vec<_>>(), runs(&holds.servers).len()), (vec!["say done", "theirs"], 1), "next to a manifest its servers don't count");
+    say_yes(&world);
+    assert_eq!(state(&world.one(), Provider::Claude), Some(&State::On));
+    entry(serde_json::json!({"hooks": hooks("other")}));
+    assert_eq!(state(&world.one(), Provider::Claude), Some(&State::Off));
+    std::fs::remove_dir_all(world.at("cache/demo/.claude-plugin")).unwrap();
+    entry(serde_json::json!({"description": "Go", "lspServers": {"go": {"command": "gopls"}}, "commands": {"about": {"content": "Hi"}}}));
+    let bare = world.one();
+    let holds = parts(&bare, Provider::Claude);
+    assert_eq!((bare.description.as_str(), holds.programs[0].name.as_str(), holds.commands[0].as_str()), ("Go", "go", "about"), "the entry is its manifest");
+    for known in ["{}", "{"] {
+        world.write(".claude/plugins/known_marketplaces.json", known);
+        assert!(world.one().takes_a_yes().is_empty() && parts(&world.one(), Provider::Claude).unread == ["what its marketplace adds to it"]);
+    }
+}
+
+#[test]
+fn a_plugin_in_a_marketplace_on_this_computer_is_read_where_it_lies() {
+    let world = World::new();
+    world.in_claude(false);
+    world.market("market", "directory", &serde_json::json!([{"name": "demo", "source": "./demo"}, {"name": "new", "source": "./new"}, {"name": "out", "source": "../out"}]));
+    demo(&world.at("markets/market/demo"));
+    world.write("markets/market/demo/hooks/hooks.json", r#"{"Stop":[{"hooks":[{"command":"edited"}]}]}"#);
+    assert_eq!(command(&parts(&world.one(), Provider::Claude).hooks[0]), "edited");
+    demo(&world.at("markets/market/new"));
+    world.write("project/.claude/settings.json", r#"{"enabledPlugins":{"new@market":true,"out@market":true}}"#);
+    let read = read(&world.sources()).plugins;
+    let of = |name: &str| read.iter().find(|listed| listed.name == name).unwrap();
+    assert!(of("new").needs_you() && of("new").takes_a_yes().len() == 1, "Claude Code loads it without an install");
+    assert!(matches!(state(of("out"), Provider::Claude), Some(State::Broken(_))));
+}
+
+#[test]
+fn an_install_for_a_project_counts_in_its_folders_and_worktrees() {
+    let world = World::new();
+    world.in_claude(true);
+    let git = |folder: &str, words: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(world.at(folder)).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(words).output().unwrap().status.success());
+    git("project", &["init", "-q"]);
+    git("project", &["commit", "-q", "--allow-empty", "-m", "x"]);
+    git("project", &["worktree", "add", "-q", "../tree"]);
+    std::fs::create_dir_all(world.at("project/sub")).unwrap();
+    std::fs::create_dir_all(world.at("other")).unwrap();
+    let install = |project: &str| serde_json::json!({"projectPath": world.at(project), "installPath": world.at("cache/demo")});
+    world.write(".claude/plugins/installed_plugins.json", &serde_json::json!({"plugins": {"demo@market": [install("other"), install("project")]}}).to_string());
+    for (folder, count) in [("project", 1), ("project/sub", 1), ("tree", 1), ("other", 1), ("cache", 0)] {
+        let read = read(&Sources { dir: world.at(folder), ..world.sources() });
+        assert_eq!(read.plugins.len(), count, "{folder}");
+    }
+}
+
+#[test]
 fn a_yes_can_be_taken_back_and_each_branch_keeps_its_own() {
     let world = World::new();
     world.in_claude(false);
@@ -548,8 +623,13 @@ fn a_yes_is_for_the_copies_that_wait_and_not_for_one_that_the_person_turned_off(
     world.write(".codex/config.toml", "[plugins.\"demo@market\"]\nenabled = true\n");
     let both = world.one();
     assert_eq!(both.takes_a_yes().iter().map(|held| held.provider).collect::<Vec<_>>(), [Provider::Codex]);
+    world.write("project/.codex/config.toml", "[plugins.\"demo@market\"]\n");
     world.write(".codex/config.toml", "[plugins.\"demo@market\"]\nenabled = false\n");
-    assert_eq!(world.one().takes_a_yes().len(), 1, "Claude's, when nothing waits");
+    assert_eq!(world.one().takes_a_yes().len(), 2, "both, when nothing waits");
+    world.write(".claude/settings.json", "{}");
+    world.write("cache/demo/hooks/hooks.json", "{");
+    let odd = world.one();
+    assert!(odd.needs_you() && odd.takes_a_yes().is_empty(), "the one that waits can have none, and the other one isn't asked about");
 }
 
 #[test]

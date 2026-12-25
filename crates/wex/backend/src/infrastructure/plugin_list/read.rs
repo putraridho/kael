@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use super::asked::Sources;
 use super::left_out::{hook_key, without};
+use super::market::{Entry, Markets};
 use super::parts::{self, Manifest};
 use super::yes::{Answer, For};
 use super::{CodexHook, Files, Held, Hook, Listed, Pack, Parts, State, Waits, Why, Yes};
@@ -94,12 +95,13 @@ struct Reading<'a> {
     from: &'a Sources,
     read: Read,
     started: Instant,
+    markets: Markets,
 }
 
 /// Every plugin of the person and of the project. Those that the project brings come last, so that
 /// they take no time from the person's own.
 pub fn read(from: &Sources) -> Read {
-    let mut reading = Reading { from, read: Read::default(), started: Instant::now() };
+    let mut reading = Reading { from, read: Read::default(), started: Instant::now(), markets: from.claude.as_deref().map(Markets::of).unwrap_or_default() };
     let claudes = from.claudes(&[]);
     let installed = reading.claudes(&claudes);
     reading.codexs();
