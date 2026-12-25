@@ -33,7 +33,7 @@ Two things matter enough to state plainly, because they change how you can trust
   a turn is routed to, the network calls are: the optional judgment service (`api.typesafe.ai`),
   only when `JEV_API_KEY` or `TYPESAFE_API_KEY` is set; an update check at most once a day
   (`KAEL_UPDATE_CHECK=off`); the DeepSeek balance, only if `DEEPSEEK_API_KEY` is set; and the
-  skill registry, only when you browse `/skill`. See the README's "Data flow & privacy" section.
+  skill registry (skills.sh, and GitHub for a skill's text), only when you look for one in `/skill`. See the README's "Data flow & privacy" section.
 
 ## Scope
 

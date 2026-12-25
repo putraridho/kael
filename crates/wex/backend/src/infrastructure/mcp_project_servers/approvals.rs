@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use kael_shared::domain::sha256;
 use kael_shared::infrastructure::settings_file;
 
-use super::{files, Approval, ProjectFile, ProjectServer};
+use super::{files, key_of, Approval, CodexRules, ProjectFile, ProjectServer};
 
-/// The approvals file: `folder<TAB>file<TAB>"name"<TAB>sha256 of the entry`, a line per server.
+/// The approvals file: `folder<TAB>file<TAB>"name"<TAB>sha256 of the entry`, a line per server
+/// and per file of Codex rules.
 fn servers_file(user: &Path) -> PathBuf {
     user.join("mcp-approved-servers")
 }
@@ -40,9 +41,18 @@ impl Approvals {
     /// Whether `server` has a yes. One given in the repository holds in its worktrees, where
     /// Kael's workers run, for the same entry in the same place.
     pub(super) fn of(&self, server: &ProjectServer) -> Approval {
-        let in_main = files::in_main_repository(&server.folder).map(|folder| ProjectServer { folder, ..server.clone() });
-        let given: Vec<&String> = [Some(server), in_main.as_ref()].into_iter().flatten().filter_map(|s| self.servers.get(&s.key()?)).collect();
-        if given.iter().any(|hash| **hash == server.hash()) {
+        self.given(&server.folder, |folder| key_of(folder, server.file.name(), &server.name), &server.hash())
+    }
+
+    /// [`Approvals::of`] for a file of rules.
+    pub(super) fn of_rules(&self, rules: &CodexRules) -> Approval {
+        self.given(&rules.folder, |folder| rules.key_in(folder), &rules.hash())
+    }
+
+    fn given(&self, folder: &Path, key_in: impl Fn(&Path) -> Option<String>, now: &str) -> Approval {
+        let in_main = files::in_main_repository(folder);
+        let given: Vec<&String> = [Some(folder), in_main.as_deref()].into_iter().flatten().filter_map(|f| self.servers.get(&key_in(f)?)).collect();
+        if given.iter().any(|hash| *hash == now) {
             Approval::Approved
         } else if given.is_empty() {
             Approval::Waiting
@@ -75,7 +85,16 @@ impl Approvals {
 
 /// Say yes to `servers` as they are here.
 pub fn approve_by<'a>(user: &Path, servers: impl IntoIterator<Item = &'a ProjectServer>) -> Result<(), String> {
-    let given = servers.into_iter().map(|server| Ok((server.key().ok_or("the folder's path cannot be stored")?, server.hash()))).collect::<Result<Vec<_>, String>>()?;
+    give(user, servers.into_iter().map(|server| (server.key(), server.hash())))
+}
+
+/// Say yes to `rules` as they are here.
+pub fn approve_rules(user: &Path, rules: &[CodexRules]) -> Result<(), String> {
+    give(user, rules.iter().map(|r| (r.key_in(&r.folder), r.hash())))
+}
+
+fn give(user: &Path, given: impl Iterator<Item = (Option<String>, String)>) -> Result<(), String> {
+    let given = given.map(|(key, hash)| Ok((key.ok_or("the folder's path cannot be stored")?, hash))).collect::<Result<Vec<_>, String>>()?;
     Approvals::change(user, |servers| servers.extend(given))
 }
 

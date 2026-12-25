@@ -14,6 +14,7 @@ while IFS= read -r line; do
       case "$line" in *'"method":"thread/resume"'*) echo resume >> "$args" ;; esac
       model=$(printf '%s' "$line" | sed -n 's/.*"model":"\([^"]*\)".*/\1/p')
       printf '%s\n%s\n' "-m" "$model" >> "$args"
+      printf '%s' "$line" | sed -n 's/.*"trust_level":"\([^"]*\)".*/project \1/p' >> "$args"
       printf '%s\n' '{"id":2,"result":{"thread":{"id":"thread-1"}}}' ;;
     *'"method":"turn/start"'*)
       prompt=$(printf '%s' "$line" | sed -n 's/.*"text":"\(.*\)","text_elements".*/\1/p')
