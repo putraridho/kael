@@ -751,7 +751,7 @@ mod tests {
         assert!(empty.contains("none yet") && empty.contains("No servers yet") && empty.contains("/mcp add"), "{empty}");
         assert!(empty.lines().all(|l| display_width(l) <= 80), "{empty}");
 
-        let held = |provider, health| Held { provider, file: None, target: "https://example.com/mcp".into(), remote: true, health, hidden: None };
+        let held = |provider, health| Held { provider, file: None, values: Vec::new(), target: "https://example.com/mcp".into(), remote: true, health, hidden: None };
         let server = Listed { name: "test-server".into(), place: Place::Project, held: vec![held(Provider::Claude, McpHealth::NeedsApproval), held(Provider::Grok, McpHealth::Unknown)] };
         let populated = mcp_text(std::slice::from_ref(&server), OFF, 100);
         assert!(populated.contains("test-server   this project   claude (needs your yes), grok   https://example.com/mcp"), "{populated}");

@@ -4,7 +4,7 @@
 use super::secrets::{has_a_token, holds_a_key, is_a_reference, is_a_secrets_flag, is_a_secrets_value, names_a_secret};
 
 /// What stands for a key on the screen.
-const HIDDEN: &str = "••••";
+pub(super) const HIDDEN: &str = "••••";
 
 /// What the words before say of the next one.
 enum Next {
@@ -45,7 +45,7 @@ pub fn without_keys(words: &[&str]) -> String {
         let seen = if matches!(next, Next::Shell) { text_without_keys(word) } else { without_key(word) };
         next = match word.split_once('=') {
             Some((_, value)) if seen.ends_with(HIDDEN) => opened(value).map_or(Next::Plain, Next::Quoted),
-            _ if ["-u", "--user"].contains(word) => Next::Login,
+            _ if ["-u", "--user", "--login"].contains(word) => Next::Login,
             _ if ["-c", "-lc", "-ic", "/c", "/C"].contains(word) => Next::Shell,
             _ if says_a_secret_follows(word) => Next::Secret,
             _ => Next::Plain,

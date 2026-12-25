@@ -1,0 +1,154 @@
+//! The person's MCP servers as `/mcp` shows and changes them, apart from the conversation: the
+//! list asks for them while it has the terminal.
+
+use std::path::{Path, PathBuf};
+
+use kael_approval::domain::visible_text::visible;
+use kael_backend::infrastructure::mcp_change::{self, Failure, Stop, Takers};
+use kael_backend::infrastructure::mcp_health_check::{self, Checks};
+use kael_backend::infrastructure::mcp_list::{self, shown_file, Held, Listed, Place, Provider, Read};
+use kael_backend::infrastructure::mcp_project_servers::{self, ProjectServers};
+
+use crate::tty::terminal_guard as terminal;
+use crate::views::mcp_picker::session::Servers;
+use crate::views::mcp_picker::{AndThen, Around, Change, Said};
+use crate::views::project_servers;
+
+/// Where the servers are looked for.
+pub(super) struct McpHost {
+    pub dir: PathBuf,
+    pub extra_dirs: Vec<PathBuf>,
+    pub home: Option<PathBuf>,
+    pub orchestrate: bool,
+}
+
+/// Whether the person has the provider's command.
+pub(super) fn installed(provider: Provider) -> bool {
+    let (variable, command) = provider.command();
+    kael_providers::infrastructure::probe_host::installed_for_real(&kael_shared::infrastructure::env_file::lookup(variable).unwrap_or_else(|| command.into()))
+}
+
+/// What there is to say of the whole list.
+pub(super) fn notes(read: &Read, project: &ProjectServers) -> Vec<String> {
+    let waiting = project_servers::notices(project, "/mcp approve");
+    waiting.into_iter().chain(read.unread.iter().map(|why| format!("{why}, so its servers are missing here"))).collect()
+}
+
+impl McpHost {
+    pub fn project(&self) -> ProjectServers {
+        mcp_project_servers::read(&self.dir, &self.extra_dirs)
+    }
+
+    /// Every server of every provider.
+    pub fn read(&self, project: &ProjectServers) -> Read {
+        mcp_list::read(&self.dir, self.home.as_deref(), project, self.orchestrate)
+    }
+
+    pub fn takers(&self) -> Takers {
+        Takers { dir: self.dir.clone(), installed: Provider::ALL.into_iter().filter(|provider| installed(*provider)).collect(), list: self.read(&self.project()).servers }
+    }
+
+    fn shown(&self, file: &Path) -> String {
+        visible(&shown_file(file, &self.dir, self.home.as_deref()))
+    }
+
+    fn remove(&self, name: &str, from: &[(Place, Held)], and: AndThen, stop: &Stop) -> Vec<Said> {
+        let (mut gone, mut said, shown) = (Vec::new(), Vec::new(), visible(name));
+        let several = and == AndThen::TakeThatToo || from.iter().any(|(place, _)| *place != from[0].0);
+        let mut now = from.to_vec();
+        let mut done: Vec<Held> = Vec::new();
+        while !now.is_empty() {
+            for (place, held) in &now {
+                let file = held.file.as_deref().map(|file| self.shown(file)).unwrap_or_default();
+                let from = format!("{} ({file}{})", held.provider.name(), if several { format!(", for {}", in_place(*place)) } else { String::new() });
+                match mcp_change::remove(&self.dir, name, held, *place, stop) {
+                    Ok(()) => gone.push(from),
+                    Err(failure) => said.push(not_done("removed from", &from, failure)),
+                }
+            }
+            done.extend(now.into_iter().map(|(_, held)| held));
+            now = self.another(name, from, &done);
+            if and == AndThen::TakeThatToo {
+                now.retain(|(place, held)| can_remove(*place, held, &self.dir));
+            }
+            if and == AndThen::Tell {
+                for (place, held) in now.drain(..) {
+                    let file = held.file.as_deref().map(|file| self.shown(file)).unwrap_or_default();
+                    said.push(Said { done: false, text: format!("{} has another {shown}, in {file} for {}, which it takes now: {}", held.provider.name(), in_place(place), if can_remove(place, &held, &self.dir) { "delete that one too, or keep it" } else { "take it out there by hand, or keep it" }) });
+                }
+            }
+        }
+        if !gone.is_empty() {
+            said.insert(0, Said { done: true, text: format!("removed {shown} from {}", gone.join(" and ")) });
+        }
+        said
+    }
+
+    /// What has come to light under this name where those that are `done` stood before it.
+    fn another(&self, name: &str, from: &[(Place, Held)], done: &[Held]) -> Vec<(Place, Held)> {
+        let list = self.read(&self.project()).servers;
+        let was = |place: Place, held: &Held| from.iter().any(|(at, old)| *at == place && old.provider == held.provider) && !done.iter().any(|old| old.provider == held.provider && old.file == held.file);
+        list.iter().filter(|listed| listed.name == name).flat_map(|listed| listed.held.iter().filter(|held| was(listed.place, held)).map(|held| (listed.place, held.clone()))).collect()
+    }
+}
+
+/// Whether Kael can take `held` out of its file.
+fn can_remove(place: Place, held: &Held, dir: &Path) -> bool {
+    Listed { name: String::new(), place, held: Vec::new() }.can_remove(held, dir)
+}
+
+fn in_place(place: Place) -> &'static str {
+    if place == Place::Project { "this project" } else { "all your projects" }
+}
+
+fn not_done(what: &str, provider: &str, failure: Failure) -> Said {
+    let text = if failure.changed { format!("{provider}: {}", failure.why) } else { format!("not {what} {provider}: {}", failure.why) };
+    Said { done: false, text }
+}
+
+impl Servers for McpHost {
+    fn now(&self) -> (Vec<Listed>, Around) {
+        let project = self.project();
+        let read = self.read(&project);
+        let notes = notes(&read, &project);
+        let has_one = |provider: Provider| read.servers.iter().any(|listed| listed.by(provider).is_some());
+        let installed: Vec<Provider> = Provider::ALL.into_iter().filter(|provider| installed(*provider)).collect();
+        let around = Around {
+            providers: Provider::ALL.into_iter().filter(|provider| installed.contains(provider) || has_one(*provider)).collect(),
+            installed,
+            notes,
+            dir: self.dir.clone(),
+            home: self.home.clone(),
+            rows: terminal::rows(),
+        };
+        (read.servers, around)
+    }
+
+    fn check(&self, list: &[Listed]) -> Checks {
+        mcp_health_check::check_listed(list, &self.dir)
+    }
+
+    fn change(&self, change: &Change, stop: &Stop) -> Vec<Said> {
+        mcp_health_check::forget_checks();
+        let add = match change {
+            Change::Remove { name, from, and } => return self.remove(name, from, *and, stop),
+            Change::Add(add) => add,
+        };
+        let (mut to, mut not) = (Vec::new(), Vec::new());
+        for (provider, result) in add.run(&self.dir, stop) {
+            match result {
+                Ok(file) => {
+                    to.push(format!("{} ({})", provider.name(), self.shown(&file)));
+                    if let Some(repository) = mcp_change::repository_of(&file).filter(|_| add.server.private()) {
+                        not.push(Said { done: false, text: format!("{} is in the git repository {}: its key must not be committed", self.shown(&file), self.shown(&repository)) });
+                    }
+                }
+                Err(failure) => not.push(not_done("added to", provider.name(), failure)),
+            }
+        }
+        let shared = add.place == Place::Project && !add.server.private();
+        let place = if shared { "this project, shared in git" } else { in_place(add.place) };
+        let done = (!to.is_empty()).then(|| Said { done: true, text: format!("added {} for {place} · {} · to {}", add.name, add.server.spec.about(), to.join(" and ")) });
+        done.into_iter().chain(not).collect()
+    }
+}

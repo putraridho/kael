@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use kael_shared::domain::sha256;
-use kael_shared::infrastructure::private_file;
+use kael_shared::infrastructure::settings_file;
 
 use super::{files, Approval, ProjectFile, ProjectServer};
 
@@ -25,10 +25,14 @@ pub(super) struct Approvals {
 }
 
 impl Approvals {
+    fn servers(text: &str) -> BTreeMap<String, String> {
+        text.lines().filter_map(|l| l.rsplit_once('\t')).map(|(k, h)| (k.to_string(), h.to_string())).collect()
+    }
+
     pub(super) fn read(user: &Path) -> Self {
         let lines = |path: PathBuf| std::fs::read_to_string(path).unwrap_or_default();
         Self {
-            servers: lines(servers_file(user)).lines().filter_map(|l| l.rsplit_once('\t')).map(|(k, h)| (k.to_string(), h.to_string())).collect(),
+            servers: Self::servers(&lines(servers_file(user))),
             whole: lines(whole_files(user)).lines().map(str::to_string).collect(),
         }
     }
@@ -58,20 +62,21 @@ impl Approvals {
             })
     }
 
-    fn write(&self, user: &Path) -> Result<(), String> {
-        let text: String = self.servers.iter().map(|(key, hash)| format!("{key}\t{hash}\n")).collect();
-        private_file::write_atomic(&servers_file(user), &text).map_err(|e| format!("could not save the approval: {e}"))
+    /// Changes the servers that have a yes, also while another Kael does.
+    fn change(user: &Path, edit: impl FnOnce(&mut BTreeMap<String, String>)) -> Result<(), String> {
+        settings_file::update(&servers_file(user), true, |text| {
+            let mut servers = Self::servers(text);
+            edit(&mut servers);
+            Ok(servers.iter().map(|(key, hash)| format!("{key}\t{hash}\n")).collect())
+        })
+        .map_err(|e| format!("could not save the approval: {e}"))
     }
 }
 
 /// Say yes to `servers` as they are here.
 pub fn approve_by<'a>(user: &Path, servers: impl IntoIterator<Item = &'a ProjectServer>) -> Result<(), String> {
-    let mut approvals = Approvals::read(user);
-    for server in servers {
-        let key = server.key().ok_or("the folder's path cannot be stored")?;
-        approvals.servers.insert(key, server.hash());
-    }
-    approvals.write(user)
+    let given = servers.into_iter().map(|server| Ok((server.key().ok_or("the folder's path cannot be stored")?, server.hash()))).collect::<Result<Vec<_>, String>>()?;
+    Approvals::change(user, |servers| servers.extend(given))
 }
 
 /// [`approve_by`] in the person's own approvals.
@@ -82,15 +87,36 @@ pub fn approve<'a>(dir: &Path, servers: impl IntoIterator<Item = &'a ProjectServ
 /// Take back the yes to the server `name` of `dir`'s own `.mcp.json`, once it is removed: if it
 /// ever comes back, it is asked about again.
 pub fn forget(dir: &Path, name: &str) -> Result<(), String> {
-    super::user_dir(dir).map_or(Ok(()), |user| forget_by(&user, dir, name))
+    forget_from(dir, name, ProjectFile::Shared)
 }
 
-/// [`forget`] with the approvals kept in `user`.
+/// [`forget`] for a server of `file`.
+pub(in crate::infrastructure) fn forget_from(dir: &Path, name: &str, file: ProjectFile) -> Result<(), String> {
+    super::user_dir(dir).map_or(Ok(()), |user| forget_in(&user, dir, name, file))
+}
+
+/// [`forget`] for `.mcp.json`, with the approvals kept in `user`.
 pub fn forget_by(user: &Path, dir: &Path, name: &str) -> Result<(), String> {
-    let gone = ProjectServer { name: name.to_string(), file: ProjectFile::Shared, folder: files::real(dir), entry: Default::default(), approval: Approval::Waiting, taken_by: None };
-    let mut approvals = Approvals::read(user);
-    match gone.key().and_then(|key| approvals.servers.remove(&key)) {
-        Some(_) => approvals.write(user),
-        None => Ok(()),
+    forget_in(user, dir, name, ProjectFile::Shared)
+}
+
+fn forget_in(user: &Path, dir: &Path, name: &str, file: ProjectFile) -> Result<(), String> {
+    if file == ProjectFile::Shared {
+        forget_whole_file(user, &files::real(dir))?;
     }
+    let gone = ProjectServer { name: name.to_string(), file, folder: files::real(dir), entry: Default::default(), approval: Approval::Waiting, taken_by: None };
+    let Some(key) = gone.key().filter(|key| Approvals::read(user).servers.contains_key(key)) else { return Ok(()) };
+    Approvals::change(user, |servers| {
+        servers.remove(&key);
+    })
+}
+
+/// Takes back the older yes to the whole `.mcp.json` of `folder`.
+fn forget_whole_file(user: &Path, folder: &Path) -> Result<(), String> {
+    let of_it = |line: &str| line.rsplit_once('\t').is_some_and(|(of, _)| Path::new(of.strip_prefix(r"\\?\").unwrap_or(of)) == folder);
+    let file = whole_files(user);
+    if !std::fs::read_to_string(&file).is_ok_and(|text| text.lines().any(of_it)) {
+        return Ok(());
+    }
+    settings_file::update(&file, true, |text| Ok(text.lines().filter(|line| !of_it(line)).map(|line| format!("{line}\n")).collect())).map_err(|e| format!("could not save the approval: {e}"))
 }

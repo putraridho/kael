@@ -14,6 +14,9 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
   - `/skill` now reads descriptions that span several lines, as many skills on skills.sh have.
   - `/skill add`, `show`, `new` and `list` still work and open the same screen. `/skill <name>` and `/<name>` still run a skill.
 - **`/permissions remove` takes a folder away too.** Before, only a rule could be removed.
+- **Add and delete MCP servers from the `/mcp` list.** `a` adds one to Claude and Codex at once and `d` deletes one from both, after it asks. A server is now saved for all your projects; choose "this project" in the form, or `/mcp add --here`, for one that only this project has. Before, `/mcp add` saved it to the project's `.mcp.json`, and only for Claude. `--in codex` adds it to one of them.
+- **What you delete stays out.** `/mcp remove` also takes your yes back, so a server that a pull brings back asks again. `/mcp remove <server> project` takes out only what this project has.
+- **`/mcp add` stops at more examples and never uses a key as a name.** `{API_KEY}` in an address or `/path/to/dir` is taken out with the cursor in its place. It also reads lines copied with their shell prompt, and names a timeout that it can't save.
 
 ## 1.71.0
 

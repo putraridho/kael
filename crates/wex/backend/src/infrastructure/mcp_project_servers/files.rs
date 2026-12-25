@@ -17,10 +17,15 @@ pub(in crate::infrastructure) fn own_text(path: &Path) -> Option<String> {
     text_up_to(path, MOST_OF_THEIRS).ok().flatten()
 }
 
-/// The settings in a TOML or JSON file, the project's or the person's `own`; `Ok(None)` when it
-/// is missing or empty.
+/// The text of a settings file, the project's or the person's `own`.
+pub(in crate::infrastructure) fn settings_text(path: &Path, own: bool) -> Result<Option<String>, String> {
+    text_up_to(path, if own { MOST_OF_THEIRS } else { MOST_BYTES })
+}
+
+/// The settings in a TOML or JSON file, see [`settings_text`]; `Ok(None)` when it is missing or
+/// empty.
 pub(in crate::infrastructure) fn settings(path: &Path, own: bool) -> Result<Option<serde_json::Value>, String> {
-    let Some(text) = text_up_to(path, if own { MOST_OF_THEIRS } else { MOST_BYTES })?.filter(|text| !text.trim().is_empty()) else { return Ok(None) };
+    let Some(text) = settings_text(path, own)?.filter(|text| !text.trim().is_empty()) else { return Ok(None) };
     let (config, kind) = if path.extension().is_some_and(|ext| ext == "toml") {
         (text.parse::<toml::Table>().ok().and_then(|table| serde_json::to_value(table).ok()), "TOML")
     } else {

@@ -1,13 +1,15 @@
 //! Telling a key, or the example that stands for one, from the rest of a server's address and
 //! arguments. When in doubt it is a key: then it is kept out of git, and still works.
 
+use super::masked::{without_keys, HIDDEN};
+use super::pasted::assignment;
 use crate::infrastructure::mcp_project_file::McpSpec;
 
 /// Words that name a secret in a flag (`--api-key`), a variable (`GITHUB_TOKEN`) or a query
 /// (`?token=`).
-const NAMES: [&str; 22] = [
+const NAMES: [&str; 26] = [
     "key", "apikey", "token", "secret", "password", "passwd", "pwd", "pass", "passphrase", "passcode", "pat", "auth", "authorization", "bearer", "credential", "credentials", "header", "headers", "jwt",
-    "cookie", "sig", "signature",
+    "cookie", "sig", "signature", "pin", "pw", "otp", "seed",
 ];
 
 /// Last words of names that only sound like one: `--token-limit`, `--key-file`, `--token-env`.
@@ -114,7 +116,14 @@ pub(super) fn holds_a_key(word: &str) -> bool {
 /// Whether the address, the command or an argument of `spec` looks like it holds a key.
 pub(super) fn in_target(spec: &McpSpec) -> bool {
     let words = words(spec);
-    sets_a_secret(&words) || words.iter().any(|word| has_a_login(word) || has_a_token(word))
+    sets_a_secret(&words) || words.iter().any(|word| has_a_login(word) || has_a_token(word)) || sets_a_value(&words) || without_keys(&words).contains(HIDDEN)
+}
+
+/// Whether one of `words` gives a program that the command starts an environment value, as
+/// `docker run -e NAME=value` does.
+fn sets_a_value(words: &[&str]) -> bool {
+    let value = |word: &str| assignment(word).is_some_and(|(_, value)| !is_a_reference(&value));
+    words.windows(2).any(|pair| ["-e", "--env"].contains(&pair[0]) && value(pair[1])) || words.iter().any(|word| ["--env=", "-e"].iter().any(|flag| word.strip_prefix(flag).is_some_and(value)))
 }
 
 /// Whether `value` is what a README has where the person's own value goes: `<your key>`,
@@ -125,7 +134,29 @@ pub(super) fn example_value(value: &str) -> bool {
     let starts = |start: &str| lower.match_indices(start).any(|(at, _)| !lower[..at].ends_with(|c: char| c.is_ascii_alphanumeric()));
     let bracketed = value.split_once('<').is_some_and(|(_, rest)| rest.contains('>'));
     let filled_by_an_editor = value.split("${").skip(1).any(|rest| rest.split('}').next().is_some_and(|name| name.starts_with("workspace") || name.contains(':') && !name.contains(":-")));
-    bracketed || filled_by_an_editor || ["your_", "your-", "your ", "replace_me", "replace-me", "replace_with", "replace-with", "changeme"].iter().any(|s| starts(s)) || value.contains("$(") || value.contains('`') || ["xxxx", "****", "-here", "_here"].iter().any(|s| lower.ends_with(s)) || lower.ends_with("...") && !lower.contains('/')
+    bracketed || filled_by_an_editor || has_a_blank(value) || ["your_", "your-", "your ", "your.", "replace_me", "replace-me", "replace_with", "replace-with", "changeme", "path/to/", "users/username"].iter().any(|s| starts(s)) || value.contains("$(") || value.contains('`') || ["xxxx", "****"].iter().any(|s| lower.contains(s)) || ["-here", "_here"].iter().any(|s| lower.ends_with(s)) || (lower.ends_with("...") || lower.ends_with('…')) && !lower.contains('/')
+}
+
+/// Whether `value` has a name in capitals in brackets, as in `https://x.dev/{API_KEY}/mcp`.
+fn has_a_blank(value: &str) -> bool {
+    [('{', '}'), ('[', ']')].iter().any(|(open, close)| {
+        value.match_indices(*open).any(|(at, _)| {
+            let name = value[at + 1..].split(*close).next().unwrap_or_default();
+            !value[..at].ends_with('$') && value[at + 1..].contains(*close) && name.len() > 3 && name.chars().all(|c| c.is_ascii_uppercase() || c == '_')
+        })
+    })
+}
+
+/// The part of `text` that is the example: `{API_KEY}` or `YOUR_KEY` in an address.
+fn example_part(text: &str) -> &str {
+    let part = if text.contains("://") { text.split('/').find(|part| example_value(part)).unwrap_or(text) } else { text };
+    let bracketed = [('{', '}'), ('[', ']'), ('<', '>')].iter().find_map(|(open, close)| {
+        let start = part.find(*open)?;
+        let end = start + part[start..].find(*close)? + 1;
+        Some(&part[start..end]).filter(|part| example_value(part))
+    });
+    let words = || part.split(|c: char| !c.is_ascii_alphanumeric() && !"_-*…".contains(c));
+    bracketed.or_else(|| words().find(|word| example_value(word))).unwrap_or(part)
 }
 
 /// The first address, command or argument of `spec` that is still an example.
@@ -133,5 +164,5 @@ pub(super) fn example_in(spec: &McpSpec) -> Option<String> {
     if matches!(spec, McpSpec::Stdio { command, .. } if ["sh", "bash", "zsh"].contains(&command.rsplit('/').next().unwrap_or_default())) {
         return None;
     }
-    words(spec).into_iter().flat_map(|word| word.split(['?', '&'])).find(|part| example_value(part)).map(str::to_string)
+    words(spec).into_iter().flat_map(|word| word.split(['?', '&'])).find(|part| example_value(part)).map(|part| example_part(part).to_string())
 }

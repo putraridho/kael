@@ -5,7 +5,7 @@ use serde_json::json;
 use crate::infrastructure::mcp_new_server::{text_without_keys, without_keys};
 
 fn held(provider: Provider, health: McpHealth) -> Held {
-    Held { provider, file: None, target: "https://x.example".into(), remote: true, health, hidden: None }
+    Held { provider, file: None, values: Vec::new(), target: "https://x.example".into(), remote: true, health, hidden: None }
 }
 
 #[test]
