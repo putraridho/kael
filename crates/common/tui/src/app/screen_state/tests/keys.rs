@@ -280,7 +280,7 @@ fn esc_with_workers_and_submit_clear_plan_auto() {
     inline.on_key(key(KeyCode::Esc), now);
     assert!(!inline.plan_auto);
 
-    for line in ["/compact", "/init", "/review", "!echo hi"] {
+    for line in ["/compact", "/init", "/init update", "/review", "!echo hi"] {
         let mut a = app();
         a.plan_auto = true;
         a.clear_plan_auto_on_submit(line);

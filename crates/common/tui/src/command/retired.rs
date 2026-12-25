@@ -92,6 +92,8 @@ mod tests {
             assert_eq!(parse(typed), Command::Init(InitCmd::Edit), "{typed}");
         }
         assert!(!crate::command_table::COMMANDS.iter().any(|c| c.name == MEMORY), "it is in no menu");
+        assert_eq!(parse("/memory use tabs"), Command::Invalid("usage: /init edit".into()), "words are not dropped");
+        assert!(crate::command_table::taken_names().contains(&MEMORY));
         assert_eq!((now_called("/me"), now_called("/memory"), now_called("/m")), (Some("/init"), Some("/init"), None));
     }
 

@@ -314,6 +314,15 @@ async fn the_name_of_the_folder_neither_steers_nor_holds_back_init() {
 }
 
 #[tokio::test]
+async fn an_init_that_waited_still_asks_the_ai_where_there_are_no_instructions() {
+    let mut r = rig("init-waited-none", ANSWER);
+    let mut int = Presses { pending: vec![] };
+    let mut io = Io { interrupt: &mut int, confirm: None };
+    r.repl.handle(crate::command::Command::Init(crate::repl::session_cmds::instructions::InitCmd::Waited), &mut io).await;
+    assert_eq!(r.repl.log.turns().len(), 1);
+}
+
+#[tokio::test]
 async fn init_in_plan_mode_writes_no_file_itself() {
     let mut r = rig("init-plan", ANSWER);
     r.repl.engine.set_mode(kael_approval::domain::mode::Mode::Plan);

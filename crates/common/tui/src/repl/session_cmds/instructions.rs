@@ -55,6 +55,14 @@ fn prompt(found: Option<&str>) -> String {
     prompt
 }
 
+/// Which AI reads the `file` that opens. `/init update` leaves one above the folder alone.
+fn readers(file: &str) -> &'static str {
+    match is_above(file) {
+        true => "Codex reads AGENTS.md, Claude CLAUDE.md, Gemini GEMINI.md.",
+        false => "Codex reads AGENTS.md, Claude CLAUDE.md, Gemini GEMINI.md; /init update asks the AI to point the others at AGENTS.md.",
+    }
+}
+
 /// The choice for a project with the instructions `found`.
 fn choice(found: &str, lk: &Look) -> Picker {
     let mut detail = vec![
@@ -103,7 +111,7 @@ impl Repl {
     fn edit_instructions(&mut self, file: &str) {
         let style = self.out_style();
         let path = self.engine.dir().join(file);
-        self.console.out(&format!("  {}", style.dim("Codex reads AGENTS.md, Claude CLAUDE.md, Gemini GEMINI.md; /init update asks the AI to point the others at AGENTS.md.")));
+        self.console.out(&format!("  {}", style.dim(readers(file))));
         match self.console.with_terminal(|| host::editor::edit_file(&path)) {
             Ok(()) if path.is_file() => self.console.out(&format!("{} {file} saved; it counts from the next turn", Notice::Done.paint(style))),
             Ok(()) => self.console.out(&format!("  {}", style.dim(&format!("{file} was not created.")))),
@@ -155,6 +163,11 @@ mod tests {
             let enters: Vec<_> = picker.choices.iter().map(|c| c.action(PickKey::Enter)).collect();
             assert_eq!(enters, [Some(&run("/init edit")), Some(&run("/init update"))]);
         }
+    }
+
+    #[test]
+    fn only_the_folders_own_file_is_said_to_be_brought_up_to_date() {
+        assert!(readers("CLAUDE.md").contains("/init update") && !readers("../AGENTS.md").contains("/init update"));
     }
 
     #[test]

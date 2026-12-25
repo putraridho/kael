@@ -301,6 +301,7 @@ pub fn parse(line: &str) -> Command {
             (Some("update"), false) => Command::Init(InitCmd::Update),
             _ => invalid("usage: /init [edit|update]"),
         },
+        retired::MEMORY if arg.is_some() => invalid("usage: /init edit"),
         retired::MEMORY => Command::Init(InitCmd::Edit),
         "/review" => Command::Review(rest()),
         "/config" => Command::Config,
