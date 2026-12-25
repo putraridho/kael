@@ -4,7 +4,8 @@
 //! those go on waiting when the file later looks like theirs (`git init` on an unpacked project, an
 //! answer that Kael saved in it). Codex's commands can write these files without a question, so
 //! what turns up in one after Codex began to work there is not taken for the person's either
-//! ([`remember_before_codex`]).
+//! ([`remember_before_codex`]), nor is what is in local settings that may have come with the project
+//! ([`ONLY_A_YES_COUNTS`]).
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -25,17 +26,31 @@ pub(super) struct Kept {
     /// Folders the person said yes to, with links resolved.
     given: BTreeSet<String>,
     /// `file<TAB>entry` of files that came with the project, and the same with the folder that the
-    /// entry means.
-    brought: BTreeSet<String>,
+    /// entry means. Also what else in the local settings may have come with it, as
+    /// [`super::contents`] marks it.
+    pub(super) brought: BTreeSet<String>,
     /// Folders that had a yes, or were the person's own, and that they took away.
     taken: BTreeSet<String>,
     /// `file<TAB>entry<TAB>place` of the person's own files, with the [`place`] that the entry
     /// means: what Kael saw there before Codex could write to them, and what it wrote itself. Also
-    /// [`CODEX_WORKS_HERE`], once Codex could write here, and what [`super::contents`] knows.
+    /// [`CODEX_WORKS_HERE`], once Codex could write here, [`ONLY_A_YES_COUNTS`], and what
+    /// [`super::contents`] knows.
     pub(super) known: BTreeSet<String>,
 }
 
 const CODEX_WORKS_HERE: &str = "codex";
+
+/// In [`Kept::known`] of a folder whose local settings were the project's when Kael saw them, or are
+/// in no repository, where nobody can tell: only what the person said yes to in Kael counts, whoever
+/// wrote the file last. It goes once git takes the file for the person's.
+pub(super) const ONLY_A_YES_COUNTS: &str = "only a yes";
+
+/// In [`Kept::known`] of a folder that Kael saw in no repository.
+pub(super) const IN_NO_REPOSITORY: &str = "in no repository";
+
+/// Before a [`mark`] in [`Kept::known`]: the person said yes to an entry that led to no folder. It says
+/// nothing of a folder that is there later.
+const LEADS_NOWHERE: &str = "nowhere\t";
 
 /// `file<TAB>name`, how [`Kept`] has an entry or the folder it means.
 fn mark(file: &str, name: &str) -> String {
@@ -105,7 +120,10 @@ impl Kept {
     }
 
     fn parse(text: &str) -> Self {
-        let kept: Value = serde_json::from_str(text).unwrap_or_default();
+        Self::from(&serde_json::from_str(text).unwrap_or_default())
+    }
+
+    fn from(kept: &Value) -> Self {
         let list = |name: &str| kept[name].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect();
         Self { given: list("given"), brought: list("brought"), taken: list("taken"), known: list("known") }
     }
@@ -138,6 +156,29 @@ impl Kept {
                 self.known.insert(entry.known(file));
             }
         }
+    }
+
+    /// See [`ONLY_A_YES_COUNTS`].
+    pub(super) fn only_a_yes_counts(&self) -> bool {
+        self.known.contains(ONLY_A_YES_COUNTS)
+    }
+
+    /// Whether the person said yes to `entry` of the local settings, which leads to no folder.
+    fn may_lead_nowhere(&self, entry: &str) -> bool {
+        self.known.contains(&format!("{LEADS_NOWHERE}{}", mark(LOCAL_SETTINGS, entry)))
+    }
+
+    /// Whether it holds an answer of the person's, or something that has to go on waiting for one also
+    /// when the project was away. In a worktree of a repository that has the file committed, git says
+    /// so again.
+    fn has_to_stay(&self) -> bool {
+        let waits = !self.brought.is_empty() && !self.only_a_yes_counts();
+        waits || !self.given.is_empty() || !self.taken.is_empty() || self.known.contains(IN_NO_REPOSITORY) || super::contents::has_a_yes(self)
+    }
+
+    /// Forget the places of the folders in the local settings.
+    pub(super) fn forget_places(&mut self) {
+        self.known.retain(|known| !known.starts_with(&mark(LOCAL_SETTINGS, "")));
     }
 
     /// Whether `folder` got a yes. One that has become a link to another place is not the folder
@@ -176,7 +217,8 @@ pub struct Settled {
     pub waiting: Vec<WaitingFolder>,
 }
 
-/// `whose` the file is now is asked only when that matters. `path_of` gives the path an entry
+/// `whose` the file is now is asked only when that matters, and whether only a yes counts is known for
+/// sure from then on, so what waits is looked at again. `path_of` gives the path an entry
 /// means. A yes in a repository holds in its worktrees.
 pub fn settle(host: &dyn Host, named: Named<'_>, whose: impl FnOnce() -> Whose, path_of: impl Fn(&str) -> PathBuf) -> Settled {
     let mut settled = Settled::default();
@@ -184,26 +226,31 @@ pub fn settle(host: &dyn Host, named: Named<'_>, whose: impl FnOnce() -> Whose, 
         return settled;
     }
     let (file, entries) = (named.file, Entry::all(named.entries, path_of));
-    let mut there = Kept::read(host, named.holder);
-    if codex_could_write(host, &there, named.holder, file) {
-        let new: Vec<String> = entries.iter().filter(|entry| !entry.is_known(&there, file)).flat_map(|entry| entry.brought(file)).collect();
-        there = Kept::change(host, named.holder, |kept| kept.brought.extend(new.iter().cloned())).0;
-    }
-    let mut waits: Vec<bool> = entries.iter().map(|entry| entry.brought(file).any(|mark| there.brought.contains(&mark))).collect();
+    let look = || {
+        let mut there = Kept::read(host, named.holder);
+        if only_known_counts(host, &there, named.holder, file) {
+            let new: Vec<String> = entries.iter().filter(|entry| !entry.is_known(&there, file)).flat_map(|entry| entry.brought(file)).collect();
+            there = Kept::change(host, named.holder, |kept| kept.brought.extend(new.iter().cloned())).0;
+        }
+        let waits: Vec<bool> = entries.iter().map(|entry| entry.brought(file).any(|mark| there.brought.contains(&mark))).collect();
+        (there, waits)
+    };
+    let (mut there, mut waits) = look();
     if waits.contains(&false) {
         let whose = whose();
+        (there, waits) = look();
         if whose != Whose::Persons {
             waits.fill(true);
         }
         let own: Vec<&Entry> = entries.iter().zip(&waits).filter(|(_, waits)| !**waits).map(|(entry, _)| entry).collect();
         let _ = match whose {
             Whose::Persons => Kept::change(host, named.holder, |kept| {
-                if !codex_could_write(host, kept, named.holder, file) {
+                if !only_known_counts(host, kept, named.holder, file) {
                     kept.knows(file, &own);
                 }
             }),
             Whose::Projects => Kept::change(host, named.holder, |kept| kept.brought.extend(entries.iter().flat_map(|entry| entry.brought(file)))),
-            Whose::Unknown => (there, Ok(())),
+            Whose::Unknown => (there.clone(), Ok(())),
         };
     }
     let (kept, project) = (Kept::read(host, named.project), real(named.project));
@@ -214,10 +261,31 @@ pub fn settle(host: &dyn Host, named: Named<'_>, whose: impl FnOnce() -> Whose, 
             _ if !waits => settled.own.push(entry.entry),
             Some(folder) if kept.gives(&folder) || main.gives(&folder) => settled.given.push(folder),
             Some(folder) if is_plainly_inside(&folder, &project) => {}
+            None if file == LOCAL_SETTINGS && there.may_lead_nowhere(&entry.entry) => {}
             folder => settled.waiting.push(WaitingFolder { entry: entry.entry, folder, file }),
         }
     }
     settled
+}
+
+/// Whether the person's settings in `file` count only as far as Kael knows them, since something else
+/// may have written the rest.
+pub(super) fn only_known_counts(host: &dyn Host, there: &Kept, holder: &Path, file: &str) -> bool {
+    file == LOCAL_SETTINGS && there.only_a_yes_counts() || codex_could_write(host, there, holder, file)
+}
+
+/// The entries among `entries` of the local settings in `holder` that wait and lead to no folder on
+/// this computer, so there is none that `/permissions dir` could add.
+pub(super) fn waiting_for_nothing(host: &dyn Host, holder: &Path, entries: Vec<String>, path_of: impl Fn(&str) -> PathBuf) -> Vec<String> {
+    let kept = Kept::read(host, holder);
+    Entry::all(entries, path_of).into_iter().filter(|entry| !entry.is_folder && kept.brought.contains(&mark(LOCAL_SETTINGS, &entry.entry)) && !kept.may_lead_nowhere(&entry.entry)).map(|entry| entry.entry).collect()
+}
+
+/// Keep the person's yes to have `entries` in the file while they lead to no folder. A folder that is
+/// there by now or later waits.
+pub(super) fn accept_missing(host: &dyn Host, holder: &Path, entries: Vec<String>, path_of: impl Fn(&str) -> PathBuf) -> Result<(), SettingsError> {
+    let entries: Vec<Entry> = Entry::all(entries, path_of).into_iter().filter(|entry| !entry.is_folder).collect();
+    Kept::change(host, holder, |kept| kept.known.extend(entries.iter().map(|entry| format!("{LEADS_NOWHERE}{}", mark(LOCAL_SETTINGS, &entry.entry))))).1
 }
 
 /// Whether a command that Codex ran could have written the file: in a folder where it worked, or
@@ -247,13 +315,12 @@ pub(super) fn remember_before_codex(host: &dyn Host, holder: &Path, entries: Opt
 }
 
 /// Remove the files of projects that no longer exist, such as a worker's folder, unless they have
-/// an answer of the person's.
+/// something that [`Kept::has_to_stay`].
 fn forget_gone(host: &dyn Host) {
     let Some(files) = host.state_dir().and_then(|state| std::fs::read_dir(state.join(KEPT_DIR)).ok()) else { return };
     for file in files.flatten().map(|file| file.path()) {
         let kept: Value = host.read_text(&file).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
-        let empty = ["given", "taken"].iter().all(|name| kept[name].as_array().is_some_and(Vec::is_empty));
-        if empty && kept["project"].as_str().is_some_and(|project| !Path::new(project).exists()) {
+        if !Kept::from(&kept).has_to_stay() && kept["project"].as_str().is_some_and(|project| !Path::new(project).exists()) {
             let _ = std::fs::remove_file(file);
         }
     }

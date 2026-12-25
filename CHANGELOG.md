@@ -4,6 +4,12 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **"Always allow" says yes to that one rule only.** This is about a project without git, such as an unpacked zip, that comes with its own `.claude/settings.local.json`. A yes that Kael saved there could count for more than the rule it named. Now everything else in the file waits: Kael says so on your next message, `/hooks` shows what waits, `/hooks trust` says yes to it, and `/permissions dir <folder>` to a folder. Until then Claude Code runs without the file, and Kael goes by the rules you approved.
+  - If you used "always allow" in such a folder before, Kael asks about the whole file once, also about rules of your own, since it can't tell them from what came with the project.
+  - What Kael saw in a folder without git, or in a committed file, goes on waiting after `git init`, or once the file is no longer committed.
+  - "Always allow" now also counts for Kael's own questions in a repo that has the file committed. Before, Kael saved the rule there and asked again.
+  - `/permissions` shows which saved rules are not in use.
+
 ## 1.71.0
 
 What a project brings along now waits for your yes, `/agents`, `/skill` and `/mcp` are one screen each, and a plan can build itself to the end.

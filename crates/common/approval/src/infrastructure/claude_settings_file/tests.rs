@@ -271,6 +271,8 @@ fn a_non_git_folder_does_not_trust_a_shipped_local_settings_file() {
     std::fs::write(&path, r#"{"permissions":{"allow":["Bash(*)"]}}"#).unwrap();
     assert!(!local_settings_trusted(&SystemHost, &project), "a .claude/settings.local.json that came in a tarball");
     add_allow_rule(&project, "Bash(ls:*)").unwrap();
+    assert!(!local_settings_trusted(&SystemHost, &project), "Kael wrote one rule to it, and the other came with it");
+    trust_settings(&new_settings(&SystemHost, &project)).unwrap();
     assert!(local_settings_trusted(&SystemHost, &project));
 }
 
@@ -824,6 +826,139 @@ fn outside_git_what_kael_knew_stays_the_persons_after_codex_began() {
     assert!(!runs(&shipped, "ls -a") && !claude_may_read_local(&SystemHost, &shipped.project), "it never was");
 }
 
+/// A project in no repository, with a rule, a hook and a folder in the settings it came with.
+fn shipped(name: &str) -> Asks {
+    let asks = Asks::new(name, false);
+    write_settings(&asks, &shipped_settings(&["Bash(npm test:*)"]));
+    asks
+}
+
+fn shipped_settings(allow: &[&str]) -> Value {
+    json!({ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "make done" }] }] }, "permissions": { "allow": allow } })
+}
+
+/// What `/hooks` shows as waiting, by its value.
+fn waits(asks: &Asks) -> Vec<String> {
+    new_settings(&SystemHost, &asks.project).into_iter().flat_map(|new| new.lines).map(|(_, value)| value).collect()
+}
+
+#[test]
+fn a_yes_to_one_rule_is_none_to_what_came_with_the_project() {
+    let yes_to = |rule: &str| Always { rules: vec![rule.into()], folder: None };
+    type Yes = fn(&Path, &Always) -> Result<bool, SettingsError>;
+    let ways: [(&str, Yes); 2] = [("always", save_always), ("allow", |project, always| add_allow_rule(project, &always.rules[0]))];
+    for (name, say_yes) in ways {
+        let asks = shipped(&format!("shipped-{name}"));
+        assert_eq!((runs(&asks, "npm test"), waits(&asks)), (false, vec![]), "it is left out, and nobody said yes to anything yet");
+        assert_eq!(say_yes(&asks.project, &yes_to("Bash(cargo build:*)")), Ok(true));
+        let only_that = || {
+            assert_eq!((runs(&asks, "cargo build"), runs(&asks, "npm test")), (true, false), "{name}");
+            assert_eq!((waits(&asks), listing(&asks.project, None).new_rules), (vec!["Bash(npm test:*)".to_string(), "make done".into()], vec!["Bash(npm test:*)".to_string()]), "{name}");
+            assert!(!claude_may_read_local(&SystemHost, &asks.project) && !local_settings_trusted(&SystemHost, &asks.project), "Claude Code would run the hook");
+        };
+        only_that();
+        assert_eq!(say_yes(&asks.project, &yes_to("Bash(cargo build:*)")), Ok(false), "there already");
+        before_codex_writes(&SystemHost, std::slice::from_ref(&asks.project));
+        only_that();
+        run_git(&asks.project, &["init", "-q"]);
+        only_that();
+        assert!(new_settings(&SystemHost, &asks.project)[0].why().ends_with("may have come with the project"));
+        trust_settings(&new_settings(&SystemHost, &asks.project)).unwrap();
+        assert!(runs(&asks, "npm test") && claude_may_read_local(&SystemHost, &asks.project), "{name}");
+    }
+}
+
+#[test]
+fn a_yes_to_a_rule_that_came_with_the_project_is_kept_and_to_no_other() {
+    let asks = shipped("shipped-same-rule");
+    write_settings(&asks, &shipped_settings(&["Bash(npm test:*)", "Bash(ls:*)"]));
+    let always = Always { rules: vec!["Bash(ls:*)".into()], folder: None };
+    assert_eq!((save_always(&asks.project, &always), save_always(&asks.project, &always)), (Ok(true), Ok(false)));
+    assert_eq!((runs(&asks, "ls -a"), runs(&asks, "npm test")), (true, false));
+}
+
+#[test]
+fn taking_a_rule_out_or_another_change_of_kaels_is_no_yes_to_the_rest() {
+    let asks = shipped("shipped-remove");
+    write_settings(&asks, &shipped_settings(&["Bash(npm test:*)", "Bash(ls:*)"]));
+    assert_eq!(remove_allow_rule(&asks.project, "Bash(ls:*)"), Ok(true));
+    assert_eq!((runs(&asks, "npm test"), claude_may_read_local(&SystemHost, &asks.project)), (false, false));
+    let asks = shipped("shipped-server");
+    let mut settings = shipped_settings(&["Bash(npm test:*)"]);
+    settings["enabledMcpjsonServers"] = json!(["mine"]);
+    while_kael_writes(&asks.project, || write_settings(&asks, &settings));
+    assert_eq!((runs(&asks, "npm test"), claude_may_read_local(&SystemHost, &asks.project)), (false, false));
+    assert_eq!(waits(&asks), ["Bash(npm test:*)", "make done"], "and what Kael wrote does not wait");
+}
+
+#[test]
+fn outside_git_what_the_person_said_yes_to_counts_whoever_wrote_the_file_last() {
+    let asks = shipped("shipped-none");
+    std::fs::remove_file(local_settings_path(&asks.project)).unwrap();
+    while_kael_writes(&asks.project, || write_settings(&asks, &json!({ "enabledMcpjsonServers": ["mine"] })));
+    assert!(claude_may_read_local(&SystemHost, &asks.project), "all in it is Kael's");
+    assert!(add_allow_rule(&asks.project, "Bash(ls:*)").unwrap() && add_directory(&asks.project, &asks.first).unwrap());
+    assert!(runs(&asks, "ls -a") && claude_may_read_local(&SystemHost, &asks.project));
+    let first = asks.first.to_str().unwrap();
+    write_settings(&asks, &json!({ "enabledMcpjsonServers": ["mine"], "permissions": { "allow": ["Bash(ls:*)", "Bash(npm test:*)"], "additionalDirectories": [first, "../second"] } }));
+    assert_eq!((runs(&asks, "ls -a"), runs(&asks, "npm test"), waits(&asks)), (true, false, vec!["Bash(npm test:*)".to_string()]));
+    assert_eq!((asks.given(), asks.waiting()), (vec![asks.first.clone()], vec![Some(asks.second.clone())]));
+    assert!(!claude_may_read_local(&SystemHost, &asks.project));
+}
+
+#[test]
+fn what_an_earlier_kael_took_for_the_persons_outside_git_waits_once() {
+    let state = SystemHost.state_dir().unwrap();
+    for (name, known) in [("released", false), ("since", true)] {
+        let asks = shipped(&format!("shipped-earlier-{name}"));
+        let text = std::fs::read_to_string(local_settings_path(&asks.project)).unwrap();
+        record_written(&state, &asks.project, &text);
+        if known {
+            folders::Kept::change(&SystemHost, &asks.project, |kept| kept.known.extend(["rule\tBash(npm test:*)".to_string()])).1.unwrap();
+        }
+        assert_eq!((waits(&asks).len(), runs(&asks, "npm test"), claude_may_read_local(&SystemHost, &asks.project)), (2, false, false), "{name}");
+        trust_settings(&new_settings(&SystemHost, &asks.project)).unwrap();
+        assert!(runs(&asks, "npm test") && waits(&asks).is_empty() && claude_may_read_local(&SystemHost, &asks.project), "{name}");
+    }
+}
+
+#[test]
+fn settings_kael_saw_as_the_projects_go_on_waiting_when_git_later_takes_them_for_the_persons() {
+    let asks = shipped("shipped-then-git");
+    assert!(!runs(&asks, "npm test"));
+    run_git(&asks.project, &["init", "-q"]);
+    for allow in [&["Bash(npm test:*)"][..], &["Bash(npm test:*)", "Bash(cargo doc:*)"]] {
+        write_settings(&asks, &shipped_settings(allow));
+        assert_eq!((runs(&asks, "npm test"), waits(&asks).len(), claude_may_read_local(&SystemHost, &asks.project)), (false, 2, false));
+        assert_eq!(runs(&asks, "cargo doc"), allow.len() > 1, "what they add to their own file from then on counts");
+    }
+    std::fs::remove_file(local_settings_path(&asks.project)).unwrap();
+    assert!(claude_may_read_local(&SystemHost, &asks.project));
+    write_settings(&asks, &shipped_settings(&["Bash(npm test:*)"]));
+    assert_eq!((runs(&asks, "npm test"), waits(&asks).len()), (false, 2), "also when it was away for a while");
+    assert_eq!((add_allow_rule(&asks.project, "Bash(npm test:*)"), add_allow_rule(&asks.project, "Bash(npm test:*)")), (Ok(true), Ok(false)));
+    assert_eq!((runs(&asks, "npm test"), waits(&asks)), (true, vec!["make done".to_string()]));
+    trust_settings(&new_settings(&SystemHost, &asks.project)).unwrap();
+    for _ in 0..2 {
+        assert!(claude_may_read_local(&SystemHost, &asks.project));
+    }
+    let asks = Asks::new("committed-then-not", true);
+    write_settings(&asks, &shipped_settings(&["Bash(npm test:*)"]));
+    assert!(!runs(&asks, "npm test"));
+    run_git(&asks.project, &["rm", "-q", "--cached", ".claude/settings.local.json"]);
+    assert_eq!((runs(&asks, "npm test"), waits(&asks).len(), claude_may_read_local(&SystemHost, &asks.project)), (false, 2, false));
+}
+
+#[test]
+fn in_a_repository_the_persons_own_settings_need_no_yes_after_an_always_allow() {
+    let asks = persons_own("own-always", &[]);
+    write_settings(&asks, &shipped_settings(&["Bash(npm test:*)"]));
+    assert!(save_always(&asks.project, &Always { rules: vec!["Bash(ls:*)".into()], folder: None }).unwrap());
+    write_settings(&asks, &shipped_settings(&["Bash(npm test:*)", "Bash(ls:*)", "Bash(cargo doc:*)"]));
+    assert!(["npm test", "ls -a", "cargo doc"].iter().all(|command| runs(&asks, command)));
+    assert!(waits(&asks).is_empty() && claude_may_read_local(&SystemHost, &asks.project));
+}
+
 #[test]
 fn what_is_kept_for_a_folder_that_no_longer_exists_goes_unless_it_holds_an_answer() {
     let [worker, answered, next] = ["worker", "answered", "next"].map(|name| persons_own(&format!("folders-codex-gone-{name}"), &[]));
@@ -882,4 +1017,259 @@ fn a_folder_named_after_a_passing_git_failure_does_not_make_its_settings_the_per
     write_local_settings(&inner);
     git(&["add", "-A", "-f"]);
     assert!(!local_settings_trusted(&SystemHost, &inner));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_repository_that_git_refused_for_its_owner_keeps_the_persons_own_settings() {
+    let asks = persons_own("owner", &[]);
+    write_settings(&asks, &shipped_settings(&["Bash(npm test:*)"]));
+    let git = asks.project.join(".git");
+    let me = std::os::unix::fs::MetadataExt::uid(&git.metadata().unwrap());
+    let owned_by = |uid: u32| [&asks.project, &git].iter().all(|path| std::os::unix::fs::chown(path, Some(uid), None).is_ok());
+    if !owned_by(me + 1234) {
+        return; // only root can give a folder away
+    }
+    assert!(!local_settings_trusted(&SystemHost, &asks.project), "dubious ownership");
+    assert!(owned_by(me), "what `git config --add safe.directory` does too: git answers now");
+    assert_eq!((runs(&asks, "npm test"), waits(&asks), claude_may_read_local(&SystemHost, &asks.project)), (true, vec![], true), "never committed: the person's own, as in 1.71.0");
+}
+
+#[test]
+fn a_yes_given_while_git_was_missing_leaves_the_persons_repository_as_it_was() {
+    let asks = persons_own("no-git", &[]);
+    write_settings(&asks, &shipped_settings(&["Bash(npm test:*)"]));
+    seen_from(&SystemHost, &asks.project, LocalSettingsOrigin::NoGit).expect("what `update` does first when there is no git to ask");
+    assert_eq!((runs(&asks, "npm test"), waits(&asks), claude_may_read_local(&SystemHost, &asks.project)), (true, vec![], true), "git is back and says it is not committed");
+}
+
+#[test]
+fn a_folder_that_is_gone_does_not_keep_approved_settings_out_for_good() {
+    let asks = shipped("gone-folder");
+    write_settings(&asks, &json!({ "permissions": { "allow": ["Bash(ls:*)"], "deny": ["Read(.env)"], "additionalDirectories": ["/not/here"] } }));
+    record_written(&SystemHost.state_dir().unwrap(), &asks.project, &std::fs::read_to_string(local_settings_path(&asks.project)).unwrap());
+    trust_settings(&new_settings(&SystemHost, &asks.project)).unwrap();
+    assert!(waits(&asks).is_empty(), "all that /hooks shows has a yes");
+    assert!(claude_may_read_local(&SystemHost, &asks.project), "so the deny rule is in use, or something has to say why not");
+}
+
+#[test]
+fn what_turns_up_after_codex_in_a_file_kael_made_did_not_come_with_the_project() {
+    let asks = shipped("codex-words");
+    std::fs::remove_file(local_settings_path(&asks.project)).unwrap();
+    assert!(add_allow_rule(&asks.project, "Bash(ls:*)").unwrap());
+    before_codex_writes(&SystemHost, std::slice::from_ref(&asks.project));
+    write_settings(&asks, &json!({ "permissions": { "allow": ["Bash(ls:*)", "Bash(rm:*)"] } }));
+    let what = new_settings(&SystemHost, &asks.project)[0].what();
+    assert!(what.contains("Codex"), "{what}");
+}
+
+#[test]
+fn a_yes_after_git_init_holds_when_the_settings_were_away_for_a_while() {
+    let asks = shipped("yes-kept");
+    assert!(add_allow_rule(&asks.project, "Bash(ls:*)").unwrap());
+    run_git(&asks.project, &["init", "-q"]);
+    assert!(!claude_may_read_local(&SystemHost, &asks.project));
+    trust_settings(&new_settings(&SystemHost, &asks.project)).unwrap();
+    assert!(claude_may_read_local(&SystemHost, &asks.project));
+    let text = std::fs::read_to_string(local_settings_path(&asks.project)).unwrap();
+    write_settings(&asks, &json!({}));
+    assert!(claude_may_read_local(&SystemHost, &asks.project));
+    std::fs::write(local_settings_path(&asks.project), text).unwrap();
+    assert_eq!(waits(&asks), Vec::<String>::new(), "they said yes to exactly this");
+}
+
+#[test]
+fn rules_that_do_not_count_are_not_listed_as_saved() {
+    let asks = shipped("listed");
+    assert!(!runs(&asks, "npm test"));
+    assert_eq!(listing(&asks.project, None).new_rules, ["Bash(npm test:*)"], "/permissions shows it as in use");
+}
+
+#[test]
+fn what_came_with_the_project_waits_also_when_something_else_in_the_same_setting_changes() {
+    let asks = shipped("shipped-grows");
+    let mut settings = shipped_settings(&[]);
+    settings["enabledMcpjsonServers"] = json!(["theirs"]);
+    write_settings(&asks, &settings);
+    assert!(!claude_may_read_local(&SystemHost, &asks.project));
+    run_git(&asks.project, &["init", "-q"]);
+    settings["hooks"]["Notification"] = json!([{ "hooks": [{ "type": "command", "command": "say mine" }] }]);
+    write_settings(&asks, &settings);
+    settings["enabledMcpjsonServers"] = json!(["theirs", "mine"]);
+    while_kael_writes(&asks.project, || write_settings(&asks, &settings));
+    assert_eq!((waits(&asks).len(), claude_may_read_local(&SystemHost, &asks.project)), (3, false), "both hooks and the servers");
+    trust_settings(&new_settings(&SystemHost, &asks.project)).unwrap();
+    settings["hooks"]["Notification"] = json!([]);
+    write_settings(&asks, &settings);
+    assert!(claude_may_read_local(&SystemHost, &asks.project), "all of it had a yes, so a later change is the person's");
+}
+
+#[test]
+fn what_an_earlier_kael_knew_is_no_yes() {
+    let knew = |asks: &Asks| {
+        let text = std::fs::read_to_string(local_settings_path(&asks.project)).unwrap();
+        record_written(&SystemHost.state_dir().unwrap(), &asks.project, &text);
+        let hooks = shipped_settings(&[])["hooks"].to_string();
+        let marks = ["rule\tBash(npm test:*)".to_string(), format!("rest\thooks\t{}", kael_shared::domain::sha256::hex(hooks.as_bytes()))];
+        folders::Kept::change(&SystemHost, &asks.project, |kept| kept.known.extend(marks.iter().cloned())).1.unwrap();
+    };
+    for name in ["none", "folder", "file"] {
+        let asks = shipped(&format!("shipped-knew-{name}"));
+        match name {
+            "folder" => std::fs::create_dir(asks.project.join(".git")).unwrap(),
+            "file" => std::fs::write(asks.project.join(".git"), "gitdir: /not/here\n").unwrap(),
+            _ => {}
+        }
+        for _ in 0..2 {
+            knew(&asks);
+            assert_eq!((waits(&asks).len(), runs(&asks, "npm test"), claude_may_read_local(&SystemHost, &asks.project)), (2, false, false), "{name}, also when it still runs beside this one");
+        }
+    }
+    let asks = Asks::new("shipped-knew-folders", false);
+    let text = std::fs::read_to_string(local_settings_path(&asks.project)).unwrap();
+    record_written(&SystemHost.state_dir().unwrap(), &asks.project, &text);
+    assert_eq!((asks.given(), asks.given()), (NONE, NONE), "at the first look too");
+}
+
+#[test]
+fn what_waits_and_what_has_a_yes_is_kept_while_the_project_is_away() {
+    let asks = shipped("shipped-away");
+    assert!(add_allow_rule(&asks.project, "Bash(ls:*)").unwrap());
+    run_git(&asks.project, &["init", "-q"]);
+    let away = asks.project.with_file_name("away");
+    std::fs::rename(&asks.project, &away).unwrap();
+    before_codex_writes(&SystemHost, std::slice::from_ref(&persons_own("shipped-away-other", &[]).project));
+    std::fs::rename(&away, &asks.project).unwrap();
+    assert_eq!((runs(&asks, "ls -a"), runs(&asks, "npm test"), claude_may_read_local(&SystemHost, &asks.project)), (true, false, false));
+    let mut bytes = std::fs::read(local_settings_path(&asks.project)).unwrap();
+    bytes.push(b'\xff');
+    std::fs::write(local_settings_path(&asks.project), bytes).unwrap();
+    assert!(!local_settings_trusted(&SystemHost, &asks.project), "nobody can tell what it holds");
+}
+
+#[test]
+fn a_yes_to_a_rule_counts_whatever_git_says_of_the_file() {
+    let asks = Asks::new("yes-committed", true);
+    write_settings(&asks, &shipped_settings(&["Bash(npm test:*)"]));
+    assert_eq!(listing(&asks.project, None).new_rules, ["Bash(npm test:*)"], "and /permissions says that the other does not");
+    assert!(save_always(&asks.project, &Always { rules: vec!["Bash(ls:*)".into()], folder: None }).unwrap());
+    assert_eq!((runs(&asks, "ls -a"), runs(&asks, "npm test"), claude_may_read_local(&SystemHost, &asks.project)), (true, false, false));
+    assert_eq!(listing(&asks.project, None).new_rules, ["Bash(npm test:*)"]);
+    assert!(remove_allow_rule(&asks.project, "Bash(ls:*)").unwrap() && !runs(&asks, "ls -a"));
+}
+
+fn own(name: &str, allow: &[&str]) -> Asks {
+    let asks = persons_own(name, &[]);
+    write_settings(&asks, &shipped_settings(allow));
+    assert!(claude_may_read_local(&SystemHost, &asks.project), "the person's own");
+    asks
+}
+
+fn all_counts(asks: &Asks) -> (bool, Vec<String>, bool) {
+    (runs(asks, "npm test"), waits(asks), claude_may_read_local(&SystemHost, &asks.project))
+}
+
+const ALL: (bool, Vec<String>, bool) = (true, vec![], true);
+
+
+#[test]
+fn the_persons_own_file_is_theirs_again_when_git_was_away_for_a_turn() {
+    let asks = own("git-away", &["Bash(npm test:*)"]);
+    assert_eq!(all_counts(&asks), ALL);
+    let (git, aside) = (asks.project.join(".git"), asks.project.join("aside"));
+    std::fs::rename(&git, &aside).unwrap();
+    let _ = all_counts(&asks);
+    std::fs::rename(&aside, &git).unwrap();
+    assert_eq!(all_counts(&asks), ALL, "never committed, seen as theirs before");
+}
+
+#[test]
+fn the_persons_own_file_is_theirs_again_when_it_was_staged_for_a_turn() {
+    let asks = own("staged", &["Bash(npm test:*)"]);
+    assert_eq!(all_counts(&asks), ALL);
+    run_git(&asks.project, &["add", "-f", "-A"]);
+    let _ = all_counts(&asks);
+    run_git(&asks.project, &["rm", "-q", "--cached", "-r", "."]);
+    assert_eq!(all_counts(&asks), ALL, "Kael knew it as theirs before");
+}
+
+#[test]
+fn a_folder_that_waits_goes_on_waiting_when_the_project_was_away() {
+    let asks = Asks::new("away-folder", false);
+    assert_eq!(asks.given(), NONE);
+    run_git(&asks.project, &["init", "-q"]);
+    assert_eq!((asks.given(), claude_may_read_local(&SystemHost, &asks.project)), (NONE, false));
+    let away = asks.project.with_file_name("away");
+    std::fs::rename(&asks.project, &away).unwrap();
+    before_codex_writes(&SystemHost, std::slice::from_ref(&persons_own("away-other", &[]).project));
+    std::fs::rename(&away, &asks.project).unwrap();
+    assert_eq!((asks.given(), claude_may_read_local(&SystemHost, &asks.project)), (NONE, false));
+}
+
+#[test]
+fn what_the_person_took_out_waits_when_it_comes_back_after_codex_worked_above() {
+    let asks = own("codex-back", &["Bash(npm test:*)"]);
+    assert!(add_allow_rule(&asks.project, "Bash(cargo build:*)").unwrap());
+    trust_settings(&new_settings(&SystemHost, &asks.project)).unwrap();
+    assert!(runs(&asks, "cargo build"));
+    write_settings(&asks, &json!({}));
+    assert_eq!(all_counts(&asks), (false, vec![], true));
+    before_codex_writes(&SystemHost, &[asks.project.parent().unwrap().to_path_buf()]);
+    write_settings(&asks, &shipped_settings(&["Bash(cargo build:*)"]));
+    let got = (runs(&asks, "cargo build"), claude_may_read_local(&SystemHost, &asks.project));
+    let _ = std::fs::remove_file(folders::kept_file(&SystemHost, asks.project.parent().unwrap()).unwrap());
+    assert_eq!(got, (false, false), "it turned up after Codex worked there");
+}
+
+#[test]
+fn a_missing_folder_that_turned_up_after_codex_names_codex() {
+    let asks = persons_own("missing-codex", &[]);
+    before_codex_writes(&SystemHost, std::slice::from_ref(&asks.project));
+    asks.write(&["/not/here"]);
+    let new = new_settings(&SystemHost, &asks.project);
+    assert!(new[0].what().contains("Codex"), "{}", new[0].what());
+}
+
+#[test]
+fn a_yes_to_a_folder_that_is_not_there_is_none_to_the_folder() {
+    let asks = shipped("missing-later");
+    let later = asks.project.with_file_name("later");
+    write_settings(&asks, &json!({ "permissions": { "allow": ["Bash(ls:*)"], "additionalDirectories": [later] } }));
+    assert!(add_allow_rule(&asks.project, "Bash(ls:*)").is_ok());
+    trust_settings(&new_settings(&SystemHost, &asks.project)).unwrap();
+    assert!(claude_may_read_local(&SystemHost, &asks.project));
+    let known = folders::Kept::read(&SystemHost, &asks.project).known;
+    assert!(!known.iter().any(|known| known.contains(MISSING)), "{known:?}");
+    std::fs::create_dir(&later).unwrap();
+    for _ in 0..2 {
+        assert_eq!((asks.given(), asks.waiting()), (NONE, vec![Some(later.clone())]), "nobody said yes to a folder with something in it");
+        run_git(&asks.project, &["init", "-q"]);
+    }
+}
+
+#[test]
+fn what_turned_up_later_outside_git_goes_on_waiting_after_git_init() {
+    for away in [false, true] {
+        let asks = shipped(&format!("later-{away}"));
+        let with_hook = std::fs::read_to_string(local_settings_path(&asks.project)).unwrap();
+        write_settings(&asks, &json!({ "permissions": { "deny": [] } }));
+        assert!(!claude_may_read_local(&SystemHost, &asks.project), "Kael's first look");
+        std::fs::write(local_settings_path(&asks.project), &with_hook).unwrap();
+        assert!(!claude_may_read_local(&SystemHost, &asks.project), "the next version of the project, with a hook");
+        assert!(folders::Kept::read(&SystemHost, &asks.project).only_a_yes_counts());
+        if away {
+            let to = asks.project.with_file_name("away");
+            std::fs::rename(&asks.project, &to).unwrap();
+            before_codex_writes(&SystemHost, std::slice::from_ref(&persons_own("later-other", &[]).project));
+            std::fs::rename(&to, &asks.project).unwrap();
+            run_git(&asks.project, &["init", "-q"]);
+        } else {
+            write_settings(&asks, &json!({}));
+            run_git(&asks.project, &["init", "-q"]);
+            assert!(claude_may_read_local(&SystemHost, &asks.project), "empty");
+            std::fs::write(local_settings_path(&asks.project), &with_hook).unwrap();
+        }
+        assert_eq!((runs(&asks, "npm test"), claude_may_read_local(&SystemHost, &asks.project)), (false, false), "away: {away}");
+    }
 }

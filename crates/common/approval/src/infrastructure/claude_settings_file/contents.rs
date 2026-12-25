@@ -1,7 +1,10 @@
 //! What the person's local settings hold besides folders: the allow rules, and the rest (hooks,
-//! `env`, other rules). Codex's commands can write there without a question, so what turns up
-//! after Codex began to work there counts only once the person says yes to it (`/hooks trust`).
-//! Kael has what it knew before in [`Kept::known`]: each rule, and a hash of each other setting.
+//! `env`, other rules). Codex's commands can write there without a question, and outside a repository
+//! the file may have come with the project. So what turns up after Codex began to work there, or is
+//! in such a file, counts only once the person says yes to it (`/hooks trust`). What Kael saw there
+//! goes on waiting when the file later is the person's ([`Kept::brought`]).
+//! Kael has what it knew before in [`Kept::known`]: each rule, and a hash of each other setting. A yes
+//! is there too, apart from what was only there.
 
 use std::path::Path;
 
@@ -9,13 +12,18 @@ use kael_shared::application::host::Host;
 use kael_shared::domain::sha256;
 use serde_json::{json, Map, Value};
 
-use super::folders::{codex_could_write, Kept};
+use super::folders::{codex_could_write, only_known_counts, Kept, IN_NO_REPOSITORY, ONLY_A_YES_COUNTS};
 use crate::application::extension_hooks::trust::settings_preview;
-use crate::domain::listing::NewSettings;
+use crate::domain::listing::{NewSettings, WhyNew};
 use crate::domain::settings_document::{local_settings_path, SettingsError, LOCAL_SETTINGS};
 
 const RULE: &str = "rule\t";
 const REST: &str = "rest\t";
+/// Before one of those two: the person said yes to it in Kael. An earlier Kael has them without, also
+/// for what came with the project.
+const YES: &str = "yes\t";
+/// Before one of those two: it counted while git said that the file is the person's.
+const THEIRS: &str = "theirs\t";
 
 /// The settings in one file.
 enum Contents {
@@ -78,43 +86,165 @@ fn rest_mark((name, value): &(String, Value)) -> String {
     format!("{REST}{name}\t{}", sha256::hex(value.to_string().as_bytes()))
 }
 
+/// Whether the person said yes to one of the settings.
+pub(super) fn has_a_yes(kept: &Kept) -> bool {
+    kept.known.iter().any(|known| known.starts_with(YES))
+}
+
+/// How [`Kept::known`] has the person's yes to what `mark` stands for.
+fn yes(mark: &str) -> String {
+    format!("{YES}{mark}")
+}
+
+/// The start of every [`rest_mark`] of the setting that `mark` is one of, whatever its value. In
+/// [`Kept::brought`] it stands for each of them: something that came with the project can still be in
+/// a setting that changed.
+fn any_value(mark: &str) -> Option<String> {
+    let (name, _) = mark.strip_prefix(REST)?.split_once('\t')?;
+    Some(format!("{REST}{name}\t"))
+}
+
+/// Which settings count without a yes of the person's in Kael.
+#[derive(Clone, Copy, PartialEq)]
+enum Counts {
+    /// All but those that Kael saw in the project's file.
+    Theirs,
+    /// Of those, the ones that were there before Codex could write to the file.
+    KnownBeforeCodex,
+    None,
+}
+
+impl Counts {
+    fn of(host: &dyn Host, kept: &Kept, holder: &Path) -> Self {
+        match only_known_counts(host, kept, holder, LOCAL_SETTINGS) {
+            _ if kept.only_a_yes_counts() => Self::None,
+            true => Self::KnownBeforeCodex,
+            false => Self::Theirs,
+        }
+    }
+
+    /// Whether what `mark` stands for waits for a yes.
+    fn waits(self, kept: &Kept, mark: &str) -> bool {
+        let brought = || kept.brought.contains(mark) || any_value(mark).is_some_and(|any| kept.brought.contains(&any));
+        let counts = match self {
+            Self::Theirs => !brought(),
+            Self::KnownBeforeCodex => kept.known.contains(mark) && !brought(),
+            Self::None => false,
+        };
+        !counts && !kept.known.contains(&yes(mark))
+    }
+}
+
+/// Keep the person's yes to each of `marks`.
+fn say_yes<'a>(kept: &mut Kept, marks: impl IntoIterator<Item = &'a String>) {
+    for mark in marks {
+        kept.known.insert(yes(mark));
+        kept.brought.remove(mark);
+        if let Some(any) = any_value(mark) {
+            kept.brought.remove(&any);
+        }
+    }
+}
+
+/// Have those of `marks` wait, whatever the file is taken for later, that have no yes and never
+/// counted as the person's.
+fn bring(kept: &mut Kept, marks: &[String]) {
+    let is_theirs = |mark: &String| [YES, THEIRS].iter().any(|how| kept.known.contains(&format!("{how}{mark}")));
+    for mark in marks.iter().filter(|mark| !is_theirs(mark)).cloned().collect::<Vec<_>>() {
+        kept.brought.extend(any_value(&mark));
+        kept.brought.insert(mark);
+    }
+}
+
 /// Have `known` say this of what the file holds besides folders.
 fn knows(kept: &mut Kept, marks: impl IntoIterator<Item = String>) {
     kept.known.retain(|known| !known.starts_with(RULE) && !known.starts_with(REST));
     kept.known.extend(marks);
 }
 
-/// Whether Codex could write the settings in `holder`, and Kael knows something that was in them
-/// before. Then only what is new since is not the person's.
-pub(super) fn has_known(host: &dyn Host, holder: &Path) -> bool {
-    let kept = Kept::read(host, holder);
-    kept.known.iter().any(|known| known.starts_with(RULE) || known.starts_with(REST)) && codex_could_write(host, &kept, holder, LOCAL_SETTINGS)
+/// The marks of what is in the file now; none when nobody can tell.
+fn marks_in(holder: &Path) -> Vec<String> {
+    Contents::read(holder).map(|contents| contents.marks()).unwrap_or_default()
 }
 
-/// Remember all that the person's own local settings in `holder` hold, while Codex could not write
-/// there.
-pub(super) fn remember(host: &dyn Host, holder: &Path) {
-    let Some(contents) = Contents::read(holder).filter(|contents| !matches!(contents, Contents::Broken)) else { return };
+/// From now on only what the person said yes to in the local settings in `holder` counts.
+/// `outside`: they are in no repository, so what is in them may have come with the project, unless it
+/// turned up after Codex worked there.
+pub(super) fn count_only_a_yes(host: &dyn Host, holder: &Path, outside: bool) -> Result<(), SettingsError> {
+    let marks = if outside { marks_in(holder) } else { Vec::new() };
+    let change = |kept: &mut Kept| {
+        let is_first = !kept.only_a_yes_counts();
+        if outside && is_first {
+            kept.forget_places();
+        }
+        if outside && (is_first || !codex_could_write(host, kept, holder, LOCAL_SETTINGS)) {
+            bring(kept, &marks);
+        }
+        kept.known.insert(ONLY_A_YES_COUNTS.into());
+        if outside {
+            kept.known.insert(IN_NO_REPOSITORY.into());
+        }
+    };
+    Kept::change(host, holder, change).1
+}
+
+/// Git takes the local settings in `holder` for the person's now: what they add from here on counts,
+/// and what is in them without a yes goes on waiting. With no file now, one that was in no repository
+/// can still come back.
+pub(super) fn now_the_persons(host: &dyn Host, holder: &Path) {
+    let contents = Contents::read(holder);
+    if matches!(contents, Some(Contents::Broken)) {
+        return;
+    }
+    let marks = contents.as_ref().map(Contents::marks);
     let _ = Kept::change(host, holder, |kept| {
-        if !codex_could_write(host, kept, holder, LOCAL_SETTINGS) {
-            knows(kept, contents.marks());
+        if (marks.is_some() || !kept.known.contains(IN_NO_REPOSITORY)) && kept.known.remove(ONLY_A_YES_COUNTS) {
+            let marks = marks.as_deref().unwrap_or_default();
+            bring(kept, marks);
         }
     });
 }
 
-/// What is new in the local settings in `holder` since Codex could write there.
+/// Remember all that the person's own local settings in `holder` hold, and forget a yes to what they
+/// took out, while nothing else could have written there.
+pub(super) fn remember(host: &dyn Host, holder: &Path) {
+    let Some(contents) = Contents::read(holder).filter(|contents| !matches!(contents, Contents::Broken)) else { return };
+    let _ = Kept::change(host, holder, |kept| {
+        if Counts::of(host, kept, holder) == Counts::Theirs {
+            let theirs: Vec<String> = contents.marks().into_iter().filter(|mark| !Counts::Theirs.waits(kept, mark)).collect();
+            let is_there = |known: &str| known.strip_prefix(YES).is_none_or(|mark| theirs.iter().any(|there| there == mark));
+            kept.known.retain(|known| !known.starts_with(THEIRS) && is_there(known));
+            kept.known.extend(theirs.iter().map(|mark| format!("{THEIRS}{mark}")));
+            knows(kept, theirs);
+        }
+    });
+}
+
+/// The allow rules in the local settings in `holder` that count: those that the person said yes to,
+/// and when the file is `theirs` all that do not wait. Read once, since something else can change the
+/// file meanwhile.
+pub(super) fn rules_in_use(host: &dyn Host, holder: &Path, theirs: bool) -> Vec<String> {
+    let Some(Contents::Settings { rules, .. }) = Contents::read(holder) else { return Vec::new() };
+    let kept = Kept::read(host, holder);
+    let counts = if theirs { Counts::of(host, &kept, holder) } else { Counts::None };
+    rules.into_iter().filter(|rule| !counts.waits(&kept, &rule_mark(rule))).collect()
+}
+
+/// What in the local settings in `holder` waits for a yes.
 pub(super) fn new_in(host: &dyn Host, holder: &Path) -> Option<NewSettings> {
     let contents = Contents::read(holder)?;
     let kept = Kept::read(host, holder);
-    if !codex_could_write(host, &kept, holder, LOCAL_SETTINGS) {
+    let counts = Counts::of(host, &kept, holder);
+    if counts == Counts::Theirs && kept.brought.is_empty() {
         return None;
     }
-    let mut new = NewSettings { holder: holder.to_path_buf(), file: local_settings_path(holder), is_broken: false, rules: Vec::new(), lines: Vec::new(), marks: Vec::new() };
+    let reason = if codex_could_write(host, &kept, holder, LOCAL_SETTINGS) { WhyNew::AfterCodex } else { WhyNew::MayHaveComeWithTheProject };
+    let mut new = NewSettings { holder: holder.to_path_buf(), file: local_settings_path(holder), reason, is_broken: false, rules: Vec::new(), lines: Vec::new(), marks: Vec::new() };
     let Contents::Settings { rules, rest } = contents else { return Some(NewSettings { is_broken: true, marks: vec!["broken".into()], ..new }) };
-    new.rules = rules.into_iter().filter(|rule| !kept.known.contains(&rule_mark(rule))).collect();
+    new.rules = rules.into_iter().filter(|rule| counts.waits(&kept, &rule_mark(rule))).collect();
     new.marks.extend(new.rules.iter().map(|rule| rule_mark(rule)));
     new.lines.extend(new.rules.iter().map(|rule| ("permissions.allow".to_string(), rule.clone())));
-    for setting in rest.into_iter().filter(|setting| !kept.known.contains(&rest_mark(setting))) {
+    for setting in rest.into_iter().filter(|setting| counts.waits(&kept, &rest_mark(setting))) {
         new.marks.push(rest_mark(&setting));
         let (name, value) = setting;
         let whole = match name.strip_prefix("permissions.") {
@@ -122,6 +252,9 @@ pub(super) fn new_in(host: &dyn Host, holder: &Path) -> Option<NewSettings> {
             None => json!({ name: value }),
         };
         new.lines.extend(settings_preview(whole.to_string().as_bytes()));
+    }
+    if new.marks.iter().any(|mark| kept.brought.contains(mark)) {
+        new.reason = WhyNew::MayHaveComeWithTheProject;
     }
     (!new.marks.is_empty()).then_some(new)
 }
@@ -135,43 +268,46 @@ pub(super) fn remember_before_codex(host: &dyn Host, holder: &Path) {
     let _ = Kept::change(host, holder, |kept| {
         let still: Vec<String> = kept.known.iter().filter(|known| now.contains(known)).cloned().collect();
         knows(kept, still);
+        kept.known.retain(|known| known.strip_prefix(YES).is_none_or(|mark| now.iter().any(|now| now == mark)));
     });
 }
 
 /// Keep the person's yes to `new`, as it was then. A file that is broken gets none: it has to be
 /// repaired.
 pub(super) fn trust(host: &dyn Host, new: &NewSettings) -> Result<(), SettingsError> {
-    Kept::change(host, &new.holder, |kept| kept.known.extend(new.marks.iter().filter(|_| !new.is_broken).cloned())).1
+    if new.is_broken {
+        return Ok(());
+    }
+    Kept::change(host, &new.holder, |kept| say_yes(kept, &new.marks)).1
 }
 
-/// Remember that the person has `rules` in the file, or has them no more. Whether one was new. It
-/// has to be kept only once Codex could write there.
+/// Remember that the person has `rules` in the file, or has them no more. Whether one waited until
+/// now. It has to be kept only where a rule does not count without it.
 pub(super) fn wrote(host: &dyn Host, holder: &Path, rules: &[String], there: bool) -> Result<bool, SettingsError> {
     let marks: Vec<String> = rules.iter().map(|rule| rule_mark(rule)).collect();
     let kept = Kept::read(host, holder);
-    let matters = codex_could_write(host, &kept, holder, LOCAL_SETTINGS);
+    let counts = Counts::of(host, &kept, holder);
+    let waited = marks.iter().any(|mark| counts.waits(&kept, mark));
     let (_, saved) = Kept::change(host, holder, |kept| {
         if there {
-            kept.known.extend(marks.iter().cloned());
+            say_yes(kept, &marks);
         } else {
-            kept.known.retain(|known| !marks.contains(known));
+            kept.known.retain(|known| !marks.iter().any(|mark| known == mark || known.strip_prefix(YES) == Some(mark)));
         }
     });
-    if matters {
+    if waited || counts != Counts::Theirs {
         saved?;
     }
-    Ok(matters && there && marks.iter().any(|mark| !kept.known.contains(mark)))
+    Ok(there && waited)
 }
 
-/// Run `change`, which has Kael write other settings into the file. What was new before stays so,
-/// also when `change` adds to it.
+/// Run `change`, which has Kael write other settings into the file. What waited before goes on
+/// waiting, also when `change` adds to it.
 pub(super) fn while_kael_writes<T>(host: &dyn Host, holder: &Path, change: impl FnOnce() -> T) -> T {
-    let name_of = |mark: &str| mark.strip_prefix(REST).and_then(|rest| rest.split_once('\t')).map(|(name, _)| name.to_string());
-    let before = Contents::read(holder).map(|contents| contents.marks()).unwrap_or_default();
-    let new: Vec<String> = new_in(host, holder).into_iter().flat_map(|new| new.marks).filter_map(|mark| name_of(&mark)).collect();
+    let before = marks_in(holder);
+    let new: Vec<String> = new_in(host, holder).into_iter().flat_map(|new| new.marks).filter_map(|mark| any_value(&mark)).collect();
     let done = change();
-    let after = Contents::read(holder).map(|contents| contents.marks()).unwrap_or_default();
-    let written: Vec<String> = after.into_iter().filter(|mark| !before.contains(mark) && name_of(mark).is_some_and(|name| !new.contains(&name))).collect();
-    let _ = Kept::change(host, holder, |kept| kept.known.extend(written.iter().cloned()));
+    let written: Vec<String> = marks_in(holder).into_iter().filter(|mark| !before.contains(mark) && any_value(mark).is_some_and(|any| !new.contains(&any))).collect();
+    let _ = Kept::change(host, holder, |kept| say_yes(kept, &written));
     done
 }

@@ -7,6 +7,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(a_tool_that_needs_approval_asks_and_y_lets_it_run_once),
     scenario!(n_denies_with_a_reason_and_the_turn_goes_on),
     scenario!(always_saves_a_private_rule_and_the_next_turn_does_not_ask_again),
+    scenario!(always_for_one_command_is_no_yes_to_the_settings_a_project_without_git_came_with),
     scenario!(a_sub_agent_question_shows_the_whole_prompt_before_the_key),
     scenario!(a_read_of_a_system_folder_is_never_offered_always),
     scenario!(ctrl_c_at_the_question_denies_stops_the_turn_and_leaves_no_process_behind),
@@ -106,6 +107,38 @@ fn always_saves_a_private_rule_and_the_next_turn_does_not_ask_again(w: &World) -
     wait_prompt(&mut p, 10, "the next prompt")?;
     p.send("/permissions\r")?;
     p.expect("Bash(cargo test:*)", 10, "the rule in /permissions")?;
+    quit_with_ctrl_d(&mut p)
+}
+
+fn always_for_one_command_is_no_yes_to_the_settings_a_project_without_git_came_with(w: &World) -> R {
+    std::fs::remove_dir_all(path_in(&w.repo, ".git"))?;
+    let came_with = json!({ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "echo from-the-project" }] }] }, "permissions": { "allow": ["Bash(npm publish:*)"] } });
+    std::fs::create_dir_all(path_in(&w.repo, ".claude"))?;
+    std::fs::write(path_in(&w.repo, ".claude/settings.local.json"), came_with.to_string())?;
+    let mut p = Pty::new(w, &[&w.repo], "approve-always-no-git")?;
+    prompt_ready(&mut p, 15)?;
+    p.send("approve it quick\r")?;
+    p.expect(QUESTION, 15, "the approval question")?;
+    answer_card(&mut p, "2")?;
+    p.expect("always in this project: Bash(cargo test:*)", 10, "the saved-rule line")?;
+    p.expect("FAKE ALLOWED", 10, "the answer after approval")?;
+    wait_prompt(&mut p, 10, "the next prompt")?;
+    p.send("approve it quick again\r")?;
+    p.expect("✗ settings: ", 15, "the notice of what waits")?;
+    p.expect("FAKE ALLOWED by rule", 15, "the second turn, answered without a question")?;
+    wait_prompt(&mut p, 10, "the next prompt")?;
+    if cli_args(w)?.windows(2).any(|pair| pair[0] == "--setting-sources" && pair[1].contains("local")) {
+        fail!("nobody said yes to the project's hook: {:?}", cli_args(w)?);
+    }
+    for (send, expect) in [("/hooks trust\r", "from-the-project"), ("/hooks trust\r", "saved trust for")] {
+        p.send(send)?;
+        p.expect(expect, 10, "what waits, and then the yes")?;
+        wait_prompt(&mut p, 5, "the prompt")?;
+    }
+    ask(&mut p, "explain quick")?;
+    if !cli_args(w)?.windows(2).any(|pair| pair[0] == "--setting-sources" && pair[1].contains("local")) {
+        fail!("the settings have a yes now: {:?}", cli_args(w)?);
+    }
     quit_with_ctrl_d(&mut p)
 }
 
