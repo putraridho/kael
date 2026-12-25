@@ -22,7 +22,7 @@ mod for_codex;
 
 pub(super) use approvals::forget_from;
 pub use approvals::{approve, approve_by, approve_rules, forget, forget_by};
-pub(super) use files::{own_text, settings, settings_text, settings_up_to};
+pub(super) use files::{own_text, settings, settings_text, settings_up_to, text_up_to};
 pub use codex_rules::CodexRules;
 pub(super) use for_claude::{claude_home, own_config_file as claude_config_file, scopes_of as claude_scopes};
 pub use for_claude::{for_claude, ForClaude};
@@ -321,7 +321,7 @@ fn read_codex(found: &mut ProjectServers, dir: &Path, approvals: &Approvals, per
 }
 
 /// The person's Kael folder, where approvals are kept.
-pub(super) fn user_dir(dir: &Path) -> Option<PathBuf> {
+pub(in crate::infrastructure) fn user_dir(dir: &Path) -> Option<PathBuf> {
     kael_approval::application::extensions::Places::from_env(dir).user
 }
 

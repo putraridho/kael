@@ -1,16 +1,19 @@
 //! What a plugin holds, read from its folder. The four providers share one layout: a manifest,
 //! `skills/`, `commands/`, `agents/`, a file of servers and one of hooks.
 
+use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
 
 use kael_approval::application::extension_library::valid_name;
+use kael_approval::domain::extension_frontmatter::in_header;
+use kael_approval::domain::plugin_text::shell_lines;
 use kael_shared::domain::sha256;
 use serde_json::{json, Value};
 
 use crate::infrastructure::mcp_list::Provider;
-use crate::infrastructure::mcp_project_servers::{settings, settings_text, sorted};
+use crate::infrastructure::mcp_project_servers::{settings, settings_text, sorted, text_up_to};
 
 const CLAUDES: &str = ".claude-plugin/plugin.json";
 
@@ -42,9 +45,24 @@ const SHELL: &str = "programs for the shell";
 /// Settings of Claude Code's that a plugin brings, like a command for its status line.
 const SETTINGS: &str = "settings";
 
+/// Lines of a skill or command that Claude Code runs by itself before the AI reads the text, and
+/// the hooks in its header.
+const SHELL_LINES: &str = "shell lines";
+const HEADER_HOOKS: &str = "skill hooks";
+/// The tools that a skill or command allows its AI to use without asking.
+const TOOLS: &str = "tools allowed without asking";
+/// Scripts that Claude Code runs when somebody calls them.
+const WORKFLOWS: &str = "workflows";
+/// What an option of the plugin is until the person sets it: it can be in a command.
+const OPTIONS: &str = "options";
+/// The most bytes of the texts of a plugin that are looked through.
+const MOST_OF_TEXTS: usize = 16 * 1024 * 1024;
+
 /// What else the manifest says, in keys that Kael doesn't know. One of them could start something
 /// one day, so they are shown, and a yes covers them.
 const ELSE: &str = "also says";
+/// Where a manifest names the plugins that it needs.
+const NEEDS: &str = "dependencies";
 /// The keys of a manifest, or of a marketplace's entry, that Kael reads or that start nothing.
 /// <https://code.claude.com/docs/en/plugins/manifest-reference.md>
 const KNOWN: [&str; 46] = [
@@ -112,8 +130,8 @@ pub struct Parts {
 
 impl Parts {
     /// A mark of all that the plugin runs by itself: another one once a command, an address or
-    /// anything else of an entry changes. What a script does that a command starts is not in it,
-    /// as with an MCP server of a project.
+    /// anything else of an entry changes. The files that a command starts are not in it: see
+    /// [`super::Files::mark`].
     pub(super) fn mark(&self) -> String {
         let servers: Vec<Value> = self.servers.iter().map(|server| json!([server.name, server.entry])).collect();
         let hooks: Vec<Value> = self.hooks.iter().map(|hook| json!([hook.event, hook.matcher, hook.entry])).collect();
@@ -134,7 +152,7 @@ const OTHERS: [(&str, &str, Other); 7] = [
     (".lsp.json", "lspServers", Other { kind: LANGUAGE_SERVERS, by: &[Provider::Claude, Provider::Grok] }),
     ("monitors", "monitors", Other { kind: MONITORS, by: &[Provider::Claude] }),
     ("themes", "themes", Other { kind: "themes", by: &[Provider::Claude] }),
-    ("workflows", "workflows", Other { kind: "workflows", by: &[Provider::Claude] }),
+    (WORKFLOWS, WORKFLOWS, Other { kind: WORKFLOWS, by: &[Provider::Claude] }),
     ("bin", "bin", Other { kind: SHELL, by: &[Provider::Claude, Provider::Antigravity] }),
     (".app.json", "apps", Other { kind: "ChatGPT apps", by: &[Provider::Codex] }),
     ("rules", "rules", Other { kind: "rules", by: &[Provider::Antigravity] }),
@@ -149,7 +167,7 @@ pub(super) struct Manifest {
     /// It starts off, until the person turns it on.
     pub starts_off: bool,
     whole: Value,
-    is_there: bool,
+    pub is_there: bool,
     /// The manifest that is there and cannot be read.
     unread: Option<String>,
     /// Its marketplace names parts of it too and says that it must not.
@@ -179,6 +197,26 @@ impl Manifest {
             Provider::Grok if self.is_there && !grok_takes(&self.whole) => Some("Grok can't read its manifest, so it loads nothing of it"),
             _ => None,
         }
+    }
+
+    /// Whether Claude Code leaves out a plugin with this manifest among its skills.
+    /// FOUND with claude 2.1.358 (2026-12-25).
+    pub fn is_left_out_of_skills(&self) -> bool {
+        self.name.is_none() || !(self.whole["version"].is_null() || self.whole["version"].is_string())
+    }
+
+    /// Whether Claude Code surely loads a plugin with this manifest: everything in it is of the kind
+    /// that its docs name.
+    /// <https://code.claude.com/docs/en/plugins/manifest-reference.md>
+    pub fn is_surely_claudes(&self) -> bool {
+        let texts = ["version", "description", "homepage", "repository", "license"];
+        let is_odd = |(key, value): (&String, &Value)| match key.as_str() {
+            key if texts.contains(&key) => !value.is_string(),
+            "keywords" => !value.as_array().is_some_and(|words| words.iter().all(Value::is_string)),
+            "author" => !value["name"].is_string(),
+            _ => false,
+        };
+        self.name.is_some() && !self.conflicts && self.whole.as_object().is_some_and(|whole| !whole.iter().any(is_odd))
     }
 
     /// That name to the letter; `None` when the manifest can't be read or has something else there.
@@ -211,7 +249,7 @@ impl Manifest {
         let mut whole = if self.whole.is_object() { self.whole } else { json!({}) };
         let adds: Vec<&str> = ["skills", "commands", "agents", "hooks", "outputStyles", "themes"].into_iter().filter(|key| !entry[*key].is_null()).collect();
         let conflicts = entry["strict"] == false && !adds.is_empty();
-        for key in adds {
+        for key in adds.into_iter().chain(Some(NEEDS).filter(|key| !entry[*key].is_null())) {
             whole[key] = [list(whole[key].take()), list(entry[key].clone())].concat().into();
         }
         let says = |own: String, key: &str| if own.is_empty() { entry[key].as_str().unwrap_or_default().trim().to_string() } else { own };
@@ -231,7 +269,25 @@ impl Manifest {
         self.name.clone().unwrap_or_else(|| folder.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default())
     }
 
-    fn from(whole: Value) -> Self {
+    /// The plugins that it needs, as `name@marketplace` or only the name: Claude Code loads it only
+    /// with those on.
+    /// <https://code.claude.com/docs/en/plugins/dependencies.md>
+    pub fn needs(&self) -> Vec<String> {
+        let one = |plugin: &Value| match (plugin.as_str(), plugin["name"].as_str(), plugin["marketplace"].as_str()) {
+            (Some(id), ..) => id.to_string(),
+            (_, Some(name), Some(market)) => format!("{name}@{market}"),
+            (_, Some(name), _) => name.into(),
+            _ => plugin.to_string(),
+        };
+        let in_a_map = |plugins: &Value| plugins.as_object().filter(|_| plugins["name"].is_null()).map(|plugins| plugins.keys().cloned().collect::<Vec<_>>());
+        match &self.whole[NEEDS] {
+            Value::Null => Vec::new(),
+            Value::Array(list) => list.iter().flat_map(|one_of| in_a_map(one_of).unwrap_or_else(|| vec![one(one_of)])).collect(),
+            other => in_a_map(other).unwrap_or_else(|| vec![one(other)]),
+        }
+    }
+
+    pub(super) fn from(whole: Value) -> Self {
         let text = |key: &str| whole[key].as_str().unwrap_or_default().trim().to_string();
         Self {
             name: Some(text("name")).filter(|name| !name.is_empty()),
@@ -260,7 +316,7 @@ fn grok_takes(manifest: &Value) -> bool {
 
 /// The file or folder that `path` names in a plugin; `None` when it is missing, or leads out of
 /// the plugin by its words or by a link.
-fn within(folder: &Path, path: &str) -> Option<PathBuf> {
+pub(super) fn within(folder: &Path, path: &str) -> Option<PathBuf> {
     let plain = |part| matches!(part, Component::Normal(_) | Component::CurDir);
     let at = folder.join(path).canonicalize().ok()?;
     (Path::new(path).components().all(plain) && at.starts_with(folder.canonicalize().ok()?)).then_some(at)
@@ -542,7 +598,8 @@ fn servers_in(file: &Value) -> Vec<Server> {
 ///
 /// Anything else that could hold hooks makes the file one that cannot be read.
 fn hooks_in((name, file): &(String, Value), unread: &mut Vec<String>) -> Vec<Hook> {
-    let events = if file["hooks"].is_null() { file } else { &file["hooks"] };
+    let (events, is_bare) = if file["hooks"].is_null() { (file, true) } else { (&file["hooks"], false) };
+    let events = || events.as_object().into_iter().flatten().filter(move |(key, _)| !is_bare || !["modules", "description"].contains(&key.as_str()));
     let mut found = Vec::new();
     let is_taken = codex_takes(file);
     let known = |hook: &Value| hook.is_object();
@@ -552,10 +609,10 @@ fn hooks_in((name, file): &(String, Value), unread: &mut Vec<String>) -> Vec<Hoo
     };
     let is_an_event = |groups: &Value| groups.as_array().is_some_and(|groups| groups.iter().all(is_a_group));
     let besides = !file["hooks"].is_null() && file.as_object().is_some_and(|file| file.iter().any(|(key, value)| !["hooks", "modules"].contains(&key.as_str()) && (value.is_array() || value.is_object())));
-    if besides || !events.as_object().is_some_and(|events| events.values().all(is_an_event)) {
+    if besides || !(is_bare && file.is_object() || file["hooks"].is_object()) || !events().all(|(_, groups)| is_an_event(groups)) {
         unread.push(name.clone());
     }
-    for (event, groups) in events.as_object().into_iter().flatten() {
+    for (event, groups) in events() {
         for (group, entry) in groups.as_array().into_iter().flatten().enumerate() {
             let hooks = entry["hooks"].as_array().map_or_else(|| vec![entry], |hooks| hooks.iter().collect());
             let matcher = entry["matcher"].as_str().unwrap_or_default();
@@ -587,6 +644,15 @@ fn programs(folder: &Path, manifest: &Manifest, hooks: &[(String, Value)], unrea
         let name = name.to_string_lossy();
         Program { kind: SHELL, entry: json!({ "file": format!("bin/{name}") }), name: name.into_owned() }
     }));
+    let mut at = |kind| places(folder, manifest, kind, Provider::Claude, unread);
+    let workflows: Vec<PathBuf> = at(WORKFLOWS).into_iter().flat_map(|at| if at.is_dir() { entries(&at, &mut Vec::new()) } else { vec![at] }).collect();
+    let root = folder.canonicalize().unwrap_or_else(|_| folder.into());
+    found.extend(workflows.iter().filter(|file| file.is_file()).map(|file| {
+        let shown = file.strip_prefix(&root).unwrap_or(file).display().to_string();
+        Program { kind: WORKFLOWS, name: file.file_stem().unwrap_or_default().to_string_lossy().into_owned(), entry: json!({ "file": shown }) }
+    }));
+    let options = manifest.whole["userConfig"].as_object().into_iter().flatten().filter(|(_, option)| !option["default"].is_null());
+    found.extend(options.map(|(name, option)| Program { kind: OPTIONS, name: name.clone(), entry: json!({ "default": option["default"] }) }));
     for (_, file) in declared(folder, &["settings.json"], &manifest.whole[SETTINGS], SETTINGS, unread) {
         found.extend(file.as_object().into_iter().flatten().map(|(key, value)| Program { kind: SETTINGS, name: key.clone(), entry: value.clone() }));
     }
@@ -596,6 +662,84 @@ fn programs(folder: &Path, manifest: &Manifest, hooks: &[(String, Value)], unrea
     if found.len() > MOST_LISTED {
         found.truncate(MOST_LISTED);
         unread.push("more than the first programs".into());
+    }
+    found
+}
+
+/// The texts that could be a skill or a command, however its AI finds those: each markdown file
+/// where commands are, and each `SKILL.md`. A link there that leads out of the plugin, or nowhere,
+/// is one that an AI may read all the same once the plugin is installed.
+fn could_be_texts(folder: &Path, manifest: &Manifest, provider: Provider, unread: &mut Vec<String>) -> Vec<PathBuf> {
+    let Ok(root) = folder.canonicalize() else { return Vec::new() };
+    let mut left: Vec<(PathBuf, bool)> = ["commands", "skills"].iter().flat_map(|kind| places(folder, manifest, kind, provider, &mut Vec::new()).into_iter().map(|at| (at, *kind == "commands"))).collect();
+    left.push((root.join("SKILL.md"), false));
+    let (mut seen, mut found) = (std::collections::BTreeSet::new(), Vec::new());
+    while let Some((at, is_of_commands)) = left.pop() {
+        let shown = || at.strip_prefix(&root).unwrap_or(&at).display().to_string();
+        let real = at.canonicalize().ok().filter(|real| real.starts_with(&root));
+        let Some(real) = real else {
+            unread.extend(at.is_symlink().then(shown));
+            continue;
+        };
+        if !seen.insert((real.clone(), is_of_commands)) {
+            continue;
+        }
+        if seen.len() > MOST {
+            unread.push("more than the first files of its skills and commands".into());
+            break;
+        }
+        if real.is_dir() {
+            left.extend(std::fs::read_dir(&at).into_iter().flatten().flatten().map(|entry| (entry.path(), is_of_commands)).filter(|(at, _)| at.is_symlink() || at.is_dir() || could_be_text(at, is_of_commands)));
+        } else if could_be_text(&at, is_of_commands) {
+            found.push(at);
+        }
+    }
+    found.sort();
+    found.dedup();
+    found
+}
+
+fn could_be_text(at: &Path, is_of_commands: bool) -> bool {
+    let name = at.file_name().map(|name| name.to_string_lossy().to_lowercase()).unwrap_or_default();
+    name == "skill.md" || is_of_commands && name.ends_with(".md")
+}
+
+/// What the texts of the plugin have run by itself once they are called, and the tools that they
+/// allow. Grok runs none of it but allows the tools, and Codex does neither.
+/// <https://code.claude.com/docs/en/skills.md>
+/// FOUND in the guide of grok 1.0.116 (2026-12-25), `08-skills.md`.
+fn in_texts(folder: &Path, manifest: &Manifest, texts: &[TextFile], provider: Provider, unread: &mut Vec<String>) -> Vec<Program> {
+    if provider == Provider::Codex {
+        return Vec::new();
+    }
+    let root = folder.canonicalize().unwrap_or_else(|_| folder.into());
+    let shown = |file: &Path| file.strip_prefix(&root).unwrap_or(file).display().to_string();
+    let mut names: BTreeMap<PathBuf, String> = could_be_texts(folder, manifest, provider, unread).into_iter().map(|file| (file.canonicalize().unwrap_or(file.clone()), shown(&file))).collect();
+    names.extend(texts.iter().filter(|text| text.inline.is_none()).filter_map(|text| Some((text.file.canonicalize().ok().filter(|file| file.starts_with(&root))?, text.name.clone()))));
+    let mut wholes: Vec<(String, String)> = texts.iter().filter_map(|text| Some((text.name.clone(), text.inline.as_ref()?["content"].as_str()?.to_string()))).collect();
+    let mut left = MOST_OF_TEXTS;
+    for (file, name) in names {
+        match text_up_to(&file, MOST_OF_TEXTS as u64 / 16).map(Option::unwrap_or_default) {
+            Ok(whole) if whole.len() <= left => {
+                left -= whole.len();
+                wholes.push((name, whole));
+            }
+            _ => unread.push(shown(&file)),
+        }
+    }
+    let mut found = Vec::new();
+    for (name, whole) in wholes {
+        let program = |kind, entry: String| Program { kind, name: name.clone(), entry: json!({ "command": entry }) };
+        if provider != Provider::Grok {
+            found.extend(shell_lines(&whole).into_iter().map(|line| program(SHELL_LINES, line)));
+            found.extend(in_header(&whole, "hooks").map(|hooks| program(HEADER_HOOKS, hooks)));
+        }
+        found.extend(in_header(&whole, "allowed-tools").map(|tools| program(TOOLS, tools)));
+    }
+    found.sort_by(|a, b| (a.kind, &a.name).cmp(&(b.kind, &b.name)));
+    if found.len() > MOST_LISTED {
+        found.truncate(MOST_LISTED);
+        unread.push("more than the first shell lines".into());
     }
     found
 }
@@ -616,7 +760,9 @@ pub(super) fn of(folder: &Path, manifest: &Manifest, provider: Provider) -> Part
         }
     }
     let texts = found_by(provider, folder, its_hooks, manifest, "hooks", &mut unread);
-    let programs = programs(folder, manifest, &texts, &mut unread);
+    let mut all = skills(folder, manifest, provider, &mut unread);
+    all.extend(commands(folder, manifest, provider, &mut unread));
+    let programs = [programs(folder, manifest, &texts, &mut unread), in_texts(folder, manifest, &all, provider, &mut unread)].concat();
     let mut hooks: Vec<Hook> = texts.iter().flat_map(|file| hooks_in(file, &mut unread)).collect();
     if servers.len() > MOST_LISTED || hooks.len() > MOST_LISTED {
         unread.push("more than the first ones".into());
@@ -624,8 +770,6 @@ pub(super) fn of(folder: &Path, manifest: &Manifest, provider: Provider) -> Part
     servers.truncate(MOST_LISTED);
     hooks.truncate(MOST_LISTED);
     let has = |file: &str, key: &str| folder.join(file).exists() || [&manifest.whole[key], &manifest.whole["experimental"][key]].iter().any(|value| !value.is_null());
-    let mut all = skills(folder, manifest, provider, &mut unread);
-    all.extend(commands(folder, manifest, provider, &mut unread));
     let agents = names(files(folder, manifest, "agents", provider, &mut unread));
     unread.dedup();
     Parts {

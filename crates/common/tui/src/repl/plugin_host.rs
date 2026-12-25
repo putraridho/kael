@@ -9,7 +9,7 @@ use kael_approval::application::extension_library::Library;
 use kael_approval::application::extensions::Places;
 use kael_backend::infrastructure::mcp_list::{Place, Provider};
 use kael_backend::infrastructure::plugin_hold::{self, News};
-use kael_backend::infrastructure::plugin_list::{self, Held, Listed};
+use kael_backend::infrastructure::plugin_list::{self, Held, Listed, State};
 use kael_approval::domain::visible_text::visible;
 
 use super::mcp_host::installed;
@@ -42,7 +42,9 @@ impl Plugins {
         let shelf = self.shelf();
         let waits_still = |now: &&Listed| now.name == plugin.name && now.place == plugin.place && now.takes_a_yes().iter().any(|held| given.contains(&held.provider));
         let changed = shelf.plugins.iter().any(|now| waits_still(&now));
-        let line = if changed { Err(format!("{} changed while you were reading it, so your yes doesn't count for it. Read it again.", visible(&plugin.name))) } else { line };
+        let fails = |now: &Listed| now.held.iter().filter(|held| given.contains(&held.provider)).find_map(|held| if let State::Broken(why) = &held.state { Some(format!("You said yes to {}, but {} can't use it: {}.", visible(&plugin.name), held.provider.name(), visible(why))) } else { None });
+        let failed = shelf.plugins.iter().filter(|now| now.name == plugin.name && now.place == plugin.place).find_map(fails);
+        let line = if let Some(why) = failed { Err(why) } else if changed { Err(format!("{} changed while you were reading it, so your yes doesn't count for it. Read it again.", visible(&plugin.name))) } else { line };
         Said { shelf, line }
     }
 
@@ -69,8 +71,9 @@ impl Plugins {
     fn take_back(&self, plugin: &Listed) -> Result<String, String> {
         let name = visible(&plugin.name);
         let has_hooks = |held: &&Held| held.provider == Provider::Codex && held.files.as_ref().is_some_and(|files| !files.parts.hooks.is_empty());
-        let codexs = if plugin.given_here().iter().any(has_hooks) { " Codex keeps the one for its hooks, in case you turn it on there: /hooks in codex takes that back." } else { "" };
-        plugin_hold::take_back_yes(&self.dir, plugin).map(|()| format!("You took back your yes to {name}.{codexs}")).map_err(|why| format!("Your yes to {name} is still there: {why}."))
+        let codexs = if plugin.given().iter().any(has_hooks) { " Codex keeps the one for its hooks, in case you turn it on there: /hooks in codex takes that back." } else { "" };
+        let now = if plugin.is_on_by_a_yes() { "" } else { " It is on as before, and Kael won't hold it back when it changes." };
+        plugin_hold::take_back_yes(&self.dir, plugin).map(|()| format!("You took back your yes to {name}.{now}{codexs}")).map_err(|why| format!("Your yes to {name} is still there: {why}."))
     }
 }
 

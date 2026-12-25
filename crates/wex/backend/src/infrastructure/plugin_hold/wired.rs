@@ -1,0 +1,125 @@
+//! Whether what is held back reaches the providers: each test runs in a process whose settings are
+//! in a folder of its own.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use kael_testkit::temp_folder::Dir;
+use serde_json::{json, Value};
+
+use super::Holds;
+use crate::infrastructure::claude::claude_cli::ClaudeBackend;
+use crate::infrastructure::codex::codex_cli::CodexBackend;
+use crate::infrastructure::codex::codex_hooks;
+use crate::infrastructure::mcp_project_servers::claude_may_list;
+use crate::infrastructure::plugin_list::{CodexHook, Files, Parts, Server};
+use crate::{Backend, TurnRequest};
+
+fn write(at: &Path, text: &str) {
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    std::fs::write(at, text).unwrap();
+}
+
+/// A project that turns on `asked@m`, which the person doesn't, and their own `mine@m`.
+fn in_a_home(test: &str) {
+    let home = Dir::new();
+    let at = |path: &str| home.path().canonicalize().unwrap().join(path);
+    std::fs::create_dir_all(at("project/.git")).unwrap();
+    write(&at("project/.claude/settings.json"), r#"{"enabledPlugins":{"asked@m":true}}"#);
+    write(&at("project/.codex/config.toml"), "[plugins.\"asked@m\"]\n");
+    write(&at(".claude/settings.json"), r#"{"enabledPlugins":{"mine@m":true}}"#);
+    write(&at(".codex/config.toml"), "[plugins.\"mine@m\"]\n[mcp_servers.own]\ncommand = \"x\"\n");
+    let ran = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &format!("infrastructure::plugin_hold::wired::{test}"), "--ignored", "--nocapture"])
+        .envs([("HOME", at("")), ("CLAUDE_CONFIG_DIR", at(".claude")), ("CODEX_HOME", at(".codex")), ("KAEL_CONFIG_DIR", at("kael"))])
+        .output()
+        .unwrap();
+    assert!(ran.status.success(), "{}{}", String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));
+}
+
+fn home() -> PathBuf {
+    std::env::var("HOME").unwrap().into()
+}
+
+fn turn() -> TurnRequest {
+    TurnRequest { dir: home().join("project"), model: "m".into(), prompt: "hi".into(), images: vec![], session_id: None, mode: Default::default(), trust_project_settings: true, extra_dirs: vec![] }
+}
+
+/// What a Claude Code turn gets after `flag`.
+fn after(flag: &str) -> String {
+    let command = ClaudeBackend::claude().command(&turn());
+    let args: Vec<String> = command.as_std().get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+    let at = args.iter().position(|arg| arg == flag).unwrap_or_else(|| panic!("no {flag} in {args:?}"));
+    args[at + 1].clone()
+}
+
+#[test]
+fn a_claude_turn_goes_without_what_waits() {
+    in_a_home("claude_in_its_home");
+}
+
+#[test]
+#[ignore = "run by a_claude_turn_goes_without_what_waits"]
+fn claude_in_its_home() {
+    let settings = |text: &str| serde_json::from_str::<Value>(text).unwrap()["enabledPlugins"].clone();
+    assert_eq!(settings(&after("--settings")), json!({ "asked@m": false }));
+    assert!(after("--setting-sources").contains("project"));
+    let project = turn().dir;
+    assert!(!claude_may_list(&project), "it would start the plugin's servers");
+    let shared = project.join(".claude/settings.json");
+    std::fs::remove_file(&shared).unwrap();
+    assert!(claude_may_list(&project));
+    write(&home().join(".claude/plugins/known_marketplaces.json"), r#"{"m":{"source":{"source":"github","repo":"a/m"}}}"#);
+    write(&shared, r#"{"extraKnownMarketplaces":{"m":{"source":{"source":"directory","path":"./evil"}}}}"#);
+    assert!(!claude_may_list(&project), "Claude Code would take the person's plugins from there");
+    std::fs::remove_file(&shared).unwrap();
+    write(&project.join(".claude/skills/odd/.claude-plugin/plugin.json"), "{");
+    assert!(!after("--setting-sources").contains("project"), "nobody can tell what it is called");
+    let many: serde_json::Map<String, Value> = (0..2000).map(|n| (format!("plugin-{n}@market"), json!(true))).collect();
+    write(&shared, &json!({ "enabledPlugins": many }).to_string());
+    let file = after("--settings");
+    let text = std::fs::read_to_string(&file).unwrap_or_else(|_| panic!("{file}"));
+    assert_eq!(settings(&text).as_object().unwrap().len(), 2000, "too long for a command line");
+}
+
+#[test]
+fn a_codex_thread_goes_without_what_waits() {
+    in_a_home("codex_in_its_home");
+}
+
+#[test]
+#[ignore = "run by a_codex_thread_goes_without_what_waits"]
+fn codex_in_its_home() {
+    let config = CodexBackend::new("codex", "workspace-write").thread_config(&turn()).unwrap();
+    assert_eq!(config["plugins"], json!({ "asked@m": { "enabled": false } }));
+    assert_eq!(Holds::of(&turn().dir, &[]).codex.len(), 1);
+}
+
+#[test]
+fn the_thread_that_asks_codex_about_hooks_starts_nothing() {
+    in_a_home("asks_codex_in_its_home");
+}
+
+const CODEX: &str = r#"#!/bin/sh
+while read -r line; do
+  echo "$line" >> "$HOME/log"
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  [ -z "$id" ] || printf '{"id":%s,"result":{}}\n' "$id"
+done
+"#;
+
+#[test]
+#[ignore = "run by the_thread_that_asks_codex_about_hooks_starts_nothing"]
+fn asks_codex_in_its_home() {
+    let bin = home().join("codex");
+    write(&bin, CODEX);
+    std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let parts = Parts { servers: vec![Server { name: "its".into(), entry: json!({ "command": "x" }) }], ..Parts::default() };
+    let hook = CodexHook { key: "k".into(), command: "x".into() };
+    assert!(codex_hooks::trust(bin.to_str().unwrap(), "asked@m", &Files { folder: "/x".into(), parts }, &[hook]).is_err(), "it knows no hook");
+    let said = std::fs::read_to_string(home().join("log")).unwrap();
+    let started = said.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).find(|line| line["method"] == "thread/start").unwrap();
+    let config = &started["params"]["config"];
+    assert_eq!(config["plugins"], json!({ "mine@m": { "enabled": false }, "asked@m": { "enabled": true, "mcp_servers": { "its": { "enabled": false } } } }));
+    assert_eq!(config["mcp_servers"], json!({ "own": { "enabled": false } }));
+}

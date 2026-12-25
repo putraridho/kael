@@ -8,7 +8,7 @@ use kael_shared::infrastructure::project_folders::in_main_repository;
 use kael_shared::infrastructure::settings_file;
 use serde_json::Value;
 
-use super::Files;
+use super::{Files, Sources};
 use crate::infrastructure::mcp_list::Provider;
 use crate::infrastructure::mcp_project_servers::{folders_of_the_repository, real_dir};
 
@@ -112,24 +112,36 @@ impl Yeses {
     /// was off counts.
     pub(super) fn answer(&self, given_for: For, provider: Provider, id: &str, files: Option<&Files>, is_off: bool) -> Answer {
         let keys = self.keys(given_for, provider, id);
-        let mark = files.filter(|files| files.parts.unread.is_empty()).map(|files| files.parts.mark());
+        if !self.given.iter().any(|(known, _)| keys.contains(known)) {
+            return Answer::Never;
+        }
+        let mark = files.filter(|files| files.parts.unread.is_empty()).map(Files::mark);
         let is_old = mark.as_ref().is_some_and(|mark| is_off && keys.iter().any(|key| self.given.contains(&(key.clone(), mark.clone()))));
         let marks = mark.iter().filter(|_| !is_off).cloned().chain(mark.iter().map(|mark| format!("{WHILE_OFF}{mark}")));
         let to_this = marks.flat_map(|mark| keys.iter().map(move |key| (key.clone(), mark.clone()))).find(|yes| self.given.contains(yes));
         match to_this {
             Some((key, mark)) => Answer::Yes(Yes { key, mark, given_for, counts: keys }),
-            None if !is_old && self.given.iter().any(|(known, _)| keys.contains(known)) => Answer::Changed,
-            None => Answer::Never,
+            None if is_old => Answer::Never,
+            None => Answer::Changed,
         }
     }
 
     /// The yes to a plugin with these files; `None` when it can't be told what it runs, or the
     /// folder's name cannot be kept.
     pub fn to(&self, given_for: For, provider: Provider, id: &str, files: Option<&Files>, is_off: bool) -> Option<Yes> {
-        let parts = &files?.parts;
+        let files = files?;
         let counts = self.keys(given_for, provider, id);
         let key = counts.first()?.clone();
-        parts.unread.is_empty().then(|| Yes { key, mark: format!("{}{}", if is_off { WHILE_OFF } else { "" }, parts.mark()), given_for, counts })
+        files.parts.unread.is_empty().then(|| Yes { key, mark: format!("{}{}", if is_off { WHILE_OFF } else { "" }, files.mark()), given_for, counts })
+    }
+
+    /// The yeses given to a plugin of `provider` while it was off that is off no more: once the
+    /// person turns it off again, that counts.
+    fn outlived(&self, provider: Provider, is_off: impl Fn(&str) -> bool) -> Vec<(String, String)> {
+        let given = self.given.iter().filter(|(_, mark)| mark.starts_with(WHILE_OFF));
+        let ids = self.ids(provider).into_iter().filter(|id| !is_off(id)).collect::<Vec<_>>();
+        let keys: Vec<String> = ids.iter().flat_map(|id| [For::ThisProject, For::Everywhere].map(|given_for| self.keys(given_for, provider, id))).flatten().collect();
+        given.filter(|(key, _)| keys.contains(key)).cloned().collect()
     }
 
     /// The ids of the provider's plugins that ever got a yes that counts here.
@@ -151,6 +163,24 @@ fn change(user: &Path, edit: impl FnOnce(&mut Given)) -> Result<(), String> {
 
 pub fn keep(user: &Path, yes: &Yes) -> Result<(), String> {
     change(user, |given| given.extend([(yes.key.clone(), yes.mark.clone())]))
+}
+
+/// Make the yeses that a plugin got while it was off plain ones, where it is off no more.
+pub(in crate::infrastructure) fn settle(from: &Sources) -> Result<(), String> {
+    let (Some(user), true) = (&from.kael, from.yeses.given.iter().any(|(_, mark)| mark.starts_with(WHILE_OFF))) else { return Ok(()) };
+    let (claudes, codexs) = (from.claudes(&[]), from.codexs());
+    let mut old = from.yeses.outlived(Provider::Claude, |id| claudes.turned_off.contains(id));
+    old.extend(from.yeses.outlived(Provider::Codex, |id| codexs.own.get(id) == Some(&false)));
+    if old.is_empty() {
+        return Ok(());
+    }
+    change(user, |given| {
+        for yes in &old {
+            if given.remove(yes) {
+                given.insert((yes.0.clone(), yes.1.trim_start_matches(WHILE_OFF).into()));
+            }
+        }
+    })
 }
 
 /// Take back every yes to the plugin of `yes` that counts where it does, also those to what it ran

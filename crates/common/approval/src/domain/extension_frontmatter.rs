@@ -89,9 +89,8 @@ pub fn parse_of_plugin(text: &str) -> Result<(Document, OfPlugin), String> {
 
 /// Give `each` every key of the header of `text` with its value, and return the body.
 fn read(text: &str, mut each: impl FnMut(&str, String) -> Result<(), String>) -> Result<String, String> {
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let Some(rest) = text.strip_prefix("---\n").or_else(|| text.strip_prefix("---\r\n")) else {
-        return Ok(text.trim().to_string());
+    let Some(rest) = opened(text) else {
+        return Ok(text.strip_prefix('\u{feff}').unwrap_or(text).trim().to_string());
     };
     let mut consumed = 0;
     let mut closed = false;
@@ -128,6 +127,31 @@ fn read(text: &str, mut each: impl FnMut(&str, String) -> Result<(), String>) ->
     Ok(rest[consumed..].trim().to_string())
 }
 
+/// What the header of a plugin's skill or command says of `word` (`hooks`, `allowed-tools`), as it is
+/// written. A header that writes its keys in another way than one a line is told whole.
+pub fn in_header(text: &str, word: &str) -> Option<String> {
+    let header: Vec<&str> = opened(text)?.lines().take_while(|line| line.trim_end() != "---").collect();
+    let is_odd = |line: &str| {
+        let (line, key) = (line.trim_start(), line.split_once(':').map_or("", |(key, _)| key));
+        ["{", "? ", "<<"].iter().any(|start| line.starts_with(start)) || line.starts_with(['"', '!', '&']) && (key.contains('\\') || !line.starts_with('"') && key.contains(word))
+    };
+    if header.iter().any(|line| is_odd(line)) {
+        return Some(header.join("\n"));
+    }
+    let is_it = |line: &&str| line.trim_start().trim_start_matches(['"', '\'']).strip_prefix(word).is_some_and(|rest| rest.trim_start_matches(['"', '\'']).trim_start().starts_with(':'));
+    let at = header.iter().position(is_it)?;
+    let goes_on = |line: &&&str| line.trim().is_empty() || indent(line) > indent(header[at]) || line.trim_start().starts_with(['-', '#', '}', ']']);
+    let first = header[at].split_once(':')?.1.trim();
+    let said = std::iter::once(first).chain(header[at + 1..].iter().take_while(goes_on).copied()).filter(|line| !line.trim().is_empty()).collect::<Vec<_>>().join("\n");
+    (!said.is_empty()).then_some(said)
+}
+
+/// What comes after the line that opens the header, when there is one.
+fn opened(text: &str) -> Option<&str> {
+    let (first, rest) = text.strip_prefix('\u{feff}').unwrap_or(text).split_once('\n')?;
+    (first.trim_end() == "---").then_some(rest)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,6 +161,20 @@ mod tests {
         let d = parse("---\ndescription: \"Fix tests\"\nargument-hint: [name]\nmode: plan\nother: x\n---\n\nDo it.\n").unwrap();
         assert_eq!(d.meta, Meta { description: "Fix tests".into(), hint: "[name]".into(), mode: Some(Mode::Plan) });
         assert_eq!(d.body, "Do it.");
+    }
+
+    #[test]
+    fn hooks_in_a_header_are_told_as_they_are_written() {
+        let tools = |header: &str| in_header(&format!("---\n{header}\nname: x\n---\n"), "allowed-tools");
+        assert_eq!((tools("allowed-tools: Bash(git:*), Read").as_deref(), tools("allowed-tools:\n- Bash").as_deref(), tools("description: x")), (Some("Bash(git:*), Read"), Some("- Bash"), None));
+        let hooks = in_header("---\nname: x\nhooks:\n  Stop:\n    - command: ./x.sh\nmodel: y\n---\nhooks: no", "hooks");
+        assert_eq!(hooks.as_deref(), Some("  Stop:\n    - command: ./x.sh"));
+        assert_eq!(in_header("---\n\"hooks\": {Stop: []}\n---\n", "hooks").as_deref(), Some("{Stop: []}"));
+        assert_eq!(in_header("---\ndescription: |\n  <example>\n  * a: b\n  \"c\\d\n---\n", "hooks"), None);
+        assert_eq!((in_header("---\nname: hooks\n---\nhooks: x", "hooks"), in_header("hooks: x", "hooks")), (None, None));
+        for header in ["--- \n hooks:\n   Stop: x\n name: y", "---\n{name: s, hooks: {Stop: x}}", "---\n\"\\x68ooks\":\n  Stop: x", "---\n<<: {hooks: {Stop: x}}", "---\n? hooks\n: {Stop: x}", "---\n!!str hooks: {Stop: x}", "\u{feff}---\r\nhooks:\r\n- Stop: x"] {
+            assert!(in_header(&format!("{header}\n---\nbody"), "hooks").is_some_and(|hooks| hooks.contains("Stop: x")), "{header}");
+        }
     }
 
     #[test]

@@ -166,7 +166,7 @@ impl PluginScreen {
     fn takes(&self, answer: Answer) -> bool {
         let can = |plugin: &Listed| match answer {
             Answer::Yes => !plugin.takes_a_yes().is_empty(),
-            Answer::TakeBack => !plugin.given_here().is_empty(),
+            Answer::TakeBack => !plugin.given().is_empty(),
         };
         self.host.is_some() && self.asked.is_none() && self.opened().is_some_and(can)
     }

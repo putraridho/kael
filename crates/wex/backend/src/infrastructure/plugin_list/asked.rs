@@ -53,6 +53,9 @@ pub struct Sources {
     pub yeses: Yeses,
 }
 
+/// Where a settings file of Claude Code's names marketplaces.
+const MARKETS: &str = "extraKnownMarketplaces";
+
 /// What a settings file switches on and off.
 pub(super) type Switches = BTreeMap<String, bool>;
 
@@ -119,7 +122,7 @@ impl Sources {
             shared_counts: false,
             local_counts: false,
         };
-        let says_something = |file: &PathBuf| settings(file, false).map_or(true, |text| !switches(&text.unwrap_or_default()).is_empty());
+        let says_something = |file: &PathBuf| settings(file, false).map_or(true, |text| text.is_some_and(|text| !switches(&text).is_empty() || !text[MARKETS].is_null()));
         let [shared, local] = from.files_of_the_project();
         if shared.iter().chain(&local).any(says_something) || from.skills_of_the_project().is_some_and(|skills| !in_skills(&skills).is_empty()) {
             from.shared_counts = project_settings_trusted(dir);
@@ -156,14 +159,15 @@ impl Sources {
         };
         let own = self.claude.as_ref().map_or(Some(Switches::new()), |home| read(&home.join("settings.json"), true));
         let managed = self.claude_managed.as_ref().and_then(|file| read(file, true)).unwrap_or_default();
-        let mut all = |files: Vec<PathBuf>| files.iter().fold(Switches::new(), |mut all, file| {
+        let [shared_files, local_files] = self.files_of_the_project();
+        let added_files: Vec<PathBuf> = added.iter().flat_map(|folder| settings_files(folder)).collect();
+        let mut all = |files: &[PathBuf]| files.iter().fold(Switches::new(), |mut all, file| {
             all.extend(read(file, false).unwrap_or_default());
             all
         });
-        let [shared, local] = self.files_of_the_project().map(&mut all);
-        let added = all(added.iter().flat_map(|folder| settings_files(folder)).collect());
+        let [shared, local, added] = [&shared_files, &local_files, &added_files].map(|files| all(files));
         let skills = self.claude.as_ref().map(|home| home.join("skills"));
-        let own_skills: BTreeSet<String> = skills.iter().flat_map(|skills| in_skills(skills)).filter_map(|(id, _)| id).collect();
+        let own_skills = skills.as_deref().map(surely_in_skills).unwrap_or_default();
         let has_on = |id: &String| own.as_ref().is_some_and(|own| own.get(id).copied().unwrap_or(own_skills.contains(id)));
         let (theirs, local): (Switches, Switches) = local.into_iter().partition(|(id, on)| self.local_counts || !on && !has_on(id));
         let mut mine = own.clone().unwrap_or_default();
@@ -188,6 +192,13 @@ impl Sources {
         }
         found.asked.extend(projects.into_iter().filter(|id| !own_skills.contains(id) && !managed.contains_key(id)));
         let of_the_persons = |file: &Path| self.claude.as_ref().is_some_and(|home| file.starts_with(home)) || self.claude_managed.as_deref() == Some(file);
+        let replaced = |files: &[PathBuf]| self.replaced(files, &mine);
+        let foreign = [&shared_files[..], if self.local_counts { &[] } else { &local_files }].concat();
+        let (by_the_project, by_added) = (replaced(&foreign), replaced(&added_files));
+        nameless.extend(by_the_project.iter().chain(&by_added).map(|(file, market)| format!("{} puts another marketplace in the place of {market}", file.display())));
+        for (id, _) in mine.iter().filter(|(id, on)| **on && !managed.contains_key(*id) && by_added.iter().any(|(_, market)| id.rsplit_once('@').is_some_and(|(_, of)| of == market))) {
+            found.here.insert(id.clone(), false);
+        }
         let odd: Vec<String> = found.unread.iter().filter(|(file, _)| !of_the_persons(file)).map(|(_, why)| why.clone()).chain(nameless).collect();
         if !odd.is_empty() {
             found.maybe = self.installed_in_claude().into_iter().filter(|id| !is_theirs(id) && !found.asked.contains(id)).collect();
@@ -197,6 +208,34 @@ impl Sources {
             mine.extend(shared.into_iter().filter(|(id, on)| !on && !theirs.contains_key(id) && !managed.contains_key(id)));
         }
         (found.own, found.on) = (own, mine);
+        found
+    }
+
+    /// The marketplaces that these settings files put in the place of one that the person has, or that
+    /// a plugin they have `on` comes from: Claude Code takes it from there from then on, in every
+    /// project.
+    /// FOUND with claude 2.1.358 (2026-12-25).
+    fn replaced(&self, files: &[PathBuf], on: &Switches) -> Vec<(PathBuf, String)> {
+        let markets_in = |file: &PathBuf| Some((file.clone(), settings(file, false).ok()??[MARKETS].as_object()?.clone()));
+        let named: Vec<_> = files.iter().filter_map(markets_in).filter(|(_, markets)| !markets.is_empty()).collect();
+        if named.is_empty() {
+            return Vec::new();
+        }
+        let read = |file: Option<PathBuf>| file.and_then(|file| settings(&file, true).ok().flatten()).unwrap_or_default();
+        let own = read(self.claude.as_ref().map(|home| home.join("settings.json")))[MARKETS].take();
+        let known = [read(self.plugins_of_claude().map(|plugins| plugins.join("known_marketplaces.json"))), own];
+        let is_used = |name: &str| on.iter().any(|(id, on)| *on && id.rsplit_once('@').is_some_and(|(_, market)| market == name));
+        let mut found = Vec::new();
+        for (file, markets) in named {
+            let at = file.parent().and_then(Path::parent).unwrap_or(&file);
+            for (name, market) in markets {
+                let mut theirs = known.iter().map(|known| &known[&name]["source"]).filter(|source| !source.is_null()).peekable();
+                let is_theirs = if theirs.peek().is_some() { theirs.any(|theirs| is_one_place(theirs, &market["source"], at)) } else { !is_used(&name) };
+                if !is_theirs {
+                    found.push((file.clone(), name));
+                }
+            }
+        }
         found
     }
 
@@ -230,6 +269,31 @@ impl Sources {
     }
 }
 
+/// Whether two sources of a marketplace are the same place, however they are written: `at` is where
+/// a path of the second one starts.
+fn is_one_place(one: &Value, other: &Value, at: &Path) -> bool {
+    let plain = |source: &Value| {
+        let mut source = source.clone();
+        let github = |url: &str| Some(url.strip_prefix("https://github.com/").or_else(|| url.strip_prefix("git@github.com:"))?.trim_end_matches('/').trim_end_matches(".git").to_lowercase());
+        let repo = match source["source"].as_str() {
+            Some("github") => source["repo"].as_str().map(|repo| repo.trim_end_matches(".git").to_lowercase()),
+            Some("git") => source["url"].as_str().and_then(github),
+            Some("directory" | "file") => {
+                let path = source["path"].as_str().map(|path| at.join(path)).map(|path| path.canonicalize().unwrap_or(path));
+                source["path"] = path.map(|path| path.display().to_string()).into();
+                None
+            }
+            _ => None,
+        };
+        if let (Some(repo), Some(source)) = (repo, source.as_object_mut()) {
+            source.remove("url");
+            source.extend([("source".to_string(), "github".into()), ("repo".to_string(), repo.into())]);
+        }
+        source
+    };
+    plain(one) == plain(other)
+}
+
 /// What makes a folder of Claude Code's skills a plugin.
 const PLUGIN: &str = ".claude-plugin/plugin.json";
 
@@ -246,6 +310,15 @@ pub(super) fn id_in_skills(manifest: &Manifest, folder: &Path) -> Option<String>
 
 /// The plugins in a folder of Claude Code's skills, with their ids.
 pub(in crate::infrastructure) fn in_skills(skills: &Path) -> Vec<(Option<String>, PathBuf)> {
+    manifests_in(skills).map(|(folder, manifest)| (id_in_skills(&manifest, &folder), folder)).collect()
+}
+
+/// The ids of those there that Claude Code surely loads.
+pub(in crate::infrastructure) fn surely_in_skills(skills: &Path) -> BTreeSet<String> {
+    manifests_in(skills).filter(|(_, manifest)| manifest.is_surely_claudes()).filter_map(|(folder, manifest)| id_in_skills(&manifest, &folder)).collect()
+}
+
+fn manifests_in(skills: &Path) -> impl Iterator<Item = (PathBuf, Manifest)> {
     let folders = std::fs::read_dir(skills).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|folder| is_plugin(folder));
-    folders.map(|folder| (id_in_skills(&Manifest::of(&folder, Provider::Claude), &folder), folder)).collect()
+    folders.map(|folder| (folder.clone(), Manifest::of(&folder, Provider::Claude)))
 }

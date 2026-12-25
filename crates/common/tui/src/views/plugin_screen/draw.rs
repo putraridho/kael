@@ -308,7 +308,7 @@ fn said(screen: &PluginScreen, width: usize, lk: &Look) -> Vec<String> {
 pub(super) fn page(shelf: &Shelf, plugin: &Listed, width: usize, lk: &Look) -> Vec<String> {
     let (head, what) = card_head(plugin, width, lk);
     let mut rows = [vec![head], what, card(shelf, plugin, width, lk)].concat();
-    let commands = [(!plugin.takes_a_yes().is_empty(), "To say yes", "approve"), (!plugin.given_here().is_empty(), "To take back your yes", "forget")];
+    let commands = [(!plugin.takes_a_yes().is_empty(), "To say yes", "approve"), (!plugin.given().is_empty(), "To take back your yes", "forget")];
     let commands = commands.into_iter().filter(|(can, ..)| *can).map(|(_, what, word)| format!("{what}: /plugins {word} {}", visible(&plugin.name)));
     rows.extend(commands.flat_map(|line| wrapped(&line, width, |l| lk.decide(l))));
     rows
@@ -341,6 +341,10 @@ fn card(shelf: &Shelf, plugin: &Listed, width: usize, lk: &Look) -> Vec<String> 
         rows.push(String::new());
         rows.push(section("what it brings", &if copies.len() > 1 { names.join(", ") } else { String::new() }, width, lk));
         rows.extend(brings(holds, *in_full, width, lk));
+    }
+    if !plugin.takes_a_yes().is_empty() {
+        rows.push(String::new());
+        rows.extend(wrapped("A yes is for what you see here, and for the plugin's own files that these commands name, as they are now. What those files start in turn, Kael can't tell.", width, |l| lk.secondary(l)));
     }
     let mut folders: Vec<String> = files(plugin).map(|(_, files)| files.folder.display().to_string()).collect();
     folders.sort();

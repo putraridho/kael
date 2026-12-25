@@ -23,8 +23,10 @@ use kael_shared::infrastructure::platform;
 
 /// How long Codex may take for all of it.
 const DEADLINE: Duration = Duration::from_secs(10);
-/// What a plugin's commands call its folder.
-const FOLDERS: [&str; 4] = ["${CLAUDE_PLUGIN_ROOT}", "${CODEX_PLUGIN_ROOT}", "${PLUGIN_ROOT}", "$CLAUDE_PLUGIN_ROOT"];
+/// What a plugin's commands call its folder, and the one that Codex keeps for its data.
+/// FOUND with codex 0.180.0 (2026-12-25): it fills in these and no others.
+const ROOTS: [&str; 2] = ["${CLAUDE_PLUGIN_ROOT}", "${PLUGIN_ROOT}"];
+const DATA: [&str; 2] = ["${CLAUDE_PLUGIN_DATA}", "${PLUGIN_DATA}"];
 
 /// `codex app-server` while Kael asks it something.
 struct Server {
@@ -113,7 +115,7 @@ pub fn trust(bin: &str, id: &str, files: &Files, shown: &[CodexHook]) -> Result<
     let now = server.hooks(&thread, id)?;
     let mut trusted = Map::new();
     for hook in shown {
-        let known = now.iter().find(|known| known["key"] == hook.key.as_str()).filter(|known| known["command"].as_str().is_some_and(|command| is_the_same(command, &hook.command, &files.folder)));
+        let known = now.iter().find(|known| known["key"] == hook.key.as_str()).filter(|known| known["command"].as_str().is_some_and(|command| is_the_same(command, &hook.command, id, &files.folder)));
         let hash = known.and_then(|known| known["currentHash"].as_str()).ok_or("it has other hooks than the ones shown here")?;
         trusted.insert(hook.key.clone(), json!({ "trusted_hash": hash }));
     }
@@ -123,12 +125,15 @@ pub fn trust(bin: &str, id: &str, files: &Files, shown: &[CodexHook]) -> Result<
     if shown.iter().all(is_trusted) { Ok(()) } else { Err("it didn't take the yes to its hooks. Open codex, then /hooks".into()) }
 }
 
-/// Whether the `command` that Codex has is the one that was `shown`: Codex fills in the plugin's
-/// folder.
-fn is_the_same(command: &str, shown: &str, folder: &Path) -> bool {
+/// Whether the `command` that Codex has of the plugin `id` is the one that was `shown`: Codex fills
+/// in the plugin's folder, `plugins/cache/<marketplace>/<name>/<version>`, and the one for its data,
+/// `plugins/data/<name>-<marketplace>`.
+fn is_the_same(command: &str, shown: &str, id: &str, folder: &Path) -> bool {
     let real = folder.canonicalize().unwrap_or_else(|_| folder.into());
     [folder, real.as_path()].iter().any(|folder| {
-        let plain = |text: &str| FOLDERS.iter().fold(text.to_string(), |text, name| text.replace(name, &folder.to_string_lossy()));
+        let data = folder.ancestors().nth(4).map(|plugins| plugins.join("data").join(id.replacen('@', "-", 1))).unwrap_or_default();
+        let put = |text: String, names: [&str; 2], at: &Path| names.iter().fold(text, |text, name| text.replace(name, &at.to_string_lossy()));
+        let plain = |text: &str| put(put(text.into(), ROOTS, folder), DATA, &data);
         plain(command) == plain(shown)
     })
 }
@@ -175,6 +180,10 @@ done
         let bin = codex(at.path(), "/cache/demo/run.sh $HOME");
         let trust = |hooks: &[CodexHook]| trust(&bin, "demo@m", &files("/cache/demo"), hooks);
         assert_eq!(trust(&shown("k", "${CLAUDE_PLUGIN_ROOT}/run.sh $HOME")), Ok(()));
+        let with_data = codex(at.path(), "/c/plugins/cache/demo/m/1/run.sh /c/plugins/data/demo-m/x");
+        assert_eq!(super::trust(&with_data, "demo@m", &files("/c/plugins/cache/demo/m/1"), &shown("k", "${PLUGIN_ROOT}/run.sh ${CLAUDE_PLUGIN_DATA}/x")), Ok(()));
+        let bin = codex(at.path(), "/cache/demo/run.sh $HOME");
+        let trust = |hooks: &[CodexHook]| super::trust(&bin, "demo@m", &files("/cache/demo"), hooks);
         for other in [shown("k", "/cache/demo/other.sh"), shown("j", "${CLAUDE_PLUGIN_ROOT}/run.sh $HOME")] {
             assert!(trust(&other).unwrap_err().contains("other hooks than the ones shown"));
         }

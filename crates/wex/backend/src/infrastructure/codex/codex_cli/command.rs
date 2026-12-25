@@ -73,7 +73,7 @@ impl CodexBackend {
     /// new thread and on a resumed one. Again against 0.177.1 (2026-12-12) on a new thread,
     /// whose `thread/start` answer reports the effort, network and roots it applied;
     /// `thread/resume`'s parameters did not change between the two.
-    pub(super) fn thread_config(&self, req: &TurnRequest) -> Option<Value> {
+    pub(in crate::infrastructure) fn thread_config(&self, req: &TurnRequest) -> Option<Value> {
         let mut config = Map::new();
         if let Some(effort) = self.reasoning_effort() {
             config.insert("model_reasoning_effort".into(), json!(effort));

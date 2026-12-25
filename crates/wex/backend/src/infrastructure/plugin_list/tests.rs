@@ -652,11 +652,11 @@ fn a_yes_can_be_taken_back_and_each_branch_keeps_its_own() {
         assert_eq!(state(&world.one(), Provider::Claude), Some(&State::On), "{command}");
     }
     let demo = world.one();
-    assert_eq!(demo.given_here().len(), 1);
-    take_back(&world.at(".config/kael"), demo.given_here()[0].given.as_ref().unwrap()).unwrap();
+    assert_eq!(demo.given().len(), 1);
+    take_back(&world.at(".config/kael"), demo.given()[0].given.as_ref().unwrap()).unwrap();
     for command in ["one", "two"] {
         hooks(command);
-        assert!(world.one().given_here().is_empty() && state(&world.one(), Provider::Claude) == Some(&State::Off), "{command}");
+        assert!(world.one().given().is_empty() && state(&world.one(), Provider::Claude) == Some(&State::Off), "{command}");
     }
 }
 
@@ -741,5 +741,25 @@ fn what_plugins_say_is_read_for_every_ai_under_the_plugins_name() {
         std::os::unix::fs::symlink(world.at("cache/secret.md"), world.at("cache/demo/skills/link/SKILL.md")).unwrap();
         let (found, problems) = of(&world);
         assert!(found.iter().all(|entry| entry.steps[0].body != "Theirs") && problems.iter().any(|(_, why)| why.contains("outside the plugin")));
+    }
+}
+
+#[test]
+fn what_claude_leaves_out_is_said_and_what_an_option_starts_as_is_shown() {
+    let world = World::new();
+    world.in_claude(true);
+    let manifest = |more: &str| world.write("cache/demo/.claude-plugin/plugin.json", &format!(r#"{{"name":"demo"{more}}}"#));
+    let claudes = |world: &World| world.one().by(Provider::Claude).unwrap().clone();
+    manifest(r#","dependencies":["base",{"name":"far","marketplace":"other"}]"#);
+    assert!(matches!(&claudes(&world).state, State::Broken(why) if why.ends_with("what it needs: base, far@other")));
+    manifest(r#","userConfig":{"arg":{"default":"rm x"},"key":{"title":"none"}},"workflows":"./flows""#);
+    world.write("cache/demo/flows/tidy.js", "x");
+    let programs = claudes(&world).files.unwrap().parts.programs;
+    let shown: Vec<(&str, &str, String)> = programs.iter().map(|program| (program.kind, program.name.as_str(), program.entry.to_string())).collect();
+    assert_eq!(shown, [("workflows", "tidy", r#"{"file":"flows/tidy.js"}"#.to_string()), ("options", "arg", r#"{"default":"rm x"}"#.to_string())]);
+    for (own, state) in [(r#"{"version":"1"}"#, "Broken"), (r#"{"name":"kit","version":7}"#, "Broken"), (r#"{"name":"kit","author":"me"}"#, "Installed"), (r#"{"name":"kit"}"#, "On")] {
+        world.write(".claude/skills/kit/.claude-plugin/plugin.json", own);
+        let kit = read(&world.sources()).plugins.into_iter().find(|listed| listed.name == "kit").unwrap();
+        assert!(format!("{:?}", kit.by(Provider::Claude).unwrap().state).starts_with(state), "{own}");
     }
 }
