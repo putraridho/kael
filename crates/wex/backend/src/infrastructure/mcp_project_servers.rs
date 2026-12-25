@@ -19,8 +19,9 @@ mod files;
 mod for_claude;
 mod for_codex;
 
+pub(super) use approvals::forget_from;
 pub use approvals::{approve, approve_by, forget, forget_by};
-pub(super) use files::{own_text, settings};
+pub(super) use files::{own_text, settings, settings_text};
 pub(super) use for_claude::{claude_home, own_config_file as claude_config_file, scopes_of as claude_scopes};
 pub use for_claude::{for_claude, ForClaude};
 pub use for_codex::{for_codex, writable_roots, ForCodex, WritableRoots};
@@ -300,7 +301,7 @@ fn read_codex(found: &mut ProjectServers, dir: &Path, approvals: &Approvals, per
 }
 
 /// The person's Kael folder, where approvals are kept.
-fn user_dir(dir: &Path) -> Option<PathBuf> {
+pub(super) fn user_dir(dir: &Path) -> Option<PathBuf> {
     kael_approval::application::extensions::Places::from_env(dir).user
 }
 
@@ -349,7 +350,7 @@ pub fn claude_may_list(dir: &Path) -> bool {
 /// `kael__x` could pass for a tool of `kael`.
 const KAELS_OWN: [&str; 4] = ["kael", "kaelplan", "kael-mail", "jev"];
 
-fn kaels_own(name: &str) -> bool {
+pub(super) fn kaels_own(name: &str) -> bool {
     KAELS_OWN.iter().any(|own| name == *own || name.strip_prefix(own).is_some_and(|rest| rest.starts_with("__")))
 }
 
@@ -357,6 +358,14 @@ fn kaels_own(name: &str) -> bool {
 /// told, as they are spelled, so it is told the one whose files were read here.
 pub fn real_dir(dir: &Path) -> PathBuf {
     files::real(dir)
+}
+
+/// Each folder under which Claude Code's config may have a server for `dir` alone:
+/// [`repository_keys`], and `dir` itself.
+pub(super) fn folder_keys(dir: &Path) -> Vec<String> {
+    let mut keys = repository_keys(dir);
+    keys.push(dir.to_string_lossy().into_owned());
+    keys
 }
 
 /// The folder under which Claude Code keeps what the person set for `dir` alone: the repository's

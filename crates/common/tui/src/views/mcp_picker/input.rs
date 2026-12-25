@@ -1,4 +1,4 @@
-use super::{Action, Key, McpPicker, Outcome, Screen};
+use super::{Action, AndThen, Change, Key, McpPicker, Outcome, Screen};
 use kael_backend::infrastructure::mcp_server::McpHealth;
 
 /// The most servers one page key passes.
@@ -32,6 +32,13 @@ impl McpPicker {
                 }
             }
             Key::Char('/') if !self.finding => self.finding = true,
+            Key::Char('a' | 'A') if !self.finding => self.ask_to_add(),
+            Key::Char('d' | 'D') if !self.finding => {
+                if let Some(&server) = shown.get(self.cursor.selected()) {
+                    self.screen = Screen::Detail { server, action: 0 };
+                    self.delete(vec![server]);
+                }
+            }
             Key::Char(c) if self.finding && self.cursor.filter.len() < LONGEST_SEARCH => self.cursor.push(c),
             Key::Char(_) => {}
         }
@@ -39,18 +46,44 @@ impl McpPicker {
     }
 
     pub(super) fn press_detail(&mut self, key: Key, server: usize, action: usize) -> Outcome {
-        let actions = Self::actions(&self.list[server]);
+        let actions = self.actions(&self.list[server]);
         let last = actions.len().saturating_sub(1);
         match key {
             Key::Up => self.screen = Screen::Detail { server, action: action.saturating_sub(1) },
             Key::Down => self.screen = Screen::Detail { server, action: (action + 1).min(last) },
             Key::Enter => match actions.get(action) {
                 Some(Action::Login(provider)) => return Outcome::Login { server: self.list[server].name.clone(), place: self.list[server].place, provider: *provider },
+                Some(Action::Delete) => self.delete(vec![server]),
                 Some(Action::Back) | None => self.screen = Screen::List,
             },
             Key::Left | Key::Cancel | Key::Backspace => self.screen = Screen::List,
+            Key::Char('d' | 'D') => self.delete(vec![server]),
             Key::Interrupt => return Outcome::Cancelled,
             Key::Right | Key::PageUp | Key::PageDown | Key::Char(_) => {}
+        }
+        Outcome::Continue
+    }
+
+    /// Only `y` deletes: Enter does nothing.
+    pub(super) fn press_delete(&mut self, key: Key, at: usize) -> Outcome {
+        match key {
+            Key::Up => self.screen = Screen::Delete(at.saturating_sub(1)),
+            Key::Down => self.screen = Screen::Delete((at + 1).min(self.doomed.len().saturating_sub(1))),
+            Key::Char(' ') => {
+                if let Some(doomed) = self.doomed.get_mut(at) {
+                    doomed.spared = !doomed.spared;
+                }
+            }
+            Key::Char('y' | 'Y') => {
+                let gone = self.doomed.iter().filter(|doomed| !doomed.spared);
+                let from: Vec<_> = gone.filter_map(|doomed| self.list[doomed.server].by(doomed.provider).map(|held| (self.list[doomed.server].place, held.clone()))).collect();
+                if let Some(first) = self.doomed.first().filter(|_| !from.is_empty()) {
+                    return Outcome::Change(Change::Remove { name: self.list[first.server].name.clone(), from, and: AndThen::Tell });
+                }
+            }
+            Key::Char('n' | 'N') | Key::Left | Key::Cancel | Key::Backspace => self.screen = Screen::List,
+            Key::Interrupt => return Outcome::Cancelled,
+            Key::Right | Key::Enter | Key::PageUp | Key::PageDown | Key::Char(_) => {}
         }
         Outcome::Continue
     }

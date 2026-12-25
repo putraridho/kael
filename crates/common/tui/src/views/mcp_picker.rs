@@ -1,7 +1,8 @@
 //! The `/mcp` list: every MCP server once for each place it is set up in, with a column for each
 //! provider that fills in as the providers answer. Arrow keys move, Enter or → opens a server's
 //! card (where it points, the file each provider has it in, how it stands there and how to sign
-//! in), `/` finds one by name, and ← or Esc goes back.
+//! in), `a` adds one, `d` deletes one after a question, `/` finds one by name, and ← or Esc goes
+//! back.
 //!
 //! ```text
 //! ━━ MCP SERVERS ─────────────────────── 1 connected · 1 needs you
@@ -14,12 +15,13 @@
 //! npx files-mcp
 //! claude connected · codex, grok set up
 //!
-//! [↑↓] move   [⏎] open   [/] find   [esc] close
+//! [↑↓] move   [⏎] open   [a] add   [d] delete   [/] find   [esc] close
 //! ```
 //!
 //! The state, the key decoding and the drawing are plain functions of their input so they
 //! are tested; only [`session::run`] touches the terminal.
 
+mod delete_view;
 mod detail_view;
 mod input;
 mod keys;
@@ -31,14 +33,18 @@ mod tests;
 use std::path::PathBuf;
 
 use crate::input::list_cursor::FilteredCursor;
-use crate::render::look::Role;
-use crate::render::{display_width, truncate_to_width, Style};
+use crate::render::look::{in_view, Role};
+use crate::render::{display_width, strip_ansi, truncate_to_width, Style};
 use kael_approval::domain::visible_text::visible;
+use kael_backend::infrastructure::mcp_change::{Adding, Takers};
+use kael_backend::infrastructure::mcp_new_server::{is_url, read};
 use kael_backend::infrastructure::mcp_list::{shown_file, take_in, Answer, Held, Listed, Place, Provider};
 use kael_backend::infrastructure::mcp_server::McpHealth;
-use keys::decode;
+use crate::views::interactive::{Drawn, Step};
+use crate::views::mcp_add_form::McpAddForm;
+use crate::views::raw_events::Event;
 
-/// A key the picker understands.
+/// A key the list and the cards understand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
     Up,
@@ -57,18 +63,45 @@ pub enum Key {
 }
 
 /// What a key did.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
     Continue,
     /// Sign in to this server with this provider's CLI.
     Login { server: String, place: Place, provider: Provider },
+    /// Do this, and show the list as it is then.
+    Change(Change),
     Cancelled,
+}
+
+/// What the person asked to have changed.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Change {
+    Add(Adding),
+    /// Take the server of this name out of each of these files.
+    Remove { name: String, from: Vec<(Place, Held)>, and: AndThen },
+}
+
+/// What a provider can still have of a server's name for the same place once one is gone: Claude
+/// has two files for a project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AndThen {
+    /// Say so.
+    Tell,
+    TakeThatToo,
+}
+
+/// What came of a change, for one line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Said {
+    pub done: bool,
+    pub text: String,
 }
 
 /// What a server's card offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Action {
     Login(Provider),
+    Delete,
     Back,
 }
 
@@ -78,6 +111,17 @@ enum Screen {
     List,
     /// The card of the server at this index of the list, with the action under the cursor.
     Detail { server: usize, action: usize },
+    /// Whether to delete what is in `doomed`, with the cursor on this one of them.
+    Delete(usize),
+    Add,
+}
+
+/// A provider's entry that the question to delete is about, and whether it stays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Doomed {
+    server: usize,
+    provider: Provider,
+    spared: bool,
 }
 
 /// What the list is about, besides the servers.
@@ -85,6 +129,7 @@ enum Screen {
 pub struct Around {
     /// The providers with a column: those installed, and those that have a server.
     pub providers: Vec<Provider>,
+    pub installed: Vec<Provider>,
     /// What there is to say of the whole list: servers that wait for a yes, a file that cannot
     /// be read.
     pub notes: Vec<String>,
@@ -103,11 +148,16 @@ pub struct McpPicker {
     /// Letters go to the search.
     finding: bool,
     screen: Screen,
+    doomed: Vec<Doomed>,
+    form: Option<McpAddForm>,
+    /// What came of the changes, and how many of them are of earlier ones than the last.
+    said: Vec<Said>,
+    earlier: usize,
 }
 
 impl McpPicker {
     pub fn new(list: Vec<Listed>, around: Around) -> Self {
-        Self { list, around, cursor: FilteredCursor::default(), finding: false, screen: Screen::List }
+        Self { list, around, cursor: FilteredCursor::default(), finding: false, screen: Screen::List, doomed: Vec::new(), form: None, said: Vec::new(), earlier: 0 }
     }
 
     /// Indexes into the list of those that match the search, in its order.
@@ -119,8 +169,77 @@ impl McpPicker {
         self.visible().get(self.cursor.selected()).map(|&i| &self.list[i])
     }
 
-    fn actions(server: &Listed) -> Vec<Action> {
-        server.logins().into_iter().map(Action::Login).chain([Action::Back]).collect()
+    fn actions(&self, server: &Listed) -> Vec<Action> {
+        let delete = self.removable(server).next().map(|_| Action::Delete);
+        server.logins().into_iter().map(Action::Login).chain(delete).chain([Action::Back]).collect()
+    }
+
+    /// What Kael can take out of the files that `server` is in.
+    fn removable<'a>(&'a self, server: &'a Listed) -> impl Iterator<Item = &'a Held> {
+        server.held.iter().filter(|held| server.can_remove(held, &self.around.dir))
+    }
+
+    /// Ask whether to delete the server of this name, wherever it is.
+    pub fn ask_to_delete(&mut self, name: &str) {
+        self.delete((0..self.list.len()).filter(|&at| self.list[at].name == name).collect());
+    }
+
+    fn delete(&mut self, servers: Vec<usize>) {
+        let of = |server: usize| self.removable(&self.list[server]).map(move |held| Doomed { server, provider: held.provider, spared: false }).collect::<Vec<_>>();
+        self.doomed = servers.into_iter().flat_map(of).collect();
+        if !self.doomed.is_empty() {
+            self.screen = Screen::Delete(0);
+            self.earlier = self.said.len();
+        }
+    }
+
+    pub fn ask_to_add(&mut self) {
+        self.form = Some(McpAddForm::new(self.takers()));
+        self.screen = Screen::Add;
+        self.earlier = self.said.len();
+    }
+
+    fn takers(&self) -> Takers {
+        Takers { dir: self.around.dir.clone(), installed: self.around.installed.clone(), list: self.list.clone() }
+    }
+
+    /// After a change: what came of it, and the list as it is now. Whether there is more to ask:
+    /// the next server of a paste, or the same one again when it was saved nowhere.
+    pub fn changed(&mut self, change: &Change, said: Vec<Said>, list: Vec<Listed>, around: Around) -> bool {
+        (self.list, self.around) = (list, around);
+        let takers = self.takers();
+        let failed = !said.iter().any(|said| said.done);
+        let form = self.form.as_mut().filter(|_| matches!(change, Change::Add(_)));
+        let again = form.is_some_and(|form| {
+            if failed {
+                form.failed(said.iter().map(|said| said.text.as_str()).collect::<Vec<_>>().join(". "));
+            }
+            let more = !failed && form.next(takers);
+            if more && said.iter().any(|said| !said.done) {
+                form.failed(format!("The last one: {}", said.iter().filter(|said| !said.done).map(|said| said.text.as_str()).collect::<Vec<_>>().join(". ")));
+            }
+            failed || more
+        });
+        if !(again && failed) {
+            self.said.extend(said);
+        }
+        if !again {
+            (self.form, self.screen, self.finding) = (None, Screen::List, false);
+            self.cursor.clear();
+            let name = match change {
+                Change::Add(add) => &add.name,
+                Change::Remove { name, .. } => name,
+            };
+            let at = self.list.iter().position(|server| server.name == *name).unwrap_or(self.cursor.selected());
+            self.cursor.cursor.selected = at.min(self.list.len().saturating_sub(1));
+        }
+        again
+    }
+
+    /// What came of the changes, to be told once the list is closed.
+    pub fn take_said(&mut self) -> Vec<Said> {
+        self.earlier = 0;
+        std::mem::take(&mut self.said)
     }
 
     /// A provider answered.
@@ -144,17 +263,98 @@ impl McpPicker {
         match self.screen {
             Screen::List => self.press_list(key),
             Screen::Detail { server, action } => self.press_detail(key, server, action),
+            Screen::Delete(at) => self.press_delete(key, at),
+            Screen::Add => Outcome::Continue,
         }
+    }
+
+    /// One key or paste. A setup pasted into the list opens the form with it.
+    pub fn take(&mut self, event: Event) -> Outcome {
+        if let (Screen::Add, Some(form)) = (self.screen, &mut self.form) {
+            let step = match event {
+                Event::Key(key) => form.key(&key),
+                Event::Text(text) => {
+                    form.text(&text);
+                    Step::Stay
+                }
+                Event::TooLong => {
+                    form.failed("That is far too long to be a server's setup. Paste only the part about the server".into());
+                    Step::Stay
+                }
+                Event::Paste(text) => {
+                    form.paste(&text);
+                    Step::Stay
+                }
+            };
+            return match step {
+                Step::Stay => Outcome::Continue,
+                Step::Done(Some(add)) => Outcome::Change(Change::Add(add)),
+                Step::Done(None) => {
+                    (self.form, self.screen) = (None, Screen::List);
+                    Outcome::Continue
+                }
+            };
+        }
+        match event {
+            Event::Key(key) => Key::of(&key).map_or(Outcome::Continue, |key| self.press(key)),
+            Event::Paste(text) if self.finding => self.find(&text.split_whitespace().collect::<Vec<_>>().join(" ")),
+            Event::Text(text) if self.finding || self.screen == Screen::List && text.starts_with('/') => self.find(&text),
+            Event::Text(_) | Event::TooLong => Outcome::Continue,
+            Event::Paste(text) => {
+                if self.screen == Screen::List && (is_url(text.trim()) || matches!(read(&text), Some(Ok(_)))) {
+                    self.ask_to_add();
+                    return self.take(Event::Paste(text));
+                }
+                Outcome::Continue
+            }
+        }
+    }
+
+    /// The letters of a search, from the `/` on when none is open.
+    fn find(&mut self, letters: &str) -> Outcome {
+        for c in letters.chars() {
+            self.press(Key::Char(c));
+        }
+        Outcome::Continue
+    }
+
+    /// Whether the form is up.
+    pub fn is_adding(&self) -> bool {
+        self.screen == Screen::Add
+    }
+
+    /// Whether the list or a card is up, and no question.
+    pub fn is_browsing(&self) -> bool {
+        matches!(self.screen, Screen::List | Screen::Detail { .. })
     }
 
     /// The lines to draw for the screen that is up, laid out for at least 24 columns, each cut
     /// to `width`, and no more of them than the screen has. Its first row stays free too: where
     /// a screen is erased from there, tmux keeps a copy of it.
-    pub fn render(&self, width: usize, style: Style) -> Vec<String> {
-        let (room, most) = (width.max(24), self.around.rows.map_or(usize::MAX, |rows| rows.saturating_sub(2)));
+    pub fn draw(&self, width: usize, style: Style) -> Drawn {
+        let last = width.max(1) - 1;
+        if let (Screen::Add, Some(form)) = (self.screen, &self.form) {
+            let drawn = form.draw(width.max(24), self.most(), &crate::render::look::Look::new(style));
+            let rows = drawn.rows.into_iter().map(|row| truncate_to_width(&row, last + 1)).collect();
+            return Drawn { rows, cursor: drawn.cursor.map(|(row, column)| (row, column.min(last))) };
+        }
+        let rows = self.render(width, style);
+        let typed = in_view(&visible(&self.cursor.filter), &visible(&self.cursor.filter), width.max(24)).1;
+        let search = rows.iter().position(|row| strip_ansi(row).starts_with("/ ")).filter(|_| self.finding && self.screen == Screen::List);
+        Drawn { rows, cursor: search.map(|row| (row, typed.min(last))) }
+    }
+
+    fn most(&self) -> usize {
+        self.around.rows.map_or(usize::MAX, |rows| rows.saturating_sub(2))
+    }
+
+    fn render(&self, width: usize, style: Style) -> Vec<String> {
+        let (room, most) = (width.max(24), self.most());
         let lines = match self.screen {
             Screen::List => self.render_list(room, most, style),
             Screen::Detail { server, action } => self.render_detail(server, action, room, most, style),
+            Screen::Delete(at) => self.render_delete(at, room, most, style),
+            Screen::Add => Vec::new(),
         };
         lines.into_iter().map(|l| truncate_to_width(&l, width.max(1))).collect()
     }
@@ -175,7 +375,17 @@ fn fit(mut parts: Vec<Part>, most: usize) -> Vec<String> {
             lines.push("…".into());
         }
     }
-    parts.into_iter().flat_map(|part| part.1).collect()
+    in_rows(parts.into_iter().flat_map(|part| part.1).collect(), most)
+}
+
+/// `rows` cut to `most` above the last one, which says how to get out: one row too many would
+/// push a copy into the scrollback with each key.
+pub(super) fn in_rows(mut rows: Vec<String>, most: usize) -> Vec<String> {
+    if let Some(end) = rows.pop() {
+        rows.truncate(most.max(1) - 1);
+        rows.push(end);
+    }
+    rows
 }
 
 /// A state's mark: `●` connected, `◌` needs a login or a yes, `✗` failed, `○` set up, off or not

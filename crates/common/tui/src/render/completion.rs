@@ -110,7 +110,7 @@ pub fn complete(line: &str, ctx: &CompleteCtx) -> Vec<Candidate> {
     let choices = match (arg_index, words[0], words.get(1).copied()) {
         (0, command, _) => arg_choices(command, ctx),
         (1, "/mcp", Some("login" | "auth")) => ctx.mcp_logins.clone(),
-        (1, "/mcp", Some("remove" | "rm")) => ctx.mcp_servers.clone(),
+        (1, "/mcp", Some("remove" | "rm" | "delete")) => ctx.mcp_servers.clone(),
         _ => return Vec::new(),
     };
     choices
