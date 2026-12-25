@@ -61,7 +61,7 @@ impl World {
 
     /// A marketplace that Claude Code knows, from `source`, with these entries.
     fn market(&self, name: &str, source: &str, plugins: &serde_json::Value) {
-        self.write(&format!("markets/{name}/.claude-plugin/marketplace.json"), &serde_json::json!({"name": name, "plugins": plugins}).to_string());
+        self.write(&format!("markets/{name}/.claude-plugin/marketplace.json"), &serde_json::json!({"name": name, "owner": {"name": "me"}, "plugins": plugins}).to_string());
         let mut known = settings(&self.at(".claude/plugins/known_marketplaces.json"), true).unwrap().unwrap_or(serde_json::json!({}));
         known[name] = serde_json::json!({"source": {"source": source}, "installLocation": self.at(&format!("markets/{name}"))});
         self.write(".claude/plugins/known_marketplaces.json", &known.to_string());
@@ -259,7 +259,7 @@ fn unreadable_settings_leave_open_what_is_on() {
     assert_eq!(both(&world), [State::On, State::Installed]);
     world.write(".grok/config.toml", "");
     world.write(".claude/settings.json", r#"{"enabledPlugins":{"demo@market":["^1.0"]}}"#);
-    assert_eq!(state(&world.one(), Provider::Claude), Some(&State::On), "with the versions it may have");
+    assert_eq!(state(&world.one(), Provider::Claude), Some(&State::Off), "only true turns it on");
 }
 
 #[test]

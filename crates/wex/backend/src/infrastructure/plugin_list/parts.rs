@@ -12,6 +12,8 @@ use crate::infrastructure::mcp_list::Provider;
 use crate::infrastructure::mcp_project_servers::{settings, settings_text};
 
 const CLAUDES: &str = ".claude-plugin/plugin.json";
+/// Where a manifest names the plugins that it needs.
+const NEEDS: &str = "dependencies";
 
 /// Where `provider` looks for a manifest: the first one that is there counts.
 /// FOUND with codex 0.180.0 and grok 1.0.116 (2026-12-25). <https://antigravity.google/docs/plugins>
@@ -109,6 +111,10 @@ pub(super) struct Manifest {
     conflicts: bool,
     /// The plugin is a whole marketplace, whose entry names the skills that are in it.
     only_named_skills: bool,
+    /// The keys of its own file. What only its marketplace names comes besides what lies in the folders
+    /// of the plugin.
+    /// FOUND with claude 2.1.358 (2026-12-25).
+    own_keys: Vec<String>,
 }
 
 impl Manifest {
@@ -120,7 +126,7 @@ impl Manifest {
             Some(Ok(text)) => {
                 let read = Self::from(text.unwrap_or_default());
                 let is_off = provider == Provider::Antigravity && read.whole["disabled"] == true;
-                Self { is_there: true, is_refused: !claude_takes(&read.whole), starts_off: read.starts_off || is_off, ..read }
+                Self { is_there: true, is_refused: !claude_takes(&read.whole), starts_off: read.starts_off || is_off, own_keys: read.whole.as_object().into_iter().flatten().map(|(key, _)| key.clone()).collect(), ..read }
             }
             Some(Err(file)) => Self { is_there: true, is_refused: true, unread: Some(file), ..Self::default() },
         }
@@ -160,7 +166,7 @@ impl Manifest {
         let mut whole = if self.whole.is_object() { self.whole } else { json!({}) };
         let adds: Vec<&str> = ["skills", "commands", "agents", "hooks", "outputStyles", "themes"].into_iter().filter(|key| !entry[*key].is_null()).collect();
         let conflicts = entry["strict"] == false && !adds.is_empty();
-        for key in adds {
+        for key in adds.into_iter().chain(Some(NEEDS).filter(|key| !entry[*key].is_null())) {
             whole[key] = [list(whole[key].take()), list(entry[key].clone())].concat().into();
         }
         let says = |own: String, key: &str| if own.is_empty() { entry[key].as_str().unwrap_or_default().trim().to_string() } else { own };
@@ -178,6 +184,24 @@ impl Manifest {
     /// The name of the plugin in `folder`: that of the folder where the manifest says none.
     pub fn name_in(&self, folder: &Path) -> String {
         self.name.clone().unwrap_or_else(|| folder.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default())
+    }
+
+    /// The plugins that it needs, as `name@marketplace` or only the name, and whether of some version:
+    /// Claude Code loads it only with those on.
+    /// <https://code.claude.com/docs/en/plugins/dependencies.md>
+    pub fn needs(&self) -> Vec<(String, bool)> {
+        let one = |plugin: &Value| match (plugin.as_str(), plugin["name"].as_str(), plugin["marketplace"].as_str()) {
+            (Some(id), ..) => (id.to_string(), false),
+            (_, Some(name), Some(market)) => (format!("{name}@{market}"), !plugin["version"].is_null()),
+            (_, Some(name), _) => (name.into(), !plugin["version"].is_null()),
+            _ => (plugin.to_string(), false),
+        };
+        let in_a_map = |plugins: &Value| plugins.as_object().filter(|_| plugins["name"].is_null()).map(|plugins| plugins.keys().map(|id| (id.clone(), true)).collect::<Vec<_>>());
+        match &self.whole[NEEDS] {
+            Value::Null => Vec::new(),
+            Value::Array(list) => list.iter().flat_map(|one_of| in_a_map(one_of).unwrap_or_else(|| vec![one(one_of)])).collect(),
+            other => in_a_map(other).unwrap_or_else(|| vec![one(other)]),
+        }
     }
 
     fn from(whole: Value) -> Self {
@@ -198,12 +222,22 @@ impl Manifest {
 /// FOUND with claude 2.1.358 (2026-12-25).
 /// <https://code.claude.com/docs/en/plugins/manifest-reference.md>
 fn claude_takes(manifest: &Value) -> bool {
-    let is_named = manifest["name"].as_str().is_some_and(|name| !name.is_empty() && !name.contains(char::is_whitespace));
+    let is_named = manifest["name"].as_str().is_some_and(|name| !name.is_empty() && !name.contains(|c: char| c.is_whitespace() || "/:@".contains(c)));
+    let is_a_path = |path: &str| path.starts_with("./") && !path.split('/').any(|part| part == "..");
+    let are = |value: &Value, takes: &dyn Fn(&str) -> bool| match value {
+        Value::Array(all) => all.iter().all(|one| one.as_str().is_some_and(takes)),
+        one => one.as_str().is_some_and(takes),
+    };
+    let are_commands = |value: &Value| value.as_object().is_some_and(|all| all.values().all(|command| command["source"].as_str().is_some_and(is_a_path) || command["content"].is_string()));
+    let is_wrapped = |value: &Value| value["mcpServers"].is_object() && value["mcpServers"]["command"].is_null() && value["mcpServers"]["url"].is_null();
     let is_odd = |(key, value): (&String, &Value)| match key.as_str() {
-        _ if value.is_null() => false,
         "version" | "description" | "homepage" | "repository" | "license" => !value.is_string(),
-        "commands" | "hooks" | "mcpServers" | "lspServers" => !(value.is_string() || value.is_array() || value.is_object()),
-        "skills" | "agents" | "outputStyles" => !(value.is_string() || value.is_array()),
+        "commands" => !(are(value, &is_a_path) || are_commands(value)),
+        "hooks" | "lspServers" => !(value.is_string() || value.is_array() || value.is_object()),
+        "mcpServers" => !(value.is_string() || value.is_array() || value.is_object()) || is_wrapped(value),
+        "skills" => !are(value, &is_a_path),
+        "agents" => !are(value, &|path| is_a_path(path) && path.ends_with(".md")),
+        "outputStyles" => !(value.is_string() || value.is_array()),
         "keywords" | "dependencies" => !value.is_array(),
         "userConfig" | "settings" => !value.is_object(),
         "defaultEnabled" => !value.is_boolean(),
@@ -308,7 +342,8 @@ fn places(folder: &Path, manifest: &Manifest, kind: &str, provider: Provider, un
     let named = &manifest.whole[kind];
     let only_named = match provider {
         Provider::Claude if kind == "skills" => manifest.only_named_skills,
-        Provider::Claude | Provider::Grok => !named.is_null(),
+        Provider::Claude => manifest.own_keys.iter().any(|key| key == kind),
+        Provider::Grok => !named.is_null(),
         Provider::Codex => paths(named).any(is_codexs),
         Provider::Antigravity => false,
     };
@@ -353,13 +388,15 @@ fn mapped(manifest: &Manifest) -> impl Iterator<Item = String> + '_ {
 }
 
 /// The folders with a `SKILL.md`; the plugin's own when it has one there and no `skills`. Codex and
-/// Grok look below them too.
-/// FOUND with codex 0.180.0 and grok 1.0.116 (2026-12-25).
+/// Grok look below them too. Claude Code calls one whose folder is named itself, or is the plugin's,
+/// by the name in its text.
+/// FOUND with codex 0.180.0, grok 1.0.116 and claude 2.1.358 (2026-12-25).
 fn skills(folder: &Path, manifest: &Manifest, provider: Provider, unread: &mut Vec<String>) -> Vec<String> {
     let mut found: Vec<PathBuf> = Vec::new();
     let has_one = |folder: &PathBuf| folder.join("SKILL.md").is_file();
     let deepest = if matches!(provider, Provider::Codex | Provider::Grok) { DEEPEST } else { 1 };
-    let mut left: Vec<(PathBuf, usize)> = places(folder, manifest, "skills", provider, unread).into_iter().map(|at| (at, 0)).collect();
+    let named = places(folder, manifest, "skills", provider, unread);
+    let mut left: Vec<(PathBuf, usize)> = named.iter().map(|at| (at.clone(), 0)).collect();
     let mut looked = 0;
     while let Some((at, deep)) = left.pop() {
         looked += 1;
@@ -375,9 +412,10 @@ fn skills(folder: &Path, manifest: &Manifest, provider: Provider, unread: &mut V
         }
     }
     if provider == Provider::Claude && manifest.whole["skills"].is_null() && !folder.join("skills").exists() && has_one(&folder.to_path_buf()) {
-        return vec![manifest.name_in(folder)];
+        return vec![said_name(&folder.join("SKILL.md")).unwrap_or_else(|| manifest.name_in(folder))];
     }
-    let mut names: Vec<String> = found.iter().filter_map(|folder| Some(folder.file_name()?.to_string_lossy().into_owned())).collect();
+    let said = |at: &PathBuf| if provider == Provider::Claude && named.contains(at) { said_name(&at.join("SKILL.md")) } else { None };
+    let mut names: Vec<String> = found.iter().filter_map(|folder| said(folder).or_else(|| Some(folder.file_name()?.to_string_lossy().into_owned()))).collect();
     names.sort();
     names.dedup();
     names
@@ -540,7 +578,11 @@ pub(super) fn of(folder: &Path, manifest: &Manifest, provider: Provider) -> Part
         commands.dedup();
     }
     let agents = files(folder, manifest, "agents", provider, &mut unread);
-    let agents = if provider == Provider::Claude { agents.into_iter().map(|(name, file)| said_name(&file).unwrap_or(name)).collect() } else { names(agents) };
+    let said = |(name, file): Named| match (said_name(&file), name.rsplit_once(':')) {
+        (Some(own), Some((folders, _))) => format!("{folders}:{own}"),
+        (own, _) => own.unwrap_or(name),
+    };
+    let agents = if provider == Provider::Claude { agents.into_iter().map(said).collect() } else { names(agents) };
     unread.dedup();
     Parts {
         skills,

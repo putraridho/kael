@@ -106,7 +106,170 @@ fn a_server_that_the_marketplace_took_out_since_is_gone_and_a_new_one_isnt_there
     world.write("cache/demo/more/then.md", "Then");
     let one = world.one();
     assert_eq!((runs(&parts(&one, Provider::Claude).servers), one.description.as_str()), (vec![("left", "left")], "Now"));
-    assert_eq!(parts(&one, Provider::Claude).commands, ["then"]);
+    assert_eq!(parts(&one, Provider::Claude).commands, ["c", "then"]);
     installed(&world, then, serde_json::json!([{"name": "demo", "source": "./demo"}]));
     assert!(parts(&world.one(), Provider::Claude).servers.is_empty());
+}
+
+#[test]
+fn a_hook_or_server_that_is_gone_from_the_marketplace_still_runs_when_none_is_left_and_the_plugin_has_a_file() {
+    use serde_json::json;
+    let world = World::new();
+    let hook = |command: &str| json!([{"hooks": [{"type": "command", "command": command}]}]);
+    let then = || json!({"mcpServers": {"old": {"command": "old"}}, "hooks": {"Stop": hook("old-stop"), "SessionStart": hook("old-start")}});
+    let hooks = |one: &Listed| parts(one, Provider::Claude).hooks.iter().map(|hook| command(hook).to_string()).collect::<Vec<_>>();
+    installed(&world, then(), json!([{"name": "demo", "source": "./demo", "hooks": {"Stop": hook("new-stop")}}]));
+    assert_eq!(hooks(&world.one()), ["old-stop"]);
+    installed(&world, then(), json!([{"name": "demo", "source": "./demo", "hooks": {"Stop": hook("new-stop")}}]));
+    world.write("cache/demo/.claude-plugin/plugin.json", r#"{"name":"demo"}"#);
+    assert_eq!(hooks(&world.one()).len(), 2, "nobody tried it with a manifest, so both are shown");
+    std::fs::remove_file(world.at("cache/demo/.claude-plugin/plugin.json")).unwrap();
+    world.write("cache/demo/.mcp.json", r#"{"mcpServers":{"own":{"command":"own"}}}"#);
+    world.write("cache/demo/hooks/hooks.json", &json!({"hooks": {"Stop": hook("own-stop")}}).to_string());
+    installed(&world, then(), json!([{"name": "demo", "source": "./demo", "mcpServers": {"new": {"command": "new"}}}]));
+    let one = world.one();
+    assert_eq!(runs(&parts(&one, Provider::Claude).servers), [("own", "own"), ("old", "old")]);
+    assert_eq!(hooks(&one), ["own-stop", "old-start", "old-stop"]);
+}
+
+/// `demo@market` in a marketplace that is a folder of this computer, with this entry.
+fn in_a_folder_market(world: &World, entry: &serde_json::Value) {
+    world.market("market", "directory", &serde_json::json!([entry]));
+    world.write(".claude/settings.json", r#"{"enabledPlugins":{"demo@market":true}}"#);
+    a_plugin(world, "markets/market/demo", r#"{"name":"demo"}"#);
+}
+
+#[test]
+fn what_an_entry_names_comes_besides_the_plugins_own_folders() {
+    let world = World::new();
+    in_a_folder_market(&world, &serde_json::json!({"name": "demo", "source": "./demo", "commands": ["./more"], "agents": ["./other/b.md"]}));
+    world.write("markets/market/demo/more/m.md", "More");
+    world.write("markets/market/demo/agents/a.md", "A");
+    world.write("markets/market/demo/other/b.md", "B");
+    let one = world.one();
+    assert_eq!((parts(&one, Provider::Claude).commands.join(" "), parts(&one, Provider::Claude).agents.join(" ")), ("c m".into(), "a b".into()));
+}
+
+#[test]
+fn a_plugin_whose_dependency_isnt_there_is_not_on() {
+    let world = World::new();
+    a_plugin(&world, ".claude/skills/demo", r#"{"name":"demo","dependencies":["other"]}"#);
+    assert_ne!(state(&world.one(), Provider::Claude), Some(&State::On));
+}
+
+#[test]
+fn a_plugin_of_a_marketplace_whose_folder_is_gone_is_not_on() {
+    let world = World::new();
+    installed(&world, serde_json::json!({"strict": true, "relativeSource": "./demo"}), serde_json::json!([{"name": "demo", "source": "./demo"}]));
+    world.market("market", "directory", &serde_json::json!([{"name": "demo", "source": "./demo"}]));
+    std::fs::remove_dir_all(world.at("markets/market")).unwrap();
+    assert_ne!(state(&world.one(), Provider::Claude), Some(&State::On));
+}
+
+#[test]
+fn an_agent_in_a_folder_keeps_the_folder_in_its_name() {
+    let world = World::new();
+    a_plugin(&world, ".claude/skills/demo", r#"{"name":"demo"}"#);
+    world.write(".claude/skills/demo/agents/review/security.md", "---\nname: security\ndescription: d\n---\nCheck.");
+    assert_eq!(parts(&world.one(), Provider::Claude).agents, ["review:security"]);
+}
+
+#[test]
+fn a_manifest_with_a_path_that_claude_code_refuses_is_not_on() {
+    for manifest in [r#"{"name":"demo","agents":"./agents/"}"#, r#"{"name":"demo","skills":"skills/"}"#, r#"{"name":"demo","commands":"more"}"#, r#"{"name":"a/b"}"#] {
+        let world = World::new();
+        a_plugin(&world, ".claude/skills/demo", manifest);
+        assert_ne!(state(&world.one(), Provider::Claude), Some(&State::On), "{manifest}");
+    }
+}
+
+#[test]
+fn a_skill_at_the_root_has_the_name_in_its_text() {
+    let world = World::new();
+    world.market("market", "directory", &serde_json::json!([{"name": "demo", "source": "./demo", "skills": ["./"]}]));
+    world.write(".claude/settings.json", r#"{"enabledPlugins":{"demo@market":true}}"#);
+    world.write("markets/market/demo/SKILL.md", "---\nname: the-skill\ndescription: d\n---\nDo.");
+    assert_eq!(parts(&world.one(), Provider::Claude).skills, ["the-skill"]);
+}
+
+#[test]
+fn only_true_switches_a_plugin_on() {
+    let world = World::new();
+    world.in_claude(true);
+    world.write(".claude/settings.json", r#"{"enabledPlugins":{"demo@market":["^1.0.0"]}}"#);
+    assert_ne!(state(&world.one(), Provider::Claude), Some(&State::On));
+}
+
+#[test]
+fn a_plugin_is_as_sure_as_what_it_needs() {
+    use serde_json::json;
+    let world = World::new();
+    let needs = |name: &str, needs: serde_json::Value| a_plugin(&world, &format!(".claude/skills/{name}"), &json!({"name": name, "dependencies": needs}).to_string());
+    let stands = || read(&world.sources()).plugins.iter().map(|listed| (listed.name.clone(), state(listed, Provider::Claude).cloned().unwrap())).collect::<Vec<_>>();
+    a_plugin(&world, ".claude/skills/base", r#"{"name":"base"}"#);
+    needs("mid", json!(["base"]));
+    needs("top", json!([{"name": "mid"}]));
+    assert_eq!(stands().iter().map(|(_, state)| state.clone()).collect::<Vec<_>>(), [State::On, State::On, State::On]);
+    needs("mid", json!([{"name": "base", "version": "^2"}]));
+    assert_eq!(stands().iter().map(|(_, state)| state.clone()).collect::<Vec<_>>(), [State::On, State::Installed, State::Installed], "Kael doesn't check a version");
+    needs("mid", json!(["gone"]));
+    let now = stands();
+    let says = |at: usize| match &now[at].1 {
+        State::Broken(why) => why.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert!(says(1).ends_with("needs: gone") && says(2).ends_with("needs: mid"));
+}
+
+#[test]
+fn what_a_marketplace_says_that_a_plugin_needs_counts() {
+    let world = World::new();
+    in_a_folder_market(&world, &serde_json::json!({"name": "demo", "source": "./demo", "dependencies": ["other"]}));
+    assert!(matches!(state(&world.one(), Provider::Claude), Some(State::Broken(why)) if why.ends_with("needs: other")));
+}
+
+#[test]
+fn a_marketplace_that_claude_code_cant_read_brings_nothing() {
+    for list in ["{", r#"{"name":"market","plugins":[{"name":"demo","source":"./demo"}]}"#, r#"{"owner":{"name":"me"},"plugins":[{"name":"demo","source":"./demo"}]}"#, r#"{"name":"market","owner":{"name":"me"}}"#] {
+        let world = World::new();
+        in_a_folder_market(&world, &serde_json::json!({"name": "demo", "source": "./demo"}));
+        assert_eq!(state(&world.one(), Provider::Claude), Some(&State::On));
+        world.write("markets/market/.claude-plugin/marketplace.json", list);
+        assert!(matches!(state(&world.one(), Provider::Claude), Some(State::Broken(why)) if why.contains("can't read the marketplace")), "{list}");
+        in_a_folder_market(&world, &serde_json::json!({"name": "demo", "source": "./demo"}));
+        world.write(".claude/plugins/known_marketplaces.json", "{");
+        assert!(matches!(state(&world.one(), Provider::Claude), Some(State::Broken(why)) if why.contains("can't read the marketplace")));
+    }
+}
+
+#[test]
+fn a_plugin_that_the_marketplace_renamed_is_not_called_gone() {
+    let world = World::new();
+    installed(&world, serde_json::json!({}), serde_json::json!([]));
+    world.write("markets/market/.claude-plugin/marketplace.json", r#"{"name":"market","owner":{"name":"me"},"plugins":[],"renames":{"demo":"new"}}"#);
+    assert_eq!(state(&world.one(), Provider::Claude), Some(&State::Installed));
+}
+
+#[test]
+fn of_a_plugin_that_is_installed_twice_claude_loads_the_first() {
+    let world = World::new();
+    world.in_claude(true);
+    demo(&world.at("cache/two"));
+    let copy = |at: &str| serde_json::json!({"scope": "user", "installPath": world.at(at), "version": "1.2.0"});
+    world.write(".claude/plugins/installed_plugins.json", &serde_json::json!({"version": 2, "plugins": {"demo@market": [copy("cache/two"), copy("cache/demo")]}}).to_string());
+    let all = read(&world.sources());
+    let claudes: Vec<_> = all.plugins.iter().filter_map(|listed| listed.by(Provider::Claude)).map(|held| (held.files.as_ref().unwrap().folder.clone(), held.state == State::On)).collect();
+    assert_eq!(claudes, [(world.at("cache/two"), true), (world.at("cache/demo"), false)]);
+}
+
+#[test]
+fn a_manifest_that_claude_code_refuses_names_no_source_a_null_or_servers_wrapped_twice() {
+    for manifest in [r#""version":null"#, r#""commands":{"x":{"description":"d"}}"#, r#""mcpServers":{"mcpServers":{"s":{"command":"c"}}}"#, r#""skills":"""#, r#""skills":"./../x""#, r#""agents":["./a.md","./b"]"#, r#""keywords":"a""#, r#""dependencies":{}"#, r#""defaultEnabled":1"#] {
+        let world = World::new();
+        a_plugin(&world, ".claude/skills/demo", &format!(r#"{{"name":"demo",{manifest}}}"#));
+        assert_ne!(state(&world.one(), Provider::Claude), Some(&State::On), "{manifest}");
+    }
+    let world = World::new();
+    a_plugin(&world, ".claude/skills/demo", r#"{"name":"demo","commands":{"x":{"content":"Do."},"y":{"source":"./c.md"}},"skills":["./","./more"],"agents":"./a.md"}"#);
+    assert_eq!(state(&world.one(), Provider::Claude), Some(&State::On));
 }

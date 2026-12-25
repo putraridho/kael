@@ -91,7 +91,7 @@ fn what_the_marketplace_entry_brings_is_shown() {
     assert!(why(&world.one(), Provider::Claude).contains("doesn't know the marketplace"));
     world.write("markets/market/.claude-plugin/marketplace.json", "{");
     world.write(".claude/plugins/known_marketplaces.json", &json!({"market": {"source": {"source": "github"}, "installLocation": world.at("markets/market")}}).to_string());
-    assert_eq!(parts(&world.one(), Provider::Claude).unread, ["what its marketplace adds to it"], "nobody can tell");
+    assert!(why(&world.one(), Provider::Claude).contains("can't read the marketplace"));
 }
 
 #[test]
