@@ -40,13 +40,23 @@ impl WaitingFolder {
     }
 }
 
-/// What turned up in the person's own local settings after Codex worked there, left out until they
-/// say yes to it.
+/// Why settings wait for a yes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhyNew {
+    /// The file was the project's when Kael saw it, or is in no repository.
+    MayHaveComeWithTheProject,
+    /// They turned up after Codex worked there.
+    AfterCodex,
+}
+
+/// What is in local settings that count as the person's but that something else may have written, left
+/// out until they say yes to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewSettings {
     /// The folder that has the file.
     pub holder: PathBuf,
     pub file: PathBuf,
+    pub reason: WhyNew,
     /// Nobody can tell what it holds, so there is nothing to say yes to.
     pub is_broken: bool,
     pub rules: Vec<String>,
@@ -54,20 +64,28 @@ pub struct NewSettings {
     pub lines: Vec<(String, String)>,
     /// How Kael remembers it.
     pub marks: Vec<String>,
+    /// Entries that name a folder which is not on this computer.
+    pub missing: Vec<String>,
 }
 
 impl NewSettings {
     /// Each thing that is new, by its file.
     pub fn each(&self) -> impl Iterator<Item = String> + '_ {
-        self.marks.iter().map(|mark| format!("{}\t{mark}", self.file.display()))
+        let missing = self.missing.iter().map(|entry| format!("missing\t{entry}"));
+        self.marks.iter().cloned().chain(missing).map(|each| format!("{}\t{each}", self.file.display()))
     }
 
     /// What there is to say of it, in words that end where the way to a yes comes.
     pub fn why(&self) -> String {
-        let file = visible(&self.file.display().to_string());
-        match self.is_broken {
-            true => format!("{file} is not valid JSON, so Claude Code runs without it until you repair it"),
-            false => format!("{file} has settings that Kael had not seen before Codex worked there, so it can't tell whose they are"),
+        format!("{} {}", visible(&self.file.display().to_string()), self.what())
+    }
+
+    /// [`NewSettings::why`] without the file, which goes before it.
+    pub fn what(&self) -> &'static str {
+        match self.reason {
+            _ if self.is_broken => "is not valid JSON, so Claude Code runs without it until you repair it",
+            WhyNew::MayHaveComeWithTheProject => "has settings that may have come with the project",
+            WhyNew::AfterCodex => "has settings that Kael had not seen before Codex worked there, so it can't tell whose they are",
         }
     }
 }
@@ -78,7 +96,7 @@ pub fn settings_notice(new: &[NewSettings], at: &str) -> Option<String> {
     let more = if new.len() > 1 { format!(". {} more like it", new.len() - 1) } else { String::new() };
     Some(match first.is_broken {
         true => format!("{}{more}", first.why()),
-        false => format!("{}{more}. They are not used, and Claude Code runs without the file, until you say yes: {at}/hooks shows them, /hooks trust says yes", first.why()),
+        false => format!("{}{more}. They are not used, and Claude Code runs without the file, until you say yes or take them out: {at}/hooks shows them, /hooks trust says yes", first.why()),
     })
 }
 

@@ -8,7 +8,8 @@ use kael_approval::application::extension_hooks as hooks;
 use kael_approval::application::extension_hooks::Hooks;
 use kael_approval::application::extension_library as library;
 use kael_approval::application::extension_library::{Entry, Invocation, Kind, Library};
-use kael_approval::infrastructure::claude_settings_file::{new_settings, trust_settings};
+use kael_approval::domain::settings_document::LOCAL_SETTINGS;
+use kael_approval::infrastructure::claude_settings_file::{local_settings_trusted, new_settings, trust_settings};
 use kael_shared::infrastructure::system_host::SystemHost;
 use crate::render::extension_view as view;
 use crate::repl::skill_host::Skills;
@@ -351,6 +352,10 @@ impl Repl {
                     (false, false) => "this project's current hooks were already trusted",
                 };
                 self.console.out(&done(said, &lk));
+                let folder_waits = || self.engine.folders_waiting().iter().any(|w| w.folder.is_some() && w.file == LOCAL_SETTINGS);
+                if local_settings_trusted(&SystemHost, self.engine.dir()) && folder_waits() {
+                    self.console.out(&lk.faint(&format!("Claude Code still runs without {LOCAL_SETTINGS} while a folder in it waits: /permissions dir <folder> says yes to it, /permissions remove <folder> takes it out")));
+                }
             }
             Err(e) => self.console.out(&failed(&format!("could not save the trust in the hooks and Claude settings: {e}"), &lk)),
         }
