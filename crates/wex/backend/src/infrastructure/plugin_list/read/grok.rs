@@ -125,7 +125,7 @@ impl Reading<'_> {
         let Some(home) = self.from.grok.clone() else { return };
         let claude = self.from.home.as_ref().map(|home| home.join(".claude"));
         let folders = folders_of_the_repository(&self.from.dir);
-        let config = self.readable(&home.join("config.toml"), true);
+        let config = self.settings_of_grok(&home);
         let projects = folders.iter().map(|at| at.join(".grok/config.toml")).filter(|file| !same_file(file, &home.join("config.toml"))).collect::<Vec<_>>();
         let projects: Vec<Option<Value>> = projects.iter().map(|file| self.readable(file, false)).collect();
         let imported = config.as_ref().is_some_and(|config| config["claude_compat"]["imported"] == true);
@@ -162,6 +162,25 @@ impl Reading<'_> {
             }
         }
         self.groks_of_the_project(&home, claude.as_deref(), &folders, &board, projects);
+    }
+
+    /// The person's config with what an organization sets around it: `managed_config.toml` where
+    /// the config says nothing, `requirements.toml` in its place, for each word by itself. The
+    /// person's own copy of the latter can't turn trust off. `None` when one can't be read.
+    fn settings_of_grok(&mut self, home: &Path) -> Option<Value> {
+        let system = self.from.grok_system.clone();
+        let mut read = |folder: Option<&Path>, file: &str| folder.map_or(Some(Value::Null), |folder| self.readable(&folder.join(file), true));
+        let own = read(Some(home), "config.toml");
+        let below = [read(system.as_deref(), "managed_config.toml")?, read(Some(home), "managed_config.toml")?];
+        let above = [read(Some(home), "requirements.toml")?, read(system.as_deref(), "requirements.toml")?];
+        let own = own?;
+        let last = |layers: &[&Value], table: &str, word: &str| layers.iter().rev().map(|layer| &layer[table][word]).find(|value| !value.is_null()).cloned();
+        let all = [&below[0], &below[1], &own, &above[0], &above[1]];
+        Some(serde_json::json!({
+            "plugins": {"enabled": last(&all, "plugins", "enabled"), "disabled": last(&all, "plugins", "disabled"), "paths": last(&all, "plugins", "paths")},
+            "folder_trust": {"enabled": last(&[&below[0], &below[1], &own, &above[1]], "folder_trust", "enabled")},
+            "claude_compat": own["claude_compat"],
+        }))
     }
 
     /// Those that the repository brings, the nearest first. Each takes the place of the person's
@@ -243,6 +262,7 @@ impl Reading<'_> {
                     from: repo["marketplace"]["source_display_name"].as_str().map(str::to_string),
                     manifest,
                     is_closed: false,
+                    is_from_here: false,
                 };
                 own.push(Candidate { scope: "user", found });
             }
@@ -301,7 +321,7 @@ impl Reading<'_> {
             let version = if in_market.is_some() { "" } else { install["version"].as_str().unwrap_or_default() };
             let copy = || install["installPath"].as_str().map(PathBuf::from).filter(|folder| folder.is_dir());
             let Some(folder) = in_market.clone().or_else(copy) else { continue };
-            found.push(Candidate { scope: "user", found: Found { provider: Provider::Grok, place, from: market(id), id: id.clone(), folder: Some(folder), version: version.into(), manifest: None, is_closed: false } });
+            found.push(Candidate { scope: "user", found: Found { provider: Provider::Grok, place, from: market(id), id: id.clone(), folder: Some(folder), version: version.into(), manifest: None, is_closed: false, is_from_here: false } });
         }
         found
     }

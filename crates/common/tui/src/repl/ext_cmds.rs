@@ -20,6 +20,7 @@ use kael_backend::infrastructure::{plugin_list, skills_registry};
 use kael_approval::application::extensions::{ExtCmd, Places};
 use crate::app::layered_settings as layers;
 use kael_approval::domain::profile::Profile;
+use kael_approval::domain::visible_text::visible;
 use kael_session::domain::turn_status::TurnStatus;
 use kael_turn::domain::team_choice::Grilling;
 use crate::render::picker::{Choice, Picker};
@@ -111,6 +112,9 @@ fn skill_started(name: &str, path: &std::path::Path, width: usize, lk: &Look) ->
 /// The line for a skill name that is not one: the closest real name when there is one.
 fn no_skill(lib: &Library, name: &str, style: crate::render::Style) -> String {
     let lk = Look::new(style);
+    if let Some(why) = lib.problem_of(name) {
+        return failed(&visible(why), &lk);
+    }
     let near = lib
         .of_kind(Kind::Skill)
         .map(|e| (crate::command::typo::edit_distance(name, &e.name), e.name.as_str()))

@@ -66,6 +66,8 @@ fn codex_takes_no_hook_of_a_file_with_one_that_it_cannot_read() {
         (json!({"hooks": {"Stop": [one.clone()]}}), false),
         (json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": " "}]}]}}), false),
         (json!({"hooks": {"PreToolUse": [{"matcher": "(", "hooks": [one.clone()]}]}}), false),
+        (json!({"hooks": {"SessionStart": [{"matcher": "(", "hooks": [one.clone()]}]}}), false),
+        (json!({"hooks": {"SessionStart": [{"matcher": "a.*", "hooks": [one.clone()]}]}}), true),
     ] {
         let world = World::new();
         write(&in_codex(&world).join("hooks/hooks.json"), &text.to_string());
@@ -487,4 +489,123 @@ fn two_of_one_name_stand_in_the_row_of_their_own_marketplace() {
     let all = read(&world.sources());
     let pairs: Vec<_> = all.plugins.iter().map(|listed| [Provider::Claude, Provider::Codex].map(|provider| listed.by(provider).unwrap().from.clone().unwrap())).collect();
     assert_eq!(pairs, [["a", "a"], ["b", "b"]].map(|pair| pair.map(String::from)));
+}
+
+#[test]
+fn a_plugin_in_a_hidden_folder_is_listed() {
+    let world = World::new();
+    demo(&world.at("project/.grok/plugins/.x"));
+    world.write("project/.grok/config.toml", "[plugins]\nenabled = [\"demo\"]\n");
+    assert!(world.one().needs_you());
+
+    let world = World::new();
+    demo(&world.at(".codex/plugins/cache/market/demo/.2.0.0"));
+    world.write(".codex/config.toml", ON);
+    assert!(world.one().needs_you());
+}
+
+/// Grok's config, `managed_config.toml` and `requirements.toml`, and what it then does.
+#[test]
+fn what_an_organization_sets_for_grok_counts_around_the_config() {
+    let on = "[plugins]\nenabled = [\"demo\"]\n";
+    let other = "[plugins]\nenabled = []\n";
+    let off = "[plugins]\ndisabled = [\"demo\"]\n";
+    let none_off = "[plugins]\nenabled = [\"demo\"]\ndisabled = []\n";
+    for (own, managed, required, stands) in [
+        ("", on, "", State::On),
+        (other, on, "", State::Off),
+        ("", "", on, State::On),
+        (other, "", on, State::On),
+        (on, "", other, State::Off),
+        (on, off, "", State::Off),
+        (none_off, off, "", State::On),
+        (on, "", off, State::Off),
+        ("", on, off, State::Off),
+        (on, "x = [", "", State::Installed),
+    ] {
+        for folder in [".grok", "etc"] {
+            let world = World::new();
+            demo(&world.at(".grok/plugins/demo"));
+            for (file, text) in [(".grok/config.toml", own), (&format!("{folder}/managed_config.toml"), managed), (&format!("{folder}/requirements.toml"), required)] {
+                world.write(file, text);
+            }
+            assert_eq!(state(&read(&world.sources()).plugins[0], Provider::Grok), Some(&stands), "{folder}: {own} | {managed} | {required}");
+        }
+    }
+    let world = World::new();
+    demo(&world.at("mine/demo"));
+    world.write(".grok/managed_config.toml", "[plugins]\npaths = [\"~/mine/demo\"]\n");
+    assert_eq!(state(&world.one(), Provider::Grok), Some(&State::On));
+
+    let world = World::new();
+    demo(&world.at("project/.grok/plugins/demo"));
+    world.write(".grok/config.toml", on);
+    let trusting = "[folder_trust]\nenabled = false\n";
+    for (file, trusts) in [(".grok/requirements.toml", false), (".grok/managed_config.toml", true), ("etc/requirements.toml", true)] {
+        world.write(file, trusting);
+        assert_eq!(world.one().needs_you(), !trusts, "{file}");
+        world.write(file, "");
+    }
+}
+
+#[test]
+fn parts_that_only_some_know_are_named_and_said_to_be_left_out() {
+    let world = World::new();
+    world.in_claude(true);
+    let folder = in_codex(&world);
+    for at in [&world.at("cache/demo"), &folder] {
+        write(&at.join(".claude-plugin/plugin.json"), r#"{"name":"demo","experimental":{"monitors":[{"name":"m","command":"tail x"}],"themes":"./t"},"lspServers":{"go":{"command":"gopls"}}}"#);
+        write(&at.join("bin/tool"), "");
+        write(&at.join(".mcp.json"), r#"{"srv":{"command":"node","args":["${CLAUDE_PLUGIN_ROOT}/x.js"]},"plain":{"command":"x"}}"#);
+    }
+    let one = world.one();
+    assert_eq!(parts(&one, Provider::Claude).others.iter().map(|other| other.kind).collect::<Vec<_>>(), ["language servers", "monitors", "themes", "programs for the shell"]);
+    assert_eq!(one.by(Provider::Claude).unwrap().without, Vec::<String>::new());
+    assert_eq!(one.by(Provider::Grok).unwrap().without, ["monitors", "themes", "programs for the shell"]);
+    assert_eq!(one.by(Provider::Codex).unwrap().without, ["1 agent", "1 command", "1 MCP server", "language servers", "monitors", "themes", "programs for the shell"]);
+}
+
+#[test]
+fn many_hard_patterns_in_hooks_do_not_make_the_list_wait() {
+    let world = World::new();
+    let groups: Vec<Value> = (0..200).map(|n| json!({"matcher": format!(r"(?:\w{{50}}){{50}}{n}"), "hooks": [{"type": "command", "command": "x"}]})).collect();
+    write(&in_codex(&world).join("hooks/hooks.json"), &json!({"hooks": {"PreToolUse": groups}}).to_string());
+    let started = std::time::Instant::now();
+    assert!(world.one().needs_you() && started.elapsed().as_secs() < 3, "{:?}", started.elapsed());
+}
+
+#[test]
+fn a_path_that_leads_out_of_a_plugin_is_said() {
+    let world = World::new();
+    world.in_claude(true);
+    world.write("cache/out.json", "{}");
+    world.write("cache/demo/.claude-plugin/plugin.json", r#"{"name":"demo","hooks":"../out.json"}"#);
+    assert_eq!(parts(&world.one(), Provider::Claude).unread, ["../out.json"]);
+}
+
+#[test]
+fn where_to_look_goes_by_the_environment_and_a_new_project_does_not_count() {
+    let world = World::new();
+    world.write("project/.claude/settings.json", r#"{"enabledPlugins":{"demo@market":true}}"#);
+    world.write("project/.claude/settings.local.json", r#"{"enabledPlugins":{"demo@market":true}}"#);
+    let with = |set: &'static [(&str, &str)]| Sources::with(&world.at("project"), Some(world.0.path()), move |name| set.iter().find(|(known, _)| *known == name).map(|(_, value)| value.to_string()));
+    let plain = with(&[]);
+    assert_eq!((plain.shared_counts, plain.local_counts, plain.grok_trusts_all, plain.claude_plugins), (false, false, false, None));
+    assert!(plain.claude_managed.is_some_and(|file| file.ends_with("managed-settings.json")) && plain.grok_system.is_some());
+    assert!(with(&[("GROK_FOLDER_TRUST", "0")]).grok_trusts_all && !with(&[("GROK_FOLDER_TRUST", "1")]).grok_trusts_all);
+    assert_eq!(with(&[("CLAUDE_CODE_PLUGIN_CACHE_DIR", "/x")]).claude_plugins, Some("/x".into()));
+    assert_eq!(with(&[("CLAUDE_CODE_PLUGIN_CACHE_DIR", "")]).claude_plugins, None);
+}
+
+#[test]
+fn a_plugin_of_a_marketplace_in_a_folder_here_can_be_the_persons_own() {
+    let world = World::new();
+    world.in_claude(true);
+    in_codex(&world);
+    let is_from_here = || Provider::ALL.map(|provider| world.one().by(provider).is_some_and(|held| held.is_from_here));
+    assert_eq!(is_from_here(), [false; 4]);
+    world.market("market", "directory", &json!([{"name": "demo", "source": "./demo"}]));
+    demo(&world.at("markets/market/demo"));
+    world.write(".codex/config.toml", &format!("{ON}[marketplaces.market]\nsource_type = \"local\"\n"));
+    assert_eq!(is_from_here(), Provider::ALL.map(|provider| matches!(provider, Provider::Claude | Provider::Codex)));
 }

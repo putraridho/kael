@@ -103,6 +103,8 @@ pub(super) struct Manifest {
     is_there: bool,
     /// The manifest that is there and cannot be read.
     unread: Option<String>,
+    /// Its marketplace names parts of it too and says that it must not.
+    conflicts: bool,
     /// The plugin is a whole marketplace, whose entry names the skills that are in it.
     only_named_skills: bool,
 }
@@ -122,6 +124,7 @@ impl Manifest {
     /// FOUND with codex 0.180.0 and grok 1.0.116 (2026-12-25).
     pub fn refused_by(&self, provider: Provider) -> Option<&'static str> {
         match provider {
+            Provider::Claude if self.conflicts => Some("its marketplace and its own manifest both name its parts, and Claude Code then loads nothing of it"),
             Provider::Codex if !self.is_there => Some("Codex finds no manifest in it, so it loads nothing of it"),
             Provider::Codex if self.unread.is_some() => Some("Codex can't read its manifest, so it loads nothing of it"),
             Provider::Grok if self.is_there && !grok_takes(&self.whole) => Some("Grok can't read its manifest, so it loads nothing of it"),
@@ -130,9 +133,9 @@ impl Manifest {
     }
 
     /// With `entry`, what the marketplace of Claude Code's plugin in `folder` says of it; `None`
-    /// when nobody can tell. It is the whole manifest where the plugin has none, and else adds to
-    /// it. Hooks of the entry go before those that the manifest has for the same event: both are
-    /// listed.
+    /// when nobody can tell. It is the whole manifest where the plugin has none, and else adds some
+    /// kinds of parts to it, unless it is `strict: false`. Hooks of the entry go before those that
+    /// the manifest has for the same event: both are listed.
     /// <https://code.claude.com/docs/en/plugins/marketplace-reference.md>
     pub fn with(self, entry: Option<&Value>) -> Self {
         const UNKNOWN: &str = "what its marketplace adds to it";
@@ -148,12 +151,14 @@ impl Manifest {
             one => vec![one],
         };
         let mut whole = if self.whole.is_object() { self.whole } else { json!({}) };
-        for key in ["skills", "commands", "agents", "hooks", "mcpServers", "lspServers", "monitors", "themes"].into_iter().filter(|key| !entry[*key].is_null()) {
+        let adds: Vec<&str> = ["skills", "commands", "agents", "hooks", "outputStyles", "themes"].into_iter().filter(|key| !entry[*key].is_null()).collect();
+        let conflicts = entry["strict"] == false && !adds.is_empty();
+        for key in adds {
             whole[key] = [list(whole[key].take()), list(entry[key].clone())].concat().into();
         }
         let says = |own: String, key: &str| if own.is_empty() { entry[key].as_str().unwrap_or_default().trim().to_string() } else { own };
         let starts_off = entry["defaultEnabled"].as_bool().map_or(self.starts_off, |on| !on);
-        Self { version: says(self.version, "version"), description: says(self.description, "description"), starts_off, whole, only_named_skills, ..self }
+        Self { conflicts, version: says(self.version, "version"), description: says(self.description, "description"), starts_off, whole, only_named_skills, ..self }
     }
 
     /// [`Self::name_in`] for Grok, which makes a name of its own of a folder's.
@@ -485,7 +490,7 @@ pub(super) fn of(folder: &Path, manifest: &Manifest, provider: Provider) -> Part
     }
     servers.truncate(MOST_LISTED);
     hooks.truncate(MOST_LISTED);
-    let has = |file: &str, key: &str| folder.join(file).exists() || !manifest.whole[key].is_null();
+    let has = |file: &str, key: &str| folder.join(file).exists() || [&manifest.whole[key], &manifest.whole["experimental"][key]].iter().any(|value| !value.is_null());
     let skills = skills(folder, manifest, provider, &mut unread);
     let mut commands = names(files(folder, manifest, "commands", provider, &mut unread));
     if provider == Provider::Claude {

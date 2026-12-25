@@ -323,9 +323,9 @@ fn files(plugin: &Listed) -> impl Iterator<Item = (&'static str, &Files)> {
 }
 
 /// Whether nothing of a copy may be hidden, also what looks like a key: somebody else wrote it,
-/// and it waits for a yes.
+/// and it waits for a yes. What comes from a folder of this computer can be the person's own.
 fn is_in_full(held: &Held, place: Place) -> bool {
-    (place == Place::Project || held.from.is_some()) && matches!(held.state, State::NeedsYes(_))
+    (place == Place::Project || held.from.is_some()) && !held.is_from_here && matches!(held.state, State::NeedsYes(_))
 }
 
 /// What the copies of a plugin hold, once for all that hold the same, whose they are, and whether

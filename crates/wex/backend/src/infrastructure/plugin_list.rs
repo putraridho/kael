@@ -46,6 +46,9 @@ pub struct Held {
     pub without: Vec<String>,
     /// Grok has no copy of its own: it loads Claude's.
     pub through_claude: bool,
+    /// It comes from a marketplace that is a folder of this computer, so the person can have
+    /// written it, with keys of theirs in it.
+    pub is_from_here: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]

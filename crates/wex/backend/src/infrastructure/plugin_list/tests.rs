@@ -50,6 +50,7 @@ impl World {
             claude_plugins: None,
             codex: Some(self.at(".codex")),
             grok: Some(self.at(".grok")),
+            grok_system: Some(self.at("etc")),
             grok_trusts_all: false,
             kael: Some(self.at(".config/kael")),
             shared_counts: false,

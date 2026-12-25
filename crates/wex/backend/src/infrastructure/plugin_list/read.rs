@@ -65,6 +65,8 @@ pub struct Sources {
     pub claude_plugins: Option<PathBuf>,
     pub codex: Option<PathBuf>,
     pub grok: Option<PathBuf>,
+    /// The folder with what an organization sets for Grok on this computer.
+    pub grok_system: Option<PathBuf>,
     /// Grok asks for no trust in a folder.
     pub grok_trusts_all: bool,
     /// Kael's.
@@ -77,6 +79,10 @@ pub struct Sources {
 
 impl Sources {
     pub fn of_the_person(dir: &Path, home: Option<&Path>) -> Self {
+        Self::with(dir, home, |name| std::env::var(name).ok())
+    }
+
+    pub(super) fn with(dir: &Path, home: Option<&Path>, variable: impl Fn(&str) -> Option<String>) -> Self {
         let folder = |provider| own_file(provider)?.parent().map(Path::to_path_buf);
         let [shared, local] = settings_files(dir);
         Self {
@@ -84,8 +90,9 @@ impl Sources {
             home: home.map(Path::to_path_buf),
             claude: claude_home(),
             claude_managed: Some(PathBuf::from(MANAGED)),
-            claude_plugins: std::env::var_os("CLAUDE_CODE_PLUGIN_CACHE_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from),
-            grok_trusts_all: std::env::var("GROK_FOLDER_TRUST").is_ok_and(|trust| matches!(trust.as_str(), "0" | "false")),
+            claude_plugins: variable("CLAUDE_CODE_PLUGIN_CACHE_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from),
+            grok_trusts_all: variable("GROK_FOLDER_TRUST").is_some_and(|trust| matches!(trust.as_str(), "0" | "false")),
+            grok_system: Some("/etc/grok".into()),
             codex: folder(Provider::Codex),
             grok: folder(Provider::Grok),
             kael: Places::from_env(dir).user,
@@ -143,12 +150,13 @@ struct Found {
     manifest: Option<Manifest>,
     /// Nobody can look into its folder.
     is_closed: bool,
+    is_from_here: bool,
 }
 
 impl Found {
     /// One that is only a folder.
     fn at(provider: Provider, place: Place, id: String, folder: PathBuf, manifest: Manifest) -> Self {
-        Self { provider, place, id, folder: Some(folder), version: String::new(), from: None, manifest: Some(manifest), is_closed: false }
+        Self { provider, place, id, folder: Some(folder), version: String::new(), from: None, manifest: Some(manifest), is_closed: false, is_from_here: false }
     }
 }
 
@@ -224,7 +232,8 @@ impl Reading<'_> {
         self.read.unread.push(what.replacen(&file.display().to_string(), &shown, 1));
     }
 
-    /// The folders in `folder`, by name; hidden ones are not plugins. `None` when there is no time
+    /// The folders in `folder`, by name, with hidden ones: Codex and Grok take a plugin there too.
+    /// FOUND with codex 0.180.0 and grok 1.0.116 (2026-12-25). `None` when there is no time
     /// to look, or it can't be read, which is noted.
     fn folders(&mut self, folder: &Path) -> Option<Vec<PathBuf>> {
         if !self.has_time() {
@@ -238,8 +247,7 @@ impl Reading<'_> {
                 return None;
             }
         };
-        let visible = |path: &PathBuf| path.is_dir() && !file_name(path).starts_with('.');
-        let mut found: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).filter(visible).collect();
+        let mut found: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).filter(|path| path.is_dir()).collect();
         found.sort();
         if found.len() > MOST {
             self.note_file(folder, &format!("{} holds more than {MOST} plugins", folder.display()));
@@ -304,6 +312,7 @@ impl Reading<'_> {
             from: found.from,
             files,
             through_claude,
+            is_from_here: found.is_from_here,
         };
         let name = named(&held.id).0.to_string();
         let same = |listed: &&mut Listed| listed.name == name && listed.place == found.place && listed.by(held.provider).is_none();
@@ -325,6 +334,7 @@ impl Reading<'_> {
     /// `found` with what its marketplace says of it, in the folder that Claude Code loads it from.
     fn with_its_entry(&mut self, mut found: Found) -> Found {
         let entry = self.markets.entry(&found.id);
+        found.is_from_here = found.from.as_deref().is_some_and(|market| self.markets.is_here(market));
         if let Some(Entry { in_place: Some(folder), .. }) = &entry {
             (found.folder, found.version) = (Some(folder.clone()), String::new());
         }
@@ -384,6 +394,7 @@ impl Reading<'_> {
                     from: market(id),
                     manifest: None,
                     is_closed: false,
+                    is_from_here: false,
                 });
                 self.add(found, false, |_| stands(id, false));
                 known.push(id.clone());
@@ -397,7 +408,7 @@ impl Reading<'_> {
             }
             let is_the_projects = is(&asked, &id);
             let place = if is_the_projects { Place::Project } else { Place::Everywhere };
-            let found = self.with_its_entry(Found { provider: Provider::Claude, place, id: id.clone(), folder: None, version: String::new(), from: market(&id), manifest: None, is_closed: false });
+            let found = self.with_its_entry(Found { provider: Provider::Claude, place, id: id.clone(), folder: None, version: String::new(), from: market(&id), manifest: None, is_closed: false, is_from_here: false });
             let state = match stands(&id, false) {
                 State::On if found.folder.is_none() && is_the_projects => State::Broken(NOT_HERE.into()),
                 State::On if found.folder.is_none() => State::Broken("it is on, but its files aren't here: Claude Code gets them when it starts, or install it again".into()),
@@ -468,7 +479,8 @@ impl Reading<'_> {
             let version = newest.as_deref().map(file_name).unwrap_or_default();
             let folder = newest.or(copies.filter(|_| is_closed));
             let place = if folder.is_some() || own.contains(id) { Place::Everywhere } else { Place::Project };
-            let found = Found { provider: Provider::Codex, place, id: id.clone(), version, folder, from, manifest: None, is_closed };
+            let is_from_here = from.as_ref().is_some_and(|market| config["marketplaces"][market.as_str()]["source_type"] == "local");
+            let found = Found { provider: Provider::Codex, place, id: id.clone(), version, folder, from, manifest: None, is_closed, is_from_here };
             let is_settled = |hook: &Hook| no_hooks || hook_key(hook).is_none_or(|key| settled.iter().any(|known| known.strip_prefix(id.as_str()) == Some(&key)));
             self.add(found, false, |holds| match () {
                 () if !is_on => State::Off,
@@ -517,6 +529,18 @@ fn plugins_of_claude_ai(home: &Path) -> usize {
     folders.filter(|entry| entry.path().is_dir() && !entry.file_name().to_string_lossy().starts_with('.')).take(MOST).count()
 }
 
+/// Whether no one can tell which tools `matcher` is for. One that would take long to read counts
+/// as a pattern: a plugin can bring as many as it likes.
+fn is_no_pattern(matcher: &str) -> bool {
+    const MOST_BYTES: usize = 1 << 16;
+    let is_plain = |c: char| c.is_alphanumeric() || "_-| ".contains(c);
+    if matcher == "*" || matcher.chars().all(is_plain) || matcher.len() > 1000 {
+        return false;
+    }
+    let read = regex::RegexBuilder::new(matcher).size_limit(MOST_BYTES).build();
+    matches!(read, Err(why) if !matches!(why, regex::Error::CompiledTooBig(_)))
+}
+
 /// How Codex's config names a hook, after its plugin; `None` for one that Codex never
 /// runs.
 /// FOUND with codex 0.180.0 (2026-12-25): it knows these events, and leaves out a hook that asks
@@ -536,11 +560,8 @@ fn hook_key(hook: &Hook) -> Option<String> {
         ("Stop", "stop"),
     ];
     let runs = hook.is_plain && hook.is_a_command() && hook.entry["command"].as_str().is_some_and(|command| !command.trim().is_empty());
-    let is_for_tools = matches!(hook.event.as_str(), "PreToolUse" | "PostToolUse" | "PermissionRequest");
-    if is_for_tools && hook.matcher != "*" && regex::Regex::new(&hook.matcher).is_err() {
-        return None;
-    }
-    let (_, event) = KNOWN.iter().find(|(name, _)| runs && *name == hook.event)?;
+    let has_a_matcher = !["Stop", "UserPromptSubmit"].contains(&hook.event.as_str());
+    let (_, event) = KNOWN.iter().find(|(name, _)| runs && *name == hook.event && !(has_a_matcher && is_no_pattern(&hook.matcher)))?;
     Some(format!(":{}:{event}:{}:{}", hook.at.0, hook.at.1, hook.at.2))
 }
 

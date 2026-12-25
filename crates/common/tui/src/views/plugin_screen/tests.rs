@@ -7,7 +7,7 @@ use crate::render::{display_width, Style};
 use crate::views::interactive::{plain, press_all};
 
 fn held(provider: Provider, state: State) -> Held {
-    Held { provider, state, id: "demo@market".into(), from: Some("market".into()), version: "1.2.0".into(), files: Some(Files { folder: "/cache/demo".into(), parts: Parts::default() }), without: vec![], through_claude: false }
+    Held { provider, state, id: "demo@market".into(), from: Some("market".into()), version: "1.2.0".into(), files: Some(Files { folder: "/cache/demo".into(), parts: Parts::default() }), without: vec![], through_claude: false, is_from_here: false }
 }
 
 fn plugin(name: &str, place: Place, held: Vec<Held>) -> Listed {
@@ -340,6 +340,8 @@ fn only_the_copy_that_waits_for_a_yes_is_shown_in_full() {
     assert!(!two.contains("of-mine") && two.contains("of-theirs"), "{two}");
     let same = page(Place::Everywhere, vec![of(Provider::Claude, State::On, Some("market"), "of-both"), of(Provider::Codex, waits(), Some("market"), "of-both")]);
     assert!(same.contains("of-both") && same.matches("WHAT IT BRINGS").count() == 1, "{same}");
+    let local = Held { is_from_here: true, ..of(Provider::Codex, waits(), Some("mine"), "of-mine") };
+    assert!(!page(Place::Everywhere, vec![local]).contains("of-mine"), "a marketplace in a folder of theirs");
     assert!(page(Place::Project, vec![of(Provider::Grok, waits(), None, "of-the-project")]).contains("of-the-project"));
     assert!(!page(Place::Project, vec![of(Provider::Grok, State::On, None, "of-the-project")]).contains("of-the-project"));
 }

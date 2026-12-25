@@ -72,15 +72,21 @@ fn grok_takes_the_copy_of_a_marketplace_and_claude_what_it_installed() {
     assert_eq!(command(&parts(&world.one(), Provider::Grok).hooks[0]), "newest", "it is on, and here");
 }
 
+/// As <https://code.claude.com/docs/en/plugins/marketplace-reference.md> has it.
 #[test]
 fn what_the_marketplace_entry_brings_is_shown() {
     let world = World::new();
     world.in_claude(true);
-    world.market("market", "github", &json!([{"name": "demo", "source": {"source": "github", "repo": "a/b"}, "strict": false, "mcpServers": {"entry": {"command": "entry-cmd"}}, "hooks": {"Stop": [{"hooks": [{"command": "entry-hook"}]}]}}]));
+    let entry = |strict: bool| json!([{"name": "demo", "source": {"source": "github", "repo": "a/b"}, "strict": strict, "mcpServers": {"entry": {"command": "entry-cmd"}}, "hooks": {"Stop": [{"hooks": [{"command": "entry-hook"}]}]}}]);
+    let brings = |listed: &Listed| (parts(listed, Provider::Claude).servers.iter().any(|server| server.name == "entry"), parts(listed, Provider::Claude).hooks.iter().map(|hook| command(hook).to_string()).collect::<Vec<_>>());
+    world.market("market", "github", &entry(true));
     let one = world.one();
-    let holds = parts(&one, Provider::Claude);
-    assert!(holds.servers.iter().any(|server| server.name == "entry"));
-    assert_eq!(holds.hooks.iter().map(command).collect::<Vec<_>>(), ["say done", "entry-hook"]);
+    assert_eq!((brings(&one), state(&one, Provider::Claude)), ((false, vec!["say done".into(), "entry-hook".into()]), Some(&State::On)), "its servers count only without a manifest");
+    world.market("market", "github", &entry(false));
+    assert!(why(&world.one(), Provider::Claude).contains("loads nothing of it"));
+    std::fs::remove_file(world.at("cache/demo/.claude-plugin/plugin.json")).unwrap();
+    let one = world.one();
+    assert_eq!((brings(&one).0, state(&one, Provider::Claude)), (true, Some(&State::On)));
     world.write(".claude/plugins/known_marketplaces.json", "{}");
     assert_eq!(parts(&world.one(), Provider::Claude).unread, ["what its marketplace adds to it"], "nobody can tell");
 }

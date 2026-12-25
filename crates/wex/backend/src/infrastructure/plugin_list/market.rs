@@ -48,6 +48,11 @@ impl Markets {
         place(self.known.iter().find_map(|known| known.get(name))?).map(|(_, root)| root)
     }
 
+    /// Whether the marketplace `name` is a folder of this computer.
+    pub fn is_here(&self, name: &str) -> bool {
+        self.known.iter().find_map(|known| known.get(name)).is_some_and(is_a_folder)
+    }
+
     /// The entry of the plugin `id`; `None` when it can't be told what it says.
     pub fn entry(&mut self, id: &str) -> Option<Entry> {
         let (name, market) = id.rsplit_once('@')?;
@@ -73,9 +78,13 @@ impl Market {
     /// The marketplace that `known` says is there, a folder or only its list.
     fn of(known: &Value) -> Option<Self> {
         let (list, root) = place(known)?;
-        let here = matches!(known["source"]["source"].as_str(), Some("directory" | "file")).then_some(root);
+        let here = is_a_folder(known).then_some(root);
         Some(Self { list: settings_up_to(&list, MOST_BYTES).ok().flatten()?, here })
     }
+}
+
+fn is_a_folder(known: &Value) -> bool {
+    matches!(known["source"]["source"].as_str(), Some("directory" | "file"))
 }
 
 /// The list of the marketplace that `known` says is there, and its folder.

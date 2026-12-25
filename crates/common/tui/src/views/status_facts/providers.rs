@@ -14,6 +14,7 @@ use kael_shared::domain::duration_text::format_left;
 use kael_shared::ALL_PROVIDERS;
 use kael_turn::application::engine::Engine;
 use crate::render::{truncate_to_width, AvailRow, CompleteCtx, ProviderStatus, ReadyProvider, SkillChoice, StatusFacts, SummaryFacts, Whose};
+use crate::command::Command;
 use super::startup::display_path;
 
 fn status_of(state: State) -> ProviderStatus {
@@ -150,7 +151,8 @@ pub(super) fn mcp_names(servers: &[Listed], wanted: &dyn Fn(&Listed) -> bool) ->
 /// The most columns of a description that are kept: the menu shows two rows of it.
 const LONGEST: usize = 240;
 
-/// What the person and the project added, for the completion of `/skill`, and of `/` itself.
+/// What the person and the project added, for the completion of `/skill`, and of `/` itself: there
+/// without what another command goes before (`/usage`), which `/skill usage` still runs.
 pub(super) fn added(places: &Places) -> (Vec<SkillChoice>, Vec<SkillChoice>) {
     let lib = Library::discover(places, &crate::render::taken_names());
     let of = |e: &Entry| match e.origin {
@@ -159,7 +161,8 @@ pub(super) fn added(places: &Places) -> (Vec<SkillChoice>, Vec<SkillChoice>) {
         Origin::Extension(_) => Whose::Plugin,
     };
     let choice = |e: &Entry| SkillChoice { name: e.name.clone(), description: truncate_to_width(&visible(&e.meta.description), LONGEST), hint: visible(&e.meta.hint), of: of(e) };
-    (lib.of_kind(Kind::Skill).map(choice).collect(), lib.entries.iter().map(choice).collect())
+    let runs = |e: &&Entry| matches!(crate::command::parse(&format!("/{}", e.name)), Command::Unknown { .. });
+    (lib.of_kind(Kind::Skill).map(choice).collect(), lib.entries.iter().filter(runs).map(choice).collect())
 }
 
 /// The facts of `/status`.

@@ -91,3 +91,14 @@ async fn skill_as_text_names_a_broken_skill_when_there_is_no_good_one() {
     let text = r.out.text().split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(text.contains("no skills yet") && text.contains("nothing to run, the file has no body"), "{text}");
 }
+
+#[tokio::test]
+async fn a_skill_whose_name_opens_a_screen_now_says_so() {
+    let mut r = rig("skill-taken", ECHO_PROMPT);
+    write_ext(&r, ".kael/skills/plugin/SKILL.md", "Mine");
+    write_ext(&r, ".kael/skills/usage/SKILL.md", "Look it up");
+    run(&mut r, "/skill plugin").await;
+    assert!(r.out.text().contains("/plugin is a built-in"), "{}", r.out.text());
+    run(&mut r, "/skill usage").await;
+    assert_eq!(r.repl.log().turns().len(), 1, "it runs by /skill, though /usage is something else");
+}
