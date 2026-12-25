@@ -238,7 +238,7 @@ async fn what_was_changed_and_changed_back_is_as_the_person_left_it() {
 
 /// Nothing `rule` keeps from Codex goes there, and Claude is not stopped for it.
 async fn refused_by(rule: Option<&str>, change: impl FnOnce(&mut Engine)) -> (Rig, TurnReport) {
-    let repo = Repo::new("moved-refused", true);
+    let repo = Repo::new(if rule.is_some() { "moved-refused-by-a-rule" } else { "moved-refused" }, true);
     let mut r = ready_in(&repo.0, &[Claude, Codex]);
     r.engine.set_pin(Pin::Provider(Claude));
     if let Some(rule) = rule {
