@@ -584,6 +584,75 @@ fn what_a_turn_below_the_root_saw_in_the_roots_file_goes_on_waiting() {
     assert_eq!((asks.given(), asks.waiting().len()), (NONE, 3));
 }
 
+/// The project of `asks` as the person's own: a repository that has not committed the file.
+fn persons_own(name: &str, entries: &[&str]) -> Asks {
+    let asks = Asks::new(name, false);
+    run_git(&asks.project, &["init", "-q"]);
+    asks.write(entries);
+    asks
+}
+
+#[test]
+fn a_folder_that_turns_up_after_codex_began_waits() {
+    let asks = persons_own("folders-codex", &["../first"]);
+    let second = asks.second.to_str().unwrap();
+    asks.write(&["../first", "/not/here"]);
+    before_codex_writes(&SystemHost, std::slice::from_ref(&asks.project));
+    assert_eq!((asks.given().len(), asks.waiting()), (2, vec![]), "what was there before stays the person's");
+    asks.write(&["../first", "/not/here", second]);
+    assert_eq!((asks.given().len(), asks.waiting()), (2, vec![Some(asks.second.clone())]));
+    assert!(!claude_may_read_local(&SystemHost, &asks.project), "Claude Code would use it too");
+    before_codex_writes(&SystemHost, std::slice::from_ref(&asks.project));
+    assert_eq!(asks.waiting(), [Some(asks.second.clone())], "another turn does not make it the person's");
+    assert!(add_directory(&asks.project, &asks.second).unwrap());
+    assert_eq!((asks.given().len(), asks.waiting()), (3, vec![]));
+    assert!(claude_may_read_local(&SystemHost, &asks.project));
+}
+
+#[test]
+fn a_folder_added_in_kael_after_codex_began_is_the_persons() {
+    let asks = persons_own("folders-codex-own", &[]);
+    before_codex_writes(&SystemHost, std::slice::from_ref(&asks.project));
+    assert!(add_directory(&asks.project, &asks.first).unwrap());
+    assert_eq!((asks.given(), asks.waiting()), (vec![asks.first.clone()], vec![]));
+    before_codex_writes(&SystemHost, std::slice::from_ref(&asks.project));
+    assert!(remove_directory(&asks.project, asks.first.to_str().unwrap()).unwrap());
+    assert!(load(&local_settings_path(&asks.project)).unwrap().list(List::Directories).is_empty());
+    asks.write(&["../first"]);
+    assert_eq!((asks.given(), asks.waiting()), (NONE, vec![Some(asks.first.clone())]), "taken away, so not known any more");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_entry_that_leads_elsewhere_after_codex_began_waits() {
+    let asks = persons_own("folders-codex-link", &["link"]);
+    let link = asks.project.join("link");
+    std::os::unix::fs::symlink(&asks.first, &link).unwrap();
+    before_codex_writes(&SystemHost, std::slice::from_ref(&asks.project));
+    assert_eq!(asks.waiting(), []);
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&asks.second, &link).unwrap();
+    assert_eq!((asks.given(), asks.waiting()), (NONE, vec![Some(asks.second.clone())]));
+}
+
+#[test]
+fn files_below_a_folder_where_codex_works_are_not_taken_for_the_persons() {
+    let asks = persons_own("folders-codex-below", &[]);
+    let sub = asks.project.join("sub");
+    std::fs::create_dir_all(sub.join(".claude")).unwrap();
+    std::fs::write(local_settings_path(&sub), json!({ "permissions": { "additionalDirectories": [asks.first] } }).to_string()).unwrap();
+    let codex = |holder: &Path| {
+        let named = folders::Named { project: &sub, holder, file: ".codex/config.toml", entries: vec!["first".into()] };
+        folders::settle(&SystemHost, named, || Whose::Persons, |_| Some(asks.first.clone())).waiting.len()
+    };
+    assert_eq!((project_folders(&SystemHost, &sub), codex(&sub)), ((vec![asks.first.clone()], vec![]), 0));
+    before_codex_writes(&SystemHost, std::slice::from_ref(&asks.project));
+    assert_eq!((project_folders(&SystemHost, &sub).0, project_folders(&SystemHost, &sub).1.len()), (NONE, 1));
+    assert_eq!((codex(&sub), codex(&asks.project)), (1, 0), "Codex cannot write its own settings where it works, only below");
+    assert!(add_directory(&sub, &asks.first).unwrap());
+    assert_eq!((project_folders(&SystemHost, &sub), codex(&sub)), ((vec![asks.first.clone()], vec![]), 0));
+}
+
 #[test]
 fn a_settings_file_with_a_byte_order_mark_is_read_as_claude_code_reads_it() {
     let asks = Asks::new("folders-bom", false);

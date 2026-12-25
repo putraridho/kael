@@ -283,13 +283,19 @@ fn update(project: &Path, edit: impl FnOnce(&mut Settings) -> bool) -> Result<bo
     let path = local_settings_path(project);
     let mut settings = load(&path)?;
     settled(&SystemHost, project);
+    let before = settings.list(List::Directories);
     if !edit(&mut settings) {
         return Ok(false);
     }
+    let added: Vec<String> = settings.list(List::Directories).into_iter().filter(|entry| !before.contains(entry)).collect();
     let text = settings.to_text();
     write_private_atomic(&path, &text).map_err(|e| SettingsError(format!("{}: cannot write it ({e})", path.display())))?;
     if let Some(state) = kael_shared::infrastructure::jsonl_log::state_dir() {
         record_written(&state, project, &text);
+    }
+    if !added.is_empty() {
+        let home = SystemHost.home();
+        folders::wrote(&SystemHost, project, added, |entry| resolve_dir(entry, project, home.as_deref().map(Path::new)).ok());
     }
     Ok(true)
 }
@@ -315,6 +321,20 @@ fn settled_in(host: &dyn Host, project: &Path, holder: &Path, whose: impl FnOnce
     let entries = load(&local_settings_path(holder))?.list(List::Directories);
     let home = host.home().map(PathBuf::from);
     Ok(folders::settle(host, folders::Named { project, holder, file: LOCAL_SETTINGS, entries }, whose, |entry| resolve_dir(entry, holder, home.as_deref()).ok()))
+}
+
+/// To be called before Codex starts with `writable`, the folders that its commands may write to
+/// without a question. They can then write the local settings there and in the folders below, so
+/// a folder that turns up in such a file later waits for the person's yes ([`folders::settle`]).
+pub fn before_codex_writes(host: &dyn Host, writable: &[PathBuf]) {
+    let home = host.home().map(PathBuf::from);
+    for holder in writable.iter().filter(|folder| folder.is_dir()) {
+        let holder = &real(holder);
+        let entries = load(&local_settings_path(holder)).map(|settings| settings.list(List::Directories)).unwrap_or_default();
+        let resolve = |entry: &str| resolve_dir(entry, holder, home.as_deref()).ok();
+        folders::settle(host, folders::Named { project: holder, holder, file: LOCAL_SETTINGS, entries: entries.clone() }, || whose_settings(host, holder), resolve);
+        folders::remember_before_codex(host, holder, entries, resolve);
+    }
 }
 
 /// The folders besides `project` its turns may use, and those of its local settings that wait.
