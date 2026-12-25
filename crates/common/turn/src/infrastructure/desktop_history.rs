@@ -177,7 +177,7 @@ pub fn saved_turns(engine: &Engine) -> Vec<SavedTurn> {
 /// takes the name away so it is named automatically again; saved at once.
 pub fn name_session(engine: &mut Engine, name: Option<&str>) {
     engine.sessions.set_name(name);
-    let _ = engine.save_now();
+    let _ = engine.save_name();
 }
 
 #[cfg(test)]

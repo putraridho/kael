@@ -40,10 +40,10 @@ impl Plugins {
             Answer::TakeBack => (self.take_back(plugin), Vec::new()),
         };
         let shelf = self.shelf();
-        let waits_still = |now: &&Listed| now.name == plugin.name && now.place == plugin.place && now.takes_a_yes().iter().any(|held| given.contains(&held.provider));
-        let changed = shelf.plugins.iter().any(|now| waits_still(&now));
+        let its = its_rows(&shelf, plugin);
+        let changed = its.iter().any(|now| now.takes_a_yes().iter().any(|held| given.contains(&held.provider)));
         let fails = |now: &Listed| now.held.iter().filter(|held| given.contains(&held.provider)).find_map(|held| if let State::Broken(why) = &held.state { Some(format!("You said yes to {}, but {} can't use it: {}.", visible(&plugin.name), held.provider.name(), visible(why))) } else { None });
-        let failed = shelf.plugins.iter().filter(|now| now.name == plugin.name && now.place == plugin.place).find_map(fails);
+        let failed = its.into_iter().find_map(fails);
         let line = if let Some(why) = failed { Err(why) } else if changed { Err(format!("{} changed while you were reading it, so your yes doesn't count for it. Read it again.", visible(&plugin.name))) } else { line };
         Said { shelf, line }
     }
@@ -84,6 +84,15 @@ impl PluginHost for Plugins {
         std::thread::spawn(move || drop(tell.send(host.take(&plugin, answer))));
         said
     }
+}
+
+/// The rows of `plugin` on the screen as it is now: of two with one name, the one in its folder.
+fn its_rows<'a>(shelf: &'a Shelf, plugin: &Listed) -> Vec<&'a Listed> {
+    let folders = |listed: &Listed| listed.held.iter().filter_map(|held| Some(held.files.as_ref()?.folder.clone())).collect::<Vec<_>>();
+    let was_in = folders(plugin);
+    let rows: Vec<&Listed> = shelf.plugins.iter().filter(|now| now.name == plugin.name && now.place == plugin.place).collect();
+    let same: Vec<&Listed> = rows.iter().filter(|now| folders(now).iter().any(|folder| was_in.contains(folder))).copied().collect();
+    if same.is_empty() { rows } else { same }
 }
 
 /// What there is to tell of the plugins of a session by itself.

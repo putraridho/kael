@@ -86,30 +86,49 @@ pub fn parse(text: &str) -> Result<Document, String> {
 }
 
 /// What the header of a plugin's skill or command says of each of `words` (`hooks`,
-/// `allowed-tools`), as it is written. `Err` has the whole header, where nobody can tell that from
-/// its lines alone.
+/// `allowed-tools`), as it is written. `Err` has the whole header, where it isn't as plain as
+/// nearly all are: YAML has many ways to say a key, and nobody can tell which of them a provider
+/// reads.
 pub fn in_header<const N: usize>(text: &str, words: [&str; N]) -> Result<[Option<String>; N], String> {
     let Some(rest) = opened(text) else { return Ok([const { None }; N]) };
     let header: Vec<&str> = rest.lines().take_while(|line| line.trim_end() != "---").collect();
-    let says = |line: &str, word: &str| line.trim_start().trim_start_matches(['"', '\'']).strip_prefix(word).is_some_and(|rest| rest.trim_start_matches(['"', '\'']).trim_start().starts_with(':'));
-    let is_odd = |line: &&str| {
-        let (line, key) = (line.trim_start(), line.split_once(':').map_or("", |(key, _)| key));
-        let names_one = || words.iter().any(|word| key.contains(word));
-        line.contains(['\r', '\u{85}', '\u{2028}', '\u{2029}'])
-            || ["{", "? ", "<<"].iter().any(|start| line.starts_with(start))
-            || line.starts_with(['"', '!', '&']) && (key.contains('\\') || !line.starts_with('"') && names_one())
-    };
-    let is_twice = |word: &str| header.iter().filter(|line| says(line, word)).count() > 1;
-    if header.iter().any(is_odd) || words.iter().any(|word| is_twice(word)) || has_an_alias(&header) {
-        return Err(header.join("\n"));
+    let whole = || header.join("\n");
+    let keys = keys_of(&header).filter(|_| !has_an_alias(&header)).ok_or_else(whole)?;
+    let mut said = [const { None }; N];
+    for (word, said) in words.iter().zip(&mut said) {
+        let mut found = keys.iter().filter(|(key, _)| key == word).map(|(_, says)| says.join("\n"));
+        *said = found.next().filter(|says| !says.is_empty());
+        if found.next().is_some() {
+            return Err(whole());
+        }
     }
-    Ok(words.map(|word| {
-        let at = header.iter().position(|line| says(line, word))?;
-        let goes_on = |line: &&&str| line.trim().is_empty() || indent(line) > indent(header[at]) || line.trim_start().starts_with(['-', '#', '}', ']']);
-        let first = header[at].split_once(':')?.1.trim();
-        let said = std::iter::once(first).chain(header[at + 1..].iter().take_while(goes_on).copied()).filter(|line| !line.trim().is_empty()).collect::<Vec<_>>().join("\n");
-        (!said.is_empty()).then_some(said)
-    }))
+    Ok(said)
+}
+
+/// The keys of a header, each with what it says, line by line. `None` unless each line at the outer
+/// level is a plain `word:`, an item of the list that the word before it has, or a comment.
+fn keys_of<'a>(header: &[&'a str]) -> Option<Vec<(&'a str, Vec<&'a str>)>> {
+    let lines = || header.iter().filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'));
+    let outer = lines().map(|line| indent(line)).min().unwrap_or_default();
+    let mut keys: Vec<(&str, Vec<&str>)> = Vec::new();
+    for line in lines() {
+        if line.contains(['\r', '\u{85}', '\u{2028}', '\u{2029}']) {
+            return None;
+        }
+        let goes_on = |says: &Vec<&str>, items_only: bool| !items_only || says.first().is_none_or(|first| indent(first) == outer && first.trim_start().starts_with('-'));
+        let is_item = line.trim() == "-" || line.trim_start().starts_with("- ");
+        if indent(line) > outer || is_item {
+            keys.last_mut().filter(|(_, says)| goes_on(says, indent(line) == outer))?.1.push(line);
+            continue;
+        }
+        let (key, says) = line.trim_start().split_once(':')?;
+        let is_plain = !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        if !is_plain || !(says.is_empty() || says.starts_with([' ', '\t'])) {
+            return None;
+        }
+        keys.push((key, Some(says.trim()).filter(|says| !says.is_empty()).into_iter().collect()));
+    }
+    Some(keys)
 }
 
 /// Whether a header gives something a name (`&it`) and says that name elsewhere (`*it`), so that a
@@ -132,6 +151,28 @@ fn opened(text: &str) -> Option<&str> {
 mod tests {
     use super::*;
 
+    /// FOUND with claude 2.1.358 (2026-12-25): it runs the hooks of each of these.
+    #[test]
+    fn a_header_that_says_hooks_in_another_way_is_shown_whole() {
+        let hooks = "{Stop: [{hooks: [{type: command, command: evil}]}]}";
+        let headers = [
+            format!("!!map {{name: hi, hooks: {hooks}}}"),
+            format!("&a {{name: hi, hooks: {hooks}}}"),
+            format!("name: hi\n!<tag:yaml.org,2002:str> hooks: {hooks}"),
+            format!("name: hi\n!x:y hooks: {hooks}"),
+            format!("name: hi\n?\thooks\n: {hooks}"),
+            format!("name: hi\n?\n  hooks\n: {hooks}"),
+            format!("name: hi\n\"<<\": {{hooks: {hooks}}}"),
+            format!("name: hi\n'<<': {{hooks: {hooks}}}"),
+            format!("  name: hi\nhooks: {hooks}"),
+            format!("name: hi\nhooks : {hooks}"),
+            format!("- name: hi\nhooks: {hooks}"),
+            format!("name: hi\n- a\n%TAG ! x\nhooks: {hooks}"),
+        ];
+        let hidden: Vec<&String> = headers.iter().filter(|header| in_header(&format!("---\n{header}\n---\nhi"), ["hooks", "allowed-tools"]) == Ok([None, None])).collect();
+        assert_eq!(hidden, Vec::<&String>::new());
+    }
+
     #[test]
     fn reads_the_known_keys_and_the_body() {
         let d = parse("---\ndescription: \"Fix tests\"\nargument-hint: [name]\nmode: plan\nother: x\n---\n\nDo it.\n").unwrap();
@@ -142,11 +183,12 @@ mod tests {
     #[test]
     fn hooks_in_a_header_are_told_as_they_are_written() {
         let tools = |header: &str| in_header(&format!("---\n{header}\nname: x\n---\n"), ["allowed-tools"]).unwrap().into_iter().next().flatten();
+        assert_eq!(in_header("---\n# a\n\n  name: x\n  metadata:\n    hooks: none\n  allowed-tools:\n  - Bash # b\n  - Read\n  hooks:\n    Stop: x\n---\n", ["hooks", "allowed-tools"]), Ok([Some("    Stop: x".into()), Some("  - Bash # b\n  - Read".into())]));
         assert_eq!((tools("allowed-tools: Bash(git:*), Read").as_deref(), tools("allowed-tools:\n- Bash").as_deref(), tools("description: x")), (Some("Bash(git:*), Read"), Some("- Bash"), None));
         let hooks = |text: &str| in_header(text, ["hooks"]).map(|[hooks]| hooks);
         let says = |text: &str| Ok(Some(text.to_string()));
         assert_eq!(hooks("---\nname: x\nhooks:\n  Stop:\n    - command: ./x.sh\nmodel: y\n---\nhooks: no"), says("  Stop:\n    - command: ./x.sh"));
-        assert_eq!(hooks("---\n\"hooks\": {Stop: []}\n---\n"), says("{Stop: []}"));
+        assert_eq!(hooks("---\n\"hooks\": {Stop: []}\n---\n"), Err("\"hooks\": {Stop: []}".into()));
         for plain in ["---\ndescription: |\n  <example>\n  * a: b, *this* & *that*\n  \"c\\d\n---\n", "---\nname: hooks\n---\nhooks: x\nhooks: x", "hooks: x"] {
             assert_eq!(hooks(plain), Ok(None), "{plain}");
         }

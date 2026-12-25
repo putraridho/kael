@@ -62,9 +62,20 @@ const MARKETS: &str = "extraKnownMarketplaces";
 /// What a settings file switches on and off.
 pub(super) type Switches = BTreeMap<String, bool>;
 
-/// Those of Claude Code: a plugin with the versions it may have is on too.
+/// Those of Claude Code. Only `true` turns a plugin on: one with the versions it may have is off.
+/// FOUND with claude 2.1.358 (2026-12-25).
 fn switches(settings: &Value) -> Switches {
-    settings["enabledPlugins"].as_object().into_iter().flatten().filter(|(_, on)| !on.is_null()).map(|(id, on)| (id.clone(), *on != false)).collect()
+    switches_with(settings, |on| *on == true)
+}
+
+/// Those of a file that isn't the person's. Whatever isn't `false` counts as on, so that it is held
+/// back should another version of Claude Code take it so.
+fn asked_by(settings: &Value) -> Switches {
+    switches_with(settings, |on| *on != false)
+}
+
+fn switches_with(settings: &Value, is_on: impl Fn(&Value) -> bool) -> Switches {
+    settings["enabledPlugins"].as_object().into_iter().flatten().filter(|(_, on)| !on.is_null()).map(|(id, on)| (id.clone(), is_on(on))).collect()
 }
 
 /// Which marketplaces an organization's settings let Claude Code take plugins from.
@@ -164,6 +175,12 @@ impl Sources {
         self.claude_plugins.clone().or_else(|| Some(self.claude.as_ref()?.join("plugins")))
     }
 
+    /// Whether `folder` is a copy of a plugin that Claude Code made when it installed it.
+    pub(super) fn is_in_claudes_cache(&self, folder: &Path) -> bool {
+        let cache = self.plugins_of_claude().and_then(|plugins| plugins.join("cache").canonicalize().ok());
+        folder.canonicalize().is_ok_and(|folder| cache.is_some_and(|cache| folder.starts_with(cache))) && !self.is_in_the_project(folder)
+    }
+
     /// Whether `at` is in the repository, where anybody who changes that can write.
     pub(super) fn is_in_the_project(&self, at: &Path) -> bool {
         let root = folders_of_the_repository(&self.dir).pop();
@@ -213,13 +230,13 @@ impl Sources {
         let own = own.as_ref().map(switches);
         let [shared_files, local_files] = self.files_of_the_project();
         let added_files: Vec<PathBuf> = added.iter().flat_map(|folder| settings_files(folder)).collect();
-        let mut all = |files: &[PathBuf], count: bool| files.iter().fold(Switches::new(), |mut all, file| {
+        let mut all = |files: &[PathBuf], count: bool, are_theirs: bool| files.iter().fold(Switches::new(), |mut all, file| {
             let text = read(file, false).unwrap_or_default();
             named_markets.extend(markets_of(&text).filter(|_| count));
-            all.extend(switches(&text));
+            all.extend(if are_theirs { switches(&text) } else { asked_by(&text) });
             all
         });
-        let [shared, local, added] = [(&shared_files, self.shared_counts), (&local_files, self.local_counts), (&added_files, false)].map(|(files, count)| all(files, count));
+        let [shared, local, added] = [(&shared_files, self.shared_counts, false), (&local_files, self.local_counts, self.local_counts), (&added_files, false, false)].map(|(files, count, are_theirs)| all(files, count, are_theirs));
         let skills = self.claude.as_ref().map(|home| home.join("skills"));
         let own_skills = skills.as_deref().map(surely_in_skills).unwrap_or_default();
         let has_on = |id: &String| own.as_ref().is_some_and(|own| own.get(id).copied().unwrap_or(own_skills.contains(id)));

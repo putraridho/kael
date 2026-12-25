@@ -28,7 +28,7 @@ not-yet-asserted proof).
 |---|---|---|
 | `/new` | New session | `new_starts_a_session_without_the_old_title` |
 | `/clear` | Clear the screen, new session | `clear_starts_a_new_session_without_the_old_title` |
-| `/rename` | Name this session | `rename_names_the_session_in_the_header_and_in_resume` |
+| `/rename` | Name it from the chat, or yourself | `rename_alone_names_the_session_from_the_whole_chat`, `rename_names_the_session_in_the_header_and_in_resume` |
 | `/resume` | Resume a session | `continue_resumes_the_saved_session` |
 | `/fork` | Go on in a copy of this chat | `fork_goes_on_in_a_copy_and_resume_brings_the_first_chat_back` |
 | `/sessions` | Saved sessions of every project | `sessions_lists_the_saved_session_with_its_turns` |
@@ -57,8 +57,7 @@ not-yet-asserted proof).
 
 | Command | What it does | Proves it |
 |---|---|---|
-| `/init` | Write AGENTS.md for this project | `init_asks_the_model_to_write_agents_md` |
-| `/memory` | Edit the project's instructions | `memory_opens_the_projects_instructions_in_the_editor` |
+| `/init` | Write or edit the project's instructions | `init_asks_the_model_to_write_agents_md`, `init_offers_to_edit_or_update_the_instructions_there_are`, `init_in_a_subfolder_asks_first_and_writes_only_there`, `init_that_waited_takes_no_keys_from_the_next_message`, `memory_opens_the_projects_instructions_in_the_editor` |
 | `/review` | Review uncommitted changes for bugs | `review_runs_in_plan_mode_on_the_uncommitted_changes` |
 | `/recipe` | Recipes: saved sequences of steps | `recipe_lists_a_recipe_and_runs_one_turn_per_step` |
 | `/skill` | Skills | `skill_starts_lists_shows_and_completes_a_skill`, `skill_writes_and_runs_a_skill_on_one_screen` |

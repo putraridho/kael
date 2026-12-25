@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::Connection;
 
 use crate::application::ports::{SavedAt, SessionStore};
+use crate::domain::session::Sessions;
 use crate::domain::session_meta::MetaStore;
 use crate::domain::saved_session::{ResumeError, SavedSession, SessionEntry, SessionInfo};
 use crate::infrastructure::session_db;
@@ -93,6 +94,11 @@ pub fn revision(key: &Path) -> Option<u64> {
 /// [`session_db::leave_in`].
 pub fn leave_in(state_dir: &Path, key: &Path, mode: kael_backend::Mode) -> std::io::Result<bool> {
     session_db::leave_in(&mut session_db::open(state_dir)?, key, mode)
+}
+
+/// Name the session stored under `key`: see [`session_db::name_in`].
+pub fn name_in(state_dir: &Path, key: &Path, rename: impl FnOnce(&mut Sessions)) -> std::io::Result<bool> {
+    session_db::name_in(&mut session_db::open(state_dir)?, key, rename)
 }
 
 /// Every stored session of the project, newest first.
@@ -241,6 +247,9 @@ impl SessionStore for DbSessions {
     }
     fn leave_in(&self, state_dir: &Path, key: &Path, mode: kael_backend::Mode) -> std::io::Result<bool> {
         leave_in(state_dir, key, mode)
+    }
+    fn name_in(&self, state_dir: &Path, key: &Path, rename: &mut dyn FnMut(&mut Sessions)) -> std::io::Result<bool> {
+        name_in(state_dir, key, rename)
     }
     fn revision(&self, key: &Path) -> Option<u64> {
         revision(key)

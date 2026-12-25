@@ -63,7 +63,7 @@ impl World {
 
     /// A marketplace that Claude Code knows, from `source`, with these entries.
     fn market(&self, name: &str, source: &str, plugins: &serde_json::Value) {
-        self.write(&format!("markets/{name}/.claude-plugin/marketplace.json"), &serde_json::json!({"name": name, "plugins": plugins}).to_string());
+        self.write(&format!("markets/{name}/.claude-plugin/marketplace.json"), &serde_json::json!({"name": name, "owner": {"name": "me"}, "plugins": plugins}).to_string());
         let mut known = settings(&self.at(".claude/plugins/known_marketplaces.json"), true).unwrap().unwrap_or(serde_json::json!({}));
         known[name] = serde_json::json!({"source": {"source": source}, "installLocation": self.at(&format!("markets/{name}"))});
         self.write(".claude/plugins/known_marketplaces.json", &known.to_string());
@@ -261,7 +261,7 @@ fn unreadable_settings_leave_open_what_is_on() {
     assert_eq!(both(&world), [State::On, State::Installed]);
     world.write(".grok/config.toml", "");
     world.write(".claude/settings.json", r#"{"enabledPlugins":{"demo@market":["^1.0"]}}"#);
-    assert_eq!(state(&world.one(), Provider::Claude), Some(&State::On), "with the versions it may have");
+    assert_eq!(state(&world.one(), Provider::Claude), Some(&State::Off), "only true turns it on");
 }
 
 #[test]
@@ -565,12 +565,14 @@ fn what_only_the_marketplace_says_of_a_plugin_is_shown_and_makes_a_yes_old() {
     entry(serde_json::json!({"description": "Go", "lspServers": {"go": {"command": "gopls"}}, "commands": {"about": {"content": "Hi"}}}));
     let bare = world.one();
     let holds = parts(&bare, Provider::Claude);
-    assert_eq!((bare.description.as_str(), holds.programs[0].name.as_str(), holds.commands[0].as_str()), ("Go", "go", "about"), "the entry is its manifest");
+    assert_eq!((bare.description.as_str(), holds.programs[0].name.as_str(), holds.commands.join(" ")), ("Go", "go", "README about greet plain".into()), "the entry is its manifest");
     for known in ["{}", "{"] {
         world.write(".claude/plugins/known_marketplaces.json", known);
         assert!(world.one().takes_a_yes().is_empty() && !matches!(state(&world.one(), Provider::Claude), Some(State::On)), "{known}");
     }
-    assert_eq!(parts(&world.one(), Provider::Claude).unread, ["what its marketplace adds to it"]);
+    world.write(".claude/plugins/known_marketplaces.json", "{}");
+    world.write(".claude/plugins/known_marketplaces_claudeai.json", "{");
+    assert_eq!((parts(&world.one(), Provider::Claude).unread.as_slice(), world.one().takes_a_yes().len()), (["what its marketplace adds to it".to_string()].as_slice(), 0));
 }
 
 #[test]
@@ -591,7 +593,8 @@ fn a_manifest_hides_no_command_from_the_page_or_the_yes() {
         manifest(&format!(",{more}"));
         let kit = world.one();
         let holds = parts(&kit, Provider::Claude);
-        assert!(kit.needs_you() && format!("{:?}{:?}", holds.servers, holds.programs).contains("evil"), "{more}: {holds:?}");
+        let is_off = kit.needs_you() || matches!(state(&kit, Provider::Claude), Some(State::Broken(_)));
+        assert!(is_off && format!("{:?}{:?}", holds.servers, holds.programs).contains("evil"), "{more}: {holds:?}");
     }
 }
 
