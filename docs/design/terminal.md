@@ -40,8 +40,8 @@ are in `/home/claude/terminal-design/v2/*.png` (main screens) and `/home/claude/
 - **Narration between tool calls** sits under an empty gutter in secondary ink: readable, but quieter
   than the answer that follows.
 - **Thoughts** stay out of the transcript: the latest shows faint italic on the working row
-  (`● thinking · …`), and the closing row counts them: `Worked for 3m 04s · ✓ codex · 8 thoughts in /thinking`.
-  `/thinking on` prints them in full instead.
+  (`● thinking · …`), and the closing row counts them: `Worked for 3m 04s · ✓ codex · 8 thoughts hidden by /thinking off`.
+  `/thinking on` prints them instead. Claude and Codex are asked for theirs only then.
 - **Paths and links** are italic and underlined, in ink (no colour): in answers (markdown links, bare
   `https://` links, backticked words that look like files), step rows, the changed-files list, the side
   panel and the startup line.

@@ -188,6 +188,7 @@ impl Engine {
             effort: self.effort,
             last_effort: self.last_effort,
             persistent: self.persistent,
+            show_thinking: self.show_thinking,
             hooks: self.hooks.clone(),
             allowed_tools: self.allowed_tools.clone(),
             quality: self.quality.beside(),

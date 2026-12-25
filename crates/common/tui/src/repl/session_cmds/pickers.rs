@@ -191,13 +191,13 @@ pub(in crate::repl) fn grilling_picker(now: Grilling, lk: &Look) -> Picker {
     }
 }
 
-/// `/thinking`: whether the model's whole reasoning is printed.
+/// `/thinking`: whether the model's reasoning is asked for and printed.
 pub(in crate::repl) fn thinking_picker(on: bool, lk: &Look) -> Picker {
     Picker {
         title: "thinking".into(),
         right: "/thinking".into(),
-        choices: on_off("thinking", on, "print the model's whole reasoning".into(), "its latest line on the working row, one trace line after"),
-        detail: vec![lk.faint("Kept for the next session.")],
+        choices: on_off("thinking", on, "show the model's reasoning as it works".into(), "at most its latest line; answers can start sooner"),
+        detail: vec![lk.faint("Claude and Codex send a summary of it."), lk.faint("Kept for the next session.")],
         enter: "use".into(),
         esc: "keep".into(),
         printed_keys: keys(&[("/thinking on", "show"), ("/thinking off", "fold")]),

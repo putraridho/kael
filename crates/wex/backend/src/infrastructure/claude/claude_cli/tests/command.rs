@@ -42,6 +42,29 @@ fn partial_messages_are_requested_only_when_streaming() {
     assert!(streamed.iter().any(|a| a == "--include-partial-messages"), "{streamed:?}");
 }
 
+/// The `--settings` value of a run in `mode`, if it has one.
+fn settings_in(b: &ClaudeBackend, mode: kael_approval::domain::mode::Mode) -> Option<Value> {
+    let a = args(&b.command(&TurnRequest { mode, ..req(None) }));
+    assert!(a.iter().filter(|x| *x == "--settings").count() <= 1, "Claude Code keeps only the last one: {a:?}");
+    a.iter().position(|x| x == "--settings").map(|at| serde_json::from_str(&a[at + 1]).unwrap())
+}
+
+#[test]
+fn claude_is_asked_for_its_thinking_only_while_the_person_reads_it() {
+    use kael_approval::domain::mode::Mode;
+    let mut b = backend();
+    b.set_show_thinking(true);
+    assert_eq!(settings_in(&b, Mode::Edit), Some(json!({"showThinkingSummaries": true})));
+    let plan = settings_in(&b, Mode::Plan).unwrap();
+    assert_eq!((&plan["showThinkingSummaries"], &plan["useAutoModeDuringPlan"]), (&json!(true), &json!(false)), "both in the one value: {plan}");
+    b.set_show_thinking(false);
+    assert_eq!(settings_in(&b, Mode::Edit), None);
+    assert!(settings_in(&b, Mode::Plan).unwrap().get("showThinkingSummaries").is_none());
+    let mut other = ClaudeBackend { provider: ProviderId::DeepSeek, ..backend() };
+    other.set_show_thinking(true);
+    assert_eq!(settings_in(&other, Mode::Edit), None, "another API may refuse the field");
+}
+
 #[test]
 fn command_matches_the_old_inline_invocation() {
     assert_eq!(

@@ -192,6 +192,11 @@ pub trait Backend: Send + Sync {
         false
     }
 
+    /// Whether the person reads the model's reasoning (`/thinking`): a CLI that leaves it out
+    /// unless asked is asked for it, or no longer asked. Not called before the person chose, nor for
+    /// a worker or an editor's turn: those keep what the CLI does by itself.
+    fn set_show_thinking(&mut self, _on: bool) {}
+
     /// Ask this CLI for partial assistant text, when it can give it. A backend with no
     /// partial stream ignores it; the answer still arrives whole.
     fn set_streaming(&mut self, _on: bool) {}

@@ -226,6 +226,11 @@ impl Engine {
         self.persistent = Some(on);
     }
 
+    /// Whether the models are asked for their reasoning (`/thinking`). From the next turn on.
+    pub fn set_show_thinking(&mut self, on: bool) {
+        self.show_thinking = Some(on);
+    }
+
     /// The prefix the last answering provider has cached, for `/cache` and the footer.
     pub fn warm_cache(&self) -> Option<WarmCache> {
         self.routing.warm.clone()

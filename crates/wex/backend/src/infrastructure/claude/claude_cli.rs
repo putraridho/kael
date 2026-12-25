@@ -96,6 +96,8 @@ pub struct ClaudeBackend {
     questions: bool,
     /// Ask for partial assistant text (`--include-partial-messages`), for the live screen.
     streaming: bool,
+    /// Ask for a summary of the model's thinking (see [`command::settings_arg`]).
+    show_thinking: bool,
     /// The effort of later turns. Claude itself takes it as `--effort`; the other providers
     /// that run through this CLI get a thinking budget in the environment instead.
     effort: Option<crate::Effort>,
@@ -125,6 +127,7 @@ impl ClaudeBackend {
             steering: false,
             questions: false,
             streaming: false,
+            show_thinking: false,
             effort: None,
             outbound: std::sync::Mutex::new(Vec::new()),
         }
@@ -258,6 +261,11 @@ impl Backend for ClaudeBackend {
 
     fn set_streaming(&mut self, on: bool) {
         self.streaming = on;
+    }
+
+    /// Only Claude itself: the APIs others put behind this CLI may refuse the field it sends.
+    fn set_show_thinking(&mut self, on: bool) {
+        self.show_thinking = on && self.provider == ProviderId::Claude;
     }
 
     fn parse_line(&self, line: &str) -> Vec<Event> {

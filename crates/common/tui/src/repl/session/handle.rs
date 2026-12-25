@@ -66,8 +66,10 @@ impl Repl {
             }
             Command::SetThinking(on) => {
                 self.console.set_show_thinking(on);
+                self.engine.set_show_thinking(on);
                 self.remember_flag(crate::app::preferences::Flag::Thinking, on, "thinking");
-                self.console.out(&format!("  thinking: {}", on_off(on)));
+                let then = if on && self.engine.is_beside() { format!("   {}", style.dim("(Claude and Codex send theirs from your next message on)")) } else { String::new() };
+                self.console.out(&format!("  thinking: {}{then}", on_off(on)));
             }
             Command::ShowThinking => self.show_thinking(),
             Command::Panel(name) => self.panel(name),

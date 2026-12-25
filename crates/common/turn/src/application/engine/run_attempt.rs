@@ -122,6 +122,9 @@ impl Engine {
         if let Some(on) = self.persistent {
             backend.set_persistent(on);
         }
+        if let Some(on) = self.show_thinking {
+            backend.set_show_thinking(on);
+        }
         backend.set_streaming(self.stream_text);
         if let Some(mcp) = chosen.mcp.as_ref().filter(|_| backend.capabilities().mcp.is_supported()) {
             match (self.write_mcp)(mcp) {

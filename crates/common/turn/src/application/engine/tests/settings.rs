@@ -225,9 +225,11 @@ async fn what_was_changed_and_changed_back_is_as_the_person_left_it() {
     beside.set_pin(Pin::Provider(Codex));
     beside.set_effort(EffortSetting::Fixed(Effort::Low));
     beside.set_orchestrate(!r.engine.orchestrate());
+    beside.set_show_thinking(true);
     to.send_replace(beside.settings());
     r.engine.take_news();
     assert_eq!((r.engine.mode(), r.engine.pin().clone()), (Mode::Auto, Pin::Provider(Codex)));
+    assert_eq!(r.engine.show_thinking, Some(true), "/thinking during a turn counts for the next one");
     beside.set_mode(base.mode);
     beside.set_pin(base.pin.clone());
     beside.set_effort(base.effort);

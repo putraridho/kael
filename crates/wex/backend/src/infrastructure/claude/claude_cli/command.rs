@@ -69,7 +69,7 @@ impl ClaudeBackend {
             cmd.args(["--effort", effort.name()]);
         }
         let planning = req.mode == Mode::Plan;
-        if let Some(settings) = settings_arg(planning, &project.switched_off) {
+        if let Some(settings) = settings_arg(planning, &project.switched_off, self.show_thinking) {
             cmd.args(["--settings", &settings]);
         }
         if self.asks_host(req.mode) || self.steering || sends_image_blocks(self.provider, req) {
@@ -110,13 +110,25 @@ impl ClaudeBackend {
 /// 2.1.357 (2026-12-24): a switched-off name stays off even when the project's own settings
 /// enable it, the person's server of that name still runs, and so does one of that name from
 /// `--mcp-config`, with the sign-in saved for it.
-pub(super) fn settings_arg(planning: bool, switched_off: &[String]) -> Option<String> {
-    if switched_off.is_empty() {
+///
+/// `show_thinking` asks for a summary of the thinking, which newer models leave out otherwise.
+/// It costs nothing more and keeps the prompt cache, but the answer starts later, so it is sent
+/// only for a person who reads it. VERIFIED (2026-12-25, a local stand-in for the API): with it,
+/// `-p` asks for the summary in 2.1.339 to 2.1.358 and does not in 2.1.150 to 2.1.337, of which
+/// 2.1.332 to 2.1.337 then leave out Claude's progress notes too. The hidden `--thinking-display`
+/// flag works in all of those, but a `claude` that does not know a flag stops there.
+pub(super) fn settings_arg(planning: bool, switched_off: &[String], show_thinking: bool) -> Option<String> {
+    if switched_off.is_empty() && !show_thinking {
         return planning.then(|| PLAN_SETTINGS.to_string());
     }
     let base = if planning { PLAN_SETTINGS } else { "{}" };
     let mut settings: serde_json::Value = serde_json::from_str(base).unwrap_or_default();
-    settings["disabledMcpjsonServers"] = switched_off.into();
+    if !switched_off.is_empty() {
+        settings["disabledMcpjsonServers"] = switched_off.into();
+    }
+    if show_thinking {
+        settings["showThinkingSummaries"] = true.into();
+    }
     Some(settings.to_string())
 }
 

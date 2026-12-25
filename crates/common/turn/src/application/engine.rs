@@ -230,6 +230,9 @@ pub struct Engine {
     /// `/persistent`: Codex's persistent mode for this session, or `None` to keep what the
     /// backend starts with (`CODEX_PERSISTENT`).
     persistent: Option<bool>,
+    /// `/thinking`: whether the models are asked for their reasoning; `None` until someone chooses
+    /// (never where the front end has no such setting), which leaves it to each CLI.
+    show_thinking: Option<bool>,
     /// Shell commands run on tool calls and turn events ([`kael_approval::application::extension_hooks`]).
     hooks: Arc<Hooks>,
     /// `CODE_ALLOWED_TOOLS`, split into rules: what a turn may do without asking, on every CLI.

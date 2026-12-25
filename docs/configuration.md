@@ -215,7 +215,7 @@ shell; a line in the file alone has no effect.
 | `KAEL_VIM` | `1` for vim keys in the input box (Esc enters normal mode for h j k l; i, a or o to type again; while a turn is running, Esc still stops the turn). |
 | `KAEL_INLINE` | `1` keeps the conversation in the terminal's scrollback with no side panel (easier for screen readers). |
 | `KAEL_CLASSIC_UI` | Set to anything to use the plain line-by-line interface instead of the full screen. MCP forms can't be answered there. |
-| `KAEL_SHOW_THINKING` | `1` prints the model's whole reasoning at start. `/thinking` changes it in a session. |
+| `KAEL_SHOW_THINKING` | `1` shows the model's reasoning at start. `/thinking` changes it in a session. Claude (2.1.339 or newer) and Codex send a summary of it, and only while this is on. Your own `model_reasoning_summary` in Codex's config still decides for Codex. |
 | `KAEL_SHOW_NARRATION` | `1` prints what the model says between tool calls into the scrollback. |
 | `KAEL_CODE_GUTTER` | `1` adds the speaker column beside an answer printed outside the interactive screen (pipes, `-p`). Off so plain output stays flush left. |
 | `KAEL_TOOL_ROWS` | `all` prints every tool call as it comes, with its result and an edit's diff, instead of one row per run. |

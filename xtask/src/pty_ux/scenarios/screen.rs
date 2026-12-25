@@ -10,6 +10,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(full_screen_draws_header_chat_and_box_and_leaves_the_terminal_clean),
     scenario!(a_streamed_answer_is_drawn_before_the_turn_ends),
     scenario!(thinking_shows_the_whole_reasoning_when_turned_on_and_the_choice_is_kept),
+    scenario!(claude_and_codex_are_asked_for_their_reasoning_only_while_thinking_is_on),
     scenario!(the_status_line_is_one_row_on_a_narrow_terminal_whatever_columns_says),
     scenario!(the_status_line_follows_a_resize_in_the_middle_of_a_turn),
     scenario!(a_slow_provider_probe_is_retried_in_the_background_applied_after_the_turn_and_reported_then),
@@ -145,6 +146,40 @@ fn thinking_shows_the_whole_reasoning_when_turned_on_and_the_choice_is_kept(w: &
     prompt_ready(&mut p, 15)?;
     p.send("/thinking\r")?;
     p.expect("▸ off", 10, "the saved choice marked in the thinking picker")?;
+    quit_with_ctrl_d(&mut p)
+}
+
+fn claude_and_codex_are_asked_for_their_reasoning_only_while_thinking_is_on(w: &World) -> R {
+    w.add_codex()?;
+    let claude_asked = || -> R<bool> { Ok(cli_args(w)?.iter().any(|a| a.contains("\"showThinkingSummaries\":true"))) };
+    let codex_asked = |wanted: &str| -> R {
+        let args = read(&path_in(&w.pids, "codex-args.txt"))?;
+        if !args.lines().any(|l| l == format!("summary {wanted}")) {
+            fail!("codex should be asked for the summary {wanted:?}:\n{args}");
+        }
+        Ok(())
+    };
+    let mut p = Pty::new(w, &[&w.repo], "thinking-asked")?;
+    prompt_ready(&mut p, 15)?;
+    p.send("/thinking off\r")?;
+    p.expect("thinking: off", 10, "the setting off")?;
+    ask_for(&mut p, "use claude, realistic please", "Fixed: an empty input", 20)?;
+    p.expect("thought hidden by /thinking off", 10, "the closing row says why the thought is not there")?;
+    if claude_asked()? {
+        fail!("with /thinking off claude is not asked for its thinking: {:?}", cli_args(w)?);
+    }
+    ask_for(&mut p, "use codex to explain the parser", "FAKE CODEX ANSWER", 20)?;
+    codex_asked("none")?;
+    p.send("/thinking on\r")?;
+    p.expect("thinking: on", 10, "the setting on")?;
+    p.send("use codex to explain the lexer\r")?;
+    p.expect("An empty input has no first token.", 20, "codex's reasoning")?;
+    wait_prompt(&mut p, 20, "the next prompt")?;
+    codex_asked("auto")?;
+    ask_for(&mut p, "use claude to explain the printer", ANSWER, 20)?;
+    if !claude_asked()? {
+        fail!("with /thinking on claude is asked for its thinking: {:?}", cli_args(w)?);
+    }
     quit_with_ctrl_d(&mut p)
 }
 

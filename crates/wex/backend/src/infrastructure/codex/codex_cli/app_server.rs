@@ -3,7 +3,8 @@
 //! MCP tool approval; the app server instead asks its client and waits, so jev passes each
 //! question to its approver and writes the answer back (see `approvals`).
 //!
-//! One turn: `initialize`, the `initialized` notification, `thread/start` (or `thread/resume`
+//! One turn: `initialize`, the `initialized` notification, `config/read` when `/thinking` has a
+//! say (see [`summary_for`]), `thread/start` (or `thread/resume`
 //! with the saved thread id), then `turn/start`. The server streams `item/*` notifications and
 //! sends its questions as requests until `turn/completed`; stdin then closes and it exits.
 //! Protocol: `codex app-server generate-json-schema` (checked against codex 0.177.1: its
@@ -27,6 +28,7 @@ mod user_input;
 const INITIALIZE: u64 = 1;
 const THREAD: u64 = 2;
 const TURN: u64 = 3;
+const CONFIG: u64 = 4;
 /// The first id a `turn/steer` (a message typed during the turn) may use; each one takes the
 /// next id, below [`FIRST_LOOKUP_ID`].
 pub(super) const FIRST_STEER_ID: u64 = 500;
@@ -49,6 +51,22 @@ pub fn initialize_request() -> String {
     let version = env!("CARGO_PKG_VERSION");
     request(INITIALIZE, "initialize", json!({"clientInfo": {"name": "kael", "title": "Kael", "version": version}}))
 }
+
+/// The `summary` of `turn/start`, and whether it is Kael's own: the person's
+/// `model_reasoning_summary` when they set one, else a summary only when `/thinking` shows it. Off
+/// says so too, since a thread keeps the summary it was once asked for. `None`, so Codex decides,
+/// when it could not say what the person set. VERIFIED against codex 0.180.0 (2026-12-25, a local
+/// stand-in for the API): the models it lists default to `none` (one it does not know, to `auto`),
+/// `auto` returns text, and a resumed thread goes on with `auto`. `config/read` leaves out a
+/// project's config that is trusted for this thread only.
+fn summary_for(show: bool, config_read: &Value) -> Option<(String, bool)> {
+    let config = config_read["result"]["config"].as_object()?;
+    let own = config.get("model_reasoning_summary").and_then(Value::as_str);
+    Some((own.unwrap_or(if show { "auto" } else { "none" }).to_string(), own.is_none()))
+}
+
+/// What the person is told when the account may not have reasoning summaries.
+const SUMMARY_REFUSED: &str = "This OpenAI account gets no reasoning summaries. /thinking off stops asking.";
 
 impl CodexBackend {
     /// Forget the previous turn and open this one.
@@ -77,8 +95,11 @@ impl CodexBackend {
         if id >= FIRST_STEER_ID {
             return self.steer_response(id, message);
         }
-        if !(INITIALIZE..=TURN).contains(&id) {
+        if !(INITIALIZE..=CONFIG).contains(&id) {
             return vec![];
+        }
+        if id == CONFIG {
+            return self.config_read(message);
         }
         if let Some(error) = message.get("error") {
             let text = error["message"].as_str().filter(|m| !m.trim().is_empty()).unwrap_or("request failed");
@@ -89,9 +110,13 @@ impl CodexBackend {
         let Some(req) = state.request.clone() else { return vec![] };
         match id {
             INITIALIZE => {
-                let (method, params) = self.thread_request(&req);
                 state.outbound.push(line(json!({"method": "initialized"})));
-                state.outbound.push(request(THREAD, method, params));
+                state.outbound.push(if self.show_thinking.is_some() {
+                    let cwd = crate::infrastructure::mcp_project_servers::real_dir(&req.dir);
+                    request(CONFIG, "config/read", json!({"cwd": cwd}))
+                } else {
+                    self.open_thread(&req)
+                });
             }
             THREAD => {
                 let Some(thread) = result["thread"]["id"].as_str() else {
@@ -104,11 +129,28 @@ impl CodexBackend {
                     before_codex_writes(&SystemHost, &self.writable_folders(&req, &result["sandbox"]));
                 }
                 state.thread_id = Some(thread.to_string());
-                state.outbound.push(request(TURN, "turn/start", json!({"threadId": thread, "input": turn_input(&req)})));
+                let turn = turn_request(thread, &turn_input(&req), state.summary.as_deref());
+                state.outbound.push(turn);
             }
             _ => state.turn_id = result["turn"]["id"].as_str().map(String::from),
         }
         vec![]
+    }
+
+    /// The answer to `config/read`, also a refusal: the thread opens either way.
+    fn config_read(&self, message: &Value) -> Vec<Event> {
+        let mut state = self.state();
+        let Some(req) = state.request.clone() else { return vec![] };
+        if let Some((summary, kaels)) = self.show_thinking.and_then(|show| summary_for(show, message)) {
+            (state.summary, state.summary_is_kaels) = (Some(summary), kaels);
+        }
+        state.outbound.push(self.open_thread(&req));
+        vec![]
+    }
+
+    fn open_thread(&self, req: &TurnRequest) -> String {
+        let (method, params) = self.thread_request(req);
+        request(THREAD, method, params)
     }
 
     /// A spawned agent's name, once seen as a `collabAgentToolCall`'s `receiverThreadIds`, is
@@ -244,9 +286,28 @@ impl CodexBackend {
             }
             status => {
                 let message = failure.unwrap_or_else(|| format!("codex turn {}", status.unwrap_or("ended")));
+                if self.again_without_summary(&message) {
+                    return vec![Event::Hint(SUMMARY_REFUSED.into())];
+                }
                 vec![Event::Failed { message }]
             }
         }
+    }
+
+    /// Start the turn once more with no reasoning summary, when it failed because Kael asked for
+    /// one: an OpenAI API organization that is not verified may be refused them, with "Your
+    /// organization must be verified to generate reasoning summaries". That is refused before the
+    /// model runs, and the thread keeps the prompt, so it is not sent again (VERIFIED against codex
+    /// 0.180.0). A summary the person's own settings ask for fails as it does in Codex itself.
+    fn again_without_summary(&self, failure: &str) -> bool {
+        let mut state = self.state();
+        if !state.summary_is_kaels || state.summary.as_deref() == Some("none") || !failure.to_ascii_lowercase().contains("verified to generate reasoning summar") {
+            return false;
+        }
+        let Some(thread) = state.thread_id.clone() else { return false };
+        (state.summary, state.last_error, state.turn_id) = (Some("none".into()), None, None);
+        state.outbound.push(turn_request(&thread, &json!([]), Some("none")));
+        true
     }
 
     /// The turn's consumption from the last `thread/tokenUsage/updated`, as `codex exec`
@@ -303,6 +364,14 @@ impl CodexBackend {
         }
         exec
     }
+}
+
+fn turn_request(thread: &str, input: &Value, summary: Option<&str>) -> String {
+    let mut params = json!({"threadId": thread, "input": input});
+    if let Some(summary) = summary {
+        params["summary"] = json!(summary);
+    }
+    request(TURN, "turn/start", params)
 }
 
 /// The prompt, with every image attached by path: the protocol takes a path as JSON, so even

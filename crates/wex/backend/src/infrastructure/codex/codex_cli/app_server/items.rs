@@ -11,7 +11,7 @@ pub(super) fn exec_item(item: &Value) -> Value {
     let status = status(item);
     match item["type"].as_str() {
         Some("agentMessage") => json!({"type": "agent_message", "text": item["text"]}),
-        Some("reasoning") => json!({"type": "reasoning", "text": reasoning_text(item)}),
+        Some("reasoning") => json!({"type": "reasoning", "thoughts": thoughts(item)}),
         Some("commandExecution") => json!({
             "type": "command_execution",
             "command": item["command"],
@@ -111,11 +111,12 @@ fn status(item: &Value) -> &'static str {
     }
 }
 
-/// The reasoning summary, or the raw reasoning when there is no summary.
-fn reasoning_text(item: &Value) -> String {
-    let joined = |key: &str| item[key].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join("\n");
-    let summary = joined("summary");
-    if summary.trim().is_empty() { joined("content") } else { summary }
+/// The parts of the reasoning summary, each a thought under a title of its own, or of the raw
+/// reasoning when there is no summary.
+fn thoughts(item: &Value) -> Vec<&str> {
+    let parts = |key: &str| item[key].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::trim).filter(|t| !t.is_empty()).collect::<Vec<_>>();
+    let summary = parts("summary");
+    if summary.is_empty() { parts("content") } else { summary }
 }
 
 /// The text parts of a tool's result.
