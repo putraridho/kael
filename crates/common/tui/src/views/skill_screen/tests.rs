@@ -418,3 +418,19 @@ fn every_page_fits_any_screen() {
         assert!(rig.shown_at(60, 14).lines().last().unwrap().contains("[esc]"), "the keys stay: {}", rig.shown_at(60, 14));
     }
 }
+
+#[test]
+fn what_plugins_bring_stands_under_the_plugins_name() {
+    let of = |plugin: &str, name: &str| SkillItem { from_extension: true, plugin: Some(plugin.into()), from: format!("from {plugin}"), ..item(&format!("{plugin}:{name}"), "Look: !`git status`") };
+    let rig = open(Fake { shelf: Mutex::new(vec![item("db", "x"), of("kit", "go"), of("kit", "stop"), of("team", "go")]), ..Default::default() }, Door::Home(String::new()));
+    let text = rig.shown_at(80, 30);
+    let at = |what: &str| text.find(what).unwrap_or_else(|| panic!("no {what:?} in\n{text}"));
+    assert!(at("YOURS") < at("db") && at("db") < at("FROM THE PLUGIN KIT") && at("FROM THE PLUGIN KIT") < at("  stop") && at("  stop") < at("FROM THE PLUGIN TEAM"), "{text}");
+    assert!(!text.contains("  kit:go"), "{text}");
+    for height in 1..30 {
+        rig.shown_at(80, height);
+    }
+    let page = open(Fake { shelf: Mutex::new(vec![of("kit", "go")]), ..Default::default() }, Door::Skill("kit:go".into()));
+    let text = page.shown_at(80, 30);
+    assert!(text.contains("you can type /kit:go") && text.contains("(run `git status` first") && !text.contains("Delete") && !text.contains("Edit"), "{text}");
+}

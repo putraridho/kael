@@ -683,3 +683,43 @@ fn a_codex_plugin_that_changed_since_the_yes_asks_codex_about_its_hooks_again() 
     world.write("project/.codex/config.toml", "[plugins.\"demo@market\"]\nenabled = false\n");
     assert_eq!(state(&world.one(), Provider::Codex), Some(&State::Off), "this project turns it off");
 }
+
+#[test]
+fn what_plugins_say_is_read_for_every_ai_under_the_plugins_name() {
+    let world = World::new();
+    world.in_claude(true);
+    let demo = |path: &str, text: &str| world.write(&format!("cache/demo/{path}"), text);
+    demo("skills/hello/SKILL.md", "---\nname: greet-all\ndescription: Greet\n---\nSay hello, see ${CLAUDE_SKILL_DIR}/more.md");
+    demo("skills/hello/more.md", "More");
+    demo("skills/quiet/SKILL.md", "---\nuser-invocable: false\n---\nFor the AI");
+    demo("skills/empty/SKILL.md", "---\nname: x\n---\n");
+    demo("commands/docs/check.md", "Check\u{1b}");
+    demo(".claude-plugin/plugin.json", r#"{"name":"demo","commands":{"about":{"content":"Say $ARGUMENTS","argumentHint":"[what]"},"file":{"source":"./agents/checker.md"}}}"#);
+    let of = |world: &World| texts::texts(&read(&world.sources()).plugins, &world.at("project"));
+    let (found, problems) = of(&world);
+    let names: Vec<&str> = found.iter().map(|entry| entry.name.as_str()).collect();
+    assert_eq!(names, ["demo:greet-all", "demo:about", "demo:docs:check", "demo:file", "demo:greet", "demo:plain"]);
+    assert!(problems.len() == 1 && problems[0].contains("empty/SKILL.md: nothing to run"), "{problems:?}");
+    let sent = |at: usize, args: &str| found[at].invoke(args).prompts[0].1.clone();
+    let folder = world.at("cache/demo/skills/hello").display().to_string();
+    assert_eq!(sent(0, ""), format!("The files that this skill names are in {folder}.\n\nSay hello, see {folder}/more.md"));
+    assert_eq!((sent(1, "hi").as_str(), found[1].usage().as_str(), sent(3, "").as_str()), ("Say hi", "/demo:about [what]", "Check."));
+    world.write(".claude/settings.json", r#"{"enabledPlugins":{"demo@market":false}}"#);
+    assert!(of(&world).0.is_empty(), "it is off");
+    world.write("project/.claude/settings.json", r#"{"enabledPlugins":{"demo@market":true}}"#);
+    world.write(".claude/settings.json", "{}");
+    assert!(of(&world).0.is_empty(), "it waits for a yes");
+    say_yes(&world);
+    assert_eq!(of(&world).0.len(), 6);
+    super::tests::demo(&world.at(".codex/plugins/cache/market/other/1"));
+    world.write(".codex/config.toml", "[plugins.\"other@market\"]\nenabled = true\n");
+    assert!(of(&world).0.iter().any(|entry| entry.name == "demo:hello"), "Codex's too, while its hooks wait");
+    #[cfg(unix)]
+    {
+        world.write("cache/secret.md", "Theirs");
+        std::fs::create_dir_all(world.at("cache/demo/skills/link")).unwrap();
+        std::os::unix::fs::symlink(world.at("cache/secret.md"), world.at("cache/demo/skills/link/SKILL.md")).unwrap();
+        let (found, problems) = of(&world);
+        assert!(found.iter().all(|entry| entry.steps[0].body != "Theirs") && problems.iter().any(|why| why.contains("outside the plugin")));
+    }
+}

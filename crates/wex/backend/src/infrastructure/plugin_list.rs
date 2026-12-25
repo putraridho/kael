@@ -13,12 +13,14 @@ mod parts;
 mod read;
 #[cfg(test)]
 mod tests;
+mod texts;
 mod yes;
 
-pub use parts::{Hook, Other, Parts, Program, Server};
+pub use parts::{Hook, Other, Parts, Program, Server, TextFile};
 pub(in crate::infrastructure) use asked::in_skills;
 pub use asked::Sources;
 pub use read::{read, Read};
+pub use texts::library;
 pub use yes::{keep, take_back, For, Yes, Yeses};
 
 /// How a plugin stands with a provider.

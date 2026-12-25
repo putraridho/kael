@@ -20,6 +20,7 @@ use crate::domain::extension_frontmatter as frontmatter;
 use crate::domain::extension_frontmatter::Meta;
 use crate::application::extensions::Places;
 use crate::domain::mode::Mode;
+use crate::domain::plugin_text::{self, Folders};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -54,6 +55,8 @@ pub enum Origin {
     Project,
     User,
     Extension(String),
+    /// A plugin of Claude Code's, Codex's, Antigravity's or Grok's.
+    Plugin(String),
 }
 
 impl std::fmt::Display for Origin {
@@ -62,6 +65,7 @@ impl std::fmt::Display for Origin {
             Origin::Project => f.write_str("project"),
             Origin::User => f.write_str("user"),
             Origin::Extension(name) => write!(f, "extension {name}"),
+            Origin::Plugin(name) => write!(f, "plugin {name}"),
         }
     }
 }
@@ -82,6 +86,18 @@ pub struct Entry {
     pub steps: Vec<Step>,
     /// The file it was read from.
     pub path: PathBuf,
+    /// For one of a plugin: how its text is filled in.
+    pub fills: Option<Fills>,
+}
+
+/// What a plugin's text is filled in with besides what was typed: see [`plugin_text`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Fills {
+    /// What the text calls the arguments, in their order.
+    pub names: Vec<String>,
+    pub folders: Folders,
+    /// There are more files next to the skill's own, which the AI is told of.
+    pub has_files: bool,
 }
 
 /// What running an entry asks of the session.
@@ -126,8 +142,20 @@ pub fn expand(body: &str, args: &str) -> String {
 impl Entry {
     pub fn invoke(&self, args: &str) -> Invocation {
         let label = if args.trim().is_empty() { format!("/{}", self.name) } else { format!("/{} {}", self.name, args.trim()) };
-        let prompts = self.steps.iter().map(|s| (s.title.clone(), expand(&s.body, args))).collect();
+        let text = |body: &str| match &self.fills {
+            None => expand(body, args),
+            Some(Fills { names, folders, has_files }) => {
+                let text = plugin_text::filled_in(body, args, names, folders);
+                if *has_files { format!("The files that this skill names are in {}.\n\n{text}", folders.skill) } else { text }
+            }
+        };
+        let prompts = self.steps.iter().map(|s| (s.title.clone(), text(&s.body))).collect();
         Invocation { label, mode: self.meta.mode, prompts }
+    }
+
+    /// Whether `/skill` has it: a skill, or anything that a plugin brings.
+    pub fn is_in_skills(&self) -> bool {
+        self.kind == Kind::Skill || matches!(self.origin, Origin::Plugin(_))
     }
 
     /// `/name [hint]`, the way a listing shows it.
@@ -211,6 +239,16 @@ pub const LONGEST_NAME: usize = 40;
 /// A name that can be typed after a slash: lowercase letters, digits, `-` and `_`.
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= LONGEST_NAME && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+}
+
+/// [`valid_name`], or that of a plugin's skill or command: `<plugin>:<name>`.
+fn can_be_called(name: &str) -> bool {
+    valid_name(name) || is_of_a_plugin(name) && name.len() <= 200 && !name.contains(|c: char| c.is_whitespace() || c.is_control() || c == '/')
+}
+
+/// Whether `name` is one that only a plugin's skill or command can have.
+pub fn is_of_a_plugin(name: &str) -> bool {
+    name.split_once(':').is_some_and(|(plugin, rest)| !plugin.is_empty() && !rest.is_empty())
 }
 
 /// `rel` joined onto `skill_dir`, staying inside it: rejects absolute paths, `..` and the
@@ -300,6 +338,9 @@ pub fn remove_skill(places: &Places, entry: &Entry) -> Result<PathBuf, String> {
     if let Origin::Extension(ext) = &entry.origin {
         return Err(format!("/{} comes with the extension {ext}: turn it off instead", entry.name));
     }
+    if let Origin::Plugin(plugin) = &entry.origin {
+        return Err(format!("/{} comes with the plugin {plugin}: turn it off instead", entry.name));
+    }
     let folder = entry.path.parent().ok_or_else(|| format!("{} has no folder", entry.path.display()))?;
     let inside_a_root = roots(places, Kind::Skill).iter().any(|root| root.origin == entry.origin && folder.parent() == Some(root.dir.as_path()));
     if !inside_a_root {
@@ -316,14 +357,14 @@ const DISABLED_FILE: &str = "skills-disabled";
 pub fn disabled_skills(places: &Places) -> std::collections::BTreeSet<String> {
     let Some(user) = &places.user else { return Default::default() };
     std::fs::read_to_string(user.join(DISABLED_FILE))
-        .map(|text| text.lines().map(str::trim).filter(|l| valid_name(l)).map(String::from).collect())
+        .map(|text| text.lines().map(str::trim).filter(|l| can_be_called(l)).map(String::from).collect())
         .unwrap_or_default()
 }
 
 /// Turn a skill on or off for every project: an off skill is left out of
 /// [`Library::entries`] (it is in [`Library::disabled`]), so no session can call it.
 pub fn set_skill_enabled(places: &Places, name: &str, on: bool) -> Result<(), String> {
-    if !valid_name(name) {
+    if !can_be_called(name) {
         return Err(format!("`{name}` is not a skill name"));
     }
     let user = places.user.as_ref().ok_or("there is no config folder to remember it in")?;
@@ -422,11 +463,31 @@ impl Library {
                 }
             }
         }
-        let off = disabled_skills(places);
-        let (disabled, entries) = std::mem::take(&mut lib.entries).into_iter().partition(|e| e.kind == Kind::Skill && off.contains(&e.name));
-        lib.entries = entries;
-        lib.disabled = disabled;
+        lib.set_off_aside(&disabled_skills(places));
         lib
+    }
+
+    fn set_off_aside(&mut self, off: &std::collections::BTreeSet<String>) {
+        let (disabled, entries): (Vec<_>, Vec<_>) = std::mem::take(&mut self.entries).into_iter().partition(|e| e.is_in_skills() && off.contains(&e.name));
+        self.entries = entries;
+        self.disabled.extend(disabled);
+    }
+
+    /// With what the plugins bring: the first of a name counts, and none can have a name of the
+    /// person's own.
+    pub fn with_plugins(mut self, places: &Places, found: Vec<Entry>) -> Self {
+        for entry in found.into_iter().filter(|entry| is_of_a_plugin(&entry.name) && can_be_called(&entry.name)) {
+            if self.find(&entry.name).is_none() {
+                self.entries.push(entry);
+            }
+        }
+        self.set_off_aside(&disabled_skills(places));
+        self
+    }
+
+    /// What `/skill` has.
+    pub fn skills(&self) -> impl Iterator<Item = &Entry> {
+        self.entries.iter().filter(|entry| entry.is_in_skills())
     }
 
     fn load(&mut self, kind: Kind, origin: &Origin, name: &str, path: &Path, builtin: &[&str]) {
@@ -442,13 +503,13 @@ impl Library {
             return;
         } else {
             match read_steps(kind, name, path) {
-                Ok((meta, steps)) => return self.entries.push(Entry { name: name.to_string(), kind, origin: origin.clone(), meta, steps, path: path.to_path_buf() }),
+                Ok((meta, steps)) => return self.entries.push(Entry { name: name.to_string(), kind, origin: origin.clone(), meta, steps, path: path.to_path_buf(), fills: None }),
                 Err(why) => why,
             }
         };
         self.problems.push(format!("{shown}: {why}"));
         if kind == Kind::Skill && path.is_file() {
-            self.broken.push((Entry { name: name.to_string(), kind, origin: origin.clone(), meta: Meta::default(), steps: Vec::new(), path: path.to_path_buf() }, why));
+            self.broken.push((Entry { name: name.to_string(), kind, origin: origin.clone(), meta: Meta::default(), steps: Vec::new(), path: path.to_path_buf(), fills: None }, why));
         }
     }
 

@@ -6,6 +6,7 @@ use std::sync::{mpsc, Mutex, PoisonError};
 
 use kael_approval::application::extension_library::{self as library, Entry, Kind, Library, Origin, SkillTarget};
 use kael_approval::application::extensions::Places;
+use kael_backend::infrastructure::plugin_list;
 use kael_backend::infrastructure::skills_registry::{self as registry, Skill, SkillFile};
 
 use crate::views::skill_screen::{Answer, SkillHost, SkillItem};
@@ -23,7 +24,7 @@ pub(super) struct Skills {
 
 impl Skills {
     fn library(&self) -> Library {
-        Library::discover(&self.places, &crate::render::taken_names())
+        plugin_list::library(&self.places.project, self.home.as_deref().map(Path::new), &crate::render::taken_names())
     }
 
     /// `path` as the person would write it: from the project, or from their home folder.
@@ -47,7 +48,7 @@ impl Skills {
             from: match &e.origin {
                 Origin::Project => "this project".into(),
                 Origin::User => "all projects".into(),
-                Origin::Extension(name) => format!("from {name}"),
+                Origin::Extension(name) | Origin::Plugin(name) => format!("from {name}"),
             },
             mode: e.meta.mode.map(|m| m.to_string()),
             shown_file: self.shown(&e.path),
@@ -55,6 +56,10 @@ impl Skills {
             body,
             off,
             from_extension: matches!(e.origin, Origin::Extension(_)),
+            plugin: match &e.origin {
+                Origin::Plugin(name) => Some(name.clone()),
+                _ => None,
+            },
             broken: None,
         }
     }
@@ -88,10 +93,11 @@ impl Skills {
 impl SkillHost for Skills {
     fn shelf(&self) -> Vec<SkillItem> {
         let lib = self.library();
-        let mut skills: Vec<SkillItem> = lib.of_kind(Kind::Skill).map(|e| self.item(e, false)).collect();
+        let mut skills: Vec<SkillItem> = lib.skills().map(|e| self.item(e, false)).collect();
         skills.extend(lib.disabled.iter().map(|e| self.item(e, true)));
-        skills.sort_by(|a, b| a.name.cmp(&b.name));
-        skills.extend(lib.broken.iter().map(|(e, why)| SkillItem { broken: Some(why.clone()), description: why.clone(), ..self.item(e, false) }));
+        skills.sort_by(|a, b| (&a.plugin, &a.name).cmp(&(&b.plugin, &b.name)));
+        let own = skills.iter().take_while(|skill| skill.plugin.is_none()).count();
+        skills.splice(own..own, lib.broken.iter().map(|(e, why)| SkillItem { broken: Some(why.clone()), description: why.clone(), ..self.item(e, false) }).collect::<Vec<_>>());
         skills
     }
 

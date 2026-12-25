@@ -1,6 +1,9 @@
 //! How the pages of `/skill` look.
 
+use std::borrow::Cow;
+
 use kael_approval::application::extension_library::SkillTarget;
+use kael_approval::domain::plugin_text::without_shell_lines;
 use kael_approval::domain::visible_text::visible;
 use kael_backend::infrastructure::skills_registry::Skill;
 
@@ -70,6 +73,12 @@ fn name_width<'a>(names: impl Iterator<Item = &'a str>, width: usize) -> usize {
     names.map(display_width).max().unwrap_or(0).clamp(4, (width / if width < 64 { 2 } else { 3 }).max(4))
 }
 
+/// The name under the title of its plugin.
+fn short_name(skill: &SkillItem) -> &str {
+    let after = |plugin: &String| skill.name.strip_prefix(plugin.as_str())?.strip_prefix(':');
+    skill.plugin.as_ref().and_then(after).unwrap_or(&skill.name)
+}
+
 fn home(screen: &SkillScreen, width: usize, height: usize, lk: &Look) -> Parts {
     let shown = screen.visible();
     let selected = screen.cursor.selected;
@@ -89,19 +98,25 @@ fn home(screen: &SkillScreen, width: usize, height: usize, lk: &Look) -> Parts {
         head.push(if selected == i { lk.strong(&text) } else { lk.ink(&text) });
     }
     head.push(String::new());
-    let page = height.saturating_sub(head.len() + 3).max(1);
+    let titles = shown.chunk_by(|a, b| a.plugin == b.plugin).count().max(1);
+    let page = height.saturating_sub(head.len() + 2 + titles).max(1);
     let window = ListCursor::at(selected.saturating_sub(DOORS)).window(shown.len(), page);
     let place = if shown.len() > page { format!("{}–{} of {}", window.start + 1, window.end, shown.len()) } else { String::new() };
-    head.push(section("yours", &place, width, lk));
     let mut body = Vec::new();
     if shown.is_empty() {
+        body.push(section("yours", "", width, lk));
         body.push(lk.faint(if total == 0 { "  None yet." } else { "  None of yours match." }));
     }
-    let name_w = name_width(shown.iter().map(|s| s.name.as_str()), width);
+    let name_w = name_width(shown.iter().map(|s| short_name(s)), width);
+    let first = window.start;
     for i in window {
         let s = shown[i];
-        let from = if s.broken.is_some() { "needs fixing" } else if s.off { "off" } else { &s.from };
-        body.push(row(i + DOORS == selected, &visible(&s.name), name_w, &visible(&s.description), from, width, lk));
+        if i == first || shown[i - 1].plugin != s.plugin {
+            let title = s.plugin.as_ref().map_or("yours".to_string(), |plugin| format!("from the plugin {}", visible(plugin)));
+            body.push(section(&title, if i == first { &place } else { "" }, width, lk));
+        }
+        let from = if s.broken.is_some() { "needs fixing" } else if s.off { "off" } else if s.plugin.is_some() { "" } else { &s.from };
+        body.push(row(i + DOORS == selected, &visible(short_name(s)), name_w, &visible(&s.description), from, width, lk));
     }
     let esc = if typed.is_empty() { "close" } else { "clear" };
     Parts { head, body, keys: keys(&[("↑↓", "move"), ("⏎", "open"), ("esc", esc)], width, lk), in_head, ..Parts::default() }
@@ -258,7 +273,7 @@ fn own(screen: &SkillScreen, s: &SkillItem, width: usize, height: usize, lk: &Lo
         foot.push(lk.faint(&format!("Next time you can type /{} in the chat.", s.name)));
     }
     let room = height.saturating_sub(head.len() + foot.len() + 2);
-    let body = if s.broken.is_some() { Vec::new() } else { reading(screen, "what the AI gets", &s.body, room, width, lk) };
+    let body = if s.broken.is_some() { Vec::new() } else { reading(screen, "what the AI gets", &if s.plugin.is_some() { without_shell_lines(&s.body).into() } else { Cow::Borrowed(s.body.as_str()) }, room, width, lk) };
     Parts { head, body, foot, keys: page_keys(screen, width, lk), in_foot, ..Parts::default() }
 }
 

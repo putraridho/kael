@@ -42,14 +42,57 @@ fn indent(line: &str) -> usize {
     line.len() - line.trim_start().len()
 }
 
+/// What the header of a plugin's skill or command says, as Claude Code reads it. A `mode` is
+/// nothing to that, and so is left alone here.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OfPlugin {
+    /// The last part of what one types for it.
+    pub name: Option<String>,
+    /// What the text calls the arguments.
+    pub arguments: Vec<String>,
+    /// Only an AI is to use it.
+    pub is_hidden: bool,
+}
+
 /// Split `text` into its header and body. A file with no header is all body. A header that is
 /// opened and never closed, or names a mode that does not exist, is an error with a reason.
 pub fn parse(text: &str) -> Result<Document, String> {
+    let mut meta = Meta::default();
+    let body = read(text, |key, value| {
+        match key {
+            "description" => meta.description = value,
+            "hint" | "argument-hint" => meta.hint = value,
+            "mode" => meta.mode = Some(value.parse().map_err(|e: crate::domain::mode::UnknownMode| e.to_string())?),
+            _ => {}
+        }
+        Ok(())
+    })?;
+    Ok(Document { meta, body })
+}
+
+/// [`parse`] for the skill or command of a plugin.
+pub fn parse_of_plugin(text: &str) -> Result<(Document, OfPlugin), String> {
+    let (mut meta, mut more) = (Meta::default(), OfPlugin::default());
+    let body = read(text, |key, value| {
+        match key {
+            "description" => meta.description = value,
+            "argument-hint" => meta.hint = value,
+            "name" => more.name = Some(value).filter(|name| !name.is_empty()),
+            "arguments" => more.arguments = value.split(|c: char| c.is_whitespace() || "[],\"'".contains(c)).filter(|name| !matches!(*name, "" | "-")).map(str::to_string).collect(),
+            "user-invocable" => more.is_hidden = value == "false",
+            _ => {}
+        }
+        Ok(())
+    })?;
+    Ok((Document { meta, body }, more))
+}
+
+/// Give `each` every key of the header of `text` with its value, and return the body.
+fn read(text: &str, mut each: impl FnMut(&str, String) -> Result<(), String>) -> Result<String, String> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let Some(rest) = text.strip_prefix("---\n").or_else(|| text.strip_prefix("---\r\n")) else {
-        return Ok(Document { meta: Meta::default(), body: text.trim().to_string() });
+        return Ok(text.trim().to_string());
     };
-    let mut meta = Meta::default();
     let mut consumed = 0;
     let mut closed = false;
     let mut lines = rest.split_inclusive('\n').peekable();
@@ -72,18 +115,17 @@ pub fn parse(text: &str) -> Result<Document, String> {
             }
             value = text.into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" ");
         }
-        let value = unquote(&value).to_string();
-        match key.trim() {
-            "description" => meta.description = value,
-            "hint" | "argument-hint" => meta.hint = value,
-            "mode" => meta.mode = Some(value.parse().map_err(|e: crate::domain::mode::UnknownMode| e.to_string())?),
-            _ => {}
+        while value.is_empty() || value.starts_with("- ") {
+            let Some(item) = lines.next_if(|line| line.trim_start().starts_with("- ")) else { break };
+            consumed += item.len();
+            value = format!("{value} {}", item.trim()).trim().to_string();
         }
+        each(key.trim(), unquote(&value).to_string())?;
     }
     if !closed {
         return Err("the header opened with --- is never closed".to_string());
     }
-    Ok(Document { meta, body: rest[consumed..].trim().to_string() })
+    Ok(rest[consumed..].trim().to_string())
 }
 
 #[cfg(test)]
@@ -121,6 +163,15 @@ mod tests {
         let d = parse("just a prompt\n").unwrap();
         assert_eq!((d.meta, d.body.as_str()), (Meta::default(), "just a prompt"));
         assert_eq!(parse("--- not a header\nx").unwrap().body, "--- not a header\nx");
+    }
+
+    #[test]
+    fn the_header_of_a_plugins_skill_is_read_as_claude_code_does() {
+        let (doc, more) = parse_of_plugin("---\nname: kit:go\nmode: fast\narguments:\n  - issue\n  - 'kind'\nargument-hint: [n]\nuser-invocable: false\n---\nGo.").unwrap();
+        assert_eq!((doc.meta.hint.as_str(), doc.meta.mode, doc.body.as_str()), ("[n]", None, "Go."));
+        assert_eq!(more, OfPlugin { name: Some("kit:go".into()), arguments: vec!["issue".into(), "kind".into()], is_hidden: true });
+        assert_eq!(parse_of_plugin("---\narguments: [a, b]\n---\nx").unwrap().1.arguments, ["a", "b"]);
+        assert_eq!(parse_of_plugin("---\narguments: a b\n---\nx").unwrap().1.arguments, ["a", "b"]);
     }
 
     #[test]

@@ -105,9 +105,14 @@ impl App {
     /// rather than after the turn. One whose file has a mistake is there: the session says which.
     fn no_such_command(&self, cmd: &Command) -> bool {
         let Command::Unknown { typed, .. } = cmd else { return false };
-        let places = kael_approval::application::extensions::Places::from_env(&self.project);
-        let lib = kael_approval::application::extension_library::Library::discover(&places, &crate::render::taken_names());
-        let name = typed.trim_start_matches('/');
+        use kael_approval::application::extension_library::{is_of_a_plugin, Library};
+        let (name, taken) = (typed.trim_start_matches('/'), crate::render::taken_names());
+        let lib = if is_of_a_plugin(name) {
+            let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+            kael_backend::infrastructure::plugin_list::library(&self.project, home.as_deref(), &taken)
+        } else {
+            Library::discover(&kael_approval::application::extensions::Places::from_env(&self.project), &taken)
+        };
         lib.find(name).is_none() && lib.problem_of(name).is_none()
     }
 

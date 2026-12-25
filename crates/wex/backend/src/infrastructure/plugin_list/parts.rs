@@ -92,6 +92,9 @@ pub struct Parts {
     pub hooks: Vec<Hook>,
     pub programs: Vec<Program>,
     pub others: Vec<Other>,
+    /// Where the skills and the commands are, and what comes before their names when one calls them.
+    pub texts: Vec<TextFile>,
+    pub prefix: String,
     /// The files of servers and hooks that cannot be read, so there may be more of them.
     pub unread: Vec<String>,
 }
@@ -272,32 +275,60 @@ fn names(files: Vec<Named>) -> Vec<String> {
     files.into_iter().map(|(name, _)| name).collect()
 }
 
-/// The commands: those that are files, and those that the manifest has by their names.
-fn commands(folder: &Path, manifest: &Manifest) -> Vec<String> {
+/// A skill or command: where its text is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextFile {
+    pub is_skill: bool,
+    /// Its name by where it lies: that of a skill's folder, or of a command's file.
+    pub name: String,
+    pub file: PathBuf,
+    /// A command that the manifest has itself.
+    pub inline: Option<Value>,
+}
+
+/// The commands: those that are files, and those that the manifest has by their names, with a
+/// file or a text of their own.
+fn commands(folder: &Path, manifest: &Manifest) -> Vec<TextFile> {
     let value = &manifest.whole["commands"];
     let maps = std::iter::once(value).chain(value.as_array().into_iter().flatten()).filter_map(Value::as_object);
-    let mut found = names(files(folder, manifest, "commands"));
-    found.extend(maps.flat_map(|map| map.keys().cloned()));
-    found.sort();
-    found.dedup();
+    let command = |name: String, file: PathBuf, inline| TextFile { is_skill: false, name, file, inline };
+    let mut found: Vec<TextFile> = files(folder, manifest, "commands").into_iter().map(|(name, file)| command(name, file, None)).collect();
+    for (name, says) in maps.flatten() {
+        match says["source"].as_str() {
+            Some(source) => found.extend(within(folder, source).map(|file| command(name.clone(), file, None))),
+            None => found.push(command(name.clone(), folder.join(format!("{}#{name}", MANIFESTS[0].0)), Some(says.clone()))),
+        }
+    }
+    found.sort_by(|a, b| a.name.cmp(&b.name));
+    found.dedup_by(|a, b| a.name == b.name);
     found
 }
 
-/// The folders with a `SKILL.md`.
-fn skills(folder: &Path, manifest: &Manifest) -> Vec<String> {
+/// The folders with a `SKILL.md`; the plugin's own when it has one there and none in `skills`.
+fn skills(folder: &Path, manifest: &Manifest) -> Vec<TextFile> {
+    const FILE: &str = "SKILL.md";
     let mut found: Vec<PathBuf> = Vec::new();
+    let has_one = |folder: &PathBuf| folder.join(FILE).is_file();
     for at in places(folder, manifest, "skills") {
-        let has_one = |folder: &PathBuf| folder.join("SKILL.md").is_file();
         if has_one(&at) {
             found.push(at);
         } else {
             found.extend(entries(&at).into_iter().filter(has_one));
         }
     }
-    let mut names: Vec<String> = found.iter().filter_map(|folder| Some(folder.file_name()?.to_string_lossy().into_owned())).collect();
-    names.sort();
-    names.dedup();
-    names
+    let own = folder.to_path_buf();
+    if found.is_empty() && !folder.join("skills").exists() && manifest.whole["skills"].is_null() && has_one(&own) {
+        found.push(own);
+    }
+    let name = |at: &Path| if at == folder { Some(manifest.name_in(folder)) } else { Some(at.file_name()?.to_string_lossy().into_owned()) };
+    let mut skills: Vec<TextFile> = found.iter().filter_map(|at| Some(TextFile { is_skill: true, name: name(at)?, file: at.join(FILE), inline: None })).collect();
+    skills.sort_by(|a, b| a.name.cmp(&b.name));
+    skills.dedup_by(|a, b| a.name == b.name);
+    skills
+}
+
+fn names_of(texts: &[TextFile], is_skill: bool) -> Vec<String> {
+    texts.iter().filter(|text| text.is_skill == is_skill).map(|text| text.name.clone()).collect()
 }
 
 /// How many commands have a text that is filled in when they are called: Codex leaves those out.
@@ -442,10 +473,13 @@ pub(super) fn of(folder: &Path, manifest: &Manifest, provider: Provider) -> Part
     }
     servers.truncate(MOST_LISTED);
     hooks.truncate(MOST_LISTED);
+    let texts_of_it = [skills(folder, manifest), commands(folder, manifest)].concat();
     let has = |file: &str, key: &str| folder.join(file).exists() || !manifest.whole[key].is_null();
     Parts {
-        skills: skills(folder, manifest),
-        commands: commands(folder, manifest),
+        skills: names_of(&texts_of_it, true),
+        commands: names_of(&texts_of_it, false),
+        texts: texts_of_it,
+        prefix: manifest.name_in(folder),
         agents: names(files(folder, manifest, "agents")),
         recipes: Vec::new(),
         servers,
@@ -463,7 +497,7 @@ pub(super) fn of_pack(folder: &Path) -> (Parts, String) {
     let nothing = Manifest::default();
     let others = ["themes", "mods"].into_iter().filter(|kind| folder.join(kind).is_dir());
     let parts = Parts {
-        skills: skills(folder, &nothing),
+        skills: names_of(&skills(folder, &nothing), true),
         commands: names(files(folder, &nothing, "commands")),
         recipes: names(files(folder, &nothing, "recipes")),
         others: others.map(|kind| Other { kind, by: &Provider::ALL }).collect(),

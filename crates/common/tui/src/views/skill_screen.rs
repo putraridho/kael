@@ -59,6 +59,8 @@ pub struct SkillItem {
     pub off: bool,
     /// An extension brought it, so it can only be turned off.
     pub from_extension: bool,
+    /// The plugin that brought it, which goes before its name. It too can only be turned off.
+    pub plugin: Option<String>,
     /// Why its file cannot be run as it is.
     pub broken: Option<String>,
 }
