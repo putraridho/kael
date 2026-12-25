@@ -352,6 +352,7 @@ async fn a_first_name_that_comes_after_a_compaction_is_saved_before_the_next_mes
     let (_repo, _state, mut r, before) = saved_rig("first-compact").await;
     r.engine.sessions.set_name(None);
     r.engine.name_from_first_message("add a retry");
+    r.engine.save_name().unwrap();
     let mut copy = r.engine.beside();
     assert_eq!(copy.name_session().await, Naming::Named("Retry on timeout".into()));
     r.engine.continue_session();
@@ -430,4 +431,59 @@ async fn bringing_rewound_turns_back_keeps_the_name_given_meanwhile() {
     r.engine.save_name().unwrap();
     r.engine.restore_rewound().unwrap();
     assert_eq!((r.engine.sessions.name(), saved_name(&file).as_deref()), (Some("new name"), Some("new name")));
+}
+
+#[tokio::test]
+async fn a_first_name_after_a_compaction_leaves_the_name_the_person_typed() {
+    let (_repo, _state, mut r, before) = saved_rig("a-first-name-after-a-com").await;
+    r.engine.sessions.set_name(None);
+    r.engine.name_from_first_message("add a retry");
+    r.engine.save_name().unwrap();
+    let mut copy = r.engine.beside();
+    assert_eq!(copy.name_session().await, Naming::Named("Retry on timeout".into()));
+    r.engine.sessions.set_name(Some("typed by me"));
+    r.engine.save_name().unwrap();
+    assert_eq!(saved_name(&before).as_deref(), Some("typed by me"));
+    r.engine.continue_session();
+    r.engine.take_name(&copy);
+    assert_eq!(saved_name(&before).as_deref(), Some("typed by me"));
+}
+
+#[tokio::test]
+async fn restoring_a_rewind_keeps_a_name_from_another_kael() {
+    let (_repo, _state, mut r, file) = saved_rig("restoring-a-rewind-keeps").await;
+    r.turn("go on", want(TaskType::Feature)).await;
+    r.engine.rewind(1).unwrap();
+    name_elsewhere(&file);
+    r.engine.restore_rewound().unwrap();
+    assert_eq!(saved_name(&file).as_deref(), Some("Elsewhere"));
+}
+
+#[tokio::test]
+async fn a_name_that_comes_after_a_rewind_to_the_start_is_saved() {
+    let (_repo, _state, mut r, file) = saved_rig("a-name-that-comes-after-").await;
+    let (copy, _) = asks(&r).await;
+    r.engine.rewind(0).unwrap();
+    assert_eq!(r.engine.take_asked_name(&copy, "Retry on timeout"), Landed::Here(taken("mine")));
+    r.engine.save_name().unwrap();
+    r.engine.save_now().unwrap();
+    assert_eq!(saved_name(&file).as_deref(), Some("Retry on timeout"));
+}
+
+#[tokio::test]
+async fn a_first_name_leaves_the_name_typed_in_another_kael() {
+    let (repo, state, mut r, file) = saved_rig("a-first-name-leaves-the-").await;
+    r.engine.sessions.set_name(None);
+    r.engine.name_from_first_message("add a retry");
+    r.engine.save_name().unwrap();
+    let mut other = persisting(&repo, &state, &[Claude]);
+    other.engine.resume_from(&file).unwrap();
+    other.engine.sessions.set_name(Some("typed there"));
+    other.engine.save_name().unwrap();
+    r.turn("go on", want(TaskType::Feature)).await;
+    assert_eq!(saved_name(&file).as_deref(), Some("typed there"));
+    let mut copy = r.engine.beside();
+    copy.name_session().await;
+    r.engine.take_name(&copy);
+    assert_eq!(saved_name(&file).as_deref(), Some("typed there"));
 }

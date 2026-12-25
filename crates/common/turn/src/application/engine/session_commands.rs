@@ -149,10 +149,15 @@ impl Engine {
     /// too goes on in the same saved session. One just compacted is saved with its next message:
     /// until then the session it was compacted from is what `/resume` lists, and gets the name.
     pub fn save_name(&mut self) -> std::io::Result<()> {
-        let at = if self.sessions.turns() == 0 { &self.compacted_from } else { &self.session_file };
+        let name = self.sessions.full_name().cloned();
+        self.save_name_by(&mut |saved| saved.put_name(name.clone()))
+    }
+
+    /// [`Engine::save_name`], with `rename` naming the saved session.
+    pub(super) fn save_name_by(&mut self, rename: &mut dyn FnMut(&mut Sessions)) -> std::io::Result<()> {
+        let at = self.compacted_from.as_ref().filter(|_| self.sessions.turns() == 0).or(self.session_file.as_ref());
         if let (Some(state), Some(at), false) = (&self.persist, at, self.copied) {
-            let name = self.sessions.full_name();
-            if self.session_store.name_in(state, at, &mut |saved| saved.put_name(name.cloned()))? {
+            if self.session_store.name_in(state, at, rename)? {
                 if self.sessions.turns() > 0 {
                     self.sessions.name_saved();
                 }

@@ -167,7 +167,8 @@ impl Engine {
 
     /// Take the name a copy of this engine asked a model for ([`Engine::name_session`] on
     /// [`Engine::beside`]) meanwhile, with what the request used, and save it: `None` when there is
-    /// none or the person named the session. Once another conversation is open, the one that was
+    /// none or the person named the session. A saved session that they named meanwhile, before it was
+    /// compacted or in another Kael, keeps that name. Once another conversation is open, the one that was
     /// left gets it, and `None` is the answer too.
     pub fn take_name(&mut self, copy: &Self) -> Option<&str> {
         self.take_naming_spend(copy);
@@ -182,7 +183,7 @@ impl Engine {
         if !self.sessions.offer_name(name, NameSource::Generated) {
             return None;
         }
-        let _ = self.save_name();
+        let _ = self.save_name_by(&mut |saved| drop(saved.offer_name(name, NameSource::Generated)));
         self.sessions.name()
     }
 
