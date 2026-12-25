@@ -128,7 +128,12 @@ impl Runtime {
             Admission::Closed | Admission::HalfOpen => {}
         }
         let ladder = self.ladder(p, now_ms)?;
-        (!ladder.ready_for(needed_rung(p))).then(|| format!("below the {} rung it needs", needed_rung(p).label()))
+        if ladder.ready_for(needed_rung(p)) {
+            return None;
+        }
+        // Its probe says what is missing: the key, `claude`, or a newer `claude`.
+        let missing = self.avail.iter().find(|a| a.provider == p && p == ProviderId::OpenCodeGo && a.state != State::Ready);
+        Some(missing.map_or_else(|| format!("below the {} rung it needs", needed_rung(p).label()), |a| a.detail.clone()))
     }
 
     /// Why a `/model` pin on `p` cannot run right now: a usage-limit cooldown, a session
