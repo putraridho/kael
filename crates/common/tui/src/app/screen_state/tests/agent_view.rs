@@ -335,4 +335,6 @@ fn a_worker_opened_from_the_list_keeps_the_question_the_list_showed() {
     assert_eq!(press(&mut a, KeyCode::Char('y')).len(), 1);
     a.open_worker("w7-2");
     assert!(a.worker_view.as_ref().unwrap().question.is_none(), "another worker's question stays its own");
+    a.open_worker("w7-1");
+    assert!(a.worker_view.as_ref().unwrap().question.is_none(), "what was answered does not come back");
 }

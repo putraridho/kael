@@ -308,6 +308,7 @@ impl App {
         }
         let shown = self.agent_view.as_ref().and_then(|v| v.peek.as_ref()).filter(|p| p.id == id);
         let (steps, question) = shown.map(|p| (p.steps.clone(), p.question.clone())).unwrap_or_default();
+        let question = question.filter(|q| self.agent_answered.get(id) != Some(q));
         self.worker_view = Some(WorkerView { id: id.to_string(), steps, scroll: 0, question, stop_asked: None });
     }
 }
