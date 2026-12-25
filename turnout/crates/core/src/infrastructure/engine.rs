@@ -76,7 +76,7 @@ use crate::infrastructure::history::{self, place_of};
 use crate::infrastructure::mode_news::ModeNews;
 use crate::infrastructure::plainly::{as_written, plainly};
 use crate::infrastructure::plan::Plans;
-use crate::infrastructure::ready::{end_after, ended, in_the_window, limit_said, limit_switch, providers};
+use crate::infrastructure::ready::{end_after, ended, in_the_window, limit_said, limit_switch, providers, said_here};
 use crate::infrastructure::{forms, prefs, rules, waiting};
 
 /// Milliseconds since the epoch.
@@ -2211,13 +2211,13 @@ impl engine::Ui for TurnoutUi {
                 "{} served the turn instead of {}",
                 swap.served, swap.requested
             ))),
-            engine::Event::Hint(hint) => self.turn(TurnEvent::Note(hint.clone())),
+            engine::Event::Hint(hint) => self.note(hint),
             _ => {}
         }
     }
 
     fn note(&mut self, line: &str) {
-        self.turn(TurnEvent::Note(line.to_owned()));
+        self.turn(TurnEvent::Note(said_here(line)));
     }
 
     fn moved(&mut self, line: &str) {

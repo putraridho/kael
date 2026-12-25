@@ -106,6 +106,27 @@ fn an_ai_is_asked_for_its_reasoning_only_while_that_is_on() -> std::io::Result<(
 }
 
 #[test]
+fn a_codex_account_without_reasoning_summaries_is_told_how_to_stop_asking_here() -> std::io::Result<()> {
+    let Some(home) = home_of_its_own("infrastructure::stand_in::a_codex_account_without_reasoning_summaries_is_told_how_to_stop_asking_here") else {
+        return Ok(());
+    };
+    both(&home)?;
+    let refuses = r#"case "$line" in *'"summary":"auto"'*)
+        echo '{"method":"turn/completed","params":{"threadId":"t-1","turn":{"id":"u-1","items":[],"status":"failed","error":{"message":"Your organization must be verified to generate reasoning summaries."}}}}'
+        continue ;; esac
+      echo '{"method":"item/completed""#;
+    program(&home, "codex", &CODEX.replace(r#"echo '{"method":"item/completed""#, refuses))?;
+    std::fs::create_dir_all(home.join("repo"))?;
+    let mut chat = Chat::open(&home.join("repo"))?;
+    assert_eq!(
+        chat.told_by("codex", true),
+        ["This OpenAI account gets no reasoning summaries. To stop asking, turn off \u{201c}Show the model's reasoning\u{201d} in the \u{2026} menu."]
+    );
+    assert_eq!(chat.told_by("codex", false), Vec::<String>::new());
+    Ok(())
+}
+
+#[test]
 fn codex_keeps_its_thread_with_a_folder_the_settings_name_from_the_home_folder() -> std::io::Result<()> {
     let Some(home) = home_of_its_own("infrastructure::stand_in::codex_keeps_its_thread_with_a_folder_the_settings_name_from_the_home_folder") else {
         return Ok(());

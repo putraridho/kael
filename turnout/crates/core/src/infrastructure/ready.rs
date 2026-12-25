@@ -131,6 +131,23 @@ pub(super) fn in_the_window(message: &str) -> String {
     said
 }
 
+/// What the engine says in a running turn that only helps in the terminal, and what helps here.
+const HERE: [(&str, &str); 7] = [
+    (" /thinking off stops asking.", " To stop asking, turn off \u{201c}Show the model's reasoning\u{201d} in the \u{2026} menu."),
+    ("; review with /hooks and run /hooks trust again", ". In the terminal, `/hooks` shows them, and `/hooks trust` says yes to them again"),
+    (" (/settings grilling)", ""),
+    (", /providers shows why", ""),
+    (", then /providers refresh", ""),
+    (". Then run /providers refresh", ""),
+    (", /providers refresh tries it now", ""),
+];
+
+/// `note`, which the engine writes for the terminal, as it is of use here. It can name a command of
+/// the AI's, so only the engine's own words are touched.
+pub(super) fn said_here(note: &str) -> String {
+    HERE.iter().fold(note.to_owned(), |note, (there, here)| note.replace(there, here))
+}
+
 /// How far the clause at the start of `rest` goes: to the end of its sentence, to the next one
 /// after a semicolon, or to the bracket that closes it, with it when the clause is all that is
 /// `bracketed`. A dot in a name, as in gpt-6.1, ends nothing.
@@ -395,6 +412,24 @@ mod tests {
         for (message, shown) in said {
             assert_eq!(in_the_window(message), shown);
         }
+    }
+
+    #[test]
+    fn a_note_of_the_engine_says_what_helps_here() {
+        let engine = [
+            include_str!("../../../../../crates/wex/backend/src/infrastructure/codex/codex_cli/app_server.rs"),
+            include_str!("../../../../../crates/common/approval/src/application/extension_hooks.rs"),
+            include_str!("../../../../../crates/common/turn/src/domain/team_choice.rs"),
+            include_str!("../../../../../crates/common/turn/src/application/engine/scout.rs"),
+            include_str!("../../../../../crates/quas/providers/src/application/provider_registry/react.rs"),
+            include_str!("../../../../../crates/quas/providers/src/application/provider_registry/health.rs"),
+        ];
+        for (there, here) in HERE {
+            assert!(engine.iter().any(|source| source.contains(there.trim_start_matches([',', ' ']))), "the engine no longer says {there:?}");
+            assert_eq!(said_here(&format!("Before{there}")), format!("Before{here}"));
+        }
+        let ran = "\u{2713} auto-allowed grep -r /settings; review with /model auto (/hooks), /providers";
+        assert_eq!(said_here(ran), ran, "a command stays as it ran");
     }
 
     #[test]
