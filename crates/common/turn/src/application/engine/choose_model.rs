@@ -8,14 +8,14 @@ use kael_catalog::domain::model_table as catalog;
 use kael_catalog::domain::model_table::{find, ModelSpec, TaskType};
 use crate::application::guards::TurnFacts;
 use kael_judgment::domain::security::{is_security_sensitive, security_reason};
-use kael_judgment::domain::want::{CodeWant, SECURITY_REASONS};
+use kael_judgment::domain::want::CodeWant;
 use kael_routing::domain::decide as routing;
 use kael_routing::domain::decide::{NoRoute, Pin, PinOrigin, RouteDecision, RouteInput, RoutingState, SignalSource, Signals};
 use kael_routing::domain::prompt_route::named;
 use crate::application::judged::Judged;
 use crate::domain::delivered_context::Outgoing;
 use crate::domain::effort::{lift_for, EffortFacts};
-use crate::domain::go_rule::{self, KeptFromGo};
+use crate::domain::go_rule::{KeptFromGo, ANOTHER_WAY};
 use crate::domain::plan_notes;
 use crate::domain::route_facts::RouteFacts;
 use super::attempt::Chosen;
@@ -52,6 +52,14 @@ pub(super) struct ChooseInput<'a> {
     /// How the last attempt failed (`codex failed (network)`), when one did.
     pub(super) failed: Option<&'a str>,
     pub(super) now: u64,
+}
+
+/// Whether the message was judged to be security work.
+pub(super) fn is_judged_security(judged: &Judged, signals: Option<&Signals>) -> bool {
+    match judged {
+        Judged::Legacy(want) => want.security,
+        Judged::Providers(_) => signals.is_some_and(routing::is_security_work),
+    }
 }
 
 impl Engine {
@@ -98,48 +106,48 @@ impl Engine {
         self.images.is_empty() || find(provider, model).is_none_or(catalog::sees_images)
     }
 
-    /// Why OpenCode's Go plan, which is ready, takes no part in this turn by itself: the message,
-    /// what was typed since or a step of the plan is security work, or the conversation had some.
+    /// Why OpenCode's Go plan, which is ready, takes no part in this turn by itself.
     pub(super) fn kept_from_go(&self, judged: &Judged, signals: Option<&Signals>, now: u64) -> Option<KeptFromGo> {
-        if !self.runtime.usable(now).has_provider(ProviderId::OpenCodeGo) {
-            return None;
-        }
-        let work = match judged {
-            Judged::Legacy(want) => want.security,
-            Judged::Providers(_) => signals.is_some_and(routing::is_security_work),
-        };
-        if work {
-            return Some(KeptFromGo::Work(self.reads_as_security()));
-        }
-        if let Some(text) = self.work.typed.iter().find(|text| is_security_sensitive(text)) {
-            return Some(KeptFromGo::Work(security_reason(text, "what you typed meanwhile")));
-        }
-        let plan = if self.lent.is_empty() { self.plan() } else { None };
-        plan.as_ref().and_then(go_rule::plan_shows).map(KeptFromGo::Work)
-            .or_else(|| go_rule::earlier(&self.sessions, self.sessions.turns()).map(KeptFromGo::Before))
+        self.runtime.usable(now).has_provider(ProviderId::OpenCodeGo).then(|| self.security_here(judged, signals))?
     }
 
-    /// What makes the message security work.
-    fn reads_as_security(&self) -> String {
-        security_reason(&self.work.text, if self.work.text.starts_with(plan_notes::CARRY_OUT) { "the plan" } else { "your message" })
+    /// The security work in the message or in what was typed since, else what the conversation had.
+    fn security_here(&self, judged: &Judged, signals: Option<&Signals>) -> Option<KeptFromGo> {
+        let typed = || self.work.typed.iter().find(|text| is_security_sensitive(text)).map(|text| security_reason(text, "what you typed meanwhile", false));
+        let work = is_judged_security(judged, signals).then(|| self.reads_as_security("your message")).or_else(typed);
+        work.map(KeptFromGo::Work).or_else(|| self.sessions.security().map(|how| KeptFromGo::Before(how.to_string())))
+    }
+
+    /// What makes the message, which the person knows as `place`, security work.
+    fn reads_as_security(&self, place: &str) -> String {
+        security_reason(&self.work.text, if self.work.text.starts_with(plan_notes::CARRY_OUT) { "the plan" } else { place }, true)
+    }
+
+    /// Remember that a turn which a model started on, `asked` or told since of security work, had some.
+    pub(super) fn note_security(&mut self, asked: bool) {
+        let typed = || self.work.typed.iter().find(|text| is_security_sensitive(text)).map(|text| security_reason(text, "an earlier message", false));
+        if let Some(how) = asked.then(|| self.reads_as_security("an earlier message")).or_else(typed) {
+            self.sessions.had_security(how);
+        }
     }
 
     /// What the person is told, when nothing can take the turn, of a rule that keeps a provider
     /// out of it: sentences, or nothing.
     pub(super) fn left_out(&self, judged: &Judged, signals: Option<&Signals>, error: &NoRoute, now: u64) -> String {
+        let barred = if self.runtime.usable(now).has_provider(ProviderId::OpenCodeGo) { "deepseek, grok or opencode-go" } else { "deepseek or grok" };
         match (error, self.kept_from_go(judged, signals, now)) {
-            (NoRoute::NothingUsable { task: TaskType::Security }, _) => format!("Security work never goes to deepseek, grok or opencode-go: {}.", self.reads_as_security()),
+            (NoRoute::NothingUsable { task: TaskType::Security }, _) => format!("Security work never goes to {barred}: {}{ANOTHER_WAY}.", self.reads_as_security("your message")),
             (NoRoute::NothingUsable { .. }, Some(kept)) => kept.sentence(),
             _ => String::new(),
         }
     }
 
-    /// Said before `provider`, which the person pinned, is sent this turn: when it is Go, and what it
-    /// is told of the conversation has security work in it.
-    pub(super) fn go_hears_of_security_work(&self, provider: ProviderId) -> Option<String> {
-        let missed = Some(self.sessions.missed_turns(provider)).filter(|_| provider == ProviderId::OpenCodeGo)?;
-        let how = go_rule::earlier(&self.sessions, missed)?;
-        Some(format!("[opencode-go] gets what was said and done before, and that has security work in it: {how}. `/model auto` keeps it out"))
+    /// Said once before `provider`, which the person pinned, is sent this turn: when it is Go, and
+    /// the conversation had security work.
+    pub(super) fn go_hears_of_security_work(&mut self, provider: ProviderId) -> Option<String> {
+        let how = self.sessions.security().filter(|_| provider == ProviderId::OpenCodeGo)?.to_string();
+        let told = format!("[opencode-go] gets what was said and done before, and that has security work in it ({how}). `/model auto` keeps it out");
+        self.sessions.go_untold().then_some(told)
     }
 
     /// The pin this turn follows: a model the message asks for, else the `/model` or team pin.
@@ -197,7 +205,7 @@ impl Engine {
         let (mut pin, mut pin_origin, mut kept_note) = (pin, pin_origin, None);
         if let Some(kept) = kept.as_ref().filter(|_| on_go) {
             if pin_origin == PinOrigin::User {
-                return Err(NoRoute::PinUnusable { what: format!("pinned {pin} cannot be used: {}", kept.clause()) });
+                return Err(NoRoute::PinUnusable { what: format!("pinned {pin} cannot be used: {}{ANOTHER_WAY}", kept.clause()) });
             }
             kept_note = Some(format!("{} pin to {pin} skipped: {}", self.team_file(), kept.clause()));
             (pin, pin_origin) = (Pin::Auto, PinOrigin::User);
@@ -324,9 +332,10 @@ impl Engine {
         if self.collects_work() && matches!(plan.outcome, kael_orchestration::domain::orchestration_gate::Outcome::Unavailable(_)) {
             return Err(NoRoute::NothingUsable { task: decision.task });
         }
+        let without_go = self.runtime.avail.iter().any(|a| a.provider == ProviderId::OpenCodeGo && a.state != kael_providers::domain::availability::State::NoKey) && self.security_here(judged, signals).is_some();
         let team = self.team_score(signals, &decision, &plan);
         let team_notice = plan.notice();
-        let Applied { spec, reason, mcp, planner_note, grill } = self.apply_orchestration(plan, &decision, &conversation, kept.is_some());
+        let Applied { spec, reason, mcp, planner_note, grill } = self.apply_orchestration(plan, &decision, &conversation, without_go);
         let mcp_note = mcp_preferred.as_ref().map(|preferred| {
             let names = self.named_mcp.join(", ");
             if !matches!(input.pin, Pin::Auto) {
@@ -461,8 +470,6 @@ impl Engine {
             },
             None => (rungs().find(|s| open(s)).ok_or(NoRoute::NothingUsable { task: catalog::TaskType::Unclear })?, tier_why),
         };
-        let says = SECURITY_REASONS.iter().any(|r| why.contains(r));
-        let why = if want.security && !says { format!("{why}; {}", SECURITY_REASONS[0]) } else { why };
         let legacy_tier = LADDER_TIERS.iter().position(|t| *t == spec.tier);
         let asked: String = self.asked.clauses().iter().map(|c| format!("; {c}")).collect();
         let reason = format!("{} {} — {why}{ignored}{asked}", spec.provider, spec.id);
@@ -493,6 +500,7 @@ fn asked_first(reason: &str, asked: &[String]) -> String {
 /// so it holds no `; `.
 pub(super) fn plain_reason(what: &str) -> String {
     let reason = what.split_once("cannot be used: ").map_or(what, |(_, why)| why);
+    let reason = reason.strip_suffix(ANOTHER_WAY).unwrap_or(reason);
     reason.strip_prefix("pinned ").unwrap_or(reason).replace("; ", ", ")
 }
 

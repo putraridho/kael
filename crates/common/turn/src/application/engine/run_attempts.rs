@@ -47,7 +47,6 @@ impl Engine {
         let mut kept: Option<Attempt> = None;
         let mut left: Option<(super::attempt::Chosen, Mode)> = None;
         let mut moves = 0;
-        let mut told_go = false;
         loop {
             pin_released &= !self.take_news();
             if let Some((from, _)) = &left {
@@ -122,7 +121,7 @@ impl Engine {
                 let shown = text.lines().next().unwrap_or_default();
                 ui.note(&format!("not passed on to {provider} (your privacy rules), so this model does not have what you added during the turn: {shown}"));
             }
-            if let Some(note) = self.go_hears_of_security_work(provider).filter(|_| !std::mem::replace(&mut told_go, true)) {
+            if let Some(note) = self.go_hears_of_security_work(provider) {
                 ui.note(&note);
             }
             let retry_floor = self.quality.retry_floor;

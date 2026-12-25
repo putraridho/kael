@@ -150,8 +150,7 @@ pub(super) fn tier_want(answers: &Value, security: Security, strong_threshold: f
     }
     let changes_auth = security == Security::Weak && edit_p >= CODE_EDIT_P;
     if ans.choice == "reasoning" && ans.confidence >= strong_threshold {
-        let also = if changes_auth { ", changes auth/session code" } else { "" };
-        return Ok(CodeWant { tier: 2, confident: true, security: changes_auth, reason: format!("confidently reasoning{also} ({tag})"), signals });
+        return Ok(CodeWant { tier: 2, confident: true, security: changes_auth, reason: format!("confidently reasoning ({tag})"), signals });
     }
     if changes_auth {
         return Ok(CodeWant { tier: 2, confident: true, security: true, reason: format!("changes auth/session code ({tag})"), signals });

@@ -13,7 +13,6 @@ impl StepEnd {
     pub(super) fn of(result: &DelegateResult) -> Self {
         match &result.landing {
             _ if !result.ok => StepEnd::Failed(result.error.clone().unwrap_or_else(|| "the worker gave no result".into())),
-            Landing::Report { .. } if !result.kept_back.is_empty() => StepEnd::Open,
             Landing::Report { .. } | Landing::AutoMerged { .. } => StepEnd::Done,
             Landing::Review(_) => StepEnd::ToMerge,
             Landing::NoChanges => StepEnd::Open,

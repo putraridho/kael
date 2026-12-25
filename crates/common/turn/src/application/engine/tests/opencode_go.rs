@@ -52,11 +52,6 @@ async fn it_names_only_a_conversation_it_took_part_in() {
     let mut own = with_go(&[], OK);
     own.turn("add a retry", want(TaskType::Feature)).await;
     assert!(!matches!(own.engine.name_session().await, Naming::NoModel));
-    for (reply, names) in [("done", true), ("I found a leaked password", false)] {
-        let mut own = with_go(&[], if names { OK } else { "printf 'FIN:I found a leaked password\\n'" });
-        own.turn("look at the importer", want(TaskType::Feature)).await;
-        assert_eq!(!matches!(own.engine.name_session().await, Naming::NoModel), names, "{reply}");
-    }
 }
 
 #[tokio::test]

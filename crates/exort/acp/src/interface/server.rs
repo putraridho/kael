@@ -258,6 +258,7 @@ async fn run_prompt(session: Arc<Session>, session_id: String, typed: String, wh
         let carry = session.carry.lock().unwrap_or_else(PoisonError::into_inner);
         with_carry(&carry, &whole)
     };
+    engine.judge_by(&whole);
     let started = std::time::Instant::now();
     let report = engine.run_cancellable(&sent, &mut ui, &cancel).await;
     if report.status == TurnStatus::Answered {

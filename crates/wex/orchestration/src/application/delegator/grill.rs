@@ -20,7 +20,6 @@ use serde_json::Value;
 use kael_backend::{ProviderId, TurnError, TurnOutcome};
 use kael_catalog::domain::model_table::{every_model_of, ModelSpec, TaskType};
 
-use kael_judgment::domain::security::kept_from_worker;
 use kael_shared::domain::secrets::redact;
 
 use crate::application::ports::{AttemptLog, GrillDesk};
@@ -350,9 +349,6 @@ impl Delegator {
                 }
             }
             let from = reviewer.as_ref().map(|r| r.id.clone()).or_else(|| (!tally.last_reviewer_id.is_empty()).then(|| tally.last_reviewer_id.clone())).unwrap_or_else(|| tally.reviewer.clone());
-            if let Some(why) = kept_from_worker(built.spec.provider, &sent_back(&review)) {
-                return handed_over(&tally, format!("what was found was not sent to the builder ({why}); {}", tally.still_wrong()));
-            }
             self.note_words(&built.id, &from, "found", &sent_back(&review));
             let mail = self.pass_on(&from, &built.id, sent_back(&review)).await;
             let words = take_said(said);
@@ -384,7 +380,7 @@ impl Delegator {
         }
         let step = |s: WorkerStep| self.note_step(&built.id, s);
         let mut held = lock(said);
-        match self.steer(sent, (&built.id, built.spec), &self.worktrees.repo(), &Answers::default(), &step, &mut held) {
+        match self.steer(sent, &self.worktrees.repo(), built.spec, &Answers::default(), &step, &mut held) {
             Some(Leg::Stop) => {
                 step(WorkerStep::Note("you stopped it".into()));
                 true
@@ -456,7 +452,7 @@ impl Delegator {
         }
     }
 
-    pub(super) async fn tell(&self, news: String) {
+    async fn tell(&self, news: String) {
         if let Some((desk, conversation)) = self.front() {
             let _ = Self::off_thread(move || desk.tell(&conversation, &news)).await;
         }
@@ -914,7 +910,6 @@ impl Delegator {
             pilot.finish(&reviewer.id);
         }
         self.take(&reviewer.id).await;
-        lock(&self.kept_back).remove(&reviewer.id);
         reviewer.seat.disarm();
     }
 

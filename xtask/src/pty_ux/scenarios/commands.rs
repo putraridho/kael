@@ -938,7 +938,16 @@ fn security_work_stays_away_from_the_go_plan_and_a_pin_is_told_what_goes_along(w
     wait_prompt(&mut p, 10, "the prompt")?;
     p.send("close the modal when I press escape\r")?;
     p.expect("\"escape\" in your message reads as security work", 20, "why the pin can't take it")?;
+    p.expect("say it another way", 5, "what helps")?;
     wait_prompt(&mut p, 10, "the prompt")?;
+    p.send("/project note run the audit before a release\r")?;
+    wait_prompt(&mut p, 10, "the prompt")?;
+    for message in ["explain the parser", "/review", "/compact", "explain the printer"] {
+        turn_on(&mut p, w, message, "args.txt", ANSWER)?;
+        if !claude_env(w)?.0.contains("opencode") {
+            fail!("{message}: only Kael's own words are of security, so the pin takes it:\n{}", p.tail());
+        }
+    }
     p.send("/model claude\r")?;
     wait_prompt(&mut p, 10, "the prompt")?;
     turn_on(&mut p, w, "look for vulnerabilities in the parser", "args.txt", ANSWER)?;
@@ -948,7 +957,7 @@ fn security_work_stays_away_from_the_go_plan_and_a_pin_is_told_what_goes_along(w
     if got.as_deref() != Some("glm-5.4") {
         fail!("the pin should get the turn, claude got {got:?}:\n{}", p.tail());
     }
-    p.expect("has security work in it: \"vulnerabilities\"", 5, "what goes along is said")?;
+    p.expect("◆ opencode-go gets what was said and done before", 5, "what goes along is said, not as a failure")?;
     quit_with_ctrl_d(&mut p)
 }
 
@@ -970,6 +979,9 @@ fn go_turns_carry_only_the_plans_key_and_nothing_shows_without_it(w: &World) -> 
     }
     if read(&path_in(&w.pids, "claude-env.txt"))?.contains("sk-ant-mine") {
         fail!("the shell's own Anthropic key must not go along");
+    }
+    if !read(&path_in(&w.pids, "claude-env.txt"))?.contains("opencode-go-shell") {
+        fail!("what the turn starts should not get the plan's address");
     }
     p.send("/providers\r")?;
     p.expect("opencode-go", 10, "/providers has a row for the plan")?;

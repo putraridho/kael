@@ -49,6 +49,10 @@ concrete input, and the fix. Skip style nits. Do not edit any file. If there are
     prompt
 }
 
+/// What `/review` is judged by: a review, and of what the person wrote.
+pub(super) fn review_words(focus: Option<&str>) -> String {
+    format!("Review the uncommitted changes in this repository.{}", focus.map(|f| format!(" Focus on: {f}.")).unwrap_or_default())
+}
 
 /// A path the person typed: `~/` from home, relative ones from the project.
 pub(super) fn resolve(typed: &str, project: &Path, home: Option<&str>) -> PathBuf {

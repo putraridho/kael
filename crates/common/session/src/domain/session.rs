@@ -22,8 +22,10 @@ pub struct Sessions {
     /// The key of the conversation this session carries on, when it is not its own: a
     /// compacted conversation is a new session, and its workers still belong to it.
     pub( crate) carries_on: Option<String>,
-    /// How that conversation showed that it had security work, when it did: its turns are not here.
-    pub( crate) security_before: Option<String> }
+    /// What showed that this conversation, or the one it carries on, had security work.
+    pub( crate) security: Option<String>,
+    /// The person heard that OpenCode Go is told of it. Not saved: a reopened conversation says it again.
+    pub( crate) go_told: bool }
 
 fn record_chars(r: &TurnRecord) -> usize {
     char_count(&r.prompt) +
@@ -298,7 +300,7 @@ impl Sessions {
     /// A new conversation with the logged turns before `len` and no CLI session: every
     /// provider is owed those turns (a fork).
     pub fn forked(&self, len: usize) -> Self {
-        Self { log: self.log.iter().take(len).cloned().collect(), security_before: self.security_before.clone(), ..Self::default() }
+        Self { log: self.log.iter().take(len).cloned().collect(), security: self.security.clone(), ..Self::default() }
     }
 
     /// Takes back the note [`Sessions::record_undo`] left, while it is still the last turn
@@ -328,13 +330,24 @@ impl Sessions {
         self.carries_on = Some(conversation);
     }
 
-    /// What told that the conversation this session carries on had security work.
-    pub fn security_before(&self) -> Option<&str> {
-        self.security_before.as_deref()
+    /// What showed that the conversation had security work, when it had some.
+    pub fn security(&self) -> Option<&str> {
+        self.security.as_deref()
     }
 
-    pub fn had_security_before(&mut self, how: Option<String>) {
-        self.security_before = how;
+    pub fn had_security(&mut self, how: String) {
+        (self.security, self.go_told) = (Some(how), false);
+    }
+
+    /// Has what `other`, which this session carries on or sums up, knows of security work.
+    pub fn with_security_of(mut self, other: &Self) -> Self {
+        (self.security, self.go_told) = (other.security.clone(), other.go_told);
+        self
+    }
+
+    /// Whether the person still has to hear that OpenCode Go is told of it; once.
+    pub fn go_untold(&mut self) -> bool {
+        !std::mem::replace(&mut self.go_told, true)
     }
 
     pub fn reset(&mut self) {
@@ -487,9 +500,9 @@ mod tests {
         s.record(rec(ProviderId::Claude, "one", "a", &[], true));
         s.record(rec(ProviderId::Claude, "two", "b", &[], true));
         s.set_name(Some("work"));
-        s.had_security_before(Some("a word".into()));
+        s.had_security("a word".into());
         let fork = s.forked(1);
-        assert_eq!(fork.security_before(), Some("a word"), "what is left out of the log is still what it carries on");
+        assert_eq!(fork.security(), Some("a word"), "what is left out of the log is still what it carries on");
         assert_eq!((fork.turns(), fork.name(), fork.missed_turns(ProviderId::Claude)), (1, None, 1));
         assert_eq!(s.turns(), 2, "the source keeps its turns");
     }

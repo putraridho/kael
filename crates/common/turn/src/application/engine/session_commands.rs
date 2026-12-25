@@ -35,10 +35,10 @@ impl Engine {
     /// `/compact`: a new session that carries on the running conversation, workers included.
     pub fn continue_session(&mut self) {
         let (conversation, lifted) = (self.conversation_key(), std::mem::take(&mut self.lifted));
-        let security = crate::domain::go_rule::earlier(&self.sessions, self.sessions.turns());
+        let known = Sessions::default().with_security_of(&self.sessions);
         self.new_session();
         self.lifted = lifted;
-        self.sessions.had_security_before(security);
+        self.sessions = known;
         if let Some(conversation) = conversation {
             self.sessions.carry_on(conversation);
         }

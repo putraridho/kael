@@ -12,6 +12,7 @@ use crate::application::ports::Ui;
 use crate::application::turn_report::TurnReport;
 use crate::domain::checkpoints::Checkpoint;
 use crate::domain::plan_notes;
+use super::choose_model::is_judged_security;
 use super::{Engine, TurnWork};
 
 impl Engine {
@@ -37,6 +38,7 @@ impl Engine {
             j = self.judge(&asked, ui) => j,
             _ = cancel.cancelled() => {
                 self.images.clear();
+                self.own_words = None;
                 self.settle_asks();
                 return self.cancelled_report(prompt, None, 0, ui);
             }
@@ -46,8 +48,9 @@ impl Engine {
         report
     }
 
-    /// `prompt` as it is judged ([`plan_notes::for_judging`]).
+    /// `prompt` as it is judged ([`Engine::judge_by`], [`plan_notes::for_judging`]).
     fn judged_text(&self, prompt: &str) -> String {
+        let prompt = self.own_words.as_deref().unwrap_or(prompt);
         let plan = if prompt.trim() == plan_notes::BUILD { self.plan() } else { None };
         plan_notes::for_judging(prompt, &plan.unwrap_or_default())
     }
@@ -120,6 +123,7 @@ impl Engine {
             ui.note(&format!("[route] {ignored}"));
         }
         self.work = TurnWork { text: self.judged_text(prompt), typed: Vec::new() };
+        self.own_words = None;
         let mut before: Option<Snapshot> = None;
         let logged_from = self.sessions.turns();
         self.rewound = None;
@@ -143,11 +147,13 @@ impl Engine {
         self.turn_trial = self.begin_trial_turn(&judged);
         self.turn_route = None;
         self.tell_check_context();
+        let security = is_judged_security(&judged, judged.signals(&self.work.text).as_ref());
         let mut report = self.run_attempts(prompt, judged, ui, cancel, &mut before).await;
         report.route = self.turn_route.take();
         report.attempt_usage = std::mem::take(&mut self.quality.attempt_usage);
         self.end_check_context(report.attempts > 0);
         if report.attempts > 0 {
+            self.note_security(security);
             if report.status != TurnStatus::Answered || !self.quality.answer_checked {
                 report.changes = self.changes_since(before, self.turn_activity.clone(), cancel, report.status != TurnStatus::Cancelled).await;
                 self.quality.verify_ms += self.verify_report(&mut report, ui, cancel).await;

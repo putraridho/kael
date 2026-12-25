@@ -57,8 +57,6 @@ pub enum ReviewReason {
     Conflict(String),
     /// It was to be grilled and was not accepted, and why.
     Grill(String),
-    /// Its tests passed, but a message of the person's did not reach it ([`DelegateResult::kept_back`]).
-    KeptBack,
 }
 
 impl ReviewReason {
@@ -73,7 +71,6 @@ impl ReviewReason {
             Self::TestsNotRun { .. } => "review_tests_not_run",
             Self::Conflict(_) => "review_conflict",
             Self::Grill(_) => "review_grill",
-            Self::KeptBack => "review_message_kept_back",
         }
     }
 }
@@ -90,7 +87,6 @@ impl std::fmt::Display for ReviewReason {
             Self::TestsNotRun { command, error } => write!(f, "`{command}` could not be run: {error}"),
             Self::Conflict(why) => write!(f, "the changes were ready to merge, but they do not apply cleanly to your working tree: {why}"),
             Self::Grill(why) => f.write_str(why),
-            Self::KeptBack => f.write_str("its tests passed, but it was made without what the person wrote to the worker"),
         }
     }
 }
@@ -143,8 +139,6 @@ pub struct DelegateResult {
     pub took_over: Option<super::worker_part::TakeOver>,
     /// What another worker's grilling of the work came to; `None` when it was not grilled.
     pub grilled: Option<GrillReport>,
-    /// Why messages that the person sent the worker did not reach it, one entry for each.
-    pub kept_back: Vec<String>,
     /// Where the work went. Only meaningful when `ok`.
     pub landing: Landing,
 }
@@ -164,7 +158,6 @@ impl DelegateResult {
             retries,
             took_over: None,
             grilled: None,
-            kept_back: vec![],
             landing: Landing::NoChanges,
         }
     }
@@ -186,11 +179,7 @@ impl DelegateResult {
             (true, Landing::NoChanges) => "done, no changes",
             (true, Landing::Review(_)) => "done, waiting for your review",
         };
-        let untold = if self.kept_back.is_empty() { "" } else { ", without a message the person sent it" };
-        let mut out = vec![format!("worker {} ({who}): {status}{untold}", self.worker_id)];
-        out.extend(self.kept_back.iter().map(|why| {
-            format!("NOT TOLD: Kael did not send the worker a message of the person's ({why}). Do not call this piece finished: ask the person what they wrote, and see to it.")
-        }));
+        let mut out = vec![format!("worker {} ({who}): {status}", self.worker_id)];
         if let Some(t) = &self.took_over {
             out.push(format!("took over from: {} {}", t.worker_id, t.provider));
         }

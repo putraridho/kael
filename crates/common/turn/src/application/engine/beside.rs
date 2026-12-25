@@ -207,6 +207,7 @@ impl Engine {
             trial_coin: self.trial_coin.clone(),
             turn_trial: self.turn_trial,
             turn_route: None,
+            own_words: None,
             work: self.work.clone(),
             surface: self.surface,
             feed: None,

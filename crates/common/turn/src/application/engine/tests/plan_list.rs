@@ -604,21 +604,25 @@ async fn a_plan_taken_away_does_not_come_back_with_the_clis_own_list() {
 }
 
 #[tokio::test]
-async fn building_a_plan_with_security_work_in_it_never_goes_to_opencode_go() {
+async fn a_plan_with_a_security_step_open_or_done_keeps_opencode_go_out_unless_it_is_pinned() {
     use ProviderId::OpenCodeGo;
-    let plan = "echo 'ADD:audit the login code for security vulnerabilities'; echo 'ADD:rename it'; echo FIN:ok";
-    for (routing, message, pin) in [(true, BUILD, Pin::Auto), (false, BUILD, Pin::Auto), (true, BUILD, Pin::Provider(OpenCodeGo)), (true, "go on", Pin::Auto), (false, "go on", Pin::Provider(OpenCodeGo))] {
-        let mut d = desk("security-build", Claude);
+    const PLAN: &str = "echo 'ADD:audit the login code for security vulnerabilities'; echo 'ADD:rename it'; echo FIN:ok";
+    const DONE: &str = "echo 'ADD:audit the login code for security vulnerabilities'; echo 'ADD:rename it'; echo 'SET:1 done'; echo FIN:ok";
+    for (routing, plan) in [(true, PLAN), (true, DONE), (false, PLAN), (false, DONE)] {
+        let mut d = desk("security-step", Claude);
         d.say("plan it", plan).await;
-        d.engine.runtime = Runtime::for_tests(vec![availability(OpenCodeGo, State::Ready)]);
         d.engine.set_enabled(routing);
-        d.engine.set_pin(pin.clone());
-        let report = d.engine.run(message, &mut d.ui).await;
-        assert_eq!(report.status, TurnStatus::NoRoute, "routing {routing} {message} {pin}: {:?}", report.provider);
-        assert!(report.message.contains("\"audit\" in the plan reads as security work"), "{}", report.message);
-        d.engine.change_plan(&PersonChange::Set { id: 1, state: StepState::Skipped }).unwrap();
-        let report = d.engine.run(message, &mut d.ui).await;
-        assert_eq!(report.provider, Some(OpenCodeGo), "routing {routing} {message} {pin}: {}", report.message);
+        d.engine.runtime = Runtime::for_tests(vec![availability(OpenCodeGo, State::Ready)]);
+        for message in [BUILD, "go on"] {
+            let report = d.engine.run(message, &mut d.ui).await;
+            assert_eq!(report.status, TurnStatus::NoRoute, "routing {routing} {message}: {:?}", report.provider);
+            assert!(report.message.contains("\"audit\" in the plan reads as security work"), "{}", report.message);
+        }
+        d.engine.set_pin(Pin::Provider(OpenCodeGo));
+        assert_eq!(d.engine.run("go on", &mut d.ui).await.provider, Some(OpenCodeGo), "routing {routing}");
+        assert!(!d.engine.sessions.go_untold(), "the person was told, once");
+        let built = d.engine.run(BUILD, &mut d.ui).await.provider;
+        assert_eq!(built, (plan == DONE).then_some(OpenCodeGo), "the build is judged by the steps that are open");
     }
 }
 

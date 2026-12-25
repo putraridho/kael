@@ -251,6 +251,8 @@ pub struct Engine {
     surface: kael_shared::domain::audit::Surface,
     /// Where a running turn hears of settings the person changed meanwhile.
     feed: Option<settings::Feed>,
+    /// What the next message is judged by, when Kael wrote a part of it ([`Engine::judge_by`]).
+    own_words: Option<String>,
     /// What the turn in progress is asked, for what must not go to every provider.
     work: TurnWork,
     /// What the running turn did so far, shared with the copies that answer commands meanwhile.
@@ -264,10 +266,13 @@ pub struct Engine {
     plan_starts: Vec<(usize, Option<kael_session::domain::work_plan::WorkPlan>)>,
 }
 
+/// What a request for a summary is judged by: its history is no request.
+const SUMMARY_WORDS: &str = "Summarise our conversation so far.";
+
 /// What a turn is asked.
 #[derive(Clone, Default)]
 struct TurnWork {
-    /// The message as it is judged: a plan's build by its steps.
+    /// The message as it is judged: the person's own words, and a plan's build by its steps.
     text: String,
     /// What the person typed while it ran, as far as a model took it.
     typed: Vec<String>,
@@ -290,7 +295,7 @@ pub struct SummaryContext<'a> {
 
 impl Drop for SummaryContext<'_> {
     fn drop(&mut self) {
-        self.engine.sessions = std::mem::take(&mut self.sessions);
+        self.engine.sessions = std::mem::take(&mut self.sessions).with_security_of(&self.engine.sessions);
         self.engine.routing = std::mem::take(&mut self.routing);
         self.engine.sticky = std::mem::take(&mut self.sticky);
         self.engine.previous = self.previous.take();
@@ -302,6 +307,7 @@ impl Drop for SummaryContext<'_> {
         self.engine.track_changes = self.track_changes;
         self.engine.folders_told = std::mem::take(&mut self.folders_told);
         self.engine.settings_told = std::mem::take(&mut self.settings_told);
+        self.engine.own_words = None;
     }
 }
 
@@ -310,9 +316,10 @@ impl Engine {
     /// even if the summary fails or its future is dropped. Usage is still metered.
     pub fn summary_context(&mut self) -> SummaryContext<'_> {
         self.lend_mode(Mode::Plan);
-        let security = crate::domain::go_rule::earlier(&self.sessions, self.sessions.turns());
-        let context = SummaryContext {
-            sessions: std::mem::take(&mut self.sessions),
+        self.judge_by(SUMMARY_WORDS);
+        let known = Sessions::default().with_security_of(&self.sessions);
+        SummaryContext {
+            sessions: std::mem::replace(&mut self.sessions, known),
             routing: std::mem::take(&mut self.routing),
             sticky: std::mem::take(&mut self.sticky),
             previous: self.previous.take(),
@@ -324,8 +331,12 @@ impl Engine {
             settings_told: self.settings_told.clone(),
             track_changes: std::mem::replace(&mut self.track_changes, false),
             engine: self,
-        };
-        context.engine.sessions.had_security_before(security);
-        context
+        }
+    }
+
+    /// The next message is judged by `words`, what the person wrote of it: the rest is Kael's own
+    /// (project notes, a summary, a command's instructions).
+    pub fn judge_by(&mut self, words: &str) {
+        self.own_words = Some(words.to_string());
     }
 }

@@ -12,7 +12,6 @@ use kael_shared::ProviderId;
 use crate::application::guards::TurnFacts;
 use crate::application::judged::Judged;
 use crate::domain::effort::EffortSetting;
-use crate::domain::go_rule::KeptFromGo;
 use super::attempt::Chosen;
 use super::beside::SoFar;
 use super::choose_model::{plain_reason, ChooseInput};
@@ -131,12 +130,7 @@ impl Scout<'_> {
             if !runs(&pin, self.spec().provider, self.spec().id) {
                 let Asked { judged, signals, prompt, base, excluded, attempts } = self.asked;
                 let input = ChooseInput { judged, signals, prompt, base, excluded, attempts, pin_released: false, failed: None, now: (engine.now)() };
-                let kept = copy.kept_from_go(judged, signals, input.now).filter(|kept| pin.provider() == Some(ProviderId::OpenCodeGo) && matches!(kept, KeptFromGo::Work(_)));
                 match copy.choose(input) {
-                    _ if kept.is_some() => {
-                        let why = kept.map(|kept| kept.clause()).unwrap_or_default();
-                        say(&format!("{pin} can't take this answer over ({why}), so {running} goes on with it"));
-                    }
                     Ok(next) if runs(&pin, next.spec.provider, next.spec.id) => return true,
                     Ok(_) => say(&format!("{pin} can't take this answer over (it can't do this kind of turn), so {running} goes on with it")),
                     Err(e) => say(&format!("{pin} can't take this answer over ({}), so {running} goes on with it", copy.why_not(e, prompt))),

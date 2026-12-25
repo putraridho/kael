@@ -74,19 +74,6 @@ async fn a_worker_sends_and_a_peer_reads_what_is_new() {
 }
 
 #[tokio::test]
-async fn mail_that_reads_as_security_work_is_not_put_in_a_go_workers_box() {
-    let (d, mailbox) = mailing(rig(&[Claude], TaskType::Feature));
-    with_worker(&d, "w1", "the schema", true);
-    with_worker(&d, "w2", "the client", true);
-    lock(&d.live).get_mut("w2").unwrap().provider = ProviderId::OpenCodeGo;
-    let refused = d.send_message("planner".into(), "w2".into(), "fix the SQL injection in search".into()).await.unwrap_err();
-    assert!(refused.contains("\"injection\" in it reads as security work, which opencode-go never gets"), "{refused}");
-    d.send_message("planner".into(), "w1".into(), "fix the SQL injection in search".into()).await.unwrap();
-    d.send_message("w1".into(), "w2".into(), "the id is a string now".into()).await.unwrap();
-    assert_eq!(mailbox.log().iter().map(|m| m.to.as_str()).collect::<Vec<_>>(), ["w1", "w2"]);
-}
-
-#[tokio::test]
 async fn a_message_to_the_planner_needs_no_reminder_and_reaches_it() {
     let (d, _) = mailing(rig(&[Claude], TaskType::Feature));
     with_worker(&d, "w1", "the schema", true);

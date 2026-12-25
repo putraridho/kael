@@ -115,12 +115,12 @@ impl Repl {
             Command::Init => {
                 let wrote = session_cmds::scaffold_checks(self.engine.dir());
                 self.console.out(&format!("  {}", style.dim(&wrote)));
-                return self.canned(session_cmds::INIT_PROMPT, "/init", None, io).await;
+                return self.canned(session_cmds::INIT_PROMPT, session_cmds::INIT_PROMPT, "/init", None, io).await;
             }
             Command::Memory => self.memory(),
             Command::Review(focus) => {
                 let prompt = session_cmds::review_prompt(focus.as_deref());
-                return self.canned(&prompt, "/review", Some(kael_approval::domain::mode::Mode::Plan), io).await;
+                return self.canned(&prompt, &session_cmds::review_words(focus.as_deref()), "/review", Some(kael_approval::domain::mode::Mode::Plan), io).await;
             }
             Command::Config => self.page_out(&self.config_text()),
             Command::Agents(worker) => {

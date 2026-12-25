@@ -9,8 +9,9 @@ use kael_approval::domain::mode::Mode;
 
 impl Repl {
 
-    /// `text` with the waiting notes in front of it.
-    pub(in crate::repl) fn with_carry(&self, text: &str) -> String {
+    /// `text` with the waiting notes in front of it, which do not count when it is judged.
+    pub(in crate::repl) fn with_carry(&mut self, text: &str) -> String {
+        self.engine.judge_by(text);
         let memory = if self.is_fresh() { self.memory_note() } else { None };
         let notes: Vec<&str> = memory.iter().chain(self.carry.iter()).map(String::as_str).collect();
         if notes.is_empty() {
@@ -111,14 +112,16 @@ impl Repl {
     }
 
     /// A prompt the command writes for the person, run under `mode` when given (then put
-    /// back), and kept in the log under the command's name.
-    pub(in crate::repl) async fn canned(&mut self, prompt: &str, label: &str, mode: Option<Mode>, io: &mut Io<'_>) -> Flow {
+    /// back), and kept in the log under the command's name. It is judged by `words`, what it asks
+    /// for in short.
+    pub(in crate::repl) async fn canned(&mut self, prompt: &str, words: &str, label: &str, mode: Option<Mode>, io: &mut Io<'_>) -> Flow {
         if let Some(m) = mode {
             self.engine.lend_mode(m);
             self.console.err(&format!("  {}", self.console.err_style().dim(&format!("{label} runs in {m} mode: it only reads"))));
         }
         self.engine.read_command_prompt(prompt);
         let sent = self.with_carry(prompt);
+        self.engine.judge_by(words);
         let flow = self.run_recorded(&sent, label, io).await;
         if mode.is_some() {
             self.engine.take_back_mode();

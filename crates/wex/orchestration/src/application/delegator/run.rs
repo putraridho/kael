@@ -50,7 +50,6 @@ impl Delegator {
         let mut retries: Vec<String> = Vec::new();
         let mut part = Part { asked: req.asked.clone(), ..Part::first(req.part.as_deref(), &req.brief) };
         let mut counted = 0;
-        let mut kept_back: Vec<String> = Vec::new();
         for attempt in 1.. {
             counted += 1;
             match self.attempt(&req, &signals, &jev, &excluded, attempt, &part).await {
@@ -58,8 +57,7 @@ impl Delegator {
                     if let Some(p) = finished.answered_by() {
                         lock(&self.runtime).note_success(p, (self.now)());
                     }
-                    kept_back.extend(self.kept_back(finished.worker_id()).await);
-                    return finished.with_retries(retries, part.took_over.clone()).with_kept_back(kept_back);
+                    return finished.with_retries(retries, part.took_over.clone());
                 }
                 Err(AttemptOutcome::Stop(message)) => {
                     if let Some(before) = &part.took_over {
@@ -68,7 +66,6 @@ impl Delegator {
                     return Finished::done(DelegateResult::failed(message, retries));
                 }
                 Err(AttemptOutcome::Failed(f)) => {
-                    kept_back.extend(self.kept_back(&f.id).await);
                     let react = lock(&self.runtime).react(f.spec.provider, f.spec.id, &f.err, &mut excluded, (self.now)());
                     if f.err.kind.unavailable() {
                         counted -= 1;
@@ -84,7 +81,7 @@ impl Delegator {
                             failed.worker_id = f.id;
                             failed.provider = Some(f.spec.provider);
                             failed.model = Some(f.spec.id.to_string());
-                            return Finished::done(failed).with_kept_back(kept_back);
+                            return Finished::done(failed);
                         }
                     }
                 }

@@ -68,18 +68,3 @@ async fn an_undone_merge_opens_the_step_again() {
     r.d.undo(&result.worker_id).await.unwrap();
     assert_eq!(board.told(), ["given s4", "Done", "Open"]);
 }
-
-#[tokio::test]
-async fn a_step_stays_open_when_the_worker_that_looked_into_it_was_not_told_everything() {
-    use super::pilot::FakePilot;
-    use crate::domain::worker_pilot::PilotMessage;
-    for (said, end) in [("also check the login token", "Open"), ("also check the empty file", "Done")] {
-        let (mut r, board) = with_board(rig(&[ProviderId::OpenCodeGo], TaskType::Explain));
-        let pilot = Arc::new(FakePilot::default());
-        pilot.queued.lock().unwrap().push_back(PilotMessage::Say(said.into()));
-        r.d = r.d.with_pilot(pilot);
-        let result = r.d.delegate(DelegateRequest { read_only: true, ..for_step("how does it work") }).await;
-        assert!(matches!(result.landing, Landing::Report { .. }), "{result:?}");
-        assert_eq!(board.told(), ["given s4", end], "{said}");
-    }
-}

@@ -31,13 +31,16 @@ fn worker_eligible(spec: &ModelSpec, floor: Tier) -> bool {
 pub struct NoWorker {
     pub task: TaskType,
     pub floor: Tier,
+    /// OpenCode Go could work now, so its own rules may be why.
+    pub go: bool,
 }
 
 impl std::fmt::Display for NoWorker {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let barred = match self.task {
-            TaskType::Security => " (security work never goes to deepseek, grok or opencode-go)",
-            TaskType::Review => " (opencode-go reviews no other model's work)",
+            TaskType::Security if self.go => " (security work never goes to deepseek, grok or opencode-go)",
+            TaskType::Security => " (security work never goes to deepseek or grok)",
+            TaskType::Review if self.go => " (opencode-go reviews no other model's work)",
             _ => "",
         };
         write!(
@@ -109,7 +112,7 @@ pub fn pick_worker(signals: &BriefSignals, view: &WorkerView) -> Result<&'static
             return Ok(spread(&serving, view));
         }
     }
-    Err(NoWorker { task, floor })
+    Err(NoWorker { task, floor, go: view.usable.has_provider(ProviderId::OpenCodeGo) })
 }
 
 /// One usable model entry returned by [`available_models`].
@@ -220,6 +223,7 @@ mod tests {
         let review = BriefSignals::editing(TaskType::Review);
         let refused = World::new(&[ProviderId::OpenCodeGo]).pick(&review).unwrap_err().to_string();
         assert!(refused.contains("opencode-go reviews no other model's work"), "{refused}");
+        assert!(!World::new(&[]).pick(&review).unwrap_err().to_string().contains("opencode"));
         assert_eq!(World::new(&[ProviderId::OpenCodeGo, Grok]).pick(&review).unwrap().provider, Grok);
         assert_eq!(World::new(&[ProviderId::OpenCodeGo]).pick(&BriefSignals::editing(TaskType::HardDebug)).unwrap().provider, ProviderId::OpenCodeGo);
     }
@@ -267,7 +271,7 @@ mod tests {
             }
         }
         let only_barred = World::new(&[DeepSeek, Grok]);
-        assert_eq!(only_barred.pick(&BriefSignals::editing(TaskType::Security)), Err(NoWorker { task: TaskType::Security, floor: Tier::Everyday }));
+        assert_eq!(only_barred.pick(&BriefSignals::editing(TaskType::Security)), Err(NoWorker { task: TaskType::Security, floor: Tier::Everyday, go: false }));
     }
 
     #[test]

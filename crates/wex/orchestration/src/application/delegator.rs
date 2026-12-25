@@ -185,8 +185,6 @@ pub struct Delegator {
     /// What each auto-merged worker applied, so `undo` can take exactly that back out.
     /// Kept for this server's life only.
     merged: Arc<Mutex<HashMap<String, Applied>>>,
-    /// Why the person's messages to a worker did not reach it, by worker, until its result says so.
-    kept_back: Mutex<HashMap<String, Vec<String>>>,
     /// Full reports of finished workers in this server, backed by `<state>/workers/reports`
     /// when a store is attached.
     reports: Mutex<HashMap<String, String>>,
@@ -253,7 +251,6 @@ impl Delegator {
             auto_merge: true,
             main_tree: tokio::sync::Mutex::new(()),
             merged: Arc::default(),
-            kept_back: Mutex::default(),
             reports: Mutex::default(),
             tasks: Mutex::new(BTreeMap::new()),
             next_task: AtomicU64::new(1),

@@ -45,35 +45,12 @@ impl Finished {
         Self::Done(Box::new(result))
     }
 
-    fn result(&self) -> &DelegateResult {
-        match self {
-            Self::Done(result) => result,
-            Self::Pending(pending) => &pending.result,
-        }
-    }
-
-    pub(super) fn worker_id(&self) -> &str {
-        &self.result().worker_id
-    }
-
-    /// The same, when messages of the person's did not reach the worker, and why: its work does not
-    /// merge by itself then.
-    pub(super) fn with_kept_back(mut self, why: Vec<String>) -> Self {
-        match &mut self {
-            Self::Done(result) => result.kept_back = why,
-            Self::Pending(pending) => {
-                if !why.is_empty() && matches!(pending.verdict, Verdict::Passed { .. }) {
-                    pending.verdict = Verdict::Review(ReviewReason::KeptBack);
-                }
-                pending.result.kept_back = why;
-            }
-        }
-        self
-    }
-
     /// The provider whose worker answered, when one did.
     pub(super) fn answered_by(&self) -> Option<kael_shared::ProviderId> {
-        let result = self.result();
+        let result = match self {
+            Self::Done(result) => result,
+            Self::Pending(pending) => &pending.result,
+        };
         result.ok.then_some(result.provider).flatten()
     }
 

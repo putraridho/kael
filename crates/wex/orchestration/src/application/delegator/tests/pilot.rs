@@ -340,57 +340,25 @@ async fn a_message_the_privacy_screen_refuses_never_reaches_the_worker() {
     assert!(!started[0].3.contains("secret"));
 }
 
+/// The first message stays away from the worker, also when it starts over with the second one,
+/// and the work merges as ever.
 #[tokio::test]
-async fn a_refused_message_never_reaches_the_worker_not_even_when_it_starts_over() {
-    for (provider, text) in [(ProviderId::OpenCodeGo, "now look for security vulnerabilities"), (ProviderId::OpenCodeGo, "add oauth login with a session cookie"), (Grok, "paste the secret token in")] {
+async fn a_refused_message_never_reaches_the_worker_and_does_not_hold_its_work_up() {
+    let secret = ("paste the secret token in", "use the other path");
+    for (provider, (refused, again)) in [(ProviderId::OpenCodeGo, ("press escape closes the modal", "press esc closes the modal")), (Grok, secret), (Claude, secret)] {
         let (script, marker) = hangs_once("refused");
         let pilot = Arc::new(FakePilot::default());
-        pilot.queued.lock().unwrap().extend([PilotMessage::Say(text.into()), PilotMessage::Restart]);
-        let mut r = piloted(rig(&[provider], TaskType::Feature), &pilot);
+        pilot.queued.lock().unwrap().extend([PilotMessage::Say(refused.into()), PilotMessage::Say(again.into()), PilotMessage::Restart]);
+        let mut r = piloted(tested(rig(&[provider], TaskType::Feature), CheckRun::Passed).0, &pilot);
         r.d.policy = Arc::new(NoSecrets);
         r.scripts.lock().unwrap().insert(provider, script);
         let out = r.d.delegate(brief("fix the importer")).await;
         let _ = std::fs::remove_file(&marker);
-        assert!(out.ok, "{:?}", out.error);
         let started = r.started.lock().unwrap().clone();
-        assert_eq!(started.len(), 2, "{provider}: started over");
-        assert!(started.iter().all(|s| !s.3.contains(text)), "{provider}: {}", started[1].3);
-        assert_eq!(out.kept_back.len(), 1, "{provider}");
-        assert!(!out.render().contains(text), "the planner may not read it either: {}", out.render());
-    }
-}
-
-#[tokio::test]
-async fn a_go_worker_takes_what_the_main_chat_takes_and_says_what_it_was_not_told() {
-    use crate::infrastructure::grill_desk_file::DeskFiles;
-    for (text, word) in [
-        ("the login cookie should expire after a day", Some("login")),
-        ("the token refresh must also handle expired sessions", Some("token")),
-        ("press escape closes the modal", Some("escape")),
-        ("also handle an empty file", None),
-    ] {
-        let (script, marker) = hangs_once("go-told");
-        let pilot = Arc::new(FakePilot::default());
-        pilot.queued.lock().unwrap().extend([PilotMessage::Say(text.into()), PilotMessage::Restart]);
-        let mut r = piloted(tested(rig(&[ProviderId::OpenCodeGo], TaskType::Feature), CheckRun::Passed).0, &pilot);
-        let state = temp_dir("go-told-desk");
-        let desk = Arc::new(DeskFiles::new(&state));
-        r.d = r.d.with_session(Some("c".into())).with_desk(desk.clone());
-        r.scripts.lock().unwrap().insert(ProviderId::OpenCodeGo, script);
-        let out = r.d.delegate(brief("fix the importer")).await;
-        let _ = std::fs::remove_file(&marker);
-        assert_eq!(r.started.lock().unwrap().iter().any(|s| s.3.contains(text)), word.is_none(), "{text}");
-        let (said, news) = (out.render(), desk.take_news("c").join("\n"));
-        let _ = std::fs::remove_dir_all(&state);
-        match word {
-            Some(word) => {
-                let why = format!("\"{word}\" in it reads as security work, which opencode-go never gets");
-                assert_eq!(out.landing, Landing::Review(ReviewReason::KeptBack), "{text}");
-                assert!(said.lines().next().unwrap().ends_with("without a message the person sent it") && said.contains(&format!("NOT TOLD: Kael did not send the worker a message of the person's ({why})")), "{said}");
-                assert!(news.contains(&why) && news.contains("Say it here if you still want it"), "{news}");
-            }
-            None => assert!(matches!(out.landing, Landing::AutoMerged { .. }) && !said.contains("NOT TOLD") && news.is_empty(), "{said} {news}"),
-        }
+        assert_eq!((started.len(), started[1].3.contains(again)), (2, true), "{provider}: started over");
+        assert!(started.iter().all(|s| !s.3.contains(refused)), "{provider}: {}", started[1].3);
+        assert!(matches!(out.landing, Landing::AutoMerged { .. }), "{provider}: {:?}", out.landing);
+        assert!(!out.render().contains(refused), "the planner may not read it either: {}", out.render());
     }
 }
 

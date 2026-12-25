@@ -313,10 +313,9 @@ exit); Alt-Enter or \\ then Enter adds a line; Enter while a turn runs queues th
 A provider is used only if it is installed and logged in (or has its key), is not
 cooling down after a usage limit, and its billing is allowed. When a turn hits a limit
 or fails, the next best model gets the same prompt; the failed attempt's output is
-never shown as an answer. Security work never goes to DeepSeek, Grok or OpenCode Go.
-After security work in a conversation, Kael does not pick OpenCode Go by itself for the
-rest of it. If you pick it with /model, it gets what was said and done before, the
-security work included (a long history whole, as a file), and Kael says so once first.
+never shown as an answer. Security work never goes to DeepSeek or Grok. Kael keeps it from
+OpenCode Go as far as it can tell from your words and Jev's judgment. It does not read
+answers, so when that matters: /providers opencode-go off (see OpenCode Go in the guide).
 
 ENVIRONMENT (each may also be a KEY=VALUE line in ~/.kael.env):
   TYPESAFE_API_KEY | JEV_API_KEY   the Jev key (optional: without one, local rules route)
