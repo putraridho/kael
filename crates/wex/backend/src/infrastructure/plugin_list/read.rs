@@ -1,6 +1,6 @@
 //! Reading the plugins of all four providers, and Kael's own packs, into one list.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -133,17 +133,6 @@ fn market(id: &str) -> Option<String> {
     named(id).1.map(str::to_string)
 }
 
-/// The folders in `folder`, by name; hidden ones are not plugins, and neither is another way to
-/// one that is there.
-fn folders(folder: &Path) -> Vec<PathBuf> {
-    let visible = |path: &PathBuf| path.is_dir() && !path.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.'));
-    let mut found: Vec<PathBuf> = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()).filter(visible).take(MOST).collect();
-    found.sort();
-    let mut seen = BTreeSet::new();
-    found.retain(|folder| seen.insert(real_dir(folder)));
-    found
-}
-
 fn file_name(path: &Path) -> String {
     path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
 }
@@ -158,12 +147,26 @@ fn if_on(on: bool) -> State {
 }
 
 impl Reading<'_> {
+    fn note_file(&mut self, file: &Path, what: &str) {
+        let shown = shown_file(file, &self.from.dir, self.from.home.as_deref());
+        self.read.unread.push(what.replacen(&file.display().to_string(), &shown, 1));
+    }
+
+    /// The folders in `folder`, by name; hidden ones are not plugins.
+    fn folders(&mut self, folder: &Path) -> Vec<PathBuf> {
+        let visible = |path: &PathBuf| path.is_dir() && !file_name(path).starts_with('.');
+        let mut found: Vec<PathBuf> = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()).filter(visible).collect();
+        found.sort();
+        if found.len() > MOST {
+            self.note_file(folder, &format!("{} holds more than {MOST} plugins", folder.display()));
+            found.truncate(MOST);
+        }
+        found
+    }
+
     /// What a settings file holds; `None` when it cannot be read, which is noted.
     fn readable(&mut self, file: &Path, own: bool) -> Option<Value> {
-        let read = settings(file, own).map_err(|why| {
-            let shown = shown_file(file, &self.from.dir, self.from.home.as_deref());
-            self.read.unread.push(why.replacen(&file.display().to_string(), &shown, 1));
-        });
+        let read = settings(file, own).map_err(|why| self.note_file(file, &why));
         read.ok().map(Option::unwrap_or_default)
     }
 
@@ -178,8 +181,16 @@ impl Reading<'_> {
         let folder = found.folder.filter(|folder| folder.is_dir());
         let manifest = folder.as_deref().map(|folder| Manifest::of(folder, found.provider)).unwrap_or_default();
         let files = folder.map(|folder| {
-            let late = || Parts { unread: vec!["its files in the time there is".into()], ..Parts::default() };
-            Files { parts: if self.started.elapsed() < PATIENCE { parts::of(&folder, &manifest, found.provider) } else { late() }, folder }
+            let parts = if self.started.elapsed() < PATIENCE {
+                parts::of(&folder, &manifest, found.provider)
+            } else {
+                let late = "reading all plugins takes too long";
+                if !self.read.unread.iter().any(|why| why == late) {
+                    self.read.unread.push(late.into());
+                }
+                Parts { unread: vec!["its files in the time there is".into()], ..Parts::default() }
+            };
+            Files { parts, folder }
         });
         let state = match state(files.as_ref().map_or(&Parts::default(), |files| &files.parts)) {
             State::On | State::Installed if files.is_none() => State::Broken(GONE.into()),
@@ -253,7 +264,7 @@ impl Reading<'_> {
             let state = if is(&on, id) { State::Broken("this project turns it on, but you haven't installed it".into()) } else { State::NeedsYes(TRUST.into()) };
             self.add(Found { provider: Provider::Claude, place: Place::Project, id: id.clone(), folder: None, version: String::new(), from: market(id) }, false, |_| state);
         }
-        for folder in folders(&home.join("skills")).into_iter().filter(|folder| folder.join(".claude-plugin/plugin.json").is_file()) {
+        for folder in self.folders(&home.join("skills")).into_iter().filter(|folder| folder.join(".claude-plugin/plugin.json").is_file()) {
             let manifest = Manifest::of(&folder, Provider::Claude);
             let id = format!("{}@skills-dir", manifest.name.unwrap_or_else(|| file_name(&folder)));
             let state = if readable.is_none() && !on.contains_key(&id) { State::Installed } else { if_on(on.get(&id).copied().unwrap_or(!manifest.starts_off)) };
@@ -270,7 +281,7 @@ impl Reading<'_> {
         let approved: Vec<&String> = config["hooks"]["state"].as_object().into_iter().flatten().filter(|(_, state)| state["trusted_hash"].is_string()).map(|(hook, _)| hook).collect();
         for (id, entry) in config["plugins"].as_object().into_iter().flatten() {
             let from = market(id);
-            let versions = from.as_ref().map(|market| folders(&home.join("plugins/cache").join(market).join(named(id).0))).unwrap_or_default();
+            let versions = from.as_ref().map(|market| self.folders(&home.join("plugins/cache").join(market).join(named(id).0))).unwrap_or_default();
             let folder = versions.into_iter().max_by_key(|version| numbers(version));
             let found = Found { provider: Provider::Codex, place: Place::Everywhere, id: id.clone(), version: folder.as_deref().map(file_name).unwrap_or_default(), folder, from };
             let is_approved = |hook: &Hook| hook_key(hook).is_none_or(|key| approved.iter().any(|known| known.strip_prefix(id.as_str()) == Some(&key)));
@@ -288,7 +299,7 @@ impl Reading<'_> {
         let theirs = self.from.home.as_ref().map(|home| (home.join(".gemini/config/plugins"), Place::Everywhere));
         let projects = (self.from.dir.join(".agents/plugins"), Place::Project);
         for (at, place) in theirs.into_iter().chain([projects]) {
-            for folder in folders(&at).into_iter().filter(|folder| ["plugin.json", ".antigravity-plugin/plugin.json"].iter().any(|file| folder.join(file).is_file())) {
+            for folder in self.folders(&at).into_iter().filter(|folder| ["plugin.json", ".antigravity-plugin/plugin.json"].iter().any(|file| folder.join(file).is_file())) {
                 let state = if Manifest::of(&folder, Provider::Antigravity).starts_off { State::Off } else { State::Installed };
                 self.add(Found::at(Provider::Antigravity, place, file_name(&folder), folder), false, |_| state);
             }
@@ -323,7 +334,7 @@ impl Reading<'_> {
             }
         }
         let name_of = |folder: &Path| Manifest::of(folder, Provider::Grok).name.unwrap_or_else(|| file_name(folder));
-        own.extend(folders(&home.join("plugins")).into_iter().map(|folder| Found::at(Provider::Grok, Place::Everywhere, name_of(&folder), folder)));
+        own.extend(self.folders(&home.join("plugins")).into_iter().map(|folder| Found::at(Provider::Grok, Place::Everywhere, name_of(&folder), folder)));
         let mut names: Vec<String> = Vec::new();
         for found in own {
             if !names.contains(&found.id) {
@@ -337,7 +348,7 @@ impl Reading<'_> {
             let theirs = self.readable(&at.join(".grok/config.toml"), false);
             let turns_on = |id: &str| theirs.as_ref().is_none_or(|theirs| listed(theirs, "enabled", id));
             let projects = [".grok/plugins", ".claude/plugins"].map(|kind| at.join(kind));
-            for folder in projects.iter().filter(|at| !persons.iter().any(|own| same_file(at, own))).flat_map(|at| folders(at)) {
+            for folder in projects.iter().filter(|at| !persons.iter().any(|own| same_file(at, own))).flat_map(|at| self.folders(at)).collect::<Vec<_>>() {
                 let id = name_of(&folder);
                 let state = if is_on(&id, turns_on(&id)) { State::NeedsYes("Grok uses it only in a folder that you trust in Grok".into()) } else { State::Off };
                 self.add(Found::at(Provider::Grok, Place::Project, id, folder), false, |_| state);

@@ -216,15 +216,14 @@ fn hooks_in_another_shape_are_said_to_be_unread() {
     }
 }
 
-#[cfg(unix)]
 #[test]
-fn many_ways_to_one_folder_are_one_plugin() {
+fn a_folder_with_too_many_plugins_is_named() {
     let world = World::new();
-    world.write("project/.grok/plugins/a/plugin.json", "{}");
-    for n in 0..5 {
-        std::os::unix::fs::symlink(world.at("project/.grok/plugins/a"), world.at(&format!("project/.grok/plugins/b{n}"))).unwrap();
+    for n in 0..201 {
+        std::fs::create_dir_all(world.at(&format!("project/.grok/plugins/p{n}"))).unwrap();
     }
-    assert_eq!(world.one().name, "a");
+    let read = read(&world.sources());
+    assert_eq!((read.plugins.len(), read.unread), (200, vec![".grok/plugins holds more than 200 plugins".to_string()]));
 }
 
 #[test]
