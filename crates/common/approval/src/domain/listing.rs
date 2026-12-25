@@ -29,7 +29,9 @@ pub struct WaitingFolder {
     pub entry: String,
     /// The folder that is, with links resolved; `None` when this computer has none.
     pub folder: Option<PathBuf>,
-    /// The file that asks for it.
+    /// The folder that has the file that asks for it.
+    pub holder: PathBuf,
+    /// That file, from there.
     pub file: &'static str,
 }
 
@@ -64,10 +66,14 @@ impl NewSettings {
 
     /// What there is to say of it, in words that end where the way to a yes comes.
     pub fn why(&self) -> String {
-        let file = visible(&self.file.display().to_string());
+        format!("{} {}", visible(&self.file.display().to_string()), self.what())
+    }
+
+    /// [`NewSettings::why`] without the file, which goes before it.
+    pub fn what(&self) -> &'static str {
         match self.is_broken {
-            true => format!("{file} is not valid JSON, so Claude Code runs without it until you repair it"),
-            false => format!("{file} has settings that Kael had not seen before Codex worked there, so it can't tell whose they are"),
+            true => "is not valid JSON, so Claude Code runs without it until you repair it",
+            false => "has settings that Kael had not seen before Codex worked there, so it can't tell whose they are",
         }
     }
 }
@@ -106,7 +112,7 @@ mod tests {
 
     #[test]
     fn the_notice_names_folders_that_are_there_and_how_to_say_yes() {
-        let waits = |folder: &str, there: bool| WaitingFolder { entry: folder.into(), folder: there.then(|| folder.into()), file: "f" };
+        let waits = |folder: &str, there: bool| WaitingFolder { entry: folder.into(), folder: there.then(|| folder.into()), holder: "/p".into(), file: "f" };
         assert_eq!((waiting_notice(&[], ""), waiting_notice(&[waits("/x", false)], "")), (None, None));
         let one = waiting_notice(&[waits("/x", false), waits("/a\u{1b}[2J", true)], "in Kael, ").unwrap();
         assert!(one.contains("one more folder") && one.ends_with("in Kael, /permissions dir /a␛[2J"), "{one}");

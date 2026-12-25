@@ -512,6 +512,22 @@ fn a_folder_that_waited_goes_on_waiting_when_the_file_looks_like_the_persons() {
 }
 
 #[test]
+fn a_folder_in_use_does_not_wait_where_another_file_asks_for_it_too() {
+    use crate::application::ports::RememberedRules;
+    let asks = Asks::new("folders-in-use-twice", false);
+    run_git(&asks.project, &["init", "-q"]);
+    asks.write(&["~"]);
+    let asked_elsewhere = |project: &Path| {
+        let home = SystemHost.home().expect("a home folder");
+        let asked = [PathBuf::from(home), project.with_file_name("second")];
+        asked.map(|folder| WaitingFolder { entry: "x".into(), folder: Some(real(&folder)), holder: project.into(), file: ".codex/config.toml" }).into()
+    };
+    let files = ClaudeSettingsFiles { host: std::sync::Arc::new(SystemHost), asked_elsewhere };
+    let (given, waiting) = files.folders(&asks.project);
+    assert_eq!((given, waiting.into_iter().map(|w| w.folder).collect()), (vec!["~".into()], vec![Some(asks.second.clone())]));
+}
+
+#[test]
 fn an_answer_kept_in_a_file_that_came_with_the_project_counts_without_its_folders() {
     let asks = Asks::new("folders-answered", false);
     add_allow_rule(&asks.project, "Bash(ls:*)").unwrap();

@@ -572,7 +572,7 @@ mod tests {
     #[test]
     fn folders_the_project_asks_for_are_shown_as_not_in_use() {
         use crate::render::picker::{PickAction, PickKey};
-        let waits = |entry: &str, folder: Option<&str>| WaitingFolder { entry: entry.into(), folder: folder.map(Into::into), file: ".claude/settings.local.json" };
+        let waits = |entry: &str, folder: Option<&str>| WaitingFolder { entry: entry.into(), folder: folder.map(Into::into), holder: "/p".into(), file: ".claude/settings.local.json" };
         let l = kael_approval::domain::listing::Listing { waiting: vec![waits("../lib", Some("/work/lib")), waits("/gone\u{7}", None), waits("x", Some("/work/a\nb"))], ..listing() };
         let text = permissions_text(&l, "edit", OFF, 72, Path::new("/proj"));
         assert!(text.contains("Folders 4"), "{text}");

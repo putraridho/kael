@@ -389,11 +389,16 @@ fn project_folders(host: &dyn Host, project: &Path) -> (Vec<PathBuf>, Vec<Waitin
     let settled = settled(host, project);
     let mut given: Vec<PathBuf> = settled.own.iter().map(PathBuf::from).collect();
     for folder in settled.given.into_iter().chain(folders::given(host, project)) {
-        if !given.iter().any(|known| real(&project.join(known)) == folder) {
+        if !given.iter().any(|known| leads_to(host, project, known, &folder)) {
             given.push(folder);
         }
     }
     (given, settled.waiting)
+}
+
+/// Whether `entry`, a folder as the settings in `project` can have it, is `folder`.
+fn leads_to(host: &dyn Host, project: &Path, entry: &Path, folder: &Path) -> bool {
+    real(&path_of(&entry.to_string_lossy(), project, host.home().as_deref().map(Path::new))) == folder
 }
 
 /// Whether Claude Code may read the local settings in `project` as the person's
@@ -517,7 +522,7 @@ impl crate::application::ports::RememberedRules for ClaudeSettingsFiles {
                 waiting.push(asked);
             }
         }
-        waiting.retain(|w| !w.folder.as_ref().is_some_and(|folder| given.iter().any(|given| real(&project.join(given)) == *folder)));
+        waiting.retain(|w| !w.folder.as_ref().is_some_and(|folder| given.iter().any(|given| leads_to(&*self.host, project, given, folder))));
         (given, waiting)
     }
 

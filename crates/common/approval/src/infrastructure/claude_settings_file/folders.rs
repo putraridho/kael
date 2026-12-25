@@ -183,7 +183,7 @@ pub fn settle(host: &dyn Host, named: Named<'_>, whose: impl FnOnce() -> Whose, 
     if named.entries.is_empty() {
         return settled;
     }
-    let (file, entries) = (named.file, Entry::all(named.entries, path_of));
+    let (holder, file, entries) = (named.holder, named.file, Entry::all(named.entries, path_of));
     let mut there = Kept::read(host, named.holder);
     if codex_could_write(host, &there, named.holder, file) {
         let new: Vec<String> = entries.iter().filter(|entry| !entry.is_known(&there, file)).flat_map(|entry| entry.brought(file)).collect();
@@ -214,7 +214,7 @@ pub fn settle(host: &dyn Host, named: Named<'_>, whose: impl FnOnce() -> Whose, 
             _ if !waits => settled.own.push(entry.entry),
             Some(folder) if kept.gives(&folder) || main.gives(&folder) => settled.given.push(folder),
             Some(folder) if is_plainly_inside(&folder, &project) => {}
-            folder => settled.waiting.push(WaitingFolder { entry: entry.entry, folder, file }),
+            folder => settled.waiting.push(WaitingFolder { entry: entry.entry, folder, holder: holder.to_path_buf(), file }),
         }
     }
     settled
