@@ -24,8 +24,12 @@ const FILE: &str = "provider-readiness.json";
 const CREDIT_RUNG: Rung = Rung::Entitled;
 
 /// What a failure kind says went wrong, for the saved hold.
-fn failure_text(kind: &ErrorKind) -> &'static str {
+fn failure_text(p: ProviderId, kind: &ErrorKind) -> &'static str {
+    let go = p == ProviderId::OpenCodeGo;
     match kind {
+        ErrorKind::Auth if go => "OpenCode refused the key",
+        ErrorKind::UnusableHere if go => "the `claude` in this folder is too old",
+        ErrorKind::PlanExcluded if go => "this OpenCode key has no Go plan",
         ErrorKind::Auth => "the login failed or expired",
         ErrorKind::Unsupported => "the service no longer accepts this CLI (retired client)",
         ErrorKind::UnusableHere => "the CLI refuses this folder (untrusted, or not a git repository)",
@@ -111,8 +115,9 @@ impl Runtime {
                 return Some(self.auth_failure_hint(p));
             }
             let first_fix = crate::domain::readiness::fix_steps(p, f.rung).into_iter().next().unwrap_or_default();
+            let refresh = if matches!(f.rung, Rung::Authenticated | CREDIT_RUNG) { " `/providers refresh`," } else { "" };
             return Some(format!(
-                "held at the {} rung: {} (until the CLI, login, backend or folder changes, `/providers refresh`, or {}). {first_fix}",
+                "held at the {} rung: {} (until the CLI, login, backend or folder changes,{refresh} or {}). {first_fix}",
                 f.rung.label(),
                 f.what,
                 format_left(f.until_ms.saturating_sub(now_ms))
@@ -130,7 +135,8 @@ impl Runtime {
         }
         let ladder = self.ladder(p, now_ms)?;
         if ladder.ready_for(needed_rung(p)) {
-            return None;
+            let none_left = self.avail.iter().any(|a| a.provider == p && a.models.as_ref().is_some_and(Vec::is_empty));
+            return none_left.then(|| "its service lists no model that Kael can use now".to_string());
         }
         let missing = self.avail.iter().find(|a| a.provider == p && p == ProviderId::OpenCodeGo && a.state != State::Ready);
         Some(missing.map_or_else(|| format!("below the {} rung it needs", needed_rung(p).label()), |a| a.detail.clone()))
@@ -178,7 +184,7 @@ impl Runtime {
                 let what = if *kind == ErrorKind::Auth && self.grok_uses_api_key(p) {
                     "API key authentication failed"
                 } else {
-                    failure_text(kind)
+                    failure_text(p, kind)
                 };
                 self.readiness.fail(p, &project, &key, class, what, now_ms)
             }
@@ -188,6 +194,17 @@ impl Runtime {
             }
         };
         if changed {
+            self.save_readiness();
+        }
+    }
+
+    /// OpenCode refused the person's region: the provider is held like after any lasting refusal,
+    /// with the service's own `words`, since no other model would do better.
+    pub(super) fn hold_refused_region(&mut self, p: ProviderId, words: &str, now_ms: u64) {
+        let (project, key) = self.scope(p);
+        let class = FailureClass { rung: CREDIT_RUNG, policy: RetryPolicy::UntilChanged, scope: Scope::Provider };
+        let words: String = words.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect();
+        if self.readiness.fail(p, &project, &key, class, &words, now_ms) {
             self.save_readiness();
         }
     }

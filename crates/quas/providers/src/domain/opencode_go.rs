@@ -18,6 +18,8 @@ pub enum Usage {
     Meters(Vec<Meter>),
     /// The key's workspace has no Go plan.
     NoPlan,
+    /// OpenCode does not take the key.
+    BadKey,
     /// It did not answer, or not in a way Kael reads.
     Unknown,
 }
@@ -34,38 +36,55 @@ pub fn without_key(error: TurnError, key: &str) -> TurnError {
     TurnError { message: error.message.replace(key, "[key]"), ..error }
 }
 
+/// Whether `text` says that the key has no Go plan ("OpenCode Go subscription required."). A 403
+/// alone does not: a proxy or a region rule answers with one too.
+pub fn says_no_plan(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("subscription") && lower.contains("required")
+}
+
 /// `error` as a failure without the plan: every model fails until there is one.
 pub fn without_plan(error: TurnError) -> TurnError {
-    let lower = error.message.to_ascii_lowercase();
-    if lower.contains("subscription") && lower.contains("required") {
+    if says_no_plan(&error.message) {
         return TurnError { kind: ErrorKind::PlanExcluded, ..error };
     }
     error
 }
 
+/// Whether OpenCode refused `error`'s turn for where it came from. That stays so for a while.
+pub fn refused_region(error: &TurnError) -> bool {
+    let lower = error.message.to_ascii_lowercase();
+    error.kind == ErrorKind::Denied && ["region", "country", "countries", "territory"].iter().any(|word| lower.contains(word))
+}
+
 /// The limit `error` read against `usage`:
 ///
 /// - an allowance is used up: the whole plan waits until the last one of those starts again;
-/// - none is, and the text speaks of one model: only that model waits (a budget the person set);
-/// - none is, and the text names no limit of the plan or a budget: too many requests at once,
-///   which passes by itself, so nothing waits for long.
+/// - the text speaks of one model: only that model waits (a budget the person set);
+/// - the text only says too many requests at once: that passes by itself, so nothing waits for long;
+/// - anything else is a limit whose end nobody told, since the page may be behind the error.
 pub fn settle(error: TurnError, usage: &Usage, now_s: u64) -> TurnError {
+    let untold = match &error.kind {
+        ErrorKind::Quota { .. } => error.kind.clone(),
+        _ => ErrorKind::Quota { resets_at: None },
+    };
     let kind = match usage {
         Usage::NoPlan => ErrorKind::PlanExcluded,
-        Usage::Unknown => return error,
         Usage::Meters(meters) if meters.iter().any(|m| m.used_up) => {
             let last = meters.iter().filter(|m| m.used_up).filter_map(|m| m.resets_at).max();
             ErrorKind::Quota { resets_at: last.map(|at| wait_words(at.saturating_sub(now_s))) }
         }
-        Usage::Meters(_) if error.kind == ErrorKind::OutOfCredit => return error,
+        _ if error.kind == ErrorKind::OutOfCredit => untold,
+        Usage::Unknown | Usage::BadKey => untold,
         Usage::Meters(_) => {
             let lower = error.message.to_ascii_lowercase();
-            if lower.contains("for this model") {
+            let says = |words: &[&str]| words.iter().any(|w| lower.contains(w));
+            if says(&["for this model"]) {
                 ErrorKind::ModelQuota { resets_at: None }
-            } else if lower.contains("usage limit") || lower.contains("budget") {
-                return error;
-            } else {
+            } else if says(&["too many requests", "rate limit"]) && !says(&["usage limit", "budget", "quota", "hour", "week", "month"]) {
                 ErrorKind::Network
+            } else {
+                untold
             }
         }
     };
@@ -115,7 +134,11 @@ mod tests {
         assert_eq!(kind("429 A budget policy for this model has been reached."), ErrorKind::ModelQuota { resets_at: None });
         assert_eq!(kind("429 Policy budget exceeded"), ErrorKind::Quota { resets_at: None });
         assert_eq!(kind("429 Go usage limit exceeded"), ErrorKind::Quota { resets_at: None }, "the page may be behind the error");
+        for named in ["Weekly limit reached", "Monthly limit reached", "5-hour limit reached", "quota exceeded", "Limit reached", "Too Many Requests: weekly limit reached"] {
+            assert_eq!(kind(&format!("429 {named}")), ErrorKind::Quota { resets_at: None }, "{named}");
+        }
         assert_eq!(kind("API Error: Request rejected (429) · Too many requests"), ErrorKind::Network);
+        assert_eq!(kind("429 Rate limit exceeded, slow down"), ErrorKind::Network);
     }
 
     #[test]
@@ -123,7 +146,9 @@ mod tests {
         let error = TurnError::new(ErrorKind::OutOfCredit, "API Error: 402 Insufficient balance");
         assert!(asks_usage(&error));
         assert_eq!(settle(error.clone(), &meters(&[(true, 3_600)]), NOW).kind, ErrorKind::Quota { resets_at: Some("in 1h".into()) });
-        assert_eq!(settle(error.clone(), &meters(&[(false, 3_600)]), NOW), error);
+        for untold in [meters(&[(false, 3_600)]), Usage::Unknown, Usage::BadKey] {
+            assert_eq!(settle(error.clone(), &untold, NOW).kind, ErrorKind::Quota { resets_at: None }, "{untold:?}");
+        }
     }
 
     #[test]
@@ -142,5 +167,14 @@ mod tests {
         assert_eq!(without_plan(refused).kind, ErrorKind::PlanExcluded);
         let other = TurnError::new(ErrorKind::Denied, "API Error: 403 not available in your region");
         assert_eq!(without_plan(other.clone()), other);
+    }
+
+    #[test]
+    fn a_refusal_that_names_a_place_is_told_from_the_others() {
+        let denied = |message: &str| TurnError::new(ErrorKind::Denied, message);
+        assert!(refused_region(&denied("API Error: 403 This model is not available in your region.")));
+        assert!(refused_region(&denied("403 unsupported_country_region_territory")));
+        assert!(!refused_region(&denied("API Error: 403 Forbidden")));
+        assert!(!refused_region(&limit("429 limit reached in this region")));
     }
 }

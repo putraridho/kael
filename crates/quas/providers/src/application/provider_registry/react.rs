@@ -6,11 +6,22 @@ use std::collections::HashSet;
 use kael_backend::{ErrorKind, ProviderId, TurnError};
 use kael_catalog::domain::model_table::every_model_of;
 use crate::domain::funding::Funding;
-use crate::domain::login_hints::{login_target, unsupported_hint, unusable_here_hint};
+use crate::domain::login_hints::{login_again, login_target, unsupported_hint, unusable_here_hint};
+
+use crate::domain::availability::opencode_go::{decide_opencode_go, Claude, KeyPlan};
+use crate::domain::opencode_go::refused_region;
+use crate::domain::readiness::NO_GO_PLAN_STEP;
 
 use super::{BlockReason, Runtime};
 
 impl Runtime {
+    /// A turn learned that the key has no Go plan, so `/providers` no longer calls it ready.
+    fn lost_go_plan(&mut self) {
+        for a in self.avail.iter_mut().filter(|a| a.provider == ProviderId::OpenCodeGo) {
+            *a = decide_opencode_go(true, &Claude::Missing, Some(KeyPlan::NoGo));
+        }
+    }
+
     pub(super) fn grok_uses_api_key(&self, provider: ProviderId) -> bool {
         provider == ProviderId::Grok && self.fundings.of(provider) == Funding::ApiKey
     }
@@ -18,6 +29,9 @@ impl Runtime {
     pub(super) fn auth_failure_hint(&self, provider: ProviderId) -> String {
         if self.grok_uses_api_key(provider) {
             return "configured for API key authentication. Check XAI_API_KEY, or unset it in the environment and ~/.kael.env to use your saved Grok login. Then run /providers refresh".into();
+        }
+        if provider == ProviderId::OpenCodeGo {
+            return format!("OpenCode refused the key ({}). Then /providers refresh", login_again(provider));
         }
         format!("not logged in or the login expired (log in to {} again, then /providers refresh)", login_target(provider))
     }
@@ -80,6 +94,11 @@ impl Runtime {
                 self.refresh_balance(provider);
                 Some(format!("{provider} has no credit left (top up the account, then /providers refresh): trying the next model"))
             }
+            ErrorKind::PlanExcluded if provider == ProviderId::OpenCodeGo => {
+                skip_provider(excluded);
+                self.lost_go_plan();
+                Some(format!("{provider}: this OpenCode key has no Go plan ({NO_GO_PLAN_STEP}, then /providers refresh): trying the next model"))
+            }
             ErrorKind::PlanExcluded => {
                 skip_provider(excluded);
                 Some(format!("{provider}: your plan does not include it (upgrade the plan or log in with another account, then /providers refresh): trying the next model"))
@@ -93,6 +112,11 @@ impl Runtime {
                 self.blocked.insert(provider, BlockReason::Unsupported);
                 skip_provider(excluded);
                 Some(format!("{provider} {}: trying the next model", unsupported_hint(provider)))
+            }
+            ErrorKind::Denied if provider == ProviderId::OpenCodeGo && refused_region(err) => {
+                skip_provider(excluded);
+                self.hold_refused_region(provider, &err.message, now);
+                Some(format!("{provider} is not served from here: trying the next model"))
             }
             ErrorKind::Denied => {
                 skip_provider(excluded);

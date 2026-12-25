@@ -328,3 +328,50 @@ use crate::application::provider_registry::BlockReason;
         assert!(excluded.contains(&(ProviderId::Gemini, "claude-sonnet-5-5-high".into())));
         assert!(!excluded.contains(&(ProviderId::Gemini, "gemini-4-neon-high".into())));
     }
+
+/// What one failed Go turn leaves behind: the runtime, and the note that the person reads.
+fn after_go_failure(kind: ErrorKind, message: &str) -> (Runtime, String) {
+    let mut rt = Runtime::for_tests(vec![Availability { plan: Some("go".into()), ..availability(OpenCodeGo, State::Ready) }]);
+    let note = rt.react(OpenCodeGo, "glm-5.4", &TurnError::new(kind, message), &mut HashSet::new(), NOW).unwrap();
+    (rt, note)
+}
+
+#[test]
+fn a_go_key_without_the_plan_is_no_longer_ready() {
+    let (rt, note) = after_go_failure(ErrorKind::PlanExcluded, "403 OpenCode Go subscription required.");
+    assert!(note.contains("this OpenCode key has no Go plan"), "{note}");
+    assert_eq!((rt.avail[0].state, rt.avail[0].plan.as_deref()), (State::NoPlan, None));
+    let why = rt.exclusion(OpenCodeGo, NOW + 1).unwrap();
+    assert!(why.contains("this OpenCode key has no Go plan") && why.contains("this key's workspace in OpenCode's console"), "{why}");
+}
+
+#[test]
+fn a_go_region_refusal_holds_the_plan_with_opencodes_words_until_a_refresh() {
+    let (mut rt, _) = after_go_failure(ErrorKind::Denied, "API Error: 403 OpenCode Go is\nnot available in your region.");
+    let why = rt.exclusion(OpenCodeGo, NOW + MINUTE_MS).unwrap();
+    assert!(why.contains("OpenCode Go is not available in your region.") && why.contains("`/providers refresh`"), "{why}");
+    assert!(!rt.usable(NOW + MINUTE_MS).has_provider(OpenCodeGo), "the next turn does not try it again");
+    rt.forgive_credit(NOW + MINUTE_MS);
+    assert!(rt.usable(NOW + MINUTE_MS).has_provider(OpenCodeGo));
+
+    let (rt, _) = after_go_failure(ErrorKind::Denied, "API Error: 403 Forbidden");
+    assert!(rt.usable(NOW + MINUTE_MS).has_provider(OpenCodeGo), "another refusal skips one turn, as elsewhere");
+}
+
+#[test]
+fn a_refused_go_key_says_to_correct_it_not_to_add_it() {
+    let (rt, note) = after_go_failure(ErrorKind::Auth, "401 Invalid API key");
+    for text in [note, rt.pin_exclusion(OpenCodeGo, NOW + 1).unwrap(), rt.exclusion(OpenCodeGo, NOW + 1).unwrap()] {
+        assert!(text.contains("correct `OPENCODE_API_KEY`") && !text.contains("add `"), "{text}");
+    }
+}
+
+#[test]
+fn a_claude_too_old_for_go_blocks_it_until_a_new_session() {
+    let (mut rt, note) = after_go_failure(ErrorKind::UnusableHere, "opencode-go needs `claude` 2.1.260 or newer");
+    assert!(note.contains("claude update"), "{note}");
+    let why = rt.exclusion(OpenCodeGo, NOW + 1).unwrap();
+    assert!(why.contains("the `claude` in this folder is too old") && why.contains("2.1.260"), "{why}");
+    rt.forget_unusable_here();
+    assert!(rt.usable(NOW + 2).has_provider(OpenCodeGo));
+}

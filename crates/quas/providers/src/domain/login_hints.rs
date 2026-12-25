@@ -51,8 +51,17 @@ pub fn login_instruction(provider: ProviderId) -> String {
             None => format!("add {} to {DEFAULT_ENV_PATH}", uncensored_keys()),
         },
         (ProviderId::Uncensored, None) => format!("add {} to {DEFAULT_ENV_PATH}", uncensored_keys()),
-        (ProviderId::OpenCodeGo, None) => format!("add `{}` to {DEFAULT_ENV_PATH}", OPENCODE_KEY),
+        (ProviderId::OpenCodeGo, None) => format!("add `{OPENCODE_KEY}` to {DEFAULT_ENV_PATH}"),
         (_, None) => format!("add `DEEPSEEK_API_KEY` to {DEFAULT_ENV_PATH}"),
+    }
+}
+
+/// What to do after a login or a key was refused: [`login_instruction`], except for OpenCode Go,
+/// whose key is there and wrong. The shell's key wins over the file's.
+pub fn login_again(provider: ProviderId) -> String {
+    match provider {
+        ProviderId::OpenCodeGo => format!("correct `{OPENCODE_KEY}` in {DEFAULT_ENV_PATH}; if your shell sets it, correct it there and start Kael again"),
+        _ => login_instruction(provider),
     }
 }
 
@@ -67,6 +76,7 @@ pub fn unsupported_hint(provider: ProviderId) -> &'static str {
 /// What the user can do about a provider blocked as unusable here (`BlockReason::UnusableHere`) for `provider`.
 pub fn unusable_here_hint(provider: ProviderId) -> &'static str {
     match provider {
+        ProviderId::OpenCodeGo => "needs a newer `claude` here (run `claude update`)",
         ProviderId::Codex => "needs a git repository here (git init, or work in a repo)",
         ProviderId::Gemini => "needs a trusted workspace here (run agy in this directory once to trust it)",
         _ => "refuses to run in this directory",

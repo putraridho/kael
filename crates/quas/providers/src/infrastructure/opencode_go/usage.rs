@@ -1,4 +1,5 @@
-//! The plan's usage page, asked after a limit for the time that limit ends.
+//! The plan's usage page, asked at a provider check whether the key has the plan, and after a
+//! limit for the time that limit ends.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -8,7 +9,7 @@ use kael_catalog::domain::opencode_go::{key, ADDRESS};
 use kael_shared::infrastructure::env_file as envfile;
 use serde::Deserialize;
 
-use crate::domain::opencode_go::{asks_usage, settle as settled, without_key, without_plan, Meter, Usage};
+use crate::domain::opencode_go::{asks_usage, says_no_plan, settle as settled, without_key, without_plan, Meter, Usage};
 use crate::infrastructure::clock_facts::parse_iso8601_with_offset;
 
 #[derive(Deserialize)]
@@ -43,9 +44,12 @@ fn parse(body: &str) -> Usage {
 pub async fn fetch_from(address: &str, key: &str) -> Usage {
     let Some(client) = super::client() else { return Usage::Unknown };
     let Ok(response) = client.get(format!("{address}/v1/usage")).bearer_auth(key).send().await else { return Usage::Unknown };
-    match response.status().as_u16() {
-        200 => response.text().await.map_or(Usage::Unknown, |body| parse(&body)),
-        403 => Usage::NoPlan,
+    let status = response.status().as_u16();
+    let body = response.text().await.unwrap_or_default();
+    match status {
+        200 => parse(&body),
+        401 => Usage::BadKey,
+        403 if says_no_plan(&body) => Usage::NoPlan,
         _ => Usage::Unknown,
     }
 }
@@ -53,48 +57,69 @@ pub async fn fetch_from(address: &str, key: &str) -> Usage {
 /// The [`kael_backend::infrastructure::claude::claude_cli::Settle`] of Go turns.
 pub fn settle(error: TurnError) -> Pin<Box<dyn Future<Output = TurnError> + Send>> {
     Box::pin(async move {
-        let Some(key) = key(&envfile::lookup) else { return without_plan(error) };
-        let error = without_plan(without_key(error, &key));
-        if !asks_usage(&error) {
-            return error;
-        }
-        let usage = fetch_from(ADDRESS, &key).await;
         let now_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        settled(error, &usage, now_s)
+        settle_at(ADDRESS, key(&envfile::lookup), error, now_s).await
     })
+}
+
+async fn settle_at(address: &str, key: Option<String>, error: TurnError, now_s: u64) -> TurnError {
+    let Some(key) = key else { return without_plan(error) };
+    let error = without_plan(without_key(error, &key));
+    if !asks_usage(&error) {
+        return error;
+    }
+    settled(error, &fetch_from(address, &key).await, now_s)
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::answering;
     use super::*;
+    use kael_backend::ErrorKind;
 
     const PAGE: &str = r#"{"usage":{"rolling":{"status":"rate-limited","percent":100,"resetsAt":"2026-12-25T14:00:00.000Z"},"weekly":{"status":"ok","percent":61,"resetsAt":"2026-12-28T00:00:00.000Z"},"monthly":{"status":"ok","percent":30,"resetsAt":null}}}"#;
+    const NO_PLAN: &str = r#"{"type":"error","error":{"type":"EntitlementError","message":"OpenCode Go subscription required."}}"#;
 
     #[tokio::test]
     async fn the_page_is_asked_with_the_key_and_its_meters_are_read() {
-        let (address, got) = answering("200 OK", PAGE).await;
+        let (address, got) = answering(&[("/v1/usage", "200 OK", PAGE)]).await;
         let usage = fetch_from(&address, "oc_sk_test").await;
         let meter = |used_up, resets_at| Meter { used_up, resets_at };
         assert_eq!(usage, Usage::Meters(vec![meter(true, Some(1_798_207_200)), meter(false, Some(1_798_416_000)), meter(false, None)]));
-        let request = got.await.unwrap();
-        assert!(request.starts_with("get /v1/usage "), "{request}");
+        let request = got.lock().unwrap()[0].clone();
         assert!(request.contains("authorization: bearer oc_sk_test"), "{request}");
         assert!(request.contains("user-agent: kael/"), "{request}");
     }
 
     #[tokio::test]
-    async fn no_plan_and_no_answer_are_told_apart() {
+    async fn no_plan_a_bad_key_and_no_answer_are_told_apart() {
         for (status, body, want) in [
-            ("403 Forbidden", "{}", Usage::NoPlan),
-            ("401 Unauthorized", "{}", Usage::Unknown),
+            ("403 Forbidden", NO_PLAN, Usage::NoPlan),
+            ("403 Forbidden", "{}", Usage::Unknown),
+            ("403 Forbidden", "<html><title>Attention Required! | Cloudflare</title></html>", Usage::Unknown),
+            ("401 Unauthorized", "{}", Usage::BadKey),
+            ("500 Oops", NO_PLAN, Usage::Unknown),
             ("200 OK", "<html>", Usage::Unknown),
             ("200 OK", r#"{"usage":{}}"#, Usage::Unknown),
-            ("302 Found", "", Usage::Unknown),
         ] {
-            let (address, _got) = answering(status, body).await;
+            let (address, _) = answering(&[("/v1/usage", status, body)]).await;
             assert_eq!(fetch_from(&address, "k").await, want, "{status} {body}");
         }
         assert_eq!(fetch_from("http://127.0.0.1:9", "k").await, Usage::Unknown);
+    }
+
+    #[tokio::test]
+    async fn a_limit_ends_when_the_page_says_and_nothing_else_asks_it() {
+        let (address, got) = answering(&[("/v1/usage", "200 OK", PAGE)]).await;
+        let settle = |kind, message: &str| settle_at(&address, Some("oc_sk_test".into()), TurnError::new(kind, message), 1_798_200_000);
+        let limit = settle(ErrorKind::Quota { resets_at: None }, "429 Go usage limit exceeded for oc_sk_test").await;
+        assert_eq!(limit, TurnError::new(ErrorKind::Quota { resets_at: Some("in 2h".into()) }, "429 Go usage limit exceeded for [key]"));
+        assert_eq!(got.lock().unwrap().len(), 1);
+
+        let no_plan = settle(ErrorKind::Denied, "403 OpenCode Go subscription required.").await;
+        assert_eq!(no_plan.kind, ErrorKind::PlanExcluded);
+        let bad_key = settle(ErrorKind::Auth, "401 bad key oc_sk_test").await;
+        assert_eq!(bad_key, TurnError::new(ErrorKind::Auth, "401 bad key [key]"));
+        assert_eq!(got.lock().unwrap().len(), 1, "only a limit asks the page");
     }
 }

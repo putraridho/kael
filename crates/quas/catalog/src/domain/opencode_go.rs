@@ -8,12 +8,12 @@
 //! `zdr: true`), and that the default privacy settings of an OpenCode workspace allow. So these
 //! stay out: Beam and Iceman (they train), the ones that keep requests for 30 to 55 days (Grok,
 //! GPT, Claude Haiku, Gemini, Muse Ember, SubQ), DeepSeek and LongCat (off until "Global" regions
-//! are turned on), and the `-fast` builds, which use up the plan at twice the rate. The list
-//! changes often, so Kael reads it again and drops a model that is gone or no longer qualifies
-//! ([`still_offered`]).
+//! are turned on), and the `-fast` builds, which cost twice as much a token. Step 5 would qualify
+//! and is not here yet. The list changes often, so Kael reads it again and drops a model that is
+//! gone or no longer qualifies ([`still_offered`]).
 //!
-//! None is [`Tier::Top`]: the plan's allowance goes fastest on its strongest models, so Go takes
-//! everyday turns and workers, not planning or the hardest work. This module performs no IO.
+//! None is [`Tier::Top`]: Go takes everyday turns and workers, not planning or the hardest work.
+//! This module performs no IO.
 
 use crate::domain::model_table::{Billing, ModelSpec, Tier};
 use kael_shared::ProviderId;
@@ -77,15 +77,18 @@ pub struct Offered {
     pub id: String,
     pub trains: Option<bool>,
     pub keeps_nothing: Option<bool>,
+    /// Some countries are refused it.
+    pub limited_regions: Option<bool>,
 }
 
 /// The ids of [`MODELS`] that `offered` still has and still says neither train on requests nor
-/// keep them. `None` when the list says that of no model at all, so it no longer tells.
+/// keep them, without the ones that some countries are refused, since Kael can't tell whether the
+/// person's is one. `None` when the list tells the terms of no model at all.
 pub fn still_offered(offered: &[Offered]) -> Option<Vec<String>> {
     if offered.iter().all(|o| o.trains.is_none() && o.keeps_nothing.is_none()) {
         return None;
     }
-    let fits = |o: &&Offered| o.trains == Some(false) && o.keeps_nothing == Some(true);
+    let fits = |o: &&Offered| o.trains == Some(false) && o.keeps_nothing == Some(true) && o.limited_regions != Some(true);
     Some(MODELS.iter().filter(|m| offered.iter().filter(fits).any(|o| o.id == m.id)).map(|m| m.id.to_string()).collect())
 }
 
@@ -110,15 +113,17 @@ mod tests {
 
     #[test]
     fn a_model_that_left_the_list_or_changed_its_terms_is_dropped() {
-        let one = |id: &str, trains, keeps_nothing| Offered { id: id.into(), trains, keeps_nothing };
+        let one = |id: &str, trains, keeps_nothing| Offered { id: id.into(), trains, keeps_nothing, limited_regions: Some(false) };
         let offered = [
             one("glm-5.4", Some(false), Some(true)),
             one("minimax-m4", Some(true), Some(true)),
             one("qwen4-max", Some(false), Some(false)),
             one("hy4", None, None),
+            Offered { limited_regions: Some(true), ..one("kimi-k3.1-pro", Some(false), Some(true)) },
+            Offered { limited_regions: None, ..one("glm-5.3-flash", Some(false), Some(true)) },
             one("brand-new", Some(false), Some(true)),
         ];
-        assert_eq!(still_offered(&offered).unwrap(), ["glm-5.4"], "gone, training, kept and unstated ones go; one nobody checked is not added");
+        assert_eq!(still_offered(&offered).unwrap(), ["glm-5.4", "glm-5.3-flash"], "gone, training, kept, limited and unstated ones go; one nobody checked is not added");
         assert_eq!(still_offered(&[one("glm-5.4", None, None), one("hy4", None, None)]), None, "a list without terms tells nothing");
     }
 

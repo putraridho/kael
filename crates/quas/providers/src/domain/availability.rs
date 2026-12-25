@@ -84,6 +84,18 @@ fn is_verified(provider: ProviderId) -> bool {
     matches!(provider, ProviderId::Claude | ProviderId::Codex | ProviderId::DeepSeek)
 }
 
+impl Availability {
+    /// The state in words. OpenCode Go is no program of its own, so it is never "not installed":
+    /// `claude` is missing or too old, as [`Availability::detail`] says.
+    fn state_label(&self) -> &'static str {
+        match (self.provider, self.state) {
+            (ProviderId::OpenCodeGo, State::NotInstalled) => "not ready",
+            (ProviderId::OpenCodeGo, State::NotLoggedIn) => "key refused",
+            _ => self.state.label(),
+        }
+    }
+}
+
 pub(crate) fn avail(provider: ProviderId, state: State, detail: impl Into<String>) -> Availability {
     Availability { provider, state, plan: None, models: None, detail: detail.into(), verified: is_verified(provider) }
 }

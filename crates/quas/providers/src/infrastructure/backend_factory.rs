@@ -118,6 +118,7 @@ fn build_backend(provider: ProviderId, run: Run) -> Box<dyn Backend> {
         ProviderId::OpenCodeGo => claude_code(
             ClaudeBackend::with_route(provider, super::opencode_go::route::route)
                 .keeping_out(super::opencode_go::route::KEPT_OUT)
+                .needing_version(crate::domain::availability::opencode_go::version_rule)
                 .settling_errors(super::opencode_go::usage::settle),
         ),
         ProviderId::Oathbreaker | ProviderId::NanoGpt | ProviderId::Uncensored => claude_code(ClaudeBackend::with_route(provider, super::uncensored_route::route)),
@@ -202,6 +203,18 @@ mod tests {
         assert!(!off(run_backends_with_questions(true, true)(Claude)), "the full-screen UI");
         assert!(!run_backends_with_questions(false, true)(Claude).interactive(), "nobody can answer: plain -p");
         assert!(!off(run_backends_with_questions(false, true)(Claude)), "plain -p never gets the host protocol, so no flag either");
+    }
+
+    #[tokio::test]
+    async fn every_kind_of_go_run_checks_the_claude_version_and_reads_its_failures() {
+        for build in [backend_for, session_backend_for, questioning_backend_for, worker_backend_for] {
+            let go = build(ProviderId::OpenCodeGo);
+            let rule = go.version_rule().expect("a rule");
+            assert!(rule("2.1.259 (Claude Code)").is_err() && rule("2.1.260 (Claude Code)").is_ok());
+            let refused = kael_backend::TurnError::new(kael_backend::ErrorKind::Denied, "403 OpenCode Go subscription required.");
+            assert_eq!(go.settle_error(refused).await.kind, kael_backend::ErrorKind::PlanExcluded);
+            assert!(build(Claude).version_rule().is_none());
+        }
     }
 
     #[test]
