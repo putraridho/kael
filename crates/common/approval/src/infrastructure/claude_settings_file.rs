@@ -295,7 +295,7 @@ fn update(project: &Path, edit: impl FnOnce(&mut Settings) -> bool) -> Result<bo
     }
     if !added.is_empty() {
         let home = SystemHost.home();
-        folders::wrote(&SystemHost, project, added, |entry| resolve_dir(entry, project, home.as_deref().map(Path::new)).ok());
+        folders::wrote(&SystemHost, project, added, |entry| path_of(entry, project, home.as_deref().map(Path::new)));
     }
     Ok(true)
 }
@@ -320,7 +320,7 @@ fn settled(host: &dyn Host, project: &Path) -> folders::Settled {
 fn settled_in(host: &dyn Host, project: &Path, holder: &Path, whose: impl FnOnce() -> Whose) -> Result<folders::Settled, SettingsError> {
     let entries = load(&local_settings_path(holder))?.list(List::Directories);
     let home = host.home().map(PathBuf::from);
-    Ok(folders::settle(host, folders::Named { project, holder, file: LOCAL_SETTINGS, entries }, whose, |entry| resolve_dir(entry, holder, home.as_deref()).ok()))
+    Ok(folders::settle(host, folders::Named { project, holder, file: LOCAL_SETTINGS, entries }, whose, |entry| path_of(entry, holder, home.as_deref())))
 }
 
 /// To be called before Codex starts with `writable`, the folders that its commands may write to
@@ -330,10 +330,10 @@ pub fn before_codex_writes(host: &dyn Host, writable: &[PathBuf]) {
     let home = host.home().map(PathBuf::from);
     for holder in writable.iter().filter(|folder| folder.is_dir()) {
         let holder = &real(holder);
-        let entries = load(&local_settings_path(holder)).map(|settings| settings.list(List::Directories)).unwrap_or_default();
-        let resolve = |entry: &str| resolve_dir(entry, holder, home.as_deref()).ok();
-        folders::settle(host, folders::Named { project: holder, holder, file: LOCAL_SETTINGS, entries: entries.clone() }, || whose_settings(host, holder), resolve);
-        folders::remember_before_codex(host, holder, entries, resolve);
+        let entries = load(&local_settings_path(holder)).map(|settings| settings.list(List::Directories)).ok();
+        let path_of = |entry: &str| path_of(entry, holder, home.as_deref());
+        folders::settle(host, folders::Named { project: holder, holder, file: LOCAL_SETTINGS, entries: entries.clone().unwrap_or_default() }, || whose_settings(host, holder), path_of);
+        folders::remember_before_codex(host, holder, entries, path_of);
     }
 }
 
@@ -377,36 +377,44 @@ pub fn add_directory(project: &Path, dir: &Path) -> Result<bool, SettingsError> 
 }
 
 /// Take an additional directory away, `dir` as the settings have it or as the folder it is. False
-/// when the project does not have it. A file that came with the project stays as it is.
+/// when the project does not have it. A file that came with the project stays as it is; one of the
+/// person's loses the entry, also one that waited.
 pub fn remove_directory(project: &Path, dir: &str) -> Result<bool, SettingsError> {
     let home = SystemHost.home();
     let folder = |entry: &str| resolve_dir(entry, project, home.as_deref().map(Path::new)).map_or_else(|_| PathBuf::from(entry), |folder| real(&folder));
     let gone = folder(dir);
-    let entries: Vec<String> = settled(&SystemHost, project).own.into_iter().filter(|entry| entry == dir || folder(entry) == gone).collect();
     let mut removed = false;
+    if local_settings_of(&SystemHost, &real(project)) {
+        let named = load(&local_settings_path(project))?.list(List::Directories);
+        let entries: Vec<String> = named.into_iter().filter(|entry| entry == dir || folder(entry) == gone).collect();
+        removed = !entries.is_empty() && update(project, |s| entries.iter().filter(|entry| s.remove(List::Directories, entry)).count() > 0)?;
+    }
+    let was_own = removed;
     for folder in [gone.as_path(), Path::new(dir)] {
-        removed |= folders::take(&SystemHost, project, folder, !entries.is_empty())?;
+        removed |= folders::take(&SystemHost, project, folder, was_own)?;
     }
-    if entries.is_empty() {
-        return Ok(removed);
-    }
-    update(project, |s| entries.iter().filter(|entry| s.remove(List::Directories, entry)).count() > 0).map(|changed| changed || removed)
+    Ok(removed)
 }
 
 /// The folder a `/permissions dir` argument names: `~` and a relative path resolved, and it
 /// has to exist as a folder, so a typo is not saved as a rule that never matches.
 pub fn resolve_dir(arg: &str, project: &Path, home: Option<&Path>) -> Result<PathBuf, String> {
-    let arg = arg.trim();
-    let path = match (arg.strip_prefix("~/"), arg, home) {
-        (Some(rest), _, Some(home)) => home.join(rest),
-        (None, "~", Some(home)) => home.to_path_buf(),
-        _ => project.join(arg),
-    };
+    let path = path_of(arg, project, home);
     let dir = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
     if dir.is_dir() {
         Ok(dir)
     } else {
         Err(format!("{} is not a folder", dir.display()))
+    }
+}
+
+/// The path that `arg` means, `~` and a relative one resolved.
+fn path_of(arg: &str, project: &Path, home: Option<&Path>) -> PathBuf {
+    let arg = arg.trim();
+    match (arg.strip_prefix("~/"), arg, home) {
+        (Some(rest), _, Some(home)) => home.join(rest),
+        (None, "~", Some(home)) => home.to_path_buf(),
+        _ => project.join(arg),
     }
 }
 
