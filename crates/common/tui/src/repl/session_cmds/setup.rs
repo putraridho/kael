@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use kael_approval::domain::settings_document;
 use crate::repl::session::{Io, Repl};
+use kael_catalog::domain::opencode_go::KEY_SETTING as OPENCODE_KEY;
 use kael_shared::infrastructure::env_file as envfile;
 use crate::app::host;
 use kael_shared::infrastructure::jsonl_log as log;
@@ -60,6 +61,7 @@ impl Repl {
             row("EDITOR", shown("VISUAL").replace("(default)", &shown("EDITOR")), "/edit and /memory"),
             row("JEV_API_KEY", crate::app::key_setup::config_value(), &format!("lets Jev pick the model: `{} key`", crate::app::key_setup::program_name())),
             row("DEEPSEEK_API_KEY", set("DEEPSEEK_API_KEY"), "DeepSeek through Claude Code"),
+            row(OPENCODE_KEY, set(OPENCODE_KEY), "OpenCode's Go plan through Claude Code"),
         ];
         env.extend(kael_catalog::domain::uncensored::HOSTS.iter().map(|h| row(h.key_setting, set(h.key_setting), &format!("uncensored turns on {}", h.label))));
         let home = self.home.clone();

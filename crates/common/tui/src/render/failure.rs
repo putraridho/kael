@@ -92,7 +92,7 @@ fn entitlement_text(provider: &str, model: &str) -> KindText {
 
 fn auth_text(provider: &str) -> KindText {
     let hint = login_hint(provider);
-    let need = if provider == "deepseek" { "needs a valid API key" } else { "needs a login" };
+    let need = if matches!(provider, "deepseek" | "opencode-go") { "needs a valid API key" } else { "needs a login" };
     KindText {
         inline: format!("{provider} {need}"),
         steps: vec![capitalised(&hint), "Then check it with `/providers refresh`".into()],
@@ -415,7 +415,8 @@ pub fn problem_block(title: &str, details: &[String], steps: &[String], style: S
 
 /// Why nothing could run, plainly, and the fix: the models this turn tried and why each failed
 /// (`tried`, empty when nothing was tried), which providers are ready, why each other one is
-/// not, and the commands that help (`/providers`, `kael doctor`).
+/// not, and the commands that help (`/providers`, `kael doctor`). OpenCode Go without a key is
+/// left out: it is a plan to buy, not a gap in the setup.
 pub fn no_route_message(task: &str, tried: &[String], rows: &[AvailRow], style: Style) -> String {
     no_route_message_for(task, tried, rows, style, true)
 }
@@ -463,6 +464,7 @@ pub fn no_route_message_for(task: &str, tried: &[String], rows: &[AvailRow], sty
                 steps.push(capitalised(&login_hint(name)));
                 fixable = true;
             }
+            (None, ProviderStatus::NoKey) if name == "opencode-go" => {}
             (None, ProviderStatus::NoKey) => {
                 details.push(format!("{name}: no API key"));
                 steps.push(capitalised(&login_hint(name)));
@@ -478,7 +480,7 @@ pub fn no_route_message_for(task: &str, tried: &[String], rows: &[AvailRow], sty
         }
     }
     if task_trimmed == "security" {
-        details.push("Security work never goes to deepseek or grok.".to_string());
+        details.push("Security work never goes to deepseek, grok or opencode-go.".to_string());
     }
     if fixable && interactive {
         steps.push("Then run `/providers refresh` and send it again".to_string());
@@ -508,7 +510,7 @@ mod tests {
                     assert_eq!(crate::render::next_steps_for(&kael_backend::ErrorKind::Auth, p.as_str())[0].to_lowercase(), sentence.to_lowercase());
                 }
                 None => {
-                    let key = kael_providers::domain::login_hints::host_key(p).unwrap_or("DEEPSEEK_API_KEY");
+                    let key = kael_providers::domain::login_hints::host_key(p).unwrap_or(if p == ProviderId::OpenCodeGo { "OPENCODE_API_KEY" } else { "DEEPSEEK_API_KEY" });
                     assert!(steps.contains(key) && sentence.contains(key), "{p}: {steps} / {sentence}");
                 }
             }
@@ -530,6 +532,7 @@ mod tests {
             (ErrorKind::Auth, "codex", "gpt", None, false, "◌ codex needs a login: run `codex login`"),
             (ErrorKind::Auth, "claude", "x", Some(("codex", "g")), false, "◌ claude needs a login: run `claude auth login` → trying codex · g"),
             (ErrorKind::Auth, "deepseek", "x", None, false, "◌ deepseek needs a valid API key: add `DEEPSEEK_API_KEY` to ~/.kael.env"),
+            (ErrorKind::Auth, "opencode-go", "x", None, false, "◌ opencode-go needs a valid API key: add `OPENCODE_API_KEY` to ~/.kael.env"),
             (ErrorKind::Empty, "codex", "gpt", to, false, "✗ codex:gpt gave an empty answer → trying codex · gpt-6.1-sol"),
             (ErrorKind::Stalled, "codex", "gpt", to, false, "✗ codex:gpt stopped answering → trying codex · gpt-6.1-sol"),
             (ErrorKind::UnusableHere, "codex", "gpt", Some(("claude", "sonnet")), false, "✗ codex can't run in this directory: it only works in folders tracked by git (optional: run `git init` here to allow it) → trying claude · sonnet"),
@@ -634,7 +637,7 @@ mod tests {
             "✗ Nothing can take this feature turn\n  No provider is ready to run it.\n  claude: cooling down after a usage limit (2h 10m left)\n  codex: not logged in\n  gemini: not installed\n  deepseek: no API key\n  grok: could not be checked\n  Try:\n    • See why each one can't run: `/providers`\n    • Wait for claude's limit to reset, or use another provider\n    • Run `codex login`\n    • Add `DEEPSEEK_API_KEY` to ~/.kael.env\n    • Then run `/providers refresh` and send it again\n    • Check the whole setup: `kael doctor`"
         );
         let sec = no_route_message("security", &[], &rows(), OFF);
-        assert!(sec.contains("Security work never goes to deepseek or grok."));
+        assert!(sec.contains("Security work never goes to deepseek, grok or opencode-go."));
         assert!(!s.contains("Security work"));
         let none = no_route_message("", &[], &[], OFF);
         assert!(none.starts_with("✗ Nothing can take this turn\n  No provider is ready"));

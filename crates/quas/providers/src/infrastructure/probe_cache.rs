@@ -105,18 +105,19 @@ fn agy_oauth_token_stamp(home: Option<&str>) -> Option<(u64, u64, u32)> {
 }
 
 /// A number that changes when what a probe would find changes. `lookup` reads one setting.
-/// Whether a DeepSeek key exists matters (it decides that provider), its value does not
-/// and is never hashed. Includes the `agy` OAuth token file's existence, size, and mtime so
+/// Whether a DeepSeek or an OpenCode key exists matters (it decides that provider), its value
+/// does not and is never hashed. Includes the `agy` OAuth token file's existence, size, and mtime so
 /// logging out invalidates cached `Gemini: Ready` entries.
 pub fn fingerprint(lookup: &dyn Fn(&str) -> Option<String>) -> u64 {
     let mut h = DefaultHasher::new();
-    "provider-readiness-v4".hash(&mut h);
+    "provider-readiness-v5".hash(&mut h);
     for name in FINGERPRINT_VARS {
         name.hash(&mut h);
         lookup(name).hash(&mut h);
     }
     agy_oauth_token_stamp(lookup("HOME").as_deref()).hash(&mut h);
     lookup("DEEPSEEK_API_KEY").is_some_and(|k| !k.trim().is_empty()).hash(&mut h);
+    kael_catalog::domain::opencode_go::key(lookup).is_some().hash(&mut h);
     lookup("XAI_API_KEY").is_some_and(|k| !k.trim().is_empty()).hash(&mut h);
     for host in kael_catalog::domain::uncensored::HOSTS {
         kael_catalog::domain::uncensored::key_of(*host, lookup).is_some().hash(&mut h);

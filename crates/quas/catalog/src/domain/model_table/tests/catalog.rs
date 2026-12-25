@@ -87,10 +87,10 @@ fn very_hard_only_models_need_very_hard() {
 }
 
 #[test]
-fn allowed_for_blocks_security_on_deepseek_grok_and_uncensored_hosts_for_every_task() {
+fn allowed_for_blocks_security_on_deepseek_grok_go_and_uncensored_hosts_for_every_task() {
     for spec in models() {
         for t in TaskType::ALL {
-            let blocked = t == TaskType::Security && matches!(spec.provider, DeepSeek | Grok | ProviderId::Oathbreaker | ProviderId::NanoGpt);
+            let blocked = t == TaskType::Security && matches!(spec.provider, DeepSeek | Grok | ProviderId::OpenCodeGo | ProviderId::Oathbreaker | ProviderId::NanoGpt);
             assert_eq!(allowed_for(t, spec), !blocked, "{t} {}", spec.id);
         }
     }
@@ -116,6 +116,8 @@ fn every_provider_is_reachable_in_default_chains() {
         (Grok, "grok-4.7"),
         (Grok, "grok-4.6"),
         (Grok, "grok-4.5"),
+        (ProviderId::OpenCodeGo, "kimi-k3.1-pro"),
+        (ProviderId::OpenCodeGo, "glm-5.3-flash"),
     ] {
         assert!(find(p, id).is_some(), "missing {p}:{id}");
         assert!(
@@ -142,9 +144,9 @@ fn each_routing_off_rung_holds_its_tier_from_every_provider_that_has_one() {
 }
 
 #[test]
-fn only_deepseek_v4_pro_is_blind_to_attached_images() {
+fn only_deepseek_v4_pro_and_glm_5_3_are_blind_to_attached_images() {
     let blind: Vec<&str> = models().iter().filter(|m| !sees_images(m)).map(|m| m.id).collect();
-    assert_eq!(blind, ["deepseek-v4-pro"]);
+    assert_eq!(blind, ["deepseek-v4-pro", "glm-5.3"]);
 }
 
 #[test]

@@ -14,6 +14,7 @@ use crate::domain::elicitation::{ElicitationRequest, ElicitationAnswer};
 use crate::domain::error_kind::ErrorKind;
 use crate::domain::event::Event;
 use crate::domain::mcp_attachment::McpAttachment;
+use crate::domain::turn_error::TurnError;
 use crate::domain::turn_request::TurnRequest;
 use kael_shared::ProviderId;
 
@@ -204,6 +205,13 @@ pub trait Backend: Send + Sync {
     /// Classify an error message from the CLI (a `Failed` text or a stderr tail).
     /// Implementations call [`classify_common`] first and may add their own rules.
     fn classify_error(&self, message: &str) -> ErrorKind;
+
+    /// A last look at a failed turn, once its CLI has stopped: a service that says nothing in the
+    /// error of when a limit ends can be asked here. It must answer within a few seconds, and
+    /// gives `error` back when it learns nothing.
+    fn settle_error<'a>(&'a self, error: TurnError) -> Pin<Box<dyn Future<Output = TurnError> + Send + 'a>> {
+        Box::pin(std::future::ready(error))
+    }
 
     /// Called by [`run_turn`] once the turn is over, whatever its result: remove
     /// anything [`Backend::command`] left on disk (see [`PromptFiles`]).

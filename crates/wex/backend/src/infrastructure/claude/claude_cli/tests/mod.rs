@@ -35,6 +35,8 @@ fn backend() -> ClaudeBackend {
         provider: ProviderId::Claude,
         env: vec![],
         route: None,
+        kept_out: &[],
+        settle: None,
         allowed_tools: None,
         builtin_tools: builtin_tools::BuiltinTools::All,
         mcp: Vec::new(),

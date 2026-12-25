@@ -23,6 +23,7 @@ pub mod gemini;
 pub mod grok;
 pub mod host;
 pub mod mise;
+pub mod opencode_go;
 pub mod render;
 pub mod retry;
 pub mod uncensored;

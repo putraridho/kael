@@ -14,7 +14,7 @@ use kael_approval::domain::mode::Mode;
 use kael_backend::{self as backend, Event, TurnRequest};
 use kael_catalog::domain::model_table::ModelSpec;
 use kael_session::domain::session_name::{clean_generated_name, naming_request, provisional_name, NameSource};
-use kael_shared::{Measurement, Usage};
+use kael_shared::{Measurement, ProviderId, Usage};
 
 use crate::application::guards::TurnFacts;
 use crate::domain::naming_model::{naming_candidates, NAMING_REASON};
@@ -131,14 +131,17 @@ impl Engine {
     }
 
     /// The models that may be asked: usable now, and admitted by the privacy policy for this
-    /// exact text.
+    /// exact text. OpenCode Go names only a conversation it took part in: it gets no security work,
+    /// and nothing here says whether this one was.
     fn naming_candidates(&self, request: &str) -> Vec<&'static ModelSpec> {
         let now = (self.now)();
         let usable = self.runtime.usable(now);
         let allow = self.runtime.allow;
         let turn = TurnFacts { root: &self.dir, prompt: request, catch_ups: &[], task: None, attached: &[], pinned: false, attempts: 0 };
         let verdict = self.guards.verdict(&turn);
-        naming_candidates(&usable, |spec| allow.permits(spec.billing) && verdict.permits(spec.provider))
+        let used = self.sessions.providers_used();
+        let may_read = |p: ProviderId| p != ProviderId::OpenCodeGo || used.contains(&p);
+        naming_candidates(&usable, |spec| allow.permits(spec.billing) && verdict.permits(spec.provider) && may_read(spec.provider))
     }
 
     /// One naming request to `spec`: plan mode, no saved CLI session, secrets blanked and

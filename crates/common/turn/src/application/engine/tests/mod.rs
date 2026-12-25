@@ -10,6 +10,7 @@ mod failover;
 mod handoff;
 mod orchestration;
 mod naming;
+mod opencode_go;
 mod persistence;
 mod plan_list;
 mod quality;

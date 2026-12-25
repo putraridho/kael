@@ -138,7 +138,7 @@ impl Engine {
             }
         }
         let called_back = chosen.mcp.as_ref().is_some_and(orchestrate::calls_back);
-        if !matches!(provider, ProviderId::Claude | ProviderId::DeepSeek) {
+        if !matches!(provider, ProviderId::Claude | ProviderId::DeepSeek | ProviderId::OpenCodeGo) {
             sent = kael_shared::domain::background::with_note(&sent);
             if called_back {
                 sent = format!("{sent}\n\n{}", orchestrate::CALL_BACK_NOTE);

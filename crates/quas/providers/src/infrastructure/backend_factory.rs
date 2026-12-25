@@ -20,8 +20,8 @@ pub fn backend_for(provider: ProviderId) -> Box<dyn Backend> {
     build_backend(provider, Run::Plain)
 }
 
-/// [`backend_for`] for the `kael` session: the Claude Code CLIs (Claude, DeepSeek)
-/// ask the host about tool approvals and know where they run, and Grok runs over ACP
+/// [`backend_for`] for the `kael` session: the Claude Code CLIs (Claude, DeepSeek,
+/// OpenCode Go) ask the host about tool approvals and know where they run, and Grok runs over ACP
 /// (`grok agent stdio`) so approvals, `Mode::Edit` / `Mode::Auto`, thinking, tool results,
 /// MCP, and streaming deltas reach the host. The other CLIs are the same as in [`backend_for`]:
 /// Antigravity is already ACP, and Codex's sandbox decides.
@@ -37,7 +37,7 @@ pub fn questioning_backend_for(provider: ProviderId) -> Box<dyn Backend> {
 
 /// [`backend_for`] for a delegated worker: Grok runs over ACP so its shell commands and edits
 /// reach the worker's approver (headless Grok denies every shell command on its own), and the
-/// Claude Code CLIs (Claude, DeepSeek on Claude Code) keep stdin open so a message the person
+/// Claude Code CLIs (Claude, OpenCode Go, DeepSeek on Claude Code) keep stdin open so a message the person
 /// types to the worker reaches its running turn, while `--allowedTools` still decides its tool
 /// calls. The other CLIs are the same as in [`backend_for`]: Antigravity is already ACP and
 /// Codex's app-server already takes a message mid-turn.
@@ -115,6 +115,11 @@ fn build_backend(provider: ProviderId, run: Run) -> Box<dyn Backend> {
                 claude_code(ClaudeBackend::with_profile(ProviderId::DeepSeek, deepseek_env(&key)))
             }
         },
+        ProviderId::OpenCodeGo => claude_code(
+            ClaudeBackend::with_route(provider, super::opencode_go::route::route)
+                .keeping_out(super::opencode_go::route::KEPT_OUT)
+                .settling_errors(super::opencode_go::usage::settle),
+        ),
         ProviderId::Oathbreaker | ProviderId::NanoGpt | ProviderId::Uncensored => claude_code(ClaudeBackend::with_route(provider, super::uncensored_route::route)),
     }
 }

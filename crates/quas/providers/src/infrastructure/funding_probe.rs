@@ -27,6 +27,8 @@ pub fn detect_one(facts: &dyn AccountFacts, provider: ProviderId) -> Funding {
         ProviderId::Codex => codex(facts),
         ProviderId::Gemini => gemini(facts),
         ProviderId::Grok => grok(facts),
+        // The plan is a flat price a month, whose key is its login.
+        ProviderId::OpenCodeGo => Access { login: true, ..Access::default() },
         ProviderId::DeepSeek | ProviderId::Oathbreaker | ProviderId::NanoGpt | ProviderId::Uncensored => Access { api_key: true, ..Access::default() },
     };
     Funding::from_access(access)

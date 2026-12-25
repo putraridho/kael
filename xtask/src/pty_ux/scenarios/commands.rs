@@ -27,6 +27,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(persistent_starts_off_and_turns_on_for_the_session),
     scenario!(model_switches_reach_the_next_turn_even_after_a_backend_rerouted_one),
     scenario!(a_message_steers_routing_for_one_turn_or_for_the_session),
+    scenario!(go_turns_carry_only_the_plans_key_and_nothing_shows_without_it),
     scenario!(a_message_that_asks_for_uncensored_goes_to_the_picked_host),
 ];
 
@@ -925,6 +926,38 @@ fn claude_env(w: &World) -> R<(String, String)> {
     let text = read(&path_in(&w.pids, "claude-env.txt"))?;
     let mut lines = text.split('\n');
     Ok((lines.next().unwrap_or_default().to_string(), lines.next().unwrap_or_default().to_string()))
+}
+
+fn go_turns_carry_only_the_plans_key_and_nothing_shows_without_it(w: &World) -> R {
+    // The proxy that is not there keeps the plan's model list from being asked of the real one.
+    let shell = [("OPENCODE_API_KEY", Some("oc_sk_fake")), ("ANTHROPIC_API_KEY", Some("sk-ant-mine")), ("HTTPS_PROXY", Some("http://127.0.0.1:9"))];
+    let mut p = Pty::start(w, &[&w.repo], "opencode-go-1", Some(w.env(&shell)), 100, 30)?;
+    prompt_ready(&mut p, 15)?;
+    p.send("/model opencode-go:glm-5.4\r")?;
+    p.expect("glm-5.4", 10, "/model pins a model of the plan")?;
+    wait_prompt(&mut p, 10, "the prompt")?;
+    let got = turn_on(&mut p, w, "explain the parser", "args.txt", ANSWER)?;
+    if got.as_deref() != Some("glm-5.4") {
+        fail!("the pinned Go model should run, claude got {got:?}:\n{}", p.tail());
+    }
+    let (url, key) = claude_env(w)?;
+    if url != "https://opencode.ai/inference/go/anthropic" || key != "oc_sk_fake" {
+        fail!("the turn should go to the Go plan with its key only, it went to {url:?} with {key:?}");
+    }
+    p.send("/providers\r")?;
+    p.expect("opencode-go", 10, "/providers has a row for the plan")?;
+    wait_prompt(&mut p, 10, "the prompt")?;
+    p.send("/model auto\r")?;
+    wait_prompt(&mut p, 10, "the prompt")?;
+    quit_with_ctrl_d(&mut p)?;
+    drop(p);
+    let mut q = Pty::start(w, &[&w.repo], "opencode-go-2", Some(w.env(&[("OPENCODE_API_KEY", None)])), 100, 30)?;
+    prompt_ready(&mut q, 15)?;
+    let got = turn_on(&mut q, w, "explain the printer", "args.txt", ANSWER)?;
+    if claude_env(w)?.0.contains("opencode") {
+        fail!("without the key no turn goes to the plan, claude got {got:?}");
+    }
+    quit_with_ctrl_d(&mut q)
 }
 
 fn a_message_that_asks_for_uncensored_goes_to_the_picked_host(w: &World) -> R {

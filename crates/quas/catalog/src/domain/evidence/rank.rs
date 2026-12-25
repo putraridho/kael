@@ -8,7 +8,9 @@ use super::families::{family_of, Family, FAMILIES};
 use super::figures::{Figure, FIGURES};
 use super::predictors::{predictors, Basis};
 use super::source::Origin;
+use super::seating::seat;
 use crate::domain::model_table::ModelSpec;
+use kael_shared::ProviderId;
 
 /// The share of its value a vendor-reported figure keeps. Vendors' own numbers sit at the top
 /// of the independent range: Anthropic reports 66.4% for Opus 5.5 on Terminal-Bench 4.0, where
@@ -24,7 +26,7 @@ pub fn counted(family: &str, benchmark: Benchmark) -> Option<&'static Figure> {
         .min_by_key(|f| (f.source.origin != Origin::Independent, Reverse(f.source.date)))
 }
 
-/// The best counted figure on a benchmark across the table: what scores 100.
+/// The best counted figure on a benchmark across [`FAMILIES`]: what scores 100.
 fn best(benchmark: Benchmark) -> Option<f64> {
     FAMILIES
         .iter()
@@ -108,11 +110,26 @@ pub(super) struct Entry {
 /// the tie band of the run's best is ordered by cost per task, then blended price per token,
 /// then the measured model's own id order, then the given order. Unmeasured models follow,
 /// never above a measured one.
+///
+/// The models of OpenCode's Go plan are seated last ([`seat`]), so the order of the others is the
+/// same with and without them.
 pub fn rank(models: &[&'static ModelSpec], basis: Basis, unmeasured: Unmeasured) -> Vec<&'static ModelSpec> {
     ranked(models, basis, unmeasured).into_iter().map(|e| e.spec).collect()
 }
 
 pub(super) fn ranked(models: &[&'static ModelSpec], basis: Basis, unmeasured: Unmeasured) -> Vec<Entry> {
+    let (go, others): (Vec<_>, Vec<_>) = models.iter().copied().partition(|m| m.provider == ProviderId::OpenCodeGo);
+    let others = ranked_together(&others, basis, unmeasured);
+    if go.is_empty() {
+        return others;
+    }
+    if others.is_empty() {
+        return ranked_together(&go, basis, unmeasured);
+    }
+    seat(ranked_together(&go, basis, unmeasured), others, predictors(basis).tie_band)
+}
+
+fn ranked_together(models: &[&'static ModelSpec], basis: Basis, unmeasured: Unmeasured) -> Vec<Entry> {
     let band = predictors(basis).tie_band;
     let (mut known, mut unknown): (Vec<_>, Vec<_>) = models
         .iter()

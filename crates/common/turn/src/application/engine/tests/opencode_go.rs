@@ -1,0 +1,55 @@
+//! OpenCode's Go plan beside other providers: what it is asked, what it never is, and that its
+//! limit is its own.
+
+use super::*;
+use crate::application::engine::Naming;
+use ProviderId::OpenCodeGo;
+
+const LIMIT: &str = "printf 'FAIL:Go usage limit exceeded, usage limit reached · resets in 2h 10m\\n'";
+
+fn with_go(others: &[ProviderId], script: &'static str) -> Rig {
+    let states: Vec<_> = others.iter().chain([&OpenCodeGo]).map(|p| (*p, State::Ready)).collect();
+    rig_with(&states, script)
+}
+
+#[tokio::test]
+async fn it_takes_everyday_work_and_never_security_or_the_hardest() {
+    let mut r = with_go(&[], OK);
+    assert_eq!(r.turn("add a retry", want(TaskType::Feature)).await.provider, Some(OpenCodeGo));
+    for task in [TaskType::Security, TaskType::Review, TaskType::HardDebug] {
+        let mut r = with_go(&[Claude], OK);
+        assert_eq!(r.turn("look at this", want(task)).await.provider, Some(Claude), "{task}");
+    }
+    let mut alone = with_go(&[], OK);
+    let refused = alone.turn("check the login code for holes", want(TaskType::Security)).await;
+    assert!(alone.started().is_empty() && refused.message.contains("opencode-go"), "{}", refused.message);
+}
+
+#[tokio::test]
+async fn its_limit_pauses_it_alone_until_the_reset_and_another_provider_goes_on() {
+    let mut r = with_go(&[Claude, Codex], OK);
+    r.script(OpenCodeGo, LIMIT);
+    r.engine.set_pin(Pin::Provider(OpenCodeGo));
+    let report = r.turn("add a retry", want(TaskType::Feature)).await;
+    assert!(!report.text.is_empty() && report.provider != Some(OpenCodeGo), "{:?}", report.provider);
+    let left = |r: &Rig, p| r.engine.runtime.cooldown_left(p, r.clock.load(Ordering::SeqCst));
+    assert_eq!(left(&r, OpenCodeGo), Some(130 * 60_000));
+    assert!(left(&r, Claude).is_none() && left(&r, Codex).is_none());
+    r.engine.set_pin(Pin::Auto);
+    r.script(OpenCodeGo, OK);
+    let before = r.started().len();
+    r.turn("and one more", want(TaskType::Feature)).await;
+    assert!(r.started()[before..].iter().all(|s| s.provider != OpenCodeGo), "not asked again before the reset");
+}
+
+#[tokio::test]
+async fn it_names_only_a_conversation_it_took_part_in() {
+    let mut r = with_go(&[Claude], OK);
+    r.engine.set_pin(Pin::Provider(Claude));
+    r.turn("check the login code for holes", want(TaskType::Security)).await;
+    assert!(!matches!(r.engine.name_session().await, Naming::NoModel));
+    assert!(r.started().iter().all(|s| s.provider == Claude), "{:?}", r.started());
+    let mut own = with_go(&[], OK);
+    own.turn("add a retry", want(TaskType::Feature)).await;
+    assert!(!matches!(own.engine.name_session().await, Naming::NoModel));
+}

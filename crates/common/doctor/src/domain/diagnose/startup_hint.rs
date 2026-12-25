@@ -3,16 +3,20 @@
 use kael_providers::domain::availability::{Availability, State};
 use kael_providers::domain::login_hints::DEFAULT_ENV_PATH;
 
+use kael_shared::ProviderId;
+
 use super::provider_checks::fix_steps;
 
 /// A short nudge for startup, or `None` when everything useful is ready. Shown when
 /// fewer than two providers are ready (routing has nothing to choose between) or one
 /// is installed but not logged in. Providers that are not installed are never
-/// mentioned individually.
+/// mentioned individually, and neither is OpenCode Go without a key: it is a plan to buy, not
+/// one half set up.
 pub fn first_run_hint(avail: &[Availability]) -> Option<String> {
     let ready = avail.iter().filter(|a| a.state == State::Ready).count();
     let half_configured: Vec<&Availability> = avail
         .iter()
+        .filter(|a| a.provider != ProviderId::OpenCodeGo || a.state != State::NoKey)
         .filter(|a| a.state == State::NotLoggedIn || (ready < 2 && a.state == State::NoKey))
         .collect();
     if ready >= 2 && half_configured.is_empty() {

@@ -14,12 +14,13 @@ For complete reference tables instead of conceptual explanations, see:
 
 ## Quick start
 
-1. **Sign in to at least one provider.** You do not need all five, and a `JEV_API_KEY` is optional (without it, nothing goes to `api.typesafe.ai` and routing uses local rules offline):
+1. **Sign in to at least one provider.** You do not need them all, and a `JEV_API_KEY` is optional (without it, nothing goes to `api.typesafe.ai` and routing uses local rules offline):
    - **Claude (`claude`):** `claude auth login` (Claude plan; Fable requires Max or Ultra).
    - **Codex (`codex`):** `codex login` (ChatGPT plan; requires a git repository).
    - **Gemini (`agy` / `gemini`):** sign in to Antigravity (`agy`), or `gemini` when `agy` is absent.
    - **Grok (`grok`):** sign in to Grok Build (`grok`), or set `XAI_API_KEY`.
    - **DeepSeek (`dsh`):** set `DEEPSEEK_API_KEY` in `~/.kael.env` (pay-per-token; falls back to `claude` CLI pointed at DeepSeek's API when `dsh` is absent).
+   - **OpenCode Go (`claude`):** set `OPENCODE_API_KEY` in `~/.kael.env` (OpenCode's Go plan, a flat price a month; see [OpenCode Go](#opencode-go)).
 2. **Verify your setup:** run `kael doctor` to see which providers are ready and the exact command to fix any gap.
 3. **Start a session:**
 
@@ -135,10 +136,23 @@ cd your-project && kael-claude
 
 1. **One canonical transcript:** Models have no cross-provider memory—`Transcript` does. When a turn switches providers, Kael prepends a compact catch-up (prompts, summarized replies, touched files, commands, `git status`) and writes overflow to `.kael/handoff/<provider>.md` unless blocked by privacy rules.
 2. **Task judgment & evidence ranking:** Jev classifies task type, difficulty, and `security_review` (offline n-gram and structural rules judge locally when no `JEV_API_KEY` is set, and `KAEL_CASCADE=on` skips Jev on trivial follow-ups). Short prompts pointing at an image (`"fix this"`, ≤12 words) send a scaled JPEG (≤1568px) to Jev unless `privacy.rules` is configured. Kael orders eligible models per task from measured benchmark evidence—preferring independent evaluators over vendor figures and cheapest-per-task on statistical ties—and pairs each task with an `/effort auto` level (low for simple edits/docs, medium for features/frontend, high for debugging/review/security).
-3. **Hard security rule:** Security-sensitive requests (strong keywords, high `security_review`, or auth/session edits) escalate to Top tier and never route to DeepSeek or Grok.
+3. **Hard security rule:** Security-sensitive requests (strong keywords, high `security_review`, or auth/session edits) escalate to Top tier and never route to DeepSeek, Grok or OpenCode Go.
 4. **Prompt-level steering & precedence:** Naming or excluding a provider or model in English or Indonesian (`"use codex"`, `"avoid opus"`, `"from now on use claude"`, `"pakai codex"`, `"back to auto"`) steers routing unless `KAEL_PROMPT_ROUTE=off`. Precedence, strongest first: **this-message ask > session ask > `/model` pin > automatic routing**.
 5. **Context, cache & quota steering:** Per-backend context windows and cache hit ratios (`cache-facts.tsv`) filter and inform picks without overriding quality floors or pins. When ≥100k warm cached tokens exist, non-security upgrades wait one turn on the current model at high effort (`KAEL_UPGRADE_WAITS`). Under-utilized subscription windows (<50% used) receive a boost near reset.
 6. **Tier-only mode (`/provider off`):** Disables task classification and routes across tier ladders (Everyday vs Top) using only confidence and security cutoffs.
+
+### OpenCode Go
+
+[OpenCode's Go plan](https://opencode.ai/docs/go/) is a flat price a month for open coding models such as Kimi, MiniMax, Qwen and GLM. Kael runs them through the `claude` CLI, so tools, modes, MCP servers and workers behave as on Claude, and no Claude login is needed.
+
+1. Create an API key in [OpenCode's console](https://opencode.ai/console), in the workspace that has the Go plan.
+2. Add `OPENCODE_API_KEY=<key>` to `~/.kael.env` (`chmod 600 ~/.kael.env` keeps it yours).
+3. Run `kael doctor`, then `/providers`: `opencode-go` should be ready. `/model opencode-go` stays on the plan, `/model glm-5.4` on one model, and `/providers opencode-go off` leaves it out.
+
+- **What goes where:** Such a turn sends OpenCode its prompt and the plan's key, and never your Claude login or another key from your shell. Your own MCP servers work as on Claude; the connectors of your claude.ai account need the Claude login, so they are not there.
+- **What it is used for:** Everyday work and workers. Never security work, planning big tasks or the hardest turns. Workers go there only with a Jev key: a worker's task that Jev did not judge counts as security work.
+- **Which models:** The ones OpenCode lists as neither training on your requests nor keeping them. Kael reads that list again when it checks your providers and drops a model that no longer fits.
+- **Limits:** The plan has a limit per 5 hours, week and month. At one, Kael leaves out OpenCode Go until that limit resets and goes on with another provider. OpenCode's own "Use balance" setting changes this: with it on, OpenCode charges your credit past a limit instead of stopping. Kael can't see that setting, so check it on OpenCode's Go page.
 
 ### Uncensored turns
 
@@ -174,7 +188,7 @@ Orchestration lets a **planner** split large multi-part requests across parallel
 
 1. **Gate:** Jev scores whether a prompt is `multi_part` (`≥ 0.60` in `kael` via `KAEL_ORCH_TRIGGER_P`; `≥ 0.70` in `kael-claude` via `ORCH_TRIGGER_P`) and vetoes purely sequential step chains (`sequential_p ≥ 0.70`). By default (`KAEL_ORCH_REQUIRE_TOP` / `ORCH_REQUIRE_OPUS`), orchestration activates only when normal routing already chose a Top-tier model, avoiding planner overhead on tasks an Everyday model handles alone.
 2. **Delegation & worktrees:** The planner uses `kael-delegate-mcp` (`delegate`, `wait`, `show_diff`, `merge`, `discard`, `undo`). Read-only tasks run in plan mode; editing tasks run in isolated git worktrees (`<state dir>/worktrees/<id>`) that start from your working tree as it is when the piece is handed out, uncommitted edits and new files included (not ignored files). A worker's diff holds only its own changes.
-3. **Kael picks every worker:** The planner cannot specify a worker's provider or model. Kael assigns non-Top models balanced across active workers and plan usage, keeps security briefs off DeepSeek and Grok, and retries limit/login failures on the next pick.
+3. **Kael picks every worker:** The planner cannot specify a worker's provider or model. Kael assigns non-Top models balanced across active workers and plan usage, keeps security briefs off DeepSeek, Grok and OpenCode Go, and retries limit/login failures on the next pick.
 4. **Testing & auto-merge:** When an editing worker finishes, Kael runs the project's test command in its worktree. Clean, passing worktrees **auto-merge** into the working tree (`KAEL_AUTO_MERGE=0` disables); failures or conflicts return diffs for the planner to `merge` or `discard` (use `undo` to revert a merged worker).
 5. **The chat stays free:** The planner hands its pieces out and ends its turn, so in `kael`'s terminal you keep talking while workers run: your next messages are ordinary turns, and the model that takes them is told which pieces are still being worked on. When every worker has ended and no turn runs, Kael calls the planner back by itself to test, merge, review and report. Nothing a worker did lands before that. If a message of yours changed the same lines as a worker, that worker's patch comes back to the planner to sort out instead of merging. In plan mode the finished work waits until you leave it. Esc on an empty box stops the workers (a menu in the full screen, Esc twice otherwise). Leaving the conversation or closing Kael does not: its work is collected when the conversation is open again, also after `/compact` or changed settings. Closing Kael while it collects the work is fine too: it goes on when you come back. If the background process itself dies, what still ran is lost, and changes of workers that had finished are still merged; work whose grilling was cut off is kept, and the planner reviews it instead. Finished work waits for you until you come back to its conversation (`kael -c`, or `/resume` when it is older than 14 days); 30 days after it was handed out it may be removed. The steps of a recipe build on each other, so there every step but the last waits for its workers; so do `/project check … fix` and a command that runs in another mode than yours. A collecting turn that fails is tried again after your next message, three times at most. When no model can collect the work (its planner is at a usage limit, say, and no other may step in), Kael says why once and goes on by itself when one can. What your message ruled out ("don't use codex") holds for that turn too, until you take it back with `/model asks clear` or "back to auto". `kael -p`, piped input, editors (ACP) and `KAEL_DELEGATE_DAEMON=off` keep the old way: the planner waits for its workers in the same turn.
 6. **Swarm mode:** A swarm fans the smallest independent steps out in parallel. For work that passes the gate, Jev picks one when it is very sure the job is many small, similar pieces (`swarm_p ≥ 0.90`), but not while every plan you could use is 80% used or more, nor with workers switched off in `/agents`. `swarm this`, `use a swarm` or `swarm:` in a prompt asks for one whatever the gate says, except in Plan mode. A swarm also enables inter-agent messaging (`send_message`, `read_messages`, `peers`) with secret scanning and per-conversation caps.

@@ -245,7 +245,7 @@ Its work so far is in the files: look at what changed before you change anything
                 NoRoute::Asked { why } => format!("{why} ({ASKED_HINT})"),
                 NoRoute::PinUnusable { what } => what.clone(),
                 NoRoute::NothingUsable { task: catalog::TaskType::Security } => {
-                    "every usable model failed or was skipped (security work never goes to deepseek or grok)".to_string()
+                    "every usable model failed or was skipped (security work never goes to deepseek, grok or opencode-go)".to_string()
                 }
                 NoRoute::NothingUsable { .. } => "every usable model failed or was skipped".to_string(),
             };
@@ -271,7 +271,7 @@ Its work so far is in the files: look at what changed before you change anything
                     ready.iter().map(|p| p.as_str()).collect::<Vec<_>>().join(", ")
                 };
                 let security = if *task == catalog::TaskType::Security {
-                    " Security work never goes to deepseek or grok."
+                    " Security work never goes to deepseek, grok or opencode-go."
                 } else {
                     ""
                 };

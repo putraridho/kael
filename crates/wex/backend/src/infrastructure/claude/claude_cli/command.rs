@@ -34,10 +34,17 @@ impl ClaudeBackend {
     }
 
     /// The model id the CLI is given and the environment that points it at its API: the
-    /// profile's own, or what its [`Route`](super::Route) makes of each turn's model.
+    /// profile's own, or what its [`Route`](super::Route) makes of each turn's model. A routed
+    /// provider takes only the thinking budget along, and an uncensored host not even that.
     fn target(&self, req: &TurnRequest) -> (String, Vec<(String, String)>) {
         match self.route {
-            Some(route) => route(&req.model),
+            Some(route) => {
+                let (model, mut env) = route(&req.model);
+                if !self.provider.is_or_hosts(crate::ProviderId::Uncensored) {
+                    env.extend(self.env.iter().filter(|(k, _)| k == THINKING_ENV).cloned());
+                }
+                (model, env)
+            }
             None => (req.model.clone(), self.env.clone()),
         }
     }
@@ -46,8 +53,11 @@ impl ClaudeBackend {
         let mut cmd = Command::new(&self.bin);
         let (model, env) = self.target(req);
         cmd.args(["-p", "--model", &model, "--output-format", "stream-json", "--verbose"])
-            .current_dir(&req.dir)
-            .env(NO_BACKGROUND_ENV, "1")
+            .current_dir(&req.dir);
+        for var in self.kept_out {
+            cmd.env_remove(var);
+        }
+        cmd.env(NO_BACKGROUND_ENV, "1")
             .envs(env.iter().map(|(k, v)| (k, v)));
         if self.provider == crate::ProviderId::Claude && self.effort.is_some() {
             cmd.env_remove(THINKING_ENV);
@@ -69,7 +79,7 @@ impl ClaudeBackend {
             cmd.args(["--effort", effort.name()]);
         }
         let planning = req.mode == Mode::Plan;
-        if let Some(settings) = settings_arg(planning, &project.switched_off, self.show_thinking) {
+        if let Some(settings) = settings_arg(planning, &project.switched_off, self.show_thinking, self.kept_out) {
             cmd.args(["--settings", &settings]);
         }
         if self.asks_host(req.mode) || self.steering || sends_image_blocks(self.provider, req) {
@@ -117,8 +127,13 @@ impl ClaudeBackend {
 /// `-p` asks for the summary in 2.1.339 to 2.1.358 and does not in 2.1.150 to 2.1.337, of which
 /// 2.1.332 to 2.1.337 then leave out Claude's progress notes too. The hidden `--thinking-display`
 /// flag works in all of those, but a `claude` that does not know a flag stops there.
-pub(super) fn settings_arg(planning: bool, switched_off: &[String], show_thinking: bool) -> Option<String> {
-    if switched_off.is_empty() && !show_thinking {
+///
+/// `kept_out` are the variables another provider's turn must not get
+/// ([`ClaudeBackend::keeping_out`]): the person's settings may set them too, or name a program
+/// that prints a key. VERIFIED (2026-12-25, a stand-in for the API): 2.1.150 and 2.1.170 send
+/// both to that provider without this, and nothing of them with it.
+pub(super) fn settings_arg(planning: bool, switched_off: &[String], show_thinking: bool, kept_out: &[&str]) -> Option<String> {
+    if switched_off.is_empty() && !show_thinking && kept_out.is_empty() {
         return planning.then(|| PLAN_SETTINGS.to_string());
     }
     let base = if planning { PLAN_SETTINGS } else { "{}" };
@@ -128,6 +143,10 @@ pub(super) fn settings_arg(planning: bool, switched_off: &[String], show_thinkin
     }
     if show_thinking {
         settings["showThinkingSummaries"] = true.into();
+    }
+    if !kept_out.is_empty() {
+        settings["env"] = kept_out.iter().map(|var| (var.to_string(), serde_json::Value::from(""))).collect();
+        settings["apiKeyHelper"] = "".into();
     }
     Some(settings.to_string())
 }

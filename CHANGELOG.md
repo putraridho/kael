@@ -4,6 +4,11 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **OpenCode's Go plan is a provider: `opencode-go`.** Put its key in `~/.kael.env` as `OPENCODE_API_KEY`, and Kael uses the plan's open models (Kimi, MiniMax, Qwen, GLM and others) for everyday work and workers, never for security work. Without a key, nothing changes. `kael doctor` says how to set it up, and the [guide](docs/guide.md#opencode-go) has the details.
+  - Turns run in the `claude` program, so tools, modes and your MCP servers work as on Claude. OpenCode gets the plan's key and never your Claude login. The connectors of your claude.ai account need that login, so they are not there on these turns.
+  - Only models that OpenCode lists as neither training on your requests nor keeping them are used. Kael reads that list again when it checks your providers.
+  - At one of the plan's limits, Kael leaves out only `opencode-go`, until that limit resets, and goes on with another provider. If "Use balance" is on in your OpenCode settings, OpenCode charges your credit instead of stopping, so check it once.
+
 ## 1.71.0
 
 What a project brings along now waits for your yes, `/agents`, `/skill` and `/mcp` are one screen each, and a plan can build itself to the end.

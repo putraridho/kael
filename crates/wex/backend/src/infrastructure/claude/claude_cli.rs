@@ -14,11 +14,14 @@
 //! where the CLI itself denies what is not allowed.
 
 
+use std::future::Future;
+use std::pin::Pin;
+
 use serde_json::{json, Value};
 use tokio::process::Command;
 
 use crate::{
-    classify, Backend, Decision, ErrorKind, Event, McpAttachment, PermissionRequest, ProviderId, TurnRequest,
+    classify, Backend, Decision, ErrorKind, Event, McpAttachment, PermissionRequest, ProviderId, TurnError, TurnRequest,
 };
 
 pub mod builtin_tools;
@@ -68,6 +71,9 @@ const THINKING_ENV: &str = "MAX_THINKING_TOKENS";
 /// hosts): the id to pass with `--model` and the environment that points at the API.
 pub type Route = fn(&str) -> (String, Vec<(String, String)>);
 
+/// Asks a provider's own service about a failed turn (see [`Backend::settle_error`]).
+pub type Settle = fn(TurnError) -> Pin<Box<dyn Future<Output = TurnError> + Send>>;
+
 pub struct ClaudeBackend {
     pub bin: String,
     pub provider: ProviderId,
@@ -76,6 +82,9 @@ pub struct ClaudeBackend {
     /// Set for a profile whose API depends on the turn's model; then [`ClaudeBackend::env`]
     /// is not used.
     route: Option<Route>,
+    /// Variables that must not reach the child ([`ClaudeBackend::keeping_out`]).
+    kept_out: &'static [&'static str],
+    settle: Option<Settle>,
     pub allowed_tools: Option<String>,
     /// The built-in tools offered to the model (`--tools`), from `CODE_CLAUDE_TOOLS`.
     pub builtin_tools: builtin_tools::BuiltinTools,
@@ -119,6 +128,8 @@ impl ClaudeBackend {
             provider,
             env,
             route: None,
+            kept_out: &[],
+            settle: None,
             allowed_tools: kael_shared::infrastructure::env_file::lookup("CODE_ALLOWED_TOOLS"),
             builtin_tools: builtin_tools::BuiltinTools::from_setting(kael_shared::infrastructure::env_file::lookup(builtin_tools::SETTING).as_deref()),
             mcp: Vec::new(),
@@ -136,6 +147,20 @@ impl ClaudeBackend {
     /// The same CLI for a provider whose API comes with each turn's model (see [`Route`]).
     pub fn with_route(provider: ProviderId, route: Route) -> Self {
         Self { route: Some(route), ..Self::with_profile(provider, Vec::new()) }
+    }
+
+    /// Variables the person's shell or Claude Code settings may set that must not reach this
+    /// provider's turns: Claude Code would send some along (a key, headers) and go elsewhere for
+    /// others. The program that prints their Claude key (`apiKeyHelper`) is kept out with them.
+    pub fn keeping_out(mut self, vars: &'static [&'static str]) -> Self {
+        self.kept_out = vars;
+        self
+    }
+
+    /// Have `settle` look at each failed turn.
+    pub fn settling_errors(mut self, settle: Settle) -> Self {
+        self.settle = Some(settle);
+        self
     }
 
     /// For a `kael` session: the CLI asks the host before a tool that needs approval
@@ -311,6 +336,13 @@ impl Backend for ClaudeBackend {
         };
         events.extend(from_hidden);
         events
+    }
+
+    fn settle_error<'a>(&'a self, error: TurnError) -> Pin<Box<dyn Future<Output = TurnError> + Send + 'a>> {
+        match self.settle {
+            Some(settle) => settle(error),
+            None => Box::pin(std::future::ready(error)),
+        }
     }
 
     fn classify_error(&self, message: &str) -> ErrorKind {

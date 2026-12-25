@@ -29,6 +29,7 @@ pub async fn probe_provider(provider: ProviderId) -> Availability {
         ProviderId::Codex => probe_codex().await,
         ProviderId::Gemini => probe_gemini().await,
         ProviderId::Grok => probe_grok().await,
+        ProviderId::OpenCodeGo => probe_opencode_go().await,
         ProviderId::Oathbreaker | ProviderId::NanoGpt => probe_uncensored_host(provider),
         ProviderId::Uncensored => probe_uncensored_host(ProviderId::Uncensored),
     }
@@ -64,6 +65,17 @@ fn probe_uncensored_host(provider: ProviderId) -> Availability {
     crate::domain::availability::uncensored::decide_uncensored(provider, installed_for_real("claude"), keyed)
 }
 
+
+/// The `claude` CLI and the plan's key, from this machine alone; with a key, also which of Kael's
+/// models Go still lists (asked without the key). Without one nothing is asked of anyone.
+async fn probe_opencode_go() -> Availability {
+    let key_set = kael_catalog::domain::opencode_go::key(&envfile::lookup).is_some();
+    let found = crate::domain::availability::opencode_go::decide_opencode_go(installed_for_real("claude"), key_set);
+    if found.state != State::Ready || cfg!(test) {
+        return found;
+    }
+    Availability { models: super::opencode_go::models::still_offered().await, ..found }
+}
 
 async fn probe_deepseek() -> Availability {
     decide_deepseek(

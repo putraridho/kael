@@ -2,7 +2,7 @@
 
 use kael_providers::domain::availability::{Availability, State};
 use kael_providers::domain::funding::Funding;
-use kael_providers::domain::login_hints::{install_hint, login_command};
+use kael_providers::domain::login_hints::{install_hint, login_command, OPENCODE_KEY};
 use kael_shared::ProviderId;
 
 use super::{check, steps, Check, Severity};
@@ -19,13 +19,19 @@ pub(super) fn no_provider_check(ready: &[ProviderId]) -> Option<Check> {
     })
 }
 
+/// Kael can't see this setting, and with it on OpenCode charges credit instead of stopping.
+const USE_BALANCE_STEP: &str = "On OpenCode's Go page, check that \"Use balance\" is off, or work past a limit is charged to your credit";
+
 pub(super) fn provider_check(a: &Availability, env_path: &str, funding: Option<Funding>) -> Check {
     let name = a.provider.as_str();
     let (severity, title, mut fix) = match a.state {
         State::Ready if funding.is_some_and(|f| !f.is_native()) => (Severity::Info, format!("{name} is ready, billing is not a plan"), Vec::new()),
+        State::Ready if a.provider == ProviderId::OpenCodeGo => (Severity::Info, format!("{name} is ready"), vec![USE_BALANCE_STEP.to_string()]),
         State::Ready => (Severity::Ok, format!("{name} is ready"), Vec::new()),
         State::NotInstalled => (Severity::Info, format!("{name} is not installed"), fix_steps(a.provider, a.state, env_path)),
         State::NotLoggedIn => (Severity::Warn, format!("{name} is installed but not logged in"), fix_steps(a.provider, a.state, env_path)),
+        // A plan most people don't have: no key is not a fault.
+        State::NoKey if a.provider == ProviderId::OpenCodeGo => (Severity::Info, format!("{name} is not set up"), fix_steps(a.provider, a.state, env_path)),
         State::NoKey => (Severity::Warn, format!("{name} has no API key"), fix_steps(a.provider, a.state, env_path)),
         State::NoPlan => (Severity::Warn, format!("{name} is logged in, but its plan cannot use it"), fix_steps(a.provider, a.state, env_path)),
         State::Unknown => (Severity::Warn, format!("{name}: could not tell if it is usable"), fix_steps(a.provider, a.state, env_path)),
@@ -42,6 +48,7 @@ pub(super) fn provider_id(p: ProviderId) -> &'static str {
         ProviderId::Codex => "provider-codex",
         ProviderId::Gemini => "provider-gemini",
         ProviderId::Grok => "provider-grok",
+        ProviderId::OpenCodeGo => "provider-opencode-go",
         ProviderId::Oathbreaker => "provider-oathbreaker",
         ProviderId::NanoGpt => "provider-nanogpt",
         ProviderId::Uncensored => "provider-uncensored",
@@ -68,6 +75,9 @@ fn provider_detail(a: &Availability, funding: Option<Funding>) -> String {
         if !funding.is_native() {
             parts.push("counts as paid use".to_string());
         }
+    }
+    if a.provider == ProviderId::OpenCodeGo && a.state == State::Ready {
+        parts.push("Kael does not see how much of the plan is left".to_string());
     }
     if a.provider == ProviderId::DeepSeek && a.state != State::NotInstalled {
         parts.push("billed per token; adding a key creates no subscription".to_string());
@@ -107,6 +117,11 @@ pub fn login_steps(provider: ProviderId, env_path: &str) -> Vec<String> {
             format!("or set XAI_API_KEY=<key> in {env_path} (billed per token by xAI)"),
         ],
         ProviderId::DeepSeek => vec![format!("Add DEEPSEEK_API_KEY=<key> to {env_path} (billed per token)")],
+        ProviderId::OpenCodeGo => vec![
+            "Create an API key in OpenCode's console (https://opencode.ai/console), in the workspace that has the Go plan".to_string(),
+            format!("Add {}=<key> to {env_path}", OPENCODE_KEY),
+            USE_BALANCE_STEP.to_string(),
+        ],
         ProviderId::Oathbreaker | ProviderId::NanoGpt => kael_providers::domain::login_hints::uncensored_key_steps(env_path)
             .into_iter()
             .filter(|step| kael_providers::domain::login_hints::host_key(provider).is_some_and(|key| step.contains(key)))

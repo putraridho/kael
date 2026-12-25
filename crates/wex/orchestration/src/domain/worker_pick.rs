@@ -35,7 +35,7 @@ pub struct NoWorker {
 
 impl std::fmt::Display for NoWorker {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let security = if self.task == TaskType::Security { " (security work never goes to deepseek or grok)" } else { "" };
+        let security = if self.task == TaskType::Security { " (security work never goes to deepseek, grok or opencode-go)" } else { "" };
         write!(
             f,
             "no usable worker model for {} work at {:?} tier or above{security}; workers are never top-tier models. \
