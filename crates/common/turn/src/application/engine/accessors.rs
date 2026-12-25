@@ -10,7 +10,7 @@ use crate::domain::effort::EffortSetting;
 use kael_catalog::domain::model_table::{models, ModelSpec, Tier};
 use kael_shared::ProviderId;
 use kael_approval::application::extension_hooks::Hooks;
-use kael_approval::domain::listing::{waiting_notice, WaitingFolder};
+use kael_approval::domain::listing::{settings_notice, waiting_notice, WaitingFolder};
 use kael_approval::domain::mode::Mode;
 use kael_routing::domain::decide::{Pin, PinOrigin};
 use kael_orchestration::domain::grilling::GrillMode;
@@ -448,5 +448,15 @@ impl Engine {
         let news = !now.is_subset(&self.folders_told);
         self.folders_told = now;
         waiting_notice(&waiting, at).filter(|_| news)
+    }
+
+    /// What to tell the person of settings that turned up in their own file after Codex worked
+    /// there, once for each change. `at` as for [`Engine::folder_news`].
+    pub fn settings_news(&mut self, at: &str) -> Option<String> {
+        let new = self.remembered_rules.new_settings(&self.dir);
+        let now: std::collections::BTreeSet<String> = new.iter().map(|new| new.version()).collect();
+        let news = !now.is_subset(&self.settings_told);
+        self.settings_told = now;
+        settings_notice(&new, at).filter(|_| news)
     }
 }

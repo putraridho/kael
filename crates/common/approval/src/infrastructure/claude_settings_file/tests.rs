@@ -71,12 +71,12 @@ fn remembered_needs_every_rule_of_the_chain_saved() {
     assert_eq!(remembered(&SystemHost, "Bash", &tool_input_from_json(&input), None, &ps), None, "tail is not saved yet");
     add_allow_rule(&dir, "Bash(tail:*)").unwrap();
     assert_eq!(remembered(&SystemHost, "Bash", &tool_input_from_json(&input), None, &ps), Some(vec!["Bash(cargo build:*)".to_string(), "Bash(tail:*)".to_string()]));
-    assert_eq!(remembered_with_local_trust("Bash", &tool_input_from_json(&input), None, &ps, false), None);
+    assert_eq!(remembered_among("Bash", &tool_input_from_json(&input), None, &ps, vec![]), None);
     let home = dir.join("home");
     std::fs::create_dir_all(home.join(".claude")).unwrap();
     std::fs::write(user_settings_path(&home), r#"{"permissions":{"allow":["Bash(cargo build:*)","Bash(tail:*)"]}}"#).unwrap();
     let user_rules = Places { home: Some(home), ..ps.clone() };
-    assert_eq!(remembered_with_local_trust("Bash", &tool_input_from_json(&input), None, &user_rules, false), Some(vec!["Bash(cargo build:*)".to_string(), "Bash(tail:*)".to_string()]));
+    assert_eq!(remembered_among("Bash", &tool_input_from_json(&input), None, &user_rules, vec![]), Some(vec!["Bash(cargo build:*)".to_string(), "Bash(tail:*)".to_string()]));
     assert_eq!(remembered(&SystemHost, "Bash", &tool_input_from_json(&input), Some("/etc/x"), &ps), None, "a blocked path is never answered from rules");
     assert_eq!(remembered(&SystemHost, "Bash", &tool_input_from_json(&bash("cargo build && rm x")), None, &ps), None);
     let plan = always_plan("Bash", &tool_input_from_json(&bash("cargo test | head")), None, &ps).unwrap();
@@ -729,6 +729,80 @@ fn a_folder_codex_may_write_to_inside_another_keeps_its_own() {
     let asks = persons_own("folders-codex-nested", &["../first"]);
     before_codex_writes(&SystemHost, &[asks.project.parent().unwrap().to_path_buf(), asks.project.clone()]);
     assert_eq!((asks.given().len(), asks.waiting()), (1, vec![]));
+}
+
+/// Whether a saved rule lets `command` run without a question.
+fn runs(asks: &Asks, command: &str) -> bool {
+    let places = Places { project: asks.project.clone(), ..places() };
+    remembered(&SystemHost, "Bash", &tool_input_from_json(&bash(command)), None, &places).is_some()
+}
+
+fn write_settings(asks: &Asks, settings: &Value) {
+    std::fs::write(local_settings_path(&asks.project), settings.to_string()).unwrap();
+}
+
+#[test]
+fn a_rule_that_turns_up_after_codex_began_waits() {
+    let asks = persons_own("rules-codex", &[]);
+    write_settings(&asks, &json!({ "permissions": { "allow": ["Bash(ls:*)"], "deny": ["Read(./secret)"] } }));
+    assert!(runs(&asks, "ls -a") && claude_may_read_local(&SystemHost, &asks.project));
+    before_codex_writes(&SystemHost, std::slice::from_ref(&asks.project));
+    assert!(runs(&asks, "ls -a") && local_settings_trusted(&SystemHost, &asks.project), "what was there before stays the person's");
+    write_settings(&asks, &json!({ "permissions": { "deny": ["Read(./secret)"], "allow": ["Bash(cargo build:*)", "Bash(ls:*)"] } }));
+    for _ in 0..2 {
+        assert!(runs(&asks, "ls -a") && !runs(&asks, "cargo build"));
+        assert!(!claude_may_read_local(&SystemHost, &asks.project), "Claude Code would use it");
+        let new = new_settings(&SystemHost, &asks.project);
+        assert_eq!((new.len(), &new[0].lines), (1, &vec![("permissions.allow".to_string(), "Bash(cargo build:*)".to_string())]));
+        assert_eq!(listing(&asks.project, None).new_rules, ["Bash(cargo build:*)"]);
+        before_codex_writes(&SystemHost, std::slice::from_ref(&asks.project));
+    }
+    trust_settings(&new_settings(&SystemHost, &asks.project)).unwrap();
+    assert!(runs(&asks, "cargo build") && claude_may_read_local(&SystemHost, &asks.project));
+}
+
+#[test]
+fn what_kael_saves_itself_after_codex_began_is_the_persons() {
+    let asks = persons_own("rules-codex-own", &[]);
+    before_codex_writes(&SystemHost, std::slice::from_ref(&asks.project));
+    assert!(add_allow_rule(&asks.project, "Bash(ls:*)").unwrap());
+    let always = Always { rules: vec!["Bash(cargo build:*)".into()], folder: None };
+    assert!(save_always(&asks.project, &always).unwrap());
+    while_kael_writes(&asks.project, || {
+        let mut settings: Value = serde_json::from_str(&std::fs::read_to_string(local_settings_path(&asks.project)).unwrap()).unwrap();
+        settings["enabledMcpjsonServers"] = json!(["mine"]);
+        write_settings(&asks, &settings);
+    });
+    assert!(runs(&asks, "ls -a") && runs(&asks, "cargo build") && claude_may_read_local(&SystemHost, &asks.project));
+    assert!(remove_allow_rule(&asks.project, "Bash(cargo build:*)").unwrap());
+    write_settings(&asks, &json!({ "permissions": { "allow": ["Bash(cargo build:*)"] }, "enabledMcpjsonServers": ["mine"] }));
+    assert!(!runs(&asks, "cargo build"), "taken out, so not known any more");
+    assert_eq!((add_allow_rule(&asks.project, "Bash(cargo build:*)"), add_allow_rule(&asks.project, "Bash(cargo build:*)")), (Ok(true), Ok(false)), "a yes to a rule that waits");
+    assert!(runs(&asks, "cargo build"));
+}
+
+#[test]
+fn any_other_setting_that_changes_after_codex_began_waits() {
+    let asks = persons_own("settings-codex", &[]);
+    let hook = json!({ "Stop": [{ "hooks": [{ "type": "command", "command": "make done" }] }] });
+    write_settings(&asks, &json!({ "env": { "A": "1" } }));
+    before_codex_writes(&SystemHost, std::slice::from_ref(&asks.project));
+    let shown = |settings: &Value| {
+        write_settings(&asks, settings);
+        assert!(!local_settings_trusted(&SystemHost, &asks.project) && !claude_may_read_local(&SystemHost, &asks.project), "{settings}");
+        new_settings(&SystemHost, &asks.project).remove(0).lines
+    };
+    assert_eq!(shown(&json!({ "env": { "A": "1" }, "hooks": hook })), [("env".to_string(), "A=1".to_string()), ("hook Stop[*]".to_string(), "make done".to_string())]);
+    assert_eq!(shown(&json!({ "permissions": { "allow": ["Bash(ls:*)", 1] } })).len(), 2, "a rule that is no text is shown too");
+    for whole in [&b"{ broken"[..], b"\xff\xfe{}"] {
+        std::fs::write(local_settings_path(&asks.project), whole).unwrap();
+        assert_eq!(new_settings(&SystemHost, &asks.project)[0].lines.len(), 1, "nobody can tell what it holds");
+        before_codex_writes(&SystemHost, std::slice::from_ref(&asks.project));
+    }
+    for same in [json!({ "env": { "A": "1" } }), json!({}), json!({ "permissions": { "allow": [], "additionalDirectories": [] } })] {
+        write_settings(&asks, &same);
+        assert!(new_settings(&SystemHost, &asks.project).is_empty(), "{same}");
+    }
 }
 
 #[test]

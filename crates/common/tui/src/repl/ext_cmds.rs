@@ -9,6 +9,8 @@ use kael_approval::application::extension_hooks::Hooks;
 use kael_approval::application::extension_library as library;
 use kael_approval::application::extension_library::{Entry, Invocation, Kind, Library};
 use kael_approval::application::extension_market as market;
+use kael_approval::infrastructure::claude_settings_file::{new_settings, trust_settings};
+use kael_shared::infrastructure::system_host::SystemHost;
 use crate::render::extension_view as view;
 use crate::repl::skill_host::Skills;
 use crate::views::skill_screen::{Door, Leave, SkillScreen};
@@ -269,18 +271,19 @@ impl Repl {
         self.page_out(&text);
     }
 
-    /// `/hooks`, with the project's rules for Codex that wait.
+    /// `/hooks`, with the project's rules for Codex that wait, and the settings that do.
     fn show_hooks(&mut self, places: &Places) {
         let (style, width) = (self.out_style(), self.console.width());
         let found = mcp_project_servers::read(self.engine.dir(), &[]);
         let waiting: Vec<&CodexRules> = found.waiting_rules().collect();
-        let parts = [view::hooks_text(&Hooks::load(places), style, width), view::codex_rules_text(&waiting, false, style, width)];
+        let new = new_settings(&SystemHost, self.engine.dir());
+        let parts = [view::hooks_text(&Hooks::load(places), style, width), view::codex_rules_text(&waiting, false, style, width), view::new_settings_text(&new, false, style, width)];
         self.page_out(&parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n"));
-        self.project_servers.shown.extend(waiting.iter().map(|r| r.version()));
+        self.project_servers.shown.extend(waiting.iter().map(|r| r.version()).chain(new.iter().map(|new| new.version())));
     }
 
-    /// `/hooks trust`. Rules for Codex that were not on the screen as they are now get no yes:
-    /// they are shown first, and nothing is saved.
+    /// `/hooks trust`. Rules for Codex and new settings that were not on the screen as they are now
+    /// get no yes: they are shown first, and nothing is saved.
     fn trust_hooks(&mut self, places: &Places) {
         let style = self.out_style();
         let (lk, width) = (Look::new(style), self.console.width());
@@ -289,7 +292,8 @@ impl Repl {
             return;
         };
         let found = mcp_project_servers::read(self.engine.dir(), &[]);
-        if found.waiting_rules().any(|r| !self.project_servers.shown.contains(&r.version())) {
+        let new = new_settings(&SystemHost, self.engine.dir());
+        if found.waiting_rules().map(|r| r.version()).chain(new.iter().map(|new| new.version())).any(|version| !self.project_servers.shown.contains(&version)) {
             self.show_hooks(places);
             self.console.out(&lk.faint("Nothing new is trusted yet: this is what you would say yes to. If you trust it, enter the same line again: /hooks trust"));
             return;
@@ -303,6 +307,13 @@ impl Repl {
             self.project_servers_settled();
             let rules: Vec<&CodexRules> = found.codex_rules.iter().collect();
             self.page_out(&view::codex_rules_text(&rules, true, style, width));
+        }
+        if let Err(e) = trust_settings(&new) {
+            self.console.out(&failed(&format!("the new settings are not trusted: {e}"), &lk));
+            return;
+        }
+        if !new.is_empty() {
+            self.page_out(&view::new_settings_text(&new, true, style, width));
         }
         match hooks::trust::trust_project_full(user, &places.project) {
             Ok((newly, approved, settings_lines)) => {
@@ -318,6 +329,7 @@ impl Repl {
                 self.engine.set_hooks(Arc::new(loaded));
                 let said = match (new_rules, newly) {
                     (true, _) => "saved trust for this project's hooks, settings and rules for Codex",
+                    (false, _) if !new.is_empty() => "saved trust for this project's hooks and settings",
                     (false, true) => "saved trust for this project's hooks",
                     (false, false) => "this project's current hooks were already trusted",
                 };

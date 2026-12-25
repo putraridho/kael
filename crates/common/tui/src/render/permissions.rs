@@ -218,7 +218,10 @@ fn rule_rows<'a>(l: &'a kael_approval::domain::listing::Listing, project_dir: &P
     let user = l.user_path.as_deref().map(|p| p.display().to_string());
     l.allow
         .iter()
-        .map(|r| RuleRow { rule: one_line(r), from: FROM_PROJECT, saved: format!("saved in {project}") })
+        .map(|r| match l.new_rules.contains(r) {
+            true => RuleRow { rule: one_line(r), from: NEW_IN_PROJECT, saved: format!("not in use: it came into {project} after Codex worked here") },
+            false => RuleRow { rule: one_line(r), from: FROM_PROJECT, saved: format!("saved in {project}") },
+        })
         .chain(l.user_allow.iter().map(|r| RuleRow {
             rule: one_line(r),
             from: "you \u{b7} read only",
@@ -229,6 +232,7 @@ fn rule_rows<'a>(l: &'a kael_approval::domain::listing::Listing, project_dir: &P
 
 /// Where a rule of this project's own file comes from; only these can be removed here.
 const FROM_PROJECT: &str = "this project";
+const NEW_IN_PROJECT: &str = "waits for your yes";
 
 /// Which tools the rules bind, under each rule's detail.
 const BINDS: [&str; 2] = ["for Claude and DeepSeek, which run through Claude Code", "Codex, Gemini and Grok decide for themselves"];
@@ -241,8 +245,11 @@ pub fn permissions_picker(l: &kael_approval::domain::listing::Listing, mode: &st
     let rules = rule_rows(l, project_dir).into_iter().map(|r| {
         let detail = vec![format!("{}  {}", lk.ink(&r.rule), lk.secondary(&r.saved)), lk.secondary(BINDS[0]), lk.faint(BINDS[1])];
         let choice = Choice::new(r.rule.clone(), "", false).right(r.from).detail(detail);
-        if r.from == FROM_PROJECT {
-            choice.on(PickKey::Backspace, PickAction::Run(format!("/permissions remove {}", r.rule)))
+        let removable = |choice: Choice| choice.on(PickKey::Backspace, PickAction::Run(format!("/permissions remove {}", r.rule)));
+        if r.from == NEW_IN_PROJECT {
+            removable(choice).on(PickKey::Enter, PickAction::Type(format!("/permissions allow {}", r.rule)))
+        } else if r.from == FROM_PROJECT {
+            removable(choice)
         } else {
             choice
         }
@@ -509,6 +516,7 @@ mod tests {
             local_path: "/proj/.claude/settings.local.json".into(),
             waiting: Vec::new(),
             allow: vec!["Bash(cargo test:*)".into()],
+            new_rules: vec![],
             directories: vec!["/opt/data".into()],
             user_path: Some("/home/u/.claude/settings.json".into()),
             user_allow: vec!["Bash(git status:*)".into()],
@@ -545,6 +553,20 @@ mod tests {
         let l = listing();
         let empty = permissions_text(&kael_approval::domain::listing::Listing { allow: vec![], directories: vec![], user_allow: vec![], problems: vec![], ..l }, "edit", OFF, 60, Path::new("/proj"));
         assert!(empty.contains("Allowed 0") && empty.contains("none yet") && !empty.contains("Folders") && !empty.contains("read only"), "{empty}");
+    }
+
+    #[test]
+    fn a_rule_that_waits_is_shown_as_not_in_use() {
+        use crate::render::picker::{PickAction, PickKey};
+        let rule = "Bash(cargo test:*)";
+        let l = kael_approval::domain::listing::Listing { new_rules: vec![rule.into()], ..listing() };
+        let text = permissions_text(&l, "edit", OFF, 72, Path::new("/proj"));
+        assert!(text.contains("waits for your yes") && text.contains("not in use: it came into") && !text.contains("saved in"), "{text}");
+        let picker = permissions_picker(&l, "edit", Path::new("/proj"), &Look::new(OFF));
+        assert_eq!(picker.choices[0].actions, [
+            (PickKey::Backspace, PickAction::Run(format!("/permissions remove {rule}"))),
+            (PickKey::Enter, PickAction::Type(format!("/permissions allow {rule}"))),
+        ]);
     }
 
     #[test]

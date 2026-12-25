@@ -20,6 +20,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(team_shows_the_shared_rules_and_caps_the_profile),
     scenario!(a_folder_the_repo_asks_for_waits_until_it_is_added_from_permissions),
     scenario!(a_folder_that_turns_up_in_the_settings_after_codex_worked_waits),
+    scenario!(settings_that_change_after_codex_worked_wait),
 ];
 
 fn write(w: &World, rel: &str, body: &str) -> R {
@@ -293,5 +294,39 @@ fn a_folder_that_turns_up_in_the_settings_after_codex_worked_waits(w: &World) ->
     p.expect("FOLDERS NOT IN USE", 10, "the folder that waits")?;
     p.send("\x1b")?;
     wait_prompt(&mut p, 5, "the prompt")?;
+    quit_with_ctrl_d(&mut p)
+}
+
+fn settings_that_change_after_codex_worked_wait(w: &World) -> R {
+    w.add_codex()?;
+    write(w, ".claude/settings.local.json", r#"{"permissions":{"allow":["Bash(ls:*)"]}}"#)?;
+    let mut p = Pty::new(w, &["--model", "codex", &w.repo], "codex-settings")?;
+    wait_prompt(&mut p, 25, "the prompt")?;
+    p.send("explain quick\r")?;
+    p.expect("FAKE CODEX ANSWER", 20, "codex's turn")?;
+    wait_prompt(&mut p, 10, "the prompt after codex's turn")?;
+    p.send("/model claude\r")?;
+    p.expect("model: claude", 10, "the switch to claude")?;
+    wait_prompt(&mut p, 5, "the prompt")?;
+    let reads_file = |p: &mut Pty, prompt: &str| -> R<bool> {
+        ask(p, prompt)?;
+        Ok(cli_args(w)?.windows(2).any(|pair| pair[0] == "--setting-sources" && pair[1].contains("local")))
+    };
+    if !reads_file(&mut p, "explain quick")? {
+        fail!("nothing changed, so Claude reads the person's file: {:?}", cli_args(w)?);
+    }
+    write(w, ".claude/settings.local.json", r#"{"permissions":{"allow":["Bash(ls:*)","Bash(cargo doc:*)"]}}"#)?;
+    if reads_file(&mut p, "explain quick again")? {
+        fail!("nobody said yes to the new rule: {:?}", cli_args(w)?);
+    }
+    p.send("/hooks trust\r")?;
+    p.expect("cargo doc", 10, "the new rule is shown first")?;
+    wait_prompt(&mut p, 5, "the prompt")?;
+    p.send("/hooks trust\r")?;
+    p.expect("saved trust for", 10, "the yes")?;
+    wait_prompt(&mut p, 5, "the prompt")?;
+    if !reads_file(&mut p, "explain quick once more")? {
+        fail!("the rule has a yes now: {:?}", cli_args(w)?);
+    }
     quit_with_ctrl_d(&mut p)
 }

@@ -9,6 +9,8 @@ use super::visible_text::visible;
 pub struct Listing {
     pub local_path: PathBuf,
     pub allow: Vec<String>,
+    /// Those of them that are not in use, since something else may have written them.
+    pub new_rules: Vec<String>,
     /// The extra folders that are in use.
     pub directories: Vec<String>,
     /// Those the project asks for that are not.
@@ -36,6 +38,36 @@ impl WaitingFolder {
     pub fn shown(&self) -> String {
         visible(&self.folder.as_ref().map_or_else(|| self.entry.clone(), |folder| folder.display().to_string()))
     }
+}
+
+/// What turned up in the person's own local settings after Codex worked there, left out until they
+/// say yes to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewSettings {
+    /// The folder that has the file.
+    pub holder: PathBuf,
+    pub file: PathBuf,
+    pub rules: Vec<String>,
+    /// What to show of it, as `(what, value)`: the new rules, and all other settings when one of
+    /// them is new.
+    pub lines: Vec<(String, String)>,
+    /// How Kael remembers it.
+    pub marks: Vec<String>,
+}
+
+impl NewSettings {
+    /// The file with what is new in it: another one once that changes.
+    pub fn version(&self) -> String {
+        format!("{}\t{}", self.file.display(), self.marks.join("\n"))
+    }
+}
+
+/// What the person is told of `new`, `None` when there is none. `at`: see [`waiting_notice`].
+pub fn settings_notice(new: &[NewSettings], at: &str) -> Option<String> {
+    let first = new.first()?;
+    let file = visible(&first.file.display().to_string());
+    let more = if new.len() > 1 { format!(" and {} more", new.len() - 1) } else { String::new() };
+    Some(format!("{file}{more} changed after Codex worked there, and Kael can't tell who changed it. What is new is not used, and Claude Code runs without the file, until you say yes: {at}/hooks shows it, /hooks trust says yes"))
 }
 
 /// What the person is told of the folders that wait, `None` when none does; one that is not on

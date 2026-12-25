@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::domain::always_plan::Always;
 use crate::domain::grantable::Places;
-use crate::domain::listing::{Listing, WaitingFolder};
+use crate::domain::listing::{Listing, NewSettings, WaitingFolder};
 use crate::domain::rule_policy::rules_for;
 use kael_shared::application::host::Host;
 use crate::domain::settings_document::{local_settings_path, user_settings_path, List, SettingsError, LOCAL_SETTINGS};
@@ -17,19 +17,47 @@ use crate::infrastructure::settings_json::Settings;
 use kael_shared::infrastructure::project_folders::{main_repository, real, up_to};
 use kael_shared::infrastructure::system_host::SystemHost;
 
+mod contents;
 pub mod folders;
 use folders::Whose;
 
 /// Whether the local settings Claude Code reads in `project` may count as the person's own
 /// (passed to it as a settings source, and read for remembered rules). It reads the ones of the
 /// folder it runs in, of the repository's root and, in a worktree, of the main checkout, all as
-/// one source, so each of them has to be the person's.
+/// one source, so each of them has to be the person's, with nothing new since Codex worked there.
 pub fn local_settings_trusted(host: &dyn Host, project: &Path) -> bool {
+    are_the_persons(host, project) && new_settings(host, project).is_empty()
+}
+
+fn are_the_persons(host: &dyn Host, project: &Path) -> bool {
+    read_in(project).iter().all(|folder| local_settings_of(host, folder))
+}
+
+/// The folders whose local settings Claude Code reads in `project`: that one, and the others that
+/// have some.
+fn read_in(project: &Path) -> Vec<PathBuf> {
     let project = &real(project);
     let folders = up_to(project, &[".git"]);
     let main = folders.last().and_then(|root| main_repository(root));
     let elsewhere = folders.iter().skip(1).copied().chain(main.as_deref()).filter(|folder| local_settings_path(folder).symlink_metadata().is_ok());
-    std::iter::once(project.as_path()).chain(elsewhere).all(|folder| local_settings_of(host, folder))
+    std::iter::once(project.as_path()).chain(elsewhere).map(Path::to_path_buf).collect()
+}
+
+/// What turned up in the person's local settings that Claude Code reads in `project` after Codex
+/// worked there. It waits for their yes ([`trust_settings`]).
+pub fn new_settings(host: &dyn Host, project: &Path) -> Vec<NewSettings> {
+    read_in(project).iter().filter(|folder| local_settings_of(host, folder)).filter_map(|folder| contents::new_in(host, folder)).collect()
+}
+
+/// Keep the person's yes to what [`new_settings`] found.
+pub fn trust_settings(new: &[NewSettings]) -> Result<(), SettingsError> {
+    new.iter().try_for_each(|new| contents::trust(&SystemHost, new))
+}
+
+/// Run `change`, with which Kael itself changes the local settings in `project`, so that it is not
+/// taken for something new.
+pub fn while_kael_writes<T>(project: &Path, change: impl FnOnce() -> T) -> T {
+    if local_settings_of(&SystemHost, &real(project)) { contents::while_kael_writes(&SystemHost, &real(project), change) } else { change() }
 }
 
 /// Whether the local settings of this one folder are the person's own ([`origin_of`]). Outside a
@@ -195,19 +223,19 @@ fn record_written(state: &Path, project: &Path, text: &str) {
 /// in front, a chain), so a call it still asks about is checked here. A call asked about
 /// because of a path outside the allowed folders is never answered from rules alone.
 pub fn remembered(host: &dyn Host, tool: &str, input: &crate::domain::tool_input::ToolInput, blocked_path: Option<&str>, places: &Places) -> Option<Vec<String>> {
-    remembered_with_local_trust(tool, input, blocked_path, places, local_settings_trusted(host, &places.project))
+    let mut local = if are_the_persons(host, &places.project) { load(&local_settings_path(&places.project)).map(|s| s.list(List::Allow)).unwrap_or_default() } else { Vec::new() };
+    if !local.is_empty() {
+        let new = contents::new_in(host, &real(&places.project)).map(|new| new.rules).unwrap_or_default();
+        local.retain(|rule| !new.contains(rule));
+    }
+    remembered_among(tool, input, blocked_path, places, local)
 }
 
-fn remembered_with_local_trust(tool: &str, input: &crate::domain::tool_input::ToolInput, blocked_path: Option<&str>, places: &Places, local_trusted: bool) -> Option<Vec<String>> {
+fn remembered_among(tool: &str, input: &crate::domain::tool_input::ToolInput, blocked_path: Option<&str>, places: &Places, mut allowed: Vec<String>) -> Option<Vec<String>> {
     if blocked_path.is_some() {
         return None;
     }
     let rules = rules_for(tool, input, None, places).ok()?;
-    let mut allowed = if local_trusted {
-        load(&local_settings_path(&places.project)).map(|s| s.list(List::Allow)).unwrap_or_default()
-    } else {
-        Vec::new()
-    };
     if let Some(home) = &places.home {
         allowed.extend(load(&user_settings_path(home)).map(|s| s.list(List::Allow)).unwrap_or_default());
     }
@@ -235,6 +263,7 @@ pub fn save_always(project: &Path, always: &Always) -> Result<bool, SettingsErro
         let folder_added = always.folder.as_deref().filter(|_| theirs).is_some_and(|dir| settings.add(List::Directories, &dir.to_string_lossy()));
         rule_added || folder_added
     })?;
+    let saved = contents::wrote(&SystemHost, &real(project), &always.rules, true)? || saved;
     match always.folder.as_deref() {
         Some(folder) => Ok(folders::give(&SystemHost, project, &real(folder))? || saved),
         None => Ok(saved),
@@ -283,16 +312,19 @@ fn update(project: &Path, edit: impl FnOnce(&mut Settings) -> bool) -> Result<bo
     let path = local_settings_path(project);
     let mut settings = load(&path)?;
     settled(&SystemHost, project);
-    let before = settings.list(List::Directories);
+    let before = settings.clone();
     if !edit(&mut settings) {
         return Ok(false);
     }
-    let added: Vec<String> = settings.list(List::Directories).into_iter().filter(|entry| !before.contains(entry)).collect();
+    let besides = |a: &Settings, b: &Settings, list| a.list(list).into_iter().filter(|entry| !b.list(list).contains(entry)).collect::<Vec<_>>();
+    let added = besides(&settings, &before, List::Directories);
+    let removed = besides(&before, &settings, List::Allow);
     let text = settings.to_text();
     write_private_atomic(&path, &text).map_err(|e| SettingsError(format!("{}: cannot write it ({e})", path.display())))?;
     if let Some(state) = kael_shared::infrastructure::jsonl_log::state_dir() {
         record_written(&state, project, &text);
     }
+    contents::wrote(&SystemHost, &real(project), &removed, false)?;
     if !added.is_empty() {
         let home = SystemHost.home();
         folders::wrote(&SystemHost, project, added, |entry| path_of(entry, project, home.as_deref().map(Path::new)));
@@ -302,7 +334,8 @@ fn update(project: &Path, edit: impl FnOnce(&mut Settings) -> bool) -> Result<bo
 
 /// Add an allow rule to the project's local settings. False when it was already there.
 pub fn add_allow_rule(project: &Path, rule: &str) -> Result<bool, SettingsError> {
-    update(project, |s| s.add(List::Allow, rule))
+    let added = update(project, |s| s.add(List::Allow, rule))?;
+    Ok(contents::wrote(&SystemHost, &real(project), &[rule.into()], true)? || added)
 }
 
 /// Remove an allow rule from the project's local settings. False when it was not there.
@@ -334,8 +367,12 @@ pub fn before_codex_writes(host: &dyn Host, writable: &[PathBuf]) {
     for (holder, entries) in holders.iter().zip(&entries) {
         let named = folders::Named { project: holder, holder, file: LOCAL_SETTINGS, entries: entries.clone().unwrap_or_default() };
         folders::settle(host, named, || whose_settings(host, holder), |entry| path_of(entry, holder, home.as_deref()));
+        if local_settings_of(host, holder) {
+            contents::new_in(host, holder);
+        }
     }
     for (holder, entries) in holders.iter().zip(entries) {
+        contents::remember_before_codex(host, holder);
         folders::remember_before_codex(host, holder, entries, |entry| path_of(entry, holder, home.as_deref()));
     }
 }
@@ -439,6 +476,7 @@ pub fn listing(project: &Path, home: Option<&Path>) -> Listing {
     let user = user_path.as_deref().map(&mut read).unwrap_or_else(Settings::empty);
     Listing {
         allow: local.list(List::Allow),
+        new_rules: new_settings(&SystemHost, project).into_iter().filter(|new| new.file == local_settings_path(&real(project))).flat_map(|new| new.rules).collect(),
         directories: given.iter().map(|folder| folder.to_string_lossy().into_owned()).collect(),
         waiting,
         user_allow: user.list(List::Allow),
@@ -474,6 +512,10 @@ impl crate::application::ports::RememberedRules for ClaudeSettingsFiles {
         }
         waiting.retain(|w| !w.folder.as_ref().is_some_and(|folder| given.iter().any(|given| real(&project.join(given)) == *folder)));
         (given, waiting)
+    }
+
+    fn new_settings(&self, project: &Path) -> Vec<NewSettings> {
+        new_settings(&*self.host, project)
     }
 
     fn plans_directory(&self, project: &Path, home: Option<&Path>) -> Option<String> {

@@ -309,6 +309,31 @@ async fn a_folder_added_to_the_session_that_turns_on_a_plugin_is_told_about() {
 }
 
 #[tokio::test]
+async fn settings_that_change_after_codex_worked_are_told_about_once_and_used_after_a_yes() {
+    let mut r = rig("new-settings", ANSWER);
+    let dir = r.repl.engine.dir().canonicalize().unwrap();
+    std::fs::create_dir_all(dir.join(".claude")).unwrap();
+    assert!(std::process::Command::new("git").arg("-C").arg(&dir).args(["init", "-q"]).status().unwrap().success());
+    let host = kael_shared::infrastructure::system_host::SystemHost;
+    kael_approval::infrastructure::claude_settings_file::before_codex_writes(&host, std::slice::from_ref(&dir));
+    std::fs::write(dir.join(".claude/settings.local.json"), r#"{"permissions":{"allow":["Bash(cargo doc:*)"]}}"#).unwrap();
+    r.repl.tell_folders();
+    assert!(r.out.text().contains("changed after Codex worked there"), "{}", r.out.text());
+    r.out.clear();
+    send(&mut r, "hello").await;
+    assert!(!r.out.text().contains("changed after Codex"), "said once: {}", r.out.text());
+    run(&mut r, "/permissions").await;
+    assert!(r.out.text().contains("waits for your yes"), "{}", r.out.text());
+    r.out.clear();
+    run(&mut r, "/hooks trust").await;
+    assert!(r.out.text().contains("Bash(cargo doc:*)") && r.out.text().contains("Nothing new is trusted yet"), "{}", r.out.text());
+    let trusted = |dir: &std::path::Path| kael_approval::infrastructure::claude_settings_file::local_settings_trusted(&kael_shared::infrastructure::system_host::SystemHost, dir);
+    assert!(!trusted(&dir));
+    run(&mut r, "/hooks trust").await;
+    assert!(r.out.text().contains("saved trust for this project's hooks and settings") && trusted(&dir), "{}", r.out.text());
+}
+
+#[tokio::test]
 async fn a_folder_the_project_asks_for_is_told_about_once_and_given_by_a_yes() {
     let mut r = rig("asked-folder", ANSWER);
     let dir = r.repl.engine.dir().canonicalize().unwrap();
