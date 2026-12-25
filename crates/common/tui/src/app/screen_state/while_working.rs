@@ -102,11 +102,13 @@ impl App {
     }
 
     /// `/word` that is no command, custom command, skill or recipe: a typo, said at once
-    /// rather than after the turn.
+    /// rather than after the turn. One whose file has a mistake is there: the session says which.
     fn no_such_command(&self, cmd: &Command) -> bool {
         let Command::Unknown { typed, .. } = cmd else { return false };
         let places = kael_approval::application::extensions::Places::from_env(&self.project);
-        kael_approval::application::extension_library::Library::discover(&places, &crate::render::taken_names()).find(typed.trim_start_matches('/')).is_none()
+        let lib = kael_approval::application::extension_library::Library::discover(&places, &crate::render::taken_names());
+        let name = typed.trim_start_matches('/');
+        lib.find(name).is_none() && lib.problem_of(name).is_none()
     }
 
     /// What the screen does at once by itself: quit once the turn has stopped, copy the last

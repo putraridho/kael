@@ -11,20 +11,22 @@ use kael_shared::infrastructure::system_host::SystemHost;
 use serde_json::Value;
 
 use super::parts::{self, Manifest};
-use super::{Held, Listed, Pack, Parts, State};
+use super::{Files, Held, Hook, Listed, Pack, Parts, State};
 use crate::infrastructure::mcp_change::files::{own_file, same_file};
-use crate::infrastructure::mcp_discovery::{enabled_plugins, settings_files};
+use crate::infrastructure::mcp_discovery::settings_files;
 use crate::infrastructure::mcp_list::{shown_file, Place, Provider};
 use crate::infrastructure::mcp_project_servers::{claude_home, folders_of_the_repository, real_dir, settings};
 
 const GONE: &str = "its files are missing: install it again";
-const TRUST: &str = "it came with this project: /hooks shows its settings, and /hooks trust lets it work";
+const TRUST: &str = "this project's settings turn it on: /hooks shows them, and /hooks trust lets them count";
+/// The most plugins of one folder that are looked at.
+const MOST: usize = 200;
 
 /// What the settings hold.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Read {
     pub plugins: Vec<Listed>,
-    /// The files that cannot be read, each in a few words.
+    /// The settings files that cannot be read, each in a few words.
     pub unread: Vec<String>,
 }
 
@@ -71,10 +73,10 @@ struct Reading<'a> {
 /// Every plugin of the person and of the project.
 pub fn read(from: &Sources) -> Read {
     let mut reading = Reading { from, read: Read::default() };
-    reading.claudes();
+    let installed = reading.claudes();
     reading.codexs();
     reading.antigravitys();
-    reading.groks();
+    reading.groks(installed);
     reading.kaels();
     let mut read = reading.read;
     for listed in &mut read.plugins {
@@ -85,6 +87,7 @@ pub fn read(from: &Sources) -> Read {
 }
 
 /// A provider's plugin before what it holds is known.
+#[derive(Debug, Clone)]
 struct Found {
     provider: Provider,
     place: Place,
@@ -94,21 +97,51 @@ struct Found {
     from: Option<String>,
 }
 
+impl Found {
+    /// One that is only a folder.
+    fn at(provider: Provider, place: Place, id: String, folder: PathBuf) -> Self {
+        Self { provider, place, id, folder: Some(folder), version: String::new(), from: None }
+    }
+}
+
+/// A plugin that Claude Code installed, and whether the person's own settings turn it on: the
+/// project's don't count for Grok.
+struct Installed {
+    found: Found,
+    on: bool,
+}
+
+/// What a settings file switches on and off.
+type Switches = BTreeMap<String, bool>;
+
 /// `name@marketplace` in two.
 fn named(id: &str) -> (&str, Option<&str>) {
     id.rsplit_once('@').filter(|(name, _)| !name.is_empty()).map_or((id, None), |(name, market)| (name, Some(market)))
 }
 
+fn market(id: &str) -> Option<String> {
+    named(id).1.map(str::to_string)
+}
+
 /// The folders in `folder`, by name; hidden ones are not plugins.
 fn folders(folder: &Path) -> Vec<PathBuf> {
     let visible = |path: &PathBuf| path.is_dir() && !path.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.'));
-    let mut found: Vec<PathBuf> = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()).filter(visible).collect();
+    let mut found: Vec<PathBuf> = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()).filter(visible).take(MOST).collect();
     found.sort();
     found
 }
 
 fn file_name(path: &Path) -> String {
     path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// The numbers of a version, to put `1.10.0` after `1.9.0`.
+fn numbers(version: &Path) -> Vec<u64> {
+    file_name(version).split(|c: char| !c.is_ascii_digit()).filter_map(|number| number.parse().ok()).collect()
+}
+
+fn if_on(on: bool) -> State {
+    if on { State::On } else { State::Off }
 }
 
 impl Reading<'_> {
@@ -120,96 +153,111 @@ impl Reading<'_> {
         }).unwrap_or_default()
     }
 
-    /// Put `found` in its row. `state` is how it stands, given what it holds and its manifest,
-    /// unless its files are gone.
-    fn add(&mut self, found: Found, through_claude: bool, state: impl FnOnce(&Parts, &Manifest) -> State) {
-        let there = found.folder.as_deref().filter(|folder| folder.is_dir());
-        let manifest = there.map(Manifest::of).unwrap_or_default();
-        let holds = there.map(|folder| parts::of(folder, &manifest)).unwrap_or_default();
-        let stands = state(&holds, &manifest);
-        let state = if there.is_none() && matches!(stands, State::On | State::Installed) { State::Broken(GONE.into()) } else { stands };
-        let name = named(&found.id).0.to_string();
+    fn switches(&mut self, file: &Path, own: bool) -> Switches {
+        self.settings(file, own)["enabledPlugins"].as_object().into_iter().flatten().filter_map(|(id, on)| Some((id.clone(), on.as_bool()?))).collect()
+    }
+
+    /// Put `found` in its row: that of the other providers' plugin with its name, from the same
+    /// marketplace where there are two. `state` is how it stands, given what it holds, unless its
+    /// files are gone.
+    fn add(&mut self, found: Found, through_claude: bool, state: impl FnOnce(&Parts) -> State) {
+        let folder = found.folder.filter(|folder| folder.is_dir());
+        let manifest = folder.as_deref().map(Manifest::of).unwrap_or_default();
+        let files = folder.map(|folder| Files { parts: parts::of(&folder, &manifest), folder });
+        let state = match state(files.as_ref().map_or(&Parts::default(), |files| &files.parts)) {
+            State::On | State::Installed if files.is_none() => State::Broken(GONE.into()),
+            state => state,
+        };
         let held = Held {
             provider: found.provider,
-            without: without(found.provider, &holds),
             state,
-            version: if found.version.is_empty() || found.version == "unknown" || found.version == "local" { manifest.version.clone() } else { found.version },
+            version: if matches!(found.version.as_str(), "" | "unknown" | "local") { manifest.version.clone() } else { found.version },
+            without: files.as_ref().map(|files| without(found.provider, files, &manifest)).unwrap_or_default(),
             id: found.id,
             from: found.from,
-            folder: found.folder,
+            files,
             through_claude,
         };
-        match self.read.plugins.iter_mut().find(|listed| listed.name == name && listed.place == found.place) {
-            Some(listed) => {
-                if listed.by(held.provider).is_none() {
-                    listed.held.push(held);
-                }
-                if listed.parts == Parts::default() {
-                    listed.parts = holds;
-                }
-                if listed.description.is_empty() {
-                    listed.description = manifest.description;
-                }
+        let name = named(&held.id).0.to_string();
+        let same = |listed: &&mut Listed| listed.name == name && listed.place == found.place && listed.by(held.provider).is_none();
+        let near = |listed: &&mut Listed| listed.held.iter().any(|other| other.from == held.from);
+        let row = match self.read.plugins.iter_mut().filter(same).max_by_key(near) {
+            Some(row) => row,
+            None => {
+                self.read.plugins.push(Listed { name, place: found.place, description: String::new(), held: Vec::new(), pack: None });
+                let Some(row) = self.read.plugins.last_mut() else { return };
+                row
             }
-            None => self.read.plugins.push(Listed { name, place: found.place, description: manifest.description, parts: holds, held: vec![held], pack: None }),
+        };
+        if row.description.is_empty() {
+            row.description = manifest.description;
         }
+        row.held.push(held);
     }
 
     /// Claude Code keeps what it installed in one file and what is on in its settings, where
     /// those of the project win once they count.
-    fn claudes(&mut self) {
-        let Some(home) = self.from.claude.clone() else { return };
-        let installed = self.settings(&home.join("plugins/installed_plugins.json"), true);
-        let [shared, local] = settings_files(&self.from.dir);
-        let counted: Vec<PathBuf> = [(shared.clone(), self.from.shared_counts), (local, self.from.local_counts)].into_iter().filter(|(_, counts)| *counts).map(|(file, _)| file).collect();
-        let on = enabled_plugins(&home, &counted);
-        let mut here: Vec<String> = Vec::new();
-        for (id, installs) in installed["plugins"].as_object().into_iter().flatten() {
+    fn claudes(&mut self) -> Vec<Installed> {
+        let Some(home) = self.from.claude.clone() else { return Vec::new() };
+        let own = self.switches(&home.join("settings.json"), true);
+        let (mut on, mut asked) = (own.clone(), Switches::new());
+        for (file, counts) in settings_files(&self.from.dir).into_iter().zip([self.from.shared_counts, self.from.local_counts]) {
+            if same_file(&file, &home.join("settings.json")) {
+                continue;
+            }
+            let theirs = self.switches(&file, false);
+            asked.extend(theirs.clone());
+            if counts {
+                on.extend(theirs);
+            }
+        }
+        let is = |switches: &Switches, id: &str| switches.get(id) == Some(&true);
+        let mut installed = Vec::new();
+        let list = self.settings(&home.join("plugins/installed_plugins.json"), true);
+        for (id, installs) in list["plugins"].as_object().into_iter().flatten() {
             let of_the_dir = |install: &&Value| install["projectPath"].as_str().is_none_or(|path| real_dir(Path::new(path)) == real_dir(&self.from.dir));
             let Some(install) = installs.as_array().and_then(|installs| installs.iter().find(of_the_dir)) else { continue };
-            here.push(id.clone());
-            let place = if install["projectPath"].is_string() { Place::Project } else { Place::Everywhere };
             let found = Found {
                 provider: Provider::Claude,
-                place,
+                place: if install["projectPath"].is_string() { Place::Project } else { Place::Everywhere },
                 id: id.clone(),
                 folder: install["installPath"].as_str().map(PathBuf::from),
                 version: install["version"].as_str().unwrap_or_default().into(),
-                from: named(id).1.map(str::to_string),
+                from: market(id),
             };
-            let said = on.get(id) == Some(&true);
-            self.add(found, false, |_, _| if said { State::On } else { State::Off });
+            let state = if !is(&on, id) && is(&asked, id) { State::NeedsYes(TRUST.into()) } else { if_on(is(&on, id)) };
+            self.add(found.clone(), false, |_| state);
+            installed.push(Installed { found, on: is(&own, id) });
+        }
+        for (id, _) in asked.iter().filter(|(id, on)| **on && installed.iter().all(|known| known.found.id != **id)) {
+            let state = if is(&on, id) { State::Broken("this project turns it on, but you haven't installed it".into()) } else { State::NeedsYes(TRUST.into()) };
+            self.add(Found { provider: Provider::Claude, place: Place::Project, id: id.clone(), folder: None, version: String::new(), from: market(id) }, false, |_| state);
         }
         for folder in folders(&home.join("skills")).into_iter().filter(|folder| folder.join(".claude-plugin/plugin.json").is_file()) {
-            let id = format!("{}@skills-dir", Manifest::of(&folder).name.unwrap_or_else(|| file_name(&folder)));
-            let said = on.get(&id).copied();
-            let found = Found { provider: Provider::Claude, place: Place::Everywhere, id, folder: Some(folder), version: String::new(), from: None };
-            self.add(found, false, |_, manifest| if said.unwrap_or(!manifest.starts_off) { State::On } else { State::Off });
+            let manifest = Manifest::of(&folder);
+            let id = format!("{}@skills-dir", manifest.name.unwrap_or_else(|| file_name(&folder)));
+            let state = if_on(on.get(&id).copied().unwrap_or(!manifest.starts_off));
+            self.add(Found::at(Provider::Claude, Place::Everywhere, id, folder), false, |_| state);
         }
-        let theirs = if same_file(&shared, &home.join("settings.json")) { BTreeMap::new() } else { enabled_plugins(&self.from.dir.join(".claude"), &[]) };
-        for (id, _) in theirs.into_iter().filter(|(id, on)| *on && !here.contains(id)) {
-            let state = if self.from.shared_counts { State::Broken("this project turns it on, but you haven't installed it".into()) } else { State::NeedsYes(TRUST.into()) };
-            let from = named(&id).1.map(str::to_string);
-            self.add(Found { provider: Provider::Claude, place: Place::Project, id, folder: None, version: String::new(), from }, false, |_, _| state);
-        }
+        installed
     }
 
     /// Codex names its plugins in its config and keeps a copy of each version it installed.
+    /// FOUND with codex 0.180.0 (2026-12-25): of several copies it takes the newest.
     fn codexs(&mut self) {
         let Some(home) = self.from.codex.clone() else { return };
         let config = self.settings(&home.join("config.toml"), true);
-        let said_yes = config["hooks"]["state"].as_object().cloned().unwrap_or_default();
+        let approved: Vec<&String> = config["hooks"]["state"].as_object().into_iter().flatten().filter(|(_, state)| state["trusted_hash"].is_string()).map(|(hook, _)| hook).collect();
         for (id, entry) in config["plugins"].as_object().into_iter().flatten() {
-            let (name, market) = named(id);
-            let versions = market.map(|market| folders(&home.join("plugins/cache").join(market).join(name))).unwrap_or_default();
-            let folder = versions.last().cloned();
-            let found = Found { provider: Provider::Codex, place: Place::Everywhere, id: id.clone(), version: folder.as_deref().map(file_name).unwrap_or_default(), folder, from: market.map(str::to_string) };
-            let off = entry["enabled"] == false;
-            let approved = said_yes.iter().filter(|(hook, state)| hook.starts_with(&format!("{id}:")) && state["trusted_hash"].is_string()).count();
-            self.add(found, false, |holds, _| match holds.hooks.len() {
-                _ if off => State::Off,
-                hooks if hooks > approved => State::NeedsYes("Codex runs its hooks once you say yes to them there: open codex, then /hooks".into()),
-                _ => State::On,
+            let from = market(id);
+            let versions = from.as_ref().map(|market| folders(&home.join("plugins/cache").join(market).join(named(id).0))).unwrap_or_default();
+            let folder = versions.into_iter().max_by_key(|version| numbers(version));
+            let found = Found { provider: Provider::Codex, place: Place::Everywhere, id: id.clone(), version: folder.as_deref().map(file_name).unwrap_or_default(), folder, from };
+            let is_approved = |hook: &Hook| hook_key(hook).is_none_or(|key| approved.iter().any(|known| known.starts_with(&format!("{id}:")) && known.ends_with(&key)));
+            self.add(found, false, |holds| match () {
+                () if entry["enabled"] == false => State::Off,
+                () if holds.hooks.iter().all(is_approved) => State::On,
+                () => State::NeedsYes("Codex runs its hooks once you say yes to them there: open codex, then /hooks".into()),
             });
         }
     }
@@ -221,56 +269,60 @@ impl Reading<'_> {
         let projects = (self.from.dir.join(".agents/plugins"), Place::Project);
         for (at, place) in theirs.into_iter().chain([projects]) {
             for folder in folders(&at).into_iter().filter(|folder| ["plugin.json", ".antigravity-plugin/plugin.json"].iter().any(|file| folder.join(file).is_file())) {
-                let found = Found { provider: Provider::Antigravity, place, id: file_name(&folder), folder: Some(folder), version: String::new(), from: None };
-                self.add(found, false, |_, manifest| if manifest.starts_off { State::NeedsYes("it needs settings first: open agy, then /plugin".into()) } else { State::Installed });
+                let state = if Manifest::of(&folder).starts_off { State::Off } else { State::Installed };
+                self.add(Found::at(Provider::Antigravity, place, file_name(&folder), folder), false, |_| state);
             }
         }
     }
 
-    /// Grok has plugins of its own and loads those of Claude, by name: its own copy goes first.
-    /// Both of its lists can hold a name or `<scope>/<hash>/<name>`, and off wins.
-    /// FOUND with grok 1.0.116 (2026-12-25): it follows Claude's on and off, unless `enabled` has
-    /// the name.
-    fn groks(&mut self) {
+    /// Grok has plugins of its own and loads those that Claude installed, by name: its own copy
+    /// goes first. Both of its lists can hold a name or `<scope>/<hash>/<name>`, and off wins.
+    /// FOUND with grok 1.0.116 (2026-12-25): it follows Claude's on and off as the person's own
+    /// settings have it, not as the project's do, unless `enabled` has the name.
+    fn groks(&mut self, claudes: Vec<Installed>) {
         let Some(home) = self.from.grok.clone() else { return };
         let config = self.settings(&home.join("config.toml"), true);
-        let named_in = |list: &str| -> Vec<String> { config["plugins"][list].as_array().into_iter().flatten().filter_map(Value::as_str).map(|name| name.rsplit('/').next().unwrap_or(name).to_string()).collect() };
-        let (on, off) = (named_in("enabled"), named_in("disabled"));
-        let stands = |name: &str, else_on: bool| if off.iter().any(|n| n == name) || !(else_on || on.iter().any(|n| n == name)) { State::Off } else { State::On };
+        let listed = |config: &Value, list: &str, name: &str| config["plugins"][list].as_array().into_iter().flatten().filter_map(Value::as_str).any(|entry| entry.rsplit('/').next() == Some(name));
+        let is_on = |name: &str, else_on: bool| !listed(&config, "disabled", name) && (else_on || listed(&config, "enabled", name));
+        let mut own: Vec<Found> = Vec::new();
         let registry = self.settings(&home.join("installed-plugins/registry.json"), true);
         for repo in registry["repos"].as_object().into_iter().flat_map(|repos| repos.values()) {
-            let plugins: BTreeMap<String, String> = repo["plugins"].as_object().into_iter().flatten().map(|(name, plugin)| (name.clone(), plugin["version"].as_str().unwrap_or_default().to_string())).collect();
             let root = repo["path"].as_str().map(PathBuf::from);
-            for (name, version) in plugins {
-                let nested = root.as_ref().map(|root| root.join("plugins").join(&name)).filter(|folder| folder.is_dir());
-                let folder = nested.or_else(|| root.clone());
-                let from = repo["marketplace"]["source_display_name"].as_str().map(str::to_string);
-                let state = stands(&name, false);
-                self.add(Found { provider: Provider::Grok, place: Place::Everywhere, id: name, folder, version, from }, false, |_, _| state);
+            for (name, plugin) in repo["plugins"].as_object().into_iter().flatten() {
+                let nested = root.as_ref().map(|root| root.join("plugins").join(name)).filter(|folder| folder.is_dir());
+                own.push(Found {
+                    provider: Provider::Grok,
+                    place: Place::Everywhere,
+                    id: name.clone(),
+                    folder: nested.or_else(|| root.clone()),
+                    version: plugin["version"].as_str().unwrap_or_default().into(),
+                    from: repo["marketplace"]["source_display_name"].as_str().map(str::to_string),
+                });
             }
         }
-        for folder in folders(&home.join("plugins")) {
-            let id = Manifest::of(&folder).name.unwrap_or_else(|| file_name(&folder));
-            let state = stands(&id, false);
-            self.add(Found { provider: Provider::Grok, place: Place::Everywhere, id, folder: Some(folder), version: String::new(), from: None }, false, |_, _| state);
+        let name_of = |folder: &Path| Manifest::of(folder).name.unwrap_or_else(|| file_name(folder));
+        own.extend(folders(&home.join("plugins")).into_iter().map(|folder| Found::at(Provider::Grok, Place::Everywhere, name_of(&folder), folder)));
+        let mut names: Vec<String> = Vec::new();
+        for found in own {
+            if !names.contains(&found.id) {
+                names.push(found.id.clone());
+                let state = if_on(is_on(&found.id, false));
+                self.add(found, false, |_| state);
+            }
         }
+        let persons: Vec<PathBuf> = std::iter::once(home).chain(self.from.claude.clone()).map(|home| home.join("plugins")).collect();
         for at in folders_of_the_repository(&self.from.dir) {
             let theirs = settings(&at.join(".grok/config.toml"), false).ok().flatten().unwrap_or_default();
-            let asked = |name: &str| theirs["plugins"]["enabled"].as_array().is_some_and(|on| on.iter().any(|n| *n == *name));
-            for folder in [".grok/plugins", ".claude/plugins"].iter().flat_map(|kind| folders(&at.join(kind))) {
-                let id = Manifest::of(&folder).name.unwrap_or_else(|| file_name(&folder));
-                let state = match stands(&id, asked(&id)) {
-                    State::On => State::NeedsYes("Grok uses it only in a folder that you trust in Grok".into()),
-                    off => off,
-                };
-                self.add(Found { provider: Provider::Grok, place: Place::Project, id, folder: Some(folder), version: String::new(), from: None }, false, |_, _| state);
+            let projects = [".grok/plugins", ".claude/plugins"].map(|kind| at.join(kind));
+            for folder in projects.iter().filter(|at| !persons.iter().any(|own| same_file(at, own))).flat_map(|at| folders(at)) {
+                let id = name_of(&folder);
+                let state = if is_on(&id, listed(&theirs, "enabled", &id)) { State::NeedsYes("Grok uses it only in a folder that you trust in Grok".into()) } else { State::Off };
+                self.add(Found::at(Provider::Grok, Place::Project, id, folder), false, |_| state);
             }
         }
-        let claudes: Vec<(Place, Held)> = self.read.plugins.iter().filter_map(|listed| Some((listed.place, listed.by(Provider::Claude)?.clone()))).collect();
-        for (place, claudes) in claudes.into_iter().filter(|(_, held)| held.folder.is_some()) {
-            let name = named(&claudes.id).0.to_string();
-            let state = stands(&name, claudes.state == State::On);
-            self.add(Found { provider: Provider::Grok, place, id: name, folder: claudes.folder, version: claudes.version, from: claudes.from }, true, |_, _| state);
+        for claudes in claudes.into_iter().filter(|claudes| !names.iter().any(|name| *name == named(&claudes.found.id).0)) {
+            let state = if_on(is_on(named(&claudes.found.id).0, claudes.on));
+            self.add(Found { provider: Provider::Grok, ..claudes.found }, true, |_| state);
         }
     }
 
@@ -283,30 +335,47 @@ impl Reading<'_> {
                 PackState::Verified => Vec::new(),
                 PackState::Changed(files) => files,
             };
-            let holds = parts::of(&folder, &Manifest::default());
-            self.read.plugins.push(Listed { name: pack.name, place: Place::Kael, description: String::new(), parts: holds, held: Vec::new(), pack: Some(Pack { version: pack.version, folder, changed }) });
+            let (parts, description) = parts::of_pack(&folder);
+            let pack = (pack.name, Pack { version: pack.version, files: Files { folder, parts }, changed });
+            self.read.plugins.push(Listed { name: pack.0, place: Place::Kael, description, held: Vec::new(), pack: Some(pack.1) });
         }
     }
 }
 
-/// The parts that `provider` leaves out of a plugin with these.
+/// How Codex's config names a hook, after its plugin and file; `None` for one that Codex never
+/// runs.
+/// FOUND with codex 0.180.0 (2026-12-25): it knows these events, and leaves out a hook that asks
+/// a model.
+fn hook_key(hook: &Hook) -> Option<String> {
+    const KNOWN: [(&str, &str); 11] = [
+        ("PreToolUse", "pre_tool_use"),
+        ("PostToolUse", "post_tool_use"),
+        ("PermissionRequest", "permission_request"),
+        ("PreCompact", "pre_compact"),
+        ("PostCompact", "post_compact"),
+        ("SessionStart", "session_start"),
+        ("SessionEnd", "session_end"),
+        ("UserPromptSubmit", "user_prompt_submit"),
+        ("SubagentStart", "subagent_start"),
+        ("SubagentStop", "subagent_stop"),
+        ("Stop", "stop"),
+    ];
+    let (_, event) = KNOWN.iter().find(|(name, _)| !hook.asks && *name == hook.command.name)?;
+    Some(format!(":{event}:{}:{}", hook.at.0, hook.at.1))
+}
+
+/// The parts that `provider` leaves out of a plugin with these files.
 ///
 /// FOUND with codex 0.180.0 (2026-12-25): it reads no agents, makes skills of the commands that
 /// are not filled in, and doesn't fill in the plugin's folder in a server's command.
-fn without(provider: Provider, holds: &Parts) -> Vec<String> {
-    let count = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+fn without(provider: Provider, files: &Files, manifest: &Manifest) -> Vec<String> {
+    let holds = &files.parts;
     let mut left = Vec::new();
     if provider == Provider::Codex {
-        if !holds.agents.is_empty() {
-            left.push(count(holds.agents.len(), "agent", "agents"));
-        }
-        if !holds.filled_in.is_empty() {
-            left.push(count(holds.filled_in.len(), "command", "commands"));
-        }
-        let lost = holds.servers.iter().filter(|server| server.in_its_folder).count();
-        if lost > 0 {
-            left.push(count(lost, "MCP server", "MCP servers"));
-        }
+        let servers = holds.servers.iter().filter(|server| server.runs.contains("PLUGIN_ROOT")).count();
+        let hooks = holds.hooks.iter().filter(|hook| hook_key(hook).is_none()).count();
+        let counts = [(holds.agents.len(), "agent"), (parts::filled_in(&files.folder, manifest), "command"), (servers, "MCP server"), (hooks, "hook")];
+        left.extend(counts.into_iter().filter(|(count, _)| *count > 0).map(|(count, kind)| format!("{count} {kind}{}", if count == 1 { "" } else { "s" })));
     }
     left.extend(holds.others.iter().filter(|other| !other.by.contains(&provider)).map(|other| other.kind.to_string()));
     left

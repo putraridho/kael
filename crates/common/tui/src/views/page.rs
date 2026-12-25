@@ -71,7 +71,7 @@ pub fn wrapped(text: &str, width: usize, paint: impl Fn(&str) -> String) -> Vec<
     wrap_to_width(&clean(text), width).iter().map(|l| paint(l)).collect()
 }
 
-/// What a skill is for, in a few rows at most.
+/// What a skill or a plugin is for, in a few rows at most.
 pub fn about(description: &str, width: usize, lk: &Look) -> Vec<String> {
     const ROWS: usize = 3;
     let mut rows = wrapped(&visible(description), width, str::to_string);

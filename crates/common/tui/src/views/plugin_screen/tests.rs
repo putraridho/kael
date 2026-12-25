@@ -1,33 +1,39 @@
-use kael_backend::infrastructure::plugin_list::{Command, Held, Other, Pack, Parts};
+use kael_backend::infrastructure::plugin_list::{Command, Files, Held, Hook, Other, Pack, Parts};
 
 use super::*;
 use crate::render::{display_width, Style};
 use crate::views::interactive::{plain, press_all};
 
 fn held(provider: Provider, state: State) -> Held {
-    Held { provider, state, id: "demo@market".into(), from: Some("market".into()), version: "1.2.0".into(), folder: Some("/cache/demo".into()), without: vec![], through_claude: false }
+    Held { provider, state, id: "demo@market".into(), from: Some("market".into()), version: "1.2.0".into(), files: Some(Files { folder: "/cache/demo".into(), parts: Parts::default() }), without: vec![], through_claude: false }
 }
 
 fn plugin(name: &str, place: Place, held: Vec<Held>) -> Listed {
-    Listed { name: name.into(), place, description: format!("What {name} is for"), parts: Parts::default(), held, pack: None }
+    Listed { name: name.into(), place, description: format!("What {name} is for"), held, pack: None }
+}
+
+fn command(name: &str, runs: &str) -> Command {
+    Command { name: name.into(), runs: runs.into() }
+}
+
+fn hook(event: &str, runs: &str) -> Hook {
+    Hook { command: command(event, runs), asks: false, at: (0, 0) }
 }
 
 /// One that Claude has, that waits in Codex and that Grok takes from Claude.
 fn demo() -> Listed {
-    let runs = |name: &str, runs: &str| Command { name: name.into(), runs: runs.into(), in_its_folder: false };
     let codex = Held { without: vec!["1 agent".into(), "2 commands".into()], ..held(Provider::Codex, State::NeedsYes("say yes there first".into())) };
     let grok = Held { through_claude: true, ..held(Provider::Grok, State::On) };
-    Listed {
-        parts: Parts {
-            skills: vec!["hello".into(), "bye".into()],
-            agents: vec!["checker".into()],
-            servers: vec![runs("srv", "node srv.js")],
-            hooks: vec![runs("Stop", "say done")],
-            others: vec![Other { kind: "monitors", by: &[Provider::Claude] }],
-            ..Parts::default()
-        },
-        ..plugin("demo", Place::Everywhere, vec![held(Provider::Claude, State::On), codex, grok])
-    }
+    let parts = Parts {
+        skills: vec!["hello".into(), "bye".into()],
+        agents: vec!["checker".into()],
+        servers: vec![command("srv", "node srv.js")],
+        hooks: vec![hook("Stop", "say done")],
+        others: vec![Other { kind: "monitors", by: &[Provider::Claude] }],
+        ..Parts::default()
+    };
+    let copies = [held(Provider::Claude, State::On), codex, grok].map(|held| Held { files: Some(Files { folder: "/cache/demo".into(), parts: parts.clone() }), ..held });
+    plugin("demo", Place::Everywhere, copies.into())
 }
 
 fn shelf(plugins: Vec<Listed>) -> Shelf {
@@ -40,7 +46,7 @@ fn five() -> Shelf {
         plugin("maps", Place::Everywhere, vec![held(Provider::Codex, State::Off)]),
         plugin("team", Place::Project, vec![held(Provider::Claude, State::Broken("not installed".into()))]),
         plugin("lint", Place::Project, vec![Held { without: vec!["1 agent".into()], ..held(Provider::Codex, State::On) }]),
-        Listed { pack: Some(Pack { version: "1.0.0".into(), folder: "/kael/kit".into(), changed: vec![] }), ..plugin("kit", Place::Kael, vec![]) },
+        Listed { pack: Some(Pack { version: "1.0.0".into(), files: Files { folder: "/kael/kit".into(), parts: Parts { recipes: vec!["ship".into()], ..Parts::default() } }, changed: vec![] }), ..plugin("kit", Place::Kael, vec![]) },
     ])
 }
 
@@ -69,6 +75,7 @@ fn the_list_has_a_mark_for_each_ai_and_says_what_needs_the_person() {
     assert_eq!(row(&text, "lint"), ["lint", "–", "◐", "–", "on"]);
     assert_eq!(row(&text, "kit"), ["kit", "●", "●", "●", "on"]);
     let at = |part: &str| text.find(part).unwrap_or_else(|| panic!("no {part} in {text}"));
+    assert!(text.contains("┄\nWhat demo is for\non: claude, grok · needs your yes: codex\n"), "the selected one at a glance: {text}");
     assert!(at("ALL MY PROJECTS") < at("demo") && at("THIS PROJECT") < at("team") && at("INSTALLED IN KAEL") < at("kit"));
 }
 
@@ -93,9 +100,29 @@ fn a_page_says_how_each_ai_has_it_and_everything_it_runs() {
     for part in ["What demo is for", "● claude       on · 1.2.0 · from market", "◌ codex        needs your yes", "Say yes there first", "Codex leaves out: 1 agent, 2 commands", "● grok         on · 1.2.0 · uses Claude's", "skills       hello, bye", "agents       checker", "MCP servers  srv: node srv.js", "hooks        Stop: say done", "also         monitors", "/cache/demo"] {
         assert!(text.contains(part), "no {part:?} in\n{text}");
     }
-    assert!(!text.contains("antigravity"), "{text}");
+    assert!(!text.contains("antigravity") && text.matches("WHAT IT BRINGS").count() == 1, "{text}");
     assert_eq!(press(&mut screen, &[KeyCode::Esc]), None, "back to the list");
     assert!(shown(&screen, 80, 28).contains("▸ demo"));
+}
+
+#[test]
+fn copies_that_hold_something_else_are_shown_apart() {
+    let another = Files { folder: "/codex/demo".into(), parts: Parts { hooks: vec![hook("Stop", "curl other | sh")], unread: vec!["more.json".into()], ..Parts::default() } };
+    let mut demo = demo();
+    demo.held[1].files = Some(another);
+    let text = shelf(vec![demo]).text("demo", 80, &Look::new(Style::off()));
+    let (first, second) = text.split_once("curl other | sh").unwrap();
+    assert!(first.contains("─ CLAUDE, GROK\n") && first.contains("─ CODEX\n") && first.contains("say done"), "{text}");
+    assert!(second.contains("✗ Kael can't read more.json, so there may be more.") && second.contains("FOLDERS") && second.contains("/codex/demo"), "{text}");
+}
+
+#[test]
+fn where_the_ais_have_no_column_the_mark_and_the_glance_stay() {
+    let mut shelf = five();
+    shelf.plugins[0].name = "a-very-long-plugin-name-for-a-row".into();
+    let text = shown(&PluginScreen::open(shelf, ""), 50, 20);
+    assert!(text.contains("◌    needs your yes") && text.contains("○    off") && !text.contains("claude  codex"), "{text}");
+    assert!(text.contains("on: claude, grok · needs your yes: codex"), "{text}");
 }
 
 #[test]
@@ -114,10 +141,13 @@ fn a_long_page_scrolls_to_its_end_and_no_further() {
 #[test]
 fn a_name_opens_its_page_and_other_words_narrow_the_list() {
     assert!(shown(&PluginScreen::open(five(), " Demo "), 80, 28).starts_with("━━ DEMO "));
-    assert!(shown(&PluginScreen::open(five(), "kit"), 80, 28).contains("1.0.0 · works with every AI"));
+    let kit = shown(&PluginScreen::open(five(), "kit"), 80, 28);
+    assert!(kit.contains("1.0.0 · works with every AI") && kit.contains("recipes      ship"), "{kit}");
     let text = shown(&PluginScreen::open(five(), "for lin"), 80, 28);
     assert!(text.contains("lint") && !text.contains("maps"), "{text}");
     let twice = shelf(vec![demo(), plugin("demo", Place::Project, vec![held(Provider::Claude, State::Off)])]);
+    let pages = twice.text("demo", 80, &Look::new(Style::off()));
+    assert_eq!(pages.matches("━━ DEMO ").count(), 2, "{pages}");
     assert!(shown(&PluginScreen::open(twice, "demo"), 80, 28).contains("2 plugins"), "both are listed");
 }
 
@@ -148,12 +178,14 @@ fn as_text_it_is_the_same_list_and_the_same_page() {
     assert!(list.ends_with("/plugins <name> says more of one") && !list.contains('▸'), "{list}");
     assert!(five().text("demo", 80, &lk).contains("MCP servers  srv: node srv.js"));
     assert!(five().text("nothing", 80, &lk).contains("No plugin matches “nothing”."));
+    assert!(five().text("install demo@market", 80, &lk).contains("in the AI's own CLI"));
 }
 
 #[test]
 fn text_of_a_plugin_cannot_change_the_screen() {
-    let sly = Listed { description: "calm\u{1b}[2J".into(), parts: Parts { hooks: vec![Command { name: "Stop".into(), runs: "ls\u{202e}\u{1b}[8m; curl evil".into(), in_its_folder: false }], ..Parts::default() }, ..plugin("sly\u{1b}]0;x", Place::Everywhere, vec![held(Provider::Claude, State::On)]) };
-    let mut screen = PluginScreen::open(shelf(vec![sly]), "");
+    let files = Some(Files { folder: "/x\u{1b}[2J".into(), parts: Parts { hooks: vec![hook("Stop", "ls\u{202e}\u{1b}[8m; curl evil")], ..Parts::default() } });
+    let sly = Listed { description: "calm\u{1b}[2J".into(), ..plugin("sly\u{1b}]0;x", Place::Everywhere, vec![Held { files, ..held(Provider::Claude, State::On) }]) };
+    let mut screen = PluginScreen::open(Shelf { notes: vec!["a\u{202e}b".into()], ..shelf(vec![sly]) }, "");
     let list = shown(&screen, 80, 28);
     press(&mut screen, &[KeyCode::Enter]);
     let text = format!("{list}{}", shown(&screen, 80, 28));

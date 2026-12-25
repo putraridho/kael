@@ -2,7 +2,7 @@
 //! place, with every provider that has it there, what the plugin holds and which of that the
 //! provider leaves out. Only reads files: nothing of a plugin is started, and no provider is run.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use super::mcp_list::{Place, Provider};
 
@@ -11,7 +11,7 @@ mod read;
 #[cfg(test)]
 mod tests;
 
-pub use parts::{Command, Other, Parts};
+pub use parts::{Command, Hook, Other, Parts};
 pub use read::{read, Read, Sources};
 
 /// How a plugin stands with a provider.
@@ -37,11 +37,18 @@ pub struct Held {
     /// The marketplace it came from.
     pub from: Option<String>,
     pub version: String,
-    pub folder: Option<PathBuf>,
+    /// Its folder and what is in it, when its files are there.
+    pub files: Option<Files>,
     /// The parts of it that this provider doesn't take, each in a few words.
     pub without: Vec<String>,
     /// Grok has no copy of its own: it loads Claude's.
     pub through_claude: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Files {
+    pub folder: PathBuf,
+    pub parts: Parts,
 }
 
 /// A plugin in one place.
@@ -50,8 +57,6 @@ pub struct Listed {
     pub name: String,
     pub place: Place,
     pub description: String,
-    /// What the first copy of it that can be read holds.
-    pub parts: Parts,
     /// In the order of [`Provider::ALL`], at most one for each provider; none for a pack of
     /// Kael's own, which works with all of them.
     pub held: Vec<Held>,
@@ -63,7 +68,7 @@ pub struct Listed {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pack {
     pub version: String,
-    pub folder: PathBuf,
+    pub files: Files,
     /// Its files that are not as they were installed.
     pub changed: Vec<String>,
 }
@@ -73,19 +78,7 @@ impl Listed {
         self.held.iter().find(|held| held.provider == provider)
     }
 
-    /// The first copy that needs the person.
-    pub fn waiting(&self) -> Option<&Held> {
-        self.held.iter().find(|held| matches!(held.state, State::NeedsYes(_)))
+    pub fn needs_you(&self) -> bool {
+        self.held.iter().any(|held| matches!(held.state, State::NeedsYes(_)))
     }
-
-    pub fn is_off(&self) -> bool {
-        !self.held.is_empty() && self.held.iter().all(|held| held.state == State::Off)
-    }
-}
-
-/// The folder of `folder` that `path` of a manifest names, unless it leads out of it.
-fn inside(folder: &Path, path: &str) -> Option<PathBuf> {
-    let plain = |part| matches!(part, std::path::Component::Normal(_) | std::path::Component::CurDir);
-    let path = Path::new(path);
-    path.components().all(plain).then(|| folder.join(path))
 }

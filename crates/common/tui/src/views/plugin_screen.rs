@@ -12,6 +12,9 @@
 //! ALL MY PROJECTS
 //! ▸ demo       ●       ◌         –        ●    needs your yes
 //!   maps       –       –         ●        –    installed
+//! ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
+//! Greets people
+//! on: claude, grok · needs your yes: codex
 //!
 //! [↑↓] move   [⏎] open   [esc] close
 //! ```
@@ -58,15 +61,15 @@ impl Shelf {
         (0..self.plugins.len()).filter(|at| has_all(&self.plugins[*at])).collect()
     }
 
-    /// `/plugins [words]` where there is no full screen: the page of the plugin of that name, or
-    /// the list of those that match.
+    /// `/plugins [words]` where there is no full screen: the page of every plugin of that name,
+    /// or the list of those that match.
     pub fn text(&self, words: &str, width: usize, lk: &Look) -> String {
-        let named = self.plugins.iter().find(|plugin| plugin.name.eq_ignore_ascii_case(words.trim()));
-        let rows = match named {
-            Some(plugin) => [draw::card_head(plugin, width, lk), draw::card(self, plugin, width, lk)].concat(),
-            None => draw::sheet(self, &self.matching(words), words.trim(), width, lk),
-        };
-        rows.join("\n")
+        let pages: Vec<String> = self.named(words).map(|at| draw::page(self, &self.plugins[at], width, lk).join("\n")).collect();
+        if pages.is_empty() { draw::sheet(self, &self.matching(words), words.trim(), width, lk).join("\n") } else { pages.join("\n\n") }
+    }
+
+    fn named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = usize> + 'a {
+        self.plugins.iter().enumerate().filter(|(_, plugin)| plugin.name.eq_ignore_ascii_case(name.trim())).map(|(at, _)| at)
     }
 }
 
@@ -101,8 +104,9 @@ impl PluginScreen {
     /// Open the page of the plugin called `words`, or the list with only those that match.
     pub fn open(shelf: Shelf, words: &str) -> Self {
         let words = words.trim();
-        let mut named = shelf.plugins.iter().enumerate().filter(|(_, plugin)| plugin.name.eq_ignore_ascii_case(words)).map(|(at, _)| at);
+        let mut named = shelf.named(words);
         let open = named.next().filter(|_| named.next().is_none());
+        drop(named);
         let mut filter = Editor::default();
         if open.is_none() {
             filter.set(words);

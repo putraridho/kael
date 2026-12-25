@@ -3,6 +3,8 @@
 //! spaced-capital sections, columns are named in faint above the rows, and what to type next
 //! sits below a dashed rule.
 
+use std::path::Path;
+
 use kael_approval::application::extension_hooks::{HookDef, Hooks};
 use kael_approval::application::extension_library::{Entry, Kind, Library};
 use kael_approval::application::extension_market::listing::{Listing, State};
@@ -82,9 +84,10 @@ pub fn installed_text(listing: &[Listing], style: Style) -> String {
         .join("\n")
 }
 
-/// The files with `part` in their path that cannot be run, and why.
-fn problems(lib: &Library, part: &str, width: usize, lk: &Look) -> Vec<String> {
-    lib.problems.iter().filter(|p| p.contains(part)).map(|p| truncate_to_width(&problem(p, lk), width)).collect()
+/// The files called `name`, or right in the folder `name`, that cannot be run, and why.
+fn problems(lib: &Library, name: &str, width: usize, lk: &Look) -> Vec<String> {
+    let is_one = |p: &&String| p.split_once(": ").is_some_and(|(file, _)| Path::new(file).ends_with(name) || Path::new(file).parent().is_some_and(|folder| folder.ends_with(name)));
+    lib.problems.iter().filter(is_one).map(|p| truncate_to_width(&problem(p, lk), width)).collect()
 }
 
 /// `/recipe`: the recipes, and how to run one.
@@ -332,7 +335,7 @@ mod tests {
     fn rows_name_the_usage_the_origin_and_the_steps() {
         let lib = Library {
             entries: vec![Entry { name: "ship".into(), kind: Kind::Recipe, origin: Origin::User, meta: Meta { description: "Ship".into(), hint: "[tag]".into(), mode: None }, steps: vec![], path: PathBuf::new() }],
-            problems: vec![".kael/recipes/x.md: no body".into(), "commands/y.md: no body".into()],
+            problems: vec![".kael/recipes/x.md: no body".into(), "recipes/kael/commands/y.md: no body".into()],
             ..Library::default()
         };
         assert!(recipes_text(&Library::default(), Style::off(), W).contains("no recipes yet"));
