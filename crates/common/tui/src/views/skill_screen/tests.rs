@@ -430,6 +430,10 @@ fn what_plugins_bring_stands_under_the_plugins_name() {
     for height in 1..30 {
         rig.shown_at(80, height);
     }
+    let many: Vec<SkillItem> = (0..20).flat_map(|n| [of(&format!("p{n}"), "a"), of(&format!("p{n}"), "b")]).collect();
+    let many = open(Fake { shelf: Mutex::new(many), ..Default::default() }, Door::Home(String::new()));
+    let text = many.shown_at(80, 24);
+    assert!(text.contains("1–9 OF 40") && text.lines().filter(|row| row.trim().is_empty()).count() < 5, "{text}");
     let page = open(Fake { shelf: Mutex::new(vec![of("kit", "go")]), ..Default::default() }, Door::Skill("kit:go".into()));
     let text = page.shown_at(80, 30);
     assert!(text.contains("you can type /kit:go") && text.contains("(run `git status` first") && !text.contains("Delete") && !text.contains("Edit"), "{text}");

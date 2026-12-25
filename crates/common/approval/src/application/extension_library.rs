@@ -478,7 +478,7 @@ impl Library {
     /// person's own.
     pub fn with_plugins(mut self, places: &Places, found: Vec<Entry>) -> Self {
         for entry in found.into_iter().filter(|entry| is_of_a_plugin(&entry.name) && can_be_called(&entry.name)) {
-            if self.find(&entry.name).is_none() {
+            if self.entries.iter().all(|known| known.name != entry.name) {
                 self.entries.push(entry);
             }
         }
@@ -514,8 +514,10 @@ impl Library {
         }
     }
 
+    /// The one called `name`; capitals count only where two of a plugin differ in them.
     pub fn find(&self, name: &str) -> Option<&Entry> {
-        self.entries.iter().find(|e| e.name == name)
+        let of_a_plugin = || self.entries.iter().find(|e| is_of_a_plugin(&e.name) && e.name.eq_ignore_ascii_case(name));
+        self.entries.iter().find(|e| e.name == name).or_else(of_a_plugin)
     }
 
     /// Why nothing can be run by `name`, though there is a file for it.

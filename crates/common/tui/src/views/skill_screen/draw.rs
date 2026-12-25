@@ -98,9 +98,11 @@ fn home(screen: &SkillScreen, width: usize, height: usize, lk: &Look) -> Parts {
         head.push(if selected == i { lk.strong(&text) } else { lk.ink(&text) });
     }
     head.push(String::new());
-    let titles = shown.chunk_by(|a, b| a.plugin == b.plugin).count().max(1);
-    let page = height.saturating_sub(head.len() + 2 + titles).max(1);
-    let window = ListCursor::at(selected.saturating_sub(DOORS)).window(shown.len(), page);
+    let room = height.saturating_sub(head.len() + 2);
+    let titles = |window: &std::ops::Range<usize>| shown[window.clone()].chunk_by(|a, b| a.plugin == b.plugin).count();
+    let window_of = |page: usize| ListCursor::at(selected.saturating_sub(DOORS)).window(shown.len(), page);
+    let page = (1..=room.max(1)).rev().find(|page| *page + titles(&window_of(*page)).max(1) <= room).unwrap_or(1);
+    let window = window_of(page);
     let place = if shown.len() > page { format!("{}–{} of {}", window.start + 1, window.end, shown.len()) } else { String::new() };
     let mut body = Vec::new();
     if shown.is_empty() {

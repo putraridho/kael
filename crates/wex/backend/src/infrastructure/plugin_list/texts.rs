@@ -11,6 +11,7 @@ use kael_approval::domain::visible_text::visible;
 
 use super::parts::TextFile;
 use super::{read, Files, Held, Listed, Sources, State, Why};
+use crate::infrastructure::mcp_list::Provider;
 use crate::infrastructure::mcp_project_servers::settings_text;
 
 /// The person's own commands, skills and recipes, and what the plugins bring: `<plugin>:<name>`.
@@ -36,7 +37,9 @@ fn is_on(held: &Held) -> bool {
 pub(super) fn texts(plugins: &[Listed], dir: &Path) -> (Vec<Entry>, Vec<String>) {
     let (mut found, mut problems) = (Vec::new(), Vec::new());
     for listed in plugins {
-        let Some(files) = listed.held.iter().filter(|held| is_on(held)).find_map(|held| held.files.as_ref()) else { continue };
+        let is_on_in_claude = listed.by(Provider::Claude).is_none_or(is_on);
+        let counts = |held: &&Held| is_on(held) && (is_on_in_claude || !held.through_claude);
+        let Some(files) = listed.held.iter().filter(counts).find_map(|held| held.files.as_ref()) else { continue };
         for text in &files.parts.texts {
             match entry(text, files, dir) {
                 Ok(entry) => found.extend(entry),

@@ -334,6 +334,7 @@ async fn a_plugins_skill_runs_by_its_name_once_the_plugin_has_its_yes() {
     std::fs::create_dir_all(folder.join(".claude-plugin")).unwrap();
     std::fs::create_dir_all(folder.join("commands")).unwrap();
     std::fs::write(folder.join(".claude-plugin/plugin.json"), r#"{"name":"kit"}"#).unwrap();
+    std::fs::write(folder.join("commands/reviewPR.md"), "Review it").unwrap();
     std::fs::write(folder.join("commands/go.md"), "---\ndescription: Goes\n---\nGo to $0 from ${CLAUDE_PROJECT_DIR}, after !`git status`").unwrap();
     run(&mut r, "/kit:go there").await;
     assert!(r.out.text().contains("unknown command /kit:go"), "it waits for a yes: {}", r.out.text());
@@ -343,6 +344,9 @@ async fn a_plugins_skill_runs_by_its_name_once_the_plugin_has_its_yes() {
     run(&mut r, "/kit:go there").await;
     let out = r.out.text();
     assert!(out.contains(&format!("Go to there from {}, after (run `git status` first", r.repl.engine.dir().display())), "{out}");
+    r.out.clear();
+    run(&mut r, "/kit:reviewPR").await;
+    assert!(r.out.text().contains("Review it"), "{}", r.out.text());
     r.out.clear();
     run(&mut r, "/go there").await;
     assert!(r.out.text().contains("unknown command /go. Did you mean /kit:go?"), "{}", r.out.text());

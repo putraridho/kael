@@ -707,6 +707,10 @@ fn what_plugins_say_is_read_for_every_ai_under_the_plugins_name() {
     let folder = world.at("cache/demo/skills/hello").display().to_string();
     assert_eq!(sent(0, ""), format!("The files that this skill names are in {folder}.\n\nSay hello, see {folder}/more.md"));
     assert_eq!((sent(2, "hi").as_str(), found[2].usage().as_str(), sent(4, "").as_str()), ("Say hi", "/demo:about [what]", "Check."));
+    world.write("project/.claude/settings.local.json", r#"{"enabledPlugins":{"demo@market":false}}"#);
+    let here = read(&Sources { local_counts: true, ..world.sources() });
+    assert!(texts::texts(&here.plugins, &world.at("project")).0.is_empty(), "it is off in this project, whatever Grok does with Claude's");
+    std::fs::remove_file(world.at("project/.claude/settings.local.json")).unwrap();
     world.write(".claude/settings.json", r#"{"enabledPlugins":{"demo@market":false}}"#);
     assert!(of(&world).0.is_empty(), "it is off");
     world.write("project/.claude/settings.json", r#"{"enabledPlugins":{"demo@market":true}}"#);
