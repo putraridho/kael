@@ -28,6 +28,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(model_switches_reach_the_next_turn_even_after_a_backend_rerouted_one),
     scenario!(a_message_steers_routing_for_one_turn_or_for_the_session),
     scenario!(go_turns_carry_only_the_plans_key_and_nothing_shows_without_it),
+    scenario!(security_work_stays_away_from_the_go_plan_and_a_pin_is_told_what_goes_along),
     scenario!(a_message_that_asks_for_uncensored_goes_to_the_picked_host),
 ];
 
@@ -926,6 +927,29 @@ fn claude_env(w: &World) -> R<(String, String)> {
     let text = read(&path_in(&w.pids, "claude-env.txt"))?;
     let mut lines = text.split('\n');
     Ok((lines.next().unwrap_or_default().to_string(), lines.next().unwrap_or_default().to_string()))
+}
+
+fn security_work_stays_away_from_the_go_plan_and_a_pin_is_told_what_goes_along(w: &World) -> R {
+    let shell = [("OPENCODE_API_KEY", Some("oc_sk_fake")), ("HTTPS_PROXY", Some("http://127.0.0.1:9"))];
+    let mut p = Pty::start(w, &[&w.repo], "opencode-go-security", Some(w.env(&shell)), 110, 40)?;
+    prompt_ready(&mut p, 15)?;
+    p.send("/model opencode go\r")?;
+    p.expect("opencode-go", 10, "the pin, written as two words")?;
+    wait_prompt(&mut p, 10, "the prompt")?;
+    p.send("close the modal when I press escape\r")?;
+    p.expect("\"escape\" in your message reads as security work", 20, "why the pin can't take it")?;
+    wait_prompt(&mut p, 10, "the prompt")?;
+    p.send("/model claude\r")?;
+    wait_prompt(&mut p, 10, "the prompt")?;
+    turn_on(&mut p, w, "look for vulnerabilities in the parser", "args.txt", ANSWER)?;
+    p.send("/model opencode-go:glm-5.4\r")?;
+    wait_prompt(&mut p, 10, "the prompt")?;
+    let got = turn_on(&mut p, w, "fix the first two", "args.txt", ANSWER)?;
+    if got.as_deref() != Some("glm-5.4") {
+        fail!("the pin should get the turn, claude got {got:?}:\n{}", p.tail());
+    }
+    p.expect("has security work in it: \"vulnerabilities\"", 5, "what goes along is said")?;
+    quit_with_ctrl_d(&mut p)
 }
 
 fn go_turns_carry_only_the_plans_key_and_nothing_shows_without_it(w: &World) -> R {

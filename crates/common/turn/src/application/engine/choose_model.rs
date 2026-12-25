@@ -7,7 +7,7 @@ use kael_backend::{ProviderId};
 use kael_catalog::domain::model_table as catalog;
 use kael_catalog::domain::model_table::{find, ModelSpec, TaskType};
 use crate::application::guards::TurnFacts;
-use kael_judgment::domain::local_judge::is_security_work;
+use kael_judgment::domain::security::{is_security_sensitive, security_reason};
 use kael_judgment::domain::want::CodeWant;
 use kael_routing::domain::decide as routing;
 use kael_routing::domain::decide::{NoRoute, Pin, PinOrigin, RouteDecision, RouteInput, RoutingState, SignalSource, Signals};
@@ -15,6 +15,8 @@ use kael_routing::domain::prompt_route::named;
 use crate::application::judged::Judged;
 use crate::domain::delivered_context::Outgoing;
 use crate::domain::effort::{lift_for, EffortFacts};
+use crate::domain::go_rule::{self, KeptFromGo};
+use crate::domain::plan_notes;
 use crate::domain::route_facts::RouteFacts;
 use super::attempt::Chosen;
 use super::plan_orchestration::Applied;
@@ -71,7 +73,11 @@ impl Engine {
             chosen => chosen,
         };
         chosen.map_err(|e| match (e, self.asked.avoid_summary()) {
-            (NoRoute::NothingUsable { task }, Some(avoided)) => NoRoute::Asked { why: format!("{avoided}, and nothing else can take this {task} turn") },
+            (NoRoute::NothingUsable { task }, Some(avoided)) => {
+                let kept = self.kept_from_go(input.judged, input.signals, input.now).filter(|_| !self.asked.rules_out(ProviderId::OpenCodeGo, ""));
+                let go = kept.map(|kept| format!(", and opencode-go is left out ({})", kept.clause())).unwrap_or_default();
+                NoRoute::Asked { why: format!("{avoided}{go}, and nothing else can take this {task} turn") }
+            }
             (e, _) => e,
         })
     }
@@ -90,6 +96,50 @@ impl Engine {
     /// Whether `model` sees this turn's attached images; every model does when none are attached.
     fn sees_attached(&self, provider: ProviderId, model: &str) -> bool {
         self.images.is_empty() || find(provider, model).is_none_or(catalog::sees_images)
+    }
+
+    /// Why OpenCode's Go plan, which is ready, takes no part in this turn by itself: the message,
+    /// what was typed since or a step of the plan is security work, or the conversation had some.
+    pub(super) fn kept_from_go(&self, judged: &Judged, signals: Option<&Signals>, now: u64) -> Option<KeptFromGo> {
+        if !self.runtime.usable(now).has_provider(ProviderId::OpenCodeGo) {
+            return None;
+        }
+        let work = match judged {
+            Judged::Legacy(want) => want.security,
+            Judged::Providers(_) => signals.is_some_and(routing::is_security_work),
+        };
+        if work {
+            return Some(KeptFromGo::Work(self.reads_as_security()));
+        }
+        if let Some(text) = self.work.typed.iter().find(|text| is_security_sensitive(text)) {
+            return Some(KeptFromGo::Work(security_reason(text, "what you typed meanwhile")));
+        }
+        let plan = if self.lent.is_empty() { self.plan() } else { None };
+        plan.as_ref().and_then(go_rule::plan_shows).map(KeptFromGo::Work)
+            .or_else(|| go_rule::earlier(&self.sessions, self.sessions.turns()).map(KeptFromGo::Before))
+    }
+
+    /// What makes the message security work.
+    fn reads_as_security(&self) -> String {
+        security_reason(&self.work.text, if self.work.text.starts_with(plan_notes::CARRY_OUT) { "the plan" } else { "your message" })
+    }
+
+    /// What the person is told, when nothing can take the turn, of a rule that keeps a provider
+    /// out of it: sentences, or nothing.
+    pub(super) fn left_out(&self, judged: &Judged, signals: Option<&Signals>, error: &NoRoute, now: u64) -> String {
+        match (error, self.kept_from_go(judged, signals, now)) {
+            (NoRoute::NothingUsable { task: TaskType::Security }, _) => format!("Security work never goes to deepseek, grok or opencode-go: {}.", self.reads_as_security()),
+            (NoRoute::NothingUsable { .. }, Some(kept)) => kept.sentence(),
+            _ => String::new(),
+        }
+    }
+
+    /// Said before `provider`, which the person pinned, is sent this turn: when it is Go, and what it
+    /// is told of the conversation has security work in it.
+    pub(super) fn go_hears_of_security_work(&self, provider: ProviderId) -> Option<String> {
+        let missed = Some(self.sessions.missed_turns(provider)).filter(|_| provider == ProviderId::OpenCodeGo)?;
+        let how = go_rule::earlier(&self.sessions, missed)?;
+        Some(format!("[opencode-go] gets what was said and done before, and that has security work in it: {how}. `/model auto` keeps it out"))
     }
 
     /// The pin this turn follows: a model the message asks for, else the `/model` or team pin.
@@ -122,10 +172,14 @@ impl Engine {
         let after_failure = failed.filter(|_| asks_pin.is_some() && pin_released);
         let routes_itself = pin_released || set_aside.is_some();
         let (pin, pin_origin) = if routes_itself { (Pin::Auto, PinOrigin::User) } else { self.effective_pin() };
+        let kept = self.kept_from_go(judged, signals, now);
+        let on_go = pin.provider() == Some(ProviderId::OpenCodeGo);
+        let kept = kept.filter(|kept| !on_go || pin_origin == PinOrigin::Team || matches!(kept, KeptFromGo::Work(_)));
+        let fits_go = |provider| provider != ProviderId::OpenCodeGo || kept.is_none();
         if let Judged::Legacy(want) = judged {
-            let fits_go = |provider| provider != ProviderId::OpenCodeGo || !may_be_security(want, prompt);
             let usable = self.runtime.usable(now).filter(|provider, model| fits_go(provider) && !self.asked.rules_out(provider, model) && self.reaches_session_dirs(provider) && self.sees_attached(provider, model));
-            let chosen = self.legacy_choice(want, base, &pin, pin_origin, excluded, &usable)?;
+            let refused = kept.as_ref().filter(|_| on_go).map(KeptFromGo::clause);
+            let chosen = self.legacy_choice(want, base, (&pin, pin_origin), refused, excluded, &usable)?;
             let provider = chosen.spec.provider;
             let catch_ups = self.privacy_catch_ups(&catalog::Usable::all_of([provider]));
             let turn = TurnFacts {
@@ -140,8 +194,16 @@ impl Engine {
             self.guards.privacy_allows(provider, &turn, now).map_err(|why| NoRoute::Refused { why })?;
             return Ok(chosen);
         }
+        let (mut pin, mut pin_origin, mut kept_note) = (pin, pin_origin, None);
+        if let Some(kept) = kept.as_ref().filter(|_| on_go) {
+            if pin_origin == PinOrigin::User {
+                return Err(NoRoute::PinUnusable { what: format!("pinned {pin} cannot be used: {}", kept.clause()) });
+            }
+            kept_note = Some(format!("{} pin to {pin} skipped: {}", self.team_file(), kept.clause()));
+            (pin, pin_origin) = (Pin::Auto, PinOrigin::User);
+        }
         let usable = self.runtime.usable(now).without(excluded).filter(|provider, model| {
-            !self.asked.rules_out(provider, model) && self.reaches_session_dirs(provider) && self.sees_attached(provider, model)
+            fits_go(provider) && !self.asked.rules_out(provider, model) && self.reaches_session_dirs(provider) && self.sees_attached(provider, model)
                 && self.quality.retry_floor.is_none_or(|floor| find(provider, model).is_some_and(|m| m.tier >= floor))
         });
         let mut named_servers = crate::domain::mcp_access::named_in((self.mcp_discovery)(&self.dir), prompt);
@@ -264,7 +326,7 @@ impl Engine {
         }
         let team = self.team_score(signals, &decision, &plan);
         let team_notice = plan.notice();
-        let Applied { spec, reason, mcp, planner_note, grill } = self.apply_orchestration(plan, &decision, &conversation);
+        let Applied { spec, reason, mcp, planner_note, grill } = self.apply_orchestration(plan, &decision, &conversation, kept.is_some());
         let mcp_note = mcp_preferred.as_ref().map(|preferred| {
             let names = self.named_mcp.join(", ");
             if !matches!(input.pin, Pin::Auto) {
@@ -282,7 +344,7 @@ impl Engine {
             (None, None) if self.collects_work() => self.asked.avoid_clauses(),
             (None, None) => self.asked.clauses(),
         };
-        let notes: Vec<String> = team_note.into_iter().chain(rule_notes).chain(mcp_note).collect();
+        let notes: Vec<String> = team_note.into_iter().chain(kept_note).chain(rule_notes).chain(mcp_note).collect();
         let reason = if notes.is_empty() { reason } else { format!("{reason}; {}", notes.join("; ")) };
         let reason = asked_first(&reason, &intent);
         let facts = RouteFacts {
@@ -371,8 +433,9 @@ impl Engine {
     /// model, or of a provider (its best model of the tier), wins while it can run. A model that
     /// failed this turn (`excluded`) gives way to the next one of the same tier, then the tiers
     /// above, then below, never the light tier unless it was chosen; with none left, nothing is
-    /// usable (with no judged task: routing off does not judge one).
-    fn legacy_choice(&mut self, want: &CodeWant, base: &RoutingState, pin: &Pin, origin: PinOrigin, excluded: &HashSet<(ProviderId, String)>, usable: &catalog::Usable) -> Result<Chosen, NoRoute> {
+    /// usable (with no judged task: routing off does not judge one). `refused` says why the pin
+    /// cannot be used, when a rule keeps the turn from it.
+    fn legacy_choice(&mut self, want: &CodeWant, base: &RoutingState, (pin, origin): (&Pin, PinOrigin), refused: Option<String>, excluded: &HashSet<(ProviderId, String)>, usable: &catalog::Usable) -> Result<Chosen, NoRoute> {
         let allow = self.runtime.allow;
         let context_tokens = (self.sessions.context_tokens_estimate() as u64).max(self.last_context_tokens);
         let open = |s: &ModelSpec| {
@@ -387,7 +450,7 @@ impl Engine {
             Pin::Auto => None,
         };
         let ignored = match (pin, pinned) {
-            (Pin::Provider(_) | Pin::Model(..), None) => format!(" (pin {pin} ignored: routing is off and it can't take this turn)"),
+            (Pin::Provider(_) | Pin::Model(..), None) => format!(" (pin {pin} ignored: {})", refused.as_deref().unwrap_or("routing is off and it can't take this turn")),
             _ => String::new(),
         };
         let (spec, why) = match pinned {
@@ -411,12 +474,6 @@ impl Engine {
         Ok(Chosen { spec, reason, facts, state: base.clone(), legacy_tier, mcp: None, planner_note: None, grill: crate::domain::team_choice::GrillPick::Off, notice: None, effort: EffortFacts::of_tier(spec.tier), route })
     }
 
-}
-
-/// Whether a turn without a judged task may be security work, which Go never takes, not even
-/// pinned. Such work is a strong want, unless nobody was asked about the prompt.
-fn may_be_security(want: &CodeWant, prompt: &str) -> bool {
-    want.tier >= 2 || is_security_work(prompt)
 }
 
 /// The reason with what the person asked right after its first clause (the task), so the

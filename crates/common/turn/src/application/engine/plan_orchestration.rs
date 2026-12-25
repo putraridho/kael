@@ -117,8 +117,9 @@ impl Engine {
     }
 
     /// The model, the `[route]` line, the tool to attach and what goes with it once orchestration
-    /// has had its say. A planner's workers carry `conversation`, the conversation's key.
-    pub(super) fn apply_orchestration(&self, plan: TeamPlan, normal: &RouteDecision, conversation: &str) -> Applied {
+    /// has had its say. A planner's workers carry `conversation`, the conversation's key, and none
+    /// is OpenCode Go's when `without_go`.
+    pub(super) fn apply_orchestration(&self, plan: TeamPlan, normal: &RouteDecision, conversation: &str, without_go: bool) -> Applied {
         let alone = |reason: String| Applied { spec: normal.spec, reason, mcp: None, planner_note: None, grill: GrillPick::Off };
         let spec = match &plan.outcome {
             Outcome::Normal => return alone(normal.reason.clone()),
@@ -126,7 +127,8 @@ impl Engine {
             Outcome::Planner(spec) => *spec,
         };
         let mut avoid = self.asked.ruled_out_models();
-        for (p, m) in self.runtime.unusable_pairs() {
+        let go = catalog::models().iter().filter(|m| without_go && m.provider == ProviderId::OpenCodeGo).map(|m| (m.provider, m.id.to_string()));
+        for (p, m) in self.runtime.unusable_pairs().into_iter().chain(go) {
             let pair = format!("{p}:{m}");
             if !avoid.contains(&pair) {
                 avoid.push(pair);

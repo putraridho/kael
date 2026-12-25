@@ -602,3 +602,41 @@ async fn a_plan_taken_away_does_not_come_back_with_the_clis_own_list() {
     d.say("do it", "echo TODO:one; echo CLEAR:; echo TODO:one; echo FIN:ok").await;
     assert!(d.engine.plan().is_none());
 }
+
+#[tokio::test]
+async fn building_a_plan_with_security_work_in_it_never_goes_to_opencode_go() {
+    use ProviderId::OpenCodeGo;
+    let plan = "echo 'ADD:audit the login code for security vulnerabilities'; echo 'ADD:rename it'; echo FIN:ok";
+    for (routing, message, pin) in [(true, BUILD, Pin::Auto), (false, BUILD, Pin::Auto), (true, BUILD, Pin::Provider(OpenCodeGo)), (true, "go on", Pin::Auto), (false, "go on", Pin::Provider(OpenCodeGo))] {
+        let mut d = desk("security-build", Claude);
+        d.say("plan it", plan).await;
+        d.engine.runtime = Runtime::for_tests(vec![availability(OpenCodeGo, State::Ready)]);
+        d.engine.set_enabled(routing);
+        d.engine.set_pin(pin.clone());
+        let report = d.engine.run(message, &mut d.ui).await;
+        assert_eq!(report.status, TurnStatus::NoRoute, "routing {routing} {message} {pin}: {:?}", report.provider);
+        assert!(report.message.contains("\"audit\" in the plan reads as security work"), "{}", report.message);
+        d.engine.change_plan(&PersonChange::Set { id: 1, state: StepState::Skipped }).unwrap();
+        let report = d.engine.run(message, &mut d.ui).await;
+        assert_eq!(report.provider, Some(OpenCodeGo), "routing {routing} {message} {pin}: {}", report.message);
+    }
+}
+
+#[tokio::test]
+async fn a_build_is_judged_by_its_steps_when_jev_gives_no_answer() {
+    let mut d = desk_with("judged-build", &[Claude, Grok]);
+    d.say("plan it", "echo 'ADD:rotate the leaked password'; echo FIN:ok").await;
+    d.engine.set_pin(Pin::Provider(Grok));
+    let report = d.engine.run(BUILD, &mut d.ui).await;
+    assert!(report.status == TurnStatus::NoRoute && report.message.contains("security"), "{:?} {}", report.provider, report.message);
+}
+
+#[tokio::test]
+async fn opencode_go_is_told_of_background_work_by_its_cli_and_not_in_the_message() {
+    for (provider, told) in [(ProviderId::OpenCodeGo, false), (Codex, true)] {
+        let mut d = desk("background-note", provider);
+        d.engine.runtime = Runtime::for_tests(vec![availability(provider, State::Ready)]);
+        let (prompt, _) = d.say("add a retry", "echo FIN:ok").await;
+        assert_eq!(prompt.contains("(kael: "), told, "{prompt}");
+    }
+}

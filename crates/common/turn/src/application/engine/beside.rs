@@ -4,7 +4,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use kael_changes::domain::snapshot::Snapshot;
 use kael_changes::domain::turn_activity::TurnActivity;
-use kael_judgment::domain::security::{security_level, Security};
 use kael_routing::domain::route_intent::SessionAsks;
 use crate::application::cancel::Cancel;
 use crate::domain::checkpoints::Checkpoint;
@@ -25,8 +24,8 @@ struct Written {
     tools: Vec<String>,
     said: Vec<String>,
     saying: String,
-    /// It took a message that may be security work.
-    told_security: bool,
+    /// The messages it took that the person typed meanwhile.
+    took: Vec<String>,
 }
 
 /// What the running turn did so far; nothing while none runs.
@@ -84,11 +83,11 @@ impl SoFar {
 
     /// A message the person typed meanwhile, which the attempt took.
     pub(super) fn took(&self, text: &str) {
-        self.attempt.lock().unwrap_or_else(PoisonError::into_inner).told_security |= security_level(text) != Security::None;
+        self.attempt.lock().unwrap_or_else(PoisonError::into_inner).took.push(text.to_string());
     }
 
-    pub(super) fn told_security(&self) -> bool {
-        self.attempt.lock().unwrap_or_else(PoisonError::into_inner).told_security
+    pub(super) fn taken(&self) -> Vec<String> {
+        self.attempt.lock().unwrap_or_else(PoisonError::into_inner).took.clone()
     }
 
     /// The next bit of a text that streams; [`SoFar::said`] follows once it is whole.
@@ -208,6 +207,7 @@ impl Engine {
             trial_coin: self.trial_coin.clone(),
             turn_trial: self.turn_trial,
             turn_route: None,
+            work: self.work.clone(),
             surface: self.surface,
             feed: None,
             so_far: self.so_far.clone(),

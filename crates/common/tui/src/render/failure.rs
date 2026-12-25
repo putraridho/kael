@@ -442,13 +442,13 @@ pub fn problem_block(title: &str, details: &[String], steps: &[String], style: S
 /// not, and the commands that help (`/providers`, `kael doctor`). OpenCode Go without a key is
 /// left out: it is a plan to buy, not a gap in the setup.
 pub fn no_route_message(task: &str, tried: &[String], rows: &[AvailRow], style: Style) -> String {
-    no_route_message_for(task, tried, rows, style, true)
+    no_route_message_for(task, tried, "", rows, style, true)
 }
 
 /// [`no_route_message`] tailored for interactive sessions (`interactive = true`, showing
 /// `/providers` slash-command hints) or one-shot `-p` runs (`interactive = false`, omitting
-/// slash commands and pointing to `kael doctor`).
-pub fn no_route_message_for(task: &str, tried: &[String], rows: &[AvailRow], style: Style, interactive: bool) -> String {
+/// slash commands and pointing to `kael doctor`). `why` says what rule keeps a provider out of it.
+pub fn no_route_message_for(task: &str, tried: &[String], why: &str, rows: &[AvailRow], style: Style, interactive: bool) -> String {
     let task_trimmed = task.trim();
     let title = match (tried.is_empty(), task_trimmed.is_empty() || task_trimmed.eq_ignore_ascii_case("unclear")) {
         (false, _) => "No model could finish this turn".to_string(),
@@ -503,8 +503,8 @@ pub fn no_route_message_for(task: &str, tried: &[String], rows: &[AvailRow], sty
             }
         }
     }
-    if task_trimmed == "security" {
-        details.push("Security work never goes to deepseek, grok or opencode-go.".to_string());
+    if !why.is_empty() {
+        details.push(why.to_string());
     }
     if fixable && interactive {
         steps.push("Then run `/providers refresh` and send it again".to_string());
@@ -660,9 +660,8 @@ mod tests {
             s,
             "✗ Nothing can take this feature turn\n  No provider is ready to run it.\n  claude: cooling down after a usage limit (2h 10m left)\n  codex: not logged in\n  gemini: not installed\n  deepseek: no API key\n  grok: could not be checked\n  Try:\n    • See why each one can't run: `/providers`\n    • Wait for claude's limit to reset, or use another provider\n    • Run `codex login`\n    • Add `DEEPSEEK_API_KEY` to ~/.kael.env\n    • Then run `/providers refresh` and send it again\n    • Check the whole setup: `kael doctor`"
         );
-        let sec = no_route_message("security", &[], &rows(), OFF);
-        assert!(sec.contains("Security work never goes to deepseek, grok or opencode-go."));
-        assert!(!s.contains("Security work"));
+        let sec = no_route_message_for("security", &[], "Security work never goes to grok: \"escape\" in your message reads as security work.", &rows(), OFF, true);
+        assert!(sec.contains("\n  Security work never goes to grok: \"escape\" in your message reads as security work.\n"), "{sec}");
         let none = no_route_message("", &[], &[], OFF);
         assert!(none.starts_with("✗ Nothing can take this turn\n  No provider is ready"));
         assert!(none.contains("/providers") && none.contains("kael doctor"));
@@ -678,7 +677,7 @@ mod tests {
         let unclear = no_route_message("unclear", &[], &[], OFF);
         assert!(unclear.starts_with("✗ Nothing can take this turn\n"), "{unclear}");
         assert!(!unclear.contains("unclear"), "{unclear}");
-        let headless = no_route_message_for("unclear", &[], &rows(), OFF, false);
+        let headless = no_route_message_for("unclear", &[], "", &rows(), OFF, false);
         assert!(!headless.contains("/providers"), "headless -p must omit slash commands: {headless}");
         assert!(headless.contains("kael doctor"), "{headless}");
     }
