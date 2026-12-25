@@ -42,6 +42,14 @@ pub(super) fn settings_hash(project: &Path) -> String {
     sha256::hex(&std::fs::read(project.join(".claude/settings.json")).unwrap_or_default())
 }
 
+/// What a hook of Claude Code's runs: its command, and the whole hook when something else in it has a
+/// say in that (`args`, a `type` that is no command).
+fn hook_shown(hook: &Value) -> String {
+    let is_plain = |hook: &serde_json::Map<String, Value>| hook.iter().all(|(name, value)| matches!(name.as_str(), "command" | "timeout" | "statusMessage") || name == "type" && value == "command");
+    let command = hook.as_object().filter(|hook| is_plain(hook)).and_then(|hook| hook.get("command"));
+    command.and_then(Value::as_str).map_or_else(|| hook.to_string(), String::from)
+}
+
 /// Everything in `.claude/settings.json`, as `(what, value)` lines for the person to review
 /// before trusting it: each hook command on its own line, `env` one variable per line, and
 /// every other key with its value (permissions, helper commands, MCP servers, plugins ...).
@@ -71,7 +79,7 @@ pub(crate) fn settings_preview(bytes: &[u8]) -> Vec<(String, String)> {
                             (None, false) => label.clone(),
                         };
                         match matcher.get("hooks").and_then(Value::as_array) {
-                            Some(hooks) => out.extend(hooks.iter().map(|hook| (label.clone(), hook.get("command").map_or_else(|| hook.to_string(), text)))),
+                            Some(hooks) => out.extend(hooks.iter().map(|hook| (label.clone(), hook_shown(hook)))),
                             None => out.push((label.clone(), matcher.to_string())),
                         }
                     }
