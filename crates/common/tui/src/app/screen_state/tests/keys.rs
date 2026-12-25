@@ -286,21 +286,14 @@ fn esc_with_workers_and_submit_clear_plan_auto() {
         a.clear_plan_auto_on_submit(line);
         assert!(!a.plan_auto, "{line} should clear plan_auto");
     }
-
-    let project = kael_testkit::scratch_dir::unique_scratch_dir("plan-auto", "init");
-    std::fs::write(project.join("AGENTS.md"), "rules").unwrap();
-    for (line, goes_on) in [("/init", true), ("/init edit", true), ("/memory", true), ("/init update", false)] {
-        let mut a = app();
-        a.project = project.clone();
-        a.plan_auto = true;
-        a.clear_plan_auto_on_submit(line);
-        assert_eq!(a.plan_auto, goes_on, "{line} where there are instructions");
-    }
-    let _ = std::fs::remove_dir_all(project);
+    let mut a = app();
+    a.plan_auto = true;
+    a.clear_plan_auto_on_submit("/init edit");
+    assert!(a.plan_auto, "editing the instructions starts no turn");
 }
 
 #[test]
-fn the_start_of_memory_runs_its_choice_and_never_a_plain_init() {
+fn the_start_of_memory_runs_memory_and_never_a_plain_init() {
     for (line, sent) in [("/me", "/memory"), ("/mem", "/memory"), ("/memory", "/memory"), ("/ini", "/init"), ("/init", "/init")] {
         let mut a = app();
         typed(&mut a, line);

@@ -12,8 +12,8 @@ const RETIRED: [(&str, &str); 3] = [
 /// does what it did, on the one screen.
 pub const AGENTS: [&str; 6] = ["/worker", "/workers", "/workflows", "/agentview", "/orchestration", "/orchestrate"];
 
-/// What opened the project's instructions in the editor. It is in no menu and no help any more:
-/// typing it opens the choice that `/init` has ([`crate::repl::session_cmds::instructions`]).
+/// What opened the project's instructions in the editor, as `/init edit` does now. It is in no
+/// menu and no help any more, and typing it still does that.
 pub const MEMORY: &str = "/memory";
 
 /// The line to run in place of `line` when its command has another name now: `/orchestrate off`
@@ -86,10 +86,10 @@ mod tests {
     }
 
     #[test]
-    fn memory_opens_the_choice_of_init_and_asks_no_model_by_itself() {
+    fn memory_is_init_edit_so_it_asks_no_model() {
         use crate::repl::session_cmds::instructions::InitCmd;
-        for typed in ["/memory", "/Memory", "/memory now"] {
-            assert_eq!(parse(typed), Command::Init(InitCmd::Choose), "{typed}");
+        for typed in ["/memory", "/Memory"] {
+            assert_eq!(parse(typed), Command::Init(InitCmd::Edit), "{typed}");
         }
         assert!(!crate::command_table::COMMANDS.iter().any(|c| c.name == MEMORY), "it is in no menu");
         assert_eq!((now_called("/me"), now_called("/memory"), now_called("/m")), (Some("/init"), Some("/init"), None));

@@ -222,7 +222,7 @@ impl App {
 
     /// Clear `plan_auto` when submitting `line` starts a new turn or switches conversations.
     pub(crate) fn clear_plan_auto_on_submit(&mut self, line: &str) {
-        if self.plan_auto && clears_plan_auto(&crate::command::parse(line.trim()), &self.project) {
+        if self.plan_auto && clears_plan_auto(&crate::command::parse(line.trim())) {
             self.clear_plan_auto();
         }
     }
@@ -515,8 +515,9 @@ fn plan_state_snapshot(plan: &WorkPlan) -> Vec<(u32, StepState)> {
     plan.steps.iter().map(|s| (s.id, s.state)).collect()
 }
 
-fn clears_plan_auto(cmd: &crate::command::Command, project: &std::path::Path) -> bool {
+fn clears_plan_auto(cmd: &crate::command::Command) -> bool {
     use crate::command::Command;
+    use crate::repl::session_cmds::instructions::InitCmd;
     matches!(
         cmd,
         Command::Prompt(_)
@@ -526,11 +527,12 @@ fn clears_plan_auto(cmd: &crate::command::Command, project: &std::path::Path) ->
             | Command::Resume(_)
             | Command::Fork(_)
             | Command::Compact(_)
+            | Command::Init(InitCmd::WriteOrChoose | InitCmd::Update)
             | Command::Review(_)
             | Command::Ext(_)
             | Command::Project(_)
             | Command::Edit
             | Command::Rewind(_)
             | Command::Undo
-    ) || matches!(cmd, Command::Init(init) if init.asks_the_model(project))
+    )
 }

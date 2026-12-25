@@ -1,4 +1,4 @@
-//! Scenarios: the project commands (/clear, /compact, /context, /init, /review,
+//! Scenarios: the project commands (/clear, /compact, /context, /init, /memory, /review,
 //! /recipe, /extensions, /hooks, /team) and the removed ones. Each asserts what
 //! the command did, not just that it printed.
 
@@ -13,10 +13,9 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(context_shows_the_window_and_the_turns_so_far),
     scenario!(init_asks_the_model_to_write_agents_md),
     scenario!(init_offers_to_edit_or_update_the_instructions_there_are),
-    scenario!(init_during_a_turn_opens_the_choice_and_only_the_update_waits),
     scenario!(init_in_a_subfolder_asks_first_and_writes_only_there),
     scenario!(init_that_waited_takes_no_keys_from_the_next_message),
-    scenario!(memory_opens_the_choice_of_init_and_a_pipe_starts_no_editor),
+    scenario!(memory_opens_the_projects_instructions_in_the_editor),
     scenario!(review_runs_in_plan_mode_on_the_uncommitted_changes),
     scenario!(recipe_lists_a_recipe_and_runs_one_turn_per_step),
     scenario!(extensions_lists_a_custom_command_and_runs_it),
@@ -124,6 +123,11 @@ fn init_offers_to_edit_or_update_the_instructions_there_are(w: &World) -> R {
     write(w, "CLAUDE.md", "@AGENTS.md\n")?;
     let seen = path_in(&w.pids, "edited.txt");
     let editor = write_editor(w, &format!("#!/bin/sh\nprintf \"%s\" \"$1\" > \"{seen}\"\n"))?;
+    let piped = run_cli_with(w, &[&w.repo], None, Some("/init\n/quit\n"), 30)?;
+    if piped.code != 0 || !piped.stdout.contains("/init edit by hand   /init update with the AI") || asked_the_model(w) {
+        fail!("a pipe should only get the choice as text, exit {}:\n{}{}", piped.code, piped.stdout, piped.stderr);
+    }
+    expect_no_escapes("the piped choice", &piped.stdout)?;
     let mut p = Pty::start(w, &[&w.repo], "init-choice", Some(w.env(&[("JEV_INLINE", None), ("EDITOR", Some(&editor))])), 100, 30)?;
     p.expect("ask anything", 15, "the input")?;
     p.send("/init\r")?;
@@ -137,7 +141,6 @@ fn init_offers_to_edit_or_update_the_instructions_there_are(w: &World) -> R {
     if !opened.ends_with("/AGENTS.md") || asked_the_model(w) {
         fail!("the first choice should only open AGENTS.md in the editor, opened {opened:?}");
     }
-    on_screen(&mut p, "Gemini does not read it yet: there is no GEMINI.md.", 5, "who does not read it")?;
     p.send("/init\r")?;
     on_screen(&mut p, "Have the AI update them", 10, "the choice again")?;
     p.send("\x1b[B\r")?;
@@ -151,30 +154,6 @@ fn init_offers_to_edit_or_update_the_instructions_there_are(w: &World) -> R {
         0 => Ok(()),
         code => fail!("Ctrl-D should quit with 0, got {code}"),
     }
-}
-
-fn init_during_a_turn_opens_the_choice_and_only_the_update_waits(w: &World) -> R {
-    write(w, "CLAUDE.md", "old rules\n")?;
-    let mut p = full_screen(w, "init-during", 100, 30)?;
-    p.expect("ask anything", 15, "the input")?;
-    p.send("lingering work please\r")?;
-    p.expect("a.txt", 15, "the turn at work")?;
-    p.settle(0.5)?;
-    p.send("/init\r")?;
-    on_screen(&mut p, "writes AGENTS.md and points CLAUDE.md at it", 5, "the choice, while the turn works")?;
-    p.send("\x1b[B\r")?;
-    on_screen(&mut p, "/init update", 5, "the update, waiting for the turn")?;
-    if last_prompt(w)?.contains("project instructions file") {
-        fail!("the update should wait for the turn:\n{}", last_prompt(w)?);
-    }
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !last_prompt(w)?.contains("project instructions file") {
-        if Instant::now() > deadline {
-            fail!("the update should follow the turn:\n{}", p.tail());
-        }
-        p.settle(0.3)?;
-    }
-    Ok(())
 }
 
 fn init_in_a_subfolder_asks_first_and_writes_only_there(w: &World) -> R {
@@ -199,7 +178,7 @@ fn init_in_a_subfolder_asks_first_and_writes_only_there(w: &World) -> R {
     p.send("/init update\r")?;
     on_screen(&mut p, ANSWER, 20, "the model's answer")?;
     let prompt = last_prompt(w)?;
-    if !prompt.contains("/sub`: every file named below goes in that folder") || !prompt.contains("in ../AGENTS.md are for the whole repository") {
+    if !prompt.contains("every file named above goes in that folder") || !prompt.contains("in ../AGENTS.md also count here") {
         fail!("the model should write in the subfolder and leave the rest alone:\n{prompt}");
     }
     let checks = |dir: &str| std::path::Path::new(&path_in(dir, ".kael/checks")).exists();
@@ -230,7 +209,7 @@ fn init_that_waited_takes_no_keys_from_the_next_message(w: &World) -> R {
             typed.push(c);
             p.settle(0.1)?;
         }
-        after += i32::from(p.printed().contains("CLAUDE.md is there now"));
+        after += i32::from(p.printed().contains("opens CLAUDE.md in your editor"));
     }
     p.send("\r")?;
     on_screen(&mut p, ANSWER, 20, "the answer to the message")?;
@@ -241,25 +220,28 @@ fn init_that_waited_takes_no_keys_from_the_next_message(w: &World) -> R {
     Ok(())
 }
 
-fn memory_opens_the_choice_of_init_and_a_pipe_starts_no_editor(w: &World) -> R {
-    let mut p = started(w, "memory", None)?;
-    p.send("/memory\r")?;
-    p.expect("PROJECT INSTRUCTIONS", 10, "the choice")?;
-    p.expect("Write them yourself", 10, "for a project that has none yet")?;
-    wait_prompt(&mut p, 10, "the prompt")?;
-    quit_with_ctrl_d(&mut p)?;
-    write(w, "AGENTS.md", "old rules\n")?;
+fn memory_opens_the_projects_instructions_in_the_editor(w: &World) -> R {
     let seen = path_in(&w.pids, "edited.txt");
-    let editor = write_editor(w, &format!("#!/bin/sh\ncat > \"{seen}\"\n"))?;
-    let r = run_cli_with(w, &[&w.repo], Some(w.env(&[("EDITOR", Some(&editor))])), Some("/init\n/memory\n/init edit\n/quit\n"), 30)?;
-    if r.code != 0 || r.stdout.matches("/init update").count() != 2 || !r.stdout.contains("an editor needs a terminal") {
-        fail!("a pipe should get the choice as text and no editor, exit {}:\n{}{}", r.code, r.stdout, r.stderr);
+    let editor = write_editor(w, &format!("#!/bin/sh\nprintf \"%s\" \"$1\" > \"{seen}\"\n"))?;
+    let mut p = started(w, "memory", Some(w.env(&[("EDITOR", Some(&editor))])))?;
+    p.send("/memory\r")?;
+    // Wait for what the editor wrote, not only its file: `>` creates the file before printf
+    // fills it, and a read in between saw it empty.
+    let written = || read(&seen).unwrap_or_default();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while written().is_empty() && Instant::now() < deadline {
+        p.pump(0.1)?;
     }
-    expect_no_escapes("the piped choice", &r.stdout)?;
-    if std::path::Path::new(&seen).exists() || asked_the_model(w) {
-        fail!("neither an editor nor a model may start:\n{}", r.stdout);
+    let opened = written();
+    if opened.is_empty() {
+        fail!("the editor was never started:\n{}", p.tail());
     }
-    Ok(())
+    let opened = opened.rsplit('/').next().unwrap_or("");
+    if !["AGENTS.md", "CLAUDE.md", "GEMINI.md"].contains(&opened) {
+        fail!("/memory should open the project's instructions file, opened {opened:?}");
+    }
+    wait_prompt(&mut p, 10, "the prompt")?;
+    quit_with_ctrl_d(&mut p)
 }
 
 fn review_runs_in_plan_mode_on_the_uncommitted_changes(w: &World) -> R {

@@ -98,8 +98,8 @@ fn rank(name: &str, typed: &str) -> Option<u8> {
     typed.chars().all(|t| letters.any(|n| n == t)).then_some(3)
 }
 
-/// The commands that match `typed`. The start of `/memory` finds `/init` but runs `/memory`: that
-/// opens the choice, where `/init` alone may ask the model at once.
+/// The commands that match `typed`. The start of `/memory` finds `/init` but runs `/memory`, which
+/// asks no model.
 fn commands(typed: &str) -> Vec<Item> {
     let mut found: Vec<(u8, usize, Item)> = COMMANDS
         .iter()

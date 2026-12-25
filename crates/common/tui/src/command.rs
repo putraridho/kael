@@ -301,7 +301,7 @@ pub fn parse(line: &str) -> Command {
             (Some("update"), false) => Command::Init(InitCmd::Update),
             _ => invalid("usage: /init [edit|update]"),
         },
-        retired::MEMORY => Command::Init(InitCmd::Choose),
+        retired::MEMORY => Command::Init(InitCmd::Edit),
         "/review" => Command::Review(rest()),
         "/config" => Command::Config,
         "/agents" => match (arg.map(str::to_ascii_lowercase).as_deref(), extra) {

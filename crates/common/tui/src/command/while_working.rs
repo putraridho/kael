@@ -6,11 +6,10 @@
 //! `/new` and `/clear` at once, `/resume`, `/fork`, `/undo`, `/rewind` and `/diff --review` once the copy
 //! found what they are to work on.
 
-use std::path::Path;
-
 use crate::command::Command;
 use crate::permissions_command::PermissionsCmd;
 use crate::repl::extended_commands::ExtCmd as TeamCmd;
+use crate::repl::session_cmds::instructions::InitCmd;
 use crate::repl::guard_commands::GuardCmd;
 use crate::repl::project_command::ProjectCmd;
 use kael_approval::application::extensions::ExtCmd;
@@ -31,15 +30,12 @@ pub enum WhileWorking {
 /// What `cmd`, typed while a turn works, does. A custom command, skill or recipe is
 /// [`Command::Unknown`] until the session looks it up: it is for the model, so it queues; the
 /// screen tells a typo apart first ([`WhileWorking::Screen`] then says so at once).
-///
-/// `/init` asks the model only in a `project` that has no instructions yet; else it opens a choice.
-pub fn while_working(cmd: &Command, project: &Path) -> WhileWorking {
+pub fn while_working(cmd: &Command) -> WhileWorking {
     use WhileWorking::{Now, Queue, Screen, StopFirst};
     match cmd {
         Command::Empty | Command::Quit | Command::Help | Command::Learn(_) | Command::Invalid(_) | Command::Copy => Screen,
         Command::Prompt(_) | Command::Shell(_) | Command::Note(_) | Command::Unknown { .. } => Queue,
-        Command::Compact(_) | Command::Review(_) => Queue,
-        Command::Init(cmd) if cmd.asks_the_model(project) => Queue,
+        Command::Compact(_) | Command::Init(InitCmd::WriteOrChoose | InitCmd::Waited | InitCmd::Update) | Command::Review(_) => Queue,
         Command::Ext(ExtCmd::RunRecipe { .. } | ExtCmd::RunSkill { .. }) => Queue,
         Command::Project(ProjectCmd::Check { fix: true, .. }) => Queue,
         Command::New | Command::Clear => StopFirst,
@@ -81,7 +77,7 @@ mod tests {
     use crate::command::parse;
 
     fn typed(line: &str) -> WhileWorking {
-        while_working(&parse(line), Path::new("/no such project"))
+        while_working(&parse(line))
     }
 
     #[test]
@@ -89,17 +85,6 @@ mod tests {
         for line in ["fix the parser", "/compact keep the API", "/review", "/init", "/init update", "/skill tidy src", "/recipe fix-tests", "/my-command arg", "!cargo test", "/project check test fix"] {
             assert_eq!(typed(line), WhileWorking::Queue, "{line}");
         }
-    }
-
-    #[test]
-    fn init_waits_only_where_it_asks_the_model() {
-        let dir = kael_testkit::scratch_dir::unique_scratch_dir("init", "waits");
-        let init = parse("/init");
-        assert_eq!(while_working(&init, &dir), WhileWorking::Queue, "the model writes them");
-        std::fs::write(dir.join("CLAUDE.md"), "rules").unwrap();
-        assert_eq!(while_working(&init, &dir), WhileWorking::Now, "the person chooses first");
-        assert_eq!(while_working(&parse("/init update"), &dir), WhileWorking::Queue);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

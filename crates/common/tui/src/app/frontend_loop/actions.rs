@@ -63,7 +63,7 @@ pub(super) fn carry_out(
                     next.start = Some(started);
                 } else if app.ending {
                     app.typed_while_ending(line);
-                } else if app.working.is_none() && while_working(&typed(&line), &app.project) == WhileWorking::Queue {
+                } else if app.working.is_none() && while_working(&typed(&line)) == WhileWorking::Queue {
                     app.queue.push_back(line);
                 } else {
                     todo.extend(app.while_working(line));

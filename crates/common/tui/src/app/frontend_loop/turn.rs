@@ -64,30 +64,30 @@ pub(super) fn start_call_back(idle: &mut Option<(Repl, Stops)>, beside: &mut Bes
 
 /// Whether `cmd` may ask a model, and so hand work to workers that ask the person things: the
 /// conversation has to be known while it runs, also when it is the first line of one.
-fn may_start_a_turn(cmd: &commands::Command, project: &std::path::Path) -> bool {
+fn may_start_a_turn(cmd: &commands::Command) -> bool {
     use commands::Command as C;
-    matches!(cmd, C::Init(init) if init.asks_the_model(project)) || matches!(cmd, C::Prompt(_) | C::Ext(_) | C::Review(_) | C::Project(_) | C::Edit | C::Unknown { .. })
+    matches!(cmd, C::Prompt(_) | C::Ext(_) | C::Init(_) | C::Review(_) | C::Project(_) | C::Edit | C::Unknown { .. })
 }
 
-/// The command `line` types; `queued` when it waited for a turn first.
-fn command_of(line: &str, queued: bool) -> commands::Command {
+/// The command `line` types. An `/init` that `waited` opens no choice over what is typed by now.
+fn command_of(line: &str, waited: bool) -> commands::Command {
     match commands::parse(line) {
-        commands::Command::Init(InitCmd::WriteOrChoose) if queued => commands::Command::Init(InitCmd::Waited),
+        commands::Command::Init(InitCmd::WriteOrChoose) if waited => commands::Command::Init(InitCmd::Waited),
         cmd => cmd,
     }
 }
 
 /// Start running `line` on its own task, if the session is idle. The line is printed above
-/// first, as it stays in the scrollback. `queued` when it waited for a turn first.
-pub(super) fn start(idle: &mut Option<(Repl, Stops)>, beside: &mut Beside, line: &str, queued: bool, style: Style, screen: &mut Screen<std::io::Stdout>, app: &mut App) -> Option<JoinHandle<Done>> {
+/// first, as it stays in the scrollback. `waited` when it was not typed just now.
+pub(super) fn start(idle: &mut Option<(Repl, Stops)>, beside: &mut Beside, line: &str, waited: bool, style: Style, screen: &mut Screen<std::io::Stdout>, app: &mut App) -> Option<JoinHandle<Done>> {
     let (mut repl, mut stops) = idle.take()?;
     app.suggestion = None;
     show_sent(line, style, screen, app);
     if matches!(commands::parse(line), commands::Command::Prompt(_)) {
         app.session_name = repl.engine.name_from_first_message(line).map(String::from);
     }
-    let cmd = command_of(line, queued);
-    if may_start_a_turn(&cmd, &app.project) {
+    let cmd = command_of(line, waited);
+    if may_start_a_turn(&cmd) {
         app.conversation = Some(repl.engine.start_conversation());
     }
     if matches!(cmd, commands::Command::New | commands::Command::Clear | commands::Command::Resume(Some(_)) | commands::Command::Fork(Some(_))) {
@@ -128,21 +128,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn init_starts_a_turn_only_where_it_asks_the_model() {
-        let dir = kael_testkit::scratch_dir::unique_scratch_dir("turn", "init");
-        let starts = |line: &str| may_start_a_turn(&command_of(line, false), &dir);
-        assert_eq!((starts("/init"), starts("/init update"), starts("/init edit"), starts("/memory")), (true, true, false, false));
-        std::fs::write(dir.join("AGENTS.md"), "rules").unwrap();
-        assert_eq!((starts("/init"), starts("/init update"), starts("/init edit"), starts("/memory")), (false, true, false, false));
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
     fn only_a_plain_init_is_another_command_after_it_waited() {
         assert_eq!(command_of("/init", true), commands::Command::Init(InitCmd::Waited));
-        assert_eq!(command_of("/init", false), commands::Command::Init(InitCmd::WriteOrChoose));
-        for line in ["/init update", "/init edit", "/review", "fix it"] {
-            assert_eq!(command_of(line, true), commands::parse(line), "{line}");
+        for (line, waited) in [("/init", false), ("/init update", true), ("/init edit", true), ("/review", true), ("fix it", true)] {
+            assert_eq!(command_of(line, waited), commands::parse(line), "{line}");
         }
     }
 }

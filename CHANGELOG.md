@@ -4,12 +4,11 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
-- **`/init` now also edits the project's instructions, and takes the place of `/memory`.** Where there is an `AGENTS.md`, `CLAUDE.md` or `GEMINI.md`, `/init` asks first: open the file in your editor, or have the AI update them. Before, it sent them to the AI at once. Where there are none, the AI writes `AGENTS.md`, as before. `/init edit` and `/init update` skip the question.
-  - In a subfolder of a git repository, instructions in a folder above count too. You can edit that file, or have the AI write new ones for the subfolder. The AI is now told which folder to write in, and to leave the file above alone.
-  - `/memory` is no longer in the menu or `/help`. Typed, it still opens this choice.
-  - Piped, `/init` prints the two commands to choose from, so a script that wants the AI to update existing instructions needs `/init update`. No editor starts in a pipe any more, also not a scripted one that `/memory` used to start.
-  - After you edit a file, Kael says which of Codex, Claude and Gemini don't read it yet.
-  - In plan mode, `/init` no longer writes `.kael/checks`.
+- **`/init` now also edits the project's instructions, and takes the place of `/memory`.** Where there is an `AGENTS.md`, `CLAUDE.md` or `GEMINI.md`, `/init` asks first: open the file in your editor, or have the AI update them. Before, it went to the AI at once. Where there are none, the AI writes them, as before. `/init edit` and `/init update` skip the question.
+  - In a subfolder of a git repository, instructions in a folder above count too. You can edit that file, or have the AI write new ones for the subfolder. The AI is told to leave the file above alone.
+  - `/memory` is no longer in the menu or `/help`. Typed, it still opens the instructions in your editor.
+  - Where there is no full screen, as in a pipe, `/init` prints the two commands instead of asking. A script that wants the AI to update existing instructions needs `/init update`.
+  - In plan mode, Kael no longer writes `.kael/checks` for `/init`.
 
 ## 1.71.0
 
