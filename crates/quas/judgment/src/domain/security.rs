@@ -128,6 +128,34 @@ pub fn security_level(request: &str) -> Security {
     Security::None
 }
 
+/// The word or phrase that [`security_level`] goes by in `request`, in lowercase.
+pub fn security_word(request: &str) -> Option<String> {
+    let level = security_level(request);
+    let lower = request.to_lowercase();
+    let mut text = format!("{lower} {}", camel_split(request).map_or(lower.clone(), |s| s.to_lowercase()));
+    let (set, prefixes) = match level {
+        Security::None => return None,
+        Security::Strong => (&STRONG_WORDS, SECURITY_STRONG_PREFIXES),
+        Security::Weak => (&WEAK_WORDS, SECURITY_WEAK_PREFIXES),
+    };
+    if level == Security::Weak {
+        for ex in SECURITY_WEAK_EXCLUDES {
+            text = text.replace(ex, " ");
+        }
+    }
+    let word = words(&text).find(|w| hit(w, set, prefixes)).map(str::to_string);
+    word.or_else(|| SECURITY_STRONG_PHRASES.iter().find(|p| text.contains(*p)).map(|p| p.to_string()))
+}
+
+/// What made Kael take `text`, which the person knows as `place` ("your message"), for security
+/// work: the word, or that it was judged so.
+pub fn security_reason(text: &str, place: &str) -> String {
+    match security_word(text) {
+        Some(word) => format!("\"{word}\" in {place} reads as security work"),
+        None => format!("{place} was judged to be security work"),
+    }
+}
+
 /// The weak signal of `lower` once the common non-security uses are blanked out.
 fn weak_excluding(lower: &str) -> Security {
     let mut weak_text = lower.to_string();
@@ -143,9 +171,16 @@ fn weak_excluding(lower: &str) -> Security {
 
 /// Chat mode's hard rule: any security signal goes to the strong model, because
 /// a confident-looking wrong answer is costly here and Jev's difficulty judgment
-/// alone doesn't reliably catch it.
+/// alone doesn't reliably catch it. It also decides what someone may type to OpenCode Go while it
+/// works, in the chat and as a worker: nobody judges such a message, so every signal counts.
 pub fn is_security_sensitive(request: &str) -> bool {
     security_level(request) != Security::None
+}
+
+/// Why `text` may not be passed on to someone at work on `provider`; nothing keeps it from the others.
+pub fn kept_from_worker(provider: kael_shared::ProviderId, text: &str) -> Option<String> {
+    let kept = provider == kael_shared::ProviderId::OpenCodeGo && is_security_sensitive(text);
+    kept.then(|| format!("{}, which opencode-go never gets", security_reason(text, "it")))
 }
 
 /// A short, context-dependent follow-up ("go on", "why?", "shorter please").
@@ -255,6 +290,24 @@ mod tests {
         }
         for case in &cases {
             assert_eq!(security_level(case), security_level_reference(case), "{case:?}");
+            let named = security_word(case);
+            assert_eq!(named.as_deref().map_or(Security::None, security_level), security_level(case), "{case:?}: {named:?}");
         }
+    }
+
+    #[test]
+    fn the_word_that_makes_it_security_work_is_named_as_it_was_written() {
+        for (text, word) in [
+            ("close the modal when I press Escape", "escape"),
+            ("look for vulnerabilities in the login code", "vulnerabilities"),
+            ("where is the API key read", "api key"),
+            ("is securityLevel strict", "security"),
+            ("the design tokens and the login page", "login"),
+        ] {
+            assert_eq!(security_word(text).as_deref(), Some(word), "{text}");
+        }
+        assert_eq!(security_word("add a retry"), None);
+        assert_eq!(security_reason("press escape", "your message"), "\"escape\" in your message reads as security work");
+        assert_eq!(security_reason("who may read the board", "your message"), "your message was judged to be security work");
     }
 }
