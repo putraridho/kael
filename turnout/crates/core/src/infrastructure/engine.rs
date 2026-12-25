@@ -77,7 +77,7 @@ use crate::infrastructure::mode_news::ModeNews;
 use crate::infrastructure::plainly::{as_written, plainly};
 use crate::infrastructure::plan::Plans;
 use crate::infrastructure::ready::{end_after, ended, in_the_window, limit_said, limit_switch, providers};
-use crate::infrastructure::{forms, prefs, rules};
+use crate::infrastructure::{forms, prefs, rules, waiting};
 
 /// Milliseconds since the epoch.
 pub fn now_ms() -> u64 {
@@ -254,6 +254,8 @@ struct Host {
     plans: Plans,
     /// Changes by hand from before the chat's conversation was known, in order.
     plans_early: Shared<Vec<PlanChange>>,
+    /// What the person was told of the project's servers and rules that wait for their yes.
+    told: Shared<waiting::Told>,
 }
 
 /// What waits to go ahead of the person's next message: it is let go only once a model answered
@@ -339,6 +341,7 @@ impl Host {
             picked: Arc::default(),
             plans: Plans::default(),
             plans_early: Arc::default(),
+            told: Arc::default(),
         }
     }
 
@@ -845,6 +848,7 @@ impl Host {
             self.carry.clone(),
             self.plans.clone(),
         );
+        let host = self.clone();
         tokio::spawn(async move {
             let Some(eng) = guard.as_mut() else { return };
             let turns = engine::saved_turns(eng).iter().filter(|t| !t.note).count();
@@ -864,6 +868,7 @@ impl Host {
                 running: None,
                 limited: false,
             };
+            host.tell_what_waits(eng);
             let report = {
                 let context = eng.summary_context();
                 context
@@ -1036,6 +1041,7 @@ impl Host {
                 running,
                 limited: false,
             };
+            host.tell_what_waits(eng);
             let report = eng.run_cancellable(&prompt, &mut ui, &cancel).await;
             lock(&carry).turn_ended(report.status);
             host.end_in_picked(eng, &before);
@@ -1082,6 +1088,13 @@ impl Host {
             let _ = updates.send(Update::Providers(known));
             let _ = updates.send(Update::Plans(plans(eng)));
         });
+    }
+
+    /// Says in the turn that starts what the project brings along that no AI gets yet.
+    fn tell_what_waits(&self, eng: &mut engine::Engine) {
+        for news in waiting::news(eng, &mut lock(&self.told)) {
+            self.tell(Update::Turn(TurnEvent::Note(news)));
+        }
     }
 
     /// A turn steered by `steer` is about to start on `eng`: it starts in the mode the person has

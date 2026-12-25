@@ -21,3 +21,4 @@ pub mod shell;
 pub mod spending;
 pub mod system_motion;
 pub mod team;
+mod waiting;

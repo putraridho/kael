@@ -203,9 +203,13 @@ pub fn no_such(name: &str, panel: &str) -> String {
 
 /// jev-code's own commands that Turnout doesn't have, with what to say of them. Without this they
 /// would be taken for a slip of the pen.
-const IN_THE_TERMINAL: [(&[&str], &str); 4] = [
+const IN_THE_TERMINAL: [(&[&str], &str); 5] = [
     (&["provider"], "works in the terminal only. What you set there counts here from the next message on."),
     (&["thinking"], "is in the \u{2026} menu here, as \u{201c}Open the model's reasoning\u{201d}."),
+    (
+        &["agents", "worker", "workers", "workflows", "agentview"],
+        "works in the terminal only. Here the helpers show above the message box, and /orchestrate turns them on or off.",
+    ),
     (&["usage", "status"], "shows here in Details, under Usage and Models. /details opens it."),
     (
         &["failover", "profile", "mcp", "skill", "hooks", "memory", "config", "doctor", "scoreboard"],
@@ -356,6 +360,7 @@ mod tests {
         assert_eq!(say("undo,"), "Did you mean /undo?");
         assert_eq!(say("provider"), "/provider works in the terminal only. What you set there counts here from the next message on.");
         assert_eq!(say("mcp"), "/mcp works in the terminal only.");
+        assert!(say("agents").contains("/orchestrate turns them on or off"));
         for name in ["xyzzy", "review", "init", "foo", "q", "tools:run", "dark", "codex", "todo", "test", "list", "info", "redo"] {
             assert_eq!(say(name), format!("Turnout has no /{name}."));
         }

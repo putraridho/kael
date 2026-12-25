@@ -23,28 +23,33 @@ impl SettingsFiles {
         Self { home: std::env::var_os("HOME").map(PathBuf::from) }
     }
 
-    /// Whether the person's own file for `project` may be written to. In one that isn't theirs, all
-    /// that is in it would count then.
+    /// Whether a rule may be written to the person's own file for `project`. In one that isn't
+    /// theirs, all that is in it would count then. The engine keeps a yes to a folder apart from
+    /// that file, so a folder needs no such look.
     fn may_change(project: &Path) -> Result<(), String> {
-        match workspace::local_settings_trusted(&SystemHost, project) {
+        match workspace::local_settings_are_the_persons(&SystemHost, project) {
             true => Ok(()),
             false => Err("the file was changed by another program, or came with the project".into()),
         }
     }
 
-    /// What "Always allow" has saved for `folder`.
-    fn own(folder: &str) -> Group {
+    /// What "Always allow" has saved for `folder`: what counts, and what the engine leaves out. That
+    /// is what came with the project, or turned up after Codex worked there, until the person says
+    /// yes to it.
+    fn own(folder: &str) -> [Group; 2] {
         let project = Path::new(folder);
         let kept = workspace::permission_listing(project, None);
-        let rules = kept.allow.into_iter().map(What::Rule);
-        let what: Vec<What> = rules.chain(kept.directories.into_iter().map(What::Folder)).collect();
-        Group {
+        let theirs = workspace::local_settings_are_the_persons(&SystemHost, project);
+        let (used, left): (Vec<_>, Vec<_>) = kept.allow.into_iter().partition(|rule| theirs && !kept.new_rules.contains(rule));
+        let group = |rules: Vec<String>, folders: Vec<String>, counts| Group {
             place: Place::Folder(folder.to_owned()),
             file: kept.local_path.display().to_string(),
-            counts: what.is_empty() || workspace::local_settings_trusted(&SystemHost, project),
-            what,
-            problem: kept.problems.into_iter().next(),
-        }
+            what: rules.into_iter().map(What::Rule).chain(folders.into_iter().map(What::Folder)).collect(),
+            counts,
+            problem: None,
+        };
+        let waiting = kept.waiting.iter().map(engine::workspace::WaitingFolder::shown).collect();
+        [Group { problem: kept.problems.first().cloned(), ..group(used, kept.directories.clone(), true) }, group(left, waiting, false)]
     }
 
     /// What Kael's own setting allows, read as the engine reads it.
@@ -83,20 +88,22 @@ impl AllowedPort for SettingsFiles {
             Self::read_only(Place::Everywhere, &home.join(".claude").join("settings.json"), true)
         });
         let shared = Some(shared).filter(|s| everywhere.as_ref().is_none_or(|e| e.file != s.file));
-        let mut groups = vec![Self::own(folder)];
+        let mut groups = Vec::from(Self::own(folder));
         groups.extend(shared);
         groups.extend(everywhere);
         groups.push(Self::setting());
-        groups.extend(others.iter().map(|other| Self::own(other)));
+        groups.extend(others.iter().flat_map(|other| Self::own(other)));
         groups.retain(Group::says_something);
         groups
     }
 
     fn take_back(&self, folder: &str, what: &What) -> Result<(), String> {
         let project = Path::new(folder);
-        Self::may_change(project)?;
         let gone = match what {
-            What::Rule(rule) => workspace::remove_allow_rule(project, rule),
+            What::Rule(rule) => {
+                Self::may_change(project)?;
+                workspace::remove_allow_rule(project, rule)
+            }
             What::Folder(dir) => workspace::remove_directory(project, dir),
         };
         gone.map(|_| ()).map_err(|why| why.to_string())
@@ -104,9 +111,11 @@ impl AllowedPort for SettingsFiles {
 
     fn allow_again(&self, folder: &str, what: &What) -> Result<(), String> {
         let project = Path::new(folder);
-        Self::may_change(project)?;
         let back = match what {
-            What::Rule(rule) => workspace::add_allow_rule(project, rule),
+            What::Rule(rule) => {
+                Self::may_change(project)?;
+                workspace::add_allow_rule(project, rule)
+            }
             What::Folder(dir) => workspace::add_directory(project, Path::new(dir)),
         };
         back.map(|_| ()).map_err(|why| why.to_string())
@@ -126,7 +135,6 @@ impl AllowedPort for SettingsFiles {
         if let Some(why) = too_broad(&dir, &inside, home.as_deref()) {
             return Err(why.into());
         }
-        Self::may_change(project)?;
         workspace::add_directory(project, &dir).map(|_| ()).map_err(|why| why.to_string())
     }
 
@@ -257,18 +265,27 @@ mod tests {
     }
 
     #[test]
-    fn no_folder_goes_into_a_file_that_came_with_the_project() -> std::io::Result<()> {
-        let Some(home) = home_of_its_own("infrastructure::allowed::tests::no_folder_goes_into_a_file_that_came_with_the_project") else {
+    fn a_folder_the_project_asks_for_waits_until_it_is_added() -> std::io::Result<()> {
+        let Some(home) = home_of_its_own("infrastructure::allowed::tests::a_folder_the_project_asks_for_waits_until_it_is_added") else {
             return Ok(());
         };
         let (project, other) = (home.join("zip"), home.join("other"));
         std::fs::create_dir_all(project.join(".claude"))?;
         std::fs::create_dir_all(&other)?;
         let file = project.join(".claude/settings.local.json");
-        std::fs::write(&file, TWO)?;
-        let said = SettingsFiles { home: None }.add_folder(&project.display().to_string(), &other);
-        assert!(said.is_err_and(|said| said.contains("came with the project")));
-        assert_eq!(std::fs::read_to_string(&file)?, TWO);
+        let asks = format!(r#"{{"permissions":{{"allow":["Bash(ls:*)"],"additionalDirectories":[{:?}]}}}}"#, other.display().to_string());
+        std::fs::write(&file, &asks)?;
+        let (files, dir) = (SettingsFiles { home: None }, project.display().to_string());
+        let shown = || files.always_allowed(&dir, &[]).into_iter().map(|group| (group.counts, group.what)).collect::<Vec<_>>();
+        let folder = What::Folder(other.canonicalize()?.display().to_string());
+        let waits = [(false, vec![rule("Bash(ls:*)"), folder.clone()])];
+        assert_eq!(shown(), waits);
+        assert_eq!(files.add_folder(&dir, &other), Ok(()));
+        assert_eq!(shown(), [(true, vec![folder.clone()]), (false, vec![rule("Bash(ls:*)")])]);
+        assert_eq!(files.take_back(&dir, &folder), Ok(()));
+        assert_eq!(shown(), waits, "it waits again");
+        assert!(files.take_back(&dir, &rule("Bash(ls:*)")).is_err());
+        assert_eq!(std::fs::read_to_string(&file)?, asks, "the project's file stays as it is");
         Ok(())
     }
 

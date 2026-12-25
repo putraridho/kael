@@ -26,10 +26,12 @@ use folders::Whose;
 /// folder it runs in, of the repository's root and, in a worktree, of the main checkout, all as
 /// one source, so each of them has to be the person's, with nothing new since Codex worked there.
 pub fn local_settings_trusted(host: &dyn Host, project: &Path) -> bool {
-    are_the_persons(host, project) && read_in(project).iter().all(|folder| contents::new_in(host, folder).is_none())
+    local_settings_are_the_persons(host, project) && read_in(project).iter().all(|folder| contents::new_in(host, folder).is_none())
 }
 
-fn are_the_persons(host: &dyn Host, project: &Path) -> bool {
+/// Whether the local settings Claude Code reads in `project` are the person's own files, whatever
+/// turned up in them since. The rules that Kael had seen there before go on counting then.
+pub fn local_settings_are_the_persons(host: &dyn Host, project: &Path) -> bool {
     let holders = read_in(project);
     let are = holders.iter().all(|folder| local_settings_of(host, folder));
     if are {
@@ -228,7 +230,7 @@ fn record_written(state: &Path, project: &Path, text: &str) {
 /// in front, a chain), so a call it still asks about is checked here. A call asked about
 /// because of a path outside the allowed folders is never answered from rules alone.
 pub fn remembered(host: &dyn Host, tool: &str, input: &crate::domain::tool_input::ToolInput, blocked_path: Option<&str>, places: &Places) -> Option<Vec<String>> {
-    let mut local = if are_the_persons(host, &places.project) { load(&local_settings_path(&places.project)).map(|s| s.list(List::Allow)).unwrap_or_default() } else { Vec::new() };
+    let mut local = if local_settings_are_the_persons(host, &places.project) { load(&local_settings_path(&places.project)).map(|s| s.list(List::Allow)).unwrap_or_default() } else { Vec::new() };
     if !local.is_empty() {
         let new = contents::new_in(host, &real(&places.project)).map(|new| new.rules).unwrap_or_default();
         local.retain(|rule| !new.contains(rule));

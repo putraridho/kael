@@ -11,6 +11,7 @@ use crate::application::ConnectionsPort;
 use crate::domain::connections::{Connections, Server, ServerState, Skill, Source};
 use crate::infrastructure::engine::provider_name;
 use crate::infrastructure::masked::masked;
+use crate::infrastructure::waiting::left_out;
 
 /// The files of the person whose home folder and Kael folder these are.
 pub struct Connected {
@@ -42,7 +43,7 @@ impl Connected {
             Source::Plugin(_) | Source::Claude if alone => Server { state: ServerState::Off, ..server },
             _ => server,
         });
-        let left_out = brought.kept_out.values().map(|out| format!("{}: {}. {}.", out.without, out.why, out.fix));
+        let left_out = brought.kept_out.values().map(left_out);
         (each_once(found), left_out.collect())
     }
 }

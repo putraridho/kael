@@ -111,8 +111,7 @@ fn about(group: &Group) -> (String, String) {
         Place::Folder(_) => (
             "In this folder's file, and not used".to_owned(),
             match group.what.iter().any(|what| matches!(what, What::Folder(_))) {
-                // What the engine does with a file like that: no rule of it, but each folder.
-                true => format!("The rules here don't count, but the AI may work in the folders: {file} came with the project, or another program changed it. To take one out, edit that file."),
+                true => format!("The AI doesn't get these: {file} came with the project, or another program changed it. To let it use one of the folders, add that folder above. To take one out, edit that file."),
                 false => format!("These don't count: {file} came with the project, or another program changed it. To take one out, edit that file."),
             },
         ),
