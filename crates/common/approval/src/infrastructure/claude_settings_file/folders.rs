@@ -21,7 +21,7 @@ use crate::domain::settings_document::{SettingsError, LOCAL_SETTINGS};
 const KEPT_DIR: &str = "project-folders";
 
 #[derive(Default, Clone, PartialEq)]
-struct Kept {
+pub(super) struct Kept {
     /// Folders the person said yes to, with links resolved.
     given: BTreeSet<String>,
     /// `file<TAB>entry` of files that came with the project, and the same with the folder that the
@@ -31,8 +31,8 @@ struct Kept {
     taken: BTreeSet<String>,
     /// `file<TAB>entry<TAB>place` of the person's own files, with the [`place`] that the entry
     /// means: what Kael saw there before Codex could write to them, and what it wrote itself. Also
-    /// [`CODEX_WORKS_HERE`], once Codex could write here.
-    known: BTreeSet<String>,
+    /// [`CODEX_WORKS_HERE`], once Codex could write here, and what [`super::contents`] knows.
+    pub(super) known: BTreeSet<String>,
 }
 
 const CODEX_WORKS_HERE: &str = "codex";
@@ -100,7 +100,7 @@ pub(super) fn kept_file(host: &dyn Host, project: &Path) -> Option<PathBuf> {
 }
 
 impl Kept {
-    fn read(host: &dyn Host, project: &Path) -> Self {
+    pub(super) fn read(host: &dyn Host, project: &Path) -> Self {
         Self::parse(&kept_file(host, project).and_then(|file| host.read_text(&file).ok()).unwrap_or_default())
     }
 
@@ -112,7 +112,7 @@ impl Kept {
 
     /// Change what is kept for `project`, taking turns with another Kael. Returns it as it is then,
     /// also when it could not be saved.
-    fn change(host: &dyn Host, project: &Path, change: impl Fn(&mut Self)) -> (Self, Result<(), SettingsError>) {
+    pub(super) fn change(host: &dyn Host, project: &Path, change: impl Fn(&mut Self)) -> (Self, Result<(), SettingsError>) {
         let before = Self::read(host, project);
         let mut kept = before.clone();
         change(&mut kept);
@@ -222,7 +222,7 @@ pub fn settle(host: &dyn Host, named: Named<'_>, whose: impl FnOnce() -> Whose, 
 
 /// Whether a command that Codex ran could have written the file: in a folder where it worked, or
 /// one below. Its sandbox keeps `.codex` from it in the folder itself, but not further down.
-fn codex_could_write(host: &dyn Host, there: &Kept, holder: &Path, file: &str) -> bool {
+pub(super) fn codex_could_write(host: &dyn Host, there: &Kept, holder: &Path, file: &str) -> bool {
     let works_here = |kept: &Kept| kept.known.contains(CODEX_WORKS_HERE);
     file == LOCAL_SETTINGS && works_here(there) || real(holder).ancestors().skip(1).any(|above| works_here(&Kept::read(host, above)))
 }

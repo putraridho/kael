@@ -53,7 +53,8 @@ pub(super) async fn print_mode(args: &Args, source: &PromptSource, dir: &Path, c
     let mut repl = Repl::new(engine, console.clone(), std::env::var("HOME").ok(), false);
     repl.enforce_team_limit();
     let servers = repl.project_servers_news("run kael in this folder, then /mcp approve");
-    for notice in servers.into_iter().chain(repl.engine.folder_news("run kael in this folder, then ")) {
+    let at = "run kael in this folder, then ";
+    for notice in servers.into_iter().chain(repl.engine.folder_news(at)).chain(repl.engine.settings_news(at)) {
         console.err(&crate::render::notice(crate::render::Notice::NeedsYou, &notice, console.err_style()));
     }
     if args.resume {

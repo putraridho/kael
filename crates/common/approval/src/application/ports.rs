@@ -5,7 +5,7 @@ use std::path::Path;
 
 use crate::domain::always_plan::Always;
 use crate::domain::grantable::Places;
-use crate::domain::listing::{Listing, WaitingFolder};
+use crate::domain::listing::{Listing, NewSettings, WaitingFolder};
 use crate::domain::settings_document::SettingsError;
 use crate::domain::tool_input::ToolInput;
 
@@ -22,6 +22,8 @@ pub trait RememberedRules: Send + Sync {
     /// provider's turn is given, and those that files of the project ask for besides, which no
     /// turn is given.
     fn folders(&self, project: &Path) -> (Vec<std::path::PathBuf>, Vec<WaitingFolder>);
+    /// What turned up in the person's local settings after Codex worked there, and waits.
+    fn new_settings(&self, project: &Path) -> Vec<NewSettings>;
     /// Claude Code's `plansDirectory` setting, from the files it reads as the person's own.
     fn plans_directory(&self, project: &Path, home: Option<&Path>) -> Option<String>;
 }

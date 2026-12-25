@@ -6,6 +6,7 @@
 use kael_approval::application::extension_hooks::{HookDef, Hooks};
 use kael_approval::application::extension_library::{Entry, Kind, Library};
 use kael_approval::application::extension_market::listing::{Listing, State};
+use kael_approval::domain::listing::NewSettings;
 use kael_approval::domain::visible_text::visible;
 use kael_backend::infrastructure::mcp_project_servers::CodexRules;
 use kael_backend::infrastructure::skills_registry::Skill;
@@ -311,6 +312,23 @@ pub fn codex_rules_text(rules: &[&CodexRules], approved: bool, style: Style, wid
     lines.join("\n")
 }
 
+/// What is new in the person's own Claude settings since Codex worked there, whole: what waits for
+/// a yes, or what `/hooks trust` gave one. Empty without any.
+pub fn new_settings_text(new: &[NewSettings], approved: bool, style: Style, width: usize) -> String {
+    let lk = Look::new(style);
+    let mut lines = Vec::new();
+    for new in new {
+        let file = visible(&new.file.display().to_string());
+        lines.extend(match approved {
+            true => vec![section("your claude settings approved", "", width, &lk), truncate_to_width(&lk.faint(&format!("  from {file}")), width)],
+            false if new.is_broken => needs_you_rows(&new.why(), width, &lk),
+            false => needs_you_rows(&format!("{}. /hooks trust says yes to them, and to this project's hooks and settings. They are:", new.why()), width, &lk),
+        });
+        lines.extend(new.lines.iter().flat_map(|(what, value)| setting_rows(what, value, width, &lk)));
+    }
+    lines.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -482,6 +500,20 @@ mod tests {
             let squashed: String = text.split_whitespace().collect();
             assert!(squashed.contains(&allow.split_whitespace().collect::<String>()) && text.contains("a.rules") && text.contains("# why"), "{text}");
             assert_eq!(text.contains("/hooks trust"), !approved, "{text}");
+        }
+    }
+
+    #[test]
+    fn new_settings_are_shown_whole_with_what_says_yes() {
+        let rule = format!("Bash(cargo run -- {}:*)", "x".repeat(90));
+        let new = NewSettings { holder: "/p".into(), is_broken: false, file: "/p/.claude/settings.local.json".into(), rules: vec![rule.clone()], lines: vec![("permissions.allow".into(), rule.clone())], marks: vec![] };
+        assert_eq!(new_settings_text(&[], false, Style::off(), W), "");
+        for approved in [false, true] {
+            let text = new_settings_text(std::slice::from_ref(&new), approved, Style::off(), W);
+            fits(&text, W);
+            let squashed: String = text.split_whitespace().collect();
+            assert!(squashed.contains(&rule.split_whitespace().collect::<String>()) && text.contains("settings.local.json"), "{text}");
+            assert_eq!(squashed.contains("/hookstrust"), !approved, "{text}");
         }
     }
 

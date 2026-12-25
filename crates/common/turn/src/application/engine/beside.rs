@@ -172,6 +172,7 @@ impl Engine {
             session_dirs: self.session_dirs.clone(),
             next_folders: None,
             folders_told: self.folders_told.clone(),
+            settings_told: self.settings_told.clone(),
             turn_activity: self.turn_activity.clone(),
             turn_started_ms: self.turn_started_ms,
             persist: self.persist.clone(),

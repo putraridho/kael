@@ -77,9 +77,9 @@ impl Repl {
         views::doctor::doctor_text(&doctor::diagnose(&inputs), self.out_style(), self.console.width())
     }
 
-    /// The folders the project asks for that wait for a yes, when that is news.
+    /// The folders and settings that wait for a yes, when that is news.
     pub fn tell_folders(&mut self) {
-        if let Some(notice) = self.engine.folder_news("") {
+        for notice in [self.engine.folder_news(""), self.engine.settings_news("")].into_iter().flatten() {
             self.console.out(&uifmt::notice(Notice::NeedsYou, &notice, self.out_style()));
         }
     }
