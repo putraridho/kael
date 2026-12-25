@@ -51,7 +51,6 @@ tokio = { workspace = true }
 reqwest = { workspace = true }
 axum = { workspace = true }
 serde = { workspace = true }
-# float_roundtrip: a config that Kael changes keeps its other numbers as they are.
 serde_json = { workspace = true }
 anyhow = { workspace = true }
 futures-util = { workspace = true }
