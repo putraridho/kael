@@ -969,8 +969,8 @@ fn security_work_stays_away_from_the_go_plan_and_a_pin_is_told_what_goes_along(w
     p.send("/project note run the audit before a release\r")?;
     wait_prompt(&mut p, 10, "the prompt")?;
     for message in ["explain the parser", "/review", "/compact", "explain the printer"] {
-        turn_on(&mut p, w, message, "args.txt", ANSWER)?;
-        if !claude_env(w)?.0.contains("opencode") {
+        let got = turn_on(&mut p, w, message, "args.txt", ANSWER)?;
+        if !got.is_some_and(|model| kael_catalog::domain::opencode_go::MODELS.iter().any(|m| m.id == model)) {
             fail!("{message}: only Kael's own words are of security, so the pin takes it:\n{}", p.tail());
         }
     }
@@ -1000,14 +1000,12 @@ fn go_turns_carry_only_the_plans_key_and_nothing_shows_without_it(w: &World) -> 
         fail!("the pinned Go model should run, claude got {got:?}:\n{}", p.tail());
     }
     let (url, key) = claude_env(w)?;
-    if url != "https://opencode.ai/inference/go/anthropic" || key != "oc_sk_fake" {
-        fail!("the turn should go to the Go plan with its key only, it went to {url:?} with {key:?}");
+    if !url.starts_with("http://127.0.0.1:") || !key.starts_with("kael-") {
+        fail!("claude should be given Kael's own address and a key for one turn, it got {url:?} with {key:?}");
     }
-    if read(&path_in(&w.pids, "claude-env.txt"))?.contains("sk-ant-mine") {
-        fail!("the shell's own Anthropic key must not go along");
-    }
-    if !read(&path_in(&w.pids, "claude-env.txt"))?.contains("opencode-go-shell") {
-        fail!("what the turn starts should not get the plan's address");
+    let given = read(&path_in(&w.pids, "claude-env.txt"))?;
+    if ["sk-ant-mine", "oc_sk_fake"].iter().any(|key| given.contains(key)) {
+        fail!("neither the shell's own Anthropic key nor the plan's reaches claude");
     }
     p.send("/providers\r")?;
     p.expect("opencode-go", 10, "/providers has a row for the plan")?;
@@ -1019,7 +1017,7 @@ fn go_turns_carry_only_the_plans_key_and_nothing_shows_without_it(w: &World) -> 
     let mut q = Pty::start(w, &[&w.repo], "opencode-go-2", Some(w.env(&[("OPENCODE_API_KEY", None)])), 100, 30)?;
     prompt_ready(&mut q, 15)?;
     let got = turn_on(&mut q, w, "explain the printer", "args.txt", ANSWER)?;
-    if claude_env(w)?.0.contains("opencode") {
+    if got.as_deref().is_some_and(|model| kael_catalog::domain::opencode_go::MODELS.iter().any(|m| m.id == model)) {
         fail!("without the key no turn goes to the plan, claude got {got:?}");
     }
     quit_with_ctrl_d(&mut q)

@@ -44,7 +44,6 @@ fn login_again_hint(provider: &str) -> String {
 
 fn unusable_here_hint(provider: &str) -> String {
     match provider {
-        GO => format!("it {}", kael_providers::domain::login_hints::unusable_here_hint(ProviderId::OpenCodeGo)),
         "codex" => "it only works in folders tracked by git (optional: run `git init` here to allow it)".into(),
         "antigravity" | "gemini" => "it needs a trusted folder (run `agy` here once and trust it)".into(),
         _ => "it refuses to run in this directory".into(),
@@ -675,15 +674,13 @@ mod tests {
     fn opencode_go_failures_have_their_own_words() {
         assert!(kind_text(&ErrorKind::PlanExcluded, GO, "m").inline.contains("no Go plan"));
         assert!(kind_text(&ErrorKind::Network, GO, "m").inline.contains("busy"));
-        let old = kind_text(&ErrorKind::UnusableHere, GO, "m");
-        assert!(old.hint.as_deref().is_some_and(|h| h.contains("claude update") && h.contains("/providers refresh")), "{:?}", old.hint);
     }
 
     #[test]
     fn with_nothing_to_run_opencode_go_is_named_only_to_who_has_a_key() {
         let text = |status, detail: &str| no_route_message("feature", &[], &[AvailRow { detail: detail.into(), ..AvailRow::new(GO, status) }], OFF);
         assert!(!text(ProviderStatus::NoKey, "set OPENCODE_API_KEY").to_lowercase().contains("opencode"));
-        assert!(text(ProviderStatus::NotInstalled, "needs `claude` 2.1.260 or newer").contains("opencode-go: needs `claude` 2.1.260 or newer"));
+        assert!(text(ProviderStatus::NotInstalled, "needs the `claude` CLI on PATH").contains("opencode-go: needs the `claude` CLI on PATH"));
         assert!(text(ProviderStatus::NoPlan, "this OpenCode key has no Go plan").contains("opencode-go: this OpenCode key has no Go plan"));
         assert!(text(ProviderStatus::NoPlan, "").contains("Use a key from the OpenCode workspace that has the Go plan"));
         let refused = text(ProviderStatus::NotLoggedIn, "");

@@ -32,9 +32,6 @@ fn opencode_go_rows_name_claude_and_what_to_do_about_the_key() {
     let refused = &avail_rows(&rt, NOW)[0];
     assert_eq!(refused.status, ProviderStatus::NotLoggedIn);
     assert!(refused.detail.contains("OpenCode refused the key (correct `OPENCODE_API_KEY`"), "{}", refused.detail);
-    rt.blocked.insert(OpenCodeGo, BlockReason::UnusableHere);
-    let old = &avail_rows(&rt, NOW)[0];
-    assert!(old.detail.contains("claude update") && old.detail.contains("/providers refresh"), "{}", old.detail);
 }
 
 #[test]

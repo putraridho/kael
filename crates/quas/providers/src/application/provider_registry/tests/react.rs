@@ -382,16 +382,6 @@ fn a_refused_go_key_says_to_correct_it_not_to_add_it() {
 }
 
 #[test]
-fn a_claude_too_old_for_go_is_tried_again_after_a_refresh_and_never_saved() {
-    let (mut rt, note) = after_go_failure(ErrorKind::UnusableHere, "opencode-go needs `claude` 2.1.260 or newer");
-    assert!(note.contains("claude update") && note.contains("/providers refresh"), "{note}");
-    assert!(!rt.usable(NOW + 1).has_provider(OpenCodeGo));
-    assert!(rt.readiness.entries().is_empty(), "the next start asks `claude` anew");
-    rt.forgive_go();
-    assert!(rt.usable(NOW + 2).has_provider(OpenCodeGo));
-}
-
-#[test]
 fn a_go_limit_ends_when_opencode_says_later_that_nothing_is_used_up() {
     use crate::application::provider_registry::{LateMerge, LateProbes};
     let free = || Availability { plan: Some("go".into()), verified: true, ..availability(OpenCodeGo, State::Ready) };

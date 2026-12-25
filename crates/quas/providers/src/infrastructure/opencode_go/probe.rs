@@ -6,10 +6,10 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use super::{key_mark, models, usage};
-use crate::domain::availability::opencode_go::{decide_opencode_go, Claude, KeyPlan};
+use crate::domain::availability::opencode_go::{decide_opencode_go, KeyPlan};
 use crate::domain::availability::{Availability, State};
 use crate::domain::opencode_go::Usage;
-use crate::infrastructure::probe_host::{installed_for_real, run_capture};
+use crate::infrastructure::probe_host::installed_for_real;
 
 /// What OpenCode last said of the key, in the state folder.
 const FILE_NAME: &str = "opencode-go-key.json";
@@ -31,14 +31,14 @@ enum PlanWire {
 
 /// `bin` is the `claude` that turns run, `address` the plan's, `state` Kael's state folder.
 pub async fn probe(bin: &str, key: Option<String>, address: &str, state: Option<&Path>) -> Availability {
-    let Some(key) = key else { return decide_opencode_go(false, &Claude::Missing, None, false) };
+    let Some(key) = key else { return decide_opencode_go(false, false, None, false) };
     if !installed_for_real(bin) {
-        return decide_opencode_go(true, &Claude::Missing, None, false);
+        return decide_opencode_go(true, false, None, false);
     }
-    let (version, models, usage) = tokio::join!(run_capture(bin, &["--version"]), models::still_offered(address, state), usage::fetch_from(address, &key));
+    let (models, usage) = tokio::join!(models::still_offered(address, state), usage::fetch_from(address, &key));
     let said = plan_in(&usage);
     let plan = or_last_said(said, &key_mark(&key), state);
-    let found = decide_opencode_go(true, &Claude::Printed(version.map(|v| v.text).unwrap_or_default()), plan, said.is_some());
+    let found = decide_opencode_go(true, true, plan, said.is_some());
     Availability { models: models.filter(|_| found.state == State::Ready), ..found }
 }
 
@@ -119,22 +119,6 @@ mod tests {
         let (address, _) = answering(&[("/v1/usage", "200 OK", &used_up)]).await;
         let found = probe(&bin, with_key("oc_sk_x"), &address, Some(&dir)).await;
         assert_eq!((found.state, found.plan.as_deref()), (State::Ready, Some("go, at a limit")));
-    }
-
-    #[tokio::test]
-    async fn an_old_claude_is_not_ready_whatever_the_key_has() {
-        let (dir, bin) = folder("old", "echo '2.1.200 (Claude Code)'");
-        let (address, _) = answering(&[("/v1/usage", "200 OK", PLAN), ("/v1/models", "200 OK", LIST)]).await;
-        assert_eq!(probe(&bin, with_key("oc_sk_x"), &address, Some(&dir)).await.state, State::NotInstalled);
-    }
-
-    #[tokio::test]
-    async fn a_claude_that_fails_is_not_called_old() {
-        let (dir, bin) = folder("broken", "echo 'no space left on device' >&2; exit 1");
-        let (address, _) = answering(&[("/v1/usage", "200 OK", PLAN)]).await;
-        let found = probe(&bin, with_key("oc_sk_x"), &address, Some(&dir)).await;
-        assert_eq!(found.state, State::Unknown);
-        assert!(found.detail.contains("no space left on device") && !found.detail.contains("claude update"), "{}", found.detail);
     }
 
     #[tokio::test]

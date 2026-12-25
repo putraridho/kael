@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use std::process::Stdio;
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt, BufReader};
+use tokio::io::BufReader;
 use tokio::task::JoinHandle;
 
 use super::output_pump::{Ended, Idle, Pump};
@@ -22,13 +22,6 @@ use crate::domain::outcome_judge::{empty_after_denial, judge};
 use crate::domain::turn_error::TurnError;
 use crate::domain::turn_outcome::TurnOutcome;
 use crate::domain::turn_request::TurnRequest;
-
-/// How long a CLI may take to print its version.
-const VERSION_WAIT: Duration = Duration::from_secs(8);
-
-/// How long to read what a program printed that has ended: a wrapper may leave another one
-/// running that holds the output open.
-const LEFT_OPEN_WAIT: Duration = Duration::from_millis(200);
 
 /// After the CLI has answered or died, how long to wait for it to be reaped.
 const REAP_WAIT: Duration = Duration::from_secs(2);
@@ -111,8 +104,9 @@ async fn run_child(
 ) -> Result<TurnOutcome, TurnError> {
     let idle_timeout = crate::longest_silence(idle_timeout, backend.persistent());
     let mut cmd = backend.command(req);
-    if let Some(rule) = backend.version_rule() {
-        rule(&printed_version(&cmd).await?)?;
+    if let Some(why) = backend.refusal() {
+        crate::domain::event::hints(&why.message).iter().for_each(on_event);
+        return Err(why);
     }
     let (mark, since) = (super::left_running::new_mark(), std::time::SystemTime::now());
     cmd.env(super::left_running::MARK_VAR, &mark);
@@ -185,29 +179,6 @@ async fn run_child(
         Err(error) => Err(backend.settle_error(error).await),
         done => done,
     }
-}
-
-
-/// What the program of `turn` prints for `--version` in the turn's folder, where a version manager
-/// may pick another one than elsewhere.
-async fn printed_version(turn: &tokio::process::Command) -> Result<String, TurnError> {
-    let (program, dir) = (turn.as_std().get_program(), turn.as_std().get_current_dir());
-    let mut cmd = tokio::process::Command::new(program);
-    cmd.arg("--version").stdin(Stdio::null()).kill_on_drop(true);
-    if let Some(dir) = dir {
-        cmd.current_dir(dir);
-    }
-    let program = program.to_string_lossy();
-    let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| spawn_failure(&program, dir, &e))?;
-    if tokio::time::timeout(VERSION_WAIT, child.wait()).await.is_err() {
-        return Err(TurnError::new(ErrorKind::Other, format!("`{program} --version` did not end within {}s", VERSION_WAIT.as_secs())));
-    }
-    let (mut out, mut err) = (Vec::new(), Vec::new());
-    if let (Some(mut stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take()) {
-        let read = async { tokio::join!(stdout.read_to_end(&mut out), stderr.read_to_end(&mut err)) };
-        let _ = tokio::time::timeout(LEFT_OPEN_WAIT, read).await;
-    }
-    Ok(format!("{}\n{}", String::from_utf8_lossy(&out), String::from_utf8_lossy(&err)))
 }
 
 /// Why a CLI did not start. A working folder that no longer exists fails the spawn with the

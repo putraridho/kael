@@ -73,7 +73,6 @@ fn go_row(mut row: AvailRow, rt: &Runtime, now_ms: u64) -> AvailRow {
     row.detail = why;
     row.status = match rt.blocked.get(&go) {
         Some(BlockReason::Auth) => ProviderStatus::NotLoggedIn,
-        Some(BlockReason::UnusableHere) => ProviderStatus::NotInstalled,
         _ if row.status == ProviderStatus::Ready => ProviderStatus::Unknown,
         _ => row.status,
     };

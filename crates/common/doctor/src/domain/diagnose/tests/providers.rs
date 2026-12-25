@@ -154,9 +154,9 @@ fn opencode_go_says_what_is_missing_and_warns_only_whose_key_is_meant_for_it() {
     assert_eq!(refused.severity, Severity::Warn);
     assert!(refused.fix.join(" ").contains("correct `OPENCODE_API_KEY`"), "{:?}", refused.fix);
 
-    let old = go(NotInstalled, "needs `claude` 2.1.260 or newer; run `claude update`");
-    assert!(!old.title.contains("not installed") && old.detail.contains("2.1.260"), "{old:?}");
-    assert!(old.fix.join(" ").contains("claude update") && !old.fix.join(" ").contains("OPENCODE_API_KEY"), "the key is there: {:?}", old.fix);
+    let none = go(NotInstalled, "needs the `claude` CLI on PATH (no Claude login needed)");
+    assert!(none.fix.join(" ").contains("quickstart") && !none.fix.join(" ").contains("OPENCODE_API_KEY"), "the key is there: {:?}", none.fix);
+
 }
 
 #[test]

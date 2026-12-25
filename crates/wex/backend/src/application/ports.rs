@@ -18,9 +18,6 @@ use crate::domain::turn_error::TurnError;
 use crate::domain::turn_request::TurnRequest;
 use kael_shared::ProviderId;
 
-/// Whether a CLI that printed this for `--version` may run the turn (see [`Backend::version_rule`]).
-pub type VersionRule = fn(&str) -> Result<(), TurnError>;
-
 /// Why a request is denied when nobody can be asked.
 pub const NO_ONE_TO_ASK: &str = "no one to ask: this session has no terminal to approve tool calls";
 
@@ -209,9 +206,8 @@ pub trait Backend: Send + Sync {
     /// Implementations call [`classify_common`] first and may add their own rules.
     fn classify_error(&self, message: &str) -> ErrorKind;
 
-    /// For a provider whose turns are only safe on some versions of the CLI: what the CLI that is
-    /// about to run printed for `--version`, in the turn's own folder, decides whether it runs.
-    fn version_rule(&self) -> Option<VersionRule> {
+    /// Why the turn that [`Backend::command`] was just asked for must not start, if anything.
+    fn refusal(&self) -> Option<TurnError> {
         None
     }
 

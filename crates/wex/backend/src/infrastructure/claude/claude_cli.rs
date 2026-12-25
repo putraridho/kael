@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use tokio::process::Command;
 
 use crate::{
-    classify, Backend, Decision, ErrorKind, Event, McpAttachment, PermissionRequest, ProviderId, TurnError, TurnRequest, VersionRule,
+    classify, Backend, Decision, ErrorKind, Event, McpAttachment, PermissionRequest, ProviderId, TurnError, TurnRequest,
 };
 
 pub mod builtin_tools;
@@ -31,10 +31,12 @@ mod hidden_tools;
 pub mod mcp_config;
 mod permission_wire;
 mod question_wire;
+mod service;
 mod stream_events;
 mod stream_input;
 pub mod tool_summary;
 
+use super::service_relay::{Door, STOPPED, UNREACHED};
 use permission_wire::{permission_request, withdrawn_request};
 use stream_events::{assistant_events, compaction_note, plan_of, result_event, stream_delta, stream_delta_line, user_events};
 
@@ -77,15 +79,14 @@ pub type Settle = fn(TurnError) -> Pin<Box<dyn Future<Output = TurnError> + Send
 pub struct ClaudeBackend {
     pub bin: String,
     pub provider: ProviderId,
-    /// Extra environment for the child, e.g. `ANTHROPIC_BASE_URL` for DeepSeek.
+    /// The service and key of another provider, as the variables that name them (`ANTHROPIC_BASE_URL`
+    /// and so on; the child gets Kael's relay in their place, see [`service`]), and whatever else
+    /// its child gets.
     pub env: Vec<(String, String)>,
     /// Set for a profile whose API depends on the turn's model; then [`ClaudeBackend::env`]
     /// is not used.
     route: Option<Route>,
-    /// Variables that must not reach the child ([`ClaudeBackend::keeping_out`]).
-    kept_out: &'static [&'static str],
     settle: Option<Settle>,
-    version_rule: Option<VersionRule>,
     pub allowed_tools: Option<String>,
     /// The built-in tools offered to the model (`--tools`), from `CODE_CLAUDE_TOOLS`.
     pub builtin_tools: builtin_tools::BuiltinTools,
@@ -113,6 +114,9 @@ pub struct ClaudeBackend {
     effort: Option<crate::Effort>,
     /// Protocol replies queued while parsing stdout (e.g. errors for unknown `control_request` subtypes).
     outbound: std::sync::Mutex<Vec<String>>,
+    /// The turn's way to the service it runs for (see [`service`]), closed when the turn ends, or
+    /// why the turn must not start.
+    door: std::sync::Mutex<Option<Result<Door, String>>>,
 }
 
 impl ClaudeBackend {
@@ -129,9 +133,7 @@ impl ClaudeBackend {
             provider,
             env,
             route: None,
-            kept_out: &[],
             settle: None,
-            version_rule: None,
             allowed_tools: kael_shared::infrastructure::env_file::lookup("CODE_ALLOWED_TOOLS"),
             builtin_tools: builtin_tools::BuiltinTools::from_setting(kael_shared::infrastructure::env_file::lookup(builtin_tools::SETTING).as_deref()),
             mcp: Vec::new(),
@@ -143,6 +145,7 @@ impl ClaudeBackend {
             show_thinking: false,
             effort: None,
             outbound: std::sync::Mutex::new(Vec::new()),
+            door: std::sync::Mutex::new(None),
         }
     }
 
@@ -151,23 +154,9 @@ impl ClaudeBackend {
         Self { route: Some(route), ..Self::with_profile(provider, Vec::new()) }
     }
 
-    /// Variables the person's shell or Claude Code settings may set that must not reach this
-    /// provider's turns: Claude Code would send some along (a key, headers) and go elsewhere for
-    /// others. The program that prints their Claude key (`apiKeyHelper`) is kept out with them.
-    pub fn keeping_out(mut self, vars: &'static [&'static str]) -> Self {
-        self.kept_out = vars;
-        self
-    }
-
     /// Have `settle` look at each failed turn.
     pub fn settling_errors(mut self, settle: Settle) -> Self {
         self.settle = Some(settle);
-        self
-    }
-
-    /// Run only a `claude` whose version passes `rule`, asked before each turn.
-    pub fn needing_version(mut self, rule: VersionRule) -> Self {
-        self.version_rule = Some(rule);
         self
     }
 
@@ -193,6 +182,16 @@ impl ClaudeBackend {
         self.questions = true;
         self
     }
+}
+
+/// The reason for a turn that the relay ended, for the screen: the turn may go on with another
+/// provider, and that line names only the kind of a failure. A line of the screen holds one line of
+/// it. Older versions show an error as the JSON it came in.
+fn said_by_the_relay(result: &Event) -> Vec<Event> {
+    let Event::Failed { message } = result else { return Vec::new() };
+    let Some(at) = [STOPPED, UNREACHED].iter().find_map(|start| message.find(start)) else { return Vec::new() };
+    let said = message[at..].split('"').next().unwrap_or_default().replace("\\n", "\n");
+    crate::domain::event::hints(&said)
 }
 
 impl Backend for ClaudeBackend {
@@ -316,7 +315,10 @@ impl Backend for ClaudeBackend {
                 ev["tool_name"].as_str().unwrap_or("tool")
             ))],
             Some("system") if ev["subtype"] == "compact_boundary" => vec![compaction_note(&ev)],
-            Some("result") => vec![result_event(&ev)],
+            Some("result") => {
+                let result = result_event(&ev);
+                said_by_the_relay(&result).into_iter().chain([result]).collect()
+            }
             Some("control_request") => match elicitation_wire::request(&ev)
                 .map(Event::ElicitationRequest)
                 .or_else(|| question_wire::request(&ev).map(Event::QuestionRequest))
@@ -346,8 +348,13 @@ impl Backend for ClaudeBackend {
         events
     }
 
-    fn version_rule(&self) -> Option<VersionRule> {
-        self.version_rule
+    fn refusal(&self) -> Option<TurnError> {
+        let door = self.door.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        Some(TurnError::new(ErrorKind::Other, door.as_ref()?.as_ref().err()?))
+    }
+
+    fn cleanup(&self) {
+        *self.door.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
     fn settle_error<'a>(&'a self, error: TurnError) -> Pin<Box<dyn Future<Output = TurnError> + Send + 'a>> {

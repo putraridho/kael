@@ -72,7 +72,7 @@ esac
 echo $$ > "$FAKE_PIDS/cli.pid"
 printf '%s\n' "$@" > "$FAKE_PIDS/args.txt"
 # Where the turn was pointed and with which key (uncensored mode and DeepSeek set these).
-printf '%s\n' "${ANTHROPIC_BASE_URL:-}" "${ANTHROPIC_AUTH_TOKEN:-}" "${ANTHROPIC_API_KEY:-}" "${CLAUDE_CODE_SHELL_PREFIX:-}" > "$FAKE_PIDS/claude-env.txt"
+printf '%s\n' "${ANTHROPIC_BASE_URL:-}" "${ANTHROPIC_AUTH_TOKEN:-}" "${ANTHROPIC_API_KEY:-}" > "$FAKE_PIDS/claude-env.txt"
 printf '%s' "$prompt" > "$FAKE_PIDS/prompt.txt"
 answer="FAKE ANSWER hello"
 used=""

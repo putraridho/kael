@@ -96,7 +96,7 @@ impl Runtime {
 
     /// Why routing leaves `p` out, in words that name the rung; `None` when it may be used.
     /// A pinned provider gets this text as its error. For OpenCode Go its probe says what is missing:
-    /// the key, `claude`, or a newer `claude`.
+    /// the key or `claude`.
     pub fn exclusion(&self, p: ProviderId, now_ms: u64) -> Option<String> {
         if self.switched_off(p) {
             return Some(format!("you turned it off; /providers {p} on turns it back on"));
@@ -187,7 +187,7 @@ impl Runtime {
     /// What a failed attempt says about the ladder: a lasting failure holds the provider (until
     /// a fact changes), a model refusal is remembered for the project, a transient one is the
     /// breaker's business. OpenCode Go is not held: OpenCode is asked about its key at each provider
-    /// check, and `claude` about its version before each turn.
+    /// check.
     pub(super) fn note_readiness_failure(&mut self, p: ProviderId, model: &str, kind: &ErrorKind, now_ms: u64) {
         let Some(class) = classify(kind).filter(|class| p != ProviderId::OpenCodeGo || class.scope == Scope::Model) else { return };
         let (project, key) = self.scope(p);

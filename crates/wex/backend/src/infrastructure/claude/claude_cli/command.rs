@@ -2,9 +2,10 @@
 
 use tokio::process::Command;
 
-use super::{ClaudeBackend, SESSION_NOTE, SESSION_NOTE_ASKING, THINKING_ENV};
+use super::{service, ClaudeBackend, SESSION_NOTE, SESSION_NOTE_ASKING, THINKING_ENV};
 use super::stream_input::sends_image_blocks;
 use crate::infrastructure::mcp_project_servers;
+use crate::infrastructure::select::NOWHERE_URL;
 use crate::{Backend, TurnRequest};
 use kael_approval::domain::mode::Mode;
 
@@ -53,12 +54,21 @@ impl ClaudeBackend {
         let mut cmd = Command::new(&self.bin);
         let (model, env) = self.target(req);
         cmd.args(["-p", "--model", &model, "--output-format", "stream-json", "--verbose"])
-            .current_dir(&req.dir);
-        for var in self.kept_out {
-            cmd.env_remove(var);
+            .current_dir(&req.dir)
+            .env(NO_BACKGROUND_ENV, "1");
+        let sources = setting_sources(kael_approval::infrastructure::claude_settings_file::claude_may_read_local(&kael_shared::infrastructure::system_host::SystemHost, &req.dir), req.trust_project_settings);
+        let door;
+        let mut kept_out = None;
+        if self.provider == crate::ProviderId::Claude {
+            cmd.envs(env.iter().map(|(k, v)| (k, v)));
+            door = service::claude_is_out_of_reach(&|name| std::env::var(name).ok()).map(Err);
+        } else {
+            let own = service::Settings::read(sources, &req.dir);
+            let opened = service::point_at(&mut cmd, &env, &own);
+            kept_out = Some((opened.as_ref().map_or(NOWHERE_URL, |door| &door.address).to_string(), own));
+            door = Some(opened);
         }
-        cmd.env(NO_BACKGROUND_ENV, "1")
-            .envs(env.iter().map(|(k, v)| (k, v)));
+        *self.door.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = door;
         if self.provider == crate::ProviderId::Claude && self.effort.is_some() {
             cmd.env_remove(THINKING_ENV);
         }
@@ -69,7 +79,6 @@ impl ClaudeBackend {
             cmd.args(["--resume", id]);
         }
         let project = mcp_project_servers::for_claude(&req.dir, &req.extra_dirs, req.trust_project_settings);
-        let sources = setting_sources(kael_approval::infrastructure::claude_settings_file::claude_may_read_local(&kael_shared::infrastructure::system_host::SystemHost, &req.dir), req.trust_project_settings);
         cmd.args(["--setting-sources", sources, "--permission-mode", req.mode.claude_flag()]);
         let has_mcp = self.mcp_configs(req.mode).next().is_some();
         if let Some(tools) = self.builtin_tools.arg_for(req.mode, self.questions, has_mcp) {
@@ -79,7 +88,11 @@ impl ClaudeBackend {
             cmd.args(["--effort", effort.name()]);
         }
         let planning = req.mode == Mode::Plan;
-        if let Some(settings) = settings_arg(planning, &project.switched_off, self.show_thinking, self.kept_out) {
+        let mut settings = settings_arg(planning, &project.switched_off, self.show_thinking);
+        if let Some((relay, own)) = &kept_out {
+            settings = Some(service::kept_out(settings, relay, own, &env));
+        }
+        if let Some(settings) = settings {
             cmd.args(["--settings", &settings]);
         }
         if self.asks_host(req.mode) || self.steering || sends_image_blocks(self.provider, req) {
@@ -127,13 +140,8 @@ impl ClaudeBackend {
 /// `-p` asks for the summary in 2.1.339 to 2.1.358 and does not in 2.1.150 to 2.1.337, of which
 /// 2.1.332 to 2.1.337 then leave out Claude's progress notes too. The hidden `--thinking-display`
 /// flag works in all of those, but a `claude` that does not know a flag stops there.
-///
-/// `kept_out` are the variables another provider's turn must not get
-/// ([`ClaudeBackend::keeping_out`]): the person's settings may set them too, or name a program
-/// that prints a key. VERIFIED (2026-12-25, a stand-in for the API): 2.1.150 and 2.1.170 send
-/// both to that provider without this, and nothing of them with it.
-pub(super) fn settings_arg(planning: bool, switched_off: &[String], show_thinking: bool, kept_out: &[&str]) -> Option<String> {
-    if switched_off.is_empty() && !show_thinking && kept_out.is_empty() {
+pub(super) fn settings_arg(planning: bool, switched_off: &[String], show_thinking: bool) -> Option<String> {
+    if switched_off.is_empty() && !show_thinking {
         return planning.then(|| PLAN_SETTINGS.to_string());
     }
     let base = if planning { PLAN_SETTINGS } else { "{}" };
@@ -143,12 +151,6 @@ pub(super) fn settings_arg(planning: bool, switched_off: &[String], show_thinkin
     }
     if show_thinking {
         settings["showThinkingSummaries"] = true.into();
-    }
-    if !kept_out.is_empty() {
-        settings["env"] = kept_out.iter().map(|var| (var.to_string(), serde_json::Value::from(""))).collect();
-        for helper in ["apiKeyHelper", "customHeadersHelper"] {
-            settings[helper] = "".into();
-        }
     }
     Some(settings.to_string())
 }

@@ -19,7 +19,7 @@ For complete reference tables instead of conceptual explanations, see:
    - **Codex (`codex`):** `codex login` (ChatGPT plan; requires a git repository).
    - **Gemini (`agy` / `gemini`):** sign in to Antigravity (`agy`), or `gemini` when `agy` is absent.
    - **Grok (`grok`):** sign in to Grok Build (`grok`), or set `XAI_API_KEY`.
-   - **DeepSeek (`dsh`):** set `DEEPSEEK_API_KEY` in `~/.kael.env` (pay-per-token; falls back to `claude` CLI pointed at DeepSeek's API when `dsh` is absent).
+   - **DeepSeek (`dsh`):** set `DEEPSEEK_API_KEY` in `~/.kael.env` (pay-per-token; without `dsh`, Kael runs it through the `claude` CLI and [keeps your Claude login out](#other-services-through-claude-code)).
    - **OpenCode Go (`claude`):** set `OPENCODE_API_KEY` in `~/.kael.env` (OpenCode's Go plan, a flat price a month; see [OpenCode Go](#opencode-go)).
 2. **Verify your setup:** run `kael doctor` to see which providers are ready and the exact command to fix any gap.
 3. **Start a session:**
@@ -145,7 +145,7 @@ cd your-project && kael-claude
 
 ### OpenCode Go
 
-[OpenCode's Go plan](https://opencode.ai/docs/go/) is a flat price a month for open coding models such as Kimi, MiniMax, Qwen and GLM. Kael runs them in the `claude` CLI (2.1.260 or newer, no Claude login needed), so tools, modes, workers and your own MCP servers work as on Claude.
+[OpenCode's Go plan](https://opencode.ai/docs/go/) is a flat price a month for open coding models such as Kimi, MiniMax, Qwen and GLM. Kael runs them in the `claude` CLI (no Claude login needed), so tools, modes, workers and your own MCP servers work as on Claude.
 
 1. Create an API key in [OpenCode's console](https://opencode.ai/console), in the workspace that has the Go plan. OpenCode's pay-as-you-go keys look the same and don't work here.
 2. Add `OPENCODE_API_KEY=<key>` to `~/.kael.env`.
@@ -155,11 +155,21 @@ cd your-project && kael-claude
 - **Security work:** Kael keeps it from OpenCode Go as far as it can tell from your words and Jev's judgment (for a worker's task, Jev's alone). After such a message, or with such a step in the plan, Kael does not pick OpenCode Go by itself in that conversation (for workers of a turn that is already running, from the next turn on). `/model opencode-go` still uses it, and Kael says once that it gets what was said before. Kael does not read the answers: if one found a hole, your "yes, fix it" can still go there. When that matters, use `/providers opencode-go off`.
 - **Limits:** At the plan's limit for 5 hours, a week or a month, Kael uses other providers until it resets. `/providers refresh` tries it again at once.
 - **"Use balance":** With this OpenCode setting on, OpenCode charges your credit past a limit. It starts on in Go Teams. Kael can't see it, so check it on OpenCode's Go page.
-- **What goes there:** Your message, what was said and done before, the plan's key, and the name that git commits under and Claude Code's id of this machine, as with every provider. Your Claude login and other keys from your shell never go. Kael uses only models that OpenCode lists as neither training on your requests nor keeping them. On Windows, or when you set `CLAUDE_CODE_SHELL_PREFIX` yourself, a program that the model starts takes OpenCode's address for Anthropic's and would send an Anthropic key of its own there; an MCP server's `headersHelper` does so everywhere.
+- **What goes there:** Your message and what was said and done before, with the plan's key. Your logins and other keys [stay here](#other-services-through-claude-code). Kael uses only models that OpenCode lists as neither training on your requests nor keeping them.
 
 ### Uncensored turns
 
 Setting `OATHBREAKER_API_KEY` or `NANOGPT_API_KEY` in `~/.kael.env` enables pay-per-token uncensored hosts via the Anthropic-compatible CLI bridge. Requests you explicitly mark (`uncensored: ...`, `"tulis tanpa sensor"`, `/model uncensored`) or that Jev flags (`≥ 0.7`) as likely to be refused by mainstream filters route only to those hosts. Security work never routes to uncensored hosts, and uncensored turns never spawn planners or workers. Manage hosts with `/providers` and `/settings uncensored`.
+
+### Other services through Claude Code
+
+DeepSeek without `dsh`, OpenCode Go, NanoGPT and Oathbreaker run in the `claude` CLI, which would add a Claude login or key of yours in some setups. So `claude` gets neither the service's address nor its key. It talks to Kael on this computer, and Kael passes on only the request to the model, with the service's own key.
+
+- **What stays here:** any other login, key or header, and your account's ids and email. A request that doesn't have the key of its turn is stopped.
+- **What still goes to the service:** what you, your files and your commands put into the conversation, the git user name that Claude Code tells every model, and extra request fields from your company's Claude Code settings.
+- **Network:** Kael uses the proxy and the extra certificates (`HTTPS_PROXY`, `NO_PROXY`, `NODE_EXTRA_CA_CERTS`) from your shell or your Claude Code settings.
+- **Company gateway:** when your company's settings send Claude Code to an address of its own, these turns don't start.
+- **Claude workers of a DeepSeek or OpenCode Go turn** run on your own Claude plan or key, from the login or settings of Claude Code. A key that only your shell holds isn't passed on to them. If only your shell sends Claude to a gateway or a cloud, no Claude worker starts.
 
 ## Failover and verification
 

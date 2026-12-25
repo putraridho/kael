@@ -62,7 +62,7 @@ fn claude_is_asked_for_its_thinking_only_while_the_person_reads_it() {
     assert!(settings_in(&b, Mode::Plan).unwrap().get("showThinkingSummaries").is_none());
     let mut other = ClaudeBackend { provider: ProviderId::DeepSeek, ..backend() };
     other.set_show_thinking(true);
-    assert_eq!(settings_in(&other, Mode::Edit), None, "another API may refuse the field");
+    assert!(settings_in(&other, Mode::Edit).unwrap().get("showThinkingSummaries").is_none(), "another API may refuse the field");
 }
 
 #[test]
@@ -180,25 +180,25 @@ fn effort_sets_the_thinking_budget_in_the_environment_once_for_providers_without
 
 #[test]
 fn profile_env_reaches_the_command() {
-    let b = ClaudeBackend { env: vec![("ANTHROPIC_BASE_URL".into(), "https://x".into())], provider: ProviderId::DeepSeek, ..backend() };
+    let b = ClaudeBackend { env: vec![("ANTHROPIC_MODEL".into(), "x".into())], provider: ProviderId::DeepSeek, ..backend() };
     let cmd = b.command(&req(None));
     let envs: Vec<_> = cmd.as_std().get_envs().collect();
-    assert!(envs.iter().any(|(k, v)| *k == "ANTHROPIC_BASE_URL" && v.is_some_and(|v| v == "https://x")));
+    assert!(envs.iter().any(|(k, v)| *k == "ANTHROPIC_MODEL" && v.is_some_and(|v| v == "x")));
     assert_eq!(b.provider(), ProviderId::DeepSeek);
 }
 
 #[test]
 fn a_route_picks_the_model_id_and_the_environment_from_the_turns_model() {
     fn route(model: &str) -> (String, Vec<(String, String)>) {
-        (model.trim_start_matches("host/").to_string(), vec![("ANTHROPIC_BASE_URL".into(), format!("https://{model}"))])
+        (model.trim_start_matches("host/").to_string(), vec![("ANTHROPIC_MODEL".into(), format!("route-{model}"))])
     }
-    let b = ClaudeBackend { env: vec![("ANTHROPIC_BASE_URL".into(), "https://profile".into())], ..ClaudeBackend::with_route(ProviderId::Uncensored, route) };
+    let b = ClaudeBackend { env: vec![("ANTHROPIC_MODEL".into(), "profile".into())], ..ClaudeBackend::with_route(ProviderId::Uncensored, route) };
     let mut r = req(None);
     r.model = "host/m-1".into();
     let cmd = b.command(&r);
     assert!(args(&cmd).windows(2).any(|w| w == ["--model", "m-1"]), "{:?}", args(&cmd));
-    let urls: Vec<_> = cmd.as_std().get_envs().filter(|(k, _)| *k == "ANTHROPIC_BASE_URL").map(|(_, v)| v.and_then(|v| v.to_str()).unwrap_or_default().to_string()).collect();
-    assert_eq!(urls, ["https://host/m-1"], "the route's address replaces the profile's");
+    let models: Vec<_> = cmd.as_std().get_envs().filter(|(k, _)| *k == "ANTHROPIC_MODEL").map(|(_, v)| v.and_then(|v| v.to_str()).unwrap_or_default().to_string()).collect();
+    assert_eq!(models, ["route-host/m-1"], "the route's environment replaces the profile's");
     assert_eq!(b.provider(), ProviderId::Uncensored);
 }
 
@@ -222,7 +222,7 @@ fn golden_claude_args() {
 
 #[test]
 fn golden_deepseek_args() {
-    const MASKED: &str = "# masked: the value after --setting-sources (<SOURCES>, from the developer's trust settings)";
+    const MASKED: &str = "# masked: the value after --setting-sources (<SOURCES>, from the developer's trust settings), the address of Kael's relay (<RELAY>)";
     const GOLDEN: &str = golden!("backend/deepseek_args.txt");
     let deepseek = ClaudeBackend {
         provider: ProviderId::DeepSeek,

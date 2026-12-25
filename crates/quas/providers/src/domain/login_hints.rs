@@ -17,7 +17,7 @@ pub fn install_hint(provider: ProviderId) -> &'static str {
         ProviderId::Grok => {
             "Install the Grok CLI: see the vendor's install page (if `grok` is a lazy mise wrapper, running `grok` once installs it)"
         }
-        ProviderId::OpenCodeGo => "OpenCode Go runs through the `claude` CLI: `claude update`, or install it: https://code.claude.com/docs/en/quickstart (no Claude login needed)",
+        ProviderId::OpenCodeGo => "OpenCode Go runs through the `claude` CLI: https://code.claude.com/docs/en/quickstart (no Claude login needed)",
         ProviderId::Oathbreaker | ProviderId::NanoGpt | ProviderId::Uncensored => "Uncensored hosts run the `claude` CLI: https://code.claude.com/docs/en/quickstart (no Claude login needed)",
     }
 }
@@ -76,7 +76,6 @@ pub fn unsupported_hint(provider: ProviderId) -> &'static str {
 /// What the user can do about a provider blocked as unusable here (`BlockReason::UnusableHere`) for `provider`.
 pub fn unusable_here_hint(provider: ProviderId) -> &'static str {
     match provider {
-        ProviderId::OpenCodeGo => "needs a newer `claude` here (run `claude update`; a running Kael then needs `/providers refresh`)",
         ProviderId::Codex => "needs a git repository here (git init, or work in a repo)",
         ProviderId::Gemini => "needs a trusted workspace here (run agy in this directory once to trust it)",
         _ => "refuses to run in this directory",

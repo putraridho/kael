@@ -8,7 +8,7 @@ use kael_catalog::domain::model_table::every_model_of;
 use crate::domain::funding::Funding;
 use crate::domain::login_hints::{login_again, login_target, unsupported_hint, unusable_here_hint};
 
-use crate::domain::availability::opencode_go::{decide_opencode_go, Claude, KeyPlan};
+use crate::domain::availability::opencode_go::{decide_opencode_go, KeyPlan};
 use crate::domain::opencode_go::refused_region;
 use crate::domain::readiness::NO_GO_PLAN_STEP;
 
@@ -18,7 +18,7 @@ impl Runtime {
     /// A turn learned that the key has no Go plan, so `/providers` no longer calls it ready.
     fn lost_go_plan(&mut self) {
         for a in self.avail.iter_mut().filter(|a| a.provider == ProviderId::OpenCodeGo) {
-            *a = decide_opencode_go(true, &Claude::Missing, Some(KeyPlan::NoGo), true);
+            *a = decide_opencode_go(true, true, Some(KeyPlan::NoGo), true);
         }
     }
 
