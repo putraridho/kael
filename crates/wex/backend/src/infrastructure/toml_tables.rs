@@ -51,6 +51,26 @@ pub fn take(text: &str, list: &str, name: &str) -> Result<String, String> {
     checked(kept, &wanted)
 }
 
+/// `text` without `name` in the list `<list> = ["…"]` that stands before the first table.
+pub fn without(text: &str, list: &str, name: &str) -> Result<String, String> {
+    let mut wanted = parsed(text)?;
+    let Some(names) = wanted.get_mut(list).and_then(toml::Value::as_array_mut).filter(|names| names.iter().any(|held| held.as_str() == Some(name))) else {
+        return Ok(text.to_string());
+    };
+    names.retain(|held| held.as_str() != Some(name));
+    let names: Value = names.iter().filter_map(toml::Value::as_str).collect();
+    let by_hand = || format!("take \"{name}\" out of `{list}` by hand");
+    let is_it = |line: &str| line.trim_start().strip_prefix(list).is_some_and(|rest| rest.trim_start().starts_with('='));
+    let start = text.split_inclusive('\n').take_while(|line| !is_it(line)).map(str::len).sum::<usize>();
+    let mut ends = text[start..].split_inclusive('\n').scan(start, |end, line| {
+        *end += line.len();
+        Some(*end)
+    });
+    let end = ends.find(|end| text[start..*end].parse::<toml::Table>().is_ok()).filter(|end| !text[start..*end].contains('#')).ok_or_else(by_hand)?;
+    let line_end = if text[start..end].ends_with("\r\n") { "\r\n" } else { "\n" };
+    checked(format!("{}{list} = {}{line_end}{}", &text[..start], inline(&names), &text[end..]), &wanted).map_err(|_| by_hand())
+}
+
 fn parsed(text: &str) -> Result<toml::Table, String> {
     text.parse().map_err(|_| "it is not valid TOML".to_string())
 }
@@ -131,6 +151,19 @@ mod tests {
         let windows = put("a = 1\r\n", "mcp_servers", "x", &entry(json!({"url": "u"}))).unwrap();
         assert_eq!(windows, "a = 1\r\n\r\n[mcp_servers.x]\r\nurl = \"u\"\r\n");
         assert_eq!(take(&windows, "mcp_servers", "x").unwrap(), "a = 1\r\n\r\n");
+    }
+
+    #[test]
+    fn a_name_goes_out_of_a_list_with_nothing_else_changed() {
+        let of = |text: &str| without(text, "off", "b");
+        assert_eq!(of("# mine\nx = 1\noff = [\"a\", \"b\"]\ny = 2 # keep\n[t]\noff = [\"b\"]\n").unwrap(), "# mine\nx = 1\noff = [\"a\"]\ny = 2 # keep\n[t]\noff = [\"b\"]\n");
+        assert_eq!(of("off = [\n  \"b\",\n  \"c\",\n]\r\n").unwrap(), "off = [\"c\"]\r\n");
+        for same in ["", "off = [\"a\"]", "off = 1\n", "[t]\noff = [\"b\"]\n"] {
+            assert_eq!(of(same).unwrap(), same);
+        }
+        for odd in ["off = [\"b\"] # why\n", "\"off\" = [\"b\"]\n"] {
+            assert!(of(odd).unwrap_err().contains("by hand"), "{odd}");
+        }
     }
 
     #[test]

@@ -141,6 +141,7 @@ fn carry_out(servers: &impl Servers, change: &Change, (keys, decoder): (&RawKeys
 
 fn under_way(change: &Change, asked: bool, width: usize, style: Style) -> String {
     let text = match change {
+        Change::Add(add) if add.providers.len() > 2 => format!("Adding {} to {} providers…", add.name, add.providers.len()),
         Change::Add(add) => format!("Adding {} to {}…", add.name, add.providers.iter().map(|provider| provider.name()).collect::<Vec<_>>().join(" and ")),
         Change::Remove { name, .. } => format!("Deleting {}…", super::clean(name)),
     };

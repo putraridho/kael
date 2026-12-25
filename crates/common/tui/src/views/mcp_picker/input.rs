@@ -78,7 +78,7 @@ impl McpPicker {
                 let gone = self.doomed.iter().filter(|doomed| !doomed.spared);
                 let from: Vec<_> = gone.filter_map(|doomed| self.list[doomed.server].by(doomed.provider).map(|held| (self.list[doomed.server].place, held.clone()))).collect();
                 if let Some(first) = self.doomed.first().filter(|_| !from.is_empty()) {
-                    return Outcome::Change(Change::Remove { name: self.list[first.server].name.clone(), from, and: AndThen::Tell });
+                    return Outcome::Change(Change::Remove { name: self.list[first.server].name.clone(), from, left: self.doomed_servers().flat_map(|server| self.stays(server)).cloned().collect(), and: AndThen::Tell });
                 }
             }
             Key::Char('n' | 'N') | Key::Left | Key::Cancel | Key::Backspace => self.screen = Screen::List,

@@ -44,7 +44,7 @@ pub(super) fn json(text: &str) -> Result<Vec<Named>, String> {
 }
 
 /// `text` without the comments and the last commas that JSON does not have but READMEs do.
-fn strict(text: &str) -> String {
+pub(in crate::infrastructure) fn strict(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     let mut in_text = false;

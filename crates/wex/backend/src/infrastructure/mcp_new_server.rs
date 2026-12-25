@@ -9,6 +9,7 @@ mod name;
 mod pasted;
 mod secrets;
 
+pub(super) use config::strict as without_comments;
 pub use masked::{text_without_keys, without_keys};
 pub(super) use name::suggested as suggested_name;
 pub use pasted::{is_url, named_in, read, typed, Named};

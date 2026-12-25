@@ -5,8 +5,8 @@
 
 use std::path::{Path, PathBuf};
 
-use super::mcp_change::can_add;
-use super::mcp_project_servers::{folders_of_the_repository, real_dir, ProjectFile};
+use super::mcp_change::files::by_hand;
+use super::mcp_project_servers::{folders_of_the_repository, real_dir};
 use super::mcp_server::McpHealth;
 
 mod read;
@@ -33,6 +33,21 @@ impl Provider {
             Self::Codex => "codex",
             Self::Antigravity => "antigravity",
             Self::Grok => "grok",
+        }
+    }
+
+    /// The provider that the person calls `word`: by its name or its command.
+    pub fn named(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|provider| provider.name() == word || provider.command().1 == word)
+    }
+
+    /// The file in a project that it reads servers from. It is shared in git.
+    pub fn project_file(self) -> &'static str {
+        match self {
+            Self::Claude => ".mcp.json",
+            Self::Codex => ".codex/config.toml",
+            Self::Antigravity => ".agents/mcp_config.json",
+            Self::Grok => ".grok/config.toml",
         }
     }
 
@@ -115,11 +130,14 @@ impl Listed {
     }
 
     /// Whether Kael can take `held` out of the file it is in: one of the person's, or the
-    /// project's in `dir` or a folder above it in the same repository.
+    /// project's in `dir` or a folder above it in the same repository, unless it has what Kael
+    /// can't keep.
     pub fn can_remove(&self, held: &Held, dir: &Path) -> bool {
-        let Some(file) = held.file.as_deref().filter(|_| self.place.is_a_file() && can_add(held.provider)) else { return false };
-        let shared = [ProjectFile::Shared, ProjectFile::Codex].into_iter().find(|project| self.place == Place::Project && file.ends_with(project.name()));
-        shared.is_none_or(|project| std::iter::once(dir.to_path_buf()).chain(folders_of_the_repository(dir)).any(|folder| folder.join(project.name()) == file))
+        let Some(file) = held.file.as_deref().filter(|_| self.place.is_a_file()) else { return false };
+        let project = held.provider.project_file();
+        let shared = self.place == Place::Project && file.ends_with(project);
+        let near = || std::iter::once(dir.to_path_buf()).chain(folders_of_the_repository(dir)).any(|folder| folder.join(project) == file);
+        (!shared || near()) && by_hand(held.provider, file, !shared).is_none()
     }
 }
 

@@ -91,8 +91,16 @@ fn home(name: &str, files: &[(&str, &str)]) -> (PathBuf, PathBuf) {
 }
 
 #[test]
+fn antigravitys_file_may_have_comments() {
+    let (home, dir) = home("comments", &[(".gemini/config/mcp_config.json", "{\n  // mine\n  \"mcpServers\": {\"x\": {\"serverUrl\": \"https://x.example/mcp\"},},\n}")]);
+    let read = read_from(&Sources::default(), &ProjectServers::default(), &dir, Some(&home), false);
+    let _ = std::fs::remove_dir_all(&home);
+    assert_eq!((read.servers[0].target(), read.unread.len()), ("https://x.example/mcp", 0));
+}
+
+#[test]
 fn a_file_that_cannot_be_read_is_named_and_stops_nothing() {
-    let (home, dir) = home("odd", &[("claude.json", "{"), ("codex.toml", "a = "), (".gemini/config/mcp_config.json", "[]"), ("project/.agents/mcp_config.json", "{,}"), ("grok/config.toml", "[mcp_servers.a]\n[mcp_servers.a]\n")]);
+    let (home, dir) = home("odd", &[("claude.json", "{"), ("codex.toml", "a = "), (".gemini/config/mcp_config.json", "[]"), ("project/.agents/mcp_config.json", "{"), ("grok/config.toml", "[mcp_servers.a]\n[mcp_servers.a]\n")]);
     std::fs::create_dir_all(dir.join(".grok/config.toml")).unwrap();
     let sources = Sources { claude: home.join("claude.json"), codex: Some(home.join("codex.toml")), grok: Some(home.join("grok/config.toml")), plugins: Vec::new() };
     let read = read_from(&sources, &ProjectServers::default(), &dir, Some(&home), false);

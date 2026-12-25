@@ -15,7 +15,7 @@
 //! ────────────────────────────────────────────────────────────
 //!
 //! USE IN
-//!   ✓ claude   ✓ codex
+//!   ✓ claude   ✓ codex   ✓ antigravity   ✓ grok
 //!
 //! SAVE FOR
 //!   ● all my projects   ○ this project
@@ -34,7 +34,7 @@ mod draw;
 mod tests;
 
 use crossterm::event::{KeyCode, KeyEvent};
-use kael_backend::infrastructure::mcp_change::{can_add, Adding, Refusal, Takers};
+use kael_backend::infrastructure::mcp_change::{Adding, Refusal, Takers};
 use kael_backend::infrastructure::mcp_list::{Place, Provider};
 use kael_backend::infrastructure::mcp_new_server::{self, Example, Named, NewServer};
 use kael_backend::infrastructure::mcp_project_file::{parse_env, valid_name, write_env, McpSpec};
@@ -164,10 +164,12 @@ impl McpAddForm {
         self.place.or(self.pasted.as_ref().and_then(|pasted| pasted.server.place)).unwrap_or(Place::Everywhere)
     }
 
-    /// The providers that Kael can add to, each with why it cannot take this server.
+    /// The installed providers, or all of them when none is, each with why it cannot take this
+    /// server.
     fn choices(&self) -> Vec<(Provider, Option<Refusal>)> {
         let (name, server, place) = (self.name(), self.server().ok(), self.place());
-        Provider::ALL.into_iter().filter(|provider| can_add(*provider)).map(|provider| (provider, self.takers.refused(provider, &name, server.as_ref(), place))).collect()
+        let none = self.takers.installed.is_empty();
+        Provider::ALL.into_iter().filter(|provider| none || self.takers.installed.contains(provider)).map(|provider| (provider, self.takers.refused(provider, &name, server.as_ref(), place))).collect()
     }
 
     /// Fill the fields in from a README's JSON or `mcp add` line. Whether `text` was one.

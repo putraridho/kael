@@ -16,7 +16,12 @@ fn d_asks_and_only_y_deletes() {
     let t = text(&p);
     assert!(t.starts_with("━━ DELETE LUNA? ─") && t.contains("https://luna.example/mcp"), "{t}");
     assert!(t.contains("▸ ✗ claude  goes from ~/.claude.json") && t.contains("  ✗ codex   goes from ~/.codex/config.toml\n            https://other.example/mcp?key=••••"), "{t}");
-    assert!(t.contains("LUNA_KEY goes too, with what it is set to. Kael keeps no copy.") && t.contains("It stays in ~/.grok/config.toml") && t.contains("[y] delete from 2"), "{t}");
+    assert!(t.contains("LUNA_KEY goes too, with what it is set to. Kael keeps no copy.") && t.contains("✗ grok    goes from ~/.grok/config.toml") && t.contains("[y] delete from 3"), "{t}");
+    p.press(Key::Down);
+    p.press(Key::Down);
+    p.press(Key::Char(' '));
+    p.press(Key::Up);
+    p.press(Key::Up);
     for key in [Key::Enter, Key::Right, Key::Char('d')] {
         assert_eq!(p.press(key), Outcome::Continue);
         assert!(text(&p).contains("DELETE LUNA?"), "{key:?}");
@@ -49,6 +54,37 @@ fn d_asks_and_only_y_deletes() {
         p.press(no);
         assert!(text(&p).contains("▸ pw"));
     }
+}
+
+#[test]
+fn a_short_window_shows_where_it_goes_from_and_how_to_answer() {
+    let mut list = servers();
+    list[0].held = [Claude, Codex, Antigravity, Grok].map(|provider| held(provider, &format!("https://{}.example", provider.name()), McpHealth::Unknown)).to_vec();
+    let around = |rows| Around { providers: Provider::ALL.to_vec(), ..around(Some(rows)) };
+    let mut p = McpPicker::new(list, around(12));
+    p.press(Key::Char('d'));
+    let t = text(&p);
+    assert!(["claude", "codex", "antigravity", "grok"].iter().all(|name| t.contains(&format!("✗ {name}"))) && t.contains("[y] delete from 4"), "{t}");
+    p = McpPicker::new(p.list.clone(), around(7));
+    p.press(Key::Char('d'));
+    (0..3).for_each(|_| { p.press(Key::Down); });
+    let t = text(&p);
+    assert!(t.contains("4 of 4") && t.contains("▸ ✗ grok") && !t.contains("✗ claude") && t.contains("[y] delete from 4") && t.lines().count() <= 5, "{t}");
+}
+
+#[test]
+fn a_file_that_kael_can_t_change_is_named() {
+    let dir = std::env::temp_dir().join(format!("kael-by-hand-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("mcp_config.json");
+    std::fs::write(&file, "{} // mine").unwrap();
+    let mut list = servers();
+    list[0].held.push(Held { file: Some(file.clone()), ..held(Antigravity, "x", McpHealth::Unknown) });
+    let mut p = McpPicker::new(list, around(None));
+    p.press(Key::Char('d'));
+    let t = p.render(200, Style::off()).join("\n");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(t.contains(&format!("It stays in {}: take it out there by hand.", file.display())) && t.contains("[y] delete from 2"), "{t}");
 }
 
 #[test]

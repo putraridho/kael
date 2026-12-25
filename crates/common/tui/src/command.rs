@@ -9,6 +9,7 @@ pub mod typo;
 pub mod while_working;
 
 pub use mcp_add::McpAddLine;
+use kael_backend::infrastructure::mcp_list::Provider;
 use typo::closest_command;
 use crate::permissions_command;
 use crate::repl::guard_commands::GuardCmd;
@@ -402,8 +403,11 @@ pub fn parse(line: &str) -> Command {
             }
             (Some("edit"), _) => invalid("Kael can't edit a server yet: delete it and add it again"),
             (Some("remove" | "rm" | "delete"), _) => match server_and_word(&line[head.len()..]) {
-                Some((server, place @ (None | Some("project" | "claude" | "codex" | "all")))) => Command::Mcp(McpCmd::Remove { server, place: place.map(str::to_string) }),
-                _ => invalid("usage: /mcp remove <server> [project | claude | codex | all]"),
+                Some((server, place)) if place.is_none_or(|place| place == "project" || place == "all" || Provider::named(place).is_some()) => {
+                    let place = place.map(|place| Provider::named(place).map_or_else(|| place.to_string(), |provider| provider.name().to_string()));
+                    Command::Mcp(McpCmd::Remove { server, place })
+                }
+                _ => invalid("usage: /mcp remove <server> [project | claude | codex | antigravity | grok | all]"),
             },
             _ => invalid("usage: /mcp [list | login <server> [claude | codex] | add [<name> <url | command…>] | remove <server> | approve [<server>] | reload]"),
         },

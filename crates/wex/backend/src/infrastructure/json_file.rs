@@ -143,6 +143,9 @@ impl<'de> Visitor<'de> for JsonVisitor {
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Json, A::Error> {
         let mut entries = IndexMap::new();
         while let Some((k, v)) = map.next_entry::<String, Json>()? {
+            if entries.contains_key(&k) {
+                return Err(de::Error::custom(format!("{k} is in it twice")));
+            }
             entries.insert(k, v);
         }
         Ok(Json::Object(entries))
@@ -152,8 +155,9 @@ impl<'de> Visitor<'de> for JsonVisitor {
 /// Changes the JSON object in `file` with `edit`, which gets an empty one when the file is missing
 /// or blank. Refuses a file that is not JSON or not an object. Written pretty-printed, as
 /// deep as it was indented and with its line ends, and a final newline.
-pub fn update(file: &Path, edit: impl FnOnce(&mut IndexMap<String, Json>) -> Result<(), String>) -> Result<(), String> {
-    settings_file::update(file, false, |text| {
+/// Only its owner reads a file of the person's `own`.
+pub fn update(file: &Path, own: bool, edit: impl FnOnce(&mut IndexMap<String, Json>) -> Result<(), String>) -> Result<(), String> {
+    settings_file::update(file, own, |text| {
         let mut root = match text.trim() {
             "" => Json::object(),
             text => serde_json::from_str::<Json>(text).map_err(|e| format!("{} is not valid JSON: {e}", file.display()))?,
@@ -187,7 +191,7 @@ mod tests {
     fn a_missing_or_blank_file_is_an_empty_object_and_a_list_is_refused() {
         let dir = std::env::temp_dir().join(format!("jev-json-file-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let put = |name: &str| update(&dir.join(name), |root| root.insert("b".into(), Json::from("x")).map_or(Ok(()), |_| Err("there already".into())));
+        let put = |name: &str| update(&dir.join(name), false, |root| root.insert("b".into(), Json::from("x")).map_or(Ok(()), |_| Err("there already".into())));
         put("sub/none.json").unwrap();
         std::fs::write(dir.join("blank.json"), "  \n").unwrap();
         put("blank.json").unwrap();

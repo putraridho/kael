@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use super::mcp_new_server::without_comments;
 use super::mcp_project_servers::own_text;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -225,9 +226,10 @@ fn claude_plugin_rows(project_dir: &Path, home: &Path) -> Vec<McpRow> {
 }
 
 /// The servers of an `{"mcpServers": {…}}` file as rows of `scope`; nothing when it is missing
-/// or not valid.
+/// or not valid. Antigravity reads its file with comments and last commas.
 fn config_file_rows(path: &Path, scope: McpScope) -> Vec<McpRow> {
     own_text(path)
+        .map(|content| if scope == McpScope::Gemini { without_comments(&content) } else { content })
         .and_then(|content| serde_json::from_str::<McpConfigFile>(&content).ok())
         .map(|cfg| cfg.mcp_servers.into_iter().map(|(name, entry)| entry.row(name, scope)).collect())
         .unwrap_or_default()

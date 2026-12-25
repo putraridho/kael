@@ -90,7 +90,7 @@ not-yet-asserted proof).
 | `/scoreboard` | How each provider did | `scoreboard_counts_answers_per_provider` |
 | `/config` | Effective settings | `config_shows_the_effective_settings_without_the_key_value` |
 | `/providers` | Providers and what was detected | `the_banner_is_one_line_naming_the_ready_providers` |
-| `/mcp` | MCP servers | `mcp_picker_shows_health_opens_a_card_and_logs_in`, `an_mcp_server_is_added_and_deleted_from_the_list`, `a_projects_mcp_server_waits_for_a_yes` |
+| `/mcp` | MCP servers | `mcp_picker_shows_health_opens_a_card_and_logs_in`, `an_mcp_server_is_added_and_deleted_from_the_list`, `an_mcp_server_goes_to_antigravity_and_grok_too`, `a_projects_mcp_server_waits_for_a_yes` |
 | `/tips` | Tips | `help_search_tips_cheat_sheet_and_whatsnew_teach_the_tool` |
 | `/keys` | Key cheat sheet | `help_lists_every_command_and_the_keys` |
 | `/whatsnew` | What changed in this version | `help_search_tips_cheat_sheet_and_whatsnew_teach_the_tool` |
