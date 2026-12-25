@@ -328,12 +328,15 @@ fn settled_in(host: &dyn Host, project: &Path, holder: &Path, whose: impl FnOnce
 /// a folder that turns up in such a file later waits for the person's yes ([`folders::settle`]).
 pub fn before_codex_writes(host: &dyn Host, writable: &[PathBuf]) {
     let home = host.home().map(PathBuf::from);
-    for holder in writable.iter().filter(|folder| folder.is_dir()) {
-        let holder = &real(holder);
-        let entries = load(&local_settings_path(holder)).map(|settings| settings.list(List::Directories)).ok();
-        let path_of = |entry: &str| path_of(entry, holder, home.as_deref());
-        folders::settle(host, folders::Named { project: holder, holder, file: LOCAL_SETTINGS, entries: entries.clone().unwrap_or_default() }, || whose_settings(host, holder), path_of);
-        folders::remember_before_codex(host, holder, entries, path_of);
+    let holders: Vec<PathBuf> = writable.iter().filter(|folder| folder.is_dir()).map(|folder| real(folder)).collect();
+    let named = |holder: &PathBuf| load(&local_settings_path(holder)).map(|settings| settings.list(List::Directories)).ok();
+    let entries: Vec<Option<Vec<String>>> = holders.iter().map(named).collect();
+    for (holder, entries) in holders.iter().zip(&entries) {
+        let named = folders::Named { project: holder, holder, file: LOCAL_SETTINGS, entries: entries.clone().unwrap_or_default() };
+        folders::settle(host, named, || whose_settings(host, holder), |entry| path_of(entry, holder, home.as_deref()));
+    }
+    for (holder, entries) in holders.iter().zip(entries) {
+        folders::remember_before_codex(host, holder, entries, |entry| path_of(entry, holder, home.as_deref()));
     }
 }
 
@@ -377,23 +380,24 @@ pub fn add_directory(project: &Path, dir: &Path) -> Result<bool, SettingsError> 
 }
 
 /// Take an additional directory away, `dir` as the settings have it or as the folder it is. False
-/// when the project does not have it. A file that came with the project stays as it is; one of the
-/// person's loses the entry, also one that waited.
+/// when the project does not have it. Settings that are not the person's stay as they are; theirs
+/// lose the entry, also one that waited. Settings that cannot be read are no reason to keep a yes.
 pub fn remove_directory(project: &Path, dir: &str) -> Result<bool, SettingsError> {
     let home = SystemHost.home();
-    let folder = |entry: &str| resolve_dir(entry, project, home.as_deref().map(Path::new)).map_or_else(|_| PathBuf::from(entry), |folder| real(&folder));
+    let folder = |entry: &str| folders::place(&path_of(entry, project, home.as_deref().map(Path::new)));
     let gone = folder(dir);
-    let mut removed = false;
-    if local_settings_of(&SystemHost, &real(project)) {
+    let from_file = || {
         let named = load(&local_settings_path(project))?.list(List::Directories);
         let entries: Vec<String> = named.into_iter().filter(|entry| entry == dir || folder(entry) == gone).collect();
-        removed = !entries.is_empty() && update(project, |s| entries.iter().filter(|entry| s.remove(List::Directories, entry)).count() > 0)?;
-    }
-    let was_own = removed;
+        Ok(!entries.is_empty() && update(project, |s| entries.iter().filter(|entry| s.remove(List::Directories, entry)).count() > 0)?)
+    };
+    let changed = if local_settings_of(&SystemHost, &real(project)) { from_file() } else { Ok(false) };
+    let was_own = *changed.as_ref().unwrap_or(&false);
+    let mut removed = was_own;
     for folder in [gone.as_path(), Path::new(dir)] {
         removed |= folders::take(&SystemHost, project, folder, was_own)?;
     }
-    Ok(removed)
+    if removed { Ok(true) } else { changed }
 }
 
 /// The folder a `/permissions dir` argument names: `~` and a relative path resolved, and it

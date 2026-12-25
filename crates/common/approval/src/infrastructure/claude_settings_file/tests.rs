@@ -706,6 +706,29 @@ fn a_folder_that_comes_and_goes_stays_the_persons() {
     before_codex_writes(&SystemHost, std::slice::from_ref(&asks.project));
     std::fs::create_dir_all(&asks.first).unwrap();
     assert_eq!((asks.given().len(), asks.waiting()), (3, vec![]));
+    std::fs::remove_dir(&asks.first).unwrap();
+    asks.write(&["../first", asks.first.to_str().unwrap()]);
+    assert_eq!(remove_directory(&asks.project, "../first"), Ok(true), "also while it is away");
+    assert!(load(&local_settings_path(&asks.project)).unwrap().list(List::Directories).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_folder_that_was_away_when_codex_started_stays_the_persons() {
+    let asks = persons_own("folders-codex-away", &["link"]);
+    std::os::unix::fs::symlink(&asks.first, asks.project.join("link")).unwrap();
+    assert_eq!(asks.waiting(), []);
+    std::fs::remove_dir(&asks.first).unwrap();
+    before_codex_writes(&SystemHost, std::slice::from_ref(&asks.project));
+    std::fs::create_dir_all(&asks.first).unwrap();
+    assert_eq!((asks.given().len(), asks.waiting()), (1, vec![]));
+}
+
+#[test]
+fn a_folder_codex_may_write_to_inside_another_keeps_its_own() {
+    let asks = persons_own("folders-codex-nested", &["../first"]);
+    before_codex_writes(&SystemHost, &[asks.project.parent().unwrap().to_path_buf(), asks.project.clone()]);
+    assert_eq!((asks.given().len(), asks.waiting()), (1, vec![]));
 }
 
 #[test]
@@ -728,6 +751,10 @@ fn a_file_that_is_broken_when_codex_starts_keeps_what_was_known() {
     before_codex_writes(&SystemHost, std::slice::from_ref(&asks.project));
     asks.write(&["../first", "../second"]);
     assert_eq!((asks.given().len(), asks.waiting()), (1, vec![Some(asks.second.clone())]));
+    assert!(add_directory(&asks.project, &asks.second).unwrap());
+    std::fs::write(local_settings_path(&asks.project), "{ broken").unwrap();
+    assert_eq!(remove_directory(&asks.project, asks.second.to_str().unwrap()), Ok(true), "a yes can be taken back anyway");
+    assert_eq!(asks.given(), NONE);
 }
 
 #[test]

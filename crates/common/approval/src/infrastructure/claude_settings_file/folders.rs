@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use kael_shared::application::host::Host;
 use kael_shared::infrastructure::project_folders::{in_main_repository, real};
+use kael_shared::infrastructure::settings_file;
 use serde_json::{json, Value};
 
 use crate::domain::listing::WaitingFolder;
@@ -19,7 +20,7 @@ use crate::domain::settings_document::{SettingsError, LOCAL_SETTINGS};
 /// The folder in the state folder with a file for each project.
 const KEPT_DIR: &str = "project-folders";
 
-#[derive(Default)]
+#[derive(Default, Clone, PartialEq)]
 struct Kept {
     /// Folders the person said yes to, with links resolved.
     given: BTreeSet<String>,
@@ -28,7 +29,7 @@ struct Kept {
     brought: BTreeSet<String>,
     /// Folders that had a yes, or were the person's own, and that they took away.
     taken: BTreeSet<String>,
-    /// `file<TAB>entry` of the person's own files, and the same with the [`place`] that the entry
+    /// `file<TAB>entry<TAB>place` of the person's own files, with the [`place`] that the entry
     /// means: what Kael saw there before Codex could write to them, and what it wrote itself. Also
     /// [`CODEX_WORKS_HERE`], once Codex could write here.
     known: BTreeSet<String>,
@@ -42,7 +43,7 @@ fn mark(file: &str, name: &str) -> String {
 }
 
 /// The place `path` is or would be: with links resolved, as far as it exists.
-fn place(path: &Path) -> PathBuf {
+pub(super) fn place(path: &Path) -> PathBuf {
     match (path.canonicalize(), path.parent(), path.file_name()) {
         (Ok(there), ..) => real(&there),
         (Err(_), Some(parent), Some(name)) => place(parent).join(name),
@@ -73,15 +74,24 @@ impl Entry {
     }
 
     /// How [`Kept::known`] has it.
-    fn known(&self, file: &str) -> [String; 2] {
-        [mark(file, &self.entry), mark(file, &self.place.to_string_lossy())]
+    fn known(&self, file: &str) -> String {
+        format!("{}\t{}", mark(file, &self.entry), self.place.to_string_lossy())
+    }
+
+    /// Whether `known` is of this entry, whatever it meant then.
+    fn is_same(&self, known: &str, file: &str) -> bool {
+        known.starts_with(&format!("{}\t", mark(file, &self.entry)))
     }
 
     /// Whether it is as Kael knew it: a folder that is there has to be the one it was.
     fn is_known(&self, kept: &Kept, file: &str) -> bool {
-        let [entry, place] = self.known(file);
-        kept.known.contains(&place) || !self.is_folder && kept.known.contains(&entry)
+        kept.known.iter().any(|known| if self.is_folder { means(known, file, &self.place) } else { self.is_same(known, file) })
     }
+}
+
+/// Whether `known` is of an entry of `file` that means `place`.
+fn means(known: &str, file: &str, place: &Path) -> bool {
+    known.starts_with(&mark(file, "")) && known.ends_with(&format!("\t{}", place.to_string_lossy()))
 }
 
 pub(super) fn kept_file(host: &dyn Host, project: &Path) -> Option<PathBuf> {
@@ -91,35 +101,43 @@ pub(super) fn kept_file(host: &dyn Host, project: &Path) -> Option<PathBuf> {
 
 impl Kept {
     fn read(host: &dyn Host, project: &Path) -> Self {
-        let text = kept_file(host, project).and_then(|file| host.read_text(&file).ok()).unwrap_or_default();
-        let kept: Value = serde_json::from_str(&text).unwrap_or_default();
+        Self::parse(&kept_file(host, project).and_then(|file| host.read_text(&file).ok()).unwrap_or_default())
+    }
+
+    fn parse(text: &str) -> Self {
+        let kept: Value = serde_json::from_str(text).unwrap_or_default();
         let list = |name: &str| kept[name].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect();
         Self { given: list("given"), brought: list("brought"), taken: list("taken"), known: list("known") }
     }
 
-    fn write(&self, host: &dyn Host, project: &Path) -> Result<(), SettingsError> {
-        let file = kept_file(host, project).ok_or_else(|| SettingsError("there is no state folder to keep it in".into()))?;
-        let text = json!({ "project": real(project).to_string_lossy(), "given": self.given, "brought": self.brought, "taken": self.taken, "known": self.known }).to_string();
-        host.write_private(&file, &text).map_err(|e| SettingsError(format!("{}: cannot write it ({e})", file.display())))
-    }
-
-    /// Change what is kept as it is now: another Kael may have changed it a moment ago. Nothing is
-    /// lost for long when it cannot be written, since the files are looked at again on each turn.
-    fn change(host: &dyn Host, project: &Path, change: impl FnOnce(&mut Self)) -> Self {
-        let mut kept = Self::read(host, project);
-        let before = (kept.brought.clone(), kept.known.clone());
+    /// Change what is kept for `project`, taking turns with another Kael. Returns it as it is then,
+    /// also when it could not be saved.
+    fn change(host: &dyn Host, project: &Path, change: impl Fn(&mut Self)) -> (Self, Result<(), SettingsError>) {
+        let before = Self::read(host, project);
+        let mut kept = before.clone();
         change(&mut kept);
-        if before != (kept.brought.clone(), kept.known.clone()) {
-            let _ = kept.write(host, project);
+        if kept == before {
+            return (kept, Ok(()));
         }
-        kept
+        let Some(file) = kept_file(host, project) else { return (kept, Err(SettingsError("there is no state folder to keep it in".into()))) };
+        let saved = settings_file::update(&file, true, |text| {
+            kept = Self::parse(text);
+            change(&mut kept);
+            Ok(json!({ "project": real(project).to_string_lossy(), "given": kept.given, "brought": kept.brought, "taken": kept.taken, "known": kept.known }).to_string())
+        });
+        (kept, saved.map_err(SettingsError))
     }
 
-    /// Have `known` say this of `file`, and as before of any other.
-    fn knows<'a>(&mut self, file: &str, entries: impl Iterator<Item = &'a Entry>) {
-        let of_file = mark(file, "");
-        self.known.retain(|known| !known.starts_with(&of_file));
-        self.known.extend(entries.flat_map(|entry| entry.known(file)));
+    /// Have `known` say this of `file`, and as before of any other. An entry that leads nowhere
+    /// for now keeps the place it had.
+    fn knows(&mut self, file: &str, entries: &[&Entry]) {
+        let missing = |known: &str| entries.iter().any(|entry| !entry.is_folder && entry.is_same(known, file));
+        self.known.retain(|known| !known.starts_with(&mark(file, "")) || missing(known));
+        for entry in entries {
+            if entry.is_folder || !self.known.iter().any(|known| entry.is_same(known, file)) {
+                self.known.insert(entry.known(file));
+            }
+        }
     }
 
     /// Whether `folder` got a yes. One that has become a link to another place is not the folder
@@ -169,7 +187,7 @@ pub fn settle(host: &dyn Host, named: Named<'_>, whose: impl FnOnce() -> Whose, 
     let mut there = Kept::read(host, named.holder);
     if codex_could_write(host, &there, named.holder, file) {
         let new: Vec<String> = entries.iter().filter(|entry| !entry.is_known(&there, file)).flat_map(|entry| entry.brought(file)).collect();
-        there = Kept::change(host, named.holder, |kept| kept.brought.extend(new));
+        there = Kept::change(host, named.holder, |kept| kept.brought.extend(new.iter().cloned())).0;
     }
     let mut waits: Vec<bool> = entries.iter().map(|entry| entry.brought(file).any(|mark| there.brought.contains(&mark))).collect();
     if waits.contains(&false) {
@@ -177,16 +195,16 @@ pub fn settle(host: &dyn Host, named: Named<'_>, whose: impl FnOnce() -> Whose, 
         if whose != Whose::Persons {
             waits.fill(true);
         }
-        let own = entries.iter().zip(&waits).filter(|(_, waits)| !**waits).map(|(entry, _)| entry);
-        match whose {
-            Whose::Persons => drop(Kept::change(host, named.holder, |kept| {
+        let own: Vec<&Entry> = entries.iter().zip(&waits).filter(|(_, waits)| !**waits).map(|(entry, _)| entry).collect();
+        let _ = match whose {
+            Whose::Persons => Kept::change(host, named.holder, |kept| {
                 if !codex_could_write(host, kept, named.holder, file) {
-                    kept.knows(file, own);
+                    kept.knows(file, &own);
                 }
-            })),
-            Whose::Projects => drop(Kept::change(host, named.holder, |kept| kept.brought.extend(entries.iter().flat_map(|entry| entry.brought(file))))),
-            Whose::Unknown => {}
-        }
+            }),
+            Whose::Projects => Kept::change(host, named.holder, |kept| kept.brought.extend(entries.iter().flat_map(|entry| entry.brought(file)))),
+            Whose::Unknown => (there, Ok(())),
+        };
     }
     let (kept, project) = (Kept::read(host, named.project), real(named.project));
     let main = in_main_repository(&project).map(|main| Kept::read(host, &main)).unwrap_or_default();
@@ -215,11 +233,11 @@ fn codex_could_write(host: &dyn Host, there: &Kept, holder: &Path, file: &str) -
 /// what was known.
 pub(super) fn remember_before_codex(host: &dyn Host, holder: &Path, entries: Option<Vec<String>>, path_of: impl Fn(&str) -> PathBuf) {
     let entries = entries.map(|entries| Entry::all(entries, path_of));
-    let is_new = kept_file(host, holder).is_some_and(|file| !file.exists());
-    Kept::change(host, holder, |kept| {
+    let is_new = !Kept::read(host, holder).known.contains(CODEX_WORKS_HERE);
+    let _ = Kept::change(host, holder, |kept| {
         if let Some(entries) = &entries {
-            let brought = kept.brought.clone();
-            kept.knows(LOCAL_SETTINGS, entries.iter().filter(|entry| !entry.brought(LOCAL_SETTINGS).any(|mark| brought.contains(&mark))));
+            let own: Vec<&Entry> = entries.iter().filter(|entry| !entry.brought(LOCAL_SETTINGS).any(|mark| kept.brought.contains(&mark))).collect();
+            kept.knows(LOCAL_SETTINGS, &own);
         }
         kept.known.insert(CODEX_WORKS_HERE.into());
     });
@@ -229,12 +247,12 @@ pub(super) fn remember_before_codex(host: &dyn Host, holder: &Path, entries: Opt
 }
 
 /// Remove the files of projects that no longer exist, such as a worker's folder, unless they have
-/// an answer of the person's or a folder that waits.
+/// an answer of the person's.
 fn forget_gone(host: &dyn Host) {
     let Some(files) = host.state_dir().and_then(|state| std::fs::read_dir(state.join(KEPT_DIR)).ok()) else { return };
     for file in files.flatten().map(|file| file.path()) {
         let kept: Value = host.read_text(&file).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
-        let empty = ["given", "brought", "taken"].iter().all(|name| kept[name].as_array().is_some_and(Vec::is_empty));
+        let empty = ["given", "taken"].iter().all(|name| kept[name].as_array().is_some_and(Vec::is_empty));
         if empty && kept["project"].as_str().is_some_and(|project| !Path::new(project).exists()) {
             let _ = std::fs::remove_file(file);
         }
@@ -244,7 +262,7 @@ fn forget_gone(host: &dyn Host) {
 /// Remember that Kael itself wrote `entries` into the local settings in `project`.
 pub(super) fn wrote(host: &dyn Host, project: &Path, entries: Vec<String>, path_of: impl Fn(&str) -> PathBuf) {
     let entries = Entry::all(entries, path_of);
-    Kept::change(host, project, |kept| kept.known.extend(entries.iter().flat_map(|entry| entry.known(LOCAL_SETTINGS))));
+    let _ = Kept::change(host, project, |kept| kept.known.extend(entries.iter().map(|entry| entry.known(LOCAL_SETTINGS))));
 }
 
 /// Whether the model may use `folder` anyway, as a part of the project: not one below a hidden
@@ -269,29 +287,30 @@ fn name_of(folder: &Path) -> Result<&str, SettingsError> {
 
 /// Keep the yes to `folder`. False when it had one.
 pub(super) fn give(host: &dyn Host, project: &Path, folder: &Path) -> Result<bool, SettingsError> {
-    let mut kept = Kept::read(host, project);
-    let new = kept.given.insert(name_of(folder)?.to_string());
-    if kept.taken.remove(name_of(folder)?) || new {
-        kept.write(host, project)?;
-    }
-    Ok(new)
+    let name = name_of(folder)?;
+    let had_one = Kept::read(host, project).given.contains(name);
+    Kept::change(host, project, |kept| {
+        kept.given.insert(name.into());
+        kept.taken.remove(name);
+    })
+    .1?;
+    Ok(!had_one)
 }
 
 /// Take the yes to `folder` back, in the repository of a worktree too. False when it had none;
 /// `was_own`: it was in the person's own settings.
 pub(super) fn take(host: &dyn Host, project: &Path, folder: &Path, was_own: bool) -> Result<bool, SettingsError> {
-    let main = in_main_repository(&real(project));
-    let known = mark(LOCAL_SETTINGS, name_of(folder)?);
-    Kept::change(host, project, |kept| {
-        kept.known.remove(&known);
-    });
+    let (name, main) = (name_of(folder)?, in_main_repository(&real(project)));
+    let _ = Kept::change(host, project, |kept| kept.known.retain(|known| !means(known, LOCAL_SETTINGS, folder)));
     let mut had_one = false;
     for project in std::iter::once(project).chain(main.as_deref()) {
-        let mut kept = Kept::read(host, project);
-        let had = kept.given.remove(name_of(folder)?);
+        let had = Kept::read(host, project).given.contains(name);
         if had || was_own {
-            kept.taken.insert(name_of(folder)?.to_string());
-            kept.write(host, project)?;
+            Kept::change(host, project, |kept| {
+                kept.given.remove(name);
+                kept.taken.insert(name.into());
+            })
+            .1?;
         }
         had_one |= had;
     }
