@@ -8,7 +8,7 @@ use kael_catalog::domain::model_table as catalog;
 use kael_catalog::domain::model_table::{find, ModelSpec, TaskType};
 use crate::application::guards::TurnFacts;
 use kael_judgment::domain::security::{is_security_sensitive, security_reason};
-use kael_judgment::domain::want::CodeWant;
+use kael_judgment::domain::want::{CodeWant, SECURITY_REASONS};
 use kael_routing::domain::decide as routing;
 use kael_routing::domain::decide::{NoRoute, Pin, PinOrigin, RouteDecision, RouteInput, RoutingState, SignalSource, Signals};
 use kael_routing::domain::prompt_route::named;
@@ -461,6 +461,8 @@ impl Engine {
             },
             None => (rungs().find(|s| open(s)).ok_or(NoRoute::NothingUsable { task: catalog::TaskType::Unclear })?, tier_why),
         };
+        let says = SECURITY_REASONS.iter().any(|r| why.contains(r));
+        let why = if want.security && !says { format!("{why}; {}", SECURITY_REASONS[0]) } else { why };
         let legacy_tier = LADDER_TIERS.iter().position(|t| *t == spec.tier);
         let asked: String = self.asked.clauses().iter().map(|c| format!("; {c}")).collect();
         let reason = format!("{} {} — {why}{ignored}{asked}", spec.provider, spec.id);
