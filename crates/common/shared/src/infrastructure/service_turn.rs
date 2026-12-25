@@ -54,7 +54,11 @@ mod tests {
     #[test]
     fn a_gateway_or_cloud_that_the_shell_names_is_told_from_anthropic() {
         let elsewhere = |name: &'static str, value: &'static str| claude_elsewhere(&move |n: &str| (n == name).then(|| value.to_string()));
-        for (name, value) in [(ADDRESS, "https://gateway.example"), ("CLAUDE_CODE_USE_BEDROCK", "1"), ("CLAUDE_CODE_USE_VERTEX", "true"), (CLAUDE_ELSEWHERE_VAR, "1")] {
+        let clouds = ["ANTHROPIC_AWS", "ANTHROPIC_GOOGLE_CLOUD", "BEDROCK", "FOUNDRY", "GATEWAY", "MANTLE", "VERTEX"];
+        for cloud in clouds {
+            assert!(claude_elsewhere(&|name| (name == format!("CLAUDE_CODE_USE_{cloud}")).then(|| "true".into())), "{cloud}");
+        }
+        for (name, value) in [(ADDRESS, "https://gateway.example"), ("CLAUDE_CODE_USE_BEDROCK", "1"), (CLAUDE_ELSEWHERE_VAR, "1")] {
             assert!(elsewhere(name, value), "{name}");
         }
         for (name, value) in [(ADDRESS, ""), (ADDRESS, "https://api.anthropic.com/"), ("CLAUDE_CODE_USE_BEDROCK", "0"), ("ANTHROPIC_API_KEY", "k")] {

@@ -112,7 +112,7 @@ mod tests {
             let env = |name: &str| command.as_std().get_envs().find(|(k, _)| *k == name).and_then(|(_, v)| Some(v?.to_string_lossy().into_owned()));
             assert!(env("ANTHROPIC_BASE_URL").is_some_and(|address| address.starts_with("http://127.0.0.1:")));
             assert_eq!(env("CLAUDE_AGENT_SDK_CLIENT_APP"), None, "the relay says it");
-            assert!(env("MAX_THINKING_TOKENS").is_some(), "/effort reaches the plan");
+            assert!(command.as_std().get_args().any(|a| a == "low"), "/effort reaches the plan");
             let settings = command.as_std().get_args().skip_while(|a| *a != "--settings").nth(1).expect("--settings").to_string_lossy().into_owned();
             let settings: serde_json::Value = serde_json::from_str(&settings).unwrap();
             for slot in MODEL_SLOTS {

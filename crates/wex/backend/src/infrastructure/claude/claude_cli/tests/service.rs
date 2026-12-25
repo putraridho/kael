@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use super::*;
-use crate::infrastructure::claude::claude_cli::service::{claude_is_out_of_reach, kept_out, point_at, Settings};
+use crate::infrastructure::claude::claude_cli::service::{claude_is_out_of_reach, kept_out, network, point_at, Settings};
 use crate::TurnError;
 
 const SERVICE: &str = "https://service.example/anthropic";
@@ -71,13 +71,13 @@ fn plan_mode_and_what_is_kept_out_share_the_one_settings_value() {
 #[test]
 fn programs_of_the_turn_can_tell_what_points_them_at_the_service() {
     let mut cmd = Command::new("claude");
-    let door = point_at(&mut cmd, &deepseek().env, &Settings::default()).unwrap();
+    let door = point_at(&mut cmd, &deepseek().env, &Settings::default(), &|_| None).unwrap();
     let env = env_of(&cmd);
     let mark = env["KAEL_SERVICE_TURN"].clone().unwrap();
     let mut words = mark.split(' ');
     assert_eq!(words.next(), Some(door.address.as_str()));
     let named: Vec<&str> = words.collect();
-    for name in env.keys().filter(|name| !["KAEL_SERVICE_TURN", "NO_PROXY", "no_proxy"].contains(&name.as_str())) {
+    for name in env.keys().filter(|name| !["KAEL_SERVICE_TURN", "KAEL_CLAUDE_ELSEWHERE", "NO_PROXY", "no_proxy"].contains(&name.as_str())) {
         assert!(named.contains(&name.as_str()), "{name} would stay: {named:?}");
     }
     assert!(!mark.contains(&door.token));
@@ -89,44 +89,117 @@ fn a_proxy_is_not_asked_for_the_relay_and_the_persons_exceptions_stay() {
     for name in ["NO_PROXY", "no_proxy"] {
         assert!(env[name].as_ref().unwrap().split(',').any(|host| host == "127.0.0.1"), "{env:?}");
     }
-    let own = vec![json!({"env": {"NO_PROXY": "first.example"}}), json!({"env": {"NO_PROXY": "corp.example", "PATH": "/x"}}), json!({"env": {"no_proxy": "*"}})];
-    let value = json_of(&kept_out(None, "http://127.0.0.1:1", &Settings { own, company: None }, &[]));
-    assert_eq!((&value["env"]["NO_PROXY"], &value["env"]["no_proxy"]), (&json!("corp.example,127.0.0.1"), &json!("*")));
-    assert!(value["env"].get("PATH").is_none());
-    let none = json_of(&kept_out(None, "http://127.0.0.1:1", &Settings { own: vec![json!({"env": {}}), json!([])], company: None }, &[]));
-    assert!(none["env"].get("NO_PROXY").is_none(), "then the shell's counts");
+    let proxy_settings = |own: Vec<Value>, shell: &'static str| {
+        let lookup = move |name: &str| (name == "NO_PROXY").then(|| shell.to_string());
+        let settings = Settings { own, company: vec![] };
+        let mut cmd = Command::new("claude");
+        point_at(&mut cmd, &deepseek().env, &settings, &lookup).unwrap();
+        let (env, value) = (env_of(&cmd), json_of(&kept_out(None, "http://127.0.0.1:1", &settings, &[], &lookup)));
+        let hosts = env["NO_PROXY"].clone().unwrap();
+        assert!(env["no_proxy"].as_ref() == Some(&hosts) && value["env"]["NO_PROXY"] == hosts && value["env"]["no_proxy"] == hosts, "one value for whatever reads it: {env:?} {value}");
+        hosts
+    };
+    let own = |name: &str, hosts: &str| json!({"env": {name: hosts, "PATH": "/x"}});
+    assert_eq!(proxy_settings(vec![], "corp.example"), "corp.example,127.0.0.1");
+    assert_eq!(proxy_settings(vec![own("NO_PROXY", "first.example"), own("NO_PROXY", "last.example")], "corp.example"), "last.example,127.0.0.1");
+    assert_eq!(proxy_settings(vec![own("no_proxy", "*")], "corp.example"), "*");
+    assert_eq!(proxy_settings(vec![json!([])], "a.example 127.0.0.1"), "a.example 127.0.0.1");
 }
 
 #[test]
-fn the_settings_of_the_turns_sources_are_read_in_their_order() {
+fn the_settings_of_a_turn_are_read_in_their_order() {
     let dir = kael_testkit::temp_folder::Dir::new();
-    dir.write(".claude/settings.json", r#"{"a":1}"#);
-    dir.write(".claude/settings.local.json", r#"{"a":2}"#);
-    let own = |sources| Settings::read(sources, dir.path()).own;
-    assert_eq!(own("project,local"), [json!({"a": 1}), json!({"a": 2})]);
-    assert_eq!(own("local"), [json!({"a": 2})]);
-    dir.write(".claude/settings.local.json", "not json");
-    assert_eq!(own("project,local"), [json!({"a": 1})]);
+    dir.write("repo/.git/HEAD", "");
+    dir.write("repo/.claude/settings.local.json", r#"{"a":"root"}"#);
+    dir.write("repo/sub/.claude/settings.json", r#"{"a":"project"}"#);
+    dir.write("repo/sub/.claude/settings.local.json", r#"{"a":"local"}"#);
+    dir.write("managed.json", r#"{"a":"company"}"#);
+    dir.write("managed.d/20.json", r#"{"a":"20"}"#);
+    dir.write("managed.d/10.json", r#"{"a":"10"}"#);
+    dir.write("managed.d/.hidden.json", r#"{"a":"no"}"#);
+    dir.write("managed.d/notes.txt", r#"{"a":"no"}"#);
+    let read = |sources| Settings::read(sources, &dir.path().join("repo/sub"), &dir.path().join("managed.json"));
+    let names = |files: Vec<Value>| files.iter().map(|file| file["a"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(names(read("project,local").own), ["project", "root", "local"]);
+    assert_eq!(names(read("project").company), ["company", "10", "20"]);
+    dir.write("repo/sub/.claude/settings.local.json", "not json");
+    assert_eq!(names(read("local").own), ["root"]);
 }
 
-/// Claude Code goes by it whatever else it is told.
+/// Claude Code goes by a company's settings whatever else it is told.
 #[test]
-fn a_company_that_sends_claude_code_elsewhere_keeps_the_turn_from_starting() {
-    let company = |address: &str| Settings { own: vec![], company: Some(json!({"env": {"ANTHROPIC_BASE_URL": address}})) };
-    let mut cmd = Command::new("claude");
-    let why = point_at(&mut cmd, &deepseek().env, &company("https://gateway.example")).err().unwrap();
-    assert!(why.starts_with("Your company's settings") && why.contains("did not start"), "{why}");
-    let env = env_of(&cmd);
-    assert_eq!(env["ANTHROPIC_BASE_URL"].as_deref(), Some("http://127.0.0.1:9"), "nowhere, should it start after all");
-    assert_eq!(env["ANTHROPIC_API_KEY"].as_deref(), Some("no-key"));
-    assert!(point_at(&mut cmd, &deepseek().env, &company("")).is_ok());
+fn settings_that_lead_past_the_relay_keep_the_turn_from_starting() {
+    let proxy = |hosts: &str| json!({"env": {"HTTPS_PROXY": "http://proxy.example:1", "no_proxy": hosts}});
+    let open = |own: Value, company: Value| {
+        let mut cmd = Command::new("claude");
+        let door = point_at(&mut cmd, &deepseek().env, &Settings { own: vec![own], company: vec![company] }, &|_| None);
+        (door.err().unwrap_or_default(), env_of(&cmd))
+    };
+    for (own, company, why) in [
+        (json!({}), json!({"env": {"ANTHROPIC_BASE_URL": "https://gateway.example"}}), "decide where"),
+        (json!({}), json!({"env": {"ANTHROPIC_BASE_URL": "https://api.anthropic.com"}}), "decide where"),
+        (json!({}), json!({"env": {"ANTHROPIC_BASE_URL": ""}}), "decide where"),
+        (json!({}), json!({"env": {"CLAUDE_CODE_USE_BEDROCK": 1}}), "decide where"),
+        (json!({}), proxy("corp.example"), "127.0.0.1 in no_proxy"),
+        (json!({"env": {"ANTHROPIC_API_KEY": ""}}), json!({"env": {"ANTHROPIC_AUTH_TOKEN": "t"}}), "both"),
+    ] {
+        let (said, env) = open(own, company);
+        assert!(said.contains(why) && said.contains("did not start") && said.lines().count() == 2, "{why}: {said}");
+        assert_eq!(env["ANTHROPIC_BASE_URL"].as_deref(), Some("http://127.0.0.1:9"), "nowhere, should it start after all");
+        assert_eq!(env["ANTHROPIC_API_KEY"].as_deref(), Some("no-key"));
+    }
+    for (own, company) in [
+        (json!({"env": {"ANTHROPIC_BASE_URL": "https://gateway.example", "ANTHROPIC_AUTH_TOKEN": "t"}}), json!({})),
+        #[cfg(not(windows))]
+        (json!({}), json!({"env": {"HTTPS_PROXY": "http://proxy.example:1", "NO_PROXY": "corp.example"}})),
+        (proxy("corp.example"), json!({})),
+        (json!({}), proxy("corp.example, 127.0.0.1")),
+        (json!({}), json!({"env": {"no_proxy": "corp.example"}})),
+    ] {
+        assert_eq!(open(own, company).0, "");
+    }
 }
 
+/// A worker would go to Anthropic, or show the saved Claude login to the gateway.
 #[test]
-fn a_claude_worker_does_not_go_to_anthropic_in_place_of_a_gateway_of_the_shell() {
+fn what_only_the_shell_holds_for_claude_keeps_a_worker_from_starting() {
+    const GATEWAY: (&str, &str) = ("ANTHROPIC_BASE_URL", "https://gateway.example");
+    const KEY: (&str, &str) = ("ANTHROPIC_AUTH_TOKEN", "k");
+    let told = |own: Value, held: &'static [(&'static str, &'static str)]| {
+        let mut cmd = Command::new("claude");
+        let shell = move |name: &str| held.iter().find(|(n, _)| *n == name).map(|(_, v)| v.to_string());
+        point_at(&mut cmd, &deepseek().env, &Settings { own: vec![own], company: vec![] }, &shell).unwrap();
+        env_of(&cmd)["KAEL_CLAUDE_ELSEWHERE"].is_some()
+    };
+    let gateway = json!({"env": {"ANTHROPIC_BASE_URL": GATEWAY.1}});
+    assert!(told(json!({}), &[GATEWAY]));
+    assert!(told(gateway.clone(), &[GATEWAY, KEY]) && told(gateway.clone(), &[KEY]) && told(gateway.clone(), &[("ANTHROPIC_CUSTOM_HEADERS", "x: k")]), "the key is only in the shell");
+    assert!(!told(json!({}), &[KEY]) && !told(json!({}), &[]), "Claude is at Anthropic");
+    assert!(!told(gateway.clone(), &[]), "as in any other Claude turn");
+    assert!(!told(json!({"env": {"ANTHROPIC_BASE_URL": GATEWAY.1, "ANTHROPIC_API_KEY": "k"}}), &[GATEWAY, KEY]));
+    assert!(!told(json!({"env": {"ANTHROPIC_BASE_URL": GATEWAY.1}, "apiKeyHelper": "run"}), &[KEY]));
+    assert!(!told(json!({"env": {"CLAUDE_CODE_USE_BEDROCK": "1"}}), &[KEY]));
+    assert!(!told(json!({"env": {"ANTHROPIC_BASE_URL": "https://api.anthropic.com"}}), &[GATEWAY]), "the settings count more");
     let lookup = |set: bool| move |name: &str| (set && name == "KAEL_CLAUDE_ELSEWHERE").then(|| "1".to_string());
     assert!(claude_is_out_of_reach(&lookup(true)).unwrap().contains("Claude Code's settings"));
     assert_eq!(claude_is_out_of_reach(&lookup(false)), None);
+}
+
+#[test]
+fn the_relay_leaves_this_machine_as_claude_code_would() {
+    let of = |own: Value, shell: &'static [(&'static str, &'static str)]| {
+        network(&Settings { own: vec![own], company: vec![] }, &|name| shell.iter().find(|(n, _)| *n == name).map(|(_, v)| v.to_string()))
+    };
+    let both = Settings { own: vec![json!({"env": {"HTTPS_PROXY": "own"}})], company: vec![json!({"env": {"HTTPS_PROXY": "company"}})] };
+    assert_eq!(network(&both, &|_| None).proxy.as_deref(), Some("company"));
+    let proxy = |own: Value, shell| of(own, shell).proxy.unwrap_or_default();
+    assert_eq!(proxy(json!({}), &[("HTTP_PROXY", "http"), ("HTTPS_PROXY", "https"), ("ALL_PROXY", "all")]), "https");
+    assert_eq!(proxy(json!({"env": {"HTTPS_PROXY": "settings"}}), &[("HTTPS_PROXY", "shell")]), "settings");
+    assert_eq!(proxy(json!({"env": {"HTTPS_PROXY": ""}}), &[("HTTPS_PROXY", "shell"), ("HTTP_PROXY", "http")]), "http", "switched off in the settings");
+    assert_eq!(proxy(json!({}), &[("ALL_PROXY", "http://all")]), "http://all");
+    assert_eq!(proxy(json!({}), &[("ALL_PROXY", "socks5://all")]), "", "which Claude Code passes over");
+    let all = of(json!({"env": {"NODE_EXTRA_CA_CERTS": "/ca.pem"}}), &[("NO_PROXY", "a.example")]);
+    assert_eq!((all.not_by_proxy.as_str(), all.extra_certificates.as_deref()), ("a.example", Some(std::path::Path::new("/ca.pem"))));
 }
 
 /// Every provider but Claude is another service.

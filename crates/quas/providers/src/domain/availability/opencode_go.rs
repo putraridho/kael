@@ -29,8 +29,8 @@ pub fn says_free(answer: &Availability) -> bool {
     answer.provider == ProviderId::OpenCodeGo && answer.verified && answer.plan.as_deref() == Some(FREE)
 }
 
-/// `installed` says whether there is a `claude`. `plan` is `None` when OpenCode never said: then a turn finds out. The answer counts as verified
-/// when OpenCode said it just `now`, and not some time ago.
+/// `installed` says whether there is a `claude`. `plan` is `None` when OpenCode never said: then a
+/// turn finds out. The answer counts as verified when OpenCode said it just `now`, not some time ago.
 pub fn decide_opencode_go(key_set: bool, installed: bool, plan: Option<KeyPlan>, now: bool) -> Availability {
     Availability { verified: now && plan.is_some(), ..decided(key_set, installed, plan) }
 }

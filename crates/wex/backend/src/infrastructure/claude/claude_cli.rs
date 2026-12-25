@@ -109,8 +109,7 @@ pub struct ClaudeBackend {
     streaming: bool,
     /// Ask for a summary of the model's thinking (see [`command::settings_arg`]).
     show_thinking: bool,
-    /// The effort of later turns. Claude itself takes it as `--effort`; the other providers
-    /// that run through this CLI get a thinking budget in the environment instead.
+    /// The effort of later turns (see [`Backend::set_effort`]).
     effort: Option<crate::Effort>,
     /// Protocol replies queued while parsing stdout (e.g. errors for unknown `control_request` subtypes).
     outbound: std::sync::Mutex<Vec<String>>,
@@ -281,8 +280,9 @@ impl Backend for ClaudeBackend {
         self.mcp.push(mcp.clone());
     }
 
-    /// Claude Code takes `--effort <level>` (checked against its `--help`); the providers that
-    /// borrow its CLI have no such level and read `MAX_THINKING_TOKENS` instead.
+    /// Claude Code takes `--effort <level>` (checked against its `--help`), and so does OpenCode Go;
+    /// the other providers that borrow its CLI have no such level. All of them get
+    /// `MAX_THINKING_TOKENS`: newer versions of the CLI no longer read it for a model they don't know.
     fn set_effort(&mut self, effort: crate::Effort) {
         self.effort = Some(effort);
         self.env.retain(|(k, _)| k != THINKING_ENV);

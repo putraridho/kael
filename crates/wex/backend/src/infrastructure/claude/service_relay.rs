@@ -23,6 +23,10 @@ use super::service_request::without_the_person;
 /// The headers of a request that a service gets as they are, beside its key and [`program`].
 const PASSED_ON: [&str; 5] = ["accept", "accept-encoding", "anthropic-beta", "anthropic-version", "content-type"];
 
+/// Which conversation of the CLI's a request belongs to: a random id of that conversation alone.
+/// OpenCode requires one on Go, to keep a conversation where its prompt cache is, and knows this header.
+const CONVERSATION: &str = "x-claude-code-session-id";
+
 /// The headers of an answer that belong to one connection only.
 const OF_THE_CONNECTION: [&str; 5] = ["connection", "keep-alive", "transfer-encoding", "upgrade", "set-cookie"];
 
@@ -54,20 +58,45 @@ pub(super) struct Network {
 }
 
 impl Network {
+    fn extra_pem(&self) -> Vec<u8> {
+        self.extra_certificates.as_ref().and_then(|file| std::fs::read(file).ok()).unwrap_or_default()
+    }
+
     /// A client that takes this way and no other, and follows no redirect, which would take the
-    /// key to an address nobody chose. Like Claude Code, it goes on without a file of certificates
-    /// that cannot be read.
-    fn client(&self) -> reqwest::Result<reqwest::Client> {
+    /// key to an address nobody chose. Like Claude Code, it goes on without certificates that
+    /// cannot be read.
+    fn client(&self, pem: &[u8]) -> reqwest::Result<reqwest::Client> {
+        let extra = certificates(pem);
+        self.client_that_trusts(extra.clone()).or_else(|_| {
+            let usable = |one: &reqwest::Certificate| self.client_that_trusts(vec![one.clone()]).is_ok();
+            self.client_that_trusts(extra.into_iter().filter(usable).collect())
+        })
+    }
+
+    fn client_that_trusts(&self, extra: Vec<reqwest::Certificate>) -> reqwest::Result<reqwest::Client> {
         let mut client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).connect_timeout(CONNECT_WITHIN).pool_idle_timeout(IDLE_CONNECTION);
         if let Some(proxy) = &self.proxy {
-            client = client.proxy(reqwest::Proxy::all(proxy)?.no_proxy(reqwest::NoProxy::from_string(&self.not_by_proxy)));
+            client = client.proxy(reqwest::Proxy::all(proxy)?.no_proxy(reqwest::NoProxy::from_string(&without_ports(&self.not_by_proxy))));
         }
-        let more = self.extra_certificates.as_ref().and_then(|file| std::fs::read(file).ok());
-        if let Some(certificates) = more.and_then(|pem| reqwest::Certificate::from_pem_bundle(&pem).ok()) {
-            client = client.tls_certs_merge(certificates);
-        }
-        client.build()
+        client.tls_certs_merge(extra).build()
     }
+}
+
+/// `hosts` of a `NO_PROXY` in the forms that reqwest knows: no port (a service is always on 443), and
+/// a domain with a dot in front for the hosts below it, not a star.
+fn without_ports(hosts: &str) -> String {
+    let form = |host: &str| {
+        let host = host.strip_suffix(":443").unwrap_or(host);
+        host.strip_prefix("*.").map_or(host.to_string(), |domain| format!(".{domain}"))
+    };
+    hosts.split([',', ' ', '\t']).map(form).filter(|host| !host.is_empty()).collect::<Vec<_>>().join(",")
+}
+
+/// The certificates in `pem`, each read by itself: one that is damaged costs only itself.
+fn certificates(pem: &[u8]) -> Vec<reqwest::Certificate> {
+    let pem = String::from_utf8_lossy(pem);
+    let each = pem.split_inclusive("-----END CERTIFICATE-----").filter(|one| one.contains("-----BEGIN CERTIFICATE-----"));
+    each.filter_map(|one| reqwest::Certificate::from_pem(one.as_bytes()).ok()).collect()
 }
 
 type Services = Arc<Mutex<HashMap<String, (Service, reqwest::Client)>>>;
@@ -95,13 +124,14 @@ impl Drop for Door {
 /// An error says why there is none, in words for the person.
 pub(super) fn open(service: Service, network: Network) -> Result<Door, String> {
     static RELAY: Mutex<Option<(String, Services)>> = Mutex::new(None);
-    static LAST_CLIENT: Mutex<Option<(Network, reqwest::Client)>> = Mutex::new(None);
+    static LAST_CLIENT: Mutex<Option<(Network, Vec<u8>, reqwest::Client)>> = Mutex::new(None);
+    let pem = network.extra_pem();
     let mut last = LAST_CLIENT.lock().unwrap_or_else(PoisonError::into_inner);
     let client = match &*last {
-        Some((of, client)) if *of == network => client.clone(),
-        _ => network.client().map_err(|e| format!("Kael cannot connect with this computer's proxy or certificate settings: {}", causes(&e)))?,
+        Some((of, with, client)) if *of == network && *with == pem => client.clone(),
+        _ => network.client(&pem).map_err(|e| format!("Kael cannot connect with this computer's proxy or certificate settings: {}", causes(&e)))?,
     };
-    *last = Some((network, client.clone()));
+    *last = Some((network, pem, client.clone()));
     drop(last);
     let mut relay = RELAY.lock().unwrap_or_else(PoisonError::into_inner);
     if relay.is_none() {
@@ -185,9 +215,11 @@ async fn relay(State(services): State<Services>, request: Request) -> Response {
             up = up.header(name, value);
         }
     }
-    if let Some(program) = parts.headers.get(header::USER_AGENT).and_then(|value| value.to_str().ok()).and_then(|asks| program(asks, service.app.as_deref())) {
-        up = up.header(header::USER_AGENT, program);
+    if let Some(conversation) = parts.headers.get(CONVERSATION).filter(|_| service.app.is_some()) {
+        up = up.header(CONVERSATION, conversation);
     }
+    let user_agent = parts.headers.get(header::USER_AGENT).and_then(|value| value.to_str().ok()).unwrap_or_default();
+    up = up.header(header::USER_AGENT, program(user_agent, service.app.as_deref()));
     match up.bearer_auth(&service.key).header("x-api-key", &service.key).body(body).send().await {
         Ok(answer) if answer.status().is_redirection() => refused(StatusCode::BAD_REQUEST, &format!("{UNREACHED}it named another address")),
         Ok(answer) => passed_back(answer),
@@ -199,18 +231,21 @@ async fn relay(State(services): State<Services>, request: Request) -> Response {
     }
 }
 
-/// Which program asks, from its `user-agent`: the name and version. What Claude Code adds in
-/// brackets can name an app of the person's or their company's. `app` is Kael's own name.
-fn program(user_agent: &str, app: Option<&str>) -> Option<String> {
-    let name = user_agent.split_whitespace().next()?;
+/// The `user-agent` for a request that came with `user_agent`: Claude Code's version and no more. It
+/// can name an app of the person's or their company's too. `app` is Kael's own name.
+fn program(user_agent: &str, app: Option<&str>) -> String {
+    let version = user_agent.strip_prefix("claude-cli/").unwrap_or_default();
     let app = app.map(|app| format!(", client-app/{app}")).unwrap_or_default();
-    Some(if name.starts_with("claude-cli/") { format!("{name} (external, sdk-cli{app})") } else { name.to_string() })
+    match version.split(|c: char| !c.is_ascii_digit() && c != '.').next() {
+        Some(version) if !version.is_empty() => format!("claude-cli/{version} (external, sdk-cli{app})"),
+        _ => "kael".to_string(),
+    }
 }
 
 /// Whether a connection that failed for the reason `why` would fail again: Claude Code tries a 502
 /// for minutes.
 fn lasts(why: &str) -> bool {
-    ["certificate", "unsupported scheme"].iter().any(|sign| why.contains(sign))
+    ["certificate", "unsupported scheme", "proxy auth"].iter().any(|sign| why.contains(sign))
 }
 
 /// The service's answer as it comes in.
