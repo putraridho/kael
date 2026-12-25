@@ -12,7 +12,7 @@ use kael_shared::infrastructure::project_folders::in_main_repository;
 use kael_shared::infrastructure::system_host::SystemHost;
 use serde_json::Value;
 
-use super::market::{Entry, Markets};
+use super::market::{as_installed, Entry, Markets, Told};
 use super::parts::{self, Manifest};
 use super::{Files, Held, Hook, Listed, Pack, Parts, State};
 use crate::infrastructure::mcp_change::files::{own_file, same_file};
@@ -25,7 +25,11 @@ mod grok;
 const GONE: &str = "its files are missing: install it again";
 const NOT_HERE: &str = "this project turns it on, but you haven't installed it";
 const TRUST: &str = "this project's settings turn it on: /hooks shows them, and /hooks trust lets them count";
-const IN_SKILLS: &str = "this project brings it: Claude Code loads it once you trust the folder there, and Kael's own turns go without it";
+const IN_SKILLS: &str = "this project brings it: Claude Code loads it in a folder that you trust there, and Kael's own turns go without it";
+const NO_MARKET: &str = "Claude Code doesn't know the marketplace that it came from, so it loads nothing of it";
+const NOT_LISTED: &str = "its marketplace no longer has it, so Claude Code loads nothing of it";
+const NO_MARKETS: &str = "your organization allows no plugin marketplace in Claude Code";
+const SOME_MARKETS: &str = "Your organization limits which plugin marketplaces Claude Code takes. Kael doesn't check that, so a plugin that is installed may be off there";
 const TAKEN: &str = "Claude Code has another plugin on with the same name, and takes that one";
 /// The most plugins of one folder that are looked at.
 const MOST: usize = 200;
@@ -103,6 +107,16 @@ impl Sources {
 }
 
 impl Sources {
+    /// The files of [`Self::claude_managed`], those of its folder after the main one.
+    /// <https://code.claude.com/docs/en/settings.md>
+    fn managed_by_claude(&self) -> Vec<PathBuf> {
+        let Some(main) = &self.claude_managed else { return Vec::new() };
+        let folder = main.with_extension("d");
+        let mut more: Vec<PathBuf> = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|file| file.extension().is_some_and(|ext| ext == "json") && !file_name(file).starts_with('.')).collect();
+        more.sort();
+        std::iter::once(main.clone()).chain(more).collect()
+    }
+
     fn plugins_of_claude(&self) -> Option<PathBuf> {
         self.claude_plugins.clone().or_else(|| Some(self.claude.as_ref()?.join("plugins")))
     }
@@ -114,6 +128,8 @@ struct Reading<'a> {
     read: Read,
     end: Instant,
     markets: Markets,
+    /// The marketplaces that settings of Claude Code's name: it gets one that it doesn't know yet.
+    named_markets: Vec<String>,
 }
 
 /// Every plugin of the person and of the project.
@@ -123,7 +139,7 @@ pub fn read(from: &Sources) -> Read {
 
 pub(super) fn read_until(from: &Sources, end: Instant) -> Read {
     let markets = from.plugins_of_claude().map(|plugins| Markets::of(&plugins)).unwrap_or_default();
-    let mut reading = Reading { from, read: Read::default(), end, markets };
+    let mut reading = Reading { from, read: Read::default(), end, markets, named_markets: Vec::new() };
     reading.claudes();
     reading.codexs();
     reading.kaels();
@@ -157,6 +173,27 @@ impl Found {
     /// One that is only a folder.
     fn at(provider: Provider, place: Place, id: String, folder: PathBuf, manifest: Manifest) -> Self {
         Self { provider, place, id, folder: Some(folder), version: String::new(), from: None, manifest: Some(manifest), is_closed: false, is_from_here: false }
+    }
+}
+
+/// Which marketplaces an organization's settings let Claude Code take plugins from.
+/// <https://code.claude.com/docs/en/settings.md>
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Allowed {
+    All,
+    Some,
+    None,
+}
+
+impl Allowed {
+    fn of(settings: &Value) -> Self {
+        let blocks = settings["blockedMarketplaces"].as_array().is_some_and(|list| !list.is_empty());
+        match settings["strictKnownMarketplaces"].as_array() {
+            Some(list) if list.is_empty() => Self::None,
+            Some(_) => Self::Some,
+            None if blocks => Self::Some,
+            None => Self::All,
+        }
     }
 }
 
@@ -266,6 +303,10 @@ impl Reading<'_> {
         self.readable(file, own).unwrap_or_default()
     }
 
+    fn name_markets(&mut self, settings: &Value) {
+        self.named_markets.extend(settings["extraKnownMarketplaces"].as_object().into_iter().flatten().map(|(name, _)| name.clone()));
+    }
+
     /// Whether there is time to read more; the first time there is none is noted.
     fn has_time(&mut self) -> bool {
         const LATE: &str = "reading all plugins takes too long";
@@ -331,17 +372,29 @@ impl Reading<'_> {
         row.held.push(held);
     }
 
-    /// `found` with what its marketplace says of it, in the folder that Claude Code loads it from.
-    fn with_its_entry(&mut self, mut found: Found) -> Found {
-        let entry = self.markets.entry(&found.id);
+    /// `found`, installed as `install` says, with what its marketplace says of it, in the folder
+    /// that Claude Code loads it from. With it, why Claude Code loads nothing of it.
+    fn with_its_entry(&mut self, mut found: Found, install: &Value) -> (Found, Option<&'static str>) {
+        let told = self.markets.entry(&found.id);
         found.is_from_here = found.from.as_deref().is_some_and(|market| self.markets.is_here(market));
-        if let Some(Entry { in_place: Some(folder), .. }) = &entry {
-            (found.folder, found.version) = (Some(folder.clone()), String::new());
-        }
+        let is_named = found.from.as_ref().is_some_and(|market| self.named_markets.contains(market));
+        let (entry, why) = match told {
+            Told::Entry(entry) => (Some(entry), None),
+            Told::NoMarket if !is_named => (None, Some(NO_MARKET)),
+            Told::NotListed => (None, Some(NOT_LISTED)),
+            _ => (None, None),
+        };
+        let entry = entry.map(|Entry { whole, in_place }| match in_place {
+            Some(folder) => {
+                (found.folder, found.version) = (Some(folder), String::new());
+                whole
+            }
+            None => as_installed(whole, install),
+        });
         if let Some(folder) = found.folder.as_deref().filter(|folder| folder.is_dir()) {
-            found.manifest = self.manifest(folder, found.provider).map(|manifest| manifest.with(entry.as_ref().map(|entry| &entry.whole)));
+            found.manifest = self.manifest(folder, found.provider).map(|manifest| if why.is_some() { manifest } else { manifest.with(entry.as_ref()) });
         }
-        found
+        (found, why)
     }
 
     /// Claude Code keeps what it installed in one file and what is on in its settings, where
@@ -351,21 +404,31 @@ impl Reading<'_> {
         let (Some(home), Some(plugins)) = (self.from.claude.clone(), self.from.plugins_of_claude()) else { return };
         let readable = self.readable(&home.join("settings.json"), true);
         let own = switches(readable.as_ref().unwrap_or(&Value::Null));
+        self.name_markets(readable.as_ref().unwrap_or(&Value::Null));
         let (mut on, mut asked) = (own, Switches::new());
         for (file, counts) in settings_files(&self.from.dir).into_iter().zip([self.from.shared_counts, self.from.local_counts]) {
             if same_file(&file, &home.join("settings.json")) {
                 continue;
             }
-            let theirs = switches(&self.settings(&file, false));
+            let text = self.settings(&file, false);
+            let theirs = switches(&text);
             asked.extend(theirs.clone());
             if counts {
                 on.extend(theirs);
+                self.name_markets(&text);
             }
         }
-        if let Some(file) = self.from.claude_managed.clone() {
-            let managed = switches(&self.settings(&file, true));
+        let mut allowed = Allowed::All;
+        for file in self.from.managed_by_claude() {
+            let text = self.settings(&file, true);
+            let managed = switches(&text);
             asked.retain(|id, _| !managed.contains_key(id));
             on.extend(managed);
+            allowed = allowed.max(Allowed::of(&text));
+            self.name_markets(&text);
+        }
+        if allowed == Allowed::Some {
+            self.read.left_out.push(SOME_MARKETS.into());
         }
         let is = |switches: &Switches, id: &str| switches.get(id) == Some(&true);
         let stands = |id: &str, else_on: bool| match on.get(id) {
@@ -374,6 +437,12 @@ impl Reading<'_> {
             Some(false) => State::Off,
             None if readable.is_none() => State::Installed,
             None => if_on(else_on),
+        };
+        let from_a_market = |state: State, why: Option<&'static str>| match (state, allowed) {
+            (State::On, Allowed::None) => State::Broken(NO_MARKETS.into()),
+            (state @ State::On, _) if why.is_some() => why.map_or(state, |why| State::Broken(why.into())),
+            (State::On, Allowed::Some) => State::Installed,
+            (state, _) => state,
         };
         let list = self.settings(&plugins.join("installed_plugins.json"), true);
         let mut known: Vec<String> = Vec::new();
@@ -385,7 +454,7 @@ impl Reading<'_> {
                     continue;
                 }
                 seen.push(which);
-                let found = self.with_its_entry(Found {
+                let (found, why) = self.with_its_entry(Found {
                     provider: Provider::Claude,
                     place: if install["projectPath"].is_string() { Place::Project } else { Place::Everywhere },
                     id: id.clone(),
@@ -395,8 +464,8 @@ impl Reading<'_> {
                     manifest: None,
                     is_closed: false,
                     is_from_here: false,
-                });
-                self.add(found, false, |_| stands(id, false));
+                }, install);
+                self.add(found, false, |_| from_a_market(stands(id, false), why));
                 known.push(id.clone());
             }
         }
@@ -408,8 +477,8 @@ impl Reading<'_> {
             }
             let is_the_projects = is(&asked, &id);
             let place = if is_the_projects { Place::Project } else { Place::Everywhere };
-            let found = self.with_its_entry(Found { provider: Provider::Claude, place, id: id.clone(), folder: None, version: String::new(), from: market(&id), manifest: None, is_closed: false, is_from_here: false });
-            let state = match stands(&id, false) {
+            let (found, why) = self.with_its_entry(Found { provider: Provider::Claude, place, id: id.clone(), folder: None, version: String::new(), from: market(&id), manifest: None, is_closed: false, is_from_here: false }, &Value::Null);
+            let state = match from_a_market(stands(&id, false), why.filter(|_| !is_the_projects)) {
                 State::On if found.folder.is_none() && is_the_projects => State::Broken(NOT_HERE.into()),
                 State::On if found.folder.is_none() => State::Broken("it is on, but its files aren't here: Claude Code gets them when it starts, or install it again".into()),
                 state => state,
@@ -426,7 +495,8 @@ impl Reading<'_> {
 
     /// The plugins among Claude Code's skills: the person's, and those of the project, which it
     /// takes only from the very folder it runs in. An installed one of a name goes before those,
-    /// and the person's before the project's.
+    /// and the person's before the project's. It takes no hidden folder there.
+    /// FOUND with claude 2.1.358 (2026-12-25).
     /// <https://code.claude.com/docs/en/plugins/loading.md>
     fn claudes_in_skills(&mut self, home: &Path, stands: impl Fn(&str, bool) -> State) {
         let is_on = |held: &Held| held.provider == Provider::Claude && held.state == State::On;
@@ -437,18 +507,19 @@ impl Reading<'_> {
             if place == Place::Project && same_file(&at, &theirs.0) {
                 continue;
             }
-            for folder in self.folders(&at).unwrap_or_default().into_iter().filter(|folder| folder.join(".claude-plugin/plugin.json").is_file()) {
+            for folder in self.folders(&at).unwrap_or_default().into_iter().filter(|folder| !file_name(folder).starts_with('.') && folder.join(".claude-plugin/plugin.json").is_file()) {
                 let Some(manifest) = self.manifest(&folder, Provider::Claude) else { break };
                 let name = manifest.name_in(&folder);
                 let id = format!("{name}@skills-dir");
+                let is_taken = taken.contains(&name);
                 let state = match stands(&id, !manifest.starts_off) {
-                    State::On if taken.contains(&name) => State::Unused(TAKEN.into()),
-                    State::On if place == Place::Project => State::NeedsYes(IN_SKILLS.into()),
+                    State::On if !is_taken && manifest.refused_by(Provider::Claude).is_none() => {
+                        taken.push(name);
+                        if place == Place::Project { State::Unused(IN_SKILLS.into()) } else { State::On }
+                    }
+                    State::On if is_taken => State::Unused(TAKEN.into()),
                     state => state,
                 };
-                if matches!(state, State::On | State::NeedsYes(_)) {
-                    taken.push(name);
-                }
                 self.add(Found::at(Provider::Claude, place, id, folder, manifest), false, |_| state);
             }
         }

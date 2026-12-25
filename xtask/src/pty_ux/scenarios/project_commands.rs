@@ -199,6 +199,8 @@ fn plugins_lists_what_each_ai_has_and_opens_one(w: &World) -> R {
         ("cache/demo/.claude-plugin/plugin.json", json!({"name": "demo", "description": "Greets people"}).to_string()),
         ("cache/demo/skills/hello/SKILL.md", "---\nname: hello\n---\nSay hello.\n".into()),
         (".claude/plugins/installed_plugins.json", json!({"version": 2, "plugins": {"demo@market": [{"scope": "user", "installPath": at("cache/demo"), "version": "1.2.0"}]}}).to_string()),
+        (".claude/plugins/known_marketplaces.json", json!({"market": {"source": {"source": "github", "repo": "a/market"}, "installLocation": at("market")}}).to_string()),
+        ("market/.claude-plugin/marketplace.json", json!({"name": "market", "owner": {"name": "a"}, "plugins": [{"name": "demo", "source": "./demo"}]}).to_string()),
         (".claude/settings.json", json!({"enabledPlugins": {"demo@market": true}}).to_string()),
         (".grok/config.toml", "[plugins]\nenabled = ['notes']\n".into()),
         (".grok/plugins/notes/plugin.json", json!({"name": "notes"}).to_string()),

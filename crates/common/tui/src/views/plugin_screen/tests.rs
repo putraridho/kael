@@ -398,3 +398,30 @@ fn a_page_opened_again_starts_at_its_top_and_no_page_is_wider_than_its_room() {
     let wide = screen.draw(200, 60, &Look::new(Style::off())).rows;
     assert!(wide.len() == 28 && wide.iter().all(|row| display_width(row) <= 96), "{wide:?}");
 }
+
+/// A person with only Claude has a plugin that works. Grok, which isn't there,
+/// takes no plugin with this name.
+#[test]
+fn an_ai_that_is_not_there_does_not_say_that_a_plugin_does_not_work() {
+    let grok = Held { through_claude: true, ..held(Provider::Grok, State::Broken("Grok takes no plugin with this name".into())) };
+    let shelf = Shelf::new(vec![plugin("my_tool", Place::Everywhere, vec![held(Provider::Claude, State::On), grok])], vec![], |provider| provider == Provider::Claude);
+    let lk = Look::new(Style::off());
+    assert_eq!(row(&shelf.text("", 80, &lk), "my_tool"), ["my_tool", "●", "on"]);
+    assert!(!shelf.text("my_tool", 80, &lk).contains("grok"));
+}
+
+#[test]
+fn a_key_of_more_words_is_hidden_deeper_in_an_entry_too() {
+    let far = json!({"url": "https://far.example", "oauth": {"clientId": "c", "clientSecret": "opaque-1 opaque-2"}, "requestInit": {"env": {"TEAM": "opaque-3"}}});
+    let servers = vec![Server { name: "far".into(), entry: far }];
+    let text = shelf(vec![with_parts(None, State::On, Parts { servers, ..Parts::default() })]).text("mine", 90, &Look::new(Style::off()));
+    assert!(!text.contains("opaque"), "{text}");
+}
+
+#[test]
+fn what_a_project_has_for_an_ai_that_is_not_there_is_left_out() {
+    let groks = plugin("theirs", Place::Project, vec![held(Provider::Grok, State::NeedsYes("trust it".into()))]);
+    let codexs = plugin("maps", Place::Everywhere, vec![held(Provider::Codex, State::On)]);
+    let shelf = Shelf::new(vec![groks, codexs], vec![], |provider| provider == Provider::Claude);
+    assert_eq!((shelf.plugins.len(), shelf.providers.as_slice()), (1, [Provider::Claude, Provider::Codex].as_slice()), "one of the person's own is shown");
+}

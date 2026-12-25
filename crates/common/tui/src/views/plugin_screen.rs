@@ -37,16 +37,21 @@ mod tests;
 #[derive(Debug, Clone, Default)]
 pub struct Shelf {
     pub plugins: Vec<Listed>,
-    /// The AIs that get a column: those installed, and those with a plugin of their own.
+    /// The AIs that get a column: those installed, and those with a plugin of the person's own.
     pub providers: Vec<Provider>,
     /// What could not be read, each in a sentence.
     pub notes: Vec<String>,
 }
 
 impl Shelf {
-    pub fn new(plugins: Vec<Listed>, notes: Vec<String>, installed: impl Fn(Provider) -> bool) -> Self {
-        let has_own = |provider| plugins.iter().any(|plugin| plugin.by(provider).is_some_and(|held| !held.through_claude));
-        let providers = Provider::ALL.into_iter().filter(|provider| installed(*provider) || has_own(*provider)).collect();
+    /// What the other AIs would make of a plugin is left out: they aren't there.
+    pub fn new(mut plugins: Vec<Listed>, notes: Vec<String>, installed: impl Fn(Provider) -> bool) -> Self {
+        let has_own = |provider| plugins.iter().any(|plugin| plugin.place != Place::Project && plugin.by(provider).is_some_and(|held| !held.through_claude));
+        let providers: Vec<Provider> = Provider::ALL.into_iter().filter(|provider| installed(*provider) || has_own(*provider)).collect();
+        for plugin in &mut plugins {
+            plugin.held.retain(|held| providers.contains(&held.provider));
+        }
+        plugins.retain(|plugin| !plugin.held.is_empty() || plugin.pack.is_some());
         Self { plugins, providers, notes }
     }
 
