@@ -82,10 +82,13 @@ impl Sources {
     fn stands(&self, provider: Provider, id: &str, of_project: Option<Of>, files: Option<&mut Files>, on: State, end: Instant) -> Stands {
         let Some(files) = files else { return State::Broken(if of_project.is_some() { NOT_HERE } else { GONE }.into()).into() };
         let given_for = if of_project.is_some() { For::ThisProject } else { For::Everywhere };
-        if of_project.is_none() && !self.yeses.was_given(given_for, provider, id) {
+        let was_given = self.yeses.was_given(given_for, provider, id);
+        if of_project.is_none() && !was_given {
             return on.into();
         }
-        files.look_at_all(end);
+        if was_given || !self.asks_for_none {
+            files.look_at_all(end);
+        }
         let can_be_read = files.parts.unread.is_empty();
         let is_off = of_project == Some(Of::TurnedOff);
         let why = match self.yeses.answer(given_for, provider, id, Some(files), is_off) {
@@ -362,7 +365,7 @@ impl Reading<'_> {
                     Stands { waits: Some(waits), .. } => Stands { waits: Some(Waits { hooks, ..waits }), ..stands },
                     Stands { state: State::On | State::Installed, .. } if hooks.iter().any(|hook| !settled.contains(&&hook.key)) => {
                         let given_for = if of_project.is_some() { For::ThisProject } else { For::Everywhere };
-                        if let Some(files) = &mut files {
+                        if let Some(files) = files.as_mut().filter(|_| !from.asks_for_none) {
                             files.look_at_all(end);
                         }
                         let yes = from.yeses.to(given_for, Provider::Codex, id, files.as_deref(), of_project == Some(Of::TurnedOff));

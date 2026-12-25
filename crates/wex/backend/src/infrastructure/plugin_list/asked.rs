@@ -51,6 +51,9 @@ pub struct Sources {
     pub local_counts: bool,
     /// The plugins that they said yes to.
     pub yeses: Yeses,
+    /// Nobody is asked for a yes now: a plugin that never had one is not looked at whole for it,
+    /// which a turn would wait for.
+    pub asks_for_none: bool,
 }
 
 /// Where a settings file of Claude Code's names marketplaces.
@@ -146,6 +149,7 @@ impl Sources {
             kael: user,
             shared_counts: false,
             local_counts: false,
+            asks_for_none: false,
         };
         let says_something = |file: &PathBuf| settings(file, false).map_or(true, |text| text.is_some_and(|text| !switches(&text).is_empty() || !text[MARKETS].is_null()));
         let [shared, local] = from.files_of_the_project();

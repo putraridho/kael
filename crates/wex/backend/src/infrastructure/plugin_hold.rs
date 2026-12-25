@@ -111,7 +111,8 @@ fn news_from(from: &Sources, added: &[PathBuf]) -> Vec<(News, String)> {
 }
 
 fn sources(dir: &Path) -> Sources {
-    Sources::of_the_person(dir, std::env::var_os("HOME").filter(|home| !home.is_empty()).map(PathBuf::from).as_deref())
+    let home = std::env::var_os("HOME").filter(|home| !home.is_empty()).map(PathBuf::from);
+    Sources { asks_for_none: true, ..Sources::of_the_person(dir, home.as_deref()) }
 }
 
 impl Holds {
@@ -517,6 +518,18 @@ mod tests {
 
     fn hook(command: &str) -> String {
         json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": command}]}]}}).to_string()
+    }
+
+    #[test]
+    fn a_turn_looks_only_at_what_had_a_yes_whole() {
+        let world = World::new();
+        kit(&world, r#"{"name":"kit"}"#);
+        let quick = || Sources { asks_for_none: true, ..world.sources() };
+        assert!(read(&quick()).plugins[0].needs_you() && read(&quick()).plugins[0].takes_a_yes().is_empty());
+        world.yes("kit");
+        assert!(Holds::from(&quick(), &[]).claude["kit@skills-dir"]);
+        world.write("project/.claude/skills/kit/new.sh", "x");
+        assert!(!Holds::from(&quick(), &[]).claude["kit@skills-dir"]);
     }
 
     #[test]
