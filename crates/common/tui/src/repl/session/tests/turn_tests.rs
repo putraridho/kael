@@ -1,6 +1,7 @@
 //! Turns: what one prints, stopping with Ctrl-C, `-p`, `--every`, the bell and the pager.
 
 use super::*;
+use crate::repl::session_cmds::COMPACT_NOTE;
 use kael_session::domain::turn_status::TurnStatus;
 use super::super::turn::bell_after;
 use super::super::pager::page;
@@ -239,8 +240,12 @@ async fn what_a_command_printed_is_the_persons_and_what_kael_adds_is_not() {
         assert!(ran.iter().all(Option::is_none), "{ready}: {ran:?}");
         assert!(r.err.text().contains("\"password\" in your message"), "{}", r.err.text());
         let mut r = rig_with(&format!("kaels-{ready}"), ANSWER, ready);
-        let ran = routes(&mut r, &["# run the security audit before a release", "add a page for the team", "/review"]).await;
+        r.repl.carry.push(kael_session::infrastructure::repository_map::note("src/security.rs: fn audit"));
+        r.repl.carry.push(format!("{COMPACT_NOTE}: an unsafe signature was changed"));
+        let ran = routes(&mut r, &["add a page for the team", "/review"]).await;
         assert!(ran.len() == 2 && ran.iter().all(Option::is_some), "{ready}: {ran:?} {}", r.err.text());
         assert!(routes(&mut r, &["/review the login for vulnerabilities"]).await.last().unwrap().is_none());
+        run(&mut r, "/compact the leaked password").await;
+        assert!(r.out.text().contains("Not compacted"), "{}", r.out.text());
     }
 }

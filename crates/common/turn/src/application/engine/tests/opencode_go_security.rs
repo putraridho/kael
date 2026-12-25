@@ -326,7 +326,7 @@ async fn what_the_person_asks_a_summary_to_keep_is_theirs() {
 #[tokio::test]
 async fn what_kael_writes_still_counts_for_the_model_and_only_the_last_resort_goes_by_the_persons_words() {
     let review = "Review the uncommitted changes. Look for security vulnerabilities, too.";
-    for (ready, takes) in [(&[Claude, Grok, OpenCodeGo][..], Claude), (&[Grok], Grok), (&[DeepSeek], DeepSeek), (&[OpenCodeGo], OpenCodeGo)] {
+    for (ready, takes) in [(&[Claude, Grok, OpenCodeGo][..], Claude), (&[Codex, Grok, OpenCodeGo], Codex), (&[Grok], Grok), (&[DeepSeek], DeepSeek), (&[OpenCodeGo], OpenCodeGo)] {
         let ready: Vec<_> = ready.iter().map(|p| (*p, State::Ready)).collect();
         let mut r = rig_with(&ready, OK);
         r.engine.judge_by("Review the uncommitted changes.");
@@ -334,7 +334,7 @@ async fn what_kael_writes_still_counts_for_the_model_and_only_the_last_resort_go
         assert_eq!(report.provider, Some(takes), "{}", report.message);
         assert_eq!(r.engine.sessions.security(), None, "the person asked for no security work");
         let whole = rig_with(&ready, OK).engine.run(review, &mut r.ui).await;
-        assert_eq!((whole.provider, whole.model), if takes == Claude { (report.provider, report.model) } else { (None, None) }, "as if Kael had written none of it");
+        assert_eq!((whole.provider, whole.model), if ready.len() > 1 { (report.provider, report.model) } else { (None, None) }, "as if Kael had written none of it");
     }
 }
 
