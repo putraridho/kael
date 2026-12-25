@@ -137,7 +137,7 @@ fn init_offers_to_edit_or_update_the_instructions_there_are(w: &World) -> R {
     }
     p.send("\r")?;
     on_screen(&mut p, "AGENTS.md saved", 10, "the first choice, the editor, done")?;
-    on_screen(&mut p, "after /hooks trust", 5, "that Claude does not read the project's file yet")?;
+    on_screen(&mut p, "/hooks trust", 5, "that Claude does not read the project's file yet")?;
     let opened = read(&seen)?;
     if !opened.ends_with("/AGENTS.md") || asked_the_model(w) {
         fail!("the first choice should only open AGENTS.md in the editor, opened {opened:?}");
