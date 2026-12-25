@@ -45,7 +45,7 @@ async fn still_offered_at(address: &str) -> Option<Vec<String>> {
     if response.status() != reqwest::StatusCode::OK {
         return None;
     }
-    parse(&response.text().await.ok()?).map(|list| kept(&list))
+    kept(&parse(&response.text().await.ok()?)?)
 }
 
 #[cfg(test)]
@@ -57,14 +57,14 @@ mod tests {
     async fn the_list_is_read_without_the_key() {
         let body = r#"{"object":"list","data":[{"id":"glm-5.4","object":"model","go":{"monthly_usage":60,"training":false,"zdr":true,"limited_regions":[]}},{"id":"minimax-m4","go":{"training":true,"zdr":false}},{"id":"hy4"}]}"#;
         let (address, got) = answering("200 OK", body).await;
-        assert_eq!(still_offered_at(&address).await, Some(vec!["glm-5.4".to_string(), "hy4".to_string()]));
+        assert_eq!(still_offered_at(&address).await, Some(vec!["glm-5.4".to_string()]));
         let request = got.await.unwrap();
         assert!(request.starts_with("get /v1/models ") && !request.contains("authorization"), "{request}");
     }
 
     #[tokio::test]
     async fn an_unreadable_list_drops_nothing() {
-        for (status, body) in [("200 OK", "{}"), ("200 OK", r#"{"data":[]}"#), ("500 Oops", r#"{"data":[{"id":"glm-5.4"}]}"#)] {
+        for (status, body) in [("200 OK", "{}"), ("200 OK", r#"{"data":[]}"#), ("200 OK", r#"{"data":[{"id":"glm-5.4"}]}"#), ("500 Oops", r#"{"data":[{"id":"glm-5.4"}]}"#)] {
             let (address, _got) = answering(status, body).await;
             assert_eq!(still_offered_at(&address).await, None, "{status} {body}");
         }

@@ -22,9 +22,16 @@ pub enum Usage {
     Unknown,
 }
 
-/// Whether `error` is a limit, whose end only the usage page knows.
+/// Whether `error` may be a limit, whose end only the usage page knows. "No credit" is one too:
+/// the plan's address spends credit only past a used-up allowance.
 pub fn asks_usage(error: &TurnError) -> bool {
-    matches!(error.kind, ErrorKind::Quota { .. })
+    matches!(error.kind, ErrorKind::Quota { .. } | ErrorKind::OutOfCredit)
+}
+
+/// `error` without `key`, should the service ever repeat it: the text reaches logs, the screen
+/// and the next model's prompt.
+pub fn without_key(error: TurnError, key: &str) -> TurnError {
+    TurnError { message: error.message.replace(key, "[key]"), ..error }
 }
 
 /// `error` as a failure without the plan: every model fails until there is one.
@@ -50,6 +57,7 @@ pub fn settle(error: TurnError, usage: &Usage, now_s: u64) -> TurnError {
             let last = meters.iter().filter(|m| m.used_up).filter_map(|m| m.resets_at).max();
             ErrorKind::Quota { resets_at: last.map(|at| wait_words(at.saturating_sub(now_s))) }
         }
+        Usage::Meters(_) if error.kind == ErrorKind::OutOfCredit => return error,
         Usage::Meters(_) => {
             let lower = error.message.to_ascii_lowercase();
             if lower.contains("for this model") {
@@ -108,6 +116,20 @@ mod tests {
         assert_eq!(kind("429 Policy budget exceeded"), ErrorKind::Quota { resets_at: None });
         assert_eq!(kind("429 Go usage limit exceeded"), ErrorKind::Quota { resets_at: None }, "the page may be behind the error");
         assert_eq!(kind("API Error: Request rejected (429) · Too many requests"), ErrorKind::Network);
+    }
+
+    #[test]
+    fn no_credit_left_is_the_limit_it_came_after() {
+        let error = TurnError::new(ErrorKind::OutOfCredit, "API Error: 402 Insufficient balance");
+        assert!(asks_usage(&error));
+        assert_eq!(settle(error.clone(), &meters(&[(true, 3_600)]), NOW).kind, ErrorKind::Quota { resets_at: Some("in 1h".into()) });
+        assert_eq!(settle(error.clone(), &meters(&[(false, 3_600)]), NOW), error);
+    }
+
+    #[test]
+    fn a_key_the_service_repeats_is_taken_out() {
+        let error = TurnError::new(ErrorKind::Auth, "401 Invalid API key: oc_sk_secret (oc_sk_secret)");
+        assert_eq!(without_key(error, "oc_sk_secret").message, "401 Invalid API key: [key] ([key])");
     }
 
     #[test]

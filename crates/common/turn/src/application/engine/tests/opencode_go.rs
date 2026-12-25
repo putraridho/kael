@@ -53,3 +53,21 @@ async fn it_names_only_a_conversation_it_took_part_in() {
     own.turn("add a retry", want(TaskType::Feature)).await;
     assert!(!matches!(own.engine.name_session().await, Naming::NoModel));
 }
+
+#[tokio::test]
+async fn security_work_stays_away_from_it_with_routing_off_too() {
+    let strong = || CodeWant { tier: 2, confident: true, reason: "security-sensitive".into(), signals: Value::Null.into() };
+    for (others, pin) in [(&[Claude][..], Pin::Auto), (&[], Pin::Auto), (&[Claude], Pin::Provider(OpenCodeGo)), (&[Claude], Pin::Model(OpenCodeGo, "glm-5.4".into()))] {
+        let mut r = with_go(others, OK);
+        r.script(Claude, QUOTA);
+        r.engine.set_enabled(false);
+        r.engine.set_pin(pin.clone());
+        r.engine.run_judged("check the login code for holes", Judged::Legacy(strong()), &mut r.ui).await;
+        assert!(r.started().iter().all(|s| s.provider != OpenCodeGo), "{others:?} {pin}: {:?}", r.started());
+    }
+    let mut r = with_go(&[], OK);
+    r.engine.set_enabled(false);
+    let plain = CodeWant { tier: 1, confident: true, reason: "everyday".into(), signals: Value::Null.into() };
+    let report = r.engine.run_judged("add a retry", Judged::Legacy(plain), &mut r.ui).await;
+    assert_eq!(report.provider, Some(OpenCodeGo), "{}", report.message);
+}

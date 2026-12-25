@@ -28,7 +28,10 @@ fn go_models_stand_where_their_figures_put_them() {
     assert!(at(&feature, "claude-sonnet-5-5") < at(&feature, "kimi-k3.1-pro"), "Sonnet's Coding Agent Index is higher");
     assert!(at(&feature, "kimi-k3.1-pro") < at(&feature, "minimax-m4"), "Kimi K3.1 Pro has a Coding Agent Index of its own");
     let first_host = feature.iter().position(|m| m.provider.is_uncensored_host()).unwrap();
-    assert!(at(&feature, "step-5") < first_host, "a model without coding figures still goes before the uncensored hosts");
+    assert!(at(&feature, "hy4") < first_host, "Go stands before the uncensored hosts");
+    let hardest = default_chain(TaskType::Feature, true);
+    let first_go = hardest.iter().position(|m| m.provider == OpenCodeGo).unwrap();
+    assert!(hardest[first_go..].iter().all(|m| m.provider == OpenCodeGo), "very hard work reaches Go last");
     let light = tier_ladder(LADDER_TIERS[0]);
     assert!(light.iter().any(|m| m.id == "glm-5.3-flash"));
     for task in [TaskType::Security, TaskType::HardDebug, TaskType::Review] {

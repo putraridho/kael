@@ -27,6 +27,16 @@ fn a_fresh_answer_replaces_a_cached_one_only_when_it_differs_and_is_definite() {
 }
 
 #[test]
+fn go_keeps_the_list_it_had_when_the_new_one_cannot_be_read() {
+    let go = ProviderId::OpenCodeGo;
+    let mut cached = vec![ready(go, Some(vec!["glm-5.4"]))];
+    merge_refresh(&mut cached, ready(go, None));
+    assert_eq!(cached[0].models, Some(vec!["glm-5.4".to_string()]), "a model that left the plan stays out");
+    assert!(merge_refresh(&mut cached, ready(go, Some(vec!["hy4"]))));
+    assert_eq!(cached[0].models, Some(vec!["hy4".to_string()]));
+}
+
+#[test]
 fn a_late_answer_fills_in_only_a_provider_that_is_still_unknown() {
     let mut now = vec![ready(ProviderId::Claude, None), unknown(ProviderId::Codex), avail(ProviderId::Gemini, State::NotLoggedIn, "x")];
     assert!(merge_late(&mut now, ready(ProviderId::Codex, Some(vec!["m"]))));

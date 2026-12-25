@@ -202,3 +202,16 @@ fn every_routed_opus_to_sonnet_pair_uses_the_measured_hold() {
     }
     assert_ne!(measured, hold(OPUS, "claude-haiku-5-5"), "a pair nobody measured keeps the prior");
 }
+
+#[test]
+fn a_plan_without_a_top_model_hands_a_setback_to_the_best_top_model() {
+    let go = kael_shared::ProviderId::OpenCodeGo;
+    let on_go = || RoutingState { current: Some((go, "glm-5.4".into())), ..RoutingState::default() };
+    let mut f = Fixture::new(&[go, Claude]);
+    f.setback = Some(Setback::FailedCheck);
+    let d = hard(&f, &mut on_go(), &sig(TaskType::Feature));
+    assert_eq!((d.spec.provider, d.spec.tier, d.adjustment), (Claude, catalog::Tier::Top, Adjustment::MovedUp), "{}", d.reason);
+    let mut f = Fixture::new(&[go]);
+    f.setback = Some(Setback::FailedCheck);
+    assert_eq!(hard(&f, &mut on_go(), &sig(TaskType::Feature)).spec.provider, go, "with nobody stronger it goes on");
+}

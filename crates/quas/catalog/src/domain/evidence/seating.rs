@@ -11,10 +11,9 @@ pub(super) fn seat(added: Vec<Entry>, ranked: Vec<Entry>, band: f64) -> Vec<Entr
     let own_groups = ranked.len();
     let mut seated: Vec<(usize, Entry)> = added
         .into_iter()
-        .enumerate()
-        .map(|(at, entry)| {
+        .map(|entry| {
             let (seat, group) = place(&entry, &ranked, band);
-            let group = group.unwrap_or(if entry.measured.is_some() { own_groups + at } else { entry.group });
+            let group = group.unwrap_or(if entry.measured.is_some() { own_groups + entry.group } else { entry.group });
             (seat, Entry { group, ..entry })
         })
         .collect();

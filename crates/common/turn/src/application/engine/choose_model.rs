@@ -374,7 +374,10 @@ impl Engine {
         let allow = self.runtime.allow;
         let context_tokens = (self.sessions.context_tokens_estimate() as u64).max(self.last_context_tokens);
         let open = |s: &ModelSpec| {
-            usable.contains(s) && allow.permits(s.billing) && usable.fits(s, context_tokens) && !excluded.contains(&(s.provider, s.id.to_string()))
+            // Security work is a strong want here, and with no judged task nothing else would keep it
+            // from a plan that never takes it, not even a pin.
+            (want.tier < 2 || s.provider != ProviderId::OpenCodeGo)
+                && usable.contains(s) && allow.permits(s.billing) && usable.fits(s, context_tokens) && !excluded.contains(&(s.provider, s.id.to_string()))
         };
         let (tier, tier_why) = self.sticky.decide(want, self.downgrade_after);
         let at = tier.min(LADDER_TIERS.len() - 1);

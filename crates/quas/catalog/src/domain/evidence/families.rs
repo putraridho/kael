@@ -73,7 +73,6 @@ pub const QWEN4_MAX: &str = "Qwen4 Max";
 pub const GLM_5_4: &str = "GLM-5.4";
 pub const GLM_5_3_FLASH: &str = "GLM-5.3-Flash";
 pub const HY4: &str = "Hy4";
-pub const STEP_5: &str = "Step 5";
 
 const fn cost(usd: f64, source: &'static Source) -> Option<CostPerTask> {
     Some(CostPerTask { usd, source })
@@ -134,7 +133,6 @@ pub static GO_FAMILIES: &[Family] = &[
     family(GLM_5_4, &["glm-5.4"], cost(5.08, &AA_GLM_5_4), price(1.40, 4.40, &OPENCODE_GO_LIST)),
     family(GLM_5_3_FLASH, &["glm-5.3-flash"], cost(0.81, &AA_OPEN_MODELS), price(0.15, 0.50, &OPENCODE_GO_LIST)),
     family(HY4, &["hy4"], cost(1.19, &AA_OPEN_MODELS), price(0.834, 2.501, &OPENCODE_GO_LIST)),
-    family(STEP_5, &["step-5"], cost(1.90, &AA_OPEN_MODELS), price(1.0, 2.70, &OPENCODE_GO_LIST)),
 ];
 
 /// The measured model a catalog id runs, and its place among that model's ids.

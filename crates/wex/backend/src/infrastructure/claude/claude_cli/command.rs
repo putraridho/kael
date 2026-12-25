@@ -146,7 +146,9 @@ pub(super) fn settings_arg(planning: bool, switched_off: &[String], show_thinkin
     }
     if !kept_out.is_empty() {
         settings["env"] = kept_out.iter().map(|var| (var.to_string(), serde_json::Value::from(""))).collect();
-        settings["apiKeyHelper"] = "".into();
+        for helper in ["apiKeyHelper", "customHeadersHelper"] {
+            settings[helper] = "".into();
+        }
     }
     Some(settings.to_string())
 }

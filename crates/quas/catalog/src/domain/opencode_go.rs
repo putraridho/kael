@@ -51,7 +51,6 @@ pub const MODELS: &[ModelSpec] = &[
     model("glm-5.4", Everyday, M),
     model("kimi-k3.2-flash", Everyday, MI),
     model("hy4", Everyday, MI),
-    model("step-5", Everyday, M),
     model("glm-5.3-flash", Light, M),
     by_hand(model("kimi-k3", Everyday, MI)),
     by_hand(model("qwen3.8-max", Everyday, M)),
@@ -80,11 +79,14 @@ pub struct Offered {
     pub keeps_nothing: Option<bool>,
 }
 
-/// The ids of [`MODELS`] that `offered` still has and that still neither train on requests nor
-/// keep them.
-pub fn still_offered(offered: &[Offered]) -> Vec<String> {
-    let fits = |o: &&Offered| o.trains != Some(true) && o.keeps_nothing != Some(false);
-    MODELS.iter().filter(|m| offered.iter().filter(fits).any(|o| o.id == m.id)).map(|m| m.id.to_string()).collect()
+/// The ids of [`MODELS`] that `offered` still has and still says neither train on requests nor
+/// keep them. `None` when the list says that of no model at all, so it no longer tells.
+pub fn still_offered(offered: &[Offered]) -> Option<Vec<String>> {
+    if offered.iter().all(|o| o.trains.is_none() && o.keeps_nothing.is_none()) {
+        return None;
+    }
+    let fits = |o: &&Offered| o.trains == Some(false) && o.keeps_nothing == Some(true);
+    Some(MODELS.iter().filter(|m| offered.iter().filter(fits).any(|o| o.id == m.id)).map(|m| m.id.to_string()).collect())
 }
 
 #[cfg(test)]
@@ -116,7 +118,8 @@ mod tests {
             one("hy4", None, None),
             one("brand-new", Some(false), Some(true)),
         ];
-        assert_eq!(still_offered(&offered), ["glm-5.4", "hy4"], "gone, training and kept ones go; one nobody checked is not added");
+        assert_eq!(still_offered(&offered).unwrap(), ["glm-5.4"], "gone, training, kept and unstated ones go; one nobody checked is not added");
+        assert_eq!(still_offered(&[one("glm-5.4", None, None), one("hy4", None, None)]), None, "a list without terms tells nothing");
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! for a turn nothing could take. The wording of each failure kind lives in one place.
 
 use kael_backend::{ErrorKind, ProviderId};
+use kael_providers::domain::readiness::NO_GO_PLAN_STEP;
 
 use crate::render::look::{rule, Look, GUTTER};
 use crate::render::provider_view::{AvailRow, ProviderStatus};
@@ -110,6 +111,27 @@ fn plan_excluded_text(provider: &str) -> KindText {
             format!("Upgrade the {provider} plan, or log in with an account whose plan includes it, then `/providers refresh`"),
             "Use another provider now: `/model auto` or `/model <provider>`".into(),
         ],
+    }
+}
+
+const GO: &str = "opencode-go";
+
+fn no_go_plan_text() -> KindText {
+    KindText {
+        inline: "this OpenCode key has no Go plan".into(),
+        hint: None,
+        block_title: "No Go plan",
+        steps: vec![format!("{NO_GO_PLAN_STEP}, then `/providers refresh`"), "Use another provider now: `/model auto`".into()],
+    }
+}
+
+/// Too many requests at once ends as a connection failure too, since both pass by themselves.
+fn go_busy_text(model: &str) -> KindText {
+    KindText {
+        inline: format!("{GO}:{model} is busy or can't be reached"),
+        hint: None,
+        block_title: "Busy or out of reach",
+        steps: vec!["Send it again in a moment, and check your connection if it stays".into(), "See what can run now: `/providers`".into()],
     }
 }
 
@@ -233,11 +255,13 @@ fn kind_text(kind: &ErrorKind, provider: &str, model: &str) -> KindText {
         ErrorKind::NotEntitled => entitlement_text(provider, model),
         ErrorKind::Auth => auth_text(provider),
         ErrorKind::OutOfCredit => out_of_credit_text(provider),
+        ErrorKind::PlanExcluded if provider == GO => no_go_plan_text(),
         ErrorKind::PlanExcluded => plan_excluded_text(provider),
         ErrorKind::Empty => empty_text(provider, model),
         ErrorKind::Stalled => stalled_text(provider, model),
         ErrorKind::UnusableHere => unusable_here_text(provider),
         ErrorKind::Unsupported => unsupported_text(provider),
+        ErrorKind::Network if provider == GO => go_busy_text(model),
         ErrorKind::Network => network_text(provider, model),
         ErrorKind::Denied => denied_text(provider, model),
         ErrorKind::ToolDenied => tool_denied_text(provider, model),

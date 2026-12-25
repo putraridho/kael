@@ -92,9 +92,10 @@ impl Engine {
         plan
     }
 
-    /// Whether every provider the turn could use has nearly used up its plan.
+    /// Whether every provider the turn could use has nearly used up its plan; Go does not say how
+    /// much is used, so it does not count.
     fn plans_low(&self, input: &RouteInput) -> bool {
-        let mut usable = kael_shared::ALL_PROVIDERS.into_iter().filter(|p| catalog::models().iter().any(|m| m.provider == *p && input.usable.contains(m))).peekable();
+        let mut usable = kael_shared::ALL_PROVIDERS.into_iter().filter(|p| *p != ProviderId::OpenCodeGo && catalog::models().iter().any(|m| m.provider == *p && input.usable.contains(m))).peekable();
         usable.peek().is_some() && usable.all(|p| self.runtime.plan_used_to(p, PLANS_LOW_AT))
     }
 

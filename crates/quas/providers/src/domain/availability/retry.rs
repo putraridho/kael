@@ -34,10 +34,14 @@ pub fn merge_late(current: &mut [Availability], late: Availability) -> bool {
 
 /// Fold a fresh answer into `current` (which came from the cache): it replaces the provider's
 /// entry when it says something different. An Unknown answer teaches nothing and is dropped.
-/// True when something changed.
-pub fn merge_refresh(current: &mut [Availability], fresh: Availability) -> bool {
+/// A Go answer whose model list could not be read keeps the list from before, so a model that
+/// left the plan does not come back. True when something changed.
+pub fn merge_refresh(current: &mut [Availability], mut fresh: Availability) -> bool {
     if fresh.state == State::Unknown {
         return false;
+    }
+    if fresh.provider == ProviderId::OpenCodeGo && fresh.state == State::Ready && fresh.models.is_none() {
+        fresh.models = current.iter().find(|a| a.provider == fresh.provider).and_then(|a| a.models.clone());
     }
     match current.iter_mut().find(|a| a.provider == fresh.provider) {
         Some(slot) if *slot != fresh => {

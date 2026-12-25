@@ -81,7 +81,12 @@ fn spread(serving: &[&'static ModelSpec], view: &WorkerView) -> &'static ModelSp
             firsts.push(s);
         }
     }
-    let load = |s: &ModelSpec| (view.plan_utilization)(s.provider).unwrap_or(0.0) + LIVE_WORKER_LOAD * (view.live)(s.provider) as f64;
+    // Go does not say how much of its plan is used: it counts as used as the others are, or every
+    // worker would go there first.
+    let known: Vec<f64> = firsts.iter().filter_map(|s| (view.plan_utilization)(s.provider)).collect();
+    let usual = known.iter().sum::<f64>() / known.len().max(1) as f64;
+    let unsaid = |p: ProviderId| if p == ProviderId::OpenCodeGo { usual } else { 0.0 };
+    let load = |s: &ModelSpec| (view.plan_utilization)(s.provider).unwrap_or_else(|| unsaid(s.provider)) + LIVE_WORKER_LOAD * (view.live)(s.provider) as f64;
     let least = firsts.iter().map(|s| load(s)).fold(f64::INFINITY, f64::min);
     firsts.iter().copied().find(|s| load(s) <= least + SPREAD_SLACK).unwrap_or(firsts[0])
 }
@@ -195,6 +200,16 @@ mod tests {
                 },
             )
         }
+    }
+
+    #[test]
+    fn a_plan_that_does_not_say_how_much_is_used_gets_no_more_than_its_share() {
+        let mut world = World::new(&[Claude, ProviderId::OpenCodeGo]);
+        world.util.insert(Claude, 0.6);
+        let brief = BriefSignals::editing(TaskType::Feature);
+        assert_eq!(world.pick(&brief).unwrap().provider, Claude, "the chain's first keeps its place");
+        world.live.insert(Claude, 3);
+        assert_eq!(world.pick(&brief).unwrap().provider, ProviderId::OpenCodeGo);
     }
 
     #[test]

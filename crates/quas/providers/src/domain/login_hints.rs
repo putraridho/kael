@@ -17,7 +17,7 @@ pub fn install_hint(provider: ProviderId) -> &'static str {
         ProviderId::Grok => {
             "Install the Grok CLI: see the vendor's install page (if `grok` is a lazy mise wrapper, running `grok` once installs it)"
         }
-        ProviderId::OpenCodeGo => "OpenCode Go runs through the `claude` CLI: https://code.claude.com/docs/en/quickstart (no Claude login needed)",
+        ProviderId::OpenCodeGo => "OpenCode Go runs through the `claude` CLI: `claude update`, or install it: https://code.claude.com/docs/en/quickstart (no Claude login needed)",
         ProviderId::Oathbreaker | ProviderId::NanoGpt | ProviderId::Uncensored => "Uncensored hosts run the `claude` CLI: https://code.claude.com/docs/en/quickstart (no Claude login needed)",
     }
 }

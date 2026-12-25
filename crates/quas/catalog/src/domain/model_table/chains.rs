@@ -1,6 +1,7 @@
 use super::models::{allowed_for, models};
 use super::{ModelSpec, Overrides, TaskType, Tier};
 use crate::domain::evidence::{rank, tiers, Basis, Unmeasured};
+use kael_shared::ProviderId;
 
 /// Apply the two filters every chain must pass, whatever its source.
 fn admit(
@@ -13,11 +14,16 @@ fn admit(
 
 /// Best-first models for `task`, ranked by measured evidence (see [`crate::domain::evidence`]):
 /// every routed catalog model of the task's tiers, measured ones by score with ties settled by
-/// cost, unmeasured ones after them by tier. `very_hard_only` models appear only if `very_hard`.
+/// cost, unmeasured ones after them by tier. `very_hard_only` models appear only if `very_hard`,
+/// and OpenCode's Go plan, which has no top model, then comes last.
 pub fn default_chain(task: TaskType, very_hard: bool) -> Vec<&'static ModelSpec> {
     let band = tiers(task);
     let pool = admit(models().iter().filter(|s| s.routed && band.contains(&s.tier)), task, very_hard);
-    rank(&pool, Basis::Task(task), Unmeasured::ByTier)
+    let mut chain = rank(&pool, Basis::Task(task), Unmeasured::ByTier);
+    if very_hard {
+        chain.sort_by_key(|s| s.provider == ProviderId::OpenCodeGo);
+    }
+    chain
 }
 
 /// Like [`default_chain`], but an override replaces the default list. The hard filters still

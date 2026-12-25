@@ -363,11 +363,15 @@ impl Ladder {
     }
 }
 
+/// What to do when OpenCode says that the key has no Go plan.
+pub const NO_GO_PLAN_STEP: &str = "Use a key from the OpenCode workspace that has the Go plan";
+
 /// What to do about a rung that failed, for `provider`.
 pub fn fix_steps(provider: ProviderId, rung: Rung) -> Vec<String> {
     match rung {
         Rung::Installed => vec![install_hint(provider).to_string()],
         Rung::Authenticated => vec![format!("Log in: {}", login_instruction(provider)), "Then /providers refresh".to_string()],
+        Rung::Entitled if provider == ProviderId::OpenCodeGo => vec![NO_GO_PLAN_STEP.to_string(), "Then /providers refresh".to_string()],
         Rung::Entitled => vec!["Pick a model your plan includes, upgrade the plan, or top up the account's credit".to_string(), "Then /providers refresh".to_string()],
         Rung::ProtocolCompatible => {
             vec!["Update the CLI (or replace it, as for Gemini: use Antigravity `agy`)".to_string(), "Then /providers probe checks it again".to_string()]

@@ -8,7 +8,7 @@ use kael_catalog::domain::opencode_go::{key, ADDRESS};
 use kael_shared::infrastructure::env_file as envfile;
 use serde::Deserialize;
 
-use crate::domain::opencode_go::{asks_usage, settle as settled, without_plan, Meter, Usage};
+use crate::domain::opencode_go::{asks_usage, settle as settled, without_key, without_plan, Meter, Usage};
 use crate::infrastructure::clock_facts::parse_iso8601_with_offset;
 
 #[derive(Deserialize)]
@@ -53,8 +53,11 @@ pub async fn fetch_from(address: &str, key: &str) -> Usage {
 /// The [`kael_backend::infrastructure::claude::claude_cli::Settle`] of Go turns.
 pub fn settle(error: TurnError) -> Pin<Box<dyn Future<Output = TurnError> + Send>> {
     Box::pin(async move {
-        let error = without_plan(error);
-        let Some(key) = key(&envfile::lookup).filter(|_| asks_usage(&error)) else { return error };
+        let Some(key) = key(&envfile::lookup) else { return without_plan(error) };
+        let error = without_plan(without_key(error, &key));
+        if !asks_usage(&error) {
+            return error;
+        }
         let usage = fetch_from(ADDRESS, &key).await;
         let now_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         settled(error, &usage, now_s)

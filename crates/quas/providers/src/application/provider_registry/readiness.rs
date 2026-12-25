@@ -111,7 +111,7 @@ impl Runtime {
             }
             let first_fix = crate::domain::readiness::fix_steps(p, f.rung).into_iter().next().unwrap_or_default();
             return Some(format!(
-                "held at the {} rung: {} (until the CLI, login, backend or folder changes, or {}). {first_fix}",
+                "held at the {} rung: {} (until the CLI, login, backend or folder changes, `/providers refresh`, or {}). {first_fix}",
                 f.rung.label(),
                 f.what,
                 format_left(f.until_ms.saturating_sub(now_ms))

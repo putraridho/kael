@@ -18,7 +18,8 @@ fn default_chains_put_every_measured_model_before_any_unmeasured_one() {
     use crate::domain::evidence::{measured, tiers, Basis};
     for t in TaskType::ALL {
         for vh in [false, true] {
-            let chain = default_chain(t, vh);
+            // Go comes last on very hard work, measured or not.
+            let chain: Vec<_> = default_chain(t, vh).into_iter().filter(|s| !vh || s.provider != ProviderId::OpenCodeGo).collect();
             let first_unmeasured = chain.iter().position(|s| measured(s, Basis::Task(t)).is_none()).unwrap_or(chain.len());
             assert!(chain[first_unmeasured..].iter().all(|s| measured(s, Basis::Task(t)).is_none()), "{t} very_hard={vh}");
             assert!(chain[first_unmeasured..].windows(2).all(|w| w[0].tier >= w[1].tier), "{t}: unmeasured models go by tier");

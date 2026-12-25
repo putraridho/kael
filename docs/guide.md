@@ -143,16 +143,16 @@ cd your-project && kael-claude
 
 ### OpenCode Go
 
-[OpenCode's Go plan](https://opencode.ai/docs/go/) is a flat price a month for open coding models such as Kimi, MiniMax, Qwen and GLM. Kael runs them through the `claude` CLI, so tools, modes, MCP servers and workers behave as on Claude, and no Claude login is needed.
+[OpenCode's Go plan](https://opencode.ai/docs/go/) is a flat price a month for open coding models such as Kimi, MiniMax, Qwen and GLM. Kael runs them through the `claude` CLI, so tools, modes, MCP servers and workers behave as on Claude, and no Claude login is needed. It needs `claude` 2.1.200 or newer: older ones can send OpenCode a key from settings that a company manages on the machine.
 
 1. Create an API key in [OpenCode's console](https://opencode.ai/console), in the workspace that has the Go plan.
 2. Add `OPENCODE_API_KEY=<key>` to `~/.kael.env` (`chmod 600 ~/.kael.env` keeps it yours).
-3. Run `kael doctor`, then `/providers`: `opencode-go` should be ready. `/model opencode-go` stays on the plan, `/model glm-5.4` on one model, and `/providers opencode-go off` leaves it out.
+3. Run `kael doctor`, then `/providers`: `opencode-go` should be ready. `/model opencode-go` stays on the plan, `/model opencode-go:glm-5.4` on one model, and `/providers opencode-go off` leaves it out.
 
-- **What goes where:** Such a turn sends OpenCode its prompt and the plan's key, and never your Claude login or another key from your shell. Your own MCP servers work as on Claude; the connectors of your claude.ai account need the Claude login, so they are not there.
-- **What it is used for:** Everyday work and workers. Never security work, planning big tasks or the hardest turns. Workers go there only with a Jev key: a worker's task that Jev did not judge counts as security work.
+- **What goes where:** Such a turn sends OpenCode its prompt and the plan's key, and never your Claude login or another key from your shell. Your own MCP servers work as on Claude; the connectors of your claude.ai account need the Claude login, so they are not there. A conversation that moves to OpenCode Go takes along a summary of what was said and done, as with every provider, also of earlier security work in it.
+- **What it is used for:** Everyday work and workers. Never security work or planning big tasks, and very hard turns only when nothing else can take them. Workers go there only with a Jev key: a worker's task that Jev did not judge counts as security work.
 - **Which models:** The ones OpenCode lists as neither training on your requests nor keeping them. Kael reads that list again when it checks your providers and drops a model that no longer fits.
-- **Limits:** The plan has a limit per 5 hours, week and month. At one, Kael leaves out OpenCode Go until that limit resets and goes on with another provider. OpenCode's own "Use balance" setting changes this: with it on, OpenCode charges your credit past a limit instead of stopping. Kael can't see that setting, so check it on OpenCode's Go page.
+- **Limits:** The plan has a limit per 5 hours, week and month. At one, Kael leaves out OpenCode Go until that limit resets, 8 days at most, and goes on with another provider. OpenCode's own "Use balance" setting changes this: with it on, OpenCode charges your credit past a limit instead of stopping. Kael can't see that setting, so check it on OpenCode's Go page.
 
 ### Uncensored turns
 

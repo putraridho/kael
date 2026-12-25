@@ -188,7 +188,6 @@ pub static FIGURES: &[Figure] = &[
     fig(GLM_5_4, IntelligenceIndex, 42.0, &AA_GLM_5_4, "max"),
     fig(KIMI_K3_2_FLASH, IntelligenceIndex, 44.0, &AA_OPEN_MODELS, "max"),
     fig(QWEN4_MAX, IntelligenceIndex, 39.0, &AA_OPEN_MODELS, "max"),
-    fig(STEP_5, IntelligenceIndex, 37.0, &AA_OPEN_MODELS, ""),
     fig(HY4, IntelligenceIndex, 32.0, &AA_OPEN_MODELS, ""),
     fig(GLM_5_3_FLASH, IntelligenceIndex, 26.0, &AA_OPEN_MODELS, "max"),
 ];

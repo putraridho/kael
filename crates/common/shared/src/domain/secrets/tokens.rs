@@ -52,7 +52,7 @@ fn token_kind(t: &str) -> Option<(SecretKind, usize)> {
     let kind = if tail_is_key("sk-ant-", 20) {
         Some(SecretKind::AnthropicKey)
     } else if tail_is_key("sk-", 19)
-        || ["xai-", "sk_live_", "sk_test_", "rk_live_", "glpat-", "hf_", "npm_", "ya29."].iter().any(|p| tail_is_key(p, 20))
+        || ["xai-", "sk_live_", "sk_test_", "rk_live_", "glpat-", "hf_", "npm_", "ya29.", "oc_sk_"].iter().any(|p| tail_is_key(p, 20))
     {
         Some(SecretKind::OpenAiStyleKey)
     } else if ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"].iter().any(|p| tail_is_key(p, 24)) || tail_is_key("github_pat_", 30) {

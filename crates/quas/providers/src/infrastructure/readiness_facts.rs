@@ -52,11 +52,16 @@ fn login_path(provider: ProviderId, bin: &str) -> Option<&'static str> {
 /// The CLI and the account of `provider`, for [`ReadinessKey`]; the backend is filled in by
 /// the caller, who knows how the CLI is funded. A login kept somewhere this cannot see (the
 /// macOS keychain, an API key) leaves the account empty: a verdict then ends by its expiry
-/// or `/providers refresh`, not by the account changing.
+/// or `/providers refresh`, not by the account changing. OpenCode's key is in Kael's own
+/// settings file, so that file's stamp stands for it.
 pub fn key_of(provider: ProviderId) -> ReadinessKey {
     let bin = cli_bin(provider);
     let cli = find_binary(&bin).map_or(String::new(), |p| format!("{}:{}", p.display(), file_stamp(&p)));
-    let account = login_path(provider, &bin).and_then(|rel| home().map(|h| file_stamp(&h.join(rel)))).unwrap_or_default();
+    let login = match provider {
+        ProviderId::OpenCodeGo => kael_shared::infrastructure::env_file::key_file(),
+        _ => login_path(provider, &bin).and_then(|rel| home().map(|h| h.join(rel))),
+    };
+    let account = login.map(|path| file_stamp(&path)).unwrap_or_default();
     ReadinessKey { cli, backend: String::new(), account }
 }
 

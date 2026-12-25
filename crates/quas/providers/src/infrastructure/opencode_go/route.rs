@@ -2,9 +2,11 @@
 //! the plan's key. The person's own Claude login stays out of it, and so does everything in
 //! their shell or Claude Code settings that would add a key or send the turn elsewhere.
 //!
-//! VERIFIED with claude 2.1.150 to 2.1.358 (2026-12-25, local stand-ins for the API and the proxy,
+//! VERIFIED with claude 2.1.200 to 2.1.358 (2026-12-25, local stand-ins for the API and the proxy,
 //! a made-up Claude login): a turn reached only the address given here, with only the key given
-//! here, also where the shell and the person's Claude Code settings named another.
+//! here, also where the shell, the person's Claude Code settings or those a company manages named
+//! another. Older ones hold for the first two only, so Kael does not use them here
+//! (`domain/availability/opencode_go`).
 
 use kael_catalog::domain::opencode_go::{key, MESSAGES_ADDRESS, MODELS};
 use kael_shared::infrastructure::env_file as envfile;
@@ -19,6 +21,8 @@ pub const KEPT_OUT: &[&str] = &[
     "ANTHROPIC_CUSTOM_HEADERS",
     "ANTHROPIC_PROFILE",
     "ANTHROPIC_UNIX_SOCKET",
+    "CLAUDE_CODE_EXTRA_BODY",
+    "CLAUDE_CODE_EXTRA_METADATA",
     "CLAUDE_CODE_OAUTH_TOKEN",
     "CLAUDE_CODE_USE_ANTHROPIC_AWS",
     "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
@@ -124,7 +128,7 @@ mod tests {
             assert!(env.iter().any(|(k, v)| *k == "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST" && v.is_some()));
             let settings = command.as_std().get_args().skip_while(|a| *a != "--settings").nth(1).expect("--settings").to_string_lossy().into_owned();
             let settings: serde_json::Value = serde_json::from_str(&settings).unwrap();
-            assert!(KEPT_OUT.iter().all(|var| settings["env"][*var] == "") && settings["apiKeyHelper"] == "", "{settings}");
+            assert!(KEPT_OUT.iter().all(|var| settings["env"][*var] == "") && settings["apiKeyHelper"] == "" && settings["customHeadersHelper"] == "", "{settings}");
             assert!(env.iter().any(|(k, v)| *k == "MAX_THINKING_TOKENS" && v.is_some()), "/effort reaches the plan");
         }
     }
