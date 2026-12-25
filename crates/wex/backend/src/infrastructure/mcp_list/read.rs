@@ -43,16 +43,25 @@ pub(super) struct Sources {
 /// Every server for the project in `dir`: the person's, those of `project`, and those that
 /// something else brings. `orchestrate`: whether Kael gives its own to the providers.
 pub fn read(dir: &Path, home: Option<&Path>, project: &ProjectServers, orchestrate: bool) -> Read {
+    read_from(&Sources { plugins: plugins(dir), ..Sources::of_the_person() }, project, dir, home, orchestrate)
+}
+
+/// [`read`] without the servers of plugins: to know which may count takes a look into git.
+pub fn read_without_plugins(dir: &Path, home: Option<&Path>, project: &ProjectServers) -> Read {
+    read_from(&Sources::of_the_person(), project, dir, home, false)
+}
+
+impl Sources {
+    fn of_the_person() -> Self {
+        Self { claude: own_file(Provider::Claude).unwrap_or_default(), codex: own_file(Provider::Codex), grok: own_file(Provider::Grok), plugins: Vec::new() }
+    }
+}
+
+fn plugins(dir: &Path) -> Vec<(String, Value)> {
     let [shared, local] = mcp_discovery::settings_files(dir);
     let counts = |file: &PathBuf| file.exists() && if *file == shared { project_settings_trusted(dir) } else { local_settings_trusted(&SystemHost, dir) };
     let settings: Vec<PathBuf> = [shared.clone(), local].into_iter().filter(counts).collect();
-    let sources = Sources {
-        claude: own_file(Provider::Claude).unwrap_or_default(),
-        codex: own_file(Provider::Codex),
-        grok: own_file(Provider::Grok),
-        plugins: mcp_project_servers::claude_home().map(|claude| mcp_discovery::claude_plugins(dir, &claude, &settings)).unwrap_or_default(),
-    };
-    read_from(&sources, project, dir, home, orchestrate)
+    mcp_project_servers::claude_home().map(|claude| mcp_discovery::claude_plugins(dir, &claude, &settings)).unwrap_or_default()
 }
 
 pub(super) fn read_from(sources: &Sources, project: &ProjectServers, dir: &Path, home: Option<&Path>, orchestrate: bool) -> Read {

@@ -115,8 +115,8 @@ pub(crate) struct Acp {
     /// Antigravity only: the advertised effort option and the value to set it to.
     effort_option: Option<(String, String)>,
     /// MCP servers mounted with the session, as the standard ACP `McpServer` entries the
-    /// `session/new` (and `session/resume` / `session/load`) params carry. Empty for agents that
-    /// take no MCP (Antigravity, Grok); DeepSeek mounts the delegate tool here.
+    /// `session/new` (and `session/resume` / `session/load`) params carry. Those that an
+    /// agent has in its own settings are not among them: it starts them itself.
     mcp_servers: Vec<Value>,
     /// Those with a quiet tool (see [`McpAttachment::quiet`]): the server, and the tool as the
     /// model calls it.
@@ -236,8 +236,7 @@ impl Acp {
 
     /// Mount one MCP server for the session; kept across [`Acp::start`] like the agent. The
     /// standard ACP stdio shape (`name`, absolute `command`, `args`, `env`), which every ACP
-    /// agent must take (https://agentclientprotocol.com/protocol/v1/session-setup); DeepSeek and
-    /// Antigravity mount the delegate tool this way, Grok never attaches MCP.
+    /// agent must take (https://agentclientprotocol.com/protocol/v1/session-setup).
     pub fn attach_mcp(&mut self, mcp: &McpAttachment) {
         self.quiet_tools.extend(mcp.quiet_tool().map(|tool| (mcp.name.clone(), tool)));
         self.mcp_servers.push(json!({

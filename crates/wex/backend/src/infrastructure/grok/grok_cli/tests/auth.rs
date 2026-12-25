@@ -8,6 +8,12 @@ fn extra_env_reaches_the_child_so_a_key_kept_in_the_env_file_works() {
 }
 
 #[test]
+fn a_turn_waits_a_moment_for_groks_mcp_servers() {
+    let waits = |b: GrokBackend| b.command(&req(None)).as_std().get_envs().any(|(k, v)| k == MCP_START_ENV && v == Some(std::ffi::OsStr::new("blocking")));
+    assert!(waits(GrokBackend::new("grok").over_acp()) && !waits(GrokBackend::new("grok")));
+}
+
+#[test]
 fn auth_env_picks_up_a_non_empty_key_only() {
     let lookup = |n: &str| (n == "XAI_API_KEY").then(|| "from-file".to_string());
     assert_eq!(auth_env(&lookup), vec![("XAI_API_KEY".to_string(), "from-file".to_string())]);
