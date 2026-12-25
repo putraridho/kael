@@ -266,6 +266,71 @@ async fn model_asks_shows_and_drops_what_messages_asked_for_the_session() {
 }
 
 #[tokio::test]
+async fn init_opens_its_choice_when_typed_and_only_prints_it_when_it_waited() {
+    use crate::console::front::{Front, FrontMsg};
+    use crate::repl::session_cmds::instructions::InitCmd;
+    let mut r = rig("init-waited", ANSWER);
+    std::fs::write(r.dir.join("CLAUDE.md"), "rules").unwrap();
+    let (front, mut heard) = Front::channel();
+    r.repl.console = r.repl.console.clone().with_front(front);
+    let mut int = Presses { pending: vec![] };
+    let mut io = Io { interrupt: &mut int, confirm: None };
+    r.repl.handle(crate::command::Command::Init(InitCmd::WriteOrChoose), &mut io).await;
+    assert!(matches!(heard.try_recv(), Ok(FrontMsg::Pick { .. })));
+    r.repl.handle(crate::command::Command::Init(InitCmd::Waited), &mut io).await;
+    let Ok(FrontMsg::Print(text)) = heard.try_recv() else { panic!("an open choice would take the keys of someone who types") };
+    assert!(text.contains("opens CLAUDE.md in your editor") && text.contains("/init update by AI"), "{text}");
+    assert!(heard.try_recv().is_err() && r.repl.log.turns().is_empty() && !r.dir.join(".kael").exists(), "nothing was sent or written");
+}
+
+/// `/init update` with no instructions, some in the folder, and some in the repository above it, in
+/// folders that differ in name only and with a rule for each of their names.
+#[tokio::test]
+async fn the_name_of_the_folder_neither_steers_nor_holds_back_init() {
+    use kael_turn::domain::privacy::{Policy, Source};
+    let mut routes = std::collections::BTreeSet::new();
+    for name in ["app", "auth-service", "frontend"] {
+        for instructions in ["", "AGENTS.md", "../AGENTS.md"] {
+            let mut r = rig(&format!("{name}-{}/{name}", std::process::id()), ANSWER);
+            if !instructions.is_empty() {
+                std::fs::write(r.dir.join(instructions), "rules").unwrap();
+            }
+            let repo = r.dir.parent().unwrap().to_path_buf();
+            if instructions.starts_with("..") {
+                std::fs::rename(r.dir.join(".git"), repo.join(".git")).unwrap();
+            }
+            let rules: Vec<String> = r.dir.ancestors().filter_map(|folder| Some(format!("block {} from all", folder.file_name()?.to_str()?))).collect();
+            let (policy, errors) = Policy::parse(&rules.join("\n"), Source::User);
+            assert!(errors.is_empty(), "{errors:?}");
+            r.repl.engine.guards.privacy = policy;
+            run(&mut r, "/init update").await;
+            let said = r.err.text();
+            let route = said.lines().find(|l| l.contains("→ claude")).unwrap_or_else(|| panic!("held back in {name}, {instructions:?}: {}{said}", r.out.text()));
+            routes.insert(route.to_string());
+            let _ = std::fs::remove_dir_all(repo);
+        }
+    }
+    assert_eq!(routes.len(), 1, "{routes:#?}");
+}
+
+#[tokio::test]
+async fn an_init_that_waited_still_asks_the_ai_where_there_are_no_instructions() {
+    let mut r = rig("init-waited-none", ANSWER);
+    let mut int = Presses { pending: vec![] };
+    let mut io = Io { interrupt: &mut int, confirm: None };
+    r.repl.handle(crate::command::Command::Init(crate::repl::session_cmds::instructions::InitCmd::Waited), &mut io).await;
+    assert_eq!(r.repl.log.turns().len(), 1);
+}
+
+#[tokio::test]
+async fn init_in_plan_mode_writes_no_file_itself() {
+    let mut r = rig("init-plan", ANSWER);
+    r.repl.engine.set_mode(kael_approval::domain::mode::Mode::Plan);
+    run(&mut r, "/init").await;
+    assert_eq!((r.repl.log.turns().len(), r.dir.join(".kael").exists()), (1, false));
+}
+
+#[tokio::test]
 async fn a_copy_beside_a_turn_sets_what_the_session_takes_in_and_sends_no_prompt() {
     let mut r = rig("beside", ANSWER);
     let before = r.repl.before();

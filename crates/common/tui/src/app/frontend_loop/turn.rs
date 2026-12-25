@@ -14,6 +14,7 @@ use crate::console::front::Front;
 use crate::render::Style;
 use crate::repl::session::turn_race::Interrupt;
 use crate::repl::session::{Confirm, Flow, Io, Repl};
+use crate::repl::session_cmds::instructions::InitCmd;
 use crate::tty::frontend_screen::Screen;
 
 /// Stop requests from the screen, as the session's [`Interrupt`].
@@ -65,19 +66,27 @@ pub(super) fn start_call_back(idle: &mut Option<(Repl, Stops)>, beside: &mut Bes
 /// conversation has to be known while it runs, also when it is the first line of one.
 fn may_start_a_turn(cmd: &commands::Command) -> bool {
     use commands::Command as C;
-    matches!(cmd, C::Prompt(_) | C::Ext(_) | C::Init | C::Review(_) | C::Project(_) | C::Edit | C::Unknown { .. })
+    matches!(cmd, C::Prompt(_) | C::Ext(_) | C::Init(_) | C::Review(_) | C::Project(_) | C::Edit | C::Unknown { .. })
+}
+
+/// The command `line` types. An `/init` that `waited` opens no choice over what is typed by now.
+fn command_of(line: &str, waited: bool) -> commands::Command {
+    match commands::parse(line) {
+        commands::Command::Init(InitCmd::WriteOrChoose) if waited => commands::Command::Init(InitCmd::Waited),
+        cmd => cmd,
+    }
 }
 
 /// Start running `line` on its own task, if the session is idle. The line is printed above
-/// first, as it stays in the scrollback.
-pub(super) fn start(idle: &mut Option<(Repl, Stops)>, beside: &mut Beside, line: &str, style: Style, screen: &mut Screen<std::io::Stdout>, app: &mut App) -> Option<JoinHandle<Done>> {
+/// first, as it stays in the scrollback. `waited` when it was not typed just now.
+pub(super) fn start(idle: &mut Option<(Repl, Stops)>, beside: &mut Beside, line: &str, waited: bool, style: Style, screen: &mut Screen<std::io::Stdout>, app: &mut App) -> Option<JoinHandle<Done>> {
     let (mut repl, mut stops) = idle.take()?;
     app.suggestion = None;
     show_sent(line, style, screen, app);
     if matches!(commands::parse(line), commands::Command::Prompt(_)) {
         app.session_name = repl.engine.name_from_first_message(line).map(String::from);
     }
-    let cmd = commands::parse(line);
+    let cmd = command_of(line, waited);
     if may_start_a_turn(&cmd) {
         app.conversation = Some(repl.engine.start_conversation());
     }
@@ -114,5 +123,18 @@ pub(super) fn show_sent(line: &str, style: Style, screen: &mut Screen<std::io::S
         let stamp = crate::render::local_clock();
         let block = crate::render::sent_block(line, first, stamp.as_deref(), style, text_width(app));
         show(screen, app, &block, style);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_plain_init_is_another_command_after_it_waited() {
+        assert_eq!(command_of("/init", true), commands::Command::Init(InitCmd::Waited));
+        for (line, waited) in [("/init", false), ("/init update", true), ("/init edit", true), ("/review", true), ("fix it", true)] {
+            assert_eq!(command_of(line, waited), commands::parse(line), "{line}");
+        }
     }
 }

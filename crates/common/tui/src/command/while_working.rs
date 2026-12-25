@@ -9,6 +9,7 @@
 use crate::command::Command;
 use crate::permissions_command::PermissionsCmd;
 use crate::repl::extended_commands::ExtCmd as TeamCmd;
+use crate::repl::session_cmds::instructions::InitCmd;
 use crate::repl::guard_commands::GuardCmd;
 use crate::repl::project_command::ProjectCmd;
 use kael_approval::application::extensions::ExtCmd;
@@ -34,7 +35,7 @@ pub fn while_working(cmd: &Command) -> WhileWorking {
     match cmd {
         Command::Empty | Command::Quit | Command::Help | Command::Learn(_) | Command::Invalid(_) | Command::Copy => Screen,
         Command::Prompt(_) | Command::Shell(_) | Command::Note(_) | Command::Unknown { .. } => Queue,
-        Command::Compact(_) | Command::Init | Command::Review(_) => Queue,
+        Command::Compact(_) | Command::Init(InitCmd::WriteOrChoose | InitCmd::Waited | InitCmd::Update) | Command::Review(_) => Queue,
         Command::Ext(ExtCmd::RunRecipe { .. } | ExtCmd::RunSkill { .. }) => Queue,
         Command::Project(ProjectCmd::Check { fix: true, .. }) => Queue,
         Command::New | Command::Clear => StopFirst,
@@ -86,7 +87,7 @@ mod tests {
 
     #[test]
     fn messages_skills_and_commands_that_ask_the_model_wait_for_the_turn() {
-        for line in ["fix the parser", "/compact keep the API", "/review", "/init", "/skill tidy src", "/recipe fix-tests", "/my-command arg", "!cargo test", "/project check test fix"] {
+        for line in ["fix the parser", "/compact keep the API", "/review", "/init", "/init update", "/skill tidy src", "/recipe fix-tests", "/my-command arg", "!cargo test", "/project check test fix"] {
             assert_eq!(typed(line), WhileWorking::Queue, "{line}");
         }
     }
@@ -103,7 +104,7 @@ mod tests {
 
     #[test]
     fn views_and_settings_run_at_once_and_only_settings_leave_a_mark() {
-        for line in ["/status", "/usage", "/model", "/effort", "/mode", "/settings", "/doctor", "/sessions", "/diff", "/diff --all", "/diff --review", "/undo", "/rewind 2", "/resume 2", "/fork", "/fork 2", "/export", "/providers refresh", "/resume", "/rewind", "/edit", "/memory", "/mcp", "/update"] {
+        for line in ["/status", "/usage", "/model", "/effort", "/mode", "/settings", "/doctor", "/sessions", "/diff", "/diff --all", "/diff --review", "/undo", "/rewind 2", "/resume 2", "/fork", "/fork 2", "/export", "/providers refresh", "/resume", "/rewind", "/edit", "/init edit", "/memory", "/mcp", "/update"] {
             assert_eq!(typed(line), WhileWorking::Now, "{line}");
         }
         for line in ["/model codex", "/effort high", "/mode plan", "/thinking on", "/provider off", "/failover paid-fallback off", "/rename parser fix", "/permissions allow Bash(ls:*)", "/providers codex off", "/project map", "/hooks trust"] {
