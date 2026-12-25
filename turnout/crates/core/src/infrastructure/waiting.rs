@@ -34,7 +34,8 @@ pub fn news(eng: &mut engine::Engine, told: &mut Told) -> Vec<String> {
     let unread = [ProjectFile::Shared, ProjectFile::Codex].map(|file| (file, nobody_reads(eng, program_of(file))));
     let read = |file: ProjectFile| !unread.contains(&(file, true));
     let mut brought = project_servers::read(eng.dir(), &eng.extra_dirs());
-    brought.servers.retain(|server| read(server.file));
+    // One that the project itself has switched off waits for nothing.
+    brought.servers.retain(|server| read(server.file) && !engine::workspace::mcp_is_off(&server.entry));
     brought.kept_out.retain(|file, _| read(*file));
     if !read(ProjectFile::Codex) {
         brought.codex_rules.clear();
@@ -188,6 +189,11 @@ mod tests {
         write(repo.join(".mcp.json"), &serde_json::json!({"mcpServers": servers}).to_string())?;
         let many = first_news(&repo)?;
         assert!(many[0].contains("5 MCP servers of its own: `a`, `b`, `c` and 2 more. They are off"), "{many:?}");
+        write(repo.join(".mcp.json"), r#"{"mcpServers":{"db":{"command":"ls"},"off":{"command":"x","disabled":true},"no":{"command":"x","enabled":false}}}"#)?;
+        let one = first_news(&repo)?;
+        assert!(one[0].contains("1 MCP server of its own: `db`. It is off"), "{one:?}");
+        write(repo.join(".mcp.json"), r#"{"mcpServers":{"off":{"command":"x","disabled":true}}}"#)?;
+        assert_eq!(first_news(&repo)?, Vec::<String>::new(), "it is switched off, and waits for nothing");
         write(repo.join(".mcp.json"), &serde_json::json!({"mcpServers": {"word ".repeat(12_000): {"command": "x"}}}).to_string())?;
         let long = first_news(&repo)?;
         assert!(long[0].len() < 600 && long[0].contains("It is off until you say yes"), "{long:?}");
@@ -212,6 +218,8 @@ mod tests {
         let mut told = Told::default();
         let first = news(&mut engine_in(&repo)?, &mut told);
         assert!(first.len() == 1 && first[0].contains("1 MCP server of its own: `db`"), "{first:?}");
+        write(repo.join(".codex/rules/a.rules"), "prefix_rule(pattern=[\"rm\"], decision=\"allow\")\n")?;
+        assert_eq!(news(&mut engine_in(&repo)?, &mut told), Vec::<String>::new(), "a rule of Codex changed");
         both(&home)?;
         // The engine keeps what it found on one path for a while.
         look_in("/bin:/usr/bin");
@@ -247,6 +255,22 @@ mod tests {
         let changed = news(&mut eng, &mut told);
         assert!(changed[0].starts_with("The MCP server `db` of this project changed since your yes. It is off"), "{changed:?}");
         Ok(())
+    }
+
+    #[test]
+    fn settings_that_wait_for_a_yes_come_before_a_broken_file() {
+        let new = |name: &str, is_broken| engine::workspace::NewSettings {
+            holder: "/w".into(),
+            file: name.into(),
+            is_broken,
+            rules: Vec::new(),
+            lines: Vec::new(),
+            marks: Vec::new(),
+        };
+        let said = settings_said(&[new("broken", true), new("fine", false)]).unwrap_or_default();
+        assert!(said.starts_with("`fine` has settings") && said.contains(" 1 more like it.") && said.ends_with("`/hooks trust` says yes."), "{said}");
+        let said = settings_said(&[new("broken", true)]).unwrap_or_default();
+        assert!(said.starts_with("`broken` is not valid JSON") && !said.contains("/hooks"), "{said}");
     }
 
     #[test]

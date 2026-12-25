@@ -156,7 +156,8 @@ fn claudes(list: &mut Vec<Listed>, dir: &Path, sources: &Sources, config: &Value
     }
 }
 
-fn is_off(entry: &Value) -> bool {
+/// Whether a server's `entry` itself switches it off.
+pub fn is_off(entry: &Value) -> bool {
     entry["disabled"] == true || entry["enabled"] == false
 }
 

@@ -194,6 +194,6 @@ pub mod workspace {
     /// The AIs that get the servers in the settings of each program.
     pub use kael_backend::infrastructure::mcp_list::Provider as McpProvider;
     /// Every server in those settings, as `/mcp` lists them.
-    pub use kael_backend::infrastructure::mcp_list::{read as mcp_read, Held as McpHeld, Listed as McpListed, Place as McpPlace};
+    pub use kael_backend::infrastructure::mcp_list::{is_off as mcp_is_off, read as mcp_read, Held as McpHeld, Listed as McpListed, Place as McpPlace};
     pub use kael_turn::infrastructure::mcp_access::readers as mcp_readers;
 }
