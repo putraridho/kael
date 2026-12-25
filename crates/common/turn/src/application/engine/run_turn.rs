@@ -31,6 +31,9 @@ impl Engine {
         if let Some(news) = self.folder_news(at) {
             ui.note(&format!("[folders] {news}"));
         }
+        if let Some(news) = self.settings_news(at) {
+            ui.note(&format!("[settings] {news}"));
+        }
         let asked = plan_notes::for_judging(prompt, &self.plan().unwrap_or_default());
         let judged = tokio::select! {
             j = self.judge(&asked, ui) => j,

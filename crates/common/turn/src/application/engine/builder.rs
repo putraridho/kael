@@ -96,6 +96,7 @@ impl Engine {
             session_dirs: Vec::new(),
             next_folders: None,
             folders_told: Default::default(),
+            settings_told: Default::default(),
             turn_activity: TurnActivity::default(),
             turn_started_ms: 0,
             persist: None,

@@ -188,6 +188,8 @@ pub struct Engine {
     next_folders: Option<Vec<PathBuf>>,
     /// The folders the project asks for that the person was told of ([`Engine::folder_news`]).
     folders_told: std::collections::BTreeSet<PathBuf>,
+    /// The new settings they were told of ([`Engine::settings_news`]).
+    settings_told: std::collections::BTreeSet<String>,
     /// What the tools of the turn in progress did (all attempts), to tell its changes from
     /// other processes'.
     turn_activity: TurnActivity,
@@ -272,6 +274,7 @@ pub struct SummaryContext<'a> {
     persist: Option<PathBuf>,
     track_changes: bool,
     folders_told: std::collections::BTreeSet<PathBuf>,
+    settings_told: std::collections::BTreeSet<String>,
 }
 
 impl Drop for SummaryContext<'_> {
@@ -287,6 +290,7 @@ impl Drop for SummaryContext<'_> {
         self.engine.take_back_mode();
         self.engine.track_changes = self.track_changes;
         self.engine.folders_told = std::mem::take(&mut self.folders_told);
+        self.engine.settings_told = std::mem::take(&mut self.settings_told);
     }
 }
 
@@ -305,6 +309,7 @@ impl Engine {
             images: std::mem::take(&mut self.images),
             persist: self.persist.take(),
             folders_told: self.folders_told.clone(),
+            settings_told: self.settings_told.clone(),
             track_changes: std::mem::replace(&mut self.track_changes, false),
             engine: self,
         }
