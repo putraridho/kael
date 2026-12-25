@@ -406,8 +406,15 @@ impl Repl {
         let name = typed.trim_start_matches('/');
         let lib = if library::is_of_a_plugin(name) { self.library() } else { Library::discover(&self.ext_places(), &crate::render::taken_names()) };
         let Some(entry) = lib.find(name) else {
-            let why = lib.problem_of(name)?;
-            self.console.out(&failed(why, &Look::new(self.out_style())));
+            let lk = Look::new(self.out_style());
+            let why = match lib.problem_of(name) {
+                Some(why) => why.to_string(),
+                None => {
+                    let of_a_plugin = self.library().entries.into_iter().find(|entry| entry.name.split_once(':').is_some_and(|(_, last)| last == name))?;
+                    format!("unknown command {typed}. Did you mean {}?", lk.ink(&format!("/{}", of_a_plugin.name)))
+                }
+            };
+            self.console.out(&failed(&why, &lk));
             return Some(Flow::Continue);
         };
         Some(self.run_invocation(entry.invoke(args), io).await)

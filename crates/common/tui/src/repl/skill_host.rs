@@ -55,7 +55,7 @@ impl Skills {
             file: e.path.clone(),
             body,
             off,
-            from_extension: matches!(e.origin, Origin::Extension(_)),
+            from_extension: matches!(e.origin, Origin::Extension(_) | Origin::Plugin(_)),
             plugin: match &e.origin {
                 Origin::Plugin(name) => Some(name.clone()),
                 _ => None,

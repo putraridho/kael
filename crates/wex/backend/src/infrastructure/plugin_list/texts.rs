@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use kael_approval::application::extension_library::{Entry, Fills, Kind, Library, Origin, Step};
+use kael_approval::application::extension_library::{can_be_called, Entry, Fills, Kind, Library, Origin, Step};
 use kael_approval::application::extensions::Places;
 use kael_approval::domain::extension_frontmatter::{parse_of_plugin, Document, OfPlugin};
 use kael_approval::domain::plugin_text::Folders;
@@ -58,17 +58,21 @@ fn entry(text: &TextFile, files: &Files, dir: &Path) -> Result<Option<Entry>, St
     }
     (doc.meta.description, doc.meta.hint) = (visible(&doc.meta.description), visible(&doc.meta.hint));
     let prefix = &files.parts.prefix;
-    let last = more.name.filter(|_| text.is_skill).unwrap_or_else(|| text.name.clone());
-    let last = last.strip_prefix(&format!("{prefix}:")).unwrap_or(&last);
+    let called = |last: &str| format!("{prefix}:{}", last.strip_prefix(&format!("{prefix}:")).unwrap_or(last));
+    let own = more.name.filter(|_| text.is_skill).map(|name| called(&name)).filter(|name| can_be_called(name));
+    let name = own.unwrap_or_else(|| called(&text.name));
+    if !can_be_called(&name) {
+        return Err("nobody can type its name".into());
+    }
     let folder = text.file.parent().unwrap_or(&files.folder);
     let shown = |path: &Path| path.display().to_string();
     let is_another = |entry: std::fs::DirEntry| entry.file_name() != "SKILL.md";
     Ok(Some(Entry {
-        name: format!("{prefix}:{last}"),
+        steps: vec![Step { title: name.clone(), body: doc.body }],
+        name,
         kind: if text.is_skill { Kind::Skill } else { Kind::Command },
         origin: Origin::Plugin(prefix.clone()),
         meta: doc.meta,
-        steps: vec![Step { title: last.to_string(), body: doc.body }],
         path: text.file.clone(),
         fills: Some(Fills {
             names: more.arguments,

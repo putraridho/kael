@@ -12,6 +12,7 @@ use kael_shared::ALL_PROVIDERS;
 use kael_turn::application::engine::Engine;
 use crate::render::{AvailRow, CompleteCtx, ProviderStatus, ReadyProvider, SkillChoice, StatusFacts, SummaryFacts};
 use kael_approval::application::extension_library::{Entry, Origin};
+use kael_approval::domain::visible_text::visible;
 use kael_backend::infrastructure::plugin_list;
 use super::startup::display_path;
 
@@ -150,7 +151,7 @@ pub(super) fn mcp_names(servers: &[Listed], wanted: &dyn Fn(&Listed) -> bool) ->
 fn added(project: &std::path::Path) -> (Vec<SkillChoice>, Vec<SkillChoice>) {
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
     let lib = plugin_list::library(project, home.as_deref(), &crate::render::taken_names());
-    let choice = |e: &Entry| SkillChoice { name: e.name.clone(), description: e.meta.description.clone(), hint: e.meta.hint.clone(), is_of_a_plugin: matches!(e.origin, Origin::Plugin(_)) };
+    let choice = |e: &Entry| SkillChoice { name: e.name.clone(), description: visible(&e.meta.description), hint: visible(&e.meta.hint), is_of_a_plugin: matches!(e.origin, Origin::Plugin(_)) };
     (lib.skills().map(choice).collect(), lib.entries.iter().map(choice).collect())
 }
 

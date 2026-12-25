@@ -21,6 +21,7 @@ use crate::domain::extension_frontmatter::Meta;
 use crate::application::extensions::Places;
 use crate::domain::mode::Mode;
 use crate::domain::plugin_text::{self, Folders};
+use crate::domain::visible_text::visible;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -242,8 +243,8 @@ pub fn valid_name(name: &str) -> bool {
 }
 
 /// [`valid_name`], or that of a plugin's skill or command: `<plugin>:<name>`.
-fn can_be_called(name: &str) -> bool {
-    valid_name(name) || is_of_a_plugin(name) && name.len() <= 200 && !name.contains(|c: char| c.is_whitespace() || c.is_control() || c == '/')
+pub fn can_be_called(name: &str) -> bool {
+    valid_name(name) || is_of_a_plugin(name) && name.len() <= 200 && visible(name) == name && !name.contains(|c: char| c.is_whitespace() || c == '/')
 }
 
 /// Whether `name` is one that only a plugin's skill or command can have.

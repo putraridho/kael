@@ -113,8 +113,9 @@ fn fill(text: &str, args: &str, words: &[String], names: &[String], folders: &Fo
 /// The folder that `text` starts with the name of, and how long that name is.
 fn folder_at<'a>(text: &str, folders: &'a Folders) -> Option<(usize, &'a str)> {
     let all = [("CLAUDE_PLUGIN_ROOT", &folders.plugin), ("CLAUDE_SKILL_DIR", &folders.skill), ("CLAUDE_PROJECT_DIR", &folders.project)];
-    let name = text.strip_prefix("${")?.split_once('}')?.0;
-    all.into_iter().find(|(known, value)| *known == name && !value.is_empty()).map(|(known, value)| (known.len() + 3, value.as_str()))
+    let name = text.strip_prefix("${")?;
+    let is_it = |known: &str| name.strip_prefix(known).is_some_and(|rest| rest.starts_with('}'));
+    all.into_iter().find(|(known, value)| is_it(known) && !value.is_empty()).map(|(known, value)| (known.len() + 3, value.as_str()))
 }
 
 /// The place of an argument that `text` starts with, `$ARGUMENTS`, `$ARGUMENTS[0]`, `$0` or `$name`:
@@ -123,7 +124,8 @@ fn folder_at<'a>(text: &str, folders: &'a Folders) -> Option<(usize, &'a str)> {
 fn argument_at<'a>(text: &str, args: &'a str, words: &'a [String], names: &[String]) -> Option<(usize, Option<&'a str>)> {
     let after = &text[1..];
     if let Some(more) = after.strip_prefix("ARGUMENTS") {
-        let index = more.strip_prefix('[').and_then(|more| more.split_once(']')).map(|(index, _)| index).filter(|index| index.parse::<usize>().is_ok());
+        let digits = |more: &'_ str| more.len() - more.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        let index = more.strip_prefix('[').map(|more| (&more[..digits(more)], &more[digits(more)..])).filter(|(index, rest)| !index.is_empty() && rest.starts_with(']')).map(|(index, _)| index);
         return match index {
             Some(index) => Some((12 + index.len(), words.get(index.parse::<usize>().ok()?).map(String::as_str))),
             None => Some((10, Some(args))),

@@ -344,6 +344,9 @@ async fn a_plugins_skill_runs_by_its_name_once_the_plugin_has_its_yes() {
     let out = r.out.text();
     assert!(out.contains(&format!("Go to there from {}, after (run `git status` first", r.repl.engine.dir().display())), "{out}");
     r.out.clear();
+    run(&mut r, "/go there").await;
+    assert!(r.out.text().contains("unknown command /go. Did you mean /kit:go?"), "{}", r.out.text());
+    r.out.clear();
     run(&mut r, "/skill").await;
     assert!(r.out.text().contains("/kit:go") && r.out.text().contains("plugin kit"), "{}", r.out.text());
 }
