@@ -11,17 +11,18 @@ mod left_out;
 mod market;
 mod parts;
 mod read;
-mod started;
 #[cfg(test)]
 mod tests;
 mod texts;
+mod whole;
 mod yes;
 
 pub use parts::{Hook, Other, Parts, Program, Server, TextFile};
-pub(in crate::infrastructure) use asked::{in_skills, surely_in_skills};
+pub(in crate::infrastructure) use asked::{in_skills, is_one_place, surely_in_skills};
 pub use asked::Sources;
 pub use read::{read, Read};
 pub use texts::library;
+pub use whole::Whole;
 pub(in crate::infrastructure) use yes::settle;
 pub use yes::{keep, take_back, For, Yes, Yeses};
 
@@ -54,7 +55,7 @@ pub struct Waits {
 pub enum Why {
     /// A file of the project turns it on.
     Project,
-    /// It runs something else than when the person said yes.
+    /// Something in it changed since the person said yes.
     Changed,
     /// It takes a yes, and Kael can't read all that it runs.
     Unclear,
@@ -95,15 +96,16 @@ pub struct Held {
     pub is_from_here: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Files {
     pub folder: PathBuf,
     pub parts: Parts,
+    pub whole: Whole,
 }
 
 impl Held {
     fn needs_you(&self) -> bool {
-        matches!(self.state, State::NeedsYes(_)) || self.waits.is_some() && self.state != State::Off
+        matches!(self.state, State::NeedsYes(_)) || self.waits.is_some() && !matches!(self.state, State::Off | State::Broken(_))
     }
 
     pub fn can_have_a_yes(&self) -> bool {

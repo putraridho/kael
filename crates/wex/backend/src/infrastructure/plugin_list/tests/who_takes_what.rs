@@ -614,6 +614,6 @@ fn a_plugin_of_a_marketplace_in_a_folder_here_can_be_the_persons_own() {
     assert_eq!(is_from_here(), [false; 4]);
     world.market("market", "directory", &json!([{"name": "demo", "source": "./demo"}]));
     demo(&world.at("markets/market/demo"));
-    world.write(".codex/config.toml", &format!("{ON}[marketplaces.market]\nsource_type = \"local\"\n"));
+    world.write(".codex/config.toml", &format!("{ON}[marketplaces.market]\nsource_type = \"local\"\nsource = {:?}\n", world.at("markets/market")));
     assert_eq!(is_from_here(), Provider::ALL.map(|provider| matches!(provider, Provider::Claude | Provider::Codex)));
 }

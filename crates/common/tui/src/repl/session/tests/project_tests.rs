@@ -327,7 +327,7 @@ async fn a_plugin_that_the_project_brings_is_news_and_gets_no_yes_unseen() {
     assert!(r.out.text().contains("srv: two") && r.out.text().contains("enter the same line again"), "what was shown is not what it runs now: {}", r.out.text());
     run(&mut r, "/plugins approve other").await;
     assert!(r.out.text().contains("there is no plugin called other"), "{}", r.out.text());
-    assert!(r.out.text().contains("A yes is for what you see here, and for the plugin's own files"), "{}", r.out.text());
+    assert!(r.out.text().contains("A yes is for all that is in the plugin's folder now"), "{}", r.out.text());
 }
 
 #[tokio::test]
@@ -402,6 +402,9 @@ async fn a_plugins_text_asks_for_no_workers_and_runs_with_dash_p() {
     r.out.clear();
     assert_eq!(r.repl.one_shot("/kit:wide this", &mut int).await, 0);
     assert!(r.out.text().starts_with("Use a swarm of workers for this.\n"), "{}", r.out.text());
+    r.out.clear();
+    assert_eq!(r.repl.one_shot_as("/kit:wide that", crate::app::headless_output::OutputFormat::Json, &mut Presses { pending: vec![] }).await, 0);
+    assert!(r.out.text().contains("Use a swarm of workers for that."), "{}", r.out.text());
     r.repl.engine.set_mode(kael_approval::domain::mode::Mode::Plan);
     let asked = "No workers start in plan mode";
     for (line, is_theirs) in [("/kit:wide this", false), ("/kit:wide this. Use a swarm of workers", true)] {

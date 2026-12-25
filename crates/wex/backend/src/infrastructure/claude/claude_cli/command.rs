@@ -112,12 +112,17 @@ impl ClaudeBackend {
 }
 
 /// `settings` for the command line, or the file that has them where they are too long for it: a
-/// repository can name any number of plugins.
+/// repository can name any number of plugins. The files that no turn wrote since yesterday go.
 fn for_the_line(dir: &std::path::Path, settings: String) -> std::ffi::OsString {
     const LONGEST: usize = 16 * 1024;
+    const A_DAY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
     let in_a_file = || {
-        let file = mcp_project_servers::user_dir(dir)?.join("claude-settings").join(format!("{}.json", &sha256::hex(settings.as_bytes())[..32]));
-        private_file::write_atomic(&file, &settings).ok().map(|()| file.into_os_string())
+        let folder = mcp_project_servers::user_dir(dir)?.join("claude-settings");
+        let file = folder.join(format!("{}.json", &sha256::hex(settings.as_bytes())[..32]));
+        private_file::write_atomic(&file, &settings).ok()?;
+        let is_old = |file: &std::path::Path| file.extension().is_some_and(|ext| ext == "json") && file.metadata().and_then(|about| about.modified()).is_ok_and(|then| then.elapsed().is_ok_and(|ago| ago > A_DAY));
+        std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|file| is_old(file)).for_each(|file| drop(std::fs::remove_file(file)));
+        Some(file.into_os_string())
     };
     if settings.len() <= LONGEST { settings.into() } else { in_a_file().unwrap_or_else(|| settings.into()) }
 }

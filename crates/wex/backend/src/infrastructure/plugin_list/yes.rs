@@ -1,5 +1,5 @@
-//! What the person said yes to in a plugin, kept in their Kael folder: all that it ran at the
-//! time, so that it waits again once that changes.
+//! What the person said yes to in a plugin, kept in their Kael folder with a mark of
+//! all that is in it, so that it waits again once that changes.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -12,7 +12,7 @@ use super::{Files, Sources};
 use crate::infrastructure::mcp_list::Provider;
 use crate::infrastructure::mcp_project_servers::{folders_of_the_repository, real_dir};
 
-/// `where<TAB>provider<TAB>"id"<TAB>mark of what it runs`, a line for each yes. `where` is a
+/// `where<TAB>provider<TAB>"id"<TAB>mark of all of it`, a line for each yes. `where` is a
 /// project's folder, or `*` for every project. The mark starts with [`WHILE_OFF`] where the person
 /// had the plugin off themselves.
 fn file(user: &Path) -> PathBuf {
@@ -41,7 +41,7 @@ pub struct Yes {
 }
 
 impl Yes {
-    /// The plugin with all that it runs: another one once that changes.
+    /// The plugin with all that is in it: another one once that changes.
     pub fn version(&self) -> String {
         format!("{}\t{}", self.key, self.mark)
     }
@@ -115,7 +115,7 @@ impl Yeses {
         if !self.given.iter().any(|(known, _)| keys.contains(known)) {
             return Answer::Never;
         }
-        let mark = files.filter(|files| files.parts.unread.is_empty()).map(Files::mark);
+        let mark = files.and_then(Files::mark).map(str::to_string);
         let is_old = mark.as_ref().is_some_and(|mark| is_off && keys.iter().any(|key| self.given.contains(&(key.clone(), mark.clone()))));
         let marks = mark.iter().filter(|_| !is_off).cloned().chain(mark.iter().map(|mark| format!("{WHILE_OFF}{mark}")));
         let to_this = marks.flat_map(|mark| keys.iter().map(move |key| (key.clone(), mark.clone()))).find(|yes| self.given.contains(yes));
@@ -126,13 +126,19 @@ impl Yeses {
         }
     }
 
+    /// Whether there ever was a yes to the plugin.
+    pub(super) fn was_given(&self, given_for: For, provider: Provider, id: &str) -> bool {
+        let keys = self.keys(given_for, provider, id);
+        self.given.iter().any(|(known, _)| keys.contains(known))
+    }
+
     /// The yes to a plugin with these files; `None` when it can't be told what it runs, or the
     /// folder's name cannot be kept.
     pub fn to(&self, given_for: For, provider: Provider, id: &str, files: Option<&Files>, is_off: bool) -> Option<Yes> {
-        let files = files?;
+        let mark = files?.mark()?;
         let counts = self.keys(given_for, provider, id);
         let key = counts.first()?.clone();
-        files.parts.unread.is_empty().then(|| Yes { key, mark: format!("{}{}", if is_off { WHILE_OFF } else { "" }, files.mark()), given_for, counts })
+        Some(Yes { key, mark: format!("{}{mark}", if is_off { WHILE_OFF } else { "" }), given_for, counts })
     }
 
     /// The yeses given to a plugin of `provider` while it was off that is off no more: once the
@@ -203,7 +209,8 @@ mod tests {
         std::fs::create_dir_all(&tree).unwrap();
         std::fs::write(tree.join(".git"), format!("gitdir: {}\n", main.join(".git/worktrees/tree").display())).unwrap();
         std::fs::write(main.join(".git/worktrees/tree/gitdir"), format!("{}\n", tree.join(".git").display())).unwrap();
-        let files = Files { folder: "/x".into(), parts: Parts::default() };
+        let mut files = Files { folder: main.clone(), parts: Parts::default(), whole: Default::default() };
+        files.look_at_all(std::time::Instant::now() + std::time::Duration::from_secs(9));
         let answer = |dir: &Path| Yeses::of(Some(&user), dir).answer(For::ThisProject, Provider::Claude, "p@m", Some(&files), false);
         for dir in [&tree, &main] {
             keep(&user, &Yeses::of(Some(&user), dir).to(For::ThisProject, Provider::Claude, "p@m", Some(&files), false).unwrap()).unwrap();

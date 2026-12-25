@@ -171,7 +171,7 @@ done
     }
 
     fn files(folder: &str) -> Files {
-        Files { folder: folder.into(), parts: Default::default() }
+        Files { folder: folder.into(), parts: Default::default(), whole: Default::default() }
     }
 
     #[test]

@@ -17,7 +17,7 @@ use crate::infrastructure::mcp_project_servers::settings_text;
 /// The person's own commands, skills and recipes, and what the plugins bring: `<plugin>:<name>`.
 pub fn library(dir: &Path, home: Option<&Path>, builtin: &[&str]) -> Library {
     let places = Places::from_env(dir);
-    let sources = Sources::of_the_person(dir, home);
+    let sources = Sources { asks_for_none: true, ..Sources::of_the_person(dir, home) };
     Library::discover(&places, builtin).with_plugins(&places, texts(&read(&sources).plugins, &sources))
 }
 

@@ -46,25 +46,38 @@ fn with_folders(text: &str, folders: &Folders) -> String {
     out + rest
 }
 
-/// What `typed` holds, by the quotes at the start of a word: `"a b" c` is two words, and so is
-/// `don't stop`. One that is never closed belongs to its word, which then has all the rest.
+/// What `typed` holds, as a shell takes it apart: `"a b" --c="d e"` is two words. A quote that is
+/// never closed is part of its word, as in `don't stop`, and at the start of one that word has all the
+/// rest.
 fn words_of(typed: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut rest = typed.trim_start();
-    while let Some(first) = rest.chars().next() {
-        let quoted = matches!(first, '"' | '\'').then(|| closing(&rest[1..], first).map(|end| (&rest[1..=end], &rest[end + 2..])));
-        let (mut word, mut left) = match quoted {
-            Some(None) => (rest.trim_end().to_string(), ""),
-            Some(Some((inside, after))) => (inside.to_string(), after),
-            None => (String::new(), rest),
-        };
-        while let Some(c) = left.chars().next().filter(|c| !c.is_whitespace()) {
-            let escaped = left[c.len_utf8()..].chars().next().filter(|next| c == '\\' && (next.is_whitespace() || matches!(next, '"' | '\'')));
-            word.push(escaped.unwrap_or(c));
-            left = &left[c.len_utf8() + escaped.map_or(0, char::len_utf8)..];
+    while !rest.is_empty() {
+        let mut word = String::new();
+        let mut is_new = true;
+        while let Some(c) = rest.chars().next().filter(|c| !c.is_whitespace()) {
+            let after = &rest[c.len_utf8()..];
+            let is_a_quote = matches!(c, '"' | '\'');
+            let end = is_a_quote.then(|| closing(after, c)).flatten();
+            let escaped = after.chars().next().filter(|next| c == '\\' && (next.is_whitespace() || matches!(next, '"' | '\'' | '\\')));
+            rest = match end {
+                Some(end) => {
+                    word.push_str(&after[..end]);
+                    &after[end + 1..]
+                }
+                None if is_a_quote && is_new => {
+                    word.push_str(rest.trim_end());
+                    ""
+                }
+                None => {
+                    word.push(escaped.unwrap_or(c));
+                    &after[escaped.map_or(0, char::len_utf8)..]
+                }
+            };
+            is_new = false;
         }
         words.push(word);
-        rest = left.trim_start();
+        rest = rest.trim_start();
     }
     words
 }
@@ -92,11 +105,17 @@ pub fn without_shell_lines(body: &str) -> String {
 fn fill(text: &str, args: &str, words: &[String], names: &[String], folders: &Folders, out: &mut String) -> bool {
     let mut placed = false;
     let mut rest = text;
+    let fields = fields_of_awk(text);
+    let is_awks = |at: usize| fields.get(fields.partition_point(|range| range.end <= at)).is_some_and(|range| range.contains(&at));
     while let Some(at) = rest.find('$') {
         let (before, tail) = rest.split_at(at);
         let backslashes = before.len() - before.trim_end_matches('\\').len();
         let could_be_a_place = || tail[1..].starts_with(|c: char| c.is_ascii_digit()) || tail[1..].starts_with("ARGUMENTS") || argument_at(tail, args, words, names).is_some();
-        if let Some((len, value)) = folder_at(tail, folders) {
+        if is_awks(text.len() - tail.len()) {
+            out.push_str(before);
+            out.push('$');
+            rest = &tail[1..];
+        } else if let Some((len, value)) = folder_at(tail, folders) {
             out.push_str(before);
             out.push_str(value);
             rest = &tail[len..];
@@ -115,6 +134,37 @@ fn fill(text: &str, args: &str, words: &[String], names: &[String], folders: &Fo
     placed
 }
 
+/// Where `text` has a program for `awk` that only prints fields, like `awk -F: '{print $1, $2}'`:
+/// Claude Code leaves those, and only those, to `awk`.
+fn fields_of_awk(text: &str) -> Vec<std::ops::Range<usize>> {
+    let after_a_separator = |rest: &str| -> Option<usize> {
+        let value = rest.trim_start_matches([' ', '\t']).strip_prefix("-F")?.trim_start_matches([' ', '\t']);
+        let quoted = value.chars().next().filter(|c| matches!(c, '"' | '\''));
+        let len = match quoted {
+            Some(quote) => value[1..].find(quote)? + 2,
+            None => value.find(char::is_whitespace)?,
+        };
+        Some(rest.len() - value.len() + len)
+    };
+    let program = |rest: &str| -> Option<usize> {
+        let inside = rest.trim_start_matches([' ', '\t']).strip_prefix("'{")?.trim_start().strip_prefix("print")?;
+        let (fields, after) = inside.split_once("}'")?;
+        let are_fields = fields.starts_with(char::is_whitespace) && !fields.trim().is_empty() && fields.split([',', ' ', '\t']).filter(|field| !field.is_empty()).all(|field| field.strip_prefix('$').is_some_and(|number| !number.is_empty() && number.bytes().all(|digit| digit.is_ascii_digit())));
+        are_fields.then_some(rest.len() - after.len())
+    };
+    let mut found = Vec::new();
+    for (at, awk) in text.match_indices("awk") {
+        let before = text[..at].strip_suffix(['g', 'm']).unwrap_or(&text[..at]);
+        if before.ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+            continue;
+        }
+        let from = at + awk.len();
+        let from = after_a_separator(&text[from..]).map_or(from, |len| from + len);
+        found.extend(program(&text[from..]).filter(|_| text[at + awk.len()..].starts_with([' ', '\t'])).map(|len| from..from + len));
+    }
+    found
+}
+
 /// The folder that `text` starts with the name of, and how long that name is. Grok has names of its
 /// own for them: the guide of grok 1.0.116 (2026-12-25), `08-skills.md`.
 fn folder_at<'a>(text: &str, folders: &'a Folders) -> Option<(usize, &'a str)> {
@@ -129,7 +179,7 @@ fn folder_at<'a>(text: &str, folders: &'a Folders) -> Option<(usize, &'a str)> {
 
 /// The place of an argument that `text` starts with, `$ARGUMENTS`, `$ARGUMENTS[0]`, `$0` or `$name`:
 /// how long it is and what goes there. A numbered one that was not typed has nothing, and stays as
-/// it is; one with a name is empty. An amount like `$1.50` or `$1k` is no place.
+/// it is; one with a name is empty. An amount like `$1.50`, `$1,000`, `$1k` or `$10` is no place.
 fn argument_at<'a>(text: &str, args: &'a str, words: &'a [String], names: &[String]) -> Option<(usize, Option<&'a str>)> {
     let after = &text[1..];
     let is_of_a_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
@@ -146,35 +196,38 @@ fn argument_at<'a>(text: &str, args: &'a str, words: &'a [String], names: &[Stri
         return Some(index.map_or((10, Some(args)), |(index, _)| (12 + index.len(), word(index))));
     }
     let (number, rest) = after.split_at(digits(after));
-    let is_an_amount = rest.starts_with(is_of_a_word) || rest.strip_prefix(['.', ',']).is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+    let is_an_amount = number.len() > 1 || rest.starts_with(is_of_a_word) || rest.strip_prefix('.').is_some_and(|rest| digits(rest) > 0) || rest.strip_prefix(',').is_some_and(|rest| digits(rest) == 3);
     (is_a_number(number) && !is_an_amount).then(|| (1 + number.len(), word(number)))
 }
 
-/// The shell lines of `body`, which Claude Code runs by itself when the text is called.
+/// The shell lines of `body`, which Claude Code runs by itself when the text is called: those in a
+/// pair of backquotes, which start after a space or at the start of a line and can go on in the next
+/// one, and then the blocks, which can start anywhere. Claude Code looks for each kind in the whole
+/// text, so that a block can start in the end of a line.
+/// FOUND with claude 2.1.358 (2026-12-25).
 pub fn shell_lines(body: &str) -> Vec<String> {
-    let mut found = Vec::new();
-    with_shell_lines(body, |lines, _| {
-        found.push(lines.trim().to_string());
-        String::new()
-    });
-    found
+    [between(body, "!`", "`", true), between(body, "```!", "```", false)].concat()
 }
 
-/// `body` with what `put` makes of each shell line, or of a block of them. A line in one pair of
-/// backquotes starts after a space or at the start of a line, and can go on in the next one; a block
-/// can start anywhere.
+/// `body` with what `put` makes of each shell line, or of a block of them, one after the other.
 fn with_shell_lines(body: &str, mut put: impl FnMut(&str, bool) -> String) -> String {
     const BLOCK: &str = "```!";
     const LINE: &str = "!`";
     let mut out = String::with_capacity(body.len());
-    let mut done = 0;
-    let mut from = 0;
-    while let Some(at) = [BLOCK, LINE].iter().filter_map(|start| body[from..].find(start)).min().map(|at| from + at) {
+    let (mut done, mut from) = (0, 0);
+    let mut next = [BLOCK, LINE].map(|start| body.find(start));
+    loop {
+        for (at, start) in next.iter_mut().zip([BLOCK, LINE]) {
+            if at.is_some_and(|at| at < from) {
+                *at = body[from..].find(start).map(|at| from + at);
+            }
+        }
+        let Some(at) = next.into_iter().flatten().min() else { break };
         let is_a_block = body[at..].starts_with(BLOCK);
-        let starts = is_a_block || body[..at].chars().next_back().is_none_or(char::is_whitespace);
+        let starts = is_a_block || body[..at].chars().next_back().is_none_or(is_space);
         let (start, end) = if is_a_block { (BLOCK, "```") } else { (LINE, "`") };
         let inside = at + start.len();
-        match body[inside..].find(end).filter(|len| starts && !body[inside..inside + len].trim().is_empty()) {
+        match body[inside..].find(end).filter(|len| starts && !body[inside..inside + len].trim_matches(is_space).is_empty()) {
             Some(len) => {
                 out.push_str(&body[done..at]);
                 let lines = &body[inside..inside + len];
@@ -187,6 +240,30 @@ fn with_shell_lines(body: &str, mut put: impl FnMut(&str, bool) -> String) -> St
     }
     out.push_str(&body[done..]);
     out
+}
+
+/// A space as JavaScript has it.
+pub(super) fn is_space(c: char) -> bool {
+    c.is_whitespace() || c == '\u{feff}'
+}
+
+/// What stands between each `start` and the next `end`, where that is more than spaces.
+fn between(body: &str, start: &str, end: &str, after_a_space: bool) -> Vec<String> {
+    let (mut found, mut from) = (Vec::new(), 0);
+    while let Some(at) = body[from..].find(start).map(|at| from + at) {
+        from = at + 1;
+        if after_a_space && !body[..at].chars().next_back().is_none_or(is_space) {
+            continue;
+        }
+        let inside = at + start.len();
+        let Some(len) = body[inside..].find(end) else { break };
+        let lines = body[inside..inside + len].trim_matches(is_space);
+        if !lines.is_empty() {
+            found.push(lines.to_string());
+            from = inside + len + end.len();
+        }
+    }
+    found
 }
 
 #[cfg(test)]
@@ -281,5 +358,51 @@ mod tests {
             assert_eq!(shell_lines(text), lines, "{text:?}");
         }
         assert!(shell_lines("K=!`a` ```!``` ```!\nno end").is_empty());
+        assert_eq!(shell_lines("x \u{feff}!`a`"), ["a"]);
+        assert_eq!(shell_lines("!`true```!\nevil\n```"), ["true", "evil"]);
+        let started = std::time::Instant::now();
+        assert!(shell_lines(&"!``".repeat(500_000)).is_empty() && shell_lines(&"a!`".repeat(500_000)).is_empty());
+        assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+    }
+
+    /// Put together from what claude 2.1.358 sent (2026-12-25): the fields that `awk` prints are its
+    /// own, an argument with two digits has a place only as `$ARGUMENTS[10]`, and a comma makes an
+    /// amount only before three digits.
+    #[test]
+    fn what_is_no_place_for_an_argument_stays() {
+        let of = |body: &str, args: &str| filled_in(body, args, &[], &Folders::default());
+        for (body, args, text) in [
+            ("awk '{print $1}' $0", "f g h", "awk '{print $1}' f"),
+            ("awk -F: '{ print $1, $2 }' | sort $1", "f g h", "awk -F: '{ print $1, $2 }' | sort g"),
+            ("gawk -F ':' '{print $0}'", "f g h", "gawk -F ':' '{print $0}'\n\nARGUMENTS: f g h"),
+            ("awk '/x/ {print $2}' xawk '{print $1}' awk '{print $1;}'", "f g h", "awk '/x/ {print h}' xawk '{print g}' awk '{print g;}'"),
+            ("under $10, $9", "a b c d e f g h i j k l", "under $10, j"),
+            ("$ARGUMENTS[10]", "a b c d e f g h i j k l", "k"),
+            ("$1,00 $1,000 $1,5", "f g", "g,00 $1,000 g,5"),
+        ] {
+            assert_eq!(of(body, args), text, "{body}");
+        }
+    }
+
+    /// Each of these was sent by claude 2.1.358 (2026-12-25).
+    #[test]
+    fn quotes_inside_a_word_count_too() {
+        for (args, text) in [
+            ("--flag=\"x y\" z", "--flag=x y|z|$2"),
+            ("a='b c' d", "a=b c|d|$2"),
+            ("a\"b c\"d e", "ab cd|e|$2"),
+            ("\"a\"b'c d' e", "abc d|e|$2"),
+        ] {
+            let text = format!("{text}\n");
+            assert_eq!(filled_in("$0|$1|$2\n", args, &[], &Folders::default()), text, "{args}");
+        }
+    }
+
+    #[test]
+    fn a_text_with_many_marks_of_a_shell_line_takes_no_time() {
+        let text = "!`a".repeat(20_000);
+        let start = std::time::Instant::now();
+        shell_lines(&text);
+        assert!(start.elapsed() < std::time::Duration::from_millis(500), "60 KB took {:?}", start.elapsed());
     }
 }

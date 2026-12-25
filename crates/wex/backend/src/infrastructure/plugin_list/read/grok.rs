@@ -218,7 +218,7 @@ impl Reading<'_> {
                 let is_inside = one.found.from.is_none() && one.found.folder.as_deref().is_some_and(|folder| real_dir(folder).starts_with(root));
                 let turns_on = |config: &Option<Value>| config.as_ref().is_none_or(|config| has(config, "enabled", one.name()) || one.is_in(config, "enabled"));
                 let state = match board.stands(&one, is_inside && configs.iter().any(turns_on), false) {
-                    State::On if !is_trusted => State::NeedsYes(TRUST.into()),
+                    State::On | State::Installed if !is_trusted => State::NeedsYes(TRUST.into()),
                     state => state,
                 };
                 self.add(one.found, false, |_| state.into());

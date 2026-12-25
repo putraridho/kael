@@ -501,7 +501,9 @@ impl Library {
         }
         self.set_off_aside(&disabled_skills(places));
         self.problems.extend(found.problems.iter().map(|(_, why)| why.clone()));
-        self.of_plugins = [found.problems, found.asleep].concat();
+        let names = |entry: &Entry| entry.fills.as_ref().and_then(|fills| fills.also.clone()).into_iter().chain([entry.name.clone()]);
+        let off = self.disabled.iter().filter(|entry| is_of_a_plugin(&entry.name)).flat_map(names).map(|name| (name.clone(), format!("you turned /{name} off in /skill")));
+        self.of_plugins = [found.problems, found.asleep, off.collect()].concat();
         self
     }
 
@@ -724,6 +726,7 @@ mod tests {
         set_skill_enabled(&places, "kit:go", false).unwrap();
         let lib = library();
         assert!(lib.find("kit:go").is_none() && lib.disabled.iter().any(|entry| entry.name == "kit:go"), "it stays off");
+        assert_eq!((lib.problem_of("kit:go"), lib.problem_of("kit:run")), (Some("you turned /kit:go off in /skill"), Some("you turned /kit:run off in /skill")));
         let _ = std::fs::remove_dir_all(&root);
     }
 
