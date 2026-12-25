@@ -10,6 +10,8 @@
 //! Protocol: `codex app-server generate-json-schema` (checked against codex 0.177.1: its
 //! changes since 0.175.0 only add optional fields, so every message jev reads or sends is the same).
 
+use kael_approval::infrastructure::claude_settings_file::before_codex_writes;
+use kael_shared::infrastructure::system_host::SystemHost;
 use serde_json::{json, Value};
 
 use super::command::approval_policy;
@@ -122,6 +124,9 @@ impl CodexBackend {
                 };
                 if req.session_id.is_some() && self.has_held_back_roots(&req, &result["sandbox"]) {
                     return vec![Event::Failed { message: crate::KEEPS_OLD_FOLDERS.into() }];
+                }
+                if self.watch_settings {
+                    before_codex_writes(&SystemHost, &self.writable_folders(&req, &result["sandbox"]));
                 }
                 state.thread_id = Some(thread.to_string());
                 let turn = turn_request(thread, &turn_input(&req), state.summary.as_deref());

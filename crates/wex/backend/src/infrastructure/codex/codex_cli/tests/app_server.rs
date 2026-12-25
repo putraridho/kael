@@ -282,6 +282,15 @@ fn a_resumed_thread_that_can_still_write_to_a_folder_held_back_is_refused() {
 }
 
 #[test]
+fn a_turn_may_write_to_its_folder_the_added_ones_the_threads_roots_and_temporary_ones() {
+    let folders = |mode| backend().writable_folders(&TurnRequest { mode, dir: "/p".into(), extra_dirs: vec!["/added".into()], ..req(None) }, &json!({"writableRoots": ["/kept", "/added"]}));
+    let writable = folders(crate::Mode::Edit);
+    assert_eq!(writable[..3], ["/p", "/added", "/kept"].map(std::path::PathBuf::from));
+    assert!(writable.contains(&std::env::temp_dir()));
+    assert!(folders(crate::Mode::Plan).is_empty());
+}
+
+#[test]
 fn a_folder_of_the_persons_own_codex_config_is_no_reason_to_leave_a_thread() {
     let root = std::fs::canonicalize(kael_testkit::scratch_dir::scratch_dir("codex", "own-root")).unwrap();
     let project = root.join("project");

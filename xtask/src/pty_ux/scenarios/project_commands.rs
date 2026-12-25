@@ -19,6 +19,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(removed_commands_say_what_does_their_job_and_a_custom_one_takes_the_name),
     scenario!(team_shows_the_shared_rules_and_caps_the_profile),
     scenario!(a_folder_the_repo_asks_for_waits_until_it_is_added_from_permissions),
+    scenario!(a_folder_that_turns_up_in_the_settings_after_codex_worked_waits),
 ];
 
 fn write(w: &World, rel: &str, body: &str) -> R {
@@ -268,5 +269,29 @@ fn a_folder_the_repo_asks_for_waits_until_it_is_added_from_permissions(w: &World
         fail!("the folder has a yes now: {:?}", cli_args(w)?);
     }
     wait_prompt(&mut p, 10, "the prompt after the turn")?;
+    quit_with_ctrl_d(&mut p)
+}
+
+fn a_folder_that_turns_up_in_the_settings_after_codex_worked_waits(w: &World) -> R {
+    let asked = path_in(&std::fs::canonicalize(&w.tmp)?.to_string_lossy(), "asked");
+    std::fs::create_dir(&asked)?;
+    w.add_codex()?;
+    let mut p = Pty::new(w, &["--model", "codex", &w.repo], "codex-folder")?;
+    wait_prompt(&mut p, 25, "the prompt")?;
+    p.send("explain quick\r")?;
+    p.expect("FAKE CODEX ANSWER", 20, "codex's turn")?;
+    wait_prompt(&mut p, 10, "the prompt after codex's turn")?;
+    write(w, ".claude/settings.local.json", &format!("{{\"permissions\":{{\"additionalDirectories\":[{asked:?}]}}}}"))?;
+    p.send("/model claude\r")?;
+    p.expect("model: claude", 10, "the switch to claude")?;
+    wait_prompt(&mut p, 5, "the prompt")?;
+    ask(&mut p, "explain quick")?;
+    if cli_args(w)?.contains(&asked) {
+        fail!("nobody said yes to the folder: {:?}", cli_args(w)?);
+    }
+    p.send("/permissions\r")?;
+    p.expect("FOLDERS NOT IN USE", 10, "the folder that waits")?;
+    p.send("\x1b")?;
+    wait_prompt(&mut p, 5, "the prompt")?;
     quit_with_ctrl_d(&mut p)
 }

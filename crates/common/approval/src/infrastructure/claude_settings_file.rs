@@ -283,13 +283,19 @@ fn update(project: &Path, edit: impl FnOnce(&mut Settings) -> bool) -> Result<bo
     let path = local_settings_path(project);
     let mut settings = load(&path)?;
     settled(&SystemHost, project);
+    let before = settings.list(List::Directories);
     if !edit(&mut settings) {
         return Ok(false);
     }
+    let added: Vec<String> = settings.list(List::Directories).into_iter().filter(|entry| !before.contains(entry)).collect();
     let text = settings.to_text();
     write_private_atomic(&path, &text).map_err(|e| SettingsError(format!("{}: cannot write it ({e})", path.display())))?;
     if let Some(state) = kael_shared::infrastructure::jsonl_log::state_dir() {
         record_written(&state, project, &text);
+    }
+    if !added.is_empty() {
+        let home = SystemHost.home();
+        folders::wrote(&SystemHost, project, added, |entry| path_of(entry, project, home.as_deref().map(Path::new)));
     }
     Ok(true)
 }
@@ -314,7 +320,24 @@ fn settled(host: &dyn Host, project: &Path) -> folders::Settled {
 fn settled_in(host: &dyn Host, project: &Path, holder: &Path, whose: impl FnOnce() -> Whose) -> Result<folders::Settled, SettingsError> {
     let entries = load(&local_settings_path(holder))?.list(List::Directories);
     let home = host.home().map(PathBuf::from);
-    Ok(folders::settle(host, folders::Named { project, holder, file: LOCAL_SETTINGS, entries }, whose, |entry| resolve_dir(entry, holder, home.as_deref()).ok()))
+    Ok(folders::settle(host, folders::Named { project, holder, file: LOCAL_SETTINGS, entries }, whose, |entry| path_of(entry, holder, home.as_deref())))
+}
+
+/// To be called before Codex starts with `writable`, the folders that its commands may write to
+/// without a question. They can then write the local settings there and in the folders below, so
+/// a folder that turns up in such a file later waits for the person's yes ([`folders::settle`]).
+pub fn before_codex_writes(host: &dyn Host, writable: &[PathBuf]) {
+    let home = host.home().map(PathBuf::from);
+    let holders: Vec<PathBuf> = writable.iter().filter(|folder| folder.is_dir()).map(|folder| real(folder)).collect();
+    let named = |holder: &PathBuf| load(&local_settings_path(holder)).map(|settings| settings.list(List::Directories)).ok();
+    let entries: Vec<Option<Vec<String>>> = holders.iter().map(named).collect();
+    for (holder, entries) in holders.iter().zip(&entries) {
+        let named = folders::Named { project: holder, holder, file: LOCAL_SETTINGS, entries: entries.clone().unwrap_or_default() };
+        folders::settle(host, named, || whose_settings(host, holder), |entry| path_of(entry, holder, home.as_deref()));
+    }
+    for (holder, entries) in holders.iter().zip(entries) {
+        folders::remember_before_codex(host, holder, entries, |entry| path_of(entry, holder, home.as_deref()));
+    }
 }
 
 /// The folders besides `project` its turns may use, and those of its local settings that wait.
@@ -357,36 +380,45 @@ pub fn add_directory(project: &Path, dir: &Path) -> Result<bool, SettingsError> 
 }
 
 /// Take an additional directory away, `dir` as the settings have it or as the folder it is. False
-/// when the project does not have it. A file that came with the project stays as it is.
+/// when the project does not have it. Settings that are not the person's stay as they are; theirs
+/// lose the entry, also one that waited. Settings that cannot be read are no reason to keep a yes.
 pub fn remove_directory(project: &Path, dir: &str) -> Result<bool, SettingsError> {
     let home = SystemHost.home();
-    let folder = |entry: &str| resolve_dir(entry, project, home.as_deref().map(Path::new)).map_or_else(|_| PathBuf::from(entry), |folder| real(&folder));
+    let folder = |entry: &str| folders::place(&path_of(entry, project, home.as_deref().map(Path::new)));
     let gone = folder(dir);
-    let entries: Vec<String> = settled(&SystemHost, project).own.into_iter().filter(|entry| entry == dir || folder(entry) == gone).collect();
-    let mut removed = false;
+    let from_file = || {
+        let named = load(&local_settings_path(project))?.list(List::Directories);
+        let entries: Vec<String> = named.into_iter().filter(|entry| entry == dir || folder(entry) == gone).collect();
+        Ok(!entries.is_empty() && update(project, |s| entries.iter().filter(|entry| s.remove(List::Directories, entry)).count() > 0)?)
+    };
+    let changed = if local_settings_of(&SystemHost, &real(project)) { from_file() } else { Ok(false) };
+    let was_own = *changed.as_ref().unwrap_or(&false);
+    let mut removed = was_own;
     for folder in [gone.as_path(), Path::new(dir)] {
-        removed |= folders::take(&SystemHost, project, folder, !entries.is_empty())?;
+        removed |= folders::take(&SystemHost, project, folder, was_own)?;
     }
-    if entries.is_empty() {
-        return Ok(removed);
-    }
-    update(project, |s| entries.iter().filter(|entry| s.remove(List::Directories, entry)).count() > 0).map(|changed| changed || removed)
+    if removed { Ok(true) } else { changed }
 }
 
 /// The folder a `/permissions dir` argument names: `~` and a relative path resolved, and it
 /// has to exist as a folder, so a typo is not saved as a rule that never matches.
 pub fn resolve_dir(arg: &str, project: &Path, home: Option<&Path>) -> Result<PathBuf, String> {
-    let arg = arg.trim();
-    let path = match (arg.strip_prefix("~/"), arg, home) {
-        (Some(rest), _, Some(home)) => home.join(rest),
-        (None, "~", Some(home)) => home.to_path_buf(),
-        _ => project.join(arg),
-    };
+    let path = path_of(arg, project, home);
     let dir = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
     if dir.is_dir() {
         Ok(dir)
     } else {
         Err(format!("{} is not a folder", dir.display()))
+    }
+}
+
+/// The path that `arg` means, `~` and a relative one resolved.
+fn path_of(arg: &str, project: &Path, home: Option<&Path>) -> PathBuf {
+    let arg = arg.trim();
+    match (arg.strip_prefix("~/"), arg, home) {
+        (Some(rest), _, Some(home)) => home.join(rest),
+        (None, "~", Some(home)) => home.to_path_buf(),
+        _ => project.join(arg),
     }
 }
 
