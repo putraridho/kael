@@ -522,7 +522,9 @@ impl Reading<'_> {
     }
 
     /// Claude Code loads a plugin only with the ones on that it needs, and those need others in turn.
-    /// Whether a version is the wanted one, Kael doesn't check.
+    /// One among the skills has no marketplace: a bare name is that of a plugin of any. Whether a
+    /// version is the wanted one, Kael doesn't check.
+    /// FOUND with claude 2.1.358 (2026-12-25).
     /// <https://code.claude.com/docs/en/plugins/dependencies.md>
     fn leave_out_the_needy(&mut self) {
         let needs = std::mem::take(&mut self.needs);
@@ -533,7 +535,7 @@ impl Reading<'_> {
     fn stands_by_its_needs(&mut self, id: &str, needs: &[(String, bool)]) -> bool {
         let market = market(id).unwrap_or_default();
         let claudes = || self.read.plugins.iter().filter_map(|listed| listed.by(Provider::Claude));
-        let is = |needed: &str, wanted: State| claudes().any(|held| held.state == wanted && (held.id == needed || held.id == format!("{needed}@{market}")));
+        let is = |needed: &str, wanted: State| claudes().any(|held| held.state == wanted && (held.id == needed || held.id == format!("{needed}@{market}") || market == "skills-dir" && named(&held.id).0 == needed));
         let missing: Vec<&str> = needs.iter().map(|(needed, _)| needed.as_str()).filter(|needed| !is(needed, State::On) && !is(needed, State::Installed)).collect();
         let is_sure = needs.iter().all(|(needed, has_a_version)| !has_a_version && is(needed, State::On));
         let state = match missing.as_slice() {

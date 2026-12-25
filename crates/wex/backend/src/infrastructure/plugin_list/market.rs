@@ -107,7 +107,8 @@ const ABOUT: [&str; 14] = ["name", "source", "version", "description", "displayN
 /// `entry` as it counts for an installed copy: the parts are those that it had then, which the
 /// `install` keeps, until the plugin itself is updated. Only a server that the marketplace has taken
 /// out since is gone, and so is an event of hooks, unless the plugin in `folder` has a manifest.
-/// When that leaves none and the plugin has a file of them, the old ones stay after all.
+/// When the plugin has a file of servers or of hooks, the old servers stay all the same, and so do the
+/// old hooks when none of them is left.
 /// FOUND with claude 2.1.358 (2026-12-25).
 pub(super) fn as_installed(entry: Value, install: &Value, folder: Option<&Path>) -> Value {
     let (Some(then), Value::Object(mut now)) = (install["entryDeclarations"].as_object(), entry.clone()) else { return entry };
@@ -117,7 +118,8 @@ pub(super) fn as_installed(entry: Value, install: &Value, folder: Option<&Path>)
     for (key, value) in then {
         let key = if key == "relativeSource" { "source" } else { key };
         let has_a_file = match key {
-            "mcpServers" => Some(has(".mcp.json")),
+            "mcpServers" if has(".mcp.json") || has("hooks/hooks.json") => None,
+            "mcpServers" => Some(false),
             "hooks" if !has(".claude-plugin/plugin.json") => Some(has("hooks/hooks.json")),
             _ => None,
         };
@@ -148,7 +150,7 @@ impl Market {
             return Err(Told::Unknown);
         }
         let text = settings_up_to(&list, MOST_BYTES).ok().flatten().unwrap_or_default();
-        let is_whole = text["name"].is_string() && text["owner"].is_object() && text["plugins"].is_array();
+        let is_whole = text["name"].as_str().is_some_and(|name| !name.is_empty() && !name.contains(char::is_whitespace)) && text["owner"]["name"].is_string() && text["plugins"].is_array();
         let here = is_a_folder(known).then_some(root);
         if is_whole { Ok(Self { list: text, here }) } else { Err(Told::NoList) }
     }
