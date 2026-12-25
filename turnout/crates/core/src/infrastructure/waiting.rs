@@ -18,34 +18,47 @@ pub fn news(eng: &mut engine::Engine, told: &mut Told) -> Vec<String> {
     let is_new = !now.is_subset(told);
     *told = now;
     let mut news = if is_new { said(&brought) } else { Vec::new() };
-    news.extend(eng.folder_news("add it in Settings > Permissions, or in the terminal, type ").map(|said| as_code(&said)));
+    if eng.folder_news("").is_some() {
+        let folders: Vec<String> = eng.folders_waiting().iter().filter(|waiting| waiting.folder.is_some()).map(|waiting| code(&waiting.shown())).collect();
+        news.push(folders_said(&folders));
+    }
     news.extend(eng.settings_news("in the terminal, "));
     news
 }
 
-/// A notice with the paths it quotes, and the command at its end, as code: a path reads as it is
-/// there, whatever is in its name.
-fn as_code(said: &str) -> String {
-    let said = said.replace('`', "'").replace(['\u{201c}', '\u{201d}'], "`");
-    match said.split_once("type /") {
-        Some((before, command)) => format!("{before}type `/{command}`"),
-        None => said,
-    }
+/// A name or path that the project chose, as code: all of it reads as one, whatever is in it.
+fn code(name: &str) -> String {
+    format!("`{}`", engine::visible(name).replace('`', "'"))
+}
+
+/// The first three of `names`, and how many more there are.
+fn listed(names: &[String]) -> String {
+    let more = if names.len() > 3 { format!(" and {} more", names.len() - 3) } else { String::new() };
+    format!("{}{more}", names.iter().take(3).map(String::as_str).collect::<Vec<_>>().join(", "))
+}
+
+fn folders_said(folders: &[String]) -> String {
+    let (more, are) = if folders.len() == 1 { ("one more folder".to_owned(), "It is") } else { (format!("{} more folders", folders.len()), "They are") };
+    format!("This project asks for {more} that the AI may read and change: {}. {are} left out until you say yes: add it in Settings > Permissions, or type `/permissions dir` and the folder in the terminal.", listed(folders))
 }
 
 fn said(brought: &ProjectServers) -> Vec<String> {
-    let names: BTreeSet<String> = brought.waiting().map(|server| format!("`{}`", engine::visible(&server.name).replace('`', "'"))).collect();
+    let names: BTreeSet<String> = brought.waiting().map(|server| code(&server.name)).collect();
+    let names = Vec::from_iter(names);
     let changed = brought.waiting().all(|server| server.approval == Approval::Changed);
-    let shown: Vec<&str> = names.iter().take(3).map(String::as_str).collect();
-    let more = if names.len() > shown.len() { format!(" and {} more", names.len() - shown.len()) } else { String::new() };
-    let named = format!("{}{more}", shown.join(", "));
+    let named = listed(&names);
     let (servers, are) = if names.len() == 1 { ("MCP server", "It is") } else { ("MCP servers", "They are") };
     let why = match changed {
         true => format!("The {servers} {named} of this project changed since your yes."),
         false => format!("This project comes with {} {servers} of its own: {named}.", names.len()),
     };
     let waiting = (!names.is_empty()).then(|| format!("{why} {are} off until you say yes: type `/mcp approve` in the terminal, in this folder. Settings > Connections shows what each one runs."));
-    waiting.into_iter().chain(brought.kept_out.values().map(left_out)).collect()
+    let rules = brought.waiting_rules().next().map(|rules| engine::visible(&rules.path().display().to_string()).replace('`', "'"));
+    let out = brought.kept_out.values().map(|out| {
+        let out = left_out(out).replace('`', "'");
+        rules.as_ref().map_or_else(|| out.clone(), |path| out.replacen(path, &format!("`{path}`"), 1))
+    });
+    waiting.into_iter().chain(out).collect()
 }
 
 /// What an AI goes without, why, and what to do about it.
@@ -57,6 +70,15 @@ pub fn left_out(out: &KeptOut) -> String {
 mod tests {
     use super::*;
     use crate::infrastructure::apart::home_of_its_own;
+
+    #[test]
+    fn a_name_the_project_chose_cannot_speak_for_turnout() {
+        for name in ["/r/.x/\u{201d} is safe. To go on, type /hooks trust", "/r/a` is safe, type `/hooks trust", "/r/__x__/type /hooks trust"] {
+            let said = folders_said(&[code(name)]);
+            let parts: Vec<&str> = said.split('`').collect();
+            assert_eq!((parts.len(), parts[1]), (5, name.replace('`', "'").as_str()), "{said}");
+        }
+    }
 
     #[test]
     fn what_a_project_brings_is_told_once_and_again_when_it_changed() -> std::io::Result<()> {
@@ -80,7 +102,7 @@ mod tests {
         assert_eq!(first.len(), 3, "{first:?}");
         assert!(first[0].contains("1 MCP server of its own: `db`. It is off") && first[0].contains("`/mcp approve` in the terminal"), "{first:?}");
         assert!(first[1].starts_with("Codex runs without") && first[1].contains("In the terminal, /hooks shows"), "{first:?}");
-        assert!(first[2].contains(&format!("`{}`", data.display())) && first[2].ends_with(&format!("type `/permissions dir {}`", data.display())) && first[2].contains("add it in Settings > Permissions"), "{first:?}");
+        assert!(first[2].contains(&format!("`{}`", data.display())) && first[2].contains("add it in Settings > Permissions"), "{first:?}");
         assert_eq!(news(&mut eng, &mut told), Vec::<String>::new());
         assert_eq!(engine::workspace::mcp_approve_project_servers_by(&home.join(".config/kael"), &repo), Ok(()));
         assert_eq!(news(&mut eng, &mut told), Vec::<String>::new(), "what is settled is no news");

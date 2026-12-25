@@ -48,12 +48,17 @@ impl SettingsFiles {
             counts,
             problem: None,
         };
-        let shown = |waiting: &[workspace::WaitingFolder]| waiting.iter().map(workspace::WaitingFolder::shown).collect();
+        // One that is in use for another reason waits for nothing.
+        let used_ones: Vec<PathBuf> = kept.directories.iter().filter_map(|dir| project.join(dir).canonicalize().ok().map(engine::plain_path)).collect();
+        let waits = |waiting: &&workspace::WaitingFolder| waiting.folder.as_ref().is_none_or(|folder| !used_ones.contains(folder));
+        let shown = |waiting: &[workspace::WaitingFolder]| waiting.iter().filter(waits).map(workspace::WaitingFolder::shown).collect();
+        // Codex reads the one of a folder above too.
+        let codex_file = project.ancestors().map(|folder| folder.join(".codex").join("config.toml")).find(|file| file.is_file());
         let codex = workspace::mcp_project_servers::writable_roots(project).waiting;
         [
             Group { problem: kept.problems.first().cloned(), ..group(used, kept.directories.clone(), true) },
             group(left, shown(&kept.waiting), false),
-            Group { file: project.join(".codex").join("config.toml").display().to_string(), ..group(Vec::new(), shown(&codex), false) },
+            Group { file: codex_file.unwrap_or_default().display().to_string(), ..group(Vec::new(), shown(&codex), false) },
         ]
     }
 
@@ -122,7 +127,7 @@ impl AllowedPort for SettingsFiles {
                 workspace::add_allow_rule(project, rule)
             }
             // As the file has it, which can start from the project or the home folder.
-            What::Folder(dir) => workspace::add_directory(project, &workspace::resolve_dir(dir, project, self.home.as_deref())?),
+            What::Folder(dir) => workspace::add_directory(project, &engine::plain_path(workspace::resolve_dir(dir, project, self.home.as_deref())?)),
         };
         back.map(|_| ()).map_err(|why| why.to_string())
     }
@@ -141,7 +146,10 @@ impl AllowedPort for SettingsFiles {
         }
         let home = self.home.as_ref().map(|home| home.canonicalize().map_or_else(|_| home.clone(), engine::plain_path));
         if let Some(why) = too_broad(&dir, &inside, home.as_deref()) {
-            return Err(why.into());
+            return Err(match waits() {
+                true => format!("{why}. If you do want it, type /permissions dir and the folder in the terminal"),
+                false => why.into(),
+            });
         }
         workspace::add_directory(project, &dir).map(|_| ()).map_err(|why| why.to_string())
     }
@@ -319,7 +327,16 @@ mod tests {
         std::fs::create_dir_all(project.join(".codex"))?;
         std::fs::write(project.join(".codex/config.toml"), "[sandbox_workspace_write]\nwritable_roots = [\"../.cache/x\"]\n")?;
         let hidden = What::Folder(project.join(".cache/x").canonicalize()?.display().to_string());
-        assert_eq!(shown().last(), Some(&(false, vec![hidden])), "what Codex's settings ask for waits too");
+        assert_eq!(shown().last(), Some(&(false, vec![hidden.clone()])), "what Codex's settings ask for waits too");
+        let below = project.join("sub");
+        std::fs::create_dir_all(&below)?;
+        std::fs::create_dir_all(project.join(".git"))?;
+        let seen = files.always_allowed(&below.display().to_string(), &[]);
+        assert_eq!(seen.last().map(|group| group.file.clone()), Some(project.join(".codex/config.toml").display().to_string()));
+        assert!(files.add_folder(&dir, &project.join(".cache/x")).is_err_and(|why| why.contains("in the terminal")));
+        assert_eq!(workspace::add_directory(&project, &project.join(".cache/x")).map_err(|why| why.to_string()), Ok(true));
+        assert_eq!(shown()[0], (true, vec![hidden.clone()]));
+        assert!(shown()[1..].iter().all(|(_, what)| !what.contains(&hidden)), "what is in use is not shown as left out too");
         Ok(())
     }
 
