@@ -1,0 +1,11 @@
+{"v":1,"type":"event","task":"t1","n":1,"at_ms":1798250000000,"kind":"user","text":"fix the login bug"}
+{"v":1,"type":"event","task":"t1","n":2,"at_ms":1798250001000,"kind":"text","answer":1,"text":"Working on it.\n"}
+{"v":1,"type":"event","task":"t1","n":3,"at_ms":1798250002000,"kind":"tool","text":"Bash ls"}
+{"v":1,"type":"event","task":"t1","n":4,"at_ms":1798250003000,"kind":"edit","path":"src/login.rs","removed":["old line"],"added":["new line"]}
+{"v":1,"type":"event","task":"t1","n":5,"at_ms":1798250004000,"kind":"tool_result","ok":true,"text":"tests pass\n"}
+{"v":1,"type":"event","task":"t1","n":6,"at_ms":1798250005000,"kind":"tool_result","ok":false,"text":"no such file\n"}
+{"v":1,"type":"event","task":"t1","n":7,"at_ms":1798250006000,"kind":"turn_ended","turn":1,"status":"answered","text":"Done.\n"}
+{"v":1,"type":"event","task":"t1","n":8,"at_ms":1798250007000,"kind":"text_delta","answer":2,"text":"New "}
+{"v":1,"type":"event","task":"t1","n":9,"at_ms":1798250008000,"kind":"text_delta","answer":2,"text":"answer"}
+{"v":1,"type":"event","task":"t1","n":10,"at_ms":1798250009000,"kind":"text","answer":2,"text":"New answer"}
+{"v":1,"type":"event","task":"t1","n":11,"at_ms":1798250010000,"kind":"turn_ended","turn":2,"status":"answered","text":"Done.\n"}

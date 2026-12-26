@@ -249,6 +249,14 @@ Orchestration lets a **planner** split large multi-part requests across parallel
 
 `Ctrl-B` (or `/board` when piped) shows the board: every task, grouped into Important, Suggested and Resolved. `Enter` opens a task, `n` starts one, `r` resolves or reopens it. Questions and tool approvals show in every terminal on the task, and any of them can answer. The daemon keeps a task's workers running with every terminal closed and tells you (desktop notification, or `ntfy` with `KAEL_NTFY_URL`) when a task needs you.
 
+### Browser view (watch-only)
+
+`kael party --web` starts a local web server on demand (a random port on `127.0.0.1`), prints its URL and a one-time 8-character pairing code, and opens the browser. Paste the code in the page to pair; the session token is kept in the tab's `sessionStorage`, so a reload reuses it. The browser is watch-only: you can view the board and follow live tasks, but sending messages, answering questions, or accepting suggestions happens in a terminal (`kael party`).
+
+A browser tab never keeps the daemon alive. After 10 idle minutes with no active tasks or terminals, the daemon exits cleanly and tells open tabs.
+
+**Threat model.** Local programs running under your user account are trusted (they can already read the daemon's token file). The browser and every web page are untrusted: the server strictly checks the `Host`, `Origin` and `Sec-Fetch-Site` headers for loopback, requires the one-time pairing code and a token, sends a `Content-Security-Policy`, and the page renders text with `textContent` only. Browser extensions with access to `127.0.0.1` can still read the page or its `sessionStorage` token, so avoid untrusted extensions.
+
 ### Scheduled suggestions
 
 `~/.config/kael/party-schedules.json` (or `$KAEL_CONFIG_DIR/party-schedules.json`) lists tasks the board suggests on a schedule:
