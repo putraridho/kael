@@ -50,6 +50,11 @@ impl Unpacked {
         }
     }
 
+    /// The plugins that the one in `folder` says that it needs in Claude Code.
+    pub(in crate::infrastructure) fn needs_of(folder: &Path) -> Vec<String> {
+        Manifest::of(folder, Provider::Claude).needs().into_iter().map(|(id, _)| id).collect()
+    }
+
     /// Whether there is a plugin in `folder`: a manifest, or a part of one.
     pub(in crate::infrastructure) fn is_in(folder: &Path) -> bool {
         let parts = ["skills", "commands", "agents", "hooks", ".mcp.json", "SKILL.md"];

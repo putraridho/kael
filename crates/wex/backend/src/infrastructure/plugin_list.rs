@@ -22,7 +22,7 @@ mod yes;
 pub use parts::{Hook, Other, Parts, Program, Server, TextFile};
 pub(in crate::infrastructure) use asked::{is_claudes_own, in_skills, is_fetched, is_one_place, surely_in_skills, OF_GROKS_ORGANIZATION};
 pub use asked::Sources;
-pub(in crate::infrastructure) use copies::{has_packages, is_copy};
+pub(in crate::infrastructure) use copies::{has_packages, is_copy, is_copy_in_use};
 pub use read::{read, Read};
 pub(in crate::infrastructure) use read::read_in;
 pub use texts::library;

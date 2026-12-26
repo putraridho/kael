@@ -4,6 +4,7 @@ use kael_backend::infrastructure::mcp_list::Provider;
 use kael_backend::infrastructure::plugin_add::keeps;
 use kael_backend::infrastructure::plugin_list::Listed;
 
+use super::adding::in_words;
 use super::draw::{title, Keys};
 use super::reader::Reader;
 use super::ticks::{Tick, Ticks};
@@ -17,19 +18,27 @@ pub(super) struct Deleting {
     is_kaels: bool,
     /// Kael can delete a copy of it.
     can_be: bool,
+    needed_by: Vec<String>,
 }
 
 /// What goes with a plugin.
-pub(super) fn what_goes(is_kaels: bool, from: &[Provider]) -> String {
+/// `needed_by`: the plugins that need this one in Claude Code.
+pub(super) fn what_goes(is_kaels: bool, from: &[Provider], needed_by: &[String]) -> String {
     let what = if is_kaels { "This deletes its folder from Kael." } else { "Its files go, and your yes to what it runs." };
     let claudes = if from.contains(&Provider::Claude) { " Claude Code also deletes the settings and the data that the plugin saved there." } else { "" };
-    format!("{what}{claudes} You can add it again.")
+    let others: Vec<&str> = needed_by.iter().map(String::as_str).filter(|_| from.contains(&Provider::Claude)).collect();
+    let others = match others.as_slice() {
+        [] => String::new(),
+        [one] => format!(" {one} needs it there, and stops working."),
+        several => format!(" {} need it there, and stop working.", in_words(several)),
+    };
+    format!("{what}{claudes}{others} You can add it again.")
 }
 
 impl Deleting {
     /// `only`: the AIs that are ticked at first, where there are any, and `id`: what the person
     /// called it. Two AIs can have another plugin each under one name.
-    pub fn of(plugin: &Listed, only: &[Provider], id: Option<&str>) -> Self {
+    pub fn of(plugin: &Listed, only: &[Provider], id: Option<&str>, needed_by: Vec<String>) -> Self {
         let id = id.filter(|id| plugin.held.iter().any(|held| held.id.eq_ignore_ascii_case(id)));
         let is_one = plugin.held.iter().all(|held| held.id == plugin.held[0].id);
         let all: Vec<Tick> = plugin.held.iter().map(|held| Tick {
@@ -40,7 +49,7 @@ impl Deleting {
         }).collect();
         let is_kaels = plugin.pack.is_some();
         let can_be = is_kaels || all.iter().any(|one| one.why_not.is_none());
-        Self { ticks: Ticks::new(all), reader: Reader::default(), is_kaels, can_be }
+        Self { ticks: Ticks::new(all), reader: Reader::default(), is_kaels, can_be, needed_by }
     }
 
     pub fn can_go(&self) -> bool {
@@ -66,7 +75,7 @@ impl Deleting {
             rows.push(String::new());
         }
         if self.can_be {
-            rows.extend(wrapped(&what_goes(self.is_kaels, &self.ticks.ticked()), width, |l| lk.ink(l)));
+            rows.extend(wrapped(&what_goes(self.is_kaels, &self.ticks.ticked(), &self.needed_by), width, |l| lk.ink(l)));
         }
         rows
     }

@@ -7,13 +7,13 @@ use std::time::Instant;
 use kael_approval::application::extension_market::installer;
 use kael_shared::infrastructure::system_host::SystemHost;
 
-use super::{kaels, own_command, Origin, Stop, ToAdd, ADDS_TO, PATIENCE};
+use super::{kaels, own_command, Origin, Stop, ToAdd, ADDS_TO, PATIENCE, STOPPED};
 use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::plugin_hold::trust_in_codex;
 use crate::infrastructure::mcp_project_servers::settings;
+use crate::infrastructure::plugin_list::market::with_what_it_says_now;
 use crate::infrastructure::plugin_list::{expect, forget, is_copy, keep_only, read_in, Files, For, Held, Listed, Sources, State, Why};
 
-const STOPPED: &str = "you stopped it";
 const NO_FOLDER: &str = "there is no folder to keep your yes in";
 
 type Done = Vec<(Provider, Result<(), String>)>;
@@ -40,7 +40,10 @@ fn put(from: &Sources, plugin: &ToAdd) -> Result<(), String> {
     let has_it = |provider: &Provider| Has::now(from, *provider).own(&plugin.offer.id()).is_some();
     match ADDS_TO.iter().find(|provider| has_it(provider)) {
         Some(provider) if !kaels::has(user, plugin) => Err(format!("{} has another plugin called {} that you added in Kael: delete that one first", provider.name(), plugin.offer.name)),
-        Some(_) => Ok(()),
+        Some(_) => {
+            kaels::clean(user, plugin);
+            Ok(())
+        }
         None => kaels::put(user, plugin),
     }
 }
@@ -70,7 +73,8 @@ fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &Stop) -> Re
         forget(user, provider, &id)?;
         return Err(done.err().unwrap_or_else(|| "it says that it added the plugin, but it isn't there".into()));
     };
-    let brings_others = provider == Provider::Claude && (!read_by.needs.is_empty() || !files.says_as(&read_by.files));
+    let seen = from.plugins_of_claude().filter(|_| provider == Provider::Claude).and_then(|plugins| with_what_it_says_now(&plugins, &id, &files.folder)).unwrap_or_else(|| files.clone());
+    let brings_others = provider == Provider::Claude && (!read_by.needs.is_empty() || !seen.says_as(&read_by.files));
     let others = now.all.iter().filter(|held| brings_others && held.id != id && !before.all.iter().any(|had| had.id == held.id)).map(|held| held.id.clone()).collect::<Vec<_>>();
     let out = |why: Differs| Err(take_out_again(from, user, provider, &id, why));
     let end = Instant::now() + PATIENCE;
@@ -81,7 +85,7 @@ fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &Stop) -> Re
     if !files.parts.unread.is_empty() {
         return out(Differs::Unread(files.parts.unread));
     }
-    let is_it = is_copy(&plugin.folder, &files.folder, provider, end + PATIENCE) && plugin.is_as_read() && !brings_more(&read_by.files, &files);
+    let is_it = is_copy(&plugin.folder, &files.folder, provider, end + PATIENCE) && plugin.is_as_read() && !brings_more(&read_by.files, &seen);
     match from.yeses.to(For::Everywhere, provider, &id, Some(&files), false).filter(|_| is_it) {
         Some(yes) => keep_only(user, &yes)?,
         None => return out(Differs::Files),

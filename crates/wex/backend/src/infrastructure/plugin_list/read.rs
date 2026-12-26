@@ -111,7 +111,7 @@ impl Sources {
             files.look_at_all(end);
         }
         let yes = self.yeses.to(For::Everywhere, provider, id, files.as_deref(), false);
-        let why = if yes.is_some() { Why::Changed } else { Why::Unclear };
+        let why = if files.is_some_and(|files| files.parts.unread.is_empty()) { Why::Changed } else { Why::Unclear };
         Stands { state: State::NeedsYes(reason(why, yes.is_some())), waits: Some(Waits { why, yes, hooks: Vec::new() }), given: None }
     }
 }

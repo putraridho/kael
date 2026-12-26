@@ -2,13 +2,14 @@
 
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use kael_shared::infrastructure::env_file;
 use serde_json::Value;
 
 use super::marketplaces::known_as;
-use super::{Origin, Repo, Stop};
+use super::{Origin, Repo, Stop, STOPPED};
 use crate::infrastructure::mcp_health_check::run_command;
 use crate::infrastructure::mcp_list::Provider;
 use crate::infrastructure::plugin_list::Sources;
@@ -29,6 +30,12 @@ fn run(dir: &Path, provider: Provider, words: &[&str], stop: &Stop) -> Result<()
     };
     let done = once(&[JSON]).or_else(|failure| if failure.why.contains("unknown option") && failure.why.contains(JSON) { once(&[]) } else { Err(failure) });
     done.map(drop).map_err(|failure| {
+        if stop.load(Ordering::Relaxed) {
+            return STOPPED.into();
+        }
+        if ["unrecognized subcommand", "unexpected argument"].iter().any(|said| failure.why.contains(said)) {
+            return format!("this {} is too old to have such commands for plugins. Update it first", provider.name());
+        }
         let last = failure.partial.trim().lines().last().and_then(|line| serde_json::from_str::<Value>(line).ok());
         last.and_then(|said| said["message"].as_str().map(str::to_string)).unwrap_or(failure.why)
     })
@@ -51,15 +58,16 @@ fn address(provider: Provider, origin: &Origin) -> Option<Vec<String>> {
 }
 
 /// Have `provider` know the marketplace called `name`, as it is now. Codex installs from the copy
-/// that it has, which can be an old one, and Claude Code gets a new one first. When Codex can't,
-/// what it installs is compared all the same.
+/// that it has, which can be an old one, and Claude Code gets a new one by itself only where its
+/// settings let it, and not twice in a few seconds. When one can't, what it installs is compared all
+/// the same.
 /// <https://code.claude.com/docs/en/plugins/loading.md>
-/// FOUND with codex 0.180.0 (2026-12-25).
+/// FOUND with codex 0.180.0 (2026-12-25) and claude 2.1.358 (2026-12-26).
 pub fn know(from: &Sources, provider: Provider, name: &str, origin: &Origin, stop: &Stop) -> Result<(), String> {
     match known_as(from, provider, name) {
         Some(known) if known.is(origin) => {
-            if provider == Provider::Codex && matches!(origin, Origin::Repo(_)) {
-                let _ = run(&from.dir, provider, &["marketplace", "upgrade", name], stop);
+            if matches!(origin, Origin::Repo(_)) {
+                let _ = run(&from.dir, provider, &["marketplace", if provider == Provider::Codex { "upgrade" } else { "update" }, name], stop);
             }
             return Ok(());
         }

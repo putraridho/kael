@@ -219,7 +219,8 @@ pub(super) fn run_command(mut command: Command, input: Option<String>, timeout: 
         let stderr = plain(&stderr);
         let of_ssh = stderr.lines().take_while(|line| !line.starts_with("fatal: Could not read from remote")).filter(|line| !line.trim().is_empty()).last().filter(|_| stderr.contains("fatal: Could not read from remote"));
         let why = of_ssh.or_else(|| stderr.lines().rev().find(|line| line.starts_with("fatal: ")));
-        let said = text_without_keys(why.or(stderr.trim().lines().last()).unwrap_or(""));
+        let of_usage = || stderr.lines().find(|line| line.starts_with("error: ")).filter(|_| stderr.contains("For more information, try"));
+        let said = text_without_keys(why.or_else(of_usage).or(stderr.trim().lines().last()).unwrap_or(""));
         let why = if said.is_empty() { format!("`{shown}` failed ({status})") } else { format!("`{shown}` failed: {said}") };
         Err(RunFailure { why, partial: stdout })
     }
