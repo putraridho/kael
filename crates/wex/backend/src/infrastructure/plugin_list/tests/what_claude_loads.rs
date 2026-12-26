@@ -91,7 +91,7 @@ fn a_server_is_the_manifests_an_agent_has_the_name_in_its_text_and_commands_lie_
     let one = world.one();
     let parts = parts(&one, Provider::Claude);
     assert_eq!(runs(&parts.servers), [("other", "x"), ("srv", "manifests")]);
-    assert_eq!((parts.agents.join(" "), parts.commands.join(" ")), ("README real".into(), "UP a:b:c:d:e c".into()));
+    assert_eq!((parts.agents.join(" "), parts.commands.join(" ")), ("README real".into(), "UP.MD a:b:c:d:e c".into()));
 }
 
 #[test]
@@ -477,4 +477,114 @@ fn a_setting_that_the_manifest_and_the_file_have_stands_there_once() {
     let mut names: Vec<&str> = parts(&one, Provider::Claude).programs.iter().filter(|program| program.kind == "settings").map(|program| program.name.as_str()).collect();
     names.sort_unstable();
     assert_eq!(names, ["agent", "env", "env"], "two that differ both stay");
+}
+
+/// The hooks and servers of the only plugin that Claude Code doesn't run.
+fn never_run(world: &World) -> Vec<String> {
+    let one = world.one();
+    let parts = parts(&one, Provider::Claude);
+    let hooks = parts.hooks.iter().filter(|hook| hook.never_runs).map(|hook| command(hook).to_string());
+    hooks.chain(parts.servers.iter().filter(|server| server.never_runs).map(|server| server.name.clone())).collect()
+}
+
+/// FOUND with claude 2.1.358 (2026-12-25), each of them.
+#[test]
+fn a_hook_that_claude_code_never_runs_is_listed_and_told_apart() {
+    use serde_json::json;
+    let list = |command: &str| json!([{"hooks": [{"type": "command", "command": command}]}]);
+    let events = |command: &str| json!({"Stop": list(command)});
+    let of = |manifest: serde_json::Value, file: serde_json::Value| {
+        let world = World::new();
+        let mut whole = json!({"name": "demo"});
+        whole["hooks"] = manifest;
+        whole.as_object_mut().unwrap().retain(|_, value| !value.is_null());
+        a_plugin(&world, ".claude/skills/demo", &whole.to_string());
+        world.write(".claude/skills/demo/hooks/hooks.json", &file.to_string());
+        world.write(".claude/skills/demo/h.json", &json!({"hooks": events("named")}).to_string());
+        (parts(&world.one(), Provider::Claude).hooks.len(), never_run(&world))
+    };
+    let none = || json!(null);
+    let file = |command: &str| json!({"hooks": events(command)});
+    assert_eq!(of(none(), events("bare")), (1, vec!["bare".into()]));
+    assert_eq!(of(none(), json!({"hooks": {"Stop": [{"type": "command", "command": "flat"}, list("runs")[0]]}})), (2, vec!["flat".into()]));
+    assert_eq!(of(file("twice"), file("file")), (2, vec!["twice".into()]));
+    assert_eq!(of(events("own"), file("file")), (2, vec![]));
+    assert_eq!(of(json!("./h.json"), file("file")), (2, vec![]));
+    assert_eq!(of(none(), json!({"hooks": {"NewOne": list("new")}})), (1, vec![]), "Claude Code can have learnt of the event since");
+}
+
+/// FOUND with claude 2.1.358 (2026-12-25).
+#[test]
+fn of_the_hooks_that_the_marketplace_names_claude_code_runs_its_own_and_none_in_a_file() {
+    use serde_json::json;
+    let events = |event: &str, command: &str| json!({event: [{"hooks": [{"type": "command", "command": command}]}]});
+    let of = |hooks: serde_json::Value| {
+        let world = World::new();
+        in_a_folder_market(&world, &json!({"name": "demo", "source": "./demo", "hooks": hooks}));
+        a_plugin(&world, "markets/market/demo", &json!({"name": "demo", "hooks": [events("Stop", "own-stop"), events("SessionStart", "own-start"), "./both.json"]}).to_string());
+        world.write("markets/market/demo/h.json", &json!({"hooks": events("Stop", "named")}).to_string());
+        world.write("markets/market/demo/both.json", &json!({"hooks": events("Stop", "both")}).to_string());
+        never_run(&world)
+    };
+    assert_eq!(of(events("Stop", "entrys")), ["own-stop"]);
+    assert_eq!(of(json!(["./h.json", "./both.json"])), ["named"]);
+}
+
+/// FOUND with claude 2.1.358 (2026-12-25).
+#[test]
+fn a_server_that_claude_code_never_starts_is_listed_and_told_apart_and_a_yes_covers_it() {
+    let world = World::new();
+    a_plugin(&world, ".claude/skills/demo", r#"{"name":"demo","mcpServers":{"own":{"url":"https://x"},"twice":{"command":"later","disabled":true}}}"#);
+    world.write(
+        ".claude/skills/demo/.mcp.json",
+        r#"{"mcpServers":{"ok":{"command":"c"},"http":{"type":"http","url":"https://x"},"nothing":{},"words":{"command":"c","args":"y"},"number":{"command":"c","args":[1]},"kindless":{"url":"https://x"},"off":{"command":"c","disabled":true},"twice":{"command":"first"}}}"#,
+    );
+    assert_eq!(never_run(&world), ["kindless", "nothing", "number", "off", "words"]);
+    let mark = |text: &str| {
+        world.write(".claude/skills/demo/.mcp.json", text);
+        parts(&world.one(), Provider::Claude).mark()
+    };
+    assert_ne!(mark(r#"{"mcpServers":{"off":{"command":"a","disabled":true}}}"#), mark(r#"{"mcpServers":{"off":{"command":"b","disabled":true}}}"#));
+}
+
+/// FOUND with claude 2.1.358 (2026-12-25), each name.
+#[test]
+fn commands_skills_and_agents_have_the_names_that_claude_code_gives_them() {
+    let world = World::new();
+    a_plugin(&world, ".claude/skills/demo", r#"{"name":"demo","skills":["./more/k"]}"#);
+    let write = |path: &str, text: &str| world.write(&format!(".claude/skills/demo/{path}"), text);
+    write("commands/k/SKILL.md", "Go");
+    write("commands/k/z.md", "Run !`z`");
+    write("commands/k/below/y.md", "Go");
+    write("commands/low/skill.md", "Go");
+    write("commands/UP.MD", "Go");
+    write("agents/a.md", "---\nname: cm # note\n---\nx");
+    write("agents/b.md", "---\nname: \"b # c\" # note\n---\nx");
+    write("agents/c.md", "---\nname: # note\n---\nx");
+    write("SKILL.md", "---\nname: root\n---\nx");
+    write("more/k/SKILL.md", "---\nname: said\n---\nx");
+    let one = world.one();
+    let holds = parts(&one, Provider::Claude);
+    assert_eq!(holds.commands, ["UP.MD", "c", "k", "k:below:y", "low"]);
+    assert!(holds.programs.iter().any(|program| program.entry["command"] == "z"), "a yes covers it all the same: {:?}", holds.programs);
+    assert_eq!(holds.agents, ["cm", "b # c", "c"]);
+    assert_eq!(holds.skills, ["root", "said"], "its own `SKILL.md` counts where there is no folder `skills`");
+    write("commands/skill.md", "Go");
+    assert_eq!(parts(&world.one(), Provider::Claude).commands, ["k", "k:below:y", "low", "skill"]);
+    write(".claude-plugin/plugin.json", r#"{"name":"demo","commands":["./commands/skill.md","./commands/c.md"]}"#);
+    assert_eq!(parts(&world.one(), Provider::Claude).commands, ["c", "skill"], "files that are named count each by itself");
+    write(".claude-plugin/plugin.json", r#"{"name":"demo","commands":{"m":{"source":"./commands/c.md"},"gone":{"source":"./nope.md"}}}"#);
+    assert_eq!(parts(&world.one(), Provider::Claude).commands, ["m"]);
+}
+
+#[test]
+fn many_long_agents_do_not_make_the_list_wait() {
+    let world = World::new();
+    a_plugin(&world, ".claude/skills/demo", r#"{"name":"demo"}"#);
+    let text = format!("---\nname: a\n---\n{}", "Check this line.\n".repeat(3500));
+    (0..800).for_each(|at| world.write(&format!(".claude/skills/demo/agents/a{at}.md"), &text));
+    let folder = world.at(".claude/skills/demo");
+    let start = std::time::Instant::now();
+    assert_eq!(parts::of(&folder, &parts::Manifest::of(&folder, Provider::Claude), Provider::Claude).agents.len(), 800);
+    assert!(start.elapsed() < std::time::Duration::from_secs(1), "it took {:?}", start.elapsed());
 }

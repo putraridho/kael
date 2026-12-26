@@ -600,7 +600,8 @@ pub(super) fn facts(holds: &Holds) -> Vec<String> {
 }
 
 /// What a plugin holds, a kind to a row, with all that its servers and hooks run. Keys are hidden,
-/// unless it is shown `in_full`.
+/// unless it is shown `in_full`. Where the person says yes to it, it doesn't say what never runs: a yes is
+/// for that too.
 pub(super) fn brings(holds: &Holds, in_full: bool, width: usize, lk: &Look) -> Vec<String> {
     let lines = |entry: &Value, runs: fn(&Value) -> Vec<(&'static str, String)>| if in_full { runs(entry) } else { without_its_keys(entry, runs) };
     let mut rows = Vec::new();
@@ -618,8 +619,9 @@ pub(super) fn brings(holds: &Holds, in_full: bool, width: usize, lk: &Look) -> V
             put(kind, &names.join(", "));
         }
     }
-    let servers = holds.servers.iter().map(|server| (server.name.clone(), lines(&server.entry, runs)));
-    let hooks = holds.hooks.iter().map(|hook| (if hook.matcher.is_empty() { hook.event.clone() } else { format!("{} ({})", hook.event, hook.matcher) }, lines(&hook.entry, hook_runs)));
+    let noted = |name: String, never_runs: bool| if never_runs && !in_full { format!("{name} (Claude Code doesn't run this)") } else { name };
+    let servers = holds.servers.iter().map(|server| (noted(server.name.clone(), server.never_runs), lines(&server.entry, runs)));
+    let hooks = holds.hooks.iter().map(|hook| (noted(if hook.matcher.is_empty() { hook.event.clone() } else { format!("{} ({})", hook.event, hook.matcher) }, hook.never_runs), lines(&hook.entry, hook_runs)));
     for (kind, all) in [("MCP servers", servers.collect::<Vec<_>>()), ("hooks", hooks.collect())] {
         for (i, (name, lines)) in all.into_iter().enumerate() {
             let mut lines = lines.into_iter().filter(|(what, text)| *what != "and" || !UNSAID.iter().any(|start| text.starts_with(start))).map(|(what, text)| if matches!(what, "runs" | "and") { text } else { format!("{what} {text}") });

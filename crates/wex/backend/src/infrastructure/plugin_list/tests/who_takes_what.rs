@@ -465,7 +465,9 @@ fn a_skill_can_be_the_whole_plugin_and_a_repository_cannot_make_the_list_wait() 
     assert_eq!(parts(&world.one(), Provider::Claude).skills, ["demo"]);
     world.write("cache/demo/.claude-plugin/plugin.json", r#"{"name":"demo","skills":"./more"}"#);
     world.write("cache/demo/more/one/SKILL.md", "One");
-    assert_eq!(parts(&world.one(), Provider::Claude).skills, ["one"]);
+    assert_eq!(parts(&world.one(), Provider::Claude).skills, ["demo", "one"], "its own counts too while there is no folder `skills`");
+    world.write("cache/demo/skills/two/SKILL.md", "Two");
+    assert_eq!(parts(&world.one(), Provider::Claude).skills, ["one", "two"]);
 
     let world = World::new();
     let folder = in_grok(&world);

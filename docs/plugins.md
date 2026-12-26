@@ -90,6 +90,7 @@ What the AIs' own files say. Kael starts nothing of a plugin to show it. An AI t
 | `–` | Not there |
 
 - Two AIs can have different copies, and the page then shows what each brings. What Kael can't read or look through within a second, it says.
+- A hook or MCP server that Claude Code never runs, such as one that is switched off in the plugin's file, is marked so on the page. Your yes covers it all the same. Where your settings or your organization's turn hooks off in Claude Code, the list says so.
 - Packs that you installed with `kael ext install` are in the list too. Your own commands run by their names and are in the `/` menu, after Kael's, with those that the project brings apart. Your skills and recipes are in `/skill` and `/recipe`.
 
 ## Where new ones come from
