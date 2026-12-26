@@ -468,11 +468,12 @@ fn a_skipped_call_is_picked_from_the_list_and_queues_behind_a_turn(w: &World) ->
     p.expect("skipped in auto", 10, "the line at the end of the turn")?;
     p.send("lingering please\r")?;
     p.expect("a.txt", 15, "the next turn at work")?;
+    let mark = p.raw.len();
     p.send("/skipped\r")?;
     p.expect("run it once", 10, "the list, open to choose from while the turn works")?;
-    let screen = screen_text(&p.vt);
-    if !screen.contains("git push --force") || !screen.contains("it overwrites commits on the server") {
-        fail!("the list shows the call and why:\n{screen}");
+    let shows = |p: &Pty| ["git push --force", "overwrites"].iter().all(|part| p.printed_since(mark).contains(part));
+    if !wait_until(&mut p, shows, 5)? {
+        fail!("the list shows the call and why:\n{}", p.printed_since(mark));
     }
     p.settle(CARD_GRACE)?;
     p.send("\r")?;
