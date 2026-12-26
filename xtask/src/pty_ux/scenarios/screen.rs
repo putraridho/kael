@@ -471,7 +471,7 @@ fn a_skipped_call_is_picked_from_the_list_and_queues_behind_a_turn(w: &World) ->
     p.send("/skipped\r")?;
     p.expect("run it once", 10, "the list, open to choose from while the turn works")?;
     let screen = screen_text(&p.vt);
-    if !screen.contains("git push --force") || !screen.contains("it force-pushes") {
+    if !screen.contains("git push --force") || !screen.contains("it overwrites commits on the server") {
         fail!("the list shows the call and why:\n{screen}");
     }
     p.settle(CARD_GRACE)?;
