@@ -352,9 +352,17 @@ fn what_claude_code_keeps_of_a_marketplaces_words_is_no_difference() {
 #[ignore = "run by what_claude_code_keeps_of_a_marketplaces_words_is_no_difference"]
 fn adds_one_that_only_its_marketplace_tells_of() {
     let home = Home::here();
-    let bare = home.read("~/shop", "bare");
+    let shop = home.at("shop");
+    for words in [&["init", "-q"][..], &["add", "."], &["commit", "-q", "-m", "one"]] {
+        git(&shop, words);
+    }
+    let from = |url: &str| format!("\tinsteadOf = https://github.com/{url}\n");
+    write(&home.at(".gitconfig"), &format!("[url \"file://{}\"]\n{}{}", shop.display(), from("o/shop"), from("o/shop.git")));
+    write(&home.at("claude"), &PLUGIN_INSTALLER.replacen("echo", &format!("FAKE_MARKET={}\necho", shop.display()), 1));
+    let bare = home.read("o/shop", "bare");
     assert_eq!(home.add(&bare, &[Provider::Claude]), [Ok(())]);
     let held = home.held("bare", Provider::Claude);
+    assert!(!held.is_from_here, "Claude Code has a copy of it");
     assert!(held.state == State::On && held.given.is_some(), "{held:?}");
     assert!(!format!("{:?}", held.files.unwrap().parts).contains("sourceIsExternal"));
     assert_eq!(home.delete("bare", &[Provider::Claude]), [Ok(())]);
