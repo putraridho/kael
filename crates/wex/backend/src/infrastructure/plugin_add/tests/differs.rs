@@ -694,7 +694,8 @@ fn asks_claude_without_the_held() {
         assert_eq!(mcp_health_check::check_in_background_in(&[server], &project).iter().count(), 1);
         home.log("claude").trim().to_string()
     };
-    assert_eq!((looks(), looks()), (format!("{off} mcp list"), String::new()), "asked once a minute");
+    write(&home.at("project/.mcp.json"), r#"{"mcpServers":{"theirs":{"command":"x"}}}"#);
+    assert_eq!((looks(), looks()), (format!("{off} mcp list"), String::new()), "asked once a minute, and outside the project while a server of its waits");
     let given = crate::infrastructure::plugin_hold::say_yes(&project, &home.row("demo")).0;
     assert_eq!(looks(), "mcp list", "after the yes it is asked anew");
     assert!(given.contains(&Provider::Claude) && asked() == "mcp list", "{given:?}");
