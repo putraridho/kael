@@ -55,12 +55,12 @@ fn copies_are_compared_by_all_their_files() {
     assert!(!same(&read, &copied), "that link leads to what is no part of the plugin");
     std::fs::remove_file(read.join("out")).unwrap();
     std::fs::remove_dir_all(copied.join("out")).unwrap();
-    for more in ["other-repo/run.sh", "lib/json.py", ".mcp.json", ".in_use/run.sh", ".claude-plugin/run.sh", "lib/.claude-plugin/plugin.json"] {
+    for more in ["other-repo/run.sh", "lib/json.py", ".mcp.json", ".in_use/run.sh", ".in_use/12.sh.tmp.a", ".in_use/.tmp.a", ".in_use/12.tmp.", ".claude-plugin/run.sh", "lib/.claude-plugin/plugin.json"] {
         write(&copied.join(more), "ho");
         assert!(!same(&read, &copied), "{more} wasn't read");
         std::fs::remove_file(copied.join(more)).unwrap();
     }
-    for its_own in [".in_use/12", ".orphaned_at", ".claude-plugin/plugin.json", ".git/HEAD"] {
+    for its_own in [".in_use/12", ".in_use/12.tmp.8df4d5a7", ".orphaned_at", ".claude-plugin/plugin.json", ".git/HEAD"] {
         write(&copied.join(its_own), "12");
     }
     assert!(same(&read, &copied) && !by(Provider::Codex, &read, &copied), "Claude Code writes that");
@@ -818,4 +818,69 @@ fn adds_while_another_is_added() {
     let said = home.add(&home.read("~/shop", "demo"), &[Provider::Claude])[0].clone().unwrap_err();
     assert_eq!(said, "it is added, but Claude Code got late@shop in the same moment. If you didn't add that yourself, look at it in /plugins");
     assert_eq!((home.names(), home.held("demo", Provider::Claude).state), (["bare", "demo", "late"].map(String::from).to_vec(), State::On), "only what it needs would go");
+}
+
+/// Claude Code got `bare` along with `demo`, as `demo`'s new manifest (or that of `needy`, which `demo`
+/// now needs) says in a file that JavaScript reads and Kael can't.
+fn gets(manifests: &str) {
+    let home = Home::here();
+    let demo = home.read("~/shop", "demo");
+    let as_a_repo = r#"known=$(echo "$known" | sed 's/"directory","path":"[^"]*"/"github","repo":"o\/shop"/g')"#;
+    let more = format!(r#"[ "$2" = install ] && {{ get() {{ mkdir -p "$root/cache/shop/$1/1"; cp -R "$(cat "$root/known/shop")/plugins/$1/." "$root/cache/shop/$1/1"; echo yes > "$root/cache/shop/$1/is-there"; }}; says() {{ printf '%s' "$2" > "$root/cache/shop/$1/1/.claude-plugin/plugin.json"; }}; get bare; {manifests}; }}"#);
+    write(&home.at("claude"), &PLUGIN_INSTALLER.replacen(TAIL, &format!("{more}\n{TAIL}"), 1).replacen("if [ \"$who\" = claude ]; then", &format!("{as_a_repo}\nif [ \"$who\" = claude ]; then"), 1));
+    let said = home.add(&demo, &[Provider::Claude])[0].clone().unwrap_err();
+    let stays = home.names().contains(&"bare".to_string()).then(|| home.held("bare", Provider::Claude));
+    assert!(stays.as_ref().is_none_or(|bare| bare.state != State::On) || said.contains("bare"), "bare is on, nobody read it and nobody says so: {said}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dependency_of_a_manifest_that_only_claude_reads_is_no_surprise() {
+    in_a_home("differs::gets_one");
+}
+
+#[test]
+#[ignore = "run by a_dependency_of_a_manifest_that_only_claude_reads_is_no_surprise"]
+fn gets_one() {
+    gets(r#"says demo '{"name":"demo","version":"1.0.0","description":"\ud800","dependencies":["bare"]}'"#);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dependency_of_a_dependency_that_only_claude_reads_is_no_surprise() {
+    in_a_home("differs::gets_a_deeper_one");
+}
+
+#[test]
+#[ignore = "run by a_dependency_of_a_dependency_that_only_claude_reads_is_no_surprise"]
+fn gets_a_deeper_one() {
+    gets(r#"get needy; says demo '{"name":"demo","version":"1.0.0","dependencies":["needy"]}'; says needy '{"name":"needy","description":"\ud800","dependencies":["bare"]}'"#);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dependency_of_a_dependency_goes_too() {
+    in_a_home("differs::gets_a_plain_deeper_one");
+}
+
+#[test]
+#[ignore = "run by a_dependency_of_a_dependency_goes_too"]
+fn gets_a_plain_deeper_one() {
+    gets(r#"get needy; says demo '{"name":"demo","version":"1.0.0","dependencies":["needy"]}'; says needy '{"name":"needy","dependencies":["bare"]}'"#);
+    assert!(Home::here().have().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_turn_goes_without_a_plugin_with_a_new_file_like_pythons() {
+    in_a_home("differs::holds_a_new_pyc");
+}
+
+#[test]
+#[ignore = "run by a_turn_goes_without_a_plugin_with_a_new_file_like_pythons"]
+fn holds_a_new_pyc() {
+    let home = Home::here();
+    assert_eq!(home.add(&home.read("~/shop", "demo"), &[Provider::Claude]), [Ok(())]);
+    write(&home.at("shop/plugins/demo/lib/__pycache__/x.cpython-314.pyc"), "code");
+    assert_eq!(Holds::from(&home.sources(), &[]).claude.get("demo@shop"), Some(&false));
 }

@@ -77,10 +77,10 @@ fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &Stop) -> Re
     let says_more = says_now.as_ref().is_some_and(|now| !now.says_as(&read_by.files));
     let seen = says_now.unwrap_or_else(|| files.clone());
     let came: Vec<&Held> = now.all.iter().filter(|held| provider == Provider::Claude && held.id != id && held.given.is_none() && !before.all.iter().any(|had| had.id == held.id)).collect();
-    let needed = if came.is_empty() { Vec::new() } else { now.all_needed(from, &id) };
-    let (others, by_chance): (Vec<&Held>, Vec<&Held>) = came.into_iter().partition(|held| needed.contains(&held.id));
+    let needed = if came.is_empty() { Some(Vec::new()) } else { now.all_needed(from, &id) };
+    let (others, by_chance): (Vec<&Held>, Vec<&Held>) = came.into_iter().partition(|held| needed.as_ref().is_none_or(|needed| needed.contains(&held.id)));
     let others: Vec<String> = others.into_iter().map(|held| held.id.clone()).collect();
-    let by_chance: Vec<String> = by_chance.into_iter().filter(|_| !needed.is_empty()).map(|held| held.id.clone()).collect();
+    let by_chance: Vec<String> = by_chance.into_iter().filter(|_| needed.as_ref().is_some_and(|needed| !needed.is_empty())).map(|held| held.id.clone()).collect();
     let out = |why: Differs| Err(take_out_again(from, user, provider, &id, why));
     let end = Instant::now() + PATIENCE;
     files.look_at_all(end);
@@ -183,14 +183,15 @@ impl Has {
     }
 
     /// The plugins that Claude Code installs with `id`: those that it names, and those that these name.
-    /// One without a marketplace is of the same one.
-    fn all_needed(&self, from: &Sources, id: &str) -> Vec<String> {
-        let Some(plugins) = from.plugins_of_claude() else { return Vec::new() };
+    /// One without a marketplace is of the same one. `None` when Kael can't read what one of them names.
+    fn all_needed(&self, from: &Sources, id: &str) -> Option<Vec<String>> {
+        let plugins = from.plugins_of_claude()?;
         let (mut found, mut left) = (Vec::new(), vec![id.to_string()]);
         while let Some(id) = left.pop() {
-            let folder = self.all.iter().find(|held| held.id == id).and_then(|held| held.files.as_ref()).map(|files| files.folder.as_path());
+            let Some(held) = self.all.iter().find(|held| held.id == id) else { continue };
+            let folder = &held.files.as_ref()?.folder;
             let market = id.rsplit_once('@').map_or("", |(_, market)| market);
-            for needed in folder.map(|folder| comes_with_now(&plugins, &id, folder)).unwrap_or_default() {
+            for needed in comes_with_now(&plugins, &id, folder)? {
                 let needed = if needed.contains('@') { needed } else { format!("{needed}@{market}") };
                 if !found.contains(&needed) {
                     left.push(needed.clone());
@@ -198,7 +199,7 @@ impl Has {
                 }
             }
         }
-        found
+        Some(found)
     }
 
     /// Its copy of the plugin `id` for all projects.

@@ -77,9 +77,10 @@ pub fn login_command(scope: McpScope, server: &str, dir: &Path) -> Result<Comman
     let bin = provider_bin(scope).ok_or_else(|| format!("{scope} has no MCP login command."))?;
     plain_name(&bin, server)?;
     let mut cmd = Command::new(&bin);
-    if scope == McpScope::Claude {
-        cmd.args(Holds::words_for_claude(dir));
-    }
+    match scope {
+        McpScope::Claude => cmd.args(Holds::words_for_claude(dir)),
+        _ => cmd.args(Holds::words_for_codex(dir)),
+    };
     cmd.args(["mcp", "login", server]).current_dir(dir);
     Ok(cmd)
 }
