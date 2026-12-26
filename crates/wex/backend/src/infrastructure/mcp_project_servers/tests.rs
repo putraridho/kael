@@ -270,14 +270,20 @@ fn claude_loads_a_projects_plugins_only_where_the_repositorys_own_root_is_truste
     assert_eq!(trust(&real.join("other"), &real), TrustInClaude::No);
     assert_eq!(trust_in(&json!({ "projects": { real.to_string_lossy(): { "hasTrustDialogAccepted": false } } }), &real, None), TrustInClaude::No);
     let tree = files::real(&w.0).join("tree");
-    std::fs::create_dir_all(w.project().join(".git/worktrees/one")).unwrap();
+    let knows = |git: &str, tree: &str| {
+        w.write(&format!("{git}/worktrees/one/gitdir"), &format!("{}\n", files::real(&w.0).join(tree).join(".git").display()));
+        w.write(&format!("{git}/worktrees/one/commondir"), "../..\n");
+    };
+    knows("project/.git", "tree");
     w.write("tree/.git", &format!("gitdir: {}\n", real.join(".git/worktrees/one").display()));
     assert_eq!((trust(&real, &tree), trust(&tree, &tree)), (TrustInClaude::Yes, only_around(&real)), "a worktree goes by its main checkout");
-    w.write("bare/HEAD", "ref: refs/heads/main");
-    std::fs::create_dir_all(w.0.join("bare/worktrees/one")).unwrap();
+    knows("bare", "of-bare");
     let (bare, of_bare) = (files::real(&w.0.join("bare")), files::real(&w.0).join("of-bare"));
     w.write("of-bare/.git", &format!("gitdir: {}\n", bare.join("worktrees/one").display()));
     assert_eq!((trust(&bare, &of_bare), trust(&of_bare, &of_bare)), (TrustInClaude::Yes, only_around(&bare)), "by the bare repository");
+    std::fs::rename(&of_bare, w.0.join("moved")).unwrap();
+    let moved = files::real(&w.0.join("moved"));
+    assert_eq!((trust(&moved, &moved), trust(&bare, &moved)), (TrustInClaude::Yes, TrustInClaude::No), "git doesn't know that it is there");
     let plain = files::real(&w.0).join("plain/sub");
     std::fs::create_dir_all(&plain).unwrap();
     assert_eq!((trust(&plain, &plain), trust(plain.parent().unwrap(), &plain)), (TrustInClaude::Yes, only_around(&plain)), "outside git");
