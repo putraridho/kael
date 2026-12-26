@@ -658,6 +658,8 @@ impl PluginScreen {
 
     /// Take in what came of an answer: the plugin's own page shows it, once it has one.
     fn settle(&mut self, answer: Option<Said>) {
+        let pages = [self.offering.as_ref().map(|page| &page.reader), self.deleting.as_ref().map(|page| &page.reader), self.updating.as_ref().map(|page| &page.reader), self.switching.as_ref().map(|page| &page.reader)];
+        pages.into_iter().flatten().chain([&self.reader]).for_each(|reader| reader.has_moved.set(false));
         let Some(Said { shelf, line }) = answer else {
             self.said = Some((Err("Something went wrong. Try again.".into()), Pause::default()));
             return;

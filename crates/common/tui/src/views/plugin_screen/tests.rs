@@ -1367,6 +1367,46 @@ fn after_an_update_that_failed_in_one_ai_the_page_is_for_that_one() {
 }
 
 #[test]
+fn a_long_failure_makes_room_for_the_text_once_a_key_scrolls() {
+    let shop = shop();
+    let why = "claude: ".to_string() + &"it couldn't be done ".repeat(11);
+    let of = |page: usize| {
+        let (screen, _) = in_shop(&shop, vec![Listed { held: vec![held(Provider::Claude, State::Off), held(Provider::Codex, State::Off)], ..demo() }], false);
+        let screen = PluginScreen { open: Some(0), ..screen };
+        let mut screen = match page {
+            0 => page_to_add(&shop, "docs", &FROM_MARKETPLACES, &[]).0,
+            1 => screen.updating(),
+            2 => screen.deleting(),
+            _ => screen.switching(true),
+        };
+        answered(&mut screen);
+        screen.settle(None);
+        screen.said = Some((Err(why.clone()), Pause::default()));
+        screen
+    };
+    for page in 0..4 {
+        for down in [KeyCode::PageDown, KeyCode::Down] {
+            let mut screen = of(page);
+            let mut text = shown(&screen, 60, 14);
+            assert!(text.contains("✗ claude: it couldn't") && !text.contains("[y]"), "{page}\n{text}");
+            press(&mut screen, &[down]);
+            let mut presses = 1;
+            while !{ text = shown(&screen, 60, 14); text.contains("[y]") } {
+                assert!((page != 1 || !text.contains("couldn't be done")) && presses < if down == KeyCode::Down { 60 } else { 14 }, "{page}, {presses}\n{text}");
+                press(&mut screen, &[down]);
+                presses += 1;
+            }
+            screen.settle(None);
+            assert!(shown(&screen, 60, 14).contains("✗ Something went wrong"), "what comes next is said again");
+        }
+    }
+    let mut high = of(1);
+    shown(&high, 80, 28);
+    press(&mut high, &[KeyCode::PageDown]);
+    assert!(shown(&high, 80, 28).contains("✗ claude: it couldn't"), "there is room for both");
+}
+
+#[test]
 fn a_page_names_what_can_be_typed_in_a_shell() {
     let shop = shop();
     let place = shop.path().join("market").display().to_string();

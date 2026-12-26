@@ -11,6 +11,7 @@ use kael_backend::infrastructure::plugin_list::{Files, For, Held, Listed, Parts 
 use serde_json::Value;
 
 use super::adding::in_words;
+use super::reader::Reader;
 use super::{in_the_shell, stands, Answer, AtWork, Job, PluginScreen, Shelf};
 use crate::render::look::{caps, dashed, key_rows, keys, marker, menu_top, section, Look, Role};
 use crate::render::text::plural;
@@ -282,7 +283,7 @@ fn list(screen: &PluginScreen, width: usize, height: usize, lk: &Look) -> Parts 
         head.push(if on_a_door { lk.strong(&what) } else { lk.ink(&what) });
     }
     let mut foot: Vec<String> = if shelf.notes.is_empty() { Vec::new() } else { std::iter::once(String::new()).chain(notes(shelf, if height < ROOMY { 1 } else { NOTES }, width, lk)).collect() };
-    foot.extend(said(screen, width, lk));
+    foot.extend(said(screen, width, lk).all());
     let typed = clean(screen.filter.text().trim());
     let esc = if typed.is_empty() { "close" } else { "clear" };
     if shown.is_empty() {
@@ -353,30 +354,54 @@ fn opened(screen: &PluginScreen, plugin: &Listed, width: usize, height: usize, l
         Some(("esc", "back")),
     ];
     let keys = Keys::new(hints, width, lk);
-    let room = height.saturating_sub(head.len() + 2 + keys.rows + said.len());
+    let (room, said) = said.beside(height.saturating_sub(head.len() + 2 + keys.rows), &screen.reader);
     let shown = screen.reader.shown(|| card(&screen.shelf, plugin, true, width, lk), width, room, screen.takes(Answer::Yes).then_some("say yes"), lk);
     let keys = keys.shown(screen.asked.as_ref().map(Job::at_work), screen.reader.is_read(), shown.is_cut, width, lk);
     Parts { head, body: shown.body, foot: std::iter::once(shown.under).chain(said).collect(), keys, ..Parts::default() }
 }
 
-/// What came of the person's answer.
-fn said(screen: &PluginScreen, width: usize, lk: &Look) -> Vec<String> {
+/// What stands under the text of a page.
+#[derive(Default)]
+pub(super) struct Told {
+    /// What came of the person's answer.
+    came: Vec<String>,
+    /// What there is to know of the last key.
+    now: Vec<String>,
+}
+
+impl Told {
+    fn all(self) -> Vec<String> {
+        [self.came, self.now].concat()
+    }
+
+    /// The rows for the text and the ones under it, of those that are `free`. Where what came leaves the text
+    /// too few, it goes once the person scrolls.
+    pub fn beside(self, free: usize, reader: &Reader) -> (usize, Vec<String>) {
+        const LEAST: usize = 3;
+        let has_room = free >= self.came.len() + self.now.len() + LEAST;
+        let rows = if has_room || !reader.has_moved.get() { self.all() } else { self.now };
+        (free.saturating_sub(rows.len()), rows)
+    }
+}
+
+/// What came of the person's answer, and what goes on now.
+fn said(screen: &PluginScreen, width: usize, lk: &Look) -> Told {
     let what = match screen.asked.as_ref().map(Job::at_work) {
         None => "",
         Some(AtWork::GoesOn) => "One moment…",
         Some(AtWork::CanStop) => "One moment, the AI's own command is at work…",
         Some(AtWork::Stopping) => "Stopping…",
     };
-    let mut rows = match &screen.said {
-        _ if !what.is_empty() => return wrapped(what, width, |l| lk.faint(l)),
+    if !what.is_empty() {
+        return Told { now: wrapped(what, width, |l| lk.faint(l)), ..Told::default() };
+    }
+    let came = match &screen.said {
         Some((Ok(line), _)) => wrapped(&visible(&format!("✓ {line}")), width, |l| lk.ink(l)),
         Some((Err(why), _)) => wrapped(&visible(&format!("✗ {why}")), width, |l| lk.alert(l)),
         None => Vec::new(),
     };
-    if screen.was_too_soon {
-        rows.extend(wrapped("That y came too soon after the page to count. Press it again.", width, |l| lk.decide(l)));
-    }
-    rows
+    let now = if screen.was_too_soon { wrapped("That y came too soon after the page to count. Press it again.", width, |l| lk.decide(l)) } else { Vec::new() };
+    Told { came, now }
 }
 
 /// The page of a plugin as text.

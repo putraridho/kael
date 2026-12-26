@@ -17,7 +17,7 @@ use kael_backend::infrastructure::mcp_list::{Place, Provider};
 use kael_backend::infrastructure::plugin_add::{is_a_place, is_another_link, Found, Marketplaces, Offer, ToAdd, KAELS, WHICH_LINKS};
 use kael_backend::infrastructure::plugin_list::{Parts as PluginParts, Program, Unpacked};
 
-use super::draw::{brings, caps_first, unread, Keys, ROOMY};
+use super::draw::{brings, caps_first, unread, Keys, Told, ROOMY};
 use super::reader::Reader;
 use super::ticks::{Tick, Ticks};
 use super::{AtWork, Job, Pause, PluginHost, Shelf, UNREADABLE};
@@ -334,7 +334,7 @@ impl Offering {
     }
 
     /// `said`: what came of adding it.
-    pub fn draw(&self, shelf: &Shelf, said: Vec<String>, at_work: Option<AtWork>, (width, height): (usize, usize), lk: &Look) -> Parts {
+    pub fn draw(&self, shelf: &Shelf, said: Told, at_work: Option<AtWork>, (width, height): (usize, usize), lk: &Look) -> Parts {
         let mut head = vec![menu_top(&visible(&self.name), "", width, lk)];
         let Some(plugin) = &self.plugin else {
             let body = match &self.error {
@@ -369,7 +369,7 @@ impl Offering {
         let yes = self.ticks.yes("add it", "to", width);
         let hints = [self.can_be_added().then_some(("y", yes.as_str())), (!self.is_old && self.ticks.has_a_choice()).then_some(("←→ space", "choose")), Some(("↑↓", "scroll")), Some(("esc", "back"))];
         let keys = Keys::new(hints, width, lk);
-        let room = height.saturating_sub(head.len() + 2 + keys.rows + said.len());
+        let (room, said) = said.beside(height.saturating_sub(head.len() + 2 + keys.rows), &self.reader);
         let text = || [unread(shelf, width, lk), page(plugin, &shelf.providers, "Once added", width, lk)].concat();
         let shown = self.reader.shown(|| if is_low { [what(plugin, width, lk), groks, vec![String::new()], text()].concat() } else { text() }, width, room, self.can_be_added().then_some("add it"), lk);
         let keys = keys.shown(at_work, self.reader.is_read(), shown.is_cut, width, lk);
