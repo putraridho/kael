@@ -93,15 +93,16 @@ pub fn parse_of_plugin(text: &str) -> (Document, OfPlugin) {
     }
 }
 
-/// The names in `[a, b]`, in a list of one a line, or in `a b`. A number is none, and there are no
-/// more than anybody types: each `$` of the text is held against all of them.
+/// The names in `[a, b]`, in a list of one a line, or in `a b`. A number is none, a `null` of a list
+/// neither, and there are no more than anybody types: each `$` of the text is held against all of them.
 fn names_of_arguments(value: &str) -> Vec<String> {
     let names: Vec<&str> = match value.strip_prefix('[') {
         Some(list) => list.trim_end_matches(']').split(',').collect(),
         None if value.starts_with("- ") => value.split("- ").collect(),
         None => value.split_whitespace().collect(),
     };
-    names.into_iter().map(unquote).filter(|name| !name.is_empty() && !name.chars().all(|c| c.is_ascii_digit())).take(100).map(str::to_string).collect()
+    let is_a_list = value.starts_with('[') || value.starts_with("- ");
+    names.into_iter().filter(|name| !is_a_list || name.trim() != "null").map(unquote).filter(|name| !name.is_empty() && !name.chars().all(|c| c.is_ascii_digit())).take(100).map(str::to_string).collect()
 }
 
 /// Give `each` every key of the header of `text` with its value, and return the body. In one of a
@@ -126,9 +127,10 @@ fn read(text: &str, is_of_a_plugin: bool, mut each: impl FnMut(&str, String) -> 
         if is_of_a_plugin && !key.trim_start().starts_with('#') && indent(line) > *outermost.get_or_insert(indent(line)) {
             continue;
         }
+        let key = if is_of_a_plugin { unquote(key) } else { key.trim() };
         let mut value = value.trim().to_string();
-        let has_all_below = is_of_a_plugin && key.trim() == "description";
-        if (!value.is_empty() || has_all_below) && key.trim() != "mode" {
+        let has_all_below = is_of_a_plugin && key == "description";
+        if (!value.is_empty() || has_all_below) && key != "mode" {
             let is_marked = matches!(value.as_str(), ">" | ">-" | ">+" | "|" | "|-" | "|+");
             let block = is_marked || has_all_below;
             let mut text = vec![if is_marked { "" } else { value.as_str() }];
@@ -146,10 +148,10 @@ fn read(text: &str, is_of_a_plugin: bool, mut each: impl FnMut(&str, String) -> 
             }
             let Some(item) = lines.next_if(|line| line.trim_start().starts_with("- ")) else { break };
             consumed += item.len();
-            items.push(if is_of_a_plugin && key.trim() == "arguments" { item.split(" #").next().unwrap_or_default() } else { item }.trim().into());
+            items.push(if is_of_a_plugin && key == "arguments" { item.split(" #").next().unwrap_or_default() } else { item }.trim().into());
         }
         value = items.join(" ").trim().into();
-        each(key.trim(), unquote(&value).to_string())?;
+        each(key, unquote(&value).to_string())?;
     }
     if !closed {
         return Err("the header opened with --- is never closed".to_string());
@@ -303,13 +305,15 @@ mod tests {
         assert_eq!((doc.meta.hint.as_str(), doc.meta.mode, doc.body.as_str()), ("[n]", None, "Go."));
         assert_eq!(more, OfPlugin { name: Some("kit:go".into()), arguments: vec!["issue".into(), "kind".into()], is_hidden: true });
         let of = |header: &str| parse_of_plugin(&format!("---\n{header}\n---\nx"));
-        for (header, names) in [("[a, \"b\"]", &["a", "b"][..]), ("a b", &["a", "b"]), ("a, b", &["a,", "b"]), ("[1, a]", &["a"]), ("issue # its number", &["issue"])] {
+        for (header, names) in [("[a, \"b\"]", &["a", "b"][..]), ("a b", &["a", "b"]), ("a, b", &["a,", "b"]), ("[1, a]", &["a"]), ("[a, null, \"null\"]", &["a", "null"]), ("issue # its number", &["issue"])] {
             assert_eq!(of(&format!("arguments: {header}")).1.arguments, names, "{header}");
         }
         for no in ["false", "False", "\"false\"", "no", "off", "0", "false # for the AI"] {
             assert!(of(&format!("user-invocable: {no}")).1.is_hidden, "{no}");
         }
         assert!(!of("user-invocable: true").1.is_hidden);
+        assert!(of("\"user-invocable\": false").1.is_hidden && of("'user-invocable': false").1.is_hidden, "a key can stand in quotes");
+        assert!(!of("# \"user-invocable\": false").1.is_hidden);
         assert_eq!(of("description:\n  \"Two: a\n  lines\"\nargument-hint: b").0.meta, Meta { description: "Two: a lines".into(), hint: "b".into(), mode: None });
         assert_eq!(parse_of_plugin("---\ndescription: x\nbody").0, Document { body: "---\ndescription: x\nbody".into(), ..Document::default() });
     }
