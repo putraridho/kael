@@ -8,7 +8,7 @@ use crate::domain::grantable::glob_matches;
 use super::code::{self, Effect};
 use super::command::{Io, Simple, There, Walk};
 use super::places::Kind;
-use super::programs::{is_python, CHANGERS, COPIES, DELETES, LOGIN_FLAGS, MOVES, NAMES_ONLY, PACKS, RUN_CODE, SEARCHES};
+use super::programs::{is_python, CHANGERS, COPIES, DELETES, LOGIN_FLAGS, LOGIN_USERS, MOVES, NAMES_ONLY, PACKS, RUN_CODE, SEARCHES};
 use super::{lasting, script, without_drive};
 
 /// Longer than any path a system takes.
@@ -33,6 +33,9 @@ impl Walk<'_> {
         let sentence = word.contains(char::is_whitespace) && !word.split_whitespace().next().is_some_and(|start| start.starts_with(['/', '~', '.', '$']) && start.contains('/'));
         if sentence || word.contains(['"', '\n']) || word.len() > MAX_PATH || !self.step() {
             return None;
+        }
+        if let (Some(rest), Some(home)) = (word.strip_prefix("~/"), self.own_home()) {
+            return self.ground().resolve(&format!("{home}/{rest}"), &self.folder);
         }
         self.ground().resolve(without_drive(word), &self.folder)
     }
@@ -130,7 +133,7 @@ impl Walk<'_> {
             for file in files.iter().flat_map(|arg| candidates(arg)) {
                 self.changes(file);
             }
-        } else if !(name == "ssh-keygen" && simple.letter('l')) {
+        } else if name != "ssh-keygen" {
             self.reads(&files);
         }
         let unpacks = simple.letter('x') || simple.args.first().is_some_and(|arg| !arg.starts_with('-') && arg.contains('x'));
@@ -185,7 +188,7 @@ impl Walk<'_> {
                 simple.value_of(&["-C", "--directory"]).into_iter().for_each(|folder| into(folder, "x"));
             }
             "tar" | "gtar" | "bsdtar" => {}
-            _ if SEARCHES.contains(&name) => {}
+            _ if SEARCHES.contains(&name) || LOGIN_USERS.contains(&name) => {}
             _ => simple.value_of(&["-o", "--output", "--out", "--outfile", "--out-file"]).into_iter().for_each(|file| self.writes(file, false)),
         }
     }

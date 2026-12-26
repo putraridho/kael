@@ -24,6 +24,10 @@ const MAX_DEPTH: usize = 60;
 /// The files that code in a language Kael doesn't read names, and whether it changes them.
 pub(super) fn mentions(code: &str) -> Vec<Effect> {
     const CHANGES: &[&str] = &["write", ">>", "'>", "\">", "append", "unlink", "rename", "copy", "move", "truncate", "chmod", "system", "exec", "delete"];
+    const OPENS: &[&str] = &["open", "read", "shell", "system", "exec", "unlink", "rename", "file", "qx", "`"];
+    if !OPENS.iter().any(|word| code.contains(word)) {
+        return Vec::new();
+    }
     let changes = CHANGES.iter().any(|word| code.contains(word));
     code.split(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '`' | '(' | ')' | ',' | ';' | '[' | ']' | '{' | '}' | '<' | '>' | '=' | '|'))
         .filter(|word| word.contains(['.', '~']) && word.contains('/') && word.len() > 1)

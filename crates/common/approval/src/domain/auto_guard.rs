@@ -85,7 +85,8 @@ pub fn refuses(tool: &str, input: &ToolInput, blocked_path: Option<&str>, places
         };
         for (key, value) in input.fields() {
             let key = key.to_ascii_lowercase();
-            if !COMMAND_KEYS.contains(&key.as_str()) && !(is_command && FOLDER_KEYS.contains(&key.as_str())) {
+            let of_the_command = COMMAND_KEYS.contains(&key.as_str()) || (is_command && FOLDER_KEYS.contains(&key.as_str()));
+            if !of_the_command {
                 let mut paths = Vec::new();
                 collect(&key, value, &folder, &ground, &mut paths);
                 let what = what.with(&key, value);
@@ -224,7 +225,7 @@ fn collect(key: &str, value: &InputValue, folder: &Path, ground: &Ground<'_>, ou
     match value {
         InputValue::Text(text) => out.extend(path(text)),
         InputValue::Flag(_) => {}
-        InputValue::Other(json) => out.extend(json_strings(json).iter().filter_map(|text| path(text))),
+        InputValue::Other(json) => out.extend(json_values(json).iter().filter(|(key, _)| !TEXT_KEYS.contains(&key.to_ascii_lowercase().as_str())).filter_map(|(_, text)| path(text))),
         InputValue::List { items, .. } => {
             for item in items {
                 let mut fields = item.fields().peekable();
@@ -237,6 +238,21 @@ fn collect(key: &str, value: &InputValue, folder: &Path, ground: &Ground<'_>, ou
             }
         }
     }
+}
+
+/// The texts in compact JSON, each with the name of the field it is in.
+fn json_values(json: &str) -> Vec<(String, String)> {
+    let mut rest = json;
+    let mut key = String::new();
+    let mut out = Vec::new();
+    for text in json_strings(json) {
+        let is_key = rest.find(&format!("\"{text}\"")).is_some_and(|at| {
+            rest = &rest[at + text.len() + 2..];
+            rest.starts_with(':')
+        });
+        if is_key { key = text } else { out.push((key.clone(), text)) }
+    }
+    out
 }
 
 /// `C:\Users\u\x` or `.git\hooks\x`.

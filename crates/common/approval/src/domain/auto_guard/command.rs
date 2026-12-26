@@ -154,6 +154,11 @@ impl<'a> Walk<'a> {
         self.shared.ground
     }
 
+    /// The home folder that the command set for itself.
+    pub(super) fn own_home(&self) -> Option<&str> {
+        self.values.get("HOME").and_then(|values| values.first()).map(String::as_str)
+    }
+
     pub(super) fn found(&self, refusal: impl IntoIterator<Item = Refusal>) {
         self.shared.found.borrow_mut().extend(refusal);
     }

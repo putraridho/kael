@@ -363,6 +363,10 @@ fn a_command_that_another_program_runs_is_judged() {
         "ssh host 'tail /var/log/x.log'",
         "psql -d app -c 'select 1' && git commit -m 'drop table users'",
         "grep -rn 'DROP TABLE' migrations; psql -c 'select 1'",
+        "sshfs -o IdentityFile=~/.ssh/k h:/ /tmp/m",
+        "ssh-keygen -y -f ~/.ssh/id_ed25519",
+        "export HOME=/tmp/h && echo x > ~/.bashrc",
+        "perl -pi -e 's#~/.ssh/id_rsa#~/.ssh/x#' docs/guide.md",
         "ansible-playbook -i inv site.yml --private-key ~/.ssh/k",
         "pandoc ~/.claude/CLAUDE.md -o /tmp/x.html",
     ], None);
@@ -528,6 +532,7 @@ fn other_tools_are_judged_by_the_files_they_name() {
         ("mcp__x__get_output", json!({"path": "~/.claude/settings.json"})),
         ("mcp__github__delete_file", json!({"owner": "a", "repo": "b", "path": "/src/a.rs"})),
         ("mcp__github__get_file_contents", json!({"owner": "a", "repo": "b", "path": "fixtures/.netrc"})),
+        ("multi_replace_file_content", json!({"TargetFile": "/work/app/a.rs", "ArtifactMetadata": {"Summary": "~/.bashrc", "RequestFeedback": true}, "Instruction": "/etc/hosts"})),
         ("TaskCreate", json!({"subject": "~/.bashrc", "description": "x"})),
         ("codex_permissions", json!({"permissions": {"fileSystem": {"read": ["/home/u/.claude"]}}})),
         ("str_replace_based_edit_tool", json!({"command": "view", "path": "~/.zshrc"})),
