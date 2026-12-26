@@ -159,7 +159,9 @@ Checked on 2026-12-26. Paths are from the repository root. `mcp/` means
 ## 6. The protocol
 
 One JSON object per line. Every object has `"v": 1`. Unknown fields are ignored.
-An unknown `type` or `kind` is skipped, never an error.
+A terminal skips an unknown `type` or `kind`, never an error. The daemon answers a
+command it cannot read, if it has an `id`, with `refused`: `unknown command` for an
+unknown `type`, `malformed command` for a known one with missing or bad fields.
 
 ### 6.1 Hello
 
@@ -227,8 +229,11 @@ the open task of that folder (slice 1), or the board (slice 2 on).
 Optional fields (`call`, `exit`, `provider`, `model`, `answer` of a `failover`,
 `dropped`, `nickname`, `model` and `prompt` and `message` of a `sub_agent`) are
 left out when they have no value, and read back as absent. On a `failover` or
-`moved` with `discarded` or `dropped`, the answer named there is dropped: a
-terminal takes back what it drew of it, and the daemon keeps none of it.
+`moved` with `discarded` or `dropped`, the daemon keeps none of the answers from the
+one named there on, so a terminal that joins later never sees them. A terminal that
+already drew them does not erase them: it says the text above was taken back.
+A terminal draws event text as text: escape sequences and control characters (but
+newlines and tabs) are removed first.
 
 `answer` counts the answers of a task from 1. All `text_delta` of one answer and
 its closing `text` carry the same `answer`. On `text`, a terminal replaces the
@@ -247,7 +252,9 @@ pieces it drew for that `answer` with `text`.
 ```
 
 `id` is made by the terminal. Every command gets exactly one `ack` or `refused`
-with the same `id`. Slice 1 has `send` and `stop` only. `answer` is slice 3. The
+with the same `id`. A `refused` with an empty `id` answers the hello: a terminal that
+joins straight into a suggested task gets the empty `joined`, then
+`refused` `accept or dismiss the suggestion first`, then the board. Slice 1 has `send` and `stop` only. `answer` is slice 3. The
 last four are slice 2.
 
 ## 7. The slices
