@@ -66,7 +66,8 @@ impl Repl {
         } else if self.paging && std::io::IsTerminal::is_terminal(&std::io::stdin()) {
             self.console.with_terminal(|| picker::run(candidates.clone(), now, style, terminal::rows(), terminal::width()))
         } else {
-            let mut lines = picker::numbered(&candidates, now, terminal::width(), style);
+            let numbers = candidates.iter().filter_map(|c| all.iter().position(|e| e.path == c.path)).map(|at| at + 1);
+            let mut lines = picker::numbered(numbers.zip(&candidates), now, terminal::width(), style);
             lines.push(style.dim("  Resume one with /resume <number>, or narrow the list with /resume <words>."));
             self.console.out(&lines.join("\n"));
             return;

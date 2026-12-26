@@ -142,7 +142,7 @@ impl Sessions {
     /// Append a turn nobody has lived through (history brought from elsewhere): every
     /// provider is owed it, so the first prompt on any of them carries it.
     pub fn push_unseen(&mut self, rec: TurnRecord) {
-        self.log.push(rec);
+        self.push(rec);
     }
 
     /// Declare `p` caught up with the whole log. Called after [`Sessions::catch_up`]
@@ -186,6 +186,12 @@ impl Sessions {
     pub fn missed_transcript(&self, p: ProviderId) -> Option<String> {
         let missed = &self.log[self.log.len() - self.missed_turns(p)..];
         (!missed.is_empty()).then(|| catch_up::full_transcript(missed))
+    }
+
+    /// The whole chat that `p` gets with the next prompt, in a copy or as text, when that is the one
+    /// of its own app this session was opened from.
+    pub fn own_chat_transcript(&self, p: ProviderId) -> Option<String> {
+        self.own_chat_of(p).map(|_| catch_up::full_transcript(&self.log))
     }
 
     /// Rough token size of the whole dialogue at the built-in four characters per token.
@@ -294,7 +300,8 @@ impl Sessions {
     }
 
     /// Whether the session still wants a model-written name: it has an answered turn and its
-    /// name is missing or only the provisional one. A chat that is only read is sent to no model.
+    /// name is missing or only the provisional one. A chat that is only read is sent
+    /// to no model unless the person asks for a name.
     pub fn wants_generated_name(&self) -> bool {
         !self.only_read && self.last_answered().is_some() && self.name.as_ref().is_none_or(|n| n.yields_to(NameSource::Generated))
     }
@@ -610,6 +617,8 @@ mod tests {
         s.rewind_to(1);
         assert!(s.own_chat_of(ProviderId::Codex).is_none() && s.is_only_read());
         assert_eq!(s.missed_turns(ProviderId::Codex), 1);
+        s.push_unseen(rec(ProviderId::Codex, "moved on", "", &[], false));
+        assert!(!s.is_only_read(), "a message that another model took over was sent too");
     }
 
     #[test]

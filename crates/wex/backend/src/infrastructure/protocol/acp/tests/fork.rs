@@ -59,6 +59,13 @@ fn an_agent_that_can_not_copy_is_not_given_the_original() {
 }
 
 #[test]
+fn why_grok_refused_a_copy_is_passed_on() {
+    let (mut grok, asked, _) = told_to_copy(Agent::Grok, json!({"loadSession":true}));
+    let events = grok.parse(&json!({"id":asked[0]["id"],"error":{"code":-32000,"message":"Authentication required"}}));
+    assert!(matches!(&events[..], [Event::Failed { message }] if message.contains("Authentication required")), "{events:?}");
+}
+
+#[test]
 fn without_a_session_to_copy_a_new_one_is_opened() {
     let mut acp = Acp::for_agent(Agent::Grok);
     acp.copy_session();

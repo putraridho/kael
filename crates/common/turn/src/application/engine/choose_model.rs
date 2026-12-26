@@ -434,7 +434,13 @@ impl Engine {
         self.privacy_catch_ups_for(usable)
     }
 
-    /// [`Engine::privacy_catch_ups`] for these providers.
+    /// Whether the privacy rules let `provider` have what it would be caught up with now.
+    pub(super) fn may_have_the_chat(&mut self, provider: ProviderId) -> bool {
+        self.privacy_catch_ups_for([provider]).iter().all(|(p, text)| self.guards.text_permitted(&self.dir, text, *p))
+    }
+
+    /// [`Engine::privacy_catch_ups`] for these providers. One that is to copy the chat of its own
+    /// app gets all of that, whether in the copy or as text.
     pub(super) fn privacy_catch_ups_for(&mut self, providers: impl IntoIterator<Item = ProviderId>) -> Vec<(ProviderId, String)> {
         if self.guards.privacy.rule_count() == 0 {
             return Vec::new();
@@ -442,6 +448,7 @@ impl Engine {
         let providers: Vec<ProviderId> = providers.into_iter().collect();
         let plan = self.plan_text();
         let mut catch_ups: Vec<(ProviderId, String)> = providers.iter().filter(|_| !plan.is_empty()).map(|p| (*p, plan.clone())).collect();
+        catch_ups.extend(providers.iter().filter_map(|p| Some((*p, self.sessions.own_chat_transcript(*p)?))));
         let behind: Vec<ProviderId> = providers.into_iter().filter(|p| self.sessions.missed_turns(*p) > 0).collect();
         if behind.is_empty() {
             return catch_ups;

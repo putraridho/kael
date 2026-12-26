@@ -13,7 +13,7 @@ const LONGEST_LINE: u64 = 16 * 1024 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Part {
     Whole,
-    /// Its first bytes, for what a chat begins with.
+    /// The lines that begin in its first bytes, for what a chat begins with.
     Start(u64),
     /// Its last bytes, from the first line that begins in them.
     End(u64),
@@ -35,30 +35,34 @@ pub(super) fn each_line(path: &Path, part: Part, mut take: impl FnMut(&str) -> C
     if from > 0 {
         file.seek(SeekFrom::Start(from - 1))?;
     }
-    let mut reader = BufReader::new(file.take(to));
+    let mut reader = BufReader::new(file);
     if from > 0 {
         skip_line(&mut reader)?;
     }
-    let mut line = Vec::new();
-    loop {
+    let (mut line, mut at) = (Vec::new(), 0);
+    while at < to {
         line.clear();
-        if (&mut reader).take(LONGEST_LINE).read_until(b'\n', &mut line)? == 0 {
-            return Ok(());
+        let read = (&mut reader).take(LONGEST_LINE).read_until(b'\n', &mut line)? as u64;
+        at += read;
+        if read == 0 {
+            break;
         }
-        if line.last() != Some(&b'\n') && line.len() as u64 == LONGEST_LINE {
-            skip_line(&mut reader)?;
+        if line.last() != Some(&b'\n') && read == LONGEST_LINE {
+            at += skip_line(&mut reader)?;
             continue;
         }
         if let Ok(text) = std::str::from_utf8(&line) {
             if take(text.trim_end()).is_break() {
-                return Ok(());
+                break;
             }
         }
     }
+    Ok(())
 }
 
-/// Goes past the end of the line the reader is in, keeping none of it.
-fn skip_line(reader: &mut impl BufRead) -> std::io::Result<()> {
+/// Goes past the end of the line the reader is in, keeping none of it; how many bytes that was.
+fn skip_line(reader: &mut impl BufRead) -> std::io::Result<u64> {
+    let mut skipped = 0;
     loop {
         let (used, done) = {
             let bytes = reader.fill_buf()?;
@@ -68,8 +72,9 @@ fn skip_line(reader: &mut impl BufRead) -> std::io::Result<()> {
             }
         };
         reader.consume(used);
+        skipped += used as u64;
         if done {
-            return Ok(());
+            return Ok(skipped);
         }
     }
 }
@@ -98,7 +103,8 @@ mod tests {
         assert_eq!(lines(&path, Part::End(8)), ["fou"], "the cut line is left out");
         assert_eq!(lines(&path, Part::End(12)), ["three", "fou"], "a line that begins right there is whole");
         assert_eq!(lines(&path, Part::End(999)).len(), 4);
-        assert_eq!(lines(&path, Part::Start(5)), ["one", "t"]);
+        assert_eq!(lines(&path, Part::Start(4)), ["one"]);
+        assert_eq!(lines(&path, Part::Start(5)), ["one", "two"], "a line that begins there is read to its end");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

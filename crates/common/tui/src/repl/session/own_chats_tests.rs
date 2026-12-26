@@ -81,4 +81,18 @@ async fn chats_from_apps_are_offered_also_when_kael_saves_none() {
     let (mut r, _) = rig_with_a_chat("own-unsaved");
     r.repl.engine = r.repl.engine.with_persistence(None);
     assert!(said(&mut r, "/resume").await.contains("from Claude Code"));
+    assert!(said(&mut r, "/sessions import claude").await.contains("why is the build slow"));
+}
+
+#[tokio::test]
+async fn a_narrowed_list_keeps_the_numbers_of_the_whole_one() {
+    let (mut r, file) = rig_with_a_chat("own-numbers");
+    for (name, secs) in [("c-2", 200), ("c-3", 300)] {
+        let other = file.with_file_name(format!("{name}.jsonl"));
+        std::fs::write(&other, CHAT.replace("why is the build slow", &format!("fix parser {name}"))).unwrap();
+        std::fs::File::options().append(true).open(other).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs)).unwrap();
+    }
+    let listed = said(&mut r, "/resume parser").await;
+    assert!(listed.contains("  2  fix parser c-3") && listed.contains("  3  fix parser c-2"), "{listed}");
+    assert!(said(&mut r, "/resume 3").await.contains("fix parser c-2"));
 }

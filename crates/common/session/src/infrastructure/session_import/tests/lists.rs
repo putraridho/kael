@@ -118,6 +118,61 @@ fn a_name_given_in_the_app_is_the_title() {
 }
 
 #[test]
+fn folders_whose_names_come_out_the_same_keep_their_chats_apart() {
+    let (homes, project) = home("twins");
+    let twin = project.with_file_name("my-app");
+    std::fs::create_dir_all(twin.join("src")).unwrap();
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    let dir = claude_project_dir(&homes.claude, &project);
+    assert_eq!(dir, claude_project_dir(&homes.claude, &twin));
+    let of = |folder: &Path, prompt: &str| TYPED.replace("\"entrypoint\"", &format!("\"cwd\":{},\"entrypoint\"", json(folder))).replace("hello  there", prompt);
+    write(&dir.join("a.jsonl"), &of(&project.join("src"), "mine"));
+    write(&dir.join("b.jsonl"), &of(&twin, "the twin's"));
+    write(&dir.join("c.jsonl"), &of(Path::new("/gone/since"), "from a folder that is gone"));
+    assert_eq!(titles(&all(&homes, &project)), ["from a folder that is gone", "mine"]);
+}
+
+#[test]
+fn a_folder_with_a_long_name_is_found_by_its_beginning() {
+    let (homes, project) = home("long");
+    let deep = project.join("d".repeat(120)).join("e".repeat(120));
+    std::fs::create_dir_all(&deep).unwrap();
+    let whole = claude_project_dir(&homes.claude, &deep);
+    let name = whole.file_name().unwrap().to_str().unwrap();
+    write(&whole.with_file_name(format!("{}-1x2y3z", &name[..CLAUDE_NAME])).join("a.jsonl"), TYPED);
+    write(&whole.with_file_name(format!("{}Q", &name[..CLAUDE_NAME])).join("b.jsonl"), TYPED);
+    assert_eq!(all(&homes, &deep).len(), 1);
+}
+
+#[test]
+fn a_folder_is_named_as_claude_code_names_it() {
+    assert_eq!(claude_name("/home/me/my.app"), "-home-me-my-app");
+    assert_eq!(claude_name(r"\\?\C:\work\app"), "C--work-app", "not in the long form of a path");
+    assert_eq!(claude_name("/é/🚀"), "-----", "an emoji is two characters there");
+}
+
+#[test]
+fn a_chat_that_begins_with_a_big_picture_is_listed() {
+    let (homes, project) = home("picture");
+    let blocks = format!("[{{\"type\":\"image\",\"data\":\"{}\"}},{{\"type\":\"text\",\"text\":\"what is this\"}}]", "x".repeat(5 * 1024 * 1024));
+    write(&claude_project_dir(&homes.claude, &project).join("a.jsonl"), &TYPED.replace("\"hello  there\"", &blocks));
+    assert_eq!(titles(&all(&homes, &project)), ["what is this"]);
+}
+
+#[test]
+fn many_chats_of_one_app_leave_room_for_the_others() {
+    let (homes, project) = home("many");
+    write(&claude_project_dir(&homes.claude, &project).join("old.jsonl"), TYPED);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    for n in 0..MAX_FOUND + 5 {
+        codex_thread(&homes, &project, &format!("t{n}"), "");
+    }
+    let found = all(&homes, &project);
+    assert_eq!(found.iter().filter(|f| f.source == Source::Codex).count(), MAX_FOUND);
+    assert_eq!(found.last().map(|f| f.source), Some(Source::ClaudeCode));
+}
+
+#[test]
 fn the_newest_chat_comes_first() {
     let (homes, project) = home("order");
     for (id, secs) in [("old", 100), ("new", 300), ("mid", 200)] {

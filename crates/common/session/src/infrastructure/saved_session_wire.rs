@@ -143,7 +143,7 @@ fn sessions_wire(sessions: &Sessions, reply_cap: Option<usize>) -> SessionsWire<
     SessionsWire {
         carries_on: sessions.carries_on(),
         ids: sessions.ids.iter().map(|(p, id)| (p.as_str(), id.as_str())).collect(),
-        seen: sessions.seen.iter().map(|(p, n)| (p.as_str(), *n)).collect(),
+        seen: sessions.seen.iter().filter(|(p, _)| sessions.own_chat_of(**p).is_none()).map(|(p, n)| (p.as_str(), *n)).collect(),
         log: sessions
             .log
             .iter()
@@ -211,6 +211,9 @@ fn sessions_from_json(v: &Value) -> Sessions {
                 },
             });
         }
+    }
+    if let Some(chat) = &out.own_chat {
+        out.seen.insert(chat.provider, chat.turns);
     }
     let old = v.get("security_by_kael").is_none();
     if old && out.security.is_none() && out.log.iter().any(|turn| turn.shown.route.starts_with(ROUTED_AS_SECURITY)) {
@@ -382,7 +385,10 @@ mod tests {
         s.record(rec(ProviderId::Claude, "two", "r2", &[], true));
         let back = sessions_from_json(&sessions_to_json(&s, None));
         assert_eq!(back.own_chat_of(ProviderId::Codex), Some(&chat));
-        assert!(!back.is_only_read());
+        assert_eq!((back.missed_turns(ProviderId::Codex), back.is_only_read()), (1, false));
+        let mut unread = sessions_to_json(&s, None);
+        unread.as_object_mut().unwrap().remove("own_chat");
+        assert_eq!(sessions_from_json(&unread).missed_turns(ProviderId::Codex), 2, "a Kael that knows of no copy sends it all as text");
         s.set_session_id(ProviderId::Codex, "copy".into());
         assert!(sessions_to_json(&s, None).get("own_chat").is_none(), "nothing is owed once the copy is made");
     }

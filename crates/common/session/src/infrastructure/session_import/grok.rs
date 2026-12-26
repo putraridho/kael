@@ -94,6 +94,9 @@ enum Content {
 struct AboutUpdate {
     #[serde(rename = "modelId")]
     model: Option<String>,
+    /// Which message of the person it belongs to, from 0.
+    #[serde(rename = "promptIndex")]
+    prompt: Option<usize>,
 }
 
 impl Update {
@@ -110,6 +113,8 @@ impl Update {
 #[derive(Default)]
 struct Pieces {
     of_person: bool,
+    /// Which message of the person it is, where Grok says so.
+    number: Option<usize>,
     text: String,
     model: Option<String>,
 }
@@ -120,7 +125,10 @@ impl Pieces {
         if !self.of_person {
             turns.answer(&text, self.model.as_deref());
         } else if !is_injected(&text) {
-            turns.prompt(&text);
+            match self.number {
+                Some(number) => turns.prompt_numbered(number, &text),
+                None => turns.prompt(&text),
+            }
         }
     }
 }
@@ -133,9 +141,10 @@ pub(super) fn grok_turns(chat: &Path, part: Part) -> std::io::Result<Vec<TurnRec
         match update.kind.as_str() {
             kind @ ("user_message_chunk" | "agent_message_chunk") => {
                 let of_person = kind == "user_message_chunk";
-                if pieces.of_person != of_person {
+                let number = update.meta.as_ref().and_then(|m| m.prompt);
+                if pieces.of_person != of_person || (of_person && pieces.number != number) {
                     pieces.flush(&mut turns);
-                    pieces.of_person = of_person;
+                    (pieces.of_person, pieces.number) = (of_person, number);
                 }
                 if let Some(model) = update.meta.as_ref().and_then(|m| m.model.clone()) {
                     pieces.model = Some(model);

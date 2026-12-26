@@ -101,8 +101,8 @@ pub struct Found {
     pub named: bool,
 }
 
-/// Most chats listed at once.
-const MAX_FOUND: usize = 100;
+/// Most chats listed of one app.
+pub const MAX_FOUND: usize = 300;
 /// Most Codex files looked into (their folder is shared by every project).
 const MAX_CODEX_SCANNED: usize = 2000;
 /// Most characters of a title.
@@ -131,9 +131,26 @@ fn conversation(source: Source, path: &Path) -> PathBuf {
 /// Claude Code keeps a project's histories in `~/.claude/projects/<path with every
 /// non-alphanumeric character turned into "-">/`.
 pub fn claude_project_dir(claude_home: &Path, project: &Path) -> PathBuf {
-    let key = session_file::project_key(project);
-    let encoded: String = key.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-    claude_home.join("projects").join(encoded)
+    claude_home.join("projects").join(claude_name(&session_file::project_key(project)))
+}
+
+/// A path as Claude Code names the folder of its chats. It counts characters as JavaScript does,
+/// where an emoji is two, and does not write Windows paths in their long form (`\\?\C:\`).
+fn claude_name(path: &str) -> String {
+    let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+    path.encode_utf16().map(|unit| u8::try_from(unit).map(char::from).ok().filter(char::is_ascii_alphanumeric).unwrap_or('-')).collect()
+}
+
+/// A longer name is cut here, and something that Claude Code works out from the whole follows.
+const CLAUDE_NAME: usize = 200;
+
+/// The folders that can have the chats of `project`.
+fn claude_dirs(claude_home: &Path, project: &Path) -> Vec<PathBuf> {
+    let dir = claude_project_dir(claude_home, project);
+    let name = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let Some(start) = name.get(..CLAUDE_NAME).filter(|_| name.len() > CLAUDE_NAME) else { return vec![dir] };
+    let start = format!("{start}-");
+    std::fs::read_dir(claude_home.join("projects")).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(&start)).map(|e| e.path()).collect()
 }
 
 fn claude_files(dir: &Path) -> Vec<PathBuf> {
@@ -146,10 +163,11 @@ fn claude_files(dir: &Path) -> Vec<PathBuf> {
 pub fn discover(homes: &Homes, project: &Path, apps: &[Source], kaels: &HashSet<String>) -> Vec<Found> {
     let key = session_file::project_key(project);
     let is_project = |folder: &Path| session_file::project_key(folder) == key;
+    let is_elsewhere = |folder: &Path| folder.is_dir() && !Path::new(&session_file::project_key(folder)).starts_with(&key);
     let mut files: Vec<(Source, PathBuf, Option<codex::Meta>)> = Vec::new();
     for source in apps {
         match source {
-            Source::ClaudeCode => files.extend(claude_files(&claude_project_dir(&homes.claude, project)).into_iter().map(|p| (*source, p, None))),
+            Source::ClaudeCode => files.extend(claude_dirs(&homes.claude, project).iter().flat_map(|dir| claude_files(dir)).map(|p| (*source, p, None))),
             Source::Codex => {
                 let mut rollouts = codex::codex_rollouts(&homes.codex.join("sessions"));
                 rollouts.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
@@ -163,11 +181,13 @@ pub fn discover(homes: &Homes, project: &Path, apps: &[Source], kaels: &HashSet<
     let mut files: Vec<_> = files.into_iter().map(|(source, path, meta)| (modified_ms(&conversation(source, &path)), source, path, meta)).collect();
     files.sort_by_key(|(at, ..)| std::cmp::Reverse(*at));
     let names = if apps.contains(&Source::Codex) { codex::codex_names(&homes.codex) } else { Default::default() };
+    let mut left: Vec<(Source, usize)> = apps.iter().map(|app| (*app, MAX_FOUND)).collect();
     files
         .into_iter()
         .filter_map(|(modified_ms, source, path, meta)| {
+            let left = left.iter_mut().find(|(app, left)| *app == source && *left > 0).map(|(_, left)| left)?;
             let about = match source {
-                Source::ClaudeCode => claude::claude_about(&path),
+                Source::ClaudeCode => claude::claude_about(&path, &is_elsewhere),
                 Source::Codex => codex::codex_about(&path, meta?, &names),
                 Source::Antigravity => antigravity::antigravity_about(&path),
                 Source::Grok => grok::grok_about(&path),
@@ -175,13 +195,13 @@ pub fn discover(homes: &Homes, project: &Path, apps: &[Source], kaels: &HashSet<
             if kaels.contains(&about.id) || about.first.contains(KAELS_NOTE) {
                 return None;
             }
+            *left -= 1;
             let name = about.name.filter(|n| !n.trim().is_empty());
             let named = name.is_some();
             let title = name.unwrap_or(about.first);
             let title = title.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(TITLE_CHARS).collect();
             Some(Found { source, id: about.id, path, modified_ms, title, named })
         })
-        .take(MAX_FOUND)
         .collect()
 }
 

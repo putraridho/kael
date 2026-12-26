@@ -35,6 +35,28 @@ struct ClaudeLine {
     custom_title: Option<String>,
     ai_title: Option<String>,
     message: Option<ClaudeMessage>,
+    attachment: Option<Attachment>,
+    /// The folder Claude Code was in.
+    cwd: Option<String>,
+}
+
+/// What Claude Code puts beside the messages. One of them is a message all the same: what the
+/// person typed while the model worked.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Attachment {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    prompt: Option<serde_json::Value>,
+    /// `prompt`, or what else waits in the queue (a task's end, a shell line).
+    command_mode: Option<String>,
+}
+
+impl Attachment {
+    fn typed(&self) -> Option<ClaudeContent> {
+        let typed = self.kind.as_deref() == Some("queued_command") && self.command_mode.as_deref().is_none_or(|mode| mode == "prompt");
+        serde_json::from_value(self.prompt.clone().filter(|_| typed)?).ok()
+    }
 }
 
 #[derive(Deserialize)]
@@ -94,10 +116,12 @@ impl ClaudeLine {
     }
 
     fn typed(&self) -> Option<Typed> {
-        if !self.is("user") || self.is_meta || self.is_sidechain || self.is_compact_summary {
+        if self.is_meta || self.is_sidechain || self.is_compact_summary {
             return None;
         }
-        let text = match self.message.as_ref()?.content.as_ref()? {
+        let queued = self.attachment.as_ref().filter(|_| self.is("attachment")).and_then(Attachment::typed);
+        let message = self.message.as_ref().filter(|_| self.is("user")).and_then(|m| m.content.as_ref());
+        let text = match queued.as_ref().or(message)? {
             ClaudeContent::Text(text) => text.clone(),
             ClaudeContent::Blocks(blocks) => blocks.iter().filter_map(|b| if let ClaudeBlock::Text { text } = b { Some(text.as_str()) } else { None }).collect::<Vec<_>>().join("\n"),
         };
@@ -177,29 +201,29 @@ const HEAD: u64 = 4 * 1024 * 1024;
 const TAIL: u64 = 256 * 1024;
 
 /// What a list shows of the chat; `None` for one that a program ran (Kael, `claude -p`), which
-/// Claude Code's own list leaves out too, and for one without a message.
-pub(super) fn claude_about(path: &Path) -> Option<About> {
-    let (mut first, mut name, mut entry) = (None, None, None);
-    let mut note = |line: &ClaudeLine| {
-        entry = entry.take().or_else(|| line.entrypoint.clone());
+/// Claude Code's own list leaves out too, for one without a message, and for one of another
+/// folder: the names of two folders can come out the same (`my.app`, `my-app`).
+pub(super) fn claude_about(path: &Path, is_elsewhere: &dyn Fn(&Path) -> bool) -> Option<About> {
+    let (mut first, mut name, mut entry, mut folder) = (None, None, None, None);
+    let mut named = |line: &ClaudeLine| {
         name = line.custom_title.clone().map(|t| (true, t)).or_else(|| line.ai_title.clone().map(|t| (false, t)).filter(|_| !matches!(name, Some((true, _))))).or(name.take());
     };
     each_line(path, Part::Start(HEAD), |line| {
         let Some(line) = ClaudeLine::read(line) else { return ControlFlow::Continue(()) };
-        note(&line);
+        named(&line);
+        entry = entry.take().or_else(|| line.entrypoint.clone());
+        folder = folder.take().or_else(|| line.cwd.clone());
         first = line.typed().and_then(|typed| if let Typed::Message(text) = typed { Some(text) } else { None });
         if first.is_some() { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
     })
     .ok()?;
+    let first = first.filter(|_| !entry.is_some_and(|e| e.starts_with("sdk")) && !folder.is_some_and(|f| is_elsewhere(Path::new(&f))))?;
     each_line(path, Part::End(TAIL), |line| {
         if let Some(line) = ClaudeLine::read(line) {
-            note(&line);
+            named(&line);
         }
         ControlFlow::Continue(())
     })
     .ok()?;
-    if entry.is_some_and(|e| e.starts_with("sdk")) {
-        return None;
-    }
-    Some(About { id: path.file_stem()?.to_str()?.to_string(), first: first?, name: name.map(|(_, t)| t) })
+    Some(About { id: path.file_stem()?.to_str()?.to_string(), first, name: name.map(|(_, t)| t) })
 }

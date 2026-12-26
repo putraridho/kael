@@ -140,6 +140,9 @@ pub(crate) struct Acp {
 /// The id of the request that has Grok copy a session; the copy is then loaded like any other.
 const GROK_FORK: u64 = 7;
 
+/// JSON-RPC's code for a request the agent does not know, as an older Grok says of [`GROK_FORK`].
+const METHOD_NOT_FOUND: i64 = -32601;
+
 /// Told to a planner whose agent refused the delegate tool, so it does the work itself.
 const MCP_REFUSED_NOTE: &str = "the delegate tool could not be attached this turn, so there are no workers: do every part of the task yourself.";
 
@@ -338,7 +341,7 @@ impl Acp {
                     return vec![];
                 }
             }
-            if id == GROK_FORK {
+            if id == GROK_FORK && error["code"] == METHOD_NOT_FOUND {
                 return vec![Event::Failed { message: crate::LOST_THREAD.into() }];
             }
             let message = error["message"].as_str().unwrap_or("request failed");

@@ -135,6 +135,54 @@ async fn a_copy_that_fails_is_made_up_for_with_the_chat_as_text() {
 }
 
 #[tokio::test]
+async fn a_limit_or_a_missing_login_leaves_the_copy_owed() {
+    for script in [QUOTA, AUTH] {
+        let repo = Repo::new("own-limit", false);
+        let mut r = rig_in(repo.0.clone(), &states_for(&[Codex]), script);
+        reads(&mut r, &repo, Codex);
+        r.turn("go on", want(TaskType::Feature)).await;
+        assert_eq!(r.started().len(), 1, "not tried again as text");
+        assert_eq!(r.engine.sessions.own_chat_of(Codex).map(|c| c.thread.as_str()), Some("theirs"));
+        assert!(!r.engine.sessions.is_only_read());
+    }
+}
+
+#[tokio::test]
+async fn the_privacy_rules_go_by_what_the_chat_says() {
+    use crate::domain::privacy::{Policy, Source as From};
+    let went_on = format!("{TWO_TURNS}{ONE_MORE}");
+    for now in [TWO_TURNS, went_on.as_str()] {
+        let repo = Repo::new("own-private", false);
+        let mut r = rig_in(repo.0.clone(), &states_for(&[Claude, Codex]), OK);
+        let path = repo.0.join("rollout-1-theirs.jsonl");
+        let private = |text: &str| text.replace("their first request", "read secrets/key.txt");
+        std::fs::write(&path, private(TWO_TURNS)).unwrap();
+        let turns = session_import::load(Source::Codex, &path).unwrap();
+        r.engine.read_own_chat(OwnChat { provider: Codex, thread: "theirs".into(), path: path.clone(), turns: 2 }, turns, None, NOW);
+        std::fs::write(&path, private(now)).unwrap();
+        r.engine.guards.privacy = Policy::parse("block secrets/** from codex", From::User).0;
+        r.turn("go on", want(TaskType::Feature)).await;
+        assert!(r.started().iter().all(|s| s.provider == Claude) && copies(&r).is_empty(), "{:?}", r.started());
+        assert_eq!(r.started().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn what_was_typed_while_a_copy_failed_goes_with_the_next_try() {
+    let repo = Repo::new("own-typed", false);
+    let mut r = rig_in(repo.0.clone(), &states_for(&[Codex]), OK);
+    reads(&mut r, &repo, Codex);
+    let once = repo.0.join("takes-once");
+    std::fs::write(&once, "").unwrap();
+    r.script(Codex, format!("if [ -e {0} ]; then rm {0}; while read b; do case \"$b\" in MSG:*) break ;; esac; done; printf 'ECHO:%s\\nFAIL:segmentation fault\\n' \"${{b#MSG:}}\"; else {OK}; fi", once.display()).leak());
+    r.ui.typed = Some("and the docs");
+    r.turn("go on", want(TaskType::Feature)).await;
+    let tried = r.started();
+    assert_eq!(tried.len(), 2);
+    assert!(tried[1].prompt.contains("and the docs"), "{}", tried[1].prompt);
+}
+
+#[tokio::test]
 async fn a_message_that_was_stopped_leaves_the_copy_owed() {
     let repo = Repo::new("own-stopped", false);
     let mut r = rig_in(repo.0.clone(), &states_for(&[Codex]), OK);

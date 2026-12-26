@@ -8,7 +8,7 @@ use crate::repl::session_cmds::resolve;
 use crate::repl::session::Repl;
 use kael_session::infrastructure::session_file::{self, DbSessions};
 use crate::repl::library_command::SessionsCmd;
-use kael_session::infrastructure::session_import::Source;
+use kael_session::infrastructure::session_import::{Source, MAX_FOUND};
 use kael_session::application::session_library as sessionlib;
 use kael_session::application::session_library::marks::{self, Mark};
 use kael_session::application::session_library::query::Query;
@@ -33,6 +33,9 @@ pub struct LibraryState {
 
 impl Repl {
     pub(super) fn sessions(&mut self, cmd: SessionsCmd) {
+        if let SessionsCmd::OwnChats { source, pick } = cmd {
+            return self.list_own_chats(source, pick);
+        }
         let lk = Look::new(self.out_style());
         let Some(state) = self.engine.state_dir().map(Path::to_path_buf) else {
             return self.console.out(&format!("  {}", lk.faint("Saving sessions is switched off, so there is no library.")));
@@ -46,7 +49,7 @@ impl Repl {
             SessionsCmd::Mark { n, mark } => self.mark_session(&state, n, &mark),
             SessionsCmd::Export { n, file } => self.export_session(&state, n, file.as_deref()),
             SessionsCmd::ImportFile(file) => self.import_file(&state, &file),
-            SessionsCmd::OwnChats { source, pick } => self.list_own_chats(source, pick),
+            SessionsCmd::OwnChats { .. } => {}
             SessionsCmd::Disk => self.disk(&state),
             SessionsCmd::Clean { days } => {
                 let (n, bytes) = upkeep::clean(&DbSessions, &state, days, self.now());
@@ -140,7 +143,8 @@ impl Repl {
         }
         let Some(n) = pick else {
             let now = self.now();
-            let mut lines = vec![menu_top(&format!("{} chats", source.label()), &format!("{} in this folder", found.len()), width, &lk)];
+            let many = if found.len() == MAX_FOUND { "the newest " } else { "" };
+            let mut lines = vec![menu_top(&format!("{} chats", source.label()), &format!("{many}{} in this folder", found.len()), width, &lk)];
             for (i, chat) in found.iter().enumerate() {
                 lines.push(format!("{} {}", lk.faint(&format!("{:>3}.", i + 1)), lk.secondary(&crate::render::clean(&chat.title))));
                 lines.push(format!("     {}", lk.faint(&human_ago(now.saturating_sub(chat.modified_ms)))));

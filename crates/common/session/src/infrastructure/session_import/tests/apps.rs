@@ -92,6 +92,36 @@ fn a_claude_command_is_a_turn_only_when_the_model_answers_it() {
     assert_eq!(prompts(&turns_of(Source::ClaudeCode, "command", &text)), ["/review src", "<div> is not closed"]);
 }
 
+#[test]
+fn what_was_typed_while_claude_worked_is_a_message_too() {
+    let queued = |uuid: &str, parent: &str, prompt: &str, mode: &str| format!("{{\"type\":\"attachment\",\"uuid\":\"{uuid}\",\"parentUuid\":\"{parent}\",\"attachment\":{{\"type\":\"queued_command\",\"prompt\":{prompt},\"commandMode\":\"{mode}\"}}}}\n");
+    let text = [
+        claude_line("a", "", "user", &said("one")),
+        claude_line("b", "a", "assistant", &answered("m1", "first")),
+        queued("c", "b", "\"typed meanwhile\"", "prompt"),
+        claude_line("d", "c", "assistant", &answered("m2", "second")),
+        queued("e", "d", "\"a task ended\"", "task-notification"),
+        claude_line("f", "e", "assistant", &answered("m3", "noted")),
+        queued("g", "f", "[{\"type\":\"text\",\"text\":\"and with a picture\"}]", "prompt"),
+        claude_line("h", "g", "assistant", &answered("m4", "third")),
+    ]
+    .concat();
+    let turns = turns_of(Source::ClaudeCode, "queued", &text);
+    assert_eq!(prompts(&turns), ["one", "typed meanwhile", "and with a picture"]);
+    assert_eq!(turns[1].reply, "second\n\nnoted");
+}
+
+#[test]
+fn only_what_the_apps_add_themselves_is_left_out() {
+    let text = |first: &str| [claude_line("a", "", "user", &said(first)), claude_line("b", "a", "user", &said("next"))].concat();
+    for typed in ["<my-button> does not render", "Caveat: this is old code", "<T> is unused"] {
+        assert_eq!(prompts(&turns_of(Source::ClaudeCode, "typed", &text(typed))), [typed, "next"]);
+    }
+    for added in ["<system-reminder>x</system-reminder>", "<bash-stdout>x</bash-stdout>", "<local-command-stdout>x", "[Request interrupted by user]"] {
+        assert_eq!(prompts(&turns_of(Source::ClaudeCode, "added", &text(added))), ["next"], "{added}");
+    }
+}
+
 fn codex_user(kind: &str, text: &str) -> String {
     format!("{{\"type\":\"response_item\",\"payload\":{{\"type\":\"message\",\"role\":\"user\",\"content\":[{{\"type\":\"input_text\",\"text\":\"{text}\"}}],\"internal_chat_message_metadata_passthrough\":{{\"content_item_kinds\":[\"{kind}\"]}}}}}}\n")
 }
@@ -129,6 +159,12 @@ fn a_codex_copy_reads_with_the_part_of_the_original_it_was_made_of() {
     let copy = day.join("rollout-2-copy.jsonl");
     write(&copy, &format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"copy\",\"history_base\":{{\"thread_id\":\"orig\",\"end_byte_offset\":{}}}}}}}\n{}{}", before.len(), codex_user("user.text", "two"), codex_answer("2")));
     assert_eq!(prompts(&load(Source::Codex, &copy).unwrap()), ["one", "two"]);
+    let archive = day.ancestors().nth(4).unwrap().join("archived_sessions");
+    std::fs::create_dir_all(&archive).unwrap();
+    std::fs::rename(day.join("rollout-1-orig.jsonl"), archive.join("rollout-1-orig.jsonl")).unwrap();
+    assert_eq!(prompts(&load(Source::Codex, &copy).unwrap()), ["one", "two"], "the original was archived");
+    std::fs::remove_dir_all(archive).unwrap();
+    assert!(load(Source::Codex, &copy).unwrap_err().contains("its beginning"), "a part of a chat is not shown as all of it");
 }
 
 fn grok_update(kind: &str, rest: &str) -> String {
@@ -155,6 +191,28 @@ fn grok_pieces_join_into_messages_and_going_back_drops_turns() {
     assert_eq!((turns[0].reply.as_str(), turns[1].reply.as_str()), ("first", "third"));
     assert_eq!(turns[1].tools, ["Edit a.rs"]);
     assert_eq!(turns[1].model, "grok-x");
+}
+
+fn grok_asks(number: usize, prompt: &str) -> String {
+    grok_says("user_message_chunk", prompt).replace("\"modelId\"", &format!("\"promptIndex\":{number},\"modelId\""))
+}
+
+#[test]
+fn grok_messages_that_got_no_answer_stay_apart() {
+    let chat = temp("grok-unanswered");
+    write(&chat.join("updates.jsonl"), &[grok_asks(0, "one, "), grok_asks(0, "in two pieces"), grok_asks(1, "two"), grok_says("agent_message_chunk", "ok")].concat());
+    assert_eq!(prompts(&load(Source::Grok, &chat).unwrap()), ["one, in two pieces", "two"]);
+}
+
+#[test]
+fn a_preview_leaves_out_what_was_gone_back_from() {
+    let chat = temp("grok-preview");
+    let turn = |n: usize| grok_asks(n, &format!("p{n} {}", "x".repeat(40_000))) + &grok_says("agent_message_chunk", "ok");
+    let back = grok_update("rewind_marker", ",\"target_prompt_index\":50");
+    write(&chat.join("updates.jsonl"), &[(0..60).map(turn).collect::<String>(), back, turn(50)].concat());
+    let last = last_turns(Source::Grok, &chat);
+    let first_words: Vec<&str> = last.iter().rev().take(3).map(|t| t.prompt.split(' ').next().unwrap()).collect();
+    assert_eq!(first_words, ["p50", "p49", "p48"]);
 }
 
 #[test]

@@ -277,15 +277,13 @@ pub fn run(entries: Vec<SessionEntry>, now_ms: u64, style: Style, rows: Option<u
 }
 
 /// The list as plain lines, numbered, for a terminal that cannot take keys: `/resume 2`
-/// then picks one. A faint number, the title, and its faint facts flush right.
-pub fn numbered(entries: &[SessionEntry], now_ms: u64, width: usize, style: Style) -> Vec<String> {
+/// then picks one, by its number in the whole list. A faint number, the title, and its faint facts flush right.
+pub fn numbered<'a>(entries: impl Iterator<Item = (usize, &'a SessionEntry)>, now_ms: u64, width: usize, style: Style) -> Vec<String> {
     let lk = Look::new(style);
     entries
-        .iter()
-        .enumerate()
         .map(|(n, e)| {
             let facts = format!("{} · {}", size_or_app(e), human_ago(now_ms.saturating_sub(e.info.last_used_ms)));
-            let head = format!("{:>3}  ", n + 1);
+            let head = format!("{n:>3}  ");
             let body = width.saturating_sub(display_width(&head));
             let room = body.saturating_sub(display_width(&facts) + 2);
             let (title, facts) = if room < 12 { (truncate_to_width(&clean(&e.title), body), String::new()) } else { (truncate_to_width(&clean(&e.title), room), facts) };
@@ -386,7 +384,7 @@ mod tests {
     fn a_chat_from_an_app_names_the_app_and_is_found_by_it() {
         let e = SessionEntry { app: Some(ProviderId::Gemini), ..entry("fix the parser", 0, 5) };
         assert!(matches(&e, "antigravity parser") && !matches(&entry("fix the parser", 4, 5), "from antigravity"));
-        let rows = numbered(&[e.clone(), entry("add tests", 4, 5)], NOW, 80, Style::off());
+        let rows = numbered((1..).zip(&[e.clone(), entry("add tests", 4, 5)]), NOW, 80, Style::off());
         assert!(rows[0].contains("from Antigravity · ") && !rows[0].contains("turn"), "{rows:#?}");
         assert!(rows[1].contains("4 turns · "), "{rows:#?}");
     }
@@ -469,7 +467,7 @@ mod tests {
 
     #[test]
     fn the_plain_list_is_numbered() {
-        let lines = numbered(&three(), NOW, 60, Style::off());
+        let lines = numbered((1..).zip(&three()), NOW, 60, Style::off());
         assert!(lines[0].starts_with("  1  fix the parser ") && lines[0].ends_with(" 4 turns · 5m ago"), "{lines:?}");
         assert!(lines[2].starts_with("  3  rename the crate ") && lines[2].ends_with(" 9 turns · 2d ago"), "{lines:?}");
         assert!(lines.iter().all(|l| display_width(l) == 60), "{lines:?}");

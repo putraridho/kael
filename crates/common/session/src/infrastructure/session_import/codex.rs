@@ -174,13 +174,15 @@ impl CodexPayload {
 /// Copies of copies that are followed; more would be a loop.
 const MOST_COPIES: usize = 16;
 
-/// The turns of a rollout, after those of the thread it is a copy of.
+/// The turns of a rollout, after those of the thread it is a copy of; an error when that one is
+/// gone, since Codex can't go on with the copy then either.
 pub(super) fn codex_turns(path: &Path, part: Part) -> std::io::Result<Vec<TurnRecord>> {
     let mut files = vec![(path.to_path_buf(), part)];
     if part == Part::Whole {
         let mut base = Meta::read(path).and_then(|m| m.history_base);
-        while let Some(from) = base.take().filter(|_| files.len() < MOST_COPIES) {
-            let Some(original) = rollout_of(path, &from.thread_id) else { break };
+        while let Some(from) = base.take() {
+            let original = rollout_of(path, &from.thread_id).filter(|_| files.len() < MOST_COPIES);
+            let original = original.ok_or_else(|| std::io::Error::other("the chat it is a copy of is gone, and its beginning with it"))?;
             base = Meta::read(&original).and_then(|m| m.history_base);
             files.push((original, Part::Start(from.end_byte_offset)));
         }
@@ -215,11 +217,11 @@ fn add(turns: &mut TurnBuilder, model: &mut String, payload: &CodexPayload) {
     }
 }
 
-/// The rollout of thread `id`, beside `path` in the same `sessions` folder.
+/// The rollout of thread `id` in the same home as `path`, also when it was archived.
 fn rollout_of(path: &Path, id: &str) -> Option<PathBuf> {
-    let sessions = path.ancestors().find(|a| a.file_name().is_some_and(|n| n == "sessions"))?;
+    let home = path.ancestors().find(|a| a.file_name().is_some_and(|n| n == "sessions"))?.parent()?;
     let end = format!("-{id}.jsonl");
-    codex_rollouts(sessions).into_iter().find(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(&end)))
+    ["sessions", "archived_sessions"].iter().flat_map(|folder| codex_rollouts(&home.join(folder))).find(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(&end)))
 }
 
 /// The names given in Codex, by thread: the last one of each counts.

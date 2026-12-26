@@ -90,7 +90,7 @@ pub(super) fn start(idle: &mut Option<(Repl, Stops)>, beside: &mut Beside, line:
     if may_start_a_turn(&cmd) {
         app.conversation = Some(repl.engine.start_conversation());
     }
-    if matches!(cmd, commands::Command::New | commands::Command::Clear | commands::Command::Resume(Some(_)) | commands::Command::Fork(Some(_))) {
+    if commands::while_working::opens_a_conversation(&cmd) {
         beside.leave_conversation();
     }
     if matches!(cmd, commands::Command::Rename(Some(_))) {
