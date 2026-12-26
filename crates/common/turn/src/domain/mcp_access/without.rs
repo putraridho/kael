@@ -5,8 +5,6 @@ use super::{BEFORE, BETWEEN};
 const AND: [&str; 5] = ["or", "nor", "and", "atau", "dan"];
 /// What asks for the reason that something isn't used, and so wants it: "why don't you use linear".
 const WHY: [&str; 7] = ["why", "reason", "come", "kenapa", "mengapa", "knp", "kok"];
-/// What follows a name that is to be used, only not always: "never use linear without asking".
-const WITH_A_CONDITION: [&str; 4] = ["only", "without", "unless", "until"];
 /// How many words before a name can be about it.
 const REACH: usize = 24;
 
@@ -18,7 +16,21 @@ pub(super) fn is_ruled_out(words: &[String], at: usize) -> bool {
     let after: Vec<&str> = words[at + 1..].iter().map(String::as_str).take(REACH).take_while(|word| !word.is_empty()).collect();
     let (before, is_far) = before_the_list(near[start..].iter().map(String::as_str).collect(), &after);
     let start = before.iter().rposition(|word| *word == ",").map_or(0, |comma| comma + 1);
-    !after.first().is_some_and(|next| WITH_A_CONDITION.contains(next)) && is_said_to_go(&before[start..], is_far, stands_alone(&after))
+    !has_a_condition(&after) && is_said_to_go(&before[start..], is_far, stands_alone(&after))
+}
+
+/// Whether `after`, the words that follow a name, say that it is to be used, only not always: "never use linear without asking".
+fn has_a_condition(after: &[&str]) -> bool {
+    match after {
+        ["until", "further", "notice", ..] => false,
+        ["only" | "without" | "unless" | "until" | "before" | "except", ..] | [",", "unless" | "except", ..] | ["more", "than", ..] => true,
+        _ => false,
+    }
+}
+
+/// Whether what `before` a "not" says makes it a case and no order: "if you don't use linear".
+fn is_a_case(before: &[&str]) -> bool {
+    matches!(before, [.., "if" | "when"] | [.., "if" | "when", "i" | "you" | "we" | "they" | "it"])
 }
 
 /// `before` without the other parts of the list that the server stands in, and whether that went over a
@@ -78,7 +90,7 @@ fn is_said_to_go(before: &[&str], is_far: bool, is_alone: bool) -> bool {
     let is_direct = less.is_empty();
     let needs = less.first() == Some(&"need");
     let is_using = is_direct && USING.contains(&verb);
-    let asks_why = |not: usize| said[..end - not].iter().rev().take(3).any(|word| WHY.contains(word));
+    let asks_why = |not: usize| said[..end - not].iter().rev().take(3).any(|word| WHY.contains(word)) || is_a_case(&said[..end - not]);
     let is_order = |not: usize| !(asks_why(not) || is_far && is_direct && verb.is_empty());
     let is_wanted = |not: usize| said[..end - not].iter().any(|word| WHY.contains(word) || ["t", "not", "never", "dont", "cannot", "jangan", "nothing"].contains(word));
     let looks = LOOKING.contains(&verb) || less.contains(&"go");
@@ -92,7 +104,8 @@ fn is_said_to_go(before: &[&str], is_far: bool, is_alone: bool) -> bool {
         [.., "don", "t", "have"] | [.., "do", "not", "have"] => *less == ["to"] && is_order(3),
         [.., "won", "t"] => needs,
         [.., "do", "not"] => is_order(2),
-        [.., "you" | "re", "not"] | [.., "or", "not"] | [.., "you", "never"] => false,
+        [.., "i", "told" | "asked", "you", "not"] => *less == ["to"] && !verb.is_empty() && is_order(4),
+        [.., "you" | "re" | "s" | "m", "not"] | [.., "you" | "they", "are", "not"] | [.., "or", "not"] | [.., "you", "never"] => false,
         [.., "not"] => (is_direct && (is_using || verb.is_empty()) || *less == ["to"] && !verb.is_empty()) && is_order(1),
         [.., "no", "longer"] => is_direct && !verb.is_empty() && !asks_why(2),
         [.., "you", "cannot"] => is_direct && is_order(1),
@@ -101,7 +114,7 @@ fn is_said_to_go(before: &[&str], is_far: bool, is_alone: bool) -> bool {
         [.., "without" | "avoid" | "skip" | "except" | "neither" | "tanpa" | "hindari" | "kecuali" | "daripada" | "ketimbang"] => !is_wanted(1),
         [.., "stop" | "quit" | "berhenti"] => is_using && !is_wanted(1),
         [.., "stay", "away", "from"] => is_direct && !is_wanted(3),
-        ["forget"] => is_direct && is_alone,
+        ["forget"] | [.., "please", "forget"] => is_direct && is_alone,
         [.., "ignore" | "disable" | "leave" | "abaikan" | "matikan"] => is_direct && is_alone && !is_wanted(1),
         [.., "no"] => needs || (is_direct && verb.is_empty() && is_alone && !asks_why(1) && !said.iter().any(|word| ["there", "have", "see"].contains(word))),
         [.., no, "usah" | "perlu" | "butuh"] => NO.contains(&no) && !asks_why(2),

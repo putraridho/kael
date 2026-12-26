@@ -241,6 +241,10 @@ mod tests {
             "how come you don't use linear?", "why do you never use linear?", "why are you not using linear?", "is there a reason you don't use linear?", "any reason not to use linear?", "don't you want to use linear?", "don't you use linear?", "are you not using linear?", "you're not using linear", "you never use linear",
             "kok gak pakai linear?", "kok kamu nggak pake linear?", "kamu gak pakai linear ya?", "decide whether or not to use linear", "you don't have linear yet", "you don't have the linear mcp yet", "there is no linear mcp here, set it up", "why is there no linear?", "don't forget linear", "you forget linear",
             "never use linear without asking me", "don't use linear until I say so", "don't use linear only, use github too", "jangan pernah lupa pakai linear",
+            "you are not using linear", "I'm not using linear, can you?", "they are not using linear, but you should", "he's not using linear, but I want you to use it",
+            "if you can't use linear, tell me", "if you don't use linear you won't find it", "what happens when you don't use linear?", "say so when not using linear",
+            "don't use linear before you have asked me", "don't use linear more than once", "never use linear, except for reading tickets", "don't use linear, unless you have to",
+            "please don't forget linear", "please forget linear tickets of last year", "forget linear regression, use a tree", "who told you not to use linear?", "any reason that you don't use linear?",
         ];
         let missed: Vec<&str> = with.into_iter().filter(|prompt| !named(prompt)).collect();
         assert!(missed.is_empty(), "{missed:#?}");
@@ -250,6 +254,7 @@ mod tests {
         let without = [
             "jangan pernah pakai linear", "try not to use linear", "make sure not to use linear", "I would prefer not to use linear", "you don't have to use linear", "you do not have to use linear", "we no longer use linear", "without calling the linear mcp", "stop calling linear", "stop asking linear", "gak butuh linear", "forget linear", "stay away from linear",
             "I don't want you to open linear", "I don't want to use linear", "find out why it fails and which part does, but don't use linear", "there's no need for linear",
+            "don't use linear until further notice", "please forget linear", "I told you not to use linear", "I asked you not to use linear", "if possible don't use linear", "when you fix this, don't use linear", "let's not use linear, it's slow",
         ];
         let missed: Vec<&str> = without.into_iter().filter(|prompt| named(prompt)).collect();
         assert!(missed.is_empty(), "{missed:#?}");
