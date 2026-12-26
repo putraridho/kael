@@ -238,7 +238,24 @@ Orchestration lets a **planner** split large multi-part requests across parallel
 
 `kael party [--mode <mode>] [dir]` joins the project's party task. The background daemon (the one that keeps workers running) runs its turns, and every terminal that joins the same project sees them live, piece by piece, in the same order. A terminal only shows the task: type a message to send it, `/stop` to stop the turn, `/quit` to leave. Closing a terminal stops nothing, and a terminal that joins later first gets what it missed. Messages from several terminals run one turn at a time, in the order they arrived.
 
-For now there is one task per project, it lives while the daemon does, and a tool call that needs your approval is refused, so use `--mode plan` or `--mode auto`. The daemon stays up while a turn runs, also with no terminal open.
+`Ctrl-B` (or `/board` when piped) shows the board: every task, grouped into Important, Suggested and Resolved. `Enter` opens a task, `n` starts one, `r` resolves or reopens it. Questions and tool approvals show in every terminal on the task, and any of them can answer. The daemon keeps a task's workers running with every terminal closed and tells you (desktop notification, or `ntfy` with `KAEL_NTFY_URL`) when a task needs you.
+
+### Scheduled suggestions
+
+`~/.config/kael/party-schedules.json` (or `$KAEL_CONFIG_DIR/party-schedules.json`) lists tasks the board suggests on a schedule:
+
+```json
+[
+  { "id": "deps", "dir": "/home/me/app", "every": "0 9 * * 1", "prompt": "Update the dependencies and run the tests.", "title": "Weekly dependencies" }
+]
+```
+
+`every` is an interval (`30m`, `2h`, `1d`) or a five-field cron line in UTC, as for `kael -p --every`. When one is due, the board shows a Suggested row. Nothing runs yet: select it to read the whole text, press `a` to accept (its text becomes the task's first message, in the board terminal's mode) or `x` to dismiss. Piped, use `/accept <number>` and `/dismiss <number>`.
+
+- One suggestion per schedule waits at a time. A dismissed one never comes back; the next due time may.
+- A new schedule starts from now: it never suggests times that are already past.
+- While the file has a schedule, the daemon stays up. If it was not running (the computer was off), the next start suggests a missed schedule once, not once per missed time.
+- An entry that does not parse, or whose folder is gone, is skipped.
 
 ## Usage, audit log, and calibration
 

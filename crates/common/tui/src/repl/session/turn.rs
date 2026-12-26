@@ -4,7 +4,7 @@
 use crate::render::Notice;
 use kael_orchestration::application::ports::GrillDesk;
 use kael_orchestration::domain::grilling::GrillMode;
-use kael_orchestration::domain::open_tasks::{Collects, OpenTasks, OpenWork};
+use kael_orchestration::domain::open_tasks::{Collects, OpenTasks, OpenWork, COLLECT_PROMPT, CUT_OFF};
 use kael_turn::application::engine::OpenWorkReader;
 use kael_orchestration::domain::worker_part::WorkerState;
 use kael_orchestration::infrastructure::grill_desk_file::DeskFiles;
@@ -310,12 +310,6 @@ impl Repl {
     }
 }
 
-/// What a planner that is called back is asked.
-const COLLECT_PROMPT: &str = "[workers] Every task you handed to workers has ended. Call `wait` to collect the results: work whose tests passed \
-is merged into the working tree then. Review what needs your review, then finish what is left of the request those tasks were for, with more \
-workers if it needs them. The user may have sent other messages since you started them, and files may have changed. End with a short report of what \
-was done.";
-
 /// The pieces that workers of `conversation` still have, or have done and that are not collected
 /// yet; `None` when there are none.
 fn open_work(conversation: &str, dir: &std::path::Path, calls_back: bool) -> Option<OpenWork> {
@@ -345,10 +339,6 @@ fn open_work(conversation: &str, dir: &std::path::Path, calls_back: bool) -> Opt
 fn the_collecting_prompt_is_known_as_kaels_own() {
     assert!(COLLECT_PROMPT.starts_with(kael_session::domain::turn_record::CALL_BACK_MARK));
 }
-
-/// What it is told besides when the turn that did this before was cut short.
-const CUT_OFF: &str = " An earlier turn that did this was cut short, so some of their work may be merged already: look at the working tree \
-before you merge or change anything.";
 
 /// A turn at least this long rings the bell when it ends, so the person can look away. One that
 /// collected workers' results always does: the job took the workers' time too.
