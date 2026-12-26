@@ -137,6 +137,20 @@ fn curated(from: &Sources, folder: PathBuf) -> Option<Known> {
     Some(Known { name: name.into(), origin: Origin::OnlyIn(Provider::Codex), copy: Some(folder), list: Some((CODEXS, list)) })
 }
 
+/// The person's own list in their home folder, which Codex has without a word in its settings.
+/// FOUND with codex 0.180.0 (2026-12-26, `codex plugin list`).
+fn personal(from: &Sources) -> Option<Known> {
+    let home = from.home.as_ref().filter(|_| from.codex.is_some())?;
+    let list = home.join(CODEXS);
+    let name = settings(&list, true).ok().flatten().and_then(|list| list["name"].as_str().map(str::to_string));
+    list.is_file().then(|| Known { name: name.unwrap_or_else(|| format!("~/{CODEXS}")), origin: Origin::Folder(home.clone()), copy: Some(home.clone()), list: None })
+}
+
+/// Those that Claude Code and Codex know.
+fn of_both(from: &Sources) -> impl Iterator<Item = Known> + '_ {
+    [Provider::Claude, Provider::Codex].into_iter().flat_map(|provider| known(from, provider)).chain(personal(from))
+}
+
 /// How `provider` has the marketplace called `name`.
 pub(super) fn known_as(from: &Sources, provider: Provider, name: &str) -> Option<Origin> {
     known(from, provider).into_iter().find(|known| known.name == name).map(|known| known.origin)
@@ -148,7 +162,7 @@ pub(super) fn known_as(from: &Sources, provider: Provider, name: &str) -> Option
 pub fn all(from: &Sources, stop: &Stop) -> Marketplaces {
     let mut all = vec![Known { name: "claude-plugins-official".into(), origin: Origin::Repo(Repo::on_github(OFFICIAL)), copy: None, list: None }];
     let is_kaels = |known: &Known| matches!(&known.origin, Origin::Folder(folder) if from.kael.as_ref().is_some_and(|user| kaels::folder(user) == *folder));
-    for known in [Provider::Claude, Provider::Codex].into_iter().flat_map(|provider| known(from, provider)).filter(|known| !is_kaels(known)) {
+    for known in of_both(from).filter(|known| !is_kaels(known)) {
         match all.iter_mut().find(|other| other.name == known.name && other.origin.is(&known.origin)) {
             Some(other) => other.copy = other.copy.take().or(known.copy),
             None => all.push(known),
@@ -192,7 +206,7 @@ pub(super) fn without_openais(from: &Sources) -> Option<&'static str> {
 /// The marketplace that an AI knows by this name, `first` before the others, and why it is only as it
 /// was before, if it is.
 pub(super) fn called(from: &Sources, name: &str, first: Option<Provider>, stop: &Stop) -> Result<(Marketplace, Option<String>), String> {
-    let known = first.into_iter().chain([Provider::Claude, Provider::Codex]).flat_map(|provider| known(from, provider)).find(|known| known.name == name);
+    let known = first.into_iter().flat_map(|provider| known(from, provider)).chain(of_both(from)).find(|known| known.name == name);
     now_or_before(&known.ok_or_else(|| format!("no AI knows the marketplace {name}"))?, stop)
 }
 

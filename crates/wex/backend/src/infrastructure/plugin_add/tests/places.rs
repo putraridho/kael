@@ -170,6 +170,22 @@ fn downloads_with_a_key_in_its_home() {
     assert!(!all.join("old").exists() && all.join("new").exists(), "what a crash left goes");
 }
 
+/// The list in the home folder, which Codex has without a word in its settings.
+#[test]
+fn the_persons_own_marketplace_of_codex_is_found_too() {
+    let root = Dir::new();
+    let at = |path: &str| root.path().join(path);
+    let sources = Sources { codex: Some(at(".codex")), home: Some(root.path().into()), ..Sources::default() };
+    let own = |sources: &Sources| marketplaces::called(sources, "mine", None, &Stop::default()).map(|(own, _)| own);
+    assert!(own(&sources).is_err());
+    write(&at(".agents/plugins/marketplace.json"), r#"{"name":"mine","plugins":[{"name":"demo","source":{"source":"local","path":"./tools/demo"}}]}"#);
+    write(&at("tools/demo/.codex-plugin/plugin.json"), r#"{"name":"demo"}"#);
+    let mine = own(&sources).unwrap();
+    assert_eq!((mine.origin.clone(), &mine.offers[0].takers[..]), (Origin::Folder(root.path().into()), &[Provider::Codex][..]));
+    assert!(read_offer(&mine.offers[0], &[], &Stop::default()).unwrap().takers().eq([Provider::Codex]));
+    assert!(own(&Sources { codex: None, ..sources }).is_err(), "there is no Codex");
+}
+
 #[test]
 fn a_github_name_that_ends_in_git_is_that_repository() {
     for text in ["o/r.git", "o/r.git#side"] {
