@@ -10,7 +10,7 @@ use kael_backend::infrastructure::mcp_list::{Place, Provider};
 use kael_backend::infrastructure::plugin_add::{self, folder_there, is_a_place, is_another_link, Found, Offer, Stop, ToAdd, ADDS_TO, WHICH_LINKS};
 use kael_backend::infrastructure::plugin_list::{Held, Listed, State};
 
-use super::plugin_host::{its_rows, waits_for, Plugins};
+use super::plugin_host::{its_rows, waits_for, Plugins, COMMENTS_GONE};
 use crate::render::look::Look;
 use crate::render::truncate_to_width;
 use crate::views::mcp_picker::in_a_row;
@@ -249,7 +249,7 @@ impl Plugins {
                 }
                 let before = self.groks_comments();
                 let came = self.turn_in(plugin, &wanted, stop);
-                let lost = if !on && self.groks_comments() < before { " Grok wrote its config.toml anew for that, and the comments in it are gone." } else { "" };
+                let lost = if !on && self.groks_comments() < before { COMMENTS_GONE } else { "" };
                 let now = its_rows(&came.shelf, plugin).into_iter().find_map(|row| row.by(Provider::Grok));
                 is_along = now.is_some_and(|held| plugin_add::is_on(held) == on);
                 came.line.map(|said| said + lost).map_err(|why| why + lost)?
@@ -339,8 +339,9 @@ impl Plugins {
             () => lk.decide(&format!("{missing}No AI that you have can take it.")),
         };
         let page = offer_text(shelf, &plugin, if line.only.is_empty() { &shelf.providers } else { &line.only }, width, lk);
-        let not_there = if to.is_empty() { Vec::new() } else { wrapped(missing.trim_end(), width, |l| lk.decide(l)) };
-        let page = std::iter::once(page).chain(not_there.into_iter().filter(|row| !row.is_empty())).collect::<Vec<_>>().join("\n");
+        let not_there = if to.is_empty() || shelf.is_in_shell { Vec::new() } else { wrapped(missing.trim_end(), width, |l| lk.decide(l)) };
+        let groks = if shelf.loses_groks_comments(&to) { wrapped(GROKS_COMMENTS, width, |l| lk.secondary(l)) } else { Vec::new() };
+        let page = std::iter::once(page).chain(not_there.into_iter().filter(|row| !row.is_empty())).chain(groks).collect::<Vec<_>>().join("\n");
         Ok(Typed::ToRead { page, end, mark: (!to.is_empty()).then_some(mark), to })
     }
 
@@ -640,6 +641,16 @@ mod tests {
         let (page, _, to) = add(&[Provider::Claude], &[], &both);
         assert!(to == [Provider::Claude] && page.ends_with("codex isn't installed here."), "{page}");
         assert!(!add(&both, &[], &[]).0.contains("installed here"));
+        let page = |is_in_shell: bool, only: &[Provider]| {
+            let shelf = Shelf { providers: vec![Provider::Claude, Provider::Grok], grok_has_comments: true, is_in_shell, ..Shelf::default() };
+            match host.typed_add(&shelf, &line("./shop", "docs", only), &BTreeSet::new(), &Stop::default(), (200, &Look::new(crate::render::style::Style::off()))).unwrap() {
+                Typed::ToRead { page, .. } => page,
+                done => panic!("{done:?}"),
+            }
+        };
+        assert!(!page(true, &both).contains("installed here"), "in a shell the answer says it right after");
+        assert!(page(false, &[Provider::Grok]).ends_with(GROKS_COMMENTS));
+        assert!(!page(false, &[]).contains(GROKS_COMMENTS), "Grok uses Claude Code's");
     }
 
     #[test]

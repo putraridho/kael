@@ -5,7 +5,7 @@ use std::path::Path;
 use kael_approval::domain::visible_text::visible;
 use kael_backend::infrastructure::mcp_list::{Place, Provider};
 use kael_backend::infrastructure::plugin_add::{can_be_another, keeps, KAELS};
-use kael_backend::infrastructure::plugin_list::{Listed, State};
+use kael_backend::infrastructure::plugin_list::{Held, Listed, State, Why};
 
 use super::adding::in_words;
 use super::draw::{title, unread, Keys, Told};
@@ -28,7 +28,8 @@ pub(super) struct Deleting {
 fn its_files(shelf: &Shelf, plugin: &Listed, from: &[Provider]) -> String {
     let goes = || plugin.held.iter().filter(|held| from.contains(&held.provider));
     let own: Option<String> = goes().find_map(|held| Some(visible(&held.own_folder()?.display().to_string())));
-    let yes = if goes().any(|held| held.given.is_some()) { ", and your yes to what it runs" } else { "" };
+    let had_one = |held: &Held| held.waits.as_ref().is_some_and(|waits| matches!(waits.why, Why::Changed | Why::Python));
+    let yes = if goes().any(|held| held.given.is_some() || had_one(held)) { ", and your yes to what it runs" } else { "" };
     match own {
         Some(folder) if goes().all(|held| held.own_folder().is_some()) => format!("The plugin goes{yes}, but not its files: {folder} is a folder of yours, and stays."),
         Some(folder) => format!("Its files go{yes}. {folder} is a folder of yours, and stays."),

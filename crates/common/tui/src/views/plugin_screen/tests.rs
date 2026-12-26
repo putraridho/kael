@@ -1407,6 +1407,18 @@ fn a_long_failure_makes_room_for_the_text_once_a_key_scrolls() {
 }
 
 #[test]
+fn adding_to_grok_alone_says_that_the_comments_in_its_settings_go() {
+    let shop = shop();
+    let page = |providers: &[Provider], grok_has_comments: bool| {
+        let (mut screen, _) = page_to_add(&shop, "docs", providers, &[]);
+        screen.shelf.grok_has_comments = grok_has_comments;
+        [28, 14].map(|height| shown(&screen, 100, height).contains(GROKS_COMMENTS))
+    };
+    assert_eq!(page(&[Provider::Grok], true), [true; 2]);
+    assert_eq!((page(&[Provider::Grok], false), page(&[Provider::Claude, Provider::Grok], true)), ([false; 2], [false; 2]), "Grok uses Claude Code's");
+}
+
+#[test]
 fn a_page_names_what_can_be_typed_in_a_shell() {
     let shop = shop();
     let place = shop.path().join("market").display().to_string();
@@ -1644,6 +1656,9 @@ fn the_page_that_deletes_names_a_yes_only_where_there_is_one_and_a_folder_that_s
     let yes = || asks(1).held[0].waits.clone().unwrap().yes;
     assert!(of(vec![copy(Provider::Claude, "demo@shop", "x")]).starts_with("Its files go. "));
     assert!(of(vec![Held { given: yes(), ..copy(Provider::Claude, "demo@shop", "x") }]).starts_with("Its files go, and your yes to what it runs. "));
+    let waits = |why| Held { waits: Some(Waits { why, yes: None }), ..copy(Provider::Claude, "demo@shop", "x") };
+    assert!([Why::Changed, Why::Python].into_iter().all(|why| of(vec![waits(why)]).starts_with("Its files go, and your yes to what it runs. ")), "the one to what it was before");
+    assert!(of(vec![waits(Why::Unasked)]).starts_with("Its files go. "));
     assert!(of(vec![in_folder("/mine/demo")]).starts_with("The plugin goes, but not its files: /mine/demo is a folder of yours, and stays. "));
     assert!(of(vec![in_folder("/mine/demo"), copy(Provider::Codex, "demo@shop", "x")]).starts_with("Its files go. /mine/demo is a folder of yours, and stays. "));
     assert!(of(vec![in_folder("/home/.claude/plugins/cache/shop/demo/1")]).starts_with("Its files go. "), "that is a copy");

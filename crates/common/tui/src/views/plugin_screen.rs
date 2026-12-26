@@ -71,6 +71,8 @@ pub struct Shelf {
     pub unreadable: Vec<Provider>,
     /// Where those that the person added in Kael came from, by their names.
     pub places: BTreeMap<String, String>,
+    /// Grok's settings have comments, which its own commands take out.
+    pub grok_has_comments: bool,
     /// It is shown by `kael plugins`, where a command is typed otherwise.
     pub is_in_shell: bool,
 }
@@ -110,6 +112,12 @@ impl Shelf {
         }
         plugins.retain(|plugin| !plugin.held.is_empty() || plugin.pack.is_some());
         Self { plugins, providers, notes, ..Self::default() }
+    }
+
+    /// Whether adding a plugin `to` these AIs takes the comments out of Grok's settings. Beside Claude Code, Grok
+    /// gets a copy of its own only where its settings keep it from Claude Code's.
+    pub fn loses_groks_comments(&self, to: &[Provider]) -> bool {
+        self.grok_has_comments && to.contains(&Provider::Grok) && !to.contains(&Provider::Claude)
     }
 
     /// The notes on what the list couldn't read: an AI can have a plugin there that doesn't show.

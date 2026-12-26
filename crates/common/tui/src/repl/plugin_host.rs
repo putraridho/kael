@@ -17,6 +17,9 @@ use super::mcp_host::installed;
 use crate::views::mcp_picker::in_a_row;
 use crate::views::plugin_screen::{Answer, Job, PluginHost, Said, Shelf, UNTOLD};
 
+/// What is said once a command of Grok's took the comments out of its settings.
+pub(super) const COMMENTS_GONE: &str = " Grok wrote its config.toml anew for that, and the comments in it are gone.";
+
 #[derive(Clone)]
 pub(super) struct Plugins {
     pub dir: PathBuf,
@@ -39,7 +42,7 @@ impl Plugins {
         let shadowed = ["plugin", "plugins"].into_iter().filter_map(|name| lib.problem_of(name)).map(str::to_string);
         let notes = read.unread.iter().map(|why| format!("{why}{UNTOLD}")).chain(read.left_out).chain(shadowed).collect();
         let places = sources.kael.as_deref().map(plugin_add::places).unwrap_or_default();
-        Shelf { places, unreadable: plugin_add::unreadable(&sources), ..Shelf::new(read.plugins, notes, installed) }
+        Shelf { places, unreadable: plugin_add::unreadable(&sources), grok_has_comments: self.groks_comments() > 0, ..Shelf::new(read.plugins, notes, installed) }
     }
 
     /// Keep the person's answer to `plugin` as it was shown, and say what came of it.
@@ -84,16 +87,19 @@ impl Plugins {
         plugin_hold::take_back_yes(&self.dir, plugin).map(|waits| format!("You took back your yes to {name}.{}{codexs}", now(waits))).map_err(|why| format!("Your yes to {name} is still there: {why}."))
     }
 
-    /// Add `plugin` with the person's yes to it.
+    /// Add `plugin` with the person's yes to it. Its page says before when Grok's comments go, but for where Grok
+    /// can have Claude Code's.
     pub fn put(&self, plugin: &ToAdd, to: &[Provider], stop: &Stop) -> Said {
         let before = plugin_list::read(&self.sources()).plugins;
+        let comments = self.groks_comments();
         let done = plugin_add::add(&self.sources(), plugin, to, stop);
         let shelf = self.shelf();
+        let lost = if to.contains(&Provider::Claude) && self.groks_comments() < comments { COMMENTS_GONE } else { "" };
         let is_added = |held: &&Held| held.id == plugin.offer.id() && done.iter().any(|(provider, done)| *provider == held.provider && done.is_ok());
         let here: String = shelf.plugins.iter().flat_map(|listed| &listed.held).filter(is_added).filter_map(goes_on_here).map(|said| format!(" {said}")).collect();
         let line = told(&done, "Added", "to", &plugin.offer.name, &format!("It works from your next message.{here}"));
         let line = with_those_along(line, &before, &shelf.plugins, &plugin.offer.name);
-        Said { shelf, line }
+        Said { shelf, line: line.map(|said| said + lost).map_err(|why| why + lost) }
     }
 
     pub fn delete_from(&self, plugin: &Listed, from: &[Provider], stop: &Stop) -> Said {

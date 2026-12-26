@@ -326,7 +326,10 @@ mod tests {
             let (code, said) = answer(&host, &words, None, &Stop::default(), |_| Ok(true), &mut |page| pages.push_str(page), (200, &Look::new(Style::off())));
             (code, said, pages)
         };
-        assert_eq!(run("add ~/mine/demo grok").0, 0);
+        write(&at(".grok/config.toml"), "# mine\n");
+        let (code, said, page) = run("add ~/mine/demo grok");
+        assert_eq!((code, said.as_str()), (0, "Added demo to grok. It works from your next message."));
+        assert!(page.contains("Grok writes its config.toml anew for that, and the comments in it go."), "{page}");
         let comment = || {
             let config = std::fs::read_to_string(at(".grok/config.toml")).unwrap();
             assert!(!config.contains('#'), "{config}");

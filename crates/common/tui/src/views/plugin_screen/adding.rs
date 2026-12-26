@@ -20,7 +20,7 @@ use kael_backend::infrastructure::plugin_list::{Parts as PluginParts, Program, U
 use super::draw::{brings, caps_first, unread, Keys, Told, ROOMY};
 use super::reader::Reader;
 use super::ticks::{Tick, Ticks};
-use super::{AtWork, Job, Pause, PluginHost, Shelf, UNREADABLE};
+use super::{AtWork, Job, Pause, PluginHost, Shelf, GROKS_COMMENTS, UNREADABLE};
 use crate::input::editor::Editor;
 use crate::render::look::{dashed, keys, marker, menu_top, section, Look};
 use crate::render::text::plural;
@@ -357,6 +357,9 @@ impl Offering {
         }
         head.extend(self.ticks.rows(width, lk));
         head.extend(self.not_there.iter().flat_map(|why| wrapped(&format!("{why}."), width.saturating_sub(2), |l| format!("  {}", lk.decide(l)))));
+        if shelf.loses_groks_comments(&self.ticks.ticked()) {
+            head.extend(wrapped(GROKS_COMMENTS, width.saturating_sub(2), |l| format!("  {}", lk.faint(l))));
+        }
         let mut groks = Vec::new();
         if self.ticks.ticked().contains(&Provider::Claude) && shelf.providers.contains(&Provider::Grok) {
             let is_refused = self.plugin.as_ref().is_some_and(|plugin| plugin.takers().all(|provider| provider != Provider::Grok));
