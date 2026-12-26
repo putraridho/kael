@@ -16,7 +16,53 @@ CREATE TABLE IF NOT EXISTS tasks (
     grp        TEXT NOT NULL,
     updated_ms INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS suggestions (
+    key        TEXT PRIMARY KEY,
+    dedup      TEXT NOT NULL UNIQUE,
+    source     TEXT NOT NULL,
+    prompt     TEXT NOT NULL,
+    state      TEXT NOT NULL,
+    created_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS schedule_marks (
+    id   TEXT PRIMARY KEY,
+    slot INTEGER NOT NULL
+);
 ";
+
+/// A suggested task's row in `tasks` sits in this group until the person accepts or dismisses it.
+pub const SUGGESTED: &str = "suggested";
+
+/// A suggestion the watcher wants on the board.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewSuggestion {
+    pub key: String,
+    pub dir: String,
+    pub title: String,
+    /// Same value twice means the same suggestion: it is added once, ever.
+    pub dedup: String,
+    /// What made it, such as `schedule:<id>`.
+    pub source: String,
+    pub prompt: String,
+    pub now_ms: u64,
+}
+
+/// What accepting a suggestion hands back to start its task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Claimed {
+    pub dir: String,
+    pub title: String,
+    pub prompt: String,
+}
+
+/// Why a suggestion could not be accepted or dismissed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotOpen {
+    Accepted,
+    Dismissed,
+    NotASuggestion,
+    Missing,
+}
 
 /// One task row stored in `tasks`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,6 +138,126 @@ pub fn list(state_dir: &Path) -> std::io::Result<Vec<TaskRow>> {
     Ok(rows)
 }
 
+/// Adds the suggestion and its board row in one transaction. `false` when one with the same
+/// `dedup` was ever added, or `source` already has one waiting.
+pub fn suggest(state_dir: &Path, s: &NewSuggestion) -> std::io::Result<bool> {
+    let mut conn = session_db::open(state_dir)?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(std::io::Error::other)?;
+    let waiting: bool = tx
+        .query_row("SELECT EXISTS (SELECT 1 FROM suggestions WHERE source = ?1 AND state = 'open')", params![s.source], |r| r.get(0))
+        .map_err(std::io::Error::other)?;
+    if waiting {
+        return Ok(false);
+    }
+    let added = tx
+        .execute(
+            "INSERT OR IGNORE INTO suggestions (key, dedup, source, prompt, state, created_ms) VALUES (?1, ?2, ?3, ?4, 'open', ?5)",
+            params![s.key, s.dedup, s.source, s.prompt, to_i64(s.now_ms)],
+        )
+        .map_err(std::io::Error::other)?;
+    if added == 1 {
+        tx.execute(
+            "INSERT INTO tasks (key, dir, title, status, grp, updated_ms) VALUES (?1, ?2, ?3, ?4, ?4, ?5)",
+            params![s.key, s.dir, s.title, SUGGESTED, to_i64(s.now_ms)],
+        )
+        .map_err(std::io::Error::other)?;
+    }
+    tx.commit().map_err(std::io::Error::other)?;
+    Ok(added == 1)
+}
+
+fn not_open(tx: &rusqlite::Transaction<'_>, key: &str) -> std::io::Result<NotOpen> {
+    let state: Option<String> = tx
+        .query_row("SELECT state FROM suggestions WHERE key = ?1", params![key], |r| r.get(0))
+        .optional()
+        .map_err(std::io::Error::other)?;
+    Ok(match state.as_deref() {
+        Some("accepted") => NotOpen::Accepted,
+        Some("dismissed") => NotOpen::Dismissed,
+        Some(_) => NotOpen::NotASuggestion,
+        None => {
+            let task: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM tasks WHERE key = ?1)", params![key], |r| r.get(0)).map_err(std::io::Error::other)?;
+            if task { NotOpen::NotASuggestion } else { NotOpen::Missing }
+        }
+    })
+}
+
+/// Accepts the waiting suggestion `key`: exactly one caller wins, and its row moves to
+/// `important` and `working` in the same transaction.
+pub fn claim(state_dir: &Path, key: &str, now_ms: u64) -> std::io::Result<Result<Claimed, NotOpen>> {
+    let mut conn = session_db::open(state_dir)?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(std::io::Error::other)?;
+    let won = tx
+        .execute("UPDATE suggestions SET state = 'accepted' WHERE key = ?1 AND state = 'open'", params![key])
+        .map_err(std::io::Error::other)?;
+    if won != 1 {
+        return not_open(&tx, key).map(Err);
+    }
+    let prompt: String = tx.query_row("SELECT prompt FROM suggestions WHERE key = ?1", params![key], |r| r.get(0)).map_err(std::io::Error::other)?;
+    let row: Option<(String, String)> = tx
+        .query_row("SELECT dir, title FROM tasks WHERE key = ?1", params![key], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()
+        .map_err(std::io::Error::other)?;
+    let Some((dir, title)) = row else {
+        return Ok(Err(NotOpen::Missing));
+    };
+    tx.execute(
+        "UPDATE tasks SET grp = 'important', status = 'working', updated_ms = ?2 WHERE key = ?1",
+        params![key, to_i64(now_ms)],
+    )
+    .map_err(std::io::Error::other)?;
+    tx.commit().map_err(std::io::Error::other)?;
+    Ok(Ok(Claimed { dir, title, prompt }))
+}
+
+/// Dismisses the waiting suggestion `key` and takes its row off the board. It stays recorded,
+/// so the same suggestion never comes back.
+pub fn dismiss(state_dir: &Path, key: &str) -> std::io::Result<Result<(), NotOpen>> {
+    let mut conn = session_db::open(state_dir)?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(std::io::Error::other)?;
+    let won = tx
+        .execute("UPDATE suggestions SET state = 'dismissed' WHERE key = ?1 AND state = 'open'", params![key])
+        .map_err(std::io::Error::other)?;
+    if won != 1 {
+        return not_open(&tx, key).map(Err);
+    }
+    tx.execute("DELETE FROM tasks WHERE key = ?1", params![key]).map_err(std::io::Error::other)?;
+    tx.commit().map_err(std::io::Error::other)?;
+    Ok(Ok(()))
+}
+
+/// The first messages of the suggestions still waiting, by task key.
+pub fn open_prompts(state_dir: &Path) -> std::io::Result<std::collections::HashMap<String, String>> {
+    let conn = session_db::open(state_dir)?;
+    let mut stmt = conn.prepare("SELECT key, prompt FROM suggestions WHERE state = 'open'").map_err(std::io::Error::other)?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .map_err(std::io::Error::other)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(std::io::Error::other)?;
+    Ok(rows)
+}
+
+/// The last slot (epoch seconds) handled for schedule `id`.
+pub fn schedule_mark(state_dir: &Path, id: &str) -> std::io::Result<Option<u64>> {
+    let conn = session_db::open(state_dir)?;
+    conn.query_row("SELECT slot FROM schedule_marks WHERE id = ?1", params![id], |r| r.get::<_, i64>(0))
+        .optional()
+        .map(|slot| slot.map(to_u64))
+        .map_err(std::io::Error::other)
+}
+
+/// Records `slot` as handled for schedule `id`; never moves the mark back.
+pub fn set_schedule_mark(state_dir: &Path, id: &str, slot: u64) -> std::io::Result<()> {
+    let conn = session_db::open(state_dir)?;
+    conn.execute(
+        "INSERT INTO schedule_marks (id, slot) VALUES (?1, ?2) ON CONFLICT (id) DO UPDATE SET slot = MAX(slot, excluded.slot)",
+        params![id, to_i64(slot)],
+    )
+    .map(|_| ())
+    .map_err(std::io::Error::other)
+}
+
 /// Derives a task title from the first line of `text`, trimmed and cut to 60 characters.
 pub fn title_from(text: &str) -> String {
     text.lines().next().unwrap_or("").trim().chars().take(60).collect()
@@ -136,6 +302,70 @@ mod tests {
         upsert(state, &updated).unwrap();
         assert_eq!(get(state, "a-key").unwrap(), Some(updated.clone()));
         assert_eq!(list(state).unwrap(), vec![updated, c, a]);
+    }
+
+    fn suggestion(key: &str, dedup: &str, source: &str) -> NewSuggestion {
+        NewSuggestion {
+            key: key.into(),
+            dir: "/tmp/work".into(),
+            title: "Weekly deps".into(),
+            dedup: dedup.into(),
+            source: source.into(),
+            prompt: "Update the dependencies.".into(),
+            now_ms: 10,
+        }
+    }
+
+    #[test]
+    fn a_suggestion_is_added_once_with_its_row_and_one_per_source_waits() {
+        let dir = Dir::new();
+        let state = dir.path();
+        assert!(suggest(state, &suggestion("s1", "schedule:deps:60", "schedule:deps")).unwrap());
+        let row = get(state, "s1").unwrap().unwrap();
+        assert_eq!((row.group.as_str(), row.status.as_str()), (SUGGESTED, SUGGESTED));
+        assert!(!suggest(state, &suggestion("s2", "schedule:deps:60", "schedule:other")).unwrap(), "same dedup");
+        assert!(!suggest(state, &suggestion("s3", "schedule:deps:120", "schedule:deps")).unwrap(), "one waits per source");
+        assert_eq!(list(state).unwrap().len(), 1);
+        assert_eq!(open_prompts(state).unwrap().get("s1").map(String::as_str), Some("Update the dependencies."));
+    }
+
+    #[test]
+    fn only_the_first_claim_wins_and_moves_the_row() {
+        let dir = Dir::new();
+        let state = dir.path();
+        suggest(state, &suggestion("s1", "d1", "schedule:deps")).unwrap();
+        let won = claim(state, "s1", 50).unwrap().unwrap();
+        assert_eq!(won.prompt, "Update the dependencies.");
+        assert_eq!(claim(state, "s1", 51).unwrap(), Err(NotOpen::Accepted));
+        assert_eq!(dismiss(state, "s1").unwrap(), Err(NotOpen::Accepted));
+        let row = get(state, "s1").unwrap().unwrap();
+        assert_eq!((row.group.as_str(), row.status.as_str(), row.updated_ms), ("important", "working", 50));
+        assert!(open_prompts(state).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_dismissed_suggestion_leaves_the_board_and_never_comes_back() {
+        let dir = Dir::new();
+        let state = dir.path();
+        suggest(state, &suggestion("s1", "d1", "schedule:deps")).unwrap();
+        dismiss(state, "s1").unwrap().unwrap();
+        assert_eq!(get(state, "s1").unwrap(), None);
+        assert_eq!(claim(state, "s1", 1).unwrap(), Err(NotOpen::Dismissed));
+        assert!(!suggest(state, &suggestion("s9", "d1", "schedule:deps")).unwrap(), "dismissed stays dismissed");
+        assert!(suggest(state, &suggestion("s2", "d2", "schedule:deps")).unwrap(), "the next slot may come");
+        upsert(state, &row("plain", 1)).unwrap();
+        assert_eq!(claim(state, "plain", 1).unwrap(), Err(NotOpen::NotASuggestion));
+        assert_eq!(dismiss(state, "nope").unwrap(), Err(NotOpen::Missing));
+    }
+
+    #[test]
+    fn a_schedule_mark_never_moves_back() {
+        let dir = Dir::new();
+        let state = dir.path();
+        assert_eq!(schedule_mark(state, "deps").unwrap(), None);
+        set_schedule_mark(state, "deps", 120).unwrap();
+        set_schedule_mark(state, "deps", 60).unwrap();
+        assert_eq!(schedule_mark(state, "deps").unwrap(), Some(120));
     }
 
     #[test]

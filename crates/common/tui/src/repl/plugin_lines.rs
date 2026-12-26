@@ -249,14 +249,14 @@ impl Plugins {
         if let Some(why) = cannot_add_to(&line.only, &shelf.providers) {
             return Err(why);
         }
-        let (offers, problems) = match &line.place {
+        let (offers, problems, without_openais) = match &line.place {
             Some(place) => match plugin_add::look_in(place, self.home.as_deref(), &self.dir, &shelf.plugins, stop)? {
                 Found::Plugin(plugin) => return self.put_or_show(shelf, *plugin, line, shown, stop, (width, lk)),
-                Found::Marketplace(marketplace) => (marketplace.offers, Vec::new()),
+                Found::Marketplace(marketplace) => (marketplace.offers, Vec::new(), None),
             },
             None => {
                 let all = plugin_add::all(&self.sources(), stop);
-                (all.found.into_iter().flat_map(|marketplace| marketplace.offers).collect(), all.problems)
+                (all.found.into_iter().flat_map(|marketplace| marketplace.offers).collect(), all.problems, all.without_openais)
             }
         };
         if stop.load(Ordering::Relaxed) {
@@ -271,7 +271,8 @@ impl Plugins {
         let found = matching(&offers, &line.words);
         if found.is_empty() {
             let missing = if problems.is_empty() { String::new() } else { format!(". Not every marketplace could be read: {}", problems.join("; ")) };
-            return Err(format!("no plugin matches “{}”{missing}", visible(&line.words)));
+            let openais = without_openais.map(|why| format!(". {why}")).unwrap_or_default();
+            return Err(format!("no plugin matches “{}”{missing}{openais}", visible(&line.words)));
         }
         let mut rows: Vec<String> = found.iter().take(MOST_NAMED).map(|offer| truncate_to_width(&format!("{}  {}", offer.name, visible(&offer.description)), width)).collect();
         if found.len() > MOST_NAMED {

@@ -7,6 +7,7 @@ pub mod inflight;
 pub mod ask_files;
 pub mod party_wire;
 pub mod party_host;
+pub mod party_schedules;
 pub mod turn_log;
 pub mod trial_export;
 pub mod worker_policy;

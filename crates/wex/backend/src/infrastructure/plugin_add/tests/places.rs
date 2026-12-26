@@ -46,6 +46,11 @@ fn openais_marketplace_goes_by_the_name_that_codex_has_for_it_now() {
 #[ignore = "run by openais_marketplace_goes_by_the_name_that_codex_has_for_it_now"]
 fn openais_in_its_home() {
     let home = Home::here();
+    let missing = || marketplaces::without_openais(&home.sources()).unwrap_or_default();
+    write(&home.at(".codex/auth.json"), r#"{"OPENAI_API_KEY":"sk-x"}"#);
+    assert!(missing().contains("start codex once"), "{}", missing());
+    write(&home.at(".codex/auth.json"), r#"{"tokens":{}}"#);
+    assert!(missing().contains("ChatGPT account"), "{}", missing());
     let theirs = home.at(".codex/.tmp/plugins");
     let entry = |name: &str| json!({ "name": name, "source": { "source": "local", "path": "./plugins/lin" } });
     write(&theirs.join(".agents/plugins/marketplace.json"), &json!({ "name": "openai-curated", "plugins": [entry("lin"), entry("chat")] }).to_string());
@@ -58,6 +63,7 @@ fn openais_in_its_home() {
         shop.into_iter().map(|(shop, _)| (shop.name, shop.offers.len(), shop.offers[0].description.clone(), shop.offers[0].takers.clone())).collect::<Vec<_>>()
     };
     let one = |name: &str, plugins: usize| vec![(name.to_string(), plugins, "Plans work".to_string(), vec![Provider::Codex])];
+    assert_eq!(missing(), "");
     assert_eq!(found(&["openai-api-curated", "shop"]), one("openai-api-curated", 1));
     assert_eq!(found(&["openai-curated"]), one("openai-curated", 2));
     assert_eq!(found(&[]), one("openai-curated", 2), "an old one doesn't say");

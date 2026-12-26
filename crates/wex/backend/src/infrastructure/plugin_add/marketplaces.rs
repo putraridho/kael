@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use super::own_command::marketplaces_of_codex;
 use super::{is_a_name, is_below, kaels, Download, Marketplace, Offer, Origin, Repo, Source, Stop};
+use crate::infrastructure::codex::starts;
 use crate::infrastructure::mcp_list::Provider;
 use crate::infrastructure::mcp_project_servers::settings;
 use crate::infrastructure::plugin_list::{is_claudes_own, market, Sources, Unpacked};
@@ -24,6 +25,8 @@ const OPENAIS: [&str; 3] = [CURATED, FOR_ANYBODY, "openai-curated-remote"];
 const CURATED: &str = "openai-curated";
 const FOR_ANYBODY: &str = "openai-api-curated";
 const LIST_FOR_ANYBODY: &str = ".agents/plugins/api_marketplace.json";
+/// Codex's copy of both, in its own folder.
+const OPENAIS_COPY: &str = ".tmp/plugins";
 /// The time for the lists of one marketplace: the page waits for all of them.
 const PATIENCE: Duration = Duration::from_secs(30);
 /// The lists of a marketplace. Codex reads its own first.
@@ -38,6 +41,8 @@ const FIRST: [&str; 3] = [".claude-plugin", ".agents/plugins", ".codex-plugin"];
 pub struct Marketplaces {
     pub found: Vec<Marketplace>,
     pub problems: Vec<String>,
+    /// Why OpenAI's plugins aren't among them, for whoever finds nothing.
+    pub without_openais: Option<&'static str>,
 }
 
 /// One that an AI knows: its name there, where it is, and the copy that the AI keeps.
@@ -113,7 +118,7 @@ fn known(from: &Sources, provider: Provider) -> Vec<Known> {
                 let copy = if let Origin::Folder(folder) = &origin { folder.clone() } else { copy(name) };
                 Known { name: name.clone(), origin, copy: Some(copy), list: None }
             };
-            let curated = curated(from, home.join(".tmp/plugins"));
+            let curated = curated(from, home.join(OPENAIS_COPY));
             config["marketplaces"].as_object().into_iter().flatten().map(one).chain(curated).collect()
         }
         _ => Vec::new(),
@@ -170,7 +175,18 @@ pub fn all(from: &Sources, stop: &Stop) -> Marketplaces {
         }
     }
     found.found.iter_mut().for_each(|marketplace| marketplace.offers.retain(|offer| !offer.takers.is_empty()));
+    found.without_openais = without_openais(from);
     found
+}
+
+pub(super) fn without_openais(from: &Sources) -> Option<&'static str> {
+    let home = from.codex.as_ref().filter(|home| home.is_dir())?;
+    let has_them = [CODEXS, LIST_FOR_ANYBODY].iter().any(|list| home.join(OPENAIS_COPY).join(list).is_file());
+    match has_them {
+        true => None,
+        false if starts::has_an_account() => Some("OpenAI's own plugins belong to your ChatGPT account: add those in Codex."),
+        false => Some("Codex hasn't got OpenAI's own plugins yet: start codex once, then search again."),
+    }
 }
 
 /// The marketplace that an AI knows by this name, `first` before the others, and why it is only as it
