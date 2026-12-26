@@ -1346,11 +1346,24 @@ fn a_page_that_can_not_open_says_why() {
     let open = |plugins: Vec<Listed>, words: &str| PluginScreen::open(shelf(plugins), words).with(Box::new(Shop { root: shop.path().into(), asked: Asked::default(), works: true, is_closed: false }));
     for (screen, why) in [
         (open(vec![of_the_project()], "demo").updating(), "✗ this project brings it, so it changes with the project"),
-        (open(vec![of_the_project()], "demo").switching(), "✗ claude: this project brings it"),
+        (open(vec![of_the_project()], "demo").switching(true), "✗ claude: this project brings it"),
         (open(vec![demo()], "nope").updating(), "✗ there is no plugin called nope"),
-        (open(vec![demo()], "nope").switching(), "✗ there is no plugin called nope"),
+        (open(vec![demo()], "nope").switching(true), "✗ there is no plugin called nope"),
     ] {
         let page = shown(&screen, 90, 28);
         assert!(page.contains(why), "{why}: {page}");
     }
+}
+
+#[test]
+fn what_was_typed_is_chosen_already_on_the_page_that_turns_a_plugin_on_or_off() {
+    let of = |held: Vec<Held>, only: Vec<Provider>, on| PluginScreen::open(shelf(vec![Listed { held, ..demo() }]), "demo").with(Box::new(Host(None))).only(only).switching(on);
+    let both = || vec![held(Provider::Claude, State::On), held(Provider::Codex, State::On)];
+    let text = shown(&of(both(), vec![Provider::Codex], false), 80, 28);
+    assert!(text.contains("✓ claude") && text.contains("○ codex") && text.contains("[y] turn it off in codex"), "{text}");
+    assert!(shown(&of(both(), vec![], false), 80, 28).contains("[y] turn it off in claude and codex"));
+    assert!(!shown(&of(both(), vec![], true), 80, 28).contains("[y]"), "it is on already");
+    let through = Held { through_claude: true, ..held(Provider::Grok, State::On) };
+    let text = shown(&of(vec![held(Provider::Claude, State::On), through], vec![], false), 80, 28);
+    assert!(text.contains("✓ grok") && text.contains("grok: on, and it uses Claude's") && text.contains("[y] turn it off in claude\n") || text.contains("[y] turn it off in claude "), "{text}");
 }

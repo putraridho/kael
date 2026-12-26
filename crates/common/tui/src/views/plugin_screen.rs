@@ -131,6 +131,12 @@ impl Shelf {
         self.named(name).next().is_some()
     }
 
+    /// Whether one of the person's own has this name: one that a project brings doesn't take the place of a
+    /// command that is typed.
+    pub fn has_own(&self, name: &str) -> bool {
+        self.named(name).any(|at| self.plugins[at].place == Place::Everywhere || self.plugins[at].pack.is_some())
+    }
+
     /// Those called `name`, or `name@marketplace` as the AIs have it.
     fn named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = usize> + 'a {
         let is_it = |known: &str| known.eq_ignore_ascii_case(name.trim());
@@ -290,8 +296,8 @@ impl PluginScreen {
     }
 
     /// Open the page that turns the open plugin on or off, if there is one.
-    pub fn switching(mut self) -> Self {
-        if self.can_switch() { self.switch_page() } else { self.say_why_not(Self::why_no_switch) }
+    pub fn switching(mut self, on: bool) -> Self {
+        if self.can_switch() { self.switch_page(Some(on)) } else { self.say_why_not(Self::why_no_switch) }
         self
     }
 
@@ -474,9 +480,10 @@ impl PluginScreen {
         }
     }
 
-    fn switch_page(&mut self) {
+    /// `on`: what was typed already, for the AIs in `only`.
+    fn switch_page(&mut self, on: Option<bool>) {
         if self.can_switch() {
-            self.switching = self.opened().map(|plugin| Switching::of(plugin, &self.shelf.plugins));
+            self.switching = self.opened().map(|plugin| Switching::of(plugin, &self.shelf.plugins, on.map(|on| (on, self.only.as_slice()))));
             self.said = None;
         }
     }
@@ -515,7 +522,7 @@ impl PluginScreen {
             KeyCode::Char('d') if !ctrl(k) => self.delete_page(),
             KeyCode::Char('a') if !ctrl(k) => self.add_page(),
             KeyCode::Char('u') if !ctrl(k) => self.update_page(),
-            KeyCode::Char('o') if !ctrl(k) => self.switch_page(),
+            KeyCode::Char('o') if !ctrl(k) => self.switch_page(None),
             _ => self.reader.key(k),
         }
     }

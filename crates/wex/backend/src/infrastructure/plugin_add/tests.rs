@@ -258,6 +258,11 @@ fn adds_and_deletes_in_its_home() {
     std::fs::remove_file(home.at("claude.liar")).unwrap();
     assert_eq!(home.delete("demo", &FROM_MARKETPLACES), [Ok(()), Ok(())]);
     assert!(home.have().is_empty() && home.yeses() == 0);
+    for provider in ["claude", "codex"] {
+        let at = std::fs::read_to_string(home.at(&format!("{provider}.at"))).unwrap();
+        let project = home.at("project").canonicalize().unwrap();
+        assert!(at.lines().all(|at| !Path::new(at).starts_with(&project)), "what is for all projects is done outside of this one: {at}");
+    }
 
     write(&home.at("claude.other"), "");
     let demo = home.read("~/shop", "demo");
@@ -337,6 +342,7 @@ fn knows_marketplaces_in_its_home() {
     let gone = json!({ "shop": { "source": { "source": "git", "url": "file:///nowhere/shop.git" }, "installLocation": home.at("shop") } });
     write(&home.at(".claude/plugins/known_marketplaces.json"), &gone.to_string());
     assert_eq!(called(false), Ok("shop".into()), "as it was before");
+    write(&home.at(".gitconfig"), "[url \"file:///nowhere/\"]\n\tinsteadOf = https://github.com/\n");
     let all = marketplaces::all(&home.sources(), &stop);
     assert!(all.problems.iter().any(|why| why.starts_with("shop: ") && why.contains("couldn't download") && why.ends_with("This is how it was before")), "{:?}", all.problems);
     assert!(called(true).is_err(), "the person stopped it");

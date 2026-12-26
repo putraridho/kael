@@ -196,6 +196,21 @@ fn claudes_copy_in_a_marketplace_goes_before_the_one_that_grok_installed() {
     }
 }
 
+/// Grok doesn't go by what an organization or a project sets for Claude Code.
+#[test]
+fn what_is_off_in_claude_by_other_settings_has_not_changed_for_grok() {
+    let world = World::new();
+    world.in_claude(true);
+    let kael = world.at(".config/kael");
+    expect(&kael, Provider::Claude, "demo@market").unwrap();
+    say_yes(&world);
+    assert_eq!(world.groks()[0].1, State::On);
+    world.write("managed.json", r#"{"enabledPlugins":{"demo@market":false}}"#);
+    assert_eq!((state(&world.one(), Provider::Claude), world.groks()[0].1.clone()), (Some(&State::Off), State::On));
+    world.write("cache/demo/.mcp.json", r#"{"mcpServers":{"srv":{"command":"newer"}}}"#);
+    assert!(matches!(world.groks()[0].1, State::NeedsYes(_)), "that is something that changed");
+}
+
 #[test]
 fn a_yes_to_the_one_that_grok_installed_is_none_to_another_one_of_claudes() {
     let world = World::new();

@@ -10,7 +10,7 @@ use kael_backend::infrastructure::mcp_list::{Place, Provider};
 use kael_backend::infrastructure::plugin_add::{self, folder_there, is_a_place, Found, Offer, Stop, ToAdd, ADDS_TO};
 use kael_backend::infrastructure::plugin_list::{Held, Listed};
 
-use super::plugin_host::Plugins;
+use super::plugin_host::{Plugins, UNTOLD};
 use crate::render::look::Look;
 use crate::render::truncate_to_width;
 use crate::views::mcp_picker::in_a_row;
@@ -175,6 +175,10 @@ impl Plugins {
         let (page, of) = update_text(&newest, plugin, &line.only, &shelf.providers, width, lk);
         let is_among = |one: &plugin_add::Update| line.only.is_empty() || line.only.contains(&one.was.provider);
         let has = |provider: &Provider| plugin.held.iter().any(|held| held.provider == *provider && !held.through_claude);
+        let waits: Vec<Provider> = plugin.held.iter().filter(|held| (line.only.is_empty() || line.only.contains(&held.provider)) && held.is_held_back()).map(|held| held.provider).collect();
+        if !waits.is_empty() && !newest.of.iter().any(is_among) {
+            return Err(format!("{name} is the newest version already in {}, but Kael keeps it off there until you say yes to it: /plugins {name}", names(&waits), name = visible(&plugin.name)));
+        }
         if !line.only.is_empty() && line.only.iter().all(has) && !newest.of.iter().any(is_among) {
             return Ok(Typed::Done(format!("{} is the newest version already in {}.", visible(&plugin.name), names(&line.only))));
         }
@@ -308,6 +312,12 @@ impl Plugins {
     }
 }
 
+/// That none is called `name`, with what the list couldn't read: it can be in there.
+fn none_called(shelf: &Shelf, name: &str) -> String {
+    let unread = shelf.notes.iter().filter(|note| note.ends_with(UNTOLD)).map(|note| format!(". {note}")).collect::<String>();
+    format!("there is no plugin called {name}{unread}")
+}
+
 /// The only plugin that `line` names: one of the person's own before one of the project.
 fn the_one<'a>(shelf: &'a Shelf, line: &Line) -> Result<&'a Listed, String> {
     let name = visible(&line.words);
@@ -315,7 +325,7 @@ fn the_one<'a>(shelf: &'a Shelf, line: &Line) -> Result<&'a Listed, String> {
     let all: Vec<&Listed> = shelf.plugins.iter().filter(is_it).collect();
     let own: Vec<&Listed> = all.iter().copied().filter(|plugin| plugin.place == Place::Everywhere || plugin.pack.is_some()).collect();
     match if own.is_empty() { all } else { own }.as_slice() {
-        [] => Err(format!("there is no plugin called {name}")),
+        [] => Err(none_called(shelf, &name)),
         [one] => Ok(one),
         several => {
             let packs = several.iter().filter(|plugin| plugin.pack.is_some()).map(|plugin| format!("{} (Kael's own pack: kael ext)", plugin.name));
@@ -352,7 +362,7 @@ fn to_delete<'a>(shelf: &'a Shelf, line: &Line) -> Result<(&'a Listed, Vec<Provi
     match fit.as_slice() {
         [plugin] if plugin.pack.is_some() && !line.only.is_empty() => Err(format!("{name} is a pack of Kael's own that works with every AI, so it goes from all of them: /plugins delete {name}")),
         [plugin] if ids(plugin).len() < 2 => Ok((plugin, can(plugin))),
-        [] if all.is_empty() => Err(format!("there is no plugin called {name}")),
+        [] if all.is_empty() => Err(none_called(shelf, &name)),
         [] => {
             let why = |plugin: &&Listed| plugin.held.iter().filter(|held| is_named(held)).find_map(|held| Some(format!("{}: {}", held.provider.name(), plugin_add::keeps(plugin, held)?)));
             Err(all.iter().find_map(why).unwrap_or_else(|| format!("{} {} have {name}", names(&line.only), if line.only.len() > 1 { "don't" } else { "doesn't" })))

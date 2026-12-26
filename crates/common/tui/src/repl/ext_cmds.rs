@@ -226,7 +226,7 @@ impl Repl {
     pub(super) async fn plugins(&mut self, words: &str, io: &mut Io<'_>) {
         let (host, shelf) = self.shelf_of_plugins();
         let (first, name) = words.split_once(char::is_whitespace).map_or((words, ""), |(first, name)| (first, name.trim()));
-        let does = Does::named(first).filter(|_| !shelf.has(words));
+        let does = Does::named(first).filter(|_| !shelf.has_own(words));
         let answer = match first {
             _ if shelf.has(words) => None,
             "approve" => Some(Answer::Yes),
@@ -241,7 +241,7 @@ impl Repl {
                 Some(Does::Add) => open("", host).only(line.only).adding(line.place.as_deref(), &line.words),
                 Some(Does::Delete) => open(&line.words, host).only(line.only).deleting(),
                 Some(Does::Update) => open(&line.words, host).only(line.only).updating(),
-                Some(Does::Turn(_)) => open(&line.words, host).switching(),
+                Some(Does::Turn(on)) => open(&line.words, host).only(line.only).switching(on),
                 None => open(words, host),
             });
             return self.project_servers_settled();

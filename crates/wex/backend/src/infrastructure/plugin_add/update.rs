@@ -9,7 +9,8 @@ use serde_json::Value;
 
 use super::change::{add_to, add_to_antigravity, also_new, as_its_marketplace_says, brings_more, came_with, do_the_same, is_the_same, keep_as_read, keeps, repository, uninstall, Done, Has, NO_FOLDER};
 use super::look::{bare, read_there};
-use super::marketplaces::{called, known_as};
+use super::switch::turn_off;
+use super::marketplaces::{called, known_as, UNSEEN};
 use super::{kaels, mark, own_command, Found, Origin, Repo, Source, Stop, ToAdd, FROM_MARKETPLACES, PATIENCE, STOPPED};
 use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::mcp_project_servers::settings;
@@ -55,22 +56,38 @@ pub fn read_newest(from: &Sources, listed: &Listed, id: Option<&str>, have: &[Li
     let source = its.or_else(|| own().find(|held| held.provider == Provider::Grok)).ok_or("Antigravity doesn't say where a plugin came from, so Kael can't look for a newer one. Delete it and add it again")?;
     let others: Vec<Listed> = have.iter().filter(|other| (&other.name, other.place) != (&listed.name, listed.place)).cloned().collect();
     let plugin = if source.provider == Provider::Grok { of_grok(source, &others, stop)? } else { of_a_marketplace(from, source, &others, stop)? };
-    let of: Vec<Update> = own().filter(|held| !is_the_newest(from, &plugin, held)).map(|held| Update {
+    let mut of: Vec<Update> = own().filter(|held| !is_the_newest(from, &plugin, held)).map(|held| Update {
         files: held.files.as_ref().filter(|_| held.provider != Provider::Antigravity).and_then(|files| changed_files(&plugin.folder, &files.folder, held.provider, Instant::now() + PATIENCE)),
         why_not: why_not(from, &plugin, listed, (held, source)),
         can_be_another: held.provider != source.provider && !held.id.contains('@') && !is_the_same(source, held),
         was: held.clone(),
     }).collect();
+    let claudes = of.iter().find(|one| one.was.provider == Provider::Claude && one.was.files.is_some()).and_then(|one| one.why_not.clone()).filter(|_| is_kaels_copy(&plugin));
+    if let Some((why, codexs)) = claudes.zip(of.iter_mut().find(|one| one.was.provider == Provider::Codex && one.why_not.is_none())) {
+        codexs.why_not = Some(format!("Claude Code has it from the same copy of your folder, and can't have the new one: {}", why.trim_end_matches('.')));
+    }
+    let along = with_it_in_codex(&plugin, have);
     let is_there = |provider: Provider| of.iter().any(|one| one.was.provider == provider && one.why_not.is_none());
     let has = |provider: Provider| own().any(|held| held.provider == provider);
     let only_known = if let Origin::OnlyIn(provider) = plugin.offer.origin { Some(format!("Only {} knows where its marketplace is, so this is the newest version that it has seen.", provider.name())) } else { None };
     let notes = [
         only_known,
+        (is_there(Provider::Codex) && !along.is_empty()).then(|| format!("Codex brings all that it has from {} to the newest version together, so {} too. Kael keeps off what changes in those until you say yes to it.", plugin.offer.marketplace, along.join(", "))),
         (is_there(Provider::Claude) && is_there(Provider::Codex) && is_kaels_copy(&plugin)).then(|| "Claude Code and Codex get it from one copy of your folder, so they get it together.".into()),
         (has(Provider::Antigravity) && !is_there(Provider::Antigravity)).then(|| "For Antigravity, Kael goes only by the version, the names of its skills and what it starts.".into()),
         is_there(Provider::Antigravity).then(|| "In Antigravity, Kael deletes the old one and adds the new one. If you turned it off there, it can be on again.".into()),
     ];
     Ok(ToUpdate { plugin, of, notes: notes.into_iter().flatten().collect() })
+}
+
+/// The other plugins that Codex has on from the marketplace of `plugin`, which it gets anew as a whole.
+/// FOUND with codex 0.180.0 (2026-12-26): one that is a folder it reads as it is, and only for the plugin asked for.
+pub(super) fn with_it_in_codex(plugin: &ToAdd, have: &[Listed]) -> Vec<String> {
+    if plugin.is_bare || matches!(plugin.offer.origin, Origin::Folder(_)) {
+        return Vec::new();
+    }
+    let is_from_there = |held: &&Held| held.state != State::Off && held.id != plugin.offer.id() && held.id.rsplit_once('@').is_some_and(|(_, market)| market == plugin.offer.marketplace);
+    have.iter().filter(|listed| listed.place == Place::Everywhere).filter(|listed| listed.by(Provider::Codex).filter(is_from_there).is_some()).map(|listed| listed.name.clone()).collect()
 }
 
 /// Whether the person installed it in Claude Code for themselves in one project.
@@ -96,7 +113,7 @@ fn of_a_marketplace(from: &Sources, held: &Held, have: &[Listed], stop: &Stop) -
             alone(bare(Source::Folder(folder.clone()), &folder, have, stop).map_err(|why| format!("{}: {why}", folder.display()))?)
         }
         _ => match called(from, market, Some(held.provider), stop) {
-            Ok((marketplace, None)) => read_there(marketplace, name, have, stop),
+            Ok((marketplace, None)) => read_there(marketplace, name, have, stop).map_err(|why| if why.contains(UNSEEN) { format!("Kael can't read a newer version from npm or a zip file. To update it without that, run: claude plugin update {}", held.id) } else { why }),
             Ok((_, Some(why))) | Err(why) => Err(format!("Kael couldn't look for a newer version: {}", why.trim_end_matches(". This is how it was before"))),
         },
     }
@@ -192,7 +209,7 @@ pub fn update(from: &Sources, newest: &ToUpdate, providers: &[Provider], stop: &
     }).collect()
 }
 
-fn is_the_one(now: &Held, was: &Held) -> bool {
+pub(super) fn is_the_one(now: &Held, was: &Held) -> bool {
     let has = |held: &Held| held.files.as_ref().map(|files| (files.folder.clone(), files.parts.clone()));
     now.version == was.version && has(now) == has(was) && (now.state == State::Off) == (was.state == State::Off)
 }
@@ -215,7 +232,7 @@ fn bring(from: &Sources, plugin: &ToAdd, was: &Held, before: Option<String>, sto
     let done = own_command::update(&from.dir, provider, &was.id, stop);
     let now = Has::now(from, provider);
     if let Some(why) = now.unread {
-        return Err(format!("Kael can't tell what it has now, and keeps it off: {why}"));
+        return Err(format!("Kael can't tell what it has now, and keeps it off: {why}. Careful: {} itself can use it", provider.name()));
     }
     let Some(held) = now.own(&was.id) else {
         return Err(format!("{}. It isn't there any more: add {} again", done.err().unwrap_or_else(|| "something went wrong".into()), plugin.offer.name));
@@ -230,7 +247,7 @@ fn bring(from: &Sources, plugin: &ToAdd, was: &Held, before: Option<String>, sto
             if provider == Provider::Claude {
                 forget(user, Provider::Grok, &was.id)?;
             }
-            if new.is_empty() { Ok(()) } else { Err(format!("it is updated{}. Kael keeps that off", also_new(&new))) }
+            if new.is_empty() { Ok(()) } else { Err(format!("it is updated{}. Kael keeps that off, but {} itself can use it", also_new(&new), provider.name())) }
         }
         Err(_) if is_as_before && provider == Provider::Grok && done.is_ok() => anew(from, plugin, was, stop, |from| add_to(from, plugin, provider, stop)),
         Err(_) if is_as_before => {
@@ -239,7 +256,11 @@ fn bring(from: &Sources, plugin: &ToAdd, was: &Held, before: Option<String>, sto
             }
             Err(done.err().unwrap_or_else(|| "it found no newer version".into()))
         }
-        Err(differs) => Err(format!("{}, so Kael keeps it off until you say yes to it on its page{}", differs.why(), also_new(&new))),
+        Err(differs) => Err(match std::iter::once(&was.id).chain(&new).map(|id| turn_off(from, provider, id)).fold(Ok(()), Result::and) {
+            Ok(()) if new.is_empty() => format!("{}, so it is off there now. Read it on its page before you turn it on again", differs.why()),
+            Ok(()) => format!("{}, so it is off there now, and so is what came along ({}). Read each on its page before you turn it on", differs.why(), new.join(", ")),
+            Err(why) => format!("{}, and Kael couldn't turn it off there ({why}). Kael keeps it off, but {} itself can use it until you turn it off or delete it there{}", differs.why(), provider.name(), also_new(&new)),
+        }),
     }
 }
 

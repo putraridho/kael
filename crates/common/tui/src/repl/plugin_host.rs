@@ -17,6 +17,9 @@ use super::mcp_host::installed;
 use crate::views::mcp_picker::in_a_row;
 use crate::views::plugin_screen::{Answer, Job, PluginHost, Said, Shelf};
 
+/// The end of a note on what the list couldn't read.
+pub(super) const UNTOLD: &str = ", so Kael can't tell all of what is installed and on";
+
 #[derive(Clone)]
 pub(super) struct Plugins {
     pub dir: PathBuf,
@@ -35,7 +38,7 @@ impl Plugins {
         let read = plugin_list::read(&self.sources());
         let lib = Library::discover(&Places::from_env(&self.dir), &crate::render::taken_names());
         let shadowed = ["plugin", "plugins"].into_iter().filter_map(|name| lib.problem_of(name)).map(str::to_string);
-        let notes = read.unread.iter().map(|why| format!("{why}, so Kael can't tell all of what is installed and on")).chain(read.left_out).chain(shadowed).collect();
+        let notes = read.unread.iter().map(|why| format!("{why}{UNTOLD}")).chain(read.left_out).chain(shadowed).collect();
         Shelf::new(read.plugins, notes, installed)
     }
 
@@ -84,9 +87,12 @@ impl Plugins {
 
     /// Add `plugin` with the person's yes to it.
     pub fn put(&self, plugin: &ToAdd, to: &[Provider], stop: &Stop) -> Said {
+        let before = plugin_list::read(&self.sources()).plugins;
         let done = plugin_add::add(&self.sources(), plugin, to, stop);
         let line = told(&done, "Added", "to", &plugin.offer.name, "It works from your next message.");
-        Said { shelf: self.shelf(), line }
+        let shelf = self.shelf();
+        let line = with_those_along(line, &before, &shelf.plugins, &plugin.offer.name);
+        Said { shelf, line }
     }
 
     pub fn delete_from(&self, plugin: &Listed, from: &[Provider], stop: &Stop) -> Said {
@@ -100,6 +106,7 @@ impl Plugins {
 
     /// Bring the plugin of `newest` to that version, with the person's yes to it.
     pub fn bring(&self, newest: &ToUpdate, of: &[Provider], stop: &Stop) -> Said {
+        let before = plugin_list::read(&self.sources()).plugins;
         let done = plugin_add::update(&self.sources(), newest, of, stop);
         let is_off = |provider: &Provider| newest.of.iter().any(|one| one.was.provider == *provider && one.was.state == State::Off);
         let then = if done.iter().any(|(provider, done)| done.is_ok() && !is_off(provider)) { "It works from your next message." } else { "It is off there, as before." };
@@ -109,7 +116,7 @@ impl Plugins {
         let looked: Vec<(&Held, &Held)> = brought.filter(|was| was.state != State::Off).filter_map(|was| Some((was, now(was)?))).collect();
         let not_yet = not_as_before(name, &looked);
         let then = if not_yet.is_empty() { then.to_string() } else { not_yet.join(" ") };
-        let line = told(&done, "Updated", "in", name, &then);
+        let line = with_those_along(told(&done, "Updated", "in", name, &then), &before, &shelf.plugins, name);
         Said { shelf, line }
     }
 
@@ -140,6 +147,19 @@ impl Plugins {
         }
         plugin
     }
+}
+
+/// `line`, with the other plugins than `name` that an AI changed along with it, and that Kael keeps off since:
+/// Codex brings all of a marketplace to the newest version together.
+fn with_those_along(line: Result<String, String>, before: &[Listed], now: &[Listed], name: &str) -> Result<String, String> {
+    let was_held = |id: &str, provider: Provider| before.iter().filter_map(|listed| listed.by(provider)).any(|held| held.id == id && held.is_held_back());
+    let others = || now.iter().filter(|listed| listed.name != name && listed.place == Place::Everywhere);
+    let along = Provider::ALL.into_iter().filter_map(|provider| {
+        let names: Vec<String> = others().filter(|listed| listed.by(provider).is_some_and(|held| held.is_held_back() && !was_held(&held.id, provider))).map(|listed| visible(&listed.name)).collect();
+        (!names.is_empty()).then(|| format!("{} got another version of {} along with it, so Kael keeps {} off until you say yes: /plugins.", provider.name(), in_a_row(&names), if names.len() == 1 { "that" } else { "those" }))
+    });
+    let along: String = along.map(|said| format!(" {said}")).collect();
+    line.map(|said| format!("{said}{along}")).map_err(|why| format!("{why}{along}"))
 }
 
 /// Why `plugin` doesn't work yet in those AIs of `on` where it was just turned on.
@@ -293,6 +313,20 @@ mod tests {
         let shelf = Shelf { plugins: vec![demo.clone()], ..Shelf::default() };
         assert_eq!(not_yet(&shelf, &demo, &[Provider::Claude, Provider::Codex, Provider::Grok]), ["Kael keeps it off until you say yes to it: /plugins demo.", "It doesn't work in codex yet: it lost its files."]);
         assert!(not_yet(&shelf, &demo, &[Provider::Grok]).is_empty() && not_yet(&shelf, &demo, &[]).is_empty());
+    }
+
+    #[test]
+    fn what_an_ai_changed_along_with_a_plugin_is_said() {
+        let of = |name: &str, provider, is_held: bool| {
+            let waits = is_held.then(|| plugin_list::Waits { why: plugin_list::Why::Changed, yes: None, hooks: vec![] });
+            let held = Held { provider, state: State::On, waits, given: None, id: format!("{name}@m"), from: None, is_from_here: false, version: String::new(), files: None, without: vec![], through_claude: false };
+            Listed { name: name.into(), place: Place::Everywhere, description: String::new(), held: vec![held], pack: None }
+        };
+        let before = [of("demo", Provider::Codex, false), of("solo", Provider::Codex, false), of("nover", Provider::Codex, false), of("long", Provider::Codex, true)];
+        let now = [of("demo", Provider::Codex, true), of("solo", Provider::Codex, true), of("nover", Provider::Codex, true), of("long", Provider::Codex, true)];
+        let said = with_those_along(Ok("Updated demo.".into()), &before, &now, "demo").unwrap();
+        assert_eq!(said, "Updated demo. codex got another version of solo and nover along with it, so Kael keeps those off until you say yes: /plugins.");
+        assert_eq!(with_those_along(Err("no".into()), &before, &before, "demo"), Err("no".into()));
     }
 
     #[test]

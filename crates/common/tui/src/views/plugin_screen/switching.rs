@@ -16,9 +16,11 @@ pub(super) struct Switching {
 }
 
 impl Switching {
-    pub fn of(plugin: &Listed, have: &[Listed]) -> Self {
-        let tick = |held: &kael_backend::infrastructure::plugin_list::Held| Tick { provider: held.provider, from: None, is_on: is_on(held), why_not: stays_as_it_is(plugin, held, have).map(|why| if held.through_claude && is_on(held) { format!("on, and {why}") } else { why }) };
-        Self { ticks: Ticks::new(plugin.held.iter().map(tick)) }
+    /// `typed`: what was asked for already, in these AIs or in all of them.
+    pub fn of(plugin: &Listed, have: &[Listed], typed: Option<(bool, &[Provider])>) -> Self {
+        let wanted = |provider: &Provider| typed.filter(|(_, only)| only.is_empty() || only.contains(provider)).map(|(on, _)| on);
+        let tick = |held: &kael_backend::infrastructure::plugin_list::Held| Tick { provider: held.provider, from: None, is_on: wanted(&held.provider).filter(|_| stays_as_it_is(plugin, held, have).is_none()).unwrap_or_else(|| is_on(held)), why_not: stays_as_it_is(plugin, held, have).map(|why| if held.through_claude && is_on(held) { format!("on, and {why}") } else { why }) };
+        Self { ticks: Ticks::as_they_are(plugin.held.iter().map(tick)) }
     }
 
     /// The AIs where it is to be another way than it is, and which.

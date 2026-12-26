@@ -5,8 +5,9 @@ use std::sync::atomic::Ordering;
 use kael_shared::infrastructure::settings_file;
 use serde_json::json;
 
-use super::change::{Done, Has};
+use super::change::{can_be_installed_here, Done, Has};
 use super::look::ids_needed_by;
+use super::update::is_the_one;
 use super::{is_a_name, own_command, Stop, FROM_MARKETPLACES, STOPPED};
 use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::plugin_list::{Held, Listed, Sources, State};
@@ -22,6 +23,7 @@ pub fn stays_as_it_is(listed: &Listed, held: &Held, have: &[Listed]) -> Option<S
     let all: Vec<&Held> = have.iter().filter_map(|listed| listed.by(held.provider)).collect();
     match held.provider {
         _ if held.through_claude => Some("it uses Claude's, so it goes with that one".into()),
+        _ if listed.place != Place::Everywhere && can_be_installed_here(held) => Some("this project brings it, or you installed it only here: say yes to it or take that back on its page, or turn it on or off in Claude Code".into()),
         _ if listed.place != Place::Everywhere => Some("this project brings it: say yes to it or take that back on its page".into()),
         Provider::Antigravity => Some(format!("Kael can't see whether it is on there. agy plugin disable {name} turns it off, and agy plugin enable {name} on", name = held.id)),
         provider if !FROM_MARKETPLACES.contains(&provider) && !is_a_name(&held.id) => Some("its name is not one that Kael passes on".into()),
@@ -54,6 +56,12 @@ fn first_needs(held: &Held, all: &[&Held]) -> Option<String> {
 pub fn turn(from: &Sources, listed: &Listed, wanted: &[(Provider, bool)], stop: &Stop) -> Done {
     let one = |held: &Held, on: bool| {
         let before = Has::now(from, held.provider);
+        if let Some(why) = &before.unread {
+            return Err(format!("Kael can't tell what it has: {why}"));
+        }
+        if on && before.own(&held.id).is_some_and(|now| !is_the_one(now, held)) {
+            return Err("it changed there since you looked. Look at it again before you turn it on".into());
+        }
         let needs = || first_needs(held, &before.all.iter().collect::<Vec<_>>()).filter(|_| on);
         if let Some(why) = stays_as_it_is(listed, held, &[]).or_else(needs) {
             return Err(why);
@@ -71,6 +79,16 @@ pub fn turn(from: &Sources, listed: &Listed, wanted: &[(Provider, bool)], stop: 
         }
     };
     wanted.iter().filter_map(|(provider, on)| Some((*provider, one(listed.by(*provider)?, *on)))).collect()
+}
+
+/// Turn a plugin off in the AI itself, for all projects, and say why where that didn't work.
+pub(super) fn turn_off(from: &Sources, provider: Provider, id: &str) -> Result<(), String> {
+    let done = if provider == Provider::Codex { in_codex(from, id, false) } else { own_command::turn(&from.dir, provider, id, false, &Stop::default()) };
+    let now = Has::now(from, provider);
+    match now.own(id).map(is_on) {
+        Some(false) if now.unread.is_none() => Ok(()),
+        _ => Err(done.err().or(now.unread).unwrap_or_else(|| "it is still on".into())),
+    }
 }
 
 fn is_on_now(from: &Sources, held: &Held) -> Option<bool> {

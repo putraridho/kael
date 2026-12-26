@@ -4,7 +4,7 @@
 # else than Kael read. $0.sly: only a script is another one. $0.keeps: it deletes nothing. $0.liar:
 # it says that it did what it didn't. Claude Code keeps what the marketplace says of the plugin in its
 # own way, which is in said/$name of the marketplace. $0.stale: it finds no newer version. A marketplace that is no folder is the one in $FAKE_MARKET.
-echo "$*" >> "$0.log"
+echo "$*" >> "$0.log"; pwd >> "$0.at"
 who=$(basename "$0")
 claude="${CLAUDE_CONFIG_DIR:-$HOME/.claude}" codex="${CODEX_HOME:-$HOME/.codex}"
 [ "$who" = claude ] && root="$claude/plugins" || root="$codex/plugins"
