@@ -263,3 +263,20 @@ fn all_four_providers_settings_are_read_into_one_list() {
     assert!(why("plugin:kit:files", Provider::Codex).contains("runs in its place") && why("plugin:kit:quiet", Provider::Grok).contains("neither runs"));
     assert!(by_name("mine").held[0].hidden.is_some_and(|why| why.contains("neither runs")), "yours is off");
 }
+
+/// With the plugins and servers that Codex and Grok have in the `HOME` that it is given.
+#[test]
+#[ignore = "needs a real Codex, and HOME with plugins in it"]
+fn the_real_ones_say_how_the_servers_of_plugins_do() {
+    let home = PathBuf::from(std::env::var("HOME").unwrap());
+    assert!(home.join("lab-only").is_file(), "not a HOME for this");
+    let started = std::time::Instant::now();
+    assert!(a_plugin_brings(&home.join("proj"), |name| name == "one"));
+    eprintln!("named in {:?}", started.elapsed());
+    let mut list = read(&home.join("proj"), Some(&home), &ProjectServers::default(), false).servers;
+    let checks = crate::infrastructure::mcp_health_check::check_listed(&list, &home.join("proj"));
+    checks.answers.iter().for_each(|answer| take_in(&mut list, &answer));
+    for listed in &list {
+        eprintln!("{} {:?}", listed.name, listed.held.iter().map(|held| (held.provider.name(), &held.health, held.hidden)).collect::<Vec<_>>());
+    }
+}
