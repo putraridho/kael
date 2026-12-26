@@ -1343,9 +1343,23 @@ fn a_yes_that_comes_too_soon_counts_when_it_is_tapped_again() {
     for _ in 0..3 {
         assert!(asked.lock().unwrap().is_empty(), "nobody reads that fast");
         press(&mut screen, &[KeyCode::Char('y')]);
+        assert_eq!(shown(&screen, 80, 60).contains("That y came too soon"), asked.lock().unwrap().is_empty());
         wait_for(&mut screen, PAUSE / 2);
     }
     assert!(!asked.lock().unwrap().is_empty(), "it isn't held down");
+}
+
+#[test]
+fn a_key_that_does_nothing_for_another_reason_is_not_called_too_soon() {
+    let shop = shop();
+    let (mut screen, _) = page_to_add(&shop, "docs", &ADDS_TO, &[]);
+    shown(&screen, 80, 20);
+    press(&mut screen, &[KeyCode::Char('y')]);
+    assert!(!shown(&screen, 80, 20).contains("too soon"), "it isn't read yet");
+    let (mut screen, _) = page_to_add(&shop, "timer", &ADDS_TO, &[]);
+    shown(&screen, 80, 60);
+    press(&mut screen, &[KeyCode::Char('y'), KeyCode::Down]);
+    assert!(!shown(&screen, 80, 60).contains("too soon"), "another key takes it away");
 }
 
 #[test]
