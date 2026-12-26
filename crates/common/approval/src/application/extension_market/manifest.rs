@@ -57,8 +57,16 @@ pub(super) fn read_manifest(dir: &Path) -> Result<Manifest, MarketError> {
     Ok(manifest)
 }
 
+/// The largest file that an extension can have.
+const MOST_BYTES: u64 = 128 * 1024 * 1024;
+
+/// What is in a file of an extension.
+pub(super) fn read_file(path: &Path) -> std::io::Result<Vec<u8>> {
+    kael_shared::application::file_of_anybody::read_up_to(path, MOST_BYTES)
+}
+
 pub(super) fn hash_file(path: &Path) -> Result<String, MarketError> {
-    std::fs::read(path).map(|b| sha256::hex(&b)).map_err(|e| MarketError(format!("{}: {e}", path.display())))
+    read_file(path).map(|b| sha256::hex(&b)).map_err(|e| MarketError(format!("{}: {e}", path.display())))
 }
 
 pub(super) fn walk(dir: &Path, base: &Path, out: &mut Vec<PathBuf>) {
