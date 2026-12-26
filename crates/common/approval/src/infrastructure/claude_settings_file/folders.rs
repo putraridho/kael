@@ -205,6 +205,11 @@ impl Kept {
     fn gives(&self, folder: &Path) -> bool {
         folder.to_str().is_some_and(|folder| self.given.contains(folder))
     }
+
+    /// Whether the person took `folder` away here.
+    fn took(&self, folder: &Path) -> bool {
+        folder.to_str().is_some_and(|folder| self.taken.contains(folder))
+    }
 }
 
 /// Whose a settings file is.
@@ -238,8 +243,10 @@ pub struct Settled {
 
 /// `whose` the file is now is asked only when that matters, and whether only a yes counts is known for
 /// sure from then on, so what waits is looked at again. What a file besides the local settings names
-/// when Kael first sees it waits also when git takes it for the person's ([`LOOKED_AT`]). `path_of` gives the path an entry
-/// means. A yes in a repository holds in its worktrees, and one where the file is in the folders below.
+/// when Kael first sees it waits also when git takes it for the person's ([`LOOKED_AT`]). `path_of` gives
+/// the path an entry means. A yes in a repository holds in its worktrees, and one where the file is in the
+/// folders below, unless the person took the folder away there. In the local settings, a folder inside the
+/// one that has them needs none.
 pub fn settle(host: &dyn Host, named: Named<'_>, whose: impl FnOnce() -> Whose, path_of: impl Fn(&str) -> PathBuf) -> Settled {
     let mut settled = Settled::default();
     if named.entries.is_empty() {
@@ -284,14 +291,14 @@ pub fn settle(host: &dyn Host, named: Named<'_>, whose: impl FnOnce() -> Whose, 
             Whose::Unknown => (there.clone(), Ok(())),
         };
     }
-    let (kept, project) = (Kept::read(host, named.project), real(named.project));
+    let (kept, project, holder) = (Kept::read(host, named.project), real(named.project), real(named.holder));
     let main = in_main_repository(&project).map(|main| Kept::read(host, &main)).unwrap_or_default();
     for (entry, waits) in entries.into_iter().zip(waits) {
         let folder = entry.folder().map(Path::to_path_buf);
         match folder {
             _ if !waits => settled.own.push(entry.entry),
-            Some(folder) if kept.gives(&folder) || main.gives(&folder) || there.gives(&folder) => settled.given.push(folder),
-            Some(folder) if is_plainly_inside(&folder, &project) => {}
+            Some(folder) if kept.gives(&folder) || main.gives(&folder) || there.gives(&folder) && !kept.took(&folder) => settled.given.push(folder),
+            Some(folder) if is_plainly_inside(&folder, &project) || file == LOCAL_SETTINGS && is_plainly_inside(&folder, &holder) => {}
             None if file == LOCAL_SETTINGS && there.may_lead_nowhere(&entry.entry) => {}
             folder => settled.waiting.push(WaitingFolder { entry: entry.entry, folder, file }),
         }

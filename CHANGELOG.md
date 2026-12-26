@@ -32,7 +32,7 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
   - What Kael 1.71.0 already used from such a file goes on counting. Coming from an older version, you say yes once for each folder that has the file, also to rules that you saved in Kael.
   - Folders that an uncommitted `.codex/config.toml` lets Codex write to wait the same way.
   - A file that is a link to one committed in the project is left out, like a committed one.
-  - A yes to a folder in the repo's root now holds in its subfolders, and there Kael names the folders that wait in the root's file.
+  - A yes to a folder in the repo's root now holds in its subfolders. There, Kael also names the folders that wait in the root's file, and your yes to one holds for the root and for Kael's workers too.
   - When Kael can't write to its state folder, it leaves the file out and says so.
 - **`/init` now also edits the project's instructions, and takes the place of `/memory`.** Where there is an `AGENTS.md`, `CLAUDE.md` or `GEMINI.md`, `/init` asks first: open the file in your editor, or have the AI update them. Before, it went to the AI at once. Where there are none, the AI writes them, as before. `/init edit` and `/init update` skip the question.
   - In a subfolder of a git repository, instructions in a folder above count too. You can edit that file, or have the AI write new ones for the subfolder. The AI is told to leave the file above alone.

@@ -407,3 +407,22 @@ fn a_codex_config_the_person_keeps_out_of_git_is_theirs() {
     git(&["add", "-A"]);
     assert_eq!((roots().allowed.len(), roots().waiting.len()), (0, 2), "committed, it is the project's");
 }
+
+#[test]
+fn a_folder_taken_back_in_a_subfolder_is_not_given_there_by_the_yes_at_the_root() {
+    use kael_approval::infrastructure::claude_settings_file::{add_directory, remove_directory};
+    let w = World::new("codex-taken");
+    std::fs::remove_dir_all(w.project()).unwrap();
+    w.write("project/sub/x", "");
+    w.write("beside/x", "");
+    w.write("project/.codex/config.toml", "sandbox_workspace_write.writable_roots = ['../../beside']");
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(w.project()).args(args).output().unwrap().status.success(), "{args:?}");
+    git(&["init", "-q"]);
+    git(&["add", "-A"]);
+    let (sub, beside) = (w.project().join("sub"), w.0.join("beside"));
+    let roots = || writable_roots_of(&sub, &toml::Table::new(), None);
+    assert!(add_directory(&sub, &beside).unwrap() && add_directory(&w.project(), &beside).unwrap());
+    assert_eq!(roots().allowed, std::slice::from_ref(&beside));
+    assert!(remove_directory(&sub, beside.to_str().unwrap()).unwrap());
+    assert!(roots().allowed.is_empty());
+}

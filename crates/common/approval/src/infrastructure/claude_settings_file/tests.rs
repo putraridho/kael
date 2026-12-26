@@ -1751,3 +1751,34 @@ fn a_worktree_goes_by_the_main_checkout_that_its_pointer_names_as_written() {
     std::fs::write(local_settings_path(&shown), shipped_settings(&[]).to_string()).unwrap();
     assert_eq!((claude_may_read_local(&SystemHost, &tree), new_settings(&SystemHost, &tree).len()), (false, 1));
 }
+
+#[test]
+fn a_folder_inside_the_repository_needs_no_yes_below_the_root_and_in_a_worktree_either() {
+    let asks = Asks::new("own-git-inside", false);
+    run_git(&asks.project, &["init", "-q"]);
+    run_git(&asks.project, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    let tree = asks.project.with_file_name("tree");
+    run_git(&asks.project, &["worktree", "add", "-q", tree.to_str().unwrap()]);
+    for folder in ["a", "b"] {
+        std::fs::create_dir(asks.project.join(folder)).unwrap();
+    }
+    asks.write(&["b"]);
+    trust_settings(&new_settings(&SystemHost, &asks.project)).unwrap();
+    let used = [asks.project.clone(), asks.project.join("a"), tree].map(|project| claude_may_read_local(&SystemHost, &project));
+    assert_eq!(used, [true; 3]);
+}
+
+#[test]
+fn a_yes_below_the_root_to_a_folder_that_waits_in_the_roots_file_holds_for_new_worktrees() {
+    let asks = Asks::new("own-git-yes-below", false);
+    run_git(&asks.project, &["init", "-q"]);
+    run_git(&asks.project, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    let (below, tree) = (asks.project.join("sub"), asks.project.with_file_name("tree"));
+    std::fs::create_dir(&below).unwrap();
+    asks.write(&["../first"]);
+    trust_settings(&new_settings(&SystemHost, &below)).unwrap();
+    add_directory(&below, &asks.first).unwrap();
+    run_git(&asks.project, &["worktree", "add", "-q", tree.to_str().unwrap()]);
+    let used = [below, asks.project.clone(), tree].map(|project| claude_may_read_local(&SystemHost, &project));
+    assert_eq!(used, [true; 3]);
+}

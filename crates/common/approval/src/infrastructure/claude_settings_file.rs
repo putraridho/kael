@@ -414,7 +414,7 @@ pub fn save_always(project: &Path, always: &Always) -> Result<bool, SettingsErro
     })?;
     let saved = contents::wrote(&SystemHost, &real(project), &always.rules, true)? || saved;
     match always.folder.as_deref() {
-        Some(folder) => Ok(folders::give(&SystemHost, project, &real(folder))? || saved),
+        Some(folder) => Ok(give(project, &real(folder))? || saved),
         None => Ok(saved),
     }
 }
@@ -585,7 +585,20 @@ pub fn folders_held_back(host: &dyn Host, project: &Path) -> Vec<PathBuf> {
 /// already had a yes. Local settings of the person's get it too, for Claude Code by itself.
 pub fn add_directory(project: &Path, dir: &Path) -> Result<bool, SettingsError> {
     let saved = local_settings_of(&SystemHost, &real(project)) && update(project, |s| s.add(List::Directories, &dir.to_string_lossy()))?;
-    Ok(folders::give(&SystemHost, project, &real(dir))? || saved)
+    Ok(give(project, &real(dir))? || saved)
+}
+
+/// Keep the yes to `folder` for `project`, and where it waits in the person's settings of the repository's
+/// root or the main checkout: like one to the other settings there, it holds for Kael's workers too.
+fn give(project: &Path, folder: &Path) -> Result<bool, SettingsError> {
+    let given = folders::give(&SystemHost, project, folder)?;
+    for holder in read_in(&SystemHost, project).into_iter().skip(1).filter(|holder| local_settings_of(&SystemHost, holder)) {
+        let settled = settled_in(&SystemHost, &holder, &holder, || Whose::Persons).unwrap_or_default();
+        if settled.waiting.iter().any(|waiting| waiting.folder.as_deref() == Some(folder)) {
+            folders::give(&SystemHost, &holder, folder)?;
+        }
+    }
+    Ok(given)
 }
 
 /// Take an additional directory away, `dir` as the settings have it or as the folder it is. False

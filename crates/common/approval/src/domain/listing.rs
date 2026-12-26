@@ -108,7 +108,7 @@ pub fn settings_notice(new: &[NewSettings], at: &str) -> Option<String> {
 /// this computer is only listed. `at` comes before the command that says yes.
 pub fn waiting_notice(waiting: &[WaitingFolder], at: &str) -> Option<String> {
     let named: Vec<String> = waiting.iter().filter(|w| w.folder.is_some()).map(WaitingFolder::shown).collect();
-    let without = if waiting.iter().any(|w| w.file == LOCAL_SETTINGS) { format!(", and Claude Code runs without {LOCAL_SETTINGS} until then") } else { String::new() };
+    let without = if waiting.iter().any(|w| w.file == LOCAL_SETTINGS) { format!(", and Claude Code runs without {LOCAL_SETTINGS} while a folder in it waits") } else { String::new() };
     match named.as_slice() {
         [] => None,
         [one] => {

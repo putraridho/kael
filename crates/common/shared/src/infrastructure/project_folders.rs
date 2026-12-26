@@ -22,11 +22,16 @@ pub fn upwards(dir: &Path) -> impl Iterator<Item = &Path> {
 }
 
 /// `dir` and the folders above it up to the nearest one with one of `markers` in it; `dir` alone
-/// when there is none.
+/// when there is none. A marker is a file or a folder: Claude Code and git go past a `.git` that is
+/// something else, such as a pipe.
 pub fn up_to<'a>(dir: &'a Path, markers: &[&str]) -> Vec<&'a Path> {
     let folders: Vec<&Path> = upwards(dir).collect();
-    let root = folders.iter().position(|d| markers.iter().any(|m| d.join(m).exists())).unwrap_or(0);
+    let root = folders.iter().position(|d| markers.iter().any(|m| is_marker(&d.join(m)))).unwrap_or(0);
     folders.into_iter().take(root + 1).collect()
+}
+
+fn is_marker(path: &Path) -> bool {
+    path.metadata().is_ok_and(|there| there.is_dir() || there.is_file())
 }
 
 /// For a worktree, whose `.git` is a file that points to `<repository>/.git/worktrees/<name>`,
@@ -73,7 +78,7 @@ pub fn known_main_repository(root: &Path) -> Option<PathBuf> {
 
 /// The folder in the main repository that `folder`, in one of its worktrees, is a copy of.
 pub fn in_main_repository(folder: &Path) -> Option<PathBuf> {
-    let root = upwards(folder).find(|d| d.join(".git").exists())?;
+    let root = upwards(folder).find(|d| is_marker(&d.join(".git")))?;
     let main = known_main_repository(root)?;
     let below = folder.strip_prefix(root).ok()?;
     Some(if below.as_os_str().is_empty() { main } else { main.join(below) })
@@ -84,11 +89,13 @@ fn worktree_folder(root: &Path) -> Option<PathBuf> {
 }
 
 /// Where the `.git` file in `root` points to. Claude Code also takes one that git does not, with something
-/// blank or a byte order mark in front.
+/// blank or a byte order mark in front, and reads what is no UTF-8 as U+FFFD, which another folder can have
+/// in its name.
 fn pointer(root: &Path) -> Option<PathBuf> {
     let file = root.join(".git");
     let blank = |c: char| c.is_whitespace() || c == '\u{feff}';
-    let text = file.is_file().then(|| std::fs::read_to_string(&file).ok()).flatten()?;
+    let bytes = file.is_file().then(|| std::fs::read(&file).ok()).flatten()?;
+    let text = String::from_utf8_lossy(&bytes);
     Some(root.join(text.trim_matches(blank).strip_prefix("gitdir:")?.trim_matches(blank)))
 }
 
@@ -126,6 +133,16 @@ mod tests {
             std::os::unix::fs::symlink(root.join("main/.git"), root.join("shown/.git")).unwrap();
             write("linked/.git", "gitdir: ../shown/.git/worktrees/one\n".into());
             assert_eq!(main_repositories(&root.join("linked")), [root.join("main"), root.join("shown")]);
+        }
+        std::fs::create_dir_all(root.join("main/.git/worktrees/\u{fffd}")).unwrap();
+        std::fs::create_dir_all(root.join("bytes")).unwrap();
+        std::fs::write(root.join("bytes/.git"), b"gitdir: ../main/.git/worktrees/\xff\n").unwrap();
+        assert_eq!(main_repositories(&root.join("bytes")), [root.join("main")]);
+        #[cfg(unix)]
+        {
+            std::fs::create_dir_all(root.join("main/pipe")).unwrap();
+            assert!(std::process::Command::new("mkfifo").arg(root.join("main/pipe/.git")).status().unwrap().success());
+            assert_eq!(up_to(&root.join("main/pipe"), &[".git"]), [root.join("main/pipe"), root.join("main")]);
         }
         assert_eq!(up_to(&root.join("main/a/b"), &[]).len(), 1);
         let _ = std::fs::remove_dir_all(&root);
