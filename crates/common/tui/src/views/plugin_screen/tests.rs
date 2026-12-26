@@ -1314,6 +1314,14 @@ fn after_an_update_that_failed_in_one_ai_the_page_is_for_that_one() {
         wait_for(&mut screen, PAUSE);
         press(&mut screen, &[KeyCode::Char('y')]);
         answered(&mut screen);
+        if stays {
+            assert!(shown(&screen, 80, 28).contains("read it all to update it"), "it is another page now");
+        }
+        for _ in 0..8 {
+            let page = shown(&screen, 80, 28);
+            assert!(!page.contains("In Antigravity") && !page.contains("CHANGES ─── ANTIGRAVITY"), "it is only for the one that is left: {page}");
+            press(&mut screen, &[KeyCode::PageDown]);
+        }
         let page = shown(&screen, 80, 28);
         assert!(page.contains("✗ claude: no") && page.contains("UPDATE DEMO") == stays, "{page}");
         assert_eq!((page.contains("[y] update it in claude"), page.contains("antigravity  ") && stays), (stays, false), "{page}");

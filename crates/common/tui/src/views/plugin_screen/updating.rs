@@ -68,7 +68,8 @@ impl Updating {
     /// After an update that didn't work in all of them: `None` where each has it. `now`: what the AIs have.
     pub fn with_what_is_left(mut self, now: &[Held]) -> Option<Self> {
         let newest = self.newest.as_mut()?;
-        newest.of.retain(|one| now.iter().any(|held| held.provider == one.was.provider && held.id == one.was.id && is_the_one(held, &one.was)));
+        newest.keep_those(|was| now.iter().any(|held| held.provider == was.provider && held.id == was.id && is_the_one(held, was)));
+        self.reader.turned();
         let on = self.ticks.ticked();
         self.ticks = Ticks::new(newest.of.iter().map(|one| Tick { provider: one.was.provider, from: None, is_on: on.contains(&one.was.provider), why_not: one.why_not.clone() }));
         newest.of.iter().any(|one| one.why_not.is_none()).then_some(self)

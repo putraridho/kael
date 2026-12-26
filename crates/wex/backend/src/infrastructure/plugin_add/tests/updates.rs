@@ -174,6 +174,9 @@ fn updates_and_turns_in_its_home() {
     write(&home.at("shop/plugins/demo/run.sh"), "echo of the same version");
     let same = newest(&home, "demo").unwrap();
     assert!(same.of[0].why_not.is_none() && same.notes.iter().any(|note| note.contains("get it together")), "{same:?}");
+    let mut left = same.clone();
+    left.keep_those(|was| was.provider == Provider::Codex);
+    assert!(of(&left) == [Provider::Codex] && !left.notes.iter().any(|note| note.contains("get it together")), "{left:?}");
     let done = update(&home.sources(), &same, &[Provider::Codex], &Stop::default());
     assert_eq!(done, [(Provider::Claude, Ok(())), (Provider::Codex, Ok(()))], "they have it from one copy");
     assert!([Provider::Claude, Provider::Codex].iter().all(|provider| !home.held("demo", *provider).is_held_back()));
