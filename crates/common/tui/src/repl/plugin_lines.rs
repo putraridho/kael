@@ -2,6 +2,7 @@
 //! what a line does is shown first, and done once the same line is entered again.
 
 use std::collections::BTreeSet;
+use std::sync::atomic::Ordering;
 use std::path::Path;
 
 use kael_approval::domain::visible_text::visible;
@@ -233,9 +234,14 @@ impl Plugins {
                 (all.found.into_iter().flat_map(|marketplace| marketplace.offers).collect(), all.problems)
             }
         };
+        if stop.load(Ordering::Relaxed) {
+            return Err("you stopped it".into());
+        }
         let line = &read_there(line, &offers);
         if let Some(offer) = named(&offers, line)? {
-            return self.put_or_show(shelf, plugin_add::read_offer(offer, &shelf.plugins, stop)?, line, shown, stop, (width, lk));
+            let mut plugin = plugin_add::read_offer(offer, &shelf.plugins, stop)?;
+            plugin.notes.extend(problems.into_iter().filter(|why| why.starts_with(&format!("{}: ", offer.marketplace))));
+            return self.put_or_show(shelf, plugin, line, shown, stop, (width, lk));
         }
         let found = matching(&offers, &line.words);
         if found.is_empty() {

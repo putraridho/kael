@@ -10,12 +10,13 @@ use serde_json::{json, Value};
 use super::{is_a_name, Source, ToAdd, PATIENCE};
 use crate::infrastructure::mcp_list::Provider;
 use crate::infrastructure::mcp_project_servers::settings;
-use crate::infrastructure::plugin_list::is_copy;
+use crate::infrastructure::plugin_list::is_copy_in_use;
 
 pub const NAME: &str = "kael";
 /// Which folder of the person's each copy was made of, by the plugin's name.
 const FOLDERS: &str = "folders.json";
 const LIST: &str = ".claude-plugin/marketplace.json";
+const PYTHONS: &str = "__pycache__";
 const PLUGINS: &str = "plugins";
 
 pub fn folder(user: &Path) -> PathBuf {
@@ -57,7 +58,25 @@ fn change(user: &Path, edit: impl FnOnce(&mut Vec<Value>)) -> Result<(), String>
 pub fn has(user: &Path, plugin: &ToAdd) -> bool {
     let list = settings(&folder(user).join(LIST), true).ok().flatten().unwrap_or_default();
     let is_listed = list["plugins"].as_array().is_some_and(|plugins| plugins.contains(&plugin.offer.entry));
-    is_listed && (!matches!(plugin.offer.source, Source::Folder(_)) || is_copy(&plugin.folder, &folder(user).join(PLUGINS).join(&plugin.offer.name), Provider::Codex, Instant::now() + PATIENCE))
+    is_listed && (!matches!(plugin.offer.source, Source::Folder(_)) || is_copy_in_use(&plugin.folder, &folder(user).join(PLUGINS).join(&plugin.offer.name), Provider::Codex, Instant::now() + PATIENCE))
+}
+
+/// Take what Python kept while the plugin ran out of the copy of `plugin` that is there, so that the
+/// next AI gets it as it was read.
+pub fn clean(user: &Path, plugin: &ToAdd) {
+    let root = folder(user).join(PLUGINS).join(&plugin.offer.name);
+    let mut left = vec![root.clone()];
+    while let Some(at) = left.pop() {
+        for entry in std::fs::read_dir(&at).into_iter().flatten().flatten() {
+            let (at, kind) = (entry.path(), entry.file_type().ok());
+            let is_kept = at.ends_with(PYTHONS) && at.strip_prefix(&root).is_ok_and(|name| !plugin.folder.join(name).exists());
+            match kind {
+                Some(kind) if kind.is_dir() && is_kept => drop(std::fs::remove_dir_all(&at)),
+                Some(kind) if kind.is_dir() => left.push(at),
+                _ => {}
+            }
+        }
+    }
 }
 
 /// Put `plugin` in the marketplace.

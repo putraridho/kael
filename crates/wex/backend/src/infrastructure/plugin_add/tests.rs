@@ -25,7 +25,7 @@ fn write(at: &Path, text: &str) {
 fn market(root: &Path) {
     let plugins = json!([
         { "name": "demo", "source": "./plugins/demo", "description": "Says hello" },
-        { "name": "bare", "source": "./plugins/bare", "description": "Has no manifest", "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "say bye" }] }] } },
+        { "name": "bare", "source": "./plugins/bare", "description": "Has no manifest", "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "say bye" }] }] }, "lspServers": { "go": { "command": "gopls" } }, "monitors": [{ "command": "tail" }], "more": 1 },
         { "name": "other-name", "source": "./plugins/demo" },
         { "name": "needy", "source": "./plugins/needy" },
         { "name": "gone", "source": "./plugins/gone" },
@@ -36,6 +36,7 @@ fn market(root: &Path) {
         { "name": "--flag", "source": "./plugins/demo" },
     ]);
     write(&root.join(".claude-plugin/marketplace.json"), &json!({ "name": "shop", "owner": { "name": "me" }, "plugins": plugins }).to_string());
+    write(&root.join("said/bare"), r#","hooks":{"Stop":[{"hooks":[{"type":"command","command":"say bye"}]}]},"lspServers":{"go":{"command":"gopls","transport":"stdio"}},"monitors":[{"command":"tail","when":"always"}]"#);
     write(&root.join("plugins/demo/.claude-plugin/plugin.json"), r#"{"name":"demo","version":"1.0.0","userConfig":{"token":{"type":"string","title":"Token","description":"Yours"}}}"#);
     write(&root.join("plugins/demo/hooks/hooks.json"), r#"{"hooks":{"Stop":[{"hooks":[{"type":"prompt","prompt":"done?"}]}]}}"#);
     write(&root.join("plugins/demo/.mcp.json"), r#"{"srv":{"command":"srv"}}"#);
@@ -313,6 +314,17 @@ fn knows_marketplaces_in_its_home() {
     let other = know(Provider::Codex, "shop", &repo("o/shop")).unwrap_err();
     assert!(other.contains("called shop, from git@example.com:o/shop.git. To use this one instead, run codex plugin marketplace remove shop"), "{other}");
     std::fs::remove_file(home.at("codex.log")).unwrap();
+    let called = |stop: bool| marketplaces::called(&home.sources(), "shop", None, &Stop::new(stop.into())).map(|(marketplace, _)| marketplace.name);
+    let gone = json!({ "shop": { "source": { "source": "git", "url": "file:///nowhere/shop.git" }, "installLocation": home.at("shop") } });
+    write(&home.at(".claude/plugins/known_marketplaces.json"), &gone.to_string());
+    assert_eq!(called(false), Ok("shop".into()), "as it was before");
+    assert!(called(true).is_err(), "the person stopped it");
+    write(&home.at(".claude/plugins/known_marketplaces.json"), r#"{"shop":{"source":{"source":"github","repo":"o/shop"},"installLocation":"/x"}}"#);
+    write(&home.at("claude.liar"), "");
+    know(Provider::Claude, "shop", &repo("o/shop")).unwrap();
+    assert_eq!(home.log("claude"), "plugin marketplace update shop --json\n");
+    std::fs::remove_file(home.at("claude.log")).unwrap();
+    std::fs::remove_file(home.at(".claude/plugins/known_marketplaces.json")).unwrap();
     for (text, codexs, claudes) in [("o/r@v1", "o/r@v1", "o/r@v1"), ("git@github.com:o/r.git", "git@github.com:o/r.git", "git@github.com:o/r.git"), ("https://example.com/o/r#v1", "https://example.com/o/r --ref v1", "https://example.com/o/r#v1")] {
         for (provider, said) in [(Provider::Codex, codexs), (Provider::Claude, claudes)] {
             write(&home.at(&format!("{}.liar", provider.name())), "");

@@ -5,8 +5,8 @@ use std::sync::atomic::Ordering;
 use kael_shared::infrastructure::settings_file;
 use serde_json::json;
 
-use super::change::{Done, Has, STOPPED};
-use super::{is_a_name, own_command, Stop, FROM_MARKETPLACES};
+use super::change::{Done, Has};
+use super::{is_a_name, own_command, Stop, FROM_MARKETPLACES, STOPPED};
 use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::plugin_list::{Held, Listed, Sources, State};
 use crate::infrastructure::toml_tables;

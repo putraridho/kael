@@ -4,13 +4,13 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-use super::change::{add_to, add_to_antigravity, also_new, brings_more, came_with, do_the_same, is_the_same, keep_as_read, keeps, repository, uninstall, Done, Has, NO_FOLDER, STOPPED};
+use super::change::{add_to, add_to_antigravity, also_new, as_its_marketplace_says, brings_more, came_with, do_the_same, is_the_same, keep_as_read, keeps, repository, uninstall, Done, Has, NO_FOLDER};
 use super::look::{bare, read_there};
 use super::marketplaces::{called, known_as};
-use super::{kaels, mark, own_command, Found, Origin, Repo, Source, Stop, ToAdd, FROM_MARKETPLACES, PATIENCE};
+use super::{kaels, mark, own_command, Found, Origin, Repo, Source, Stop, ToAdd, FROM_MARKETPLACES, PATIENCE, STOPPED};
 use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::mcp_project_servers::settings;
-use crate::infrastructure::plugin_list::{changed_files, expect, forget, is_copy, For, Held, Listed, Sources, State};
+use crate::infrastructure::plugin_list::{changed_files, expect, forget, is_copy_in_use, For, Held, Listed, Sources, State};
 
 const OWN_FOLDER: &str = "it is a folder of yours, so it is as new as you make it";
 
@@ -51,7 +51,7 @@ pub fn read_newest(from: &Sources, listed: &Listed, id: Option<&str>, have: &[Li
     let source = its.or_else(|| own().find(|held| held.provider == Provider::Grok)).ok_or("Antigravity doesn't say where a plugin came from, so Kael can't look for a newer one. Delete it and add it again")?;
     let others: Vec<Listed> = have.iter().filter(|other| (&other.name, other.place) != (&listed.name, listed.place)).cloned().collect();
     let plugin = if source.provider == Provider::Grok { of_grok(source, &others, stop)? } else { of_a_marketplace(from, source, &others, stop)? };
-    let of: Vec<Update> = own().filter(|held| !is_the_newest(&plugin, held)).map(|held| Update {
+    let of: Vec<Update> = own().filter(|held| !is_the_newest(from, &plugin, held)).map(|held| Update {
         files: held.files.as_ref().filter(|_| held.provider != Provider::Antigravity).and_then(|files| changed_files(&plugin.folder, &files.folder, held.provider, Instant::now() + PATIENCE)),
         why_not: why_not(from, &plugin, listed, (held, source)),
         can_be_another: held.provider != source.provider && !held.id.contains('@') && !is_the_same(source, held),
@@ -121,11 +121,11 @@ fn alone(found: Found) -> Result<ToAdd, String> {
 
 /// Antigravity's copy has other files than the ones it was made of, so there what it starts, its skills
 /// and its version have to say it.
-fn is_the_newest(plugin: &ToAdd, held: &Held) -> bool {
+fn is_the_newest(from: &Sources, plugin: &ToAdd, held: &Held) -> bool {
     let (Some(files), Ok(newest)) = (&held.files, plugin.of(held.provider)) else { return false };
     match held.provider {
         Provider::Antigravity => held.version == newest.version && do_the_same(files, &newest.files),
-        provider => is_copy(&plugin.folder, &files.folder, provider, Instant::now() + PATIENCE) && !brings_more(&newest.files, files),
+        provider => is_copy_in_use(&plugin.folder, &files.folder, provider, Instant::now() + PATIENCE) && !brings_more(&newest.files, &as_its_marketplace_says(from, provider, &held.id, files)),
     }
 }
 

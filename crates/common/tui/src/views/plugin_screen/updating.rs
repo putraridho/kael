@@ -1,7 +1,5 @@
 //! The page that brings a plugin to its newest version: what changes, and then all of the new one.
 
-use std::time::Instant;
-
 use kael_approval::domain::visible_text::visible;
 use kael_backend::infrastructure::mcp_list::Provider;
 use kael_backend::infrastructure::plugin_add::{ToUpdate, Update};
@@ -10,7 +8,7 @@ use super::adding::{in_words, page, what};
 use super::draw::{caps_first, facts, Keys};
 use super::reader::Reader;
 use super::ticks::{Tick, Ticks};
-use super::{AtWork, Job, Shelf, PAUSE};
+use super::{AtWork, Job, Pause, Shelf};
 use crate::render::look::{keys, menu_top, section, Look};
 use crate::views::page::{wrapped, Parts};
 
@@ -24,8 +22,8 @@ pub(super) struct Updating {
     error: Option<String>,
     pub ticks: Ticks,
     pub reader: Reader,
-    /// When the plugin came, or a `y` that was held down since before.
-    pub at: Instant,
+    /// Since the plugin came: nobody can have read it at once.
+    pub pause: Pause,
 }
 
 /// Those of `newest` that `only` names, or all, but for one that can be another plugin.
@@ -42,11 +40,7 @@ fn notes(newest: &ToUpdate) -> Vec<String> {
 
 impl Updating {
     pub fn asked(name: &str, asked: Job<Result<ToUpdate, String>>) -> Self {
-        Self { name: name.into(), asked: Some(asked), newest: None, error: None, ticks: Ticks::default(), reader: Reader::default(), at: Instant::now() }
-    }
-
-    pub fn is_too_soon(&mut self) -> bool {
-        std::mem::replace(&mut self.at, Instant::now()).elapsed() < PAUSE
+        Self { name: name.into(), asked: Some(asked), newest: None, error: None, ticks: Ticks::default(), reader: Reader::default(), pause: Pause::default() }
     }
 
     pub fn waiting(&self) -> bool {
@@ -59,7 +53,7 @@ impl Updating {
             Some(Some(Ok(newest))) => {
                 let on = first_ticked(&newest, only);
                 self.ticks = Ticks::new(newest.of.iter().map(|one| Tick { provider: one.was.provider, from: None, is_on: on.contains(&one.was.provider), why_not: one.why_not.clone() }));
-                (self.newest, self.at) = (Some(Box::new(newest)), Instant::now());
+                (self.newest, self.pause) = (Some(Box::new(newest)), Pause::default());
             }
             Some(Some(Err(why))) => self.error = Some(why),
             Some(None) => self.error = Some("something went wrong. Try again".into()),

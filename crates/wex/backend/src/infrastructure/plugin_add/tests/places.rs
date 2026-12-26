@@ -126,3 +126,26 @@ fn downloads_with_a_key_in_its_home() {
     let said = Repo::read("me@git.invalid:o/r.git").unwrap().download(&[], &Stop::default()).unwrap_err();
     assert_eq!(said, "couldn't download me@git.invalid:o/r.git: me@git.invalid: Permission denied (publickey).");
 }
+
+#[test]
+fn a_github_name_that_ends_in_git_is_that_repository() {
+    for text in ["o/r.git", "o/r.git#side"] {
+        assert_eq!(Repo::read(text).unwrap().url, "https://github.com/o/r.git", "{text}");
+    }
+}
+
+#[test]
+fn a_place_is_taken_as_people_copy_it() {
+    for (text, shown) in [("http://github.com/o/r", "o/r"), ("HTTPS://GitHub.com/o/r", "o/r"), ("https://github.com/o/r/blob/main/README.md", "o/r@main")] {
+        let Some(look::Named::Repo(repo, folder)) = look::named(text, None) else { panic!("{text}") };
+        assert_eq!((repo.shown().as_str(), folder), (shown, None), "{text}");
+    }
+    let Some(look::Named::Repo(_, folder)) = look::named("https://github.com/o/r/blob/v1/a/b/SKILL.md", None) else { panic!("it is a file in a folder") };
+    assert_eq!(folder.as_deref(), Some("a/b"));
+    let folder = |text: &str| if let Some(look::Named::Folder(folder)) = look::named(text, Some(Path::new("/home/me"))) { Some(folder) } else { None };
+    assert_eq!(folder("'/my shop'"), Some("/my shop".into()));
+    assert_eq!(folder("\"~/shop\""), Some("/home/me/shop".into()));
+    #[cfg(unix)]
+    assert_eq!(folder("/my\\ shop"), Some("/my shop".into()));
+    assert!(!is_a_place("'words to look for'"));
+}

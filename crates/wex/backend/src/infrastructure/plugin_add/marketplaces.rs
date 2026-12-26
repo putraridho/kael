@@ -2,6 +2,7 @@
 //! AIs, and those that the person added to Claude Code or Codex.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -187,6 +188,7 @@ fn now_or_before(known: &Known, stop: &Stop) -> Result<(Marketplace, Option<Stri
     let Origin::Repo(repo) = &known.origin else { return copy().ok_or("it is not there")?.map(|before| (before, None)) };
     let now = first_files(repo, stop).and_then(|(files, commit)| of_repo(repo, &files, &commit));
     match (now, copy) {
+        (Err(why), _) if stop.load(Ordering::Relaxed) => Err(why),
         (Ok(now), _) => under_its_name(known, now).map(|now| (now, None)),
         (Err(why), copy) => match copy() {
             Some(Ok(before)) => Ok((before, Some(format!("{why}. This is how it was before")))),

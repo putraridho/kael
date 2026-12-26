@@ -9,11 +9,12 @@ use kael_shared::infrastructure::settings_file;
 use kael_shared::infrastructure::system_host::SystemHost;
 use serde_json::Value;
 
-use super::{is_a_name, kaels, own_command, Origin, Stop, ToAdd, FROM_MARKETPLACES, PATIENCE};
+use super::{is_a_name, kaels, own_command, Origin, Stop, ToAdd, FROM_MARKETPLACES, PATIENCE, STOPPED};
 use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::plugin_hold::trust_in_codex;
 use crate::infrastructure::toml_tables;
 use crate::infrastructure::mcp_project_servers::settings;
+use crate::infrastructure::plugin_list::market::with_what_it_says_now;
 use crate::infrastructure::plugin_list::{expect, forget, is_copy, keep_only, read_in, Files, For, Held, Listed, Sources, State, Why, LATE};
 
 const STILL_NAMED: &str = "it is deleted, but its name is still in";
@@ -22,7 +23,6 @@ const INSTALLED: &str = "installed-plugins";
 const MEANWHILE: &str = "it got this plugin in the meantime, so Kael left it as it is";
 pub(super) const NOT_THERE: &str = "it says that it added the plugin, but it isn't there";
 const PLUGINS_OF_ANTIGRAVITY: &str = ".gemini/config/plugins";
-pub(super) const STOPPED: &str = "you stopped it";
 pub(super) const NO_FOLDER: &str = "there is no folder to keep your yes in";
 
 pub(super) type Done = Vec<(Provider, Result<(), String>)>;
@@ -50,7 +50,10 @@ fn put(from: &Sources, plugin: &ToAdd) -> Result<(), String> {
     let has_it = |provider: &Provider| Has::now(from, *provider).own(&plugin.offer.id()).is_some();
     match FROM_MARKETPLACES.iter().find(|provider| has_it(provider)) {
         Some(provider) if !kaels::has(user, plugin) => Err(format!("{} has another plugin called {} that you added in Kael: delete that one first", provider.name(), plugin.offer.name)),
-        Some(_) => Ok(()),
+        Some(_) => {
+            kaels::clean(user, plugin);
+            Ok(())
+        }
         None => kaels::put(user, plugin),
     }
 }
@@ -91,7 +94,8 @@ pub(super) fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &
         let others: Vec<String> = new().filter(|_| provider == Provider::Grok).map(|held| held.id.clone()).collect();
         return Err(done.err().unwrap_or_else(|| NOT_THERE.into()) + &also_new(&others));
     };
-    let brings_others = provider == Provider::Claude && (!read_by.needs.is_empty() || !files.says_as(&read_by.files));
+    let seen = as_its_marketplace_says(from, provider, &id, &files);
+    let brings_others = provider == Provider::Claude && (!read_by.needs.is_empty() || !seen.says_as(&read_by.files));
     let is_with_it = |held: &&Held| match provider {
         Provider::Grok => held.files.as_ref().zip(repository(&files.folder)).is_some_and(|(other, root)| other.folder.starts_with(root)),
         _ => brings_others,
@@ -105,6 +109,13 @@ pub(super) fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &
     if Has::now(from, provider).own(&id).is_some_and(|held| held.state == State::Off) { Err("it is added, but turned off there".into()) } else { Ok(()) }
 }
 
+/// The `files` of an installed plugin with what its marketplace says of it now, to compare with what
+/// was read. See [`with_what_it_says_now`].
+pub(super) fn as_its_marketplace_says(from: &Sources, provider: Provider, id: &str, files: &Files) -> Files {
+    let plugins = from.plugins_of_claude().filter(|_| provider == Provider::Claude);
+    plugins.and_then(|plugins| with_what_it_says_now(&plugins, id, &files.folder)).unwrap_or_else(|| files.clone())
+}
+
 /// Keep the person's yes to what `provider` has of `plugin` now, when that is what they read. The
 /// outer error is for one that it has as they read it, but that doesn't work.
 pub(super) fn keep_as_read(from: &Sources, plugin: &ToAdd, provider: Provider) -> Result<Result<(), Differs>, String> {
@@ -116,7 +127,7 @@ pub(super) fn keep_as_read(from: &Sources, plugin: &ToAdd, provider: Provider) -
     if !files.parts.unread.is_empty() {
         return Ok(Err(Differs::Unread(files.parts.unread)));
     }
-    let is_it = is_copy(&plugin.folder, &files.folder, provider, end + PATIENCE) && plugin.is_as_read() && !brings_more(&read_by.files, &files);
+    let is_it = is_copy(&plugin.folder, &files.folder, provider, end + PATIENCE) && plugin.is_as_read() && !brings_more(&read_by.files, &as_its_marketplace_says(from, provider, &id, &files));
     match from.yeses.to(For::Everywhere, provider, &id, Some(&files), false).filter(|_| is_it) {
         Some(yes) => keep_only(user, &yes)?,
         None => return Ok(Err(Differs::Files)),

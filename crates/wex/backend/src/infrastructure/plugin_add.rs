@@ -29,7 +29,7 @@ pub use super::mcp_health_check::Stop;
 pub use change::{add, delete, is_the_same, keeps};
 pub use download::Repo;
 use download::Download;
-pub use look::{folder_there, is_a_place, look_in, read_again, read_offer, Found};
+pub use look::{folder_there, is_a_place, look_in, needed_by, read_again, read_offer, Found};
 pub use marketplaces::{all, Marketplaces};
 pub use switch::{is_on, stays_as_it_is, turn};
 pub use update::{read_newest, update, ToUpdate, Update};
@@ -158,6 +158,7 @@ impl ToAdd {
 }
 
 /// The time that is given to look at all of a plugin, or to compare it.
+const STOPPED: &str = "you stopped it";
 const PATIENCE: Duration = Duration::from_secs(10);
 
 fn mark(folder: &Path) -> Option<String> {

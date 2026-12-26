@@ -447,3 +447,22 @@ fn a_plugin_of_a_marketplace_needs_one_of_the_same_marketplace_unless_it_names_a
     manifest("demo", json!(["mine"]));
     assert!(matches!(stands(), Some(State::Broken(_))), "it is in no marketplace");
 }
+
+/// Kael deletes what it just added when these two differ.
+#[test]
+fn what_claude_code_writes_down_of_an_entry_is_no_other_plugin() {
+    for (entry, declared) in [
+        (
+            serde_json::json!({"name": "demo", "source": "./demo", "strict": false, "lspServers": {"go": {"command": "gopls", "extensionToLanguage": {".go": "go"}}}}),
+            serde_json::json!({"lspServers": {"go": {"command": "gopls", "extensionToLanguage": {".go": "go"}, "transport": "stdio"}}, "strict": false, "relativeSource": "./demo"}),
+        ),
+        (serde_json::json!({"name": "demo", "source": {"source": "github", "repo": "o/r"}}), serde_json::json!({"strict": true, "sourceIsExternal": true})),
+    ] {
+        let world = World::new();
+        installed(&world, declared, serde_json::json!([entry.clone()]));
+        let read = Unpacked::read(std::path::Path::new(&world.at("cache/demo")), &entry, Provider::Claude);
+        let seen = market::with_what_it_says_now(&world.at(".claude/plugins"), "demo@market", &world.at("cache/demo")).unwrap();
+        assert!(seen.parts.mark() == read.files.parts.mark() && seen.says_as(&read.files), "{entry}");
+        assert!(!format!("{:?}", parts(&world.one(), Provider::Claude)).contains("sourceIsExternal"));
+    }
+}

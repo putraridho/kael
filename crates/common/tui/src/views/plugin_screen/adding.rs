@@ -9,8 +9,6 @@
 //!   mintlify      Build documentation sites
 //! ```
 
-use std::time::Instant;
-
 use crossterm::event::{KeyCode, KeyEvent};
 use kael_approval::domain::visible_text::visible;
 use kael_backend::infrastructure::mcp_list::{Place, Provider};
@@ -20,7 +18,7 @@ use kael_backend::infrastructure::plugin_list::{Parts as PluginParts, Program, U
 use super::draw::{brings, caps_first, Keys};
 use super::reader::Reader;
 use super::ticks::{Tick, Ticks};
-use super::{AtWork, Job, PluginHost, Shelf, PAUSE};
+use super::{AtWork, Job, Pause, PluginHost, Shelf};
 use crate::input::editor::Editor;
 use crate::render::look::{dashed, keys, marker, menu_top, section, Look};
 use crate::render::text::plural;
@@ -281,25 +279,20 @@ pub(super) struct Offering {
     not_there: Option<String>,
     pub ticks: Ticks,
     pub reader: Reader,
-    /// When the plugin came, or a `y` that was held down since before.
-    pub at: Instant,
+    /// Since the plugin came: nobody can have read it at once.
+    pub pause: Pause,
 }
 
 impl Offering {
     pub fn asked(name: &str, asked: Job<Result<ToAdd, String>>) -> Self {
-        Self { name: name.into(), asked: Some(asked), plugin: None, error: None, not_there: None, ticks: Ticks::default(), reader: Reader::default(), at: Instant::now() }
+        Self { name: name.into(), asked: Some(asked), plugin: None, error: None, not_there: None, ticks: Ticks::default(), reader: Reader::default(), pause: Pause::default() }
     }
 
     /// `only`: the AIs that are ticked at first, where there are any.
     pub fn of(plugin: Box<ToAdd>, providers: &[Provider], only: &[Provider]) -> Self {
         let here = plugin.of.iter().filter(|(provider, _)| providers.contains(provider));
         let ticks = Ticks::new(here.map(|(provider, of)| Tick { provider: *provider, from: None, is_on: only.is_empty() || only.contains(provider), why_not: of.as_ref().err().cloned() }));
-        Self { name: plugin.offer.name.clone(), asked: None, plugin: Some(plugin), error: None, not_there: cannot_add_to(only, providers), ticks, reader: Reader::default(), at: Instant::now() }
-    }
-
-    /// Whether this press comes right after the page did: nobody can have read it.
-    pub fn is_too_soon(&mut self) -> bool {
-        std::mem::replace(&mut self.at, Instant::now()).elapsed() < PAUSE
+        Self { name: plugin.offer.name.clone(), asked: None, plugin: Some(plugin), error: None, not_there: cannot_add_to(only, providers), ticks, reader: Reader::default(), pause: Pause::default() }
     }
 
     pub fn waiting(&self) -> bool {
