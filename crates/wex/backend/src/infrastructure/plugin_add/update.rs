@@ -13,7 +13,7 @@ use super::look::{bare, read_there};
 use super::switch::{still_used_here, turn_off};
 use super::marketplaces::{called, known_as, AS_BEFORE, UNSEEN};
 use super::others::{that_come_along, Others, BRINGS};
-use super::{kaels, mark, own_command, Found, Origin, Repo, Source, Stop, ToAdd, FROM_MARKETPLACES, PATIENCE, STOPPED};
+use super::{kaels, mark, CHANGED_SINCE, own_command, Found, Origin, Repo, Source, Stop, ToAdd, FROM_MARKETPLACES, PATIENCE, STOPPED};
 use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::mcp_project_servers::settings;
 use crate::infrastructure::plugin_list::{changed_files, expect, forget, is_alike, keep, read_in, For, Held, Listed, Sources, State, Unpacked};
@@ -186,7 +186,7 @@ pub fn update(from: &Sources, newest: &ToUpdate, providers: &[Provider], stop: &
         match (&one.why_not, &now.unread) {
             (Some(why), _) => Err(why.clone()),
             (None, Some(why)) => Err(format!("Kael can't tell what it has: {why}")),
-            _ if !plugin.is_as_read() => Err("its files changed since you read them. Look for the update again".into()),
+            _ if !plugin.is_as_read() => Err(format!("{CHANGED_SINCE}. Look for the update again")),
             _ if !now.own(&one.was.id).is_some_and(|now| is_the_one(now, &one.was)) => Err("it changed there since you looked. Look for the update again".into()),
             _ => Ok(()),
         }

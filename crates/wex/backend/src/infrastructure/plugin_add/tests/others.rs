@@ -76,8 +76,8 @@ fn what_the_others_would_have_of_a_plugin() {
         one.held[0] = Held { provider, through_claude, ..one.held[0].clone() };
         one
     };
-    assert_eq!(why(&read("demo", &[through("demo@shop", GROK, true)]), GROK), "it uses Claude's already");
-    assert_eq!(why(&read("demo", &[through("demo@other", GROK, true)]), GROK), "it uses Claude's demo@other, and this one would take its place");
+    assert_eq!(why(&read("demo", &[through("demo@shop", GROK, true)]), GROK), "it uses Claude Code's already");
+    assert_eq!(why(&read("demo", &[through("demo@other", GROK, true)]), GROK), "it uses demo@other of Claude Code's, and this one would take its place");
     assert_eq!(why(&read("demo", &[through("demo", GROK, false)]), GROK), "it has a plugin called demo already");
 }
 

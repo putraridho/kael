@@ -14,16 +14,17 @@ use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::plugin_list::{Held, Listed, Sources, State};
 use crate::infrastructure::toml_tables;
 
-/// Whether the plugin is turned on there, also when something keeps it from working.
+/// Whether the plugin is turned on there, also when something keeps it from working. One
+/// that only this project has on isn't: the switch is for all projects.
 pub fn is_on(held: &Held) -> bool {
-    held.state != State::Off
+    held.state != State::Off && !held.is_off_elsewhere()
 }
 
 /// Why Kael doesn't turn this copy of a plugin on or off, in a sentence. `have`: all that there are.
 pub fn stays_as_it_is(listed: &Listed, held: &Held, have: &[Listed]) -> Option<String> {
     let all: Vec<&Held> = have.iter().filter_map(|listed| listed.by(held.provider)).collect();
     match held.provider {
-        _ if held.through_claude => Some("it uses Claude's, so it goes with that one".into()),
+        _ if held.through_claude => Some("it uses Claude Code's, so it goes with that one".into()),
         _ if listed.place != Place::Everywhere && can_be_installed_here(held) => Some("this project brings it, or you installed it only here: say yes to it or take that back on its page, or turn it on or off in Claude Code".into()),
         _ if listed.place != Place::Everywhere => Some("this project brings it: say yes to it or take that back on its page".into()),
         Provider::Antigravity => Some(format!("Kael can't see whether it is on there. agy plugin disable {name} turns it off, and agy plugin enable {name} on", name = held.id)),

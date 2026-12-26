@@ -56,7 +56,7 @@ pub(super) struct Others(Vec<(String, Option<There>)>);
 
 impl Others {
     /// Keep those yeses: all but for the plugin `id`, which comes from `origin`. What can't have a yes waits
-    /// for one in any case.
+    /// for one in any case. Where one can't be kept, those before it go again.
     pub(super) fn known(from: &Sources, user: &Path, provider: Provider, had: &Has, (id, origin): (&str, &Origin)) -> Result<Self, String> {
         let mut known = Self::default();
         let market = |id: &str| id.rsplit_once('@').map(|(_, market)| market.to_string());
@@ -68,9 +68,13 @@ impl Others {
         for held in had.everywhere().filter(|held| held.id != id && market(&held.id) == market(id) && held.state != State::Off && !was_given(held)) {
             let mut files = held.files.clone().unwrap_or_default();
             files.look_at_all(Instant::now() + PATIENCE);
-            match yeses.to(For::Everywhere, CODEX, &held.id, held.files.as_ref().map(|_| &files), false) {
-                Some(yes) => keep(user, &yes)?,
-                None => expect(user, CODEX, &held.id)?,
+            let kept = match yeses.to(For::Everywhere, CODEX, &held.id, held.files.as_ref().map(|_| &files), false) {
+                Some(yes) => keep(user, &yes),
+                None => expect(user, CODEX, &held.id),
+            };
+            if let Err(why) = kept {
+                known.0.iter().for_each(|(id, _)| drop(forget(user, CODEX, id)));
+                return Err(why);
             }
             known.0.push((held.id.clone(), There::of(held)));
         }

@@ -35,11 +35,14 @@ impl Plugins {
     /// The plugins of every AI, as their files are now, and a command of the person's own that lost
     /// its name to this screen.
     pub fn shelf(&self) -> Shelf {
-        let read = plugin_list::read(&self.sources());
+        let sources = self.sources();
+        let mut read = plugin_list::read(&sources);
+        read.plugins.iter_mut().filter(|plugin| plugin.description == plugin_add::ADDED).for_each(|plugin| plugin.description.clear());
         let lib = Library::discover(&Places::from_env(&self.dir), &crate::render::taken_names());
         let shadowed = ["plugin", "plugins"].into_iter().filter_map(|name| lib.problem_of(name)).map(str::to_string);
         let notes = read.unread.iter().map(|why| format!("{why}{UNTOLD}")).chain(read.left_out).chain(shadowed).collect();
-        Shelf::new(read.plugins, notes, installed)
+        let places = sources.kael.as_deref().map(plugin_add::places).unwrap_or_default();
+        Shelf { places, ..Shelf::new(read.plugins, notes, installed) }
     }
 
     /// Keep the person's answer to `plugin` as it was shown, and say what came of it.
@@ -81,7 +84,7 @@ impl Plugins {
         let name = visible(&plugin.name);
         let has_hooks = |held: &&Held| held.provider == Provider::Codex && held.files.as_ref().is_some_and(|files| !files.parts.hooks.is_empty());
         let codexs = if plugin.given().iter().any(has_hooks) { " Codex keeps the one for its hooks, in case you turn it on there: /hooks in codex takes that back." } else { "" };
-        let now = if plugin.is_on_by_a_yes() { "" } else { " It is on as before, and Kael won't hold it back when it changes." };
+        let now = without_a_yes(plugin);
         plugin_hold::take_back_yes(&self.dir, plugin).map(|()| format!("You took back your yes to {name}.{now}{codexs}")).map_err(|why| format!("Your yes to {name} is still there: {why}."))
     }
 
@@ -89,8 +92,10 @@ impl Plugins {
     pub fn put(&self, plugin: &ToAdd, to: &[Provider], stop: &Stop) -> Said {
         let before = plugin_list::read(&self.sources()).plugins;
         let done = plugin_add::add(&self.sources(), plugin, to, stop);
-        let line = told(&done, "Added", "to", &plugin.offer.name, "It works from your next message.");
         let shelf = self.shelf();
+        let is_added = |held: &&Held| held.id == plugin.offer.id() && done.iter().any(|(provider, done)| *provider == held.provider && done.is_ok());
+        let here: String = shelf.plugins.iter().flat_map(|listed| &listed.held).filter(is_added).filter_map(goes_on_here).map(|said| format!(" {said}")).collect();
+        let line = told(&done, "Added", "to", &plugin.offer.name, &format!("It works from your next message.{here}"));
         let line = with_those_along(line, &before, &shelf.plugins, &plugin.offer.name);
         Said { shelf, line }
     }
@@ -149,6 +154,15 @@ impl Plugins {
     }
 }
 
+/// How a plugin stands once its yes is taken back, and how it gets another.
+fn without_a_yes(plugin: &Listed) -> String {
+    let can_be_anew = plugin.given().iter().any(|held| plugin_add::keeps(plugin, held).is_none());
+    match plugin.is_on_by_a_yes() {
+        true => String::new(),
+        false => format!(" It is on as before, and Kael won't hold it back when it changes.{}", if can_be_anew { " To have Kael watch it again, delete it and add it again." } else { "" }),
+    }
+}
+
 /// `line`, with the other plugins than `name` that an AI changed along with it, and that Kael keeps off since:
 /// Codex brings all of a marketplace to the newest version together.
 fn with_those_along(line: Result<String, String>, before: &[Listed], now: &[Listed], name: &str) -> Result<String, String> {
@@ -181,21 +195,35 @@ fn unsure(held: &Held) -> Option<String> {
     (held.state == State::Installed).then(|| format!("Kael can't see whether {} uses it: something that it needs can be missing or too old.", held.provider.name()))
 }
 
+/// That this project keeps to a copy of its own, which goes before `held`.
+fn goes_on_here(held: &Held) -> Option<String> {
+    held.gives_way_here().then(|| format!("In this project, {} goes on with the copy that it has here.", held.provider.name()))
+}
+
 /// Why the plugin `name` doesn't work, as these AIs have it now.
 fn trouble(name: &str, held: &[&Held]) -> Vec<String> {
     let waits = held.iter().any(|held| held.is_held_back()).then(|| format!("Kael keeps it off until you say yes to it: /plugins {}.", visible(name)));
     let fails = held.iter().filter_map(|held| match &held.state {
+        _ if held.gives_way_here() => goes_on_here(held),
         State::Unused(why) | State::Broken(why) => Some(format!("It doesn't work in {} yet: {}.", held.provider.name(), visible(why))),
         _ => None,
     });
     waits.into_iter().chain(fails).collect()
 }
 
-/// What came of adding or deleting the plugin `name`, an AI at a time.
+/// What came of adding or deleting the plugin `name`: what is the same for several AIs is said once.
 fn told(done: &[(Provider, Result<(), String>)], verb: &str, where_to: &str, name: &str, then: &str) -> Result<String, String> {
     let name = visible(name);
     let good: Vec<String> = done.iter().filter(|(_, done)| done.is_ok()).map(|(provider, _)| provider.name().to_string()).collect();
-    let bad: Vec<String> = done.iter().filter_map(|(provider, done)| Some(format!("{}: {}.", provider.name(), done.as_ref().err()?.trim_end_matches('.')))).collect();
+    let mut whys: Vec<(&str, Vec<String>)> = Vec::new();
+    for (provider, done) in done {
+        let Err(why) = done else { continue };
+        match whys.iter_mut().find(|(other, _)| other == why) {
+            Some((_, names)) => names.push(provider.name().into()),
+            None => whys.push((why, vec![provider.name().into()])),
+        }
+    }
+    let bad: Vec<String> = whys.iter().map(|(why, names)| format!("{}: {}.", in_a_row(names), why.trim_end_matches('.'))).collect();
     let said = if good.is_empty() { String::new() } else { format!("{verb} {name} {where_to} {}. {then}", in_a_row(&good)).trim().to_string() };
     if bad.is_empty() { Ok(said) } else { Err(format!("{} {said}", bad.join(" ")).trim().to_string()) }
 }
@@ -273,12 +301,17 @@ fn its_rows<'a>(shelf: &'a Shelf, plugin: &Listed) -> Vec<&'a Listed> {
 
 /// What there is to tell of the plugins of a session by itself.
 pub(super) fn news(dir: &Path, added: &[PathBuf]) -> Vec<(News, String)> {
-    let counts = |news: &News| match news {
-        News::Unheld => installed(Provider::Antigravity),
-        News::OnlyGrok => installed(Provider::Grok),
-        _ => true,
-    };
-    plugin_hold::news(dir, added).into_iter().filter(|(news, _)| counts(news)).collect()
+    plugin_hold::news(dir, added).into_iter().filter(|(news, _)| only_of(*news).is_none_or(installed)).collect()
+}
+
+/// The AI that some news is only about.
+fn only_of(news: News) -> Option<Provider> {
+    match news {
+        News::Unheld => Some(Provider::Antigravity),
+        News::OnlyGrok => Some(Provider::Grok),
+        News::NoAccount => Some(Provider::Codex),
+        _ => None,
+    }
 }
 
 /// A sentence for each kind of news. `at` is where a command is to be typed, when that is not
@@ -304,6 +337,7 @@ fn said(news: News, names: &[String], at: &str) -> String {
         News::Unheld => format!("Antigravity runs this project's {plugins} {shown} without asking, and Kael can't hold {them} back: {at}/plugins"),
         News::Unclear => format!("Kael can't read all that the {plugins} {shown} run{}, or not in time, so {} off: {at}/plugins", if one { "s" } else { "" }, if one { "it stays" } else { "they stay" }),
         News::NoSettings => format!("Claude runs without this project's settings, because Kael can't tell which plugins they turn on: {}. Fix that and they come back", names.join(", ")),
+        News::NoAccount => format!("Codex runs without the plugins of your ChatGPT account, because {}. Fix that and they come back", names.join(", ")),
         News::Added => format!("a folder you added turns on the {plugins} {shown}. Kael leaves {them} off: if you want {them}, turn {them} on for yourself in Claude Code"),
     }
 }
@@ -327,11 +361,28 @@ mod tests {
     }
 
     #[test]
+    fn a_yes_that_is_taken_back_says_how_there_can_be_another() {
+        let of = |place, given_for| {
+            let empty = kael_testkit::temp_folder::Dir::new();
+            let mut files = plugin_list::Files { folder: empty.path().into(), ..Default::default() };
+            files.look_at_all(std::time::Instant::now() + std::time::Duration::from_secs(9));
+            let given = plugin_list::Yeses::of(None, Path::new("/x")).to(given_for, Provider::Claude, "demo@m", Some(&files), false).unwrap();
+            let held = Held { provider: Provider::Claude, state: State::On, waits: None, given: Some(given), id: "demo@m".into(), from: None, is_from_here: false, version: String::new(), files: None, without: vec![], through_claude: false };
+            without_a_yes(&Listed { name: "demo".into(), place, description: String::new(), held: vec![held], pack: None })
+        };
+        assert!(of(Place::Everywhere, plugin_list::For::Everywhere).ends_with(" To have Kael watch it again, delete it and add it again."));
+        assert!(!of(Place::Project, plugin_list::For::Everywhere).contains("delete it"), "Kael can't delete that one");
+        assert_eq!(of(Place::Project, plugin_list::For::ThisProject), "");
+    }
+
+    #[test]
     fn what_one_ai_did_is_said_beside_the_failure_of_another() {
         let done = [(Provider::Claude, Ok(())), (Provider::Codex, Err("no.".to_string()))];
         assert_eq!(told(&done, "Added", "to", "demo", "Then."), Err("codex: no. Added demo to claude. Then.".into()));
         assert_eq!(told(&done[..1], "Added", "to", "demo", ""), Ok("Added demo to claude.".into()));
         assert_eq!(told(&done[1..], "Added", "to", "demo", "Then."), Err("codex: no.".into()));
+        let stopped = [Provider::Claude, Provider::Codex].map(|provider| (provider, Err("you stopped it".to_string())));
+        assert_eq!(told(&stopped, "Added", "to", "demo", "Then."), Err("claude and codex: you stopped it.".into()), "it is said once");
     }
 
     /// Codex keeps to a server of the person's that has the name of one of the plugin's.
@@ -358,8 +409,10 @@ mod tests {
         write(".codex/config.toml", "[mcp_servers.mine]\ncommand = \"z\"\n");
         let host = Plugins { dir: home.clone(), home: Some(home.clone()), local_only: false };
         let Found::Plugin(demo) = plugin_add::look_in("./demo", None, &home, &[], &Stop::default()).unwrap() else { panic!("no plugin") };
-        let notes = host.with_clashes(*demo).notes(&[Provider::Codex]).join(" ");
+        let demo = host.with_clashes(*demo);
+        let notes = demo.notes(&[Provider::Codex]).join(" ");
         assert!(notes.contains("Codex has a server called mine of yours already"), "{notes}");
+        assert!(!demo.notes(&[Provider::Claude]).join(" ").contains("Codex has a server"), "it is nothing for who has only Claude Code");
     }
 
     #[test]
@@ -377,6 +430,12 @@ mod tests {
     }
 
     #[test]
+    fn news_of_one_ai_is_only_for_who_has_it() {
+        assert_eq!([News::Unheld, News::OnlyGrok, News::NoAccount].map(only_of), [Provider::Antigravity, Provider::Grok, Provider::Codex].map(Some));
+        assert_eq!([News::Project, News::Changed, News::Unasked, News::Python, News::Unclear, News::Added, News::NoSettings].map(only_of), [None; 7]);
+    }
+
+    #[test]
     fn each_kind_of_news_is_a_sentence_that_names_the_plugins() {
         let of = |news: &[(News, &str)]| notices(&news.iter().map(|(news, name)| (*news, name.to_string())).collect::<Vec<_>>(), "");
         assert_eq!(of(&[(News::Project, "a\u{1b}[2J")]), ["this project turns on the plugin a␛[2J. It is off until you say yes: /plugins"]);
@@ -388,6 +447,7 @@ mod tests {
         assert_eq!(of(&[(News::Python, "a")]), ["there is a new file in the plugin a that Python can have made, so it is off again. Say yes again: /plugins. Its page says how to keep that from happening"]);
         assert_eq!(of(&[(News::Unasked, "a"), (News::Unasked, "b")]), ["the plugins a and b came or changed without your yes, so they stay off until you say yes: /plugins"]);
         assert_eq!(of(&[(News::OnlyGrok, "a")]), ["Grok goes without the plugin a, because what it would run isn't what you said yes to: /plugins"]);
+        assert_eq!(of(&[(News::NoAccount, "x is so")]), ["Codex runs without the plugins of your ChatGPT account, because x is so. Fix that and they come back"]);
         assert!(of(&[(News::NoSettings, "x is not valid JSON")])[0].contains("because Kael can't tell which plugins they turn on: x is not valid JSON."));
     }
 }

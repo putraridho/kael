@@ -9,13 +9,15 @@
 //!   mintlify      Build documentation sites
 //! ```
 
+use std::cell::Cell;
+
 use crossterm::event::{KeyCode, KeyEvent};
 use kael_approval::domain::visible_text::visible;
 use kael_backend::infrastructure::mcp_list::{Place, Provider};
-use kael_backend::infrastructure::plugin_add::{is_a_place, Found, Marketplaces, Offer, ToAdd, KAELS};
+use kael_backend::infrastructure::plugin_add::{is_a_place, is_another_link, Found, Marketplaces, Offer, ToAdd, KAELS, WHICH_LINKS};
 use kael_backend::infrastructure::plugin_list::{Parts as PluginParts, Program, Unpacked};
 
-use super::draw::{brings, caps_first, Keys};
+use super::draw::{brings, caps_first, Keys, ROOMY};
 use super::reader::Reader;
 use super::ticks::{Tick, Ticks};
 use super::{AtWork, Job, Pause, PluginHost, Shelf};
@@ -200,6 +202,7 @@ impl Finding {
             () if closed.is_some() => (message(&closed.unwrap_or_default()), None),
             () if self.looking.is_some() => (message(&format!("Looking in {}…", visible(&self.place))), None),
             () if self.is_a_place() => (vec![format!("{}{}", lk.ink(marker(true)), lk.strong(&truncate_to_width(&format!("Look in {typed}"), width.saturating_sub(2))))], Some("look")),
+            () if shown.is_empty() && is_another_link(self.text.text()) => (message(&format!("{WHICH_LINKS}.")), None),
             () if shown.is_empty() && self.asked.is_some() => (message("Looking in the marketplaces…"), None),
             () if shown.is_empty() && self.all.is_empty() && self.only.is_none() => ([message("No marketplace could be read."), problems().collect()].concat(), None),
             () if shown.is_empty() && self.only.is_none() && !self.problems.is_empty() => ([message(&format!("No plugin matches “{typed}”, but not every marketplace could be read.")), problems().collect(), openais()].concat(), None),
@@ -210,7 +213,9 @@ impl Finding {
             () => {
                 let at = self.cursor.selected.min(shown.len() - 1);
                 let has = |offer: &Offer| shelf.plugins.iter().any(|listed| listed.place == Place::Everywhere && listed.held.iter().any(|held| held.id == offer.id() || !held.through_claude && held.id == offer.name && self.all.iter().filter(|other| other.name == offer.name).count() == 1));
-                foot.splice(0..0, self.glance(shown[at], has(shown[at]), width, lk));
+                if height >= ROOMY {
+                    foot.splice(0..0, self.glance(shown[at], has(shown[at]), width, lk));
+                }
                 foot.extend(problems().take(2));
                 let room = height.saturating_sub(head.len() + foot.len() + 2).max(1);
                 let page = if shown.len() > room { (room - 1).max(1) } else { room };
@@ -252,11 +257,17 @@ pub(super) fn from(offer: &Offer) -> String {
     })
 }
 
+pub const NO_AI: &str = "None of the AIs that Kael adds plugins to is installed here: Claude Code, Codex, Antigravity and Grok.";
+
+/// Which of `only` are not among `providers`, in a sentence.
+pub fn not_installed(only: &[Provider], providers: &[Provider]) -> Option<String> {
+    let names: Vec<&str> = only.iter().filter(|provider| !providers.contains(provider)).map(|provider| provider.name()).collect();
+    (!names.is_empty()).then(|| format!("{} {} installed here", in_words(&names), if names.len() == 1 { "isn't" } else { "aren't" }))
+}
+
 /// Why nothing can be added to `only` these AIs, where none of them is one of `providers`.
 pub fn cannot_add_to(only: &[Provider], providers: &[Provider]) -> Option<String> {
-    let names = only.iter().map(|provider| provider.name()).collect::<Vec<_>>();
-    let is_none = !only.is_empty() && !only.iter().any(|provider| providers.contains(provider));
-    is_none.then(|| format!("{} {} installed here", in_words(&names), if names.len() == 1 { "isn't" } else { "aren't" }))
+    not_installed(only, providers).filter(|_| !only.iter().any(|provider| providers.contains(provider)))
 }
 
 /// The `offers` that have every word of `typed`: the ones whose name starts with what is typed go
@@ -284,20 +295,24 @@ pub(super) struct Offering {
     not_there: Option<String>,
     pub ticks: Ticks,
     pub reader: Reader,
+    /// Whether what the plugin is for was in the text to read, for want of room over it.
+    is_low: Cell<bool>,
     /// Since the plugin came: nobody can have read it at once.
     pub pause: Pause,
+    /// Its files are others now than the ones on the page, so a yes to that adds nothing.
+    pub is_old: bool,
 }
 
 impl Offering {
     pub fn asked(name: &str, asked: Job<Result<ToAdd, String>>) -> Self {
-        Self { name: name.into(), asked: Some(asked), plugin: None, error: None, not_there: None, ticks: Ticks::default(), reader: Reader::default(), pause: Pause::default() }
+        Self { name: name.into(), asked: Some(asked), plugin: None, error: None, not_there: None, ticks: Ticks::default(), reader: Reader::default(), is_low: Cell::default(), pause: Pause::default(), is_old: false }
     }
 
     /// `only`: the AIs that are ticked at first, where there are any.
     pub fn of(plugin: Box<ToAdd>, providers: &[Provider], only: &[Provider]) -> Self {
         let here = plugin.of.iter().filter(|(provider, _)| providers.contains(provider));
         let ticks = Ticks::new(here.map(|(provider, of)| Tick { provider: *provider, from: None, is_on: only.is_empty() || only.contains(provider), why_not: of.as_ref().err().cloned() }));
-        Self { name: plugin.offer.name.clone(), asked: None, plugin: Some(plugin), error: None, not_there: cannot_add_to(only, providers), ticks, reader: Reader::default(), pause: Pause::default() }
+        Self { name: plugin.offer.name.clone(), asked: None, plugin: Some(plugin), error: None, not_there: cannot_add_to(only, providers), ticks, reader: Reader::default(), is_low: Cell::default(), pause: Pause::default(), is_old: false }
     }
 
     pub fn waiting(&self) -> bool {
@@ -314,7 +329,7 @@ impl Offering {
     }
 
     pub fn can_be_added(&self) -> bool {
-        self.plugin.is_some() && !self.ticks.ticked().is_empty()
+        self.plugin.is_some() && !self.is_old && !self.ticks.ticked().is_empty()
     }
 
     /// `said`: what came of adding it.
@@ -327,24 +342,35 @@ impl Offering {
             };
             return Parts { head, body, keys: vec![keys(&[("esc", "back")], width, lk)], ..Parts::default() };
         };
-        head.extend(what(plugin, width, lk));
-        head.push(String::new());
-        head.push(section("add it to", "", width, lk));
+        let is_low = height < ROOMY;
+        if self.is_low.replace(is_low) != is_low {
+            self.reader.turned();
+        }
+        if !is_low {
+            head.extend(what(plugin, width, lk));
+            head.push(String::new());
+            head.push(section("add it to", "", width, lk));
+        }
         if self.ticks.is_empty() {
-            head.extend(wrapped("None of the AIs that Kael adds plugins to is installed here: Claude Code, Codex, Antigravity and Grok.", width.saturating_sub(2), |l| format!("  {}", lk.decide(l))));
+            head.extend(wrapped(NO_AI, width.saturating_sub(2), |l| format!("  {}", lk.decide(l))));
         }
         head.extend(self.ticks.rows(width, lk));
         head.extend(self.not_there.iter().flat_map(|why| wrapped(&format!("{why}."), width.saturating_sub(2), |l| format!("  {}", lk.decide(l)))));
+        let mut groks = Vec::new();
         if self.ticks.ticked().contains(&Provider::Claude) && shelf.providers.contains(&Provider::Grok) {
             let is_refused = self.plugin.as_ref().is_some_and(|plugin| plugin.takers().all(|provider| provider != Provider::Grok));
-            head.extend(wrapped(if is_refused { ITS_CLAUDES_ALL_THE_SAME } else { "grok uses Claude's, unless its settings say otherwise" }, width.saturating_sub(2), |l| format!("  {}", lk.faint(l))));
+            groks.extend(wrapped(if is_refused { ITS_CLAUDES_ALL_THE_SAME } else { "Grok uses Claude Code's, unless its settings say otherwise" }, width.saturating_sub(2), |l| format!("  {}", lk.faint(l))));
         }
-        head.push(String::new());
+        if !is_low {
+            head.append(&mut groks);
+            head.push(String::new());
+        }
         let yes = self.ticks.yes("add it", "to", width);
-        let hints = [self.can_be_added().then_some(("y", yes.as_str())), self.ticks.has_a_choice().then_some(("←→ space", "choose")), Some(("↑↓", "scroll")), Some(("esc", "back"))];
+        let hints = [self.can_be_added().then_some(("y", yes.as_str())), (!self.is_old && self.ticks.has_a_choice()).then_some(("←→ space", "choose")), Some(("↑↓", "scroll")), Some(("esc", "back"))];
         let keys = Keys::new(hints, width, lk);
         let room = height.saturating_sub(head.len() + 2 + keys.rows + said.len());
-        let shown = self.reader.shown(|| page(plugin, &shelf.providers, "Once added", width, lk), width, room, self.can_be_added().then_some("add it"), lk);
+        let text = || page(plugin, &shelf.providers, "Once added", width, lk);
+        let shown = self.reader.shown(|| if is_low { [what(plugin, width, lk), groks, vec![String::new()], text()].concat() } else { text() }, width, room, self.can_be_added().then_some("add it"), lk);
         let keys = keys.shown(at_work, self.reader.is_read(), shown.is_cut, width, lk);
         Parts { head, body: shown.body, foot: std::iter::once(shown.under).chain(said).collect(), keys, ..Parts::default() }
     }
@@ -372,7 +398,7 @@ fn here<'a>(plugin: &'a ToAdd, providers: &'a [Provider]) -> impl Iterator<Item 
     plugin.of.iter().filter(move |(provider, _)| !is_any || providers.contains(provider)).map(|(provider, of)| (*provider, of))
 }
 
-const ITS_CLAUDES_ALL_THE_SAME: &str = "Grok uses Claude's all the same, unless its settings say otherwise";
+const ITS_CLAUDES_ALL_THE_SAME: &str = "Grok uses Claude Code's all the same, unless its settings say otherwise";
 
 /// Why some of `providers` can't take the plugin. `said`: what is typed, as it is typed there.
 pub(super) fn refused(plugin: &ToAdd, providers: &[Provider], said: impl Fn(&str) -> String, width: usize, lk: &Look) -> Vec<String> {
@@ -393,7 +419,7 @@ pub(super) fn page(plugin: &ToAdd, providers: &[Provider], once: &str, width: us
         }
     }
     let has = |wanted: Provider| here(plugin, providers).any(|(provider, of)| provider == wanted && of.is_ok());
-    copies.extend(plugin.groks.as_ref().filter(|_| has(Provider::Claude) && !has(Provider::Grok)).map(|groks| (vec!["grok, from Claude's"], groks)));
+    copies.extend(plugin.groks.as_ref().filter(|_| has(Provider::Claude) && !has(Provider::Grok)).map(|groks| (vec!["grok, from Claude Code's"], groks)));
     let mut rows = Vec::new();
     for (names, of) in &copies {
         rows.push(section("what it brings", &if copies.len() > 1 { names.join(", ") } else { String::new() }, width, lk));
@@ -403,7 +429,7 @@ pub(super) fn page(plugin: &ToAdd, providers: &[Provider], once: &str, width: us
     let left = here(plugin, providers).filter_map(|(provider, of)| Some((provider, of.as_ref().ok()?))).filter(|(_, of)| !of.without.is_empty());
     let left = left.map(|(provider, of)| format!("{} leaves out: {}", caps_first(provider.name()), of.without.join(", ")));
     let parts = || copies.iter().map(|(_, of)| &of.files.parts);
-    let starts = |parts: &PluginParts| !parts.hooks.is_empty() || parts.programs.iter().any(|program| !program.is_leave() && !program.is_unknown()) || parts.servers.iter().any(|server| ["command", "headersHelper", "headers_helper"].iter().any(|key| server.entry[*key].is_string()));
+    let starts = |parts: &PluginParts| !parts.hooks.is_empty() || parts.programs.iter().any(|program| !program.is_leave() && !program.is_unknown() && !program.names_others()) || parts.servers.iter().any(|server| ["command", "headersHelper", "headers_helper"].iter().any(|key| server.entry[*key].is_string()));
     let is_unknown = |parts: &PluginParts| parts.programs.iter().any(Program::is_unknown);
     let runs = parts().any(starts).then_some("run the commands above on your computer");
     let connects = parts().any(|parts| parts.servers.iter().any(|server| !server.entry["command"].is_string())).then_some("connect to the servers above");

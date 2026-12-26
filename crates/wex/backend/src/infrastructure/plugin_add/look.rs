@@ -23,7 +23,10 @@ pub enum Found {
 }
 
 /// What Kael's own marketplace says of a plugin that says nothing of itself.
-const ADDED: &str = "Added in Kael";
+pub const ADDED: &str = "Added in Kael";
+
+/// Which links Kael takes, for one that it doesn't.
+pub const WHICH_LINKS: &str = "Kael can't take this link. It takes https links to a repository, and on GitHub also to a folder in one";
 
 /// A place as the person writes it.
 #[derive(Debug)]
@@ -83,6 +86,13 @@ pub(super) fn named(text: &str, home: Option<&Path>) -> Option<Named> {
 /// Whether the person typed a place rather than words to look for.
 pub fn is_a_place(text: &str) -> bool {
     named(text, Some(Path::new("/"))).is_some()
+}
+
+/// Whether the person typed a link that is no place that Kael can look in.
+pub fn is_another_link(text: &str) -> bool {
+    let text = text.trim().to_ascii_lowercase();
+    let is_a_link = text.contains("://") || ON_GITHUB.iter().any(|start| text.starts_with(start));
+    is_a_link && !text.contains(char::is_whitespace) && !is_a_place(&text)
 }
 
 /// The folder that `text` names, when it is there.
@@ -325,7 +335,12 @@ fn why_not(offer: &Offer, id: &str, provider: Provider, plugin: &Unpacked, folde
     let is_in_a_market = FROM_MARKETPLACES.contains(&provider);
     if let Some(held) = copies(provider).find(|held| held.id == id && is_in_a_market) {
         let this = if offer.marketplace == kaels::NAME { "one of this name that you added in Kael" } else { "this one already" };
-        return Some(format!("it has {this}{}. To get the newest: /plugins update {}", if held.state == State::Off { ", turned off" } else { "" }, offer.name));
+        let off = match () {
+            () if held.is_off_elsewhere() => format!(", but off in your other projects. To turn it on there: /plugins on {}", offer.name),
+            () if held.state == State::Off => ", turned off".into(),
+            () => String::new(),
+        };
+        return Some(format!("it has {this}{off}. To get the newest: /plugins update {}", offer.name));
     }
     let its_name = plugin.own_name.as_ref().filter(|_| !is_in_a_market).unwrap_or(&offer.name);
     if copies(provider).any(|held| held.id.split('@').next() == Some(its_name)) {
@@ -333,10 +348,10 @@ fn why_not(offer: &Offer, id: &str, provider: Provider, plugin: &Unpacked, folde
     }
     let through_claude = || rows().filter(|_| provider == Provider::Grok).filter_map(|listed| listed.by(provider)).filter(|held| held.through_claude && held.state != State::Off);
     if through_claude().any(|held| held.id == id) {
-        return Some("it uses Claude's already".into());
+        return Some("it uses Claude Code's already".into());
     }
     if let Some(other) = through_claude().find(|held| held.id.split('@').next() == Some(its_name)) {
-        return Some(format!("it uses Claude's {}, and this one would take its place", other.id));
+        return Some(format!("it uses {} of Claude Code's, and this one would take its place", other.id));
     }
     if let Some(why) = goes_before(have, its_name).filter(|_| provider == Provider::Grok) {
         return Some(why);
@@ -356,7 +371,7 @@ fn why_not(offer: &Offer, id: &str, provider: Provider, plugin: &Unpacked, folde
         return Some(format!("it takes a plugin only under its own name, which is {own}"));
     }
     if !is_in_a_market && !plugin.own_name.as_deref().is_some_and(|own| is_a_name(own) && if provider == Provider::Grok { is_a_name_in_grok(own) } else { is_a_name_in_antigravity(own) }) {
-        return Some("it needs a plugin that has a name of small letters, digits and - in its manifest".into());
+        return Some("it needs a plugin that has a name of small letters, digits and - in its plugin.json".into());
     }
     if provider == Provider::Antigravity && !is_antigravitys(folder) && ["mcp_config.json", "hooks.json", "mcp.json", "sidecars", "auth.json"].into_iter().any(|part| folder.join(part).exists())
         && starts_more(&Unpacked::read(folder, &Value::Null, provider).files.parts, &plugin.files.parts)
@@ -389,7 +404,7 @@ fn why_not(offer: &Offer, id: &str, provider: Provider, plugin: &Unpacked, folde
     let not_on = plugin.needs.iter().filter(|needed| provider == Provider::Claude && !is_on(needed)).map(|needed| (needed.as_str(), copies(Provider::Claude).find(|held| is_it(held, needed))));
     let (there, missing): (Vec<_>, Vec<_>) = not_on.partition(|(_, held)| held.is_some());
     if !missing.is_empty() {
-        return Some(format!("it needs other plugins, which Claude would add without showing you what they run. Add them first: {}", missing.iter().map(|(needed, _)| *needed).collect::<Vec<_>>().join(", ")));
+        return Some(format!("it needs other plugins, which Claude Code would add without showing you what they run. Add them first: {}", missing.iter().map(|(needed, _)| *needed).collect::<Vec<_>>().join(", ")));
     }
     let (waits, off): (Vec<_>, Vec<_>) = there.into_iter().partition(|(_, held)| held.is_some_and(Held::is_held_back));
     let named = |all: &[(&str, Option<&Held>)]| all.iter().map(|(needed, _)| *needed).collect::<Vec<_>>().join(", ");

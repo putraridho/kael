@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use kael_approval::domain::visible_text::visible;
 use kael_backend::infrastructure::mcp_list::{Place, Provider};
 use kael_backend::infrastructure::mcp_new_server::{entry_without_keys, text_without_keys, without_keys};
-use kael_backend::infrastructure::plugin_add::FROM_MARKETPLACES;
+use kael_backend::infrastructure::plugin_add::{FROM_MARKETPLACES, KAELS};
 use kael_backend::infrastructure::plugin_list::{Files, For, Held, Listed, Parts as Holds, State, Waits, Why};
 
 use serde_json::Value;
@@ -28,7 +28,7 @@ const CHANGES: [&str; 2] = ["marketplace", "validate"];
 /// The most rows of notes that stay on the screen.
 const NOTES: usize = 4;
 /// The height from which the list has room for what a plugin is, and for the selected one.
-const ROOMY: usize = 16;
+pub(super) const ROOMY: usize = 16;
 /// The column of an AI's name, or of a kind of part, on a plugin's page.
 const WHO: usize = 13;
 /// The width under which nothing stands beside that column.
@@ -404,7 +404,7 @@ fn card(shelf: &Shelf, plugin: &Listed, width: usize, lk: &Look) -> Vec<String> 
         let elsewhere = shelf.called_otherwise(plugin);
         for provider in Provider::ALL.into_iter().filter(|provider| shelf.providers.contains(provider) || plugin.by(*provider).is_some()) {
             let name = elsewhere.iter().find(|(there, _)| *there == provider).map(|(_, name)| *name);
-            rows.extend(stand(provider, plugin.by(provider).ok_or(name), width, lk));
+            rows.extend(stand(provider, plugin.by(provider).ok_or(name), shelf.places.get(&plugin.name), width, lk));
         }
         rows.extend(notes(shelf, NOTES, width, lk));
         let is_own = |provider: &Provider| plugin.by(*provider).is_some_and(|held| !held.through_claude);
@@ -467,8 +467,9 @@ fn version(version: &str) -> Cow<'_, str> {
 }
 
 /// `● claude       on · 1.2.0 from official`, and under it why it waits and what is left out.
-/// Where the AI doesn't have it under this name, `held` is the one that it has it under.
-fn stand(provider: Provider, held: Result<&Held, Option<&str>>, width: usize, lk: &Look) -> Vec<String> {
+/// Where the AI doesn't have it under this name, `held` is the one that it has it under. `place`: where one
+/// that the person added in Kael came from.
+fn stand(provider: Provider, held: Result<&Held, Option<&str>>, place: Option<&String>, width: usize, lk: &Look) -> Vec<String> {
     let who = pad_to_width(provider.name(), WHO);
     let held = match held {
         Ok(held) => held,
@@ -489,8 +490,8 @@ fn stand(provider: Provider, held: Result<&Held, Option<&str>>, width: usize, lk
         _ => None,
     };
     let from = match &held.from {
-        _ if held.through_claude => " · uses Claude's".to_string(),
-        Some(market) => format!(" · from {}", visible(market)),
+        _ if held.through_claude => " · uses Claude Code's".to_string(),
+        Some(market) => format!(" · from {}", visible(place.filter(|_| market == KAELS).unwrap_or(market))),
         None => String::new(),
     };
     let version = if held.version.is_empty() { String::new() } else { format!(" · {}", visible(&held.version)) };

@@ -51,6 +51,11 @@ pub enum State {
     Broken(String),
 }
 
+/// Why Claude Code uses another copy than the one for all projects.
+const THE_PROJECTS: &str = "this project has its own copy of it, and Claude Code takes that one here";
+/// The same, where only the project has the plugin on.
+const ONLY_THE_PROJECTS: &str = "this project has its own copy of it, and Claude Code takes that one here. In your other projects it is off";
+
 /// What waits for the person's yes in a provider's copy of a plugin.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Waits {
@@ -121,12 +126,28 @@ impl Held {
         self.files.as_ref().map(|files| files.folder.as_path())
     }
 
+    /// Whether it is for all projects, but this one has a copy of its own that goes before it.
+    pub fn gives_way_here(&self) -> bool {
+        matches!(&self.state, State::Unused(why) if why == THE_PROJECTS || why == ONLY_THE_PROJECTS)
+    }
+
+    /// [`Self::gives_way_here`], and it is off everywhere else.
+    pub fn is_off_elsewhere(&self) -> bool {
+        matches!(&self.state, State::Unused(why) if why == ONLY_THE_PROJECTS)
+    }
+
     fn needs_you(&self) -> bool {
         matches!(self.state, State::NeedsYes(_)) || self.waits.is_some() && !matches!(self.state, State::Off | State::Broken(_))
     }
 
     pub fn can_have_a_yes(&self) -> bool {
         self.waits.as_ref().is_some_and(|waits| waits.yes.is_some())
+    }
+
+    /// The folder that the provider loads it from, where that is not a copy but one of the person's own.
+    pub fn own_folder(&self) -> Option<&std::path::Path> {
+        let is_its = self.provider == Provider::Claude && self.is_from_here && self.from.as_deref() != Some(crate::infrastructure::plugin_add::KAELS);
+        self.folder().filter(|folder| is_its && !folder.to_string_lossy().replace('\\', "/").contains("/plugins/cache/"))
     }
 
     /// Whether Kael keeps it from the provider's turns.

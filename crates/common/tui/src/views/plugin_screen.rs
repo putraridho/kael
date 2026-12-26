@@ -23,11 +23,12 @@
 //! A plugin is added on two pages of their own ([`adding`]), and there is one each to delete it
 //! ([`deleting`]), to update it ([`updating`]) and to turn it on or off ([`switching`]).
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent};
 use kael_backend::infrastructure::mcp_list::{Place, Provider};
-use kael_backend::infrastructure::plugin_add::{is_the_same, needed_by, stays_as_it_is, ToAdd, ToUpdate, ADDS_TO, FROM_MARKETPLACES};
+use kael_backend::infrastructure::plugin_add::{is_the_same, needed_by, stays_as_it_is, ToAdd, ToUpdate, ADDS_TO, CHANGED_SINCE, FROM_MARKETPLACES};
 use kael_backend::infrastructure::plugin_list::{Held, Listed, State};
 
 use crate::input::editor::Editor;
@@ -36,7 +37,7 @@ use kael_approval::domain::visible_text::visible;
 use crate::views::page::wrapped;
 use crate::views::interactive::{ctrl, field_key, Drawn, Interactive, ListCursor, Step};
 
-pub use adding::{cannot_add_to, matching};
+pub use adding::{cannot_add_to, matching, not_installed, NO_AI};
 use adding::{Finding, Next, Offering};
 use deleting::Deleting;
 use host::AtWork;
@@ -65,6 +66,8 @@ pub struct Shelf {
     pub providers: Vec<Provider>,
     /// What could not be read, each in a sentence.
     pub notes: Vec<String>,
+    /// Where those that the person added in Kael came from, by their names.
+    pub places: BTreeMap<String, String>,
     /// It is shown by `kael plugins`, where a command is typed otherwise.
     pub is_in_shell: bool,
 }
@@ -99,7 +102,7 @@ impl Shelf {
             plugin.held.retain(|held| providers.contains(&held.provider));
         }
         plugins.retain(|plugin| !plugin.held.is_empty() || plugin.pack.is_some());
-        Self { plugins, providers, notes, is_in_shell: false }
+        Self { plugins, providers, notes, ..Self::default() }
     }
 
     /// The plugins that have every word of `text` in their name, id, description or marketplace, or
@@ -641,6 +644,10 @@ impl PluginScreen {
                 (self.open, self.offering, self.finding) = (Some(at), None, None);
                 self.filter.take();
             }
+        }
+        if line.as_ref().is_err_and(|why| why.contains(CHANGED_SINCE)) {
+            self.offering.iter_mut().for_each(|offering| offering.is_old = true);
+            self.updating.iter_mut().for_each(|updating| updating.is_old = true);
         }
         if let (Err(_), Some(finding), Some(host)) = (&line, &mut self.finding, &self.host) {
             finding.again(host.as_ref(), &self.shelf);

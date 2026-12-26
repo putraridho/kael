@@ -12,7 +12,7 @@ use serde_json::Value;
 use super::along::Along;
 use super::look::goes_before;
 use super::others::Others;
-use super::{is_a_name, kaels, own_command, Origin, Repo, Stop, ToAdd, FROM_MARKETPLACES, PATIENCE, STOPPED};
+use super::{is_a_name, kaels, CHANGED_SINCE, own_command, Origin, Repo, Stop, ToAdd, FROM_MARKETPLACES, PATIENCE, STOPPED};
 use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::plugin_hold::trust_in_codex;
 use crate::infrastructure::toml_tables;
@@ -35,7 +35,7 @@ pub(super) type Done = Vec<(Provider, Result<(), String>)>;
 /// Add `plugin` to each of `providers`, with the person's yes to what they read. One that fails
 /// leaves the others as they are.
 pub fn add(from: &Sources, plugin: &ToAdd, providers: &[Provider], stop: &Stop) -> Done {
-    let is_as_read = if plugin.is_as_read() { Ok(()) } else { Err("its files changed since you read them. Open it again to read it as it is now".to_string()) };
+    let is_as_read = if plugin.is_as_read() { Ok(()) } else { Err(format!("{CHANGED_SINCE}. Open it again to read it as it is now")) };
     let put = is_as_read.clone().and_then(|()| if plugin.is_bare && providers.iter().any(|provider| FROM_MARKETPLACES.contains(provider)) { put(from, plugin) } else { Ok(()) });
     let done: Done = FROM_MARKETPLACES.into_iter().chain([Provider::Antigravity, Provider::Grok]).filter(|provider| providers.contains(provider)).map(|provider| (provider, if FROM_MARKETPLACES.contains(&provider) { &put } else { &is_as_read }.clone().and_then(|()| match provider {
         Provider::Antigravity => add_to_antigravity(from, plugin, stop),
@@ -172,8 +172,9 @@ pub(super) fn keep_as_read(from: &Sources, plugin: &ToAdd, provider: Provider) -
         from.with_the_yeses_of_now().yeses.has(For::Everywhere, provider, &id, &files)
     };
     let Some(held) = now.own(&id).filter(is_it_still) else { return Ok(Err(Differs::Files)) };
-    if let State::Unused(why) | State::Broken(why) = &held.state {
-        return Err(format!("it is added, but {why}"));
+    match &held.state {
+        State::Unused(why) | State::Broken(why) if !held.gives_way_here() => return Err(format!("it is added, but {why}")),
+        _ => {}
     }
     trust_in_codex(&Held { files: Some(files), ..held.clone() }).map_err(|why| format!("it is added, but your yes to its hooks didn't reach it: {why}. Until you say yes to them there, with /hooks in codex, they don't run"))?;
     Ok(Ok(()))
@@ -481,7 +482,7 @@ pub(super) fn can_be_installed_here(held: &Held) -> bool {
 /// Why Kael doesn't delete this copy of a plugin, in a sentence.
 pub fn keeps(listed: &Listed, held: &Held) -> Option<String> {
     match held.provider {
-        _ if held.through_claude => Some("it uses Claude's, so it goes with that one".into()),
+        _ if held.through_claude => Some("it uses Claude Code's, so it goes with that one".into()),
         _ if listed.place != Place::Everywhere && can_be_installed_here(held) => Some("this project brings it, or you installed it only here: take it out of the project's own files, or delete it in Claude Code".into()),
         _ if listed.place != Place::Everywhere => Some("this project brings it: take it out of the project's own files".into()),
         Provider::Claude if held.id.ends_with("@skills-dir") => Some(format!("it is a {YOURS}: delete {}", held.files.as_ref().map_or_else(|| "it in ~/.claude/skills".into(), |files| files.folder.display().to_string()))),
@@ -598,10 +599,8 @@ pub fn delete(from: &Sources, listed: &Listed, providers: &[Provider], stop: &St
         if now.own(&held.id).is_some() {
             return Err(done.err().unwrap_or_else(|| "it says that it deleted the plugin, but it is still there".into()));
         }
-        if held.provider == Provider::Claude {
-            forget(user, Provider::Grok, &held.id)?;
-        }
-        forget(user, held.provider, &held.id)?;
+        let with_it = Some(Provider::Grok).filter(|_| held.provider == Provider::Claude);
+        with_it.into_iter().chain([held.provider]).try_for_each(|provider| forget(user, provider, &held.id)).map_err(|why| format!("it is deleted, but your yes to it couldn't be taken back: {why}"))?;
         if held.provider == Provider::Grok { done } else { Ok(()) }
     };
     let done: Done = listed.held.iter().filter(|held| providers.contains(&held.provider)).map(|held| (held.provider, one(held))).collect();

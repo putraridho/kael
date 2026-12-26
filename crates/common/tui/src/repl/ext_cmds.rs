@@ -259,8 +259,10 @@ impl Repl {
             (Some(answer), _) => self.answer_plugin(&host, &shelf, name, answer),
             (None, Some(does)) => self.change_plugin(host, shelf, line, does, io).await,
             (None, None) => {
-                let page = shelf.text(if does.is_some() { "" } else { words }, self.console.width(), &Look::new(self.out_style()));
-                self.page_out(&page);
+                let lk = Look::new(self.out_style());
+                let page = shelf.text(if does.is_some() { "" } else { words }, self.console.width(), &lk);
+                let how = does.and_then(Does::how).filter(|_| !shelf.plugins.is_empty()).map(|how| format!("\n{}", lk.faint(how)));
+                self.page_out(&(page + &how.unwrap_or_default()));
             }
         }
     }
