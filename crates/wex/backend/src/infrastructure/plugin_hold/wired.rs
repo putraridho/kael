@@ -12,7 +12,11 @@ use crate::infrastructure::claude::claude_cli::ClaudeBackend;
 use crate::infrastructure::codex::codex_cli::CodexBackend;
 use crate::infrastructure::codex::codex_hooks;
 use crate::infrastructure::mcp_project_servers::claude_may_list;
-use crate::infrastructure::plugin_list::{CodexHook, Files, Parts, Server};
+use crate::infrastructure::grok::grok_cli::GrokBackend;
+use crate::infrastructure::mcp_discovery::McpScope;
+use crate::infrastructure::mcp_list::Provider;
+use crate::infrastructure::{mcp_health_check, mcp_provider_cli};
+use crate::infrastructure::plugin_list::{expect, keep, read, CodexHook, Files, For, Parts, Server, Sources};
 use crate::{Backend, TurnRequest};
 
 fn write(at: &Path, text: &str) {
@@ -31,7 +35,7 @@ fn in_a_home(test: &str) {
     write(&at(".codex/config.toml"), "[plugins.\"mine@m\"]\n[mcp_servers.own]\ncommand = \"x\"\n");
     let ran = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", &format!("infrastructure::plugin_hold::wired::{test}"), "--ignored", "--nocapture"])
-        .envs([("HOME", at("")), ("CLAUDE_CONFIG_DIR", at(".claude")), ("CODEX_HOME", at(".codex")), ("KAEL_CONFIG_DIR", at("kael"))])
+        .envs([("HOME", at("")), ("CLAUDE_CONFIG_DIR", at(".claude")), ("CODEX_HOME", at(".codex")), ("KAEL_CONFIG_DIR", at("kael")), ("CODEX_BIN", at("codex-asked"))])
         .output()
         .unwrap();
     assert!(ran.status.success(), "{}{}", String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));
@@ -90,9 +94,82 @@ fn a_codex_thread_goes_without_what_waits() {
 #[test]
 #[ignore = "run by a_codex_thread_goes_without_what_waits"]
 fn codex_in_its_home() {
-    let config = CodexBackend::new("codex", "workspace-write").thread_config(&turn()).unwrap();
-    assert_eq!(config["plugins"], json!({ "asked@m": { "enabled": false } }));
+    let config = || CodexBackend::new("codex", "workspace-write").thread_config(&turn()).unwrap();
+    let args = || CodexBackend::new("codex", "workspace-write").command(&turn()).as_std().get_args().map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>();
+    assert_eq!((&config()["plugins"], config().get("features")), (&json!({ "asked@m": { "enabled": false } }), None));
     assert_eq!(Holds::of(&turn().dir, &[]).codex.len(), 1);
+    assert_eq!(args(), ["app-server", "--disable", "goals"], "no version to keep, so it starts as Codex does");
+    expect(&home().join("kael"), Provider::Claude, "mine@m").unwrap();
+    assert_eq!(args().len(), 3, "a yes for Claude is none for Codex");
+    expect(&home().join("kael"), Provider::Codex, "mine@m").unwrap();
+    assert_eq!(args(), ["app-server", "--disable", "plugins", "--disable", "goals"], "no login, so it would get OpenAI's list");
+    assert_eq!(config()["features"], json!({ "goals": false, "plugins": true }));
+    write(&home().join(".codex/auth.json"), r#"{"auth_mode":"chatgpt","tokens":{}}"#);
+    let of_the_person = std::fs::read_to_string(home().join(".codex/config.toml")).unwrap();
+    write(&home().join(".codex/config.toml"), &format!("{of_the_person}[marketplaces.\"m.y\"]\nsource_type = \"git\"\n"));
+    assert_eq!(args(), ["app-server", "-c", r#"marketplaces={"m.y"={source_type="local"}}"#, "--disable", "goals"]);
+    let of_the_project = std::fs::read_to_string(turn().dir.join(".codex/config.toml")).unwrap();
+    write(&turn().dir.join(".codex/config.toml"), &format!("{of_the_project}[features]\nremote_plugin = false\n"));
+    assert_eq!(args()[2], "plugins", "Codex gets OpenAI's list then");
+    write(&turn().dir.join(".codex/config.toml"), &of_the_project);
+    for off in [home().join(".codex/config.toml"), turn().dir.join(".codex/config.toml")] {
+        let was = std::fs::read_to_string(&off).unwrap();
+        write(&off, &format!("{was}[features]\nplugins = false\n"));
+        assert_eq!(config()["features"]["plugins"], false, "{} turns them all off", off.display());
+        write(&off, &was);
+    }
+    write(&turn().dir.join(".codex/config.toml"), "[plugins.\"asked@m\"]\n[plugins.\"a\\\"b\u{7f}@m\"]\n".replace('\u{7f}', "\\u007f").as_str());
+    let bin = home().join("codex-asked");
+    write(&bin, "#!/bin/sh\necho \"$@\" >> \"$0.log\"\necho '[]'\n");
+    std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    assert!(mcp_health_check::check(McpScope::Codex, Some(&turn().dir)).is_ok());
+    assert!(mcp_provider_cli::login_command(McpScope::Codex, "maps", &turn().dir).unwrap().status().unwrap().success());
+    let off = r#"-c plugins={"a\U00000022b\U0000007F@m"={enabled=false},"asked@m"={enabled=false}} mcp"#;
+    let log = std::fs::read_to_string(home().join("codex-asked.log")).unwrap();
+    assert_eq!(log.lines().collect::<Vec<_>>(), [format!("{off} list --json"), format!("{off} login maps")], "both call the servers of plugins");
+}
+
+#[test]
+fn a_grok_turn_goes_without_what_waits_or_doesnt_start() {
+    in_a_home("grok_in_its_home");
+}
+
+#[test]
+#[ignore = "run by a_grok_turn_goes_without_what_waits_or_doesnt_start"]
+fn grok_in_its_home() {
+    let (plugin, market) = (home().join("cache/mine"), home().join("market"));
+    let hook = |command: &str| write(&plugin.join("hooks/hooks.json"), &json!({ "Stop": [{ "hooks": [{ "type": "command", "command": command }] }] }).to_string());
+    write(&home().join(".claude/plugins/installed_plugins.json"), &json!({ "plugins": { "mine@m": [{ "installPath": plugin }] } }).to_string());
+    write(&home().join(".claude/plugins/known_marketplaces.json"), &json!({ "m": { "source": { "source": "github" }, "installLocation": market } }).to_string());
+    write(&market.join(".claude-plugin/marketplace.json"), r#"{"name":"m","owner":{"name":"me"},"plugins":[{"name":"mine"}]}"#);
+    hook("seen");
+    let from = Sources::of_the_person(&turn().dir, Some(&home()));
+    let mut claude = read(&from).plugins.into_iter().find(|listed| listed.name == "mine").unwrap().by(Provider::Claude).unwrap().clone();
+    claude.files.as_mut().unwrap().look_at_all(std::time::Instant::now() + std::time::Duration::from_secs(9));
+    keep(from.kael.as_deref().unwrap(), &from.yeses.to(For::Everywhere, Provider::Claude, "mine@m", claude.files.as_ref(), false).unwrap()).unwrap();
+    let grok = GrokBackend::new("grok").over_acp();
+    let args = || grok.command(&turn()).as_std().get_args().map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ");
+    assert_eq!((args().as_str(), grok.refusal().is_none()), ("agent stdio", true));
+    hook("changed");
+    assert_eq!((args().as_str(), grok.refusal().is_none()), ("agent --no-leader stdio", true), "a leader of the person's has the plugin");
+    write(&home().join(".grok/config.toml"), "[sandbox]\nprofile = \"strict\"\n");
+    args();
+    assert!(grok.refusal().unwrap().message.contains("sandbox (strict) while Kael keeps a plugin from it. Look at mine in /plugins"));
+    std::fs::remove_file(home().join(".grok/config.toml")).unwrap();
+    let held = grok.command(&turn());
+    let mine = held.as_std().get_envs().find_map(|(name, value)| (name == "GROK_HOME").then(|| PathBuf::from(value.unwrap()))).unwrap();
+    std::fs::create_dir_all(mine.join("memories")).unwrap();
+    std::fs::File::open(mine.join("memories")).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(90)).unwrap();
+    hook("seen");
+    args();
+    assert!(home().join(".grok/memories").is_dir(), "what Grok made in the held turn is there after the yes");
+    write(&home().join(".grok/config.toml"), "[sandbox]\nprofile = \"strict\"\n");
+    args();
+    assert!(grok.refusal().is_none(), "Grok's own home is no home of links");
+    let key = || GrokBackend::new("grok").with_env(vec![("GROK_HOME".into(), "links".into())]);
+    let with_key = key();
+    with_key.command(&turn());
+    assert!(with_key.refusal().unwrap().message.contains("XAI_API_KEY"));
 }
 
 #[test]
@@ -101,6 +178,7 @@ fn the_thread_that_asks_codex_about_hooks_starts_nothing() {
 }
 
 const CODEX: &str = r#"#!/bin/sh
+echo "$*" >> "$HOME/log"
 while read -r line; do
   echo "$line" >> "$HOME/log"
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
@@ -118,8 +196,10 @@ fn asks_codex_in_its_home() {
     let hook = CodexHook { key: "k".into(), command: "x".into() };
     assert!(codex_hooks::trust(bin.to_str().unwrap(), "asked@m", &Files { folder: "/x".into(), parts, whole: Default::default() }, &[hook]).is_err(), "it knows no hook");
     let said = std::fs::read_to_string(home().join("log")).unwrap();
+    assert_eq!(said.lines().next(), Some("app-server --disable plugins"));
     let started = said.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).find(|line| line["method"] == "thread/start").unwrap();
     let config = &started["params"]["config"];
+    assert_eq!(config["features"], json!({ "plugins": true }));
     assert_eq!(config["plugins"], json!({ "mine@m": { "enabled": false }, "asked@m": { "enabled": true, "mcp_servers": { "its": { "enabled": false } } } }));
     assert_eq!(config["mcp_servers"], json!({ "own": { "enabled": false } }));
 }

@@ -10,8 +10,9 @@ use super::asked::Sources;
 use super::left_out::{hook_key, without};
 use super::market::{Entry, Markets};
 use super::parts::{self, Manifest};
+use super::renamed::with_new_names;
 use super::whole::Whole;
-use super::yes::{Answer, For};
+use super::yes::{Answer, For, Instead};
 use super::{CodexHook, Files, Held, Hook, Listed, Pack, Parts, State, Waits, Why, Yes};
 use crate::infrastructure::mcp_list::{shown_file, Place, Provider};
 use crate::infrastructure::mcp_project_servers::settings;
@@ -23,6 +24,9 @@ const GONE: &str = "its files are missing: install it again";
 const NOT_HERE: &str = "this project turns it on, but you haven't installed it";
 /// How much longer all the files of the plugins that take a yes are read.
 const PATIENCE_FOR_ALL: Duration = Duration::from_secs(3);
+/// How often what Python made is taken out before Kael gives up: a hook can be running in another
+/// session.
+const TRIES: usize = 4;
 /// The most plugins of one folder that are looked at.
 const MOST: usize = 200;
 /// How long the files of plugins are read: the screen waits for them, and a repository can bring
@@ -62,19 +66,47 @@ impl From<State> for Stands {
     }
 }
 
-fn reason(why: Why, can_say_yes: bool) -> String {
+const LOST: &str = "Kael can't tell what you said yes to";
+
+/// `new`: the files that are all that changed, where Kael couldn't take them out.
+fn reason(why: Why, can_say_yes: bool, new: &[PathBuf]) -> String {
+    if let [first, others @ ..] = new {
+        let more = if others.is_empty() { String::new() } else { format!(" and {} more", others.len()) };
+        return format!("there is a new file in it since your yes, so it is off again: {}{more}. Python makes such files. To keep it on, set PYTHONDONTWRITEBYTECODE=1 for its hook, and say yes again", first.display());
+    }
     match why {
         Why::Project => "this project turns it on, so it stays off until you say yes",
-        Why::Changed => "something in it changed since your yes, so it is off again",
+        Why::Changed | Why::Python => "something in it changed since your yes, so it is off again",
         Why::Unclear => "Kael can't read all of it, so it stays off",
         Why::Hooks if can_say_yes => "Codex runs its hooks once you say yes",
         Why::Hooks => "Codex runs its hooks once you say yes there: open codex, then /hooks. Kael can't read all of the plugin",
+        Why::Renamed => "it came in the place of one that you said yes to",
         Why::Unheld => "Antigravity runs it in this project without asking, and Kael can't hold it back",
     }
     .into()
 }
 
+/// Why a plugin waits that came in the place of another one.
+fn came_for(instead: &Instead) -> String {
+    match instead {
+        Instead::Of(old) => format!("its marketplace put it in the place of {}, which you said yes to. It stays off until you say yes to this one", named(old).0),
+        Instead::MaybeOf(old) => format!("{}, which you said yes to, is gone, and this one can be there in its place. It stays off until you say yes to it", named(old).0),
+    }
+}
+
 impl Sources {
+    /// How the project's own copy of a plugin that the person has too stands: a yes to these files for
+    /// either counts.
+    fn of_two(&self, provider: Provider, id: &str, mut files: Option<&mut Files>, end: Instant) -> Stands {
+        if self.yeses.was_given(For::Everywhere, provider, id) {
+            let stands = self.stands(provider, id, None, files.as_deref_mut(), State::On, end);
+            if stands.given.is_some() {
+                return stands;
+            }
+        }
+        self.stands(provider, id, Some(Of::NotTheirs), files, State::On, end)
+    }
+
     /// How a copy stands that is `on` once the person has said the yes that it takes, if it takes
     /// one: one that a project turns on always does, and another once there was a yes to
     /// something else.
@@ -91,18 +123,40 @@ impl Sources {
         }
         let can_be_read = files.parts.unread.is_empty();
         let is_off = of_project == Some(Of::TurnedOff);
-        let answer = self.yeses.answer(given_for, provider, id, Some(files), is_off);
-        let is_off_unasked = answer != Answer::Changed && matches!(of_project, Some(Of::TurnedOff | Of::StartsOff));
+        let mut answer = self.yeses.answer(given_for, provider, id, Some(files), is_off);
+        for _ in 0..TRIES {
+            let Answer::Changed(new) = &answer else { break };
+            if new.is_empty() || !self.is_an_ais_copy(&files.folder) {
+                break;
+            }
+            files.without_pythons(new, end);
+            answer = self.yeses.answer(given_for, provider, id, Some(files), is_off);
+        }
+        let is_off_unasked = !matches!(answer, Answer::Changed(_)) && matches!(of_project, Some(Of::TurnedOff | Of::StartsOff));
+        let new = if let Answer::Changed(new) = &answer { new.clone() } else { Vec::new() };
+        let instead = if let Answer::Instead(instead) = &answer { Some(instead.clone()) } else { None };
         let why = match answer {
             Answer::Yes(yes) => return Stands { state: on, waits: None, given: Some(yes) },
             Answer::Never if of_project.is_none() => return on.into(),
             _ if !can_be_read => Why::Unclear,
-            Answer::Changed => Why::Changed,
+            Answer::Changed(new) => if new.is_empty() { Why::Changed } else { Why::Python },
             Answer::Never => Why::Project,
+            Answer::Instead(_) => Why::Renamed,
         };
         let yes = self.yeses.to(given_for, provider, id, Some(files), is_off);
-        let state = if is_off_unasked { State::Off } else { State::NeedsYes(reason(why, yes.is_some())) };
+        let is_lost = why == Why::Changed && self.yeses.unread().is_some();
+        let state = if is_off_unasked { State::Off } else { State::NeedsYes(if let Some(instead) = instead.filter(|_| why == Why::Renamed) { came_for(&instead) } else if is_lost { format!("{LOST}, so it stays off until you say it again") } else { reason(why, yes.is_some(), &new) }) };
         Stands { state, waits: Some(Waits { why, yes, hooks: Vec::new() }), given: None }
+    }
+
+    /// How a copy stands that changed since the person's yes to it for another provider.
+    fn waits_again(&self, provider: Provider, id: &str, mut files: Option<&mut Files>, end: Instant) -> Stands {
+        if let Some(files) = files.as_mut().filter(|_| !self.asks_for_none) {
+            files.look_at_all(end);
+        }
+        let yes = self.yeses.to(For::Everywhere, provider, id, files.as_deref(), false);
+        let why = if files.is_some_and(|files| files.parts.unread.is_empty()) { Why::Changed } else { Why::Unclear };
+        Stands { state: State::NeedsYes(reason(why, yes.is_some(), &[])), waits: Some(Waits { why, yes, hooks: Vec::new() }), given: None }
     }
 }
 
@@ -126,9 +180,16 @@ pub fn read(from: &Sources) -> Read {
     read_until(from, Instant::now() + PATIENCE)
 }
 
+/// [`read`] with more time than a screen has.
+pub(in crate::infrastructure) fn read_in(from: &Sources, patience: Duration) -> Read {
+    read_until(from, Instant::now() + patience)
+}
+
 pub(super) fn read_until(from: &Sources, end: Instant) -> Read {
-    let markets = from.plugins_of_claude().map(|plugins| Markets::of(&plugins)).unwrap_or_default();
+    let mut markets = from.plugins_of_claude().map(|plugins| Markets::of(&plugins)).unwrap_or_default();
     let claudes = from.claudes(&[]);
+    let with_new_names = with_new_names(from, &mut markets, &claudes);
+    let from = with_new_names.as_ref().unwrap_or(from);
     let mut reading = Reading { from, read: Read::default(), end, end_of_all: end + PATIENCE_FOR_ALL, markets, named_markets: claudes.named_markets.clone(), needs: Vec::new() };
     reading.claudes(&claudes);
     reading.codexs();
@@ -141,6 +202,7 @@ pub(super) fn read_until(from: &Sources, end: Instant) -> Read {
         reading.groks_of_the_project(&groks);
     }
     let mut read = reading.read;
+    read.left_out.extend(from.yeses.unread().map(|why| format!("{LOST}: {why}. Put that file right. If you delete it, your own plugins are on again whatever is in them")));
     for listed in &mut read.plugins {
         listed.held.sort_by_key(|held| held.provider);
     }
@@ -288,14 +350,14 @@ impl Reading<'_> {
         let refused = known.as_ref().filter(|_| folder.is_some()).and_then(|manifest| manifest.refused_by(found.provider));
         let is_read = known.is_some() && self.has_time();
         let manifest = known.unwrap_or_default();
-        let has_notes = |folder: &Path| found.provider == Provider::Claude && self.from.is_in_claudes_cache(folder);
+        let notes_of = |folder: &Path| Some(found.provider).filter(|provider| self.from.is_installed_by(*provider, folder));
         let mut files = folder.map(|folder| {
             let parts = if is_read {
                 Parts { prefix: manifest.name_of(&found.id, found.from.is_some(), &folder), ..parts::of(&folder, &manifest, found.provider) }
             } else {
                 Parts { unread: vec!["its files".into()], ..Parts::default() }
             };
-            Files { parts, whole: Whole::of(manifest.says(), has_notes(&folder)), folder }
+            Files { parts, whole: Whole::of(manifest.says(), notes_of(&folder)), folder }
         });
         let before = Instant::now();
         let stands = stands(files.as_mut());
@@ -381,7 +443,7 @@ impl Reading<'_> {
                             files.look_at_all(end);
                         }
                         let yes = from.yeses.to(given_for, Provider::Codex, id, files.as_deref(), of_project == Some(Of::TurnedOff));
-                        Stands { state: State::NeedsYes(reason(Why::Hooks, yes.is_some())), waits: Some(Waits { why: Why::Hooks, yes, hooks }), given: stands.given }
+                        Stands { state: State::NeedsYes(reason(Why::Hooks, yes.is_some(), &[])), waits: Some(Waits { why: Why::Hooks, yes, hooks }), given: stands.given }
                     }
                     stands => stands,
                 }

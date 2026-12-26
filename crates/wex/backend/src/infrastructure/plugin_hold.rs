@@ -2,10 +2,11 @@
 //! project turns on, and one that changed since they said yes. Each provider
 //! gets it for that turn alone, and none of its settings is changed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use super::codex::codex_hooks;
+use super::mcp_health_check::forget_checks;
 use super::mcp_list::Provider;
 use super::plugin_list::{keep, read, settle, take_back, For, Held, Listed, Sources, State, Why};
 use kael_approval::application::extensions::Places;
@@ -22,6 +23,8 @@ pub struct Holds {
     pub claude: BTreeMap<String, bool>,
     /// For `plugins.<id>.enabled` in the config of Codex's thread.
     pub codex: BTreeMap<String, bool>,
+    /// The names of those that Grok would load from Claude Code.
+    pub grok: Vec<String>,
     /// Why nobody can tell all that the project's Claude Code settings turn on: the turn then
     /// goes without those settings.
     pub unclear: Vec<String>,
@@ -43,21 +46,22 @@ pub fn say_yes(dir: &Path, plugin: &Listed) -> (Vec<Provider>, Vec<(Provider, St
             Err(why) => failed.push((held.provider, why)),
         }
     }
+    forget_checks();
     (given, failed)
 }
 
 /// Codex wants a yes of its own for the hooks.
-fn trust_in_codex(held: &Held) -> Result<(), String> {
+pub(super) fn trust_in_codex(held: &Held) -> Result<(), String> {
     let hooks = held.waits.as_ref().map(|waits| waits.hooks.as_slice()).unwrap_or_default();
     let Some(files) = held.files.as_ref().filter(|_| !hooks.is_empty()) else { return Ok(()) };
     let (variable, command) = Provider::Codex.command();
     codex_hooks::trust(&env_file::lookup(variable).unwrap_or_else(|| command.into()), &held.id, files, hooks)
 }
 
-/// Take back the person's yeses to `plugin`.
-pub fn take_back_yes(dir: &Path, plugin: &Listed) -> Result<(), String> {
+/// Take back the person's yeses to `plugin`, and tell whether it waits for one again.
+pub fn take_back_yes(dir: &Path, plugin: &Listed) -> Result<bool, String> {
     let user = Places::from_env(dir).user.ok_or("there is no folder that has it")?;
-    plugin.given().iter().filter_map(|held| held.given.as_ref()).try_for_each(|yes| take_back(&user, yes))
+    plugin.given().iter().filter_map(|held| held.given.as_ref()).try_fold(false, |waits, yes| Ok(take_back(&user, yes)? || waits))
 }
 
 /// Something that a person is told of a plugin before they look for it.
@@ -67,6 +71,13 @@ pub enum News {
     Project,
     /// It is off again, because something in it changed since they said yes.
     Changed,
+    /// The same, but only for new files called like those that Python makes.
+    Python,
+    /// Grok alone goes without it: what Claude Code's marketplace has for Grok isn't what they
+    /// said yes to.
+    OnlyGrok,
+    /// It is there in the place of one that they said yes to, or can be, and it is off.
+    Renamed,
     /// It is off, because Kael can't read all that it runs.
     Unclear,
     /// Antigravity runs it in this project, whatever they say.
@@ -75,6 +86,8 @@ pub enum News {
     Added,
     /// Claude Code goes without the project's settings, for this reason.
     NoSettings,
+    /// Nobody can tell what they said yes to, for this reason, so their own plugins wait too.
+    NoYeses,
 }
 
 /// What there is to tell of the plugins of a turn in `dir` with the folders `added`, each with
@@ -85,20 +98,27 @@ pub fn news(dir: &Path, added: &[PathBuf]) -> Vec<(News, String)> {
 
 fn news_from(from: &Sources, added: &[PathBuf]) -> Vec<(News, String)> {
     let (claudes, mine) = (from.claudes(added), from.claudes(&[]));
-    let has_yes = [Provider::Claude, Provider::Codex].iter().any(|provider| !from.yeses.ids(*provider).is_empty());
+    let lost = from.yeses.unread().map(str::to_string);
+    let has_yes = lost.is_some() || [Provider::Claude, Provider::Codex, Provider::Grok].iter().any(|provider| !from.yeses.ids(*provider).is_empty());
     let asks = has_yes || !mine.asked.is_empty() || !from.codexs().asked.is_empty() || from.dir.join(".agents/plugins").is_dir();
     let plugins = if asks { read(from).plugins } else { Vec::new() };
     let mut found: Vec<(News, String)> = Vec::new();
     for listed in plugins.iter().filter(|listed| listed.needs_you()) {
         found.extend(listed.held.iter().filter_map(|held| {
+            let is_told = || listed.held.iter().any(|other| other.provider != held.provider && other.waits.is_some());
             let news = match held.waits.as_ref()?.why {
+                Why::Changed if lost.is_some() => News::NoYeses,
+                Why::Changed | Why::Python | Why::Unclear | Why::Renamed if held.through_claude && is_told() => return None,
+                Why::Changed | Why::Python | Why::Unclear | Why::Renamed if held.through_claude => News::OnlyGrok,
                 Why::Project => News::Project,
                 Why::Changed => News::Changed,
+                Why::Python => News::Python,
                 Why::Unclear => News::Unclear,
+                Why::Renamed => News::Renamed,
                 Why::Unheld => News::Unheld,
                 Why::Hooks => return None,
             };
-            Some((news, listed.name.clone()))
+            Some((news, lost.clone().filter(|_| news == News::NoYeses).unwrap_or_else(|| listed.name.clone())))
         }));
     }
     found.extend(claudes.asked.difference(&mine.asked).map(|id| (News::Added, id.clone())));
@@ -134,7 +154,8 @@ impl Holds {
         let claudes = from.claudes(added);
         let asked = [(Provider::Claude, claudes.asked.union(&claudes.maybe).cloned().collect()), (Provider::Codex, from.codexs().asked)];
         let known = asked.each_ref().map(|(provider, _)| from.yeses.ids(*provider));
-        let read = if known.iter().all(|ids| ids.is_empty()) { None } else { Some(read(from)) };
+        let has_none = known.iter().chain([&from.yeses.ids(Provider::Grok)]).all(|ids| ids.is_empty()) && from.yeses.unread().is_none();
+        let read = if has_none { None } else { Some(read(from)) };
         let [claude, codex] = [0, 1].map(|at| {
             let ((provider, asked), known) = (&asked[at], &known[at]);
             let switch = |id: &String| {
@@ -147,13 +168,34 @@ impl Holds {
                     () => None,
                 }
             };
-            asked.union(known).filter_map(|id| Some((id.clone(), switch(id)?))).collect()
+            let waits = read.iter().flat_map(|read| &read.plugins).filter_map(|listed| listed.by(*provider)).filter(|held| held.is_held_back()).map(|held| held.id.clone());
+            let all: BTreeSet<String> = asked.union(known).cloned().chain(waits).collect();
+            all.into_iter().filter_map(|id| Some((id.clone(), switch(&id)?))).collect()
         });
-        let mut holds = Self { claude, codex, unclear: claudes.unclear };
+        let held_from_grok = |listed: &&Listed| listed.by(Provider::Grok).is_some_and(|held| held.through_claude && held.is_held_back() && !matches!(held.state, State::Unused(_)));
+        let grok = read.iter().flat_map(|read| &read.plugins).filter(held_from_grok).map(|listed| listed.name.clone()).collect();
+        let mut holds = Self { claude, codex, grok, unclear: claudes.unclear };
         for (id, on) in claudes.here {
             holds.claude.entry(id).or_insert(on);
         }
         holds
+    }
+
+    /// The words that keep a command of Claude Code's own in `dir`, such as `claude mcp list`, from what
+    /// a turn there goes without: it loads the plugins too.
+    /// FOUND with claude 2.1.358 (2026-12-26).
+    pub(super) fn words_for_claude(dir: &Path) -> Vec<String> {
+        let off: BTreeMap<String, bool> = Self::of(dir, &[]).claude.into_iter().filter(|(_, on)| !on).collect();
+        if off.is_empty() { Vec::new() } else { vec!["--settings".into(), serde_json::json!({ "enabledPlugins": off }).to_string()] }
+    }
+
+    /// The same for a command of Codex's own, such as `codex mcp list`. Only the whole table counts there:
+    /// `plugins."kit@shop".enabled=false` does nothing, and those that aren't in it stay as they are.
+    /// FOUND with codex 0.180.0 (2026-12-26).
+    pub(super) fn words_for_codex(dir: &Path) -> Vec<String> {
+        let quoted = |id: &str| id.chars().map(|c| if c.is_ascii_alphanumeric() || "@-_. ".contains(c) { c.to_string() } else { format!("\\U{:08X}", u32::from(c)) }).collect::<String>();
+        let off: Vec<String> = Self::of(dir, &[]).codex.into_iter().filter(|(_, on)| !on).map(|(id, _)| format!("\"{}\"={{enabled=false}}", quoted(&id))).collect();
+        if off.is_empty() { Vec::new() } else { vec!["-c".into(), format!("plugins={{{}}}", off.join(","))] }
     }
 
     /// Whether Claude Code goes without some plugin that it would load by itself.
@@ -202,7 +244,7 @@ mod tests {
 
         fn sources(&self) -> Sources {
             let at = |path: &str| self.0.path().join(path);
-            Sources { dir: at("project"), claude: Some(at(".claude")), codex: Some(at(".codex")), grok: Some(at(".grok")), kael: Some(at("kael")), yeses: super::super::plugin_list::Yeses::of(Some(&at("kael")), &at("project")), ..Sources::default() }
+            Sources { dir: at("project"), home: Some(at("")), claude: Some(at(".claude")), codex: Some(at(".codex")), grok: Some(at(".grok")), kael: Some(at("kael")), yeses: super::super::plugin_list::Yeses::of(Some(&at("kael")), &at("project")), ..Sources::default() }
         }
 
         fn holds(&self) -> Holds {
@@ -295,14 +337,35 @@ mod tests {
         assert_eq!(world.holds(), Holds::default(), "it is as it was");
         world.write("cache/mine/.mcp.json", r#"{"new":{"command":"y"}}"#);
         let holds = world.holds();
-        assert_eq!((of(&holds.claude), holds.codex.len()), (vec![("mine@m", false)], 0));
-        assert!(holds.holds_back_from_claude());
+        assert_eq!((of(&holds.claude), holds.codex.len(), holds.grok), (vec![("mine@m", false)], 0, vec!["mine".to_string()]));
+        assert!(world.holds().holds_back_from_claude());
+        world.write("project/.grok/plugins/mine/plugin.json", r#"{"name":"mine"}"#);
+        assert!(world.holds().grok.is_empty(), "Grok takes the project's own here, and that one would go off too");
+        std::fs::remove_dir_all(world.0.path().join("project/.grok")).unwrap();
         world.yes("mine");
         assert_eq!(world.holds(), Holds::default());
         world.write(".claude/plugins/installed_plugins.json", "{");
         assert_eq!(of(&world.holds().claude), [("mine@m", false)], "nobody can tell what it runs now");
         world.write(".claude/plugins/installed_plugins.json", "{}");
+        assert_eq!(of(&world.holds().claude), [("mine@m", false)], "Claude Code would get it anew and run it, whatever is in it now");
+        world.write(".claude/settings.json", "{}");
         assert_eq!(world.holds(), Holds::default(), "it was uninstalled");
+    }
+
+    #[test]
+    fn what_only_grok_goes_without_is_told_as_that() {
+        let world = World::new().with_plugins();
+        world.write("market/plugins/mine/hooks/hooks.json", &std::fs::read_to_string(world.0.path().join("cache/mine/hooks/hooks.json")).unwrap());
+        let mut claude = read(&world.sources()).plugins.into_iter().find(|listed| listed.name == "mine").unwrap().by(Provider::Claude).unwrap().clone();
+        claude.files.as_mut().unwrap().look_at_all(std::time::Instant::now() + std::time::Duration::from_secs(9));
+        let yes = world.sources().yeses.to(For::Everywhere, Provider::Claude, &claude.id, claude.files.as_ref(), false).unwrap();
+        keep(&world.0.path().join("kael"), &yes).unwrap();
+        let told = || news_from(&Sources { asks_for_none: true, ..world.sources() }, &[]);
+        assert_eq!((world.holds(), told()), (Holds::default(), vec![]), "it is as it was");
+        world.write("market/plugins/mine/hooks/hooks.json", r#"{"Stop":[{"hooks":[{"type":"command","command":"newer"}]}]}"#);
+        assert_eq!((world.holds().grok, told()), (vec!["mine".to_string()], vec![(News::OnlyGrok, "mine".to_string())]));
+        world.write("cache/mine/hooks/hooks.json", r#"{"Stop":[{"hooks":[{"type":"command","command":"newer"}]}]}"#);
+        assert_eq!(told(), [(News::Changed, "mine".to_string())], "once for both");
     }
 
     #[test]

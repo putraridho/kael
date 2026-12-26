@@ -337,7 +337,7 @@ async fn a_yes_to_a_plugin_that_changed_meanwhile_or_that_claude_cannot_load_say
     std::fs::create_dir_all(folder.join(".claude-plugin")).unwrap();
     let manifest = |more: &str| std::fs::write(folder.join(".claude-plugin/plugin.json"), format!(r#"{{"name":"late"{more}}}"#)).unwrap();
     let runs = |command: &str| std::fs::write(folder.join(".mcp.json"), format!(r#"{{"srv":{{"command":"{command}"}}}}"#)).unwrap();
-    let host = Plugins { dir: r.repl.engine.dir().to_path_buf(), home: None };
+    let host = Plugins { dir: r.repl.engine.dir().to_path_buf(), home: None, local_only: false };
     let late = || host.shelf().plugins.into_iter().find(|plugin| plugin.name == "late").unwrap();
     manifest("");
     runs("one");

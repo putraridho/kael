@@ -182,7 +182,7 @@ impl Backend for CodexBackend {
 
     fn command(&self, req: &TurnRequest) -> Command {
         let mut cmd = Command::new(&self.bin);
-        self.app_server_args(&mut cmd);
+        self.app_server_args(&mut cmd, &req.dir);
         cmd.current_dir(&req.dir);
         cmd
     }

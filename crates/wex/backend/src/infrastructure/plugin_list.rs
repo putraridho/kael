@@ -7,24 +7,31 @@ use std::path::PathBuf;
 use super::mcp_list::{Place, Provider};
 
 mod asked;
+mod copies;
 mod left_out;
-mod market;
+pub(in crate::infrastructure) mod market;
 mod parts;
 mod read;
+mod renamed;
 #[cfg(test)]
 mod tests;
 mod texts;
+mod unpacked;
 mod whole;
 mod yes;
 
 pub use parts::{Hook, Other, Parts, Program, Server, TextFile};
-pub(in crate::infrastructure) use asked::{in_skills, is_fetched, is_one_place, surely_in_skills};
+pub(in crate::infrastructure) use asked::{is_claudes_own, in_skills, is_fetched, is_one_place, surely_in_skills, switches, OF_GROKS_ORGANIZATION};
 pub use asked::Sources;
+pub(in crate::infrastructure) use copies::{has_packages, is_alike, is_copy, is_copy_in_use};
 pub use read::{read, Read};
+pub(in crate::infrastructure) use read::read_in;
 pub use texts::library;
+pub use unpacked::Unpacked;
+pub(in crate::infrastructure) use whole::{is_pythons, mark_of, sizes_of, take_out};
 pub use whole::Whole;
-pub(in crate::infrastructure) use yes::settle;
 pub use yes::{keep, take_back, For, Yes, Yeses};
+pub(in crate::infrastructure) use yes::{expect, forget, keep_only, settle};
 
 /// How a plugin stands with a provider.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,8 +64,12 @@ pub enum Why {
     Project,
     /// Something in it changed since the person said yes.
     Changed,
+    /// All that is new since the yes are files called like those that Python makes.
+    Python,
     /// It takes a yes, and Kael can't read all that it runs.
     Unclear,
+    /// It came in the place of one that the person said yes to, or can have.
+    Renamed,
     /// Codex runs its hooks only after a yes.
     Hooks,
     /// Antigravity runs what a project brings, and nothing can hold it back.
@@ -114,7 +125,7 @@ impl Held {
 
     /// Whether Kael keeps it from the provider's turns.
     pub fn is_held_back(&self) -> bool {
-        self.waits.as_ref().is_some_and(|waits| matches!(waits.why, Why::Project | Why::Changed | Why::Unclear))
+        self.waits.as_ref().is_some_and(|waits| matches!(waits.why, Why::Project | Why::Changed | Why::Python | Why::Unclear | Why::Renamed))
     }
 }
 

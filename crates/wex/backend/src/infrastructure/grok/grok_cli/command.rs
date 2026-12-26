@@ -36,7 +36,7 @@ impl GrokBackend {
                 cmd.arg("--fork-session");
             }
         }
-        cmd.envs(self.extra_env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+        cmd.envs(self.env(req));
         cmd
     }
 

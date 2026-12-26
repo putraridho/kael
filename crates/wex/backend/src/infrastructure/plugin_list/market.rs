@@ -5,8 +5,11 @@
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
+use super::parts::Manifest;
+use super::{Files, Unpacked};
+use crate::infrastructure::mcp_list::Provider;
 use crate::infrastructure::mcp_project_servers::{settings, settings_up_to};
 
 const LIST: &str = ".claude-plugin/marketplace.json";
@@ -73,6 +76,22 @@ impl Markets {
         self.known.iter().find_map(|known| known.get(name)).is_some_and(is_a_folder)
     }
 
+    /// What the marketplace of the plugin `id` calls it now, one name after the other; empty where it is still
+    /// called so. `None` when there are more names than anybody would give one.
+    pub fn renamed(&mut self, id: &str) -> Option<Vec<String>> {
+        const MOST: usize = 20;
+        let (Told::Unknown, Some((name, market))) = (self.entry(id), id.rsplit_once('@')) else { return Some(Vec::new()) };
+        let Some(Ok(Market { list, .. })) = self.read.get(market) else { return Some(Vec::new()) };
+        let mut names = vec![name.to_string()];
+        while let Some(next) = list["renames"][names[names.len() - 1].as_str()].as_str().filter(|next| !names.iter().any(|name| name == next)) {
+            if names.len() > MOST {
+                return None;
+            }
+            names.push(next.into());
+        }
+        Some(names.iter().skip(1).map(|name| format!("{name}@{market}")).collect())
+    }
+
     /// The entry of the plugin `id`.
     pub fn entry(&mut self, id: &str) -> Told {
         let Some((name, market)) = id.rsplit_once('@') else { return Told::Unknown };
@@ -104,6 +123,26 @@ impl Markets {
 /// What a marketplace says of a plugin that starts nothing and names no part of it.
 const ABOUT: [&str; 14] = ["name", "source", "version", "description", "displayName", "author", "homepage", "repository", "license", "keywords", "category", "tags", "defaultEnabled", "relevance"];
 
+/// What Claude Code itself writes among them: where the plugin came from.
+/// FOUND with claude 2.1.358 (2026-12-26).
+const ITS_OWN: &str = "sourceIsExternal";
+
+/// The plugin `id` in `folder` with what Claude Code's marketplace says of it now, to compare with the
+/// one that was read. What Claude Code keeps of that in an install has more in it than the
+/// marketplace, and less.
+pub(in crate::infrastructure) fn with_what_it_says_now(plugins: &Path, id: &str, folder: &Path) -> Option<Files> {
+    let Told::Entry(Entry { whole, .. }) = Markets::of(plugins).entry(id) else { return None };
+    Some(Unpacked::read(folder, &whole, Provider::Claude).files)
+}
+
+/// The plugins that Claude Code installs with `id` in `folder`, as its manifest and its marketplace name
+/// them now; `None` when Kael can't read one of these, since Claude Code can read more.
+pub(in crate::infrastructure) fn comes_with_now(plugins: &Path, id: &str, folder: &Path) -> Option<Vec<String>> {
+    let Told::Entry(entry) = Markets::of(plugins).entry(id) else { return None };
+    let manifest = Manifest::of(folder, Provider::Claude);
+    (!manifest.is_unread()).then(|| manifest.comes_with(&entry.whole))
+}
+
 /// `entry` as it counts for an installed copy: the parts are those that it had then, which the
 /// `install` keeps, until the plugin itself is updated. Only a server that the marketplace has taken
 /// out since is gone, and so is an event of hooks, unless the plugin in `folder` has a manifest.
@@ -111,11 +150,11 @@ const ABOUT: [&str; 14] = ["name", "source", "version", "description", "displayN
 /// old hooks when none of them is left.
 /// FOUND with claude 2.1.358 (2026-12-25).
 pub(super) fn as_installed(entry: Value, install: &Value, folder: Option<&Path>) -> Value {
-    let (Some(then), Value::Object(mut now)) = (install["entryDeclarations"].as_object(), entry.clone()) else { return entry };
+    let (Some(then), Value::Object(mut now)) = (install["entryDeclarations"].as_object(), entry.clone()) else { return plain(entry) };
     let has = |file: &str| folder.is_some_and(|folder| folder.join(file).exists());
     let today = entry;
     now.retain(|key, _| ABOUT.contains(&key.as_str()));
-    for (key, value) in then {
+    for (key, value) in then.iter().filter(|(key, _)| *key != ITS_OWN) {
         let key = if key == "relativeSource" { "source" } else { key };
         let has_a_file = match key {
             "mcpServers" if has(".mcp.json") || has("hooks/hooks.json") => None,
@@ -125,7 +164,27 @@ pub(super) fn as_installed(entry: Value, install: &Value, folder: Option<&Path>)
         };
         now.insert(key.into(), has_a_file.map_or_else(|| value.clone(), |has_a_file| still_there(value, &today[key], has_a_file)));
     }
-    now.into()
+    plain(now.into())
+}
+
+/// `entry` without the words that say what holds without them too. An older Claude Code keeps nothing of
+/// the entry in an install, and a newer one writes it down later with such words in it: that is no change.
+/// FOUND with claude 2.1.260 and 2.1.358 (2026-12-26).
+fn plain(mut entry: Value) -> Value {
+    if let Some(entry) = entry.as_object_mut() {
+        entry.retain(|key, value| !(key == "strict" && *value == true));
+        for (kind, word, holds) in [("lspServers", "transport", Value::from("stdio")), ("lspServers", "args", json!([])), ("mcpServers", "args", json!([])), ("monitors", "when", "always".into())] {
+            let each: Vec<&mut Value> = match entry.get_mut(kind) {
+                Some(Value::Object(all)) => all.values_mut().collect(),
+                Some(Value::Array(all)) => all.iter_mut().collect(),
+                _ => continue,
+            };
+            for one in each.into_iter().filter_map(Value::as_object_mut).filter(|one| one.get(word) == Some(&holds)).collect::<Vec<_>>() {
+                one.remove(word);
+            }
+        }
+    }
+    entry
 }
 
 /// Those of the map `then` that the one of `today` names too.
@@ -161,7 +220,7 @@ fn is_a_folder(known: &Value) -> bool {
 }
 
 /// The list of the marketplace that `known` says is there, and its folder.
-fn place(known: &Value) -> Option<(PathBuf, PathBuf)> {
+pub(in crate::infrastructure) fn place(known: &Value) -> Option<(PathBuf, PathBuf)> {
     let at = PathBuf::from(known["installLocation"].as_str()?);
     if at.is_file() {
         let folder = at.parent()?;

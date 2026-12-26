@@ -18,6 +18,9 @@ use crate::infrastructure::mcp_discovery::settings_files;
 use crate::infrastructure::mcp_list::Provider;
 use crate::infrastructure::mcp_project_servers::{claude_home, folders_of_the_repository, plugins_of_the_project, real_dir, settings};
 
+/// Where an organization keeps what it sets for Grok on this computer.
+pub(in crate::infrastructure) const OF_GROKS_ORGANIZATION: &str = "/etc/grok";
+
 /// Where the plugins are looked for.
 #[derive(Debug, Clone, Default)]
 pub struct Sources {
@@ -52,11 +55,11 @@ pub struct Sources {
 const MARKETS: &str = "extraKnownMarketplaces";
 
 /// What a settings file switches on and off.
-pub(super) type Switches = BTreeMap<String, bool>;
+pub(in crate::infrastructure) type Switches = BTreeMap<String, bool>;
 
 /// Those of Claude Code. Only `true` turns a plugin on: one with the versions it may have is off.
 /// FOUND with claude 2.1.358 (2026-12-25).
-fn switches(settings: &Value) -> Switches {
+pub(in crate::infrastructure) fn switches(settings: &Value) -> Switches {
     switches_with(settings, |on| *on == true)
 }
 
@@ -103,6 +106,9 @@ pub(in crate::infrastructure) struct Claudes {
     /// Those that a file of the project, or a folder added to the turn, turns on while the person
     /// doesn't have them on. A yes to the project's settings is none to these.
     pub(in crate::infrastructure) asked: BTreeSet<String>,
+    /// Those that a file of the project, or a folder added to the turn, turns on, also where the person has
+    /// them on themselves.
+    pub(super) turned_on: BTreeSet<String>,
     /// What the person's own local settings switch, and what the shared ones that count switch off,
     /// where Claude Code may not see it: only another folder's file says it, or the project turns
     /// the same one on.
@@ -145,7 +151,7 @@ impl Sources {
             claude: claude_home(),
             claude_managed: Some(managed_claude_settings()),
             claude_plugins: variable("CLAUDE_CODE_PLUGIN_CACHE_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from),
-            grok_system: Some("/etc/grok".into()),
+            grok_system: Some(OF_GROKS_ORGANIZATION.into()),
             grok_trusts_all: variable("GROK_FOLDER_TRUST").is_some_and(|trust| matches!(trust.as_str(), "0" | "false")),
             codex: folder(Provider::Codex),
             grok: folder(Provider::Grok),
@@ -163,14 +169,33 @@ impl Sources {
         from
     }
 
-    pub(super) fn plugins_of_claude(&self) -> Option<PathBuf> {
+    /// These with the yeses that the person has given by now.
+    pub(in crate::infrastructure) fn with_the_yeses_of_now(&self) -> Self {
+        Self { yeses: Yeses::of(self.kael.as_deref(), &self.dir), ..self.clone() }
+    }
+
+    pub(in crate::infrastructure) fn plugins_of_claude(&self) -> Option<PathBuf> {
         self.claude_plugins.clone().or_else(|| Some(self.claude.as_ref()?.join("plugins")))
     }
 
-    /// Whether `folder` is a copy of a plugin that Claude Code made when it installed it.
-    pub(super) fn is_in_claudes_cache(&self, folder: &Path) -> bool {
-        let cache = self.plugins_of_claude().and_then(|plugins| plugins.join("cache").canonicalize().ok());
-        folder.canonicalize().is_ok_and(|folder| cache.is_some_and(|cache| folder.starts_with(cache))) && !self.is_in_the_project(folder)
+    /// Whether `folder` is a copy of a plugin that `provider` made when it installed that. All of the
+    /// person's home folder can be a repository, so it doesn't matter whether that has it.
+    pub(super) fn is_installed_by(&self, provider: Provider, folder: &Path) -> bool {
+        let cache = match provider {
+            Provider::Claude => self.plugins_of_claude().map(|plugins| plugins.join("cache")),
+            Provider::Codex => self.codex.as_ref().map(|home| home.join("plugins/cache")),
+            _ => None,
+        };
+        cache.is_some_and(|cache| is_in(folder, &cache))
+    }
+
+    /// Whether `folder` is one that an AI or Kael made for a plugin, or for a marketplace, and not one
+    /// that the person works in.
+    pub(super) fn is_an_ais_copy(&self, folder: &Path) -> bool {
+        let claudes = self.plugins_of_claude().map(|plugins| ["cache", "marketplaces"].map(|kind| plugins.join(kind)));
+        let others = [(&self.codex, "plugins/cache"), (&self.grok, "installed-plugins"), (&self.kael, "plugin-marketplace")];
+        let others = others.into_iter().filter_map(|(home, kind)| Some(home.as_ref()?.join(kind)));
+        claudes.into_iter().flatten().chain(others).any(|home| is_in(folder, &home))
     }
 
     /// Whether `at` is in the repository, where anybody who changes that can write.
@@ -241,6 +266,7 @@ impl Sources {
 
         let is_theirs = |id: &String| mine.get(id) == Some(&true) || own_skills.contains(id) && mine.get(id) != Some(&false);
         let turned_on = || shared.iter().chain(&local).chain(&added).filter(|(id, on)| **on && !managed.contains_key(*id)).map(|(id, _)| id);
+        found.turned_on = turned_on().cloned().collect();
         found.asked = turned_on().filter(|id| !is_theirs(id)).cloned().collect();
         let off: Switches = shared.iter().filter(|(id, on)| self.shared_counts && !**on && !theirs.contains_key(*id) && !managed.contains_key(*id)).map(|(id, on)| (id.clone(), *on)).collect();
         let nearest = settings_files(&self.dir).map(|file| switches(&settings(&file, false).ok().flatten().unwrap_or_default()));
@@ -384,6 +410,10 @@ const CLAUDES_OWN: [&str; 23] = [
     "anthropic-plugin-directory", "claude-plugin-directory", "inline", "builtin", "skills-dir", "synced",
 ];
 
+pub(in crate::infrastructure) fn is_claudes_own(market: &str) -> bool {
+    CLAUDES_OWN.contains(&market)
+}
+
 /// A settings file that puts another marketplace in the place of `market`, or could.
 struct Replaced {
     file: PathBuf,
@@ -473,4 +503,8 @@ pub(in crate::infrastructure) fn surely_in_skills(skills: &Path) -> BTreeSet<Str
 fn manifests_in(skills: &Path) -> impl Iterator<Item = (PathBuf, Manifest)> {
     let folders = std::fs::read_dir(skills).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|folder| is_plugin(folder));
     folders.map(|folder| (folder.clone(), Manifest::of(&folder, Provider::Claude)))
+}
+
+fn is_in(folder: &Path, home: &Path) -> bool {
+    home.canonicalize().is_ok_and(|home| folder.canonicalize().is_ok_and(|folder| folder.starts_with(home)))
 }

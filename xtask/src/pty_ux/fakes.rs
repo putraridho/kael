@@ -22,6 +22,7 @@ const FAKE_PLANNER: &str = include_str!("fakes/planner.sh");
 const FAKE_PAGER: &str = include_str!("fakes/pager.sh");
 const FAKE_SLOW_CODEX: &str = include_str!("fakes/slow_codex.sh");
 const FAKE_CODEX: &str = include_str!("fakes/codex.sh");
+const PLUGIN_INSTALLER: &str = include_str!("../../../crates/common/testkit/src/plugin_installer.sh");
 
 /// A 200+ column tool command, with the control characters a real tool call can carry (colour,
 /// bell, a lone ESC): the status line must show it on ONE row and without them. The JSON
@@ -29,7 +30,7 @@ const FAKE_CODEX: &str = include_str!("fakes/codex.sh");
 const LONG_COMMAND: &str = "ls -R | head -100 && echo --- && ls | wc -l && cat log --oneline --decorate --graph --all | head -50 && echo \\u001b[31mred\\u0007 \\u001b and then a good deal more text to push the line well past any narrow terminal";
 
 /// The tools the hermetic PATH holds besides the fakes.
-const TOOLS: &[&str] = &["git", "sh", "bash", "sleep", "cat", "tail", "head", "env", "printf", "echo", "mkdir", "rm", "uname", "id", "tr", "sed", "grep", "date", "perl"];
+const TOOLS: &[&str] = &["git", "sh", "bash", "sleep", "cat", "tail", "head", "env", "printf", "echo", "mkdir", "rm", "uname", "id", "tr", "sed", "grep", "date", "perl", "basename", "dirname", "cp"];
 
 /// A 61-line command (JSON escapes, decoded by the program): taller than the 30-row test
 /// terminal, so its approval question goes through the pager.
@@ -227,6 +228,22 @@ impl World {
     /// Put a logged-in `codex` with an `app-server` on the PATH.
     pub(crate) fn add_codex(&self) -> R<()> {
         write_executable(&Path::new(&self.bin).join("codex"), FAKE_CODEX)
+    }
+
+    /// Have the fake `claude` and `codex` add and delete plugins, and give the environment for it:
+    /// its Claude marketplace is the repository in `shop`.
+    pub(crate) fn add_plugin_commands(&self, shop: &str) -> R<BTreeMap<String, String>> {
+        self.add_codex()?;
+        let folder = Path::new(&self.tmp).join("plugin-commands");
+        std::fs::create_dir_all(&folder)?;
+        for (name, real) in [("claude", self.claude.clone()), ("codex", join(&self.bin, "codex"))] {
+            write_executable(&folder.join(name), PLUGIN_INSTALLER)?;
+            let either = format!("#!/bin/sh\n[ \"$1\" = plugin ] && exec '{}' \"$@\"\nexec '{real}' \"$@\"\n", folder.join(name).display());
+            write_executable(&folder.join(format!("{name}-or-plugins")), &either)?;
+        }
+        std::fs::write(Path::new(&self.home).join(".gitconfig"), format!("[protocol \"file\"]\n\tallow = always\n[url \"file://{shop}\"]\n\tinsteadOf = https://github.com/anthropics/claude-plugins-official.git\n"))?;
+        let at = |name: &str| folder.join(name).display().to_string();
+        Ok(self.env(&[("CLAUDE_BIN", Some(&at("claude-or-plugins"))), ("CODEX_BIN", Some(&at("codex-or-plugins"))), ("FAKE_MARKET", Some(shop))]))
     }
 
     /// Make the fake claude a planner that hands two pieces to workers, in a project whose

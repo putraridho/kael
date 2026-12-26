@@ -1,0 +1,70 @@
+//! A plugin that is only a folder yet: what a provider would have of it once it is installed.
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+use super::left_out::without;
+use super::parts::{self, Manifest};
+use super::{Files, Whole};
+use crate::infrastructure::mcp_list::Provider;
+
+/// The time that is given to look at all of it.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Unpacked {
+    /// What the plugin calls itself, when it does.
+    pub own_name: Option<String>,
+    pub description: String,
+    pub version: String,
+    pub files: Files,
+    /// See [`super::Held::without`].
+    pub without: Vec<String>,
+    /// The plugins it can't work without, and the settings that it asks for.
+    pub needs: Vec<String>,
+    pub asks_for: Vec<String>,
+    /// It is off until the person turns it on.
+    pub starts_off: bool,
+    /// Why the provider would load nothing of it.
+    pub refused: Option<&'static str>,
+}
+
+impl Unpacked {
+    /// The plugin in `folder`, with what its marketplace says of it.
+    pub(in crate::infrastructure) fn read(folder: &Path, entry: &Value, provider: Provider) -> Self {
+        let own = Manifest::of(folder, provider);
+        let own_name = own.name.clone();
+        let manifest = if provider == Provider::Codex { own.or_from(entry) } else { own.with(Some(entry)) };
+        let end = Instant::now() + PATIENCE;
+        let mut files = Files { folder: folder.into(), parts: parts::of(folder, &manifest, provider), whole: Whole::of(manifest.says(), None) };
+        files.look_at_all(end);
+        Self {
+            own_name,
+            without: without(provider, &files, &manifest, end),
+            needs: manifest.comes_with(entry),
+            asks_for: manifest.asks_for(),
+            refused: manifest.refused_by(provider),
+            starts_off: manifest.starts_off,
+            description: manifest.description,
+            version: manifest.version,
+            files,
+        }
+    }
+
+    /// The plugins that the one in `folder` says that it needs in Claude Code.
+    pub(in crate::infrastructure) fn needs_of(folder: &Path) -> Vec<String> {
+        Manifest::of(folder, Provider::Claude).needs().into_iter().map(|(id, _)| id).collect()
+    }
+
+    pub(in crate::infrastructure) fn description_in(folder: &Path, provider: Provider) -> String {
+        Manifest::of(folder, provider).description
+    }
+
+    /// Whether there is a plugin in `folder`: a manifest, or a part of one.
+    pub(in crate::infrastructure) fn is_in(folder: &Path) -> bool {
+        let parts = ["skills", "commands", "agents", "hooks", ".mcp.json", "SKILL.md"];
+        Provider::ALL.into_iter().any(|provider| Manifest::of(folder, provider).is_there) || parts.iter().any(|part| folder.join(part).exists())
+    }
+}

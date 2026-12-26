@@ -177,9 +177,7 @@ fn a_new_conversation_drops_the_message_a_compaction_ran_before(w: &World) -> R 
     if read(&path_in(&w.repo, "a.txt"))?.contains("half of it") {
         fail!("the message must not run after /new:\n{}", p.screen_tail());
     }
-    p.send("hello\r")?;
-    p.expect(ANSWER, 20, "an answer in it")?;
-    wait_prompt(&mut p, 10, "the prompt")?;
+    ask(&mut p, "hello")?;
     quit_with_ctrl_d(&mut p)
 }
 

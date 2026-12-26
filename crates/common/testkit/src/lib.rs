@@ -9,3 +9,6 @@ pub mod git_repo;
 pub mod scratch_dir;
 pub mod unified_patch;
 pub mod temp_folder;
+
+/// A fake `claude` and `codex` for their plugin commands.
+pub const PLUGIN_INSTALLER: &str = include_str!("plugin_installer.sh");

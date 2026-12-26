@@ -7,6 +7,7 @@ use serde_json::{json, Map, Value};
 use tokio::process::Command;
 
 use super::CodexBackend;
+use crate::infrastructure::codex::starts;
 use crate::infrastructure::mcp_project_servers;
 use crate::TurnRequest;
 use kael_approval::domain::mode::Mode;
@@ -33,6 +34,15 @@ const PERSISTENT_EFFORT: &str = "persistent";
 /// feature in 0.150.0, 0.160.0, 0.167.0, 0.175.0 and 0.177.1: an unknown name fails the run.
 const DISABLED_FEATURES: [&str; 1] = ["goals"];
 
+/// The thread's `features`, where the server can have started without plugins: they are on if the
+/// person uses them. VERIFIED against codex 0.180.0 (2026-12-26): they take the place of all that the
+/// server got with `--disable`, so those of [`DISABLED_FEATURES`] are here again; what the person's
+/// and the project's configs say of others stays, and an organization's requirements go before them.
+fn features(uses_plugins: bool) -> Value {
+    let off = DISABLED_FEATURES.iter().map(|feature| (*feature, false));
+    off.chain([("plugins", uses_plugins)]).map(|(feature, on)| (feature.to_string(), Value::Bool(on))).collect::<Map<_, _>>().into()
+}
+
 impl CodexBackend {
     /// `--disable <feature>` for each of [`DISABLED_FEATURES`].
     pub(super) fn feature_overrides(&self) -> Vec<String> {
@@ -44,11 +54,12 @@ impl CodexBackend {
         SAFE_SANDBOXES.iter().find(|s| **s == self.sandbox).copied().unwrap_or(DEFAULT_SANDBOX)
     }
 
-    /// The server for one turn: `codex app-server` with [`DISABLED_FEATURES`] off. Every
+    /// The server for one turn in `dir`: `codex app-server` with [`DISABLED_FEATURES`] off, and so
+    /// that plugins stay in their versions (see [`starts`]). Every
     /// other setting travels in the protocol (see `app_server`), so a new and a resumed
     /// turn get the same ones.
-    pub(super) fn app_server_args(&self, cmd: &mut Command) {
-        cmd.arg("app-server").args(self.feature_overrides());
+    pub(super) fn app_server_args(&self, cmd: &mut Command, dir: &Path) {
+        cmd.args(starts::words(dir)).args(self.feature_overrides());
     }
 
     /// `model_reasoning_effort`: `persistent` in persistent mode, which Codex takes in place
@@ -86,6 +97,9 @@ impl CodexBackend {
         if !project.trust.is_empty() {
             let trust: Map<String, Value> = project.trust.into_iter().map(|(folder, level)| (folder, json!({ "trust_level": level }))).collect();
             config.insert("projects".into(), Value::Object(trust));
+        }
+        if starts::keeps_versions(&req.dir) {
+            config.insert("features".into(), features(!project.no_plugins));
         }
         if !project.plugins.is_empty() {
             let plugins: Map<String, Value> = project.plugins.into_iter().map(|(id, on)| (id, json!({ "enabled": on }))).collect();
