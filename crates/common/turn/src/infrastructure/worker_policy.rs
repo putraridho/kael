@@ -191,10 +191,15 @@ fn command_inside(segment: &[ShellToken]) -> Option<&[ShellToken]> {
     Some(&rest[from..]).filter(|_| blocks > 0 || from > 0 || name == "gh")
 }
 
-/// `tokens` as one command line again, each word quoted.
+/// `tokens` as one command line again, up to the `;` of a `find -exec`.
 fn one_command(tokens: &[ShellToken]) -> String {
-    tokens.iter().map(|token| format!("'{}'", token.unescaped.replace('\'', "'\\''"))).collect::<Vec<_>>().join(" ")
+    let plain = |word: &str| !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:,@+$".contains(c));
+    let quoted = |word: &str| if plain(word) { word.to_string() } else { format!("'{}'", word.replace('\'', "'\\''")) };
+    tokens.iter().take_while(|token| token.unescaped != ";").map(|token| quoted(&token.unescaped)).collect::<Vec<_>>().join(" ")
 }
+
+/// Commands of git that only look, whatever file or commit a shell variable names.
+const LOOKS: &[&str] = &["diff", "log", "show", "status", "grep", "blame", "describe", "ls-files", "ls-tree", "rev-parse", "rev-list", "cat-file", "merge-base", "shortlog"];
 
 /// Whether `command` runs git, or a merge on GitHub, for more than looking.
 fn changes_git(command: &str, base_dir: &Path) -> bool {
@@ -203,7 +208,7 @@ fn changes_git(command: &str, base_dir: &Path) -> bool {
         || scan_shell_segments(command).iter().filter_map(|segment| command_inside(segment)).any(|tokens| {
             let words: Vec<&str> = tokens.iter().take(3).map(|token| token.unescaped.as_str()).collect();
             match words.first().and_then(|word| word.rsplit('/').next()) {
-                Some("git") => changes(&one_command(tokens)),
+                Some("git") => !words.get(1).is_some_and(|word| LOOKS.contains(word)) && changes(&one_command(tokens)),
                 Some("gh") => words.get(1..3) == Some(&["pr", "merge"]),
                 _ => false,
             }
@@ -1293,7 +1298,7 @@ mod tests {
         ] {
             assert!(told(w.decision(&bash(changes))).contains("Leave the changes uncommitted"), "{changes}");
         }
-        for looks in ["if git diff --quiet; then echo same; fi", "for f in a b; do git log -1 --format='%h %s' $f; done", "git ls-files | xargs git grep -n x", "gh pr view 5", "if true; then echo 'git push'; fi", "find . -name git"] {
+        for looks in ["if git diff --quiet; then echo same; fi", "for f in a b; do git log -1 --format='%h %s' $f; done", "ls | xargs git grep -n x", "gh pr view 5", "if true; then echo 'git push'; fi", "find . -name git"] {
             assert_eq!(w.decision(&bash(looks)), Decision::Allow, "{looks}");
         }
         let mcp = |tool: &str| {

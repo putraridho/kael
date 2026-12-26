@@ -8,11 +8,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
-use kael_approval::domain::auto_skip::skipped_line;
+use kael_approval::domain::auto_skip::{skipped_line, Skipped};
 use kael_approval::domain::mode::Mode;
 use kael_orchestration::application::ports::{BoxFut, GrillDesk, Records as _};
 use kael_orchestration::domain::grilling::{GrillMode, StuckAnswer};
-use kael_orchestration::domain::open_tasks::{OpenTasks, COLLECT_BY_HAND, COLLECT_PROMPT, CUT_OFF};
+use kael_orchestration::domain::open_tasks::{OpenTasks, COLLECT_BY_HAND, COLLECT_PROMPT, CUT_OFF, TRY_AGAIN};
 use kael_orchestration::domain::leave::Leave;
 use kael_orchestration::infrastructure::grill_desk_file::DeskFiles;
 use kael_orchestration::infrastructure::worker_file::Store;
@@ -26,11 +26,12 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::sync::{broadcast, mpsc};
 
 use crate::application::cancel::Cancel;
-use crate::application::engine::{CallBackBlocked, Engine};
+use crate::application::engine::{CallBackBlocked, Engine, Settings};
 use crate::application::party_feed::{Clock, TaskFeed};
 use crate::application::party_ui::{AnswerError, PartyQuestions, PartyUi};
 use crate::application::ports::Ui;
 use crate::application::remote_answers::RemoteAnswers;
+use crate::application::skips::Skips;
 use crate::domain::party_event::{BoardTask, Numbered, PartyCommand, PartyEvent, PartyLine};
 use crate::infrastructure::ask_files::AskFiles;
 use crate::infrastructure::party_schedules;
@@ -67,7 +68,23 @@ pub trait TurnRunner: Send {
     fn call_back_blocked(&self, _planner: &str, _asked: &[String]) -> Option<CallBackBlocked> {
         None
     }
+
+    /// Run the next turns in `mode`.
+    fn set_mode(&mut self, _mode: Mode) {}
+
+    /// Lets the next turn hear of another mode while it runs.
+    fn mode_switch(&mut self) -> Option<ModeSwitch> {
+        None
+    }
+
+    /// What auto mode skipped in the conversation, shared with the runner.
+    fn skips(&self) -> Skips {
+        Skips::default()
+    }
 }
+
+/// Puts a running turn into another mode.
+pub type ModeSwitch = Box<dyn Fn(Mode) + Send + Sync>;
 
 impl TurnRunner for Engine {
     fn run<'a>(&'a mut self, prompt: &'a str, ui: &'a mut dyn Ui, cancel: &'a Cancel) -> BoxFut<'a, (TurnStatus, String)> {
@@ -117,6 +134,28 @@ impl TurnRunner for Engine {
     fn call_back_blocked(&self, planner: &str, asked: &[String]) -> Option<CallBackBlocked> {
         Engine::call_back_blocked(self).or_else(|| Engine::no_planner_for(self, planner, asked))
     }
+
+    fn set_mode(&mut self, mode: Mode) {
+        self.follow_settings(None);
+        if self.mode() != mode {
+            Engine::set_mode(self, mode);
+        }
+    }
+
+    fn mode_switch(&mut self) -> Option<ModeSwitch> {
+        let settings = self.settings();
+        let (news, heard) = tokio::sync::watch::channel(settings.clone());
+        self.follow_settings(Some(heard));
+        Some(Box::new(move |mode| {
+            let mut settings: Settings = settings.clone();
+            settings.mode = mode;
+            let _ = news.send(settings);
+        }))
+    }
+
+    fn skips(&self) -> Skips {
+        Engine::skips(self).clone()
+    }
 }
 
 pub type MakeRunner = Arc<dyn Fn(PathBuf, Mode) -> BoxFut<'static, Box<dyn TurnRunner>> + Send + Sync>;
@@ -147,6 +186,8 @@ struct Queued {
     id: u64,
     text: String,
     cancel: Cancel,
+    /// The call from the `/skipped` list that this message has the model make.
+    pass: Option<usize>,
 }
 
 #[derive(Clone)]
@@ -161,7 +202,12 @@ struct TaskMeta {
 struct PartyTask {
     key: String,
     dir: PathBuf,
-    mode: Mode,
+    mode: Mutex<Mode>,
+    /// While a turn runs that can hear of another mode.
+    switch: Mutex<Option<ModeSwitch>>,
+    skips: Skips,
+    /// When auto mode tries again to collect the workers' work.
+    collect_again: Mutex<Option<tokio::time::Instant>>,
     /// The daemon run's epoch, sent in `joined`.
     epoch: String,
     feed: Arc<TaskFeed>,
@@ -205,7 +251,10 @@ impl PartyTask {
         let task = Arc::new(Self {
             key,
             dir,
-            mode,
+            mode: Mutex::new(mode),
+            switch: Mutex::default(),
+            skips: runner.skips(),
+            collect_again: Mutex::default(),
             epoch: host.inner.epoch.clone(),
             feed,
             questions: questions.clone(),
@@ -237,13 +286,35 @@ impl PartyTask {
         task
     }
 
+    fn mode(&self) -> Mode {
+        *lock(&self.mode)
+    }
+
+    /// Go on in `mode`, a running turn too. `false` when it is in it already.
+    fn change_mode(&self, mode: Mode) -> bool {
+        if std::mem::replace(&mut *lock(&self.mode), mode) == mode {
+            return false;
+        }
+        if let Some(switch) = &*lock(&self.switch) {
+            switch(mode);
+        }
+        let mode = mode.name();
+        self.feed.push(PartyEvent::Note { text: format!("{mode} mode: a terminal joined with --mode {mode}.") });
+        true
+    }
+
     fn send(&self, text: String) -> u64 {
+        self.queue(text.clone(), text, None)
+    }
+
+    /// Queue `text` for the model, shown as `shown`.
+    fn queue(&self, shown: String, text: String, pass: Option<usize>) -> u64 {
         let queue = lock(&self.queue);
-        let n = self.feed.push(PartyEvent::User { text: text.clone() });
+        let n = self.feed.push(PartyEvent::User { text: shown });
         let (id, cancel) = (self.queued.fetch_add(1, Ordering::SeqCst), Cancel::new());
         lock(&self.pending).push((id, cancel.clone()));
         self.working.fetch_add(1, Ordering::SeqCst);
-        if queue.send(Queued { id, text, cancel }).is_err() {
+        if queue.send(Queued { id, text, cancel, pass }).is_err() {
             self.forget(id);
             self.working.fetch_sub(1, Ordering::SeqCst);
         }
@@ -267,7 +338,7 @@ impl PartyTask {
         PartyLine::Joined {
             task: self.key.clone(),
             dir: self.dir.display().to_string(),
-            mode: self.mode.name().into(),
+            mode: self.mode().name().into(),
             first,
             last,
             terminals: self.feed.terminals(),
@@ -292,6 +363,53 @@ fn question_of(key: &str) -> &str {
     key.split_once('-').map_or(key, |(q, _)| q)
 }
 
+const SKIPPED_USAGE: &str = "usage: /skipped [<number> | clear]";
+
+/// What `/skipped` lists, each call whole.
+fn skipped_note(rows: &[(usize, Skipped)]) -> String {
+    if rows.is_empty() {
+        return "Nothing was skipped in this task since Kael's background process started.".into();
+    }
+    let mut lines = vec!["Skipped in auto mode:".to_string()];
+    for (number, skipped) in rows {
+        let worker = skipped.worker.as_deref().map_or(String::new(), |title| format!(" (worker {title})"));
+        lines.push(format!("{number}. {}{worker}: {}", skipped.tool, skipped.shown().join("\n   ")));
+        lines.push(format!("   it {}", kael_shared::domain::text::one_line(&skipped.what)));
+    }
+    if rows.iter().any(|(_, skipped)| skipped.can_run()) {
+        lines.push("/skipped <number> runs one once.".into());
+    }
+    lines.join("\n")
+}
+
+/// `/skipped` as a terminal typed it, with what follows it; `None` for any other message.
+fn skipped_command(text: &str) -> Option<&str> {
+    let rest = text.trim().strip_prefix("/skipped")?;
+    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
+}
+
+impl PartyTask {
+    /// Answers `/skipped <word>`: the number of the event that says so, or why not.
+    fn skipped(&self, word: &str) -> Result<u64, String> {
+        let say = |text: String| Ok(self.feed.push(PartyEvent::Note { text }));
+        match word {
+            "" => say(skipped_note(&self.skips.rows())),
+            "clear" => say(format!("The list of skipped calls is empty ({} dropped).", self.skips.clear())),
+            _ => {
+                let number: usize = word.parse().map_err(|_| SKIPPED_USAGE.to_string())?;
+                let skipped = self.skips.get(number).ok_or_else(|| format!("there is no {number} on the list of skipped calls"))?;
+                if !skipped.can_run() {
+                    return Err(format!("{number} cannot be run from here"));
+                }
+                if self.mode() == Mode::Plan {
+                    return Err("plan mode changes nothing".into());
+                }
+                Ok(self.queue(format!("/skipped {number}"), skipped.go_ahead(), Some(number)))
+            }
+        }
+    }
+}
+
 /// Puts what a task's workers wait for on its page. In auto mode nobody is asked, so an open question
 /// is taken back and the workers go on without an answer.
 async fn watch_grill_desk(task: Weak<PartyTask>, state_dir: PathBuf) {
@@ -309,6 +427,7 @@ async fn watch_grill_desk(task: Weak<PartyTask>, state_dir: PathBuf) {
         for skipped in desk.take_skipped(&task.key) {
             let worker = skipped.worker.as_deref().map_or(String::new(), |title| format!("{title}: "));
             task.feed.push(PartyEvent::Note { text: format!("{worker}{}", skipped_line(&skipped)) });
+            task.skips.add(skipped);
         }
         let raw_asks: HashSet<String> = desk.unanswered(&task.key).into_iter().filter(|_| !auto).map(|(_, key)| key).collect();
         let current_groups: HashSet<String> = raw_asks.iter().map(|k| question_of(k).to_string()).collect();
@@ -479,6 +598,14 @@ async fn watch_workers(host: PartyHost, task: Weak<PartyTask>, state_dir: PathBu
                 open = worker_tasks_file::open_tasks(&state_dir, &task.key);
             }
         }
+        let due = lock(&task.collect_again).take_if(|at| *at <= tokio::time::Instant::now()).is_some();
+        if due && open.is_some() {
+            if (Store { dir: state_dir.join("workers") }).leave(&task.key) == Leave::All {
+                worker_tasks_file::allow_again(&state_dir, &task.key);
+            } else {
+                task.feed.push(PartyEvent::Note { text: "Auto mode is off, so Kael goes on with your workers' work after your next message is answered.".into() });
+            }
+        }
         let mut active_now = false;
         if let Some(open) = open {
             if open.running > 0 {
@@ -617,6 +744,24 @@ fn try_auto_collect(
     }
 }
 
+/// One turn in the mode the task is in, which a terminal may change while it runs.
+async fn run_in_its_mode(task: &PartyTask, runner: &mut dyn TurnRunner, prompt: &str, ui: &mut dyn Ui, cancel: &Cancel) -> (TurnStatus, String) {
+    let before = task.skips.rows().last().map_or(0, |(number, _)| *number);
+    {
+        let mut switch = lock(&task.switch);
+        runner.set_mode(task.mode());
+        *switch = runner.mode_switch();
+    }
+    let ended = runner.run(prompt, ui, cancel).await;
+    *lock(&task.switch) = None;
+    let new = task.skips.rows().iter().filter(|(number, skipped)| *number > before && skipped.worker.is_none()).count();
+    if new > 0 {
+        let things = if new == 1 { "thing" } else { "things" };
+        task.feed.push(PartyEvent::Note { text: format!("{new} {things} skipped in auto. /skipped shows what.") });
+    }
+    ended
+}
+
 async fn run_user_turn(
     host: &PartyHost,
     task: &PartyTask,
@@ -625,10 +770,17 @@ async fn run_user_turn(
     turns: &mut u64,
     queued: Queued,
 ) {
-    let Queued { id, text, cancel } = queued;
+    let Queued { id, text, cancel, pass } = queued;
     let done = Done(host, task, id, false);
     if cancel.is_cancelled() {
         task.feed.push(PartyEvent::Note { text: "Stopped before it started.".into() });
+        refresh_workers_active(host, task);
+        drop(done);
+        host.recompute_status(task);
+        return;
+    }
+    if let Some(number) = pass.filter(|number| task.skips.allow(*number).is_none()) {
+        task.feed.push(PartyEvent::Note { text: format!("{number} is no longer on the list of skipped calls.") });
         refresh_workers_active(host, task);
         drop(done);
         host.recompute_status(task);
@@ -639,10 +791,17 @@ async fn run_user_turn(
     task.feed.push(PartyEvent::TurnStarted { turn: *turns });
     let turn_mark = TurnMark::begin(host.inner.state_dir.as_deref(), &task.key);
     let mut ui = host.ui_for(task, Arc::clone(answers));
-    let (status, said) = runner.run(&text, &mut *ui, &cancel).await;
+    let (status, said) = run_in_its_mode(task, runner, &text, &mut *ui, &cancel).await;
     drop(ui);
     drop(turn_mark);
+    if let Some(number) = pass {
+        task.skips.end_pass();
+        if task.skips.get(number).is_some() {
+            task.feed.push(PartyEvent::Note { text: format!("The model did not make this call, so it is still {number} on the /skipped list.") });
+        }
+    }
     if status == TurnStatus::Answered {
+        *lock(&task.collect_again) = None;
         if let Some(state_dir) = &host.inner.state_dir {
             worker_tasks_file::allow_again(state_dir, &task.key);
         }
@@ -683,7 +842,7 @@ async fn run_collecting_turn(
     task.feed.push(PartyEvent::TurnStarted { turn: *turns });
     let turn_mark = TurnMark::begin(host.inner.state_dir.as_deref(), &task.key);
     let mut ui = host.ui_for(task, Arc::clone(answers));
-    let (status, said) = runner.run(&prompt, &mut *ui, &cancel).await;
+    let (status, said) = run_in_its_mode(task, runner, &prompt, &mut *ui, &cancel).await;
     drop(ui);
     drop(turn_mark);
     runner.finish_call_back();
@@ -706,12 +865,17 @@ async fn run_collecting_turn(
                 *last_blocked = Some((rem.noted_ms, blocked_kind(&why)));
                 task.feed.push(PartyEvent::Note { text: blocked_note(&why).into() });
             } else {
+                let made = worker_tasks_file::tries(state_dir, &task.key).saturating_sub(1) as usize;
+                let auto = status != TurnStatus::Cancelled && (Store { dir: state_dir.join("workers") }).leave(&task.key) == Leave::All;
+                let again = TRY_AGAIN.get(made).zip(host.inner.try_again_after.get(made)).filter(|_| auto);
+                *lock(&task.collect_again) = again.map(|(_, wait)| tokio::time::Instant::now() + *wait);
+                let when = again.map_or("after your next message is answered", |((_, when), _)| when);
                 let text = if rem.cut_off && worker_tasks_file::unmerged(state_dir, &task.key) == 0 {
-                    "Nothing is left to merge, but Kael has not finished checking your workers' work. It goes on after your next message is answered."
+                    format!("Nothing is left to merge, but Kael has not finished checking your workers' work. It goes on {when}.")
                 } else {
-                    "The workers' finished work is kept, but not merged yet. Kael tries again after your next message is answered."
+                    format!("The workers' finished work is kept, but not merged yet. Kael tries again {when}.")
                 };
-                task.feed.push(PartyEvent::Note { text: text.into() });
+                task.feed.push(PartyEvent::Note { text });
             }
         }
     }
@@ -850,6 +1014,8 @@ struct HostInner {
     /// Where `party-schedules.json` is; `None` watches nothing.
     config_dir: Option<PathBuf>,
     schedule_every: Duration,
+    /// The waits of [`TRY_AGAIN`].
+    try_again_after: [Duration; 2],
     /// Schedules in the file at the last look: while there are any, the daemon stays up.
     schedules: AtomicUsize,
     watching: AtomicBool,
@@ -882,6 +1048,7 @@ impl PartyHost {
                 board_next: Arc::new(AtomicU64::new(1)),
                 config_dir: None,
                 schedule_every: Duration::from_secs(30),
+                try_again_after: TRY_AGAIN.map(|(wait, _)| wait),
                 schedules: AtomicUsize::new(0),
                 watching: AtomicBool::new(false),
                 epoch: kael_shared::infrastructure::secret::new_token().chars().take(16).collect(),
@@ -975,6 +1142,7 @@ impl PartyHost {
         let n = task.send(claimed.prompt);
         self.insert_task(key.to_string(), task.clone());
         self.persist_row(&task.row());
+        self.save_mode(&task);
         self.broadcast_board();
         Ok((task, n))
     }
@@ -996,6 +1164,19 @@ impl PartyHost {
     fn persist_row(&self, row: &TaskRow) {
         if let Some(state_dir) = &self.inner.state_dir {
             let _ = task_db::upsert(state_dir, row);
+        }
+    }
+
+    fn save_mode(&self, task: &PartyTask) {
+        if let Some(state_dir) = &self.inner.state_dir {
+            let _ = task_db::set_mode(state_dir, &task.key, task.mode().name());
+        }
+    }
+
+    /// `task` goes on in the mode the person gave, if they gave one.
+    fn follow_mode(&self, task: &PartyTask, given: Option<Mode>) {
+        if given.is_some_and(|mode| task.change_mode(mode)) {
+            self.save_mode(task);
         }
     }
 
@@ -1110,7 +1291,7 @@ impl PartyHost {
                     ui,
                     board,
                     self.inner.clock.clone(),
-                    task.mode,
+                    task.mode(),
                     std::process::id(),
                     Arc::clone(&self.inner.board_next),
                 ))
@@ -1152,6 +1333,7 @@ impl PartyHost {
         let row = task.row();
         self.insert_task(key, task.clone());
         self.persist_row(&row);
+        self.save_mode(&task);
         self.broadcast_board();
         task
     }
@@ -1163,12 +1345,18 @@ impl PartyHost {
         gate.lock_owned().await
     }
 
-    async fn open_task(&self, key: &str, mode: Mode) -> Result<Arc<PartyTask>, &'static str> {
-        if let Some(existing) = lock(&self.inner.tasks).get(key).cloned() {
+    /// `given`: the mode the person opens it with, if they gave one; otherwise it keeps its own.
+    async fn open_task(&self, key: &str, given: Option<Mode>) -> Result<Arc<PartyTask>, &'static str> {
+        let there = || {
+            let existing = lock(&self.inner.tasks).get(key).cloned()?;
+            self.follow_mode(&existing, given);
+            Some(existing)
+        };
+        if let Some(existing) = there() {
             return Ok(existing);
         }
         let _gate = self.gate(key).await;
-        if let Some(existing) = lock(&self.inner.tasks).get(key).cloned() {
+        if let Some(existing) = there() {
             return Ok(existing);
         }
         let state_dir = self.inner.state_dir.as_ref().ok_or(TASK_NOT_FOUND)?;
@@ -1176,6 +1364,8 @@ impl PartyHost {
         if row.group == task_db::SUGGESTED {
             return Err(SUGGESTION_FIRST);
         }
+        let saved = || task_db::mode(state_dir, key).ok().flatten()?.parse().ok();
+        let mode = given.or_else(saved).unwrap_or(Mode::Ask);
         let dir = PathBuf::from(&row.dir);
         let mut runner = (self.inner.make)(dir.clone(), mode).await;
         runner.resume(state_dir, key);
@@ -1197,6 +1387,7 @@ impl PartyHost {
             }
         }
         self.insert_task(key.to_string(), task.clone());
+        self.save_mode(&task);
         Ok(task)
     }
 
@@ -1338,13 +1529,14 @@ impl PartyHost {
     }
 
     async fn serve_terminal(&self, dir: PathBuf, asked: Option<String>, hello: PartyHello, read: PartyRead, mut write: PartyWrite) {
-        let mode = hello.mode.parse().unwrap_or(Mode::Ask);
+        let given: Option<Mode> = hello.mode.parse().ok();
+        let mode = given.unwrap_or(Mode::Ask);
         let after = if hello.epoch.is_empty() || hello.epoch == self.inner.epoch { hello.after } else { 0 };
         let mut board_rx = self.inner.board_tx.subscribe();
         let mut active: Option<(Arc<PartyTask>, mpsc::UnboundedReceiver<Numbered>)> = None;
 
         let ok = if let Some(key) = asked {
-            match self.open_task(&key, mode).await {
+            match self.open_task(&key, given).await {
                 Ok(task) => self.attach_task(task, after, None, None, &mut active, &mut write).await,
                 Err(why) => {
                     let empty = PartyLine::Joined {
@@ -1398,7 +1590,7 @@ impl PartyHost {
                                 }
                                 continue;
                             };
-                            if !self.handle_command(&dir, mode, cmd, &mut active, &mut write).await {
+                            if !self.handle_command(&dir, given, cmd, &mut active, &mut write).await {
                                 break;
                             }
                         }
@@ -1413,15 +1605,21 @@ impl PartyHost {
     async fn handle_command(
         &self,
         default_dir: &Path,
-        mode: Mode,
+        given: Option<Mode>,
         cmd: PartyCommand,
         active: &mut Option<(Arc<PartyTask>, mpsc::UnboundedReceiver<Numbered>)>,
         write: &mut PartyWrite,
     ) -> bool {
+        let mode = given.unwrap_or(Mode::Ask);
         match cmd {
             PartyCommand::Send { id, text } => {
                 if text.trim().is_empty() {
                     return send(write, &PartyLine::Refused { id, why: "the message is empty".into() }).await.is_ok();
+                }
+                if let Some(word) = skipped_command(&text) {
+                    let said = active.as_ref().map_or_else(|| Err("no task open".to_string()), |(task, _)| task.skipped(word));
+                    let answer = said.map_or_else(|why| PartyLine::Refused { id: id.clone(), why }, |n| PartyLine::Ack { id: id.clone(), n });
+                    return send(write, &answer).await.is_ok();
                 }
                 if let Some((task, _)) = active.as_ref() {
                     let n = task.send(text);
@@ -1457,7 +1655,7 @@ impl PartyHost {
                 self.attach_task(task, 0, Some(id), Some(n), active, write).await
             }
             PartyCommand::Open { id, task: key } => {
-                match self.open_task(&key, mode).await {
+                match self.open_task(&key, given).await {
                     Ok(task) => self.attach_task(task, 0, Some(id), None, active, write).await,
                     Err(why) => send(write, &PartyLine::Refused { id, why: why.into() }).await.is_ok(),
                 }
@@ -2820,6 +3018,116 @@ mod tests {
         assert_eq!(collect_outcome.load(Ordering::SeqCst), 3, "third collecting turn ran with CUT_OFF");
         assert_eq!(lock(&seen_prompts).last().map(String::as_str), Some(format!("{COLLECT_PROMPT}{CUT_OFF}").as_str()));
         assert_eq!(worker_tasks_file::open_tasks(state.path(), &key), None, "cut_off open tasks forgotten after giving up");
+    }
+
+    /// Every collecting turn fails; the modes it was run in, and what auto mode skipped.
+    struct FailsToCollect {
+        key: String,
+        tasks: PathBuf,
+        collected: Arc<AtomicUsize>,
+        skips: Skips,
+        mode: Mode,
+    }
+
+    impl TurnRunner for FailsToCollect {
+        fn run<'a>(&'a mut self, prompt: &'a str, ui: &'a mut dyn Ui, _cancel: &'a Cancel) -> BoxFut<'a, (TurnStatus, String)> {
+            Box::pin(async move {
+                if prompt.starts_with(kael_session::domain::turn_record::CALL_BACK_MARK) {
+                    self.collected.fetch_add(1, Ordering::SeqCst);
+                    return (TurnStatus::Failed, "limit".into());
+                }
+                let said = format!("{} in {}", prompt.lines().next().unwrap_or_default(), self.mode.name());
+                ui.event(&Event::Text(said.clone()));
+                (TurnStatus::Answered, said)
+            })
+        }
+
+        fn start_conversation(&mut self) -> String {
+            let _ = std::fs::create_dir_all(&self.tasks);
+            self.key.clone()
+        }
+
+        fn set_mode(&mut self, mode: Mode) {
+            self.mode = mode;
+        }
+
+        fn skips(&self) -> Skips {
+            self.skips.clone()
+        }
+    }
+
+    fn failing_host(state: &Path) -> (PartyHost, Arc<AtomicUsize>, Skips) {
+        let (collected, skips) = (Arc::new(AtomicUsize::new(0)), Skips::default());
+        let (count, list, tasks) = (collected.clone(), skips.clone(), state.join("workers").join("tasks"));
+        let make: MakeRunner = Arc::new(move |_, mode| {
+            let runner = FailsToCollect { key: "again-1".into(), tasks: tasks.clone(), collected: count.clone(), skips: list.clone(), mode };
+            Box::pin(async move { Box::new(runner) as Box<dyn TurnRunner> })
+        });
+        let clock = Arc::new(AtomicU64::new(1_000));
+        let host = PartyHost::with_state(make, Arc::new(move || clock.fetch_add(1, Ordering::SeqCst)), Some(state.to_path_buf()));
+        let inner = Arc::try_unwrap(host.inner).ok().unwrap();
+        (PartyHost { inner: Arc::new(HostInner { try_again_after: [Duration::from_millis(300); 2], ..inner }) }, collected, skips)
+    }
+
+    #[tokio::test]
+    async fn auto_mode_tries_again_by_itself_to_collect_what_a_turn_failed_to() {
+        for (mode, tries) in [("auto", 3), ("ask", 1)] {
+            let state = kael_testkit::temp_folder::Dir::new();
+            let (host, collected, _) = failing_host(state.path());
+            let port = serve_host(host).await;
+            let mut a = Terminal::open(port).await;
+            a.send(&PartyCommand::Send { id: "c1".into(), text: "start".into() }).await;
+            let key = a.wait_joined().await;
+            a.until_turn_ended(1).await;
+            let mode_file = kael_orchestration::domain::leave::mode_file(state.path(), &key);
+            std::fs::create_dir_all(mode_file.parent().unwrap()).unwrap();
+            std::fs::write(&mode_file, mode).unwrap();
+            let wire = serde_json::json!({ "running": 0, "ended": 1, "planner": "claude:claude-opus-5-5", "asked": [], "grill": "off", "noted_ms": 300, "pid": std::process::id(), "start": Value::Null, "cut_off": false });
+            std::fs::write(state.path().join("workers/tasks").join(format!("{key}.json")), wire.to_string()).unwrap();
+            a.until_turn_ended(1 + tries as u64).await;
+            tokio::time::sleep(Duration::from_millis(900)).await;
+            assert_eq!(collected.load(Ordering::SeqCst), tries, "{mode}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_task_goes_on_in_the_mode_a_terminal_gives_and_keeps_it_over_a_restart() {
+        let state = kael_testkit::temp_folder::Dir::new();
+        let (host, ..) = failing_host(state.path());
+        let task = host.create_task("/repo".into(), Mode::Ask, "start").await;
+        assert_eq!(host.open_task(&task.key, None).await.unwrap().mode(), Mode::Ask, "no --mode: its own");
+        let given = host.open_task(&task.key, Some(Mode::Auto)).await.unwrap();
+        assert_eq!((given.mode(), Arc::ptr_eq(&given, &task)), (Mode::Auto, true));
+        let (again, ..) = failing_host(state.path());
+        assert_eq!(again.open_task(&task.key, None).await.unwrap().mode(), Mode::Auto);
+        let (once_more, ..) = failing_host(state.path());
+        assert_eq!(once_more.open_task(&task.key, Some(Mode::Plan)).await.unwrap().mode(), Mode::Plan);
+    }
+
+    #[tokio::test]
+    async fn skipped_lists_and_runs_a_call_and_is_no_message_to_the_model() {
+        use kael_approval::domain::auto_skip::{Refusal, Why};
+        use kael_approval::domain::tool_input::{InputValue, ToolInput};
+        let state = kael_testkit::temp_folder::Dir::new();
+        let (host, _, skips) = failing_host(state.path());
+        let task = host.create_task("/repo".into(), Mode::Auto, "start").await;
+        let said = |n: u64| task.feed.join(0).missed.into_iter().find(|e| e.n == n).map(|e| e.event);
+        assert!(matches!(said(task.skipped("").unwrap()), Some(PartyEvent::Note { text }) if text.starts_with("Nothing was skipped")));
+        let input = ToolInput::from_fields(vec![("command".into(), InputValue::Text("git push --force".into()))]);
+        let request = PermissionRequest { id: "1".into(), tool: "Bash".into(), summary: "git push --force".into(), input, blocked_path: None };
+        skips.add(Skipped::of(&request, &Refusal::new(Why::CannotUndo, "overwrites commits")));
+        DeskFiles::new(state.path()).skipped(&task.key, &Skipped::request("Bash", "npm publish").by_worker("Release"));
+        for _ in 0..50 {
+            if skips.rows().len() == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let Some(PartyEvent::Note { text }) = said(task.skipped("").unwrap()) else { panic!() };
+        assert!(text.contains("1. Bash: git push --force\n   it overwrites commits") && text.contains("2. Bash (worker Release)"), "{text}");
+        assert!(task.skipped("2").is_err() && task.skipped("7").is_err() && task.skipped("x").is_err());
+        assert!(matches!(said(task.skipped("1").unwrap()), Some(PartyEvent::User { text }) if text == "/skipped 1"));
+        assert_eq!([skipped_command("/skipped"), skipped_command(" /skipped 2 "), skipped_command("/skippedx"), skipped_command("see /skipped")], [Some(""), Some("2"), None, None]);
     }
 
     #[tokio::test]
