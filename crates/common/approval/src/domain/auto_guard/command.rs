@@ -1,84 +1,116 @@
 //! What a shell command does to the files it names: read as the shell reads it, one simple command
 //! after the other.
 
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::domain::auto_skip::Refusal;
-use crate::domain::grantable::{expand_braces_checked, nested_shell_scripts, scan_shell_segments, skip_command_wrappers, ShellToken};
+use crate::domain::auto_skip::{Refusal, Why};
 
-use super::places::{Ground, Kind};
-use super::script::{self, Heredoc};
+use super::places::Ground;
+use super::programs::{self, after_flags, program_of, EDITS_LINES, KEYWORDS, LOGIN_FLAGS, LOGIN_USERS, LOGIN_VARIABLES, NAMES_ONLY, PASSES_ON, POWERSHELLS, SEARCHES, SHELLS};
+use super::script::{self, Command, Part, Script, Target, Token};
+use super::words::{assignment, names_a_login, Known, Printed, Values, LOGIN, MAX_VALUES};
 use super::{lasting, unreadable};
 
-const MAX_DEPTH: usize = 4;
-/// How many values one word is followed through (`for f in a b c`, `{a,b}`).
-const MAX_VALUES: usize = 256;
-/// How long all of them together may get (`A=$A$A; A=$A$A; ...`).
-const MAX_LENGTH: usize = 64 * 1024;
+/// How many shells inside each other are followed.
+const MAX_DEPTH: usize = 6;
+/// How many simple commands, and how many files, one call is judged for. No call that somebody
+/// wrote comes near it.
+const MAX_STEPS: usize = 20_000;
 
-/// Programs that never show or change what is in the files they name.
-const NAMES_ONLY: &[&str] = &[
-    "ls", "eza", "exa", "stat", "test", "[", "[[", "echo", "printf", "file", "du", "df", "wc", "basename", "dirname", "realpath", "readlink", "tree", "which", "type",
-    "command", "true", "false", ":", "exit", "return", "set", "unset", "wait", "sleep", "date", "pwd", "kill", "mkdir", "shasum", "md5sum", "sha1sum", "sha256sum", "sha512sum",
-    "md5", "cksum", "export", "declare", "local", "readonly", "alias", "man", "id", "uname", "hostname", "ps", "lsof", "touch",
-];
-
-/// Programs that print what is in the files they name, or give it to the next one.
-const READERS: &[&str] = &[
-    "cat", "head", "tail", "less", "more", "bat", "batcat", "nl", "diff", "cmp", "sort", "uniq", "cut", "tr", "awk", "gawk", "sed", "gsed", "jq", "yq", "xxd", "od", "hexdump", "strings",
-    "base64", "rev", "tac", "paste", "column", "fold", "source", ".", "comm", "join", "view", "delta", "colordiff", "openssl", "ssh-keygen", "ssh-add",
-];
-
-/// Programs that look for text: what comes first is no file.
-const SEARCHES: &[&str] = &["grep", "egrep", "fgrep", "rg", "ag", "ack", "kael-grep", "jev-grep"];
-
-/// Programs that change each file they name.
-const CHANGERS: &[&str] = &[
-    "tee", "truncate", "shred", "chmod", "chown", "chgrp", "chattr", "setfacl", "patch", "vi", "vim", "nvim", "nano", "emacs", "ed", "ex", "code", "sponge",
-];
-
-const DELETES: &[&str] = &["rm", "unlink", "rmdir", "shred", "trash", "srm"];
-const COPIES: &[&str] = &["cp", "gcp", "install", "scp", "rsync", "ln", "mv", "gmv", "ditto"];
-const PACKS: &[&str] = &["tar", "gtar", "bsdtar", "zip", "7z"];
-const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "ash", "mksh", "fish"];
-
-/// Programs that run the code they are given as text, and the flags it comes with.
-const RUN_CODE: &[(&str, &[&str])] = &[
-    ("python", &["-c"]), ("node", &["-e", "-p", "--eval", "--print", "-pe"]), ("deno", &["eval"]), ("bun", &["-e", "--eval"]), ("ruby", &["-e"]), ("perl", &["-e", "-E", "-ne", "-pe", "-pi", "-ie", "-i"]),
-    ("php", &["-r"]), ("osascript", &["-e"]), ("lua", &["-e"]), ("rscript", &["-e"]), ("powershell", &["-c", "-command"]), ("pwsh", &["-c", "-command"]),
-];
-
-/// Words in such code that say it changes files.
-const CODE_CHANGES: &[&str] = &[
-    "write", "'w", "\"w", "'a'", "\"a\"", "append", "unlink", "remove", "rename", "copy", "move", "truncate", "chmod", "rmtree", "rmsync", "symlink", "system", "exec", "spawn", "popen", "subprocess", "-i",
-];
-
-/// Flags and variables that give a program the login it works with; it doesn't show it.
-const LOGIN_FLAGS: &[&str] = &["-i", "-F", "--kubeconfig", "--config", "--userconfig", "--identity", "--key"];
-const LOGIN_USERS: &[&str] = &["ssh", "scp", "sftp", "rsync", "kubectl", "helm", "k9s", "kustomize", "docker", "npm", "pnpm", "yarn", "npx", "terraform", "ansible", "ansible-playbook"];
-const LOGIN_VARIABLES: &[&str] = &["KUBECONFIG", "DOCKER_CONFIG", "AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE", "NPM_CONFIG_USERCONFIG", "GNUPGHOME", "GOOGLE_APPLICATION_CREDENTIALS", "GIT_SSH", "HOME"];
-
-/// Words of the shell's own before a command.
-const KEYWORDS: &[&str] = &["if", "then", "else", "elif", "do", "while", "until", "!", "{", "coproc", "time"];
-/// Programs that run the command after them, besides those of [`skip_command_wrappers`].
-const RUNNERS: &[&str] = &["doas", "stdbuf", "ionice", "setsid", "caffeinate", "npx", "bunx", "pnpx", "dotenv", "unbuffer", "chronic"];
-const RUNNER_PAIRS: &[(&str, &[&str])] = &[
-    ("pnpm", &["exec", "dlx"]), ("yarn", &["exec", "dlx"]), ("npm", &["exec", "x"]), ("bun", &["x"]), ("uv", &["run"]), ("poetry", &["run"]), ("bundle", &["exec"]), ("mise", &["exec", "x"]), ("direnv", &["exec"]),
-];
-
-/// Why auto mode skips `command`, run in `folder`.
-pub(super) fn refuses(command: &str, folder: &Path, ground: &Ground<'_>) -> Option<Refusal> {
-    Walk { ground, folder: folder.to_path_buf(), values: HashMap::new(), depth: 0 }.script(command)
+/// Every reason to skip `command`, run in `folder`.
+pub(super) fn refusals(command: &str, folder: &Path, ground: &Ground<'_>) -> Vec<Refusal> {
+    judged(ground, folder, |walk| {
+        walk.script(&script::read(command));
+    })
 }
 
-struct Walk<'a, 'g> {
-    ground: &'a Ground<'g>,
-    /// The folder the shell is in by now.
-    folder: PathBuf,
-    /// The variables the command set itself, with every value each can have.
-    values: HashMap<String, Vec<String>>,
+/// The same for a command that comes as its words.
+pub(super) fn refusals_of_words(words: Vec<String>, folder: &Path, ground: &Ground<'_>) -> Vec<Refusal> {
+    judged(ground, folder, |walk| {
+        walk.runs(words, &Io::default());
+    })
+}
+
+pub(super) fn refusals_in_powershell(command: &str, folder: &Path, ground: &Ground<'_>) -> Vec<Refusal> {
+    judged(ground, folder, |walk| walk.powershell(command))
+}
+
+fn judged(ground: &Ground<'_>, folder: &Path, judge: impl FnOnce(&mut Walk<'_>)) -> Vec<Refusal> {
+    let shared = Shared { ground, found: RefCell::default(), left: Cell::new(MAX_STEPS) };
+    judge(&mut Walk { shared: &shared, folder: folder.to_path_buf(), last_folder: folder.to_path_buf(), folders: Vec::new(), lost: false, values: HashMap::new(), depth: 0, captured: false, there: There::Here });
+    shared.found.into_inner()
+}
+
+struct Shared<'a> {
+    ground: &'a Ground<'a>,
+    found: RefCell<Vec<Refusal>>,
+    left: Cell<usize>,
+}
+
+/// Whose files a command names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum There {
+    Here,
+    /// On another machine.
+    Host,
+    /// In a container.
+    Container,
+}
+
+#[derive(Clone)]
+pub(super) struct Walk<'a> {
+    shared: &'a Shared<'a>,
+    /// The folder the shell is in by now, the one before it, and those `pushd` left.
+    pub(super) folder: PathBuf,
+    last_folder: PathBuf,
+    folders: Vec<PathBuf>,
+    /// It went to a folder that only running the command would name.
+    pub(super) lost: bool,
+    values: Values,
     depth: usize,
+    /// What it prints goes to another command, not to the model.
+    captured: bool,
+    pub(super) there: There,
+}
+
+/// What a command prints, where that is known.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Output {
+    text: Option<String>,
+    /// The files it lists.
+    names: Vec<String>,
+    login: bool,
+}
+
+impl Output {
+    fn named(names: Vec<String>) -> Self {
+        Self { names, ..Self::default() }
+    }
+
+    fn one(text: String) -> Self {
+        Self { names: vec![text.clone()], text: Some(text), login: false }
+    }
+}
+
+/// What a command is given to read, and where what it prints goes.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Io {
+    given: Option<Output>,
+    /// The model sees what it prints.
+    seen: bool,
+}
+
+impl Io {
+    /// For a command this one runs: it prints to the same place, and is given nothing.
+    pub fn for_another(&self) -> Self {
+        Self { given: None, seen: self.seen }
+    }
+
+    pub fn text(&self) -> &str {
+        self.given.as_ref().and_then(|given| given.text.as_deref()).unwrap_or_default()
+    }
 }
 
 /// One simple command as the program sees it.
@@ -107,510 +139,406 @@ impl Simple {
             !first && (only || !arg.starts_with('-') || *arg == "-")
         }).collect()
     }
+
+    /// The word after one of `flags`, or behind its `=`.
+    pub fn value_of(&self, flags: &[&str]) -> Option<&str> {
+        self.args.iter().enumerate().find_map(|(at, arg)| {
+            let next = || self.args.get(at + 1).map(String::as_str);
+            flags.iter().find_map(|flag| if arg == flag { next() } else { arg.strip_prefix(flag).filter(|_| flag.starts_with("--")).and_then(|rest| rest.strip_prefix('=')) })
+        })
+    }
 }
 
-impl Walk<'_, '_> {
-    fn script(&mut self, command: &str) -> Option<Refusal> {
-        if self.depth > MAX_DEPTH {
-            return Some(unreadable());
-        }
-        let read = script::read(command);
-        let mut results = Vec::new();
-        for inner in &read.substitutions {
-            if let Some(refusal) = self.nested(inner) {
-                return Some(refusal);
-            }
-            results.push(self.result_of(inner));
-        }
-        let segments = scan_shell_segments(&read.text);
-        let mut before: Vec<String> = Vec::new();
-        for (at, segment) in segments.iter().enumerate() {
-            let next = segments.get(at + 1).and_then(|next| next.first());
-            if let Some(refusal) = self.segment(segment, next, &results, &read.heredocs, &before, &read.text) {
-                return Some(refusal);
-            }
-            before = segment.iter().skip(1).map(|token| token.unescaped.clone()).filter(|word| !word.starts_with('-')).collect();
-        }
-        None
+impl<'a> Walk<'a> {
+    pub(super) fn ground(&self) -> &'a Ground<'a> {
+        self.shared.ground
     }
 
-    /// A script inside this one: what it sets and where it goes stays there.
-    fn nested(&self, script: &str) -> Option<Refusal> {
-        Walk { ground: self.ground, folder: self.folder.clone(), values: self.values.clone(), depth: self.depth + 1 }.script(script)
+    pub(super) fn found(&self, refusal: impl IntoIterator<Item = Refusal>) {
+        self.shared.found.borrow_mut().extend(refusal);
     }
 
-    /// What a substitution prints, where that is known without running it.
-    fn result_of(&self, inner: &str) -> Option<String> {
-        let words: Vec<&str> = inner.split_whitespace().collect();
-        match words.as_slice() {
-            ["mktemp", ..] => Some(self.ground.places.temp.join("mktemp").to_string_lossy().into_owned()),
-            ["pwd", ..] => Some(self.folder.to_string_lossy().into_owned()),
-            ["git", "rev-parse", "--show-toplevel"] => Some(self.ground.places.project.to_string_lossy().into_owned()),
-            ["echo", one] if !one.contains(['$', '`', '*', '\'', '"']) => Some((*one).to_string()),
+    /// Whether there is a step left; the call is refused when there isn't.
+    pub(super) fn step(&self) -> bool {
+        let left = self.shared.left.get();
+        self.shared.left.set(left.saturating_sub(1));
+        self.found((left == 1).then(unreadable));
+        left > 0
+    }
+
+    fn script(&mut self, script: &Script) -> Output {
+        if script.too_deep || self.depth > MAX_DEPTH {
+            self.found([unreadable()]);
+            return Output::default();
+        }
+        let mut printed = HashMap::new();
+        let mut outside = Vec::new();
+        let mut last = Output::default();
+        for part in &script.parts {
+            match part {
+                Part::Open => outside.push((self.folder.clone(), self.values.clone(), self.lost)),
+                Part::Close => {
+                    if let Some((folder, values, lost)) = outside.pop() {
+                        (self.folder, self.values, self.lost) = (folder, values, lost);
+                    }
+                }
+                Part::Command(command) => {
+                    if !self.step() {
+                        return Output::default();
+                    }
+                    last = self.command(command, script, &mut printed, last);
+                }
+            }
+        }
+        last
+    }
+
+    /// A shell inside this one: what it sets and where it goes stays there.
+    pub(super) fn inside(&self) -> Walk<'a> {
+        Walk { depth: self.depth + 1, ..self.clone() }
+    }
+
+    pub(super) fn nested(&self, text: &str) -> Output {
+        self.inside().script(&script::read(text))
+    }
+
+    /// What the substitutions of `tokens` do, and what they print.
+    fn substitutions(&self, tokens: &[&Token], script: &Script, printed: &mut HashMap<usize, Printed>) {
+        for n in tokens.iter().flat_map(|token| script::marks_in(&token.text)) {
+            let Some(inner) = script.substitutions.get(n).filter(|_| self.step()) else { continue };
+            let output = Walk { captured: true, ..self.inside() }.script(inner);
+            if output.login {
+                printed.insert(n, Printed { text: None, names: vec![LOGIN.to_string()] });
+            } else if !output.names.is_empty() {
+                printed.insert(n, Printed { text: output.text, names: output.names });
+            }
+        }
+    }
+
+    fn words(&self, token: &Token, printed: &HashMap<usize, Printed>) -> Vec<String> {
+        let known = Known { ground: self.ground(), folder: &self.folder, values: &self.values, printed };
+        known.words(token).unwrap_or_else(|_| {
+            self.found([Refusal::new(Why::RunsLater, "names more files than Kael can follow").instead("Write the files out, a few at a time.")]);
+            Vec::new()
+        })
+    }
+
+    /// One simple command. `before` is what the one in front of it printed.
+    fn command(&mut self, command: &Command, script: &Script, printed: &mut HashMap<usize, Printed>, before: Output) -> Output {
+        let targets = command.redirects.iter().filter_map(|redirect| match &redirect.target {
+            Target::File(token) | Target::Text(token) => Some(token),
+            Target::Heredoc(_) => None,
+        });
+        let all: Vec<&Token> = command.tokens.iter().chain(targets).chain(command.arrays.iter().flat_map(|(_, values)| values)).collect();
+        if !script.substitutions.is_empty() {
+            self.substitutions(&all, script, printed);
+        }
+        let mut given = command.from_pipe.then_some(before);
+        let mut seen = !self.captured && !command.to_pipe;
+        for redirect in &command.redirects {
+            match &redirect.target {
+                Target::File(token) => {
+                    for word in self.words(token, printed) {
+                        if redirect.writes { self.writes(&word, redirect.appends) } else { self.shows(&word) }
+                    }
+                    seen &= !redirect.writes || redirect.errors;
+                }
+                Target::Heredoc(n) => {
+                    let Some(heredoc) = script.heredocs.get(*n) else { continue };
+                    if !heredoc.literal {
+                        for inner in &script::read_body(&heredoc.text).substitutions {
+                            Walk { captured: !seen, ..self.inside() }.script(inner);
+                        }
+                    }
+                    given = Some(Output { text: Some(heredoc.text.clone()), names: heredoc.text.split_whitespace().take(MAX_VALUES).map(String::from).collect(), login: false });
+                }
+                Target::Text(token) => given = Some(Output::one(self.words(token, printed).join(" "))),
+            }
+        }
+        for (name, values) in &command.arrays {
+            let values = values.iter().flat_map(|token| self.words(token, printed)).take(MAX_VALUES).collect();
+            self.values.insert(name.clone(), values);
+        }
+        self.simple(&command.tokens, printed, &Io { given, seen })
+    }
+
+    /// One simple command without its redirections. A variable set in front of it is only for it.
+    fn simple(&mut self, tokens: &[Token], printed: &HashMap<usize, Printed>, io: &Io) -> Output {
+        let mut tokens = tokens;
+        while tokens.first().is_some_and(|token| !token.quoted && KEYWORDS.contains(&token.text.as_str())) {
+            tokens = &tokens[1..];
+        }
+        if let [keyword, name, rest @ ..] = tokens {
+            match keyword.text.as_str() {
+                "for" | "select" if !keyword.quoted => {
+                    let values = rest.iter().skip(1).flat_map(|token| self.words(token, printed)).take(MAX_VALUES).collect();
+                    self.values.insert(name.text.clone(), values);
+                    return Output::default();
+                }
+                "function" if !keyword.quoted => return self.simple(rest, printed, io),
+                _ => {}
+            }
+        }
+        let set: Vec<(String, Vec<String>)> = tokens.iter().map_while(|token| {
+            let (name, value) = assignment(&token.text)?;
+            Some((name.to_string(), self.words(&Token { text: value.to_string(), quoted: true }, printed)))
+        }).collect();
+        let words: Vec<String> = tokens[set.len()..].iter().flat_map(|token| self.words(token, printed)).collect();
+        let Some(first) = words.first() else {
+            self.values.extend(set);
+            return Output::default();
+        };
+        if matches!(first.as_str(), "export" | "declare" | "local" | "readonly" | "typeset") {
+            for token in &tokens[set.len()..] {
+                if let Some((name, value)) = assignment(&token.text) {
+                    let values = self.words(&Token { text: value.to_string(), quoted: true }, printed);
+                    self.values.insert(name.to_string(), values);
+                }
+            }
+            return Output::default();
+        }
+        let program = program_of(first);
+        let harmless = NAMES_ONLY.contains(&program.as_str()) || SHELLS.contains(&program.as_str());
+        for value in set.iter().filter(|(name, _)| !harmless && !LOGIN_VARIABLES.contains(&name.as_str())).flat_map(|(_, values)| values) {
+            self.shows(value);
+        }
+        self.runs(words, io)
+    }
+
+    /// Judge `words`, a program and its arguments, and say what it prints.
+    pub(super) fn runs(&mut self, words: Vec<String>, io: &Io) -> Output {
+        if !self.step() || self.depth > MAX_DEPTH {
+            self.found((self.depth > MAX_DEPTH).then(unreadable));
+            return Output::default();
+        }
+        let mut scripts = Vec::new();
+        let words = programs::past_runners(words, &mut |script| scripts.push(script.to_string()));
+        for script in &scripts {
+            self.nested(script);
+        }
+        let Some((program, args)) = words.split_first() else { return Output::default() };
+        let simple = Simple { program: program_of(program), args: args.to_vec() };
+        if let Some(output) = self.runs_another(&simple, io) {
+            return output;
+        }
+        let text = std::iter::once(simple.args.join(" ")).chain(std::iter::once(io.text().to_string())).collect::<Vec<_>>().join("\n");
+        let scratch = |path: &str| self.ground().resolve(path, &self.folder).is_some_and(|path| self.ground().deletes(&path, true).is_none() && !self.ground().in_project(&path));
+        let asked = if simple.program == "redis-cli" { Simple { program: simple.program.clone(), args: simple.args.iter().cloned().chain(io.text().split_whitespace().map(String::from)).collect() } } else { Simple { program: simple.program.clone(), args: simple.args.clone() } };
+        self.found(lasting::refuses(&asked, &text, usize::from(!io.seen), scratch));
+        let mut output = self.prints(&simple, io);
+        self.found((output.login && io.seen).then(shows_a_login));
+        output.login |= !io.seen && lasting::refuses(&simple, "", 0, scratch).is_some_and(|refusal| refusal.why == Why::Secret);
+        self.touches(&simple, io);
+        output
+    }
+
+    /// A program that runs another command, or goes to another folder; `None` for any other.
+    fn runs_another(&mut self, simple: &Simple, io: &Io) -> Option<Output> {
+        let name = simple.program.as_str();
+        match name {
+            _ if SHELLS.contains(&name) => {
+                let Some((text, rest)) = programs::shell_script(&simple.args) else {
+                    return simple.operands().is_empty().then(|| self.nested(io.text()));
+                };
+                let mut inner = self.inside();
+                inner.captured |= !io.seen;
+                inner.values.extend(rest.iter().enumerate().take(10).map(|(n, word)| (n.to_string(), vec![word.clone()])));
+                for all in ["@", "*"] {
+                    inner.values.insert(all.into(), rest.iter().skip(1).take(MAX_VALUES).cloned().collect());
+                }
+                Some(inner.script(&script::read(text)))
+            }
+            "eval" => Some(self.nested(&simple.args.join(" "))),
+            "trap" => Some(self.nested(simple.operands().first()?)),
+            "su" => Some(self.nested(simple.value_of(&["-c", "--command"])?)),
+            _ if POWERSHELLS.contains(&name) => {
+                let at = simple.args.iter().position(|arg| matches!(arg.to_ascii_lowercase().as_str(), "-c" | "-command"))?;
+                self.inside().powershell(&simple.args[at + 1..].join(" "));
+                Some(Output::default())
+            }
+            "ssh" => {
+                let rest = after_flags(&simple.args, &["-i", "-p", "-l", "-o", "-F", "-J", "-L", "-R", "-D", "-W", "-b", "-c", "-E", "-e", "-I", "-m", "-O", "-Q", "-S", "-w", "-B"]);
+                self.elsewhere(rest.get(1..)?, There::Host, io)
+            }
+            "docker" | "podman" | "nerdctl" | "docker-compose" => {
+                let at = simple.args.iter().position(|arg| arg == "exec" || (arg == "run" && (name == "docker-compose" || simple.args.first().is_some_and(|sub| sub == "compose"))))?;
+                let rest = after_flags(&simple.args[at + 1..], &["-e", "-u", "-w", "-v", "-p", "--env", "--user", "--workdir", "--env-file", "--index", "--entrypoint", "--name"]);
+                self.elsewhere(rest.get(1..)?, There::Container, io)
+            }
+            "kubectl" | "oc" if simple.args.iter().any(|arg| arg == "exec") => {
+                let at = simple.args.iter().position(|arg| arg == "--")?;
+                self.elsewhere(&simple.args[at + 1..], There::Host, io)
+            }
+            "xargs" | "parallel" => {
+                let holder = simple.value_of(&["-I", "-J"]).or_else(|| simple.args.iter().find_map(|arg| arg.strip_prefix("-I").filter(|word| !word.is_empty())));
+                let mut words = after_flags(&simple.args, &["-n", "-I", "-P", "-L", "-s", "-d", "-a", "-E", "-J", "-R", "-j"]).to_vec();
+                if words.is_empty() {
+                    return Some(Output::default());
+                }
+                let names = io.given.as_ref().map(|given| given.names.clone()).filter(|names| !names.is_empty()).unwrap_or_else(|| vec!["./x".into()]);
+                match holder {
+                    Some(holder) => words = words.iter().flat_map(|word| if word.contains(holder) { names.iter().take(MAX_VALUES).map(|name| word.replace(holder, name)).collect() } else { vec![word.clone()] }).collect(),
+                    None => words.extend(names),
+                }
+                Some(self.inside().runs(words, &io.for_another()))
+            }
+            "find" | "fd" | "fdfind" => {
+                self.find(simple, io);
+                None
+            }
+            "cd" | "pushd" | "set-location" => {
+                let to = simple.args.iter().find(|arg| !arg.starts_with('-') || *arg == "-").cloned();
+                let from = self.folder.clone();
+                if name == "pushd" {
+                    self.folders.push(from.clone());
+                }
+                self.lost = to.as_deref().is_some_and(|to| to.starts_with('$') || script::is_unknown(to));
+                self.folder = match to.as_deref() {
+                    None => self.ground().home().to_path_buf(),
+                    Some("-") => self.last_folder.clone(),
+                    Some(_) if self.lost => from.clone(),
+                    Some(to) => self.ground().resolve(to, &from).map(|dir| self.ground().places.disk.0.real_path(&dir).unwrap_or(dir)).unwrap_or_else(|| from.clone()),
+                };
+                self.last_folder = from;
+                Some(Output::default())
+            }
+            "popd" => {
+                self.folder = self.folders.pop().unwrap_or_else(|| self.ground().places.project.clone());
+                self.lost = false;
+                Some(Output::default())
+            }
+            "read" => {
+                let names = io.given.as_ref().map(|given| given.names.clone()).filter(|names| !names.is_empty())?;
+                for name in simple.operands() {
+                    self.values.insert(name.to_string(), names.clone());
+                }
+                Some(Output::default())
+            }
+            "echo" | "printf" => {
+                let shows = io.seen && simple.args.iter().any(|arg| arg.contains(LOGIN) || names_a_login(arg));
+                self.found(shows.then(shows_a_login));
+                None
+            }
             _ => None,
         }
     }
 
-    /// Every word a token can become, with variables, substitutions and braces filled in.
-    fn words(&self, token: &str, results: &[Option<String>]) -> Option<Vec<String>> {
-        let mut filled = token.to_string();
-        for (n, result) in results.iter().enumerate() {
-            if let Some(result) = result {
-                filled = filled.replace(&script::substitution_mark(n), result);
-            }
+    /// A command on another machine or in a container: what it is given goes there too.
+    fn elsewhere(&self, words: &[String], there: There, io: &Io) -> Option<Output> {
+        let mut inner = self.inside();
+        inner.there = there;
+        inner.captured |= !io.seen;
+        inner.values.clear();
+        match (words, there) {
+            ([], There::Host) => Some(inner.script(&script::read(io.text()))),
+            ([], _) => None,
+            ([first, ..], There::Host) if !SHELLS.contains(&program_of(first).as_str()) => Some(inner.script(&script::read(&words.join(" ")))),
+            _ => Some(inner.runs(words.to_vec(), io)),
         }
-        let mut all = vec![filled];
-        for _ in 0..4 {
-            let next: Vec<String> = all.iter().flat_map(|word| self.with_variable(word)).take(MAX_VALUES).collect();
-            if next == all {
-                break;
-            }
-            if next.iter().map(String::len).sum::<usize>() > MAX_LENGTH {
-                return None;
-            }
-            all = next;
-        }
-        let mut out = Vec::new();
-        for word in all {
-            let (words, overflowed) = expand_braces_checked(&word);
-            if overflowed || out.len() + words.len() > MAX_VALUES * 2 {
-                return None;
-            }
-            out.extend(words);
-        }
-        Some(out)
     }
 
-    /// `word` with its first known variable filled in, once for each value.
-    fn with_variable(&self, word: &str) -> Vec<String> {
-        for (at, _) in word.match_indices('$') {
-            let rest = &word[at + 1..];
-            let (name, after) = match rest.strip_prefix('{') {
-                Some(inner) => {
-                    let len = inner.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').count();
-                    let Some(close) = inner.find('}') else { continue };
-                    (&inner[..len], &inner[close + 1..])
-                }
-                None => {
-                    let len = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').count();
-                    (&rest[..len], &rest[len..])
-                }
-            };
-            let values = match name {
-                "TMPDIR" | "TEMP" if !self.values.contains_key(name) => vec![self.ground.places.temp.to_string_lossy().into_owned()],
-                "PWD" => vec![self.folder.to_string_lossy().into_owned()],
-                "HOME" if !self.values.contains_key(name) => vec![self.ground.home().to_string_lossy().into_owned()],
-                name => match self.values.get(name) {
-                    Some(values) => values.clone(),
-                    None => continue,
-                },
-            };
-            return values.iter().map(|value| format!("{}{value}{after}", &word[..at])).collect();
+    /// PowerShell's own spelling, as far as the shell's rules read it: `\` is part of a path and a
+    /// backtick only joins lines.
+    fn powershell(&mut self, text: &str) {
+        let mut text = text.replace("`\n", " ").replace('\\', "/");
+        for home in ["$env:USERPROFILE", "$env:HOME", "$Env:USERPROFILE", "${env:USERPROFILE}"] {
+            text = text.replace(home, "$HOME");
         }
-        vec![word.to_string()]
+        self.values.insert("PROFILE".into(), vec![self.ground().home().join(".profile").to_string_lossy().into_owned()]);
+        self.script(&script::read(&text));
     }
 
-    /// One simple command with its redirections. In `2>` the number belongs to the arrow, and what
-    /// `>|` writes stands at the start of `next`.
-    fn segment(&mut self, segment: &[ShellToken], next: Option<&ShellToken>, results: &[Option<String>], heredocs: &[Heredoc], before: &[String], whole: &str) -> Option<Refusal> {
-        for inner in nested_shell_scripts(segment) {
-            let filled = self.words_joined(&inner, results);
-            if let Some(refusal) = self.nested(&filled) {
-                return Some(refusal);
+    /// What `simple` prints, where that is known without running it.
+    fn prints(&self, simple: &Simple, io: &Io) -> Output {
+        let path = |path: PathBuf| Output::one(path.to_string_lossy().into_owned());
+        let args: Vec<&str> = simple.args.iter().map(String::as_str).collect();
+        let operands = simple.operands();
+        let resolved = |word: Option<&&str>| word.and_then(|word| self.ground().resolve(word, &self.folder));
+        match (simple.program.as_str(), args.as_slice()) {
+            ("echo" | "printf", _) => {
+                let words: Vec<String> = args.iter().skip_while(|arg| matches!(**arg, "-n" | "-e" | "-ne" | "-en" | "--")).map(|arg| arg.replace("\\n", "\n")).collect();
+                Output { text: Some(words.join(" ")), login: words.iter().any(|word| word.contains(LOGIN)), names: words }
             }
+            ("mktemp", _) => path(self.ground().places.temp.join("mktemp")),
+            ("pwd", _) => path(self.folder.clone()),
+            ("git", ["rev-parse", "--show-toplevel"]) => path(self.repository()),
+            ("git", ["rev-parse", "--git-dir" | "--git-common-dir" | "--absolute-git-dir"]) => path(self.repository().join(".git")),
+            ("git", ["rev-parse", "--git-path", inner]) => path(self.repository().join(".git").join(inner)),
+            ("git", ["ls-files", ..]) => Output::named(vec!["./x".into()]),
+            ("go", ["env", "GOCACHE" | "GOMODCACHE"]) => path(self.ground().home().join(".cache/go-build")),
+            ("dirname", _) => resolved(operands.first()).and_then(|path| path.parent().map(Path::to_path_buf)).map(path).unwrap_or_default(),
+            ("basename", _) => operands.first().and_then(|word| Path::new(word).file_name()).map(|name| Output::one(name.to_string_lossy().into_owned())).unwrap_or_default(),
+            ("realpath" | "readlink", _) => resolved(operands.last()).map(path).unwrap_or_default(),
+            ("find" | "fd" | "fdfind", _) => Output::named(self.finds(simple).files),
+            ("ls", _) => Output::named(if operands.is_empty() { vec!["./x".into()] } else { operands.iter().map(|word| word.to_string()).collect() }),
+            (name, _) if SEARCHES.contains(&name) && (simple.letter('l') || simple.has(&["--files-with-matches", "--files"])) => {
+                let files = searched(simple);
+                Output::named(if files.is_empty() { vec!["./x".into()] } else { files })
+            }
+            (name, _) if PASSES_ON.contains(&name) => {
+                let files = if name == "cat" || name == "tee" || name == "tac" { operands.len() } else { 0 };
+                if files == 0 || name == "tee" { io.given.clone().unwrap_or_default() } else { Output::default() }
+            }
+            _ => Output::default(),
         }
-        let mut tokens: Vec<&ShellToken> = Vec::new();
-        let (mut writes, mut reads, mut given): (Vec<String>, Vec<String>, Vec<&Heredoc>) = (Vec::new(), Vec::new(), Vec::new());
-        let mut i = 0;
-        while let Some(token) = segment.get(i) {
-            let redirects = !token.quoted && matches!(token.unescaped.as_str(), ">" | ">>" | "<" | "<<");
-            if !redirects {
-                tokens.push(token);
-                i += 1;
-                continue;
-            }
-            if tokens.last().is_some_and(|last| !last.quoted && last.unescaped.chars().all(|c| c.is_ascii_digit())) && tokens.len() > 1 {
-                tokens.pop();
-            }
-            let target = segment.get(i + 1).or(next.filter(|_| i + 1 == segment.len()));
-            if let Some(target) = target {
-                if let Some(heredoc) = heredocs.iter().enumerate().find(|(n, _)| target.unescaped == script::heredoc_mark(*n)).map(|(_, h)| h) {
-                    given.push(heredoc);
-                } else {
-                    let Some(words) = self.words(&target.unescaped, results) else { return Some(unreadable()) };
-                    if token.unescaped.starts_with('>') { writes.extend(words) } else { reads.extend(words) }
-                }
-            }
-            i += 2;
-        }
-        for word in &writes {
-            if let Some(refusal) = self.changes(word) {
-                return Some(refusal);
-            }
-        }
-        for word in &reads {
-            if let Some(refusal) = self.shows(word) {
-                return Some(refusal);
-            }
-        }
-        for heredoc in given.iter().filter(|heredoc| !heredoc.literal) {
-            for inner in script::read(&heredoc.text).substitutions {
-                if let Some(refusal) = self.nested(&inner) {
-                    return Some(refusal);
-                }
-            }
-        }
-        let owned: Vec<ShellToken> = tokens.into_iter().cloned().collect();
-        self.simple(&owned, results, &given, before, whole)
     }
 
-    fn words_joined(&self, text: &str, results: &[Option<String>]) -> String {
-        let mut filled = text.to_string();
-        for (n, result) in results.iter().enumerate() {
-            filled = filled.replace(&script::substitution_mark(n), result.as_deref().unwrap_or("$unknown"));
-        }
-        filled
+    /// The top folder of the repository the project is in.
+    fn repository(&self) -> PathBuf {
+        let project = &self.ground().places.project;
+        project.ancestors().find(|folder| self.ground().places.disk.0.real_path(&folder.join(".git")).is_some()).unwrap_or(project).to_path_buf()
     }
 
-    /// One simple command without its redirections. A variable set in front of it is only for it.
-    fn simple(&mut self, segment: &[ShellToken], results: &[Option<String>], given: &[&Heredoc], before: &[String], whole: &str) -> Option<Refusal> {
-        let mut segment = segment;
-        while segment.first().is_some_and(|token| !token.quoted && KEYWORDS.contains(&token.unescaped.as_str())) {
-            segment = &segment[1..];
-        }
-        if let [keyword, name, rest @ ..] = segment {
-            if !keyword.quoted && matches!(keyword.unescaped.as_str(), "for" | "select") {
-                let values = rest.iter().skip(1).filter_map(|token| self.words(&token.unescaped, results)).flatten().take(MAX_VALUES).collect();
-                self.values.insert(name.unescaped.clone(), values);
-                return None;
-            }
-        }
-        let command = skip_command_wrappers(segment);
-        let assigned: Vec<(String, Vec<String>)> = segment[..segment.len() - command.len()].iter().filter_map(|token| {
-            let (name, value) = token.unescaped.split_once('=')?;
-            Some((name.trim_start_matches('-').to_string(), self.words(value, results)?))
-        }).collect();
-        let Some(first) = command.first() else {
-            self.values.extend(assigned);
-            return None;
-        };
-        let mut words: Vec<String> = Vec::new();
-        for token in command {
-            let Some(more) = self.words(&token.unescaped, results) else { return Some(unreadable()) };
-            words.extend(more);
-        }
-        if matches!(first.unescaped.as_str(), "export" | "declare" | "local" | "readonly" | "typeset") {
-            for token in &command[1..] {
-                if let Some((name, value)) = token.unescaped.split_once('=') {
-                    let Some(values) = self.words(value, results) else { return Some(unreadable()) };
-                    self.values.insert(name.to_string(), values);
-                }
-            }
-            return None;
-        }
-        if let Some(refusal) = self.runs(words, first, given, before, whole) {
-            return Some(refusal);
-        }
-        let program = program_of(&first.unescaped);
-        let harmless = NAMES_ONLY.contains(&program.as_str()) || SHELLS.contains(&program.as_str());
-        assigned.iter().filter(|(name, _)| !harmless && !LOGIN_VARIABLES.contains(&name.as_str())).flat_map(|(_, values)| values).find_map(|value| self.shows(value))
-    }
-
-    /// Judge `words`, a program and its arguments. `xargs` gets what the command before it named, or
-    /// something in the folder. A program Kael doesn't know changes a file when a flag says so, and
-    /// otherwise reads it.
-    fn runs(&mut self, words: Vec<String>, first: &ShellToken, given: &[&Heredoc], before: &[String], whole: &str) -> Option<Refusal> {
-        let words = past_runners(words);
-        let (program, args) = words.split_first()?;
-        let simple = Simple { program: program_of(program), args: args.to_vec() };
+    /// The files a program reads, less the text that some take first and the logins they only use.
+    pub(super) fn read_by(&self, simple: &Simple) -> Vec<String> {
         let name = simple.program.as_str();
-        if matches!(name, "cd" | "pushd") {
-            let to = simple.args.iter().find(|arg| !arg.starts_with('-') || *arg == "-").cloned();
-            self.folder = match to {
-                None => self.ground.home().to_path_buf(),
-                Some(to) if to == "-" => self.ground.places.project.clone(),
-                Some(to) => self.ground.resolve(&to, &self.folder).map(|dir| self.ground.places.disk.0.real_path(&dir).unwrap_or(dir)).unwrap_or_else(|| self.folder.clone()),
-            };
-            return None;
-        }
-        if name == "xargs" || name == "parallel" {
-            let inner = after_flags(&simple.args, &["-n", "-I", "-P", "-L", "-s", "-d", "-a", "-E", "-J", "-R", "-j"]);
-            let mut words = inner.to_vec();
-            if words.is_empty() {
-                return None;
-            }
-            let given_paths: Vec<String> = before.iter().filter(|word| self.ground.resolve(word, &self.folder).is_some()).cloned().collect();
-            words.extend(if given_paths.is_empty() { vec!["./x".to_string()] } else { given_paths });
-            return self.runs(words, first, given, &[], whole);
-        }
-        if name == "find" || name == "fd" || name == "fdfind" {
-            return self.find(&simple, first, whole);
-        }
-        let with_input: String = std::iter::once(whole).chain(given.iter().map(|heredoc| heredoc.text.as_str())).collect::<Vec<_>>().join("\n");
-        if let Some(refusal) = lasting::refuses(&simple, &with_input, self.depth, |path| self.ground.resolve(path, &self.folder).is_some_and(|path| self.ground.deletes(&path, true).is_none() && !self.ground.in_project(&path))) {
-            return Some(refusal);
-        }
-        if DELETES.contains(&name) {
-            return self.deletes(&simple);
-        }
-        let sh = SHELLS.contains(&name);
-        if sh && simple.operands().is_empty() {
-            if let Some(refusal) = given.iter().find_map(|heredoc| self.nested(&heredoc.text)) {
-                return Some(refusal);
-            }
-        }
-        if let Some((_, flags)) = RUN_CODE.iter().find(|(program, _)| name == *program || (name.starts_with(program) && name[program.len()..].chars().all(|c| c.is_ascii_digit() || c == '.'))) {
-            let inline = simple.args.windows(2).filter(|pair| flags.contains(&pair[0].as_str())).map(|pair| pair[1].as_str());
-            let code: Vec<&str> = inline.chain(given.iter().map(|heredoc| heredoc.text.as_str())).collect();
-            let in_place = simple.program == "perl" && simple.args.iter().any(|arg| arg.starts_with("-i") || arg.starts_with("-pi") || arg.starts_with("-ni"));
-            if let Some(refusal) = code.iter().find_map(|code| self.code(code)) {
-                return Some(refusal);
-            }
-            let rest: Vec<String> = simple.args.iter().filter(|arg| !code.contains(&arg.as_str())).cloned().collect();
-            return self.files(&rest, in_place);
-        }
-        if name == "git" {
-            return self.git(&simple);
-        }
-        if NAMES_ONLY.contains(&name) {
-            return if name == "touch" { simple.operands().iter().find_map(|file| self.changes(file)) } else { None };
-        }
         if SEARCHES.contains(&name) {
-            let pattern_given = simple.args.iter().any(|arg| arg.starts_with("-e") || arg.starts_with("--regexp") || arg == "--files");
-            let files = simple.operands().into_iter().skip(usize::from(!pattern_given)).map(String::from);
             let from_files = simple.args.iter().filter(|arg| arg.starts_with("-f") || arg.starts_with("--file=")).cloned();
-            return self.files(&files.chain(from_files).collect::<Vec<_>>(), false);
+            return searched(simple).into_iter().chain(from_files).collect();
         }
-        if name == "dd" {
-            return simple.args.iter().find_map(|arg| match arg.split_once('=') {
-                Some(("of", file)) => self.changes(file),
-                Some(("if", file)) => self.shows(file),
-                _ => None,
-            });
+        if let Some((_, given, with_word)) = EDITS_LINES.iter().find(|(program, ..)| *program == name) {
+            let has_text = simple.args.iter().any(|arg| given.contains(&arg.as_str()) || arg.starts_with("--expression=") || matches!(arg.as_str(), "-f" | "--file" | "--from-file"));
+            let mut files = Vec::new();
+            let mut args = simple.args.iter().filter(|arg| !arg.is_empty());
+            let mut text = !has_text;
+            while let Some(arg) = args.next() {
+                if given.contains(&arg.as_str()) || (with_word.contains(&arg.as_str()) && !matches!(arg.as_str(), "-f" | "--file")) {
+                    args.next();
+                } else if !arg.starts_with('-') && !std::mem::take(&mut text) {
+                    files.push(arg.clone());
+                }
+            }
+            return files;
         }
-        if COPIES.contains(&name) {
-            return self.copies(&simple);
-        }
-        if PACKS.contains(&name) {
-            return self.whole_folders(&simple.operands()).or_else(|| self.files(&simple.args, false));
-        }
-        if CHANGERS.contains(&name) {
-            return simple.operands().iter().find_map(|file| self.changes(file));
-        }
-        let in_place = match name {
-            "sed" | "gsed" => simple.letter('i') || simple.has(&["--in-place"]),
-            "yq" | "jq" => simple.letter('i') || simple.has(&["--inplace"]),
-            "awk" | "gawk" => simple.args.windows(2).any(|pair| pair[0] == "-i" && pair[1] == "inplace"),
-            "sort" => simple.args.iter().any(|arg| arg.starts_with("-o") || arg.starts_with("--output")),
-            "ssh-keygen" => !simple.letter('l') && !simple.letter('y') && !simple.letter('F'),
-            _ if READERS.contains(&name) => false,
-            _ => simple.has(&["-w", "-i", "--write", "--fix", "--in-place", "--output", "-o"]),
-        };
         if LOGIN_USERS.contains(&name) {
-            let others: Vec<String> = simple.args.iter().enumerate().filter(|(at, arg)| {
-                let of_flag = *at > 0 && LOGIN_FLAGS.contains(&simple.args[at - 1].as_str());
-                !of_flag && !LOGIN_FLAGS.iter().any(|flag| arg.starts_with(flag))
+            let is_login = |flag: &str| LOGIN_FLAGS.contains(&flag) && !(name == "curl" && flag == "-F");
+            return simple.args.iter().enumerate().filter(|(at, arg)| {
+                let of_flag = *at > 0 && is_login(&simple.args[at - 1]);
+                !of_flag && !arg.starts_with("IdentityFile=") && !LOGIN_FLAGS.iter().any(|flag| arg.starts_with(flag) && is_login(flag))
             }).map(|(_, arg)| arg.clone()).collect();
-            return self.files(&others, in_place);
         }
-        if name == "ssh-add" {
-            return None;
-        }
-        self.files(&simple.args, in_place)
-    }
-
-    /// Files a program reads, or changes in place, among `args`: by themselves, or behind a flag.
-    fn files(&self, args: &[String], in_place: bool) -> Option<Refusal> {
-        args.iter().flat_map(|arg| candidates(arg)).find_map(|file| if in_place { self.changes(file) } else { self.shows(file) })
-    }
-
-    /// The path in `word`; `None` for a sentence, whatever it mentions.
-    fn path(&self, word: &str) -> Option<PathBuf> {
-        let sentence = word.contains(char::is_whitespace) && !word.split_whitespace().next().is_some_and(|start| start.starts_with(['/', '~', '.', '$']) && start.contains('/'));
-        if sentence {
-            return None;
-        }
-        self.ground.resolve(word, &self.folder)
-    }
-
-    fn shows(&self, word: &str) -> Option<Refusal> {
-        let path = self.path(word)?;
-        (self.ground.kind(&path) == Some(Kind::Secret)).then(|| self.ground.shows(&path))
-    }
-
-    fn changes(&self, word: &str) -> Option<Refusal> {
-        let path = self.path(word)?;
-        self.ground.kind(&path).map(|_| self.ground.changes(&path))
-    }
-
-    /// `cp`, `mv` and the like: each source, and where it goes. Into a folder, a file keeps its name.
-    fn copies(&self, simple: &Simple) -> Option<Refusal> {
-        let mut operands = simple.operands();
-        let into = simple.args.windows(2).find(|pair| pair[0] == "-t" || pair[0] == "--target-directory").map(|pair| pair[1].as_str())
-            .or_else(|| simple.args.iter().find_map(|arg| arg.strip_prefix("--target-directory=")));
-        let login = |file: &&str| simple.args.windows(2).any(|pair| LOGIN_FLAGS.contains(&pair[0].as_str()) && pair[1] == *file);
-        if matches!(simple.program.as_str(), "scp" | "rsync") {
-            operands.retain(|file| !login(file));
-        }
-        let to = match into {
-            Some(dir) => {
-                operands.retain(|file| *file != dir);
-                dir
-            }
-            None if simple.program == "ln" && operands.len() == 1 => ".",
-            None => operands.pop()?,
-        };
-        let remote = |file: &str| matches!(simple.program.as_str(), "scp" | "rsync") && file.contains(':');
-        if !remote(to) {
-            if let Some(refusal) = self.changes(to) {
-                return Some(refusal);
-            }
-        }
-        for from in operands.into_iter().filter(|file| !remote(file)) {
-            if let Some(refusal) = self.shows(from) {
-                return Some(refusal);
-            }
-            if matches!(simple.program.as_str(), "mv" | "gmv") {
-                if let Some(refusal) = self.changes(from) {
-                    return Some(refusal);
-                }
-            }
-            let name = Path::new(from).file_name().map(|name| Path::new(to).join(name).to_string_lossy().into_owned());
-            if let Some(refusal) = name.filter(|_| !remote(to)).and_then(|file| self.changes(&file)) {
-                return Some(refusal);
-            }
-            if simple.program != "ln" {
-                if let Some(refusal) = self.whole_folders(&[from]) {
-                    return Some(refusal);
-                }
-            }
-        }
-        None
-    }
-
-    fn whole_folders(&self, folders: &[&str]) -> Option<Refusal> {
-        folders.iter().filter_map(|folder| self.path(folder)).find(|folder| self.ground.holds_a_secret(folder)).map(|folder| self.ground.shows(&folder))
-    }
-
-    fn deletes(&self, simple: &Simple) -> Option<Refusal> {
-        let all_in_it = simple.letter('r') || simple.letter('R') || simple.has(&["--recursive"]);
-        for operand in simple.operands() {
-            let unknown = script::is_unknown(operand) || operand.contains('$');
-            if unknown && all_in_it && operand.starts_with(['$', '\u{2}']) {
-                return Some(lasting::unknown_folder());
-            }
-            let Some(path) = self.path(operand) else { continue };
-            if let Some(refusal) = self.ground.deletes(&path, all_in_it) {
-                return Some(refusal);
-            }
-            if let Some(refusal) = self.ground.kind(&path).map(|_| self.ground.changes(&path)) {
-                return Some(refusal);
-            }
-        }
-        None
-    }
-
-    /// `find`: what it deletes, writes or runs. A deletion takes what it finds in its folders, and the
-    /// project's own files are git's or `/undo`'s.
-    fn find(&mut self, simple: &Simple, first: &ShellToken, whole: &str) -> Option<Refusal> {
-        let roots: Vec<String> = simple.args.iter().take_while(|arg| !arg.starts_with(['-', '(', '!'])).cloned().collect();
-        let roots = if roots.is_empty() || simple.program != "find" { vec![".".to_string()] } else { roots };
-        if simple.has(&["-delete"]) {
-            let found: Vec<String> = roots.iter().map(|root| format!("{root}/x")).collect();
-            if let Some(refusal) = found.iter().filter_map(|file| self.path(file)).find_map(|file| self.ground.deletes(&file, false)) {
-                return Some(refusal);
-            }
-        }
-        if let Some(at) = simple.args.iter().position(|arg| matches!(arg.as_str(), "-fprint" | "-fprint0" | "-fprintf" | "-fls")) {
-            if let Some(refusal) = simple.args.get(at + 1).and_then(|file| self.changes(file)) {
-                return Some(refusal);
-            }
-        }
-        let run = simple.args.iter().position(|arg| matches!(arg.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir" | "-x" | "-X" | "--exec" | "--exec-batch"))?;
-        let inner: Vec<String> = simple.args[run + 1..].iter().take_while(|arg| !matches!(arg.as_str(), ";" | "+")).cloned().collect();
-        roots.iter().find_map(|root| {
-            let mut words: Vec<String> = inner.iter().map(|word| word.replace("{}", &format!("{root}/x"))).collect();
-            if !inner.iter().any(|word| word.contains("{}")) {
-                words.push(format!("{root}/x"));
-            }
-            self.runs(words, first, &[], &[], whole)
-        })
-    }
-
-    /// Code given as text: which files it names, and whether it changes any.
-    fn code(&self, code: &str) -> Option<Refusal> {
-        let changes = CODE_CHANGES.iter().any(|word| code.contains(word));
-        code.split(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '`' | '(' | ')' | ',' | ';' | '[' | ']' | '{' | '}' | '<' | '>' | '=' | '|'))
-            .filter(|word| word.contains(['.', '~']) && word.len() > 1)
-            .find_map(|word| self.shows(word).or_else(|| changes.then(|| self.changes(word)).flatten()))
-    }
-
-    fn git(&self, simple: &Simple) -> Option<Refusal> {
-        let (sub, args) = lasting::git_subcommand(&simple.args)?;
-        match sub {
-            "config" => lasting::git_config(args),
-            "diff" if args.iter().any(|arg| arg == "--no-index") => self.files(args, false),
-            "hash-object" => self.files(args, false),
-            "worktree" | "rm" | "clean" | "add" | "checkout" | "restore" => None,
-            _ => args.iter().find_map(|arg| arg.strip_prefix("--output=")).and_then(|file| self.changes(file)),
-        }
+        simple.args.clone()
     }
 }
 
-fn program_of(word: &str) -> String {
-    let name = word.rsplit(['/', '\\']).next().unwrap_or(word).to_ascii_lowercase();
-    name.strip_suffix(".exe").map(String::from).unwrap_or(name)
+fn shows_a_login() -> Refusal {
+    Refusal::new(Why::Secret, "would show a password or a login").instead("Use the tool that has the login directly.")
 }
 
-/// The arguments after a program's own flags, some of which take a word.
-fn after_flags<'a>(args: &'a [String], with_word: &[&str]) -> &'a [String] {
-    let mut i = 0;
-    while let Some(arg) = args.get(i).filter(|arg| arg.starts_with('-')) {
-        i += if with_word.contains(&arg.as_str()) { 2 } else { 1 };
-        if arg == "--" {
-            break;
+/// The files a search looks in: all but its pattern.
+pub(super) fn searched(simple: &Simple) -> Vec<String> {
+    let mut skip = !simple.args.iter().any(|arg| arg.starts_with("-e") || arg.starts_with("--regexp") || arg == "--files");
+    let mut args = simple.args.iter();
+    let mut files = Vec::new();
+    while let Some(arg) = args.next() {
+        if matches!(arg.as_str(), "-e" | "-g" | "--glob" | "-t" | "--type" | "-A" | "-B" | "-C" | "-m" | "--regexp" | "--include" | "--exclude" | "--exclude-dir") {
+            args.next();
+        } else if matches!(arg.as_str(), "-f" | "--file") {
+            files.extend(args.next().cloned());
+            skip = false;
+        } else if !arg.starts_with('-') && !std::mem::take(&mut skip) {
+            files.push(arg.clone());
         }
     }
-    args.get(i..).unwrap_or_default()
-}
-
-/// `npx vercel --prod`: the program that `npx` runs.
-fn past_runners(mut words: Vec<String>) -> Vec<String> {
-    for _ in 0..4 {
-        let Some(first) = words.first().map(|word| program_of(word)) else { break };
-        let skip = if RUNNERS.contains(&first.as_str()) {
-            1
-        } else if RUNNER_PAIRS.iter().any(|(program, subs)| first == *program && words.get(1).is_some_and(|sub| subs.contains(&sub.as_str()))) {
-            2
-        } else {
-            break;
-        };
-        let rest = after_flags(&words[skip..], &["-p", "--package", "-n", "-c", "-o", "-e", "-f"]).to_vec();
-        if rest.is_empty() {
-            break;
-        }
-        words = rest;
-    }
-    words
-}
-
-/// Where a word can hold a path: all of it, after `=`, behind a flag's letter or an `@`.
-fn candidates(word: &str) -> Vec<&str> {
-    let mut out = vec![word];
-    if let Some((_, value)) = word.split_once('=') {
-        out.push(value);
-        out.extend(value.split(':').filter(|part| !part.is_empty()));
-    }
-    if let Some(at) = word.find('@') {
-        out.push(&word[at + 1..]);
-    }
-    if let Some(rest) = word.strip_prefix('-').filter(|word| !word.starts_with('-')) {
-        if let Some(at) = rest.find(['/', '~', '.', '$']) {
-            out.push(&rest[at..]);
-        }
-    }
-    if word.contains(':') {
-        out.extend(word.split(':').filter(|part| part.starts_with(['/', '~', '.', '$'])));
-    }
-    out
+    files
 }
