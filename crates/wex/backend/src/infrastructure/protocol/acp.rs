@@ -342,7 +342,7 @@ impl Acp {
                 }
             }
             if id == GROK_FORK && error["code"] == METHOD_NOT_FOUND {
-                return vec![Event::Failed { message: crate::LOST_THREAD.into() }];
+                return vec![Event::Failed { message: crate::CANT_COPY.into() }];
             }
             let message = error["message"].as_str().unwrap_or("request failed");
             let detail = error["data"].as_str().filter(|d| !d.trim().is_empty()).map(|d| format!(": {d}")).unwrap_or_default();
@@ -378,7 +378,7 @@ impl Acp {
             }
             GROK_FORK => {
                 let Some(copy) = result["newSessionId"].as_str() else {
-                    return vec![Event::Failed { message: crate::LOST_THREAD.into() }];
+                    return vec![Event::Failed { message: crate::CANT_COPY.into() }];
                 };
                 self.load(&req, copy);
             }
@@ -455,7 +455,7 @@ impl Acp {
                 self.outbound.push(rpc(GROK_FORK, "_x.ai/session/fork", json!({"sourceSessionId": session, "sourceCwd": folder, "newCwd": folder})));
             }
             Agent::Antigravity if self.forks() => self.ask_for_fork(req, session),
-            _ => return vec![Event::Failed { message: crate::LOST_THREAD.into() }],
+            _ => return vec![Event::Failed { message: crate::CANT_COPY.into() }],
         }
         vec![]
     }

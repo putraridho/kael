@@ -17,8 +17,8 @@ fn sent(acp: &mut Acp) -> Vec<Value> {
     acp.drain().iter().map(|line| serde_json::from_str(line).unwrap()).filter(|m: &Value| m["method"] != "initialize").collect()
 }
 
-fn is_lost(events: &[Event]) -> bool {
-    matches!(events, [Event::Failed { message }] if message == crate::LOST_THREAD)
+fn can_not_copy(events: &[Event]) -> bool {
+    matches!(events, [Event::Failed { message }] if message == crate::CANT_COPY)
 }
 
 #[test]
@@ -49,12 +49,12 @@ fn grok_copies_with_its_own_request_and_loads_the_copy() {
 #[test]
 fn an_agent_that_can_not_copy_is_not_given_the_original() {
     let (_, asked, events) = told_to_copy(Agent::Antigravity, json!({"loadSession":true}));
-    assert!(asked.is_empty() && is_lost(&events), "{asked:?} {events:?}");
+    assert!(asked.is_empty() && can_not_copy(&events), "{asked:?} {events:?}");
     let (mut grok, asked, _) = told_to_copy(Agent::Grok, json!({"loadSession":true}));
     let id = &asked[0]["id"];
-    assert!(is_lost(&grok.parse(&json!({"id":id,"error":{"code":-32601,"message":"Method not found"}}))));
+    assert!(can_not_copy(&grok.parse(&json!({"id":id,"error":{"code":-32601,"message":"Method not found"}}))));
     let (mut grok, _, _) = told_to_copy(Agent::Grok, json!({"loadSession":true}));
-    assert!(is_lost(&grok.parse(&json!({"id":id,"result":{}}))));
+    assert!(can_not_copy(&grok.parse(&json!({"id":id,"result":{}}))));
     assert!(sent(&mut grok).is_empty());
 }
 

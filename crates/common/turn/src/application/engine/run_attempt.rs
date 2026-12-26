@@ -107,7 +107,7 @@ impl Engine {
             Some(now) if !chat.is_as_opened(self.sessions.log(), &now) => "it went on there since you opened it, and this one goes on from what you see here",
             None => "it can't be read there any more",
             Some(_) if backend.copy_session() => return Some(chat.thread),
-            Some(_) => "this CLI can't copy one of its chats",
+            Some(_) => kael_backend::CANT_COPY,
         };
         self.sessions.start_anew(provider);
         ui.note(&format!("[chat] {provider} gets the chat as text: {why}"));

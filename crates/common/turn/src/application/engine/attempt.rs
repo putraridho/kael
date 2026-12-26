@@ -98,7 +98,7 @@ impl Attempt {
     /// place: nothing was done or said yet.
     pub(super) fn lost_thread(&self) -> Option<&'static str> {
         let err = self.result.as_ref().err().filter(|_| !self.cancelled && !self.moved)?;
-        let known = [kael_backend::KEEPS_OLD_FOLDERS, kael_backend::LOST_THREAD].into_iter().find(|why| err.message == *why);
+        let known = [kael_backend::KEEPS_OLD_FOLDERS, kael_backend::LOST_THREAD, kael_backend::CANT_COPY].into_iter().find(|why| err.message == *why);
         let refused = self.copies && err.kind == ErrorKind::Other && self.tools.is_empty() && !self.shown_live && !self.discarded;
         known.or_else(|| refused.then_some("it could not copy its own"))
     }

@@ -228,7 +228,7 @@ fn a_command_typed_during_a_turn_runs_at_once_and_only_messages_wait(w: &World) 
     p.expect("checking the setup", 5, "a check that takes a while, at once too")?;
     p.expect("DOCTOR", 20, "what it found, while the turn works")?;
     p.send("/sessions\r")?;
-    p.expect("No chat of this folder matches", 5, "the saved sessions, none yet")?;
+    p.expect("No saved session matches", 5, "the saved sessions, none yet")?;
     p.send("and then hello\r")?;
     p.expect("#1 and then hello", 5, "the message waiting above the box")?;
     if p.printed().contains("#1 /") || p.printed().contains("#2 /") {

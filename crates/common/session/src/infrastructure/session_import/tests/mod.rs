@@ -33,6 +33,7 @@ const CODEX: &str = r#"{"type":"session_meta","payload":{"id":"x","cwd":"/p"}}
 {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"list the files"}]}}
 {"type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{\"command\":[\"bash\",\"-lc\",\"ls -la\"]}"}}
 {"type":"response_item","payload":{"type":"custom_tool_call","name":"apply_patch","arguments":"{\"input\":\"*** Begin Patch\\n*** Update File: src/a.rs\\n@@\"}"}}
+{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","input":"print(1)\nprint(2)"}}
 {"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Here they are."}]}}
 {"type":"event_msg","payload":{"type":"token_count"}}
 "#;
@@ -84,7 +85,7 @@ fn claude_code_history_becomes_turns_with_tools_and_the_whole_answer() {
 fn codex_history_skips_injected_context_and_names_shell_and_patch_calls() {
     let turns = turns_of(Source::Codex, "codex", CODEX);
     assert_eq!(prompts(&turns), ["list the files"]);
-    assert_eq!(turns[0].tools, ["bash ls -la", "apply_patch src/a.rs"]);
+    assert_eq!(turns[0].tools, ["bash ls -la", "apply_patch src/a.rs", "exec print(1)"]);
     assert_eq!(turns[0].reply, "Here they are.");
     assert_eq!(turns[0].provider, ProviderId::Codex);
     assert_eq!(tool_trail::files_touched(&turns[0].tools), ["src/a.rs"]);

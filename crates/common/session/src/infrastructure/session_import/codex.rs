@@ -94,7 +94,7 @@ struct CodexPayload {
     content: Option<Vec<CodexPart>>,
     name: Option<String>,
     arguments: Option<String>,
-    /// The patch of an `apply_patch` call.
+    /// What a tool that takes text got: the patch of an `apply_patch` call.
     input: Option<String>,
     /// How many turns the person took back.
     num_turns: Option<usize>,
@@ -160,7 +160,8 @@ impl CodexPayload {
         let name = self.name.as_deref()?;
         let args: Option<CodexArguments> = self.arguments.as_deref().and_then(|a| serde_json::from_str(a).ok());
         if let Some(patch) = self.input.as_deref().or(args.as_ref().and_then(|a| a.input.as_deref())) {
-            return Some(tool_summary("apply_patch", patched_file(patch)));
+            let file = patched_file(patch);
+            return Some(if file.is_some() || name == "apply_patch" { tool_summary("apply_patch", file) } else { tool_summary(name, Some(patch)) });
         }
         let Some(args) = args else { return Some(tool_summary(name, None)) };
         match (args.command, args.cmd) {

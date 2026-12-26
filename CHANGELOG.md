@@ -8,7 +8,7 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
   - If the chat went on in its app after you opened it, or its CLI can't copy it, the AI gets what you see in Kael as text, and Kael says so.
   - Chats that Kael or a script had (`claude -p`, `codex exec`) are not in the list. For Antigravity these are the chats of its CLI, `agy` 1.5.23 or newer to copy one; the chats of its desktop app are not there.
   - `/sessions import claude`, `codex`, `antigravity` or `grok` lists those of one app. With a number it opens one to read, where it used to make a copy at once.
-  - A chat whose conversation the CLI has lost goes on in a new one, with the chat so far as text, where it used to fail.
+  - When Codex no longer has the conversation of a Kael session, the chat goes on in a new one, with the chat so far as text, where it used to fail.
 
 - **Elicitation forms default to Send answer after filling fields, skip unused `(Other)` text fields, show compact review summaries, lock single-choice fields against stray typing, and log a settled line in chat.**
 
