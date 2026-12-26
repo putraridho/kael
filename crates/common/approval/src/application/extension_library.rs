@@ -458,7 +458,8 @@ fn read_steps(kind: Kind, name: &str, path: &Path) -> Result<(Meta, Vec<Step>), 
     Ok((doc.meta, steps))
 }
 
-/// The files of one root: `(name, path)`. Skills are folders holding `SKILL.md`.
+/// The files of one root: `(name, path)`. Skills are folders holding `SKILL.md`. One without that which is
+/// a plugin of Claude Code's is none: `/plugins` has it.
 fn candidates(root: &Root, kind: Kind) -> Vec<(String, PathBuf)> {
     let Ok(read) = std::fs::read_dir(&root.dir) else { return Vec::new() };
     let mut found: Vec<(String, PathBuf)> = read
@@ -466,7 +467,7 @@ fn candidates(root: &Root, kind: Kind) -> Vec<(String, PathBuf)> {
         .filter_map(|e| {
             let path = e.path();
             match kind {
-                Kind::Skill if path.is_dir() => {
+                Kind::Skill if path.is_dir() && !(path.join(".claude-plugin/plugin.json").exists() && !path.join("SKILL.md").exists()) => {
                     let name = path.file_name()?.to_string_lossy().into_owned();
                     Some((name, path.join("SKILL.md")))
                 }
@@ -699,6 +700,8 @@ mod tests {
         write(&user.join("commands/Bad Name.md"), "x");
         write(&user.join("commands/empty.md"), "---\ndescription: none\n---\n");
         write(&user.join("skills/db/SKILL.md"), "---\ndescription: Query the db\n---\nUse psql.");
+        write(&project.join(".claude/skills/kit/.claude-plugin/plugin.json"), "{}");
+        std::fs::create_dir_all(project.join(".claude/skills/none")).unwrap();
         write(&user.join("recipes/fix-tests.md"), "---\nmode: edit\n---\n## Run\nrun tests\n## Fix\nfix them");
         let lib = Library::discover(&Places { project, user: Some(user) }, BUILTIN);
         let ship = lib.find("ship").unwrap();
@@ -714,6 +717,7 @@ mod tests {
         assert!(lib.problem_of("empty").is_some_and(|why| why.contains("no body")), "{problems}");
         assert!(lib.problem_of("bad-name").is_some_and(|why| why.contains("`Bad Name` is not a usable name")), "{problems}");
         assert_eq!(lib.problem_of("legacy"), None);
+        assert!(problems.contains("none/SKILL.md") && !problems.contains("kit/SKILL.md"), "a plugin is no skill with a mistake: {problems}");
         assert_eq!(lib.of_kind(Kind::Command).count(), 2);
     }
 
