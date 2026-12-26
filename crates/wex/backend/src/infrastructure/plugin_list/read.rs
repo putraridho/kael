@@ -7,7 +7,7 @@ use kael_approval::application::extension_market::listing::{self, State as PackS
 use serde_json::Value;
 
 use super::asked::Sources;
-use super::left_out::{hook_key, without};
+use super::left_out::{hook_key, say_where_grok_gets_nothing, without};
 use super::market::{Entry, Markets};
 use super::parts::{self, Manifest};
 use super::whole::Whole;
@@ -180,6 +180,7 @@ pub(super) fn read_until(from: &Sources, end: Instant) -> Read {
     let mut read = reading.read;
     for listed in &mut read.plugins {
         listed.held.sort_by_key(|held| held.provider);
+        say_where_grok_gets_nothing(listed);
     }
     read.plugins.sort_by(|a, b| (a.place, &a.name).cmp(&(b.place, &b.name)));
     read
