@@ -289,6 +289,12 @@ impl Manifest {
         }
     }
 
+    /// Where nobody can tell what its marketplace adds to it. `now`: what that calls the plugin now.
+    pub fn without_its_entry(self, now: Option<&str>) -> Self {
+        let which = now.map(|name| format!(", which calls it {name} now,")).unwrap_or_default();
+        Self { unread: self.unread.or(Some(format!("what its marketplace{which} adds to it"))), ..self }
+    }
+
     /// With `entry`, what the marketplace of Claude Code's plugin in `folder` says of it; `None`
     /// when nobody can tell. It is the whole manifest where the plugin has none, and else adds some
     /// kinds of parts to it, unless it is `strict: false`. Hooks of the entry go before those that
@@ -297,8 +303,7 @@ impl Manifest {
     /// FOUND with claude 2.1.358 (2026-12-25).
     /// <https://code.claude.com/docs/en/plugins/marketplace-reference.md>
     pub fn with(self, entry: Option<&Value>) -> Self {
-        const UNKNOWN: &str = "what its marketplace adds to it";
-        let Some(entry) = entry else { return Self { unread: self.unread.or(Some(UNKNOWN.into())), ..self } };
+        let Some(entry) = entry else { return self.without_its_entry(None) };
         let is_all_of_it = matches!(entry["source"].as_str(), Some("." | "./"));
         let only_named_skills = is_all_of_it && !entry["skills"].is_null();
         if !self.is_there {

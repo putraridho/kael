@@ -250,6 +250,7 @@ fn a_plugin_that_the_marketplace_renamed_is_not_called_gone() {
     installed(&world, serde_json::json!({}), serde_json::json!([]));
     world.write("markets/market/.claude-plugin/marketplace.json", r#"{"name":"market","owner":{"name":"me"},"plugins":[],"renames":{"demo":"new"}}"#);
     assert_eq!(state(&world.one(), Provider::Claude), Some(&State::Installed));
+    assert_eq!(parts(&world.one(), Provider::Claude).unread, ["what its marketplace, which calls it new now, adds to it"]);
 }
 
 #[test]

@@ -272,7 +272,13 @@ impl Reading<'_> {
             None => as_installed(whole, install, found.folder.as_deref()),
         });
         if let Some(folder) = found.folder.as_deref().filter(|folder| folder.is_dir()) {
-            found.manifest = self.manifest(folder, found.provider).map(|manifest| if matches!(fate, Fate::LoadsNothing(_)) { manifest } else { manifest.with(entry.as_ref()) });
+            let names = self.markets.renamed(&found.id);
+            let now = names.last().map(|id| named(id).0);
+            found.manifest = self.manifest(folder, found.provider).map(|manifest| match &entry {
+                _ if matches!(fate, Fate::LoadsNothing(_)) => manifest,
+                None if now.is_some() => manifest.without_its_entry(now),
+                entry => manifest.with(entry.as_ref()),
+            });
         }
         (found, fate)
     }
