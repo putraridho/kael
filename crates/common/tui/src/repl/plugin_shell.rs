@@ -237,7 +237,7 @@ mod tests {
         let lk = Look::new(Style::off());
         let run = |line: &str, says: &dyn Fn()| {
             let words: Vec<String> = line.split_whitespace().map(str::to_string).collect();
-            answer(&host, &words, None, &Stop::default(), |_| { says(); Ok(true) }, &mut |_| {}, (80, &lk))
+            answer(&host, &words, None, &Stop::default(), |_| { says(); Ok(true) }, &mut |page| println!("{page}"), (80, &lk))
         };
         let yes = |line: &str| run(line, &|| {});
         let done = |said: &str| (0, said.to_string());
@@ -271,6 +271,14 @@ mod tests {
         assert_eq!(yes("update demo claude"), done("Updated demo in claude. It is off there, as before."));
         write(&at("kael/plugin-marketplace/plugins/demo/run.sh"), "another");
         assert_eq!(yes("on demo claude"), done("Turned on demo in claude. Kael keeps it off until you say yes to it: run kael here, then /plugins demo."));
+        write(&at("mine/other/.claude-plugin/plugin.json"), r#"{"name":"other","version":"1.0.0"}"#);
+        write(&at("mine/other/skills/b/SKILL.md"), "B");
+        assert_eq!(yes("add ~/mine/other claude").0, 0);
+        write(&at("mine/demo/.claude-plugin/plugin.json"), r#"{"name":"demo","version":"8.0.0","dependencies":[{"name":"other","version":"^1.0.0"}]}"#);
+        assert_eq!(yes("update demo claude"), done("Updated demo in claude. Kael can't see whether claude uses it: something that it needs can be missing or too old."));
+        write(&at("claude.angry"), "");
+        assert_eq!(yes("off demo claude"), (1, "claude: not today.".into()));
+        std::fs::remove_file(at("claude.angry")).unwrap();
 
         assert!(!is_local_only(&host.dir));
         write(&at("project/.kael/privacy.rules"), "local-only on\n");
