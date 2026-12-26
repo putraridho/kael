@@ -121,6 +121,9 @@ fn what_nobody_read_is_deleted_again() {
 fn gets_more_in_its_home() {
     let home = Home::here();
     write(&home.at("shop/plugins/demo/other/hi/SKILL.md"), "Another");
+    for (apps, id) in [(".app.json", "a"), ("conf/apps.json", "b")] {
+        write(&home.at("shop/plugins/demo").join(apps), &json!({ "apps": { "x": { "id": id } } }).to_string());
+    }
     let demo = home.read("~/shop", "demo");
     let refused = |who: Provider, more: &str, why: &str| {
         let _ = std::fs::remove_dir_all(home.at(&format!(".{}/plugins/cache/shop/demo", who.name())));
