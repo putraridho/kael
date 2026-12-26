@@ -494,6 +494,18 @@ fn claude_takes(manifest: &Value) -> bool {
 /// other key makes it unsure.
 /// FOUND with claude 2.1.358 (2026-12-26).
 fn is_surely_an_entry(entry: &Value) -> bool {
+    let is_text = |value: &Value| value.as_str().is_some_and(|text| !text.is_empty());
+    entry.as_object().is_some_and(|all| all.iter().all(|(key, value)| match key.as_str() {
+        "name" | "description" | "version" | "category" => is_text(value),
+        "source" => is_text(value) || value.is_object(),
+        "strict" => value.is_boolean(),
+        "hooks" => are_surely_hooks(value),
+        _ => false,
+    }))
+}
+
+/// Whether Claude Code surely takes these hooks by their events: plain commands at events that it has long had.
+pub(super) fn are_surely_hooks(hooks: &Value) -> bool {
     const EVENTS: [&str; 9] = ["PreToolUse", "PostToolUse", "UserPromptSubmit", "SessionStart", "SessionEnd", "Stop", "SubagentStop", "PreCompact", "Notification"];
     let is_text = |value: &Value| value.as_str().is_some_and(|text| !text.is_empty());
     let is_a_hook = |hook: &Value| hook.as_object().is_some_and(|all| all.len() == 2) && hook["type"] == "command" && is_text(&hook["command"]);
@@ -502,13 +514,7 @@ fn is_surely_an_entry(entry: &Value) -> bool {
         is_known && (group["matcher"].is_null() && group.get("matcher").is_none() || group["matcher"].is_string()) && group["hooks"].as_array().is_some_and(|hooks| hooks.iter().all(is_a_hook))
     };
     let are_groups = |(event, groups): (&String, &Value)| EVENTS.contains(&event.as_str()) && groups.as_array().is_some_and(|groups| groups.iter().all(is_a_group));
-    entry.as_object().is_some_and(|all| all.iter().all(|(key, value)| match key.as_str() {
-        "name" | "description" | "version" | "category" => is_text(value),
-        "source" => is_text(value) || value.is_object(),
-        "strict" => value.is_boolean(),
-        "hooks" => value.as_object().is_some_and(|events| events.iter().all(are_groups)),
-        _ => false,
-    }))
+    hooks.as_object().is_some_and(|events| events.iter().all(are_groups))
 }
 
 /// Whether a manifest has a key twice that Grok knows, also one of its author: Grok then takes nothing of

@@ -11,7 +11,7 @@ use kael_shared::infrastructure::project_folders::in_main_repository;
 use kael_shared::infrastructure::system_host::SystemHost;
 use serde_json::Value;
 
-use super::parts::Manifest;
+use super::{hooks_off, parts::Manifest};
 use super::yes::Yeses;
 use crate::infrastructure::mcp_change::files::{own_file, same_file};
 use crate::infrastructure::mcp_discovery::settings_files;
@@ -53,12 +53,6 @@ pub struct Sources {
     /// Only the names of their servers are wanted, so nothing else of a plugin is read.
     pub only_servers: bool,
 }
-
-/// Why Claude Code runs no hooks of plugins, though they are on.
-/// FOUND with claude 2.1.358 (2026-12-25). <https://code.claude.com/docs/en/settings.md>
-const NO_HOOKS: &str = "Your settings for Claude Code have \"disableAllHooks\" on, so it runs no hooks of your plugins";
-const NO_HOOKS_BY_THEM: &str = "Your organization turned all hooks off in Claude Code, so those of your plugins don't run there";
-const ONLY_THEIR_HOOKS: &str = "Your organization lets Claude Code run only the hooks that it sets, so those of your plugins don't run there unless it turns the plugin on itself";
 
 /// Where a settings file of Claude Code's names marketplaces.
 const MARKETS: &str = "extraKnownMarketplaces";
@@ -274,15 +268,14 @@ impl Sources {
         };
         let own = self.claude.as_ref().map_or(Some(Value::Null), |home| read(&home.join("settings.json"), true));
         let managed_files = self.managed_by_claude();
-        let managed_texts: Vec<Value> = managed_files.iter().filter_map(|file| read(file, true)).collect();
+        let managed_or_not: Vec<Option<Value>> = managed_files.iter().map(|file| read(file, true)).collect();
+        let managed_texts: Vec<Value> = managed_or_not.iter().flatten().cloned().collect();
         let managed: Switches = managed_texts.iter().flat_map(switches).collect();
         let allowed = managed_texts.iter().map(Allowed::of).max().unwrap_or_default();
         let mut named_markets: Vec<String> = managed_texts.iter().chain(&own).flat_map(markets_of).collect();
-        let runs_none = |text: &&Value| text["disableAllHooks"] == true;
-        let (theirs_off, managed_off) = (own.iter().any(|own| runs_none(&own)), managed_texts.iter().any(|text| runs_none(&text)));
-        let only_managed = managed_texts.iter().any(|text| text["allowManagedHooksOnly"] == true);
         let mut has_hooks_here = false;
-        let own = own.as_ref().map(switches);
+        let own_text = own;
+        let own = own_text.as_ref().map(switches);
         let [shared_files, local_files] = self.files_of_the_project();
         let added_files: Vec<PathBuf> = added.iter().flat_map(|folder| settings_files(folder)).collect();
         let mut all = |files: &[PathBuf], count: bool, are_theirs: bool| files.iter().fold(Switches::new(), |mut all, file| {
@@ -337,12 +330,7 @@ impl Sources {
             mine.extend(shared.into_iter().filter(|(id, on)| !on && !theirs.contains_key(id) && !managed.contains_key(id)));
         }
         (found.own, found.on, found.named_markets, found.allowed) = (own, mine, named_markets, allowed);
-        found.no_hooks = match () {
-            () if managed_off => Some(NO_HOOKS_BY_THEM),
-            () if only_managed => Some(ONLY_THEIR_HOOKS),
-            () if theirs_off && !has_hooks_here => Some(NO_HOOKS),
-            () => None,
-        };
+        found.no_hooks = hooks_off::why(own_text.as_ref(), &managed_or_not, has_hooks_here);
         found
     }
 

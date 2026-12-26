@@ -569,6 +569,31 @@ fn settings_that_turn_all_hooks_off_are_told_of_where_a_plugin_has_one() {
     assert!(notes("managed.json", r#"{"disableAllHooks":true}"#, "")[0].contains("turned all hooks off"));
 }
 
+/// FOUND with claude 2.1.358 (2026-12-26), each of them.
+#[test]
+fn hooks_that_run_are_not_said_to_be_off() {
+    let has_a_note = |own: &str, managed: &[(&str, &str)]| {
+        let world = World::new();
+        world.in_claude(true);
+        world.write(".claude/settings.json", &format!(r#"{{"enabledPlugins":{{"demo@market":true}}{own}}}"#));
+        managed.iter().for_each(|(file, text)| world.write(file, text));
+        !read(&world.sources()).left_out.is_empty()
+    };
+    const OFF: &str = r#","disableAllHooks":true"#;
+    let more = "managed.d/9.json";
+    assert!(has_a_note(OFF, &[]) && !has_a_note(OFF, &[("managed.json", r#"{"disableAllHooks":false}"#)]));
+    for key in ["disableAllHooks", "allowManagedHooksOnly"] {
+        let [on, off] = [true, false].map(|is| format!(r#"{{"{key}":{is}}}"#));
+        assert!(!has_a_note("", &[("managed.json", &on), (more, &off)]), "{key}");
+        assert!(has_a_note("", &[("managed.json", &off), (more, &on)]) && has_a_note("", &[("managed.json", &on), (more, "{}")]), "{key}");
+    }
+    for odd in [r#""env":5"#, r#""model":5"#, r#""permissions":{"allow":"x"}"#, r#""hooks":{"Stop":5}"#] {
+        assert!(!has_a_note(&format!("{OFF},{odd}"), &[]), "{odd}");
+    }
+    let right = r#","env":{"A":"b"},"model":"opus","permissions":{"allow":["Bash(git log:*)","Read"],"defaultMode":"plan"},"extraKnownMarketplaces":{"market":{"source":{"source":"github","repo":"a/b"}}}"#;
+    assert!(has_a_note(&format!("{OFF}{right}"), &[]));
+}
+
 /// FOUND with claude 2.1.358 (2026-12-25): it reads nothing of such a file, and has the plugin off.
 #[test]
 fn settings_that_claude_code_reads_nothing_of_turn_no_plugin_on() {

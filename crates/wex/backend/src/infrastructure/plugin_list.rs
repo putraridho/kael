@@ -9,6 +9,7 @@ use super::mcp_list::{Place, Provider};
 mod asked;
 mod at_work;
 mod copies;
+mod hooks_off;
 mod left_out;
 pub(in crate::infrastructure) mod market;
 mod parts;
