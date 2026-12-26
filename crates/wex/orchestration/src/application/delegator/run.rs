@@ -4,7 +4,9 @@ use serde_json::Value;
 
 use kael_judgment::domain::want::ProviderWant;
 use crate::application::ports::StepEnd;
+use crate::application::delegator::attempt::Try;
 use crate::application::delegator::outcome::{AttemptOutcome, Finished};
+use crate::application::delegator::skips::Skips;
 use crate::domain::brief_signals::BriefSignals;
 use crate::domain::delegation::{DelegateRequest, DelegateResult};
 use crate::domain::worker_part::{Part, TakeOver};
@@ -31,6 +33,12 @@ impl Delegator {
     /// Judge the brief, then run workers until one succeeds or the attempts are used up.
     /// Nothing reaches the main tree here: that is [`Delegator::settle`]'s.
     pub(super) async fn run(&self, req: DelegateRequest) -> Finished {
+        let skips = Skips::default();
+        let finished = self.run_until_done(req, &skips).await;
+        finished.with_skipped(skips.list())
+    }
+
+    async fn run_until_done(&self, req: DelegateRequest, skips: &Skips) -> Finished {
         let repo = self.worktrees.repo();
         let outgoing = worker_prompt(&req.brief, &req.files, req.read_only);
         let screen = self.policy.screen(&repo, &outgoing, &req.brief);
@@ -52,7 +60,7 @@ impl Delegator {
         let mut counted = 0;
         for attempt in 1.. {
             counted += 1;
-            match self.attempt(&req, &signals, &jev, &excluded, attempt, &part).await {
+            match self.attempt(&req, &signals, &jev, &excluded, Try { attempt, part: &part, skips }).await {
                 Ok(finished) => {
                     if let Some(p) = finished.answered_by() {
                         lock(&self.runtime).note_success(p, (self.now)());

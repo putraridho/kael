@@ -18,7 +18,8 @@ use crate::domain::brief_signals::{worker_task, BriefSignals};
 use crate::domain::delegation::{DelegateRequest, DelegateResult, Landing, ReviewReason};
 use crate::domain::grilling::GrillMode;
 use crate::domain::file_patch::{split_patch, truncate_report, FileDiff, FileStat, MAX_SUMMARY_CHARS};
-use crate::domain::worker_prompt::{plan_mode_enforced, worker_prompt_with};
+use crate::domain::leave::Leave;
+use crate::domain::worker_prompt::{in_auto_mode, plan_mode_enforced, worker_prompt_with};
 use crate::domain::worker_part::Part;
 use crate::domain::worker_pilot::{continue_prompt, restart_prompt, tool_denied_recovery_prompt, PilotMessage};
 use crate::domain::worker_step::WorkerStep;
@@ -29,7 +30,11 @@ use super::grill::{Built, Grilled};
 use super::mailbox::MailApprover;
 use super::piloted::{Answers, PilotedApprover, LOOK_EVERY};
 use super::reservation::{create_unless_cancelled, CreateSlot, Reservation};
+use super::skips::Skips;
 use super::{lock, Delegator};
+
+/// What stands for the report of a worker that ended without one ([`ReviewReason::NoReport`]).
+const NO_REPORT: &str = "(none: it ended without an answer after something auto mode left out)";
 
 /// How one worker's run ended.
 pub(super) enum Ran {
@@ -51,6 +56,17 @@ pub(super) struct Run<'a> {
     pub(super) messaging: bool,
     /// How many tools the worker called in its runs before this one.
     pub(super) tools_before: usize,
+    /// The part it carries and where what auto mode skips of it is kept. `None` for a reviewer:
+    /// what it tries is thrown away, so nothing it was refused is missing from the work.
+    pub(super) part: Option<(&'a str, &'a Skips)>,
+}
+
+/// Which attempt at a delegation this is, for which part, and what auto mode skipped so far.
+#[derive(Clone, Copy)]
+pub(super) struct Try<'a> {
+    pub(super) attempt: u32,
+    pub(super) part: &'a Part,
+    pub(super) skips: &'a Skips,
 }
 
 /// What a run came to: how it ended, the tools it called and its last steps.
@@ -85,7 +101,7 @@ impl Delegator {
     /// worktree keeps what it changed); a restart does the same without one, and a stop ends
     /// the run.
     pub(super) async fn run_worker(&self, run: Run<'_>) -> RunEnd {
-        let Run { id, spec, dir, prompt, read_only, effort, messaging, tools_before } = run;
+        let Run { id, spec, dir, prompt, read_only, effort, messaging, tools_before, part } = run;
         let mut backend = (self.backend_factory)(spec.provider);
         if let Some(level) = effort {
             backend.set_effort(level);
@@ -105,11 +121,12 @@ impl Delegator {
             }
         };
         let leave = self.leave_now();
-        let rules = self.policy.approver(dir, read_only, &self.worktrees.repo(), leave.clone());
+        let refused = Skips::default();
+        let rules = self.policy.approver(dir, read_only, &self.worktrees.repo(), leave.clone(), self.on_skip(id, &refused, part));
         let rules: Arc<dyn Approver> = if mail.is_some() { Arc::new(MailApprover { rules }) } else { rules };
         let answers = Answers::default();
         let approver: Arc<dyn Approver> = match &self.pilot {
-            Some(pilot) => Arc::new(PilotedApprover { rules, pilot: pilot.clone(), records: self.records.clone(), id: id.to_string(), answers: answers.clone(), asked: AtomicU64::new(0), grace: self.pilot_grace }),
+            Some(pilot) => Arc::new(PilotedApprover { rules, pilot: pilot.clone(), leave: leave.clone(), records: self.records.clone(), id: id.to_string(), answers: answers.clone(), asked: AtomicU64::new(0), grace: self.pilot_grace }),
             None => rules,
         };
         let steerable = backend.steerable();
@@ -123,7 +140,9 @@ impl Delegator {
         let unsteered: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
         let mut recovered_denial = false;
         let ran = loop {
-            let req = self.policy.request(dir, spec.id, prompt.clone(), read_only, leave());
+            let now = leave();
+            let told = if now == Leave::All { in_auto_mode(&prompt) } else { prompt.clone() };
+            let req = self.policy.request(dir, spec.id, told, read_only, now);
             let (tx, rx) = mpsc::unbounded_channel();
             let steering = steerable.then_some(Steering { rx, prepare: &prepare });
             let mut on_event = |e: &Event| match e {
@@ -213,7 +232,7 @@ impl Delegator {
                 Leg::Ended(Err(err)) if err.kind == kael_backend::ErrorKind::ToolDenied && !recovered_denial => {
                     recovered_denial = true;
                     step(WorkerStep::Note("a tool call was denied and the CLI stopped without answering; asking it to finish without that call".into()));
-                    let recap = tool_denied_recovery_prompt(&brief_prompt, &lock(&history));
+                    let recap = tool_denied_recovery_prompt(&brief_prompt, &lock(&history), &refused.list());
                     prompt = self.policy.outgoing(&recap, spec.provider, spec.id, (self.now)());
                 }
                 Leg::Ended(result) => break Ran::Turn(Box::new(result)),
@@ -297,16 +316,15 @@ impl Delegator {
         signals: &BriefSignals,
         jev: &Value,
         excluded: &HashSet<(ProviderId, String)>,
-        attempt: u32,
-        part: &Part,
+        this: Try<'_>,
     ) -> Result<Finished, AttemptOutcome> {
         let id = self.next_id();
         let spec = self
-            .reserve(signals, excluded, req.brief.len(), &id, attempt - 1, part)
+            .reserve(signals, excluded, req.brief.len(), &id, this.attempt - 1, this.part)
             .map_err(|e| AttemptOutcome::Stop(e.to_string()))?;
         self.step_given(req.step.as_deref(), &id).await;
         let reservation = Reservation::new(self, &id);
-        let out = self.run_attempt(req, signals, jev, excluded, spec, id, &reservation, (attempt, part)).await;
+        let out = self.run_attempt(req, signals, jev, excluded, spec, id, &reservation, this).await;
         reservation.disarm();
         out
     }
@@ -321,7 +339,7 @@ impl Delegator {
         spec: &'static ModelSpec,
         id: String,
         reservation: &Reservation<'_>,
-        (attempt, part): (u32, &Part),
+        Try { attempt, part, skips }: Try<'_>,
     ) -> Result<Finished, AttemptOutcome> {
         let in_place = req.read_only && plan_mode_enforced(spec.provider);
         let (path, dependency_note) = if in_place {
@@ -349,7 +367,7 @@ impl Delegator {
         let base = worker_prompt_with(&req.brief, &req.files, req.read_only, messaging);
         let base = dependency_note.map_or(base.clone(), |note| format!("{note}\n\n{base}"));
         let prompt = self.policy.outgoing(&base, spec.provider, spec.id, (self.now)());
-        let RunEnd { ran, tools, steps } = self.run_worker(Run { id: &id, spec, dir: &path, prompt, read_only: req.read_only, effort: req.effort, messaging, tools_before: 0 }).await;
+        let RunEnd { ran, tools, steps } = self.run_worker(Run { id: &id, spec, dir: &path, prompt, read_only: req.read_only, effort: req.effort, messaging, tools_before: 0, part: Some((&part.title, skips)) }).await;
         let finish_pilot = || {
             if let Some(pilot) = &self.pilot {
                 pilot.finish(&id);
@@ -378,6 +396,21 @@ impl Delegator {
         let log = |result: &Result<TurnOutcome, TurnError>, files: &[String], landing: Option<&'static str>| {
             self.log_attempt(&AttemptLog { spec, id: &id, part: &part.title, task, attempt, read_only: req.read_only, jev, result, wall_ms, started_ms, files, tools: &tools, landing, in_place, conversation: self.conversation.as_deref() })
         };
+        let cut_short = matches!(&result, Err(err) if err.kind == kael_backend::ErrorKind::ToolDenied) && !req.read_only && (self.in_auto() || !skips.is_empty());
+        if cut_short {
+            let path = path.clone();
+            let patch = self.blocking(move |w| w.diff(&path)).await.unwrap_or_default();
+            let stats: Vec<FileStat> = split_patch(&patch).iter().map(FileDiff::stat).collect();
+            if !stats.is_empty() {
+                let files: Vec<String> = stats.iter().map(|s| s.path.clone()).collect();
+                let verdict = Verdict::Review(ReviewReason::NoReport);
+                self.update(&id, |w| w.running = false).await;
+                finish_pilot();
+                log(&result, &files, Some(verdict.tag()));
+                let result = DelegateResult { worker_id: id, provider: Some(spec.provider), model: Some(spec.id.to_string()), summary: NO_REPORT.into(), stats, ok: true, error: None, ..DelegateResult::failed(String::new(), vec![]) };
+                return Ok(Finished::Pending(Box::new(Pending { result, patch, verdict })));
+            }
+        }
         let out = match result {
             Err(err) => {
                 finish_pilot();
@@ -407,6 +440,7 @@ impl Delegator {
             retries: vec![],
             took_over: None,
             grilled: None,
+            skipped: vec![],
             landing,
         };
         if in_place {
@@ -439,7 +473,7 @@ impl Delegator {
             log(&Ok(out), &files, Some(landing.tag()));
             return Ok(Finished::done(done(landing, vec![])));
         }
-        let mut built = Built { id: id.clone(), spec, path: path.clone(), part: part.title.clone(), prompt: base, messaging, steps, tools: tools.clone(), summary: summary.clone(), patch: diff };
+        let mut built = Built { id: id.clone(), spec, path: path.clone(), part: part.title.clone(), prompt: base, messaging, steps, tools: tools.clone(), summary: summary.clone(), patch: diff, skips: skips.clone() };
         let ended = match req.grill {
             GrillMode::Off => match self.verify(&id, &path, req.review, tools.len(), reservation.slot()).await {
                 Verified::Verdict(verdict) => Grilled::Verdict { verdict, report: None },

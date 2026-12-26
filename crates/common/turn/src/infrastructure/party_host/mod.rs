@@ -8,11 +8,14 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
+use kael_approval::domain::auto_skip::skipped_line;
 use kael_approval::domain::mode::Mode;
-use kael_orchestration::application::ports::{BoxFut, GrillDesk};
+use kael_orchestration::application::ports::{BoxFut, GrillDesk, Records as _};
 use kael_orchestration::domain::grilling::{GrillMode, StuckAnswer};
 use kael_orchestration::domain::open_tasks::{OpenTasks, COLLECT_BY_HAND, COLLECT_PROMPT, CUT_OFF};
+use kael_orchestration::domain::leave::Leave;
 use kael_orchestration::infrastructure::grill_desk_file::DeskFiles;
+use kael_orchestration::infrastructure::worker_file::Store;
 use kael_orchestration::infrastructure::worker_tasks_file::{self, Taken};
 use kael_orchestration::interface::mcp::daemon::{PartyDoor, PartyHello, PartyRead, PartyWrite};
 use kael_routing::domain::decide::Pin;
@@ -289,17 +292,25 @@ fn question_of(key: &str) -> &str {
     key.split_once('-').map_or(key, |(q, _)| q)
 }
 
+/// Puts what a task's workers wait for on its page. In auto mode nobody is asked, so an open question
+/// is taken back and the workers go on without an answer.
 async fn watch_grill_desk(task: Weak<PartyTask>, state_dir: PathBuf) {
     let desk = Arc::new(DeskFiles::new(&state_dir));
+    let records = Store { dir: state_dir.join("workers") };
     let mut ask_keys: HashMap<String, String> = HashMap::new();
     let mut stuck_ids: HashMap<String, (String, u32, Arc<AtomicBool>)> = HashMap::new();
     loop {
         let Some(task) = task.upgrade() else { return };
         let resolved = lock(&task.meta).group == "resolved";
+        let auto = records.leave(&task.key) == Leave::All;
         for news in desk.take_news(&task.key) {
             task.feed.push(PartyEvent::Note { text: news });
         }
-        let raw_asks: HashSet<String> = desk.unanswered(&task.key).into_iter().map(|(_, key)| key).collect();
+        for skipped in desk.take_skipped(&task.key) {
+            let worker = skipped.worker.as_deref().map_or(String::new(), |title| format!("{title}: "));
+            task.feed.push(PartyEvent::Note { text: format!("{worker}{}", skipped_line(&skipped)) });
+        }
+        let raw_asks: HashSet<String> = desk.unanswered(&task.key).into_iter().filter(|_| !auto).map(|(_, key)| key).collect();
         let current_groups: HashSet<String> = raw_asks.iter().map(|k| question_of(k).to_string()).collect();
         ask_keys.retain(|group, qid| {
             if current_groups.contains(group) {
@@ -336,7 +347,7 @@ async fn watch_grill_desk(task: Weak<PartyTask>, state_dir: PathBuf) {
                 });
             }
         }
-        let waiting = desk.waiting(&task.key);
+        let waiting = if auto { Vec::new() } else { desk.waiting(&task.key) };
         let current_stuck: HashMap<&str, u32> = waiting.iter().map(|s| (s.worker_id.as_str(), s.rounds)).collect();
         stuck_ids.retain(|worker_id, (qid, rounds, done)| {
             if !task.questions.is_open(qid) && done.load(Ordering::SeqCst) {
@@ -384,7 +395,7 @@ async fn watch_grill_desk(task: Weak<PartyTask>, state_dir: PathBuf) {
                 });
             }
         }
-        if !ask_keys.is_empty() || !stuck_ids.is_empty() || task.working.load(Ordering::SeqCst) > 0 {
+        if !auto && (!ask_keys.is_empty() || !stuck_ids.is_empty() || task.working.load(Ordering::SeqCst) > 0) {
             let mut keys: Vec<&str> = raw_asks.iter().map(String::as_str).collect();
             keys.sort_unstable();
             desk.attend(&task.key, &keys);
@@ -2238,6 +2249,46 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         panic!("re-opened stuck grilling answer was not written back to DeskFiles");
+    }
+
+    #[tokio::test]
+    async fn auto_mode_takes_the_workers_questions_back_and_says_what_it_skipped() {
+        use kael_approval::domain::auto_skip::{Skipped, Why};
+        let state = kael_testkit::temp_folder::Dir::new();
+        let clock = Arc::new(AtomicU64::new(1_000));
+        let host = PartyHost::with_state(made_runner(Duration::ZERO, Arc::new(AtomicUsize::new(0))), Arc::new(move || clock.fetch_add(1, Ordering::SeqCst)), Some(state.path().to_path_buf()));
+        let port = serve_host(host.clone()).await;
+        let mut a = Terminal::open(port).await;
+        a.send(&PartyCommand::Send { id: "c1".into(), text: "hi".into() }).await;
+        let key = a.wait_joined().await;
+        a.until_turn_ended(1).await;
+
+        let desk = DeskFiles::new(state.path());
+        desk.ask(&key, "w1", "g1");
+        a.until_question("q1").await;
+        let mode = kael_orchestration::domain::leave::mode_file(state.path(), &key);
+        std::fs::create_dir_all(mode.parent().unwrap()).unwrap();
+        std::fs::write(&mode, "auto").unwrap();
+        loop {
+            if matches!(a.next().await, PartyLine::Event(Numbered { event: PartyEvent::QuestionWithdrawn { id }, .. }) if id == "q1") {
+                break;
+            }
+        }
+        assert_eq!(desk.decision(&key, "g1"), None, "nobody answered for the person");
+        let mut skipped = Skipped::request("Bash", "npm publish").by_worker("Release");
+        (skipped.why, skipped.what) = (Why::CannotUndo, "publishes a package".into());
+        desk.ask(&key, "w2", "g2");
+        desk.skipped(&key, &skipped);
+        loop {
+            match a.next().await {
+                PartyLine::Event(Numbered { event: PartyEvent::Note { text }, .. }) => {
+                    assert!(text.starts_with("Release: ") && text.contains("npm publish") && text.contains("it publishes a package"), "{text}");
+                    break;
+                }
+                PartyLine::Event(Numbered { event: PartyEvent::Question { .. }, .. }) => panic!("asked in auto mode"),
+                _ => {}
+            }
+        }
     }
 
     #[tokio::test]

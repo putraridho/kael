@@ -9,12 +9,14 @@
 //!   after a `-` says more about the question, and is no part of the name.
 //! - `<worker>.stuck` and `<worker>.answer`: work that ran out of rounds, and what to do with it.
 //! - `<time>-<n>.news`: what one grilling came to, removed once read.
+//! - `<time>-<n>.skipped`: a worker's call that auto mode skipped, removed once read.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use kael_backend::auto_skip::{Skipped, Why};
 use serde_json::{json, Value};
 
 use crate::application::ports::GrillDesk;
@@ -71,6 +73,24 @@ impl DeskFiles {
         }
     }
 
+    /// Keep `text` under a name of its own, so that what is kept with `ext` sorts by age.
+    fn append(&self, conversation: &str, ext: &str, text: &str) {
+        static NTH: AtomicU64 = AtomicU64::new(0);
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let name = format!("{nanos:024}-{}-{:06}", std::process::id(), NTH.fetch_add(1, Ordering::SeqCst));
+        self.write(conversation, &name, ext, text);
+    }
+
+    /// What was kept with `ext`, oldest first, taken.
+    fn drain(&self, conversation: &str, ext: &str) -> Vec<String> {
+        let take = |path: &PathBuf| {
+            let text = fs::read_to_string(path).ok()?;
+            fs::remove_file(path).ok()?;
+            Some(text)
+        };
+        self.list(conversation, ext).iter().filter_map(take).collect()
+    }
+
     /// The files of `conversation` with the extension `ext`, by name.
     fn list(&self, conversation: &str, ext: &str) -> Vec<PathBuf> {
         let entries = fs::read_dir(self.dir(conversation)).into_iter().flatten().flatten();
@@ -89,6 +109,32 @@ fn decode(text: &str) -> Option<Stuck> {
     let word = |key: &str| v.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
     let wrong = v.get("wrong")?.as_array()?.iter().filter_map(Value::as_str).map(String::from).collect();
     Some(Stuck { worker_id: v.get("worker")?.as_str()?.to_string(), builder: word("builder"), part: word("part"), reviewer: word("reviewer"), rounds: v.get("rounds").and_then(Value::as_u64).unwrap_or(0) as u32, wrong })
+}
+
+const WHYS: [(Why, &str); 5] =
+    [(Why::Secret, "secret"), (Why::RunsLater, "runs_later"), (Why::CannotUndo, "cannot_undo"), (Why::NeedsPerson, "needs_person"), (Why::LeavesCopy, "leaves_copy")];
+
+fn encode_skipped(s: &Skipped) -> String {
+    let why = WHYS.iter().find(|(why, _)| *why == s.why).map_or("", |(_, word)| word);
+    json!({ "tool": s.tool, "summary": s.summary, "why": why, "what": s.what, "worker": s.worker }).to_string()
+}
+
+/// The call itself is not kept: a worker's cannot be run from the list ([`Skipped::can_run`]).
+fn decode_skipped(text: &str) -> Option<Skipped> {
+    let v: Value = serde_json::from_str(text).ok()?;
+    let word = |key: &str| v.get(key).and_then(Value::as_str);
+    let mut skipped = Skipped::request(word("tool")?, word("summary")?);
+    skipped.why = WHYS.iter().find(|(_, name)| Some(*name) == word("why"))?.0;
+    skipped.what = word("what")?.to_string();
+    skipped.worker = word("worker").map(String::from);
+    Some(skipped)
+}
+
+/// The workers' calls that auto mode skipped in `conversation` since the last call, oldest first,
+/// for the list the person sees.
+#[must_use]
+pub fn take_skipped(state_dir: &Path, conversation: &str) -> Vec<Skipped> {
+    DeskFiles::new(state_dir).take_skipped(conversation)
 }
 
 /// The name an answer is kept under: one question may be put with different details.
@@ -161,19 +207,19 @@ impl GrillDesk for DeskFiles {
     }
 
     fn tell(&self, conversation: &str, news: &str) {
-        static NTH: AtomicU64 = AtomicU64::new(0);
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let name = format!("{nanos:024}-{}-{:06}", std::process::id(), NTH.fetch_add(1, Ordering::SeqCst));
-        self.write(conversation, &name, "news", news);
+        self.append(conversation, "news", news);
     }
 
     fn take_news(&self, conversation: &str) -> Vec<String> {
-        let take = |path: &PathBuf| {
-            let text = fs::read_to_string(path).ok()?;
-            fs::remove_file(path).ok()?;
-            Some(text)
-        };
-        self.list(conversation, "news").iter().filter_map(take).collect()
+        self.drain(conversation, "news")
+    }
+
+    fn skipped(&self, conversation: &str, skipped: &Skipped) {
+        self.append(conversation, "skipped", &encode_skipped(skipped));
+    }
+
+    fn take_skipped(&self, conversation: &str) -> Vec<Skipped> {
+        self.drain(conversation, "skipped").iter().filter_map(|text| decode_skipped(text)).collect()
     }
 }
 
@@ -222,6 +268,25 @@ mod tests {
         desk.answer("a", "w1_2_3-1", StuckAnswer::Drop);
         desk.put("a", &stuck("w1_2_3-1"));
         assert_eq!(desk.take_answer("a", "w1_2_3-1"), None, "an old answer is not one to the new question");
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn a_workers_skipped_call_reads_back_as_it_was_and_once() {
+        let state = unique_scratch_dir("desk", "skipped");
+        let desk = DeskFiles::new(&state);
+        let skipped: Vec<Skipped> = WHYS
+            .iter()
+            .map(|(why, word)| {
+                let mut s = Skipped::request("Bash", &format!("echo \"{word}\"")).by_worker("Release");
+                (s.why, s.what) = (*why, "publishes a package".into());
+                s
+            })
+            .collect();
+        skipped.iter().for_each(|s| desk.skipped("a", s));
+        assert!(take_skipped(&state, "b").is_empty() && desk.take_news("a").is_empty());
+        assert_eq!(take_skipped(&state, "a"), skipped);
+        assert!(take_skipped(&state, "a").is_empty());
         let _ = fs::remove_dir_all(&state);
     }
 

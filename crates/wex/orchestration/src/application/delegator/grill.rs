@@ -28,8 +28,9 @@ use crate::domain::delegation::{DelegateRequest, ReviewReason};
 use crate::domain::file_patch::{split_patch, truncate_report, FileDiff, MAX_SUMMARY_CHARS};
 use crate::domain::grilling::{
     fix_prompt, merge_reviews, person_prompt, plan_review_panel, read_review, review_prompt, review_prompt_with_slice, sent_back, unread, GrillEnd, GrillMode, GrillReport, Review, Stuck,
-    StuckAnswer, Work, MAX_ROUNDS, NOBODY, UNANSWERED,
+    StuckAnswer, Work, MAX_ROUNDS, NOBODY, UNANSWERED, UNASKED,
 };
+use crate::domain::leave::Leave;
 use crate::domain::worker::short_name;
 use crate::domain::worker_mailbox::{framed, inbox_text, Envelope};
 use crate::domain::worker_part::Part;
@@ -40,6 +41,7 @@ use super::attempt::{commands_ended, Leg, Ran, Run, RunEnd, Verified};
 use super::outcome::Verdict;
 use super::piloted::{Answers, LOOK_EVERY};
 use super::reservation::{create_unless_cancelled, CreateSlot, Reservation};
+use super::skips::Skips;
 use super::{lock, Delegator};
 
 /// One run inside a grilling, for the log.
@@ -70,6 +72,8 @@ pub(super) struct Built {
     /// Its latest report, cut for the planner.
     pub(super) summary: String,
     pub(super) patch: String,
+    /// What auto mode skipped of its calls, and of those of the attempts before it.
+    pub(super) skips: Skips,
 }
 
 impl Built {
@@ -306,6 +310,7 @@ impl Delegator {
                     Wanted::Yes => decided = true,
                     Wanted::No if lock(said).is_empty() => return Grilled::Verdict { verdict: self.as_asked(tested, req), report: None },
                     Wanted::No => {}
+                    Wanted::NobodySaid if self.in_auto() => return Grilled::Verdict { report: Some(tally.report(GrillEnd::Unasked)), verdict: Verdict::Review(ReviewReason::Grill(UNASKED.into())) },
                     Wanted::NobodySaid => return Grilled::Verdict { report: Some(tally.report(GrillEnd::Unanswered)), verdict: Verdict::Review(ReviewReason::Grill(UNANSWERED.into())) },
                     Wanted::Stopped => return Grilled::Stopped,
                 }
@@ -431,7 +436,7 @@ impl Delegator {
     }
 
     /// The desk and the conversation it is asked about; `None` when nobody can be asked.
-    fn front(&self) -> Option<(Arc<dyn GrillDesk>, String)> {
+    pub(super) fn front(&self) -> Option<(Arc<dyn GrillDesk>, String)> {
         Some((self.desk.clone()?, self.conversation.clone()?))
     }
 
@@ -459,7 +464,7 @@ impl Delegator {
     }
 
     /// Whether the person wants the work grilled, once they say; the wait ends when they are no
-    /// longer being asked for [`super::piloted::UNWATCHED_GRACE`].
+    /// longer being asked for [`super::piloted::UNWATCHED_GRACE`], and at once in auto mode.
     async fn wanted(&self, req: &DelegateRequest, built: &Built, said: &Mutex<Vec<String>>) -> Wanted {
         let GrillMode::Ask(key) = &req.grill else { return Wanted::Yes };
         let Some((desk, conversation)) = self.front() else { return Wanted::NobodySaid };
@@ -476,9 +481,10 @@ impl Delegator {
     }
 
     /// Put work that ran out of rounds to the person, and what they do with it. `None` when they
-    /// stop the builder; the planner gets it when nobody is there.
+    /// stop the builder; the planner gets it when nobody is there, and in auto mode, where nobody
+    /// is asked.
     async fn ask_about_stuck(&self, built: &Built, tally: &Tally, said: &Mutex<Vec<String>>) -> Option<StuckAnswer> {
-        let Some((desk, conversation)) = self.front() else { return Some(StuckAnswer::AskPlanner) };
+        let Some((desk, conversation)) = self.front().filter(|_| !self.in_auto()) else { return Some(StuckAnswer::AskPlanner) };
         let stuck = Stuck { worker_id: built.id.clone(), builder: built.name(), part: built.part.clone(), reviewer: tally.reviewer.clone(), rounds: tally.rounds, wrong: tally.wrong.clone() };
         let _waiting = Waiting { desk: desk.clone(), conversation: conversation.clone(), worker: built.id.clone() };
         desk.put(&conversation, &stuck);
@@ -492,8 +498,8 @@ impl Delegator {
     }
 
     /// Look with `look` (an answer, and whether somebody is there to give one) until there is an
-    /// answer, or nobody was there for the grace period (`Some(None)`). `None` when the person
-    /// stops the builder.
+    /// answer, or nobody was there for the grace period (`Some(None)`), which in auto mode is so at
+    /// once, also when the person picks it meanwhile. `None` when the person stops the builder.
     async fn ask_until<A, L>(&self, built: &Built, said: &Mutex<Vec<String>>, waiting: &str, look: impl Fn() -> L) -> Option<Option<A>>
     where
         A: Send + 'static,
@@ -503,8 +509,9 @@ impl Delegator {
             let mut held = None;
             let mut alone_since: Option<Instant> = None;
             loop {
-                let (answer, there) = Self::off_thread(look()).await.unwrap_or((None, false));
-                if answer.is_some() {
+                let (look, leave) = (look(), self.leave_now());
+                let ((answer, there), auto) = Self::off_thread(move || (look(), leave() == Leave::All)).await.unwrap_or(((None, false), false));
+                if answer.is_some() || auto {
                     return answer;
                 }
                 if held.is_none() {
@@ -563,7 +570,7 @@ impl Delegator {
         let started_ms = (self.now)();
         let prompt = self.policy.outgoing(&prompt, built.spec.provider, built.spec.id, started_ms);
         let end = self
-            .run_worker(Run { id: &built.id, spec: built.spec, dir: &built.path, prompt, read_only: false, effort: req.effort, messaging: built.messaging, tools_before: built.tools.len() })
+            .run_worker(Run { id: &built.id, spec: built.spec, dir: &built.path, prompt, read_only: false, effort: req.effort, messaging: built.messaging, tools_before: built.tools.len(), part: Some((&built.part, &built.skips)) })
             .await;
         let RunEnd { ran, tools, steps } = end;
         let Ran::Turn(result) = ran else { return Fixed::Stopped };
@@ -939,7 +946,7 @@ impl Delegator {
         let started = Instant::now();
         let started_ms = (self.now)();
         let prompt = self.policy.outgoing(&prompt, reviewer.spec.provider, reviewer.spec.id, started_ms);
-        let run = Run { id: &reviewer.id, spec: reviewer.spec, dir: &copy.path, prompt, read_only: false, effort: req.effort, messaging, tools_before: reviewer.tools };
+        let run = Run { id: &reviewer.id, spec: reviewer.spec, dir: &copy.path, prompt, read_only: false, effort: req.effort, messaging, tools_before: reviewer.tools, part: None };
         let RunEnd { ran, tools, .. } = self.run_worker(run).await;
         reviewer.tools += tools.len();
         lock(&reviewer.seat.slot()).path = None;

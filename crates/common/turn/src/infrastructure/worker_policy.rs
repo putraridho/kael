@@ -8,6 +8,8 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use kael_approval::application::extension_hooks::trust::project_settings_trusted;
+use kael_approval::domain::auto_guard;
+use kael_approval::domain::auto_skip::{Refusal, Skipped, Why};
 use kael_approval::domain::grantable::{
     expand_braces_checked, json_strings, nested_shell_scripts, normalize_path, scan_shell_segments, skip_command_wrappers, strip_home_prefix,
     touches_protected_path, Disk, PathFacts, Places, ShellToken,
@@ -20,8 +22,9 @@ use kael_approval::domain::read_command::{reads_with_facts, Reads};
 use kael_approval::domain::worker_command::worker_may_run;
 use kael_approval::infrastructure::claude_settings_file;
 use kael_approval::infrastructure::path_facts::SystemPathFacts;
-use kael_backend::{Approver, Decision, PermissionRequest, ProviderId, TurnRequest, NO_ONE_TO_ASK};
-use kael_orchestration::application::ports::{LeaveNow, Screen, WorkerPolicy};
+use kael_approval::domain::question::{Answer, QuestionRequest};
+use kael_backend::{Approver, Decision, ElicitationAnswer, ElicitationRequest, NobodyToAnswer, PermissionRequest, ProviderId, Questioner, TurnRequest, NO_ONE_TO_ASK};
+use kael_orchestration::application::ports::{LeaveNow, OnSkip, Screen, WorkerPolicy};
 use kael_orchestration::domain::leave::Leave;
 use crate::application::guards::Guards;
 use crate::domain::privacy::outgoing;
@@ -70,12 +73,12 @@ impl WorkerPolicy for GuardedWorkers {
         TurnRequest { dir: dir.to_path_buf(), model: model.to_string(), prompt, images: vec![], session_id: None, mode, trust_project_settings: project_settings_trusted(dir), extra_dirs: vec![] }
     }
 
-    fn approver(&self, dir: &Path, read_only: bool, repo: &Path, leave: LeaveNow) -> Arc<dyn Approver> {
+    fn approver(&self, dir: &Path, read_only: bool, repo: &Path, leave: LeaveNow, on_skip: OnSkip) -> Arc<dyn Approver> {
         let allowed_tools = permission_rule::split_rules(&kael_shared::infrastructure::env_file::lookup("CODE_ALLOWED_TOOLS").unwrap_or_default());
         let home = std::env::var("HOME").ok();
         let setting = claude_settings_file::plans_directory(&kael_shared::infrastructure::system_host::SystemHost, dir, home.as_deref().map(Path::new));
         let plans = plan_mode::plans_folder(setting.as_deref(), dir, kael_shared::infrastructure::env_file::lookup("CLAUDE_CONFIG_DIR"), home.clone());
-        Arc::new(WorkerApprover { home: home.map(PathBuf::from), allowed_tools, read_only, dir: dir.to_path_buf(), plans, repo: repo.to_path_buf(), leave })
+        Arc::new(WorkerApprover { home: home.map(PathBuf::from), allowed_tools, read_only, dir: dir.to_path_buf(), plans, repo: repo.to_path_buf(), leave, on_skip })
     }
 }
 
@@ -85,11 +88,14 @@ impl WorkerPolicy for GuardedWorkers {
 /// what `CODE_ALLOWED_TOOLS` allows, as Claude Code workers are told with `--allowedTools`
 /// (not in plan mode, as in the planner's own turns); for an editing worker a shell command
 /// [`worker_may_run`] judges safe in its own folder, for a read-only one what plan mode lets through; for an editing worker an `Edit` of a file inside its
-/// folder (Grok has no accept-edits mode, so it asks about every edit); and in auto mode, for an
-/// editing worker, everything that stays in its worktree. A read-only worker also
+/// folder (Grok has no accept-edits mode, so it asks about every edit). A read-only worker also
 /// writes the plan Claude Code keeps for itself, and is told that nothing may be changed when it
 /// tries to. Everything else is denied as having nobody to ask, so the failure still names
 /// `CODE_ALLOWED_TOOLS`.
+///
+/// In auto mode an editing worker may make every call that stays in its worktree, but for what
+/// [`auto_guard`] refuses there as in any turn; each refusal says what to do in its place and is
+/// passed to `on_skip`.
 pub struct WorkerApprover {
     pub allowed_tools: Vec<String>,
     pub read_only: bool,
@@ -102,6 +108,8 @@ pub struct WorkerApprover {
     pub home: Option<PathBuf>,
     /// How far it may go now.
     pub leave: LeaveNow,
+    /// Hears of each call that auto mode skipped.
+    pub on_skip: OnSkip,
 }
 
 fn temp_roots() -> Vec<PathBuf> {
@@ -163,6 +171,15 @@ fn segment_invokes_git_depth(segment: &[ShellToken], depth: usize) -> bool {
     nested_shell_scripts(segment).iter().any(|sub| command_invokes_git(sub, depth + 1))
 }
 
+/// Whether `command` runs git for more than looking.
+fn changes_git(command: &str, base_dir: &Path) -> bool {
+    command_invokes_git(command, 0) && reads_with_facts(command, base_dir, &SystemPathFacts) == Reads::Not
+}
+
+fn leaves_through_git() -> Refusal {
+    Refusal::new(Why::LeavesCopy, "runs a git command that changes the repository").instead("Leave the changes uncommitted: Kael collects them from your folder.")
+}
+
 fn shell_word_candidates(word: &str) -> Vec<&str> {
     let mut out = vec![word];
     if let Some((_, rhs)) = word.split_once('=') {
@@ -214,32 +231,20 @@ impl WorkerApprover {
     }
 
     pub fn decision(&self, req: &PermissionRequest) -> Decision {
+        if !self.read_only && (self.leave)() == Leave::All {
+            return match self.refused_in_auto(req) {
+                None => Decision::Allow,
+                Some(refusal) => {
+                    (self.on_skip)(Skipped::of(req, &refusal));
+                    Decision::Deny { reason: refusal.told() }
+                }
+            };
+        }
         let protected = touches_protected_path(&req.tool, &req.input, req.blocked_path.as_deref(), &self.places());
+        if !self.read_only && !protected && (self.by_setting(req) || self.safe_here(req) || self.edits_here(req)) {
+            return Decision::Allow;
+        }
         let command = req.input.str_field("command");
-        let by_setting = !self.read_only && !protected && permission_rule::allowed_by(&self.allowed_tools, &req.tool, command);
-        let safe_here = !self.read_only && !protected && req.tool == "Bash" && req.blocked_path.is_none() && command.is_some_and(worker_may_run);
-        let edit_folder = ["folder", "cwd", "Cwd", "workdir"].into_iter().find_map(|k| req.input.str_field(k));
-        let edit_here = !self.read_only
-            && !protected
-            && req.blocked_path.is_none()
-            && req.tool == "Edit"
-            && edit_folder.is_none_or(|d| self.is_worktree_or_inside(d))
-            && req.input.str_field("file_path").is_some_and(|f| {
-                if f.trim().trim_matches(['\'', '"']).starts_with(['~', '$']) {
-                    return self.inside(f);
-                }
-                let p = Path::new(f);
-                if p.is_absolute() {
-                    return self.inside(f);
-                }
-                match edit_folder {
-                    Some(d) => self.expand_path_input(d).is_some_and(|base| {
-                        let full = if base.is_absolute() { base } else { self.dir.join(base) };
-                        self.inside(&full.join(p).to_string_lossy())
-                    }),
-                    None => self.inside(f),
-                }
-            });
         let in_plan = self.read_only.then(|| plan_mode::in_plan_with_facts(&req.tool, command, req.input.str_field("file_path"), &self.dir, self.plans.as_deref(), &SystemPathFacts));
         let reads_here = in_plan == Some(InPlan::Allow)
             && !protected
@@ -249,8 +254,7 @@ impl WorkerApprover {
                     || (req.tool != "Bash"
                         && plan_mode::in_plan_with_facts("Edit", None, Some(p), &self.dir, self.plans.as_deref(), &SystemPathFacts) == InPlan::Allow)
             });
-        let in_auto = !self.read_only && !protected && (self.leave)() == Leave::All && self.stays_in_the_worktree(req);
-        if by_setting || safe_here || edit_here || reads_here || in_auto {
+        if reads_here {
             Decision::Allow
         } else if in_plan == Some(InPlan::Refuse) || (self.read_only && req.tool == plan_mode::SHOWS_THE_PLAN) {
             Decision::Deny { reason: plan_mode::REFUSED_WORKER.to_string() }
@@ -259,12 +263,70 @@ impl WorkerApprover {
         }
     }
 
-    /// Whether a call can be allowed in auto mode, where a worker's commands are not asked about.
-    /// It may look anywhere and write in its worktree and the temp folder. Refused: what names
+    /// Whether `CODE_ALLOWED_TOOLS` allows it.
+    fn by_setting(&self, req: &PermissionRequest) -> bool {
+        permission_rule::allowed_by(&self.allowed_tools, &req.tool, req.input.str_field("command"))
+    }
+
+    /// Whether it is a command [`worker_may_run`] judges safe in its own folder.
+    fn safe_here(&self, req: &PermissionRequest) -> bool {
+        req.tool == "Bash" && req.blocked_path.is_none() && req.input.str_field("command").is_some_and(worker_may_run)
+    }
+
+    /// Whether it edits a file inside the worker's folder.
+    fn edits_here(&self, req: &PermissionRequest) -> bool {
+        let folder = ["folder", "cwd", "Cwd", "workdir"].into_iter().find_map(|k| req.input.str_field(k));
+        req.blocked_path.is_none()
+            && req.tool == "Edit"
+            && folder.is_none_or(|d| self.is_worktree_or_inside(d))
+            && req.input.str_field("file_path").is_some_and(|f| {
+                if f.trim().trim_matches(['\'', '"']).starts_with(['~', '$']) {
+                    return self.inside(f);
+                }
+                let p = Path::new(f);
+                if p.is_absolute() {
+                    return self.inside(f);
+                }
+                match folder {
+                    Some(d) => self.expand_path_input(d).is_some_and(|base| {
+                        let full = if base.is_absolute() { base } else { self.dir.join(base) };
+                        self.inside(&full.join(p).to_string_lossy())
+                    }),
+                    None => self.inside(f),
+                }
+            })
+    }
+
+    /// Why an editing worker may not make this call in auto mode; `None`: it runs. What auto mode
+    /// refuses everywhere comes first, as far as the person's own setting cannot allow it, then
+    /// what keeps a worker in its copy, whose advice helps it more than that a push is final.
+    fn refused_in_auto(&self, req: &PermissionRequest) -> Option<Refusal> {
+        let guarded = auto_guard::refuses(&req.tool, &req.input, req.blocked_path.as_deref(), &self.places());
+        if guarded.as_ref().is_some_and(|refusal| refusal.why != Why::CannotUndo) {
+            return guarded;
+        }
+        if self.by_setting(req) {
+            return None;
+        }
+        let leaves = if self.safe_here(req) || self.edits_here(req) { None } else { self.leaves_its_copy(req) };
+        leaves.or(guarded)
+    }
+
+    fn reaches_outside(&self) -> Refusal {
+        Refusal::new(Why::LeavesCopy, "reaches outside the worker's own copy of the project").instead(format!("Work in {}, with relative paths.", self.dir.display()))
+    }
+
+    fn cannot_tell(&self) -> Refusal {
+        Refusal::new(Why::LeavesCopy, "is a kind of call Kael cannot check, so it could reach outside the worker's own copy of the project")
+            .instead(format!("Use a shell command or an edit inside {}.", self.dir.display()))
+    }
+
+    /// Why a call would leave the worker's own copy of the project; `None` when it stays.
+    /// A worker may look anywhere and write in its worktree and the temp folder. Refused: what names
     /// the person's folder (its brief may, and two would write there at once), a git command
     /// that changes the repository, since a commit takes the work out of the diff that Kael
     /// merges, and a call whose shape is not known.
-    fn stays_in_the_worktree(&self, req: &PermissionRequest) -> bool {
+    fn leaves_its_copy(&self, req: &PermissionRequest) -> Option<Refusal> {
         let field = |names: &[&str]| names.iter().find_map(|name| req.input.str_field(name));
         let (command, folder) = (field(&["command", "CommandLine"]), field(&["folder", "cwd", "Cwd", "workdir"]));
         let file = field(&["file_path", "notebook_path", "TargetFile"]);
@@ -291,30 +353,26 @@ impl WorkerApprover {
                 })
             });
             if !blocked_ok || !folder_ok || !fields_ok {
-                return false;
+                return Some(self.reaches_outside());
             }
-            if let Some(command) = command {
-                let git = command_invokes_git(command, 0);
-                let only_reads = reads_with_facts(command, &base_dir, &SystemPathFacts) != Reads::Not;
-                return !git || only_reads;
-            }
-            return true;
+            return command.filter(|command| changes_git(command, &base_dir)).map(|_| leaves_through_git());
         }
         if let Some(command) = command {
-            let git = command_invokes_git(command, 0);
             let only_reads = reads_with_facts(command, &base_dir, &SystemPathFacts) != Reads::Not;
             let blocked = req.blocked_path.as_deref().filter(|_| !only_reads);
-            return !self.names_the_persons_folder_in(command, &base_dir, 0)
+            let stays = !self.names_the_persons_folder_in(command, &base_dir, 0)
                 && !self.climbs_out_of_worktree_in(command, &base_dir, 0)
                 && !self.names_sibling_worktree_in(command, &base_dir, 0)
-                && folder.into_iter().chain(blocked).all(|place| self.may_write(place))
-                && (!git || only_reads);
+                && folder.into_iter().chain(blocked).all(|place| self.may_write(place));
+            return if !stays { Some(self.reaches_outside()) } else { changes_git(command, &base_dir).then(leaves_through_git) };
         }
-        match req.tool.as_str() {
+        let stays = match req.tool.as_str() {
             "codex_apply_patch" => {
                 let files = req.input.get("paths").map(|paths| paths.items()).unwrap_or_default();
-                !files.is_empty()
-                    && req.blocked_path.as_deref().is_none_or(|p| self.may_write(p))
+                if files.is_empty() {
+                    return Some(self.cannot_tell());
+                }
+                req.blocked_path.as_deref().is_none_or(|p| self.may_write(p))
                     && folder.is_none_or(|p| self.may_write(p))
                     && files.iter().all(|file| self.may_write(file.raw().trim_matches('"')))
             }
@@ -322,6 +380,7 @@ impl WorkerApprover {
                 req.blocked_path.as_deref().is_none_or(|p| !self.names_the_persons_folder(p) && !self.climbs_out_of_worktree(p))
             }
             _ => {
+                let Some(file) = file else { return Some(self.cannot_tell()) };
                 let resolve_target = |raw: &str| {
                     if raw.trim().trim_matches(['\'', '"']).starts_with(['~', '$']) {
                         return raw.to_string();
@@ -336,9 +395,10 @@ impl WorkerApprover {
                 req.blocked_path.as_deref().is_none_or(|p| self.may_write(p))
                     && folder.is_none_or(|p| self.may_write(p))
                     && extra_ok
-                    && file.is_some_and(|file| self.may_write(&resolve_target(file)))
+                    && self.may_write(&resolve_target(file))
             }
-        }
+        };
+        (!stays).then(|| self.reaches_outside())
     }
 
     fn expand_path_input(&self, raw: &str) -> Option<PathBuf> {
@@ -756,6 +816,31 @@ impl Approver for WorkerApprover {
         let decision = self.decision(req);
         Box::pin(async move { decision })
     }
+
+    /// Nobody watches a worker's forms: in auto mode the server is told no, and the person sees that
+    /// it asked.
+    fn elicit<'a>(&'a self, req: &'a ElicitationRequest) -> Pin<Box<dyn Future<Output = ElicitationAnswer> + Send + 'a>> {
+        let answer = if (self.leave)() == Leave::All {
+            (self.on_skip)(Skipped::request(&req.server, &req.message));
+            ElicitationAnswer::Decline
+        } else {
+            ElicitationAnswer::Cancel
+        };
+        Box::pin(std::future::ready(answer))
+    }
+
+    fn questioner(&self) -> &dyn Questioner {
+        self
+    }
+}
+
+impl Questioner for WorkerApprover {
+    fn ask<'a>(&'a self, req: &'a QuestionRequest) -> Pin<Box<dyn Future<Output = Vec<Answer>> + Send + 'a>> {
+        if (self.leave)() == Leave::All {
+            return Box::pin(std::future::ready(vec![Answer::PickYourself]));
+        }
+        NobodyToAnswer.ask(req)
+    }
 }
 
 #[cfg(test)]
@@ -796,7 +881,7 @@ mod tests {
     }
 
     fn worker(allowed: &[&str], read_only: bool) -> WorkerApprover {
-        WorkerApprover { allowed_tools: allowed.iter().map(|s| s.to_string()).collect(), read_only, dir: PathBuf::from("/state/worktrees/w1"), plans: Some("/home/u/.claude/plans".into()), repo: "/home/u/app".into(), home: Some("/home/u".into()), leave: Arc::new(|| Leave::Usual) }
+        WorkerApprover { allowed_tools: allowed.iter().map(|s| s.to_string()).collect(), read_only, dir: PathBuf::from("/state/worktrees/w1"), plans: Some("/home/u/.claude/plans".into()), repo: "/home/u/app".into(), home: Some("/home/u".into()), leave: Arc::new(|| Leave::Usual), on_skip: Arc::new(|_| {}) }
     }
 
     fn edit(file: &str) -> PermissionRequest {
@@ -1073,6 +1158,75 @@ mod tests {
             other.input = tool_input_from_json(&serde_json::json!({ "url": "https://example.com" }));
             assert_eq!(w.decision(&other), Decision::Allow, "{tool}");
         }
+    }
+
+    /// An editing worker in auto mode, and what it was refused.
+    fn auto_worker(allowed: &[&str]) -> (WorkerApprover, Arc<Mutex<Vec<Skipped>>>) {
+        let skipped: Arc<Mutex<Vec<Skipped>>> = Arc::default();
+        let kept = skipped.clone();
+        (WorkerApprover { leave: Arc::new(|| Leave::All), on_skip: Arc::new(move |s| kept.lock().unwrap().push(s)), ..worker(allowed, false) }, skipped)
+    }
+
+    fn told(decision: Decision) -> String {
+        match decision {
+            Decision::Deny { reason } => reason,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn auto_mode_refuses_a_worker_what_it_refuses_everywhere() {
+        let (w, skipped) = auto_worker(&[]);
+        for command in ["npm publish", "gh release create v1", "rm -rf /", "rm -rf ~", "rm -rf /state", "rm -rf /home", "psql -c \"drop table x\"", "cat ~/.ssh/id_rsa", "echo x >> ~/.bashrc"] {
+            let reason = told(w.decision(&bash(command)));
+            assert!(kael_approval::domain::auto_skip::by_auto(&reason), "{command}: {reason}");
+            assert_eq!(skipped.lock().unwrap().pop().map(|s| s.summary).as_deref(), Some(command));
+        }
+        assert_eq!(w.decision(&bash("cargo test")), Decision::Allow);
+        assert!(skipped.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_persons_setting_allows_a_worker_what_cannot_be_undone_but_no_secret() {
+        let (w, _) = auto_worker(&["Bash(npm publish *)", "Bash(npm publish)", "Bash(git push *)", "Bash(cat *)", "Bash(echo *)"]);
+        for command in ["npm publish", "git push --force"] {
+            assert_eq!(w.decision(&bash(command)), Decision::Allow, "{command}");
+        }
+        for command in ["cat ~/.ssh/id_rsa", "echo x >> ~/.bashrc"] {
+            assert!(matches!(w.decision(&bash(command)), Decision::Deny { .. }), "{command}");
+        }
+    }
+
+    #[test]
+    fn a_worker_that_would_leave_its_copy_is_told_what_to_do_instead() {
+        let (w, skipped) = auto_worker(&[]);
+        for (command, instead) in [
+            ("git commit -am x", "Leave the changes uncommitted: Kael collects them from your folder."),
+            ("git push --force", "Leave the changes uncommitted"),
+            ("cd /home/u/app && npm test", "Work in /state/worktrees/w1, with relative paths."),
+            ("ls ../w2", "Work in /state/worktrees/w1"),
+        ] {
+            let reason = told(w.decision(&bash(command)));
+            assert!(reason.contains(instead) && !reason.contains(NO_ONE_TO_ASK), "{command}: {reason}");
+            assert_eq!(skipped.lock().unwrap().pop().map(|s| s.why), Some(Why::LeavesCopy), "{command}");
+        }
+        let mut unknown = bash("");
+        (unknown.tool, unknown.input) = ("codex_permissions".into(), tool_input_from_json(&serde_json::json!({ "permissions": {} })));
+        assert!(told(w.decision(&unknown)).contains("Use a shell command or an edit inside /state/worktrees/w1."));
+    }
+
+    #[tokio::test]
+    async fn in_auto_mode_a_worker_picks_for_itself_and_a_servers_form_is_declined() {
+        use kael_backend::ElicitationKind;
+        let (w, skipped) = auto_worker(&[]);
+        let questions = QuestionRequest { id: "q".into(), questions: vec![], input: Default::default() };
+        let form = ElicitationRequest { id: "e".into(), server: "linear".into(), message: "Sign in".into(), kind: ElicitationKind::Url("https://example.com".into()) };
+        assert_eq!(w.questioner().ask(&questions).await, [Answer::PickYourself]);
+        assert_eq!(w.elicit(&form).await, ElicitationAnswer::Decline);
+        assert_eq!(skipped.lock().unwrap().pop().map(|s| (s.tool, s.why)), Some(("linear".into(), Why::NeedsPerson)));
+        let usual = worker(&[], false);
+        assert_eq!(usual.questioner().ask(&questions).await, [Answer::NobodyThere]);
+        assert_eq!(usual.elicit(&form).await, ElicitationAnswer::Cancel);
     }
 
     #[test]

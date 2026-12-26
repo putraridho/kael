@@ -65,6 +65,7 @@ mod recover;
 mod reservation;
 mod review;
 mod run;
+mod skips;
 mod steps;
 #[cfg(test)]
 mod tests;

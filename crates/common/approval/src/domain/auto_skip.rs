@@ -15,6 +15,10 @@ pub const SKIPPED: &str = "Kael skipped this call: ";
 const GO_ON: &str = "Kael is in auto mode and nobody is there to allow it, so don't try it again another way and don't stop here: \
 do the rest of the task, and say at the end what was left out. The person can allow it later.";
 
+/// The same for a worker whose call would leave its own copy: there is another way, so it is told to
+/// take that one.
+const GO_ON_THAT_WAY: &str = "Do the rest of the task that way and don't stop here; if a step can't be done so, leave it out and say so at the end.";
+
 /// Told with every message in auto mode, whichever model runs: one that asks and stops waits for
 /// somebody who is not there.
 pub const NOTE: &str = "auto mode: nobody is there to answer. Don't ask questions or wait for a yes: pick the most sensible choice, \
@@ -63,7 +67,8 @@ impl Refusal {
     /// The reason the model is given.
     pub fn told(&self) -> String {
         let instead = self.instead.as_ref().map(|i| format!(" {i}")).unwrap_or_default();
-        format!("{SKIPPED}it {}.{instead} {GO_ON}", self.what)
+        let go_on = if self.why == Why::LeavesCopy { GO_ON_THAT_WAY } else { GO_ON };
+        format!("{SKIPPED}it {}.{instead} {go_on}", self.what)
     }
 }
 
@@ -203,6 +208,13 @@ mod tests {
         assert!(!by_auto("no one to ask") && !by_auto("the user said no"));
         assert_eq!(why_alone(&told), "it force-pushes. Push to a new branch.");
         assert_eq!(why_alone("no"), "no");
+    }
+
+    #[test]
+    fn a_worker_that_would_leave_its_copy_is_told_to_go_on_the_other_way() {
+        let told = Refusal::new(Why::LeavesCopy, "commits").instead("Leave the changes uncommitted.").told();
+        assert!(by_auto(&told) && told.contains("Leave the changes uncommitted. Do the rest of the task that way"), "{told}");
+        assert!(!told.contains("another way") && !told.contains("can allow it later"), "{told}");
     }
 
     #[test]
