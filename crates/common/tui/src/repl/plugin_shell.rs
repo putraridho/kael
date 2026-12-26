@@ -580,6 +580,8 @@ mod tests {
             ("To say yes: /plugins approve x", "To say yes: run kael here, then /plugins approve x"),
             ("until you say yes to it: /plugins x", "until you say yes to it: run kael here, then /plugins x"),
             ("until you say yes to it on its page.", "until you say yes to it on its page: run kael here, then /plugins."),
+            ("\x1b[38;5;244m/plugins add x <name> shows one\x1b[0m", "\x1b[38;5;244mkael plugins add x <name> shows one\x1b[0m"),
+            ("\x1b/plugins x", "\x1b/plugins x"),
             ("/home/me/.codex/plugins/x and /plugins/y stay", "/home/me/.codex/plugins/x and /plugins/y stay"),
         ] {
             assert_eq!(in_the_shell(here), there);
