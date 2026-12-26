@@ -1,0 +1,454 @@
+//! How the pages of `/plugins` look.
+
+use std::borrow::Cow;
+
+use kael_approval::domain::visible_text::visible;
+use kael_backend::infrastructure::mcp_list::{Place, Provider};
+use kael_backend::infrastructure::mcp_new_server::{entry_without_keys, text_without_keys, without_keys};
+use kael_backend::infrastructure::plugin_list::{Files, Held, Listed, Parts as Holds, State};
+
+use serde_json::Value;
+
+use super::{stands, PluginScreen, Shelf};
+use crate::render::look::{caps, dashed, keys, marker, menu_top, section, Look, Role};
+use crate::render::text::plural;
+use crate::render::width::pad_to_width;
+use crate::render::{clean, display_width, truncate_to_width};
+use crate::views::interactive::{Drawn, ListCursor};
+use crate::views::project_servers::runs;
+use crate::views::page::{about, field, room, wrapped, Parts};
+
+/// What a row has besides the name and the AIs: the cursor, the gaps and the widest state.
+const BESIDES: usize = 20;
+/// The widest a name's column is where the AIs' columns would not fit otherwise.
+const NAME: usize = 20;
+/// Words that people know from the providers' own plugin commands.
+const CHANGES: [&str; 9] = ["install", "add", "uninstall", "remove", "update", "enable", "disable", "marketplace", "validate"];
+/// The most rows of notes that stay on the screen.
+const NOTES: usize = 4;
+/// The height from which the list has room for what a plugin is, and for the selected one.
+const ROOMY: usize = 16;
+/// The column of an AI's name, or of a kind of part, on a plugin's page.
+const WHO: usize = 13;
+/// The width under which nothing stands beside that column.
+const NARROW: usize = 50;
+
+pub(super) fn draw(screen: &PluginScreen, width: usize, height: usize, lk: &Look) -> Drawn {
+    let (width, height) = room(width, height);
+    let parts = match screen.open.and_then(|at| screen.shelf.plugins.get(at)) {
+        Some(plugin) => opened(screen, plugin, width, height, lk),
+        None => list(screen, width, height, lk),
+    };
+    parts.drawn(width, height).0
+}
+
+/// A line of the list: what a group of plugins has in common, or the plugin at this index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Line {
+    Group(&'static str),
+    Plugin(usize),
+}
+
+fn group(place: Place) -> &'static str {
+    match place {
+        Place::Project => "this project",
+        Place::Kael => "installed in Kael",
+        _ => "all my projects",
+    }
+}
+
+fn lines(shelf: &Shelf, shown: &[usize]) -> Vec<Line> {
+    let mut lines = Vec::new();
+    for at in shown {
+        let group = Line::Group(group(shelf.plugins[*at].place));
+        if !lines.contains(&group) {
+            lines.push(group);
+        }
+        lines.push(Line::Plugin(*at));
+    }
+    lines
+}
+
+/// `3 plugins · 1 needs you`.
+fn summary(shelf: &Shelf) -> String {
+    let needs = shelf.plugins.iter().filter(|plugin| plugin.needs_you()).count();
+    let mut parts = vec![plural(shelf.plugins.len(), "plugin", "plugins")];
+    if needs > 0 {
+        parts.push(format!("{needs} need{} you", if needs == 1 { "s" } else { "" }));
+    }
+    parts.join(" · ")
+}
+
+/// The notes in full, or what `most` rows hold of them.
+fn notes(shelf: &Shelf, most: usize, width: usize, lk: &Look) -> Vec<String> {
+    let mut rows: Vec<String> = shelf.notes.iter().flat_map(|note| wrapped(&visible(note), width, |l| lk.decide(l))).collect();
+    if rows.len() > most {
+        rows.truncate(most.saturating_sub(1));
+        rows.push(lk.decide(&format!("… {} in all", plural(shelf.notes.len(), "note", "notes"))));
+    }
+    rows
+}
+
+/// What stands where the list would, when it is empty.
+fn nothing(shelf: &Shelf, typed: &str, width: usize, lk: &Look) -> Vec<String> {
+    let text = if shelf.plugins.is_empty() {
+        "You have no plugins yet. One that you install in Claude Code, Codex, Antigravity or Grok shows up here.".to_string()
+    } else if typed.split(' ').next().is_some_and(|word| CHANGES.contains(&word)) {
+        "Kael shows your plugins but doesn't change them. Install, update or remove one in the AI's own CLI.".to_string()
+    } else {
+        format!("No plugin matches “{typed}”.")
+    };
+    wrapped(&text, width.saturating_sub(2), |l| format!("  {}", lk.faint(l)))
+}
+
+/// How the rows are laid out: the width of the names, and whether every AI has a column.
+struct Table<'a> {
+    shelf: &'a Shelf,
+    name: usize,
+    columns: bool,
+}
+
+impl<'a> Table<'a> {
+    fn new(shelf: &'a Shelf, width: usize) -> Self {
+        let widest = shelf.plugins.iter().map(|plugin| display_width(&title(shelf, plugin))).max().unwrap_or(0);
+        let heads: usize = shelf.providers.iter().map(|provider| provider.name().len() + 2).sum();
+        let columns = !shelf.providers.is_empty() && width >= heads + BESIDES + widest.min(NAME);
+        let free = width.saturating_sub(BESIDES + if columns { heads } else { 5 });
+        Self { shelf, name: widest.min(free.max(8)), columns }
+    }
+
+    /// The names of the AIs over their columns.
+    fn heads(&self, lk: &Look) -> Option<String> {
+        let names: Vec<&str> = self.shelf.providers.iter().map(|provider| provider.name()).collect();
+        self.columns.then(|| lk.faint(&format!("{}{}", " ".repeat(self.name + 4), names.join("  "))))
+    }
+
+    /// `▸ demo      ●       ◌         –        ●    needs your yes`
+    fn row(&self, plugin: &Listed, selected: bool, lk: &Look) -> String {
+        let name = pad_to_width(&truncate_to_width(&title(self.shelf, plugin), self.name), self.name);
+        let (word, role) = stands(plugin);
+        let tone = if role == Role::Ink && !selected { Role::Secondary } else { role };
+        let head = format!("{}{}", lk.ink(marker(selected)), if selected { lk.strong(&name) } else { lk.secondary(&name) });
+        let marks: Vec<String> = if self.columns { self.shelf.providers.iter().map(|provider| column(plugin, *provider, selected, lk)).collect() } else { vec![most(plugin, tone, lk)] };
+        [vec![head], marks, vec![format!("  {}", lk.paint(tone, word))]].concat().join("  ")
+    }
+
+    fn line(&self, line: &Line, selected: bool, lk: &Look) -> String {
+        match line {
+            Line::Group(group) => lk.faint(&caps(group)),
+            Line::Plugin(at) => self.row(&self.shelf.plugins[*at], selected, lk),
+        }
+    }
+}
+
+/// The name of a plugin, with its marketplace where another one has the same name.
+fn title(shelf: &Shelf, plugin: &Listed) -> String {
+    let is_one_of_two = shelf.plugins.iter().filter(|other| other.name == plugin.name && other.place == plugin.place).nth(1).is_some();
+    let from = plugin.held.iter().find_map(|held| held.from.as_deref()).filter(|_| is_one_of_two);
+    visible(&from.map_or_else(|| plugin.name.clone(), |market| format!("{}@{market}", plugin.name)))
+}
+
+/// The mark of a copy, and its tone.
+fn mark(held: &Held) -> (&'static str, Role) {
+    match &held.state {
+        State::On | State::Installed if held.without.is_empty() => ("●", Role::Ink),
+        State::On | State::Installed => ("◐", Role::Ink),
+        State::NeedsYes(_) => ("◌", Role::Decide),
+        State::Off | State::Unused(_) => ("○", Role::Faint),
+        State::Broken(_) => ("✗", Role::Alert),
+    }
+}
+
+/// The one mark of a plugin where the AIs have no column: that of the copy that its word is for.
+fn most(plugin: &Listed, tone: Role, lk: &Look) -> String {
+    let its = plugin.held.iter().find(|held| word(&held.state) == stands(plugin).0);
+    lk.paint(tone, its.map_or("●", |held| mark(held).0))
+}
+
+fn word(state: &State) -> &'static str {
+    match state {
+        State::On => "on",
+        State::Installed => "installed",
+        State::Off => "off",
+        State::Unused(_) => "not used",
+        State::NeedsYes(_) => "needs your yes",
+        State::Broken(_) => "doesn't work",
+    }
+}
+
+/// The selected plugin at a glance: what it is for, and how each AI has it.
+fn glance(plugin: &Listed, width: usize, lk: &Look) -> Vec<String> {
+    let mut seen: Vec<(String, Vec<&str>)> = Vec::new();
+    for held in &plugin.held {
+        let half = if mark(held).0 == "◐" { " without a part of it" } else { "" };
+        let how = format!("{}{half}", word(&held.state));
+        match seen.iter_mut().find(|(known, _)| *known == how) {
+            Some((_, names)) => names.push(held.provider.name()),
+            None => seen.push((how, vec![held.provider.name()])),
+        }
+    }
+    let how = if plugin.place == Place::Kael { "works with every AI".into() } else { seen.iter().map(|(word, names)| format!("{word}: {}", names.join(", "))).collect::<Vec<_>>().join(" · ") };
+    let about = visible(&plugin.description);
+    vec![dashed(width, lk), lk.ink(&truncate_to_width(if about.is_empty() { "It has no description." } else { &about }, width)), lk.secondary(&truncate_to_width(&how, width))]
+}
+
+/// An AI's mark in the middle of its column. A pack of Kael's own works with every AI.
+fn column(plugin: &Listed, provider: Provider, selected: bool, lk: &Look) -> String {
+    let width = provider.name().len();
+    let before = width.saturating_sub(1) / 2;
+    let (mark, role) = match plugin.by(provider) {
+        Some(held) => mark(held),
+        None if plugin.place == Place::Kael => ("●", Role::Ink),
+        None => ("–", Role::Faint),
+    };
+    let role = if role == Role::Ink && !selected { Role::Secondary } else { role };
+    format!("{}{}{}", " ".repeat(before), lk.paint(role, mark), " ".repeat(width - before - 1))
+}
+
+fn list(screen: &PluginScreen, width: usize, height: usize, lk: &Look) -> Parts {
+    let shelf = &screen.shelf;
+    let shown = screen.visible();
+    let mut head = vec![menu_top("plugins", &summary(shelf), width, lk)];
+    if height >= ROOMY {
+        head.extend(wrapped("A plugin adds skills, commands, agents, MCP servers and hooks to an AI.", width, |l| lk.secondary(l)));
+        head.push(String::new());
+    }
+    let (line, col) = field(&screen.filter, "find a plugin", false, width, lk);
+    let in_head = Some((head.len(), col));
+    head.extend(line);
+    let mut foot: Vec<String> = if shelf.notes.is_empty() { Vec::new() } else { std::iter::once(String::new()).chain(notes(shelf, if height < ROOMY { 1 } else { NOTES }, width, lk)).collect() };
+    let typed = clean(screen.filter.text().trim());
+    let esc = if typed.is_empty() { "close" } else { "clear" };
+    if shown.is_empty() {
+        return Parts { head, body: nothing(shelf, &typed, width, lk), foot, keys: keys(&[("esc", esc)], width, lk), in_head, ..Parts::default() };
+    }
+    let table = Table::new(shelf, width);
+    head.extend(table.heads(lk));
+    let lines = lines(shelf, &shown);
+    let at = shown[screen.cursor.selected.min(shown.len() - 1)];
+    if height >= ROOMY {
+        foot.splice(0..0, glance(&shelf.plugins[at], width, lk));
+    }
+    let selected = lines.iter().position(|line| *line == Line::Plugin(at)).unwrap_or(0);
+    let room = height.saturating_sub(head.len() + foot.len() + 2).max(1);
+    let cut = lines.len() > room;
+    let mut body: Vec<String> = ListCursor::at(selected).window(lines.len(), if cut { (room - 1).max(1) } else { room }).map(|at| table.line(&lines[at], at == selected, lk)).collect();
+    if cut {
+        body.push(lk.faint(&format!("  {} of {}", screen.cursor.selected + 1, shown.len())));
+    }
+    Parts { head, body, foot, keys: keys(&[("↑↓", "move"), ("⏎", "open"), ("esc", esc)], width, lk), in_head, ..Parts::default() }
+}
+
+/// The list as text.
+pub(super) fn sheet(shelf: &Shelf, shown: &[usize], typed: &str, width: usize, lk: &Look) -> Vec<String> {
+    let mut rows = vec![menu_top("plugins", &summary(shelf), width, lk)];
+    if shown.is_empty() {
+        rows.extend(nothing(shelf, &clean(typed), width, lk));
+    } else {
+        let table = Table::new(shelf, width);
+        rows.extend(table.heads(lk));
+        rows.extend(lines(shelf, shown).iter().map(|line| table.line(line, false, lk)));
+        rows.push(lk.faint("/plugins <name> says more of one"));
+    }
+    rows.extend(notes(shelf, usize::MAX, width, lk));
+    rows.iter().map(|row| truncate_to_width(row, width)).collect()
+}
+
+fn opened(screen: &PluginScreen, plugin: &Listed, width: usize, height: usize, lk: &Look) -> Parts {
+    let head = card_head(plugin, width, lk);
+    let mut kept = screen.rows.borrow_mut();
+    if kept.as_ref().is_none_or(|(wide, _)| *wide != width) {
+        *kept = Some((width, card(&screen.shelf, plugin, width, lk)));
+    }
+    let rows = kept.as_ref().map(|(_, rows)| rows.as_slice()).unwrap_or_default();
+    let room = height.saturating_sub(head.len() + 3).max(1);
+    let from = screen.scroll.get().min(rows.len().saturating_sub(room));
+    screen.scroll.set(from);
+    let to = (from + room).min(rows.len());
+    let cut = rows.len() > room;
+    let foot = vec![if cut { lk.faint(&format!("{}–{to} of {}", from + 1, rows.len())) } else { String::new() }];
+    let hints: &[(&str, &str)] = if cut { &[("esc", "back"), ("↑↓", "scroll")] } else { &[("esc", "back")] };
+    Parts { head, body: rows[from..to].to_vec(), foot, keys: keys(hints, width, lk), ..Parts::default() }
+}
+
+/// The page of a plugin as text.
+pub(super) fn page(shelf: &Shelf, plugin: &Listed, width: usize, lk: &Look) -> Vec<String> {
+    [card_head(plugin, width, lk), card(shelf, plugin, width, lk)].concat()
+}
+
+fn card_head(plugin: &Listed, width: usize, lk: &Look) -> Vec<String> {
+    let mut head = vec![menu_top(&visible(&plugin.name), group(plugin.place), width, lk)];
+    if !plugin.description.trim().is_empty() {
+        head.extend(about(&plugin.description, width, lk));
+    }
+    head.push(String::new());
+    head
+}
+
+/// The page of a plugin under its name: each AI, then what the plugin brings.
+fn card(shelf: &Shelf, plugin: &Listed, width: usize, lk: &Look) -> Vec<String> {
+    let mut rows = Vec::new();
+    if let Some(pack) = &plugin.pack {
+        rows.extend(wrapped(&format!("{} · works with every AI, because Kael reads it itself", version(&pack.version)), width, |l| lk.ink(l)));
+        if !pack.changed.is_empty() {
+            rows.extend(wrapped(&format!("✗ changed since you installed it: {}", visible(&pack.changed.join(", "))), width, |l| lk.alert(l)));
+            rows.extend(wrapped(&format!("If that wasn't you, take it out: kael ext remove {}", visible(&plugin.name)), width, |l| lk.secondary(l)));
+        }
+    } else {
+        for provider in Provider::ALL.into_iter().filter(|provider| shelf.providers.contains(provider) || plugin.by(*provider).is_some()) {
+            rows.extend(stand(provider, plugin.by(provider), width, lk));
+        }
+        rows.extend(notes(shelf, NOTES, width, lk));
+    }
+    let copies = copies(plugin);
+    for (names, holds, in_full) in &copies {
+        rows.push(String::new());
+        rows.push(section("what it brings", &if copies.len() > 1 { names.join(", ") } else { String::new() }, width, lk));
+        rows.extend(brings(holds, *in_full, width, lk));
+    }
+    let mut folders: Vec<String> = files(plugin).map(|(_, files)| files.folder.display().to_string()).collect();
+    folders.sort();
+    folders.dedup();
+    if !folders.is_empty() {
+        rows.push(String::new());
+        rows.push(section(if folders.len() == 1 { "folder" } else { "folders" }, "", width, lk));
+        rows.extend(folders.iter().flat_map(|folder| wrapped(&visible(folder), width, |l| lk.faint(l))));
+    }
+    rows
+}
+
+fn files(plugin: &Listed) -> impl Iterator<Item = (&'static str, &Files)> {
+    let held = plugin.held.iter().filter_map(|held| Some((held.provider.name(), held.files.as_ref()?)));
+    held.chain(plugin.pack.iter().map(|pack| ("every AI", &pack.files)))
+}
+
+/// Whether nothing of a copy may be hidden, also what looks like a key: somebody else wrote it,
+/// and it waits for a yes. What comes from a folder of this computer can be the person's own.
+fn is_in_full(held: &Held, place: Place) -> bool {
+    (place == Place::Project || held.from.is_some()) && !held.is_from_here && matches!(held.state, State::NeedsYes(_))
+}
+
+/// What the copies of a plugin hold, once for all that hold the same, whose they are, and whether
+/// they are shown in full: a yes for one of them is for all of it.
+fn copies(plugin: &Listed) -> Vec<(Vec<&'static str>, &Holds, bool)> {
+    let mut copies: Vec<(Vec<&'static str>, &Holds, bool)> = Vec::new();
+    for (name, files) in files(plugin) {
+        let in_full = plugin.held.iter().any(|held| held.provider.name() == name && is_in_full(held, plugin.place));
+        match copies.iter_mut().find(|(_, holds, _)| **holds == files.parts) {
+            Some((names, _, full)) => {
+                names.push(name);
+                *full |= in_full;
+            }
+            None => copies.push((vec![name], &files.parts, in_full)),
+        }
+    }
+    copies
+}
+
+fn version(version: &str) -> Cow<'_, str> {
+    if version.is_empty() { "no version".into() } else { visible(version).into() }
+}
+
+/// `● claude       on · 1.2.0 from official`, and under it why it waits and what is left out.
+fn stand(provider: Provider, held: Option<&Held>, width: usize, lk: &Look) -> Vec<String> {
+    let who = pad_to_width(provider.name(), WHO);
+    let Some(held) = held else { return vec![lk.faint(&format!("– {who}doesn't have it"))] };
+    let (mark, role) = mark(held);
+    let why = match &held.state {
+        State::NeedsYes(why) | State::Broken(why) | State::Unused(why) => Some(why.as_str()),
+        State::Installed => Some("Kael can't see whether it is on"),
+        State::On | State::Off => None,
+    };
+    let from = match &held.from {
+        _ if held.through_claude => " · uses Claude's".to_string(),
+        Some(market) => format!(" · from {}", visible(market)),
+        None => String::new(),
+    };
+    let version = if held.version.is_empty() { String::new() } else { format!(" · {}", visible(&held.version)) };
+    let is_narrow = width < NARROW;
+    let indent = " ".repeat(if is_narrow { 2 } else { WHO + 2 });
+    let room = width.saturating_sub(indent.len());
+    let word = word(&held.state);
+    let details = wrapped(&format!("{word}{version}{from}"), room, str::to_string);
+    let first = details.first().and_then(|row| row.strip_prefix(word)).unwrap_or_default();
+    let (name, stands) = (format!("{} {}", lk.paint(role, mark), lk.ink(if is_narrow { who.trim_end() } else { &who })), format!("{}{}", lk.paint(role, word), lk.secondary(first)));
+    let mut rows = if is_narrow { vec![name, format!("{indent}{stands}")] } else { vec![format!("{name}{stands}")] };
+    rows.extend(details.iter().skip(1).map(|row| format!("{indent}{}", lk.secondary(row))));
+    let left = format!("{} leaves out: {}", caps_first(provider.name()), held.without.join(", "));
+    let under = why.map(caps_first).into_iter().chain((!held.without.is_empty()).then_some(left));
+    rows.extend(under.flat_map(|text| wrapped(&text, room, |l| format!("{indent}{}", lk.secondary(l)))));
+    rows
+}
+
+fn caps_first(text: &str) -> String {
+    let mut letters = text.chars();
+    letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
+}
+
+/// What an entry says of itself that changes nothing of what it runs.
+const UNSAID: [&str; 6] = ["type = \"command\"", "type = \"stdio\"", "type = \"http\"", "type = \"sse\"", "timeout = ", "statusMessage = "];
+
+/// [`runs`] of a hook, whose command is a line for a shell.
+fn hook_runs(entry: &Value) -> Vec<(&'static str, String)> {
+    let mut lines = runs(entry);
+    if let (Some(command), None, Some(first)) = (entry["command"].as_str(), entry.get("args"), lines.first_mut()) {
+        first.1 = command.into();
+    }
+    lines
+}
+
+/// The lines of a server or a hook with every key hidden: a plugin that the person wrote has their
+/// own in it, as in `/mcp`.
+fn without_its_keys(entry: &Value, lines: fn(&Value) -> Vec<(&'static str, String)>) -> Vec<(&'static str, String)> {
+    let args: Option<Vec<&str>> = entry["args"].as_array().and_then(|args| args.iter().map(Value::as_str).collect());
+    let words: Option<Vec<&str>> = entry["command"].as_str().zip(args).map(|(command, args)| [vec![command], args].concat());
+    let shown = |(what, text): (&'static str, String)| {
+        let shown = match &words {
+            Some(words) if what == "runs" => Some(without_keys(words)).filter(|shown| *shown != words.join(" ")),
+            _ if what == "with" => None,
+            _ => Some(text_without_keys(&text)).filter(|shown| !shown.split_whitespace().eq(text.split_whitespace())),
+        };
+        (what, shown.unwrap_or(text))
+    };
+    lines(&entry_without_keys(entry)).into_iter().map(shown).collect()
+}
+
+/// What a plugin holds, a kind to a row, with all that its servers and hooks run. Keys are hidden,
+/// unless it is shown `in_full`.
+fn brings(holds: &Holds, in_full: bool, width: usize, lk: &Look) -> Vec<String> {
+    let lines = |entry: &Value, runs: fn(&Value) -> Vec<(&'static str, String)>| if in_full { runs(entry) } else { without_its_keys(entry, runs) };
+    let mut rows = Vec::new();
+    let mut put = |kind: &str, text: &str| {
+        if width < NARROW {
+            rows.extend((!kind.is_empty()).then(|| lk.faint(kind)));
+            rows.extend(wrapped(&visible(text), width.saturating_sub(2), |l| format!("  {}", lk.ink(l))));
+            return;
+        }
+        let texts = wrapped(&visible(text), width.saturating_sub(WHO), |l| lk.ink(l));
+        rows.extend(texts.iter().enumerate().map(|(i, text)| format!("{}{text}", if i == 0 { lk.faint(&pad_to_width(kind, WHO)) } else { " ".repeat(WHO) })));
+    };
+    for (kind, names) in [("skills", &holds.skills), ("commands", &holds.commands), ("agents", &holds.agents), ("recipes", &holds.recipes)] {
+        if !names.is_empty() {
+            put(kind, &names.join(", "));
+        }
+    }
+    let servers = holds.servers.iter().map(|server| (server.name.clone(), lines(&server.entry, runs)));
+    let hooks = holds.hooks.iter().map(|hook| (if hook.matcher.is_empty() { hook.event.clone() } else { format!("{} ({})", hook.event, hook.matcher) }, lines(&hook.entry, hook_runs)));
+    for (kind, all) in [("MCP servers", servers.collect::<Vec<_>>()), ("hooks", hooks.collect())] {
+        for (i, (name, lines)) in all.into_iter().enumerate() {
+            let mut lines = lines.into_iter().filter(|(what, text)| *what != "and" || !UNSAID.iter().any(|start| text.starts_with(start))).map(|(what, text)| if matches!(what, "runs" | "and") { text } else { format!("{what} {text}") });
+            put(if i == 0 { kind } else { "" }, &format!("{name}: {}", lines.next().unwrap_or_default()));
+            lines.for_each(|line| put("", &format!("  {line}")));
+        }
+    }
+    if !holds.others.is_empty() {
+        put("also", &holds.others.iter().map(|other| other.kind).collect::<Vec<_>>().join(", "));
+    }
+    if !holds.unread.is_empty() {
+        rows.extend(wrapped(&format!("✗ Kael can't read {}, so there may be more.", visible(&holds.unread.join(", "))), width, |l| lk.alert(l)));
+    }
+    if rows.is_empty() {
+        rows.push(lk.faint("Kael found no skills, commands, agents, servers or hooks in it."));
+    }
+    rows
+}

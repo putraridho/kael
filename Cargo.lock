@@ -913,6 +913,7 @@ dependencies = [
  "kael-shared",
  "kael-testkit",
  "libc",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",

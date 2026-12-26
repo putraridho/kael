@@ -17,6 +17,7 @@ kael-approval = { path = "../../common/approval" }
 kael-shared = { path = "../../common/shared" }
 axum = { workspace = true }
 indexmap = { workspace = true }
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-perl", "unicode-case"] }
 reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

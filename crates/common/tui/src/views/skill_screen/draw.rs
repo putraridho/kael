@@ -10,31 +10,15 @@ use crate::render::extension_view::compact;
 use crate::render::look::{caps, keys, marker, menu_top, section, titled, Line, Look};
 use crate::render::text::plural;
 use crate::render::width::pad_to_width;
-use crate::render::{char_width, clean, display_width, truncate_to_width, wrap_to_width};
+use crate::render::{clean, display_width, truncate_to_width, wrap_to_width};
 use crate::views::interactive::{Drawn, ListCursor};
-
-/// The widest and tallest the screen is drawn.
-const WIDEST: usize = 96;
-const TALLEST: usize = 28;
-
-/// The rows of a page: what stands above the part that grows, that part (cut or padded to the
-/// room left), what stands below it, and the keys on the last row.
-#[derive(Default)]
-struct Parts {
-    head: Vec<String>,
-    body: Vec<String>,
-    foot: Vec<String>,
-    keys: String,
-    /// The cursor's row counted in `head`, or in `foot`.
-    in_head: Option<(usize, usize)>,
-    in_foot: Option<(usize, usize)>,
-}
+use crate::views::page::{self, about, field, wrapped, Parts};
 
 /// The page shown last. On a screen too short for all of it, the first rows give way to the
 /// buttons and the keys.
 pub(super) fn draw(screen: &SkillScreen, width: usize, height: usize, lk: &Look) -> Drawn {
-    let (width, height) = (width.min(WIDEST), height.min(TALLEST));
-    let mut parts = match screen.page() {
+    let (width, height) = page::room(width, height);
+    let parts = match screen.page() {
         Page::Home => home(screen, width, height, lk),
         Page::Find => find(screen, width, height, lk),
         Page::Offer(skill) => offer(screen, skill, width, height, lk),
@@ -42,35 +26,9 @@ pub(super) fn draw(screen: &SkillScreen, width: usize, height: usize, lk: &Look)
         Page::Delete(file) => delete(screen, file, width, lk),
         Page::Write => write(screen, width, height, lk),
     };
-    let room = height.saturating_sub(parts.head.len() + parts.foot.len() + 2);
-    parts.body.resize(room, String::new());
-    let spare = (parts.head.len() + room + parts.foot.len() + 2).saturating_sub(height);
-    screen.legible.set(room >= 2 && spare == 0);
-    let foot_at = parts.head.len() + room;
-    let cursor = parts.in_head.or(parts.in_foot.map(|(r, c)| (foot_at + r, c)));
-    let rows = [parts.head, parts.body, parts.foot, vec![String::new(), parts.keys]].concat();
-    let rows = rows.into_iter().skip(spare).map(|r| truncate_to_width(&r, width)).collect();
-    Drawn { rows, cursor: cursor.and_then(|(r, c)| Some((r.checked_sub(spare)?, c.min(width.saturating_sub(1))))) }
-}
-
-/// A line to type in, and the column of its cursor: the part around the cursor when it is
-/// longer than the row.
-fn field(editor: &Editor, placeholder: &str, focused: bool, width: usize, lk: &Look) -> ([String; 2], usize) {
-    let room = width.saturating_sub(4);
-    let (mut used, mut from) = (0, editor.cursor());
-    for (i, c) in editor.before_cursor().char_indices().rev() {
-        used += char_width(c);
-        if used > room {
-            break;
-        }
-        from = i;
-    }
-    let cut = if from > 0 { "…" } else { "" };
-    let before = clean(&editor.text()[from..editor.cursor()]).into_owned();
-    let at = 2 + display_width(cut) + display_width(&before);
-    let after: String = editor.text()[editor.cursor()..].chars().take(width).collect();
-    let text = format!("{cut}{before}{}", clean(&after));
-    (crate::render::look::input_line("›", &text, placeholder, width, focused, lk), at)
+    let (drawn, legible) = parts.drawn(width, height);
+    screen.legible.set(legible);
+    drawn
 }
 
 /// A box to write several rows in: the `most` rows around the cursor, and where it stands.
@@ -85,22 +43,6 @@ fn text_box(editor: &Editor, placeholder: &str, focused: bool, most: usize, widt
     let under = crate::render::look::rule(width);
     out.push(if focused { lk.ink(&under) } else { lk.empty(&under) });
     (out, (row - first, 2 + col))
-}
-
-/// `text` in rows of at most `width`, each painted.
-fn wrapped(text: &str, width: usize, paint: impl Fn(&str) -> String) -> Vec<String> {
-    wrap_to_width(&clean(text), width).iter().map(|l| paint(l)).collect()
-}
-
-/// What a skill is for, in a few rows at most.
-fn about(description: &str, width: usize, lk: &Look) -> Vec<String> {
-    const ROWS: usize = 3;
-    let mut rows = wrapped(&visible(description), width, str::to_string);
-    if rows.len() > ROWS {
-        rows.truncate(ROWS);
-        rows[ROWS - 1] = format!("{} …", truncate_to_width(&rows[ROWS - 1], width.saturating_sub(2)));
-    }
-    rows.iter().map(|r| lk.ink(r)).collect()
 }
 
 /// What the last button did.

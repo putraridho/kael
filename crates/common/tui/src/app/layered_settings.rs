@@ -213,7 +213,7 @@ pub fn settings_text(layered: &Layered, active: Option<&str>, available: &[Strin
     for (heading, rows) in [
         ("models and routing", &[("Model and effort", "/model · /effort"), ("Providers and failover", "/provider · /providers · /failover"), ("Workers and checks", "/agents · /verify")][..]),
         ("permissions and privacy", &[("Permission mode and rules", "/mode · /profile · /permissions"), ("Privacy", "/privacy"), ("Project instructions and hooks", "/init · /hooks")][..]),
-        ("connections and display", &[("MCP servers and skills", "/mcp · /skill · /extensions"), ("Reasoning and terminal keys", "/thinking · /terminal-setup · /keys"), ("Current values and files", "/config")][..]),
+        ("connections and display", &[("MCP servers, skills and plugins", "/mcp · /skill · /plugins"), ("Reasoning and terminal keys", "/thinking · /terminal-setup · /keys"), ("Current values and files", "/config")][..]),
     ] {
         lines.push(String::new());
         lines.push(style.bold(heading));

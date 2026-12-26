@@ -124,6 +124,24 @@ pub(super) fn for_codex_of(project: &ProjectServers, folders: &[String], person:
     }
 }
 
+/// The plugins that the project's own configs switch on and off for Codex, the nearest folder's
+/// word last; nothing of a file that cannot be read, since Codex then goes without all of them.
+///
+/// FOUND with codex 0.180.0 (2026-12-25, `thread/start`): once the folder is trusted, one that is
+/// on there starts its servers although the person has the plugin off. `enabled` in the thread's
+/// config goes before both.
+pub(in crate::infrastructure) fn plugins_of_the_project(dir: &Path, home: Option<&Path>) -> BTreeMap<String, bool> {
+    let person = home.and_then(|home| std::fs::read_to_string(home.join("config.toml")).ok()).and_then(|text| text.parse().ok()).unwrap_or_default();
+    let own = home.map(files::real);
+    let mut found = BTreeMap::new();
+    for folder in files::up_to(&files::real(dir), &root_markers(&person)).into_iter().rev().map(|folder| folder.join(".codex")).filter(|codex| own.as_ref() != Some(&files::real(codex))) {
+        let config = files::text(&folder.join("config.toml")).ok().flatten().and_then(|text| text.parse::<toml::Table>().ok()).unwrap_or_default();
+        let plugins = config.get("plugins").and_then(toml::Value::as_table).into_iter().flatten();
+        found.extend(plugins.map(|(id, entry)| (id.clone(), entry.get("enabled") != Some(&toml::Value::Boolean(false)))));
+    }
+    found
+}
+
 /// The entry for the thread's config. One without a yes goes along switched off, whether or not
 /// Codex is to read the project's file: that is what keeps it from starting.
 fn entry_for(server: &ProjectServer, person: &toml::Table) -> Option<Value> {

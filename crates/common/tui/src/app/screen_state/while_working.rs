@@ -10,11 +10,13 @@ impl App {
     pub fn while_working(&mut self, text: String) -> Vec<Action> {
         let cmd = crate::command::parse(&text);
         match while_working(&cmd) {
-            WhileWorking::Queue if self.no_such_command(&cmd) => vec![Action::Explain(text)],
-            WhileWorking::Queue => {
-                self.queue.push_back(text.clone());
-                vec![Action::Steer(text)]
-            }
+            WhileWorking::Queue => match self.cannot_run(&cmd, &text) {
+                Some(said) => vec![said],
+                None => {
+                    self.queue.push_back(text.clone());
+                    vec![Action::Steer(text)]
+                }
+            },
             WhileWorking::Screen => self.screen_command(cmd, text),
             WhileWorking::Now => vec![Action::RunNow(text)],
             WhileWorking::StopFirst => self.stop_first(&cmd, text),
@@ -96,12 +98,18 @@ impl App {
         self.notice = Some(("Already sent to the running turn, so it can't be taken back. Esc stops the turn without it".to_string(), Instant::now()));
     }
 
-    /// `/word` that is no command, custom command, skill or recipe: a typo, said at once
-    /// rather than after the turn.
-    fn no_such_command(&self, cmd: &Command) -> bool {
-        let Command::Unknown { typed, .. } = cmd else { return false };
+    /// What to say at once, rather than after the turn, of a `/word` that is no command, custom
+    /// command, skill or recipe, or one whose file has a mistake.
+    fn cannot_run(&self, cmd: &Command, text: &str) -> Option<Action> {
+        let Command::Unknown { typed, .. } = cmd else { return None };
         let places = kael_approval::application::extensions::Places::from_env(&self.project);
-        kael_approval::application::extension_library::Library::discover(&places, &crate::render::taken_names()).find(typed.trim_start_matches('/')).is_none()
+        let lib = kael_approval::application::extension_library::Library::discover(&places, &crate::render::taken_names());
+        let name = typed.trim_start_matches('/');
+        match lib.problem_of(name) {
+            _ if lib.find(name).is_some() => None,
+            Some(why) => Some(Action::Problem(why.into())),
+            None => Some(Action::Explain(text.into())),
+        }
     }
 
     /// What the screen does at once by itself: quit once the turn has stopped, copy the last

@@ -12,6 +12,9 @@ const RETIRED: [(&str, &str); 3] = [
 /// does what it did, on the one screen.
 pub const AGENTS: [&str; 6] = ["/worker", "/workers", "/workflows", "/agentview", "/orchestration", "/orchestrate"];
 
+/// The names `/plugins` took over: Claude Code's own `/plugin` among them, which people type here.
+pub const PLUGINS: [&str; 2] = ["/extensions", "/plugin"];
+
 /// What opened the project's instructions in the editor, as `/init edit` does now. It is in no
 /// menu and no help any more, and typing it still does that.
 pub const MEMORY: &str = "/memory";
@@ -21,6 +24,9 @@ pub const MEMORY: &str = "/memory";
 /// are gone, except after `/orchestrate`, where they were always wrong.
 pub fn renamed(line: &str) -> Option<String> {
     let (typed, rest) = line.trim().split_once(char::is_whitespace).unwrap_or((line.trim(), ""));
+    if PLUGINS.iter().any(|name| typed.eq_ignore_ascii_case(name)) {
+        return Some(format!("/plugins {}", rest.trim()).trim_end().to_string());
+    }
     let old = AGENTS.iter().find(|name| typed.eq_ignore_ascii_case(name))?;
     let rest = rest.trim();
     let switch = rest.eq_ignore_ascii_case("on") || rest.eq_ignore_ascii_case("off");
@@ -35,7 +41,7 @@ pub fn renamed(line: &str) -> Option<String> {
 
 /// The old names that still work, each with the command that took it over.
 pub fn old_names() -> impl Iterator<Item = (&'static str, &'static str)> {
-    AGENTS.into_iter().map(|old| (old, "/agents")).chain([(MEMORY, "/init")])
+    AGENTS.into_iter().map(|old| (old, "/agents")).chain(PLUGINS.into_iter().map(|old| (old, "/plugins"))).chain([(MEMORY, "/init")])
 }
 
 /// The command that took over the old name `typed` starts, for a menu that is asked for it.
@@ -65,7 +71,7 @@ mod tests {
     }
 
     #[test]
-    fn the_old_names_of_agents_still_do_what_they_did() {
+    fn the_old_names_still_do_what_they_did() {
         for old in AGENTS {
             assert_eq!(parse(old), Command::Agents(None), "{old}");
             assert!(!crate::command_table::COMMANDS.iter().any(|c| c.name == old), "{old} is in no menu");
@@ -82,6 +88,12 @@ mod tests {
         for other in ["/agents", "/work", "/workers2", "worker", "orchestrate this", ""] {
             assert_eq!(renamed(other), None, "{other}");
         }
+        for old in PLUGINS {
+            assert_eq!(parse(old), parse("/plugins"), "{old}");
+            assert!(!crate::command_table::COMMANDS.iter().any(|c| c.name == old), "{old} is in no menu");
+        }
+        assert_eq!(parse("/Plugin code review"), parse("/plugins code review"));
+        assert_eq!((now_called("/ext"), renamed("/plugins demo")), (Some("/plugins"), None));
         assert_eq!((now_called("/"), now_called("/w"), now_called("/model")), (None, None, None));
     }
 

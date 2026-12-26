@@ -4,6 +4,10 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **`/plugins` shows the plugins of all four AIs on one screen.** Each plugin has a mark for Claude, Codex, Antigravity and Grok: on, off, waiting for your yes or not there. Typing finds one, and `Enter` opens its page with what an AI leaves out of it and the commands of its MCP servers and hooks. Grok's column has Claude's plugins too, because Grok loads them.
+  - It takes the place of `/extensions`, which opens it now, and so does `/plugin`. Your own commands are in the `/` menu now, after Kael's, with those that the project brings apart. Your skills and recipes are in `/skill` and `/recipe` too. A command or recipe with a mistake in its file now says what is wrong when you type it.
+  - If you have a command, recipe or skill of your own called `plugin` or `plugins`, rename it: those names open the screen now, and Kael says so.
+
 - **"Always allow" says yes only to what it names.** This is about a project without git, such as an unpacked zip, that comes with its own `.claude/settings.local.json`. A yes that Kael saved there could count for more than that. Now everything else in the file waits: Kael says so on your next message, `/hooks trust` says yes to it, and `/permissions dir <folder>` to a folder. Until then Claude Code runs without the file, and Kael goes by the rules you approved.
   - Where you used "always allow" in such a folder before and it still has no git, Kael asks about the whole file once, also about rules of your own, since it can't tell them from what came with the project.
   - What waits goes on waiting after `git init`. So does what was in the file while it was committed, once the file no longer is.

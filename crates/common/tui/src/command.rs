@@ -170,7 +170,7 @@ pub enum Command {
     /// sent to the model: a typo must not cost a turn.
     /// `args` is the rest of the line: a custom command or recipe of that name may take it.
     Unknown { typed: String, args: String, suggestion: Option<&'static str> },
-    /// `/extensions`, `/recipe`, `/skill`, `/hooks`.
+    /// `/plugins`, `/recipe`, `/skill`, `/hooks`.
     Ext(ExtCmd),
 }
 
@@ -435,7 +435,7 @@ pub fn parse(line: &str) -> Command {
             [word] => kael_turn::domain::team_choice::Grilling::parse(word).map_or_else(|| invalid("usage: /settings grilling [ask | always | never]"), |g| Command::Grilling(Some(g))),
             _ => invalid("usage: /settings grilling [ask | always | never]"),
         },
-        "/extensions" | "/recipe" | "/skill" | "/hooks" | "/settings" => {
+        "/plugins" | "/recipe" | "/skill" | "/hooks" | "/settings" => {
             ext::parse_command(head, rest().as_deref()).map_or(Command::Empty, |r| r.map_or_else(Command::Invalid, Command::Ext))
         }
         h if h.starts_with('/') && !h[1..].contains('/') => {

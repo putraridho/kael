@@ -75,6 +75,10 @@ pub(super) fn carry_out(
                     todo.extend(app.on_front(shown.message()));
                 }
             }
+            Action::Problem(why) => {
+                super::report_problem(screen, app, &why, style);
+                app.notice = Some((without_folders(&why), std::time::Instant::now()));
+            }
             Action::RunNow(line) => {
                 let cmd = typed(&line);
                 let for_the_next_chat = matches!(cmd, Command::Rename(_)) && (beside.is_leaving() || app.after_stop.iter().any(|l| leaves_conversation(&typed(l))));
@@ -192,6 +196,13 @@ pub(super) fn carry_out(
         }
     }
     next
+}
+
+/// `problem` with the name of its file for the whole path: the footer has one row for it.
+fn without_folders(problem: &str) -> String {
+    let name = |file| Some(std::path::Path::new(file).file_name()?.to_string_lossy().into_owned());
+    let short = problem.split_once(": ").and_then(|(file, why)| Some(format!("{}: {why}", name(file)?)));
+    short.unwrap_or_else(|| problem.into())
 }
 
 fn open_url(url: &str, screen: &mut Screen<std::io::Stdout>, app: &mut App, style: Style) {

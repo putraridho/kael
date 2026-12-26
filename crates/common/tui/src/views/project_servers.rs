@@ -49,7 +49,7 @@ pub fn described(server: &ProjectServer, dir: &Path, lk: &Look) -> String {
 
 /// `runs npx -y x`, `connects to https://x`, `with KEY=value`; what has no such words is shown as
 /// the entry has it.
-fn runs(entry: &Value) -> Vec<(&'static str, String)> {
+pub fn runs(entry: &Value) -> Vec<(&'static str, String)> {
     let Some(entry) = entry.as_object() else { return vec![("holds", entry.to_string())] };
     let mut lines = Vec::new();
     let mut rest = entry.clone();
