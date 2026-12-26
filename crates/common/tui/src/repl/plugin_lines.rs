@@ -191,23 +191,11 @@ impl Plugins {
         }
         let newest = self.newest_of(plugin, Some(&line.words), &shelf.plugins, stop)?;
         let (page, of) = update_text(shelf, &newest, plugin, &line.only, width, lk);
-        let is_among = |one: &plugin_add::Update| line.only.is_empty() || line.only.contains(&one.was.provider);
-        let has = |provider: &Provider| plugin.held.iter().any(|held| held.provider == *provider && !held.through_claude);
-        let waits: Vec<Provider> = plugin.held.iter().filter(|held| (line.only.is_empty() || line.only.contains(&held.provider)) && held.is_held_back()).map(|held| held.provider).collect();
-        if !waits.is_empty() && !newest.of.iter().any(is_among) {
-            return Err(format!("{name} is the newest version already in {}, but Kael keeps it off there until you say yes to it: /plugins {name}", names(&waits), name = visible(&plugin.name)));
-        }
-        if !line.only.is_empty() && line.only.iter().all(has) && !newest.of.iter().any(is_among) {
-            return Ok(Typed::Done(format!("{} is the newest version already in {}.", visible(&plugin.name), names(&line.only))));
+        if let Some(said) = is_the_newest_already(plugin, line, &newest) {
+            return said.map(Typed::Done);
         }
         if newest.of.is_empty() {
             return Ok(Typed::Done(page));
-        }
-        let is_left_off = |one: &plugin_add::Update| one.why_not.is_some() && one.was.state == State::Off;
-        let on: Vec<Provider> = plugin.held.iter().filter(|held| !held.through_claude && held.state != State::Off).map(|held| held.provider).collect();
-        if line.only.is_empty() && waits.is_empty() && !on.is_empty() && newest.of.iter().all(is_left_off) {
-            let off: Vec<String> = newest.of.iter().filter_map(|one| Some(format!("{}: {}.", one.was.provider.name(), one.why_not.as_ref()?.trim_end_matches('.')))).collect();
-            return Ok(Typed::Done(format!("{} is the newest version already in {}. {}", visible(&plugin.name), names(&on), off.join(" "))));
         }
         let mark = mark_of_update(&newest.plugin.version(), &of);
         if !of.is_empty() && shown.contains(&mark) {
@@ -363,6 +351,27 @@ fn left_behind(newest: &plugin_add::ToUpdate, line: &Line, of: &[Provider]) -> O
     let first = left.first().filter(|_| line.only.is_empty())?;
     let (has, its) = if left.len() == 1 { ("has", "its") } else { ("have", "their") };
     Some(format!(" {} still {has} {its} old one, which can be another plugin of the same name. To update that too: /plugins update {} {}", names(&left), visible(&line.words), first.name()))
+}
+
+/// What is said where the AIs of `line` have the newest version already: also when another one is off, and
+/// its old version stays for that.
+fn is_the_newest_already(plugin: &Listed, line: &Line, newest: &plugin_add::ToUpdate) -> Option<Result<String, String>> {
+    let name = visible(&plugin.name);
+    let is_named = |provider: &Provider| line.only.is_empty() || line.only.contains(provider);
+    let has = |provider: &Provider| plugin.by(*provider).is_some_and(|held| !held.through_claude);
+    let waits: Vec<Provider> = plugin.held.iter().filter(|held| is_named(&held.provider) && held.is_held_back()).map(|held| held.provider).collect();
+    let is_left = newest.of.iter().any(|one| is_named(&one.was.provider));
+    let is_left_off = |one: &plugin_add::Update| one.why_not.is_some() && one.was.state == State::Off;
+    let on: Vec<Provider> = plugin.held.iter().filter(|held| !held.through_claude && held.state != State::Off).map(|held| held.provider).collect();
+    match () {
+        () if !waits.is_empty() && !is_left => Some(Err(format!("{name} is the newest version already in {}, but Kael keeps it off there until you say yes to it: /plugins {name}", names(&waits)))),
+        () if !line.only.is_empty() && !is_left && line.only.iter().all(has) => Some(Ok(format!("{name} is the newest version already in {}.", names(&line.only)))),
+        () if is_left && line.only.is_empty() && waits.is_empty() && !on.is_empty() && newest.of.iter().all(is_left_off) => {
+            let off: Vec<String> = newest.of.iter().filter_map(|one| Some(format!("{}: {}.", one.was.provider.name(), one.why_not.as_ref()?.trim_end_matches('.')))).collect();
+            Some(Ok(format!("{name} is the newest version already in {}. {}", names(&on), off.join(" "))))
+        }
+        () => None,
+    }
 }
 
 /// Whether `line` has what an AI calls `plugin`, and not its name.
