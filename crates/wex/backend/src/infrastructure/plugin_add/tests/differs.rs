@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use super::*;
-use crate::infrastructure::plugin_list::{is_alike, is_copy, is_copy_in_use, keep, Files};
+use crate::infrastructure::plugin_list::{changed_files, is_alike, is_copy, is_copy_in_use, keep, Files};
 
 const TAIL: &str = "known=; plugins=; on=; toml=";
 
@@ -1522,6 +1522,41 @@ fn a_command_whose_header_ends_oddly_is_the_one_that_was_read() {
         write(&codexs.join(".codex-plugin/migrated-command-skills/source-command-go/SKILL.md"), &format!("---\nname: \"source-command-go\"\ndescription: \"D\"\n---\n\n# source-command-go\n\nUse this skill when the user asks to run the migrated source command `go`.\n\n## Command Template\n\n{made}\n"));
         assert!(is_copy(&read, &codexs, Provider::Codex, Instant::now() + PATIENCE), "{command:?}");
     }
+}
+
+/// Codex 0.180.0 clears away what a plugin has in the folder for the skills that it makes of commands.
+#[cfg(unix)]
+#[test]
+fn old_skills_that_codex_made_and_a_description_like_its_own_words_are_no_difference() {
+    let root = Dir::new();
+    let [read, codexs] = ["read", "codexs"].map(|name| root.path().join(name));
+    let made = ".codex-plugin/migrated-command-skills";
+    let skill = |description: &str, text: &str| format!("---\nname: x\ndescription: x\n---\n\n# x\n\n{description}\n\n## Command Template\n\n{text}\n");
+    for at in [&read, &codexs] {
+        write(&at.join(".codex-plugin/plugin.json"), r#"{"name":"x"}"#);
+        write(&at.join("commands/go.md"), "---\ndescription: |\n  D\n\n  ## Command Template\n\n  z\n---\nGo.\n");
+    }
+    let is_it = || is_copy(&read, &codexs, Provider::Codex, Instant::now() + PATIENCE);
+    let changed = || changed_files(&read, &codexs, Provider::Codex, Instant::now() + PATIENCE).unwrap();
+    write(&codexs.join(made).join("source-command-go/SKILL.md"), &skill("D\n\n## Command Template\n\nz", "Go."));
+    assert!(is_it() && changed().is_empty(), "a description with that line: {:?}", changed());
+    for old in ["source-command-go", "source-command-old"] {
+        write(&read.join(made).join(old).join("SKILL.md"), &skill("D", "Old."));
+        assert!(is_it() && changed().is_empty(), "{old}: {:?}", changed());
+    }
+    write(&codexs.join(made).join("source-command-go/SKILL.md"), &skill("D\n\n## Command Template\n\nz", "Stop."));
+    assert!(!is_it() && !changed().is_empty(), "nobody read that");
+    std::fs::remove_dir_all(codexs.join(made)).unwrap();
+    assert!(is_it(), "it can make none");
+    write(&root.path().join("elsewhere/source-command-go/SKILL.md"), &skill("D", "Go."));
+    std::os::unix::fs::symlink(root.path().join("elsewhere"), codexs.join(made)).unwrap();
+    assert!(!is_it());
+    std::fs::remove_file(codexs.join(made)).unwrap();
+    for old in ["source-command-go", "source-command-old"] {
+        write(&codexs.join(made).join(old).join("SKILL.md"), &skill("D", "Old."));
+    }
+    assert!(is_it(), "an older Codex leaves them as they are");
+    assert!(!is_copy(&read, &root.path().join("none"), Provider::Codex, Instant::now() + PATIENCE));
 }
 
 /// The project's own copy stays when the one for all projects goes, and so does the yes that was for both.

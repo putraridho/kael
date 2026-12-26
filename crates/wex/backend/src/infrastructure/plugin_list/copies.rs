@@ -81,7 +81,7 @@ pub(in crate::infrastructure) fn changed_files(read: &Path, installed: &Path, pr
     let is_left_out = |root: &Path, one: &Path| {
         let first = one.strip_prefix(root).ok().and_then(|path| path.components().next()).map(|first| root.join(first));
         let is_only_there = root == installed && one.strip_prefix(root).is_ok_and(|path| read.join(path).symlink_metadata().is_err());
-        is_pythons(one) && is_only_there || first.is_some_and(|first| first.ends_with(GITS) || comparing.has_packages && first.ends_with(PACKAGES) || root == installed && !read.join(first.file_name().unwrap_or_default()).exists() && comparing.is_the_providers(&first))
+        is_pythons(one) && is_only_there || one.starts_with(made(root)) && comparing.makes_its_own_skills() || first.is_some_and(|first| first.ends_with(GITS) || comparing.has_packages && first.ends_with(PACKAGES) || root == installed && !read.join(first.file_name().unwrap_or_default()).exists() && comparing.is_the_providers(&first))
     };
     let of = |root: &Path| Some(below(root)?.into_iter().filter(|one| !is_left_out(root, one)).filter_map(|one| one.strip_prefix(root).ok().map(Path::to_path_buf)).collect::<Vec<_>>());
     let mut all = of(&read)?;
@@ -107,7 +107,7 @@ impl Comparing<'_> {
     /// files weren't read.
     fn is_in(&self, read: &Path, installed: &Path, deep: usize) -> bool {
         let (Some(entries), true) = (entries(read), deep < DEEPEST && Instant::now() < self.end) else { return false };
-        let is_left_out = |one: &Path| one.ends_with(GITS) || self.has_packages && one == self.read.join(PACKAGES) || is_pythons(one) && match self.pythons {
+        let is_left_out = |one: &Path| one.ends_with(GITS) || one == made(self.read) && self.makes_its_own_skills() || self.has_packages && one == self.read.join(PACKAGES) || is_pythons(one) && match self.pythons {
             Pythons::CanLack => one.file_name().is_some_and(|name| installed.join(name).symlink_metadata().is_err()),
             Pythons::CanHave => false,
             Pythons::Any => true,
@@ -128,13 +128,21 @@ impl Comparing<'_> {
         if one.is_dir() { self.is_in(one, other, deep + 1) } else { is_the_file(one, other) }
     }
 
+    /// Whether what Codex has in its folder for the skills that it makes of commands is its own. It clears
+    /// away what a plugin brings there.
+    /// FOUND with codex 0.180.0 (2026-12-26).
+    fn makes_its_own_skills(&self) -> bool {
+        let its = made(self.installed);
+        self.provider == Provider::Codex && (its.symlink_metadata().is_err() || !its.is_symlink() && self.are_made_of_commands(&its))
+    }
+
     /// Whether all in `folder` are skills that Codex made of the commands that were read. A manifest can
     /// name those anywhere in the plugin.
     fn are_made_of_commands(&self, folder: &Path) -> bool {
         let text = |file: &Path| Some(file.symlink_metadata().is_ok_and(|about| about.is_file()).then(|| std::fs::read_to_string(file).ok())??.replace("\r\n", "\n"));
         let commands: Vec<String> = below(self.read).unwrap_or_default().iter().filter(|file| file.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("md"))).filter_map(|file| text(file)).collect();
         let is_of = |command: &String, made: &str| body(command) == made || body(command).is_empty() && made == NO_TEXT;
-        let is_one = |file: &PathBuf| text(file).filter(|_| file.ends_with("SKILL.md")).is_some_and(|skill| skill.split_once(TEMPLATE).is_some_and(|(_, made)| commands.iter().any(|command| is_of(command, made.trim()))));
+        let is_one = |file: &PathBuf| text(file).filter(|_| file.ends_with("SKILL.md")).is_some_and(|skill| skill.match_indices(TEMPLATE).any(|(at, over)| commands.iter().any(|command| is_of(command, skill[at + over.len()..].trim()))));
         self.provider == Provider::Codex && below(folder).is_some_and(|files| files.iter().all(is_one))
     }
 
@@ -143,7 +151,7 @@ impl Comparing<'_> {
     fn is_the_providers(&self, other: &Path) -> bool {
         let can_be = |one: &Path| self.pythons != Pythons::CanLack && is_pythons(one);
         let is_empty = || can_be(other) || !other.is_symlink() && other.is_dir() && entries(other).is_some_and(|all| all.iter().all(|one| can_be(one)));
-        if other.parent() == Some(&self.installed.join(MANIFESTS[1])) && other.ends_with(MADE_OF_COMMANDS) && !other.is_symlink() {
+        if other == made(self.installed) && !other.is_symlink() {
             return self.are_made_of_commands(other);
         }
         if other.parent() != Some(self.installed) || other.is_symlink() {
@@ -155,6 +163,10 @@ impl Comparing<'_> {
         let is_a_manifest = || MANIFESTS.into_iter().any(is) && entries(other).is_some_and(|all| all.iter().all(|one| is_a_manifest(one) || one.ends_with(MADE_OF_COMMANDS) && self.are_made_of_commands(one)));
         is(GITS) || self.has_packages && is(PACKAGES) || notes() || is_a_manifest() || is_empty()
     }
+}
+
+fn made(plugin: &Path) -> PathBuf {
+    plugin.join(MANIFESTS[1]).join(MADE_OF_COMMANDS)
 }
 
 /// The text of a command, without what stands over it.
