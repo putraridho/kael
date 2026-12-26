@@ -12,9 +12,9 @@ use kael_shared::domain::text::one_line;
 /// between: one that only ever stops is not helped by a fourth.
 pub const IN_A_ROW: u32 = 3;
 
-/// How many times it is told in one turn, whatever it did in between, so that a model which keeps
-/// asking for what it does not get cannot run for ever.
-pub const IN_A_TURN: u32 = 12;
+/// How many times it is told in one turn, whatever it did in between. A night's work meets many
+/// skips, so this only ends a run that would go on for ever.
+pub const IN_A_TURN: u32 = 200;
 
 /// How much of a command or a question the message repeats: the model knows what it asked for.
 const REPEATED_CHARS: usize = 300;

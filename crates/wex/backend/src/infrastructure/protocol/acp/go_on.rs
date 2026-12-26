@@ -11,6 +11,7 @@ use std::collections::HashSet;
 
 use serde_json::Value;
 
+use super::tool_row::tool_row_summary;
 use super::{rpc, Acp};
 use crate::domain::event::of_call;
 use crate::domain::left_out::{self, LeftOut, IN_A_ROW, IN_A_TURN, WENT_ON};
@@ -29,9 +30,12 @@ pub(super) struct Skips {
     left_out: Vec<LeftOut>,
     /// What the last follow-up named, to name it again to an agent that says nothing even then.
     last_told: Vec<LeftOut>,
-    /// What any follow-up named, and how many named nothing else: an agent that works and then tries
-    /// the same call again gets no further.
+    /// What any follow-up named, what the agent's finished calls did, and how many follow-ups came
+    /// after nothing that was new to either: an agent that looks around and then tries the same call
+    /// again gets no further, and one that did another part of the task does.
     told: Vec<LeftOut>,
+    done: HashSet<String>,
+    did_more: bool,
     nothing_new: u32,
     /// The calls that ended before the last follow-up: an agent that numbers its calls afresh in
     /// each prompt may use their ids again.
@@ -64,6 +68,8 @@ impl Acp {
         if !self.skips.refused.contains(call) && !self.skips.begun.contains(call) {
             self.skips.went_on = true;
             self.skips.in_a_row = 0;
+            let did = self.calls.get(call).and_then(tool_row_summary);
+            self.skips.did_more |= did.is_some_and(|did| self.skips.done.insert(did));
         }
     }
 
@@ -96,7 +102,7 @@ impl Acp {
         }
         let mut left_out = std::mem::take(&mut self.skips.left_out);
         left_out.dedup();
-        if left_out.iter().any(|one| !self.skips.told.contains(one)) {
+        if std::mem::take(&mut self.skips.did_more) || left_out.iter().any(|one| !self.skips.told.contains(one)) {
             self.skips.nothing_new = 0;
         } else if !self.skips.told.is_empty() {
             self.skips.nothing_new += 1;

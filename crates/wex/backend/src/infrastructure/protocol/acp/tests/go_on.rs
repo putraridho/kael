@@ -135,7 +135,7 @@ fn it_is_told_three_times_in_a_row_and_a_finished_call_starts_the_count_again() 
 
     let mut acp = super::go_on::acp(Agent::Antigravity, Mode::Auto);
     let mut prompts = 0;
-    for turn in 0..40 {
+    for turn in 0..400 {
         call(&mut acp, &format!("a{turn}"), "cargo test", &Decision::Allow);
         ends(&mut acp, &format!("a{turn}"), "completed");
         call(&mut acp, &format!("b{turn}"), &format!("git push -f v{turn}"), &skipped());
@@ -160,6 +160,19 @@ fn an_agent_that_only_ever_tries_the_same_call_again_is_not_told_for_ever() {
         end(&mut acp, json!({"stopReason":"cancelled"})).1.is_some()
     });
     assert_eq!(prompts.count(), 4, "the first, and three that had nothing new to say");
+}
+
+#[test]
+fn an_agent_that_gets_on_with_the_task_may_meet_the_same_refusals_all_night() {
+    let mut acp = acp(Agent::Antigravity, Mode::Auto);
+    for step in 0..60 {
+        call(&mut acp, &format!("a{step}"), &format!("cargo test -p part{step}"), &Decision::Allow);
+        ends(&mut acp, &format!("a{step}"), "completed");
+        for (again, command) in ["git push -f", "npm publish"].into_iter().enumerate() {
+            call(&mut acp, &format!("b{step}-{again}"), command, &skipped());
+            assert!(end(&mut acp, json!({"stopReason":"end_turn"})).1.is_some(), "step {step}, {command}");
+        }
+    }
 }
 
 #[test]

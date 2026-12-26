@@ -10,7 +10,7 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
   - **`/skipped` shows what was skipped.** Pick one, or type `/skipped 2`, to allow exactly that call once and have it run. The end of a turn says when there is something. `kael -p` lists it, and its JSON has `skipped`. To allow such a command ahead of time, use `CODE_ALLOWED_TOOLS`; keys and settings stay skipped.
   - **The AI answers its own questions.** It picks the most sensible choice and says which. A form from an MCP server is declined and is in `/skipped`.
   - **Workers don't wait either.** A worker's skipped calls are in `/skipped` too, risky work goes to the planner's review instead of asking you to grill it, and if collecting the finished work fails, Kael tries again by itself.
-  - **Antigravity and Grok go on after a skipped call.** They end their turn there, so Kael tells them why and to do the rest, up to three times in a row.
+  - **Antigravity and Grok go on after a skipped call.** They end their turn there, so Kael tells them why and to do the rest. It gives up only after three times in a row in which nothing new got done.
   - Picking `auto` while a question is open settles it the same way. In `ask`, `edit` and `plan` nothing changes.
   - This stops accidents and bad advice from a text the AI read. It is no sandbox: a script the AI wrote can still do any of it unseen.
 - **Claude, Codex and Grok ask Kael about every command in auto mode,** so that it can skip one. Codex's sandbox stays on. `kael -p --mode auto` works with Grok now; before, Grok stopped at its first command that changed something.

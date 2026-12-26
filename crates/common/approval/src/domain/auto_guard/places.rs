@@ -19,7 +19,7 @@ pub(super) enum Kind {
 const SECRET_AT_HOME: &[&str] = &[
     ".ssh", ".gnupg", ".aws", ".kube", ".azure", ".password-store", ".docker/config.json", ".netrc", "_netrc", ".git-credentials", ".npmrc", ".pypirc",
     ".kael.env", ".jev-router.env", ".claude.json", ".claude/.credentials.json", ".codex/auth.json", ".grok/auth.json", ".gemini/oauth_creds.json",
-    ".gemini/antigravity-cli/oauth_creds.json", ".cargo/credentials", ".cargo/credentials.toml", ".gem/credentials", ".config/gh", ".config/gcloud",
+    ".gemini/antigravity-cli/oauth_creds.json", ".gemini/antigravity-cli/antigravity-oauth-token", ".cargo/credentials", ".cargo/credentials.toml", ".gem/credentials", ".config/gh", ".config/gcloud",
     ".config/op", ".config/google-chrome", ".config/chromium", ".mozilla", ".local/share/keyrings", "library/keychains", "library/cookies",
     "library/application support/google/chrome", "library/application support/firefox",
 ];
