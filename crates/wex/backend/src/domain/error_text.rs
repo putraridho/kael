@@ -221,10 +221,15 @@ pub fn classify_common(message: &str) -> Option<ErrorKind> {
         Some(ErrorKind::Auth)
     } else if is_unusable_here_text(&lower) {
         Some(ErrorKind::UnusableHere)
+    } else if lower.contains(EMPTY_ANSWER) {
+        Some(ErrorKind::Empty)
     } else {
         None
     }
 }
+
+/// What Kael itself says of an ACP agent or the Gemini CLI that ended without a word.
+pub(crate) const EMPTY_ANSWER: &str = "the cli returned an empty response";
 
 #[cfg(test)]
 mod tests {

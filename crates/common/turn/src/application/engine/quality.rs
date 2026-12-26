@@ -245,7 +245,7 @@ impl Engine {
             skips_made: Default::default(),
             skips: &self.skips,
             shell: None,
-            refused: Default::default(),
+            repeats: Default::default(),
             gets_nowhere: Default::default(),
             open: Default::default(),
         };

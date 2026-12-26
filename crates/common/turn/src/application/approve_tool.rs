@@ -1,6 +1,7 @@
 //! Answering a running turn's tool approvals through the [`Ui`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::path::{Component, Path};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -82,8 +83,8 @@ pub(super) struct EngineApprover<'a> {
     pub(super) skips: &'a Skips,
     /// The folder the CLI's shell is in, when it keeps it between commands and does not name it.
     pub(super) shell: Option<KeptFolder>,
-    /// How often each call was refused with nobody there.
-    pub(super) refused: Mutex<HashMap<(String, String), u32>>,
+    /// The calls that were refused with nobody there and those that ran.
+    pub(super) repeats: Mutex<Repeats>,
     /// Told once a call was refused [`TRIES_OF_ONE_CALL`] times.
     pub(super) gets_nowhere: tokio::sync::Notify,
     /// The questions that are on the person's screen.
@@ -107,9 +108,37 @@ impl Open {
     }
 }
 
-/// How often a model may try a call that auto mode refuses before its attempt ends: one that does
-/// nothing else would spend the night on it.
+/// How often a model may try a call that auto mode refuses before its attempt ends, when nothing
+/// new runs in between: one that gets no further would spend the night on it.
 pub(super) const TRIES_OF_ONE_CALL: u32 = 20;
+
+/// How often each call was refused since a call ran that had not run before.
+#[derive(Default)]
+pub(super) struct Repeats {
+    refused: HashMap<(String, String), u32>,
+    ran: HashSet<u64>,
+}
+
+impl Repeats {
+    fn ran(&mut self, req: &PermissionRequest) {
+        let mut call = std::hash::DefaultHasher::new();
+        (&req.tool, format!("{:?}", req.input)).hash(&mut call);
+        if self.ran.insert(call.finish()) {
+            self.refused.clear();
+        }
+    }
+
+    /// Whether `req` was now refused [`TRIES_OF_ONE_CALL`] times.
+    fn refused(&mut self, req: &PermissionRequest) -> bool {
+        let tries = self.refused.entry((req.tool.clone(), req.summary.clone())).or_default();
+        *tries += 1;
+        *tries >= TRIES_OF_ONE_CALL
+    }
+
+    fn too_often(&self) -> Option<String> {
+        self.refused.iter().find(|(_, tries)| **tries >= TRIES_OF_ONE_CALL).map(|((_, summary), _)| summary.clone())
+    }
+}
 
 /// Kael's own tool that puts a worker's changes in the person's files.
 pub const MERGES_WORK: &str = "mcp__kael__merge";
@@ -199,16 +228,13 @@ impl EngineApprover<'_> {
 
     /// The call that was refused too often in this attempt, if one was.
     pub(super) fn tried_too_often(&self) -> Option<String> {
-        let refused = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
-        refused.iter().find(|(_, tries)| **tries >= TRIES_OF_ONE_CALL).map(|((_, summary), _)| summary.clone())
+        self.repeats.lock().unwrap_or_else(PoisonError::into_inner).too_often()
     }
 
-    /// Count a refusal nobody was there for.
+    /// Count a refusal nobody was there for. A command that the sandbox stopped did run, so it is
+    /// none.
     fn note_refusal(&self, req: &PermissionRequest) {
-        let mut refused = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
-        let tries = refused.entry((req.tool.clone(), req.summary.clone())).or_default();
-        *tries += 1;
-        if *tries >= TRIES_OF_ONE_CALL {
+        if !req.is_sandbox_retry() && self.repeats.lock().unwrap_or_else(PoisonError::into_inner).refused(req) {
             self.gets_nowhere.notify_one();
         }
     }
@@ -239,7 +265,7 @@ impl EngineApprover<'_> {
             return Decision::Allow;
         }
         let refusal = if self.skips.ran_already(req) {
-            Refusal { what: format!("ran once already since you allowed it, and the model stopped after that: look first what it did. It {}", refusal.what), ..refusal }
+            Refusal { what: format!("ran once already with the person's yes from /skipped: look first what it did. It {}", refusal.what), ..refusal }
         } else {
             refusal
         };
@@ -423,10 +449,15 @@ impl Approver for EngineApprover<'_> {
     fn decide<'a>(&'a self, req: &'a PermissionRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = Decision> + Send + 'a>> {
         Box::pin(async move {
             let decision = self.answer(req).await;
-            match (&decision, &self.shell) {
-                (Decision::Deny { .. }, _) if self.unattended() => self.note_refusal(req),
-                (Decision::Allow | Decision::AllowAlways, Some(shell)) => shell.runs(req),
-                _ => {}
+            match &decision {
+                Decision::Deny { .. } if self.unattended() => self.note_refusal(req),
+                Decision::Deny { .. } => {}
+                Decision::Allow | Decision::AllowAlways => {
+                    self.repeats.lock().unwrap_or_else(PoisonError::into_inner).ran(req);
+                    if let Some(shell) = &self.shell {
+                        shell.runs(req);
+                    }
+                }
             }
             decision
         })

@@ -271,10 +271,20 @@ async fn the_cd_of_a_command_counts_for_the_next_one_of_claude_code() {
 async fn a_model_that_only_repeats_a_refused_call_is_stopped() {
     let repeats = r#"read p; while echo "ASK:Bash:git push --force"; do read a; done"#;
     let (report, ui, _) = alone("repeats", repeats).await;
-    assert_eq!(report.status, TurnStatus::Failed);
-    assert!(report.message.contains("same refused call 20 times") && report.message.ends_with("git push --force"), "{}", report.message);
+    assert_eq!(report.status, TurnStatus::NoRoute, "there is no other model to go on");
+    assert!(report.message.contains("same refused call 20 times"), "{}", report.message);
     assert_eq!(report.skipped.len(), 1);
     assert!(ui.hints.len() < 60, "{}", ui.hints.len());
+}
+
+#[tokio::test]
+async fn one_that_does_new_work_in_between_or_meets_the_sandbox_goes_on() {
+    let works = r#"read p; n=0; while [ $n -lt 25 ]; do n=$((n+1)); echo "ASK:Bash:git push --force"; read a; echo "ASK:Bash:touch f$n"; read a; done; echo "FIN:done""#;
+    let (report, _, _) = alone("works", works).await;
+    assert_eq!((report.text.as_str(), report.skipped.len()), ("done", 1), "{}", report.message);
+    let sandbox = r#"read p; n=0; while [ $n -lt 25 ]; do n=$((n+1)); echo "RETRY:Bash:git add -A"; read a; done; echo "FIN:done""#;
+    let (report, _, _) = alone("sandbox", sandbox).await;
+    assert_eq!((report.text.as_str(), report.skipped.len()), ("done", 0), "{}", report.message);
 }
 
 #[tokio::test]

@@ -4,7 +4,7 @@
 //! A CLI that passes the reason of a refusal on needs that message rarely. One that does not
 //! (ACP knows only "rejected") mostly ends its turn, often with no answer at all.
 
-use kael_approval::domain::auto_skip::{self, by_auto};
+use kael_approval::domain::auto_skip::{self, by_auto, SANDBOX_STOPPED};
 use kael_approval::domain::permission_request::{Decision, PermissionRequest};
 use kael_shared::domain::text::one_line;
 
@@ -24,13 +24,15 @@ pub const IN_A_TURN: u32 = 200;
 const REPEATED_CHARS: usize = 300;
 
 /// The line for the person when a model that stopped is told to go on.
-pub const WENT_ON: &str = "it stopped at something auto mode left out, so Kael told it to go on with the rest";
+pub const WENT_ON: &str = "it stopped without an answer after something was left out, so Kael told it to go on with the rest";
 
 /// Something auto mode did not give the model.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LeftOut {
     /// A call that was skipped, in one line, and why.
     Call { summary: String, why: String },
+    /// A command that ran until the CLI's own sandbox stopped it.
+    Stopped(String),
     /// A question or a form, which nobody was there to answer.
     Question(String),
 }
@@ -40,6 +42,9 @@ impl LeftOut {
     /// `None` for a yes, and for the no of a person, who says what comes next.
     pub fn of(req: &PermissionRequest, decision: &Decision, unattended: bool) -> Option<Self> {
         let Decision::Deny { reason } = decision else { return None };
+        if reason == SANDBOX_STOPPED {
+            return Some(Self::Stopped(named(req)));
+        }
         (unattended || by_auto(reason)).then(|| Self::Call { summary: named(req), why: auto_skip::why_alone(reason).to_string() })
     }
 
@@ -47,7 +52,7 @@ impl LeftOut {
     pub fn of_a_sub_agent(self) -> Self {
         match self {
             Self::Call { summary, why } => Self::Call { summary, why: format!("{why} A sub-agent of yours wanted it and stopped there: do what is left of its part yourself.") },
-            question => question,
+            other => other,
         }
     }
 
@@ -58,6 +63,7 @@ impl LeftOut {
     fn line(&self) -> String {
         match self {
             Self::Call { summary, why } => format!("- Not run: `{summary}`. Why: {why}"),
+            Self::Stopped(summary) => format!("- Ran until the sandbox stopped it: `{summary}`."),
             Self::Question(text) => {
                 format!("- Not answered: \u{201c}{text}\u{201d} If that was your question, pick the most sensible choice yourself. If a tool wanted it, do without that tool.")
             }
@@ -89,11 +95,18 @@ If you had given your final answer already and nothing else is left, say only th
     )
 }
 
+/// Codex stops waiting for a script when a message comes in, and what still runs of it ends with
+/// the turn.
+const COMMANDS_BESIDE: &str = "If other commands of yours still run beside it, wait for them before you end.";
+
 /// Said to a model beside a refusal its CLI gives no reason for, while its turn goes on.
 pub fn told_beside(left_out: &LeftOut) -> String {
+    if let LeftOut::Stopped(summary) = left_out {
+        return format!("(This message is from Kael, not from the person.) About `{summary}`: {SANDBOX_STOPPED} {COMMANDS_BESIDE}");
+    }
     format!(
         "(This message is from Kael, not from the person.) Auto mode is on and nobody is there, so this was left out:\n{}\n\n\
-Don't try it again, take another way only if the line above names one, and don't stop here: do the rest of the task, and say at the end what was left out.",
+Don't try it again, take another way only if the line above names one, and don't stop here: do the rest of the task, and say at the end what was left out. {COMMANDS_BESIDE}",
         left_out.line()
     )
 }
@@ -102,6 +115,7 @@ Don't try it again, take another way only if the line above names one, and don't
 pub fn stopped_after(left_out: &[LeftOut]) -> String {
     let last = left_out.last().map(|last| match last {
         LeftOut::Call { summary, .. } => format!("`{summary}` was left out in auto mode"),
+        LeftOut::Stopped(summary) => format!("the sandbox stopped `{summary}`"),
         LeftOut::Question(text) => format!("nobody was there to answer \u{201c}{text}\u{201d}"),
     });
     format!("stopped without an answer after {}: send a message to go on, or /skipped to see what was skipped and allow it", last.unwrap_or_default())
@@ -140,6 +154,14 @@ mod tests {
         assert_eq!(LeftOut::of(&request("npm install"), &hook, true), Some(LeftOut::Call { summary: "npm install".into(), why: "a hook refused it: use pnpm".into() }));
         assert_eq!(LeftOut::of(&edit, &hook, true), Some(LeftOut::Call { summary: "Edit .mcp.json".into(), why: "a hook refused it: use pnpm".into() }));
         assert!(go_on(&[LeftOut::of(&edit, &hook, true).unwrap().of_a_sub_agent()]).contains("sub-agent of yours"));
+    }
+
+    #[test]
+    fn a_command_the_sandbox_stopped_is_not_said_to_be_left_out() {
+        let stopped = LeftOut::of(&request("git add -A"), &Decision::Deny { reason: SANDBOX_STOPPED.into() }, true).unwrap();
+        assert_eq!(stopped, LeftOut::Stopped("git add -A".into()));
+        let said = told_beside(&stopped);
+        assert!(said.contains("escalated permissions") && !said.contains("Don't try it again") && !said.contains("Not run"), "{said}");
     }
 
     #[test]

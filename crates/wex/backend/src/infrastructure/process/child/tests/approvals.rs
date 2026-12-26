@@ -199,15 +199,15 @@ async fn an_empty_answer_after_a_skipped_call_goes_on_in_the_same_session() {
     assert!(events.iter().any(|e| matches!(e, Event::Hint(h) if h.contains("told it to go on"))), "{events:?}");
 }
 
-/// Another provider would be refused the same, and the setting that allows a tool in a run with
-/// nobody there is not what helps in auto mode.
+/// The refusal ended nothing but this model's part: the next one goes on with the rest. And the
+/// setting that allows a tool in a run with nobody there is not what helps in auto mode.
 #[tokio::test]
-async fn a_model_that_stays_silent_after_a_skipped_call_ends_the_turn_instead_of_failing_over() {
+async fn a_model_that_stays_silent_after_a_skipped_call_leaves_the_rest_to_the_next() {
     for fin in ["FIN:", "FINS:", "FAIL:empty response"] {
         let script = format!(r#"read prompt; echo "ASK:Bash:git push -f"; read ans; echo "{fin}""#);
         let (r, _) = run_asking(&script, &Scripted::new(0, skipped()), 5000).await;
         let err = r.unwrap_err();
-        assert_eq!(err.kind, ErrorKind::ToolDenied, "{fin}: {}", err.message);
+        assert_eq!(err.kind, ErrorKind::Empty, "{fin}: {}", err.message);
         assert!(err.message.contains("`git push -f` was left out in auto mode") && err.message.contains("/skipped"), "{}", err.message);
         assert!(!err.message.contains("CODE_ALLOWED_TOOLS"), "{}", err.message);
     }
