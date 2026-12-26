@@ -22,7 +22,7 @@ pub enum Startup {
     Done(i32),
     Key { action: KeyAction, no_color: bool },
     /// `kael party`: a terminal onto the daemon's party task of `dir`.
-    Party { dir: PathBuf, mode: kael_approval::domain::mode::Mode, no_color: bool },
+    Party { dir: PathBuf, mode: kael_approval::domain::mode::Mode, web: bool, no_color: bool },
     Run(Box<RunState>),
 }
 
@@ -84,8 +84,8 @@ pub fn prepare() -> Startup {
             return Startup::Done(2);
         }
     };
-    if let Action::Party { mode } = args.action {
-        return Startup::Party { dir, mode, no_color: args.no_color };
+    if let Action::Party { mode, web } = args.action {
+        return Startup::Party { dir, mode, web, no_color: args.no_color };
     }
     apply_layered_settings(&args, &dir);
     let term = Term::detect(args.no_color);
@@ -99,7 +99,10 @@ pub async fn run_prepared(startup: Startup) -> i32 {
     let run = match startup {
         Startup::Done(code) => return code,
         Startup::Key { action, no_color } => return crate::app::key_setup::key_command(action, no_color).await,
-        Startup::Party { dir, mode, no_color } => {
+        Startup::Party { dir, mode, web, no_color } => {
+            if web {
+                return crate::app::party::party_web_command(&dir, mode.name()).await;
+            }
             let style = if no_color { Style::off() } else { Style::detect(std::io::stdout().is_terminal()) };
             return crate::app::party::party_command(&dir, mode.name(), style).await;
         }

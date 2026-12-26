@@ -33,6 +33,10 @@ use crate::infrastructure::ask_files::AskFiles;
 use crate::infrastructure::party_schedules;
 use crate::infrastructure::party_wire::{command_refusal, parse_command, write_line};
 
+mod watch;
+mod web;
+mod web_auth;
+
 /// The engine, or a fake in tests.
 pub trait TurnRunner: Send {
     fn run<'a>(&'a mut self, prompt: &'a str, ui: &'a mut dyn Ui, cancel: &'a Cancel) -> BoxFut<'a, (TurnStatus, String)>;
@@ -840,6 +844,10 @@ struct HostInner {
     watching: AtomicBool,
     /// Names this daemon run: event numbers start over in each.
     epoch: String,
+    parked_watchers: Mutex<HashMap<String, Vec<tokio::sync::oneshot::Sender<Arc<PartyTask>>>>>,
+    watchers: Mutex<watch::Watchers>,
+    watchers_tx: tokio::sync::watch::Sender<usize>,
+    web: Mutex<Option<web::WebServer>>,
 }
 
 impl PartyHost {
@@ -849,6 +857,7 @@ impl PartyHost {
 
     pub fn with_state(make: MakeRunner, clock: Clock, state_dir: Option<PathBuf>) -> Self {
         let (board_tx, _) = broadcast::channel(64);
+        let (watchers_tx, _) = tokio::sync::watch::channel(0);
         Self {
             inner: Arc::new(HostInner {
                 make,
@@ -865,6 +874,10 @@ impl PartyHost {
                 schedules: AtomicUsize::new(0),
                 watching: AtomicBool::new(false),
                 epoch: kael_shared::infrastructure::secret::new_token().chars().take(16).collect(),
+                parked_watchers: Mutex::default(),
+                watchers: Mutex::default(),
+                watchers_tx,
+                web: Mutex::default(),
             }),
         }
     }
@@ -949,7 +962,7 @@ impl PartyHost {
         };
         let task = PartyTask::start(self.clone(), key.to_string(), dir, mode, meta, runner, 0);
         let n = task.send(claimed.prompt);
-        lock(&self.inner.tasks).insert(key.to_string(), task.clone());
+        self.insert_task(key.to_string(), task.clone());
         self.persist_row(&task.row());
         self.broadcast_board();
         Ok((task, n))
@@ -1126,7 +1139,7 @@ impl PartyHost {
         };
         let task = PartyTask::start(self.clone(), key.clone(), dir, mode, meta, runner, 0);
         let row = task.row();
-        lock(&self.inner.tasks).insert(key, task.clone());
+        self.insert_task(key, task.clone());
         self.persist_row(&row);
         self.broadcast_board();
         task
@@ -1172,8 +1185,19 @@ impl PartyHost {
                 task.feed.push(PartyEvent::Text { answer: (idx + 1) as u64, text: reply });
             }
         }
-        lock(&self.inner.tasks).insert(key.to_string(), task.clone());
+        self.insert_task(key.to_string(), task.clone());
         Ok(task)
+    }
+
+    fn insert_task(&self, key: String, task: Arc<PartyTask>) {
+        let waiters = {
+            let mut tasks = lock(&self.inner.tasks);
+            tasks.insert(key.clone(), task.clone());
+            lock(&self.inner.parked_watchers).remove(&key).unwrap_or_default()
+        };
+        for tx in waiters {
+            let _ = tx.send(task.clone());
+        }
     }
 
     fn all(&self) -> Vec<Arc<PartyTask>> {
@@ -1249,6 +1273,11 @@ impl PartyDoor for PartyHost {
                 meta.group != "resolved" && (meta.status == "waiting for you" || t.questions.open_count() > 0)
             })
             .count()
+    }
+
+    fn close_watchers(&self, why: &'static str) -> BoxFut<'static, ()> {
+        let host = self.clone();
+        Box::pin(async move { host.close_web_watchers(why).await })
     }
 }
 
@@ -1445,6 +1474,7 @@ impl PartyHost {
                 };
                 send(write, &answer).await.is_ok()
             }
+            PartyCommand::WebLink { id } => self.issue_web_link(id, write).await,
             PartyCommand::Answer { id, question, choice } => {
                 let answer = match active.as_ref() {
                     None => PartyLine::Refused { id, why: "no task open".into() },
