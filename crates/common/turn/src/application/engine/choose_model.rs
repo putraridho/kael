@@ -363,6 +363,8 @@ impl Engine {
                 format!("MCP: {names} ({kept})")
             } else if preferred.is_some_and(|models| models.contains(spec)) {
                 format!("MCP: {names}")
+            } else if failed.is_some() {
+                format!("MCP: no other provider that can take this turn has {names}; routing normally")
             } else {
                 format!("MCP: no eligible provider is configured for {names}; routing normally")
             }

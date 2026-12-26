@@ -51,8 +51,15 @@ const BETWEEN: [&str; 6] = ["the", "my", "our", "your", "a", "server"];
 /// Whether `before`, the words up to a server's name, say to go without it.
 fn goes_without(before: &[String]) -> bool {
     const NOT: [&str; 8] = ["without", "never", "avoid", "dont", "jangan", "jgn", "tanpa", "bukan"];
-    let mut before = before.iter().rev().map(String::as_str).skip_while(|word| BETWEEN.contains(word) || BEFORE.contains(word));
+    const USING: [&str; 4] = ["using", "pakai", "memakai", "menggunakan"];
+    const LESS: [&str; 7] = ["ever", "even", "want", "need", "you", "to", "me"];
+    if before.windows(2).last().is_some_and(|two| ["stop", "berhenti"].contains(&two[0].as_str()) && USING.contains(&two[1].as_str())) {
+        return true;
+    }
+    let mut before = before.iter().rev().map(String::as_str).skip_while(|word| BETWEEN.contains(word) || BEFORE.contains(word)).skip_while(|word| LESS.contains(word));
     match before.next() {
+        Some("of") => before.next() == Some("instead"),
+        Some("than") => before.next() == Some("rather"),
         Some("t") => before.next() == Some("don"),
         Some("not") => before.next() == Some("do"),
         Some(word) => NOT.contains(&word),
@@ -151,10 +158,10 @@ mod tests {
     #[test]
     fn a_server_that_the_prompt_wants_to_go_without_is_not_named() {
         let named = |prompt: &str| !named_in(vec![linear()], prompt).is_empty();
-        for prompt in ["don't use linear", "don\u{2019}t use the linear server", "do not use linear for this", "do it without linear", "never call linear", "jangan pakai linear", "tanpa linear ya"] {
+        for prompt in ["don't use linear", "don\u{2019}t use the linear server", "do not use linear for this", "do it without linear", "never call linear", "jangan pakai linear", "tanpa linear ya", "stop using linear", "instead of using linear, grep", "grep rather than linear", "I don't want you to use linear", "don't ever use linear", "you don't need to ask linear", "berhenti pakai linear"] {
             assert!(!named(prompt), "{prompt}");
         }
-        for prompt in ["why can't you use linear", "don't use jira, check linear", "without linear it fails, so use linear"] {
+        for prompt in ["why can't you use linear", "don't use jira, check linear", "without linear it fails, so use linear", "I want you to use linear", "when it stops, use linear", "use linear instead of jira"] {
             assert!(named(prompt), "{prompt}");
         }
     }

@@ -349,6 +349,15 @@ async fn a_plugins_name_is_never_read_as_what_the_person_typed() {
     r.out.clear();
     run(&mut r, "/mcp login plugin:kit:srv").await;
     assert!(r.out.text().contains("the plugin of `plugin:kit:srv` is off for now: /plugins says why"), "{}", r.out.text());
+    r.out.clear();
+    run(&mut r, "/mcp login srv").await;
+    assert!(r.out.text().contains("the plugin of `plugin:kit:srv` is off for now"), "its own name is enough where only one has it: {}", r.out.text());
+    r.out.clear();
+    run(&mut r, "/mcp approve plugin:kit:srv").await;
+    assert!(r.out.text().contains("plugin:kit:srv comes from the plugin kit: see whether that one waits for your yes with /plugins kit"), "{}", r.out.text());
+    r.out.clear();
+    run(&mut r, "/mcp remove srv").await;
+    assert!(r.out.text().contains("comes from a plugin") && !r.out.text().contains("not configured"), "{}", r.out.text());
 }
 
 #[tokio::test]

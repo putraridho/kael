@@ -147,7 +147,10 @@ impl Repl {
         }
         let chosen: Vec<&ProjectServer> = waiting.iter().copied().filter(|s| wanted.is_none_or(|w| w == "all" || s.name == w)).collect();
         if chosen.is_empty() {
-            let why = format!("{} {}", lk.alert("✗"), lk.secondary(&why_none(&project, wanted.unwrap_or_default())));
+            let name = wanted.unwrap_or_default();
+            let of_a_plugin = self.mcp_listed().into_iter().find(|listed| listed.name == name).and_then(|listed| listed.brought);
+            let why = of_a_plugin.map_or_else(|| why_none(&project, name), |brought| format!("{} comes from the plugin {}: see whether that one waits for your yes with /plugins {}", visible(name), visible(&brought.plugin), visible(&as_typed(&brought.plugin))));
+            let why = format!("{} {}", lk.alert("✗"), lk.secondary(&why));
             return self.console.out(&[vec![why], left_out].concat().join("\n"));
         }
         let shown = chosen.iter().all(|s| self.project_servers.shown.contains(&s.version()));
@@ -172,8 +175,18 @@ impl Repl {
         self.project_servers_settled();
     }
 
+    /// `server` as the list names it: that of a plugin can be typed by its own name, where only one has that.
+    fn whole_name(&self, server: &str) -> String {
+        let list = self.mcp_listed();
+        let mut of_plugins = list.iter().filter(|listed| listed.brought.as_ref().is_some_and(|brought| brought.server == server)).map(|listed| &listed.name);
+        let one = of_plugins.next().filter(|one| of_plugins.all(|other| other == *one));
+        one.filter(|_| !list.iter().any(|listed| listed.name == server)).map_or(server, String::as_str).to_string()
+    }
+
     /// `/mcp edit <server> [place]`: the form with what it has now.
     fn mcp_edit(&mut self, server: &str, place: Option<Place>) {
+        let server = self.whole_name(server);
+        let server = server.as_str();
         let host = self.mcp_host();
         let list = self.mcp_listed();
         let of_it: Vec<&Listed> = list.iter().filter(|listed| listed.name == server && place.is_none_or(|place| listed.place == place)).collect();
@@ -199,6 +212,8 @@ impl Repl {
     /// `/mcp remove <server> [place]`: from the place that was named. Without one it asks first,
     /// and where nobody can be asked it only takes a server out of the one file it is in.
     fn mcp_remove(&mut self, server: &str, place: Option<&str>) {
+        let server = self.whole_name(server);
+        let server = server.as_str();
         let host = self.mcp_host();
         let list: Vec<Listed> = self.mcp_listed().into_iter().filter(|listed| listed.name == server).collect();
         let removable: Vec<(Place, Held)> = list.iter().flat_map(|listed| listed.held.iter().filter(|held| listed.can_remove(held, &host.dir)).map(|held| (listed.place, held.clone()))).collect();
@@ -318,6 +333,8 @@ impl Repl {
 
     /// `/mcp login <server> [provider]`: with the one named, or the first that can.
     fn mcp_login(&mut self, server: &str, wanted: Option<&str>) {
+        let server = self.whole_name(server);
+        let server = server.as_str();
         let lk = Look::new(self.out_style());
         let list = self.mcp_listed();
         let shown = visible(server);
