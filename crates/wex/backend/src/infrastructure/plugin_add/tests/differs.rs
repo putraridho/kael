@@ -582,6 +582,40 @@ fn has_one_for_the_project_too() {
 
 #[cfg(unix)]
 #[test]
+fn what_the_list_says_of_the_projects_copy_is_what_a_turn_does() {
+    in_a_home("differs::has_two_by_hand");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "run by what_the_list_says_of_the_projects_copy_is_what_a_turn_does"]
+fn has_two_by_hand() {
+    let home = Home::here();
+    home.shop_is_a_repository();
+    assert_eq!(home.add(&home.read("o/shop", "demo"), &[Provider::Claude]), [Ok(())]);
+    let list = home.at(".claude/plugins/installed_plugins.json");
+    let mut now: Value = serde_json::from_str(&std::fs::read_to_string(&list).unwrap()).unwrap();
+    write(&home.at("old/run.sh"), "older");
+    let first = json!({ "scope": "project", "projectPath": home.at("project").canonicalize().unwrap(), "installPath": home.at("old") });
+    now["plugins"]["demo@shop"].as_array_mut().unwrap().insert(0, first);
+    write(&list, &now.to_string());
+    let its = || home.have().iter().filter_map(|listed| listed.by(Provider::Claude).cloned()).find(|held| held.files.as_ref().unwrap().folder.ends_with("old")).unwrap();
+    let turn_goes_without = || Holds::from(&home.sources(), &[]).claude.get("demo@shop") == Some(&false);
+    let mut wrong = Vec::new();
+    if !matches!(its().state, State::NeedsYes(_)) || !turn_goes_without() {
+        wrong.push(format!("no file of the project names it now (another branch), and nobody read this copy: {:?}", its().state));
+    }
+    write(&home.at("project/.claude/settings.json"), r#"{"enabledPlugins":{"demo@shop":true}}"#);
+    std::fs::remove_file(home.at("kael/plugins-approved")).unwrap();
+    if its().is_held_back() != turn_goes_without() {
+        wrong.push(format!("never a yes to it: the list says {:?}, and a turn goes without it: {}", its().state, turn_goes_without()));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert_eq!(its().state, State::On, "the person has it by hand");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_plugin_is_read_as_claude_code_will_get_it() {
     in_a_home("differs::reads_what_claude_code_just_got");
 }
