@@ -471,7 +471,11 @@ impl PluginHost for Shop {
     }
 
     fn add(&self, plugin: &ToAdd, to: &[Provider]) -> Job<Said> {
-        let new = Listed { held: vec![Held { id: plugin.offer.id(), ..held(Provider::Codex, State::On) }], ..plugin_at(&plugin.offer.name) };
+        let own = plugin.of.iter().find_map(|(provider, of)| of.as_ref().ok().filter(|_| *provider == Provider::Grok)?.own_name.clone());
+        let new = match own.filter(|_| to == [Provider::Grok]) {
+            Some(own) => Listed { held: vec![Held { id: own.clone(), ..held(Provider::Grok, State::On) }], ..plugin_at(&own) },
+            None => Listed { held: vec![Held { id: plugin.offer.id(), ..held(Provider::Codex, State::On) }], ..plugin_at(&plugin.offer.name) },
+        };
         self.told("added", &plugin.offer.name, to, if self.works { vec![demo(), new] } else { vec![demo()] })
     }
 
@@ -593,6 +597,24 @@ fn page_to_add(shop: &kael_testkit::temp_folder::Dir, name: &str, providers: &[P
     press(&mut screen, &[KeyCode::Enter]);
     answered(&mut screen);
     (screen, asked)
+}
+
+#[test]
+fn what_only_grok_got_by_its_own_name_shows_its_page() {
+    let shop = shop();
+    let (screen, asked) = in_shop(&shop, vec![], true);
+    let shelf = Shelf { providers: Provider::ALL.to_vec(), ..Shelf::default() };
+    let mut screen = PluginScreen { shelf, ..screen }.only(vec![Provider::Grok]).adding(Some("./market"), "timer");
+    answered(&mut screen);
+    press(&mut screen, &[KeyCode::Enter]);
+    answered(&mut screen);
+    shown(&screen, 80, 28);
+    wait_for(&mut screen, PAUSE);
+    press(&mut screen, &[KeyCode::Char('y')]);
+    answered(&mut screen);
+    let card = shown(&screen, 80, 28);
+    assert_eq!(*asked.lock().unwrap(), ["added timer grok"]);
+    assert!(card.starts_with("━━ CLOCK") && card.contains("✓ added it") && !card.contains("[y]"), "{card}");
 }
 
 #[test]
@@ -808,6 +830,16 @@ fn what_cannot_be_done_says_why() {
     press(&mut theirs, &[KeyCode::Char('d')]);
     let page = shown(&theirs, 80, 28);
     assert!(page.contains("[y] delete it from antigravity") && page.contains("then no copy is left"), "{page}");
+
+    let mut groks = Held { id: "demo".into(), ..held(Provider::Grok, State::On) };
+    groks.files.as_mut().unwrap().folder = "/x/.grok/installed-plugins/demo-1".into();
+    let mut both = open(Listed { held: vec![held(Provider::Claude, State::On), Held { id: "demo".into(), ..held(Provider::Antigravity, State::Installed) }, groks], ..demo() }, false);
+    press(&mut both, &[KeyCode::Char('d')]);
+    let page = shown(&both, 80, 28);
+    assert!(page.contains("✓ claude · market   ○ antigravity · market   ○ grok · market") && page.contains("In antigravity and grok it"), "{page}");
+    press(&mut both, &[KeyCode::Char(' '), KeyCode::Right, KeyCode::Right, KeyCode::Char(' ')]);
+    let page = shown(&both, 80, 28);
+    assert!(page.contains("○ claude · market   ○ antigravity · market ▸ ✓ grok") && page.contains("Grok then uses Claude's"), "{page}");
 
     let mut low = open(demo(), false).deleting();
     assert!(!shown(&low, 40, 9).contains("[y]"));

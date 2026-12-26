@@ -310,6 +310,8 @@ fn antigravitys_plugins_are_there_but_their_switch_is_unknown() {
     world.write(".gemini/config/plugins/maps/commands/find.md", "Find it");
     let texts = || texts::texts(&read(&world.sources()).plugins, &world.sources()).entries.iter().map(|entry| entry.name.clone()).collect::<Vec<_>>();
     assert_eq!(texts(), ["maps:find"], "it counts as on");
+    world.write(".gemini/config/plugins/maps/plugin.json", r#"{"name":"maps","defaultEnabled":false}"#);
+    assert_eq!(state(&world.one(), Provider::Antigravity), Some(&State::Installed), "only Claude Code knows that word");
     world.write(".gemini/config/plugins/maps/plugin.json", r#"{"name":"maps","disabled":true}"#);
     assert_eq!(texts(), Vec::<String>::new());
     assert_eq!(state(&world.one(), Provider::Antigravity), Some(&State::Off));

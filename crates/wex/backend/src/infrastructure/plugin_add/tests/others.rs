@@ -52,6 +52,7 @@ fn what_the_others_would_have_of_a_plugin() {
         (".mcp.json", json!({ "command": "sh", "args": ["${CLAUDE_PLUGIN_ROOT}/../shared/run.sh"] }), false),
         (".mcp.json", json!({ "command": "cd \"${CLAUDE_PLUGIN_ROOT}\"/..;sh shared/x" }), false),
         (".mcp.json", json!({ "command": "srv", "env": { "PATH": "/bin:../b" } }), false),
+        (".mcp.json", json!({ "command": "./run.sh", "cwd": "${CLAUDE_PLUGIN_ROOT}/../shared" }), false),
         (".mcp.json", json!({ "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/../dist/x.js\" a..b" }), true),
         (".lsp.json", json!({ "command": "${CLAUDE_PLUGIN_ROOT}/../shared/ls" }), false),
         (".lsp.json", json!({ "command": "ls" }), true),

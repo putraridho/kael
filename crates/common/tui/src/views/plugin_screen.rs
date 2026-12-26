@@ -116,7 +116,7 @@ pub fn offer_text(plugin: &ToAdd, providers: &[Provider], width: usize, lk: &Loo
 pub fn delete_text(shelf: &Shelf, plugin: &Listed, from: &[Provider], width: usize, lk: &Look) -> String {
     let its = plugin.held.iter().filter(|held| from.contains(&held.provider)).map(|held| held.provider.name()).collect::<Vec<_>>().join(", ");
     let head = [menu_top(&format!("delete {}", draw::title(shelf, plugin)), &its, width, lk)];
-    head.into_iter().chain(wrapped(&deleting::what_goes(plugin.pack.is_some(), from), width, |l| lk.ink(l))).collect::<Vec<_>>().join("\n")
+    head.into_iter().chain(wrapped(&deleting::what_goes(plugin, from), width, |l| lk.ink(l))).collect::<Vec<_>>().join("\n")
 }
 
 /// How a plugin stands on the whole, in a word or two: what needs the person goes first.
@@ -405,16 +405,17 @@ impl PluginScreen {
             self.said = Some((Err("Something went wrong. Try again.".into()), Instant::now()));
             return;
         };
-        let added = self.offering.as_ref().and_then(|offering| offering.plugin.as_ref()).map(|plugin| (plugin.offer.name.clone(), plugin.offer.id()));
+        let added = self.offering.as_ref().and_then(|offering| offering.plugin.as_ref()).cloned();
         let ids: Vec<String> = self.opened().into_iter().flat_map(|plugin| &plugin.held).map(|held| held.id.clone()).collect();
         self.show(shelf);
         let is_another = |plugin: &Listed| !plugin.held.is_empty() && !plugin.held.iter().any(|held| ids.contains(&held.id));
         if self.deleting.take().is_some() && self.opened().is_some_and(is_another) {
             self.open = None;
         }
-        if let Some((name, id)) = added {
-            let is_there = self.shelf.plugins.iter().any(|plugin| plugin.held.iter().any(|held| held.id == id));
-            if let Some(at) = self.at(&name, Place::Everywhere, Some(&id)).filter(|_| is_there) {
+        if let Some(plugin) = added {
+            let best = self.at(&plugin.offer.name, Place::Everywhere, Some(&plugin.offer.id()));
+            let has = |at: &usize| plugin.is_in(&self.shelf.plugins[*at]);
+            if let Some(at) = best.filter(has).or_else(|| (0..self.shelf.plugins.len()).find(has)) {
                 self.only.clear();
                 (self.open, self.offering, self.finding) = (Some(at), None, None);
                 self.filter.take();

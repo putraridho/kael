@@ -302,14 +302,18 @@ pub fn keeps(listed: &Listed, held: &Held) -> Option<String> {
 }
 
 /// Whether two providers' copies in one row are one plugin. Grok and Antigravity name no marketplace, so
-/// for theirs the version and the names in them have to say it.
+/// for theirs the version and what is in them have to say it.
 pub fn is_the_same(one: &Held, other: &Held) -> bool {
-    let names = |held: &Held| held.files.as_ref().map(|files| {
-        let mut names = [files.parts.skills.clone(), files.parts.commands.clone()].concat();
-        names.sort();
-        names
-    });
-    one.id == other.id || !(one.id.contains('@') && other.id.contains('@')) && one.version == other.version && names(one).is_some() && names(one) == names(other)
+    let sorted = |mut all: Vec<String>| {
+        all.sort();
+        all
+    };
+    let names = |files: &Files| sorted([files.parts.skills.clone(), files.parts.commands.clone()].concat());
+    let is_alike = |one: &Files, other: &Files| if names(one).is_empty() { !commands(one).is_empty() && sorted(commands(one)) == sorted(commands(other)) } else { names(one) == names(other) };
+    if one.id.contains('@') && other.id.contains('@') {
+        return one.id == other.id;
+    }
+    one.version == other.version && one.files.as_ref().zip(other.files.as_ref()).is_some_and(|(one, other)| is_alike(one, other))
 }
 
 /// The repository in Grok's folder that has the plugin in `folder`.

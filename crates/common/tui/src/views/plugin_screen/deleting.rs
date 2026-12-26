@@ -2,8 +2,9 @@
 
 use kael_backend::infrastructure::mcp_list::Provider;
 use kael_backend::infrastructure::plugin_add::{is_the_same, keeps};
-use kael_backend::infrastructure::plugin_list::{Held, Listed};
+use kael_backend::infrastructure::plugin_list::{Held, Listed, State};
 
+use super::adding::in_words;
 use super::draw::{title, Keys};
 use super::reader::Reader;
 use super::ticks::{Tick, Ticks};
@@ -19,12 +20,22 @@ pub(super) struct Deleting {
     can_be: bool,
 }
 
+/// Whether an AI that names no marketplace may have a plugin of its own there, which only has the
+/// same name as the others'.
+fn is_another(plugin: &Listed, held: &Held) -> bool {
+    !held.id.contains('@') && !plugin.held.iter().all(|other| other.provider == held.provider || other.through_claude || is_the_same(held, other))
+}
+
 /// What goes with a plugin.
-pub(super) fn what_goes(is_kaels: bool, from: &[Provider]) -> String {
-    let what = if is_kaels { "This deletes its folder from Kael." } else { "Its files go, and your yes to what it runs." };
+pub(super) fn what_goes(plugin: &Listed, from: &[Provider]) -> String {
+    let what = if plugin.pack.is_some() { "This deletes its folder from Kael." } else { "Its files go, and your yes to what it runs." };
     let claudes = if from.contains(&Provider::Claude) { " Claude Code also deletes the settings and the data that the plugin saved there." } else { "" };
     let again = if from.contains(&Provider::Antigravity) { "You can add it again, unless you made it yourself in Antigravity: then no copy is left." } else { "You can add it again." };
-    format!("{what}{claudes} {again}")
+    let is_on = |provider: Provider| plugin.by(provider).is_some_and(|held| held.state == State::On);
+    let still = if from.contains(&Provider::Grok) && !from.contains(&Provider::Claude) && is_on(Provider::Claude) { " Grok then uses Claude's, so it still has the plugin." } else { "" };
+    let others: Vec<&str> = plugin.held.iter().filter(|held| !from.contains(&held.provider) && is_another(plugin, held)).map(|held| held.provider.name()).collect();
+    let others = if others.is_empty() { String::new() } else { format!(" In {} it can be another plugin of the same name.", in_words(&others)) };
+    format!("{what}{claudes}{still}{others} {again}")
 }
 
 impl Deleting {
@@ -33,11 +44,10 @@ impl Deleting {
     pub fn of(plugin: &Listed, only: &[Provider], id: Option<&str>) -> Self {
         let id = id.filter(|id| plugin.held.iter().any(|held| held.id.eq_ignore_ascii_case(id)));
         let is_one = plugin.held.iter().all(|held| held.id == plugin.held[0].id);
-        let is_another = |held: &Held| !held.id.contains('@') && !plugin.held.iter().all(|other| other.provider == held.provider || other.through_claude || is_the_same(held, other));
         let all: Vec<Tick> = plugin.held.iter().map(|held| Tick {
             provider: held.provider,
             from: held.from.clone().filter(|_| !is_one),
-            is_on: (only.is_empty() && !is_another(held) || only.contains(&held.provider)) && id.is_none_or(|id| held.id.eq_ignore_ascii_case(id)),
+            is_on: (only.is_empty() && !is_another(plugin, held) || only.contains(&held.provider)) && id.is_none_or(|id| held.id.eq_ignore_ascii_case(id)),
             why_not: keeps(plugin, held),
         }).collect();
         let is_kaels = plugin.pack.is_some();
@@ -55,12 +65,12 @@ impl Deleting {
         let hints = [self.can_go().then_some(("y", yes.as_str())), self.ticks.has_a_choice().then_some(("←→ space", "choose")), Some(("↑↓", "scroll")), Some(("esc", if self.can_be { "keep it" } else { "back" }))];
         let keys = Keys::new(hints, width, lk);
         let room = height.saturating_sub(head.len() + 2 + keys.rows + said.len());
-        let shown = self.reader.shown(|| self.page(width, lk), width, room, self.can_go().then_some("delete it"), lk);
+        let shown = self.reader.shown(|| self.page(plugin, width, lk), width, room, self.can_go().then_some("delete it"), lk);
         let keys = keys.shown(at_work, self.reader.is_read(), shown.is_cut, width, lk);
         Parts { head, body: shown.body, foot: std::iter::once(shown.under).chain(said).collect(), keys, ..Parts::default() }
     }
 
-    fn page(&self, width: usize, lk: &Look) -> Vec<String> {
+    fn page(&self, plugin: &Listed, width: usize, lk: &Look) -> Vec<String> {
         let mut rows = vec![String::new()];
         if !self.is_kaels {
             rows.push(section("delete it from", "", width, lk));
@@ -68,7 +78,7 @@ impl Deleting {
             rows.push(String::new());
         }
         if self.can_be {
-            rows.extend(wrapped(&what_goes(self.is_kaels, &self.ticks.ticked()), width, |l| lk.ink(l)));
+            rows.extend(wrapped(&what_goes(plugin, &self.ticks.ticked()), width, |l| lk.ink(l)));
         }
         rows
     }

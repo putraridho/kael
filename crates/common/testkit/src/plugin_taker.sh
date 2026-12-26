@@ -28,6 +28,6 @@ esac
 repos=
 for at in "$grok"/installed-plugins/*-1; do [ -d "$at" ] || continue; name=$(basename "$at" -1); more=
   [ -d "$at/extra" ] && more=',"extra":{"subdir":"extra"}'
-  repos="$repos${repos:+,}\"$name-1\":{\"path\":\"$at\",\"plugins\":{\"$name\":{\"version\":\"1\"}$more}}"; done
+  repos="$repos${repos:+,}\"$name-1\":{\"path\":\"$at\",\"plugins\":{\"$name\":{}$more}}"; done
 [ -d "$grok/installed-plugins" ] && echo "{\"version\":1,\"repos\":{$repos}}" > "$grok/installed-plugins/registry.json"
 exit 0

@@ -212,7 +212,7 @@ impl Finding {
                 let room = height.saturating_sub(head.len() + foot.len() + 2).max(1);
                 let page = if shown.len() > room { (room - 1).max(1) } else { room };
                 let name = shown.iter().map(|offer| display_width(&offer.name)).max().unwrap_or(0).min(NAME).min(width / 2);
-                let has = |offer: &Offer| shelf.plugins.iter().any(|listed| listed.place == Place::Everywhere && listed.held.iter().any(|held| held.id == offer.id()));
+                let has = |offer: &Offer| shelf.plugins.iter().any(|listed| listed.place == Place::Everywhere && listed.held.iter().any(|held| held.id == offer.id() || !held.through_claude && held.id == offer.name && self.all.iter().filter(|other| other.name == offer.name).count() == 1));
                 let mut body: Vec<String> = ListCursor::at(at).window(shown.len(), page).map(|row| {
                     let (offer, selected) = (shown[row], row == at);
                     let called = pad_to_width(&truncate_to_width(&offer.name, name), name);
@@ -358,7 +358,7 @@ pub(super) fn what(plugin: &ToAdd, width: usize, lk: &Look) -> Vec<String> {
 }
 
 /// `a, b and c`.
-fn in_words(parts: &[&str]) -> String {
+pub(super) fn in_words(parts: &[&str]) -> String {
     match parts {
         [before @ .., last] if !before.is_empty() => format!("{} and {last}", before.join(", ")),
         parts => parts.concat(),

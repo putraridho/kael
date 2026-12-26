@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use super::mcp_list::Provider;
-use super::plugin_list::{mark_of, Unpacked};
+use super::mcp_list::{Place, Provider};
+use super::plugin_list::{mark_of, Listed, Unpacked};
 
 mod change;
 mod download;
@@ -129,6 +129,11 @@ impl ToAdd {
     /// of that changes.
     pub fn version(&self) -> String {
         format!("{} {:?} {:?} {:?} {}", self.offer.id(), self.offer.origin, self.offer.source, self.mark, self.offer.entry)
+    }
+
+    /// Whether one of the AIs has it already in `listed`, by what that AI calls it.
+    pub fn is_in(&self, listed: &Listed) -> bool {
+        listed.place == Place::Everywhere && listed.held.iter().any(|held| held.id == self.offer.id() || !held.through_claude && held.id == self.id_in(held.provider))
     }
 
     /// Whether its files are still the ones that the person read.
