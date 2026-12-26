@@ -650,6 +650,33 @@ fn page_to_add(shop: &kael_testkit::temp_folder::Dir, name: &str, providers: &[P
 }
 
 #[test]
+fn a_low_window_has_room_for_the_plugins_and_for_what_one_runs() {
+    let shop = shop();
+    let (screen, _) = in_shop(&shop, vec![], true);
+    let mut list = screen.adding(Some("./market"), "");
+    answered(&mut list);
+    for (height, has_more) in [(8, false), (10, false), (14, false), (20, true)] {
+        let text = shown(&list, 60, height);
+        assert!(text.contains("▸ docs") && text.contains("from shop") == has_more, "{height}\n{text}");
+    }
+    let (mut screen, _) = page_to_add(&shop, "docs", &Provider::ALL, &[]);
+    let low = shown(&screen, 60, 14);
+    assert!(low.contains("claude") && low.contains("Looks things up") && low.contains("read it all to add it") && !low.contains("[y]"), "{low}");
+    for _ in 0..40 {
+        shown(&screen, 60, 40);
+        press(&mut screen, &[KeyCode::PageDown]);
+    }
+    assert!(shown(&screen, 60, 40).contains("[y]"), "it is read in a high one");
+    let mut seen = shown(&screen, 60, 14);
+    assert!(!seen.contains("[y]"), "the text to read is another one");
+    for _ in 0..40 {
+        press(&mut screen, &[KeyCode::PageDown]);
+        seen += &shown(&screen, 60, 14);
+    }
+    assert!(seen.contains("say 0") && seen.contains("say 19") && seen.contains("[y]"), "{seen}");
+}
+
+#[test]
 fn what_only_grok_got_by_its_own_name_shows_its_page() {
     let shop = shop();
     let (screen, asked) = in_shop(&shop, vec![], true);

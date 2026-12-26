@@ -9,13 +9,15 @@
 //!   mintlify      Build documentation sites
 //! ```
 
+use std::cell::Cell;
+
 use crossterm::event::{KeyCode, KeyEvent};
 use kael_approval::domain::visible_text::visible;
 use kael_backend::infrastructure::mcp_list::{Place, Provider};
 use kael_backend::infrastructure::plugin_add::{is_a_place, Found, Marketplaces, Offer, ToAdd, KAELS};
 use kael_backend::infrastructure::plugin_list::{Parts as PluginParts, Program, Unpacked};
 
-use super::draw::{brings, caps_first, Keys};
+use super::draw::{brings, caps_first, Keys, ROOMY};
 use super::reader::Reader;
 use super::ticks::{Tick, Ticks};
 use super::{AtWork, Job, Pause, PluginHost, Shelf};
@@ -210,7 +212,9 @@ impl Finding {
             () => {
                 let at = self.cursor.selected.min(shown.len() - 1);
                 let has = |offer: &Offer| shelf.plugins.iter().any(|listed| listed.place == Place::Everywhere && listed.held.iter().any(|held| held.id == offer.id() || !held.through_claude && held.id == offer.name && self.all.iter().filter(|other| other.name == offer.name).count() == 1));
-                foot.splice(0..0, self.glance(shown[at], has(shown[at]), width, lk));
+                if height >= ROOMY {
+                    foot.splice(0..0, self.glance(shown[at], has(shown[at]), width, lk));
+                }
                 foot.extend(problems().take(2));
                 let room = height.saturating_sub(head.len() + foot.len() + 2).max(1);
                 let page = if shown.len() > room { (room - 1).max(1) } else { room };
@@ -284,20 +288,22 @@ pub(super) struct Offering {
     not_there: Option<String>,
     pub ticks: Ticks,
     pub reader: Reader,
+    /// Whether what the plugin is for was in the text to read, for want of room over it.
+    is_low: Cell<bool>,
     /// Since the plugin came: nobody can have read it at once.
     pub pause: Pause,
 }
 
 impl Offering {
     pub fn asked(name: &str, asked: Job<Result<ToAdd, String>>) -> Self {
-        Self { name: name.into(), asked: Some(asked), plugin: None, error: None, not_there: None, ticks: Ticks::default(), reader: Reader::default(), pause: Pause::default() }
+        Self { name: name.into(), asked: Some(asked), plugin: None, error: None, not_there: None, ticks: Ticks::default(), reader: Reader::default(), is_low: Cell::default(), pause: Pause::default() }
     }
 
     /// `only`: the AIs that are ticked at first, where there are any.
     pub fn of(plugin: Box<ToAdd>, providers: &[Provider], only: &[Provider]) -> Self {
         let here = plugin.of.iter().filter(|(provider, _)| providers.contains(provider));
         let ticks = Ticks::new(here.map(|(provider, of)| Tick { provider: *provider, from: None, is_on: only.is_empty() || only.contains(provider), why_not: of.as_ref().err().cloned() }));
-        Self { name: plugin.offer.name.clone(), asked: None, plugin: Some(plugin), error: None, not_there: cannot_add_to(only, providers), ticks, reader: Reader::default(), pause: Pause::default() }
+        Self { name: plugin.offer.name.clone(), asked: None, plugin: Some(plugin), error: None, not_there: cannot_add_to(only, providers), ticks, reader: Reader::default(), is_low: Cell::default(), pause: Pause::default() }
     }
 
     pub fn waiting(&self) -> bool {
@@ -327,24 +333,35 @@ impl Offering {
             };
             return Parts { head, body, keys: vec![keys(&[("esc", "back")], width, lk)], ..Parts::default() };
         };
-        head.extend(what(plugin, width, lk));
-        head.push(String::new());
-        head.push(section("add it to", "", width, lk));
+        let is_low = height < ROOMY;
+        if self.is_low.replace(is_low) != is_low {
+            self.reader.turned();
+        }
+        if !is_low {
+            head.extend(what(plugin, width, lk));
+            head.push(String::new());
+            head.push(section("add it to", "", width, lk));
+        }
         if self.ticks.is_empty() {
             head.extend(wrapped("None of the AIs that Kael adds plugins to is installed here: Claude Code, Codex, Antigravity and Grok.", width.saturating_sub(2), |l| format!("  {}", lk.decide(l))));
         }
         head.extend(self.ticks.rows(width, lk));
         head.extend(self.not_there.iter().flat_map(|why| wrapped(&format!("{why}."), width.saturating_sub(2), |l| format!("  {}", lk.decide(l)))));
+        let mut groks = Vec::new();
         if self.ticks.ticked().contains(&Provider::Claude) && shelf.providers.contains(&Provider::Grok) {
             let is_refused = self.plugin.as_ref().is_some_and(|plugin| plugin.takers().all(|provider| provider != Provider::Grok));
-            head.extend(wrapped(if is_refused { ITS_CLAUDES_ALL_THE_SAME } else { "grok uses Claude's, unless its settings say otherwise" }, width.saturating_sub(2), |l| format!("  {}", lk.faint(l))));
+            groks.extend(wrapped(if is_refused { ITS_CLAUDES_ALL_THE_SAME } else { "grok uses Claude's, unless its settings say otherwise" }, width.saturating_sub(2), |l| format!("  {}", lk.faint(l))));
         }
-        head.push(String::new());
+        if !is_low {
+            head.append(&mut groks);
+            head.push(String::new());
+        }
         let yes = self.ticks.yes("add it", "to", width);
         let hints = [self.can_be_added().then_some(("y", yes.as_str())), self.ticks.has_a_choice().then_some(("←→ space", "choose")), Some(("↑↓", "scroll")), Some(("esc", "back"))];
         let keys = Keys::new(hints, width, lk);
         let room = height.saturating_sub(head.len() + 2 + keys.rows + said.len());
-        let shown = self.reader.shown(|| page(plugin, &shelf.providers, "Once added", width, lk), width, room, self.can_be_added().then_some("add it"), lk);
+        let text = || page(plugin, &shelf.providers, "Once added", width, lk);
+        let shown = self.reader.shown(|| if is_low { [what(plugin, width, lk), groks, vec![String::new()], text()].concat() } else { text() }, width, room, self.can_be_added().then_some("add it"), lk);
         let keys = keys.shown(at_work, self.reader.is_read(), shown.is_cut, width, lk);
         Parts { head, body: shown.body, foot: std::iter::once(shown.under).chain(said).collect(), keys, ..Parts::default() }
     }
