@@ -5,10 +5,10 @@ use std::path::Path;
 use kael_approval::domain::visible_text::visible;
 use kael_backend::infrastructure::mcp_list::{Place, Provider};
 use kael_backend::infrastructure::plugin_add::{can_be_another, keeps, KAELS};
-use kael_backend::infrastructure::plugin_list::{Listed, State};
+use kael_backend::infrastructure::plugin_list::{Held, Listed, State, Why};
 
 use super::adding::in_words;
-use super::draw::{title, unread, Keys};
+use super::draw::{title, unread, Keys, Told};
 use super::reader::Reader;
 use super::ticks::{Tick, Ticks};
 use super::{AtWork, Shelf};
@@ -28,7 +28,8 @@ pub(super) struct Deleting {
 fn its_files(shelf: &Shelf, plugin: &Listed, from: &[Provider]) -> String {
     let goes = || plugin.held.iter().filter(|held| from.contains(&held.provider));
     let own: Option<String> = goes().find_map(|held| Some(visible(&held.own_folder()?.display().to_string())));
-    let yes = if goes().any(|held| held.given.is_some()) { ", and your yes to what it runs" } else { "" };
+    let had_one = |held: &Held| held.waits.as_ref().is_some_and(|waits| matches!(waits.why, Why::Changed | Why::Python));
+    let yes = if goes().any(|held| held.given.is_some() || had_one(held)) { ", and your yes to what it runs" } else { "" };
     match own {
         Some(folder) if goes().all(|held| held.own_folder().is_some()) => format!("The plugin goes{yes}, but not its files: {folder} is a folder of yours, and stays."),
         Some(folder) => format!("Its files go{yes}. {folder} is a folder of yours, and stays."),
@@ -92,12 +93,12 @@ impl Deleting {
         self.is_kaels || !self.ticks.ticked().is_empty()
     }
 
-    pub fn draw(&self, (shelf, plugin): (&Shelf, &Listed), said: Vec<String>, at_work: Option<AtWork>, (width, height): (usize, usize), lk: &Look) -> Parts {
+    pub fn draw(&self, (shelf, plugin): (&Shelf, &Listed), said: Told, at_work: Option<AtWork>, (width, height): (usize, usize), lk: &Look) -> Parts {
         let head = vec![menu_top(&format!("delete {}", title(shelf, plugin)), "", width, lk)];
         let yes = self.ticks.yes("delete it", "from", width);
         let hints = [self.can_go().then_some(("y", yes.as_str())), self.ticks.has_a_choice().then_some(("←→ space", "choose")), Some(("↑↓", "scroll")), Some(("esc", if self.can_be { "keep it" } else { "back" }))];
         let keys = Keys::new(hints, width, lk);
-        let room = height.saturating_sub(head.len() + 2 + keys.rows + said.len());
+        let (room, said) = said.beside(height.saturating_sub(head.len() + 2 + keys.rows), &self.reader);
         let shown = self.reader.shown(|| self.page((shelf, plugin), width, lk), width, room, self.can_go().then_some("delete it"), lk);
         let keys = keys.shown(at_work, self.reader.is_read(), shown.is_cut, width, lk);
         Parts { head, body: shown.body, foot: std::iter::once(shown.under).chain(said).collect(), keys, ..Parts::default() }

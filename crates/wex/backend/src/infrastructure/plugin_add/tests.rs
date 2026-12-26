@@ -163,6 +163,7 @@ fn in_a_home(test: &str) {
         .env("CODEX_BIN", at("codex"))
         .env("GROK_BIN", at("grok"))
         .env("AGY_BIN", at("agy"))
+        .env("KAEL_TEST_LATE", at("late"))
         .current_dir(at("project"))
         .output()
         .unwrap();

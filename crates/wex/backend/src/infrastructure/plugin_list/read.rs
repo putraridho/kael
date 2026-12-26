@@ -75,6 +75,8 @@ impl From<State> for Stands {
     }
 }
 
+/// Of a plugin of Claude Code's in Grok.
+const UNCLEAR_IN_CLAUDE: &str = "Kael can't read all of it in Claude Code, so nobody can tell whether it is still what you said yes to. It stays off until you say yes to it here";
 const LOST: &str = "Kael can't tell what you said yes to";
 
 /// `new`: the files that are all that changed, where Kael couldn't take them out.
@@ -101,7 +103,8 @@ fn reason(why: Why, can_say_yes: bool, new: &[PathBuf]) -> String {
 fn came_for(instead: &Instead) -> String {
     match instead {
         Instead::Of(old) => format!("its marketplace put it in the place of {}, which you said yes to. It stays off until you say yes to this one", named(old).0),
-        Instead::MaybeOf(old) => format!("{}, which you said yes to, isn't on any more, and this one can be there in its place. It stays off until you say yes to it", named(old).0),
+        Instead::With(old) => format!("{}, which you said yes to, brought it along. It stays off until you say yes to this one", named(old).0),
+        Instead::MaybeOf(old) => format!("{}, which you said yes to, wasn't on any more when this one came, so this one can be there in its place. It stays off until you say yes to it", named(old).0),
     }
 }
 
@@ -177,8 +180,9 @@ impl Sources {
         Stands { state, waits: Some(Waits { why, yes }), given: None }
     }
 
-    /// How a copy stands that changed since the person's yes to it for another provider.
-    fn waits_again(&self, provider: Provider, id: &str, mut files: Option<&mut Files>, end: Instant) -> Stands {
+    /// How a copy stands that changed since the person's yes to it for another provider, or of which nobody
+    /// can tell that. `is_unclear`: Kael can't read all of the one of that provider.
+    fn waits_again(&self, provider: Provider, id: &str, mut files: Option<&mut Files>, is_unclear: bool, end: Instant) -> Stands {
         if let Some(files) = files.as_mut().filter(|_| !self.asks_for_none) {
             files.look_at_all(end);
         }
@@ -188,10 +192,10 @@ impl Sources {
         let why = match unread {
             Some([]) if instead.is_some() => Why::Renamed,
             Some([]) if self.yeses.only_waits(Provider::Claude, id) => Why::Unasked,
-            Some([]) => Why::Changed,
+            Some([]) if !is_unclear => Why::Changed,
             _ => Why::Unclear,
         };
-        let state = State::NeedsYes(if let Some(instead) = instead.filter(|_| why == Why::Renamed) { came_for(&instead) } else if why != Why::Unclear { reason(why, yes.is_some(), &[]) } else { unclear(unread.unwrap_or_default(), yes.is_some()) });
+        let state = State::NeedsYes(if why == Why::Unclear && unread.is_some_and(<[String]>::is_empty) { UNCLEAR_IN_CLAUDE.into() } else if let Some(instead) = instead.filter(|_| why == Why::Renamed) { came_for(&instead) } else if why != Why::Unclear { reason(why, yes.is_some(), &[]) } else { unclear(unread.unwrap_or_default(), yes.is_some()) });
         Stands { state, waits: Some(Waits { why, yes }), given: None }
     }
 }

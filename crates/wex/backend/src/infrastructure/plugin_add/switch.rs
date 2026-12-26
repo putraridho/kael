@@ -14,6 +14,8 @@ use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::plugin_list::{Held, Listed, Sources, State};
 use crate::infrastructure::toml_tables;
 
+const GONE: &str = "it isn't there any more";
+
 /// Whether the plugin is turned on there, also when something keeps it from working. One
 /// that only this project has on isn't: the switch is for all projects.
 pub fn is_on(held: &Held) -> bool {
@@ -77,10 +79,17 @@ pub fn turn(from: &Sources, listed: &Listed, wanted: &[(Provider, bool)], stop: 
         let _at_work = if on { before.while_at_work(from, user, held.provider)? } else { None };
         let done = if held.provider == Provider::Codex { in_codex(from, &held.id, on) } else { own_command::turn(&from.dir, held.provider, &held.id, on, stop) };
         let now = Has::now(from, held.provider);
-        let along = if on { Along::with(from, &before, &now, &held.id) } else { Along::by_chance(from, &before, &now, &held.id) };
+        let is_gone = |now: &Has| now.unread.is_none() && now.own(&held.id).is_none();
+        let along = if on && !is_gone(&now) { Along::with(from, &before, &now, &held.id) } else { Along::by_chance(from, &before, &now, &held.id) };
         let is_held = along.hold(user);
         if along.is_more() {
-            let is_off = turn_off(from, held.provider, &held.id).map_or_else(|why| format!("it is on, and Kael couldn't turn it off again ({why})"), |()| "Kael turned it off again".into());
+            let is_off = turn_off(from, held.provider, &held.id);
+            if is_off.is_err() && is_gone(&Has::now(from, held.provider)) {
+                let undone = along.without_it().undone_after(from, user, &before, Err(GONE.into()), "on");
+                let after = Along::by_chance(from, &before, &Has::now(from, held.provider), &held.id);
+                return after.said_with("on", undone, is_held.and(after.hold(user)));
+            }
+            let is_off = is_off.map_or_else(|why| format!("it is on, and Kael couldn't turn it off again ({why})"), |()| "Kael turned it off again".into());
             let undone = along.undone_after(from, user, &before, Err(is_off), "on");
             let after = Along::by_chance(from, &before, &Has::now(from, held.provider), &held.id);
             return along.said_with("on", undone, is_held.and(after.hold(user)));
@@ -90,7 +99,8 @@ pub fn turn(from: &Sources, listed: &Listed, wanted: &[(Provider, bool)], stop: 
             (Some(why), _) => Err(format!("Kael can't tell whether it is on now: {why}")),
             (None, Some(is_on)) if is_on == on => still_used_here(from, held.provider, &held.id).filter(|_| !on).map_or(Ok(()), |why| Err(format!("it is off, but {why}. Kael leaves it off here too"))),
             (None, Some(_)) => Err(done.err().map(|why| if why == STOPPED { stopped() } else { why }).filter(|why| !why.contains("already ")).unwrap_or_else(|| format!("it is still {}: another settings file of yours, this project's or your organization's goes first", if on { "off" } else { "on" }))),
-            (None, None) => Err("it isn't there any more".into()),
+            (None, None) if !on && held.files.is_none() && now.standing.names(&held.id) && !now.standing.of(&held.id).is_on => Ok(()),
+            (None, None) => Err(GONE.into()),
         };
         along.said_with(if on { "on" } else { "off" }, done, is_held)
     };

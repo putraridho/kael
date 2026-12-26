@@ -5,7 +5,7 @@ use kael_backend::infrastructure::plugin_add::{is_on, stays_as_it_is};
 use kael_backend::infrastructure::plugin_list::Listed;
 
 use super::adding::in_words;
-use super::draw::{title, unread, Keys};
+use super::draw::{title, unread, Keys, Told};
 use super::reader::Reader;
 use super::ticks::{Tick, Ticks};
 use super::{AtWork, Shelf};
@@ -35,13 +35,13 @@ impl Switching {
         can.map(|held| (held.provider, ticked.contains(&held.provider), is_on(held))).filter(|(_, wants, is)| wants != is).map(|(provider, wants, _)| (provider, wants)).collect()
     }
 
-    pub fn draw(&self, (shelf, plugin): (&Shelf, &Listed), said: Vec<String>, at_work: Option<AtWork>, (width, height): (usize, usize), lk: &Look) -> Parts {
+    pub fn draw(&self, (shelf, plugin): (&Shelf, &Listed), said: Told, at_work: Option<AtWork>, (width, height): (usize, usize), lk: &Look) -> Parts {
         let head = vec![menu_top(&format!("turn on or off {}", title(shelf, plugin)), "", width, lk)];
         let wanted = self.wanted(plugin, &shelf.plugins);
         let yes = said_of(&wanted);
         let hints = [(!wanted.is_empty()).then_some(("y", yes.as_str())), self.ticks.has_a_choice().then_some(("←→ space", "on or off")), Some(("↑↓", "scroll")), Some(("esc", "back"))];
         let keys = Keys::new(hints, width, lk);
-        let room = height.saturating_sub(head.len() + 2 + keys.rows + said.len());
+        let (room, said) = said.beside(height.saturating_sub(head.len() + 2 + keys.rows), &self.reader);
         let shown = self.reader.shown(|| self.page(shelf, &wanted, width, lk), width, room, (!wanted.is_empty()).then_some("change it"), lk);
         let keys = keys.shown(at_work, self.reader.is_read(), shown.is_cut, width, lk);
         Parts { head, body: shown.body, foot: std::iter::once(shown.under).chain(said).collect(), keys, ..Parts::default() }

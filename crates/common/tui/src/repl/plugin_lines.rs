@@ -10,7 +10,7 @@ use kael_backend::infrastructure::mcp_list::{Place, Provider};
 use kael_backend::infrastructure::plugin_add::{self, folder_there, is_a_place, is_another_link, Found, Offer, Stop, ToAdd, ADDS_TO, WHICH_LINKS};
 use kael_backend::infrastructure::plugin_list::{Held, Listed, State};
 
-use super::plugin_host::{its_rows, waits_for, Plugins};
+use super::plugin_host::{its_rows, waits_for, Plugins, COMMENTS_GONE};
 use crate::command::{as_typed, unquoted};
 use crate::render::look::Look;
 use crate::render::truncate_to_width;
@@ -253,7 +253,7 @@ impl Plugins {
                 }
                 let before = self.groks_comments();
                 let came = self.turn_in(plugin, &wanted, stop);
-                let lost = if !on && self.groks_comments() < before { " Grok wrote its config.toml anew for that, and the comments in it are gone." } else { "" };
+                let lost = if !on && self.groks_comments() < before { COMMENTS_GONE } else { "" };
                 let now = its_rows(&came.shelf, plugin).into_iter().find_map(|row| row.by(Provider::Grok));
                 is_along = now.is_some_and(|held| plugin_add::is_on(held) == on);
                 came.line.map(|said| said + lost).map_err(|why| why + lost)?
@@ -320,14 +320,22 @@ impl Plugins {
         let missing = not_installed(&line.only, &shelf.providers).map(|why| format!("{why}. ")).unwrap_or_default();
         let left = if skipped.is_empty() { missing.clone() } else { format!("{missing}{}. Nothing is added to {}. ", shelf.unread().collect::<Vec<_>>().join(". "), names(&skipped)) };
         let but_for = |said: String| if left.is_empty() { Ok(Typed::Done(said)) } else { Err(format!("{left}{said}")) };
-        let has = |provider: &&Provider| shelf.plugins.iter().any(|listed| listed.place == Place::Everywhere && listed.by(**provider).is_some_and(|held| is_that(&plugin, listed, held)));
-        let having: Vec<Provider> = wanted.iter().filter(has).copied().collect();
-        if to.is_empty() && !having.is_empty() && (having == wanted || line.only.is_empty() && can.is_empty()) {
+        let its = |provider: &Provider| shelf.plugins.iter().filter(|listed| listed.place == Place::Everywhere).find_map(|listed| listed.by(*provider).filter(|held| is_that(&plugin, listed, held)));
+        let all: Vec<&Held> = wanted.iter().filter_map(its).collect();
+        let is_all = all.len() == wanted.iter().filter(|provider| shelf.providers.contains(provider)).count();
+        if to.is_empty() && !all.is_empty() && (is_all || line.only.is_empty() && can.is_empty()) {
+            let name = visible(&plugin.offer.name);
+            let having: Vec<Provider> = all.iter().filter(|held| without_files(held).is_none()).map(|held| held.provider).collect();
+            let gone: Vec<String> = all.iter().filter_map(|held| Some(format!("{} has {name}, but {}", held.provider.name(), visible(without_files(held)?)))).collect();
+            if having.is_empty() {
+                return Err(format!("{left}{}", gone.join(". ")));
+            }
             let has_kaels = shelf.plugins.iter().flat_map(|listed| &listed.held).any(|held| held.id == plugin.offer.id());
             let called = if plugin.offer.marketplace == plugin_add::KAELS && has_kaels { "a plugin that you added in Kael called " } else { "" };
             let is_off = shelf.plugins.iter().flat_map(|listed| &listed.held).any(|held| held.id == plugin.offer.id() && having.contains(&held.provider) && held.is_off_elsewhere());
             let off = if is_off { format!(", but off in your other projects. To turn it on there: /plugins on {}", visible(&plugin.offer.name)) } else { String::new() };
-            return but_for(format!("{called}{name} is there already in {}{off}. To get the newest: /plugins update {name}", names(&having), name = visible(&plugin.offer.name)));
+            let there = format!("{called}{name} is there already in {}{off}. To get the newest: /plugins update {name}", names(&having));
+            return if gone.is_empty() { but_for(there) } else { Err(format!("{left}{}. {there}", gone.join(". "))) };
         }
         let mark = format!("{SHOWN}{} to {}", plugin.version(), names(&to));
         if !to.is_empty() && shown.contains(&mark) {
@@ -343,8 +351,9 @@ impl Plugins {
             () => lk.decide(&format!("{missing}No AI that you have can take it.")),
         };
         let page = offer_text(shelf, &plugin, if line.only.is_empty() { &shelf.providers } else { &line.only }, width, lk);
-        let not_there = if to.is_empty() { Vec::new() } else { wrapped(missing.trim_end(), width, |l| lk.decide(l)) };
-        let page = std::iter::once(page).chain(not_there.into_iter().filter(|row| !row.is_empty())).collect::<Vec<_>>().join("\n");
+        let not_there = if to.is_empty() || shelf.is_in_shell { Vec::new() } else { wrapped(missing.trim_end(), width, |l| lk.decide(l)) };
+        let groks = if shelf.loses_groks_comments(&to) { wrapped(GROKS_COMMENTS, width, |l| lk.secondary(l)) } else { Vec::new() };
+        let page = std::iter::once(page).chain(not_there.into_iter().filter(|row| !row.is_empty())).chain(groks).collect::<Vec<_>>().join("\n");
         Ok(Typed::ToRead { page, end, mark: (!to.is_empty()).then_some(mark), to })
     }
 
@@ -369,6 +378,16 @@ fn left_behind(of: &[(Provider, Option<&str>)], words: &str) -> String {
         None => format!(" {0} keeps the one that it has, which can be another plugin of the same name. To update it too: /plugins update {1} {0}", provider.name(), visible(words)),
     };
     of.iter().map(one).collect()
+}
+
+/// Why a copy whose files are gone isn't of use, as its page says it.
+fn without_files(held: &Held) -> Option<&str> {
+    match &held.state {
+        _ if held.files.is_some() => None,
+        State::NeedsYes(why) | State::Broken(why) => Some(why),
+        State::Off => Some("it is off there, and its files are missing"),
+        _ => None,
+    }
 }
 
 /// Whether `held` in `listed` is the `plugin` that is to be added. An AI that names no marketplace has it where
@@ -644,6 +663,36 @@ mod tests {
         let (page, _, to) = add(&[Provider::Claude], &[], &both);
         assert!(to == [Provider::Claude] && page.ends_with("codex isn't installed here."), "{page}");
         assert!(!add(&both, &[], &[]).0.contains("installed here"));
+        let page = |is_in_shell: bool, only: &[Provider]| {
+            let shelf = Shelf { providers: vec![Provider::Claude, Provider::Grok], grok_has_comments: true, is_in_shell, ..Shelf::default() };
+            match host.typed_add(&shelf, &line("./shop", "docs", only), &BTreeSet::new(), &Stop::default(), (200, &Look::new(crate::render::style::Style::off()))).unwrap() {
+                Typed::ToRead { page, .. } => page,
+                done => panic!("{done:?}"),
+            }
+        };
+        assert!(!page(true, &both).contains("installed here"), "in a shell the answer says it right after");
+        assert!(page(false, &[Provider::Grok]).ends_with(GROKS_COMMENTS));
+        assert!(!page(false, &[]).contains(GROKS_COMMENTS), "Grok uses Claude Code's");
+    }
+
+    #[test]
+    fn what_an_ai_has_already_is_said_beside_one_that_is_not_there_and_not_without_its_files() {
+        let shop = shop();
+        let host = Plugins { dir: shop.path().into(), home: None, local_only: false };
+        let held = |provider, state| Held { provider, state, waits: None, given: None, id: "docs@shop".into(), from: None, is_from_here: false, version: String::new(), files: None, without: vec![], through_claude: false };
+        let add = |held: Vec<Held>, only: &[Provider]| {
+            let providers = held.iter().map(|held| held.provider).collect();
+            let docs = Listed { name: "docs".into(), place: Place::Everywhere, description: String::new(), held, pack: None };
+            host.typed_add(&Shelf { plugins: vec![docs], providers, ..Shelf::default() }, &line("./shop", "docs", only), &BTreeSet::new(), &Stop::default(), (80, &Look::new(crate::render::style::Style::off())))
+        };
+        let there = |name: &str| format!("docs is there already in {name}. To get the newest: /plugins update docs");
+        let on = |provider| held(provider, State::On);
+        assert_eq!(add(vec![on(Provider::Claude)], &[Provider::Codex, Provider::Claude]), Err(format!("codex isn't installed here. {}", there("claude"))));
+        let gone = |provider| held(provider, State::NeedsYes("its files aren't here. To get them first, claude plugin install docs@shop".into()));
+        let said = "claude has docs, but its files aren't here. To get them first, claude plugin install docs@shop";
+        assert_eq!(add(vec![gone(Provider::Claude)], &[]), Err(said.into()), "nothing runs into the command");
+        assert_eq!(add(vec![gone(Provider::Claude), on(Provider::Codex)], &[]), Err(format!("{said}. {}", there("codex"))));
+        assert_eq!(add(vec![held(Provider::Codex, State::Off)], &[]), Err("codex has docs, but it is off there, and its files are missing".into()));
     }
 
     #[test]

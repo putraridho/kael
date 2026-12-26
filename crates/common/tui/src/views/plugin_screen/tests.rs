@@ -1373,6 +1373,58 @@ fn after_an_update_that_failed_in_one_ai_the_page_is_for_that_one() {
 }
 
 #[test]
+fn a_long_failure_makes_room_for_the_text_once_a_key_scrolls() {
+    let shop = shop();
+    let why = "claude: ".to_string() + &"it couldn't be done ".repeat(11);
+    let of = |page: usize| {
+        let (screen, _) = in_shop(&shop, vec![Listed { held: vec![held(Provider::Claude, State::Off), held(Provider::Codex, State::Off)], ..demo() }], false);
+        let screen = PluginScreen { open: Some(0), ..screen };
+        let mut screen = match page {
+            0 => page_to_add(&shop, "docs", &FROM_MARKETPLACES, &[]).0,
+            1 => screen.updating(),
+            2 => screen.deleting(),
+            _ => screen.switching(true),
+        };
+        answered(&mut screen);
+        screen.settle(None);
+        screen.said = Some((Err(why.clone()), Pause::default()));
+        screen
+    };
+    for page in 0..4 {
+        for down in [KeyCode::PageDown, KeyCode::Down] {
+            let mut screen = of(page);
+            let mut text = shown(&screen, 60, 14);
+            assert!(text.contains("✗ claude: it couldn't") && !text.contains("[y]"), "{page}\n{text}");
+            press(&mut screen, &[down]);
+            let mut presses = 1;
+            while !{ text = shown(&screen, 60, 14); text.contains("[y]") } {
+                assert!((page != 1 || !text.contains("couldn't be done")) && presses < if down == KeyCode::Down { 60 } else { 14 }, "{page}, {presses}\n{text}");
+                press(&mut screen, &[down]);
+                presses += 1;
+            }
+            screen.settle(None);
+            assert!(shown(&screen, 60, 14).contains("✗ Something went wrong"), "what comes next is said again");
+        }
+    }
+    let mut high = of(1);
+    shown(&high, 80, 28);
+    press(&mut high, &[KeyCode::PageDown]);
+    assert!(shown(&high, 80, 28).contains("✗ claude: it couldn't"), "there is room for both");
+}
+
+#[test]
+fn adding_to_grok_alone_says_that_the_comments_in_its_settings_go() {
+    let shop = shop();
+    let page = |providers: &[Provider], grok_has_comments: bool| {
+        let (mut screen, _) = page_to_add(&shop, "docs", providers, &[]);
+        screen.shelf.grok_has_comments = grok_has_comments;
+        [28, 14].map(|height| shown(&screen, 100, height).contains(GROKS_COMMENTS))
+    };
+    assert_eq!(page(&[Provider::Grok], true), [true; 2]);
+    assert_eq!((page(&[Provider::Grok], false), page(&[Provider::Claude, Provider::Grok], true)), ([false; 2], [false; 2]), "Grok uses Claude Code's");
+}
+
+#[test]
 fn a_page_names_what_can_be_typed_in_a_shell() {
     let shop = shop();
     let place = shop.path().join("market").display().to_string();
@@ -1610,6 +1662,9 @@ fn the_page_that_deletes_names_a_yes_only_where_there_is_one_and_a_folder_that_s
     let yes = || asks(1).held[0].waits.clone().unwrap().yes;
     assert!(of(vec![copy(Provider::Claude, "demo@shop", "x")]).starts_with("Its files go. "));
     assert!(of(vec![Held { given: yes(), ..copy(Provider::Claude, "demo@shop", "x") }]).starts_with("Its files go, and your yes to what it runs. "));
+    let waits = |why| Held { waits: Some(Waits { why, yes: None }), ..copy(Provider::Claude, "demo@shop", "x") };
+    assert!([Why::Changed, Why::Python].into_iter().all(|why| of(vec![waits(why)]).starts_with("Its files go, and your yes to what it runs. ")), "the one to what it was before");
+    assert!(of(vec![waits(Why::Unasked)]).starts_with("Its files go. "));
     assert!(of(vec![in_folder("/mine/demo")]).starts_with("The plugin goes, but not its files: /mine/demo is a folder of yours, and stays. "));
     assert!(of(vec![in_folder("/mine/demo"), copy(Provider::Codex, "demo@shop", "x")]).starts_with("Its files go. /mine/demo is a folder of yours, and stays. "));
     assert!(of(vec![in_folder("/home/.claude/plugins/cache/shop/demo/1")]).starts_with("Its files go. "), "that is a copy");

@@ -197,6 +197,7 @@ fn why_not(from: &Sources, plugin: &ToAdd, listed: &Listed, (held, source): (&He
         _ if held.id != id && held.id == source.id => Some(format!("it calls itself {id} now. Delete it there and add it again")),
         _ if held.id != id => Some(format!("it has another one, which is to be updated by its whole name: {}", held.id)),
         _ if held.id.rsplit_once('@').is_some_and(|(_, market)| !is_from_there(market)) => Some("it has another marketplace of that name, so its plugin can be another one".into()),
+        Provider::Claude if held.files.is_none() => Some(format!("its files are gone. To get them again, run: claude plugin install {id}")),
         _ if held.files.is_none() => Some("its files are gone. Delete it there and add it again".into()),
         Provider::Claude if !is_kaels_copy(plugin) && !newest.version.is_empty() && newest.version == held.version => Some(format!("something in it changed, but it still calls itself {}, and Claude Code gets only a new version", held.version)),
         Provider::Codex | Provider::Grok if held.state == State::Off => Some("it is off there, and an update can turn it on. Turn it on first".into()),
@@ -276,10 +277,12 @@ fn bring(from: &Sources, plugin: &ToAdd, was: &Held, before: Option<String>, sto
     keep_the_projects(from, user, was)?;
     let done = own_command::update(&from.dir, provider, &was.id, stop);
     let now = Has::now(from, provider);
-    others.settle(user, &now)?;
+    let may_be = |why: String| format!("it may be updated already, but {why}");
+    others.settle(user, &now).map_err(may_be)?;
     if let Some(why) = &now.unread {
-        Along::by_chance(from, &had, &now, &was.id).hold(user)?;
-        return Err(format!("Kael can't tell what it has now, and keeps it off: {why}. Careful: {} itself can use it", provider.name()));
+        let meanwhile = Along::by_chance(from, &had, &now, &was.id);
+        let cant_tell = format!("Kael can't tell what it has now, and keeps it off: {why}. Careful: {} itself can use it", provider.name());
+        return meanwhile.said_with("updated", Err(cant_tell), meanwhile.hold(user));
     }
     let Some(held) = now.own(&was.id) else {
         let instead = Along::by_chance(from, &had, &now, &was.id);
@@ -287,17 +290,15 @@ fn bring(from: &Sources, plugin: &ToAdd, was: &Held, before: Option<String>, sto
         return instead.said_with("updated", Err(gone), instead.hold(user));
     };
     let along = Along::with(from, &had, &now, &was.id);
-    along.hold(user)?;
+    let is_held = along.hold(user);
     let is_as_before = before.is_some() && held.files.as_ref().map(|files| &files.folder) == was.files.as_ref().map(|files| &files.folder) && mark_there(held) == before;
     let new: Vec<String> = now.everywhere().filter(|held| provider != Provider::Claude && had.own(&held.id).is_none()).map(|held| held.id.clone()).collect();
-    for id in &new {
-        expect(user, provider, id)?;
-    }
+    new.iter().try_for_each(|id| expect(user, provider, id)).map_err(may_be)?;
     let is_kept = keep_as_read(from, plugin, provider).map_err(|why| why.replacen("it is added", "it is updated", 1));
     let done = is_kept.and_then(|is_kept| match is_kept {
         Ok(()) => {
             if provider == Provider::Claude {
-                forget(user, Provider::Grok, &was.id)?;
+                forget(user, Provider::Grok, &was.id).map_err(|why| format!("it is updated, but {why}"))?;
             }
             if new.is_empty() { Ok(()) } else { Err(format!("it is updated{}. Kael keeps that off, but {} itself can use it", also_new(&new), provider.name())) }
         }
@@ -316,7 +317,7 @@ fn bring(from: &Sources, plugin: &ToAdd, was: &Held, before: Option<String>, sto
     });
     let is_changed_again = provider == Provider::Claude && (done.is_err() || along.is_more());
     let done = along.undone_after(from, user, &had, done, "updated");
-    let is_held = if is_changed_again { Along::by_chance(from, &had, &Has::now(from, provider), &was.id).hold(user) } else { Ok(()) };
+    let is_held = if is_changed_again { Along::by_chance(from, &had, &Has::now(from, provider), &was.id).hold(user).and(is_held) } else { is_held };
     along.said_with("updated", done, is_held)
 }
 

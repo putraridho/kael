@@ -17,6 +17,9 @@ use super::mcp_host::installed;
 use crate::views::mcp_picker::in_a_row;
 use crate::views::plugin_screen::{Answer, Job, PluginHost, Said, Shelf, UNTOLD};
 
+/// What is said once a command of Grok's took the comments out of its settings.
+pub(super) const COMMENTS_GONE: &str = " Grok wrote its config.toml anew for that, and the comments in it are gone.";
+
 #[derive(Clone)]
 pub(super) struct Plugins {
     pub dir: PathBuf,
@@ -39,7 +42,7 @@ impl Plugins {
         let shadowed = ["plugin", "plugins"].into_iter().filter_map(|name| lib.problem_of(name)).map(str::to_string);
         let notes = read.unread.iter().map(|why| format!("{why}{UNTOLD}")).chain(read.left_out).chain(shadowed).collect();
         let places = sources.kael.as_deref().map(plugin_add::places).unwrap_or_default();
-        Shelf { places, unreadable: plugin_add::unreadable(&sources), ..Shelf::new(read.plugins, notes, installed) }
+        Shelf { places, unreadable: plugin_add::unreadable(&sources), grok_has_comments: self.groks_comments() > 0, ..Shelf::new(read.plugins, notes, installed) }
     }
 
     /// Keep the person's answer to `plugin` as it was shown, and say what came of it.
@@ -84,16 +87,19 @@ impl Plugins {
         plugin_hold::take_back_yes(&self.dir, plugin).map(|waits| format!("You took back your yes to {name}.{}{codexs}", now(waits))).map_err(|why| format!("Your yes to {name} is still there: {why}."))
     }
 
-    /// Add `plugin` with the person's yes to it.
+    /// Add `plugin` with the person's yes to it. Its page says before when Grok's comments go, but for where Grok
+    /// can have Claude Code's.
     pub fn put(&self, plugin: &ToAdd, to: &[Provider], stop: &Stop) -> Said {
         let before = plugin_list::read(&self.sources()).plugins;
+        let comments = self.groks_comments();
         let done = plugin_add::add(&self.sources(), plugin, to, stop);
         let shelf = self.shelf();
+        let lost = if to.contains(&Provider::Claude) && self.groks_comments() < comments { COMMENTS_GONE } else { "" };
         let is_added = |held: &&Held| held.id == plugin.offer.id() && done.iter().any(|(provider, done)| *provider == held.provider && done.is_ok());
         let here: String = shelf.plugins.iter().flat_map(|listed| &listed.held).filter(is_added).filter_map(goes_on_here).map(|said| format!(" {said}")).collect();
         let line = told(&done, "Added", "to", &plugin.offer.name, &format!("It works from your next message.{here}"));
         let line = with_those_along(line, &before, &shelf.plugins, &plugin.offer.name);
-        Said { shelf, line }
+        Said { shelf, line: line.map(|said| said + lost).map_err(|why| why + lost) }
     }
 
     pub fn delete_from(&self, plugin: &Listed, from: &[Provider], stop: &Stop) -> Said {
@@ -200,7 +206,8 @@ fn groks_too(shelf: &Shelf, plugin: &Listed, done: &[(Provider, Result<(), Strin
     let was = plugin.by(Provider::Grok).filter(|held| held.through_claude)?;
     let now = its_rows(shelf, plugin).into_iter().find_map(|row| row.by(Provider::Grok));
     let is = now.is_some_and(plugin_add::is_on);
-    (is != plugin_add::is_on(was)).then(|| format!("Grok uses Claude Code's, so it is {} there too.", if is { "on" } else { "off" }))
+    let waits = is && now.is_some_and(Held::is_held_back);
+    (!waits && is != plugin_add::is_on(was)).then(|| format!("Grok uses Claude Code's, so it is {} there too.", if is { "on" } else { "off" }))
 }
 
 /// What isn't well with the plugin `name` after an update: each AI's as it was, and as it is now.
@@ -219,10 +226,12 @@ fn goes_on_here(held: &Held) -> Option<String> {
     held.gives_way_here().then(|| format!("In this project, {} goes on with the copy that it has here.", held.provider.name()))
 }
 
-/// What of the plugin `name` still waits for a yes, as these AIs have it.
+/// What of the plugin `name` still waits for a yes, as these AIs have it: in which, where not in all of them.
 pub(super) fn waits_for(name: &str, held: &[&Held]) -> Vec<String> {
     let page = format!(": /plugins {}", visible(&crate::command::as_typed(name)));
-    let is_held = held.iter().any(|held| held.is_held_back()).then(|| format!("Kael keeps it off until you say yes to it{page}."));
+    let off: Vec<String> = held.iter().filter(|held| held.is_held_back()).map(|held| held.provider.name().to_string()).collect();
+    let there = if off.len() < held.len() { format!(" in {}", in_a_row(&off)) } else { String::new() };
+    let is_held = (!off.is_empty()).then(|| format!("Kael keeps it off{there} until you say yes to it{page}."));
     let hooks = held.iter().find_map(|held| match &held.state {
         State::NeedsYes(why) if held.waits.as_ref().is_some_and(|waits| waits.why == Why::Hooks) => Some(format!("{why}{}.", if held.can_have_a_yes() { &page } else { "" })),
         _ => None,
@@ -379,7 +388,7 @@ fn said(news: News, names: &[String], at: &str) -> String {
         News::Unheld => format!("Antigravity runs this project's {plugins} {shown} without asking, and Kael can't hold {them} back: {at}/plugins"),
         News::Unclear => format!("Kael can't read all that the {plugins} {shown} run{}, or not in time, so {} off: {at}/plugins", if one { "s" } else { "" }, if one { "it stays" } else { "they stay" }),
         News::Away => format!("the files of the {plugins} {shown} aren't here yet, so {} off: {at}/plugins", if one { "it stays" } else { "they stay" }),
-        News::Renamed => format!("the {plugins} {shown} can be there in the place of one that you said yes to, so {} off until you say yes to {them}: {at}/plugins", if one { "it is" } else { "they are" }),
+        News::Renamed => format!("the {plugins} {shown} can have come in the place of one that you said yes to, or along with it, so {} off until you say yes to {them}: {at}/plugins", if one { "it is" } else { "they are" }),
         News::NoYeses => format!("Kael can't tell which plugins you said yes to, so your own ones wait too: {}. Put that file right: {at}/plugins", names.join(", ")),
         News::NoSettings => format!("Claude runs without this project's settings, because Kael can't tell which plugins they turn on: {}. Fix that and they come back", names.join(", ")),
         News::NoAccount => format!("Codex runs without {}. Fix that and they come back", names.join(", ")),
@@ -398,7 +407,8 @@ mod tests {
         let changed = Held { waits: Some(waits), ..held(Provider::Claude, State::NeedsYes("it changed".into())) };
         let demo = Listed { name: "demo".into(), place: Place::Everywhere, description: String::new(), held: vec![changed, held(Provider::Codex, State::Broken("it lost its files".into())), held(Provider::Grok, State::On)], pack: None };
         let shelf = Shelf { plugins: vec![demo.clone()], ..Shelf::default() };
-        assert_eq!(not_yet(&shelf, &demo, &[Provider::Claude, Provider::Codex, Provider::Grok]), ["Kael keeps it off until you say yes to it: /plugins demo.", "It doesn't work in codex yet: it lost its files."]);
+        assert_eq!(not_yet(&shelf, &demo, &[Provider::Claude, Provider::Codex, Provider::Grok]), ["Kael keeps it off in claude until you say yes to it: /plugins demo.", "It doesn't work in codex yet: it lost its files."]);
+        assert_eq!(not_yet(&shelf, &demo, &[Provider::Claude]), ["Kael keeps it off until you say yes to it: /plugins demo."], "it is turned on nowhere else");
         assert!(not_yet(&shelf, &demo, &[Provider::Grok]).is_empty() && not_yet(&shelf, &demo, &[]).is_empty());
         let hooks = |yes| Held { waits: Some(plugin_list::Waits { why: Why::Hooks, yes }), ..held(Provider::Codex, State::NeedsYes("Codex runs its hooks once you say yes".into())) };
         let empty = kael_testkit::temp_folder::Dir::new();
@@ -436,6 +446,11 @@ mod tests {
         assert_eq!(said(of(State::Off, true), State::On, Provider::Claude, Ok(())).as_deref(), Some("Grok uses Claude Code's, so it is on there too."));
         assert_eq!(said(of(State::Off, true), State::Off, Provider::Claude, Ok(())), None, "Grok's own settings have it off");
         assert_eq!(said(of(State::On, true), State::On, Provider::Claude, Err("no".into())), None);
+        let waits = plugin_list::Waits { why: Why::Changed, yes: None };
+        let mut changed = of(State::NeedsYes("it changed".into()), true);
+        changed.held[1].waits = Some(waits);
+        let shelf = Shelf { plugins: vec![changed], ..Shelf::default() };
+        assert_eq!(groks_too(&shelf, &of(State::Off, true), &[(Provider::Claude, Ok(()))]), None, "Kael keeps it off there too");
         assert_eq!(said(of(State::On, true), State::Off, Provider::Codex, Ok(())), None);
         assert_eq!(said(of(State::On, false), State::Off, Provider::Claude, Ok(())), None, "that is one of its own");
     }

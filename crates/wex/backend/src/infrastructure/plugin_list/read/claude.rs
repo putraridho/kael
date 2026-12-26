@@ -161,11 +161,11 @@ impl Reading<'_> {
             if !is_here && !is_known {
                 continue;
             }
-            let first = if self.markets.entry(id) == Told::NoMarket { "add its marketplace in Claude Code, and then: " } else { "" };
+            let first = if self.markets.entry(id) == Told::NoMarket { "add its marketplace in Claude Code, and then " } else { "" };
             self.add(found, false, |files| match fate {
                 _ if is_here => from_a_market(from.stands(Provider::Claude, id, None, files, State::On, end), claudes.allowed, fate),
                 _ if from.yeses.was_given(For::Everywhere, Provider::Claude, id) => {
-                    let state = if let Fate::LoadsNothing(why) = fate { State::Broken(why.into()) } else { State::NeedsYes(format!("its files aren't here, and Claude Code would run them as soon as it has them, so it stays off. To get them first, {first}claude plugin install {id}")) };
+                    let state = if let Fate::LoadsNothing(why) = fate { State::Broken(why.into()) } else { State::NeedsYes(format!("its files aren't here, and Claude Code would run them as soon as it has them, so it stays off. To get them first, {first}run: claude plugin install {id}")) };
                     Stands { state, waits: Some(Waits { why: Why::Away, yes: None }), given: None }
                 }
                 Fate::LoadsNothing(why) => State::Broken(why.into()).into(),

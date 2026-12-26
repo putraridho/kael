@@ -8,7 +8,7 @@ use kael_backend::infrastructure::plugin_add::{is_the_one, ToUpdate, Update};
 use kael_backend::infrastructure::plugin_list::Held;
 
 use super::adding::{in_words, page, what};
-use super::draw::{caps_first, facts, unread, Keys};
+use super::draw::{caps_first, facts, unread, Keys, Told};
 use super::reader::Reader;
 use super::ticks::{Tick, Ticks};
 use super::{AtWork, Job, Pause, Shelf};
@@ -79,7 +79,7 @@ impl Updating {
         self.newest.is_some() && !self.is_old && !self.ticks.ticked().is_empty()
     }
 
-    pub fn draw(&self, shelf: &Shelf, said: Vec<String>, at_work: Option<AtWork>, (width, height): (usize, usize), lk: &Look) -> Parts {
+    pub fn draw(&self, shelf: &Shelf, said: Told, at_work: Option<AtWork>, (width, height): (usize, usize), lk: &Look) -> Parts {
         let mut head = vec![menu_top(&format!("update {}", visible(&self.name)), "", width, lk)];
         let Some(newest) = self.newest.as_ref().filter(|newest| !newest.of.is_empty()) else {
             let mut body = match &self.error {
@@ -98,7 +98,7 @@ impl Updating {
         let yes = self.ticks.yes("update it", "in", width);
         let hints = [self.can_go().then_some(("y", yes.as_str())), (!self.is_old && self.ticks.has_a_choice()).then_some(("←→ space", "choose")), Some(("↑↓", "scroll")), Some(("esc", "back"))];
         let keys = Keys::new(hints, width, lk);
-        let room = height.saturating_sub(head.len() + 2 + keys.rows + said.len());
+        let (room, said) = said.beside(height.saturating_sub(head.len() + 2 + keys.rows), &self.reader);
         let shown = self.reader.shown(|| [unread(shelf, width, lk), text(newest, width, lk)].concat(), width, room, self.can_go().then_some("update it"), lk);
         let keys = keys.shown(at_work, self.reader.is_read(), shown.is_cut, width, lk);
         Parts { head, body: shown.body, foot: std::iter::once(shown.under).chain(said).collect(), keys, ..Parts::default() }

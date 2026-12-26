@@ -114,7 +114,7 @@ Your organization's settings count: `managed-settings.json` and the files in `ma
 - **A plugin that only one project has** is off in your others: `/plugins add` says so, and `/plugins on <name>` turns it on there.
 - **Turning on** would also turn on what the plugin needs, so Kael names those that are off, and you turn them on first.
 - **Updating:** Claude gets only a version that calls itself by another number. Where the author changed something without that, the page says so.
-- **Deleting:** when another plugin needs it, the page says so. Claude Code stops using its copy at once and clears the files away later. It also deletes what the plugin saved, as Grok does. A folder of yours that it uses the plugin from stays, and the page names it.
+- **Deleting:** when another plugin needs it, the page says so. Claude Code stops using its copy at once and clears the files away later. It also deletes what the plugin saved, as Grok does. A folder of yours that it uses the plugin from stays, and the page names it. Where its settings still have a plugin on whose files are gone, turn it off instead: it then leaves the list. Or get the files again with the command on its page.
 
 ### Codex
 

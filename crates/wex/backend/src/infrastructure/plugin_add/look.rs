@@ -334,6 +334,9 @@ fn why_not(offer: &Offer, id: &str, provider: Provider, plugin: &Unpacked, folde
     let copies = |provider: Provider| rows().filter_map(move |listed| listed.by(provider)).filter(|held| !held.through_claude);
     let is_in_a_market = FROM_MARKETPLACES.contains(&provider);
     if let Some(held) = copies(provider).find(|held| held.id == id && is_in_a_market) {
+        if held.files.is_none() && provider == Provider::Claude {
+            return Some(format!("it has this one, but its files are gone. To get them again, run: claude plugin install {id}"));
+        }
         let this = if offer.marketplace == kaels::NAME { "one of this name that you added in Kael" } else { "this one already" };
         let off = match () {
             () if held.is_off_elsewhere() => format!(", but off in your other projects. To turn it on there: /plugins on {}", offer.name),
