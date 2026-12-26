@@ -1128,8 +1128,8 @@ fn the_page_says_that_it_connects_allows_and_asks_for_settings() {
     shop.write("market/timer/.claude-plugin/plugin.json", r#"{"name":"timer","userConfig":{"key":{"type":"string","title":"K","description":"d"}}}"#);
     shop.write("market/timer/.mcp.json", r#"{"web":{"type":"http","url":"https://x.example/mcp"}}"#);
     shop.write("market/timer/skills/x/SKILL.md", "---\nname: x\ndescription: x\nallowed-tools: Bash(rm:*)\n---\nX");
-    let (screen, _) = page_to_add(&shop, "timer", &ADDS_TO, &[]);
-    let text = shown(&screen, 90, 90).replace('\n', " ");
+    let (screen, _) = page_to_add(&shop, "timer", &FROM_MARKETPLACES, &[]);
+    let text = shown(&screen, 90, 60).replace('\n', " ");
     assert!(text.contains("connect to the servers above") && text.contains("have the AI use the tools above without asking") && text.contains("It asks for settings (key)"), "{text}");
 }
 
