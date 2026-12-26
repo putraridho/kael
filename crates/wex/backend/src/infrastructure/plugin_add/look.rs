@@ -132,7 +132,7 @@ fn bare(source: Source, called: &Path, have: &[Listed], stop: &Stop) -> Result<F
 /// The names of the plugins of Claude Code's that need `plugin`: they stop working without it.
 pub fn needed_by(plugin: &Listed, have: &[Listed]) -> Vec<String> {
     let Some(id) = plugin.by(Provider::Claude).map(|held| &held.id) else { return Vec::new() };
-    let is_it = |of: &str, needed: &String| needed == id || !needed.contains('@') && of.rsplit_once('@').is_some_and(|(_, market)| format!("{needed}@{market}") == *id);
+    let is_it = |of: &str, needed: &String| needed == id || of.rsplit_once('@').is_some_and(|(_, market)| format!("{needed}@{market}") == *id);
     let needs = |held: &Held| held.files.as_ref().is_some_and(|files| Unpacked::needs_of(&files.folder).iter().any(|needed| is_it(&held.id, needed)));
     have.iter().filter(|other| other.by(Provider::Claude).is_some_and(|held| held.id != *id && !matches!(held.state, State::Off) && needs(held))).map(|other| other.name.clone()).collect()
 }

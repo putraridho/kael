@@ -310,6 +310,11 @@ fn knows_marketplaces_in_its_home() {
     let other = know(Provider::Codex, "shop", &repo("o/shop")).unwrap_err();
     assert!(other.contains("called shop, from git@example.com:o/shop.git. To use this one instead, run codex plugin marketplace remove shop"), "{other}");
     std::fs::remove_file(home.at("codex.log")).unwrap();
+    let called = |stop: bool| marketplaces::called(&home.sources(), "shop", None, &Stop::new(stop.into())).map(|marketplace| marketplace.name);
+    let gone = json!({ "shop": { "source": { "source": "git", "url": "file:///nowhere/shop.git" }, "installLocation": home.at("shop") } });
+    write(&home.at(".claude/plugins/known_marketplaces.json"), &gone.to_string());
+    assert_eq!(called(false), Ok("shop".into()), "as it was before");
+    assert!(called(true).is_err(), "the person stopped it");
     write(&home.at(".claude/plugins/known_marketplaces.json"), r#"{"shop":{"source":{"source":"github","repo":"o/shop"},"installLocation":"/x"}}"#);
     write(&home.at("claude.liar"), "");
     know(Provider::Claude, "shop", &repo("o/shop")).unwrap();
