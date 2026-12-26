@@ -9,7 +9,7 @@ use kael_shared::infrastructure::settings_file;
 use kael_shared::infrastructure::system_host::SystemHost;
 use serde_json::Value;
 
-use super::{is_a_name, kaels, own_command, Origin, Stop, ToAdd, FROM_MARKETPLACES, PATIENCE, STOPPED};
+use super::{is_a_name, kaels, own_command, Origin, Repo, Stop, ToAdd, FROM_MARKETPLACES, PATIENCE, STOPPED};
 use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::plugin_hold::trust_in_codex;
 use crate::infrastructure::toml_tables;
@@ -84,14 +84,19 @@ fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &Stop) -> Re
     expect(user, provider, &id)?;
     let done = own_command::install(&from.dir, provider, &id, plugin, stop);
     let now = Has::now(from, provider);
-    let was_named = before.named.contains(&id);
+    let out = |id: Option<&str>, why: Differs| Err(take_out_again(from, user, provider, id, &before.named, why));
     let new = || now.all.iter().filter(|held| held.id != id && !before.all.iter().any(|had| had.id == held.id));
     let Some(mut files) = now.own(&id).map(|held| held.files.clone().unwrap_or_default()) else {
         if let Some(why) = now.unread {
             return Err(format!("Kael can't tell whether it was added, and keeps it off: {why}"));
         }
         forget(user, provider, &id)?;
-        let others: Vec<String> = new().filter(|_| provider == Provider::Grok).map(|held| held.id.clone()).collect();
+        let is_groks = |held: &&Held| provider == Provider::Grok && !before.all.iter().any(|had| had.folder() == held.folder());
+        let (instead, others): (Vec<&Held>, Vec<&Held>) = now.all.iter().filter(is_groks).partition(|held| held.given.is_none() && !before.all.iter().any(|had| had.id == held.id) && came_from(held, plugin));
+        if !instead.is_empty() {
+            return out(None, Differs::Instead(instead.into_iter().map(|held| held.id.clone()).collect()));
+        }
+        let others: Vec<String> = others.into_iter().map(|held| held.id.clone()).collect();
         return Err(done.err().unwrap_or_else(|| NOT_THERE.into()) + &also_new(&others));
     };
     let says_now = from.plugins_of_claude().filter(|_| provider == Provider::Claude).and_then(|plugins| with_what_it_says_now(&plugins, &id, &files.folder));
@@ -106,7 +111,7 @@ fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &Stop) -> Re
     let (others, by_chance): (Vec<&Held>, Vec<&Held>) = came.into_iter().partition(is_with_it);
     let others: Vec<String> = others.into_iter().map(|held| held.id.clone()).collect();
     let by_chance: Vec<String> = by_chance.into_iter().filter(|_| !needed.is_empty()).map(|held| held.id.clone()).collect();
-    let out = |why: Differs| Err(take_out_again(from, user, provider, &id, was_named, why));
+    let out = |why: Differs| out(Some(&id), why);
     let end = Instant::now() + PATIENCE;
     files.look_at_all(end);
     if !others.is_empty() {
@@ -253,6 +258,8 @@ enum Differs {
     Unread(Vec<String>),
     /// These plugins came with it.
     Others(Vec<String>),
+    /// These came, and the one that the person read didn't.
+    Instead(Vec<String>),
 }
 
 /// Whether the installed files run something else than the person read, or have another skill, command
@@ -264,17 +271,22 @@ fn brings_more(read: &Files, installed: &Files) -> bool {
 
 /// Delete the plugin `id` that `provider` installed with something else than the person read, and
 /// say so. Where that fails Kael keeps it off, but the provider by itself doesn't.
-fn take_out_again(from: &Sources, user: &Path, provider: Provider, id: &str, was_named: bool, differs: Differs) -> String {
-    let is_one = !matches!(differs, Differs::Others(_));
+fn take_out_again(from: &Sources, user: &Path, provider: Provider, id: Option<&str>, were_named: &[String], differs: Differs) -> String {
+    let is_one = match &differs {
+        Differs::Others(_) => false,
+        Differs::Instead(all) => all.len() == 1,
+        _ => true,
+    };
     let (why, all, then) = match differs {
         Differs::Files => ("it got other files than the ones you read".to_string(), Vec::new(), ". Open it again to read the new ones"),
         Differs::Unread(what) => (format!("Kael can't read all that it got ({})", what.join(", ")), Vec::new(), ""),
         Differs::Others(others) => (format!("it got other plugins along with it, which you haven't read ({})", others.join(", ")), others, ". Add those first"),
+        Differs::Instead(all) => (format!("it got something else than you read ({})", all.join(", ")), all, ". Open it again to read what is there now"),
     };
     let (mut left, mut are_off, mut named) = (Vec::new(), true, None);
-    for id in std::iter::once(id.to_string()).chain(all) {
+    for id in id.map(str::to_string).into_iter().chain(all) {
         are_off &= expect(user, provider, &id).is_ok();
-        let done = if was_named { own_command::uninstall(&from.dir, provider, &id, true, &Stop::default()) } else { uninstall(from, provider, &id, true, &Stop::default()) };
+        let done = if were_named.contains(&id) { own_command::uninstall(&from.dir, provider, &id, true, &Stop::default()) } else { uninstall(from, provider, &id, true, &Stop::default()) };
         named = done.err().filter(|why| why.starts_with(STILL_NAMED)).or(named);
         let now = Has::now(from, provider);
         if now.own(&id).is_some() || now.unread.is_some() {
@@ -401,6 +413,21 @@ pub fn is_the_same(one: &Held, other: &Held) -> bool {
 /// The repository in Grok's folder that has the plugin in `folder`.
 fn repository(folder: &Path) -> Option<&Path> {
     folder.ancestors().find(|at| at.parent().is_some_and(|above| above.ends_with(INSTALLED)))
+}
+
+/// Whether Grok got its plugin from where it was just told to get `plugin`.
+fn came_from(held: &Held, plugin: &ToAdd) -> bool {
+    let Some(root) = held.folder().and_then(repository) else { return false };
+    let all = root.parent().and_then(|all| settings(&all.join("registry.json"), true).ok().flatten()).unwrap_or_default();
+    let Some(kind) = all["repos"].as_object().into_iter().flatten().map(|(_, repo)| repo).find(|repo| repo["path"].as_str().is_some_and(|path| Path::new(path) == root)).map(|repo| &repo["kind"]) else { return false };
+    if let Some(path) = kind["source_path"].as_str() {
+        return Path::new(path).canonicalize().ok().is_some_and(|path| plugin.folder.canonicalize().ok() == Some(path));
+    }
+    let Ok(told) = own_command::for_grok(&plugin.offer, &plugin.folder) else { return false };
+    let (repo, folder) = told.split_once('#').map_or((told.as_str(), None), |(repo, folder)| (repo, Some(folder)));
+    let plain = |repo: Option<Repo>| repo.map(|repo| Repo { at: None, ..repo });
+    let is_there = plain(kind["url"].as_str().and_then(Repo::read)).zip(plain(Repo::read(repo))).is_some_and(|(its, told)| its.is(&told));
+    is_there && kind["subdir"].as_str().map(|at| at.trim_matches('/')) == folder.map(|at| at.trim_start_matches("./").trim_matches('/'))
 }
 
 /// Why Grok can't delete only this plugin: it deletes a whole repository.

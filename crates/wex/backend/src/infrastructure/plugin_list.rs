@@ -113,6 +113,11 @@ pub struct Files {
 }
 
 impl Held {
+    /// Where it lies.
+    pub(in crate::infrastructure) fn folder(&self) -> Option<&std::path::Path> {
+        self.files.as_ref().map(|files| files.folder.as_path())
+    }
+
     fn needs_you(&self) -> bool {
         matches!(self.state, State::NeedsYes(_)) || self.waits.is_some() && !matches!(self.state, State::Off | State::Broken(_))
     }

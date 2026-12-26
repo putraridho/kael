@@ -324,7 +324,7 @@ fn why_not(offer: &Offer, id: &str, provider: Provider, plugin: &Unpacked, folde
     }
     let parts = &plugin.files.parts;
     let entries = parts.servers.iter().map(|server| &server.entry).chain(parts.hooks.iter().map(|hook| &hook.entry)).chain(parts.programs.iter().map(|program| &program.entry));
-    if provider == Provider::Grok && entries.flat_map(|entry| [&entry["command"], &entry["args"], &entry["env"], &entry["cwd"]]).any(leads_out) {
+    if provider == Provider::Grok && entries.flat_map(|entry| [&entry["command"], &entry["args"], &entry["env"], &entry["cwd"], &entry["headersHelper"], &entry["headers_helper"]]).any(leads_out) {
         return Some("it starts something outside its own folder, which your yes wouldn't cover".into());
     }
     if let Some(why) = own_command::for_grok(offer, folder).err().filter(|_| provider == Provider::Grok) {
