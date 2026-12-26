@@ -22,11 +22,12 @@ use std::time::Duration;
 use kael_shared::domain::sha256;
 use kael_shared::infrastructure::private_file;
 
+use super::saved;
 use super::key_home::{real_home, settle_all, sync_mirror_without, HOME_ENV};
 use crate::infrastructure::plugin_list::OF_GROKS_ORGANIZATION;
 use crate::infrastructure::toml_tables::whole;
 
-const CONFIG: &str = "config.toml";
+pub(super) const CONFIG: &str = "config.toml";
 const REQUIRED: &str = "requirements.toml";
 const MANAGED: &str = "managed_config.toml";
 const SESSIONS: &str = "sessions";
@@ -64,18 +65,37 @@ fn sandbox_in(real: &Path, system: &Path, variable: Option<String>) -> Option<St
     required.or(variable.filter(|name| !name.is_empty())).or_else(own).filter(|name| !["off", "devbox"].contains(&name.as_str()))
 }
 
-fn read(file: PathBuf) -> Option<toml::Table> {
+pub(super) fn read(file: PathBuf) -> Option<toml::Table> {
     std::fs::read_to_string(file).ok()?.parse().ok()
 }
 
 /// What Grok's environment gets so that it goes without the plugins called `names`; nothing
 /// when there are none, and an error when it can't. `env` is what it gets otherwise.
 pub(super) fn without(names: &[String], env: &[(String, String)]) -> Result<Vec<(String, String)>, String> {
+    let Some((state, real)) = places(env) else { return Ok(Vec::new()) };
+    let has_login = env.iter().any(|(name, _)| name == LOGIN_ENV) || std::env::var(LOGIN_ENV).is_ok();
+    without_in(&state, names, (&real, Path::new(OF_GROKS_ORGANIZATION)), has_login)
+}
+
+/// Kael's own folder with the homes, and the home that Grok has with `env`.
+fn places(env: &[(String, String)]) -> Option<(PathBuf, PathBuf)> {
     let lookup = |name: &str| env.iter().find(|(key, _)| key == name).map(|(_, value)| value.clone()).or_else(|| std::env::var(name).ok());
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let state = kael_shared::infrastructure::jsonl_log::state_dir().unwrap_or_else(std::env::temp_dir);
-    let Some(real) = real_home(&lookup, home.as_deref()) else { return Ok(Vec::new()) };
-    without_in(&state, names, (&real, Path::new(OF_GROKS_ORGANIZATION)), lookup(LOGIN_ENV).is_some())
+    Some((kael_shared::infrastructure::jsonl_log::state_dir().unwrap_or_else(std::env::temp_dir), real_home(&lookup, home.as_deref())?))
+}
+
+/// What to tell once such a turn is over: of what Grok saved in its copy of the config, an MCP server goes to
+/// the person's own, and the rest doesn't. `env` is what Grok got.
+pub(super) fn told(env: &[(String, String)]) -> Option<String> {
+    let (state, real) = places(env)?;
+    told_in(&state, &real)
+}
+
+pub(super) fn told_in(state: &Path, real: &Path) -> Option<String> {
+    let homes = std::fs::read_dir(state.join(HOMES)).into_iter().flatten().flatten().filter(|home| home.file_name().to_string_lossy().starts_with(&homes_of(real)));
+    let homes: Vec<PathBuf> = homes.map(|home| home.path()).collect();
+    homes.iter().for_each(|home| saved::keep(home, real));
+    saved::lost(&homes)
 }
 
 /// The start of the names of the homes that stand for `real`.
@@ -86,7 +106,7 @@ fn homes_of(real: &Path) -> String {
 /// The home is made anew in `state` for each set of names. Where a link cannot be made Grok misses
 /// that part. The folder of sessions is there before the first one, so that a session of this turn can go
 /// on in the next one, which can have the plugin.
-fn without_in(state: &Path, names: &[String], (real, system): (&Path, &Path), has_login: bool) -> Result<Vec<(String, String)>, String> {
+pub(super) fn without_in(state: &Path, names: &[String], (real, system): (&Path, &Path), has_login: bool) -> Result<Vec<(String, String)>, String> {
     let homes = state.join(HOMES);
     if names.is_empty() {
         clean(&homes, real, None);
@@ -95,7 +115,7 @@ fn without_in(state: &Path, names: &[String], (real, system): (&Path, &Path), ha
     let mark = sha256::hex(names.join("\n").as_bytes());
     let mirror = homes.join(format!("{}-{}", homes_of(real), &mark[..16]));
     let _ = std::fs::create_dir_all(real.join(SESSIONS));
-    let put = |file: &str, text: &str| private_file::write_atomic(&mirror.join(file), text).map_err(|why| format!("Kael can't write {}: {why}", mirror.join(file).display()));
+    let cant = |file: &str, why: std::io::Error| format!("Kael can't write {}: {why}", mirror.join(file).display());
     let list = |config: &toml::Table| config.get("plugins")?.get("disabled")?.as_array().cloned();
     let required = read(real.join(REQUIRED)).filter(|required| list(required).is_some() && !real.join(SIGNATURE).exists());
     let running = std::fs::read_dir(real).into_iter().flatten().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).filter(|name| is_running(name));
@@ -106,15 +126,16 @@ fn without_in(state: &Path, names: &[String], (real, system): (&Path, &Path), ha
     let left = std::fs::read_dir(&mirror).into_iter().flatten().flatten().filter(|entry| entry.file_type().is_ok_and(|kind| !kind.is_symlink())).map(|entry| entry.file_name().to_string_lossy().into_owned()).filter(|name| is_running(name) || is_a_copy(name) && ![CONFIG, REQUIRED].contains(&name.as_str()));
     let own: Vec<String> = own.into_iter().chain(left).collect();
     let _ = sync_mirror_without(real, &mirror, &own);
+    saved::keep(&mirror, real);
     let mut config = read(real.join(CONFIG)).unwrap_or_default();
     if let Some(cli) = config.entry("cli").or_insert_with(|| toml::Table::new().into()).as_table_mut() {
         cli.insert("use_leader".into(), false.into());
     }
     let known = list(&config).or_else(|| [real, system].into_iter().find_map(|folder| list(&read(folder.join(MANAGED))?))).unwrap_or_default();
-    put(CONFIG, &with_disabled(config, known, names)?)?;
+    saved::begin(&mirror, &with_disabled(config, known, names)?).map_err(|why| cant(CONFIG, why))?;
     if let Some(required) = required {
         let known = list(&required).unwrap_or_default();
-        put(REQUIRED, &with_disabled(required, known, names)?)?;
+        private_file::write_atomic(&mirror.join(REQUIRED), &with_disabled(required, known, names)?).map_err(|why| cant(REQUIRED, why))?;
     }
     clean(&homes, real, Some(&mirror));
     let login = real.join("auth.json");
@@ -129,7 +150,10 @@ fn clean(homes: &Path, real: &Path, used: Option<&Path>) {
     let others = std::fs::read_dir(homes).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|home| Some(home.as_path()) != used);
     let others: Vec<PathBuf> = others.collect();
     let is_for_real = |home: &&PathBuf| home.file_name().is_some_and(|name| name.to_string_lossy().starts_with(&homes_of(real)));
-    others.iter().filter(is_for_real).for_each(|home| settle_all(home, real, &|name| is_a_copy(name) || is_running(name)));
+    for home in others.iter().filter(is_for_real) {
+        saved::keep(home, real);
+        settle_all(home, real, &|name| is_a_copy(name) || is_running(name));
+    }
     for file in others.iter().flat_map(|home| std::fs::read_dir(home).into_iter().flatten().flatten().map(|entry| entry.path())).filter(|file| file.file_name().is_some_and(|name| is_a_copy(&name.to_string_lossy()))).filter(is_old) {
         let _ = std::fs::remove_file(file);
     }

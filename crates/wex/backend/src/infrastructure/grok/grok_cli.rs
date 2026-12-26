@@ -24,6 +24,7 @@ mod command;
 mod errors;
 pub mod key_home;
 mod plugin_home;
+mod saved;
 mod stream_events;
 #[cfg(test)]
 pub(in crate::infrastructure) mod tests;
@@ -147,6 +148,10 @@ impl Backend for GrokBackend {
     fn refusal(&self) -> Option<crate::TurnError> {
         let why = self.refused.lock().unwrap_or_else(PoisonError::into_inner).clone();
         Some(crate::TurnError::new(ErrorKind::Other, why?))
+    }
+
+    fn afterwards(&self) -> Option<String> {
+        plugin_home::told(&self.extra_env)
     }
 
     fn cleanup(&self) {
