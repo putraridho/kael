@@ -13,6 +13,7 @@ use kael_turn::domain::party_event::{BoardTask, Numbered, PartyCommand, PartyEve
 use kael_turn::infrastructure::party_wire::{parse_line, write_command};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
+use crate::render::width::{clean, clean_keep_tabs};
 use crate::render::Style;
 
 const RECONNECT_TRIES: u32 = 5;
@@ -194,9 +195,9 @@ impl Drawer {
     }
 
     pub fn render_question(&self, q: &OpenQuestion) -> String {
-        let mut lines = vec![format!("{} {}", self.style.bold(&format!("[{}] {}:", q.id, q.ask)), q.summary)];
+        let mut lines = vec![format!("{} {}", self.style.bold(&format!("[{}] {}:", clean(&q.id), q.ask)), q.summary)];
         for (i, choice) in q.choices.iter().enumerate() {
-            lines.push(format!("  {}. {choice}", i + 1));
+            lines.push(format!("  {}. {}", i + 1, clean(choice)));
         }
         let hint = if self.open_questions.first().is_some_and(|first| first.id != q.id) {
             format!("  /answer {} <choice> (1.. keys answer [{}])", q.id, self.open_questions[0].id)
@@ -269,7 +270,7 @@ impl Drawer {
             PartyLine::Event(Numbered { n, .. }) if *n <= self.last => String::new(),
             PartyLine::Event(Numbered { n, event, .. }) => {
                 self.last = *n;
-                self.event(event)
+                self.event(&cleaned(event))
             }
             PartyLine::Ack { .. } => String::new(),
             PartyLine::Refused { why, .. } => {
@@ -573,6 +574,51 @@ impl RawModeGuard {
 impl Drop for RawModeGuard {
     fn drop(&mut self) {
         let _ = crossterm::terminal::disable_raw_mode();
+    }
+}
+
+/// `event` with every escape sequence and control character (but newlines and tabs) taken out of the
+/// text it carries: model output, tool output and file names reach the terminal as text,
+/// never as commands to it. Question choices stay as sent, so answering still matches them.
+fn cleaned(event: &PartyEvent) -> PartyEvent {
+    let c = |s: &String| clean_keep_tabs(s).into_owned();
+    let co = |s: &Option<String>| s.as_ref().map(c);
+    match event {
+        PartyEvent::User { text } => PartyEvent::User { text: c(text) },
+        PartyEvent::Route { text, provider, model } => PartyEvent::Route { text: c(text), provider: co(provider), model: co(model) },
+        PartyEvent::TextDelta { answer, text } => PartyEvent::TextDelta { answer: *answer, text: c(text) },
+        PartyEvent::Text { answer, text } => PartyEvent::Text { answer: *answer, text: c(text) },
+        PartyEvent::Thinking { text } => PartyEvent::Thinking { text: c(text) },
+        PartyEvent::Tool { call, text } => PartyEvent::Tool { call: call.clone(), text: c(text) },
+        PartyEvent::Edit { call, path, removed, added } => PartyEvent::Edit { call: call.clone(), path: c(path), removed: removed.clone(), added: added.clone() },
+        PartyEvent::ToolResult { call, ok, text, exit } => PartyEvent::ToolResult { call: call.clone(), ok: *ok, text: c(text), exit: *exit },
+        PartyEvent::Hint { text } => PartyEvent::Hint { text: c(text) },
+        PartyEvent::Note { text } => PartyEvent::Note { text: c(text) },
+        PartyEvent::Failover { text, will_retry, discarded, answer, provider, model } => PartyEvent::Failover {
+            text: c(text),
+            will_retry: *will_retry,
+            discarded: *discarded,
+            answer: *answer,
+            provider: co(provider),
+            model: co(model),
+        },
+        PartyEvent::Moved { text, dropped } => PartyEvent::Moved { text: c(text), dropped: *dropped },
+        PartyEvent::SubAgent { agent_id, nickname, model, prompt, state, message } => PartyEvent::SubAgent {
+            agent_id: c(agent_id),
+            nickname: co(nickname),
+            model: co(model),
+            prompt: co(prompt),
+            state: c(state),
+            message: co(message),
+        },
+        PartyEvent::BackgroundGroup { pgid, command } => PartyEvent::BackgroundGroup { pgid: *pgid, command: c(command) },
+        PartyEvent::Steered { text } => PartyEvent::Steered { text: c(text) },
+        PartyEvent::TurnEnded { turn, status, text } => PartyEvent::TurnEnded { turn: *turn, status: c(status), text: c(text) },
+        PartyEvent::Status { status } => PartyEvent::Status { status: c(status) },
+        PartyEvent::Question { id, ask, summary, choices } => PartyEvent::Question { id: id.clone(), ask: c(ask), summary: c(summary), choices: choices.clone() },
+        PartyEvent::Answered { id, choice, by } => PartyEvent::Answered { id: c(id), choice: c(choice), by: c(by) },
+        PartyEvent::QuestionWithdrawn { id } => PartyEvent::QuestionWithdrawn { id: c(id) },
+        PartyEvent::TurnStarted { .. } | PartyEvent::Todos { .. } | PartyEvent::Terminals { .. } => event.clone(),
     }
 }
 
@@ -1487,5 +1533,25 @@ mod tests {
             },
         ));
         assert!(q_many.ends_with("  press 1..9 or /answer <choice>\n"), "{q_many}");
+    }
+
+    #[test]
+    fn escape_sequences_in_task_text_never_reach_the_terminal_but_answers_still_match() {
+        let esc = "\u{1b}]52;c;cHduZWQ=\u{7}\u{1b}[2J";
+        let text = drawn(&[
+            event(1, PartyEvent::User { text: format!("hi{esc}") }),
+            event(2, PartyEvent::TextDelta { answer: 1, text: format!("Hel{esc}lo\tthere ") }),
+            event(3, PartyEvent::TextDelta { answer: 1, text: "you\tall".into() }),
+            event(4, PartyEvent::Text { answer: 1, text: format!("Hel{esc}lo\tthere you\tall") }),
+            event(5, PartyEvent::Tool { call: None, text: format!("cat {esc}x") }),
+            event(6, PartyEvent::TurnEnded { turn: 1, status: "failed".into(), text: format!("oops{esc}") }),
+        ]);
+        assert!(!text.contains('\u{1b}') && !text.contains('\u{7}'), "{text:?}");
+        assert_eq!(text.matches("Hello\tthere you\tall").count(), 1, "the final text matched the pieces once: {text:?}");
+
+        let mut drawer = Drawer::new(Style::off());
+        let shown = drawer.draw(&event(1, PartyEvent::Question { id: "q1".into(), ask: format!("Run{esc}?"), summary: "s".into(), choices: vec![format!("yes{esc}")] }));
+        assert!(!shown.contains('\u{1b}'), "{shown:?}");
+        assert_eq!(drawer.open_questions[0].choices, [format!("yes{esc}")], "the choice is kept as sent, so answering it matches");
     }
 }

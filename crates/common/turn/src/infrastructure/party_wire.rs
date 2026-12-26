@@ -120,6 +120,23 @@ pub fn parse_command(text: &str) -> Option<PartyCommand> {
     }
 }
 
+const COMMANDS: &[&str] = &["send", "stop", "answer", "new_task", "open", "resolve", "reopen", "accept", "dismiss"];
+
+/// The refusal for a version-1 line [`parse_command`] could not read, when it carries an `id`
+/// to answer: every command gets exactly one `ack` or `refused`. `None`: skip the line.
+pub fn command_refusal(text: &str) -> Option<(String, &'static str)> {
+    if parse_command(text).is_some() {
+        return None;
+    }
+    let value: Value = serde_json::from_str(text).ok()?;
+    if value.get("v").and_then(Value::as_u64) != Some(VERSION) {
+        return None;
+    }
+    let id = text_of(&value, "id")?.to_string();
+    let known = text_of(&value, "type").is_some_and(|kind| COMMANDS.contains(&kind));
+    Some((id, if known { "malformed command" } else { "unknown command" }))
+}
+
 fn event_to_json(event: &PartyEvent) -> Value {
     match event {
         PartyEvent::User { text } => json!({ "kind": "user", "text": text }),

@@ -31,7 +31,7 @@ use crate::application::remote_answers::RemoteAnswers;
 use crate::domain::party_event::{BoardTask, Numbered, PartyCommand, PartyEvent, PartyLine};
 use crate::infrastructure::ask_files::AskFiles;
 use crate::infrastructure::party_schedules;
-use crate::infrastructure::party_wire::{parse_command, write_line};
+use crate::infrastructure::party_wire::{command_refusal, parse_command, write_line};
 
 /// The engine, or a fake in tests.
 pub trait TurnRunner: Send {
@@ -822,6 +822,7 @@ struct HostInner {
     state_dir: Option<PathBuf>,
     notify: Notifier,
     tasks: Mutex<HashMap<String, Arc<PartyTask>>>,
+    gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     board_tx: broadcast::Sender<PartyLine>,
     next: AtomicU64,
     /// Shared ask counter across every turn in this daemon so concurrent turns keep the
@@ -849,6 +850,7 @@ impl PartyHost {
                 state_dir,
                 notify: noop_notifier(),
                 tasks: Mutex::default(),
+                gates: Mutex::default(),
                 board_tx,
                 next: AtomicU64::new(1),
                 board_next: Arc::new(AtomicU64::new(1)),
@@ -908,13 +910,20 @@ impl PartyHost {
                 return Err(format!("the folder {} is gone", row.dir));
             }
         }
+        let _gate = self.gate(key).await;
+        let Some(row) = task_db::get(&state_dir, key).ok().flatten().filter(|row| row.group == task_db::SUGGESTED) else {
+            return Err(match task_db::claim(&state_dir, key, (self.inner.clock)()) {
+                Ok(Err(why)) => not_open_text(&why).into(),
+                _ => "could not read the board".into(),
+            });
+        };
+        let dir = PathBuf::from(&row.dir);
+        let mut runner = (self.inner.make)(dir.clone(), mode).await;
         let claimed = match task_db::claim(&state_dir, key, (self.inner.clock)()) {
             Ok(Ok(claimed)) => claimed,
             Ok(Err(why)) => return Err(not_open_text(&why).into()),
             Err(_) => return Err("could not read the board".into()),
         };
-        let dir = PathBuf::from(&claimed.dir);
-        let mut runner = (self.inner.make)(dir.clone(), mode).await;
         runner.adopt_conversation_key(Some(&state_dir), key);
         let meta = TaskMeta {
             title: claimed.title,
@@ -1108,12 +1117,26 @@ impl PartyHost {
         task
     }
 
-    async fn open_task(&self, key: &str, mode: Mode) -> Option<Arc<PartyTask>> {
+    /// Held while a task of `key` is being built, so two terminals opening or accepting it at
+    /// once build one task, not two that both run.
+    async fn gate(&self, key: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let gate = lock(&self.inner.gates).entry(key.to_string()).or_default().clone();
+        gate.lock_owned().await
+    }
+
+    async fn open_task(&self, key: &str, mode: Mode) -> Result<Arc<PartyTask>, &'static str> {
         if let Some(existing) = lock(&self.inner.tasks).get(key).cloned() {
-            return Some(existing);
+            return Ok(existing);
         }
-        let state_dir = self.inner.state_dir.as_ref()?;
-        let row = task_db::get(state_dir, key).ok()??;
+        let _gate = self.gate(key).await;
+        if let Some(existing) = lock(&self.inner.tasks).get(key).cloned() {
+            return Ok(existing);
+        }
+        let state_dir = self.inner.state_dir.as_ref().ok_or(TASK_NOT_FOUND)?;
+        let row = task_db::get(state_dir, key).ok().flatten().ok_or(TASK_NOT_FOUND)?;
+        if row.group == task_db::SUGGESTED {
+            return Err(SUGGESTION_FIRST);
+        }
         let dir = PathBuf::from(&row.dir);
         let mut runner = (self.inner.make)(dir.clone(), mode).await;
         runner.resume(state_dir, key);
@@ -1134,8 +1157,8 @@ impl PartyHost {
                 task.feed.push(PartyEvent::Text { answer: (idx + 1) as u64, text: reply });
             }
         }
-        let mut tasks = lock(&self.inner.tasks);
-        Some(tasks.entry(key.to_string()).or_insert_with(|| task).clone())
+        lock(&self.inner.tasks).insert(key.to_string(), task.clone());
+        Ok(task)
     }
 
     fn all(&self) -> Vec<Arc<PartyTask>> {
@@ -1165,6 +1188,7 @@ fn not_open_text(why: &task_db::NotOpen) -> &'static str {
 }
 
 const SUGGESTION_FIRST: &str = "accept or dismiss the suggestion first";
+const TASK_NOT_FOUND: &str = "task not found";
 
 impl PartyDoor for PartyHost {
     fn start(&self) {
@@ -1264,18 +1288,20 @@ impl PartyHost {
         let mut active: Option<(Arc<PartyTask>, mpsc::UnboundedReceiver<Numbered>)> = None;
 
         let ok = if let Some(key) = asked {
-            if let Some(task) = self.open_task(&key, mode).await {
-                self.attach_task(task, hello.after, None, None, &mut active, &mut write).await
-            } else {
-                let empty = PartyLine::Joined {
-                    task: String::new(),
-                    dir: dir.display().to_string(),
-                    mode: mode.name().into(),
-                    first: 0,
-                    last: 0,
-                    terminals: 0,
-                };
-                send(&mut write, &empty).await.is_ok()
+            match self.open_task(&key, mode).await {
+                Ok(task) => self.attach_task(task, hello.after, None, None, &mut active, &mut write).await,
+                Err(why) => {
+                    let empty = PartyLine::Joined {
+                        task: String::new(),
+                        dir: dir.display().to_string(),
+                        mode: mode.name().into(),
+                        first: 0,
+                        last: 0,
+                        terminals: 0,
+                    };
+                    let refused = PartyLine::Refused { id: String::new(), why: why.into() };
+                    send(&mut write, &empty).await.is_ok() && (why != SUGGESTION_FIRST || send(&mut write, &refused).await.is_ok())
+                }
             }
         } else {
             let empty = PartyLine::Joined {
@@ -1306,7 +1332,14 @@ impl PartyHost {
                     },
                     line = lines.next_line() => match line {
                         Ok(Some(line)) => {
-                            let Some(cmd) = parse_command(&line) else { continue };
+                            let Some(cmd) = parse_command(&line) else {
+                                if let Some((id, why)) = command_refusal(&line) {
+                                    if send(&mut write, &PartyLine::Refused { id, why: why.into() }).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                continue;
+                            };
                             if !self.handle_command(&dir, mode, cmd, &mut active, &mut write).await {
                                 break;
                             }
@@ -1366,13 +1399,9 @@ impl PartyHost {
                 self.attach_task(task, 0, Some(id), Some(n), active, write).await
             }
             PartyCommand::Open { id, task: key } => {
-                if self.suggested(&key) {
-                    return send(write, &PartyLine::Refused { id, why: SUGGESTION_FIRST.into() }).await.is_ok();
-                }
-                if let Some(task) = self.open_task(&key, mode).await {
-                    self.attach_task(task, 0, Some(id), None, active, write).await
-                } else {
-                    send(write, &PartyLine::Refused { id, why: "task not found".into() }).await.is_ok()
+                match self.open_task(&key, mode).await {
+                    Ok(task) => self.attach_task(task, 0, Some(id), None, active, write).await,
+                    Err(why) => send(write, &PartyLine::Refused { id, why: why.into() }).await.is_ok(),
                 }
             }
             PartyCommand::Resolve { id, task: key } if self.suggested(&key) => {
@@ -3001,5 +3030,133 @@ mod tests {
         assert!(!PartyDoor::keeps_alive(&d.host));
         a.send(&PartyCommand::Accept { id: "a1".into(), task: "suggest-deps-1".into() }).await;
         assert_eq!(a.until_refused("a1").await, "task not found");
+    }
+
+    /// A runner maker that counts its calls and builds nothing until the test adds a permit,
+    /// so a test can hold a terminal inside the slow part of opening or accepting a task.
+    fn held_maker(made: Arc<AtomicUsize>, permits: Arc<tokio::sync::Semaphore>, runs: Arc<AtomicUsize>) -> MakeRunner {
+        Arc::new(move |_, _| {
+            let (made, permits, runs) = (made.clone(), permits.clone(), runs.clone());
+            Box::pin(async move {
+                made.fetch_add(1, Ordering::SeqCst);
+                permits.acquire().await.expect("the test keeps the semaphore open").forget();
+                Box::new(Pieces { gap: Duration::from_millis(1), runs }) as Box<dyn TurnRunner>
+            })
+        })
+    }
+
+    async fn until_made(made: &AtomicUsize, at_least: usize) {
+        for _ in 0..500 {
+            if made.load(Ordering::SeqCst) >= at_least {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        panic!("the runner was never asked for");
+    }
+
+    #[tokio::test]
+    async fn two_terminals_opening_one_saved_task_at_once_build_one_task_not_two() {
+        let state = kael_testkit::temp_folder::Dir::new();
+        let row = TaskRow { key: "saved-1".into(), dir: "/repo".into(), title: "saved".into(), status: "ready for review".into(), group: "important".into(), updated_ms: 1 };
+        task_db::upsert(state.path(), &row).unwrap();
+        let (made, permits, runs) = (Arc::new(AtomicUsize::new(0)), Arc::new(tokio::sync::Semaphore::new(0)), Arc::new(AtomicUsize::new(0)));
+        let host = PartyHost::with_state(held_maker(made.clone(), permits.clone(), runs), Arc::new(|| 5_000), Some(state.path().to_path_buf()));
+        let port = serve_host(host.clone()).await;
+        let (mut a, mut b) = (Terminal::open(port).await, Terminal::open(port).await);
+
+        a.send(&PartyCommand::Open { id: "oa".into(), task: "saved-1".into() }).await;
+        until_made(&made, 1).await;
+        b.send(&PartyCommand::Open { id: "ob".into(), task: "saved-1".into() }).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        permits.add_permits(2);
+
+        assert_eq!(a.wait_joined().await, "saved-1");
+        assert_eq!(b.wait_joined().await, "saved-1");
+        assert_eq!(made.load(Ordering::SeqCst), 1, "the second open waited for the first and took its task");
+        assert_eq!(host.all().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn opening_a_suggestion_while_it_is_being_accepted_is_refused_and_one_task_runs() {
+        let state = kael_testkit::temp_folder::Dir::new();
+        let project = kael_testkit::temp_folder::Dir::new();
+        let suggestion = task_db::NewSuggestion {
+            key: "suggest-x-1".into(),
+            dir: project.path().display().to_string(),
+            title: "Weekly".into(),
+            dedup: "schedule:x:1".into(),
+            source: "schedule:x".into(),
+            prompt: "Do the weekly thing.".into(),
+            now_ms: 1,
+        };
+        assert!(task_db::suggest(state.path(), &suggestion).unwrap());
+        let (made, permits, runs) = (Arc::new(AtomicUsize::new(0)), Arc::new(tokio::sync::Semaphore::new(0)), Arc::new(AtomicUsize::new(0)));
+        let host = PartyHost::with_state(held_maker(made.clone(), permits.clone(), runs.clone()), Arc::new(|| 5_000), Some(state.path().to_path_buf()));
+        let port = serve_host(host.clone()).await;
+        let (mut a, mut b) = (Terminal::open(port).await, Terminal::open(port).await);
+
+        a.send(&PartyCommand::Accept { id: "a1".into(), task: "suggest-x-1".into() }).await;
+        until_made(&made, 1).await;
+        b.send(&PartyCommand::Open { id: "o1".into(), task: "suggest-x-1".into() }).await;
+        b.send(&PartyCommand::Accept { id: "b1".into(), task: "suggest-x-1".into() }).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        permits.add_permits(4);
+
+        assert_eq!(answer_to(&mut a, "a1").await, Ok(()));
+        assert_eq!(a.wait_joined().await, "suggest-x-1");
+        a.until_turn_ended(1).await;
+        let open = answer_to(&mut b, "o1").await;
+        assert!(open == Err(SUGGESTION_FIRST.into()) || open.is_ok(), "an open during the accept waits, or sees the suggestion: {open:?}");
+        assert_eq!(answer_to(&mut b, "b1").await, Err("already accepted".into()));
+        assert_eq!(made.load(Ordering::SeqCst), 1, "one runner, one task");
+        assert_eq!(runs.load(Ordering::SeqCst), 1, "the suggestion's text ran once");
+        assert_eq!(host.all().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_terminal_that_joins_straight_into_a_suggestion_is_refused_and_nothing_is_built() {
+        let d = scheduled(Some("Look at the logs.")).await;
+        let mut a = Terminal::open(d.port).await;
+        d.now.store(1_065_000, Ordering::SeqCst);
+        let row = suggestion_of(&a.until_board(|t| suggestion_of(t).is_some()).await).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let host = d.host.clone();
+        let key = row.task.clone();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (read, write) = stream.into_split();
+            host.serve(PathBuf::from("/repo"), Some(key), PartyHello { after: 0, mode: "auto".into() }, BufReader::new(read), write).await;
+        });
+        let (read, _write) = TcpStream::connect(("127.0.0.1", port)).await.unwrap().into_split();
+        let mut lines = BufReader::new(read).lines();
+        let mut got = Vec::new();
+        for _ in 0..3 {
+            got.push(parse_line(&lines.next_line().await.unwrap().unwrap()).unwrap());
+        }
+        assert!(matches!(&got[0], PartyLine::Joined { task, .. } if task.is_empty()), "{got:?}");
+        assert!(matches!(&got[1], PartyLine::Refused { id, why } if id.is_empty() && why == SUGGESTION_FIRST), "{got:?}");
+        assert!(matches!(&got[2], PartyLine::Board { .. }), "{got:?}");
+        assert!(d.host.task_status(&row.task).is_none(), "the suggestion was not opened");
+        assert_eq!(d.runs.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_command_that_cannot_be_read_is_refused_when_it_has_an_id_and_skipped_when_not() {
+        let d = daemon(Duration::from_millis(1)).await;
+        let mut a = Terminal::open(d.port).await;
+        let junk = [
+            r#"{"v":1,"type":"zap"}"#,
+            r#"{"v":2,"type":"zap","id":"v2"}"#,
+            r#"{"v":1,"type":"zap","id":"z1"}"#,
+            r#"{"v":1,"type":"answer","id":"m1","question":"","choice":"x"}"#,
+        ];
+        a.write.write_all(format!("{}\n", junk.join("\n")).as_bytes()).await.unwrap();
+        assert_eq!(answer_to(&mut a, "z1").await, Err("unknown command".into()));
+        assert_eq!(answer_to(&mut a, "m1").await, Err("malformed command".into()));
+        let ids: Vec<&str> = a.seen.iter().filter_map(|l| match l { PartyLine::Refused { id, .. } => Some(id.as_str()), _ => None }).collect();
+        assert_eq!(ids, ["z1", "m1"], "a line without an id, or of another version, is skipped");
     }
 }
