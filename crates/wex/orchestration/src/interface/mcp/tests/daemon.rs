@@ -358,6 +358,8 @@ struct EchoDoor {
     tag: String,
     busy: std::sync::atomic::AtomicUsize,
     waiting: std::sync::atomic::AtomicUsize,
+    started: std::sync::atomic::AtomicUsize,
+    alive: std::sync::atomic::AtomicBool,
 }
 
 impl daemon::PartyDoor for EchoDoor {
@@ -382,6 +384,27 @@ impl daemon::PartyDoor for EchoDoor {
     fn waiting(&self) -> usize {
         self.waiting.load(std::sync::atomic::Ordering::SeqCst)
     }
+
+    fn start(&self) {
+        self.started.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn keeps_alive(&self) -> bool {
+        self.alive.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[tokio::test]
+async fn a_door_is_started_once_and_its_schedules_hold_off_the_idle_exit() {
+    let state = kael_testkit::scratch_dir::unique_scratch_dir("daemon", "party-alive");
+    let door = Arc::new(EchoDoor::default());
+    door.alive.store(true, std::sync::atomic::Ordering::SeqCst);
+    let (daemon, _made) = start_with_door(&state, rule(quiet_for_a_moment), Some(door.clone())).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(!daemon.is_finished(), "schedules keep the daemon up with nobody connected and nothing running");
+    assert_eq!(door.started.load(std::sync::atomic::Ordering::SeqCst), 1);
+    door.alive.store(false, std::sync::atomic::Ordering::SeqCst);
+    tokio::time::timeout(Duration::from_secs(3), daemon).await.expect("it rests once no schedule is left").unwrap().unwrap();
 }
 
 async fn start_with_door_as(state: &Path, env: &str, idle: IdleRule, door: Option<Arc<dyn daemon::PartyDoor>>) -> (tokio::task::JoinHandle<anyhow::Result<()>>, Made) {

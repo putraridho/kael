@@ -127,11 +127,27 @@ impl Drawer {
         }
     }
 
+    /// The selected suggestion, if the selected row is one.
+    pub fn selected_suggestion(&self) -> Option<&BoardTask> {
+        self.selected_task().filter(|t| t.group == "suggested")
+    }
+
+    /// Clears what the chat showed, before another task's lines arrive.
+    fn leave_for_chat(&mut self) {
+        self.screen = Screen::Chat;
+        self.current_task = None;
+        self.last = 0;
+        self.answer = None;
+        self.mid_line = false;
+        self.last_note = None;
+        self.open_questions.clear();
+    }
+
     pub fn render_board(&self) -> String {
         let mut out = format!(
             "{}  {}\n",
             self.style.bold("Kael Party · Board"),
-            self.style.dim("(↑/↓ move · Enter open · r resolve/reopen · n new · Ctrl-B chat · q quit)")
+            self.style.dim("(↑/↓ move · Enter open · a accept · x dismiss · r resolve/reopen · n new · Ctrl-B chat · q quit)")
         );
         let important: Vec<&BoardTask> = self.board.iter().filter(|t| t.group == "important").collect();
         let suggested: Vec<&BoardTask> = self.board.iter().filter(|t| t.group == "suggested").collect();
@@ -156,10 +172,24 @@ impl Drawer {
                 let marker = if idx == self.selected { self.style.bold("›") } else { " ".to_string() };
                 let title = if task.title.is_empty() { task.task.as_str() } else { task.title.as_str() };
                 let status = self.style.dim(&format!("[{}]", task.status));
-                out.push_str(&format!("{marker} {}. {title}  {status}\n", idx + 1));
+                out.push_str(&format!("{marker} {}. {}  {status}\n", idx + 1, crate::render::width::clean(title)));
+                if idx == self.selected && task.group == "suggested" {
+                    out.push_str(&self.render_preview(task));
+                }
                 idx += 1;
             }
         }
+        out
+    }
+
+    /// What accepting sends, in full, so nothing is accepted unseen.
+    fn render_preview(&self, task: &BoardTask) -> String {
+        let mut out = format!("      {}\n", self.style.dim(&format!("in {}", task.dir)));
+        let prompt = task.prompt.as_deref().unwrap_or("");
+        for line in crate::render::width::clean(prompt).lines() {
+            out.push_str(&format!("      {}\n", self.style.dim(line)));
+        }
+        out.push_str(&format!("      {}\n", self.style.bold("a accept (sends the text above) · x dismiss")));
         out
     }
 
@@ -224,8 +254,12 @@ impl Drawer {
                 format!("{close}{}\n", self.style.dim(&summary))
             }
             PartyLine::Board { tasks } => {
+                let kept = self.selected_task().map(|t| t.task.clone());
                 self.board = tasks.clone();
-                self.clamp_selection();
+                match kept.and_then(|key| self.ordered_tasks().iter().position(|t| t.task == key)) {
+                    Some(at) => self.selected = at,
+                    None => self.clamp_selection(),
+                }
                 if self.screen == Screen::Board {
                     self.render_board()
                 } else {
@@ -348,6 +382,8 @@ pub enum Typed {
     Resolve(Option<String>),
     Reopen(Option<String>),
     Answer(String),
+    Accept(Option<String>),
+    Dismiss(Option<String>),
     Nothing,
 }
 
@@ -386,6 +422,12 @@ pub fn typed(line: &str) -> Typed {
     if let Some(arg) = split_cmd(trimmed, "/reopen") {
         return Typed::Reopen((!arg.is_empty()).then(|| arg.to_string()));
     }
+    if let Some(arg) = split_cmd(trimmed, "/accept") {
+        return Typed::Accept((!arg.is_empty()).then(|| arg.to_string()));
+    }
+    if let Some(arg) = split_cmd(trimmed, "/dismiss") {
+        return Typed::Dismiss((!arg.is_empty()).then(|| arg.to_string()));
+    }
     if let Some(arg) = split_cmd(trimmed, "/answer") {
         return if arg.is_empty() { Typed::Nothing } else { Typed::Answer(arg.to_string()) };
     }
@@ -418,6 +460,16 @@ fn resolve_choice(q: &OpenQuestion, choice: &str) -> String {
             .unwrap_or_else(|| choice.to_string())
     } else {
         choice.to_string()
+    }
+}
+
+const NO_SUGGESTION: &str = "no suggestion selected: /accept <number> or /dismiss <number>";
+
+/// The task a `/accept` or `/dismiss` names: a board number or key, else the selected suggestion.
+fn suggestion_target(drawer: &Drawer, target: Option<String>) -> Option<String> {
+    match target {
+        Some(key) => Some(drawer.find_task(&key).map_or(key, |t| t.task.clone())),
+        None => drawer.selected_suggestion().map(|t| t.task.clone()),
     }
 }
 
@@ -464,6 +516,14 @@ fn command_from_typed(action: Typed, drawer: &Drawer, dir: &Path, next_id: &mut 
             };
             CommandAction::Send(PartyCommand::Reopen { id: next_cmd_id(next_id), task })
         }
+        Typed::Accept(target) => match suggestion_target(drawer, target) {
+            Some(task) => CommandAction::Send(PartyCommand::Accept { id: next_cmd_id(next_id), task }),
+            None => CommandAction::LocalNote(NO_SUGGESTION.into()),
+        },
+        Typed::Dismiss(target) => match suggestion_target(drawer, target) {
+            Some(task) => CommandAction::Send(PartyCommand::Dismiss { id: next_cmd_id(next_id), task }),
+            None => CommandAction::LocalNote(NO_SUGGESTION.into()),
+        },
         Typed::Answer(arg) => {
             if drawer.open_questions.is_empty() {
                 return CommandAction::LocalNote("no open question to answer".into());
@@ -612,19 +672,28 @@ fn handle_board_key(
             KeyOutcome::Continue
         }
         KeyCode::Enter => {
+            if drawer.selected_suggestion().is_some() {
+                return KeyOutcome::Continue;
+            }
             let Some(task) = drawer.selected_task().map(|t| t.task.clone()) else {
                 return KeyOutcome::Continue;
             };
-            drawer.screen = Screen::Chat;
-            drawer.current_task = None;
-            drawer.last = 0;
-            drawer.answer = None;
-            drawer.mid_line = false;
-            drawer.last_note = None;
-            drawer.open_questions.clear();
+            drawer.leave_for_chat();
             write_tty(out, "\x1b[2J\x1b[H", true);
             KeyOutcome::Send(PartyCommand::Open { id: next_cmd_id(next_id), task })
         }
+        KeyCode::Char('a') => {
+            let Some(task) = drawer.selected_suggestion().map(|t| t.task.clone()) else {
+                return KeyOutcome::Continue;
+            };
+            drawer.leave_for_chat();
+            write_tty(out, "\x1b[2J\x1b[H", true);
+            KeyOutcome::Send(PartyCommand::Accept { id: next_cmd_id(next_id), task })
+        }
+        KeyCode::Char('x') => match drawer.selected_suggestion() {
+            Some(t) => KeyOutcome::Send(PartyCommand::Dismiss { id: next_cmd_id(next_id), task: t.task.clone() }),
+            None => KeyOutcome::Continue,
+        },
         KeyCode::Char('r') => {
             let id = next_cmd_id(next_id);
             match drawer.resolve_or_reopen_command(id, None) {
@@ -851,6 +920,9 @@ pub async fn party_command(dir: &Path, mode: &str, style: Style) -> i32 {
                             if matches!(cmd, PartyCommand::Open { .. } | PartyCommand::NewTask { .. }) {
                                 drawer.screen = Screen::Chat;
                             }
+                            if matches!(cmd, PartyCommand::Accept { .. }) {
+                                drawer.leave_for_chat();
+                            }
                             if write.write_all(format!("{}\n", write_command(&cmd)).as_bytes()).await.is_err() {
                                 break true;
                             }
@@ -887,7 +959,73 @@ mod tests {
             status: status.into(),
             group: group.into(),
             updated_ms: 0,
+            prompt: (group == "suggested").then(|| format!("Prompt of {title}")),
         }
+    }
+
+    fn board_key(drawer: &mut Drawer, code: KeyCode) -> (KeyOutcome, String) {
+        let (mut next_id, mut new_prompt, mut out) = (0u64, None, Vec::new());
+        let outcome = handle_board_key(KeyEvent::new(code, KeyModifiers::NONE), drawer, Path::new("/repo"), &mut next_id, &mut new_prompt, "", &mut out);
+        (outcome, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn a_selected_suggestion_shows_its_whole_text_before_it_can_be_accepted() {
+        let mut drawer = Drawer::new(Style::off());
+        drawer.screen = Screen::Board;
+        let mut deps = board_task("s1", "Weekly deps", "suggested", "suggested");
+        deps.prompt = Some("Update the dependencies.\nThen run the tests.\x1b[8mhidden".into());
+        drawer.draw(&PartyLine::Board { tasks: vec![board_task("t1", "First", "working", "important"), deps] });
+        assert!(!drawer.render_board().contains("Update the dependencies."), "only the selected suggestion is shown");
+        drawer.move_selection(1);
+        let shown = drawer.render_board();
+        assert!(shown.contains("Update the dependencies.\n") && shown.contains("Then run the tests.") && shown.contains("a accept"), "{shown}");
+        assert!(!shown.contains('\x1b'), "escape codes in the text are removed: {shown:?}");
+    }
+
+    #[test]
+    fn keys_on_a_suggestion_accept_or_dismiss_it_and_enter_never_opens_it() {
+        let mut drawer = Drawer::new(Style::off());
+        drawer.screen = Screen::Board;
+        drawer.board = vec![board_task("s1", "Weekly deps", "suggested", "suggested"), board_task("t1", "First", "working", "resolved")];
+        assert!(matches!(board_key(&mut drawer, KeyCode::Enter).0, KeyOutcome::Continue));
+        assert_eq!(drawer.screen, Screen::Board);
+        assert!(matches!(board_key(&mut drawer, KeyCode::Char('x')).0, KeyOutcome::Send(PartyCommand::Dismiss { ref task, .. }) if task == "s1"));
+        assert!(matches!(board_key(&mut drawer, KeyCode::Char('a')).0, KeyOutcome::Send(PartyCommand::Accept { ref task, .. }) if task == "s1"));
+        assert_eq!(drawer.screen, Screen::Chat, "accepting opens the chat for the task's first turn");
+        drawer.screen = Screen::Board;
+        drawer.move_selection(1);
+        assert!(matches!(board_key(&mut drawer, KeyCode::Char('a')).0, KeyOutcome::Continue), "a does nothing on a task that is no suggestion");
+    }
+
+    #[test]
+    fn the_selection_stays_on_its_task_when_a_suggestion_arrives_above_it() {
+        let mut drawer = Drawer::new(Style::off());
+        drawer.draw(&PartyLine::Board { tasks: vec![board_task("t1", "First", "working", "important"), board_task("r1", "Old", "resolved", "resolved")] });
+        drawer.move_selection(1);
+        drawer.draw(&PartyLine::Board {
+            tasks: vec![board_task("t1", "First", "working", "important"), board_task("s1", "New", "suggested", "suggested"), board_task("r1", "Old", "resolved", "resolved")],
+        });
+        assert_eq!(drawer.selected_task().map(|t| t.task.as_str()), Some("r1"));
+    }
+
+    #[test]
+    fn accept_and_dismiss_can_be_typed_with_a_number_or_on_the_selection() {
+        assert_eq!(typed("/accept 2"), Typed::Accept(Some("2".into())));
+        assert_eq!(typed("/dismiss"), Typed::Dismiss(None));
+        let mut drawer = Drawer::new(Style::off());
+        drawer.board = vec![board_task("t1", "First", "working", "important"), board_task("s1", "Deps", "suggested", "suggested")];
+        let mut next_id = 0;
+        assert_eq!(
+            command_from_typed(typed("/accept 2"), &drawer, Path::new("/repo"), &mut next_id),
+            CommandAction::Send(PartyCommand::Accept { id: "c0".into(), task: "s1".into() })
+        );
+        assert_eq!(command_from_typed(typed("/dismiss"), &drawer, Path::new("/repo"), &mut next_id), CommandAction::LocalNote(NO_SUGGESTION.into()));
+        drawer.move_selection(1);
+        assert_eq!(
+            command_from_typed(typed("/dismiss"), &drawer, Path::new("/repo"), &mut next_id),
+            CommandAction::Send(PartyCommand::Dismiss { id: "c1".into(), task: "s1".into() })
+        );
     }
 
     #[test]

@@ -30,6 +30,7 @@ use crate::application::ports::Ui;
 use crate::application::remote_answers::RemoteAnswers;
 use crate::domain::party_event::{BoardTask, Numbered, PartyCommand, PartyEvent, PartyLine};
 use crate::infrastructure::ask_files::AskFiles;
+use crate::infrastructure::party_schedules;
 use crate::infrastructure::party_wire::{parse_command, write_line};
 
 /// The engine, or a fake in tests.
@@ -826,6 +827,12 @@ struct HostInner {
     /// Shared ask counter across every turn in this daemon so concurrent turns keep the
     /// real process id without colliding on `<pid>-<n>.json`.
     board_next: Arc<AtomicU64>,
+    /// Where `party-schedules.json` is; `None` watches nothing.
+    config_dir: Option<PathBuf>,
+    schedule_every: Duration,
+    /// Schedules in the file at the last look: while there are any, the daemon stays up.
+    schedules: AtomicUsize,
+    watching: AtomicBool,
 }
 
 impl PartyHost {
@@ -845,6 +852,10 @@ impl PartyHost {
                 board_tx,
                 next: AtomicU64::new(1),
                 board_next: Arc::new(AtomicU64::new(1)),
+                config_dir: None,
+                schedule_every: Duration::from_secs(30),
+                schedules: AtomicUsize::new(0),
+                watching: AtomicBool::new(false),
             }),
         }
     }
@@ -856,9 +867,82 @@ impl PartyHost {
         }
     }
 
+    /// Watch `<config_dir>/party-schedules.json` every `every` once the daemon starts.
+    pub fn with_schedules(self, config_dir: PathBuf, every: Duration) -> Self {
+        let inner = Arc::try_unwrap(self.inner).ok().expect("with_schedules must be called before cloning PartyHost");
+        Self {
+            inner: Arc::new(HostInner { config_dir: Some(config_dir), schedule_every: every, ..inner }),
+        }
+    }
+
     pub fn real() -> Self {
         let clock: Clock = Arc::new(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64));
-        Self::with_state(engine_runner(), clock, kael_shared::infrastructure::jsonl_log::state_dir()).with_notifier(real_notifier())
+        let host = Self::with_state(engine_runner(), clock, kael_shared::infrastructure::jsonl_log::state_dir()).with_notifier(real_notifier());
+        match kael_approval::application::extensions::config_dir(|n| std::env::var(n).ok()) {
+            Some(config) => host.with_schedules(config, Duration::from_secs(30)),
+            None => host,
+        }
+    }
+
+    fn look_at_schedules(&self) {
+        let (Some(config), Some(state)) = (&self.inner.config_dir, &self.inner.state_dir) else { return };
+        let schedules = party_schedules::read(config);
+        self.inner.schedules.store(schedules.len(), Ordering::SeqCst);
+        if party_schedules::tick(state, &schedules, (self.inner.clock)()) {
+            self.broadcast_board();
+        }
+    }
+
+    fn suggested(&self, key: &str) -> bool {
+        self.inner.state_dir.as_deref().is_some_and(|s| task_db::get(s, key).ok().flatten().is_some_and(|row| row.group == task_db::SUGGESTED))
+    }
+
+    /// Accept the suggestion `key`: one terminal wins the claim, its first message is queued
+    /// before any other terminal can open the task, and the task keeps the suggestion's key.
+    async fn accept(&self, key: &str, mode: Mode) -> Result<(Arc<PartyTask>, u64), String> {
+        let Some(state_dir) = self.inner.state_dir.clone() else {
+            return Err("suggestions need the state folder".into());
+        };
+        if let Ok(Some(row)) = task_db::get(&state_dir, key) {
+            if row.group == task_db::SUGGESTED && !Path::new(&row.dir).is_dir() {
+                return Err(format!("the folder {} is gone", row.dir));
+            }
+        }
+        let claimed = match task_db::claim(&state_dir, key, (self.inner.clock)()) {
+            Ok(Ok(claimed)) => claimed,
+            Ok(Err(why)) => return Err(not_open_text(&why).into()),
+            Err(_) => return Err("could not read the board".into()),
+        };
+        let dir = PathBuf::from(&claimed.dir);
+        let mut runner = (self.inner.make)(dir.clone(), mode).await;
+        runner.adopt_conversation_key(Some(&state_dir), key);
+        let meta = TaskMeta {
+            title: claimed.title,
+            status: "working".into(),
+            group: "important".into(),
+            last_ended: "ready for review".into(),
+            updated_ms: (self.inner.clock)(),
+        };
+        let task = PartyTask::start(self.clone(), key.to_string(), dir, mode, meta, runner, 0);
+        let n = task.send(claimed.prompt);
+        lock(&self.inner.tasks).insert(key.to_string(), task.clone());
+        self.persist_row(&task.row());
+        self.broadcast_board();
+        Ok((task, n))
+    }
+
+    fn dismiss(&self, key: &str) -> Result<(), String> {
+        let Some(state_dir) = &self.inner.state_dir else {
+            return Err("suggestions need the state folder".into());
+        };
+        match task_db::dismiss(state_dir, key) {
+            Ok(Ok(())) => {
+                self.broadcast_board();
+                Ok(())
+            }
+            Ok(Err(why)) => Err(not_open_text(&why).into()),
+            Err(_) => Err("could not read the board".into()),
+        }
     }
 
     fn persist_row(&self, row: &TaskRow) {
@@ -869,8 +953,16 @@ impl PartyHost {
 
     fn board_line(&self) -> PartyLine {
         let mut tasks = if let Some(state_dir) = &self.inner.state_dir {
+            let mut prompts = task_db::open_prompts(state_dir).unwrap_or_default();
             task_db::list(state_dir)
-                .map(|rows| rows.into_iter().map(board_task_from_row).collect())
+                .map(|rows| {
+                    rows.into_iter()
+                        .map(|row| {
+                            let prompt = prompts.remove(&row.key);
+                            BoardTask { prompt, ..board_task_from_row(row) }
+                        })
+                        .collect()
+                })
                 .unwrap_or_else(|_| self.memory_board_tasks())
         } else {
             self.memory_board_tasks()
@@ -1059,10 +1151,42 @@ fn board_task_from_row(row: TaskRow) -> BoardTask {
         status: row.status,
         group: row.group,
         updated_ms: row.updated_ms,
+        prompt: None,
     }
 }
 
+fn not_open_text(why: &task_db::NotOpen) -> &'static str {
+    match why {
+        task_db::NotOpen::Accepted => "already accepted",
+        task_db::NotOpen::Dismissed => "already dismissed",
+        task_db::NotOpen::NotASuggestion => "not a suggestion",
+        task_db::NotOpen::Missing => "task not found",
+    }
+}
+
+const SUGGESTION_FIRST: &str = "accept or dismiss the suggestion first";
+
 impl PartyDoor for PartyHost {
+    fn start(&self) {
+        if self.inner.config_dir.is_none() || self.inner.watching.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.look_at_schedules();
+        let host = self.clone();
+        tokio::spawn(async move {
+            let mut every = tokio::time::interval(host.inner.schedule_every);
+            every.tick().await;
+            loop {
+                every.tick().await;
+                host.look_at_schedules();
+            }
+        });
+    }
+
+    fn keeps_alive(&self) -> bool {
+        self.inner.schedules.load(Ordering::SeqCst) > 0
+    }
+
     fn serve(&self, dir: PathBuf, task: Option<String>, hello: PartyHello, read: PartyRead, write: PartyWrite) -> BoxFut<'static, ()> {
         let host = self.clone();
         Box::pin(async move { host.serve_terminal(dir, task, hello, read, write).await })
@@ -1242,14 +1366,38 @@ impl PartyHost {
                 self.attach_task(task, 0, Some(id), Some(n), active, write).await
             }
             PartyCommand::Open { id, task: key } => {
+                if self.suggested(&key) {
+                    return send(write, &PartyLine::Refused { id, why: SUGGESTION_FIRST.into() }).await.is_ok();
+                }
                 if let Some(task) = self.open_task(&key, mode).await {
                     self.attach_task(task, 0, Some(id), None, active, write).await
                 } else {
                     send(write, &PartyLine::Refused { id, why: "task not found".into() }).await.is_ok()
                 }
             }
+            PartyCommand::Resolve { id, task: key } if self.suggested(&key) => {
+                let answer = match self.dismiss(&key) {
+                    Ok(()) => PartyLine::Ack { id, n: 0 },
+                    Err(why) => PartyLine::Refused { id, why },
+                };
+                send(write, &answer).await.is_ok()
+            }
+            PartyCommand::Reopen { id, task: key } if self.suggested(&key) => {
+                send(write, &PartyLine::Refused { id, why: SUGGESTION_FIRST.into() }).await.is_ok()
+            }
             PartyCommand::Resolve { id, task: key } => self.update_task_group(id, &key, "resolved", true, write).await,
             PartyCommand::Reopen { id, task: key } => self.update_task_group(id, &key, "important", false, write).await,
+            PartyCommand::Accept { id, task: key } => match self.accept(&key, mode).await {
+                Ok((task, n)) => self.attach_task(task, 0, Some(id), Some(n), active, write).await,
+                Err(why) => send(write, &PartyLine::Refused { id, why }).await.is_ok(),
+            },
+            PartyCommand::Dismiss { id, task: key } => {
+                let answer = match self.dismiss(&key) {
+                    Ok(()) => PartyLine::Ack { id, n: 0 },
+                    Err(why) => PartyLine::Refused { id, why },
+                };
+                send(write, &answer).await.is_ok()
+            }
             PartyCommand::Answer { id, question, choice } => {
                 let answer = match active.as_ref() {
                     None => PartyLine::Refused { id, why: "no task open".into() },
@@ -2754,5 +2902,104 @@ mod tests {
         assert_eq!(k1, "same-ms-1");
         assert_ne!(k1, k2);
         assert_eq!(lock(&adopted).as_slice(), [k2]);
+    }
+
+    struct Scheduled {
+        host: PartyHost,
+        port: u16,
+        runs: Arc<AtomicUsize>,
+        now: Arc<AtomicU64>,
+        _state: kael_testkit::temp_folder::Dir,
+        _config: kael_testkit::temp_folder::Dir,
+        _project: kael_testkit::temp_folder::Dir,
+    }
+
+    async fn scheduled(file: Option<&str>) -> Scheduled {
+        let (state, config, project) = (kael_testkit::temp_folder::Dir::new(), kael_testkit::temp_folder::Dir::new(), kael_testkit::temp_folder::Dir::new());
+        if let Some(prompt) = file {
+            let entry = serde_json::json!([{ "id": "deps", "dir": project.path(), "every": "1m", "prompt": prompt }]);
+            std::fs::write(config.path().join(party_schedules::FILE), entry.to_string()).unwrap();
+        }
+        let runs = Arc::new(AtomicUsize::new(0));
+        let now = Arc::new(AtomicU64::new(1_000_000));
+        let clock = now.clone();
+        let host = PartyHost::with_state(made_runner(Duration::from_millis(1), runs.clone()), Arc::new(move || clock.load(Ordering::SeqCst)), Some(state.path().to_path_buf()))
+            .with_schedules(config.path().to_path_buf(), Duration::from_millis(20));
+        PartyDoor::start(&host);
+        let port = serve_host(host.clone()).await;
+        Scheduled { host, port, runs, now, _state: state, _config: config, _project: project }
+    }
+
+    fn suggestion_of(tasks: &[BoardTask]) -> Option<BoardTask> {
+        tasks.iter().find(|t| t.group == "suggested").cloned()
+    }
+
+    async fn answer_to(t: &mut Terminal, id: &str) -> Result<(), String> {
+        loop {
+            match t.next().await {
+                PartyLine::Ack { id: got, .. } if got == id => return Ok(()),
+                PartyLine::Refused { id: got, why } if got == id => return Err(why),
+                _ => {}
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_due_schedule_suggests_a_task_that_runs_nothing_until_one_terminal_accepts_it() {
+        let d = scheduled(Some("Update the dependencies.")).await;
+        assert!(PartyDoor::keeps_alive(&d.host), "a schedule keeps the daemon up");
+        let (mut a, mut b) = (Terminal::open(d.port).await, Terminal::open(d.port).await);
+        d.now.store(1_065_000, Ordering::SeqCst);
+        let row = suggestion_of(&a.until_board(|t| suggestion_of(t).is_some()).await).unwrap();
+        b.until_board(|t| suggestion_of(t).is_some()).await;
+        assert_eq!((row.status.as_str(), row.prompt.as_deref()), ("suggested", Some("Update the dependencies.")));
+
+        b.send(&PartyCommand::Open { id: "o1".into(), task: row.task.clone() }).await;
+        assert_eq!(b.until_refused("o1").await, SUGGESTION_FIRST);
+        b.send(&PartyCommand::Reopen { id: "r1".into(), task: row.task.clone() }).await;
+        assert_eq!(b.until_refused("r1").await, SUGGESTION_FIRST);
+        assert_eq!(d.runs.load(Ordering::SeqCst), 0, "nothing ran before accepting");
+
+        a.send(&PartyCommand::Accept { id: "a1".into(), task: row.task.clone() }).await;
+        b.send(&PartyCommand::Accept { id: "b1".into(), task: row.task.clone() }).await;
+        let (won_a, won_b) = (answer_to(&mut a, "a1").await, answer_to(&mut b, "b1").await);
+        assert!(won_a.is_ok() != won_b.is_ok(), "exactly one accept wins: {won_a:?} {won_b:?}");
+        let loser = won_a.clone().err().or(won_b.clone().err()).unwrap();
+        assert_eq!(loser, "already accepted");
+        let winner = if won_a.is_ok() { &mut a } else { &mut b };
+        assert_eq!(winner.wait_joined().await, row.task, "the task keeps the suggestion's key");
+        winner.until_turn_ended(1).await;
+        let users: Vec<String> = winner.events().into_iter().filter_map(|e| match e.event { PartyEvent::User { text } => Some(text), _ => None }).collect();
+        assert_eq!(users, ["Update the dependencies."], "its text is the first and only message");
+        assert_eq!(d.runs.load(Ordering::SeqCst), 1);
+        let after = winner.until_board(|t| t.iter().any(|x| x.task == row.task && x.group == "important")).await;
+        assert!(suggestion_of(&after).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_dismissed_suggestion_leaves_every_board_and_resolve_from_an_old_terminal_dismisses() {
+        let d = scheduled(Some("Look at the logs.")).await;
+        let (mut a, mut b) = (Terminal::open(d.port).await, Terminal::open(d.port).await);
+        d.now.store(1_065_000, Ordering::SeqCst);
+        let row = suggestion_of(&a.until_board(|t| suggestion_of(t).is_some()).await).unwrap();
+        a.send(&PartyCommand::Resolve { id: "x1".into(), task: row.task.clone() }).await;
+        assert_eq!(answer_to(&mut a, "x1").await, Ok(()));
+        b.until_board(|t| t.iter().all(|x| x.task != row.task)).await;
+        b.send(&PartyCommand::Accept { id: "a1".into(), task: row.task.clone() }).await;
+        assert_eq!(b.until_refused("a1").await, "already dismissed");
+        b.send(&PartyCommand::Dismiss { id: "d1".into(), task: "nope".into() }).await;
+        assert_eq!(b.until_refused("d1").await, "task not found");
+        assert_eq!(d.runs.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn without_a_schedules_file_nothing_is_suggested_and_the_daemon_may_rest() {
+        let d = scheduled(None).await;
+        let mut a = Terminal::open(d.port).await;
+        d.now.store(9_000_000, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert!(!PartyDoor::keeps_alive(&d.host));
+        a.send(&PartyCommand::Accept { id: "a1".into(), task: "suggest-deps-1".into() }).await;
+        assert_eq!(a.until_refused("a1").await, "task not found");
     }
 }

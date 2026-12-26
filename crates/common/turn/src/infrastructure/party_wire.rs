@@ -15,14 +15,20 @@ pub fn write_line(line: &PartyLine) -> String {
         PartyLine::Board { tasks } => json!({
             "v": VERSION,
             "type": "board",
-            "tasks": tasks.iter().map(|t| json!({
-                "task": t.task,
-                "title": t.title,
-                "dir": t.dir,
-                "status": t.status,
-                "group": t.group,
-                "updated_ms": t.updated_ms,
-            })).collect::<Vec<_>>(),
+            "tasks": tasks.iter().map(|t| {
+                let mut task = json!({
+                    "task": t.task,
+                    "title": t.title,
+                    "dir": t.dir,
+                    "status": t.status,
+                    "group": t.group,
+                    "updated_ms": t.updated_ms,
+                });
+                if let Some(prompt) = &t.prompt {
+                    task["prompt"] = json!(prompt);
+                }
+                task
+            }).collect::<Vec<_>>(),
         }),
         PartyLine::Event(Numbered { task, n, at_ms, event }) => {
             let mut object = event_to_json(event);
@@ -82,6 +88,8 @@ pub fn write_command(command: &PartyCommand) -> String {
         PartyCommand::Open { id, task } => json!({ "v": VERSION, "type": "open", "id": id, "task": task }).to_string(),
         PartyCommand::Resolve { id, task } => json!({ "v": VERSION, "type": "resolve", "id": id, "task": task }).to_string(),
         PartyCommand::Reopen { id, task } => json!({ "v": VERSION, "type": "reopen", "id": id, "task": task }).to_string(),
+        PartyCommand::Accept { id, task } => json!({ "v": VERSION, "type": "accept", "id": id, "task": task }).to_string(),
+        PartyCommand::Dismiss { id, task } => json!({ "v": VERSION, "type": "dismiss", "id": id, "task": task }).to_string(),
     }
 }
 
@@ -106,6 +114,8 @@ pub fn parse_command(text: &str) -> Option<PartyCommand> {
         "open" => Some(PartyCommand::Open { id: text_of(&value, "id")?.into(), task: text_of(&value, "task")?.into() }),
         "resolve" => Some(PartyCommand::Resolve { id: text_of(&value, "id")?.into(), task: text_of(&value, "task")?.into() }),
         "reopen" => Some(PartyCommand::Reopen { id: text_of(&value, "id")?.into(), task: text_of(&value, "task")?.into() }),
+        "accept" => Some(PartyCommand::Accept { id: text_of(&value, "id")?.into(), task: text_of(&value, "task")?.into() }),
+        "dismiss" => Some(PartyCommand::Dismiss { id: text_of(&value, "id")?.into(), task: text_of(&value, "task")?.into() }),
         _ => None,
     }
 }
@@ -348,6 +358,7 @@ fn board_tasks_of(value: &Value) -> Option<Vec<BoardTask>> {
             status: text_of(item, "status")?.into(),
             group: text_of(item, "group")?.into(),
             updated_ms: number_of(item, "updated_ms")?,
+            prompt: text_of(item, "prompt").map(String::from),
         });
     }
     Some(tasks)
@@ -425,6 +436,15 @@ mod tests {
                     status: "working".into(),
                     group: "important".into(),
                     updated_ms: 0,
+                    prompt: None,
+                }, BoardTask {
+                    task: "s1".into(),
+                    title: "weekly deps".into(),
+                    dir: "/p".into(),
+                    status: "suggested".into(),
+                    group: "suggested".into(),
+                    updated_ms: 5,
+                    prompt: Some("Update the dependencies.".into()),
                 }],
             },
             PartyLine::Event(Numbered { task: "t1".into(), n: 1, at_ms: 7, event: PartyEvent::Terminals { count: 3 } }),
@@ -448,6 +468,8 @@ mod tests {
             PartyCommand::Open { id: "c11".into(), task: "t1".into() },
             PartyCommand::Resolve { id: "c12".into(), task: "t1".into() },
             PartyCommand::Reopen { id: "c13".into(), task: "t1".into() },
+            PartyCommand::Accept { id: "c14".into(), task: "s1".into() },
+            PartyCommand::Dismiss { id: "c15".into(), task: "s1".into() },
         ];
         for command in commands {
             let text = write_command(&command);
@@ -465,6 +487,7 @@ mod tests {
                 status: "working".into(),
                 group: "important".into(),
                 updated_ms: 0,
+                prompt: None,
             }],
         };
         assert_eq!(
@@ -491,6 +514,21 @@ mod tests {
             serde_json::from_str::<Value>(&write_command(&PartyCommand::Reopen { id: "c13".into(), task: "k1".into() })).unwrap(),
             json!({"v":1,"type":"reopen","id":"c13","task":"k1"})
         );
+    }
+
+    #[test]
+    fn slice_five_wire_shapes_match_the_spec() {
+        assert_eq!(
+            serde_json::from_str::<Value>(&write_command(&PartyCommand::Accept { id: "c14".into(), task: "s1".into() })).unwrap(),
+            json!({"v":1,"type":"accept","id":"c14","task":"s1"})
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&write_command(&PartyCommand::Dismiss { id: "c15".into(), task: "s1".into() })).unwrap(),
+            json!({"v":1,"type":"dismiss","id":"c15","task":"s1"})
+        );
+        let old = r#"{"v":1,"type":"board","tasks":[{"task":"k1","title":"t","dir":"/p","status":"working","group":"important","updated_ms":0}]}"#;
+        let Some(PartyLine::Board { tasks }) = parse_line(old) else { panic!("a board without prompts still parses") };
+        assert_eq!(tasks[0].prompt, None);
     }
 
     #[test]

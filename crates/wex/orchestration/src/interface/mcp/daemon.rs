@@ -118,6 +118,12 @@ pub trait PartyDoor: Send + Sync {
     fn waiting(&self) -> usize {
         0
     }
+    /// Called once, when this process becomes the daemon.
+    fn start(&self) {}
+    /// Holds off the idle exit (party schedules), but never a newer daemon taking over.
+    fn keeps_alive(&self) -> bool {
+        false
+    }
 }
 
 impl Hello {
@@ -212,6 +218,10 @@ impl Host {
 
     pub(super) fn party_waiting(&self) -> usize {
         self.party.as_ref().map_or(0, |door| door.waiting())
+    }
+
+    pub(super) fn party_keeps_alive(&self) -> bool {
+        self.party.as_ref().is_some_and(|door| door.keeps_alive())
     }
 
     /// The delegator for `hello`: the conversation's own when it names one (built on first
@@ -443,6 +453,9 @@ pub(super) async fn run_with_party(state: &Path, env: &str, make: Make, idle: Id
         kael_shared::infrastructure::private_file::write_atomic(&state.join(address_file(env)), &serde_json::to_string(me)?).context("could not write the daemon's address")
     };
     list(&me)?;
+    if let Some(door) = &party {
+        door.start();
+    }
     let host = Arc::new(Host::new(me.token.clone(), env.to_string(), make, party));
     let _listed = Listed { state, me: me.clone() };
     let mut busy_at = Instant::now();
@@ -461,7 +474,7 @@ pub(super) async fn run_with_party(state: &Path, env: &str, make: Make, idle: Id
                 let (connections, mut counts) = (host.connections(), host.counts());
                 counts.running += host.party_busy();
                 counts.uncollected += host.party_waiting();
-                if connections > 0 || counts.running > 0 || counts.uncollected > prev_uncollected {
+                if connections > 0 || counts.running > 0 || counts.uncollected > prev_uncollected || host.party_keeps_alive() {
                     busy_at = Instant::now();
                 }
                 prev_uncollected = counts.uncollected;
