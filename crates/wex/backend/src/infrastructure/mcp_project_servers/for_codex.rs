@@ -138,15 +138,16 @@ pub(in crate::infrastructure) fn is_off(config: &toml::Table, feature: &str) -> 
 }
 
 /// Whether the configs that Codex reads turn off all plugins. `others`: see [`other_configs`]. The computer's
-/// counts where the person's says nothing, and any of the project's counts. Where Kael can't tell, it is so.
+/// counts where the person's says nothing, and any of the project's and of an administrator's counts. Where Kael can't tell, it is so.
 pub(super) fn plugins_are_off(person: &toml::Table, others: Option<&[toml::Table]>) -> bool {
     let says = |config: &toml::Table| config.get("features")?.get("plugins")?.as_bool();
-    let Some([projects @ .., computers]) = others else { return true };
-    projects.iter().any(|project| says(project) == Some(false)) || says(person).or(says(computers)) == Some(false)
+    let Some([firm @ .., computers]) = others else { return true };
+    firm.iter().any(|config| says(config) == Some(false)) || says(person).or(says(computers)) == Some(false)
 }
 
-/// The configs that Codex reads in `dir` beside the person's: this computer's and the project's. `None`
-/// when Kael can't tell what one of them says.
+/// The configs that Codex reads in `dir` beside the person's: the project's, the two that an administrator
+/// puts beside this computer's, and that one, which is the last. `None` when Kael can't tell what one of
+/// them says.
 /// <https://learn.chatgpt.com/docs/config-file/config-basic#configuration-precedence>
 pub(in crate::infrastructure) fn other_configs(dir: &Path) -> Option<Vec<toml::Table>> {
     let programs = std::env::var_os("ProgramData").filter(|_| cfg!(windows)).map(|data| Path::new(&data).join(r"OpenAI\Codex\config.toml"));
@@ -155,12 +156,14 @@ pub(in crate::infrastructure) fn other_configs(dir: &Path) -> Option<Vec<toml::T
 
 pub(super) fn other_configs_of(dir: &Path, person: &toml::Table, home: Option<&Path>, computers: &Path) -> Option<Vec<toml::Table>> {
     let read = |text: Result<Option<String>, String>| text.ok()?.unwrap_or_default().parse::<toml::Table>().ok();
+    let beside = |name: &str| read(files::settings_text(&computers.with_file_name(name), true));
+    let administrators = [beside("managed_config.toml")?, beside("requirements.toml")?];
     let computers = read(files::settings_text(computers, true))?;
     let own = home.map(files::real);
     let markers = root_markers(if person.contains_key(ROOT_MARKERS) { person } else { &computers });
     let folders = files::up_to(dir, &markers).into_iter().map(|folder| folder.join(".codex")).filter(|codex| own.as_ref() != Some(&files::real(codex)));
     let projects: Option<Vec<toml::Table>> = folders.map(|codex| read(files::text(&codex.join("config.toml")))).collect();
-    projects.map(|all| [all, vec![computers.clone()]].concat())
+    projects.map(|all| [all, administrators.into(), vec![computers.clone()]].concat())
 }
 
 /// The plugins that the project's own configs switch on and off for Codex, the nearest folder's

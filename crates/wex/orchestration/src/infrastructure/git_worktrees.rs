@@ -79,6 +79,22 @@ impl GitWorktrees {
         )?;
         Ok(Self { repo: PathBuf::from(top.trim()), root, index: std::sync::OnceLock::new() })
     }
+
+    /// Git reads its notes of every worktree when it makes one, and gives up on those that another
+    /// `git worktree add` is just writing, so it is asked again.
+    /// FOUND with git 2.43.0 (2026-12-26): "failed to read .git/worktrees/<id>/commondir: Success".
+    fn add(&self, path: &Path, commit: &str) -> Result<()> {
+        const TRIES: usize = 20;
+        let add = || git(&self.repo, &["worktree", "add", "--detach", &path.to_string_lossy(), commit], None).map(|_| ());
+        let is_half_written = |why: &anyhow::Error| why.to_string().contains("/commondir");
+        for _ in 1..TRIES {
+            match add() {
+                Err(why) if is_half_written(&why) => std::thread::sleep(std::time::Duration::from_millis(50)),
+                done => return done,
+            }
+        }
+        add()
+    }
 }
 
 impl Worktrees for GitWorktrees {
@@ -98,7 +114,7 @@ impl Worktrees for GitWorktrees {
             ::create_dir_all(&self.root)
             .with_context(|| format!("create {}", self.root.display()))?;
         let base = working_tree_commit(&self.repo).unwrap_or_else(|_| "HEAD".to_string());
-        git(&self.repo, &["worktree", "add", "--detach", &path.to_string_lossy(), &base], None)?;
+        self.add(&path, &base)?;
         let dependency_note = dependencies::setup(&self.repo, &path);
         Ok(Created { path, dependency_note })
     }
@@ -110,7 +126,7 @@ impl Worktrees for GitWorktrees {
         let base = git(of, &["rev-parse", "HEAD"], None)?;
         let path = self.root.join(id);
         std::fs::create_dir_all(&self.root).with_context(|| format!("create {}", self.root.display()))?;
-        git(&self.repo, &["worktree", "add", "--detach", &path.to_string_lossy(), base.trim()], None)?;
+        self.add(&path, base.trim())?;
         if !patch.trim().is_empty() {
             if let Err(e) = git(&path, &["apply", "--index", "--whitespace=nowarn", "-"], Some(&patch)) {
                 let _ = self.remove(&path);

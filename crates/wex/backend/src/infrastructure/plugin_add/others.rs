@@ -10,6 +10,8 @@ use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::plugin_list::{expect, forget, keep, sizes_of, For, Held, Listed, Sources, State};
 
 const CODEX: Provider = Provider::Codex;
+/// How the note for them starts on the page of one that is added.
+pub(super) const BRINGS: &str = "Codex brings all that it has from";
 
 /// The names of those that are on.
 /// FOUND with codex 0.180.0 (2026-12-26): a marketplace that is a folder is read as it is, and only for
@@ -54,7 +56,7 @@ pub(super) struct Others(Vec<(String, Option<There>)>);
 
 impl Others {
     /// Keep those yeses: all but for the plugin `id`, which comes from `origin`. What can't have a yes waits
-    /// for one in any case.
+    /// for one in any case. Where one can't be kept, those before it go again.
     pub(super) fn known(from: &Sources, user: &Path, provider: Provider, had: &Has, (id, origin): (&str, &Origin)) -> Result<Self, String> {
         let mut known = Self::default();
         let market = |id: &str| id.rsplit_once('@').map(|(_, market)| market.to_string());
@@ -66,22 +68,30 @@ impl Others {
         for held in had.everywhere().filter(|held| held.id != id && market(&held.id) == market(id) && held.state != State::Off && !was_given(held)) {
             let mut files = held.files.clone().unwrap_or_default();
             files.look_at_all(Instant::now() + PATIENCE);
-            match yeses.to(For::Everywhere, CODEX, &held.id, held.files.as_ref().map(|_| &files), false) {
-                Some(yes) => keep(user, &yes)?,
-                None => expect(user, CODEX, &held.id)?,
+            let kept = match yeses.to(For::Everywhere, CODEX, &held.id, held.files.as_ref().map(|_| &files), false) {
+                Some(yes) => keep(user, &yes),
+                None => expect(user, CODEX, &held.id),
+            };
+            if let Err(why) = kept {
+                known.0.iter().for_each(|(id, _)| drop(forget(user, CODEX, id)));
+                return Err(why);
             }
             known.0.push((held.id.clone(), There::of(held)));
         }
         Ok(known)
     }
 
-    /// Drop them again where the plugin is as it was.
+    /// Drop them again where the plugin is as it was. One that changed waits as one without a yes of the
+    /// person's.
     pub(super) fn settle(&self, user: &Path, now: &Has) -> Result<(), String> {
-        let is_as_it_was = |(id, was): &&(String, Option<There>)| now.unread.is_none() && now.own(id).is_none_or(|held| match (was, There::of(held)) {
+        let is_as_it_was = |was: &Option<There>, held: &Held| match (was, There::of(held)) {
             (Some(was), Some(now)) => was.is_still(&now),
             (was, now) => was.is_none() && now.is_none(),
-        });
-        self.0.iter().filter(is_as_it_was).try_for_each(|(id, _)| forget(user, CODEX, id))
+        };
+        self.0.iter().filter(|_| now.unread.is_none()).try_for_each(|(id, was)| match now.own(id) {
+            Some(held) if held.given.is_none() && !is_as_it_was(was, held) => expect(user, CODEX, id),
+            _ => forget(user, CODEX, id),
+        })
     }
 }
 

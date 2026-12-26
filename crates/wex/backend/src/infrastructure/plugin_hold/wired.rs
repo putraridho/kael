@@ -16,7 +16,7 @@ use crate::infrastructure::grok::grok_cli::GrokBackend;
 use crate::infrastructure::mcp_discovery::McpScope;
 use crate::infrastructure::mcp_list::Provider;
 use crate::infrastructure::{mcp_health_check, mcp_provider_cli};
-use crate::infrastructure::plugin_list::{expect, keep, read, CodexHook, Files, For, Parts, Server, Sources};
+use crate::infrastructure::plugin_list::{expect, keep, read, CodexHook, Files, For, Sources};
 use crate::{Backend, TurnRequest};
 
 fn write(at: &Path, text: &str) {
@@ -173,12 +173,12 @@ fn grok_in_its_home() {
 }
 
 #[test]
-fn the_thread_that_asks_codex_about_hooks_starts_nothing() {
+fn what_asks_codex_about_hooks_starts_nothing_and_reaches_nothing() {
     in_a_home("asks_codex_in_its_home");
 }
 
 const CODEX: &str = r#"#!/bin/sh
-echo "$*" >> "$HOME/log"
+echo "$GIT_ALLOW_PROTOCOL $HTTPS_PROXY [$NO_PROXY] $*" >> "$HOME/log"
 while read -r line; do
   echo "$line" >> "$HOME/log"
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
@@ -187,21 +187,19 @@ done
 "#;
 
 #[test]
-#[ignore = "run by the_thread_that_asks_codex_about_hooks_starts_nothing"]
+#[ignore = "run by what_asks_codex_about_hooks_starts_nothing_and_reaches_nothing"]
 fn asks_codex_in_its_home() {
     let bin = home().join("codex");
     write(&bin, CODEX);
     std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let parts = Parts { servers: vec![Server { name: "its".into(), entry: json!({ "command": "x" }) }], ..Parts::default() };
+    write(&home().join("plugin/run.sh"), "x");
+    let mut files = Files { folder: home().join("plugin"), ..Files::default() };
+    files.look_at_all(std::time::Instant::now() + std::time::Duration::from_secs(9));
     let hook = CodexHook { key: "k".into(), command: "x".into() };
-    assert!(codex_hooks::trust(bin.to_str().unwrap(), "asked@m", &Files { folder: "/x".into(), parts, whole: Default::default() }, &[hook]).is_err(), "it knows no hook");
+    assert!(codex_hooks::trust(bin.to_str().unwrap(), "as\"ked@m", &files, &[hook]).is_err(), "it knows no hook");
     let said = std::fs::read_to_string(home().join("log")).unwrap();
-    assert_eq!(said.lines().next(), Some("app-server --disable plugins"));
-    let started = said.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).find(|line| line["method"] == "thread/start").unwrap();
-    let config = &started["params"]["config"];
-    assert_eq!(config["features"], json!({ "plugins": true }));
-    assert_eq!(config["plugins"], json!({ "mine@m": { "enabled": false }, "asked@m": { "enabled": true, "mcp_servers": { "its": { "enabled": false } } } }));
-    assert_eq!(config["mcp_servers"], json!({ "own": { "enabled": false } }));
+    assert_eq!(said.lines().next(), Some(r#"none http://127.0.0.1:9 [] app-server --enable plugins -c plugins={"as\U00000022ked@m"={enabled=true}}"#), "with the plugin alone, and no way out");
+    assert!(!said.contains("thread/start") && said.contains("hooks/list"), "{said}");
 }
 
 #[test]

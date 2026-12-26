@@ -32,17 +32,22 @@ pub struct Unpacked {
 }
 
 impl Unpacked {
-    /// The plugin in `folder`, with what its marketplace says of it.
+    /// The plugin in `folder`, with what its marketplace says of it. Codex copies no links.
+    /// FOUND with codex 0.180.0 (2026-12-25).
     pub(in crate::infrastructure) fn read(folder: &Path, entry: &Value, provider: Provider) -> Self {
         let own = Manifest::of(folder, provider);
         let own_name = own.name.clone();
-        let manifest = if provider == Provider::Codex { own.or_from(entry) } else { own.with(Some(entry)) };
+        let mut manifest = if provider == Provider::Codex { own.or_from(entry) } else { own.with(Some(entry)) };
         let end = Instant::now() + PATIENCE;
+        let with_links = (provider == Provider::Codex).then(|| parts::of(folder, &manifest, provider));
+        manifest.loses_links = with_links.is_some();
         let mut files = Files { folder: folder.into(), parts: parts::of(folder, &manifest, provider), whole: Whole::of(manifest.says(), None) };
         files.look_at_all(end);
+        let mut without = without(provider, &files, &manifest, end);
+        without.extend(with_links.filter(|linked| linked.count() > files.parts.count()).map(|_| "what is a link".to_string()));
         Self {
             own_name,
-            without: without(provider, &files, &manifest, end),
+            without,
             needs: manifest.comes_with(entry),
             asks_for: manifest.asks_for(),
             refused: manifest.refused_by(provider),

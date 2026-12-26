@@ -143,7 +143,7 @@ fn codex_loads_nothing_with_a_manifest_that_it_cannot_read() {
     std::fs::remove_file(folder.join("hooks/hooks.json")).unwrap();
     assert_eq!(state(&world.one(), Provider::Codex), Some(&State::On));
     write(&folder.join(".codex-plugin/plugin.json"), "{");
-    assert!(is_broken(state(&world.one(), Provider::Codex), "can't read its manifest"), "nor does it go on to the next one");
+    assert!(is_broken(state(&world.one(), Provider::Codex), "can't read its plugin.json"), "nor does it go on to the next one");
 }
 
 #[test]
