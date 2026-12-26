@@ -73,7 +73,9 @@ fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &Stop) -> Re
         forget(user, provider, &id)?;
         return Err(done.err().unwrap_or_else(|| "it says that it added the plugin, but it isn't there".into()));
     };
-    let seen = from.plugins_of_claude().filter(|_| provider == Provider::Claude).and_then(|plugins| with_what_it_says_now(&plugins, &id, &files.folder)).unwrap_or_else(|| files.clone());
+    let says_now = from.plugins_of_claude().filter(|_| provider == Provider::Claude).and_then(|plugins| with_what_it_says_now(&plugins, &id, &files.folder));
+    let says_more = says_now.as_ref().is_some_and(|now| !now.says_as(&read_by.files));
+    let seen = says_now.unwrap_or_else(|| files.clone());
     let brings_others = provider == Provider::Claude && (!read_by.needs.is_empty() || !seen.says_as(&read_by.files));
     let others = now.all.iter().filter(|held| brings_others && held.id != id && !before.all.iter().any(|had| had.id == held.id)).map(|held| held.id.clone()).collect::<Vec<_>>();
     let out = |why: Differs| Err(take_out_again(from, user, provider, &id, why));
@@ -85,7 +87,7 @@ fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &Stop) -> Re
     if !files.parts.unread.is_empty() {
         return out(Differs::Unread(files.parts.unread));
     }
-    let is_it = is_copy(&plugin.folder, &files.folder, provider, end + PATIENCE) && plugin.is_as_read() && !brings_more(&read_by.files, &seen);
+    let is_it = is_copy(&plugin.folder, &files.folder, provider, end + PATIENCE) && plugin.is_as_read() && !says_more && !brings_more(&read_by.files, &seen);
     match from.yeses.to(For::Everywhere, provider, &id, Some(&files), false).filter(|_| is_it) {
         Some(yes) => keep_only(user, &yes)?,
         None => return out(Differs::Files),
@@ -93,6 +95,7 @@ fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &Stop) -> Re
     let now = Has::now(from, provider);
     let Some(held) = now.own(&id).filter(|held| !held.is_held_back()) else { return out(Differs::Files) };
     match &held.state {
+        State::Off if read_by.starts_off => return Err(format!("it is added, but it starts turned off. To turn it on, run: claude plugin enable {id}")),
         State::Off => return Err("it is added, but turned off there".into()),
         State::Unused(why) | State::Broken(why) => return Err(format!("it is added, but {why}")),
         _ => {}

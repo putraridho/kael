@@ -175,10 +175,23 @@ impl Sources {
         self.claude_plugins.clone().or_else(|| Some(self.claude.as_ref()?.join("plugins")))
     }
 
-    /// Whether `folder` is a copy of a plugin that Claude Code made when it installed it.
-    pub(super) fn is_in_claudes_cache(&self, folder: &Path) -> bool {
-        let cache = self.plugins_of_claude().and_then(|plugins| plugins.join("cache").canonicalize().ok());
-        folder.canonicalize().is_ok_and(|folder| cache.is_some_and(|cache| folder.starts_with(cache))) && !self.is_in_the_project(folder)
+    /// Whether `folder` is a copy of a plugin that `provider` made when it installed that.
+    pub(super) fn is_installed_by(&self, provider: Provider, folder: &Path) -> bool {
+        let cache = match provider {
+            Provider::Claude => self.plugins_of_claude().map(|plugins| plugins.join("cache")),
+            Provider::Codex => self.codex.as_ref().map(|home| home.join("plugins/cache")),
+            _ => None,
+        };
+        cache.is_some_and(|cache| is_in(folder, &cache)) && !self.is_in_the_project(folder)
+    }
+
+    /// Whether `folder` is one that an AI or Kael made for a plugin, or for a marketplace, and not one
+    /// that the person works in.
+    pub(super) fn is_an_ais_copy(&self, folder: &Path) -> bool {
+        let claudes = self.plugins_of_claude().map(|plugins| ["cache", "marketplaces"].map(|kind| plugins.join(kind)));
+        let others = [(&self.codex, "plugins/cache"), (&self.grok, "installed-plugins"), (&self.kael, "plugin-marketplace")];
+        let others = others.into_iter().filter_map(|(home, kind)| Some(home.as_ref()?.join(kind)));
+        claudes.into_iter().flatten().chain(others).any(|home| is_in(folder, &home))
     }
 
     /// Whether `at` is in the repository, where anybody who changes that can write.
@@ -483,4 +496,8 @@ pub(in crate::infrastructure) fn surely_in_skills(skills: &Path) -> BTreeSet<Str
 fn manifests_in(skills: &Path) -> impl Iterator<Item = (PathBuf, Manifest)> {
     let folders = std::fs::read_dir(skills).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|folder| is_plugin(folder));
     folders.map(|folder| (folder.clone(), Manifest::of(&folder, Provider::Claude)))
+}
+
+fn is_in(folder: &Path, home: &Path) -> bool {
+    home.canonicalize().is_ok_and(|home| folder.canonicalize().is_ok_and(|folder| folder.starts_with(home)))
 }

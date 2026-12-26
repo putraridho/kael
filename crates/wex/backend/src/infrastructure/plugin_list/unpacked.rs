@@ -25,6 +25,8 @@ pub struct Unpacked {
     /// The plugins it can't work without, and the settings that it asks for.
     pub needs: Vec<String>,
     pub asks_for: Vec<String>,
+    /// It is off until the person turns it on.
+    pub starts_off: bool,
     /// Why the provider would load nothing of it.
     pub refused: Option<&'static str>,
 }
@@ -36,7 +38,7 @@ impl Unpacked {
         let own_name = own.name.clone();
         let manifest = if provider == Provider::Codex { own.or_from(entry) } else { own.with(Some(entry)) };
         let end = Instant::now() + PATIENCE;
-        let mut files = Files { folder: folder.into(), parts: parts::of(folder, &manifest, provider), whole: Whole::of(manifest.says(), false) };
+        let mut files = Files { folder: folder.into(), parts: parts::of(folder, &manifest, provider), whole: Whole::of(manifest.says(), None) };
         files.look_at_all(end);
         Self {
             own_name,
@@ -44,6 +46,7 @@ impl Unpacked {
             needs: manifest.comes_with(entry),
             asks_for: manifest.asks_for(),
             refused: manifest.refused_by(provider),
+            starts_off: manifest.starts_off,
             description: manifest.description,
             version: manifest.version,
             files,

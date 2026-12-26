@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use super::{Files, Unpacked};
 use crate::infrastructure::mcp_list::Provider;
@@ -125,7 +125,7 @@ pub(in crate::infrastructure) fn with_what_it_says_now(plugins: &Path, id: &str,
 /// old hooks when none of them is left.
 /// FOUND with claude 2.1.358 (2026-12-25).
 pub(super) fn as_installed(entry: Value, install: &Value, folder: Option<&Path>) -> Value {
-    let (Some(then), Value::Object(mut now)) = (install["entryDeclarations"].as_object(), entry.clone()) else { return entry };
+    let (Some(then), Value::Object(mut now)) = (install["entryDeclarations"].as_object(), entry.clone()) else { return plain(entry) };
     let has = |file: &str| folder.is_some_and(|folder| folder.join(file).exists());
     let today = entry;
     now.retain(|key, _| ABOUT.contains(&key.as_str()));
@@ -139,7 +139,27 @@ pub(super) fn as_installed(entry: Value, install: &Value, folder: Option<&Path>)
         };
         now.insert(key.into(), has_a_file.map_or_else(|| value.clone(), |has_a_file| still_there(value, &today[key], has_a_file)));
     }
-    now.into()
+    plain(now.into())
+}
+
+/// `entry` without the words that say what holds without them too. An older Claude Code keeps nothing of
+/// the entry in an install, and a newer one writes it down later with such words in it: that is no change.
+/// FOUND with claude 2.1.260 and 2.1.358 (2026-12-26).
+fn plain(mut entry: Value) -> Value {
+    if let Some(entry) = entry.as_object_mut() {
+        entry.retain(|key, value| !(key == "strict" && *value == true));
+        for (kind, word, holds) in [("lspServers", "transport", Value::from("stdio")), ("lspServers", "args", json!([])), ("mcpServers", "args", json!([])), ("monitors", "when", "always".into())] {
+            let each: Vec<&mut Value> = match entry.get_mut(kind) {
+                Some(Value::Object(all)) => all.values_mut().collect(),
+                Some(Value::Array(all)) => all.iter_mut().collect(),
+                _ => continue,
+            };
+            for one in each.into_iter().filter_map(Value::as_object_mut).filter(|one| one.get(word) == Some(&holds)).collect::<Vec<_>>() {
+                one.remove(word);
+            }
+        }
+    }
+    entry
 }
 
 /// Those of the map `then` that the one of `today` names too.
