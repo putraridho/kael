@@ -202,7 +202,7 @@ the open task of that folder (slice 1), or the board (slice 2 on).
 | --- | --- | --- |
 | `user` | `text` | A terminal's `send` was accepted. |
 | `turn_started` | `turn` | A turn begins. `turn` counts from 1. |
-| `route` | `text` | `Ui::route_facts` |
+| `route` | `text`, `provider`, `model` | `Ui::route_facts` |
 | `text_delta` | `answer`, `text` | `Event::TextDelta` |
 | `text` | `answer`, `text` | `Event::Text` |
 | `thinking` | `text` | `Event::Thinking` |
@@ -210,8 +210,11 @@ the open task of that folder (slice 1), or the board (slice 2 on).
 | `edit` | `call`, `path`, `removed`, `added` | `Event::Edit` |
 | `tool_result` | `call`, `ok`, `text`, `exit` | `Event::ToolResult` |
 | `hint` | `text` | `Event::Hint` |
-| `note` | `text` | `Ui::note`, `switch_cost`, `moved` |
-| `failover` | `text`, `will_retry` | `Ui::failover` |
+| `note` | `text` | `Ui::note`, `switch_cost` |
+| `failover` | `text`, `will_retry`, `discarded`, `answer`, `provider`, `model` | `Ui::failover` |
+| `moved` | `text`, `dropped` | `Ui::moved` |
+| `sub_agent` | `agent_id`, `state`, `nickname`, `model`, `prompt`, `message` | `Event::SubAgent` |
+| `background_group` | `pgid`, `command` | `Event::BackgroundGroup` |
 | `todos` | `items: [{text, state}]` | `Event::Todos` |
 | `steered` | `text` | `Event::Steered` |
 | `turn_ended` | `turn`, `status`, `text` | The `TurnReport` |
@@ -220,6 +223,12 @@ the open task of that folder (slice 1), or the board (slice 2 on).
 | `answered` | `id`, `choice`, `by` | Slice 3. |
 | `question_withdrawn` | `id` | Slice 3. |
 | `status` | `status` | Slice 2. |
+
+Optional fields (`call`, `exit`, `provider`, `model`, `answer` of a `failover`,
+`dropped`, `nickname`, `model` and `prompt` and `message` of a `sub_agent`) are
+left out when they have no value, and read back as absent. On a `failover` or
+`moved` with `discarded` or `dropped`, the answer named there is dropped: a
+terminal takes back what it drew of it, and the daemon keeps none of it.
 
 `answer` counts the answers of a task from 1. All `text_delta` of one answer and
 its closing `text` carry the same `answer`. On `text`, a terminal replaces the
@@ -282,7 +291,7 @@ is right:
 | `mcp/compose.rs` | edit | third argument of `run`: `Arc<dyn PartyDoor>` |
 | `mcp/proxy.rs` | edit | `connect_party` |
 | `src/bin/delegate_mcp.rs` | edit | passes `PartyHost` |
-| `crates/common/turn/src/domain/party_wire.rs` | **new** | the types of section 6 |
+| `crates/common/turn/src/infrastructure/party_wire.rs` | **new** | the JSON of section 6 |
 | `crates/common/turn/src/application/party_feed.rs` | **new** | `TaskFeed` |
 | `crates/common/turn/src/application/party_ui.rs` | **new** | `PartyUi` |
 | `crates/common/turn/src/infrastructure/party_host.rs` | **new** | `PartyHost` |
@@ -292,11 +301,15 @@ is right:
 
 **Steps.**
 
-1. **`party_wire.rs`.** `PartyLine` (6.2), `PartyEvent` (6.3) and `PartyCommand`
-   (6.4) as serde enums, tagged by `type` and `kind`, `snake_case`. Add
-   `fn from_event(&Event) -> Option<PartyEvent>` and
-   `fn to_event(&PartyEvent) -> Option<Event>` for the kinds that come from `Event`.
-   Test: every kind survives JSON and back.
+1. **`party_wire.rs`.** The pure types live in `domain/party_event.rs`
+   (`PartyEvent`, `PartyLine`, `PartyCommand`, a `Translator` that turns the
+   engine's `Event` stream into task events, one answer counter shared by the
+   task); the JSON lives beside it in `infrastructure/party_wire.rs`:
+   `write_line`/`parse_line`/`write_command`/`parse_command`, tagged by `type`
+   and `kind`, `snake_case`, built with `json!` rather than serde derives (the
+   types stay pure and `Event` has no serde). A `Translator` also maps an event
+   back to the `Event`s the terminal's drawing code takes (`PartyEvent::
+   to_events`). Test: every kind survives JSON and back.
 2. **`TaskFeed`.** One per task.
    ```rust
    pub struct TaskFeed { inner: Mutex<Inner> }
