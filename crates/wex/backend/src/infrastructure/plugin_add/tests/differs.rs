@@ -926,8 +926,89 @@ fn is_renamed() {
     assert_eq!(state("bare"), State::On);
     shop["plugins"].as_array_mut().unwrap().push(demo);
     write(&list, &shop.to_string());
-    std::fs::write(home.at("kael/plugins-approved"), std::fs::read_to_string(home.at("kael/plugins-approved")).unwrap().lines().filter(|line| line.contains("demo@shop")).map(|line| format!("{line}\n")).collect::<String>()).unwrap();
+    std::fs::write(home.at("kael/plugins-approved"), std::fs::read_to_string(home.at("kael/plugins-approved")).unwrap().lines().filter(|line| line.starts_with("*\tclaude\t\"demo@shop\"")).map(|line| format!("{line}\n")).collect::<String>()).unwrap();
     assert_eq!(state("bare"), State::On, "one that is still there has no new name");
+}
+
+/// What came in the place of one with a yes waits also once its marketplace says nothing of that any more,
+/// or never did when Kael looked. One that was on before is the person's own.
+#[cfg(unix)]
+#[test]
+fn a_new_name_is_kept_in_mind() {
+    in_a_home("differs::is_renamed_and_said_no_more");
+}
+
+#[test]
+#[ignore = "run by a_new_name_is_kept_in_mind"]
+fn is_renamed_and_said_no_more() {
+    let home = Home::here();
+    write(&home.at("shop/plugins/late/skills/a/SKILL.md"), "A");
+    write(&home.at("shop/plugins/own/skills/a/SKILL.md"), "A");
+    let list = home.at("shop/.claude-plugin/marketplace.json");
+    let mut shop: Value = serde_json::from_str(&std::fs::read_to_string(&list).unwrap()).unwrap();
+    for name in ["late", "own"] {
+        shop["plugins"].as_array_mut().unwrap().push(json!({ "name": name, "source": format!("./plugins/{name}") }));
+    }
+    write(&list, &shop.to_string());
+    home.shop_is_a_repository();
+    home.claude("plugin marketplace add o/shop");
+    home.claude("plugin install own@shop --scope user");
+    assert_eq!(home.add(&home.read("o/shop", "demo"), &[Provider::Claude]), [Ok(())]);
+    let state = |name: &str| home.held(name, Provider::Claude).state;
+    assert_eq!((state("demo"), state("own")), (State::On, State::On));
+
+    let list = home.at(".claude/plugins/marketplaces/shop/.claude-plugin/marketplace.json");
+    let has = |without: &[&str], renames: Value| {
+        let mut now = shop.clone();
+        now["plugins"].as_array_mut().unwrap().retain(|entry| !without.contains(&entry["name"].as_str().unwrap()));
+        now["renames"] = renames;
+        write(&list, &now.to_string());
+    };
+    let holds = |id: &str| Holds::from(&home.sources(), &[]).claude.get(id).copied();
+    home.claude("plugin uninstall demo@shop");
+    home.claude("plugin install bare@shop --scope user");
+    has(&["demo"], json!({ "demo": "bare" }));
+    assert_eq!(holds("bare@shop"), Some(false), "while the marketplace says so");
+    assert!(matches!(state("bare"), State::NeedsYes(why) if why.contains("put it in the place of demo")));
+    for without in [&["demo"][..], &[]] {
+        has(without, Value::Null);
+        assert_eq!(holds("bare@shop"), Some(false), "nobody has read it yet");
+    }
+    has(&["demo"], Value::Null);
+    assert_eq!(holds("late@shop"), None);
+    home.claude("plugin install late@shop --scope user");
+    assert_eq!(holds("late@shop"), None, "demo was gone before that");
+
+    let mut file: Value = serde_json::from_str(&std::fs::read_to_string(home.at("kael/plugins-seen.json")).unwrap()).unwrap();
+    assert_eq!(file["gone"], json!(["demo@shop"]));
+    (file["gone"], file["on"]) = (json!([]), json!({ "shop": ["demo@shop", "own@shop", "bare@shop"] }));
+    write(&home.at("kael/plugins-seen.json"), &file.to_string());
+    assert_eq!((holds("late@shop"), holds("own@shop")), (Some(false), None), "it came since demo was last there");
+    assert!(matches!(state("late"), State::NeedsYes(why) if why.contains("demo, which you said yes to, is gone")));
+    let waits = home.held("late", Provider::Claude).waits.unwrap();
+    keep(&home.at("kael"), &waits.yes.unwrap()).unwrap();
+    assert_eq!((state("late"), state("own")), (State::On, State::On));
+}
+
+/// Claude Code fetches one that is on and not here when it starts, and runs it in that same turn.
+#[cfg(unix)]
+#[test]
+fn one_that_is_still_to_be_fetched_waits_too() {
+    in_a_home("differs::is_on_but_not_here");
+}
+
+#[test]
+#[ignore = "run by one_that_is_still_to_be_fetched_waits_too"]
+fn is_on_but_not_here() {
+    let home = Home::here();
+    home.shop_is_a_repository();
+    assert_eq!(home.add(&home.read("o/shop", "demo"), &[Provider::Claude]), [Ok(())]);
+    let file = home.at(".claude/settings.json");
+    let mut now: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    now["enabledPlugins"]["bare@shop"] = json!(true);
+    write(&file, &now.to_string());
+    crate::infrastructure::plugin_list::expect(&home.at("kael"), Provider::Claude, "bare@shop").unwrap();
+    assert_eq!(Holds::from(&home.sources(), &[]).claude.get("bare@shop"), Some(&false), "{:?}", home.held("bare", Provider::Claude));
 }
 
 #[cfg(unix)]

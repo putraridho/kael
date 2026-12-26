@@ -8,7 +8,7 @@ use std::time::Instant;
 use super::change::Has;
 use super::{own_command, Stop, PATIENCE};
 use crate::infrastructure::mcp_list::Provider;
-use crate::infrastructure::plugin_list::{expect, forget, Change, For, Kind, Sources};
+use crate::infrastructure::plugin_list::{expect, expect_unless_known, forget, Change, For, Kind, Sources};
 
 /// What changed along with the plugin that was added.
 #[derive(Debug, Default)]
@@ -53,7 +53,7 @@ impl Along {
 
     /// Have those that nobody read wait for a yes, whoever added them.
     pub(super) fn hold(&self, user: &Path) -> Result<(), String> {
-        self.unread.iter().try_for_each(|id| expect(user, Provider::Claude, id))
+        self.unread.iter().try_for_each(|id| expect_unless_known(user, Provider::Claude, id))
     }
 
     pub(super) fn is_more(&self) -> bool {

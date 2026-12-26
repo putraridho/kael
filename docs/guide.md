@@ -176,7 +176,7 @@ State marks accompany colors everywhere so meaning never relies on color alone (
     - **Off, but still used:** where a project's own settings turn a plugin on that you turned off, that AI itself still uses it there, and Kael says so.
     - **Taking a yes back:** `n` on the page. A plugin of your own is then on as before, and Kael no longer holds it back when it changes. To have Kael watch it again, delete it and add it again. Where a plugin is deleted but Kael couldn't take back your yes to it, Kael says that.
     - **Without the full screen,** `/plugins approve <name>` shows what it runs, the same line again says yes, and `/plugins forget <name>` takes it back.
-    - **Where the yeses are:** in `~/.config/kael/plugins-approved`. When Kael can't read all of it, it says so, and your plugins wait until you put that file right or delete it.
+    - **Where the yeses are:** in `~/.config/kael/plugins-approved`. When Kael can't read all of it, it says so, and your plugins wait until you put that file right.
 - **Seeing your MCP servers:** `/mcp` lists what Claude, Codex, Antigravity and Grok each have, read from their own settings: the servers for all your projects first, then this project's, then those from your plugins and claude.ai.
   - The mark under each provider: `●` connected, `◌` needs a login or your yes, `✗` failed, `·` still checking, `○` set up, switched off or not used, `–` not added.
   - Claude checks its servers by connecting to them. Codex says only which need a login or are off. Antigravity and Grok say nothing, so theirs read "set up", also when they don't work. Kael keeps their answers for a minute, so after a change outside Kael, `/mcp reload` asks again at once.
