@@ -93,7 +93,7 @@ fn reason(why: Why, can_say_yes: bool, new: &[PathBuf]) -> String {
 fn came_for(instead: &Instead) -> String {
     match instead {
         Instead::Of(old) => format!("its marketplace put it in the place of {}, which you said yes to. It stays off until you say yes to this one", named(old).0),
-        Instead::MaybeOf(old) => format!("{}, which you said yes to, is gone from its marketplace, and this one can be there in its place. It stays off until you say yes to it", named(old).0),
+        Instead::MaybeOf(old) => format!("{}, which you said yes to, is gone, and this one can be there in its place. It stays off until you say yes to it", named(old).0),
     }
 }
 
