@@ -434,14 +434,22 @@ fn every_config_that_codex_reads_beside_the_persons_is_found_and_none_is_passed_
     std::fs::create_dir_all(&sub).unwrap();
     let named = |person: &str, home: &str| {
         let all = other_configs_of(&sub, &person.parse().unwrap(), Some(&w.0.join(home)), &computers)?;
-        Some(all.iter().flat_map(|config| config["marketplaces"].as_table().unwrap().keys().cloned()).collect::<Vec<_>>().join(" "))
+        Some(all.iter().filter_map(|config| config.get("marketplaces")?.as_table()).flat_map(|known| known.keys().cloned()).collect::<Vec<_>>().join(" "))
     };
     let market = |file: &str, name: &str| w.write(file, &format!("[marketplaces.{name}]\n"));
-    assert_eq!(other_configs_of(&sub, &toml::Table::new(), None, &computers), Some(vec![toml::Table::new(); 4]), "none is there");
+    assert_eq!(other_configs_of(&sub, &toml::Table::new(), None, &computers), Some(vec![toml::Table::new(); 6]), "none is there");
     [("project/a/b/.codex/config.toml", "near"), ("project/a/.codex/config.toml", "between"), ("project/.codex/config.toml", "root"), (".codex/config.toml", "above"), ("etc/config.toml", "computer")].iter().for_each(|(file, name)| market(file, name));
     assert_eq!(named("", "home").unwrap(), "near between root computer");
     assert_eq!(named("", "project/.codex").unwrap(), "near between computer", "the person's own is no project's");
     assert_eq!(named("project_root_markers = []", "home").unwrap(), "near computer");
+    market("etc/managed_config.toml", "managed");
+    market("etc/requirements.toml", "required");
+    assert_eq!(named("project_root_markers = []", "home").unwrap(), "near managed required computer");
+    for file in ["etc/managed_config.toml", "etc/requirements.toml"] {
+        w.write(file, "[");
+        assert_eq!(named("", "home"), None, "{file}");
+        std::fs::remove_file(w.0.join(file)).unwrap();
+    }
     w.write("up", "");
     w.write("etc/config.toml", "project_root_markers = ['up']\n[marketplaces.computer]\n");
     assert_eq!(named("", "home").unwrap(), "near between root above computer");
@@ -461,5 +469,6 @@ fn plugins_that_any_config_of_codexs_turns_off_stay_off() {
     for (person, project, computers, off) in [("", "", "", false), ("", "", "false", true), ("true", "", "false", false), ("false", "", "true", true), ("", "false", "", true), ("true", "false", "true", true)] {
         assert_eq!(plugins_are_off(&says(person), Some(&[says(project), says(computers)])), off, "{person} {project} {computers}");
     }
+    assert!(plugins_are_off(&says("true"), Some(&[says(""), says("false"), says(""), says("true")])), "an administrator's word goes first");
     assert!(plugins_are_off(&says("true"), None), "nobody can tell");
 }

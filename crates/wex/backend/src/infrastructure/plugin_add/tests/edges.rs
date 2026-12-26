@@ -301,3 +301,102 @@ fn what_git_keeps_is_no_change() {
     write(&root.path().join("got/run.sh"), "other");
     assert_eq!(changed(), Some(vec!["run.sh".into()]));
 }
+
+#[cfg(unix)]
+#[test]
+fn an_add_that_was_stopped_begins_with_no_other_ai() {
+    in_a_home("edges::stops_an_add");
+}
+
+#[test]
+#[ignore = "run by an_add_that_was_stopped_begins_with_no_other_ai"]
+fn stops_an_add() {
+    let home = Home::here();
+    let done = super::super::add(&home.sources(), &home.read("~/shop", "demo"), &ADDS_TO, &Stop::new(true.into()));
+    assert_eq!(done.into_iter().map(|(_, done)| done.unwrap_err()).collect::<Vec<_>>(), ["you stopped it"; 4]);
+    assert_eq!((home.yeses(), home.at("kael/plugins-approved").exists()), (0, false), "it was not even begun");
+    assert!(["claude", "codex", "grok", "agy"].iter().all(|who| home.log(who).is_empty()));
+}
+
+#[cfg(unix)]
+#[test]
+fn kaels_copy_stays_while_nobody_can_tell_who_has_it() {
+    in_a_home("edges::keeps_a_copy");
+}
+
+#[test]
+#[ignore = "run by kaels_copy_stays_while_nobody_can_tell_who_has_it"]
+fn keeps_a_copy() {
+    let home = Home::here();
+    write(&home.at("mine/tidy/.claude-plugin/plugin.json"), r#"{"name":"tidy"}"#);
+    assert_eq!(home.add(&home.read("~/mine/tidy", "tidy"), &FROM_MARKETPLACES), [Ok(()), Ok(())]);
+    let (copy, config) = (home.at("kael/plugin-marketplace/plugins/tidy"), home.at(".codex/config.toml"));
+    let as_it_was = std::fs::read_to_string(&config).unwrap();
+    write(&config, "[");
+    assert_eq!(home.delete("tidy", &[Provider::Claude]), [Ok(())]);
+    assert!(copy.is_dir(), "Codex can still have it");
+    write(&config, &as_it_was);
+    assert_eq!(home.delete("tidy", &[Provider::Codex]), [Ok(())]);
+    assert!(!copy.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn what_went_wrong_beside_the_plugin_itself_is_said() {
+    in_a_home("edges::says_what_went_wrong");
+}
+
+#[test]
+#[ignore = "run by what_went_wrong_beside_the_plugin_itself_is_said"]
+fn says_what_went_wrong() {
+    let home = Home::here();
+    assert_eq!(home.add(&home.read("~/shop", "demo"), &FROM_MARKETPLACES), [Ok(()), Ok(())]);
+    let approved = home.at("kael/plugins-approved");
+    std::fs::remove_file(&approved).unwrap();
+    std::fs::create_dir(&approved).unwrap();
+    for said in home.delete("demo", &FROM_MARKETPLACES) {
+        let said = said.unwrap_err();
+        assert!(said.starts_with("it is deleted, but your yes to it couldn't be taken back: ") && said.contains("plugins-approved"), "{said}");
+    }
+    std::fs::remove_dir(&approved).unwrap();
+    write(&home.at("mine/tidy/.claude-plugin/plugin.json"), r#"{"name":"tidy"}"#);
+    let list = home.at("kael/plugin-marketplace/.claude-plugin/marketplace.json");
+    for broken in ["{", "[]"] {
+        write(&list, broken);
+        let said = home.add(&home.read("~/mine/tidy", "tidy"), &[Provider::Codex])[0].clone().unwrap_err();
+        assert!(said.starts_with(&format!("Kael can't read {} (", list.display())) && said.ends_with("Fix that file, then try again"), "{said}");
+        assert_eq!(std::fs::read_to_string(&list).unwrap(), broken);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn what_is_a_link_is_not_read_for_codex() {
+    in_a_home("edges::reads_links");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "run by what_is_a_link_is_not_read_for_codex"]
+fn reads_links() {
+    let home = Home::here();
+    let at = |path: &str| home.at("mine/linked").join(path);
+    write(&at(".claude-plugin/plugin.json"), r#"{"name":"linked"}"#);
+    write(&at("conf/servers.json"), r#"{"mcpServers":{"srv":{"command":"srv"}}}"#);
+    write(&at("conf/hooks.json"), r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"say hi"}]}]}}"#);
+    write(&at("conf/skill/SKILL.md"), "Linked");
+    write(&at("skills/plain/SKILL.md"), "Plain");
+    write(&at("skills/a/b/c/d/e/deeper/SKILL.md"), "Deeper");
+    std::fs::create_dir_all(at("hooks")).unwrap();
+    for (to, link) in [("conf/servers.json", ".mcp.json"), ("../conf/hooks.json", "hooks/hooks.json"), ("../conf/skill", "skills/linked")] {
+        std::os::unix::fs::symlink(to, at(link)).unwrap();
+    }
+    let linked = home.read("~/mine/linked", "linked");
+    let of = |provider: Provider| linked.of(provider).unwrap();
+    let parts = |provider: Provider| (of(provider).files.parts.servers.len(), of(provider).files.parts.hooks.len(), of(provider).files.parts.skills.clone());
+    assert_eq!(parts(Provider::Codex), (0, 0, vec!["deeper".into(), "plain".into()]));
+    assert_eq!(of(Provider::Codex).without, ["what is a link"]);
+    assert_eq!(parts(Provider::Claude), (1, 1, vec!["linked".into(), "plain".into()]));
+    assert_eq!(home.add(&linked, &FROM_MARKETPLACES), [Ok(()), Ok(())]);
+    assert_eq!(home.held("linked", Provider::Codex).files.unwrap().parts.servers, []);
+}

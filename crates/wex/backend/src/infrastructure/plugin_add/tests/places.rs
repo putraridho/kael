@@ -170,6 +170,42 @@ fn downloads_with_a_key_in_its_home() {
     assert!(!all.join("old").exists() && all.join("new").exists(), "what a crash left goes");
 }
 
+#[cfg(unix)]
+#[test]
+fn git_uses_the_ssh_that_this_computer_sets_but_not_that_of_a_project() {
+    in_a_home("places::downloads_with_the_computers_ssh_in_its_home");
+}
+
+#[test]
+#[ignore = "run by git_uses_the_ssh_that_this_computer_sets_but_not_that_of_a_project"]
+fn downloads_with_the_computers_ssh_in_its_home() {
+    let home = Home::here();
+    std::env::set_var("GIT_CONFIG_SYSTEM", home.at("system"));
+    git(&home.at("project"), &["init", "-q"]);
+    git(&home.at("project"), &["config", "core.sshCommand", "the-projects"]);
+    assert!(!download::ssh_is_configured());
+    write(&home.at("my-ssh"), "#!/bin/sh\necho 'me@git.invalid: Permission denied (publickey).' >&2\nexit 255\n");
+    write(&home.at("system"), &format!("[core]\nsshCommand = sh {}\n", home.at("my-ssh").display()));
+    let said = Repo::read("me@git.invalid:o/r.git").unwrap().download(&[], &Stop::default()).unwrap_err();
+    assert_eq!(said, "couldn't download me@git.invalid:o/r.git: me@git.invalid: Permission denied (publickey).");
+}
+
+/// The list in the home folder, which Codex has without a word in its settings.
+#[test]
+fn the_persons_own_marketplace_of_codex_is_found_too() {
+    let root = Dir::new();
+    let at = |path: &str| root.path().join(path);
+    let sources = Sources { codex: Some(at(".codex")), home: Some(root.path().into()), ..Sources::default() };
+    let own = |sources: &Sources| marketplaces::called(sources, "mine", None, &Stop::default()).map(|(own, _)| own);
+    assert!(own(&sources).is_err());
+    write(&at(".agents/plugins/marketplace.json"), r#"{"name":"mine","plugins":[{"name":"demo","source":{"source":"local","path":"./tools/demo"}}]}"#);
+    write(&at("tools/demo/.codex-plugin/plugin.json"), r#"{"name":"demo"}"#);
+    let mine = own(&sources).unwrap();
+    assert_eq!((mine.origin.clone(), &mine.offers[0].takers[..]), (Origin::Folder(root.path().into()), &[Provider::Codex][..]));
+    assert!(read_offer(&mine.offers[0], &[], &Stop::default()).unwrap().takers().eq([Provider::Codex]));
+    assert!(own(&Sources { codex: None, ..sources }).is_err(), "there is no Codex");
+}
+
 #[test]
 fn a_github_name_that_ends_in_git_is_that_repository() {
     for text in ["o/r.git", "o/r.git#side"] {

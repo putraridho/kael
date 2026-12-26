@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use kael_shared::infrastructure::settings_file;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use super::{is_a_name, shown, Repo, Source, ToAdd, PATIENCE};
 use crate::infrastructure::mcp_list::Provider;
@@ -41,15 +41,21 @@ pub fn source(source: &Source, name: &str) -> Value {
     }
 }
 
+/// What is in `file`, whose text is `text`.
+fn table(file: &Path, text: &str) -> Result<Map<String, Value>, String> {
+    if text.trim().is_empty() { Ok(Map::new()) } else { serde_json::from_str(text).map_err(|e| format!("Kael can't read {} ({e}). Fix that file, then try again", file.display())) }
+}
+
 fn change(user: &Path, edit: impl FnOnce(&mut Vec<Value>)) -> Result<(), String> {
-    settings_file::update(&folder(user).join(LIST), true, |text| {
-        let mut list: Value = if text.trim().is_empty() { json!({}) } else { serde_json::from_str(text).map_err(|e| e.to_string())? };
-        let mut plugins = list["plugins"].as_array().cloned().unwrap_or_default();
+    let file = folder(user).join(LIST);
+    settings_file::update(&file, true, |text| {
+        let mut list = table(&file, text)?;
+        let mut plugins = list.get("plugins").and_then(Value::as_array).cloned().unwrap_or_default();
         edit(&mut plugins);
-        list["name"] = NAME.into();
-        list["owner"] = json!({ "name": "Kael" });
-        list["description"] = "Plugins that you added in Kael from a repository or a folder".into();
-        list["plugins"] = plugins.into();
+        list.insert("name".into(), NAME.into());
+        list.insert("owner".into(), json!({ "name": "Kael" }));
+        list.insert("description".into(), "Plugins that you added in Kael from a repository or a folder".into());
+        list.insert("plugins".into(), plugins.into());
         serde_json::to_string_pretty(&list).map(|text| text + "\n").map_err(|e| e.to_string())
     })
 }
@@ -112,7 +118,7 @@ fn remember(user: &Path, name: &str, made_of: Option<&PathBuf>) -> Result<(), St
         return Ok(());
     }
     settings_file::update(&file, true, |text| {
-        let mut all: serde_json::Map<String, Value> = if text.trim().is_empty() { serde_json::Map::new() } else { serde_json::from_str(text).map_err(|e| e.to_string())? };
+        let mut all = table(&file, text)?;
         all.remove(name);
         all.extend(made_of.map(|folder| (name.to_string(), folder.to_string_lossy().into())));
         serde_json::to_string_pretty(&all).map(|text| text + "\n").map_err(|e| e.to_string())

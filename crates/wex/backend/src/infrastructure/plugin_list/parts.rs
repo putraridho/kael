@@ -36,6 +36,9 @@ const MOST: usize = 1000;
 const MOST_FILES: usize = 20;
 const MOST_LISTED: usize = 200;
 const DEEPEST: usize = 4;
+/// How deep Codex looks for a skill.
+/// FOUND with codex 0.180.0 (2026-12-26): it loads one that is six folders down.
+const DEEPEST_OF_CODEX: usize = 6;
 const MORE: &str = "more than the first files of a kind";
 
 const LANGUAGE_SERVERS: &str = "language servers";
@@ -154,6 +157,10 @@ pub struct Parts {
 }
 
 impl Parts {
+    pub(super) fn count(&self) -> usize {
+        self.skills.len() + self.commands.len() + self.servers.len() + self.hooks.len()
+    }
+
     /// A mark of that: another one once a command, an address or anything else of an entry changes.
     pub(in crate::infrastructure) fn mark(&self) -> String {
         let servers: Vec<Value> = self.servers.iter().map(|server| json!([server.name, server.entry])).collect();
@@ -210,6 +217,8 @@ pub(super) struct Manifest {
     own_keys: Vec<String>,
     /// It has a key twice that Grok knows.
     has_twice: bool,
+    /// The plugin isn't installed yet, and what is a link in it won't be there then.
+    pub loses_links: bool,
 }
 
 impl Manifest {
@@ -537,6 +546,12 @@ pub(super) fn within(folder: &Path, path: &str) -> Option<PathBuf> {
     (Path::new(path).components().all(plain) && at.starts_with(folder.canonicalize().ok()?)).then_some(at)
 }
 
+/// Whether `path` in a plugin is a link, or lies below one.
+fn is_linked(folder: &Path, path: &Path) -> bool {
+    let below = path.strip_prefix(folder).unwrap_or(path);
+    below.ancestors().any(|part| !part.as_os_str().is_empty() && folder.join(part).is_symlink())
+}
+
 /// The paths under `key`, which is one or a list of them.
 fn paths(value: &Value) -> impl Iterator<Item = &str> {
     value.as_str().into_iter().chain(value.as_array().into_iter().flatten().filter_map(Value::as_str)).filter(|path| !path.is_empty())
@@ -619,7 +634,8 @@ fn places(folder: &Path, manifest: &Manifest, kind: &str, provider: Provider, un
     };
     let mut found: Vec<PathBuf> = Vec::new();
     let named = paths(named).filter(|path| provider != Provider::Codex || is_codexs(path));
-    for path in (!only_named).then_some(kind).into_iter().chain(named).take(MOST) {
+    let is_there = |path: &&str| !manifest.loses_links || !is_linked(folder, Path::new(path));
+    for path in (!only_named).then_some(kind).into_iter().chain(named).filter(is_there).take(MOST) {
         match within(folder, path) {
             Some(at) if provider == Provider::Grok && at.is_file() => {}
             Some(at) if !found.contains(&at) => found.push(at),
@@ -704,8 +720,13 @@ fn skills(folder: &Path, manifest: &Manifest, provider: Provider, unread: &mut V
     const FILE: &str = "SKILL.md";
     let skill = |name: String, at: &Path| TextFile { is_skill: true, name, file: at.join(FILE), inline: None };
     let mut found: Vec<PathBuf> = Vec::new();
-    let has_one = |folder: &PathBuf| folder.join(FILE).is_file();
-    let deepest = if matches!(provider, Provider::Codex | Provider::Grok) { DEEPEST } else { 1 };
+    let is_there = |at: &PathBuf| !manifest.loses_links || !at.is_symlink();
+    let has_one = |folder: &PathBuf| Some(folder.join(FILE)).is_some_and(|file| file.is_file() && is_there(&file));
+    let deepest = match provider {
+        Provider::Codex => DEEPEST_OF_CODEX,
+        Provider::Grok => DEEPEST,
+        _ => 1,
+    };
     let named = places(folder, manifest, "skills", provider, unread);
     let mut left: Vec<(PathBuf, usize)> = named.iter().map(|at| (at.clone(), 0)).collect();
     let mut looked = 0;
@@ -716,7 +737,7 @@ fn skills(folder: &Path, manifest: &Manifest, provider: Provider, unread: &mut V
             break;
         }
         if deep < deepest && (deep > 0 || !has_one(&at)) {
-            left.extend(entries(&at, unread).into_iter().filter(|at| at.is_dir()).map(|at| (at, deep + 1)));
+            left.extend(entries(&at, unread).into_iter().filter(|at| at.is_dir() && is_there(at)).map(|at| (at, deep + 1)));
         }
         if has_one(&at) {
             found.push(at);
@@ -808,6 +829,7 @@ fn found_by(provider: Provider, folder: &Path, file: &str, manifest: &Manifest, 
     };
     let mut found = declared(folder, files, value, key, unread);
     let is_inline = |name: &str| name.contains('#');
+    found.retain(|(name, _)| !manifest.loses_links || is_inline(name) || !is_linked(folder, Path::new(name)));
     found.retain(|(name, file)| provider != Provider::Grok || are_hooks || is_inline(name) || file["mcpServers"].is_object());
     found
 }

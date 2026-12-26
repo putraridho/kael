@@ -599,10 +599,8 @@ pub fn delete(from: &Sources, listed: &Listed, providers: &[Provider], stop: &St
         if now.own(&held.id).is_some() {
             return Err(done.err().unwrap_or_else(|| "it says that it deleted the plugin, but it is still there".into()));
         }
-        if held.provider == Provider::Claude {
-            forget(user, Provider::Grok, &held.id)?;
-        }
-        forget(user, held.provider, &held.id)?;
+        let with_it = Some(Provider::Grok).filter(|_| held.provider == Provider::Claude);
+        with_it.into_iter().chain([held.provider]).try_for_each(|provider| forget(user, provider, &held.id)).map_err(|why| format!("it is deleted, but your yes to it couldn't be taken back: {why}"))?;
         if held.provider == Provider::Grok { done } else { Ok(()) }
     };
     let done: Done = listed.held.iter().filter(|held| providers.contains(&held.provider)).map(|held| (held.provider, one(held))).collect();
