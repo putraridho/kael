@@ -264,7 +264,7 @@ mod tests {
         assert!(page.contains("TURN ON OR OFF DEMO") && page.contains("[y] turn it off in codex"), "{page}");
 
         assert_eq!(yes("off demo codex"), done("Turned off demo in codex."));
-        assert_eq!(yes("update demo"), done("Updated demo in claude. It works from your next message."));
+        assert_eq!(yes("update demo"), done("Updated demo in claude. It works from your next message. codex keeps the version that it has: it is off there, and an update can turn it on. Turn it on first."));
         assert_eq!(yes("update demo"), done("demo is the newest version already in claude. codex: it is off there, and an update can turn it on. Turn it on first."), "a script that does this each day doesn't fail");
         assert_eq!(yes("off demo claude"), done("Turned off demo in claude."));
         version("9.0.0");

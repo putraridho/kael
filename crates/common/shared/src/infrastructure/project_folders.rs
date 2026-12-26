@@ -47,6 +47,13 @@ fn repository_of(entry: &Path) -> Option<PathBuf> {
     (worktrees.ends_with("worktrees") && git.ends_with(".git")).then(|| git.parent().map(Path::to_path_buf)).flatten()
 }
 
+/// For a worktree of a repository without a checkout of its own, that repository's folder.
+pub fn bare_repository(root: &Path) -> Option<PathBuf> {
+    let entry = worktree_folder(root)?;
+    let worktrees = entry.parent().filter(|folder| folder.ends_with("worktrees"))?;
+    worktrees.parent().filter(|git| !git.ends_with(".git") && git.join("HEAD").is_file()).map(Path::to_path_buf)
+}
+
 /// The folders that a provider may take for [`main_repository`]: that one, and the one that the pointer names
 /// as it is written, without looking where links in it lead, which is how Claude Code reads it.
 ///
@@ -124,6 +131,11 @@ mod tests {
         for other in ["through", "module", "main"] {
             assert_eq!(main_repository(&root.join(other)), None, "{other}");
         }
+        write("bare/HEAD", "ref: refs/heads/main\n".into());
+        write("bare/worktrees/one/gitdir", String::new());
+        write("of-bare/.git", format!("gitdir: {}\n", root.join("bare/worktrees/one").display()));
+        assert_eq!((main_repository(&root.join("of-bare")), bare_repository(&root.join("of-bare"))), (None, Some(root.join("bare"))));
+        assert!(["tree", "through", "module", "main"].iter().all(|other| bare_repository(&root.join(other)).is_none()));
         assert_eq!(up_to(&root.join("main/a/b"), &[".git"]).len(), 3);
         write("blank/.git", format!("\u{feff}\n gitdir:{}", root.join("main/.git/worktrees/one").display()));
         assert_eq!(main_repositories(&root.join("blank")), [root.join("main")]);

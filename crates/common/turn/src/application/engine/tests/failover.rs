@@ -579,6 +579,16 @@ async fn failover_keeps_routing_when_the_remaining_mcp_provider_is_ineligible() 
 }
 
 #[tokio::test]
+async fn a_server_that_the_picked_provider_does_not_have_is_named() {
+    let mut r = rig(&[Claude, Codex]);
+    let has = |name: &str, provider| crate::domain::mcp_access::McpAccess { name: name.into(), providers: vec![provider] };
+    r.engine.mcp_discovery = Arc::new(Box::new(move |_, _| vec![has("linear", Claude), has("jira", Codex)]));
+    let report = r.turn("use linear and jira", want(TaskType::Feature)).await;
+    assert_eq!(report.provider, Some(Claude), "{}", report.message);
+    assert!(r.ui.routes.last().is_some_and(|route| route.contains("MCP: linear; claude has no jira")), "{:?}", r.ui.routes);
+}
+
+#[tokio::test]
 async fn an_answer_about_a_file_called_after_the_server_is_kept() {
     let mut r = rig(&[Claude, Codex]);
     r.engine.mcp_discovery = Arc::new(Box::new(|_, _| vec![crate::domain::mcp_access::McpAccess { name: "playwright".into(), providers: vec![Claude, Codex] }]));

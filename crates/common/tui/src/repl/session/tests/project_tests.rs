@@ -454,7 +454,7 @@ async fn signs_in_and_opens_in_a_home() {
     assert!(r.out.text().contains("APPROVE KIT") && !r.out.text().contains("say yes to"), "a plugin of their own goes before the command: {}", r.out.text());
     r.out.clear();
     r.repl.page_of_plugin("kit");
-    assert!(r.out.text().contains("KIT") && !r.out.text().contains("any more"), "{}", r.out.text());
+    assert!(r.out.text().contains("KIT") && r.out.text().contains("/plugins delete kit") && !r.out.text().contains("any more"), "{}", r.out.text());
     r.out.clear();
     r.repl.page_of_plugin("good");
     assert!(r.out.text().contains("good isn't installed any more") && r.out.text().contains("two") && !r.out.text().contains("No plugin matches"), "{}", r.out.text());

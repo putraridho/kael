@@ -146,6 +146,8 @@ pub struct Parts {
     pub prefix: String,
     /// The files of servers and hooks that cannot be read, so there may be more of them.
     pub unread: Vec<String>,
+    /// There may be more servers, because of what is among [`Self::unread`].
+    pub hides_servers: bool,
 }
 
 impl Parts {
@@ -1116,7 +1118,7 @@ fn servers(folder: &Path, manifest: &Manifest, provider: Provider, unread: &mut 
 pub(super) fn only_servers(folder: &Path, manifest: &Manifest, provider: Provider) -> Parts {
     let mut unread = Vec::new();
     let (servers, _) = servers(folder, manifest, provider, &mut unread);
-    Parts { servers, unread, ..Parts::default() }
+    Parts { servers, hides_servers: !unread.is_empty(), unread, ..Parts::default() }
 }
 
 /// What the plugin in `folder` holds, as `provider` reads it. Codex, Grok and Claude Code read
@@ -1127,6 +1129,7 @@ pub(super) fn only_servers(folder: &Path, manifest: &Manifest, provider: Provide
 pub(super) fn of(folder: &Path, manifest: &Manifest, provider: Provider) -> Parts {
     let mut unread: Vec<String> = manifest.unread.iter().cloned().collect();
     let (mut servers, sidecars) = servers(folder, manifest, provider, &mut unread);
+    let mut hides_servers = !unread.is_empty() || servers.len() > MOST_LISTED;
     let its_hooks = if provider == Provider::Antigravity { "hooks.json" } else { "hooks/hooks.json" };
     let texts = found_by(provider, folder, its_hooks, manifest, "hooks", &mut unread);
     let texts = if provider == Provider::Antigravity { texts.into_iter().flat_map(groups_in).collect() } else { texts };
@@ -1147,7 +1150,9 @@ pub(super) fn of(folder: &Path, manifest: &Manifest, provider: Provider) -> Part
     };
     let agents = if provider == Provider::Claude { agents.into_iter().map(said).collect() } else { names(agents) };
     if provider == Provider::Antigravity {
-        unread.extend(agents_that_bring_more(folder, manifest, provider));
+        let more = agents_that_bring_more(folder, manifest, provider);
+        hides_servers |= !more.is_empty();
+        unread.extend(more);
     }
     unread.dedup();
     let real = folder.canonicalize().unwrap_or_else(|_| folder.into());
@@ -1166,6 +1171,7 @@ pub(super) fn of(folder: &Path, manifest: &Manifest, provider: Provider) -> Part
         programs,
         others: OTHERS.into_iter().filter(|(file, key, _)| has(file, key)).map(|(_, _, other)| other).collect(),
         unread,
+        hides_servers,
     }
 }
 

@@ -134,12 +134,13 @@ pub(in crate::infrastructure) fn trust_in_claude(dir: &Path) -> TrustInClaude {
 }
 
 /// FOUND with claude 2.1.358 and 2.1.260 (2026-12-26, the plugins that `-p` says it has): for these plugins
-/// it goes only by the root of the repository, for a worktree by that of the main checkout, and
+/// it goes only by the root of the repository, for a worktree by that of the main checkout or, where there
+/// is none, by the folder of the bare repository, and
 /// outside git by the folder itself, each with links resolved. The home folder needs no trust.
 pub(super) fn trust_in(config: &Value, dir: &Path, home: Option<&Path>) -> TrustInClaude {
     let real = files::real(dir);
     let root = files::up_to(&real, &[".git"]).pop().unwrap_or(&real);
-    let asked = files::main_repository(root).unwrap_or_else(|| root.to_path_buf());
+    let asked = files::main_repository(root).or_else(|| files::bare_repository(root)).unwrap_or_else(|| root.to_path_buf());
     let is_trusted = |folder: &Path| spelled(folder).iter().any(|folder| config["projects"][folder]["hasTrustDialogAccepted"] == true);
     if is_trusted(&asked) || home.is_some_and(|home| files::real(home) == real) {
         return TrustInClaude::Yes;

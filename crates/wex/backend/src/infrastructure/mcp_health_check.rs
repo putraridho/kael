@@ -769,6 +769,12 @@ echo '[{"name":"maps","enabled":true,"auth_status":"not_logged_in"}]'
     }
 
     #[test]
+    fn what_a_process_says_without_end_is_kept_only_in_part() {
+        let ran = run("sh", &["-c", "yes 'one line of many' | head -c 3000000"], None, Duration::from_secs(30)).unwrap();
+        assert!((MOST_OUTPUT..MOST_OUTPUT + 100).contains(&ran.len()), "{}", ran.len());
+    }
+
+    #[test]
     #[ignore = "run by the five before it"]
     fn asks_twice() {
         let folder = PathBuf::from(std::env::var("LIST_IN").unwrap());
@@ -809,7 +815,7 @@ echo '[{"name":"maps","enabled":true,"auth_status":"not_logged_in"}]'
                 assert!(ask("third").is_some());
             }
             _ => {
-                says("plugin:kit:maps: python3 -c import x\nx.run() - ✔ Connected\n", "0");
+                says("mine: x - ✔ Connected\nplugin:kit:maps: python3 -c import x\nx.run() - ✔ Connected\n", "0");
                 assert_eq!(ask("maps"), None, "it is connected");
             }
         }

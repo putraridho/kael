@@ -1,5 +1,6 @@
 //! Reading the settings files of all four providers into one list.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -115,11 +116,11 @@ pub(super) fn of_all(listed: &plugin_list::Read) -> Vec<OfPlugin> {
 /// What Kael couldn't read of the plugins, so that an AI can have servers of theirs that aren't here.
 pub(super) fn untold(listed: &plugin_list::Read) -> Vec<String> {
     let is_on = |held: &&plugin_list::Held| !matches!(held.state, State::Off | State::Broken(_));
-    let has_unread = |plugin: &&plugin_list::Listed| plugin.held.iter().filter(is_on).filter_map(|held| held.files.as_ref()).any(|files| !files.parts.unread.is_empty());
+    let hides_some = |plugin: &&plugin_list::Listed| plugin.held.iter().filter(is_on).filter_map(|held| held.files.as_ref()).any(|files| files.parts.hides_servers);
+    let names: BTreeSet<&str> = listed.plugins.iter().filter(hides_some).map(|plugin| plugin.name.as_str()).collect();
     let of_the_list = listed.unread.iter().map(|why| format!("{why}, so servers of plugins can be missing here"));
     let typed = |name: &str| if name.contains(char::is_whitespace) { format!("\"{name}\"") } else { name.to_string() };
-    let of_one = |plugin: &plugin_list::Listed| format!("Kael can't read all of the plugin {}, so servers of it can be missing here: /plugins {}", plugin.name, typed(&plugin.name));
-    of_the_list.chain(listed.plugins.iter().filter(has_unread).map(of_one)).collect()
+    of_the_list.chain(names.into_iter().map(|name| format!("Kael can't read all of the plugin {name}, so servers of it can be missing here: /plugins {}", typed(name)))).collect()
 }
 
 fn of_one(plugin: &plugin_list::Listed) -> Vec<OfPlugin> {

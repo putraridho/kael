@@ -11,10 +11,12 @@
 //! changes since 0.175.0 only add optional fields, so every message jev reads or sends is the same).
 
 use kael_approval::infrastructure::claude_settings_file::before_codex_writes;
+use std::sync::atomic::Ordering;
+
 use kael_shared::infrastructure::system_host::SystemHost;
 use serde_json::{json, Value};
 
-use super::command::approval_policy;
+use super::command::{approval_policy, leaves_out_one};
 use super::stream_events::{started_events, usage_of};
 use super::CodexBackend;
 use crate::domain::event::of_call;
@@ -110,6 +112,7 @@ impl CodexBackend {
         let Some(req) = state.request.clone() else { return vec![] };
         match id {
             INITIALIZE => {
+                self.leaves_out_one.store(leaves_out_one(result["userAgent"].as_str().unwrap_or_default()), Ordering::Relaxed);
                 state.outbound.push(line(json!({"method": "initialized"})));
                 state.outbound.push(if self.show_thinking.is_some() {
                     let cwd = crate::infrastructure::mcp_project_servers::real_dir(&req.dir);

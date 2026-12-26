@@ -94,9 +94,19 @@ fn a_codex_thread_goes_without_what_waits() {
 #[test]
 #[ignore = "run by a_codex_thread_goes_without_what_waits"]
 fn codex_in_its_home() {
-    let config = || CodexBackend::new("codex", "workspace-write").thread_config(&turn()).unwrap();
+    let config_of = |agent: &str| {
+        let codex = CodexBackend::new("codex", "workspace-write");
+        codex.stdin_payload(&turn());
+        codex.parse_line(&json!({ "id": 1, "result": { "userAgent": agent } }).to_string());
+        codex.thread_config(&turn()).unwrap()
+    };
+    let config = || config_of("kael/0.180.0 (Ubuntu 24.4.0; x86_64) unknown (kael; 1.0.0)");
     let args = || CodexBackend::new("codex", "workspace-write").command(&turn()).as_std().get_args().map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>();
     assert_eq!((&config()["plugins"], config().get("features")), (&json!({ "asked@m": { "enabled": false } }), None));
+    for old in ["kael/0.150.0 (Ubuntu 24.4.0; x86_64)", "kael/0.159.9", "kael", ""] {
+        assert_eq!(config_of(old)["features"]["plugins"], false, "it can't leave out only one: {old}");
+    }
+    assert!(["kael/0.160.0", "kael/1.0.0-alpha.1 (x)"].iter().all(|new| config_of(new).get("features").is_none()));
     assert_eq!(Holds::of(&turn().dir, &[]).codex.len(), 1);
     assert_eq!(args(), ["app-server", "--disable", "goals"], "no version to keep, so it starts as Codex does");
     expect(&home().join("kael"), Provider::Claude, "mine@m").unwrap();
@@ -104,6 +114,7 @@ fn codex_in_its_home() {
     expect(&home().join("kael"), Provider::Codex, "mine@m").unwrap();
     assert_eq!(args(), ["app-server", "--disable", "plugins", "--disable", "goals"], "no login, so it would get OpenAI's list");
     assert_eq!(config()["features"], json!({ "goals": false, "plugins": true }));
+    assert_eq!(config_of("kael/0.150.0")["features"]["plugins"], false);
     write(&home().join(".codex/auth.json"), r#"{"auth_mode":"chatgpt","tokens":{}}"#);
     let of_the_person = std::fs::read_to_string(home().join(".codex/config.toml")).unwrap();
     write(&home().join(".codex/config.toml"), &format!("{of_the_person}[marketplaces.\"m.y\"]\nsource_type = \"git\"\n"));

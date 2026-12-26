@@ -132,8 +132,10 @@ fn a_plugin_of_claudes_of_which_grok_gets_nothing_is_not_whole_there() {
     world.write("cache/demo/.claude-plugin/plugin.json", r#"{"name":"demo"}"#);
     world.write("cache/demo/.mcp.json", r#"{"docs":{"command":"docs"}}"#);
     let without = || Provider::ALL.map(|provider| world.one().by(provider).map(|held| held.without.join(", ")));
-    assert_eq!(without(), [Some(String::new()), None, None, Some("all that is in it".into())]);
+    assert_eq!(without(), [Some(String::new()), None, None, Some("1 MCP server".into())]);
     world.write("cache/demo/skills/a/SKILL.md", "A");
+    assert_eq!(without()[3].as_deref(), Some("1 MCP server"));
+    std::fs::remove_file(world.at("cache/demo/.mcp.json")).unwrap();
     assert_eq!(without()[3].as_deref(), Some(""));
 }
 

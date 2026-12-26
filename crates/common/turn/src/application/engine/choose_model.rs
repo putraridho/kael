@@ -362,7 +362,9 @@ impl Engine {
                 let kept = if user_pinned { "your pin kept" } else { "team pin kept" };
                 format!("MCP: {names} ({kept})")
             } else if preferred.is_some_and(|models| models.contains(spec)) {
-                format!("MCP: {names}")
+                let without: Vec<_> = named_servers.iter().filter(|server| !server.providers.contains(&spec.provider)).cloned().collect();
+                let end = if without.is_empty() { String::new() } else { format!("; {} has no {}", spec.provider, names_of(&without)) };
+                format!("MCP: {names}{end}")
             } else if failed.is_some() {
                 format!("MCP: no other provider that can take this turn has {names}; routing normally")
             } else {

@@ -180,3 +180,16 @@ impl Servers for McpHost {
         change.into_iter().chain(done).chain(not).collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_kael_couldnt_read_is_said_with_the_list() {
+        let read = Read { unread: vec!["x is not valid JSON".into()], untold: vec!["Kael can't read all of the plugin a\u{1b}[31mb".into()], ..Read::default() };
+        let said = notes(&read, &ProjectServers::default());
+        assert_eq!(said[0], "x is not valid JSON, so its servers are missing here");
+        assert!(said.len() == 2 && said[1].starts_with("Kael can't read all of the plugin a") && !said[1].contains('\u{1b}'), "{said:?}");
+    }
+}

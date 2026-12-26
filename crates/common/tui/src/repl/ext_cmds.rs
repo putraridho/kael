@@ -288,9 +288,12 @@ impl Repl {
             return self.project_servers_settled();
         }
         let lk = Look::new(self.out_style());
-        let gone = gone.map(|gone| failed(&visible(&gone), &lk));
         let page = shelf.text(words, self.console.width(), &lk);
-        self.page_out(&gone.into_iter().chain([page]).collect::<Vec<_>>().join("\n"));
+        let how = || lk.faint(&format!("To change it: /plugins update {0}, /plugins off {0} or /plugins delete {0}", visible(name)));
+        self.page_out(&match gone {
+            Some(gone) => format!("{}\n{page}", failed(&visible(&gone), &lk)),
+            None => format!("{page}\n{}", how()),
+        });
     }
 
     /// Do that with the plugin of `line`. It is shown first, and that is done once the same line is
