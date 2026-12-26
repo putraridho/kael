@@ -21,6 +21,8 @@ struct List {
     retried: bool,
     /// How many of the oldest had to make room.
     dropped: usize,
+    /// The call the person was shown whole, to say yes to by asking for it once more.
+    shown: Option<usize>,
 }
 
 /// How many calls are kept: a night of them, and not more than a person can look through.
@@ -53,6 +55,17 @@ impl Skips {
                 list.dropped += too_many;
             }
         });
+    }
+
+    /// Call `number` is on the screen, all of it. `true` when it was already the last time.
+    pub fn show_whole(&self, number: usize) -> bool {
+        self.with(|list| list.shown.replace(number) == Some(number))
+    }
+
+    /// Whether `number` was the last call to be shown whole ([`Skips::show_whole`]). Once: a later
+    /// yes to it needs a look again.
+    pub fn was_shown_whole(&self, number: usize) -> bool {
+        self.with(|list| list.shown.take_if(|shown| *shown == number).is_some())
     }
 
     /// How many the list has no room for any more, the oldest ones.

@@ -179,7 +179,8 @@ impl Skipped {
     /// The message that has the model run it, once the person allowed it.
     pub fn go_ahead(&self) -> String {
         let call = self.call.as_ref().map_or_else(|| self.summary.clone(), |call| call.lines().join("\n"));
-        format!("You may do this now, which auto mode skipped before. Make exactly this call once, then go on with what waited for it:\n\n{call}")
+        let there = if self.call.as_ref().is_some_and(|call| !call.folder.is_empty()) { " Run it in the folder it names: go there first, with a call of its own." } else { "" };
+        format!("You may do this now, which auto mode skipped before. Make exactly this call once, then go on with what waited for it.{there}\n\n{call}")
     }
 }
 

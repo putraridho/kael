@@ -58,9 +58,9 @@ impl Repl {
         let Some(prompt) = self.begin_shot(prompt) else { return 1 };
         match run_turn(&mut self.engine, &self.console, &prompt, interrupt).await {
             TurnEnd::Aborted => 130,
-            TurnEnd::Done(report, elapsed) => {
+            TurnEnd::Done(mut report, elapsed) => {
+                report.skipped.extend(self.hear_workers());
                 self.console.out(&JsonResult::of(&report, elapsed.as_millis() as u64).line());
-                self.say_grillings();
                 self.finish(&report, elapsed);
                 self.name_saved_session().await;
                 views::turns::exit_code(report.status)

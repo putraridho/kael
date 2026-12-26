@@ -111,6 +111,8 @@ struct SkippedOut {
     tool: String,
     /// The command, the file or the request, in one line.
     summary: String,
+    /// All of the call that a yes would cover: every line, and the folder it runs in.
+    call: String,
     reason: String,
     /// The worker that wanted it.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -119,7 +121,7 @@ struct SkippedOut {
 
 impl From<&Skipped> for SkippedOut {
     fn from(s: &Skipped) -> Self {
-        Self { tool: s.tool.clone(), summary: s.summary.clone(), reason: s.what.clone(), worker: s.worker.clone() }
+        Self { tool: s.tool.clone(), summary: s.summary.clone(), call: s.shown().join("\n"), reason: s.what.clone(), worker: s.worker.clone() }
     }
 }
 
@@ -218,7 +220,7 @@ mod tests {
         let mut r = report(TurnStatus::Answered, "done");
         r.skipped = vec![Skipped::request("linear", "Sign in\nplease"), Skipped::request("db", "Password").by_worker("Migrate")];
         let line = JsonResult::of(&r, 5).line();
-        assert!(line.ends_with(r#""files":[],"skipped":[{"tool":"linear","summary":"Sign in please","reason":"needs an answer from you"},{"tool":"db","summary":"Password","reason":"needs an answer from you","worker":"Migrate"}]}"#), "{line}");
+        assert!(line.ends_with(r#""files":[],"skipped":[{"tool":"linear","summary":"Sign in please","call":"Sign in please","reason":"needs an answer from you"},{"tool":"db","summary":"Password","call":"Password","reason":"needs an answer from you","worker":"Migrate"}]}"#), "{line}");
     }
 
     #[test]

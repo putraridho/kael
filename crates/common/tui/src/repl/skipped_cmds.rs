@@ -3,6 +3,7 @@
 
 use kael_approval::domain::auto_skip::Skipped;
 use kael_approval::domain::mode::Mode;
+use kael_approval::domain::visible_text::visible;
 use kael_turn::application::turn_report::TurnReport;
 
 use crate::render::look::{keys, menu_top, Look};
@@ -51,13 +52,13 @@ fn call_rows(skipped: &Skipped, width: usize, lk: &Look) -> Vec<String> {
 
 /// Who wanted it: `Bash`, or `Bash · worker Release notes`.
 fn wanted_by(skipped: &Skipped) -> String {
-    let tool = crate::render::text::one_line(&skipped.tool);
-    skipped.worker.as_ref().map_or_else(|| tool.clone(), |w| format!("{tool} \u{b7} worker {}", crate::render::text::one_line(w)))
+    let tool = visible(&crate::render::text::one_line(&skipped.tool));
+    skipped.worker.as_ref().map_or_else(|| tool.clone(), |w| format!("{tool} \u{b7} worker {}", visible(&crate::render::text::one_line(w))))
 }
 
 /// Why it was left out, and for what cannot run from here, that it cannot.
 fn why(skipped: &Skipped) -> String {
-    let what = crate::render::text::one_line(&skipped.what);
+    let what = visible(&crate::render::text::one_line(&skipped.what));
     let not_here = match (&skipped.worker, skipped.can_run()) {
         (_, true) => "",
         (Some(_), _) => " (a worker's call cannot be run from here)",
@@ -66,10 +67,16 @@ fn why(skipped: &Skipped) -> String {
     format!("it {what}{not_here}")
 }
 
+/// What the list is, and how many it had no room for.
+fn about(dropped: usize) -> String {
+    let more = if dropped == 0 { String::new() } else { format!(" The {dropped} oldest are not kept.") };
+    format!("What auto mode left out in this conversation.{more}")
+}
+
 /// The printed list: every call whole, with its number, newest last.
-fn skipped_sheet(rows: &[(usize, Skipped)], width: usize, lk: &Look) -> String {
+fn skipped_sheet(rows: &[(usize, Skipped)], dropped: usize, width: usize, lk: &Look) -> String {
     let w = sheet_width(width);
-    let mut out = vec![menu_top("skipped", "", w, lk), lk.secondary("What auto mode left out in this conversation.")];
+    let mut out = vec![menu_top("skipped", "", w, lk), lk.secondary(&about(dropped))];
     for (number, skipped) in rows {
         out.push(String::new());
         out.push(format!("{} {}", lk.ink(&format!("{number:>2}")), lk.secondary(&wanted_by(skipped))));
@@ -86,7 +93,7 @@ fn skipped_sheet(rows: &[(usize, Skipped)], width: usize, lk: &Look) -> String {
 }
 
 /// The list to choose from on the full screen: ⏎ runs `/skipped <number>`.
-fn skipped_picker(rows: &[(usize, Skipped)], width: usize, lk: &Look) -> Picker {
+fn skipped_picker(rows: &[(usize, Skipped)], dropped: usize, width: usize, lk: &Look) -> Picker {
     let w = sheet_width(width.saturating_sub(2));
     let choices = rows
         .iter()
@@ -104,7 +111,7 @@ fn skipped_picker(rows: &[(usize, Skipped)], width: usize, lk: &Look) -> Picker 
         .collect();
     Picker {
         title: "skipped".into(),
-        about: Some("What auto mode left out in this conversation.".into()),
+        about: Some(about(dropped)),
         choices,
         enter: "run it once".into(),
         esc: "close".into(),
@@ -121,12 +128,13 @@ impl Repl {
     pub(super) async fn skipped(&mut self, cmd: SkippedCmd, io: &mut Io<'_>) -> Flow {
         match cmd {
             SkippedCmd::List => {
+                self.take_in_workers();
                 let rows = self.engine.skips().rows();
                 if rows.is_empty() {
-                    self.say_dim("Nothing was skipped in this conversation. In auto mode, what is too risky to run with nobody there is listed here.");
+                    self.say_dim("Nothing was skipped in this conversation since you opened it. In auto mode, what is too risky to run with nobody there is listed here.");
                 } else {
                     let (width, lk) = (self.console.width(), Look::new(self.out_style()));
-                    self.pick_out(skipped_picker(&rows, width, &lk), &skipped_sheet(&rows, width, &lk));
+                    self.pick_out(skipped_picker(&rows, self.engine.skips().dropped(), width, &lk), &skipped_sheet(&rows, self.engine.skips().dropped(), width, &lk));
                 }
             }
             SkippedCmd::Clear => {
@@ -154,12 +162,19 @@ impl Repl {
             self.say_dim("Plan mode changes nothing. Leave it first (Shift-Tab or /mode), then run this again.");
             return Flow::Continue;
         }
-        if self.hands_over(&label) {
+        let rows = call_rows(&skipped, sheet_width(self.console.width()), &Look::new(self.out_style()));
+        let is_long = rows.len() > PICKER_ROWS;
+        if self.console.is_beside() {
+            if is_long && !self.engine.skips().show_whole(number) {
+                self.console.out(&rows.join("\n"));
+                self.say_dim(&format!("That is all of it. Enter {label} once more to run it after this answer."));
+            } else {
+                self.hands_over(&label);
+            }
             return Flow::Continue;
         }
-        let rows = call_rows(&skipped, sheet_width(self.console.width()), &Look::new(self.out_style()));
         self.console.out(&rows.join("\n"));
-        if rows.len() > PICKER_ROWS && io.confirm.as_mut().is_some_and(|c| !c.confirm("Run this once? [y/N] ")) {
+        if is_long && !self.engine.skips().was_shown_whole(number) && io.confirm.as_mut().is_some_and(|c| !c.confirm("Run this once? [y/N] ")) {
             self.say_dim("Left as it is.");
             return Flow::Continue;
         }
@@ -180,6 +195,15 @@ impl Repl {
     pub fn add_skipped(&self, skipped: Vec<Skipped>) {
         self.tell(&skipped);
         for one in skipped {
+            self.engine.skips().add(one);
+        }
+    }
+
+    /// The workers' calls that nobody read yet go on the list, also while a turn runs.
+    fn take_in_workers(&self) {
+        let place = kael_shared::infrastructure::jsonl_log::state_dir().zip(self.engine.conversation_key());
+        let Some((state, conversation)) = place else { return };
+        for one in kael_orchestration::infrastructure::grill_desk_file::take_skipped(&state, &conversation) {
             self.engine.skips().add(one);
         }
     }
@@ -240,18 +264,19 @@ mod tests {
     fn the_list_shows_a_call_whole_and_offers_only_what_can_run() {
         let long = format!("git push --force origin {}\nrm\u{1b}[2K x", "a".repeat(100));
         let rows = [(1, call(&long)), (4, Skipped::request("linear", "Sign in")), (5, call("npm publish").by_worker("Release"))];
-        let text = skipped_sheet(&rows, 80, &plain());
+        let text = skipped_sheet(&rows, 0, 80, &plain());
         assert!(!text.contains('\u{1b}') && text.contains("rm\u{241b}[2K x"), "{text}");
         let joined: String = text.lines().map(|l| l.trim_start_matches([' ', '\u{2502}', '\u{2506}'])).collect();
         assert!(joined.contains(&"a".repeat(100)), "wrapped, not cut: {text}");
         assert!(text.contains(" 4 linear") && text.contains(" 5 Bash \u{b7} worker Release") && text.contains("it force-pushes"), "{text}");
         assert!(text.contains("/skipped <number>"), "{text}");
-        assert!(!skipped_sheet(&rows[1..], 80, &plain()).contains("<number>"), "nothing here can run");
+        assert!(!skipped_sheet(&rows[1..], 0, 80, &plain()).contains("<number>"), "nothing here can run");
 
-        let picker = skipped_picker(&rows, 80, &plain());
+        let picker = skipped_picker(&rows, 0, 80, &plain());
         let runs: Vec<bool> = picker.choices.iter().map(|c| c.action(crate::render::picker::PickKey::Enter).is_some()).collect();
         assert_eq!(runs, [true, false, false]);
-        let huge = skipped_picker(&[(1, call(&"x\n".repeat(50)))], 80, &plain());
+        let huge = skipped_picker(&[(1, call(&"x\n".repeat(50)))], 3, 80, &plain());
+        assert_eq!(huge.about.as_deref(), Some("What auto mode left out in this conversation. The 3 oldest are not kept."));
         assert!(huge.choices[0].detail.len() == PICKER_ROWS + 2 && huge.choices[0].detail[PICKER_ROWS].contains("asks first"), "{:?}", huge.choices[0].detail);
     }
 }

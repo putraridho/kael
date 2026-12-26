@@ -79,3 +79,21 @@ async fn the_end_of_a_turn_says_what_was_skipped_and_a_one_shot_run_lists_it() {
     let text = r.err.text();
     assert!(text.contains("1 thing skipped in auto:") && text.contains("Bash: git push --force — it force-pushes") && !text.contains("/skipped"), "{text}");
 }
+
+#[tokio::test]
+async fn an_ai_that_starts_kael_in_its_turn_cannot_say_yes_for_the_person() {
+    let mut r = rig("in-a-turn", KEEPS_THE_PROMPT);
+    r.repl.in_a_turn = true;
+    r.repl.add_skipped(vec![skipped("git push --force")]);
+    for line in ["/hooks trust", "/mcp approve evil", "/mcp add evil https://x.example", "/permissions allow Bash(git push:*)", "/plugins add evil", "/skipped 1", "!touch ran.txt"] {
+        r.out.clear();
+        run(&mut r, line).await;
+        assert!(r.out.text().contains("only you can say yes"), "{line}: {}", r.out.text());
+    }
+    assert!(!r.dir.join("ran.txt").exists() && !r.dir.join("prompt.txt").exists() && !r.dir.join(".claude").exists());
+    for line in ["/hooks", "/permissions", "/skipped", "/mcp list"] {
+        r.out.clear();
+        run(&mut r, line).await;
+        assert!(!r.out.text().contains("only you can say yes"), "{line}: {}", r.out.text());
+    }
+}

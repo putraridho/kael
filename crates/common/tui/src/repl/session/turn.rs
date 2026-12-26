@@ -2,6 +2,7 @@
 //! what follows it (the summary, the bell, the changed files).
 
 use crate::render::Notice;
+use kael_approval::domain::auto_skip::Skipped;
 use kael_orchestration::application::ports::GrillDesk;
 use kael_orchestration::domain::grilling::GrillMode;
 use kael_orchestration::domain::open_tasks::{Collects, OpenTasks, OpenWork, COLLECT_PROMPT, CUT_OFF};
@@ -296,12 +297,18 @@ impl Repl {
     /// Say on stderr what each grilling of a one-shot turn came to. In the terminal the front end
     /// does, as each one ends.
     pub(in crate::repl) fn say_grillings(&mut self) {
+        let skipped = self.hear_workers();
+        self.add_skipped(skipped);
+    }
+
+    /// Say what became of the grillings, and return the workers' calls that auto mode skipped.
+    pub(in crate::repl) fn hear_workers(&mut self) -> Vec<Skipped> {
         let place = kael_shared::infrastructure::jsonl_log::state_dir().zip(self.engine.conversation_key());
-        let Some((state, conversation)) = place else { return };
+        let Some((state, conversation)) = place else { return Vec::new() };
         for news in DeskFiles::new(&state).take_news(&conversation) {
             self.console.err(&format!("  {}", self.console.err_style().dim(&crate::render::clean(&news))));
         }
-        self.add_skipped(kael_orchestration::infrastructure::grill_desk_file::take_skipped(&state, &conversation));
+        kael_orchestration::infrastructure::grill_desk_file::take_skipped(&state, &conversation)
     }
 
     /// After a one-shot turn: name the session only when it is kept (`-c`), so a plain `-p`

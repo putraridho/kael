@@ -19,6 +19,7 @@ pub use kael_shared::ProviderId;
 pub use kael_turn::application::cancel::Cancel;
 pub use kael_turn::application::engine::Engine;
 pub use kael_turn::application::engine::Naming;
+pub use kael_turn::application::engine::Settings;
 pub use kael_turn::application::ports::{Answer, ElicitationReply, SteerFilter, Ui};
 pub use kael_turn::application::rewind::{RewindPreview, RewindRefused, RewindReport};
 pub use kael_turn::application::turn_report::TurnReport;

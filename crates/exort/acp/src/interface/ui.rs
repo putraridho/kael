@@ -414,6 +414,15 @@ impl Ui for AcpUi {
         self.set_status(id, status);
     }
 
+    /// The editor's question stays open, as ACP has no way to take one back, and its answer counts no
+    /// more.
+    fn permission_settled_by_mode(&mut self, req: &PermissionRequest) {
+        if let Some(Asked { tool_call: id, .. }) = self.asked.remove(&req.id) {
+            let status = if self.open.iter().any(|t| t.id == id) { ToolStatus::InProgress } else { ToolStatus::Completed };
+            self.set_status(id, status);
+        }
+    }
+
     fn permission_withdrawn(&mut self, req: &PermissionRequest) {
         if let Some(Asked { tool_call: id, .. }) = self.asked.remove(&req.id) {
             if !self.open.iter().any(|t| t.id == id) {

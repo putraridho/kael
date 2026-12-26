@@ -214,7 +214,7 @@ impl EngineApprover<'_> {
     }
 
     /// Settle a call with nobody to ask: it is allowed unless [`auto_guard`] refuses it.
-    /// The person's own rules are their yes to what cannot be undone, never to showing a secret or
+    /// `CODE_ALLOWED_TOOLS` is the person's yes to what cannot be undone, never to showing a secret or
     /// to changing what runs later. A command that a sandbox stopped is not run again without it by
     /// itself.
     fn decide_alone(&self, req: &PermissionRequest) -> Decision {
@@ -234,15 +234,9 @@ impl EngineApprover<'_> {
             }
             return Decision::Allow;
         };
-        if refusal.why == Why::CannotUndo {
-            if self.rules.remembered(&req.tool, &req.input, blocked, places).is_some() {
-                self.hint(permission_request::remembered_allowed(&req.summary));
-                return Decision::Allow;
-            }
-            if permission_rule::allowed_by(self.allowed_tools, &req.tool, command) {
-                self.hint(permission_request::allowed_by_setting(&req.summary));
-                return Decision::Allow;
-            }
+        if refusal.why == Why::CannotUndo && permission_rule::allowed_by(self.allowed_tools, &req.tool, command) {
+            self.hint(permission_request::allowed_by_setting(&req.summary));
+            return Decision::Allow;
         }
         let refusal = if self.skips.ran_already(req) {
             Refusal { what: format!("ran once already since you allowed it, and the model stopped after that: look first what it did. It {}", refusal.what), ..refusal }
@@ -335,7 +329,8 @@ impl EngineApprover<'_> {
             self.hint(permission_request::remembered_allowed(&req.summary));
             return Decision::Allow;
         }
-        if !protected && self.mode.get() != Mode::Plan && permission_rule::allowed_by(self.allowed_tools, &req.tool, req.input.str_field("command")) {
+        let runs_elsewhere = !self.asks_about_reads && req.blocked_path.is_some() && req.input.str_field("folder").is_some();
+        if !protected && !runs_elsewhere && self.mode.get() != Mode::Plan && permission_rule::allowed_by(self.allowed_tools, &req.tool, req.input.str_field("command")) {
             lock_ui(self.ui).event(&Event::Hint(permission_request::allowed_by_setting(&req.summary)));
             return Decision::Allow;
         }
@@ -348,7 +343,7 @@ impl EngineApprover<'_> {
             lock_ui(self.ui).event(&Event::Hint(permission_request::auto_allowed(&req.summary)));
             return Decision::Allow;
         }
-        if self.mode.get() == Mode::Edit && !protected && req.tool == "Bash" && runs_in_the_project(req) && req.input.str_field("command").is_some_and(|c| project_rename::is_project_rename(c, places)) {
+        if self.mode.get() == Mode::Edit && !protected && req.tool == "Bash" && (self.asks_about_reads || runs_in_the_project(req)) && req.input.str_field("command").is_some_and(|c| project_rename::is_project_rename(c, places)) {
             lock_ui(self.ui).event(&Event::Hint(permission_request::rename_allowed(&req.summary)));
             return Decision::Allow;
         }
