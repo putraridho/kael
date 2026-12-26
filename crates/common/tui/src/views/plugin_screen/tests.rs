@@ -1126,8 +1126,19 @@ fn a_yes_that_comes_too_soon_counts_when_it_is_tapped_again() {
 
 #[test]
 fn the_page_that_deletes_names_what_stops_working() {
-    let goes = |from: &[Provider], by: &[&str]| deleting::what_goes(false, from, &by.iter().map(|name| name.to_string()).collect::<Vec<_>>());
+    let goes = |from: &[Provider], by: &[&str]| deleting::what_goes(false, from, true, &by.iter().map(|name| name.to_string()).collect::<Vec<_>>());
     assert!(goes(&[Provider::Claude], &["one"]).contains(" one needs it there, and stops working."));
     assert!(goes(&[Provider::Claude], &["one", "two"]).contains(" one and two need it there, and stop working."));
-    assert!(!goes(&[Provider::Codex], &["one"]).contains("one needs"));
+    let codexs = goes(&[Provider::Codex], &["one"]);
+    assert!(!codexs.contains("one needs") && codexs.contains("Codex keeps its own yes to its hooks"), "{codexs}");
+    assert!(!goes(&[Provider::Claude], &[]).contains("hooks") && !deleting::what_goes(false, &[Provider::Codex], false, &[]).contains("hooks"));
+}
+
+#[test]
+fn a_word_that_kael_does_not_know_runs_no_commands() {
+    let shop = shop();
+    shop.write("market/timer/.claude-plugin/plugin.json", r#"{"name":"timer","mystery":{"a":1}}"#);
+    let (screen, _) = page_to_add(&shop, "timer", &ADDS_TO, &[]);
+    let page = shown(&screen, 90, 60);
+    assert!(page.contains("mystery") && page.contains("It starts nothing by itself that Kael knows of") && !page.contains("run the commands"), "{page}");
 }

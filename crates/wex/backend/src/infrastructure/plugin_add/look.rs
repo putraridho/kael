@@ -103,7 +103,11 @@ pub fn look_in(text: &str, home: Option<&Path>, dir: &Path, have: &[Listed], sto
             let name = repo.url.trim_end_matches('/').trim_end_matches(".git").rsplit(['/', ':']).next().unwrap_or_default().to_string();
             bare(Source::Repo { repo, folder: None }, Path::new(&name), have, stop)
         }
-        Named::Repo(repo, Some(folder)) => bare(Source::Repo { repo, folder: Some(folder.clone()) }, Path::new(&folder), have, stop),
+        Named::Repo(repo, Some(folder)) => {
+            let hint = repo.github_name().map(|name| format!(". If the branch has a slash in its name, name it as {name}@{}/…", repo.at.as_deref().unwrap_or_default())).unwrap_or_default();
+            let found = bare(Source::Repo { repo, folder: Some(folder.clone()) }, Path::new(&folder), have, stop);
+            found.map_err(|why| if why.contains("remote ref") { why + &hint } else { why })
+        }
     }
 }
 
@@ -224,7 +228,7 @@ fn why_not(offer: &Offer, id: &str, provider: Provider, plugin: &Unpacked, folde
     let copies = |provider: Provider| have.iter().filter(|listed| listed.place == Place::Everywhere).filter_map(move |listed| listed.by(provider)).filter(|held| !held.through_claude);
     if let Some(held) = copies(provider).find(|held| held.id == id) {
         let this = if offer.marketplace == kaels::NAME { "one of this name that you added in Kael" } else { "this one already" };
-        return Some(format!("it has {this}{}", if held.state == State::Off { ", turned off" } else { "" }));
+        return Some(format!("it has {this}{}. To get the newest, delete it there and add it again", if held.state == State::Off { ", turned off" } else { "" }));
     }
     if copies(provider).any(|held| held.id.split('@').next() == Some(&offer.name)) {
         return Some(format!("it has another plugin called {}", offer.name));

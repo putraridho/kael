@@ -116,7 +116,7 @@ pub fn offer_text(plugin: &ToAdd, providers: &[Provider], width: usize, lk: &Loo
 pub fn delete_text(shelf: &Shelf, plugin: &Listed, from: &[Provider], width: usize, lk: &Look) -> String {
     let its = plugin.held.iter().filter(|held| from.contains(&held.provider)).map(|held| held.provider.name()).collect::<Vec<_>>().join(", ");
     let head = [menu_top(&format!("delete {}", draw::title(shelf, plugin)), &its, width, lk)];
-    head.into_iter().chain(wrapped(&deleting::what_goes(plugin.pack.is_some(), from, &needed_by(plugin, &shelf.plugins)), width, |l| lk.ink(l))).collect::<Vec<_>>().join("\n")
+    head.into_iter().chain(wrapped(&deleting::what_goes(plugin.pack.is_some(), from, deleting::has_hooks_in_codex(plugin), &needed_by(plugin, &shelf.plugins)), width, |l| lk.ink(l))).collect::<Vec<_>>().join("\n")
 }
 
 /// How a plugin stands on the whole, in a word or two: what needs the person goes first.

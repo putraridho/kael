@@ -11,7 +11,7 @@ use super::{kaels, own_command, Origin, Stop, ToAdd, ADDS_TO, PATIENCE, STOPPED}
 use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::plugin_hold::trust_in_codex;
 use crate::infrastructure::mcp_project_servers::settings;
-use crate::infrastructure::plugin_list::market::with_what_it_says_now;
+use crate::infrastructure::plugin_list::market::{comes_with_now, with_what_it_says_now};
 use crate::infrastructure::plugin_list::{expect, forget, is_copy, keep_only, read_in, Files, For, Held, Listed, Sources, State, Why};
 
 const NO_FOLDER: &str = "there is no folder to keep your yes in";
@@ -27,7 +27,7 @@ pub fn add(from: &Sources, plugin: &ToAdd, providers: &[Provider], stop: &Stop) 
         () => Ok(()),
     };
     let done: Done = providers.iter().map(|provider| (*provider, put.clone().and_then(|()| add_to(from, plugin, *provider, stop)))).collect();
-    if plugin.is_bare {
+    if plugin.is_bare && put.is_ok() {
         tidy(from, &plugin.offer.name);
     }
     done
@@ -76,8 +76,11 @@ fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &Stop) -> Re
     let says_now = from.plugins_of_claude().filter(|_| provider == Provider::Claude).and_then(|plugins| with_what_it_says_now(&plugins, &id, &files.folder));
     let says_more = says_now.as_ref().is_some_and(|now| !now.says_as(&read_by.files));
     let seen = says_now.unwrap_or_else(|| files.clone());
-    let brings_others = provider == Provider::Claude && (!read_by.needs.is_empty() || !seen.says_as(&read_by.files));
-    let others = now.all.iter().filter(|held| brings_others && held.id != id && !before.all.iter().any(|had| had.id == held.id)).map(|held| held.id.clone()).collect::<Vec<_>>();
+    let came: Vec<&Held> = now.all.iter().filter(|held| provider == Provider::Claude && held.id != id && held.given.is_none() && !before.all.iter().any(|had| had.id == held.id)).collect();
+    let needed = if came.is_empty() { Vec::new() } else { now.all_needed(from, &id) };
+    let (others, by_chance): (Vec<&Held>, Vec<&Held>) = came.into_iter().partition(|held| needed.contains(&held.id));
+    let others: Vec<String> = others.into_iter().map(|held| held.id.clone()).collect();
+    let by_chance: Vec<String> = by_chance.into_iter().filter(|_| !needed.is_empty()).map(|held| held.id.clone()).collect();
     let out = |why: Differs| Err(take_out_again(from, user, provider, &id, why));
     let end = Instant::now() + PATIENCE;
     files.look_at_all(end);
@@ -103,7 +106,7 @@ fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &Stop) -> Re
     if held.waits.as_ref().is_some_and(|waits| waits.why == Why::Hooks) {
         trust_in_codex(held).map_err(|why| format!("it is added, but your yes to its hooks didn't reach it: {why}"))?;
     }
-    Ok(())
+    if by_chance.is_empty() { Ok(()) } else { Err(format!("it is added, but Claude Code got {} in the same moment. If you didn't add that yourself, look at it in /plugins", by_chance.join(", "))) }
 }
 
 /// How what a provider installed differs from what the person read.
@@ -177,6 +180,25 @@ impl Has {
             }
         }
         Self { all, everywhere, unread }
+    }
+
+    /// The plugins that Claude Code installs with `id`: those that it names, and those that these name.
+    /// One without a marketplace is of the same one.
+    fn all_needed(&self, from: &Sources, id: &str) -> Vec<String> {
+        let Some(plugins) = from.plugins_of_claude() else { return Vec::new() };
+        let (mut found, mut left) = (Vec::new(), vec![id.to_string()]);
+        while let Some(id) = left.pop() {
+            let folder = self.all.iter().find(|held| held.id == id).and_then(|held| held.files.as_ref()).map(|files| files.folder.as_path());
+            let market = id.rsplit_once('@').map_or("", |(_, market)| market);
+            for needed in folder.map(|folder| comes_with_now(&plugins, &id, folder)).unwrap_or_default() {
+                let needed = if needed.contains('@') { needed } else { format!("{needed}@{market}") };
+                if !found.contains(&needed) {
+                    left.push(needed.clone());
+                    found.push(needed);
+                }
+            }
+        }
+        found
     }
 
     /// Its copy of the plugin `id` for all projects.

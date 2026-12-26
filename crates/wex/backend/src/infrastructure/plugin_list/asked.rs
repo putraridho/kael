@@ -175,14 +175,15 @@ impl Sources {
         self.claude_plugins.clone().or_else(|| Some(self.claude.as_ref()?.join("plugins")))
     }
 
-    /// Whether `folder` is a copy of a plugin that `provider` made when it installed that.
+    /// Whether `folder` is a copy of a plugin that `provider` made when it installed that. All of the
+    /// person's home folder can be a repository, so it doesn't matter whether that has it.
     pub(super) fn is_installed_by(&self, provider: Provider, folder: &Path) -> bool {
         let cache = match provider {
             Provider::Claude => self.plugins_of_claude().map(|plugins| plugins.join("cache")),
             Provider::Codex => self.codex.as_ref().map(|home| home.join("plugins/cache")),
             _ => None,
         };
-        cache.is_some_and(|cache| is_in(folder, &cache)) && !self.is_in_the_project(folder)
+        cache.is_some_and(|cache| is_in(folder, &cache))
     }
 
     /// Whether `folder` is one that an AI or Kael made for a plugin, or for a marketplace, and not one

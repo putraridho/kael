@@ -317,7 +317,7 @@ fn runs_python_in_place() {
     write(&kept, "code");
     write(&kept.with_file_name("y.cpython-314.pyc"), "code");
     let held = home.held("demo", Provider::Claude);
-    assert_eq!(held.state, State::NeedsYes("there is a new file in it since your yes, so it is off again: lib/__pycache__/x.cpython-314.pyc and 1 more".into()));
+    assert_eq!(held.state, State::NeedsYes("there is a new file in it since your yes, so it is off again: lib/__pycache__/x.cpython-314.pyc and 1 more. Python makes such files. To keep it on, set PYTHONDONTWRITEBYTECODE=1 for its hook, and say yes again".into()));
     assert!(kept.is_file());
     crate::infrastructure::plugin_list::keep(&home.at("kael"), &held.waits.unwrap().yes.unwrap()).unwrap();
     assert_eq!(home.held("demo", Provider::Claude).state, State::On);
@@ -347,7 +347,10 @@ fn a_marketplace_brings_more() {
     assert!(Holds::from(&home.sources(), &[]).grok.is_empty() && home.held("demo", Provider::Claude).state == State::On, "both ran it");
     assert!(!groks.join("core/__pycache__/config.cpython-314.pyc").exists() && groks.join("core/__pycache__/config.cpython-313.pyc").exists(), "Grok gets what was read and no more");
     write(&groks.join("core/config.py"), "x = 2\n");
+    let shipped = groks.join("core/__pycache__/config.cpython-315.pyc");
+    write(&shipped, "newer");
     assert_eq!(Holds::from(&home.sources(), &[]).grok, ["demo"]);
+    assert!(shipped.is_file(), "a newer version of the plugin keeps what it has: without that it would be another one all the same");
 }
 
 #[cfg(unix)]
@@ -709,4 +712,110 @@ fn keeps_what_was_saved() {
     write(&home.at("claude"), &newest);
     assert_eq!(home.delete("demo", &[Provider::Claude]), [Ok(())]);
     assert_eq!(gone().last().unwrap(), "plugin uninstall demo@shop --scope user --json", "the page says that its data goes");
+}
+
+/// What the real codex 0.180.0 writes for a command file with Windows line endings: its text with plain ones.
+#[test]
+fn a_command_with_windows_line_endings_is_the_one_that_was_read() {
+    let root = Dir::new();
+    let [read, codexs] = ["read", "codexs"].map(|name| root.path().join(name));
+    for at in [&read, &codexs] {
+        write(&at.join("commands/c.md"), "---\r\ndescription: d\r\n---\r\nGo.\r\nOn.\r\n");
+    }
+    write(&codexs.join(".codex-plugin/migrated-command-skills/source-command-c/SKILL.md"), "---\nname: \"source-command-c\"\ndescription: \"d\"\n---\n\n# source-command-c\n\nUse this skill when the user asks to run the migrated source command `c`.\n\n## Command Template\n\nGo.\nOn.\n");
+    assert!(is_copy(&read, &codexs, Provider::Codex, Instant::now() + PATIENCE));
+}
+
+/// numba keeps `.nbi` and `.nbc` files next to Python's.
+#[cfg(unix)]
+#[test]
+fn a_folder_with_other_things_in_pycache_can_be_added() {
+    in_a_home("differs::adds_one_with_a_numba_cache");
+}
+
+#[test]
+#[ignore = "run by a_folder_with_other_things_in_pycache_can_be_added"]
+fn adds_one_with_a_numba_cache() {
+    let home = Home::here();
+    write(&home.at("mine/lib/__pycache__/x.f-1.py314.nbi"), "index");
+    write(&home.at("mine/.claude-plugin/plugin.json"), r#"{"name":"mine"}"#);
+    assert_eq!(home.add(&home.read("~/mine", "mine"), &[Provider::Claude]), [Ok(())]);
+}
+
+#[cfg(unix)]
+#[test]
+fn notes_are_no_change_where_the_home_folder_is_a_repository() {
+    in_a_home("differs::has_a_home_in_git");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "run by notes_are_no_change_where_the_home_folder_is_a_repository"]
+fn has_a_home_in_git() {
+    let home = Home::here();
+    home.shop_is_a_repository();
+    assert_eq!(home.add(&home.read("o/shop", "demo"), &[Provider::Claude]), [Ok(())]);
+    let folder = home.held("demo", Provider::Claude).files.unwrap().folder;
+    write(&folder.join(".in_use/4242"), r#"{"pid":4242,"procStart":"846956"}"#);
+    assert_eq!(home.held("demo", Provider::Claude).state, State::On, "a session of Claude Code is open");
+    std::fs::rename(home.at("project/.git"), home.at(".git")).unwrap();
+    assert_eq!(home.held("demo", Provider::Claude).state, State::On, "also where all of the home folder is a repository");
+}
+
+#[cfg(unix)]
+#[test]
+fn what_a_killed_python_left_is_no_change() {
+    in_a_home("differs::has_a_killed_python");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "run by what_a_killed_python_left_is_no_change"]
+fn has_a_killed_python() {
+    let home = Home::here();
+    assert_eq!(home.add(&home.read("~/shop", "demo"), &[Provider::Codex]), [Ok(())]);
+    let folder = home.held("demo", Provider::Codex).files.unwrap().folder;
+    write(&folder.join("lib/__pycache__/x.cpython-314.pyc.140234567"), "half");
+    assert_eq!(home.held("demo", Provider::Codex).state, State::On);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pyc_that_changed_since_it_was_read_is_another_plugin() {
+    in_a_home("differs::reads_a_pyc");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "run by a_pyc_that_changed_since_it_was_read_is_another_plugin"]
+fn reads_a_pyc() {
+    let home = Home::here();
+    let kept = home.at("shop/plugins/demo/lib/__pycache__/x.cpython-314.pyc");
+    write(&kept, "read");
+    let demo = home.read("~/shop", "demo");
+    write(&kept, "not read");
+    assert!(home.add(&demo, &[Provider::Claude])[0].as_ref().unwrap_err().contains("changed since you read them"));
+    write(&kept, "read");
+    assert_eq!(home.add(&demo, &[Provider::Claude]), [Ok(())]);
+    write(&home.at("shop/plugins/demo/lib/json.pyc"), "code");
+    assert_eq!(home.held("demo", Provider::Claude).state, State::NeedsYes("something in it changed since your yes, so it is off again".into()), "that is no file of Python's own");
+}
+
+#[cfg(unix)]
+#[test]
+fn what_somebody_added_in_the_same_moment_stays() {
+    in_a_home("differs::adds_while_another_is_added");
+}
+
+#[test]
+#[ignore = "run by what_somebody_added_in_the_same_moment_stays"]
+fn adds_while_another_is_added() {
+    let home = Home::here();
+    let shop_has = |manifest: &str| write(&home.at("shop/plugins/demo/.claude-plugin/plugin.json"), manifest);
+    assert_eq!(home.add(&home.read("~/shop", "bare"), &[Provider::Claude]), [Ok(())]);
+    shop_has(r#"{"name":"demo","version":"1.0.0","dependencies":["bare"]}"#);
+    home.fake("claude", r#"[ "$2" = install ] && { mkdir -p "$root/cache/shop/late/1/skills/a"; echo A > "$root/cache/shop/late/1/skills/a/SKILL.md"; echo yes > "$root/cache/shop/late/is-there"; }"#);
+    let said = home.add(&home.read("~/shop", "demo"), &[Provider::Claude])[0].clone().unwrap_err();
+    assert_eq!(said, "it is added, but Claude Code got late@shop in the same moment. If you didn't add that yourself, look at it in /plugins");
+    assert_eq!((home.names(), home.held("demo", Provider::Claude).state), (["bare", "demo", "late"].map(String::from).to_vec(), State::On), "only what it needs would go");
 }

@@ -23,6 +23,8 @@ use super::API_KEY_ENV;
 pub const HOME_ENV: &str = "GROK_HOME";
 /// The mirror's folder name, under Kael's state folder.
 const MIRROR_DIR: &str = "grok-key-home";
+/// The end of the name of a folder that was put aside.
+const ASIDE: &str = ".aside";
 /// How long ago a file was written that nobody is at any more.
 const A_MOMENT: Duration = Duration::from_secs(60);
 
@@ -86,17 +88,29 @@ pub(super) fn sync_mirror_without(real: &Path, mirror: &Path, own: &[String]) ->
     Ok(())
 }
 
+/// Take what Grok made in a `mirror` that no turn starts in now to `real`, but for what `is_own`.
+pub(super) fn settle_all(mirror: &Path, real: &Path, is_own: &dyn Fn(&str) -> bool) {
+    for entry in std::fs::read_dir(mirror).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let is_link = entry.file_type().is_ok_and(|kind| kind.is_symlink());
+        if !is_link && !is_own(&name) && !is_login_file(&name) && !name.ends_with(ASIDE) {
+            settle(&entry.path(), &real.join(&name));
+        }
+    }
+}
+
 /// Take what Grok made at `path` of the mirror to `real`, where it would be without the mirror. Of
 /// two files the later one counts; a folder that the person has too is put aside. What was made a
-/// moment ago stays, since a turn can be at it.
+/// moment ago stays, since a turn can be at it. A link takes the place of what goes, for one that
+/// is at it still.
 fn settle(path: &Path, real: &Path) {
     let changed = |path: &Path| path.metadata().ok()?.modified().ok();
     let Some(at) = changed(path) else { return };
     let is_settled = at.elapsed().is_ok_and(|age| age > A_MOMENT);
     match (path.is_dir(), changed(real)) {
-        (true, None) if is_settled => drop(std::fs::rename(path, real)),
+        (_, None) if is_settled && real.symlink_metadata().is_err() && std::fs::rename(path, real).is_ok() => drop(symlink(real, path)),
         (true, Some(_)) if std::fs::remove_dir(path).is_err() => {
-            let aside = path.with_file_name(format!("{}.aside", path.file_name().unwrap_or_default().to_string_lossy()));
+            let aside = path.with_file_name(format!("{}{ASIDE}", path.file_name().unwrap_or_default().to_string_lossy()));
             if is_settled && aside.symlink_metadata().is_err() {
                 let _ = std::fs::rename(path, aside);
             }

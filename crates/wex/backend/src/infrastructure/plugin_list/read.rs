@@ -23,6 +23,9 @@ const GONE: &str = "its files are missing: install it again";
 const NOT_HERE: &str = "this project turns it on, but you haven't installed it";
 /// How much longer all the files of the plugins that take a yes are read.
 const PATIENCE_FOR_ALL: Duration = Duration::from_secs(3);
+/// How often what Python made is taken out before Kael gives up: a hook can be running in another
+/// session.
+const TRIES: usize = 4;
 /// The most plugins of one folder that are looked at.
 const MOST: usize = 200;
 /// How long the files of plugins are read: the screen waits for them, and a repository can bring
@@ -66,11 +69,11 @@ impl From<State> for Stands {
 fn reason(why: Why, can_say_yes: bool, new: &[PathBuf]) -> String {
     if let [first, others @ ..] = new {
         let more = if others.is_empty() { String::new() } else { format!(" and {} more", others.len()) };
-        return format!("there is a new file in it since your yes, so it is off again: {}{more}", first.display());
+        return format!("there is a new file in it since your yes, so it is off again: {}{more}. Python makes such files. To keep it on, set PYTHONDONTWRITEBYTECODE=1 for its hook, and say yes again", first.display());
     }
     match why {
         Why::Project => "this project turns it on, so it stays off until you say yes",
-        Why::Changed => "something in it changed since your yes, so it is off again",
+        Why::Changed | Why::Python => "something in it changed since your yes, so it is off again",
         Why::Unclear => "Kael can't read all of it, so it stays off",
         Why::Hooks if can_say_yes => "Codex runs its hooks once you say yes",
         Why::Hooks => "Codex runs its hooks once you say yes there: open codex, then /hooks. Kael can't read all of the plugin",
@@ -97,11 +100,13 @@ impl Sources {
         let can_be_read = files.parts.unread.is_empty();
         let is_off = of_project == Some(Of::TurnedOff);
         let mut answer = self.yeses.answer(given_for, provider, id, Some(files), is_off);
-        if let Answer::Changed(new) = &answer {
-            if !new.is_empty() && self.is_an_ais_copy(&files.folder) {
-                files.without_pythons(new, end);
-                answer = self.yeses.answer(given_for, provider, id, Some(files), is_off);
+        for _ in 0..TRIES {
+            let Answer::Changed(new) = &answer else { break };
+            if new.is_empty() || !self.is_an_ais_copy(&files.folder) {
+                break;
             }
+            files.without_pythons(new, end);
+            answer = self.yeses.answer(given_for, provider, id, Some(files), is_off);
         }
         let is_off_unasked = !matches!(answer, Answer::Changed(_)) && matches!(of_project, Some(Of::TurnedOff | Of::StartsOff));
         let new = if let Answer::Changed(new) = &answer { new.clone() } else { Vec::new() };
@@ -109,7 +114,7 @@ impl Sources {
             Answer::Yes(yes) => return Stands { state: on, waits: None, given: Some(yes) },
             Answer::Never if of_project.is_none() => return on.into(),
             _ if !can_be_read => Why::Unclear,
-            Answer::Changed(_) => Why::Changed,
+            Answer::Changed(new) => if new.is_empty() { Why::Changed } else { Why::Python },
             Answer::Never => Why::Project,
         };
         let yes = self.yeses.to(given_for, provider, id, Some(files), is_off);

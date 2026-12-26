@@ -18,21 +18,28 @@ pub(super) struct Deleting {
     is_kaels: bool,
     /// Kael can delete a copy of it.
     can_be: bool,
+    has_hooks: bool,
     needed_by: Vec<String>,
 }
 
 /// What goes with a plugin.
 /// `needed_by`: the plugins that need this one in Claude Code.
-pub(super) fn what_goes(is_kaels: bool, from: &[Provider], needed_by: &[String]) -> String {
+/// `has_hooks`: Codex has a yes of its own to them, which stays.
+pub(super) fn what_goes(is_kaels: bool, from: &[Provider], has_hooks: bool, needed_by: &[String]) -> String {
     let what = if is_kaels { "This deletes its folder from Kael." } else { "Its files go, and your yes to what it runs." };
     let claudes = if from.contains(&Provider::Claude) { " Claude Code also deletes the settings and the data that the plugin saved there." } else { "" };
+    let codexs = if has_hooks && from.contains(&Provider::Codex) { " Codex keeps its own yes to its hooks: with the same ones it won't ask again." } else { "" };
     let others: Vec<&str> = needed_by.iter().map(String::as_str).filter(|_| from.contains(&Provider::Claude)).collect();
     let others = match others.as_slice() {
         [] => String::new(),
         [one] => format!(" {one} needs it there, and stops working."),
         several => format!(" {} need it there, and stop working.", in_words(several)),
     };
-    format!("{what}{claudes}{others} You can add it again.")
+    format!("{what}{claudes}{codexs}{others} You can add it again.")
+}
+
+pub(super) fn has_hooks_in_codex(plugin: &Listed) -> bool {
+    plugin.by(Provider::Codex).and_then(|held| held.files.as_ref()).is_some_and(|files| !files.parts.hooks.is_empty())
 }
 
 impl Deleting {
@@ -49,7 +56,7 @@ impl Deleting {
         }).collect();
         let is_kaels = plugin.pack.is_some();
         let can_be = is_kaels || all.iter().any(|one| one.why_not.is_none());
-        Self { ticks: Ticks::new(all), reader: Reader::default(), is_kaels, can_be, needed_by }
+        Self { ticks: Ticks::new(all), reader: Reader::default(), is_kaels, can_be, has_hooks: has_hooks_in_codex(plugin), needed_by }
     }
 
     pub fn can_go(&self) -> bool {
@@ -75,7 +82,7 @@ impl Deleting {
             rows.push(String::new());
         }
         if self.can_be {
-            rows.extend(wrapped(&what_goes(self.is_kaels, &self.ticks.ticked(), &self.needed_by), width, |l| lk.ink(l)));
+            rows.extend(wrapped(&what_goes(self.is_kaels, &self.ticks.ticked(), self.has_hooks, &self.needed_by), width, |l| lk.ink(l)));
         }
         rows
     }
