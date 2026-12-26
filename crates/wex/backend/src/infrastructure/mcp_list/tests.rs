@@ -1,4 +1,4 @@
-use super::read::{one_brings, plugins, read_from, OfPlugin, Read, Sources};
+use super::read::{of_all, one_brings, read_from, untold, OfPlugin, Read, Sources};
 use super::*;
 use crate::infrastructure::mcp_project_servers::{Approval, KeptOut, Owner, ProjectFile, ProjectServer, ProjectServers};
 use serde_json::json;
@@ -135,7 +135,7 @@ fn antigravitys_file_may_have_comments() {
 fn a_file_that_cannot_be_read_is_named_and_stops_nothing() {
     let (home, dir) = home("odd", &[("claude.json", "{"), ("codex.toml", "a = "), (".gemini/config/mcp_config.json", "[]"), ("project/.agents/mcp_config.json", "{"), ("grok/config.toml", "[mcp_servers.a]\n[mcp_servers.a]\n")]);
     std::fs::create_dir_all(dir.join(".grok/config.toml")).unwrap();
-    let sources = Sources { claude: home.join("claude.json"), codex: Some(home.join("codex.toml")), grok: Some(home.join("grok/config.toml")), plugins: Default::default() };
+    let sources = Sources { claude: home.join("claude.json"), codex: Some(home.join("codex.toml")), grok: Some(home.join("grok/config.toml")), plugins: Default::default(), untold: Vec::new() };
     let read = read_from(&sources, &ProjectServers::default(), &dir, Some(&home), false);
     std::fs::write(dir.join(".agents/mcp_config.json"), " ".repeat(65 * 1024)).unwrap();
     let large = read_from(&Sources::default(), &ProjectServers::default(), &dir, None, false);
@@ -164,6 +164,10 @@ fn groks_project_servers_are_found_from_a_folder_below_and_take_the_place_of_you
     assert_eq!(lines(&at_home), ["Everywhere both: grok not checked"]);
 }
 
+fn plugins(sources: &crate::infrastructure::plugin_list::Sources) -> Vec<OfPlugin> {
+    of_all(&crate::infrastructure::plugin_list::read(sources))
+}
+
 fn of_plugin(name: &str, provider: Provider, hidden: Option<&'static str>) -> OfPlugin {
     let (plugin, server) = name.strip_prefix("plugin:").unwrap().split_once(':').unwrap();
     OfPlugin { name: name.into(), brought: Brought { plugin: plugin.into(), server: server.into() }, provider, id: "kit@shop".into(), entry: json!({"command": "npx", "args": ["--port", 80]}), is_on: true, hidden }
@@ -186,6 +190,9 @@ fn what_claude_goes_without_is_not_shown_as_there() {
     let all = shown(&out("Claude runs here without the MCP servers of your plugins and claude.ai"));
     assert_eq!(lines(&all), ["Plugin plugin:pw:pw: claude checking hidden", "ClaudeAi claude.ai Mail: claude checking hidden"]);
     assert_eq!(all.servers[0].target(), "npx --port 80");
+    let off = Sources { plugins: vec![of_plugin("plugin:pw:pw", Provider::Claude, Some("its plugin is off"))], ..sources() };
+    let both = read_from(&off, &out("Claude runs here without the MCP servers of your plugins and claude.ai"), &dir, None, false);
+    assert!(both.servers[0].held[0].hidden.is_some_and(|why| why.contains("claude.ai")), "saying yes to the plugin wouldn't bring it back");
     let mut gone = shown(&ProjectServers::default());
     take_in(&mut gone.servers, &Answer::Gone { provider: Provider::Claude, name: "claude.ai Mail".into(), place: Place::ClaudeAi });
     assert_eq!(lines(&gone)[1], "ClaudeAi claude.ai Mail: claude not checked hidden");
@@ -224,6 +231,7 @@ fn all_four_providers_settings_are_read_into_one_list() {
             of_plugin("plugin:kit:files", Provider::Antigravity, None),
             of_plugin("plugin:kit:quiet", Provider::Grok, None),
         ],
+        untold: Vec::new(),
     };
     let project = ProjectServers {
         servers: vec![
@@ -457,4 +465,33 @@ fn a_plugins_server_is_never_taken_for_kaels_or_for_another_plugins() {
     let off = ProjectServer { name: "maps".into(), file: ProjectFile::Codex, folder: home.path().into(), entry: json!({ "command": "x", "enabled": false }), approval: Approval::Approved, taken_by: None };
     let theirs = shown(vec![one("kit", "maps", Provider::Codex)], &ProjectServers { servers: vec![off], ..Default::default() });
     assert!(theirs.servers[1].held[0].hidden.is_some_and(|why| why.contains("which is off, so neither runs")), "{:?}", theirs.servers);
+}
+
+#[test]
+fn a_plugin_that_kael_cant_read_all_of_is_named() {
+    let many: serde_json::Map<String, serde_json::Value> = (0..300).map(|n| (format!("s{n}"), json!({ "command": "x" }))).collect();
+    let (home, dir) = home("untold", &[
+        (".codex/config.toml", "[plugins.\"many@m\"]\nenabled = true\n[plugins.\"odd@m\"]\nenabled = true\n[plugins.\"fine@m\"]\nenabled = true\n[plugins.\"off@m\"]\nenabled = false\n"),
+        (".codex/plugins/cache/m/many/1/.codex-plugin/plugin.json", r#"{"name":"many"}"#),
+        (".codex/plugins/cache/m/many/1/.mcp.json", &serde_json::Value::from(many).to_string()),
+        (".codex/plugins/cache/m/odd/1/.codex-plugin/plugin.json", r#"{"name":"odd"}"#),
+        (".codex/plugins/cache/m/odd/1/.mcp.json", "{"),
+        (".codex/plugins/cache/m/off/1/.codex-plugin/plugin.json", r#"{"name":"off"}"#),
+        (".codex/plugins/cache/m/off/1/.mcp.json", "{"),
+        (".codex/plugins/cache/m/fine/1/.codex-plugin/plugin.json", r#"{"name":"fine"}"#),
+        (".codex/plugins/cache/m/fine/1/.mcp.json", r#"{"a":{"command":"a"}}"#),
+        (".claude/settings.json", "{"),
+    ]);
+    let sources = crate::infrastructure::plugin_list::Sources { dir, home: Some(home.clone()), codex: Some(home.join(".codex")), claude: Some(home.join(".claude")), ..Default::default() };
+    let said = untold(&crate::infrastructure::plugin_list::read(&sources));
+    let _ = std::fs::remove_dir_all(&home);
+    assert!(said.len() == 3 && said[0].contains("settings.json") && said[0].ends_with(", so servers of plugins can be missing here"), "{said:?}");
+    assert_eq!(said[1..], ["many", "odd"].map(|name| format!("Kael can't read all of the plugin {name}, so servers of it can be missing here: /plugins {name}")));
+}
+
+#[test]
+fn a_plugins_server_that_is_off_in_its_own_entry_is_off_only_in_antigravity() {
+    let of = |provider| OfPlugin { entry: json!({ "command": "x", "disabled": true }), ..of_plugin("plugin:kit:maps", provider, None) };
+    let read = read_from(&Sources { plugins: vec![of(Provider::Antigravity), of(Provider::Grok)], ..Default::default() }, &ProjectServers::default(), std::path::Path::new("/nowhere"), None, false);
+    assert_eq!(lines(&read), ["Plugin plugin:kit:maps: antigravity disabled, grok not checked"]);
 }

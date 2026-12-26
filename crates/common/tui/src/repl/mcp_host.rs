@@ -31,7 +31,7 @@ pub(super) fn installed(provider: Provider) -> bool {
 /// What there is to say of the whole list.
 pub(super) fn notes(read: &Read, project: &ProjectServers) -> Vec<String> {
     let waiting = project_servers::notices(project, "/mcp approve");
-    waiting.into_iter().chain(read.unread.iter().map(|why| format!("{why}, so its servers are missing here"))).collect()
+    waiting.into_iter().chain(read.unread.iter().map(|why| format!("{why}, so its servers are missing here"))).chain(read.untold.iter().map(|why| visible(why))).collect()
 }
 
 impl McpHost {

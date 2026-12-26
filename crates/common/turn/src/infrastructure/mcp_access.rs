@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use crate::domain::mcp_access::McpAccess;
+use crate::domain::mcp_access::{McpAccess, Prompt};
 use kael_backend::infrastructure::mcp_list::{self, Held, Listed, Place, Provider};
 use kael_backend::infrastructure::mcp_project_servers;
 use kael_backend::infrastructure::mcp_server::McpHealth;
@@ -16,7 +16,8 @@ use kael_shared::ProviderId;
 pub fn discover(dir: &Path, prompt: &str) -> Vec<McpAccess> {
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
     let project = mcp_project_servers::read(dir, &[]);
-    let is_asked_for = |name: &str| McpAccess { name: name.into(), providers: Vec::new() }.is_asked_for(prompt);
+    let prompt = Prompt::of(prompt);
+    let is_asked_for = |name: &str| prompt.asks_for(name);
     let mut read = if mcp_list::a_plugin_brings(dir, is_asked_for) { mcp_list::read(dir, home.as_deref(), &project, false) } else { mcp_list::read_without_plugins(dir, home.as_deref(), &project) };
     read.servers.retain(|listed| listed.place != Place::Plugin || is_asked_for(listed.own_name()));
     access(&read.servers)

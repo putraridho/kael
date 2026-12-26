@@ -32,6 +32,8 @@ pub struct Read {
     /// The files that cannot be read, each in a few words: `~/.grok/config.toml is not valid
     /// TOML`. Those of [`ProjectServers::kept_out`] are not among them.
     pub unread: Vec<String>,
+    /// Why servers of plugins can be missing, each a sentence without its end.
+    pub untold: Vec<String>,
 }
 
 /// Where the servers are written.
@@ -42,6 +44,7 @@ pub(super) struct Sources {
     pub codex: Option<PathBuf>,
     pub grok: Option<PathBuf>,
     pub plugins: Vec<OfPlugin>,
+    pub untold: Vec<String>,
 }
 
 /// A server that a plugin brings to a provider.
@@ -77,7 +80,8 @@ impl OfPlugin {
 /// Every server for the project in `dir`: the person's, those of `project`, and those that
 /// something else brings. `orchestrate`: whether Kael gives its own to the providers.
 pub fn read(dir: &Path, home: Option<&Path>, project: &ProjectServers, orchestrate: bool) -> Read {
-    read_from(&Sources { plugins: plugins(&plugin_hold::sources(dir)), ..Sources::of_the_person() }, project, dir, home, orchestrate)
+    let listed = plugin_list::read(&plugin_hold::sources(dir));
+    read_from(&Sources { plugins: of_all(&listed), untold: untold(&listed), ..Sources::of_the_person() }, project, dir, home, orchestrate)
 }
 
 /// [`read`] without the servers of plugins: to know which may count takes a look into git.
@@ -87,7 +91,7 @@ pub fn read_without_plugins(dir: &Path, home: Option<&Path>, project: &ProjectSe
 
 impl Sources {
     fn of_the_person() -> Self {
-        Self { claude: own_file(Provider::Claude).unwrap_or_default(), codex: own_file(Provider::Codex), grok: own_file(Provider::Grok), plugins: Default::default() }
+        Self { claude: own_file(Provider::Claude).unwrap_or_default(), codex: own_file(Provider::Codex), grok: own_file(Provider::Grok), plugins: Vec::new(), untold: Vec::new() }
     }
 }
 
@@ -104,8 +108,17 @@ pub(super) fn one_brings(sources: plugin_list::Sources, is_wanted: impl Fn(&str)
 }
 
 /// Those of every plugin that `/plugins` lists and that is on somewhere.
-pub(super) fn plugins(sources: &plugin_list::Sources) -> Vec<OfPlugin> {
-    plugin_list::read(sources).plugins.iter().flat_map(of_one).collect()
+pub(super) fn of_all(listed: &plugin_list::Read) -> Vec<OfPlugin> {
+    listed.plugins.iter().flat_map(of_one).collect()
+}
+
+/// What Kael couldn't read of the plugins, so that an AI can have servers of theirs that aren't here.
+pub(super) fn untold(listed: &plugin_list::Read) -> Vec<String> {
+    let is_on = |held: &&plugin_list::Held| !matches!(held.state, State::Off | State::Broken(_));
+    let has_unread = |plugin: &&plugin_list::Listed| plugin.held.iter().filter(is_on).filter_map(|held| held.files.as_ref()).any(|files| !files.parts.unread.is_empty());
+    let of_the_list = listed.unread.iter().map(|why| format!("{why}, so servers of plugins can be missing here"));
+    let of_one = |plugin: &plugin_list::Listed| format!("Kael can't read all of the plugin {}, so servers of it can be missing here: /plugins {0}", plugin.name);
+    of_the_list.chain(listed.plugins.iter().filter(has_unread).map(of_one)).collect()
 }
 
 fn of_one(plugin: &plugin_list::Listed) -> Vec<OfPlugin> {
@@ -166,7 +179,7 @@ pub(super) fn read_from(sources: &Sources, project: &ProjectServers, dir: &Path,
         list.push(Listed { name: "kael".into(), place: Place::Kael, held: Vec::new(), brought: None });
     }
     list.sort_by_key(|listed| listed.place);
-    Read { servers: list, unread }
+    Read { servers: list, unread, untold: sources.untold.clone() }
 }
 
 /// What the person has off by its name. FOUND with codex 0.180.0 and grok 1.0.116 (2026-12-26).

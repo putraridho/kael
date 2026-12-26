@@ -1,4 +1,6 @@
 //! MCP servers a turn names, and recognising a provider that says it cannot reach one.
+use std::collections::HashMap;
+
 use kael_shared::ProviderId;
 
 /// A configured MCP server and the providers whose config lists it.
@@ -20,26 +22,46 @@ impl McpAccess {
         words(prompt).any(|word| word == name)
     }
 
-    /// Whether the prompt speaks of this server only to go without it: "don't use linear", "tanpa
-    /// linear".
-    fn is_ruled_out(&self, prompt: &str) -> bool {
-        let words = with_breaks(prompt);
-        let name = self.name.to_lowercase();
-        let mut all = words.iter().enumerate().filter(|(_, word)| **word == name).map(|(at, _)| at).peekable();
-        all.peek().is_some() && all.all(|at| goes_without(&words[..at]))
-    }
-
     /// Whether the prompt asks for this server and doesn't only speak of what it is called after:
     /// "use stripe", "pakai stripe" and "the stripe MCP", but not "fix the stripe webhook".
     pub fn is_asked_for(&self, prompt: &str) -> bool {
-        const AFTER: [&str; 3] = ["mcp", "server", "plugin"];
-        let name = self.name.to_lowercase();
+        Prompt::of(prompt).asks_for(&self.name)
+    }
+}
+
+/// The words of a prompt, read once for all the servers that it may name.
+pub struct Prompt {
+    /// See [`with_breaks`].
+    words: Vec<String>,
+    /// Where each word stands.
+    at: HashMap<String, Vec<usize>>,
+}
+
+impl Prompt {
+    pub fn of(prompt: &str) -> Self {
         let words = with_breaks(prompt);
+        let mut at: HashMap<String, Vec<usize>> = HashMap::new();
+        words.iter().enumerate().filter(|(_, word)| !word.is_empty()).for_each(|(place, word)| at.entry(word.clone()).or_default().push(place));
+        Self { words, at }
+    }
+
+    fn places(&self, server: &str) -> &[usize] {
+        self.at.get(&server.to_lowercase()).map(Vec::as_slice).unwrap_or_default()
+    }
+
+    /// Whether it names the server, and not only to go without it: "don't use linear", "tanpa linear".
+    fn names(&self, server: &str) -> bool {
+        self.places(server).iter().any(|at| !goes_without(&self.words[..*at]))
+    }
+
+    /// See [`McpAccess::is_asked_for`].
+    pub fn asks_for(&self, server: &str) -> bool {
+        const AFTER: [&str; 3] = ["mcp", "server", "plugin"];
         let is_asked = |at: usize| {
-            let before = words[..at].iter().rev().find(|word| !BETWEEN.contains(&word.as_str()));
-            before.is_some_and(|word| BEFORE.contains(&word.as_str())) || words.get(at + 1).is_some_and(|word| AFTER.contains(&word.as_str()))
+            let before = self.words[..at].iter().rev().find(|word| !BETWEEN.contains(&word.as_str()));
+            before.is_some_and(|word| BEFORE.contains(&word.as_str())) || self.words.get(at + 1).is_some_and(|word| AFTER.contains(&word.as_str()))
         };
-        !name.is_empty() && words.iter().enumerate().any(|(at, word)| *word == name && is_asked(at) && !goes_without(&words[..at]))
+        self.places(server).iter().any(|at| is_asked(*at) && !goes_without(&self.words[..*at]))
     }
 }
 
@@ -112,7 +134,8 @@ fn looks_like_location(token: &str) -> bool {
 
 /// The servers `prompt` names, out of those configured, but for one that it wants to go without.
 pub fn named_in(servers: Vec<McpAccess>, prompt: &str) -> Vec<McpAccess> {
-    servers.into_iter().filter(|s| s.mentioned(prompt) && !s.is_ruled_out(prompt)).collect()
+    let prompt = Prompt::of(prompt);
+    servers.into_iter().filter(|server| prompt.names(&server.name)).collect()
 }
 
 /// What makes a sentence an access failure, once it is about MCP or a named server.

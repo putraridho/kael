@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -128,27 +128,43 @@ pub struct RunFailure {
 /// More than any list of servers; what a command prints beyond it is read and forgotten.
 const MOST_OUTPUT: usize = 1024 * 1024;
 
-/// Reads a pipe on its own thread, telling `each` every line as it comes; the whole text arrives
-/// on the channel when the pipe closes.
-fn drain(pipe: Option<impl Read + Send + 'static>, each: impl Fn(&str) + Send + 'static) -> Receiver<String> {
-    let (tx, rx) = std::sync::mpsc::channel();
+/// What came out of a process.
+struct Drained {
+    text: Arc<Mutex<String>>,
+    closed: Receiver<()>,
+}
+
+impl Drained {
+    /// All of it, or what there is once [`PIPE_GRACE`] is over: something that the process started can
+    /// keep its pipe open.
+    fn text(&self) -> String {
+        let _ = self.closed.recv_timeout(PIPE_GRACE);
+        self.text.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+}
+
+/// Reads a pipe on its own thread, telling `each` every line as it comes.
+fn drain(pipe: Option<impl Read + Send + 'static>, each: impl Fn(&str) + Send + 'static) -> Drained {
+    let (tx, closed) = std::sync::mpsc::channel();
+    let all = Arc::new(Mutex::new(String::new()));
+    let text = all.clone();
     std::thread::spawn(move || {
-        let mut text = String::new();
         if let Some(pipe) = pipe {
             let mut lines = std::io::BufReader::new(pipe);
             let mut line = Vec::new();
             while std::io::BufRead::read_until(&mut lines, b'\n', &mut line).is_ok_and(|read| read > 0) {
                 let shown = String::from_utf8_lossy(&line);
                 each(&shown);
+                let mut text = all.lock().unwrap_or_else(PoisonError::into_inner);
                 if text.len() < MOST_OUTPUT {
                     text.push_str(&shown);
                 }
                 line.clear();
             }
         }
-        let _ = tx.send(text);
+        let _ = tx.send(());
     });
-    rx
+    Drained { text, closed }
 }
 
 /// Stops `child` and everything it started (the servers `claude mcp list` connects to), so
@@ -204,7 +220,7 @@ pub(super) fn run_command(mut command: Command, input: Option<String>, timeout: 
             Ok(Some(status)) => break status,
             Ok(None) if started.elapsed() >= timeout || stopped.load(Ordering::Relaxed) => {
                 stop(&mut child);
-                let partial = out.recv_timeout(PIPE_GRACE).unwrap_or_default();
+                let partial = out.text();
                 let why = if stopped.load(Ordering::Relaxed) { format!("`{shown}` was stopped") } else { format!("`{shown}` took longer than {}s", timeout.as_secs()) };
                 return Err(RunFailure { why, partial });
             }
@@ -212,8 +228,8 @@ pub(super) fn run_command(mut command: Command, input: Option<String>, timeout: 
             Err(e) => return Err(failed(format!("`{shown}`: {e}"))),
         }
     };
-    let stdout = out.recv_timeout(PIPE_GRACE).unwrap_or_default();
-    let stderr = err.recv_timeout(PIPE_GRACE).unwrap_or_default();
+    let stdout = out.text();
+    let stderr = err.text();
     if status.success() {
         Ok(stdout)
     } else {
@@ -227,6 +243,16 @@ pub(super) fn run_command(mut command: Command, input: Option<String>, timeout: 
     }
 }
 
+/// What `claude mcp list` says where there is none.
+/// FOUND with claude 2.1.358 (2026-12-26).
+const HAS_NONE: &str = "No MCP servers";
+
+/// Whether Claude prints `name` as it is, on one line: it puts a space for what can't be shown.
+/// FOUND with claude 2.1.358 (2026-12-26).
+fn is_plain(name: &str) -> bool {
+    name.chars().all(|c| c.is_alphanumeric() || "-_.:/@".contains(c))
+}
+
 /// What one provider's check said: the servers it named, and what the others get (not
 /// checked, or the reason a check that stopped part-way gave).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -237,17 +263,20 @@ pub struct Said {
     /// command as it is, so the name of a server can be on another line than its state.
     /// FOUND with claude 2.1.260 (2026-12-26).
     begun: Vec<String>,
+    /// It is a list of all that the provider has, and not a word about something else.
+    is_list: bool,
 }
 
 impl Said {
     fn complete(answers: Vec<(String, McpHealth)>) -> Self {
-        Self { answers, unnamed: McpHealth::Unknown, begun: Vec::new() }
+        Self { answers, unnamed: McpHealth::Unknown, begun: Vec::new(), is_list: true }
     }
 
     /// What `claude mcp list` printed.
     fn of_claude(stdout: &str) -> Self {
         let begun = plain(stdout).lines().filter_map(|line| Some(line.split_once(": ")?.0.trim().to_string())).collect();
-        Self { begun, ..Self::complete(parse_claude_list(stdout)) }
+        let answers = parse_claude_list(stdout);
+        Self { begun, is_list: !answers.is_empty() || stdout.contains(HAS_NONE), ..Self::complete(answers) }
     }
 
     /// Whether the provider said anything of `name`.
@@ -318,7 +347,7 @@ struct Kept {
 }
 
 /// The last successful check of each provider.
-static RECENT: std::sync::Mutex<Vec<Kept>> = std::sync::Mutex::new(Vec::new());
+static RECENT: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
 
 /// How often the kept answers were dropped: an answer that was on its way then is not kept.
 static FORGOTTEN: AtomicUsize = AtomicUsize::new(0);
@@ -326,7 +355,7 @@ static FORGOTTEN: AtomicUsize = AtomicUsize::new(0);
 /// [`check`], reusing an answer younger than [`REUSE_FOR`], unless one of `wanted` came since. Failures
 /// are not kept.
 fn check_reusing(scope: McpScope, dir: Option<PathBuf>, wanted: &[String], stopped: &Stop, each: impl Fn(String, McpHealth) + Send + 'static) -> Result<Said, String> {
-    let recent = || RECENT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let recent = || RECENT.lock().unwrap_or_else(PoisonError::into_inner);
     let forgotten = FORGOTTEN.load(Ordering::SeqCst);
     if let Some(k) = recent().iter().find(|k| k.scope == scope && k.dir == dir && k.at.elapsed() < REUSE_FOR && wanted.iter().all(|name| k.asked.contains(name) || k.said.names(name))) {
         return Ok(k.said.clone());
@@ -373,7 +402,7 @@ pub fn approve_project_servers_by(user: &Path, dir: &Path) -> Result<(), String>
 
 /// Drop the kept answers, so the next check asks again (after a login, say).
 pub fn forget_checks() {
-    let mut kept = RECENT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut kept = RECENT.lock().unwrap_or_else(PoisonError::into_inner);
     FORGOTTEN.fetch_add(1, Ordering::SeqCst);
     kept.clear();
 }
@@ -480,7 +509,7 @@ fn check_listed_with(list: &[Listed], project_dir: &Path, settled: impl Fn(Provi
                     let _ = early.send(answer(one, health.clone()));
                 }
             };
-            let is_complete = |one: &&Awaited| one.place == Place::ClaudeAi || one.place == Place::Plugin && provider == Provider::Claude && settled && !one.called.contains(": ");
+            let is_complete = |one: &&Awaited| one.place == Place::ClaudeAi || one.place == Place::Plugin && provider == Provider::Claude && settled && is_plain(&one.called);
             let names: Vec<String> = asked.iter().filter(is_complete).map(|one| one.called.clone()).collect();
             let said = dir.and_then(|dir| if asked.is_empty() { Ok(Said::complete(Vec::new())) } else { check_reusing(scope, Some(dir), &names, &stopped, tell) });
             let (answers, trouble) = match said {
@@ -489,7 +518,7 @@ fn check_listed_with(list: &[Listed], project_dir: &Path, settled: impl Fn(Provi
                 Err(why) => (Said::complete(Vec::new()), Some(why)),
             };
             for one in &asked {
-                let gone = is_complete(&one) && trouble.is_none() && !answers.names(&one.called);
+                let gone = is_complete(&one) && trouble.is_none() && answers.is_list && !answers.names(&one.called);
                 let _ = tx.send(if gone { Told::Gone { provider, name: one.name.clone(), place: one.place } } else { answer(one, answers.of(&one.called)) });
             }
             if let Some(why) = trouble {
@@ -672,6 +701,10 @@ echo '[{"name":"maps","enabled":true,"auth_status":"not_logged_in"}]'
         check_listed_with(&plugins.clone(), &project, |_| true).answers.iter().for_each(|answer| super::super::mcp_list::take_in(&mut plugins, &answer));
         assert_eq!(plugins[0].health(), &McpHealth::NeedsLogin, "Codex calls it only maps");
 
+        plugins[0].brought = Some(Brought { plugin: "kit".into(), server: "unnamed".into() });
+        check_listed_with(&plugins.clone(), &project, |_| true).answers.iter().for_each(|answer| super::super::mcp_list::take_in(&mut plugins, &answer));
+        assert_eq!(plugins[0].held[0].hidden, None, "only of Claude's does Kael know that it leaves some out");
+
         let of_claudes = |place| Listed { name: "plugin:kit:same".into(), place, held: vec![held()], brought: Some(Brought { plugin: "kit".into(), server: "same".into() }) };
         for (settled, is_left_out) in [(true, true), (false, false)] {
             let mut left_out = [of_claudes(Place::Plugin)];
@@ -720,7 +753,23 @@ echo '[{"name":"maps","enabled":true,"auth_status":"not_logged_in"}]'
     }
 
     #[test]
-    #[ignore = "run by the three before it"]
+    fn a_server_whose_name_claude_prints_otherwise_is_not_unused() {
+        in_a_copy("names");
+    }
+
+    #[test]
+    fn only_a_list_says_which_servers_claude_leaves_out() {
+        in_a_copy("words");
+    }
+
+    #[test]
+    fn what_a_process_said_counts_also_where_something_keeps_its_output_open() {
+        let ran = run("sh", &["-c", "echo said; sleep 5 & exit 0"], None, Duration::from_secs(10));
+        assert_eq!(ran.unwrap(), "said\n");
+    }
+
+    #[test]
+    #[ignore = "run by the five before it"]
     fn asks_twice() {
         let folder = PathBuf::from(std::env::var("LIST_IN").unwrap());
         let says = |list: &str, code: &str| {
@@ -743,6 +792,21 @@ echo '[{"name":"maps","enabled":true,"auth_status":"not_logged_in"}]'
                 assert!(ask("gone").is_some());
                 says("mine: x - ✔ Connected\nplugin:kit:maps: x - ✔ Connected\n", "0");
                 assert_eq!(ask("maps"), None, "Claude has it by now, and it wasn't there to be asked for");
+            }
+            "names" => {
+                says("plugin:kit:evil [31mred: x - ✔ Connected\nplugin:kit:rtl abc: x - ✔ Connected\nplugin:kit:new line: x - ✔ Connected\n", "0");
+                for name in ["evil\u{1b}[31mred", "rtl\u{202e}abc", "new\nline"] {
+                    assert_eq!(ask(name), None, "{name:?} is connected");
+                }
+                assert!(ask("gone").is_some());
+            }
+            "words" => {
+                says("Your version of Claude Code is too old.\n", "0");
+                assert_eq!(ask("maps"), None, "that is no list");
+                says("", "0");
+                assert_eq!(ask("other"), None);
+                says("No MCP servers configured. Use `claude mcp add` to add a server.\n", "0");
+                assert!(ask("third").is_some());
             }
             _ => {
                 says("plugin:kit:maps: python3 -c import x\nx.run() - ✔ Connected\n", "0");
