@@ -17,6 +17,7 @@ fn what_the_others_would_have_of_a_plugin() {
         write(&at(&format!("{name}/.mcp.json")), r#"{"mcpServers":{"srv":{"command":"srv"}}}"#);
     }
     write(&at("bare/skills/a/SKILL.md"), "A");
+    write(&at("bare/.mcp.json"), r#"{"srv":{"command":"srv"}}"#);
     write(&at("codexs/.codex-plugin/plugin.json"), r#"{"name":"codexs"}"#);
     write(&at("own/plugin.json"), r#"{"name":"own"}"#);
     write(&at("own/mcp_config.json"), r#"{"mcpServers":{"mine":{"command":"mine"}}}"#);
@@ -26,9 +27,12 @@ fn what_the_others_would_have_of_a_plugin() {
     let starts = |plugin: &ToAdd, provider: Provider| plugin.of(provider).unwrap().files.parts.servers.iter().map(|server| server.name.clone()).collect::<Vec<_>>();
     let demo = read("demo", &[]);
     assert_eq!((starts(&demo, GROK), starts(&demo, ANTIGRAVITY)), (vec!["srv".to_string()], vec!["srv".to_string()]));
+    write(&at("demo/.mcp.json"), r#"{"srv":{"command":"srv"}}"#);
+    assert_eq!(read("demo", &[]).of(GROK).unwrap().without, ["1 MCP server"]);
     let of_listed = read("listed", &[]);
     assert!([GROK, ANTIGRAVITY].iter().all(|provider| of_listed.of(*provider).unwrap().without == ["what its marketplace adds to it (hooks)"]), "{:?}", of_listed.of);
     let bare = read("bare", &[]);
+    assert_eq!(Unpacked::read(&at("bare"), &Value::Null, GROK).files.parts.servers, [], "Grok takes only a file with mcpServers in it");
     assert!([GROK, ANTIGRAVITY].iter().all(|provider| why(&bare, *provider).contains("it takes only one that names itself")));
     assert!([GROK, ANTIGRAVITY].iter().all(|provider| why(&read("codexs", &[]), *provider) == "it was made for Codex only"));
     assert_eq!(starts(&read("own", &[]), ANTIGRAVITY), ["mine"], "it is Antigravity's own");

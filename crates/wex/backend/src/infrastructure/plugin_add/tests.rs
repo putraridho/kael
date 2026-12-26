@@ -447,6 +447,17 @@ fn adds_a_folder_in_its_home() {
 #[test]
 #[ignore = "needs the network, a real codex and a scratch CODEX_HOME"]
 fn the_real_codex_adds_from_the_official_marketplace() {
+    adds_from_the_official_marketplace(Provider::Codex);
+}
+
+/// `KAEL_PLUGINS` as above, and a scratch `HOME`.
+#[test]
+#[ignore = "needs the network, a real grok and a scratch HOME"]
+fn the_real_grok_adds_from_the_official_marketplace() {
+    adds_from_the_official_marketplace(Provider::Grok);
+}
+
+fn adds_from_the_official_marketplace(provider: Provider) {
     let home = Home::here();
     let found = all(&home.sources(), &Stop::default());
     println!("{:?} {:?}", found.found.iter().map(|shop| (&shop.name, shop.offers.len())).collect::<Vec<_>>(), found.problems);
@@ -460,13 +471,13 @@ fn the_real_codex_adds_from_the_official_marketplace() {
             }
         };
         let read = started.elapsed();
-        let runs = plugin.of(Provider::Codex).map(|of| (of.files.parts.servers.len(), of.files.parts.hooks.len(), of.files.parts.programs.len()));
-        println!("{name}: claude {:?}, codex {runs:?}, notes {:?}, read in {read:?}", why(&plugin, Provider::Claude), plugin.notes);
+        let runs = plugin.of(provider).map(|of| (of.files.parts.servers.len(), of.files.parts.hooks.len(), of.files.parts.programs.len()));
+        println!("{name}: claude {:?}, {} {runs:?}, notes {:?}, read in {read:?}", why(&plugin, Provider::Claude), provider.name(), plugin.notes);
         if runs.is_ok() {
-            let added = home.add(&plugin, &[Provider::Codex]);
+            let added = home.add(&plugin, &[provider]);
             println!("  added: {added:?}");
             if added == [Ok(())] {
-                println!("  {:?}, deleted: {:?}", home.held(name, Provider::Codex).state, home.delete(name, &[Provider::Codex]));
+                println!("  {:?}, deleted: {:?}", home.held(name, provider).state, home.delete(name, &[provider]));
             }
         }
     }

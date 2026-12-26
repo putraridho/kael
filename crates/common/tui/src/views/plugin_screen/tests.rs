@@ -512,7 +512,7 @@ fn a_plugin_is_found_read_and_added_to_the_ticked_ais() {
     assert!(shown(&screen, 80, 28).contains("Nothing is added yet"));
     answered(&mut screen);
     let page = shown(&screen, 80, 20);
-    assert!(page.contains("▸ ✓ claude   ✓ codex") && page.contains("grok uses Claude's") && page.contains("read it all to add it") && !page.contains("[y]"), "{page}");
+    assert!(page.contains("▸ ✓ claude   ✓ codex   ✓ grok") && page.contains("grok uses Claude's") && page.contains("read it all to add it") && !page.contains("[y]"), "{page}");
     press(&mut screen, &[KeyCode::Char('y')]);
     assert!(asked.lock().unwrap().is_empty(), "it isn't read yet");
     for _ in 0..12 {
@@ -520,7 +520,7 @@ fn a_plugin_is_found_read_and_added_to_the_ticked_ais() {
         shown(&screen, 80, 20);
     }
     let end = shown(&screen, 80, 20);
-    assert!(end.contains("[y] add it to claude, codex") && end.contains("Once added, it can run the commands above"), "{end}");
+    assert!(end.contains("[y] add it to claude, codex, grok") && end.contains("Once added, it can run the commands above"), "{end}");
     press(&mut screen, &[KeyCode::Char(' '), KeyCode::Char('y')]);
     assert!(asked.lock().unwrap().is_empty(), "a key that is held down since before the page came is no yes");
     wait_for(&mut screen, PAUSE);
@@ -528,7 +528,7 @@ fn a_plugin_is_found_read_and_added_to_the_ticked_ais() {
     assert_eq!(press(&mut screen, &[KeyCode::Esc]), None, "it stays until it is done");
     answered(&mut screen);
     let card = shown(&screen, 80, 28);
-    assert_eq!(*asked.lock().unwrap(), ["added docs codex"]);
+    assert_eq!(*asked.lock().unwrap(), ["added docs codex+grok"]);
     assert!(card.starts_with("━━ DOCS") && card.contains("✓ added it") && card.contains("[a] add to claude") && card.contains("[d] delete"), "{card}");
     press(&mut screen, &[KeyCode::Char('a')]);
     answered(&mut screen);
@@ -549,7 +549,7 @@ fn an_ai_that_cannot_have_it_says_why_and_a_failure_stays_on_the_page() {
     press(&mut screen, &[KeyCode::Enter]);
     answered(&mut screen);
     let page = shown(&screen, 80, 28);
-    assert!(page.contains("✓ claude   ○ codex") && page.contains("codex: it takes a plugin only under its own name") && page.contains("It starts nothing by itself") && !page.contains("choose"), "{page}");
+    assert!(page.contains("✓ claude   ○ codex   ✓ grok") && page.contains("codex: it takes a plugin only under its own name") && page.contains("It starts nothing by itself"), "{page}");
     wait_for(&mut screen, PAUSE);
     press(&mut screen, &[KeyCode::Char('y')]);
     answered(&mut screen);
@@ -639,7 +639,9 @@ fn a_page_is_only_about_the_ais_that_are_there_and_says_why_a_named_one_is_not_t
     assert!(!shown(&one, 80, 28).to_lowercase().contains("codex") && shown(&both, 80, 28).contains("Codex leaves out: 1 agent"), "{}", shown(&one, 80, 28));
     let (mut groks, asked) = page_to_add(&shop, "docs", &FROM_MARKETPLACES, &[Provider::Grok]);
     let text = shown(&groks, 80, 28);
-    assert!(text.contains("○ claude   ○ codex") && text.contains("Grok also has what you add to Claude") && !text.contains("[y]"), "{text}");
+    assert!(text.contains("○ claude   ○ codex") && text.contains("grok isn't installed here") && !text.contains("[y]"), "{text}");
+    let (all, _) = page_to_add(&shop, "docs", &Provider::ALL, &[]);
+    assert!(shown(&all, 80, 28).contains("✓ antigravity") && shown(&all, 80, 28).contains("Antigravity makes a plugin of its own of this one"));
     wait_for(&mut groks, PAUSE);
     press(&mut groks, &[KeyCode::Char('y')]);
     assert!(asked.lock().unwrap().is_empty());
@@ -805,7 +807,7 @@ fn what_cannot_be_done_says_why() {
     let mut theirs = open(Listed { held: vec![held(Provider::Antigravity, State::Installed)], ..demo() }, false);
     press(&mut theirs, &[KeyCode::Char('d')]);
     let page = shown(&theirs, 80, 28);
-    assert!(page.contains("antigravity: delete it in antigravity itself") && page.contains("[esc] back") && !page.contains("[y]") && !page.contains("add it again"), "{page}");
+    assert!(page.contains("[y] delete it from antigravity") && page.contains("add it again"), "{page}");
 
     let mut low = open(demo(), false).deleting();
     assert!(!shown(&low, 40, 9).contains("[y]"));
@@ -822,10 +824,10 @@ fn what_cannot_be_done_says_why() {
     answered(&mut none);
     assert!(shown(&none, 80, 28).contains("No marketplace could be read.") && shown(&none, 80, 28).contains("far: couldn't be reached"));
 
-    let bare = Shelf { providers: vec![Provider::Grok], ..Shelf::default() };
+    let bare = Shelf::default();
     let mut nobody = PluginScreen::open(bare, "").with(host(false)).adding(Some("./market/docs"), "");
     answered(&mut nobody);
-    assert!(shown(&nobody, 80, 28).contains("neither is installed here") && !shown(&nobody, 80, 28).contains("[y]"));
+    assert!(shown(&nobody, 80, 28).contains("None of the AIs that Kael adds plugins to is installed here") && !shown(&nobody, 80, 28).contains("[y]"));
 }
 
 #[test]

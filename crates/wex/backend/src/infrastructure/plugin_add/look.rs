@@ -137,6 +137,10 @@ pub(super) fn to_add(mut offer: Offer, folder: PathBuf, downloads: Vec<super::Do
             Provider::Antigravity if !is_antigravitys(&folder) => Unpacked::made_into_antigravitys(&folder),
             _ => Unpacked::read(&folder, &Value::Null, provider),
         };
+        let claudes = || Unpacked::read(&folder, &Value::Null, Provider::Claude).files.parts.servers.len();
+        if let Some(missing) = Some(plugin.files.parts.servers.len()).filter(|_| provider == Provider::Grok).and_then(|has| claudes().checked_sub(has)).filter(|missing| *missing > 0) {
+            plugin.without.push(format!("{missing} MCP server{}", if missing == 1 { "" } else { "s" }));
+        }
         if !FROM_MARKETPLACES.contains(&provider) && !only_listed.is_empty() {
             plugin.without.push(format!("what its marketplace adds to it ({only_listed})"));
         }

@@ -265,10 +265,10 @@ mod tests {
         let (list, none) = page(line("./shop", "papers", &[]));
         assert!(list.contains("docs  Reads papers") && list.ends_with("/plugins add ./shop <name> shows one before it is added") && none.is_none(), "{list}");
         assert!(add(line("./shop", "maps", &[])).unwrap_err().contains("no plugin matches “maps”"));
-        assert!(add(line("./shop", "docs", &[Provider::Grok])).unwrap_err().contains("Kael adds plugins to claude and codex. Grok also has what you add to Claude"));
+        assert!(page(line("./shop", "docs", &[Provider::Grok])).0.contains("add it to grok: /plugins add ./shop docs grok"));
         let only_claude = Shelf { providers: vec![Provider::Claude], ..Shelf::default() };
         let said = host.typed_add(&only_claude, &line("./shop", "docs", &[Provider::Codex]), &BTreeSet::new(), &stop, (80, &lk));
-        assert!(matches!(said, Ok(Typed::ToRead { page, mark: None }) if page.ends_with("codex can't take it, but claude can.")));
+        assert_eq!(said, Err("codex isn't installed here".into()));
         assert!(Plugins { local_only: true, ..host.clone() }.typed_add(&shelf, &line("./shop", "docs", &[]), &BTreeSet::new(), &stop, (80, &lk)).unwrap_err().contains("Local-only"));
         let mut shown = BTreeSet::from(["a server".to_string(), both.unwrap()]);
         forget(&mut shown);
