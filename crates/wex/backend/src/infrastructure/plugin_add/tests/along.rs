@@ -744,3 +744,66 @@ fn updates_beside_a_renamed_one() {
     assert_eq!((home.held("demo", Provider::Claude).version.as_str(), holds()), ("2.0.0", Some(false)));
     assert!(home.held("needy", Provider::Claude).is_held_back());
 }
+
+/// One that came along and got a yes before anybody looked at what came waits again once that is taken back.
+#[cfg(unix)]
+#[test]
+fn a_yes_taken_back_after_a_kill_leaves_it_waiting() {
+    in_a_home("along::says_yes_and_no_after_a_kill");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "run by a_yes_taken_back_after_a_kill_leaves_it_waiting"]
+fn says_yes_and_no_after_a_kill() {
+    use crate::infrastructure::plugin_list::{keep, take_back};
+    let home = Home::here();
+    home.shop_is_a_repository();
+    home.gets("get bare; ended=yes");
+    let fake = std::fs::read_to_string(home.at("claude")).unwrap();
+    write(&home.at("claude"), &format!("{fake}\n[ -z \"$ended\" ] || kill -9 $PPID\n"));
+    Command::new(std::env::current_exe().unwrap()).args(["--exact", "infrastructure::plugin_add::tests::along::is_killed", "--ignored"]).output().unwrap();
+    write(&home.at("claude"), &fake);
+    let is_held = || Holds::from(&home.sources(), &[]).claude.contains_key("bare@shop");
+    let says_yes = || keep(&home.at("kael"), &home.held("bare", Provider::Claude).waits.unwrap().yes.unwrap()).unwrap();
+    let says_no = || take_back(&home.at("kael"), &home.held("bare", Provider::Claude).given.unwrap()).unwrap();
+    assert!(is_held());
+    says_yes();
+    assert!(!is_held());
+    assert!(says_no() && is_held(), "the record still holds it");
+    says_yes();
+    let started = std::fs::read_dir(home.at("kael/plugins-at-work")).unwrap().map(|entry| entry.unwrap().path()).find(|at| at.extension().is_none()).unwrap();
+    std::fs::File::options().write(true).open(&started).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(700)).unwrap();
+    assert!(!is_held() && !started.exists());
+    assert!(says_no() && is_held());
+}
+
+/// Something else can come while the marketplace is got, or while the plugin goes again.
+#[cfg(unix)]
+#[test]
+fn what_comes_while_an_add_fails_waits_too() {
+    in_a_home("along::fails_and_leaves_another");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "run by what_comes_while_an_add_fails_waits_too"]
+fn fails_and_leaves_another() {
+    let home = Home::here();
+    home.shop_is_a_repository();
+    let fake = std::fs::read_to_string(home.at("claude")).unwrap();
+    let swaps = r#"mkdir -p "$root/cache/shop/bare/1"; cp -R "$(cat "$root/known/shop")/plugins/bare/." "$root/cache/shop/bare/1"; echo yes > "$root/cache/shop/bare/is-there";"#;
+    let demo = home.read("o/shop", "demo");
+    write(&home.at("claude"), &(fake.replacen("printf %s \"$4\" > \"$root/asked/$known\" ;;", &format!("printf %s \"$4\" > \"$root/asked/$known\"; {swaps} no=1 ;;"), 1) + "\n[ -z \"$no\" ] || exit 1\n"));
+    assert!(home.add(&demo, &[Provider::Claude])[0].is_err() && home.names() == ["bare"], "{:?}", home.names());
+    assert!(home.held("bare", Provider::Claude).is_held_back());
+
+    write(&home.at("claude"), &fake);
+    home.claude("plugin uninstall bare@shop");
+    std::fs::remove_file(home.at("kael/plugins-approved")).unwrap();
+    write(&home.at("claude"), &fake.replacen("uninstall*|remove*)", &format!("uninstall*|remove*) {swaps}"), 1));
+    write(&home.at("claude.other"), "");
+    let said = home.add(&home.read("o/shop", "demo"), &[Provider::Claude])[0].clone().unwrap_err();
+    assert!(said.contains("so Kael deleted it there again") && home.names() == ["bare"], "{said}");
+    assert!(home.held("bare", Provider::Claude).is_held_back());
+}

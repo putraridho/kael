@@ -178,7 +178,7 @@ fn without_a_yes(plugin: &Listed) -> String {
 fn with_those_along(line: Result<String, String>, before: &[Listed], now: &[Listed], name: &str) -> Result<String, String> {
     let was_used = |id: &str, provider: Provider| before.iter().filter_map(|listed| listed.by(provider)).any(|held| held.id == id && !held.is_held_back());
     let others = || now.iter().filter(|listed| listed.name != name && listed.place == Place::Everywhere);
-    let along = Provider::ALL.into_iter().filter_map(|provider| {
+    let along = [Provider::Codex].into_iter().filter_map(|provider| {
         let names: Vec<String> = others().filter(|listed| listed.by(provider).is_some_and(|held| held.is_held_back() && was_used(&held.id, provider))).map(|listed| visible(&listed.name)).collect();
         let them = if names.len() == 1 { "it" } else { "them" };
         (!names.is_empty()).then(|| format!("{0} got another version of {1} along with it. Kael keeps {them} off until you say yes (/plugins), but {0} itself already uses {them}.", provider.name(), in_a_row(&names)))

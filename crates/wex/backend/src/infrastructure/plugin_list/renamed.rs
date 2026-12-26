@@ -69,8 +69,7 @@ pub(super) fn with_new_names(from: &Sources, markets: &mut Markets, claudes: &Cl
             if on.is_empty() { now.on.remove(&place) } else { now.on.insert(place, on) };
         }
     }
-    let has_a_line = |provider: Provider, id: &str| given.iter().any(|(of, ids)| *of == provider && ids.contains_key(id));
-    let waits: Vec<(Provider, String, Instead)> = new.into_iter().filter(|(provider, id, _)| !has_a_line(*provider, id)).collect();
+    let waits: Vec<(Provider, String, Instead)> = new.into_iter().filter(|(provider, id, _)| !from.yeses.is_noted(*provider, id)).collect();
     let is_kept = waits.is_empty() || keep_waiting(user, &waits).is_ok();
     if is_kept && now != before {
         let _ = keep(user, &now);
