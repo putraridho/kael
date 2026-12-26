@@ -8,6 +8,7 @@
 //! the 401 for about 35 seconds. An availability probe must therefore ask
 //! `codex login status` instead of discovering this by running a turn.
 
+use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, MutexGuard};
 
 use serde_json::Value;
@@ -32,6 +33,8 @@ mod tests;
 struct TurnState {
     /// The turn being run, set by [`Backend::stdin_payload`].
     request: Option<TurnRequest>,
+    /// The server's version, or nothing where it didn't say one.
+    version: String,
     thread_id: Option<String>,
     turn_id: Option<String>,
     /// The reasoning summary this turn asks for (see [`app_server::summary_for`]); `None` leaves
@@ -94,6 +97,10 @@ pub struct CodexBackend {
     /// every [`Backend::stdin_payload`], so use one backend per turn: two turns streaming
     /// through the same instance at once would mix their answers.
     state: Mutex<TurnState>,
+    /// The server can go without one plugin and have the others (see [`super::leaves_out`]).
+    leaves_out_one: AtomicBool,
+    /// The held plugins because of which the thread goes without all, since this Codex can't go without only them.
+    misses_plugins: Mutex<Vec<String>>,
     /// The attached servers (the planner's delegate tool, the plan), sent in the thread's
     /// `config`.
     mcp: Vec<McpAttachment>,
@@ -133,7 +140,7 @@ impl CodexBackend {
 
     /// Explicit binary and sandbox, for tests and callers that do not read the env.
     pub fn new(bin: impl Into<String>, sandbox: impl Into<String>) -> Self {
-        Self { bin: bin.into(), sandbox: sandbox.into(), network: false, git_write: false, state: Mutex::new(TurnState::default()), mcp: Vec::new(), effort: None, persistent: false, streaming: false, show_thinking: None, sessions_dir: None, watch_settings: false }
+        Self { bin: bin.into(), sandbox: sandbox.into(), network: false, git_write: false, state: Mutex::new(TurnState::default()), leaves_out_one: AtomicBool::new(false), misses_plugins: Mutex::default(), mcp: Vec::new(), effort: None, persistent: false, streaming: false, show_thinking: None, sessions_dir: None, watch_settings: false }
     }
 
     /// Allow network access inside the `workspace-write` sandbox.

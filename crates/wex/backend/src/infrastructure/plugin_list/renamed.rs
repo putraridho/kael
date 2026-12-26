@@ -63,8 +63,9 @@ fn brought_by(from: &Sources, markets: &mut Markets, id: &str) -> Option<BTreeSe
 /// plugin that is gone or needs it no more waits too, unless one of the person's own needs it. Claude Code turns
 /// nothing on along with a plugin that is off, but can get what a new version of it needs.
 /// FOUND with claude 2.1.358 (2026-12-26): `auto` in its list marks those.
+/// A look for the names of servers has no yeses with it, so it leaves the note as it is.
 pub(super) fn with_new_names(from: &Sources, markets: &mut Markets, claudes: &Claudes) -> Option<Sources> {
-    let (user, own) = (from.kael.as_deref().filter(|_| from.yeses.unread().is_none())?, claudes.own.as_ref()?);
+    let (user, own) = (from.kael.as_deref().filter(|_| !from.only_servers && from.yeses.unread().is_none())?, claudes.own.as_ref()?);
     let given = [Provider::Claude, Provider::Grok].map(|provider| (provider, from.yeses.for_all(provider)));
     if given.iter().all(|(_, ids)| ids.is_empty()) {
         let _ = std::fs::remove_file(user.join(FILE));

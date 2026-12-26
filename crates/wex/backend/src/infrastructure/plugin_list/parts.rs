@@ -154,9 +154,17 @@ pub struct Parts {
     pub prefix: String,
     /// The files of servers and hooks that cannot be read, so there may be more of them.
     pub unread: Vec<String>,
+    /// There may be more servers, because of what is among [`Self::unread`].
+    pub hides_servers: bool,
 }
 
 impl Parts {
+    /// Whether there is nothing of a kind that `provider` takes.
+    pub(in crate::infrastructure) fn are_nothing_to(&self, provider: Provider) -> bool {
+        let is_there = [self.skills.is_empty(), self.commands.is_empty(), self.agents.is_empty(), self.servers.is_empty(), self.hooks.is_empty(), self.unread.is_empty()].contains(&false);
+        !is_there && !self.others.iter().any(|other| other.by.contains(&provider))
+    }
+
     pub(super) fn count(&self) -> usize {
         self.skills.len() + self.commands.len() + self.servers.len() + self.hooks.len()
     }
@@ -1125,19 +1133,14 @@ fn in_texts(folder: &Path, manifest: &Manifest, texts: &[TextFile], provider: Pr
     found
 }
 
-/// What the plugin in `folder` holds, as `provider` reads it. Codex, Grok and Claude Code read
-/// servers and hooks from the same files, and Antigravity from others. Of two servers with one name
-/// Claude Code runs the later one, that of the manifest.
-/// FOUND with claude 2.1.358 (2026-12-25).
-/// <https://antigravity.google/docs/build-plugins.md>
-pub(super) fn of(folder: &Path, manifest: &Manifest, provider: Provider) -> Parts {
-    let mut unread: Vec<String> = manifest.unread.iter().cloned().collect();
-    let (its_servers, its_hooks) = if provider == Provider::Antigravity { (SERVERS_OF_ANTIGRAVITY, "hooks.json") } else { (".mcp.json", "hooks/hooks.json") };
-    let from = found_by(provider, folder, its_servers, manifest, "mcpServers", &mut unread);
+/// The servers of a plugin, and what an Antigravity one starts beside them.
+fn servers(folder: &Path, manifest: &Manifest, provider: Provider, unread: &mut Vec<String>) -> (Vec<Server>, Vec<Program>) {
+    let file = if provider == Provider::Antigravity { SERVERS_OF_ANTIGRAVITY } else { ".mcp.json" };
+    let from = found_by(provider, folder, file, manifest, "mcpServers", unread);
     let mut servers: Vec<Server> = from.iter().flat_map(|(_, file)| servers_in(file)).collect();
-    let (more, sidecars) = if provider == Provider::Antigravity { only_in_antigravity(folder, manifest, &mut unread) } else { Default::default() };
+    let (more, sidecars) = if provider == Provider::Antigravity { only_in_antigravity(folder, manifest, unread) } else { Default::default() };
     servers.extend(more);
-    let mut known = std::collections::BTreeSet::new();
+    let mut known = BTreeSet::new();
     if provider == Provider::Claude {
         servers.reverse();
         servers.retain(|server| known.insert((server.name.clone(), String::new())));
@@ -1145,6 +1148,26 @@ pub(super) fn of(folder: &Path, manifest: &Manifest, provider: Provider) -> Part
     } else {
         servers.retain(|server| known.insert((server.name.clone(), server.entry.to_string())));
     }
+    (servers, sidecars)
+}
+
+/// Only the servers, for a look that nobody may wait for.
+pub(super) fn only_servers(folder: &Path, manifest: &Manifest, provider: Provider) -> Parts {
+    let mut unread = Vec::new();
+    let (servers, _) = servers(folder, manifest, provider, &mut unread);
+    Parts { servers, hides_servers: !unread.is_empty(), unread, ..Parts::default() }
+}
+
+/// What the plugin in `folder` holds, as `provider` reads it. Codex, Grok and Claude Code read
+/// servers and hooks from the same files, and Antigravity from others. Of two servers with one name
+/// Claude Code runs the later one, that of the manifest.
+/// FOUND with claude 2.1.358 (2026-12-25).
+/// <https://antigravity.google/docs/build-plugins.md>
+pub(super) fn of(folder: &Path, manifest: &Manifest, provider: Provider) -> Parts {
+    let mut unread: Vec<String> = manifest.unread.iter().cloned().collect();
+    let (mut servers, sidecars) = servers(folder, manifest, provider, &mut unread);
+    let mut hides_servers = !unread.is_empty() || servers.len() > MOST_LISTED;
+    let its_hooks = if provider == Provider::Antigravity { "hooks.json" } else { "hooks/hooks.json" };
     let texts = found_by(provider, folder, its_hooks, manifest, "hooks", &mut unread);
     let texts = if provider == Provider::Antigravity { texts.into_iter().flat_map(groups_in).collect() } else { texts };
     let mut all = skills(folder, manifest, provider, &mut unread);
@@ -1164,7 +1187,9 @@ pub(super) fn of(folder: &Path, manifest: &Manifest, provider: Provider) -> Part
     };
     let agents = if provider == Provider::Claude { agents.into_iter().map(said).collect() } else { names(agents) };
     if provider == Provider::Antigravity {
-        unread.extend(agents_that_bring_more(folder, manifest, provider));
+        let more = agents_that_bring_more(folder, manifest, provider);
+        hides_servers |= !more.is_empty();
+        unread.extend(more);
     }
     unread.dedup();
     let real = folder.canonicalize().unwrap_or_else(|_| folder.into());
@@ -1183,6 +1208,7 @@ pub(super) fn of(folder: &Path, manifest: &Manifest, provider: Provider) -> Part
         programs,
         others: OTHERS.into_iter().filter(|(file, key, _)| has(file, key)).map(|(_, _, other)| other).collect(),
         unread,
+        hides_servers,
     }
 }
 

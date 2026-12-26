@@ -36,7 +36,7 @@ impl Plugins {
     /// its name to this screen.
     pub fn shelf(&self) -> Shelf {
         let sources = self.sources();
-        let mut read = plugin_list::read(&sources);
+        let mut read = plugin_hold::read_as_used(&sources);
         read.plugins.iter_mut().filter(|plugin| plugin.description == plugin_add::ADDED).for_each(|plugin| plugin.description.clear());
         let lib = Library::discover(&Places::from_env(&self.dir), &crate::render::taken_names());
         let shadowed = ["plugin", "plugins"].into_iter().filter_map(|name| lib.problem_of(name)).map(str::to_string);
@@ -54,7 +54,7 @@ impl Plugins {
         let shelf = self.shelf();
         let its = its_rows(&shelf, plugin);
         let changed = its.iter().any(|now| now.takes_a_yes().iter().any(|held| given.contains(&held.provider)));
-        let fails = |now: &Listed| now.held.iter().filter(|held| given.contains(&held.provider)).find_map(|held| if let State::Broken(why) = &held.state { Some(format!("You said yes to {}, but {} can't use it: {}.", visible(&plugin.name), held.provider.name(), visible(why))) } else { None });
+        let fails = |now: &Listed| now.held.iter().filter(|held| given.contains(&held.provider)).find_map(|held| if let State::Broken(why) | State::Unused(why) = &held.state { Some(format!("You said yes to {}, but {} can't use it: {}.", visible(&plugin.name), held.provider.name(), visible(why))) } else { None });
         let failed = its.into_iter().find_map(fails);
         let line = if let Some(why) = failed { Err(why) } else if changed { Err(format!("{} changed while you were reading it, so your yes doesn't count for it. Read it again.", visible(&plugin.name))) } else { line };
         Said { shelf, line }
@@ -228,7 +228,7 @@ fn goes_on_here(held: &Held) -> Option<String> {
 
 /// What of the plugin `name` still waits for a yes, as these AIs have it: in which, where not in all of them.
 pub(super) fn waits_for(name: &str, held: &[&Held]) -> Vec<String> {
-    let page = format!(": /plugins {}", visible(name));
+    let page = format!(": /plugins {}", visible(&crate::command::as_typed(name)));
     let off: Vec<String> = held.iter().filter(|held| held.is_held_back()).map(|held| held.provider.name().to_string()).collect();
     let there = if off.len() < held.len() { format!(" in {}", in_a_row(&off)) } else { String::new() };
     let is_held = (!off.is_empty()).then(|| format!("Kael keeps it off{there} until you say yes to it{page}."));
@@ -245,7 +245,7 @@ fn waits_elsewhere(shelf: &Shelf, newest: &ToUpdate, of: &[Provider]) -> Option<
     let is_it = |listed: &&Listed| listed.place == Place::Everywhere && newest.of.iter().any(|one| listed.by(one.was.provider).is_some_and(|held| held.id == one.was.id));
     let listed = shelf.plugins.iter().find(is_it)?;
     let waits: Vec<String> = listed.held.iter().filter(|held| !of.contains(&held.provider) && held.is_held_back()).map(|held| held.provider.name().to_string()).collect();
-    (!waits.is_empty()).then(|| format!("Kael keeps it off in {} until you say yes to it: /plugins {}.", in_a_row(&waits), visible(&listed.name)))
+    (!waits.is_empty()).then(|| format!("Kael keeps it off in {} until you say yes to it: /plugins {}.", in_a_row(&waits), visible(&crate::command::as_typed(&listed.name))))
 }
 
 /// Why the plugin `name` doesn't work, as these AIs have it now.
@@ -391,7 +391,7 @@ fn said(news: News, names: &[String], at: &str) -> String {
         News::Renamed => format!("the {plugins} {shown} can have come in the place of one that you said yes to, or along with it, so {} off until you say yes to {them}: {at}/plugins", if one { "it is" } else { "they are" }),
         News::NoYeses => format!("Kael can't tell which plugins you said yes to, so your own ones wait too: {}. Put that file right: {at}/plugins", names.join(", ")),
         News::NoSettings => format!("Claude runs without this project's settings, because Kael can't tell which plugins they turn on: {}. Fix that and they come back", names.join(", ")),
-        News::NoAccount => format!("Codex runs without the plugins of your ChatGPT account, because {}. Fix that and they come back", names.join(", ")),
+        News::NoAccount => format!("Codex runs without {}. Fix that and they come back", names.join(", ")),
         News::Added => format!("a folder you added turns on the {plugins} {shown}. Kael leaves {them} off: if you want {them}, turn {them} on for yourself in Claude Code"),
     }
 }
@@ -555,7 +555,7 @@ mod tests {
         assert_eq!(of(&[(News::Python, "a")]), ["there is a new file in the plugin a that Python can have made, so it is off again. Say yes again: /plugins. Its page says how to keep that from happening"]);
         assert_eq!(of(&[(News::Unasked, "a"), (News::Unasked, "b")]), ["the plugins a and b came or changed without your yes, so they stay off until you say yes: /plugins"]);
         assert_eq!(of(&[(News::OnlyGrok, "a")]), ["Grok goes without the plugin a, because what it would run isn't what you said yes to: /plugins"]);
-        assert_eq!(of(&[(News::NoAccount, "x is so")]), ["Codex runs without the plugins of your ChatGPT account, because x is so. Fix that and they come back"]);
+        assert_eq!(of(&[(News::NoAccount, "your plugins, because x is so")]), ["Codex runs without your plugins, because x is so. Fix that and they come back"]);
         assert!(of(&[(News::NoSettings, "x is not valid JSON")])[0].contains("because Kael can't tell which plugins they turn on: x is not valid JSON."));
     }
 }

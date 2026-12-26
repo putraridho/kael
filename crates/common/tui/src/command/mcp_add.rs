@@ -101,7 +101,7 @@ mod tests {
 
     fn takers() -> Takers {
         let held = Held { provider: Provider::Codex, file: None, target: "x".into(), remote: false, health: McpHealth::Unknown, values: Vec::new(), hidden: None };
-        Takers { dir: "/p".into(), installed: vec![Provider::Claude, Provider::Codex, Provider::Grok], list: vec![Listed { name: "old".into(), place: Place::Everywhere, held: vec![held] }] }
+        Takers { dir: "/p".into(), installed: vec![Provider::Claude, Provider::Codex, Provider::Grok], list: vec![Listed { name: "old".into(), place: Place::Everywhere, held: vec![held], brought: None }] }
     }
 
     #[test]

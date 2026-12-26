@@ -21,6 +21,7 @@ mod claude;
 mod grok;
 pub(in crate::infrastructure) use grok::is_a_name as is_a_name_in_grok;
 
+const NOTHING: &str = "it finds nothing in it that it can use";
 const GONE: &str = "its files are missing: install it again";
 const NOT_HERE: &str = "this project turns it on, but you haven't installed it. To add it for yourself: /plugins add";
 /// How much longer all the files of the plugins that take a yes are read.
@@ -238,6 +239,7 @@ pub(super) fn read_until(from: &Sources, end: Instant) -> Read {
     reading.antigravitys();
     reading.claudes_of_the_project(&claudes);
     reading.leave_out_the_needy();
+    reading.leave_out_where_new();
     if let Some(groks) = groks {
         reading.groks_of_the_project(&groks);
     }
@@ -388,14 +390,17 @@ impl Reading<'_> {
         let folder = found.folder.filter(|folder| found.is_closed || folder.is_dir());
         let known = found.manifest.or_else(|| self.manifest(folder.as_deref().filter(|_| !found.is_closed)?, found.provider));
         let refused = known.as_ref().filter(|_| folder.is_some()).and_then(|manifest| manifest.refused_by(found.provider));
-        let is_read = known.is_some() && self.has_time();
+        let is_in_time = self.has_time();
+        let is_read = known.is_some() && is_in_time;
         let manifest = known.unwrap_or_default();
         let notes_of = |folder: &Path| Some(found.provider).filter(|provider| self.from.is_installed_by(*provider, folder));
         let mut files = folder.map(|folder| {
-            let parts = if is_read {
+            let parts = if is_read && self.from.only_servers {
+                parts::only_servers(&folder, &manifest, found.provider)
+            } else if is_read {
                 Parts { prefix: manifest.name_of(&found.id, found.from.is_some(), &folder), ..parts::of(&folder, &manifest, found.provider) }
             } else {
-                Parts { unread: vec!["its files".into()], ..Parts::default() }
+                Parts { unread: vec!["its files".into()], hides_servers: is_in_time, ..Parts::default() }
             };
             Files { parts, whole: Whole::of(manifest.says(), notes_of(&folder)), folder }
         });
@@ -409,13 +414,19 @@ impl Reading<'_> {
             Stands { state: State::On | State::Installed | State::NeedsYes(_), .. } if refused.is_some() => State::Broken(refused.unwrap_or_default().into()).into(),
             stands => stands,
         };
+        let without = files.as_ref().filter(|_| !self.from.only_servers).map(|files| without(found.provider, files, &manifest, self.end));
+        let (without, is_empty_handed) = without.map(|left| (left.parts, left.is_all)).unwrap_or_default();
+        let stands = match stands {
+            Stands { state: State::On | State::Installed, .. } if is_empty_handed => Stands { state: State::Unused(NOTHING.into()), ..stands },
+            stands => stands,
+        };
         let held = Held {
             provider: found.provider,
             state: stands.state,
             waits: stands.waits,
             given: stands.given,
             version: if matches!(found.version.as_str(), "" | "unknown" | "local") { manifest.version.clone() } else { found.version },
-            without: files.as_ref().map(|files| without(found.provider, files, &manifest, self.end)).unwrap_or_default(),
+            without,
             id: found.id,
             from: found.from,
             files,
@@ -525,6 +536,15 @@ impl Reading<'_> {
             let pack = (pack.name, Pack { version: pack.version, files: Files { folder, parts, whole: Whole::default() }, changed });
             self.read.plugins.push(Listed { name: pack.0, place: Place::Kael, description, held: Vec::new(), pack: Some(pack.1) });
         }
+    }
+}
+
+/// Whether the Codex whose settings are in `home` has files of the plugin `id`; yes where nobody can tell.
+pub(in crate::infrastructure) fn is_in_codex(home: &Path, id: &str) -> bool {
+    let (name, Some(market)) = named(id) else { return false };
+    match std::fs::read_dir(home.join("plugins/cache").join(market).join(name)) {
+        Ok(mut versions) => versions.next().is_some(),
+        Err(why) => why.kind() != std::io::ErrorKind::NotFound,
     }
 }
 

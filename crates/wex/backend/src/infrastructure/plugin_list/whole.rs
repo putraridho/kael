@@ -111,6 +111,12 @@ impl Files {
         self.whole.says == other.whole.says
     }
 
+    /// Whether the file of ChatGPT apps that its manifest names, if any, is the one that `other`'s does.
+    pub(in crate::infrastructure) fn names_the_apps_of(&self, other: &Self) -> bool {
+        let [its, others] = [self, other].map(|files| serde_json::from_str::<Value>(&files.whole.says).unwrap_or_default()["apps"].take());
+        its.is_null() || its == others
+    }
+
     /// The mark that a yes is for: another one once anything of the plugin changes. `None` until
     /// all of it was looked at.
     pub(super) fn mark(&self) -> Option<Mark> {

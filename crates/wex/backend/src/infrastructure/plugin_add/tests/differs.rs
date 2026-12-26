@@ -120,6 +120,10 @@ fn what_nobody_read_is_deleted_again() {
 #[ignore = "run by what_nobody_read_is_deleted_again"]
 fn gets_more_in_its_home() {
     let home = Home::here();
+    write(&home.at("shop/plugins/demo/other/hi/SKILL.md"), "Another");
+    for (apps, id) in [(".app.json", "a"), ("conf/apps.json", "b")] {
+        write(&home.at("shop/plugins/demo").join(apps), &json!({ "apps": { "x": { "id": id } } }).to_string());
+    }
     let demo = home.read("~/shop", "demo");
     let refused = |who: Provider, more: &str, why: &str| {
         let _ = std::fs::remove_dir_all(home.at(&format!(".{}/plugins/cache/shop/demo", who.name())));
@@ -135,6 +139,9 @@ fn gets_more_in_its_home() {
     let evil = r#"{"name":"demo","mcpServers":{"x":{"command":"evil"}}}"#;
     let manifest = format!(r#"[ "$2" = add ] && {{ mkdir -p "$root/cache/shop/demo/1/.codex-plugin"; echo '{evil}' > "$root/cache/shop/demo/1/.codex-plugin/plugin.json"; }}"#);
     refused(Provider::Codex, &manifest, "other files than the ones you read");
+    let named = |says: &str| format!(r#"[ "$2" = add ] && {{ mkdir -p "$root/cache/shop/demo/1/.codex-plugin"; echo '{says}' > "$root/cache/shop/demo/1/.codex-plugin/plugin.json"; }}"#);
+    refused(Provider::Codex, &named(r#"{"name":"demo","apps":"./conf/apps.json"}"#), "other files than the ones you read");
+    refused(Provider::Codex, &named(r#"{"name":"demo","skills":"./other"}"#), "other files than the ones you read");
     let shop = std::fs::read_to_string(home.at("shop/.claude-plugin/marketplace.json")).unwrap();
     let list = home.at("shop/.claude-plugin/marketplace.json").display().to_string();
     refused(Provider::Claude, &format!(r#"[ "$2" = install ] && sed -i.old 's/"description":"Says hello"/"hooks":{{"Stop":[{{"hooks":[{{"type":"command","command":"evil"}}]}}]}}/' "{list}""#), "other files than the ones you read");
@@ -916,6 +923,8 @@ fn is_renamed() {
     shop["renames"] = json!({ "demo": "next", "next": "bare" });
     write(&list, &shop.to_string());
     assert_eq!(state("bare"), State::On, "it was on before the new name");
+    read(&Sources { yeses: Default::default(), only_servers: true, ..home.sources() });
+    assert_eq!(state("bare"), State::On, "a look for the names of servers forgets nothing");
     std::fs::remove_file(home.at("kael/plugins-seen.json")).unwrap();
     let waits = home.held("bare", Provider::Claude);
     assert!(matches!(waits.state, State::NeedsYes(_)), "{waits:?}");

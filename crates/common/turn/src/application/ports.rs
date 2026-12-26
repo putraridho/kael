@@ -242,8 +242,9 @@ pub trait PrivacyAudit: std::fmt::Debug + Send + Sync {
     fn tail(&self, path: &Path, count: usize) -> Vec<crate::domain::privacy::audit::AuditRecord>;
 }
 
-/// The configured MCP servers of a folder and the providers whose config lists each.
-pub type McpDiscovery = Box<dyn Fn(&Path) -> Vec<crate::domain::mcp_access::McpAccess> + Send + Sync>;
+/// The configured MCP servers of a folder and the providers whose config lists each. Those of plugins
+/// are among them where the prompt names one.
+pub type McpDiscovery = Box<dyn Fn(&Path, &str) -> Vec<crate::domain::mcp_access::McpAccess> + Send + Sync>;
 
 /// The outer adapters passed by the composition root to the turn engine.
 pub struct Adapters {
