@@ -240,7 +240,8 @@ fn collect(key: &str, value: &InputValue, folder: &Path, ground: &Ground<'_>, ou
     }
 }
 
-/// The texts in compact JSON, each with the name of the field it is in.
+/// The texts in compact JSON, each with the name of the field it is in. Such a name counts too: Codex
+/// lists its changes by the file.
 fn json_values(json: &str) -> Vec<(String, String)> {
     let mut rest = json;
     let mut key = String::new();
@@ -250,7 +251,10 @@ fn json_values(json: &str) -> Vec<(String, String)> {
             rest = &rest[at + text.len() + 2..];
             rest.starts_with(':')
         });
-        if is_key { key = text } else { out.push((key.clone(), text)) }
+        out.push((if is_key { String::new() } else { key.clone() }, text.clone()));
+        if is_key {
+            key = text;
+        }
     }
     out
 }

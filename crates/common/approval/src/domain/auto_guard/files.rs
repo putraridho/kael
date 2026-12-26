@@ -185,7 +185,10 @@ impl Walk<'_> {
             },
             "unzip" => simple.value_of(&["-d"]).into_iter().for_each(|folder| into(folder, "x")),
             "tar" | "gtar" | "bsdtar" if unpacks || simple.has(&["--extract"]) => {
-                simple.value_of(&["-C", "--directory"]).into_iter().for_each(|folder| into(folder, "x"));
+                simple.value_of(&["-C", "--directory"]).into_iter().for_each(|folder| {
+                    let home = self.path(folder).is_some_and(|folder| folder == self.ground().home());
+                    into(folder, if home { ".profile" } else { "x" });
+                });
             }
             "tar" | "gtar" | "bsdtar" => {}
             _ if SEARCHES.contains(&name) || LOGIN_USERS.contains(&name) => {}
