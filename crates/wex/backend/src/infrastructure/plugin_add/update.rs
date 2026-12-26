@@ -16,7 +16,7 @@ use super::others::{that_come_along, Others, BRINGS};
 use super::{kaels, mark, own_command, Found, Origin, Repo, Source, Stop, ToAdd, FROM_MARKETPLACES, PATIENCE, STOPPED};
 use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::mcp_project_servers::settings;
-use crate::infrastructure::plugin_list::{changed_files, expect, forget, is_alike, For, Held, Listed, Sources, State, Unpacked};
+use crate::infrastructure::plugin_list::{changed_files, expect, forget, is_alike, keep, read_in, For, Held, Listed, Sources, State, Unpacked};
 
 const OWN_FOLDER: &str = "it is a folder of yours, so it is as new as you make it";
 const KEEPS_ITS_OWN: &str = "It keeps the version that it had";
@@ -219,6 +219,14 @@ fn mark_there(held: &Held) -> Option<String> {
     mark(&held.files.as_ref()?.folder)
 }
 
+/// Have the person's yes to the project's own copy, which stays as it is, outlive the one for all projects.
+fn keep_the_projects(from: &Sources, user: &Path, was: &Held) -> Result<(), String> {
+    let read = if was.provider == Provider::Claude { read_in(from, PATIENCE) } else { return Ok(()) };
+    let of_the_project = read.plugins.iter().filter(|listed| listed.place == Place::Project).filter_map(|listed| listed.by(Provider::Claude)).filter(|held| held.id == was.id);
+    let covered = of_the_project.filter(|held| held.given.as_ref().is_some_and(|yes| yes.given_for == For::Everywhere));
+    covered.filter_map(|held| from.yeses.to(For::ThisProject, Provider::Claude, &was.id, held.files.as_ref(), false)).try_for_each(|yes| keep(user, &yes))
+}
+
 /// `before`: the mark of the files that it had.
 fn bring(from: &Sources, plugin: &ToAdd, was: &Held, before: Option<String>, stop: &Stop) -> Result<(), String> {
     let (user, provider) = (from.kael.as_deref().ok_or(NO_FOLDER)?, was.provider);
@@ -234,6 +242,7 @@ fn bring(from: &Sources, plugin: &ToAdd, was: &Held, before: Option<String>, sto
     let origin = known_as(from, provider, market).unwrap_or_else(|| plugin.offer.origin.clone());
     let others = Others::known(from, user, provider, &had, (&was.id, &origin))?;
     let _at_work = had.while_at_work(from, user, provider)?;
+    keep_the_projects(from, user, was)?;
     let done = own_command::update(&from.dir, provider, &was.id, stop);
     let now = Has::now(from, provider);
     others.settle(user, &now)?;

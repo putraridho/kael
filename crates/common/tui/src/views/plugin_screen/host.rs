@@ -107,3 +107,26 @@ pub struct Said {
     pub shelf: Shelf,
     pub line: Result<String, String>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn work_that_nobody_waits_for_is_stopped_unless_it_goes_on() {
+        let is_stopped = |goes_on: bool| {
+            let (tell, told) = std::sync::mpsc::channel();
+            let job = Job::new(move |stop| {
+                let until = std::time::Instant::now() + Duration::from_millis(if goes_on { 200 } else { 9000 });
+                while !stop.load(Ordering::Relaxed) && std::time::Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                let _ = tell.send(stop.load(Ordering::Relaxed));
+            });
+            drop(if goes_on { job.that_goes_on() } else { job });
+            told.recv_timeout(Duration::from_secs(10)).unwrap()
+        };
+        assert_eq!((is_stopped(false), is_stopped(true)), (true, false));
+    }
+}

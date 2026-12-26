@@ -71,7 +71,8 @@ pub(in crate::infrastructure) fn has_an_account() -> bool {
 /// it is; `None` when nobody can tell which there are.
 fn starts(config: &toml::Table, others: Option<Vec<toml::Table>>, auth: &str) -> Starts {
     let has_no_remote = |config: &toml::Table| codex_feature_is_off(config, "remote_plugin");
-    let Some(others) = others.filter(|others| !has_no_remote(config) && !others.iter().any(has_no_remote) && is_with_chatgpt(config, auth)) else {
+    let is_as_the_person_says = |others: &Vec<toml::Table>| !others.iter().any(|other| has_no_remote(other) || !keeps_the_login(other, auth));
+    let Some(others) = others.filter(|others| !has_no_remote(config) && is_with_chatgpt(config, auth) && is_as_the_person_says(others)) else {
         return Starts::WithoutPlugins;
     };
     let is_fetched = |known: &toml::Value| known.get("source_type").and_then(toml::Value::as_str) != Some("local");
@@ -86,8 +87,7 @@ fn starts(config: &toml::Table, others: Option<Vec<toml::Table>>, auth: &str) ->
 /// only a key allowed, what `auth.json` says counts for nothing. Without a mode, a key goes before the
 /// tokens.
 fn is_with_chatgpt(config: &toml::Table, auth: &str) -> bool {
-    let says = |key: &str, value: &str| config.get(key).and_then(toml::Value::as_str) == Some(value);
-    if says("cli_auth_credentials_store", "keyring") || says("forced_login_method", "api") {
+    if !keeps_the_login(config, auth) {
         return false;
     }
     let auth: Value = serde_json::from_str(auth).unwrap_or_default();
@@ -96,6 +96,20 @@ fn is_with_chatgpt(config: &toml::Table, auth: &str) -> bool {
         Some("chatgpt") => true,
         _ => auth["tokens"].is_object() && !auth["OPENAI_API_KEY"].is_string(),
     }
+}
+
+/// Whether `config`, the person's or another that Codex reads, lets a ChatGPT login in `auth.json` count.
+/// FOUND with codex 0.180.0 (2026-12-26): a trusted project's config can say each of these too, and
+/// OpenAI's list is then fetched as without a login.
+fn keeps_the_login(config: &toml::Table, auth: &str) -> bool {
+    let says = |key: &str, value: &str| config.get(key).and_then(toml::Value::as_str) == Some(value);
+    let is_the_account = |forced: &toml::Value| {
+        let auth: Value = serde_json::from_str(auth).unwrap_or_default();
+        let is_it = |id: &toml::Value| id.as_str().is_some() && id.as_str() == auth["tokens"]["account_id"].as_str();
+        forced.as_array().map_or_else(|| is_it(forced), |ids| ids.iter().any(is_it))
+    };
+    let store = ["keyring", "ephemeral"].iter().any(|store| says("cli_auth_credentials_store", store));
+    !store && !says("forced_login_method", "api") && config.get("forced_chatgpt_workspace_id").is_none_or(is_the_account)
 }
 
 impl Starts {
@@ -158,5 +172,11 @@ mod tests {
         assert_eq!(words_with(no_remote, CHATGPT), WITHOUT_PLUGINS, "OpenAI's list is fetched then");
         assert_eq!(starts(&toml::Table::new(), Some(vec![no_remote.parse().unwrap()]), CHATGPT), Starts::WithoutPlugins, "also where another config says so");
         assert_eq!(words_with("cli_auth_credentials_store = \"auto\"", CHATGPT), ["app-server"]);
+        let account = r#"{"auth_mode":"chatgpt","tokens":{"access_token":"x","account_id":"acc"}}"#;
+        let beside = |other: &str| starts(&toml::Table::new(), Some(vec![other.parse().unwrap()]), account).words();
+        for other in ["cli_auth_credentials_store = \"keyring\"", "cli_auth_credentials_store = \"ephemeral\"", "forced_login_method = \"api\"", "forced_chatgpt_workspace_id = \"other\""] {
+            assert_eq!(beside(other), WITHOUT_PLUGINS, "a project or this computer says {other}");
+        }
+        assert_eq!(beside("forced_chatgpt_workspace_id = [\"other\", \"acc\"]"), ["app-server"]);
     }
 }

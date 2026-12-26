@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use super::*;
-use crate::infrastructure::plugin_list::{is_alike, is_copy, is_copy_in_use, Files};
+use crate::infrastructure::plugin_list::{is_alike, is_copy, is_copy_in_use, keep, Files};
 
 const TAIL: &str = "known=; plugins=; on=; toml=";
 
@@ -78,6 +78,16 @@ fn copies_are_compared_by_all_their_files() {
         write(&codexs.join(made), &format!("---\nname: x\n---\n\n# x\n\n## Command Template\n\n{text}\n"));
         assert_eq!((by(Provider::Codex, &read, &codexs), same(&read, &codexs)), (is_it, false), "Codex makes a skill of a command: {text}");
     }
+    for at in [&read, &codexs] {
+        write(&at.join(".codex-plugin/plugin.json"), r#"{"name":"x","commands":["./more/go.md"]}"#);
+        write(&at.join("more/go.md"), "---\ndescription: Goes\n---\n");
+    }
+    for (text, is_it) in [("Go.", true), ("No command template body was found.", true), ("Stop.", false)] {
+        write(&codexs.join(made), &format!("---\nname: x\n---\n\n# x\n\n## Command Template\n\n{text}\n"));
+        assert_eq!(by(Provider::Codex, &read, &codexs), is_it, "it puts that beside the plugin's own manifest too: {text}");
+    }
+    write(&codexs.join(".codex-plugin/more/SKILL.md"), "Go.");
+    assert!(!by(Provider::Codex, &read, &codexs));
 
     let packed = copy("packed", "hi");
     let its = copy("its", "hi");
@@ -107,6 +117,7 @@ fn gets_more_in_its_home() {
     let home = Home::here();
     let demo = home.read("~/shop", "demo");
     let refused = |who: Provider, more: &str, why: &str| {
+        let _ = std::fs::remove_dir_all(home.at(&format!(".{}/plugins/cache/shop/demo", who.name())));
         home.fake(who.name(), more);
         let said = home.add(&demo, &[who])[0].clone().unwrap_err();
         assert!(said.contains(why), "{more}: {said}");
@@ -549,6 +560,18 @@ fn has_one_for_the_project_too() {
     let state = |folder: &str| its.iter().find(|held| held.files.as_ref().unwrap().folder.ends_with(folder)).unwrap().state.clone();
     assert!(state("old") == State::On && matches!(state("1"), State::Unused(_)), "{its:?}");
     assert!(Holds::from(&home.sources(), &[]).claude.is_empty());
+    write(&home.at("project/.claude/settings.json"), r#"{"enabledPlugins":{"demo@shop":true}}"#);
+    let its_state = || home.have().iter().filter_map(|listed| listed.by(Provider::Claude).cloned()).find(|held| held.files.as_ref().unwrap().folder.ends_with("old")).unwrap();
+    let waits = its_state();
+    assert!(matches!(waits.state, State::NeedsYes(_)), "the project turns it on, and nobody read this one: {waits:?}");
+    assert_eq!(Holds::from(&home.sources(), &[]).claude.get("demo@shop"), Some(&false));
+    keep(&home.at("kael"), &waits.waits.unwrap().yes.unwrap()).unwrap();
+    assert_eq!(its_state().state, State::On);
+    write(&home.at("old/run.sh"), "changed");
+    std::fs::remove_file(home.at("project/.claude/settings.json")).unwrap();
+    assert!(matches!(its_state().state, State::NeedsYes(_)), "there was a yes to it here");
+    write(&home.at("old/run.sh"), "older");
+    assert_eq!(its_state().state, State::On);
     now["plugins"]["demo@shop"].as_array_mut().unwrap().pop();
     write(&list, &now.to_string());
     assert!(matches!(home.held("demo", Provider::Claude).state, State::NeedsYes(_)), "without the other one that yes can only be for this one");
@@ -730,7 +753,8 @@ fn keeps_what_was_saved() {
     assert_eq!(gone().last().unwrap(), "plugin uninstall demo@shop --scope user --json", "the page says that its data goes");
 }
 
-/// What the real codex 0.180.0 writes for a command file with Windows line endings: its text with plain ones.
+/// What the real codex 0.180.0 writes for a command file with Windows line endings: it keeps them between
+/// the lines.
 #[test]
 fn a_command_with_windows_line_endings_is_the_one_that_was_read() {
     let root = Dir::new();
@@ -738,7 +762,7 @@ fn a_command_with_windows_line_endings_is_the_one_that_was_read() {
     for at in [&read, &codexs] {
         write(&at.join("commands/c.md"), "---\r\ndescription: d\r\n---\r\nGo.\r\nOn.\r\n");
     }
-    write(&codexs.join(".codex-plugin/migrated-command-skills/source-command-c/SKILL.md"), "---\nname: \"source-command-c\"\ndescription: \"d\"\n---\n\n# source-command-c\n\nUse this skill when the user asks to run the migrated source command `c`.\n\n## Command Template\n\nGo.\nOn.\n");
+    write(&codexs.join(".codex-plugin/migrated-command-skills/source-command-c/SKILL.md"), "---\nname: \"source-command-c\"\ndescription: \"d\"\n---\n\n# source-command-c\n\nUse this skill when the user asks to run the migrated source command `c`.\n\n## Command Template\n\nGo.\r\nOn.\n");
     assert!(is_copy(&read, &codexs, Provider::Codex, Instant::now() + PATIENCE));
 }
 
