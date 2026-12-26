@@ -483,6 +483,10 @@ async fn signs_in_and_opens_in_a_home() {
     r.out.clear();
     r.repl.page_of_plugin("good");
     assert!(r.out.text().contains("good isn't installed any more") && r.out.text().contains("two") && !r.out.text().contains("No plugin matches"), "{}", r.out.text());
+    std::fs::write(std::path::Path::new(&std::env::var("HOME").unwrap()).join(".codex/config.toml"), "[").unwrap();
+    r.out.clear();
+    r.repl.page_of_plugin("good");
+    assert!(!r.out.text().contains("isn't installed any more") && r.out.text().contains("is not valid TOML"), "nobody can tell that: {}", r.out.text());
 }
 
 #[tokio::test]

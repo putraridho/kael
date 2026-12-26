@@ -706,10 +706,14 @@ echo '[{"name":"maps","enabled":true,"auth_status":"not_logged_in"}]'
         assert_eq!(plugins[0].held[0].hidden, None, "only of Claude's does Kael know that it leaves some out");
 
         let of_claudes = |place| Listed { name: "plugin:kit:same".into(), place, held: vec![held()], brought: Some(Brought { plugin: "kit".into(), server: "same".into() }) };
+        let times = || std::fs::read_to_string(format!("{}.asked", std::env::var("CLAUDE_BIN").unwrap())).unwrap().lines().count();
         for (settled, is_left_out) in [(true, true), (false, false)] {
             let mut left_out = [of_claudes(Place::Plugin)];
             check_listed_with(&left_out.clone(), &project, |_| settled).answers.iter().for_each(|answer| super::super::mcp_list::take_in(&mut left_out, &answer));
             assert_eq!(left_out[0].held[0].hidden.is_some_and(|why| why.contains("leaves it out")), is_left_out, "asked elsewhere, it can't know all: {left_out:?}");
+            let before = times();
+            check_listed_with(&[of_claudes(Place::Plugin)], &project, |_| settled).answers.iter().for_each(drop);
+            assert_eq!(times(), before, "it was asked about that one, though it said nothing of it");
         }
         let mut unused = of_claudes(Place::Plugin);
         unused.held[0].hidden = Some("its plugin is off");
