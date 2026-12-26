@@ -78,8 +78,12 @@ impl Plugins {
         let name = visible(&plugin.name);
         let has_hooks = |held: &&Held| held.provider == Provider::Codex && held.files.as_ref().is_some_and(|files| !files.parts.hooks.is_empty());
         let codexs = if plugin.given().iter().any(has_hooks) { " Codex keeps the one for its hooks, in case you turn it on there: /hooks in codex takes that back." } else { "" };
-        let now = if plugin.is_on_by_a_yes() { "" } else { " It is on as before, and Kael won't hold it back when it changes." };
-        plugin_hold::take_back_yes(&self.dir, plugin).map(|()| format!("You took back your yes to {name}.{now}{codexs}")).map_err(|why| format!("Your yes to {name} is still there: {why}."))
+        let now = |waits: bool| match waits {
+            true => " It is off until you say yes again.",
+            false if plugin.is_on_by_a_yes() => "",
+            false => " It is on as before, and Kael won't hold it back when it changes.",
+        };
+        plugin_hold::take_back_yes(&self.dir, plugin).map(|waits| format!("You took back your yes to {name}.{}{codexs}", now(waits))).map_err(|why| format!("Your yes to {name} is still there: {why}."))
     }
 
     /// Add `plugin` with the person's yes to it.

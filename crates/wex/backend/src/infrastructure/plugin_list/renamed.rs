@@ -39,15 +39,18 @@ pub(super) fn with_new_names(from: &Sources, markets: &mut Markets, claudes: &Cl
     let before: Seen = std::fs::read_to_string(user.join(FILE)).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
     let on_of = |name: &str| own.iter().filter(|(id, on)| **on && market(id) == Some(name)).map(|(id, _)| id.clone()).collect::<BTreeSet<String>>();
     let (mut now, mut new) = (Seen::default(), Vec::new());
-    for (provider, ids) in given {
-        for (id, name) in ids.iter().filter_map(|id| Some((id, market(id)?))) {
+    for (provider, ids) in &given {
+        for (id, has_a_yes, name) in ids.iter().filter_map(|(id, has_a_yes)| Some((id, *has_a_yes, market(id)?))) {
             let on = on_of(name);
-            let names = markets.renamed(id);
-            let is_gone = names.is_empty() && !own.contains_key(id) && !claudes.on.contains_key(id) && markets.entry(id) == Told::NotListed;
-            new.extend(names.into_iter().map(|new| (provider, new, Instead::Of(id.clone()))));
-            if is_gone && !before.gone.contains(id) {
-                let known = before.on.get(name);
-                new.extend(on.iter().filter(|id| known.is_none_or(|known| !known.contains(*id))).map(|new| (provider, new.clone(), Instead::MaybeOf(id.clone()))));
+            let known = before.on.get(name);
+            let was_on = known.is_some_and(|known| known.contains(id));
+            let is_there = own.contains_key(id) || claudes.on.contains_key(id);
+            let names = if has_a_yes || is_there || was_on { markets.renamed(id) } else { Some(Vec::new()) };
+            let has_left = names.as_ref().is_none_or(Vec::is_empty) && !is_there;
+            let is_gone = has_left && (names.is_none() || markets.entry(id) == Told::NotListed);
+            new.extend(names.unwrap_or_default().into_iter().map(|new| (*provider, new, Instead::Of(id.clone()))));
+            if is_gone && !before.gone.contains(id) || has_left && was_on {
+                new.extend(on.iter().filter(|id| known.is_none_or(|known| !known.contains(*id))).map(|new| (*provider, new.clone(), Instead::MaybeOf(id.clone()))));
             }
             if is_gone {
                 now.gone.insert(id.clone());
@@ -55,7 +58,8 @@ pub(super) fn with_new_names(from: &Sources, markets: &mut Markets, claudes: &Cl
             now.on.insert(name.into(), on);
         }
     }
-    let waits: Vec<(Provider, String, Instead)> = new.into_iter().filter(|(provider, id, _)| !from.yeses.for_all(*provider).contains(id)).collect();
+    let has_a_line = |provider: Provider, id: &str| given.iter().any(|(of, ids)| *of == provider && ids.contains_key(id));
+    let waits: Vec<(Provider, String, Instead)> = new.into_iter().filter(|(provider, id, _)| !has_a_line(*provider, id)).collect();
     let is_kept = waits.is_empty() || keep_waiting(user, &waits).is_ok();
     if is_kept && now != before {
         let _ = keep(user, &now);
