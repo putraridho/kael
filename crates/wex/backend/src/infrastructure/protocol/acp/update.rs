@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 
 use super::tool_row::{tool_row_diffs, tool_row_output, tool_row_summary};
 use super::Acp;
-use crate::domain::event::of_call;
+use crate::domain::event::{of_call, SubAgentKind, SubAgentStep};
 use crate::infrastructure::json_object::Object;
 use crate::{Event, Todo, TodoState};
 
@@ -85,15 +85,25 @@ impl Acp {
                         events.extend(over.then_some(Event::Quiet { server }));
                         return events;
                     }
-                    let name = call["name"].as_str().or(call["title"].as_str()).unwrap_or("tool").to_string();
-                    let Some(summary) = tool_row_summary(call).or_else(|| ended.then_some(name)) else { return events };
-                    self.announced.insert(id.into());
-                    self.awaiting.push_back(id.into());
-                    events.extend(of_call(Some(id), vec![Event::Tool(summary)]));
+                    if let Some(step) = sub_agent_spawn(id, call) {
+                        self.announced.insert(id.into());
+                        self.awaiting.push_back(id.into());
+                        events.push(Event::SubAgent(step));
+                    } else {
+                        let name = call["name"].as_str().or(call["title"].as_str()).unwrap_or("tool").to_string();
+                        let Some(summary) = tool_row_summary(call).or_else(|| ended.then_some(name)) else { return events };
+                        self.announced.insert(id.into());
+                        self.awaiting.push_back(id.into());
+                        events.extend(of_call(Some(id), vec![Event::Tool(summary)]));
+                    }
                 }
                 if ended && self.awaiting.iter().any(|waiting| waiting == id) {
                     self.awaiting.retain(|waiting| waiting != id);
-                    events.extend(completed_call_events(id, &self.calls[id]));
+                    if let Some(step) = sub_agent_ended(id, &self.calls[id]) {
+                        events.push(Event::SubAgent(step));
+                    } else {
+                        events.extend(completed_call_events(id, &self.calls[id]));
+                    }
                 }
                 return events;
             }
@@ -122,13 +132,43 @@ impl Acp {
             let call = &self.calls[&id];
             let status = call["status"].as_str();
             if matches!(status, Some("completed" | "failed")) {
-                events.extend(completed_call_events(&id, call));
-            } else {
+                if let Some(step) = sub_agent_ended(&id, call) {
+                    events.push(Event::SubAgent(step));
+                } else {
+                    events.extend(completed_call_events(&id, call));
+                }
+            } else if sub_agent_spawn(&id, call).is_none() {
                 events.extend(of_call(Some(&id), vec![Event::ToolResult { ok: true, text: STILL_RUNNING.into(), exit: None }]));
             }
         }
         events
     }
+}
+
+fn sub_agent_spawn(id: &str, call: &Value) -> Option<SubAgentStep> {
+    if call["name"].as_str() != Some("invoke_subagent") {
+        return None;
+    }
+    let input = &call["rawInput"];
+    let nickname = input["Role"].as_str().or(input["role"].as_str()).filter(|s| !s.is_empty()).map(String::from);
+    let prompt = input["Prompt"].as_str().or(input["prompt"].as_str()).filter(|s| !s.is_empty()).map(String::from);
+    let model = input["Model"].as_str().or(input["model"].as_str()).filter(|s| !s.is_empty() && *s != "inherit").map(String::from);
+    Some(SubAgentStep { agent_id: id.into(), nickname, model, prompt, kind: SubAgentKind::Spawned })
+}
+
+fn sub_agent_ended(id: &str, call: &Value) -> Option<SubAgentStep> {
+    let mut step = sub_agent_spawn(id, call)?;
+    let (text, _) = tool_row_output(call);
+    let ok = call["status"].as_str() == Some("completed");
+    step.prompt = None;
+    step.kind = if !ok {
+        SubAgentKind::Stopped { message: (!text.is_empty()).then_some(text) }
+    } else if text.contains("conversationId") {
+        SubAgentKind::Running
+    } else {
+        SubAgentKind::Done { message: text }
+    };
+    Some(step)
 }
 
 fn completed_call_events(id: &str, call: &Value) -> Vec<Event> {
