@@ -607,3 +607,53 @@ fn leaves_what_it_cannot_read() {
     let said = home_line(&bring(&home, &two, &[Provider::Claude]));
     assert!(said.contains("Kael can't tell what it has") && !home.log("claude").contains("plugin update"), "Claude Code is told nothing then: {said}");
 }
+
+/// A `codex` that has its own yes for a hook, by a hash that is another one with another command.
+const ASKS_FOR_HOOKS: &str = r#"
+if [ "$1" = app-server ]; then
+  command=$(sed 's/.*"command":"\([^"]*\)".*/\1/' "$HOME"/.codex/plugins/cache/shop/demo/1/hooks/hooks.json)
+  trust=untrusted
+  while read -r line; do
+    id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+    case "$line" in
+      *'"initialized"'*) continue ;;
+      *hooks/list*) result='{"data":[{"hooks":[{"key":"demo@shop:hooks/hooks.json:session_start:0:0","pluginId":"demo@shop","command":"'$command'","currentHash":"sha256:'$command'","trustStatus":"'$trust'"}]}]}' ;;
+      *batchWrite*) trust=trusted; echo "trusts $command" >> "$0.log"; echo "$command" > "$0.trusts"; result='{"status":"ok"}' ;;
+      *) result='{}' ;;
+    esac
+    printf '{"id":%s,"result":%s}\n' "$id" "$result"
+  done
+  exit
+fi
+"#;
+
+#[cfg(unix)]
+#[test]
+fn codex_gets_the_yes_to_the_hooks_of_each_version() {
+    in_a_home("updates::hooks_of_each_version");
+}
+
+#[test]
+#[ignore = "run by codex_gets_the_yes_to_the_hooks_of_each_version"]
+fn hooks_of_each_version() {
+    let home = Home::here();
+    let hooks = |command: &str| format!(r#"{{"hooks":{{"SessionStart":[{{"hooks":[{{"type":"command","command":"{command}"}}]}}]}}}}"#);
+    let trusted = || home.log("codex").lines().filter_map(|line| line.strip_prefix("trusts ").map(str::to_string)).collect::<Vec<_>>();
+    write(&home.at("shop/plugins/demo/hooks/hooks.json"), &hooks("one"));
+    home.shop_is_a_repository();
+    let known = "\n[ ! -e \"$0.trusts\" ] || printf '\\n[hooks.state.\"demo@shop:hooks/hooks.json:session_start:0:0\"]\\ntrusted_hash = \"sha256:%s\"\\n' \"$(cat \"$0.trusts\")\" >> \"$codex/config.toml\"\n";
+    write(&home.at("codex"), &(PLUGIN_INSTALLER.replacen("echo", &format!("{}\necho", ASKS_FOR_HOOKS.trim()), 1) + known));
+    assert_eq!(home.add(&home.read("~/shop", "demo"), &[Provider::Codex]), [Ok(())]);
+    assert_eq!(trusted(), ["one"]);
+    write(&home.at("shop/plugins/demo/hooks/hooks.json"), &hooks("two"));
+    assert_eq!(bring(&home, &newest(&home, "demo").unwrap(), &[Provider::Codex]), [Ok(())]);
+    assert_eq!(trusted(), ["one", "two"], "it has a yes for the hook already, and that is for the old one");
+    write(&home.at("shop/plugins/demo/run.sh"), "another");
+    assert_eq!(bring(&home, &newest(&home, "demo").unwrap(), &[Provider::Codex]), [Ok(())]);
+    assert_eq!(trusted(), ["one", "two", "two"], "the hook is the same, and what it runs isn't");
+    write(&home.at(".codex/plugins/cache/shop/demo/1/run.sh"), "by somebody else");
+    let changed = home.row("demo");
+    assert!(changed.by(Provider::Codex).unwrap().is_held_back());
+    assert_eq!(crate::infrastructure::plugin_hold::say_yes(&home.at("project"), &changed), (vec![Provider::Codex], vec![]));
+    assert_eq!(trusted().len(), 4);
+}

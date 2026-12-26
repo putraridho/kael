@@ -241,7 +241,7 @@ fn looks_after_a_kill() {
     assert_eq!(held(), ["bare@shop", "demo@shop", "needy@shop"]);
     let left = || std::fs::read_dir(home.at("kael/plugins-at-work")).unwrap().map(|entry| entry.unwrap().path()).collect::<Vec<_>>();
     let started = left().into_iter().find(|at| at.extension().is_none()).unwrap();
-    std::fs::File::options().write(true).open(&started).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(400)).unwrap();
+    std::fs::File::options().write(true).open(&started).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(700)).unwrap();
     assert_eq!((held().len(), left().len()), (3, 0), "it is kept once the command is over");
     assert_eq!(held().len(), 3);
     let mut got = home.at(".claude/plugins/cache/shop");
@@ -275,8 +275,84 @@ fn holds_while_at_work() {
     home.claude("plugin install demo@shop");
     let held = || Holds::from(&home.sources(), &[]).claude;
     assert_eq!((held().get("demo@shop"), home.yeses()), (Some(&false), 0));
+    let records = || std::fs::read_dir(home.at("kael/plugins-at-work")).unwrap().map(|entry| entry.unwrap().path()).filter(|at| at.extension().is_none()).collect::<Vec<_>>();
+    let started = |ago: i64| {
+        let now = std::time::SystemTime::now();
+        let span = std::time::Duration::from_secs(ago.unsigned_abs());
+        std::fs::File::options().write(true).open(&records()[0]).unwrap().set_modified(if ago < 0 { now + span } else { now - span }).unwrap();
+    };
+    started(7000);
+    assert_eq!((held().len(), records().len(), home.yeses()), (1, 1, 0), "its Kael lives, however long it takes");
+    let list = home.at(".claude/plugins/installed_plugins.json");
+    let was = std::fs::read_to_string(&list).unwrap();
+    write(&list, "{");
+    held();
+    assert_eq!(records().len(), 1, "nobody can tell what is new");
+    write(&list, &was);
     drop(at_work);
     assert!(held().is_empty() && std::fs::read_dir(home.at("kael/plugins-at-work")).unwrap().next().is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_record_tells_only_what_is_surely_new() {
+    in_a_home("along::reads_records");
+}
+
+#[test]
+#[ignore = "run by a_record_tells_only_what_is_surely_new"]
+fn reads_records() {
+    let home = Home::here();
+    home.claude(&format!("plugin marketplace add {}", home.at("shop").display()));
+    home.claude("plugin install demo@shop");
+    let files = [".claude/settings.json", ".claude/plugins/installed_plugins.json"].map(|file| home.at(file));
+    let record = home.at("kael/plugins-at-work/1-0");
+    let held = || Holds::from(&home.sources(), &[]).claude.into_keys().collect::<Vec<_>>();
+    let ago = |secs: u64| std::fs::File::options().write(true).open(&record).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(secs)).unwrap();
+    for text in [json!({ "files": files }), json!({ "files": files, "before": { "demo@shop": { "version": "1", "is_on": true } } }), json!({ "files": files, "before": { "x@y": ["1", true, 3] } }), json!([])] {
+        write(&record, &text.to_string());
+        assert!(held().is_empty(), "another Kael's: {text}");
+        ago(700);
+        assert!(held().is_empty() && !record.exists() && home.yeses() == 0, "{text}");
+    }
+    let had = |stand: Value| write(&record, &json!({ "files": files, "before": { "demo@shop": stand } }).to_string());
+    had(json!([null, true]));
+    assert!(held().is_empty(), "the person had it on, and Claude Code only fetched it");
+    had(json!(["1", false]));
+    assert_eq!(held(), ["demo@shop"], "it was turned on along with another");
+    write(&record, &json!({ "files": files, "before": {} }).to_string());
+    ago(500);
+    assert_eq!((held().len(), record.exists()), (1, true), "the command can still be at work");
+    let list = std::fs::read_to_string(&files[1]).unwrap();
+    let installed = |at: &str| write(&files[1], &list.replace("\"scope\"", &format!("\"installedAt\":\"{at}\",\"scope\"")));
+    installed("2999-01-01T00:00:00.000Z");
+    assert!(held().is_empty(), "the person installed it, long after that Kael ended");
+    installed("2001-01-01T00:00:00.000Z");
+    assert_eq!(held().len(), 1);
+    std::fs::File::options().write(true).open(&record).unwrap().set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(9000)).unwrap();
+    assert_eq!((held().len(), record.exists(), home.yeses()), (1, false, 1), "the clock was set back");
+    let waits = home.held("demo", Provider::Claude).waits.unwrap();
+    assert_eq!(waits.why, crate::infrastructure::plugin_list::Why::Unasked, "there never was a yes that something changed since");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_record_keeps_its_name_to_itself() {
+    in_a_home("along::same_name");
+}
+
+/// In a container each Kael has the same process id.
+#[test]
+#[ignore = "run by a_record_keeps_its_name_to_itself"]
+fn same_name() {
+    let home = Home::here();
+    home.claude(&format!("plugin marketplace add {}", home.at("shop").display()));
+    write(&home.at(&format!("kael/plugins-at-work/{}-0", std::process::id())), &json!({ "files": [home.at(".claude/settings.json"), home.at(".claude/plugins/installed_plugins.json")], "before": {} }).to_string());
+    write(&home.at(&format!("kael/plugins-at-work/{}-1.lock", std::process::id())), "");
+    home.claude("plugin install demo@shop");
+    let next = super::super::change::Has::now(&home.sources(), Provider::Claude);
+    drop(next.while_at_work(&home.sources(), &home.at("kael"), Provider::Claude).unwrap());
+    assert_eq!(Holds::from(&home.sources(), &[]).claude.into_keys().collect::<Vec<_>>(), ["demo@shop"]);
 }
 
 /// An update and turning one on do the same to the others as an add.

@@ -546,7 +546,9 @@ fn codex_gets_no_plugin_that_only_the_repository_turns_on() {
     let absent = one(&sources);
     assert_eq!((absent.place, absent.needs_you()), (Place::Everywhere, true), "in one row with another AI's copy");
     let waits = absent.by(Provider::Codex).unwrap().waits.clone().unwrap();
-    assert_eq!((waits.why, waits.hooks), (Why::Project, vec![CodexHook { key: "demo@market:hooks/hooks.json:stop:0:0".into(), command: "say done".into() }]), "one yes covers its hooks");
+    assert_eq!(waits.why, Why::Project);
+    let hooks = hooks_for_codex("demo@market", absent.by(Provider::Codex).unwrap().files.as_ref().unwrap());
+    assert_eq!(hooks, [CodexHook { key: "demo@market:hooks/hooks.json:stop:0:0".into(), command: "say done".into() }], "one yes covers its hooks");
     world.write(".codex/config.toml", "[plugins.\"demo@market\"]\nenabled = false\n");
     let off = one(&sources);
     assert_eq!((off.place, state(&off, Provider::Codex), off.takes_a_yes().len()), (Place::Everywhere, Some(&State::Off), 1));
@@ -861,8 +863,9 @@ fn a_codex_plugin_that_changed_since_the_yes_asks_codex_about_its_hooks_again() 
     assert_eq!(state(&world.one(), Provider::Codex), Some(&State::On));
     write(&folder.join("hooks/hooks.json"), r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"other"}]}]}}"#);
     let changed = world.one();
-    let waits = changed.by(Provider::Codex).unwrap().waits.clone().unwrap();
-    assert_eq!((waits.why, waits.hooks.iter().map(|hook| hook.command.as_str()).collect::<Vec<_>>()), (Why::Changed, vec!["other"]));
+    let held = changed.by(Provider::Codex).unwrap();
+    assert_eq!(held.waits.as_ref().unwrap().why, Why::Changed);
+    assert_eq!(hooks_for_codex(&held.id, held.files.as_ref().unwrap()).iter().map(|hook| hook.command.as_str()).collect::<Vec<_>>(), ["other"]);
     world.write("project/.codex/config.toml", "[plugins.\"demo@market\"]\nenabled = false\n");
     assert_eq!(state(&world.one(), Provider::Codex), Some(&State::Off), "this project turns it off");
 }

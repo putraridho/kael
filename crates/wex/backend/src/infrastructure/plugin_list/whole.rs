@@ -117,6 +117,14 @@ impl Files {
         Some(Mark { all, pythons: files.pythons.iter().map(|(file, mark)| (mark.clone(), file.clone())).collect() })
     }
 
+    /// Whether all of it is still as it was when it was looked at.
+    pub(in crate::infrastructure) fn are_the_same_now(&self, end: Instant) -> bool {
+        let mut now = self.clone();
+        now.whole.files = None;
+        now.look_at_all(end);
+        now.mark().is_some_and(|now| Some(now) == self.mark())
+    }
+
     /// Take `files` of Python's out of the folder, and look at it again until `end`.
     pub(super) fn without_pythons(&mut self, files: &[PathBuf], end: Instant) {
         for file in files.iter().filter(|file| is_pythons(file)) {

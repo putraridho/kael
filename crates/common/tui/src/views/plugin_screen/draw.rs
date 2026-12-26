@@ -475,6 +475,7 @@ fn stand(provider: Provider, held: Result<&Held, Option<&str>>, width: usize, lk
     let why = match (&held.state, held.waits.as_ref()) {
         (State::NeedsYes(why) | State::Broken(why) | State::Unused(why), _) => Some(why.as_str()),
         (State::Off, Some(Waits { why: Why::Changed | Why::Python, .. })) => Some("something in it changed since your yes, so it is off again"),
+        (State::Off, Some(Waits { why: Why::Unasked, .. })) => Some("it came or changed without your yes, so it stays off"),
         (State::Off, Some(Waits { why: Why::Unclear, .. })) => Some("Kael can't read all of it, so it stays off"),
         (State::Off, Some(_)) => Some("this project turns it on, but it is off for you. It stays off unless you say yes"),
         (_, Some(Waits { why: Why::Unheld, yes: Some(_), .. })) => Some("Antigravity runs it in this project without asking, and Kael can't hold it back. Your yes only stops Kael from telling you"),

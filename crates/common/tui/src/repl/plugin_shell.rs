@@ -146,6 +146,12 @@ mod tests {
     }
 
     #[test]
+    fn an_ai_at_work_changes_nothing_here() {
+        assert_eq!(who_answers(true, true, true).refuses_all(), Some(IN_A_TURN), "`off` asks nothing, and is refused too");
+        assert!([who_answers(true, false, false), who_answers(false, true, false), who_answers(false, false, false)].iter().all(|who| who.refuses_all().is_none()));
+    }
+
+    #[test]
     fn a_plugin_is_shown_and_nothing_is_done_without_a_yes() {
         let shop = Dir::new();
         write(&shop.path().join("shop/.claude-plugin/marketplace.json"), r#"{"name":"shop","plugins":[{"name":"demo","source":"./demo"}]}"#);

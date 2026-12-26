@@ -59,6 +59,8 @@ pub(super) enum Answer {
     /// It was for something else. Where only files are new that are called like those that Python
     /// keeps, these are named.
     Changed(Vec<PathBuf>),
+    /// It came, or became another one, without a yes to anything of it.
+    Unasked,
 }
 
 /// Each yes ever given, so that two copies of a plugin, or two branches of a project, each keep
@@ -139,6 +141,7 @@ impl Yeses {
         match near {
             Some((key, given, new)) if new.is_empty() => Answer::Yes(Yes { key: key.clone(), mark: given.clone(), given_for, counts: keys }),
             _ if is_old => Answer::Never,
+            None if self.given.iter().filter(|(known, _)| keys.contains(known)).all(|(_, mark)| mark == NOTHING) => Answer::Unasked,
             near => Answer::Changed(near.map(|(_, _, new)| new.into_iter().map(Path::to_path_buf).collect()).unwrap_or_default()),
         }
     }

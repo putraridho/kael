@@ -12,7 +12,7 @@ use super::change::{add_to, add_to_antigravity, also_new, as_its_marketplace_say
 use super::look::{bare, read_there};
 use super::switch::{still_used_here, turn_off};
 use super::marketplaces::{called, known_as, UNSEEN};
-use super::others::{that_come_along, Others};
+use super::others::{that_come_along, Others, BRINGS};
 use super::{kaels, mark, own_command, Found, Origin, Repo, Source, Stop, ToAdd, FROM_MARKETPLACES, PATIENCE, STOPPED};
 use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::mcp_project_servers::settings;
@@ -57,7 +57,7 @@ pub fn read_newest(from: &Sources, listed: &Listed, id: Option<&str>, have: &[Li
     let its = in_a_market().find(|held| Some(held.id.as_str()) == id).or_else(|| in_a_market().find(has_a_place)).or_else(|| in_a_market().next());
     let source = its.or_else(|| own().find(|held| held.provider == Provider::Grok)).ok_or("Antigravity doesn't say where a plugin came from, so Kael can't look for a newer one. Delete it and add it again")?;
     let others: Vec<Listed> = have.iter().filter(|other| (&other.name, other.place) != (&listed.name, listed.place)).cloned().collect();
-    let plugin = if source.provider == Provider::Grok { of_grok(source, &others, stop).map_err(|why| only_together(source).unwrap_or(why))? } else { of_a_marketplace(from, source, &others, stop)? };
+    let mut plugin = if source.provider == Provider::Grok { of_grok(source, &others, stop).map_err(|why| only_together(source).unwrap_or(why))? } else { of_a_marketplace(from, source, &others, stop)? };
     let mut of: Vec<Update> = own().filter(|held| !is_the_newest(from, &plugin, held)).map(|held| Update {
         files: held.files.as_ref().filter(|_| held.provider != Provider::Antigravity).and_then(|files| changed_files(&plugin.folder, &files.folder, held.provider, Instant::now() + PATIENCE)),
         why_not: why_not(from, &plugin, listed, (held, source)),
@@ -69,6 +69,7 @@ pub fn read_newest(from: &Sources, listed: &Listed, id: Option<&str>, have: &[Li
         codexs.why_not = Some(format!("Claude Code has it from the same copy of your folder, and can't have the new one: {}", why.trim_end_matches('.')));
     }
     let along = that_come_along(&plugin.offer, have);
+    plugin.notes.retain(|(_, note)| !note.starts_with(BRINGS));
     let is_there = |provider: Provider| of.iter().any(|one| one.was.provider == provider && one.why_not.is_none());
     let has = |provider: Provider| own().any(|held| held.provider == provider);
     let only_known = if let Origin::OnlyIn(provider) = plugin.offer.origin { Some(format!("Only {} knows where its marketplace is, so this is the newest version that it has seen.", provider.name())) } else { None };

@@ -6,9 +6,12 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use super::codex::codex_hooks;
+use super::codex::codex_plan::codex_home;
+use super::codex::starts::quoted;
 use super::mcp_health_check::forget_checks;
 use super::mcp_list::Provider;
-use super::plugin_list::{keep, read, settle, take_back, For, Held, Listed, Sources, State, Why};
+use super::mcp_project_servers::settings;
+use super::plugin_list::{has_no_hooks, hooks_for_codex, keep, read, settle, take_back, For, Held, Listed, Sources, State, Why};
 use kael_approval::application::extensions::Places;
 use kael_shared::infrastructure::env_file;
 
@@ -50,12 +53,17 @@ pub fn say_yes(dir: &Path, plugin: &Listed) -> (Vec<Provider>, Vec<(Provider, St
     (given, failed)
 }
 
-/// Codex wants a yes of its own for the hooks.
+/// Codex wants a yes of its own for the hooks, and another one for each version. All of the files have to
+/// have been looked at.
 pub(super) fn trust_in_codex(held: &Held) -> Result<(), String> {
-    let hooks = held.waits.as_ref().map(|waits| waits.hooks.as_slice()).unwrap_or_default();
-    let Some(files) = held.files.as_ref().filter(|_| !hooks.is_empty()) else { return Ok(()) };
+    let Some(files) = held.files.as_ref().filter(|_| held.provider == Provider::Codex) else { return Ok(()) };
+    let config = codex_home().and_then(|home| settings(&home.join("config.toml"), true).ok().flatten()).unwrap_or_default();
+    let hooks = if has_no_hooks(&config) { Vec::new() } else { hooks_for_codex(&held.id, files) };
+    if hooks.is_empty() {
+        return Ok(());
+    }
     let (variable, command) = Provider::Codex.command();
-    codex_hooks::trust(&env_file::lookup(variable).unwrap_or_else(|| command.into()), &held.id, files, hooks)
+    codex_hooks::trust(&env_file::lookup(variable).unwrap_or_else(|| command.into()), &held.id, files, &hooks)
 }
 
 /// Take back the person's yeses to `plugin`.
@@ -71,7 +79,9 @@ pub enum News {
     Project,
     /// It is off again, because something in it changed since they said yes.
     Changed,
-    /// The same, but only for new files called like those that Python makes.
+    /// It came, or became another one, along with something else, and they never said yes to it.
+    Unasked,
+    /// It is off again, but only for new files called like those that Python makes.
     Python,
     /// Grok alone goes without it: what Claude Code's marketplace has for Grok isn't what they
     /// said yes to.
@@ -102,10 +112,11 @@ fn news_from(from: &Sources, added: &[PathBuf]) -> Vec<(News, String)> {
         found.extend(listed.held.iter().filter_map(|held| {
             let is_told = || listed.held.iter().any(|other| other.provider != held.provider && other.waits.is_some());
             let news = match held.waits.as_ref()?.why {
-                Why::Changed | Why::Python | Why::Unclear if held.through_claude && is_told() => return None,
-                Why::Changed | Why::Python | Why::Unclear if held.through_claude => News::OnlyGrok,
+                Why::Changed | Why::Unasked | Why::Python | Why::Unclear if held.through_claude && is_told() => return None,
+                Why::Changed | Why::Unasked | Why::Python | Why::Unclear if held.through_claude => News::OnlyGrok,
                 Why::Project => News::Project,
                 Why::Changed => News::Changed,
+                Why::Unasked => News::Unasked,
                 Why::Python => News::Python,
                 Why::Unclear => News::Unclear,
                 Why::Unheld => News::Unheld,
@@ -183,8 +194,7 @@ impl Holds {
     /// `plugins."kit@shop".enabled=false` does nothing, and those that aren't in it stay as they are.
     /// FOUND with codex 0.180.0 (2026-12-26).
     pub(super) fn words_for_codex(dir: &Path) -> Vec<String> {
-        let quoted = |id: &str| id.chars().map(|c| if c.is_ascii_alphanumeric() || "@-_. ".contains(c) { c.to_string() } else { format!("\\U{:08X}", u32::from(c)) }).collect::<String>();
-        let off: Vec<String> = Self::of(dir, &[]).codex.into_iter().filter(|(_, on)| !on).map(|(id, _)| format!("\"{}\"={{enabled=false}}", quoted(&id))).collect();
+        let off: Vec<String> = Self::of(dir, &[]).codex.into_iter().filter(|(_, on)| !on).map(|(id, _)| format!("{}={{enabled=false}}", quoted(&id))).collect();
         if off.is_empty() { Vec::new() } else { vec!["-c".into(), format!("plugins={{{}}}", off.join(","))] }
     }
 

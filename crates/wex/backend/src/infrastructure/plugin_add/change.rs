@@ -18,7 +18,7 @@ use crate::infrastructure::plugin_hold::trust_in_codex;
 use crate::infrastructure::toml_tables;
 use crate::infrastructure::mcp_project_servers::settings;
 use crate::infrastructure::plugin_list::market::{comes_with_now, with_what_it_says_now};
-use crate::infrastructure::plugin_list::{expect, forget, is_copy, keep_only, read_in, AtWork, Files, For, Held, Listed, Sources, Standing, State, Unpacked, Why, LATE};
+use crate::infrastructure::plugin_list::{expect, forget, is_copy, keep_only, read_in, AtWork, Files, For, Held, Listed, Sources, Standing, State, Unpacked, LATE};
 
 const STILL_NAMED: &str = "it is deleted, but its name is still in";
 /// Where Grok keeps what it installed.
@@ -173,9 +173,7 @@ pub(super) fn keep_as_read(from: &Sources, plugin: &ToAdd, provider: Provider) -
     if let State::Unused(why) | State::Broken(why) = &held.state {
         return Err(format!("it is added, but {why}"));
     }
-    if held.waits.as_ref().is_some_and(|waits| waits.why == Why::Hooks) {
-        trust_in_codex(held).map_err(|why| format!("it is added, but your yes to its hooks didn't reach it: {why}"))?;
-    }
+    trust_in_codex(&Held { files: Some(files), ..held.clone() }).map_err(|why| format!("it is added, but your yes to its hooks didn't reach it: {why}. Until you say yes to them there, with /hooks in codex, they don't run"))?;
     Ok(Ok(()))
 }
 

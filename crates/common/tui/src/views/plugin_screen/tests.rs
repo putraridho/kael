@@ -297,7 +297,7 @@ fn asks(commands: usize) -> Listed {
     files.folder = "/x".into();
     let yes = Yeses::of(None, std::path::Path::new("/x")).to(For::ThisProject, Provider::Claude, "demo@market", Some(&files), false);
     assert!(yes.is_some());
-    let waits = Some(Waits { why: Why::Project, yes, hooks: vec![] });
+    let waits = Some(Waits { why: Why::Project, yes });
     plugin("demo", Place::Project, vec![Held { waits, files: Some(files), ..held(Provider::Claude, State::NeedsYes("this project turns it on".into())) }])
 }
 
@@ -1197,7 +1197,7 @@ fn an_update_shows_what_changes_before_the_yes() {
     press(&mut screen, &[KeyCode::Char('y')]);
     assert!(asked.lock().unwrap().is_empty(), "it isn't read to its end yet");
 
-    let waits = Waits { why: Why::Changed, yes: None, hooks: vec![] };
+    let waits = Waits { why: Why::Changed, yes: None };
     let changed = Listed { held: vec![Held { version: "3".into(), waits: Some(waits), ..held(Provider::Claude, State::NeedsYes("it changed".into())) }], ..demo() };
     let (screen, _) = in_shop(&shop, vec![changed], true);
     let mut screen = PluginScreen { open: Some(0), ..screen }.updating();

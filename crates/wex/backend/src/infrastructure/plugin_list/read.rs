@@ -77,6 +77,7 @@ fn reason(why: Why, can_say_yes: bool, new: &[PathBuf]) -> String {
     match why {
         Why::Project => "this project turns it on, so it stays off until you say yes",
         Why::Changed | Why::Python => "something in it changed since your yes, so it is off again",
+        Why::Unasked => "it came or changed without your yes, so it stays off until you say yes",
         Why::Unclear => "Kael can't read all of it, so it stays off",
         Why::Hooks if can_say_yes => "Codex runs its hooks once you say yes",
         Why::Hooks => "Codex runs its hooks once you say yes there: open codex, then /hooks. Kael can't read all of the plugin",
@@ -111,18 +112,19 @@ impl Sources {
             files.without_pythons(new, end);
             answer = self.yeses.answer(given_for, provider, id, Some(files), is_off);
         }
-        let is_off_unasked = !matches!(answer, Answer::Changed(_)) && matches!(of_project, Some(Of::TurnedOff | Of::StartsOff));
+        let is_off_unasked = !matches!(answer, Answer::Changed(_) | Answer::Unasked) && matches!(of_project, Some(Of::TurnedOff | Of::StartsOff));
         let new = if let Answer::Changed(new) = &answer { new.clone() } else { Vec::new() };
         let why = match answer {
             Answer::Yes(yes) => return Stands { state: on, waits: None, given: Some(yes) },
             Answer::Never if of_project.is_none() => return on.into(),
             _ if !can_be_read => Why::Unclear,
             Answer::Changed(new) => if new.is_empty() { Why::Changed } else { Why::Python },
+            Answer::Unasked => Why::Unasked,
             Answer::Never => Why::Project,
         };
         let yes = self.yeses.to(given_for, provider, id, Some(files), is_off);
         let state = if is_off_unasked { State::Off } else { State::NeedsYes(reason(why, yes.is_some(), &new)) };
-        Stands { state, waits: Some(Waits { why, yes, hooks: Vec::new() }), given: None }
+        Stands { state, waits: Some(Waits { why, yes }), given: None }
     }
 
     /// How a copy stands that changed since the person's yes to it for another provider.
@@ -132,7 +134,7 @@ impl Sources {
         }
         let yes = self.yeses.to(For::Everywhere, provider, id, files.as_deref(), false);
         let why = if files.is_some_and(|files| files.parts.unread.is_empty()) { Why::Changed } else { Why::Unclear };
-        Stands { state: State::NeedsYes(reason(why, yes.is_some(), &[])), waits: Some(Waits { why, yes, hooks: Vec::new() }), given: None }
+        Stands { state: State::NeedsYes(reason(why, yes.is_some(), &[])), waits: Some(Waits { why, yes }), given: None }
     }
 }
 
@@ -381,7 +383,7 @@ impl Reading<'_> {
         let config = self.settings(&home.join("config.toml"), true);
         let is_settled = |state: &Value| state["trusted_hash"].is_string() || state["enabled"] == false;
         let settled: Vec<&String> = config["hooks"]["state"].as_object().into_iter().flatten().filter(|(_, state)| is_settled(state)).map(|(hook, _)| hook).collect();
-        let no_hooks = ["hooks", "codex_hooks"].iter().any(|feature| config["features"][*feature] == false);
+        let no_hooks = has_no_hooks(&config);
         let (from, codexs) = (self.from, self.from.codexs());
         for id in codexs.own.keys().chain(codexs.asked.iter().filter(|id| !codexs.own.contains_key(*id))) {
             let of_project = codexs.asked.contains(id).then(|| if codexs.own.contains_key(id) { Of::TurnedOff } else { Of::NotTheirs });
@@ -403,19 +405,18 @@ impl Reading<'_> {
                 if config["features"]["plugins"] == false {
                     return State::Unused("your Codex settings turn off all plugins".into()).into();
                 }
-                let named = |hook: &Hook| Some(CodexHook { key: format!("{id}{}", hook_key(hook).filter(|_| !no_hooks)?), command: hook.entry["command"].as_str()?.into() });
-                let hooks: Vec<CodexHook> = files.iter().flat_map(|files| files.parts.hooks.iter()).filter_map(named).collect();
+                let hooks = files.as_deref().filter(|_| !no_hooks).map(|files| hooks_for_codex(id, files)).unwrap_or_default();
                 let on = if files.as_ref().is_some_and(|files| files.parts.unread.is_empty()) { State::On } else { State::Installed };
                 let stands = from.stands(Provider::Codex, id, of_project, files.as_deref_mut(), on, end);
                 match stands {
-                    Stands { waits: Some(waits), .. } => Stands { waits: Some(Waits { hooks, ..waits }), ..stands },
+                    Stands { waits: Some(_), .. } => stands,
                     Stands { state: State::On | State::Installed, .. } if hooks.iter().any(|hook| !settled.contains(&&hook.key)) => {
                         let given_for = if of_project.is_some() { For::ThisProject } else { For::Everywhere };
                         if let Some(files) = files.as_mut().filter(|_| !from.asks_for_none) {
                             files.look_at_all(end);
                         }
                         let yes = from.yeses.to(given_for, Provider::Codex, id, files.as_deref(), of_project == Some(Of::TurnedOff));
-                        Stands { state: State::NeedsYes(reason(Why::Hooks, yes.is_some(), &[])), waits: Some(Waits { why: Why::Hooks, yes, hooks }), given: stands.given }
+                        Stands { state: State::NeedsYes(reason(Why::Hooks, yes.is_some(), &[])), waits: Some(Waits { why: Why::Hooks, yes }), given: stands.given }
                     }
                     stands => stands,
                 }
@@ -459,4 +460,15 @@ impl Reading<'_> {
             self.read.plugins.push(Listed { name: pack.0, place: Place::Kael, description, held: Vec::new(), pack: Some(pack.1) });
         }
     }
+}
+
+/// Whether the person's `config` for Codex turns all hooks off.
+pub(in crate::infrastructure) fn has_no_hooks(config: &Value) -> bool {
+    ["hooks", "codex_hooks"].iter().any(|feature| config["features"][*feature] == false)
+}
+
+/// The hooks that Codex runs of the plugin `id` with these files.
+pub(in crate::infrastructure) fn hooks_for_codex(id: &str, files: &Files) -> Vec<CodexHook> {
+    let named = |hook: &Hook| Some(CodexHook { key: format!("{id}{}", hook_key(hook)?), command: hook.entry["command"].as_str()?.into() });
+    files.parts.hooks.iter().filter_map(named).collect()
 }
