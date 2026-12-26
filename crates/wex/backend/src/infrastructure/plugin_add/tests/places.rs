@@ -121,8 +121,8 @@ fn git_uses_the_persons_own_ssh_and_says_what_it_said() {
 #[ignore = "run by git_uses_the_persons_own_ssh_and_says_what_it_said"]
 fn downloads_with_a_key_in_its_home() {
     let home = Home::here();
-    write(&home.at("my-ssh"), "#!/bin/sh\necho 'me@example.com: Permission denied (publickey).' >&2\nexit 255\n");
+    write(&home.at("my-ssh"), "#!/bin/sh\necho 'me@git.invalid: Permission denied (publickey).' >&2\nexit 255\n");
     write(&home.at(".gitconfig"), &format!("[core]\nsshCommand = sh {}\n", home.at("my-ssh").display()));
-    let said = Repo::read("me@example.com:o/r.git").unwrap().download(&[], &Stop::default()).unwrap_err();
-    assert_eq!(said, "couldn't download me@example.com:o/r.git: me@example.com: Permission denied (publickey).");
+    let said = Repo::read("me@git.invalid:o/r.git").unwrap().download(&[], &Stop::default()).unwrap_err();
+    assert_eq!(said, "couldn't download me@git.invalid:o/r.git: me@git.invalid: Permission denied (publickey).");
 }

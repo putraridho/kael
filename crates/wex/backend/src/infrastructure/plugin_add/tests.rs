@@ -145,6 +145,7 @@ fn in_a_home(test: &str) {
         .env_remove("GROK_HOME")
         .env_remove("GIT_SSH_COMMAND")
         .env_remove("GIT_SSH")
+        .env_remove("GIT_CONFIG_GLOBAL")
         .env("HOME", at(""))
         .env("CLAUDE_CONFIG_DIR", at(".claude"))
         .env("CODEX_HOME", at(".codex"))
