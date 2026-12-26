@@ -114,7 +114,7 @@ fn changes(newest: &ToUpdate, one: &Update) -> Vec<String> {
     let new = newest.plugin.of.iter().find(|(provider, _)| *provider == one.was.provider).and_then(|(_, of)| of.as_ref().ok());
     let (mut rows, mut run) = (Vec::new(), Vec::new());
     if one.was.is_held_back() {
-        rows.push(format!("Kael keeps {} off, because you haven't said yes to it as it is. So read all of the new version, and not only what changes.", if one.was.version.is_empty() { "the one it has".to_string() } else { format!("version {}", one.was.version) }));
+        rows.push(format!("Kael keeps {} off, because you haven't said yes to it as it is.{}", if one.was.version.is_empty() { "the one it has".to_string() } else { format!("version {}", one.was.version) }, if one.why_not.is_some() { "" } else { " So read all of the new version, and not only what changes." }));
     }
     if let Some(new) = new {
         let (old, now) = (one.was.files.as_ref().map(|files| facts(&files.parts)).unwrap_or_default(), facts(&new.files.parts));
@@ -174,7 +174,8 @@ pub(super) fn text(newest: &ToUpdate, width: usize, lk: &Look) -> Vec<String> {
     rows.extend(what(&newest.plugin, width, lk));
     rows.push(String::new());
     let theirs: Vec<Provider> = newest.of.iter().map(|one| one.was.provider).collect();
-    rows.extend(page(&newest.plugin, &theirs, "Once updated", width, lk));
+    let when = if newest.of.iter().all(|one| one.why_not.is_some()) { "In the new version" } else { "Once updated" };
+    rows.extend(page(&newest.plugin, &theirs, when, width, lk));
     rows
 }
 

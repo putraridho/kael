@@ -80,6 +80,8 @@ pub(super) enum Instead {
     MaybeOf(String),
     /// This one needs it, and Claude Code got or turned on the two together.
     With(String),
+    /// Claude Code installed it for another one, and nothing that is there now needs it.
+    ByItself,
 }
 
 impl Instead {

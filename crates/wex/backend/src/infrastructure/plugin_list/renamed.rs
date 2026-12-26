@@ -16,7 +16,7 @@ use super::yes::{keep_waiting, Instead};
 use crate::infrastructure::mcp_list::Provider;
 use crate::infrastructure::mcp_project_servers::settings;
 
-/// What was there at the last look, to tell what is new when one with a yes is gone.
+/// What was there at the last look, to tell what is new when one with a yes is gone, or brought another along.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct Seen {
     /// The person's plugins that were on, for each marketplace. Those that are on only in
@@ -45,7 +45,7 @@ fn brought_by(from: &Sources, markets: &mut Markets, id: &str) -> Option<BTreeSe
         let folders = installed["plugins"][&id].as_array().into_iter().flatten().filter_map(|install| install["installPath"].as_str()).map(Into::into);
         for folder in in_place.into_iter().chain(folders) {
             let manifest = Manifest::of(&folder, Provider::Claude);
-            if manifest.is_unread() {
+            if manifest.is_unread() && manifest.is_unsure {
                 return None;
             }
             for needed in manifest.comes_with(&whole) {
@@ -59,23 +59,30 @@ fn brought_by(from: &Sources, markets: &mut Markets, id: &str) -> Option<BTreeSe
     Some(found)
 }
 
-/// `from` with those that wait, where there are new ones.
+/// `from` with those that wait, where there are new ones. What Claude Code installed by itself for a
+/// plugin that is gone or needs it no more waits too, unless one of the person's own needs it. Claude Code turns
+/// nothing on along with a plugin that is off, but can get what a new version of it needs.
+/// FOUND with claude 2.1.358 (2026-12-26): `auto` in its list marks those.
 pub(super) fn with_new_names(from: &Sources, markets: &mut Markets, claudes: &Claudes) -> Option<Sources> {
     let (user, own) = (from.kael.as_deref().filter(|_| from.yeses.unread().is_none())?, claudes.own.as_ref()?);
     let given = [Provider::Claude, Provider::Grok].map(|provider| (provider, from.yeses.for_all(provider)));
     if given.iter().all(|(_, ids)| ids.is_empty()) {
+        let _ = std::fs::remove_file(user.join(FILE));
         return None;
     }
     let before: Seen = std::fs::read_to_string(user.join(FILE)).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
     let on_of = |all: &Switches, name: &str| all.iter().filter(|(id, on)| **on && market(id) == Some(name)).map(|(id, _)| id.clone()).collect::<BTreeSet<String>>();
-    let here: Switches = claudes.on.iter().filter(|(id, _)| !own.contains_key(*id) && !claudes.turned_on.contains(*id)).map(|(id, on)| (id.clone(), *on)).collect();
+    let here: Switches = claudes.on.iter().filter(|(id, _)| own.get(*id) != Some(&true) && !claudes.turned_on.contains(*id)).map(|(id, on)| (id.clone(), *on)).collect();
     let folder = from.yeses.folder().unwrap_or_default();
-    let mut now = Seen { on: before.on.iter().filter(|(place, _)| place.contains('\t')).map(|(place, on)| (place.clone(), on.clone())).collect(), has_all: true, ..Seen::default() };
+    let installed = from.plugins_of_claude().and_then(|plugins| settings(&plugins.join("installed_plugins.json"), true).ok()?).unwrap_or_default();
+    let came_by_itself = |id: &str| installed["plugins"][id].as_array().into_iter().flatten().any(|install| install["auto"] == true);
+    let is_elsewhere = |place: &str| place.split_once('\t').is_some_and(|(at, _)| at != folder);
+    let mut now = Seen { on: before.on.iter().filter(|(place, _)| is_elsewhere(place)).map(|(place, on)| (place.clone(), on.clone())).collect(), has_all: true, ..Seen::default() };
     let mut new = Vec::new();
     let all_on: BTreeSet<String> = own.iter().chain(&here).filter(|(_, on)| **on).map(|(id, _)| id.clone()).collect();
     let is_new = |id: &str, of: &str| {
         let was_on = |place: &str| before.on.get(place).is_some_and(|known| known.contains(id));
-        let is_noted = before.on.contains_key(of) && (before.has_all || market(id) == Some(of));
+        let is_noted = before.has_all || before.on.contains_key(of) && market(id) == Some(of);
         is_noted && market(id).is_some_and(|name| !was_on(name) && !was_on(&format!("{folder}\t{name}")))
     };
     for (provider, ids) in &given {
@@ -97,7 +104,8 @@ pub(super) fn with_new_names(from: &Sources, markets: &mut Markets, claudes: &Cl
                     new.extend(on.iter().filter(|id| !was_on(id, place) && !names.contains(id)).map(|new| (*provider, new.clone(), Instead::MaybeOf(old.clone()))));
                 }
             }
-            let came: Vec<&String> = all_on.iter().filter(|new| *new != id && is_new(new, name) && !from.yeses.is_noted(*provider, new)).collect();
+            let can_bring = |new: &str| all_on.contains(id) || came_by_itself(new);
+            let came: Vec<&String> = all_on.iter().filter(|new| *new != id && can_bring(new) && is_new(new, name) && !from.yeses.is_noted(*provider, new)).collect();
             if is_there && !came.is_empty() {
                 let brought = brought_by(from, markets, id);
                 new.extend(came.into_iter().filter(|new| brought.as_ref().is_none_or(|brought| brought.contains(*new))).map(|new| (*provider, new.clone(), Instead::With(old.clone()))));
@@ -107,8 +115,18 @@ pub(super) fn with_new_names(from: &Sources, markets: &mut Markets, claudes: &Cl
             }
             let [own, (place, on)] = places;
             now.on.extend([own]);
-            if on.is_empty() { now.on.remove(&place) } else { now.on.insert(place, on) };
+            if !on.is_empty() {
+                now.on.insert(place, on);
+            }
         }
+    }
+    let is_known = |id: &String| given.iter().any(|(_, ids)| ids.contains_key(id)) || new.iter().any(|(_, new, _)| new == id);
+    let (alone, by_hand): (Vec<&String>, Vec<&String>) = all_on.iter().filter(|id| !is_known(id)).partition(|id| came_by_itself(id));
+    let alone: Vec<String> = alone.into_iter().filter(|id| market(id).is_some_and(|name| is_new(id, name))).cloned().collect();
+    if !alone.is_empty() {
+        let needed: BTreeSet<String> = by_hand.into_iter().filter_map(|id| brought_by(from, markets, id)).flatten().collect();
+        let (provider, _) = given.iter().find(|(_, ids)| !ids.is_empty())?;
+        new.extend(alone.into_iter().filter(|id| !needed.contains(id)).map(|id| (*provider, id, Instead::ByItself)));
     }
     for name in all_on.iter().filter_map(|id| market(id)) {
         now.on.entry(name.into()).or_insert_with(|| on_of(own, name));

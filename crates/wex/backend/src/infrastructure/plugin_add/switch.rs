@@ -99,7 +99,7 @@ pub fn turn(from: &Sources, listed: &Listed, wanted: &[(Provider, bool)], stop: 
             (Some(why), _) => Err(format!("Kael can't tell whether it is on now: {why}")),
             (None, Some(is_on)) if is_on == on => still_used_here(from, held.provider, &held.id).filter(|_| !on).map_or(Ok(()), |why| Err(format!("it is off, but {why}. Kael leaves it off here too"))),
             (None, Some(_)) => Err(done.err().map(|why| if why == STOPPED { stopped() } else { why }).filter(|why| !why.contains("already ")).unwrap_or_else(|| format!("it is still {}: another settings file of yours, this project's or your organization's goes first", if on { "off" } else { "on" }))),
-            (None, None) if !on && held.files.is_none() && now.standing.names(&held.id) && !now.standing.of(&held.id).is_on => Ok(()),
+            (None, None) if !on && now.standing.names(&held.id) && !now.standing.of(&held.id).is_on => Ok(()),
             (None, None) => Err(GONE.into()),
         };
         along.said_with(if on { "on" } else { "off" }, done, is_held)
