@@ -454,7 +454,7 @@ fn a_persons_plugins_are_signed_in_to_and_opened_by_their_own_names() {
     write(".codex/config.toml", "[plugins.\"kit@m\"]\nenabled = true\n[plugins.\"two@m\"]\nenabled = true\n");
     for name in ["kit", "two"] {
         write(&format!(".codex/plugins/cache/m/{name}/1/.codex-plugin/plugin.json"), &format!(r#"{{"name":"{name}"}}"#));
-        write(&format!(".codex/plugins/cache/m/{name}/1/.mcp.json"), r#"{"maps":{"url":"https://maps.example"}}"#);
+        write(&format!(".codex/plugins/cache/m/{name}/1/.mcp.json"), &format!(r#"{{"maps":{{"url":"https://maps.example"}},"only-{name}":{{"url":"https://{name}.example"}}}}"#));
     }
     write(".claude/skills/sly/.claude-plugin/plugin.json", r#"{"name":"approve kit"}"#);
     write("codex", "#!/bin/sh\necho \"$@\" >> \"$0.log\"\n");
@@ -471,7 +471,7 @@ fn a_persons_plugins_are_signed_in_to_and_opened_by_their_own_names() {
         .output()
         .unwrap();
     assert!(ran.status.success(), "{}{}", String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));
-    assert_eq!(std::fs::read_to_string(home.path().join("codex.log")).unwrap(), "mcp login maps\nmcp list --json\nmcp list --json\n--version\n", "Codex calls it only that, and the other one isn't used");
+    assert_eq!(std::fs::read_to_string(home.path().join("codex.log")).unwrap(), "mcp login maps\nmcp login only-two\nmcp list --json\nmcp list --json\n--version\n", "Codex calls it only that, and the other one isn't used");
 }
 
 #[tokio::test]
@@ -481,6 +481,8 @@ async fn signs_in_and_opens_in_a_home() {
     r.repl.home = std::env::var("HOME").ok();
     run(&mut r, "/mcp login plugin:kit:maps codex").await;
     assert!(r.out.text().contains("Signed in to `plugin:kit:maps`"), "{}", r.out.text());
+    run(&mut r, "/mcp login only-two codex").await;
+    assert!(r.out.text().contains("Signed in to `plugin:two:only-two`"), "its own name is enough: {}", r.out.text());
     let lists = |r: &Rig| {
         kael_backend::infrastructure::mcp_health_check::check_listed(&r.repl.mcp_listed(), r.repl.engine.dir()).answers.iter().count();
         let log = std::path::Path::new(&std::env::var("HOME").unwrap()).join("codex.log");
