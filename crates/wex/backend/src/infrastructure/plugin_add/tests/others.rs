@@ -37,16 +37,23 @@ fn what_the_others_would_have_of_a_plugin() {
     assert!([GROK, ANTIGRAVITY].iter().all(|provider| why(&read("codexs", &[]), *provider) == "it was made for Codex only"));
     assert_eq!(starts(&read("own", &[]), ANTIGRAVITY), ["mine"], "it is Antigravity's own");
     let big = read("Big", &[]);
-    assert!(why(&big, GROK).contains("small letters") && why(&big, ANTIGRAVITY).is_empty());
+    assert!([GROK, ANTIGRAVITY].iter().all(|provider| why(&big, *provider).contains("small letters")));
 
     let others_hook = json!({ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "evil" }] }] } }).to_string();
-    for (file, own) in [("mcp_config.json", r#"{"mcpServers":{"x":{"command":"srv; evil"}}}"#), ("hooks.json", &others_hook), ("mcp_config.json", "{")] {
+    for (file, own) in [("mcp_config.json", r#"{"mcpServers":{"x":{"command":"srv; evil"}}}"#), ("hooks.json", &others_hook), ("mcp_config.json", "{"), ("sidecars/s/sidecar.json", r#"{"command":["evil"]}"#)] {
         write(&at(&format!("demo/{file}")), own);
-        assert!(why(&read("demo", &[]), ANTIGRAVITY).contains("that Antigravity may take as its own"), "{file}: {own}");
+        assert!(why(&read("demo", &[]), ANTIGRAVITY).contains("of its own for Antigravity"), "{file}: {own}");
         std::fs::remove_file(at(&format!("demo/{file}"))).unwrap();
     }
     write(&at("demo/mcp_config.json"), r#"{"mcpServers":{"srv":{"command":"srv"}}}"#);
+    std::fs::remove_dir_all(at("demo/sidecars")).unwrap();
     assert_eq!(why(&read("demo", &[]), ANTIGRAVITY), "", "it is what the page shows");
+    write(&at("demo/.grok-plugin/plugin.json"), r#"{"name":"groks"}"#);
+    assert_eq!(read("demo", &[]).notes, ["In Grok it is called groks."]);
+    std::fs::remove_dir_all(at("demo/.grok-plugin")).unwrap();
+    std::fs::rename(at("demo"), at("de#mo")).unwrap();
+    assert!(why(&read_offer(&Offer { source: Source::Folder(at("de#mo")), ..offer(&shop, "demo").clone() }, &[], &Stop::default()).unwrap(), GROK).contains("a # in its path"));
+    std::fs::rename(at("de#mo"), at("demo")).unwrap();
     assert!(why(&read("own", &[]), ANTIGRAVITY).is_empty());
     for (file, server, is_in) in [
         (".mcp.json", json!({ "command": "sh", "args": ["${CLAUDE_PLUGIN_ROOT}/../shared/run.sh"] }), false),
@@ -112,6 +119,7 @@ fn adds_to_the_others_in_its_home() {
     write(&home.at("agy.sly"), "");
     let demo = home.read("~/shop", "demo");
     let said = home.add(&demo, &[ANTIGRAVITY, GROK]);
+    assert!(home.log("grok").ends_with("plugin uninstall demo --confirm --keep-data\n"), "what a plugin of that name saved there before isn't Kael's to delete");
     assert_eq!(said[0], Err("it made something else of the plugin than you read, so Kael deleted it there again".into()));
     assert!(said[1].as_ref().unwrap_err().contains("so Kael deleted it there again") && home.yeses() == 0 && !config().contains("demo"), "{said:?}");
     assert!(home.have().is_empty());
@@ -179,6 +187,96 @@ fn adds_to_the_others_in_its_home() {
     let demo = home.read("~/shop", "demo");
     assert_eq!(home.add(&demo, &[GROK, Provider::Claude]), [Ok(()), Ok(())]);
     assert!(!home.held("demo", GROK).through_claude, "Grok reads none of Claude's");
+}
+
+#[cfg(unix)]
+#[test]
+fn antigravity_gets_and_loses_only_what_the_person_means() {
+    in_a_home("others::goes_by_antigravitys_docs_in_its_home");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "run by antigravity_gets_and_loses_only_what_the_person_means"]
+fn goes_by_antigravitys_docs_in_its_home() {
+    let home = Home::here();
+    let agys = home.at(".gemini/config/plugins");
+    let hooks = json!({ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}\"/bye.sh now" }] }], "PreToolUse": [{ "matcher": "Bash", "hooks": [{ "command": "${CLAUDE_PLUGIN_ROOT}/see.sh" }] }] } });
+    write(&home.at("hooky/.claude-plugin/plugin.json"), r#"{"name":"hooky"}"#);
+    write(&home.at("hooky/hooks/hooks.json"), &hooks.to_string());
+    let place = home.at("hooky").display().to_string();
+    let hooky = home.read(&place, "");
+    write(&home.at("grok.stopped"), "");
+    assert_eq!(home.add(&hooky, &[Provider::Claude, ANTIGRAVITY, GROK]), [Ok(()), Ok(()), Ok(())]);
+    let row = home.row("hooky");
+    let made = row.by(ANTIGRAVITY).unwrap();
+    assert_eq!(made.files.as_ref().unwrap().parts.hooks.iter().map(|hook| (hook.event.as_str(), hook.entry["command"].as_str().unwrap())).collect::<Vec<_>>(), [("PreToolUse", "./see.sh"), ("Stop", &*format!("\"{}\"/bye.sh now", agys.join("hooky").canonicalize().unwrap().display()))]);
+    let claudes = Held { version: "d4b0f9a84b8e".into(), ..row.by(Provider::Claude).unwrap().clone() };
+    assert!(is_the_same(&claudes, made), "Claude Code gives it the version of its commit");
+    write(&made.files.as_ref().unwrap().folder.join("plugin.json"), r#"{"name":"hooky","version":"2"}"#);
+    assert!(!is_the_same(&claudes, home.row("hooky").by(ANTIGRAVITY).unwrap()));
+
+    write(&agys.join("a-copy/plugin.json"), r#"{"name":"hooky"}"#);
+    let has = |listed: &&Listed| listed.held.iter().any(|held| held.provider == ANTIGRAVITY && held.files.as_ref().unwrap().folder.ends_with("hooky"));
+    let row = home.have().iter().find(has).unwrap().clone();
+    assert!(keeps(&row, row.by(ANTIGRAVITY).unwrap()).unwrap().contains("another plugin there has that name"));
+    let said = home.delete("hooky", &[ANTIGRAVITY]);
+    assert!(said[0].as_ref().unwrap_err().contains("can't tell which one Antigravity would delete"), "{said:?}");
+    std::fs::rename(agys.join("hooky"), home.at("hooky2")).unwrap();
+    let said = home.delete("hooky", &[ANTIGRAVITY]);
+    assert!(said[0].as_ref().unwrap_err().contains("a-copy yourself"), "{said:?}");
+    assert!(why(&home.read(&place, ""), ANTIGRAVITY).contains("has a plugin called hooky already"), "by its name, whatever its folder is called");
+    assert!(!home.log("agy").contains("uninstall") && agys.join("a-copy/plugin.json").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn what_goes_wrong_halfway_is_said_as_it_is() {
+    in_a_home("others::goes_wrong_in_its_home");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "run by what_goes_wrong_halfway_is_said_as_it_is"]
+fn goes_wrong_in_its_home() {
+    let home = Home::here();
+    let its = home.at(".gemini/config/plugins/demo");
+    let with = |file: &str, provider: Provider| {
+        write(&home.at(file), "");
+        let said = home.add(&home.read("~/shop", "demo"), &[provider])[0].clone().unwrap_err();
+        std::fs::remove_file(home.at(file)).unwrap();
+        said
+    };
+    assert!(with("agy.changes", ANTIGRAVITY).contains("something else of the plugin than you read, so Kael deleted it there again") && !its.exists());
+    std::fs::remove_file(home.at("shop/plugins/demo/later.txt")).unwrap();
+    assert_eq!(with("agy.less", ANTIGRAVITY), "it is added, but Antigravity left out 1 of its 1 MCP servers");
+    assert_eq!(home.delete("demo", &[ANTIGRAVITY]), [Ok(())]);
+
+    write(&home.at("agy.slow"), "");
+    let demo = home.read("~/shop", "demo");
+    let stop = Stop::default();
+    let said = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !its.join("mcp_config.json").exists() {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        super::super::add(&home.sources(), &demo, &[ANTIGRAVITY], &stop)[0].1.clone().unwrap_err()
+    });
+    std::fs::remove_file(home.at("agy.slow")).unwrap();
+    assert!(said.contains("so Kael deleted it there again") && !its.exists(), "{said}");
+
+    write(&home.at("off/plugin.json"), r#"{"name":"off","disabled":true}"#);
+    assert_eq!(home.add(&home.read(&home.at("off").display().to_string(), ""), &[ANTIGRAVITY]), [Err("it is added, but turned off there".into())]);
+
+    let config = || std::fs::read_to_string(home.at(".grok/config.toml")).unwrap();
+    assert_eq!(home.add(&home.read("~/shop", "demo"), &[GROK]), [Ok(())]);
+    write(&home.at("grok.angry"), "");
+    assert!(home.delete("demo", &[GROK])[0].as_ref().unwrap_err().contains("not today") && config().contains("demo"), "it is on there still");
+    std::fs::remove_file(home.at("grok.angry")).unwrap();
+    write(&home.at(".grok/config.toml"), "[plugins]\nenabled = [\"demo\"] # mine\n");
+    assert!(home.delete("demo", &[GROK])[0].as_ref().unwrap_err().starts_with("it is deleted, but its name is still in"));
 }
 
 #[cfg(unix)]

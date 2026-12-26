@@ -1251,4 +1251,7 @@ fn the_page_that_deletes_names_what_stops_working() {
     assert!(goes(&[Provider::Claude], &["one"]).contains(" one needs it there, and stops working."));
     assert!(goes(&[Provider::Claude], &["one", "two"]).contains(" one and two need it there, and stop working."));
     assert!(!goes(&[Provider::Codex], &["one"]).contains("one needs"));
+    assert!(goes(&[Provider::Grok], &[]).contains(" Grok also deletes the data that the plugin saved there."));
+    assert!(goes(&[Provider::Grok, Provider::Claude], &[]).contains(" Claude Code and Grok also delete the settings and the data"));
+    assert!(!goes(&[Provider::Codex, Provider::Antigravity], &[]).contains("the data"));
 }

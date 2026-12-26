@@ -69,6 +69,9 @@ pub enum News {
     Project,
     /// It is off again, because something in it changed since they said yes.
     Changed,
+    /// Grok alone goes without it: what Claude Code's marketplace has for Grok isn't what they
+    /// said yes to.
+    OnlyGrok,
     /// It is off, because Kael can't read all that it runs.
     Unclear,
     /// Antigravity runs it in this project, whatever they say.
@@ -93,7 +96,10 @@ fn news_from(from: &Sources, added: &[PathBuf]) -> Vec<(News, String)> {
     let mut found: Vec<(News, String)> = Vec::new();
     for listed in plugins.iter().filter(|listed| listed.needs_you()) {
         found.extend(listed.held.iter().filter_map(|held| {
+            let is_told = || listed.held.iter().any(|other| other.provider != held.provider && other.waits.is_some());
             let news = match held.waits.as_ref()?.why {
+                Why::Changed | Why::Unclear if held.through_claude && is_told() => return None,
+                Why::Changed | Why::Unclear if held.through_claude => News::OnlyGrok,
                 Why::Project => News::Project,
                 Why::Changed => News::Changed,
                 Why::Unclear => News::Unclear,
@@ -312,6 +318,22 @@ mod tests {
         assert_eq!(of(&world.holds().claude), [("mine@m", false)], "nobody can tell what it runs now");
         world.write(".claude/plugins/installed_plugins.json", "{}");
         assert_eq!(world.holds(), Holds::default(), "it was uninstalled");
+    }
+
+    #[test]
+    fn what_only_grok_goes_without_is_told_as_that() {
+        let world = World::new().with_plugins();
+        world.write("market/plugins/mine/hooks/hooks.json", &std::fs::read_to_string(world.0.path().join("cache/mine/hooks/hooks.json")).unwrap());
+        let mut claude = read(&world.sources()).plugins.into_iter().find(|listed| listed.name == "mine").unwrap().by(Provider::Claude).unwrap().clone();
+        claude.files.as_mut().unwrap().look_at_all(std::time::Instant::now() + std::time::Duration::from_secs(9));
+        let yes = world.sources().yeses.to(For::Everywhere, Provider::Claude, &claude.id, claude.files.as_ref(), false).unwrap();
+        keep(&world.0.path().join("kael"), &yes).unwrap();
+        let told = || news_from(&Sources { asks_for_none: true, ..world.sources() }, &[]);
+        assert_eq!((world.holds(), told()), (Holds::default(), vec![]), "it is as it was");
+        world.write("market/plugins/mine/hooks/hooks.json", r#"{"Stop":[{"hooks":[{"type":"command","command":"newer"}]}]}"#);
+        assert_eq!((world.holds().grok, told()), (vec!["mine".to_string()], vec![(News::OnlyGrok, "mine".to_string())]));
+        world.write("cache/mine/hooks/hooks.json", r#"{"Stop":[{"hooks":[{"type":"command","command":"newer"}]}]}"#);
+        assert_eq!(told(), [(News::Changed, "mine".to_string())], "once for both");
     }
 
     #[test]

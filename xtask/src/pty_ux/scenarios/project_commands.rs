@@ -24,6 +24,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(a_plugin_that_the_repo_turns_on_stays_off_until_a_yes),
     scenario!(a_plugin_is_found_read_added_and_deleted_on_one_screen),
     scenario!(a_plugin_is_turned_off_and_updated_and_deleted_from_the_shell),
+    scenario!(a_plugin_goes_to_all_four_ais_and_out_of_them_again),
     scenario!(hooks_stay_off_until_trusted_and_then_can_refuse_a_tool),
     scenario!(removed_commands_say_what_does_their_job_and_a_custom_one_takes_the_name),
     scenario!(team_shows_the_shared_rules_and_caps_the_profile),
@@ -417,6 +418,31 @@ fn plugin_shop(w: &World) -> R<String> {
         w.git(&git)?;
     }
     Ok(shop)
+}
+
+fn a_plugin_goes_to_all_four_ais_and_out_of_them_again(w: &World) -> R {
+    let shop = plugin_shop(w)?;
+    let mut env = w.add_plugin_commands(&shop)?;
+    w.add_plugin_takers(&mut env, &shop)?;
+    let mut p = started(w, "plugin-four", Some(env))?;
+    p.send("/plugins add tidy\r")?;
+    p.expect("enter the same line again", 20, "the page to read first")?;
+    p.send("/plugins add tidy\r")?;
+    p.expect("dded tidy to", 30, "that all have it")?;
+    p.settle(CARD_GRACE)?;
+    let its = path_in(&w.home, ".gemini/config/plugins/tidy");
+    if !std::path::Path::new(&its).join("plugin.json").is_file() {
+        fail!("Antigravity should have it");
+    }
+    p.send("/plugins delete tidy\r")?;
+    p.expect("made it yourself in Antigravity", 15, "Antigravity's among what goes")?;
+    p.settle(CARD_GRACE)?;
+    p.send("/plugins delete tidy\r")?;
+    p.expect("eleted tidy from", 30, "that it is gone")?;
+    if std::path::Path::new(&its).exists() || std::fs::read_to_string(path_in(&w.home, ".claude/plugins/installed_plugins.json"))?.contains("tidy@") {
+        fail!("it should be gone from each of them");
+    }
+    quit_with_ctrl_d(&mut p)
 }
 
 fn a_plugin_is_found_read_added_and_deleted_on_one_screen(w: &World) -> R {

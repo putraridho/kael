@@ -12,7 +12,9 @@ use crate::infrastructure::claude::claude_cli::ClaudeBackend;
 use crate::infrastructure::codex::codex_cli::CodexBackend;
 use crate::infrastructure::codex::codex_hooks;
 use crate::infrastructure::mcp_project_servers::claude_may_list;
-use crate::infrastructure::plugin_list::{CodexHook, Files, Parts, Server};
+use crate::infrastructure::grok::grok_cli::GrokBackend;
+use crate::infrastructure::mcp_list::Provider;
+use crate::infrastructure::plugin_list::{keep, read, CodexHook, Files, For, Parts, Server, Sources};
 use crate::{Backend, TurnRequest};
 
 fn write(at: &Path, text: &str) {
@@ -93,6 +95,41 @@ fn codex_in_its_home() {
     let config = CodexBackend::new("codex", "workspace-write").thread_config(&turn()).unwrap();
     assert_eq!(config["plugins"], json!({ "asked@m": { "enabled": false } }));
     assert_eq!(Holds::of(&turn().dir, &[]).codex.len(), 1);
+}
+
+#[test]
+fn a_grok_turn_goes_without_what_waits_or_doesnt_start() {
+    in_a_home("grok_in_its_home");
+}
+
+#[test]
+#[ignore = "run by a_grok_turn_goes_without_what_waits_or_doesnt_start"]
+fn grok_in_its_home() {
+    let (plugin, market) = (home().join("cache/mine"), home().join("market"));
+    let hook = |command: &str| write(&plugin.join("hooks/hooks.json"), &json!({ "Stop": [{ "hooks": [{ "type": "command", "command": command }] }] }).to_string());
+    write(&home().join(".claude/plugins/installed_plugins.json"), &json!({ "plugins": { "mine@m": [{ "installPath": plugin }] } }).to_string());
+    write(&home().join(".claude/plugins/known_marketplaces.json"), &json!({ "m": { "source": { "source": "github" }, "installLocation": market } }).to_string());
+    write(&market.join(".claude-plugin/marketplace.json"), r#"{"name":"m","owner":{"name":"me"},"plugins":[{"name":"mine"}]}"#);
+    hook("seen");
+    let from = Sources::of_the_person(&turn().dir, Some(&home()));
+    let mut claude = read(&from).plugins.into_iter().find(|listed| listed.name == "mine").unwrap().by(Provider::Claude).unwrap().clone();
+    claude.files.as_mut().unwrap().look_at_all(std::time::Instant::now() + std::time::Duration::from_secs(9));
+    keep(from.kael.as_deref().unwrap(), &from.yeses.to(For::Everywhere, Provider::Claude, "mine@m", claude.files.as_ref(), false).unwrap()).unwrap();
+    let grok = GrokBackend::new("grok").over_acp();
+    let args = || grok.command(&turn()).as_std().get_args().map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ");
+    assert_eq!((args().as_str(), grok.refusal().is_none()), ("agent stdio", true));
+    hook("changed");
+    assert_eq!((args().as_str(), grok.refusal().is_none()), ("agent --no-leader stdio", true), "a leader of the person's has the plugin");
+    write(&home().join(".grok/config.toml"), "[sandbox]\nprofile = \"strict\"\n");
+    args();
+    assert!(grok.refusal().unwrap().message.contains("sandbox (strict) while Kael keeps a plugin from it. Look at mine in /plugins"));
+    hook("seen");
+    args();
+    assert!(grok.refusal().is_none(), "Grok's own home is no home of links");
+    let key = || GrokBackend::new("grok").with_env(vec![("GROK_HOME".into(), "links".into())]);
+    let with_key = key();
+    with_key.command(&turn());
+    assert!(with_key.refusal().unwrap().message.contains("XAI_API_KEY"));
 }
 
 #[test]
