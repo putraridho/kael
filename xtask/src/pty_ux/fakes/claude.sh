@@ -231,6 +231,15 @@ case "$last" in
       *) answer="FAKE DENIED" ;;
     esac
     ;;
+  *longskip*|*'--force --long'*)
+    # The same in a command of more rows than the picker shows.
+    emit '{"type":"control_request","request_id":"req-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"echo step 1\necho step 2\necho step 3\necho step 4\necho step 5\necho step 6\ngit push --force --long"}}}'
+    IFS= read -r reply
+    case "$reply" in
+      *'"behavior":"allow"'*) echo pushed >> "$FAKE_PIDS/pushed.txt"; answer="FAKE PUSHED" ;;
+      *) answer="FAKE LEFT IT OUT" ;;
+    esac
+    ;;
   *'push --force'*)
     # What auto mode does not do by itself.
     emit '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t9","name":"Bash","input":{"command":"git push --force"}}]}}'

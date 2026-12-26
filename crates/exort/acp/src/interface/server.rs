@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use kael_embed::{build_desktop_engine, record_trial_turn_in_audit_log, state_dir, Cancel, Engine, Mode, Pin, Settings, Surface, TrialFacts, TurnStatus, Ui};
+use kael_embed::{build_desktop_engine, record_trial_turn_in_audit_log, state_dir, workers_skipped, Cancel, Engine, Mode, Pin, Settings, Surface, TrialFacts, TurnStatus, Ui};
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, watch};
@@ -288,7 +288,8 @@ async fn run_followed(session: &Session, engine: &mut Engine, session_id: String
     };
     engine.judge_by(&whole);
     let started = std::time::Instant::now();
-    let report = engine.run_cancellable(&sent, &mut ui, &cancel).await;
+    let mut report = engine.run_cancellable(&sent, &mut ui, &cancel).await;
+    report.skipped.extend(workers_skipped(engine));
     if report.status == TurnStatus::Answered {
         session.carry.lock().unwrap_or_else(PoisonError::into_inner).clear();
     }

@@ -29,6 +29,7 @@ pub use kael_turn::infrastructure::audit::record_report_in_trial as record_trial
 pub use kael_shared::domain::trial::{Arm, TrialFacts};
 pub use kael_turn::domain::failover::{Failover, NoRouteInfo};
 pub use kael_turn::domain::route_facts::RouteFacts;
+pub use kael_turn::infrastructure::desktop_engine::workers_skipped;
 pub use kael_turn::infrastructure::desktop_engine::{
     build_desktop_engine, catalog_models, provider_readiness, DesktopEngine, ProviderReadiness,
 };

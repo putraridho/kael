@@ -50,6 +50,15 @@ fn what_a_command_beside_the_turn_makes_for_the_session_goes_on_as_if_typed() {
 }
 
 #[test]
+fn a_skipped_call_is_looked_at_beside_the_turn_and_then_waits_for_it() {
+    let mut a = app();
+    assert!(matches!(sent_during_a_turn(&mut a, "/skipped 1").as_slice(), [Action::RunNow(_)]));
+    assert!(a.queue.is_empty());
+    assert!(a.on_front(FrontMsg::Submit("/skipped 1".into())).is_empty());
+    assert_eq!(a.queue, ["/skipped 1"]);
+}
+
+#[test]
 fn quit_stops_the_turn_first_and_copy_takes_the_last_answer() {
     let mut a = app();
     assert!(matches!(sent_during_a_turn(&mut a, "/quit").as_slice(), [Action::Stop]));

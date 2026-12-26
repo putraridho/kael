@@ -139,3 +139,10 @@ pub fn catalog_models() -> Vec<(ProviderId, &'static str)> {
         .map(|spec| (spec.provider, spec.id))
         .collect()
 }
+
+/// The calls that auto mode skipped for the workers of `engine`'s conversation, and that this
+/// program hasn't shown yet.
+pub fn workers_skipped(engine: &Engine) -> Vec<kael_approval::domain::auto_skip::Skipped> {
+    let place = kael_shared::infrastructure::jsonl_log::state_dir().zip(engine.conversation_key());
+    place.map(|(state, conversation)| kael_orchestration::infrastructure::grill_desk_file::take_skipped(&state, &conversation)).unwrap_or_default()
+}

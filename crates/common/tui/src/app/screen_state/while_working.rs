@@ -4,6 +4,7 @@
 use super::*;
 use crate::command::while_working::{leaves_conversation, while_working, WhileWorking};
 use crate::command::Command;
+use crate::repl::skipped_cmds::SkippedCmd;
 
 impl App {
     /// `text`, sent while the session works (a turn, or a command that takes a while).
@@ -28,6 +29,10 @@ impl App {
         let cmd = crate::command::parse(&text);
         match while_working(&cmd) {
             WhileWorking::Queue => self.while_working(text),
+            _ if matches!(cmd, Command::Skipped(SkippedCmd::Run(_))) => {
+                self.queue.push_back(text);
+                Vec::new()
+            }
             _ => self.stop_first(&cmd, text),
         }
     }
