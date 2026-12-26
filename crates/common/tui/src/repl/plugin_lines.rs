@@ -291,7 +291,8 @@ impl Plugins {
         let has = |provider: &&Provider| shelf.plugins.iter().any(|listed| listed.place == Place::Everywhere && listed.by(**provider).is_some_and(|held| held.id == plugin.offer.id()));
         let having: Vec<Provider> = wanted.iter().filter(has).copied().collect();
         if to.is_empty() && !having.is_empty() && (having == wanted || line.only.is_empty() && can.is_empty()) {
-            return Ok(Typed::Done(format!("{} is there already in {}.", visible(&plugin.offer.name), names(&having))));
+            let called = if plugin.offer.marketplace == plugin_add::KAELS { "a plugin that you added in Kael called " } else { "" };
+            return Ok(Typed::Done(format!("{called}{name} is there already in {}. To get the newest: /plugins update {name}", names(&having), name = visible(&plugin.offer.name))));
         }
         let mark = format!("{SHOWN}{} to {}", plugin.version(), names(&to));
         if !to.is_empty() && shown.contains(&mark) {
@@ -436,12 +437,14 @@ mod tests {
         assert!(text.contains("DOCS") && text.contains("add it to codex: /plugins add ./shop docs codex"), "{text}");
         let (_, both) = page(line("./shop", "docs", &[]));
         assert!(codexs.is_some() && both != codexs, "the yes for one AI is none for the others");
-        let has_it = |only: &[Provider], by: Provider| {
-            let held = Held { provider: by, state: kael_backend::infrastructure::plugin_list::State::On, waits: None, given: None, id: "docs@shop".into(), from: None, is_from_here: false, version: String::new(), files: None, without: vec![], through_claude: false };
+        let has_one = |place: &str, id: &str, only: &[Provider], by: Provider| {
+            let held = Held { provider: by, state: kael_backend::infrastructure::plugin_list::State::On, waits: None, given: None, id: id.into(), from: None, is_from_here: false, version: String::new(), files: None, without: vec![], through_claude: false };
             let shelf = Shelf { plugins: vec![Listed { name: "docs".into(), place: Place::Everywhere, description: String::new(), held: vec![held], pack: None }], ..shelf.clone() };
-            host.typed_add(&shelf, &line("./shop", "docs", only), &BTreeSet::new(), &stop, (80, &lk)).unwrap()
+            host.typed_add(&shelf, &line(place, if id.ends_with("@kael") { "" } else { "docs" }, only), &BTreeSet::new(), &stop, (80, &lk)).unwrap()
         };
-        assert_eq!(has_it(&[Provider::Claude], Provider::Claude), Typed::Done("docs is there already in claude.".into()));
+        let has_it = |only: &[Provider], by: Provider| has_one("./shop", "docs@shop", only, by);
+        assert_eq!(has_one("./shop/docs", "docs@kael", &[Provider::Claude], Provider::Claude), Typed::Done("a plugin that you added in Kael called docs is there already in claude. To get the newest: /plugins update docs".into()), "it can be of another folder");
+        assert_eq!(has_it(&[Provider::Claude], Provider::Claude), Typed::Done("docs is there already in claude. To get the newest: /plugins update docs".into()));
         assert!(matches!(has_it(&[Provider::Codex], Provider::Claude), Typed::ToRead { to, .. } if to == [Provider::Codex]));
         shop.write("shop/docs/skills/a/SKILL.md", "B");
         let other = page(line("./shop", "docs", &[])).1;
