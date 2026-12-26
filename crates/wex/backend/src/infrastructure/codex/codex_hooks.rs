@@ -151,7 +151,9 @@ while read -r line; do
   case "$line" in
     *'"initialized"'*) continue ;;
     *hooks/list*) result='{"data":[{"hooks":[{"key":"k","pluginId":"demo@m","command":"COMMAND","currentHash":"sha256:1","trustStatus":"'$trust'"}]}]}' ;;
-    *batchWrite*trusted_hash*sha256:1*) trust=trusted; result='{"status":"ok"}' ;;
+    *batchWrite*trusted_hash*sha256:1*)
+      case "$line" in *'"mergeStrategy":"upsert"'*) trust=trusted ;; esac
+      result='{"status":"ok"}' ;;
     *) result='{}' ;;
   esac
   echo '{"method":"note","params":{}}'
