@@ -200,7 +200,8 @@ fn groks_too(shelf: &Shelf, plugin: &Listed, done: &[(Provider, Result<(), Strin
     let was = plugin.by(Provider::Grok).filter(|held| held.through_claude)?;
     let now = its_rows(shelf, plugin).into_iter().find_map(|row| row.by(Provider::Grok));
     let is = now.is_some_and(plugin_add::is_on);
-    (is != plugin_add::is_on(was)).then(|| format!("Grok uses Claude Code's, so it is {} there too.", if is { "on" } else { "off" }))
+    let waits = is && now.is_some_and(Held::is_held_back);
+    (!waits && is != plugin_add::is_on(was)).then(|| format!("Grok uses Claude Code's, so it is {} there too.", if is { "on" } else { "off" }))
 }
 
 /// What isn't well with the plugin `name` after an update: each AI's as it was, and as it is now.
@@ -219,10 +220,12 @@ fn goes_on_here(held: &Held) -> Option<String> {
     held.gives_way_here().then(|| format!("In this project, {} goes on with the copy that it has here.", held.provider.name()))
 }
 
-/// What of the plugin `name` still waits for a yes, as these AIs have it.
+/// What of the plugin `name` still waits for a yes, as these AIs have it: in which, where not in all of them.
 pub(super) fn waits_for(name: &str, held: &[&Held]) -> Vec<String> {
     let page = format!(": /plugins {}", visible(name));
-    let is_held = held.iter().any(|held| held.is_held_back()).then(|| format!("Kael keeps it off until you say yes to it{page}."));
+    let off: Vec<String> = held.iter().filter(|held| held.is_held_back()).map(|held| held.provider.name().to_string()).collect();
+    let there = if off.len() < held.len() { format!(" in {}", in_a_row(&off)) } else { String::new() };
+    let is_held = (!off.is_empty()).then(|| format!("Kael keeps it off{there} until you say yes to it{page}."));
     let hooks = held.iter().find_map(|held| match &held.state {
         State::NeedsYes(why) if held.waits.as_ref().is_some_and(|waits| waits.why == Why::Hooks) => Some(format!("{why}{}.", if held.can_have_a_yes() { &page } else { "" })),
         _ => None,
@@ -398,7 +401,8 @@ mod tests {
         let changed = Held { waits: Some(waits), ..held(Provider::Claude, State::NeedsYes("it changed".into())) };
         let demo = Listed { name: "demo".into(), place: Place::Everywhere, description: String::new(), held: vec![changed, held(Provider::Codex, State::Broken("it lost its files".into())), held(Provider::Grok, State::On)], pack: None };
         let shelf = Shelf { plugins: vec![demo.clone()], ..Shelf::default() };
-        assert_eq!(not_yet(&shelf, &demo, &[Provider::Claude, Provider::Codex, Provider::Grok]), ["Kael keeps it off until you say yes to it: /plugins demo.", "It doesn't work in codex yet: it lost its files."]);
+        assert_eq!(not_yet(&shelf, &demo, &[Provider::Claude, Provider::Codex, Provider::Grok]), ["Kael keeps it off in claude until you say yes to it: /plugins demo.", "It doesn't work in codex yet: it lost its files."]);
+        assert_eq!(not_yet(&shelf, &demo, &[Provider::Claude]), ["Kael keeps it off until you say yes to it: /plugins demo."], "it is turned on nowhere else");
         assert!(not_yet(&shelf, &demo, &[Provider::Grok]).is_empty() && not_yet(&shelf, &demo, &[]).is_empty());
         let hooks = |yes| Held { waits: Some(plugin_list::Waits { why: Why::Hooks, yes }), ..held(Provider::Codex, State::NeedsYes("Codex runs its hooks once you say yes".into())) };
         let empty = kael_testkit::temp_folder::Dir::new();
@@ -436,6 +440,11 @@ mod tests {
         assert_eq!(said(of(State::Off, true), State::On, Provider::Claude, Ok(())).as_deref(), Some("Grok uses Claude Code's, so it is on there too."));
         assert_eq!(said(of(State::Off, true), State::Off, Provider::Claude, Ok(())), None, "Grok's own settings have it off");
         assert_eq!(said(of(State::On, true), State::On, Provider::Claude, Err("no".into())), None);
+        let waits = plugin_list::Waits { why: Why::Changed, yes: None };
+        let mut changed = of(State::NeedsYes("it changed".into()), true);
+        changed.held[1].waits = Some(waits);
+        let shelf = Shelf { plugins: vec![changed], ..Shelf::default() };
+        assert_eq!(groks_too(&shelf, &of(State::Off, true), &[(Provider::Claude, Ok(()))]), None, "Kael keeps it off there too");
         assert_eq!(said(of(State::On, true), State::Off, Provider::Codex, Ok(())), None);
         assert_eq!(said(of(State::On, false), State::Off, Provider::Claude, Ok(())), None, "that is one of its own");
     }
