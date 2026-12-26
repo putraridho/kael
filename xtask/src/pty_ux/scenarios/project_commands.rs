@@ -346,7 +346,7 @@ fn plugins_lists_what_each_ai_has_and_opens_one(w: &World) -> R {
     on_screen(&mut q, "2 plugins", 10, "the screen")?;
     q.send("gree\r")?;
     on_screen(&mut q, "Greets people", 10, "the page of the plugin that was looked for")?;
-    on_screen(&mut q, "uses Claude's", 5, "how Grok has it")?;
+    on_screen(&mut q, "uses Claude Code's", 5, "how Grok has it")?;
     on_screen(&mut q, "hello", 5, "its skill")?;
     q.send("\x1b")?;
     on_screen(&mut q, "2 plugins", 5, "back in the list")?;

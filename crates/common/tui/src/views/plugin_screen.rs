@@ -23,6 +23,7 @@
 //! A plugin is added on two pages of their own ([`adding`]), and there is one each to delete it
 //! ([`deleting`]), to update it ([`updating`]) and to turn it on or off ([`switching`]).
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent};
@@ -65,6 +66,8 @@ pub struct Shelf {
     pub providers: Vec<Provider>,
     /// What could not be read, each in a sentence.
     pub notes: Vec<String>,
+    /// Where those that the person added in Kael came from, by their names.
+    pub places: BTreeMap<String, String>,
     /// It is shown by `kael plugins`, where a command is typed otherwise.
     pub is_in_shell: bool,
 }
@@ -99,7 +102,7 @@ impl Shelf {
             plugin.held.retain(|held| providers.contains(&held.provider));
         }
         plugins.retain(|plugin| !plugin.held.is_empty() || plugin.pack.is_some());
-        Self { plugins, providers, notes, is_in_shell: false }
+        Self { plugins, providers, notes, ..Self::default() }
     }
 
     /// The plugins that have every word of `text` in their name, id, description or marketplace, or

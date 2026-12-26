@@ -481,7 +481,7 @@ pub(super) fn can_be_installed_here(held: &Held) -> bool {
 /// Why Kael doesn't delete this copy of a plugin, in a sentence.
 pub fn keeps(listed: &Listed, held: &Held) -> Option<String> {
     match held.provider {
-        _ if held.through_claude => Some("it uses Claude's, so it goes with that one".into()),
+        _ if held.through_claude => Some("it uses Claude Code's, so it goes with that one".into()),
         _ if listed.place != Place::Everywhere && can_be_installed_here(held) => Some("this project brings it, or you installed it only here: take it out of the project's own files, or delete it in Claude Code".into()),
         _ if listed.place != Place::Everywhere => Some("this project brings it: take it out of the project's own files".into()),
         Provider::Claude if held.id.ends_with("@skills-dir") => Some(format!("it is a {YOURS}: delete {}", held.files.as_ref().map_or_else(|| "it in ~/.claude/skills".into(), |files| files.folder.display().to_string()))),

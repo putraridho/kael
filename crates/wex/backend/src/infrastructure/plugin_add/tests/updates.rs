@@ -206,7 +206,7 @@ fn updates_and_turns_in_its_home() {
     assert_eq!(switch(&home, &[(Provider::Claude, true), (Provider::Codex, true)]), [Ok(()), Ok(())]);
     assert!([Provider::Claude, Provider::Codex].iter().all(|provider| home.held("demo", *provider).state != State::Off));
     let others = switch(&home, &[(Provider::Antigravity, false), (Provider::Grok, false)]);
-    assert!(others[0].as_ref().unwrap_err().contains("agy plugin disable demo") && others[1].as_ref().unwrap_err().contains("it uses Claude's"), "{others:?}");
+    assert!(others[0].as_ref().unwrap_err().contains("agy plugin disable demo") && others[1].as_ref().unwrap_err().contains("it uses Claude Code's"), "{others:?}");
     write(&home.at("claude.liar"), "");
     assert!(switch(&home, &[(Provider::Claude, false)])[0].as_ref().unwrap_err().contains("it is still on"));
 

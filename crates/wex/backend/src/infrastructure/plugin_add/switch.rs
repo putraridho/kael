@@ -23,7 +23,7 @@ pub fn is_on(held: &Held) -> bool {
 pub fn stays_as_it_is(listed: &Listed, held: &Held, have: &[Listed]) -> Option<String> {
     let all: Vec<&Held> = have.iter().filter_map(|listed| listed.by(held.provider)).collect();
     match held.provider {
-        _ if held.through_claude => Some("it uses Claude's, so it goes with that one".into()),
+        _ if held.through_claude => Some("it uses Claude Code's, so it goes with that one".into()),
         _ if listed.place != Place::Everywhere && can_be_installed_here(held) => Some("this project brings it, or you installed it only here: say yes to it or take that back on its page, or turn it on or off in Claude Code".into()),
         _ if listed.place != Place::Everywhere => Some("this project brings it: say yes to it or take that back on its page".into()),
         Provider::Antigravity => Some(format!("Kael can't see whether it is on there. agy plugin disable {name} turns it off, and agy plugin enable {name} on", name = held.id)),

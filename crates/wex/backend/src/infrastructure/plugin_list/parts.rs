@@ -232,11 +232,11 @@ impl Manifest {
     pub fn refused_by(&self, provider: Provider) -> Option<&'static str> {
         match provider {
             _ if self.is_unsure => None,
-            Provider::Claude if self.conflicts => Some("its marketplace and its own manifest both name its parts, and Claude Code then loads nothing of it"),
-            Provider::Claude if self.is_refused => Some("Claude Code can't read its manifest, so it loads nothing of it"),
-            Provider::Codex if !self.is_there => Some("Codex finds no manifest in it, so it loads nothing of it"),
-            Provider::Codex if self.unread.is_some() => Some("Codex can't read its manifest, so it loads nothing of it"),
-            Provider::Grok if self.is_there && (self.has_twice || !grok_takes(&self.whole)) => Some("Grok can't read its manifest, so it loads nothing of it"),
+            Provider::Claude if self.conflicts => Some("its marketplace and its own plugin.json both name its parts, and Claude Code then loads nothing of it"),
+            Provider::Claude if self.is_refused => Some("Claude Code can't read its plugin.json, so it loads nothing of it"),
+            Provider::Codex if !self.is_there => Some("Codex finds no plugin.json in it, so it loads nothing of it"),
+            Provider::Codex if self.unread.is_some() => Some("Codex can't read its plugin.json, so it loads nothing of it"),
+            Provider::Grok if self.is_there && (self.has_twice || !grok_takes(&self.whole)) => Some("Grok can't read its plugin.json, so it loads nothing of it"),
             _ => None,
         }
     }

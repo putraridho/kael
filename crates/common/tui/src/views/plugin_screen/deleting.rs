@@ -45,7 +45,7 @@ pub(super) fn what_goes(shelf: &Shelf, plugin: &Listed, from: &[Provider], neede
         several => format!(" {} need it there, and stop working.", in_words(several)),
     };
     let is_on = |provider: Provider| plugin.by(provider).is_some_and(|held| held.state == State::On);
-    let still = if from.contains(&Provider::Grok) && !from.contains(&Provider::Claude) && is_on(Provider::Claude) { " Grok then uses Claude's, so it still has the plugin." } else { "" };
+    let still = if from.contains(&Provider::Grok) && !from.contains(&Provider::Claude) && is_on(Provider::Claude) { " Grok then uses Claude Code's, so it still has the plugin." } else { "" };
     let others: Vec<&str> = plugin.held.iter().filter(|held| !from.contains(&held.provider) && is_another(plugin, held)).map(|held| held.provider.name()).collect();
     let others = if others.is_empty() { String::new() } else { format!(" In {} it can be another plugin of the same name.", in_words(&others)) };
     let elsewhere: String = shelf.called_otherwise(plugin).into_iter().map(|(provider, name)| format!(" In {} it is called {name}, and stays there.", provider.name())).collect();

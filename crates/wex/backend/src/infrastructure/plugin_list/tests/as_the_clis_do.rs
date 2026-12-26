@@ -187,7 +187,7 @@ fn a_manifest_names_all_commands_and_agents_in_claude_and_all_parts_in_grok() {
     world.write("cache/demo/.claude-plugin/plugin.json", r#"{"name":"demo","commands":{"about":{"content":"Tell"}}}"#);
     let one = world.one();
     assert_eq!(parts(&one, Provider::Claude).commands, ["about"]);
-    assert!(why(&one, Provider::Grok).contains("can't read its manifest"));
+    assert!(why(&one, Provider::Grok).contains("can't read its plugin.json"));
 }
 
 #[test]
@@ -221,7 +221,7 @@ fn codex_asks_only_for_hooks_that_it_reads_and_that_are_on() {
     std::fs::rename(folder.join("hooks/hooks.json"), folder.join("hooks.json")).unwrap();
     assert_eq!(state(&world.one(), Provider::Codex), Some(&State::On));
     std::fs::rename(folder.join(".claude-plugin/plugin.json"), folder.join("plugin.json")).unwrap();
-    assert!(why(&world.one(), Provider::Codex).contains("finds no manifest"));
+    assert!(why(&world.one(), Provider::Codex).contains("finds no plugin.json"));
 }
 
 #[test]
@@ -476,7 +476,7 @@ fn groks_manifests_come_in_its_own_order_and_a_folder_with_no_part_is_no_plugin(
     assert_eq!(world.one().name, "top");
     write(&folder.join("plugin.json"), "{");
     world.write(".grok/config.toml", "[plugins]\nenabled = [\"zz\"]\n");
-    assert!(why(&world.one(), Provider::Grok).contains("can't read its manifest"));
+    assert!(why(&world.one(), Provider::Grok).contains("can't read its plugin.json"));
 }
 
 /// Passes for root, who can read every folder.

@@ -12,7 +12,7 @@
 use crossterm::event::{KeyCode, KeyEvent};
 use kael_approval::domain::visible_text::visible;
 use kael_backend::infrastructure::mcp_list::{Place, Provider};
-use kael_backend::infrastructure::plugin_add::{is_a_place, Found, Marketplaces, Offer, ToAdd, KAELS};
+use kael_backend::infrastructure::plugin_add::{is_a_place, is_another_link, Found, Marketplaces, Offer, ToAdd, KAELS, WHICH_LINKS};
 use kael_backend::infrastructure::plugin_list::{Parts as PluginParts, Program, Unpacked};
 
 use super::draw::{brings, caps_first, Keys};
@@ -200,6 +200,7 @@ impl Finding {
             () if closed.is_some() => (message(&closed.unwrap_or_default()), None),
             () if self.looking.is_some() => (message(&format!("Looking in {}…", visible(&self.place))), None),
             () if self.is_a_place() => (vec![format!("{}{}", lk.ink(marker(true)), lk.strong(&truncate_to_width(&format!("Look in {typed}"), width.saturating_sub(2))))], Some("look")),
+            () if shown.is_empty() && is_another_link(self.text.text()) => (message(&format!("{WHICH_LINKS}.")), None),
             () if shown.is_empty() && self.asked.is_some() => (message("Looking in the marketplaces…"), None),
             () if shown.is_empty() && self.all.is_empty() && self.only.is_none() => ([message("No marketplace could be read."), problems().collect()].concat(), None),
             () if shown.is_empty() && self.only.is_none() && !self.problems.is_empty() => ([message(&format!("No plugin matches “{typed}”, but not every marketplace could be read.")), problems().collect(), openais()].concat(), None),
@@ -337,7 +338,7 @@ impl Offering {
         head.extend(self.not_there.iter().flat_map(|why| wrapped(&format!("{why}."), width.saturating_sub(2), |l| format!("  {}", lk.decide(l)))));
         if self.ticks.ticked().contains(&Provider::Claude) && shelf.providers.contains(&Provider::Grok) {
             let is_refused = self.plugin.as_ref().is_some_and(|plugin| plugin.takers().all(|provider| provider != Provider::Grok));
-            head.extend(wrapped(if is_refused { ITS_CLAUDES_ALL_THE_SAME } else { "grok uses Claude's, unless its settings say otherwise" }, width.saturating_sub(2), |l| format!("  {}", lk.faint(l))));
+            head.extend(wrapped(if is_refused { ITS_CLAUDES_ALL_THE_SAME } else { "Grok uses Claude Code's, unless its settings say otherwise" }, width.saturating_sub(2), |l| format!("  {}", lk.faint(l))));
         }
         head.push(String::new());
         let yes = self.ticks.yes("add it", "to", width);
@@ -372,7 +373,7 @@ fn here<'a>(plugin: &'a ToAdd, providers: &'a [Provider]) -> impl Iterator<Item 
     plugin.of.iter().filter(move |(provider, _)| !is_any || providers.contains(provider)).map(|(provider, of)| (*provider, of))
 }
 
-const ITS_CLAUDES_ALL_THE_SAME: &str = "Grok uses Claude's all the same, unless its settings say otherwise";
+const ITS_CLAUDES_ALL_THE_SAME: &str = "Grok uses Claude Code's all the same, unless its settings say otherwise";
 
 /// Why some of `providers` can't take the plugin. `said`: what is typed, as it is typed there.
 pub(super) fn refused(plugin: &ToAdd, providers: &[Provider], said: impl Fn(&str) -> String, width: usize, lk: &Look) -> Vec<String> {
@@ -393,7 +394,7 @@ pub(super) fn page(plugin: &ToAdd, providers: &[Provider], once: &str, width: us
         }
     }
     let has = |wanted: Provider| here(plugin, providers).any(|(provider, of)| provider == wanted && of.is_ok());
-    copies.extend(plugin.groks.as_ref().filter(|_| has(Provider::Claude) && !has(Provider::Grok)).map(|groks| (vec!["grok, from Claude's"], groks)));
+    copies.extend(plugin.groks.as_ref().filter(|_| has(Provider::Claude) && !has(Provider::Grok)).map(|groks| (vec!["grok, from Claude Code's"], groks)));
     let mut rows = Vec::new();
     for (names, of) in &copies {
         rows.push(section("what it brings", &if copies.len() > 1 { names.join(", ") } else { String::new() }, width, lk));

@@ -100,6 +100,8 @@ fn a_place_is_told_from_words() {
     for text in ["", "context7", "maps and files", "--upload-pack=x", "http://a/b", "https://me:key@host/a", "ext::sh -c x", "-o/r", "a/b/c", "o/r@--x", "git@-host:a", "file:/x"] {
         assert!(!is_a_place(text), "{text}");
     }
+    assert!(["http://a/b", "https://me:key@host/a", "https://github.com/a/b/pull/3", "github.com/a"].into_iter().all(is_another_link));
+    assert!(["", "context7", "a/b/c", "o/r", "https://github.com/o/r", "https://git.example.com/o/r", "what http://a/b is"].into_iter().all(|text| !is_another_link(text)));
 }
 
 fn git(folder: &Path, words: &[&str]) {
@@ -471,6 +473,7 @@ fn adds_a_folder_in_its_home() {
     let tidy = home.read("~/mine/tidy", "tidy");
     assert_eq!(home.add(&tidy, &[Provider::Claude]), [Ok(())]);
     assert_eq!(home.held("tidy", Provider::Claude).id, "tidy@kael");
+    assert_eq!(places(&home.at("kael")).get("tidy"), Some(&home.at("mine/tidy").canonicalize().unwrap().display().to_string()));
     let copy = home.at("kael/plugin-marketplace/plugins/tidy");
     assert!(copy.join("skills/x/SKILL.md").is_file() && !copy.join(".git").exists());
     write(&home.at("mine/Tidy/skills/x/SKILL.md"), "Z");

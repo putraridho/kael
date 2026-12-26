@@ -1,13 +1,14 @@
 //! Kael's own marketplace: Claude Code and Codex install a plugin only from one, so Kael makes
 //! one of the plugins that the person adds from a repository or a folder of their own.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use kael_shared::infrastructure::settings_file;
 use serde_json::{json, Value};
 
-use super::{is_a_name, Source, ToAdd, PATIENCE};
+use super::{is_a_name, shown, Repo, Source, ToAdd, PATIENCE};
 use crate::infrastructure::mcp_list::Provider;
 use crate::infrastructure::mcp_project_servers::settings;
 use crate::infrastructure::plugin_list::{is_alike, is_pythons, take_out as take_away};
@@ -122,6 +123,18 @@ fn remember(user: &Path, name: &str, made_of: Option<&PathBuf>) -> Result<(), St
 pub fn made_of(user: &Path, name: &str) -> Option<PathBuf> {
     let all = settings(&folder(user).join(FOLDERS), true).ok().flatten()?;
     all[name].as_str().map(PathBuf::from)
+}
+
+/// Where each plugin there came from, by its name: a repository or a folder of the person's.
+pub fn places(user: &Path) -> BTreeMap<String, String> {
+    let list = settings(&folder(user).join(LIST), true).ok().flatten().unwrap_or_default();
+    let place = |entry: &Value| {
+        let (name, source) = (entry["name"].as_str()?, &entry["source"]);
+        let repo = || Some(Repo { url: source["url"].as_str()?.into(), at: source["ref"].as_str().map(str::to_string) });
+        let place = made_of(user, name).map(|folder| folder.display().to_string()).or_else(|| Some(shown(&repo()?, source["path"].as_str())))?;
+        Some((name.to_string(), place))
+    };
+    list["plugins"].as_array().into_iter().flatten().filter_map(place).collect()
 }
 
 /// Whether the plugin `name` there is a copy of a folder.

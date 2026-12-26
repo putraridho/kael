@@ -7,7 +7,7 @@ use std::path::Path;
 
 use kael_approval::domain::visible_text::visible;
 use kael_backend::infrastructure::mcp_list::{Place, Provider};
-use kael_backend::infrastructure::plugin_add::{self, folder_there, is_a_place, Found, Offer, Stop, ToAdd, ADDS_TO};
+use kael_backend::infrastructure::plugin_add::{self, folder_there, is_a_place, is_another_link, Found, Offer, Stop, ToAdd, ADDS_TO, WHICH_LINKS};
 use kael_backend::infrastructure::plugin_list::{Held, Listed, State};
 
 use super::plugin_host::{Plugins, UNTOLD};
@@ -254,6 +254,9 @@ impl Plugins {
         }
         if let Some(why) = cannot_add_to(&line.only, &shelf.providers) {
             return Err(why);
+        }
+        if line.words.split_whitespace().any(is_another_link) {
+            return Err(WHICH_LINKS.into());
         }
         let (offers, problems, without_openais) = match &line.place {
             Some(place) => match plugin_add::look_in(place, self.home.as_deref(), &self.dir, &shelf.plugins, stop)? {

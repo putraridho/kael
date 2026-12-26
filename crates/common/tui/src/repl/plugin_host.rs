@@ -35,11 +35,14 @@ impl Plugins {
     /// The plugins of every AI, as their files are now, and a command of the person's own that lost
     /// its name to this screen.
     pub fn shelf(&self) -> Shelf {
-        let read = plugin_list::read(&self.sources());
+        let sources = self.sources();
+        let mut read = plugin_list::read(&sources);
+        read.plugins.iter_mut().filter(|plugin| plugin.description == plugin_add::ADDED).for_each(|plugin| plugin.description.clear());
         let lib = Library::discover(&Places::from_env(&self.dir), &crate::render::taken_names());
         let shadowed = ["plugin", "plugins"].into_iter().filter_map(|name| lib.problem_of(name)).map(str::to_string);
         let notes = read.unread.iter().map(|why| format!("{why}{UNTOLD}")).chain(read.left_out).chain(shadowed).collect();
-        Shelf::new(read.plugins, notes, installed)
+        let places = sources.kael.as_deref().map(plugin_add::places).unwrap_or_default();
+        Shelf { places, ..Shelf::new(read.plugins, notes, installed) }
     }
 
     /// Keep the person's answer to `plugin` as it was shown, and say what came of it.
