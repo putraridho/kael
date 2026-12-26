@@ -3,6 +3,8 @@ use std::collections::HashMap;
 
 use kael_shared::ProviderId;
 
+mod without;
+
 /// A configured MCP server and the providers whose config lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpAccess {
@@ -11,17 +13,6 @@ pub struct McpAccess {
 }
 
 impl McpAccess {
-    /// Whether the prompt names this server as a word of its own. Words inside a URL or a
-    /// path (`https://linear.app`, `src/linear/x.rs`) do not count: they name a site or a
-    /// file, not the tool.
-    pub fn mentioned(&self, prompt: &str) -> bool {
-        let name = self.name.to_lowercase();
-        if name.is_empty() {
-            return false;
-        }
-        words(prompt).any(|word| word == name)
-    }
-
     /// Whether the prompt asks for this server and doesn't only speak of what it is called after:
     /// "use stripe", "pakai stripe" and "the stripe MCP", but not "fix the stripe webhook".
     pub fn is_asked_for(&self, prompt: &str) -> bool {
@@ -51,7 +42,7 @@ impl Prompt {
 
     /// Whether it names the server, and not only to go without it: "don't use linear", "tanpa linear".
     fn names(&self, server: &str) -> bool {
-        self.places(server).iter().any(|at| !goes_without(&self.words[..*at]))
+        self.places(server).iter().any(|at| !without::is_ruled_out(&self.words, *at))
     }
 
     /// See [`McpAccess::is_asked_for`].
@@ -61,63 +52,28 @@ impl Prompt {
             let before = self.words[..at].iter().rev().find(|word| !BETWEEN.contains(&word.as_str()));
             before.is_some_and(|word| BEFORE.contains(&word.as_str())) || self.words.get(at + 1).is_some_and(|word| AFTER.contains(&word.as_str()))
         };
-        self.places(server).iter().any(|at| is_asked(*at) && !goes_without(&self.words[..*at]))
+        self.places(server).iter().any(|at| is_asked(*at) && !without::is_ruled_out(&self.words, *at))
     }
 }
 
 /// What stands before the name of a server that is asked for.
 const BEFORE: [&str; 16] = ["use", "uses", "using", "with", "via", "through", "ask", "call", "mcp", "pakai", "pake", "memakai", "gunakan", "menggunakan", "dengan", "lewat"];
 /// What can stand between that and the name.
-const BETWEEN: [&str; 6] = ["the", "my", "our", "your", "a", "server"];
-
-/// Whether `before`, the words up to a server's name, say to go without it. What stands before a break
-/// is of something else.
-fn goes_without(before: &[String]) -> bool {
-    const NOT: [&str; 10] = ["without", "never", "avoid", "skip", "dont", "jangan", "jgn", "tanpa", "bukan", "gausah"];
-    const USING: [&str; 4] = ["using", "pakai", "memakai", "menggunakan"];
-    const LESS: [&str; 7] = ["ever", "even", "want", "need", "you", "to", "me"];
-    const NO: [&str; 6] = ["tidak", "tak", "gak", "ga", "nggak", "enggak"];
-    let start = before.iter().rposition(String::is_empty).map_or(0, |at| at + 1);
-    let mut before: Vec<&str> = before[start..].iter().map(String::as_str).collect();
-    loop {
-        while before.last().is_some_and(|word| BETWEEN.contains(word)) {
-            before.pop();
-        }
-        match before[..] {
-            [.., _, "or" | "nor" | "atau"] => before.truncate(before.len() - 2),
-            [.., "stop" | "quit" | "berhenti", using] if USING.contains(&using) => return true,
-            [.., "why", "not"] => return false,
-            [.., "not"] => return true,
-            [.., "anything" | "everything", "but"] => return true,
-            _ => break,
-        }
-    }
-    let used = before.iter().rposition(|word| !BETWEEN.contains(word) && !BEFORE.contains(word)).map_or(0, |at| at + 1);
-    let end = before[..used].iter().rposition(|word| !LESS.contains(word)).map_or(0, |at| at + 1);
-    let is_direct = end == used;
-    match before[..end] {
-        [.., "instead", "of"] | [.., "rather", "than"] | [.., "don", "t"] => true,
-        [.., "shouldn" | "mustn", "t"] | [.., "do" | "should" | "must" | "rather" | "better", "not"] | [.., "let", "s", "not"] => is_direct || before[end - 2] == "do",
-        [.., "no"] => !is_direct,
-        [.., no, "usah" | "perlu"] => NO.contains(&no),
-        [.., word] => NOT.contains(&word),
-        [] => false,
-    }
-}
-
-/// The words of `prompt` in lower case, without those of an address.
-fn words(prompt: &str) -> impl Iterator<Item = String> + '_ {
-    prompt.split_whitespace().filter(|token| !looks_like_location(token)).flat_map(words_of)
-}
+const BETWEEN: [&str; 8] = ["the", "my", "our", "your", "a", "any", "either", "server"];
 
 fn words_of(token: &str) -> impl Iterator<Item = String> + '_ {
     token.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-').filter(|word| !word.is_empty()).map(str::to_lowercase)
 }
 
-/// [`words`], with an empty one where a sentence or a part of one ends.
+/// The words of `prompt` in lower case, without those of an address: `https://linear.app` and
+/// `src/linear/x.rs` name a site or a file, not the tool. A comma stays where one stands, and an empty
+/// word where a sentence or a part of one ends.
 fn with_breaks(prompt: &str) -> Vec<String> {
-    let ends = |token: &str| token.trim_end_matches(|c: char| "\"')]*`”’".contains(c)).ends_with([',', ';', '.', '!', '?', '…']);
-    let of = |token: &str| words_of(token).filter(|_| !looks_like_location(token)).chain(ends(token).then(String::new)).collect::<Vec<_>>();
+    let end = |token: &str| {
+        let token = token.trim_end_matches(|c: char| "\"')]*`”’".contains(c));
+        token.ends_with([',', ';', '.', '!', '?', '…']).then(|| if token.ends_with(',') { ",".to_string() } else { String::new() })
+    };
+    let of = |token: &str| words_of(token).filter(|_| !looks_like_location(token)).chain(end(token)).collect::<Vec<_>>();
     prompt.split_whitespace().flat_map(of).collect()
 }
 
@@ -160,12 +116,15 @@ fn is_a_file(token: &str) -> bool {
     looks_like_location(token) && token.trim_end_matches('.').contains('.') && !token.contains("://") && !SITES.iter().any(|site| host.ends_with(site))
 }
 
-/// Whether `sentence` speaks of the server called `name`, or of a tool of it (`linear_search`).
+/// Whether `sentence` speaks of the server called `name`, or of a tool of it (`linear_search`). Its
+/// "configuration" is the server's own where it can't be reached, and a file where there is none.
 fn speaks_of(sentence: &str, name: &str) -> bool {
     let is_it = |word: &str| word.strip_prefix(name).is_some_and(|rest| rest.is_empty() || rest.starts_with(['_', '-']));
+    let is_out_of_reach = ["access", "connect", "available"].iter().any(|word| sentence.contains(word));
+    let is_thing = |next: &str| THINGS.contains(&next) && !(is_out_of_reach && ["configuration", "setup"].contains(&next));
     let mut words = sentence.split_whitespace().flat_map(words_of).peekable();
     while let Some(word) = words.next() {
-        if is_it(&word) && !words.peek().is_some_and(|next| THINGS.contains(&next.as_str())) {
+        if is_it(&word) && !words.peek().is_some_and(|next| is_thing(next)) {
             return true;
         }
     }
@@ -212,14 +171,17 @@ mod tests {
     fn linear() -> McpAccess {
         McpAccess { name: "linear".into(), providers: vec![ProviderId::Claude] }
     }
+    fn named(prompt: &str) -> bool {
+        !named_in(vec![linear()], prompt).is_empty()
+    }
     #[test]
     fn a_server_is_named_as_a_word_not_inside_a_url_or_path() {
-        assert!(linear().mentioned("Use Linear to find my issues"));
-        assert!(linear().mentioned("check linear, then fix it"));
-        assert!(!linear().mentioned("Implement nonlinear regression"));
-        assert!(!linear().mentioned("make the icon like https://linear.app"));
-        assert!(!linear().mentioned("make the icon like linear.app"));
-        assert!(!linear().mentioned("edit src/linear/model.rs"));
+        assert!(named("Use Linear to find my issues"));
+        assert!(named("check linear, then fix it"));
+        assert!(!named("Implement nonlinear regression"));
+        assert!(!named("make the icon like https://linear.app"));
+        assert!(!named("make the icon like linear.app"));
+        assert!(!named("edit src/linear/model.rs"));
     }
     #[test]
     fn a_long_prompt_is_read_once_for_all_servers() {
@@ -243,13 +205,34 @@ mod tests {
     }
     #[test]
     fn a_server_that_the_prompt_wants_to_go_without_is_not_named() {
-        let named = |prompt: &str| !named_in(vec![linear()], prompt).is_empty();
         for prompt in ["don't use linear", "don\u{2019}t use the linear server", "do not use linear for this", "do it without linear", "never call linear", "jangan pakai linear", "tanpa linear ya", "stop using linear", "instead of using linear, grep", "grep rather than linear", "I don't want you to use linear", "don't ever use linear", "you don't need to ask linear", "berhenti pakai linear", "stop using the linear server", "stop using my linear", "quit using linear", "you should not use linear", "you shouldn't use linear", "we must not use the linear mcp", "let's not use linear", "I'd rather not use linear", "no need to use linear", "don't use docs or linear", "use docs, not linear", "skip linear", "anything but linear", "tidak usah pakai linear", "ga perlu pakai linear", "gausah pakai linear", "It broke. Don't use linear."] {
             assert!(!named(prompt), "{prompt}");
         }
         for prompt in ["why can't you use linear", "don't use jira, check linear", "without linear it fails, so use linear", "I want you to use linear", "when it stops, use linear", "use linear instead of jira", "jangan, pakai linear saja", "bukan, pakai linear", "Don't. Use linear", "no, use linear", "no use linear", "shouldn't you use linear?", "why should you not just ask linear", "use jira or linear", "don't worry and use linear", "nothing but linear", "why not linear", "skip the tests with linear"] {
             assert!(named(prompt), "{prompt}");
         }
+    }
+    #[test]
+    fn going_without_is_understood_in_its_common_wordings() {
+        let without = [
+            "don't use github, jira or linear", "don't use jira, linear or github", "don't use github, jira, or linear", "don't use github and linear", "without jira, github or linear", "use neither jira nor linear", "don't use either jira or linear", "don't use the web or the linear mcp",
+            "don't use any linear tools", "without any linear calls", "no linear please", "no linear", "use grep, no linear", "no linear or jira", "not with linear", "not using linear this time", "use grep and not linear",
+            "don't touch linear", "don't open linear", "don't check linear for this", "do not query the linear mcp", "please don't go to linear", "don't bother with linear", "don't bother using linear", "don't rely on linear", "ignore the linear mcp", "disable the linear mcp", "leave linear alone", "leave linear out of it",
+            "you can't use linear", "you cannot use linear here", "you may not use linear", "you won't need to use linear", "no need for linear", "use everything except linear", "use any tool other than linear",
+            "gak pakai linear", "ga pake linear ya", "nggak pakai linear", "tidak menggunakan linear", "tdk usah pakai linear", "ndak usah pakai linear", "jangan sampai pakai linear", "jangan dulu pakai linear", "jangan buka linear", "jangan pakai jira, github atau linear", "hindari pakai linear", "pakai apa saja kecuali linear", "pakai grep daripada linear", "pakai grep ketimbang pakai linear",
+        ];
+        let missed: Vec<&str> = without.into_iter().filter(|prompt| named(prompt)).collect();
+        assert!(missed.is_empty(), "{missed:#?}");
+    }
+    #[test]
+    fn a_server_that_isnt_to_be_left_out_is_named() {
+        let with = [
+            "why don't you use linear", "why don't we use linear?", "why do you not use linear", "why did you use jira instead of linear", "do not skip linear", "don't avoid linear", "don't go without linear", "never commit without linear", "don't stop using linear", "don't use anything but linear", "don't use jira instead of linear", "don't ignore linear",
+            "kenapa gak pakai linear?", "kenapa kamu tidak pakai linear?", "bisa gak pakai linear?", "boleh ga pake linear?", "jangan lupa pakai linear", "jangan nebak, pakai linear", "kalau gak ketemu, pakai linear",
+            "don't use jira, use linear or github", "don't use jira, linear has it", "I don't know, jira or linear", "I'm not sure, jira or linear", "never mind, use linear", "don't use jira and use linear instead", "no linear regression", "ignore the linear errors of yesterday", "don't check linear issues that are closed", "if it's not there use linear",
+        ];
+        let missed: Vec<&str> = with.into_iter().filter(|prompt| !named(prompt)).collect();
+        assert!(missed.is_empty(), "{missed:#?}");
     }
     #[test]
     fn a_refusal_naming_the_server_counts_without_the_word_mcp() {
@@ -263,7 +246,7 @@ mod tests {
     #[test]
     fn an_answer_about_what_is_called_after_a_server_is_no_refusal() {
         let named = ["playwright".to_string()];
-        for answer in ["I can't find a playwright config: you do not have a playwright.config.ts yet.", "I don't see any Playwright tests here.", "I don't have a file called .mcp.json. It is not available."] {
+        for answer in ["I can't find a playwright config: you do not have a playwright.config.ts yet.", "I don't see any Playwright tests here.", "I don't have a file called .mcp.json. It is not available.", "I don't see a Playwright configuration here."] {
             assert!(!access_refusal_for(answer, &named), "{answer}");
         }
         for answer in ["I don't have a playwright_navigate tool.", "I can't use Playwright. The playwright server is not available", "Sorry, I don't have access to Playwright's tools.", "I cannot connect to the MCP server at https://mcp.example.com/mcp."] {
@@ -271,6 +254,13 @@ mod tests {
         }
         for answer in ["I don't have access to linear.app.", "Sorry, I cannot access https://linear.app/team from here"] {
             assert!(access_refusal_for(answer, &["linear".to_string()]), "{answer}");
+        }
+    }
+    #[test]
+    fn a_refusal_that_speaks_of_its_configuration_counts() {
+        let named = ["linear".to_string()];
+        for answer in ["I don't have access to a Linear configuration in this session.", "Unfortunately the Linear setup is not available in this session."] {
+            assert!(access_refusal_for(answer, &named), "{answer}");
         }
     }
     #[test]
