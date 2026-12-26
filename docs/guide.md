@@ -232,6 +232,12 @@ Orchestration lets a **planner** split large multi-part requests across parallel
 10. **Background daemon & steering:** `delegate_mcp --daemon` (`KAEL_DELEGATE_DAEMON=on`) keeps workers running even if Kael or the terminal closes. Inspect or steer workers live via `/agents`, `Ctrl-T`, or `kael agents` across projects—sending messages mid-turn to Claude/Codex workers, restarting ACP/Gemini workers in place with your note, approving worker tool calls, or stopping a worker (`/stop` twice).
 11. **`/agents`, the one screen for workers:** It lists this conversation's workers in groups: what needs you, what works, what finished, and earlier work. Beside the list you see what the selected worker is doing (under the list on a narrow terminal). Its first row is the switch that lets Kael split big tasks. Up/Down choose and `Enter` opens a worker, where you can message it or restart it. From the list, `y`/`n` answer a worker's question once all of it shows, `s` and then `s` again stops it, `/` finds one by name, model or task, and `Esc` goes back. Anything else you type is a message to Kael. A worker may ask you while it is selected or open; for the others its rules decide. A question waits while the list is open, for up to five minutes after your last key. Without the full screen, `/agents` prints the list, `/agents w1` prints what a worker did, and `/agents on|off` is the switch. Saved conversations are in `/resume`. The names it replaced (`/worker`, `/workers`, `/workflows`, `/agentview`, `/orchestrate` and `/orchestration`) still open it when you type them.
 
+## Kael Party (experimental)
+
+`kael party [--mode <mode>] [dir]` joins the project's party task. The background daemon (the one that keeps workers running) runs its turns, and every terminal that joins the same project sees them live, piece by piece, in the same order. A terminal only shows the task: type a message to send it, `/stop` to stop the turn, `/quit` to leave. Closing a terminal stops nothing, and a terminal that joins later first gets what it missed. Messages from several terminals run one turn at a time, in the order they arrived.
+
+For now there is one task per project, it lives while the daemon does, and a tool call that needs your approval is refused, so use `--mode plan` or `--mode auto`. The daemon stays up while a turn runs, also with no terminal open.
+
 ## Usage, audit log, and calibration
 
 All runtime logs live under `~/.local/state/kael/` (`$XDG_STATE_HOME/kael`) and rotate at `KAEL_LOG_MAX_MB` (default 50 MB).
