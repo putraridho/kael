@@ -343,6 +343,24 @@ struct Kept {
     dir: Option<PathBuf>,
     at: Instant,
     said: Said,
+    asked: Wanted,
+}
+
+/// What a check is asked for: the names, and [`what_decides`] whether the provider has them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Wanted {
+    names: Vec<String>,
+    decided_by: String,
+}
+
+/// What Kael sees of that by which Claude Code takes a server of a plugin or leaves it out: the `list` of
+/// servers, and how its settings and its list of plugins stand on the disk.
+fn what_decides(list: &[Listed], project_dir: &Path) -> String {
+    let home = mcp_project_servers::claude_home();
+    let own = home.iter().flat_map(|home| [home.join("settings.json"), home.join("plugins/installed_plugins.json")]);
+    let files = own.chain(["settings.json", "settings.local.json"].map(|name| project_dir.join(".claude").join(name)));
+    let stands = |file: PathBuf| file.metadata().ok().map(|about| (about.len(), about.modified().ok()));
+    format!("{list:?} {:?}", files.map(stands).collect::<Vec<_>>())
 }
 
 /// The last successful check of each provider.
@@ -351,14 +369,14 @@ static RECENT: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
 /// How often the kept answers were dropped: an answer that was on its way then is not kept.
 static FORGOTTEN: AtomicUsize = AtomicUsize::new(0);
 
-/// [`check`], reusing an answer younger than [`REUSE_FOR`], unless it says nothing of one of `wanted`: that can be
-/// there by now. `each` is told what the old one does say while the provider is asked again. Failures are not kept.
-fn check_reusing(scope: McpScope, dir: Option<PathBuf>, wanted: &[String], stopped: &Stop, each: impl Fn(String, McpHealth) + Send + 'static) -> Result<Said, String> {
+/// [`check`], reusing an answer younger than [`REUSE_FOR`], unless it says nothing of one of the names `wanted`: that
+/// can be there by now, but where the same was asked for then. `each` is told what the old one does say while the provider is asked again. Failures are not kept.
+fn check_reusing(scope: McpScope, dir: Option<PathBuf>, wanted: &Wanted, stopped: &Stop, each: impl Fn(String, McpHealth) + Send + 'static) -> Result<Said, String> {
     let recent = || RECENT.lock().unwrap_or_else(PoisonError::into_inner);
     let forgotten = FORGOTTEN.load(Ordering::SeqCst);
-    let old = recent().iter().find(|k| k.scope == scope && k.dir == dir && k.at.elapsed() < REUSE_FOR).map(|k| k.said.clone());
-    if let Some(said) = old {
-        if wanted.iter().all(|name| said.names(name)) {
+    let old = recent().iter().find(|k| k.scope == scope && k.dir == dir && k.at.elapsed() < REUSE_FOR).map(|k| (k.said.clone(), k.asked == *wanted));
+    if let Some((said, was_asked)) = old {
+        if was_asked || wanted.names.iter().all(|name| said.names(name)) {
             return Ok(said);
         }
         said.answers.into_iter().for_each(|(name, health)| each(name, health));
@@ -367,7 +385,7 @@ fn check_reusing(scope: McpScope, dir: Option<PathBuf>, wanted: &[String], stopp
     let mut kept = recent();
     if forgotten == FORGOTTEN.load(Ordering::SeqCst) && !matches!(said.unnamed, McpHealth::Failed(_)) {
         kept.retain(|k| k.scope != scope);
-        kept.push(Kept { scope, dir, at: Instant::now(), said: said.clone() });
+        kept.push(Kept { scope, dir, at: Instant::now(), said: said.clone(), asked: wanted.clone() });
     }
     Ok(said)
 }
@@ -437,7 +455,7 @@ pub fn check_in_background_in(servers: &[McpServer], project_dir: &Path) -> Rece
         let tx = tx.clone();
         let waiting = waiting.clone();
         std::thread::spawn(move || {
-            let said = dir.and_then(|dir| check_reusing(cli, Some(dir), &[], &Stop::default(), |_, _| {}));
+            let said = dir.and_then(|dir| check_reusing(cli, Some(dir), &Wanted::default(), &Stop::default(), |_, _| {}));
             for (name, scope) in wanted {
                 let health = match &said {
                     _ if scope == McpScope::Project && waiting.contains(&name) => McpHealth::NeedsApproval,
@@ -500,6 +518,7 @@ fn check_listed_with(list: &[Listed], project_dir: &Path, settled: impl Fn(Provi
         }
         let settled = settled(provider);
         let dir = list_dir(project_dir, settled);
+        let decided_by = what_decides(list, project_dir);
         let (tx, stopped) = (tx.clone(), stopped.clone());
         std::thread::spawn(move || {
             let (asked, not_asked): (Vec<_>, Vec<_>) = awaited.into_iter().partition(|one| settled || one.place != Place::Project);
@@ -507,15 +526,15 @@ fn check_listed_with(list: &[Listed], project_dir: &Path, settled: impl Fn(Provi
             for one in &not_asked {
                 let _ = tx.send(answer(one, McpHealth::Unknown));
             }
-            let (early, wanted) = (tx.clone(), asked.clone());
+            let (early, waiting) = (tx.clone(), asked.clone());
             let tell = move |name: String, health: McpHealth| {
-                for one in wanted.iter().filter(|one| one.called == name) {
+                for one in waiting.iter().filter(|one| one.called == name) {
                     let _ = early.send(answer(one, health.clone()));
                 }
             };
             let is_complete = |one: &&Awaited| one.place == Place::ClaudeAi || one.place == Place::Plugin && provider == Provider::Claude && settled && is_plain(&one.called);
-            let names: Vec<String> = asked.iter().filter(is_complete).map(|one| one.called.clone()).collect();
-            let said = dir.and_then(|dir| if asked.is_empty() { Ok(Said::complete(Vec::new())) } else { check_reusing(scope, Some(dir), &names, &stopped, tell) });
+            let wanted = Wanted { names: asked.iter().filter(is_complete).map(|one| one.called.clone()).collect(), decided_by };
+            let said = dir.and_then(|dir| if asked.is_empty() { Ok(Said::complete(Vec::new())) } else { check_reusing(scope, Some(dir), &wanted, &stopped, tell) });
             let (answers, trouble) = match said {
                 Ok(Said { unnamed: McpHealth::Failed(why), answers, .. }) => (Said::complete(answers), Some(why)),
                 Ok(said) => (said, None),
@@ -623,9 +642,9 @@ mine: node m.js - ○ Not checked (folder not trusted; run `claude` here)\n";
     #[test]
     fn a_check_is_kept_for_a_minute_and_forgotten_on_demand() {
         let kept = || RECENT.lock().unwrap().iter().any(|k| k.scope == McpScope::Gemini);
-        assert_eq!(check_reusing(McpScope::Gemini, None, &[], &Stop::default(), |_, _| {}), Ok(Said::complete(Vec::new())));
+        assert_eq!(check_reusing(McpScope::Gemini, None, &Wanted::default(), &Stop::default(), |_, _| {}), Ok(Said::complete(Vec::new())));
         assert!(kept(), "a successful check is kept");
-        assert_eq!(check_reusing(McpScope::Gemini, None, &[], &Stop::default(), |_, _| {}), Ok(Said::complete(Vec::new())));
+        assert_eq!(check_reusing(McpScope::Gemini, None, &Wanted::default(), &Stop::default(), |_, _| {}), Ok(Said::complete(Vec::new())));
         forget_checks();
         assert!(!kept(), "forgotten");
     }
@@ -679,7 +698,7 @@ echo '[{"name":"maps","enabled":true,"auth_status":"not_logged_in"}]'
         let _ = std::fs::remove_dir_all(&folder);
         assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stdout));
         let asked: Vec<bool> = asked.lines().map(|dir| dir.ends_with("/project")).collect();
-        assert_eq!(asked, [false, true, true, true, false], "outside the project until its servers have a yes, and once more for each one that the kept answer lacks");
+        assert_eq!(asked, [false, true, true, false], "outside the project until its servers have a yes, and once more for one that the kept answer lacks");
     }
 
     #[test]
@@ -717,7 +736,7 @@ echo '[{"name":"maps","enabled":true,"auth_status":"not_logged_in"}]'
             assert_eq!(left_out[0].held[0].hidden.is_some_and(|why| why.contains("leaves it out")), is_left_out, "asked elsewhere, it can't know all: {left_out:?}");
             let before = times();
             check_listed_with(&[of_claudes(Place::Plugin)], &project, |_| settled).answers.iter().for_each(drop);
-            assert_eq!(times() - before, usize::from(settled), "it is asked again before that one is called unused, and nobody calls it so elsewhere");
+            assert_eq!(times() - before, 0, "the kept answer was asked for this one");
         }
         let mut unused = of_claudes(Place::Plugin);
         unused.held[0].hidden = Some("its plugin is off");
@@ -736,6 +755,7 @@ echo '[{"name":"maps","enabled":true,"auth_status":"not_logged_in"}]'
             .env("CLAUDE_BIN", &bin)
             .env("KAEL_CONFIG_DIR", folder.join("kael"))
             .env("HOME", &folder)
+            .env_remove("CLAUDE_CONFIG_DIR")
             .env("LIST_HOW", how)
             .env("LIST_IN", &folder)
             .output()
@@ -808,7 +828,10 @@ echo '[{"name":"maps","enabled":true,"auth_status":"not_logged_in"}]'
                 assert_eq!(ask("maps"), None, "Claude has it by now, and it wasn't there to be asked for");
                 assert!(ask("gone").is_some());
                 says("plugin:kit:gone: x - ✔ Connected\n", "0");
-                assert_eq!(ask("gone"), None, "nor is one that Claude left out a moment ago");
+                assert!(ask("gone").is_some(), "nothing changed since Claude left it out");
+                std::fs::create_dir_all(folder.join(".claude")).unwrap();
+                std::fs::write(folder.join(".claude/settings.json"), "{}").unwrap();
+                assert_eq!(ask("gone"), None, "nor is one that Claude left out before the settings changed");
             }
             "names" => {
                 says("plugin:kit:evil [31mred: x - ✔ Connected\nplugin:kit:rtl abc: x - ✔ Connected\nplugin:kit:new line: x - ✔ Connected\nplugin:kit:two: words: x - ✔ Connected\n", "0");
