@@ -176,7 +176,7 @@ impl Left {
     fn read(at: PathBuf) -> Option<Self> {
         let said: Value = serde_json::from_str(&std::fs::read_to_string(&at).ok()?).unwrap_or_default();
         let is_gone = match File::open(at.with_extension(LOCK)) {
-            Ok(lock) => !matches!(lock.try_lock(), Err(TryLockError::WouldBlock)),
+            Ok(lock) => !matches!(lock.try_lock_shared(), Err(TryLockError::WouldBlock)),
             Err(_) if at.exists() => true,
             Err(_) => return None,
         };
@@ -188,7 +188,7 @@ impl Left {
         let files = said["files"].as_array().into_iter().flatten().filter_map(Value::as_str);
         let now = files.map(|file| settings(Path::new(file), true).map(Option::unwrap_or_default)).collect::<Result<Vec<Value>, String>>().ok()?;
         let now = Standing::read(&now);
-        let is_the_persons = |id: &str| now.of(id).since.is_some_and(|since| since > ended.as_secs());
+        let is_the_persons = |id: &str| is_gone && now.of(id).since.is_some_and(|since| since > ended.as_secs());
         let new = now.new_since(&before).into_iter().filter(|change| change.kind != Kind::Fetched && !(change.kind == Kind::Came && is_the_persons(&change.id)));
         Some(Self { at, new: new.map(|change| (Provider::Claude, change.id)).collect(), is_over })
     }

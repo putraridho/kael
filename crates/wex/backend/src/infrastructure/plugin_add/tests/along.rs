@@ -289,6 +289,9 @@ fn holds_while_at_work() {
     held();
     assert_eq!(records().len(), 1, "nobody can tell what is new");
     write(&list, &was);
+    write(&list, &was.replace("\"scope\"", "\"installedAt\":\"2999-01-01T00:00:00.000Z\",\"scope\""));
+    assert_eq!(held().len(), 1, "the computer can have slept while the command was at work");
+    write(&list, &was);
     drop(at_work);
     assert!(held().is_empty() && std::fs::read_dir(home.at("kael/plugins-at-work")).unwrap().next().is_none());
 }
@@ -327,6 +330,11 @@ fn reads_records() {
     let installed = |at: &str| write(&files[1], &list.replace("\"scope\"", &format!("\"installedAt\":\"{at}\",\"scope\"")));
     installed("2999-01-01T00:00:00.000Z");
     assert!(held().is_empty(), "the person installed it, long after that Kael ended");
+    write(&record.with_extension("lock"), "");
+    let looks_too = std::fs::File::open(record.with_extension("lock")).unwrap();
+    looks_too.lock_shared().unwrap();
+    assert!(held().is_empty(), "another Kael that looks at the same time isn't the one that ended");
+    drop(looks_too);
     installed("2001-01-01T00:00:00.000Z");
     assert_eq!(held().len(), 1);
     std::fs::File::options().write(true).open(&record).unwrap().set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(9000)).unwrap();
