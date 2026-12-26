@@ -1,0 +1,143 @@
+//! The page that brings a plugin to its newest version: what changes, and then all of the new one.
+
+use std::time::Instant;
+
+use kael_approval::domain::visible_text::visible;
+use kael_backend::infrastructure::mcp_list::Provider;
+use kael_backend::infrastructure::plugin_add::{is_the_same, ToUpdate, Update};
+use kael_backend::infrastructure::plugin_list::Listed;
+
+use super::adding::{in_words, page, what};
+use super::draw::{caps_first, facts, Keys};
+use super::reader::Reader;
+use super::ticks::{Tick, Ticks};
+use super::{AtWork, Job, Shelf, PAUSE};
+use crate::render::look::{keys, menu_top, section, Look};
+use crate::views::page::{wrapped, Parts};
+
+/// The most files that are named.
+const MOST_FILES: usize = 6;
+
+pub(super) struct Updating {
+    name: String,
+    asked: Option<Job<Result<ToUpdate, String>>>,
+    pub newest: Option<Box<ToUpdate>>,
+    error: Option<String>,
+    pub ticks: Ticks,
+    pub reader: Reader,
+    /// When the plugin came, or a `y` that was held down since before.
+    pub at: Instant,
+}
+
+/// Those of `newest` that `only` names, or all, but for a copy of an AI that names no marketplace and
+/// that can be another plugin of the same name.
+pub(super) fn first_ticked(newest: &ToUpdate, listed: &Listed, only: &[Provider]) -> Vec<Provider> {
+    let is_another = |one: &Update| !one.was.id.contains('@') && listed.held.iter().any(|other| other.id.contains('@') && !other.through_claude) && !listed.held.iter().any(|other| other.id.contains('@') && !other.through_claude && is_the_same(&one.was, other));
+    newest.of.iter().filter(|one| one.why_not.is_none() && (only.contains(&one.was.provider) || only.is_empty() && !is_another(one))).map(|one| one.was.provider).collect()
+}
+
+impl Updating {
+    pub fn asked(name: &str, asked: Job<Result<ToUpdate, String>>) -> Self {
+        Self { name: name.into(), asked: Some(asked), newest: None, error: None, ticks: Ticks::default(), reader: Reader::default(), at: Instant::now() }
+    }
+
+    pub fn is_too_soon(&mut self) -> bool {
+        std::mem::replace(&mut self.at, Instant::now()).elapsed() < PAUSE
+    }
+
+    pub fn waiting(&self) -> bool {
+        self.asked.is_some()
+    }
+
+    pub fn poll(&mut self, listed: Option<&Listed>, only: &[Provider]) {
+        match (Job::take(&mut self.asked), listed) {
+            (None, _) => {}
+            (Some(Some(Ok(newest))), Some(listed)) => {
+                let on = first_ticked(&newest, listed, only);
+                self.ticks = Ticks::new(newest.of.iter().map(|one| Tick { provider: one.was.provider, from: None, is_on: on.contains(&one.was.provider), why_not: one.why_not.clone() }));
+                (self.newest, self.at) = (Some(Box::new(newest)), Instant::now());
+            }
+            (Some(Some(Err(why))), _) => self.error = Some(why),
+            (Some(_), _) => self.error = Some("something went wrong. Try again".into()),
+        }
+    }
+
+    pub fn can_go(&self) -> bool {
+        self.newest.is_some() && !self.ticks.ticked().is_empty()
+    }
+
+    pub fn draw(&self, shelf: &Shelf, said: Vec<String>, at_work: Option<AtWork>, (width, height): (usize, usize), lk: &Look) -> Parts {
+        let mut head = vec![menu_top(&format!("update {}", visible(&self.name)), "", width, lk)];
+        let Some(newest) = self.newest.as_ref().filter(|newest| !newest.of.is_empty()) else {
+            let body = match &self.error {
+                Some(why) => wrapped(&visible(&format!("✗ {}", caps_first(why))), width, |l| lk.alert(l)),
+                None if self.newest.is_some() => wrapped(&is_new(&self.name), width, |l| lk.ink(l)),
+                None => wrapped("Getting the newest version, to show you what changes. Nothing is updated yet…", width, |l| lk.faint(l)),
+            };
+            return Parts { head, body, keys: vec![keys(&[("esc", "back")], width, lk)], ..Parts::default() };
+        };
+        head.push(section("update it in", "", width, lk));
+        head.extend(self.ticks.rows(width, lk));
+        head.push(String::new());
+        let yes = self.ticks.yes("update it", "in", width);
+        let hints = [self.can_go().then_some(("y", yes.as_str())), self.ticks.has_a_choice().then_some(("←→ space", "choose")), Some(("↑↓", "scroll")), Some(("esc", "back"))];
+        let keys = Keys::new(hints, width, lk);
+        let room = height.saturating_sub(head.len() + 2 + keys.rows + said.len());
+        let shown = self.reader.shown(|| text(newest, &shelf.providers, width, lk), width, room, self.can_go().then_some("update it"), lk);
+        let keys = keys.shown(at_work, self.reader.is_read(), shown.is_cut, width, lk);
+        Parts { head, body: shown.body, foot: std::iter::once(shown.under).chain(said).collect(), keys, ..Parts::default() }
+    }
+}
+
+pub(super) fn is_new(name: &str) -> String {
+    format!("Every AI that has {} has its newest version.", visible(name))
+}
+
+/// What changes in one AI: a line that goes with `−`, one that comes with `+`.
+fn changes(newest: &ToUpdate, one: &Update) -> Vec<String> {
+    let new = newest.plugin.of.iter().find(|(provider, _)| *provider == one.was.provider).and_then(|(_, of)| of.as_ref().ok());
+    let (old, new) = (one.was.files.as_ref().map(|files| facts(&files.parts)).unwrap_or_default(), new.map(|new| (new.version.clone(), facts(&new.files.parts))).unwrap_or_default());
+    let mut rows = Vec::new();
+    if new.0 != one.was.version && !new.0.is_empty() {
+        rows.push(if one.was.version.is_empty() { format!("version {}", new.0) } else { format!("version {} → {}", one.was.version, new.0) });
+    }
+    rows.extend(old.iter().filter(|fact| !new.1.contains(fact)).map(|fact| format!("− {fact}")));
+    rows.extend(new.1.iter().filter(|fact| !old.contains(fact)).map(|fact| format!("+ {fact}")));
+    match &one.files {
+        Some(files) if files.is_empty() => {}
+        Some(files) => {
+            let more = files.len().saturating_sub(MOST_FILES);
+            let named = files.iter().take(MOST_FILES).cloned().collect::<Vec<_>>().join(", ");
+            rows.push(format!("{} file{} changed: {named}{}", files.len(), if files.len() == 1 { "" } else { "s" }, if more > 0 { format!(" and {more} more") } else { String::new() }));
+        }
+        None => rows.push("Kael can't tell which files change".into()),
+    }
+    rows
+}
+
+/// What changes, and then all of the new version: the yes is for that. Nothing is hidden.
+pub(super) fn text(newest: &ToUpdate, providers: &[Provider], width: usize, lk: &Look) -> Vec<String> {
+    let mut all: Vec<(Vec<&str>, Vec<String>)> = Vec::new();
+    for one in &newest.of {
+        let changes = changes(newest, one);
+        match all.iter_mut().find(|(_, other)| *other == changes) {
+            Some((names, _)) => names.push(one.was.provider.name()),
+            None => all.push((vec![one.was.provider.name()], changes)),
+        }
+    }
+    let mut rows = Vec::new();
+    for (names, changes) in &all {
+        rows.push(section("what changes", &if all.len() > 1 { in_words(names) } else { String::new() }, width, lk));
+        rows.extend(changes.iter().flat_map(|change| wrapped(&visible(change), width, |l| match () {
+            () if change.starts_with('+') => lk.decide(l),
+            () if change.starts_with('−') => lk.faint(l),
+            () => lk.ink(l),
+        })));
+        rows.push(String::new());
+    }
+    rows.push(section("the new version", "", width, lk));
+    rows.extend(what(&newest.plugin, width, lk));
+    rows.push(String::new());
+    rows.extend(page(&newest.plugin, providers, "Once updated", width, lk));
+    rows
+}

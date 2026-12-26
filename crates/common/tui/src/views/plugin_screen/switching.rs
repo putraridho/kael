@@ -1,0 +1,51 @@
+//! Turning a plugin on and off in the AIs that have it.
+
+use kael_backend::infrastructure::mcp_list::Provider;
+use kael_backend::infrastructure::plugin_add::{is_on, stays_as_it_is};
+use kael_backend::infrastructure::plugin_list::Listed;
+
+use super::adding::in_words;
+use super::draw::{title, Keys};
+use super::ticks::{Tick, Ticks};
+use super::{AtWork, Shelf};
+use crate::render::look::{menu_top, section, Look};
+use crate::views::page::{wrapped, Parts};
+
+pub(super) struct Switching {
+    pub ticks: Ticks,
+}
+
+impl Switching {
+    pub fn of(plugin: &Listed) -> Self {
+        let tick = |held: &kael_backend::infrastructure::plugin_list::Held| Tick { provider: held.provider, from: None, is_on: is_on(held), why_not: stays_as_it_is(plugin, held) };
+        Self { ticks: Ticks::new(plugin.held.iter().map(tick)) }
+    }
+
+    /// The AIs where it is to be another way than it is, and which.
+    pub fn wanted(&self, plugin: &Listed) -> Vec<(Provider, bool)> {
+        let ticked = self.ticks.ticked();
+        let can = plugin.held.iter().filter(|held| stays_as_it_is(plugin, held).is_none());
+        can.map(|held| (held.provider, ticked.contains(&held.provider), is_on(held))).filter(|(_, wants, is)| wants != is).map(|(provider, wants, _)| (provider, wants)).collect()
+    }
+
+    pub fn draw(&self, (shelf, plugin): (&Shelf, &Listed), said: Vec<String>, at_work: Option<AtWork>, (width, height): (usize, usize), lk: &Look) -> Parts {
+        let head = vec![menu_top(&format!("turn on or off {}", title(shelf, plugin)), "", width, lk)];
+        let wanted = self.wanted(plugin);
+        let yes = said_of(&wanted);
+        let hints = [(!wanted.is_empty()).then_some(("y", yes.as_str())), self.ticks.has_a_choice().then_some(("←→ space", "on or off")), Some(("esc", "back"))];
+        let keys = Keys::new(hints, width, lk);
+        let mut body = vec![String::new(), section("on in", "", width, lk)];
+        body.extend(self.ticks.rows(width, lk));
+        body.push(String::new());
+        body.extend(wrapped("This counts for all your projects. Off, it stays installed, and nothing of it runs.", width, |l| lk.ink(l)));
+        body.truncate(height.saturating_sub(head.len() + 2 + keys.rows + said.len()));
+        Parts { head, body, foot: said, keys: keys.shown(at_work, true, false, width, lk), ..Parts::default() }
+    }
+}
+
+/// `turn it on in claude and off in codex`.
+pub(super) fn said_of(wanted: &[(Provider, bool)]) -> String {
+    let of = |on: bool| wanted.iter().filter(|(_, wants)| *wants == on).map(|(provider, _)| provider.name()).collect::<Vec<_>>();
+    let parts: Vec<String> = [("on", of(true)), ("off", of(false))].into_iter().filter(|(_, names)| !names.is_empty()).map(|(word, names)| format!("{word} in {}", in_words(&names))).collect();
+    format!("turn it {}", parts.join(" and "))
+}

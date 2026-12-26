@@ -13,6 +13,8 @@ use crate::infrastructure::mcp_project_servers::settings;
 use crate::infrastructure::plugin_list::is_copy;
 
 pub const NAME: &str = "kael";
+/// Which folder of the person's each copy was made of, by the plugin's name.
+const FOLDERS: &str = "folders.json";
 const LIST: &str = ".claude-plugin/marketplace.json";
 const PLUGINS: &str = "plugins";
 
@@ -71,10 +73,35 @@ pub fn put(user: &Path, plugin: &ToAdd) -> Result<(), String> {
         clear(&to)?;
         copy(&plugin.folder, &to).map_err(|e| format!("couldn't copy it: {e}"))?;
     }
+    remember(user, name, if let Source::Folder(folder) = &plugin.offer.source { Some(folder) } else { None })?;
     change(user, |plugins| {
         plugins.retain(|entry| entry["name"] != name.as_str());
         plugins.push(plugin.offer.entry.clone());
     })
+}
+
+fn remember(user: &Path, name: &str, made_of: Option<&PathBuf>) -> Result<(), String> {
+    let file = folder(user).join(FOLDERS);
+    if made_of.is_none() && !file.is_file() {
+        return Ok(());
+    }
+    settings_file::update(&file, true, |text| {
+        let mut all: serde_json::Map<String, Value> = if text.trim().is_empty() { serde_json::Map::new() } else { serde_json::from_str(text).map_err(|e| e.to_string())? };
+        all.remove(name);
+        all.extend(made_of.map(|folder| (name.to_string(), folder.to_string_lossy().into())));
+        serde_json::to_string_pretty(&all).map(|text| text + "\n").map_err(|e| e.to_string())
+    })
+}
+
+/// The folder that the copy of the plugin `name` was made of; `None` for one of a repository.
+pub fn made_of(user: &Path, name: &str) -> Option<PathBuf> {
+    let all = settings(&folder(user).join(FOLDERS), true).ok().flatten()?;
+    all[name].as_str().map(PathBuf::from)
+}
+
+/// Whether the plugin `name` there is a copy of a folder.
+pub fn is_copied(user: &Path, name: &str) -> bool {
+    folder(user).join(PLUGINS).join(name).is_dir()
 }
 
 /// Take the plugin called `name` out again.
@@ -83,6 +110,7 @@ pub fn take_out(user: &Path, name: &str) -> Result<(), String> {
         return Err("that is no plugin's name".into());
     }
     change(user, |plugins| plugins.retain(|entry| entry["name"] != name))?;
+    remember(user, name, None)?;
     clear(&folder(user).join(PLUGINS).join(name))
 }
 

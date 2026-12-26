@@ -127,7 +127,7 @@ impl Yeses {
     }
 
     /// Whether there ever was a yes to the plugin.
-    pub(super) fn was_given(&self, given_for: For, provider: Provider, id: &str) -> bool {
+    pub(in crate::infrastructure) fn was_given(&self, given_for: For, provider: Provider, id: &str) -> bool {
         let keys = self.keys(given_for, provider, id);
         self.given.iter().any(|(known, _)| keys.contains(known))
     }

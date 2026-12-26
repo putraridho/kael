@@ -20,12 +20,12 @@ const STILL_NAMED: &str = "it is deleted, but its name is still in";
 /// Where Grok keeps what it installed.
 const INSTALLED: &str = "installed-plugins";
 const MEANWHILE: &str = "it got this plugin in the meantime, so Kael left it as it is";
-const NOT_THERE: &str = "it says that it added the plugin, but it isn't there";
+pub(super) const NOT_THERE: &str = "it says that it added the plugin, but it isn't there";
 const PLUGINS_OF_ANTIGRAVITY: &str = ".gemini/config/plugins";
-const STOPPED: &str = "you stopped it";
-const NO_FOLDER: &str = "there is no folder to keep your yes in";
+pub(super) const STOPPED: &str = "you stopped it";
+pub(super) const NO_FOLDER: &str = "there is no folder to keep your yes in";
 
-type Done = Vec<(Provider, Result<(), String>)>;
+pub(super) type Done = Vec<(Provider, Result<(), String>)>;
 
 /// Add `plugin` to each of `providers`, with the person's yes to what they read. One that fails
 /// leaves the others as they are.
@@ -61,7 +61,7 @@ fn uses_claudes(from: &Sources, id: &str) -> bool {
     rows.iter().filter_map(|listed| listed.by(Provider::Grok)).any(|held| held.through_claude && held.id == id && matches!(held.state, State::On | State::Installed))
 }
 
-fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &Stop) -> Result<(), String> {
+pub(super) fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &Stop) -> Result<(), String> {
     let user = from.kael.as_deref().ok_or(NO_FOLDER)?;
     let (read_by, id) = (plugin.of(provider)?, plugin.id_in(provider));
     if stop.load(Ordering::Relaxed) {
@@ -83,7 +83,7 @@ fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &Stop) -> Re
     let now = Has::now(from, provider);
     let was_named = before.named.contains(&id);
     let new = || now.all.iter().filter(|held| held.id != id && !before.all.iter().any(|had| had.id == held.id));
-    let Some(mut files) = now.own(&id).map(|held| held.files.clone().unwrap_or_default()) else {
+    let Some(files) = now.own(&id).map(|held| held.files.clone().unwrap_or_default()) else {
         if let Some(why) = now.unread {
             return Err(format!("Kael can't tell whether it was added, and keeps it off: {why}"));
         }
@@ -98,36 +98,44 @@ fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &Stop) -> Re
     };
     let others = new().filter(is_with_it).map(|held| held.id.clone()).collect::<Vec<_>>();
     let out = |why: Differs| Err(take_out_again(from, user, provider, &id, was_named, why));
-    let end = Instant::now() + PATIENCE;
-    files.look_at_all(end);
     if !others.is_empty() {
         return out(Differs::Others(others));
     }
+    keep_as_read(from, plugin, provider)?.or_else(out)?;
+    if Has::now(from, provider).own(&id).is_some_and(|held| held.state == State::Off) { Err("it is added, but turned off there".into()) } else { Ok(()) }
+}
+
+/// Keep the person's yes to what `provider` has of `plugin` now, when that is what they read. The
+/// outer error is for one that it has as they read it, but that doesn't work.
+pub(super) fn keep_as_read(from: &Sources, plugin: &ToAdd, provider: Provider) -> Result<Result<(), Differs>, String> {
+    let user = from.kael.as_deref().ok_or(NO_FOLDER)?;
+    let (read_by, id) = (plugin.of(provider)?, plugin.id_in(provider));
+    let mut files = Has::now(from, provider).own(&id).and_then(|held| held.files.clone()).unwrap_or_default();
+    let end = Instant::now() + PATIENCE;
+    files.look_at_all(end);
     if !files.parts.unread.is_empty() {
-        return out(Differs::Unread(files.parts.unread));
+        return Ok(Err(Differs::Unread(files.parts.unread)));
     }
     let is_it = is_copy(&plugin.folder, &files.folder, provider, end + PATIENCE) && plugin.is_as_read() && !brings_more(&read_by.files, &files);
     match from.yeses.to(For::Everywhere, provider, &id, Some(&files), false).filter(|_| is_it) {
         Some(yes) => keep_only(user, &yes)?,
-        None => return out(Differs::Files),
+        None => return Ok(Err(Differs::Files)),
     }
     let now = Has::now(from, provider);
-    let Some(held) = now.own(&id).filter(|held| !held.is_held_back()) else { return out(Differs::Files) };
-    match &held.state {
-        State::Off => return Err("it is added, but turned off there".into()),
-        State::Unused(why) | State::Broken(why) => return Err(format!("it is added, but {why}")),
-        _ => {}
+    let Some(held) = now.own(&id).filter(|held| !held.is_held_back()) else { return Ok(Err(Differs::Files)) };
+    if let State::Unused(why) | State::Broken(why) = &held.state {
+        return Err(format!("it is added, but {why}"));
     }
     if held.waits.as_ref().is_some_and(|waits| waits.why == Why::Hooks) {
         trust_in_codex(held).map_err(|why| format!("it is added, but your yes to its hooks didn't reach it: {why}"))?;
     }
-    Ok(())
+    Ok(Ok(()))
 }
 
 /// Antigravity makes a plugin of its own of the folder that was read, so its files are others. What it
 /// starts then still has to be what the person read, or it is deleted there again: nothing keeps
 /// Antigravity from a plugin for a turn.
-fn add_to_antigravity(from: &Sources, plugin: &ToAdd, stop: &Stop) -> Result<(), String> {
+pub(super) fn add_to_antigravity(from: &Sources, plugin: &ToAdd, stop: &Stop) -> Result<(), String> {
     const PROVIDER: Provider = Provider::Antigravity;
     let (read_by, id) = (plugin.of(PROVIDER)?, plugin.id_in(PROVIDER));
     if stop.load(Ordering::Relaxed) {
@@ -197,7 +205,7 @@ pub(super) fn commands(files: &Files) -> Vec<String> {
 }
 
 /// How what a provider installed differs from what the person read.
-enum Differs {
+pub(super) enum Differs {
     Files,
     /// Nobody can tell, because these can't be read.
     Unread(Vec<String>),
@@ -205,9 +213,19 @@ enum Differs {
     Others(Vec<String>),
 }
 
+impl Differs {
+    pub(super) fn why(&self) -> String {
+        match self {
+            Self::Files => "it got other files than the ones you read".into(),
+            Self::Unread(what) => format!("Kael can't read all that it got ({})", what.join(", ")),
+            Self::Others(others) => format!("it got other plugins along with it, which you haven't read ({})", others.join(", ")),
+        }
+    }
+}
+
 /// Whether the installed files run something else than the person read, or have another skill, command
 /// or agent.
-fn brings_more(read: &Files, installed: &Files) -> bool {
+pub(super) fn brings_more(read: &Files, installed: &Files) -> bool {
     let all = |files: &Files| [files.parts.skills.clone(), files.parts.commands.clone(), files.parts.agents.clone()];
     read.parts.mark() != installed.parts.mark() || all(read).iter().zip(all(installed)).any(|(read, installed)| installed.iter().any(|name| !read.contains(name)))
 }
@@ -216,10 +234,11 @@ fn brings_more(read: &Files, installed: &Files) -> bool {
 /// say so. Where that fails Kael keeps it off, but the provider by itself doesn't.
 fn take_out_again(from: &Sources, user: &Path, provider: Provider, id: &str, was_named: bool, differs: Differs) -> String {
     let is_one = !matches!(differs, Differs::Others(_));
-    let (why, all, then) = match differs {
-        Differs::Files => ("it got other files than the ones you read".to_string(), Vec::new(), ". Open it again to read the new ones"),
-        Differs::Unread(what) => (format!("Kael can't read all that it got ({})", what.join(", ")), Vec::new(), ""),
-        Differs::Others(others) => (format!("it got other plugins along with it, which you haven't read ({})", others.join(", ")), others, ". Add those first"),
+    let why = differs.why();
+    let (all, then) = match differs {
+        Differs::Files => (Vec::new(), ". Open it again to read the new ones"),
+        Differs::Unread(_) => (Vec::new(), ""),
+        Differs::Others(others) => (others, ". Add those first"),
     };
     let (mut left, mut are_off, mut named) = (Vec::new(), true, None);
     for id in std::iter::once(id.to_string()).chain(all) {
@@ -242,18 +261,18 @@ fn take_out_again(from: &Sources, user: &Path, provider: Provider, id: &str, was
 }
 
 /// The plugins that a provider has now.
-struct Has {
+pub(super) struct Has {
     /// Its own copies, in this project too.
-    all: Vec<Held>,
+    pub all: Vec<Held>,
     everywhere: Vec<String>,
     /// Why nobody can tell which it has, when a settings file of its own can't be read.
-    unread: Option<String>,
+    pub unread: Option<String>,
     /// Those that Grok's settings name as on, there or not.
     named: Vec<String>,
 }
 
 impl Has {
-    fn now(from: &Sources, provider: Provider) -> Self {
+    pub(super) fn now(from: &Sources, provider: Provider) -> Self {
         let files = match provider {
             Provider::Claude => vec![from.claude.as_ref().map(|home| home.join("settings.json")), from.plugins_of_claude().map(|plugins| plugins.join("installed_plugins.json"))],
             Provider::Codex => vec![from.codex.as_ref().map(|home| home.join("config.toml"))],
@@ -282,7 +301,7 @@ impl Has {
     }
 
     /// Its copy of the plugin `id` for all projects.
-    fn own(&self, id: &str) -> Option<&Held> {
+    pub(super) fn own(&self, id: &str) -> Option<&Held> {
         self.all.iter().find(|held| held.id == id).filter(|_| self.everywhere.iter().any(|known| known == id))
     }
 }
@@ -301,14 +320,24 @@ pub fn keeps(listed: &Listed, held: &Held) -> Option<String> {
     }
 }
 
+fn sorted(mut all: Vec<String>) -> Vec<String> {
+    all.sort();
+    all
+}
+
+/// The names of the skills and the commands, which Antigravity makes skills of.
+fn names(files: &Files) -> Vec<String> {
+    sorted([files.parts.skills.clone(), files.parts.commands.clone()].concat())
+}
+
+/// Whether both start the same and have the same skills.
+pub(super) fn do_the_same(one: &Files, other: &Files) -> bool {
+    names(one) == names(other) && sorted(commands(one)) == sorted(commands(other))
+}
+
 /// Whether two providers' copies in one row are one plugin. Grok and Antigravity name no marketplace, so
 /// for theirs the version and what is in them have to say it.
 pub fn is_the_same(one: &Held, other: &Held) -> bool {
-    let sorted = |mut all: Vec<String>| {
-        all.sort();
-        all
-    };
-    let names = |files: &Files| sorted([files.parts.skills.clone(), files.parts.commands.clone()].concat());
     let is_alike = |one: &Files, other: &Files| if names(one).is_empty() { !commands(one).is_empty() && sorted(commands(one)) == sorted(commands(other)) } else { names(one) == names(other) };
     if one.id.contains('@') && other.id.contains('@') {
         return one.id == other.id;
@@ -317,7 +346,7 @@ pub fn is_the_same(one: &Held, other: &Held) -> bool {
 }
 
 /// The repository in Grok's folder that has the plugin in `folder`.
-fn repository(folder: &Path) -> Option<&Path> {
+pub(super) fn repository(folder: &Path) -> Option<&Path> {
     folder.ancestors().find(|at| at.parent().is_some_and(|above| above.ends_with(INSTALLED)))
 }
 
@@ -331,14 +360,14 @@ fn goes_with(held: &Held) -> Option<String> {
 }
 
 /// Have the provider delete its plugin `id`. Grok leaves the name in its settings, which would turn on
-/// one of Claude Code's of that name that the person has off.
+/// one of Claude Code's of that name that the person has off, or keep a new one off.
 /// FOUND with grok 1.0.116 (2026-12-26).
-fn uninstall(from: &Sources, provider: Provider, id: &str, stop: &Stop) -> Result<(), String> {
+pub(super) fn uninstall(from: &Sources, provider: Provider, id: &str, stop: &Stop) -> Result<(), String> {
     let done = own_command::uninstall(&from.dir, provider, id, stop);
     let file = from.grok.as_ref().filter(|_| provider == Provider::Grok).map(|home| home.join("config.toml"));
     let is_gone = |has: Has| has.unread.is_none() && has.own(id).is_none();
     if let Some(file) = file.filter(|file| file.is_file() && is_gone(Has::now(from, provider))) {
-        settings_file::update(&file, true, |text| toml_tables::without(text, Some("plugins"), "enabled", id)).map_err(|why| format!("{STILL_NAMED} {}: {why}", file.display()))?;
+        settings_file::update(&file, true, |text| ["enabled", "disabled"].iter().try_fold(text.to_string(), |text, list| toml_tables::without(&text, Some("plugins"), list, id))).map_err(|why| format!("{STILL_NAMED} {}: {why}", file.display()))?;
     }
     done
 }

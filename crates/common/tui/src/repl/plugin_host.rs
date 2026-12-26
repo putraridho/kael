@@ -8,7 +8,7 @@ use kael_approval::application::extension_library::Library;
 use kael_approval::application::extensions::Places;
 use kael_backend::infrastructure::mcp_list::{self, Place, Provider};
 use kael_backend::infrastructure::mcp_project_servers;
-use kael_backend::infrastructure::plugin_add::{self, Found, Marketplaces, Offer, Stop, ToAdd};
+use kael_backend::infrastructure::plugin_add::{self, Found, Marketplaces, Offer, Stop, ToAdd, ToUpdate};
 use kael_backend::infrastructure::plugin_hold::{self, News};
 use kael_backend::infrastructure::plugin_list::{self, Held, Listed, Sources, State};
 use kael_approval::domain::visible_text::visible;
@@ -98,6 +98,27 @@ impl Plugins {
         Said { shelf: self.shelf(), line }
     }
 
+    /// Bring the plugin of `newest` to that version, with the person's yes to it.
+    pub fn bring(&self, newest: &ToUpdate, of: &[Provider], stop: &Stop) -> Said {
+        let done = plugin_add::update(&self.sources(), newest, of, stop);
+        let line = told(&done, "Updated", "in", &newest.plugin.offer.name, "It works from your next message.");
+        Said { shelf: self.shelf(), line }
+    }
+
+    pub fn turn_in(&self, plugin: &Listed, wanted: &[(Provider, bool)], stop: &Stop) -> Said {
+        let done = plugin_add::turn(&self.sources(), plugin, wanted, stop);
+        let of = |on: bool| done.iter().filter(|(provider, _)| wanted.contains(&(*provider, on))).cloned().collect::<Vec<_>>();
+        let lines: Vec<Result<String, String>> = [(true, "Turned on"), (false, "Turned off")].into_iter().map(|(on, verb)| (of(on), verb)).filter(|(done, _)| !done.is_empty()).map(|(done, verb)| told(&done, verb, "in", &plugin.name, "")).collect();
+        let is_done = lines.iter().all(Result::is_ok);
+        let line = lines.into_iter().map(|line| line.unwrap_or_else(|why| why)).collect::<Vec<_>>().join(" ");
+        Said { shelf: self.shelf(), line: if is_done { Ok(line) } else { Err(line) } }
+    }
+
+    pub fn newest_of(&self, plugin: &Listed, id: Option<&str>, have: &[Listed], stop: &Stop) -> Result<ToUpdate, String> {
+        let newest = plugin_add::read_newest(&self.sources(), plugin, id, have, stop)?;
+        Ok(ToUpdate { plugin: self.with_clashes(newest.plugin), ..newest })
+    }
+
     /// `plugin` with a note of the servers that Codex has others for: those of the person win there.
     pub fn with_clashes(&self, mut plugin: ToAdd) -> ToAdd {
         let have = mcp_list::read_without_plugins(&self.dir, self.home.as_deref(), &mcp_project_servers::read(&self.dir, &[])).servers;
@@ -164,6 +185,21 @@ impl PluginHost for Plugins {
     fn delete(&self, plugin: &Listed, from: &[Provider]) -> Job<Said> {
         let (host, plugin, from) = (self.clone(), plugin.clone(), from.to_vec());
         Job::new(move |stop| host.delete_from(&plugin, &from, stop))
+    }
+
+    fn newest(&self, plugin: &Listed, id: Option<&str>, have: &[Listed]) -> Job<Result<ToUpdate, String>> {
+        let (host, plugin, id, have) = (self.clone(), plugin.clone(), id.map(str::to_string), have.to_vec());
+        Job::new(move |stop| host.newest_of(&plugin, id.as_deref(), &have, stop))
+    }
+
+    fn update(&self, newest: &ToUpdate, of: &[Provider]) -> Job<Said> {
+        let (host, newest, of) = (self.clone(), newest.clone(), of.to_vec());
+        Job::new(move |stop| host.bring(&newest, &of, stop))
+    }
+
+    fn turn(&self, plugin: &Listed, wanted: &[(Provider, bool)]) -> Job<Said> {
+        let (host, plugin, wanted) = (self.clone(), plugin.clone(), wanted.to_vec());
+        Job::new(move |stop| host.turn_in(&plugin, &wanted, stop))
     }
 }
 

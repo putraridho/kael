@@ -1,10 +1,9 @@
-//! `kael ext ...`: install, update, remove, list and pack extensions from the shell.
+//! `kael ext ...`: install, update, remove and list packs of Kael's own, from before it took plugins.
 //!
 //!   kael ext list
 //!   kael ext install <folder>
 //!   kael ext update [name]
 //!   kael ext remove <name>
-//!   kael ext pack <folder> <name> <version>
 //!
 //! [`parse`] and [`run`] are pure over a config folder, so each spelling and outcome is a test.
 
@@ -16,7 +15,7 @@ use kael_shared::infrastructure::system_host::SystemHost;
 use crate::render::extension_view as view;
 use crate::render::Style;
 
-pub const USAGE: &str = "usage: kael ext list\n       kael ext install <folder>\n       kael ext update [name]\n       kael ext remove <name>\n       kael ext pack <folder> <name> <version>";
+pub const USAGE: &str = "usage: kael ext list\n       kael ext install <folder>\n       kael ext update [name]\n       kael ext remove <name>\nthese are packs of Kael's own. For plugins: kael plugins";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExtAction {
@@ -25,7 +24,6 @@ pub enum ExtAction {
     /// `None`: every installed extension.
     Update(Option<String>),
     Remove(String),
-    Pack { dir: PathBuf, name: String, version: String },
 }
 
 /// Read what follows `ext`. The error is the usage text.
@@ -37,7 +35,7 @@ pub fn parse(args: &[String]) -> Result<ExtAction, String> {
         ["update"] => Ok(ExtAction::Update(None)),
         ["update", name] => Ok(ExtAction::Update(Some((*name).to_string()))),
         ["remove", name] => Ok(ExtAction::Remove((*name).to_string())),
-        ["pack", dir, name, version] => Ok(ExtAction::Pack { dir: PathBuf::from(dir), name: (*name).to_string(), version: (*version).to_string() }),
+        ["pack", ..] => Err("Kael makes no packs any more. Make a plugin for Claude Code instead: Kael runs its skills and commands with every AI, and `kael plugins add <folder>` adds it".into()),
         _ => Err(USAGE.to_string()),
     }
 }
@@ -69,8 +67,6 @@ pub fn run(action: &ExtAction, user: &Path, style: Style) -> Outcome {
         ExtAction::Install(folder) => market::installer::install(&SystemHost, user, folder).map_or_else(|e| failed(style, &e), |done| ok(installed_line(&done, style))),
         ExtAction::Update(name) => update(user, name.as_deref(), style),
         ExtAction::Remove(name) => market::installer::remove(&SystemHost, user, name).map_or_else(|e| failed(style, &e), |()| ok(format!("{} {name} removed", Notice::Done.paint(style)))),
-        ExtAction::Pack { dir, name, version } => market::manifest::pack(dir, name, version)
-            .map_or_else(|e| failed(style, &e), |m| ok(format!("{} wrote {} for {} {} ({} file(s))", Notice::Done.paint(style), market::MANIFEST, m.name, m.version, m.files.len()))),
     }
 }
 
@@ -119,20 +115,19 @@ mod tests {
         assert_eq!(parse(&words("update")), Ok(ExtAction::Update(None)));
         assert_eq!(parse(&words("update kit")), Ok(ExtAction::Update(Some("kit".into()))));
         assert_eq!(parse(&words("remove kit")), Ok(ExtAction::Remove("kit".into())));
-        assert_eq!(parse(&words("pack ./kit kit 1.0.0")), Ok(ExtAction::Pack { dir: "./kit".into(), name: "kit".into(), version: "1.0.0".into() }));
+        assert!(parse(&words("pack ./kit kit 1.0.0")).unwrap_err().contains("kael plugins add"));
         assert_eq!(parse(&words("install")), Err(USAGE.to_string()));
         assert_eq!(parse(&[]), Err(USAGE.to_string()));
     }
 
     #[test]
-    fn pack_install_update_and_remove_report_what_happened() {
+    fn install_update_and_remove_report_what_happened() {
         let root = temp("flow");
         let (user, src) = (root.join("user"), root.join("src"));
         std::fs::create_dir_all(src.join("commands")).unwrap();
         std::fs::write(src.join("commands/hi.md"), "say hi").unwrap();
         let off = Style::off();
-        let packed = run(&ExtAction::Pack { dir: src.clone(), name: "kit".into(), version: "1.0.0".into() }, &user, off);
-        assert_eq!(packed.code, 0, "{}", packed.text);
+        market::manifest::pack(&src, "kit", "1.0.0").unwrap();
         let installed = run(&ExtAction::Install(src.clone()), &user, off);
         assert!(installed.text.contains("kit 1.0.0 installed, 1 file(s) verified"), "{}", installed.text);
         assert_eq!(run(&ExtAction::Update(None), &user, off).text, "· kit is up to date");
@@ -149,7 +144,7 @@ mod tests {
         let (user, src) = (root.join("user"), root.join("src"));
         std::fs::create_dir_all(src.join("commands")).unwrap();
         std::fs::write(src.join("commands/hi.md"), "say hi").unwrap();
-        run(&ExtAction::Pack { dir: src.clone(), name: "kit".into(), version: "1.0.0".into() }, &user, Style::off());
+        market::manifest::pack(&src, "kit", "1.0.0").unwrap();
         std::fs::write(src.join("commands/hi.md"), "say something else").unwrap();
         let out = run(&ExtAction::Install(src), &user, Style::off());
         assert_eq!(out.code, 1);

@@ -91,7 +91,7 @@ pub fn look_in(text: &str, home: Option<&Path>, dir: &Path, have: &[Listed], sto
 }
 
 /// A plugin that is in no marketplace, called as it calls itself, or else as its folder is.
-fn bare(source: Source, called: &Path, have: &[Listed], stop: &Stop) -> Result<Found, String> {
+pub(super) fn bare(source: Source, called: &Path, have: &[Listed], stop: &Stop) -> Result<Found, String> {
     let mut files = Vec::new();
     let folder = files_of(&source, &mut files, stop).map_err(|why| if matches!(source, Source::Folder(_)) { "it is not a folder".into() } else { why })?;
     if !Unpacked::is_in(&folder) {
@@ -123,7 +123,12 @@ pub fn read_offer(offer: &Offer, have: &[Listed], stop: &Stop) -> Result<ToAdd, 
 pub fn read_again(from: &Sources, id: &str, have: &[Listed], stop: &Stop) -> Result<ToAdd, String> {
     let (name, marketplace) = id.rsplit_once('@').ok_or("it came from no marketplace")?;
     let has_it = have.iter().flat_map(|listed| &listed.held).find(|held| held.id == id && !held.through_claude).map(|held| held.provider);
-    let marketplace = called(from, marketplace, has_it, stop)?;
+    read_there(from, (name, marketplace), has_it, have, stop)
+}
+
+/// The plugin `name` as its marketplace has it, best the one that `first` knows under that name.
+pub(super) fn read_there(from: &Sources, (name, marketplace): (&str, &str), first: Option<Provider>, have: &[Listed], stop: &Stop) -> Result<ToAdd, String> {
+    let marketplace = called(from, marketplace, first, stop)?;
     let offer = marketplace.offers.iter().find(|offer| offer.name == name).ok_or_else(|| format!("{} doesn't have it any more", marketplace.name))?;
     read_offer(offer, have, stop)
 }

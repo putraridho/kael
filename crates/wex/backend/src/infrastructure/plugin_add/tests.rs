@@ -14,6 +14,7 @@ use serde_json::json;
 mod differs;
 mod others;
 mod places;
+mod updates;
 
 fn write(at: &Path, text: &str) {
     std::fs::create_dir_all(at.parent().unwrap()).unwrap();

@@ -345,7 +345,7 @@ impl Offering {
         let hints = [self.can_be_added().then_some(("y", yes.as_str())), self.ticks.has_a_choice().then_some(("←→ space", "choose")), Some(("↑↓", "scroll")), Some(("esc", "back"))];
         let keys = Keys::new(hints, width, lk);
         let room = height.saturating_sub(head.len() + 2 + keys.rows + said.len());
-        let shown = self.reader.shown(|| page(plugin, &shelf.providers, width, lk), width, room, self.can_be_added().then_some("add it"), lk);
+        let shown = self.reader.shown(|| page(plugin, &shelf.providers, "Once added", width, lk), width, room, self.can_be_added().then_some("add it"), lk);
         let keys = keys.shown(at_work, self.reader.is_read(), shown.is_cut, width, lk);
         Parts { head, body: shown.body, foot: std::iter::once(shown.under).chain(said).collect(), keys, ..Parts::default() }
     }
@@ -378,8 +378,8 @@ pub(super) fn refused(plugin: &ToAdd, providers: &[Provider], width: usize, lk: 
 }
 
 /// All that there is to read of a plugin before it is added, for those of `providers` that it can
-/// go to. Nothing is hidden, also not what looks like a key: a command can stand there.
-pub(super) fn page(plugin: &ToAdd, providers: &[Provider], width: usize, lk: &Look) -> Vec<String> {
+/// go to. `once`: what the yes does. Nothing is hidden, also not what looks like a key: a command can stand there.
+pub(super) fn page(plugin: &ToAdd, providers: &[Provider], once: &str, width: usize, lk: &Look) -> Vec<String> {
     let mut copies: Vec<(Vec<&str>, &Unpacked)> = Vec::new();
     for (provider, of) in here(plugin, providers) {
         let Ok(of) = of else { continue };
@@ -406,7 +406,7 @@ pub(super) fn page(plugin: &ToAdd, providers: &[Provider], width: usize, lk: &Lo
     let does: Vec<&str> = runs.into_iter().chain(connects).chain(allows).collect();
     let only_antigravity = !Provider::ALL.into_iter().any(|provider| provider != Provider::Antigravity && has(provider));
     let when = if only_antigravity { "." } else { " as it is now: when it changes, the plugin stays off until you have seen it." };
-    let says = if does.is_empty() { "It starts nothing by itself. Its texts tell the AI what to do, under your rules for commands.".to_string() } else { format!("Once added, it can {} by itself. Your yes covers that{when}", in_words(&does)) };
+    let says = if does.is_empty() { "It starts nothing by itself. Its texts tell the AI what to do, under your rules for commands.".to_string() } else { format!("{once}, it can {} by itself. Your yes covers that{when}", in_words(&does)) };
     let its_own = has(Provider::Antigravity).then(|| "Kael can't keep a plugin off in Antigravity, also not when it changes later.".to_string());
     let notes: Vec<String> = left.chain(its_own).chain(plugin.notes.iter().cloned()).chain((!copies.is_empty()).then_some(says)).collect();
     rows.extend(notes.iter().flat_map(|note| wrapped(&visible(note), width, |l| lk.secondary(l))));

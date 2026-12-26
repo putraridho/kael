@@ -20,6 +20,8 @@ mod kaels;
 mod look;
 mod marketplaces;
 mod own_command;
+mod switch;
+mod update;
 #[cfg(test)]
 mod tests;
 
@@ -29,6 +31,8 @@ pub use download::Repo;
 use download::Download;
 pub use look::{folder_there, is_a_place, look_in, read_again, read_offer, Found};
 pub use marketplaces::{all, Marketplaces};
+pub use switch::{is_on, stays_as_it_is, turn};
+pub use update::{read_newest, update, ToUpdate, Update};
 
 /// The AIs whose plugins Kael adds and deletes, through their own commands.
 pub const ADDS_TO: [Provider; 4] = Provider::ALL;

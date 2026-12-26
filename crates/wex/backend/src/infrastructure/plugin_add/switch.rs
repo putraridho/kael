@@ -1,0 +1,66 @@
+//! Turning a plugin on and off in an AI that has it, for all projects.
+
+use std::sync::atomic::Ordering;
+
+use kael_shared::infrastructure::settings_file;
+use serde_json::json;
+
+use super::change::{Done, Has, STOPPED};
+use super::{is_a_name, own_command, Stop, FROM_MARKETPLACES};
+use crate::infrastructure::mcp_list::{Place, Provider};
+use crate::infrastructure::plugin_list::{Held, Listed, Sources, State};
+use crate::infrastructure::toml_tables;
+
+/// Whether the plugin is turned on there, also when something keeps it from working.
+pub fn is_on(held: &Held) -> bool {
+    held.state != State::Off
+}
+
+/// Why Kael doesn't turn this copy of a plugin on or off, in a sentence.
+pub fn stays_as_it_is(listed: &Listed, held: &Held) -> Option<String> {
+    match held.provider {
+        _ if held.through_claude => Some("it uses Claude's, so it goes with that one".into()),
+        _ if listed.place != Place::Everywhere => Some("this project brings it: say yes to it or take that back on its page".into()),
+        Provider::Antigravity => Some(format!("Kael can't see whether it is on there. agy plugin disable {name} turns it off, and agy plugin enable {name} on", name = held.id)),
+        provider if !FROM_MARKETPLACES.contains(&provider) && !is_a_name(&held.id) => Some("its name is not one that Kael passes on".into()),
+        _ => None,
+    }
+}
+
+/// Turn `listed` on or off in each of the AIs in `wanted`.
+pub fn turn(from: &Sources, listed: &Listed, wanted: &[(Provider, bool)], stop: &Stop) -> Done {
+    let one = |held: &Held, on: bool| {
+        if let Some(why) = stays_as_it_is(listed, held) {
+            return Err(why);
+        }
+        if stop.load(Ordering::Relaxed) {
+            return Err(STOPPED.into());
+        }
+        let done = if held.provider == Provider::Codex { in_codex(from, &held.id, on) } else { own_command::turn(&from.dir, held.provider, &held.id, on, stop) };
+        let now = Has::now(from, held.provider);
+        match (now.unread, self::is_on_now(from, held)) {
+            (Some(why), _) => Err(format!("Kael can't tell whether it is on now: {why}")),
+            (None, Some(is_on)) if is_on == on => Ok(()),
+            (None, Some(_)) => Err(done.err().unwrap_or_else(|| format!("it is still {}: another settings file of yours, this project's or your organization's goes first", if on { "off" } else { "on" }))),
+            (None, None) => Err("it isn't there any more".into()),
+        }
+    };
+    wanted.iter().filter_map(|(provider, on)| Some((*provider, one(listed.by(*provider)?, *on)))).collect()
+}
+
+fn is_on_now(from: &Sources, held: &Held) -> Option<bool> {
+    Has::now(from, held.provider).own(&held.id).map(is_on)
+}
+
+/// Codex has no command for it, only the settings that its own screen changes.
+/// VERIFIED against codex 0.180.0 (2026-12-25): `enabled = false` turns the plugin off.
+fn in_codex(from: &Sources, id: &str, on: bool) -> Result<(), String> {
+    let file = from.codex.as_ref().ok_or("its settings aren't there")?.join("config.toml");
+    let entry = json!({ "enabled": on });
+    let entry = entry.as_object().cloned().unwrap_or_default();
+    settings_file::update(&file, true, |text| {
+        let is_there = text.parse::<toml::Table>().is_ok_and(|all| all.get("plugins").and_then(|plugins| plugins.get(id)).is_some());
+        if is_there { toml_tables::set(text, "plugins", id, &["enabled"], &entry) } else { toml_tables::put(text, "plugins", id, &entry) }
+    }).map_err(|why| format!("{}: {why}", file.display()))
+}
+

@@ -43,6 +43,12 @@ pub(super) fn draw(screen: &PluginScreen, width: usize, height: usize, lk: &Look
     if let Some((deleting, plugin)) = screen.deleting.as_ref().zip(screen.opened()) {
         return deleting.draw((&screen.shelf, plugin), said(), at_work, (width, height), lk).drawn(width, height).0;
     }
+    if let Some(updating) = &screen.updating {
+        return updating.draw(&screen.shelf, said(), at_work, (width, height), lk).drawn(width, height).0;
+    }
+    if let Some((switching, plugin)) = screen.switching.as_ref().zip(screen.opened()) {
+        return switching.draw((&screen.shelf, plugin), said(), at_work, (width, height), lk).drawn(width, height).0;
+    }
     if let Some(finding) = &screen.finding {
         return finding.draw(&screen.shelf, screen.host.as_ref().and_then(|host| host.closed()), width, height, lk).drawn(width, height).0;
     }
@@ -325,11 +331,13 @@ fn opened(screen: &PluginScreen, plugin: &Listed, width: usize, height: usize, l
     let names: Vec<&str> = plugin.takes_a_yes().iter().map(|held| held.provider.name()).collect();
     let is_narrow = width < NARROW;
     let yes = if is_narrow { "say yes".to_string() } else { format!("say yes: {}", names.join(", ")) };
-    let others = screen.can_go_to().map(|(_, to)| format!("add to {}", to.into_iter().map(Provider::name).collect::<Vec<_>>().join(", ")));
+    let others = screen.can_go_to().map(|(_, to)| if is_narrow { "add".to_string() } else { format!("add to {}", to.into_iter().map(Provider::name).collect::<Vec<_>>().join(", ")) });
     let hints = [
         screen.takes(Answer::Yes).then_some(("y", yes.as_str())),
         screen.takes(Answer::TakeBack).then_some(("n", if is_narrow { "take it back" } else { "take back your yes" })),
         others.as_ref().map(|others| ("a", others.as_str())),
+        screen.can_update().then_some(("u", "update")),
+        screen.can_switch().then_some(("o", "on or off")),
         screen.can_delete().then_some(("d", "delete")),
         Some(("↑↓", "scroll")),
         Some(("esc", "back")),
@@ -522,6 +530,17 @@ fn without_its_keys(entry: &Value, lines: fn(&Value) -> Vec<(&'static str, Strin
         (what, shown.unwrap_or(text))
     };
     lines(&entry_without_keys(entry)).into_iter().map(shown).collect()
+}
+
+/// All that a plugin holds, each skill, command, server and hook as a line of its own. Nothing is hidden.
+pub(super) fn facts(holds: &Holds) -> Vec<String> {
+    let line = |name: String, lines: Vec<(&'static str, String)>| format!("{name}: {}", lines.into_iter().filter(|(what, text)| *what != "and" || !UNSAID.iter().any(|start| text.starts_with(start))).map(|(what, text)| if matches!(what, "runs" | "and" | "holds") { text } else { format!("{what} {text}") }).collect::<Vec<_>>().join(" · "));
+    let mut all: Vec<String> = [("skill", &holds.skills), ("command", &holds.commands), ("agent", &holds.agents)].into_iter().flat_map(|(kind, names)| names.iter().map(move |name| format!("{kind} {name}"))).collect();
+    all.extend(holds.servers.iter().map(|server| line(format!("MCP server {}", server.name), runs(&server.entry))));
+    all.extend(holds.hooks.iter().map(|hook| line(format!("hook {}{}", hook.event, if hook.matcher.is_empty() { String::new() } else { format!(" ({})", hook.matcher) }), hook_runs(&hook.entry))));
+    all.extend(holds.programs.iter().map(|program| line(format!("{} {}", short(program.kind), program.name), hook_runs(&program.entry))));
+    all.extend(holds.unread.iter().map(|what| format!("something in {what} that Kael can't read")));
+    all
 }
 
 /// What a plugin holds, a kind to a row, with all that its servers and hooks run. Keys are hidden,

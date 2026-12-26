@@ -29,7 +29,9 @@ pub enum Action {
     Print(PromptSource),
     /// `doctor`: check the setup.
     Doctor,
-    /// `ext ...`: install, update, remove, list and pack extensions.
+    /// `plugins ...`: what `/plugins` does; `--yes` skips the question.
+    Plugins { words: Vec<String>, yes: bool },
+    /// `ext ...`: install, update, remove and list packs of Kael's own.
     Ext(ExtAction),
     /// `update [--yes]`: pull the newest Kael and reinstall it; `--yes` skips the question.
     Update { yes: bool },
@@ -94,7 +96,7 @@ impl std::fmt::Display for UsageError {
 impl std::error::Error for UsageError {}
 
 /// The short usage printed under a usage error.
-pub const USAGE: &str = "usage: kael [options] [dir]\n       kael doctor [dir]\n       kael ext list|install|update|remove|pack\n       kael update [--yes]\n       kael uninstall [--yes]\n       kael key [status | remove [--yes]]\n       kael agents [--no-color]\ntry `kael --help`";
+pub const USAGE: &str = "usage: kael [options] [dir]\n       kael doctor [dir]\n       kael plugins [name] | add|update|on|off|delete <name>\n       kael update [--yes]\n       kael uninstall [--yes]\n       kael key [status | remove [--yes]]\n       kael agents [--no-color]\ntry `kael --help`";
 
 fn err<T>(message: impl Into<String>) -> Result<T, UsageError> {
     Err(UsageError(message.into()))
@@ -176,6 +178,16 @@ where
             let names = Builtin::ALL.map(Builtin::name).join("|");
             let Some(check) = rest.next().as_deref().and_then(Builtin::parse) else { return err(format!("usage: kael check <{names}> [args]")) };
             out.action = Action::Check { check, args: rest.collect() };
+            return Ok(out);
+        }
+        if first && matches!(arg.as_str(), "plugins" | "plugin") {
+            let (flags, words): (Vec<String>, Vec<String>) = it.partition(|word| word.starts_with('-'));
+            let is_known = |flag: &String| matches!(flag.as_str(), "--yes" | "-y" | "--no-color");
+            if let Some(odd) = flags.iter().find(|flag| !is_known(flag)) {
+                return err(format!("unknown option `{odd}`: kael plugins takes --yes and --no-color"));
+            }
+            out.no_color |= flags.iter().any(|flag| flag == "--no-color");
+            out.action = Action::Plugins { yes: flags.iter().any(|flag| flag == "--yes" || flag == "-y"), words };
             return Ok(out);
         }
         if std::mem::take(&mut first) && arg == "ext" {
@@ -274,7 +286,10 @@ pub const HELP: &str = "Kael: a coding agent that routes each turn across the AI
 USAGE:
   kael [options] [project-dir]   start in project-dir (default: the current directory)
   kael doctor [project-dir]      check the setup and say how to fix what is missing
-  kael ext <list|install|update|remove|pack>   manage extensions (checksummed folders)
+  kael plugins [name]            list the plugins that Claude, Codex, Antigravity and Grok have,
+                                     or show one. Also `add`, `update`, `on`, `off` and
+                                     `delete <name> [ai...]`: Kael shows what it would do, and
+                                     asks (`--yes`: without the question)
   kael update [--yes]            pull the newest Kael (its checkout's upstream) and reinstall it
                                      (also `kael -u`, `--update` or `--upgrade`)
   kael uninstall [--yes]         remove the installed Kael programs and the kael-orchestrate
@@ -485,7 +500,7 @@ mod tests {
     fn help_mentions_every_option_the_parser_accepts() {
         for flag in [
             "-p, --print", "-c, --continue", "-m, --model", "--mode", "--no-color", "--startup-profile", "--trace", "-h, --help", "-v, -V, --version", "doctor",
-            "--output-format", "kael ext", "--profile", "--every", "kael agents", "JEV_DELEGATE_DAEMON",
+            "--output-format", "kael plugins", "--profile", "--every", "kael agents", "JEV_DELEGATE_DAEMON",
         ] {
             assert!(HELP.contains(flag), "{flag}");
         }
@@ -539,6 +554,9 @@ mod tests {
         assert_eq!(ok(&["uninstall", "--yes"]).action, Action::Uninstall { yes: true });
         assert!(bad(&["uninstall", "now"]).contains("kael uninstall [--yes]"));
         assert_eq!(ok(&["./uninstall"]).dir, Some(PathBuf::from("./uninstall")), "a folder called uninstall is reachable");
+        assert_eq!(ok(&["plugins", "add", "demo", "codex", "-y"]).action, Action::Plugins { words: vec!["add".into(), "demo".into(), "codex".into()], yes: true });
+        assert_eq!(ok(&["plugins"]).action, Action::Plugins { words: vec![], yes: false });
+        assert!(ok(&["plugins", "--no-color"]).no_color && bad(&["plugins", "--all"]).contains("--all"));
         assert_eq!(ok(&["ext", "list"]).action, Action::Ext(ExtAction::List));
         assert_eq!(ok(&["ext", "remove", "kit"]).action, Action::Ext(ExtAction::Remove("kit".into())));
         assert!(bad(&["ext"]).contains("kael ext list"));

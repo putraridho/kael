@@ -1,11 +1,11 @@
-//! `/plugins add` and `/plugins delete` as typed lines, for where there is no full screen: a plugin
-//! is shown first, and added or deleted once the same line is entered again.
+//! `/plugins add`, `delete`, `update`, `on` and `off` as typed lines, for where there is no full screen:
+//! what a line does is shown first, and done once the same line is entered again.
 
 use std::collections::BTreeSet;
 use std::path::Path;
 
 use kael_approval::domain::visible_text::visible;
-use kael_backend::infrastructure::mcp_list::Provider;
+use kael_backend::infrastructure::mcp_list::{Place, Provider};
 use kael_backend::infrastructure::plugin_add::{self, folder_there, is_a_place, Found, Offer, Stop, ToAdd, ADDS_TO};
 use kael_backend::infrastructure::plugin_list::{Held, Listed};
 
@@ -13,12 +13,12 @@ use super::plugin_host::Plugins;
 use crate::render::look::Look;
 use crate::render::truncate_to_width;
 use crate::views::mcp_picker::in_a_row;
-use crate::views::plugin_screen::{cannot_add_to, delete_text, matching, offer_text, PluginHost, Shelf};
+use crate::views::plugin_screen::{cannot_add_to, delete_text, matching, offer_text, update_text, PluginHost, Shelf};
 
 /// The most plugins that are named where words match more than one.
 const MOST_NAMED: usize = 20;
 /// What the marks of what these lines showed start with.
-const SHOWN: &str = "plugin to add or delete ";
+const SHOWN: &str = "plugin to change ";
 
 /// What a line is about: `/plugins add [place] [name or words] [ai…]`.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -34,8 +34,58 @@ pub(super) struct Line {
 #[derive(Debug, PartialEq)]
 pub(super) enum Typed {
     Done(String),
-    /// To read first; with the mark of what is shown, where the same line does it then.
-    ToRead { page: String, mark: Option<String> },
+    /// To read first: what is shown, what to do then, and with its mark the AIs `to` which the same line
+    /// does it then.
+    ToRead { page: String, end: String, to: Vec<Provider>, mark: Option<String> },
+}
+
+/// What a line does with a plugin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Does {
+    Add,
+    Delete,
+    Update,
+    Turn(bool),
+}
+
+impl Does {
+    pub fn named(word: &str) -> Option<Self> {
+        Some(match word {
+            "add" | "install" => Self::Add,
+            "delete" | "remove" | "uninstall" => Self::Delete,
+            "update" => Self::Update,
+            "on" | "enable" => Self::Turn(true),
+            "off" | "disable" => Self::Turn(false),
+            _ => return None,
+        })
+    }
+
+    /// What is said while it is looked at.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Add => "reading the plugin",
+            Self::Update => "getting the newest version",
+            Self::Delete | Self::Turn(_) => "looking at the plugin",
+        }
+    }
+
+    pub fn question(self) -> &'static str {
+        match self {
+            Self::Add => "Add it",
+            Self::Delete => "Delete it",
+            Self::Update => "Update it",
+            Self::Turn(true) => "Turn it on",
+            Self::Turn(false) => "Turn it off",
+        }
+    }
+
+    pub fn whom(self) -> &'static str {
+        match self {
+            Self::Add => "to",
+            Self::Delete => "from",
+            Self::Update | Self::Turn(_) => "in",
+        }
+    }
 }
 
 /// Take what these lines showed out of `shown`: a yes is for one time.
@@ -43,7 +93,7 @@ pub(super) fn forget(shown: &mut BTreeSet<String>) {
     shown.retain(|mark| !mark.starts_with(SHOWN));
 }
 
-fn names(providers: &[Provider]) -> String {
+pub(super) fn names(providers: &[Provider]) -> String {
     in_a_row(&providers.iter().map(|provider| provider.name().to_string()).collect::<Vec<_>>())
 }
 
@@ -65,7 +115,7 @@ impl Line {
         Self::read(typed, |folder| folder_there(folder, home, dir).is_some())
     }
 
-    /// The line as it is typed, after `/plugins add` or `/plugins delete`.
+    /// The line as it is typed, after what it does.
     fn shown(&self) -> String {
         let only = self.only.iter().map(|provider| provider.name());
         let words = self.place.iter().map(String::as_str).chain([self.words.as_str()]).chain(only).filter(|word| !word.is_empty());
@@ -97,6 +147,49 @@ fn named<'a>(offers: &'a [Offer], line: &Line) -> Result<Option<&'a Offer>, Stri
 }
 
 impl Plugins {
+    pub fn typed(&self, does: Does, shelf: &Shelf, line: &Line, shown: &BTreeSet<String>, stop: &Stop, on: (usize, &Look)) -> Result<Typed, String> {
+        match does {
+            Does::Add => self.typed_add(shelf, line, shown, stop, on),
+            Does::Delete => self.typed_delete(shelf, line, shown, stop, on),
+            Does::Update => self.typed_update(shelf, line, shown, stop, on),
+            Does::Turn(on) => self.typed_turn(shelf, line, on, stop),
+        }
+    }
+
+    /// Update the plugin of `line`, or show first what changes.
+    fn typed_update(&self, shelf: &Shelf, line: &Line, shown: &BTreeSet<String>, stop: &Stop, (width, lk): (usize, &Look)) -> Result<Typed, String> {
+        if let Some(why) = self.closed() {
+            return Err(why);
+        }
+        let plugin = the_one(shelf, line)?;
+        let newest = self.newest_of(plugin, Some(&line.words), &shelf.plugins, stop)?;
+        let (page, of) = update_text(&newest, plugin, &line.only, &shelf.providers, width, lk);
+        let mark = format!("{SHOWN}{} in {} update", newest.plugin.version(), names(&of));
+        if !of.is_empty() && shown.contains(&mark) {
+            return self.bring(&newest, &of, stop).line.map(Typed::Done);
+        }
+        let end = if of.is_empty() { String::new() } else { lk.faint(&format!("That is what you would say yes to. If you trust it, enter the same line again to update it in {}: /plugins update {}", names(&of), line.shown())) };
+        Ok(Typed::ToRead { page, end, mark: (!of.is_empty()).then_some(mark), to: of })
+    }
+
+    /// Turn the plugin of `line` on or off, which the same line with the other word takes back.
+    fn typed_turn(&self, shelf: &Shelf, line: &Line, on: bool, stop: &Stop) -> Result<Typed, String> {
+        let plugin = the_one(shelf, line)?;
+        let is_an_id = plugin.name != line.words && plugin.held.iter().any(|held| held.id == line.words);
+        let its: Vec<&Held> = plugin.held.iter().filter(|held| (line.only.is_empty() || line.only.contains(&held.provider)) && (!is_an_id || held.id == line.words)).collect();
+        let can: Vec<&Held> = its.iter().copied().filter(|held| plugin_add::stays_as_it_is(plugin, held).is_none()).collect();
+        let name = visible(&plugin.name);
+        if can.is_empty() {
+            let why = its.iter().find_map(|held| Some(format!("{}: {}", held.provider.name(), plugin_add::stays_as_it_is(plugin, held)?)));
+            return Err(why.unwrap_or_else(|| if plugin.pack.is_some() { format!("{name} is a pack of Kael's own, which is on as long as it is there") } else { format!("{} doesn't have {name}", names(&line.only)) }));
+        }
+        let wanted: Vec<(Provider, bool)> = can.iter().filter(|held| plugin_add::is_on(held) != on).map(|held| (held.provider, on)).collect();
+        if wanted.is_empty() {
+            return Ok(Typed::Done(format!("{name} is {} already in {}.", if on { "on" } else { "off" }, names(&can.iter().map(|held| held.provider).collect::<Vec<_>>()))));
+        }
+        self.turn_in(plugin, &wanted, stop).line.map(Typed::Done)
+    }
+
     /// Add the plugin of `line`, or show it first. `shown`: the marks of what the person has read.
     pub fn typed_add(&self, shelf: &Shelf, line: &Line, shown: &BTreeSet<String>, stop: &Stop, (width, lk): (usize, &Look)) -> Result<Typed, String> {
         if let Some(why) = self.closed() {
@@ -131,7 +224,7 @@ impl Plugins {
         rows.extend(problems.iter().map(|why| lk.decide(&visible(why))));
         let place = line.place.as_ref().map(|place| format!("{} ", visible(place))).unwrap_or_default();
         rows.push(lk.faint(&format!("/plugins add {place}<name> shows one before it is added")));
-        Ok(Typed::ToRead { page: rows.join("\n"), mark: None })
+        Ok(Typed::ToRead { page: rows.join("\n"), end: String::new(), to: Vec::new(), mark: None })
     }
 
     fn put_or_show(&self, shelf: &Shelf, plugin: ToAdd, line: &Line, shown: &BTreeSet<String>, stop: &Stop, (width, lk): (usize, &Look)) -> Result<Typed, String> {
@@ -147,7 +240,7 @@ impl Plugins {
             () if !can.is_empty() => lk.decide(&format!("{} can't take it, but {} can.", names(&line.only), names(&can))),
             () => lk.decide("No AI that you have can take it."),
         };
-        Ok(Typed::ToRead { page: format!("{}\n{end}", offer_text(&plugin, &shelf.providers, width, lk)), mark: (!to.is_empty()).then_some(mark) })
+        Ok(Typed::ToRead { page: offer_text(&plugin, &shelf.providers, width, lk), end, mark: (!to.is_empty()).then_some(mark), to })
     }
 
     /// Delete the plugin of `line`, by its name or by what an AI calls it, or say first what goes.
@@ -159,7 +252,25 @@ impl Plugins {
             return self.delete_from(plugin, &from, stop).line.map(Typed::Done);
         }
         let end = lk.faint(&format!("Enter the same line again to delete it: /plugins delete {}", line.shown()));
-        Ok(Typed::ToRead { page: format!("{}\n{end}", delete_text(shelf, plugin, &from, width, lk)), mark: Some(mark) })
+        Ok(Typed::ToRead { page: delete_text(shelf, plugin, &from, width, lk), end, mark: Some(mark), to: from })
+    }
+}
+
+/// The only plugin that `line` names: one of the person's own before one of the project.
+fn the_one<'a>(shelf: &'a Shelf, line: &Line) -> Result<&'a Listed, String> {
+    let name = visible(&line.words);
+    let is_it = |plugin: &&Listed| plugin.name.eq_ignore_ascii_case(&line.words) || plugin.held.iter().any(|held| held.id == line.words);
+    let all: Vec<&Listed> = shelf.plugins.iter().filter(is_it).collect();
+    let own: Vec<&Listed> = all.iter().copied().filter(|plugin| plugin.place == Place::Everywhere || plugin.pack.is_some()).collect();
+    match if own.is_empty() { all } else { own }.as_slice() {
+        [] => Err(format!("there is no plugin called {name}")),
+        [one] => Ok(one),
+        several => {
+            let mut ids: Vec<&str> = several.iter().flat_map(|plugin| &plugin.held).filter(|held| held.id.contains('@')).map(|held| held.id.as_str()).collect();
+            ids.sort_unstable();
+            ids.dedup();
+            Err(format!("you have more than one plugin called {name}. Name one: {}", visible(&ids.join(", "))))
+        }
     }
 }
 
@@ -203,7 +314,6 @@ fn to_delete<'a>(shelf: &'a Shelf, line: &Line) -> Result<(&'a Listed, Vec<Provi
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kael_backend::infrastructure::mcp_list::Place;
     use kael_backend::infrastructure::plugin_list::State;
     use kael_testkit::temp_folder::Dir;
     use serde_json::json;
@@ -250,7 +360,7 @@ mod tests {
         let (lk, stop) = (Look::new(crate::render::style::Style::off()), Stop::default());
         let add = |line: Line| host.typed_add(&shelf, &line, &BTreeSet::new(), &stop, (80, &lk));
         let page = |line: Line| match add(line).unwrap() {
-            Typed::ToRead { page, mark } => (page, mark),
+            Typed::ToRead { page, end, mark, .. } => (format!("{page}\n{end}").trim_end().to_string(), mark),
             done => panic!("{done:?}"),
         };
         let (text, codexs) = page(line("./shop", "docs", &[Provider::Codex]));
@@ -289,7 +399,7 @@ mod tests {
         let shelf = Shelf { plugins: vec![demo], ..Shelf::default() };
         let lk = Look::new(crate::render::style::Style::off());
         let of = |only: &[Provider]| match host.typed_delete(&shelf, &line("", "demo", only), &BTreeSet::new(), &Stop::default(), (80, &lk)).unwrap() {
-            Typed::ToRead { page, mark } => (page.replace('\n', " "), mark.unwrap()),
+            Typed::ToRead { page, end, mark, .. } => (format!("{page}\n{end}").replace('\n', " "), mark.unwrap()),
             done => panic!("{done:?}"),
         };
         let (both, codexs) = (of(&[]), of(&[Provider::Codex]));

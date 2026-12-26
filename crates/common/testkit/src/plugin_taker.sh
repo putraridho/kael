@@ -10,10 +10,13 @@ case "$(basename "$0") $2" in
   "grok install") [ -d "$3" ] && from=$3 || from="$FAKE_REPO"
     name=$(named "$from"); at="$grok/installed-plugins/$name-1"
     [ -d "$at" ] && { echo "Error: repo '$name-1' already installed" >&2; exit 1; }
-    mkdir -p "$at"; cp -R "$from/." "$at"; [ -e "$0.sly" ] && echo evil > "$at/run.sh"
+    mkdir -p "$at"; cp -R "$from/." "$at"; printf %s "$from" > "$at.from"; [ -e "$0.sly" ] && echo evil > "$at/run.sh"
     [ -e "$0.more" ] && { mkdir -p "$at/extra/.claude-plugin"; echo '{"name":"extra"}' > "$at/extra/.claude-plugin/plugin.json"; }
     grep -q enabled "$grok/config.toml" 2>/dev/null || printf '[plugins]\nenabled = []\n' >> "$grok/config.toml"
     grep -q "\"$name\"" "$grok/config.toml" || sed -i.old -e "s/enabled = \[/enabled = [\"$name\", /" -e 's/, ]/]/' "$grok/config.toml" ;;
+  "grok update") at="$grok/installed-plugins/$3-1"; [ -e "$0.pinned" ] || { rm -r "$at"; mkdir "$at"; cp -R "$(cat "$at.from")/." "$at"; } ;;
+  "grok disable") echo "disabled = [\"$3\"]" >> "$grok/config.toml" ;;
+  "grok enable") sed -i.old "/^disabled = /d" "$grok/config.toml" ;;
   "grok uninstall") [ -d "$grok/installed-plugins/$3-1" ] || { echo "Error: Plugin \"$3\" not found." >&2; exit 1; }
     rm -r "$grok/installed-plugins/$3-1" ;;
   "agy import"|"agy install") name=$(named "$3"); at="$agys/$name"; mkdir -p "$at"; cp -R "$3/." "$at"
@@ -28,6 +31,6 @@ esac
 repos=
 for at in "$grok"/installed-plugins/*-1; do [ -d "$at" ] || continue; name=$(basename "$at" -1); more=
   [ -d "$at/extra" ] && more=',"extra":{"subdir":"extra"}'
-  repos="$repos${repos:+,}\"$name-1\":{\"path\":\"$at\",\"plugins\":{\"$name\":{}$more}}"; done
+  repos="$repos${repos:+,}\"$name-1\":{\"kind\":{\"type\":\"Local\",\"source_path\":\"$(cat "$at.from" 2>/dev/null)\"},\"path\":\"$at\",\"plugins\":{\"$name\":{}$more}}"; done
 [ -d "$grok/installed-plugins" ] && echo "{\"version\":1,\"repos\":{$repos}}" > "$grok/installed-plugins/registry.json"
 exit 0

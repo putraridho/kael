@@ -3,7 +3,7 @@ use kael_backend::infrastructure::plugin_list::{Files, For, Held, Hook, Other, P
 use serde_json::json;
 
 use super::*;
-use kael_backend::infrastructure::plugin_add::{self, Found, Marketplaces, Offer};
+use kael_backend::infrastructure::plugin_add::{self, ToUpdate, Found, Marketplaces, Offer};
 use crate::render::{display_width, Style};
 use crate::views::interactive::{plain, press_all};
 
@@ -260,6 +260,18 @@ impl PluginHost for Host {
     fn delete(&self, _: &Listed, _: &[Provider]) -> Job<Said> {
         unreachable!()
     }
+
+    fn newest(&self, _: &Listed, _: Option<&str>, _: &[Listed]) -> Job<Result<ToUpdate, String>> {
+        unreachable!()
+    }
+
+    fn update(&self, _: &ToUpdate, _: &[Provider]) -> Job<Said> {
+        unreachable!()
+    }
+
+    fn turn(&self, _: &Listed, _: &[(Provider, bool)]) -> Job<Said> {
+        unreachable!()
+    }
 }
 
 /// Take in what is asked, once it is answered.
@@ -291,7 +303,7 @@ fn asks(commands: usize) -> Listed {
 
 fn wait_for(screen: &mut PluginScreen, time: Duration) {
     let said = screen.said.as_mut().map(|(_, at)| at);
-    said.into_iter().chain(screen.offering.as_mut().map(|offering| &mut offering.at)).for_each(|at| *at -= time);
+    said.into_iter().chain(screen.offering.as_mut().map(|offering| &mut offering.at)).chain(screen.updating.as_mut().map(|updating| &mut updating.at)).for_each(|at| *at -= time);
 }
 
 #[test]
@@ -481,6 +493,24 @@ impl PluginHost for Shop {
 
     fn delete(&self, plugin: &Listed, from: &[Provider]) -> Job<Said> {
         self.told("deleted", &plugin.name, from, if self.works { vec![] } else { vec![plugin.clone()] })
+    }
+
+    fn newest(&self, plugin: &Listed, _: Option<&str>, _: &[Listed]) -> Job<Result<ToUpdate, String>> {
+        let (place, plugin) = (self.root.join("market/docs").display().to_string(), plugin.clone());
+        Job::new(move |stop| {
+            let Found::Plugin(newest) = plugin_add::look_in(&place, None, std::path::Path::new("/"), &[], stop)? else { return Err("no plugin".into()) };
+            let of = plugin.held.iter().filter(|held| held.version != "9").map(|held| plugin_add::Update { was: held.clone(), files: Some(vec!["a.sh".into(), "b.sh".into()]), why_not: (held.provider == Provider::Codex).then(|| "it is off there".into()) });
+            Ok(ToUpdate { plugin: *newest, of: of.collect() })
+        })
+    }
+
+    fn update(&self, newest: &ToUpdate, of: &[Provider]) -> Job<Said> {
+        self.told("updated", &newest.plugin.offer.name, of, vec![demo()])
+    }
+
+    fn turn(&self, plugin: &Listed, wanted: &[(Provider, bool)]) -> Job<Said> {
+        let to: Vec<Provider> = wanted.iter().map(|(provider, _)| *provider).collect();
+        self.told(if wanted[0].1 { "on" } else { "off" }, &plugin.name, &to, vec![plugin.clone()])
     }
 }
 
@@ -677,7 +707,7 @@ fn every_key_of_a_page_fits_a_narrow_window_and_paging_skips_no_row() {
     let (screen, _) = in_shop(&shop, vec![Listed { held: vec![held(Provider::Claude, State::On)], ..demo() }], true);
     let mut screen = PluginScreen { open: Some(0), ..screen };
     let has = |text: &str, keys: &[&str]| assert!(keys.iter().all(|key| text.contains(key)), "{keys:?} in\n{text}");
-    has(&shown(&screen, 40, 14), &["[a] add to codex", "[d] delete", "[↑↓] scroll", "[esc] back"]);
+    has(&shown(&screen, 40, 14), &["[a] add", "[u] update", "[o] on or off", "[d] delete", "[↑↓] scroll", "[esc] back"]);
     press(&mut screen, &[KeyCode::Char('d')]);
     has(&shown(&screen, 40, 24), &["[y] delete it", "[esc] keep it"]);
     let (mut screen, _) = page_to_add(&shop, "docs", &FROM_MARKETPLACES, &[]);
@@ -1095,4 +1125,60 @@ fn what_a_project_has_for_an_ai_that_is_not_there_is_left_out() {
     assert_eq!((shelf.plugins.len(), shelf.providers.as_slice()), (1, [Provider::Claude, Provider::Codex].as_slice()), "one of the person's own is shown");
     let shelf = Shelf::new(vec![asks(1)], vec![], |_| false);
     assert_eq!((shelf.plugins.len(), shelf.providers.as_slice()), (1, [Provider::Claude].as_slice()), "Kael tells of one that waits, so it is there");
+}
+
+#[test]
+fn an_update_shows_what_changes_before_the_yes() {
+    let shop = shop();
+    let (screen, asked) = in_shop(&shop, vec![demo()], true);
+    let mut screen = PluginScreen { open: Some(0), ..screen };
+    assert!(shown(&screen, 80, 28).contains("[u] update") && shown(&screen, 80, 28).contains("[o] on or off"));
+    press(&mut screen, &[KeyCode::Char('u')]);
+    assert!(shown(&screen, 80, 40).contains("Nothing is updated yet"));
+    answered(&mut screen);
+    let mut page = shown(&screen, 80, 28);
+    for _ in 0..8 {
+        press(&mut screen, &[KeyCode::PageDown]);
+        page.push_str(&shown(&screen, 80, 28));
+    }
+    let changes = page.split("THE NEW VERSION").next().unwrap();
+    assert!(changes.contains("WHAT CHANGES") && changes.contains("− MCP server srv: node srv.js") && changes.contains("+ hook Stop: say 0") && changes.contains("2 files changed: a.sh, b.sh"), "{page}");
+    assert!(page.contains("codex: it is off there") && page.contains("Once updated") && page.contains("[y] update it in claude"), "{page}");
+    press(&mut screen, &[KeyCode::Char('y')]);
+    assert!(asked.lock().unwrap().is_empty(), "a key that is held down is no yes");
+    wait_for(&mut screen, PAUSE);
+    press(&mut screen, &[KeyCode::Char('y')]);
+    answered(&mut screen);
+    assert_eq!(asked.lock().unwrap().len(), 1);
+    assert!(shown(&screen, 80, 28).contains("✓ updated it"), "{}", shown(&screen, 80, 28));
+
+    let new = Listed { held: vec![Held { version: "9".into(), ..held(Provider::Claude, State::On) }], ..demo() };
+    let (screen, _) = in_shop(&shop, vec![new], true);
+    let mut screen = PluginScreen { open: Some(0), ..screen }.updating();
+    answered(&mut screen);
+    let page = shown(&screen, 80, 28);
+    assert!(page.contains("Every AI that has demo has its newest version.") && !page.contains("[y]"), "{page}");
+}
+
+#[test]
+fn a_plugin_is_turned_on_and_off_for_each_ai() {
+    let shop = shop();
+    let two = Listed { held: vec![held(Provider::Claude, State::On), held(Provider::Codex, State::Off), Held { through_claude: true, ..held(Provider::Grok, State::On) }], ..demo() };
+    let (screen, asked) = in_shop(&shop, vec![two], true);
+    let mut screen = PluginScreen { open: Some(0), ..screen };
+    press(&mut screen, &[KeyCode::Char('o')]);
+    let page = shown(&screen, 80, 28);
+    assert!(page.contains("▸ ✓ claude   ○ codex") && page.contains("grok: it uses Claude's") && !page.contains("[y]"), "{page}");
+    press(&mut screen, &[KeyCode::Char('y')]);
+    assert!(asked.lock().unwrap().is_empty(), "nothing is another way than it is");
+    press(&mut screen, &[KeyCode::Char(' '), KeyCode::Right, KeyCode::Char(' ')]);
+    let page = shown(&screen, 80, 28);
+    assert!(page.contains("[y] turn it on in codex and off in claude"), "{page}");
+    wait_for(&mut screen, PAUSE);
+    press(&mut screen, &[KeyCode::Char('y')]);
+    answered(&mut screen);
+    assert_eq!(*asked.lock().unwrap(), ["off demo claude+codex"]);
+    let screen = PluginScreen::open(shelf(vec![Listed { held: vec![Held { id: "demo".into(), ..held(Provider::Antigravity, State::Installed) }], ..demo() }]), "demo").with(Box::new(Host(None)));
+    let page = shown(&screen, 80, 28);
+    assert!(!page.contains("[o]") && !page.contains("[u]"), "nothing can be looked for, and its switch is unknown: {page}");
 }

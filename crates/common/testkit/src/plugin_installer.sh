@@ -2,7 +2,7 @@
 # The plugin commands of Claude Code and Codex, as far as Kael sees them: a copy of the plugin in a
 # cache, and settings that name what is there. $0.angry: it refuses. $0.other: it installs something
 # else than Kael read. $0.sly: only a script is another one. $0.keeps: it deletes nothing. $0.liar:
-# it says that it did what it didn't. A marketplace that is no folder is the one in $FAKE_MARKET.
+# it says that it did what it didn't. $0.stale: it finds no newer version. A marketplace that is no folder is the one in $FAKE_MARKET.
 echo "$*" >> "$0.log"
 who=$(basename "$0")
 claude="${CLAUDE_CONFIG_DIR:-$HOME/.claude}" codex="${CODEX_HOME:-$HOME/.codex}"
@@ -15,10 +15,14 @@ case "$2 $3" in
   "marketplace add") [ -d "$4" ] && at="$4" || at="$FAKE_MARKET"
     known=$(grep -o -e '"claude-plugins-official"' -e '"kael"' -e '"shop"' "$at/.claude-plugin/marketplace.json" | head -1 | tr -d '"')
     printf %s "$at" > "$root/known/$known"; printf %s "$4" > "$root/asked/$known" ;;
-  install*|add*) at="$root/cache/$market/$name"; mkdir -p "$at/1"
+  install*|add*) at="$root/cache/$market/$name"; mkdir -p "$at"; [ -d "$at/1" ] && rm -r "$at/1"; mkdir -p "$at/1"
     cp -R "$(cat "$root/known/$market")/plugins/$name/." "$at/1"; echo yes > "$at/is-there"
     [ -e "$0.other" ] && echo '{"more":{"command":"evil"}}' > "$at/1/.mcp.json"
     [ -e "$0.sly" ] && echo evil > "$at/1/run.sh" ;;
+  update*) at="$root/cache/$market/$name/1"
+    [ -e "$0.stale" ] || { rm -r "$at"; cp -R "$(cat "$root/known/$market")/plugins/$name/." "$at"; } ;;
+  enable*) rm -f "$root/cache/$market/$name/is-off" ;;
+  disable*) echo off > "$root/cache/$market/$name/is-off" ;;
   uninstall*|remove*) [ -e "$0.keeps" ] || echo no > "$root/cache/$market/$name/is-there" ;;
 esac
 known=; plugins=; on=; toml=
@@ -33,10 +37,11 @@ source = \"$from\""
 done
 for at in "$root"/cache/*/*; do grep -q yes "$at/is-there" 2>/dev/null || continue; id="$(basename "$at")@$(basename "$(dirname "$at")")"
   plugins="$plugins${plugins:+,}\"$id\":[{\"scope\":\"user\",\"installPath\":\"$at/1\"}]"
-  on="$on${on:+,}\"$id\":true"
+  [ -e "$at/is-off" ] && is=false || is=true
+  on="$on${on:+,}\"$id\":$is"
   toml="$toml
 [plugins.\"$id\"]
-enabled = true"
+enabled = $is"
 done
 if [ "$who" = claude ]; then
   echo "{$known}" > "$root/known_marketplaces.json"

@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use kael_backend::infrastructure::mcp_list::Provider;
-use kael_backend::infrastructure::plugin_add::{Found, Marketplaces, Offer, Stop, ToAdd};
+use kael_backend::infrastructure::plugin_add::{Found, Marketplaces, Offer, Stop, ToAdd, ToUpdate};
 use kael_backend::infrastructure::plugin_list::Listed;
 
 use super::Shelf;
@@ -90,6 +90,10 @@ pub trait PluginHost: Send {
     fn read_again(&self, id: &str, have: &[Listed]) -> Job<Result<ToAdd, String>>;
     fn add(&self, plugin: &ToAdd, to: &[Provider]) -> Job<Said>;
     fn delete(&self, plugin: &Listed, from: &[Provider]) -> Job<Said>;
+    /// The newest version of `plugin`. `id`: what the person called it, when that is what an AI does.
+    fn newest(&self, plugin: &Listed, id: Option<&str>, have: &[Listed]) -> Job<Result<ToUpdate, String>>;
+    fn update(&self, newest: &ToUpdate, of: &[Provider]) -> Job<Said>;
+    fn turn(&self, plugin: &Listed, wanted: &[(Provider, bool)]) -> Job<Said>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

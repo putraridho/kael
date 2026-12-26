@@ -101,6 +101,37 @@ pub fn install(dir: &Path, provider: Provider, id: &str, plugin: &ToAdd, stop: &
     }
 }
 
+/// Have the provider get the newest version of the plugin `id` that it has. Codex and Grok get one
+/// again by the way that they got it.
+/// FOUND with codex 0.180.0 and grok 1.0.116 (2026-12-26): `codex plugin add` puts the files of the
+/// marketplace in the place of those it has (`upgrade` is only for one in a repository), and `grok plugin update` goes by a branch, not by a commit.
+/// <https://code.claude.com/docs/en/plugins/cli-reference.md>
+pub fn update(dir: &Path, provider: Provider, id: &str, stop: &Stop) -> Result<(), String> {
+    match provider {
+        Provider::Claude => {
+            let market = id.rsplit_once('@').map_or(id, |(_, market)| market);
+            run(dir, provider, &["marketplace", "update", market], stop)?;
+            run(dir, provider, &["update", id, "--scope", "user"], stop)
+        }
+        Provider::Codex => {
+            let market = id.rsplit_once('@').map_or(id, |(_, market)| market);
+            let _ = run(dir, provider, &["marketplace", "upgrade", market], stop);
+            run(dir, provider, &["add", id], stop)
+        }
+        Provider::Grok => run(dir, provider, &["update", id], stop),
+        Provider::Antigravity => Err("it has no way to update a plugin".into()),
+    }
+}
+
+/// Turn the plugin `id` of Claude Code or Grok on or off, for all projects.
+pub fn turn(dir: &Path, provider: Provider, id: &str, on: bool, stop: &Stop) -> Result<(), String> {
+    let word = if on { "enable" } else { "disable" };
+    match provider {
+        Provider::Claude => run(dir, provider, &[word, id, "--scope", "user"], stop),
+        _ => run(dir, provider, &[word, id], stop),
+    }
+}
+
 pub fn uninstall(dir: &Path, provider: Provider, id: &str, stop: &Stop) -> Result<(), String> {
     match provider {
         Provider::Claude => run(dir, provider, &["uninstall", id, "--scope", "user"], stop),
