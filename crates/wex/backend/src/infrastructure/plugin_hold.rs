@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use super::codex::codex_hooks;
 use super::codex::codex_plan::codex_home;
-use super::codex::starts::quoted;
+use super::codex::starts::{misses_the_account, quoted};
 use super::mcp_health_check::forget_checks;
 use super::mcp_list::Provider;
 use super::mcp_project_servers::settings;
@@ -94,12 +94,16 @@ pub enum News {
     Added,
     /// Claude Code goes without the project's settings, for this reason.
     NoSettings,
+    /// Codex goes without the plugins of the person's ChatGPT account, for this reason.
+    NoAccount,
 }
 
 /// What there is to tell of the plugins of a turn in `dir` with the folders `added`, each with
 /// the plugin's name. Cheap where no project turns one on and no yes was given here.
 pub fn news(dir: &Path, added: &[PathBuf]) -> Vec<(News, String)> {
-    news_from(&sources(dir), added)
+    let mut found = news_from(&sources(dir), added);
+    found.extend(misses_the_account(dir).map(|why| (News::NoAccount, why.to_string())));
+    found
 }
 
 fn news_from(from: &Sources, added: &[PathBuf]) -> Vec<(News, String)> {

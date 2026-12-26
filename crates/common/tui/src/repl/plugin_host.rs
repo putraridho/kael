@@ -273,12 +273,17 @@ fn its_rows<'a>(shelf: &'a Shelf, plugin: &Listed) -> Vec<&'a Listed> {
 
 /// What there is to tell of the plugins of a session by itself.
 pub(super) fn news(dir: &Path, added: &[PathBuf]) -> Vec<(News, String)> {
-    let counts = |news: &News| match news {
-        News::Unheld => installed(Provider::Antigravity),
-        News::OnlyGrok => installed(Provider::Grok),
-        _ => true,
-    };
-    plugin_hold::news(dir, added).into_iter().filter(|(news, _)| counts(news)).collect()
+    plugin_hold::news(dir, added).into_iter().filter(|(news, _)| only_of(*news).is_none_or(installed)).collect()
+}
+
+/// The AI that some news is only about.
+fn only_of(news: News) -> Option<Provider> {
+    match news {
+        News::Unheld => Some(Provider::Antigravity),
+        News::OnlyGrok => Some(Provider::Grok),
+        News::NoAccount => Some(Provider::Codex),
+        _ => None,
+    }
 }
 
 /// A sentence for each kind of news. `at` is where a command is to be typed, when that is not
@@ -304,6 +309,7 @@ fn said(news: News, names: &[String], at: &str) -> String {
         News::Unheld => format!("Antigravity runs this project's {plugins} {shown} without asking, and Kael can't hold {them} back: {at}/plugins"),
         News::Unclear => format!("Kael can't read all that the {plugins} {shown} run{}, or not in time, so {} off: {at}/plugins", if one { "s" } else { "" }, if one { "it stays" } else { "they stay" }),
         News::NoSettings => format!("Claude runs without this project's settings, because Kael can't tell which plugins they turn on: {}. Fix that and they come back", names.join(", ")),
+        News::NoAccount => format!("Codex runs without the plugins of your ChatGPT account, because {}. Fix that and they come back", names.join(", ")),
         News::Added => format!("a folder you added turns on the {plugins} {shown}. Kael leaves {them} off: if you want {them}, turn {them} on for yourself in Claude Code"),
     }
 }
@@ -358,8 +364,10 @@ mod tests {
         write(".codex/config.toml", "[mcp_servers.mine]\ncommand = \"z\"\n");
         let host = Plugins { dir: home.clone(), home: Some(home.clone()), local_only: false };
         let Found::Plugin(demo) = plugin_add::look_in("./demo", None, &home, &[], &Stop::default()).unwrap() else { panic!("no plugin") };
-        let notes = host.with_clashes(*demo).notes(&[Provider::Codex]).join(" ");
+        let demo = host.with_clashes(*demo);
+        let notes = demo.notes(&[Provider::Codex]).join(" ");
         assert!(notes.contains("Codex has a server called mine of yours already"), "{notes}");
+        assert!(!demo.notes(&[Provider::Claude]).join(" ").contains("Codex has a server"), "it is nothing for who has only Claude Code");
     }
 
     #[test]
@@ -377,6 +385,12 @@ mod tests {
     }
 
     #[test]
+    fn news_of_one_ai_is_only_for_who_has_it() {
+        assert_eq!([News::Unheld, News::OnlyGrok, News::NoAccount].map(only_of), [Provider::Antigravity, Provider::Grok, Provider::Codex].map(Some));
+        assert_eq!([News::Project, News::Changed, News::Unasked, News::Python, News::Unclear, News::Added, News::NoSettings].map(only_of), [None; 7]);
+    }
+
+    #[test]
     fn each_kind_of_news_is_a_sentence_that_names_the_plugins() {
         let of = |news: &[(News, &str)]| notices(&news.iter().map(|(news, name)| (*news, name.to_string())).collect::<Vec<_>>(), "");
         assert_eq!(of(&[(News::Project, "a\u{1b}[2J")]), ["this project turns on the plugin a␛[2J. It is off until you say yes: /plugins"]);
@@ -388,6 +402,7 @@ mod tests {
         assert_eq!(of(&[(News::Python, "a")]), ["there is a new file in the plugin a that Python can have made, so it is off again. Say yes again: /plugins. Its page says how to keep that from happening"]);
         assert_eq!(of(&[(News::Unasked, "a"), (News::Unasked, "b")]), ["the plugins a and b came or changed without your yes, so they stay off until you say yes: /plugins"]);
         assert_eq!(of(&[(News::OnlyGrok, "a")]), ["Grok goes without the plugin a, because what it would run isn't what you said yes to: /plugins"]);
+        assert_eq!(of(&[(News::NoAccount, "x is so")]), ["Codex runs without the plugins of your ChatGPT account, because x is so. Fix that and they come back"]);
         assert!(of(&[(News::NoSettings, "x is not valid JSON")])[0].contains("because Kael can't tell which plugins they turn on: x is not valid JSON."));
     }
 }
