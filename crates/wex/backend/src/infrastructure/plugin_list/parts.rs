@@ -173,6 +173,9 @@ pub(super) struct Manifest {
     unread: Option<String>,
     /// Claude Code refuses it.
     is_refused: bool,
+    /// Only Kael can't read it: it is too long, leads out of the plugin, or has something in it that
+    /// JavaScript's reader takes.
+    pub is_unsure: bool,
     /// Its marketplace names parts of it too and says that it must not.
     conflicts: bool,
     /// The plugin is a whole marketplace, whose entry names the skills that are in it.
@@ -186,7 +189,10 @@ pub(super) struct Manifest {
 impl Manifest {
     pub fn of(folder: &Path, provider: Provider) -> Self {
         let there = manifests(provider).iter().find(|file| folder.join(file).symlink_metadata().is_ok());
-        let read = there.map(|file| within(folder, file).ok_or(()).and_then(|at| settings(&at, false).map_err(drop)).map_err(|()| file.to_string()));
+        let read = there.map(|file| {
+            let text = within(folder, file).and_then(|at| settings_text(&at, false).ok()?).ok_or((file, true))?;
+            if text.trim().is_empty() { Ok(None) } else { serde_json::from_str(&text).map(Some).map_err(|why| (file, !is_no_json(&why))) }
+        });
         match read {
             None => Self::default(),
             Some(Ok(text)) => {
@@ -194,7 +200,7 @@ impl Manifest {
                 let is_off = provider == Provider::Antigravity && read.whole["disabled"] == true;
                 Self { is_there: true, is_refused: !claude_takes(&read.whole), starts_off: read.starts_off || is_off, own_keys: read.whole.as_object().into_iter().flatten().map(|(key, _)| key.clone()).collect(), ..read }
             }
-            Some(Err(file)) => Self { is_there: true, is_refused: true, unread: Some(file), ..Self::default() },
+            Some(Err((file, is_unsure))) => Self { is_there: true, is_refused: !is_unsure, is_unsure, unread: Some(file.to_string()), ..Self::default() },
         }
     }
 
@@ -202,6 +208,7 @@ impl Manifest {
     /// FOUND with claude 2.1.358, codex 0.180.0 and grok 1.0.116 (2026-12-25).
     pub fn refused_by(&self, provider: Provider) -> Option<&'static str> {
         match provider {
+            _ if self.is_unsure => None,
             Provider::Claude if self.conflicts => Some("its marketplace and its own manifest both name its parts, and Claude Code then loads nothing of it"),
             Provider::Claude if self.is_refused => Some("Claude Code can't read its manifest, so it loads nothing of it"),
             Provider::Codex if !self.is_there => Some("Codex finds no manifest in it, so it loads nothing of it"),
@@ -330,6 +337,13 @@ fn without_version(id: &str) -> (String, bool) {
     }
 }
 
+/// Whether nobody can read a text that serde can't: JavaScript takes half of a surrogate pair, a
+/// number of any size, and as many lists in each other as there are.
+fn is_no_json(why: &serde_json::Error) -> bool {
+    let why = why.to_string();
+    !["surrogate", "unexpected end of hex escape", "number out of range", "recursion limit"].iter().any(|known| why.contains(known))
+}
+
 /// Whether Claude Code takes a manifest: with one of these of another kind it loads nothing of the
 /// plugin. A word that it doesn't know changes nothing, and neither does one that only describes the
 /// plugin, like `repository`, whatever stands there.
@@ -339,7 +353,7 @@ fn claude_takes(manifest: &Value) -> bool {
     const SERVERS: [&str; 9] = ["stdio", "sse", "http", "streamable-http", "ws", "sse-ide", "ws-ide", "sdk", "claudeai-proxy"];
     let is_named = manifest["name"].as_str().is_some_and(|name| !name.is_empty() && !name.contains(|c: char| c.is_whitespace() || c.is_control() || "/:@\\".contains(c)));
     let is_a_path = |path: &str| path.starts_with("./");
-    let is_a_bundle = |path: &str| path.contains("://") && path.ends_with(".mcpb");
+    let is_a_bundle = |path: &str| path.contains("://") && [".mcpb", ".dxt"].iter().any(|kind| path.ends_with(kind));
     let list = |value: &Value| value.as_array().cloned().unwrap_or_else(|| vec![value.clone()]);
     let are = |value: &Value, takes: &dyn Fn(&str) -> bool| list(value).iter().all(|one| one.as_str().is_some_and(takes));
     let is_text = |value: &Value| value.is_null() || value.is_string();

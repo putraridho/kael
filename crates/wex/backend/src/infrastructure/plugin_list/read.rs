@@ -106,18 +106,13 @@ impl Sources {
     }
 }
 
-impl Reading<'_> {
-    /// Until when the files of plugins are looked at whole.
-    fn end_of_all(&self) -> Instant {
-        self.end + PATIENCE_FOR_ALL
-    }
-}
-
 /// The list while it is put together.
 struct Reading<'a> {
     from: &'a Sources,
     read: Read,
     end: Instant,
+    /// Until when the files of plugins are looked at whole.
+    end_of_all: Instant,
     markets: Markets,
     /// The marketplaces that settings of Claude Code's name: it gets one that it doesn't know yet.
     named_markets: Vec<String>,
@@ -134,7 +129,7 @@ pub fn read(from: &Sources) -> Read {
 pub(super) fn read_until(from: &Sources, end: Instant) -> Read {
     let markets = from.plugins_of_claude().map(|plugins| Markets::of(&plugins)).unwrap_or_default();
     let claudes = from.claudes(&[]);
-    let mut reading = Reading { from, read: Read::default(), end, markets, named_markets: claudes.named_markets.clone(), needs: Vec::new() };
+    let mut reading = Reading { from, read: Read::default(), end, end_of_all: end + PATIENCE_FOR_ALL, markets, named_markets: claudes.named_markets.clone(), needs: Vec::new() };
     reading.claudes(&claudes);
     reading.codexs();
     reading.kaels();
@@ -302,9 +297,13 @@ impl Reading<'_> {
             };
             Files { parts, whole: Whole::of(manifest.says(), has_notes(&folder)), folder }
         });
-        let stands = match stands(files.as_mut()) {
+        let before = Instant::now();
+        let stands = stands(files.as_mut());
+        self.end = (self.end + before.elapsed()).min(self.end_of_all);
+        let stands = match stands {
             Stands { state: State::On | State::Installed, .. } if files.is_none() => State::Broken(GONE.into()).into(),
             Stands { state: State::Broken(_), .. } if files.is_none() && had_a_folder => State::Broken(GONE.into()).into(),
+            Stands { state: State::On, waits, given } if manifest.is_unsure => Stands { state: State::Installed, waits, given },
             Stands { state: State::On | State::Installed | State::NeedsYes(_), .. } if refused.is_some() => State::Broken(refused.unwrap_or_default().into()).into(),
             stands => stands,
         };
@@ -362,7 +361,7 @@ impl Reading<'_> {
             let place = if codexs.own.contains_key(id) || folder.is_some() { Place::Everywhere } else { Place::Project };
             let is_from_here = market.as_ref().map(|market| &config["marketplaces"][market.as_str()]).is_some_and(|market| market["source_type"] == "local" && of_project.is_none() && !from.is_in_the_project(market["source"].as_str().unwrap_or_default().as_ref()));
             let found = Found { provider: Provider::Codex, place, id: id.clone(), version, folder, from: market, manifest: None, is_closed, is_from_here };
-            let end = self.end_of_all();
+            let end = self.end_of_all;
             self.add(found, false, |mut files| {
                 if of_project.is_none() && codexs.own.get(id) != Some(&true) || codexs.off_here.contains(id) {
                     return State::Off.into();
@@ -398,7 +397,7 @@ impl Reading<'_> {
         for (at, place) in theirs.into_iter().chain([projects]) {
             for folder in self.folders(&at).unwrap_or_default().into_iter().filter(|folder| ["plugin.json", ".antigravity-plugin/plugin.json"].iter().any(|file| folder.join(file).is_file())) {
                 let Some(manifest) = self.manifest(&folder, Provider::Antigravity) else { break };
-                let (id, starts_off, from, end) = (file_name(&folder), manifest.starts_off, self.from, self.end_of_all());
+                let (id, starts_off, from, end) = (file_name(&folder), manifest.starts_off, self.from, self.end_of_all);
                 self.add(Found::at(Provider::Antigravity, place, id.clone(), folder, manifest), false, |files| match place {
                     _ if starts_off => State::Off.into(),
                     Place::Project => {

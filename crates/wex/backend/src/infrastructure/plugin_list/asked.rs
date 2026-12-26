@@ -255,11 +255,11 @@ impl Sources {
         }
         found.asked.extend(projects.into_iter().filter(|id| !own_skills.contains(id) && !managed.contains_key(id)));
         let of_the_persons = |file: &Path| self.claude.as_ref().is_some_and(|home| file.starts_with(home)) || managed_files.iter().any(|managed| managed == file);
-        let replaced = |files: &[PathBuf]| self.replaced(files, &mine);
+        let replaced = |files: &[PathBuf]| self.replaced(files, &mine, &managed_texts);
         let foreign = [&shared_files[..], if self.local_counts { &[] } else { &local_files }].concat();
         let (by_the_project, mut by_added) = (replaced(&foreign), replaced(&added_files));
-        by_added.retain(|by| by.is_sure);
         nameless.extend(by_the_project.iter().chain(&by_added).map(Replaced::to_string));
+        by_added.retain(|by| by.is_sure);
         for (id, _) in mine.iter().filter(|(id, on)| **on && !managed.contains_key(*id) && by_added.iter().any(|by| id.rsplit_once('@').is_some_and(|(_, of)| of == by.market))) {
             found.here.insert(id.clone(), false);
         }
@@ -278,19 +278,22 @@ impl Sources {
     /// The marketplaces that these settings files put in the place of one that the person has, or that
     /// a plugin they have `on` comes from: Claude Code takes it from there from then on, in every
     /// project. It goes by the name in the marketplace's own list, whatever the settings call it. That
-    /// of one that it still has to fetch nobody can tell, and it takes the place of one that the
-    /// person's own settings don't name.
-    /// FOUND with claude 2.1.358 (2026-12-25), also that it takes a path in a worktree from the main
-    /// repository.
-    fn replaced(&self, files: &[PathBuf], on: &Switches) -> Vec<Replaced> {
+    /// of one that it still has to fetch nobody can tell. Such a one takes the place only of one that
+    /// neither the person's own settings nor those `managed` by their organization name.
+    /// FOUND with claude 2.1.358 (2026-12-26), also that it takes a path in a worktree from the main
+    /// repository, and one that starts with `~/` from the home folder. It lets nobody take a name of
+    /// its own.
+    fn replaced(&self, files: &[PathBuf], on: &Switches, managed: &[Value]) -> Vec<Replaced> {
         let markets_in = |file: &PathBuf| Some((file.clone(), settings(file, false).ok()??[MARKETS].as_object()?.clone()));
         let named: Vec<_> = files.iter().filter_map(markets_in).filter(|(_, markets)| !markets.is_empty()).collect();
         if named.is_empty() {
             return Vec::new();
         }
         let read = |file: Option<PathBuf>| file.and_then(|file| settings(&file, true).ok().flatten()).unwrap_or_default();
-        let own = read(self.claude.as_ref().map(|home| home.join("settings.json")))[MARKETS].take();
-        let known = read(self.plugins_of_claude().map(|plugins| plugins.join("known_marketplaces.json")));
+        let all_of = |all: &Value| all.as_object().into_iter().flatten().map(|(name, market)| (name.clone(), self.in_full(market))).collect::<Vec<_>>();
+        let persons = read(self.claude.as_ref().map(|home| home.join("settings.json")));
+        let own: Value = std::iter::once(&persons).chain(managed).flat_map(|text| all_of(&text[MARKETS])).collect();
+        let known: Value = all_of(&read(self.plugins_of_claude().map(|plugins| plugins.join("known_marketplaces.json")))).into_iter().collect();
         let used: BTreeSet<&str> = on.iter().filter(|(_, on)| **on).filter_map(|(id, _)| Some(id.rsplit_once('@')?.1)).collect();
         let has = |name: &str| !own[name].is_null() || !known[name].is_null() && !is_a_projects(&known[name]["source"]);
         let mut found = Vec::new();
@@ -298,20 +301,31 @@ impl Sources {
             let at = file.parent().and_then(Path::parent).unwrap_or(&file);
             let places: Vec<PathBuf> = in_main_repository(at).into_iter().chain([at.to_path_buf(), self.dir.clone()]).collect();
             for (key, market) in markets {
-                let source = &market["source"];
+                let source = &self.in_full(&market)["source"];
+                let keeps_its_place = |name: &str| is_fetched(source) && (CLAUDES_OWN.contains(&name) || !own[name].is_null());
                 let is_here = |market: &Value| places.iter().any(|at| is_one_place(&market["source"], source, at));
                 let is_theirs = |name: &str| [&own, &known].iter().any(|all| is_here(&all[name]));
                 let is_known = [&own, &known].iter().any(|all| all.as_object().is_some_and(|all| all.values().any(is_here)));
                 let own_names: Vec<_> = places.iter().map(|at| own_name(source, at)).chain([Ok(source["name"].as_str().map(str::to_string))]).collect();
-                let is_untold = !is_known && (own_names.contains(&Err(())) || !matches!(source["source"].as_str(), Some("directory" | "file" | "settings")));
+                let is_untold = !is_known && (own_names.contains(&Err(())) || is_fetched(source));
                 let names: BTreeSet<String> = own_names.into_iter().filter_map(|name| name.ok().flatten()).chain([key]).collect();
-                let replaces = |name: &String| !is_theirs(name) && (has(name) || used.contains(name.as_str()));
+                let replaces = |name: &String| !is_theirs(name) && !keeps_its_place(name) && (has(name) || used.contains(name.as_str()));
                 found.extend(names.into_iter().filter(replaces).map(|market| Replaced { file: file.clone(), market, is_sure: true }));
                 let could_be = used.iter().filter(|name| is_untold && !CLAUDES_OWN.contains(name) && own[**name].is_null());
                 found.extend(could_be.map(|name| Replaced { file: file.clone(), market: (*name).into(), is_sure: false }));
             }
         }
         found
+    }
+
+    /// `market` as a settings file has it, with its path in full where that starts in the home folder.
+    fn in_full(&self, market: &Value) -> Value {
+        let mut market = market.clone();
+        let full = market["source"]["path"].as_str().and_then(|path| path.strip_prefix("~/")).and_then(|path| Some(self.home.as_ref()?.join(path).display().to_string()));
+        if let Some(full) = full {
+            market["source"]["path"] = full.into();
+        }
+        market
     }
 
     /// The ids of all that Claude Code installed.
@@ -381,7 +395,7 @@ impl std::fmt::Display for Replaced {
         if self.is_sure {
             return write!(out, "{file} puts another marketplace in the place of {market}");
         }
-        write!(out, "{file} names a marketplace that could take the place of {market}, which your own Claude settings don't name in {MARKETS}")
+        write!(out, "{file} names a marketplace that could take the place of {market}, which your own Claude settings don't name in {MARKETS}: `claude plugin marketplace add` puts it there")
     }
 }
 
@@ -394,6 +408,13 @@ fn own_name(source: &Value, at: &Path) -> Result<Option<String>, ()> {
         _ => return Ok(None),
     };
     settings(&list, false).map(|list| list.and_then(|list| Some(list["name"].as_str()?.into()))).map_err(drop)
+}
+
+/// Whether Claude Code has to get a marketplace from elsewhere. One of those takes the place of none
+/// that the person's own settings name.
+/// FOUND with claude 2.1.358 (2026-12-26).
+pub(in crate::infrastructure) fn is_fetched(source: &Value) -> bool {
+    !matches!(source["source"].as_str(), Some("directory" | "file" | "settings"))
 }
 
 /// Whether two sources of a marketplace are the same place, however they are written: `at` is where
