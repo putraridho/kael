@@ -344,6 +344,7 @@ fn a_command_that_another_program_runs_is_judged() {
         "docker exec db psql -c 'DROP TABLE x'",
         "docker compose exec -T db mysql -e 'DROP DATABASE x'",
         "kubectl exec db -- rm -rf /data",
+        "kubectl exec -it db -- psql -c 'drop table x'",
         "echo 'rm -rf ~/x' | bash",
         "bash <<< 'rm -rf ~/x'",
         "cat <<'EOF' | bash\nrm -rf ~/x\nEOF",

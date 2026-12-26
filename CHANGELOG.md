@@ -4,16 +4,18 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
-- **Auto mode never waits for you.** A run you leave alone in `auto` goes on until the work is done. Before, it stopped at a question and stayed there, most of all with Antigravity, which asks before every command.
+- **Auto mode never waits for you.** A run you leave alone in `auto` goes on until the work is done. Before, it stopped at a question and stayed there, most of all with Antigravity, which asks before every command. See [Auto mode](docs/guide.md#auto-mode).
   - **It judges what a call does, not what it names.** Reading `~/.claude`, `cat .mcp.json`, `git config user.name` or a search for the text `~/.ssh` just run. Before, each showed a card, and "always allow" didn't help.
-  - **What it may not do, it skips and goes on.** That is: showing a key, a password or a login; changing files that run commands later or say what an AI may do, such as `~/.zshrc`, `.git/hooks`, `.mcp.json` and the AIs' settings; and what can't be undone: force pushes, pushed version tags, releases and publishing, wiping a database, deleting something on a server, and deleting files outside the project. The AI is told why, does the rest and says what it left out.
-  - **`/skipped` shows what was skipped.** Pick one, or type `/skipped 2`, to allow exactly that call once and have it run. The end of a turn says when there is something. `kael -p` lists it, and its JSON has `skipped`. To allow such a command ahead of time, use `CODE_ALLOWED_TOOLS`; keys and settings stay skipped.
+  - **What it may not do, it skips and goes on.** That is showing a key, a password or a login; changing what runs commands later or what an AI may do, such as `~/.zshrc`, `.git/hooks`, `.mcp.json` and the AIs' settings; and what can't be undone, such as force pushes, releases, production deploys, wiping a database, and deleting outside the repository. The AI is told every reason, does the rest and says what it left out.
+  - **`/skipped` shows what was skipped.** Pick one, or type `/skipped 2`, to allow exactly that call once and have it run. The end of a turn says when there is something. `kael -p` lists it, and its JSON has `skipped`. To allow a command that can't be undone ahead of time, use `CODE_ALLOWED_TOOLS`; it never covers keys and settings, and saved rules don't count here.
   - **The AI answers its own questions.** It picks the most sensible choice and says which. A form from an MCP server is declined and is in `/skipped`.
-  - **Workers don't wait either.** A worker's skipped calls are in `/skipped` too, risky work goes to the planner's review instead of asking you to grill it, and if collecting the finished work fails, Kael tries again by itself.
-  - **Antigravity and Grok go on after a skipped call.** They end their turn there, so Kael tells them why and to do the rest. It gives up only after three times in a row in which nothing new got done.
-  - Picking `auto` while a question is open settles it the same way. In `ask`, `edit` and `plan` nothing changes.
+  - **Workers don't wait either.** A worker's skipped calls are in `/skipped` too, risky work goes to the planner's review instead of asking you to grill it, and if collecting the finished work fails, Kael tries again by itself, in `kael party` too.
+  - **Antigravity, Grok and DeepSeek go on after a skipped call,** and after a no from your own hook. They end their turn there, so Kael tells them why and to do the rest. It gives up only when nothing new gets done.
+  - **Picking `auto` settles an open question the same way,** also in an editor. Going into or out of `auto` during a turn starts the model again from the work so far. In `ask`, `edit` and `plan` nothing else changes.
   - This stops accidents and bad advice from a text the AI read. It is no sandbox: a script the AI wrote can still do any of it unseen.
-- **Claude, Codex and Grok ask Kael about every command in auto mode,** so that it can skip one. Codex's sandbox stays on. `kael -p --mode auto` works with Grok now; before, Grok stopped at its first command that changed something.
+- **Claude, Codex, Grok and Antigravity ask Kael about their commands and edits in auto mode,** so that it can skip one. Codex's sandbox stays on, and a command that it stopped isn't run a second time without it. Rules of your own in `~/.codex/rules` still go first. `kael -p --mode auto` works with Grok now; before, Grok stopped at its first command that changed something.
+- **An AI can't give your yes for you.** A Kael that is started inside an AI's turn doesn't trust hooks, approve servers or change permissions.
+- **`kael party --mode <mode>` puts the task into that mode, also while it runs,** and the task keeps its mode after a restart.
 - **Antigravity's commands show as commands** on a card, with the folder when it isn't the project's, and your saved rules cover them.
 - **Token counts of a resumed Codex conversation are right.** Kael counted the turns before it again.
 

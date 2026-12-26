@@ -381,7 +381,9 @@ impl<'a> Walk<'a> {
             }
             "ssh" => {
                 let rest = after_flags(&simple.args, &["-i", "-p", "-l", "-o", "-F", "-J", "-L", "-R", "-D", "-W", "-b", "-c", "-E", "-e", "-I", "-m", "-O", "-Q", "-S", "-w", "-B"]);
-                self.elsewhere(rest.get(1..)?, There::Host, io)
+                let words = rest.get(1..)?;
+                let by_name = words.first().is_none_or(|first| SHELLS.contains(&program_of(first).as_str()));
+                self.elsewhere(&if by_name { words.to_vec() } else { vec!["sh".into(), "-c".into(), words.join(" ")] }, There::Host, io)
             }
             "docker" | "podman" | "nerdctl" | "docker-compose" => {
                 let at = simple.args.iter().position(|arg| arg == "exec" || (arg == "run" && (name == "docker-compose" || simple.args.first().is_some_and(|sub| sub == "compose"))))?;
@@ -455,7 +457,6 @@ impl<'a> Walk<'a> {
         match (words, there) {
             ([], There::Host) => Some(inner.script(&script::read(io.text()))),
             ([], _) => None,
-            ([first, ..], There::Host) if !SHELLS.contains(&program_of(first).as_str()) => Some(inner.script(&script::read(&words.join(" ")))),
             _ => Some(inner.runs(words.to_vec(), io)),
         }
     }
