@@ -41,6 +41,8 @@ pub struct Drawer {
     last_note: Option<String>,
     /// A reconnect asks for events after this.
     pub last: u64,
+    /// The daemon run `last` counts in; a reconnect names it, so a new run sends everything.
+    pub epoch: String,
     pub screen: Screen,
     pub board: Vec<BoardTask>,
     pub selected: usize,
@@ -56,6 +58,7 @@ impl Drawer {
             mid_line: false,
             last_note: None,
             last: 0,
+            epoch: String::new(),
             screen: Screen::Chat,
             board: Vec::new(),
             selected: 0,
@@ -230,16 +233,20 @@ impl Drawer {
 
     pub fn draw(&mut self, line: &PartyLine) -> String {
         match line {
-            PartyLine::Joined { task, dir, mode, last, terminals, .. } => {
+            PartyLine::Joined { task, dir, mode, last, terminals, epoch, .. } => {
                 let next_task = (!task.is_empty()).then(|| task.clone());
                 let task_changed = self.current_task != next_task;
-                if task_changed || *last < self.last {
+                let restarted = !epoch.is_empty() && !self.epoch.is_empty() && *epoch != self.epoch;
+                if !epoch.is_empty() {
+                    self.epoch = epoch.clone();
+                }
+                if task_changed || restarted || *last < self.last {
                     self.answer = None;
                     self.mid_line = false;
                     self.last_note = None;
                     self.open_questions.clear();
                     self.current_task = next_task;
-                    self.last = if task_changed { 0 } else { *last };
+                    self.last = if task_changed || restarted { 0 } else { *last };
                 }
                 let others = match terminals.saturating_sub(1) {
                     0 => String::new(),
@@ -252,7 +259,8 @@ impl Drawer {
                 } else {
                     format!("Kael Party · task {task} in {dir} · {mode} mode{others}. Type a message; /stop stops the turn, /quit leaves.")
                 };
-                format!("{close}{}\n", self.style.dim(&summary))
+                let again = if restarted && !task_changed && !task.is_empty() { format!("{}\n", self.style.dim("Kael restarted: the task so far, then what is new.")) } else { String::new() };
+                format!("{close}{}\n{again}", self.style.dim(&summary))
             }
             PartyLine::Board { tasks } => {
                 let kept = self.selected_task().map(|t| t.task.clone());
@@ -888,7 +896,7 @@ pub async fn party_command(dir: &Path, mode: &str, style: Style) -> i32 {
     let mut chat_input = String::new();
     let mut new_prompt: Option<String> = None;
     loop {
-        let hello = PartyHello { after: drawer.last, mode: mode.to_string() };
+        let hello = PartyHello { after: drawer.last, mode: mode.to_string(), epoch: drawer.epoch.clone() };
         let Some((read, mut write)) = connect_party(&state, &dir, drawer.current_task.clone(), hello, &bin).await else {
             tries += 1;
             if tries > RECONNECT_TRIES {
@@ -1155,7 +1163,7 @@ mod tests {
 
     #[test]
     fn the_first_line_says_where_it_joined_and_how_to_use_it() {
-        let shown = drawn(&[PartyLine::Joined { task: "party-1".into(), dir: "/repo".into(), mode: "auto".into(), first: 0, last: 0, terminals: 2 }]);
+        let shown = drawn(&[PartyLine::Joined { task: "party-1".into(), dir: "/repo".into(), mode: "auto".into(), first: 0, last: 0, terminals: 2, epoch: String::new() }]);
         assert!(shown.contains("task party-1 in /repo · auto mode, 1 other terminal on it") && shown.contains("/stop"), "{shown}");
     }
 
@@ -1265,11 +1273,11 @@ mod tests {
     #[test]
     fn switching_tasks_clears_open_questions() {
         let mut drawer = Drawer::new(Style::off());
-        drawer.draw(&PartyLine::Joined { task: "t1".into(), dir: "/repo".into(), mode: "auto".into(), first: 0, last: 0, terminals: 1 });
+        drawer.draw(&PartyLine::Joined { task: "t1".into(), dir: "/repo".into(), mode: "auto".into(), first: 0, last: 0, terminals: 1, epoch: String::new() });
         drawer.draw(&event(1, PartyEvent::Question { id: "q1".into(), ask: "ask".into(), summary: "sum".into(), choices: vec!["yes".into()] }));
         assert_eq!(drawer.open_questions.len(), 1);
 
-        drawer.draw(&PartyLine::Joined { task: "t2".into(), dir: "/repo".into(), mode: "auto".into(), first: 0, last: 0, terminals: 1 });
+        drawer.draw(&PartyLine::Joined { task: "t2".into(), dir: "/repo".into(), mode: "auto".into(), first: 0, last: 0, terminals: 1, epoch: String::new() });
         assert!(drawer.open_questions.is_empty());
     }
 
@@ -1467,6 +1475,7 @@ mod tests {
             first: 0,
             last: 0,
             terminals: 1,
+            epoch: String::new(),
         });
         drawer.draw(&event(
             5,
@@ -1487,6 +1496,7 @@ mod tests {
             first: 0,
             last: 0,
             terminals: 1,
+            epoch: String::new(),
         });
         assert!(drawer.open_questions.is_empty());
         assert_eq!(drawer.last, 0);
@@ -1494,6 +1504,28 @@ mod tests {
         let fresh = drawer.draw(&event(1, PartyEvent::User { text: "after restart".into() }));
         assert_eq!(fresh, "› after restart\n");
         assert_eq!(drawer.last, 1);
+    }
+
+    #[test]
+    fn a_new_daemon_run_with_more_events_than_the_old_one_is_drawn_from_its_first_event() {
+        let joined = |last: u64, epoch: &str| PartyLine::Joined { task: "t1".into(), dir: "/repo".into(), mode: "auto".into(), first: 1, last, terminals: 1, epoch: epoch.into() };
+        let mut drawer = Drawer::new(Style::off());
+        drawer.draw(&joined(0, "run-1"));
+        drawer.draw(&event(5, PartyEvent::Question { id: "q1".into(), ask: "confirm".into(), summary: "old".into(), choices: vec!["yes".into()] }));
+        assert_eq!((drawer.last, drawer.epoch.as_str()), (5, "run-1"));
+
+        let shown = drawer.draw(&joined(9, "run-2"));
+        assert!(shown.contains("Kael restarted"), "{shown}");
+        assert_eq!((drawer.last, drawer.epoch.as_str()), (0, "run-2"));
+        assert!(drawer.open_questions.is_empty());
+        assert_eq!(drawer.draw(&event(1, PartyEvent::User { text: "said before".into() })), "› said before\n", "event 1 of the new run is not taken for one already seen");
+        assert_eq!(drawer.draw(&event(6, PartyEvent::User { text: "new".into() })), "› new\n");
+
+        let same = drawer.draw(&joined(9, "run-2"));
+        assert!(!same.contains("Kael restarted"));
+        assert_eq!(drawer.last, 6, "a reconnect to the same run keeps its place");
+        drawer.draw(&joined(9, ""));
+        assert_eq!((drawer.last, drawer.epoch.as_str()), (6, "run-2"), "an older daemon's joined changes nothing");
     }
 
     #[test]

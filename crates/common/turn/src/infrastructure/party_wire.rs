@@ -8,10 +8,16 @@ use kael_backend::{Todo, TodoState};
 
 pub fn write_line(line: &PartyLine) -> String {
     let object = match line {
-        PartyLine::Joined { task, dir, mode, first, last, terminals } => json!({
-            "v": VERSION, "type": "joined", "task": task, "dir": dir, "mode": mode,
-            "first": first, "last": last, "terminals": terminals,
-        }),
+        PartyLine::Joined { task, dir, mode, first, last, terminals, epoch } => {
+            let mut object = json!({
+                "v": VERSION, "type": "joined", "task": task, "dir": dir, "mode": mode,
+                "first": first, "last": last, "terminals": terminals,
+            });
+            if !epoch.is_empty() {
+                object["epoch"] = json!(epoch);
+            }
+            object
+        }
         PartyLine::Board { tasks } => json!({
             "v": VERSION,
             "type": "board",
@@ -59,6 +65,7 @@ pub fn parse_line(text: &str) -> Option<PartyLine> {
             first: number_of(&value, "first")?,
             last: number_of(&value, "last")?,
             terminals: number_of(&value, "terminals")? as usize,
+            epoch: text_of(&value, "epoch").unwrap_or_default().into(),
         }),
         "board" => Some(PartyLine::Board { tasks: board_tasks_of(&value)? }),
         "event" => Some(PartyLine::Event(Numbered {
@@ -444,7 +451,7 @@ mod tests {
     #[test]
     fn every_line_survives_json_and_back() {
         let lines = [
-            PartyLine::Joined { task: "t1".into(), dir: "/p".into(), mode: "ask".into(), first: 1, last: 41, terminals: 2 },
+            PartyLine::Joined { task: "t1".into(), dir: "/p".into(), mode: "ask".into(), first: 1, last: 41, terminals: 2, epoch: String::new() },
             PartyLine::Board {
                 tasks: vec![BoardTask {
                     task: "t1".into(),
@@ -546,6 +553,23 @@ mod tests {
         let old = r#"{"v":1,"type":"board","tasks":[{"task":"k1","title":"t","dir":"/p","status":"working","group":"important","updated_ms":0}]}"#;
         let Some(PartyLine::Board { tasks }) = parse_line(old) else { panic!("a board without prompts still parses") };
         assert_eq!(tasks[0].prompt, None);
+    }
+
+    #[test]
+    fn the_epoch_rides_on_joined_and_the_hello_and_is_left_out_when_unknown() {
+        let joined = |epoch: &str| PartyLine::Joined { task: "t".into(), dir: "/p".into(), mode: "ask".into(), first: 1, last: 2, terminals: 1, epoch: epoch.into() };
+        let line = write_line(&joined("00ff00ff00ff00ff"));
+        assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["epoch"], json!("00ff00ff00ff00ff"));
+        assert_eq!(parse_line(&line), Some(joined("00ff00ff00ff00ff")));
+        let old = write_line(&joined(""));
+        assert!(!old.contains("epoch"), "an empty epoch is left out: {old}");
+        assert_eq!(parse_line(&old), Some(joined("")), "a joined from an older daemon reads as no epoch");
+
+        use kael_orchestration::interface::mcp::daemon::PartyHello;
+        let hello = PartyHello { after: 3, mode: "ask".into(), epoch: String::new() };
+        assert!(!serde_json::to_string(&hello).unwrap().contains("epoch"));
+        let read: PartyHello = serde_json::from_str(r#"{"after":3,"mode":"ask"}"#).unwrap();
+        assert_eq!(read, hello, "a hello from an older terminal has no epoch");
     }
 
     #[test]

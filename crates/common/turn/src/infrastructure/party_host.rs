@@ -155,6 +155,8 @@ struct PartyTask {
     key: String,
     dir: PathBuf,
     mode: Mode,
+    /// The daemon run's epoch, sent in `joined`.
+    epoch: String,
     feed: Arc<TaskFeed>,
     questions: Arc<PartyQuestions>,
     meta: Mutex<TaskMeta>,
@@ -197,6 +199,7 @@ impl PartyTask {
             key,
             dir,
             mode,
+            epoch: host.inner.epoch.clone(),
             feed,
             questions: questions.clone(),
             meta: Mutex::new(meta),
@@ -261,6 +264,7 @@ impl PartyTask {
             first,
             last,
             terminals: self.feed.terminals(),
+            epoch: self.epoch.clone(),
         }
     }
 
@@ -834,6 +838,8 @@ struct HostInner {
     /// Schedules in the file at the last look: while there are any, the daemon stays up.
     schedules: AtomicUsize,
     watching: AtomicBool,
+    /// Names this daemon run: event numbers start over in each.
+    epoch: String,
 }
 
 impl PartyHost {
@@ -858,6 +864,7 @@ impl PartyHost {
                 schedule_every: Duration::from_secs(30),
                 schedules: AtomicUsize::new(0),
                 watching: AtomicBool::new(false),
+                epoch: kael_shared::infrastructure::secret::new_token().chars().take(16).collect(),
             }),
         }
     }
@@ -866,6 +873,14 @@ impl PartyHost {
         let inner = Arc::try_unwrap(self.inner).ok().expect("with_notifier must be called before cloning PartyHost");
         Self {
             inner: Arc::new(HostInner { notify, ..inner }),
+        }
+    }
+
+    /// Name this daemon run `epoch` (made up at random otherwise).
+    pub fn with_epoch(self, epoch: &str) -> Self {
+        let inner = Arc::try_unwrap(self.inner).ok().expect("with_epoch must be called before cloning PartyHost");
+        Self {
+            inner: Arc::new(HostInner { epoch: epoch.to_string(), ..inner }),
         }
     }
 
@@ -1284,12 +1299,13 @@ impl PartyHost {
 
     async fn serve_terminal(&self, dir: PathBuf, asked: Option<String>, hello: PartyHello, read: PartyRead, mut write: PartyWrite) {
         let mode = hello.mode.parse().unwrap_or(Mode::Ask);
+        let after = if hello.epoch.is_empty() || hello.epoch == self.inner.epoch { hello.after } else { 0 };
         let mut board_rx = self.inner.board_tx.subscribe();
         let mut active: Option<(Arc<PartyTask>, mpsc::UnboundedReceiver<Numbered>)> = None;
 
         let ok = if let Some(key) = asked {
             match self.open_task(&key, mode).await {
-                Ok(task) => self.attach_task(task, hello.after, None, None, &mut active, &mut write).await,
+                Ok(task) => self.attach_task(task, after, None, None, &mut active, &mut write).await,
                 Err(why) => {
                     let empty = PartyLine::Joined {
                         task: String::new(),
@@ -1298,6 +1314,7 @@ impl PartyHost {
                         first: 0,
                         last: 0,
                         terminals: 0,
+                        epoch: self.inner.epoch.clone(),
                     };
                     let refused = PartyLine::Refused { id: String::new(), why: why.into() };
                     send(&mut write, &empty).await.is_ok() && (why != SUGGESTION_FIRST || send(&mut write, &refused).await.is_ok())
@@ -1311,6 +1328,7 @@ impl PartyHost {
                 first: 0,
                 last: 0,
                 terminals: 0,
+                epoch: self.inner.epoch.clone(),
             };
             send(&mut write, &empty).await.is_ok()
         };
@@ -1545,7 +1563,7 @@ mod tests {
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 let (read, write) = stream.into_split();
-                tokio::spawn(host.serve(PathBuf::from("/repo"), None, PartyHello { after: 0, mode: "auto".into() }, BufReader::new(read), write));
+                tokio::spawn(host.serve(PathBuf::from("/repo"), None, PartyHello { after: 0, mode: "auto".into(), epoch: String::new() }, BufReader::new(read), write));
             }
         });
         port
@@ -3128,7 +3146,7 @@ mod tests {
         tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let (read, write) = stream.into_split();
-            host.serve(PathBuf::from("/repo"), Some(key), PartyHello { after: 0, mode: "auto".into() }, BufReader::new(read), write).await;
+            host.serve(PathBuf::from("/repo"), Some(key), PartyHello { after: 0, mode: "auto".into(), epoch: String::new() }, BufReader::new(read), write).await;
         });
         let (read, _write) = TcpStream::connect(("127.0.0.1", port)).await.unwrap().into_split();
         let mut lines = BufReader::new(read).lines();
@@ -3141,6 +3159,54 @@ mod tests {
         assert!(matches!(&got[2], PartyLine::Board { .. }), "{got:?}");
         assert!(d.host.task_status(&row.task).is_none(), "the suggestion was not opened");
         assert_eq!(d.runs.load(Ordering::SeqCst), 0);
+    }
+
+    /// Joins `key` on `host` with `hello` and returns the numbers of the events it missed: they
+    /// come before the board.
+    async fn numbers_sent(host: &PartyHost, key: &str, hello: PartyHello) -> Vec<u64> {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (host, key) = (host.clone(), key.to_string());
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (read, write) = stream.into_split();
+            host.serve(PathBuf::from("/repo"), Some(key), hello, BufReader::new(read), write).await;
+        });
+        let (read, _write) = TcpStream::connect(("127.0.0.1", port)).await.unwrap().into_split();
+        let mut lines = BufReader::new(read).lines();
+        let mut sent = Vec::new();
+        loop {
+            let text = tokio::time::timeout(Duration::from_secs(5), lines.next_line()).await.expect("a line in time").unwrap().unwrap();
+            match parse_line(&text).unwrap() {
+                PartyLine::Event(e) if !matches!(e.event, PartyEvent::Terminals { .. }) => sent.push(e.n),
+                PartyLine::Board { .. } => return sent,
+                _ => {}
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_terminal_back_from_another_daemon_run_gets_every_event_since_the_numbers_started_over() {
+        let runs = Arc::new(AtomicUsize::new(0));
+        let host = PartyHost::new(made_runner(Duration::from_millis(1), runs), Arc::new(|| 5_000)).with_epoch("run-2");
+        let port = serve_host(host.clone()).await;
+        let mut a = Terminal::open(port).await;
+        a.send(&PartyCommand::NewTask { id: "n1".into(), dir: "/repo".into(), text: "hello".into() }).await;
+        let key = a.wait_joined().await;
+        a.until_turn_ended(1).await;
+        let joined_epoch = a.seen.iter().find_map(|l| match l { PartyLine::Joined { task, epoch, .. } if *task == key => Some(epoch.clone()), _ => None });
+        assert_eq!(joined_epoch.as_deref(), Some("run-2"), "joined names the daemon run");
+        a.until_board(|t| t.iter().any(|x| x.task == key && x.status == "ready for review")).await;
+
+        let hello = |epoch: &str| PartyHello { after: 3, mode: "auto".into(), epoch: epoch.into() };
+        let all = numbers_sent(&host, &key, PartyHello { after: 0, mode: "auto".into(), epoch: "run-2".into() }).await;
+        assert!(all.iter().filter(|n| **n > 3).count() >= 2, "{all:?}");
+        let from_old_run = numbers_sent(&host, &key, hello("run-1")).await;
+        assert_eq!(from_old_run, all, "another run's numbers mean nothing here: everything again, once");
+        let same_run = numbers_sent(&host, &key, hello("run-2")).await;
+        assert_eq!(same_run, all.iter().copied().filter(|n| *n > 3).collect::<Vec<_>>());
+        let older_terminal = numbers_sent(&host, &key, hello("")).await;
+        assert_eq!(older_terminal, same_run, "a terminal that sends no epoch is served as before");
     }
 
     #[tokio::test]
