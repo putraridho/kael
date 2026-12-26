@@ -162,6 +162,8 @@ fn codex_in_its_home() {
         assert_eq!(said_by("kael/0.150.0"), [], "it isn't for its age that it has none");
         write(&off, &was);
     }
+    write(&turn().dir.join(".codex/config.toml"), "[features");
+    assert_eq!(config()["features"]["plugins"], false, "nobody can tell what that one says");
     write(&turn().dir.join(".codex/config.toml"), "[plugins.\"asked@m\"]\n[plugins.\"a\\\"b\u{7f}@m\"]\n".replace('\u{7f}', "\\u007f").as_str());
     let bin = home().join("codex-asked");
     write(&bin, "#!/bin/sh\necho \"$@\" >> \"$0.log\"\n[ \"$1\" = --version ] && echo 'codex-cli 0.151.0' || echo '[]'\n");

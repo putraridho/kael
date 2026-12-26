@@ -206,6 +206,62 @@ mod tests {
         assert_eq!([(Who::Asked, false), (Who::Asked, true), (Who::SaidYes, false)].map(|(who, is_a_terminal)| who.reads_errors_only(is_a_terminal)), [true, false, false], "nobody says yes to a page that went to a file");
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ctrl_c_ends_kael_at_a_question_and_stops_only_the_ai_at_work() {
+        for test in ["is_interrupted_at_a_question", "is_interrupted_at_work"] {
+            let home = Dir::new();
+            let done = in_a_home(test, home.path());
+            let said = String::from_utf8_lossy(&done.stdout);
+            assert_eq!((done.status.code(), said.contains("still here"), said.contains("too late")), (Some(130), test.ends_with("work"), false), "{test}: {said}{}", String::from_utf8_lossy(&done.stderr));
+        }
+    }
+
+    /// Interrupts itself, once Ctrl+C is listened for.
+    #[cfg(target_os = "linux")]
+    fn interrupt() {
+        let listens = || {
+            let about = std::fs::read_to_string("/proc/self/status").unwrap();
+            let caught = about.lines().find_map(|line| line.strip_prefix("SigCgt:")).unwrap().trim();
+            u64::from_str_radix(caught, 16).unwrap() & (1 << (libc::SIGINT - 1)) != 0
+        };
+        wait_until(listens);
+        assert!(std::process::Command::new("sh").args(["-c", "kill -INT $PPID"]).status().unwrap().success());
+    }
+
+    #[cfg(target_os = "linux")]
+    fn wait_until(is_so: impl Fn() -> bool) -> bool {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !is_so() && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        is_so()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "run by ctrl_c_ends_kael_at_a_question_and_stops_only_the_ai_at_work"]
+    fn is_interrupted_at_a_question() {
+        stop_on_ctrl_c(Stop::default(), Arc::new(AtomicBool::new(true)));
+        interrupt();
+        wait_until(|| false);
+        println!("too late");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "run by ctrl_c_ends_kael_at_a_question_and_stops_only_the_ai_at_work"]
+    fn is_interrupted_at_work() {
+        let stop = Stop::default();
+        stop_on_ctrl_c(stop.clone(), Arc::default());
+        interrupt();
+        assert!(wait_until(|| stop.load(Ordering::Relaxed)));
+        println!("still here");
+        interrupt();
+        wait_until(|| false);
+        println!("too late");
+    }
+
     /// Run the ignored `test` of these in a process of its own, with a home folder of its own.
     fn in_a_home(test: &str, home: &Path) -> std::process::Output {
         let at = |path: &str| home.join(path);

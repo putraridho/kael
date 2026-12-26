@@ -393,9 +393,11 @@ fn a_marketplace_says_more() {
     let list = home.at(".claude/plugins/marketplaces/shop/.claude-plugin/marketplace.json");
     let entries = std::fs::read_to_string(&list).unwrap();
     let with = |more: &str| write(&list, &entries.replace(r#""description":"Has no manifest""#, more));
-    with(r#""description":"Has no manifest","outputStyles":"./styles""#);
-    let said = home.add(&bare, &[Provider::Claude]);
-    assert!(said[0].as_ref().unwrap_err().contains("other files than the ones you read"), "{said:?}");
+    for more in [r#""outputStyles":"./styles""#, r#""themes":"./styles""#, r#""userConfig":{"token":{"type":"string","title":"Token","description":"Yours"}}"#] {
+        with(&format!(r#""description":"Has no manifest",{more}"#));
+        let said = home.add(&bare, &[Provider::Claude]);
+        assert!(said[0].as_ref().unwrap_err().contains("other files than the ones you read"), "{more}: {said:?}");
+    }
     with(r#""description":"Says the same in other words""#);
     assert_eq!(home.add(&bare, &[Provider::Claude]), [Ok(())]);
 }
