@@ -176,6 +176,23 @@ pub enum Command {
     Ext(ExtCmd),
 }
 
+impl Command {
+    /// Whether it says yes for the person to what may run or may be done without asking, or runs
+    /// something itself. An AI that starts Kael in its own turn and types it is not the person.
+    /// On the full screen the lists of servers and plugins give one with a key.
+    pub fn gives_a_yes(&self, full_screen: bool) -> bool {
+        match self {
+            Self::Shell(_) | Self::Skipped(crate::repl::skipped_cmds::SkippedCmd::Run(_)) => true,
+            Self::Permissions(cmd) => !matches!(cmd, PermissionsCmd::List),
+            Self::Mcp(McpCmd::Browse | McpCmd::Approve(None)) => full_screen,
+            Self::Mcp(cmd) => matches!(cmd, McpCmd::Approve(_) | McpCmd::Add(_) | McpCmd::Edit { .. } | McpCmd::Remove { .. }),
+            Self::Ext(ExtCmd::TrustHooks) => true,
+            Self::Ext(ExtCmd::Plugins(words)) => full_screen || !words.is_empty(),
+            _ => false,
+        }
+    }
+}
+
 const PROVIDERS_USAGE: &str = "usage: /providers [refresh|probe], or /providers <name> on|off";
 
 /// `/providers <name> on|off`: `rest` is everything after `/providers`.

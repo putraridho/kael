@@ -224,13 +224,13 @@ impl Engine {
             return true;
         }
         let shared_ui: SharedUi = std::sync::Mutex::new(&mut *ui);
-        let mode = SharedMode::new(self.mode);
+        let (mode, persons_mode) = (SharedMode::new(self.mode), SharedMode::new(self.persons_mode()));
         let approver = EngineApprover {
             ui: &shared_ui,
             cancel,
             dir: &self.dir,
             mode: &mode,
-            persons_mode: &mode,
+            persons_mode: &persons_mode,
             hooks: &self.hooks,
             allowed_tools: &self.allowed_tools,
             rules: &*self.remembered_rules,
@@ -244,10 +244,17 @@ impl Engine {
             skipped: Default::default(),
             skips_made: Default::default(),
             skips: &self.skips,
+            shell: None,
+            refused: Default::default(),
+            gets_nowhere: Default::default(),
+            open: Default::default(),
         };
         let input = ToolInput::from_fields(vec![("command".into(), InputValue::Text(command.into())), ("asked by".into(), InputValue::Text("Kael, to check this change".into()))]);
         let req = PermissionRequest { id: "kael-check".into(), tool: "Bash".into(), summary: command.into(), input, blocked_path: None };
-        !matches!(approver.decide(&req).await, Decision::Deny { .. })
+        tokio::select! {
+            decision = approver.decide(&req) => !matches!(decision, Decision::Deny { .. }),
+            () = self.follow_mode(&mode, &persons_mode) => false,
+        }
     }
 
     /// Count the verdict against the provider that answered, keep a failure to tell the next

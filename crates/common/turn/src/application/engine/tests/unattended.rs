@@ -3,7 +3,7 @@
 
 use super::approval::{ask_engine_running, ask_turn, AskFake, Asked};
 use super::*;
-use kael_approval::domain::auto_skip::{by_auto, Skipped, Why, NOTE};
+use kael_approval::domain::auto_skip::{by_auto, Refusal, Skipped, Why, BACK_NOTE, NOTE, SANDBOX_STOPPED};
 
 /// Asks to run one command and says what it was told.
 const PUSHES: &str = r#"read p; echo "ASK:Bash:git push --force"; read ans; echo "FIN:$ans""#;
@@ -231,6 +231,78 @@ async fn every_model_is_told_after_the_persons_words_that_nobody_answers() {
         assert_eq!(r.engine.sessions.records()[0].prompt, "add a retry", "{provider}: the conversation keeps the person's words");
         r.engine.set_mode(Mode::Edit);
         r.turn("and a test", want(TaskType::Feature)).await;
-        assert!(!r.started()[1].prompt.contains(NOTE), "{provider}");
+        assert!(!r.started()[1].prompt.contains(NOTE) && r.started()[1].prompt.contains(BACK_NOTE), "{provider}: it hears that the person is back");
+        r.turn("and the docs", want(TaskType::Feature)).await;
+        assert!(!r.started()[2].prompt.ends_with(&format!("(kael: {BACK_NOTE})")), "{provider}: once");
     }
 }
+
+#[tokio::test]
+async fn a_command_the_sandbox_stopped_runs_a_second_time_only_with_a_yes() {
+    let asks_twice = r#"read p; echo "ASK:Bash:git push --force"; read a; echo "RETRY:Bash:git push --force"; read b; echo "FIN:$a $b""#;
+    let (_, _, mut engine) = alone("retry", asks_twice).await;
+    std::fs::create_dir_all(engine.dir()).unwrap();
+    engine.skips().allow(1).expect("on the list");
+    let report = ask_turn(&mut engine, &mut Asked::default()).await;
+    assert_eq!((report.text.as_str(), report.skipped.len()), ("ALLOW ALLOW", 0), "one yes for the call and its retry");
+    let _ = std::fs::remove_dir_all(engine.dir());
+
+    let harmless = r#"read p; echo "RETRY:Bash:python3 s.py"; read a; echo "FIN:$a""#;
+    let (report, _, engine) = alone("retry-alone", harmless).await;
+    assert_eq!(report.text, format!("DENY:{SANDBOX_STOPPED}"));
+    assert!(report.skipped.is_empty() && engine.skips().rows().is_empty(), "it ran, so nothing was skipped");
+}
+
+#[tokio::test]
+async fn the_cd_of_a_command_counts_for_the_next_one_of_claude_code() {
+    let writes_a_hook = r#"read p; echo "ASK:Bash:cd .git/hooks"; read a; echo "ASK:Bash:echo x > pre-commit"; read b; echo "FIN:$a $b""#;
+    let (mut engine, dir) = engine_in("cd", Mode::Auto, writes_a_hook);
+    std::fs::create_dir_all(dir.join(".git/hooks")).unwrap();
+    let report = ask_turn(&mut engine, &mut Asked::default()).await;
+    assert!(report.text.starts_with("ALLOW DENY:Kael skipped this call: "), "{}", report.text);
+    assert!(report.skipped[0].shown().last().unwrap().ends_with(".git/hooks"), "the list says where: {:?}", report.skipped[0].shown());
+    let _ = std::fs::remove_dir_all(&dir);
+    let (report, _, _) = alone("cd-nowhere", writes_a_hook).await;
+    assert_eq!(report.text, "ALLOW ALLOW", "there was no such folder to go to");
+}
+
+#[tokio::test]
+async fn a_model_that_only_repeats_a_refused_call_is_stopped() {
+    let repeats = r#"read p; while echo "ASK:Bash:git push --force"; do read a; done"#;
+    let (report, ui, _) = alone("repeats", repeats).await;
+    assert_eq!(report.status, TurnStatus::Failed);
+    assert!(report.message.contains("same refused call 20 times") && report.message.ends_with("git push --force"), "{}", report.message);
+    assert_eq!(report.skipped.len(), 1);
+    assert!(ui.hints.len() < 60, "{}", ui.hints.len());
+}
+
+#[tokio::test]
+async fn auto_mode_picked_at_the_card_for_a_check_settles_it() {
+    use super::quality::FakeChecks;
+    use crate::domain::verify_mode::VerifyMode;
+    use kael_orchestration::application::ports::CheckRun;
+    let repo = Repo::new("check-card", true);
+    let checks = FakeChecks::new(vec![CheckRun::Passed], Some("npm test"));
+    let engine = rig_in(repo.0.clone(), &states_for(&[Claude]), "").engine.with_backend_factory(Box::new(|_| Box::new(AskFake("read p; echo more >> a.txt; echo FIN:edited"))));
+    let mut engine = engine.with_track_changes(true).with_mode(Mode::Ask).with_verify(VerifyMode::Auto, Some(checks.clone()), Some(checks.clone()));
+    let mut ui = picks_auto(&mut engine);
+    tokio::time::timeout(Duration::from_secs(8), ask_turn(&mut engine, &mut ui)).await.expect("nothing waits");
+    assert_eq!((ui.asked, ui.taken_down), (1, 1));
+    assert_eq!(checks.ran(), ["npm test"]);
+}
+
+#[tokio::test]
+async fn a_call_that_ran_before_its_provider_failed_says_so_on_the_list() {
+    let dies = r#"read p; echo "ASK:Bash:git push --force"; read ans; if [ -e once ]; then echo "FIN:$ans"; else touch once; echo 'overloaded' >&2; exit 1; fi"#;
+    let repo = Repo::new("ran-already", true);
+    let mut r = rig_in(repo.0.clone(), &states_for(&[Claude, Codex]), OK);
+    r.engine = r.engine.with_mode(Mode::Auto).with_idle_timeout(Duration::from_secs(5)).with_backend_factory(Box::new(move |_| Box::new(AskFake(dies))));
+    let input = kael_approval::infrastructure::tool_input_wire::tool_input_from_json(&json!({"command": "git push --force"}));
+    let req = PermissionRequest { id: "1".into(), tool: "Bash".into(), summary: "git push --force".into(), input, blocked_path: None };
+    r.engine.skips().add(Skipped::of(&req, &Refusal::new(Why::CannotUndo, "force-pushes")));
+    r.engine.skips().allow(1).unwrap();
+    let report = r.turn("push it", want(TaskType::Feature)).await;
+    assert_eq!((report.attempts, report.skipped.len()), (2, 1));
+    assert!(report.skipped[0].what.starts_with("ran once already"), "{}", report.skipped[0].what);
+}
+

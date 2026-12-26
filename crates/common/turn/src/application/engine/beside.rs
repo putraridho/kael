@@ -206,6 +206,7 @@ impl Engine {
             mode: self.persons_mode(),
             skips: self.skips.clone(),
             turn_skipped: Vec::new(),
+            told_alone: self.told_alone.clone(),
             saves_mode: self.saves_mode,
             only_opened: self.only_opened,
             saved_mode: self.saved_mode,

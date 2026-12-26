@@ -110,6 +110,7 @@ impl Engine {
             mode: Mode::default(),
             skips: Default::default(),
             turn_skipped: Vec::new(),
+            told_alone: Vec::new(),
             saves_mode: false,
             only_opened: false,
             saved_mode: None,

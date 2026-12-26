@@ -58,7 +58,7 @@ impl Engine {
     ) -> TeamPlan {
         let tool_ready = self.orch_setup.as_ref().is_some_and(|s| s.bin.is_some());
         let words = self.words(prompt);
-        let mut plan = TeamPlan { wish: Wish::Unsaid, width: Width::Parts, spared: false, plans_low: false, grill: GrillPick::Off, words, alone: self.mode == Mode::Auto, outcome: Outcome::Normal };
+        let mut plan = TeamPlan { wish: Wish::Unsaid, width: Width::Parts, spared: false, plans_low: false, grill: GrillPick::Off, words, alone: self.persons_mode() == Mode::Auto, outcome: Outcome::Normal };
         if let Some(planner) = &self.calling_back {
             plan.outcome = self.returning_planner(planner, normal, tool_ready, input, base);
             return plan;

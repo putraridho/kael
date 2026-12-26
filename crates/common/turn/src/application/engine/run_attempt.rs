@@ -15,8 +15,9 @@ use kael_backend::domain::blocked_answer::{blocked_by, Evidence};
 use kael_routing::domain::warm_cache as cache;
 use kael_approval::application::extension_hooks as hooks;
 use kael_orchestration::domain::orchestration_gate as orchestrate;
-use crate::application::approve_tool::{lock_ui, EngineApprover, SharedUi};
+use crate::application::approve_tool::{lock_ui, EngineApprover, SharedUi, TRIES_OF_ONE_CALL};
 use crate::application::cancel::Cancel;
+use crate::application::kept_folder::KeptFolder;
 use crate::application::ports::Ui;
 use crate::domain::answer_segments;
 use crate::domain::turn_check::ToolStep;
@@ -149,6 +150,12 @@ impl Engine {
         }
         if self.persons_mode() == Mode::Auto {
             sent = format!("{sent}\n\n(kael: {})", auto_skip::NOTE);
+            if !self.told_alone.contains(&provider) {
+                self.told_alone.push(provider);
+            }
+        } else if let Some(at) = self.told_alone.iter().position(|told| *told == provider) {
+            self.told_alone.remove(at);
+            sent = format!("{sent}\n\n(kael: {})", auto_skip::BACK_NOTE);
         }
         let extra_dirs = self.next_folders.take().unwrap_or_else(|| self.extra_dirs());
         let req = TurnRequest {
@@ -187,6 +194,12 @@ impl Engine {
         let (mode, persons_mode) = (SharedMode::new(self.mode), SharedMode::new(self.persons_mode()));
         self.so_far.start_attempt();
         let scout = self.scout(asked, &chosen, effort, backend.capabilities().effort.is_supported(), backend.interactive());
+        let in_claude_code = match provider {
+            ProviderId::Codex | ProviderId::Gemini | ProviderId::Grok => false,
+            ProviderId::DeepSeek => backend.steerable(),
+            _ => true,
+        };
+        let shell = in_claude_code.then(|| KeptFolder::new(req.extra_dirs.clone()));
         let mut moved = false;
         let (told, host) = (self.workers_mode_file(), self.host.clone());
         let runtime = &mut self.runtime;
@@ -194,7 +207,7 @@ impl Engine {
         let result = {
             let shared_ui: SharedUi = Mutex::new(&mut *ui);
             let workers_wait = || told.as_ref().and_then(|file| host.read_text(file).ok()).is_some_and(|mode| Leave::of_mode(&mode) == Leave::Asks);
-            let approver = EngineApprover { asks_about_reads: provider == ProviderId::Codex, workers_wait: &workers_wait, ui: &shared_ui, cancel, dir: &self.dir, mode: &mode, persons_mode: &persons_mode, hooks: &self.hooks, allowed_tools: &self.allowed_tools, rules: &*self.remembered_rules, places, plans, plan: watch.as_ref(), saved_rule: Default::default(), said_no: Default::default(), skipped: Default::default(), skips_made: Default::default(), skips: &self.skips };
+            let approver = EngineApprover { asks_about_reads: provider == ProviderId::Codex, workers_wait: &workers_wait, ui: &shared_ui, cancel, dir: &self.dir, mode: &mode, persons_mode: &persons_mode, hooks: &self.hooks, allowed_tools: &self.allowed_tools, rules: &*self.remembered_rules, places, plans, plan: watch.as_ref(), saved_rule: Default::default(), said_no: Default::default(), skipped: Default::default(), skips_made: Default::default(), skips: &self.skips, shell, refused: Default::default(), gets_nowhere: Default::default(), open: Default::default() };
             let (hooks, so_far) = (&self.hooks, &self.so_far);
             let (guards, now, dir, model) = (&self.guards, &self.now, &self.dir, chosen.spec.id);
             let prepare = move |text: &str| {
@@ -292,9 +305,16 @@ impl Engine {
                     Some(Err(TurnError::new(ErrorKind::Other, "the person changed the settings; another attempt goes on from here")))
                 }
                 _ = thrash_signal.notified() => Some(Err(TurnError::new(ErrorKind::Other, "repeated failed edits or project checks; handing the partial work to a stronger model"))),
+                _ = approver.gets_nowhere.notified() => {
+                    let call = approver.tried_too_often().unwrap_or_default();
+                    Some(Err(TurnError::new(ErrorKind::ToolDenied, format!("tried the same refused call {TRIES_OF_ONE_CALL} times, so Kael stopped it there: {call}"))))
+                }
                 r = backend::run_turn_steered(&*backend, &req, idle, &mut on_event, &approver, steering) => Some(r),
             }
             .filter(|_| !cancel.is_cancelled());
+            if moved {
+                approver.take_down();
+            }
             if let Some(watch) = &watch {
                 let answer = result.as_mut().and_then(|r| r.as_mut().ok()).map(|out| &mut out.text);
                 watch.close(answer, &shared_ui, &mut pass_on);
