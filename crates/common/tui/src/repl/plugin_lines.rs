@@ -153,7 +153,7 @@ impl Plugins {
             () if !can.is_empty() => lk.decide(&format!("{} can't take it, but {} can.", names(&line.only), names(&can))),
             () => lk.decide("No AI that you have can take it."),
         };
-        Ok(Typed::ToRead { page: format!("{}\n{end}", offer_text(&plugin, &shelf.providers, width, lk)), mark: (!to.is_empty()).then_some(mark) })
+        Ok(Typed::ToRead { page: format!("{}\n{end}", offer_text(&plugin, if line.only.is_empty() { &shelf.providers } else { &line.only }, width, lk)), mark: (!to.is_empty()).then_some(mark) })
     }
 
     /// Delete the plugin of `line`, by its name or by what an AI calls it, or say first what goes.

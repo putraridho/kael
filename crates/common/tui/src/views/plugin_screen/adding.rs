@@ -329,7 +329,8 @@ impl Offering {
         head.extend(self.ticks.rows(width, lk));
         head.extend(self.not_there.iter().flat_map(|why| wrapped(&format!("{why}."), width.saturating_sub(2), |l| format!("  {}", lk.decide(l)))));
         if self.ticks.ticked().contains(&Provider::Claude) && shelf.providers.contains(&Provider::Grok) {
-            head.extend(wrapped("grok uses Claude's, unless its settings say otherwise", width.saturating_sub(2), |l| format!("  {}", lk.faint(l))));
+            let is_refused = self.plugin.as_ref().is_some_and(|plugin| plugin.takers().all(|provider| provider != Provider::Grok));
+            head.extend(wrapped(if is_refused { ITS_CLAUDES_ALL_THE_SAME } else { "grok uses Claude's, unless its settings say otherwise" }, width.saturating_sub(2), |l| format!("  {}", lk.faint(l))));
         }
         head.push(String::new());
         let yes = self.ticks.yes("add it", "to", width);
@@ -363,9 +364,13 @@ fn here<'a>(plugin: &'a ToAdd, providers: &'a [Provider]) -> impl Iterator<Item 
     plugin.of.iter().filter(move |(provider, _)| !is_any || providers.contains(provider)).map(|(provider, of)| (*provider, of))
 }
 
+const ITS_CLAUDES_ALL_THE_SAME: &str = "Grok uses Claude's all the same, unless its settings say otherwise";
+
 /// Why some of `providers` can't take the plugin.
 pub(super) fn refused(plugin: &ToAdd, providers: &[Provider], width: usize, lk: &Look) -> Vec<String> {
-    here(plugin, providers).filter_map(|(provider, of)| Some(wrapped(&visible(&format!("{}: {}", provider.name(), of.as_ref().err()?)), width, |l| lk.decide(l)))).flatten().collect()
+    let all_the_same = providers.contains(&Provider::Grok) && providers.contains(&Provider::Claude) && plugin.takers().any(|provider| provider == Provider::Claude) && plugin.takers().all(|provider| provider != Provider::Grok);
+    let all_the_same = all_the_same.then(|| wrapped(ITS_CLAUDES_ALL_THE_SAME, width, |l| lk.faint(l)));
+    here(plugin, providers).filter_map(|(provider, of)| Some(wrapped(&visible(&format!("{}: {}", provider.name(), of.as_ref().err()?)), width, |l| lk.decide(l)))).chain(all_the_same).flatten().collect()
 }
 
 /// All that there is to read of a plugin before it is added, for those of `providers` that it can
@@ -397,7 +402,11 @@ pub(super) fn page(plugin: &ToAdd, providers: &[Provider], width: usize, lk: &Lo
     let allows = parts().any(|parts| parts.programs.iter().any(Program::is_leave)).then_some("have the AI use the tools above without asking you");
     let does: Vec<&str> = runs.into_iter().chain(connects).chain(allows).collect();
     let only_antigravity = !Provider::ALL.into_iter().any(|provider| provider != Provider::Antigravity && has(provider));
-    let when = if only_antigravity { "." } else { " as it is now: when it changes, the plugin stays off until you have seen it." };
+    let when = match has(Provider::Antigravity) {
+        true if only_antigravity => ".",
+        true => " as it is now: when it changes, the plugin stays off until you have seen it, but not in Antigravity.",
+        false => " as it is now: when it changes, the plugin stays off until you have seen it.",
+    };
     let says = if does.is_empty() && parts().any(is_unknown) {
         "It starts nothing by itself that Kael knows of, but it says something that Kael doesn't know. Your yes covers that as it is now.".to_string()
     } else if does.is_empty() { "It starts nothing by itself. Its texts tell the AI what to do, under your rules for commands.".to_string() } else { format!("Once added, it can {} by itself. Your yes covers that{when}", in_words(&does)) };

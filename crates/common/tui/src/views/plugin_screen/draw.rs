@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use kael_approval::domain::visible_text::visible;
 use kael_backend::infrastructure::mcp_list::{Place, Provider};
 use kael_backend::infrastructure::mcp_new_server::{entry_without_keys, text_without_keys, without_keys};
+use kael_backend::infrastructure::plugin_add::FROM_MARKETPLACES;
 use kael_backend::infrastructure::plugin_list::{Files, For, Held, Listed, Parts as Holds, State, Waits, Why};
 
 use serde_json::Value;
@@ -388,6 +389,11 @@ fn card(shelf: &Shelf, plugin: &Listed, width: usize, lk: &Look) -> Vec<String> 
             rows.extend(stand(provider, plugin.by(provider), width, lk));
         }
         rows.extend(notes(shelf, NOTES, width, lk));
+        let is_own = |provider: &Provider| plugin.by(*provider).is_some_and(|held| !held.through_claude);
+        let missing: Vec<&str> = FROM_MARKETPLACES.iter().filter(|provider| shelf.providers.contains(provider) && plugin.by(**provider).is_none()).map(|provider| provider.name()).collect();
+        if plugin.place == Place::Everywhere && !missing.is_empty() && !FROM_MARKETPLACES.iter().any(is_own) && Provider::ALL.iter().any(is_own) {
+            rows.extend(wrapped(&format!("To add it to {} too, look for it under + Add a plugin", missing.join(" and ")), width, |l| lk.faint(l)));
+        }
     }
     let copies = copies(plugin);
     for (names, holds, in_full) in &copies {

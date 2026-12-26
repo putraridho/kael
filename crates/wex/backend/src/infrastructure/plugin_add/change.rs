@@ -9,6 +9,7 @@ use kael_shared::infrastructure::settings_file;
 use kael_shared::infrastructure::system_host::SystemHost;
 use serde_json::Value;
 
+use super::look::goes_before;
 use super::{is_a_name, kaels, own_command, Origin, Repo, Stop, ToAdd, FROM_MARKETPLACES, PATIENCE, STOPPED};
 use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::plugin_hold::trust_in_codex;
@@ -77,6 +78,9 @@ fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &Stop) -> Re
     if before.own(&id).is_some() {
         return Err(MEANWHILE.into());
     }
+    if let Some(why) = Some(provider).filter(|provider| *provider == Provider::Grok).and_then(|_| goes_before(&read_in(&from.with_the_yeses_of_now(), PATIENCE).plugins, &id)) {
+        return Err(why);
+    }
     if FROM_MARKETPLACES.contains(&provider) {
         let origin = if plugin.is_bare { Origin::Folder(kaels::folder(user)) } else { plugin.offer.origin.clone() };
         own_command::know(from, provider, &plugin.offer.marketplace, &origin, stop)?;
@@ -91,6 +95,9 @@ fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &Stop) -> Re
             return Err(format!("Kael can't tell whether it was added, and keeps it off: {why}"));
         }
         forget(user, provider, &id)?;
+        if let Some(claudes) = claudes_goes_first(from, provider, &id).filter(|_| done.is_ok()) {
+            return out(Some(&id), Differs::Hidden(claudes));
+        }
         let is_groks = |held: &&Held| provider == Provider::Grok && !before.all.iter().any(|had| had.folder() == held.folder());
         let (instead, others): (Vec<&Held>, Vec<&Held>) = now.all.iter().filter(is_groks).partition(|held| held.given.is_none() && !before.all.iter().any(|had| had.id == held.id) && came_from(held, plugin));
         if !instead.is_empty() {
@@ -169,7 +176,13 @@ fn add_to_antigravity(from: &Sources, plugin: &ToAdd, stop: &Stop) -> Result<(),
     }
     let Some(held) = now.own(&id) else {
         let is_there = folder.join(&id).symlink_metadata().is_ok();
-        let why = done.err().unwrap_or_else(|| if is_there { format!("Kael doesn't know what it made of the plugin. Look at {}", folder.join(&id).display()) } else { NOT_THERE.into() });
+        let at = folder.join(&id).display().to_string();
+        let why = match done {
+            Err(why) if is_there => format!("{why}. A part of it is still at {at}: delete that before you try again"),
+            Err(why) => why,
+            Ok(()) if is_there => format!("Kael doesn't know what it made of the plugin. Look at {at}"),
+            Ok(()) => NOT_THERE.into(),
+        };
         return Err(why + &also);
     };
     let files = held.files.clone().unwrap_or_default();
@@ -260,6 +273,14 @@ enum Differs {
     Others(Vec<String>),
     /// These came, and the one that the person read didn't.
     Instead(Vec<String>),
+    /// Grok takes this one of Claude Code's before it.
+    Hidden(String),
+}
+
+/// The plugin of Claude Code's that Grok takes before one of its own called `id`.
+fn claudes_goes_first(from: &Sources, provider: Provider, id: &str) -> Option<String> {
+    let read = if provider == Provider::Grok { read_in(&from.with_the_yeses_of_now(), PATIENCE) } else { return None };
+    read.plugins.iter().filter_map(|listed| listed.by(Provider::Grok)).find(|held| held.through_claude && held.id.split('@').next() == Some(id)).map(|held| held.id.clone())
 }
 
 /// Whether the installed files run something else than the person read, or have another skill, command
@@ -277,19 +298,22 @@ fn take_out_again(from: &Sources, user: &Path, provider: Provider, id: Option<&s
         Differs::Instead(all) => all.len() == 1,
         _ => true,
     };
+    let is_hidden = matches!(differs, Differs::Hidden(_));
     let (why, all, then) = match differs {
         Differs::Files => ("it got other files than the ones you read".to_string(), Vec::new(), ". Open it again to read the new ones"),
         Differs::Unread(what) => (format!("Kael can't read all that it got ({})", what.join(", ")), Vec::new(), ""),
         Differs::Others(others) => (format!("it got other plugins along with it, which you haven't read ({})", others.join(", ")), others, ". Add those first"),
         Differs::Instead(all) => (format!("it got something else than you read ({})", all.join(", ")), all, ". Open it again to read what is there now"),
+        Differs::Hidden(ref claudes) => (format!("Grok takes {claudes} of Claude Code's before it"), Vec::new(), ""),
     };
     let (mut left, mut are_off, mut named) = (Vec::new(), true, None);
     for id in id.map(str::to_string).into_iter().chain(all) {
         are_off &= expect(user, provider, &id).is_ok();
         let done = if were_named.contains(&id) { own_command::uninstall(&from.dir, provider, &id, true, &Stop::default()) } else { uninstall(from, provider, &id, true, &Stop::default()) };
+        let failed = is_hidden && done.is_err();
         named = done.err().filter(|why| why.starts_with(STILL_NAMED)).or(named);
         let now = Has::now(from, provider);
-        if now.own(&id).is_some() || now.unread.is_some() {
+        if now.own(&id).is_some() || now.unread.is_some() || failed {
             left.push(id);
         } else {
             let _ = forget(user, provider, &id);
@@ -471,6 +495,9 @@ pub fn delete(from: &Sources, listed: &Listed, providers: &[Provider], stop: &St
         let now = Has::now(from, held.provider);
         if let Some(why) = now.unread {
             return Err(format!("Kael can't tell whether it is gone: {why}"));
+        }
+        if let Some(other) = now.own(&held.id).and_then(Held::folder).filter(|other| held.provider == Provider::Grok && Some(*other) != held.folder() && held.folder().is_some_and(|gone| !gone.exists())) {
+            return Err(format!("it deleted that one, but has another one called {} from {}. To delete it too, do this again", held.id, other.display()));
         }
         if now.own(&held.id).is_some() {
             return Err(done.err().unwrap_or_else(|| "it says that it deleted the plugin, but it is still there".into()));
