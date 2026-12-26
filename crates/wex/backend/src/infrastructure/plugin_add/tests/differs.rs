@@ -984,7 +984,7 @@ fn is_renamed_and_said_no_more() {
     (file["gone"], file["on"]) = (json!([]), json!({ "shop": ["demo@shop", "own@shop", "bare@shop"] }));
     write(&home.at("kael/plugins-seen.json"), &file.to_string());
     assert_eq!((holds("late@shop"), holds("own@shop")), (Some(false), None), "it came since demo was last there");
-    assert!(matches!(state("late"), State::NeedsYes(why) if why.contains("demo, which you said yes to, isn't on any more")));
+    assert!(matches!(state("late"), State::NeedsYes(why) if why.contains("demo, which you said yes to, wasn't on any more when this one came")));
     let waits = home.held("late", Provider::Claude).waits.unwrap();
     keep(&home.at("kael"), &waits.yes.unwrap()).unwrap();
     assert_eq!((state("late"), state("own")), (State::On, State::On));
@@ -1008,6 +1008,10 @@ fn has_left_and_is_listed() {
     home.claude("plugin uninstall demo@shop");
     home.claude("plugin install bare@shop --scope user");
     assert_eq!(holds("bare@shop"), Some(false), "demo is listed again, and gone here");
+    home.claude("plugin install demo@shop --scope user");
+    assert_eq!((holds("demo@shop"), holds("bare@shop")), (None, Some(false)), "also once demo is back");
+    assert_eq!(home.held("bare", Provider::Claude).state, State::NeedsYes("demo, which you said yes to, wasn't on any more when this one came, so this one can be there in its place. It stays off until you say yes to it".into()));
+    home.claude("plugin uninstall demo@shop");
     let yes = home.held("bare", Provider::Claude).waits.unwrap().yes.unwrap();
     keep(&home.at("kael"), &yes).unwrap();
     assert_eq!(holds("bare@shop"), None);
