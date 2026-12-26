@@ -193,7 +193,7 @@ impl Plugins {
         let has = |provider: &Provider| plugin.held.iter().any(|held| held.provider == *provider && !held.through_claude);
         let waits: Vec<Provider> = plugin.held.iter().filter(|held| (line.only.is_empty() || line.only.contains(&held.provider)) && held.is_held_back()).map(|held| held.provider).collect();
         if !waits.is_empty() && !newest.of.iter().any(is_among) {
-            return Err(format!("{name} is the newest version already in {}, but Kael keeps it off there until you say yes to it: /plugins {name}", names(&waits), name = visible(&plugin.name)));
+            return Err(format!("{name} is the newest version already in {}, but Kael keeps it off there until you say yes to it: /plugins {}", names(&waits), visible(&crate::command::as_typed(&plugin.name)), name = visible(&plugin.name)));
         }
         if !line.only.is_empty() && line.only.iter().all(has) && !newest.of.iter().any(is_among) {
             return Ok(Typed::Done(format!("{} is the newest version already in {}.", visible(&plugin.name), names(&line.only))));
@@ -241,7 +241,7 @@ impl Plugins {
         let said = match () {
             () if can.is_empty() => return Err(left),
             () if wanted.is_empty() => {
-                let waits = if on && can.iter().any(|held| held.is_held_back()) { format!(" Kael keeps it off until you say yes to it: /plugins {name}") } else { String::new() };
+                let waits = if on && can.iter().any(|held| held.is_held_back()) { format!(" Kael keeps it off until you say yes to it: /plugins {}", visible(&crate::command::as_typed(&plugin.name))) } else { String::new() };
                 format!("{name} is {} already in {}.{waits}", if on { "on" } else { "off" }, names(&can.iter().map(|held| held.provider).collect::<Vec<_>>()))
             }
             () => {

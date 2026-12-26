@@ -217,11 +217,7 @@ pub(crate) fn unquoted(name: &str) -> &str {
     ['"', '\''].iter().find_map(|q| name.strip_prefix(*q)?.strip_suffix(*q)).unwrap_or(name)
 }
 
-/// `name` as it is typed after a command: in quotes when it has a space.
-pub fn as_typed(name: &str) -> String {
-    let quote = if name.contains('"') { '\'' } else { '"' };
-    if name.contains(char::is_whitespace) { format!("{quote}{name}{quote}") } else { name.to_string() }
-}
+pub use kael_shared::domain::wording::as_typed;
 
 /// The server after `login` or `remove` in `rest`, in quotes when its name has a space, and the
 /// word after it.

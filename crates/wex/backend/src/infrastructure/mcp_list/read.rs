@@ -12,6 +12,7 @@ use crate::infrastructure::mcp_project_servers::{self, Approval, Owner, ProjectF
 use crate::infrastructure::mcp_server::McpHealth;
 use crate::infrastructure::plugin_hold;
 use crate::infrastructure::plugin_list::{self, State};
+use kael_shared::domain::wording::as_typed;
 
 const BY_THE_PROJECTS: &str = "this project has one of the same name, which runs in its place";
 const BY_YOURS: &str = "you have one of the same name, which runs in its place";
@@ -119,8 +120,7 @@ pub(super) fn untold(listed: &plugin_list::Read) -> Vec<String> {
     let hides_some = |plugin: &&plugin_list::Listed| plugin.held.iter().filter(is_on).filter_map(|held| held.files.as_ref()).any(|files| files.parts.hides_servers);
     let names: BTreeSet<&str> = listed.plugins.iter().filter(hides_some).map(|plugin| plugin.name.as_str()).collect();
     let of_the_list = listed.unread.iter().map(|why| format!("{why}, so servers of plugins can be missing here"));
-    let typed = |name: &str| if name.contains(char::is_whitespace) { format!("\"{name}\"") } else { name.to_string() };
-    of_the_list.chain(names.into_iter().map(|name| format!("Kael can't read all of the plugin {name}, so servers of it can be missing here: /plugins {}", typed(name)))).collect()
+    of_the_list.chain(names.into_iter().map(|name| format!("Kael can't read all of the plugin {name}, so servers of it can be missing here: /plugins {}", as_typed(name)))).collect()
 }
 
 fn of_one(plugin: &plugin_list::Listed) -> Vec<OfPlugin> {

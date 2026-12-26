@@ -202,7 +202,7 @@ fn goes_on_here(held: &Held) -> Option<String> {
 
 /// Why the plugin `name` doesn't work, as these AIs have it now.
 fn trouble(name: &str, held: &[&Held]) -> Vec<String> {
-    let waits = held.iter().any(|held| held.is_held_back()).then(|| format!("Kael keeps it off until you say yes to it: /plugins {}.", visible(name)));
+    let waits = held.iter().any(|held| held.is_held_back()).then(|| format!("Kael keeps it off until you say yes to it: /plugins {}.", visible(&crate::command::as_typed(name))));
     let fails = held.iter().filter_map(|held| match &held.state {
         _ if held.gives_way_here() => goes_on_here(held),
         State::Unused(why) | State::Broken(why) => Some(format!("It doesn't work in {} yet: {}.", held.provider.name(), visible(why))),
