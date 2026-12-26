@@ -53,6 +53,25 @@ impl Unpacked {
         }
     }
 
+    /// The plugin in `folder`, made for Claude Code, as Antigravity turns it into one of its own: with
+    /// what it starts, but without what only its marketplace says.
+    /// <https://antigravity.google/docs/migration/claude-code/>
+    pub(in crate::infrastructure) fn made_into_antigravitys(folder: &Path) -> Self {
+        let mut claudes = Self::read(folder, &Value::Null, Provider::Claude);
+        claudes.files.parts.unread.extend(parts::agents_that_bring_more(folder, &Manifest::of(folder, Provider::Claude), Provider::Claude));
+        let mut without = without(Provider::Antigravity, &claudes.files, &Manifest::default(), Instant::now() + PATIENCE);
+        let is_theme = |other: &parts::Other| other.kind == parts::THEMES;
+        without.extend(claudes.files.parts.others.iter().filter(|other| is_theme(other)).map(|other| other.kind.to_string()));
+        claudes.files.parts.others.retain(|other| !is_theme(other));
+        Self { without, needs: Vec::new(), ..claudes }
+    }
+
+    /// What the manifest of the plugin in `folder` says of its name and its version.
+    pub(in crate::infrastructure) fn name_and_version(folder: &Path, provider: Provider) -> (String, String) {
+        let manifest = Manifest::of(folder, provider);
+        (manifest.name_in(folder), manifest.version)
+    }
+
     /// The plugins that the one in `folder` says that it needs in Claude Code.
     pub(in crate::infrastructure) fn needs_of(folder: &Path) -> Vec<String> {
         Manifest::of(folder, Provider::Claude).needs().into_iter().map(|(id, _)| id).collect()

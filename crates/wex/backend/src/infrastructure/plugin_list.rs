@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use super::mcp_list::{Place, Provider};
 
 mod asked;
+mod at_work;
 mod copies;
 mod left_out;
 pub(in crate::infrastructure) mod market;
@@ -22,16 +23,18 @@ mod yes;
 
 pub use parts::{Hook, Other, Parts, Program, Server, TextFile};
 pub(in crate::infrastructure) use asked::{is_claudes_own, in_skills, is_fetched, is_one_place, surely_in_skills, switches, OF_GROKS_ORGANIZATION};
+pub(in crate::infrastructure) use at_work::{AtWork, Change, Kind, Standing};
 pub use asked::Sources;
 pub(in crate::infrastructure) use copies::{has_packages, is_alike, is_copy, is_copy_in_use};
 pub use read::{read, Read};
-pub(in crate::infrastructure) use read::read_in;
+pub(in crate::infrastructure) use read::LATE;
+pub(in crate::infrastructure) use read::{is_a_name_in_grok, read_in};
 pub use texts::library;
 pub use unpacked::Unpacked;
 pub(in crate::infrastructure) use whole::{is_pythons, mark_of, sizes_of, take_out};
 pub use whole::Whole;
 pub use yes::{keep, take_back, For, Yes, Yeses};
-pub(in crate::infrastructure) use yes::{expect, forget, keep_only, settle};
+pub(in crate::infrastructure) use yes::{expect, expect_unless_known, forget, keep_only, settle};
 
 /// How a plugin stands with a provider.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,6 +118,11 @@ pub struct Files {
 }
 
 impl Held {
+    /// Where it lies.
+    pub(in crate::infrastructure) fn folder(&self) -> Option<&std::path::Path> {
+        self.files.as_ref().map(|files| files.folder.as_path())
+    }
+
     fn needs_you(&self) -> bool {
         matches!(self.state, State::NeedsYes(_)) || self.waits.is_some() && !matches!(self.state, State::Off | State::Broken(_))
     }

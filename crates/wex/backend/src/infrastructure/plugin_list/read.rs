@@ -19,6 +19,7 @@ use crate::infrastructure::mcp_project_servers::settings;
 
 mod claude;
 mod grok;
+pub(in crate::infrastructure) use grok::is_a_name as is_a_name_in_grok;
 
 const GONE: &str = "its files are missing: install it again";
 const NOT_HERE: &str = "this project turns it on, but you haven't installed it";
@@ -42,6 +43,8 @@ pub struct Read {
     /// What is not in the list, each in a sentence.
     pub left_out: Vec<String>,
 }
+
+pub(in crate::infrastructure) const LATE: &str = "reading all plugins takes too long";
 
 /// Of a plugin that the project turns on: why it doesn't wait for the person, if it doesn't.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -327,7 +330,6 @@ impl Reading<'_> {
 
     /// Whether there is time to read more; the first time there is none is noted.
     fn has_time(&mut self) -> bool {
-        const LATE: &str = "reading all plugins takes too long";
         let has = Instant::now() < self.end;
         if !has && !self.read.unread.iter().any(|why| why == LATE) {
             self.read.unread.push(LATE.into());
@@ -452,14 +454,15 @@ impl Reading<'_> {
     }
 
     /// Antigravity's docs name the folders and the `disabled` of a manifest, but not where the
-    /// person's own on and off is kept.
+    /// person's own on and off is kept. A plugin is called what its manifest says, and its folder can
+    /// have another name.
     fn antigravitys(&mut self) {
         let theirs = self.from.home.as_ref().map(|home| (home.join(".gemini/config/plugins"), Place::Everywhere));
         let projects = (self.from.dir.join(".agents/plugins"), Place::Project);
         for (at, place) in theirs.into_iter().chain([projects]) {
             for folder in self.folders(&at).unwrap_or_default().into_iter().filter(|folder| ["plugin.json", ".antigravity-plugin/plugin.json"].iter().any(|file| folder.join(file).is_file())) {
                 let Some(manifest) = self.manifest(&folder, Provider::Antigravity) else { break };
-                let (id, starts_off, from, end) = (file_name(&folder), manifest.starts_off, self.from, self.end_of_all);
+                let (id, starts_off, from, end) = (manifest.name_in(&folder), manifest.starts_off, self.from, self.end_of_all);
                 self.add(Found::at(Provider::Antigravity, place, id.clone(), folder, manifest), false, |files| match place {
                     _ if starts_off => State::Off.into(),
                     Place::Project => {

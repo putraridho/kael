@@ -147,6 +147,108 @@ fn groks_own_copy_goes_before_claudes_and_there_is_one_row() {
     assert_eq!(state(&demo, Provider::Claude), Some(&State::Off));
 }
 
+impl World {
+    /// Claude Code has demo in its marketplace's folder and `on` or off, and Grok installed one itself.
+    fn with_two_for_grok(&self, on: bool) -> [PathBuf; 2] {
+        self.in_claude(on);
+        let folders = [self.at("markets/market/plugins/demo"), self.at(".grok/installed-plugins/demo-1")];
+        folders.iter().for_each(|folder| demo(folder));
+        self.write("markets/market/plugins/demo/.mcp.json", r#"{"mcpServers":{"srv":{"command":"newer"}}}"#);
+        self.write(".grok/installed-plugins/registry.json", &serde_json::json!({"repos": {"demo-1": {"path": folders[1], "plugins": {"demo": {"version": "1.2.0"}}}}}).to_string());
+        self.write(".grok/config.toml", "[plugins]\nenabled = [\"demo\"]\n");
+        folders
+    }
+
+    fn groks(&self) -> Vec<(PathBuf, State)> {
+        let own = |held: &Held| (held.files.as_ref().unwrap().folder.clone(), held.state.clone());
+        read(&self.sources()).plugins.iter().filter_map(|listed| listed.by(Provider::Grok)).map(own).collect()
+    }
+}
+
+/// FOUND with grok 1.0.116 (2026-12-26, `grok inspect --json`): with one of its own in
+/// `installed-plugins` and Claude Code's of a marketplace folder, it loads the latter, on or off in Claude.
+#[test]
+fn claudes_copy_in_a_marketplace_goes_before_the_one_that_grok_installed() {
+    for on in [true, false] {
+        let world = World::new();
+        let [markets, own] = world.with_two_for_grok(on);
+        let first = |world: &World| assert_eq!(world.groks(), [(markets.clone(), State::On)], "on in Claude: {on}");
+        first(&world);
+        world.write(".grok/config.toml", "[plugins]\nenabled = [\"demo\"]\n\n[claude_compat]\nimported = true\n");
+        first(&world);
+        world.write(".grok/config.toml", "[claude_compat]\nimported = true\n");
+        assert_eq!(world.groks(), [(markets.clone(), State::Off)], "it goes by none of what Claude Code has on, and still loads that one");
+        world.write(".grok/config.toml", "[plugins]\nenabled = [\"demo\"]\n");
+
+        std::fs::rename(world.at(".claude/settings.json"), world.at(".claude/settings.local.json")).unwrap();
+        first(&world);
+        std::fs::remove_file(world.at(".claude/plugins/installed_plugins.json")).unwrap();
+        first(&world);
+        std::fs::remove_file(world.at(".claude/settings.local.json")).unwrap();
+        assert_eq!(world.groks(), [(own.clone(), State::On)], "Claude Code's settings don't name it");
+        world.with_two_for_grok(on);
+        world.write("markets/market/plugins/demo/.claude-plugin/plugin.json", r#"{"name":"demo","version":"1","version":"2"}"#);
+        assert_eq!(world.groks(), [(own, State::On)], "a manifest that Grok doesn't take leaves the name to the next");
+        world.write("markets/market/plugins/demo/.claude-plugin/plugin.json", r#"{"name":"demo"}"#);
+        demo(&world.at(".grok/plugins/demo"));
+        assert_eq!(world.groks(), [(world.at(".grok/plugins/demo"), State::On)]);
+    }
+}
+
+#[test]
+fn a_yes_to_the_one_that_grok_installed_is_none_to_another_one_of_claudes() {
+    let world = World::new();
+    let [markets, own] = world.with_two_for_grok(false);
+    std::fs::remove_file(world.at(".claude/settings.json")).unwrap();
+    let sources = world.sources();
+    let one = || read(&world.sources()).plugins.into_iter().find(|listed| listed.by(Provider::Grok).is_some()).unwrap();
+    let kael = sources.kael.as_deref().unwrap();
+    expect(kael, Provider::Grok, "demo").unwrap();
+    keep(kael, &one().by(Provider::Grok).unwrap().waits.clone().unwrap().yes.unwrap()).unwrap();
+    assert!(one().by(Provider::Grok).unwrap().given.is_some());
+    world.write(".claude/settings.json", r#"{"enabledPlugins":{"demo@market":true}}"#);
+    let grok = one().by(Provider::Grok).unwrap().clone();
+    assert!(grok.files.as_ref().unwrap().folder == markets && grok.waits.is_some() && grok.state != State::On, "{grok:?}");
+    std::fs::copy(own.join(".mcp.json"), markets.join(".mcp.json")).unwrap();
+    assert_eq!(world.groks(), [(markets, State::On)], "it is what the yes was to");
+}
+
+/// FOUND with grok 1.0.116: of two in marketplaces of Claude Code's it takes one, now this one and now
+/// that, also one that isn't installed and that the settings only name as off.
+#[test]
+fn one_that_the_settings_only_name_as_off_is_one_of_two_where_grok_has_the_name_on() {
+    let world = World::new();
+    world.in_claude(true);
+    let kael = world.at(".config/kael");
+    let claudes = read(&world.sources()).plugins.remove(0).by(Provider::Claude).unwrap().clone();
+    let mut files = claudes.files.unwrap();
+    files.look_at_all(std::time::Instant::now() + std::time::Duration::from_secs(9));
+    keep(&kael, &world.sources().yeses.to(For::Everywhere, Provider::Claude, "demo@market", Some(&files), false).unwrap()).unwrap();
+    let other = world.at("markets/other/plugins/demo");
+    demo(&other);
+    world.market("other", "directory", &serde_json::json!([{"name": "demo", "source": "./plugins/demo"}]));
+    world.write(".grok/config.toml", "[plugins]\nenabled = [\"demo\"]\n");
+    let says = |other: serde_json::Value, local: serde_json::Value| {
+        world.write(".claude/settings.json", &serde_json::json!({"enabledPlugins": {"demo@market": true, "demo@other": other}}).to_string());
+        world.write(".claude/settings.local.json", &serde_json::json!({"enabledPlugins": {"demo@other": local}}).to_string());
+        world.groks().into_iter().find(|(at, _)| *at == other_folder(&world)).map(|(_, state)| state)
+    };
+    use serde_json::json;
+    for (on, local) in [(json!(false), json!(null)), (json!(null), json!(false))] {
+        let state = says(on, local);
+        assert!(matches!(&state, Some(State::NeedsYes(why)) if why.contains("demo@other")), "{state:?}");
+    }
+    assert_eq!(says(json!(true), json!(null)), Some(State::Installed), "they turned that one on themselves");
+    assert_eq!(says(json!(null), json!(null)), None);
+    std::fs::remove_dir_all(&other).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    assert_eq!(says(json!(false), json!(null)), None, "an empty folder is no plugin");
+}
+
+fn other_folder(world: &World) -> PathBuf {
+    world.at("markets/other/plugins/demo")
+}
+
 #[test]
 fn codex_leaves_parts_out_and_its_hooks_wait_for_a_yes() {
     let world = World::new();
@@ -310,9 +412,35 @@ fn antigravitys_plugins_are_there_but_their_switch_is_unknown() {
     world.write(".gemini/config/plugins/maps/commands/find.md", "Find it");
     let texts = || texts::texts(&read(&world.sources()).plugins, &world.sources()).entries.iter().map(|entry| entry.name.clone()).collect::<Vec<_>>();
     assert_eq!(texts(), ["maps:find"], "it counts as on");
+    world.write(".gemini/config/plugins/maps/plugin.json", r#"{"name":"maps","defaultEnabled":false}"#);
+    assert_eq!(state(&world.one(), Provider::Antigravity), Some(&State::Installed), "only Claude Code knows that word");
     world.write(".gemini/config/plugins/maps/plugin.json", r#"{"name":"maps","disabled":true}"#);
     assert_eq!(texts(), Vec::<String>::new());
     assert_eq!(state(&world.one(), Provider::Antigravity), Some(&State::Off));
+}
+
+#[test]
+fn all_that_antigravity_starts_is_on_the_page() {
+    let world = World::new();
+    let write = |file: &str, text: &str| world.write(&format!(".gemini/config/plugins/maps/{file}"), text);
+    write("plugin.json", r#"{"name":"maps"}"#);
+    write("mcp.json", r#"{"mcpServers":{"other":{"command":"o"}}}"#);
+    write("sidecars/watch/sidecar.json", r#"{"command":["watch"]}"#);
+    write("sidecars/README.md", "about them");
+    write("hooks.json", r#"{"$schema":"x","one":{"enabled":true,"PreToolUse":[{"matcher":"run_command","hooks":[{"command":"see"}]}]},"two":{"Stop":[{"type":"command","command":"bye"}]}}"#);
+    let its = || parts(&world.one(), Provider::Antigravity).clone();
+    let hooks = |parts: &Parts| parts.hooks.iter().map(|hook| format!("{} {} {}", hook.event, hook.matcher, hook.entry["command"].as_str().unwrap())).collect::<Vec<_>>();
+    assert_eq!((hooks(&its()), its().unread), (vec!["PreToolUse run_command see".to_string(), "Stop  bye".into()], vec![]));
+    assert_eq!(its().programs.iter().map(|program| (program.kind, program.name.as_str())).collect::<Vec<_>>(), [("sidecars", "watch")]);
+    assert!(its().servers.is_empty(), "a plugin of Antigravity's own has them in mcp_config.json");
+    write("plugin.json", r#"{"name":"maps","$schema":"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"}"#);
+    assert_eq!(runs(&its().servers), [("other", "o")]);
+    write("com.google.antigravity/mcp_config.json", r#"{"mcpServers":{"other":{"command":"p"}}}"#);
+    write("sidecars/odd/sidecar.json", "{");
+    write("hooks.json", r#"{"one":{"Stop":"bye"}}"#);
+    assert_eq!(its().unread, ["sidecars/odd/sidecar.json", "what com.google.antigravity/mcp_config.json changes in its servers", "hooks.json"]);
+    write("hooks.json", r#"{"hooks":{"Stop":[{"command":"bye"}]}}"#);
+    assert_eq!(hooks(&its()), ["Stop  bye"], "as agent-plugins.org has it");
 }
 
 #[test]

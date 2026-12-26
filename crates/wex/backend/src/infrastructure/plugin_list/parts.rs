@@ -10,6 +10,8 @@ use kael_approval::application::extension_library::valid_name;
 use kael_approval::domain::extension_frontmatter::in_header;
 use kael_approval::domain::plugin_text::shell_lines;
 use kael_shared::domain::sha256;
+use serde::de::{IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 use serde_json::{json, Value};
 
 use crate::infrastructure::mcp_list::Provider;
@@ -24,7 +26,7 @@ fn manifests(provider: Provider) -> &'static [&'static str] {
         Provider::Claude => &[CLAUDES],
         Provider::Codex => &[".codex-plugin/plugin.json", CLAUDES],
         Provider::Antigravity => &[".antigravity-plugin/plugin.json", "plugin.json"],
-        Provider::Grok => &["plugin.json", ".grok-plugin/plugin.json", CLAUDES],
+        Provider::Grok => &["plugin.json", ".grok-plugin/plugin.json", CLAUDES, ".cursor-plugin/plugin.json"],
     }
 }
 
@@ -38,6 +40,9 @@ const MORE: &str = "more than the first files of a kind";
 
 const LANGUAGE_SERVERS: &str = "language servers";
 const MONITORS: &str = "monitors";
+/// Programs that the Antigravity App starts and keeps running.
+const SIDECARS: &str = "sidecars";
+pub(super) const THEMES: &str = "themes";
 /// JavaScript that Claude Code runs in its own process.
 const MODULES: &str = "code in Claude";
 /// Commands that the AI can call by their name while the plugin is on.
@@ -161,14 +166,15 @@ pub struct Other {
 }
 
 /// The file or folder of a kind, and the word for it in a manifest.
-const OTHERS: [(&str, &str, Other); 8] = [
+const OTHERS: [(&str, &str, Other); 9] = [
     (".lsp.json", "lspServers", Other { kind: LANGUAGE_SERVERS, by: &[Provider::Claude, Provider::Grok] }),
     ("monitors", "monitors", Other { kind: MONITORS, by: &[Provider::Claude] }),
-    ("themes", "themes", Other { kind: "themes", by: &[Provider::Claude] }),
+    ("themes", "themes", Other { kind: THEMES, by: &[Provider::Claude, Provider::Antigravity] }),
     ("output-styles", "outputStyles", Other { kind: "output styles", by: &[Provider::Claude] }),
     (WORKFLOWS, WORKFLOWS, Other { kind: WORKFLOWS, by: &[Provider::Claude] }),
-    ("bin", "bin", Other { kind: SHELL, by: &[Provider::Claude, Provider::Antigravity] }),
+    ("bin", "bin", Other { kind: SHELL, by: &[Provider::Claude] }),
     (".app.json", "apps", Other { kind: "ChatGPT apps", by: &[Provider::Codex] }),
+    (SIDECARS, SIDECARS, Other { kind: SIDECARS, by: &[Provider::Antigravity] }),
     ("rules", "rules", Other { kind: "rules", by: &[Provider::Antigravity] }),
 ];
 
@@ -197,13 +203,17 @@ pub(super) struct Manifest {
     /// of the plugin.
     /// FOUND with claude 2.1.358 (2026-12-25).
     own_keys: Vec<String>,
+    /// It has a key twice that Grok knows.
+    has_twice: bool,
 }
 
 impl Manifest {
     pub fn of(folder: &Path, provider: Provider) -> Self {
         let there = manifests(provider).iter().find(|file| folder.join(file).symlink_metadata().is_ok());
+        let mut has_twice = false;
         let read = there.map(|file| {
             let text = within(folder, file).and_then(|at| settings_text(&at, false).ok()?).ok_or((file, true))?;
+            has_twice = provider == Provider::Grok && serde_json::from_str::<Twice>(&text).is_ok_and(|twice| twice.0);
             if text.trim().is_empty() { Ok(None) } else { serde_json::from_str(&text).map(Some).map_err(|why| (file, !is_no_json(&why))) }
         });
         match read {
@@ -211,7 +221,7 @@ impl Manifest {
             Some(Ok(text)) => {
                 let read = Self::from(text.unwrap_or_default());
                 let is_off = provider == Provider::Antigravity && read.whole["disabled"] == true;
-                Self { is_there: true, is_refused: !claude_takes(&read.whole), starts_off: read.starts_off || is_off, own_keys: read.whole.as_object().into_iter().flatten().map(|(key, _)| key.clone()).collect(), ..read }
+                Self { is_there: true, is_refused: !claude_takes(&read.whole), starts_off: if provider == Provider::Antigravity { is_off } else { read.starts_off }, own_keys: read.whole.as_object().into_iter().flatten().map(|(key, _)| key.clone()).collect(), has_twice, ..read }
             }
             Some(Err((file, is_unsure))) => Self { is_there: true, is_refused: !is_unsure, is_unsure, unread: Some(file.to_string()), ..Self::default() },
         }
@@ -226,7 +236,7 @@ impl Manifest {
             Provider::Claude if self.is_refused => Some("Claude Code can't read its manifest, so it loads nothing of it"),
             Provider::Codex if !self.is_there => Some("Codex finds no manifest in it, so it loads nothing of it"),
             Provider::Codex if self.unread.is_some() => Some("Codex can't read its manifest, so it loads nothing of it"),
-            Provider::Grok if self.is_there && !grok_takes(&self.whole) => Some("Grok can't read its manifest, so it loads nothing of it"),
+            Provider::Grok if self.is_there && (self.has_twice || !grok_takes(&self.whole)) => Some("Grok can't read its manifest, so it loads nothing of it"),
             _ => None,
         }
     }
@@ -440,6 +450,66 @@ fn claude_takes(manifest: &Value) -> bool {
     is_named && manifest.as_object().is_some_and(|all| !all.iter().any(is_odd))
 }
 
+/// Whether a manifest has a key twice that Grok knows, also one of its author: Grok then takes nothing of
+/// it, and an install goes on to a plugin in a folder below. Of any other key the last one counts.
+/// FOUND with grok 1.0.116 (2026-12-26).
+struct Twice(bool);
+
+impl<'de> Deserialize<'de> for Twice {
+    fn deserialize<D: Deserializer<'de>>(reader: D) -> Result<Self, D::Error> {
+        reader.deserialize_any(Keys)
+    }
+}
+
+struct Keys;
+
+impl<'de> Visitor<'de> for Keys {
+    type Value = Twice;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a manifest")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Twice, A::Error> {
+        const KNOWN: [&str; 16] = ["name", "version", "description", "author", "email", "url", "homepage", "repository", "license", "keywords", "skills", "commands", "agents", "hooks", "mcpServers", "lspServers"];
+        let (mut seen, mut twice) = (BTreeSet::new(), false);
+        while let Some(key) = map.next_key::<String>()? {
+            twice |= if key == "author" { map.next_value::<Self::Value>()?.0 } else { map.next_value::<IgnoredAny>().map(|_| false)? };
+            twice |= KNOWN.contains(&key.as_str()) && !seen.insert(key);
+        }
+        Ok(Twice(twice))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<Twice, A::Error> {
+        while list.next_element::<IgnoredAny>()?.is_some() {}
+        Ok(Twice(false))
+    }
+
+    fn visit_str<E>(self, _: &str) -> Result<Twice, E> {
+        Ok(Twice(false))
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<Twice, E> {
+        Ok(Twice(false))
+    }
+
+    fn visit_i64<E>(self, _: i64) -> Result<Twice, E> {
+        Ok(Twice(false))
+    }
+
+    fn visit_u64<E>(self, _: u64) -> Result<Twice, E> {
+        Ok(Twice(false))
+    }
+
+    fn visit_f64<E>(self, _: f64) -> Result<Twice, E> {
+        Ok(Twice(false))
+    }
+
+    fn visit_unit<E>(self) -> Result<Twice, E> {
+        Ok(Twice(false))
+    }
+}
+
 /// Whether Grok takes a manifest: with one of these of another kind it takes nothing of it.
 /// FOUND with grok 1.0.116 (2026-12-25).
 fn grok_takes(manifest: &Value) -> bool {
@@ -622,7 +692,8 @@ fn commands(folder: &Path, manifest: &Manifest, provider: Provider, unread: &mut
 /// The folders with a `SKILL.md`; the plugin's own when it has one there and no `skills`. Codex and
 /// Grok look below them too. Claude Code calls one whose folder is named itself, or is the plugin's,
 /// by the name in its text, unless it lies in `skills` as the others do. The folder of one of those
-/// has a `-` for each letter that isn't plain.
+/// has a `-` for each letter that isn't plain. One that is the whole plugin has the name in its text in
+/// the others too: they keep a plugin in a folder with a name of their own.
 /// FOUND with codex 0.180.0, grok 1.0.116 and claude 2.1.358 (2026-12-25).
 fn skills(folder: &Path, manifest: &Manifest, provider: Provider, unread: &mut Vec<String>) -> Vec<TextFile> {
     const FILE: &str = "SKILL.md";
@@ -652,6 +723,9 @@ fn skills(folder: &Path, manifest: &Manifest, provider: Provider, unread: &mut V
     }
     let is_plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
     let called = |at: &PathBuf| {
+        if provider != Provider::Claude && *at == *folder {
+            return said_name(&at.join(FILE)).or_else(|| Some(manifest.name_in(folder)));
+        }
         let is_named = provider == Provider::Claude && named.contains(at) && at.parent() != Some(&folder.join("skills"));
         let own = Some(at).filter(|_| is_named).and_then(|at| said_name(&at.join(FILE)));
         let name = at.file_name()?.to_string_lossy().into_owned();
@@ -796,6 +870,97 @@ fn hooks_in((name, file): &(String, Value), unread: &mut Vec<String>) -> Vec<Hoo
     found
 }
 
+/// Antigravity's own `hooks.json` has groups with a name, each with its events. A file that could be
+/// anything else stays as it is.
+/// <https://antigravity.google/docs/hooks>
+fn groups_in((name, file): (String, Value)) -> Vec<(String, Value)> {
+    let groups = file.as_object().filter(|_| file["hooks"].is_null()).cloned().unwrap_or_default();
+    let groups: Vec<_> = groups.into_iter().filter(|(key, value)| key != "$schema" || !value.is_string()).collect();
+    let events = |group: &Value| group.as_object().map(|group| group.iter().filter(|(key, _)| *key != "enabled").map(|(event, handlers)| (event.clone(), handlers.clone())).collect::<serde_json::Map<_, _>>());
+    match groups.iter().map(|(_, group)| events(group)).collect::<Option<Vec<_>>>() {
+        Some(all) if !all.is_empty() => all.into_iter().map(|events| (name.clone(), json!({ "hooks": events }))).collect(),
+        _ => vec![(name, file)],
+    }
+}
+
+const SERVERS_OF_ANTIGRAVITY: &str = "mcp_config.json";
+
+/// What only Antigravity starts: its sidecars, and the servers of `mcp.json` where the manifest is one of
+/// agent-plugins.org.
+/// <https://antigravity.google/docs/build-plugins.md> and `sidecars.md` beside it
+fn only_in_antigravity(folder: &Path, manifest: &Manifest, unread: &mut Vec<String>) -> (Vec<Server>, Vec<Program>) {
+    let sidecars = entries(&folder.join(SIDECARS), unread).into_iter().filter(|at| at.is_dir()).filter_map(|at| {
+        let name = at.file_name()?.to_string_lossy().into_owned();
+        let file = format!("{SIDECARS}/{name}/sidecar.json");
+        folder.join(&file).symlink_metadata().ok()?;
+        let entry = within(folder, &file).and_then(|at| settings(&at, false).ok().flatten()).filter(Value::is_object);
+        unread.extend(entry.is_none().then_some(file));
+        Some(Program { kind: SIDECARS, name, entry: entry? })
+    }).collect::<Vec<_>>();
+    let sidecars = [sidecars, lets_through(folder, unread)].concat();
+    let beside = settings(&folder.join(SERVERS_OF_ANTIGRAVITY), false).ok().flatten().filter(|file| file["mcpServers"].is_object());
+    let is_unknown = |(key, value): &(&String, &Value)| *key != "mcpServers" && value.is_object() && servers_in(&json!({ "mcpServers": {}, key.as_str(): value })).is_empty();
+    unread.extend(beside.iter().filter_map(Value::as_object).flatten().filter(is_unknown).map(|(key, _)| format!("what {SERVERS_OF_ANTIGRAVITY} has under {key}")));
+    if !manifest.whole["$schema"].as_str().is_some_and(|schema| schema.contains("agent-plugins.org")) {
+        return (Vec::new(), sidecars);
+    }
+    let changes = "com.google.antigravity/mcp_config.json";
+    unread.extend(folder.join(changes).symlink_metadata().is_ok().then(|| format!("what {changes} changes in its servers")));
+    (declared(folder, &["mcp.json"], &Value::Null, "mcpServers", unread).iter().flat_map(|(_, file)| servers_in(file)).collect(), sidecars)
+}
+
+/// The addresses that Antigravity's sandbox lets the plugin reach.
+fn lets_through(folder: &Path, unread: &mut Vec<String>) -> Vec<Program> {
+    const FILE: &str = "auth.json";
+    if folder.join(FILE).symlink_metadata().is_err() {
+        return Vec::new();
+    }
+    let entry = within(folder, FILE).and_then(|at| settings(&at, false).ok().flatten());
+    unread.extend(entry.is_none().then(|| FILE.to_string()));
+    entry.map(|entry| Program { kind: ELSE, name: FILE.into(), entry }).into_iter().collect()
+}
+
+/// The agents of a plugin that bring servers, hooks or a rule for commands of their own, which only
+/// Antigravity takes from a plugin. Nobody can tell which files in `agents` it goes by, so all count, and a
+/// link is never followed.
+/// <https://antigravity.google/docs/subagents>
+pub(super) fn agents_that_bring_more(folder: &Path, manifest: &Manifest, provider: Provider) -> Vec<String> {
+    let mut unread = Vec::new();
+    let mut all: Vec<PathBuf> = files(folder, manifest, "agents", provider, &mut unread).into_iter().map(|(_, file)| file).collect();
+    let mut left = vec![folder.join("agents")];
+    while let Some(at) = left.pop().filter(|_| all.len() < MOST) {
+        for entry in entries(&at, &mut unread) {
+            if entry.is_dir() && !entry.is_symlink() { left.push(entry) } else { all.push(entry) }
+        }
+    }
+    unread.extend((all.len() >= MOST).then(|| MORE.to_string()));
+    let real = folder.canonicalize().unwrap_or_else(|_| folder.into());
+    let named = |file: &Path| file.strip_prefix(folder).or_else(|_| file.strip_prefix(&real)).unwrap_or(file).with_extension("").iter().skip(1).map(|part| part.to_string_lossy()).collect::<Vec<_>>().join("/");
+    let more: BTreeSet<String> = all.iter().filter(|file| can_bring_more(file)).map(|file| format!("what its agent {} brings of its own", named(file))).collect();
+    unread.into_iter().chain(more).collect()
+}
+
+/// Whether the file of an agent says something in its header that starts something, or could, or names
+/// more than the page shows: a plugin or an agent, or a skill or a rule by its path. In Claude Code a skill
+/// is named by its name there, which leads nowhere in Antigravity unless there is something of that name
+/// beside the agent.
+fn can_bring_more(file: &Path) -> bool {
+    const WORDS: [&str; 7] = ["mcpServers", "hooks", "commandExecutionPolicy", "plugins", "agents", "skills", "rules"];
+    let beside = file.parent().unwrap_or(Path::new(""));
+    let is_a_name = |word: &str| word.chars().all(|c| c.is_alphanumeric() || "-_:".contains(c)) && !beside.join(word).exists();
+    let names_a_path = |says: &str| !says.split(|c: char| c.is_whitespace() || ",[]\"'".contains(c)).filter(|word| !word.is_empty()).all(is_a_name);
+    let brings = |(word, says): (&str, String)| says.trim() != "[]" && (!["skills", "rules"].contains(&word) || names_a_path(&says));
+    let is_text = file.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("md"));
+    let Some(whole) = text_up_to(file, MOST_OF_TEXTS as u64 / 16).ok().flatten() else { return is_text || file.is_symlink() };
+    let is_late = whole.trim_start_matches('\u{feff}').trim_start().starts_with("---") && !whole.trim_start_matches('\u{feff}').starts_with("---");
+    let names_one = || {
+        let whole = whole.to_lowercase().replace(['"', '\'', ' '], "");
+        WORDS.iter().enumerate().any(|(at, word)| whole.contains(&if at < 3 { word.to_lowercase() } else { format!("{word}:") }))
+    };
+    let says_more = in_header(&whole, WORDS).map_or(true, |said| WORDS.into_iter().zip(said).filter_map(|(word, says)| Some((word, says?))).any(brings));
+    file.is_symlink() || is_late || says_more || !is_text && names_one()
+}
+
 /// What the plugin starts besides servers and hooks. `hooks` are its files of those, which name
 /// the modules too.
 fn programs(folder: &Path, manifest: &Manifest, hooks: &[(String, Value)], unread: &mut Vec<String>) -> Vec<Program> {
@@ -930,9 +1095,11 @@ fn in_texts(folder: &Path, manifest: &Manifest, texts: &[TextFile], provider: Pr
 /// <https://antigravity.google/docs/build-plugins.md>
 pub(super) fn of(folder: &Path, manifest: &Manifest, provider: Provider) -> Parts {
     let mut unread: Vec<String> = manifest.unread.iter().cloned().collect();
-    let (its_servers, its_hooks) = if provider == Provider::Antigravity { ("mcp_config.json", "hooks.json") } else { (".mcp.json", "hooks/hooks.json") };
+    let (its_servers, its_hooks) = if provider == Provider::Antigravity { (SERVERS_OF_ANTIGRAVITY, "hooks.json") } else { (".mcp.json", "hooks/hooks.json") };
     let from = found_by(provider, folder, its_servers, manifest, "mcpServers", &mut unread);
     let mut servers: Vec<Server> = from.iter().flat_map(|(_, file)| servers_in(file)).collect();
+    let (more, sidecars) = if provider == Provider::Antigravity { only_in_antigravity(folder, manifest, &mut unread) } else { Default::default() };
+    servers.extend(more);
     let mut known = std::collections::BTreeSet::new();
     if provider == Provider::Claude {
         servers.reverse();
@@ -942,9 +1109,10 @@ pub(super) fn of(folder: &Path, manifest: &Manifest, provider: Provider) -> Part
         servers.retain(|server| known.insert((server.name.clone(), server.entry.to_string())));
     }
     let texts = found_by(provider, folder, its_hooks, manifest, "hooks", &mut unread);
+    let texts = if provider == Provider::Antigravity { texts.into_iter().flat_map(groups_in).collect() } else { texts };
     let mut all = skills(folder, manifest, provider, &mut unread);
     all.extend(commands(folder, manifest, provider, &mut unread));
-    let programs = [programs(folder, manifest, &texts, &mut unread), in_texts(folder, manifest, &all, provider, &mut unread)].concat();
+    let programs = [sidecars, programs(folder, manifest, &texts, &mut unread), in_texts(folder, manifest, &all, provider, &mut unread)].concat();
     let mut hooks: Vec<Hook> = texts.iter().flat_map(|file| hooks_in(file, &mut unread)).collect();
     if servers.len() > MOST_LISTED || hooks.len() > MOST_LISTED {
         unread.push("more than the first ones".into());
@@ -958,6 +1126,9 @@ pub(super) fn of(folder: &Path, manifest: &Manifest, provider: Provider) -> Part
         (own, _) => own.unwrap_or(name),
     };
     let agents = if provider == Provider::Claude { agents.into_iter().map(said).collect() } else { names(agents) };
+    if provider == Provider::Antigravity {
+        unread.extend(agents_that_bring_more(folder, manifest, provider));
+    }
     unread.dedup();
     let real = folder.canonicalize().unwrap_or_else(|_| folder.into());
     for text in &mut all {

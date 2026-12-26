@@ -9,6 +9,7 @@ use kael_shared::infrastructure::settings_file;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::at_work::Left;
 use super::whole::MARKED_NOW;
 use super::{Files, Sources};
 use crate::infrastructure::mcp_list::Provider;
@@ -141,7 +142,9 @@ impl Yeses {
         let text = user.map_or_else(|| Ok(String::new()), text_of);
         let (given, others) = read(text.as_deref().unwrap_or_default());
         let has_others = user.filter(|_| !others.is_empty()).map(|user| format!("{} has lines in it that are no yes", file(user).display()));
-        let given = given.into_iter().filter(|(key, mark)| !is_of_an_older_kael(key, mark)).collect();
+        let mut given: Given = given.into_iter().filter(|(key, mark)| !is_of_an_older_kael(key, mark)).collect();
+        let waits = user.map(|user| nobody_looked_at(user, &given)).unwrap_or_default();
+        given.extend(waits);
         Self { given, unread: text.err().or(has_others), folders: spelled(folders_of_the_repository(dir).pop()), here: spelled(Some(real_dir(dir))) }
     }
 
@@ -253,6 +256,21 @@ impl Yeses {
     }
 }
 
+/// What waits for a yes because an AI got it or turned it on and Kael hasn't looked at it, but for what is in
+/// `given`. Where that Kael is gone, this is kept, so that what the person adds later is none of it.
+fn nobody_looked_at(user: &Path, given: &Given) -> Given {
+    let mut waits = Given::new();
+    for left in Left::all(user) {
+        let new = left.new.iter().map(|(provider, id)| key(EVERYWHERE, *provider, id)).filter(|key| !given.iter().any(|(known, _)| known == key));
+        let new: Given = new.map(|key| (key, NOTHING.to_string())).collect();
+        if left.is_over && (new.is_empty() || change(user, |given| given.extend(new.clone())).is_ok()) {
+            left.done();
+        }
+        waits.extend(new);
+    }
+    waits
+}
+
 /// Change the yeses, also while another Kael does.
 fn change(user: &Path, edit: impl FnOnce(&mut Given)) -> Result<(), String> {
     settings_file::update(&file(user), true, |text| {
@@ -327,6 +345,12 @@ pub(in crate::infrastructure) fn keep_only(user: &Path, yes: &Yes) -> Result<(),
 pub(in crate::infrastructure) fn expect(user: &Path, provider: Provider, id: &str) -> Result<(), String> {
     forget(user, provider, id)?;
     change(user, |given| given.extend([(key(EVERYWHERE, provider, id), NOTHING.to_string())]))
+}
+
+/// The same for one of which the file says nothing yet.
+pub(in crate::infrastructure) fn expect_unless_known(user: &Path, provider: Provider, id: &str) -> Result<(), String> {
+    let key = key(EVERYWHERE, provider, id);
+    change(user, |given| if !given.iter().any(|(known, _)| *known == key) { given.insert((key, NOTHING.to_string())); })
 }
 
 #[cfg(test)]

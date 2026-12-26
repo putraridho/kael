@@ -339,6 +339,53 @@ fn of_two_that_claude_has_under_one_name_nobody_can_tell_which_grok_takes() {
     assert_eq!(both.iter().map(|listed| state(listed, Provider::Grok).unwrap()).collect::<Vec<_>>(), [&State::Installed, &State::Installed]);
 }
 
+/// `nice@m` of Claude Code's, whose manifest in the marketplace calls it `calls_itself`; those that Grok
+/// installed itself and has on are `own`.
+struct Called<'a> {
+    calls_itself: &'a str,
+    is_installed: bool,
+    is_on: Option<bool>,
+    own: &'a [&'a str],
+    says: &'a str,
+}
+
+/// What `grok inspect --json` of 1.0.116 said in homes like these (2026-12-26).
+#[test]
+fn what_is_in_a_marketplace_has_the_name_of_its_manifest_in_grok() {
+    let of = |calls_itself, own| Called { calls_itself, is_installed: true, is_on: Some(true), own, says: "" };
+    for (how, there) in [
+        (of("nice", &[]), &[("nice", true, "market")][..]),
+        (of("other", &[]), &[("nice", true, "cache"), ("other", false, "market")]),
+        (of("other", &["other"]), &[("nice", true, "cache"), ("other", true, "market")]),
+        (of("other", &["nice"]), &[("nice", true, "own"), ("other", false, "market")]),
+        (of("other", &["nice", "other"]), &[("nice", true, "own"), ("other", true, "market")]),
+        (Called { is_on: Some(false), ..of("other", &["other"]) }, &[("nice", false, "cache"), ("other", true, "market")]),
+        (Called { is_on: None, ..of("other", &["other"]) }, &[("nice", false, "cache"), ("other", true, "own")]),
+        (Called { is_installed: false, ..of("other", &["other"]) }, &[("other", true, "market")]),
+        (Called { is_installed: false, is_on: Some(false), ..of("other", &["other"]) }, &[("other", true, "market")]),
+        (Called { is_installed: false, is_on: None, ..of("other", &["other"]) }, &[("other", true, "own")]),
+        (Called { says: "disabled = [\"other\"]", ..of("other", &["other"]) }, &[("nice", true, "cache"), ("other", false, "market")]),
+        (Called { says: "[claude_compat]\nimported = true", ..of("other", &["other"]) }, &[("nice", false, "cache"), ("other", true, "market")]),
+    ] {
+        let world = World::new();
+        world.market("market", "github", &json!([{"name": "nice", "source": "./plugins/nice"}]));
+        for (at, name) in [("markets/market/plugins/nice", how.calls_itself), ("cache/nice", "nice")].into_iter().chain(how.own.iter().map(|own| (if *own == "nice" { "own/nice" } else { "own/other" }, *own))) {
+            demo(&world.at(at));
+            named(&world.at(at), name);
+        }
+        let installs = if how.is_installed { json!({"nice@market": [{"scope": "user", "installPath": world.at("cache/nice"), "version": "1"}]}) } else { json!({}) };
+        world.write(".claude/plugins/installed_plugins.json", &json!({ "plugins": installs }).to_string());
+        world.write(".claude/settings.json", &how.is_on.map_or(json!({}), |on| json!({"enabledPlugins": {"nice@market": on}})).to_string());
+        let repos: serde_json::Map<String, serde_json::Value> = how.own.iter().map(|own| (own.to_string(), json!({"path": world.at("own").join(own), "plugins": {*own: {}}}))).collect();
+        world.write(".grok/installed-plugins/registry.json", &json!({ "repos": repos }).to_string());
+        world.write(".grok/config.toml", &format!("[plugins]\nenabled = {:?}\n{}\n", how.own, how.says));
+        let read = read(&world.sources());
+        let which = |held: &Held| ["markets", "cache", "own"].into_iter().find(|at| held.folder().is_some_and(|folder| folder.starts_with(world.at(at)))).map(|at| if at == "markets" { "market" } else { at });
+        let has: Vec<(&str, bool, &str)> = read.plugins.iter().filter_map(|listed| listed.by(Provider::Grok).map(|held| (listed.name.as_str(), held.state == State::On, which(held).unwrap()))).collect();
+        assert_eq!(has, there, "it calls itself {}, installed: {}, on: {:?}, own: {:?}, {}", how.calls_itself, how.is_installed, how.is_on, how.own, how.says);
+    }
+}
+
 #[test]
 fn groks_plugin_paths_are_listed_and_start_on() {
     let world = World::new();

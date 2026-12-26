@@ -260,7 +260,7 @@ impl Repl {
     /// entered again.
     async fn change_plugin(&mut self, host: Plugins, shelf: Shelf, line: Line, adds: bool, io: &mut Io<'_>) {
         let (shown, width, style) = (self.project_servers.shown.clone(), self.console.width(), self.out_style());
-        let label = if adds { "reading the plugin" } else { "looking at the plugin" };
+        let label = if adds { "getting the plugin" } else { "looking at the plugin" };
         let work = move |stop: &Arc<_>| if adds { host.typed_add(&shelf, &line, &shown, stop, (width, &Look::new(style))) } else { host.typed_delete(&shelf, &line, &shown, stop, (width, &Look::new(style))) };
         let came = crate::repl::session::turn_race::run_job(&self.console, label, io.interrupt, work).await;
         let lk = Look::new(style);

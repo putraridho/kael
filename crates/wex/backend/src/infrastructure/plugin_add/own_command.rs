@@ -1,4 +1,4 @@
-//! The plugin commands of Claude Code and Codex.
+//! The plugin commands of the AIs.
 
 use std::path::Path;
 use std::process::Command;
@@ -9,7 +9,7 @@ use kael_shared::infrastructure::env_file;
 use serde_json::Value;
 
 use super::marketplaces::known_as;
-use super::{Origin, Repo, Stop, STOPPED};
+use super::{is_antigravitys, Offer, Origin, Repo, Source, Stop, ToAdd, FROM_MARKETPLACES, STOPPED};
 use crate::infrastructure::mcp_health_check::run_command;
 use crate::infrastructure::mcp_list::Provider;
 use crate::infrastructure::mcp_project_servers::outside;
@@ -37,7 +37,7 @@ fn answer(dir: &Path, provider: Provider, words: &[&str], timeout: Duration, sto
         command.arg("plugin").args(words.iter().chain(&[JSON]).filter(|word| !without.contains(word))).current_dir(&dir);
         run_command(command, None, timeout, stop, |_| {})
     };
-    let mut unknown: Vec<&str> = Vec::new();
+    let mut unknown: Vec<&str> = if FROM_MARKETPLACES.contains(&provider) { Vec::new() } else { vec![JSON] };
     let done = loop {
         let done = once(&unknown);
         let new = [JSON, KEEPS_DATA].into_iter().find(|option| !unknown.contains(option) && done.as_ref().is_err_and(|failure| failure.why.contains("unknown option") && failure.why.contains(option)));
@@ -104,10 +104,43 @@ pub(super) fn marketplaces_of_codex(dir: &Path) -> Option<Vec<String>> {
     Some(said["marketplaces"].as_array()?.iter().filter_map(|known| known["name"].as_str().map(str::to_string)).collect())
 }
 
-pub fn install(dir: &Path, provider: Provider, id: &str, stop: &Stop) -> Result<(), String> {
+/// What Grok is told to get, as `owner/repo@branch#folder`, so that it can update the plugin later. One
+/// that lies in the repository of its marketplace is read at a commit, which stays out of that.
+/// FOUND with grok 1.0.116 (2026-12-26).
+pub(super) fn for_grok(offer: &Offer, read_in: &Path) -> Result<String, String> {
+    let Source::Repo { repo, folder } = &offer.source else {
+        let folder = read_in.display().to_string();
+        return if folder.contains('#') { Err("it can't be told of a folder with a # in its path".into()) } else { Ok(folder) };
+    };
+    let repo = match &offer.origin {
+        Origin::Repo(its) if its.url == repo.url && offer.entry["source"].is_string() => its,
+        _ => repo,
+    };
+    if let Some(odd) = repo.at.iter().chain(folder).find(|word| word.contains(['@', '#'])) {
+        return Err(format!("it can't be told of {odd}, because of the @ or # in it"));
+    }
+    let name = repo.github_name().filter(|_| repo.url.starts_with("https:")).unwrap_or(&repo.url);
+    let at = repo.at.iter().map(|at| format!("@{at}"));
+    Ok(std::iter::once(name.to_string()).chain(at).chain(folder.iter().map(|folder| format!("#{folder}"))).collect())
+}
+
+/// What Grok says where a clone was stopped before. It clears that away, and the next one works.
+/// FOUND with grok 1.0.116 (2026-12-26).
+const LEFT_OVER: &str = "already exists and is not an empty directory";
+
+/// `id`: what the provider calls the plugin. Antigravity gets the folder that was read, and makes a
+/// plugin of its own of one that is Claude Code's.
+/// <https://antigravity.google/docs/plugins>
+pub fn install(dir: &Path, provider: Provider, id: &str, plugin: &ToAdd, stop: &Stop) -> Result<(), String> {
     match provider {
         Provider::Claude => run(dir, provider, &["install", id, "--scope", "user"], stop),
-        _ => run(dir, provider, &["add", id], stop),
+        Provider::Codex => run(dir, provider, &["add", id], stop),
+        Provider::Grok => {
+            let from = for_grok(&plugin.offer, &plugin.folder)?;
+            let go = || run(dir, provider, &["install", &from, "--trust"], stop);
+            go().or_else(|why| if why.contains(LEFT_OVER) { go() } else { Err(why) })
+        }
+        Provider::Antigravity => run(dir, provider, &[if is_antigravitys(&plugin.folder) { "install" } else { "import" }, &plugin.folder.display().to_string()], stop),
     }
 }
 
@@ -121,6 +154,9 @@ pub fn uninstall(dir: &Path, provider: Provider, id: &str, keeps_data: bool, sto
     match provider {
         Provider::Claude if keeps_data => run(dir, provider, &["uninstall", id, "--scope", "user", KEEPS_DATA], stop),
         Provider::Claude => run(dir, provider, &["uninstall", id, "--scope", "user"], stop),
-        _ => run(dir, provider, &["remove", id], stop),
+        Provider::Codex => run(dir, provider, &["remove", id], stop),
+        Provider::Grok if keeps_data => run(dir, provider, &["uninstall", id, "--confirm", KEEPS_DATA], stop),
+        Provider::Grok => run(dir, provider, &["uninstall", id, "--confirm"], stop),
+        Provider::Antigravity => run(dir, provider, &["uninstall", id], stop),
     }
 }

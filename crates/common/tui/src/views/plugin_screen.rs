@@ -26,8 +26,8 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent};
 use kael_backend::infrastructure::mcp_list::{Place, Provider};
-use kael_backend::infrastructure::plugin_add::{needed_by, ToAdd, ADDS_TO};
-use kael_backend::infrastructure::plugin_list::{Listed, State};
+use kael_backend::infrastructure::plugin_add::{is_the_same, needed_by, ToAdd, ADDS_TO, FROM_MARKETPLACES};
+use kael_backend::infrastructure::plugin_list::{Held, Listed, State};
 
 use crate::input::editor::Editor;
 use crate::render::look::{menu_top, Look, Role};
@@ -93,6 +93,18 @@ impl Shelf {
         if pages.is_empty() { draw::sheet(self, &self.matching(words), words.trim(), width, lk).join("\n") } else { pages.join("\n\n") }
     }
 
+    /// The AIs that have `plugin` under another name, which is what its manifest calls it, and that name.
+    fn called_otherwise(&self, plugin: &Listed) -> Vec<(Provider, &str)> {
+        let is_from_a_market = |held: &&Held| !held.through_claude && held.id.contains('@');
+        let has_it = |other: &Listed, its: &Held| other.held.iter().filter(is_from_a_market).any(|held| is_the_same(held, its));
+        let of = |provider: Provider| {
+            let others = self.plugins.iter().filter(|other| other.place == plugin.place && other.name != plugin.name);
+            let named = others.filter_map(|other| Some((other, other.by(provider).filter(|its| !its.through_claude && !its.id.contains('@'))?)));
+            named.into_iter().find(|(other, its)| has_it(plugin, its) && !has_it(other, its)).map(|(other, _)| (provider, other.name.as_str()))
+        };
+        [Provider::Antigravity, Provider::Grok].into_iter().filter(|provider| plugin.by(*provider).is_none()).filter_map(of).collect()
+    }
+
     /// Whether a plugin has this name.
     pub fn has(&self, name: &str) -> bool {
         self.named(name).next().is_some()
@@ -116,7 +128,7 @@ pub fn offer_text(plugin: &ToAdd, providers: &[Provider], width: usize, lk: &Loo
 pub fn delete_text(shelf: &Shelf, plugin: &Listed, from: &[Provider], width: usize, lk: &Look) -> String {
     let its = plugin.held.iter().filter(|held| from.contains(&held.provider)).map(|held| held.provider.name()).collect::<Vec<_>>().join(", ");
     let head = [menu_top(&format!("delete {}", draw::title(shelf, plugin)), &its, width, lk)];
-    head.into_iter().chain(wrapped(&deleting::what_goes(plugin.pack.is_some(), from, deleting::has_hooks_in_codex(plugin), &needed_by(plugin, &shelf.plugins)), width, |l| lk.ink(l))).collect::<Vec<_>>().join("\n")
+    head.into_iter().chain(wrapped(&deleting::what_goes(shelf, plugin, from, &needed_by(plugin, &shelf.plugins)), width, |l| lk.ink(l))).collect::<Vec<_>>().join("\n")
 }
 
 /// How a plugin stands on the whole, in a word or two: what needs the person goes first.
@@ -267,8 +279,9 @@ impl PluginScreen {
     fn can_go_to(&self) -> Option<(String, Vec<Provider>)> {
         let plugin = self.opened().filter(|plugin| self.host.as_ref().is_some_and(|host| host.closed().is_none()) && self.asked.is_none() && plugin.place == Place::Everywhere)?;
         let has = |provider: Provider| plugin.by(provider).filter(|held| !held.through_claude);
-        let id = ADDS_TO.into_iter().find_map(|provider| has(provider).filter(|held| held.from.as_deref().is_some_and(|from| from != "skills-dir" && from != "synced")))?.id.clone();
-        let to: Vec<Provider> = ADDS_TO.into_iter().filter(|provider| has(*provider).is_none() && self.shelf.providers.contains(provider)).collect();
+        let id = FROM_MARKETPLACES.into_iter().find_map(|provider| has(provider).filter(|held| held.from.as_deref().is_some_and(|from| from != "skills-dir" && from != "synced")))?.id.clone();
+        let elsewhere = self.shelf.called_otherwise(plugin);
+        let to: Vec<Provider> = ADDS_TO.into_iter().filter(|provider| plugin.by(*provider).is_none() && self.shelf.providers.contains(provider) && !elsewhere.iter().any(|(there, _)| there == provider)).collect();
         (!to.is_empty()).then_some((id, to))
     }
 
@@ -430,16 +443,17 @@ impl PluginScreen {
             self.said = Some((Err("Something went wrong. Try again.".into()), Pause::default()));
             return;
         };
-        let added = self.offering.as_ref().and_then(|offering| offering.plugin.as_ref()).map(|plugin| (plugin.offer.name.clone(), plugin.offer.id()));
+        let added = self.offering.as_ref().and_then(|offering| offering.plugin.as_ref()).cloned();
         let ids: Vec<String> = self.opened().into_iter().flat_map(|plugin| &plugin.held).map(|held| held.id.clone()).collect();
         self.show(shelf);
         let is_another = |plugin: &Listed| !plugin.held.is_empty() && !plugin.held.iter().any(|held| ids.contains(&held.id));
         if self.deleting.take().is_some() && self.opened().is_some_and(is_another) {
             self.open = None;
         }
-        if let Some((name, id)) = added {
-            let is_there = self.shelf.plugins.iter().any(|plugin| plugin.held.iter().any(|held| held.id == id));
-            if let Some(at) = self.at(&name, Place::Everywhere, Some(&id)).filter(|_| is_there) {
+        if let Some(plugin) = added {
+            let best = self.at(&plugin.offer.name, Place::Everywhere, Some(&plugin.offer.id()));
+            let has = |at: &usize| plugin.is_in(&self.shelf.plugins[*at]);
+            if let Some(at) = best.filter(has).or_else(|| (0..self.shelf.plugins.len()).find(has)) {
                 self.only.clear();
                 (self.open, self.offering, self.finding) = (Some(at), None, None);
                 self.filter.take();

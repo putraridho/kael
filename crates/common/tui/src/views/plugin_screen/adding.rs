@@ -12,7 +12,7 @@
 use crossterm::event::{KeyCode, KeyEvent};
 use kael_approval::domain::visible_text::visible;
 use kael_backend::infrastructure::mcp_list::{Place, Provider};
-use kael_backend::infrastructure::plugin_add::{is_a_place, Found, Marketplaces, Offer, ToAdd, ADDS_TO, KAELS};
+use kael_backend::infrastructure::plugin_add::{is_a_place, Found, Marketplaces, Offer, ToAdd, KAELS};
 use kael_backend::infrastructure::plugin_list::{Parts as PluginParts, Program, Unpacked};
 
 use super::draw::{brings, caps_first, Keys};
@@ -214,7 +214,7 @@ impl Finding {
                 let room = height.saturating_sub(head.len() + foot.len() + 2).max(1);
                 let page = if shown.len() > room { (room - 1).max(1) } else { room };
                 let name = shown.iter().map(|offer| display_width(&offer.name)).max().unwrap_or(0).min(NAME).min(width / 2);
-                let has = |offer: &Offer| shelf.plugins.iter().any(|listed| listed.place == Place::Everywhere && listed.held.iter().any(|held| held.id == offer.id()));
+                let has = |offer: &Offer| shelf.plugins.iter().any(|listed| listed.place == Place::Everywhere && listed.held.iter().any(|held| held.id == offer.id() || !held.through_claude && held.id == offer.name && self.all.iter().filter(|other| other.name == offer.name).count() == 1));
                 let mut body: Vec<String> = ListCursor::at(at).window(shown.len(), page).map(|row| {
                     let (offer, selected) = (shown[row], row == at);
                     let called = pad_to_width(&truncate_to_width(&offer.name, name), name);
@@ -251,12 +251,11 @@ pub(super) fn from(offer: &Offer) -> String {
     })
 }
 
-/// Why nothing can be added to `only` these AIs, where that is so.
-pub fn cannot_add_to(only: &[Provider]) -> Option<String> {
-    let names = |providers: &[Provider]| in_words(&providers.iter().map(|provider| provider.name()).collect::<Vec<_>>());
-    let grok = if only.contains(&Provider::Grok) { ". Grok also has what you add to Claude" } else { "" };
-    let is_none = !only.is_empty() && !only.iter().any(|provider| ADDS_TO.contains(provider));
-    is_none.then(|| format!("Kael adds plugins to {}{grok}. For {}, use its own command", names(&ADDS_TO), names(only)))
+/// Why nothing can be added to `only` these AIs, where none of them is one of `providers`.
+pub fn cannot_add_to(only: &[Provider], providers: &[Provider]) -> Option<String> {
+    let names = only.iter().map(|provider| provider.name()).collect::<Vec<_>>();
+    let is_none = !only.is_empty() && !only.iter().any(|provider| providers.contains(provider));
+    is_none.then(|| format!("{} {} installed here", in_words(&names), if names.len() == 1 { "isn't" } else { "aren't" }))
 }
 
 /// The `offers` that have every word of `typed`: the ones whose name starts with what is typed go
@@ -297,7 +296,7 @@ impl Offering {
     pub fn of(plugin: Box<ToAdd>, providers: &[Provider], only: &[Provider]) -> Self {
         let here = plugin.of.iter().filter(|(provider, _)| providers.contains(provider));
         let ticks = Ticks::new(here.map(|(provider, of)| Tick { provider: *provider, from: None, is_on: only.is_empty() || only.contains(provider), why_not: of.as_ref().err().cloned() }));
-        Self { name: plugin.offer.name.clone(), asked: None, plugin: Some(plugin), error: None, not_there: cannot_add_to(only), ticks, reader: Reader::default(), pause: Pause::default() }
+        Self { name: plugin.offer.name.clone(), asked: None, plugin: Some(plugin), error: None, not_there: cannot_add_to(only, providers), ticks, reader: Reader::default(), pause: Pause::default() }
     }
 
     pub fn waiting(&self) -> bool {
@@ -331,12 +330,13 @@ impl Offering {
         head.push(String::new());
         head.push(section("add it to", "", width, lk));
         if self.ticks.is_empty() {
-            head.extend(wrapped("Kael adds plugins to Claude Code and Codex, and neither is installed here.", width.saturating_sub(2), |l| format!("  {}", lk.decide(l))));
+            head.extend(wrapped("None of the AIs that Kael adds plugins to is installed here: Claude Code, Codex, Antigravity and Grok.", width.saturating_sub(2), |l| format!("  {}", lk.decide(l))));
         }
         head.extend(self.ticks.rows(width, lk));
         head.extend(self.not_there.iter().flat_map(|why| wrapped(&format!("{why}."), width.saturating_sub(2), |l| format!("  {}", lk.decide(l)))));
         if self.ticks.ticked().contains(&Provider::Claude) && shelf.providers.contains(&Provider::Grok) {
-            head.extend(wrapped("grok uses Claude's, so it has it too", width.saturating_sub(2), |l| format!("  {}", lk.faint(l))));
+            let is_refused = self.plugin.as_ref().is_some_and(|plugin| plugin.takers().all(|provider| provider != Provider::Grok));
+            head.extend(wrapped(if is_refused { ITS_CLAUDES_ALL_THE_SAME } else { "grok uses Claude's, unless its settings say otherwise" }, width.saturating_sub(2), |l| format!("  {}", lk.faint(l))));
         }
         head.push(String::new());
         let yes = self.ticks.yes("add it", "to", width);
@@ -370,9 +370,13 @@ fn here<'a>(plugin: &'a ToAdd, providers: &'a [Provider]) -> impl Iterator<Item 
     plugin.of.iter().filter(move |(provider, _)| !is_any || providers.contains(provider)).map(|(provider, of)| (*provider, of))
 }
 
+const ITS_CLAUDES_ALL_THE_SAME: &str = "Grok uses Claude's all the same, unless its settings say otherwise";
+
 /// Why some of `providers` can't take the plugin.
 pub(super) fn refused(plugin: &ToAdd, providers: &[Provider], width: usize, lk: &Look) -> Vec<String> {
-    here(plugin, providers).filter_map(|(provider, of)| Some(wrapped(&visible(&format!("{}: {}", provider.name(), of.as_ref().err()?)), width, |l| lk.decide(l)))).flatten().collect()
+    let all_the_same = providers.contains(&Provider::Grok) && providers.contains(&Provider::Claude) && plugin.takers().any(|provider| provider == Provider::Claude) && plugin.takers().all(|provider| provider != Provider::Grok);
+    let all_the_same = all_the_same.then(|| wrapped(ITS_CLAUDES_ALL_THE_SAME, width, |l| lk.faint(l)));
+    here(plugin, providers).filter_map(|(provider, of)| Some(wrapped(&visible(&format!("{}: {}", provider.name(), of.as_ref().err()?)), width, |l| lk.decide(l)))).chain(all_the_same).flatten().collect()
 }
 
 /// All that there is to read of a plugin before it is added, for those of `providers` that it can
@@ -386,8 +390,8 @@ pub(super) fn page(plugin: &ToAdd, providers: &[Provider], width: usize, lk: &Lo
             None => copies.push((vec![provider.name()], of)),
         }
     }
-    let has_claudes = here(plugin, providers).any(|(provider, of)| provider == Provider::Claude && of.is_ok());
-    copies.extend(plugin.groks.as_ref().filter(|_| has_claudes).map(|groks| (vec!["grok, from Claude's"], groks)));
+    let has = |wanted: Provider| here(plugin, providers).any(|(provider, of)| provider == wanted && of.is_ok());
+    copies.extend(plugin.groks.as_ref().filter(|_| has(Provider::Claude) && !has(Provider::Grok)).map(|groks| (vec!["grok, from Claude's"], groks)));
     let mut rows = Vec::new();
     for (names, of) in &copies {
         rows.push(section("what it brings", &if copies.len() > 1 { names.join(", ") } else { String::new() }, width, lk));
@@ -397,16 +401,24 @@ pub(super) fn page(plugin: &ToAdd, providers: &[Provider], width: usize, lk: &Lo
     let left = here(plugin, providers).filter_map(|(provider, of)| Some((provider, of.as_ref().ok()?))).filter(|(_, of)| !of.without.is_empty());
     let left = left.map(|(provider, of)| format!("{} leaves out: {}", caps_first(provider.name()), of.without.join(", ")));
     let parts = || copies.iter().map(|(_, of)| &of.files.parts);
-    let starts = |parts: &PluginParts| !parts.hooks.is_empty() || parts.programs.iter().any(|program| !program.is_leave() && !program.is_unknown()) || parts.servers.iter().any(|server| server.entry["command"].is_string());
+    let starts = |parts: &PluginParts| !parts.hooks.is_empty() || parts.programs.iter().any(|program| !program.is_leave() && !program.is_unknown()) || parts.servers.iter().any(|server| ["command", "headersHelper", "headers_helper"].iter().any(|key| server.entry[*key].is_string()));
     let is_unknown = |parts: &PluginParts| parts.programs.iter().any(Program::is_unknown);
     let runs = parts().any(starts).then_some("run the commands above on your computer");
     let connects = parts().any(|parts| parts.servers.iter().any(|server| !server.entry["command"].is_string())).then_some("connect to the servers above");
     let allows = parts().any(|parts| parts.programs.iter().any(Program::is_leave)).then_some("have the AI use the tools above without asking you");
     let does: Vec<&str> = runs.into_iter().chain(connects).chain(allows).collect();
+    let only_antigravity = !Provider::ALL.into_iter().any(|provider| provider != Provider::Antigravity && has(provider));
+    let when = match has(Provider::Antigravity) {
+        true if only_antigravity => ".",
+        true => " as it is now: when it changes, the plugin stays off until you have seen it, but not in Antigravity.",
+        false => " as it is now: when it changes, the plugin stays off until you have seen it.",
+    };
     let says = if does.is_empty() && parts().any(is_unknown) {
         "It starts nothing by itself that Kael knows of, but it says something that Kael doesn't know. Your yes covers that as it is now.".to_string()
-    } else if does.is_empty() { "It starts nothing by itself. Its texts tell the AI what to do, under your rules for commands.".to_string() } else { format!("Once added, it can {} by itself. Your yes covers that as it is now: when it changes, the plugin stays off until you have seen it.", in_words(&does)) };
-    let notes: Vec<String> = left.chain(plugin.notes.iter().cloned()).chain((!copies.is_empty()).then_some(says)).collect();
+    } else if does.is_empty() { "It starts nothing by itself. Its texts tell the AI what to do, under your rules for commands.".to_string() } else { format!("Once added, it can {} by itself. Your yes covers that{when}", in_words(&does)) };
+    let its_own = has(Provider::Antigravity).then(|| "Kael can't keep a plugin off in Antigravity, also not when it changes later.".to_string());
+    let those: Vec<Provider> = here(plugin, providers).map(|(provider, _)| provider).collect();
+    let notes: Vec<String> = left.chain(its_own).chain(plugin.notes(&those)).chain((!copies.is_empty()).then_some(says)).collect();
     rows.extend(notes.iter().flat_map(|note| wrapped(&visible(note), width, |l| lk.secondary(l))));
     rows
 }
