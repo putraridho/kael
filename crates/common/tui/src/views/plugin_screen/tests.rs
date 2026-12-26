@@ -299,6 +299,38 @@ fn a_long_page_takes_a_yes_only_once_every_row_was_on_the_screen() {
 }
 
 #[test]
+fn what_was_read_of_one_page_counts_for_no_other() {
+    let other = Listed { name: "zz".into(), ..asks(30) };
+    let mut screen = PluginScreen::open(shelf(vec![asks(30), other]), "").with(Box::new(Host(None)));
+    let read = |screen: &mut PluginScreen| for _ in 0..8 {
+        shown(screen, 80, 20);
+        press(screen, &[KeyCode::PageDown]);
+    };
+    press(&mut screen, &[KeyCode::Enter]);
+    read(&mut screen);
+    assert!(shown(&screen, 80, 20).contains("[y] say yes"));
+    press(&mut screen, &[KeyCode::Esc, KeyCode::Down, KeyCode::Enter]);
+    let text = shown(&screen, 80, 20);
+    assert!(text.starts_with("━━ ZZ") && !text.contains("[y]"), "nobody has seen the rest of this one: {text}");
+}
+
+#[test]
+fn a_page_that_wraps_anew_is_read_anew() {
+    let long = Listed { held: asks(1).held.into_iter().map(|mut held| {
+        held.files.as_mut().unwrap().parts.hooks = vec![hook("Stop", &"word ".repeat(400))];
+        held
+    }).collect(), ..asks(1) };
+    let mut screen = PluginScreen::open(shelf(vec![long]), "demo").with(Box::new(Host(None)));
+    for _ in 0..8 {
+        shown(&screen, 60, 20);
+        press(&mut screen, &[KeyCode::PageDown]);
+    }
+    assert!(shown(&screen, 60, 20).contains("[y] say yes"));
+    press(&mut screen, &[KeyCode::Home]);
+    assert!(!shown(&screen, 90, 20).contains("[y]"), "the rows are others now, and not all of them were on the screen");
+}
+
+#[test]
 fn a_screen_too_low_for_the_page_takes_no_yes() {
     let long = Listed { description: "word ".repeat(100), ..asks(3) };
     for height in 1..12 {

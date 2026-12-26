@@ -13,11 +13,13 @@ use crate::infrastructure::mcp_discovery;
 use crate::infrastructure::mcp_new_server;
 use crate::infrastructure::mcp_project_servers::{self, Approval, Owner, ProjectFile, ProjectServer, ProjectServers};
 use crate::infrastructure::mcp_server::McpHealth;
+use crate::infrastructure::plugin_hold::Holds;
 
 const BY_THE_PROJECTS: &str = "this project has one of the same name, which runs in its place";
 const BY_YOURS: &str = "you have one of the same name, which runs in its place";
 const YOURS_IS_OFF: &str = "you have one of the same name, which is off, so neither runs";
 const BY_KAELS: &str = "Kael has one of the same name, which runs in its place";
+const OF_ONE_THAT_IS_OFF: &str = "its plugin is off for now, as /plugins says";
 const LEFT_OUT: &str = "Claude runs here without the servers of your plugins and claude.ai";
 
 /// What the settings hold.
@@ -36,8 +38,9 @@ pub(super) struct Sources {
     pub claude: PathBuf,
     pub codex: Option<PathBuf>,
     pub grok: Option<PathBuf>,
-    /// The servers of Claude's plugins, each with its entry.
-    pub plugins: Vec<(String, Value)>,
+    /// The servers of Claude's plugins, each with its entry, and those of the ones that Kael keeps
+    /// from Claude.
+    pub plugins: [Vec<(String, Value)>; 2],
 }
 
 /// Every server for the project in `dir`: the person's, those of `project`, and those that
@@ -53,15 +56,17 @@ pub fn read_without_plugins(dir: &Path, home: Option<&Path>, project: &ProjectSe
 
 impl Sources {
     fn of_the_person() -> Self {
-        Self { claude: own_file(Provider::Claude).unwrap_or_default(), codex: own_file(Provider::Codex), grok: own_file(Provider::Grok), plugins: Vec::new() }
+        Self { claude: own_file(Provider::Claude).unwrap_or_default(), codex: own_file(Provider::Codex), grok: own_file(Provider::Grok), plugins: Default::default() }
     }
 }
 
-fn plugins(dir: &Path) -> Vec<(String, Value)> {
+fn plugins(dir: &Path) -> [Vec<(String, Value)>; 2] {
     let [shared, local] = mcp_discovery::settings_files(dir);
     let counts = |file: &PathBuf| file.exists() && if *file == shared { project_settings_trusted(dir) } else { local_settings_trusted(&SystemHost, dir) };
     let settings: Vec<PathBuf> = [shared.clone(), local].into_iter().filter(counts).collect();
-    mcp_project_servers::claude_home().map(|claude| mcp_discovery::claude_plugins(dir, &claude, &settings)).unwrap_or_default()
+    let Some(claude) = mcp_project_servers::claude_home() else { return Default::default() };
+    let holds = Holds::of(dir, &[]).claude;
+    [false, true].map(|held| mcp_discovery::claude_plugins(dir, &claude, &settings, |id| (holds.get(id) == Some(&false)) != held))
 }
 
 pub(super) fn read_from(sources: &Sources, project: &ProjectServers, dir: &Path, home: Option<&Path>, orchestrate: bool) -> Read {
@@ -151,8 +156,10 @@ fn claudes(list: &mut Vec<Listed>, dir: &Path, sources: &Sources, config: &Value
         let connector = Held { provider: Provider::Claude, file: None, values: Vec::new(), target: "claude.ai connector".into(), remote: true, health: on(name), hidden };
         add(list, name, Place::ClaudeAi, connector);
     }
-    for (name, entry) in &sources.plugins {
-        add(list, name, Place::Plugin, Held { hidden, ..held(Provider::Claude, None, entry, on(name)) });
+    for (plugins, hidden) in sources.plugins.iter().zip([hidden, hidden.or(Some(OF_ONE_THAT_IS_OFF))]) {
+        for (name, entry) in plugins {
+            add(list, name, Place::Plugin, Held { hidden, ..held(Provider::Claude, None, entry, on(name)) });
+        }
     }
 }
 

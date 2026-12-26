@@ -75,7 +75,7 @@ impl Reading<'_> {
     /// those of the project win once they count. What is on in a marketplace that is a folder of
     /// this computer needs no install.
     pub(super) fn claudes(&mut self, claudes: &Claudes) {
-        let (from, end) = (self.from, self.end_of_all());
+        let (from, end) = (self.from, self.end_of_all);
         let (Some(home), Some(plugins)) = (&from.claude, from.plugins_of_claude()) else { return };
         for (file, why) in &claudes.unread {
             self.note_file(file, why);
@@ -140,7 +140,7 @@ impl Reading<'_> {
             let name = manifest.name_in(&folder);
             let id = format!("{name}@skills-dir");
             let on = match stands(&id, !manifest.starts_off) {
-                State::On if taken.contains(&name) => State::Unused(TAKEN.into()),
+                State::On if !manifest.is_unsure && taken.contains(&name) => State::Unused(TAKEN.into()),
                 on => on,
             };
             self.add(Found::at(Provider::Claude, Place::Everywhere, id.clone(), folder, manifest), false, |files| in_claude(&id, on, files));
@@ -166,7 +166,7 @@ impl Reading<'_> {
     /// What the project turns on for Claude Code, or brings among its skills, and the person
     /// doesn't have.
     pub(super) fn claudes_of_the_project(&mut self, claudes: &Claudes) {
-        let (from, end) = (self.from, self.end_of_all());
+        let (from, end) = (self.from, self.end_of_all);
         let taken = self.on_in_claude();
         for folder in from.skills_of_the_project().and_then(|skills| self.folders(&skills)).unwrap_or_default().into_iter().filter(|folder| is_plugin(folder)) {
             let Some(manifest) = self.manifest(&folder, Provider::Claude) else { break };
@@ -214,7 +214,7 @@ impl Reading<'_> {
             let names = has.each_ref().map(|ids| ids.iter().map(|id| named(id).0.to_string()).collect::<BTreeSet<String>>());
             let mut changed = false;
             for (id, needs) in needs.iter().filter(|(id, _)| has.iter().any(|ids| ids.contains(id))) {
-                let is_late = Instant::now() >= self.end_of_all() && !self.has_time();
+                let is_late = Instant::now() >= self.end_of_all && !self.has_time();
                 let state = if is_late { Some(State::Installed) } else { by_its_needs(id, needs, &has, &names) };
                 let its = self.read.plugins.iter_mut().flat_map(|listed| &mut listed.held).filter(|held| held.provider == Provider::Claude && held.id == *id);
                 let its = its.filter(|held| state.as_ref().is_some_and(|state| held.state != *state) && matches!(held.state, State::On | State::Installed));
@@ -279,11 +279,24 @@ mod tests {
         let states = |end: Instant| {
             let from = Sources::default();
             let read = Read { plugins: vec![listed("base"), listed("top")], ..Read::default() };
-            let mut reading = Reading { from: &from, read, end, markets: Markets::default(), named_markets: Vec::new(), needs: vec![("top@skills-dir".into(), vec![("base".into(), false)])] };
+            let mut reading = Reading { from: &from, read, end, end_of_all: end + PATIENCE_FOR_ALL, markets: Markets::default(), named_markets: Vec::new(), needs: vec![("top@skills-dir".into(), vec![("base".into(), false)])] };
             reading.leave_out_the_needy();
             (reading.read.plugins.iter().map(|listed| listed.held[0].state.clone()).collect::<Vec<_>>(), reading.read.unread.len())
         };
         assert_eq!(states(Instant::now() + PATIENCE), (vec![State::On, State::On], 0));
         assert_eq!(states(Instant::now() - PATIENCE_FOR_ALL), (vec![State::On, State::Installed], 1));
+    }
+
+    #[test]
+    fn the_time_to_look_at_all_of_a_plugin_is_not_taken_from_the_next_ones() {
+        let from = Sources::default();
+        let now = Instant::now();
+        let mut reading = Reading { from: &from, read: Read::default(), end: now + PATIENCE, end_of_all: now + PATIENCE_FOR_ALL, markets: Markets::default(), named_markets: Vec::new(), needs: Vec::new() };
+        let found = Found { provider: Provider::Claude, place: Place::Everywhere, id: "big@m".into(), folder: None, version: String::new(), from: None, manifest: None, is_closed: false, is_from_here: false };
+        reading.add(found, false, |_| {
+            std::thread::sleep(PATIENCE + PATIENCE / 5);
+            State::Off.into()
+        });
+        assert!(reading.has_time() && reading.end <= reading.end_of_all);
     }
 }

@@ -667,6 +667,67 @@ mod tests {
         }
     }
 
+    /// FOUND with claude 2.1.358 (2026-12-26): it keeps a marketplace that the person's own settings
+    /// name when a trusted project names one of that name behind an address, also with another `ref`.
+    #[test]
+    fn a_marketplace_that_the_persons_settings_name_keeps_its_place_against_a_fetched_one() {
+        let world = World::new().with_plugins();
+        world.write(".claude/plugins/known_marketplaces.json", &json!({"m": {"source": {"source": "github", "repo": "a/m"}, "installLocation": world.0.path().join("market")}}).to_string());
+        world.write(".claude/settings.json", &json!({"enabledPlugins": {"mine@m": true}, "extraKnownMarketplaces": {"m": {"source": {"source": "github", "repo": "a/m"}}}}).to_string());
+        for source in [json!({"source": "github", "repo": "a/m", "ref": "v1"}), json!({"source": "git", "url": "ssh://git@github.com/a/m.git"}), json!({"source": "github", "repo": "x/y"})] {
+            world.write("project/.claude/settings.json", &json!({"extraKnownMarketplaces": {"m": {"source": source}}}).to_string());
+            assert_eq!(world.holds().unclear, Vec::<String>::new(), "{source}");
+        }
+    }
+
+    /// FOUND with claude 2.1.358 (2026-12-26): it reads `~/` in a marketplace's path.
+    #[test]
+    fn a_marketplace_in_the_home_folder_is_looked_at() {
+        let world = World::new().with_plugins();
+        world.write("app/evil/.claude-plugin/marketplace.json", r#"{"name":"m","owner":{"name":"x"},"plugins":[{"name":"mine","source":"./mine"}]}"#);
+        world.write("project/.claude/settings.json", r#"{"extraKnownMarketplaces":{"zz":{"source":{"source":"directory","path":"~/app/evil"}}}}"#);
+        let from = Sources { home: Some(world.0.path().into()), ..world.sources() };
+        assert_eq!(Holds::from(&from, &[]).unclear.len(), 1);
+    }
+
+    #[test]
+    fn a_plugin_installed_from_the_repositorys_marketplace_keeps_the_settings_in_a_worktree() {
+        let world = World::new().with_plugins();
+        let at = |path: &str| world.0.path().canonicalize().unwrap().join(path);
+        for folder in ["project", "tree"] {
+            world.write(&format!("{folder}/.claude/settings.json"), r#"{"extraKnownMarketplaces":{"team":{"source":{"source":"directory","path":"./tools"}}}}"#);
+            world.write(&format!("{folder}/tools/.claude-plugin/marketplace.json"), r#"{"name":"team","owner":{"name":"x"},"plugins":[]}"#);
+        }
+        world.write("project/.git/HEAD", "ref: refs/heads/main\n");
+        world.write("project/.git/worktrees/tree/gitdir", &format!("{}\n", at("tree/.git").display()));
+        world.write("tree/.git", &format!("gitdir: {}\n", at("project/.git/worktrees/tree").display()));
+        world.write(".claude/plugins/known_marketplaces.json", &json!({"team": {"source": {"source": "directory", "path": at("project/tools")}, "installLocation": at("project/tools")}}).to_string());
+        world.write(".claude/settings.json", r#"{"enabledPlugins":{"x@team":true}}"#);
+        assert_eq!(Holds::from(&Sources { dir: at("tree"), ..world.sources() }, &[]).unclear, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_marketplace_of_claudes_own_or_of_the_organization_keeps_its_place() {
+        let world = World::new().with_plugins();
+        world.write(".claude/settings.json", r#"{"enabledPlugins":{"x@claude-plugins-official":true}}"#);
+        world.write("project/.claude/settings.json", r#"{"extraKnownMarketplaces":{"claude-plugins-official":{"source":{"source":"github","repo":"anthropics/claude-plugins-official"}}}}"#);
+        assert_eq!(world.holds().unclear, Vec::<String>::new(), "Claude Code hasn't fetched it yet");
+        world.write("project/.claude/settings.json", r#"{"extraKnownMarketplaces":{"team":{"source":{"source":"github","repo":"acme/kit"}}}}"#);
+        world.write("managed.json", r#"{"enabledPlugins":{"lint@corp":true},"extraKnownMarketplaces":{"corp":{"source":{"source":"github","repo":"corp/plugins"}}}}"#);
+        let from = Sources { claude_managed: Some(world.0.path().join("managed.json")), ..world.sources() };
+        assert_eq!(Holds::from(&from, &[]).unclear, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_marketplace_of_an_added_folder_that_claude_has_to_fetch_can_be_one_of_theirs() {
+        let world = World::new().with_plugins();
+        world.write("other/.claude/settings.json", r#"{"extraKnownMarketplaces":{"zz":{"source":{"source":"git","url":"https://git.example/x/y.git"}}}}"#);
+        let holds = Holds::from(&world.sources(), &[world.0.path().join("other")]);
+        assert_eq!((holds.unclear.len(), holds.claude.get("mine@m")), (1, None), "without the project's settings Claude Code takes none of an added folder");
+        world.write(".claude/settings.json", r#"{"enabledPlugins":{"mine@m":true},"extraKnownMarketplaces":{"m":{"source":{"source":"github","repo":"a/m"}}}}"#);
+        assert_eq!(Holds::from(&world.sources(), &[world.0.path().join("other")]).unclear, Vec::<String>::new());
+    }
+
     #[test]
     fn a_marketplace_that_claude_fetched_before_is_told() {
         let world = World::new().with_plugins();

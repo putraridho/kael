@@ -135,7 +135,7 @@ fn antigravitys_file_may_have_comments() {
 fn a_file_that_cannot_be_read_is_named_and_stops_nothing() {
     let (home, dir) = home("odd", &[("claude.json", "{"), ("codex.toml", "a = "), (".gemini/config/mcp_config.json", "[]"), ("project/.agents/mcp_config.json", "{"), ("grok/config.toml", "[mcp_servers.a]\n[mcp_servers.a]\n")]);
     std::fs::create_dir_all(dir.join(".grok/config.toml")).unwrap();
-    let sources = Sources { claude: home.join("claude.json"), codex: Some(home.join("codex.toml")), grok: Some(home.join("grok/config.toml")), plugins: Vec::new() };
+    let sources = Sources { claude: home.join("claude.json"), codex: Some(home.join("codex.toml")), grok: Some(home.join("grok/config.toml")), plugins: Default::default() };
     let read = read_from(&sources, &ProjectServers::default(), &dir, Some(&home), false);
     std::fs::write(dir.join(".agents/mcp_config.json"), " ".repeat(65 * 1024)).unwrap();
     let large = read_from(&Sources::default(), &ProjectServers::default(), &dir, None, false);
@@ -168,7 +168,7 @@ fn groks_project_servers_are_found_from_a_folder_below_and_take_the_place_of_you
 fn what_claude_goes_without_is_not_shown_as_there() {
     let out = |without: &str| ProjectServers { kept_out: [(ProjectFile::Shared, KeptOut { without: without.into(), why: String::new(), fix: "" })].into(), ..Default::default() };
     let (home, dir) = home("left-out", &[("claude.json", r#"{"claudeAiMcpEverConnected": ["claude.ai Mail"]}"#)]);
-    let sources = || Sources { claude: home.join("claude.json"), plugins: vec![("plugin:pw:pw".into(), json!({"command": "npx", "args": ["--port", 80]}))], ..Default::default() };
+    let sources = || Sources { claude: home.join("claude.json"), plugins: [vec![("plugin:pw:pw".into(), json!({"command": "npx", "args": ["--port", 80]}))], Vec::new()], ..Default::default() };
     let shown = |project: &ProjectServers| read_from(&sources(), project, &dir, None, false);
     let all = shown(&out("Claude runs here without the MCP servers of your plugins and claude.ai"));
     assert_eq!(lines(&all), ["Plugin plugin:pw:pw: claude checking hidden", "ClaudeAi claude.ai Mail: claude checking hidden"]);
@@ -200,7 +200,7 @@ fn all_four_providers_settings_are_read_into_one_list() {
         claude: home.join(".claude.json"),
         codex: Some(home.join("codex.toml")),
         grok: Some(home.join("grok/config.toml")),
-        plugins: vec![("plugin:pw:pw".into(), json!({"command": "npx"}))],
+        plugins: [vec![("plugin:pw:pw".into(), json!({"command": "npx"}))], vec![("plugin:held:x".into(), json!({"command": "npx"}))]],
     };
     let project = ProjectServers {
         servers: vec![
@@ -225,6 +225,7 @@ fn all_four_providers_settings_are_read_into_one_list() {
             "Project mine: claude checking hidden",
             "Project here: grok not checked",
             "Plugin plugin:pw:pw: claude checking",
+            "Plugin plugin:held:x: claude checking hidden",
             "ClaudeAi claude.ai Mail: claude disabled",
             "Kael kael: ",
         ]

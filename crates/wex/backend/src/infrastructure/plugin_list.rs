@@ -17,7 +17,7 @@ mod whole;
 mod yes;
 
 pub use parts::{Hook, Other, Parts, Program, Server};
-pub(in crate::infrastructure) use asked::{in_skills, is_one_place, surely_in_skills};
+pub(in crate::infrastructure) use asked::{in_skills, is_fetched, is_one_place, surely_in_skills};
 pub use asked::Sources;
 pub use read::{read, Read};
 pub use whole::Whole;
