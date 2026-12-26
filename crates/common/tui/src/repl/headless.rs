@@ -12,6 +12,9 @@ use crate::app::headless_output::{JsonResult, OutputFormat};
 use kael_turn::domain::schedule::Repeat;
 use crate::views::status_facts as views;
 
+/// Where a one-shot turn sends the person for a command.
+pub const TO_TYPE_AT: &str = "run kael in this folder, then ";
+
 /// Waits for a delay; the real one sleeps, a test's returns at once.
 pub type Pause = Box<dyn FnMut(Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
 
@@ -24,7 +27,7 @@ impl Repl {
     /// `-p ... --every <schedule>`: the same prompt again and again, each run a turn of this
     /// session, until `repeat.times` runs are done or Ctrl-C (also while waiting). The exit
     /// code is the last run's; a run that failed does not stop the loop, as a watcher must
-    /// outlive one bad run.
+    /// outlive one bad run. Each looks at the project's servers and plugins anew, and says what is new there.
     pub async fn repeat_shot(&mut self, prompt: &str, format: OutputFormat, repeat: &Repeat, interrupt: &mut dyn Interrupt, pause: &mut Pause) -> i32 {
         let style = self.console.err_style();
         let mut run = 0u32;
@@ -46,6 +49,9 @@ impl Repl {
             };
             if stopped {
                 return 130;
+            }
+            for news in self.project_servers_news(TO_TYPE_AT) {
+                self.console.err(&crate::render::notice(Notice::NeedsYou, &news, style));
             }
         }
     }
