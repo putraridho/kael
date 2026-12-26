@@ -254,6 +254,17 @@ mod tests {
         assert!(missed.is_empty(), "{missed:#?}");
     }
     #[test]
+    fn a_server_that_is_only_limited_is_named() {
+        let with = [
+            "turn linear notifications off", "switch linear sync off", "turn linear payments off in the app", "turn the linear bot off",
+            "don't use linear only for tickets, use it for the docs too", "under no circumstances use linear in live mode",
+            "linear should not be used by guests, check who has access", "linear is off limits for guests, check who has access", "if linear should not be used, tell me", "who said linear should not be used?",
+            "we've stopped using linear, export all channels", "we stopped using linear, close all open issues",
+        ];
+        let missed: Vec<&str> = with.into_iter().filter(|prompt| !named(prompt)).collect();
+        assert!(missed.is_empty(), "{missed:#?}");
+    }
+    #[test]
     fn going_without_is_understood_in_its_longer_wordings() {
         let without = [
             "jangan pernah pakai linear", "try not to use linear", "make sure not to use linear", "I would prefer not to use linear", "you don't have to use linear", "you do not have to use linear", "we no longer use linear", "without calling the linear mcp", "stop calling linear", "stop asking linear", "gak butuh linear", "forget linear", "stay away from linear",
