@@ -882,3 +882,33 @@ fn goes_while_it_is_turned_on() {
         std::fs::remove_file(home.at("kael/plugins-seen.json")).unwrap();
     }
 }
+
+/// Claude Code's settings have it on, and nothing else of it is there.
+#[cfg(unix)]
+#[test]
+fn one_whose_files_are_gone_says_what_helps() {
+    in_a_home("along::is_only_named");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "run by one_whose_files_are_gone_says_what_helps"]
+fn is_only_named() {
+    let home = Home::here();
+    home.shop_is_a_repository();
+    assert_eq!(home.add(&home.read("o/shop", "demo"), &[Provider::Claude]), [Ok(())]);
+    std::fs::remove_dir_all(home.at(".claude/plugins/cache")).unwrap();
+    std::fs::remove_file(home.at(".claude/plugins/installed_plugins.json")).unwrap();
+    let fake = r#"#!/bin/sh
+[ "$2" = disable ] && { echo '{"enabledPlugins":{"demo@shop":false}}' > "$CLAUDE_CONFIG_DIR/settings.json"; exit 0; }
+echo '{"message":"Plugin \"demo@shop\" is not installed in user scope. Use --scope to specify the correct scope."}'; exit 1
+"#;
+    write(&home.at("claude"), fake);
+    let held = home.held("demo", Provider::Claude);
+    assert!(held.files.is_none() && matches!(&held.state, State::NeedsYes(why) if why.ends_with("To get them first, run: claude plugin install demo@shop")), "{held:?}");
+    let newest = read_newest(&home.sources(), &home.row("demo"), None, &home.have(), &Stop::default()).unwrap();
+    assert_eq!(newest.of[0].why_not.as_deref(), Some("its files are gone. To get them again, run: claude plugin install demo@shop"));
+    assert_eq!(home.delete("demo", &[Provider::Claude]), [Err("its files are gone, and Claude Code deletes only what is installed. To be rid of it, turn it off: /plugins off demo claude".into())]);
+    assert_eq!(turn(&home.sources(), &home.row("demo"), &[(Provider::Claude, false)], &Stop::default()), [(Provider::Claude, Ok(()))]);
+    assert!(home.have().is_empty(), "so it is as good as deleted");
+}

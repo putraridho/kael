@@ -197,6 +197,7 @@ fn why_not(from: &Sources, plugin: &ToAdd, listed: &Listed, (held, source): (&He
         _ if held.id != id && held.id == source.id => Some(format!("it calls itself {id} now. Delete it there and add it again")),
         _ if held.id != id => Some(format!("it has another one, which is to be updated by its whole name: {}", held.id)),
         _ if held.id.rsplit_once('@').is_some_and(|(_, market)| !is_from_there(market)) => Some("it has another marketplace of that name, so its plugin can be another one".into()),
+        Provider::Claude if held.files.is_none() => Some(format!("its files are gone. To get them again, run: claude plugin install {id}")),
         _ if held.files.is_none() => Some("its files are gone. Delete it there and add it again".into()),
         Provider::Claude if !is_kaels_copy(plugin) && !newest.version.is_empty() && newest.version == held.version => Some(format!("something in it changed, but it still calls itself {}, and Claude Code gets only a new version", held.version)),
         Provider::Codex | Provider::Grok if held.state == State::Off => Some("it is off there, and an update can turn it on. Turn it on first".into()),
