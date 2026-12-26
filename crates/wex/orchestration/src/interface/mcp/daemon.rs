@@ -114,6 +114,10 @@ pub trait PartyDoor: Send + Sync {
     fn serve(&self, dir: PathBuf, task: Option<String>, hello: PartyHello, read: PartyRead, write: PartyWrite) -> BoxFut<'static, ()>;
     /// Turns queued or running; they keep the daemon up.
     fn busy(&self) -> usize;
+    /// Tasks waiting on a person (kept longer than idle exit, but yield when superseded).
+    fn waiting(&self) -> usize {
+        0
+    }
 }
 
 impl Hello {
@@ -204,6 +208,10 @@ impl Host {
 
     pub(super) fn party_busy(&self) -> usize {
         self.party.as_ref().map_or(0, |door| door.busy())
+    }
+
+    pub(super) fn party_waiting(&self) -> usize {
+        self.party.as_ref().map_or(0, |door| door.waiting())
     }
 
     /// The delegator for `hello`: the conversation's own when it names one (built on first
@@ -316,7 +324,7 @@ impl Host {
             Err("wrong token".into())
         } else if hello.version != VERSION {
             Err(format!("this daemon is Kael {VERSION}, not {}", hello.version))
-        } else if hello.env != self.env {
+        } else if hello.party.is_none() && hello.env != self.env {
             Err("this daemon's workers run with other settings or keys".into())
         } else {
             Ok(())
@@ -438,6 +446,7 @@ pub(super) async fn run_with_party(state: &Path, env: &str, make: Make, idle: Id
     let host = Arc::new(Host::new(me.token.clone(), env.to_string(), make, party));
     let _listed = Listed { state, me: me.clone() };
     let mut busy_at = Instant::now();
+    let mut prev_uncollected = 0usize;
     let mut look = tokio::time::interval(idle.look_every);
     loop {
         tokio::select! {
@@ -451,9 +460,11 @@ pub(super) async fn run_with_party(state: &Path, env: &str, make: Make, idle: Id
             _ = look.tick() => {
                 let (connections, mut counts) = (host.connections(), host.counts());
                 counts.running += host.party_busy();
-                if connections > 0 || counts.running > 0 {
+                counts.uncollected += host.party_waiting();
+                if connections > 0 || counts.running > 0 || counts.uncollected > prev_uncollected {
                     busy_at = Instant::now();
                 }
+                prev_uncollected = counts.uncollected;
                 let superseded = match read_address(state, env) {
                     Some(listed) => listed != me,
                     None => list(&me).is_err(),
