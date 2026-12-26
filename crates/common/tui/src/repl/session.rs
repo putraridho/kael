@@ -142,9 +142,7 @@ impl Repl {
         if copy.panel != before.panel {
             self.panel = copy.panel;
         }
-        if copy.project_servers != before.project_servers {
-            self.project_servers = copy.project_servers;
-        }
+        self.project_servers.take_in(&before.project_servers, copy.project_servers);
     }
 
     /// What is set now, for [`Repl::take_in`].

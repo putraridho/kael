@@ -35,6 +35,17 @@ pub(in crate::repl) struct ProjectServersSeen {
     pub(super) shown: BTreeSet<String>,
 }
 
+impl ProjectServersSeen {
+    /// Take in what changed on a `copy` that began with `before`: another copy can have changed the rest
+    /// meanwhile.
+    pub(super) fn take_in(&mut self, before: &Self, copy: Self) {
+        for (its, was, now) in [(&mut self.told, &before.told, copy.told), (&mut self.shown, &before.shown, copy.shown)] {
+            its.retain(|one| now.contains(one) || !was.contains(one));
+            its.extend(now.into_iter().filter(|one| !was.contains(one)));
+        }
+    }
+}
+
 /// What a notice says of `project`, as something to compare: a server that waits, with what it
 /// runs, a file of rules that waits, and a reason why something is left out; and the plugins.
 fn worth_telling(project: &ProjectServers, plugins: &[(News, String)]) -> BTreeSet<String> {
@@ -362,5 +373,19 @@ impl Repl {
             Ok(()) => self.console.out(&format!("{} {}", lk.added("✓"), lk.ink(&format!("Signed in to `{}`.", visible(server))))),
             Err(e) => self.console.out(&format!("{} {}", lk.alert("✗"), lk.secondary(&format!("Login failed: {e}")))),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_job_that_ends_late_takes_nothing_away_that_another_showed() {
+        let seen = |shown: &[&str]| ProjectServersSeen { shown: shown.iter().map(ToString::to_string).collect(), ..Default::default() };
+        let before = seen(&["old", "stays"]);
+        let mut now = seen(&["old", "stays", "of another"]);
+        now.take_in(&before, seen(&["stays", "its own"]));
+        assert_eq!(now, seen(&["stays", "of another", "its own"]));
     }
 }
