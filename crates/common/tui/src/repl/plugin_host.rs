@@ -143,7 +143,7 @@ impl Plugins {
         let has_one = |name: &str| have.iter().any(|own| own.name == name && own.by(Provider::Codex).is_some());
         let names: Vec<String> = brings.filter(|server| has_one(&server.name)).map(|server| server.name.clone()).collect();
         if !names.is_empty() {
-            plugin.notes.push(format!("Codex has {} of yours already, and keeps to that instead of the plugin's.", if names.len() == 1 { format!("a server called {}", names[0]) } else { format!("servers called {}", in_a_row(&names)) }));
+            plugin.note(Some(Provider::Codex), format!("Codex has {} of yours already, and keeps to that instead of the plugin's.", if names.len() == 1 { format!("a server called {}", names[0]) } else { format!("servers called {}", in_a_row(&names)) }));
         }
         plugin
     }

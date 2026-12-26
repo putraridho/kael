@@ -230,6 +230,42 @@ fn a_yes_to_the_one_that_grok_installed_is_none_to_another_one_of_claudes() {
     assert_eq!(world.groks(), [(markets, State::On)], "it is what the yes was to");
 }
 
+/// FOUND with grok 1.0.116: of two in marketplaces of Claude Code's it takes one, now this one and now
+/// that, also one that isn't installed and that the settings only name as off.
+#[test]
+fn one_that_the_settings_only_name_as_off_is_one_of_two_where_grok_has_the_name_on() {
+    let world = World::new();
+    world.in_claude(true);
+    let kael = world.at(".config/kael");
+    let claudes = read(&world.sources()).plugins.remove(0).by(Provider::Claude).unwrap().clone();
+    let mut files = claudes.files.unwrap();
+    files.look_at_all(std::time::Instant::now() + std::time::Duration::from_secs(9));
+    keep(&kael, &world.sources().yeses.to(For::Everywhere, Provider::Claude, "demo@market", Some(&files), false).unwrap()).unwrap();
+    let other = world.at("markets/other/plugins/demo");
+    demo(&other);
+    world.market("other", "directory", &serde_json::json!([{"name": "demo", "source": "./plugins/demo"}]));
+    world.write(".grok/config.toml", "[plugins]\nenabled = [\"demo\"]\n");
+    let says = |other: serde_json::Value, local: serde_json::Value| {
+        world.write(".claude/settings.json", &serde_json::json!({"enabledPlugins": {"demo@market": true, "demo@other": other}}).to_string());
+        world.write(".claude/settings.local.json", &serde_json::json!({"enabledPlugins": {"demo@other": local}}).to_string());
+        world.groks().into_iter().find(|(at, _)| *at == other_folder(&world)).map(|(_, state)| state)
+    };
+    use serde_json::json;
+    for (on, local) in [(json!(false), json!(null)), (json!(null), json!(false))] {
+        let state = says(on, local);
+        assert!(matches!(&state, Some(State::NeedsYes(why)) if why.contains("demo@other")), "{state:?}");
+    }
+    assert_eq!(says(json!(true), json!(null)), Some(State::Installed), "they turned that one on themselves");
+    assert_eq!(says(json!(null), json!(null)), None);
+    std::fs::remove_dir_all(&other).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    assert_eq!(says(json!(false), json!(null)), None, "an empty folder is no plugin");
+}
+
+fn other_folder(world: &World) -> PathBuf {
+    world.at("markets/other/plugins/demo")
+}
+
 #[test]
 fn codex_leaves_parts_out_and_its_hooks_wait_for_a_yes() {
     let world = World::new();

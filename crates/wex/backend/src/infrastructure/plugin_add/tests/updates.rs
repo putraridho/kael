@@ -130,6 +130,7 @@ fn updates_and_turns_in_its_home() {
         assert_eq!(bring(&home, &newest(&home, "demo").unwrap(), &[Provider::Grok]), [Ok(())]);
         assert_eq!(home.held("demo", Provider::Grok).state, State::On);
         assert_eq!(home.log("grok").matches("plugin uninstall").count(), 1, "only where it doesn't update it by itself");
+        assert!(home.log("grok").contains("plugin uninstall demo --confirm --keep-data\n"), "what the plugin saved stays");
         if is_pinned {
             std::fs::remove_file(home.at("grok.pinned")).unwrap();
             write(&home.at("shop/plugins/demo/run.sh"), "echo newest");
@@ -581,4 +582,28 @@ fn the_real_ones_update_and_turn_off_and_on() {
             }
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_update_does_nothing_where_kael_cannot_tell_what_there_is() {
+    in_a_home("updates::leaves_what_it_cannot_read");
+}
+
+#[test]
+#[ignore = "run by an_update_does_nothing_where_kael_cannot_tell_what_there_is"]
+fn leaves_what_it_cannot_read() {
+    let home = Home::here();
+    home.shop_is_a_repository();
+    assert_eq!(home.add(&home.read("o/shop", "demo"), &[Provider::Claude]), [Ok(())]);
+    let manifest = home.at("shop/plugins/demo/.claude-plugin/plugin.json");
+    write(&manifest, &std::fs::read_to_string(&manifest).unwrap().replace("1.0.0", "2.0.0"));
+    git(&home.at("shop"), &["commit", "-qam", "two"]);
+    let settings = home.at(".claude/settings.json");
+    let good = std::fs::read_to_string(&settings).unwrap();
+    write(&settings, &format!("{},", good.trim_end()));
+    let two = newest(&home, "demo").unwrap();
+    assert_eq!(of(&two), [Provider::Claude]);
+    let said = home_line(&bring(&home, &two, &[Provider::Claude]));
+    assert!(said.contains("Kael can't tell what it has") && !home.log("claude").contains("plugin update"), "Claude Code is told nothing then: {said}");
 }

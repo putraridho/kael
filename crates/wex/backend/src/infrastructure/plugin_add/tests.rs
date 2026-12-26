@@ -74,7 +74,7 @@ fn a_marketplace_in_a_folder_offers_its_plugins() {
     assert_eq!((demo.files.parts.servers.len(), demo.files.parts.hooks.len()), (1, 1));
     let programs: Vec<(&str, &str)> = demo.files.parts.programs.iter().map(|program| (program.kind, program.entry["command"].as_str().unwrap())).collect();
     assert_eq!(programs, [("shell lines", "whoami"), ("skill hooks", "  Stop: x")]);
-    assert!(plugin.notes[0].contains("(token)") && plugin.takers().eq(ADDS_TO));
+    assert!(plugin.notes(&ADDS_TO)[0].contains("(token)") && plugin.takers().eq(ADDS_TO));
     let read = |name: &str| read_offer(offer(&shop, name), &[], &Stop::default());
     let bare = read("bare").unwrap();
     assert_eq!(FROM_MARKETPLACES.map(|provider| bare.of(provider).unwrap().files.parts.hooks.len()), [1, 0], "its marketplace has the hook, not as Codex takes one");
@@ -160,6 +160,7 @@ fn in_a_home(test: &str) {
         .env("CODEX_BIN", at("codex"))
         .env("GROK_BIN", at("grok"))
         .env("AGY_BIN", at("agy"))
+        .current_dir(at("project"))
         .output()
         .unwrap();
     assert!(ran.status.success(), "{}{}", String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));
@@ -517,7 +518,7 @@ fn adds_from_the_official_marketplace(provider: Provider) {
         };
         let read = started.elapsed();
         let runs = plugin.of(provider).map(|of| (of.files.parts.servers.len(), of.files.parts.hooks.len(), of.files.parts.programs.len()));
-        println!("{name}: claude {:?}, {} {runs:?}, notes {:?}, read in {read:?}", why(&plugin, Provider::Claude), provider.name(), plugin.notes);
+        println!("{name}: claude {:?}, {} {runs:?}, notes {:?}, read in {read:?}", why(&plugin, Provider::Claude), provider.name(), plugin.notes(&ADDS_TO));
         if runs.is_ok() {
             let added = home.add(&plugin, &[provider]);
             println!("  added: {added:?}");

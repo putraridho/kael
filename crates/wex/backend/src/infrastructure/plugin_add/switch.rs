@@ -6,7 +6,7 @@ use kael_shared::infrastructure::settings_file;
 use serde_json::json;
 
 use super::along::Along;
-use super::change::{can_be_installed_here, Done, Has};
+use super::change::{can_be_installed_here, Done, Has, NO_FOLDER};
 use super::look::ids_needed_by;
 use super::update::is_the_one;
 use super::{is_a_name, own_command, Stop, FROM_MARKETPLACES, STOPPED};
@@ -70,12 +70,14 @@ pub fn turn(from: &Sources, listed: &Listed, wanted: &[(Provider, bool)], stop: 
         if stop.load(Ordering::Relaxed) {
             return Err(STOPPED.into());
         }
+        let user = from.kael.as_deref().ok_or(NO_FOLDER)?;
+        let _at_work = if on { before.while_at_work(from, user, held.provider)? } else { None };
         let done = if held.provider == Provider::Codex { in_codex(from, &held.id, on) } else { own_command::turn(&from.dir, held.provider, &held.id, on, stop) };
         let now = Has::now(from, held.provider);
         let along = if on { Along::with(from, &before, &now, &held.id) } else { Along::default() };
-        if let Some(user) = from.kael.as_deref().filter(|_| along.is_more()) {
+        if along.is_more() {
             let is_off = turn_off(from, held.provider, &held.id).map_or_else(|why| format!("it is on, and Kael couldn't turn it off again ({why})"), |()| "Kael turned it off again".into());
-            return along.said_with("on", along.undone_after(from, user, &before, &held.id, Err(is_off), "on"));
+            return along.said_with("on", along.undone_after(from, user, &before, Err(is_off), "on"));
         }
         let done = match (now.unread, self::is_on_now(from, held)) {
             (Some(why), _) => Err(format!("Kael can't tell whether it is on now: {why}")),

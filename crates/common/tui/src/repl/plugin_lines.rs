@@ -177,7 +177,7 @@ impl Plugins {
             return Err(format!("{} {} have {}", names(&missing), if missing.len() == 1 { "doesn't" } else { "don't" }, visible(&plugin.name)));
         }
         let newest = self.newest_of(plugin, Some(&line.words), &shelf.plugins, stop)?;
-        let (page, of) = update_text(&newest, plugin, &line.only, &shelf.providers, width, lk);
+        let (page, of) = update_text(shelf, &newest, plugin, &line.only, width, lk);
         let is_among = |one: &plugin_add::Update| line.only.is_empty() || line.only.contains(&one.was.provider);
         let has = |provider: &Provider| plugin.held.iter().any(|held| held.provider == *provider && !held.through_claude);
         let waits: Vec<Provider> = plugin.held.iter().filter(|held| (line.only.is_empty() || line.only.contains(&held.provider)) && held.is_held_back()).map(|held| held.provider).collect();
@@ -265,7 +265,7 @@ impl Plugins {
         let line = &read_there(line, &offers);
         if let Some(offer) = named(&offers, line)? {
             let mut plugin = plugin_add::read_offer(offer, &shelf.plugins, stop)?;
-            plugin.notes.extend(problems.into_iter().filter(|why| why.starts_with(&format!("{}: ", offer.marketplace))));
+            problems.into_iter().filter(|why| why.starts_with(&format!("{}: ", offer.marketplace))).for_each(|why| plugin.note(None, why));
             return self.put_or_show(shelf, plugin, line, shown, stop, (width, lk));
         }
         let found = matching(&offers, &line.words);
@@ -302,7 +302,7 @@ impl Plugins {
             () if !can.is_empty() => lk.decide(&format!("{} can't take it, but {} can.", names(&line.only), names(&can))),
             () => lk.decide("No AI that you have can take it."),
         };
-        Ok(Typed::ToRead { page: offer_text(&plugin, if line.only.is_empty() { &shelf.providers } else { &line.only }, width, lk), end, mark: (!to.is_empty()).then_some(mark), to })
+        Ok(Typed::ToRead { page: offer_text(shelf, &plugin, if line.only.is_empty() { &shelf.providers } else { &line.only }, width, lk), end, mark: (!to.is_empty()).then_some(mark), to })
     }
 
     /// Delete the plugin of `line`, by its name or by what an AI calls it, or say first what goes.
