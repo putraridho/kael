@@ -246,6 +246,17 @@ impl World {
         Ok(self.env(&[("CLAUDE_BIN", Some(&at("claude-or-plugins"))), ("CODEX_BIN", Some(&at("codex-or-plugins"))), ("FAKE_MARKET", Some(shop))]))
     }
 
+    /// Grok and Antigravity beside those of [`Self::add_plugin_commands`], in the same `env`.
+    pub(crate) fn add_plugin_takers(&self, env: &mut BTreeMap<String, String>, shop: &str) -> R<()> {
+        for (name, variable) in [("grok", "GROK_BIN"), ("agy", "AGY_BIN")] {
+            let at = Path::new(&self.tmp).join("plugin-commands").join(name);
+            write_executable(&at, include_str!("../../../crates/common/testkit/src/plugin_taker.sh"))?;
+            env.insert(variable.into(), at.display().to_string());
+        }
+        env.insert("FAKE_REPO".into(), format!("{shop}/plugins/tidy"));
+        Ok(())
+    }
+
     /// Make the fake claude a planner that hands two pieces to workers, in a project whose
     /// tests pass, so a finished piece merges when it is collected.
     pub(crate) fn add_planner(&self) -> R<()> {

@@ -318,6 +318,30 @@ fn antigravitys_plugins_are_there_but_their_switch_is_unknown() {
 }
 
 #[test]
+fn all_that_antigravity_starts_is_on_the_page() {
+    let world = World::new();
+    let write = |file: &str, text: &str| world.write(&format!(".gemini/config/plugins/maps/{file}"), text);
+    write("plugin.json", r#"{"name":"maps"}"#);
+    write("mcp.json", r#"{"mcpServers":{"other":{"command":"o"}}}"#);
+    write("sidecars/watch/sidecar.json", r#"{"command":["watch"]}"#);
+    write("sidecars/README.md", "about them");
+    write("hooks.json", r#"{"$schema":"x","one":{"enabled":true,"PreToolUse":[{"matcher":"run_command","hooks":[{"command":"see"}]}]},"two":{"Stop":[{"type":"command","command":"bye"}]}}"#);
+    let its = || parts(&world.one(), Provider::Antigravity).clone();
+    let hooks = |parts: &Parts| parts.hooks.iter().map(|hook| format!("{} {} {}", hook.event, hook.matcher, hook.entry["command"].as_str().unwrap())).collect::<Vec<_>>();
+    assert_eq!((hooks(&its()), its().unread), (vec!["PreToolUse run_command see".to_string(), "Stop  bye".into()], vec![]));
+    assert_eq!(its().programs.iter().map(|program| (program.kind, program.name.as_str())).collect::<Vec<_>>(), [("sidecars", "watch")]);
+    assert!(its().servers.is_empty(), "a plugin of Antigravity's own has them in mcp_config.json");
+    write("plugin.json", r#"{"name":"maps","$schema":"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"}"#);
+    assert_eq!(runs(&its().servers), [("other", "o")]);
+    write("com.google.antigravity/mcp_config.json", r#"{"mcpServers":{"other":{"command":"p"}}}"#);
+    write("sidecars/odd/sidecar.json", "{");
+    write("hooks.json", r#"{"one":{"Stop":"bye"}}"#);
+    assert_eq!(its().unread, ["sidecars/odd/sidecar.json", "com.google.antigravity/mcp_config.json", "hooks.json"]);
+    write("hooks.json", r#"{"hooks":{"Stop":[{"command":"bye"}]}}"#);
+    assert_eq!(hooks(&its()), ["Stop  bye"], "as agent-plugins.org has it");
+}
+
+#[test]
 fn a_plugin_that_the_project_turns_on_and_the_person_lacks_has_nothing_to_say_yes_to() {
     let world = World::new();
     world.write("project/.claude/settings.json", r#"{"enabledPlugins":{"team@theirs":true,"off@theirs":false}}"#);

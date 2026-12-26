@@ -238,7 +238,7 @@ fn anew(from: &Sources, plugin: &ToAdd, was: &Held, stop: &Stop, add: impl FnOnc
         let is_there = now.own(&was.id).is_some();
         now.unread.map_or(Ok(is_there), |why| Err(format!("Kael can't tell what it has now: {why}")))
     };
-    let deleted = uninstall(from, was.provider, &was.id, stop);
+    let deleted = uninstall(from, was.provider, &was.id, true, stop);
     if is_there()? {
         return Err(deleted.err().unwrap_or_else(|| "it didn't delete the old one".into()));
     }

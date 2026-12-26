@@ -193,13 +193,17 @@ pub(super) fn to_add(mut offer: Offer, folder: PathBuf, downloads: Vec<super::Do
         }
         Some(groks)
     });
-    let other_name = of.iter().filter(|(provider, _)| !FROM_MARKETPLACES.contains(provider)).find_map(|(_, of)| of.as_ref().ok()?.own_name.clone()).filter(|own| *own != offer.name);
+    let own_name = |(provider, of): &(Provider, Result<Unpacked, String>)| Some((if *provider == Provider::Grok { "Grok" } else { "Antigravity" }, of.as_ref().ok()?.own_name.clone()?));
+    let other_names: Vec<(&str, String)> = of.iter().filter(|(provider, _)| !FROM_MARKETPLACES.contains(provider)).filter_map(own_name).filter(|(_, own)| *own != offer.name).collect();
     let first = of.iter().find_map(|(_, of)| of.as_ref().ok());
     if let Some(first) = first.filter(|_| offer.description.is_empty()) {
         offer.description = Some(&first.description).filter(|text| *text != ADDED).cloned().unwrap_or_default();
     }
     let mut notes = Vec::new();
-    notes.extend(other_name.map(|own| format!("In Grok and Antigravity it is called {own}.")));
+    match other_names.as_slice() {
+        [(one, own), (other, same)] if own == same => notes.push(format!("In {one} and {other} it is called {own}.")),
+        each => notes.extend(each.iter().map(|(name, own)| format!("In {name} it is called {own}."))),
+    }
     if let Some((_, Ok(plugin))) = of.iter().find(|(provider, _)| *provider == Provider::Claude) {
         if !plugin.asks_for.is_empty() {
             notes.push(format!("It asks for settings ({}). Once it is added, give them in Claude Code: /plugin", plugin.asks_for.join(", ")));
@@ -252,6 +256,11 @@ fn leads_out(value: &Value) -> bool {
     }
 }
 
+/// <https://antigravity.google/docs/build-plugins.md>
+fn is_a_name_in_antigravity(name: &str) -> bool {
+    name.split('-').all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()))
+}
+
 /// Why `provider` can't have the plugin.
 fn why_not(offer: &Offer, id: &str, provider: Provider, plugin: &Unpacked, folder: &Path, have: &[Listed]) -> Option<String> {
     let rows = || have.iter().filter(|listed| listed.place == Place::Everywhere);
@@ -286,14 +295,13 @@ fn why_not(offer: &Offer, id: &str, provider: Provider, plugin: &Unpacked, folde
     if let Some(own) = plugin.own_name.as_ref().filter(|own| provider == Provider::Codex && **own != offer.name) {
         return Some(format!("it takes a plugin only under its own name, which is {own}"));
     }
-    if !is_in_a_market && !plugin.own_name.as_deref().is_some_and(|own| is_a_name(own) && (provider != Provider::Grok || is_a_name_in_grok(own))) {
-        let how = if provider == Provider::Grok { " of small letters, digits and -" } else { "" };
-        return Some(format!("it needs a plugin that has a name{how} in its manifest"));
+    if !is_in_a_market && !plugin.own_name.as_deref().is_some_and(|own| is_a_name(own) && if provider == Provider::Grok { is_a_name_in_grok(own) } else { is_a_name_in_antigravity(own) }) {
+        return Some("it needs a plugin that has a name of small letters, digits and - in its manifest".into());
     }
-    if provider == Provider::Antigravity && !is_antigravitys(folder) && ["mcp_config.json", "hooks.json"].into_iter().any(has) {
+    if provider == Provider::Antigravity && !is_antigravitys(folder) && ["mcp_config.json", "hooks.json", "mcp.json", "sidecars"].into_iter().any(|part| folder.join(part).exists()) {
         let (its_own, known) = (Unpacked::read(folder, &Value::Null, provider).files, commands(&plugin.files));
         if !its_own.parts.unread.is_empty() || commands(&its_own).iter().any(|made| !known.contains(made)) {
-            return Some("it was made for Claude Code, but has a mcp_config.json or hooks.json that Antigravity may take as its own".into());
+            return Some("it was made for Claude Code, but has other servers, hooks or programs of its own for Antigravity".into());
         }
     }
     let parts = &plugin.files.parts;

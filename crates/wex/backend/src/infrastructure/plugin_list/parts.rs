@@ -38,6 +38,8 @@ const MORE: &str = "more than the first files of a kind";
 
 const LANGUAGE_SERVERS: &str = "language servers";
 const MONITORS: &str = "monitors";
+/// Programs that the Antigravity App starts and keeps running.
+const SIDECARS: &str = "sidecars";
 /// JavaScript that Claude Code runs in its own process.
 const MODULES: &str = "code in Claude";
 /// Commands that the AI can call by their name while the plugin is on.
@@ -156,7 +158,7 @@ pub struct Other {
 }
 
 /// The file or folder of a kind, and the word for it in a manifest.
-const OTHERS: [(&str, &str, Other); 8] = [
+const OTHERS: [(&str, &str, Other); 9] = [
     (".lsp.json", "lspServers", Other { kind: LANGUAGE_SERVERS, by: &[Provider::Claude, Provider::Grok] }),
     ("monitors", "monitors", Other { kind: MONITORS, by: &[Provider::Claude] }),
     ("themes", "themes", Other { kind: "themes", by: &[Provider::Claude] }),
@@ -164,6 +166,7 @@ const OTHERS: [(&str, &str, Other); 8] = [
     (WORKFLOWS, WORKFLOWS, Other { kind: WORKFLOWS, by: &[Provider::Claude] }),
     ("bin", "bin", Other { kind: SHELL, by: &[Provider::Claude, Provider::Antigravity] }),
     (".app.json", "apps", Other { kind: "ChatGPT apps", by: &[Provider::Codex] }),
+    (SIDECARS, SIDECARS, Other { kind: SIDECARS, by: &[Provider::Antigravity] }),
     ("rules", "rules", Other { kind: "rules", by: &[Provider::Antigravity] }),
 ];
 
@@ -787,6 +790,39 @@ fn hooks_in((name, file): &(String, Value), unread: &mut Vec<String>) -> Vec<Hoo
     found
 }
 
+/// Antigravity's own `hooks.json` has groups with a name, each with its events. A file that could be
+/// anything else stays as it is.
+/// <https://antigravity.google/docs/hooks>
+fn groups_in((name, file): (String, Value)) -> Vec<(String, Value)> {
+    let groups = file.as_object().filter(|_| file["hooks"].is_null()).cloned().unwrap_or_default();
+    let groups: Vec<_> = groups.into_iter().filter(|(key, _)| key != "$schema").collect();
+    let events = |group: &Value| group.as_object().map(|group| group.iter().filter(|(key, _)| *key != "enabled").map(|(event, handlers)| (event.clone(), handlers.clone())).collect::<serde_json::Map<_, _>>());
+    match groups.iter().map(|(_, group)| events(group)).collect::<Option<Vec<_>>>() {
+        Some(all) if !all.is_empty() => all.into_iter().map(|events| (name.clone(), json!({ "hooks": events }))).collect(),
+        _ => vec![(name, file)],
+    }
+}
+
+/// What only Antigravity starts: its sidecars, and the servers of `mcp.json` where the manifest is one of
+/// agent-plugins.org.
+/// <https://antigravity.google/docs/build-plugins.md> and `sidecars.md` beside it
+fn only_in_antigravity(folder: &Path, manifest: &Manifest, unread: &mut Vec<String>) -> (Vec<Server>, Vec<Program>) {
+    let sidecars = entries(&folder.join(SIDECARS), unread).into_iter().filter(|at| at.is_dir()).filter_map(|at| {
+        let name = at.file_name()?.to_string_lossy().into_owned();
+        let file = format!("{SIDECARS}/{name}/sidecar.json");
+        folder.join(&file).symlink_metadata().ok()?;
+        let entry = within(folder, &file).and_then(|at| settings(&at, false).ok().flatten()).filter(Value::is_object);
+        unread.extend(entry.is_none().then_some(file));
+        Some(Program { kind: SIDECARS, name, entry: entry? })
+    }).collect();
+    if !manifest.whole["$schema"].as_str().is_some_and(|schema| schema.contains("agent-plugins.org")) {
+        return (Vec::new(), sidecars);
+    }
+    let changes = "com.google.antigravity/mcp_config.json";
+    unread.extend(folder.join(changes).symlink_metadata().is_ok().then(|| changes.to_string()));
+    (declared(folder, &["mcp.json"], &Value::Null, "mcpServers", unread).iter().flat_map(|(_, file)| servers_in(file)).collect(), sidecars)
+}
+
 /// What the plugin starts besides servers and hooks. `hooks` are its files of those, which name
 /// the modules too.
 fn programs(folder: &Path, manifest: &Manifest, hooks: &[(String, Value)], unread: &mut Vec<String>) -> Vec<Program> {
@@ -924,6 +960,8 @@ pub(super) fn of(folder: &Path, manifest: &Manifest, provider: Provider) -> Part
     let (its_servers, its_hooks) = if provider == Provider::Antigravity { ("mcp_config.json", "hooks.json") } else { (".mcp.json", "hooks/hooks.json") };
     let from = found_by(provider, folder, its_servers, manifest, "mcpServers", &mut unread);
     let mut servers: Vec<Server> = from.iter().flat_map(|(_, file)| servers_in(file)).collect();
+    let (more, sidecars) = if provider == Provider::Antigravity { only_in_antigravity(folder, manifest, &mut unread) } else { Default::default() };
+    servers.extend(more);
     let mut known = std::collections::BTreeSet::new();
     if provider == Provider::Claude {
         servers.reverse();
@@ -933,9 +971,10 @@ pub(super) fn of(folder: &Path, manifest: &Manifest, provider: Provider) -> Part
         servers.retain(|server| known.insert((server.name.clone(), server.entry.to_string())));
     }
     let texts = found_by(provider, folder, its_hooks, manifest, "hooks", &mut unread);
+    let texts = if provider == Provider::Antigravity { texts.into_iter().flat_map(groups_in).collect() } else { texts };
     let mut all = skills(folder, manifest, provider, &mut unread);
     all.extend(commands(folder, manifest, provider, &mut unread));
-    let programs = [programs(folder, manifest, &texts, &mut unread), in_texts(folder, manifest, &all, provider, &mut unread)].concat();
+    let programs = [sidecars, programs(folder, manifest, &texts, &mut unread), in_texts(folder, manifest, &all, provider, &mut unread)].concat();
     let mut hooks: Vec<Hook> = texts.iter().flat_map(|file| hooks_in(file, &mut unread)).collect();
     if servers.len() > MOST_LISTED || hooks.len() > MOST_LISTED {
         unread.push("more than the first ones".into());

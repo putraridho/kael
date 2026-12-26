@@ -59,6 +59,12 @@ impl Unpacked {
         Self { without, needs: Vec::new(), ..claudes }
     }
 
+    /// What the manifest of the plugin in `folder` says of its name and its version.
+    pub(in crate::infrastructure) fn name_and_version(folder: &Path, provider: Provider) -> (String, String) {
+        let manifest = Manifest::of(folder, provider);
+        (manifest.name_in(folder), manifest.version)
+    }
+
     /// The plugins that the one in `folder` says that it needs in Claude Code.
     pub(in crate::infrastructure) fn needs_of(folder: &Path) -> Vec<String> {
         Manifest::of(folder, Provider::Claude).needs().into_iter().map(|(id, _)| id).collect()

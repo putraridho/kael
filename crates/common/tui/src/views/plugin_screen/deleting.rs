@@ -31,7 +31,12 @@ fn is_another(plugin: &Listed, held: &Held) -> bool {
 /// `needed_by`: the plugins that need this one in Claude Code.
 pub(super) fn what_goes(plugin: &Listed, from: &[Provider], needed_by: &[String]) -> String {
     let what = if plugin.pack.is_some() { "This deletes its folder from Kael." } else { "Its files go, and your yes to what it runs." };
-    let claudes = if from.contains(&Provider::Claude) { " Claude Code also deletes the settings and the data that the plugin saved there." } else { "" };
+    let claudes = match (from.contains(&Provider::Claude), from.contains(&Provider::Grok)) {
+        (true, true) => " Claude Code and Grok also delete the settings and the data that the plugin saved there.",
+        (true, false) => " Claude Code also deletes the settings and the data that the plugin saved there.",
+        (false, true) => " Grok also deletes the data that the plugin saved there.",
+        (false, false) => "",
+    };
     let again = if from.contains(&Provider::Antigravity) { "You can add it again, unless you made it yourself in Antigravity: then no copy is left." } else { "You can add it again." };
     let needy: Vec<&str> = needed_by.iter().map(String::as_str).filter(|_| from.contains(&Provider::Claude)).collect();
     let needy = match needy.as_slice() {

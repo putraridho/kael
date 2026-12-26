@@ -407,14 +407,15 @@ impl Reading<'_> {
     }
 
     /// Antigravity's docs name the folders and the `disabled` of a manifest, but not where the
-    /// person's own on and off is kept.
+    /// person's own on and off is kept. A plugin is called what its manifest says, and its folder can
+    /// have another name.
     fn antigravitys(&mut self) {
         let theirs = self.from.home.as_ref().map(|home| (home.join(".gemini/config/plugins"), Place::Everywhere));
         let projects = (self.from.dir.join(".agents/plugins"), Place::Project);
         for (at, place) in theirs.into_iter().chain([projects]) {
             for folder in self.folders(&at).unwrap_or_default().into_iter().filter(|folder| ["plugin.json", ".antigravity-plugin/plugin.json"].iter().any(|file| folder.join(file).is_file())) {
                 let Some(manifest) = self.manifest(&folder, Provider::Antigravity) else { break };
-                let (id, starts_off, from, end) = (file_name(&folder), manifest.starts_off, self.from, self.end_of_all);
+                let (id, starts_off, from, end) = (manifest.name_in(&folder), manifest.starts_off, self.from, self.end_of_all);
                 self.add(Found::at(Provider::Antigravity, place, id.clone(), folder, manifest), false, |files| match place {
                     _ if starts_off => State::Off.into(),
                     Place::Project => {
