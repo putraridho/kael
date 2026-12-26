@@ -20,7 +20,7 @@ fn is_very_big(home: &Home, name: &str) {
 fn brought_along() {
     let home = Home::here();
     let server = |name: &str, command: &str| write(&home.at(&format!("shop/plugins/{name}/.mcp.json")), &json!({ "srv": { "command": command } }).to_string());
-    let names = ["own", "same", "off", "solo", "kept", "big", "grown", "swapped"];
+    let names = ["own", "same", "off", "solo", "kept", "big", "grown", "swapped", "script"];
     let list = home.at("shop/.claude-plugin/marketplace.json");
     let mut shop: Value = serde_json::from_str(&std::fs::read_to_string(&list).unwrap()).unwrap();
     for name in names {
@@ -33,13 +33,15 @@ fn brought_along() {
     write(&home.at("codex"), &PLUGIN_INSTALLER.replacen("echo", &format!("FAKE_MARKET={}\necho", home.at("shop").display()), 1));
     let codex = |words: &[&str]| assert!(Command::new(home.at("codex")).arg("plugin").args(words).status().unwrap().success());
     codex(&["marketplace", "add", "o/shop"]);
-    ["own@shop", "same@shop", "off@shop", "big@shop", "grown@shop", "swapped@shop"].iter().for_each(|id| codex(&["add", id]));
+    ["own@shop", "same@shop", "off@shop", "big@shop", "grown@shop", "swapped@shop", "script@shop"].iter().for_each(|id| codex(&["add", id]));
     codex(&["disable", "off@shop"]);
-    ["big", "grown", "swapped"].iter().for_each(|name| is_very_big(&home, name));
+    ["big", "grown", "swapped", "script"].iter().for_each(|name| is_very_big(&home, name));
     ["solo", "kept"].iter().for_each(|name| assert_eq!(home.add(&home.read("o/shop", name), &[Provider::Codex]), [Ok(())]));
-    assert_eq!(names.map(|name| home.held(name, Provider::Codex).is_held_back()), [false; 8]);
+    assert_eq!(names.map(|name| home.held(name, Provider::Codex).is_held_back()), [false; 9]);
     assert_eq!(home.yeses(), 2, "nothing changed, so only those that were added have a yes");
     write(&home.at("shop/plugins/grown/data.bin"), "small now");
+    write(&home.at("shop/plugins/script/run.js"), "what a server runs");
+    git(&home.at("shop"), &["add", "-f", "."]);
     ["own", "off", "solo", "swapped"].iter().for_each(|name| server(name, "unread"));
     git(&home.at("shop"), &["commit", "-qam", "two"]);
 
@@ -47,10 +49,10 @@ fn brought_along() {
     let note = demo.notes.iter().find(|note| note.starts_with("Codex brings all")).unwrap();
     assert!(note.contains("own") && note.contains("same") && note.contains("solo") && !note.contains("off,"), "{note}");
     assert_eq!(home.add(&demo, &[Provider::Codex]), [Ok(())]);
-    assert_eq!(names.map(|name| home.held(name, Provider::Codex).is_held_back()), [true, false, false, true, false, false, true, true], "{names:?}");
+    assert_eq!(names.map(|name| home.held(name, Provider::Codex).is_held_back()), [true, false, false, true, false, false, true, true, true], "{names:?}");
     assert_eq!(home.held("off", Provider::Codex).state, State::Off);
-    assert_eq!(Holds::from(&home.sources(), &[]).codex.into_iter().collect::<Vec<_>>(), ["grown@shop", "own@shop", "solo@shop", "swapped@shop"].map(|id| (id.to_string(), false)));
-    assert_eq!(home.yeses(), 6, "same and big go on without one: demo, own, solo, kept, grown and swapped");
+    assert_eq!(Holds::from(&home.sources(), &[]).codex.into_iter().collect::<Vec<_>>(), ["grown@shop", "own@shop", "script@shop", "solo@shop", "swapped@shop"].map(|id| (id.to_string(), false)));
+    assert_eq!(home.yeses(), 7, "same and big go on without one: demo, own, solo, kept, grown, swapped and script");
 }
 
 #[cfg(unix)]

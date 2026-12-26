@@ -27,7 +27,7 @@ pub use read::{read, Read};
 pub(in crate::infrastructure) use read::read_in;
 pub use texts::library;
 pub use unpacked::Unpacked;
-pub(in crate::infrastructure) use whole::{is_pythons, mark_of, take_out};
+pub(in crate::infrastructure) use whole::{is_pythons, mark_of, sizes_of, take_out};
 pub use whole::Whole;
 pub use yes::{keep, take_back, For, Yes, Yeses};
 pub(in crate::infrastructure) use yes::{expect, forget, keep_only, settle};
