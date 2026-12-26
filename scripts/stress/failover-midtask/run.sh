@@ -21,7 +21,7 @@ for secs in "$@"; do
   rm -rf "$trial"
   mkdir -p "$trial/state/kael"
   cp -r "$here/seed" "$trial/work"
-  printf '%s\n' ${STRESS_OFF:-deepseek antigravity grok oathbreaker nanogpt} > "$trial/state/kael/providers-off"
+  printf '%s\n' ${STRESS_OFF:-deepseek antigravity grok opencode-go oathbreaker nanogpt} > "$trial/state/kael/providers-off"
   (cd "$trial/work" && git init -q && git add -A && git -c user.name=stress -c user.email=stress@localhost commit -qm seed)
   echo "== trial $n: cut after ${secs}s ($(date +%H:%M:%S))"
   (

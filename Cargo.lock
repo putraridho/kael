@@ -907,11 +907,13 @@ dependencies = [
 name = "kael-backend"
 version = "1.71.0"
 dependencies = [
+ "axum",
  "indexmap",
  "kael-approval",
  "kael-shared",
  "kael-testkit",
  "libc",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",

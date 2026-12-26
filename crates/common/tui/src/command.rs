@@ -13,6 +13,7 @@ use kael_backend::infrastructure::mcp_list::{Place, Provider};
 use typo::closest_command;
 use crate::permissions_command;
 use crate::repl::guard_commands::GuardCmd;
+use crate::repl::session_cmds::instructions::InitCmd;
 use kael_approval::application::extensions as ext;
 use kael_approval::application::extensions::ExtCmd;
 use kael_approval::domain::mode::Mode;
@@ -120,7 +121,7 @@ pub enum Command {
     Sessions(crate::repl::library_command::SessionsCmd),
     /// `/project ...`: kind, repo map, checks and notes of this project.
     Project(crate::repl::project_command::ProjectCmd),
-    /// `/rename [name]`: name this session; with no name, say what it is called.
+    /// `/rename [name]`: name this session; with no name, a model names it from the whole chat.
     Rename(Option<String>),
     /// `/permissions [allow <rule> | remove <rule or folder> | dir <path>]`.
     Permissions(PermissionsCmd),
@@ -150,10 +151,8 @@ pub enum Command {
     Copy,
     /// `/edit`: write the message in `$EDITOR`.
     Edit,
-    /// `/init`: have the agent write the project's instructions file.
-    Init,
-    /// `/memory`: open the project's instructions file in `$EDITOR`.
-    Memory,
+    /// `/init [edit|update]`: the project's instructions, written, edited or updated.
+    Init(InitCmd),
     /// `/review [focus]`: review the uncommitted changes, read-only.
     Review(Option<String>),
     /// `/config`: the effective settings.
@@ -171,7 +170,7 @@ pub enum Command {
     /// sent to the model: a typo must not cost a turn.
     /// `args` is the rest of the line: a custom command or recipe of that name may take it.
     Unknown { typed: String, args: String, suggestion: Option<&'static str> },
-    /// `/extensions`, `/recipe`, `/skill`, `/hooks`.
+    /// `/plugins`, `/recipe`, `/skill`, `/hooks`.
     Ext(ExtCmd),
 }
 
@@ -234,6 +233,16 @@ fn server_and_word(rest: &str) -> Option<(String, Option<&str>)> {
     (!server.is_empty() && !more.contains(char::is_whitespace)).then(|| (server.to_string(), (!more.is_empty()).then_some(more)))
 }
 
+/// `line` with "opencode go" as the one word that the provider is called.
+fn opencode_go_joined(line: &str) -> Option<String> {
+    let mut words: Vec<String> = line.split_whitespace().map(str::to_string).collect();
+    let is_go = |w: &str| w.to_ascii_lowercase().split(':').next() == Some("go");
+    let at = words.windows(2).position(|w| w[0].eq_ignore_ascii_case("opencode") && is_go(&w[1]))?;
+    let go = words.remove(at + 1);
+    words[at] = format!("{}-{go}", words[at]);
+    Some(words.join(" "))
+}
+
 /// Read one input line.
 pub fn parse(line: &str) -> Command {
     let line = line.trim();
@@ -258,6 +267,9 @@ pub fn parse(line: &str) -> Command {
     };
     let lower = head.to_ascii_lowercase();
     let head = lower.as_str();
+    if let Some(joined) = opencode_go_joined(line).filter(|_| matches!(head, "/model" | "/providers")) {
+        return parse(&joined);
+    }
     if let Some(learn) = crate::views::learn::Learn::parse(head, rest().as_deref()) {
         return learn.map_or_else(Command::Invalid, Command::Learn);
     }
@@ -268,7 +280,7 @@ pub fn parse(line: &str) -> Command {
         "/quit" | "/exit" => Command::Quit,
         "/new" => Command::New,
         "/help" | "/status" | "/doctor" | "/update" | "/uninstall" | "/undo" | "/clear" | "/context" | "/cost" | "/usage" | "/why" | "/copy" | "/edit" | "/cache"
-        | "/init" | "/memory" | "/config"
+        | "/config"
             if arg.is_some() =>
         {
             usage_error(if head == "/usage" { "/cost" } else { head })
@@ -296,8 +308,14 @@ pub fn parse(line: &str) -> Command {
         "/export" => Command::Export(rest()),
         "/copy" => Command::Copy,
         "/edit" => Command::Edit,
-        "/init" => Command::Init,
-        "/memory" => Command::Memory,
+        "/init" => match (arg.map(str::to_ascii_lowercase).as_deref(), extra) {
+            (None, _) => Command::Init(InitCmd::WriteOrChoose),
+            (Some("edit"), false) => Command::Init(InitCmd::Edit),
+            (Some("update"), false) => Command::Init(InitCmd::Update),
+            _ => invalid("usage: /init [edit|update]"),
+        },
+        retired::MEMORY if arg.is_some() => invalid("usage: /init edit"),
+        retired::MEMORY => Command::Init(InitCmd::Edit),
         "/review" => Command::Review(rest()),
         "/config" => Command::Config,
         "/agents" => match (arg.map(str::to_ascii_lowercase).as_deref(), extra) {
@@ -417,11 +435,12 @@ pub fn parse(line: &str) -> Command {
             [word] => kael_turn::domain::team_choice::Grilling::parse(word).map_or_else(|| invalid("usage: /settings grilling [ask | always | never]"), |g| Command::Grilling(Some(g))),
             _ => invalid("usage: /settings grilling [ask | always | never]"),
         },
-        "/extensions" | "/recipe" | "/skill" | "/hooks" | "/settings" => {
+        "/plugins" | "/recipe" | "/skill" | "/hooks" | "/settings" => {
             ext::parse_command(head, rest().as_deref()).map_or(Command::Empty, |r| r.map_or_else(Command::Invalid, Command::Ext))
         }
         h if h.starts_with('/') && !h[1..].contains('/') => {
-            Command::Unknown { typed: head.to_string(), args: rest().unwrap_or_default(), suggestion: closest_command(head) }
+            let typed = line.split_whitespace().next().filter(|typed| typed.contains(':')).unwrap_or(head);
+            Command::Unknown { typed: typed.to_string(), args: rest().unwrap_or_default(), suggestion: closest_command(head) }
         }
         _ => Command::Prompt(line.to_string()),
     }

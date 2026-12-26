@@ -242,7 +242,7 @@ fn days_in_month(y: i32, m: u32) -> Option<u32> {
     }
 }
 
-fn parse_iso8601_with_offset(text: &str) -> Option<u64> {
+pub(super) fn parse_iso8601_with_offset(text: &str) -> Option<u64> {
     let (date_part, rest) = text.split_once(['T', 't'])?;
     let (y, m, d) = parse_ymd(date_part)?;
     let (time_and_frac, offset_s) = if let Some(t) = rest.strip_suffix(['Z', 'z']) {

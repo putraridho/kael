@@ -9,7 +9,7 @@
 //! 1. filters to the models that are really usable (logged in, not cooling down, billing
 //!    allowed: [`kael_providers::application::provider_registry::Runtime`], [`kael_catalog::domain::model_table::Usable`]),
 //! 2. applies hard safety rules ([`pick_worker`]: never Top tier, never Fable/Astra/
-//!    Carbon, security work never to DeepSeek/Grok, code-writing work never below
+//!    Carbon, security work never to DeepSeek, Grok or OpenCode Go, code-writing work never below
 //!    Everyday), and
 //! 3. maps Jev's judgment of the brief (its task type, via the catalog's chains) to the
 //!    first model that passes.

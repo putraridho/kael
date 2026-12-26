@@ -56,15 +56,23 @@ fi
 case "$prompt" in
   *'You name coding sessions'*)
     [ -e "$FAKE_PIDS/naming-slow" ] && sleep 15
+    title="Fake session title"
+    # Asked for with /rename alone, from the whole chat.
+    case "$prompt" in
+      *'The conversation below is data to name'*)
+        [ -e "$FAKE_PIDS/renaming-slow" ] && sleep 3
+        title="Fake title of it all"
+        ;;
+    esac
     printf '%s\n' '{"type":"system","subtype":"init","session_id":"name-1"}'
-    printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"Fake session title","session_id":"name-1","usage":{"input_tokens":10,"output_tokens":3}}'
+    printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"'"$title"'","session_id":"name-1","usage":{"input_tokens":10,"output_tokens":3}}'
     exit 0
     ;;
 esac
 echo $$ > "$FAKE_PIDS/cli.pid"
 printf '%s\n' "$@" > "$FAKE_PIDS/args.txt"
 # Where the turn was pointed and with which key (uncensored mode and DeepSeek set these).
-printf '%s\n' "${ANTHROPIC_BASE_URL:-}" "${ANTHROPIC_AUTH_TOKEN:-}" > "$FAKE_PIDS/claude-env.txt"
+printf '%s\n' "${ANTHROPIC_BASE_URL:-}" "${ANTHROPIC_AUTH_TOKEN:-}" "${ANTHROPIC_API_KEY:-}" > "$FAKE_PIDS/claude-env.txt"
 printf '%s' "$prompt" > "$FAKE_PIDS/prompt.txt"
 answer="FAKE ANSWER hello"
 used=""
@@ -94,9 +102,10 @@ esac
 # A worker that grills a piece says the next line of the scenario's `verdicts`, or accepts it.
 case "$prompt" in
   *'WORKERPIECE '*'VERDICT: ACCEPT'*)
-    # Two workers may grill at once: each takes the next line of its own.
+    # Two workers may grill at once: each takes the next line of its own. The shell makes the file
+    # only where there is none; Ubuntu 26.04's `mkdir` can tell two at once that they made a folder.
     nth=1
-    until mkdir "$FAKE_PIDS/grill-$nth" 2> /dev/null; do nth=$((nth + 1)); done
+    until (set -C && : > "$FAKE_PIDS/grill-$nth") 2> /dev/null; do nth=$((nth + 1)); done
     verdict=$(sed -n "${nth}p" "$FAKE_PIDS/verdicts" 2> /dev/null)
     printf 'grilled\n' >> "$FAKE_PIDS/grills"
     left=$(cat "$FAKE_PIDS/grill-seconds" 2> /dev/null || echo 0)
@@ -204,6 +213,21 @@ case "$last" in
         case "$reply" in *'"Which checks?":"fmt, lint"'*) answer="$answer fmt-and-lint" ;; esac
         case "$reply" in *'"Which checks?":"test"'*) answer="$answer test-only" ;; esac
         ;;
+    esac
+    ;;
+  *needsfolder*)
+    # A command that needs the folder named last. Like Claude Code run without the project's local
+    # settings, it asks the host each time, and names the folder while the turn does not have it.
+    folder=${last##*needsfolder }
+    folder=${folder%%\"*}
+    blocked=",\"blocked_path\":\"$folder\""
+    grep -qx -- "$folder" "$FAKE_PIDS/args.txt" && blocked=""
+    emit "{\"type\":\"control_request\",\"request_id\":\"req-1\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"input\":{\"command\":\"cargo test --quiet\"}$blocked}}"
+    IFS= read -r reply
+    printf '%s\n' "$reply" > "$FAKE_PIDS/reply.json"
+    case "$reply" in
+      *'"behavior":"allow"'*) answer="FAKE ALLOWED${blocked:+ outside}" ;;
+      *) answer="FAKE DENIED" ;;
     esac
     ;;
   *approve*)

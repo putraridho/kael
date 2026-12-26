@@ -12,6 +12,7 @@ use kael_backend::infrastructure::mcp_discovery::McpScope;
 use kael_backend::infrastructure::mcp_list::{Held, Listed, Place, Provider};
 use kael_backend::infrastructure::mcp_project_servers::{self, CodexRules, Owner, ProjectFile, ProjectServer, ProjectServers};
 use kael_backend::infrastructure::mcp_server::McpHealth;
+use kael_backend::infrastructure::plugin_hold::News;
 use kael_backend::infrastructure::{mcp_health_check, mcp_provider_cli};
 use kael_approval::domain::visible_text::visible;
 use crate::views::mcp_picker::in_a_row;
@@ -22,6 +23,7 @@ use crate::command::{as_typed, McpAddLine, McpCmd};
 use crate::render as uifmt;
 use crate::render::look::Look;
 use crate::repl::mcp_host::{installed, notes, McpHost};
+use crate::repl::plugin_host;
 use crate::repl::session::Repl;
 
 /// The project's servers as the person knows them, each as [`ProjectServer::version`] has it.
@@ -34,9 +36,14 @@ pub(in crate::repl) struct ProjectServersSeen {
 }
 
 /// What a notice says of `project`, as something to compare: a server that waits, with what it
-/// runs, a file of rules that waits, and a reason why something is left out.
-fn worth_telling(project: &ProjectServers) -> BTreeSet<String> {
-    project.waiting().map(ProjectServer::version).chain(project.waiting_rules().map(CodexRules::version)).chain(project.kept_out.values().map(project_servers::left_out)).collect()
+/// runs, a file of rules that waits, and a reason why something is left out; and the plugins.
+fn worth_telling(project: &ProjectServers, plugins: &[(News, String)]) -> BTreeSet<String> {
+    let plugins = plugins.iter().map(plugin_key);
+    project.waiting().map(ProjectServer::version).chain(project.waiting_rules().map(CodexRules::version)).chain(project.kept_out.values().map(project_servers::left_out)).chain(plugins).collect()
+}
+
+fn plugin_key((news, name): &(News, String)) -> String {
+    format!("{news:?}\t{name}")
 }
 
 /// Why `/mcp approve <name>` has nothing to say yes to.
@@ -92,19 +99,26 @@ impl Repl {
     }
 
     /// The project's servers that wait for a yes, and what a provider goes without because of
-    /// them, when that is news: at the start, and before a turn once a file changed. `yes` is how
-    /// to give one from there.
-    pub fn project_servers_news(&mut self, yes: &str) -> Vec<String> {
+    /// them, when that is news: at the start, and before a turn once a file changed. The same for
+    /// plugins. `at` is where a command is to be typed, when that is not here.
+    pub fn project_servers_news(&mut self, at: &str) -> Vec<String> {
         let project = self.project_servers_now();
-        let now = worth_telling(&project);
-        let news = !now.is_subset(&self.project_servers.told);
-        self.project_servers.told = now;
-        if news { project_servers::notices(&project, yes) } else { Vec::new() }
+        let mut plugins = self.plugin_news();
+        let servers = worth_telling(&project, &[]);
+        let now = worth_telling(&project, &plugins);
+        let told = std::mem::replace(&mut self.project_servers.told, now);
+        plugins.retain(|news| !told.contains(&plugin_key(news)));
+        let servers = if servers.is_subset(&told) { Vec::new() } else { project_servers::notices(&project, &format!("{at}/mcp approve")) };
+        servers.into_iter().chain(plugin_host::notices(&plugins, at)).collect()
+    }
+
+    fn plugin_news(&self) -> Vec<(News, String)> {
+        plugin_host::news(self.engine.dir(), &self.mcp_host().extra_dirs)
     }
 
     /// [`Repl::project_servers_news`] in the conversation.
     pub fn tell_project_servers(&mut self) {
-        for notice in self.project_servers_news("/mcp approve") {
+        for notice in self.project_servers_news("") {
             self.console.out(&uifmt::notice(uifmt::Notice::NeedsYou, &notice, self.out_style()));
         }
     }
@@ -112,7 +126,7 @@ impl Repl {
     /// After a command that settled some: one that was told and still holds needs no second word,
     /// one that comes back later does, and so does what nobody said yet.
     pub(super) fn project_servers_settled(&mut self) {
-        let now = worth_telling(&self.project_servers_now());
+        let now = worth_telling(&self.project_servers_now(), &self.plugin_news());
         self.project_servers.told.retain(|told| now.contains(told));
         mcp_health_check::forget_checks();
     }

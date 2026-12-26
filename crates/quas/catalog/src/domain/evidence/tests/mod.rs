@@ -4,6 +4,7 @@ use kael_shared::ProviderId::{Claude, Codex, Gemini, Grok};
 
 mod data;
 mod ranking;
+mod seating;
 mod standing;
 
 fn spec(id: &str) -> &'static ModelSpec {

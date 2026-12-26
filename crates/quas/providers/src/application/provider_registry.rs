@@ -106,6 +106,8 @@ pub struct Runtime {
     project_keys: HashMap<ProviderId, String>,
     /// When the availability was last probed (epoch ms): the time of the install and login evidence.
     probed_ms: u64,
+    /// When a turn here last met a limit of OpenCode's Go plan (epoch ms; 0 for never).
+    go_limited_ms: u64,
     /// Context windows the machine's own backends reported, read at start; they replace the
     /// catalog's fixed sizes in [`Runtime::usable`].
     windows: WindowBook,
@@ -205,6 +207,7 @@ impl Runtime {
             keys: HashMap::new(),
             project_keys: HashMap::new(),
             probed_ms: host.now_ms(),
+            go_limited_ms: 0,
             windows: WindowBook::default(),
             late: None,
             switch_watch: Mutex::default(),

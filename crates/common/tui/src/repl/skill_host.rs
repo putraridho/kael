@@ -6,6 +6,7 @@ use std::sync::{mpsc, Mutex, PoisonError};
 
 use kael_approval::application::extension_library::{self as library, Entry, Kind, Library, Origin, SkillTarget};
 use kael_approval::application::extensions::Places;
+use kael_backend::infrastructure::plugin_list;
 use kael_backend::infrastructure::skills_registry::{self as registry, Skill, SkillFile};
 
 use crate::views::skill_screen::{Answer, SkillHost, SkillItem};
@@ -23,7 +24,18 @@ pub(super) struct Skills {
 
 impl Skills {
     fn library(&self) -> Library {
-        Library::discover(&self.places, &crate::render::taken_names())
+        plugin_list::library(&self.places.project, self.home.as_deref().map(Path::new), &crate::render::taken_names())
+    }
+
+    /// What `lib` has for the screen: the person's own, those of them that can't run, then those of
+    /// plugins.
+    fn shelf_of(&self, lib: &Library) -> Vec<SkillItem> {
+        let mut skills: Vec<SkillItem> = lib.skills().map(|e| self.item(e, false)).collect();
+        skills.extend(lib.disabled.iter().map(|e| self.item(e, true)));
+        skills.sort_by(|a, b| (&a.plugin, &a.name).cmp(&(&b.plugin, &b.name)));
+        let own = skills.iter().take_while(|skill| skill.plugin.is_none()).count();
+        skills.splice(own..own, lib.broken.iter().map(|(e, why)| SkillItem { broken: Some(why.clone()), description: why.clone(), ..self.item(e, false) }).collect::<Vec<_>>());
+        skills
     }
 
     /// `path` as the person would write it: from the project, or from their home folder.
@@ -47,14 +59,18 @@ impl Skills {
             from: match &e.origin {
                 Origin::Project => "this project".into(),
                 Origin::User => "all projects".into(),
-                Origin::Extension(name) => format!("from {name}"),
+                Origin::Extension(name) | Origin::Plugin(name) => format!("from {name}"),
             },
             mode: e.meta.mode.map(|m| m.to_string()),
             shown_file: self.shown(&e.path),
             file: e.path.clone(),
             body,
             off,
-            from_extension: matches!(e.origin, Origin::Extension(_)),
+            from_extension: matches!(e.origin, Origin::Extension(_) | Origin::Plugin(_)),
+            plugin: match &e.origin {
+                Origin::Plugin(name) => Some(name.clone()),
+                _ => None,
+            },
             broken: None,
         }
     }
@@ -87,12 +103,7 @@ impl Skills {
 
 impl SkillHost for Skills {
     fn shelf(&self) -> Vec<SkillItem> {
-        let lib = self.library();
-        let mut skills: Vec<SkillItem> = lib.of_kind(Kind::Skill).map(|e| self.item(e, false)).collect();
-        skills.extend(lib.disabled.iter().map(|e| self.item(e, true)));
-        skills.sort_by(|a, b| a.name.cmp(&b.name));
-        skills.extend(lib.broken.iter().map(|(e, why)| SkillItem { broken: Some(why.clone()), description: why.clone(), ..self.item(e, false) }));
-        skills
+        self.shelf_of(&self.library())
     }
 
     fn closed(&self) -> Option<String> {
@@ -178,5 +189,25 @@ impl SkillHost for Skills {
 
     fn keep_draft(&self, name: &str, text: &str) {
         *DRAFT.lock().unwrap_or_else(PoisonError::into_inner) = (name.to_string(), text.to_string());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kael_approval::application::extension_library::Step;
+
+    #[tokio::test]
+    async fn the_shelf_has_the_persons_own_then_the_broken_ones_then_those_of_plugins() {
+        let host = Skills { places: Places { project: "/p".into(), user: None }, home: None, local_only: true, client: registry::client(), runtime: tokio::runtime::Handle::current() };
+        let entry = |name: &str, kind, origin| Entry { name: name.into(), kind, origin, meta: Default::default(), steps: vec![Step { title: name.into(), body: "x".into() }], path: "/p/x".into(), fills: None };
+        let lib = Library {
+            entries: vec![entry("kit:go", Kind::Command, Origin::Plugin("kit".into())), entry("tidy", Kind::Skill, Origin::User), entry("mine", Kind::Command, Origin::User)],
+            disabled: vec![entry("off", Kind::Skill, Origin::User)],
+            broken: vec![(entry("empty", Kind::Skill, Origin::User), "no body".into())],
+            ..Library::default()
+        };
+        let shelf = host.shelf_of(&lib);
+        assert_eq!(shelf.iter().map(|skill| (skill.name.as_str(), skill.broken.is_some())).collect::<Vec<_>>(), [("off", false), ("tidy", false), ("empty", true), ("kit:go", false)]);
     }
 }

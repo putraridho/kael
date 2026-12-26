@@ -12,9 +12,10 @@ use super::pinned::can_serve;
 use super::switch_gate::{switch_gate, CORRECTION_P};
 use super::task::TaskSource;
 use super::{Adjustment, Choice, RouteInput, RoutingState, Rule};
-use kael_catalog::domain::model_table::{models, ModelSpec, Pick, TaskType, Tier};
+use kael_catalog::domain::model_table::{default_chain, models, ModelSpec, Pick, TaskType, Tier};
 use kael_judgment::domain::thresholds::TOP_THRESHOLD;
 use kael_shared::domain::wording::human_count;
+use kael_shared::ProviderId;
 use crate::domain::track_record::{stand_in_note, stands_in};
 use crate::domain::warm_cache as cache;
 
@@ -184,7 +185,8 @@ fn upgrade_waits(
 
 /// One tier up from `cur` on its own provider, after `why` counted against it: the lowest
 /// stronger model that can take the turn (one the chain offers first; only those when the
-/// user wrote the chain). `None` when `cur` is already the strongest that can.
+/// user wrote the chain). OpenCode's Go plan has no top model, so from there the
+/// best top model takes over, whoever has it. `None` when `cur` is already the strongest that can.
 fn move_up(
     state: &mut RoutingState,
     input: &RouteInput,
@@ -199,7 +201,11 @@ fn move_up(
         .iter()
         .filter(|m| m.provider == cur.provider && m.routed && !m.very_hard_only && m.tier > cur.tier)
         .filter(|m| can_serve(m, task, input) && (!own_chain || on_chain(m)))
-        .min_by_key(|m| (m.tier, !on_chain(m)))?;
+        .min_by_key(|m| (m.tier, !on_chain(m)))
+        .or_else(|| {
+            let stronger = |m: &&'static ModelSpec| cur.provider == ProviderId::OpenCodeGo && m.tier > cur.tier && !own_chain && can_serve(m, task, input);
+            default_chain(TaskType::HardDebug, false).into_iter().find(stronger)
+        })?;
     state.held = 0;
     Some(Choice {
         rule: Rule::MovedUp,

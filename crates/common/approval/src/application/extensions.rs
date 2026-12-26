@@ -45,8 +45,8 @@ impl Places {
 /// The session commands of this module.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExtCmd {
-    /// `/extensions`: everything that was found.
-    List,
+    /// `/plugins [name or words]`: the plugins of the four AIs.
+    Plugins(String),
     /// `/recipe`: the recipes.
     Recipes,
     /// `/recipe <name> [arguments]`.
@@ -72,12 +72,11 @@ pub enum ExtCmd {
     TrustHooks,
 }
 
-/// Read `/extensions`, `/recipe` and `/hooks`; `None` for any other word. The error is the usage line.
+/// Read `/plugins`, `/recipe`, `/skill`, `/settings` and `/hooks`; `None` for any other word. The error is the usage line.
 pub fn parse_command(head: &str, rest: Option<&str>) -> Option<Result<ExtCmd, String>> {
     let rest = rest.map(str::trim).filter(|r| !r.is_empty());
     Some(match (head, rest) {
-        ("/extensions", None) => Ok(ExtCmd::List),
-        ("/extensions", Some(_)) => Err("usage: /extensions".into()),
+        ("/plugins", words) => Ok(ExtCmd::Plugins(words.unwrap_or_default().to_string())),
         ("/recipe", None) => Ok(ExtCmd::Recipes),
         ("/recipe", Some(text)) => {
             let (name, args) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
@@ -122,7 +121,8 @@ mod tests {
 
     #[test]
     fn commands_parse_with_their_arguments() {
-        assert_eq!(parse_command("/extensions", None), Some(Ok(ExtCmd::List)));
+        assert_eq!(parse_command("/plugins", None), Some(Ok(ExtCmd::Plugins(String::new()))));
+        assert_eq!(parse_command("/plugins", Some(" code review ")), Some(Ok(ExtCmd::Plugins("code review".into()))));
         assert_eq!(parse_command("/recipe", None), Some(Ok(ExtCmd::Recipes)));
         assert_eq!(parse_command("/skill", None), Some(Ok(ExtCmd::Skills)));
         assert_eq!(parse_command("/skill", Some("list")), Some(Ok(ExtCmd::Skills)));

@@ -1,6 +1,8 @@
 //! A server's command or address, or what a provider says of it, as it may stand on the screen:
 //! with what looks like a key hidden and the rest readable. When in doubt it is hidden.
 
+use serde_json::Value;
+
 use super::secrets::{has_a_token, holds_a_key, is_a_reference, is_a_secrets_flag, is_a_secrets_value, names_a_secret};
 
 /// What stands for a key on the screen.
@@ -23,9 +25,17 @@ enum Next {
 
 /// `words` as a line, with what looks like a key hidden.
 pub fn without_keys(words: &[&str]) -> String {
+    hidden(words, false)
+}
+
+/// [`without_keys`], where a quote can go on from one word to the next when `is_a_line`.
+fn hidden(words: &[&str], is_a_line: bool) -> String {
     let mut shown: Vec<String> = Vec::new();
     let mut next = Next::Plain;
+    let mut open = None;
     for word in words {
+        open = open_after(word, open.filter(|_| is_a_line));
+        let goes_on = open.map_or(Next::Plain, Next::Quoted);
         let hide = match next {
             Next::Plain | Next::Shell => false,
             Next::Secret => is_a_secrets_value(unquoted(word)),
@@ -34,22 +44,30 @@ pub fn without_keys(words: &[&str]) -> String {
         };
         if hide {
             next = match next {
-                Next::Quoted(quote) if !word.ends_with(quote) => Next::Quoted(quote),
-                Next::Quoted(_) => Next::Plain,
+                Next::Quoted(quote) => open_after(word, Some(quote)).map_or(Next::Plain, Next::Quoted),
                 _ if SCHEMES.contains(&bare(word).to_ascii_lowercase().as_str()) => Next::Secret,
                 _ if says_a_secret_follows(word) => Next::Secret,
-                _ => opened(word).map_or(Next::Plain, Next::Quoted),
+                _ => goes_on,
             };
             if shown.last().is_none_or(|last| !last.ends_with(HIDDEN)) {
                 shown.push(HIDDEN.into());
             }
             continue;
         }
-        let seen = if matches!(next, Next::Shell) { text_without_keys(word) } else { without_key(word) };
+        let seen = match word.strip_prefix("-p") {
+            _ if matches!(next, Next::Shell) => text_without_keys(word),
+            Some(password) if is_a_secrets_value(unquoted(password)) && takes_a_password(&shown) => {
+                next = goes_on;
+                shown.push(format!("-p{HIDDEN}"));
+                continue;
+            }
+            _ => without_key(word),
+        };
         next = match word.split_once('=') {
-            Some((_, value)) if seen.ends_with(HIDDEN) => opened(value).map_or(Next::Plain, Next::Quoted),
-            _ if ["-u", "--user", "--login"].contains(word) => Next::Login,
+            Some(_) if seen.ends_with(HIDDEN) => goes_on,
+            _ if ["--user", "--login"].contains(word) || is_a_login_flag(word) => Next::Login,
             _ if ["-c", "-lc", "-ic", "/c", "/C"].contains(word) => Next::Shell,
+            _ if *word == "-p" && takes_a_password(&shown) => Next::Secret,
             _ if says_a_secret_follows(word) => Next::Secret,
             _ => Next::Plain,
         };
@@ -60,7 +78,34 @@ pub fn without_keys(words: &[&str]) -> String {
 
 /// [`without_keys`] for a sentence or a shell's line.
 pub fn text_without_keys(text: &str) -> String {
-    without_keys(&text.split_whitespace().collect::<Vec<_>>())
+    hidden(&text.split_whitespace().collect::<Vec<_>>(), true)
+}
+
+/// The entry of a server or of a hook with every value hidden that could be a key, however deep:
+/// those of an environment and of headers, and what is named like one. The name of a variable stays, and so does what gets a key
+/// (`headersHelper`).
+pub fn entry_without_keys(entry: &Value) -> Value {
+    let entry = match entry {
+        Value::Object(entry) => entry,
+        Value::Array(all) => return all.iter().map(entry_without_keys).collect::<Vec<_>>().into(),
+        _ => return entry.clone(),
+    };
+    let holds_keys = |key: &str| {
+        let low = key.to_ascii_lowercase();
+        !["helper", "_vars"].iter().any(|end| low.ends_with(end)) && (names_a_secret(key) || ["env", "header"].iter().any(|word| low.contains(word)))
+    };
+    entry.iter().map(|(key, value)| (key.clone(), if holds_keys(key) { without_values(value) } else { entry_without_keys(value) })).collect::<serde_json::Map<_, _>>().into()
+}
+
+/// `value` with all that it says hidden, besides the names of variables.
+fn without_values(value: &Value) -> Value {
+    match value {
+        Value::Object(all) => all.iter().map(|(name, value)| (name.clone(), without_values(value))).collect::<serde_json::Map<_, _>>().into(),
+        Value::Array(all) => all.iter().map(without_values).collect::<Vec<_>>().into(),
+        Value::String(text) if is_a_reference(text) => value.clone(),
+        Value::Null | Value::Bool(_) => value.clone(),
+        _ => HIDDEN.into(),
+    }
 }
 
 /// `word` without the quotes and brackets around it.
@@ -72,10 +117,33 @@ fn unquoted(word: &str) -> &str {
     word.trim_matches(['"', '\''])
 }
 
-/// The quote that `text` starts with and does not close.
-fn opened(text: &str) -> Option<char> {
-    let quote = text.chars().next().filter(|c| ['"', '\''].contains(c))?;
-    (text.len() == 1 || !text.ends_with(quote)).then_some(quote)
+/// The quote that is open after `text`, where `open` was before it, as a shell reads them.
+fn open_after(text: &str, open: Option<char>) -> Option<char> {
+    let mut is_said = false;
+    text.chars().fold(open, |open, c| match open {
+        _ if std::mem::take(&mut is_said) => open,
+        Some('"') | None if c == '\\' => {
+            is_said = true;
+            open
+        }
+        None => Some(c).filter(|c| ['"', '\''].contains(c)),
+        Some(quote) => Some(quote).filter(|quote| *quote != c),
+    })
+}
+
+/// `-u`, also after other letters: `curl -su me:password`.
+fn is_a_login_flag(word: &str) -> bool {
+    word.strip_prefix('-').and_then(|word| word.strip_suffix('u')).is_some_and(|before| before.chars().all(|c| c.is_ascii_alphabetic()))
+}
+
+/// Whether `-p` is a password in the command that `words` start: for `mysql`, in `docker login`, and
+/// right after `sshpass`. For most it is a port or a folder.
+fn takes_a_password(words: &[String]) -> bool {
+    let ends = |word: &String| word.ends_with([';', '|', '&']);
+    words.iter().rev().take_while(|word| !ends(word)).enumerate().any(|(before, word)| {
+        let name = word.rsplit(['/', '\\', '=', '(', '\'', '"']).next().unwrap_or(word);
+        name == "login" || name == "sshpass" && before == 0 || ["mysql", "mariadb"].iter().any(|start| name.starts_with(start))
+    })
 }
 
 /// `--api-key`, `Authorization:`, `Bearer`.
@@ -94,6 +162,9 @@ pub(super) fn ends_before_a_secret(word: &str) -> bool {
 fn without_key(word: &str) -> String {
     let shown = match word.split_once("://") {
         _ if word.contains(char::is_whitespace) => return spaced(word),
+        None if word.starts_with('-') && ["-u", "--user=", "--login="].iter().any(|flag| word.strip_prefix(flag).is_some_and(|login| login.contains(':'))) => {
+            return format!("{}{HIDDEN}", ["--user=", "--login="].into_iter().find(|flag| word.starts_with(flag)).unwrap_or("-u"));
+        }
         Some((scheme, rest)) => format!("{scheme}://{}", address(rest)),
         None if word.contains(['/', '\\']) && !word.contains(['=', ':']) => return path(word),
         None => setting(word),

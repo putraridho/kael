@@ -43,6 +43,7 @@ own command.
 | `JEV_MODEL` | `jev-1.16.0` | The Jev model routing asks for. The default is TypeSafe's long-term-support model (supported through at least 2028-12-16), pinned so routing does not change when TypeSafe moves its `jev-latest` alias. `jev-1.14.0` goes back to the model the routing thresholds were first tuned on; `cargo run --bin tune` compares them. |
 | `JEV_TYPESAFE_URL` | `https://api.typesafe.ai/v1/systemone` | Another Jev endpoint: a proxy, a test server, or `https://api.us.typesafe.ai/v1/systemone` to keep Jev's processing in the United States (billed at 1.1x the model's rate). |
 | `DEEPSEEK_API_KEY` | unset | Enables DeepSeek, paid per token with no subscription. Setting the key is your agreement to pay, so it is used only for work the router judges safe for it (never security). |
+| `OPENCODE_API_KEY` | unset | Turns on `opencode-go`: the open coding models of OpenCode's Go plan, a flat price a month. Sent only to OpenCode: to run turns, to ask whether the key has the plan (when Kael checks your providers), and, after OpenCode turned a turn down, to ask when a limit ends or whether it takes the key. The list of the plan's models is asked without it. What it is used for, and what Kael keeps from it: [OpenCode Go](guide.md#opencode-go). |
 | `OATHBREAKER_API_KEY` | unset | Lets a message ask for an uncensored model on Oathbreaker, paid per token to Oathbreaker. Sent only to Oathbreaker (to check account balance and run turns on Oathbreaker). See [uncensored turns](guide.md#uncensored-turns). |
 | `KAEL_UNCENSORED_CATALOG` | unset | `off` keeps the uncensored model pick from fetching NanoGPT's model list; the uncensored models built into Kael and any list kept from before are shown. See [uncensored turns](guide.md#uncensored-turns). |
 | `NANOGPT_API_KEY` | unset | Lets a message ask for an uncensored model on NanoGPT, paid per token to NanoGPT. Sent only to NanoGPT (to check account balance and run turns on NanoGPT). See [uncensored turns](guide.md#uncensored-turns). |
@@ -180,7 +181,7 @@ carried out, leave the mode first.
 | `CLAUDE_BIN`, `CODEX_BIN`, `GROK_BIN`, `GEMINI_BIN`, `AGY_BIN`, `DSH_BIN` | found on `PATH` | Paths, only if a tool is not on your `PATH`. |
 | `KAEL_GEMINI_CLI`, `GEMINI_FLAVOR` | automatic (`agy` when installed, else `gemini` if configured) | Overrides which Gemini CLI runs: `gemini` (`gemini-cli`) or `agy` (`antigravity`). `KAEL_GEMINI_CLI` wins when both are set. |
 | `PAGER` | `less -R` | What `/diff` pipes long output through on a terminal. |
-| `VISUAL`, `EDITOR` | `vi` | The editor of `/edit` and `/memory`. `VISUAL` wins over `EDITOR`. |
+| `VISUAL`, `EDITOR` | `vi` | The editor of `/edit` and `/init`. `VISUAL` wins over `EDITOR`. |
 | `KAEL_UPDATE_CHECK` | `on` | Says at startup when a newer Kael is on main (checked at most once a day). `off` disables it. |
 | `KAEL_SOURCE_DIR` | found automatically | The checkout `/update` uses, only if it cannot locate the installed source. |
 

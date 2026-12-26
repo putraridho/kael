@@ -1,7 +1,9 @@
-//! The wording of `/extensions`, `/skill`, `/recipe`, `/hooks` and `kael ext list`, in the
+//! The wording of `/skill`, `/recipe`, `/hooks` and `kael ext list`, in the
 //! jev look: a sheet opens under one bright rule (`━━ SKILLS ──── 2 found`), kinds sit under
 //! spaced-capital sections, columns are named in faint above the rows, and what to type next
 //! sits below a dashed rule.
+
+use std::path::Path;
 
 use kael_approval::application::extension_hooks::{HookDef, Hooks};
 use kael_approval::application::extension_library::{Entry, Kind, Library};
@@ -60,29 +62,6 @@ fn entry_table(entries: &[&Entry], width: usize, lk: &Look) -> Vec<String> {
     rows
 }
 
-/// Commands, skills and recipes found, each kind under its section, then what was skipped.
-pub fn library_text(lib: &Library, style: Style, width: usize) -> String {
-    let lk = Look::new(style);
-    let found = Kind::ALL.iter().map(|k| count(lib.of_kind(*k).count(), k.noun())).collect::<Vec<_>>().join(" · ");
-    let mut lines = vec![menu_top("extensions", &found, width, &lk)];
-    for kind in Kind::ALL {
-        let entries: Vec<&Entry> = lib.of_kind(kind).collect();
-        lines.push(String::new());
-        lines.push(section(&format!("{}s", kind.noun()), &entries.len().to_string(), width, &lk));
-        if entries.is_empty() {
-            lines.push(truncate_to_width(&lk.faint(&format!("  none · .kael/{}/", kind.dir())), width));
-        } else {
-            lines.push(truncate_to_width(&lk.faint(&format!("  .kael/{}/", kind.dir())), width));
-            lines.extend(entry_table(&entries, width, &lk));
-        }
-    }
-    if !lib.problems.is_empty() {
-        lines.push(String::new());
-    }
-    lines.extend(lib.problems.iter().map(|p| truncate_to_width(&problem(p, &lk), width)));
-    lines.join("\n")
-}
-
 /// The installed extensions with whether their files still match: `✓ verified` in faint, or
 /// `✗ changed: files` in alert (the check failed).
 pub fn installed_text(listing: &[Listing], style: Style) -> String {
@@ -105,6 +84,13 @@ pub fn installed_text(listing: &[Listing], style: Style) -> String {
         .join("\n")
 }
 
+/// The files called `name`, or right in the folder `name`, that cannot be run, and why.
+fn problems(lib: &Library, name: &str, width: usize, lk: &Look) -> Vec<String> {
+    let is_one = |p: &&String| p.split_once(": ").is_some_and(|(file, _)| Path::new(file).ends_with(name) || Path::new(file).parent().is_some_and(|folder| folder.ends_with(name)));
+    let row = |(at, row): (usize, String)| if at == 0 { problem(&row, lk) } else { format!("  {}", lk.alert(&row)) };
+    lib.problems.iter().filter(is_one).flat_map(|p| wrap_to_width(&visible(p), width.saturating_sub(2)).into_iter().enumerate().map(row)).collect()
+}
+
 /// `/recipe`: the recipes, and how to run one.
 pub fn recipes_text(lib: &Library, style: Style, width: usize) -> String {
     let lk = Look::new(style);
@@ -112,9 +98,11 @@ pub fn recipes_text(lib: &Library, style: Style, width: usize) -> String {
     let mut lines = vec![menu_top("recipes", &format!("{} found", recipes.len()), width, &lk)];
     if recipes.is_empty() {
         lines.push(lk.faint("  no recipes yet"));
+        lines.extend(problems(lib, "recipes", width, &lk));
         lines.extend(next_steps(&[("write one in", ".kael/recipes/<name>.md"), ("with a heading per turn:", "## step")], width, &lk));
     } else {
         lines.extend(entry_table(&recipes, width, &lk));
+        lines.extend(problems(lib, "recipes", width, &lk));
         lines.extend(next_steps(&[("run one", "/recipe <name> [arguments]")], width, &lk));
     }
     lines.join("\n")
@@ -123,19 +111,18 @@ pub fn recipes_text(lib: &Library, style: Style, width: usize) -> String {
 /// `/skill`: the skills as an aligned table, and how to use them.
 pub fn skills_text(lib: &Library, style: Style, width: usize) -> String {
     let lk = Look::new(style);
-    let skills: Vec<&Entry> = lib.of_kind(Kind::Skill).collect();
+    let skills: Vec<&Entry> = lib.skills().collect();
     let mut lines = vec![menu_top("skills", &format!("{} found", skills.len()), width, &lk)];
     if skills.is_empty() {
         lines.push(lk.faint("  no skills yet"));
         lines.push(lk.faint("  a skill is a saved know-how the agent follows when you call it by name"));
         lines.extend(next_steps(&[("start one", "/skill new <name> [what it is for]")], width, &lk));
         lines.push(truncate_to_width(&format!("{} {} {}", lk.faint("or add"), lk.ink(".kael/skills/<name>/SKILL.md"), lk.faint("(also read from ~/.config/kael/skills)")), width));
+        lines.extend(problems(lib, "SKILL.md", width, &lk));
         return lines.iter().map(|l| truncate_to_width(l, width)).collect::<Vec<_>>().join("\n");
     }
     lines.extend(entry_table(&skills, width, &lk));
-    for p in lib.problems.iter().filter(|p| p.contains("SKILL.md")) {
-        lines.push(truncate_to_width(&problem(p, &lk), width));
-    }
+    lines.extend(problems(lib, "SKILL.md", width, &lk));
     lines.extend(next_steps(&[("run", "/skill <name> [arguments]"), ("or", "/<name>"), ("read", "/skill show <name>"), ("start", "/skill new <name>"), ("find", "/skill add <search>")], width, &lk));
     lines.join("\n")
 }
@@ -312,7 +299,7 @@ pub fn codex_rules_text(rules: &[&CodexRules], approved: bool, style: Style, wid
     lines.join("\n")
 }
 
-/// What is new in the person's own Claude settings since Codex worked there, whole: what waits for
+/// What waits in the person's own Claude settings since it may not be theirs, whole: what waits for
 /// a yes, or what `/hooks trust` gave one. Empty without any.
 pub fn new_settings_text(new: &[NewSettings], approved: bool, style: Style, width: usize) -> String {
     let lk = Look::new(style);
@@ -349,19 +336,13 @@ mod tests {
     #[test]
     fn rows_name_the_usage_the_origin_and_the_steps() {
         let lib = Library {
-            entries: vec![Entry { name: "ship".into(), kind: Kind::Recipe, origin: Origin::User, meta: Meta { description: "Ship".into(), hint: "[tag]".into(), mode: None }, steps: vec![], path: PathBuf::new() }],
-            problems: vec!["x.md: no body".into()],
+            entries: vec![Entry { name: "ship".into(), kind: Kind::Recipe, origin: Origin::User, meta: Meta { description: "Ship".into(), hint: "[tag]".into(), mode: None }, steps: vec![], path: PathBuf::new(), fills: None }],
+            problems: vec![".kael/recipes/x.md: no body".into(), "recipes/kael/commands/y.md: no body".into()],
             ..Library::default()
         };
-        let text = library_text(&lib, Style::off(), W);
-        assert!(text.starts_with("━━ EXTENSIONS ─"), "{text}");
-        assert!(text.lines().next().unwrap().ends_with(" 0 commands · 0 skills · 1 recipe"), "{text}");
-        assert!(text.contains("\nRECIPES ─") && text.contains("  none · .kael/skills/"), "{text}");
-        assert!(text.contains("  name          from             about\n  /ship [tag]   user · 0 steps   Ship"), "{text}");
-        assert!(text.ends_with("✗ x.md: no body"), "{text}");
-        fits(&text, W);
         assert!(recipes_text(&Library::default(), Style::off(), W).contains("no recipes yet"));
         let recipes = recipes_text(&lib, Style::off(), W);
+        assert!(recipes.contains("  /ship [tag]   user · 0 steps   Ship") && recipes.contains("✗ .kael/recipes/x.md: no body") && !recipes.contains("y.md"), "{recipes}");
         assert!(recipes.starts_with("━━ RECIPES ─") && recipes.ends_with("┄\nrun one /recipe <name> [arguments]"), "{recipes}");
         fits(&recipes, W);
     }
@@ -374,6 +355,7 @@ mod tests {
             meta: Meta { description: description.into(), hint: hint.into(), mode: None },
             steps: vec![kael_approval::application::extension_library::Step { title: name.into(), body: "Do it.\n\nThen $ARGUMENTS".into() }],
             path: PathBuf::from("/p/.jev/skills/x/SKILL.md"),
+            fills: None,
         }
     }
 
@@ -506,7 +488,7 @@ mod tests {
     #[test]
     fn new_settings_are_shown_whole_with_what_says_yes() {
         let rule = format!("Bash(cargo run -- {}:*)", "x".repeat(90));
-        let new = NewSettings { holder: "/p".into(), is_broken: false, file: "/p/.claude/settings.local.json".into(), rules: vec![rule.clone()], lines: vec![("permissions.allow".into(), rule.clone())], marks: vec![] };
+        let new = NewSettings { holder: "/p".into(), reason: kael_approval::domain::listing::WhyNew::AfterCodex, is_broken: false, file: "/p/.claude/settings.local.json".into(), rules: vec![rule.clone()], lines: vec![("permissions.allow".into(), rule.clone())], marks: vec![], missing: vec![] };
         assert_eq!(new_settings_text(&[], false, Style::off(), W), "");
         for approved in [false, true] {
             let text = new_settings_text(std::slice::from_ref(&new), approved, Style::off(), W);

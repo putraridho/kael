@@ -225,6 +225,10 @@ fn the_environment_print_follows_keys_and_settings_only() {
     for changed in [vars(&[("ANTHROPIC_API_KEY", "k2"), ("JEV_PERMISSION_MODE", "auto")]), vars(&[("ANTHROPIC_API_KEY", "k1")]), vars(&[("ANTHROPIC_API_KEY", "k1"), ("JEV_PERMISSION_MODE", "auto"), ("OPENAI_BASE_URL", "http://proxy")]), vars(&[("ANTHROPIC_API_KEY", "k1"), ("JEV_PERMISSION_MODE", "auto"), ("CODEX_HOME", "/w")]), vars(&[("ANTHROPIC_API_KEY", "k1"), ("JEV_PERMISSION_MODE", "auto"), ("CLAUDE_BIN", "/fake/claude")])] {
         assert_ne!(base, env_print_of(changed.clone()), "{changed:?}");
     }
+    for (name, value) in [("CLAUDE_CODE_USE_BEDROCK", "1"), ("CLAUDE_CODE_OAUTH_TOKEN", "t"), ("KAEL_CLAUDE_ELSEWHERE", "1")] {
+        let whose = vars(&[("ANTHROPIC_API_KEY", "k1"), ("JEV_PERMISSION_MODE", "auto"), (name, value)]);
+        assert_ne!(base, env_print_of(whose), "{name} says whose Claude a worker is");
+    }
     assert!(!base.contains("k1"));
 }
 

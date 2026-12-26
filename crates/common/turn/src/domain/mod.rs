@@ -12,6 +12,7 @@ pub mod delivered_context;
 pub mod effort;
 pub mod failover;
 pub mod failover_policy;
+pub mod go_rule;
 pub mod plan_notes;
 pub mod privacy;
 pub mod provider_day;

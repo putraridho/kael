@@ -10,6 +10,8 @@ mod failover;
 mod handoff;
 mod orchestration;
 mod naming;
+mod opencode_go;
+mod opencode_go_security;
 mod party;
 mod persistence;
 mod plan_list;
@@ -104,8 +106,9 @@ fn fake_cli(
     attempt_ms: &Arc<AtomicU64>,
     usage: Usage ) -> ScriptedCli {
     let (started, clock, attempt_ms) = (started.clone(), clock.clone(), attempt_ms.clone());
-    ScriptedCli::new(provider, script)
-        .session_id(SessionId::PerProvider)
+    let cli = ScriptedCli::new(provider, script);
+    let cli = if script.contains("ECHO:") { cli.steering() } else { cli };
+    cli.session_id(SessionId::PerProvider)
         .usage(usage)
         .recording_mcp(attached.clone())
         .on_start(move |req| {
@@ -148,9 +151,18 @@ struct Recorder {
     set_on_tool: Option<(tokio::sync::watch::Sender<super::Settings>, super::Settings)>,
     /// Kept so the running turn's channel stays open.
     sender: Option<tokio::sync::watch::Sender<super::Settings>>,
+    /// A message typed into the first attempt, for a script that says `ECHO:` when it took it.
+    typed: Option<&'static str>,
+    typing: Option<tokio::sync::mpsc::UnboundedSender<String>>,
 }
 
 impl Ui for Recorder {
+    fn steering(&mut self) -> Option<tokio::sync::mpsc::UnboundedReceiver<String>> {
+        let (to, messages) = tokio::sync::mpsc::unbounded_channel();
+        to.send(self.typed.take()?.to_string()).unwrap();
+        self.typing = Some(to);
+        Some(messages)
+    }
     fn route(&mut self, line: &str) {
         self.routes.push(line.into());
         self.seen.push("route:".into());

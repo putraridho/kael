@@ -455,8 +455,8 @@ impl Engine {
         waiting_notice(&waiting, at).filter(|_| news)
     }
 
-    /// What to tell the person of settings that turned up in their own file after Codex worked
-    /// there, once for each change. `at` as for [`Engine::folder_news`].
+    /// What to tell the person of settings in their own file that something else may have written,
+    /// once for each change. `at` as for [`Engine::folder_news`].
     pub fn settings_news(&mut self, at: &str) -> Option<String> {
         let new = self.remembered_rules.new_settings(&self.dir);
         let now: std::collections::BTreeSet<String> = new.iter().flat_map(|new| new.each()).collect();

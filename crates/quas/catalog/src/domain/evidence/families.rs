@@ -66,6 +66,13 @@ pub const GROK_4_6: &str = "Grok 4.6";
 pub const GROK_4_5: &str = "Grok 4.5";
 pub const DEEPSEEK_PRO: &str = "DeepSeek V4 Pro 0813";
 pub const DEEPSEEK_FLASH: &str = "DeepSeek V4.1 Flash 1017";
+pub const KIMI_K3_1_PRO: &str = "Kimi K3.1 Pro";
+pub const KIMI_K3_2_FLASH: &str = "Kimi K3.2 Flash";
+pub const MINIMAX_M4: &str = "MiniMax M4";
+pub const QWEN4_MAX: &str = "Qwen4 Max";
+pub const GLM_5_4: &str = "GLM-5.4";
+pub const GLM_5_3_FLASH: &str = "GLM-5.3-Flash";
+pub const HY4: &str = "Hy4";
 
 const fn cost(usd: f64, source: &'static Source) -> Option<CostPerTask> {
     Some(CostPerTask { usd, source })
@@ -116,7 +123,19 @@ pub static FAMILIES: &[Family] = &[
     family(DEEPSEEK_FLASH, &["deepseek-flash"], cost(0.60, &AA_LEADERBOARD), price(0.30, 1.20, &DEEPSEEK_PRICING)),
 ];
 
+/// The measured models that only OpenCode's Go plan runs. They are scored against [`FAMILIES`]
+/// and never the other way round: what most people have keeps its order when a plan is added.
+pub static GO_FAMILIES: &[Family] = &[
+    family(KIMI_K3_1_PRO, &["kimi-k3.1-pro"], cost(4.55, &AA_OPEN_MODELS), price(2.0, 10.0, &OPENCODE_GO_LIST)),
+    family(KIMI_K3_2_FLASH, &["kimi-k3.2-flash"], cost(1.64, &AA_OPEN_MODELS), price(0.30, 1.20, &OPENCODE_GO_LIST)),
+    family(MINIMAX_M4, &["minimax-m4"], cost(1.80, &AA_OPEN_MODELS), price(0.80, 3.10, &OPENCODE_GO_LIST)),
+    family(QWEN4_MAX, &["qwen4-max"], cost(3.65, &AA_OPEN_MODELS), price(1.50, 4.50, &OPENCODE_GO_LIST)),
+    family(GLM_5_4, &["glm-5.4"], cost(6.57, &AA_OPEN_MODELS), price(1.40, 4.40, &OPENCODE_GO_LIST)),
+    family(GLM_5_3_FLASH, &["glm-5.3-flash"], cost(0.81, &AA_OPEN_MODELS), price(0.15, 0.50, &OPENCODE_GO_LIST)),
+    family(HY4, &["hy4"], cost(1.19, &AA_OPEN_MODELS), price(0.834, 2.501, &OPENCODE_GO_LIST)),
+];
+
 /// The measured model a catalog id runs, and its place among that model's ids.
 pub fn family_of(id: &str) -> Option<(&'static Family, usize)> {
-    FAMILIES.iter().find_map(|f| f.ids.iter().position(|i| *i == id).map(|at| (f, at)))
+    FAMILIES.iter().chain(GO_FAMILIES).find_map(|f| f.ids.iter().position(|i| *i == id).map(|at| (f, at)))
 }

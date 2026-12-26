@@ -1,6 +1,9 @@
 //! How the pages of `/skill` look.
 
+use std::borrow::Cow;
+
 use kael_approval::application::extension_library::SkillTarget;
+use kael_approval::domain::plugin_text::without_shell_lines;
 use kael_approval::domain::visible_text::visible;
 use kael_backend::infrastructure::skills_registry::Skill;
 
@@ -10,31 +13,15 @@ use crate::render::extension_view::compact;
 use crate::render::look::{caps, keys, marker, menu_top, section, titled, Line, Look};
 use crate::render::text::plural;
 use crate::render::width::pad_to_width;
-use crate::render::{char_width, clean, display_width, truncate_to_width, wrap_to_width};
+use crate::render::{clean, display_width, truncate_to_width, wrap_to_width};
 use crate::views::interactive::{Drawn, ListCursor};
-
-/// The widest and tallest the screen is drawn.
-const WIDEST: usize = 96;
-const TALLEST: usize = 28;
-
-/// The rows of a page: what stands above the part that grows, that part (cut or padded to the
-/// room left), what stands below it, and the keys on the last row.
-#[derive(Default)]
-struct Parts {
-    head: Vec<String>,
-    body: Vec<String>,
-    foot: Vec<String>,
-    keys: String,
-    /// The cursor's row counted in `head`, or in `foot`.
-    in_head: Option<(usize, usize)>,
-    in_foot: Option<(usize, usize)>,
-}
+use crate::views::page::{self, about, field, wrapped, Parts};
 
 /// The page shown last. On a screen too short for all of it, the first rows give way to the
 /// buttons and the keys.
 pub(super) fn draw(screen: &SkillScreen, width: usize, height: usize, lk: &Look) -> Drawn {
-    let (width, height) = (width.min(WIDEST), height.min(TALLEST));
-    let mut parts = match screen.page() {
+    let (width, height) = page::room(width, height);
+    let parts = match screen.page() {
         Page::Home => home(screen, width, height, lk),
         Page::Find => find(screen, width, height, lk),
         Page::Offer(skill) => offer(screen, skill, width, height, lk),
@@ -42,35 +29,9 @@ pub(super) fn draw(screen: &SkillScreen, width: usize, height: usize, lk: &Look)
         Page::Delete(file) => delete(screen, file, width, lk),
         Page::Write => write(screen, width, height, lk),
     };
-    let room = height.saturating_sub(parts.head.len() + parts.foot.len() + 2);
-    parts.body.resize(room, String::new());
-    let spare = (parts.head.len() + room + parts.foot.len() + 2).saturating_sub(height);
-    screen.legible.set(room >= 2 && spare == 0);
-    let foot_at = parts.head.len() + room;
-    let cursor = parts.in_head.or(parts.in_foot.map(|(r, c)| (foot_at + r, c)));
-    let rows = [parts.head, parts.body, parts.foot, vec![String::new(), parts.keys]].concat();
-    let rows = rows.into_iter().skip(spare).map(|r| truncate_to_width(&r, width)).collect();
-    Drawn { rows, cursor: cursor.and_then(|(r, c)| Some((r.checked_sub(spare)?, c.min(width.saturating_sub(1))))) }
-}
-
-/// A line to type in, and the column of its cursor: the part around the cursor when it is
-/// longer than the row.
-fn field(editor: &Editor, placeholder: &str, focused: bool, width: usize, lk: &Look) -> ([String; 2], usize) {
-    let room = width.saturating_sub(4);
-    let (mut used, mut from) = (0, editor.cursor());
-    for (i, c) in editor.before_cursor().char_indices().rev() {
-        used += char_width(c);
-        if used > room {
-            break;
-        }
-        from = i;
-    }
-    let cut = if from > 0 { "…" } else { "" };
-    let before = clean(&editor.text()[from..editor.cursor()]).into_owned();
-    let at = 2 + display_width(cut) + display_width(&before);
-    let after: String = editor.text()[editor.cursor()..].chars().take(width).collect();
-    let text = format!("{cut}{before}{}", clean(&after));
-    (crate::render::look::input_line("›", &text, placeholder, width, focused, lk), at)
+    let (drawn, legible) = parts.drawn(width, height);
+    screen.legible.set(legible);
+    drawn
 }
 
 /// A box to write several rows in: the `most` rows around the cursor, and where it stands.
@@ -85,22 +46,6 @@ fn text_box(editor: &Editor, placeholder: &str, focused: bool, most: usize, widt
     let under = crate::render::look::rule(width);
     out.push(if focused { lk.ink(&under) } else { lk.empty(&under) });
     (out, (row - first, 2 + col))
-}
-
-/// `text` in rows of at most `width`, each painted.
-fn wrapped(text: &str, width: usize, paint: impl Fn(&str) -> String) -> Vec<String> {
-    wrap_to_width(&clean(text), width).iter().map(|l| paint(l)).collect()
-}
-
-/// What a skill is for, in a few rows at most.
-fn about(description: &str, width: usize, lk: &Look) -> Vec<String> {
-    const ROWS: usize = 3;
-    let mut rows = wrapped(&visible(description), width, str::to_string);
-    if rows.len() > ROWS {
-        rows.truncate(ROWS);
-        rows[ROWS - 1] = format!("{} …", truncate_to_width(&rows[ROWS - 1], width.saturating_sub(2)));
-    }
-    rows.iter().map(|r| lk.ink(r)).collect()
 }
 
 /// What the last button did.
@@ -128,6 +73,12 @@ fn name_width<'a>(names: impl Iterator<Item = &'a str>, width: usize) -> usize {
     names.map(display_width).max().unwrap_or(0).clamp(4, (width / if width < 64 { 2 } else { 3 }).max(4))
 }
 
+/// The name under the title of its plugin.
+fn short_name(skill: &SkillItem) -> &str {
+    let after = |plugin: &String| skill.name.strip_prefix(plugin.as_str())?.strip_prefix(':');
+    skill.plugin.as_ref().and_then(after).unwrap_or(&skill.name)
+}
+
 fn home(screen: &SkillScreen, width: usize, height: usize, lk: &Look) -> Parts {
     let shown = screen.visible();
     let selected = screen.cursor.selected;
@@ -147,19 +98,27 @@ fn home(screen: &SkillScreen, width: usize, height: usize, lk: &Look) -> Parts {
         head.push(if selected == i { lk.strong(&text) } else { lk.ink(&text) });
     }
     head.push(String::new());
-    let page = height.saturating_sub(head.len() + 3).max(1);
-    let window = ListCursor::at(selected.saturating_sub(DOORS)).window(shown.len(), page);
+    let room = height.saturating_sub(head.len() + 2);
+    let titles = |window: &std::ops::Range<usize>| shown[window.clone()].chunk_by(|a, b| a.plugin == b.plugin).count();
+    let window_of = |page: usize| ListCursor::at(selected.saturating_sub(DOORS)).window(shown.len(), page);
+    let page = (1..=room.max(1)).rev().find(|page| *page + titles(&window_of(*page)).max(1) <= room).unwrap_or(1);
+    let window = window_of(page);
     let place = if shown.len() > page { format!("{}–{} of {}", window.start + 1, window.end, shown.len()) } else { String::new() };
-    head.push(section("yours", &place, width, lk));
     let mut body = Vec::new();
     if shown.is_empty() {
+        body.push(section("yours", "", width, lk));
         body.push(lk.faint(if total == 0 { "  None yet." } else { "  None of yours match." }));
     }
-    let name_w = name_width(shown.iter().map(|s| s.name.as_str()), width);
+    let name_w = name_width(shown.iter().map(|s| short_name(s)), width);
+    let first = window.start;
     for i in window {
         let s = shown[i];
-        let from = if s.broken.is_some() { "needs fixing" } else if s.off { "off" } else { &s.from };
-        body.push(row(i + DOORS == selected, &visible(&s.name), name_w, &visible(&s.description), from, width, lk));
+        if i == first || shown[i - 1].plugin != s.plugin {
+            let title = s.plugin.as_ref().map_or("yours".to_string(), |plugin| format!("from the plugin {}", visible(plugin)));
+            body.push(section(&title, if i == first { &place } else { "" }, width, lk));
+        }
+        let from = if s.broken.is_some() { "needs fixing" } else if s.off { "off" } else if s.plugin.is_some() { "" } else { &s.from };
+        body.push(row(i + DOORS == selected, &visible(short_name(s)), name_w, &visible(&s.description), from, width, lk));
     }
     let esc = if typed.is_empty() { "close" } else { "clear" };
     Parts { head, body, keys: keys(&[("↑↓", "move"), ("⏎", "open"), ("esc", esc)], width, lk), in_head, ..Parts::default() }
@@ -316,7 +275,7 @@ fn own(screen: &SkillScreen, s: &SkillItem, width: usize, height: usize, lk: &Lo
         foot.push(lk.faint(&format!("Next time you can type /{} in the chat.", s.name)));
     }
     let room = height.saturating_sub(head.len() + foot.len() + 2);
-    let body = if s.broken.is_some() { Vec::new() } else { reading(screen, "what the AI gets", &s.body, room, width, lk) };
+    let body = if s.broken.is_some() { Vec::new() } else { reading(screen, "what the AI gets", &if s.plugin.is_some() { without_shell_lines(&s.body).into() } else { Cow::Borrowed(s.body.as_str()) }, room, width, lk) };
     Parts { head, body, foot, keys: page_keys(screen, width, lk), in_foot, ..Parts::default() }
 }
 

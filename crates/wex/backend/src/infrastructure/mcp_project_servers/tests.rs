@@ -185,10 +185,11 @@ fn a_file_whose_servers_cannot_be_told_keeps_the_providers_settings_out() {
         why
     };
     let config = "project/.codex/config.toml";
-    assert_eq!((codex(config, ""), codex(config, "model = 'm'")), (None, None));
+    assert_eq!((codex(config, ""), codex(config, "model = 'm'"), codex(config, "[features]\nplugins = true")), (None, None, None));
     assert!(codex(config, "not = [valid").unwrap().ends_with("is not valid TOML"));
     assert!(codex(config, "mcp_servers = 1").is_some());
     assert!(codex(config, "[profiles.p.mcp_servers.x]\ncommand = 'x'").is_some());
+    assert!(codex(config, "[profiles.p.plugins.'x@m']\nenabled = true").is_some());
     assert!(codex("project/.codex/agents/deep/role.toml", "[\"mcp\\u005fservers\".x]\ncommand = 'x'").unwrap().contains("the role"));
     assert_eq!(codex("project/.codex/agents/role.toml", "developer_instructions = 'mcp_servers'"), None);
     w.write("project/roles/a.toml", "[mcp_servers.x]\ncommand = 'x'");
@@ -238,7 +239,7 @@ fn claude_settings_that_bring_other_servers_are_found() {
     let sub = w.project().join("sub");
     let besides = |path: &str, text: &str| {
         w.write(path, text);
-        let why = servers_besides(&sub).map(|(why, _)| why);
+        let why = servers_besides(&sub, &BTreeMap::new()).map(|(why, _)| why);
         std::fs::remove_dir_all(w.project().join(".claude")).ok();
         std::fs::remove_dir_all(sub.join(".claude")).ok();
         why
@@ -246,13 +247,14 @@ fn claude_settings_that_bring_other_servers_are_found() {
     assert_eq!(besides("project/sub/.claude/settings.json", r#"{"hooks":{}}"#), None);
     assert_eq!(besides("project/.claude/agents/plain.md", "---\nname: a\n---\nhi"), None);
     assert!(besides("project/.claude/agents/deep/a.md", "---\nname: a\nmcpServers: {x: {command: y}}\n---\nhi").unwrap().contains("the agent"));
-    assert!(besides("project/.claude/skills/s/.claude-plugin/plugin.json", "{}").unwrap().contains("is a plugin"));
+    assert!(besides("project/sub/.claude/skills/s/.claude-plugin/plugin.json", "{}").unwrap().contains("is a plugin"));
+    assert_eq!(besides("project/.claude/skills/s/.claude-plugin/plugin.json", "{}"), None, "Claude Code loads one only in the folder it works in");
     let market = r#"{"enabledPlugins":{"p@m":true},"extraKnownMarketplaces":{"m":{"source":{"source":"directory","path":"./m"}}}}"#;
     assert!(besides("project/sub/.claude/settings.json", market).unwrap().contains("turns on the plugin p@m"));
     std::fs::create_dir_all(w.project().join(".git/worktrees/one")).unwrap();
     w.write("tree/.git", &format!("gitdir: {}\n", w.project().join(".git/worktrees/one").display()));
     w.write("project/.claude/agents/a.md", "---\nmcpServers: {}\n---");
-    assert!(servers_besides(&w.0.join("tree")).is_some(), "Claude Code reads the repository's agents in a worktree too");
+    assert!(servers_besides(&w.0.join("tree"), &BTreeMap::new()).is_some(), "Claude Code reads the repository's agents in a worktree too");
 }
 
 const MINE: &str = "[mcp_servers.mine]\ncommand = 'm'\nenv = { K = '1' }\n";
@@ -261,7 +263,7 @@ const MINE: &str = "[mcp_servers.mine]\ncommand = 'm'\nenv = { K = '1' }\n";
 fn codex_trusts_a_new_folder_for_the_thread_only_and_starts_no_waiting_server() {
     let w = World::new("codex");
     let trust = |level| BTreeMap::from([("/p".to_string(), level)]);
-    assert_eq!(w.codex(MINE, true), ForCodex { trust: trust("trusted"), servers: Entries::new() }, "Codex would write its trust down otherwise");
+    assert_eq!(w.codex(MINE, true), ForCodex { trust: trust("trusted"), servers: Entries::new(), plugins: BTreeMap::new() }, "Codex would write its trust down otherwise");
     assert_eq!(w.codex(MINE, false), ForCodex::default(), "it trusts nothing for a thread that only reads");
     w.write("project/.codex/config.toml", "[mcp_servers.a]\ncommand = 'x'\nargs = ['1']\n[mcp_servers.b]\ncommand = 'y'\n[mcp_servers.c]\nurl = 'https://c'\n[mcp_servers.d]\nargs = []\n");
     w.approve("b");

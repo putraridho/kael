@@ -1,6 +1,6 @@
 //! The session commands beyond the core loop: context (`/compact`, `/context`, `/cost`,
 //! `/export`, `/copy`), composing (`/edit`, `!command`, attachments), the project
-//! (`/init`, `/memory`, `/review`) and setup (`/config`, `/terminal-setup`). Wording comes
+//! (`/init`, `/review`) and setup (`/config`, `/terminal-setup`). Wording comes
 //! from [`crate::render`]; the programs they start come from [`crate::app::host`].
 
 
@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 mod compose;
 mod context;
+pub mod instructions;
 pub(super) use context::{Compacted, COMPACT_NOTE};
 pub(super) mod pickers;
 mod setup;
@@ -49,6 +50,10 @@ concrete input, and the fix. Skip style nits. Do not edit any file. If there are
     prompt
 }
 
+/// What `/review` is judged by: a review, and of what the person wrote.
+pub(super) fn review_words(focus: Option<&str>) -> String {
+    format!("Review the uncommitted changes in this repository.{}", focus.map(|f| format!(" Focus on: {f}.")).unwrap_or_default())
+}
 
 /// A path the person typed: `~/` from home, relative ones from the project.
 pub(super) fn resolve(typed: &str, project: &Path, home: Option<&str>) -> PathBuf {

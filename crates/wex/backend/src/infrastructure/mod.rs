@@ -19,6 +19,8 @@ pub mod mcp_provider_cli;
 pub mod mcp_server;
 pub mod outcome_wire;
 pub mod plan_usage_file;
+pub mod plugin_hold;
+pub mod plugin_list;
 pub mod process;
 pub mod protocol;
 pub mod select;

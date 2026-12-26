@@ -2,24 +2,21 @@
 //! any other command never does (see [`crate::command::while_working`]).
 
 use super::*;
-use crate::command::while_working::{while_working, WhileWorking};
+use crate::command::while_working::{leaves_conversation, while_working, WhileWorking};
 use crate::command::Command;
-
-/// Whether `cmd` goes on in another conversation.
-fn leaves(cmd: &Command) -> bool {
-    matches!(cmd, Command::New | Command::Clear | Command::Resume(_) | Command::Fork(_))
-}
 
 impl App {
     /// `text`, sent while the session works (a turn, or a command that takes a while).
     pub fn while_working(&mut self, text: String) -> Vec<Action> {
         let cmd = crate::command::parse(&text);
         match while_working(&cmd) {
-            WhileWorking::Queue if self.no_such_command(&cmd) => vec![Action::Explain(text)],
-            WhileWorking::Queue => {
-                self.queue.push_back(text.clone());
-                vec![Action::Steer(text)]
-            }
+            WhileWorking::Queue => match self.cannot_run(&cmd, &text) {
+                Some(said) => vec![said],
+                None => {
+                    self.queue.push_back(text.clone());
+                    vec![Action::Steer(text)]
+                }
+            },
             WhileWorking::Screen => self.screen_command(cmd, text),
             WhileWorking::Now => vec![Action::RunNow(text)],
             WhileWorking::StopFirst => self.stop_first(&cmd, text),
@@ -39,7 +36,7 @@ impl App {
     /// it does not go on in another one.
     fn stop_first(&mut self, cmd: &Command, text: String) -> Vec<Action> {
         let mut out = Vec::new();
-        if leaves(cmd) {
+        if leaves_conversation(cmd) {
             out = self.drop_queue("they were for this conversation; ↑ brings them back");
         }
         self.notice = Some((format!("stopping, then {}", text.split_whitespace().next().unwrap_or_default()), Instant::now()));
@@ -68,7 +65,7 @@ impl App {
 
     /// Whether what runs was stopped to go to another conversation.
     pub fn leaves_conversation(&self) -> bool {
-        self.after_stop.front().is_some_and(|line| leaves(&crate::command::parse(line)))
+        self.after_stop.front().is_some_and(|line| leaves_conversation(&crate::command::parse(line)))
     }
 
     /// `text`, typed in the moment between a turn's end on the screen and the session's return.
@@ -101,12 +98,27 @@ impl App {
         self.notice = Some(("Already sent to the running turn, so it can't be taken back. Esc stops the turn without it".to_string(), Instant::now()));
     }
 
-    /// `/word` that is no command, custom command, skill or recipe: a typo, said at once
-    /// rather than after the turn.
-    fn no_such_command(&self, cmd: &Command) -> bool {
-        let Command::Unknown { typed, .. } = cmd else { return false };
-        let places = kael_approval::application::extensions::Places::from_env(&self.project);
-        kael_approval::application::extension_library::Library::discover(&places, &crate::render::taken_names()).find(typed.trim_start_matches('/')).is_none()
+    /// What to say at once, rather than after the turn, of a `/word` that is no command, custom
+    /// command, skill or recipe, or one whose file has a mistake.
+    fn cannot_run(&self, cmd: &Command, text: &str) -> Option<Action> {
+        let Command::Unknown { typed, .. } = cmd else { return None };
+        use kael_approval::application::extension_library::{is_of_a_plugin, Library};
+        let (name, taken) = (typed.trim_start_matches('/'), crate::render::taken_names());
+        let with_plugins = || {
+            let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+            kael_backend::infrastructure::plugin_list::library(&self.project, home.as_deref(), &taken)
+        };
+        let lib = if is_of_a_plugin(name) {
+            with_plugins()
+        } else {
+            Library::discover(&kael_approval::application::extensions::Places::from_env(&self.project), &taken)
+        };
+        match lib.problem_of(name) {
+            _ if lib.find(name).is_some() => None,
+            Some(why) => Some(Action::Problem(why.into())),
+            None if is_of_a_plugin(name) => Some(Action::Explain(text.into())),
+            None => Some(with_plugins().is_a_plugins(name).map_or_else(|| Action::Explain(text.into()), Action::Problem)),
+        }
     }
 
     /// What the screen does at once by itself: quit once the turn has stopped, copy the last

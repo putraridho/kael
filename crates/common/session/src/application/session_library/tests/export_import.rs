@@ -52,3 +52,17 @@ fn export_masks_secrets_without_changing_the_stored_session() {
     assert_eq!(DbSessions.render_session(&session_file::load_path(&project, &original_path).unwrap()), original);
     assert!(entry.saved.sessions.log()[0].prompt.contains("hunter2"));
 }
+
+#[test]
+fn an_imported_chat_still_counts_as_uncensored_after_a_compaction() {
+    let mut before = Sessions::new();
+    before.record(turn(ProviderId::NanoGpt, "one", "r1", &[]));
+    let mut sessions = before.compacted(None);
+    sessions.record(turn(ProviderId::Claude, "two", "r2", &[]));
+    let state = temp("uncensored");
+    let saved = SavedSession { project: "/elsewhere".into(), saved_ms: 5, sessions, current: None, mode: None };
+    let file = state.join("export.json");
+    std::fs::write(&file, DbSessions.render_session(&saved)).unwrap();
+    let key = import_file(&DbSessions, &SystemHost, &state, &state, &file, NOW).unwrap();
+    assert!(session_file::load_moved(&key).unwrap().sessions.ran_uncensored());
+}

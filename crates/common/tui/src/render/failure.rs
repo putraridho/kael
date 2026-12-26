@@ -2,6 +2,7 @@
 //! for a turn nothing could take. The wording of each failure kind lives in one place.
 
 use kael_backend::{ErrorKind, ProviderId};
+use kael_providers::domain::readiness::NO_GO_PLAN_STEP;
 
 use crate::render::look::{rule, Look, GUTTER};
 use crate::render::provider_view::{AvailRow, ProviderStatus};
@@ -34,6 +35,11 @@ fn login_hint(provider: &str) -> String {
         Ok(p) => kael_providers::domain::login_hints::login_instruction(p),
         Err(_) => format!("log in to {provider}"),
     }
+}
+
+/// [`login_hint`] after a login or a key was refused.
+fn login_again_hint(provider: &str) -> String {
+    provider.parse::<ProviderId>().map_or_else(|_| login_hint(provider), kael_providers::domain::login_hints::login_again)
 }
 
 fn unusable_here_hint(provider: &str) -> String {
@@ -91,8 +97,8 @@ fn entitlement_text(provider: &str, model: &str) -> KindText {
 }
 
 fn auth_text(provider: &str) -> KindText {
-    let hint = login_hint(provider);
-    let need = if provider == "deepseek" { "needs a valid API key" } else { "needs a login" };
+    let hint = login_again_hint(provider);
+    let need = if matches!(provider, "deepseek" | "opencode-go") { "needs a valid API key" } else { "needs a login" };
     KindText {
         inline: format!("{provider} {need}"),
         steps: vec![capitalised(&hint), "Then check it with `/providers refresh`".into()],
@@ -110,6 +116,27 @@ fn plan_excluded_text(provider: &str) -> KindText {
             format!("Upgrade the {provider} plan, or log in with an account whose plan includes it, then `/providers refresh`"),
             "Use another provider now: `/model auto` or `/model <provider>`".into(),
         ],
+    }
+}
+
+const GO: &str = "opencode-go";
+
+fn no_go_plan_text() -> KindText {
+    KindText {
+        inline: "this OpenCode key has no Go plan".into(),
+        hint: None,
+        block_title: "No Go plan",
+        steps: vec![format!("{NO_GO_PLAN_STEP}, then `/providers refresh`"), "Use another provider now: `/model auto`".into()],
+    }
+}
+
+/// Too many requests at once ends as a connection failure too, since both pass by themselves.
+fn go_busy_text(model: &str) -> KindText {
+    KindText {
+        inline: format!("{GO}:{model} is busy or can't be reached"),
+        hint: None,
+        block_title: "Busy or out of reach",
+        steps: vec!["Send it again in a moment, and check your connection if it stays".into(), "See what can run now: `/providers`".into()],
     }
 }
 
@@ -233,11 +260,13 @@ fn kind_text(kind: &ErrorKind, provider: &str, model: &str) -> KindText {
         ErrorKind::NotEntitled => entitlement_text(provider, model),
         ErrorKind::Auth => auth_text(provider),
         ErrorKind::OutOfCredit => out_of_credit_text(provider),
+        ErrorKind::PlanExcluded if provider == GO => no_go_plan_text(),
         ErrorKind::PlanExcluded => plan_excluded_text(provider),
         ErrorKind::Empty => empty_text(provider, model),
         ErrorKind::Stalled => stalled_text(provider, model),
         ErrorKind::UnusableHere => unusable_here_text(provider),
         ErrorKind::Unsupported => unsupported_text(provider),
+        ErrorKind::Network if provider == GO => go_busy_text(model),
         ErrorKind::Network => network_text(provider, model),
         ErrorKind::Denied => denied_text(provider, model),
         ErrorKind::ToolDenied => tool_denied_text(provider, model),
@@ -415,15 +444,16 @@ pub fn problem_block(title: &str, details: &[String], steps: &[String], style: S
 
 /// Why nothing could run, plainly, and the fix: the models this turn tried and why each failed
 /// (`tried`, empty when nothing was tried), which providers are ready, why each other one is
-/// not, and the commands that help (`/providers`, `kael doctor`).
+/// not, and the commands that help (`/providers`, `kael doctor`). OpenCode Go without a key is
+/// left out: it is a plan to buy, not a gap in the setup.
 pub fn no_route_message(task: &str, tried: &[String], rows: &[AvailRow], style: Style) -> String {
-    no_route_message_for(task, tried, rows, style, true)
+    no_route_message_for(task, tried, "", rows, style, true)
 }
 
 /// [`no_route_message`] tailored for interactive sessions (`interactive = true`, showing
 /// `/providers` slash-command hints) or one-shot `-p` runs (`interactive = false`, omitting
-/// slash commands and pointing to `kael doctor`).
-pub fn no_route_message_for(task: &str, tried: &[String], rows: &[AvailRow], style: Style, interactive: bool) -> String {
+/// slash commands and pointing to `kael doctor`). `why` says what rule keeps a provider out of it.
+pub fn no_route_message_for(task: &str, tried: &[String], why: &str, rows: &[AvailRow], style: Style, interactive: bool) -> String {
     let task_trimmed = task.trim();
     let title = match (tried.is_empty(), task_trimmed.is_empty() || task_trimmed.eq_ignore_ascii_case("unclear")) {
         (false, _) => "No model could finish this turn".to_string(),
@@ -455,9 +485,22 @@ pub fn no_route_message_for(task: &str, tried: &[String], rows: &[AvailRow], sty
         match (&r.cooldown, r.status) {
             (Some(left), _) => {
                 details.push(format!("{name}: cooling down after a usage limit ({left} left)"));
-                steps.push(format!("Wait for {name}'s limit to reset, or use another provider"));
+                let or = if name == GO { "try it again with `/providers refresh` in `kael`" } else { "use another provider" };
+                steps.push(format!("Wait for {name}'s limit to reset, or {or}"));
             }
             (None, ProviderStatus::Ready) => {}
+            (None, ProviderStatus::NoKey) if name == GO => {}
+            (None, ProviderStatus::NotLoggedIn) if name == GO => {
+                details.push(format!("{name}: OpenCode refused its key"));
+                steps.push(capitalised(&login_again_hint(name)));
+                fixable = true;
+            }
+            (None, ProviderStatus::NoPlan) if name == GO => {
+                details.push(format!("{name}: this OpenCode key has no Go plan"));
+                steps.push(NO_GO_PLAN_STEP.to_string());
+                fixable = true;
+            }
+            (None, ProviderStatus::NotInstalled | ProviderStatus::Unknown) if name == GO => details.push(format!("{name}: {}", one_line(&r.detail))),
             (None, ProviderStatus::NotLoggedIn) => {
                 details.push(format!("{name}: not logged in"));
                 steps.push(capitalised(&login_hint(name)));
@@ -477,8 +520,8 @@ pub fn no_route_message_for(task: &str, tried: &[String], rows: &[AvailRow], sty
             }
         }
     }
-    if task_trimmed == "security" {
-        details.push("Security work never goes to deepseek or grok.".to_string());
+    if !why.is_empty() {
+        details.push(why.to_string());
     }
     if fixable && interactive {
         steps.push("Then run `/providers refresh` and send it again".to_string());
@@ -508,7 +551,7 @@ mod tests {
                     assert_eq!(crate::render::next_steps_for(&kael_backend::ErrorKind::Auth, p.as_str())[0].to_lowercase(), sentence.to_lowercase());
                 }
                 None => {
-                    let key = kael_providers::domain::login_hints::host_key(p).unwrap_or("DEEPSEEK_API_KEY");
+                    let key = kael_providers::domain::login_hints::host_key(p).unwrap_or(if p == ProviderId::OpenCodeGo { "OPENCODE_API_KEY" } else { "DEEPSEEK_API_KEY" });
                     assert!(steps.contains(key) && sentence.contains(key), "{p}: {steps} / {sentence}");
                 }
             }
@@ -530,6 +573,7 @@ mod tests {
             (ErrorKind::Auth, "codex", "gpt", None, false, "◌ codex needs a login: run `codex login`"),
             (ErrorKind::Auth, "claude", "x", Some(("codex", "g")), false, "◌ claude needs a login: run `claude auth login` → trying codex · g"),
             (ErrorKind::Auth, "deepseek", "x", None, false, "◌ deepseek needs a valid API key: add `DEEPSEEK_API_KEY` to ~/.kael.env"),
+            (ErrorKind::Auth, "opencode-go", "x", None, false, "◌ opencode-go needs a valid API key: correct `OPENCODE_API_KEY` in ~/.kael.env; if your shell sets it, correct it there and start Kael again"),
             (ErrorKind::Empty, "codex", "gpt", to, false, "✗ codex:gpt gave an empty answer → trying codex · gpt-6.1-sol"),
             (ErrorKind::Stalled, "codex", "gpt", to, false, "✗ codex:gpt stopped answering → trying codex · gpt-6.1-sol"),
             (ErrorKind::UnusableHere, "codex", "gpt", Some(("claude", "sonnet")), false, "✗ codex can't run in this directory: it only works in folders tracked by git (optional: run `git init` here to allow it) → trying claude · sonnet"),
@@ -627,15 +671,31 @@ mod tests {
     }
 
     #[test]
+    fn opencode_go_failures_have_their_own_words() {
+        assert!(kind_text(&ErrorKind::PlanExcluded, GO, "m").inline.contains("no Go plan"));
+        assert!(kind_text(&ErrorKind::Network, GO, "m").inline.contains("busy"));
+    }
+
+    #[test]
+    fn with_nothing_to_run_opencode_go_is_named_only_to_who_has_a_key() {
+        let text = |status, detail: &str| no_route_message("feature", &[], &[AvailRow { detail: detail.into(), ..AvailRow::new(GO, status) }], OFF);
+        assert!(!text(ProviderStatus::NoKey, "set OPENCODE_API_KEY").to_lowercase().contains("opencode"));
+        assert!(text(ProviderStatus::NotInstalled, "needs the `claude` CLI on PATH").contains("opencode-go: needs the `claude` CLI on PATH"));
+        assert!(text(ProviderStatus::NoPlan, "this OpenCode key has no Go plan").contains("opencode-go: this OpenCode key has no Go plan"));
+        assert!(text(ProviderStatus::NoPlan, "").contains("Use a key from the OpenCode workspace that has the Go plan"));
+        let refused = text(ProviderStatus::NotLoggedIn, "");
+        assert!(refused.contains("opencode-go: OpenCode refused its key") && refused.contains("Correct `OPENCODE_API_KEY`"), "{refused}");
+    }
+
+    #[test]
     fn no_route_explains_and_fixes() {
         let s = no_route_message("feature", &[], &rows(), OFF);
         assert_eq!(
             s,
             "✗ Nothing can take this feature turn\n  No provider is ready to run it.\n  claude: cooling down after a usage limit (2h 10m left)\n  codex: not logged in\n  gemini: not installed\n  deepseek: no API key\n  grok: could not be checked\n  Try:\n    • See why each one can't run: `/providers`\n    • Wait for claude's limit to reset, or use another provider\n    • Run `codex login`\n    • Add `DEEPSEEK_API_KEY` to ~/.kael.env\n    • Then run `/providers refresh` and send it again\n    • Check the whole setup: `kael doctor`"
         );
-        let sec = no_route_message("security", &[], &rows(), OFF);
-        assert!(sec.contains("Security work never goes to deepseek or grok."));
-        assert!(!s.contains("Security work"));
+        let sec = no_route_message_for("security", &[], "Security work never goes to grok: \"escape\" in your message reads as security work.", &rows(), OFF, true);
+        assert!(sec.contains("\n  Security work never goes to grok: \"escape\" in your message reads as security work.\n"), "{sec}");
         let none = no_route_message("", &[], &[], OFF);
         assert!(none.starts_with("✗ Nothing can take this turn\n  No provider is ready"));
         assert!(none.contains("/providers") && none.contains("kael doctor"));
@@ -651,7 +711,7 @@ mod tests {
         let unclear = no_route_message("unclear", &[], &[], OFF);
         assert!(unclear.starts_with("✗ Nothing can take this turn\n"), "{unclear}");
         assert!(!unclear.contains("unclear"), "{unclear}");
-        let headless = no_route_message_for("unclear", &[], &rows(), OFF, false);
+        let headless = no_route_message_for("unclear", &[], "", &rows(), OFF, false);
         assert!(!headless.contains("/providers"), "headless -p must omit slash commands: {headless}");
         assert!(headless.contains("kael doctor"), "{headless}");
     }

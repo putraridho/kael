@@ -14,11 +14,14 @@
 //! where the CLI itself denies what is not allowed.
 
 
+use std::future::Future;
+use std::pin::Pin;
+
 use serde_json::{json, Value};
 use tokio::process::Command;
 
 use crate::{
-    classify, Backend, Decision, ErrorKind, Event, McpAttachment, PermissionRequest, ProviderId, TurnRequest,
+    classify, Backend, Decision, ErrorKind, Event, McpAttachment, PermissionRequest, ProviderId, TurnError, TurnRequest,
 };
 
 pub mod builtin_tools;
@@ -28,10 +31,12 @@ mod hidden_tools;
 pub mod mcp_config;
 mod permission_wire;
 mod question_wire;
+mod service;
 mod stream_events;
 mod stream_input;
 pub mod tool_summary;
 
+use super::service_relay::{Door, STOPPED, UNREACHED};
 use permission_wire::{permission_request, withdrawn_request};
 use stream_events::{assistant_events, compaction_note, plan_of, result_event, stream_delta, stream_delta_line, user_events};
 
@@ -68,14 +73,20 @@ const THINKING_ENV: &str = "MAX_THINKING_TOKENS";
 /// hosts): the id to pass with `--model` and the environment that points at the API.
 pub type Route = fn(&str) -> (String, Vec<(String, String)>);
 
+/// Asks a provider's own service about a failed turn (see [`Backend::settle_error`]).
+pub type Settle = fn(TurnError) -> Pin<Box<dyn Future<Output = TurnError> + Send>>;
+
 pub struct ClaudeBackend {
     pub bin: String,
     pub provider: ProviderId,
-    /// Extra environment for the child, e.g. `ANTHROPIC_BASE_URL` for DeepSeek.
+    /// The service and key of another provider, as the variables that name them (`ANTHROPIC_BASE_URL`
+    /// and so on; the child gets Kael's relay in their place, see [`service`]), and whatever else
+    /// its child gets.
     pub env: Vec<(String, String)>,
     /// Set for a profile whose API depends on the turn's model; then [`ClaudeBackend::env`]
     /// is not used.
     route: Option<Route>,
+    settle: Option<Settle>,
     pub allowed_tools: Option<String>,
     /// The built-in tools offered to the model (`--tools`), from `CODE_CLAUDE_TOOLS`.
     pub builtin_tools: builtin_tools::BuiltinTools,
@@ -98,11 +109,13 @@ pub struct ClaudeBackend {
     streaming: bool,
     /// Ask for a summary of the model's thinking (see [`command::settings_arg`]).
     show_thinking: bool,
-    /// The effort of later turns. Claude itself takes it as `--effort`; the other providers
-    /// that run through this CLI get a thinking budget in the environment instead.
+    /// The effort of later turns (see [`Backend::set_effort`]).
     effort: Option<crate::Effort>,
     /// Protocol replies queued while parsing stdout (e.g. errors for unknown `control_request` subtypes).
     outbound: std::sync::Mutex<Vec<String>>,
+    /// The turn's way to the service it runs for (see [`service`]), closed when the turn ends, or
+    /// why the turn must not start.
+    door: std::sync::Mutex<Option<Result<Door, String>>>,
 }
 
 impl ClaudeBackend {
@@ -119,6 +132,7 @@ impl ClaudeBackend {
             provider,
             env,
             route: None,
+            settle: None,
             allowed_tools: kael_shared::infrastructure::env_file::lookup("CODE_ALLOWED_TOOLS"),
             builtin_tools: builtin_tools::BuiltinTools::from_setting(kael_shared::infrastructure::env_file::lookup(builtin_tools::SETTING).as_deref()),
             mcp: Vec::new(),
@@ -130,12 +144,19 @@ impl ClaudeBackend {
             show_thinking: false,
             effort: None,
             outbound: std::sync::Mutex::new(Vec::new()),
+            door: std::sync::Mutex::new(None),
         }
     }
 
     /// The same CLI for a provider whose API comes with each turn's model (see [`Route`]).
     pub fn with_route(provider: ProviderId, route: Route) -> Self {
         Self { route: Some(route), ..Self::with_profile(provider, Vec::new()) }
+    }
+
+    /// Have `settle` look at each failed turn.
+    pub fn settling_errors(mut self, settle: Settle) -> Self {
+        self.settle = Some(settle);
+        self
     }
 
     /// For a `kael` session: the CLI asks the host before a tool that needs approval
@@ -160,6 +181,16 @@ impl ClaudeBackend {
         self.questions = true;
         self
     }
+}
+
+/// The reason for a turn that the relay ended, for the screen: the turn may go on with another
+/// provider, and that line names only the kind of a failure. A line of the screen holds one line of
+/// it. Older versions show an error as the JSON it came in.
+fn said_by_the_relay(result: &Event) -> Vec<Event> {
+    let Event::Failed { message } = result else { return Vec::new() };
+    let Some(at) = [STOPPED, UNREACHED].iter().find_map(|start| message.find(start)) else { return Vec::new() };
+    let said = message[at..].split('"').next().unwrap_or_default().replace("\\n", "\n");
+    crate::domain::event::hints(&said)
 }
 
 impl Backend for ClaudeBackend {
@@ -249,8 +280,9 @@ impl Backend for ClaudeBackend {
         self.mcp.push(mcp.clone());
     }
 
-    /// Claude Code takes `--effort <level>` (checked against its `--help`); the providers that
-    /// borrow its CLI have no such level and read `MAX_THINKING_TOKENS` instead.
+    /// Claude Code takes `--effort <level>` (checked against its `--help`), and so does OpenCode Go;
+    /// the other providers that borrow its CLI have no such level. All of them get
+    /// `MAX_THINKING_TOKENS`: newer versions of the CLI no longer read it for a model they don't know.
     fn set_effort(&mut self, effort: crate::Effort) {
         self.effort = Some(effort);
         self.env.retain(|(k, _)| k != THINKING_ENV);
@@ -283,7 +315,10 @@ impl Backend for ClaudeBackend {
                 ev["tool_name"].as_str().unwrap_or("tool")
             ))],
             Some("system") if ev["subtype"] == "compact_boundary" => vec![compaction_note(&ev)],
-            Some("result") => vec![result_event(&ev)],
+            Some("result") => {
+                let result = result_event(&ev);
+                said_by_the_relay(&result).into_iter().chain([result]).collect()
+            }
             Some("control_request") => match elicitation_wire::request(&ev)
                 .map(Event::ElicitationRequest)
                 .or_else(|| question_wire::request(&ev).map(Event::QuestionRequest))
@@ -311,6 +346,22 @@ impl Backend for ClaudeBackend {
         };
         events.extend(from_hidden);
         events
+    }
+
+    fn refusal(&self) -> Option<TurnError> {
+        let door = self.door.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        Some(TurnError::new(ErrorKind::Other, door.as_ref()?.as_ref().err()?))
+    }
+
+    fn cleanup(&self) {
+        *self.door.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
+    fn settle_error<'a>(&'a self, error: TurnError) -> Pin<Box<dyn Future<Output = TurnError> + Send + 'a>> {
+        match self.settle {
+            Some(settle) => settle(error),
+            None => Box::pin(std::future::ready(error)),
+        }
     }
 
     fn classify_error(&self, message: &str) -> ErrorKind {

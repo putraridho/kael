@@ -127,30 +127,55 @@ pub fn stand_in_note(lower: &ModelSpec, higher: &ModelSpec, task: TaskType, reco
 /// of accepted-rate first, then fewer tokens per accepted turn, then the chain's own order.
 /// Only models whose record is [`TrackRecord::enough`] trade places, among the places they
 /// already hold; security work is never reordered.
+///
+/// The models of OpenCode's Go plan are seated afterwards, so the others stand as they would
+/// without them.
 pub fn order_by_evidence(chain: &[&'static ModelSpec], task: TaskType, records: &TrackRecords) -> Vec<&'static ModelSpec> {
-    let mut out = Vec::with_capacity(chain.len());
     if task == TaskType::Security {
         return chain.to_vec();
     }
-    let mut start = 0;
-    while start < chain.len() {
-        let mut end = start + 1;
-        while end < chain.len() && chain[end].tier == chain[start].tier {
-            end += 1;
-        }
-        let mut run = chain[start..end].to_vec();
-        let slots: Vec<usize> = (0..run.len()).filter(|i| records.get(run[*i], task).is_some_and(TrackRecord::enough)).collect();
-        if slots.len() > 1 {
-            let mut known: Vec<(&'static ModelSpec, TrackRecord)> = slots.iter().filter_map(|i| records.get(run[*i], task).map(|r| (run[*i], *r))).collect();
-            known.sort_by_key(|(_, r)| (std::cmp::Reverse(r.band()), r.tokens_per_accepted.unwrap_or(u64::MAX)));
-            for (slot, (spec, _)) in slots.iter().zip(known) {
-                run[*slot] = spec;
-            }
-        }
-        out.extend(run);
-        start = end;
+    let is_go = |m: &ModelSpec| m.provider == ProviderId::OpenCodeGo;
+    let others: Vec<_> = chain.iter().copied().filter(|m| !is_go(m)).collect();
+    let mut out = order_runs(&others, task, records);
+    for (at, go) in chain.iter().copied().enumerate().filter(|(_, m)| is_go(m)) {
+        let at = by_own_record(go, at.min(out.len()), &out, task, records);
+        out.insert(at, go);
     }
     out
+}
+
+/// What orders two models with enough evidence, the better one first.
+fn standing(spec: &ModelSpec, task: TaskType, records: &TrackRecords) -> Option<(std::cmp::Reverse<i64>, u64)> {
+    let record = records.get(spec, task).filter(|r| r.enough())?;
+    Some((std::cmp::Reverse(record.band()), record.tokens_per_accepted.unwrap_or(u64::MAX)))
+}
+
+fn order_runs(chain: &[&'static ModelSpec], task: TaskType, records: &TrackRecords) -> Vec<&'static ModelSpec> {
+    let mut out = Vec::with_capacity(chain.len());
+    for run in chain.chunk_by(|a, b| a.tier == b.tier) {
+        let mut run = run.to_vec();
+        let slots: Vec<usize> = (0..run.len()).filter(|i| standing(run[*i], task, records).is_some()).collect();
+        let mut known: Vec<&'static ModelSpec> = slots.iter().map(|i| run[*i]).collect();
+        known.sort_by_key(|spec| standing(spec, task, records));
+        for (slot, spec) in slots.into_iter().zip(known) {
+            run[slot] = spec;
+        }
+        out.extend(run);
+    }
+    out
+}
+
+/// Where `spec` goes in `ordered`, whose place there is `at`: behind the models of its run that
+/// did better on this work and in front of those that did worse.
+fn by_own_record(spec: &ModelSpec, at: usize, ordered: &[&'static ModelSpec], task: TaskType, records: &TrackRecords) -> usize {
+    let Some(mine) = standing(spec, task, records) else { return at };
+    let in_run = |m: &&'static ModelSpec| m.tier == spec.tier || m.provider == ProviderId::OpenCodeGo;
+    let start = at - ordered[..at].iter().rev().take_while(|m| in_run(m)).count();
+    let end = at + ordered[at..].iter().take_while(|m| in_run(m)).count();
+    let place = |i: &usize| Some(ordered[*i]).filter(|m| m.tier == spec.tier).and_then(|m| standing(m, task, records));
+    let worse = (start..end).find(|i| place(i).is_some_and(|theirs| theirs > mine)).unwrap_or(end);
+    let behind = (start..worse).rfind(|i| place(i).is_some_and(|theirs| theirs < mine)).map_or(start, |i| i + 1);
+    at.clamp(behind, worse)
 }
 
 #[cfg(test)]

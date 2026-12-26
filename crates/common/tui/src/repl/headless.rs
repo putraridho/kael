@@ -52,14 +52,10 @@ impl Repl {
 
     /// One turn printed in `format`. The process exit code, as for [`Repl::one_shot`].
     pub async fn one_shot_as(&mut self, prompt: &str, format: OutputFormat, interrupt: &mut dyn Interrupt) -> i32 {
-        self.one_shot = true;
         if format == OutputFormat::Text {
             return self.one_shot(prompt, interrupt).await;
         }
-        let prompt = self.take_attachments(prompt);
-        self.read_asks(&prompt);
-        self.engine.name_from_first_message(&prompt);
-        self.tell_open_work();
+        let Some(prompt) = self.begin_shot(prompt) else { return 1 };
         match run_turn(&mut self.engine, &self.console, &prompt, interrupt).await {
             TurnEnd::Aborted => 130,
             TurnEnd::Done(report, elapsed) => {

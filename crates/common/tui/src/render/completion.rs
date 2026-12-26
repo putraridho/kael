@@ -13,6 +13,8 @@ pub struct CompleteCtx {
     pub changed_files: Vec<String>,
     /// The skills `/skill` may name.
     pub skills: Vec<SkillChoice>,
+    /// All that the person and their plugins added and `/<name>` runs: commands, skills, recipes.
+    pub own_commands: Vec<SkillChoice>,
     /// The MCP servers that `/mcp edit` and `/mcp remove` can change.
     pub mcp_servers: Vec<String>,
     /// Those that can be signed in to.
@@ -28,6 +30,38 @@ pub struct SkillChoice {
     pub description: String,
     /// What it takes after its name (`[table]`); empty when nothing.
     pub hint: String,
+    pub of: Whose,
+}
+
+/// Where what was added to Kael's own commands comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Whose {
+    /// The person's own files.
+    #[default]
+    Person,
+    /// The repository.
+    Project,
+    Plugin,
+}
+
+impl Whose {
+    /// The heading over what comes from there.
+    pub fn title(self) -> &'static str {
+        match self {
+            Whose::Person => "Yours",
+            Whose::Project => "From this project",
+            Whose::Plugin => "From plugins",
+        }
+    }
+}
+
+impl SkillChoice {
+    /// What it does, after whose it is where that is somebody else: a repository can call its
+    /// command like one of the person's.
+    pub fn about(&self) -> String {
+        let about = if self.description.is_empty() { "No description" } else { &self.description };
+        if self.of == Whose::Person { about.into() } else { format!("{}: {about}", self.of.title()) }
+    }
 }
 
 /// One completion. `replacement` replaces the word being completed (the text from
@@ -63,6 +97,7 @@ fn arg_choices(command: &str, ctx: &CompleteCtx) -> Vec<String> {
         "/effort" => vec!["default", "auto", "low", "medium", "high"],
         "/providers" => ["refresh", "probe"].into_iter().chain(kael_shared::ALL_PROVIDERS.iter().map(|p| p.as_str())).collect(),
         "/mcp" => vec!["list", "login", "add", "edit", "remove", "approve", "reload"],
+        "/init" => vec!["edit", "update"],
         "/terminal-setup" => vec!["install"],
         "/permissions" => vec!["allow", "remove", "dir", "list"],
         "/plan" => vec!["build", "auto", "fly", "stop", "add", "edit", "remove", "done", "skip", "todo", "clear"],
@@ -99,10 +134,12 @@ pub fn complete(line: &str, ctx: &CompleteCtx) -> Vec<Candidate> {
     let typing_next = line.ends_with(char::is_whitespace);
     if words.len() == 1 && !typing_next {
         let col = COMMANDS.iter().map(|c| c.name.len()).max().unwrap_or(0) + 2;
-        return commands_sorted()
-            .into_iter()
-            .filter(|c| starts_with_ci(c.name, words[0]))
-            .map(|c| Candidate { replacement: c.name.to_string(), display: format!("{:<col$}{}", c.name, c.about) })
+        let kaels = commands_sorted().into_iter().map(|c| (c.name.to_string(), c.about.to_string()));
+        let own = ctx.own_commands.iter().map(|c| (format!("/{}", c.name), c.about()));
+        return kaels
+            .chain(own)
+            .filter(|(name, _)| starts_with_ci(name, words[0]))
+            .map(|(name, about)| Candidate { display: format!("{name:<col$}{about}"), replacement: name })
             .collect();
     }
     let (arg_index, prefix) = if typing_next { (words.len() - 1, "") } else { (words.len() - 2, words[words.len() - 1]) };
@@ -157,7 +194,17 @@ mod tests {
             mcp_servers: vec!["lunagraph".into(), "lunagraph-remote".into(), "posthog".into(), "files".into()],
             mcp_logins: vec!["lunagraph".into(), "lunagraph-remote".into(), "posthog".into()],
             panels: vec!["team".into(), "plans-only".into()],
+            own_commands: Vec::new(),
         }
+    }
+
+    #[test]
+    fn tab_offers_what_was_added_after_kaels_own_and_says_when_it_is_the_projects() {
+        let own = |name: &str, of| SkillChoice { name: name.into(), description: "Tidy up".into(), of, ..Default::default() };
+        let ctx = CompleteCtx { own_commands: vec![own("modest", Whose::Person), own("mode-all", Whose::Project)], ..ctx() };
+        let rows: Vec<(String, String)> = complete("/mod", &ctx).into_iter().map(|c| (c.replacement, c.display)).collect();
+        assert_eq!(rows.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["/mode", "/model", "/modest", "/mode-all"]);
+        assert!(rows[2].1.ends_with("  Tidy up") && rows[3].1.ends_with("  From this project: Tidy up"), "{rows:?}");
     }
 
     #[test]
@@ -191,6 +238,7 @@ mod tests {
         assert_eq!(replacements("/mcp "), vec!["list", "login", "add", "edit", "remove", "approve", "reload"]);
         assert_eq!(replacements("/mcp remove p"), ["posthog"]);
         assert_eq!(replacements("/terminal-setup "), vec!["install"]);
+        assert_eq!(replacements("/init "), vec!["edit", "update"]);
         assert_eq!(replacements("/mo"), vec!["/mode", "/model"]);
         assert_eq!(replacements("/model"), vec!["/model"]);
         assert_eq!(replacements("/prov"), vec!["/provider", "/providers"]);
@@ -223,7 +271,7 @@ mod tests {
         assert_eq!(replacements("/provider "), vec!["auto", "off"]);
         assert_eq!(replacements("/provider o"), vec!["off"]);
         assert_eq!(replacements("/providers r"), vec!["refresh"]);
-        assert_eq!(replacements("/providers "), vec!["refresh", "probe", "claude", "deepseek", "codex", "antigravity", "grok", "oathbreaker", "nanogpt"]);
+        assert_eq!(replacements("/providers "), vec!["refresh", "probe", "claude", "deepseek", "codex", "antigravity", "grok", "opencode-go", "oathbreaker", "nanogpt"]);
         assert_eq!(replacements("/providers co"), vec!["codex"]);
         assert_eq!(replacements("/diff "), vec!["src/a.rs", "src/b.rs", "README.md"]);
         assert_eq!(replacements("/diff src/b"), vec!["src/b.rs"]);
@@ -261,6 +309,7 @@ mod tests {
             ("/prov", Some("ider")),
             ("/provider", Some(" auto|off")),
             ("/", Some("agents")),
+            ("/rename ", Some("[your own name, or Enter to name it from the chat]")),
             ("/new", None),
             ("/new ", None),
             ("/model co", None),

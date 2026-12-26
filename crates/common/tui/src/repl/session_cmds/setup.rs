@@ -1,4 +1,4 @@
-//! The project and setup commands: `/memory`, `/config`, `/update`, `/terminal-setup`.
+//! The project and setup commands: `/config`, `/update`, `/terminal-setup`.
 
 use crate::render::Notice;
 use super::{clip, tilde};
@@ -6,36 +6,15 @@ use std::path::{Path, PathBuf};
 
 use kael_approval::domain::settings_document;
 use crate::repl::session::{Io, Repl};
+use kael_catalog::domain::opencode_go::KEY_SETTING as OPENCODE_KEY;
 use kael_shared::infrastructure::env_file as envfile;
-use crate::app::host;
 use kael_shared::infrastructure::jsonl_log as log;
 use crate::tty::terminal_setup as termsetup;
 use crate::tty::terminal_setup::{Installed, TermEnv};
 use crate::render as uifmt;
 use crate::render::{ConfigRow, TerminalSetupFacts};
 
-/// The instruction files the CLIs read, in the order `/memory` opens them.
-const INSTRUCTION_FILES: [&str; 3] = ["AGENTS.md", "CLAUDE.md", "GEMINI.md"];
-
 impl Repl {
-
-    /// `/memory`: open the first instructions file that exists (else a new AGENTS.md).
-    pub(in crate::repl) fn memory(&mut self) {
-        let style = self.out_style();
-        let dir = self.engine.dir().to_path_buf();
-        let existing: Vec<&str> = INSTRUCTION_FILES.iter().copied().filter(|f| dir.join(f).is_file()).collect();
-        let file = existing.first().copied().unwrap_or("AGENTS.md");
-        self.console.out(&format!(
-            "  {}",
-            style.dim("Codex reads AGENTS.md, Claude CLAUDE.md, Gemini GEMINI.md; /init writes AGENTS.md and points the others at it.")
-        ));
-        match self.console.with_terminal(|| host::editor::edit_file(&dir.join(file))) {
-            Ok(()) if dir.join(file).is_file() => self.console.out(&format!("{} {file} saved; every model reads it from the next turn", Notice::Done.paint(style))),
-            Ok(()) => self.console.out(&format!("  {}", style.dim(&format!("{file} was not created.")))),
-            Err(e) => self.console.out(&format!("{} {e}", Notice::Failed.paint(style))),
-        }
-    }
-
 
     /// `/config`.
     pub(in crate::repl) fn config_text(&self) -> String {
@@ -57,9 +36,10 @@ impl Repl {
             row("CODE_STRONG_THRESHOLD", shown("CODE_STRONG_THRESHOLD"), "when routing is off: hard-task cut-off"),
             row("JEV_CHAINS", set("JEV_CHAINS"), "model order per task (JSON)"),
             row("PAGER", shown("PAGER"), "long output and /diff"),
-            row("EDITOR", shown("VISUAL").replace("(default)", &shown("EDITOR")), "/edit and /memory"),
+            row("EDITOR", shown("VISUAL").replace("(default)", &shown("EDITOR")), "/edit and /init"),
             row("JEV_API_KEY", crate::app::key_setup::config_value(), &format!("lets Jev pick the model: `{} key`", crate::app::key_setup::program_name())),
             row("DEEPSEEK_API_KEY", set("DEEPSEEK_API_KEY"), "DeepSeek through Claude Code"),
+            row(OPENCODE_KEY, set(OPENCODE_KEY), "OpenCode's Go plan through Claude Code"),
         ];
         env.extend(kael_catalog::domain::uncensored::HOSTS.iter().map(|h| row(h.key_setting, set(h.key_setting), &format!("uncensored turns on {}", h.label))));
         let home = self.home.clone();

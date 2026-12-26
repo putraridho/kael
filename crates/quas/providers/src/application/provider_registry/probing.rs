@@ -7,7 +7,7 @@ use kael_backend::ProviderId;
 use crate::application::ports::ProviderHost;
 use crate::application::probe_runner;
 use crate::domain::availability;
-use crate::domain::availability::{Availability, State};
+use crate::domain::availability::{opencode_go, Availability, State};
 use crate::domain::probe_source::ProbeSource;
 use crate::domain::usability::allowances_for;
 use kael_shared::ALL_PROVIDERS;
@@ -29,8 +29,17 @@ impl Runtime {
         let allow = allowances_for(&avail);
         let mut runtime = Self::build(avail, cooldowns, allow, kael_catalog::application::chain_overrides::from_setting(host.env("JEV_CHAINS")), cooldown_path, host);
         runtime.seed_usage();
+        runtime.note_go_answers(&runtime.avail.clone());
         runtime.read_credit().await;
         runtime
+    }
+
+    /// OpenCode just said that nothing of the Go plan is used up, so a limit that was met before
+    /// Kael asked is over: a new month, another key, more allowance.
+    fn note_go_answers(&mut self, answers: &[Availability]) {
+        if self.probed_ms >= self.go_limited_ms && answers.iter().any(opencode_go::says_free) && self.cooldown_left(ProviderId::OpenCodeGo, self.host.now_ms()).is_some() {
+            self.clear_cooldown(ProviderId::OpenCodeGo);
+        }
     }
 
     /// Fill in what is known about each provider's usage before any turn: the readings an
@@ -123,7 +132,16 @@ impl Runtime {
         self.forgive_logins(now_ms);
         self.forgive_credit(now_ms);
         self.forgive_cooldowns_with_headroom(now_ms);
+        self.forgive_go();
         self.read_credit().await;
+    }
+
+    /// `/providers refresh` gives OpenCode Go another try, whatever held it: "Use balance" may be on
+    /// now, which OpenCode does not say. At worst one turn meets the limit again.
+    pub(super) fn forgive_go(&mut self) {
+        self.unusable_models.retain(|(p, _)| *p != ProviderId::OpenCodeGo);
+        self.blocked.remove(&ProviderId::OpenCodeGo);
+        self.clear_cooldown(ProviderId::OpenCodeGo);
     }
 
     /// The pure half of [`Runtime::refresh`].
@@ -182,6 +200,7 @@ impl Runtime {
         let mut applied = false;
         let mut now_ready = Vec::new();
         let mut gemini_confirmed_ready = false;
+        let mut answers = Vec::new();
         let finished = loop {
             match late.answers.try_recv() {
                 Ok(answer) => {
@@ -198,13 +217,15 @@ impl Runtime {
                         }
                     }
                     if changed && answer.state == State::Ready && !was_ready {
-                        now_ready.push(answer);
+                        now_ready.push(answer.clone());
                     }
+                    answers.push(answer);
                 }
                 Err(TryRecvError::Empty) => break false,
                 Err(TryRecvError::Disconnected) => break true,
             }
         };
+        self.note_go_answers(&answers);
         if applied {
             self.apply_probe(merged);
             if now_ready.iter().any(|a| a.provider == ProviderId::Codex) {
