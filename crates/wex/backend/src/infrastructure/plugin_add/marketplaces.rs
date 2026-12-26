@@ -137,6 +137,20 @@ fn curated(from: &Sources, folder: PathBuf) -> Option<Known> {
     Some(Known { name: name.into(), origin: Origin::OnlyIn(Provider::Codex), copy: Some(folder), list: Some((CODEXS, list)) })
 }
 
+/// The person's own list in their home folder, which Codex has without a word in its settings.
+/// FOUND with codex 0.180.0 (2026-12-26, `codex plugin list`).
+fn personal(from: &Sources) -> Option<Known> {
+    let home = from.home.as_ref().filter(|_| from.codex.is_some())?;
+    let list = home.join(CODEXS);
+    let name = settings(&list, true).ok().flatten().and_then(|list| list["name"].as_str().map(str::to_string));
+    list.is_file().then(|| Known { name: name.unwrap_or_else(|| format!("~/{CODEXS}")), origin: Origin::Folder(home.clone()), copy: Some(home.clone()), list: None })
+}
+
+/// Those that Claude Code and Codex know.
+fn of_both(from: &Sources) -> impl Iterator<Item = Known> + '_ {
+    [Provider::Claude, Provider::Codex].into_iter().flat_map(|provider| known(from, provider)).chain(personal(from))
+}
+
 /// How `provider` has the marketplace called `name`.
 pub(super) fn known_as(from: &Sources, provider: Provider, name: &str) -> Option<Origin> {
     known(from, provider).into_iter().find(|known| known.name == name).map(|known| known.origin)
@@ -148,7 +162,7 @@ pub(super) fn known_as(from: &Sources, provider: Provider, name: &str) -> Option
 pub fn all(from: &Sources, stop: &Stop) -> Marketplaces {
     let mut all = vec![Known { name: "claude-plugins-official".into(), origin: Origin::Repo(Repo::on_github(OFFICIAL)), copy: None, list: None }];
     let is_kaels = |known: &Known| matches!(&known.origin, Origin::Folder(folder) if from.kael.as_ref().is_some_and(|user| kaels::folder(user) == *folder));
-    for known in [Provider::Claude, Provider::Codex].into_iter().flat_map(|provider| known(from, provider)).filter(|known| !is_kaels(known)) {
+    for known in of_both(from).filter(|known| !is_kaels(known)) {
         match all.iter_mut().find(|other| other.name == known.name && other.origin.is(&known.origin)) {
             Some(other) => other.copy = other.copy.take().or(known.copy),
             None => all.push(known),
@@ -189,20 +203,23 @@ pub(super) fn without_openais(from: &Sources) -> Option<&'static str> {
     }
 }
 
-/// The marketplace that an AI knows by this name, `first` before the others.
-pub(super) fn called(from: &Sources, name: &str, first: Option<Provider>, stop: &Stop) -> Result<Marketplace, String> {
-    let known = first.into_iter().chain([Provider::Claude, Provider::Codex]).flat_map(|provider| known(from, provider)).find(|known| known.name == name);
-    now_or_before(&known.ok_or_else(|| format!("no AI knows the marketplace {name}"))?, stop).map(|(marketplace, _)| marketplace)
+/// The marketplace that an AI knows by this name, `first` before the others, and why it is only as it
+/// was before, if it is.
+pub(super) fn called(from: &Sources, name: &str, first: Option<Provider>, stop: &Stop) -> Result<(Marketplace, Option<String>), String> {
+    let known = first.into_iter().flat_map(|provider| known(from, provider)).chain(of_both(from)).find(|known| known.name == name);
+    now_or_before(&known.ok_or_else(|| format!("no AI knows the marketplace {name}"))?, stop)
 }
 
-/// `marketplace`, unless it goes by a name that is another one's.
+/// `marketplace`, unless it goes by a name that is another one's, also in other letters: the person reads
+/// them as one.
 pub(super) fn no_borrowed_name(marketplace: Marketplace) -> Result<Marketplace, String> {
     let (name, origin) = (&marketplace.name, &marketplace.origin);
+    let plain = name.to_ascii_lowercase();
     let is_anthropics = matches!(origin, Origin::OnlyIn(Provider::Claude)) || matches!(origin, Origin::Repo(repo) if repo.github_name().is_some_and(|name| name.to_lowercase().starts_with(ANTHROPICS)));
     let whose = match () {
-        () if is_claudes_own(name) && !is_anthropics => "Anthropic's",
-        () if OPENAIS.contains(&name.as_str()) && *origin != Origin::OnlyIn(Provider::Codex) => "OpenAI's",
-        () if name == kaels::NAME => "Kael's",
+        () if is_claudes_own(&plain) && !is_anthropics => "Anthropic's",
+        () if OPENAIS.contains(&plain.as_str()) && *origin != Origin::OnlyIn(Provider::Codex) => "OpenAI's",
+        () if plain == kaels::NAME => "Kael's",
         () => return Ok(marketplace),
     };
     Err(format!("it calls itself {name}, which is {whose} own name, so Kael adds nothing from it"))
@@ -227,7 +244,7 @@ fn now_or_before(known: &Known, stop: &Stop) -> Result<(Marketplace, Option<Stri
         (Err(why), _) if stop.load(Ordering::Relaxed) => Err(why),
         (Ok(now), _) => under_its_name(known, now).map(|now| (now, None)),
         (Err(why), copy) => match copy() {
-            Some(Ok(before)) => Ok((before, Some(format!("{why}. This is how it was before")))),
+            Some(Ok(before)) => Ok((before, Some(format!("{why}{AS_BEFORE}")))),
             _ => Err(why),
         },
     }
@@ -317,6 +334,10 @@ fn listed(root: &Path, list: &List, origin: &Origin, below: impl Fn(Option<&Path
     Ok(Marketplace { name, origin: origin.clone(), offers })
 }
 
+/// The end of a sentence on why a marketplace couldn't be read anew.
+pub(super) const AS_BEFORE: &str = ". This is how it was before";
+pub(super) const UNSEEN: &str = "Kael can't read a plugin from npm or a zip file before it is added. Add it in Claude Code";
+
 /// What a marketplace says of a plugin, or else what the plugin says of itself where it is at hand: the
 /// list with OpenAI's says nothing.
 fn described(entry: &Value, source: &Source, of: Provider) -> String {
@@ -349,7 +370,7 @@ fn source(entry: &Value, plugins: Option<&str>, below: &impl Fn(Option<&Path>) -
         "github" => text("repo").and_then(Repo::read),
         "url" | "git-subdir" => text("url").and_then(Repo::read),
         "command" => return unseen("a command on your computer puts it together, so Kael can't show you what it runs. Add it in Claude Code"),
-        "npm" | "archive" => return unseen("Kael can't read a plugin from npm or a zip file before it is added. Add it in Claude Code"),
+        "npm" | "archive" => return unseen(UNSEEN),
         _ => return unseen("Kael doesn't know the kind of place it is in"),
     };
     let folder = text("path").filter(|_| kind == "git-subdir").map(|path| path.trim_start_matches("./").trim_end_matches('/').to_string()).filter(|path| !matches!(path.as_str(), "" | "."));

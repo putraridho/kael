@@ -187,7 +187,7 @@ fn a_manifest_names_all_commands_and_agents_in_claude_and_all_parts_in_grok() {
     world.write("cache/demo/.claude-plugin/plugin.json", r#"{"name":"demo","commands":{"about":{"content":"Tell"}}}"#);
     let one = world.one();
     assert_eq!(parts(&one, Provider::Claude).commands, ["about"]);
-    assert!(why(&one, Provider::Grok).contains("can't read its manifest"));
+    assert!(why(&one, Provider::Grok).contains("can't read its plugin.json"));
 }
 
 #[test]
@@ -221,7 +221,7 @@ fn codex_asks_only_for_hooks_that_it_reads_and_that_are_on() {
     std::fs::rename(folder.join("hooks/hooks.json"), folder.join("hooks.json")).unwrap();
     assert_eq!(state(&world.one(), Provider::Codex), Some(&State::On));
     std::fs::rename(folder.join(".claude-plugin/plugin.json"), folder.join("plugin.json")).unwrap();
-    assert!(why(&world.one(), Provider::Codex).contains("finds no manifest"));
+    assert!(why(&world.one(), Provider::Codex).contains("finds no plugin.json"));
 }
 
 #[test]
@@ -337,6 +337,17 @@ fn of_two_that_claude_has_under_one_name_nobody_can_tell_which_grok_takes() {
     world.write(".claude/settings.json", r#"{"enabledPlugins":{"demo@a":true,"demo@b":true}}"#);
     let both = read(&world.sources()).plugins;
     assert_eq!(both.iter().map(|listed| state(listed, Provider::Grok).unwrap()).collect::<Vec<_>>(), [&State::Installed, &State::Installed]);
+
+    let world = World::new();
+    world.market("market", "github", &json!([{"name": "one", "source": "./plugins/one"}, {"name": "two", "source": "./plugins/two"}]));
+    for entry in ["one", "two"] {
+        demo(&world.at(&format!("markets/market/plugins/{entry}")));
+        named(&world.at(&format!("markets/market/plugins/{entry}")), "same");
+    }
+    world.write(".claude/settings.json", r#"{"enabledPlugins":{"one@market":true,"two@market":true}}"#);
+    world.write(".grok/config.toml", "[plugins]\nenabled = [\"same\"]\n");
+    let same: Vec<State> = read(&world.sources()).plugins.iter().flat_map(|listed| &listed.held).filter(|held| held.id == "same@market").map(|held| held.state.clone()).collect();
+    assert!(!same.is_empty() && same.iter().all(|state| *state == State::Installed), "two entries that call themselves the same: {same:?}");
 }
 
 /// `nice@m` of Claude Code's, whose manifest in the marketplace calls it `calls_itself`; those that Grok
@@ -465,7 +476,7 @@ fn groks_manifests_come_in_its_own_order_and_a_folder_with_no_part_is_no_plugin(
     assert_eq!(world.one().name, "top");
     write(&folder.join("plugin.json"), "{");
     world.write(".grok/config.toml", "[plugins]\nenabled = [\"zz\"]\n");
-    assert!(why(&world.one(), Provider::Grok).contains("can't read its manifest"));
+    assert!(why(&world.one(), Provider::Grok).contains("can't read its plugin.json"));
 }
 
 /// Passes for root, who can read every folder.

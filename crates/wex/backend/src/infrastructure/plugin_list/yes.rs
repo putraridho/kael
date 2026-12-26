@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use kael_shared::infrastructure::project_folders::in_main_repository;
 use kael_shared::infrastructure::settings_file;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::at_work::Left;
 use super::whole::MARKED_NOW;
@@ -23,12 +23,15 @@ fn file(user: &Path) -> PathBuf {
 }
 
 const EVERYWHERE: &str = "*";
-/// In place of a mark: whatever the plugin has, it waits.
+/// A yes without it is none once the person has turned the plugin off.
+const WHILE_OFF: &str = "off:";
+/// The mark of what waits for a yes, whatever is in it.
 const NOTHING: &str = "nothing";
 /// The same, with why it waits.
 const INSTEAD: &str = "instead:";
-/// A yes without it is none once the person has turned the plugin off.
-const WHILE_OFF: &str = "off:";
+
+/// Stands where the AI's name does, for what [`keep_old_in_codex`] keeps.
+const OLD_IN_CODEX: &str = "codex-hooks";
 
 /// Whether the yes to a plugin is for one project, because its files turn the plugin on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +65,8 @@ pub(super) enum Answer {
     /// It was for something else. Where only files are new that are called like those that Python
     /// keeps, these are named.
     Changed(Vec<PathBuf>),
+    /// It came, or became another one, without a yes to anything of it.
+    Unasked,
     /// It came in the place of another one.
     Instead(Instead),
 }
@@ -89,6 +94,9 @@ type Given = BTreeSet<(String, String)>;
 #[derive(Debug, Clone, Default)]
 pub struct Yeses {
     given: Given,
+    /// The keys of those that only wait because a command was at work when they came: the file says nothing
+    /// of them yet.
+    at_work: BTreeSet<String>,
     /// Why the file can't be read, or not all of it: then nobody can tell which plugins had a yes.
     unread: Option<String>,
     /// The project's folder, that of its repository. A yes given in the repository holds in its
@@ -101,6 +109,10 @@ pub struct Yeses {
 
 fn key(at: &str, provider: Provider, id: &str) -> String {
     format!("{at}\t{}\t{}", provider.name(), Value::from(id))
+}
+
+fn key_of_old(id: &str) -> String {
+    format!("{EVERYWHERE}\t{OLD_IN_CODEX}\t{}", Value::from(id))
 }
 
 /// Those in `text`, and the lines that are none.
@@ -139,13 +151,19 @@ fn spelled(folder: Option<PathBuf>) -> Vec<String> {
 
 impl Yeses {
     pub fn of(user: Option<&Path>, dir: &Path) -> Self {
+        Self::beside(user, dir, &[])
+    }
+
+    /// `files`: those in which the Claude Code that counts here keeps what it has, see [`Left::all`].
+    pub(super) fn beside(user: Option<&Path>, dir: &Path, files: &[PathBuf]) -> Self {
         let text = user.map_or_else(|| Ok(String::new()), text_of);
         let (given, others) = read(text.as_deref().unwrap_or_default());
         let has_others = user.filter(|_| !others.is_empty()).map(|user| format!("{} has lines in it that are no yes", file(user).display()));
         let mut given: Given = given.into_iter().filter(|(key, mark)| !is_of_an_older_kael(key, mark)).collect();
-        let waits = user.map(|user| nobody_looked_at(user, &given)).unwrap_or_default();
+        let waits = user.map(|user| nobody_looked_at(user, files, &given)).unwrap_or_default();
+        let at_work = waits.iter().filter(|(key, _)| !given.iter().any(|(known, _)| known == key)).map(|(key, _)| key.clone()).collect();
         given.extend(waits);
-        Self { given, unread: text.err().or(has_others), folders: spelled(folders_of_the_repository(dir).pop()), here: spelled(Some(real_dir(dir))) }
+        Self { given, at_work, unread: text.err().or(has_others), folders: spelled(folders_of_the_repository(dir).pop()), here: spelled(Some(real_dir(dir))) }
     }
 
     /// Why nobody can tell all that the person said yes to.
@@ -164,9 +182,47 @@ impl Yeses {
         all
     }
 
+    /// The plugin with a yes for all projects that `id` came for, one after the other: `id` itself where it
+    /// has one, or where nobody noted that.
+    pub(super) fn first_of(&self, provider: Provider, id: &str) -> String {
+        let mut names = vec![id.to_string()];
+        let before = |id: &str| {
+            let key = key(EVERYWHERE, provider, id);
+            let mut marks = self.given.iter().filter(|(known, _)| *known == key).map(|(_, mark)| mark);
+            marks.clone().all(|mark| only_waits(mark)).then(|| marks.find_map(|mark| Instead::in_mark(mark)))?
+        };
+        while let Some(Instead::Of(old) | Instead::MaybeOf(old)) = before(&names[names.len() - 1]).filter(|_| names.len() < 20) {
+            names.push(old);
+        }
+        names.pop().unwrap_or_default()
+    }
+
+    /// The project's folder.
+    pub(super) fn folder(&self) -> Option<&str> {
+        self.folders.first().map(String::as_str)
+    }
+
+    /// Whether the file says something of the plugin for all projects.
+    pub(super) fn is_noted(&self, provider: Provider, id: &str) -> bool {
+        let key = key(EVERYWHERE, provider, id);
+        !self.at_work.contains(&key) && self.given.iter().any(|(known, _)| *known == key)
+    }
+
+    /// What a plugin that waits in all projects came for, where that is known.
+    pub(super) fn came_for(&self, provider: Provider, id: &str) -> Option<Instead> {
+        let key = key(EVERYWHERE, provider, id);
+        self.given.iter().filter(|(known, _)| *known == key).find_map(|(_, mark)| Instead::in_mark(mark)).filter(|_| self.only_waits(provider, id))
+    }
+
+    /// Whether nobody said yes to a plugin that waits in all projects.
+    pub(super) fn only_waits(&self, provider: Provider, id: &str) -> bool {
+        self.for_all(provider).get(id) == Some(&false)
+    }
+
     /// These, with those that wait: see [`keep_waiting`].
     pub(super) fn with_waiting(&self, waits: &[(Provider, String, Instead)]) -> Self {
         let mut all = self.clone();
+        all.given.retain(|(known, _)| !(self.at_work.contains(known) && waits.iter().any(|(provider, id, _)| *known == key(EVERYWHERE, *provider, id))));
         wait(&mut all.given, waits);
         all
     }
@@ -205,8 +261,11 @@ impl Yeses {
             _ if is_old => Answer::Never,
             None => {
                 let marks = || self.given.iter().filter(|(known, _)| keys.contains(known)).map(|(_, mark)| mark.as_str());
-                let instead = marks().find_map(Instead::in_mark).filter(|_| marks().all(only_waits));
-                instead.map_or_else(|| Answer::Changed(Vec::new()), Answer::Instead)
+                match marks().find_map(Instead::in_mark) {
+                    _ if !marks().all(only_waits) => Answer::Changed(Vec::new()),
+                    Some(instead) => Answer::Instead(instead),
+                    None => Answer::Unasked,
+                }
             }
             near => Answer::Changed(near.map(|(_, _, new)| new.into_iter().map(Path::to_path_buf).collect()).unwrap_or_default()),
         }
@@ -228,6 +287,12 @@ impl Yeses {
     pub(in crate::infrastructure) fn was_given(&self, given_for: For, provider: Provider, id: &str) -> bool {
         let keys = self.keys(given_for, provider, id);
         self.unread.is_some() && given_for == For::Everywhere || self.given.iter().any(|(known, _)| keys.contains(known))
+    }
+
+    /// Codex's own yeses that are for what its plugin `id` was before, by the hook: see [`keep_old_in_codex`].
+    pub(super) fn old_in_codex(&self, id: &str) -> Value {
+        let key = key_of_old(id);
+        self.given.iter().find(|(known, _)| *known == key).and_then(|(_, old)| serde_json::from_str(old).ok()).unwrap_or_default()
     }
 
     /// The yes to a plugin with these files; `None` when it can't be told what it runs, or the
@@ -256,12 +321,12 @@ impl Yeses {
     }
 }
 
-/// What waits for a yes because an AI got it or turned it on and Kael hasn't looked at it, but for what is in
-/// `given`. Where that Kael is gone, this is kept, so that what the person adds later is none of it.
-fn nobody_looked_at(user: &Path, given: &Given) -> Given {
+/// What waits for a yes because an AI got it or turned it on and Kael hasn't looked at it, but for what waits
+/// in `given` already. One with a yes waits again once that is taken back. Where that Kael is gone, this is kept, so that what the person adds later is none of it.
+fn nobody_looked_at(user: &Path, files: &[PathBuf], given: &Given) -> Given {
     let mut waits = Given::new();
-    for left in Left::all(user) {
-        let new = left.new.iter().map(|(provider, id)| key(EVERYWHERE, *provider, id)).filter(|key| !given.iter().any(|(known, _)| known == key));
+    for left in Left::all(user, files) {
+        let new = left.new.iter().map(|(provider, id)| key(EVERYWHERE, *provider, id)).filter(|key| !given.iter().any(|(known, mark)| known == key && only_waits(mark)));
         let new: Given = new.map(|key| (key, NOTHING.to_string())).collect();
         if left.is_over && (new.is_empty() || change(user, |given| given.extend(new.clone())).is_ok()) {
             left.done();
@@ -310,7 +375,8 @@ pub fn take_back(user: &Path, yes: &Yes) -> Result<bool, String> {
         given.retain(|(key, mark)| !yes.counts.contains(key) || only_waits(mark));
         waits = given.iter().any(|(key, _)| yes.counts.contains(key));
     })?;
-    Ok(waits)
+    let is_at_work = || Left::all(user, &[]).iter().flat_map(|left| &left.new).any(|(provider, id)| yes.counts.contains(&key(EVERYWHERE, *provider, id)));
+    Ok(waits || is_at_work())
 }
 
 /// Take back every yes for all projects to the plugin `id` of `provider`.
@@ -338,6 +404,18 @@ pub(in crate::infrastructure) fn keep_only(user: &Path, yes: &Yes) -> Result<(),
     change(user, |given| {
         given.retain(|(known, _)| *known != yes.key);
         given.insert((yes.key.clone(), yes.mark.clone()));
+    })
+}
+
+/// Keep which of Codex's own yeses to the hooks of its plugin `id` are `old`, as [`super::yes_in_codex`] tells
+/// them: the person's newest one didn't reach Codex. None is once it did.
+pub(in crate::infrastructure) fn keep_old_in_codex(user: &Path, id: &str, old: &Map<String, Value>) -> Result<(), String> {
+    let key = key_of_old(id);
+    change(user, |given| {
+        given.retain(|(known, _)| *known != key);
+        if !old.is_empty() {
+            given.insert((key.clone(), Value::from(old.clone()).to_string()));
+        }
     })
 }
 

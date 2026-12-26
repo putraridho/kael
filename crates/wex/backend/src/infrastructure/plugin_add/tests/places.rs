@@ -13,7 +13,7 @@ fn list(name: &str) -> String {
 fn a_marketplace_has_no_name_of_another_one() {
     let root = Dir::new();
     let at = |path: &str| root.path().join(path);
-    for (name, whose) in [("claude-plugins-official", "Anthropic's"), ("kael", "Kael's"), ("openai-curated", "OpenAI's"), ("openai-api-curated", "OpenAI's")] {
+    for (name, whose) in [("claude-plugins-official", "Anthropic's"), ("kael", "Kael's"), ("openai-curated", "OpenAI's"), ("openai-api-curated", "OpenAI's"), ("OpenAI-Curated", "OpenAI's"), ("Claude-Plugins-Official", "Anthropic's"), ("Kael", "Kael's")] {
         write(&at("shop/.claude-plugin/marketplace.json"), &list(name));
         let said = look_in("./shop", None, root.path(), &[], &Stop::default()).unwrap_err();
         assert!(said.contains(&format!("calls itself {name}, which is {whose} own name")), "{said}");
@@ -60,7 +60,7 @@ fn openais_in_its_home() {
         let said = json!({ "marketplaces": names.iter().map(|name| json!({ "name": name })).collect::<Vec<_>>() });
         home.fake("codex", &format!("[ \"$2 $3\" = \"marketplace list\" ] && echo '{}'", if names.is_empty() { String::new() } else { said.to_string() }));
         let shop = ["openai-curated", "openai-api-curated"].into_iter().filter_map(|name| marketplaces::called(&home.sources(), name, None, &Stop::default()).ok()).collect::<Vec<_>>();
-        shop.into_iter().map(|shop| (shop.name, shop.offers.len(), shop.offers[0].description.clone(), shop.offers[0].takers.clone())).collect::<Vec<_>>()
+        shop.into_iter().map(|(shop, _)| (shop.name, shop.offers.len(), shop.offers[0].description.clone(), shop.offers[0].takers.clone())).collect::<Vec<_>>()
     };
     let one = |name: &str, plugins: usize| vec![(name.to_string(), plugins, "Plans work".to_string(), vec![Provider::Codex])];
     assert_eq!(missing(), "");
@@ -170,6 +170,43 @@ fn downloads_with_a_key_in_its_home() {
     assert!(!all.join("old").exists() && all.join("new").exists(), "what a crash left goes");
 }
 
+#[cfg(unix)]
+#[test]
+fn git_uses_the_ssh_that_this_computer_sets_but_not_that_of_a_project() {
+    in_a_home("places::downloads_with_the_computers_ssh_in_its_home");
+}
+
+#[test]
+#[ignore = "run by git_uses_the_ssh_that_this_computer_sets_but_not_that_of_a_project"]
+fn downloads_with_the_computers_ssh_in_its_home() {
+    let home = Home::here();
+    std::env::remove_var("GIT_CONFIG_NOSYSTEM");
+    std::env::set_var("GIT_CONFIG_SYSTEM", home.at("system"));
+    git(&home.at("project"), &["init", "-q"]);
+    git(&home.at("project"), &["config", "core.sshCommand", "the-projects"]);
+    assert!(!download::ssh_is_configured());
+    write(&home.at("my-ssh"), "#!/bin/sh\necho 'me@git.invalid: Permission denied (publickey).' >&2\nexit 255\n");
+    write(&home.at("system"), &format!("[core]\nsshCommand = sh {}\n", home.at("my-ssh").display()));
+    let said = Repo::read("me@git.invalid:o/r.git").unwrap().download(&[], &Stop::default()).unwrap_err();
+    assert_eq!(said, "couldn't download me@git.invalid:o/r.git: me@git.invalid: Permission denied (publickey).");
+}
+
+/// The list in the home folder, which Codex has without a word in its settings.
+#[test]
+fn the_persons_own_marketplace_of_codex_is_found_too() {
+    let root = Dir::new();
+    let at = |path: &str| root.path().join(path);
+    let sources = Sources { codex: Some(at(".codex")), home: Some(root.path().into()), ..Sources::default() };
+    let own = |sources: &Sources| marketplaces::called(sources, "mine", None, &Stop::default()).map(|(own, _)| own);
+    assert!(own(&sources).is_err());
+    write(&at(".agents/plugins/marketplace.json"), r#"{"name":"mine","plugins":[{"name":"demo","source":{"source":"local","path":"./tools/demo"}}]}"#);
+    write(&at("tools/demo/.codex-plugin/plugin.json"), r#"{"name":"demo"}"#);
+    let mine = own(&sources).unwrap();
+    assert_eq!((mine.origin.clone(), &mine.offers[0].takers[..]), (Origin::Folder(root.path().into()), &[Provider::Codex][..]));
+    assert!(read_offer(&mine.offers[0], &[], &Stop::default()).unwrap().takers().eq([Provider::Codex]));
+    assert!(own(&Sources { codex: None, ..sources }).is_err(), "there is no Codex");
+}
+
 #[test]
 fn a_github_name_that_ends_in_git_is_that_repository() {
     for text in ["o/r.git", "o/r.git#side"] {
@@ -179,7 +216,7 @@ fn a_github_name_that_ends_in_git_is_that_repository() {
 
 #[test]
 fn a_place_is_taken_as_people_copy_it() {
-    for (text, shown) in [("http://github.com/o/r", "o/r"), ("HTTPS://GitHub.com/o/r", "o/r"), ("https://github.com/o/r/blob/main/README.md", "o/r@main")] {
+    for (text, shown) in [("http://github.com/o/r", "o/r"), ("HTTPS://GitHub.com/o/r", "o/r"), ("https://github.com/o/r/blob/main/README.md", "o/r@main"), ("https://github.com/o/r/issues", "o/r"), ("github.com/o/r/wiki/Home", "o/r")] {
         let Some(look::Named::Repo(repo, folder)) = look::named(text, None) else { panic!("{text}") };
         assert_eq!((repo.shown().as_str(), folder), (shown, None), "{text}");
     }
@@ -190,5 +227,31 @@ fn a_place_is_taken_as_people_copy_it() {
     assert_eq!(folder("\"~/shop\""), Some("/home/me/shop".into()));
     #[cfg(unix)]
     assert_eq!(folder("/my\\ shop"), Some("/my shop".into()));
-    assert!(!is_a_place("'words to look for'"));
+    assert!(!is_a_place("'words to look for'") && !is_a_place("https://github.com/o/r/settings"));
+}
+
+#[test]
+fn a_part_of_a_page_that_is_no_branch_is_named() {
+    let root = Dir::new();
+    write(&root.path().join("SKILL.md"), "Hi");
+    for words in [&["init", "-q"][..], &["add", "."], &["commit", "-q", "-m", "one"]] {
+        git(root.path(), words);
+    }
+    let look = |end: &str| look_in(&format!("file://{}{end}", root.path().display()), None, root.path(), &[], &Stop::default());
+    let said = look("#installation").unwrap_err();
+    assert!(said.contains("remote ref") && said.ends_with("Kael takes what is after the # for a branch: leave #installation out for the usual one"), "{said}");
+    assert!(look("").is_ok());
+}
+
+/// A marketplace that can't be reached is read as the AI has it, and that is said.
+#[test]
+fn a_marketplace_as_it_was_before_is_said_to_be_that() {
+    let root = Dir::new();
+    let at = |path: &str| root.path().join(path);
+    write(&at("copy/.claude-plugin/marketplace.json"), &list("shop"));
+    let gone = format!("file://{}", at("gone").display());
+    write(&at("claude/plugins/known_marketplaces.json"), &json!({ "shop": { "source": { "source": "git", "url": gone }, "installLocation": at("copy") } }).to_string());
+    let sources = Sources { claude: Some(at("claude")), ..Sources::default() };
+    let (shop, old) = marketplaces::called(&sources, "shop", None, &Stop::default()).unwrap();
+    assert_eq!((shop.offers.len(), old.unwrap().ends_with(". This is how it was before")), (1, true));
 }

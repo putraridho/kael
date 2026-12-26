@@ -13,6 +13,8 @@ use crate::infrastructure::mcp_list::Provider;
 
 use super::Files;
 
+/// What is unread of a plugin whose files take longer to read than a turn or a page can wait.
+pub(super) const TOO_SLOW: &str = "all of its files in time";
 /// The most files, and bytes of them, that a yes can cover.
 const MOST_FILES: usize = 20_000;
 const MOST_BYTES: u64 = 128 * 1024 * 1024;
@@ -117,6 +119,14 @@ impl Files {
         Some(Mark { all, pythons: files.pythons.iter().map(|(file, mark)| (mark.clone(), file.clone())).collect() })
     }
 
+    /// Whether all of it is still as it was when it was looked at.
+    pub(in crate::infrastructure) fn are_the_same_now(&self, end: Instant) -> bool {
+        let mut now = self.clone();
+        now.whole.files = None;
+        now.look_at_all(end);
+        now.mark().is_some_and(|now| Some(now) == self.mark())
+    }
+
     /// Take `files` of Python's out of the folder, and look at it again until `end`.
     pub(super) fn without_pythons(&mut self, files: &[PathBuf], end: Instant) {
         for file in files.iter().filter(|file| is_pythons(file)) {
@@ -180,7 +190,7 @@ fn all_of(folder: &Path, notes_of: Option<Provider>, end: Instant) -> Result<All
                 return Err(format!("more than {MOST_FILES} files"));
             }
             if Instant::now() >= end {
-                return Err("all of its files in time".into());
+                return Err(TOO_SLOW.into());
             }
             if about.is_symlink() {
                 let to = at.canonicalize().ok().filter(|to| to.starts_with(&root)).map(|to| short(&to));

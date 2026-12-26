@@ -54,7 +54,7 @@ fn answer(dir: &Path, provider: Provider, words: &[&str], timeout: Duration, sto
             return format!("this {} is too old to have such commands for plugins. Update it first", provider.name());
         }
         let last = failure.partial.trim().lines().last().and_then(|line| serde_json::from_str::<Value>(line).ok());
-        last.and_then(|said| said["message"].as_str().map(str::to_string)).unwrap_or(failure.why)
+        last.and_then(|said| said["message"].as_str().map(str::to_string)).unwrap_or(failure.why).trim_end_matches('.').to_string()
     })
 }
 
@@ -144,9 +144,39 @@ pub fn install(dir: &Path, provider: Provider, id: &str, plugin: &ToAdd, stop: &
     }
 }
 
-/// Turn the plugin `id` of Claude Code off, for all projects.
-pub fn turn_off(dir: &Path, provider: Provider, id: &str, stop: &Stop) -> Result<(), String> {
-    run(dir, provider, &["disable", id, "--scope", "user"], stop)
+/// Have the provider get the newest version of the plugin `id` that it has. Codex and Grok get one
+/// again by the way that they got it.
+/// FOUND with codex 0.180.0 and grok 1.0.116 (2026-12-26): `codex plugin add` puts the files of the
+/// marketplace in the place of those it has (`upgrade` is only for one in a repository), and `grok plugin update` goes by a branch, not by a commit.
+/// <https://code.claude.com/docs/en/plugins/cli-reference.md>
+pub fn update(dir: &Path, provider: Provider, id: &str, stop: &Stop) -> Result<(), String> {
+    let market = id.rsplit_once('@').map_or(id, |(_, market)| market);
+    match provider {
+        Provider::Claude => {
+            run(dir, provider, &["marketplace", "update", market], stop)?;
+            run(dir, provider, &["update", id, "--scope", "user"], stop)
+        }
+        Provider::Codex => {
+            let looked = run(dir, provider, &["marketplace", "upgrade", market], stop);
+            run(dir, provider, &["add", id], stop)?;
+            looked.or_else(|why| if why.contains(NOT_IN_GIT) { Ok(()) } else { Err(why) })
+        }
+        Provider::Grok => run(dir, provider, &["update", id], stop),
+        Provider::Antigravity => Err("it has no way to update a plugin".into()),
+    }
+}
+
+/// What Codex says of a marketplace in a folder, where there is nothing to get.
+/// FOUND with codex 0.180.0 (2026-12-26).
+const NOT_IN_GIT: &str = "is not configured as a Git marketplace";
+
+/// Turn the plugin `id` of Claude Code or Grok on or off, for all projects.
+pub fn turn(dir: &Path, provider: Provider, id: &str, on: bool, stop: &Stop) -> Result<(), String> {
+    let word = if on { "enable" } else { "disable" };
+    match provider {
+        Provider::Claude => run(dir, provider, &[word, id, "--scope", "user"], stop),
+        _ => run(dir, provider, &[word, id], stop),
+    }
 }
 
 /// `keeps_data`: what the plugin saved stays, also from before.

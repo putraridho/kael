@@ -1,5 +1,7 @@
 //! Creating, diffing and removing real worktrees.
 
+use std::path::{ Path, PathBuf };
+
 use super::{ run_git, temp_dir, temp_repo };
 use crate::application::ports::Worktrees;
 use crate::domain::file_patch::patch_paths;
@@ -211,4 +213,46 @@ fn a_copy_holds_the_workers_changes_and_nothing_done_in_it_reaches_the_worker() 
     let empty = w.create("w3").unwrap().path;
     let copy = w.copy("w4", &empty).unwrap().path;
     assert!(w.diff(&copy).unwrap().trim().is_empty(), "nothing changed, nothing to carry over");
+}
+
+/// Git reads the notes of all worktrees when it makes one, and fails on those of one that it is
+/// making at that moment: "failed to read .git/worktrees/<id>/commondir: Success". Here they are whole
+/// only once a git has read them half written, however long it takes to come to that.
+#[cfg(unix)]
+fn while_git_makes_another_one(repo: &Path) -> PathBuf {
+    let other = repo.join(".git/worktrees/other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("gitdir"), format!("{}\n", temp_dir("other").join(".git").display())).unwrap();
+    std::fs::write(other.join("HEAD"), run_git(repo, &["rev-parse", "HEAD"])).unwrap();
+    std::fs::write(other.join("whole"), "../..\n").unwrap();
+    let notes = other.join("commondir");
+    assert!(std::process::Command::new("mkfifo").arg(&notes).status().unwrap().success());
+    let its = notes.clone();
+    std::thread::spawn(move || {
+        let _read_as_empty = std::fs::File::options().write(true).open(&its).unwrap();
+        std::fs::rename(other.join("whole"), its).unwrap();
+    });
+    notes
+}
+
+#[cfg(unix)]
+#[test]
+fn a_worktree_is_made_also_while_git_makes_another_one() {
+    let repo = temp_repo();
+    let trees = GitWorktrees::new(&repo, temp_dir("wt-root")).unwrap();
+    let notes = while_git_makes_another_one(&repo);
+    assert!(trees.create("w1").unwrap().path.join("f.txt").is_file());
+    assert!(notes.is_file(), "a git read them half written");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_worktree_is_copied_also_while_git_makes_another_one() {
+    let repo = temp_repo();
+    let trees = GitWorktrees::new(&repo, temp_dir("wt-root")).unwrap();
+    let built = trees.create("w1").unwrap().path;
+    std::fs::write(built.join("new.txt"), "hello\n").unwrap();
+    let notes = while_git_makes_another_one(&repo);
+    assert!(trees.copy("w2", &built).unwrap().path.join("new.txt").is_file());
+    assert!(notes.is_file(), "a git read them half written");
 }

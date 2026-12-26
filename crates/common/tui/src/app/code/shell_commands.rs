@@ -1,7 +1,7 @@
 //! Owns the commands that need no providers and no terminal setup: `update`, `uninstall`,
-//! `ext`, `check` and `agents`.
+//! `plugins`, `ext`, `check` and `agents`.
 
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
 use crate::render::Style;
 
 /// `kael update [--yes]`: the same as `/update`, from the shell. Asks on the terminal unless
@@ -112,6 +112,19 @@ pub(super) fn uninstall_command(yes: bool) -> i32 {
     }
 }
 
+/// `kael plugins ...`, in the current folder.
+pub(super) fn plugins_command(words: &[String], yes: bool, no_color: bool) -> i32 {
+    let style = if no_color { Style::off() } else { Style::detect(std::io::stdout().is_terminal()) };
+    let width = if std::io::stdout().is_terminal() { crate::tty::terminal_guard::width() } else { crate::render::terminal_width() };
+    match std::env::current_dir() {
+        Ok(dir) => crate::repl::plugin_shell::run(words, yes, &dir, style, width),
+        Err(e) => {
+            eprintln!("kael plugins: no current folder: {e}");
+            1
+        }
+    }
+}
+
 /// `kael ext ...`: no providers and no terminal setup, only the config folder.
 pub(super) fn ext_command(action: &crate::app::extension_cli::ExtAction, no_color: bool) -> i32 {
     let style = if no_color { Style::off() } else { Style::detect(std::io::stdout().is_terminal()) };
@@ -120,7 +133,7 @@ pub(super) fn ext_command(action: &crate::app::extension_cli::ExtAction, no_colo
         return 1;
     };
     let outcome = crate::app::extension_cli::run(action, &user, style);
-    println!("{}", outcome.text);
+    let _ = writeln!(std::io::stdout(), "{}", outcome.text);
     outcome.code
 }
 

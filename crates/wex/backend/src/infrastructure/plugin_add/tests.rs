@@ -14,8 +14,10 @@ use serde_json::json;
 mod along;
 mod brought;
 mod differs;
+mod edges;
 mod others;
 mod places;
+mod updates;
 
 fn write(at: &Path, text: &str) {
     std::fs::create_dir_all(at.parent().unwrap()).unwrap();
@@ -98,6 +100,8 @@ fn a_place_is_told_from_words() {
     for text in ["", "context7", "maps and files", "--upload-pack=x", "http://a/b", "https://me:key@host/a", "ext::sh -c x", "-o/r", "a/b/c", "o/r@--x", "git@-host:a", "file:/x"] {
         assert!(!is_a_place(text), "{text}");
     }
+    assert!(["http://a/b", "https://me:key@host/a", "https://github.com/a/b/pull/3", "github.com/a"].into_iter().all(is_another_link));
+    assert!(["", "context7", "a/b/c", "o/r", "https://github.com/o/r", "https://git.example.com/o/r", "what http://a/b is"].into_iter().all(|text| !is_another_link(text)));
 }
 
 fn git(folder: &Path, words: &[&str]) {
@@ -245,7 +249,7 @@ fn adds_and_deletes_in_its_home() {
     assert_eq!(home.yeses(), 1, "none is kept where it isn't");
     std::fs::remove_file(home.at("codex.angry")).unwrap();
     let demo = home.read("~/shop", "demo");
-    assert_eq!((why(&demo, Provider::Claude), why(&demo, Provider::Codex)), ("it has this one already. To get the newest, delete it there and add it again", ""));
+    assert_eq!((why(&demo, Provider::Claude), why(&demo, Provider::Codex)), ("it has this one already. To get the newest: /plugins update demo", ""));
     assert_eq!(home.add(&demo, &[Provider::Codex]), [Ok(())]);
     let shop = home.at("shop").display().to_string();
     assert_eq!(home.log("claude"), format!("plugin marketplace add {shop} --json\nplugin install demo@shop --scope user --json\n"));
@@ -340,7 +344,7 @@ fn knows_marketplaces_in_its_home() {
     let other = know(Provider::Codex, "shop", &repo("o/shop")).unwrap_err();
     assert!(other.contains("called shop, from git@example.com:o/shop.git. To use this one instead, run codex plugin marketplace remove shop"), "{other}");
     std::fs::remove_file(home.at("codex.log")).unwrap();
-    let called = |stop: bool| marketplaces::called(&home.sources(), "shop", None, &Stop::new(stop.into())).map(|marketplace| marketplace.name);
+    let called = |stop: bool| marketplaces::called(&home.sources(), "shop", None, &Stop::new(stop.into())).map(|(marketplace, _)| marketplace.name);
     let gone = json!({ "shop": { "source": { "source": "git", "url": "file:///nowhere/shop.git" }, "installLocation": home.at("shop") } });
     write(&home.at(".claude/plugins/known_marketplaces.json"), &gone.to_string());
     assert_eq!(called(false), Ok("shop".into()), "as it was before");
@@ -469,6 +473,7 @@ fn adds_a_folder_in_its_home() {
     let tidy = home.read("~/mine/tidy", "tidy");
     assert_eq!(home.add(&tidy, &[Provider::Claude]), [Ok(())]);
     assert_eq!(home.held("tidy", Provider::Claude).id, "tidy@kael");
+    assert_eq!(places(&home.at("kael")).get("tidy"), Some(&home.at("mine/tidy").canonicalize().unwrap().display().to_string()));
     let copy = home.at("kael/plugin-marketplace/plugins/tidy");
     assert!(copy.join("skills/x/SKILL.md").is_file() && !copy.join(".git").exists());
     write(&home.at("mine/Tidy/skills/x/SKILL.md"), "Z");
@@ -483,6 +488,10 @@ fn adds_a_folder_in_its_home() {
     assert_eq!(home.delete("tidy", &[Provider::Claude]), [Ok(())]);
     assert!(!copy.exists() && !std::fs::read_to_string(home.at("kael/plugin-marketplace/.claude-plugin/marketplace.json")).unwrap().contains("tidy"));
     assert_eq!(home.add(&changed, &[Provider::Codex]), [Ok(())]);
+    assert_eq!(home.delete("tidy", &[Provider::Codex]), [Ok(())]);
+    write(&home.at("claude.angry"), "");
+    assert_eq!(home.add(&home.read("~/mine/tidy", "tidy"), &[Provider::Claude]), [Err("not today".into())]);
+    assert!(!copy.exists() && !std::fs::read_to_string(home.at("kael/plugin-marketplace/.claude-plugin/marketplace.json")).unwrap().contains("tidy"), "a failed add leaves none of its files");
     let look = |text: &str| look_in(text, Some(&home.0), &home.at("project"), &[], &Stop::default()).unwrap_err();
     assert!(look("~/none").contains("is not there") && look(".").contains("no plugin and no marketplace") && look("words").contains("no folder"));
 }

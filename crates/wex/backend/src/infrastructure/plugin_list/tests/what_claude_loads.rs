@@ -250,6 +250,7 @@ fn a_plugin_that_the_marketplace_renamed_is_not_called_gone() {
     installed(&world, serde_json::json!({}), serde_json::json!([]));
     world.write("markets/market/.claude-plugin/marketplace.json", r#"{"name":"market","owner":{"name":"me"},"plugins":[],"renames":{"demo":"new"}}"#);
     assert_eq!(state(&world.one(), Provider::Claude), Some(&State::Installed));
+    assert_eq!(parts(&world.one(), Provider::Claude).unread, ["what its marketplace, which calls it new now, adds to it"]);
 }
 
 #[test]
@@ -465,4 +466,15 @@ fn what_claude_code_writes_down_of_an_entry_is_no_other_plugin() {
         assert!(seen.parts.mark() == read.files.parts.mark() && seen.says_as(&read.files), "{entry}");
         assert!(!format!("{:?}", parts(&world.one(), Provider::Claude)).contains("sourceIsExternal"));
     }
+}
+
+#[test]
+fn a_setting_that_the_manifest_and_the_file_have_stands_there_once() {
+    let world = World::new();
+    a_plugin(&world, ".claude/skills/demo", r#"{"name":"demo","settings":{"agent":"boss","env":{"A":"1"}}}"#);
+    world.write(".claude/skills/demo/settings.json", r#"{"agent":"boss","env":{"A":"2"}}"#);
+    let one = world.one();
+    let mut names: Vec<&str> = parts(&one, Provider::Claude).programs.iter().filter(|program| program.kind == "settings").map(|program| program.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["agent", "env", "env"], "two that differ both stay");
 }

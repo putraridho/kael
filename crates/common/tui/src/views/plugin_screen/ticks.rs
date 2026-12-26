@@ -25,8 +25,13 @@ pub(super) struct Tick {
 
 impl Ticks {
     pub fn new(all: impl IntoIterator<Item = Tick>) -> Self {
-        let all: Vec<Tick> = all.into_iter().map(|one| Tick { is_on: one.is_on && one.why_not.is_none(), ..one }).collect();
-        let at = all.iter().position(|one| one.is_on).or_else(|| all.iter().position(|one| one.why_not.is_none())).unwrap_or(0);
+        Self::as_they_are(all.into_iter().map(|one| Tick { is_on: one.is_on && one.why_not.is_none(), ..one }))
+    }
+
+    /// With a tick also at one that can't be changed.
+    pub fn as_they_are(all: impl IntoIterator<Item = Tick>) -> Self {
+        let all: Vec<Tick> = all.into_iter().collect();
+        let at = all.iter().position(|one| one.is_on && one.why_not.is_none()).or_else(|| all.iter().position(|one| one.why_not.is_none())).unwrap_or(0);
         Self { all, at }
     }
 

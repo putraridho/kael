@@ -251,6 +251,38 @@ async fn a_projects_server_that_waits_is_news_once_and_again_after_it_was_gone()
     assert!(r.out.text().contains("no server called other was found in this project (waiting: repotool)"), "{}", r.out.text());
 }
 
+/// What a line typed during a turn showed is read then: the same line says yes, also once the turn is over.
+#[tokio::test]
+async fn what_was_shown_during_a_turn_counts_after_it_and_a_yes_counts_once() {
+    let mut r = rig("shown-beside", ANSWER);
+    r.repl.project_servers.shown.extend(["before".to_string(), "used".to_string()]);
+    let mut copy = r.repl.beside();
+    copy.project_servers.shown.insert("during".into());
+    copy.project_servers.shown.remove("used");
+    r.repl.project_servers.shown.insert("meanwhile".into());
+    r.repl.take_shown(copy);
+    assert_eq!(r.repl.project_servers.shown.iter().map(String::as_str).collect::<Vec<_>>(), ["before", "during", "meanwhile"]);
+}
+
+/// Without the full screen, `/plugins add x` shows x, and the same line again adds it, both during one turn.
+#[tokio::test]
+async fn what_a_line_showed_during_a_turn_is_known_to_the_next_line_of_it() {
+    let mut r = rig("shown-twice", ANSWER);
+    let before = r.repl.before();
+    let mut of_the_turn = r.repl.beside();
+    let mut first = of_the_turn.beside();
+    first.project_servers.shown.insert("plugin to change x".into());
+    of_the_turn.take_shown(first);
+    let mut second = of_the_turn.beside();
+    assert!(second.project_servers.shown.remove("plugin to change x"), "the second one does it");
+    let mut other = of_the_turn.beside();
+    other.project_servers.shown.insert("plugin to change y".into());
+    of_the_turn.take_shown(second);
+    of_the_turn.take_shown(other);
+    r.repl.take_in(&before, of_the_turn);
+    assert_eq!(r.repl.project_servers.shown.iter().map(String::as_str).collect::<Vec<_>>(), ["plugin to change y"], "a yes counts once");
+}
+
 #[tokio::test]
 async fn a_server_in_a_file_that_kael_can_t_change_is_never_said_to_be_gone() {
     let mut r = rig("mcp-by-hand", ANSWER);
@@ -325,6 +357,12 @@ async fn a_plugin_that_the_project_brings_is_news_and_gets_no_yes_unseen() {
     r.out.clear();
     run(&mut r, "/plugins approve kit").await;
     assert!(r.out.text().contains("srv: two") && r.out.text().contains("enter the same line again"), "what was shown is not what it runs now: {}", r.out.text());
+    for (line, how) in [("/plugins delete", "/plugins delete <name> deletes one"), ("/plugins off", "/plugins off <name> turns one off")] {
+        run(&mut r, line).await;
+        assert!(r.out.text().contains(how), "{}", r.out.text());
+    }
+    run(&mut r, "/plugins add http://a/b").await;
+    assert!(r.out.text().contains("Kael can't take this link"), "{}", r.out.text());
     run(&mut r, "/plugins approve other").await;
     assert!(r.out.text().contains("there is no plugin called other"), "{}", r.out.text());
     assert!(r.out.text().contains("A yes is for all that is in the plugin's folder now"), "{}", r.out.text());
