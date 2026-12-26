@@ -13,9 +13,19 @@ impl Console {
             front.send(FrontMsg::Elicitation { request: req.clone(), reply });
             let console = self.clone();
             return Box::pin(async move {
-                let answer = answer.await.unwrap_or(ElicitationAnswer::Cancel);
-                console.lock().asking = None;
-                answer
+                match answer.await {
+                    Ok(answer) => {
+                        let mut g = console.lock();
+                        g.asking = None;
+                        let line = elicitation_settled_line(&answer, g.cfg.err_style);
+                        g.emit_err(&indented(&line));
+                        answer
+                    }
+                    Err(_) => {
+                        console.lock().asking = None;
+                        ElicitationAnswer::Cancel
+                    }
+                }
             });
         }
         let Some(keys) = self.keys.clone() else {
@@ -45,5 +55,18 @@ impl Console {
                 _ => ElicitationAnswer::Cancel,
             }
         })
+    }
+}
+
+fn elicitation_settled_line(answer: &ElicitationAnswer, style: Style) -> String {
+    match answer {
+        ElicitationAnswer::Accept(fields) if fields.is_empty() => style.dim("✓ answered"),
+        ElicitationAnswer::Accept(fields) => {
+            let count = fields.len();
+            let noun = if count == 1 { "answer" } else { "answers" };
+            style.dim(&format!("✓ sent {count} {noun}"))
+        }
+        ElicitationAnswer::Decline => style.dim("✗ declined"),
+        ElicitationAnswer::Cancel => style.dim("✗ cancelled"),
     }
 }
