@@ -106,6 +106,14 @@ impl Backend for DeepSeekBackend {
         self.acp().drain()
     }
 
+    fn set_unattended(&self, unattended: Option<bool>) {
+        self.acp().set_unattended(unattended);
+    }
+
+    fn consumed(&self) -> Option<crate::Usage> {
+        self.acp().consumed()
+    }
+
     fn permission_response(&self, req: &PermissionRequest, decision: &Decision) -> Option<String> {
         self.acp().answer(req, decision).map(|line| line.trim_end_matches('\n').to_string())
     }

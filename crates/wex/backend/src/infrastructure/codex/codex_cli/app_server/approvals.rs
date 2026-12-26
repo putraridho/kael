@@ -26,10 +26,17 @@ const COMMAND: &str = "item/commandExecution/requestApproval";
 /// How the id of a command's second approval begins: its sandbox stopped it after a yes, and
 /// Codex asks to run it again without one.
 const SANDBOX_RETRY: &str = "sandbox-retry:";
+/// The `kind` of a question about text typed into a running terminal, which is quoted at the end of
+/// its command (`write_stdin --session-id 3 'ls\n'`). FOUND with codex 0.180.0 (2026-12-26): only for a
+/// terminal that runs outside the sandbox.
+const TYPED: &str = "writeStdin";
 const FILE_CHANGE: &str = "item/fileChange/requestApproval";
 const PERMISSIONS: &str = "item/permissions/requestApproval";
 const ELICITATION: &str = "mcpServer/elicitation/request";
 const USER_INPUT: &str = "item/tool/requestUserInput";
+
+/// Told to the person of a patch refused because its files are unknown.
+const UNKNOWN_PATCH: &str = "\u{2717} skipped, auto mode goes on: a patch of which Codex did not say the files";
 
 /// The `_meta` key and value Codex marks an MCP tool approval with.
 const APPROVAL_KIND_KEY: &str = "codex_approval_kind";
@@ -43,8 +50,19 @@ pub(in super::super) struct Pending {
 }
 
 impl CodexBackend {
+    /// With nobody there, a patch that Kael knows no file of is refused: it may change any.
+    fn refuse_unknown_patch(&self, id: &Value, params: &Value) -> Vec<Event> {
+        let left_out = LeftOut::Call { summary: "your patch".into(), why: "Kael could not see which files it changes. Make the change with a command instead.".into() };
+        let answer = self.with_reason(Some(left_out), params, reply(id, json!({"decision": "decline"})));
+        self.state().outbound.push(format!("{answer}\n"));
+        vec![Event::Hint(UNKNOWN_PATCH.into())]
+    }
+
     pub(super) fn server_request(&self, method: &str, id: &Value, params: &Value) -> Vec<Event> {
         let key = id.to_string();
+        if method == FILE_CHANGE && self.nobody_there() && self.patch_of(params).is_empty() {
+            return self.refuse_unknown_patch(id, params);
+        }
         let asked = match method {
             COMMAND => Some((COMMAND, Event::PermissionRequest(self.command_request(key.clone(), params)))),
             FILE_CHANGE => Some((FILE_CHANGE, Event::PermissionRequest(self.file_change_request(key.clone(), params)))),
@@ -84,8 +102,8 @@ impl CodexBackend {
     }
 
     /// The reply to a permission question; `None` when it is no longer waiting. A `decline` has no
-    /// room for a reason (the model reads "rejected by user"), so one of auto mode's goes with a
-    /// message into the turn. The message is written first: the turn waits for the reply, so the
+    /// room for a reason (the model reads "rejected by user"), so with nobody there it goes with a
+    /// message into the turn that asked, a sub-agent's into its own. The message is written first: the turn waits for the reply, so the
     /// model has both at its next step. VERIFIED against codex 0.180.0 (2026-12-26).
     pub(in super::super) fn permission_answer(&self, req: &PermissionRequest, decision: &Decision) -> Option<String> {
         let pending = self.state().pending.remove(&req.id)?;
@@ -104,14 +122,14 @@ impl CodexBackend {
             }
             _ => json!({"action": if matches!(decision, Decision::Deny { .. }) { "decline" } else { "accept" }, "content": null}),
         };
-        Some(self.with_reason(LeftOut::of(req, decision), reply(&pending.id, result)))
+        Some(self.with_reason(LeftOut::of(req, decision, self.nobody_there()), &pending.params, reply(&pending.id, result)))
     }
 
     /// `reply`, after a message that tells the model of `left_out`. It is Kael's and not the
     /// person's, so no steer waits for its answer (see [`CodexBackend::steer_response`]) and it is
     /// never reported as theirs.
-    fn with_reason(&self, left_out: Option<LeftOut>, reply: String) -> String {
-        let told = left_out.and_then(|left_out| self.steer_quietly(&told_beside(&left_out)));
+    fn with_reason(&self, left_out: Option<LeftOut>, asked: &Value, reply: String) -> String {
+        let told = left_out.and_then(|left_out| self.steer_quietly(&told_beside(&left_out), asked));
         told.map_or_else(|| reply.clone(), |told| format!("{told}\n{reply}"))
     }
 
@@ -119,9 +137,8 @@ impl CodexBackend {
     /// auto mode nobody declined it, and the model is told so.
     pub(in super::super) fn elicitation_answer(&self, req: &ElicitationRequest, answer: &ElicitationAnswer) -> Option<String> {
         let pending = self.state().pending.remove(&req.id)?;
-        let auto = self.state().request.as_ref().is_some_and(|r| r.mode == Mode::Auto);
-        let left_out = (auto && !matches!(answer, ElicitationAnswer::Accept(_))).then(|| LeftOut::question(&req.message));
-        Some(self.with_reason(left_out, reply(&pending.id, mcp_elicitation_wire::result(&req.kind, answer))))
+        let left_out = (self.nobody_there() && !matches!(answer, ElicitationAnswer::Accept(_))).then(|| LeftOut::question(&req.message));
+        Some(self.with_reason(left_out, &pending.params, reply(&pending.id, mcp_elicitation_wire::result(&req.kind, answer))))
     }
 
     pub(in super::super) fn question_answer(&self, req: &kael_approval::domain::question::QuestionRequest, answers: &[kael_approval::domain::question::Answer]) -> Option<String> {
@@ -138,6 +155,8 @@ impl CodexBackend {
     /// named by its reason.
     fn command_request(&self, id: String, params: &Value) -> PermissionRequest {
         let command = shell_script(params["command"].as_str().unwrap_or("")).trim().to_string();
+        let typed = shlex::split(&command).filter(|_| params["kind"] == TYPED && self.nobody_there()).and_then(|mut words| words.pop());
+        let command = typed.map_or(command, |text| text.replace("\\n", "\n").trim().to_string());
         if command.is_empty() {
             return permission(id, "codex_command", json!({"reason": params["reason"]}), None);
         }
@@ -153,10 +172,21 @@ impl CodexBackend {
         permission(id, "Bash", input, outside)
     }
 
+    /// What the patch a question is about changes, as its item said.
+    fn patch_of(&self, params: &Value) -> Vec<Value> {
+        params["itemId"].as_str().and_then(|item| self.state().file_changes.get(item).cloned()).unwrap_or_default()
+    }
+
+    /// Whether nobody is there to answer.
+    pub(super) fn nobody_there(&self) -> bool {
+        let state = self.state();
+        state.unattended.unwrap_or_else(|| state.request.as_ref().is_some_and(|req| req.mode == Mode::Auto))
+    }
+
     /// A patch: one file is an `Edit` of it, judged by the edit rules; several, or one that moves,
     /// are one question naming every place. The changes come from the patch's `item/started`.
     fn file_change_request(&self, id: String, params: &Value) -> PermissionRequest {
-        let changes = params["itemId"].as_str().and_then(|item| self.state().file_changes.get(item).cloned()).unwrap_or_default();
+        let changes = self.patch_of(params);
         let paths: Vec<Value> = changes.iter().flat_map(|c| [&c["path"], &c["move_path"]]).filter(|p| p.is_string()).cloned().collect();
         let blocked = params["grantRoot"].as_str().map(String::from);
         match paths.as_slice() {

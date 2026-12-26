@@ -6,7 +6,6 @@ use super::Acp;
 use crate::{ElicitationAnswer, ElicitationRequest, Event};
 use crate::domain::left_out::LeftOut;
 use crate::infrastructure::mcp_elicitation_wire;
-use kael_approval::domain::mode::Mode;
 
 impl Acp {
     pub(super) fn elicit(&mut self, ev: &Value) -> Vec<Event> {
@@ -45,7 +44,7 @@ impl Acp {
     /// In auto mode nobody is there for a question, also not for the agent's own (Antigravity's
     /// `ask_question` comes this way), so one without an answer is left out like a call.
     fn leave_question_out(&mut self, message: &str) {
-        if self.request.as_ref().is_some_and(|req| req.mode == Mode::Auto) {
+        if self.nobody_there() {
             self.leave_out(LeftOut::question(message), None);
         }
     }

@@ -185,6 +185,14 @@ impl Backend for GeminiBackend {
         self.acp.lock().unwrap_or_else(PoisonError::into_inner).drain()
     }
 
+    fn set_unattended(&self, unattended: Option<bool>) {
+        self.acp.lock().unwrap_or_else(PoisonError::into_inner).set_unattended(unattended);
+    }
+
+    fn consumed(&self) -> Option<crate::Usage> {
+        self.acp.lock().unwrap_or_else(PoisonError::into_inner).consumed()
+    }
+
     fn permission_response(&self, req: &PermissionRequest, decision: &Decision) -> Option<String> {
         self.acp.lock().unwrap_or_else(PoisonError::into_inner).answer(req, decision)
             .map(|line| line.trim_end_matches('\n').to_string())

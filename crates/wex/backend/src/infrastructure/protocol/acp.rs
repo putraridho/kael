@@ -115,6 +115,9 @@ pub(crate) struct Acp {
     /// something auto mode left out (see [`go_on`]).
     prompt_id: u64,
     skips: go_on::Skips,
+    /// Whether nobody is there to answer, when that isn't what the turn's mode says (see
+    /// [`crate::Backend::set_unattended`]).
+    unattended: Option<bool>,
     /// Set as a session config option before the prompt. Grok: its `reasoning_effort` (`grok
     /// agent stdio` takes no `--reasoning-effort` flag and ignores the global one, checked
     /// against grok 1.0.100 on 2026-12-04). Antigravity: the option its `session/new` answer
@@ -144,10 +147,14 @@ pub(crate) struct Acp {
     resuming: bool,
 }
 
-/// The mode for edit and for auto, as different versions name it. Not Antigravity's own `auto`
-/// (<https://antigravity.google/docs/cli/acp/>): that one runs some commands outside its sandbox
-/// without a question (google-antigravity/antigravity-cli issue 1964), so Kael could not skip them.
+/// The mode for edit, as different versions name it.
 const ACCEPTS_EDITS: &[&str] = &["accept-edits", "auto_edit", "autoEdit"];
+
+/// The mode for auto: the one that asks about each edit too, so that Kael, which answers at once,
+/// can skip one of `.git/hooks` or `.mcp.json`. Not Antigravity's own `auto`
+/// (<https://antigravity.google/docs/cli/acp/>): that one runs some commands outside its sandbox
+/// without a question (google-antigravity/antigravity-cli issue 1964).
+const ASKS_ABOUT_ALL: &[&str] = &["default", "ask", "accept-edits", "auto_edit", "autoEdit"];
 
 /// Told to a planner whose agent refused the delegate tool, so it does the work itself.
 const MCP_REFUSED_NOTE: &str = "the delegate tool could not be attached this turn, so there are no workers: do every part of the task yourself.";
@@ -300,6 +307,20 @@ impl Acp {
         (!dirs_ok && !req.extra_dirs.is_empty()).then(|| vec![Event::Failed { message: format!("{} can't reach the session's other folders", self.agent.label()) }])
     }
 
+    pub fn set_unattended(&mut self, unattended: Option<bool>) {
+        self.unattended = unattended;
+    }
+
+    /// Whether nobody is there to answer.
+    fn nobody_there(&self) -> bool {
+        self.unattended.unwrap_or_else(|| self.request.as_ref().is_some_and(|req| req.mode == Mode::Auto))
+    }
+
+    /// What the prompts that ended consumed, when the agent said it.
+    pub fn consumed(&self) -> Option<Usage> {
+        self.consumed.filter(|usage| usage.measurement != Measurement::Unavailable)
+    }
+
     pub fn drain(&mut self) -> Vec<String> {
         std::mem::take(&mut self.outbound)
     }
@@ -386,7 +407,8 @@ impl Acp {
                 }
                 let aliases: &[&str] = match req.mode {
                     Mode::Ask => &["default", "ask"],
-                    Mode::Edit | Mode::Auto => ACCEPTS_EDITS,
+                    Mode::Edit => ACCEPTS_EDITS,
+                    Mode::Auto => ASKS_ABOUT_ALL,
                     Mode::Plan => &["plan"],
                 };
                 let modes = result["modes"]["availableModes"].as_array();
@@ -515,7 +537,8 @@ impl Acp {
     }
 
     /// The finished prompt. One that ended at something auto mode left out is followed by another
-    /// (see [`go_on`]), and the turn goes on. Else a non-`end_turn` stop is a failure, unless a
+    /// (see [`go_on`]), and the turn goes on. What the agent said last may have been its whole
+    /// answer, so that piece stays open: when nothing was left to do, the next prompt only adds to it. Else a non-`end_turn` stop is a failure, unless a
     /// skip is what stopped an agent that had something to say; otherwise report the running calls,
     /// the consumption, and the answer.
     fn finish_prompt(&mut self, result: &Value) -> Vec<Event> {
@@ -528,7 +551,7 @@ impl Acp {
             return failed;
         }
         let nothing_known = Usage { measurement: Measurement::Unavailable, context_tokens: self.usage.context_tokens, window_tokens: self.usage.window_tokens, ..Usage::default() };
-        let prompt = prompt_usage::reported(&result["usage"], self.usage.context_tokens, self.usage.window_tokens).unwrap_or(nothing_known);
+        let prompt = prompt_usage::of_the_prompt(result, self.usage.context_tokens, self.usage.window_tokens).unwrap_or(nothing_known);
         let consumed = self.consumed.map_or(prompt, |before| add(before, prompt));
         self.consumed = Some(consumed);
         if self.agent == Agent::Antigravity {
@@ -538,11 +561,18 @@ impl Acp {
         }
         let mut out: Vec<Event> = self.thought_so_far().into_iter().collect();
         out.extend(self.close_refused());
+        let (piece, had_an_answer) = (self.piece_start, stop == "end_turn" && self.spoke_after_the_skip());
         let said = self.piece_so_far();
         if at_a_skip {
             if let Some(went_on) = self.go_on(stop) {
-                out.extend(said);
-                out.push(went_on);
+                if had_an_answer {
+                    self.piece_start = piece;
+                    self.skips.unsaid = Some(went_on);
+                    out.push(Event::TextDelta("\n\n".into()));
+                } else {
+                    out.extend(said);
+                    out.push(went_on);
+                }
                 return out;
             }
             if !matches!(stop, "end_turn" | "cancelled" | "refusal") {

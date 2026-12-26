@@ -235,6 +235,10 @@ async fn run_child(
         Ok(Ended::Eof) => Err(classified(explain_eof(&mut cli, stderr).await)),
     };
     cli.stop().await;
+    let result = result.map_err(|error| match backend.consumed() {
+        Some(usage) if error.usage.is_none() => error.with_usage(usage),
+        _ => error,
+    });
     Run { result, session, denied_unasked, left_out }
 }
 

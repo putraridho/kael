@@ -315,6 +315,10 @@ impl Questioner for EngineApprover<'_> {
 }
 
 impl Approver for EngineApprover<'_> {
+    fn unattended(&self) -> Option<bool> {
+        Some(EngineApprover::unattended(self))
+    }
+
     fn questioner(&self) -> &dyn Questioner {
         self
     }

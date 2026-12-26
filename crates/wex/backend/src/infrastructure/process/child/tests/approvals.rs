@@ -208,7 +208,7 @@ async fn a_model_that_stays_silent_after_a_skipped_call_ends_the_turn_instead_of
         let (r, _) = run_asking(&script, &Scripted::new(0, skipped()), 5000).await;
         let err = r.unwrap_err();
         assert_eq!(err.kind, ErrorKind::ToolDenied, "{fin}: {}", err.message);
-        assert!(err.message.contains("auto mode skipped `git push -f`") && err.message.contains("/skipped"), "{}", err.message);
+        assert!(err.message.contains("`git push -f` was left out in auto mode") && err.message.contains("/skipped"), "{}", err.message);
         assert!(!err.message.contains("CODE_ALLOWED_TOOLS"), "{}", err.message);
     }
     let (r, _) = run_asking(r#"read prompt; echo "ASK:Bash:git push -f"; read ans; echo "FAIL:boom""#, &Scripted::new(0, skipped()), 5000).await;

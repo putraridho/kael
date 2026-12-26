@@ -27,12 +27,12 @@ const PLAN_SETTINGS: &str = r#"{"useAutoModeDuringPlan":false,"sandbox":{"autoAl
 /// What Auto mode adds to them, so that Kael sees each command, edit and read before it runs and
 /// can skip the few that auto mode doesn't do. Left alone, Claude Code's accept-edits mode runs an
 /// edit, a `rm`, a read of `.env` and any command it takes for harmless in the project without
-/// asking, and so does an `allow` rule of the person's with whatever it names (`git push:*`): an `ask`
+/// asking, and so does an `allow` rule of the person's with whatever it names (`git push:*`, `Grep`): an `ask`
 /// rule wins over both. A tool of an MCP server is asked about anyway, unless the person allowed it.
 /// VERIFIED against 2.1.358 (2026-12-26, a local stand-in for the API): all of these reach the host,
 /// also from a sub-agent, and run after its yes; `AskUserQuestion`, files named with `@` in the prompt
 /// and a refusal's reason work as before.
-const AUTO_SETTINGS: &str = r#"{"sandbox":{"autoAllowBashIfSandboxed":false},"permissions":{"ask":["Bash","PowerShell","Monitor","Edit","Write","NotebookEdit","Read"]}}"#;
+const AUTO_SETTINGS: &str = r#"{"sandbox":{"autoAllowBashIfSandboxed":false},"permissions":{"ask":["Bash","PowerShell","Monitor","Edit","Write","NotebookEdit","Read","Grep"]}}"#;
 
 /// The settings a mode adds to the person's. Only for a turn that asks a host
 /// ([`Backend::asks_host`]): in any other, each call an `ask` rule names would be denied.
