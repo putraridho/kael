@@ -14,6 +14,7 @@ use serde_json::json;
 mod along;
 mod brought;
 mod differs;
+mod edges;
 mod others;
 mod places;
 mod updates;
@@ -484,6 +485,10 @@ fn adds_a_folder_in_its_home() {
     assert_eq!(home.delete("tidy", &[Provider::Claude]), [Ok(())]);
     assert!(!copy.exists() && !std::fs::read_to_string(home.at("kael/plugin-marketplace/.claude-plugin/marketplace.json")).unwrap().contains("tidy"));
     assert_eq!(home.add(&changed, &[Provider::Codex]), [Ok(())]);
+    assert_eq!(home.delete("tidy", &[Provider::Codex]), [Ok(())]);
+    write(&home.at("claude.angry"), "");
+    assert_eq!(home.add(&home.read("~/mine/tidy", "tidy"), &[Provider::Claude]), [Err("not today".into())]);
+    assert!(!copy.exists() && !std::fs::read_to_string(home.at("kael/plugin-marketplace/.claude-plugin/marketplace.json")).unwrap().contains("tidy"), "a failed add leaves none of its files");
     let look = |text: &str| look_in(text, Some(&home.0), &home.at("project"), &[], &Stop::default()).unwrap_err();
     assert!(look("~/none").contains("is not there") && look(".").contains("no plugin and no marketplace") && look("words").contains("no folder"));
 }

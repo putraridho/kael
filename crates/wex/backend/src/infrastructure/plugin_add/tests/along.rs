@@ -195,6 +195,39 @@ fn turns_a_chain_off() {
     let said = home.add(&home.read("o/shop", "demo"), &[Provider::Claude])[0].clone().unwrap_err();
     assert_eq!(said, "it turned on other plugins along with it, which were off (bare@shop, needy@shop), so Kael deleted it there again and turned the others off. Turn those on first. needy@shop is 2.0.0 there now, and was 1.0.0");
     assert_eq!((home.stands("bare@shop"), home.stands("needy@shop")), ((true, false, 0), (true, false, 0)));
+    assert!(home.log("claude").lines().last().unwrap().starts_with("plugin disable bare@shop --scope user"), "without it, Claude Code takes the place that it finds first: {}", home.log("claude"));
+    assert!(home.log("claude").contains("plugin disable needy@shop --scope user"), "not what a project says of it: {}", home.log("claude"));
+}
+
+#[cfg(unix)]
+#[test]
+fn what_comes_along_turned_off_or_with_an_error_goes_too() {
+    in_a_home("along::comes_in_odd_ways");
+}
+
+#[test]
+#[ignore = "run by what_comes_along_turned_off_or_with_an_error_goes_too"]
+fn comes_in_odd_ways() {
+    let home = Home::here();
+    write(&home.at("shop/plugins/needy/.claude-plugin/plugin.json"), r#"{"name":"needy"}"#);
+    home.shop_is_a_repository();
+    home.gets(":");
+    let demo = home.read("o/shop", "demo");
+    let add = || home.add(&demo, &[Provider::Claude])[0].clone().unwrap_err();
+    home.gets(r#"get needy; echo off > "$root/cache/shop/needy/is-off"; says demo '{"name":"demo","dependencies":["needy"]}'"#);
+    assert_eq!(add(), "it got other plugins along with it, which you haven't read (needy@shop), so Kael deleted them all there again. Add those first");
+    assert!(!home.stands("needy@shop").0 && home.yeses() == 0);
+
+    let ends_with = |more: &str| write(&home.at("claude"), &format!("{}\n{more}\n:\n", std::fs::read_to_string(home.at("claude")).unwrap()));
+    home.gets(r#"get needy; echo no > "$root/cache/shop/demo/is-there""#);
+    ends_with(r#"[ "$2" = install ] && { echo '{"message":"not today."}'; exit 1; }"#);
+    assert_eq!(add(), "not today. Still, Claude Code got other plugins in the same moment, which you haven't read (needy@shop), so Kael deleted it there again. Add those first");
+
+    home.gets(r#"get needy; says demo '{"name":"demo","dependencies":["needy"]}'"#);
+    ends_with(r#"[ "$2" = uninstall ] && echo x >> "$claude/settings.json""#);
+    assert!(add().contains("Kael couldn't delete demo@shop, needy@shop there again. Kael keeps that off"));
+    let kept = std::fs::read_to_string(home.at("kael/plugins-approved")).unwrap();
+    assert!(["demo@shop", "needy@shop"].iter().all(|id| kept.contains(id)), "nobody can tell whether they are gone: {kept}");
 }
 
 #[cfg(unix)]
@@ -212,6 +245,37 @@ fn fetches_one() {
     let said = home.add(&home.read("~/shop", "demo"), &[Provider::Claude])[0].clone().unwrap_err();
     assert_eq!(said, "it is added, but Claude Code also got bare@shop, which your settings had on and which wasn't there");
     assert_eq!(home.names(), ["bare", "demo"]);
+
+    write(&home.at("shop/plugins/demo/.claude-plugin/plugin.json"), r#"{"name":"demo","version":"1.0.0","dependencies":["bare"]}"#);
+    home.shop_is_a_repository();
+    home.gets(":");
+    home.claude("plugin marketplace add o/shop");
+    home.claude("plugin uninstall demo@shop");
+    let demo = home.read("o/shop", "demo");
+    assert_eq!(demo.of(Provider::Claude).err(), None, "what it needs is on");
+    home.claude("plugin uninstall bare@shop");
+    write(&home.at(".claude/settings.json"), r#"{"enabledPlugins":{"bare@shop":true}}"#);
+    home.gets("get bare");
+    assert_eq!(home.add(&demo, &[Provider::Claude])[0].clone().unwrap_err(), said, "also where it is needed");
+    assert_eq!(home.names(), ["bare", "demo"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn what_nobody_can_look_at_is_not_said_to_be_undone() {
+    in_a_home("along::cant_tell_after_it");
+}
+
+#[test]
+#[ignore = "run by what_nobody_can_look_at_is_not_said_to_be_undone"]
+fn cant_tell_after_it() {
+    let home = Home::here();
+    let demo = home.read("~/shop", "demo");
+    home.gets(r#"get bare; says demo '{"name":"demo","dependencies":["bare"]}'"#);
+    let fake = std::fs::read_to_string(home.at("claude")).unwrap();
+    write(&home.at("claude"), &format!("{fake}\n[ \"$2 $3\" = \"uninstall bare@shop\" ] && echo '{{' > \"$claude/settings.json\"\n:\n"));
+    let said = home.add(&demo, &[Provider::Claude])[0].clone().unwrap_err();
+    assert!(said.contains("Kael couldn't delete bare@shop there again. Kael keeps that off"), "{said}");
 }
 
 #[cfg(unix)]
@@ -289,6 +353,9 @@ fn holds_while_at_work() {
     held();
     assert_eq!(records().len(), 1, "nobody can tell what is new");
     write(&list, &was);
+    write(&list, &was.replace("\"scope\"", "\"installedAt\":\"2999-01-01T00:00:00.000Z\",\"scope\""));
+    assert_eq!(held().len(), 1, "the computer can have slept while the command was at work");
+    write(&list, &was);
     drop(at_work);
     assert!(held().is_empty() && std::fs::read_dir(home.at("kael/plugins-at-work")).unwrap().next().is_none());
 }
@@ -327,10 +394,18 @@ fn reads_records() {
     let installed = |at: &str| write(&files[1], &list.replace("\"scope\"", &format!("\"installedAt\":\"{at}\",\"scope\"")));
     installed("2999-01-01T00:00:00.000Z");
     assert!(held().is_empty(), "the person installed it, long after that Kael ended");
+    write(&record.with_extension("lock"), "");
+    let looks_too = std::fs::File::open(record.with_extension("lock")).unwrap();
+    looks_too.lock_shared().unwrap();
+    assert!(held().is_empty(), "another Kael that looks at the same time isn't the one that ended");
+    drop(looks_too);
     installed("2001-01-01T00:00:00.000Z");
     assert_eq!(held().len(), 1);
     std::fs::File::options().write(true).open(&record).unwrap().set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(9000)).unwrap();
     assert_eq!((held().len(), record.exists(), home.yeses()), (1, false, 1), "the clock was set back");
+    let old = [json!({}), json!({ "plugins": { "demo@shop": { "version": "1" }, "here@shop": { "version": "1", "projectPath": "/x" } } })];
+    let came = crate::infrastructure::plugin_list::Standing::read(&old).new_since(&Default::default());
+    assert_eq!(came.iter().map(|change| change.id.as_str()).collect::<Vec<_>>(), ["demo@shop"], "an older Claude Code has no list of installs");
     let waits = home.held("demo", Provider::Claude).waits.unwrap();
     assert_eq!(waits.why, crate::infrastructure::plugin_list::Why::Unasked, "there never was a yes that something changed since");
 }
@@ -353,6 +428,42 @@ fn same_name() {
     let next = super::super::change::Has::now(&home.sources(), Provider::Claude);
     drop(next.while_at_work(&home.sources(), &home.at("kael"), Provider::Claude).unwrap());
     assert_eq!(Holds::from(&home.sources(), &[]).claude.into_keys().collect::<Vec<_>>(), ["demo@shop"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_record_is_for_the_claude_code_that_it_is_of() {
+    in_a_home("along::another_claude_code");
+}
+
+#[test]
+#[ignore = "run by a_record_is_for_the_claude_code_that_it_is_of"]
+fn another_claude_code() {
+    let home = Home::here();
+    home.claude(&format!("plugin marketplace add {}", home.at("shop").display()));
+    home.claude("plugin install demo@shop");
+    let record = home.at("kael/plugins-at-work/1-0");
+    let long_ago = |at: &Path| std::fs::File::options().write(true).open(at).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(700)).unwrap();
+    let of = |folder: &str| {
+        write(&record, &json!({ "files": [home.at(folder).join("settings.json"), home.at(folder).join("plugins/installed_plugins.json")], "before": {} }).to_string());
+        long_ago(&record);
+    };
+    let held = || Holds::from(&home.sources(), &[]).claude.len();
+    of(".claude-work");
+    write(&home.at(".claude-work/plugins/installed_plugins.json"), &std::fs::read_to_string(home.at(".claude/plugins/installed_plugins.json")).unwrap());
+    assert_eq!((held(), record.exists(), home.yeses()), (0, true, 0), "it is for the Kael that has that Claude Code");
+    let elsewhere = Sources { claude: Some(home.at(".claude-work")), ..home.sources() }.with_the_yeses_of_now();
+    assert_eq!((elsewhere.yeses.ids(Provider::Claude).len(), home.yeses()), (1, 1));
+    std::fs::remove_file(home.at("kael/plugins-approved")).unwrap();
+    of(".claude");
+    let elsewhere = Sources { claude: Some(home.at(".claude-other")), ..home.sources() }.with_the_yeses_of_now();
+    assert_eq!(elsewhere.yeses.ids(Provider::Claude).len(), 1, "Grok goes by that one");
+
+    let locks = ["2-0", "3-0"].map(|name| home.at(&format!("kael/plugins-at-work/{name}.lock")));
+    locks.iter().for_each(|lock| write(lock, ""));
+    long_ago(&locks[0]);
+    held();
+    assert_eq!(locks.map(|lock| lock.exists()), [false, true], "one that is left alone goes, once no Kael can be about to use it");
 }
 
 /// An update and turning one on do the same to the others as an add.

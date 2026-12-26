@@ -28,7 +28,7 @@ pub(super) use for_claude::{claude_home, trust_in_claude, TrustInClaude, own_con
 pub use for_claude::{for_claude, ForClaude};
 pub(super) use for_codex::plugins_of_the_project;
 pub use for_codex::{for_codex, writable_roots, ForCodex, WritableRoots};
-pub(super) use for_codex::{feature_is_off, own_config as own_codex_config};
+pub(super) use for_codex::{is_off as codex_feature_is_off, own_config as own_codex_config, other_configs as other_codex_configs};
 
 /// The file a project server is written in, which decides who reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

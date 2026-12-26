@@ -8,10 +8,10 @@ use std::time::Instant;
 use serde_json::Value;
 
 use super::along::Along;
-use super::change::{add_to, add_to_antigravity, also_new, as_its_marketplace_says, brings_more, came_with, do_the_same, is_the_same, keep_as_read, keeps, repository, uninstall, Done, Has, NO_FOLDER};
+use super::change::{add_to, add_to_antigravity, also_new, as_its_marketplace_says, brings_more, came_with, do_the_same, is_the_same, keep_as_read, keeps, repository, uninstall, Done, Has, NO_FOLDER, YOURS};
 use super::look::{bare, read_there};
 use super::switch::{still_used_here, turn_off};
-use super::marketplaces::{called, known_as, UNSEEN};
+use super::marketplaces::{called, known_as, AS_BEFORE, UNSEEN};
 use super::others::{that_come_along, Others, BRINGS};
 use super::{kaels, mark, own_command, Found, Origin, Repo, Source, Stop, ToAdd, FROM_MARKETPLACES, PATIENCE, STOPPED};
 use crate::infrastructure::mcp_list::{Place, Provider};
@@ -19,6 +19,7 @@ use crate::infrastructure::mcp_project_servers::settings;
 use crate::infrastructure::plugin_list::{changed_files, expect, forget, is_alike, For, Held, Listed, Sources, State, Unpacked};
 
 const OWN_FOLDER: &str = "it is a folder of yours, so it is as new as you make it";
+const KEEPS_ITS_OWN: &str = "It keeps the version that it had";
 
 /// The newest version of a plugin, and the AIs that have another one.
 #[derive(Debug, Clone)]
@@ -54,7 +55,7 @@ pub fn read_newest(from: &Sources, listed: &Listed, id: Option<&str>, have: &[Li
     let own = || listed.held.iter().filter(|held| !held.through_claude);
     let in_a_market = || own().filter(|held| FROM_MARKETPLACES.contains(&held.provider));
     let has_a_place = |held: &&Held| !["@skills-dir", "@synced"].iter().any(|end| held.id.ends_with(end));
-    let its = in_a_market().find(|held| Some(held.id.as_str()) == id).or_else(|| in_a_market().find(has_a_place)).or_else(|| in_a_market().next());
+    let its = in_a_market().find(|held| id.is_some_and(|id| held.id.eq_ignore_ascii_case(id))).or_else(|| in_a_market().find(has_a_place)).or_else(|| in_a_market().next());
     let source = its.or_else(|| own().find(|held| held.provider == Provider::Grok)).ok_or("Antigravity doesn't say where a plugin came from, so Kael can't look for a newer one. Delete it and add it again")?;
     let others: Vec<Listed> = have.iter().filter(|other| (&other.name, other.place) != (&listed.name, listed.place)).cloned().collect();
     let mut plugin = if source.provider == Provider::Grok { of_grok(source, &others, stop).map_err(|why| only_together(source).unwrap_or(why))? } else { of_a_marketplace(from, source, &others, stop)? };
@@ -78,7 +79,7 @@ pub fn read_newest(from: &Sources, listed: &Listed, id: Option<&str>, have: &[Li
         (is_there(Provider::Codex) && !along.is_empty()).then(|| format!("Codex brings all that it has from {} to the newest version together, so {} too. Kael keeps off what changes in those until you say yes to it, but Codex itself can use it.", plugin.offer.marketplace, along.join(", "))),
         (is_there(Provider::Claude) && is_there(Provider::Codex) && is_kaels_copy(&plugin)).then(|| "Claude Code and Codex get it from one copy of your folder, so they get it together.".into()),
         (has(Provider::Antigravity) && !is_there(Provider::Antigravity)).then(|| "For Antigravity, Kael goes only by the version, the names of its skills and what it starts.".into()),
-        is_there(Provider::Antigravity).then(|| "In Antigravity, Kael deletes the old one and adds the new one. If you turned it off there, it can be on again.".into()),
+        is_there(Provider::Antigravity).then(|| "To update it in Antigravity, Kael deletes the old one there and adds the new one. If you turned it off there, it can be on again.".into()),
     ];
     Ok(ToUpdate { plugin, of, notes: notes.into_iter().flatten().collect() })
 }
@@ -112,7 +113,7 @@ fn of_a_marketplace(from: &Sources, held: &Held, have: &[Listed], stop: &Stop) -
         }
         _ => match called(from, market, Some(held.provider), stop) {
             Ok((marketplace, None)) => read_there(marketplace, name, have, stop).map_err(|why| if why.contains(UNSEEN) { format!("Kael can't read a newer version from npm or a zip file. To update it without that, run: claude plugin update {}", held.id) } else { why }),
-            Ok((_, Some(why))) | Err(why) => Err(format!("Kael couldn't look for a newer version: {}", why.trim_end_matches(". This is how it was before"))),
+            Ok((_, Some(why))) | Err(why) => Err(format!("Kael couldn't look for a newer version: {}", why.trim_end_matches(AS_BEFORE))),
         },
     }
 }
@@ -158,7 +159,7 @@ fn is_the_newest(from: &Sources, plugin: &ToAdd, held: &Held) -> bool {
 
 fn why_not(from: &Sources, plugin: &ToAdd, listed: &Listed, (held, source): (&Held, &Held)) -> Option<String> {
     let is_from_there = |market: &str| plugin.is_bare || known_as(from, held.provider, market).is_none_or(|known| known.is(&plugin.offer.origin));
-    let own_folder = |why: String| if why.contains("folder of yours") { OWN_FOLDER.into() } else { why };
+    let own_folder = |why: String| if why.contains(YOURS) { OWN_FOLDER.into() } else { why };
     let newest = match plugin.of(held.provider) {
         Ok(newest) => newest,
         Err(why) => return Some(why),
@@ -203,7 +204,7 @@ pub fn update(from: &Sources, newest: &ToUpdate, providers: &[Provider], stop: &
     of.into_iter().zip(befores).map(|((was, ready), before)| {
         let put = if FROM_MARKETPLACES.contains(&was.provider) { put.clone() } else { Ok(()) };
         let has_it_already = puts && was.provider == Provider::Claude && is_kaels_copy(plugin);
-        let done = ready.and(put).and_then(|()| if stop.load(Ordering::Relaxed) && !has_it_already { Err(format!("{STOPPED}. It keeps the version that it had")) } else { bring(from, plugin, was, before, stop) });
+        let done = ready.and(put).and_then(|()| if stop.load(Ordering::Relaxed) && !has_it_already { Err(format!("{STOPPED}. {KEEPS_ITS_OWN}")) } else { bring(from, plugin, was, before, stop) });
         (was.provider, done)
     }).collect()
 }
@@ -261,7 +262,7 @@ fn bring(from: &Sources, plugin: &ToAdd, was: &Held, before: Option<String>, sto
             if !had_a_yes {
                 forget(user, provider, &was.id)?;
             }
-            Err(done.err().unwrap_or_else(|| "it found no newer version".into()))
+            Err(done.err().map_or_else(|| "it found no newer version".into(), |why| if why == STOPPED { format!("{why}. {KEEPS_ITS_OWN}") } else { why }))
         }
         Err(differs) => Err(match std::iter::once(&was.id).chain(&new).map(|id| turn_off(from, provider, id)).fold(Ok(()), Result::and) {
             Ok(()) if new.is_empty() => format!("{}, so it is off there now{}. Read it on its page before you turn it on again", differs.why(), still_used_here(from, provider, &was.id).map(|why| format!(", but {why}")).unwrap_or_default()),

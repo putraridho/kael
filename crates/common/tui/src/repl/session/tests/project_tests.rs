@@ -251,6 +251,19 @@ async fn a_projects_server_that_waits_is_news_once_and_again_after_it_was_gone()
     assert!(r.out.text().contains("no server called other was found in this project (waiting: repotool)"), "{}", r.out.text());
 }
 
+/// What a line typed during a turn showed is read then: the same line says yes, also once the turn is over.
+#[tokio::test]
+async fn what_was_shown_during_a_turn_counts_after_it_and_a_yes_counts_once() {
+    let mut r = rig("shown-beside", ANSWER);
+    r.repl.project_servers.shown.extend(["before".to_string(), "used".to_string()]);
+    let mut copy = r.repl.beside();
+    copy.project_servers.shown.insert("during".into());
+    copy.project_servers.shown.remove("used");
+    r.repl.project_servers.shown.insert("meanwhile".into());
+    r.repl.take_shown(copy);
+    assert_eq!(r.repl.project_servers.shown.iter().map(String::as_str).collect::<Vec<_>>(), ["before", "during", "meanwhile"]);
+}
+
 #[tokio::test]
 async fn a_server_in_a_file_that_kael_can_t_change_is_never_said_to_be_gone() {
     let mut r = rig("mcp-by-hand", ANSWER);

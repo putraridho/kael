@@ -54,7 +54,7 @@ fn answer(dir: &Path, provider: Provider, words: &[&str], timeout: Duration, sto
             return format!("this {} is too old to have such commands for plugins. Update it first", provider.name());
         }
         let last = failure.partial.trim().lines().last().and_then(|line| serde_json::from_str::<Value>(line).ok());
-        last.and_then(|said| said["message"].as_str().map(str::to_string)).unwrap_or(failure.why)
+        last.and_then(|said| said["message"].as_str().map(str::to_string)).unwrap_or(failure.why).trim_end_matches('.').to_string()
     })
 }
 
@@ -150,14 +150,13 @@ pub fn install(dir: &Path, provider: Provider, id: &str, plugin: &ToAdd, stop: &
 /// marketplace in the place of those it has (`upgrade` is only for one in a repository), and `grok plugin update` goes by a branch, not by a commit.
 /// <https://code.claude.com/docs/en/plugins/cli-reference.md>
 pub fn update(dir: &Path, provider: Provider, id: &str, stop: &Stop) -> Result<(), String> {
+    let market = id.rsplit_once('@').map_or(id, |(_, market)| market);
     match provider {
         Provider::Claude => {
-            let market = id.rsplit_once('@').map_or(id, |(_, market)| market);
             run(dir, provider, &["marketplace", "update", market], stop)?;
             run(dir, provider, &["update", id, "--scope", "user"], stop)
         }
         Provider::Codex => {
-            let market = id.rsplit_once('@').map_or(id, |(_, market)| market);
             let looked = run(dir, provider, &["marketplace", "upgrade", market], stop);
             run(dir, provider, &["add", id], stop)?;
             looked.or_else(|why| if why.contains(NOT_IN_GIT) { Ok(()) } else { Err(why) })

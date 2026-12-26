@@ -362,12 +362,16 @@ fn said(screen: &PluginScreen, width: usize, lk: &Look) -> Vec<String> {
         Some(AtWork::CanStop) => "One moment, the AI's own command is at work…",
         Some(AtWork::Stopping) => "Stopping…",
     };
-    match &screen.said {
-        _ if !what.is_empty() => wrapped(what, width, |l| lk.faint(l)),
+    let mut rows = match &screen.said {
+        _ if !what.is_empty() => return wrapped(what, width, |l| lk.faint(l)),
         Some((Ok(line), _)) => wrapped(&visible(&format!("✓ {line}")), width, |l| lk.ink(l)),
         Some((Err(why), _)) => wrapped(&visible(&format!("✗ {why}")), width, |l| lk.alert(l)),
         None => Vec::new(),
+    };
+    if screen.was_too_soon {
+        rows.extend(wrapped("That y came too soon after the page to count. Press it again.", width, |l| lk.decide(l)));
     }
+    rows
 }
 
 /// The page of a plugin as text.

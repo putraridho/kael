@@ -137,14 +137,27 @@ fn config_in(folder: &Path) -> toml::Table {
     files::text(&folder.join(".codex/config.toml")).ok().flatten().and_then(|text| text.parse().ok()).unwrap_or_default()
 }
 
-fn is_off(config: &toml::Table, feature: &str) -> bool {
+/// Whether `config` turns `feature` off.
+pub(in crate::infrastructure) fn is_off(config: &toml::Table, feature: &str) -> bool {
     config.get("features").and_then(|features| features.get(feature)) == Some(&toml::Value::Boolean(false))
 }
 
-/// Whether a config that Codex reads in `dir`, the person's or the project's, turns `feature` off.
-pub(in crate::infrastructure) fn feature_is_off(dir: &Path, feature: &str) -> bool {
-    let person = own_config();
-    is_off(&person, feature) || files::up_to(&files::real(dir), &root_markers(&person)).iter().any(|folder| is_off(&config_in(folder), feature))
+/// The configs that Codex reads in `dir` beside the person's: this computer's and the project's. `None`
+/// when Kael can't tell what one of them says.
+/// <https://learn.chatgpt.com/docs/config-file/config-basic#configuration-precedence>
+pub(in crate::infrastructure) fn other_configs(dir: &Path) -> Option<Vec<toml::Table>> {
+    let programs = std::env::var_os("ProgramData").filter(|_| cfg!(windows)).map(|data| Path::new(&data).join(r"OpenAI\Codex\config.toml"));
+    other_configs_of(&files::real(dir), &own_config(), codex_home().as_deref(), &programs.unwrap_or_else(|| "/etc/codex/config.toml".into()))
+}
+
+pub(super) fn other_configs_of(dir: &Path, person: &toml::Table, home: Option<&Path>, computers: &Path) -> Option<Vec<toml::Table>> {
+    let read = |text: Result<Option<String>, String>| text.ok()?.unwrap_or_default().parse::<toml::Table>().ok();
+    let computers = read(files::settings_text(computers, true))?;
+    let own = home.map(files::real);
+    let markers = root_markers(if person.contains_key(ROOT_MARKERS) { person } else { &computers });
+    let folders = files::up_to(dir, &markers).into_iter().map(|folder| folder.join(".codex")).filter(|codex| own.as_ref() != Some(&files::real(codex)));
+    let projects: Option<Vec<toml::Table>> = folders.map(|codex| read(files::text(&codex.join("config.toml")))).collect();
+    projects.map(|all| [all, vec![computers.clone()]].concat())
 }
 
 /// The plugins that the project's own configs switch on and off for Codex, the nearest folder's
@@ -190,9 +203,11 @@ pub(in crate::infrastructure) fn own_config() -> toml::Table {
     text.and_then(|t| t.parse().ok()).unwrap_or_default()
 }
 
+const ROOT_MARKERS: &str = "project_root_markers";
+
 /// The names that mark a project's root for Codex, `.git` unless the person set others.
 pub(super) fn root_markers(person: &toml::Table) -> Vec<&str> {
-    match person.get("project_root_markers").and_then(toml::Value::as_array) {
+    match person.get(ROOT_MARKERS).and_then(toml::Value::as_array) {
         Some(markers) => markers.iter().filter_map(toml::Value::as_str).collect(),
         None => vec![".git"],
     }

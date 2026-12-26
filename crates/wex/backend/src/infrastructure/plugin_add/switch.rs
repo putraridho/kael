@@ -34,7 +34,8 @@ pub fn stays_as_it_is(listed: &Listed, held: &Held, have: &[Listed]) -> Option<S
 }
 
 /// Why `held` can't be turned on yet: Claude Code turns on what a plugin needs along with it, and what
-/// that needs, and nobody was shown what those run.
+/// that needs, and nobody was shown what those run. It goes by the manifest: what only the marketplace says
+/// that a plugin needs is left as it is.
 /// FOUND with claude 2.1.260 and 2.1.358 (2026-12-26).
 fn first_needs(held: &Held, all: &[&Held]) -> Option<String> {
     if held.provider != Provider::Claude {
@@ -63,12 +64,13 @@ pub fn turn(from: &Sources, listed: &Listed, wanted: &[(Provider, bool)], stop: 
         if on && before.own(&held.id).is_some_and(|now| !is_the_one(now, held)) {
             return Err("it changed there since you looked. Look at it again before you turn it on".into());
         }
+        let stopped = || format!("{STOPPED}. It is {} there, as before", if on { "off" } else { "on" });
         let needs = || first_needs(held, &before.all.iter().collect::<Vec<_>>()).filter(|_| on);
         if let Some(why) = stays_as_it_is(listed, held, &[]).or_else(needs) {
             return Err(why);
         }
         if stop.load(Ordering::Relaxed) {
-            return Err(STOPPED.into());
+            return Err(stopped());
         }
         let user = from.kael.as_deref().ok_or(NO_FOLDER)?;
         let _at_work = if on { before.while_at_work(from, user, held.provider)? } else { None };
@@ -82,7 +84,7 @@ pub fn turn(from: &Sources, listed: &Listed, wanted: &[(Provider, bool)], stop: 
         let done = match (now.unread, self::is_on_now(from, held)) {
             (Some(why), _) => Err(format!("Kael can't tell whether it is on now: {why}")),
             (None, Some(is_on)) if is_on == on => still_used_here(from, held.provider, &held.id).filter(|_| !on).map_or(Ok(()), |why| Err(format!("it is off, but {why}. Kael leaves it off here too"))),
-            (None, Some(_)) => Err(done.err().filter(|why| !why.contains("already ")).unwrap_or_else(|| format!("it is still {}: another settings file of yours, this project's or your organization's goes first", if on { "off" } else { "on" }))),
+            (None, Some(_)) => Err(done.err().map(|why| if why == STOPPED { stopped() } else { why }).filter(|why| !why.contains("already ")).unwrap_or_else(|| format!("it is still {}: another settings file of yours, this project's or your organization's goes first", if on { "off" } else { "on" }))),
             (None, None) => Err("it isn't there any more".into()),
         };
         along.said_with("on", done)

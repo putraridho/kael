@@ -122,6 +122,21 @@ fn a_plugin_of_claudes_is_read_with_its_parts_and_grok_has_it_through_claude() {
     assert_eq!(demo.held.len(), 2, "no other provider has it");
 }
 
+/// FOUND with grok 1.0.116 (2026-12-26, `grok inspect --json`): it loads no server of a file without
+/// `mcpServers`.
+#[test]
+fn a_plugin_of_claudes_of_which_grok_gets_nothing_is_not_whole_there() {
+    let world = World::new();
+    world.in_claude(true);
+    std::fs::remove_dir_all(world.at("cache/demo")).unwrap();
+    world.write("cache/demo/.claude-plugin/plugin.json", r#"{"name":"demo"}"#);
+    world.write("cache/demo/.mcp.json", r#"{"docs":{"command":"docs"}}"#);
+    let without = || Provider::ALL.map(|provider| world.one().by(provider).map(|held| held.without.join(", ")));
+    assert_eq!(without(), [Some(String::new()), None, None, Some("all that is in it".into())]);
+    world.write("cache/demo/skills/a/SKILL.md", "A");
+    assert_eq!(without()[3].as_deref(), Some(""));
+}
+
 #[test]
 fn grok_follows_claudes_switch_unless_its_own_lists_name_the_plugin() {
     for (claude_on, lists, grok) in [
@@ -187,11 +202,19 @@ fn claudes_copy_in_a_marketplace_goes_before_the_one_that_grok_installed() {
         first(&world);
         std::fs::remove_file(world.at(".claude/plugins/installed_plugins.json")).unwrap();
         first(&world);
+        let config = std::fs::read_to_string(world.at(".grok/config.toml")).unwrap();
+        std::fs::remove_file(world.at(".grok/config.toml")).unwrap();
+        world.write(".claude/settings.json", "{}");
+        assert_eq!(world.groks().len(), 1, "the local ones name it");
+        std::fs::remove_file(world.at(".claude/settings.json")).unwrap();
+        world.write(".grok/config.toml", &config);
         std::fs::remove_file(world.at(".claude/settings.local.json")).unwrap();
         assert_eq!(world.groks(), [(own.clone(), State::On)], "Claude Code's settings don't name it");
         world.with_two_for_grok(on);
         world.write("markets/market/plugins/demo/.claude-plugin/plugin.json", r#"{"name":"demo","version":"1","version":"2"}"#);
-        assert_eq!(world.groks(), [(own, State::On)], "a manifest that Grok doesn't take leaves the name to the next");
+        assert_eq!(world.groks(), [(own.clone(), State::On)], "a manifest that Grok doesn't take leaves the name to the next");
+        world.write("markets/market/plugins/demo/.claude-plugin/plugin.json", r#"{"name":"other","version":"1","version":"2"}"#);
+        assert_eq!(world.groks(), [(own, State::On)], "nor does it give the plugin another one");
         world.write("markets/market/plugins/demo/.claude-plugin/plugin.json", r#"{"name":"demo"}"#);
         demo(&world.at(".grok/plugins/demo"));
         assert_eq!(world.groks(), [(world.at(".grok/plugins/demo"), State::On)]);
@@ -1137,4 +1160,69 @@ fn grok_waits_for_a_yes_of_its_own_where_the_marketplace_is_newer_than_claudes_c
     assert!(state(&listed, Provider::Grok) == Some(&State::On) && listed.by(Provider::Grok).unwrap().given.is_some());
     world.write(&format!("{theirs}/.mcp.json"), "{");
     assert_eq!(world.one().by(Provider::Grok).unwrap().waits.as_ref().unwrap().why, Why::Unclear);
+}
+
+#[test]
+fn what_grok_has_off_or_an_organization_signed_is_left_as_it_is() {
+    let world = World::new();
+    world.in_claude(true);
+    let theirs = "markets/market/plugins/demo";
+    demo(&world.at(theirs));
+    say_yes_to_claudes(&world);
+    world.write(&format!("{theirs}/.mcp.json"), r#"{"srv":{"command":"newer"}}"#);
+    let grok = || world.one().by(Provider::Grok).unwrap().clone();
+    let is_fixed = || matches!(grok().state, State::NeedsYes(why) if why.contains("your organization sets"));
+    world.write(".grok/requirements.toml", "[plugins]\ndisabled = []\n");
+    assert!(!is_fixed() && grok().waits.is_some(), "a file of their own can be another one for a turn");
+    world.write(".grok/managed_config.sig.json", "{}");
+    assert!(is_fixed(), "a signed one can't");
+    std::fs::remove_file(world.at(".grok/requirements.toml")).unwrap();
+    assert!(!is_fixed());
+    world.write(".grok/config.toml", "[plugins]\ndisabled = [\"demo\"]\n");
+    assert!(grok().state == State::Off && grok().waits.is_none(), "it asks for no yes there");
+}
+
+/// Say yes to what Claude Code has of `demo`.
+fn say_yes_to_claudes(world: &World) {
+    let mut claudes = world.one().by(Provider::Claude).unwrap().files.clone().unwrap();
+    claudes.look_at_all(std::time::Instant::now() + std::time::Duration::from_secs(9));
+    keep(&world.at(".config/kael"), &world.sources().yeses.to(For::Everywhere, Provider::Claude, "demo@market", Some(&claudes), false).unwrap()).unwrap();
+}
+
+/// A marketplace of Claude Code's can lie in a clone that the person works in, also by a link.
+#[cfg(unix)]
+#[test]
+fn nothing_is_taken_out_of_a_clone_that_is_the_persons_own() {
+    let world = World::new();
+    world.in_claude(true);
+    demo(&world.at("markets/market/plugins/demo"));
+    say_yes_to_claudes(&world);
+    let kept = "plugins/demo/skills/__pycache__/x.cpython-314.pyc";
+    world.write(&format!("markets/market/{kept}"), "code");
+    let known = settings(&world.at(".claude/plugins/known_marketplaces.json"), true).unwrap().unwrap();
+    let there = world.at(".claude/plugins/marketplaces/market");
+    std::fs::create_dir_all(there.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(world.at("markets/market"), &there).unwrap();
+    for at in [world.at("markets/market"), there.clone()] {
+        let mut known = known.clone();
+        known["market"]["installLocation"] = at.display().to_string().into();
+        world.write(".claude/plugins/known_marketplaces.json", &known.to_string());
+        assert!(world.one().by(Provider::Grok).unwrap().waits.is_some(), "{}", at.display());
+        assert!(world.at("markets/market").join(kept).is_file(), "{}", at.display());
+    }
+    std::fs::remove_file(&there).unwrap();
+    std::fs::rename(world.at("markets/market"), &there).unwrap();
+    assert!(world.one().by(Provider::Grok).unwrap().waits.is_none() && !there.join(kept).exists(), "Claude Code's own clone");
+}
+
+#[test]
+fn one_that_takes_too_long_to_read_is_not_called_unreadable() {
+    let said = |unread: &[&str]| read::unclear(&unread.iter().map(|what| what.to_string()).collect::<Vec<_>>(), false);
+    assert!(said(&["all of its files in time"]).contains("so large that Kael couldn't read all of it in time"));
+    assert_eq!(said(&["all of its files in time", "pipe"]), "Kael can't read all of it, so it stays off");
+    let world = World::new();
+    world.in_claude(true);
+    let mut files = world.one().by(Provider::Claude).unwrap().files.clone().unwrap();
+    files.look_at_all(std::time::Instant::now());
+    assert_eq!(files.parts.unread, ["all of its files in time"]);
 }

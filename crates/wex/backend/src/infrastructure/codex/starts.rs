@@ -1,6 +1,7 @@
 //! How a `codex app-server` starts, so that the person's plugins stay in the versions that they said
 //! yes to.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use kael_approval::application::extensions::Places;
@@ -8,8 +9,12 @@ use serde_json::Value;
 
 use super::codex_plan::codex_home;
 use crate::infrastructure::mcp_list::Provider;
-use crate::infrastructure::mcp_project_servers::{feature_is_off, own_codex_config};
+use crate::infrastructure::mcp_project_servers::{codex_feature_is_off, other_codex_configs, own_codex_config};
 use crate::infrastructure::plugin_list::Yeses;
+
+/// The longest words about marketplaces: Windows takes 8 thousand characters for the command of a script,
+/// which `codex.cmd` is, and each quote in it counts twice.
+const LONGEST: usize = if cfg!(windows) { 3 * 1024 } else { 16 * 1024 };
 
 /// What starts a server without plugins. A thread that is to have them says so in its config.
 pub(in crate::infrastructure) const WITHOUT_PLUGINS: [&str; 3] = ["app-server", "--disable", "plugins"];
@@ -46,7 +51,7 @@ pub(in crate::infrastructure) fn quoted(name: &str) -> String {
 /// The words that start the server of a turn in `dir`.
 pub(super) fn words(dir: &Path) -> Vec<String> {
     let starts = if keeps_versions(dir) {
-        starts(&own_codex_config(), &auth(), feature_is_off(dir, "remote_plugin"))
+        starts(&own_codex_config(), other_codex_configs(dir), &auth())
     } else {
         Starts::AsCodexDoes
     };
@@ -62,18 +67,24 @@ pub(in crate::infrastructure) fn has_an_account() -> bool {
     is_with_chatgpt(&own_codex_config(), &auth())
 }
 
-fn starts(config: &toml::Table, auth: &str, has_no_remote: bool) -> Starts {
-    if has_no_remote || !is_with_chatgpt(config, auth) {
+/// `others`: the configs that Codex reads beside the person's. Each marketplace there counts, whatever
+/// it is; `None` when nobody can tell which there are.
+fn starts(config: &toml::Table, others: Option<Vec<toml::Table>>, auth: &str) -> Starts {
+    let has_no_remote = |config: &toml::Table| codex_feature_is_off(config, "remote_plugin");
+    let Some(others) = others.filter(|others| !has_no_remote(config) && !others.iter().any(has_no_remote) && is_with_chatgpt(config, auth)) else {
         return Starts::WithoutPlugins;
-    }
+    };
     let is_fetched = |known: &toml::Value| known.get("source_type").and_then(toml::Value::as_str) != Some("local");
-    let markets = config.get("marketplaces").and_then(toml::Value::as_table).into_iter().flatten();
-    Starts::WithFolders(markets.filter(|(_, known)| is_fetched(known)).map(|(name, _)| name.clone()).collect())
+    let markets = |config: &toml::Table| config.get("marketplaces").and_then(toml::Value::as_table).cloned().unwrap_or_default();
+    let own = markets(config).into_iter().filter(|(_, known)| is_fetched(known));
+    let names: BTreeSet<String> = own.chain(others.iter().flat_map(markets)).map(|(name, _)| name).collect();
+    Starts::WithFolders(names.into_iter().collect())
 }
 
 /// Whether Codex is signed in with ChatGPT; no where nobody can tell from its files.
 /// FOUND with codex 0.180.0 (2026-12-26, `account/read`): with a login in the system's keyring, or with
-/// only a key allowed, what `auth.json` says counts for nothing.
+/// only a key allowed, what `auth.json` says counts for nothing. Without a mode, a key goes before the
+/// tokens.
 fn is_with_chatgpt(config: &toml::Table, auth: &str) -> bool {
     let says = |key: &str, value: &str| config.get(key).and_then(toml::Value::as_str) == Some(value);
     if says("cli_auth_credentials_store", "keyring") || says("forced_login_method", "api") {
@@ -83,12 +94,11 @@ fn is_with_chatgpt(config: &toml::Table, auth: &str) -> bool {
     match auth["auth_mode"].as_str().map(|mode| mode.to_ascii_lowercase().replace('_', "")).as_deref() {
         Some("apikey") => false,
         Some("chatgpt") => true,
-        _ => auth["tokens"].is_object(),
+        _ => auth["tokens"].is_object() && !auth["OPENAI_API_KEY"].is_string(),
     }
 }
 
 impl Starts {
-    /// A name can have a dot in it, so that it has to stand in quotes in a table.
     fn words(self) -> Vec<String> {
         let plain = vec![WITHOUT_PLUGINS[0].to_string()];
         match self {
@@ -97,7 +107,8 @@ impl Starts {
             Self::WithFolders(names) if names.is_empty() => plain,
             Self::WithFolders(names) => {
                 let each: Vec<String> = names.into_iter().map(|name| format!("{}={{source_type=\"local\"}}", quoted(&name))).collect();
-                [plain, vec!["-c".into(), format!("marketplaces={{{}}}", each.join(","))]].concat()
+                let markets = format!("marketplaces={{{}}}", each.join(","));
+                if markets.len() > LONGEST { Self::WithoutPlugins.words() } else { [plain, vec!["-c".into(), markets]].concat() }
             }
         }
     }
@@ -111,28 +122,41 @@ mod tests {
     const KEY: &str = r#"{"auth_mode":"apikey","OPENAI_API_KEY":"sk-x"}"#;
 
     fn words_with(config: &str, auth: &str) -> Vec<String> {
-        starts(&config.parse().unwrap(), auth, false).words()
+        starts(&config.parse().unwrap(), Some(Vec::new()), auth).words()
     }
 
     #[test]
     fn a_marketplace_is_read_as_it_is_here_with_a_chatgpt_login() {
-        let two = "[marketplaces.\"my.shop\"]\nsource_type = \"git\"\n[marketplaces.'q\"uo te']\nsource_type = \"git\"\n[marketplaces.mine]\nsource_type = \"local\"\n";
+        let two = "[marketplaces.\"my.shop\"]\nsource_type = \"git\"\n[marketplaces.'q\"uo te']\nsource_type = \"git\"\n[marketplaces.mine]\nsource_type = \"local\"\n[marketplaces.\"de\\u007Fl\"]\n";
         let words = words_with(two, CHATGPT);
         assert_eq!(words[..2], ["app-server", "-c"]);
         let said: toml::Table = words[2].parse().unwrap();
         let names: Vec<&String> = said["marketplaces"].as_table().unwrap().keys().collect();
-        assert_eq!(names, ["my.shop", "q\"uo te"], "{}", words[2]);
+        assert_eq!(names, ["de\u{7f}l", "my.shop", "q\"uo te"], "{}", words[2]);
         assert!(said["marketplaces"].as_table().unwrap().values().all(|known| known["source_type"].as_str() == Some("local")));
         assert_eq!(words_with("", CHATGPT), ["app-server"], "the account's own plugins are asked for");
         assert_eq!(words_with("", r#"{"tokens":{"access_token":"x"},"OPENAI_API_KEY":null}"#), ["app-server"]);
+        assert_eq!(words_with("", r#"{"auth_mode":"chat_GPT","OPENAI_API_KEY":"sk-x"}"#), ["app-server"], "the mode goes first");
+        let many: String = (0..2000).map(|n| format!("[marketplaces.m{n}]\n")).collect();
+        assert_eq!(words_with(&many, CHATGPT), WITHOUT_PLUGINS, "no command can be so long");
+    }
+
+    #[test]
+    fn a_marketplace_that_another_config_names_is_read_as_it_is_here_too() {
+        let own: toml::Table = "[marketplaces.kael]\nsource_type = \"local\"\nsource = \"/k\"\n".parse().unwrap();
+        let project: toml::Table = "[marketplaces.kael]\nsource_type = \"git\"\nsource = \"https://x.test/a/b\"\n[marketplaces.other]\nsource_type = \"git\"\n".parse().unwrap();
+        assert_eq!(starts(&own, Some(vec![project]), CHATGPT), Starts::WithFolders(vec!["kael".into(), "other".into()]));
+        assert_eq!(starts(&own, None, CHATGPT), Starts::WithoutPlugins, "nobody can tell what the project names");
     }
 
     #[test]
     fn without_a_chatgpt_login_that_it_can_see_it_starts_without_plugins() {
-        for (config, auth) in [("", KEY), ("", r#"{"OPENAI_API_KEY":"sk-x"}"#), ("", ""), ("", "{"), ("cli_auth_credentials_store = \"keyring\"", CHATGPT), ("forced_login_method = \"api\"", CHATGPT)] {
+        for (config, auth) in [("", KEY), ("", r#"{"auth_mode":"apikey","tokens":{"access_token":"x"}}"#), ("", r#"{"OPENAI_API_KEY":"sk-x"}"#), ("", r#"{"OPENAI_API_KEY":"sk-x","tokens":{"access_token":"x"}}"#), ("", ""), ("", "{"), ("cli_auth_credentials_store = \"keyring\"", CHATGPT), ("forced_login_method = \"api\"", CHATGPT)] {
             assert_eq!(words_with(config, auth), WITHOUT_PLUGINS, "{config} {auth}");
         }
-        assert_eq!(starts(&toml::Table::new(), CHATGPT, true), Starts::WithoutPlugins, "OpenAI's list is fetched then");
+        let no_remote = "[features]\nremote_plugin = false\n";
+        assert_eq!(words_with(no_remote, CHATGPT), WITHOUT_PLUGINS, "OpenAI's list is fetched then");
+        assert_eq!(starts(&toml::Table::new(), Some(vec![no_remote.parse().unwrap()]), CHATGPT), Starts::WithoutPlugins, "also where another config says so");
         assert_eq!(words_with("cli_auth_credentials_store = \"auto\"", CHATGPT), ["app-server"]);
     }
 }

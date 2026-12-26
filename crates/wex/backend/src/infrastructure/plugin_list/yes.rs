@@ -102,9 +102,14 @@ fn spelled(folder: Option<PathBuf>) -> Vec<String> {
 
 impl Yeses {
     pub fn of(user: Option<&Path>, dir: &Path) -> Self {
+        Self::beside(user, dir, &[])
+    }
+
+    /// `files`: those in which the Claude Code that counts here keeps what it has, see [`Left::all`].
+    pub(super) fn beside(user: Option<&Path>, dir: &Path, files: &[PathBuf]) -> Self {
         let given = user.and_then(|user| std::fs::read_to_string(file(user)).ok()).map(|text| read(&text)).unwrap_or_default();
         let mut given: Given = given.into_iter().filter(|(key, mark)| !is_of_an_older_kael(key, mark)).collect();
-        let waits = user.map(|user| nobody_looked_at(user, &given)).unwrap_or_default();
+        let waits = user.map(|user| nobody_looked_at(user, files, &given)).unwrap_or_default();
         given.extend(waits);
         Self { given, folders: spelled(folders_of_the_repository(dir).pop()), here: spelled(Some(real_dir(dir))) }
     }
@@ -191,9 +196,9 @@ impl Yeses {
 
 /// What waits for a yes because an AI got it or turned it on and Kael hasn't looked at it, but for what is in
 /// `given`. Where that Kael is gone, this is kept, so that what the person adds later is none of it.
-fn nobody_looked_at(user: &Path, given: &Given) -> Given {
+fn nobody_looked_at(user: &Path, files: &[PathBuf], given: &Given) -> Given {
     let mut waits = Given::new();
-    for left in Left::all(user) {
+    for left in Left::all(user, files) {
         let new = left.new.iter().map(|(provider, id)| key(EVERYWHERE, *provider, id)).filter(|key| !given.iter().any(|(known, _)| known == key));
         let new: Given = new.map(|key| (key, NOTHING.to_string())).collect();
         if left.is_over && (new.is_empty() || change(user, |given| given.extend(new.clone())).is_ok()) {

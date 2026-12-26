@@ -151,9 +151,21 @@ impl Shelf {
 
     /// Those called `name`, or `name@marketplace` as the AIs have it.
     fn named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = usize> + 'a {
-        let is_it = |known: &str| known.eq_ignore_ascii_case(name.trim());
-        self.plugins.iter().enumerate().filter(move |(_, plugin)| is_it(&plugin.name) || plugin.held.iter().any(|held| is_it(&held.id))).map(|(at, _)| at)
+        self.plugins.iter().enumerate().filter(move |(_, plugin)| is_typed(&plugin.name, name) || plugin.held.iter().any(|held| is_typed(&held.id, name))).map(|(at, _)| at)
     }
+
+    /// Those that [`Shelf::named`] finds, and of `name@marketplace` to the letter only that.
+    pub fn called(&self, name: &str) -> Vec<&Listed> {
+        let all: Vec<&Listed> = self.named(name).map(|at| &self.plugins[at]).collect();
+        let is_it = |plugin: &&&Listed| name.contains('@') && plugin.held.iter().any(|held| held.id == name);
+        let same: Vec<&Listed> = all.iter().filter(is_it).copied().collect();
+        if same.is_empty() { all } else { same }
+    }
+}
+
+/// Whether what was `typed` is `known`, a plugin's name or what an AI calls it.
+pub fn is_typed(known: &str, typed: &str) -> bool {
+    known.eq_ignore_ascii_case(typed.trim())
 }
 
 /// The page of a plugin that is to be added to some of `providers`, as text.
@@ -238,6 +250,8 @@ pub struct PluginScreen {
     asked: Option<Job<Said>>,
     /// What came of the last answer, and when: a key that is held down is no second one.
     said: Option<(Result<String, String>, Pause)>,
+    /// The last key was a `y` that only came too soon to count.
+    was_too_soon: bool,
     filter: Editor,
     cursor: ListCursor,
     /// The plugin whose page is open.
@@ -267,7 +281,7 @@ impl PluginScreen {
         if open.is_none() {
             filter.set(words);
         }
-        Self { shelf, host: None, asked: None, said: None, filter, cursor: ListCursor::default(), open, reader: Reader::default(), finding: None, offering: None, deleting: None, updating: None, switching: None, only: Vec::new(), id }
+        Self { shelf, host: None, asked: None, said: None, was_too_soon: false, filter, cursor: ListCursor::default(), open, reader: Reader::default(), finding: None, offering: None, deleting: None, updating: None, switching: None, only: Vec::new(), id }
     }
 
     /// The screen with somebody to say yes to, and to add and delete a plugin.
@@ -390,7 +404,9 @@ impl PluginScreen {
 
     fn answer(&mut self, answer: Answer) {
         let is_too_soon = self.is_too_soon();
-        let ready = self.takes(answer) && !is_too_soon && (answer == Answer::TakeBack || self.reader.is_read());
+        let can = self.takes(answer) && (answer == Answer::TakeBack || self.reader.is_read());
+        let ready = can && !is_too_soon;
+        self.was_too_soon = can && is_too_soon;
         if let (true, Some(host), Some(plugin)) = (ready, &self.host, self.opened()) {
             self.asked = Some(host.answer(plugin, answer));
             self.said = None;
@@ -496,7 +512,11 @@ impl PluginScreen {
     /// `on`: what was typed already, for the AIs in `only`.
     fn switch_page(&mut self, on: Option<bool>) {
         if self.can_switch() {
-            self.switching = self.opened().map(|plugin| Switching::of(plugin, &self.shelf.plugins, on.map(|on| (on, self.only.as_slice()))));
+            self.switching = self.opened().map(|plugin| {
+                let its = |id: &String| plugin.held.iter().filter(|held| is_typed(&held.id, id)).map(|held| held.provider).collect();
+                let only: Vec<Provider> = self.id.as_ref().filter(|_| self.only.is_empty()).map_or_else(|| self.only.clone(), its);
+                Switching::of(plugin, &self.shelf.plugins, on.map(|on| (on, only.as_slice())))
+            });
             self.said = None;
         }
     }
@@ -507,7 +527,9 @@ impl PluginScreen {
         match k.code {
             KeyCode::Char('y') if !ctrl(k) => {
                 let is_too_soon = updating.pause.is_too_soon() || is_too_soon;
-                if let Some(newest) = updating.newest.as_ref().filter(|_| !is_too_soon && updating.can_go() && updating.reader.is_read()) {
+                let newest = updating.newest.as_ref().filter(|_| updating.can_go() && updating.reader.is_read());
+                self.was_too_soon = is_too_soon && newest.is_some();
+                if let Some(newest) = newest.filter(|_| !is_too_soon) {
                     self.asked = Some(host.update(newest, &updating.ticks.ticked()));
                     self.said = None;
                 }
@@ -522,7 +544,11 @@ impl PluginScreen {
         let (Some(switching), Some(host), None) = (&mut self.switching, &self.host, &self.asked) else { return };
         if k.code != KeyCode::Char('y') || ctrl(k) {
             switching.ticks.key(k);
-        } else if let Some((plugin, wanted)) = self.open.and_then(|at| self.shelf.plugins.get(at)).map(|plugin| (plugin, switching.wanted(plugin, &self.shelf.plugins))).filter(|(_, wanted)| !is_too_soon && !wanted.is_empty()) {
+        } else if let Some((plugin, wanted)) = self.open.and_then(|at| self.shelf.plugins.get(at)).map(|plugin| (plugin, switching.wanted(plugin, &self.shelf.plugins))).filter(|(_, wanted)| !wanted.is_empty()) {
+            self.was_too_soon = is_too_soon;
+            if is_too_soon {
+                return;
+            }
             self.asked = Some(host.turn(plugin, &wanted));
             self.said = None;
         }
@@ -546,7 +572,9 @@ impl PluginScreen {
         match k.code {
             KeyCode::Char('y') if !ctrl(k) => {
                 let is_too_soon = offering.pause.is_too_soon() || is_too_soon;
-                if let Some(plugin) = offering.plugin.as_ref().filter(|_| !is_too_soon && offering.can_be_added() && offering.reader.is_read()) {
+                let plugin = offering.plugin.as_ref().filter(|_| offering.can_be_added() && offering.reader.is_read());
+                self.was_too_soon = is_too_soon && plugin.is_some();
+                if let Some(plugin) = plugin.filter(|_| !is_too_soon) {
                     self.asked = Some(host.add(plugin, &offering.ticks.ticked()));
                     self.said = None;
                 }
@@ -565,7 +593,11 @@ impl PluginScreen {
             } else {
                 deleting.reader.key(k);
             }
-        } else if let Some(plugin) = self.open.and_then(|at| self.shelf.plugins.get(at)).filter(|_| !is_too_soon && deleting.can_go() && deleting.reader.is_read()) {
+        } else if let Some(plugin) = self.open.and_then(|at| self.shelf.plugins.get(at)).filter(|_| deleting.can_go() && deleting.reader.is_read()) {
+            self.was_too_soon = is_too_soon;
+            if is_too_soon {
+                return;
+            }
             self.asked = Some(host.delete(plugin, &deleting.ticks.ticked()));
             self.said = None;
         }
@@ -619,6 +651,7 @@ impl Interactive for PluginScreen {
     type Out = ();
 
     fn key(&mut self, k: &KeyEvent) -> Step<()> {
+        self.was_too_soon = false;
         if k.code == KeyCode::Char('c') && ctrl(k) {
             return match () {
                 () if self.asked.as_ref().is_some_and(Job::stop) => Step::Stay,

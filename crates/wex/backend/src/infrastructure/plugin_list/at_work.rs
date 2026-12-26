@@ -10,6 +10,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use serde_json::{json, Value};
 
 use super::switches;
+use crate::infrastructure::mcp_change::files::same_file;
 use crate::infrastructure::mcp_list::Provider;
 use crate::infrastructure::mcp_project_servers::settings;
 use crate::infrastructure::utc_time;
@@ -159,6 +160,14 @@ fn clear(at: &Path) {
     let _ = std::fs::remove_file(at.with_extension(LOCK));
 }
 
+/// Take out a `lock` whose Kael ended before there was a record.
+fn clear_alone(lock: &Path) {
+    let is_old = lock.metadata().and_then(|file| file.modified()).is_ok_and(|at| at.elapsed().unwrap_or_else(|ahead| ahead.duration()) > GOES_ON);
+    if is_old && !lock.with_extension("").exists() && File::open(lock).is_ok_and(|file| file.try_lock().is_ok()) {
+        let _ = std::fs::remove_file(lock);
+    }
+}
+
 /// What is new since a command started of which nobody looked at what came of it.
 pub(super) struct Left {
     at: PathBuf,
@@ -168,15 +177,23 @@ pub(super) struct Left {
 }
 
 impl Left {
-    pub fn all(user: &Path) -> Vec<Self> {
-        let files = std::fs::read_dir(user.join(FOLDER)).into_iter().flatten().flatten().map(|entry| entry.path());
-        files.filter(|at| at.extension().is_none()).filter_map(Self::read).collect()
+    /// `files`: those of the Claude Code that counts here, or none where nobody knows them. What a command
+    /// does in another one is left for the Kael that has that.
+    pub fn all(user: &Path, files: &[PathBuf]) -> Vec<Self> {
+        let there = std::fs::read_dir(user.join(FOLDER)).into_iter().flatten().flatten().map(|entry| entry.path());
+        let (records, locks): (Vec<PathBuf>, Vec<PathBuf>) = there.partition(|at| at.extension().is_none());
+        locks.iter().for_each(|lock| clear_alone(lock));
+        records.into_iter().filter_map(|at| Self::read(at, files)).collect()
     }
 
-    fn read(at: PathBuf) -> Option<Self> {
+    fn read(at: PathBuf, known: &[PathBuf]) -> Option<Self> {
         let said: Value = serde_json::from_str(&std::fs::read_to_string(&at).ok()?).unwrap_or_default();
+        let its: Vec<&Path> = said["files"].as_array().into_iter().flatten().filter_map(Value::as_str).map(Path::new).collect();
+        if !known.is_empty() && !its.is_empty() && !its.iter().any(|file| known.iter().any(|known| same_file(file, known))) {
+            return None;
+        }
         let is_gone = match File::open(at.with_extension(LOCK)) {
-            Ok(lock) => !matches!(lock.try_lock(), Err(TryLockError::WouldBlock)),
+            Ok(lock) => !matches!(lock.try_lock_shared(), Err(TryLockError::WouldBlock)),
             Err(_) if at.exists() => true,
             Err(_) => return None,
         };
@@ -185,10 +202,9 @@ impl Left {
         let before = said["before"].as_object().and_then(|all| all.iter().map(|(id, stand)| Some((id.clone(), read_stand(stand)?))).collect::<Option<BTreeMap<_, _>>>());
         let Some(before) = before.map(Standing) else { return Some(Self { at, new: Vec::new(), is_over }) };
         let ended = started.duration_since(UNIX_EPOCH).unwrap_or_default() + GOES_ON;
-        let files = said["files"].as_array().into_iter().flatten().filter_map(Value::as_str);
-        let now = files.map(|file| settings(Path::new(file), true).map(Option::unwrap_or_default)).collect::<Result<Vec<Value>, String>>().ok()?;
+        let now = its.iter().map(|file| settings(file, true).map(Option::unwrap_or_default)).collect::<Result<Vec<Value>, String>>().ok()?;
         let now = Standing::read(&now);
-        let is_the_persons = |id: &str| now.of(id).since.is_some_and(|since| since > ended.as_secs());
+        let is_the_persons = |id: &str| is_gone && now.of(id).since.is_some_and(|since| since > ended.as_secs());
         let new = now.new_since(&before).into_iter().filter(|change| change.kind != Kind::Fetched && !(change.kind == Kind::Came && is_the_persons(&change.id)));
         Some(Self { at, new: new.map(|change| (Provider::Claude, change.id)).collect(), is_over })
     }

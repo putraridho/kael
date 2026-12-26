@@ -13,6 +13,8 @@ use crate::infrastructure::mcp_list::Provider;
 
 use super::Files;
 
+/// What is unread of a plugin whose files take longer to read than a turn or a page can wait.
+pub(super) const TOO_SLOW: &str = "all of its files in time";
 /// The most files, and bytes of them, that a yes can cover.
 const MOST_FILES: usize = 20_000;
 const MOST_BYTES: u64 = 128 * 1024 * 1024;
@@ -147,6 +149,26 @@ pub(in crate::infrastructure) fn mark_of(folder: &Path, end: Instant) -> Option<
     Some(std::iter::once(files.mark).chain(files.pythons.into_values()).collect::<Vec<_>>().join("+"))
 }
 
+/// A mark of the name and the size of every file in `folder`, however many and big they are, but for what
+/// Python makes of scripts; `None` when they can't all be looked at until `end`.
+pub(in crate::infrastructure) fn sizes_of(folder: &Path, end: Instant) -> Option<String> {
+    let (mut lines, mut folders) = (Vec::new(), vec![folder.to_path_buf()]);
+    while let Some(at) = folders.pop() {
+        for entry in std::fs::read_dir(&at).ok()? {
+            let entry = entry.ok().filter(|_| Instant::now() < end)?;
+            let (at, about) = (entry.path(), entry.metadata().ok()?);
+            let name = at.strip_prefix(folder).unwrap_or(&at);
+            if about.is_dir() && name != Path::new(GITS) {
+                folders.push(at);
+            } else if !about.is_dir() && !is_pythons(name) {
+                lines.push(format!("{name:?} {:?} {}{}", std::fs::read_link(&at).ok(), about.len(), if can_run(&about) { " runs" } else { "" }));
+            }
+        }
+    }
+    lines.sort();
+    Some(sha256::hex(lines.join("\n").as_bytes()))
+}
+
 /// Every file in `folder` with a mark of what is in it and whether it can be run, a line for each,
 /// but for the `notes_of` a provider. A link has to stay in the folder.
 fn all_of(folder: &Path, notes_of: Option<Provider>, end: Instant) -> Result<All, String> {
@@ -168,7 +190,7 @@ fn all_of(folder: &Path, notes_of: Option<Provider>, end: Instant) -> Result<All
                 return Err(format!("more than {MOST_FILES} files"));
             }
             if Instant::now() >= end {
-                return Err("all of its files in time".into());
+                return Err(TOO_SLOW.into());
             }
             if about.is_symlink() {
                 let to = at.canonicalize().ok().filter(|to| to.starts_with(&root)).map(|to| short(&to));

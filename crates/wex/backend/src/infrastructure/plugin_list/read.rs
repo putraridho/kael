@@ -7,10 +7,10 @@ use kael_approval::application::extension_market::listing::{self, State as PackS
 use serde_json::Value;
 
 use super::asked::Sources;
-use super::left_out::{hook_key, without};
+use super::left_out::{hook_key, say_where_grok_gets_nothing, without};
 use super::market::{Entry, Markets};
 use super::parts::{self, Manifest};
-use super::whole::Whole;
+use super::whole::{Whole, TOO_SLOW};
 use super::yes::{Answer, For};
 use super::{CodexHook, Files, Held, Hook, Listed, Pack, Parts, State, Waits, Why, Yes};
 use crate::infrastructure::mcp_list::{shown_file, Place, Provider};
@@ -22,7 +22,7 @@ pub(in crate::infrastructure) use grok::is_a_name as is_a_name_in_grok;
 
 const NOTHING: &str = "it finds nothing in it that it can use";
 const GONE: &str = "its files are missing: install it again";
-const NOT_HERE: &str = "this project turns it on, but you haven't installed it";
+const NOT_HERE: &str = "this project turns it on, but you haven't installed it. To add it for yourself: /plugins add";
 /// How much longer all the files of the plugins that take a yes are read.
 const PATIENCE_FOR_ALL: Duration = Duration::from_secs(3);
 /// How often what Python made is taken out before Kael gives up: a hook can be running in another
@@ -54,6 +54,11 @@ enum Of {
     TurnedOff,
     /// Its manifest has it start off.
     StartsOff,
+}
+
+/// Why a copy of which this is `unread` waits, where it is only that.
+pub(super) fn unclear(unread: &[String], can_say_yes: bool) -> String {
+    if unread == [TOO_SLOW] { "it is so large that Kael couldn't read all of it in time, so it stays off for now".into() } else { reason(Why::Unclear, can_say_yes, &[]) }
 }
 
 /// How a copy stands: see [`Held`].
@@ -93,7 +98,7 @@ impl Sources {
     /// something else.
     /// The files of one that takes a yes are looked at whole, until `end`.
     fn stands(&self, provider: Provider, id: &str, of_project: Option<Of>, files: Option<&mut Files>, on: State, end: Instant) -> Stands {
-        let Some(files) = files else { return State::Broken(if of_project.is_some() { NOT_HERE } else { GONE }.into()).into() };
+        let Some(files) = files else { return State::Broken(if of_project.is_some() { format!("{NOT_HERE} {}", named(id).0) } else { GONE.into() }).into() };
         let given_for = if of_project.is_some() { For::ThisProject } else { For::Everywhere };
         let was_given = self.yeses.was_given(given_for, provider, id);
         if of_project.is_none() && !was_given {
@@ -124,7 +129,11 @@ impl Sources {
             Answer::Never => Why::Project,
         };
         let yes = self.yeses.to(given_for, provider, id, Some(files), is_off);
-        let state = if is_off_unasked { State::Off } else { State::NeedsYes(reason(why, yes.is_some(), &new)) };
+        let state = match why {
+            _ if is_off_unasked => State::Off,
+            Why::Unclear => State::NeedsYes(unclear(&files.parts.unread, yes.is_some())),
+            why => State::NeedsYes(reason(why, yes.is_some(), &new)),
+        };
         Stands { state, waits: Some(Waits { why, yes }), given: None }
     }
 
@@ -134,8 +143,10 @@ impl Sources {
             files.look_at_all(end);
         }
         let yes = self.yeses.to(For::Everywhere, provider, id, files.as_deref(), false);
-        let why = if files.is_some_and(|files| files.parts.unread.is_empty()) { Why::Changed } else { Why::Unclear };
-        Stands { state: State::NeedsYes(reason(why, yes.is_some(), &[])), waits: Some(Waits { why, yes }), given: None }
+        let unread = files.map(|files| files.parts.unread.as_slice());
+        let why = if unread.is_some_and(<[String]>::is_empty) { Why::Changed } else { Why::Unclear };
+        let state = State::NeedsYes(if why == Why::Changed { reason(why, yes.is_some(), &[]) } else { unclear(unread.unwrap_or_default(), yes.is_some()) });
+        Stands { state, waits: Some(Waits { why, yes }), given: None }
     }
 }
 
@@ -182,6 +193,7 @@ pub(super) fn read_until(from: &Sources, end: Instant) -> Read {
     let mut read = reading.read;
     for listed in &mut read.plugins {
         listed.held.sort_by_key(|held| held.provider);
+        say_where_grok_gets_nothing(listed);
     }
     read.plugins.sort_by(|a, b| (a.place, &a.name).cmp(&(b.place, &b.name)));
     read

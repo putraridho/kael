@@ -196,14 +196,16 @@ pub(super) fn called(from: &Sources, name: &str, first: Option<Provider>, stop: 
     now_or_before(&known.ok_or_else(|| format!("no AI knows the marketplace {name}"))?, stop)
 }
 
-/// `marketplace`, unless it goes by a name that is another one's.
+/// `marketplace`, unless it goes by a name that is another one's, also in other letters: the person reads
+/// them as one.
 pub(super) fn no_borrowed_name(marketplace: Marketplace) -> Result<Marketplace, String> {
     let (name, origin) = (&marketplace.name, &marketplace.origin);
+    let plain = name.to_ascii_lowercase();
     let is_anthropics = matches!(origin, Origin::OnlyIn(Provider::Claude)) || matches!(origin, Origin::Repo(repo) if repo.github_name().is_some_and(|name| name.to_lowercase().starts_with(ANTHROPICS)));
     let whose = match () {
-        () if is_claudes_own(name) && !is_anthropics => "Anthropic's",
-        () if OPENAIS.contains(&name.as_str()) && *origin != Origin::OnlyIn(Provider::Codex) => "OpenAI's",
-        () if name == kaels::NAME => "Kael's",
+        () if is_claudes_own(&plain) && !is_anthropics => "Anthropic's",
+        () if OPENAIS.contains(&plain.as_str()) && *origin != Origin::OnlyIn(Provider::Codex) => "OpenAI's",
+        () if plain == kaels::NAME => "Kael's",
         () => return Ok(marketplace),
     };
     Err(format!("it calls itself {name}, which is {whose} own name, so Kael adds nothing from it"))
@@ -228,7 +230,7 @@ fn now_or_before(known: &Known, stop: &Stop) -> Result<(Marketplace, Option<Stri
         (Err(why), _) if stop.load(Ordering::Relaxed) => Err(why),
         (Ok(now), _) => under_its_name(known, now).map(|now| (now, None)),
         (Err(why), copy) => match copy() {
-            Some(Ok(before)) => Ok((before, Some(format!("{why}. This is how it was before")))),
+            Some(Ok(before)) => Ok((before, Some(format!("{why}{AS_BEFORE}")))),
             _ => Err(why),
         },
     }
@@ -318,6 +320,8 @@ fn listed(root: &Path, list: &List, origin: &Origin, below: impl Fn(Option<&Path
     Ok(Marketplace { name, origin: origin.clone(), offers })
 }
 
+/// The end of a sentence on why a marketplace couldn't be read anew.
+pub(super) const AS_BEFORE: &str = ". This is how it was before";
 pub(super) const UNSEEN: &str = "Kael can't read a plugin from npm or a zip file before it is added. Add it in Claude Code";
 
 /// What a marketplace says of a plugin, or else what the plugin says of itself where it is at hand: the

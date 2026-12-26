@@ -281,6 +281,21 @@ fn goes_wrong_in_its_home() {
     std::fs::remove_file(home.at("grok.angry")).unwrap();
     write(&home.at(".grok/config.toml"), "[plugins]\nenabled = [\"demo\"] # mine\n");
     assert!(home.delete("demo", &[GROK])[0].as_ref().unwrap_err().starts_with("it is deleted, but its name is still in"));
+
+    let demo = home.read("~/shop", "demo");
+    let has = |provider: Provider| super::super::change::Has::now(&home.sources(), provider).unread;
+    let late = super::super::change::Has::within(std::time::Duration::ZERO, &home.sources(), ANTIGRAVITY).unread;
+    assert!(late.is_some_and(|why| why.contains("takes too long")), "what nobody had the time to read isn't gone");
+    write(&home.at(".grok/installed-plugins/registry.json"), "{");
+    assert!(has(GROK).is_some());
+    assert!(home.add(&demo, &[GROK])[0].as_ref().unwrap_err().starts_with("Kael can't tell what it has: "));
+    let agys = home.at(".gemini/config/plugins");
+    let mode = |mode: u32| std::fs::set_permissions(&agys, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+    mode(0o000);
+    let is_closed = std::fs::read_dir(&agys).is_err();
+    let said = is_closed.then(|| home.add(&demo, &[ANTIGRAVITY])[0].clone().unwrap_err());
+    mode(0o755);
+    assert!(said.is_none_or(|said| said.starts_with("Kael can't tell what it has: ")));
 }
 
 #[cfg(unix)]
@@ -483,6 +498,16 @@ fn a_sidecar_counts_as_something_that_a_plugin_starts() {
 }
 
 #[test]
+fn the_marketplaces_tell_two_copies_apart_and_what_is_in_them_does_where_one_names_none() {
+    let root = Dir::new();
+    market(root.path());
+    let files = looked(&root.path().join("plugins/demo")).of(Provider::Claude).unwrap().files.clone();
+    let of = |id: &str| Held { files: Some(files.clone()), ..listed("demo", id).held[0].clone() };
+    assert!(!is_the_same(&of("demo@one"), &of("demo@two")) && is_the_same(&of("demo@one"), &of("demo@one")));
+    assert!(is_the_same(&of("demo@one"), &of("demo")));
+}
+
+#[test]
 fn a_marketplace_of_groks_is_named_as_one() {
     let root = Dir::new();
     write(&root.path().join(".grok-plugin/marketplace.json"), r#"{"name":"shop","plugins":[]}"#);
@@ -510,19 +535,33 @@ fn has_claudes_too_in_its_home() {
     assert_eq!(home.add(&demo, &[GROK]), [Err(turned_off.into())], "it was turned off after the page was read");
     assert!(home.log("grok").is_empty());
 
-    std::fs::remove_file(home.at(".claude/plugins/installed_plugins.json")).unwrap();
+    let list = home.at(".claude/plugins/installed_plugins.json");
+    let installed = std::fs::read_to_string(&list).unwrap();
+    std::fs::remove_file(&list).unwrap();
     let said = home.add(&demo, &[GROK])[0].clone().unwrap_err();
     assert_eq!(said, "Grok takes demo@shop of Claude Code's before it, so Kael deleted it there again");
     assert!(home.log("grok").contains("plugin uninstall demo") && home.have().iter().all(|listed| listed.by(GROK).is_none()));
+    let script = std::fs::read_to_string(home.at("grok")).unwrap();
+    write(&home.at("grok"), &script.replacen("  \"grok uninstall\")", "  \"grok uninstall\") exit 1 ;;\n  \"grok uninstalls\")", 1));
+    let said = home.add(&demo, &[GROK])[0].clone().unwrap_err();
+    assert!(said.starts_with("Grok takes demo@shop of Claude Code's before it, and Kael couldn't delete demo there again"), "{said}");
+    let watched = script.replacen("  \"grok install\")", "  \"grok install\") cp \"$HOME/kael/plugins-approved\" \"$0.during\";", 1);
+    write(&home.at("grok"), &watched);
+    std::fs::remove_dir_all(home.at(".grok/installed-plugins")).unwrap();
+    std::fs::remove_file(home.at("kael/plugins-approved")).unwrap();
     write(&settings, "{}");
-    assert_eq!(home.add(&demo, &[GROK]), [Ok(())]);
+    write(&list, &installed);
+    let fresh = home.read("~/shop", "demo");
+    assert_eq!(why(&fresh, GROK), "", "Claude Code's settings don't name that one any more, and Grok takes its own");
+    assert_eq!(home.add(&fresh, &[GROK]), [Ok(())]);
+    let during = std::fs::read_to_string(home.at("grok.during")).unwrap();
+    assert!(during.contains("\tgrok\t\"demo\"\tnothing"), "it waits for a yes should Kael end before it looks: {during}");
 
     let registry = home.at(".grok/installed-plugins/registry.json");
     let mut both: Value = serde_json::from_str(&std::fs::read_to_string(&registry).unwrap()).unwrap();
     let other = home.at(".grok/installed-plugins/other-1");
     write(&other.join("plugin.json"), r#"{"name":"demo"}"#);
     both["repos"]["other-1"] = json!({ "path": other, "plugins": { "demo": {} } });
-    let script = std::fs::read_to_string(home.at("grok")).unwrap();
     write(&registry, &both.to_string());
     both["repos"].as_object_mut().unwrap().remove("demo-1");
     write(&home.at("after.json"), &both.to_string());
@@ -566,7 +605,13 @@ fn gets_another_in_its_home() {
     assert_eq!(home.have().iter().map(|listed| listed.name.as_str()).collect::<Vec<_>>(), ["theirs"], "that one came from somewhere else");
     write(&home.at("grok"), &script.replacen("  \"grok uninstall\")", "  \"grok uninstall\") exit 0 ;;\n  \"grok uninstalls\")", 1));
     let left = home.add(&demo, &[GROK])[0].clone().unwrap_err();
+    let yes = || home.held("helper", GROK).waits.and_then(|waits| waits.yes);
     assert!(left.contains("couldn't delete helper there again. Kael keeps that off") && Holds::from(&home.sources(), &[]).grok.contains(&"helper".to_string()) && home.held("helper", GROK).is_held_back(), "{left}");
+    crate::infrastructure::plugin_list::keep(&home.at("kael"), &yes().unwrap()).unwrap();
+    std::fs::remove_dir_all(home.at(".grok/installed-plugins")).unwrap();
+    write(&home.at("grok"), &script);
+    let said = home.add(&demo, &[GROK])[0].clone().unwrap_err();
+    assert!(said.contains("Careful: there is more now that you haven't read (helper)") && home.held("helper", GROK).given.is_some(), "they said yes to that one before: {said}");
 }
 
 /// FOUND with grok 1.0.116 (2026-12-26): it takes nothing of the first four, and all of the last two.
@@ -648,6 +693,7 @@ fn a_command_that_makes_headers_is_one_too() {
         why(&looked(root.path()), GROK).to_string()
     };
     assert!(helper("sh ${CLAUDE_PLUGIN_ROOT}/../shared/x.sh").contains("outside its own folder"));
+    assert!(helper("sh -c${CLAUDE_PLUGIN_ROOT}/../x.sh").contains("outside its own folder") && helper("sh ${X:-${CLAUDE_PLUGIN_ROOT}}/../x.sh").contains("outside its own folder"));
     assert_eq!(helper("sh ${CLAUDE_PLUGIN_ROOT}/x.sh"), "");
 }
 

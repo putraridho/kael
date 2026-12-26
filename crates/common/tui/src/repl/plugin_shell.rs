@@ -38,9 +38,14 @@ pub fn run(words: &[String], yes: bool, dir: &Path, style: Style, width: usize) 
         Who::Asked => Ok(ask(question)),
         Who::Nobody(why) => Err(why),
         Who::InATurn => Err(IN_A_TURN),
-    }, &mut |page| if who == Who::Asked && !std::io::stdout().is_terminal() { eprintln!("{page}") } else { println!("{page}") }, (width, &Look::new(style)));
-    if code == 0 { println!("{said}") } else { eprintln!("{said}") }
+    }, &mut |page| say(who.reads_errors_only(std::io::stdout().is_terminal()), page), (width, &Look::new(style)));
+    say(code != 0, &said);
     code
+}
+
+/// Print it, also where nobody reads on, as in `kael plugins | head`.
+fn say(is_error: bool, text: &str) {
+    let _ = if is_error { writeln!(std::io::stderr(), "{text}") } else { writeln!(std::io::stdout(), "{text}") };
 }
 
 /// Who answers the question.
@@ -60,6 +65,11 @@ impl Who {
     /// Why nothing is changed at all, also not what comes without a question.
     fn refuses_all(self) -> Option<&'static str> {
         (self == Self::InATurn).then_some(IN_A_TURN)
+    }
+
+    /// Whether the page goes where the question does, because the person sees nothing of the output.
+    fn reads_errors_only(self, is_a_terminal: bool) -> bool {
+        self == Self::Asked && !is_a_terminal
     }
 }
 
@@ -188,6 +198,137 @@ mod tests {
         for (yes, is_a_terminal) in [(true, false), (true, true), (false, true)] {
             assert!(matches!(who_answers(yes, is_a_terminal, true), Who::InATurn));
         }
+        assert_eq!([(Who::Asked, false), (Who::Asked, true), (Who::SaidYes, false)].map(|(who, is_a_terminal)| who.reads_errors_only(is_a_terminal)), [true, false, false], "nobody says yes to a page that went to a file");
+    }
+
+    /// Run the ignored `test` of these in a process of its own, with a home folder of its own.
+    fn in_a_home(test: &str, home: &Path) -> std::process::Output {
+        let at = |path: &str| home.join(path);
+        for (name, script) in [("claude", kael_testkit::PLUGIN_INSTALLER), ("codex", kael_testkit::PLUGIN_INSTALLER)] {
+            write(&at(name), script);
+            std::fs::set_permissions(at(name), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        }
+        let mut run = std::process::Command::new(std::env::current_exe().unwrap());
+        run.args(["--ignored", "--exact", "--nocapture", &format!("repl::plugin_shell::tests::{test}")]).env("HOME", home);
+        run.envs([("CLAUDE_BIN", "claude"), ("CODEX_BIN", "codex"), ("GROK_BIN", "no/grok"), ("AGY_BIN", "no/agy"), ("CLAUDE_CONFIG_DIR", ".claude"), ("CODEX_HOME", ".codex"), ("KAEL_CONFIG_DIR", "kael"), ("XDG_STATE_HOME", "state")].map(|(name, path)| (name, at(path))));
+        run.env_remove("XDG_CONFIG_HOME").env_remove("KAEL_LOCAL_ONLY").env_remove("JEV_LOCAL_ONLY").output().unwrap()
+    }
+
+    #[test]
+    fn a_plugin_is_updated_and_turned_on_and_off_in_the_shell() {
+        let home = Dir::new();
+        let done = in_a_home("updates_and_turns", home.path());
+        assert!(done.status.success(), "{}{}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr));
+    }
+
+    #[test]
+    #[ignore = "run by a_plugin_is_updated_and_turned_on_and_off_in_the_shell"]
+    fn updates_and_turns() {
+        use crate::views::interactive::Interactive;
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let at = |path: &str| home.join(path);
+        write(&at("mine/demo/skills/a/SKILL.md"), "A");
+        let version = |version: &str| write(&at("mine/demo/.claude-plugin/plugin.json"), &format!(r#"{{"name":"demo","version":"{version}"}}"#));
+        version("1.0.0");
+        std::fs::create_dir_all(at("project")).unwrap();
+        std::fs::create_dir_all(at(".claude")).unwrap();
+        std::fs::create_dir_all(at(".codex")).unwrap();
+        let host = Plugins { dir: at("project"), home: Some(home.clone()), local_only: false };
+        let lk = Look::new(Style::off());
+        let run = |line: &str, says: &dyn Fn()| {
+            let words: Vec<String> = line.split_whitespace().map(str::to_string).collect();
+            answer(&host, &words, None, &Stop::default(), |_| { says(); Ok(true) }, &mut |_| {}, (80, &lk))
+        };
+        let yes = |line: &str| run(line, &|| {});
+        let done = |said: &str| (0, said.to_string());
+        assert_eq!(yes("add ~/mine/demo"), done("Added demo to claude and codex. It works from your next message."));
+
+        version("2.0.0");
+        let asked = std::cell::Cell::new(2);
+        let another = || { asked.set(asked.get() + 1); version(&format!("{}.0.0", asked.get())) };
+        assert_eq!((run("update demo", &another), asked.get()), ((1, "it changed while you were reading it. Try again".into()), 4), "a yes is for the version that was shown");
+
+        let shown = |does: Does| {
+            let line = Line::of("demo codex", host.home.as_deref(), &host.dir);
+            let mut screen = crate::repl::ext_cmds::plugin_screen(host.shelf(), host.clone(), "", Some(does), line);
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while screen.waiting() && std::time::Instant::now() < end {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                screen.poll();
+            }
+            screen.draw(100, 40, &lk).rows.join("\n")
+        };
+        let page = shown(Does::Update);
+        assert!(page.contains("UPDATE DEMO") && page.contains("○ claude ▸ ✓ codex"), "{page}");
+        let page = shown(Does::Turn(false));
+        assert!(page.contains("TURN ON OR OFF DEMO") && page.contains("[y] turn it off in codex"), "{page}");
+
+        assert_eq!(yes("off demo codex"), done("Turned off demo in codex."));
+        assert_eq!(yes("update demo"), done("Updated demo in claude. It works from your next message."));
+        assert_eq!(yes("update demo"), done("demo is the newest version already in claude. codex: it is off there, and an update can turn it on. Turn it on first."), "a script that does this each day doesn't fail");
+        assert_eq!(yes("off demo claude"), done("Turned off demo in claude."));
+        version("9.0.0");
+        assert_eq!(yes("update demo claude"), done("Updated demo in claude. It is off there, as before."));
+        write(&at("kael/plugin-marketplace/plugins/demo/run.sh"), "another");
+        assert_eq!(yes("on demo claude"), done("Turned on demo in claude. Kael keeps it off until you say yes to it: run kael here, then /plugins demo."));
+
+        assert!(!is_local_only(&host.dir));
+        write(&at("project/.kael/privacy.rules"), "local-only on\n");
+        assert!(is_local_only(&host.dir));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ctrl_c_ends_kael_while_it_asks_and_first_stops_an_ais_command() {
+        let home = Dir::new();
+        for (test, goes_on) in [("is_stopped_while_it_asks", false), ("is_stopped_twice", true)] {
+            let ended = in_a_home(test, home.path());
+            let said = String::from_utf8_lossy(&ended.stdout);
+            assert_eq!((ended.status.code(), said.contains("Kael goes on")), (Some(130), goes_on), "{test}: {said}{}", String::from_utf8_lossy(&ended.stderr));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn until(what: impl Fn() -> bool) {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !what() {
+            assert!(std::time::Instant::now() < end, "it never came");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    /// Kael waits for Ctrl+C from now on, and what presses it once.
+    #[cfg(target_os = "linux")]
+    fn waits_for_ctrl_c(is_asking: bool) -> (Stop, impl Fn() -> bool) {
+        const SIGINT: u64 = 1 << 1;
+        let stop = Stop::default();
+        stop_on_ctrl_c(stop.clone(), Arc::new(AtomicBool::new(is_asking)));
+        until(|| {
+            let status = std::fs::read_to_string("/proc/self/status").unwrap();
+            let caught = status.lines().find_map(|line| line.strip_prefix("SigCgt:")).unwrap();
+            u64::from_str_radix(caught.trim(), 16).unwrap() & SIGINT != 0
+        });
+        (stop, || std::process::Command::new("kill").args(["-INT", &std::process::id().to_string()]).status().unwrap().success())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "run by ctrl_c_ends_kael_while_it_asks_and_first_stops_an_ais_command"]
+    fn is_stopped_while_it_asks() {
+        let (_, press) = waits_for_ctrl_c(true);
+        assert!(press());
+        std::thread::sleep(std::time::Duration::from_secs(20));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "run by ctrl_c_ends_kael_while_it_asks_and_first_stops_an_ais_command"]
+    fn is_stopped_twice() {
+        let (stop, press) = waits_for_ctrl_c(false);
+        assert!(press());
+        until(|| stop.load(Ordering::Relaxed));
+        println!("Kael goes on");
+        until(|| !press());
     }
 
     /// The author changed it without a new version number, and Claude Code is the only one that has it.

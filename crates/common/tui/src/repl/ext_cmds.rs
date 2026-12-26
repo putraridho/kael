@@ -15,7 +15,7 @@ use crate::render::extension_view as view;
 use crate::repl::skill_host::Skills;
 use crate::repl::plugin_host::Plugins;
 use crate::repl::plugin_lines::{self, Does, Line, Typed};
-use crate::views::plugin_screen::{Answer, PluginScreen, Shelf};
+use crate::views::plugin_screen::{Answer, PluginHost, PluginScreen, Shelf};
 use crate::views::skill_screen::{Door, Leave, SkillScreen};
 use crate::render::look::{menu_top, Look};
 use kael_backend::infrastructure::mcp_project_servers::{self, CodexRules};
@@ -132,6 +132,18 @@ fn no_skill(lib: &Library, name: &str, style: crate::render::Style) -> String {
     failed(&format!("no skill named {name}.{hint}"), &lk)
 }
 
+/// The screen that `/plugins <words>` opens.
+pub(super) fn plugin_screen(shelf: Shelf, host: impl PluginHost + 'static, words: &str, does: Option<Does>, line: Line) -> PluginScreen {
+    let open = |words: &str| PluginScreen::open(shelf, words).with(Box::new(host));
+    match does {
+        Some(Does::Add) => open("").only(line.only).adding(line.place.as_deref(), &line.words),
+        Some(Does::Delete) => open(&line.words).only(line.only).deleting(),
+        Some(Does::Update) => open(&line.words).only(line.only).updating(),
+        Some(Does::Turn(on)) => open(&line.words).only(line.only).switching(on),
+        None => open(words),
+    }
+}
+
 impl Repl {
     /// Every provider with its switch, for the Providers rows of `/settings`.
     fn provider_switches(&self) -> Vec<ProviderSwitch> {
@@ -236,14 +248,7 @@ impl Repl {
         let words = if answer.is_some() { name } else { words };
         let line = Line::of(name, host.home.as_deref(), &host.dir);
         if self.console.full_screen() {
-            let open = |words: &str, host: Plugins| PluginScreen::open(shelf, words).with(Box::new(host));
-            self.console.view(match does {
-                Some(Does::Add) => open("", host).only(line.only).adding(line.place.as_deref(), &line.words),
-                Some(Does::Delete) => open(&line.words, host).only(line.only).deleting(),
-                Some(Does::Update) => open(&line.words, host).only(line.only).updating(),
-                Some(Does::Turn(on)) => open(&line.words, host).only(line.only).switching(on),
-                None => open(words, host),
-            });
+            self.console.view(plugin_screen(shelf, host, words, does, line));
             return self.project_servers_settled();
         }
         match (answer.filter(|_| !name.is_empty()), does.filter(|_| !name.is_empty())) {

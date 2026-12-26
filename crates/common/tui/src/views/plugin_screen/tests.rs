@@ -577,6 +577,20 @@ fn a_plugin_is_found_read_and_added_to_the_ticked_ais() {
 }
 
 #[test]
+fn the_search_marks_what_an_ai_has_without_a_marketplace() {
+    let shop = shop();
+    let marked = |has: Held| {
+        let (mut screen, _) = in_shop(&shop, vec![Listed { held: vec![has], ..plugin_at("docs") }], true);
+        press(&mut screen, &[KeyCode::Up, KeyCode::Enter]);
+        answered(&mut screen);
+        shown(&screen, 80, 28).contains("● Looks things up")
+    };
+    let own = Held { id: "docs".into(), ..held(Provider::Grok, State::On) };
+    assert!(marked(own.clone()));
+    assert!(!marked(Held { through_claude: true, ..own.clone() }) && !marked(Held { id: "other".into(), ..own }));
+}
+
+#[test]
 fn an_ai_that_cannot_have_it_says_why_and_a_failure_stays_on_the_page() {
     let shop = shop();
     let (mut screen, _) = in_shop(&shop, vec![], false);
@@ -1189,6 +1203,31 @@ fn an_update_shows_what_changes_before_the_yes() {
     assert_eq!(asked.lock().unwrap().len(), 1);
     assert!(shown(&screen, 80, 28).contains("✓ updated it"), "{}", shown(&screen, 80, 28));
 
+    let (screen, asked) = in_shop(&shop, vec![Listed { held: vec![held(Provider::Claude, State::On)], ..demo() }], true);
+    let mut screen = PluginScreen { open: Some(0), ..screen }.updating();
+    std::thread::sleep(PAUSE);
+    answered(&mut screen);
+    for _ in 0..8 {
+        shown(&screen, 80, 28);
+        press(&mut screen, &[KeyCode::PageDown]);
+    }
+    press(&mut screen, &[KeyCode::Char('y')]);
+    assert!(asked.lock().unwrap().is_empty(), "the pause starts once there is something to read");
+    press(&mut screen, &[KeyCode::Char(' ')]);
+    assert!(shown(&screen, 80, 28).contains("○ claude") && !shown(&screen, 80, 28).contains("[y]"), "{}", shown(&screen, 80, 28));
+    wait_for(&mut screen, PAUSE);
+    press(&mut screen, &[KeyCode::Char('y')]);
+    assert!(asked.lock().unwrap().is_empty(), "no AI is ticked");
+
+    let both = || Listed { held: vec![held(Provider::Claude, State::On), held(Provider::Grok, State::On)], ..demo() };
+    let (screen, _) = in_shop(&shop, vec![both()], true);
+    let mut screen = PluginScreen { open: Some(0), ..screen }.only(vec![Provider::Grok]).updating();
+    assert_eq!(press_all(&mut screen, &[ctrl_c()]), None, "it stops only the look");
+    assert!(!screen.waiting() && shown(&screen, 80, 28).contains("[u] update"), "{}", shown(&screen, 80, 28));
+    let mut screen = screen.updating();
+    answered(&mut screen);
+    assert!(shown(&screen, 80, 28).contains("○ claude ▸ ✓ grok"), "{}", shown(&screen, 80, 28));
+
     let (screen, asked) = in_shop(&shop, vec![demo()], true);
     let mut screen = PluginScreen { open: Some(0), ..screen }.updating();
     answered(&mut screen);
@@ -1251,6 +1290,8 @@ fn after_an_update_that_failed_in_one_ai_the_page_is_for_that_one() {
         let page = shown(&screen, 80, 28);
         assert!(page.contains("✗ claude: no") && page.contains("UPDATE DEMO") == stays, "{page}");
         assert_eq!((page.contains("[y] update it in claude"), page.contains("antigravity  ") && stays), (stays, false), "{page}");
+        std::thread::sleep(REPEAT * 2);
+        press(&mut screen, &[KeyCode::Char('y')]);
         assert_eq!(asked.lock().unwrap().len(), 1);
     }
 }
@@ -1343,9 +1384,62 @@ fn a_yes_that_comes_too_soon_counts_when_it_is_tapped_again() {
     for _ in 0..3 {
         assert!(asked.lock().unwrap().is_empty(), "nobody reads that fast");
         press(&mut screen, &[KeyCode::Char('y')]);
+        assert_eq!(shown(&screen, 80, 60).contains("That y came too soon"), asked.lock().unwrap().is_empty());
         wait_for(&mut screen, PAUSE / 2);
     }
     assert!(!asked.lock().unwrap().is_empty(), "it isn't held down");
+}
+
+#[test]
+fn a_key_that_does_nothing_for_another_reason_is_not_called_too_soon() {
+    let shop = shop();
+    let (mut screen, _) = page_to_add(&shop, "docs", &ADDS_TO, &[]);
+    shown(&screen, 80, 20);
+    press(&mut screen, &[KeyCode::Char('y')]);
+    assert!(!shown(&screen, 80, 20).contains("too soon"), "it isn't read yet");
+    let (mut screen, _) = page_to_add(&shop, "timer", &ADDS_TO, &[]);
+    shown(&screen, 80, 60);
+    press(&mut screen, &[KeyCode::Char('y'), KeyCode::Down]);
+    assert!(!shown(&screen, 80, 60).contains("too soon"), "another key takes it away");
+}
+
+#[test]
+fn nobody_waits_for_a_job_that_is_dropped_unless_it_goes_on() {
+    let stops = |goes_on: bool| {
+        let (tell, said) = std::sync::mpsc::channel();
+        let job = Job::new(move |stop| {
+            let started = Instant::now();
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) && started.elapsed() < Duration::from_millis(if goes_on { 100 } else { 20_000 }) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            tell.send(stop.load(std::sync::atomic::Ordering::Relaxed)).unwrap();
+        });
+        drop(if goes_on { job.that_goes_on() } else { job });
+        said.recv().unwrap()
+    };
+    assert_eq!((stops(false), stops(true)), (true, false));
+}
+
+#[test]
+fn there_is_a_choice_only_where_a_tick_can_change() {
+    let one = |provider, is_on, why_not: Option<&str>| ticks::Tick { provider, from: None, is_on, why_not: why_not.map(str::to_string) };
+    let has = |all: Vec<ticks::Tick>| ticks::Ticks::new(all).has_a_choice();
+    assert!(!has(vec![one(Provider::Claude, true, None)]) && has(vec![one(Provider::Claude, false, None)]));
+    assert!(!has(vec![one(Provider::Claude, true, None), one(Provider::Codex, true, Some("no"))]) && !has(vec![one(Provider::Codex, false, Some("no"))]));
+    assert!(has(vec![one(Provider::Claude, true, None), one(Provider::Codex, true, None)]));
+}
+
+#[test]
+fn the_mark_of_what_the_person_has_is_only_for_all_projects_and_is_explained() {
+    let shop = shop();
+    for (place, is_marked) in [(Place::Everywhere, true), (Place::Project, false)] {
+        let docs = Listed { held: vec![Held { id: "docs@shop".into(), ..held(Provider::Claude, State::On) }], ..plugin("docs", place, vec![]) };
+        let (screen, _) = in_shop(&shop, vec![docs], true);
+        let mut screen = screen.adding(None, "docs");
+        answered(&mut screen);
+        let text = shown(&screen, 80, 28);
+        assert_eq!((text.contains("● Looks things up"), text.contains("● you have it · from shop")), (is_marked, is_marked), "{text}");
+    }
 }
 
 #[test]
@@ -1457,9 +1551,15 @@ fn an_update_ticks_no_other_plugin_and_shows_only_files_where_the_ai_can_not_hav
     let update = ToUpdate { plugin: *newest, of: vec![one(Provider::Claude, false), one(Provider::Codex, false), one(Provider::Antigravity, true)], notes: vec![] };
     assert_eq!(updating::first_ticked(&update, &[]), [Provider::Claude, Provider::Codex]);
     assert_eq!(updating::first_ticked(&update, &[Provider::Antigravity]), [Provider::Antigravity], "the person names it");
+    let refused = ToUpdate { of: vec![plugin_add::Update { why_not: Some("it is off there".into()), files: None, ..one(Provider::Claude, false) }], ..update.clone() };
+    assert!(updating::first_ticked(&refused, &[Provider::Claude]).is_empty());
+    assert!(updating::text(&refused, &[Provider::Claude], 80, &Look::new(Style::off())).join("\n").contains("Kael can't tell which files change"));
+    let newest = ToUpdate { of: vec![], notes: vec!["Only claude knows.".into()], ..update.clone() };
+    assert_eq!(updating::is_new("demo", &newest), "Every AI that has demo has its newest version. Only claude knows.");
     let text = updating::text(&update, &[Provider::Claude, Provider::Codex], 80, &Look::new(Style::off())).join("\n");
     let codexs = text.split("WHAT CHANGES").skip(1).find(|part| part.lines().next().unwrap().contains("CODEX")).unwrap_or_else(|| panic!("{text}"));
     assert!(text.contains("version 1 → 2") && text.contains("+ skill new"), "{text}");
+    assert!(text.replace('\n', " ").contains("In antigravity it can be another plugin of the same name"), "{text}");
     assert!(codexs.contains("1 file changed: a.sh") && !codexs.split("\n\n").next().unwrap().contains(['−', '+', '→']), "{text}");
 }
 
