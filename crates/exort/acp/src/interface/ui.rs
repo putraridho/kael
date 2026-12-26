@@ -245,7 +245,7 @@ impl AcpUi {
         if report.skipped.is_empty() {
             return;
         }
-        let calls: Vec<String> = report.skipped.iter().map(|s| format!("- {}: {} (it {})", s.tool, s.shown().join("\n  "), s.what)).collect();
+        let calls: Vec<String> = report.skipped.iter().map(|s| format!("- {}{}: {} (it {})", s.tool, s.worker.as_ref().map(|w| format!(", worker {w}")).unwrap_or_default(), s.shown().join("\n  "), s.what)).collect();
         self.say(&format!("skipped in auto mode; switch to Ask and ask for it again to allow it:\n{}", calls.join("\n")));
     }
 }

@@ -5,7 +5,7 @@ use std::collections::{HashSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 
@@ -21,10 +21,10 @@ use crate::domain::file_patch::{split_patch, truncate_report, FileDiff, FileStat
 use crate::domain::leave::Leave;
 use crate::domain::worker_prompt::{in_auto_mode, plan_mode_enforced, worker_prompt_with};
 use crate::domain::worker_part::Part;
-use crate::domain::worker_pilot::{continue_prompt, restart_prompt, tool_denied_recovery_prompt, PilotMessage};
+use crate::domain::worker_pilot::{continue_prompt, into_auto_prompt, restart_prompt, tool_denied_recovery_prompt, PilotMessage};
 use crate::domain::worker_step::WorkerStep;
 
-use crate::application::ports::{AttemptLog, CheckRun, StepEnd};
+use crate::application::ports::{AttemptLog, CheckRun, LeaveNow, StepEnd};
 use super::outcome::{AttemptFailure, AttemptOutcome, Finished, Pending, Verdict};
 use super::grill::{Built, Grilled};
 use super::mailbox::MailApprover;
@@ -85,6 +85,22 @@ pub(super) enum Leg {
     /// It finished, but the person's message came too late for it to read: run it again
     /// to carry on with the message.
     Continue(String),
+    /// Auto mode was turned on: run it again as auto mode starts a CLI, so that it asks Kael about
+    /// each command.
+    IntoAuto,
+}
+
+/// How long auto mode has to stay on before a worker that began in another mode is started again:
+/// Shift-Tab passes it on the way to the next mode.
+const AUTO_SETTLES: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
+
+/// Resolves once auto mode stays on.
+async fn stays_in_auto(leave: &LeaveNow) {
+    let mut since: Option<Instant> = None;
+    while since.is_none_or(|since| since.elapsed() < AUTO_SETTLES) {
+        tokio::time::sleep(LOOK_EVERY).await;
+        since = (leave() == Leave::All).then(|| since.unwrap_or_else(Instant::now));
+    }
 }
 
 /// Resolves once the commands of the CLIs that were just stopped are gone.
@@ -100,6 +116,10 @@ impl Delegator {
     /// elsewhere the turn is cut and run again from the brief with the message (the
     /// worktree keeps what it changed); a restart does the same without one, and a stop ends
     /// the run.
+    ///
+    /// A run that began in auto mode is judged by auto mode's rules to its end, also after the person
+    /// left that mode: its CLI goes on asking about every command, and most of them have no rule
+    /// elsewhere. One that began in another mode is started again when auto mode comes on.
     pub(super) async fn run_worker(&self, run: Run<'_>) -> RunEnd {
         let Run { id, spec, dir, prompt, read_only, effort, messaging, tools_before, part } = run;
         let mut backend = (self.backend_factory)(spec.provider);
@@ -122,7 +142,12 @@ impl Delegator {
         };
         let leave = self.leave_now();
         let refused = Skips::default();
-        let rules = self.policy.approver(dir, read_only, &self.worktrees.repo(), leave.clone(), self.on_skip(id, &refused, part));
+        let in_auto = Arc::new(AtomicBool::new(false));
+        let leave_of_the_run: LeaveNow = {
+            let (leave, in_auto) = (leave.clone(), in_auto.clone());
+            Arc::new(move || if in_auto.load(Ordering::SeqCst) { Leave::All } else { leave() })
+        };
+        let rules = self.policy.approver(dir, read_only, &self.worktrees.repo(), leave_of_the_run, self.on_skip(id, &refused, part));
         let rules: Arc<dyn Approver> = if mail.is_some() { Arc::new(MailApprover { rules }) } else { rules };
         let answers = Answers::default();
         let approver: Arc<dyn Approver> = match &self.pilot {
@@ -141,6 +166,11 @@ impl Delegator {
         let mut recovered_denial = false;
         let ran = loop {
             let now = leave();
+            in_auto.store(now == Leave::All && !read_only, Ordering::SeqCst);
+            let into_auto = async {
+                if read_only || now == Leave::All { std::future::pending().await } else { stays_in_auto(&leave).await }
+            };
+            tokio::pin!(into_auto);
             let told = if now == Leave::All { in_auto_mode(&prompt) } else { prompt.clone() };
             let req = self.policy.request(dir, spec.id, told, read_only, now);
             let (tx, rx) = mpsc::unbounded_channel();
@@ -169,7 +199,10 @@ impl Delegator {
             };
             let turn = backend::run_turn_steered(&*backend, &req, self.idle_timeout, &mut on_event, &*approver, steering);
             let leg = match &self.pilot {
-                None => Leg::Ended(turn.await),
+                None => tokio::select! {
+                    ended = turn => Leg::Ended(ended),
+                    () = &mut into_auto => Leg::IntoAuto,
+                },
                 Some(pilot) => {
                     tokio::pin!(turn);
                     let mut held: Vec<String> = Vec::new();
@@ -194,6 +227,11 @@ impl Delegator {
                                         Leg::Ended(result)
                                     }
                                 };
+                            }
+                            () = &mut into_auto => {
+                                let mut left: Vec<String> = lock(&unsteered).drain(..).collect();
+                                left.append(&mut held);
+                                break if left.is_empty() { Leg::IntoAuto } else { Leg::Restart(Some(left.join("\n\n"))) };
                             }
                             () = tokio::time::sleep(LOOK_EVERY) => {
                                 let before = held.len();
@@ -222,10 +260,10 @@ impl Delegator {
                     }
                 }
             };
-            if matches!(leg, Leg::Stop | Leg::Restart(_)) {
+            if matches!(leg, Leg::Stop | Leg::Restart(_) | Leg::IntoAuto) {
                 commands_ended().await;
             }
-            if let (Leg::Restart(_) | Leg::Continue(_), Some(pilot)) = (&leg, &self.pilot) {
+            if let (Leg::Restart(_) | Leg::Continue(_) | Leg::IntoAuto, Some(pilot)) = (&leg, &self.pilot) {
                 pilot.clear_question(id);
             }
             match leg {
@@ -243,6 +281,11 @@ impl Delegator {
                 Leg::Restart(message) => {
                     step(WorkerStep::Note(if message.is_some() { "stopped to restart with your message".into() } else { "you restarted it".into() }));
                     let recap = restart_prompt(&brief_prompt, &lock(&history), message.as_deref());
+                    prompt = self.policy.outgoing(&recap, spec.provider, spec.id, (self.now)());
+                }
+                Leg::IntoAuto => {
+                    step(WorkerStep::Note("auto mode is on now: started again from the work so far".into()));
+                    let recap = into_auto_prompt(&brief_prompt, &lock(&history));
                     prompt = self.policy.outgoing(&recap, spec.provider, spec.id, (self.now)());
                 }
                 Leg::Continue(message) => {

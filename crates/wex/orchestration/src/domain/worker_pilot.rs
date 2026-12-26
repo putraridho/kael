@@ -69,6 +69,14 @@ pub fn restart_prompt(brief_prompt: &str, steps: &[WorkerStep], message: Option<
     out
 }
 
+/// The prompt of a worker's next run when auto mode came on while it ran: its brief and what it did.
+#[must_use]
+pub fn into_auto_prompt(brief_prompt: &str, steps: &[WorkerStep]) -> String {
+    let mut out = recap_prompt(brief_prompt, steps, "were stopped part way", "before the stop");
+    out.push_str("\n\nYou were stopped only because auto mode was turned on. Go on from there.");
+    out
+}
+
 /// The prompt of a worker's next run when the person's message came as it finished, too late
 /// for the run to read: its brief, what it did, and the message to carry on with.
 #[must_use]

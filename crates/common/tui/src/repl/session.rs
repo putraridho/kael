@@ -18,6 +18,7 @@ use kael_session::domain::session_log::SessionLog;
 mod commands;
 mod handle;
 pub use handle::sessionless;
+pub(crate) use handle::IN_A_TURN;
 mod asked_name;
 mod saved_session;
 mod turn;

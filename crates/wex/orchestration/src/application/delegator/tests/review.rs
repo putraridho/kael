@@ -100,6 +100,68 @@ async fn the_mode_counts_when_the_work_lands_and_not_when_it_was_handed_out() {
     assert_eq!(leave(), Leave::Asks, "Kael writes it before a planner starts, so its lack means another folder");
 }
 
+/// Hears the mode each run was started in, and how far its rules let it go at each question.
+#[derive(Default)]
+struct HeardLeave {
+    starts: Mutex<Vec<Leave>>,
+    calls: Arc<Mutex<Vec<Leave>>>,
+}
+
+impl WorkerPolicy for HeardLeave {
+    fn screen(&self, repo: &Path, outgoing: &str, brief: &str) -> Screen {
+        OpenPolicy.screen(repo, outgoing, brief)
+    }
+    fn outgoing(&self, prompt: &str, provider: ProviderId, model: &str, now_ms: u64) -> String {
+        OpenPolicy.outgoing(prompt, provider, model, now_ms)
+    }
+    fn request(&self, dir: &Path, model: &str, prompt: String, read_only: bool, leave: Leave) -> kael_backend::TurnRequest {
+        self.starts.lock().unwrap().push(leave);
+        OpenPolicy.request(dir, model, prompt, read_only, leave)
+    }
+    fn approver(&self, _: &Path, _: bool, _: &Path, leave: LeaveNow, _: OnSkip) -> Arc<dyn kael_backend::Approver> {
+        *self.calls.lock().unwrap() = vec![leave()];
+        let calls = self.calls.clone();
+        std::thread::spawn(move || {
+            for _ in 0..30 {
+                std::thread::sleep(Duration::from_millis(100));
+                calls.lock().unwrap().push(leave());
+            }
+        });
+        Arc::new(kael_backend::NoApprover)
+    }
+}
+
+#[tokio::test]
+async fn a_worker_is_started_again_when_auto_comes_on_and_keeps_autos_rules_when_it_goes_off() {
+    for (first, then, starts) in [("ask", "auto", vec![Leave::Asks, Leave::All]), ("auto", "ask", vec![Leave::All])] {
+        let marker = temp_dir(&format!("into-auto-{first}")).join("ran");
+        let (mut r, file) = in_mode(rig(&[Claude], TaskType::Feature), Some(first), &format!("into-auto-{first}-state"));
+        let policy = Arc::new(HeardLeave::default());
+        r.d = r.d.with_idle_timeout(Duration::from_secs(30));
+        r.d.policy = policy.clone();
+        let script = format!("if [ -e '{m}' ]; then printf 'TOOL:Edit a.rs\\nFIN:went on\\n'; else touch '{m}'; sleep 3; printf 'TOOL:Edit a.rs\\nFIN:to its end\\n'; fi", m = marker.display());
+        std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        r.scripts.lock().unwrap().insert(Claude, Box::leak(script.into_boxed_str()));
+        let person = async {
+            while !marker.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            std::fs::write(&file, then).unwrap();
+        };
+        let (out, ()) = tokio::join!(r.d.delegate(brief("fix the importer")), person);
+        assert!(out.ok, "{:?}", out.error);
+        assert_eq!(*policy.starts.lock().unwrap(), starts, "{first}");
+        let started = r.started.lock().unwrap().clone();
+        if first == "ask" {
+            assert!(started[1].3.contains("fix the importer") && started[1].3.contains("auto mode was turned on"), "{}", started[1].3);
+            assert_eq!(started[0].2, started[1].2, "in the same worktree");
+        } else {
+            let heard = policy.calls.lock().unwrap().clone();
+            assert!(heard[5..20].iter().all(|leave| *leave == Leave::All), "its CLI still asks about every command: {heard:?}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn show_report_persists_full_reports_and_pages_past_truncation() {
     let state = temp_dir("reports");

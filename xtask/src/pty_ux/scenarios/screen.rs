@@ -17,6 +17,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(a_slow_provider_probe_that_finishes_at_the_prompt_is_reported_at_the_next_input),
     scenario!(mouse_wheel_scrolls_the_chat_and_an_arrow_still_recalls_history),
     scenario!(a_skipped_call_is_picked_from_the_list_and_queues_behind_a_turn),
+    scenario!(a_long_skipped_call_is_shown_whole_during_a_turn_and_runs_after_it_without_a_card),
     scenario!(a_sheet_opens_over_the_full_screen_and_esc_or_q_closes_it),
     scenario!(a_sheet_opens_with_its_rule_drawn_a_few_cells_at_a_time),
     scenario!(the_header_draws_in_and_the_panel_folds_as_the_terminal_narrows),
@@ -482,6 +483,33 @@ fn a_skipped_call_is_picked_from_the_list_and_queues_behind_a_turn(w: &World) ->
         fail!("it waits for the turn");
     }
     p.expect("FAKE PUSHED", 20, "the call once the turn is over")?;
+    p.settle(0.5)?;
+    p.send("\x04")?;
+    let code = p.wait_exit(10)?;
+    if code != 0 {
+        fail!("Ctrl-D should exit with 0, got {code}");
+    }
+    Ok(())
+}
+
+fn a_long_skipped_call_is_shown_whole_during_a_turn_and_runs_after_it_without_a_card(w: &World) -> R {
+    let mut p = full_screen(w, "skipped-long", 120, 40)?;
+    p.expect("ask anything", 15, "the input")?;
+    p.send("/mode auto\r")?;
+    p.expect("mode: auto", 10, "the mode")?;
+    p.send("longskip quick\r")?;
+    p.expect("skipped in auto", 15, "the line at the end of the turn")?;
+    p.settle(0.5)?;
+    p.send("lingering please\r")?;
+    p.expect("a.txt", 15, "the next turn at work")?;
+    let mark = p.raw.len();
+    p.send("/skipped 1\r")?;
+    p.expect("That is all of it", 10, "the whole call at once, beside the turn")?;
+    p.send("/skipped 1\r")?;
+    p.expect("FAKE PUSHED", 30, "the call once the turn is over")?;
+    if p.printed_since(mark).contains("Run this once?") {
+        fail!("a yes given during the turn is not asked for again:\n{}", p.tail());
+    }
     p.settle(0.5)?;
     p.send("\x04")?;
     let code = p.wait_exit(10)?;

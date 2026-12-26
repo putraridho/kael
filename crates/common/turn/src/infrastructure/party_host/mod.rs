@@ -13,7 +13,7 @@ use kael_approval::domain::mode::Mode;
 use kael_orchestration::application::ports::{BoxFut, GrillDesk, Records as _};
 use kael_orchestration::domain::grilling::{GrillMode, StuckAnswer};
 use kael_orchestration::domain::open_tasks::{OpenTasks, COLLECT_BY_HAND, COLLECT_PROMPT, CUT_OFF, TRY_AGAIN};
-use kael_orchestration::domain::leave::Leave;
+use kael_orchestration::domain::leave::{mode_file, Leave};
 use kael_orchestration::infrastructure::grill_desk_file::DeskFiles;
 use kael_orchestration::infrastructure::worker_file::Store;
 use kael_orchestration::infrastructure::worker_tasks_file::{self, Taken};
@@ -21,7 +21,9 @@ use kael_orchestration::interface::mcp::daemon::{PartyDoor, PartyHello, PartyRea
 use kael_routing::domain::decide::Pin;
 use kael_session::domain::turn_status::TurnStatus;
 use kael_session::infrastructure::task_db::{self, TaskRow};
+use kael_shared::application::host::Host as _;
 use kael_shared::domain::audit::Surface;
+use kael_shared::infrastructure::system_host::SystemHost;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::sync::{broadcast, mpsc};
 
@@ -1173,10 +1175,15 @@ impl PartyHost {
         }
     }
 
-    /// `task` goes on in the mode the person gave, if they gave one.
+    /// `task` goes on in the mode the person gave, if they gave one, and so do its workers, which run
+    /// between turns too.
     fn follow_mode(&self, task: &PartyTask, given: Option<Mode>) {
         if given.is_some_and(|mode| task.change_mode(mode)) {
             self.save_mode(task);
+            let file = self.inner.state_dir.as_ref().map(|state| mode_file(state, &task.key));
+            if let Some(file) = file.filter(|file| file.exists()) {
+                let _ = SystemHost.write_private(&file, task.mode().name());
+            }
         }
     }
 
@@ -3088,6 +3095,36 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(900)).await;
             assert_eq!(collected.load(Ordering::SeqCst), tries, "{mode}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_mode_given_between_turns_reaches_the_workers_and_auto_settles_what_they_ask() {
+        let state = kael_testkit::temp_folder::Dir::new();
+        let (host, ..) = failing_host(state.path());
+        let port = serve_host(host.clone()).await;
+        let mut a = Terminal::open(port).await;
+        a.send(&PartyCommand::Send { id: "c1".into(), text: "start".into() }).await;
+        let key = a.wait_joined().await;
+        a.until_turn_ended(1).await;
+        let file = mode_file(state.path(), &key);
+        host.open_task(&key, Some(Mode::Edit)).await.unwrap();
+        assert!(!file.exists(), "no turn of it handed out work yet");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "edit").unwrap();
+        let desk = DeskFiles::new(state.path());
+        desk.ask(&key, "w1", "g1");
+        a.until_question("q1").await;
+        let task = host.open_task(&key, Some(Mode::Auto)).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "auto");
+        for _ in 0..50 {
+            if !task.questions.is_open("q1") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(!task.questions.is_open("q1"), "auto mode waits for nobody");
+        host.open_task(&key, Some(Mode::Ask)).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "ask");
     }
 
     #[tokio::test]

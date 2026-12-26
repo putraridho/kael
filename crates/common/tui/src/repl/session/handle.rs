@@ -11,7 +11,7 @@ use crate::views::status_facts as views;
 use kael_routing::domain::decide::Pin as ModelPin;
 
 /// Told instead of a yes that an AI gave itself.
-const IN_A_TURN: &str = "an AI's turn runs this Kael, and only you can say yes to that. Type it in a terminal of your own";
+pub(crate) const IN_A_TURN: &str = "an AI's turn runs this Kael (KAEL_TURN is set), and only you can say yes to that. Type it in a terminal of your own";
 
 impl Repl {
     /// Run one line's worth of input.
