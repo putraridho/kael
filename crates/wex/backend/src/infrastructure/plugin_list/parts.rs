@@ -795,7 +795,7 @@ fn hooks_in((name, file): &(String, Value), unread: &mut Vec<String>) -> Vec<Hoo
 /// <https://antigravity.google/docs/hooks>
 fn groups_in((name, file): (String, Value)) -> Vec<(String, Value)> {
     let groups = file.as_object().filter(|_| file["hooks"].is_null()).cloned().unwrap_or_default();
-    let groups: Vec<_> = groups.into_iter().filter(|(key, _)| key != "$schema").collect();
+    let groups: Vec<_> = groups.into_iter().filter(|(key, value)| key != "$schema" || !value.is_string()).collect();
     let events = |group: &Value| group.as_object().map(|group| group.iter().filter(|(key, _)| *key != "enabled").map(|(event, handlers)| (event.clone(), handlers.clone())).collect::<serde_json::Map<_, _>>());
     match groups.iter().map(|(_, group)| events(group)).collect::<Option<Vec<_>>>() {
         Some(all) if !all.is_empty() => all.into_iter().map(|events| (name.clone(), json!({ "hooks": events }))).collect(),
@@ -814,13 +814,35 @@ fn only_in_antigravity(folder: &Path, manifest: &Manifest, unread: &mut Vec<Stri
         let entry = within(folder, &file).and_then(|at| settings(&at, false).ok().flatten()).filter(Value::is_object);
         unread.extend(entry.is_none().then_some(file));
         Some(Program { kind: SIDECARS, name, entry: entry? })
-    }).collect();
+    }).collect::<Vec<_>>();
+    let sidecars = [sidecars, lets_through(folder, unread)].concat();
     if !manifest.whole["$schema"].as_str().is_some_and(|schema| schema.contains("agent-plugins.org")) {
         return (Vec::new(), sidecars);
     }
     let changes = "com.google.antigravity/mcp_config.json";
-    unread.extend(folder.join(changes).symlink_metadata().is_ok().then(|| changes.to_string()));
+    unread.extend(folder.join(changes).symlink_metadata().is_ok().then(|| format!("what {changes} changes in its servers")));
     (declared(folder, &["mcp.json"], &Value::Null, "mcpServers", unread).iter().flat_map(|(_, file)| servers_in(file)).collect(), sidecars)
+}
+
+/// The addresses that Antigravity's sandbox lets the plugin reach.
+fn lets_through(folder: &Path, unread: &mut Vec<String>) -> Vec<Program> {
+    const FILE: &str = "auth.json";
+    if folder.join(FILE).symlink_metadata().is_err() {
+        return Vec::new();
+    }
+    let entry = within(folder, FILE).and_then(|at| settings(&at, false).ok().flatten());
+    unread.extend(entry.is_none().then(|| FILE.to_string()));
+    entry.map(|entry| Program { kind: ELSE, name: FILE.into(), entry }).into_iter().collect()
+}
+
+/// The agents of a plugin that bring servers, hooks or a rule for commands of their own, which only
+/// Antigravity takes from a plugin.
+/// <https://antigravity.google/docs/subagents>
+pub(super) fn agents_that_bring_more(folder: &Path, manifest: &Manifest, provider: Provider) -> Vec<String> {
+    files(folder, manifest, "agents", provider, &mut Vec::new()).into_iter().filter(|(_, file)| {
+        let whole = text_up_to(file, MOST_OF_TEXTS as u64 / 16).ok().flatten();
+        !whole.is_some_and(|whole| matches!(in_header(&whole, ["mcpServers", "hooks", "commandExecutionPolicy"]), Ok([None, None, None])))
+    }).map(|(name, _)| format!("what its agent {name} brings of its own")).collect()
 }
 
 /// What the plugin starts besides servers and hooks. `hooks` are its files of those, which name
@@ -988,6 +1010,9 @@ pub(super) fn of(folder: &Path, manifest: &Manifest, provider: Provider) -> Part
         (own, _) => own.unwrap_or(name),
     };
     let agents = if provider == Provider::Claude { agents.into_iter().map(said).collect() } else { names(agents) };
+    if provider == Provider::Antigravity {
+        unread.extend(agents_that_bring_more(folder, manifest, provider));
+    }
     unread.dedup();
     let real = folder.canonicalize().unwrap_or_else(|_| folder.into());
     for text in &mut all {

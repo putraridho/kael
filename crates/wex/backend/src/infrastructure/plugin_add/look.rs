@@ -6,7 +6,6 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use super::change::commands;
 use super::marketplaces::{called, files_of, first_files, has_a_list, in_folder, no_borrowed_name, of_repo};
 use super::{is_a_name, is_antigravitys, kaels, mark, own_command, Marketplace, Offer, Origin, Repo, Source, Stop, ToAdd, ADDS_TO, FROM_MARKETPLACES};
 
@@ -214,7 +213,21 @@ pub(super) fn to_add(mut offer: Offer, folder: PathBuf, downloads: Vec<super::Do
             notes.push("Claude Code also downloads the npm packages that it lists, and runs none of their install scripts.".into());
         }
     }
+    if of.iter().any(|(provider, of)| *provider == Provider::Antigravity && of.as_ref().is_ok_and(|plugin| waits_for_values(&plugin.files.parts))) {
+        notes.push("In Antigravity it does nothing until you give it the values or the permissions there that it asks for.".into());
+    }
     ToAdd { offer, of, groks, notes, folder, mark, is_bare, _files: Arc::new(downloads) }
+}
+
+/// Whether Antigravity asks for something before it starts the plugin.
+/// <https://antigravity.google/docs/build-plugins.md> and `sidecars.md` beside it
+fn waits_for_values(parts: &Parts) -> bool {
+    let has = |entry: &Value, keys: &[&str]| keys.iter().any(|key| match &entry[*key] {
+        Value::Array(all) => !all.is_empty(),
+        Value::Object(all) => !all.is_empty(),
+        _ => false,
+    });
+    parts.servers.iter().any(|server| has(&server.entry, &["variables"])) || parts.programs.iter().any(|program| program.kind == "sidecars" && has(&program.entry, &["agent_permissions", "arguments"]))
 }
 
 /// The empty folders in a download. Git keeps none, so each is where another repository goes, which
@@ -300,9 +313,8 @@ fn why_not(offer: &Offer, id: &str, provider: Provider, plugin: &Unpacked, folde
     if !is_in_a_market && !plugin.own_name.as_deref().is_some_and(|own| is_a_name(own) && if provider == Provider::Grok { is_a_name_in_grok(own) } else { is_a_name_in_antigravity(own) }) {
         return Some("it needs a plugin that has a name of small letters, digits and - in its manifest".into());
     }
-    if provider == Provider::Antigravity && !is_antigravitys(folder) && ["mcp_config.json", "hooks.json", "mcp.json", "sidecars"].into_iter().any(|part| folder.join(part).exists()) {
-        let (its_own, known) = (Unpacked::read(folder, &Value::Null, provider).files, commands(&plugin.files));
-        if !its_own.parts.unread.is_empty() || commands(&its_own).iter().any(|made| !known.contains(made)) {
+    if provider == Provider::Antigravity && !is_antigravitys(folder) && ["mcp_config.json", "hooks.json", "mcp.json", "sidecars", "auth.json"].into_iter().any(|part| folder.join(part).exists()) {
+        if starts_more(&Unpacked::read(folder, &Value::Null, provider).files.parts, &plugin.files.parts) {
             return Some("it was made for Claude Code, but has other servers, hooks or programs of its own for Antigravity".into());
         }
     }

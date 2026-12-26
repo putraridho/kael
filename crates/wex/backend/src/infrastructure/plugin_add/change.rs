@@ -170,9 +170,9 @@ fn add_to_antigravity(from: &Sources, plugin: &ToAdd, stop: &Stop) -> Result<(),
         Err(why) if stop.load(Ordering::Relaxed) => why,
         Err(why) => return Err(format!("{why}. Careful: there is a plugin called {id} there now, which can be a part of this one{also}")),
         Ok(()) if !files.parts.unread.is_empty() => format!("Kael can't read all that it made of the plugin ({})", files.parts.unread.join(", ")),
-        Ok(()) if !commands(&files).iter().all(|made| known.contains(made)) || !plugin.is_as_read() => "it made something else of the plugin than you read".into(),
+        Ok(()) if !commands(&files).iter().all(|made| known.contains(made)) || !has_only(&files, &read_by.files) || !plugin.is_as_read() => "it made something else of the plugin than you read".into(),
         Ok(()) if held.state == State::Off => return Err(format!("it is added, but turned off there{also}")),
-        Ok(()) if files.parts.servers.len() < read_by.files.parts.servers.len() => return Err(format!("it is added, but Antigravity left out {} of its {} MCP servers{also}", read_by.files.parts.servers.len() - files.parts.servers.len(), read_by.files.parts.servers.len())),
+        Ok(()) if left_out(&files, &read_by.files).is_some() => return Err(format!("it is added, but Antigravity left out {}{also}", left_out(&files, &read_by.files).unwrap_or_default())),
         Ok(()) if !also.is_empty() => return Err(format!("it is added{also}")),
         Ok(()) => return Ok(()),
     };
@@ -191,17 +191,50 @@ fn names_in(folder: &Path) -> Vec<String> {
     names.filter(|name| !name.starts_with('.')).collect()
 }
 
-/// What a plugin starts or connects to, without where its folder is. An entry that Kael can't read goes
-/// in as it is. Antigravity runs a hook in the plugin's folder, so `./x` of one is a file there.
-pub(super) fn commands(files: &Files) -> Vec<String> {
-    let real = files.folder.canonicalize().unwrap_or_else(|_| files.folder.clone()).display().to_string();
-    let words = |entry: &Value| {
-        let args = entry["args"].as_array().into_iter().flatten();
-        let words = [&entry["command"], &entry["url"], &entry["serverUrl"], &entry["httpUrl"]].into_iter().chain(args).filter_map(Value::as_str);
-        let line = words.collect::<Vec<_>>().join(" ");
-        let line = if line.trim().is_empty() || entry["command"].is_array() || entry["command"].is_object() { entry.to_string() } else { line };
-        ["${CLAUDE_PLUGIN_ROOT}", "$CLAUDE_PLUGIN_ROOT", "${PLUGIN_ROOT}", &real, &files.folder.display().to_string()].iter().fold(line, |line, root| line.replace(root, "<plugin>"))
+/// How many of the servers and of the hooks that were `read` aren't in what was `made` of them.
+fn left_out(made: &Files, read: &Files) -> Option<String> {
+    let of = |made: usize, read: usize, what: &str| (made < read).then(|| format!("{} of its {read} {what}", read - made));
+    let each = [of(made.parts.servers.len(), read.parts.servers.len(), "MCP servers"), of(made.parts.hooks.len(), read.parts.hooks.len(), "hooks")];
+    Some(each.into_iter().flatten().collect::<Vec<_>>().join(" and ")).filter(|said| !said.is_empty())
+}
+
+/// Whether each server that was `made` has only words that the one of the same command or address has too,
+/// such as those of its environment. A bare number or yes or no says how it runs, and not what.
+fn has_only(made: &Files, read: &Files) -> bool {
+    let own = |files: &Files| {
+        let real = files.folder.canonicalize().unwrap_or_else(|_| files.folder.clone());
+        let plain = |value: &Value| without_its_folder(value.to_string(), &[&real, &files.folder]);
+        files.parts.servers.iter().map(|server| {
+            let more = server.entry.as_object().into_iter().flatten().filter(|(key, value)| !STARTS.contains(&key.as_str()) && (value.is_string() || value.is_array() || value.is_object()));
+            (words_of(files, &server.entry), more.map(|(key, value)| (key.clone(), plain(value))).collect::<Vec<_>>())
+        }).collect::<Vec<_>>()
     };
+    let read = own(read);
+    own(made).iter().all(|(words, more)| read.iter().any(|(known, theirs)| known == words && more.iter().all(|one| theirs.contains(one))))
+}
+
+/// The words of a server that say what is started or where it is, and of which kind it is.
+const STARTS: [&str; 7] = ["command", "args", "url", "serverUrl", "httpUrl", "type", "transport"];
+
+fn without_its_folder(line: String, folders: &[&Path]) -> String {
+    let line = ["${CLAUDE_PLUGIN_ROOT}", "$CLAUDE_PLUGIN_ROOT", "${PLUGIN_ROOT}"].iter().fold(line, |line, root| line.replace(root, "<plugin>"));
+    folders.iter().fold(line, |line, folder| line.replace(&folder.display().to_string(), "<plugin>"))
+}
+
+/// The command or the address in `entry`. An entry that Kael can't read goes in as it is.
+fn words_of(files: &Files, entry: &Value) -> String {
+    let real = files.folder.canonicalize().unwrap_or_else(|_| files.folder.clone());
+    let args = entry["args"].as_array().into_iter().flatten();
+    let words = [&entry["command"], &entry["url"], &entry["serverUrl"], &entry["httpUrl"]].into_iter().chain(args).filter_map(Value::as_str);
+    let line = words.collect::<Vec<_>>().join(" ");
+    let line = if line.trim().is_empty() || entry["command"].is_array() || entry["command"].is_object() { entry.to_string() } else { line };
+    without_its_folder(line, &[&real, &files.folder])
+}
+
+/// What a plugin starts or connects to, without where its folder is. Antigravity runs a hook in the
+/// plugin's folder, so `./x` of one is a file there.
+pub(super) fn commands(files: &Files) -> Vec<String> {
+    let words = |entry: &Value| words_of(files, entry);
     let in_folder = |line: String| line.replace("\"<plugin>\"", "<plugin>").split(' ').map(|word| {
         let bare = word.trim_start_matches(['"', '\'']);
         bare.strip_prefix("./").map_or_else(|| word.to_string(), |rest| format!("{}<plugin>/{rest}", &word[..word.len() - bare.len()]))
