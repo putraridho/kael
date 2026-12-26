@@ -62,7 +62,12 @@ pub fn prepare() -> Startup {
             println!("kael {}", env!("CARGO_PKG_VERSION"));
             return Startup::Done(0);
         }
-        Action::Plugins { words, yes } => return Startup::Done(plugins_command(&words, yes, args.no_color)),
+        Action::Plugins { ref words, yes } => {
+            if let Ok(dir) = std::env::current_dir() {
+                apply_layered_settings(&args, &dir);
+            }
+            return Startup::Done(plugins_command(words, yes, args.no_color));
+        }
         Action::Ext(action) => return Startup::Done(ext_command(&action, args.no_color)),
         Action::Update { yes } => return Startup::Done(update_command(yes)),
         Action::Uninstall { yes } => return Startup::Done(uninstall_command(yes)),

@@ -64,7 +64,7 @@ impl Does {
     /// What is said while it is looked at.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Add => "reading the plugin",
+            Self::Add => "getting the plugin",
             Self::Update => "getting the newest version",
             Self::Delete | Self::Turn(_) => "looking at the plugin",
         }
@@ -169,7 +169,12 @@ impl Plugins {
         let plugin = the_one(shelf, line)?;
         let newest = self.newest_of(plugin, Some(&line.words), &shelf.plugins, stop)?;
         let (page, of) = update_text(&newest, plugin, &line.only, &shelf.providers, width, lk);
-        if newest.of.is_empty() {
+        let is_among = |one: &plugin_add::Update| line.only.is_empty() || line.only.contains(&one.was.provider);
+        let has = |provider: &Provider| plugin.held.iter().any(|held| held.provider == *provider && !held.through_claude);
+        if !line.only.is_empty() && line.only.iter().all(has) && !newest.of.iter().any(is_among) {
+            return Ok(Typed::Done(format!("{} is the newest version already in {}.", visible(&plugin.name), names(&line.only))));
+        }
+        if newest.of.is_empty() || line.only.is_empty() && newest.of.iter().all(|one| one.why_not.is_some()) {
             return Ok(Typed::Done(page));
         }
         let mark = mark_of_update(&newest.plugin.version(), &of);
@@ -217,7 +222,8 @@ impl Plugins {
                 self.turn_in(plugin, &wanted, stop).line?
             }
         };
-        if left.is_empty() { Ok(Typed::Done(said)) } else { Err(format!("{left} {said}")) }
+        let stays = cannot.iter().any(|held| !on && left.is_empty() && held.provider == Provider::Antigravity && !can.is_empty()).then(|| format!(" Antigravity goes on using it, if it is on there: run agy plugin disable {name}")).unwrap_or_default();
+        if left.is_empty() { Ok(Typed::Done(said + &stays)) } else { Err(format!("{left} {said}")) }
     }
 
     /// Add the plugin of `line`, or show it first. `shown`: the marks of what the person has read.
@@ -266,6 +272,12 @@ impl Plugins {
         let plugin = self.with_clashes(plugin);
         let can: Vec<Provider> = plugin.takers().filter(|provider| shelf.providers.contains(provider)).collect();
         let to: Vec<Provider> = can.iter().copied().filter(|provider| line.only.is_empty() || line.only.contains(provider)).collect();
+        let wanted: Vec<Provider> = if line.only.is_empty() { shelf.providers.clone() } else { line.only.clone() };
+        let has = |provider: &&Provider| shelf.plugins.iter().any(|listed| listed.place == Place::Everywhere && listed.by(**provider).is_some_and(|held| held.id == plugin.offer.id()));
+        let having: Vec<Provider> = wanted.iter().filter(has).copied().collect();
+        if to.is_empty() && !having.is_empty() && (having == wanted || line.only.is_empty() && can.is_empty()) {
+            return Ok(Typed::Done(format!("{} is there already in {}.", visible(&plugin.offer.name), names(&having))));
+        }
         let mark = format!("{SHOWN}{} to {}", plugin.version(), names(&to));
         if !to.is_empty() && shown.contains(&mark) {
             return self.put(&plugin, &to, stop).line.map(Typed::Done);
@@ -338,7 +350,7 @@ fn to_delete<'a>(shelf: &'a Shelf, line: &Line) -> Result<(&'a Listed, Vec<Provi
         [] if all.is_empty() => Err(format!("there is no plugin called {name}")),
         [] => {
             let why = |plugin: &&Listed| plugin.held.iter().filter(|held| is_named(held)).find_map(|held| Some(format!("{}: {}", held.provider.name(), plugin_add::keeps(plugin, held)?)));
-            Err(all.iter().find_map(why).unwrap_or_else(|| format!("{} doesn't have {name}", names(&line.only))))
+            Err(all.iter().find_map(why).unwrap_or_else(|| format!("{} {} have {name}", names(&line.only), if line.only.len() > 1 { "don't" } else { "doesn't" })))
         }
         several => {
             let ids: Vec<String> = several.iter().flat_map(|plugin| if plugin.pack.is_some() { vec![format!("{} (Kael's own pack)", plugin.name)] } else { ids(plugin) }).collect();
@@ -403,6 +415,13 @@ mod tests {
         assert!(text.contains("DOCS") && text.contains("add it to codex: /plugins add ./shop docs codex"), "{text}");
         let (_, both) = page(line("./shop", "docs", &[]));
         assert!(codexs.is_some() && both != codexs, "the yes for one AI is none for the others");
+        let has_it = |only: &[Provider], by: Provider| {
+            let held = Held { provider: by, state: kael_backend::infrastructure::plugin_list::State::On, waits: None, given: None, id: "docs@shop".into(), from: None, is_from_here: false, version: String::new(), files: None, without: vec![], through_claude: false };
+            let shelf = Shelf { plugins: vec![Listed { name: "docs".into(), place: Place::Everywhere, description: String::new(), held: vec![held], pack: None }], ..shelf.clone() };
+            host.typed_add(&shelf, &line("./shop", "docs", only), &BTreeSet::new(), &stop, (80, &lk)).unwrap()
+        };
+        assert_eq!(has_it(&[Provider::Claude], Provider::Claude), Typed::Done("docs is there already in claude.".into()));
+        assert!(matches!(has_it(&[Provider::Codex], Provider::Claude), Typed::ToRead { to, .. } if to == [Provider::Codex]));
         shop.write("shop/docs/skills/a/SKILL.md", "B");
         let other = page(line("./shop", "docs", &[])).1;
         assert_ne!(other, both, "another text is to be read again");
@@ -490,6 +509,7 @@ mod tests {
         assert!(why.starts_with("grok doesn't have demo. antigravity: ") && why.ends_with("demo is on already in codex."), "{why}");
         assert_eq!(turn(true, "mix", &[]), Err("you have more than one plugin called mix. Name one: mix@one, mix@two".into()));
         assert!(matches!(turn(true, "mix@two", &[]), Ok(Typed::ToRead { to, .. }) if to == [Provider::Codex]));
+        assert_eq!(turn(false, "demo", &[Provider::Antigravity]).unwrap_err().split(':').next(), Some("antigravity"));
         let of = |plugin: Held| {
             let shelf = Shelf { plugins: vec![listed("one", vec![plugin])], ..Shelf::default() };
             host.typed(Does::Turn(true), &shelf, &line("", "one", &[]), &BTreeSet::new(), &Stop::default(), (80, &lk)).unwrap()

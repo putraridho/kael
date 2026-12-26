@@ -17,7 +17,7 @@ pub(super) struct Switching {
 
 impl Switching {
     pub fn of(plugin: &Listed, have: &[Listed]) -> Self {
-        let tick = |held: &kael_backend::infrastructure::plugin_list::Held| Tick { provider: held.provider, from: None, is_on: is_on(held), why_not: stays_as_it_is(plugin, held, have) };
+        let tick = |held: &kael_backend::infrastructure::plugin_list::Held| Tick { provider: held.provider, from: None, is_on: is_on(held), why_not: stays_as_it_is(plugin, held, have).map(|why| if held.through_claude && is_on(held) { format!("on, and {why}") } else { why }) };
         Self { ticks: Ticks::new(plugin.held.iter().map(tick)) }
     }
 

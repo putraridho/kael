@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use super::codex::codex_hooks;
+use super::mcp_health_check::forget_checks;
 use super::mcp_list::Provider;
 use super::plugin_list::{keep, read, settle, take_back, For, Held, Listed, Sources, State, Why};
 use kael_approval::application::extensions::Places;
@@ -45,6 +46,7 @@ pub fn say_yes(dir: &Path, plugin: &Listed) -> (Vec<Provider>, Vec<(Provider, St
             Err(why) => failed.push((held.provider, why)),
         }
     }
+    forget_checks();
     (given, failed)
 }
 
@@ -166,6 +168,14 @@ impl Holds {
             holds.claude.entry(id).or_insert(on);
         }
         holds
+    }
+
+    /// The words that keep a command of Claude Code's own in `dir`, such as `claude mcp list`, from what
+    /// a turn there goes without: it loads the plugins too.
+    /// FOUND with claude 2.1.358 (2026-12-26).
+    pub(super) fn words_for_claude(dir: &Path) -> Vec<String> {
+        let off: BTreeMap<String, bool> = Self::of(dir, &[]).claude.into_iter().filter(|(_, on)| !on).collect();
+        if off.is_empty() { Vec::new() } else { vec!["--settings".into(), serde_json::json!({ "enabledPlugins": off }).to_string()] }
     }
 
     /// Whether Claude Code goes without some plugin that it would load by itself.

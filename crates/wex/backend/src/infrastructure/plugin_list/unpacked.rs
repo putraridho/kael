@@ -57,7 +57,8 @@ impl Unpacked {
     /// what it starts, but without what only its marketplace says.
     /// <https://antigravity.google/docs/migration/claude-code/>
     pub(in crate::infrastructure) fn made_into_antigravitys(folder: &Path) -> Self {
-        let claudes = Self::read(folder, &Value::Null, Provider::Claude);
+        let mut claudes = Self::read(folder, &Value::Null, Provider::Claude);
+        claudes.files.parts.unread.extend(parts::agents_that_bring_more(folder, &Manifest::of(folder, Provider::Claude), Provider::Claude));
         let without = without(Provider::Antigravity, &claudes.files, &Manifest::default(), Instant::now() + PATIENCE);
         Self { without, needs: Vec::new(), ..claudes }
     }

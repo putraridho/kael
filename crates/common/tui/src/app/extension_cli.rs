@@ -35,7 +35,7 @@ pub fn parse(args: &[String]) -> Result<ExtAction, String> {
         ["update"] => Ok(ExtAction::Update(None)),
         ["update", name] => Ok(ExtAction::Update(Some((*name).to_string()))),
         ["remove", name] => Ok(ExtAction::Remove((*name).to_string())),
-        ["pack", ..] => Err("Kael makes no packs any more. Make a plugin for Claude Code instead: Kael runs its skills and commands with every AI, and `kael plugins add <folder>` adds it".into()),
+        ["pack", ..] => Err("Kael makes no packs any more. Make a plugin for Claude Code instead: Kael runs its skills and commands with every AI, and `kael plugins add <folder>` adds it. Recipes, themes and mods can't be in a plugin: keep those in your own folders".into()),
         _ => Err(USAGE.to_string()),
     }
 }

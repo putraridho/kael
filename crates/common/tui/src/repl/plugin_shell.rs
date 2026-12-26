@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use kael_approval::domain::visible_text::visible;
 use kael_backend::infrastructure::plugin_add::Stop;
-use kael_shared::infrastructure::{jsonl_log, system_host::SystemHost};
+use kael_shared::infrastructure::{env_file, jsonl_log, system_host::SystemHost};
 
 use super::plugin_host::Plugins;
 use super::plugin_lines::{names, Does, Line, Typed};
@@ -37,7 +37,7 @@ pub fn run(words: &[String], yes: bool, dir: &Path, style: Style, width: usize) 
         Who::SaidYes => Ok(true),
         Who::Asked => Ok(ask(question)),
         Who::Nobody(why) => Err(why),
-    }, &mut |page| println!("{page}"), &Look::new(style), width);
+    }, &mut |page| if who == Who::Asked && !std::io::stdout().is_terminal() { eprintln!("{page}") } else { println!("{page}") }, &Look::new(style), width);
     if code == 0 { println!("{said}") } else { eprintln!("{said}") }
     code
 }
@@ -78,7 +78,7 @@ fn stop_on_ctrl_c(stop: Stop, is_asking: Arc<AtomicBool>) {
 
 /// Whether the person's rules keep Kael from asking anybody on the web, as in a session.
 fn is_local_only(dir: &Path) -> bool {
-    let is_set = std::env::var("JEV_LOCAL_ONLY").is_ok_and(|set| matches!(set.trim(), "1" | "on" | "true" | "yes"));
+    let is_set = env_file::lookup("JEV_LOCAL_ONLY").is_some_and(|set| matches!(set.trim(), "1" | "on" | "true" | "yes"));
     is_set || kael_turn::application::privacy_files::load(&SystemHost, jsonl_log::state_dir().as_deref(), dir).0.local_only()
 }
 

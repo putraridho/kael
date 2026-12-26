@@ -285,14 +285,38 @@ impl PluginScreen {
 
     /// Open the page that updates the open plugin, if there is one.
     pub fn updating(mut self) -> Self {
-        self.update_page();
+        if self.can_update() { self.update_page() } else { self.say_why_not(Self::why_no_update) }
         self
     }
 
     /// Open the page that turns the open plugin on or off, if there is one.
     pub fn switching(mut self) -> Self {
-        self.switch_page();
+        if self.can_switch() { self.switch_page() } else { self.say_why_not(Self::why_no_switch) }
         self
+    }
+
+    /// Say what `why` has against the open plugin, or that there is none.
+    fn say_why_not(&mut self, why: impl Fn(&Self, &Listed) -> Option<String>) {
+        let why = match self.opened() {
+            Some(plugin) => why(self, plugin),
+            None => Some(self.filter.text().trim().to_string()).filter(|name| !name.is_empty()).map(|name| format!("there is no plugin called {name}")),
+        };
+        self.said = why.map(|why| (Err(why), Pause::default()));
+    }
+
+    fn why_no_update(&self, plugin: &Listed) -> Option<String> {
+        match () {
+            () if plugin.pack.is_some() => Some(format!("it is a pack of Kael's own. To update it, run: kael ext update {}", plugin.name)),
+            () if plugin.place != Place::Everywhere => Some("this project brings it, so it changes with the project".into()),
+            () => self.host.as_ref()?.closed(),
+        }
+    }
+
+    fn why_no_switch(&self, plugin: &Listed) -> Option<String> {
+        if plugin.pack.is_some() {
+            return Some("it is a pack of Kael's own, which is on as long as it is there".into());
+        }
+        plugin.held.iter().find_map(|held| Some(format!("{}: {}", held.provider.name(), stays_as_it_is(plugin, held, &[])?)))
     }
 
     /// Whether the list starts with the way to add one.

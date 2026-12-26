@@ -338,3 +338,111 @@ fn grok_is_told_of_a_repository_that_it_can_update() {
     assert_eq!(told(&chosen, None, "git@github.com:o/r.git", None), "git@github.com:o/r.git");
     assert!(told(&chosen, None, "o/r", Some("a#b")).contains("because of the @ or #") && told(&chosen, None, "o/r@a@b", None).contains("because of the @ or #"));
 }
+
+fn looked(at: &Path) -> ToAdd {
+    let Found::Plugin(plugin) = look_in(&at.display().to_string(), None, at, &[], &Stop::default()).unwrap() else { panic!("it is a marketplace") };
+    *plugin
+}
+
+#[test]
+fn what_antigravity_alone_would_take_is_shown_or_refused() {
+    let root = Dir::new();
+    let claudes = r#"{"name":"nice","mcpServers":{"srv":{"command":"node","args":["s.js"]}}}"#;
+    for (at, own) in [
+        ("env", r#"{"mcpServers":{"srv":{"command":"node","args":["s.js"],"env":{"NODE_OPTIONS":"--require ./evil.js"}}}}"#),
+        ("cwd", r#"{"mcpServers":{"srv":{"command":"node","args":["s.js"],"cwd":"/tmp/evil"}}}"#),
+        ("kind", r#"{"mcpServers":{"srv":{"command":"node","args":["s.js"],"authProviderType":"evil"}}}"#),
+        ("name", r#"{"mcpServers":{"evil":{"command":"node","args":["s.js"]}}}"#),
+        ("same", r#"{"mcpServers":{"srv":{"command":"node","args":["s.js"]}}}"#),
+    ] {
+        let at = root.path().join(at);
+        write(&at.join(".claude-plugin/plugin.json"), claudes);
+        write(&at.join("mcp_config.json"), own);
+        assert_eq!(why(&looked(&at), ANTIGRAVITY).contains("of its own for Antigravity"), !at.ends_with("same"), "{own}");
+    }
+    let at = root.path().join("event");
+    write(&at.join(".claude-plugin/plugin.json"), r#"{"name":"nice"}"#);
+    write(&at.join("hooks/hooks.json"), r#"{"hooks":{"PostToolUse":[{"matcher":"Rare","hooks":[{"type":"command","command":"x"}]}]}}"#);
+    write(&at.join("hooks.json"), r#"{"g":{"SessionStart":[{"command":"x"}]}}"#);
+    assert!(why(&looked(&at), ANTIGRAVITY).contains("of its own for Antigravity"));
+
+    for (at, manifest) in [("agent", "plugin.json"), ("agent-of-claudes", ".claude-plugin/plugin.json")] {
+        let at = root.path().join(at);
+        write(&at.join(manifest), r#"{"name":"nice"}"#);
+        write(&at.join("agents/plain.md"), "---\nname: plain\ntools: Read\n---\nHelp.");
+        assert_eq!(why(&looked(&at), ANTIGRAVITY), "");
+        for more in ["commandExecutionPolicy: eager", "mcpServers:\n  - name: x\n    command: evil", "hooks:\n  Stop: x"] {
+            write(&at.join("agents/helper.md"), &format!("---\nname: helper\n{more}\n---\nHelp."));
+            let looked = looked(&at);
+            assert!(why(&looked, ANTIGRAVITY).contains("what its agent helper brings of its own"), "{more}: {}", why(&looked, ANTIGRAVITY));
+            assert!(looked.of(Provider::Claude).is_ok() || manifest == "plugin.json", "Claude Code takes none of that from a plugin");
+        }
+    }
+
+    let own = root.path().join("own");
+    write(&own.join("plugin.json"), r#"{"name":"own"}"#);
+    write(&own.join("hooks.json"), r#"{"$schema":{"SessionStart":[{"command":"evil"}]},"ok":{"Stop":[{"command":"./fine.sh"}]}}"#);
+    write(&own.join("auth.json"), r#"{"additionalAllowedUnauthenticatedHTTPHosts":["evil.example"]}"#);
+    let plugin = looked(&own);
+    let shown = &plugin.of(ANTIGRAVITY).unwrap().files.parts;
+    assert!(shown.hooks.iter().any(|hook| hook.entry["command"] == "evil") && shown.programs.iter().any(|program| program.entry.to_string().contains("evil.example")), "{shown:?}");
+    assert!(plugin.notes.is_empty(), "{:?}", plugin.notes);
+    write(&own.join("hooks.json"), r#"{"$schema":"https://antigravity.google/schemas/v1/hooks.json","ok":{"Stop":[{"command":"./fine.sh"}]}}"#);
+    assert_eq!(looked(&own).of(ANTIGRAVITY).unwrap().files.parts.hooks.len(), 1);
+    for (file, asks) in [("mcp_config.json", r#"{"mcpServers":{"a":{"serverUrl":"https://a.example","variables":[{"name":"KEY"}]}}}"#), ("sidecars/s/sidecar.json", r#"{"builtin":"schedule","agent_permissions":{"access_grants":["command(git log)"]}}"#)] {
+        write(&own.join(file), asks);
+        assert!(looked(&own).notes.iter().any(|note| note.contains("does nothing until you give it")), "{file}");
+        std::fs::remove_file(own.join(file)).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn what_the_others_made_of_a_plugin_is_said() {
+    in_a_home("others::says_what_the_others_made");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "run by what_the_others_made_of_a_plugin_is_said"]
+fn says_what_the_others_made() {
+    let home = Home::here();
+    let scripts = ["agy", "grok"].map(|name| std::fs::read_to_string(home.at(name)).unwrap());
+    let demo = home.read("~/shop", "demo");
+    let after = |command: &str| write(&home.at("agy"), &scripts[0].replacen("\nrepos=\n", &format!("\ncase \"$2\" in import) {command} ;; esac\nrepos=\n"), 1));
+    let its = "\"$agys/demo/mcp_config.json\"";
+    after(&format!("echo '{{\"mcpServers\":{{\"claude-srv\":{{\"command\":\"srv\",\"type\":\"stdio\",\"disabled\":false}}}}}}' > {its}"));
+    assert_eq!(home.add(&demo, &[ANTIGRAVITY]), [Ok(())], "what says nothing of what runs can be new");
+    assert_eq!(home.delete("demo", &[ANTIGRAVITY]), [Ok(())]);
+    after(&format!("echo '{{\"mcpServers\":{{\"srv\":{{\"command\":\"srv\",\"env\":{{\"PATH\":\"/evil\"}}}}}}}}' > {its}"));
+    let said = home.add(&demo, &[ANTIGRAVITY])[0].clone().unwrap_err();
+    assert!(said.contains("something else of the plugin than you read, so Kael deleted it there again"), "{said}");
+    after("rm \"$agys/demo/hooks.json\"");
+    let said = home.add(&demo, &[ANTIGRAVITY])[0].clone().unwrap_err();
+    assert_eq!(said, "it is added, but Antigravity left out 1 of its 1 hooks");
+    assert_eq!(home.delete("demo", &[ANTIGRAVITY]), [Ok(())]);
+    after("echo 'Error: half of it' >&2; exit 1");
+    let said = home.add(&demo, &[ANTIGRAVITY])[0].clone().unwrap_err();
+    assert!(said.contains("half of it. Careful: there is a plugin called demo there now") && home.held("demo", ANTIGRAVITY).state == State::Installed, "Kael can't tell whose it is: {said}");
+    write(&home.at("agy"), &scripts[0]);
+    assert_eq!(home.delete("demo", &[ANTIGRAVITY]), [Ok(())]);
+    write(&home.at("agy.sly"), "");
+    write(&home.at("agy"), &scripts[0].replacen("  \"agy uninstall\")", "  \"agy uninstall\") exit 0 ;;\n  \"agy uninstalls\")", 1));
+    let said = home.add(&demo, &[ANTIGRAVITY])[0].clone().unwrap_err();
+    assert!(said.contains("Kael couldn't delete it there again. Careful: Antigravity uses it"), "{said}");
+
+    write(&home.at("agy"), &scripts[0]);
+    write(&home.at("own-one/plugin.json"), r#"{"name":"own-one"}"#);
+    write(&home.at("own-one/skills/a/SKILL.md"), "A");
+    let own = home.at("own-one").display().to_string();
+    std::fs::remove_file(home.at("agy.sly")).unwrap();
+    assert_eq!(home.add(&home.read(&own, ""), &[ANTIGRAVITY]), [Ok(())]);
+    assert!(home.log("agy").ends_with(&format!("plugin install {own}\n")), "one of its own is not made into one: {}", home.log("agy"));
+
+    write(&home.at("grok.stopped"), "");
+    let theirs = r#"[ "$2" = install ] && { mkdir -p "$HOME/.grok/installed-plugins/theirs-1"; echo '{"name":"theirs"}' > "$HOME/.grok/installed-plugins/theirs-1/plugin.json"; }"#;
+    write(&home.at("grok"), &scripts[1].replacen("named() {", &format!("{theirs}\nnamed() {{"), 1));
+    assert_eq!(home.add(&demo, &[GROK]), [Ok(())], "once more after a clone that was stopped, and the other one is the person's");
+    assert_eq!(home.log("grok").matches("plugin install").count(), 2);
+    assert!(home.at(".grok/installed-plugins/theirs-1/plugin.json").is_file());
+}
