@@ -58,8 +58,10 @@ fn what_is_kept_out_of_the_settings_is_kept_out_of_the_shell_too() {
 fn a_claude_turn_keeps_the_persons_shell_and_settings_as_they_are() {
     let cmd = backend().command(&req(None));
     assert!(!args(&cmd).iter().any(|a| a == "--settings"));
-    let named: Vec<String> = env_of(&cmd).into_keys().filter(|name| name != crate::infrastructure::claude::claude_cli::command::NO_BACKGROUND_ENV).collect();
-    assert!(named.is_empty(), "{named:?}");
+    let mut named: Vec<String> = env_of(&cmd).into_keys().filter(|name| name != crate::infrastructure::claude::claude_cli::command::NO_BACKGROUND_ENV).collect();
+    named.sort();
+    assert_eq!(named, ["CLAUDE_CODE_ENTRYPOINT"], "what ran Kael does not run this");
+    assert_eq!(env_of(&cmd)["CLAUDE_CODE_ENTRYPOINT"], None);
 }
 
 #[test]

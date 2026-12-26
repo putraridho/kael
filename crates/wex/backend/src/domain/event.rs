@@ -107,6 +107,9 @@ pub enum Event {
     Hint(String),
     Finished(Finish),
     Failed { message: String },
+    /// The CLI made the copy it was told to go on in (see [`crate::Backend::copy_session`]), and
+    /// this is its id. What fails from here on is the turn and not the copy.
+    Copied(String),
     /// The provider said it served a different model than requested; see [`ModelSwap`].
     ModelSwap(ModelSwap),
     /// A step of a CLI's own native multi-agent feature; see [`SubAgentStep`].

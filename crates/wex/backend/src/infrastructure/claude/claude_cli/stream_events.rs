@@ -216,10 +216,19 @@ pub(super) fn compaction_note(ev: &Value) -> Event {
     Event::Hint(format!("Claude {how} this conversation{before}; later turns send its summary instead"))
 }
 
+/// How Claude Code says that it has a conversation no longer.
+const LOST: &str = "No conversation found with session ID";
+
 pub(super) fn result_event(ev: &Value) -> Event {
     let text = ev["result"].as_str().unwrap_or("").to_string();
     if ev["is_error"].as_bool() == Some(true) {
-        let message = if text.trim().is_empty() { "claude reported an error".to_string() } else { text };
+        let errors: Vec<&str> = ev["errors"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        let message = match (text.trim().is_empty(), errors.is_empty()) {
+            _ if errors.iter().any(|e| e.contains(LOST)) => crate::LOST_THREAD.to_string(),
+            (true, true) => "claude reported an error".to_string(),
+            (true, false) => errors.join("; "),
+            (false, _) => text,
+        };
         return Event::Failed { message };
     }
     Event::Finished(Finish { text, session_id: ev["session_id"].as_str().map(String::from), usage: usage_of(ev) })

@@ -89,7 +89,7 @@ pub fn plan_from_line(line: &str) -> Option<PlanUsage> {
 /// [`plan_from_line`] with the line's own time (epoch seconds) when it gives one.
 fn plan_and_time_from_line(line: &str) -> Option<(PlanUsage, Option<u64>)> {
     let line = serde_json::from_str::<RolloutLine>(line).ok()?;
-    let at = line.timestamp.as_deref().and_then(crate::infrastructure::utc_time::parse_utc);
+    let at = line.timestamp.as_deref().and_then(kael_shared::domain::utc::parse_utc);
     Some((plan_from_limits(line.payload?.rate_limits?)?, at))
 }
 

@@ -268,7 +268,7 @@ fn a_saved_session_picked_during_a_turn_stops_it_and_opens(w: &World) -> R {
     working(&mut p)?;
     p.settle(0.5)?;
     p.send("/resume no such words\r")?;
-    p.expect("No saved session matches", 5, "a search that finds nothing")?;
+    p.expect("No chat of this folder matches", 5, "a search that finds nothing")?;
     if p.printed().contains("Stopped after") {
         fail!("nothing was found, so the turn goes on:\n{}", p.screen_tail());
     }

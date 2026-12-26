@@ -1,9 +1,11 @@
-//! Tests for importing Claude Code and Codex histories.
+//! Tests for reading the chats that were started in a provider's own app.
 
-use std::path::PathBuf;
+mod apps;
+mod kept_apart;
+mod lists;
 
-use super::claude::claude_turns;
-use super::codex::codex_turns;
+use std::path::{Path, PathBuf};
+
 use super::*;
 use kael_backend::ProviderId;
 use crate::domain::tool_trail;
@@ -32,6 +34,7 @@ const CODEX: &str = r#"{"type":"session_meta","payload":{"id":"x","cwd":"/p"}}
 {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"list the files"}]}}
 {"type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{\"command\":[\"bash\",\"-lc\",\"ls -la\"]}"}}
 {"type":"response_item","payload":{"type":"custom_tool_call","name":"apply_patch","arguments":"{\"input\":\"*** Begin Patch\\n*** Update File: src/a.rs\\n@@\"}"}}
+{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","input":"print(1)\nprint(2)"}}
 {"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Here they are."}]}}
 {"type":"event_msg","payload":{"type":"token_count"}}
 "#;
@@ -40,11 +43,36 @@ fn prompts(turns: &[TurnRecord]) -> Vec<&str> {
     turns.iter().map(|t| t.prompt.as_str()).collect()
 }
 
+/// The turns of a file with this text.
+fn turns_of(source: Source, name: &str, text: &str) -> Vec<TurnRecord> {
+    let file = temp(name).join("chat.jsonl");
+    std::fs::write(&file, text).unwrap();
+    load(source, &file).unwrap()
+}
+
+fn write(path: &Path, text: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+/// A home with the usual folder of each app, and a project in it.
+fn home(name: &str) -> (Homes, PathBuf) {
+    let home = temp(name);
+    let project = home.join("work").join("my.app");
+    std::fs::create_dir_all(&project).unwrap();
+    (Homes::of(&home, &|_| None), project)
+}
+
+/// `folder` as JSON text has it, in the form the apps write.
+fn json(folder: &Path) -> String {
+    serde_json::to_string(&session_file::project_key(folder)).unwrap()
+}
+
 #[test]
-fn claude_code_history_becomes_turns_with_tools_and_the_final_answer() {
-    let turns = claude_turns(CLAUDE);
+fn claude_code_history_becomes_turns_with_tools_and_the_whole_answer() {
+    let turns = turns_of(Source::ClaudeCode, "claude", CLAUDE);
     assert_eq!(prompts(&turns), ["fix the parser", "now add tests"]);
-    assert_eq!(turns[0].reply, "Fixed it.");
+    assert_eq!(turns[0].reply, "Looking.\n\nFixed it.");
     assert_eq!(turns[0].model, "claude-sonnet-5-5");
     assert_eq!(turns[0].tools, ["Edit /p/src/parser.rs"]);
     assert_eq!(turns[1].tools, ["Bash cargo test"]);
@@ -56,46 +84,18 @@ fn claude_code_history_becomes_turns_with_tools_and_the_final_answer() {
 
 #[test]
 fn codex_history_skips_injected_context_and_names_shell_and_patch_calls() {
-    let turns = codex_turns(CODEX);
+    let turns = turns_of(Source::Codex, "codex", CODEX);
     assert_eq!(prompts(&turns), ["list the files"]);
-    assert_eq!(turns[0].tools, ["bash ls -la", "apply_patch src/a.rs"]);
+    assert_eq!(turns[0].tools, ["bash ls -la", "apply_patch src/a.rs", "exec print(1)"]);
     assert_eq!(turns[0].reply, "Here they are.");
     assert_eq!(turns[0].provider, ProviderId::Codex);
     assert_eq!(tool_trail::files_touched(&turns[0].tools), ["src/a.rs"]);
 }
 
 #[test]
-fn discovery_finds_this_projects_histories_in_both_tools() {
-    let home = temp("discover");
-    let project = home.join("work").join("my.app");
-    std::fs::create_dir_all(&project).unwrap();
-    let claude = claude_project_dir(&home, &project);
-    assert!(claude.to_string_lossy().ends_with("-work-my-app"), "{claude:?}");
-    std::fs::create_dir_all(&claude).unwrap();
-    std::fs::write(claude.join("a.jsonl"), CLAUDE).unwrap();
-    std::fs::write(claude.join("notes.txt"), "no").unwrap();
-    let day = home.join(".codex/sessions/2026/11/17");
-    std::fs::create_dir_all(&day).unwrap();
-    let mine = CODEX.replace("\"/p\"", &serde_json::to_string(&session_file::project_key(&project)).unwrap());
-    std::fs::write(day.join("rollout-1.jsonl"), mine).unwrap();
-    std::fs::write(day.join("rollout-2.jsonl"), CODEX).unwrap(); // another project's
-    let found = discover(&home, &project);
-    let mut sources: Vec<Source> = found.iter().map(|f| f.source).collect();
-    sources.sort_by_key(|s| s.label());
-    assert_eq!(sources, [Source::ClaudeCode, Source::Codex]);
-    let codex = found.iter().find(|f| f.source == Source::Codex).unwrap();
-    assert!(codex.path.ends_with("rollout-1.jsonl"));
-    assert_eq!(load(codex).unwrap().len(), 1);
-}
-
-#[test]
-fn an_empty_history_is_an_error_and_a_loaded_one_resumes() {
-    let dir = temp("load");
-    let empty = dir.join("e.jsonl");
+fn a_history_without_a_message_is_an_error() {
+    let empty = temp("load").join("e.jsonl");
     std::fs::write(&empty, "{\"type\":\"summary\"}\n").unwrap();
-    let found = Found { source: Source::ClaudeCode, path: empty, modified_ms: 5 };
-    assert!(load(&found).is_err());
-    let saved = to_saved(claude_turns(CLAUDE), &dir, 5);
-    assert_eq!(saved.sessions.turns(), 2);
-    assert_eq!(saved.sessions.missed_turns(ProviderId::Gemini), 2);
+    assert!(load(Source::ClaudeCode, &empty).is_err());
+    assert!(load(Source::Codex, &empty.with_file_name("gone.jsonl")).is_err());
 }

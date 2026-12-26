@@ -98,18 +98,44 @@ impl Engine {
         Some(format!("{folder}/{HANDOFF_DIR}/{name}"))
     }
 
+    /// The chat of its own app that `provider` copies to go on with this session, which was opened
+    /// from it. That copy has all the chat has, so when it went on in the app since it was opened,
+    /// or when this CLI can't copy one, the provider gets what the person sees, as text. With its
+    /// id comes its size.
+    fn own_chat_to_copy(&mut self, provider: ProviderId, backend: &mut dyn kael_backend::Backend, ui: &mut dyn Ui) -> Option<(String, usize)> {
+        if let Some(app) = self.sessions.reads_from().filter(|_| self.sessions.own_chat_of(provider).is_none()) {
+            ui.note(&format!("[chat] {provider} gets the chat as text; the one in {app} stays as it is"));
+        }
+        let chat = self.sessions.own_chat_of(provider)?.clone();
+        let app = chat.app();
+        let why = match self.session_store.own_chat_now(&chat) {
+            Some(now) if !chat.is_as_opened(self.sessions.log(), &now.turns) => format!("the chat went on in {app} since you opened it, and this one goes on from what you see here"),
+            None => format!("the chat can't be read in {app} any more"),
+            Some(now) if backend.copy_session(now.started_in.as_deref()) => return Some((chat.thread, now.bytes())),
+            Some(_) => kael_backend::CANT_COPY.to_string(),
+        };
+        self.sessions.start_anew(provider);
+        ui.note(&format!("[chat] {provider} gets it as text: {why}"));
+        None
+    }
+
     pub(super) async fn run_attempt(&mut self, chosen: Chosen, prompt: &str, asked: Asked<'_>, ui: &mut dyn Ui, cancel: &Cancel, may_escalate: bool) -> Attempt {
         self.turn_route = Some(chosen.route.clone());
         let provider = chosen.spec.provider;
         let named_mcp = self.named_mcp.clone();
+        let mut backend = (self.backend_factory)(provider);
+        let to_copy = self.own_chat_to_copy(provider, &mut *backend, ui);
+        let copies = to_copy.is_some();
         let sent = self.prompt_for(provider, chosen.spec.id, prompt);
         let mut sent = match self.open_work.as_ref().filter(|_| self.calling_back.is_none()).and_then(|read| read()) {
             Some(work) => format!("{}{}{sent}", work.note(chosen.mcp.is_some()), kael_session::domain::turn_record::NOTES_END),
             None => sent,
         };
-        let mut backend = (self.backend_factory)(provider);
         let watch = self.mount_plan(provider, &mut *backend, &mut sent);
         let mut sent = self.guards.outgoing(&sent, provider, chosen.spec.id, (self.now)()).prompt;
+        if let Some((_, bytes)) = to_copy {
+            self.guards.audit_copied(bytes, provider, chosen.spec.id, (self.now)());
+        }
         if let (Some(warm), Some(est)) = (self.routing.warm.as_ref(), cache::switch_estimate(self.routing.warm.as_ref(), provider,
                     chosen.spec.id, (self.now)())) {
             ui.switch_cost(&cache::switch_note(&est, warm, &format!("{provider} {}", chosen.spec.id)));
@@ -152,7 +178,7 @@ impl Engine {
             model: chosen.spec.id.to_string(),
             prompt: sent,
             images: self.images.clone(),
-            session_id: self.sessions.session_id(provider).map(String::from),
+            session_id: to_copy.map(|(thread, _)| thread).or_else(|| self.sessions.session_id(provider).map(String::from)),
             mode: self.mode,
             trust_project_settings: hooks::trust::project_settings_trusted(&self.dir),
             extra_dirs,
@@ -168,6 +194,9 @@ impl Engine {
         let mut failed_tools: Vec<String> = Vec::new();
         let mut steered: Vec<String> = Vec::new();
         let mut swap: Option<backend::ModelSwap> = None;
+        let mut copied: Option<String> = None;
+        let copy_note = self.sessions.own_chat_of(provider).map(|chat| format!("[chat] goes on in a copy; the one in {} stays as it is", chat.app()));
+        let (store, state_dir) = (self.session_store.clone(), self.state_dir().map(std::path::Path::to_path_buf));
         let (mut background_results, mut background_noticed, mut background_groups) = (0usize, false, 0usize);
         let steer_rx = if backend.steerable() { ui.steering() } else { None };
         let steer_wanted = if steer_rx.is_some() { ui.steer_wanted() } else { None };
@@ -215,6 +244,15 @@ impl Engine {
                     }
                 }
                 Event::ModelSwap(swapped) => swap = Some(swapped.clone()),
+                Event::Copied(id) => {
+                    if let Some(state) = &state_dir {
+                        _ = store.note_thread(state, id);
+                    }
+                    if let Some(note) = &copy_note {
+                        lock_ui(&shared_ui).note(note);
+                    }
+                    copied = Some(id.clone());
+                }
                 other => {
                     lock_ui(&shared_ui).event(other);
                     match other {
@@ -298,6 +336,11 @@ impl Engine {
         if !matches!(result, Some(Ok(_))) {
             backend::stops_ended().await;
         }
+        let failed_to_copy = copies && copied.is_none();
+        if let Some(copy) = copied {
+            self.sessions.set_session_id(provider, copy);
+        }
+        let runtime = &mut self.runtime;
         let cancelled = result.is_none();
         runtime.after_turn(provider);
         let mut result = result.unwrap_or_else(|| Err(TurnError::new(ErrorKind::Other, "cancelled by the user")));
@@ -347,7 +390,7 @@ impl Engine {
             background_results = background_groups - spawned;
         }
         let shown_live = stream && (!held.is_empty() || streamed_any);
-        Attempt { chosen, tools, seen, steps, tool_errors, steered, wall_ms: started.elapsed().as_millis() as u64, result, discarded, cancelled, moved, thrashing: thrashing && !said_no, tool_denied: said_no, background_results, background_noticed, saved_rule, swap, blocked, unshown, shown_live, kept_answer: None, last_piece }
+        Attempt { chosen, tools, seen, steps, tool_errors, steered, failed_to_copy, wall_ms: started.elapsed().as_millis() as u64, result, discarded, cancelled, moved, thrashing: thrashing && !said_no, tool_denied: said_no, background_results, background_noticed, saved_rule, swap, blocked, unshown, shown_live, kept_answer: None, last_piece }
     }
 }
 

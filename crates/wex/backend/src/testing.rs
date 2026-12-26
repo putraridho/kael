@@ -1,7 +1,7 @@
 //! The scripted fake backend: a "CLI" that is a shell script printing canned lines, so the
 //! runner, the turn engine, the delegator and the REPL are tested without any real CLI.
 //!
-//! Line grammar: `FIN:text` (finish), `FAIL:message`, `TOOL:summary`, `RESULT:ok` or
+//! Line grammar: `FIN:text` (finish), `COPIED:id` (the copy it was told to make), `FAIL:message`, `TOOL:summary`, `RESULT:ok` or
 //! `RESULT:failed` (what the last tool call returned), `TEXT:text`,
 //! `SWAP:served|requested` (the backend served another model than asked); any other line is
 //! ignored. What differs between tests is set on the [`ScriptedCli`] itself.
@@ -43,6 +43,7 @@ pub struct ScriptedCli {
     steering: bool,
     asks: bool,
     effort: Option<Arc<Mutex<Vec<Effort>>>>,
+    copies: Option<Arc<Mutex<Vec<ProviderId>>>>,
 }
 
 impl ScriptedCli {
@@ -61,6 +62,7 @@ impl ScriptedCli {
             steering: false,
             asks: false,
             effort: None,
+            copies: None,
         }
     }
 
@@ -114,6 +116,12 @@ impl ScriptedCli {
         self
     }
 
+    /// Behave like a CLI that can copy a conversation, and record each time it is told to.
+    pub fn copying(mut self, told: Arc<Mutex<Vec<ProviderId>>>) -> Self {
+        self.copies = Some(told);
+        self
+    }
+
     /// Behave like a CLI that can take an MCP server (claude, deepseek, codex), and record
     /// each attachment in `attached`.
     pub fn recording_mcp(mut self, attached: Attached) -> Self {
@@ -141,6 +149,7 @@ impl Backend for ScriptedCli {
 
     fn parse_line(&self, line: &str) -> Vec<Event> {
         let ev = match line.trim_end().split_once(':') {
+            Some(("COPIED", id)) => Event::Copied(id.into()),
             Some(("FIN", t)) => Event::Finished(Finish {
                 text: t.into(),
                 session_id: match &self.session_id {
@@ -195,6 +204,13 @@ impl Backend for ScriptedCli {
         if let Some(given) = &self.effort {
             given.lock().unwrap().push(effort);
         }
+    }
+
+    fn copy_session(&mut self, _started_in: Option<&std::path::Path>) -> bool {
+        if let Some(told) = &self.copies {
+            told.lock().unwrap().push(self.provider);
+        }
+        self.copies.is_some()
     }
 
     fn supports_mcp(&self) -> bool {
