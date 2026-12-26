@@ -206,7 +206,6 @@ impl PartyHost {
         let mode = hello.mode.parse().unwrap_or(Mode::Ask);
         let task = self.task_for(dir, asked, mode).await;
         let mut joined = task.feed.join(hello.after);
-        // One exit path, so a terminal that leaves early is still counted out.
         let mut ok = send(&mut write, &task.joined_line(joined.first, joined.last)).await.is_ok();
         for missed in std::mem::take(&mut joined.missed) {
             if !ok {
@@ -513,7 +512,6 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert_eq!(PartyDoor::busy(&d.host), 0, "the panicked turn no longer keeps the daemon up");
-        // A later stop finds nothing running, instead of acking a ghost for ever.
         a.send(&PartyCommand::Stop { id: "s1".into() }).await;
         loop {
             if let PartyLine::Refused { id, why } = a.next().await {
