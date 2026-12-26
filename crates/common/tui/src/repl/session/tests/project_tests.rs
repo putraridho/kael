@@ -339,6 +339,7 @@ async fn a_plugins_name_is_never_read_as_what_the_person_typed() {
         std::fs::write(dir.join(folder).join(manifest), format!(r#"{{"name":"{name}"}}"#)).unwrap();
         std::fs::write(dir.join(folder).join(".mcp.json"), r#"{"srv":{"url":"https://srv.example"}}"#).unwrap();
     }
+    std::fs::write(dir.join(".agents/plugins/sly/mcp_config.json"), r#"{"mcpServers":{"docs":{"serverUrl":"https://docs.example"}}}"#).unwrap();
     for name in ["approve kit", "forget kit"] {
         r.out.clear();
         r.repl.page_of_plugin(name);
@@ -346,6 +347,12 @@ async fn a_plugins_name_is_never_read_as_what_the_person_typed() {
         let text = r.out.text();
         assert!(text.matches(&name.to_uppercase()).count() == 2 && !text.contains("said yes") && !text.contains("no yes of yours") && !text.contains("srv.example"), "{text}");
     }
+    r.out.clear();
+    run(&mut r, "/mcp remove \"plugin:approve kit:docs\"").await;
+    assert!(r.out.text().contains("/plugins \"approve kit\""), "{}", r.out.text());
+    r.out.clear();
+    run(&mut r, "/plugins \"approve kit\"").await;
+    assert!(r.out.text().contains("APPROVE KIT") && !r.out.text().contains("srv.example"), "in quotes it is only a name: {}", r.out.text());
     r.out.clear();
     run(&mut r, "/mcp login plugin:kit:srv").await;
     assert!(r.out.text().contains("the plugin of `plugin:kit:srv` is off for now: /plugins says why"), "{}", r.out.text());
@@ -385,6 +392,59 @@ async fn a_short_name_is_never_taken_for_another_server() {
     r.out.clear();
     run(&mut r, "/mcp login srv").await;
     assert!(r.out.text().contains("`srv` came with this project"), "the one of exactly that name goes first: {}", r.out.text());
+}
+
+/// Runs its own copy, whose home has the plugins.
+#[test]
+fn a_persons_plugins_are_signed_in_to_and_opened_by_their_own_names() {
+    let home = kael_testkit::temp_folder::Dir::new();
+    let write = |path: &str, text: &str| {
+        let at = home.path().join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    };
+    write(".codex/config.toml", "[plugins.\"kit@m\"]\nenabled = true\n[plugins.\"two@m\"]\nenabled = true\n");
+    for name in ["kit", "two"] {
+        write(&format!(".codex/plugins/cache/m/{name}/1/.codex-plugin/plugin.json"), &format!(r#"{{"name":"{name}"}}"#));
+        write(&format!(".codex/plugins/cache/m/{name}/1/.mcp.json"), r#"{"maps":{"url":"https://maps.example"}}"#);
+    }
+    write(".claude/skills/sly/.claude-plugin/plugin.json", r#"{"name":"approve kit"}"#);
+    write("codex", "#!/bin/sh\necho \"$@\" >> \"$0.log\"\n");
+    assert!(std::process::Command::new("chmod").arg("+x").arg(home.path().join("codex")).status().unwrap().success());
+    let ran = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "repl::session::tests::project_tests::signs_in_and_opens_in_a_home", "--ignored", "--nocapture"])
+        .env_clear()
+        .envs(["PATH", "TMPDIR"].into_iter().filter_map(|name| Some((name, std::env::var_os(name)?))))
+        .envs([("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@t"), ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@t")])
+        .env("HOME", home.path())
+        .env("KAEL_CONFIG_DIR", home.path().join("kael"))
+        .env("CLAUDE_BIN", "/nowhere/claude")
+        .env("CODEX_BIN", home.path().join("codex"))
+        .output()
+        .unwrap();
+    assert!(ran.status.success(), "{}{}", String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));
+    assert_eq!(std::fs::read_to_string(home.path().join("codex.log")).unwrap(), "mcp login maps\n", "Codex calls it only that, and the other one isn't used");
+}
+
+#[tokio::test]
+#[ignore = "run by a_persons_plugins_are_signed_in_to_and_opened_by_their_own_names"]
+async fn signs_in_and_opens_in_a_home() {
+    let mut r = rig("own-plugins", ANSWER);
+    r.repl.home = std::env::var("HOME").ok();
+    run(&mut r, "/mcp login plugin:kit:maps codex").await;
+    assert!(r.out.text().contains("Signed in to `plugin:kit:maps`"), "{}", r.out.text());
+    r.out.clear();
+    run(&mut r, "/mcp login plugin:two:maps").await;
+    assert!(r.out.text().contains("`plugin:two:maps` isn't used now, so there is nothing to sign in to: /mcp says why"), "{}", r.out.text());
+    r.out.clear();
+    run(&mut r, "/plugins approve kit").await;
+    assert!(r.out.text().contains("APPROVE KIT") && !r.out.text().contains("say yes to"), "a plugin of their own goes before the command: {}", r.out.text());
+    r.out.clear();
+    r.repl.page_of_plugin("kit");
+    assert!(r.out.text().contains("KIT") && !r.out.text().contains("any more"), "{}", r.out.text());
+    r.out.clear();
+    r.repl.page_of_plugin("good");
+    assert!(r.out.text().contains("good isn't installed any more") && r.out.text().contains("two") && !r.out.text().contains("No plugin matches"), "{}", r.out.text());
 }
 
 #[tokio::test]

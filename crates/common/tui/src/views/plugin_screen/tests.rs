@@ -80,6 +80,12 @@ fn the_list_has_a_mark_for_each_ai_and_says_what_needs_the_person() {
 }
 
 #[test]
+fn the_list_says_that_a_plugin_is_gone() {
+    let text = shown(&PluginScreen::open(five(), "").saying("good isn't installed any more".into()), 80, 28);
+    assert!(text.contains("✗ good isn't installed any more") && text.contains("demo"), "{text}");
+}
+
+#[test]
 fn typing_narrows_the_list_and_esc_clears_it_before_it_closes() {
     let mut screen = PluginScreen::open(five(), "");
     press(&mut screen, &[KeyCode::Char('m'), KeyCode::Char('a'), KeyCode::Char('p')]);
