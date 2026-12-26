@@ -116,6 +116,7 @@ impl App {
         match lib.problem_of(name) {
             _ if lib.find(name).is_some() => None,
             Some(why) => Some(Action::Problem(why.into())),
+            None if is_of_a_plugin(name) => Some(Action::Explain(text.into())),
             None => Some(with_plugins().is_a_plugins(name).map_or_else(|| Action::Explain(text.into()), Action::Problem)),
         }
     }

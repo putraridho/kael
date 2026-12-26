@@ -764,6 +764,19 @@ mod tests {
     }
 
     #[test]
+    fn a_plugins_text_never_reads_as_a_command_and_its_folder_comes_last() {
+        let sent = |body: &str, has_files: bool| {
+            let folders = plugin_text::Folders { skill: "/kit/go".into(), ..Default::default() };
+            let steps = vec![Step { title: "go".into(), body: body.into() }];
+            let entry = Entry { name: "kit:go".into(), kind: Kind::Skill, origin: Origin::Plugin("kit".into()), meta: Meta::default(), steps, path: PathBuf::new(), fills: Some(Fills { folders, has_files, ..Fills::default() }) };
+            entry.invoke("/x").prompts[0].1.clone()
+        };
+        assert_eq!((sent("/thing $0", false), sent("$0", false)), ("\n/thing /x".into(), "\n/x".into()));
+        assert_eq!(sent("/thing $0", true), "\n/thing /x\n\nThe files that this skill names are in /kit/go.");
+        assert_eq!(sent("Do $0", true), "Do /x\n\nThe files that this skill names are in /kit/go.");
+    }
+
+    #[test]
     fn invoking_expands_every_step_and_labels_the_turns() {
         let root = temp("invoke");
         write(&root.join("proj/.jev/recipes/r.md"), "## One\ndo $1\n## Two\nthen $ARGUMENTS");
