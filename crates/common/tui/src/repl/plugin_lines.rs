@@ -297,9 +297,7 @@ impl Plugins {
         }
         let found = matching(&offers, &line.words);
         if found.is_empty() {
-            let missing = if problems.is_empty() { String::new() } else { format!(". Not every marketplace could be read: {}", problems.join("; ")) };
-            let openais = without_openais.map(|why| format!(". {}", why.trim_end_matches('.'))).unwrap_or_default();
-            return Err(format!("no plugin matches “{}”{missing}{openais}{}", visible(&line.words), or_from_elsewhere(line)));
+            return Err(none_matches(line, &problems, without_openais));
         }
         let mut rows: Vec<String> = found.iter().take(MOST_NAMED).map(|offer| truncate_to_width(&format!("{}  {}", offer.name, visible(&offer.description)), width)).collect();
         if found.len() > MOST_NAMED {
@@ -368,6 +366,13 @@ impl Plugins {
         let end = lk.faint(&format!("Enter the same line again to delete it: /plugins delete {}", line.shown()));
         Ok(Typed::ToRead { page: delete_text(shelf, plugin, &from, width, lk), end, mark: Some(mark), to: from })
     }
+}
+
+/// That no plugin matches `line`, with what could not be searched, each a sentence.
+fn none_matches(line: &Line, problems: &[String], without_openais: Option<&str>) -> String {
+    let missing = if problems.is_empty() { String::new() } else { format!(". Not every marketplace could be read: {}", problems.join("; ").trim_end_matches('.')) };
+    let openais = without_openais.map(|why| format!(". {}", why.trim_end_matches('.'))).unwrap_or_default();
+    format!("no plugin matches “{}”{missing}{openais}{}", visible(&line.words), or_from_elsewhere(line))
 }
 
 /// How to add one that is in no marketplace that was searched, as a plugin's page can name one.
@@ -569,6 +574,16 @@ mod tests {
         assert_eq!(left_behind(&[], "docs"), "");
         let said = left_behind(&[(Provider::Codex, Some("it is off there.")), (Provider::Antigravity, None)], "docs");
         assert_eq!(said, " codex keeps the version that it has: it is off there. antigravity keeps the one that it has, which can be another plugin of the same name. To update it too: /plugins update docs antigravity");
+    }
+
+    #[test]
+    fn what_is_said_where_no_plugin_matches_has_one_full_stop_between_two_sentences() {
+        let said = |problems: &[&str], openais| none_matches(&line("", "maps", &[]), &problems.iter().map(|why| why.to_string()).collect::<Vec<_>>(), openais);
+        let elsewhere = "One from elsewhere is added by its repository or folder too, like /plugins add owner/repo maps";
+        assert_eq!(said(&[], Some("Start codex once.")), format!("no plugin matches “maps”. Start codex once. {elsewhere}"));
+        assert_eq!(said(&["far: it is gone."], None), format!("no plugin matches “maps”. Not every marketplace could be read: far: it is gone. {elsewhere}"));
+        assert_eq!(said(&["far: it is gone"], Some("Start codex once.")), format!("no plugin matches “maps”. Not every marketplace could be read: far: it is gone. Start codex once. {elsewhere}"));
+        assert_eq!(none_matches(&line("o/r", "maps", &[]), &[], None), "no plugin matches “maps”");
     }
 
     fn shop() -> Dir {
