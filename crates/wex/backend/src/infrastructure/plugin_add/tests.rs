@@ -178,6 +178,19 @@ impl Home {
         Sources::of_the_person(&self.at("project"), Some(&self.0))
     }
 
+    /// `~/shop` is `o/shop` on GitHub, and Claude Code has its own copy of that.
+    fn shop_is_a_repository(&self) {
+        let shop = self.at("shop");
+        for words in [&["init", "-q"][..], &["add", "-f", "."], &["commit", "-q", "-m", "one"]] {
+            git(&shop, words);
+        }
+        let from = |url: &str| format!("\tinsteadOf = https://github.com/{url}\n");
+        write(&self.at(".gitconfig"), &format!("[url \"file://{}\"]\n{}{}", shop.display(), from("o/shop"), from("o/shop.git")));
+        let copy = self.at(".claude/plugins/marketplaces/shop");
+        git(&self.0, &["clone", "-q", &shop.display().to_string(), &copy.display().to_string()]);
+        write(&self.at("claude"), &PLUGIN_INSTALLER.replacen("echo", &format!("FAKE_MARKET={}\necho", copy.display()), 1));
+    }
+
     fn have(&self) -> Vec<Listed> {
         read(&self.sources()).plugins
     }

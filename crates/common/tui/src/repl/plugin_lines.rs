@@ -51,7 +51,7 @@ pub(super) enum Does {
 
 impl Does {
     pub fn named(word: &str) -> Option<Self> {
-        Some(match word {
+        Some(match word.to_ascii_lowercase().as_str() {
             "add" | "install" => Self::Add,
             "delete" | "remove" | "uninstall" => Self::Delete,
             "update" => Self::Update,
@@ -92,6 +92,10 @@ impl Does {
 /// Take what these lines showed out of `shown`: a yes is for one time.
 pub(super) fn forget(shown: &mut BTreeSet<String>) {
     shown.retain(|mark| !mark.starts_with(SHOWN));
+}
+
+fn mark_of_update(version: &str, of: &[Provider]) -> String {
+    format!("{SHOWN}{version} in {} update", names(of))
 }
 
 pub(super) fn names(providers: &[Provider]) -> String {
@@ -168,12 +172,12 @@ impl Plugins {
         if newest.of.is_empty() {
             return Ok(Typed::Done(page));
         }
-        let mark = format!("{SHOWN}{} in {} update", newest.plugin.version(), names(&of));
+        let mark = mark_of_update(&newest.plugin.version(), &of);
         if !of.is_empty() && shown.contains(&mark) {
             return self.bring(&newest, &of, stop).line.map(Typed::Done);
         }
         let others: Vec<&str> = newest.of.iter().filter(|one| one.why_not.is_none()).map(|one| one.was.provider.name()).collect();
-        let end = if of.is_empty() && !others.is_empty() { lk.decide(&format!("To update it there, name the AI: /plugins update {} {}", line.words, others[0])) } else if of.is_empty() { String::new() } else { lk.faint(&format!("That is what you would say yes to. If you trust it, enter the same line again to update it in {}: /plugins update {}", names(&of), line.shown())) };
+        let end = if of.is_empty() && !others.is_empty() { lk.decide(&format!("To update it in {}, name the AI: /plugins update {} {}", in_a_row(&others.iter().map(ToString::to_string).collect::<Vec<_>>()), line.words, others[0])) } else if of.is_empty() { String::new() } else { lk.faint(&format!("That is what you would say yes to. If you trust it, enter the same line again to update it in {}: /plugins update {}", names(&of), line.shown())) };
         Ok(Typed::ToRead { page, end, mark: (!of.is_empty()).then_some(mark), to: of })
     }
 
@@ -186,14 +190,14 @@ impl Plugins {
         }
         let is_an_id = plugin.name != line.words && plugin.held.iter().any(|held| held.id == line.words);
         let its: Vec<&Held> = plugin.held.iter().filter(|held| (line.only.is_empty() || line.only.contains(&held.provider)) && (!is_an_id || held.id == line.words)).collect();
-        let (can, cannot): (Vec<&Held>, Vec<&Held>) = its.iter().copied().partition(|held| plugin_add::stays_as_it_is(plugin, held).is_none());
+        let (can, cannot): (Vec<&Held>, Vec<&Held>) = its.iter().copied().partition(|held| plugin_add::stays_as_it_is(plugin, held, &shelf.plugins).is_none());
         let mut ids: Vec<&str> = can.iter().map(|held| held.id.as_str()).filter(|id| id.contains('@')).collect();
         ids.dedup();
         if ids.len() > 1 {
             return Err(format!("you have more than one plugin called {name}. Name one: {}", visible(&ids.join(", "))));
         }
         let missing = line.only.iter().filter(|provider| !its.iter().any(|held| held.provider == **provider)).map(|provider| format!("{} doesn't have {name}.", provider.name()));
-        let left = cannot.iter().filter(|_| !line.only.is_empty() || can.is_empty()).filter_map(|held| Some(format!("{}: {}.", held.provider.name(), plugin_add::stays_as_it_is(plugin, held)?)));
+        let left = cannot.iter().filter(|held| !line.only.is_empty() || can.is_empty() || on && plugin_add::stays_as_it_is(plugin, held, &[]).is_none()).filter_map(|held| Some(format!("{}: {}.", held.provider.name(), plugin_add::stays_as_it_is(plugin, held, &shelf.plugins)?)));
         let left = missing.chain(left).collect::<Vec<_>>().join(" ");
         let wanted: Vec<(Provider, bool)> = can.iter().filter(|held| plugin_add::is_on(held) != on).map(|held| (held.provider, on)).collect();
         let to: Vec<Provider> = wanted.iter().map(|(provider, _)| *provider).collect();
@@ -486,5 +490,18 @@ mod tests {
         assert!(why.starts_with("grok doesn't have demo. antigravity: ") && why.ends_with("demo is on already in codex."), "{why}");
         assert_eq!(turn(true, "mix", &[]), Err("you have more than one plugin called mix. Name one: mix@one, mix@two".into()));
         assert!(matches!(turn(true, "mix@two", &[]), Ok(Typed::ToRead { to, .. }) if to == [Provider::Codex]));
+        let of = |plugin: Held| {
+            let shelf = Shelf { plugins: vec![listed("one", vec![plugin])], ..Shelf::default() };
+            host.typed(Does::Turn(true), &shelf, &line("", "one", &[]), &BTreeSet::new(), &Stop::default(), (80, &lk)).unwrap()
+        };
+        let mark = |version: &str| match of(Held { version: version.into(), ..held(Provider::Claude, "one@m", State::Off) }) {
+            Typed::ToRead { mark, .. } => mark.unwrap(),
+            done => panic!("{done:?}"),
+        };
+        assert_ne!(mark("1"), mark("2"), "another version is to be read again");
+        let waits = kael_backend::infrastructure::plugin_list::Waits { why: kael_backend::infrastructure::plugin_list::Why::Changed, yes: None, hooks: vec![] };
+        let changed = Held { waits: Some(waits), ..held(Provider::Claude, "one@m", State::NeedsYes("it changed".into())) };
+        assert!(matches!(of(changed), Typed::Done(said) if said.contains("on already in claude. Kael keeps it off until you say yes to it: /plugins one")));
+        assert_ne!(mark_of_update("1", &[Provider::Claude]), mark_of_update("1", &[Provider::Claude, Provider::Codex]), "the yes for one AI is none for another");
     }
 }

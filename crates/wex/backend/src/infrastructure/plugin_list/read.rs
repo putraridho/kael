@@ -65,7 +65,12 @@ impl From<State> for Stands {
     }
 }
 
-fn reason(why: Why, can_say_yes: bool) -> String {
+/// `new`: the files that are all that changed, where Kael couldn't take them out.
+fn reason(why: Why, can_say_yes: bool, new: &[PathBuf]) -> String {
+    if let [first, others @ ..] = new {
+        let more = if others.is_empty() { String::new() } else { format!(" and {} more", others.len()) };
+        return format!("there is a new file in it since your yes, so it is off again: {}{more}", first.display());
+    }
     match why {
         Why::Project => "this project turns it on, so it stays off until you say yes",
         Why::Changed => "something in it changed since your yes, so it is off again",
@@ -94,17 +99,24 @@ impl Sources {
         }
         let can_be_read = files.parts.unread.is_empty();
         let is_off = of_project == Some(Of::TurnedOff);
-        let answer = self.yeses.answer(given_for, provider, id, Some(files), is_off);
-        let is_off_unasked = answer != Answer::Changed && matches!(of_project, Some(Of::TurnedOff | Of::StartsOff));
+        let mut answer = self.yeses.answer(given_for, provider, id, Some(files), is_off);
+        if let Answer::Changed(new) = &answer {
+            if !new.is_empty() && self.is_an_ais_copy(&files.folder) {
+                files.without_pythons(new, end);
+                answer = self.yeses.answer(given_for, provider, id, Some(files), is_off);
+            }
+        }
+        let is_off_unasked = !matches!(answer, Answer::Changed(_)) && matches!(of_project, Some(Of::TurnedOff | Of::StartsOff));
+        let new = if let Answer::Changed(new) = &answer { new.clone() } else { Vec::new() };
         let why = match answer {
             Answer::Yes(yes) => return Stands { state: on, waits: None, given: Some(yes) },
             Answer::Never if of_project.is_none() => return on.into(),
             _ if !can_be_read => Why::Unclear,
-            Answer::Changed => Why::Changed,
+            Answer::Changed(_) => Why::Changed,
             Answer::Never => Why::Project,
         };
         let yes = self.yeses.to(given_for, provider, id, Some(files), is_off);
-        let state = if is_off_unasked { State::Off } else { State::NeedsYes(reason(why, yes.is_some())) };
+        let state = if is_off_unasked { State::Off } else { State::NeedsYes(reason(why, yes.is_some(), &new)) };
         Stands { state, waits: Some(Waits { why, yes, hooks: Vec::new() }), given: None }
     }
 
@@ -115,7 +127,7 @@ impl Sources {
         }
         let yes = self.yeses.to(For::Everywhere, provider, id, files.as_deref(), false);
         let why = if files.is_some_and(|files| files.parts.unread.is_empty()) { Why::Changed } else { Why::Unclear };
-        Stands { state: State::NeedsYes(reason(why, yes.is_some())), waits: Some(Waits { why, yes, hooks: Vec::new() }), given: None }
+        Stands { state: State::NeedsYes(reason(why, yes.is_some(), &[])), waits: Some(Waits { why, yes, hooks: Vec::new() }), given: None }
     }
 }
 
@@ -305,14 +317,14 @@ impl Reading<'_> {
         let refused = known.as_ref().filter(|_| folder.is_some()).and_then(|manifest| manifest.refused_by(found.provider));
         let is_read = known.is_some() && self.has_time();
         let manifest = known.unwrap_or_default();
-        let has_notes = |folder: &Path| found.provider == Provider::Claude && self.from.is_in_claudes_cache(folder);
+        let notes_of = |folder: &Path| Some(found.provider).filter(|provider| self.from.is_installed_by(*provider, folder));
         let mut files = folder.map(|folder| {
             let parts = if is_read {
                 Parts { prefix: manifest.name_of(&found.id, found.from.is_some(), &folder), ..parts::of(&folder, &manifest, found.provider) }
             } else {
                 Parts { unread: vec!["its files".into()], ..Parts::default() }
             };
-            Files { parts, whole: Whole::of(manifest.says(), has_notes(&folder)), folder }
+            Files { parts, whole: Whole::of(manifest.says(), notes_of(&folder)), folder }
         });
         let before = Instant::now();
         let stands = stands(files.as_mut());
@@ -398,7 +410,7 @@ impl Reading<'_> {
                             files.look_at_all(end);
                         }
                         let yes = from.yeses.to(given_for, Provider::Codex, id, files.as_deref(), of_project == Some(Of::TurnedOff));
-                        Stands { state: State::NeedsYes(reason(Why::Hooks, yes.is_some())), waits: Some(Waits { why: Why::Hooks, yes, hooks }), given: stands.given }
+                        Stands { state: State::NeedsYes(reason(Why::Hooks, yes.is_some(), &[])), waits: Some(Waits { why: Why::Hooks, yes, hooks }), given: stands.given }
                     }
                     stands => stands,
                 }

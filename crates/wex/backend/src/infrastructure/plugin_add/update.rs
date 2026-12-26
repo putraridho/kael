@@ -10,7 +10,7 @@ use super::marketplaces::{called, known_as};
 use super::{kaels, mark, own_command, Found, Origin, Repo, Source, Stop, ToAdd, FROM_MARKETPLACES, PATIENCE, STOPPED};
 use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::mcp_project_servers::settings;
-use crate::infrastructure::plugin_list::{changed_files, expect, forget, is_copy_in_use, For, Held, Listed, Sources, State};
+use crate::infrastructure::plugin_list::{changed_files, expect, forget, is_alike, For, Held, Listed, Sources, State};
 
 const OWN_FOLDER: &str = "it is a folder of yours, so it is as new as you make it";
 
@@ -42,7 +42,8 @@ pub fn read_newest(from: &Sources, listed: &Listed, id: Option<&str>, have: &[Li
         return Err(format!("it is a pack of Kael's own. To update it, run: kael ext update {}", listed.name));
     }
     if listed.place != Place::Everywhere {
-        return Err("this project brings it, so it changes with the project".into());
+        let own = listed.by(Provider::Claude).filter(|held| is_only_for_this_project(from, &held.id));
+        return Err(own.map_or_else(|| "this project brings it, so it changes with the project".into(), |held| format!("you have it for this project only. To update it, run: claude plugin update {} --scope local", held.id)));
     }
     let own = || listed.held.iter().filter(|held| !held.through_claude);
     let in_a_market = || own().filter(|held| FROM_MARKETPLACES.contains(&held.provider));
@@ -67,6 +68,12 @@ pub fn read_newest(from: &Sources, listed: &Listed, id: Option<&str>, have: &[Li
         is_there(Provider::Antigravity).then(|| "In Antigravity, Kael deletes the old one and adds the new one. If you turned it off there, it can be on again.".into()),
     ];
     Ok(ToUpdate { plugin, of, notes: notes.into_iter().flatten().collect() })
+}
+
+/// Whether the person installed it in Claude Code for themselves in one project.
+fn is_only_for_this_project(from: &Sources, id: &str) -> bool {
+    let list = from.plugins_of_claude().and_then(|plugins| settings(&plugins.join("installed_plugins.json"), true).ok().flatten()).unwrap_or_default();
+    list["plugins"][id].as_array().is_some_and(|installs| installs.iter().any(|install| install["scope"] == "local"))
 }
 
 /// Whether Claude Code and Codex have it from the copy of a folder that Kael keeps. Claude Code loads
@@ -125,7 +132,7 @@ fn is_the_newest(from: &Sources, plugin: &ToAdd, held: &Held) -> bool {
     let (Some(files), Ok(newest)) = (&held.files, plugin.of(held.provider)) else { return false };
     match held.provider {
         Provider::Antigravity => held.version == newest.version && do_the_same(files, &newest.files),
-        provider => is_copy_in_use(&plugin.folder, &files.folder, provider, Instant::now() + PATIENCE) && !brings_more(&newest.files, &as_its_marketplace_says(from, provider, &held.id, files)),
+        provider => is_alike(&plugin.folder, &files.folder, provider, Instant::now() + PATIENCE) && !brings_more(&newest.files, as_its_marketplace_says(from, provider, &held.id, files).as_ref().unwrap_or(files)),
     }
 }
 
@@ -139,7 +146,7 @@ fn why_not(from: &Sources, plugin: &ToAdd, listed: &Listed, (held, source): (&He
     let id = plugin.id_in(held.provider);
     match held.provider {
         _ if held.id != id && held.id == source.id => Some(format!("it calls itself {id} now. Delete it there and add it again")),
-        _ if held.id != id => Some(format!("it has another one, {id}: /plugins update {id}", id = held.id)),
+        _ if held.id != id => Some(format!("it has another one, which is to be updated by its whole name: {}", held.id)),
         _ if held.id.rsplit_once('@').is_some_and(|(_, market)| !is_from_there(market)) => Some("it has another marketplace of that name, so its plugin can be another one".into()),
         _ if held.files.is_none() => Some("its files are gone. Delete it there and add it again".into()),
         Provider::Claude if !is_kaels_copy(plugin) && !newest.version.is_empty() && newest.version == held.version => Some(format!("something in it changed, but it still calls itself {}, and Claude Code gets only a new version", held.version)),

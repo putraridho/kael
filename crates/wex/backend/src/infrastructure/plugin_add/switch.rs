@@ -6,6 +6,7 @@ use kael_shared::infrastructure::settings_file;
 use serde_json::json;
 
 use super::change::{Done, Has};
+use super::look::ids_needed_by;
 use super::{is_a_name, own_command, Stop, FROM_MARKETPLACES, STOPPED};
 use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::plugin_list::{Held, Listed, Sources, State};
@@ -16,21 +17,45 @@ pub fn is_on(held: &Held) -> bool {
     held.state != State::Off
 }
 
-/// Why Kael doesn't turn this copy of a plugin on or off, in a sentence.
-pub fn stays_as_it_is(listed: &Listed, held: &Held) -> Option<String> {
+/// Why Kael doesn't turn this copy of a plugin on or off, in a sentence. `have`: all that there are.
+pub fn stays_as_it_is(listed: &Listed, held: &Held, have: &[Listed]) -> Option<String> {
+    let all: Vec<&Held> = have.iter().filter_map(|listed| listed.by(held.provider)).collect();
     match held.provider {
         _ if held.through_claude => Some("it uses Claude's, so it goes with that one".into()),
         _ if listed.place != Place::Everywhere => Some("this project brings it: say yes to it or take that back on its page".into()),
         Provider::Antigravity => Some(format!("Kael can't see whether it is on there. agy plugin disable {name} turns it off, and agy plugin enable {name} on", name = held.id)),
         provider if !FROM_MARKETPLACES.contains(&provider) && !is_a_name(&held.id) => Some("its name is not one that Kael passes on".into()),
+        _ if !is_on(held) => first_needs(held, &all),
         _ => None,
     }
+}
+
+/// Why `held` can't be turned on yet: Claude Code turns on what a plugin needs along with it, and what
+/// that needs, and nobody was shown what those run.
+/// FOUND with claude 2.1.260 and 2.1.358 (2026-12-26).
+fn first_needs(held: &Held, all: &[&Held]) -> Option<String> {
+    if held.provider != Provider::Claude {
+        return None;
+    }
+    let (mut seen, mut left, mut off) = (vec![held.id.clone()], ids_needed_by(held), Vec::new());
+    while let Some(id) = left.pop() {
+        let Some(needed) = all.iter().find(|other| other.id == id).filter(|_| !seen.contains(&id)) else { continue };
+        if !is_on(needed) {
+            off.push(id.clone());
+        }
+        left.extend(ids_needed_by(needed));
+        seen.push(id);
+    }
+    off.sort();
+    (!off.is_empty()).then(|| format!("it needs {}, which Claude Code would turn on too without showing you what that runs. Turn that on first", off.join(" and ")))
 }
 
 /// Turn `listed` on or off in each of the AIs in `wanted`.
 pub fn turn(from: &Sources, listed: &Listed, wanted: &[(Provider, bool)], stop: &Stop) -> Done {
     let one = |held: &Held, on: bool| {
-        if let Some(why) = stays_as_it_is(listed, held) {
+        let before = Has::now(from, held.provider);
+        let needs = || first_needs(held, &before.all.iter().collect::<Vec<_>>()).filter(|_| on);
+        if let Some(why) = stays_as_it_is(listed, held, &[]).or_else(needs) {
             return Err(why);
         }
         if stop.load(Ordering::Relaxed) {
@@ -41,7 +66,7 @@ pub fn turn(from: &Sources, listed: &Listed, wanted: &[(Provider, bool)], stop: 
         match (now.unread, self::is_on_now(from, held)) {
             (Some(why), _) => Err(format!("Kael can't tell whether it is on now: {why}")),
             (None, Some(is_on)) if is_on == on => Ok(()),
-            (None, Some(_)) => Err(done.err().unwrap_or_else(|| format!("it is still {}: another settings file of yours, this project's or your organization's goes first", if on { "off" } else { "on" }))),
+            (None, Some(_)) => Err(done.err().filter(|why| !why.contains("already ")).unwrap_or_else(|| format!("it is still {}: another settings file of yours, this project's or your organization's goes first", if on { "off" } else { "on" }))),
             (None, None) => Err("it isn't there any more".into()),
         }
     };

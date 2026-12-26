@@ -1255,3 +1255,25 @@ fn the_page_that_deletes_names_what_stops_working() {
     assert!(goes(&[Provider::Grok, Provider::Claude], &[]).contains(" Claude Code and Grok also delete the settings and the data"));
     assert!(!goes(&[Provider::Codex, Provider::Antigravity], &[]).contains("the data"));
 }
+
+#[test]
+fn an_update_ticks_no_other_plugin_and_shows_only_files_where_the_ai_can_not_have_it() {
+    let shop = kael_testkit::temp_folder::Dir::new();
+    shop.write("docs/.claude-plugin/plugin.json", r#"{"name":"docs","version":"2"}"#);
+    shop.write("docs/skills/new/SKILL.md", "New");
+    let place = shop.path().join("docs").display().to_string();
+    let Ok(Found::Plugin(mut newest)) = plugin_add::look_in(&place, None, std::path::Path::new("/"), &[], &plugin_add::Stop::default()) else { panic!("it is a plugin") };
+    for (provider, of) in &mut newest.of {
+        if *provider == Provider::Codex {
+            *of = Err("it needs another one".into());
+        }
+    }
+    let one = |provider, can_be_another| plugin_add::Update { was: Held { version: "1".into(), ..held(provider, State::On) }, files: Some(vec!["a.sh".into()]), why_not: None, can_be_another };
+    let update = ToUpdate { plugin: *newest, of: vec![one(Provider::Claude, false), one(Provider::Codex, false), one(Provider::Antigravity, true)], notes: vec![] };
+    assert_eq!(updating::first_ticked(&update, &[]), [Provider::Claude, Provider::Codex]);
+    assert_eq!(updating::first_ticked(&update, &[Provider::Antigravity]), [Provider::Antigravity], "the person names it");
+    let text = updating::text(&update, &[Provider::Claude, Provider::Codex], 80, &Look::new(Style::off())).join("\n");
+    let codexs = text.split("WHAT CHANGES").skip(1).find(|part| part.lines().next().unwrap().contains("CODEX")).unwrap_or_else(|| panic!("{text}"));
+    assert!(text.contains("version 1 → 2") && text.contains("+ skill new"), "{text}");
+    assert!(codexs.contains("1 file changed: a.sh") && !codexs.split("\n\n").next().unwrap().contains(['−', '+', '→']), "{text}");
+}

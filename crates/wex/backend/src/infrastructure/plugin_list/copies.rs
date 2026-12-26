@@ -5,7 +5,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use super::whole::{is_claudes_note, is_in_pythons_folder, times_of_pythons};
+use super::whole::{is_its_note, is_pythons, take_out};
 use crate::infrastructure::mcp_list::Provider;
 
 /// The packages that Claude Code puts in a copy that lists them for npm or Bun.
@@ -21,6 +21,17 @@ const MANIFESTS: [&str; 2] = [".claude-plugin", ".codex-plugin"];
 const MADE_OF_COMMANDS: &str = "migrated-command-skills";
 const TEMPLATE: &str = "\n## Command Template\n";
 const DEEPEST: usize = 64;
+/// What of the files that Python keeps can differ. An installer can leave them out, and Python makes them
+/// where a plugin is used.
+#[derive(Clone, Copy, PartialEq)]
+enum Pythons {
+    /// The copy can lack those that were read.
+    CanLack,
+    /// The copy can have more than were read.
+    CanHave,
+    /// They say nothing.
+    Any,
+}
 
 pub(in crate::infrastructure) fn has_packages(folder: &Path) -> bool {
     folder.join("package.json").is_file() && LISTS.iter().any(|list| folder.join(list).is_file())
@@ -30,30 +41,44 @@ pub(in crate::infrastructure) fn has_packages(folder: &Path) -> bool {
 /// none besides, but for what the provider itself puts there. A link can be left out or followed.
 /// FOUND with codex 0.180.0 (2026-12-25): it copies no links.
 pub(in crate::infrastructure) fn is_copy(read: &Path, installed: &Path, provider: Provider, end: Instant) -> bool {
-    is_one(read, installed, provider, false, end)
+    is_one(read, installed, provider, Pythons::CanLack, end)
 }
 
-/// The same for a copy that was in use, where Python can have kept something. Only for where a yes to
-/// `installed` is looked at by itself, and nothing is taken from it.
+/// The same for a copy that was in use, where Python can have kept something: all of `read` is in
+/// `installed`. Only for where a yes to `installed` is looked at by itself.
 pub(in crate::infrastructure) fn is_copy_in_use(read: &Path, installed: &Path, provider: Provider, end: Instant) -> bool {
-    is_one(read, installed, provider, true, end)
+    is_one(read, installed, provider, Pythons::CanHave, end)
 }
 
-fn is_one(read: &Path, installed: &Path, provider: Provider, was_used: bool, end: Instant) -> bool {
+/// The same but for all that Python keeps. This is for whether there is something new, never for what a yes
+/// covers.
+pub(in crate::infrastructure) fn is_alike(read: &Path, installed: &Path, provider: Provider, end: Instant) -> bool {
+    is_one(read, installed, provider, Pythons::Any, end)
+}
+
+/// Take what Python keeps out of `folder` where `approved` hasn't the same.
+pub(super) fn take_out_new_pythons(folder: &Path, approved: &Path) {
+    let (Ok(folder), Ok(approved)) = (folder.canonicalize(), approved.canonicalize()) else { return };
+    let is_new = |file: &Path| file.strip_prefix(&folder).is_ok_and(|name| !is_the_file(file, &approved.join(name)));
+    for file in below(&folder).unwrap_or_default().iter().filter(|file| is_pythons(file) && is_new(file)) {
+        take_out(file);
+    }
+}
+
+fn is_one(read: &Path, installed: &Path, provider: Provider, pythons: Pythons, end: Instant) -> bool {
     let (Ok(read), Ok(installed)) = (read.canonicalize(), installed.canonicalize()) else { return false };
     let has_packages = provider == Provider::Claude && has_packages(&read);
-    read == installed || Comparing { read: &read, installed: &installed, provider, has_packages, was_used, end }.is_in(&read, &installed, 0)
+    read == installed || Comparing { read: &read, installed: &installed, provider, has_packages, pythons, end }.is_in(&read, &installed, 0)
 }
 
 /// The files that are others in `installed` than in `read`, or only in one of them, by their paths
 /// below; `None` when they can't all be looked at.
 pub(in crate::infrastructure) fn changed_files(read: &Path, installed: &Path, provider: Provider, end: Instant) -> Option<Vec<String>> {
     let (read, installed) = (read.canonicalize().ok()?, installed.canonicalize().ok()?);
-    let comparing = Comparing { read: &read, installed: &installed, provider, has_packages: provider == Provider::Claude && has_packages(&read), was_used: true, end };
+    let comparing = Comparing { read: &read, installed: &installed, provider, has_packages: provider == Provider::Claude && has_packages(&read), pythons: Pythons::Any, end };
     let is_left_out = |root: &Path, one: &Path| {
         let first = one.strip_prefix(root).ok().and_then(|path| path.components().next()).map(|first| root.join(first));
-        let is_new = || root == installed && one.strip_prefix(root).is_ok_and(|path| !read.join(path).exists());
-        times_of_pythons(one).is_some() && is_new() || first.is_some_and(|first| first.ends_with(GITS) || comparing.has_packages && first.ends_with(PACKAGES) || root == installed && !read.join(first.file_name().unwrap_or_default()).exists() && comparing.is_the_providers(&first))
+        is_pythons(one) || first.is_some_and(|first| first.ends_with(GITS) || comparing.has_packages && first.ends_with(PACKAGES) || root == installed && !read.join(first.file_name().unwrap_or_default()).exists() && comparing.is_the_providers(&first))
     };
     let of = |root: &Path| Some(below(root)?.into_iter().filter(|one| !is_left_out(root, one)).filter_map(|one| one.strip_prefix(root).ok().map(Path::to_path_buf)).collect::<Vec<_>>());
     let mut all = of(&read)?;
@@ -70,7 +95,7 @@ struct Comparing<'a> {
     provider: Provider,
     /// The provider gets its packages itself.
     has_packages: bool,
-    was_used: bool,
+    pythons: Pythons,
     end: Instant,
 }
 
@@ -79,7 +104,11 @@ impl Comparing<'_> {
     /// files weren't read.
     fn is_in(&self, read: &Path, installed: &Path, deep: usize) -> bool {
         let (Some(entries), true) = (entries(read), deep < DEEPEST && Instant::now() < self.end) else { return false };
-        let is_left_out = |one: &Path| one.ends_with(GITS) || self.has_packages && one == self.read.join(PACKAGES) || is_in_pythons_folder(one) && one.file_name().is_some_and(|name| installed.join(name).symlink_metadata().is_err());
+        let is_left_out = |one: &Path| one.ends_with(GITS) || self.has_packages && one == self.read.join(PACKAGES) || is_pythons(one) && match self.pythons {
+            Pythons::CanLack => one.file_name().is_some_and(|name| installed.join(name).symlink_metadata().is_err()),
+            Pythons::CanHave => false,
+            Pythons::Any => true,
+        };
         let others = self::entries(installed).unwrap_or_default();
         let is_known = |other: &PathBuf| entries.iter().any(|one| one.file_name() == other.file_name());
         others.iter().all(|other| is_known(other) || self.is_the_providers(other))
@@ -107,16 +136,16 @@ impl Comparing<'_> {
     /// Whether `other`, which wasn't read, is something that the provider puts in its copy, or
     /// nothing.
     fn is_the_providers(&self, other: &Path) -> bool {
-        let is_pythons = |one: &PathBuf| self.was_used && times_of_pythons(one).is_some();
-        let is_empty = || is_pythons(&other.to_path_buf()) || !other.is_symlink() && other.is_dir() && entries(other).is_some_and(|all| all.iter().all(is_pythons));
+        let can_be = |one: &Path| self.pythons != Pythons::CanLack && is_pythons(one);
+        let is_empty = || can_be(other) || !other.is_symlink() && other.is_dir() && entries(other).is_some_and(|all| all.iter().all(|one| can_be(one)));
         if other.parent() != Some(self.installed) || other.is_symlink() {
             return is_empty();
         }
         let is = |name: &str| other.ends_with(name);
-        let notes = || if other.is_dir() { entries(other).is_some_and(|all| all.iter().all(|one| is_claudes_note(self.installed, one))) } else { is_claudes_note(self.installed, other) };
+        let notes = || if other.is_dir() { entries(other).is_some_and(|all| all.iter().all(|one| is_its_note(self.provider, self.installed, one))) } else { is_its_note(self.provider, self.installed, other) };
         let is_a_manifest = |one: &Path| one.ends_with("plugin.json") && one.is_file() && !one.is_symlink();
         let is_a_manifest = || MANIFESTS.into_iter().any(is) && entries(other).is_some_and(|all| all.iter().all(|one| is_a_manifest(one) || one.ends_with(MADE_OF_COMMANDS) && self.are_made_of_commands(one)));
-        is(GITS) || self.has_packages && is(PACKAGES) || self.provider == Provider::Claude && notes() || is_a_manifest() || is_empty()
+        is(GITS) || self.has_packages && is(PACKAGES) || notes() || is_a_manifest() || is_empty()
     }
 }
 

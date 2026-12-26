@@ -186,7 +186,8 @@ fn under_its_name(known: &Known, marketplace: Marketplace) -> Result<Marketplace
 fn now_or_before(known: &Known, stop: &Stop) -> Result<(Marketplace, Option<String>), String> {
     let copy = || known.copy.as_deref().map(|copy| in_copy(copy, known.list.as_deref(), &known.origin).and_then(|marketplace| under_its_name(known, marketplace)));
     let Origin::Repo(repo) = &known.origin else { return copy().ok_or("it is not there")?.map(|before| (before, None)) };
-    let now = first_files(repo, stop).and_then(|(files, commit)| of_repo(repo, &files, &commit));
+    let at = known.copy.as_deref().and_then(got_just_now).map_or_else(|| repo.clone(), |commit| Repo { at: Some(commit), ..repo.clone() });
+    let now = first_files(&at, stop).and_then(|(files, commit)| of_repo(repo, &files, &commit));
     match (now, copy) {
         (Err(why), _) if stop.load(Ordering::Relaxed) => Err(why),
         (Ok(now), _) => under_its_name(known, now).map(|now| (now, None)),
@@ -195,6 +196,18 @@ fn now_or_before(known: &Known, stop: &Stop) -> Result<(Marketplace, Option<Stri
             _ => Err(why),
         },
     }
+}
+
+/// The commit of a marketplace that Claude Code got a moment ago from where Anthropic keeps a copy of it,
+/// which can be older than the repository. What the person adds comes from there, so they read it as it
+/// is there.
+/// FOUND with claude 2.1.358 (2026-12-26).
+pub(super) fn got_just_now(copy: &Path) -> Option<String> {
+    const A_WHILE: Duration = Duration::from_secs(60 * 60);
+    let note = copy.join(".gcs-sha");
+    let age = note.symlink_metadata().ok().filter(std::fs::Metadata::is_file)?.modified().ok()?.elapsed().unwrap_or_default();
+    let commit = std::fs::read_to_string(note).ok().filter(|_| age < A_WHILE)?.trim().to_string();
+    (commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit())).then_some(commit)
 }
 
 pub(super) fn first_files(repo: &Repo, stop: &Stop) -> Result<(Download, String), String> {

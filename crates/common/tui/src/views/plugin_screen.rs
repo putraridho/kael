@@ -65,6 +65,29 @@ pub struct Shelf {
     pub providers: Vec<Provider>,
     /// What could not be read, each in a sentence.
     pub notes: Vec<String>,
+    /// It is shown by `kael plugins`, where a command is typed otherwise.
+    pub is_in_shell: bool,
+}
+
+/// `text` with the commands of `/plugins` as they are typed in a shell. What only the screen can do is
+/// done in Kael.
+pub fn in_the_shell(text: &str) -> String {
+    const HERE: &str = "/plugins";
+    const THERE: &str = "run kael here, then /plugins";
+    const IN_BOTH: [&str; 7] = ["<name>", "add", "delete", "update", "on", "off", "list"];
+    let mut said = String::new();
+    let mut left = text;
+    while let Some(at) = left.find(HERE) {
+        let (before, rest) = (&left[..at], &left[at + HERE.len()..]);
+        let is_a_command = before.chars().last().is_none_or(|c| c.is_whitespace()) && !rest.starts_with(|c: char| c.is_alphanumeric() || c == '/');
+        let is_in_both = rest.strip_prefix(' ').and_then(|rest| rest.split_whitespace().next()).is_some_and(|word| IN_BOTH.contains(&word));
+        said += before;
+        said += if !is_a_command { HERE } else if is_in_both { "kael plugins" } else { THERE };
+        left = rest;
+    }
+    said += left;
+    const PAGE: &str = "say yes to it on its page";
+    if text.contains(HERE) { said } else { said.replacen(PAGE, &format!("{PAGE}: {THERE}"), 1) }
 }
 
 impl Shelf {
@@ -76,7 +99,7 @@ impl Shelf {
             plugin.held.retain(|held| providers.contains(&held.provider));
         }
         plugins.retain(|plugin| !plugin.held.is_empty() || plugin.pack.is_some());
-        Self { plugins, providers, notes }
+        Self { plugins, providers, notes, is_in_shell: false }
     }
 
     /// The plugins that have every word of `text` in their name, id, description or marketplace, or
@@ -96,6 +119,11 @@ impl Shelf {
     pub fn text(&self, words: &str, width: usize, lk: &Look) -> String {
         let pages: Vec<String> = self.named(words).map(|at| draw::page(self, &self.plugins[at], width, lk).join("\n")).collect();
         if pages.is_empty() { draw::sheet(self, &self.matching(words), words.trim(), width, lk).join("\n") } else { pages.join("\n\n") }
+    }
+
+    /// Whether `words` name or fit any plugin.
+    pub fn has_any(&self, words: &str) -> bool {
+        !self.matching(words).is_empty()
     }
 
     /// Whether a plugin has this name.
@@ -300,7 +328,7 @@ impl PluginScreen {
     }
 
     fn can_switch(&self) -> bool {
-        self.host.is_some() && self.asked.is_none() && self.opened().is_some_and(|plugin| plugin.pack.is_none() && plugin.held.iter().any(|held| stays_as_it_is(plugin, held).is_none()))
+        self.host.is_some() && self.asked.is_none() && self.opened().is_some_and(|plugin| plugin.pack.is_none() && plugin.held.iter().any(|held| stays_as_it_is(plugin, held, &[]).is_none()))
     }
 
     /// The id by which the open plugin can go to another AI, and to which.
@@ -424,7 +452,7 @@ impl PluginScreen {
 
     fn switch_page(&mut self) {
         if self.can_switch() {
-            self.switching = self.opened().map(Switching::of);
+            self.switching = self.opened().map(|plugin| Switching::of(plugin, &self.shelf.plugins));
             self.said = None;
         }
     }
@@ -450,7 +478,7 @@ impl PluginScreen {
         let (Some(switching), Some(host), None) = (&mut self.switching, &self.host, &self.asked) else { return };
         if k.code != KeyCode::Char('y') || ctrl(k) {
             switching.ticks.key(k);
-        } else if let Some((plugin, wanted)) = self.open.and_then(|at| self.shelf.plugins.get(at)).map(|plugin| (plugin, switching.wanted(plugin))).filter(|(_, wanted)| !is_too_soon && !wanted.is_empty()) {
+        } else if let Some((plugin, wanted)) = self.open.and_then(|at| self.shelf.plugins.get(at)).map(|plugin| (plugin, switching.wanted(plugin, &self.shelf.plugins))).filter(|(_, wanted)| !is_too_soon && !wanted.is_empty()) {
             self.asked = Some(host.turn(plugin, &wanted));
             self.said = None;
         }

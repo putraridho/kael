@@ -14,11 +14,12 @@ use super::plugin_host::Plugins;
 use super::plugin_lines::{names, Does, Line, Typed};
 use crate::render::look::Look;
 use crate::render::Style;
+use crate::views::plugin_screen::{in_the_shell, Shelf};
 
 /// Do what `words` say in the folder `dir`. `yes`: without a question. Exit code: 0 done or shown, 1
 /// refused or failed, 2 not confirmed.
 pub fn run(words: &[String], yes: bool, dir: &Path, style: Style, width: usize) -> i32 {
-    let is_a_person = std::io::stdin().is_terminal();
+    let who = who_answers(yes, std::io::stdin().is_terminal(), std::env::var_os(kael_backend::TURN_MARK_VAR).is_some());
     let (stop, is_asking) = (Stop::default(), Arc::new(AtomicBool::new(false)));
     stop_on_ctrl_c(stop.clone(), is_asking.clone());
     let ask = |question: &str| {
@@ -32,9 +33,33 @@ pub fn run(words: &[String], yes: bool, dir: &Path, style: Style, width: usize) 
     };
     let home = std::env::var_os("HOME").filter(|home| !home.is_empty()).map(PathBuf::from);
     let host = Plugins { dir: dir.into(), home, local_only: is_local_only(dir) };
-    let (code, said) = answer(&host, words, &stop, |question| if yes { Some(true) } else { is_a_person.then(|| ask(question)) }, &mut |page| println!("{page}"), &Look::new(style), width);
+    let (code, said) = answer(&host, words, &stop, |question| match who {
+        Who::SaidYes => Ok(true),
+        Who::Asked => Ok(ask(question)),
+        Who::Nobody(why) => Err(why),
+    }, &mut |page| println!("{page}"), &Look::new(style), width);
     if code == 0 { println!("{said}") } else { eprintln!("{said}") }
     code
+}
+
+/// Who answers the question.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Who {
+    SaidYes,
+    Asked,
+    /// Nobody, and why.
+    Nobody(&'static str),
+}
+
+/// An AI at work can run this command too, and with `--yes` it would give itself the yes that is the
+/// person's to give. So nothing is done from inside a turn.
+fn who_answers(yes: bool, is_a_terminal: bool, is_in_a_turn: bool) -> Who {
+    match () {
+        () if is_in_a_turn => Who::Nobody("an AI's turn runs this, and only you can say yes. Run it yourself in a terminal"),
+        () if yes => Who::SaidYes,
+        () if is_a_terminal => Who::Asked,
+        () => Who::Nobody("run it in a terminal to be asked, or pass --yes"),
+    }
 }
 
 /// Ctrl+C ends Kael while it asks. While an AI's command runs it stops only that, so that Kael can
@@ -57,13 +82,17 @@ fn is_local_only(dir: &Path) -> bool {
     is_set || kael_turn::application::privacy_files::load(&SystemHost, jsonl_log::state_dir().as_deref(), dir).0.local_only()
 }
 
-/// `ask`: the person's answer to a question, or `None` when there is nobody to ask.
-fn answer(host: &Plugins, words: &[String], stop: &Stop, ask: impl Fn(&str) -> Option<bool>, show: &mut dyn FnMut(&str), lk: &Look, width: usize) -> (i32, String) {
-    let shelf = host.shelf();
+/// `ask`: the person's answer to a question, or why there is nobody to ask.
+fn answer(host: &Plugins, words: &[String], stop: &Stop, ask: impl Fn(&str) -> Result<bool, &'static str>, show: &mut dyn FnMut(&str), lk: &Look, width: usize) -> (i32, String) {
+    let shelf = Shelf { is_in_shell: true, ..host.shelf() };
     let all = words.join(" ");
     let does = words.first().filter(|_| !shelf.has(&all)).and_then(|word| Does::named(word));
     let rest = words.get(1..).unwrap_or_default().join(" ");
-    let Some(does) = does else { return (0, shelf.text(if all == "list" && !shelf.has(&all) { "" } else { &all }, width, lk)) };
+    let Some(does) = does else {
+        let all = if all == "list" && !shelf.has(&all) { "" } else { &all };
+        let text = shelf.text(all, width, lk);
+        return if all.is_empty() || shelf.has(all) || shelf.has_any(all) { (0, text) } else { (1, format!("{text}\nWhat else there is to type: kael --help")) };
+    };
     if rest.is_empty() {
         return (2, format!("name a plugin: kael plugins {} <name>", words[0]));
     }
@@ -71,19 +100,19 @@ fn answer(host: &Plugins, words: &[String], stop: &Stop, ask: impl Fn(&str) -> O
     let mut shown = BTreeSet::new();
     for _ in 0..2 {
         match host.typed(does, &shelf, &line, &shown, stop, (width, lk)) {
-            Err(why) => return (1, visible(&why)),
-            Ok(Typed::Done(done)) => return (0, visible(&done)),
+            Err(why) => return (1, in_the_shell(&visible(&why))),
+            Ok(Typed::Done(done)) => return (0, in_the_shell(&visible(&done))),
             Ok(Typed::ToRead { page, end, to, mark }) => {
                 let Some(mark) = mark else {
                     show(&page);
-                    return (1, if end.is_empty() { "nothing is done".into() } else { end });
+                    return (1, if end.is_empty() { "nothing is done".into() } else { in_the_shell(&end) });
                 };
                 show(&page);
                 let of = if to.is_empty() { String::new() } else { format!(" {} {}", does.whom(), names(&to)) };
                 match ask(&format!("{}{of}?", does.question())) {
-                    Some(true) => shown.insert(mark),
-                    Some(false) => return (2, "left as it is".into()),
-                    None => return (2, "nothing is done: run it in a terminal to be asked, or pass --yes".into()),
+                    Ok(true) => shown.insert(mark),
+                    Ok(false) => return (2, "left as it is".into()),
+                    Err(why) => return (2, format!("nothing is done: {why}")),
                 };
             }
         }
@@ -108,18 +137,44 @@ mod tests {
         write(&shop.path().join("shop/demo/.mcp.json"), r#"{"mcpServers":{"srv":{"command":"srv --all"}}}"#);
         let host = Plugins { dir: shop.path().into(), home: Some(shop.path().into()), local_only: false };
         let lk = Look::new(Style::off());
-        let run = |line: &str, says: Option<bool>| {
+        let run = |line: &str, says: Result<bool, &'static str>| {
             let (asked, mut pages) = (std::cell::RefCell::new(Vec::new()), String::new());
             let words: Vec<String> = line.split_whitespace().map(str::to_string).collect();
             let (code, said) = answer(&host, &words, &Stop::default(), |question| { asked.borrow_mut().push(question.to_string()); says }, &mut |page| pages.push_str(page), &lk, 80);
             (code, said, pages, asked.into_inner())
         };
-        let (code, said, pages, asked) = run("add ./shop demo", None);
+        let nobody = Err("nobody is here");
+        let (code, said, pages, asked) = run("add ./shop demo", nobody);
         assert_eq!((code, asked.len()), if said.contains("No AI") { (1, 0) } else { (2, 1) }, "{said}");
         assert!([&pages, &said].iter().any(|text| text.contains("srv --all")), "{pages}{said}");
-        assert_eq!(run("add ./shop demo", Some(false)).0, code);
-        assert_eq!(run("delete demo", Some(true)).1, "there is no plugin called demo");
-        assert_eq!(run("update", None).0, 2);
-        assert!(run("list", None).1.contains("no plugins yet"));
+        assert_eq!(run("add ./shop demo", Ok(false)).0, code);
+        assert_eq!(run("delete demo", Ok(true)).1, "there is no plugin called demo");
+        assert_eq!(run("update", nobody).0, 2);
+        assert!(run("list", nobody).1.contains("no plugins yet"));
+        let (code, said, ..) = run("updat demo", nobody);
+        assert!(code == 1 && said.ends_with("kael --help"), "{said}");
+        assert_eq!(run("DELETE demo", nobody).1, "there is no plugin called demo");
+    }
+
+    #[test]
+    fn only_the_person_says_yes() {
+        assert_eq!((who_answers(true, false, false), who_answers(false, true, false)), (Who::SaidYes, Who::Asked));
+        assert!(matches!(who_answers(false, false, false), Who::Nobody(why) if why.contains("--yes")));
+        for (yes, is_a_terminal) in [(true, false), (true, true), (false, true)] {
+            assert!(matches!(who_answers(yes, is_a_terminal, true), Who::Nobody(why) if why.contains("only you can say yes")));
+        }
+    }
+
+    #[test]
+    fn a_hint_names_what_can_be_typed_in_a_shell() {
+        for (here, there) in [
+            ("/plugins <name> says more of one · /plugins add <words> finds more", "kael plugins <name> says more of one · kael plugins add <words> finds more"),
+            ("To say yes: /plugins approve x", "To say yes: run kael here, then /plugins approve x"),
+            ("until you say yes to it: /plugins x", "until you say yes to it: run kael here, then /plugins x"),
+            ("until you say yes to it on its page.", "until you say yes to it on its page: run kael here, then /plugins."),
+            ("/home/me/.codex/plugins/x and /plugins/y stay", "/home/me/.codex/plugins/x and /plugins/y stay"),
+        ] {
+            assert_eq!(in_the_shell(here), there);
+        }
     }
 }

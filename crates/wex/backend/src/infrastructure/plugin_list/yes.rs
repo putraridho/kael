@@ -3,20 +3,18 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use kael_shared::infrastructure::project_folders::in_main_repository;
 use kael_shared::infrastructure::settings_file;
 use serde_json::Value;
 
-use super::whole::Millis;
 use super::{Files, Sources};
 use crate::infrastructure::mcp_list::Provider;
 use crate::infrastructure::mcp_project_servers::{folders_of_the_repository, real_dir};
 
 /// `where<TAB>provider<TAB>"id"<TAB>mark of all of it`, a line for each yes. `where` is a
 /// project's folder, or `*` for every project. The mark starts with [`WHILE_OFF`] where the person
-/// had the plugin off themselves, and ends with `@` and when the yes was given.
+/// had the plugin off themselves.
 fn file(user: &Path) -> PathBuf {
     user.join("plugins-approved")
 }
@@ -54,8 +52,9 @@ impl Yes {
 pub(super) enum Answer {
     Never,
     Yes(Yes),
-    /// It was for something else.
-    Changed,
+    /// It was for something else. Where only files are new that are called like those that Python
+    /// keeps, these are named.
+    Changed(Vec<PathBuf>),
 }
 
 /// Each yes ever given, so that two copies of a plugin, or two branches of a project, each keep
@@ -72,17 +71,6 @@ pub struct Yeses {
     /// The folder that is worked in, for a plugin that lies in it: the same one below another
     /// folder of the repository has files of its own.
     here: Vec<String>,
-}
-
-/// `mark` of a yes that is given now.
-fn now(mark: &str) -> String {
-    let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| since.as_millis());
-    format!("{mark}@{since}")
-}
-
-/// The mark of a yes, and when it was given.
-fn mark_and_time(given: &str) -> (&str, Option<Millis>) {
-    given.rsplit_once('@').map_or((given, None), |(mark, at)| (mark, at.parse().ok()))
 }
 
 fn key(at: &str, provider: Provider, id: &str) -> String {
@@ -129,15 +117,16 @@ impl Yeses {
             return Answer::Never;
         }
         let is_old = is_off && !self.given.iter().any(|(known, mark)| keys.contains(known) && mark.starts_with(WHILE_OFF));
-        let is_to_this = |given: &str| {
-            let (mark, at) = mark_and_time(given);
-            let while_off = mark.strip_prefix(WHILE_OFF);
-            (while_off.is_some() || !is_off) && files.and_then(|files| files.mark_at(at)).is_some_and(|now| now == while_off.unwrap_or(mark))
+        let now = files.and_then(Files::mark);
+        let new = |given: &str| {
+            let while_off = given.strip_prefix(WHILE_OFF);
+            now.as_ref().filter(|_| while_off.is_some() || !is_off)?.more_than(while_off.unwrap_or(given))
         };
-        match self.given.iter().find(|(known, given)| keys.contains(known) && is_to_this(given)) {
-            Some((key, given)) => Answer::Yes(Yes { key: key.clone(), mark: mark_and_time(given).0.into(), given_for, counts: keys }),
-            None if is_old => Answer::Never,
-            None => Answer::Changed,
+        let near = self.given.iter().filter(|(known, _)| keys.contains(known)).filter_map(|(key, given)| Some((key, given, new(given)?))).min_by_key(|(_, _, new)| new.len());
+        match near {
+            Some((key, given, new)) if new.is_empty() => Answer::Yes(Yes { key: key.clone(), mark: given.clone(), given_for, counts: keys }),
+            _ if is_old => Answer::Never,
+            near => Answer::Changed(near.map(|(_, _, new)| new.into_iter().map(Path::to_path_buf).collect()).unwrap_or_default()),
         }
     }
 
@@ -183,7 +172,7 @@ fn change(user: &Path, edit: impl FnOnce(&mut Given)) -> Result<(), String> {
 }
 
 pub fn keep(user: &Path, yes: &Yes) -> Result<(), String> {
-    change(user, |given| given.extend([(yes.key.clone(), now(&yes.mark))]))
+    change(user, |given| given.extend([(yes.key.clone(), yes.mark.clone())]))
 }
 
 /// Make the yeses that a plugin got while it was off plain ones, where it is off no more.
@@ -220,7 +209,7 @@ pub(in crate::infrastructure) fn forget(user: &Path, provider: Provider, id: &st
 pub(in crate::infrastructure) fn keep_only(user: &Path, yes: &Yes) -> Result<(), String> {
     change(user, |given| {
         given.retain(|(known, _)| *known != yes.key);
-        given.insert((yes.key.clone(), now(&yes.mark)));
+        given.insert((yes.key.clone(), yes.mark.clone()));
     })
 }
 

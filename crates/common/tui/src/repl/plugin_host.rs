@@ -112,8 +112,10 @@ impl Plugins {
         let of = |on: bool| done.iter().filter(|(provider, _)| wanted.contains(&(*provider, on))).cloned().collect::<Vec<_>>();
         let lines: Vec<Result<String, String>> = [(true, "Turned on"), (false, "Turned off")].into_iter().map(|(on, verb)| (of(on), verb)).filter(|(done, _)| !done.is_empty()).map(|(done, verb)| told(&done, verb, "in", &plugin.name, "")).collect();
         let is_done = lines.iter().all(Result::is_ok);
-        let line = lines.into_iter().map(|line| line.unwrap_or_else(|why| why)).collect::<Vec<_>>().join(" ");
-        Said { shelf: self.shelf(), line: if is_done { Ok(line) } else { Err(line) } }
+        let shelf = self.shelf();
+        let on: Vec<Provider> = done.iter().filter(|(provider, done)| done.is_ok() && wanted.contains(&(*provider, true))).map(|(provider, _)| *provider).collect();
+        let line = lines.into_iter().map(|line| line.unwrap_or_else(|why| why)).chain(not_yet(&shelf, plugin, &on)).collect::<Vec<_>>().join(" ");
+        Said { shelf, line: if is_done { Ok(line) } else { Err(line) } }
     }
 
     pub fn newest_of(&self, plugin: &Listed, id: Option<&str>, have: &[Listed], stop: &Stop) -> Result<ToUpdate, String> {
@@ -132,6 +134,18 @@ impl Plugins {
         }
         plugin
     }
+}
+
+/// Why `plugin` doesn't work yet in those AIs of `on` where it was just turned on.
+fn not_yet(shelf: &Shelf, plugin: &Listed, on: &[Provider]) -> Vec<String> {
+    let rows = its_rows(shelf, plugin);
+    let held: Vec<&Held> = on.iter().filter_map(|provider| rows.iter().find_map(|row| row.by(*provider))).collect();
+    let waits = held.iter().any(|held| held.is_held_back()).then(|| format!("Kael keeps it off until you say yes to it: /plugins {}.", visible(&plugin.name)));
+    let fails = held.iter().filter_map(|held| match &held.state {
+        State::Unused(why) | State::Broken(why) => Some(format!("It doesn't work in {} yet: {}.", held.provider.name(), visible(why))),
+        _ => None,
+    });
+    waits.into_iter().chain(fails).collect()
 }
 
 /// What came of adding or deleting the plugin `name`, an AI at a time.
@@ -252,6 +266,17 @@ fn said(news: News, names: &[String], at: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plugin_that_was_turned_on_and_does_not_work_yet_says_why() {
+        let held = |provider, state| Held { provider, state, waits: None, given: None, id: "demo@m".into(), from: None, is_from_here: false, version: String::new(), files: None, without: vec![], through_claude: false };
+        let waits = plugin_list::Waits { why: plugin_list::Why::Changed, yes: None, hooks: vec![] };
+        let changed = Held { waits: Some(waits), ..held(Provider::Claude, State::NeedsYes("it changed".into())) };
+        let demo = Listed { name: "demo".into(), place: Place::Everywhere, description: String::new(), held: vec![changed, held(Provider::Codex, State::Broken("it lost its files".into())), held(Provider::Grok, State::On)], pack: None };
+        let shelf = Shelf { plugins: vec![demo.clone()], ..Shelf::default() };
+        assert_eq!(not_yet(&shelf, &demo, &[Provider::Claude, Provider::Codex, Provider::Grok]), ["Kael keeps it off until you say yes to it: /plugins demo.", "It doesn't work in codex yet: it lost its files."]);
+        assert!(not_yet(&shelf, &demo, &[Provider::Grok]).is_empty() && not_yet(&shelf, &demo, &[]).is_empty());
+    }
 
     #[test]
     fn each_kind_of_news_is_a_sentence_that_names_the_plugins() {
