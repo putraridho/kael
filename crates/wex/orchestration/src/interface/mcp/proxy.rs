@@ -9,7 +9,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::TcpStream;
 
-use super::daemon::{address_of, read_address, Address, Hello, Welcome, VERSION};
+use super::daemon::{address_of, read_address, Address, Hello, PartyHello, PartyRead, PartyWrite, Welcome, VERSION};
 use crate::infrastructure::worker_tasks_file;
 
 /// How long a started daemon may take to answer.
@@ -94,7 +94,12 @@ pub(super) async fn connect(state: &Path, hello: &Hello, start: impl FnOnce() ->
 /// running, with nothing on its standard streams. It outlives the turn whose MCP proxy started
 /// it, so it does not carry that turn's mark: it is not something the turn left running.
 pub(super) fn start_daemon(state: &Path) -> std::io::Result<()> {
-    let mut cmd = std::process::Command::new(std::env::current_exe()?);
+    start_daemon_from(&std::env::current_exe()?, state)
+}
+
+/// `kael party` is another program, so it names the `delegate_mcp` binary.
+pub(super) fn start_daemon_from(bin: &Path, state: &Path) -> std::io::Result<()> {
+    let mut cmd = std::process::Command::new(bin);
     cmd.env_remove(kael_backend::TURN_MARK_VAR);
     cmd.arg("--daemon").current_dir(state).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     #[cfg(unix)]
@@ -111,6 +116,27 @@ pub(super) fn start_daemon(state: &Path) -> std::io::Result<()> {
         let _ = child.wait();
     });
     Ok(())
+}
+
+/// Starts the daemon from `delegate_bin` when none answers.
+pub async fn connect_party(state: &Path, dir: &Path, task: Option<String>, party: PartyHello, delegate_bin: &Path) -> Option<(PartyRead, PartyWrite)> {
+    connect_party_as(state, &super::daemon::env_print(), dir, task, party, delegate_bin).await
+}
+
+pub(super) async fn connect_party_as(state: &Path, env: &str, dir: &Path, task: Option<String>, party: PartyHello, delegate_bin: &Path) -> Option<(PartyRead, PartyWrite)> {
+    let hello = Hello { env: env.to_string(), dir: dir.to_path_buf(), conversation: task, party: Some(party), ..Hello::default() };
+    if let Some(Linked { read, write }) = reach(state, &hello).await {
+        return Some((read, write));
+    }
+    start_daemon_from(delegate_bin, state).ok()?;
+    let deadline = tokio::time::Instant::now() + START_WITHIN;
+    while tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if let Some(Linked { read, write }) = reach(state, &hello).await {
+            return Some((read, write));
+        }
+    }
+    None
 }
 
 /// Pipe `input` lines to the daemon and its lines to `output` until the planner closes

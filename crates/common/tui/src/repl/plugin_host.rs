@@ -178,7 +178,12 @@ fn its_rows<'a>(shelf: &'a Shelf, plugin: &Listed) -> Vec<&'a Listed> {
 
 /// What there is to tell of the plugins of a session by itself.
 pub(super) fn news(dir: &Path, added: &[PathBuf]) -> Vec<(News, String)> {
-    plugin_hold::news(dir, added).into_iter().filter(|(news, _)| *news != News::Unheld || installed(Provider::Antigravity)).collect()
+    let counts = |news: &News| match news {
+        News::Unheld => installed(Provider::Antigravity),
+        News::OnlyGrok => installed(Provider::Grok),
+        _ => true,
+    };
+    plugin_hold::news(dir, added).into_iter().filter(|(news, _)| counts(news)).collect()
 }
 
 /// A sentence for each kind of news. `at` is where a command is to be typed, when that is not
@@ -198,6 +203,7 @@ fn said(news: News, names: &[String], at: &str) -> String {
         News::Project => format!("this project turns on the {plugins} {shown}. {} off until you say yes: {at}/plugins", if one { "It is" } else { "They are" }),
         News::Changed if one => format!("something in the plugin {shown} changed since your yes, so it is off again: {at}/plugins"),
         News::Changed => format!("what the plugins {shown} run changed since your yes, so they are off again: {at}/plugins"),
+        News::OnlyGrok => format!("Grok goes without the {plugins} {shown}, because what it would run isn't what you said yes to: {at}/plugins"),
         News::Unheld => format!("Antigravity runs this project's {plugins} {shown} without asking, and Kael can't hold {them} back: {at}/plugins"),
         News::Unclear => format!("Kael can't read all that the {plugins} {shown} run{}, so {} off: {at}/plugins", if one { "s" } else { "" }, if one { "it stays" } else { "they stay" }),
         News::NoSettings => format!("Claude runs without this project's settings, because Kael can't tell which plugins they turn on: {}. Fix that and they come back", names.join(", ")),
@@ -218,6 +224,7 @@ mod tests {
         assert!(notices(&[(News::Unheld, "x".into())], "run kael here, then ")[0].ends_with("can't hold it back: run kael here, then /plugins"));
         assert!(of(&[(News::Added, "x@m")])[0].contains("leaves it off") && of(&[]).is_empty());
         assert_eq!(of(&[(News::Unclear, "a"), (News::Unclear, "b")]), ["Kael can't read all that the plugins a and b run, so they stay off: /plugins"]);
+        assert_eq!(of(&[(News::OnlyGrok, "a")]), ["Grok goes without the plugin a, because what it would run isn't what you said yes to: /plugins"]);
         assert!(of(&[(News::NoSettings, "x is not valid JSON")])[0].contains("because Kael can't tell which plugins they turn on: x is not valid JSON."));
     }
 }

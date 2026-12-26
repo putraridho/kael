@@ -48,6 +48,7 @@ enum SurfaceWire {
     #[default]
     Tui,
     Acp,
+    Party,
 }
 
 impl SurfaceWire {
@@ -62,6 +63,7 @@ impl From<Surface> for SurfaceWire {
         match value {
             Surface::Tui => Self::Tui,
             Surface::Acp => Self::Acp,
+            Surface::Party => Self::Party,
         }
     }
 }
@@ -71,6 +73,7 @@ impl From<SurfaceWire> for Surface {
         match value {
             SurfaceWire::Tui => Self::Tui,
             SurfaceWire::Acp => Self::Acp,
+            SurfaceWire::Party => Self::Party,
         }
     }
 }
