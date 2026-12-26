@@ -1,5 +1,5 @@
 //! `/sessions`: the library of saved sessions (search, marks, export, import, disk). The
-//! rules live in [`kael_session::application::session_library`] and [`kael_session::infrastructure::session_import`]; this maps them onto
+//! rules live in [`kael_session::application::session_library`]; this maps them onto
 //! the screen.
 
 use std::path::{Path, PathBuf};
@@ -8,8 +8,7 @@ use crate::repl::session_cmds::resolve;
 use crate::repl::session::Repl;
 use kael_session::infrastructure::session_file::{self, DbSessions};
 use crate::repl::library_command::SessionsCmd;
-use kael_session::infrastructure::session_import as sessionimport;
-use kael_session::infrastructure::session_import::Found;
+use kael_session::infrastructure::session_import::{Source, MAX_FOUND};
 use kael_session::application::session_library as sessionlib;
 use kael_session::application::session_library::marks::{self, Mark};
 use kael_session::application::session_library::query::Query;
@@ -34,6 +33,9 @@ pub struct LibraryState {
 
 impl Repl {
     pub(super) fn sessions(&mut self, cmd: SessionsCmd) {
+        if let SessionsCmd::OwnChats { source, pick } = cmd {
+            return self.list_own_chats(source, pick);
+        }
         let lk = Look::new(self.out_style());
         let Some(state) = self.engine.state_dir().map(Path::to_path_buf) else {
             return self.console.out(&format!("  {}", lk.faint("Saving sessions is switched off, so there is no library.")));
@@ -47,7 +49,7 @@ impl Repl {
             SessionsCmd::Mark { n, mark } => self.mark_session(&state, n, &mark),
             SessionsCmd::Export { n, file } => self.export_session(&state, n, file.as_deref()),
             SessionsCmd::ImportFile(file) => self.import_file(&state, &file),
-            SessionsCmd::ImportHistory { source, pick } => self.import_history(&state, source, pick),
+            SessionsCmd::OwnChats { .. } => {}
             SessionsCmd::Disk => self.disk(&state),
             SessionsCmd::Clean { days } => {
                 let (n, bytes) = upkeep::clean(&DbSessions, &state, days, self.now());
@@ -132,41 +134,28 @@ impl Repl {
         }
     }
 
-    fn import_history(&mut self, state: &Path, source: sessionimport::Source, pick: Option<usize>) {
+    /// The chats of this folder that were started in one app: the same that `/resume` has.
+    fn list_own_chats(&mut self, source: Source, pick: Option<usize>) {
         let (lk, width) = (Look::new(self.out_style()), self.console.width());
-        let Some(home) = self.home.as_deref().map(Path::new) else {
-            return self.console.out(&format!("{} cannot find your home folder", lk.alert("✗")));
-        };
-        let found: Vec<Found> = sessionimport::discover(home, self.engine.dir()).into_iter().filter(|f| f.source == source).collect();
+        let found = self.own_chats(&[source]);
         if found.is_empty() {
-            return self.console.out(&format!("  {}", lk.faint(&format!("No {} history for this folder.", source.label()))));
+            return self.console.out(&format!("  {}", lk.faint(&format!("No {} chats for this folder.", source.label()))));
         }
-        let now = self.now();
         let Some(n) = pick else {
-            let mut lines = vec![menu_top(&format!("{} history", source.label()), &format!("{} in this folder", found.len()), width, &lk)];
-            for (i, f) in found.iter().enumerate() {
-                let title = sessionimport::load(f).ok().and_then(|t| t.first().map(|t| t.prompt.split_whitespace().collect::<Vec<_>>().join(" "))).unwrap_or_default();
-                let title: String = title.chars().take(70).collect();
-                lines.push(format!("{} {}", lk.faint(&format!("{:>3}.", i + 1)), lk.secondary(&title)));
-                lines.push(format!("     {}", lk.faint(&human_ago(now.saturating_sub(f.modified_ms)))));
+            let now = self.now();
+            let many = if found.len() == MAX_FOUND { "the newest " } else { "" };
+            let mut lines = vec![menu_top(&format!("{} chats", source.label()), &format!("{many}{} in this folder", found.len()), width, &lk)];
+            for (i, chat) in found.iter().enumerate() {
+                lines.push(format!("{} {}", lk.faint(&format!("{:>3}.", i + 1)), lk.secondary(&crate::render::clean(&chat.title))));
+                lines.push(format!("     {}", lk.faint(&human_ago(now.saturating_sub(chat.modified_ms)))));
             }
             lines.push(dashed(width, &lk));
-            lines.push(format!("{} {}", lk.faint("import one with"), lk.ink("/sessions import <claude|codex> <n>")));
+            lines.push(format!("{} {}", lk.faint("read one with"), lk.ink(&format!("/sessions import {} <n>", source.provider().as_str().replace("gemini", "antigravity")))));
             return self.page_out(&lines.iter().map(|l| truncate_to_width(l, width)).collect::<Vec<_>>().join("\n"));
         };
-        let Some(chosen) = found.get(n - 1) else {
-            return self.console.out(&format!("  {}", lk.faint(&format!("There is no history {n}; there are {}.", found.len()))));
-        };
-        let result = sessionimport::load(chosen)
-            .map_err(|e| e.to_string())
-            .and_then(|turns| {
-                let count = turns.len();
-                let saved = sessionimport::to_saved(turns, self.engine.dir(), chosen.modified_ms);
-                transfer::adopt(&DbSessions, &SystemHost, state, self.engine.dir(), saved, now).map(|_| count).map_err(|e| e.to_string())
-            });
-        match result {
-            Ok(count) => self.console.out(&format!("{} imported {count} turns from {}: /resume continues it on any provider", lk.ink("✓"), source.label())),
-            Err(e) => self.console.out(&format!("{} not imported: {e}", lk.alert("✗"))),
+        match found.get(n - 1) {
+            Some(chat) => self.read_own_chat(chat),
+            None => self.console.out(&format!("  {}", lk.faint(&format!("There is no chat {n}; there are {}.", found.len())))),
         }
     }
 
@@ -306,20 +295,20 @@ mod tests {
     }
 
     #[test]
-    fn history_import_lists_then_imports_from_claude_code() {
+    fn an_apps_chats_are_listed_and_opened_to_read_without_a_copy() {
         let mut r = rig("history");
         let home = PathBuf::from(r.repl.home.clone().unwrap());
-        assert!(run(&mut r, "/sessions import claude").contains("No Claude Code history"));
-        let dir = sessionimport::claude_project_dir(&home, &r.project);
+        assert!(run(&mut r, "/sessions import claude").contains("No Claude Code chats"));
+        let dir = kael_session::infrastructure::session_import::claude_project_dir(&home.join(".claude"), &r.project);
         std::fs::create_dir_all(&dir).unwrap();
         let line = |t: &str, body: &str| format!("{{\"type\":\"{t}\",\"message\":{body}}}\n");
         let text = line("user", "{\"role\":\"user\",\"content\":\"explain the build\"}") + &line("assistant", "{\"content\":[{\"type\":\"text\",\"text\":\"It uses cargo.\"}]}");
         std::fs::write(dir.join("one.jsonl"), text).unwrap();
         let listed = run(&mut r, "/sessions import claude");
-        assert!(listed.contains("explain the build"), "{listed}");
-        assert!(run(&mut r, "/sessions import claude 1").contains("imported 1 turns"));
-        let resumable = r.repl.engine.resumable().unwrap();
-        assert_eq!(resumable[0].title, "explain the build");
-        assert!(run(&mut r, "/sessions import claude 5").contains("There is no history 5"));
+        assert!(listed.contains("explain the build") && listed.contains("/sessions import claude <n>"), "{listed}");
+        assert!(run(&mut r, "/sessions import claude 5").contains("There is no chat 5"));
+        let read = run(&mut r, "/sessions import claude 1");
+        assert!(read.contains("It uses cargo.") && read.contains("reading a chat from Claude Code"), "{read}");
+        assert!(r.repl.engine.resumable().map_or(true, |saved| saved.is_empty()), "nothing is copied");
     }
 }

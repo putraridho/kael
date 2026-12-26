@@ -137,3 +137,14 @@ fn a_running_workers_question_is_read_with_how_long_until_its_rules_answer() {
     assert!(left <= most && left > most - 5_000, "{left}");
     let _ = std::fs::remove_dir_all(&state);
 }
+
+#[tokio::test]
+async fn a_command_during_the_first_message_does_not_bring_back_that_a_chat_is_read() {
+    let r = crate::repl::session::own_chats::tests::rig_reading("status-reading").await;
+    let mut app = super::App::new(r.dir.clone(), Default::default(), kael_approval::domain::mode::Mode::Edit, "auto".into(), Vec::new());
+    super::refresh(&mut app, &r.repl);
+    assert_eq!(app.reading, Some("Claude Code"));
+    app.reading = None;
+    super::refresh(&mut app, &r.repl.beside());
+    assert_eq!(app.reading, None);
+}

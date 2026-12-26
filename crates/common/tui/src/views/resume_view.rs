@@ -13,7 +13,8 @@
 //!
 //! Typing searches; Ctrl-P pins or unpins, Ctrl-T asks for a tag (Enter saves it, Esc drops
 //! it), Delete archives the session (it leaves the list; `/sessions archived` finds it). The
-//! marks are applied by the command once the view closes, whatever was chosen.
+//! marks are applied by the command once the view closes, whatever was chosen. A chat that was
+//! started in a provider's own app takes none: it is not Kael's.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -30,7 +31,7 @@ use crate::render::look::{self, gutter, keys, Look};
 use crate::render::width::pad_to_width;
 use crate::render::{display_width, truncate_to_width};
 use crate::views::interactive::{ctrl, field_key, typed, Drawn, Interactive, Step};
-use crate::views::session_picker::{Key, Outcome, Picker};
+use crate::views::session_picker::{app_name, Key, Outcome, Picker};
 
 /// Reads a saved session's turns for the preview.
 pub type Previews = Box<dyn Fn(&Path) -> Vec<TurnRecord> + Send>;
@@ -73,6 +74,11 @@ impl ResumeView {
 
     fn selected(&self) -> Option<&SessionEntry> {
         self.picker.selected().map(|i| &self.picker.entries()[i])
+    }
+
+    /// The selected session, when it is Kael's to mark.
+    fn to_mark(&self) -> Option<PathBuf> {
+        self.selected().filter(|e| e.app.is_none()).map(|e| e.path.clone())
     }
 
     fn done(&mut self, chosen: Option<PathBuf>) -> Step<ResumeOutcome> {
@@ -170,7 +176,8 @@ impl ResumeView {
         let mut rows = vec![fit(lk.strong(&crate::render::clean(&e.title)))];
         let mut facts = vec![crate::render::text::plural(e.info.turns, "turn", "turns")];
         facts.extend(per.iter().map(|(p, n)| format!("{p} {n}")));
-        rows.push(fit(lk.faint(&facts.join(" · "))));
+        let facts = e.app.map_or_else(|| facts.join(" · "), |app| format!("started in {}", app_name(app)));
+        rows.push(fit(lk.faint(&facts)));
         let marks = self.mark_words(e);
         if !marks.is_empty() {
             rows.push(fit(lk.secondary(&marks)));
@@ -194,6 +201,9 @@ impl ResumeView {
         if self.tagging.is_some() {
             return keys(&[("⏎", "save tag"), ("esc", "never mind")], width, lk);
         }
+        if self.selected().is_some_and(|e| e.app.is_some()) {
+            return keys(&[("↑↓", "move"), ("⏎", "read"), ("esc", "close")], width, lk);
+        }
         keys(&[("↑↓", "move"), ("⏎", "continue"), ("ctrl p", "pin"), ("ctrl t", "tag"), ("del", "archive"), ("esc", "close")], width, lk)
     }
 }
@@ -215,7 +225,7 @@ impl Interactive for ResumeView {
         if self.tagging.is_some() {
             return self.tag_key(k);
         }
-        let path = self.selected().map(|e| e.path.clone());
+        let path = self.to_mark();
         let key = match k.code {
             KeyCode::Char('p') if ctrl(k) => {
                 if let Some(path) = path {
@@ -313,7 +323,7 @@ mod tests {
     }
 
     fn entry(title: &str, turns: usize) -> SessionEntry {
-        SessionEntry { path: PathBuf::from(format!("{title}.db")), info: SessionInfo { turns, last_used_ms: NOW - 60_000, providers: vec![ProviderId::Codex], current: None }, title: title.into() }
+        SessionEntry { path: PathBuf::from(format!("{title}.db")), info: SessionInfo { turns, last_used_ms: NOW - 60_000, providers: vec![ProviderId::Codex], current: None }, title: title.into(), app: None }
     }
 
     fn turn(prompt: &str, reply: &str) -> TurnRecord {
@@ -387,5 +397,17 @@ mod tests {
             out.marks,
             vec![("watch test.db".into(), Mark::Pin(true)), ("watch test.db".into(), Mark::Tag("flaky".into())), ("debounce.db".into(), Mark::Archive(true))]
         );
+    }
+    #[test]
+    fn a_chat_from_an_app_is_offered_to_read_and_takes_no_marks() {
+        let theirs = SessionEntry { app: Some(ProviderId::Codex), ..entry("typed in codex", 0) };
+        let mut v = ResumeView::new(vec![theirs, entry("debounce", 7)], NOW, 10, (HashSet::new(), HashMap::new()), Box::new(|_: &Path| vec![turn("typed in codex", "done")]));
+        let rows = v.draw(110, 24, &lk()).rows;
+        assert!(rows[1].ends_with("┊ started in Codex"), "{rows:#?}");
+        assert!(rows[23].starts_with("[↑↓] move   [⏎] read   [esc] close"), "{rows:#?}");
+        v.key(&ctrl_key('p'));
+        v.key(&ctrl_key('t'));
+        v.key(&plain(KeyCode::Delete));
+        assert_eq!(press_all(&mut v, &[plain(KeyCode::Enter)]), Some(ResumeOutcome { chosen: Some("typed in codex.db".into()), marks: vec![] }));
     }
 }

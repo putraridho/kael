@@ -96,7 +96,7 @@ pub async fn run(r: &mut Rig, line: &str) -> Flow {
 
 pub const ANSWER: &str = "printf 'TOOL:Edit a.txt\\nTEXT:working\\nFIN:the answer\\n'; echo two >> a.txt";
 
-async fn judged_turn(r: &mut Rig, prompt: &str) -> TurnEnd {
+pub(super) async fn judged_turn(r: &mut Rig, prompt: &str) -> TurnEnd {
     let want = kael_judgment::domain::want::ProviderWant {
         task: kael_catalog::domain::model_table::TaskType::Feature,
         task_confidence: 0.9,

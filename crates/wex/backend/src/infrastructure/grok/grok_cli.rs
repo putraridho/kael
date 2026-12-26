@@ -50,13 +50,15 @@ pub struct GrokBackend {
     /// `--reasoning-effort` for a headless turn, when the person set one; over ACP the same
     /// level is handed to [`Acp::set_effort`].
     effort: Option<crate::Effort>,
+    /// A headless turn goes on in a copy of its session; over ACP [`Acp::copy_session`] knows.
+    copies: bool,
     /// Why the turn that was asked for last must not start.
     refused: Mutex<Option<String>>,
 }
 
 impl GrokBackend {
     pub fn new(bin: impl Into<String>) -> Self {
-        Self { bin: bin.into(), prompts: PromptFiles::default(), extra_env: Vec::new(), acp: None, effort: None, refused: Mutex::default() }
+        Self { bin: bin.into(), prompts: PromptFiles::default(), extra_env: Vec::new(), acp: None, effort: None, copies: false, refused: Mutex::default() }
     }
 
     /// Run over ACP (`grok agent stdio`) instead of headless `--single`. Headless Grok decides
@@ -156,7 +158,7 @@ impl Backend for GrokBackend {
     fn parse_line(&self, line: &str) -> Vec<Event> {
         match self.acp() {
             Some(mut acp) => acp.parse_line(line),
-            None => stream_events::parse_line(line),
+            None => stream_events::parse_line(line, self.copies),
         }
     }
 
@@ -214,6 +216,14 @@ impl Backend for GrokBackend {
 
     fn classify_error(&self, message: &str) -> ErrorKind {
         errors::classify(message)
+    }
+
+    fn copy_session(&mut self, started_in: Option<&std::path::Path>) -> bool {
+        self.copies = true;
+        if let Some(mut acp) = self.acp() {
+            acp.copy_session(started_in);
+        }
+        true
     }
 
     fn set_effort(&mut self, effort: crate::Effort) {

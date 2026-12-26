@@ -260,3 +260,19 @@ fn calls_and_their_results_carry_their_id_but_a_sub_agents_do_not() {
     let result = json!({"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}});
     assert!(matches!(&b.parse_line(&result.to_string())[..], [a, Event::ToolResult { .. }] if *a == id));
 }
+
+#[test]
+fn the_copy_is_named_as_soon_as_there_is_one() {
+    let init = r#"{"type":"system","subtype":"init","session_id":"copy"}"#;
+    let mut b = backend();
+    b.copy_session(None);
+    assert_eq!(b.parse_line(init), vec![Event::Copied("copy".into())]);
+    assert!(backend().parse_line(init).is_empty(), "nothing was copied");
+}
+
+#[test]
+fn a_conversation_claude_code_has_no_longer_is_lost() {
+    let refused = |error: &str| backend().parse_line(&json!({"type":"result","is_error":true,"errors":[error]}).to_string());
+    assert_eq!(refused("No conversation found with session ID: 1-2"), vec![Event::Failed { message: crate::LOST_THREAD.into() }]);
+    assert_eq!(refused("out of luck"), vec![Event::Failed { message: "out of luck".into() }]);
+}

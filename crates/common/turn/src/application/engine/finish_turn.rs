@@ -34,7 +34,7 @@ impl Engine {
             self.sessions.set_session_id(spec.provider, id);
         }
         let sent_chars = self.sessions.context_chars() + prompt.chars().count();
-        let had_it_all = self.sessions.missed_turns(spec.provider) == 0;
+        let had_it_all = self.sessions.missed_turns(spec.provider) == 0 && self.sessions.counts_all_turns();
         let shown = self.shown(&chosen.facts.reason, seen);
         self.sessions.record(TurnRecord {
             prompt: prompt.to_string(),

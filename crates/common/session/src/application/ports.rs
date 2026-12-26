@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::domain::own_chat::{ChatNow, OwnChat};
 use crate::domain::saved_session::{ResumeError, SavedSession, SessionEntry};
 use crate::domain::session::Sessions;
 use crate::domain::session_meta::MetaStore;
@@ -53,6 +54,15 @@ pub trait SessionStore: Send + Sync {
     /// Load the session under `path` whichever project it was saved in: one whose folder is
     /// gone (its worktree was removed) and that carries on in another.
     fn load_moved(&self, path: &Path) -> Result<SavedSession, ResumeError>;
+    /// What `chat`, one a provider's own app keeps, holds now; `None` when it can't be read.
+    fn own_chat_now(&self, _chat: &OwnChat) -> Option<ChatNow> {
+        None
+    }
+    /// Remember that the conversation a provider's CLI calls `id` is Kael's, before any session that
+    /// goes on in it is saved: it is never offered as one started in the provider's app.
+    fn note_thread(&self, _state_dir: &Path, _id: &str) -> std::io::Result<()> {
+        Ok(())
+    }
     /// Every saved session of every project, newest first: `(key, session, size)`.
     fn scan_all(&self, state_dir: &Path) -> Vec<(PathBuf, SavedSession, u64)>;
     /// Delete the session under `key`; true when there was one.
