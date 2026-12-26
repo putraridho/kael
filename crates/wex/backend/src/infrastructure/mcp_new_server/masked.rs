@@ -1,7 +1,7 @@
 //! A server's command or address, or what a provider says of it, as it may stand on the screen:
 //! with what looks like a key hidden and the rest readable. When in doubt it is hidden.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use serde_json::Value;
 
@@ -42,7 +42,7 @@ fn hidden(words: &[&str], is_a_line: bool) -> String {
         open = open_after(word, open.filter(|_| is_a_line));
         let goes_on = open.map_or(Next::Plain, Next::Quoted);
         let hide = match next {
-            _ if piped.contains(&at) => true,
+            _ if piped.contains_key(&at) => true,
             Next::Plain | Next::Shell => false,
             Next::Secret => is_a_secrets_value(unquoted(word)) && !["|", "||", "&&", ";", ">", ">>"].contains(word),
             Next::Login => word.contains(':') && !word.contains("://"),
@@ -52,13 +52,16 @@ fn hidden(words: &[&str], is_a_line: bool) -> String {
         if hide {
             next = match next {
                 Next::Quoted(quote) => open_after(word, Some(quote)).map_or(Next::Plain, Next::Quoted),
-                _ if piped.contains(&at) => goes_on,
+                _ if piped.contains_key(&at) => goes_on,
                 _ if SCHEMES.contains(&bare(word).to_ascii_lowercase().as_str()) => Next::Secret,
-                _ if says_a_secret_follows(word) => Next::Secret,
+                _ if says_a_secret_follows(word) || at > 0 && logs_in_to_redis(&shown, words[at - 1]) && !word.ends_with(';') => Next::Secret,
                 _ => goes_on,
             };
             if shown.last().is_none_or(|last| !last.ends_with(HIDDEN)) {
                 shown.push(HIDDEN.into());
+            }
+            if let Some((pipe, last)) = piped.get(&at).copied().flatten().zip(shown.last_mut()) {
+                last.push_str(&format!("|{}", without_key(pipe)));
             }
             continue;
         }
@@ -69,12 +72,14 @@ fn hidden(words: &[&str], is_a_line: bool) -> String {
                 shown.push(format!("-p{HIDDEN}"));
                 continue;
             }
-            _ if word.strip_prefix("-b").is_some_and(holds_cookies) && runs(&shown, &["curl"]) => {
-                next = goes_on;
-                shown.push(format!("-b{HIDDEN}"));
-                continue;
-            }
-            _ => without_key(word),
+            _ => match flag_before_its_key(&shown, word) {
+                Some(flag) => {
+                    next = goes_on;
+                    shown.push(format!("{flag}{HIDDEN}"));
+                    continue;
+                }
+                None => without_key(word),
+            },
         };
         next = match word.split_once('=') {
             Some(_) if seen.ends_with(HIDDEN) => goes_on,
@@ -83,7 +88,7 @@ fn hidden(words: &[&str], is_a_line: bool) -> String {
             _ if ["-c", "-lc", "-ic", "/c", "/C"].contains(word) => Next::Shell,
             _ if *word == "-p" && takes_a_password(&shown) && !words.get(at + 1).is_some_and(|value| is_a_port(value)) => Next::Secret,
             _ if PASSWORDS.iter().any(|(flag, programs)| flag == word && runs(&shown, programs)) || is_a_secret_setting(&shown, word) => Next::Secret,
-            _ if says_a_secret_follows(word) => Next::Secret,
+            _ if says_a_secret_follows(word) || logs_in_to_redis(&shown, word) || ["-b", "--body"].contains(word) && sets_githubs_secret(&shown) => Next::Secret,
             _ => Next::Plain,
         };
         shown.push(seen);
@@ -176,7 +181,7 @@ const PASSWORDS: [(&str, &[&str]); 3] = [("-a", &["redis-cli", "valkey-cli"]), (
 
 /// The name of the program that `word` calls, by its path or behind a quote or a bracket.
 fn program(word: &str) -> &str {
-    word.rsplit(['/', '\\', '=', '(', '\'', '"', '`']).next().unwrap_or(word)
+    word.rsplit(['/', '\\', '=', '(', '\'', '"', '`', '|']).next().unwrap_or(word)
 }
 
 /// How many words before one are looked at to know its command: a line can go on without end.
@@ -190,6 +195,27 @@ fn last_command(words: &[String]) -> impl Iterator<Item = &str> {
 /// Whether the command that `words` start runs one of `programs`.
 fn runs(words: &[String], programs: &[&str]) -> bool {
     last_command(words).any(|word| programs.contains(&program(word)))
+}
+
+/// Whether the word after `word` is what `redis-cli AUTH` in the command that `words` start gets.
+fn logs_in_to_redis(words: &[String], word: &str) -> bool {
+    word.eq_ignore_ascii_case("auth") && runs(words, &["redis-cli", "valkey-cli"])
+}
+
+/// Whether the command that `words` start is `gh secret set`.
+fn sets_githubs_secret(words: &[String]) -> bool {
+    runs(words, &["gh"]) && last_command(words).zip(last_command(words).skip(1)).any(|pair| pair == ("set", "secret"))
+}
+
+/// The flag that `word` starts with, right before a key, where only the command that `words` start tells that
+/// it is one: `curl -Ume:password`.
+fn flag_before_its_key(words: &[String], word: &str) -> Option<&'static str> {
+    let has = |flag: &str, is_a_key: fn(&str) -> bool| word.strip_prefix(flag).is_some_and(is_a_key);
+    let is_one = |value: &str| is_a_secrets_value(unquoted(value));
+    let of_curl = [("-b", has("-b", holds_cookies)), ("-U", has("-U", |login| login.contains(':')))];
+    let of_gh = [("-b", has("-b", is_one)), ("--body=", has("--body=", is_one))];
+    let first = |flags: [(&'static str, bool); 2]| flags.into_iter().find(|(_, is_there)| *is_there).map(|(flag, _)| flag);
+    first(of_curl).filter(|_| runs(words, &["curl"])).or_else(|| first(of_gh).filter(|_| sets_githubs_secret(words)))
 }
 
 /// Whether `word` is the name of a setting that holds a key and is set by the command that `words` start:
@@ -206,8 +232,8 @@ fn is_a_secret_setting(words: &[String], word: &str) -> bool {
 }
 
 /// Which of `words` are what a command gets as its password on a pipe, `echo … | docker login --password-stdin`,
-/// or in a here-string. What a command prints isn't known, so it stays, and so does the name of a variable.
-fn piped(words: &[&str]) -> BTreeSet<usize> {
+/// or in a here-string, each with what follows its pipe in the same word. What a command prints isn't known, so it stays, and so does the name of a variable.
+fn piped<'a>(words: &[&'a str]) -> BTreeMap<usize, Option<&'a str>> {
     let start_of = |at: usize| {
         let far = at.saturating_sub(REACH);
         words[far..at].iter().rposition(|word| word.ends_with(['|', ';', '&'])).map_or(far, |end| far + end + 1)
@@ -217,7 +243,7 @@ fn piped(words: &[&str]) -> BTreeSet<usize> {
     let takes_one = |command: &[&str]| {
         command.iter().any(|word| ["--password-stdin", "--with-token"].contains(&bare(word))) || command.windows(2).any(|pair| program(pair[0]) == "sudo" && ["-S", "--stdin"].contains(&pair[1]) || program(pair[0]) == "passwd" && pair[1] == "--stdin")
     };
-    let mut found = BTreeSet::new();
+    let mut found = BTreeMap::new();
     for (at, word) in words.iter().enumerate() {
         if let Some((before, after)) = word.split_once('|').filter(|(before, after)| !after.starts_with('|') && !before.ends_with('|')) {
             let end = words[at + 1..].iter().take(REACH).position(|word| word.contains(['|', ';', '&'])).map_or(words.len().min(at + REACH), |end| at + 2 + end);
@@ -228,16 +254,22 @@ fn piped(words: &[&str]) -> BTreeSet<usize> {
                 let first = first + words[first..at].iter().take_while(|word| !is_a_key(word)).count();
                 let mut open = None;
                 let end = (first..at).find(|at| { open = open_after(words[*at], open); open.is_none() }).map_or(at, |end| end + 1);
-                found.extend((first..end).filter(|at| is_a_key(words[*at])));
-                found.extend(Some(at).filter(|_| (first == at || open.is_some()) && is_a_key(before) && !before.is_empty()));
+                found.extend((first..end).filter(|at| is_a_key(words[*at])).map(|at| (at, None)));
+                found.extend(Some(at).filter(|_| (first == at || open.is_some()) && is_a_key(before) && !before.is_empty()).map(|at| (at, after_the_pipe(word, open))));
             }
         }
         if let Some(said) = word.strip_prefix("<<<") {
             let key = if said.is_empty() { at + 1 } else { at };
-            found.extend(Some(key).filter(|key| takes_one(&words[start_of(at)..at]) && words.get(*key).is_some_and(|word| is_a_key(word.trim_start_matches('<')) && !is_printed(word))));
+            found.extend(Some(key).filter(|key| takes_one(&words[start_of(at)..at]) && words.get(*key).is_some_and(|word| is_a_key(word.trim_start_matches('<')) && !is_printed(word))).map(|key| (key, None)));
         }
     }
     found
+}
+
+/// What stands after the first pipe in `word` that is in no quotes, where `open` was before it.
+fn after_the_pipe(word: &str, open: Option<char>) -> Option<&str> {
+    let is_one = |at: usize| open_after(&word[..at], open).is_none() && !word[..at].ends_with('\\');
+    word.match_indices('|').find(|(at, _)| is_one(*at)).map(|(at, _)| &word[at + 1..])
 }
 
 /// The programs of MongoDB that take a password: `mongodb-mcp-server` and a network `mongo-net` are none.
@@ -274,8 +306,8 @@ pub(super) fn ends_before_a_secret(word: &str) -> bool {
 fn without_key(word: &str) -> String {
     let shown = match word.split_once("://") {
         _ if word.contains(char::is_whitespace) => return spaced(word),
-        None if word.starts_with('-') && ["-u", "--user=", "--login="].iter().any(|flag| word.strip_prefix(flag).is_some_and(|login| login.contains(':'))) => {
-            return format!("{}{HIDDEN}", ["--user=", "--login="].into_iter().find(|flag| word.starts_with(flag)).unwrap_or("-u"));
+        None if word.starts_with('-') && ["-u", "--user=", "--login=", "--proxy-user="].iter().any(|flag| word.strip_prefix(flag).is_some_and(|login| login.contains(':'))) => {
+            return format!("{}{HIDDEN}", ["--user=", "--login=", "--proxy-user="].into_iter().find(|flag| word.starts_with(flag)).unwrap_or("-u"));
         }
         Some((scheme, rest)) => format!("{scheme}://{}", address(rest)),
         None if word.contains(['/', '\\']) && !word.contains(['=', ':']) => return path(word),
