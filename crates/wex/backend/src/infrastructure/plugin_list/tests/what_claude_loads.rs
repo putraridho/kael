@@ -687,6 +687,35 @@ fn in_a_worktree_an_install_for_the_main_folder_is_as_near() {
         let read = read(&Sources { dir: world.at("tree"), ..world.sources() });
         assert_eq!(read.plugins[0].by(Provider::Claude).unwrap().folder().unwrap(), world.at(folder));
     }
+    std::fs::create_dir_all(world.at("project/sub")).unwrap();
+    std::fs::create_dir_all(world.at("other")).unwrap();
+    let [main, tree, sub, other] = [("project", "cache/demo"), ("tree", "cache/two"), ("project/sub", "cache/two"), ("other", "cache/two")].map(|(project, at)| install(project, at));
+    for (all, dir, folder) in [([&tree, &main], "project", "cache/two"), ([&sub, &main], "project", "cache/two"), ([&main, &sub], "project/sub", "cache/demo"), ([&other, &tree], "project", "cache/two"), ([&other, &main], "tree", "cache/demo")] {
+        world.write(".claude/plugins/installed_plugins.json", &serde_json::json!({"plugins": {"demo@market": all}}).to_string());
+        let read = read(&Sources { dir: world.at(dir), ..world.sources() });
+        let shown: Vec<_> = read.plugins.iter().filter_map(|listed| listed.by(Provider::Claude)).map(|held| (held.folder().unwrap().to_path_buf(), held.state.clone())).collect();
+        assert_eq!(shown, [(world.at(folder), State::On)], "{all:?} in {dir}");
+    }
+}
+
+/// Where only the pointer of a worktree says which repository it is of, nobody can tell which copy runs.
+#[test]
+fn of_two_installs_both_count_where_it_is_not_sure_that_the_first_is_for_this_repository() {
+    let world = World::new();
+    world.in_claude(true);
+    demo(&world.at("cache/two"));
+    std::fs::create_dir_all(world.at("project/.git/worktrees/tree")).unwrap();
+    world.write("tree/.git", &format!("gitdir: {}\n", world.at("project/.git/worktrees/tree").display()));
+    let install = |project: &str, at: &str| serde_json::json!({"projectPath": world.at(project), "installPath": world.at(at)});
+    let states = |all: [serde_json::Value; 2]| {
+        world.write(".claude/plugins/installed_plugins.json", &serde_json::json!({"plugins": {"demo@market": all}}).to_string());
+        read(&world.sources()).plugins.iter().filter_map(|listed| listed.by(Provider::Claude)).map(|held| (held.folder().unwrap().to_path_buf(), held.state.clone())).collect::<Vec<_>>()
+    };
+    let (tree, main) = (install("tree", "cache/two"), install("project", "cache/demo"));
+    let mut both = states([tree.clone(), main.clone()]);
+    both.sort_by_key(|(folder, _)| folder.clone());
+    assert_eq!(both, [(world.at("cache/demo"), State::On), (world.at("cache/two"), State::Installed)]);
+    assert_eq!(states([main, tree]), [(world.at("cache/demo"), State::On)]);
 }
 
 /// FOUND with claude 2.1.358 (2026-12-25).

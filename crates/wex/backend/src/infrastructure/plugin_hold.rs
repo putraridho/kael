@@ -838,6 +838,25 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_holds_back_by_the_copy_that_claude_code_takes_in_the_repository() {
+        let world = World::new().with_plugins();
+        let at = |path: &str| world.0.path().join(path);
+        world.write("project/.git/worktrees/tree/gitdir", &format!("{}\n", at("tree/.git").display()));
+        world.write("tree/.git", &format!("gitdir: {}\n", at("project/.git/worktrees/tree").display()));
+        world.write("cache/other/hooks/hooks.json", r#"{"Stop":[{"hooks":[{"type":"command","command":"other"}]}]}"#);
+        let install = |project: &str, copy: &str| json!({"projectPath": at(project), "installPath": at("cache").join(copy)});
+        let installs = |all: [serde_json::Value; 2]| world.write(".claude/plugins/installed_plugins.json", &json!({ "plugins": { "asked@m": all } }).to_string());
+        world.write("project/.claude/settings.json", r#"{"enabledPlugins":{"asked@m":true}}"#);
+        installs([install("project", "asked"), install("tree", "other")]);
+        world.yes("asked");
+        assert_eq!(of(&world.holds().claude), [("asked@m", true)]);
+        installs([install("tree", "other"), install("project", "asked")]);
+        assert_eq!(of(&world.holds().claude), [("asked@m", false)], "the yes was to the other copy");
+        world.yes("asked");
+        assert_eq!(of(&world.holds().claude), [("asked@m", true)]);
+    }
+
+    #[test]
     fn a_plugin_installed_from_the_repositorys_marketplace_keeps_the_settings_in_a_worktree() {
         let world = World::new().with_plugins();
         let at = |path: &str| world.0.path().canonicalize().unwrap().join(path);

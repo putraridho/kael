@@ -269,17 +269,19 @@ fn of_two_installs_grok_takes_the_first_and_claude_lists_one_place_once() {
     assert_eq!(read(&world.sources()).plugins.len(), 1);
 }
 
+/// FOUND with claude 2.1.358 and 2.1.260 (2026-12-26): an install for any folder of the repository counts in
+/// all of it.
 #[test]
-fn an_install_for_a_folder_counts_below_it_and_not_above() {
+fn an_install_for_a_folder_counts_below_it_and_above_only_in_claude_code() {
     let world = World::new();
     world.in_claude(true);
     std::fs::create_dir_all(world.at("project/.git")).unwrap();
     std::fs::create_dir_all(world.at("project/a")).unwrap();
-    for (install, runs_in, counts) in [("project", "project", true), ("project", "project/a", true), ("project/a", "project", false), ("nowhere", "project", false)] {
+    for (install, runs_in, counts) in [("project", "project", [true; 2]), ("project", "project/a", [true; 2]), ("project/a", "project", [true, false]), ("nowhere", "project", [false; 2])] {
         installs(&world, &json!([{"scope": "project", "projectPath": world.at(install), "installPath": world.at("cache/demo")}]));
         let all = read(&Sources { dir: world.at(runs_in), ..world.sources() });
         let has = |provider| all.plugins.iter().any(|listed| listed.place == Place::Project && state(listed, provider) == Some(&State::On));
-        assert_eq!([has(Provider::Claude), has(Provider::Grok)], [counts; 2], "{install} in {runs_in}");
+        assert_eq!([has(Provider::Claude), has(Provider::Grok)], counts, "{install} in {runs_in}");
     }
 }
 

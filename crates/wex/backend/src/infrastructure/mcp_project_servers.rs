@@ -350,6 +350,21 @@ pub(super) fn folders_of_the_repository(dir: &Path) -> Vec<PathBuf> {
     files::up_to(&files::real(dir), &[".git"]).into_iter().map(Path::to_path_buf).collect()
 }
 
+/// Whether `dir` and `other` are in one repository: its main folder, a worktree of it or any folder below
+/// those. `Some(false)` where only one of the ways in which a worktree can name its repository says so.
+pub(super) fn are_in_one_repository(dir: &Path, other: &Path) -> Option<bool> {
+    let roots = [dir, other].map(|dir| folders_of_the_repository(dir).pop().unwrap_or_else(|| real_dir(dir)));
+    let share = |more: fn(&Path) -> Vec<PathBuf>| {
+        let [one, two] = roots.each_ref().map(|root| more(root).into_iter().chain([root.clone()]).collect::<Vec<_>>());
+        one.iter().any(|root| two.contains(root))
+    };
+    match () {
+        () if share(|root| files::in_main_repository(root).into_iter().collect()) => Some(true),
+        () if share(|root| files::main_repositories(root).into_iter().chain(files::trusted_repository(root)).map(|main| real_dir(&main)).collect()) => Some(false),
+        () => None,
+    }
+}
+
 /// A folder outside the project in `dir`, where a provider's command finds nothing of the
 /// project's: Kael's own, or the one for temporary files. `None` when both are in the project.
 pub fn outside(dir: &Path) -> Option<PathBuf> {

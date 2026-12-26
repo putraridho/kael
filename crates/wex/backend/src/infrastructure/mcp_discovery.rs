@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::mcp_new_server::without_comments;
-use super::mcp_project_servers::own_text;
+use super::mcp_project_servers::{are_in_one_repository, own_text};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum McpScope {
@@ -206,7 +206,7 @@ fn claude_plugins(project_dir: &Path, claude: &Path) -> Vec<(String, Value)> {
         if enabled.get(id) != Some(&true) {
             continue;
         }
-        let here = |i: &&Value| i["projectPath"].as_str().is_none_or(|p| Path::new(p) == project_dir);
+        let here = |i: &&Value| i["projectPath"].as_str().is_none_or(|p| are_in_one_repository(project_dir, Path::new(p)).is_some());
         let Some(dir) = installs.as_array().and_then(|a| a.iter().find(here)).and_then(|i| i["installPath"].as_str()) else { continue };
         let plugin = id.split('@').next().unwrap_or(id);
         servers.extend(plugin_servers(Path::new(dir)).into_iter().map(|(name, entry)| (format!("plugin:{plugin}:{name}"), entry)));
