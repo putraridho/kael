@@ -577,6 +577,20 @@ fn a_plugin_is_found_read_and_added_to_the_ticked_ais() {
 }
 
 #[test]
+fn the_search_marks_what_an_ai_has_without_a_marketplace() {
+    let shop = shop();
+    let marked = |has: Held| {
+        let (mut screen, _) = in_shop(&shop, vec![Listed { held: vec![has], ..plugin_at("docs") }], true);
+        press(&mut screen, &[KeyCode::Up, KeyCode::Enter]);
+        answered(&mut screen);
+        shown(&screen, 80, 28).contains("● Looks things up")
+    };
+    let own = Held { id: "docs".into(), ..held(Provider::Grok, State::On) };
+    assert!(marked(own.clone()));
+    assert!(!marked(Held { through_claude: true, ..own.clone() }) && !marked(Held { id: "other".into(), ..own }));
+}
+
+#[test]
 fn an_ai_that_cannot_have_it_says_why_and_a_failure_stays_on_the_page() {
     let shop = shop();
     let (mut screen, _) = in_shop(&shop, vec![], false);

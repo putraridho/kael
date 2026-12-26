@@ -337,6 +337,17 @@ fn of_two_that_claude_has_under_one_name_nobody_can_tell_which_grok_takes() {
     world.write(".claude/settings.json", r#"{"enabledPlugins":{"demo@a":true,"demo@b":true}}"#);
     let both = read(&world.sources()).plugins;
     assert_eq!(both.iter().map(|listed| state(listed, Provider::Grok).unwrap()).collect::<Vec<_>>(), [&State::Installed, &State::Installed]);
+
+    let world = World::new();
+    world.market("market", "github", &json!([{"name": "one", "source": "./plugins/one"}, {"name": "two", "source": "./plugins/two"}]));
+    for entry in ["one", "two"] {
+        demo(&world.at(&format!("markets/market/plugins/{entry}")));
+        named(&world.at(&format!("markets/market/plugins/{entry}")), "same");
+    }
+    world.write(".claude/settings.json", r#"{"enabledPlugins":{"one@market":true,"two@market":true}}"#);
+    world.write(".grok/config.toml", "[plugins]\nenabled = [\"same\"]\n");
+    let same: Vec<State> = read(&world.sources()).plugins.iter().flat_map(|listed| &listed.held).filter(|held| held.id == "same@market").map(|held| held.state.clone()).collect();
+    assert!(!same.is_empty() && same.iter().all(|state| *state == State::Installed), "two entries that call themselves the same: {same:?}");
 }
 
 /// `nice@m` of Claude Code's, whose manifest in the marketplace calls it `calls_itself`; those that Grok

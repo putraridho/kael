@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use kael_approval::application::extension_market::installer;
 use kael_shared::infrastructure::settings_file;
@@ -412,6 +412,10 @@ impl Has {
     }
 
     pub(super) fn now(from: &Sources, provider: Provider) -> Self {
+        Self::within(PATIENCE, from, provider)
+    }
+
+    pub(super) fn within(patience: Duration, from: &Sources, provider: Provider) -> Self {
         let read: Vec<Result<Value, String>> = Self::files(from, provider).iter().map(|file| settings(file, true).map(Option::unwrap_or_default)).collect();
         let whole = read.iter().filter_map(|read| read.as_ref().ok()).cloned().collect::<Vec<_>>();
         let standing = if provider == Provider::Claude { Standing::read(&whole) } else { Standing::default() };
@@ -421,7 +425,7 @@ impl Has {
         let closed = its_folder.filter(|folder| std::fs::read_dir(folder).is_err()).map(|folder| format!("{} can't be read", folder.display()));
         let unread = read.into_iter().find_map(Result::err).or(closed);
         let (mut all, mut everywhere) = (Vec::new(), Vec::new());
-        let read = read_in(&from.with_the_yeses_of_now(), PATIENCE);
+        let read = read_in(&from.with_the_yeses_of_now(), patience);
         let unread = unread.or(read.unread.into_iter().find(|why| why == LATE));
         for listed in read.plugins {
             for held in listed.held.into_iter().filter(|held| held.provider == provider && !held.through_claude) {

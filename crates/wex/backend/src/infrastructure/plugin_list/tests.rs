@@ -119,6 +119,21 @@ fn a_plugin_of_claudes_is_read_with_its_parts_and_grok_has_it_through_claude() {
     assert_eq!(demo.held.len(), 2, "no other provider has it");
 }
 
+/// FOUND with grok 1.0.116 (2026-12-26, `grok inspect --json`): it loads no server of a file without
+/// `mcpServers`.
+#[test]
+fn a_plugin_of_claudes_of_which_grok_gets_nothing_is_not_whole_there() {
+    let world = World::new();
+    world.in_claude(true);
+    std::fs::remove_dir_all(world.at("cache/demo")).unwrap();
+    world.write("cache/demo/.claude-plugin/plugin.json", r#"{"name":"demo"}"#);
+    world.write("cache/demo/.mcp.json", r#"{"docs":{"command":"docs"}}"#);
+    let without = || Provider::ALL.map(|provider| world.one().by(provider).map(|held| held.without.join(", ")));
+    assert_eq!(without(), [Some(String::new()), None, None, Some("all that is in it".into())]);
+    world.write("cache/demo/skills/a/SKILL.md", "A");
+    assert_eq!(without()[3].as_deref(), Some(""));
+}
+
 #[test]
 fn grok_follows_claudes_switch_unless_its_own_lists_name_the_plugin() {
     for (claude_on, lists, grok) in [
@@ -184,11 +199,19 @@ fn claudes_copy_in_a_marketplace_goes_before_the_one_that_grok_installed() {
         first(&world);
         std::fs::remove_file(world.at(".claude/plugins/installed_plugins.json")).unwrap();
         first(&world);
+        let config = std::fs::read_to_string(world.at(".grok/config.toml")).unwrap();
+        std::fs::remove_file(world.at(".grok/config.toml")).unwrap();
+        world.write(".claude/settings.json", "{}");
+        assert_eq!(world.groks().len(), 1, "the local ones name it");
+        std::fs::remove_file(world.at(".claude/settings.json")).unwrap();
+        world.write(".grok/config.toml", &config);
         std::fs::remove_file(world.at(".claude/settings.local.json")).unwrap();
         assert_eq!(world.groks(), [(own.clone(), State::On)], "Claude Code's settings don't name it");
         world.with_two_for_grok(on);
         world.write("markets/market/plugins/demo/.claude-plugin/plugin.json", r#"{"name":"demo","version":"1","version":"2"}"#);
-        assert_eq!(world.groks(), [(own, State::On)], "a manifest that Grok doesn't take leaves the name to the next");
+        assert_eq!(world.groks(), [(own.clone(), State::On)], "a manifest that Grok doesn't take leaves the name to the next");
+        world.write("markets/market/plugins/demo/.claude-plugin/plugin.json", r#"{"name":"other","version":"1","version":"2"}"#);
+        assert_eq!(world.groks(), [(own, State::On)], "nor does it give the plugin another one");
         world.write("markets/market/plugins/demo/.claude-plugin/plugin.json", r#"{"name":"demo"}"#);
         demo(&world.at(".grok/plugins/demo"));
         assert_eq!(world.groks(), [(world.at(".grok/plugins/demo"), State::On)]);

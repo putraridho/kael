@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use super::parts::{self, Manifest};
-use super::{Files, Hook};
+use super::{Files, Hook, Listed, Parts};
 use crate::infrastructure::mcp_list::Provider;
 
 /// Whether no one can tell which tools `matcher` is for. One that would take long to read counts
@@ -40,6 +40,18 @@ pub(super) fn hook_key(hook: &Hook) -> Option<String> {
     let has_a_matcher = !["Stop", "UserPromptSubmit"].contains(&hook.event.as_str());
     let (_, event) = KNOWN.iter().find(|(name, _)| runs && *name == hook.event && !(has_a_matcher && is_no_pattern(&hook.matcher)))?;
     Some(format!(":{}:{event}:{}:{}", hook.at.0, hook.at.1, hook.at.2))
+}
+
+/// Grok gets nothing of some plugins that it has through Claude Code, such as one whose servers stand in no
+/// `mcpServers` or that only its marketplace tells of.
+/// FOUND with grok 1.0.116 (2026-12-26, `grok inspect --json`).
+pub(super) fn say_where_grok_gets_nothing(listed: &mut Listed) {
+    let has_any = |parts: &Parts| !(parts.skills.is_empty() && parts.commands.is_empty() && parts.agents.is_empty() && parts.servers.is_empty() && parts.hooks.is_empty() && parts.programs.is_empty() && parts.unread.is_empty());
+    let claudes = listed.by(Provider::Claude).and_then(|held| held.files.as_ref()).is_some_and(|files| has_any(&files.parts));
+    let gets_none = |files: &Files| claudes && !has_any(&files.parts);
+    if let Some(held) = listed.held.iter_mut().find(|held| held.through_claude && held.without.is_empty() && held.files.as_ref().is_some_and(gets_none)) {
+        held.without.push("all that is in it".into());
+    }
 }
 
 /// The parts that `provider` leaves out of a plugin with these files.

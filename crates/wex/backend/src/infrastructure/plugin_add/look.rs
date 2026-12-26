@@ -284,7 +284,7 @@ fn leads_out(value: &Value) -> bool {
     let climbs = |word: &str| word.split(['/', '\\']).try_fold(0_usize, |depth, part| match part {
         ".." => depth.checked_sub(1),
         "" | "." => Some(depth),
-        root if root.starts_with('$') => Some(0),
+        root if root.contains('$') => Some(0),
         _ => Some(depth + 1),
     }).is_none();
     match value {
