@@ -30,7 +30,7 @@ If a plugin needs others, its page names them, and you add those first, or turn 
 
 ### Turn on or off
 
-`o` on its page, for each AI by itself. The plugin stays installed, and this counts for all your projects. Where a project's own settings turn one on that you turned off, that AI itself still uses it there, and Kael says so.
+`o` on its page, for each AI by itself: `space` switches the one that is marked, and `y` does it. The plugin stays installed, and this counts for all your projects. Where a project's own settings turn one on that you turned off, that AI itself still uses it there, and Kael says so.
 
 ### Delete
 
@@ -56,6 +56,8 @@ If a plugin needs others, its page names them, and you add those first, or turn 
 | `/plugins forget <name>` | Takes your yes back, at once |
 
 `add`, `update`, `on`, `delete` and `approve` show first what they would do or what the plugin runs, and the same line again does it. For `add`, `update`, `on`, `off` and `delete`, name AIs after the plugin for only those: `/plugins add context7 codex`. A repo, link or folder goes before the name: `/plugins add owner/repo context7`. A name with a space can stand in quotes: `/plugins update "my kit"`.
+
+`/plugins add <name>` finds only what a marketplace has. For a plugin that Claude has from a folder of yours, press `a` on its page, or name the folder: `/plugins add ~/plugins/kit codex`.
 
 ### From the shell
 
@@ -145,14 +147,14 @@ Your organization's settings count: `managed-settings.json` and the files in `ma
 
 ## What Kael holds back, and when you say yes
 
-Adding or updating a plugin is a yes, for all the ticked AIs and in each of your projects. For a plugin that only a project's files turn on, see "Plugins that a repo turns on" in the [guide](guide.md#one-shot-governance-and-extensions).
+Adding or updating a plugin is a yes, for all the ticked AIs and in each of your projects. For a plugin that only a project's files turn on, see [Plugins that a repo turns on](guide.md#plugins-that-a-repo-turns-on) in the guide.
 
 ### Before your yes
 
 - **Before you add,** Kael first gets the plugin to a folder of its own. The page shows its origin, every command that it runs by itself, also one that only Grok would start of Claude's plugin, and what Codex leaves out. When its files change before your `y`, nothing is added: open it again to read it anew.
 - **Read first:** `y` counts once you have scrolled through the whole page. One that comes too soon after the page opens doesn't count, and Kael says so. In a low window, what the plugin is for and where it is from stand in the text that you scroll.
 - **Keys on a page:** what could be a key is shown as `••••`, and so is every value of a server's environment and headers. Nothing is hidden before you add a plugin, or where somebody else's waits for your yes. One from a marketplace in a folder of your computer counts as yours.
-- **Your variables:** the page names those that a server gets, such as `GITHUB_TOKEN`, but not their values.
+- **Your variables:** the page names those that a server gets, such as `GITHUB_TOKEN`, but not their values. What doesn't look like a variable's name there is hidden.
 
 ### When a plugin waits
 
@@ -174,6 +176,7 @@ Press `y` on its page. That counts for every AI in which it waits, and Codex get
 
 Every file in the plugin's folder as it is then. When one of them changes, or can be run and couldn't before, the plugin is off again. What it fetches or starts from elsewhere, Kael can't tell.
 
+- **What it brings along later:** when Claude Code updates the plugin by itself, or turns it on, it also gets or turns on others that the plugin needs. Each of those that is new waits for a yes of its own.
 - **Only that plugin:** one of Claude Code's that its marketplace gave another name waits for a yes of its own, and the old one's page says what the marketplace calls it now. What takes the place of a plugin that you update, turn off or delete waits for your yes too.
 - **Not covered:** what git keeps in a `.git` at the top, two kinds of short notes that Claude Code writes into the copies that it installed, and one that Codex writes into its own.
 - **Python:** what it keeps of a script in `__pycache__` is no change. Kael deletes what is new there from the copies that the AIs made, and Python makes it again. In a folder of your own it deletes nothing, and the plugin waits for your yes: set `PYTHONDONTWRITEBYTECODE=1` for its hook to keep that from happening.
