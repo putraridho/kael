@@ -471,7 +471,12 @@ fn a_plugins_server_is_never_taken_for_kaels_or_for_another_plugins() {
 fn a_plugin_that_kael_cant_read_all_of_is_named() {
     let many: serde_json::Map<String, serde_json::Value> = (0..300).map(|n| (format!("s{n}"), json!({ "command": "x" }))).collect();
     let (home, dir) = home("untold", &[
-        (".codex/config.toml", "[plugins.\"many@m\"]\nenabled = true\n[plugins.\"odd@m\"]\nenabled = true\n[plugins.\"fine@m\"]\nenabled = true\n[plugins.\"off@m\"]\nenabled = false\n"),
+        (".codex/config.toml", "[plugins.\"many@m\"]\nenabled = true\n[plugins.\"odd@m\"]\nenabled = true\n[plugins.\"fine@m\"]\nenabled = true\n[plugins.\"off@m\"]\nenabled = false\n[plugins.\"odd@n\"]\nenabled = true\n[plugins.\"hooky@m\"]\nenabled = true\n"),
+        (".codex/plugins/cache/n/odd/1/.codex-plugin/plugin.json", r#"{"name":"odd"}"#),
+        (".codex/plugins/cache/n/odd/1/.mcp.json", "{"),
+        (".codex/plugins/cache/m/hooky/1/.codex-plugin/plugin.json", r#"{"name":"hooky"}"#),
+        (".codex/plugins/cache/m/hooky/1/hooks/hooks.json", "{"),
+        (".codex/plugins/cache/m/hooky/1/.mcp.json", r#"{"a":{"command":"a"}}"#),
         (".codex/plugins/cache/m/many/1/.codex-plugin/plugin.json", r#"{"name":"many"}"#),
         (".codex/plugins/cache/m/many/1/.mcp.json", &serde_json::Value::from(many).to_string()),
         (".codex/plugins/cache/m/odd/1/.codex-plugin/plugin.json", r#"{"name":"odd"}"#),
@@ -483,10 +488,15 @@ fn a_plugin_that_kael_cant_read_all_of_is_named() {
         (".claude/settings.json", "{"),
     ]);
     let sources = crate::infrastructure::plugin_list::Sources { dir, home: Some(home.clone()), codex: Some(home.join(".codex")), claude: Some(home.join(".claude")), ..Default::default() };
-    let said = untold(&crate::infrastructure::plugin_list::read(&sources));
+    let listed = crate::infrastructure::plugin_list::read(&sources);
+    let said = untold(&listed);
+    let late = untold(&crate::infrastructure::plugin_list::read_in(&sources, std::time::Duration::ZERO));
     let _ = std::fs::remove_dir_all(&home);
     assert!(said.len() == 3 && said[0].contains("settings.json") && said[0].ends_with(", so servers of plugins can be missing here"), "{said:?}");
-    assert_eq!(said[1..], ["many", "odd"].map(|name| format!("Kael can't read all of the plugin {name}, so servers of it can be missing here: /plugins {name}")));
+    assert_eq!(said[1..], ["many", "odd"].map(|name| format!("Kael can't read all of the plugin {name}, so servers of it can be missing here: /plugins {name}")), "one line for both that are called odd");
+    let hooky = listed.plugins.iter().find(|plugin| plugin.name == "hooky").unwrap();
+    assert!(!hooky.held[0].files.as_ref().unwrap().parts.unread.is_empty(), "its servers are all here, and its hooks aren't");
+    assert!(late.iter().any(|why| why.contains("takes too long")) && !late.iter().any(|why| why.contains("all of the plugin")), "one line for all of them: {late:?}");
 }
 
 #[test]

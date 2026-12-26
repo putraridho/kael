@@ -324,7 +324,8 @@ impl Reading<'_> {
         let folder = found.folder.filter(|folder| found.is_closed || folder.is_dir());
         let known = found.manifest.or_else(|| self.manifest(folder.as_deref().filter(|_| !found.is_closed)?, found.provider));
         let refused = known.as_ref().filter(|_| folder.is_some()).and_then(|manifest| manifest.refused_by(found.provider));
-        let is_read = known.is_some() && self.has_time();
+        let is_in_time = self.has_time();
+        let is_read = known.is_some() && is_in_time;
         let manifest = known.unwrap_or_default();
         let notes_of = |folder: &Path| Some(found.provider).filter(|provider| self.from.is_installed_by(*provider, folder));
         let mut files = folder.map(|folder| {
@@ -333,7 +334,7 @@ impl Reading<'_> {
             } else if is_read {
                 Parts { prefix: manifest.name_of(&found.id, found.from.is_some(), &folder), ..parts::of(&folder, &manifest, found.provider) }
             } else {
-                Parts { unread: vec!["its files".into()], ..Parts::default() }
+                Parts { unread: vec!["its files".into()], hides_servers: is_in_time, ..Parts::default() }
             };
             Files { parts, whole: Whole::of(manifest.says(), notes_of(&folder)), folder }
         });
