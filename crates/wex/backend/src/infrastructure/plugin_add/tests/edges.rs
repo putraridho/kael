@@ -154,8 +154,6 @@ fn installed_twice() {
     let mut settings: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&own).unwrap()).unwrap();
     settings["enabledPlugins"] = json!({});
     write(&own, &settings.to_string());
-    let waits = home.row("demo").by(Provider::Claude).unwrap().waits.clone().unwrap();
-    crate::infrastructure::plugin_list::keep(&home.at("kael"), &waits.yes.unwrap()).unwrap();
     let its = home.row("demo").by(Provider::Claude).unwrap().clone();
     assert!(its.is_off_elsewhere() && !is_on(&its), "{its:?}");
     let refused = home.read("o/shop", "demo").of(Provider::Claude).unwrap_err();

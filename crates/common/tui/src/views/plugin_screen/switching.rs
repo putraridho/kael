@@ -5,7 +5,7 @@ use kael_backend::infrastructure::plugin_add::{is_on, stays_as_it_is};
 use kael_backend::infrastructure::plugin_list::Listed;
 
 use super::adding::in_words;
-use super::draw::{title, Keys};
+use super::draw::{title, unread, Keys};
 use super::ticks::{Tick, Ticks};
 use super::{AtWork, Shelf};
 use crate::render::look::{menu_top, section, Look};
@@ -38,8 +38,12 @@ impl Switching {
         let keys = Keys::new(hints, width, lk);
         let mut body = vec![String::new(), section("on in", "", width, lk)];
         body.extend(self.ticks.rows(width, lk));
+        body.extend(unread(shelf, width, lk));
         body.push(String::new());
         body.extend(wrapped("This counts for all your projects. Off, it stays installed, and nothing of it runs.", width, |l| lk.ink(l)));
+        if wanted.iter().any(|(provider, _)| *provider == Provider::Grok) {
+            body.extend(wrapped("Grok writes its config.toml anew for that, and the comments in it go.", width, |l| lk.secondary(l)));
+        }
         body.truncate(height.saturating_sub(head.len() + 2 + keys.rows + said.len()));
         Parts { head, body, foot: said, keys: keys.shown(at_work, true, false, width, lk), ..Parts::default() }
     }

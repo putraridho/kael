@@ -159,7 +159,7 @@ impl Comparing<'_> {
 
 /// The text of a command, without what stands over it.
 fn body(text: &str) -> &str {
-    let rest = text.strip_prefix("---\n").and_then(|rest| Some(rest.split_once("\n---")?.1.split_once('\n')?.1));
+    let rest = text.strip_prefix("---\n").and_then(|rest| Some(rest.split_once("\n---")?.1));
     rest.unwrap_or(text).trim()
 }
 

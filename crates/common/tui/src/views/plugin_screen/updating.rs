@@ -8,7 +8,7 @@ use kael_backend::infrastructure::plugin_add::{is_the_one, ToUpdate, Update};
 use kael_backend::infrastructure::plugin_list::Held;
 
 use super::adding::{in_words, page, what};
-use super::draw::{caps_first, facts, Keys};
+use super::draw::{caps_first, facts, unread, Keys};
 use super::reader::Reader;
 use super::ticks::{Tick, Ticks};
 use super::{AtWork, Job, Pause, Shelf};
@@ -68,7 +68,8 @@ impl Updating {
     /// After an update that didn't work in all of them: `None` where each has it. `now`: what the AIs have.
     pub fn with_what_is_left(mut self, now: &[Held]) -> Option<Self> {
         let newest = self.newest.as_mut()?;
-        newest.of.retain(|one| now.iter().any(|held| held.provider == one.was.provider && held.id == one.was.id && is_the_one(held, &one.was)));
+        newest.keep_those(|was| now.iter().any(|held| held.provider == was.provider && held.id == was.id && is_the_one(held, was)));
+        self.reader.turned();
         let on = self.ticks.ticked();
         self.ticks = Ticks::new(newest.of.iter().map(|one| Tick { provider: one.was.provider, from: None, is_on: on.contains(&one.was.provider), why_not: one.why_not.clone() }));
         newest.of.iter().any(|one| one.why_not.is_none()).then_some(self)
@@ -81,11 +82,14 @@ impl Updating {
     pub fn draw(&self, shelf: &Shelf, said: Vec<String>, at_work: Option<AtWork>, (width, height): (usize, usize), lk: &Look) -> Parts {
         let mut head = vec![menu_top(&format!("update {}", visible(&self.name)), "", width, lk)];
         let Some(newest) = self.newest.as_ref().filter(|newest| !newest.of.is_empty()) else {
-            let body = match &self.error {
+            let mut body = match &self.error {
                 Some(why) => wrapped(&visible(&format!("✗ {}", caps_first(why))), width, |l| lk.alert(l)),
                 None if self.newest.is_some() => wrapped(&self.newest.as_ref().map(|newest| is_new(&self.name, newest)).unwrap_or_default(), width, |l| lk.ink(l)),
                 None => wrapped("Getting the newest version, to show you what changes. Nothing is updated yet…", width, |l| lk.faint(l)),
             };
+            if self.newest.is_some() {
+                body.extend(unread(shelf, width, lk));
+            }
             return Parts { head, body, keys: vec![keys(&[("esc", "back")], width, lk)], ..Parts::default() };
         };
         head.push(section("update it in", "", width, lk));
@@ -95,7 +99,7 @@ impl Updating {
         let hints = [self.can_go().then_some(("y", yes.as_str())), (!self.is_old && self.ticks.has_a_choice()).then_some(("←→ space", "choose")), Some(("↑↓", "scroll")), Some(("esc", "back"))];
         let keys = Keys::new(hints, width, lk);
         let room = height.saturating_sub(head.len() + 2 + keys.rows + said.len());
-        let shown = self.reader.shown(|| text(newest, &shelf.providers, width, lk), width, room, self.can_go().then_some("update it"), lk);
+        let shown = self.reader.shown(|| [unread(shelf, width, lk), text(newest, width, lk)].concat(), width, room, self.can_go().then_some("update it"), lk);
         let keys = keys.shown(at_work, self.reader.is_read(), shown.is_cut, width, lk);
         Parts { head, body: shown.body, foot: std::iter::once(shown.under).chain(said).collect(), keys, ..Parts::default() }
     }
@@ -141,8 +145,8 @@ fn named(files: &[String], run: &[String]) -> String {
     if more > 0 { format!("{named} and {more} more") } else { named }
 }
 
-/// What changes, and then all of the new version: the yes is for that. Nothing is hidden.
-pub(super) fn text(newest: &ToUpdate, providers: &[Provider], width: usize, lk: &Look) -> Vec<String> {
+/// What changes, and then all of the new version for the AIs that can get it: the yes is for that. Nothing is hidden.
+pub(super) fn text(newest: &ToUpdate, width: usize, lk: &Look) -> Vec<String> {
     let mut all: Vec<(Vec<&str>, Vec<String>)> = Vec::new();
     for one in &newest.of {
         let changes = changes(newest, one);
@@ -169,7 +173,8 @@ pub(super) fn text(newest: &ToUpdate, providers: &[Provider], width: usize, lk: 
     rows.push(section("the new version", "", width, lk));
     rows.extend(what(&newest.plugin, width, lk));
     rows.push(String::new());
-    rows.extend(page(&newest.plugin, providers, "Once updated", width, lk));
+    let theirs: Vec<Provider> = newest.of.iter().map(|one| one.was.provider).collect();
+    rows.extend(page(&newest.plugin, &theirs, "Once updated", width, lk));
     rows
 }
 

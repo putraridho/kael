@@ -11,7 +11,7 @@ use super::codex::starts::{misses_the_account, quoted};
 use super::mcp_health_check::forget_checks;
 use super::mcp_list::Provider;
 use super::mcp_project_servers::settings;
-use super::plugin_list::{has_no_hooks, hooks_for_codex, keep, read, settle, take_back, For, Held, Listed, Sources, State, Why};
+use super::plugin_list::{has_no_hooks, hooks_for_codex, keep, keep_old_in_codex, read, settle, take_back, yes_in_codex, For, Held, Listed, Sources, State, Why};
 use kael_approval::application::extensions::Places;
 use kael_shared::infrastructure::env_file;
 
@@ -40,7 +40,7 @@ pub fn say_yes(dir: &Path, plugin: &Listed) -> (Vec<Provider>, Vec<(Provider, St
     let user = Places::from_env(dir).user;
     let (mut given, mut failed) = (Vec::new(), Vec::new());
     for held in plugin.takes_a_yes() {
-        let done = trust_in_codex(held).and_then(|()| {
+        let done = trust_in_codex(user.as_deref(), held).and_then(|()| {
             let yes = held.waits.as_ref().and_then(|waits| waits.yes.as_ref());
             keep(user.as_deref().ok_or("there is no folder to keep it in")?, yes.ok_or("it can't have one")?)
         });
@@ -54,16 +54,20 @@ pub fn say_yes(dir: &Path, plugin: &Listed) -> (Vec<Provider>, Vec<(Provider, St
 }
 
 /// Codex wants a yes of its own for the hooks, and another one for each version. All of the files have to
-/// have been looked at.
-pub(super) fn trust_in_codex(held: &Held) -> Result<(), String> {
+/// have been looked at. Where it gets none, also because the person has all hooks off there, the one that it
+/// has counts for no more than the version before.
+pub(super) fn trust_in_codex(user: Option<&Path>, held: &Held) -> Result<(), String> {
     let Some(files) = held.files.as_ref().filter(|_| held.provider == Provider::Codex) else { return Ok(()) };
     let config = codex_home().and_then(|home| settings(&home.join("config.toml"), true).ok().flatten()).unwrap_or_default();
-    let hooks = if has_no_hooks(&config) { Vec::new() } else { hooks_for_codex(&held.id, files) };
+    let hooks = hooks_for_codex(&held.id, files);
     if hooks.is_empty() {
         return Ok(());
     }
     let (variable, command) = Provider::Codex.command();
-    codex_hooks::trust(&env_file::lookup(variable).unwrap_or_else(|| command.into()), &held.id, files, &hooks)
+    let done = if has_no_hooks(&config) { Ok(false) } else { codex_hooks::trust(&env_file::lookup(variable).unwrap_or_else(|| command.into()), &held.id, files, &hooks).map(|()| true) };
+    let old = hooks.iter().filter(|_| done != Ok(true)).filter_map(|hook| Some((hook.key.clone(), yes_in_codex(&config, &hook.key)?))).collect();
+    let kept = user.map_or(Ok(()), |user| keep_old_in_codex(user, &held.id, &old));
+    done.and(kept)
 }
 
 /// Take back the person's yeses to `plugin`.

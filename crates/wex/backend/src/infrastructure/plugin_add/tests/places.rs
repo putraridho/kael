@@ -180,6 +180,7 @@ fn git_uses_the_ssh_that_this_computer_sets_but_not_that_of_a_project() {
 #[ignore = "run by git_uses_the_ssh_that_this_computer_sets_but_not_that_of_a_project"]
 fn downloads_with_the_computers_ssh_in_its_home() {
     let home = Home::here();
+    std::env::remove_var("GIT_CONFIG_NOSYSTEM");
     std::env::set_var("GIT_CONFIG_SYSTEM", home.at("system"));
     git(&home.at("project"), &["init", "-q"]);
     git(&home.at("project"), &["config", "core.sshCommand", "the-projects"]);
