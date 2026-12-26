@@ -260,7 +260,7 @@ impl Repl {
             format!("`{shown}` is in {}, which Kael can't change: take it out there by hand", in_a_row(&left.iter().map(|held| host.shown_in(held)).collect::<Vec<_>>()))
         } else if removable.is_empty() {
             match list[0].place {
-                Place::Plugin => format!("`{shown}` comes from a plugin, which is where you turn it off or delete it: /plugins {}", visible(list[0].brought.as_ref().map_or(server, |brought| &brought.plugin))),
+                Place::Plugin => format!("`{shown}` comes from a plugin, which is where you turn it off or delete it: /plugins {}", visible(&as_typed(list[0].brought.as_ref().map_or(server, |brought| &brought.plugin)))),
                 Place::ClaudeAi => format!("`{shown}` is a claude.ai connector: remove it in your connector settings on claude.ai"),
                 _ => format!("`{shown}` is built in: /agents off turns it off"),
             }
@@ -322,7 +322,7 @@ impl Repl {
         McpHost { dir: self.engine.dir().to_path_buf(), extra_dirs: self.engine.extra_dirs(), home: self.home.as_deref().map(Path::new).map(Path::to_path_buf), orchestrate: self.engine.orchestrate() }
     }
 
-    fn mcp_listed(&self) -> Vec<Listed> {
+    pub(super) fn mcp_listed(&self) -> Vec<Listed> {
         let host = self.mcp_host();
         host.read(&host.project()).servers
     }

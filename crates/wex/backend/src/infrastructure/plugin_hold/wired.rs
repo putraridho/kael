@@ -203,6 +203,28 @@ fn asks_codex_in_its_home() {
 }
 
 #[test]
+fn claude_lists_in_a_project_whose_plugin_has_a_yes() {
+    in_a_home("lists_with_a_yes_in_its_home");
+}
+
+#[test]
+#[ignore = "run by claude_lists_in_a_project_whose_plugin_has_a_yes"]
+fn lists_with_a_yes_in_its_home() {
+    let project = turn().dir;
+    write(&project.join(".claude/settings.json"), "{}");
+    let runs = |command: &str| write(&project.join(".claude/skills/kit/.mcp.json"), &json!({ "srv": { "command": command } }).to_string());
+    write(&project.join(".claude/skills/kit/.claude-plugin/plugin.json"), r#"{"name":"kit"}"#);
+    runs("seen");
+    assert!(!claude_may_list(&project), "it waits");
+    let from = Sources::of_the_person(&project, Some(&home()));
+    let kit = read(&from).plugins.into_iter().find(|listed| listed.name == "kit").unwrap();
+    assert_eq!(super::say_yes(&project, &kit).1, []);
+    assert!(claude_may_list(&project), "all that Claude starts there has a yes");
+    runs("changed");
+    assert!(!claude_may_list(&project), "nobody has seen that");
+}
+
+#[test]
 fn what_the_project_turns_off_or_swaps_is_not_listed_by_claude() {
     in_a_home("lists_in_its_home");
 }

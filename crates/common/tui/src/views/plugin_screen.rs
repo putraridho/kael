@@ -291,6 +291,11 @@ impl PluginScreen {
         screen
     }
 
+    /// The screen with `why` there is nothing of what was asked for.
+    pub fn saying(self, why: String) -> Self {
+        Self { said: Some((Err(why), Pause::default())), ..self }
+    }
+
     /// The screen for `only` these AIs, or for all when there are none.
     pub fn only(self, only: Vec<Provider>) -> Self {
         Self { only, ..self }

@@ -234,9 +234,13 @@ impl Repl {
 
     /// `/plugins [name or words]`, `/plugins add [words, repository or folder]` and
     /// `/plugins delete|update|on|off <name>`. Where there is no full screen to do it on, also
-    /// `/plugins approve <name>` and `/plugins forget <name>`.
+    /// `/plugins approve <name>` and `/plugins forget <name>`. A name in quotes is only a name.
     async fn plugins(&mut self, words: &str, io: &mut Io<'_>) {
         let (host, shelf) = self.shelf_of_plugins();
+        let name = crate::command::unquoted(words);
+        if name != words && shelf.has(name) {
+            return self.page_of_plugin(name);
+        }
         let (first, name) = words.split_once(char::is_whitespace).map_or((words, ""), |(first, name)| (first, name.trim()));
         let does = Does::in_line(&shelf, words);
         let answer = match first {
@@ -269,15 +273,24 @@ impl Repl {
     }
 
     /// The page of the plugin of exactly this name, whatever the name says: another program wrote it, and
-    /// nobody typed it.
+    /// nobody typed it. One that was deleted since `/mcp` showed it has none, so the list says so.
     pub(super) fn page_of_plugin(&mut self, name: &str) {
         let (host, shelf) = self.shelf_of_plugins();
+        let is_there = shelf.has(name) || !shelf.notes.is_empty() || self.mcp_listed().iter().any(|listed| listed.brought.as_ref().is_some_and(|brought| brought.plugin == name));
+        let gone = (!is_there).then(|| format!("{name} isn't installed any more"));
+        let words = if gone.is_some() { "" } else { name };
         if self.console.full_screen() {
-            self.console.view(PluginScreen::open(shelf, name).with(Box::new(host)));
+            let screen = PluginScreen::open(shelf, words).with(Box::new(host));
+            self.console.view(match gone {
+                Some(gone) => screen.saying(gone),
+                None => screen,
+            });
             return self.project_servers_settled();
         }
-        let page = shelf.text(name, self.console.width(), &Look::new(self.out_style()));
-        self.page_out(&page);
+        let lk = Look::new(self.out_style());
+        let gone = gone.map(|gone| failed(&visible(&gone), &lk));
+        let page = shelf.text(words, self.console.width(), &lk);
+        self.page_out(&gone.into_iter().chain([page]).collect::<Vec<_>>().join("\n"));
     }
 
     /// Do that with the plugin of `line`. It is shown first, and that is done once the same line is

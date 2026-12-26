@@ -213,7 +213,7 @@ pub fn without_a_servers_key(line: &str) -> Option<&'static str> {
 }
 
 /// A name typed whole, with the quotes one around a space may have.
-fn unquoted(name: &str) -> &str {
+pub(crate) fn unquoted(name: &str) -> &str {
     ['"', '\''].iter().find_map(|q| name.strip_prefix(*q)?.strip_suffix(*q)).unwrap_or(name)
 }
 

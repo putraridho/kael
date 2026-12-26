@@ -365,7 +365,7 @@ pub fn outside(dir: &Path) -> Option<PathBuf> {
 pub fn claude_may_list(dir: &Path) -> bool {
     use kael_approval::infrastructure::claude_settings_file::local_settings_trusted;
     let holds = super::plugin_hold::Holds::of(dir, &[]);
-    read(dir, &[]).settled_for(ProjectFile::Shared) && !holds.holds_back_from_claude() && for_claude::servers_besides(&files::real(dir), &Default::default()).is_none() && local_settings_trusted(&kael_shared::infrastructure::system_host::SystemHost, dir)
+    read(dir, &[]).settled_for(ProjectFile::Shared) && !holds.holds_back_from_claude() && for_claude::servers_besides(&files::real(dir), &holds.claude).is_none() && local_settings_trusted(&kael_shared::infrastructure::system_host::SystemHost, dir)
 }
 
 /// Names a project's server never gets: Kael attaches its own servers under them, and lets some

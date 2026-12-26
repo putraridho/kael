@@ -794,8 +794,8 @@ echo '[{"name":"maps","enabled":true,"auth_status":"not_logged_in"}]'
                 assert_eq!(ask("maps"), None, "Claude has it by now, and it wasn't there to be asked for");
             }
             "names" => {
-                says("plugin:kit:evil [31mred: x - ✔ Connected\nplugin:kit:rtl abc: x - ✔ Connected\nplugin:kit:new line: x - ✔ Connected\n", "0");
-                for name in ["evil\u{1b}[31mred", "rtl\u{202e}abc", "new\nline"] {
+                says("plugin:kit:evil [31mred: x - ✔ Connected\nplugin:kit:rtl abc: x - ✔ Connected\nplugin:kit:new line: x - ✔ Connected\nplugin:kit:two: words: x - ✔ Connected\n", "0");
+                for name in ["evil\u{1b}[31mred", "rtl\u{202e}abc", "new\nline", "two: words"] {
                     assert_eq!(ask(name), None, "{name:?} is connected");
                 }
                 assert!(ask("gone").is_some());
