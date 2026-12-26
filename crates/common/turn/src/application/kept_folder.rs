@@ -10,7 +10,8 @@ use kael_approval::domain::permission_request::PermissionRequest;
 use kael_approval::domain::shell_folder::folder_after;
 use kael_approval::domain::tool_input::{InputValue, ToolInput};
 
-pub(super) struct KeptFolder {
+#[derive(Default)]
+pub struct KeptFolder {
     /// The folders besides the project where the shell may stay; from any other it goes back to
     /// the project.
     others: Vec<PathBuf>,
@@ -27,19 +28,19 @@ struct Now {
 }
 
 impl KeptFolder {
-    pub(super) fn new(others: Vec<PathBuf>) -> Self {
+    pub(crate) fn new(others: Vec<PathBuf>) -> Self {
         Self { others, now: Mutex::default() }
     }
 
     /// `req` may run: its `cd` counts for the next one.
-    pub(super) fn runs(&self, req: &PermissionRequest) {
+    pub(crate) fn runs(&self, req: &PermissionRequest) {
         if let Some(command) = req.input.str_field("command").filter(|_| req.tool == "Bash") {
             self.now.lock().unwrap_or_else(PoisonError::into_inner).ran.push(command.to_string());
         }
     }
 
     /// `req` with the folder it runs in, when that is not the project's.
-    pub(super) fn named(&self, req: &PermissionRequest, places: &Places) -> Option<PermissionRequest> {
+    pub(crate) fn named(&self, req: &PermissionRequest, places: &Places) -> Option<PermissionRequest> {
         if req.tool != "Bash" || req.input.str_field("folder").is_some() {
             return None;
         }

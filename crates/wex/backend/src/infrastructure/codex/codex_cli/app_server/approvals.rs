@@ -165,7 +165,7 @@ impl CodexBackend {
             input["description"] = json!(reason);
         }
         if params["approvalId"].as_str().is_some_and(|id| id.starts_with(SANDBOX_RETRY)) {
-            input["asked again"] = json!("Codex's sandbox stopped it; a yes runs it again without the sandbox");
+            input[kael_approval::domain::auto_skip::ASKED_AGAIN] = json!("Codex's sandbox stopped it; a yes runs it again without the sandbox");
         }
         let project = self.state().request.as_ref().map(|r| r.dir.clone()).unwrap_or_default();
         let outside = params["cwd"].as_str().and_then(|cwd| name_folder(&mut input, cwd, &project));

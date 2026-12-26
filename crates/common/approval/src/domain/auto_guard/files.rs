@@ -70,10 +70,7 @@ impl Walk<'_> {
     /// A `.env` that is there already holds what git doesn't have.
     fn replaces(&self, word: &str) {
         let Some(path) = self.path(word).filter(|_| self.there == There::Here) else { return };
-        let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        if name.starts_with(".env") && self.ground().places.disk.0.real_path(&path).is_some() && self.ground().deletes(&path, false).is_some() {
-            self.found([Refusal::new(Why::CannotUndo, format!("replaces {name}, which git usually doesn't have")).instead("Add lines to it, or change them in place.")]);
-        }
+        self.found(self.ground().replaces(&path));
     }
 
     /// Files a program reads among `args`: by themselves, or behind a flag.
@@ -271,10 +268,8 @@ impl Walk<'_> {
             return self.found([lasting::unknown_folder()]);
         }
         let Some(path) = self.path(operand) else { return };
-        match self.there {
-            There::Here => {}
-            There::Host if all_in_it && !path.starts_with("/tmp") => return self.found([Refusal::new(Why::CannotUndo, "deletes files on another machine")]),
-            _ => return,
+        if self.there != There::Here {
+            return;
         }
         let only_the_link = !operand.ends_with('/') && self.ground().in_project(&path) && self.ground().places.disk.0.is_symlink(&path);
         if only_the_link {
@@ -381,8 +376,7 @@ impl Walk<'_> {
                 self.inside().runs(words, &Io::default());
             }
             Effect::Asks(text) => {
-                let simple = Simple { program: "psql".into(), args: vec![text.clone()] };
-                self.found(lasting::refuses(&simple, &text, 0, |_| false));
+                self.found(lasting::refuses_statements(&text));
             }
         }
     }
@@ -412,9 +406,6 @@ impl Walk<'_> {
                     self.changes(&format!("{folder}/x"));
                 }
             }
-            "worktree" if args.first().is_some_and(|sub| sub == "remove") => args[1..].iter().filter(|arg| !arg.starts_with('-')).for_each(|folder| {
-                self.changes(folder);
-            }),
             "worktree" | "rm" | "clean" | "add" | "checkout" | "restore" => {}
             _ => args.iter().filter_map(|arg| arg.strip_prefix("--output=")).for_each(|file| self.writes(file, false)),
         }

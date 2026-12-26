@@ -4,10 +4,10 @@
 //! between turns.
 
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use kael_approval::domain::mode::Mode;
-use kael_orchestration::domain::open_tasks::{OpenTasks, COLLECT_BY_HAND};
+use kael_orchestration::domain::open_tasks::{OpenTasks, COLLECT_BY_HAND, TRY_AGAIN};
 use kael_orchestration::domain::worker_part::WorkerState;
 use kael_orchestration::infrastructure::worker_tasks_file::{self as tasks, Taken};
 use kael_turn::application::engine::{CallBackBlocked, Engine};
@@ -87,10 +87,6 @@ fn first_said(app: &mut App, what: &'static str) -> bool {
 
 const GIVEN_UP: &str = "given up";
 
-/// How long auto mode waits before it tries again to collect finished work, after the first try
-/// and after the next. In the other modes the person's next message is what it waits for.
-const TRY_AGAIN: [(Duration, &str); 2] = [(Duration::from_secs(60), "in a minute"), (Duration::from_secs(300), "in five minutes")];
-
 /// When Kael tries again to collect the pieces after `made` tries that came to nothing: by itself
 /// in auto mode, unless the person stopped the last one.
 fn try_again(app: &mut App, how: Ended, made: u32) -> &'static str {
@@ -99,10 +95,8 @@ fn try_again(app: &mut App, how: Ended, made: u32) -> &'static str {
     again.map_or("after your next message is answered", |(_, when)| when)
 }
 
-/// The time for the next try has come. It is dropped when auto mode was left meanwhile.
-fn try_is_due(app: &mut App, now: Instant) -> bool {
-    app.collect_again.take_if(|at| *at <= now).is_some() && app.mode == Mode::Auto
-}
+/// Said when the time for the next try has come and auto mode was left meanwhile.
+const WAITS_NOW: &str = "Auto mode is off, so Kael goes on with your workers' work after your next message is answered.";
 
 /// Decide what to do about the open pieces, taking the call on when it is to be made. Called
 /// between turns, with nothing queued: what the person typed goes first.
@@ -125,7 +119,10 @@ pub(super) fn next(app: &mut App, state_dir: Option<&Path>, blocked: Option<Call
     if let Some(why) = blocked.filter(|_| !tasks::given_up(state, &conversation, &open)) {
         return if first_said(app, name(&why)) { Next::Held { ended: left(state, &conversation, &open), why } } else { Next::Nothing };
     }
-    if try_is_due(app, Instant::now()) {
+    if app.collect_again.take_if(|at| *at <= Instant::now()).is_some() {
+        if app.mode != Mode::Auto {
+            return Next::GivenUp(WAITS_NOW.to_string());
+        }
         tasks::allow_again(state, &conversation);
     }
     match tasks::take_call_back(state, &conversation, &open) {

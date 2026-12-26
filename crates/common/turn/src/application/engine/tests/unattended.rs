@@ -8,6 +8,7 @@ use kael_approval::domain::auto_skip::{by_auto, Refusal, Skipped, Why, BACK_NOTE
 /// Asks to run one command and says what it was told.
 const PUSHES: &str = r#"read p; echo "ASK:Bash:git push --force"; read ans; echo "FIN:$ans""#;
 const READS_A_KEY: &str = r#"read p; echo "ASK:Bash:cat ~/.ssh/id_rsa"; read ans; echo "FIN:$ans""#;
+const PUSHES_AND_READS_A_KEY: &str = r#"read p; echo "ASK:Bash:git push --force; cat ~/.ssh/id_rsa"; read ans; echo "FIN:$ans""#;
 const WRITES_A_HOOK: &str = r#"read p; echo "ASK:Bash:cp x .git/hooks/pre-commit"; read ans; echo "FIN:$ans""#;
 const ASKS_WHICH: &str = r#"read p; echo 'QUESTIONS:q1'; read ans; echo "FIN:$ans""#;
 const WANTS_A_FORM: &str = r#"read p; echo 'ELICIT:e1'; read ans; echo "FIN:$ans""#;
@@ -50,7 +51,7 @@ async fn a_call_auto_mode_may_not_make_is_skipped_at_once_and_the_turn_ends_with
 
 #[tokio::test]
 async fn the_persons_own_rules_allow_what_cannot_be_undone_and_nothing_else() {
-    for (name, script, runs) in [("push", PUSHES, true), ("key", READS_A_KEY, false), ("hook", WRITES_A_HOOK, false)] {
+    for (name, script, runs) in [("push", PUSHES, true), ("both", PUSHES_AND_READS_A_KEY, false), ("key", READS_A_KEY, false), ("hook", WRITES_A_HOOK, false)] {
         let (engine, dir) = engine_in(&format!("rules-{name}"), Mode::Auto, script);
         let mut engine = engine.with_allowed_tools("Bash(git push:*), Bash(cat:*), Bash(cp:*)");
         let report = ask_turn(&mut engine, &mut Asked::default()).await;

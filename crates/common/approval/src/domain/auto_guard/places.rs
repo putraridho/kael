@@ -161,7 +161,6 @@ impl<'a> Ground<'a> {
     }
 
     /// The top of the repository the project is in, or the project where there is none.
-    #[expect(dead_code, reason = "for `git rev-parse --show-toplevel` in the walk through a command")]
     pub fn root(&self) -> &Path {
         &self.root
     }
@@ -299,7 +298,6 @@ impl<'a> Ground<'a> {
 
     /// Why nothing is put in place of `path`: a file with real values that git doesn't have. A new
     /// one may be made, and lines may be added or changed.
-    #[expect(dead_code, reason = "for `>`, `cp` and `mv` in the walk through a command")]
     pub fn replaces(&self, path: &Path) -> Option<Refusal> {
         let name = path.file_name()?.to_string_lossy().to_lowercase();
         let replaced = NOT_IN_GIT.contains(&name.as_str()) && self.in_repository(path) && self.places.disk.0.real_path(path).is_some();

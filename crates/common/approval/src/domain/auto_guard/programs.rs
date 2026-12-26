@@ -49,7 +49,7 @@ pub(super) const LOGIN_USERS: &[&str] = &[
     "ssh", "scp", "sftp", "rsync", "kubectl", "helm", "k9s", "kustomize", "docker", "podman", "npm", "pnpm", "yarn", "npx", "terraform", "ansible", "ansible-playbook", "curl", "sshfs", "mosh", "autossh",
 ];
 pub(super) const LOGIN_VARIABLES: &[&str] = &[
-    "KUBECONFIG", "DOCKER_CONFIG", "AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE", "NPM_CONFIG_USERCONFIG", "GNUPGHOME", "GOOGLE_APPLICATION_CREDENTIALS", "GIT_SSH", "HOME", "SSH_AUTH_SOCK",
+    "KUBECONFIG", "DOCKER_CONFIG", "AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE", "NPM_CONFIG_USERCONFIG", "GNUPGHOME", "PGPASSFILE", "GOOGLE_APPLICATION_CREDENTIALS", "GIT_SSH", "HOME", "SSH_AUTH_SOCK",
 ];
 
 /// Words of the shell's own before a command.

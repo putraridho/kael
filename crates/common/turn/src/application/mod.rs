@@ -7,7 +7,7 @@ pub mod engine;
 pub mod guard_store;
 pub mod guards;
 pub mod judged;
-mod kept_folder;
+pub(crate) mod kept_folder;
 pub mod plan_watch;
 pub mod ports;
 pub mod remote_answers;

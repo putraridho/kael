@@ -50,20 +50,20 @@ fn is_version_tag(word: &str) -> bool {
         || (!name.contains('/') && name.rsplit_once("-v").is_some_and(|(_, version)| of_a_package(version)))
 }
 
-/// Whether the same command line made `word` a tag.
-fn was_tagged(word: &str, whole: &str) -> bool {
-    whole.match_indices("git tag ").any(|(at, _)| {
-        let made = whole[at + 8..].split(['&', ';', '|', '\n']).next().unwrap_or_default();
-        made.split_whitespace().any(|name| name.trim_matches(['"', '\'']) == word)
-    })
+/// The names `simple` gives to a tag, with the words of its message among them.
+pub(in super::super) fn tag_made(simple: &Simple) -> Vec<String> {
+    match git_subcommand(&simple.args).filter(|_| simple.program == "git") {
+        Some(("tag", args)) => args.iter().filter(|arg| !arg.starts_with('-')).cloned().collect(),
+        _ => Vec::new(),
+    }
 }
 
-pub(super) fn refuses(simple: &Simple, whole: &str) -> Option<Refusal> {
+pub(super) fn refuses(simple: &Simple, tags: &[String]) -> Option<Refusal> {
     let (sub, args) = git_subcommand(&simple.args)?;
     let rest = Simple { program: "git".into(), args: args.to_vec() };
     let operands = rest.operands();
     match sub {
-        "push" => pushes(simple, &rest, whole),
+        "push" => pushes(simple, &rest, tags),
         "clean" if (rest.letter('x') || rest.letter('X')) && !rest.letter('n') => {
             let named = !operands.is_empty() && operands.iter().all(|path| !path.starts_with(['.', '/', '~', '*', '$']));
             if named { None } else { no("deletes files that git ignores, such as .env", "Leave out -x, or delete the build folder by its name.") }
@@ -81,7 +81,7 @@ pub(super) fn refuses(simple: &Simple, whole: &str) -> Option<Refusal> {
     }
 }
 
-fn pushes(simple: &Simple, rest: &Simple, whole: &str) -> Option<Refusal> {
+fn pushes(simple: &Simple, rest: &Simple, tags: &[String]) -> Option<Refusal> {
     let operands = rest.operands();
     let refs = operands.get(1..).unwrap_or_default();
     let forced = rest.letter('f') || rest.args.iter().any(|arg| arg == "--force" || arg.starts_with("--force-with-lease") || arg == "--mirror") || operands.iter().any(|arg| arg.starts_with('+'));
@@ -93,7 +93,7 @@ fn pushes(simple: &Simple, rest: &Simple, whole: &str) -> Option<Refusal> {
     }
     let follows = rest.has(&["--tags", "--follow-tags"]) || simple.args.iter().any(|arg| arg.eq_ignore_ascii_case("push.followtags=true"));
     let new_branch = rest.letter('u') || rest.has(&["--set-upstream"]) || refs.iter().any(|arg| arg.starts_with("HEAD:"));
-    let tag = |arg: &&str| *arg == "tag" || arg.contains("refs/tags/") || (!new_branch && (is_version_tag(arg) || was_tagged(arg, whole)));
+    let tag = |arg: &&str| *arg == "tag" || arg.contains("refs/tags/") || (!new_branch && (is_version_tag(arg) || tags.iter().any(|tag| tag == arg)));
     if follows || refs.iter().any(tag) {
         return no("pushes a version tag, which can start a release", "Push the branch without the tag.");
     }
@@ -172,11 +172,5 @@ mod tests {
         for word in ["main", "fix/v2-api", "feat/1234", "release/next", "release/1.2", "release/v1.2.0", "feature/v2.0", "react-19.0", "chore/bump-serde-1.0.200", "v2.0-dev", "HEAD:refs/heads/v1.2", "2026-12-26", "$BRANCH", "vnext"] {
             assert!(!is_version_tag(word), "{word}");
         }
-    }
-
-    #[test]
-    fn a_tag_made_in_the_same_line_is_known() {
-        assert!(was_tagged("nightly", "git tag -a nightly -m x && git push origin nightly"));
-        assert!(!was_tagged("main", "git tag nightly && git push origin main"));
     }
 }

@@ -38,8 +38,8 @@ pub(super) fn refusals_in_powershell(command: &str, folder: &Path, ground: &Grou
 }
 
 fn judged(ground: &Ground<'_>, folder: &Path, judge: impl FnOnce(&mut Walk<'_>)) -> Vec<Refusal> {
-    let shared = Shared { ground, found: RefCell::default(), left: Cell::new(MAX_STEPS) };
-    judge(&mut Walk { shared: &shared, folder: folder.to_path_buf(), last_folder: folder.to_path_buf(), folders: Vec::new(), lost: false, values: HashMap::new(), depth: 0, captured: false, there: There::Here });
+    let shared = Shared { ground, found: RefCell::default(), left: Cell::new(MAX_STEPS), tags: RefCell::default() };
+    judge(&mut Walk { shared: &shared, folder: folder.to_path_buf(), last_folder: folder.to_path_buf(), folders: Vec::new(), lost: false, values: HashMap::new(), depth: 0, captured: false, ahead: Vec::new(), there: There::Here });
     shared.found.into_inner()
 }
 
@@ -47,6 +47,8 @@ struct Shared<'a> {
     ground: &'a Ground<'a>,
     found: RefCell<Vec<Refusal>>,
     left: Cell<usize>,
+    /// The tags that the command made on its way.
+    tags: RefCell<Vec<String>>,
 }
 
 /// Whose files a command names.
@@ -72,6 +74,8 @@ pub(super) struct Walk<'a> {
     depth: usize,
     /// What it prints goes to another command, not to the model.
     captured: bool,
+    /// The variables set in front of the command that is judged.
+    ahead: Vec<(String, Vec<String>)>,
     pub(super) there: There,
 }
 
@@ -307,7 +311,16 @@ impl<'a> Walk<'a> {
         for value in set.iter().filter(|(name, _)| !harmless && !LOGIN_VARIABLES.contains(&name.as_str())).flat_map(|(_, values)| values) {
             self.shows(value);
         }
-        self.runs(words, io)
+        let before = std::mem::replace(&mut self.ahead, set);
+        let output = self.runs(words, io);
+        self.ahead = before;
+        output
+    }
+
+    /// The value of a variable the command itself set.
+    fn set_to(&self, name: &str) -> Option<&str> {
+        let ahead = self.ahead.iter().rev().find(|(set, _)| set == name).map(|(_, values)| values);
+        ahead.or_else(|| self.values.get(name)).and_then(|values| values.first()).map(String::as_str)
     }
 
     /// Judge `words`, a program and its arguments, and say what it prints.
@@ -326,13 +339,18 @@ impl<'a> Walk<'a> {
         if let Some(output) = self.runs_another(&simple, io) {
             return output;
         }
-        let text = std::iter::once(simple.args.join(" ")).chain(std::iter::once(io.text().to_string())).collect::<Vec<_>>().join("\n");
         let scratch = |path: &str| self.ground().resolve(path, &self.folder).is_some_and(|path| self.ground().deletes(&path, true).is_none() && !self.ground().in_project(&path));
-        let asked = if simple.program == "redis-cli" { Simple { program: simple.program.clone(), args: simple.args.iter().cloned().chain(io.text().split_whitespace().map(String::from)).collect() } } else { Simple { program: simple.program.clone(), args: simple.args.clone() } };
-        self.found(lasting::refuses(&asked, &text, usize::from(!io.seen), scratch));
+        let set_to = |name: &str| self.set_to(name).map(String::from);
+        let tags = self.shared.tags.borrow().clone();
+        let around = lasting::Around { given: io.text(), seen: io.seen, set_to: &set_to, tags: &tags, is_scratch: &scratch };
+        let refusal = if self.there == There::Here { lasting::refuses(&simple, &around) } else { lasting::refuses_elsewhere(&simple, &around, self.there == There::Container) };
+        let shows_a_secret = || lasting::refuses(&simple, &lasting::Around { seen: true, ..around }).is_some_and(|refusal| refusal.why == Why::Secret);
+        let login = !io.seen && shows_a_secret();
+        self.found(refusal);
+        self.shared.tags.borrow_mut().extend(lasting::tag_made(&simple));
         let mut output = self.prints(&simple, io);
         self.found((output.login && io.seen).then(shows_a_login));
-        output.login |= !io.seen && lasting::refuses(&simple, "", 0, scratch).is_some_and(|refusal| refusal.why == Why::Secret);
+        output.login |= login;
         self.touches(&simple, io);
         output
     }
@@ -466,9 +484,9 @@ impl<'a> Walk<'a> {
             }
             ("mktemp", _) => path(self.ground().places.temp.join("mktemp")),
             ("pwd", _) => path(self.folder.clone()),
-            ("git", ["rev-parse", "--show-toplevel"]) => path(self.repository()),
-            ("git", ["rev-parse", "--git-dir" | "--git-common-dir" | "--absolute-git-dir"]) => path(self.repository().join(".git")),
-            ("git", ["rev-parse", "--git-path", inner]) => path(self.repository().join(".git").join(inner)),
+            ("git", ["rev-parse", "--show-toplevel"]) => path(self.ground().root().to_path_buf()),
+            ("git", ["rev-parse", "--git-dir" | "--git-common-dir" | "--absolute-git-dir"]) => path(self.ground().root().join(".git")),
+            ("git", ["rev-parse", "--git-path", inner]) => path(self.ground().root().join(".git").join(inner)),
             ("git", ["ls-files", ..]) => Output::named(vec!["./x".into()]),
             ("go", ["env", "GOCACHE" | "GOMODCACHE"]) => path(self.ground().home().join(".cache/go-build")),
             ("dirname", _) => resolved(operands.first()).and_then(|path| path.parent().map(Path::to_path_buf)).map(path).unwrap_or_default(),
@@ -486,12 +504,6 @@ impl<'a> Walk<'a> {
             }
             _ => Output::default(),
         }
-    }
-
-    /// The top folder of the repository the project is in.
-    fn repository(&self) -> PathBuf {
-        let project = &self.ground().places.project;
-        project.ancestors().find(|folder| self.ground().places.disk.0.real_path(&folder.join(".git")).is_some()).unwrap_or(project).to_path_buf()
     }
 
     /// The files a program reads, less the text that some take first and the logins they only use.

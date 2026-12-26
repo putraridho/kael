@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use kael_approval::application::extension_hooks::trust::project_settings_trusted;
 use kael_approval::domain::auto_guard;
-use kael_approval::domain::auto_skip::{Refusal, Skipped, Why};
+use kael_approval::domain::auto_skip::{Refusal, Skipped, Why, SANDBOX_STOPPED};
 use kael_approval::domain::grantable::{
     expand_braces_checked, json_strings, nested_shell_scripts, normalize_path, scan_shell_segments, skip_command_wrappers, strip_home_prefix,
     touches_protected_path, Disk, PathFacts, Places, ShellToken,
@@ -27,6 +27,7 @@ use kael_backend::{Approver, Decision, ElicitationAnswer, ElicitationRequest, No
 use kael_orchestration::application::ports::{LeaveNow, OnSkip, Screen, WorkerPolicy};
 use kael_orchestration::domain::leave::Leave;
 use crate::application::guards::Guards;
+use crate::application::kept_folder::KeptFolder;
 use crate::domain::privacy::outgoing;
 
 /// Owns the worker guards: each worker answers to the same privacy policy and paid-fallback
@@ -78,7 +79,7 @@ impl WorkerPolicy for GuardedWorkers {
         let home = std::env::var("HOME").ok();
         let setting = claude_settings_file::plans_directory(&kael_shared::infrastructure::system_host::SystemHost, dir, home.as_deref().map(Path::new));
         let plans = plan_mode::plans_folder(setting.as_deref(), dir, kael_shared::infrastructure::env_file::lookup("CLAUDE_CONFIG_DIR"), home.clone());
-        Arc::new(WorkerApprover { home: home.map(PathBuf::from), allowed_tools, read_only, dir: dir.to_path_buf(), plans, repo: repo.to_path_buf(), leave, on_skip })
+        Arc::new(WorkerApprover { home: home.map(PathBuf::from), allowed_tools, read_only, dir: dir.to_path_buf(), plans, repo: repo.to_path_buf(), leave, on_skip, shell: KeptFolder::default() })
     }
 }
 
@@ -111,6 +112,9 @@ pub struct WorkerApprover {
     pub leave: LeaveNow,
     /// Hears of each call that auto mode skipped.
     pub on_skip: OnSkip,
+    /// The folder Claude Code's shell stayed in. A CLI that starts each command in the worktree
+    /// again is judged in both.
+    pub shell: KeptFolder,
 }
 
 fn temp_roots() -> Vec<PathBuf> {
@@ -228,12 +232,6 @@ fn leaves_through_git() -> Refusal {
     Refusal::new(Why::LeavesCopy, "runs a git command that changes the repository").instead("Leave the changes uncommitted: Kael collects them from your folder.")
 }
 
-/// What a worker is told of `refusal`: no person can allow its call later, since its copy is gone by
-/// then.
-fn told_to_worker(refusal: &Refusal) -> String {
-    refusal.told().trim_end_matches("The person can allow it later.").trim_end().to_string()
-}
-
 fn shell_word_candidates(word: &str) -> Vec<&str> {
     let mut out = vec![word];
     if let Some((_, rhs)) = word.split_once('=') {
@@ -286,8 +284,14 @@ impl WorkerApprover {
 
     pub fn decision(&self, req: &PermissionRequest) -> Decision {
         if !self.read_only && (self.leave)() == Leave::All {
-            return match self.refused_in_auto(req) {
-                None => Decision::Allow,
+            let named = self.shell.named(req, &self.places());
+            let refused = self.refused_in_auto(req).or_else(|| named.as_ref().and_then(|named| self.refused_in_auto(named)));
+            return match refused {
+                None if req.is_sandbox_retry() => Decision::Deny { reason: SANDBOX_STOPPED.to_string() },
+                None => {
+                    self.shell.runs(req);
+                    Decision::Allow
+                }
                 Some(refusal) => self.skip(req, &refusal),
             };
         }
@@ -319,7 +323,7 @@ impl WorkerApprover {
 
     fn skip(&self, req: &PermissionRequest, refusal: &Refusal) -> Decision {
         (self.on_skip)(Skipped::of(req, refusal));
-        Decision::Deny { reason: told_to_worker(refusal) }
+        Decision::Deny { reason: refusal.told_to_worker() }
     }
 
     /// Whether it reads a file of its own copy. Claude Code asks about each read once it was
@@ -948,7 +952,7 @@ mod tests {
     }
 
     fn worker(allowed: &[&str], read_only: bool) -> WorkerApprover {
-        WorkerApprover { allowed_tools: allowed.iter().map(|s| s.to_string()).collect(), read_only, dir: PathBuf::from("/state/worktrees/w1"), plans: Some("/home/u/.claude/plans".into()), repo: "/home/u/app".into(), home: Some("/home/u".into()), leave: Arc::new(|| Leave::Usual), on_skip: Arc::new(|_| {}) }
+        WorkerApprover { allowed_tools: allowed.iter().map(|s| s.to_string()).collect(), read_only, dir: PathBuf::from("/state/worktrees/w1"), plans: Some("/home/u/.claude/plans".into()), repo: "/home/u/app".into(), home: Some("/home/u".into()), leave: Arc::new(|| Leave::Usual), on_skip: Arc::new(|_| {}), shell: KeptFolder::default() }
     }
 
     fn edit(file: &str) -> PermissionRequest {
@@ -1259,9 +1263,29 @@ mod tests {
         for command in ["npm publish", "git push --force"] {
             assert_eq!(w.decision(&bash(command)), Decision::Allow, "{command}");
         }
-        for command in ["cat ~/.ssh/id_rsa", "echo x >> ~/.bashrc"] {
+        for command in ["cat ~/.ssh/id_rsa", "echo x >> ~/.bashrc", "npm publish; cat ~/.ssh/id_rsa", "npm publish && echo x >> ~/.bashrc"] {
             assert!(matches!(w.decision(&bash(command)), Decision::Deny { .. }), "{command}");
         }
+    }
+
+    #[test]
+    fn a_command_the_sandbox_stopped_does_not_run_again_without_it() {
+        let (w, skipped) = auto_worker(&[]);
+        let mut again = bash("python3 s.py");
+        again.input = tool_input_from_json(&serde_json::json!({ "command": "python3 s.py", kael_approval::domain::auto_skip::ASKED_AGAIN: "yes" }));
+        assert_eq!(told(w.decision(&again)), SANDBOX_STOPPED);
+        assert!(skipped.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_worker_is_judged_where_its_shell_stayed() {
+        let dir = std::env::temp_dir().join(format!("kael-worker-shell-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(".git/hooks")).unwrap();
+        let (w, _) = auto_worker(&[]);
+        let w = WorkerApprover { dir: dir.clone(), ..w };
+        assert_eq!(w.decision(&bash("cd .git/hooks")), Decision::Allow);
+        assert!(told(w.decision(&bash("echo x > pre-commit"))).contains("run commands later"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

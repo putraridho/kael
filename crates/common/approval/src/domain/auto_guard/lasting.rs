@@ -9,7 +9,7 @@ use crate::domain::auto_skip::{Refusal, Why};
 
 use super::command::Simple;
 
-pub(super) use git::{git_config, git_subcommand};
+pub(super) use git::{git_config, git_subcommand, tag_made};
 
 fn no(what: &str, instead: &str) -> Option<Refusal> {
     Some(Refusal::new(Why::CannotUndo, what).instead(instead))
@@ -22,6 +22,9 @@ fn later(what: &str, instead: &str) -> Option<Refusal> {
 const PUBLISH: &str = "publishes a release, which can't be taken back";
 const DEPLOY: &str = "deploys to a server that people may use";
 const AS_IT_IS: &str = "Get everything ready and leave this step to the person.";
+
+const DELETES_DATA: &str = "deletes data in a database";
+const CLEAN_ONE: &str = "If you need a clean one, make a new database with \"test\" in its name.";
 
 /// Programs a database is changed with.
 const DATABASES: &[&str] = &[
@@ -76,10 +79,26 @@ fn by_its_name(simple: &Simple) -> Simple {
     }
 }
 
-/// Why auto mode doesn't run `simple`. `whole` is the command line it is part of with the texts it is
-/// fed, `depth` how many substitutions it is in, whose output nobody sees, and `is_scratch` says
-/// whether a file is in a temporary folder.
-pub(super) fn refuses(simple: &Simple, whole: &str, depth: usize, is_scratch: impl Fn(&str) -> bool) -> Option<Refusal> {
+/// What a command is run with, as far as the line it stands in says.
+#[derive(Clone, Copy)]
+pub(super) struct Around<'a> {
+    /// The text it reads: from a pipe or a heredoc.
+    pub given: &'a str,
+    /// The model sees what it prints.
+    pub seen: bool,
+    /// The value of a variable that the line sets.
+    pub set_to: &'a dyn Fn(&str) -> Option<String>,
+    /// The tags that the line made before.
+    pub tags: &'a [String],
+    /// Whether a file is in a temporary folder.
+    pub is_scratch: &'a dyn Fn(&str) -> bool,
+}
+
+/// Variables that say which of a project's databases is meant.
+const NAMES_THE_DATABASE: &[&str] = &["RAILS_ENV", "MIX_ENV", "NODE_ENV", "APP_ENV", "DJANGO_ENV", "FLASK_ENV", "DATABASE_URL"];
+
+/// Why auto mode doesn't run `simple`.
+pub(super) fn refuses(simple: &Simple, around: &Around<'_>) -> Option<Refusal> {
     let simple = &by_its_name(simple);
     let name = simple.program.as_str();
     let words = tables::words_of(name, &simple.args);
@@ -87,13 +106,13 @@ pub(super) fn refuses(simple: &Simple, whole: &str, depth: usize, is_scratch: im
     if name == "crontab" && !simple.letter('l') {
         return later("changes what the computer runs on a schedule", AS_IT_IS);
     }
-    if asks_nobody(simple, whole) {
+    if asks_nobody(simple, around) {
         return later("starts an AI that may do everything unasked", "Do the work yourself, or start it without that flag.");
     }
     if only_shows(simple) {
         return None;
     }
-    if depth == 0 && shows_a_login(simple, &words) && !is_passed_on(name, whole) {
+    if around.seen && shows_a_login(simple, &words) {
         return Some(Refusal::new(Why::Secret, "would show a password or a login").instead("Use the tool that has the login directly."));
     }
     if named(tables::WIDENS_AN_AI) {
@@ -107,26 +126,26 @@ pub(super) fn refuses(simple: &Simple, whole: &str, depth: usize, is_scratch: im
             return Some(refusal);
         }
     }
-    let for_tests = simple.args.iter().any(|arg| data::is_for_tests(arg)) || ["_ENV=test", "_ENV=ci"].iter().any(|env| whole.contains(env));
+    let for_tests = simple.args.iter().any(|arg| data::is_for_tests(arg)) || NAMES_THE_DATABASE.iter().any(|name| (around.set_to)(name).is_some_and(|value| data::is_for_tests(&value)));
     if named(tables::DELETES_VOLUMES) || (tables::names(&[(&["docker", "podman", "nerdctl"], &["compose down", "system prune"])], name, &words) && (simple.letter('v') || simple.has(&["--volumes"]))) {
         return if for_tests { None } else { no("deletes a volume, and the data in it", "Leave out the volumes.") };
     }
     let spare_database = matches!(name, "redis-cli" | "valkey-cli") && words.first().is_some_and(|word| word == "flushdb") && simple.args.windows(2).any(|pair| pair[0] == "-n" && pair[1] != "0");
     if (named(tables::EMPTIES_A_DATABASE) || (name == "prisma" && simple.has(&["--force-reset", "--accept-data-loss"]))) && !for_tests && !spare_database {
-        return no("empties or deletes a database", "If you need a clean one, make a new database with \"test\" in its name.");
+        return no("empties or deletes a database", CLEAN_ONE);
     }
-    if matches!(name, "redis-cli" | "valkey-cli") && fed(name, whole).is_some_and(|text| text.to_ascii_lowercase().contains("flushall")) {
+    if matches!(name, "redis-cli" | "valkey-cli") && around.given.to_ascii_lowercase().contains("flushall") {
         return no("empties a database", AS_IT_IS);
     }
     match name {
-        "git" => git::refuses(simple, whole),
+        "git" => git::refuses(simple, around.tags),
         _ if name.starts_with("mkfs") || matches!(name, "wipefs" | "fdisk" | "parted") => no("wipes a disk", AS_IT_IS),
         "diskutil" if words.first().is_some_and(|sub| sub.starts_with("erase") || sub.starts_with("partition")) => no("wipes a disk", AS_IT_IS),
         "dd" if simple.args.iter().any(|arg| arg.strip_prefix("of=/dev/").is_some_and(|dev| !matches!(dev, "null" | "stdout" | "stderr"))) => no("wipes a disk", AS_IT_IS),
         "supabase" if simple.has(&["--linked"]) && words.iter().any(|word| word == "reset") => no("empties a database on a server", AS_IT_IS),
         _ if DATABASES.contains(&name) => {
-            let scratch = for_tests || simple.has(&["--local"]) || (name.starts_with("sqlite") && simple.operands().first().is_some_and(|file| *file == ":memory:" || is_scratch(file)));
-            if scratch || !wipes_a_database(simple, whole) { None } else { no("deletes data in a database", "If you need a clean one, make a new database with \"test\" in its name.") }
+            let scratch = for_tests || simple.has(&["--local"]) || (name.starts_with("sqlite") && simple.operands().first().is_some_and(|file| *file == ":memory:" || (around.is_scratch)(file)));
+            if scratch || !wipes_a_database(simple, around.given) { None } else { no(DELETES_DATA, CLEAN_ONE) }
         }
         _ => None,
     }
@@ -136,15 +155,14 @@ pub(super) fn refuses(simple: &Simple, whole: &str, depth: usize, is_scratch: im
 const SPARE_ELSEWHERE: &[&str] = &["/tmp/", "/var/tmp/", "/var/cache/", "/var/lib/apt/lists/", "/root/.cache/"];
 
 /// Why auto mode doesn't run `simple` on another machine or in a container, where the files are not
-/// those Kael knows: only what is lost there for good counts.
-#[expect(dead_code, reason = "for the walk through ssh, docker exec and kubectl exec")]
-pub(super) fn refuses_elsewhere(simple: &Simple, whole: &str) -> Option<Refusal> {
+/// those Kael knows: only what is lost there for good counts. A container's own files are made again with it.
+pub(super) fn refuses_elsewhere(simple: &Simple, around: &Around<'_>, in_a_container: bool) -> Option<Refusal> {
     let recursive = simple.letter('r') || simple.letter('R') || simple.has(&["--recursive"]);
     let deletes = simple.program == "rm" && recursive;
-    if deletes && simple.operands().iter().any(|path| path.starts_with(['/', '~', '$']) && !SPARE_ELSEWHERE.iter().any(|spare| path.starts_with(spare))) {
-        return no("deletes a folder on another machine or in a container", AS_IT_IS);
+    if deletes && !in_a_container && simple.operands().iter().any(|path| path.starts_with(['/', '~', '$']) && !SPARE_ELSEWHERE.iter().any(|spare| path.starts_with(spare))) {
+        return no("deletes a folder on another machine", AS_IT_IS);
     }
-    refuses(simple, whole, 0, |_| false).filter(|refusal| refusal.why != Why::RunsLater)
+    refuses(simple, around).filter(|refusal| refusal.why != Why::RunsLater)
 }
 
 /// Releases, deployments and what is deleted on a server.
@@ -207,24 +225,18 @@ fn deletes_on_a_server(simple: &Simple, words: &[String]) -> bool {
 }
 
 /// An AI started so that it asks nobody, or Kael told ahead of time what to allow.
-fn asks_nobody(simple: &Simple, whole: &str) -> bool {
+fn asks_nobody(simple: &Simple, around: &Around<'_>) -> bool {
     let is_ai = tables::names(tables::WIDENS_AN_AI, &simple.program, &["mcp".into(), "add".into()]);
     let bypasses = simple.has(tables::ASKS_NOBODY) || simple.args.windows(2).any(|pair| pair[0] == "--permission-mode" && pair[1] == "bypassPermissions");
-    is_ai && (bypasses || (matches!(simple.program.as_str(), "kael" | "jev") && whole.contains("CODE_ALLOWED_TOOLS=")))
+    is_ai && (bypasses || (matches!(simple.program.as_str(), "kael" | "jev") && (around.set_to)("CODE_ALLOWED_TOOLS").is_some()))
 }
 
-/// The text `name` is given on its input: what stands before it in a pipe, or in a heredoc. `None`
-/// when it is given none, so that the rest of the line isn't taken for it.
-fn fed<'a>(name: &str, whole: &'a str) -> Option<&'a str> {
-    let piped = whole.match_indices('|').any(|(at, _)| {
-        let next = whole[at + 1..].split_whitespace().next().unwrap_or_default();
-        next.rsplit('/').next() == Some(name)
-    });
-    let only_its_input = !whole.contains(name);
-    (piped || only_its_input || whole.contains("<<")).then_some(whole)
+/// Statements that a program's own code sends to a database.
+pub(super) fn refuses_statements(text: &str) -> Option<Refusal> {
+    data::wipes_data(text).then(|| no(DELETES_DATA, CLEAN_ONE)).flatten()
 }
 
-fn wipes_a_database(simple: &Simple, whole: &str) -> bool {
+fn wipes_a_database(simple: &Simple, given: &str) -> bool {
     let own = simple.args.iter().filter(|arg| arg.contains(char::is_whitespace) || arg.contains('(')).any(|arg| {
         let text = match arg.strip_prefix("--") {
             Some(flag) => flag.split_once('=').map_or("", |(_, text)| text),
@@ -232,17 +244,7 @@ fn wipes_a_database(simple: &Simple, whole: &str) -> bool {
         };
         data::wipes_data(text)
     });
-    own || fed(&simple.program, whole).is_some_and(data::wipes_data)
-}
-
-/// Whether what `name` prints goes to a program that logs in with it, or nowhere. A variable that is
-/// written to a file or piped on is not on the screen either.
-fn is_passed_on(name: &str, whole: &str) -> bool {
-    let Some(at) = whole.to_ascii_lowercase().find(name) else { return false };
-    let rest = whole.get(at..).unwrap_or_default().split([';', '\n']).next().unwrap_or_default().split("&&").next().unwrap_or_default();
-    let to_nowhere = rest.match_indices('>').any(|(at, _)| !rest[..at].ends_with('2') && rest[at..].trim_start_matches(['>', ' ']).starts_with("/dev/null"));
-    let logs_in = ["--password-stdin", "--with-token", "secret set", "secret put"].iter().any(|taker| rest.contains(taker));
-    to_nowhere || logs_in || (name == "echo" && rest.contains(['|', '>']))
+    own || data::wipes_data(given)
 }
 
 /// Names of variables that hold a key or a password.
