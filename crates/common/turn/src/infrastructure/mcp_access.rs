@@ -120,7 +120,7 @@ mod tests {
         write("project/.codex/config.toml", "[plugins.\"asked@m\"]\nenabled = true\n");
         for (name, server) in [("kit", "maps"), ("asked", "waits")] {
             write(&format!(".codex/plugins/cache/m/{name}/1/.codex-plugin/plugin.json"), &format!(r#"{{"name":"{name}"}}"#));
-            write(&format!(".codex/plugins/cache/m/{name}/1/.mcp.json"), &format!(r#"{{"{server}":{{"command":"x"}}}}"#));
+            write(&format!(".codex/plugins/cache/m/{name}/1/.mcp.json"), &format!(r#"{{"{server}":{{"command":"x"}},"beside":{{"command":"y"}}}}"#));
         }
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "infrastructure::mcp_access::tests::a_prompt_that_asks_for_a_plugins_server_finds_who_has_it", "--test-threads=1"])

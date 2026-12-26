@@ -196,6 +196,17 @@ mod tests {
         assert!(!linear().mentioned("edit src/linear/model.rs"));
     }
     #[test]
+    fn a_long_prompt_is_read_once_for_all_servers() {
+        let text = "lorem ipsum dolor sit amet ".repeat(4000);
+        let once = std::time::Instant::now();
+        let prompt = Prompt::of(&text);
+        let once = once.elapsed();
+        let all = std::time::Instant::now();
+        assert!((0..600).all(|n| !prompt.asks_for(&format!("srv{n}"))));
+        assert!(all.elapsed() < once * 10, "asking took {:?}, reading {once:?}", all.elapsed());
+    }
+
+    #[test]
     fn a_server_is_asked_for_and_not_only_spoken_of() {
         for prompt in ["Use Linear to find my issues", "find it with linear", "look it up via the linear server", "ask linear", "the Linear MCP has it", "with my mcp server linear: go", "cari pakai linear", "cek dengan menggunakan linear", "don't use the web, use linear", "do not forget to use linear"] {
             assert!(linear().is_asked_for(prompt), "{prompt}");
