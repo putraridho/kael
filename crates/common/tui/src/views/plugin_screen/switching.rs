@@ -6,13 +6,18 @@ use kael_backend::infrastructure::plugin_list::Listed;
 
 use super::adding::in_words;
 use super::draw::{title, unread, Keys};
+use super::reader::Reader;
 use super::ticks::{Tick, Ticks};
 use super::{AtWork, Shelf};
 use crate::render::look::{menu_top, section, Look};
 use crate::views::page::{wrapped, Parts};
 
+/// What Grok's own command for it does besides.
+pub const GROKS_COMMENTS: &str = "Grok writes its config.toml anew for that, and the comments in it go.";
+
 pub(super) struct Switching {
     pub ticks: Ticks,
+    pub reader: Reader,
 }
 
 impl Switching {
@@ -20,7 +25,7 @@ impl Switching {
     pub fn of(plugin: &Listed, have: &[Listed], typed: Option<(bool, &[Provider])>) -> Self {
         let wanted = |provider: &Provider| typed.filter(|(_, only)| only.is_empty() || only.contains(provider)).map(|(on, _)| on);
         let tick = |held: &kael_backend::infrastructure::plugin_list::Held| Tick { provider: held.provider, from: None, is_on: wanted(&held.provider).filter(|_| stays_as_it_is(plugin, held, have).is_none()).unwrap_or_else(|| is_on(held)), why_not: stays_as_it_is(plugin, held, have).map(|why| if held.through_claude && is_on(held) { format!("on, and {why}") } else { why }) };
-        Self { ticks: Ticks::as_they_are(plugin.held.iter().map(tick)) }
+        Self { ticks: Ticks::as_they_are(plugin.held.iter().map(tick)), reader: Reader::default() }
     }
 
     /// The AIs where it is to be another way than it is, and which.
@@ -34,18 +39,24 @@ impl Switching {
         let head = vec![menu_top(&format!("turn on or off {}", title(shelf, plugin)), "", width, lk)];
         let wanted = self.wanted(plugin, &shelf.plugins);
         let yes = said_of(&wanted);
-        let hints = [(!wanted.is_empty()).then_some(("y", yes.as_str())), self.ticks.has_a_choice().then_some(("←→ space", "on or off")), Some(("esc", "back"))];
+        let hints = [(!wanted.is_empty()).then_some(("y", yes.as_str())), self.ticks.has_a_choice().then_some(("←→ space", "on or off")), Some(("↑↓", "scroll")), Some(("esc", "back"))];
         let keys = Keys::new(hints, width, lk);
+        let room = height.saturating_sub(head.len() + 2 + keys.rows + said.len());
+        let shown = self.reader.shown(|| self.page(shelf, &wanted, width, lk), width, room, (!wanted.is_empty()).then_some("change it"), lk);
+        let keys = keys.shown(at_work, self.reader.is_read(), shown.is_cut, width, lk);
+        Parts { head, body: shown.body, foot: std::iter::once(shown.under).chain(said).collect(), keys, ..Parts::default() }
+    }
+
+    fn page(&self, shelf: &Shelf, wanted: &[(Provider, bool)], width: usize, lk: &Look) -> Vec<String> {
         let mut body = vec![String::new(), section("on in", "", width, lk)];
         body.extend(self.ticks.rows(width, lk));
         body.extend(unread(shelf, width, lk));
         body.push(String::new());
         body.extend(wrapped("This counts for all your projects. Off, it stays installed, and nothing of it runs.", width, |l| lk.ink(l)));
         if wanted.iter().any(|(provider, _)| *provider == Provider::Grok) {
-            body.extend(wrapped("Grok writes its config.toml anew for that, and the comments in it go.", width, |l| lk.secondary(l)));
+            body.extend(wrapped(GROKS_COMMENTS, width, |l| lk.secondary(l)));
         }
-        body.truncate(height.saturating_sub(head.len() + 2 + keys.rows + said.len()));
-        Parts { head, body, foot: said, keys: keys.shown(at_work, true, false, width, lk), ..Parts::default() }
+        body
     }
 }
 

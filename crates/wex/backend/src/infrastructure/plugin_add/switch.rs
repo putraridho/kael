@@ -81,7 +81,9 @@ pub fn turn(from: &Sources, listed: &Listed, wanted: &[(Provider, bool)], stop: 
         let is_held = along.hold(user);
         if along.is_more() {
             let is_off = turn_off(from, held.provider, &held.id).map_or_else(|why| format!("it is on, and Kael couldn't turn it off again ({why})"), |()| "Kael turned it off again".into());
-            return along.said_with("on", along.undone_after(from, user, &before, Err(is_off), "on"));
+            let undone = along.undone_after(from, user, &before, Err(is_off), "on");
+            let after = Along::by_chance(from, &before, &Has::now(from, held.provider), &held.id);
+            return along.said_with("on", undone, is_held.and(after.hold(user)));
         }
         let is_on_now = now.own(&held.id).map(is_on);
         let done = match (now.unread, is_on_now) {
@@ -90,7 +92,7 @@ pub fn turn(from: &Sources, listed: &Listed, wanted: &[(Provider, bool)], stop: 
             (None, Some(_)) => Err(done.err().map(|why| if why == STOPPED { stopped() } else { why }).filter(|why| !why.contains("already ")).unwrap_or_else(|| format!("it is still {}: another settings file of yours, this project's or your organization's goes first", if on { "off" } else { "on" }))),
             (None, None) => Err("it isn't there any more".into()),
         };
-        along.said_with(if on { "on" } else { "off" }, done.and(is_held))
+        along.said_with(if on { "on" } else { "off" }, done, is_held)
     };
     wanted.iter().filter_map(|(provider, on)| Some((*provider, one(listed.by(*provider)?, *on)))).collect()
 }

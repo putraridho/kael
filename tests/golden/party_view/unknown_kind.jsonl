@@ -1,0 +1,8 @@
+{"v":1,"type":"event","task":"t1","n":1,"at_ms":1798250000000,"kind":"user","text":"add a toggle"}
+{"v":1,"type":"event","task":"t1","n":2,"at_ms":1798250001000,"kind":"future_event","text":"someday"}
+{"v":1,"type":"event","task":"t1","n":3,"at_ms":1798250002000,"kind":"text","answer":1,"text":"Done"}
+{"v":1,"type":"future_type","x":1}
+{"v":1,"type":"event","task":"t1","n":5,"at_ms":1798250003000,"kind":"turn_started","turn":1}
+{"v":1,"type":"event","task":"t1","n":6,"at_ms":1798250004000,"kind":"terminals","count":2}
+{"v":1,"type":"event","task":"t1","n":7,"at_ms":1798250005000,"kind":"todos","items":[{"text":"one","state":"open"},{"text":"two","state":"doing"}]}
+{"v":1,"type":"event","task":"t1","n":8,"at_ms":1798250006000,"kind":"turn_ended","turn":1,"status":"answered","text":"Done."}

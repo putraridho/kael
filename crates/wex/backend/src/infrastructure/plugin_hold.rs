@@ -73,10 +73,10 @@ pub(super) fn trust_in_codex(user: Option<&Path>, held: &Held) -> Result<(), Str
     done.and(kept)
 }
 
-/// Take back the person's yeses to `plugin`.
-pub fn take_back_yes(dir: &Path, plugin: &Listed) -> Result<(), String> {
+/// Take back the person's yeses to `plugin`, and tell whether it waits for one again.
+pub fn take_back_yes(dir: &Path, plugin: &Listed) -> Result<bool, String> {
     let user = Places::from_env(dir).user.ok_or("there is no folder that has it")?;
-    plugin.given().iter().filter_map(|held| held.given.as_ref()).try_for_each(|yes| take_back(&user, yes))
+    plugin.given().iter().filter_map(|held| held.given.as_ref()).try_fold(false, |waits, yes| Ok(take_back(&user, yes)? || waits))
 }
 
 /// Something that a person is told of a plugin before they look for it.
@@ -97,6 +97,8 @@ pub enum News {
     Renamed,
     /// It is off, because Kael can't read all that it runs.
     Unclear,
+    /// It is off, because its files aren't here yet.
+    Away,
     /// Antigravity runs it in this project, whatever they say.
     Unheld,
     /// A folder that they added to the session turns it on, and it stays off.
@@ -129,13 +131,14 @@ fn news_from(from: &Sources, added: &[PathBuf]) -> Vec<(News, String)> {
             let is_told = || listed.held.iter().any(|other| other.provider != held.provider && other.waits.is_some());
             let news = match held.waits.as_ref()?.why {
                 Why::Changed if lost.is_some() => News::NoYeses,
-                Why::Changed | Why::Unasked | Why::Python | Why::Unclear | Why::Renamed if held.through_claude && is_told() => return None,
-                Why::Changed | Why::Unasked | Why::Python | Why::Unclear | Why::Renamed if held.through_claude => News::OnlyGrok,
+                Why::Changed | Why::Unasked | Why::Python | Why::Unclear | Why::Away | Why::Renamed if held.through_claude && is_told() => return None,
+                Why::Changed | Why::Unasked | Why::Python | Why::Unclear | Why::Away | Why::Renamed if held.through_claude => News::OnlyGrok,
                 Why::Project => News::Project,
                 Why::Changed => News::Changed,
                 Why::Unasked => News::Unasked,
                 Why::Python => News::Python,
                 Why::Unclear => News::Unclear,
+                Why::Away => News::Away,
                 Why::Renamed => News::Renamed,
                 Why::Unheld => News::Unheld,
                 Why::Hooks => return None,

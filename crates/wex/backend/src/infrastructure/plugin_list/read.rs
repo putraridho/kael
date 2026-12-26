@@ -88,6 +88,7 @@ fn reason(why: Why, can_say_yes: bool, new: &[PathBuf]) -> String {
         Why::Changed | Why::Python => "something in it changed since your yes, so it is off again",
         Why::Unasked => "it came or changed without your yes, so it stays off until you say yes",
         Why::Unclear => "Kael can't read all of it, so it stays off",
+        Why::Away => "its files aren't here, so it stays off",
         Why::Hooks if can_say_yes => "Codex runs its hooks once you say yes",
         Why::Hooks => "Codex runs its hooks once you say yes there: open codex, then /hooks. Kael can't read all of the plugin",
         Why::Renamed => "it came in the place of one that you said yes to",
@@ -100,7 +101,7 @@ fn reason(why: Why, can_say_yes: bool, new: &[PathBuf]) -> String {
 fn came_for(instead: &Instead) -> String {
     match instead {
         Instead::Of(old) => format!("its marketplace put it in the place of {}, which you said yes to. It stays off until you say yes to this one", named(old).0),
-        Instead::MaybeOf(old) => format!("{}, which you said yes to, is gone from its marketplace, and this one can be there in its place. It stays off until you say yes to it", named(old).0),
+        Instead::MaybeOf(old) => format!("{}, which you said yes to, is gone, and this one can be there in its place. It stays off until you say yes to it", named(old).0),
     }
 }
 
@@ -115,6 +116,18 @@ impl Sources {
             }
         }
         self.stands(provider, id, Some(Of::NotTheirs), files, State::On, end)
+    }
+
+    /// How a copy stands that the person has off for all projects, with their yes where they gave one to it
+    /// as it is.
+    fn off(&self, provider: Provider, id: &str, files: Option<&mut Files>, end: Instant) -> Stands {
+        let is_asked = !self.asks_for_none && self.yeses.was_given(For::Everywhere, provider, id);
+        let answer = files.filter(|_| is_asked).map(|files| {
+            let mut files = files.clone();
+            files.look_at_all(end);
+            self.yeses.answer(For::Everywhere, provider, id, Some(&files), false)
+        });
+        Stands { given: if let Some(Answer::Yes(yes)) = answer { Some(yes) } else { None }, ..State::Off.into() }
     }
 
     /// How a copy stands that is `on` once the person has said the yes that it takes, if it takes
@@ -171,8 +184,12 @@ impl Sources {
         }
         let yes = self.yeses.to(For::Everywhere, provider, id, files.as_deref(), false);
         let unread = files.map(|files| files.parts.unread.as_slice());
-        let why = if unread.is_some_and(<[String]>::is_empty) { Why::Changed } else { Why::Unclear };
-        let state = State::NeedsYes(if why == Why::Changed { reason(why, yes.is_some(), &[]) } else { unclear(unread.unwrap_or_default(), yes.is_some()) });
+        let why = match unread {
+            Some([]) if self.yeses.only_waits(Provider::Claude, id) => Why::Unasked,
+            Some([]) => Why::Changed,
+            _ => Why::Unclear,
+        };
+        let state = State::NeedsYes(if why != Why::Unclear { reason(why, yes.is_some(), &[]) } else { unclear(unread.unwrap_or_default(), yes.is_some()) });
         Stands { state, waits: Some(Waits { why, yes }), given: None }
     }
 }
@@ -452,7 +469,7 @@ impl Reading<'_> {
             let end = self.end_of_all;
             self.add(found, false, |mut files| {
                 if of_project.is_none() && codexs.own.get(id) != Some(&true) || codexs.off_here.contains(id) {
-                    return State::Off.into();
+                    return if of_project.is_none() { from.off(Provider::Codex, id, files, end) } else { State::Off.into() };
                 }
                 if config["features"]["plugins"] == false {
                     return State::Unused("your Codex settings turn off all plugins".into()).into();

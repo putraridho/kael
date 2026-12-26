@@ -206,6 +206,8 @@ fn as_text_it_is_the_same_list_and_the_same_page() {
     let list = five().text("", 80, &lk);
     assert_eq!(row(&list, "demo"), ["demo", "●", "◌", "●", "needs", "your", "yes"]);
     assert!(list.ends_with("/plugins add <words> finds more") && !list.contains('▸'), "{list}");
+    let narrow = five().text("", 60, &lk);
+    assert!(narrow.replace('\n', " ").ends_with("/plugins add <words> finds more") && narrow.lines().all(|row| display_width(row) <= 60), "{narrow}");
     assert!(Shelf::default().text("", 80, &lk).ends_with("/plugins add <words> finds one"));
     assert!(five().text("demo", 80, &lk).contains("MCP servers  srv: node srv.js"));
     assert!(five().text("nothing", 80, &lk).contains("No plugin matches “nothing”."));
@@ -763,6 +765,27 @@ fn a_page_is_only_about_the_ais_that_are_there_and_says_why_a_named_one_is_not_t
 }
 
 #[test]
+fn an_ai_whose_settings_cannot_be_read_gets_no_tick_and_one_that_is_not_there_is_named() {
+    let shop = shop();
+    shop.write("market/docs/hooks/hooks.json", "{}");
+    shop.write("market/docs/skills/a/SKILL.md", "A");
+    let note = "/c/config.toml is not valid TOML, so Kael can't tell all of what is installed and on";
+    let (screen, _) = in_shop(&shop, vec![], false);
+    let shelf = Shelf { providers: FROM_MARKETPLACES.into(), unreadable: vec![Provider::Codex], notes: vec![note.into()], ..Shelf::default() };
+    let mut screen = PluginScreen { shelf, ..screen }.adding(Some("./market"), "docs");
+    answered(&mut screen);
+    press(&mut screen, &[KeyCode::Enter]);
+    answered(&mut screen);
+    press(&mut screen, &[KeyCode::Right, KeyCode::Char(' ')]);
+    let page = shown(&screen, 100, 60);
+    assert!(page.contains("○ codex") && page.contains("codex: Kael can't read its settings, so it adds nothing there") && page.contains(note), "{page}");
+    assert!(page.contains("[y] add it to claude") && !page.contains("add it to claude, codex"), "{page}");
+    let (screen, _) = page_to_add(&shop, "docs", &[Provider::Claude], &FROM_MARKETPLACES);
+    let page = shown(&screen, 100, 60);
+    assert!(page.contains("✓ claude") && page.contains("codex isn't installed here."), "{page}");
+}
+
+#[test]
 fn a_page_says_where_a_plugin_stays_off_once_it_changes() {
     let shop = shop();
     let page = |providers: &[Provider]| {
@@ -788,9 +811,12 @@ fn one_that_grok_only_has_through_claude_says_so() {
 #[test]
 fn a_page_without_a_way_to_claude_or_codex_says_where_that_is() {
     let of = |provider: Provider| PluginScreen::open(Shelf { providers: Provider::ALL.to_vec(), ..shelf(vec![Listed { held: vec![Held { id: "demo".into(), ..held(provider, State::On) }], ..demo() }]) }, "demo");
-    let line = "To add it to claude and codex too, look for it under + Add a plugin";
+    let line = "To add it to claude, codex and antigravity too, look for it under + Add a plugin";
     assert!(shown(&of(Provider::Grok), 100, 40).contains(line), "{}", shown(&of(Provider::Grok), 100, 40));
     assert!(!shown(&of(Provider::Claude), 100, 40).contains("look for it under"));
+    let text = |is_in_shell| Shelf { is_in_shell, ..of(Provider::Grok).shelf }.text("demo", 100, &Look::new(Style::off()));
+    assert!(text(false).contains("To add it to claude, codex and antigravity too: /plugins add demo\n"), "{}", text(false));
+    assert!(text(true).contains(" too: kael plugins add demo\n") && !text(true).contains("+ Add a plugin"), "{}", text(true));
 }
 
 #[test]
@@ -1382,6 +1408,36 @@ fn a_plugin_is_turned_on_and_off_for_each_ai() {
 }
 
 #[test]
+fn a_low_window_shows_all_of_the_page_that_turns_a_plugin_on_or_off() {
+    let shop = shop();
+    let has = vec![held(Provider::Claude, State::On), Held { id: "demo".into(), ..held(Provider::Antigravity, State::Installed) }, Held { id: "demo".into(), ..held(Provider::Grok, State::On) }];
+    let host = |asked: &Asked| Shop { root: shop.path().into(), asked: asked.clone(), works: true, is_closed: false };
+    let asked = Asked::default();
+    let all = Shelf { providers: Provider::ALL.to_vec(), ..Shelf::new(vec![Listed { held: has, ..demo() }], vec![], |_| true) };
+    let mut screen = PluginScreen::open(all, "demo").with(Box::new(host(&asked))).switching(false);
+    let text = shown(&screen, 60, 14);
+    assert!(text.contains("read it all to change it") && !text.contains("[y]"), "{text}");
+    press(&mut screen, &[KeyCode::Char('y')]);
+    assert!(asked.lock().unwrap().is_empty(), "it isn't read yet");
+    let mut seen = String::new();
+    for _ in 0..12 {
+        seen += &shown(&screen, 60, 14);
+        press(&mut screen, &[KeyCode::Down]);
+    }
+    let end = shown(&screen, 60, 14);
+    assert!(seen.contains("This counts for all your projects.") && end.replace('\n', " ").contains("the comments in it go.") && end.contains("[y] turn it off in claude and grok"), "{seen}{end}");
+    press(&mut screen, &[KeyCode::Char(' ')]);
+    assert!(!shown(&screen, 60, 14).contains("[y]"), "other ticks are another page");
+    for _ in 0..12 {
+        press(&mut screen, &[KeyCode::Down]);
+        shown(&screen, 60, 14);
+    }
+    press(&mut screen, &[KeyCode::Char('y')]);
+    answered(&mut screen);
+    assert_eq!(*asked.lock().unwrap(), ["off demo grok"]);
+}
+
+#[test]
 fn what_isnt_read_takes_no_yes_also_after_the_pause() {
     let shop = shop();
     let (mut screen, asked) = page_to_add(&shop, "docs", &ADDS_TO, &[]);
@@ -1557,7 +1613,15 @@ fn the_page_that_deletes_names_a_yes_only_where_there_is_one_and_a_folder_that_s
     assert!(of(vec![in_folder("/mine/demo")]).starts_with("The plugin goes, but not its files: /mine/demo is a folder of yours, and stays. "));
     assert!(of(vec![in_folder("/mine/demo"), copy(Provider::Codex, "demo@shop", "x")]).starts_with("Its files go. /mine/demo is a folder of yours, and stays. "));
     assert!(of(vec![in_folder("/home/.claude/plugins/cache/shop/demo/1")]).starts_with("Its files go. "), "that is a copy");
-    assert!(of(vec![Held { from: Some("kael".into()), ..in_folder("/kael/plugins/demo") }]).starts_with("Its files go. "), "Kael's own copy goes");
+    let kaels = || Held { from: Some("kael".into()), ..in_folder("/kael/plugins/demo") };
+    assert!(of(vec![kaels()]).starts_with("Its files go. "), "Kael's own copy goes");
+    let from = |place: &str, held: Held| {
+        let shelf = Shelf { places: [("demo".to_string(), place.to_string())].into(), ..Shelf::default() };
+        deleting::what_goes(&shelf, &Listed { held: vec![held], ..plugin("demo", Place::Everywhere, vec![]) }, &[Provider::Claude], &[])
+    };
+    let mine = std::env::temp_dir().join("tool").display().to_string();
+    assert!(from(&mine, kaels()).starts_with(&format!("Its files go. {mine} is a folder of yours, and stays. ")), "{}", from(&mine, kaels()));
+    assert!(!from("o/r, tools", kaels()).contains("folder of yours") && !from(&mine, copy(Provider::Claude, "demo@shop", "x")).contains("folder of yours"));
 }
 
 #[test]
@@ -1748,7 +1812,11 @@ fn what_was_typed_is_chosen_already_on_the_page_that_turns_a_plugin_on_or_off() 
     let text = shown(&of(both(), vec![Provider::Codex], false), 80, 28);
     assert!(text.contains("✓ claude") && text.contains("○ codex") && text.contains("[y] turn it off in codex"), "{text}");
     assert!(shown(&of(both(), vec![], false), 80, 28).contains("[y] turn it off in claude and codex"));
-    assert!(!shown(&of(both(), vec![], true), 80, 28).contains("[y]"), "it is on already");
+    let text = shown(&of(both(), vec![], true), 80, 28);
+    assert!(!text.contains("[y]") && text.contains("✓ demo is on already in claude and codex."), "{text}");
+    let off = || vec![held(Provider::Claude, State::Off), held(Provider::Codex, State::On)];
+    assert!(shown(&of(off(), vec![Provider::Claude], false), 80, 28).contains("✓ demo is off already in claude."));
+    assert!(!shown(&of(off(), vec![], false), 80, 28).contains("already"));
     let groks = |only| shown(&of(vec![held(Provider::Claude, State::On), Held { id: "demo".into(), ..held(Provider::Grok, State::On) }], only, false), 80, 28).contains("the comments in it go");
     assert!(groks(vec![]) && !groks(vec![Provider::Claude]), "only where Grok has a copy of its own that changes");
     let through = Held { through_claude: true, ..held(Provider::Grok, State::On) };

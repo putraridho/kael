@@ -29,6 +29,7 @@ mod tests;
 
 pub use super::mcp_health_check::Stop;
 pub use change::{add, can_be_another, delete, is_the_same, keeps};
+pub use change::unreadable;
 pub use download::Repo;
 pub use kaels::{places, NAME as KAELS};
 use download::Download;

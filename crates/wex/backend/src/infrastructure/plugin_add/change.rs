@@ -12,6 +12,7 @@ use serde_json::Value;
 use super::along::Along;
 use super::look::goes_before;
 use super::others::Others;
+use super::update::keep_the_projects;
 use super::{is_a_name, kaels, CHANGED_SINCE, GOES_WITH_CLAUDES, own_command, Origin, Repo, Stop, ToAdd, FROM_MARKETPLACES, PATIENCE, STOPPED};
 use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::plugin_hold::trust_in_codex;
@@ -99,6 +100,7 @@ pub(super) fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &
     let now = Has::now(from, provider);
     others.settle(user, &now)?;
     if let Some(why) = &now.unread {
+        Along::by_chance(from, &before, &now, &id).hold(user)?;
         return Err(format!("Kael can't tell whether it was added, and keeps it off: {why}"));
     }
     let along = Along::with(from, &before, &now, &id);
@@ -107,7 +109,7 @@ pub(super) fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &
     if kept.is_err() {
         Along::by_chance(from, &before, &Has::now(from, provider), &id).hold(user)?;
     }
-    along.said_with("added", kept.and(is_held))
+    along.said_with("added", kept, is_held)
 }
 
 /// Keep the person's yes to what `provider` installed when that is what they read, and delete it there
@@ -397,6 +399,8 @@ pub(super) struct Has {
     everywhere: Vec<String>,
     /// Why nobody can tell which it has, when a settings file of its own can't be read.
     pub(super) unread: Option<String>,
+    /// Whether that is so of none of them.
+    pub(super) has_its_files: bool,
     /// How those of Claude Code stand for all projects.
     pub(super) standing: Standing,
     /// Those that Grok's settings name as on, there or not.
@@ -433,6 +437,7 @@ impl Has {
         let its_folder = from.home.as_ref().map(|home| home.join(PLUGINS_OF_ANTIGRAVITY)).filter(|folder| provider == Provider::Antigravity && folder.is_dir());
         let closed = its_folder.filter(|folder| std::fs::read_dir(folder).is_err()).map(|folder| format!("{} can't be read", folder.display()));
         let unread = read.into_iter().find_map(Result::err).or(closed);
+        let has_its_files = unread.is_none();
         let (mut all, mut everywhere) = (Vec::new(), Vec::new());
         let read = read_in(&from.with_the_yeses_of_now(), patience);
         let unread = unread.or(read.unread.into_iter().find(|why| why == LATE));
@@ -446,7 +451,7 @@ impl Has {
                 }
             }
         }
-        Self { all, everywhere, unread, standing, named }
+        Self { all, everywhere, unread, has_its_files, standing, named }
     }
 
     /// The plugins that Claude Code installs with `id`: those that it names, and those that these name.
@@ -478,6 +483,11 @@ impl Has {
     pub(super) fn own(&self, id: &str) -> Option<&Held> {
         self.all.iter().find(|held| held.id == id).filter(|_| self.everywhere.iter().any(|known| known == id))
     }
+}
+
+/// The AIs that have a settings file which can't be read: nobody can tell what they have, and nothing is changed there.
+pub fn unreadable(from: &Sources) -> Vec<Provider> {
+    Provider::ALL.into_iter().filter(|provider| Has::files(from, *provider).iter().any(|file| settings(file, true).is_err())).collect()
 }
 
 /// Whether the person can have installed it for this one project: Claude Code has a place for that.
@@ -602,6 +612,7 @@ pub fn delete(from: &Sources, listed: &Listed, providers: &[Provider], stop: &St
         if stop.load(Ordering::Relaxed) {
             return Err(STOPPED.into());
         }
+        keep_the_projects(from, user, held)?;
         let before = Has::now(from, held.provider);
         let done = uninstall(from, held.provider, &held.id, false, stop);
         let now = Has::now(from, held.provider);
@@ -614,11 +625,11 @@ pub fn delete(from: &Sources, listed: &Listed, providers: &[Provider], stop: &St
             return Err(format!("it deleted that one, but has another one called {} from {}. To delete it too, do this again", held.id, other.display()));
         }
         if now.own(&held.id).is_some() {
-            return along.said_with("deleted", Err(done.err().unwrap_or_else(|| "it says that it deleted the plugin, but it is still there".into())));
+            return along.said_with("deleted", Err(done.err().unwrap_or_else(|| "it says that it deleted the plugin, but it is still there".into())), Ok(()));
         }
         let with_it = Some(Provider::Grok).filter(|_| held.provider == Provider::Claude);
         with_it.into_iter().chain([held.provider]).try_for_each(|provider| forget(user, provider, &held.id)).map_err(|why| format!("it is deleted, but your yes to it couldn't be taken back: {why}"))?;
-        along.said_with("deleted", if held.provider == Provider::Grok { done } else { Ok(()) })
+        along.said_with("deleted", if held.provider == Provider::Grok { done } else { Ok(()) }, Ok(()))
     };
     let done: Done = listed.held.iter().filter(|held| providers.contains(&held.provider)).map(|held| (held.provider, one(held))).collect();
     let is_kaels = |provider: &Provider| listed.by(*provider).is_some_and(|held| held.id == format!("{}@{}", listed.name, kaels::NAME));

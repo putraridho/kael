@@ -39,7 +39,7 @@ impl Plugins {
         let shadowed = ["plugin", "plugins"].into_iter().filter_map(|name| lib.problem_of(name)).map(str::to_string);
         let notes = read.unread.iter().map(|why| format!("{why}{UNTOLD}")).chain(read.left_out).chain(shadowed).collect();
         let places = sources.kael.as_deref().map(plugin_add::places).unwrap_or_default();
-        Shelf { places, ..Shelf::new(read.plugins, notes, installed) }
+        Shelf { places, unreadable: plugin_add::unreadable(&sources), ..Shelf::new(read.plugins, notes, installed) }
     }
 
     /// Keep the person's answer to `plugin` as it was shown, and say what came of it.
@@ -79,10 +79,9 @@ impl Plugins {
 
     fn take_back(&self, plugin: &Listed) -> Result<String, String> {
         let name = visible(&plugin.name);
-        let has_hooks = |held: &&Held| held.provider == Provider::Codex && held.files.as_ref().is_some_and(|files| !files.parts.hooks.is_empty());
-        let codexs = if plugin.given().iter().any(has_hooks) { " Codex keeps the one for its hooks, in case you turn it on there: /hooks in codex takes that back." } else { "" };
-        let now = without_a_yes(plugin);
-        plugin_hold::take_back_yes(&self.dir, plugin).map(|()| format!("You took back your yes to {name}.{now}{codexs}")).map_err(|why| format!("Your yes to {name} is still there: {why}."))
+        let now = |waits: bool| if waits { " It is off until you say yes again.".into() } else { without_a_yes(plugin) };
+        let codexs = codexs_yes(plugin);
+        plugin_hold::take_back_yes(&self.dir, plugin).map(|waits| format!("You took back your yes to {name}.{}{codexs}", now(waits))).map_err(|why| format!("Your yes to {name} is still there: {why}."))
     }
 
     /// Add `plugin` with the person's yes to it.
@@ -134,6 +133,12 @@ impl Plugins {
         Said { shelf, line: if is_done { Ok(line) } else { Err(line) } }
     }
 
+    /// How many lines of Grok's settings have a comment: its own command that turns a plugin on or off takes them out.
+    pub fn groks_comments(&self) -> usize {
+        let text = self.sources().grok.and_then(|home| std::fs::read_to_string(home.join("config.toml")).ok()).unwrap_or_default();
+        text.lines().filter(|line| line.contains('#')).count()
+    }
+
     pub fn newest_of(&self, plugin: &Listed, id: Option<&str>, have: &[Listed], stop: &Stop) -> Result<ToUpdate, String> {
         let newest = plugin_add::read_newest(&self.sources(), plugin, id, have, stop)?;
         Ok(ToUpdate { plugin: self.with_clashes(newest.plugin), ..newest })
@@ -152,12 +157,19 @@ impl Plugins {
     }
 }
 
+/// That Codex has a yes of its own to the plugin's hooks, which stays.
+fn codexs_yes(plugin: &Listed) -> &'static str {
+    let has_hooks = |held: &&Held| held.provider == Provider::Codex && held.files.as_ref().is_some_and(|files| !files.parts.hooks.is_empty());
+    if plugin.given().iter().any(has_hooks) { " Codex keeps your yes to its hooks, in case you turn it on there: /hooks in codex takes that back." } else { "" }
+}
+
 /// How a plugin stands once its yes is taken back, and how it gets another.
 fn without_a_yes(plugin: &Listed) -> String {
     let can_be_anew = plugin.given().iter().any(|held| plugin_add::keeps(plugin, held).is_none());
+    let stands = if plugin.given().iter().all(|held| held.state == State::Off) { "It stays off, and once you turn it on," } else { "It is on as before, and" };
     match plugin.is_on_by_a_yes() {
         true => String::new(),
-        false => format!(" It is on as before, and Kael won't hold it back when it changes.{}", if can_be_anew { " To have Kael watch it again, delete it and add it again." } else { "" }),
+        false => format!(" {stands} Kael won't hold it back when it changes.{}", if can_be_anew { " To have Kael watch it again, delete it and add it again." } else { "" }),
     }
 }
 
@@ -184,7 +196,7 @@ fn not_yet(shelf: &Shelf, plugin: &Listed, on: &[Provider]) -> Vec<String> {
 
 /// That Grok, which uses the `plugin` that Claude Code has, has it on or off since that was `done` there.
 fn groks_too(shelf: &Shelf, plugin: &Listed, done: &[(Provider, Result<(), String>)]) -> Option<String> {
-    done.iter().find(|(provider, done)| *provider == Provider::Claude && done.is_ok())?;
+    done.iter().find(|(provider, _)| *provider == Provider::Claude)?;
     let was = plugin.by(Provider::Grok).filter(|held| held.through_claude)?;
     let now = its_rows(shelf, plugin).into_iter().find_map(|row| row.by(Provider::Grok));
     let is = now.is_some_and(plugin_add::is_on);
@@ -321,7 +333,7 @@ impl PluginHost for Plugins {
 }
 
 /// The rows of `plugin` on the screen as it is now: of two with one name, the one in its folder.
-fn its_rows<'a>(shelf: &'a Shelf, plugin: &Listed) -> Vec<&'a Listed> {
+pub(super) fn its_rows<'a>(shelf: &'a Shelf, plugin: &Listed) -> Vec<&'a Listed> {
     let folders = |listed: &Listed| listed.held.iter().filter_map(|held| Some(held.files.as_ref()?.folder.clone())).collect::<Vec<_>>();
     let was_in = folders(plugin);
     let rows: Vec<&Listed> = shelf.plugins.iter().filter(|now| now.name == plugin.name && now.place == plugin.place).collect();
@@ -366,6 +378,7 @@ fn said(news: News, names: &[String], at: &str) -> String {
         News::OnlyGrok => format!("Grok goes without the {plugins} {shown}, because what it would run isn't what you said yes to: {at}/plugins"),
         News::Unheld => format!("Antigravity runs this project's {plugins} {shown} without asking, and Kael can't hold {them} back: {at}/plugins"),
         News::Unclear => format!("Kael can't read all that the {plugins} {shown} run{}, or not in time, so {} off: {at}/plugins", if one { "s" } else { "" }, if one { "it stays" } else { "they stay" }),
+        News::Away => format!("the files of the {plugins} {shown} aren't here yet, so {} off: {at}/plugins", if one { "it stays" } else { "they stay" }),
         News::Renamed => format!("the {plugins} {shown} can be there in the place of one that you said yes to, so {} off until you say yes to {them}: {at}/plugins", if one { "it is" } else { "they are" }),
         News::NoYeses => format!("Kael can't tell which plugins you said yes to, so your own ones wait too: {}. Put that file right: {at}/plugins", names.join(", ")),
         News::NoSettings => format!("Claude runs without this project's settings, because Kael can't tell which plugins they turn on: {}. Fix that and they come back", names.join(", ")),
@@ -429,17 +442,30 @@ mod tests {
 
     #[test]
     fn a_yes_that_is_taken_back_says_how_there_can_be_another() {
-        let of = |place, given_for| {
+        let of_one = |place, given_for, state| {
             let empty = kael_testkit::temp_folder::Dir::new();
             let mut files = plugin_list::Files { folder: empty.path().into(), ..Default::default() };
             files.look_at_all(std::time::Instant::now() + std::time::Duration::from_secs(9));
             let given = plugin_list::Yeses::of(None, Path::new("/x")).to(given_for, Provider::Claude, "demo@m", Some(&files), false).unwrap();
-            let held = Held { provider: Provider::Claude, state: State::On, waits: None, given: Some(given), id: "demo@m".into(), from: None, is_from_here: false, version: String::new(), files: None, without: vec![], through_claude: false };
+            let held = Held { provider: Provider::Claude, state, waits: None, given: Some(given), id: "demo@m".into(), from: None, is_from_here: false, version: String::new(), files: None, without: vec![], through_claude: false };
             without_a_yes(&Listed { name: "demo".into(), place, description: String::new(), held: vec![held], pack: None })
         };
+        let of = |place, given_for| of_one(place, given_for, State::On);
+        assert!(of(Place::Everywhere, plugin_list::For::Everywhere).starts_with(" It is on as before, "));
+        assert!(of_one(Place::Everywhere, plugin_list::For::Everywhere, State::Off).starts_with(" It stays off, and once you turn it on, Kael won't hold it back when it changes. "));
         assert!(of(Place::Everywhere, plugin_list::For::Everywhere).ends_with(" To have Kael watch it again, delete it and add it again."));
         assert!(!of(Place::Project, plugin_list::For::Everywhere).contains("delete it"), "Kael can't delete that one");
         assert_eq!(of(Place::Project, plugin_list::For::ThisProject), "");
+        let shop = kael_testkit::temp_folder::Dir::new();
+        shop.write("demo/hooks/hooks.json", r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bye"}]}]}}"#);
+        let Ok(Found::Plugin(demo)) = plugin_add::look_in("./demo", None, shop.path(), &[], &Stop::default()) else { panic!("it is a plugin") };
+        let files = demo.of.iter().find_map(|(provider, of)| of.as_ref().ok().filter(|_| *provider == Provider::Codex)).unwrap().files.clone();
+        let codexs = |given_for: Option<plugin_list::For>| {
+            let given = given_for.map(|given_for| plugin_list::Yeses::of(None, Path::new("/x")).to(given_for, Provider::Codex, "demo@m", Some(&files), false).unwrap());
+            let held = Held { provider: Provider::Codex, state: State::On, waits: None, given, id: "demo@m".into(), from: None, is_from_here: false, version: String::new(), files: Some(files.clone()), without: vec![], through_claude: false };
+            codexs_yes(&Listed { name: "demo".into(), place: Place::Everywhere, description: String::new(), held: vec![held], pack: None })
+        };
+        assert!(codexs(Some(plugin_list::For::Everywhere)).starts_with(" Codex keeps your yes to its hooks, ") && codexs(None).is_empty(), "it stands after another sentence");
     }
 
     #[test]

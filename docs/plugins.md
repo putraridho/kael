@@ -37,6 +37,7 @@ If a plugin needs others, its page names them, and you add those first, or turn 
 `d` on its page, then `y`. Untick an AI to keep it there.
 
 - Antigravity and Grok name no marketplace. Their copy is ticked too when it is the same as one that has a marketplace; otherwise the page says that it can be another plugin of the same name.
+- When you added the plugin from a folder of yours, that folder stays.
 - Where two AIs have different plugins of one name, the page says from which marketplace each is, and `/plugins delete <name>@<marketplace>` ticks only that one.
 - Kael can't delete a plugin that a project brings, one that is a folder of yours, or one that Grok got together with others. Its page then says how to get rid of it.
 - A marketplace that Claude Code or Codex got to know through Kael stays known to it, also once you delete the plugin. `claude plugin marketplace remove <name>` takes it out, and so does the same with `codex`.
@@ -54,7 +55,7 @@ If a plugin needs others, its page names them, and you add those first, or turn 
 | `/plugins approve <name>` | Says [yes](#what-kael-holds-back-and-when-you-say-yes) to one |
 | `/plugins forget <name>` | Takes your yes back, at once |
 
-`add`, `update`, `on`, `delete` and `approve` show first what they would do or what the plugin runs, and the same line again does it. For `add`, `update`, `on`, `off` and `delete`, name AIs after the plugin for only those: `/plugins add context7 codex`. A repo, link or folder goes before the name: `/plugins add owner/repo context7`.
+`add`, `update`, `on`, `delete` and `approve` show first what they would do or what the plugin runs, and the same line again does it. For `add`, `update`, `on`, `off` and `delete`, name AIs after the plugin for only those: `/plugins add context7 codex`. A repo, link or folder goes before the name: `/plugins add owner/repo context7`. A name with a space can stand in quotes: `/plugins update "my kit"`.
 
 ### From the shell
 
@@ -62,7 +63,7 @@ If a plugin needs others, its page names them, and you add those first, or turn 
 
 `Ctrl+C` stops the AI's own command, as on the screen, and Kael then says what became of the plugin. Inside an AI's turn, `kael plugins` changes nothing.
 
-Where an AI's settings can't be read, Kael says so when you update, delete or turn a plugin on or off, here and in `/plugins`: that AI can have the plugin too, and it stays as it is there. `kael plugins` then ends with exit code 1.
+Where an AI's settings can't be read, Kael says so when you add, update, delete or turn a plugin on or off, here and in `/plugins`: that AI can have the plugin too, and it stays as it is there. When you name an AI that isn't installed, the others still get the plugin. In both cases `kael plugins` ends with exit code 1.
 
 ## A plugin's skills and commands
 
@@ -107,7 +108,7 @@ Your organization's settings count: `managed-settings.json` and the files in `ma
 - **Your folders:** a plugin of a marketplace that is a folder on your computer loads from that folder, so the page shows what is there now, not the copy from when you installed it. What another marketplace says of a plugin counts as it was when you installed it.
 - **When Claude loads nothing** of a plugin, its page says why: its marketplace can't be read, or it needs another plugin that isn't on. When it needs some version of another one, Kael says only that it is installed.
 - **Not in the list:** plugins that come from your claude.ai account, and Kael says so. Those built into Claude Code aren't in it either.
-- **A copy for one project:** where this project has a copy of its own, that one goes on here, also when you delete the plugin, and what you add or update counts in your other projects.
+- **A copy for one project:** where this project has a copy of its own, that one goes on here, also when you delete the plugin (with your yes, where that covers it), and what you add or update counts in your other projects.
 - **A plugin that only one project has** is off in your others: `/plugins add` says so, and `/plugins on <name>` turns it on there.
 - **Turning on** would also turn on what the plugin needs, so Kael names those that are off, and you turn them on first.
 - **Updating:** Claude gets only a version that calls itself by another number. Where the author changed something without that, the page says so.
@@ -121,7 +122,7 @@ Your organization's settings count: `managed-settings.json` and the files in `ma
 - **In a project:** its `.codex/config.toml` turns plugins on and off too, unless you told Codex not to trust the folder.
 - **OpenAI's plugins with a ChatGPT login** belong to your account, and you add them in Codex. Kael doesn't hold them: in its turns they work as they do in Codex. Where Codex signs in with the `CODEX_ACCESS_TOKEN` of your environment, it runs without them in Kael.
 - **A turn without your plugins:** once you have said yes to a plugin of Codex's, Kael has to read the settings files that Codex reads in the project. When it can't read one of them, Codex runs there without any of your plugins, whether you signed in with ChatGPT or an API key. When they name very many marketplaces, it runs without those of your ChatGPT account. Kael says so, and why. Fix that, and they come back.
-- **An older Codex:** one older than 0.151 can't leave out a single plugin, so while Kael keeps one of them off, it has none of Codex's plugins, in its turns and in `/mcp`. Kael says so when the turn starts, and `/plugins` shows the others as not used. Update Codex to keep them.
+- **An older Codex:** one older than 0.151 can't leave out a single plugin, so while Kael keeps one of them off, it has none of Codex's plugins, in its turns and in `/mcp`. Kael says so once in a conversation and names the plugin that it keeps off, and `/plugins` shows the others as not used. Update Codex to keep them, and `/mcp reload` makes Kael look at its version again.
 
 ### Grok
 
@@ -130,7 +131,7 @@ Your organization's settings count: `managed-settings.json` and the files in `ma
 - **One plugin of a name:** a project's goes before yours. Grok goes by the name in a plugin's own `plugin.json`, so one of Claude's can take the place of another that you said yes to. Kael keeps that name off in Grok until you say yes to what is there.
 - **What can't be added:** a plugin with a command that leads out of its folder with `..`, because your yes couldn't cover that, and one that Grok would get nothing of. The page says so. A marketplace made for Grok only, Kael can't read.
 - **What only a plugin's marketplace says of it,** Grok and Antigravity don't get.
-- **Its settings:** Grok writes its `config.toml` anew when it adds a plugin, and also when one of its own is turned on or off. The comments in the file go. The page where you turn one on or off says so first, and so do the lines without the full screen and in the shell.
+- **Its settings:** Grok writes its `config.toml` anew when it adds a plugin, and also when one of its own is turned on or off. The comments in the file go. The page where you turn one on or off says so first, and so does `on` without the full screen and in the shell. `off` does it at once, and says so afterwards.
 - **Updating:** where Grok's own update changes nothing, Kael deletes the plugin there and adds the new one. One that Grok got by its commit you delete there and add again. Grok updates plugins that came together only together, so that is left to you.
 - **New versions by themselves:** Grok can update its own copy by itself. When it does, Kael keeps the plugin off there until you've seen it.
 
@@ -167,13 +168,13 @@ Press `y` on its page. That counts for every AI in which it waits, and Codex get
 
 ### Taking a yes back
 
-`n` on the page. A plugin of your own is then on as before, and Kael no longer holds it back when it changes. To have Kael watch it again, delete it and add it again. Where a plugin is deleted but Kael couldn't take back your yes to it, Kael says that.
+`n` on the page, also for a plugin that you have off. A plugin of your own is then on as before, and Kael no longer holds it back when it changes. One that waited before your yes waits again. To have Kael watch it again, delete it and add it again. Where a plugin is deleted but Kael couldn't take back your yes to it, Kael says that.
 
 ## What the yes covers
 
 Every file in the plugin's folder as it is then. When one of them changes, or can be run and couldn't before, the plugin is off again. What it fetches or starts from elsewhere, Kael can't tell.
 
-- **Only that plugin:** one of Claude Code's that its marketplace gave another name waits for a yes of its own. What takes the place of a plugin that you update, turn off or delete waits for your yes too.
+- **Only that plugin:** one of Claude Code's that its marketplace gave another name waits for a yes of its own, and the old one's page says what the marketplace calls it now. What takes the place of a plugin that you update, turn off or delete waits for your yes too.
 - **Not covered:** what git keeps in a `.git` at the top, two kinds of short notes that Claude Code writes into the copies that it installed, and one that Codex writes into its own.
 - **Python:** what it keeps of a script in `__pycache__` is no change. Kael deletes what is new there from the copies that the AIs made, and Python makes it again. In a folder of your own it deletes nothing, and the plugin waits for your yes: set `PYTHONDONTWRITEBYTECODE=1` for its hook to keep that from happening.
 
