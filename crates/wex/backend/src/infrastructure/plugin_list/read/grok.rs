@@ -44,7 +44,7 @@ pub(super) struct Groks {
 }
 
 /// Whether Grok takes a plugin called `name`.
-fn is_a_name(name: &str) -> bool {
+pub(in crate::infrastructure) fn is_a_name(name: &str) -> bool {
     let is_plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
     name.len() <= 64 && name.starts_with(is_plain) && name.ends_with(is_plain) && name.chars().all(|c| is_plain(c) || c == '-')
 }
@@ -131,7 +131,8 @@ fn expanded(path: &str, home: Option<&Path>) -> Option<PathBuf> {
 }
 
 impl Reading<'_> {
-    /// The person's own, and those that Claude Code has. Of two that Claude Code has under one name
+    /// The person's own, and those that Claude Code has. One that they added in Kael waits again once
+    /// it changes: Grok can update it by itself. Of two that Claude Code has under one name
     /// Grok takes one, now this one and now that. One that isn't as the person said yes to it for
     /// Claude Code waits for a yes of its own.
     pub(super) fn groks(&mut self) -> Option<Groks> {
@@ -151,7 +152,8 @@ impl Reading<'_> {
         for one in own {
             if one.is_the_first(&mut names) {
                 let state = board.stands(&one, false, false);
-                self.add(one.found, false, |_| state.into());
+                let (from, end, id) = (self.from, self.end_of_all, one.found.id.clone());
+                self.add(one.found, false, |files| if state == State::Off { state.into() } else { from.stands(Provider::Grok, &id, None, files, state, end) });
             }
         }
         let claudes: Vec<Candidate> = claude.as_deref().map(|claude| self.of_claude(claude)).unwrap_or_default().into_iter().filter(|one| !names.iter().any(|name| name == one.name())).collect();
@@ -281,7 +283,8 @@ impl Reading<'_> {
         for repo in registry["repos"].as_object().into_iter().flat_map(|repos| repos.values()) {
             let root = repo["path"].as_str().map(PathBuf::from);
             for (name, plugin) in repo["plugins"].as_object().into_iter().flatten() {
-                let nested = root.as_ref().map(|root| root.join("plugins").join(name)).filter(|folder| folder.is_dir());
+                let below = plugin["subdir"].as_str().map_or_else(|| format!("plugins/{name}"), str::to_string);
+                let nested = root.as_ref().map(|root| root.join(below)).filter(|folder| folder.is_dir());
                 let folder = nested.or_else(|| root.clone());
                 let manifest = folder.as_deref().filter(|folder| folder.is_dir()).and_then(|folder| self.manifest(folder, Provider::Grok));
                 let found = Found {

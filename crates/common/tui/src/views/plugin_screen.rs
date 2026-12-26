@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent};
 use kael_backend::infrastructure::mcp_list::{Place, Provider};
-use kael_backend::infrastructure::plugin_add::{ToAdd, ADDS_TO};
+use kael_backend::infrastructure::plugin_add::{ToAdd, ADDS_TO, FROM_MARKETPLACES};
 use kael_backend::infrastructure::plugin_list::{Listed, State};
 
 use crate::input::editor::Editor;
@@ -242,8 +242,8 @@ impl PluginScreen {
     fn can_go_to(&self) -> Option<(String, Vec<Provider>)> {
         let plugin = self.opened().filter(|plugin| self.host.as_ref().is_some_and(|host| host.closed().is_none()) && self.asked.is_none() && plugin.place == Place::Everywhere)?;
         let has = |provider: Provider| plugin.by(provider).filter(|held| !held.through_claude);
-        let id = ADDS_TO.into_iter().find_map(|provider| has(provider).filter(|held| held.from.as_deref().is_some_and(|from| from != "skills-dir" && from != "synced")))?.id.clone();
-        let to: Vec<Provider> = ADDS_TO.into_iter().filter(|provider| has(*provider).is_none() && self.shelf.providers.contains(provider)).collect();
+        let id = FROM_MARKETPLACES.into_iter().find_map(|provider| has(provider).filter(|held| held.from.as_deref().is_some_and(|from| from != "skills-dir" && from != "synced")))?.id.clone();
+        let to: Vec<Provider> = ADDS_TO.into_iter().filter(|provider| plugin.by(*provider).is_none() && self.shelf.providers.contains(provider)).collect();
         (!to.is_empty()).then_some((id, to))
     }
 

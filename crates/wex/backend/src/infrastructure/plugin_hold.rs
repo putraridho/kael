@@ -22,7 +22,7 @@ pub struct Holds {
     pub claude: BTreeMap<String, bool>,
     /// For `plugins.<id>.enabled` in the config of Codex's thread.
     pub codex: BTreeMap<String, bool>,
-    /// The names of those that Grok would load from Claude Code.
+    /// The names of those that Grok would load, its own and Claude Code's.
     pub grok: Vec<String>,
     /// Why nobody can tell all that the project's Claude Code settings turn on: the turn then
     /// goes without those settings.
@@ -151,7 +151,7 @@ impl Holds {
             };
             asked.union(known).filter_map(|id| Some((id.clone(), switch(id)?))).collect()
         });
-        let held_from_grok = |listed: &&Listed| listed.by(Provider::Grok).is_some_and(|held| held.through_claude && held.is_held_back() && !matches!(held.state, State::Unused(_)));
+        let held_from_grok = |listed: &&Listed| listed.by(Provider::Grok).is_some_and(|held| held.is_held_back() && !matches!(held.state, State::Unused(_)));
         let grok = read.iter().flat_map(|read| &read.plugins).filter(held_from_grok).map(|listed| listed.name.clone()).collect();
         let mut holds = Self { claude, codex, grok, unclear: claudes.unclear };
         for (id, on) in claudes.here {

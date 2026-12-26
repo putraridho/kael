@@ -31,7 +31,11 @@ pub use look::{folder_there, is_a_place, look_in, read_again, read_offer, Found}
 pub use marketplaces::{all, Marketplaces};
 
 /// The AIs whose plugins Kael adds and deletes, through their own commands.
-pub const ADDS_TO: [Provider; 2] = [Provider::Claude, Provider::Codex];
+pub const ADDS_TO: [Provider; 4] = Provider::ALL;
+/// Those that install a plugin only from a marketplace. The others take a repository or a folder.
+pub const FROM_MARKETPLACES: [Provider; 2] = [Provider::Claude, Provider::Codex];
+/// Antigravity's own manifest: a plugin without one is made for another AI.
+const ANTIGRAVITYS: [&str; 2] = [".antigravity-plugin/plugin.json", "plugin.json"];
 
 /// Where a marketplace is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,6 +136,12 @@ impl ToAdd {
         self.mark.is_some() && mark(&self.folder) == self.mark
     }
 
+    /// What `provider` calls it.
+    fn id_in(&self, provider: Provider) -> String {
+        let own_name = || self.of(provider).ok().and_then(|of| of.own_name.clone()).unwrap_or_else(|| self.offer.name.clone());
+        if FROM_MARKETPLACES.contains(&provider) { self.offer.id() } else { own_name() }
+    }
+
     fn of(&self, provider: Provider) -> Result<&Unpacked, String> {
         let (_, of) = self.of.iter().find(|(of, _)| *of == provider).ok_or("Kael can't add it there")?;
         of.as_ref().map_err(Clone::clone)
@@ -143,6 +153,11 @@ const PATIENCE: Duration = Duration::from_secs(10);
 
 fn mark(folder: &Path) -> Option<String> {
     mark_of(folder, Instant::now() + PATIENCE)
+}
+
+/// Whether the plugin in `folder` was made for Antigravity.
+fn is_antigravitys(folder: &Path) -> bool {
+    ANTIGRAVITYS.iter().any(|file| folder.join(file).is_file())
 }
 
 /// The path of a file or folder below another one, by its words alone.

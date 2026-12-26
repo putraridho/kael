@@ -102,7 +102,7 @@ impl Plugins {
         if let Some(why) = self.closed() {
             return Err(why);
         }
-        if let Some(why) = cannot_add_to(&line.only) {
+        if let Some(why) = cannot_add_to(&line.only, &shelf.providers) {
             return Err(why);
         }
         let (offers, problems) = match &line.place {

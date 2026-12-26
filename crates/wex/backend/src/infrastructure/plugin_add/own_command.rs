@@ -1,4 +1,4 @@
-//! The plugin commands of Claude Code and Codex.
+//! The plugin commands of the AIs.
 
 use std::path::Path;
 use std::process::Command;
@@ -8,7 +8,7 @@ use kael_shared::infrastructure::env_file;
 use serde_json::Value;
 
 use super::marketplaces::known_as;
-use super::{Origin, Repo, Stop};
+use super::{is_antigravitys, Origin, Repo, Source, Stop, ToAdd, FROM_MARKETPLACES};
 use crate::infrastructure::mcp_health_check::run_command;
 use crate::infrastructure::mcp_list::Provider;
 use crate::infrastructure::plugin_list::Sources;
@@ -27,7 +27,8 @@ fn run(dir: &Path, provider: Provider, words: &[&str], stop: &Stop) -> Result<()
         command.arg("plugin").args(words).args(more).current_dir(dir);
         run_command(command, None, TIMEOUT, stop, |_| {})
     };
-    let done = once(&[JSON]).or_else(|failure| if failure.why.contains("unknown option") && failure.why.contains(JSON) { once(&[]) } else { Err(failure) });
+    let says_json = FROM_MARKETPLACES.contains(&provider);
+    let done = if says_json { once(&[JSON]) } else { once(&[]) }.or_else(|failure| if says_json && failure.why.contains("unknown option") && failure.why.contains(JSON) { once(&[]) } else { Err(failure) });
     done.map(drop).map_err(|failure| {
         let last = failure.partial.trim().lines().last().and_then(|line| serde_json::from_str::<Value>(line).ok());
         last.and_then(|said| said["message"].as_str().map(str::to_string)).unwrap_or(failure.why)
@@ -71,16 +72,37 @@ pub fn know(from: &Sources, provider: Provider, name: &str, origin: &Origin, sto
     run(&from.dir, provider, &words, stop)
 }
 
-pub fn install(dir: &Path, provider: Provider, id: &str, stop: &Stop) -> Result<(), String> {
+/// What Grok is told to get, as `owner/repo@branch#folder`, so that it can update the plugin later. One
+/// that lies in the repository of its marketplace is read at a commit, which stays out of that.
+/// FOUND with grok 1.0.116 (2026-12-26).
+pub(super) fn for_grok(plugin: &ToAdd) -> String {
+    let Source::Repo { repo, folder } = &plugin.offer.source else { return plugin.folder.display().to_string() };
+    let repo = match &plugin.offer.origin {
+        Origin::Repo(its) if its.url == repo.url => its,
+        _ => repo,
+    };
+    let name = repo.github_name().filter(|_| repo.url.starts_with("https:")).unwrap_or(&repo.url);
+    let at = repo.at.iter().map(|at| format!("@{at}"));
+    std::iter::once(name.to_string()).chain(at).chain(folder.iter().map(|folder| format!("#{folder}"))).collect()
+}
+
+/// `id`: what the provider calls the plugin. Antigravity gets the folder that was read, and makes a
+/// plugin of its own of one that is Claude Code's.
+/// <https://antigravity.google/docs/plugins>
+pub fn install(dir: &Path, provider: Provider, id: &str, plugin: &ToAdd, stop: &Stop) -> Result<(), String> {
     match provider {
         Provider::Claude => run(dir, provider, &["install", id, "--scope", "user"], stop),
-        _ => run(dir, provider, &["add", id], stop),
+        Provider::Codex => run(dir, provider, &["add", id], stop),
+        Provider::Grok => run(dir, provider, &["install", &for_grok(plugin), "--trust"], stop),
+        Provider::Antigravity => run(dir, provider, &[if is_antigravitys(&plugin.folder) { "install" } else { "import" }, &plugin.folder.display().to_string()], stop),
     }
 }
 
 pub fn uninstall(dir: &Path, provider: Provider, id: &str, stop: &Stop) -> Result<(), String> {
     match provider {
         Provider::Claude => run(dir, provider, &["uninstall", id, "--scope", "user"], stop),
-        _ => run(dir, provider, &["remove", id], stop),
+        Provider::Codex => run(dir, provider, &["remove", id], stop),
+        Provider::Grok => run(dir, provider, &["uninstall", id, "--confirm"], stop),
+        Provider::Antigravity => run(dir, provider, &["uninstall", id], stop),
     }
 }

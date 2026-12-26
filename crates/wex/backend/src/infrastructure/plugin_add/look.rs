@@ -7,9 +7,12 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use super::marketplaces::{called, files_of, first_files, has_a_list, in_folder, no_borrowed_name, of_repo};
-use super::{is_a_name, kaels, mark, Marketplace, Offer, Origin, Repo, Source, Stop, ToAdd, ADDS_TO};
+use super::{is_a_name, is_antigravitys, kaels, mark, Marketplace, Offer, Origin, Repo, Source, Stop, ToAdd, ADDS_TO, FROM_MARKETPLACES};
+
+/// The parts that a marketplace can add to a plugin of Claude Code.
+const LISTED: [&str; 4] = ["skills", "commands", "agents", "hooks"];
 use crate::infrastructure::mcp_list::{Place, Provider};
-use crate::infrastructure::plugin_list::{has_packages, Hook, Listed, Parts, Sources, State, Unpacked};
+use crate::infrastructure::plugin_list::{has_packages, is_a_name_in_grok, Held, Hook, Listed, Parts, Sources, State, Unpacked};
 
 /// What a place that the person named holds.
 #[derive(Debug, Clone)]
@@ -93,7 +96,7 @@ fn bare(source: Source, called: &Path, have: &[Listed], stop: &Stop) -> Result<F
     if !Unpacked::is_in(&folder) {
         return Err("there is no plugin and no marketplace in it".into());
     }
-    let own = ADDS_TO.into_iter().find_map(|provider| Unpacked::read(&folder, &json!({}), provider).own_name);
+    let own = FROM_MARKETPLACES.into_iter().find_map(|provider| Unpacked::read(&folder, &json!({}), provider).own_name);
     let name = own.or_else(|| Some(called.file_name()?.to_string_lossy().into_owned())).filter(|name| is_a_name(name)).ok_or("its name is not one that an AI takes: letters, digits, dots, - and _")?;
     let entry = json!({ "name": name, "source": kaels::source(&source, &name), "description": ADDED });
     let offer = Offer {
@@ -127,8 +130,16 @@ pub fn read_again(from: &Sources, id: &str, have: &[Listed], stop: &Stop) -> Res
 pub(super) fn to_add(mut offer: Offer, folder: PathBuf, downloads: Vec<super::Download>, is_bare: bool, have: &[Listed]) -> ToAdd {
     let (id, mark) = (offer.id(), mark(&folder));
     let groks = Unpacked::read(&folder, &Value::Null, Provider::Grok);
+    let only_listed = LISTED.into_iter().filter(|part| !offer.entry[*part].is_null()).collect::<Vec<_>>().join(", ");
     let mut of: Vec<(Provider, Result<Unpacked, String>)> = ADDS_TO.into_iter().map(|provider| {
-        let plugin = Unpacked::read(&folder, &offer.entry, provider);
+        let mut plugin = match provider {
+            Provider::Claude | Provider::Codex => Unpacked::read(&folder, &offer.entry, provider),
+            Provider::Antigravity if !is_antigravitys(&folder) => Unpacked::made_into_antigravitys(&folder),
+            _ => Unpacked::read(&folder, &Value::Null, provider),
+        };
+        if !FROM_MARKETPLACES.contains(&provider) && !only_listed.is_empty() {
+            plugin.without.push(format!("what its marketplace adds to it ({only_listed})"));
+        }
         let why = why_not(&offer, &id, provider, &plugin, &folder, have);
         (provider, why.map_or(Ok(plugin), Err))
     }).collect();
@@ -186,25 +197,36 @@ fn starts_more(these: &Parts, others: &Parts) -> bool {
 
 /// Why `provider` can't have the plugin.
 fn why_not(offer: &Offer, id: &str, provider: Provider, plugin: &Unpacked, folder: &Path, have: &[Listed]) -> Option<String> {
-    let copies = |provider: Provider| have.iter().filter(|listed| listed.place == Place::Everywhere).filter_map(move |listed| listed.by(provider)).filter(|held| !held.through_claude);
-    if let Some(held) = copies(provider).find(|held| held.id == id) {
+    let rows = || have.iter().filter(|listed| listed.place == Place::Everywhere);
+    let copies = |provider: Provider| rows().filter_map(move |listed| listed.by(provider)).filter(|held| !held.through_claude);
+    let is_in_a_market = FROM_MARKETPLACES.contains(&provider);
+    if let Some(held) = copies(provider).find(|held| held.id == id && is_in_a_market) {
         return Some(if held.state == State::Off { "it has this one already, turned off".into() } else { "it has this one already".into() });
     }
-    if copies(provider).any(|held| held.id.split('@').next() == Some(&offer.name)) {
-        return Some(format!("it has another plugin called {}", offer.name));
+    let its_name = plugin.own_name.as_ref().filter(|_| !is_in_a_market).unwrap_or(&offer.name);
+    if copies(provider).any(|held| held.id.split('@').next() == Some(its_name)) {
+        return Some(if is_in_a_market { format!("it has another plugin called {its_name}") } else { format!("it has a plugin called {its_name} already") });
+    }
+    let has_claudes = |held: &Held| held.through_claude && held.id == id && held.state != State::Off;
+    if provider == Provider::Grok && rows().filter_map(|listed| listed.by(provider)).any(has_claudes) {
+        return Some("it uses Claude's already".into());
     }
     if !offer.takers.contains(&provider) {
         return Some(match provider {
-            Provider::Claude => "it was made for Codex only".into(),
-            _ => "it can't get it from where it is".into(),
+            Provider::Codex => "it can't get it from where it is".into(),
+            _ => "it was made for Codex only".into(),
         });
     }
-    let made_for_codex = folder.join(".codex-plugin/plugin.json").is_file() && !folder.join(".claude-plugin/plugin.json").is_file();
-    if provider == Provider::Claude && made_for_codex {
+    let has = |file: &str| folder.join(file).is_file();
+    let made_for_codex = has(".codex-plugin/plugin.json") && !has(".claude-plugin/plugin.json");
+    if made_for_codex && (provider == Provider::Claude || provider == Provider::Antigravity && !is_antigravitys(folder) || provider == Provider::Grok && !has("plugin.json") && !has(".grok-plugin/plugin.json")) {
         return Some("it was made for Codex only".into());
     }
     if let Some(own) = plugin.own_name.as_ref().filter(|own| provider == Provider::Codex && **own != offer.name) {
         return Some(format!("it takes a plugin only under its own name, which is {own}"));
+    }
+    if !is_in_a_market && !plugin.own_name.as_deref().is_some_and(|own| is_a_name(own) && (provider != Provider::Grok || is_a_name_in_grok(own))) {
+        return Some(if provider == Provider::Grok { "it takes only one that names itself, with small letters, digits and -".into() } else { "it takes only one that names itself in its manifest".into() });
     }
     if let Some(why) = plugin.refused {
         return Some(why.into());

@@ -54,17 +54,23 @@ pub fn take(text: &str, list: &str, name: &str) -> Result<String, String> {
     checked(kept, &wanted)
 }
 
-/// `text` without `name` in the list `<list> = ["…"]` that stands before the first table.
-pub fn without(text: &str, list: &str, name: &str) -> Result<String, String> {
+/// `text` without `name` in the list `<list> = ["…"]` that stands before the first table, or in
+/// the one called `table`.
+pub fn without(text: &str, table: Option<&str>, list: &str, name: &str) -> Result<String, String> {
     let mut wanted = parsed(text)?;
-    let Some(names) = wanted.get_mut(list).and_then(toml::Value::as_array_mut).filter(|names| names.iter().any(|held| held.as_str() == Some(name))) else {
+    let lists = if let Some(table) = table { wanted.get_mut(table).and_then(toml::Value::as_table_mut) } else { Some(&mut wanted) };
+    let Some(names) = lists.and_then(|lists| lists.get_mut(list)).and_then(toml::Value::as_array_mut).filter(|names| names.iter().any(|held| held.as_str() == Some(name))) else {
         return Ok(text.to_string());
     };
     names.retain(|held| held.as_str() != Some(name));
     let names: Value = names.iter().filter_map(toml::Value::as_str).collect();
     let by_hand = || format!("take \"{name}\" out of `{list}` by hand");
     let is_it = |line: &str| line.trim_start().strip_prefix(list).is_some_and(|rest| rest.trim_start().starts_with('='));
-    let start = text.split_inclusive('\n').take_while(|line| !is_it(line)).map(str::len).sum::<usize>();
+    let mut is_there = table.is_none();
+    let start = text.split_inclusive('\n').take_while(|line| {
+        is_there |= table.is_some_and(|table| header(line.trim_start()).is_some_and(|path| path == [table]));
+        !(is_there && is_it(line))
+    }).map(str::len).sum::<usize>();
     let mut ends = text[start..].split_inclusive('\n').scan(start, |end, line| {
         *end += line.len();
         Some(*end)
@@ -165,7 +171,7 @@ mod tests {
 
     #[test]
     fn a_name_goes_out_of_a_list_with_nothing_else_changed() {
-        let of = |text: &str| without(text, "off", "b");
+        let of = |text: &str| without(text, None, "off", "b");
         assert_eq!(of("# mine\nx = 1\noff = [\"a\", \"b\"]\ny = 2 # keep\n[t]\noff = [\"b\"]\n").unwrap(), "# mine\nx = 1\noff = [\"a\"]\ny = 2 # keep\n[t]\noff = [\"b\"]\n");
         assert_eq!(of("off = [\n  \"b\",\n  \"c\",\n]\r\n").unwrap(), "off = [\"c\"]\r\n");
         for same in ["", "off = [\"a\"]", "off = 1\n", "[t]\noff = [\"b\"]\n"] {

@@ -50,6 +50,15 @@ impl Unpacked {
         }
     }
 
+    /// The plugin in `folder`, made for Claude Code, as Antigravity turns it into one of its own: with
+    /// what it starts, but without what only its marketplace says.
+    /// <https://antigravity.google/docs/migration/claude-code/>
+    pub(in crate::infrastructure) fn made_into_antigravitys(folder: &Path) -> Self {
+        let claudes = Self::read(folder, &Value::Null, Provider::Claude);
+        let without = without(Provider::Antigravity, &claudes.files, &Manifest::default(), Instant::now() + PATIENCE);
+        Self { without, needs: Vec::new(), ..claudes }
+    }
+
     /// Whether there is a plugin in `folder`: a manifest, or a part of one.
     pub(in crate::infrastructure) fn is_in(folder: &Path) -> bool {
         let parts = ["skills", "commands", "agents", "hooks", ".mcp.json", "SKILL.md"];

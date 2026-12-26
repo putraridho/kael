@@ -18,6 +18,7 @@ use crate::infrastructure::mcp_project_servers::settings;
 
 mod claude;
 mod grok;
+pub(in crate::infrastructure) use grok::is_a_name as is_a_name_in_grok;
 
 const GONE: &str = "its files are missing: install it again";
 const NOT_HERE: &str = "this project turns it on, but you haven't installed it";

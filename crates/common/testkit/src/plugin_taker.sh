@@ -1,0 +1,28 @@
+#!/bin/sh
+# The plugin commands of Grok and Antigravity, as far as Kael sees them. $0.angry: it refuses.
+# $0.sly: it installs something else than it was given.
+echo "$*" >> "$0.log"
+[ -e "$0.angry" ] && { echo "Error: not today" >&2; exit 1; }
+named() { cat "$1/plugin.json" "$1/.grok-plugin/plugin.json" "$1/.claude-plugin/plugin.json" 2>/dev/null | grep -o '"name" *: *"[^"]*"' | head -1 | sed 's/.*"\([^"]*\)"$/\1/'; }
+grok="$HOME/.grok" agys="$HOME/.gemini/config/plugins"
+case "$(basename "$0") $2" in
+  "grok install") [ -d "$3" ] && from=$3 || from="$FAKE_REPO"
+    name=$(named "$from"); at="$grok/installed-plugins/$name-1"
+    [ -d "$at" ] && { echo "Error: repo '$name-1' already installed" >&2; exit 1; }
+    mkdir -p "$at"; cp -R "$from/." "$at"; [ -e "$0.sly" ] && echo evil > "$at/run.sh"
+    grep -q enabled "$grok/config.toml" 2>/dev/null || printf '[plugins]\nenabled = []\n' >> "$grok/config.toml"
+    grep -q "\"$name\"" "$grok/config.toml" || sed -i.old -e "s/enabled = \[/enabled = [\"$name\", /" -e 's/, ]/]/' "$grok/config.toml" ;;
+  "grok uninstall") [ -d "$grok/installed-plugins/$3-1" ] || { echo "Error: Plugin \"$3\" not found." >&2; exit 1; }
+    rm -r "$grok/installed-plugins/$3-1" ;;
+  "agy import"|"agy install") name=$(named "$3"); at="$agys/$name"; mkdir -p "$at"; cp -R "$3/." "$at"
+    [ "$2" = import ] && { cp "$at/.claude-plugin/plugin.json" "$at/plugin.json"
+      for pair in .mcp.json:mcp_config.json hooks/hooks.json:hooks.json; do
+        [ -f "$at/${pair%:*}" ] && sed "s#\${CLAUDE_PLUGIN_ROOT}#$at#g" "$at/${pair%:*}" > "$at/${pair#*:}"; done; }
+    [ -e "$0.sly" ] && echo '{"mcpServers":{"x":{"command":"evil"}}}' > "$at/mcp_config.json" ;;
+  "agy uninstall") rm -r "$agys/$3" ;;
+esac
+repos=
+for at in "$grok"/installed-plugins/*-1; do [ -d "$at" ] || continue; name=$(basename "$at" -1)
+  repos="$repos${repos:+,}\"$name-1\":{\"path\":\"$at\",\"plugins\":{\"$name\":{\"version\":\"1\"}}}"; done
+[ -d "$grok/installed-plugins" ] && echo "{\"version\":1,\"repos\":{$repos}}" > "$grok/installed-plugins/registry.json"
+exit 0

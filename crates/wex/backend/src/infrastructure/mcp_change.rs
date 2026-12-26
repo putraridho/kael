@@ -239,7 +239,7 @@ pub fn add(dir: &Path, name: &str, server: &NewServer, provider: Provider, place
                 Provider::Grok => {
                     put_table(&file, place != Place::Project, name, &entries::of_grok(server, None)?)?;
                     if files::with_it_on(&own, name).is_ok_and(|on| on.is_some()) {
-                        change(&own, true, |text| toml_tables::without(text, "disabled_mcp_servers", name)).map_err(|why| half(format!("it is in the file, but still switched off: {why}")))?;
+                        change(&own, true, |text| toml_tables::without(text, None, "disabled_mcp_servers", name)).map_err(|why| half(format!("it is in the file, but still switched off: {why}")))?;
                     }
                 }
                 Provider::Claude | Provider::Codex => put_table(&file, true, name, &entries::of_codex(server, None)?)?,
