@@ -58,7 +58,7 @@ pub enum ReviewReason {
     Conflict(String),
     /// It was to be grilled and was not accepted, and why.
     Grill(String),
-    /// Its worker gave no answer after auto mode refused it a call, so nothing says it is done.
+    /// Its worker gave no answer after something auto mode left out, so nothing says it is done.
     NoReport,
 }
 
@@ -91,7 +91,7 @@ impl std::fmt::Display for ReviewReason {
             Self::TestsNotRun { command, error } => write!(f, "`{command}` could not be run: {error}"),
             Self::Conflict(why) => write!(f, "the changes were ready to merge, but they do not apply cleanly to your working tree: {why}"),
             Self::Grill(why) => f.write_str(why),
-            Self::NoReport => f.write_str("the worker ended without a report after auto mode refused it a call, so the work may not be finished and its tests were not run"),
+            Self::NoReport => f.write_str("the worker ended without a report after something auto mode left out, so the work may not be finished and its tests were not run"),
         }
     }
 }

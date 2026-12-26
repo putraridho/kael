@@ -34,7 +34,7 @@ use super::skips::Skips;
 use super::{lock, Delegator};
 
 /// What stands for the report of a worker that ended without one ([`ReviewReason::NoReport`]).
-const NO_REPORT: &str = "(none: it ended without an answer after auto mode refused it a call)";
+const NO_REPORT: &str = "(none: it ended without an answer after something auto mode left out)";
 
 /// How one worker's run ended.
 pub(super) enum Ran {
@@ -396,7 +396,7 @@ impl Delegator {
         let log = |result: &Result<TurnOutcome, TurnError>, files: &[String], landing: Option<&'static str>| {
             self.log_attempt(&AttemptLog { spec, id: &id, part: &part.title, task, attempt, read_only: req.read_only, jev, result, wall_ms, started_ms, files, tools: &tools, landing, in_place, conversation: self.conversation.as_deref() })
         };
-        let cut_short = matches!(&result, Err(err) if err.kind == kael_backend::ErrorKind::ToolDenied) && !req.read_only && !skips.is_empty();
+        let cut_short = matches!(&result, Err(err) if err.kind == kael_backend::ErrorKind::ToolDenied) && !req.read_only && (self.in_auto() || !skips.is_empty());
         if cut_short {
             let path = path.clone();
             let patch = self.blocking(move |w| w.diff(&path)).await.unwrap_or_default();
