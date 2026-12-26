@@ -986,8 +986,8 @@ impl<'a> NeverRun<'a> {
         Self { own: objects(own).count(), replaced: events.map(|(event, _)| event.as_str()).collect(), only_the_entrys: named(of_entry).into_iter().filter(|name| *name != HOOKS && !its.contains(name)).collect() }
     }
 
-    fn has(&self, (name, file): &(String, Value), event: &str, is_in_a_list: bool) -> bool {
-        let is_bare = file["hooks"].is_null();
+    fn has(&self, (name, file): &(String, Value), event: &str, is_in_a_list: bool, is_beside: bool) -> bool {
+        let is_bare = is_beside || file["hooks"].is_null();
         let place = name.strip_prefix("plugin.json#hooks[").and_then(|at| at.strip_suffix(']')?.parse::<usize>().ok());
         let is_misplaced = if name.contains('#') { !is_bare } else { is_bare && name == HOOKS };
         !is_in_a_list || is_misplaced || self.only_the_entrys.contains(name.as_str()) || place.is_some_and(|at| at < self.own) && self.replaced.contains(event)
@@ -1002,11 +1002,15 @@ fn objects(value: &Value) -> impl Iterator<Item = &Value> {
 /// The hooks of a file: `{"hooks": {"Stop": [{"hooks": [{"command": …}]}]}}`, where the outer
 /// `hooks` and the inner list can be missing.
 ///
-/// Anything else that could hold hooks makes the file one that cannot be read. `never`: those that
+/// Anything else that could hold hooks makes the file one that cannot be read. Claude Code also runs those
+/// that a manifest has beside a second `hooks`. `never`: those that
 /// Claude Code doesn't run, where they are for it.
 fn hooks_in(from @ (name, file): &(String, Value), never: Option<&NeverRun>, unread: &mut Vec<String>) -> Vec<Hook> {
     let (events, is_bare) = if file["hooks"].is_null() { (file, true) } else { (&file["hooks"], false) };
+    let is_an_events_name = |key: &str| !["hooks", "modules", "description"].contains(&key);
     let events = || events.as_object().into_iter().flatten().filter(move |(key, _)| !is_bare || !["modules", "description"].contains(&key.as_str()));
+    let runs_beside = never.is_some() && !is_bare && name.contains('#');
+    let beside = || file.as_object().into_iter().flatten().filter(move |(key, groups)| runs_beside && is_an_events_name(key) && groups.is_array());
     let mut found = Vec::new();
     let is_taken = codex_takes(file);
     let known = |hook: &Value| hook.is_object();
@@ -1015,15 +1019,15 @@ fn hooks_in(from @ (name, file): &(String, Value), never: Option<&NeverRun>, unr
         hooks => group["command"].is_null() && hooks.as_array().is_some_and(|hooks| hooks.iter().all(known)),
     };
     let is_an_event = |groups: &Value| groups.as_array().is_some_and(|groups| groups.iter().all(is_a_group));
-    let besides = !file["hooks"].is_null() && file.as_object().is_some_and(|file| file.iter().any(|(key, value)| !["hooks", "modules"].contains(&key.as_str()) && (value.is_array() || value.is_object())));
-    if besides || !(is_bare && file.is_object() || file["hooks"].is_object()) || !events().all(|(_, groups)| is_an_event(groups)) {
+    let besides = !file["hooks"].is_null() && file.as_object().is_some_and(|file| file.iter().any(|(key, value)| !["hooks", "modules"].contains(&key.as_str()) && (value.is_array() && !runs_beside || value.is_object())));
+    if besides || !(is_bare && file.is_object() || file["hooks"].is_object()) || !events().chain(beside()).all(|(_, groups)| is_an_event(groups)) {
         unread.push(name.clone());
     }
-    for (event, groups) in events() {
+    for (event, groups, is_beside) in events().map(|(event, groups)| (event, groups, false)).chain(beside().map(|(event, groups)| (event, groups, true))) {
         for (group, entry) in groups.as_array().into_iter().flatten().enumerate() {
             let hooks = entry["hooks"].as_array().map_or_else(|| vec![entry], |hooks| hooks.iter().collect());
             let matcher = entry["matcher"].as_str().unwrap_or_default();
-            let never_runs = never.is_some_and(|never| never.has(from, event, entry["hooks"].is_array()));
+            let never_runs = never.is_some_and(|never| never.has(from, event, entry["hooks"].is_array(), is_beside));
             found.extend(hooks.into_iter().enumerate().filter(|(_, hook)| hook.is_object()).map(|(place, hook)| Hook { event: event.clone(), matcher: matcher.into(), entry: hook.clone(), at: (name.clone(), group, place), is_plain: is_taken && entry["hooks"].is_array(), never_runs }));
         }
     }

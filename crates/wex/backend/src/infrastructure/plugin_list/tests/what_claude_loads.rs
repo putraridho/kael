@@ -509,6 +509,8 @@ fn a_hook_that_claude_code_never_runs_is_listed_and_told_apart() {
     assert_eq!(of(none(), json!({"hooks": {"Stop": [{"type": "command", "command": "flat"}, list("runs")[0]]}})), (2, vec!["flat".into()]));
     assert_eq!(of(file("twice"), file("file")), (2, vec!["twice".into()]));
     assert_eq!(of(events("own"), file("file")), (2, vec![]));
+    let both = json!({"hooks": events("twice"), "SessionStart": list("beside"), "modules": null});
+    assert_eq!(of(both, file("file")), (3, vec!["twice".into()]), "it runs those beside the second `hooks`");
     assert_eq!(of(json!("./h.json"), file("file")), (2, vec![]));
     assert_eq!(of(none(), json!({"hooks": {"NewOne": list("new")}})), (1, vec![]), "Claude Code can have learnt of the event since");
 }
