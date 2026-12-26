@@ -91,7 +91,7 @@ fn a_server_is_the_manifests_an_agent_has_the_name_in_its_text_and_commands_lie_
     let one = world.one();
     let parts = parts(&one, Provider::Claude);
     assert_eq!(runs(&parts.servers), [("other", "x"), ("srv", "manifests")]);
-    assert_eq!((parts.agents.join(" "), parts.commands.join(" ")), ("README real".into(), "UP a:b:c:d:e c".into()));
+    assert_eq!((parts.agents.join(" "), parts.commands.join(" ")), ("README real".into(), "UP.MD a:b:c:d:e c".into()));
 }
 
 #[test]
@@ -477,4 +477,284 @@ fn a_setting_that_the_manifest_and_the_file_have_stands_there_once() {
     let mut names: Vec<&str> = parts(&one, Provider::Claude).programs.iter().filter(|program| program.kind == "settings").map(|program| program.name.as_str()).collect();
     names.sort_unstable();
     assert_eq!(names, ["agent", "env", "env"], "two that differ both stay");
+}
+
+/// The hooks and servers of the only plugin that Claude Code doesn't run.
+fn never_run(world: &World) -> Vec<String> {
+    let one = world.one();
+    let parts = parts(&one, Provider::Claude);
+    let hooks = parts.hooks.iter().filter(|hook| hook.never_runs).map(|hook| command(hook).to_string());
+    hooks.chain(parts.servers.iter().filter(|server| server.never_runs).map(|server| server.name.clone())).collect()
+}
+
+/// FOUND with claude 2.1.358 (2026-12-25), each of them.
+#[test]
+fn a_hook_that_claude_code_never_runs_is_listed_and_told_apart() {
+    use serde_json::json;
+    let list = |command: &str| json!([{"hooks": [{"type": "command", "command": command}]}]);
+    let events = |command: &str| json!({"Stop": list(command)});
+    let of = |manifest: serde_json::Value, file: serde_json::Value| {
+        let world = World::new();
+        let mut whole = json!({"name": "demo"});
+        whole["hooks"] = manifest;
+        whole.as_object_mut().unwrap().retain(|_, value| !value.is_null());
+        a_plugin(&world, ".claude/skills/demo", &whole.to_string());
+        world.write(".claude/skills/demo/hooks/hooks.json", &file.to_string());
+        world.write(".claude/skills/demo/h.json", &json!({"hooks": events("named")}).to_string());
+        (parts(&world.one(), Provider::Claude).hooks.len(), never_run(&world))
+    };
+    let none = || json!(null);
+    let file = |command: &str| json!({"hooks": events(command)});
+    assert_eq!(of(none(), events("bare")), (1, vec!["bare".into()]));
+    assert_eq!(of(none(), json!({"hooks": {"Stop": [{"type": "command", "command": "flat"}, list("runs")[0]]}})), (2, vec!["flat".into()]));
+    assert_eq!(of(file("twice"), file("file")), (2, vec!["twice".into()]));
+    assert_eq!(of(events("own"), file("file")), (2, vec![]));
+    let both = json!({"hooks": events("twice"), "SessionStart": list("beside"), "modules": null});
+    assert_eq!(of(both, file("file")), (3, vec!["twice".into()]), "it runs those beside the second `hooks`");
+    assert_eq!(of(json!("./h.json"), file("file")), (2, vec![]));
+    assert_eq!(of(none(), json!({"hooks": {"NewOne": list("new")}})), (1, vec![]), "Claude Code can have learnt of the event since");
+}
+
+/// FOUND with claude 2.1.358 (2026-12-25).
+#[test]
+fn of_the_hooks_that_the_marketplace_names_claude_code_runs_its_own_and_none_in_a_file() {
+    use serde_json::json;
+    let events = |event: &str, command: &str| json!({event: [{"hooks": [{"type": "command", "command": command}]}]});
+    let of = |hooks: serde_json::Value| {
+        let world = World::new();
+        in_a_folder_market(&world, &json!({"name": "demo", "source": "./demo", "hooks": hooks}));
+        a_plugin(&world, "markets/market/demo", &json!({"name": "demo", "hooks": [events("Stop", "own-stop"), events("SessionStart", "own-start"), "./both.json"]}).to_string());
+        world.write("markets/market/demo/h.json", &json!({"hooks": events("Stop", "named")}).to_string());
+        world.write("markets/market/demo/both.json", &json!({"hooks": events("Stop", "both")}).to_string());
+        never_run(&world)
+    };
+    assert_eq!(of(events("Stop", "entrys")), ["own-stop"]);
+    let none: [&str; 0] = [];
+    assert_eq!(of(json!([events("Stop", "entrys")])), none, "it runs none of a list of the marketplace's, and all of the plugin's");
+    for odd in [json!({"Stop": [{"type": "command", "command": "flat"}]}), json!({"Stop": [], "NewOne": []}), json!({"Stop": [{"hooks": [{"type": "odd"}]}]}), json!({"Stop": [{"matcher": 5, "hooks": []}]}), json!({"Stop": [], "SessionStart": {}})] {
+        assert!(!of(odd.clone()).iter().any(|command| command.starts_with("own")), "it takes nothing of an entry with a mistake: {odd}");
+    }
+    assert_eq!(of(json!(["./h.json", "./both.json"])), ["named"]);
+}
+
+/// FOUND with claude 2.1.358 (2026-12-25).
+#[test]
+fn a_server_that_claude_code_never_starts_is_listed_and_told_apart_and_a_yes_covers_it() {
+    let world = World::new();
+    a_plugin(&world, ".claude/skills/demo", r#"{"name":"demo","mcpServers":{"own":{"url":"https://x"},"twice":{"command":"later","disabled":true}}}"#);
+    world.write(
+        ".claude/skills/demo/.mcp.json",
+        r#"{"mcpServers":{"ok":{"command":"c"},"http":{"type":"http","url":"https://x"},"nothing":{},"words":{"command":"c","args":"y"},"number":{"command":"c","args":[1]},"kindless":{"url":"https://x"},"off":{"command":"c","disabled":true},"far":{"type":"http","url":"https://x","args":"y"},"far-off":{"type":"sse","url":"https://x","args":[1],"disabled":true},"twice":{"command":"first"}}}"#,
+    );
+    assert_eq!(never_run(&world), ["kindless", "nothing", "number", "words"], "it starts one that says it is switched off");
+    let mark = |text: &str| {
+        world.write(".claude/skills/demo/.mcp.json", text);
+        parts(&world.one(), Provider::Claude).mark()
+    };
+    assert_ne!(mark(r#"{"mcpServers":{"off":{"command":"a","disabled":true}}}"#), mark(r#"{"mcpServers":{"off":{"command":"b","disabled":true}}}"#));
+}
+
+#[test]
+fn settings_that_turn_all_hooks_off_are_told_of_where_a_plugin_has_one() {
+    let notes = |file: &str, text: &str, project: &str| {
+        let world = World::new();
+        world.in_claude(true);
+        world.write(file, text);
+        world.write("project/.claude/settings.json", project);
+        read(&world.sources()).left_out
+    };
+    let own = r#"{"enabledPlugins":{"demo@market":true},"disableAllHooks":true}"#;
+    assert!(notes(".claude/settings.json", own, "")[0].contains("disableAllHooks"));
+    assert!(notes(".claude/settings.json", own, r#"{"disableAllHooks":false}"#).is_empty());
+    assert!(notes(".claude/settings.json", &own.replace("market\":true", "market\":false"), "").is_empty(), "none of a plugin's would run anyway");
+    assert!(notes("managed.json", r#"{"allowManagedHooksOnly":true}"#, "")[0].contains("only the hooks that it sets"));
+    assert!(notes("managed.json", r#"{"disableAllHooks":true}"#, "")[0].contains("turned all hooks off"));
+}
+
+/// FOUND with claude 2.1.358 (2026-12-26), each of them.
+#[test]
+fn hooks_that_run_are_not_said_to_be_off() {
+    let has_a_note = |own: &str, managed: &[(&str, &str)]| {
+        let world = World::new();
+        world.in_claude(true);
+        world.write(".claude/settings.json", &format!(r#"{{"enabledPlugins":{{"demo@market":true}}{own}}}"#));
+        managed.iter().for_each(|(file, text)| world.write(file, text));
+        !read(&world.sources()).left_out.is_empty()
+    };
+    const OFF: &str = r#","disableAllHooks":true"#;
+    let more = "managed.d/9.json";
+    assert!(has_a_note(OFF, &[]) && !has_a_note(OFF, &[("managed.json", r#"{"disableAllHooks":false}"#)]));
+    for key in ["disableAllHooks", "allowManagedHooksOnly"] {
+        let [on, off] = [true, false].map(|is| format!(r#"{{"{key}":{is}}}"#));
+        assert!(!has_a_note("", &[("managed.json", &on), (more, &off)]), "{key}");
+        assert!(has_a_note("", &[("managed.json", &off), (more, &on)]) && has_a_note("", &[("managed.json", &on), (more, "{}")]), "{key}");
+    }
+    for odd in [r#""env":5"#, r#""model":5"#, r#""permissions":{"allow":"x"}"#, r#""hooks":{"Stop":5}"#] {
+        assert!(!has_a_note(&format!("{OFF},{odd}"), &[]), "{odd}");
+    }
+    let right = r#","env":{"A":"b"},"model":"opus","permissions":{"allow":["Bash(git log:*)","Read"],"defaultMode":"plan"},"extraKnownMarketplaces":{"market":{"source":{"source":"github","repo":"a/b"}}}"#;
+    assert!(has_a_note(&format!("{OFF}{right}"), &[]));
+}
+
+/// FOUND with claude 2.1.358 (2026-12-25): it reads nothing of such a file, and has the plugin off.
+#[test]
+fn settings_that_claude_code_reads_nothing_of_turn_no_plugin_on() {
+    let world = World::new();
+    world.in_claude(true);
+    world.write(".claude/settings.json", r#"{"enabledPlugins":{"demo@market":true},"permissions":"x"}"#);
+    let all = read(&world.sources());
+    assert_eq!(state(&all.plugins[0], Provider::Claude), Some(&State::Installed));
+    assert!(all.unread[0].contains("\"permissions\""), "{:?}", all.unread);
+    world.write(".claude/settings.json", r#"{"enabledPlugins":{"demo@market":true},"permissions":{"allow":[]}}"#);
+    assert_eq!(state(&world.one(), Provider::Claude), Some(&State::On));
+}
+
+/// FOUND with claude 2.1.358 (2026-12-25).
+#[test]
+fn an_entry_that_claude_code_cant_read_brings_nothing_or_leaves_the_installed_copy() {
+    use serde_json::json;
+    for odd in [json!({"hooks": {"hooks": {"Stop": []}}}), json!({"agents": "./agents"}), json!({"agents": ["./agents/a.md", "./agents"]})] {
+        let world = World::new();
+        let mut entry = json!({"name": "demo", "source": "./demo"});
+        entry.as_object_mut().unwrap().extend(odd.as_object().unwrap().clone());
+        in_a_folder_market(&world, &entry);
+        assert!(matches!(state(&world.one(), Provider::Claude), Some(State::Broken(why)) if why.contains("what its marketplace says of it")), "{odd}");
+        a_plugin(&world, "cache/demo", r#"{"name":"demo"}"#);
+        world.write(".claude/plugins/installed_plugins.json", &json!({"plugins": {"demo@market": [{"scope": "user", "installPath": world.at("cache/demo"), "version": "1"}]}}).to_string());
+        let one = world.one();
+        let claudes = one.by(Provider::Claude).unwrap();
+        assert_eq!((&claudes.state, claudes.folder().unwrap()), (&State::Installed, world.at("cache/demo").as_path()), "{odd}");
+    }
+    let world = World::new();
+    in_a_folder_market(&world, &json!({"name": "demo", "source": "./demo", "hooks": {"Stop": []}, "agents": ["./agents/a.md"]}));
+    assert_eq!(state(&world.one(), Provider::Claude), Some(&State::On));
+}
+
+/// FOUND with claude 2.1.358 (2026-12-25), each name.
+#[test]
+fn commands_skills_and_agents_have_the_names_that_claude_code_gives_them() {
+    let world = World::new();
+    a_plugin(&world, ".claude/skills/demo", r#"{"name":"demo","skills":["./more/k"]}"#);
+    let write = |path: &str, text: &str| world.write(&format!(".claude/skills/demo/{path}"), text);
+    write("commands/k/SKILL.md", "Go");
+    write("commands/k/z.md", "Run !`z`");
+    write("commands/k/below/y.md", "Go !`y`");
+    write("commands/low/skill.md", "Go");
+    write("commands/UP.MD", "Go");
+    write("agents/a.md", "---\nname: cm # note\n---\nx");
+    write("agents/b.md", "---\nname: \"b # c\" # note\n---\nx");
+    write("agents/c.md", "---\nname: # note\n---\nx");
+    write("agents/d.md", "---\nname: first\nname: last\n---\nx");
+    write("agents/e.md", "---\n\"name\": quoted\n---\nx");
+    write("agents/f.md", "---\nname: ~\n---\nx");
+    write("agents/g.md", "---\nname: 'it''s'\n---\nx");
+    write("agents/h.md", "---\nname: \"g\\\"h\"\n---\nx");
+    write("SKILL.md", "---\nname: root\n---\nx");
+    write("more/k/SKILL.md", "---\nname: said\n---\nx");
+    let one = world.one();
+    let holds = parts(&one, Provider::Claude);
+    assert_eq!(holds.commands, ["UP.MD", "c", "k", "low"], "a `SKILL.md` is the only one of its folder and of all below");
+    for command in ["z", "y"] {
+        assert!(holds.programs.iter().any(|program| program.entry["command"] == command), "a yes covers it all the same: {:?}", holds.programs);
+    }
+    assert_eq!(holds.agents, ["cm", "b # c", "c", "last", "quoted", "f", "it's", "g\"h"]);
+    assert_eq!(holds.skills, ["root", "said"], "its own `SKILL.md` counts where there is no folder `skills`");
+    write("commands/skill.md", "Go");
+    assert_eq!(parts(&world.one(), Provider::Claude).commands, ["commands"], "one in the folder itself goes by its name too");
+    write("SKILL.md", "---\nname: null\n---\nx");
+    assert_eq!(parts(&world.one(), Provider::Claude).skills, ["demo", "said"]);
+    write(".claude-plugin/plugin.json", r#"{"name":"demo","commands":["./commands/skill.md","./commands/c.md"]}"#);
+    assert_eq!(parts(&world.one(), Provider::Claude).commands, ["c", "skill"], "files that are named count each by itself");
+    write(".claude-plugin/plugin.json", r#"{"name":"demo","commands":{"m":{"source":"./commands/c.md"},"gone":{"source":"./nope.md"}}}"#);
+    assert_eq!(parts(&world.one(), Provider::Claude).commands, ["m"]);
+}
+
+#[test]
+fn many_long_agents_do_not_make_the_list_wait() {
+    let world = World::new();
+    a_plugin(&world, ".claude/skills/demo", r#"{"name":"demo"}"#);
+    let text = format!("---\nname: a\n---\n{}", "Check this line.\n".repeat(3500));
+    (0..800).for_each(|at| world.write(&format!(".claude/skills/demo/agents/a{at}.md"), &text));
+    let folder = world.at(".claude/skills/demo");
+    let start = std::time::Instant::now();
+    assert_eq!(parts::of(&folder, &parts::Manifest::of(&folder, Provider::Claude), Provider::Claude).agents.len(), 800);
+    assert!(start.elapsed() < std::time::Duration::from_secs(1), "it took {:?}", start.elapsed());
+}
+
+/// FOUND with claude 2.1.358 (2026-12-25): of the installs for a worktree and for its main folder it takes
+/// the first in its file.
+#[test]
+fn in_a_worktree_an_install_for_the_main_folder_is_as_near() {
+    let world = World::new();
+    world.in_claude(true);
+    let git = |words: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(world.at("project")).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(words).output().unwrap().status.success());
+    git(&["init", "-q"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "x"]);
+    git(&["worktree", "add", "-q", "../tree"]);
+    demo(&world.at("cache/two"));
+    let install = |project: &str, at: &str| serde_json::json!({"projectPath": world.at(project), "installPath": world.at(at)});
+    for (all, folder) in [([install("project", "cache/demo"), install("tree", "cache/two")], "cache/demo"), ([install("tree", "cache/two"), install("project", "cache/demo")], "cache/two")] {
+        world.write(".claude/plugins/installed_plugins.json", &serde_json::json!({"plugins": {"demo@market": all}}).to_string());
+        let read = read(&Sources { dir: world.at("tree"), ..world.sources() });
+        assert_eq!(read.plugins[0].by(Provider::Claude).unwrap().folder().unwrap(), world.at(folder));
+    }
+    std::fs::create_dir_all(world.at("project/sub")).unwrap();
+    std::fs::create_dir_all(world.at("other")).unwrap();
+    let [main, tree, sub, other] = [("project", "cache/demo"), ("tree", "cache/two"), ("project/sub", "cache/two"), ("other", "cache/two")].map(|(project, at)| install(project, at));
+    for (all, dir, folder) in [([&tree, &main], "project", "cache/two"), ([&sub, &main], "project", "cache/two"), ([&main, &sub], "project/sub", "cache/demo"), ([&other, &tree], "project", "cache/two"), ([&other, &main], "tree", "cache/demo")] {
+        world.write(".claude/plugins/installed_plugins.json", &serde_json::json!({"plugins": {"demo@market": all}}).to_string());
+        let read = read(&Sources { dir: world.at(dir), ..world.sources() });
+        let shown: Vec<_> = read.plugins.iter().filter_map(|listed| listed.by(Provider::Claude)).map(|held| (held.folder().unwrap().to_path_buf(), held.state.clone())).collect();
+        assert_eq!(shown, [(world.at(folder), State::On)], "{all:?} in {dir}");
+    }
+}
+
+/// Where only the pointer of a worktree says which repository it is of, nobody can tell which copy runs.
+#[test]
+fn of_two_installs_both_count_where_it_is_not_sure_that_the_first_is_for_this_repository() {
+    let world = World::new();
+    world.in_claude(true);
+    demo(&world.at("cache/two"));
+    std::fs::create_dir_all(world.at("project/.git/worktrees/tree")).unwrap();
+    world.write("tree/.git", &format!("gitdir: {}\n", world.at("project/.git/worktrees/tree").display()));
+    let install = |project: &str, at: &str| serde_json::json!({"projectPath": world.at(project), "installPath": world.at(at)});
+    let states = |all: [serde_json::Value; 2]| {
+        world.write(".claude/plugins/installed_plugins.json", &serde_json::json!({"plugins": {"demo@market": all}}).to_string());
+        read(&world.sources()).plugins.iter().filter_map(|listed| listed.by(Provider::Claude)).map(|held| (held.folder().unwrap().to_path_buf(), held.state.clone())).collect::<Vec<_>>()
+    };
+    let (tree, main) = (install("tree", "cache/two"), install("project", "cache/demo"));
+    let mut both = states([tree.clone(), main.clone()]);
+    both.sort_by_key(|(folder, _)| folder.clone());
+    assert_eq!(both, [(world.at("cache/demo"), State::On), (world.at("cache/two"), State::Installed)]);
+    assert_eq!(states([main, tree]), [(world.at("cache/demo"), State::On)]);
+}
+
+/// FOUND with claude 2.1.358 (2026-12-25).
+#[test]
+fn a_need_or_a_switch_of_another_kind_stops_the_plugin_and_a_marketplace_that_settings_name_can_come() {
+    for bad in [r#""dependencies":"other""#, r#""defaultEnabled":"no""#] {
+        let world = World::new();
+        a_plugin(&world, ".claude/skills/demo", &format!(r#"{{"name":"demo",{bad}}}"#));
+        assert!(matches!(state(&world.one(), Provider::Claude), Some(State::Broken(_))), "{bad}");
+    }
+    let world = World::new();
+    world.in_claude(true);
+    world.write(".claude/plugins/known_marketplaces.json", "{}");
+    assert!(matches!(state(&world.one(), Provider::Claude), Some(State::Broken(_))));
+    world.write(".claude/settings.json", r#"{"enabledPlugins":{"demo@market":true},"extraKnownMarketplaces":{"market":{"source":{"source":"github","repo":"a/b"}}}}"#);
+    assert_eq!(state(&world.one(), Provider::Claude), Some(&State::Installed));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_install_for_a_folder_that_is_a_link_now_leaves_the_next_one_in() {
+    let world = World::new();
+    world.in_claude(true);
+    demo(&world.at("cache/two"));
+    std::fs::create_dir_all(world.at("project/.git")).unwrap();
+    std::os::unix::fs::symlink(world.at("project"), world.at("old")).unwrap();
+    let install = |project: &str, at: &str| serde_json::json!({"projectPath": world.at(project), "installPath": world.at(at)});
+    world.write(".claude/plugins/installed_plugins.json", &serde_json::json!({"plugins": {"demo@market": [install("old", "cache/demo"), install("project", "cache/two")]}}).to_string());
+    let two = read(&world.sources()).plugins.into_iter().filter_map(|listed| listed.by(Provider::Claude).cloned()).find(|held| held.folder().unwrap() == world.at("cache/two")).unwrap();
+    assert_eq!(two.state, State::On);
 }

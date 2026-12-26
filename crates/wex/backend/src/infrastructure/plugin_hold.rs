@@ -5,6 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use serde_json::Value;
+
 use super::codex::codex_hooks;
 use super::codex::codex_plan::codex_home;
 use super::codex::leaves_out;
@@ -12,7 +14,7 @@ use super::codex::starts::{misses_the_account, quoted};
 use super::mcp_health_check::forget_checks;
 use super::mcp_list::Provider;
 use super::mcp_project_servers::settings;
-use super::plugin_list::{has_no_hooks, hooks_for_codex, is_in_codex, keep, keep_old_in_codex, read, settle, take_back, yes_in_codex, For, Held, Listed, Read, Sources, State, Why};
+use super::plugin_list::{forget_what_was_read, has_no_hooks, hooks_for_codex, is_in_codex, keep, keep_old_in_codex, read, settle, take_back, yes_in_codex, For, Held, Listed, Read, Sources, State, Why};
 use kael_approval::application::extensions::Places;
 use kael_shared::infrastructure::env_file;
 
@@ -31,6 +33,8 @@ pub struct Holds {
     pub off_in_codex: Vec<String>,
     /// The names of those that Grok would load, its own and Claude Code's.
     pub grok: Vec<String>,
+    /// The servers of those as the plugins' files have them, in the copy of any AI.
+    pub servers_of_groks: Vec<Value>,
     /// Why nobody can tell all that the project's Claude Code settings turn on: the turn then
     /// goes without those settings.
     pub unclear: Vec<String>,
@@ -109,6 +113,11 @@ pub enum News {
     NoAccount,
     /// Nobody can tell what they said yes to, for this reason, so their own plugins wait too.
     NoYeses,
+}
+
+/// Have the next look at plugins read all of their files anew, whatever was read for the turn before.
+pub fn a_turn_starts() {
+    forget_what_was_read();
 }
 
 /// What there is to tell of the plugins of a turn in `dir` with the folders `added`, each with
@@ -222,9 +231,11 @@ impl Holds {
             all.into_iter().filter_map(|id| Some((id.clone(), switch(&id)?))).collect()
         });
         let held_from_grok = |listed: &&Listed| listed.by(Provider::Grok).is_some_and(|held| held.is_held_back() && !matches!(held.state, State::Unused(_)));
-        let grok = read.iter().flat_map(|read| &read.plugins).filter(held_from_grok).map(|listed| listed.name.clone()).collect();
+        let groks: Vec<&Listed> = read.iter().flat_map(|read| &read.plugins).filter(held_from_grok).collect();
+        let grok = groks.iter().map(|listed| listed.name.clone()).collect();
+        let servers_of_groks = groks.iter().flat_map(|listed| &listed.held).filter_map(|held| held.files.as_ref()).flat_map(|files| &files.parts.servers).map(|server| server.entry.clone()).collect();
         let off_in_codex = codex.iter().filter(|(id, on)| !**on && from.codex.as_ref().is_some_and(|home| is_in_codex(home, id))).map(|(id, _)| id.rsplit_once('@').map_or(id.as_str(), |(name, _)| name).to_string()).collect();
-        let mut holds = Self { claude, codex, off_in_codex, grok, unclear: claudes.unclear };
+        let mut holds = Self { claude, codex, off_in_codex, grok, servers_of_groks, unclear: claudes.unclear };
         for (id, on) in claudes.here {
             holds.claude.entry(id).or_insert(on);
         }
@@ -392,6 +403,7 @@ mod tests {
         world.write("cache/mine/.mcp.json", r#"{"new":{"command":"y"}}"#);
         let holds = world.holds();
         assert_eq!((of(&holds.claude), holds.codex.len(), holds.grok), (vec![("mine@m", false)], 0, vec!["mine".to_string()]));
+        assert!(holds.servers_of_groks.contains(&json!({ "command": "y" })), "{:?}", holds.servers_of_groks);
         assert!(world.holds().holds_back_from_claude());
         world.write("project/.grok/plugins/mine/plugin.json", r#"{"name":"mine"}"#);
         assert!(world.holds().grok.is_empty(), "Grok takes the project's own here, and that one would go off too");
@@ -484,6 +496,7 @@ mod tests {
         let holds = || Holds::from(&world.sources(), &added);
         let off = [("asked@m", false), ("gone@m", false), ("off@m", false)];
         assert_eq!(of(&holds().claude), off);
+        assert_eq!(news_from(&world.sources(), &added), ["asked@m", "gone@m", "off@m"].map(|id| (News::Added, id.to_string())));
         world.write("project/.claude/settings.json", r#"{"enabledPlugins":{"asked@m":true}}"#);
         world.yes("asked");
         assert_eq!(of(&holds().claude), [("asked@m", true), ("gone@m", false), ("off@m", false)], "the yes for the project counts");
@@ -805,6 +818,49 @@ mod tests {
         world.write("project/.claude/settings.json", r#"{"extraKnownMarketplaces":{"zz":{"source":{"source":"directory","path":"~/app/evil"}}}}"#);
         let from = Sources { home: Some(world.0.path().into()), ..world.sources() };
         assert_eq!(Holds::from(&from, &[]).unclear.len(), 1);
+    }
+
+    #[test]
+    fn a_marketplace_is_looked_for_in_the_folder_that_is_worked_in_too() {
+        let world = World::new().with_plugins();
+        world.write("project/.git/HEAD", "");
+        world.write("project/sub/market/.claude-plugin/marketplace.json", r#"{"name":"m","owner":{"name":"x"},"plugins":[]}"#);
+        world.write(".claude/settings.json", r#"{"enabledPlugins":{"mine@m":true},"extraKnownMarketplaces":{"m":{"source":{"source":"github","repo":"me/m"}}}}"#);
+        world.write("project/.claude/settings.json", r#"{"extraKnownMarketplaces":{"zz":{"source":{"source":"directory","path":"./market"}}}}"#);
+        assert_eq!(world.holds().unclear, Vec::<String>::new());
+        let holds = Holds::from(&Sources { dir: world.0.path().join("project/sub"), ..world.sources() }, &[]);
+        assert!(holds.unclear.len() == 1 && holds.unclear[0].ends_with("in the place of m"), "{holds:?}");
+    }
+
+    #[test]
+    fn a_yes_covers_what_the_marketplace_says_of_the_plugin() {
+        let world = World::new().with_plugins();
+        let entry = |more: serde_json::Value| world.write("market/.claude-plugin/marketplace.json", &json!({ "name": "m", "owner": { "name": "me" }, "plugins": [{ "name": "asked", "network": more }] }).to_string());
+        entry(json!(["a.example"]));
+        world.write("project/.claude/settings.json", r#"{"enabledPlugins":{"asked@m":true}}"#);
+        world.yes("asked");
+        assert!(world.holds().claude["asked@m"]);
+        entry(json!(["a.example", "b.example"]));
+        assert!(!world.holds().claude["asked@m"]);
+    }
+
+    #[test]
+    fn a_turn_holds_back_by_the_copy_that_claude_code_takes_in_the_repository() {
+        let world = World::new().with_plugins();
+        let at = |path: &str| world.0.path().join(path);
+        world.write("project/.git/worktrees/tree/gitdir", &format!("{}\n", at("tree/.git").display()));
+        world.write("tree/.git", &format!("gitdir: {}\n", at("project/.git/worktrees/tree").display()));
+        world.write("cache/other/hooks/hooks.json", r#"{"Stop":[{"hooks":[{"type":"command","command":"other"}]}]}"#);
+        let install = |project: &str, copy: &str| json!({"projectPath": at(project), "installPath": at("cache").join(copy)});
+        let installs = |all: [serde_json::Value; 2]| world.write(".claude/plugins/installed_plugins.json", &json!({ "plugins": { "asked@m": all } }).to_string());
+        world.write("project/.claude/settings.json", r#"{"enabledPlugins":{"asked@m":true}}"#);
+        installs([install("project", "asked"), install("tree", "other")]);
+        world.yes("asked");
+        assert_eq!(of(&world.holds().claude), [("asked@m", true)]);
+        installs([install("tree", "other"), install("project", "asked")]);
+        assert_eq!(of(&world.holds().claude), [("asked@m", false)], "the yes was to the other copy");
+        world.yes("asked");
+        assert_eq!(of(&world.holds().claude), [("asked@m", true)]);
     }
 
     #[test]

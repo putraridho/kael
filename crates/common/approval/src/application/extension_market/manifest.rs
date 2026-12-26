@@ -46,7 +46,7 @@ pub(super) fn read_manifest(dir: &Path) -> Result<Manifest, MarketError> {
     if std::fs::symlink_metadata(&file).is_ok_and(|m| m.file_type().is_symlink()) {
         return fail(format!("{} is a symbolic link; it must be a file of the package", file.display()));
     }
-    let text = std::fs::read_to_string(&file).map_err(|e| MarketError(format!("{}: {e}", file.display())))?;
+    let text = kael_shared::application::file_of_anybody::read_to_string(&file).map_err(|e| MarketError(format!("{}: {e}", file.display())))?;
     let manifest: Manifest = serde_json::from_str(&text).map_err(|e| MarketError(format!("{}: {e}", file.display())))?;
     if !valid_name(&manifest.name) {
         return fail(format!("`{}` is not a usable extension name (lowercase letters, digits, - and _)", manifest.name));
@@ -57,8 +57,16 @@ pub(super) fn read_manifest(dir: &Path) -> Result<Manifest, MarketError> {
     Ok(manifest)
 }
 
+/// The largest file that an extension can have.
+const MOST_BYTES: u64 = 128 * 1024 * 1024;
+
+/// What is in a file of an extension.
+pub(super) fn read_file(path: &Path) -> std::io::Result<Vec<u8>> {
+    kael_shared::application::file_of_anybody::read_up_to(path, MOST_BYTES)
+}
+
 pub(super) fn hash_file(path: &Path) -> Result<String, MarketError> {
-    std::fs::read(path).map(|b| sha256::hex(&b)).map_err(|e| MarketError(format!("{}: {e}", path.display())))
+    read_file(path).map(|b| sha256::hex(&b)).map_err(|e| MarketError(format!("{}: {e}", path.display())))
 }
 
 pub(super) fn walk(dir: &Path, base: &Path, out: &mut Vec<PathBuf>) {

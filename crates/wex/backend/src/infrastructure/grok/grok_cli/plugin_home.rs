@@ -22,11 +22,12 @@ use std::time::Duration;
 use kael_shared::domain::sha256;
 use kael_shared::infrastructure::private_file;
 
+use super::saved::{self, Known};
 use super::key_home::{real_home, settle_all, sync_mirror_without, HOME_ENV};
 use crate::infrastructure::plugin_list::OF_GROKS_ORGANIZATION;
 use crate::infrastructure::toml_tables::whole;
 
-const CONFIG: &str = "config.toml";
+pub(super) const CONFIG: &str = "config.toml";
 const REQUIRED: &str = "requirements.toml";
 const MANAGED: &str = "managed_config.toml";
 const SESSIONS: &str = "sessions";
@@ -64,18 +65,38 @@ fn sandbox_in(real: &Path, system: &Path, variable: Option<String>) -> Option<St
     required.or(variable.filter(|name| !name.is_empty())).or_else(own).filter(|name| !["off", "devbox"].contains(&name.as_str()))
 }
 
-fn read(file: PathBuf) -> Option<toml::Table> {
+pub(super) fn read(file: PathBuf) -> Option<toml::Table> {
     std::fs::read_to_string(file).ok()?.parse().ok()
 }
 
 /// What Grok's environment gets so that it goes without the plugins called `names`; nothing
-/// when there are none, and an error when it can't. `env` is what it gets otherwise.
-pub(super) fn without(names: &[String], env: &[(String, String)]) -> Result<Vec<(String, String)>, String> {
+/// when there are none, and an error when it can't. `known`: what tells their servers. `env` is what it
+/// gets otherwise.
+pub(super) fn without(names: &[String], known: &Known, env: &[(String, String)]) -> Result<Vec<(String, String)>, String> {
+    let Some((state, real)) = places(env) else { return Ok(Vec::new()) };
+    let has_login = env.iter().any(|(name, _)| name == LOGIN_ENV) || std::env::var(LOGIN_ENV).is_ok();
+    without_in(&state, names, (&real, Path::new(OF_GROKS_ORGANIZATION)), has_login, known)
+}
+
+/// Kael's own folder with the homes, and the home that Grok has with `env`.
+fn places(env: &[(String, String)]) -> Option<(PathBuf, PathBuf)> {
     let lookup = |name: &str| env.iter().find(|(key, _)| key == name).map(|(_, value)| value.clone()).or_else(|| std::env::var(name).ok());
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let state = kael_shared::infrastructure::jsonl_log::state_dir().unwrap_or_else(std::env::temp_dir);
-    let Some(real) = real_home(&lookup, home.as_deref()) else { return Ok(Vec::new()) };
-    without_in(&state, names, (&real, Path::new(OF_GROKS_ORGANIZATION)), lookup(LOGIN_ENV).is_some())
+    Some((kael_shared::infrastructure::jsonl_log::state_dir().unwrap_or_else(std::env::temp_dir), real_home(&lookup, home.as_deref())?))
+}
+
+/// What to tell once such a turn is over: of what Grok saved in its copy of the config, an MCP server goes to
+/// the person's own, and the rest doesn't. `env` is what Grok got.
+pub(super) fn told(env: &[(String, String)]) -> Option<String> {
+    let (state, real) = places(env)?;
+    told_in(&state, &real)
+}
+
+pub(super) fn told_in(state: &Path, real: &Path) -> Option<String> {
+    let homes = std::fs::read_dir(state.join(HOMES)).into_iter().flatten().flatten().filter(|home| home.file_name().to_string_lossy().starts_with(&homes_of(real)));
+    let homes: Vec<PathBuf> = homes.map(|home| home.path()).collect();
+    homes.iter().for_each(|home| saved::keep(home, real));
+    saved::lost(&homes)
 }
 
 /// The start of the names of the homes that stand for `real`.
@@ -86,7 +107,7 @@ fn homes_of(real: &Path) -> String {
 /// The home is made anew in `state` for each set of names. Where a link cannot be made Grok misses
 /// that part. The folder of sessions is there before the first one, so that a session of this turn can go
 /// on in the next one, which can have the plugin.
-fn without_in(state: &Path, names: &[String], (real, system): (&Path, &Path), has_login: bool) -> Result<Vec<(String, String)>, String> {
+pub(super) fn without_in(state: &Path, names: &[String], (real, system): (&Path, &Path), has_login: bool, of_them: &Known) -> Result<Vec<(String, String)>, String> {
     let homes = state.join(HOMES);
     if names.is_empty() {
         clean(&homes, real, None);
@@ -95,7 +116,7 @@ fn without_in(state: &Path, names: &[String], (real, system): (&Path, &Path), ha
     let mark = sha256::hex(names.join("\n").as_bytes());
     let mirror = homes.join(format!("{}-{}", homes_of(real), &mark[..16]));
     let _ = std::fs::create_dir_all(real.join(SESSIONS));
-    let put = |file: &str, text: &str| private_file::write_atomic(&mirror.join(file), text).map_err(|why| format!("Kael can't write {}: {why}", mirror.join(file).display()));
+    let cant = |file: &str, why: std::io::Error| format!("Kael can't write {}: {why}", mirror.join(file).display());
     let list = |config: &toml::Table| config.get("plugins")?.get("disabled")?.as_array().cloned();
     let required = read(real.join(REQUIRED)).filter(|required| list(required).is_some() && !real.join(SIGNATURE).exists());
     let running = std::fs::read_dir(real).into_iter().flatten().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).filter(|name| is_running(name));
@@ -106,15 +127,16 @@ fn without_in(state: &Path, names: &[String], (real, system): (&Path, &Path), ha
     let left = std::fs::read_dir(&mirror).into_iter().flatten().flatten().filter(|entry| entry.file_type().is_ok_and(|kind| !kind.is_symlink())).map(|entry| entry.file_name().to_string_lossy().into_owned()).filter(|name| is_running(name) || is_a_copy(name) && ![CONFIG, REQUIRED].contains(&name.as_str()));
     let own: Vec<String> = own.into_iter().chain(left).collect();
     let _ = sync_mirror_without(real, &mirror, &own);
+    saved::keep(&mirror, real);
     let mut config = read(real.join(CONFIG)).unwrap_or_default();
     if let Some(cli) = config.entry("cli").or_insert_with(|| toml::Table::new().into()).as_table_mut() {
         cli.insert("use_leader".into(), false.into());
     }
     let known = list(&config).or_else(|| [real, system].into_iter().find_map(|folder| list(&read(folder.join(MANAGED))?))).unwrap_or_default();
-    put(CONFIG, &with_disabled(config, known, names)?)?;
+    saved::begin(&mirror, &with_disabled(config, known, names)?, of_them).map_err(|why| cant(CONFIG, why))?;
     if let Some(required) = required {
         let known = list(&required).unwrap_or_default();
-        put(REQUIRED, &with_disabled(required, known, names)?)?;
+        private_file::write_atomic(&mirror.join(REQUIRED), &with_disabled(required, known, names)?).map_err(|why| cant(REQUIRED, why))?;
     }
     clean(&homes, real, Some(&mirror));
     let login = real.join("auth.json");
@@ -129,7 +151,10 @@ fn clean(homes: &Path, real: &Path, used: Option<&Path>) {
     let others = std::fs::read_dir(homes).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|home| Some(home.as_path()) != used);
     let others: Vec<PathBuf> = others.collect();
     let is_for_real = |home: &&PathBuf| home.file_name().is_some_and(|name| name.to_string_lossy().starts_with(&homes_of(real)));
-    others.iter().filter(is_for_real).for_each(|home| settle_all(home, real, &|name| is_a_copy(name) || is_running(name)));
+    for home in others.iter().filter(is_for_real) {
+        saved::keep(home, real);
+        settle_all(home, real, &|name| is_a_copy(name) || is_running(name));
+    }
     for file in others.iter().flat_map(|home| std::fs::read_dir(home).into_iter().flatten().flatten().map(|entry| entry.path())).filter(|file| file.file_name().is_some_and(|name| is_a_copy(&name.to_string_lossy()))).filter(is_old) {
         let _ = std::fs::remove_file(file);
     }
@@ -159,7 +184,7 @@ mod tests {
         std::fs::write(real.join(CONFIG), "model = \"x\"\n[plugins]\ndisabled = [\"old\"]\nenabled = [\"demo\"]\n").unwrap();
         let names = ["demo".to_string()];
         for _ in 0..2 {
-            let env = without_in(&state, &names, (&real, &etc), false).unwrap();
+            let env = without_in(&state, &names, (&real, &etc), false, &Known::default()).unwrap();
             let mirror = Path::new(&env[0].1);
             assert_eq!((env[0].0.as_str(), &env[1]), (HOME_ENV, &(LOGIN_ENV.to_string(), real.join("auth.json").to_string_lossy().into_owned())));
             let config: toml::Table = std::fs::read_to_string(mirror.join(CONFIG)).unwrap().parse().unwrap();
@@ -167,14 +192,14 @@ mod tests {
             assert!(mirror.join("sessions").is_symlink() && !mirror.join(CONFIG).is_symlink() && !mirror.join("auth.json").exists());
         }
         assert!(std::fs::read_to_string(real.join(CONFIG)).unwrap().contains("[\"old\"]"), "the person's own stays as it is");
-        assert_eq!(without_in(&state, &names, (&real, &etc), true).unwrap().len(), 1, "a login that they moved stays there");
-        assert!(without(&[], &[]).unwrap().is_empty());
+        assert_eq!(without_in(&state, &names, (&real, &etc), true, &Known::default()).unwrap().len(), 1, "a login that they moved stays there");
+        assert!(without(&[], &Known::default(), &[]).unwrap().is_empty());
         std::fs::create_dir_all(real.join("skills")).unwrap();
         std::thread::scope(|scope| {
             for _ in 0..4 {
                 scope.spawn(|| {
                     for round in 0..50 {
-                        let mirror = without_in(&state.join((round / 2).to_string()), &names, (&real, &etc), false).unwrap()[0].1.clone();
+                        let mirror = without_in(&state.join((round / 2).to_string()), &names, (&real, &etc), false, &Known::default()).unwrap()[0].1.clone();
                         let config = std::fs::read_to_string(Path::new(&mirror).join(CONFIG)).unwrap();
                         assert!(config.contains("model") && config.contains("demo") && Path::new(&mirror).join("skills").exists(), "{config}");
                     }
@@ -183,7 +208,7 @@ mod tests {
         });
         assert_eq!(std::fs::read_dir(state.join("0/grok-plugin-homes")).unwrap().count(), 1);
         std::fs::write(real.join(CONFIG), "not toml").unwrap();
-        let env = without_in(&state, &names, (&real, &etc), false).unwrap();
+        let env = without_in(&state, &names, (&real, &etc), false, &Known::default()).unwrap();
         assert!(std::fs::read_to_string(Path::new(&env[0].1).join(CONFIG)).unwrap().contains("demo"));
     }
 
@@ -197,7 +222,7 @@ mod tests {
         std::fs::write(real.join(CONFIG), "[plugins]\nenabled = [\"bad\"]\n").unwrap();
         let home = |names: &[&str]| {
             let names: Vec<String> = names.iter().map(|name| name.to_string()).collect();
-            PathBuf::from(&without_in(&state, &names, (&real, &etc), false).unwrap()[0].1)
+            PathBuf::from(&without_in(&state, &names, (&real, &etc), false, &Known::default()).unwrap()[0].1)
         };
         let off = |file: &str| {
             let text = std::fs::read_to_string(home(&["demo"]).join(file)).unwrap();
@@ -246,7 +271,7 @@ mod tests {
         let folder = Dir::new();
         let (real, state, etc) = (folder.path().join("grok"), folder.path().join("state"), folder.path().join("etc"));
         std::fs::create_dir_all(&real).unwrap();
-        let home = || PathBuf::from(&without_in(&state, &["demo".to_string()], (&real, &etc), false).unwrap()[0].1);
+        let home = || PathBuf::from(&without_in(&state, &["demo".to_string()], (&real, &etc), false, &Known::default()).unwrap()[0].1);
         let mine = home();
         ["hooks", "memories", "skills"].iter().for_each(|name| std::fs::create_dir_all(mine.join(name)).unwrap());
         ["memories", "skills"].iter().for_each(|name| std::fs::write(mine.join(name).join("one"), "").unwrap());
@@ -269,7 +294,7 @@ mod tests {
         std::fs::write(real.join(CONFIG), "at = 2026-12-26T10:00:00Z\nx = nan\ny = -inf\n[cli]\nuse_leader = true\nother = 1.0\n").unwrap();
         std::fs::write(real.join(REQUIRED), "[plugins]\ndisabled = [\"other\"]\n").unwrap();
         std::fs::write(real.join(SIGNATURE), "{}").unwrap();
-        let without = |state: &Path| without_in(state, &["demo".to_string()], (&real, &etc), false);
+        let without = |state: &Path| without_in(state, &["demo".to_string()], (&real, &etc), false, &Known::default());
         let mirror = PathBuf::from(&without(&state).unwrap()[0].1);
         assert!(!mirror.join("daemon").exists() && !mirror.join("leader.sock").exists() && mirror.join(REQUIRED).is_symlink());
         let config = std::fs::read_to_string(mirror.join(CONFIG)).unwrap();
@@ -310,7 +335,7 @@ mod tests {
         let folder = Dir::new();
         let (real, state, etc) = (folder.path().join("grok"), folder.path().join("state"), folder.path().join("etc"));
         std::fs::create_dir_all(&real).unwrap();
-        let held = |name: &str| PathBuf::from(&without_in(&state, &[name.to_string()], (&real, &etc), false).unwrap()[0].1);
+        let held = |name: &str| PathBuf::from(&without_in(&state, &[name.to_string()], (&real, &etc), false, &Known::default()).unwrap()[0].1);
         let mine = held("demo");
         std::fs::create_dir_all(mine.join("sessions/one")).unwrap();
         assert!(real.join("sessions/one").is_dir(), "at once, so that the next turn finds it");
@@ -324,7 +349,7 @@ mod tests {
         std::fs::create_dir_all(&another).unwrap();
         clean(&homes, &another, None);
         assert!(std::fs::read_dir(&another).unwrap().next().is_none() && !real.join("memories").exists(), "it is of another home");
-        assert!(without_in(&state, &[], (&real, &etc), false).unwrap().is_empty(), "a turn with every plugin has the person's own");
+        assert!(without_in(&state, &[], (&real, &etc), false, &Known::default()).unwrap().is_empty(), "a turn with every plugin has the person's own");
         let is_theirs = |name: &str| real.join(name).exists();
         assert!(!is_theirs("auth.json") && !is_theirs("leader.sock"), "a login and the way to a running Grok stay where they are");
         assert!(real.join("memories/one").exists() && real.join("trusted.toml").exists() && mine.join("memories").is_symlink());
@@ -352,7 +377,7 @@ mod tests {
         std::fs::create_dir_all(&real).unwrap();
         std::fs::write(real.join("config.json"), "{}").unwrap();
         for turn in 0..3 {
-            let mine = PathBuf::from(&without_in(&state, &["demo".to_string()], (&real, &etc), false).unwrap()[0].1);
+            let mine = PathBuf::from(&without_in(&state, &["demo".to_string()], (&real, &etc), false, &Known::default()).unwrap()[0].1);
             assert!(mine.join("config.json").exists(), "turn {turn}");
         }
     }

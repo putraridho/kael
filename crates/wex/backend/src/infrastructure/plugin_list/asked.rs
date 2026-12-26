@@ -11,7 +11,7 @@ use kael_shared::infrastructure::project_folders::in_main_repository;
 use kael_shared::infrastructure::system_host::SystemHost;
 use serde_json::Value;
 
-use super::parts::Manifest;
+use super::{hooks_off, parts::Manifest};
 use super::yes::Yeses;
 use crate::infrastructure::mcp_change::files::{own_file, same_file};
 use crate::infrastructure::mcp_discovery::settings_files;
@@ -127,6 +127,8 @@ pub(in crate::infrastructure) struct Claudes {
     /// The marketplaces that the settings which count name.
     pub(super) named_markets: Vec<String>,
     pub(super) allowed: Allowed,
+    /// Why Claude Code runs no hooks of plugins, in a sentence.
+    pub(super) no_hooks: Option<&'static str>,
 }
 
 /// Those that Codex's configs switch.
@@ -252,7 +254,12 @@ impl Sources {
     /// The plugins of Claude Code, with those of the folders `added` to a turn.
     pub(in crate::infrastructure) fn claudes(&self, added: &[PathBuf]) -> Claudes {
         let mut found = Claudes::default();
+        let persons = self.claude.as_ref().map(|home| home.join("settings.json"));
         let mut read = |file: &Path, own: bool| match settings(file, own) {
+            Ok(Some(text)) if persons.as_deref() == Some(file) && !matches!(text["permissions"], Value::Null | Value::Object(_)) => {
+                found.unread.push((file.into(), format!("{} has \"permissions\" that are no object, and Claude Code then reads nothing of the file", file.display())));
+                None
+            }
             Ok(text) => Some(text.unwrap_or_default()),
             Err(why) => {
                 found.unread.push((file.into(), why));
@@ -261,16 +268,20 @@ impl Sources {
         };
         let own = self.claude.as_ref().map_or(Some(Value::Null), |home| read(&home.join("settings.json"), true));
         let managed_files = self.managed_by_claude();
-        let managed_texts: Vec<Value> = managed_files.iter().filter_map(|file| read(file, true)).collect();
+        let managed_or_not: Vec<Option<Value>> = managed_files.iter().map(|file| read(file, true)).collect();
+        let managed_texts: Vec<Value> = managed_or_not.iter().flatten().cloned().collect();
         let managed: Switches = managed_texts.iter().flat_map(switches).collect();
         let allowed = managed_texts.iter().map(Allowed::of).max().unwrap_or_default();
         let mut named_markets: Vec<String> = managed_texts.iter().chain(&own).flat_map(markets_of).collect();
-        let own = own.as_ref().map(switches);
+        let mut has_hooks_here = false;
+        let own_text = own;
+        let own = own_text.as_ref().map(switches);
         let [shared_files, local_files] = self.files_of_the_project();
         let added_files: Vec<PathBuf> = added.iter().flat_map(|folder| settings_files(folder)).collect();
         let mut all = |files: &[PathBuf], count: bool, are_theirs: bool| files.iter().fold(Switches::new(), |mut all, file| {
             let text = read(file, false).unwrap_or_default();
             named_markets.extend(markets_of(&text).filter(|_| count));
+            has_hooks_here |= text["disableAllHooks"] == false;
             all.extend(if are_theirs { switches(&text) } else { asked_by(&text) });
             all
         });
@@ -319,6 +330,7 @@ impl Sources {
             mine.extend(shared.into_iter().filter(|(id, on)| !on && !theirs.contains_key(id) && !managed.contains_key(id)));
         }
         (found.own, found.on, found.named_markets, found.allowed) = (own, mine, named_markets, allowed);
+        found.no_hooks = hooks_off::why(own_text.as_ref(), &managed_or_not, has_hooks_here);
         found
     }
 

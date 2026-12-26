@@ -10,10 +10,8 @@ use super::super::asked::{id_in_skills, is_plugin, Allowed, Claudes};
 use super::super::market::{as_installed, Told};
 use super::super::{ONLY_THE_PROJECTS, THE_PROJECTS, Files, Listed, State, Waits, Why};
 use super::{if_on, market, named, Entry, Fate, For, Found, Of, Reading, Stands, MOST};
-use crate::infrastructure::mcp_project_servers::TrustInClaude;
 use crate::infrastructure::mcp_list::{Place, Provider};
-use crate::infrastructure::mcp_project_servers::{folders_of_the_repository, real_dir};
-use kael_shared::infrastructure::project_folders::in_main_repository;
+use crate::infrastructure::mcp_project_servers::{are_in_one_repository, real_dir, TrustInClaude};
 
 const NEW_HERE: &str = "Claude Code uses it only in a folder that you trust there. Run claude here once and say so";
 
@@ -34,6 +32,7 @@ const NO_MARKET: &str = "Claude Code doesn't know the marketplace that it came f
 const NO_LIST: &str = "Claude Code can't read the marketplace that it came from, so it loads nothing of it";
 const OUTSIDE: &str = "its marketplace names a folder outside of itself, so Claude Code loads nothing of it";
 const TWICE: &str = "it is installed twice, and Claude Code takes the other copy";
+const ODD_ENTRY: &str = "Claude Code can't read what its marketplace says of it, so it loads nothing of it";
 const NOT_LISTED: &str = "its marketplace no longer has it, so Claude Code loads nothing of it";
 const NO_MARKETS: &str = "your organization allows no plugin marketplace in Claude Code";
 const SOME_MARKETS: &str = "Your organization limits which plugin marketplaces Claude Code takes. Kael doesn't check that, so a plugin that is installed may be off there";
@@ -53,22 +52,29 @@ fn from_a_market(stands: Stands, allowed: Allowed, fate: Fate) -> Stands {
     }
 }
 
-/// Those of the `installs` of a plugin that count in `dir`: the ones for every project, and the
-/// nearest of those for one. That is an install for the folder, for one above it in its
-/// repository, or, in a worktree, for the main one: a yes holds in all of these. They stay in their
-/// order, since Claude Code takes the first.
-/// FOUND with claude 2.1.358 (2026-12-25).
-fn counting<'a>(installs: &'a Value, dir: &Path) -> Vec<&'a Value> {
-    let above = folders_of_the_repository(dir);
-    let main: Vec<PathBuf> = above.iter().filter_map(|folder| in_main_repository(folder)).collect();
-    let folders: Vec<PathBuf> = above.into_iter().chain(main).collect();
-    let far = |install: &Value| {
-        let project = real_dir(Path::new(install["projectPath"].as_str()?));
-        folders.iter().position(|folder| *folder == project)
+/// Those of the `installs` of a plugin that count in `dir`, in their order, since Claude Code takes the
+/// first: the ones for every project, and of those for one the first that is for any folder of the same
+/// repository, also of another worktree. Each with whether it is surely for that: where it isn't, the next
+/// ones count too.
+/// FOUND with claude 2.1.358 and 2.1.260 (2026-12-26).
+fn counting<'a>(installs: &'a Value, dir: &Path) -> Vec<(&'a Value, bool)> {
+    let mut is_found = false;
+    let counts = |install: &'a Value| {
+        let Some(project) = install["projectPath"].as_str().map(Path::new) else { return Some((install, true)) };
+        let is_sure = if is_found { None } else { are_in_one_repository(dir, project) }? && real_dir(project) == project;
+        is_found = is_sure;
+        Some((install, is_sure))
     };
-    let (projects, everywhere): (Vec<_>, Vec<_>) = installs.as_array().into_iter().flatten().partition(|install| install["projectPath"].is_string());
-    let nearest = projects.into_iter().filter_map(|install| Some((far(install)?, install))).min_by_key(|(far, _)| *far).map(|(_, install)| install);
-    installs.as_array().into_iter().flatten().filter(|install| everywhere.contains(install) || nearest == Some(*install)).collect()
+    installs.as_array().into_iter().flatten().filter_map(counts).collect()
+}
+
+/// Whether Claude Code refuses this entry of a marketplace, for hooks below a second `hooks` or agents that
+/// aren't named by their files. Of a plugin that is installed it then takes the copy, not the folder of the
+/// marketplace.
+/// FOUND with claude 2.1.358 (2026-12-25).
+fn is_refused(entry: &Value) -> bool {
+    let each = |value: &Value| value.as_array().cloned().unwrap_or_else(|| vec![value.clone()]);
+    each(&entry["hooks"]).iter().any(|hooks| hooks["hooks"].is_object()) || each(&entry["agents"]).iter().filter_map(Value::as_str).any(|agent| !agent.ends_with(".md"))
 }
 
 /// How the plugin `id` stands because of those that it needs; `None` when they are all on. `has` are
@@ -113,8 +119,9 @@ impl Reading<'_> {
         for (id, installs) in list["plugins"].as_object().into_iter().flatten() {
             let mut seen: Vec<(bool, &Value)> = Vec::new();
             let counting = counting(installs, &from.dir);
-            let is_everywhere = counting.iter().any(|install| !install["projectPath"].is_string());
-            for install in counting {
+            let is_everywhere = counting.iter().any(|(install, _)| !install["projectPath"].is_string());
+            let mut has_a_sure_one = false;
+            for (install, is_sure) in counting {
                 let which = (install["projectPath"].is_string(), &install["installPath"]);
                 if seen.contains(&which) {
                     continue;
@@ -132,7 +139,8 @@ impl Reading<'_> {
                     is_from_here: false,
                 }, install);
                 found.is_from_here &= !claudes.asked.contains(id);
-                let is_second = seen.len() > 1;
+                let is_second = has_a_sure_one;
+                has_a_sure_one |= is_sure;
                 let twice = match () {
                     () if install["projectPath"].is_string() || !seen[0].0 => TWICE,
                     () if claudes.own.is_some() && claudes.asked.contains(id) => ONLY_THE_PROJECTS,
@@ -147,6 +155,7 @@ impl Reading<'_> {
                     (_, on) => in_claude(id, on, files),
                 }, claudes.allowed, fate) {
                     Stands { state: State::On | State::NeedsYes(_), .. } if is_second => State::Unused(twice.into()).into(),
+                    stands @ Stands { state: State::On, .. } if !is_sure => Stands { state: State::Installed, ..stands },
                     stands => stands,
                 });
             }
@@ -282,6 +291,10 @@ impl Reading<'_> {
         found.is_from_here = found.from.as_deref().filter(|market| self.markets.is_here(market)).and_then(|market| self.markets.root(market)).is_some_and(|root| !self.from.is_in_the_project(&root));
         let is_named = found.from.as_ref().is_some_and(|market| self.named_markets.contains(market));
         let (entry, fate) = match told {
+            Told::Entry(Entry { in_place: Some(_), whole }) if is_refused(&whole) => match install.is_null() {
+                true => (None, Fate::LoadsNothing(ODD_ENTRY)),
+                false => (Some(Entry { in_place: None, whole }), Fate::Unsure),
+            },
             Told::Entry(entry) => (Some(entry), Fate::Loads),
             Told::NoMarket if !is_named => (None, Fate::LoadsNothing(NO_MARKET)),
             Told::NoList => (None, Fate::LoadsNothing(NO_LIST)),

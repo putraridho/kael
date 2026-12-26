@@ -48,6 +48,8 @@ pub enum WhyNew {
     MayHaveComeWithTheProject,
     /// They turned up after Codex worked there.
     AfterCodex,
+    /// The file is none that Kael reads.
+    NotRead,
     /// Kael cannot remember that they wait, nor a yes to them.
     CannotBeKept,
 }
@@ -87,6 +89,7 @@ impl NewSettings {
     pub fn what(&self) -> &'static str {
         match self.reason {
             WhyNew::CannotBeKept => "is left out, and Claude Code runs without it, because Kael can't write to its state folder",
+            WhyNew::NotRead => "is no regular file or is too large, so Kael can't tell what is in it, and Claude Code runs without it until you repair it",
             _ if self.is_broken => "is not valid JSON, so Claude Code runs without it until you repair it",
             WhyNew::MayHaveComeWithTheProject => "has settings that may have come with the project",
             WhyNew::AfterCodex => "has settings that Kael had not seen before Codex worked there, so it can't tell whose they are",

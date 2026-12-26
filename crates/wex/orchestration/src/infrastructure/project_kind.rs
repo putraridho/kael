@@ -106,7 +106,7 @@ struct TsConfig {
 }
 
 fn read(dir: &Path, name: &str) -> Option<String> {
-    std::fs::read_to_string(dir.join(name)).ok()
+    kael_shared::application::file_of_anybody::read_to_string(&dir.join(name)).ok()
 }
 
 fn strip_jsonc(input: &str) -> String {

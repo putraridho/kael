@@ -113,6 +113,97 @@ fn an_entry_says_no_value_that_could_be_a_key() {
     }
 }
 
+#[test]
+fn a_key_that_only_its_command_gives_away_is_hidden() {
+    for (line, shown) in [
+        ("redis-cli -h x -a hunter2 ping", "redis-cli -h x -a •••• ping"),
+        ("docker exec r /usr/bin/redis-cli -a 'a b' ping", "docker exec r /usr/bin/redis-cli -a •••• ping"),
+        ("curl -b 'session=abc; theme=dark' https://x.example", "curl -b •••• https://x.example"),
+        ("curl -sb session=abc https://x.example", "curl -sb •••• https://x.example"),
+        ("curl -bsession=abc https://x.example", "curl -b•••• https://x.example"),
+        ("curl -U me:abc --proxy-user me:abc https://x.example", "curl -U •••• --proxy-user •••• https://x.example"),
+        ("echo hunter2 | docker login -u me --password-stdin", "echo •••• | docker login -u me --password-stdin"),
+        ("cd x && echo -n 'a|b c' | docker login --password-stdin x.example; ls", "cd x && echo -n •••• | docker login --password-stdin x.example; ls"),
+        ("echo hunter2|docker login --password-stdin", "echo ••••|docker login --password-stdin"),
+        ("echo 'a|b c'|/usr/bin/docker login --password-stdin", "echo ••••|/usr/bin/docker login --password-stdin"),
+        ("echo 'hunter|2'|docker login --password-stdin", "echo ••••|docker login --password-stdin"),
+        (r"echo hunter\|2 | docker login --password-stdin", "echo •••• | docker login --password-stdin"),
+        (r#"echo "Logging in" aws ecr get-login-password --region eu-west-1 | docker login --username AWS --password-stdin r.dev"#, "echo •••• aws ecr get-login-password --region eu-west-1 | docker login --username AWS --password-stdin r.dev"),
+        ("curl --proxy-user=me:abc -Ume:abc https://x.example", "curl --proxy-user=•••• -U•••• https://x.example"),
+        ("redis-cli -h x AUTH hunter2 && ls; redis-cli auth me hunter2; ls", "redis-cli -h x AUTH •••• && ls; redis-cli auth •••• ls"),
+        ("gh secret set N --body abc && gh secret set N -b abc -R o/r", "gh secret set N --body •••• && gh secret set N -b •••• -R o/r"),
+        ("gh secret set N --body='a b' -R o/r", "gh secret set N --body=•••• -R o/r"),
+        ("gh secret set N -babc", "gh secret set N -b••••"),
+        ("printf '%s' hunter2 | gh auth login --with-token", "printf '%s' •••• | gh auth login --with-token"),
+        ("echo hunter2 | sudo -S ls", "echo •••• | sudo -S ls"),
+        ("docker login --password-stdin <<< hunter2", "docker login --password-stdin <<< ••••"),
+        ("docker login --password-stdin <<<hunter2", "docker login --password-stdin ••••"),
+        ("docker run -e API_TOKEN=abc -eDB_PASSWORD=abc --env=X_KEY=abc x", "docker run -e API_TOKEN=•••• -eDB_PASSWORD=•••• --env=•••• x"),
+        ("npm config set //registry.npmjs.org/:_authToken abc --global", "npm config set //registry.npmjs.org/:_authToken •••• --global"),
+        ("npm config set //registry.npmjs.org/:_authToken=abc", "npm config set ••••"),
+        ("npm set //registry.npmjs.org/:_authToken abc", "npm set //registry.npmjs.org/:_authToken ••••"),
+        ("git config --global github.token abc", "git config --global github.token ••••"),
+        ("aws configure set aws_secret_access_key abc", "aws configure set aws_secret_access_key ••••"),
+        ("mongosh -u me -p abc && ldapsearch -x -w abc && sqlcmd -P abc", "mongosh -u me -p •••• && ldapsearch -x -w •••• && sqlcmd -P ••••"),
+    ] {
+        assert_eq!(text_without_keys(line), shown);
+    }
+    assert_eq!(without_keys(&["curl", "-b", "session=abc; theme=dark", "https://x.example"]), "curl -b •••• https://x.example");
+    assert_eq!(without_keys(&["sh", "-c", "echo hunter2 | docker login --password-stdin"]), "sh -c echo •••• | docker login --password-stdin");
+    let started = std::time::Instant::now();
+    for part in ["x|sudo -S ", "curl -b -a ", "npm config set a.token "] {
+        text_without_keys(&part.repeat(8_000));
+    }
+    assert!(started.elapsed() < std::time::Duration::from_secs(5), "a long line took {:?}", started.elapsed());
+}
+
+#[test]
+fn an_ordinary_word_in_such_a_command_stays() {
+    for line in [
+        "grep -a hunter2 x; ls -a src; redis-cli -n 3 ping",
+        "redis-cli ping; docker run -a stdin x",
+        "curl -b cookies.txt -c jar.txt https://x.example",
+        "curl -b session=$SESSION https://x.example",
+        "git checkout -b fix=1; npm run x -- -b a=b",
+        "curl -u me https://x.example",
+        "echo hello | grep x",
+        "echo done; docker login --password-stdin < file",
+        "cat token.txt | docker login --password-stdin",
+        "echo $TOKEN | docker login -u me --password-stdin",
+        "echo \"$TOKEN\" | docker login -u me --password-stdin",
+        "echo $(aws ecr get-login-password) | docker login --password-stdin",
+        "echo start && make | tee log",
+        "echo one || sudo -S ls",
+        "docker run -e TEAM=abc -e MODE=dev -p 80:80 x",
+        "npm config set registry https://registry.npmjs.org/",
+        "npm config set fund false",
+        "git config --global credential.helper store",
+        "git config user.name me",
+        "git config github.token | wc -c",
+        "ssh -w 0:0 x; diff -w a b; cp -P a b",
+        "docker run -i --rm --name mongo -p 27017:27017 my/mcp",
+        "docker run --network mongo-net -p 3000:3000 x",
+        "docker run --name mysql -p 127.0.0.1:3306:3306 mysql:8",
+        "npx -y mongodb-mcp-server -p 3000",
+        "docker compose -f mongo.yml -p shop up",
+        "T=$(git config github.token) npx -y server",
+        "T=$(git config --get github.token) npx -y server",
+        "T=`git config github.token` npx -y server",
+        "T=\"$(git config github.token)\" npx -y server",
+        "git config --unset github.token; npm test",
+        "git config --get github.token 2>/dev/null",
+        "cp config secret /etc/x",
+        "node app.js config secret ./out",
+        "gh secret set N --body $TOKEN && gh pr create --body abc -b abc",
+        "gh variable set N --body abc",
+        "redis-cli get x; node auth abc",
+        "curl -U me https://x.example",
+        "echo a|grep x",
+    ] {
+        assert_eq!(text_without_keys(line), line);
+    }
+}
+
 /// What [`read_from`] finds, a line for each server.
 fn lines(read: &Read) -> Vec<String> {
     let held = |h: &Held| format!("{} {}{}", h.provider.name(), h.health.label(), if h.hidden.is_some() { " hidden" } else { "" });
@@ -527,4 +618,19 @@ fn a_plugins_server_that_is_off_in_its_own_entry_is_off_only_in_antigravity() {
     let of = |provider| OfPlugin { entry: json!({ "command": "x", "disabled": true }), ..of_plugin("plugin:kit:maps", provider, None) };
     let read = read_from(&Sources { plugins: vec![of(Provider::Antigravity), of(Provider::Grok)], ..Default::default() }, &ProjectServers::default(), std::path::Path::new("/nowhere"), None, false);
     assert_eq!(lines(&read), ["Plugin plugin:kit:maps: antigravity disabled, grok not checked"]);
+}
+
+/// FOUND with claude 2.1.358 (2026-12-26).
+#[test]
+fn a_plugins_server_that_claude_never_starts_is_not_used_and_one_that_says_it_is_off_is() {
+    let (home, dir) = home("never-runs", &[
+        (".claude/skills/kit/.claude-plugin/plugin.json", r#"{"name":"kit"}"#),
+        (".claude/skills/kit/.mcp.json", r#"{"mcpServers":{"kindless":{"url":"https://x"},"switched":{"command":"c","disabled":true},"words":{"command":"c","args":"y"},"ok":{"command":"c"}}}"#),
+    ]);
+    let found = plugins(&crate::infrastructure::plugin_list::Sources { dir, home: Some(home.clone()), claude: Some(home.join(".claude")), ..Default::default() });
+    let list = read_from(&Sources { plugins: found, ..Default::default() }, &ProjectServers::default(), &home, None, false).servers;
+    let _ = std::fs::remove_dir_all(&home);
+    let mut told: Vec<(&str, bool)> = list.iter().map(|one| (one.own_name(), one.held[0].hidden.is_some_and(|why| why.contains("never starts it")))).collect();
+    told.sort_unstable();
+    assert_eq!(told, [("kindless", true), ("ok", false), ("switched", false), ("words", true)]);
 }

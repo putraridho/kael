@@ -100,6 +100,20 @@ fn parse_pairs(text: &str) -> Vec<Result<(String, String), String>> {
         .collect()
 }
 
+/// The text of a file of settings; one that is there and can't be read is one of the `notes`.
+fn read_layer(path: &Path, notes: &mut Vec<String>) -> Option<String> {
+    use std::io::ErrorKind;
+    match kael_shared::application::file_of_anybody::read_to_string(path) {
+        Ok(text) => Some(text),
+        Err(why) => {
+            if !matches!(why.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) {
+                notes.push(format!("{} is left out: {why}", path.display()));
+            }
+            None
+        }
+    }
+}
+
 impl Layered {
     /// Merge `layers`, lowest first; a later layer's value replaces an earlier one's.
     pub fn merge(layers: &[(Source, &str)]) -> Self {
@@ -133,18 +147,18 @@ impl Layered {
     /// Read the three files. `profile` is the chosen profile name, if any; a profile that
     /// is not valid or not there is a problem, not an error.
     pub fn load(places: &Places, profile: Option<&str>) -> Self {
-        let read = |path: &Path| std::fs::read_to_string(path).ok();
-        let user = places.user.as_deref();
-        let user_text = user.and_then(|u| read(&u.join("config.env")));
         let mut notes = Vec::new();
+        let user = places.user.as_deref();
+        let user_text = user.and_then(|u| read_layer(&u.join("config.env"), &mut notes));
         let profile_text = match (profile, user) {
             (Some(name), _) if !kael_approval::application::extension_library::valid_name(name) => {
                 notes.push(format!("profile `{name}` is not a usable name (lowercase letters, digits, - and _)"));
                 None
             }
             (Some(name), Some(u)) => {
-                let text = read(&u.join("profiles").join(format!("{name}.env")));
-                if text.is_none() {
+                let known = notes.len();
+                let text = read_layer(&u.join("profiles").join(format!("{name}.env")), &mut notes);
+                if text.is_none() && notes.len() == known {
                     notes.push(format!("no profile named {name} (looked for profiles/{name}.env in the config folder)"));
                 }
                 text.map(|t| (Source::Profile(name.to_string()), t))
@@ -155,7 +169,7 @@ impl Layered {
             }
             (None, _) => None,
         };
-        let project_text = read(&kael_shared::application::kael_paths::project_file(&places.project, "config.env"));
+        let project_text = read_layer(&kael_shared::application::kael_paths::project_file(&places.project, "config.env"), &mut notes);
         let mut layers: Vec<(Source, &str)> = Vec::new();
         if let Some(t) = &user_text {
             layers.push((Source::User, t));
@@ -341,6 +355,11 @@ mod tests {
         assert!(missing.problems[0].contains("no profile named nope"), "{:?}", missing.problems);
         assert_eq!(get(&missing, "JEV_BELL"), Some(("on", &Source::User)));
         assert!(Layered::load(&places, Some("../x")).problems[0].contains("not a usable name"));
+        for file in [user.join("profiles/quiet.env"), places.project.join(".jev/config.env")] {
+            std::fs::File::create(file).unwrap().set_len(17 << 20).unwrap();
+        }
+        let refused = Layered::load(&places, Some("quiet")).problems;
+        assert!(refused.len() == 2 && refused[0].contains("quiet.env is left out: it is larger") && refused[1].contains(".jev/config.env is left out: it is larger"), "{refused:?}");
     }
 
     #[test]

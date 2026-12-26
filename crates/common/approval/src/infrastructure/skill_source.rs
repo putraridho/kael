@@ -75,7 +75,7 @@ fn read_tree(dir: &Path) -> Result<(Vec<(String, String)>, usize), String> {
             if files.len() >= MAX_FILES || bytes > MAX_BYTES {
                 return Err(format!("{} is too big for a skill (over {MAX_FILES} files or 4 MB)", dir.display()));
             }
-            match std::fs::read_to_string(&path) {
+            match kael_shared::application::file_of_anybody::read_to_string(&path) {
                 Ok(text) => files.push((rel.join("/"), text)),
                 Err(_) => skipped += 1,
             }
@@ -100,7 +100,7 @@ pub fn read_path(path: &Path) -> Result<FoundSkill, String> {
     }
     let folder = path.parent().and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let name = name_from(&folder).unwrap_or_else(|| "skill".into());
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let text = kael_shared::application::file_of_anybody::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     from_files(name, vec![("SKILL.md".into(), text)], 0)
 }
 

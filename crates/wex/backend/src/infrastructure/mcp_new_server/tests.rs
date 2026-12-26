@@ -249,6 +249,7 @@ fn what_no_provider_could_start_is_put_right_or_refused() {
         assert!(typed(text, Vec::new()).unwrap().example().is_some(), "{text}");
     }
     assert!(only("x docker run -eTEAM=abc img").1.private());
+    assert!(!only("x docker run -i --rm --name mongo -p 27017:27017 my/mcp").1.private(), "a port is no key");
 }
 
 #[test]

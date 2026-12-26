@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use super::marketplaces::{called, files_of, first_files, has_a_list, in_folder, no_borrowed_name, of_repo};
+use super::marketplaces::{called, files_of, first_files, has_a_list, in_folder, no_borrowed_name, of_repo, NOT_THERE};
 use super::others::{that_come_along, BRINGS};
 use super::{is_a_name, is_antigravitys, kaels, mark, own_command, Marketplace, Offer, Origin, Repo, Source, Stop, ToAdd, ADDS_TO, FROM_MARKETPLACES};
 
@@ -112,21 +112,65 @@ pub fn look_in(text: &str, home: Option<&Path>, dir: &Path, have: &[Listed], sto
             }
             bare(Source::Folder(folder.clone()), &folder, have, stop)
         }
-        Named::Repo(repo, None) => {
-            let hint = repo.at.as_ref().filter(|_| text.contains('#')).map(|at| format!(". Kael takes what is after the # for a branch: leave #{at} out for the usual one")).unwrap_or_default();
-            let (files, commit) = first_files(&repo, stop).map_err(|why| if why.contains("remote ref") { why + &hint } else { why })?;
-            if has_a_list(files.path()) {
-                return of_repo(&repo, &files, &commit).and_then(no_borrowed_name).map(Found::Marketplace);
+        Named::Repo(repo, folder) => {
+            let look = |repo: &Repo, folder: Option<&str>| in_repo(repo, folder, text, have, stop);
+            let why = match look(&repo, folder.as_deref()) {
+                Err(why) if why.contains(NO_BRANCH) || why.contains(NO_SUCH_FOLDER) => why,
+                found => return found,
+            };
+            let mut nearest = Some(&why).filter(|why| why.contains(NO_SUCH_FOLDER)).cloned();
+            for (repo, folder) in with_longer_branches(&repo, folder.as_deref()) {
+                match look(&repo, folder.as_deref()) {
+                    Err(why) if why.contains(NO_BRANCH) || why.contains(NO_NAME) => {}
+                    Err(why) if why.contains(NO_SUCH_FOLDER) => nearest = nearest.or(Some(why)),
+                    found => return found,
+                }
             }
-            let name = repo.url.trim_end_matches('/').trim_end_matches(".git").rsplit(['/', ':']).next().unwrap_or_default().to_string();
-            bare(Source::Repo { repo, folder: None }, Path::new(&name), have, stop)
-        }
-        Named::Repo(repo, Some(folder)) => {
-            let hint = repo.github_name().map(|name| format!(". If the branch has a slash in its name, name it as {name}@{}/…", repo.at.as_deref().unwrap_or_default())).unwrap_or_default();
-            let found = bare(Source::Repo { repo, folder: Some(folder.clone()) }, Path::new(&folder), have, stop);
-            found.map_err(|why| if why.contains("remote ref") { why + &hint } else { why })
+            Err(nearest.unwrap_or(why) + &when_it_goes_on(&repo, folder.as_deref()))
         }
     }
+}
+
+/// What git says of a branch, a tag or a commit that isn't there.
+const NO_BRANCH: &str = "remote ref";
+/// What git says of a name that no branch can have, as one with a part that starts with a dot.
+const NO_NAME: &str = "invalid refspec";
+
+/// What Kael says of a folder that isn't in the repository that a link names.
+const NO_SUCH_FOLDER: &str = "there is no folder ";
+/// The most parts of a link after the first one that can be of its branch: git is asked for each.
+const MOST: usize = 4;
+
+/// What to do where the name of the branch in a link can be longer than Kael looks.
+fn when_it_goes_on(repo: &Repo, folder: Option<&str>) -> String {
+    let at = repo.github_name().zip(repo.at.as_ref()).filter(|_| folder.is_some_and(|folder| folder.split('/').count() > MOST));
+    at.map(|(name, at)| format!(". If the branch has more than {MOST} slashes in its name, name it as {name}@{at}/…")).unwrap_or_default()
+}
+
+/// The other ways to read a link to a `folder` in `repo`: a branch can have slashes in its name, and the
+/// link doesn't say where that ends.
+fn with_longer_branches(repo: &Repo, folder: Option<&str>) -> impl Iterator<Item = (Repo, Option<String>)> {
+    let parts: Vec<String> = folder.into_iter().flat_map(|folder| folder.split('/')).map(str::to_string).collect();
+    let (repo, at) = (repo.clone(), repo.at.clone().unwrap_or_default());
+    (1..=parts.len().min(MOST)).map(move |end| {
+        let rest = parts[end..].join("/");
+        (Repo { at: Some(format!("{at}/{}", parts[..end].join("/"))), ..repo.clone() }, Some(rest).filter(|rest| !rest.is_empty()))
+    }).filter(|(repo, _)| repo.is_plain())
+}
+
+/// What is in `repo`, or in one `folder` of it. `text`: how the person named it.
+fn in_repo(repo: &Repo, folder: Option<&str>, text: &str, have: &[Listed], stop: &Stop) -> Result<Found, String> {
+    if let Some(folder) = folder {
+        let found = bare(Source::Repo { repo: repo.clone(), folder: Some(folder.into()) }, Path::new(folder), have, stop);
+        return found.map_err(|why| if why == NOT_THERE { format!("{NO_SUCH_FOLDER}{folder} in {}", repo.shown()) } else { why });
+    }
+    let hint = repo.at.as_ref().filter(|_| text.contains('#')).map(|at| format!(". Kael takes what is after the # for a branch: leave #{at} out for the usual one")).unwrap_or_default();
+    let (files, commit) = first_files(repo, stop).map_err(|why| if why.contains(NO_BRANCH) { why + &hint } else { why })?;
+    if has_a_list(files.path()) {
+        return of_repo(repo, &files, &commit).and_then(no_borrowed_name).map(Found::Marketplace);
+    }
+    let name = repo.url.trim_end_matches('/').trim_end_matches(".git").rsplit(['/', ':']).next().unwrap_or_default().to_string();
+    bare(Source::Repo { repo: repo.clone(), folder: None }, Path::new(&name), have, stop)
 }
 
 /// A plugin that is in no marketplace, called as it calls itself, or else as its folder is.
@@ -284,7 +328,7 @@ fn empty_folders(root: &Path) -> Vec<String> {
 /// Whether something is started or unread in `these` that isn't in `others`.
 fn starts_more(these: &Parts, others: &Parts) -> bool {
     let is_the_same = |one: &Hook, other: &Hook| (&one.event, &one.matcher, &one.entry) == (&other.event, &other.matcher, &other.entry);
-    these.servers.iter().any(|server| !others.servers.contains(server))
+    these.servers.iter().any(|server| !others.servers.iter().any(|other| (&server.name, &server.entry) == (&other.name, &other.entry)))
         || these.hooks.iter().any(|hook| !others.hooks.iter().any(|other| is_the_same(hook, other)))
         || these.programs.iter().any(|program| !others.programs.contains(program))
         || !these.unread.is_empty()

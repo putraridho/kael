@@ -478,17 +478,17 @@ fn is_in_full(held: &Held, place: Place) -> bool {
 }
 
 /// What the copies of a plugin hold, once for all that hold the same, whose they are, and whether
-/// they are shown in full: a yes for one of them is for all of it.
+/// they are shown in full: a yes for one of them is for all of it. What Claude Code never runs isn't told
+/// there, so it makes no other copy.
 fn copies(plugin: &Listed) -> Vec<(Vec<&'static str>, &Holds, bool)> {
+    let is_full = |name: &str| plugin.held.iter().any(|held| held.provider.name() == name && is_in_full(held, plugin.place));
+    let in_full: Vec<&Holds> = files(plugin).filter(|(name, _)| is_full(name)).map(|(_, files)| &files.parts).collect();
     let mut copies: Vec<(Vec<&'static str>, &Holds, bool)> = Vec::new();
-    for (name, files) in files(plugin) {
-        let in_full = plugin.held.iter().any(|held| held.provider.name() == name && is_in_full(held, plugin.place));
-        match copies.iter_mut().find(|(_, holds, _)| **holds == files.parts) {
-            Some((names, _, full)) => {
-                names.push(name);
-                *full |= in_full;
-            }
-            None => copies.push((vec![name], &files.parts, in_full)),
+    for (name, Files { parts, .. }) in files(plugin) {
+        let full = in_full.iter().any(|holds| holds.is_but_for_marks(parts));
+        match copies.iter_mut().find(|(_, holds, _)| *holds == parts || full && holds.is_but_for_marks(parts)) {
+            Some((names, ..)) => names.push(name),
+            None => copies.push((vec![name], parts, full)),
         }
     }
     copies
@@ -600,7 +600,8 @@ pub(super) fn facts(holds: &Holds) -> Vec<String> {
 }
 
 /// What a plugin holds, a kind to a row, with all that its servers and hooks run. Keys are hidden,
-/// unless it is shown `in_full`.
+/// unless it is shown `in_full`. Where the person says yes to it, it doesn't say what never runs: a yes is
+/// for that too.
 pub(super) fn brings(holds: &Holds, in_full: bool, width: usize, lk: &Look) -> Vec<String> {
     let lines = |entry: &Value, runs: fn(&Value) -> Vec<(&'static str, String)>| if in_full { runs(entry) } else { without_its_keys(entry, runs) };
     let mut rows = Vec::new();
@@ -618,8 +619,9 @@ pub(super) fn brings(holds: &Holds, in_full: bool, width: usize, lk: &Look) -> V
             put(kind, &names.join(", "));
         }
     }
-    let servers = holds.servers.iter().map(|server| (server.name.clone(), lines(&server.entry, runs)));
-    let hooks = holds.hooks.iter().map(|hook| (if hook.matcher.is_empty() { hook.event.clone() } else { format!("{} ({})", hook.event, hook.matcher) }, lines(&hook.entry, hook_runs)));
+    let noted = |name: String, never_runs: bool| if never_runs && !in_full { format!("{name} (Claude Code doesn't run this)") } else { name };
+    let servers = holds.servers.iter().map(|server| (noted(server.name.clone(), server.never_runs), lines(&server.entry, runs)));
+    let hooks = holds.hooks.iter().map(|hook| (noted(if hook.matcher.is_empty() { hook.event.clone() } else { format!("{} ({})", hook.event, hook.matcher) }, hook.never_runs), lines(&hook.entry, hook_runs)));
     for (kind, all) in [("MCP servers", servers.collect::<Vec<_>>()), ("hooks", hooks.collect())] {
         for (i, (name, lines)) in all.into_iter().enumerate() {
             let mut lines = lines.into_iter().filter(|(what, text)| *what != "and" || !UNSAID.iter().any(|start| text.starts_with(start))).map(|(what, text)| if matches!(what, "runs" | "and") { text } else { format!("{what} {text}") });

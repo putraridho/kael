@@ -5,6 +5,10 @@ use std::path::Path;
 
 use super::env_file::{link_target, lock, retry_while_held};
 use super::private_file;
+use crate::application::file_of_anybody;
+
+/// The largest one that is changed. Claude Code's own grows with each project.
+const MOST_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Changes the file at `path` with `edit`, which gets its text, empty when there is none. A link
 /// is written through, the byte order mark and who may read the file stay, and a new one is
@@ -20,9 +24,10 @@ pub fn update(path: &Path, private: bool, edit: impl FnOnce(&str) -> Result<Stri
         return Err(format!("{} is read-only", path.display()));
     }
     let _lock = lock(&target).map_err(failed)?;
-    let read = || match std::fs::read_to_string(&target) {
+    let read = || match file_of_anybody::read_up_to(&target, MOST_BYTES).map(String::from_utf8) {
+        Ok(text) => text.map_err(|why| std::io::Error::new(std::io::ErrorKind::InvalidData, why)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-        read => read,
+        Err(e) => Err(e),
     };
     let text = read().map_err(failed)?;
     let (mark, plain) = text.strip_prefix('\u{feff}').map_or(("", text.as_str()), |plain| ("\u{feff}", plain));

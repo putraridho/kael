@@ -80,11 +80,26 @@ pub fn without(text: &str, table: Option<&str>, list: &str, name: &str) -> Resul
     checked(format!("{}{list} = {}{line_end}{}", &text[..start], inline(&names), &text[end..]), &wanted).map_err(|_| by_hand())
 }
 
-/// The text of a file with all of `config`, for a copy that nobody edits.
+/// The text of a file with all of `config`, for a copy that the person doesn't edit. Each table has a header of
+/// its own, because a program that changes the file can refuse one that is written inline.
 pub fn whole(config: &toml::Table) -> Result<String, String> {
-    let text = |config: &toml::Table| config.iter().map(|(name, value)| format!("{} = {}\n", key(name), as_it_is(value))).collect::<String>();
-    let new = text(config);
-    if parsed(&new).is_ok_and(|now| text(&now) == new) { Ok(new) } else { Err("Kael can't copy it".into()) }
+    let new = sections("", config);
+    if parsed(&new).is_ok_and(|now| sections("", &now) == new) { Ok(new) } else { Err("Kael can't copy it".into()) }
+}
+
+/// What `config`, the table at `path`, says: its own values first, then the tables in it.
+fn sections(path: &str, config: &toml::Table) -> String {
+    let (mut values, mut tables) = (String::new(), String::new());
+    for (name, value) in config {
+        let below = if path.is_empty() { key(name) } else { format!("{path}.{}", key(name)) };
+        let rows = value.as_array().filter(|rows| !rows.is_empty()).and_then(|rows| rows.iter().map(toml::Value::as_table).collect::<Option<Vec<_>>>());
+        match (value, rows) {
+            (toml::Value::Table(table), _) => tables.push_str(&format!("\n[{below}]\n{}", sections(&below, table))),
+            (_, Some(rows)) => rows.into_iter().for_each(|row| tables.push_str(&format!("\n[[{below}]]\n{}", sections(&below, row)))),
+            _ => values.push_str(&format!("{} = {}\n", key(name), as_it_is(value))),
+        }
+    }
+    values + &tables
 }
 
 /// Any value, also those that JSON doesn't have.
@@ -181,6 +196,12 @@ mod tests {
         let windows = put("a = 1\r\n", "mcp_servers", "x", &entry(json!({"url": "u"}))).unwrap();
         assert_eq!(windows, "a = 1\r\n\r\n[mcp_servers.x]\r\nurl = \"u\"\r\n");
         assert_eq!(take(&windows, "mcp_servers", "x").unwrap(), "a = 1\r\n\r\n");
+    }
+
+    #[test]
+    fn a_copy_has_a_header_for_each_table() {
+        let config: toml::Table = "x = nan\nat = 2026-12-26T10:00:00Z\nnone = []\n[a]\n[a.\"b c\"]\nd = { e = 1 }\nf = 2.0\n[[rows]]\nn = 1\n[rows.in]\nm = 2\n[[rows]]\n[last]\nmixed = [{ a = 1 }, 2]\n".parse().unwrap();
+        assert_eq!(whole(&config).unwrap(), "at = 2026-12-26T10:00:00Z\nnone = []\nx = nan\n\n[a]\n\n[a.\"b c\"]\nf = 2.0\n\n[a.\"b c\".d]\ne = 1\n\n[last]\nmixed = [{ a = 1 }, 2]\n\n[[rows]]\nn = 1\n\n[rows.in]\nm = 2\n\n[[rows]]\n");
     }
 
     #[test]

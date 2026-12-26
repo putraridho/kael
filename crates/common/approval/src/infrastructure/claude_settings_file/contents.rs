@@ -8,6 +8,7 @@
 
 use std::path::Path;
 
+use kael_shared::application::file_of_anybody;
 use kael_shared::application::host::Host;
 use kael_shared::domain::sha256;
 use serde_json::{json, Map, Value};
@@ -35,20 +36,23 @@ enum Contents {
     /// Each allow rule, and each other setting but the folders with its name, those in
     /// `permissions` as `permissions.<name>`.
     Settings { rules: Vec<String>, rest: Vec<(String, Value)> },
-    /// Nobody can tell what it holds.
-    Broken,
+    /// Nobody can tell what it holds. `is_refused`: Kael didn't read it.
+    Broken { is_refused: bool },
 }
 
 impl Contents {
     /// `None` without a file.
     fn read(holder: &Path) -> Option<Self> {
-        let bytes = std::fs::read(local_settings_path(holder)).ok()?;
-        let Ok(text) = std::str::from_utf8(&bytes) else { return Some(Self::Broken) };
+        let bytes = match file_of_anybody::read(&local_settings_path(holder)) {
+            Err(why) if file_of_anybody::is_refused(&why) => return Some(Self::Broken { is_refused: true }),
+            bytes => bytes.ok()?,
+        };
+        let Ok(text) = std::str::from_utf8(&bytes) else { return Some(Self::Broken { is_refused: false }) };
         let settings = match text.trim_start_matches('\u{feff}') {
             text if text.trim().is_empty() => Map::new(),
             text => match serde_json::from_str(text) {
                 Ok(Value::Object(settings)) => settings,
-                _ => return Some(Self::Broken),
+                _ => return Some(Self::Broken { is_refused: false }),
             },
         };
         let (mut rules, mut rest) = (Vec::new(), Vec::new());
@@ -78,7 +82,7 @@ impl Contents {
     fn marks(&self) -> Vec<String> {
         match self {
             Self::Settings { rules, rest } => rules.iter().map(|rule| rule_mark(rule)).chain(rest.iter().map(rest_mark)).collect(),
-            Self::Broken => Vec::new(),
+            Self::Broken { .. } => Vec::new(),
         }
     }
 }
@@ -251,7 +255,7 @@ pub(super) fn first_seen(host: &dyn Host, holder: &Path, repository: &Kept) -> R
 /// and what is in them without a yes goes on waiting, as does what Kael saw there before.
 pub(super) fn now_the_persons(host: &dyn Host, holder: &Path) {
     let contents = Contents::read(holder);
-    if matches!(contents, Some(Contents::Broken)) || contents.is_none() && was_not_read(&Kept::read(host, holder)) {
+    if matches!(contents, Some(Contents::Broken { .. })) || contents.is_none() && was_not_read(&Kept::read(host, holder)) {
         return;
     }
     let marks = contents.map(|contents| contents.marks()).unwrap_or_default();
@@ -269,7 +273,7 @@ pub(super) fn now_the_persons(host: &dyn Host, holder: &Path) {
 /// comes back as it was.
 pub(super) fn remember(host: &dyn Host, holder: &Path) {
     let contents = match Contents::read(holder) {
-        Some(Contents::Broken) => return,
+        Some(Contents::Broken { .. }) => return,
         None if local_settings_path(holder).symlink_metadata().is_ok() => return,
         contents => contents,
     };
@@ -326,7 +330,10 @@ pub(super) fn new_in(host: &dyn Host, holder: &Path) -> Option<NewSettings> {
         return None;
     }
     let mut new = nothing_new(host, holder, &kept);
-    let Contents::Settings { rules, rest } = contents else { return Some(NewSettings { is_broken: true, marks: vec!["broken".into()], ..new }) };
+    let (rules, rest) = match contents {
+        Contents::Settings { rules, rest } => (rules, rest),
+        Contents::Broken { is_refused } => return Some(NewSettings { is_broken: true, marks: vec!["broken".into()], reason: if is_refused { WhyNew::NotRead } else { new.reason }, ..new }),
+    };
     new.rules = rules.into_iter().filter(|rule| counts.waits(&kept, &rule_mark(rule))).collect();
     new.marks.extend(new.rules.iter().map(|rule| rule_mark(rule)));
     new.lines.extend(new.rules.iter().map(|rule| ("permissions.allow".to_string(), rule.clone())));
@@ -348,7 +355,7 @@ pub(super) fn new_in(host: &dyn Host, holder: &Path) -> Option<NewSettings> {
 /// Forget what was taken out since, before Codex can write to the file again.
 pub(super) fn remember_before_codex(host: &dyn Host, holder: &Path) {
     let now = match Contents::read(holder) {
-        Some(Contents::Broken) => return,
+        Some(Contents::Broken { .. }) => return,
         contents => contents.map(|contents| contents.marks()).unwrap_or_default(),
     };
     let _ = Kept::change(host, holder, |kept| {

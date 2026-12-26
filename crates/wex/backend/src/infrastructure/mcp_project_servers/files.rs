@@ -1,10 +1,11 @@
 //! Reading the files of a project that bring MCP servers, which anybody may have written.
 
-use std::io::{ErrorKind, Read};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use crate::infrastructure::mcp_new_server::without_comments;
-pub(super) use kael_shared::infrastructure::project_folders::{in_main_repository, main_repository, plain, real, trusted_repository, up_to, upwards};
+use kael_shared::application::file_of_anybody;
+pub(super) use kael_shared::infrastructure::project_folders::{in_main_repository, main_repositories, main_repository, plain, real, trusted_repository, up_to, upwards};
 
 /// The largest file that is read. The servers go to a provider on its command line, which holds
 /// little more than this for one argument.
@@ -56,19 +57,14 @@ pub(super) fn text(path: &Path) -> Result<Option<String>, String> {
 pub(in crate::infrastructure) fn text_up_to(path: &Path, most: u64) -> Result<Option<String>, String> {
     let missing = |e: &std::io::Error| matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory);
     let cannot = |e: std::io::Error| format!("{} cannot be read ({e})", path.display());
-    match std::fs::metadata(path) {
-        Err(e) if missing(&e) => return Ok(None),
-        Err(e) => return Err(cannot(e)),
-        Ok(m) if !m.is_file() => return Err(format!("{} is not a regular file", path.display())),
-        Ok(_) => {}
+    match file_of_anybody::read_up_to(path, most).map(String::from_utf8) {
+        Ok(Ok(text)) => Ok(Some(text.trim_start_matches('\u{feff}').to_string())),
+        Ok(Err(why)) => Err(cannot(std::io::Error::new(ErrorKind::InvalidData, why))),
+        Err(e) if missing(&e) => Ok(None),
+        Err(e) if e.kind() == ErrorKind::FileTooLarge => Err(format!("{} is larger than {} KB", path.display(), most / 1024)),
+        Err(e) if matches!(e.kind(), ErrorKind::IsADirectory | ErrorKind::Unsupported) => Err(format!("{} is not a regular file", path.display())),
+        Err(e) => Err(cannot(e)),
     }
-    let mut text = String::new();
-    let file = std::fs::File::open(path).map_err(cannot)?;
-    file.take(most + 1).read_to_string(&mut text).map_err(cannot)?;
-    if text.len() as u64 > most {
-        return Err(format!("{} is larger than {} KB", path.display(), most / 1024));
-    }
-    Ok(Some(text.trim_start_matches('\u{feff}').to_string()))
 }
 
 /// Every file below `dir` whose name ends in `suffix`, links followed; none when it is missing.

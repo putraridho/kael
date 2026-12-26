@@ -84,9 +84,11 @@ pub fn installed_text(listing: &[Listing], style: Style) -> String {
         .join("\n")
 }
 
-/// The files called `name`, or right in the folder `name`, that cannot be run, and why.
+/// The files called `name`, or right in the folder `name`, that cannot be run, and why. Beside the skills
+/// stand those of the plugins too, also a command's.
 fn problems(lib: &Library, name: &str, width: usize, lk: &Look) -> Vec<String> {
-    let is_one = |p: &&String| p.split_once(": ").is_some_and(|(file, _)| Path::new(file).ends_with(name) || Path::new(file).parent().is_some_and(|folder| folder.ends_with(name)));
+    let is_a_plugins = |p: &String| name == "SKILL.md" && lib.of_plugins.iter().any(|(_, why)| why == p);
+    let is_one = |p: &&String| is_a_plugins(p) || p.split_once(": ").is_some_and(|(file, _)| Path::new(file).ends_with(name) || Path::new(file).parent().is_some_and(|folder| folder.ends_with(name)));
     let row = |(at, row): (usize, String)| if at == 0 { problem(&row, lk) } else { format!("  {}", lk.alert(&row)) };
     lib.problems.iter().filter(is_one).flat_map(|p| wrap_to_width(&visible(p), width.saturating_sub(2)).into_iter().enumerate().map(row)).collect()
 }
@@ -361,7 +363,7 @@ mod tests {
 
     #[test]
     fn skills_line_up_and_explain_how_to_use_them() {
-        let lib = Library { entries: vec![skill("db", "Query the db", "[table]"), skill("review-pr", "", "")], problems: vec!["a/SKILL.md: no body".into(), "b.md: other".into()], ..Library::default() };
+        let lib = Library { entries: vec![skill("db", "Query the db", "[table]"), skill("review-pr", "", "")], problems: vec!["a/SKILL.md: no body".into(), "b.md: other".into(), "kit/commands/go.md: empty".into()], of_plugins: vec![("kit:go".into(), "kit/commands/go.md: empty".into()), ("off:x".into(), "it is off".into())], ..Library::default() };
         let text = skills_text(&lib, Style::off(), 100);
         let lines: Vec<&str> = text.lines().collect();
         assert!(lines[0].starts_with("━━ SKILLS ─") && lines[0].ends_with(" 2 found"), "{text}");
@@ -369,6 +371,7 @@ mod tests {
         assert_eq!(lines[2], "  /db [table]   project   Query the db");
         assert_eq!(lines[3], "  /review-pr    project   no description");
         assert!(text.contains("✗ a/SKILL.md: no body") && !text.contains("b.md"), "only skill problems: {text}");
+        assert!(text.contains("✗ kit/commands/go.md: empty") && !text.contains("it is off"), "a plugin's command is one that /skill lists: {text}");
         assert!(text.contains("\n┄┄┄") && text.contains("read /skill show <name>") && text.contains("start /skill new <name>"), "{text}");
         fits(&text, 100);
         fits(&skills_text(&lib, Style::off(), 30), 30);

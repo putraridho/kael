@@ -206,8 +206,69 @@ mod tests {
         assert_eq!([(Who::Asked, false), (Who::Asked, true), (Who::SaidYes, false)].map(|(who, is_a_terminal)| who.reads_errors_only(is_a_terminal)), [true, false, false], "nobody says yes to a page that went to a file");
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ctrl_c_ends_kael_at_a_question_and_stops_only_the_ai_at_work() {
+        for test in ["is_interrupted_at_a_question", "is_interrupted_at_work"] {
+            let home = Dir::new();
+            let done = in_a_home(test, home.path());
+            let said = String::from_utf8_lossy(&done.stdout);
+            assert_eq!((done.status.code(), said.contains("still here"), said.contains("too late")), (Some(130), test.ends_with("work"), false), "{test}: {said}{}", String::from_utf8_lossy(&done.stderr));
+        }
+    }
+
+    /// Interrupts itself, once Ctrl+C is listened for.
+    #[cfg(target_os = "linux")]
+    fn interrupt() {
+        let listens = || {
+            let about = std::fs::read_to_string("/proc/self/status").unwrap();
+            let caught = about.lines().find_map(|line| line.strip_prefix("SigCgt:")).unwrap().trim();
+            u64::from_str_radix(caught, 16).unwrap() & (1 << (libc::SIGINT - 1)) != 0
+        };
+        wait_until(listens);
+        assert!(std::process::Command::new("sh").args(["-c", "kill -INT $PPID"]).status().unwrap().success());
+    }
+
+    #[cfg(target_os = "linux")]
+    fn wait_until(is_so: impl Fn() -> bool) -> bool {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !is_so() && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        is_so()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "run by ctrl_c_ends_kael_at_a_question_and_stops_only_the_ai_at_work"]
+    fn is_interrupted_at_a_question() {
+        stop_on_ctrl_c(Stop::default(), Arc::new(AtomicBool::new(true)));
+        interrupt();
+        wait_until(|| false);
+        println!("too late");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "run by ctrl_c_ends_kael_at_a_question_and_stops_only_the_ai_at_work"]
+    fn is_interrupted_at_work() {
+        let stop = Stop::default();
+        stop_on_ctrl_c(stop.clone(), Arc::default());
+        interrupt();
+        assert!(wait_until(|| stop.load(Ordering::Relaxed)));
+        println!("still here");
+        interrupt();
+        wait_until(|| false);
+        println!("too late");
+    }
+
     /// Run the ignored `test` of these in a process of its own, with a home folder of its own.
     fn in_a_home(test: &str, home: &Path) -> std::process::Output {
+        with_vars(test, home, None)
+    }
+
+    /// The same with a variable of its own, where there is one.
+    fn with_vars(test: &str, home: &Path, more: Option<(&str, &str)>) -> std::process::Output {
         let at = |path: &str| home.join(path);
         for (name, script) in [("claude", kael_testkit::PLUGIN_INSTALLER), ("codex", kael_testkit::PLUGIN_INSTALLER)] {
             write(&at(name), script);
@@ -216,7 +277,7 @@ mod tests {
         let mut run = std::process::Command::new(std::env::current_exe().unwrap());
         run.args(["--ignored", "--exact", "--nocapture", &format!("repl::plugin_shell::tests::{test}")]).env("HOME", home);
         run.envs([("CLAUDE_BIN", "claude"), ("CODEX_BIN", "codex"), ("GROK_BIN", "no/grok"), ("AGY_BIN", "no/agy"), ("CLAUDE_CONFIG_DIR", ".claude"), ("CODEX_HOME", ".codex"), ("KAEL_CONFIG_DIR", "kael"), ("XDG_STATE_HOME", "state")].map(|(name, path)| (name, at(path))));
-        run.env_remove("XDG_CONFIG_HOME").env_remove("KAEL_LOCAL_ONLY").env_remove("JEV_LOCAL_ONLY").output().unwrap()
+        run.env_remove("XDG_CONFIG_HOME").env_remove("KAEL_LOCAL_ONLY").env_remove("JEV_LOCAL_ONLY").env_remove(kael_backend::TURN_MARK_VAR).envs(more).output().unwrap()
     }
 
     #[test]
@@ -296,8 +357,41 @@ mod tests {
         assert_eq!(std::fs::read_to_string(at(".codex/config.toml")).unwrap(), "[plugins");
 
         assert!(!is_local_only(&host.dir));
+        write(&at("mine/fifth/skills/e/SKILL.md"), "E");
+        write(&at("mine/fifth/.claude-plugin/plugin.json"), r#"{"name":"fifth"}"#);
+        let add = || super::run(&["add", "~/mine/fifth", "claude"].map(String::from), true, &host.dir, Style::off(), 80);
+        assert_eq!(add(), 0);
+        assert_eq!(yes("delete fifth").0, 1, "it is gone from claude, and codex's settings can't be read");
         write(&at("project/.kael/privacy.rules"), "local-only on\n");
         assert!(is_local_only(&host.dir));
+        assert_eq!(add(), 1);
+        assert_eq!(yes("fifth").0, 1, "it isn't added");
+    }
+
+    #[test]
+    fn nothing_is_turned_off_from_inside_a_turn() {
+        let home = Dir::new();
+        for step in ["add", "off, in a turn", "off"] {
+            let done = with_vars("adds_and_turns_off", home.path(), step.ends_with("a turn").then_some((kael_backend::TURN_MARK_VAR, "1")));
+            assert!(done.status.success(), "{step}: {}{}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr));
+        }
+    }
+
+    #[test]
+    #[ignore = "run by nothing_is_turned_off_from_inside_a_turn, in a turn and by itself"]
+    fn adds_and_turns_off() {
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let run = |words: &[&str]| run(&words.iter().map(ToString::to_string).collect::<Vec<_>>(), true, &home, Style::off(), 80);
+        let is_on = || std::fs::read_to_string(home.join(".claude/settings.json")).is_ok_and(|text| serde_json::from_str::<serde_json::Value>(&text).unwrap()["enabledPlugins"]["demo@kael"] == true);
+        if !home.join("demo").exists() {
+            write(&home.join("demo/.claude-plugin/plugin.json"), r#"{"name":"demo"}"#);
+            write(&home.join("demo/skills/a/SKILL.md"), "A");
+            assert_eq!((run(&["add", "~/demo", "claude"]), is_on()), (0, true));
+        } else if std::env::var_os(kael_backend::TURN_MARK_VAR).is_some() {
+            assert_eq!((run(&["off", "demo"]), is_on()), (2, true));
+        } else {
+            assert_eq!((run(&["off", "demo"]), is_on()), (0, false));
+        }
     }
 
     #[test]
@@ -486,6 +580,8 @@ mod tests {
             ("To say yes: /plugins approve x", "To say yes: run kael here, then /plugins approve x"),
             ("until you say yes to it: /plugins x", "until you say yes to it: run kael here, then /plugins x"),
             ("until you say yes to it on its page.", "until you say yes to it on its page: run kael here, then /plugins."),
+            ("\x1b[38;5;244m/plugins add x <name> shows one\x1b[0m", "\x1b[38;5;244mkael plugins add x <name> shows one\x1b[0m"),
+            ("\x1b/plugins x", "\x1b/plugins x"),
             ("/home/me/.codex/plugins/x and /plugins/y stay", "/home/me/.codex/plugins/x and /plugins/y stay"),
         ] {
             assert_eq!(in_the_shell(here), there);

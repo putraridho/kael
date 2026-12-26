@@ -38,6 +38,41 @@ fn unquote(value: &str) -> &str {
         .unwrap_or(v)
 }
 
+/// The text of a plain value of a header, without its quotes and the comment after it. `None` for an empty
+/// one and for a `null`.
+pub fn text_of(value: &str) -> Option<String> {
+    let value = value.trim();
+    let mut chars = value.chars().peekable();
+    let text = match chars.next_if(|c| matches!(c, '"' | '\'')) {
+        None => value.split(" #").next().filter(|text| !text.starts_with('#') && !is_a_null(text.trim())).unwrap_or_default().to_string(),
+        Some(quote) => {
+            let mut text = String::new();
+            while let Some(c) = chars.next() {
+                match c {
+                    '\\' if quote == '"' => text.extend(chars.next().map(|c| match c {
+                        'n' => '\n',
+                        't' => '\t',
+                        c => c,
+                    })),
+                    c if c == quote && !(quote == '\'' && chars.next_if_eq(&quote).is_some()) => break,
+                    c => text.push(c),
+                }
+            }
+            text
+        }
+    };
+    Some(text.trim().to_string()).filter(|text| !text.is_empty())
+}
+
+fn is_a_null(value: &str) -> bool {
+    matches!(value, "null" | "Null" | "NULL" | "~")
+}
+
+/// Whether a value without quotes is something else than text: a `null`, a yes or no, or a number.
+fn is_no_text(value: &str) -> bool {
+    is_a_null(value) || matches!(value, "true" | "True" | "TRUE" | "false" | "False" | "FALSE") || !value.contains(char::is_alphabetic) && value.parse::<f64>().is_ok()
+}
+
 fn indent(line: &str) -> usize {
     line.len() - line.trim_start().len()
 }
@@ -80,7 +115,7 @@ pub fn parse_of_plugin(text: &str) -> (Document, OfPlugin) {
         match key {
             "description" => meta.description = value,
             "argument-hint" => meta.hint = value,
-            "name" => more.name = Some(plain(&value)).filter(|name| !name.is_empty()),
+            "name" => more.name = text_of(&value),
             "arguments" => more.arguments = names_of_arguments(&plain(&value)),
             "user-invocable" => more.is_hidden = !["true", "yes", "on", "1"].contains(&unquote(&plain(&value)).to_lowercase().as_str()),
             _ => {}
@@ -93,15 +128,20 @@ pub fn parse_of_plugin(text: &str) -> (Document, OfPlugin) {
     }
 }
 
-/// The names in `[a, b]`, in a list of one a line, or in `a b`. A number is none, and there are no
-/// more than anybody types: each `$` of the text is held against all of them.
+/// The names in `[a, b]`, in a list of one a line, or in `a b`. What is no text is none, like a
+/// number or a `null`, and there are no more than anybody types: each `$` of the text is held against all of them.
 fn names_of_arguments(value: &str) -> Vec<String> {
+    let is_a_list = value.starts_with('[') || value.starts_with("- ");
+    if !is_a_list && is_no_text(value) {
+        return Vec::new();
+    }
+    let value = if is_a_list { value } else { unquote(value) };
     let names: Vec<&str> = match value.strip_prefix('[') {
         Some(list) => list.trim_end_matches(']').split(',').collect(),
-        None if value.starts_with("- ") => value.split("- ").collect(),
+        None if is_a_list => value.split("- ").collect(),
         None => value.split_whitespace().collect(),
     };
-    names.into_iter().map(unquote).filter(|name| !name.is_empty() && !name.chars().all(|c| c.is_ascii_digit())).take(100).map(str::to_string).collect()
+    names.into_iter().filter(|name| !is_a_list || !is_no_text(name.trim())).map(unquote).filter(|name| !name.is_empty() && !name.chars().all(|c| c.is_ascii_digit())).take(100).map(str::to_string).collect()
 }
 
 /// Give `each` every key of the header of `text` with its value, and return the body. In one of a
@@ -126,9 +166,10 @@ fn read(text: &str, is_of_a_plugin: bool, mut each: impl FnMut(&str, String) -> 
         if is_of_a_plugin && !key.trim_start().starts_with('#') && indent(line) > *outermost.get_or_insert(indent(line)) {
             continue;
         }
+        let key = if is_of_a_plugin { unquote(key) } else { key.trim() };
         let mut value = value.trim().to_string();
-        let has_all_below = is_of_a_plugin && key.trim() == "description";
-        if (!value.is_empty() || has_all_below) && key.trim() != "mode" {
+        let has_all_below = is_of_a_plugin && key == "description";
+        if (!value.is_empty() || has_all_below) && key != "mode" {
             let is_marked = matches!(value.as_str(), ">" | ">-" | ">+" | "|" | "|-" | "|+");
             let block = is_marked || has_all_below;
             let mut text = vec![if is_marked { "" } else { value.as_str() }];
@@ -146,10 +187,11 @@ fn read(text: &str, is_of_a_plugin: bool, mut each: impl FnMut(&str, String) -> 
             }
             let Some(item) = lines.next_if(|line| line.trim_start().starts_with("- ")) else { break };
             consumed += item.len();
-            items.push(if is_of_a_plugin && key.trim() == "arguments" { item.split(" #").next().unwrap_or_default() } else { item }.trim().into());
+            items.push(if is_of_a_plugin && key == "arguments" { item.split(" #").next().unwrap_or_default() } else { item }.trim().into());
         }
         value = items.join(" ").trim().into();
-        each(key.trim(), unquote(&value).to_string())?;
+        let is_as_written = is_of_a_plugin && matches!(key, "name" | "arguments");
+        each(key, if is_as_written { value } else { unquote(&value).to_string() })?;
     }
     if !closed {
         return Err("the header opened with --- is never closed".to_string());
@@ -303,13 +345,19 @@ mod tests {
         assert_eq!((doc.meta.hint.as_str(), doc.meta.mode, doc.body.as_str()), ("[n]", None, "Go."));
         assert_eq!(more, OfPlugin { name: Some("kit:go".into()), arguments: vec!["issue".into(), "kind".into()], is_hidden: true });
         let of = |header: &str| parse_of_plugin(&format!("---\n{header}\n---\nx"));
-        for (header, names) in [("[a, \"b\"]", &["a", "b"][..]), ("a b", &["a", "b"]), ("a, b", &["a,", "b"]), ("[1, a]", &["a"]), ("issue # its number", &["issue"])] {
+        for (header, names) in [("[a, \"b\"]", &["a", "b"][..]), ("a b", &["a", "b"]), ("a, b", &["a,", "b"]), ("[1, a]", &["a"]), ("[a, null, \"null\"]", &["a", "null"]), ("[a, ~, b]", &["a", "b"]), ("[a, Null, b]", &["a", "b"]), ("[a, true, b, 'true']", &["a", "b", "true"]), ("null", &[]), ("~", &[]), ("\"null\"", &["null"]), ("\"a b\"", &["a", "b"]), ("issue # its number", &["issue"])] {
             assert_eq!(of(&format!("arguments: {header}")).1.arguments, names, "{header}");
         }
+        for (name, text) in [("'it''s'", Some("it's")), (r#""a\"b" # c"#, Some("a\"b")), ("null", None), ("~", None), ("'null'", Some("null")), ("a # b", Some("a")), ("# b", None)] {
+            assert_eq!(of(&format!("name: {name}")).1.name.as_deref(), text, "{name}");
+        }
+        assert_eq!(of("name: a\nname: b").1.name.as_deref(), Some("b"));
         for no in ["false", "False", "\"false\"", "no", "off", "0", "false # for the AI"] {
             assert!(of(&format!("user-invocable: {no}")).1.is_hidden, "{no}");
         }
         assert!(!of("user-invocable: true").1.is_hidden);
+        assert!(of("\"user-invocable\": false").1.is_hidden && of("'user-invocable': false").1.is_hidden, "a key can stand in quotes");
+        assert!(!of("# \"user-invocable\": false").1.is_hidden);
         assert_eq!(of("description:\n  \"Two: a\n  lines\"\nargument-hint: b").0.meta, Meta { description: "Two: a lines".into(), hint: "b".into(), mode: None });
         assert_eq!(parse_of_plugin("---\ndescription: x\nbody").0, Document { body: "---\ndescription: x\nbody".into(), ..Document::default() });
     }
