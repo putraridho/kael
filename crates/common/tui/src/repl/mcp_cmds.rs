@@ -417,6 +417,10 @@ impl Repl {
             Ok(cmd) => cmd,
             Err(why) => return self.console.out(&format!("  {}", lk.faint(&why))),
         };
+        if provider == Provider::Codex && server.starts_with("plugin:") && cmd.get_args().any(|word| word == "--disable") {
+            mcp_health_check::forget_checks();
+            return self.console.out(&format!("  {}", lk.faint("A plugin waits for your yes (/plugins), and Codex didn't say its version, so Kael can't tell whether it can leave out only that one. Until it can, Codex has no plugins here to sign in to. The next login asks it again")));
+        }
         let bin = cmd.get_program().to_string_lossy().into_owned();
         self.console.out(&format!("{} {}", lk.faint("→ log in"), lk.secondary(&format!("`{}` via `{bin} mcp login`…", visible(server)))));
         let status = self.console.with_terminal(|| cmd.status());

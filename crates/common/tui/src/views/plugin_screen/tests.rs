@@ -1665,6 +1665,8 @@ fn the_page_that_deletes_names_a_yes_only_where_there_is_one_and_a_folder_that_s
     let waits = |why| Held { waits: Some(Waits { why, yes: None }), ..copy(Provider::Claude, "demo@shop", "x") };
     assert!([Why::Changed, Why::Python].into_iter().all(|why| of(vec![waits(why)]).starts_with("Its files go, and your yes to what it runs. ")), "the one to what it was before");
     assert!(of(vec![waits(Why::Unasked)]).starts_with("Its files go. "));
+    let gone = of(vec![Held { files: None, ..waits(Why::Changed) }]);
+    assert!(gone.starts_with("Its files are gone already. Your yes to what it ran goes. ") && !gone.contains("clears the files away"), "{gone}");
     assert!(of(vec![in_folder("/mine/demo")]).starts_with("The plugin goes, but not its files: /mine/demo is a folder of yours, and stays. "));
     assert!(of(vec![in_folder("/mine/demo"), copy(Provider::Codex, "demo@shop", "x")]).starts_with("Its files go. /mine/demo is a folder of yours, and stays. "));
     assert!(of(vec![in_folder("/home/.claude/plugins/cache/shop/demo/1")]).starts_with("Its files go. "), "that is a copy");

@@ -16,13 +16,14 @@ pub(super) fn is_ruled_out(words: &[String], at: usize) -> bool {
     let after: Vec<&str> = words[at + 1..].iter().map(String::as_str).take(REACH).take_while(|word| !word.is_empty()).collect();
     let (before, is_far) = before_the_list(near[start..].iter().map(String::as_str).collect(), &after);
     let start = before.iter().rposition(|word| *word == ",").map_or(0, |comma| comma + 1);
-    !has_a_condition(&after) && is_said_to_go(&before[start..], is_far, stands_alone(&after))
+    !has_a_condition(&after) && is_said_to_go(&before[start..], is_far, &after)
 }
 
 /// Whether `after`, the words that follow a name, say that it is to be used, only not always: "never use linear without asking".
 fn has_a_condition(after: &[&str]) -> bool {
     match after {
         ["until", "further", "notice", ..] => false,
+        [",", "but", "now", ..] => true,
         ["only" | "without" | "unless" | "until" | "before" | "except", ..] | [",", "unless" | "except", ..] | ["more", "than", ..] => true,
         _ => false,
     }
@@ -75,7 +76,8 @@ fn stands_alone(after: &[&str]) -> bool {
 
 /// Whether the words `before` a server say to go without it. In doubt they don't: a server that is named for
 /// nothing is only looked for, and one that is wanted would be missing.
-fn is_said_to_go(before: &[&str], is_far: bool, is_alone: bool) -> bool {
+fn is_said_to_go(before: &[&str], is_far: bool, after: &[&str]) -> bool {
+    let (is_alone, is_over) = (stands_alone(after), matches!(after, ["anymore", ..] | ["any", "more", ..]));
     const LOOKING: [&str; 7] = ["open", "touch", "check", "query", "buka", "cek", "sentuh"];
     /// Who says such a word of themselves, and can want what is in the server: "I don't want to open linear, list my tickets".
     const THEMSELVES: [&str; 8] = ["i", "we", "can", "saya", "aku", "gue", "kami", "kita"];
@@ -105,6 +107,7 @@ fn is_said_to_go(before: &[&str], is_far: bool, is_alone: bool) -> bool {
         [.., "won", "t"] => needs,
         [.., "do", "not"] => is_order(2),
         [.., "i", "told" | "asked", "you", "not"] => *less == ["to"] && !verb.is_empty() && is_order(4),
+        [.., "m", "not"] | [.., "we", "re" | "are", "not"] if is_over => is_direct && is_using && !asks_why(1),
         [.., "you" | "re" | "s" | "m", "not"] | [.., "you" | "they", "are", "not"] | [.., "or", "not"] | [.., "you", "never"] => false,
         [.., "not"] => (is_direct && (is_using || verb.is_empty()) || *less == ["to"] && !verb.is_empty()) && is_order(1),
         [.., "no", "longer"] => is_direct && !verb.is_empty() && !asks_why(2),

@@ -104,6 +104,7 @@ fn came_for(instead: &Instead) -> String {
     match instead {
         Instead::Of(old) => format!("its marketplace put it in the place of {}, which you said yes to. It stays off until you say yes to this one", named(old).0),
         Instead::With(old) => format!("{}, which you said yes to, brought it along. It stays off until you say yes to this one", named(old).0),
+        Instead::ByItself => "Claude Code installed it by itself for another plugin, and nothing that you have now needs it. It stays off until you say yes to it".into(),
         Instead::MaybeOf(old) => format!("{}, which you said yes to, wasn't on any more when this one came, so this one can be there in its place. It stays off until you say yes to it", named(old).0),
     }
 }

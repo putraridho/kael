@@ -114,7 +114,7 @@ Your organization's settings count: `managed-settings.json` and the files in `ma
 - **A plugin that only one project has** is off in your others: `/plugins add` says so, and `/plugins on <name>` turns it on there.
 - **Turning on** would also turn on what the plugin needs, so Kael names those that are off, and you turn them on first.
 - **Updating:** Claude gets only a version that calls itself by another number. Where the author changed something without that, the page says so.
-- **Deleting:** when another plugin needs it, the page says so. Claude Code stops using its copy at once and clears the files away later. It also deletes what the plugin saved, as Grok does. A folder of yours that it uses the plugin from stays, and the page names it. Where its settings still have a plugin on whose files are gone, turn it off instead: it then leaves the list. Or get the files again with the command on its page.
+- **Deleting:** when another plugin needs it, the page says so. Claude Code stops using its copy at once and clears the files away later. It also deletes what the plugin saved, as Grok does. A folder of yours that it uses the plugin from stays, and the page names it. Where its settings still have a plugin on whose files are gone, it may refuse to delete it: turn it off instead, or get its files again as its page says.
 
 ### Codex
 
@@ -154,7 +154,7 @@ Adding or updating a plugin is a yes, for all the ticked AIs and in each of your
 - **Before you add,** Kael first gets the plugin to a folder of its own. The page shows its origin, every command that it runs by itself, also one that only Grok would start of Claude's plugin, and what Codex leaves out. When its files change before your `y`, nothing is added: open it again to read it anew.
 - **Read first:** `y` counts once you have scrolled through the whole page. One that comes too soon after the page opens doesn't count, and Kael says so. In a low window, what the plugin is for and where it is from stand in the text that you scroll.
 - **Keys on a page:** what could be a key is shown as `••••`, and so is every value of a server's environment and headers. Nothing is hidden before you add a plugin, or where somebody else's waits for your yes. One from a marketplace in a folder of your computer counts as yours.
-- **Your variables:** the page names those that a server gets, such as `GITHUB_TOKEN`, but not their values. What doesn't look like a variable's name there is hidden.
+- **Your variables:** the page names those that a server gets, such as `GITHUB_TOKEN`, but not their values. Once added, what doesn't look like a variable's name there is hidden.
 
 ### When a plugin waits
 
@@ -176,7 +176,7 @@ Press `y` on its page. That counts for every AI in which it waits, and Codex get
 
 Every file in the plugin's folder as it is then. When one of them changes, or can be run and couldn't before, the plugin is off again. What it fetches or starts from elsewhere, Kael can't tell.
 
-- **What it brings along later:** when Claude Code updates the plugin by itself, or turns it on, it also gets or turns on others that the plugin needs. Each of those that is new waits for a yes of its own.
+- **What it brings along later:** when Claude Code updates the plugin by itself, or turns it on, it also gets or turns on others that the plugin needs. Each of those that is new waits for a yes of its own, also when the plugin is gone by then or needs it no more.
 - **Only that plugin:** one of Claude Code's that its marketplace gave another name waits for a yes of its own, and the old one's page says what the marketplace calls it now. What takes the place of a plugin that you update, turn off or delete waits for your yes too.
 - **Not covered:** what git keeps in a `.git` at the top, two kinds of short notes that Claude Code writes into the copies that it installed, and one that Codex writes into its own.
 - **Python:** what it keeps of a script in `__pycache__` is no change. Kael deletes what is new there from the copies that the AIs made, and Python makes it again. In a folder of your own it deletes nothing, and the plugin waits for your yes: set `PYTHONDONTWRITEBYTECODE=1` for its hook to keep that from happening.

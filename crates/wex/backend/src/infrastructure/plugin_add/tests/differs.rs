@@ -1133,6 +1133,95 @@ fn brings_another_along() {
     assert_eq!((holds("bare@mall"), holds("own@mall")), (Some(false), None), "from another marketplace too");
 }
 
+/// One that Claude Code loads nothing of brings nothing, and one that is off for the person can be on here.
+#[cfg(unix)]
+#[test]
+fn a_broken_one_brings_nothing_and_one_turned_on_here_waits() {
+    in_a_home("differs::is_broken_or_on_here");
+}
+
+#[test]
+#[ignore = "run by a_broken_one_brings_nothing_and_one_turned_on_here_waits"]
+fn is_broken_or_on_here() {
+    let home = Home::here();
+    home.shop_is_a_repository();
+    let holds = |id: &str| Holds::from(&Sources { local_counts: true, ..home.sources() }, &[]).claude.get(id).copied();
+    assert_eq!(home.add(&home.read("o/shop", "demo"), &[Provider::Claude]), [Ok(())]);
+    let file = home.at(".claude/settings.json");
+    let switch = |file: &Path, id: &str, on: bool| {
+        let mut now: Value = std::fs::read_to_string(file).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(json!({}));
+        now["enabledPlugins"][id] = json!(on);
+        write(file, &now.to_string());
+    };
+    switch(&file, "third@mall", false);
+    assert_eq!(holds("demo@shop"), None);
+    let folder = home.held("demo", Provider::Claude).files.unwrap().folder;
+    write(&folder.join(".claude-plugin/plugin.json"), r#"{"name":"demo","version":"2.0.0","dependencies":["mine@mall"]}"#);
+    switch(&file, "demo@shop", false);
+    switch(&file, "mine@mall", true);
+    assert_eq!(holds("mine@mall"), None, "one that is off brought nothing");
+    switch(&file, "demo@shop", true);
+    write(&folder.join(".claude-plugin/plugin.json"), r#"{"name":"demo","version":"2.0.0",}"#);
+    switch(&file, "own@mall", true);
+    assert_eq!(holds("own@mall"), None, "the person's own");
+    write(&folder.join(".claude-plugin/plugin.json"), r#"{"name":"demo","version":"2.0.0","dependencies":["third@mall"]}"#);
+    switch(&home.at("project/.claude/settings.local.json"), "third@mall", true);
+    assert_eq!(holds("third@mall"), Some(false), "turned on along with demo, only here");
+}
+
+/// The version that needed it is gone by the next look, or the plugin itself.
+#[cfg(unix)]
+#[test]
+fn what_came_with_a_version_that_is_gone_by_now_waits() {
+    in_a_home("differs::came_with_one_that_is_gone");
+}
+
+#[test]
+#[ignore = "run by what_came_with_a_version_that_is_gone_by_now_waits"]
+fn came_with_one_that_is_gone() {
+    let home = Home::here();
+    home.shop_is_a_repository();
+    let change = |file: &str, change: &dyn Fn(&mut Value)| {
+        let file = home.at(file);
+        let mut now: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        change(&mut now);
+        write(&file, &now.to_string());
+    };
+    for is_deleted in [false, true] {
+        let holds = |id: &str| Holds::from(&home.sources(), &[]).claude.get(id).copied();
+        let _ = std::fs::remove_file(home.at("kael/plugins-approved"));
+        assert_eq!(home.add(&home.read("o/shop", "demo"), &[Provider::Claude]), [Ok(())]);
+        assert_eq!(holds("demo@shop"), None);
+        home.claude("plugin install bare@shop --scope user");
+        if is_deleted {
+            home.claude("plugin uninstall demo@shop");
+        }
+        write(&home.at("other/.claude-plugin/plugin.json"), r#"{"name":"bare","dependencies":["bare@shop"]}"#);
+        change(".claude/plugins/installed_plugins.json", &|now| {
+            now["plugins"]["bare@shop"][0]["auto"] = json!(true);
+            now["plugins"]["bare@mall"] = now["plugins"]["bare@shop"].clone();
+            now["plugins"]["bare@mall"][0]["installPath"] = json!(home.at("other"));
+        });
+        change(".claude/settings.json", &|now| (now["enabledPlugins"]["bare@mall"], now["enabledPlugins"]["own@mall"]) = (json!(true), json!(true)));
+        for _ in 0..2 {
+            assert_eq!((holds("bare@shop"), holds("bare@mall"), holds("own@mall")), (Some(false), Some(false), None), "{is_deleted}");
+        }
+        home.claude("plugin uninstall bare@shop");
+        change(".claude/settings.json", &|now| now["enabledPlugins"] = json!({}));
+        change(".claude/plugins/installed_plugins.json", &|now| now["plugins"] = json!({}));
+        std::fs::remove_file(home.at("kael/plugins-seen.json")).unwrap();
+    }
+
+    let _ = std::fs::remove_file(home.at("kael/plugins-approved"));
+    let holds = |id: &str| Holds::from(&home.sources(), &[]).claude.get(id).copied();
+    assert_eq!(home.add(&home.read("o/shop", "demo"), &[Provider::Claude]), [Ok(())]);
+    home.claude("plugin disable demo@shop");
+    assert_eq!(holds("demo@shop"), None);
+    home.claude("plugin install bare@shop --scope user");
+    change(".claude/plugins/installed_plugins.json", &|now| now["plugins"]["bare@shop"][0]["auto"] = json!(true));
+    assert_eq!(holds("bare@shop"), Some(false), "nothing was on at the last look");
+}
+
 /// The last look had it on, so it is the person's own.
 #[cfg(unix)]
 #[test]
@@ -1237,6 +1326,17 @@ fn is_swapped_here() {
     write(&elsewhere.join(".claude/settings.local.json"), &json!({ "enabledPlugins": { "own@shop": true } }).to_string());
     waits(&at(elsewhere.clone()), "own@shop");
     assert_eq!(for_demo(), 2, "nobody looked there before, so it can be the person's own: {}", given());
+
+    let noted = || std::fs::read_to_string(home.at("kael/plugins-seen.json")).unwrap();
+    has("third@mall");
+    waits(&here(), "third@mall");
+    assert!(noted().contains("third@mall") && noted().contains("own@shop"), "{}", noted());
+    write(&home.at("project/.claude/settings.local.json"), "{}");
+    waits(&here(), "third@mall");
+    assert!(!noted().contains("third@mall") && noted().contains("own@shop"), "it is off there now: {}", noted());
+    std::fs::remove_file(home.at("kael/plugins-approved")).unwrap();
+    home.have();
+    assert!(!home.at("kael/plugins-seen.json").exists(), "without a yes nothing is noted, and an old note counts for none later");
 }
 
 /// Claude Code fetches one that is on and not here when it starts, and runs it in that same turn.

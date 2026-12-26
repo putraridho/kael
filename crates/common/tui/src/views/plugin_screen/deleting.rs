@@ -31,6 +31,7 @@ fn its_files(shelf: &Shelf, plugin: &Listed, from: &[Provider]) -> String {
     let had_one = |held: &Held| held.waits.as_ref().is_some_and(|waits| matches!(waits.why, Why::Changed | Why::Python));
     let yes = if goes().any(|held| held.given.is_some() || had_one(held)) { ", and your yes to what it runs" } else { "" };
     match own {
+        _ if goes().all(|held| held.files.is_none()) => format!("Its files are gone already{}.", if yes.is_empty() { "" } else { ". Your yes to what it ran goes" }),
         Some(folder) if goes().all(|held| held.own_folder().is_some()) => format!("The plugin goes{yes}, but not its files: {folder} is a folder of yours, and stays."),
         Some(folder) => format!("Its files go{yes}. {folder} is a folder of yours, and stays."),
         None => {
@@ -51,7 +52,7 @@ pub(super) fn what_goes(shelf: &Shelf, plugin: &Listed, from: &[Provider], neede
         (false, true) => " Grok also deletes the data that the plugin saved there.",
         (false, false) => "",
     };
-    let later = if from.contains(&Provider::Claude) { " Claude Code stops using its copy at once, and clears the files away later." } else { "" };
+    let later = if from.contains(&Provider::Claude) && plugin.by(Provider::Claude).is_some_and(|held| held.files.is_some()) { " Claude Code stops using its copy at once, and clears the files away later." } else { "" };
     let its = plugin.by(Provider::Claude).filter(|_| from.contains(&Provider::Claude) && plugin.place == Place::Everywhere).map(|held| &held.id);
     let has_its_own = |other: &Listed| other.place == Place::Project && other.by(Provider::Claude).is_some_and(|held| held.files.is_some() && Some(&held.id) == its);
     let here = if shelf.plugins.iter().any(has_its_own) { " This project's own copy stays in Claude Code." } else { "" };

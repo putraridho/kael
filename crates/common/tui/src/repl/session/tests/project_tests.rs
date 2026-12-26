@@ -471,7 +471,7 @@ fn a_persons_plugins_are_signed_in_to_and_opened_by_their_own_names() {
         .output()
         .unwrap();
     assert!(ran.status.success(), "{}{}", String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));
-    assert_eq!(std::fs::read_to_string(home.path().join("codex.log")).unwrap(), "mcp login maps\nmcp list --json\nmcp list --json\n", "Codex calls it only that, and the other one isn't used");
+    assert_eq!(std::fs::read_to_string(home.path().join("codex.log")).unwrap(), "mcp login maps\nmcp list --json\nmcp list --json\n--version\n", "Codex calls it only that, and the other one isn't used");
 }
 
 #[tokio::test]
@@ -505,6 +505,14 @@ async fn signs_in_and_opens_in_a_home() {
     r.out.clear();
     r.repl.page_of_plugin("good");
     assert!(!r.out.text().contains("isn't installed any more") && r.out.text().contains("is not valid TOML"), "nobody can tell that: {}", r.out.text());
+
+    let home = std::path::PathBuf::from(std::env::var("HOME").unwrap());
+    std::fs::write(home.join(".codex/config.toml"), "[plugins.\"kit@m\"]\nenabled = true\n[plugins.\"two@m\"]\nenabled = true\n").unwrap();
+    std::fs::create_dir_all(home.join("kael")).unwrap();
+    std::fs::write(home.join("kael/plugins-approved"), "*\tcodex\t\"two@m\"\tnothing\n").unwrap();
+    r.out.clear();
+    run(&mut r, "/mcp login plugin:kit:maps").await;
+    assert!(r.out.text().contains("Codex didn't say its version") && !r.out.text().contains("Login failed"), "{}", r.out.text());
 }
 
 #[tokio::test]
