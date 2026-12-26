@@ -12,7 +12,7 @@ use serde_json::Value;
 use super::along::Along;
 use super::look::goes_before;
 use super::others::Others;
-use super::{is_a_name, kaels, own_command, Origin, Repo, Stop, ToAdd, FROM_MARKETPLACES, PATIENCE, STOPPED};
+use super::{is_a_name, kaels, CHANGED_SINCE, own_command, Origin, Repo, Stop, ToAdd, FROM_MARKETPLACES, PATIENCE, STOPPED};
 use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::plugin_hold::trust_in_codex;
 use crate::infrastructure::toml_tables;
@@ -35,7 +35,7 @@ pub(super) type Done = Vec<(Provider, Result<(), String>)>;
 /// Add `plugin` to each of `providers`, with the person's yes to what they read. One that fails
 /// leaves the others as they are.
 pub fn add(from: &Sources, plugin: &ToAdd, providers: &[Provider], stop: &Stop) -> Done {
-    let is_as_read = if plugin.is_as_read() { Ok(()) } else { Err("its files changed since you read them. Open it again to read it as it is now".to_string()) };
+    let is_as_read = if plugin.is_as_read() { Ok(()) } else { Err(format!("{CHANGED_SINCE}. Open it again to read it as it is now")) };
     let put = is_as_read.clone().and_then(|()| if plugin.is_bare && providers.iter().any(|provider| FROM_MARKETPLACES.contains(provider)) { put(from, plugin) } else { Ok(()) });
     let done: Done = FROM_MARKETPLACES.into_iter().chain([Provider::Antigravity, Provider::Grok]).filter(|provider| providers.contains(provider)).map(|provider| (provider, if FROM_MARKETPLACES.contains(&provider) { &put } else { &is_as_read }.clone().and_then(|()| match provider {
         Provider::Antigravity => add_to_antigravity(from, plugin, stop),

@@ -1480,6 +1480,25 @@ fn the_page_that_deletes_says_what_stays() {
 }
 
 #[test]
+fn a_page_of_files_that_changed_since_takes_no_yes() {
+    let shop = shop();
+    let (mut screen, asked) = page_to_add(&shop, "timer", &FROM_MARKETPLACES, &[]);
+    assert!(shown(&screen, 80, 28).contains("[y] add it"), "{}", shown(&screen, 80, 28));
+    let shelf = screen.shelf.clone();
+    screen.settle(Some(Said { shelf, line: Err(format!("claude: {}. Open it again.", plugin_add::CHANGED_SINCE)) }));
+    let text = shown(&screen, 80, 28);
+    assert!(text.contains("Open it again.") && !text.contains("[y]") && !text.contains("choose") && text.contains("[esc] back"), "{text}");
+    wait_for(&mut screen, PAUSE);
+    press(&mut screen, &[KeyCode::Char('y')]);
+    assert!(asked.lock().unwrap().is_empty());
+    press(&mut screen, &[KeyCode::Esc]);
+    answered(&mut screen);
+    press(&mut screen, &[KeyCode::Enter]);
+    answered(&mut screen);
+    assert!(shown(&screen, 80, 28).contains("[y] add it"), "it was read again: {}", shown(&screen, 80, 28));
+}
+
+#[test]
 fn the_plugins_that_one_needs_are_no_riddle() {
     let shop = shop();
     let page = |more: &str| {

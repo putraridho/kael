@@ -27,6 +27,8 @@ pub(super) struct Updating {
     pub reader: Reader,
     /// Since the plugin came: nobody can have read it at once.
     pub pause: Pause,
+    /// Its files are others now than the ones on the page, so a yes to that updates nothing.
+    pub is_old: bool,
 }
 
 /// Those of `newest` that `only` names, or all, but for one that can be another plugin.
@@ -43,7 +45,7 @@ fn notes(newest: &ToUpdate) -> Vec<String> {
 
 impl Updating {
     pub fn asked(name: &str, asked: Job<Result<ToUpdate, String>>) -> Self {
-        Self { name: name.into(), asked: Some(asked), newest: None, error: None, ticks: Ticks::default(), reader: Reader::default(), pause: Pause::default() }
+        Self { name: name.into(), asked: Some(asked), newest: None, error: None, ticks: Ticks::default(), reader: Reader::default(), pause: Pause::default(), is_old: false }
     }
 
     pub fn waiting(&self) -> bool {
@@ -73,7 +75,7 @@ impl Updating {
     }
 
     pub fn can_go(&self) -> bool {
-        self.newest.is_some() && !self.ticks.ticked().is_empty()
+        self.newest.is_some() && !self.is_old && !self.ticks.ticked().is_empty()
     }
 
     pub fn draw(&self, shelf: &Shelf, said: Vec<String>, at_work: Option<AtWork>, (width, height): (usize, usize), lk: &Look) -> Parts {
@@ -90,7 +92,7 @@ impl Updating {
         head.extend(self.ticks.rows(width, lk));
         head.push(String::new());
         let yes = self.ticks.yes("update it", "in", width);
-        let hints = [self.can_go().then_some(("y", yes.as_str())), self.ticks.has_a_choice().then_some(("←→ space", "choose")), Some(("↑↓", "scroll")), Some(("esc", "back"))];
+        let hints = [self.can_go().then_some(("y", yes.as_str())), (!self.is_old && self.ticks.has_a_choice()).then_some(("←→ space", "choose")), Some(("↑↓", "scroll")), Some(("esc", "back"))];
         let keys = Keys::new(hints, width, lk);
         let room = height.saturating_sub(head.len() + 2 + keys.rows + said.len());
         let shown = self.reader.shown(|| text(newest, &shelf.providers, width, lk), width, room, self.can_go().then_some("update it"), lk);

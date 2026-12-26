@@ -188,6 +188,8 @@ impl ToAdd {
 }
 
 const STOPPED: &str = "you stopped it";
+/// What is said when the files of a plugin are others now than the ones that the person read.
+pub const CHANGED_SINCE: &str = "its files changed since you read them";
 /// The time that is given to look at all of a plugin, or to compare it.
 const PATIENCE: Duration = Duration::from_secs(10);
 

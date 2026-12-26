@@ -287,18 +287,20 @@ pub(super) struct Offering {
     pub reader: Reader,
     /// Since the plugin came: nobody can have read it at once.
     pub pause: Pause,
+    /// Its files are others now than the ones on the page, so a yes to that adds nothing.
+    pub is_old: bool,
 }
 
 impl Offering {
     pub fn asked(name: &str, asked: Job<Result<ToAdd, String>>) -> Self {
-        Self { name: name.into(), asked: Some(asked), plugin: None, error: None, not_there: None, ticks: Ticks::default(), reader: Reader::default(), pause: Pause::default() }
+        Self { name: name.into(), asked: Some(asked), plugin: None, error: None, not_there: None, ticks: Ticks::default(), reader: Reader::default(), pause: Pause::default(), is_old: false }
     }
 
     /// `only`: the AIs that are ticked at first, where there are any.
     pub fn of(plugin: Box<ToAdd>, providers: &[Provider], only: &[Provider]) -> Self {
         let here = plugin.of.iter().filter(|(provider, _)| providers.contains(provider));
         let ticks = Ticks::new(here.map(|(provider, of)| Tick { provider: *provider, from: None, is_on: only.is_empty() || only.contains(provider), why_not: of.as_ref().err().cloned() }));
-        Self { name: plugin.offer.name.clone(), asked: None, plugin: Some(plugin), error: None, not_there: cannot_add_to(only, providers), ticks, reader: Reader::default(), pause: Pause::default() }
+        Self { name: plugin.offer.name.clone(), asked: None, plugin: Some(plugin), error: None, not_there: cannot_add_to(only, providers), ticks, reader: Reader::default(), pause: Pause::default(), is_old: false }
     }
 
     pub fn waiting(&self) -> bool {
@@ -315,7 +317,7 @@ impl Offering {
     }
 
     pub fn can_be_added(&self) -> bool {
-        self.plugin.is_some() && !self.ticks.ticked().is_empty()
+        self.plugin.is_some() && !self.is_old && !self.ticks.ticked().is_empty()
     }
 
     /// `said`: what came of adding it.
@@ -342,7 +344,7 @@ impl Offering {
         }
         head.push(String::new());
         let yes = self.ticks.yes("add it", "to", width);
-        let hints = [self.can_be_added().then_some(("y", yes.as_str())), self.ticks.has_a_choice().then_some(("←→ space", "choose")), Some(("↑↓", "scroll")), Some(("esc", "back"))];
+        let hints = [self.can_be_added().then_some(("y", yes.as_str())), (!self.is_old && self.ticks.has_a_choice()).then_some(("←→ space", "choose")), Some(("↑↓", "scroll")), Some(("esc", "back"))];
         let keys = Keys::new(hints, width, lk);
         let room = height.saturating_sub(head.len() + 2 + keys.rows + said.len());
         let shown = self.reader.shown(|| page(plugin, &shelf.providers, "Once added", width, lk), width, room, self.can_be_added().then_some("add it"), lk);

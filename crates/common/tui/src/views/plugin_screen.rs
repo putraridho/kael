@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent};
 use kael_backend::infrastructure::mcp_list::{Place, Provider};
-use kael_backend::infrastructure::plugin_add::{is_the_same, needed_by, stays_as_it_is, ToAdd, ToUpdate, ADDS_TO, FROM_MARKETPLACES};
+use kael_backend::infrastructure::plugin_add::{is_the_same, needed_by, stays_as_it_is, ToAdd, ToUpdate, ADDS_TO, CHANGED_SINCE, FROM_MARKETPLACES};
 use kael_backend::infrastructure::plugin_list::{Held, Listed, State};
 
 use crate::input::editor::Editor;
@@ -639,6 +639,10 @@ impl PluginScreen {
                 (self.open, self.offering, self.finding) = (Some(at), None, None);
                 self.filter.take();
             }
+        }
+        if line.as_ref().is_err_and(|why| why.contains(CHANGED_SINCE)) {
+            self.offering.iter_mut().for_each(|offering| offering.is_old = true);
+            self.updating.iter_mut().for_each(|updating| updating.is_old = true);
         }
         if let (Err(_), Some(finding), Some(host)) = (&line, &mut self.finding, &self.host) {
             finding.again(host.as_ref(), &self.shelf);

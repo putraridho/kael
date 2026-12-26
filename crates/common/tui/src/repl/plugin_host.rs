@@ -194,11 +194,19 @@ fn trouble(name: &str, held: &[&Held]) -> Vec<String> {
     waits.into_iter().chain(fails).collect()
 }
 
-/// What came of adding or deleting the plugin `name`, an AI at a time.
+/// What came of adding or deleting the plugin `name`: what is the same for several AIs is said once.
 fn told(done: &[(Provider, Result<(), String>)], verb: &str, where_to: &str, name: &str, then: &str) -> Result<String, String> {
     let name = visible(name);
     let good: Vec<String> = done.iter().filter(|(_, done)| done.is_ok()).map(|(provider, _)| provider.name().to_string()).collect();
-    let bad: Vec<String> = done.iter().filter_map(|(provider, done)| Some(format!("{}: {}.", provider.name(), done.as_ref().err()?.trim_end_matches('.')))).collect();
+    let mut whys: Vec<(&str, Vec<String>)> = Vec::new();
+    for (provider, done) in done {
+        let Err(why) = done else { continue };
+        match whys.iter_mut().find(|(other, _)| other == why) {
+            Some((_, names)) => names.push(provider.name().into()),
+            None => whys.push((why, vec![provider.name().into()])),
+        }
+    }
+    let bad: Vec<String> = whys.iter().map(|(why, names)| format!("{}: {}.", in_a_row(names), why.trim_end_matches('.'))).collect();
     let said = if good.is_empty() { String::new() } else { format!("{verb} {name} {where_to} {}. {then}", in_a_row(&good)).trim().to_string() };
     if bad.is_empty() { Ok(said) } else { Err(format!("{} {said}", bad.join(" ")).trim().to_string()) }
 }
@@ -335,6 +343,8 @@ mod tests {
         assert_eq!(told(&done, "Added", "to", "demo", "Then."), Err("codex: no. Added demo to claude. Then.".into()));
         assert_eq!(told(&done[..1], "Added", "to", "demo", ""), Ok("Added demo to claude.".into()));
         assert_eq!(told(&done[1..], "Added", "to", "demo", "Then."), Err("codex: no.".into()));
+        let stopped = [Provider::Claude, Provider::Codex].map(|provider| (provider, Err("you stopped it".to_string())));
+        assert_eq!(told(&stopped, "Added", "to", "demo", "Then."), Err("claude and codex: you stopped it.".into()), "it is said once");
     }
 
     /// Codex keeps to a server of the person's that has the name of one of the plugin's.
