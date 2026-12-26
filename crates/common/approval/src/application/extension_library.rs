@@ -467,7 +467,7 @@ fn candidates(root: &Root, kind: Kind) -> Vec<(String, PathBuf)> {
         .filter_map(|e| {
             let path = e.path();
             match kind {
-                Kind::Skill if path.is_dir() && !(path.join(".claude-plugin/plugin.json").exists() && !path.join("SKILL.md").exists()) => {
+                Kind::Skill if path.is_dir() && (path.join("SKILL.md").exists() || !path.join(".claude-plugin/plugin.json").exists()) => {
                     let name = path.file_name()?.to_string_lossy().into_owned();
                     Some((name, path.join("SKILL.md")))
                 }

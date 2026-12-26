@@ -183,7 +183,7 @@ fn program(word: &str) -> &str {
 const REACH: usize = 100;
 
 /// The words of the last command in `words`, the last one first.
-fn last_command<'a>(words: &'a [String]) -> impl Iterator<Item = &'a str> {
+fn last_command(words: &[String]) -> impl Iterator<Item = &str> {
     words.iter().rev().take(REACH).map(String::as_str).take_while(|word| !word.ends_with([';', '|', '&']))
 }
 
