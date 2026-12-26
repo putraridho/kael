@@ -28,7 +28,7 @@ const LOOKS: &[&str] = &[
     "listdirectory", "listdir", "grepsearch", "codebasesearch", "searchfilecontent", "googlewebsearch", "searchweb", "readurlcontent",
 ];
 
-fn looks(tool: &str) -> bool {
+pub(super) fn looks(tool: &str) -> bool {
     let name: String = tool.strip_prefix("acp_").unwrap_or(tool).chars().filter(|c| *c != '_').collect::<String>().to_ascii_lowercase();
     LOOKS.contains(&name.as_str())
 }

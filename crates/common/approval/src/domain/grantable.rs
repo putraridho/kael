@@ -40,7 +40,7 @@ pub struct Places {
 /// Folder names (lower case) that hold secrets whatever their place, besides every hidden
 /// folder (`.ssh`, `.gnupg`, `.aws`, `.config`, `.local/share`, `.password-store`, `.kube`,
 /// `.docker`, `.mozilla`, `.claude`, `.git`: all start with a dot).
-const SENSITIVE_FOLDERS: &[&str] = &["keyrings", "keychains", "secrets", "credentials"];
+pub(super) const SENSITIVE_FOLDERS: &[&str] = &["keyrings", "keychains", "secrets", "credentials"];
 
 /// Top-level folders of the system itself: neither the home nor the temp folder can be one
 /// of them or inside one (`HOME=/etc/x`, `TMPDIR=/usr/bin`).
@@ -246,7 +246,7 @@ fn class_matches(chars: &[char], neg: bool, tc: char) -> bool {
 
 /// Simple case-insensitive POSIX-style glob matcher (`*`, `?`, `[a-z]`) using O(m·n) DP that never
 /// matches a leading `.` unless the pattern starts with `.`, and rejects bare `*` wildcards.
-fn glob_matches(pattern: &str, text: &str) -> bool {
+pub(super) fn glob_matches(pattern: &str, text: &str) -> bool {
     if !pattern.contains(['*', '?', '[']) {
         return pattern.eq_ignore_ascii_case(text);
     }

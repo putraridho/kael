@@ -53,6 +53,7 @@ fn lines_of(tool: &str, input: Value) -> Vec<String> {
 }
 
 mod always_plan;
+mod auto_guard;
 mod bash_rule;
 mod grantable;
 mod permission_rule;
