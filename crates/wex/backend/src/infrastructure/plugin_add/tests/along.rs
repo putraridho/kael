@@ -167,6 +167,16 @@ fn says_what_it_did() {
     write(&home.at("claude.keeps"), "");
     assert_eq!(add(&demo), "it got other plugins along with it, which you haven't read (needy@shop), and it turned on others, which were off (bare@shop), and Kael couldn't delete or turn off demo@shop, bare@shop, needy@shop there again. Kael keeps that off, but claude itself uses it until you do that in claude");
     assert_eq!(Holds::from(&home.sources(), &[]).claude, ["bare@shop", "demo@shop", "needy@shop"].map(|id| (id.to_string(), false)).into());
+
+    std::fs::remove_file(home.at("claude.keeps")).unwrap();
+    for words in ["uninstall demo@shop", "uninstall needy@shop", "enable bare@shop"] {
+        home.claude(&format!("plugin {words}"));
+    }
+    home.gets(r#"get needy; says demo '{"name":"demo","dependencies":["bare","needy"]}'"#);
+    write(&home.at("claude.keeps"), "");
+    let said = add(&demo);
+    assert!(said.contains("couldn't delete demo@shop, needy@shop there again. Kael keeps that off"), "{said}");
+    assert!(["demo", "needy"].iter().all(|name| matches!(home.held(name, Provider::Claude).state, State::NeedsYes(_))), "it says so, so it has to be so");
 }
 
 #[cfg(unix)]

@@ -93,6 +93,18 @@ fn reason(why: Why, can_say_yes: bool, new: &[PathBuf]) -> String {
 }
 
 impl Sources {
+    /// How the project's own copy of a plugin that the person has too stands: a yes to these files for
+    /// either counts.
+    fn of_two(&self, provider: Provider, id: &str, mut files: Option<&mut Files>, end: Instant) -> Stands {
+        if self.yeses.was_given(For::Everywhere, provider, id) {
+            let stands = self.stands(provider, id, None, files.as_deref_mut(), State::On, end);
+            if stands.given.is_some() {
+                return stands;
+            }
+        }
+        self.stands(provider, id, Some(Of::NotTheirs), files, State::On, end)
+    }
+
     /// How a copy stands that is `on` once the person has said the yes that it takes, if it takes
     /// one: one that a project turns on always does, and another once there was a yes to
     /// something else.
