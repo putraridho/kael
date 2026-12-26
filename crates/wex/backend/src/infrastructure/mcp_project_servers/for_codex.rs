@@ -141,6 +141,18 @@ fn is_off(config: &toml::Table, feature: &str) -> bool {
     config.get("features").and_then(|features| features.get(feature)) == Some(&toml::Value::Boolean(false))
 }
 
+/// The configs that Codex reads in `dir` beside the person's: this computer's and the project's. `None`
+/// when Kael can't tell what one of them says.
+/// <https://learn.chatgpt.com/docs/config-file/config-basic#configuration-precedence>
+pub(in crate::infrastructure) fn other_configs(dir: &Path) -> Option<Vec<toml::Table>> {
+    let own = codex_home().map(|home| files::real(&home));
+    let dir = files::real(dir);
+    let folders = files::up_to(&dir, &root_markers(&own_config())).into_iter().map(|folder| folder.join(".codex"));
+    let texts = folders.filter(|codex| own.as_ref() != Some(&files::real(codex))).map(|codex| files::text(&codex.join("config.toml")));
+    let all = texts.chain([files::settings_text(Path::new("/etc/codex/config.toml"), true)]);
+    all.map(|text| text.ok()?.unwrap_or_default().parse().ok()).collect()
+}
+
 /// Whether a config that Codex reads in `dir`, the person's or the project's, turns `feature` off.
 pub(in crate::infrastructure) fn feature_is_off(dir: &Path, feature: &str) -> bool {
     let person = own_config();

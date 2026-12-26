@@ -22,11 +22,12 @@ pub(super) fn that_come_along(offer: &Offer, have: &[Listed]) -> Vec<String> {
     have.iter().filter(|listed| listed.place == Place::Everywhere).filter(|listed| listed.by(CODEX).filter(is_from_there).is_some()).map(|listed| listed.name.clone()).collect()
 }
 
-/// The folder of a plugin and a mark of what is in it.
-type There = Option<(PathBuf, Option<String>)>;
+/// The folder of a plugin and a mark of what is in it. Where Kael can't look at all of one, the mark is of
+/// what the plugin runs.
+type There = Option<(PathBuf, String)>;
 
 fn there(held: &Held) -> There {
-    held.files.as_ref().map(|files| (files.folder.clone(), mark(&files.folder)))
+    held.files.as_ref().map(|files| (files.folder.clone(), mark(&files.folder).unwrap_or_else(|| files.parts.mark())))
 }
 
 /// Codex's plugins from the marketplace that it gets anew, which are on for all projects and never
@@ -58,8 +59,7 @@ impl Others {
         Ok(known)
     }
 
-    /// Drop them again where the plugin is as it was. Where Kael can't look at all of one, its folder says
-    /// that, which has the version in its name.
+    /// Drop them again where the plugin is as it was.
     pub(super) fn settle(&self, user: &Path, now: &Has) -> Result<(), String> {
         let is_as_it_was = |(id, was): &&(String, There)| now.unread.is_none() && now.own(id).is_none_or(|held| there(held) == *was);
         self.0.iter().filter(is_as_it_was).try_for_each(|(id, _)| forget(user, CODEX, id))
