@@ -7,8 +7,11 @@ use serde_json::Value;
 
 use super::left_out::without;
 use super::parts::{self, Manifest};
-use super::Files;
+use super::{Files, Whole};
 use crate::infrastructure::mcp_list::Provider;
+
+/// The time that is given to look at all of it.
+const PATIENCE: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Unpacked {
@@ -32,11 +35,13 @@ impl Unpacked {
         let own = Manifest::of(folder, provider);
         let own_name = own.name.clone();
         let manifest = if provider == Provider::Codex { own.or_from(entry) } else { own.with(Some(entry)) };
-        let files = Files { folder: folder.into(), parts: parts::of(folder, &manifest, provider) };
+        let end = Instant::now() + PATIENCE;
+        let mut files = Files { folder: folder.into(), parts: parts::of(folder, &manifest, provider), whole: Whole::of(manifest.says(), false) };
+        files.look_at_all(end);
         Self {
             own_name,
-            without: without(provider, &files, &manifest, Instant::now() + Duration::from_secs(5)),
-            needs: manifest.needs(),
+            without: without(provider, &files, &manifest, end),
+            needs: manifest.comes_with(entry),
             asks_for: manifest.asks_for(),
             refused: manifest.refused_by(provider),
             description: manifest.description,

@@ -88,7 +88,10 @@ fn what_the_marketplace_entry_brings_is_shown() {
     let one = world.one();
     assert_eq!((brings(&one).0, state(&one, Provider::Claude)), (true, Some(&State::On)));
     world.write(".claude/plugins/known_marketplaces.json", "{}");
-    assert_eq!(parts(&world.one(), Provider::Claude).unread, ["what its marketplace adds to it"], "nobody can tell");
+    assert!(why(&world.one(), Provider::Claude).contains("doesn't know the marketplace"));
+    world.write("markets/market/.claude-plugin/marketplace.json", "{");
+    world.write(".claude/plugins/known_marketplaces.json", &json!({"market": {"source": {"source": "github"}, "installLocation": world.at("markets/market")}}).to_string());
+    assert!(why(&world.one(), Provider::Claude).contains("can't read the marketplace"));
 }
 
 #[test]
@@ -106,6 +109,8 @@ fn an_entry_is_the_manifest_of_a_plugin_without_one_and_names_all_skills_of_a_wh
 fn a_plugin_that_is_on_and_not_here_says_who_turned_it_on() {
     let world = World::new();
     world.write(".claude/settings.json", r#"{"enabledPlugins":{"mine@market":true,"off@market":false,"known@skills-dir":true}}"#);
+    assert!(why(&world.one(), Provider::Claude).contains("doesn't know the marketplace"));
+    world.market("market", "github", &json!([{"name": "mine", "source": {"source": "github", "repo": "a/b"}}]));
     let one = world.one();
     assert!(one.name == "mine" && why(&one, Provider::Claude).starts_with("it is on, but its files aren't here"));
     assert_eq!(state(&one, Provider::Grok), None);
@@ -149,6 +154,23 @@ fn what_an_organization_sets_goes_before_everything_else() {
     world.write("project/.claude/settings.json", r#"{"enabledPlugins":{"demo@market":true}}"#);
     world.write("managed.json", r#"{"enabledPlugins":{"demo@market":true}}"#);
     assert_eq!(state(&world.one(), Provider::Claude), Some(&State::On), "it needs no yes to the project");
+    world.write("managed.d/10-org.json", r#"{"enabledPlugins":{"demo@market":false}}"#);
+    world.write("managed.d/.20.json", r#"{"enabledPlugins":{"demo@market":true}}"#);
+    assert_eq!(state(&world.one(), Provider::Claude), Some(&State::Off), "more files of the organization's go after the main one");
+}
+
+#[test]
+fn an_organization_that_limits_marketplaces_is_told_of() {
+    let world = World::new();
+    world.in_claude(true);
+    world.write("managed.json", r#"{"strictKnownMarketplaces":[]}"#);
+    assert!(why(&world.one(), Provider::Claude).contains("your organization allows no plugin marketplace"));
+    for some in [r#"{"strictKnownMarketplaces":[{"source":"github","repo":"a/b"}]}"#, r#"{"blockedMarketplaces":[{"source":"github","repo":"a/b"}]}"#] {
+        world.write("managed.json", some);
+        let read = read(&world.sources());
+        assert_eq!(state(&read.plugins[0], Provider::Claude), Some(&State::Installed));
+        assert!(read.left_out.iter().any(|note| note.starts_with("Your organization limits")), "{some}");
+    }
 }
 
 #[test]

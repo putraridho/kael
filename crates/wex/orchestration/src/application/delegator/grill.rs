@@ -877,7 +877,8 @@ impl Delegator {
     /// Take a reviewer for `built`: on another provider when one can serve, else another model of
     /// the builder's, else the builder's own model afresh. Reviewing is never below the tier that
     /// writes code, and what bars a provider from the work bars it here too. `replaced` others
-    /// failed at it before: a paid provider may be kept from taking over.
+    /// failed at it before: a paid provider may be kept from taking over. OpenCode Go is
+    /// picked for neither task: every reviewer is asked to look for security holes.
     fn seat_reviewer(&self, req: &DelegateRequest, signals: &BriefSignals, excluded: &HashSet<(ProviderId, String)>, built: &Built, prompt: &str, replaced: u32) -> Result<Reviewer<'_>, String> {
         let screen = self.policy.screen(&self.worktrees.repo(), prompt, &req.brief);
         if screen.permitted.is_empty() {

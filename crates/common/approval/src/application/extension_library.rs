@@ -99,6 +99,18 @@ pub struct Fills {
     pub folders: Folders,
     /// There are more files next to the skill's own, which the AI is told of.
     pub has_files: bool,
+    /// Another name that runs it: the one in its header, where its folder has another.
+    pub also: Option<String>,
+}
+
+/// What the plugins bring. The names are whole ones, `<plugin>:<name>`.
+#[derive(Debug, Clone, Default)]
+pub struct OfPlugins {
+    pub entries: Vec<Entry>,
+    /// Those that can't be run as their file is, and why.
+    pub problems: Vec<(String, String)>,
+    /// Those that nothing is wrong with and that don't run now, and why.
+    pub asleep: Vec<(String, String)>,
 }
 
 /// What running an entry asks of the session.
@@ -109,6 +121,9 @@ pub struct Invocation {
     pub mode: Option<Mode>,
     /// The prompts to run in order, each with the title to show for it.
     pub prompts: Vec<(String, String)>,
+    /// What the person typed after the name of a plugin's text: only that is theirs, so only that
+    /// can ask for workers or for none. `None` where the text is their own.
+    pub typed: Option<String>,
 }
 
 /// Fill `$ARGUMENTS` and `$1`..`$9` in `body`. Arguments given to a body that never mentions
@@ -141,17 +156,28 @@ pub fn expand(body: &str, args: &str) -> String {
 }
 
 impl Entry {
+    /// What runs when it is called with `args`. A plugin's text that starts with `/` gets a line
+    /// break before it: the command line of Claude Code takes `/name` for a command of its own
+    /// there, and runs that one's shell lines without the AI. The folder of its files comes last,
+    /// because a chat goes by its first words.
+    /// FOUND with claude 2.1.358 (2026-12-25).
     pub fn invoke(&self, args: &str) -> Invocation {
         let label = if args.trim().is_empty() { format!("/{}", self.name) } else { format!("/{} {}", self.name, args.trim()) };
         let text = |body: &str| match &self.fills {
             None => expand(body, args),
-            Some(Fills { names, folders, has_files }) => {
-                let text = plugin_text::filled_in(body, args, names, folders);
-                if *has_files { format!("The files that this skill names are in {}.\n\n{text}", folders.skill) } else { text }
+            Some(Fills { names, folders, has_files, .. }) => {
+                let mut text = plugin_text::filled_in(body, args, names, folders);
+                if text.starts_with('/') {
+                    text.insert(0, '\n');
+                }
+                if *has_files {
+                    text.push_str(&format!("\n\nThe files that this skill names are in {}.", folders.skill));
+                }
+                text
             }
         };
         let prompts = self.steps.iter().map(|s| (s.title.clone(), text(&s.body))).collect();
-        Invocation { label, mode: self.meta.mode, prompts }
+        Invocation { label, mode: self.meta.mode, prompts, typed: self.fills.as_ref().map(|_| args.trim().to_string()) }
     }
 
     /// Whether `/skill` has it: a skill, or anything that a plugin brings.
@@ -389,7 +415,7 @@ pub struct Library {
     pub broken: Vec<(Entry, String)>,
     /// Files that were skipped and why, one line each.
     pub problems: Vec<String>,
-    /// Those of [`Self::problems`] that keep something of a plugin from running, by its name.
+    /// Why something of a plugin doesn't run, by its name.
     pub of_plugins: Vec<(String, String)>,
 }
 
@@ -478,15 +504,17 @@ impl Library {
 
     /// With what the plugins bring: the first of a name counts, and none can have a name of the
     /// person's own.
-    pub fn with_plugins(mut self, places: &Places, found: Vec<Entry>, problems: Vec<(String, String)>) -> Self {
-        for entry in found.into_iter().filter(|entry| is_of_a_plugin(&entry.name) && can_be_called(&entry.name)) {
+    pub fn with_plugins(mut self, places: &Places, found: OfPlugins) -> Self {
+        for entry in found.entries.into_iter().filter(|entry| is_of_a_plugin(&entry.name) && can_be_called(&entry.name)) {
             if self.entries.iter().all(|known| known.name != entry.name) {
                 self.entries.push(entry);
             }
         }
         self.set_off_aside(&disabled_skills(places));
-        self.problems.extend(problems.iter().map(|(_, why)| why.clone()));
-        self.of_plugins = problems;
+        self.problems.extend(found.problems.iter().map(|(_, why)| why.clone()));
+        let names = |entry: &Entry| entry.fills.as_ref().and_then(|fills| fills.also.clone()).into_iter().chain([entry.name.clone()]);
+        let off = self.disabled.iter().filter(|entry| is_of_a_plugin(&entry.name)).flat_map(names).map(|name| (name.clone(), format!("you turned /{name} off in /skill")));
+        self.of_plugins = [found.problems, found.asleep, off.collect()].concat();
         self
     }
 
@@ -518,10 +546,25 @@ impl Library {
         }
     }
 
-    /// The one called `name`; capitals count only where two of a plugin differ in them.
+    /// The one called `name`; capitals count only where two of a plugin differ in them. The name of
+    /// one that is turned off runs no other that also has it.
     pub fn find(&self, name: &str) -> Option<&Entry> {
-        let of_a_plugin = || self.entries.iter().find(|e| is_of_a_plugin(&e.name) && e.name.eq_ignore_ascii_case(name));
-        self.entries.iter().find(|e| e.name == name).or_else(of_a_plugin)
+        let also = |entry: &Entry| entry.fills.as_ref().and_then(|fills| fills.also.clone());
+        let is_almost = |known: &str| is_of_a_plugin(known) && known.eq_ignore_ascii_case(name);
+        let by = |is_it: &dyn Fn(&Entry) -> bool| self.entries.iter().find(|entry| is_it(entry));
+        if self.disabled.iter().any(|entry| is_of_a_plugin(name) && entry.name == name) {
+            return None;
+        }
+        by(&|entry| entry.name == name)
+            .or_else(|| by(&|entry| also(entry).as_deref() == Some(name)))
+            .or_else(|| by(&|entry| is_almost(&entry.name)))
+            .or_else(|| by(&|entry| also(entry).as_deref().is_some_and(is_almost)))
+    }
+
+    /// What to say of the `/name` that nothing has, where a plugin brings something with that name.
+    pub fn is_a_plugins(&self, name: &str) -> Option<String> {
+        let of_a_plugin = self.entries.iter().find(|entry| entry.name.split_once(':').is_some_and(|(_, last)| last == name))?;
+        Some(format!("unknown command /{name}. Did you mean /{}?", of_a_plugin.name))
     }
 
     /// Why nothing can be run by `name`, though there is a file for it. Its name can be one that
@@ -672,6 +715,65 @@ mod tests {
         assert!(lib.problem_of("bad-name").is_some_and(|why| why.contains("`Bad Name` is not a usable name")), "{problems}");
         assert_eq!(lib.problem_of("legacy"), None);
         assert_eq!(lib.of_kind(Kind::Command).count(), 2);
+    }
+
+    #[test]
+    fn a_name_of_a_plugins_command_is_one_that_can_be_typed_and_shown() {
+        assert!(can_be_called("kit:Go.x") && can_be_called(&format!("kit:{}", "a".repeat(196))));
+        for bad in ["kit:", ":go", "kit:a b", "kit:a/b", "kit:a\u{1b}[2J", "kit:a\u{202e}b", &format!("kit:{}", "a".repeat(197))] {
+            assert!(!can_be_called(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn what_plugins_bring_can_be_turned_off_and_not_deleted() {
+        let root = temp("of-plugins");
+        let places = Places { project: root.join("proj"), user: Some(root.join("cfg")) };
+        write(&root.join("cfg/skills/own/SKILL.md"), "Mine");
+        let entry = |name: &str, body: &str, also: Option<&str>| Entry {
+            name: name.into(),
+            kind: Kind::Skill,
+            origin: Origin::Plugin("kit".into()),
+            meta: Meta::default(),
+            steps: vec![Step { title: name.into(), body: body.into() }],
+            path: root.join("kit/SKILL.md"),
+            fills: Some(Fills { also: also.map(str::to_string), ..Fills::default() }),
+        };
+        let found = OfPlugins {
+            entries: vec![entry("kit:go", "first", Some("kit:run")), entry("kit:go", "second", None), entry("kit:Run", "another", None), entry("own", "taken over", None)],
+            problems: vec![("kit:bad".into(), "bad.md: no body".into())],
+            asleep: vec![("off:go".into(), "it is off".into())],
+        };
+        let library = || Library::discover(&places, BUILTIN).with_plugins(&places, found.clone());
+        let lib = library();
+        assert_eq!(lib.entries.iter().map(|entry| (entry.name.as_str(), entry.steps[0].body.as_str())).collect::<Vec<_>>(), [("own", "Mine"), ("kit:go", "first"), ("kit:Run", "another")]);
+        let body = |name: &str| lib.find(name).map(|entry| entry.steps[0].body.as_str());
+        assert_eq!((body("kit:GO"), body("kit:run"), body("kit:Run"), body("OWN")), (Some("first"), Some("first"), Some("another"), None));
+        assert_eq!((lib.problem_of("kit:bad"), lib.problem_of("Off:go"), lib.problem_of("off:x")), (Some("bad.md: no body"), Some("it is off"), None));
+        assert_eq!(lib.problems, ["bad.md: no body"], "nothing is wrong with one that is off");
+        assert!(remove_skill(&places, lib.find("kit:go").unwrap()).unwrap_err().contains("comes with the plugin kit"));
+        set_skill_enabled(&places, "kit:go", false).unwrap();
+        let lib = library();
+        assert!(lib.find("kit:go").is_none() && lib.disabled.iter().any(|entry| entry.name == "kit:go"), "it stays off");
+        assert_eq!((lib.problem_of("kit:go"), lib.problem_of("kit:run")), (Some("you turned /kit:go off in /skill"), Some("you turned /kit:run off in /skill")));
+        let found = OfPlugins { entries: vec![entry("kit:go", "first", None), entry("kit:two", "second", Some("kit:go"))], ..OfPlugins::default() };
+        let lib = Library::discover(&places, BUILTIN).with_plugins(&places, found);
+        assert!(lib.find("kit:go").is_none() && lib.find("kit:two").is_some());
+        assert_eq!(lib.problem_of("kit:go"), Some("you turned /kit:go off in /skill"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_plugins_text_never_reads_as_a_command_and_its_folder_comes_last() {
+        let sent = |body: &str, has_files: bool| {
+            let folders = plugin_text::Folders { skill: "/kit/go".into(), ..Default::default() };
+            let steps = vec![Step { title: "go".into(), body: body.into() }];
+            let entry = Entry { name: "kit:go".into(), kind: Kind::Skill, origin: Origin::Plugin("kit".into()), meta: Meta::default(), steps, path: PathBuf::new(), fills: Some(Fills { folders, has_files, ..Fills::default() }) };
+            entry.invoke("/x").prompts[0].1.clone()
+        };
+        assert_eq!((sent("/thing $0", false), sent("$0", false)), ("\n/thing /x".into(), "\n/x".into()));
+        assert_eq!(sent("/thing $0", true), "\n/thing /x\n\nThe files that this skill names are in /kit/go.");
+        assert_eq!(sent("Do $0", true), "Do /x\n\nThe files that this skill names are in /kit/go.");
     }
 
     #[test]

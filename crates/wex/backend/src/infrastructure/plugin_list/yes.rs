@@ -1,5 +1,5 @@
-//! What the person said yes to in a plugin, kept in their Kael folder: all that it ran at the
-//! time, so that it waits again once that changes.
+//! What the person said yes to in a plugin, kept in their Kael folder with a mark of
+//! all that is in it, so that it waits again once that changes.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -8,11 +8,11 @@ use kael_shared::infrastructure::project_folders::in_main_repository;
 use kael_shared::infrastructure::settings_file;
 use serde_json::Value;
 
-use super::Files;
+use super::{Files, Sources};
 use crate::infrastructure::mcp_list::Provider;
 use crate::infrastructure::mcp_project_servers::{folders_of_the_repository, real_dir};
 
-/// `where<TAB>provider<TAB>"id"<TAB>mark of what it runs`, a line for each yes. `where` is a
+/// `where<TAB>provider<TAB>"id"<TAB>mark of all of it`, a line for each yes. `where` is a
 /// project's folder, or `*` for every project. The mark starts with [`WHILE_OFF`] where the person
 /// had the plugin off themselves.
 fn file(user: &Path) -> PathBuf {
@@ -41,7 +41,7 @@ pub struct Yes {
 }
 
 impl Yes {
-    /// The plugin with all that it runs: another one once that changes.
+    /// The plugin with all that is in it: another one once that changes.
     pub fn version(&self) -> String {
         format!("{}\t{}", self.key, self.mark)
     }
@@ -109,27 +109,45 @@ impl Yeses {
     }
 
     /// `is_off`: the person turned the plugin off themselves, after which only a yes to one that
-    /// was off counts.
+    /// was off counts, and only that one can have changed.
     pub(super) fn answer(&self, given_for: For, provider: Provider, id: &str, files: Option<&Files>, is_off: bool) -> Answer {
         let keys = self.keys(given_for, provider, id);
-        let mark = files.filter(|files| files.parts.unread.is_empty()).map(|files| files.parts.mark());
-        let is_old = mark.as_ref().is_some_and(|mark| is_off && keys.iter().any(|key| self.given.contains(&(key.clone(), mark.clone()))));
+        if !self.given.iter().any(|(known, _)| keys.contains(known)) {
+            return Answer::Never;
+        }
+        let mark = files.and_then(Files::mark).map(str::to_string);
+        let is_old = is_off && !self.given.iter().any(|(known, mark)| keys.contains(known) && mark.starts_with(WHILE_OFF));
         let marks = mark.iter().filter(|_| !is_off).cloned().chain(mark.iter().map(|mark| format!("{WHILE_OFF}{mark}")));
         let to_this = marks.flat_map(|mark| keys.iter().map(move |key| (key.clone(), mark.clone()))).find(|yes| self.given.contains(yes));
         match to_this {
             Some((key, mark)) => Answer::Yes(Yes { key, mark, given_for, counts: keys }),
-            None if !is_old && self.given.iter().any(|(known, _)| keys.contains(known)) => Answer::Changed,
-            None => Answer::Never,
+            None if is_old => Answer::Never,
+            None => Answer::Changed,
         }
+    }
+
+    /// Whether there ever was a yes to the plugin.
+    pub(super) fn was_given(&self, given_for: For, provider: Provider, id: &str) -> bool {
+        let keys = self.keys(given_for, provider, id);
+        self.given.iter().any(|(known, _)| keys.contains(known))
     }
 
     /// The yes to a plugin with these files; `None` when it can't be told what it runs, or the
     /// folder's name cannot be kept.
     pub fn to(&self, given_for: For, provider: Provider, id: &str, files: Option<&Files>, is_off: bool) -> Option<Yes> {
-        let parts = &files?.parts;
+        let mark = files?.mark()?;
         let counts = self.keys(given_for, provider, id);
         let key = counts.first()?.clone();
-        parts.unread.is_empty().then(|| Yes { key, mark: format!("{}{}", if is_off { WHILE_OFF } else { "" }, parts.mark()), given_for, counts })
+        Some(Yes { key, mark: format!("{}{mark}", if is_off { WHILE_OFF } else { "" }), given_for, counts })
+    }
+
+    /// The yeses given to a plugin of `provider` while it was off that is off no more: once the
+    /// person turns it off again, that counts.
+    fn outlived(&self, provider: Provider, is_off: impl Fn(&str) -> bool) -> Vec<(String, String)> {
+        let given = self.given.iter().filter(|(_, mark)| mark.starts_with(WHILE_OFF));
+        let ids = self.ids(provider).into_iter().filter(|id| !is_off(id)).collect::<Vec<_>>();
+        let keys: Vec<String> = ids.iter().flat_map(|id| [For::ThisProject, For::Everywhere].map(|given_for| self.keys(given_for, provider, id))).flatten().collect();
+        given.filter(|(key, _)| keys.contains(key)).cloned().collect()
     }
 
     /// The ids of the provider's plugins that ever got a yes that counts here.
@@ -153,6 +171,24 @@ pub fn keep(user: &Path, yes: &Yes) -> Result<(), String> {
     change(user, |given| given.extend([(yes.key.clone(), yes.mark.clone())]))
 }
 
+/// Make the yeses that a plugin got while it was off plain ones, where it is off no more.
+pub(in crate::infrastructure) fn settle(from: &Sources) -> Result<(), String> {
+    let (Some(user), true) = (&from.kael, from.yeses.given.iter().any(|(_, mark)| mark.starts_with(WHILE_OFF))) else { return Ok(()) };
+    let (claudes, codexs) = (from.claudes(&[]), from.codexs());
+    let mut old = from.yeses.outlived(Provider::Claude, |id| claudes.turned_off.contains(id));
+    old.extend(from.yeses.outlived(Provider::Codex, |id| codexs.own.get(id) == Some(&false)));
+    if old.is_empty() {
+        return Ok(());
+    }
+    change(user, |given| {
+        for yes in &old {
+            if given.remove(yes) {
+                given.insert((yes.0.clone(), yes.1.trim_start_matches(WHILE_OFF).into()));
+            }
+        }
+    })
+}
+
 /// Take back every yes to the plugin of `yes` that counts where it does, also those to what it ran
 /// before.
 pub fn take_back(user: &Path, yes: &Yes) -> Result<(), String> {
@@ -165,17 +201,18 @@ pub(in crate::infrastructure) fn forget(user: &Path, provider: Provider, id: &st
     change(user, |given| given.retain(|(known, _)| *known != key))
 }
 
-/// Keep the person's yes to all that the plugin `id` with these files runs, which is not
-/// installed yet: only one that is the same is then on. Without files it is one to something
-/// that no plugin is, so that it waits for them.
-pub(in crate::infrastructure) fn expect(user: &Path, provider: Provider, id: &str, files: Option<&Files>) -> Result<(), String> {
+/// Keep the person's yes to a plugin that they just added, in the place of what [`expect`] kept.
+pub(in crate::infrastructure) fn keep_only(user: &Path, yes: &Yes) -> Result<(), String> {
+    change(user, |given| {
+        given.retain(|(known, _)| *known != yes.key);
+        given.insert((yes.key.clone(), yes.mark.clone()));
+    })
+}
+
+/// Have the plugin `id`, which is not installed yet, wait for a yes once it is, whatever is in it.
+pub(in crate::infrastructure) fn expect(user: &Path, provider: Provider, id: &str) -> Result<(), String> {
     forget(user, provider, id)?;
-    let mark = match files {
-        Some(files) if !files.parts.unread.is_empty() => return Err(format!("Kael can't read {}", files.parts.unread.join(", "))),
-        Some(files) => files.parts.mark(),
-        None => "nothing".into(),
-    };
-    change(user, |given| given.extend([(key(EVERYWHERE, provider, id), mark)]))
+    change(user, |given| given.extend([(key(EVERYWHERE, provider, id), "nothing".to_string())]))
 }
 
 #[cfg(test)]
@@ -192,7 +229,8 @@ mod tests {
         std::fs::create_dir_all(&tree).unwrap();
         std::fs::write(tree.join(".git"), format!("gitdir: {}\n", main.join(".git/worktrees/tree").display())).unwrap();
         std::fs::write(main.join(".git/worktrees/tree/gitdir"), format!("{}\n", tree.join(".git").display())).unwrap();
-        let files = Files { folder: "/x".into(), parts: Parts::default() };
+        let mut files = Files { folder: main.clone(), parts: Parts::default(), whole: Default::default() };
+        files.look_at_all(std::time::Instant::now() + std::time::Duration::from_secs(9));
         let answer = |dir: &Path| Yeses::of(Some(&user), dir).answer(For::ThisProject, Provider::Claude, "p@m", Some(&files), false);
         for dir in [&tree, &main] {
             keep(&user, &Yeses::of(Some(&user), dir).to(For::ThisProject, Provider::Claude, "p@m", Some(&files), false).unwrap()).unwrap();

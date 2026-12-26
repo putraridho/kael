@@ -100,7 +100,8 @@ fn rank(name: &str, typed: &str) -> Option<u8> {
 }
 
 /// Kael's commands that match, then those that were added. A word that runs one of Kael's without
-/// being in the menu (`/exit`) gets no other command under it.
+/// being in the menu (`/exit`) gets no other command under it. The start of `/memory` finds `/init`
+/// but runs `/memory`, which asks no model.
 fn commands(typed: &str, ctx: &CompleteCtx) -> Vec<Item> {
     const MANY: usize = 1 << 20;
     let mut found: Vec<(u8, usize, Item)> = COMMANDS
@@ -108,9 +109,11 @@ fn commands(typed: &str, ctx: &CompleteCtx) -> Vec<Item> {
         .enumerate()
         .filter_map(|(i, c)| {
             let took_over = crate::command::retired::now_called(typed) == Some(c.name);
-            let r = rank(&c.name[1..], typed.trim_start_matches('/')).or(took_over.then_some(1))?;
+            let own = rank(&c.name[1..], typed.trim_start_matches('/'));
+            let r = own.or(took_over.then_some(1))?;
+            let runs = if own.is_none() && c.name == "/init" { crate::command::retired::MEMORY } else { c.name };
             let then = if c.args.is_empty() { Then::Run } else { Then::Arguments };
-            Some((r, i, Item { label: c.name.to_string(), usage: c.args.to_string(), detail: c.about.to_string(), replacement: c.name.to_string(), then, group: Some(c.group.title()) }))
+            Some((r, i, Item { label: c.name.to_string(), usage: c.args.to_string(), detail: c.about.to_string(), replacement: runs.to_string(), then, group: Some(c.group.title()) }))
         })
         .collect();
     let is_kaels = || found.is_empty() && !matches!(crate::command::parse(typed), Command::Unknown { .. } | Command::Prompt(_) | Command::Empty);
@@ -125,7 +128,7 @@ fn commands(typed: &str, ctx: &CompleteCtx) -> Vec<Item> {
     if found.iter().any(|(r, _, _)| *r < 3) {
         found.retain(|(r, _, _)| *r < 3);
     }
-    found.sort_by_key(|(r, i, _)| (*r, *i));
+    found.sort_by_key(|(r, i, item)| (*r, item.replacement != typed, *i));
     found.into_iter().map(|(_, _, item)| item).collect()
 }
 
@@ -156,12 +159,13 @@ fn skill_menu(before: &str, ctx: &CompleteCtx, from: usize) -> Option<Menu> {
     if SKILL_WORDS.contains(&typed) {
         return None;
     }
-    let items: Vec<Item> = ctx
+    let mut items: Vec<Item> = ctx
         .skills
         .iter()
         .filter(|s| starts_with(&s.name, typed))
         .map(|s| Item { label: s.name.clone(), usage: s.hint.clone(), detail: s.description.clone(), replacement: s.name.clone(), then: if s.hint.is_empty() { Then::Run } else { Then::Arguments }, group: None })
         .collect();
+    items.sort_by_key(|item| item.replacement != typed);
     (!items.is_empty()).then(|| Menu { items, selected: 0, from, title: "skills".into(), typed: typed.to_string(), navigated: false })
 }
 
@@ -326,5 +330,18 @@ mod tests {
         assert_eq!(m.first_shown(), m.items.len() - MENU_ROWS);
         m.down();
         assert_eq!((m.selected, m.first_shown()), (0, 0));
+    }
+
+    #[test]
+    fn the_name_typed_whole_is_the_one_that_enter_takes() {
+        let of = |name: &str| uifmt::SkillChoice { name: name.into(), of: Whose::Plugin, ..Default::default() };
+        let all = vec![of("kit:commit-push"), of("kit:commit")];
+        let ctx = CompleteCtx { skills: all.clone(), own_commands: all, ..Default::default() };
+        let first = |before: &str, ctx: &CompleteCtx| build(before, ctx, Path::new("/nonexistent-project"), &[]).unwrap().items[0].replacement.clone();
+        assert_eq!(first("/kit:commit", &ctx), "/kit:commit");
+        let capitals = vec![of("kit:Run"), of("kit:run")];
+        let caps = CompleteCtx { skills: capitals.clone(), own_commands: capitals, ..Default::default() };
+        let got = (first("/skill kit:commit", &ctx), first("/kit:run", &caps), first("/skill kit:run", &caps));
+        assert_eq!(got, ("kit:commit".into(), "/kit:run".into(), "kit:run".into()));
     }
 }

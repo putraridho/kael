@@ -20,6 +20,7 @@ fn simple_commands() {
     use kael_shared::ProviderId;
     assert_eq!(parse("/providers codex off"), Command::SwitchProvider { provider: ProviderId::Codex, on: false });
     assert_eq!(parse("/providers Antigravity ON"), Command::SwitchProvider { provider: ProviderId::Gemini, on: true });
+    assert_eq!(parse("/providers OpenCode Go off"), Command::SwitchProvider { provider: ProviderId::OpenCodeGo, on: false });
     assert_eq!(parse("/providers agy on"), Command::SwitchProvider { provider: ProviderId::Gemini, on: true });
     assert!(matches!(parse("/providers codex maybe"), Command::Invalid(m) if m.contains("<name> on|off")));
     assert!(matches!(parse("/providers codex off now"), Command::Invalid(_)));

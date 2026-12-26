@@ -155,3 +155,16 @@ fn pin_exclusion_names_usage_limit_cooldown_instead_of_leaving_it_blank() {
     let why = rt.pin_exclusion(Claude, NOW + 1).unwrap();
     assert!(why.contains("usage limit") && why.contains("cooling down"), "{why}");
 }
+
+#[test]
+fn a_provider_whose_list_has_none_of_kaels_models_says_so() {
+    let rt = Runtime::for_tests(vec![Availability { models: Some(Vec::new()), ..ready(OpenCodeGo) }]);
+    assert!(!rt.usable(NOW).has_provider(OpenCodeGo));
+    assert_eq!(rt.pin_exclusion(OpenCodeGo, NOW).as_deref(), Some("its service lists no model that Kael can use now"));
+}
+
+#[test]
+fn a_pin_on_opencode_go_says_what_its_probe_found_missing() {
+    let rt = Runtime::for_tests(vec![Availability { state: State::NotInstalled, detail: "needs a newer `claude`".into(), ..ready(OpenCodeGo) }]);
+    assert_eq!(rt.pin_exclusion(OpenCodeGo, NOW).as_deref(), Some("needs a newer `claude`"));
+}

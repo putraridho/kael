@@ -48,6 +48,9 @@ fn avail_row(a: &Availability, rt: &Runtime, now_ms: u64) -> AvailRow {
     if a.provider == ProviderId::DeepSeek {
         row.via = Some(kael_providers::infrastructure::backend_factory::deepseek_via().to_string());
     }
+    if a.provider == ProviderId::OpenCodeGo {
+        return go_row(row, rt, now_ms);
+    }
     match rt.blocked.get(&a.provider) {
         Some(BlockReason::Auth) => {
             row.status = ProviderStatus::NotLoggedIn;
@@ -63,6 +66,20 @@ fn avail_row(a: &Availability, rt: &Runtime, now_ms: u64) -> AvailRow {
         }
         None => {}
     }
+    row
+}
+
+/// OpenCode Go's row: why Kael leaves it out, with the step, whatever its probe said.
+fn go_row(mut row: AvailRow, rt: &Runtime, now_ms: u64) -> AvailRow {
+    let go = ProviderId::OpenCodeGo;
+    row.via = Some("claude".to_string());
+    let Some(why) = rt.pin_exclusion(go, now_ms).filter(|_| !row.off && row.cooldown.is_none()) else { return row };
+    row.detail = why;
+    row.status = match rt.blocked.get(&go) {
+        Some(BlockReason::Auth) => ProviderStatus::NotLoggedIn,
+        _ if row.status == ProviderStatus::Ready => ProviderStatus::Unknown,
+        _ => row.status,
+    };
     row
 }
 
@@ -196,5 +213,22 @@ pub fn status_facts(engine: &Engine, last_turn: Option<&SummaryFacts>, home: Opt
         cooldowns,
         last_turn: last_turn.cloned(),
         turns: engine.sessions.turns_shown(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kael_approval::application::extension_library::Kind;
+    use kael_approval::domain::extension_frontmatter::Meta;
+
+    #[test]
+    fn what_was_added_is_offered_by_its_name_and_not_where_another_command_goes_before_it() {
+        let entry = |name: &str, kind, origin| Entry { name: name.into(), kind, origin, meta: Meta { description: "Do\u{1b} it".into(), ..Meta::default() }, steps: Vec::new(), path: "x".into(), fills: None };
+        let entries = vec![entry("usage", Kind::Skill, Origin::User), entry("tidy", Kind::Command, Origin::Project), entry("kit:go", Kind::Command, Origin::Plugin("kit".into()))];
+        let (skills, commands) = added(&Library { entries, ..Library::default() });
+        let names = |all: &[SkillChoice]| all.iter().map(|one| one.name.clone()).collect::<Vec<_>>();
+        assert_eq!((names(&skills), names(&commands)), (vec!["usage".to_string(), "kit:go".into()], vec!["tidy".to_string(), "kit:go".into()]));
+        assert_eq!((commands[0].of, commands[1].of, commands[1].description.as_str()), (Whose::Project, Whose::Plugin, "Do␛ it"));
     }
 }

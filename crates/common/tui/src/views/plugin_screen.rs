@@ -54,16 +54,22 @@ mod ticks;
 #[derive(Debug, Clone, Default)]
 pub struct Shelf {
     pub plugins: Vec<Listed>,
-    /// The AIs that get a column: those installed, and those with a plugin of their own.
+    /// The AIs that get a column: those installed, and those with a plugin of the person's own, or
+    /// with one that waits for a yes in Kael or has it.
     pub providers: Vec<Provider>,
     /// What could not be read, each in a sentence.
     pub notes: Vec<String>,
 }
 
 impl Shelf {
-    pub fn new(plugins: Vec<Listed>, notes: Vec<String>, installed: impl Fn(Provider) -> bool) -> Self {
-        let has_own = |provider| plugins.iter().any(|plugin| plugin.by(provider).is_some_and(|held| !held.through_claude));
-        let providers = Provider::ALL.into_iter().filter(|provider| installed(*provider) || has_own(*provider)).collect();
+    /// What the other AIs would make of a plugin is left out: they aren't there.
+    pub fn new(mut plugins: Vec<Listed>, notes: Vec<String>, installed: impl Fn(Provider) -> bool) -> Self {
+        let has_own = |provider| plugins.iter().any(|plugin| plugin.by(provider).is_some_and(|held| held.waits.is_some() || held.given.is_some() || plugin.place != Place::Project && !held.through_claude));
+        let providers: Vec<Provider> = Provider::ALL.into_iter().filter(|provider| installed(*provider) || has_own(*provider)).collect();
+        for plugin in &mut plugins {
+            plugin.held.retain(|held| providers.contains(&held.provider));
+        }
+        plugins.retain(|plugin| !plugin.held.is_empty() || plugin.pack.is_some());
         Self { plugins, providers, notes }
     }
 
@@ -213,7 +219,7 @@ impl PluginScreen {
     fn takes(&self, answer: Answer) -> bool {
         let can = |plugin: &Listed| match answer {
             Answer::Yes => !plugin.takes_a_yes().is_empty(),
-            Answer::TakeBack => !plugin.given_here().is_empty(),
+            Answer::TakeBack => !plugin.given().is_empty(),
         };
         self.host.is_some() && self.asked.is_none() && self.opened().is_some_and(can)
     }
@@ -394,6 +400,9 @@ impl PluginScreen {
                 (self.open, self.offering, self.finding) = (Some(at), None, None);
                 self.filter.take();
             }
+        }
+        if let (Err(_), Some(finding), Some(host)) = (&line, &mut self.finding, &self.host) {
+            finding.again(host.as_ref(), &self.shelf);
         }
         self.said = Some((line, Instant::now()));
         if self.open.is_none() && self.finding.is_none() {

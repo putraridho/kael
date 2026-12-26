@@ -11,6 +11,7 @@ use kael_approval::application::extension_hooks::Hooks;
 use kael_approval::domain::mode::Mode;
 use kael_catalog::domain::model_table::ModelSpec;
 use kael_routing::domain::decide::Pin;
+use kael_session::domain::session_name::SessionName;
 use crate::domain::effort::EffortSetting;
 use crate::domain::failover_policy::FailoverPolicy;
 use crate::domain::privacy::Policy;
@@ -39,7 +40,7 @@ pub struct Settings {
     failover: FailoverPolicy,
     privacy: Policy,
     hooks: Arc<Hooks>,
-    name: Option<String>,
+    name: Option<SessionName>,
 }
 
 /// The mode an engine goes back to when a command that runs in a mode of its own is done.
@@ -78,7 +79,7 @@ impl Engine {
             failover: self.guards.failover,
             privacy: self.guards.privacy.clone(),
             hooks: self.hooks.clone(),
-            name: self.sessions.name().map(String::from),
+            name: self.sessions.full_name().cloned(),
         }
     }
 
@@ -217,7 +218,7 @@ impl Engine {
             self.hooks = after.hooks;
         }
         if after.name != before.name {
-            self.sessions.set_name(after.name.as_deref());
+            self.sessions.put_name(after.name);
         }
     }
 }

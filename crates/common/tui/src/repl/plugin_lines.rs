@@ -7,7 +7,7 @@ use std::path::Path;
 use kael_approval::domain::visible_text::visible;
 use kael_backend::infrastructure::mcp_list::Provider;
 use kael_backend::infrastructure::plugin_add::{self, folder_there, is_a_place, Found, Offer, Stop, ToAdd, ADDS_TO};
-use kael_backend::infrastructure::plugin_list::Listed;
+use kael_backend::infrastructure::plugin_list::{Held, Listed};
 
 use super::plugin_host::Plugins;
 use crate::render::look::Look;
@@ -158,24 +158,32 @@ impl Plugins {
     }
 }
 
-/// The plugin that `line` names, and the AIs to delete it from.
+/// The plugin that `line` names, and the AIs to delete it from. What an AI calls it names only the
+/// copies that are called so: two AIs can have another plugin each under one name.
 fn to_delete<'a>(shelf: &'a Shelf, line: &Line) -> Result<(&'a Listed, Vec<Provider>), String> {
     let name = visible(&line.words);
     let is_it = |plugin: &&Listed| plugin.name.eq_ignore_ascii_case(&line.words) || plugin.held.iter().any(|held| held.id == line.words);
     let all: Vec<&Listed> = shelf.plugins.iter().filter(is_it).collect();
+    let is_an_id = all.iter().any(|plugin| plugin.name != line.words && plugin.held.iter().any(|held| held.id == line.words));
     let is_wanted = |provider: &Provider| line.only.is_empty() || line.only.contains(provider);
-    let can = |plugin: &Listed| -> Vec<Provider> { plugin.held.iter().filter(|held| is_wanted(&held.provider) && plugin_add::keeps(plugin, held).is_none()).map(|held| held.provider).collect() };
+    let is_named = |held: &Held| is_wanted(&held.provider) && (!is_an_id || held.id == line.words);
+    let can = |plugin: &Listed| -> Vec<Provider> { plugin.held.iter().filter(|held| is_named(held) && plugin_add::keeps(plugin, held).is_none()).map(|held| held.provider).collect() };
+    let ids = |plugin: &Listed| -> Vec<String> {
+        let mut ids: Vec<String> = plugin.held.iter().filter(|held| can(plugin).contains(&held.provider)).map(|held| held.id.clone()).collect();
+        ids.dedup();
+        ids
+    };
     let fit: Vec<&Listed> = all.iter().copied().filter(|plugin| plugin.pack.is_some() || !can(plugin).is_empty()).collect();
     match fit.as_slice() {
         [plugin] if plugin.pack.is_some() && !line.only.is_empty() => Err(format!("{name} is a pack of Kael's own that works with every AI, so it goes from all of them: /plugins delete {name}")),
-        [plugin] => Ok((plugin, can(plugin))),
+        [plugin] if ids(plugin).len() < 2 => Ok((plugin, can(plugin))),
         [] if all.is_empty() => Err(format!("there is no plugin called {name}")),
         [] => {
-            let why = |plugin: &&Listed| plugin.held.iter().filter(|held| is_wanted(&held.provider)).find_map(|held| Some(format!("{}: {}", held.provider.name(), plugin_add::keeps(plugin, held)?)));
+            let why = |plugin: &&Listed| plugin.held.iter().filter(|held| is_named(held)).find_map(|held| Some(format!("{}: {}", held.provider.name(), plugin_add::keeps(plugin, held)?)));
             Err(all.iter().find_map(why).unwrap_or_else(|| format!("{} doesn't have {name}", names(&line.only))))
         }
         several => {
-            let ids: Vec<&str> = several.iter().filter_map(|plugin| plugin.held.first()).map(|held| held.id.as_str()).collect();
+            let ids: Vec<String> = several.iter().flat_map(|plugin| if plugin.pack.is_some() { vec![format!("{} (Kael's own pack)", plugin.name)] } else { ids(plugin) }).collect();
             Err(format!("you have more than one plugin called {name}. Name one: {}", visible(&ids.join(", "))))
         }
     }
@@ -185,7 +193,7 @@ fn to_delete<'a>(shelf: &'a Shelf, line: &Line) -> Result<(&'a Listed, Vec<Provi
 mod tests {
     use super::*;
     use kael_backend::infrastructure::mcp_list::Place;
-    use kael_backend::infrastructure::plugin_list::{Held, State};
+    use kael_backend::infrastructure::plugin_list::State;
     use kael_testkit::temp_folder::Dir;
     use serde_json::json;
 
@@ -259,13 +267,16 @@ mod tests {
         let held = |provider, id: &str| Held { provider, state: State::On, waits: None, given: None, id: id.into(), from: None, is_from_here: false, version: String::new(), files: None, without: vec![], through_claude: false };
         let listed = |name: &str, place, held: Vec<Held>| Listed { name: name.into(), place, description: String::new(), held, pack: None };
         let demo = |market: &str| listed("demo", Place::Everywhere, vec![held(Provider::Claude, &format!("demo@{market}")), held(Provider::Codex, &format!("demo@{market}"))]);
-        let shelf = Shelf { plugins: vec![demo("one"), demo("two"), listed("solo", Place::Everywhere, vec![held(Provider::Codex, "solo@one")]), listed("maps", Place::Project, vec![held(Provider::Claude, "maps@one")])], ..Shelf::default() };
+        let shelf = Shelf { plugins: vec![demo("one"), demo("two"), listed("solo", Place::Everywhere, vec![held(Provider::Codex, "solo@one")]), listed("maps", Place::Project, vec![held(Provider::Claude, "maps@one")]), listed("mix", Place::Everywhere, vec![held(Provider::Claude, "mix@one"), held(Provider::Codex, "mix@two")])], ..Shelf::default() };
         let of = |words: &str, only: &[Provider]| to_delete(&shelf, &line("", words, only)).map(|(plugin, from)| (plugin.held[0].id.clone(), from));
         assert_eq!(of("demo", &[]).unwrap_err(), "you have more than one plugin called demo. Name one: demo@one, demo@two");
         assert_eq!(of("demo@two", &[Provider::Codex]).unwrap(), ("demo@two".to_string(), vec![Provider::Codex]));
         assert_eq!(of("SOLO", &[]).unwrap().1, [Provider::Codex]);
         assert_eq!(of("solo", &[Provider::Claude]).unwrap_err(), "claude doesn't have solo");
         assert!(of("maps", &[]).unwrap_err().starts_with("claude: this project brings it"));
+        assert_eq!(of("mix", &[]).unwrap_err(), "you have more than one plugin called mix. Name one: mix@one, mix@two");
+        assert_eq!((of("mix@two", &[]).unwrap().1, of("mix", &[Provider::Claude]).unwrap().1), (vec![Provider::Codex], vec![Provider::Claude]), "never the other one");
+        assert_eq!(of("mix@two", &[Provider::Claude]).unwrap_err(), "claude doesn't have mix@two");
         assert_eq!(of("none", &[]).unwrap_err(), "there is no plugin called none");
     }
 }

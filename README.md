@@ -2,9 +2,11 @@
 
 # Kael
 
+[![releaseszn](https://releaseszn.com/badge/kael.svg)](https://releaseszn.com/p/kael?ref=badge)
+
 **Your AI coding plan hit its limit mid-task? Kael moves the turn to another one and keeps going.**
 
-One terminal in front of the coding CLIs you already pay for (Claude Code, Codex, Gemini, Grok, DeepSeek). It sends each turn to the model that suits it, switches provider when a plan runs out, and splits big jobs across parallel workers. No new accounts, no extra API bill.
+One terminal in front of the coding CLIs you already pay for (Claude Code, Codex, Gemini, Grok, DeepSeek) and OpenCode's Go plan. It sends each turn to the model that suits it, switches provider when a plan runs out, and splits big jobs across parallel workers. No new accounts, no extra API bill.
 
 ![Claude hits its usage limit and the turn continues on Codex](docs/images/kael-failover.gif)
 
@@ -14,13 +16,14 @@ One terminal in front of the coding CLIs you already pay for (Claude Code, Codex
 
 ## Install
 
-Requires at least one signed-in provider CLI (Claude Code, Codex, Antigravity/Gemini, Grok, or DeepSeek). No Rust toolchain required:
+Requires at least one signed-in provider CLI (Claude Code, Codex, Antigravity/Gemini, Grok, or DeepSeek) or OpenCode's Go plan. No Rust toolchain required:
 
 - **Claude Code**: [install guide](https://code.claude.com/docs/en/quickstart) (requires a paid Claude plan or API key)
 - **Codex**: `npm i -g @openai/codex` ([install guide](https://developers.openai.com/codex/cli))
 - **Antigravity (Gemini)**: `curl -fsSL https://antigravity.google/cli/install.sh | bash` ([Antigravity](https://antigravity.google))
 - **Grok**: `grok` CLI ([xAI docs](https://docs.x.ai/docs/overview)) or `XAI_API_KEY` (requires SuperGrok, X Premium+, or pay-per-token API key)
 - **DeepSeek**: `npm i -g @deepseek-ai/dsh` ([DeepSeek](https://platform.deepseek.com), pay-per-token `DEEPSEEK_API_KEY`)
+- **OpenCode Go**: the `claude` CLI (no Claude login needed) and `OPENCODE_API_KEY` ([OpenCode's Go plan](https://opencode.ai/docs/go/), a flat price a month)
 
 **Linux / macOS:**
 
@@ -51,7 +54,7 @@ kael
 
 You don't need to be a developer. Kael works in any folder, including one of notes, documents or data.
 
-1. **Get one AI account signed in.** Install one of the provider apps above and sign in. Claude Code needs a paid Claude plan; Codex works with a ChatGPT account (including free); Grok needs SuperGrok, X Premium+, or an xAI API key; DeepSeek uses a pay-per-token API key. `kael doctor` shows what is missing and the exact step to fix it.
+1. **Get one AI account signed in.** Install one of the provider apps above and sign in. Claude Code needs a paid Claude plan; Codex works with a ChatGPT account (including free); Grok needs SuperGrok, X Premium+, or an xAI API key; DeepSeek uses a pay-per-token API key; OpenCode's Go plan uses an API key too. `kael doctor` shows what is missing and the exact step to fix it.
 2. **Open a terminal in your folder** and type `kael`.
 3. **Ask in plain words**, for example "summarize the files in this folder" or "rename these files by date".
 

@@ -10,7 +10,7 @@ use kael_backend::infrastructure::mcp_list::{self, Place, Provider};
 use kael_backend::infrastructure::mcp_project_servers;
 use kael_backend::infrastructure::plugin_add::{self, Found, Marketplaces, Offer, Stop, ToAdd};
 use kael_backend::infrastructure::plugin_hold::{self, News};
-use kael_backend::infrastructure::plugin_list::{self, Held, Listed, Sources};
+use kael_backend::infrastructure::plugin_list::{self, Held, Listed, Sources, State};
 use kael_approval::domain::visible_text::visible;
 
 use super::mcp_host::installed;
@@ -46,9 +46,11 @@ impl Plugins {
             Answer::TakeBack => (self.take_back(plugin), Vec::new()),
         };
         let shelf = self.shelf();
-        let waits_still = |now: &&Listed| now.name == plugin.name && now.place == plugin.place && now.takes_a_yes().iter().any(|held| given.contains(&held.provider));
-        let changed = shelf.plugins.iter().any(|now| waits_still(&now));
-        let line = if changed { Err(format!("{} changed while you were reading it, so your yes doesn't count for it. Read it again.", visible(&plugin.name))) } else { line };
+        let its = its_rows(&shelf, plugin);
+        let changed = its.iter().any(|now| now.takes_a_yes().iter().any(|held| given.contains(&held.provider)));
+        let fails = |now: &Listed| now.held.iter().filter(|held| given.contains(&held.provider)).find_map(|held| if let State::Broken(why) = &held.state { Some(format!("You said yes to {}, but {} can't use it: {}.", visible(&plugin.name), held.provider.name(), visible(why))) } else { None });
+        let failed = its.into_iter().find_map(fails);
+        let line = if let Some(why) = failed { Err(why) } else if changed { Err(format!("{} changed while you were reading it, so your yes doesn't count for it. Read it again.", visible(&plugin.name))) } else { line };
         Said { shelf, line }
     }
 
@@ -75,8 +77,9 @@ impl Plugins {
     fn take_back(&self, plugin: &Listed) -> Result<String, String> {
         let name = visible(&plugin.name);
         let has_hooks = |held: &&Held| held.provider == Provider::Codex && held.files.as_ref().is_some_and(|files| !files.parts.hooks.is_empty());
-        let codexs = if plugin.given_here().iter().any(has_hooks) { " Codex keeps the one for its hooks, in case you turn it on there: /hooks in codex takes that back." } else { "" };
-        plugin_hold::take_back_yes(&self.dir, plugin).map(|()| format!("You took back your yes to {name}.{codexs}")).map_err(|why| format!("Your yes to {name} is still there: {why}."))
+        let codexs = if plugin.given().iter().any(has_hooks) { " Codex keeps the one for its hooks, in case you turn it on there: /hooks in codex takes that back." } else { "" };
+        let now = if plugin.is_on_by_a_yes() { "" } else { " It is on as before, and Kael won't hold it back when it changes." };
+        plugin_hold::take_back_yes(&self.dir, plugin).map(|()| format!("You took back your yes to {name}.{now}{codexs}")).map_err(|why| format!("Your yes to {name} is still there: {why}."))
     }
 
     /// Add `plugin` with the person's yes to it.
@@ -164,6 +167,15 @@ impl PluginHost for Plugins {
     }
 }
 
+/// The rows of `plugin` on the screen as it is now: of two with one name, the one in its folder.
+fn its_rows<'a>(shelf: &'a Shelf, plugin: &Listed) -> Vec<&'a Listed> {
+    let folders = |listed: &Listed| listed.held.iter().filter_map(|held| Some(held.files.as_ref()?.folder.clone())).collect::<Vec<_>>();
+    let was_in = folders(plugin);
+    let rows: Vec<&Listed> = shelf.plugins.iter().filter(|now| now.name == plugin.name && now.place == plugin.place).collect();
+    let same: Vec<&Listed> = rows.iter().filter(|now| folders(now).iter().any(|folder| was_in.contains(folder))).copied().collect();
+    if same.is_empty() { rows } else { same }
+}
+
 /// What there is to tell of the plugins of a session by itself.
 pub(super) fn news(dir: &Path, added: &[PathBuf]) -> Vec<(News, String)> {
     plugin_hold::news(dir, added).into_iter().filter(|(news, _)| *news != News::Unheld || installed(Provider::Antigravity)).collect()
@@ -184,7 +196,7 @@ fn said(news: News, names: &[String], at: &str) -> String {
     let shown = if more > 0 { format!("{} and {more} more", names[..3].join(", ")) } else { in_a_row(names) };
     match news {
         News::Project => format!("this project turns on the {plugins} {shown}. {} off until you say yes: {at}/plugins", if one { "It is" } else { "They are" }),
-        News::Changed if one => format!("what the plugin {shown} runs changed since your yes, so it is off again: {at}/plugins"),
+        News::Changed if one => format!("something in the plugin {shown} changed since your yes, so it is off again: {at}/plugins"),
         News::Changed => format!("what the plugins {shown} run changed since your yes, so they are off again: {at}/plugins"),
         News::Unheld => format!("Antigravity runs this project's {plugins} {shown} without asking, and Kael can't hold {them} back: {at}/plugins"),
         News::Unclear => format!("Kael can't read all that the {plugins} {shown} run{}, so {} off: {at}/plugins", if one { "s" } else { "" }, if one { "it stays" } else { "they stay" }),

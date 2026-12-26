@@ -2,6 +2,7 @@
 
 use std::path::Path;
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 use kael_approval::application::extension_market::installer;
 use kael_shared::infrastructure::system_host::SystemHost;
@@ -10,8 +11,10 @@ use super::files::is_same;
 use super::{kaels, own_command, Origin, Stop, ToAdd, ADDS_TO};
 use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::plugin_hold::trust_in_codex;
-use crate::infrastructure::plugin_list::{expect, forget, read, Files, Held, Listed, Sources, State, Why};
+use crate::infrastructure::plugin_list::{expect, forget, keep_only, read, For, Files, Held, Listed, Sources, State, Why};
 
+/// The time that is given to look at all of what was installed.
+const PATIENCE: Duration = Duration::from_secs(10);
 const STOPPED: &str = "you stopped it";
 const NO_FOLDER: &str = "there is no folder to keep your yes in";
 
@@ -52,14 +55,21 @@ fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &Stop) -> Re
     }
     let origin = if plugin.is_bare { Origin::Folder(kaels::folder(user)) } else { plugin.offer.origin.clone() };
     own_command::know(from, provider, &plugin.offer.marketplace, &origin, stop)?;
-    expect(user, provider, &id, Some(&read_by.files))?;
+    expect(user, provider, &id)?;
     let done = own_command::install(&from.dir, provider, &id, stop);
     let Some(held) = held(from, provider, &id) else {
         forget(user, provider, &id)?;
         return Err(done.err().unwrap_or_else(|| "it says that it added the plugin, but it isn't there".into()));
     };
-    let files = held.files.as_ref().ok_or("its files are missing")?;
-    if !is_same(&plugin.folder, &files.folder) || !plugin.is_as_read() || brings_more(&read_by.files, files) || held.is_held_back() {
+    let mut files = held.files.clone().ok_or("its files are missing")?;
+    files.look_at_all(Instant::now() + PATIENCE);
+    let is_it = is_same(&plugin.folder, &files.folder) && plugin.is_as_read() && !brings_more(&read_by.files, &files);
+    match from.yeses.to(For::Everywhere, provider, &id, Some(&files), false).filter(|_| is_it) {
+        Some(yes) => keep_only(user, &yes)?,
+        None => return Err(take_out_again(from, user, provider, &id)),
+    }
+    let held = self::held(from, provider, &id).unwrap_or(held);
+    if held.is_held_back() {
         return Err(take_out_again(from, user, provider, &id));
     }
     if held.state == State::Off {
@@ -71,17 +81,18 @@ fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &Stop) -> Re
     done
 }
 
-/// Whether the installed files have a skill, a command or an agent that the person didn't read.
+/// Whether the installed files run something else than the person read, or have another skill, command
+/// or agent.
 fn brings_more(read: &Files, installed: &Files) -> bool {
     let all = |files: &Files| [files.parts.skills.clone(), files.parts.commands.clone(), files.parts.agents.clone()];
-    all(read).iter().zip(all(installed)).any(|(read, installed)| installed.iter().any(|name| !read.contains(name)))
+    read.parts.mark() != installed.parts.mark() || all(read).iter().zip(all(installed)).any(|(read, installed)| installed.iter().any(|name| !read.contains(name)))
 }
 
 /// Delete the plugin `id` that `provider` installed with other files than the ones that the person
 /// read, and say so. Where that fails Kael keeps it off, but the provider by itself doesn't.
 fn take_out_again(from: &Sources, user: &Path, provider: Provider, id: &str) -> String {
     const OTHERS: &str = "it got other files than the ones you read";
-    let not_kept = expect(user, provider, id, None).err();
+    let not_kept = expect(user, provider, id).err();
     let _ = own_command::uninstall(&from.dir, provider, id, &Stop::default());
     if held(from, provider, id).is_none() {
         let _ = forget(user, provider, id);

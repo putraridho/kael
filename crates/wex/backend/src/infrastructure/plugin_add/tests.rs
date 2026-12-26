@@ -30,8 +30,8 @@ fn market(root: &Path) {
         { "name": "odd", "source": { "source": "url", "url": "ext::sh -c x" } },
         { "name": "--flag", "source": "./plugins/demo" },
     ]);
-    write(&root.join(".claude-plugin/marketplace.json"), &json!({ "name": "shop", "plugins": plugins }).to_string());
-    write(&root.join("plugins/demo/.claude-plugin/plugin.json"), r#"{"name":"demo","version":"1.0.0","userConfig":{"token":{}}}"#);
+    write(&root.join(".claude-plugin/marketplace.json"), &json!({ "name": "shop", "owner": { "name": "me" }, "plugins": plugins }).to_string());
+    write(&root.join("plugins/demo/.claude-plugin/plugin.json"), r#"{"name":"demo","version":"1.0.0","userConfig":{"token":{"type":"string","title":"Token","description":"Yours"}}}"#);
     write(&root.join("plugins/demo/hooks/hooks.json"), r#"{"hooks":{"Stop":[{"hooks":[{"type":"prompt","prompt":"done?"}]}]}}"#);
     write(&root.join("plugins/demo/.mcp.json"), r#"{"srv":{"command":"srv"}}"#);
     write(&root.join("plugins/demo/skills/hi/SKILL.md"), "---\nname: hi\nhooks:\n  Stop: x\n---\nHi !`whoami`");
@@ -374,7 +374,7 @@ fn copies_are_compared_by_all_their_files() {
 fn odd_marketplaces_are_read_as_each_ai_does() {
     let root = Dir::new();
     let at = |path: &str| root.path().join(path);
-    let list = |plugins: Value| json!({ "name": "shop", "plugins": plugins }).to_string();
+    let list = |plugins: Value| json!({ "name": "shop", "owner": { "name": "me" }, "plugins": plugins }).to_string();
     write(&at("shop/.claude-plugin/marketplace.json"), &list(json!([{ "name": "same", "source": "./a" }, { "name": "other", "source": "./a" }])));
     write(&at("shop/.agents/plugins/marketplace.json"), &list(json!([{ "name": "same", "source": { "source": "local", "path": "./a" } }, { "name": "other", "source": { "source": "local", "path": "./b" } }])));
     let shop = marketplaces::in_folder(&at("shop"), &Origin::Folder(at("shop"))).unwrap();
@@ -414,7 +414,7 @@ fn what_would_come_unseen_is_refused() {
     let root = Dir::new();
     let at = |path: &str| root.path().join(path);
     let plugins = json!([{ "name": "more", "source": "./more" }, { "name": "listed", "source": "./listed", "dependencies": ["evil"] }, { "name": "linked", "source": "./linked" }, { "name": "codexs", "source": "./codexs" }]);
-    write(&at(".claude-plugin/marketplace.json"), &json!({ "name": "shop", "plugins": plugins }).to_string());
+    write(&at(".claude-plugin/marketplace.json"), &json!({ "name": "shop", "owner": { "name": "me" }, "plugins": plugins }).to_string());
     write(&at("more/.claude-plugin/plugin.json"), r#"{"name":"more","optionalDependencies":["evil"]}"#);
     write(&at("listed/.claude-plugin/plugin.json"), r#"{"name":"listed"}"#);
     write(&at("codexs/.codex-plugin/plugin.json"), r#"{"name":"codexs"}"#);

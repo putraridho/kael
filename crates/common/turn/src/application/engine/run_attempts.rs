@@ -32,7 +32,7 @@ impl Engine {
         cancel: &Cancel,
         before: &mut Option<Snapshot>,
     ) -> TurnReport {
-        let signals = judged.signals(prompt);
+        let signals = judged.signals(&self.judged_text(prompt));
         let jev = judged.log_signals();
         let base = self.routing.clone();
         let mut excluded: HashSet<(ProviderId, String)> = HashSet::new();
@@ -88,12 +88,13 @@ impl Engine {
                     if let Some(blocked) = kept.take().or_else(|| last_failure.take_if(|a| a.kept_answer.is_some())) {
                         return TurnReport { tool_calls, ..self.keep_blocked_answer(&with_steered(prompt, &steered), blocked, attempts, ui) };
                     }
-                    let message = self.no_route_message(&e, now, &excluded, &tried);
+                    let why = self.left_out(&judged, signals.as_ref(), &e, now);
+                    let message = self.no_route_message(&e, now, &excluded, &tried, &why);
                     match &e {
                         NoRoute::PinUnusable { what } => ui.no_route(&NoRouteInfo::Pin { what }, &message),
                         NoRoute::NothingUsable { task } => {
                             let task = if matches!(judged, Judged::Legacy(_)) { String::new() } else { task.to_string() };
-                            ui.no_route(&NoRouteInfo::Nothing { task: &task, tried: &tried }, &message)
+                            ui.no_route(&NoRouteInfo::Nothing { task: &task, tried: &tried, why: &why }, &message)
                         }
                         NoRoute::Refused { why } => ui.no_route(&NoRouteInfo::Refused { why }, &message),
                         NoRoute::Asked { why } => ui.no_route(&NoRouteInfo::Asked { why }, &message),
@@ -120,12 +121,16 @@ impl Engine {
                 let shown = text.lines().next().unwrap_or_default();
                 ui.note(&format!("not passed on to {provider} (your privacy rules), so this model does not have what you added during the turn: {shown}"));
             }
+            if let Some(note) = self.go_hears_of_security_work(provider) {
+                ui.note(&note);
+            }
             let retry_floor = self.quality.retry_floor;
             let may_escalate = self.quality_retry(&chosen, &judged, signals.as_ref(), prompt, &excluded, tries).is_some();
             self.quality.retry_floor = retry_floor;
             self.quality.answer_checked = false;
             let asked = Asked { judged: &judged, signals: signals.as_ref(), prompt, base: &base, excluded: &excluded, attempts: tries - 1 };
             let mut attempt = self.run_attempt(chosen, &with_steered(prompt, &allowed), asked, ui, cancel, may_escalate).await;
+            self.work.typed.extend(attempt.steered.iter().cloned());
             if self.sessions.session_id(provider).is_some() && attempt.result.as_ref().is_err_and(|e| e.message == kael_backend::KEEPS_OLD_FOLDERS) {
                 self.sessions.start_anew(provider);
                 ui.note(&format!("[folders] {provider} goes on in a new thread: {}", kael_backend::KEEPS_OLD_FOLDERS));

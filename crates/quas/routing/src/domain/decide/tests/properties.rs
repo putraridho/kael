@@ -20,8 +20,9 @@ fn pick<T: Copy>(&mut self, items: &[T]) -> T {
 #[test]
 fn a_decision_never_leaves_the_usable_set() {
     let mut rng = Rng(7);
-    for mask in 0..32u32 {
-        let provs: Vec<_> = PROVIDERS.iter().enumerate().filter(|(i, _)| mask & (1 << i) != 0).map(|(_, p)| *p).collect();
+    let providers = [Claude, DeepSeek, Codex, Gemini, Grok, ProviderId::OpenCodeGo];
+    for mask in 0..64u32 {
+        let provs: Vec<_> = providers.iter().enumerate().filter(|(i, _)| mask & (1 << i) != 0).map(|(_, p)| *p).collect();
         for task in TaskType::ALL {
             for round in 0..40 {
                 let mut f = Fixture::new(&provs);
@@ -29,7 +30,7 @@ fn a_decision_never_leaves_the_usable_set() {
                 f.plan = if rng.next().is_multiple_of(2) { Some(rng.unit()) } else { None };
                 f.context_tokens = rng.pick(&[0, 300_000, 700_000]);
                 f.pin = match rng.next() % 6 {
-                    0 => Pin::Provider(rng.pick(&PROVIDERS)),
+                    0 => Pin::Provider(rng.pick(&providers)),
                     1 => {
                         let m = rng.pick(&models().iter().collect::<Vec<_>>());
                         Pin::Model(m.provider, m.id.to_string())

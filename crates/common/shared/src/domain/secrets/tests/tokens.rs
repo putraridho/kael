@@ -17,6 +17,7 @@ prefix_test!(gitlab_key, "glpat-");
 prefix_test!(hugging_face_key, "hf_");
 prefix_test!(npm_key, "npm_");
 prefix_test!(google_oauth_key, "ya29.");
+prefix_test!(opencode_key, "oc_sk_");
 
 #[test]
 fn basic_authorization_is_masked() {

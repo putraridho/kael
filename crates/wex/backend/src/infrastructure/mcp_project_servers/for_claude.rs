@@ -7,9 +7,10 @@ use std::path::{Path, PathBuf};
 
 use kael_shared::domain::sha256;
 use kael_shared::infrastructure::private_file;
+use kael_shared::infrastructure::project_folders::in_main_repository;
 use serde_json::Value;
 
-use super::super::plugin_list::in_skills;
+use super::super::plugin_list::{in_skills, is_fetched, is_one_place, surely_in_skills};
 use super::{files, folder_keys, repository_keys, Approval, Entries, KeptOut, ProjectFile, ProjectServers};
 
 /// Why something may bring servers of its own, and what the person can do about it.
@@ -171,6 +172,7 @@ fn plugins_in_added(added: &[PathBuf], settled: &Settled) -> Found {
 struct OwnPlugins {
     on: Value,
     settled: Settled,
+    /// Those that their own settings name, and all that Claude Code knows.
     marketplaces: [Value; 2],
 }
 
@@ -186,9 +188,12 @@ impl OwnPlugins {
         self.on[plugin] == Value::Bool(true) || self.settled.get(plugin) == Some(&true)
     }
 
-    /// Whether they have the marketplace `name` from the same place.
-    fn knows(&self, name: &str, market: &Value) -> bool {
-        self.marketplaces.iter().any(|known| !known[name]["source"].is_null() && known[name]["source"] == market["source"])
+    /// Whether they have the marketplace `name` from the same place, or keep theirs because their own
+    /// settings name it and Claude Code would have to fetch the other one, where `at` is the folder that
+    /// the paths of `market` start in, in the main repository where that is a worktree.
+    fn knows(&self, name: &str, market: &Value, at: &Path) -> bool {
+        let is_it = |at: &Path| self.marketplaces.iter().any(|known| !known[name]["source"].is_null() && is_one_place(&known[name]["source"], &market["source"], at));
+        !self.marketplaces[0][name].is_null() && is_fetched(&market["source"]) || is_it(at) || in_main_repository(at).is_some_and(|main| is_it(&main))
     }
 }
 
@@ -243,8 +248,12 @@ fn unescaped(text: &str) -> String {
     out + rest
 }
 
+/// A plugin in the project's `skills`, unless the turn switches it, or the person has one of its name
+/// among theirs, which goes first.
 fn plugin_in(skills: &Path, settled: &Settled) -> Found {
-    let known: Vec<PathBuf> = in_skills(skills).into_iter().filter(|(id, _)| id.as_ref().is_some_and(|id| settled.contains_key(id))).map(|(_, folder)| folder).collect();
+    let own = claude_home().map(|home| surely_in_skills(&home.join("skills"))).unwrap_or_default();
+    let goes_after = |id: &String| settled.contains_key(id) || own.contains(id);
+    let known: Vec<PathBuf> = in_skills(skills).into_iter().filter(|(id, _)| id.as_ref().is_some_and(goes_after)).map(|(_, folder)| folder).collect();
     let plugin = std::fs::read_dir(skills).into_iter().flatten().flatten().map(|skill| skill.path()).find(|skill| skill.join(".claude-plugin").exists() && !known.contains(skill))?;
     Some((format!("{} is a plugin, which can bring MCP servers", plugin.display()), "To use its servers, install the plugin yourself"))
 }
@@ -253,7 +262,7 @@ fn plugins_turned_on(settings: &Path, own: &OwnPlugins) -> Found {
     let place = settings.display();
     match files::text(settings) {
         Ok(None) => None,
-        Ok(Some(text)) => match brought_plugin(&text, own) {
+        Ok(Some(text)) => match brought_plugin(&text, own, settings.parent().and_then(Path::parent).unwrap_or(settings)) {
             Err(()) => Some((format!("{place} is not valid JSON"), super::FIX_FILE)),
             Ok(None) => None,
             Ok(Some(Brought::Plugin(plugin))) => Some((format!("{place} turns on the plugin {plugin}, which can bring MCP servers"), "If you want that plugin, turn it on for yourself: claude plugin install")),
@@ -271,8 +280,8 @@ enum Brought {
     Marketplace(String),
 }
 
-/// What the settings bring of plugins; `Err` when they cannot be read.
-fn brought_plugin(settings: &str, own: &OwnPlugins) -> Result<Option<Brought>, ()> {
+/// What the settings bring of plugins, those of the project in `at`; `Err` when they cannot be read.
+fn brought_plugin(settings: &str, own: &OwnPlugins, at: &Path) -> Result<Option<Brought>, ()> {
     if settings.trim().is_empty() {
         return Ok(None);
     }
@@ -285,7 +294,7 @@ fn brought_plugin(settings: &str, own: &OwnPlugins) -> Result<Option<Brought>, (
     let used = [here, on(&own.on)].concat();
     let from = |name: &str| used.iter().any(|plugin| plugin.rsplit_once('@').is_some_and(|(_, market)| market == name));
     let markets = settings["extraKnownMarketplaces"].as_object().into_iter().flatten();
-    Ok(markets.into_iter().find(|(name, market)| from(name) && !own.knows(name, market)).map(|(name, _)| Brought::Marketplace(name.clone())))
+    Ok(markets.into_iter().find(|(name, market)| from(name) && !own.knows(name, market, at)).map(|(name, _)| Brought::Marketplace(name.clone())))
 }
 
 #[cfg(test)]
@@ -308,7 +317,7 @@ mod tests {
     fn a_plugin_or_marketplace_counts_unless_it_is_the_persons() {
         let (theirs, other) = (json!({"source": {"source": "github", "repo": "a/m"}}), json!({"source": {"source": "directory", "path": "./m"}}));
         let own = OwnPlugins { settled: [("held@m".to_string(), false), ("yes@m".to_string(), true)].into(), on: json!({"p@m": true, "off@m": false}), marketplaces: [Value::Null, json!({"m": theirs})] };
-        let brought = |settings: Value| brought_plugin(&settings.to_string(), &own).unwrap();
+        let brought = |settings: Value| brought_plugin(&settings.to_string(), &own, Path::new("/repo")).unwrap();
         let (plugin, market) = (|p: &str| Some(Brought::Plugin(p.into())), Some(Brought::Marketplace("m".into())));
         assert_eq!(brought(json!({"enabledPlugins": {"p@m": true, "x@m": false}, "extraKnownMarketplaces": {"m": theirs}})), None, "a team repo that names what they have");
         assert_eq!(brought(json!({"enabledPlugins": {"off@m": true}})), plugin("off@m"));
@@ -316,7 +325,29 @@ mod tests {
         assert_eq!(brought(json!({"enabledPlugins": {"held@m": true, "yes@m": true}})), None, "the turn itself switches these");
         assert_eq!(brought(json!({"extraKnownMarketplaces": {"m": other}})), market, "their plugin would come from here");
         assert_eq!(brought(json!({"extraKnownMarketplaces": {"unused": other}})), None);
-        assert_eq!((brought_plugin("", &own), brought_plugin("{ x", &own)), (Ok(None), Err(())));
+        let pinned = json!({"extraKnownMarketplaces": {"m": {"source": {"source": "github", "repo": "a/m", "ref": "v1"}}}}).to_string();
+        assert_eq!(brought_plugin(&pinned, &own, Path::new("/repo")).unwrap(), market);
+        let named = OwnPlugins { on: json!({"p@m": true}), marketplaces: [json!({"m": theirs}), Value::Null], ..OwnPlugins::default() };
+        assert_eq!(brought_plugin(&pinned, &named, Path::new("/repo")).unwrap(), None, "Claude Code keeps theirs");
+        let own = OwnPlugins { on: json!({"p@m": true}), marketplaces: [Value::Null, json!({"m": {"source": {"source": "directory", "path": "/repo/m"}}})], ..OwnPlugins::default() };
+        assert_eq!(brought_plugin(&json!({"extraKnownMarketplaces": {"m": other}}).to_string(), &own, Path::new("/repo")), Ok(None), "the same folder, written another way");
+        assert_eq!((brought_plugin("", &own, Path::new("/repo")), brought_plugin("{ x", &own, Path::new("/repo"))), (Ok(None), Err(())));
+    }
+
+    #[test]
+    fn the_repositorys_own_marketplace_is_the_persons_in_a_worktree_too() {
+        let world = kael_testkit::temp_folder::Dir::new();
+        let root = world.path().canonicalize().unwrap();
+        let (main, tree) = (root.join("main"), root.join("tree"));
+        for folder in [main.join(".git/worktrees/tree"), main.join("tools"), tree.join("tools")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(tree.join(".git"), format!("gitdir: {}\n", main.join(".git/worktrees/tree").display())).unwrap();
+        std::fs::write(main.join(".git/worktrees/tree/gitdir"), format!("{}\n", tree.join(".git").display())).unwrap();
+        let own = OwnPlugins { on: json!({"p@team": true}), marketplaces: [Value::Null, json!({"team": {"source": {"source": "directory", "path": main.join("tools")}}})], ..OwnPlugins::default() };
+        let settings = r#"{"extraKnownMarketplaces":{"team":{"source":{"source":"directory","path":"./tools"}}}}"#;
+        assert_eq!([&main, &tree].map(|at| brought_plugin(settings, &own, at)), [Ok(None), Ok(None)]);
+        assert_eq!(brought_plugin(settings, &own, &root), Ok(Some(Brought::Marketplace("team".into()))));
     }
 
     #[test]

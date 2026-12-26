@@ -317,18 +317,18 @@ async fn routing_off_picks_the_tiers_best_model_from_any_ready_provider_and_fail
     let mut r = rig(&[Codex]);
     r.engine.set_enabled(false);
     let top = ladder_of(Top, &[Codex]);
-    let strong = CodeWant { tier: 2, confident: true, reason: "confidently reasoning".into(), signals: Value::Null.into() };
+    let strong = CodeWant { tier: 2, confident: true, security: false, reason: "confidently reasoning".into(), signals: Value::Null.into() };
     let report = r.engine.run_judged("why is this slow", Judged::Legacy(strong), &mut r.ui).await;
     assert_eq!(report.status, TurnStatus::Answered, "{}", report.message);
     assert_eq!((report.provider, report.model.as_deref()), (Some(Codex), Some(top[0])));
     assert!(r.factory_calls.lock().unwrap().iter().all(|p| *p == Codex), "claude is not ready, so it is never started");
 
-    let easy = CodeWant { tier: 1, confident: true, reason: "everyday".into(), signals: Value::Null.into() };
+    let easy = CodeWant { tier: 1, confident: true, security: false, reason: "everyday".into(), signals: Value::Null.into() };
     let report = r.engine.run_judged("thanks", Judged::Legacy(easy), &mut r.ui).await;
     assert_eq!(report.model.as_deref(), Some(top[0]), "downgrades slowly");
 
     r.script(Codex, "printf 'FAIL:provider exploded\\n'");
-    let again = CodeWant { tier: 1, confident: true, reason: "everyday".into(), signals: Value::Null.into() };
+    let again = CodeWant { tier: 1, confident: true, security: false, reason: "everyday".into(), signals: Value::Null.into() };
     let before = r.started().len();
     let report = r.engine.run_judged("and now", Judged::Legacy(again), &mut r.ui).await;
     assert_eq!(report.status, TurnStatus::NoRoute);
@@ -339,7 +339,7 @@ async fn routing_off_picks_the_tiers_best_model_from_any_ready_provider_and_fail
 
     r.engine.set_pin(Pin::Model(Codex, top[0].into()));
     r.script(Codex, "printf 'FAIL:Connection reset by peer\\n'");
-    let report = r.engine.run_judged("once more", Judged::Legacy(CodeWant { tier: 1, confident: true, reason: "everyday".into(), signals: Value::Null.into() }), &mut r.ui).await;
+    let report = r.engine.run_judged("once more", Judged::Legacy(CodeWant { tier: 1, confident: true, security: false, reason: "everyday".into(), signals: Value::Null.into() }), &mut r.ui).await;
     assert_eq!(report.status, TurnStatus::NoRoute, "{}", report.message);
     assert!(r.ui.notes.iter().any(|n| n == &format!("pinned codex:{} failed (network): routing automatically for this turn", top[0])), "{:?}", r.ui.notes);
     assert_eq!(*r.engine.pin(), Pin::Model(Codex, top[0].into()), "the pin stays");
@@ -351,12 +351,12 @@ async fn routing_off_ranks_models_not_providers() {
     let ready = [Claude, Codex, Gemini];
     let mut r = rig(&ready);
     r.engine.set_enabled(false);
-    let strong = CodeWant { tier: 2, confident: true, reason: "r".into(), signals: Value::Null.into() };
+    let strong = CodeWant { tier: 2, confident: true, security: false, reason: "r".into(), signals: Value::Null.into() };
     let report = r.engine.run_judged("x", Judged::Legacy(strong), &mut r.ui).await;
     assert_eq!(report.model.as_deref(), Some(ladder_of(Top, &ready)[0]), "the best measured top model, whoever runs it");
     let mut only = rig(&[Gemini]);
     only.engine.set_enabled(false);
-    let strong = CodeWant { tier: 2, confident: true, reason: "r".into(), signals: Value::Null.into() };
+    let strong = CodeWant { tier: 2, confident: true, security: false, reason: "r".into(), signals: Value::Null.into() };
     let report = only.engine.run_judged("x", Judged::Legacy(strong), &mut only.ui).await;
     assert_eq!((report.status, report.provider), (TurnStatus::Answered, Some(Gemini)), "{}", report.message);
 }
@@ -366,7 +366,7 @@ async fn routing_off_honours_any_providers_pin_while_it_can_run() {
     use catalog::Tier::Top;
     let mut r = rig(&[Claude, Codex]);
     r.engine.set_enabled(false);
-    let w = || CodeWant { tier: 2, confident: true, reason: "r".into(), signals: Value::Null.into() };
+    let w = || CodeWant { tier: 2, confident: true, security: false, reason: "r".into(), signals: Value::Null.into() };
     r.engine.set_pin(Pin::parse("sonnet").unwrap());
     let report = r.engine.run_judged("x", Judged::Legacy(w()), &mut r.ui).await;
     assert_eq!(report.model.as_deref(), Some(MODEL_MID));
@@ -516,7 +516,7 @@ async fn routing_off_fails_over_across_tiers_but_never_to_a_ruled_out_model() {
     r.engine.set_enabled(false);
     r.engine.read_prompt_route("from now on never use opus");
     r.script(Claude, QUOTA);
-    let strong = CodeWant { tier: 2, confident: true, reason: "confidently reasoning".into(), signals: Value::Null.into() };
+    let strong = CodeWant { tier: 2, confident: true, security: false, reason: "confidently reasoning".into(), signals: Value::Null.into() };
     let report = r.engine.run_judged("why is this slow", Judged::Legacy(strong), &mut r.ui).await;
     assert_ne!(report.status, TurnStatus::Answered);
     assert!(r.started().iter().all(|s| !s.model.contains("opus")), "{:?}", r.started());

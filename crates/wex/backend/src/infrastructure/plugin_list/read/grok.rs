@@ -9,9 +9,7 @@ use kael_shared::domain::sha256;
 use serde_json::Value;
 
 use super::super::market::{by_name, Markets};
-use super::super::parts::{self, Manifest};
-use super::super::yes::Answer;
-use super::super::{Files, For, State};
+use super::super::{For, State};
 use super::super::asked::Switches;
 use super::{market, named, Found, Reading};
 use crate::infrastructure::mcp_change::files::same_file;
@@ -162,11 +160,11 @@ impl Reading<'_> {
                 State::On if is_one_of_two => State::Installed,
                 state => state,
             };
-            let is_another = state != State::Off && self.is_not_the_one_of_the_yes(claude.as_deref(), &one.found);
-            let from = self.from;
-            self.add(one.found.clone(), true, |files| match from.stands(Provider::Grok, &one.found.id, None, files, state.clone()) {
+            let is_another = state != State::Off && self.is_not_the_one_of_the_yes(&one.found);
+            let (from, end) = (self.from, self.end_of_all);
+            self.add(one.found.clone(), true, |mut files| match from.stands(Provider::Grok, &one.found.id, None, files.as_deref_mut(), state.clone(), end) {
                 stands if !is_another || stands.given.is_some() || stands.waits.is_some() => stands,
-                _ => from.waits_again(Provider::Grok, &one.found.id, files),
+                _ => from.waits_again(Provider::Grok, &one.found.id, files, end),
             });
         }
         names.extend(claudes.iter().filter(|one| one.counts()).map(|one| one.name().to_string()));
@@ -185,15 +183,10 @@ impl Reading<'_> {
 
     /// Whether the person said yes to this plugin of Claude Code's in Kael, but not to what is in
     /// this folder: the marketplace can be newer than Claude Code's own copy.
-    fn is_not_the_one_of_the_yes(&self, claude: Option<&Path>, found: &Found) -> bool {
-        let (Some(claude), Some(folder)) = (claude, found.folder.as_ref()) else { return false };
-        if !self.from.yeses.ids(Provider::Claude).contains(&found.id) {
-            return false;
-        }
-        let entry = Markets::of(&claude.join("plugins")).entry(&found.id).map(|entry| entry.whole);
-        let manifest = Manifest::of(folder, Provider::Claude).with(entry.as_ref());
-        let files = Files { folder: folder.clone(), parts: parts::of(folder, &manifest, Provider::Claude) };
-        self.from.yeses.answer(For::Everywhere, Provider::Claude, &found.id, Some(&files), false) == Answer::Changed
+    fn is_not_the_one_of_the_yes(&self, found: &Found) -> bool {
+        let Some(folder) = found.folder.as_ref().filter(|_| self.from.yeses.was_given(For::Everywhere, Provider::Claude, &found.id)) else { return false };
+        let claudes = self.read.plugins.iter().filter_map(|listed| listed.by(Provider::Claude)).find(|held| held.id == found.id);
+        !claudes.is_some_and(|held| held.given.is_some() && held.files.as_ref().is_some_and(|files| files.are_in(folder, self.end_of_all)))
     }
 
     /// The person's config with what an organization sets around it: `managed_config.toml` where
@@ -239,7 +232,7 @@ impl Reading<'_> {
                 let is_inside = one.found.from.is_none() && one.found.folder.as_deref().is_some_and(|folder| real_dir(folder).starts_with(root));
                 let turns_on = |config: &Option<Value>| config.as_ref().is_none_or(|config| has(config, "enabled", one.name()) || one.is_in(config, "enabled"));
                 let state = match board.stands(&one, is_inside && configs.iter().any(turns_on), false) {
-                    State::On if !is_trusted => State::NeedsYes(TRUST.into()),
+                    State::On | State::Installed if !is_trusted => State::NeedsYes(TRUST.into()),
                     state => state,
                 };
                 self.add(one.found, false, |_| state.into());

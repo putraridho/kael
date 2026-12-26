@@ -42,7 +42,8 @@ pub(super) struct Finding {
     only: Option<(String, Vec<Offer>)>,
     asked: Option<Job<Marketplaces>>,
     looking: Option<Job<Result<Found, String>>>,
-    /// What to look for in that place.
+    /// The place that was looked in last, and what to look for there.
+    place: String,
     then: String,
     error: Option<String>,
     cursor: ListCursor,
@@ -65,7 +66,21 @@ impl Finding {
     pub fn look(&mut self, host: &dyn PluginHost, shelf: &Shelf, then: &str) {
         self.error = None;
         self.then = then.into();
-        self.looking = Some(host.look_in(self.text.text().trim(), &shelf.plugins));
+        self.place = self.text.text().trim().into();
+        self.looking = Some(host.look_in(&self.place, &shelf.plugins));
+    }
+
+    /// Look anew in what was looked in before: a list is as it was then, and what it has now can be
+    /// something else.
+    pub fn again(&mut self, host: &dyn PluginHost, shelf: &Shelf) {
+        if host.closed().is_some() {
+            return;
+        }
+        self.asked = Some(host.marketplaces());
+        if self.only.is_some() {
+            self.then = self.text.text().into();
+            self.looking = Some(host.look_in(&self.place, &shelf.plugins));
+        }
     }
 
     pub fn is_a_place(&self) -> bool {
@@ -162,7 +177,7 @@ impl Finding {
         let problems = || self.problems.iter().flat_map(|why| wrapped(&visible(why), width, |l| lk.decide(l)));
         let (body, enter) = match () {
             () if closed.is_some() => (message(&closed.unwrap_or_default()), None),
-            () if self.looking.is_some() => (message(&format!("Looking in {typed}…")), None),
+            () if self.looking.is_some() => (message(&format!("Looking in {}…", visible(&self.place))), None),
             () if self.is_a_place() => (vec![format!("{}{}", lk.ink(marker(true)), lk.strong(&truncate_to_width(&format!("Look in {typed}"), width.saturating_sub(2))))], Some("look")),
             () if shown.is_empty() && self.asked.is_some() => (message("Looking in the marketplaces…"), None),
             () if shown.is_empty() && self.all.is_empty() && self.only.is_none() => ([message("No marketplace could be read."), problems().collect()].concat(), None),

@@ -81,16 +81,20 @@ pub fn text_without_keys(text: &str) -> String {
     hidden(&text.split_whitespace().collect::<Vec<_>>(), true)
 }
 
-/// The entry of a server or of a hook with every value hidden that could be a key: those of its
-/// environment and of its headers, and what is named like one. The name of a variable stays, and so does what gets a key
+/// The entry of a server or of a hook with every value hidden that could be a key, however deep:
+/// those of an environment and of headers, and what is named like one. The name of a variable stays, and so does what gets a key
 /// (`headersHelper`).
 pub fn entry_without_keys(entry: &Value) -> Value {
-    let Some(entry) = entry.as_object() else { return entry.clone() };
+    let entry = match entry {
+        Value::Object(entry) => entry,
+        Value::Array(all) => return all.iter().map(entry_without_keys).collect::<Vec<_>>().into(),
+        _ => return entry.clone(),
+    };
     let holds_keys = |key: &str| {
         let low = key.to_ascii_lowercase();
         !["helper", "_vars"].iter().any(|end| low.ends_with(end)) && (names_a_secret(key) || ["env", "header"].iter().any(|word| low.contains(word)))
     };
-    entry.iter().map(|(key, value)| (key.clone(), if holds_keys(key) { without_values(value) } else { value.clone() })).collect::<serde_json::Map<_, _>>().into()
+    entry.iter().map(|(key, value)| (key.clone(), if holds_keys(key) { without_values(value) } else { entry_without_keys(value) })).collect::<serde_json::Map<_, _>>().into()
 }
 
 /// `value` with all that it says hidden, besides the names of variables.

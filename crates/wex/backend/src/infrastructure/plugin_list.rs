@@ -15,16 +15,18 @@ mod read;
 mod tests;
 mod texts;
 mod unpacked;
+mod whole;
 mod yes;
 
 pub use parts::{Hook, Other, Parts, Program, Server, TextFile};
-pub(in crate::infrastructure) use asked::in_skills;
+pub(in crate::infrastructure) use asked::{in_skills, is_fetched, is_one_place, surely_in_skills};
 pub use asked::Sources;
 pub use read::{read, Read};
 pub use texts::library;
 pub use unpacked::Unpacked;
+pub use whole::Whole;
 pub use yes::{keep, take_back, For, Yes, Yeses};
-pub(in crate::infrastructure) use yes::{expect, forget};
+pub(in crate::infrastructure) use yes::{expect, forget, keep_only, settle};
 
 /// How a plugin stands with a provider.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,7 +57,7 @@ pub struct Waits {
 pub enum Why {
     /// A file of the project turns it on.
     Project,
-    /// It runs something else than when the person said yes.
+    /// Something in it changed since the person said yes.
     Changed,
     /// It takes a yes, and Kael can't read all that it runs.
     Unclear,
@@ -96,15 +98,16 @@ pub struct Held {
     pub is_from_here: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Files {
     pub folder: PathBuf,
     pub parts: Parts,
+    pub whole: Whole,
 }
 
 impl Held {
     fn needs_you(&self) -> bool {
-        matches!(self.state, State::NeedsYes(_)) || self.waits.is_some() && self.state != State::Off
+        matches!(self.state, State::NeedsYes(_)) || self.waits.is_some() && !matches!(self.state, State::Off | State::Broken(_))
     }
 
     pub fn can_have_a_yes(&self) -> bool {
@@ -157,8 +160,13 @@ impl Listed {
         self.held.iter().filter(|held| held.can_have_a_yes() && held.needs_you() == waits).collect()
     }
 
-    /// The yeses to it for this project, which can be taken back.
-    pub fn given_here(&self) -> Vec<&Held> {
-        self.held.iter().filter(|held| held.given.as_ref().is_some_and(|yes| yes.given_for == For::ThisProject)).collect()
+    /// The copies with a yes, which can be taken back.
+    pub fn given(&self) -> Vec<&Held> {
+        self.held.iter().filter(|held| held.given.is_some()).collect()
+    }
+
+    /// Whether a yes to it is all that has it on here: without one it is off again.
+    pub fn is_on_by_a_yes(&self) -> bool {
+        self.held.iter().any(|held| held.given.as_ref().is_some_and(|yes| yes.given_for == For::ThisProject))
     }
 }

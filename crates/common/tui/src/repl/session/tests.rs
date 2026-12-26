@@ -33,6 +33,7 @@ fn fake_cli(provider: ProviderId, script: &str) -> ScriptedCli {
 
 /// An interrupt that never fires, or fires after a delay, once or twice.
 struct Presses {
+    /// How long after the last wait each press comes; at once for one from before it.
     pending: Vec<Duration>,
 }
 
@@ -46,7 +47,9 @@ impl Interrupt for Presses {
             }
         })
     }
-    fn drain(&mut self) {}
+    fn drain(&mut self) {
+        self.pending.retain(|delay| !delay.is_zero());
+    }
 }
 
 struct Answer(bool, Arc<Mutex<Vec<String>>>);
@@ -66,9 +69,14 @@ pub struct Rig {
 }
 
 pub fn rig(name: &str, script: &str) -> Rig {
+    rig_with(name, script, ProviderId::Claude)
+}
+
+/// A rig where only `ready` is ready.
+fn rig_with(name: &str, script: &str, ready: ProviderId) -> Rig {
     let dir = kael_testkit::scratch_dir::scratch_dir("repl", name);
     kael_testkit::git_repo::init_with_commit(&dir, &[("a.txt", "one\n")]);
-    let avail = vec![Availability { provider: ProviderId::Claude, state: State::Ready, plan: None, models: None, detail: String::new(), verified: true }];
+    let avail = vec![Availability { provider: ready, state: State::Ready, plan: None, models: None, detail: String::new(), verified: true }];
     let script = script.to_string();
     let engine = Engine::new(Runtime::for_tests(avail), Router::new(TypeSafe::with_url("k", "http://127.0.0.1:1"), 1.0), dir.clone(), kael_turn::infrastructure::engine_adapters::real())
         .with_working_tree(std::sync::Arc::new(kael_changes::infrastructure::git_tree::GitWorkingTree))

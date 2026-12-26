@@ -321,7 +321,7 @@ fn read_codex(found: &mut ProjectServers, dir: &Path, approvals: &Approvals, per
 }
 
 /// The person's Kael folder, where approvals are kept.
-pub(super) fn user_dir(dir: &Path) -> Option<PathBuf> {
+pub(in crate::infrastructure) fn user_dir(dir: &Path) -> Option<PathBuf> {
     kael_approval::application::extensions::Places::from_env(dir).user
 }
 
@@ -330,8 +330,9 @@ pub(super) fn user_dir(dir: &Path) -> Option<PathBuf> {
 /// project's once the person lets Claude Code read them (`/hooks trust`).
 pub fn read(dir: &Path, added: &[PathBuf]) -> ProjectServers {
     let mut found = read_by(user_dir(dir).as_deref(), dir);
-    let reads_settings = kael_approval::application::extension_hooks::trust::project_settings_trusted(dir);
-    if let Some(out) = for_claude::left_out(&found, &files::real(dir), added, reads_settings, &super::plugin_hold::Holds::of(dir, added).claude) {
+    let plugins = super::plugin_hold::Holds::of(dir, added);
+    let reads_settings = plugins.unclear.is_empty() && kael_approval::application::extension_hooks::trust::project_settings_trusted(dir);
+    if let Some(out) = for_claude::left_out(&found, &files::real(dir), added, reads_settings, &plugins.claude) {
         found.kept_out.insert(ProjectFile::Shared, out);
     }
     found

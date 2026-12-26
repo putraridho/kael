@@ -8,7 +8,8 @@ use kael_approval::application::extension_hooks as hooks;
 use kael_approval::application::extension_hooks::Hooks;
 use kael_approval::application::extension_library as library;
 use kael_approval::application::extension_library::{Entry, Invocation, Library};
-use kael_approval::infrastructure::claude_settings_file::{new_settings, trust_settings};
+use kael_approval::domain::settings_document::LOCAL_SETTINGS;
+use kael_approval::infrastructure::claude_settings_file::{local_settings_trusted, new_settings, trust_settings};
 use kael_shared::infrastructure::system_host::SystemHost;
 use crate::render::extension_view as view;
 use crate::repl::skill_host::Skills;
@@ -57,7 +58,7 @@ fn settings_picker(mode: &str, model: &str, routing: bool, orchestrate: bool, gr
         ("Permissions and privacy", "Permission profiles", "Choose a permission profile".into(), "/profile"),
         ("Permissions and privacy", "Permission rules", "Review allowed tools and folders".into(), "/permissions"),
         ("Permissions and privacy", "Privacy", "Privacy rules and local-only mode".into(), "/privacy"),
-        ("Project and connections", "Instructions", "Edit project instructions".into(), "/memory"),
+        ("Project and connections", "Instructions", "Edit project instructions".into(), "/init edit"),
         ("Project and connections", "Hooks", "Review project hooks".into(), "/hooks"),
         ("Project and connections", "MCP servers", "Manage connections".into(), "/mcp"),
         ("Project and connections", "Skills", "Browse and manage skills".into(), "/skill"),
@@ -280,7 +281,7 @@ impl Repl {
         let named: Vec<&Listed> = shelf.plugins.iter().filter(|plugin| plugin.name.eq_ignore_ascii_case(name)).collect();
         let can = |plugin: &&&Listed| match answer {
             Answer::Yes => !plugin.takes_a_yes().is_empty(),
-            Answer::TakeBack => !plugin.given_here().is_empty(),
+            Answer::TakeBack => !plugin.given().is_empty(),
         };
         let wanted: Vec<&Listed> = named.iter().filter(can).copied().collect();
         if wanted.is_empty() {
@@ -430,6 +431,10 @@ impl Repl {
                     (false, false) => "this project's current hooks were already trusted",
                 };
                 self.console.out(&done(said, &lk));
+                let folder_waits = || self.engine.folders_waiting().iter().any(|w| w.folder.is_some() && w.file == LOCAL_SETTINGS);
+                if local_settings_trusted(&SystemHost, self.engine.dir()) && folder_waits() {
+                    self.console.out(&lk.faint(&format!("Claude Code still runs without {LOCAL_SETTINGS} while a folder in it waits: /permissions dir <folder> says yes to it, /permissions remove <folder> takes it out")));
+                }
             }
             Err(e) => self.console.out(&failed(&format!("could not save the trust in the hooks and Claude settings: {e}"), &lk)),
         }
@@ -442,16 +447,25 @@ impl Repl {
         let Some(entry) = lib.find(name) else {
             let lk = Look::new(self.out_style());
             let why = match lib.problem_of(name) {
-                Some(why) => why.to_string(),
-                None => {
-                    let of_a_plugin = self.library().entries.into_iter().find(|entry| entry.name.split_once(':').is_some_and(|(_, last)| last == name))?;
-                    format!("unknown command {typed}. Did you mean {}?", lk.ink(&format!("/{}", of_a_plugin.name)))
-                }
+                Some(why) => visible(why),
+                None => self.library().is_a_plugins(name)?,
             };
             self.console.out(&failed(&why, &lk));
             return Some(Flow::Continue);
         };
         Some(self.run_invocation(entry.invoke(args), io).await)
+    }
+
+    /// The text of a plugin's skill or command that `prompt` calls, filled in, and what was typed
+    /// after its name, or why it doesn't run. `None` where `prompt` calls none.
+    pub(super) fn of_a_plugin(&self, prompt: &str) -> Option<Result<(String, String), String>> {
+        let line = prompt.trim().strip_prefix('/')?;
+        let (name, args) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+        let lib = library::is_of_a_plugin(name).then(|| self.library())?;
+        match lib.find(name) {
+            Some(entry) => Some(Ok((entry.invoke(args).prompts.into_iter().next()?.1, args.trim().to_string()))),
+            None => lib.problem_of(name).map(|why| Err(visible(why))),
+        }
     }
 
     /// Run the prompts of an invocation as turns, one after the other, under its mode (then
@@ -483,7 +497,7 @@ impl Repl {
             } else {
                 inv.label.clone()
             };
-            self.engine.read_command_prompt(prompt);
+            self.engine.read_command_prompt(inv.typed.as_deref().unwrap_or(prompt));
             let sent = self.with_carry(prompt);
             self.engine.set_waits_for_workers(i + 1 < total || self.engine.mode() != self.engine.persons_mode());
             flow = self.run_recorded(&sent, &label, io).await;

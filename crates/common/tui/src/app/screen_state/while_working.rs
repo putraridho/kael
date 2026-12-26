@@ -2,13 +2,8 @@
 //! any other command never does (see [`crate::command::while_working`]).
 
 use super::*;
-use crate::command::while_working::{while_working, WhileWorking};
+use crate::command::while_working::{leaves_conversation, while_working, WhileWorking};
 use crate::command::Command;
-
-/// Whether `cmd` goes on in another conversation.
-fn leaves(cmd: &Command) -> bool {
-    matches!(cmd, Command::New | Command::Clear | Command::Resume(_) | Command::Fork(_))
-}
 
 impl App {
     /// `text`, sent while the session works (a turn, or a command that takes a while).
@@ -41,7 +36,7 @@ impl App {
     /// it does not go on in another one.
     fn stop_first(&mut self, cmd: &Command, text: String) -> Vec<Action> {
         let mut out = Vec::new();
-        if leaves(cmd) {
+        if leaves_conversation(cmd) {
             out = self.drop_queue("they were for this conversation; ↑ brings them back");
         }
         self.notice = Some((format!("stopping, then {}", text.split_whitespace().next().unwrap_or_default()), Instant::now()));
@@ -70,7 +65,7 @@ impl App {
 
     /// Whether what runs was stopped to go to another conversation.
     pub fn leaves_conversation(&self) -> bool {
-        self.after_stop.front().is_some_and(|line| leaves(&crate::command::parse(line)))
+        self.after_stop.front().is_some_and(|line| leaves_conversation(&crate::command::parse(line)))
     }
 
     /// `text`, typed in the moment between a turn's end on the screen and the session's return.
@@ -109,16 +104,20 @@ impl App {
         let Command::Unknown { typed, .. } = cmd else { return None };
         use kael_approval::application::extension_library::{is_of_a_plugin, Library};
         let (name, taken) = (typed.trim_start_matches('/'), crate::render::taken_names());
-        let lib = if is_of_a_plugin(name) {
+        let with_plugins = || {
             let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
             kael_backend::infrastructure::plugin_list::library(&self.project, home.as_deref(), &taken)
+        };
+        let lib = if is_of_a_plugin(name) {
+            with_plugins()
         } else {
             Library::discover(&kael_approval::application::extensions::Places::from_env(&self.project), &taken)
         };
         match lib.problem_of(name) {
             _ if lib.find(name).is_some() => None,
             Some(why) => Some(Action::Problem(why.into())),
-            None => Some(Action::Explain(text.into())),
+            None if is_of_a_plugin(name) => Some(Action::Explain(text.into())),
+            None => Some(with_plugins().is_a_plugins(name).map_or_else(|| Action::Explain(text.into()), Action::Problem)),
         }
     }
 

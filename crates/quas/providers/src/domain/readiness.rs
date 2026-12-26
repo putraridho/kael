@@ -363,6 +363,9 @@ impl Ladder {
     }
 }
 
+/// What to do when OpenCode says that the key has no Go plan.
+pub const NO_GO_PLAN_STEP: &str = "Use a key from the OpenCode workspace that has the Go plan";
+
 /// What to do about a rung that failed, for `provider`.
 pub fn fix_steps(provider: ProviderId, rung: Rung) -> Vec<String> {
     match rung {

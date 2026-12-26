@@ -38,7 +38,7 @@ pub struct Cmd {
     pub hint: &'static str,
 }
 
-pub const COMMANDS: [Cmd; 60] = [
+pub const COMMANDS: [Cmd; 59] = [
     Cmd { name: "/model", args: "[target]", group: Group::Model, about: "Pin a model or provider, or `auto` to let the router choose", short: "Pin a model or provider", example: "/model codex:gpt-6.1-sol", hint: "auto|codex|claude:..." },
     Cmd { name: "/provider", args: "auto|off", group: Group::Model, about: "Route by task (auto), or by tier only (off)", short: "Route by task or by tier only", example: "/provider off", hint: "auto|off" },
     Cmd { name: "/agents", args: "", group: Group::Model, about: "Your workers on one screen: who is working, who needs you, what each one did, and the switch that lets Kael split big tasks across them. `/agents on|off` sets it without the screen, and `/agents w1` goes to one worker", short: "Your workers, and the on/off switch", example: "", hint: "" },
@@ -49,7 +49,7 @@ pub const COMMANDS: [Cmd; 60] = [
     Cmd { name: "/why", args: "", group: Group::Model, about: "Explain why the router picked the last turn's model", short: "Why the router picked the model", example: "", hint: "" },
     Cmd { name: "/new", args: "", group: Group::Session, about: "Start a fresh session on every provider", short: "New session", example: "", hint: "" },
     Cmd { name: "/clear", args: "", group: Group::Session, about: "Clear the screen and start a fresh session", short: "Clear the screen, new session", example: "", hint: "" },
-    Cmd { name: "/rename", args: "[name]", group: Group::Session, about: "Name this session, so /resume lists it by that name", short: "Name this session", example: "/rename parser fix", hint: "[name]" },
+    Cmd { name: "/rename", args: "[name]", group: Group::Session, about: "Name this session from the whole chat, or give it your own name; /resume lists it by that name", short: "Name it from the chat, or yourself", example: "/rename parser fix", hint: "[your own name, or Enter to name it from the chat]" },
     Cmd { name: "/resume", args: "[search]", group: Group::Session, about: "Pick a previous session of this folder to continue", short: "Resume a session", example: "/resume parser", hint: "[search]" },
     Cmd { name: "/fork", args: "[message]", group: Group::Session, about: "Go on in a copy of this chat, whole or up to an earlier message; this chat and your files stay as they are (no number: pick the message)", short: "Go on in a copy of this chat", example: "/fork 2", hint: "[message]" },
     Cmd { name: "/sessions", args: "[search|pin|tag|export|import]", group: Group::Session, about: "Search, tag, pin, archive, export and import saved sessions of every project", short: "Saved sessions of every project", example: "/sessions parser provider:codex since:7d", hint: "[search]" },
@@ -67,8 +67,7 @@ pub const COMMANDS: [Cmd; 60] = [
     Cmd { name: "/context", args: "", group: Group::Context, about: "Show how full the model's context window is", short: "How full the context window is", example: "", hint: "" },
     Cmd { name: "/copy", args: "", group: Group::Context, about: "Copy the last answer to the clipboard", short: "Copy the last answer", example: "", hint: "" },
     Cmd { name: "/export", args: "[file]", group: Group::Context, about: "Save this session's conversation as Markdown", short: "Save the conversation as Markdown", example: "/export notes/session.md", hint: "[file]" },
-    Cmd { name: "/init", args: "", group: Group::Project, about: "Have the agent write AGENTS.md, the instructions every CLI reads", short: "Write AGENTS.md for this project", example: "", hint: "" },
-    Cmd { name: "/memory", args: "", group: Group::Project, about: "Open the project's instructions (AGENTS.md, CLAUDE.md) in $EDITOR", short: "Edit the project's instructions", example: "", hint: "" },
+    Cmd { name: "/init", args: "", group: Group::Project, about: "The project's instructions for the AIs (AGENTS.md, CLAUDE.md, GEMINI.md): the AI writes them, or you edit them in your editor or have them updated (`/init edit`, `/init update`)", short: "Write or edit the project's instructions", example: "", hint: "" },
     Cmd { name: "/review", args: "[focus]", group: Group::Project, about: "Review the uncommitted changes for bugs, without editing", short: "Review uncommitted changes for bugs", example: "/review the parser changes", hint: "[focus]" },
     Cmd { name: "/help", args: "", group: Group::Info, about: "Show this help, or search it: /help <words>", short: "Help, or search it", example: "/help diff", hint: "" },
     Cmd { name: "/recipe", args: "[name args]", group: Group::Project, about: "List recipes, or run one: a saved sequence of steps, one turn each", short: "Recipes: saved sequences of steps", example: "/recipe fix-tests the parser", hint: "[name] [args]" },
@@ -143,10 +142,10 @@ pub fn command_names() -> Vec<&'static str> {
     COMMANDS.iter().map(|c| c.name).collect()
 }
 
-/// The names no command, recipe or skill of the person's own can have: every command, and the names
-/// `/agents` and `/plugins` took over, which still open them.
+/// The names no command, recipe or skill of the person's own can have: every command, and the old
+/// names that still open the command that took them over.
 pub fn taken_names() -> Vec<&'static str> {
-    command_names().into_iter().chain(crate::command::retired::AGENTS).chain(crate::command::retired::PLUGINS).collect()
+    command_names().into_iter().chain(crate::command::retired::old_names().map(|(old, _)| old)).collect()
 }
 
 /// `/diff [file]`: the command with its argument synopsis, or `None` for a name that is
