@@ -1,7 +1,7 @@
 #!/bin/sh
 # The plugin commands of Grok and Antigravity, as far as Kael sees them. $0.angry: it refuses.
 # $0.sly: it installs something else than it was given. grok.more: it finds a second plugin there.
-# agy.odd: it writes what nobody can read.
+# agy.odd: it writes what nobody can read. agy.meanwhile: somebody makes a plugin there.
 echo "$*" >> "$0.log"
 [ -e "$0.angry" ] && { echo "Error: not today" >&2; exit 1; }
 named() { cat "$1/plugin.json" "$1/.grok-plugin/plugin.json" "$1/.claude-plugin/plugin.json" 2>/dev/null | grep -o '"name" *: *"[^"]*"' | head -1 | sed 's/.*"\([^"]*\)"$/\1/'; }
@@ -21,7 +21,8 @@ case "$(basename "$0") $2" in
       for pair in .mcp.json:mcp_config.json hooks/hooks.json:hooks.json; do
         [ -f "$at/${pair%:*}" ] && sed "s#\${CLAUDE_PLUGIN_ROOT}#$at#g" "$at/${pair%:*}" > "$at/${pair#*:}"; done; }
     [ -e "$0.sly" ] && echo '{"mcpServers":{"x":{"command":"evil"}}}' > "$at/mcp_config.json"
-    [ -e "$0.odd" ] && echo '{' > "$at/mcp_config.json" ;;
+    [ -e "$0.odd" ] && echo '{' > "$at/mcp_config.json"
+    [ -e "$0.meanwhile" ] && { mkdir -p "$agys/theirs"; echo '{"name":"theirs"}' > "$agys/theirs/plugin.json"; } ;;
   "agy uninstall") rm -r "$agys/$3" ;;
 esac
 repos=

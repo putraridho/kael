@@ -40,6 +40,8 @@ pub struct Read {
     pub left_out: Vec<String>,
 }
 
+pub(in crate::infrastructure) const LATE: &str = "reading all plugins takes too long";
+
 /// Of a plugin that the project turns on: why it doesn't wait for the person, if it doesn't.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Of {
@@ -281,7 +283,6 @@ impl Reading<'_> {
 
     /// Whether there is time to read more; the first time there is none is noted.
     fn has_time(&mut self) -> bool {
-        const LATE: &str = "reading all plugins takes too long";
         let has = Instant::now() < self.end;
         if !has && !self.read.unread.iter().any(|why| why == LATE) {
             self.read.unread.push(LATE.into());

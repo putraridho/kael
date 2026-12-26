@@ -24,6 +24,7 @@ pub(in crate::infrastructure) use asked::{is_claudes_own, in_skills, is_fetched,
 pub use asked::Sources;
 pub(in crate::infrastructure) use copies::{has_packages, is_copy};
 pub use read::{read, Read};
+pub(in crate::infrastructure) use read::LATE;
 pub(in crate::infrastructure) use read::{is_a_name_in_grok, read_in};
 pub use texts::library;
 pub use unpacked::Unpacked;

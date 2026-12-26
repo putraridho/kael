@@ -807,7 +807,7 @@ fn what_cannot_be_done_says_why() {
     let mut theirs = open(Listed { held: vec![Held { id: "demo".into(), ..held(Provider::Antigravity, State::Installed) }], ..demo() }, false);
     press(&mut theirs, &[KeyCode::Char('d')]);
     let page = shown(&theirs, 80, 28);
-    assert!(page.contains("[y] delete it from antigravity") && page.contains("Antigravity deletes its folder") && page.contains("add it again"), "{page}");
+    assert!(page.contains("[y] delete it from antigravity") && page.contains("then no copy is left"), "{page}");
 
     let mut low = open(demo(), false).deleting();
     assert!(!shown(&low, 40, 9).contains("[y]"));

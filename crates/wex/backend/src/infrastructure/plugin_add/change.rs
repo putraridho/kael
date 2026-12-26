@@ -14,12 +14,14 @@ use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::plugin_hold::trust_in_codex;
 use crate::infrastructure::toml_tables;
 use crate::infrastructure::mcp_project_servers::settings;
-use crate::infrastructure::plugin_list::{expect, forget, is_copy, keep_only, read_in, Files, For, Held, Listed, Sources, State, Why};
+use crate::infrastructure::plugin_list::{expect, forget, is_copy, keep_only, read_in, Files, For, Held, Listed, Sources, State, Why, LATE};
 
 const STILL_NAMED: &str = "it is deleted, but its name is still in";
 /// Where Grok keeps what it installed.
 const INSTALLED: &str = "installed-plugins";
 const MEANWHILE: &str = "it got this plugin in the meantime, so Kael left it as it is";
+const NOT_THERE: &str = "it says that it added the plugin, but it isn't there";
+const PLUGINS_OF_ANTIGRAVITY: &str = ".gemini/config/plugins";
 const STOPPED: &str = "you stopped it";
 const NO_FOLDER: &str = "there is no folder to keep your yes in";
 
@@ -28,12 +30,9 @@ type Done = Vec<(Provider, Result<(), String>)>;
 /// Add `plugin` to each of `providers`, with the person's yes to what they read. One that fails
 /// leaves the others as they are.
 pub fn add(from: &Sources, plugin: &ToAdd, providers: &[Provider], stop: &Stop) -> Done {
-    let put = match () {
-        () if !plugin.is_as_read() => Err("its files changed since you read them. Open it again to read it as it is now".into()),
-        () if plugin.is_bare => put(from, plugin),
-        () => Ok(()),
-    };
-    let done: Done = FROM_MARKETPLACES.into_iter().chain([Provider::Antigravity, Provider::Grok]).filter(|provider| providers.contains(provider)).map(|provider| (provider, put.clone().and_then(|()| match provider {
+    let is_as_read = if plugin.is_as_read() { Ok(()) } else { Err("its files changed since you read them. Open it again to read it as it is now".to_string()) };
+    let put = is_as_read.clone().and_then(|()| if plugin.is_bare && providers.iter().any(|provider| FROM_MARKETPLACES.contains(provider)) { put(from, plugin) } else { Ok(()) });
+    let done: Done = FROM_MARKETPLACES.into_iter().chain([Provider::Antigravity, Provider::Grok]).filter(|provider| providers.contains(provider)).map(|provider| (provider, if FROM_MARKETPLACES.contains(&provider) { &put } else { &is_as_read }.clone().and_then(|()| match provider {
         Provider::Antigravity => add_to_antigravity(from, plugin, stop),
         Provider::Grok if uses_claudes(from, &plugin.offer.id()) => Ok(()),
         _ => add_to(from, plugin, provider, stop),
@@ -89,11 +88,8 @@ fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &Stop) -> Re
             return Err(format!("Kael can't tell whether it was added, and keeps it off: {why}"));
         }
         forget(user, provider, &id)?;
-        let others: Vec<String> = new().filter(|_| provider == Provider::Grok && done.is_ok()).map(|held| held.id.clone()).collect();
-        if !others.is_empty() {
-            return Err(take_out_again(from, user, provider, &id, was_named, Differs::Others(others)));
-        }
-        return Err(done.err().unwrap_or_else(|| "it says that it added the plugin, but it isn't there".into()));
+        let others: Vec<String> = new().filter(|_| provider == Provider::Grok).map(|held| held.id.clone()).collect();
+        return Err(done.err().unwrap_or_else(|| NOT_THERE.into()) + &also_new(&others));
     };
     let brings_others = provider == Provider::Claude && (!read_by.needs.is_empty() || !files.says_as(&read_by.files));
     let is_with_it = |held: &&Held| match provider {
@@ -137,6 +133,7 @@ fn add_to_antigravity(from: &Sources, plugin: &ToAdd, stop: &Stop) -> Result<(),
     if stop.load(Ordering::Relaxed) {
         return Err(STOPPED.into());
     }
+    let folder = from.home.as_ref().ok_or(NO_FOLDER)?.join(PLUGINS_OF_ANTIGRAVITY);
     let before = Has::now(from, PROVIDER);
     if let Some(why) = before.unread {
         return Err(format!("Kael can't tell what it has: {why}"));
@@ -144,37 +141,57 @@ fn add_to_antigravity(from: &Sources, plugin: &ToAdd, stop: &Stop) -> Result<(),
     if before.own(&id).is_some() {
         return Err(MEANWHILE.into());
     }
+    if folder.join(&id).symlink_metadata().is_ok() {
+        return Err(format!("there is something at {} already, which the plugin would go into", folder.join(&id).display()));
+    }
+    let had = names_in(&folder);
     let done = own_command::install(&from.dir, PROVIDER, &id, plugin, stop);
+    let also = also_new(&names_in(&folder).into_iter().filter(|name| *name != id && !had.contains(name)).collect::<Vec<_>>());
     let now = Has::now(from, PROVIDER);
-    let others: Vec<String> = now.all.iter().filter(|held| held.id != id && !before.all.iter().any(|had| had.id == held.id)).map(|held| held.id.clone()).collect();
-    let files = now.own(&id).map(|held| held.files.clone().unwrap_or_default());
-    let is_it = files.as_ref().is_some_and(|files| {
-        let known = commands(&read_by.files);
-        files.parts.unread.is_empty() && commands(files).iter().all(|made| known.contains(made))
-    });
-    if is_it && others.is_empty() && done.is_ok() && plugin.is_as_read() {
-        return if now.own(&id).is_some_and(|held| held.state == State::Off) { Err("it is added, but turned off there".into()) } else { Ok(()) };
+    if let Some(why) = now.unread {
+        return Err(format!("Kael can't tell whether it was added: {why}. Careful: Antigravity may use it already{also}"));
     }
-    let came: Vec<String> = files.is_some().then(|| id.clone()).into_iter().chain(others).collect();
-    if came.is_empty() {
-        return Err(done.err().unwrap_or_else(|| "it says that it added the plugin, but it isn't there".into()));
-    }
-    let _ = came.iter().map(|id| uninstall(from, PROVIDER, id, &Stop::default())).filter(Result::is_err).count();
+    let Some(held) = now.own(&id) else {
+        let is_there = folder.join(&id).symlink_metadata().is_ok();
+        let why = done.err().unwrap_or_else(|| if is_there { format!("Kael doesn't know what it made of the plugin. Look at {}", folder.join(&id).display()) } else { NOT_THERE.into() });
+        return Err(why + &also);
+    };
+    let files = held.files.clone().unwrap_or_default();
+    let known = commands(&read_by.files);
+    let why = match done {
+        Err(why) if stop.load(Ordering::Relaxed) => why,
+        Err(why) => return Err(format!("{why}. Careful: there is a plugin called {id} there now, which can be a part of this one{also}")),
+        Ok(()) if !files.parts.unread.is_empty() => format!("Kael can't read all that it made of the plugin ({})", files.parts.unread.join(", ")),
+        Ok(()) if !commands(&files).iter().all(|made| known.contains(made)) || !plugin.is_as_read() => "it made something else of the plugin than you read".into(),
+        Ok(()) if held.state == State::Off => return Err(format!("it is added, but turned off there{also}")),
+        Ok(()) if !also.is_empty() => return Err(format!("it is added{also}")),
+        Ok(()) => return Ok(()),
+    };
+    let _ = uninstall(from, PROVIDER, &id, &Stop::default());
     let now = Has::now(from, PROVIDER);
-    let left: Vec<&str> = came.iter().map(String::as_str).filter(|id| now.own(id).is_some()).collect();
-    let why = done.err().unwrap_or_else(|| "it made something else of it than you read".into());
-    Err(if left.is_empty() { format!("{why}, so Kael deleted it there again") } else { format!("{why}, and Kael couldn't delete {} there again. Careful: Antigravity uses it until you delete it there", left.join(", ")) })
+    Err(if now.unread.is_none() && now.own(&id).is_none() { format!("{why}, so Kael deleted it there again{also}") } else { format!("{why}, and Kael couldn't delete it there again. Careful: Antigravity uses it until you delete it there{also}") })
+}
+
+/// The end of a sentence on what came with a plugin, or in the same moment, which stays as it is.
+fn also_new(others: &[String]) -> String {
+    if others.is_empty() { String::new() } else { format!(". Careful: there is more now that you haven't read ({})", others.join(", ")) }
+}
+
+fn names_in(folder: &Path) -> Vec<String> {
+    let names = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned());
+    names.filter(|name| !name.starts_with('.')).collect()
 }
 
 /// What a plugin starts or connects to, without where its folder is. An entry that Kael can't read goes
 /// in as it is.
-fn commands(files: &Files) -> Vec<String> {
+pub(super) fn commands(files: &Files) -> Vec<String> {
+    let real = files.folder.canonicalize().unwrap_or_else(|_| files.folder.clone()).display().to_string();
     let words = |entry: &Value| {
         let args = entry["args"].as_array().into_iter().flatten();
         let words = [&entry["command"], &entry["url"], &entry["serverUrl"], &entry["httpUrl"]].into_iter().chain(args).filter_map(Value::as_str);
         let line = words.collect::<Vec<_>>().join(" ");
         let line = if line.trim().is_empty() || entry["command"].is_array() || entry["command"].is_object() { entry.to_string() } else { line };
-        ["${CLAUDE_PLUGIN_ROOT}", "$CLAUDE_PLUGIN_ROOT", "${PLUGIN_ROOT}", &files.folder.display().to_string()].iter().fold(line, |line, root| line.replace(root, "<plugin>"))
+        ["${CLAUDE_PLUGIN_ROOT}", "$CLAUDE_PLUGIN_ROOT", "${PLUGIN_ROOT}", &real, &files.folder.display().to_string()].iter().fold(line, |line, root| line.replace(root, "<plugin>"))
     };
     files.parts.servers.iter().map(|server| words(&server.entry)).chain(files.parts.hooks.iter().map(|hook| words(&hook.entry))).collect()
 }
@@ -245,11 +262,13 @@ impl Has {
         };
         let config = files.first().cloned().flatten().filter(|_| provider == Provider::Grok).and_then(|file| settings(&file, true).ok().flatten()).unwrap_or_default();
         let named = config["plugins"]["enabled"].as_array().into_iter().flatten().filter_map(|name| name.as_str().map(str::to_string)).collect();
-        let its_folder = from.home.as_ref().map(|home| home.join(".gemini/config/plugins")).filter(|folder| provider == Provider::Antigravity && folder.is_dir());
+        let its_folder = from.home.as_ref().map(|home| home.join(PLUGINS_OF_ANTIGRAVITY)).filter(|folder| provider == Provider::Antigravity && folder.is_dir());
         let closed = its_folder.filter(|folder| std::fs::read_dir(folder).is_err()).map(|folder| format!("{} can't be read", folder.display()));
         let unread = files.into_iter().flatten().find_map(|file| settings(&file, true).err()).or(closed);
         let (mut all, mut everywhere) = (Vec::new(), Vec::new());
-        for listed in read_in(&from.with_the_yeses_of_now(), PATIENCE).plugins {
+        let read = read_in(&from.with_the_yeses_of_now(), PATIENCE);
+        let unread = unread.or(read.unread.into_iter().find(|why| why == LATE));
+        for listed in read.plugins {
             for held in listed.held.into_iter().filter(|held| held.provider == provider && !held.through_claude) {
                 if listed.place == Place::Everywhere {
                     everywhere.push(held.id.clone());
@@ -280,6 +299,17 @@ pub fn keeps(listed: &Listed, held: &Held) -> Option<String> {
         Provider::Grok => goes_with(held),
         _ => None,
     }
+}
+
+/// Whether two providers' copies in one row are one plugin. Grok and Antigravity name no marketplace, so
+/// for theirs the version and the names in them have to say it.
+pub fn is_the_same(one: &Held, other: &Held) -> bool {
+    let names = |held: &Held| held.files.as_ref().map(|files| {
+        let mut names = [files.parts.skills.clone(), files.parts.commands.clone()].concat();
+        names.sort();
+        names
+    });
+    one.id == other.id || !(one.id.contains('@') && other.id.contains('@')) && one.version == other.version && names(one).is_some() && names(one) == names(other)
 }
 
 /// The repository in Grok's folder that has the plugin in `folder`.
@@ -328,16 +358,14 @@ pub fn delete(from: &Sources, listed: &Listed, providers: &[Provider], stop: &St
         if let Some(why) = now.unread {
             return Err(format!("Kael can't tell whether it is gone: {why}"));
         }
-        if now.own(&held.id).is_none() && held.provider == Provider::Grok {
-            done.clone()?;
-        }
         if now.own(&held.id).is_some() {
             return Err(done.err().unwrap_or_else(|| "it says that it deleted the plugin, but it is still there".into()));
         }
         if held.provider == Provider::Claude {
             forget(user, Provider::Grok, &held.id)?;
         }
-        forget(user, held.provider, &held.id)
+        forget(user, held.provider, &held.id)?;
+        if held.provider == Provider::Grok { done } else { Ok(()) }
     };
     let done: Done = listed.held.iter().filter(|held| providers.contains(&held.provider)).map(|held| (held.provider, one(held))).collect();
     let is_kaels = |provider: &Provider| listed.by(*provider).is_some_and(|held| held.id == format!("{}@{}", listed.name, kaels::NAME));

@@ -24,7 +24,7 @@ mod own_command;
 mod tests;
 
 pub use super::mcp_health_check::Stop;
-pub use change::{add, delete, keeps};
+pub use change::{add, delete, is_the_same, keeps};
 pub use download::Repo;
 use download::Download;
 pub use look::{folder_there, is_a_place, look_in, read_again, read_offer, Found};

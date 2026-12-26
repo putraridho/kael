@@ -1,8 +1,8 @@
 //! Deleting a plugin from the AIs that have it.
 
 use kael_backend::infrastructure::mcp_list::Provider;
-use kael_backend::infrastructure::plugin_add::keeps;
-use kael_backend::infrastructure::plugin_list::Listed;
+use kael_backend::infrastructure::plugin_add::{is_the_same, keeps};
+use kael_backend::infrastructure::plugin_list::{Held, Listed};
 
 use super::draw::{title, Keys};
 use super::reader::Reader;
@@ -23,8 +23,8 @@ pub(super) struct Deleting {
 pub(super) fn what_goes(is_kaels: bool, from: &[Provider]) -> String {
     let what = if is_kaels { "This deletes its folder from Kael." } else { "Its files go, and your yes to what it runs." };
     let claudes = if from.contains(&Provider::Claude) { " Claude Code also deletes the settings and the data that the plugin saved there." } else { "" };
-    let folder = if from.contains(&Provider::Antigravity) { " Antigravity deletes its folder, also one that you made there yourself." } else { "" };
-    format!("{what}{claudes}{folder} You can add it again.")
+    let again = if from.contains(&Provider::Antigravity) { "You can add it again, unless you made it yourself in Antigravity: then no copy is left." } else { "You can add it again." };
+    format!("{what}{claudes} {again}")
 }
 
 impl Deleting {
@@ -33,10 +33,11 @@ impl Deleting {
     pub fn of(plugin: &Listed, only: &[Provider], id: Option<&str>) -> Self {
         let id = id.filter(|id| plugin.held.iter().any(|held| held.id.eq_ignore_ascii_case(id)));
         let is_one = plugin.held.iter().all(|held| held.id == plugin.held[0].id);
+        let is_another = |held: &Held| !held.id.contains('@') && !plugin.held.iter().all(|other| other.provider == held.provider || other.through_claude || is_the_same(held, other));
         let all: Vec<Tick> = plugin.held.iter().map(|held| Tick {
             provider: held.provider,
             from: held.from.clone().filter(|_| !is_one),
-            is_on: (only.is_empty() || only.contains(&held.provider)) && id.is_none_or(|id| held.id.eq_ignore_ascii_case(id)),
+            is_on: (only.is_empty() && !is_another(held) || only.contains(&held.provider)) && id.is_none_or(|id| held.id.eq_ignore_ascii_case(id)),
             why_not: keeps(plugin, held),
         }).collect();
         let is_kaels = plugin.pack.is_some();

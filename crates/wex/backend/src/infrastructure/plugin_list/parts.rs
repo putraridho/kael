@@ -206,7 +206,7 @@ impl Manifest {
             Some(Ok(text)) => {
                 let read = Self::from(text.unwrap_or_default());
                 let is_off = provider == Provider::Antigravity && read.whole["disabled"] == true;
-                Self { is_there: true, is_refused: !claude_takes(&read.whole), starts_off: read.starts_off || is_off, own_keys: read.whole.as_object().into_iter().flatten().map(|(key, _)| key.clone()).collect(), ..read }
+                Self { is_there: true, is_refused: !claude_takes(&read.whole), starts_off: if provider == Provider::Antigravity { is_off } else { read.starts_off }, own_keys: read.whole.as_object().into_iter().flatten().map(|(key, _)| key.clone()).collect(), ..read }
             }
             Some(Err((file, is_unsure))) => Self { is_there: true, is_refused: !is_unsure, is_unsure, unread: Some(file.to_string()), ..Self::default() },
         }

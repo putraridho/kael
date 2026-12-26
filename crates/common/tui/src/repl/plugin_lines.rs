@@ -174,10 +174,11 @@ fn to_delete<'a>(shelf: &'a Shelf, line: &Line) -> Result<(&'a Listed, Vec<Provi
     let is_named = |held: &Held| is_wanted(&held.provider) && (!is_an_id || held.id == line.words);
     let can = |plugin: &Listed| -> Vec<Provider> { plugin.held.iter().filter(|held| is_named(held) && plugin_add::keeps(plugin, held).is_none()).map(|held| held.provider).collect() };
     let ids = |plugin: &Listed| -> Vec<String> {
-        let mut ids: Vec<String> = plugin.held.iter().filter(|held| can(plugin).contains(&held.provider)).map(|held| held.id.clone()).collect();
-        if ids.iter().any(|id| id.contains('@')) {
-            ids.retain(|id| id.contains('@'));
-        }
+        let fit: Vec<&Held> = plugin.held.iter().filter(|held| can(plugin).contains(&held.provider)).collect();
+        let has_a_market = |held: &&&Held| held.id.contains('@');
+        let is_one_of_them = |held: &Held| fit.iter().filter(has_a_market).any(|other| plugin_add::is_the_same(held, other));
+        let named = |held: &&Held| if fit.iter().any(|other| other.id.contains('@')) && !held.id.contains('@') { format!("{} {}", held.id, held.provider.name()) } else { held.id.clone() };
+        let mut ids: Vec<String> = fit.iter().filter(|held| held.id.contains('@') || !is_one_of_them(held)).map(named).collect();
         ids.dedup();
         ids
     };
@@ -309,7 +310,11 @@ mod tests {
         assert_eq!(of("mix", &[]).unwrap_err(), "you have more than one plugin called mix. Name one: mix@one, mix@two");
         assert_eq!((of("mix@two", &[]).unwrap().1, of("mix", &[Provider::Claude]).unwrap().1), (vec![Provider::Codex], vec![Provider::Claude]), "never the other one");
         assert_eq!(of("mix@two", &[Provider::Claude]).unwrap_err(), "claude doesn't have mix@two");
-        assert_eq!(of("both", &[]).unwrap().1, [Provider::Claude, Provider::Antigravity], "Antigravity and Grok name no marketplace");
+        assert_eq!(of("both", &[]).unwrap_err(), "you have more than one plugin called both. Name one: both@one, both antigravity");
+        assert_eq!(of("both", &[Provider::Antigravity]).unwrap().1, [Provider::Antigravity]);
+        let same = |held: Held| Held { files: Some(kael_backend::infrastructure::plugin_list::Files::default()), ..held };
+        let both = listed("both", Place::Everywhere, vec![same(held(Provider::Claude, "both@one")), same(held(Provider::Antigravity, "both"))]);
+        assert_eq!(to_delete(&Shelf { plugins: vec![both], ..Shelf::default() }, &line("", "both", &[])).unwrap().1, [Provider::Claude, Provider::Antigravity], "Antigravity names no marketplace");
         assert_eq!(of("none", &[]).unwrap_err(), "there is no plugin called none");
     }
 }

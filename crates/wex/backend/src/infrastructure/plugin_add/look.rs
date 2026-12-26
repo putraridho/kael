@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
+use super::change::commands;
 use super::marketplaces::{called, files_of, first_files, has_a_list, in_folder, no_borrowed_name, of_repo};
 use super::{is_a_name, is_antigravitys, kaels, mark, own_command, Marketplace, Offer, Origin, Repo, Source, Stop, ToAdd, ADDS_TO, FROM_MARKETPLACES};
 
@@ -201,6 +202,23 @@ fn starts_more(these: &Parts, others: &Parts) -> bool {
         || !these.unread.is_empty()
 }
 
+/// Whether a command, its words or its environment name a file above the plugin's folder with `..`.
+fn leads_out(value: &Value) -> bool {
+    let ends = |c: char| c.is_whitespace() || ";&|(),:=<>`".contains(c);
+    let climbs = |word: &str| word.split(['/', '\\']).try_fold(0_usize, |depth, part| match part {
+        ".." => depth.checked_sub(1),
+        "" | "." => Some(depth),
+        root if root.starts_with('$') => Some(0),
+        _ => Some(depth + 1),
+    }).is_none();
+    match value {
+        Value::String(text) => text.replace(['"', '\''], "").split(ends).any(climbs),
+        Value::Array(all) => all.iter().any(leads_out),
+        Value::Object(all) => all.values().any(leads_out),
+        _ => false,
+    }
+}
+
 /// Why `provider` can't have the plugin.
 fn why_not(offer: &Offer, id: &str, provider: Provider, plugin: &Unpacked, folder: &Path, have: &[Listed]) -> Option<String> {
     let rows = || have.iter().filter(|listed| listed.place == Place::Everywhere);
@@ -238,13 +256,15 @@ fn why_not(offer: &Offer, id: &str, provider: Provider, plugin: &Unpacked, folde
         let how = if provider == Provider::Grok { " of small letters, digits and -" } else { "" };
         return Some(format!("it needs a plugin that has a name{how} in its manifest"));
     }
-    let of_its_own = || ["mcp_config.json", "hooks.json"].into_iter().find(|file| has(file));
-    if let Some(file) = of_its_own().filter(|_| provider == Provider::Antigravity && !is_antigravitys(folder)) {
-        return Some(format!("it was made for Claude Code, but has a {file} that Antigravity may take as its own"));
+    if provider == Provider::Antigravity && !is_antigravitys(folder) && ["mcp_config.json", "hooks.json"].into_iter().any(has) {
+        let (its_own, known) = (Unpacked::read(folder, &Value::Null, provider).files, commands(&plugin.files));
+        if !its_own.parts.unread.is_empty() || commands(&its_own).iter().any(|made| !known.contains(made)) {
+            return Some("it was made for Claude Code, but has a mcp_config.json or hooks.json that Antigravity may take as its own".into());
+        }
     }
-    let leads_out = |entry: &Value| entry.to_string().split(['"', ' ', '\'', '=']).any(|word| word.split('/').any(|part| part == ".."));
     let parts = &plugin.files.parts;
-    if provider == Provider::Grok && parts.servers.iter().map(|server| &server.entry).chain(parts.hooks.iter().map(|hook| &hook.entry)).any(leads_out) {
+    let entries = parts.servers.iter().map(|server| &server.entry).chain(parts.hooks.iter().map(|hook| &hook.entry)).chain(parts.programs.iter().map(|program| &program.entry));
+    if provider == Provider::Grok && entries.flat_map(|entry| [&entry["command"], &entry["args"], &entry["env"]]).any(leads_out) {
         return Some("it starts something outside its own folder, which your yes wouldn't cover".into());
     }
     if let Some(why) = own_command::for_grok(offer, folder).err().filter(|_| provider == Provider::Grok) {

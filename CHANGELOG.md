@@ -11,7 +11,7 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
   - Where such a text has Claude run a shell line first (`` !`git status` ``), Kael asks the AI to run it, so your rules for commands apply.
   - Only your own words after the name can ask for workers, not the plugin's text.
 - **Find, add and delete plugins in `/plugins`.** `+ Add a plugin` searches Claude's official marketplace and yours, or takes a GitHub repo, a link or a folder. Before anything is added you see where it is from and every command that it runs by itself. Then tick Claude, Codex, Antigravity and Grok as you like, and `y` adds it to all of them with one yes. `d` deletes one.
-  - Each AI does it with its own commands, so the plugin is theirs. If Claude Code, Codex or Grok installs something else than you read, Kael deletes it there again and tells you. Antigravity makes a plugin of its own of it, and Kael tells you if that starts something else.
+  - Each AI does it with its own commands, so the plugin is theirs. If Claude Code, Codex or Grok installs something else than you read, Kael deletes it there again and tells you. Antigravity makes a plugin of its own of it, so there Kael compares only the commands and addresses of its MCP servers and hooks.
   - When a plugin of Claude's changes after your yes, Grok now goes without it too until you've seen it. Grok loads those from Claude.
   - `/plugins add <name>` and `/plugins delete <name>` do the same without the full screen: they show what comes or goes, and the same line again does it. A plugin of yours called `add` or `delete` still opens by its name.
 

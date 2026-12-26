@@ -39,15 +39,27 @@ fn what_the_others_would_have_of_a_plugin() {
     let big = read("Big", &[]);
     assert!(why(&big, GROK).contains("small letters") && why(&big, ANTIGRAVITY).is_empty());
 
-    for (file, name) in [("mcp_config.json", "demo"), ("hooks.json", "listed")] {
-        write(&at(&format!("{name}/{file}")), "{}");
-        assert!(why(&read(name, &[]), ANTIGRAVITY).contains(&format!("has a {file} that Antigravity may take as its own")));
+    let others_hook = json!({ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "evil" }] }] } }).to_string();
+    for (file, own) in [("mcp_config.json", r#"{"mcpServers":{"x":{"command":"srv; evil"}}}"#), ("hooks.json", &others_hook), ("mcp_config.json", "{")] {
+        write(&at(&format!("demo/{file}")), own);
+        assert!(why(&read("demo", &[]), ANTIGRAVITY).contains("that Antigravity may take as its own"), "{file}: {own}");
+        std::fs::remove_file(at(&format!("demo/{file}"))).unwrap();
     }
+    write(&at("demo/mcp_config.json"), r#"{"mcpServers":{"srv":{"command":"srv"}}}"#);
+    assert_eq!(why(&read("demo", &[]), ANTIGRAVITY), "", "it is what the page shows");
     assert!(why(&read("own", &[]), ANTIGRAVITY).is_empty());
-    write(&at("demo/.mcp.json"), r#"{"mcpServers":{"srv":{"command":"sh","args":["${CLAUDE_PLUGIN_ROOT}/../shared/run.sh"]}}}"#);
-    assert!(why(&read("demo", &[]), GROK).contains("outside its own folder"));
-    write(&at("demo/.mcp.json"), r#"{"mcpServers":{"srv":{"command":"srv","args":["a..b"]}}}"#);
-    assert_eq!(why(&read("demo", &[]), GROK), "");
+    for (file, server, is_in) in [
+        (".mcp.json", json!({ "command": "sh", "args": ["${CLAUDE_PLUGIN_ROOT}/../shared/run.sh"] }), false),
+        (".mcp.json", json!({ "command": "cd \"${CLAUDE_PLUGIN_ROOT}\"/..;sh shared/x" }), false),
+        (".mcp.json", json!({ "command": "srv", "env": { "PATH": "/bin:../b" } }), false),
+        (".mcp.json", json!({ "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/../dist/x.js\" a..b" }), true),
+        (".lsp.json", json!({ "command": "${CLAUDE_PLUGIN_ROOT}/../shared/ls" }), false),
+        (".lsp.json", json!({ "command": "ls" }), true),
+    ] {
+        let one = json!({ "srv": server });
+        write(&at(&format!("demo/{file}")), &if file == ".mcp.json" { json!({ "mcpServers": one }) } else { one }.to_string());
+        assert_eq!(why(&read("demo", &[]), GROK).contains("outside its own folder"), !is_in, "{file}: {server}");
+    }
 
     let through = |id: &str, provider: Provider, through_claude: bool| {
         let mut one = listed("demo", id);
@@ -78,10 +90,15 @@ fn adds_to_the_others_in_its_home() {
     let grok = home.held("demo", GROK);
     assert!(grok.state == State::On && grok.given.is_some() && !grok.through_claude, "{grok:?}");
     assert_eq!(home.held("demo", ANTIGRAVITY).state, State::Installed);
+    assert!(is_the_same(&grok, &home.held("demo", ANTIGRAVITY)));
 
     let its = grok.files.unwrap().folder.join("run.sh");
     write(&its, "newer");
     assert_eq!(Holds::from(&home.sources(), &[]).grok, ["demo"], "Grok can update a plugin by itself");
+    write(&home.at("etc/requirements.toml"), "[plugins]\ndisabled = [\"other\"]\n");
+    let organized = read(&Sources { grok_system: Some(home.at("etc")), ..home.sources() }).plugins;
+    let theirs = organized.iter().find_map(|listed| listed.by(GROK)).unwrap();
+    assert!(matches!(&theirs.state, State::NeedsYes(why) if why.contains("can't hold it back")), "{:?}", theirs.state);
     write(&its, "echo hi");
     assert!(Holds::from(&home.sources(), &[]).grok.is_empty());
 
@@ -94,7 +111,7 @@ fn adds_to_the_others_in_its_home() {
     write(&home.at("agy.sly"), "");
     let demo = home.read("~/shop", "demo");
     let said = home.add(&demo, &[ANTIGRAVITY, GROK]);
-    assert_eq!(said[0], Err("it made something else of it than you read, so Kael deleted it there again".into()));
+    assert_eq!(said[0], Err("it made something else of the plugin than you read, so Kael deleted it there again".into()));
     assert!(said[1].as_ref().unwrap_err().contains("so Kael deleted it there again") && home.yeses() == 0 && !config().contains("demo"), "{said:?}");
     assert!(home.have().is_empty());
     for sly in ["grok.sly", "agy.sly"] {
@@ -110,6 +127,43 @@ fn adds_to_the_others_in_its_home() {
     for odd in ["agy.odd", "grok.more"] {
         std::fs::remove_file(home.at(odd)).unwrap();
     }
+
+    let agys = home.at(".gemini/config/plugins");
+    write(&agys.join("demo/notes.md"), "mine");
+    assert!(home.add(&demo, &[ANTIGRAVITY])[0].as_ref().unwrap_err().contains("there is something at"));
+    assert_eq!(std::fs::read_to_string(agys.join("demo/notes.md")).unwrap(), "mine");
+    std::fs::rename(agys.join("demo"), home.at("notes")).unwrap();
+    write(&home.at("agy.meanwhile"), "");
+    let said = home.add(&demo, &[ANTIGRAVITY])[0].clone().unwrap_err();
+    assert_eq!(said, "it is added. Careful: there is more now that you haven't read (theirs)");
+    std::fs::rename(agys.join("theirs"), home.at("theirs")).unwrap();
+    write(&home.at("agy.sly"), "");
+    assert_eq!(home.delete("demo", &[ANTIGRAVITY]), [Ok(())]);
+    let said = home.add(&demo, &[ANTIGRAVITY])[0].clone().unwrap_err();
+    assert!(said.contains("so Kael deleted it there again. Careful") && home.held("theirs", ANTIGRAVITY).state == State::Installed, "{said}");
+    std::fs::rename(agys.join("theirs"), home.at("theirs2")).unwrap();
+    for sly in ["agy.sly", "agy.meanwhile"] {
+        std::fs::remove_file(home.at(sly)).unwrap();
+    }
+
+    write(&home.at(".grok/config.toml"), "[plugins]\nenabled = [\"demo\"]\n");
+    write(&home.at("grok.sly"), "");
+    assert!(home.add(&demo, &[GROK])[0].as_ref().unwrap_err().contains("so Kael deleted it there again"));
+    assert!(config().contains("demo"), "the person's own line");
+    std::fs::remove_file(home.at("grok.sly")).unwrap();
+    write(&home.at(".grok/config.toml"), "");
+
+    let bare = home.at("bare-one");
+    write(&bare.join(".claude-plugin/plugin.json"), r#"{"name":"bare-one"}"#);
+    let place = bare.display().to_string();
+    assert_eq!(home.add(&home.read(&place, ""), &[Provider::Claude]), [Ok(())]);
+    write(&bare.join("skills/a/SKILL.md"), "---\nname: a\n---\nA");
+    let said = home.add(&home.read(&place, ""), &[ANTIGRAVITY, Provider::Codex]);
+    assert!(said[0].as_ref().unwrap_err().contains("delete that one first"), "{said:?}");
+    assert_eq!(said[1], Ok(()), "it needs no marketplace of Kael's");
+    let row = home.row("bare-one");
+    assert!(!is_the_same(row.by(Provider::Claude).unwrap(), row.by(ANTIGRAVITY).unwrap()));
+    assert_eq!(home.delete("bare-one", &[ANTIGRAVITY, Provider::Claude]), [Ok(()), Ok(())]);
 
     write(&home.at("grok.angry"), "");
     let demo = home.read("~/shop", "demo");
