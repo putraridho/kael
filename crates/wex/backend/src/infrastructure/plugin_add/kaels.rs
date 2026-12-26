@@ -113,8 +113,8 @@ fn clear(folder: &Path) -> Result<(), String> {
     }
 }
 
-/// Copy the files of a plugin, without its history and what Python kept of it. A link stays one, and leads nowhere where it
-/// led out of the plugin.
+/// Copy the files of a plugin, without its history and what Python kept of it. A link stays one, and leads
+/// nowhere where it led out of the plugin.
 fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
     for entry in std::fs::read_dir(from)? {

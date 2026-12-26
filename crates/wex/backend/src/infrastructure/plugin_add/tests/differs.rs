@@ -541,7 +541,62 @@ fn has_one_for_the_project_too() {
     let state = |folder: &str| its.iter().find(|held| held.files.as_ref().unwrap().folder.ends_with(folder)).unwrap().state.clone();
     assert!(state("old") == State::On && matches!(state("1"), State::Unused(_)), "{its:?}");
     assert!(Holds::from(&home.sources(), &[]).claude.is_empty());
-    assert!(home.read("o/shop", "demo").of(Provider::Claude).is_err());
+    now["plugins"]["demo@shop"].as_array_mut().unwrap().pop();
+    write(&list, &now.to_string());
+    assert!(matches!(home.held("demo", Provider::Claude).state, State::NeedsYes(_)), "without the other one that yes can only be for this one");
+    std::fs::remove_file(home.at("kael/plugins-approved")).unwrap();
+    let notes = home.read("o/shop", "demo").notes;
+    assert!(notes.iter().any(|note| note.contains("a copy of it for this project already")), "{notes:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_plugin_is_read_as_claude_code_will_get_it() {
+    in_a_home("differs::reads_what_claude_code_just_got");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "run by a_plugin_is_read_as_claude_code_will_get_it"]
+fn reads_what_claude_code_just_got() {
+    let home = Home::here();
+    home.shop_is_a_repository();
+    git(&home.at("shop"), &["config", "uploadpack.allowAnySHA1InWant", "true"]);
+    assert_eq!(home.add(&home.read("o/shop", "demo"), &[Provider::Claude]), [Ok(())]);
+    assert_eq!(home.delete("demo", &[Provider::Claude]), [Ok(())]);
+    let commit = std::fs::read_to_string(home.at("shop/.git/HEAD")).unwrap();
+    let commit = std::fs::read_to_string(home.at("shop/.git").join(commit.trim().strip_prefix("ref: ").unwrap())).unwrap();
+    write(&home.at("shop/plugins/demo/run.sh"), "newer");
+    git(&home.at("shop"), &["commit", "-q", "-am", "two"]);
+    let run = || {
+        let shop = marketplaces::called(&home.sources(), "shop", None, &Stop::default()).unwrap();
+        std::fs::read_to_string(read_offer(offer(&shop, "demo"), &[], &Stop::default()).unwrap().folder.join("run.sh")).unwrap()
+    };
+    assert_eq!(run(), "newer");
+    write(&home.at(".claude/plugins/marketplaces/shop/.gcs-sha"), &commit);
+    assert_eq!(run(), "echo hi", "it comes from there");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_was_used_before_is_added_without_what_python_kept() {
+    in_a_home("differs::adds_a_used_folder");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "run by a_folder_that_was_used_before_is_added_without_what_python_kept"]
+fn adds_a_used_folder() {
+    let home = Home::here();
+    write(&home.at("mine/lib/x.py"), "x = 1\n");
+    write(&home.at("mine/lib/__pycache__/x.cpython-314.pyc"), "code");
+    write(&home.at("mine/.claude-plugin/plugin.json"), r#"{"name":"mine"}"#);
+    assert_eq!(home.add(&home.read("~/mine", "mine"), &[Provider::Claude]), [Ok(())]);
+    assert!(home.at("mine/lib/__pycache__/x.cpython-314.pyc").is_file());
+    let folder = home.held("mine", Provider::Claude).files.unwrap().folder;
+    assert!(folder.join("lib/x.py").is_file() && !folder.join("lib/__pycache__").exists());
+    write(&home.at("mine/lib/__pycache__/x.cpython-314.pyc"), "other code");
+    assert_eq!(home.add(&home.read("~/mine", "mine"), &[Provider::Codex]), [Ok(())], "it is still the same one");
 }
 
 #[test]
