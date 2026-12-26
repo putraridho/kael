@@ -11,6 +11,7 @@ use kael_backend::infrastructure::plugin_add::{self, folder_there, is_a_place, i
 use kael_backend::infrastructure::plugin_list::{Held, Listed, State};
 
 use super::plugin_host::{its_rows, waits_for, Plugins, COMMENTS_GONE};
+use crate::command::{as_typed, unquoted};
 use crate::render::look::Look;
 use crate::render::truncate_to_width;
 use crate::views::mcp_picker::in_a_row;
@@ -130,7 +131,7 @@ impl Line {
             only.insert(0, provider);
             rest.pop();
         }
-        Self { place, words: rest.join(" "), only }
+        Self { place, words: unquoted(&rest.join(" ")).into(), only }
     }
 
     pub fn of(typed: &str, home: Option<&Path>, dir: &Path) -> Self {
@@ -140,7 +141,9 @@ impl Line {
     /// The line as it is typed, after what it does.
     fn shown(&self) -> String {
         let only = self.only.iter().map(|provider| provider.name());
-        let words = self.place.iter().map(String::as_str).chain([self.words.as_str()]).chain(only).filter(|word| !word.is_empty());
+        let ends_as_an_ai = self.words.split(' ').next_back().and_then(Provider::named).is_some();
+        let words = if ends_as_an_ai { as_typed(&self.words) } else { self.words.clone() };
+        let words = self.place.iter().map(String::as_str).chain([words.as_str()]).chain(only).filter(|word| !word.is_empty());
         visible(&words.collect::<Vec<_>>().join(" "))
     }
 }
@@ -201,7 +204,8 @@ impl Plugins {
         }
         let mark = mark_of_update(&newest.plugin.version(), &of);
         if !of.is_empty() && shown.contains(&mark) {
-            let left = left_behind(&newest, line, &of).unwrap_or_default();
+            let behind: Vec<(Provider, Option<&str>)> = newest.of.iter().filter(|one| line.only.is_empty() && !of.contains(&one.was.provider)).map(|one| (one.was.provider, one.why_not.as_deref())).collect();
+            let left = left_behind(&behind, &line.words);
             return self.bring(&newest, &of, stop).line.map(|said| Typed::Done(format!("{said}{left}"))).map_err(|why| format!("{why}{left}"));
         }
         let others: Vec<&str> = newest.of.iter().filter(|one| one.why_not.is_none()).map(|one| one.was.provider.name()).collect();
@@ -366,6 +370,16 @@ impl Plugins {
     }
 }
 
+/// What to say of the AIs that an update left at the version that they have, each with why it can't have the
+/// newest one. One without a reason was left out, because it can have another plugin of that name.
+fn left_behind(of: &[(Provider, Option<&str>)], words: &str) -> String {
+    let one = |(provider, why): &(Provider, Option<&str>)| match why {
+        Some(why) => format!(" {} keeps the version that it has: {}.", provider.name(), visible(why).trim_end_matches('.')),
+        None => format!(" {0} keeps the one that it has, which can be another plugin of the same name. To update it too: /plugins update {1} {0}", provider.name(), visible(words)),
+    };
+    of.iter().map(one).collect()
+}
+
 /// Why a copy whose files are gone isn't of use, as its page says it.
 fn without_files(held: &Held) -> Option<&str> {
     match &held.state {
@@ -410,16 +424,6 @@ fn none_called(shelf: &Shelf, name: &str) -> String {
     format!("there is no plugin called {name}{unread}")
 }
 
-/// What stays as it is after `line` updated the plugin `of` some AIs: one without a marketplace waits until it
-/// is named.
-fn left_behind(newest: &plugin_add::ToUpdate, line: &Line, of: &[Provider]) -> Option<String> {
-    let is_left = |one: &&plugin_add::Update| one.why_not.is_none() && one.can_be_another && !of.contains(&one.was.provider);
-    let left: Vec<Provider> = newest.of.iter().filter(is_left).map(|one| one.was.provider).collect();
-    let first = left.first().filter(|_| line.only.is_empty())?;
-    let (has, its) = if left.len() == 1 { ("has", "its") } else { ("have", "their") };
-    Some(format!(" {} still {has} {its} old one, which can be another plugin of the same name. To update that too: /plugins update {} {}", names(&left), visible(&line.words), first.name()))
-}
-
 /// What is said where the AIs of `line` have the newest version already: also when another one is off, and
 /// its old version stays for that.
 fn is_the_newest_already(plugin: &Listed, line: &Line, newest: &plugin_add::ToUpdate) -> Option<Result<String, String>> {
@@ -431,7 +435,7 @@ fn is_the_newest_already(plugin: &Listed, line: &Line, newest: &plugin_add::ToUp
     let is_left_off = |one: &plugin_add::Update| one.why_not.is_some() && one.was.state == State::Off;
     let on: Vec<Provider> = plugin.held.iter().filter(|held| !held.through_claude && held.state != State::Off).map(|held| held.provider).collect();
     match () {
-        () if !waits.is_empty() && !is_left => Some(Err(format!("{name} is the newest version already in {}, but Kael keeps it off there until you say yes to it: /plugins {name}", names(&waits)))),
+        () if !waits.is_empty() && !is_left => Some(Err(format!("{name} is the newest version already in {}, but Kael keeps it off there until you say yes to it: /plugins {}", names(&waits), visible(&crate::command::as_typed(&plugin.name))))),
         () if !line.only.is_empty() && !is_left && line.only.iter().all(has) => Some(Ok(format!("{name} is the newest version already in {}.", names(&line.only)))),
         () if is_left && line.only.is_empty() && waits.is_empty() && !on.is_empty() && newest.of.iter().all(is_left_off) => {
             let off: Vec<String> = newest.of.iter().filter_map(|one| Some(format!("{}: {}.", one.was.provider.name(), one.why_not.as_ref()?.trim_end_matches('.')))).collect();
@@ -523,6 +527,21 @@ mod tests {
             assert_eq!(read(typed), wanted, "{typed}");
             assert_eq!(wanted.shown(), typed);
         }
+        for (typed, wanted, shown) in [
+            ("\"my kit\"", line("", "my kit", &[]), "my kit"),
+            ("'my kit' codex", line("", "my kit", &[Provider::Codex]), "my kit codex"),
+            ("\"for codex\" claude", line("", "for codex", &[Provider::Claude]), "\"for codex\" claude"),
+            ("o/r \"codex\"", line("o/r", "codex", &[]), "o/r codex"),
+        ] {
+            assert_eq!((read(typed), wanted.shown()), (wanted, shown.to_string()), "{typed}");
+        }
+    }
+
+    #[test]
+    fn who_keeps_the_old_version_is_said_after_an_update() {
+        assert_eq!(left_behind(&[], "docs"), "");
+        let said = left_behind(&[(Provider::Codex, Some("it is off there.")), (Provider::Antigravity, None)], "docs");
+        assert_eq!(said, " codex keeps the version that it has: it is off there. antigravity keeps the one that it has, which can be another plugin of the same name. To update it too: /plugins update docs antigravity");
     }
 
     fn shop() -> Dir {
@@ -534,21 +553,6 @@ mod tests {
             shop.write(&format!("shop/{name}/skills/a/SKILL.md"), "A");
         }
         shop
-    }
-
-    #[test]
-    fn what_an_update_leaves_as_it_is_is_named() {
-        let shop = shop();
-        let Ok(Found::Plugin(plugin)) = plugin_add::look_in("./shop/docs", None, shop.path(), &[], &Stop::default()) else { panic!("it is a plugin") };
-        let one = |provider, can_be_another| {
-            let was = Held { provider, state: State::On, waits: None, given: None, id: "docs".into(), from: None, is_from_here: false, version: String::new(), files: None, without: vec![], through_claude: false };
-            plugin_add::Update { was, files: None, why_not: None, can_be_another }
-        };
-        let newest = plugin_add::ToUpdate { plugin: *plugin, of: vec![one(Provider::Claude, false), one(Provider::Antigravity, true)], notes: vec![] };
-        let said = |only: &[Provider], of: &[Provider]| left_behind(&newest, &line("", "docs", only), of);
-        let left = " antigravity still has its old one, which can be another plugin of the same name. To update that too: /plugins update docs antigravity";
-        assert_eq!(said(&[], &[Provider::Claude]).as_deref(), Some(left));
-        assert_eq!((said(&[Provider::Claude], &[Provider::Claude]), said(&[], &[Provider::Claude, Provider::Antigravity])), (None, None));
     }
 
     #[test]

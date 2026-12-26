@@ -22,6 +22,8 @@ pub struct Unpacked {
     pub files: Files,
     /// See [`super::Held::without`].
     pub without: Vec<String>,
+    /// The provider would find nothing to use in it.
+    pub is_nothing: bool,
     /// The plugins it can't work without, and the settings that it asks for.
     pub needs: Vec<String>,
     pub asks_for: Vec<String>,
@@ -43,11 +45,12 @@ impl Unpacked {
         manifest.loses_links = with_links.is_some();
         let mut files = Files { folder: folder.into(), parts: parts::of(folder, &manifest, provider), whole: Whole::of(manifest.says(), None) };
         files.look_at_all(end);
-        let mut without = without(provider, &files, &manifest, end);
-        without.extend(with_links.filter(|linked| linked.count() > files.parts.count()).map(|_| "what is a link".to_string()));
+        let mut left = without(provider, &files, &manifest, end);
+        left.parts.extend(with_links.filter(|linked| linked.count() > files.parts.count()).map(|_| "what is a link".to_string()));
         Self {
             own_name,
-            without,
+            without: left.parts,
+            is_nothing: left.is_all,
             needs: manifest.comes_with(entry),
             asks_for: manifest.asks_for(),
             refused: manifest.refused_by(provider),
@@ -64,11 +67,12 @@ impl Unpacked {
     pub(in crate::infrastructure) fn made_into_antigravitys(folder: &Path) -> Self {
         let mut claudes = Self::read(folder, &Value::Null, Provider::Claude);
         claudes.files.parts.unread.extend(parts::agents_that_bring_more(folder, &Manifest::of(folder, Provider::Claude), Provider::Claude));
-        let mut without = without(Provider::Antigravity, &claudes.files, &Manifest::default(), Instant::now() + PATIENCE);
+        let mut without = without(Provider::Antigravity, &claudes.files, &Manifest::default(), Instant::now() + PATIENCE).parts;
         let is_theme = |other: &parts::Other| other.kind == parts::THEMES;
         without.extend(claudes.files.parts.others.iter().filter(|other| is_theme(other)).map(|other| other.kind.to_string()));
         claudes.files.parts.others.retain(|other| !is_theme(other));
-        Self { without, needs: Vec::new(), ..claudes }
+        let is_nothing = !without.is_empty() && claudes.files.parts.are_nothing_to(Provider::Antigravity);
+        Self { without, is_nothing, needs: Vec::new(), ..claudes }
     }
 
     /// What the manifest of the plugin in `folder` says of its name and its version.
