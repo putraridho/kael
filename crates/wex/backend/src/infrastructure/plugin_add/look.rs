@@ -351,6 +351,17 @@ fn why_not(offer: &Offer, id: &str, provider: Provider, plugin: &Unpacked, folde
         return Some(format!("Kael can't read all that it runs: {}", plugin.files.parts.unread.join(", ")));
     }
     let is_on = |needed: &String| copies(Provider::Claude).any(|held| held.state == State::On && (held.id == *needed || held.id == format!("{needed}@{}", offer.marketplace)));
-    let missing: Vec<&str> = plugin.needs.iter().filter(|needed| provider == Provider::Claude && !is_on(needed)).map(String::as_str).collect();
-    (!missing.is_empty()).then(|| format!("it needs other plugins, which Claude would add without showing you what they run. Add them first: {}", missing.join(", ")))
+    let is_it = |held: &&Held, needed: &str| held.id == needed || held.id == format!("{needed}@{}", offer.marketplace);
+    let not_on = plugin.needs.iter().filter(|needed| provider == Provider::Claude && !is_on(needed)).map(|needed| (needed.as_str(), copies(Provider::Claude).find(|held| is_it(held, needed))));
+    let (there, missing): (Vec<_>, Vec<_>) = not_on.partition(|(_, held)| held.is_some());
+    if !missing.is_empty() {
+        return Some(format!("it needs other plugins, which Claude would add without showing you what they run. Add them first: {}", missing.iter().map(|(needed, _)| *needed).collect::<Vec<_>>().join(", ")));
+    }
+    let (waits, off): (Vec<_>, Vec<_>) = there.into_iter().partition(|(_, held)| held.is_some_and(Held::is_held_back));
+    let named = |all: &[(&str, Option<&Held>)]| all.iter().map(|(needed, _)| *needed).collect::<Vec<_>>().join(", ");
+    match () {
+        () if !waits.is_empty() => Some(format!("it needs other plugins, which wait for your yes. Say yes to them first: {}", named(&waits))),
+        () if !off.is_empty() => Some(format!("it needs other plugins, which don't work there now. Turn them on first: {}", named(&off))),
+        () => None,
+    }
 }

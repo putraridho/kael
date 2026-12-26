@@ -544,9 +544,10 @@ fn a_plugin_is_turned_off_and_updated_and_deleted_from_the_shell(w: &World) -> R
 
     let mut inside = env.clone();
     inside.insert("KAEL_TURN".into(), "x".into());
-    let mut n = Pty::start(w, &["plugins", "delete", "tidy", "--yes"], "plugin-shell-turn", Some(inside), 100, 30)?;
-    n.expect("only you can say yes", 20, "that an AI at work can't say yes")?;
-    drop(n);
+    for words in [vec!["plugins", "delete", "tidy", "--yes"], vec!["plugins", "off", "tidy"]] {
+        let mut n = Pty::start(w, &words, &format!("plugin-shell-turn-{}", words[1]), Some(inside.clone()), 100, 30)?;
+        n.expect("only you can say yes", 20, "that an AI at work changes nothing")?;
+    }
     let mut r = Pty::start(w, &["plugins", "delete", "tidy", "--yes"], "plugin-shell-delete", Some(env.clone()), 100, 30)?;
     r.expect("Deleted tidy from claude and codex", 20, "that both lost it")?;
     drop(r);

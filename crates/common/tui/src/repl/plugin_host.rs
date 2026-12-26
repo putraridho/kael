@@ -103,8 +103,14 @@ impl Plugins {
         let done = plugin_add::update(&self.sources(), newest, of, stop);
         let is_off = |provider: &Provider| newest.of.iter().any(|one| one.was.provider == *provider && one.was.state == State::Off);
         let then = if done.iter().any(|(provider, done)| done.is_ok() && !is_off(provider)) { "It works from your next message." } else { "It is off there, as before." };
-        let line = told(&done, "Updated", "in", &newest.plugin.offer.name, then);
-        Said { shelf: self.shelf(), line }
+        let (shelf, name) = (self.shelf(), &newest.plugin.offer.name);
+        let brought = newest.of.iter().map(|one| &one.was).filter(|was| done.iter().any(|(provider, done)| *provider == was.provider && done.is_ok()));
+        let now = |was: &Held| shelf.plugins.iter().filter(|listed| listed.place == Place::Everywhere).filter_map(|listed| listed.by(was.provider)).find(|held| held.id == was.id);
+        let looked: Vec<(&Held, &Held)> = brought.filter(|was| was.state != State::Off).filter_map(|was| Some((was, now(was)?))).collect();
+        let not_yet = not_as_before(name, &looked);
+        let then = if not_yet.is_empty() { then.to_string() } else { not_yet.join(" ") };
+        let line = told(&done, "Updated", "in", name, &then);
+        Said { shelf, line }
     }
 
     pub fn turn_in(&self, plugin: &Listed, wanted: &[(Provider, bool)], stop: &Stop) -> Said {
@@ -139,8 +145,18 @@ impl Plugins {
 /// Why `plugin` doesn't work yet in those AIs of `on` where it was just turned on.
 fn not_yet(shelf: &Shelf, plugin: &Listed, on: &[Provider]) -> Vec<String> {
     let rows = its_rows(shelf, plugin);
-    let held: Vec<&Held> = on.iter().filter_map(|provider| rows.iter().find_map(|row| row.by(*provider))).collect();
-    let waits = held.iter().any(|held| held.is_held_back()).then(|| format!("Kael keeps it off until you say yes to it: /plugins {}.", visible(&plugin.name)));
+    trouble(&plugin.name, &on.iter().filter_map(|provider| rows.iter().find_map(|row| row.by(*provider))).collect::<Vec<_>>())
+}
+
+/// What isn't well with the plugin `name` after an update: each AI's as it was, and as it is now.
+fn not_as_before(name: &str, looked: &[(&Held, &Held)]) -> Vec<String> {
+    let unsure = looked.iter().filter(|(was, now)| now.state == State::Installed && was.state != State::Installed).map(|(_, now)| format!("Kael can't see whether {} uses it: something that it needs can be missing or too old.", now.provider.name()));
+    trouble(name, &looked.iter().map(|(_, now)| *now).collect::<Vec<_>>()).into_iter().chain(unsure).collect()
+}
+
+/// Why the plugin `name` doesn't work, as these AIs have it now.
+fn trouble(name: &str, held: &[&Held]) -> Vec<String> {
+    let waits = held.iter().any(|held| held.is_held_back()).then(|| format!("Kael keeps it off until you say yes to it: /plugins {}.", visible(name)));
     let fails = held.iter().filter_map(|held| match &held.state {
         State::Unused(why) | State::Broken(why) => Some(format!("It doesn't work in {} yet: {}.", held.provider.name(), visible(why))),
         _ => None,

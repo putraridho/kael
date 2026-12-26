@@ -167,6 +167,10 @@ impl Plugins {
             return Err(why);
         }
         let plugin = the_one(shelf, line)?;
+        let missing: Vec<Provider> = line.only.iter().filter(|provider| !plugin.held.iter().any(|held| held.provider == **provider)).copied().collect();
+        if !missing.is_empty() {
+            return Err(format!("{} {} have {}", names(&missing), if missing.len() == 1 { "doesn't" } else { "don't" }, visible(&plugin.name)));
+        }
         let newest = self.newest_of(plugin, Some(&line.words), &shelf.plugins, stop)?;
         let (page, of) = update_text(&newest, plugin, &line.only, &shelf.providers, width, lk);
         let is_among = |one: &plugin_add::Update| line.only.is_empty() || line.only.contains(&one.was.provider);
@@ -174,7 +178,7 @@ impl Plugins {
         if !line.only.is_empty() && line.only.iter().all(has) && !newest.of.iter().any(is_among) {
             return Ok(Typed::Done(format!("{} is the newest version already in {}.", visible(&plugin.name), names(&line.only))));
         }
-        if newest.of.is_empty() || line.only.is_empty() && newest.of.iter().all(|one| one.why_not.is_some()) {
+        if newest.of.is_empty() {
             return Ok(Typed::Done(page));
         }
         let mark = mark_of_update(&newest.plugin.version(), &of);
@@ -524,5 +528,6 @@ mod tests {
         let changed = Held { waits: Some(waits), ..held(Provider::Claude, "one@m", State::NeedsYes("it changed".into())) };
         assert!(matches!(of(changed), Typed::Done(said) if said.contains("on already in claude. Kael keeps it off until you say yes to it: /plugins one")));
         assert_ne!(mark_of_update("1", &[Provider::Claude]), mark_of_update("1", &[Provider::Claude, Provider::Codex]), "the yes for one AI is none for another");
+        assert_ne!(mark_of_update("1", &[Provider::Claude]), mark_of_update("2", &[Provider::Claude]), "nobody read that version");
     }
 }

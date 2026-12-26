@@ -345,7 +345,8 @@ impl Offering {
 /// What a plugin that is to be added is for, and where it is from.
 pub(super) fn what(plugin: &ToAdd, width: usize, lk: &Look) -> Vec<String> {
     let for_what = Some(&plugin.offer.description).filter(|text| !text.trim().is_empty()).map(|text| about(text, width, lk));
-    for_what.into_iter().flatten().chain(wrapped(&from(&plugin.offer), width, |l| lk.secondary(l))).collect()
+    let files_from = plugin.offer.files_from().map(|place| wrapped(&visible(&format!("its files come from {place}")), width, |l| lk.decide(l)));
+    for_what.into_iter().flatten().chain(wrapped(&from(&plugin.offer), width, |l| lk.secondary(l))).chain(files_from.into_iter().flatten()).collect()
 }
 
 /// `a, b and c`.

@@ -1,5 +1,7 @@
 //! The page that brings a plugin to its newest version: what changes, and then all of the new one.
 
+use std::path::Path;
+
 use kael_approval::domain::visible_text::visible;
 use kael_backend::infrastructure::mcp_list::Provider;
 use kael_backend::infrastructure::plugin_add::{ToUpdate, Update};
@@ -12,7 +14,7 @@ use super::{AtWork, Job, Pause, Shelf};
 use crate::render::look::{keys, menu_top, section, Look};
 use crate::views::page::{wrapped, Parts};
 
-/// The most files that are named.
+/// The most files that are named, but for those that a command names: all of them are.
 const MOST_FILES: usize = 6;
 
 pub(super) struct Updating {
@@ -94,7 +96,7 @@ pub(super) fn is_new(name: &str, newest: &ToUpdate) -> String {
 /// What changes in one AI: a line that goes with `−`, one that comes with `+`.
 fn changes(newest: &ToUpdate, one: &Update) -> Vec<String> {
     let new = newest.plugin.of.iter().find(|(provider, _)| *provider == one.was.provider).and_then(|(_, of)| of.as_ref().ok());
-    let mut rows = Vec::new();
+    let (mut rows, mut run) = (Vec::new(), Vec::new());
     if one.was.is_held_back() {
         rows.push(format!("Kael keeps {} off, because you haven't said yes to it as it is. So read all of the new version, and not only what changes.", if one.was.version.is_empty() { "the one it has".to_string() } else { format!("version {}", one.was.version) }));
     }
@@ -105,17 +107,26 @@ fn changes(newest: &ToUpdate, one: &Update) -> Vec<String> {
         }
         rows.extend(old.iter().filter(|fact| !now.contains(fact)).map(|fact| format!("− {fact}")));
         rows.extend(now.iter().filter(|fact| !old.contains(fact)).map(|fact| format!("+ {fact}")));
+        run = old.into_iter().chain(now).filter(|fact| fact.contains(':')).collect();
     }
     match &one.files {
         Some(files) if files.is_empty() => {}
         Some(files) => {
-            let more = files.len().saturating_sub(MOST_FILES);
-            let named = files.iter().take(MOST_FILES).cloned().collect::<Vec<_>>().join(", ");
-            rows.push(format!("{} file{} changed: {named}{}", files.len(), if files.len() == 1 { "" } else { "s" }, if more > 0 { format!(" and {more} more") } else { String::new() }));
+            rows.push(format!("{} file{} changed: {}", files.len(), if files.len() == 1 { "" } else { "s" }, named(files, &run)));
         }
         None => rows.push("Kael can't tell which files change".into()),
     }
     rows
+}
+
+/// The files, first those that a line of `run` names.
+fn named(files: &[String], run: &[String]) -> String {
+    let is_run = |file: &&String| Path::new(file.as_str()).file_name().is_some_and(|name| run.iter().any(|fact| fact.contains(&*name.to_string_lossy())));
+    let (first, others): (Vec<&String>, Vec<&String>) = files.iter().partition(is_run);
+    let most = MOST_FILES.max(first.len());
+    let more = files.len().saturating_sub(most);
+    let named = first.into_iter().chain(others).take(most).cloned().collect::<Vec<_>>().join(", ");
+    if more > 0 { format!("{named} and {more} more") } else { named }
 }
 
 /// What changes, and then all of the new version: the yes is for that. Nothing is hidden.
@@ -148,4 +159,20 @@ pub(super) fn text(newest: &ToUpdate, providers: &[Provider], width: usize, lk: 
     rows.push(String::new());
     rows.extend(page(&newest.plugin, providers, "Once updated", width, lk));
     rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_changed_file_that_a_command_names_is_always_named() {
+        let files = |names: &[&str]| names.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let run = files(&["hook SessionStart: sh ${CLAUDE_PLUGIN_ROOT}/bin/run.sh"]);
+        let many = files(&["a1.txt", "a2.txt", "a3.txt", "a4.txt", "a5.txt", "a6.txt", "a7.txt", "bin/run.sh"]);
+        assert_eq!(named(&many, &run), "bin/run.sh, a1.txt, a2.txt, a3.txt, a4.txt, a5.txt and 2 more");
+        let eight = [run.clone(), many.iter().map(|file| format!("hook Stop: sh {file}")).collect()].concat();
+        assert_eq!(named(&many, &eight), many.join(", "));
+        assert_eq!(named(&files(&["b", "a"]), &[]), "b, a");
+    }
 }

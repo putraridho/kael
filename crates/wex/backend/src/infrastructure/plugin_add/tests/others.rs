@@ -475,6 +475,9 @@ fn gets_another_in_its_home() {
     let mut far = demo.clone();
     far.offer.source = Source::Repo { repo: Repo::read("o/r@v1").unwrap(), folder: Some("tools/demo".into()) };
     far.offer.entry["source"] = json!({ "source": "git-subdir" });
+    assert_eq!((far.offer.files_from().as_deref(), demo.offer.files_from()), (Some("o/r@v1, tools/demo"), None), "its marketplace is a folder");
+    let kaels = Offer { marketplace: "kael".into(), ..far.offer.clone() };
+    assert_eq!((kaels.files_from(), kaels.place().as_deref()), (None, Some("o/r@v1, tools/demo")));
     let script = std::fs::read_to_string(home.at("grok")).unwrap();
     write(&home.at("grok"), &script.replacen("named() {", &format!("FAKE_REPO={}\nnamed() {{", home.at("shop/plugins/demo").display()), 1));
     assert_eq!(home.add(&far, &[GROK]), [Err(said.into())]);

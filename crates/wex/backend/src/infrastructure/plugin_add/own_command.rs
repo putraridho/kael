@@ -143,13 +143,18 @@ pub fn update(dir: &Path, provider: Provider, id: &str, stop: &Stop) -> Result<(
         }
         Provider::Codex => {
             let market = id.rsplit_once('@').map_or(id, |(_, market)| market);
-            let _ = run(dir, provider, &["marketplace", "upgrade", market], stop);
-            run(dir, provider, &["add", id], stop)
+            let looked = run(dir, provider, &["marketplace", "upgrade", market], stop);
+            run(dir, provider, &["add", id], stop)?;
+            looked.or_else(|why| if why.contains(NOT_IN_GIT) { Ok(()) } else { Err(why) })
         }
         Provider::Grok => run(dir, provider, &["update", id], stop),
         Provider::Antigravity => Err("it has no way to update a plugin".into()),
     }
 }
+
+/// What Codex says of a marketplace in a folder, where there is nothing to get.
+/// FOUND with codex 0.180.0 (2026-12-26).
+const NOT_IN_GIT: &str = "is not configured as a Git marketplace";
 
 /// Turn the plugin `id` of Claude Code or Grok on or off, for all projects.
 pub fn turn(dir: &Path, provider: Provider, id: &str, on: bool, stop: &Stop) -> Result<(), String> {

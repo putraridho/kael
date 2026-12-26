@@ -1,8 +1,11 @@
 //! Bringing a plugin that an AI has to the newest version, once the person saw what changes.
 
+use std::borrow::Cow;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
+
+use serde_json::Value;
 
 use super::change::{add_to, add_to_antigravity, also_new, as_its_marketplace_says, brings_more, came_with, do_the_same, is_the_same, keep_as_read, keeps, repository, uninstall, Done, Has, NO_FOLDER};
 use super::look::{bare, read_there};
@@ -10,7 +13,7 @@ use super::marketplaces::{called, known_as};
 use super::{kaels, mark, own_command, Found, Origin, Repo, Source, Stop, ToAdd, FROM_MARKETPLACES, PATIENCE, STOPPED};
 use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::mcp_project_servers::settings;
-use crate::infrastructure::plugin_list::{changed_files, expect, forget, is_alike, For, Held, Listed, Sources, State};
+use crate::infrastructure::plugin_list::{changed_files, expect, forget, is_alike, For, Held, Listed, Sources, State, Unpacked};
 
 const OWN_FOLDER: &str = "it is a folder of yours, so it is as new as you make it";
 
@@ -88,7 +91,7 @@ fn of_a_marketplace(from: &Sources, held: &Held, have: &[Listed], stop: &Stop) -
     match market {
         "skills-dir" => Err(OWN_FOLDER.into()),
         "synced" => Err("it comes from your claude.ai account, which keeps it up to date".into()),
-        kaels::NAME if kaels::is_copied(user, name) => {
+        kaels::NAME if kaels::is_copied(user, name) || kaels::made_of(user, name).is_some() => {
             let folder = kaels::made_of(user, name).ok_or("Kael doesn't know which folder it was made of. Delete it and add it again")?;
             alone(bare(Source::Folder(folder.clone()), &folder, have, stop).map_err(|why| format!("{}: {why}", folder.display()))?)
         }
@@ -129,9 +132,11 @@ fn alone(found: Found) -> Result<ToAdd, String> {
 /// Antigravity's copy has other files than the ones it was made of, so there what it starts, its skills
 /// and its version have to say it.
 fn is_the_newest(from: &Sources, plugin: &ToAdd, held: &Held) -> bool {
-    let (Some(files), Ok(newest)) = (&held.files, plugin.of(held.provider)) else { return false };
+    let Some(files) = &held.files else { return false };
+    let refused = || Unpacked::read(&plugin.folder, if FROM_MARKETPLACES.contains(&held.provider) { &plugin.offer.entry } else { &Value::Null }, held.provider);
+    let newest = &*plugin.of(held.provider).map_or_else(|_| Cow::Owned(refused()), Cow::Borrowed);
     match held.provider {
-        Provider::Antigravity => held.version == newest.version && do_the_same(files, &newest.files),
+        Provider::Antigravity => plugin.of(held.provider).is_ok() && held.version == newest.version && do_the_same(files, &newest.files),
         provider => is_alike(&plugin.folder, &files.folder, provider, Instant::now() + PATIENCE) && !brings_more(&newest.files, as_its_marketplace_says(from, provider, &held.id, files).as_ref().unwrap_or(files)),
     }
 }
@@ -182,7 +187,7 @@ pub fn update(from: &Sources, newest: &ToUpdate, providers: &[Provider], stop: &
     of.into_iter().zip(befores).map(|((was, ready), before)| {
         let put = if FROM_MARKETPLACES.contains(&was.provider) { put.clone() } else { Ok(()) };
         let has_it_already = puts && was.provider == Provider::Claude && is_kaels_copy(plugin);
-        let done = ready.and(put).and_then(|()| if stop.load(Ordering::Relaxed) && !has_it_already { Err(STOPPED.into()) } else { bring(from, plugin, was, before, stop) });
+        let done = ready.and(put).and_then(|()| if stop.load(Ordering::Relaxed) && !has_it_already { Err(format!("{STOPPED}. It keeps the version that it had")) } else { bring(from, plugin, was, before, stop) });
         (was.provider, done)
     }).collect()
 }
@@ -220,7 +225,7 @@ fn bring(from: &Sources, plugin: &ToAdd, was: &Held, before: Option<String>, sto
     for id in &new {
         expect(user, provider, id)?;
     }
-    match keep_as_read(from, plugin, provider)? {
+    match keep_as_read(from, plugin, provider).map_err(|why| why.replacen("it is added", "it is updated", 1))? {
         Ok(()) => {
             if provider == Provider::Claude {
                 forget(user, Provider::Grok, &was.id)?;

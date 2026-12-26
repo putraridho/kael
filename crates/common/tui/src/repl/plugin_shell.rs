@@ -33,11 +33,12 @@ pub fn run(words: &[String], yes: bool, dir: &Path, style: Style, width: usize) 
     };
     let home = std::env::var_os("HOME").filter(|home| !home.is_empty()).map(PathBuf::from);
     let host = Plugins { dir: dir.into(), home, local_only: is_local_only(dir) };
-    let (code, said) = answer(&host, words, &stop, |question| match who {
+    let (code, said) = answer(&host, words, who.refuses_all(), &stop, |question| match who {
         Who::SaidYes => Ok(true),
         Who::Asked => Ok(ask(question)),
         Who::Nobody(why) => Err(why),
-    }, &mut |page| if who == Who::Asked && !std::io::stdout().is_terminal() { eprintln!("{page}") } else { println!("{page}") }, &Look::new(style), width);
+        Who::InATurn => Err(IN_A_TURN),
+    }, &mut |page| if who == Who::Asked && !std::io::stdout().is_terminal() { eprintln!("{page}") } else { println!("{page}") }, (width, &Look::new(style)));
     if code == 0 { println!("{said}") } else { eprintln!("{said}") }
     code
 }
@@ -49,13 +50,24 @@ enum Who {
     Asked,
     /// Nobody, and why.
     Nobody(&'static str),
+    /// An AI at work.
+    InATurn,
+}
+
+const IN_A_TURN: &str = "an AI's turn runs this, and only you can say yes. Run it yourself in a terminal";
+
+impl Who {
+    /// Why nothing is changed at all, also not what comes without a question.
+    fn refuses_all(self) -> Option<&'static str> {
+        (self == Self::InATurn).then_some(IN_A_TURN)
+    }
 }
 
 /// An AI at work can run this command too, and with `--yes` it would give itself the yes that is the
 /// person's to give. So nothing is done from inside a turn.
 fn who_answers(yes: bool, is_a_terminal: bool, is_in_a_turn: bool) -> Who {
     match () {
-        () if is_in_a_turn => Who::Nobody("an AI's turn runs this, and only you can say yes. Run it yourself in a terminal"),
+        () if is_in_a_turn => Who::InATurn,
         () if yes => Who::SaidYes,
         () if is_a_terminal => Who::Asked,
         () => Who::Nobody("run it in a terminal to be asked, or pass --yes"),
@@ -82,8 +94,8 @@ fn is_local_only(dir: &Path) -> bool {
     is_set || kael_turn::application::privacy_files::load(&SystemHost, jsonl_log::state_dir().as_deref(), dir).0.local_only()
 }
 
-/// `ask`: the person's answer to a question, or why there is nobody to ask.
-fn answer(host: &Plugins, words: &[String], stop: &Stop, ask: impl Fn(&str) -> Result<bool, &'static str>, show: &mut dyn FnMut(&str), lk: &Look, width: usize) -> (i32, String) {
+/// `refuses`: why nothing may be changed here. `ask`: the person's answer to a question, or why there is nobody to ask.
+fn answer(host: &Plugins, words: &[String], refuses: Option<&str>, stop: &Stop, ask: impl Fn(&str) -> Result<bool, &'static str>, show: &mut dyn FnMut(&str), (width, lk): (usize, &Look)) -> (i32, String) {
     let shelf = Shelf { is_in_shell: true, ..host.shelf() };
     let all = words.join(" ");
     let does = words.first().filter(|_| !shelf.has(&all)).and_then(|word| Does::named(word));
@@ -95,6 +107,9 @@ fn answer(host: &Plugins, words: &[String], stop: &Stop, ask: impl Fn(&str) -> R
     };
     if rest.is_empty() {
         return (2, format!("name a plugin: kael plugins {} <name>", words[0]));
+    }
+    if let Some(why) = refuses {
+        return (2, format!("nothing is done: {why}"));
     }
     let line = Line::of(&rest, host.home.as_deref(), &host.dir);
     let mut shown = BTreeSet::new();
@@ -140,7 +155,7 @@ mod tests {
         let run = |line: &str, says: Result<bool, &'static str>| {
             let (asked, mut pages) = (std::cell::RefCell::new(Vec::new()), String::new());
             let words: Vec<String> = line.split_whitespace().map(str::to_string).collect();
-            let (code, said) = answer(&host, &words, &Stop::default(), |question| { asked.borrow_mut().push(question.to_string()); says }, &mut |page| pages.push_str(page), &lk, 80);
+            let (code, said) = answer(&host, &words, None, &Stop::default(), |question| { asked.borrow_mut().push(question.to_string()); says }, &mut |page| pages.push_str(page), (80, &lk));
             (code, said, pages, asked.into_inner())
         };
         let nobody = Err("nobody is here");
@@ -154,6 +169,10 @@ mod tests {
         let (code, said, ..) = run("updat demo", nobody);
         assert!(code == 1 && said.ends_with("kael --help"), "{said}");
         assert_eq!(run("DELETE demo", nobody).1, "there is no plugin called demo");
+        for does in ["off", "on", "update", "delete", "add"] {
+            let done = answer(&host, &[does.into(), "demo".into()], Some("a turn"), &Stop::default(), |_| Ok(true), &mut |_| panic!("{does}"), (80, &lk));
+            assert_eq!(done, (2, "nothing is done: a turn".into()), "{does}");
+        }
     }
 
     #[test]
@@ -161,8 +180,44 @@ mod tests {
         assert_eq!((who_answers(true, false, false), who_answers(false, true, false)), (Who::SaidYes, Who::Asked));
         assert!(matches!(who_answers(false, false, false), Who::Nobody(why) if why.contains("--yes")));
         for (yes, is_a_terminal) in [(true, false), (true, true), (false, true)] {
-            assert!(matches!(who_answers(yes, is_a_terminal, true), Who::Nobody(why) if why.contains("only you can say yes")));
+            assert!(matches!(who_answers(yes, is_a_terminal, true), Who::InATurn));
         }
+    }
+
+    /// The author changed it without a new version number, and Claude Code is the only one that has it.
+    #[test]
+    fn an_update_that_no_ai_can_take_is_a_page_and_no_success() {
+        let home = Dir::new();
+        let name = "repl::plugin_shell::tests::updates_what_no_ai_can_take";
+        let mut test = std::process::Command::new(std::env::current_exe().unwrap());
+        test.args(["--ignored", "--exact", name]).env("HOME", home.path()).env_remove("CLAUDE_CONFIG_DIR").env_remove("XDG_CONFIG_HOME");
+        let done = test.output().unwrap();
+        assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stdout));
+    }
+
+    #[test]
+    #[ignore = "run by an_update_that_no_ai_can_take_is_a_page_and_no_success"]
+    fn updates_what_no_ai_can_take() {
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let at = |path: &str| home.join(path);
+        let shop = at("shop");
+        write(&shop.join(".claude-plugin/marketplace.json"), r#"{"name":"shop","plugins":[{"name":"demo","source":"./demo"}]}"#);
+        write(&shop.join("demo/.claude-plugin/plugin.json"), r#"{"name":"demo","version":"1.0.0"}"#);
+        write(&shop.join("demo/skills/a/SKILL.md"), "newer");
+        let copy = at(".claude/plugins/cache/shop/demo/1.0.0");
+        write(&copy.join(".claude-plugin/plugin.json"), r#"{"name":"demo","version":"1.0.0"}"#);
+        write(&copy.join("skills/a/SKILL.md"), "old");
+        write(&at(".claude/settings.json"), r#"{"enabledPlugins":{"demo@shop":true}}"#);
+        write(&at(".claude/plugins/known_marketplaces.json"), &format!(r#"{{"shop":{{"source":{{"source":"directory","path":"{0}"}},"installLocation":"{0}"}}}}"#, shop.display()));
+        write(&at(".claude/plugins/installed_plugins.json"), &format!(r#"{{"version":2,"plugins":{{"demo@shop":[{{"scope":"user","version":"1.0.0","installPath":"{}"}}]}}}}"#, copy.display()));
+        let dir = at("project");
+        std::fs::create_dir_all(&dir).unwrap();
+        let host = Plugins { dir, home: Some(home.clone()), local_only: false };
+        let mut pages = String::new();
+        let words = ["update".to_string(), "demo".to_string()];
+        let (code, said) = answer(&host, &words, None, &Stop::default(), |_| Ok(true), &mut |page| pages.push_str(page), (80, &Look::new(Style::off())));
+        assert!(pages.contains("still calls itself 1.0.0"), "{code} {pages}{said}");
+        assert!(code == 1 && !said.contains('\u{240a}'), "{code} {said}");
     }
 
     #[test]
