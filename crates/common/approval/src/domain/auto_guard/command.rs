@@ -4,11 +4,12 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use crate::domain::auto_skip::{Refusal, Why};
 
 use super::places::Ground;
-use super::programs::{self, after_flags, program_of, EDITS_LINES, KEYWORDS, LOGIN_FLAGS, LOGIN_USERS, LOGIN_VARIABLES, NAMES_ONLY, PASSES_ON, POWERSHELLS, SEARCHES, SHELLS};
+use super::programs::{self, after_flags, program_of, CONVERTS, EDITS_LINES, KEYWORDS, LOGIN_FLAGS, LOGIN_USERS, LOGIN_VARIABLES, NAMES_ONLY, PASSES_ON, POWERSHELLS, RUN_CODE, SEARCHES, SHELLS};
 use super::script::{self, Command, Part, Script, Target, Token};
 use super::words::{assignment, names_a_login, Known, Printed, Values, LOGIN, MAX_VALUES};
 use super::{lasting, unreadable};
@@ -39,7 +40,7 @@ pub(super) fn refusals_in_powershell(command: &str, folder: &Path, ground: &Grou
 
 fn judged(ground: &Ground<'_>, folder: &Path, judge: impl FnOnce(&mut Walk<'_>)) -> Vec<Refusal> {
     let shared = Shared { ground, found: RefCell::default(), left: Cell::new(MAX_STEPS), tags: RefCell::default() };
-    judge(&mut Walk { shared: &shared, folder: folder.to_path_buf(), last_folder: folder.to_path_buf(), folders: Vec::new(), lost: false, values: HashMap::new(), depth: 0, captured: false, ahead: Vec::new(), there: There::Here });
+    judge(&mut Walk { shared: &shared, folder: folder.to_path_buf(), last_folder: folder.to_path_buf(), folders: Vec::new(), lost: false, values: Rc::default(), depth: 0, captured: false, ahead: Vec::new(), there: There::Here });
     shared.found.into_inner()
 }
 
@@ -70,7 +71,7 @@ pub(super) struct Walk<'a> {
     folders: Vec<PathBuf>,
     /// It went to a folder that only running the command would name.
     pub(super) lost: bool,
-    values: Values,
+    values: Rc<Values>,
     depth: usize,
     /// What it prints goes to another command, not to the model.
     captured: bool,
@@ -266,7 +267,7 @@ impl<'a> Walk<'a> {
         }
         for (name, values) in &command.arrays {
             let values = values.iter().flat_map(|token| self.words(token, printed)).take(MAX_VALUES).collect();
-            self.values.insert(name.clone(), values);
+            Rc::make_mut(&mut self.values).insert(name.clone(), values);
         }
         self.simple(&command.tokens, printed, &Io { given, seen })
     }
@@ -281,7 +282,7 @@ impl<'a> Walk<'a> {
             match keyword.text.as_str() {
                 "for" | "select" if !keyword.quoted => {
                     let values = rest.iter().skip(1).flat_map(|token| self.words(token, printed)).take(MAX_VALUES).collect();
-                    self.values.insert(name.text.clone(), values);
+                    Rc::make_mut(&mut self.values).insert(name.text.clone(), values);
                     return Output::default();
                 }
                 "function" if !keyword.quoted => return self.simple(rest, printed, io),
@@ -294,14 +295,14 @@ impl<'a> Walk<'a> {
         }).collect();
         let words: Vec<String> = tokens[set.len()..].iter().flat_map(|token| self.words(token, printed)).collect();
         let Some(first) = words.first() else {
-            self.values.extend(set);
+            Rc::make_mut(&mut self.values).extend(set);
             return Output::default();
         };
         if matches!(first.as_str(), "export" | "declare" | "local" | "readonly" | "typeset") {
             for token in &tokens[set.len()..] {
                 if let Some((name, value)) = assignment(&token.text) {
                     let values = self.words(&Token { text: value.to_string(), quoted: true }, printed);
-                    self.values.insert(name.to_string(), values);
+                    Rc::make_mut(&mut self.values).insert(name.to_string(), values);
                 }
             }
             return Output::default();
@@ -339,7 +340,7 @@ impl<'a> Walk<'a> {
         if let Some(output) = self.runs_another(&simple, io) {
             return output;
         }
-        let scratch = |path: &str| self.ground().resolve(path, &self.folder).is_some_and(|path| self.ground().deletes(&path, true).is_none() && !self.ground().in_project(&path));
+        let scratch = |path: &str| self.is_scratch(path);
         let set_to = |name: &str| self.set_to(name).map(String::from);
         let tags = self.shared.tags.borrow().clone();
         let around = lasting::Around { given: io.text(), seen: io.seen, set_to: &set_to, tags: &tags, is_scratch: &scratch };
@@ -355,6 +356,11 @@ impl<'a> Walk<'a> {
         output
     }
 
+    /// Whether a file is in a temporary folder.
+    pub(super) fn is_scratch(&self, path: &str) -> bool {
+        self.ground().resolve(path, &self.folder).is_some_and(|path| self.ground().deletes(&path, true).is_none() && !self.ground().in_project(&path))
+    }
+
     /// A program that runs another command, or goes to another folder; `None` for any other.
     fn runs_another(&mut self, simple: &Simple, io: &Io) -> Option<Output> {
         let name = simple.program.as_str();
@@ -365,9 +371,9 @@ impl<'a> Walk<'a> {
                 };
                 let mut inner = self.inside();
                 inner.captured |= !io.seen;
-                inner.values.extend(rest.iter().enumerate().take(10).map(|(n, word)| (n.to_string(), vec![word.clone()])));
+                Rc::make_mut(&mut inner.values).extend(rest.iter().enumerate().take(10).map(|(n, word)| (n.to_string(), vec![word.clone()])));
                 for all in ["@", "*"] {
-                    inner.values.insert(all.into(), rest.iter().skip(1).take(MAX_VALUES).cloned().collect());
+                    Rc::make_mut(&mut inner.values).insert(all.into(), rest.iter().skip(1).take(MAX_VALUES).cloned().collect());
                 }
                 Some(inner.script(&script::read(text)))
             }
@@ -383,16 +389,22 @@ impl<'a> Walk<'a> {
                 let rest = after_flags(&simple.args, &["-i", "-p", "-l", "-o", "-F", "-J", "-L", "-R", "-D", "-W", "-b", "-c", "-E", "-e", "-I", "-m", "-O", "-Q", "-S", "-w", "-B"]);
                 let words = rest.get(1..)?;
                 let by_name = words.first().is_none_or(|first| SHELLS.contains(&program_of(first).as_str()));
-                self.elsewhere(&if by_name { words.to_vec() } else { vec!["sh".into(), "-c".into(), words.join(" ")] }, There::Host, io)
+                self.elsewhere(&if by_name { words.to_vec() } else { vec!["sh".into(), "-c".into(), words.join(" ")] }, There::Host, HashMap::new(), io)
             }
             "docker" | "podman" | "nerdctl" | "docker-compose" => {
                 let at = simple.args.iter().position(|arg| arg == "exec" || (arg == "run" && (name == "docker-compose" || simple.args.first().is_some_and(|sub| sub == "compose"))))?;
-                let rest = after_flags(&simple.args[at + 1..], &["-e", "-u", "-w", "-v", "-p", "--env", "--user", "--workdir", "--env-file", "--index", "--entrypoint", "--name"]);
-                self.elsewhere(rest.get(1..)?, There::Container, io)
+                let flags = simple.args.get(at + 1..).unwrap_or_default();
+                let set = flags.windows(2).filter(|pair| matches!(pair[0].as_str(), "-e" | "--env")).filter_map(|pair| assignment(&pair[1])).map(|(name, value)| (name.to_string(), vec![value.to_string()])).collect();
+                let rest = after_flags(flags, &["-e", "-u", "-w", "-v", "-p", "--env", "--user", "--workdir", "--env-file", "--index", "--entrypoint", "--name"]);
+                self.elsewhere(rest.get(1..)?, There::Container, set, io)
             }
             "kubectl" | "oc" if simple.args.iter().any(|arg| arg == "exec") => {
                 let at = simple.args.iter().position(|arg| arg == "--")?;
-                self.elsewhere(&simple.args[at + 1..], There::Host, io)
+                self.elsewhere(&simple.args[at + 1..], There::Host, HashMap::new(), io)
+            }
+            "tmux" if simple.args.iter().any(|arg| matches!(arg.as_str(), "new" | "new-session" | "neww" | "new-window" | "splitw" | "split-window")) => {
+                let text = simple.args.iter().rev().take_while(|arg| !arg.starts_with('-')).find(|arg| arg.contains(char::is_whitespace))?;
+                Some(self.nested(text))
             }
             "xargs" | "parallel" => {
                 let holder = simple.value_of(&["-I", "-J"]).or_else(|| simple.args.iter().find_map(|arg| arg.strip_prefix("-I").filter(|word| !word.is_empty())));
@@ -435,7 +447,7 @@ impl<'a> Walk<'a> {
             "read" => {
                 let names = io.given.as_ref().map(|given| given.names.clone()).filter(|names| !names.is_empty())?;
                 for name in simple.operands() {
-                    self.values.insert(name.to_string(), names.clone());
+                    Rc::make_mut(&mut self.values).insert(name.to_string(), names.clone());
                 }
                 Some(Output::default())
             }
@@ -448,12 +460,13 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// A command on another machine or in a container: what it is given goes there too.
-    fn elsewhere(&self, words: &[String], there: There, io: &Io) -> Option<Output> {
+    /// A command on another machine or in a container, with the variables that are `set` there: what it
+    /// is given goes there too.
+    fn elsewhere(&self, words: &[String], there: There, set: Values, io: &Io) -> Option<Output> {
         let mut inner = self.inside();
         inner.there = there;
         inner.captured |= !io.seen;
-        inner.values.clear();
+        inner.values = Rc::new(set);
         match (words, there) {
             ([], There::Host) => Some(inner.script(&script::read(io.text()))),
             ([], _) => None,
@@ -468,7 +481,8 @@ impl<'a> Walk<'a> {
         for home in ["$env:USERPROFILE", "$env:HOME", "$Env:USERPROFILE", "${env:USERPROFILE}"] {
             text = text.replace(home, "$HOME");
         }
-        self.values.insert("PROFILE".into(), vec![self.ground().home().join(".profile").to_string_lossy().into_owned()]);
+        let profile = self.ground().home().join(".profile").to_string_lossy().into_owned();
+        Rc::make_mut(&mut self.values).insert("PROFILE".into(), vec![profile]);
         self.script(&script::read(&text));
     }
 
@@ -498,6 +512,11 @@ impl<'a> Walk<'a> {
             (name, _) if SEARCHES.contains(&name) && (simple.letter('l') || simple.has(&["--files-with-matches", "--files"])) => {
                 let files = searched(simple);
                 Output::named(if files.is_empty() { vec!["./x".into()] } else { files })
+            }
+            (name, _) if io.given.as_ref().is_some_and(|given| given.login) && !PASSES_ON.contains(&name) => {
+                let only_names = args.iter().any(|arg| arg.contains("keys") || arg.contains("length"));
+                let by_code = RUN_CODE.iter().any(|(program, _)| name.starts_with(program)) && args.iter().any(|arg| arg.contains("stdin"));
+                Output { login: (CONVERTS.contains(&name) && !only_names) || by_code, ..Output::default() }
             }
             (name, _) if PASSES_ON.contains(&name) => {
                 let files = if name == "cat" || name == "tee" || name == "tac" { operands.len() } else { 0 };

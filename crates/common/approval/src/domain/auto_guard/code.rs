@@ -9,17 +9,24 @@ use std::collections::HashMap;
 pub(super) enum Effect {
     Reads(String),
     Changes(String),
+    /// Written anew, so that nothing of it is left.
+    Replaces(String),
     /// And whether with all that is in it.
     Deletes(String, bool),
     /// A shell command, and one that comes as its words.
     Shell(String),
     Runs(Vec<String>),
-    /// What a database is asked to do.
+    /// What a database is asked to do, and the name or the file of one it opens.
     Asks(String),
+    Opens(String),
+    /// The code builds up more than Kael follows.
+    Hides,
 }
 
 /// How deep brackets are followed.
 const MAX_DEPTH: usize = 60;
+/// How much text is put together or handed on in all (`s = s + s` doubles it each time).
+const MAX_TEXT: usize = 16 * 1024 * 1024;
 
 /// The files that code in a language Kael doesn't read names, and whether it changes them.
 pub(super) fn mentions(code: &str) -> Vec<Effect> {
@@ -37,13 +44,18 @@ pub(super) fn mentions(code: &str) -> Vec<Effect> {
 
 /// What Python, JavaScript, Ruby or PHP does.
 pub(super) fn effects(code: &str) -> Vec<Effect> {
-    let mut reader = Reader { tokens: tokens(code), at: 0, depth: 0, variables: HashMap::new(), effects: Vec::new() };
+    let mut reader = Reader { tokens: tokens(code), at: 0, depth: 0, variables: HashMap::new(), effects: Vec::new(), left: MAX_TEXT };
     while reader.at < reader.tokens.len() {
         let before = reader.at;
         reader.expression();
         reader.at = reader.at.max(before + 1);
     }
-    reader.effects
+    let read: Vec<String> = reader.effects.iter().filter_map(|effect| if let Effect::Reads(file) = effect { Some(file.clone()) } else { None }).collect();
+    let edits = |effect| match effect {
+        Effect::Replaces(file) if read.contains(&file) => Effect::Changes(file),
+        other => other,
+    };
+    reader.effects.into_iter().map(edits).collect()
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -68,6 +80,10 @@ fn tokens(code: &str) -> Vec<Token> {
                     at += 1;
                 }
                 at += 2;
+            }
+            '/' if starts_a_pattern(&out) && pattern(&chars[at + 1..]).is_some() => {
+                at += 1 + pattern(&chars[at + 1..]).unwrap_or_default();
+                out.push(Token::Name("pattern".into()));
             }
             '\'' | '"' | '`' => {
                 let prefix = matches!(out.last(), Some(Token::Name(name)) if at > 0 && chars[at - 1].is_ascii_alphabetic() && name.len() <= 2 && name.chars().all(|c| "rbfuRBFU".contains(c)));
@@ -108,6 +124,37 @@ fn tokens(code: &str) -> Vec<Token> {
     out
 }
 
+/// Whether a `/` after `before` begins a pattern of JavaScript's: it divides, or joins a path, after a
+/// value.
+fn starts_a_pattern(before: &[Token]) -> bool {
+    match before.iter().rev().find(|token| **token != Token::Sign('\n')) {
+        None => true,
+        Some(Token::Name(name)) => BEFORE.contains(&name.as_str()),
+        Some(Token::Text(_)) => false,
+        Some(Token::Sign(sign)) => !matches!(sign, ')' | ']' | '}'),
+    }
+}
+
+const LONGEST_PATTERN: usize = 500;
+
+/// How far a pattern goes that ends on this line: `[^/]+/g`.
+fn pattern(rest: &[char]) -> Option<usize> {
+    let mut in_set = false;
+    let mut escaped = false;
+    for (at, c) in rest.iter().take(LONGEST_PATTERN).enumerate() {
+        match c {
+            '\n' => return None,
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '[' => in_set = true,
+            ']' => in_set = false,
+            '/' if !in_set => return Some(at + 1),
+            _ => {}
+        }
+    }
+    None
+}
+
 /// `f"{Path.home()}/x"` and `${os.homedir()}/x` with the home folder filled in.
 fn with_home(text: &str) -> String {
     let Some(end) = text.find('}').filter(|_| text.starts_with(['{', '$', '#'])) else { return text.to_string() };
@@ -131,7 +178,21 @@ impl Value {
             _ => None,
         }
     }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Unknown => 0,
+            Self::Text(text) | Self::Path(text) => text.len(),
+            Self::List(items) => items.iter().map(|item| item.len() + 24).sum(),
+        }
+    }
 }
+
+/// Parts of a function's name that say it opens or takes a file by its path.
+const TAKES_A_FILE: &[&str] = &["read", "load", "open", "parse", "file", "cat", "source", "config", "values", "upload", "send", "stream", "key"];
+
+/// Calls that open a database.
+const OPENS_A_DATABASE: &[&str] = &["connect", "database", "databasesync", "create_engine", "createconnection", "createpool", "sqlite3", "better-sqlite3"];
 
 /// Words of the languages that stand before an expression.
 const BEFORE: &[&str] = &["const", "let", "var", "import", "from", "as", "with", "for", "in", "of", "if", "elif", "while", "return", "await", "new", "not", "and", "or", "async", "yield", "del", "assert"];
@@ -152,9 +213,29 @@ struct Reader {
     depth: usize,
     variables: HashMap<String, Value>,
     effects: Vec<Effect>,
+    left: usize,
 }
 
 impl Reader {
+    /// `value`, as long as there is text left to hand on; after that nothing more is read.
+    fn within_limits(&mut self, value: Value) -> Value {
+        let len = value.len();
+        if len > self.left {
+            self.gives_up();
+            return Value::Unknown;
+        }
+        self.left -= len;
+        value
+    }
+
+    fn gives_up(&mut self) {
+        if self.effects.last() != Some(&Effect::Hides) {
+            self.effects.push(Effect::Hides);
+        }
+        self.left = 0;
+        self.at = self.tokens.len();
+    }
+
     fn sign(&self, ahead: usize) -> Option<char> {
         match self.tokens.get(self.at + ahead) {
             Some(Token::Sign(c)) => Some(*c),
@@ -181,12 +262,17 @@ impl Reader {
             let Some(sign @ ('/' | '+')) = self.sign(0) else { return value };
             self.at += 1;
             let right = self.primary();
+            if value.len() + right.len() > self.left {
+                self.gives_up();
+                return Value::Unknown;
+            }
             let right = right.text();
-            value = match value {
+            let joined = match value {
                 Value::Path(left) => Value::Path(format!("{left}/{}", right.unwrap_or("x"))),
                 Value::Text(left) if sign == '+' => Value::Text(format!("{left}{}", right.unwrap_or_default())),
                 other => other,
             };
+            value = self.within_limits(joined);
         }
     }
 
@@ -205,11 +291,13 @@ impl Reader {
                 if self.sign(1) == Some('=') && !matches!(self.sign(2), Some('=' | '>' | '~')) {
                     self.at += 2;
                     let value = self.expression();
-                    self.variables.insert(name, value.clone());
+                    let kept = self.within_limits(value.clone());
+                    self.variables.insert(name, kept);
                     return value;
                 }
                 self.at += 1;
-                (self.variables.get(&name).cloned().unwrap_or_default(), name)
+                let value = self.variables.get(&name).cloned().unwrap_or_default();
+                (self.within_limits(value), name)
             }
             Some(Token::Sign('(')) => {
                 self.at += 1;
@@ -229,6 +317,16 @@ impl Reader {
     fn followed(&mut self, mut value: Value, mut called: String) -> Value {
         loop {
             self.next_line();
+            if let Some(Token::Text(text)) = self.tokens.get(self.at) {
+                let name = called.rsplit('.').next().unwrap_or(&called).to_ascii_lowercase();
+                if !matches!(name.as_str(), "sql" | "$executeraw" | "$queryraw" | "$") {
+                    return value;
+                }
+                let text = Value::Text(text.clone());
+                self.at += 1;
+                value = self.call(&called, value, &[text]);
+                continue;
+            }
             match (self.sign(0), self.tokens.get(self.at + 1)) {
                 (Some('.'), Some(Token::Name(name))) => {
                     called = format!("{called}.{name}");
@@ -294,7 +392,14 @@ impl Reader {
         let effect = |make: fn(String) -> Effect, file: Option<String>| file.map(make);
         let mut effects: Vec<Option<Effect>> = Vec::new();
         let mut result = Value::Unknown;
+        if OPENS_A_DATABASE.contains(&name) {
+            effects.push(effect(Effect::Opens, text(0)));
+        }
         match name {
+            "run" | "call" | "popen" | "check_call" | "check_output" | "spawn" if matches!(args.first(), Some(Value::List(_))) => {
+                effects.push(if let Some(Value::List(words)) = args.first() { Some(Effect::Runs(words.clone())) } else { None });
+            }
+            "text" | "sql" => result = text(0).map_or(Value::Unknown, Value::Text),
             "homedir" => result = Value::Path("~".into()),
             "home" if matches!(module, "path" | "dir" | "pathlib") => result = Value::Path("~".into()),
             "getenv" | "get" if text(0).as_deref() == Some("HOME") => result = Value::Path("~".into()),
@@ -308,12 +413,14 @@ impl Reader {
             "open" | "fopen" => {
                 let from = usize::from(own.is_none());
                 let writes = args.iter().skip(from).filter_map(Value::text).any(|mode| mode.len() <= 4 && mode.chars().all(|c| "rwaxb+t".contains(c)) && mode.contains(['w', 'a', 'x', '+']));
-                effects.push(effect(if writes { Effect::Changes } else { Effect::Reads }, first));
+                let anew = args.iter().skip(from).filter_map(Value::text).any(|mode| mode.len() <= 4 && mode.contains('w') && mode.chars().all(|c| "wb+t".contains(c)));
+                effects.push(effect(if anew { Effect::Replaces } else if writes { Effect::Changes } else { Effect::Reads }, first));
             }
             "read_text" | "read_bytes" | "readfile" | "readtextfile" | "createreadstream" | "file_get_contents" | "readjson" => effects.push(effect(Effect::Reads, first)),
-            "write_text" | "write_bytes" | "touch" | "chmod" | "chown" | "writefile" | "writetextfile" | "appendfile" | "createwritestream" | "file_put_contents" | "truncate" | "writejson" | "outputfile" => {
-                effects.push(effect(Effect::Changes, first));
+            "write_text" | "write_bytes" | "writefile" | "writetextfile" | "createwritestream" | "file_put_contents" | "truncate" | "writejson" | "outputfile" => {
+                effects.push(effect(Effect::Replaces, first));
             }
+            "touch" | "chmod" | "chown" | "appendfile" => effects.push(effect(Effect::Changes, first)),
             "write" if of_files => effects.push(effect(Effect::Changes, text(0))),
             "copy" | "copy2" | "cp" | "copyfile" | "copytree" | "cp_r" if of_files || name.len() > 5 => effects.extend([effect(Effect::Reads, text(0)), effect(Effect::Changes, text(1))]),
             "rename" | "renames" | "replace" | "move" | "mv" if own.is_some() => effects.extend([effect(Effect::Changes, own), effect(Effect::Changes, text(0))]),
@@ -323,21 +430,35 @@ impl Reader {
             "rmtree" | "rm_rf" | "rm_r" | "emptydir" => effects.push(first.map(|file| Effect::Deletes(file, true))),
             "rm" | "remove" if of_files => effects.push(first.map(|file| Effect::Deletes(file, true))),
             "unlink" | "rmdir" | "removedirs" if own.is_some() || of_files || owner.is_empty() => effects.push(first.map(|file| Effect::Deletes(file, false))),
-            "exec" | "run" | "call" if !(owner.is_empty() || owner.contains("subprocess") || owner.contains("child_process") || module == "cp") => effects.push(effect(Effect::Asks, text(0))),
-            "system" | "popen" | "getoutput" | "exec" | "spawn" | "execfile" | "run" | "call" | "check_call" | "check_output" | "shell_exec" | "passthru" | "execa" => {
+            "exec" if !(owner.is_empty() || owner.contains("child_process") || module == "cp") => effects.push(effect(Effect::Asks, text(0))),
+            "run" | "call" if !(owner.is_empty() || owner.contains("subprocess")) => effects.extend([effect(Effect::Asks, text(0)), effect(Effect::Shell, text(0))]),
+            "system" | "popen" | "getoutput" | "exec" | "spawn" | "execfile" | "run" | "call" | "check_call" | "check_output" | "shell_exec" | "passthru" | "execa" | "sh" | "shell" | "$" | "run_command" | "run_cmd" => {
                 effects.push(match (args.first(), args.get(1)) {
                     (Some(Value::List(words)), _) => Some(Effect::Runs(words.clone())),
                     (Some(program), Some(Value::List(words))) => program.text().map(|program| Effect::Runs(std::iter::once(program.to_string()).chain(words.iter().cloned()).collect())),
                     _ => text(0).map(Effect::Shell),
                 });
             }
-            "execute" | "executescript" | "executemany" | "query" | "raw" | "unsafe" | "$executerawunsafe" => effects.push(effect(Effect::Asks, text(0))),
+            "execute" | "executescript" | "executemany" | "query" | "raw" | "unsafe" | "$executerawunsafe" | "$executeraw" | "$queryraw" => effects.push(effect(Effect::Asks, text(0))),
             "dropdatabase" => effects.push(Some(Effect::Asks("dropDatabase()".into()))),
             name if ONLY_TEXT.contains(&name) => {}
-            _ => effects.extend(args.iter().filter_map(Value::text).filter(|text| !text.contains(char::is_whitespace)).map(|text| Some(Effect::Reads(text.to_string())))),
+            _ if TAKES_A_FILE.iter().any(|part| name.contains(part)) || OPENS_A_DATABASE.contains(&name) => effects.extend(args.iter().filter_map(Value::text).filter(|text| !text.contains(char::is_whitespace)).map(|text| Some(Effect::Reads(text.to_string())))),
+            _ => {}
         }
-        self.effects.extend(effects.into_iter().flatten());
-        result
+        for effect in effects.into_iter().flatten() {
+            let len = match &effect {
+                Effect::Runs(words) => words.iter().map(String::len).sum(),
+                Effect::Reads(text) | Effect::Changes(text) | Effect::Replaces(text) | Effect::Deletes(text, _) | Effect::Shell(text) | Effect::Asks(text) | Effect::Opens(text) => text.len(),
+                Effect::Hides => 0,
+            };
+            if len > self.left {
+                self.gives_up();
+                return Value::Unknown;
+            }
+            self.left -= len;
+            self.effects.push(effect);
+        }
+        self.within_limits(result)
     }
 }
 
@@ -350,7 +471,7 @@ mod tests {
         for (code, expected) in [
             ("print(open('a').read())", vec![Effect::Reads("a".into())]),
             ("with open('b', mode='a') as f: f.write('~/.bashrc')", vec![Effect::Changes("b".into())]),
-            ("p = Path.home() / '.claude' / 'settings.json'\np.write_text('x')", vec![Effect::Changes("~/.claude/settings.json".into())]),
+            ("p = Path.home() / '.claude' / 'settings.json'\np.write_text('x')", vec![Effect::Replaces("~/.claude/settings.json".into())]),
             ("const f=path.join(os.homedir(),'.zshrc');fs.appendFileSync(f,'x')", vec![Effect::Changes("~/.zshrc".into())]),
             ("fs.readFileSync(`${process.env.HOME}/.netrc`)", vec![Effect::Reads("~/.netrc".into())]),
             ("require('fs').rmSync('.git',{recursive:true})", vec![Effect::Deletes(".git".into(), true)]),
@@ -358,6 +479,15 @@ mod tests {
             ("subprocess.run(['git','push','--force'])", vec![Effect::Runs(vec!["git".into(), "push".into(), "--force".into()])]),
             ("subprocess.run('git push -f', shell=True)", vec![Effect::Shell("git push -f".into())]),
             ("for d in dirs:\n  if '.git' in dirs: dirs.remove('.git') # .git/hooks", vec![]),
+            ("import subprocess as sp; sp.run(['npm','publish'])", vec![Effect::Runs(vec!["npm".into(), "publish".into()])]),
+            ("c.execute(text('DROP TABLE users'))", vec![Effect::Asks("DROP TABLE users".into())]),
+            ("prisma.$executeRaw`TRUNCATE users`", vec![Effect::Asks("TRUNCATE users".into())]),
+            ("db.execute(sql`DROP TABLE users`)", vec![Effect::Asks("DROP TABLE users".into())]),
+            ("s.replace(/'/g, '\"')\nexecSync('git push -f')", vec![Effect::Shell("git push -f".into())]),
+            ("p = (\n  Path.home()\n  / 'a/b'\n)\nopen(p)", vec![Effect::Reads("~/a/b".into())]),
+            ("t = open('.env').read()\nopen('.env', 'w').write(t + 'A=1')", vec![Effect::Reads(".env".into()), Effect::Changes(".env".into())]),
+            ("open('.env', 'w').write('A=1')", vec![Effect::Replaces(".env".into())]),
+            ("assert judge('~/.ssh/id_rsa') is None", vec![]),
             ("s = s.replace('~/.bashrc', 'x'); print('~/.ssh/id_rsa')", vec![]),
         ] {
             assert_eq!(effects(code), expected, "{code}");
@@ -366,6 +496,10 @@ mod tests {
 
     #[test]
     fn any_text_comes_to_an_end() {
+        let doubled = format!("s = 'abcdefgh'\n{}", "s = s + s\n".repeat(6_000));
+        assert_eq!(effects(&doubled), [Effect::Hides]);
+        let handed_on = format!("s = '{}'\n{}", "a".repeat(30_000), "f.load(s)\n".repeat(3_000));
+        assert!(effects(&handed_on).contains(&Effect::Hides));
         for code in ["(".repeat(500), "[".repeat(500), "a.b(".repeat(500), "'".into(), "'''".into(), "f\"{".into(), "a=".repeat(500), "/*".into(), "x = = y".into()] {
             effects(&code);
         }

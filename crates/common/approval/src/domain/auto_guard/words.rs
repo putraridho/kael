@@ -174,8 +174,15 @@ pub(super) fn assignment(word: &str) -> Option<(&str, &str)> {
 pub(super) fn names_a_login(word: &str) -> bool {
     word.match_indices('$').any(|(at, _)| {
         let (reference, _) = Reference::read(&word[at + 1..]);
-        let name = reference.name.to_ascii_uppercase();
         let hidden = reference.length || reference.rest.starts_with(['+']) || reference.rest.starts_with(":+");
-        !hidden && ["API_KEY", "TOKEN", "SECRET", "PASSWORD", "SECRET_KEY", "ACCESS_KEY", "PRIVATE_KEY"].iter().any(|end| name == *end || name.strip_suffix(end).is_some_and(|start| start.ends_with('_')))
+        !hidden && is_a_login(reference.name)
     })
+}
+
+/// How the names of variables end that hold a key, a password or a login.
+const LOGIN_ENDS: &[&str] = &["TOKEN", "SECRET", "PASSWORD", "PASSWD", "PASSPHRASE", "API_KEY", "APIKEY", "ACCESS_KEY", "SECRET_KEY", "PRIVATE_KEY", "ENCRYPTION_KEY", "AUTH_KEY"];
+
+pub(super) fn is_a_login(variable: &str) -> bool {
+    let name = variable.to_ascii_uppercase();
+    LOGIN_ENDS.iter().any(|end| name.strip_suffix(end).is_some_and(|start| start.is_empty() || start.ends_with('_')))
 }

@@ -21,7 +21,7 @@ pub(super) const EDITS_LINES: &[(&str, &[&str], &[&str])] = &[
 
 /// Programs that change each file they name.
 pub(super) const CHANGERS: &[&str] = &[
-    "tee", "truncate", "shred", "chmod", "chown", "chgrp", "chattr", "setfacl", "patch", "vi", "vim", "nvim", "nano", "emacs", "ed", "ex", "code", "sponge", "tee-object",
+    "tee", "truncate", "chmod", "chown", "chgrp", "chattr", "setfacl", "patch", "vi", "vim", "nvim", "nano", "emacs", "ed", "ex", "code", "sponge", "tee-object",
     "set-content", "add-content", "out-file", "clear-content", "new-item", "ni", "sc", "ac",
 ];
 
@@ -34,6 +34,9 @@ pub(super) const POWERSHELLS: &[&str] = &["powershell", "pwsh"];
 
 /// Programs that pass on what they are given, less some of it.
 pub(super) const PASSES_ON: &[&str] = &["cat", "head", "tail", "sort", "uniq", "grep", "egrep", "fgrep", "rg", "sed", "awk", "tac", "tee", "xargs", "tr", "cut", "shuf"];
+
+/// Programs that show what they are given in another form.
+pub(super) const CONVERTS: &[&str] = &["jq", "yq", "gojq", "base64", "gbase64", "json.tool", "json_pp", "column", "fold", "xxd", "hexdump", "od", "strings", "gunzip", "openssl"];
 
 /// Programs that run the code they are given as text, and the flags it comes with.
 pub(super) const RUN_CODE: &[(&str, &[&str])] = &[
@@ -63,15 +66,26 @@ const RUNNERS: &[(&str, &[&str], &[&str])] = &[
     ("setsid", &[], &[]), ("caffeinate", &[], &["-t", "-w"]), ("npx", &[], &["-p", "--package"]), ("bunx", &[], &["-p", "--package"]), ("pnpx", &[], &[]), ("uvx", &[], &["--from", "--with"]),
     ("dotenv", &[], &["-e", "-f"]), ("unbuffer", &[], &[]), ("chronic", &[], &[]), ("xvfb-run", &[], &["-s", "-n"]), ("pnpm", &["exec", "dlx"], &[]), ("yarn", &["exec", "dlx"], &[]),
     ("npm", &["exec", "x"], &["-p", "--package"]), ("bun", &["x"], &[]), ("uv", &["run"], &["--with", "--python", "-p", "--group", "--extra"]), ("poetry", &["run"], &[]), ("pdm", &["run"], &[]),
-    ("watch", &[], &["-n"]), ("strace", &[], &["-o", "-e"]), ("busybox", &[], &[]),
+    ("corepack", &[], &[]), ("volta", &["run"], &["--node", "--npm", "--pnpm", "--yarn"]), ("heroku", &["run"], &["-a", "--app", "-s", "--size"]), ("watch", &[], &["-n"]), ("strace", &[], &["-o", "-e"]), ("busybox", &[], &[]),
     ("hatch", &["run"], &[]), ("pipenv", &["run"], &[]), ("pipx", &["run"], &["--spec"]), ("bundle", &["exec"], &[]), ("mise", &["exec", "x"], &[]), ("direnv", &["exec"], &[]),
 ];
 
-/// Tools of a project that `pnpm` and `yarn` run by their name alone.
+/// Tools of a project that `pnpm` and `yarn` run by their name alone, and `npm run` where a script
+/// has it.
 const PROJECT_TOOLS: &[&str] = &[
     "prisma", "vercel", "wrangler", "netlify", "firebase", "eas", "sequelize", "sequelize-cli", "typeorm", "knex", "drizzle-kit", "supabase", "lerna", "changeset", "semantic-release",
-    "release-it", "rimraf", "sst", "serverless", "cdk", "tsx",
+    "release-it", "rimraf", "sst", "serverless", "sls", "cdk", "cdktf", "tsx", "np", "vsce", "ovsx", "husky", "lefthook", "nx", "convex", "jsr",
 ];
+
+/// The tool that `pnpm --filter web prisma …` or `npm run prisma -- …` runs, with its arguments.
+fn project_tool(args: &[String]) -> Option<Vec<String>> {
+    let mut args = after_flags(args, &["--filter", "-F", "-C", "--dir", "--cwd", "-w", "--workspace", "--prefix"]);
+    let by_script = args.first().is_some_and(|sub| matches!(sub.as_str(), "run" | "run-script"));
+    args = &args[usize::from(by_script)..];
+    let tool = args.first().filter(|tool| PROJECT_TOOLS.contains(&program_of(tool).as_str()))?;
+    let rest = args[1..].iter().enumerate().filter(|(at, arg)| !(by_script && *at == 0 && *arg == "--"));
+    Some(std::iter::once(tool).chain(rest.map(|(_, arg)| arg)).cloned().collect())
+}
 
 /// The program a word names, without its folder, in lower case, and without a version (`x@latest`).
 pub(super) fn program_of(word: &str) -> String {
@@ -98,12 +112,17 @@ pub(super) fn past_runners(words: Vec<String>, script: &mut impl FnMut(&str)) ->
     let mut words = words;
     for _ in 0..8 {
         let Some(first) = words.first().map(|word| program_of(word)) else { break };
+        if matches!(first.as_str(), "npm" | "pnpm" | "yarn" | "bun") {
+            if let Some(tool) = project_tool(&words[1..]) {
+                words = tool;
+                continue;
+            }
+        }
         let rest = match first.as_str() {
             "env" => past_env(&words[1..], script),
             "command" if words.get(1).is_some_and(|arg| matches!(arg.as_str(), "-v" | "-V")) => break,
             "command" => after_flags(&words[1..], &[]),
             "timeout" => after_flags(&words[1..], &["-k", "-s", "--kill-after", "--signal"]).get(1..).unwrap_or_default(),
-            "pnpm" | "yarn" | "bun" if words.get(1).is_some_and(|tool| PROJECT_TOOLS.contains(&tool.as_str())) => &words[1..],
             _ if is_python(&first) && words.get(1).is_some_and(|arg| arg == "-m") => words.get(2..).unwrap_or_default(),
             "flock" => {
                 let rest = after_flags(&words[1..], &["-w", "-E"]).get(1..).unwrap_or_default();
@@ -157,7 +176,7 @@ fn past_env<'a>(args: &'a [String], script: &mut impl FnMut(&str)) -> &'a [Strin
         i += match cluster {
             Some(rest) if rest.ends_with(['u', 'C']) => 2,
             _ if matches!(arg.as_str(), "--unset" | "--chdir") => 2,
-            _ if arg.starts_with('-') || super::words::assignment(arg).is_some() => 1,
+            _ if arg.starts_with(['-', '$']) || super::script::is_unknown(arg) || super::words::assignment(arg).is_some() => 1,
             _ => break,
         };
     }
@@ -183,5 +202,5 @@ pub(super) fn shell_script(args: &[String]) -> Option<(&str, &[String])> {
 }
 
 pub(super) fn is_python(name: &str) -> bool {
-    name.strip_prefix("python").is_some_and(|version| version.chars().all(|c| c.is_ascii_digit() || c == '.'))
+    name == "py" || name.strip_prefix("python").is_some_and(|version| version.chars().all(|c| c.is_ascii_digit() || c == '.'))
 }

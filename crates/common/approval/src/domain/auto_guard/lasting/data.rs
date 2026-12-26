@@ -4,7 +4,7 @@
 const FOR_TESTS: &[&str] = &["test", "tests", "testing", "tmp", "temp", "scratch", "ci", "e2e"];
 
 /// Whether `name`, of a database, a file or a container, says that it is for tests.
-pub(super) fn is_for_tests(name: &str) -> bool {
+pub(in super::super) fn is_for_tests(name: &str) -> bool {
     !name.contains(char::is_whitespace) && name.to_ascii_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).any(|word| FOR_TESTS.contains(&word))
 }
 

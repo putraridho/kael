@@ -104,12 +104,16 @@ fn blocked_by_sandbox(output: &str) -> bool {
 /// a shell would, and changes the kind of quotes in the middle of one that has several. A line that
 /// can't be taken apart stays whole, so that what is judged is still the shell and its script.
 pub(super) fn shell_script(command: &str) -> String {
-    let Some((shell, script)) = command.split_once(" -lc ").filter(|(shell, _)| !shell.contains(char::is_whitespace)) else { return command.to_string() };
+    let Some((_, script)) = command.split_once(" -lc ").filter(|(shell, _)| is_a_shell(shell)) else { return command.to_string() };
     match shlex::split(script) {
         Some(words) if words.len() == 1 => words.concat(),
-        Some(_) if !script.contains(['\'', '"', '\\']) && !shell.is_empty() => script.to_string(),
+        Some(_) if !script.contains(['\'', '"', '\\']) => script.to_string(),
         _ => command.to_string(),
     }
+}
+
+fn is_a_shell(word: &str) -> bool {
+    matches!(word.rsplit('/').next(), Some("sh" | "bash" | "zsh" | "dash" | "ksh"))
 }
 
 pub(super) fn count(v: &Value, key: &str) -> u64 {

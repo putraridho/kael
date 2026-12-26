@@ -52,7 +52,9 @@ const FOLDER_KEYS: &[&str] = &["folder", "cwd", "workdir", "working_directory", 
 const LISTS: &[&str] = &["ls", "glob", "listdir", "listdirectory", "findbyname", "filesearch"];
 
 /// Words in a tool's name that say it changes files.
-const CHANGES: &[&str] = &["write", "edit", "multiedit", "create", "update", "append", "patch", "replace", "save", "copy", "put", "insert", "set"];
+const CHANGES: &[&str] = &["edit", "multiedit", "update", "append", "patch", "replace", "insert", "set"];
+/// And those of one that writes all of a file anew.
+const WRITES: &[&str] = &["write", "create", "save", "copy", "put"];
 const MOVES: &[&str] = &["move", "rename"];
 const DELETES: &[&str] = &["delete", "remove"];
 
@@ -69,7 +71,7 @@ pub fn refuses(tool: &str, input: &ToolInput, blocked_path: Option<&str>, places
             InputValue::Text(command) if tool.eq_ignore_ascii_case("powershell") => found.extend(command::refusals_in_powershell(command, &folder, &ground)),
             InputValue::Text(command) => found.extend(command::refusals(command, &folder, &ground)),
             InputValue::List { items, .. } => {
-                let words = items.iter().map(|item| json_strings(item.raw()).pop().unwrap_or_else(|| item.raw().to_string())).collect();
+                let words = items.iter().map(|item| json_text(item.raw())).collect();
                 found.extend(command::refusals_of_words(words, &folder, &ground));
             }
             _ => continue,
@@ -89,6 +91,8 @@ pub fn refuses(tool: &str, input: &ToolInput, blocked_path: Option<&str>, places
             if !of_the_command {
                 let mut paths = Vec::new();
                 collect(&key, value, &folder, &ground, &mut paths);
+                let deleted = value.items().iter().filter(|item| item.str_field("kind") == Some("delete")).filter_map(|item| ground.resolve(item.str_field("path")?, &folder));
+                found.extend(deleted.filter_map(|path| Does::Delete.refuses(&path, &ground)));
                 let what = what.with(&key, value);
                 found.extend(paths.iter().filter_map(|path| what.refuses(path, &ground)));
             }
@@ -133,6 +137,7 @@ enum Does {
     /// Looks through all that is in a folder.
     Search,
     Change,
+    Write,
     Move,
     /// Takes a file away from where it is.
     Take,
@@ -149,7 +154,7 @@ impl Does {
         let any = |list: &[&str]| words.iter().any(|word| list.contains(&word.as_str())) || list.iter().any(|word| ["file", "files", "text", "directory", "dir", "folder"].iter().any(|of| name == format!("{word}{of}")));
         if LISTS.contains(&name.as_str()) || name.starts_with("list") {
             Does::List
-        } else if words.iter().any(|word| matches!(word.as_str(), "grep" | "search")) && !any(CHANGES) {
+        } else if words.iter().any(|word| matches!(word.as_str(), "grep" | "search")) && !any(CHANGES) && !any(WRITES) {
             Does::Search
         } else if looks(own) {
             Does::Read
@@ -159,6 +164,8 @@ impl Does {
             Does::Move
         } else if any(CHANGES) || tool.starts_with("codex_") {
             Does::Change
+        } else if any(WRITES) {
+            Does::Write
         } else {
             Does::Unknown
         }
@@ -177,11 +184,12 @@ impl Does {
         let kind = ground.kind(path);
         match (self, kind) {
             (Does::List, _) => None,
-            (Does::Change | Does::Move | Does::Take | Does::Delete, Some(Kind::Secret | Kind::RunsLater)) => Some(ground.changes(path)),
+            (Does::Change | Does::Write | Does::Move | Does::Take | Does::Delete, Some(Kind::Secret | Kind::RunsLater)) => Some(ground.changes(path)),
             (Does::Read | Does::Search | Does::Unknown, Some(Kind::Secret)) => Some(ground.shows(path)),
             (Does::Search, None) if ground.home().starts_with(path) && !ground.in_project(path) && !ground.in_project(ground.home()) => {
                 Some(ground.shows(&ground.home().join(".ssh")).instead("Search in a folder of it."))
             }
+            (Does::Write | Does::Move, None) => ground.replaces(path),
             (Does::Delete | Does::Take, None) => ground.deletes(path, true),
             _ => None,
         }
@@ -238,6 +246,27 @@ fn collect(key: &str, value: &InputValue, folder: &Path, ground: &Ground<'_>, ou
             }
         }
     }
+}
+
+/// The text that `json`, a string in JSON, stands for; anything else as it is.
+fn json_text(json: &str) -> String {
+    let Some(inner) = json.strip_prefix('"').and_then(|rest| rest.strip_suffix('"')) else { return json.to_string() };
+    let mut out = String::new();
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        out.push(match c {
+            '\\' => match chars.next() {
+                Some('n') => '\n',
+                Some('t') => '\t',
+                Some('r') => '\r',
+                Some('u') => u32::from_str_radix(&chars.by_ref().take(4).collect::<String>(), 16).ok().and_then(char::from_u32).unwrap_or('\u{fffd}'),
+                Some(other) => other,
+                None => break,
+            },
+            c => c,
+        });
+    }
+    out
 }
 
 /// The texts in compact JSON, each with the name of the field it is in. Such a name counts too: Codex

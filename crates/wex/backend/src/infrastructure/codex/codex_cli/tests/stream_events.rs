@@ -205,6 +205,7 @@ fn a_turn_without_token_usage_finishes_with_consumption_unavailable() {
         assert_eq!(shell_script("/usr/bin/bash -lc 'cat a.txt'"), "cat a.txt");
         assert_eq!(shell_script("/usr/bin/bash -lc \"echo 'x'\""), "echo 'x'");
         assert_eq!(shell_script("ls -la"), "ls -la");
+        assert_eq!(shell_script("wc -lc src/a.rs"), "wc -lc src/a.rs");
         assert_eq!(shell_script("/bin/bash -lc ls"), "ls");
         let long = format!("/usr/bin/bash -lc '{}'", "x".repeat(300));
         let Event::Tool(s) = &started_events(&json!({"type":"command_execution","command":long}))[0] else { panic!() };

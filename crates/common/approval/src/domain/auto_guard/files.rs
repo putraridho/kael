@@ -115,7 +115,7 @@ impl Walk<'_> {
             return self.copies(simple);
         }
         if CHANGERS.contains(&name) {
-            let appends = name != "tee" || simple.letter('a');
+            let appends = !matches!(name, "tee" | "truncate") || simple.letter('a');
             return simple.operands().iter().for_each(|file| self.writes(file, appends));
         }
         let in_place = match name {
@@ -347,8 +347,11 @@ impl Walk<'_> {
         }
         let readable = is_python(&simple.program) || ["node", "deno", "bun", "tsx", "ruby", "php"].iter().any(|name| simple.program.starts_with(name));
         for code in &code {
-            for effect in if readable { code::effects(code) } else { code::mentions(code) } {
-                self.has(effect);
+            let effects = if readable { code::effects(code) } else { code::mentions(code) };
+            let databases: Vec<&String> = effects.iter().filter_map(|effect| if let Effect::Opens(name) = effect { Some(name) } else { None }).collect();
+            let for_tests = !databases.is_empty() && databases.iter().all(|name| self.is_a_spare_database(name));
+            for effect in effects {
+                self.has(effect, for_tests);
             }
         }
         let in_place = matches!(simple.program.as_str(), "perl" | "ruby") && simple.args.iter().any(|arg| ["-i", "-pi", "-ni", "-0pi", "-0777pi"].iter().any(|flag| arg.starts_with(flag)));
@@ -362,12 +365,17 @@ impl Walk<'_> {
         }
     }
 
-    fn has(&mut self, effect: Effect) {
+    fn is_a_spare_database(&self, name: &str) -> bool {
+        name.contains(":memory:") || lasting::is_for_tests(name) || self.is_scratch(name)
+    }
+
+    fn has(&mut self, effect: Effect, for_tests: bool) {
         match effect {
             Effect::Reads(file) => self.shows(&file),
             Effect::Changes(file) => {
                 self.changes(&file);
             }
+            Effect::Replaces(file) => self.writes(&file, false),
             Effect::Deletes(file, all) => self.deletes_one(&file, all),
             Effect::Shell(text) => {
                 self.nested(&text);
@@ -375,9 +383,9 @@ impl Walk<'_> {
             Effect::Runs(words) => {
                 self.inside().runs(words, &Io::default());
             }
-            Effect::Asks(text) => {
-                self.found(lasting::refuses_statements(&text));
-            }
+            Effect::Asks(text) => self.found(lasting::refuses_statements(&text).filter(|_| !for_tests)),
+            Effect::Opens(_) => {}
+            Effect::Hides => self.found([super::unreadable()]),
         }
     }
 

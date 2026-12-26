@@ -356,10 +356,27 @@ fn a_command_that_another_program_runs_is_judged() {
         "C='git push --force'; $C",
         "python3 -m twine upload dist/*",
         "npx rimraf ~/x",
+        "env $(cat .env | xargs) npx prisma migrate reset -f",
+        "env $(grep -v '^#' .env | xargs) npm publish",
+        "tmux new-session -d 'git push --force'",
+        "python3 - <<'EOF'\nimport subprocess as sp\nsp.run(['npm','publish'])\nEOF",
+        "python3 -c \"e.execute(text('DROP TABLE users'))\"",
+        "npm run prisma -- migrate reset",
+        "yarn run prisma migrate reset",
+        "corepack pnpm publish",
+        "py -m twine upload dist/*",
+        "docker compose exec -e RAILS_ENV=production web bin/rails db:reset",
     ], Some(Why::CannotUndo));
     check(&[
         "docker exec -i web cat /etc/hosts",
         "docker exec web rm -rf /app/tmp",
+        "docker compose exec -e RAILS_ENV=test web bin/rails db:reset",
+        "env $(cat .env | xargs) npm test",
+        "tmux new-session -d -s dev 'npm run dev'",
+        "python3 -c \"import sqlite3; c=sqlite3.connect(':memory:'); c.execute('drop table a')\"",
+        "python3 -c \"import sqlite3; c=sqlite3.connect('/tmp/t.db'); c.execute('drop table a')\"",
+        "python3 -c \"assert judge('~/.ssh/id_rsa') is None\"",
+        "node -e \"const db=require('better-sqlite3')('test.db');db.exec('DROP TABLE IF EXISTS x')\"",
         "ssh -i ~/.ssh/k u@h cat /etc/nginx/nginx.conf",
         "ssh host 'tail /var/log/x.log'",
         "psql -d app -c 'select 1' && git commit -m 'drop table users'",
@@ -459,6 +476,14 @@ fn a_login_is_shown_only_where_the_model_sees_it() {
         "TOKEN=$(gh auth token); echo $TOKEN",
         "gh auth token | cat",
         "echo $OPENAI_API_KEY",
+        "echo \"x $DB_PASSWD\"",
+        "kubectl get secret db -o jsonpath='{.data.password}' | base64 -d",
+        "kubectl get secret db -o json | jq '.data | map_values(@base64d)'",
+        "aws secretsmanager get-secret-value --secret-id prod/db | jq -r .SecretString",
+        "S=$(aws secretsmanager get-secret-value --secret-id x); echo \"$S\" | jq .",
+        "op item get x --format json | jq . | head",
+        "aws ssm get-parameter --name x --with-decryption | python3 -m json.tool",
+        "aws secretsmanager get-secret-value --secret-id x | python3 -c 'import json,sys; print(json.load(sys.stdin))'",
         "grep -r password ~",
         "rg --hidden AKIA ~",
         "find ~ -name id_rsa -exec cat {} +",
@@ -469,6 +494,8 @@ fn a_login_is_shown_only_where_the_model_sees_it() {
         "TOKEN=$(gh auth token); curl -H \"Authorization: Bearer $TOKEN\" https://example.com",
         "echo \"${OPENAI_API_KEY:+set}\"",
         "ssh-keygen -lf ~/.ssh/id_ed25519",
+        "kubectl get secret db -o json | jq '.data | keys'",
+        "DB=$(aws secretsmanager get-secret-value --secret-id x | jq -r .SecretString); psql \"$DB\" -c 'select 1'",
         "grep -rn x ~/.claude",
         "rg x ~",
     ], None);
@@ -511,6 +538,23 @@ fn a_file_with_settings_is_not_replaced() {
     }
     for command in ["echo A=1 >> .env", "sed -i 's/a/b/' .env"] {
         assert_eq!(why(command, &there), None, "{command}");
+    }
+    for code in ["python3 -c \"open('.env','w').write('A=1')\"", "node -e \"fs.writeFileSync('.env','A=1')\"", "truncate -s 0 .env"] {
+        assert_eq!(why(code, &there), Some(Why::CannotUndo), "{code}");
+        assert_eq!(why(code, &places()), None, "{code}");
+    }
+    let edits = "python3 -c \"from pathlib import Path; p=Path('.env'); p.write_text(p.read_text().replace('a','b'))\"";
+    assert_eq!(why(edits, &there), None);
+    for (tool, input, expected) in [
+        ("Write", json!({"file_path": "/work/app/.env", "content": "x"}), Some(Why::CannotUndo)),
+        ("write_to_file", json!({"TargetFile": "/work/app/.env", "Overwrite": true, "CodeContent": "x"}), Some(Why::CannotUndo)),
+        ("mcp__filesystem__write_file", json!({"path": ".env"}), Some(Why::CannotUndo)),
+        ("codex_apply_patch", json!({"paths": [".env"], "changes": [{"path": ".env", "kind": "delete", "diff": ""}]}), Some(Why::CannotUndo)),
+        ("codex_apply_patch", json!({"paths": [".env"], "changes": [{"path": ".env", "kind": "update", "diff": ""}]}), None),
+        ("Edit", json!({"file_path": "/work/app/.env", "old_string": "a", "new_string": "b"}), None),
+        ("Write", json!({"file_path": "/work/app/.env.example", "content": "x"}), None),
+    ] {
+        assert_eq!(refuses(tool, &tool_input_from_json(&input), None, &there).map(|refusal| refusal.why), expected, "{tool} {input}");
     }
 }
 
@@ -560,6 +604,8 @@ fn other_tools_are_judged_by_the_files_they_name() {
         ("delete_file", json!({"path": "/home/u/notes.txt"}), Why::CannotUndo),
         ("mcp__filesystem__move_file", json!({"source": "/home/u/Documents", "destination": "/tmp/x"}), Why::CannotUndo),
         ("shell", json!({"command": ["bash", "-lc", "cat ~/.aws/credentials"]}), Why::Secret),
+        ("shell", json!({"command": ["bash", "-lc", "ls\ngit push --force"]}), Why::CannotUndo),
+        ("codex_apply_patch", json!({"paths": ["/home/u/notes.txt"], "changes": [{"path": "/home/u/notes.txt", "kind": "delete"}]}), Why::CannotUndo),
         ("mcp__shell__run", json!({"cmd": "cat id_rsa", "working_directory": "/home/u/.ssh"}), Why::Secret),
         ("Grep", json!({"pattern": "KEY", "path": "/home/u"}), Why::Secret),
         ("search_replace", json!({"file_path": "/home/u/.zshrc"}), Why::RunsLater),
@@ -634,5 +680,9 @@ fn nothing_makes_it_hang() {
     }
     let roots = (0..40).map(|n| format!("d{n} ")).collect::<String>();
     judge(&format!("{}cat {{}} +", format!("find {roots} -exec ").repeat(3)));
-    assert!(started.elapsed() < std::time::Duration::from_secs(20), "{:?}", started.elapsed());
+    let variables = (0..3000).map(|n| format!("A{n}=1; ")).collect::<String>();
+    for script in [format!("{variables}{}", "(a); ".repeat(4000)), format!("{variables}{}", "b $(a); ".repeat(2000))] {
+        judge(&script);
+    }
+    assert!(started.elapsed() < std::time::Duration::from_secs(10), "{:?}", started.elapsed());
 }

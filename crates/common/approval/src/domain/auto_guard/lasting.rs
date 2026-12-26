@@ -8,7 +8,9 @@ mod tables;
 use crate::domain::auto_skip::{Refusal, Why};
 
 use super::command::Simple;
+use super::words::is_a_login;
 
+pub(super) use data::is_for_tests;
 pub(super) use git::{git_config, git_subcommand, tag_made};
 
 fn no(what: &str, instead: &str) -> Option<Refusal> {
@@ -31,12 +33,6 @@ const DATABASES: &[&str] = &[
     "psql", "mysql", "mariadb", "sqlite3", "sqlite", "duckdb", "mongosh", "mongo", "clickhouse-client", "clickhouse", "cockroach", "sqlcmd", "usql", "pgcli", "mycli", "turso", "wrangler", "bq", "supabase", "cqlsh",
 ];
 
-/// Tools of a project that its package manager, or another program, runs by name.
-const RUN_BY_NAME: &[&str] = &[
-    "prisma", "vercel", "netlify", "wrangler", "firebase", "serverless", "sls", "sst", "cdk", "cdktf", "sequelize", "sequelize-cli", "typeorm", "lerna", "changeset", "semantic-release", "release-it", "np", "vsce",
-    "ovsx", "eas", "husky", "lefthook",
-];
-
 /// A recursive delete of a folder that only running the command would name.
 pub(super) fn unknown_folder() -> Refusal {
     Refusal::new(Why::CannotUndo, "deletes a folder whose name isn't in the command, so an empty value could delete the wrong one").instead("Write the folder's path out in full.")
@@ -56,13 +52,13 @@ fn only_shows(simple: &Simple) -> bool {
 
 /// A server on this machine: a registry, a cloud's stand-in or a cluster for trying things out.
 fn is_here(simple: &Simple) -> bool {
-    simple.args.iter().any(|arg| {
+    simple.args.iter().map(|arg| arg.split_once('=').filter(|_| arg.starts_with('-')).map_or(arg.as_str(), |(_, value)| value)).any(|arg| {
         let start = arg.split("://").last().unwrap_or(arg).split(['/', ':']).next().unwrap_or_default();
         matches!(start, "localhost" | "127.0.0.1" | "0.0.0.0" | "host.docker.internal" | "minikube" | "docker-desktop" | "orbstack" | "testpypi") || arg.starts_with("kind-") || arg.starts_with("k3d-")
     })
 }
 
-/// `python -m twine`, `pnpm vercel`, `prisma@latest`, `docker-compose`: the call by the name the tables have.
+/// `docker-compose`, `php artisan`, `python manage.py`: the call by the name the tables have.
 fn by_its_name(simple: &Simple) -> Simple {
     let (program, args) = (simple.program.as_str(), simple.args.as_slice());
     let program = program.split_once('@').map(|(name, _)| name).filter(|name| !name.is_empty()).unwrap_or(program);
@@ -70,11 +66,7 @@ fn by_its_name(simple: &Simple) -> Simple {
     let first = args.iter().position(|arg| !arg.starts_with('-'));
     match (program, first) {
         ("docker-compose" | "podman-compose", _) => Simple { program: "docker".into(), args: std::iter::once("compose".to_string()).chain(args.iter().cloned()).collect() },
-        ("python" | "python3" | "py", _) if args.first().is_some_and(|arg| arg == "-m") && args.len() > 1 => under(1),
         ("python" | "python3" | "py" | "php" | "ruby", Some(at)) if args[at].ends_with("manage.py") || args[at] == "artisan" || args[at] == "bin/rails" => under(at),
-        ("uvx" | "pipx" | "bin", Some(at)) if args[at] != "run" => under(at),
-        ("pipx", Some(at)) if args.len() > at + 1 => under(at + 1),
-        ("pnpm" | "yarn" | "bun", Some(at)) if RUN_BY_NAME.contains(&under(at).program.as_str()) => under(at),
         _ => Simple { program: program.to_string(), args: args.to_vec() },
     }
 }
@@ -117,6 +109,9 @@ pub(super) fn refuses(simple: &Simple, around: &Around<'_>) -> Option<Refusal> {
     }
     if named(tables::WIDENS_AN_AI) {
         return later("changes what an AI is connected to or may do", AS_IT_IS);
+    }
+    if matches!(name, "npm" | "pnpm") && (words.starts_with(&["set".into()]) || words.starts_with(&["config".into(), "set".into()])) {
+        return later("changes .npmrc, which says where packages come from", "Give the setting as a flag of the one command.");
     }
     if named(tables::RUNS_LATER) {
         return later("sets up something that runs by itself later", AS_IT_IS);
@@ -165,6 +160,14 @@ pub(super) fn refuses_elsewhere(simple: &Simple, around: &Around<'_>, in_a_conta
     refuses(simple, around).filter(|refusal| refusal.why != Why::RunsLater)
 }
 
+/// Whether the arguments say that it is for trying out: `--stage dev`, `myapp-staging`, `DevStack`.
+fn is_a_trial(simple: &Simple) -> bool {
+    const TRIALS: &[&str] = &["dev", "development", "staging", "preview", "test", "testing", "sandbox", "qa", "uat"];
+    let values = simple.args.iter().filter_map(|arg| if arg.starts_with('-') { arg.split_once('=').map(|(_, value)| value) } else { Some(arg) });
+    let words: Vec<String> = values.flat_map(super::words_of).collect();
+    words.iter().any(|word| TRIALS.contains(&word.as_str())) && !words.iter().any(|word| matches!(word.as_str(), "prod" | "production" | "live"))
+}
+
 /// Releases, deployments and what is deleted on a server.
 fn reaches_others(simple: &Simple, words: &[String]) -> Option<Refusal> {
     let name = simple.program.as_str();
@@ -178,13 +181,19 @@ fn reaches_others(simple: &Simple, words: &[String]) -> Option<Refusal> {
         _ => false,
     };
     let pushes_an_image = matches!(name, "docker" | "podman" | "nerdctl") && simple.has(&["--push"]) && matches!(word(0), "build" | "buildx" | "compose");
-    if script || pushes_an_image || named(tables::PUBLISHES) {
+    let by_the_api = name == "gh" && word(0) == "api" && words.iter().any(|path| path.trim_end_matches('/').ends_with("/releases")) && !simple.args.iter().any(|arg| arg.eq_ignore_ascii_case("get"))
+        && (words.iter().any(|word| word == "post") || simple.letter('f') || simple.letter('F') || simple.has(&["--field", "--raw-field", "--input"]));
+    let to_a_channel = name == "eas" && word(0) == "update" && is_a_trial(simple);
+    if script || pushes_an_image || by_the_api || (named(tables::PUBLISHES) && !to_a_channel) {
         return no(PUBLISH, AS_IT_IS);
     }
     let to_production = simple.has(&["--prod", "--production"]) || simple.args.windows(2).any(|pair| pair[0] == "--target" && pair[1] == "production") || simple.args.iter().any(|arg| arg == "--target=production");
     let deploys = matches!(name, "vercel" | "netlify" | "ntl") && to_production && !matches!(word(0), "ls" | "list" | "inspect" | "logs" | "env" | "pull" | "build");
     let of_sst = name == "sst" && word(0) == "deploy" && simple.args.iter().any(|arg| arg.contains("prod"));
-    if deploys || of_sst || named(tables::DEPLOYS) {
+    if name == "gh" && word(0) == "workflow" && word(1) == "run" && tables::is_release_script(word(2).rsplit('/').next().unwrap_or_default().trim_end_matches(".yml").trim_end_matches(".yaml")) {
+        return no("starts a release or a deployment", AS_IT_IS);
+    }
+    if (deploys || of_sst || named(tables::DEPLOYS)) && !is_a_trial(simple) {
         return no(DEPLOY, AS_IT_IS);
     }
     let public = name == "gh" && match (word(0), word(1)) {
@@ -247,19 +256,11 @@ fn wipes_a_database(simple: &Simple, given: &str) -> bool {
     own || data::wipes_data(given)
 }
 
-/// Names of variables that hold a key or a password.
-const SECRET_ENDS: &[&str] = &["TOKEN", "SECRET", "PASSWORD", "PASSWD", "PASSPHRASE", "API_KEY", "APIKEY", "ACCESS_KEY", "SECRET_KEY", "PRIVATE_KEY", "ENCRYPTION_KEY", "AUTH_KEY"];
-
-fn names_a_secret(variable: &str) -> bool {
-    variable.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') && SECRET_ENDS.iter().any(|end| variable.ends_with(end))
-}
-
 fn shows_a_login(simple: &Simple, words: &[String]) -> bool {
     let name = simple.program.as_str();
     let word = |at: usize| words.get(at).map(String::as_str).unwrap_or_default();
     match name {
-        "printenv" => simple.operands().iter().any(|variable| names_a_secret(variable)),
-        "echo" => matches!(simple.operands().as_slice(), [one] if one.strip_prefix('$').map(|rest| rest.trim_start_matches('{').trim_end_matches('}')).is_some_and(names_a_secret)),
+        "printenv" => simple.operands().iter().any(|variable| is_a_login(variable)),
         "gh" if word(0) == "auth" && word(1) == "status" => simple.has(&["-t", "--show-token"]),
         "security" if word(0).starts_with("find-") => word(0).ends_with("-password") && (simple.letter('w') || simple.letter('g')),
         "pass" => !words.is_empty() && !matches!(word(0), "ls" | "list" | "find" | "init" | "git" | "insert" | "generate" | "rm" | "mv" | "cp" | "edit"),

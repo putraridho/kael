@@ -63,6 +63,21 @@ fn what_is_published_or_deployed_is_left_to_the_person() {
         "docker compose push",
         "docker-compose push",
         "docker build --push -t a/b .",
+        "gh api -X POST repos/a/b/releases -f tag_name=v1",
+        "gh workflow run release.yml",
+        "glab release create v1",
+        "nx release",
+        "npx jsr publish",
+        "mvn release:perform",
+        "pnpm ci:publish",
+        "kamal deploy",
+        "bundle exec cap production deploy",
+        "heroku container:release web",
+        "supabase functions deploy x",
+        "vercel promote x",
+        "fly deploy --app myapp",
+        "cdk deploy ProdStack",
+        "serverless deploy --stage prod",
         "gh -R a/b release create v1",
         "gh release -R a/b create v1",
         "fastlane ios release",
@@ -413,4 +428,19 @@ fn a_reason_names_the_file_as_the_person_does() {
     assert_eq!(what("rm -rf ~"), "deletes a folder that the project is in (~)");
     assert_eq!(what("rm -rf ."), "deletes the whole project (/home/u/work/app)".replace("/home/u", "~"));
     assert_eq!(what("docker volume rm x"), "deletes a volume, and the data in it");
+}
+
+#[test]
+fn a_deployment_for_trying_out_runs() {
+    check(&[
+        "fly deploy --app myapp-staging",
+        "npx wrangler deploy --env staging",
+        "serverless deploy --stage dev",
+        "cdk deploy DevStack",
+        "firebase deploy --project my-staging",
+        "eas update --channel preview -m x",
+        "gh workflow run ci.yml",
+        "gh api repos/a/b/releases",
+        "kubectl --context=minikube delete ns x",
+    ], None);
 }

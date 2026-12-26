@@ -14,14 +14,15 @@ pub(super) const RUN_TARGETS: &[&str] = &["make", "gmake", "just", "task"];
 /// A new version for everybody, which can't be taken back.
 pub(super) const PUBLISHES: Table = &[
     (NODE, &["publish", "unpublish", "deprecate", "dist-tag add", "dist-tag rm", "npm publish", "npm unpublish", "workspaces foreach ... publish"]),
-    (&["lerna", "changeset", "vsce", "ovsx", "uv", "poetry", "flit", "hatch", "pdm", "rye"], &["publish"]),
+    (&["lerna", "changeset", "vsce", "ovsx", "uv", "poetry", "flit", "hatch", "pdm", "rye", "jsr", "deno"], &["publish"]),
     (&["semantic-release", "release-it", "np"], &[""]),
     (&["goreleaser"], &["release"]),
     (&["cargo"], &["publish", "yank"]),
     (&["twine"], &["upload"]),
     (&["gem"], &["push", "yank"]),
     (&["mix"], &["hex.publish"]),
-    (&["mvn", "mvnw"], &["... deploy"]),
+    (&["nx"], &["release"]),
+    (&["mvn", "mvnw"], &["... deploy", "... release:perform"]),
     (&["gradle", "gradlew"], &["... publish", "... publishplugins"]),
     (&["dotnet"], &["nuget push"]),
     (&["nuget"], &["push"]),
@@ -30,20 +31,26 @@ pub(super) const PUBLISHES: Table = &[
     (CONTAINERS, &["push", "image push", "manifest push", "compose push"]),
     (&["helm"], &["push"]),
     (&["gh"], &["release create", "release delete", "release edit", "release upload", "release delete-asset"]),
+    (&["glab"], &["release create", "release delete"]),
     (&["eas"], &["submit", "update", "deploy"]),
     (&["fastlane"], &["... beta", "... deliver", "... pilot", "... supply", "... upload_to_*"]),
 ];
 
 /// A new version of something that runs, for the people who use it.
 pub(super) const DEPLOYS: Table = &[
-    (&["fly", "flyctl", "firebase", "serverless", "sls", "cdk", "cdktf"], &["deploy"]),
+    (&["fly", "flyctl", "firebase", "serverless", "sls", "cdk", "cdktf", "kamal", "convex"], &["deploy"]),
+    (&["cap"], &["... deploy"]),
+    (&["railway"], &["up"]),
+    (&["supabase"], &["functions deploy"]),
+    (&["vercel"], &["promote"]),
+    (&["heroku"], &["container:release"]),
     (&["wrangler"], &["deploy", "publish", "pages deploy", "pages publish", "versions deploy"]),
     (&["gcloud"], &["app deploy", "run deploy", "functions deploy", "beta run deploy"]),
 ];
 
 /// Something on a server, in a cloud or a cluster.
 pub(super) const DELETES_ON_A_SERVER: Table = &[
-    (&["gh"], &["repo delete"]),
+    (&["gh", "glab"], &["repo delete"]),
     (&["terraform", "tofu", "terragrunt", "cdk", "cdktf"], &["destroy", "run-all destroy"]),
     (&["pulumi"], &["destroy", "stack rm"]),
     (&["serverless", "sls", "sst"], &["remove"]),
@@ -93,7 +100,7 @@ pub(super) const SHOWS_A_LOGIN: Table = &[
     (&["gcloud"], &["auth print-*", "auth application-default print-*", "secrets versions access"]),
     (&["aws"], &["configure export-credentials", "configure get aws_secret_access_key", "configure get aws_session_token", "secretsmanager get-secret-value"]),
     (&["az"], &["keyvault secret show", "account get-access-token"]),
-    (&["heroku"], &["auth:token"]),
+    (&["heroku"], &["auth:token", "config", "config:get"]),
     (&["fly", "flyctl"], &["auth token"]),
 ];
 
@@ -191,6 +198,9 @@ pub(super) fn names(table: Table, program: &str, words: &[String]) -> bool {
 /// `release`, `deploy:prod`: a script or a target that by its name does it for everybody.
 /// `release:notes` and `deploy:staging` do something else.
 pub(super) fn is_release_script(name: &str) -> bool {
+    if name == "ci:publish" {
+        return true;
+    }
     let mut parts = name.split([':', '-', '_', '.']);
     let does = parts.next().is_some_and(|part| matches!(part, "release" | "publish" | "deploy"));
     does && parts.all(|part| matches!(part, "prod" | "production" | "live" | "all" | "npm" | "latest" | "patch" | "minor" | "major"))
