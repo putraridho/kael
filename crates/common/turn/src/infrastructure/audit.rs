@@ -129,6 +129,7 @@ mod tests {
     fn a_reported_turn_is_appended_with_its_surface_and_without_its_answer() {
         let dir = temp("report").parent().unwrap().to_path_buf();
         let report = TurnReport {
+            skipped: Vec::new(),
             last_piece: None,
             text: "SECRET answer text".into(),
             provider: Some(kael_backend::ProviderId::Claude),

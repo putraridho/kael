@@ -46,7 +46,8 @@ done
 if [ $host = 1 ]; then
   # One JSON line: its "\n" escapes stand for the line breaks of the prompt.
   IFS= read -r prompt
-  last=$(printf '%s' "$prompt" | sed 's/.*\\n//')
+  # What Kael adds after the person's words in auto mode is not theirs.
+  last=$(printf '%s' "$prompt" | sed 's/\\n\\n(kael: auto mode.*//; s/.*\\n//')
 else
   prompt=$(cat)
   last=$(printf '%s' "$prompt" | tail -n 1)
@@ -228,6 +229,20 @@ case "$last" in
     case "$reply" in
       *'"behavior":"allow"'*) answer="FAKE ALLOWED${blocked:+ outside}" ;;
       *) answer="FAKE DENIED" ;;
+    esac
+    ;;
+  *'push --force'*)
+    # What auto mode does not do by itself.
+    emit '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t9","name":"Bash","input":{"command":"git push --force"}}]}}'
+    emit '{"type":"control_request","request_id":"req-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"git push --force"}}}'
+    IFS= read -r reply
+    printf '%s\n' "$reply" > "$FAKE_PIDS/reply.json"
+    case "$reply" in
+      *'"behavior":"allow"'*)
+        echo pushed >> "$FAKE_PIDS/pushed.txt"
+        answer="FAKE PUSHED"
+        ;;
+      *) answer="FAKE LEFT IT OUT" ;;
     esac
     ;;
   *approve*)

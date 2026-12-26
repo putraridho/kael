@@ -50,7 +50,7 @@ async fn two_edit_turns(name: &str) -> Rig {
     r
 }
 
-async fn run_with(r: &mut Rig, line: &str, answer: bool) -> Vec<String> {
+pub(super) async fn run_with(r: &mut Rig, line: &str, answer: bool) -> Vec<String> {
     let asked = Arc::new(Mutex::new(Vec::new()));
     let mut int = Presses { pending: vec![] };
     let mut yes = Answer(answer, asked.clone());

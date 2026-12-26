@@ -476,7 +476,7 @@ MOST TO LEAST RESTRICTIVE
   locked    reads and plans, changes nothing
 ▸ careful   asks before every edit and command
   standard  changes files freely, asks before some commands
-  trusted   accepts everything without asking
+  trusted   works alone, and skips what is too risky
 ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
 A profile sets the mode; .kael/team.json can cap it.
 

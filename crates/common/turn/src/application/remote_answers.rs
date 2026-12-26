@@ -200,8 +200,8 @@ impl<U: Ui + 'static> Ui for RemoteAnswers<U> {
         self.with(|u| u.permission_withdrawn(req));
     }
 
-    fn permission_allowed_by_mode(&mut self, req: &PermissionRequest) {
-        self.with(|u| u.permission_allowed_by_mode(req));
+    fn permission_settled_by_mode(&mut self, req: &PermissionRequest) {
+        self.with(|u| u.permission_settled_by_mode(req));
     }
 
     fn elicit(&mut self, req: &backend::ElicitationRequest) -> ElicitationReply {

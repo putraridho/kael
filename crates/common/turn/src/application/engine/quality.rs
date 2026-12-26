@@ -220,7 +220,7 @@ impl Engine {
     /// In ask mode the check that Kael picked is asked about like the model's commands; one the
     /// person named with `/verify` has their yes.
     async fn may_check(&self, command: &str, ui: &mut dyn Ui, cancel: &Cancel) -> bool {
-        if self.mode != Mode::Ask || self.quality.verify != VerifyMode::Auto || self.trial_check().is_some() {
+        if self.mode != Mode::Ask || self.persons_mode() == Mode::Auto || self.quality.verify != VerifyMode::Auto || self.trial_check().is_some() {
             return true;
         }
         let shared_ui: SharedUi = std::sync::Mutex::new(&mut *ui);
@@ -230,6 +230,7 @@ impl Engine {
             cancel,
             dir: &self.dir,
             mode: &mode,
+            persons_mode: &mode,
             hooks: &self.hooks,
             allowed_tools: &self.allowed_tools,
             rules: &*self.remembered_rules,
@@ -240,6 +241,9 @@ impl Engine {
             asks_about_reads: false,
             saved_rule: Default::default(),
             said_no: Default::default(),
+            skipped: Default::default(),
+            skips_made: Default::default(),
+            skips: &self.skips,
         };
         let input = ToolInput::from_fields(vec![("command".into(), InputValue::Text(command.into())), ("asked by".into(), InputValue::Text("Kael, to check this change".into()))]);
         let req = PermissionRequest { id: "kael-check".into(), tool: "Bash".into(), summary: command.into(), input, blocked_path: None };

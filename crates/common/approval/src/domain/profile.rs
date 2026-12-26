@@ -57,7 +57,7 @@ impl Profile {
             Profile::Locked => "reads and plans, changes nothing",
             Profile::Careful => "asks before every edit and command",
             Profile::Standard => "changes files freely, asks before some commands",
-            Profile::Trusted => "accepts everything without asking",
+            Profile::Trusted => "works alone, and skips what is too risky",
         }
     }
 
@@ -131,7 +131,7 @@ mod tests {
     fn the_list_marks_the_current_profile_and_the_ones_above_the_cap() {
         let text = list_text(Profile::Standard, Some(Profile::Standard));
         assert!(text.contains("› standard"), "{text}");
-        assert!(text.contains("trusted   accepts everything without asking  (above this repo's limit)"), "{text}");
+        assert!(text.contains("trusted   works alone, and skips what is too risky  (above this repo's limit)"), "{text}");
         assert!(!text.contains("careful   asks before every edit and command  ("), "{text}");
     }
 

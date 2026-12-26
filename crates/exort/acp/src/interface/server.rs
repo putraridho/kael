@@ -20,7 +20,7 @@ const MODES: [(Mode, &str, &str, &str); 4] = [
     (Mode::Ask, "ask", "Ask", "Ask before editing or running commands"),
     (Mode::Edit, "edit", "Edit", "Edit files without asking; ask before commands"),
     (Mode::Plan, "plan", "Plan", "Read and plan only"),
-    (Mode::Auto, "auto", "Auto", "Run without asking"),
+    (Mode::Auto, "auto", "Auto", "Work alone: ask nothing, skip what is too risky"),
 ];
 
 struct Session {

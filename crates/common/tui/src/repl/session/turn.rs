@@ -242,6 +242,7 @@ impl Repl {
         if let Some(w) = warning {
             self.console.err(&crate::console::terminal_ui::lines::quiet_notice(&w, self.console.err_style(), self.console.width()));
         }
+        self.tell_skipped(report);
         self.last_summary = Some(facts);
     }
 

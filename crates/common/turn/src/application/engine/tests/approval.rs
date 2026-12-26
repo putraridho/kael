@@ -5,8 +5,8 @@ use kael_approval::infrastructure::claude_settings_file;
 use kael_approval::domain::{always_plan, settings_document};
 
 
-/// An interactive "CLI": asks to run `cargo test --quiet` through Bash and reports the answer.
-struct AskFake(&'static str);
+/// An interactive "CLI" that reads its prompt as one line: asks to run `cargo test --quiet` through Bash and reports the answer.
+pub(super) struct AskFake(pub(super) &'static str);
 
 const ASK_SCRIPT: &str = r#"read p; echo "ASK:Bash:cargo test --quiet"; read ans; case "$ans" in ALLOW) echo "FIN:ran";; *) echo "FIN:refused ${ans#DENY:}";; esac"#;
 
@@ -20,7 +20,7 @@ impl Backend for AskFake {
         c
     }
     fn stdin_payload(&self, req: &TurnRequest) -> Option<String> {
-        Some(format!("{}\n", req.prompt))
+        Some(format!("{}\n", req.prompt.replace('\n', " ")))
     }
     fn interactive(&self) -> bool {
         true
@@ -72,15 +72,15 @@ impl Backend for AskFake {
 
 /// A UI that answers questions from a list, and records what it was asked and told.
 #[derive(Default)]
-struct Asked {
-    answers: std::collections::VecDeque<Option<Decision>>,
-    elicitations: usize,
-    asked_questions: usize,
-    questions: Vec<(String, String, Option<String>)>,
+pub(super) struct Asked {
+    pub(super) answers: std::collections::VecDeque<Option<Decision>>,
+    pub(super) elicitations: usize,
+    pub(super) asked_questions: usize,
+    pub(super) questions: Vec<(String, String, Option<String>)>,
     settled: Vec<Settled>,
     texts: Vec<String>,
     notes: Vec<String>,
-    hints: Vec<String>,
+    pub(super) hints: Vec<String>,
 }
 
 impl Ui for Asked {
@@ -140,7 +140,7 @@ fn ask_engine(name: &str) -> (Engine, PathBuf) {
     ask_engine_running(name, Box::new(|_| Box::new(AskFake(ASK_SCRIPT))))
 }
 
-fn ask_engine_running(name: &str, backend: BackendFactory) -> (Engine, PathBuf) {
+pub(super) fn ask_engine_running(name: &str, backend: BackendFactory) -> (Engine, PathBuf) {
     let dir = std::env::temp_dir().join(format!("jev-turn-ask-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -154,7 +154,7 @@ fn ask_engine_running(name: &str, backend: BackendFactory) -> (Engine, PathBuf) 
     (engine, dir)
 }
 
-async fn ask_turn(engine: &mut Engine, ui: &mut dyn Ui) -> TurnReport {
+pub(super) async fn ask_turn(engine: &mut Engine, ui: &mut dyn Ui) -> TurnReport {
     engine.run_judged("run the tests", Judged::Providers(Some(want(TaskType::Feature))), ui).await
 }
 
@@ -511,10 +511,9 @@ async fn a_question_the_cli_withdraws_while_the_person_is_still_deciding_is_drop
 
 
 #[tokio::test]
-async fn the_models_questions_go_to_the_ui_even_in_auto_mode_and_are_no_approval() {
+async fn the_models_questions_go_to_the_ui_and_are_no_approval() {
     let script = r#"read p; echo 'QUESTIONS:q1'; read answer; echo "FIN:$answer""#;
-    let (engine, dir) = ask_engine_running("questions-auto", Box::new(move |_| Box::new(AskFake(script))));
-    let mut engine = engine.with_mode(Mode::Auto);
+    let (mut engine, dir) = ask_engine_running("questions-edit", Box::new(move |_| Box::new(AskFake(script))));
     let mut ui = Asked::default();
     let report = ask_turn(&mut engine, &mut ui).await;
     assert_eq!(report.text, r#"[Picked { labels: ["B"], other: None }]"#);
@@ -535,10 +534,10 @@ async fn a_ui_that_cannot_ask_refuses_the_models_questions() {
 }
 
 #[tokio::test]
-async fn auto_mode_still_asks_the_person_for_mcp_elicitation() {
+async fn the_person_is_asked_for_what_a_server_wants_to_know() {
     let script = r#"read p; echo 'ELICIT:e1'; read answer; echo "FIN:$answer""#;
-    let (engine, dir) = ask_engine_running("elicitation-auto", Box::new(move |_| Box::new(AskFake(script))));
-    let mut engine = engine.with_mode(Mode::Auto);
+    let (engine, dir) = ask_engine_running("elicitation-edit", Box::new(move |_| Box::new(AskFake(script))));
+    let mut engine = engine;
     let mut ui = Asked::default();
     let report = ask_turn(&mut engine, &mut ui).await;
     assert_eq!((report.status, report.text.as_str()), (TurnStatus::Answered, "ACCEPT"));
@@ -574,14 +573,14 @@ async fn the_check_kael_picks_itself_is_asked_about_in_ask_mode_and_a_no_leaves_
 }
 
 #[tokio::test]
-async fn auto_mode_asks_for_protected_paths_and_edit_mode_allows_project_edits() {
+async fn edit_mode_allows_project_edits_and_asks_for_protected_paths() {
     let protected_script = r#"read p; echo "ASK:Bash:cat ~/.ssh/id_rsa"; read ans; case "$ans" in ALLOW) echo "FIN:ran";; *) echo "FIN:refused";; esac"#;
-    let (engine, dir) = ask_engine_running("auto-protected-bash", Box::new(move |_| Box::new(AskFake(protected_script))));
-    let mut engine = engine.with_mode(Mode::Auto);
+    let (engine, dir) = ask_engine_running("edit-protected-bash", Box::new(move |_| Box::new(AskFake(protected_script))));
+    let mut engine = engine.with_mode(Mode::Edit);
     let mut ui = Asked { answers: [Some(Decision::Deny { reason: "no".into() })].into(), ..Asked::default() };
     let report = ask_turn(&mut engine, &mut ui).await;
     assert_eq!(report.text, "refused");
-    assert_eq!(ui.questions.len(), 1, "protected path must still ask in auto mode");
+    assert_eq!(ui.questions.len(), 1, "protected path must still ask in edit mode");
     let _ = std::fs::remove_dir_all(&dir);
 
     struct FileAskFake(&'static str);

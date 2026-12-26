@@ -226,7 +226,7 @@ impl Ui for Console {
         g.emit_err(&text);
     }
 
-    fn permission_allowed_by_mode(&mut self, _req: &PermissionRequest) {
+    fn permission_settled_by_mode(&mut self, _req: &PermissionRequest) {
         self.lock().close_question();
     }
 

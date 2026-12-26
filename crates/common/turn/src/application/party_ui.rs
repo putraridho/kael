@@ -312,8 +312,8 @@ impl Ui for PartyUi {
         self.withdrawn(&req.id);
     }
 
-    /// Auto mode allowed `req` while its question was open: take it off every terminal.
-    fn permission_allowed_by_mode(&mut self, req: &PermissionRequest) {
+    /// Auto mode settled `req` while its question was open: take it off every terminal.
+    fn permission_settled_by_mode(&mut self, req: &PermissionRequest) {
         self.withdrawn(&req.id);
     }
 
@@ -676,7 +676,7 @@ mod tests {
         let req4 = PermissionRequest { id: "cli-4".into(), ..approval_req() };
         let answer4 = ui.ask_permission(&req4, &offer_ok());
         drop(answer4);
-        ui.permission_allowed_by_mode(&req4);
+        ui.permission_settled_by_mode(&req4);
         assert_eq!(pushed(&ui).last(), Some(&PartyEvent::QuestionWithdrawn { id: "q4".into() }));
     }
 

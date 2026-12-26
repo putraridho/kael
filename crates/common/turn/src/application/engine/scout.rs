@@ -99,9 +99,9 @@ impl Scout<'_> {
 
     /// Resolves when the person set something this attempt cannot follow as it runs (another
     /// model, another effort, or a mode its CLI was not started for) and another attempt can take
-    /// the answer over. A mode counts for the approvals in `mode` at once, and `say` tells why the
-    /// answer stays where it is.
-    pub(super) async fn left_behind(self, mode: &SharedMode, say: impl Fn(&str)) {
+    /// the answer over. A mode counts for the approvals at once, in `mode` and, as the one the
+    /// person is in, in `persons_mode`; `say` tells why the answer stays where it is.
+    pub(super) async fn left_behind(self, mode: &SharedMode, persons_mode: &SharedMode, say: impl Fn(&str)) {
         let Some(feed) = self.engine.feed.clone() else { return std::future::pending().await };
         let mut news = feed.news;
         let mut engine = self.engine.stand_in();
@@ -110,6 +110,7 @@ impl Scout<'_> {
             news.borrow_and_update();
             let picked = engine.take_news();
             mode.set(engine.mode);
+            persons_mode.set(engine.persons_mode());
             if self.look(&engine, picked, &mut seen, &say) {
                 return;
             }

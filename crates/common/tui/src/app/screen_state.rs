@@ -463,6 +463,8 @@ pub struct App {
     pub desk: desk::Desk,
     /// The person was told that finished work waits because nothing may merge now.
     pub held_said: Option<&'static str>,
+    /// In auto mode: when finished work that could not be collected is tried again.
+    pub collect_again: Option<Instant>,
     /// How many workers the person was last told keep running, so it is said once a batch.
     pub running_said: usize,
     /// Workers outlive the turn that started them: not with the delegate daemon off.
@@ -756,6 +758,7 @@ impl App {
             open_tasks: None,
             desk: desk::Desk::default(),
             held_said: None,
+            collect_again: None,
             running_said: 0,
             workers_outlive_turns: true,
             stop_workers_asked: None,

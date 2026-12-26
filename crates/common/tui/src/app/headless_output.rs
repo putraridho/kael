@@ -7,6 +7,7 @@ use std::str::FromStr;
 
 use serde::Serialize;
 
+use kael_approval::domain::auto_skip::Skipped;
 use kael_changes::domain::file_change::FileChange;
 use kael_turn::application::turn_report::{AttemptUsage, TurnReport};
 use kael_session::domain::turn_status::TurnStatus;
@@ -104,6 +105,24 @@ impl From<&FileChange> for FileOut {
     }
 }
 
+/// A call that auto mode skipped.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct SkippedOut {
+    tool: String,
+    /// The command, the file or the request, in one line.
+    summary: String,
+    reason: String,
+    /// The worker that wanted it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    worker: Option<String>,
+}
+
+impl From<&Skipped> for SkippedOut {
+    fn from(s: &Skipped) -> Self {
+        Self { tool: s.tool.clone(), summary: s.summary.clone(), reason: s.what.clone(), worker: s.worker.clone() }
+    }
+}
+
 /// What `--output-format json` prints.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct JsonResult {
@@ -123,6 +142,9 @@ pub struct JsonResult {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     attempts_usage: Vec<AttemptOut>,
     files: Vec<FileOut>,
+    /// What auto mode skipped because nobody was there to allow it; left out when nothing was.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    skipped: Vec<SkippedOut>,
 }
 
 impl JsonResult {
@@ -139,6 +161,7 @@ impl JsonResult {
             usage: report.usage.map(UsageOut::from),
             attempts_usage: report.attempt_usage.iter().map(AttemptOut::from).collect(),
             files: report.changes.as_ref().map(|c| c.files.iter().map(FileOut::from).collect()).unwrap_or_default(),
+            skipped: report.skipped.iter().map(SkippedOut::from).collect(),
         }
     }
 
@@ -155,6 +178,7 @@ mod tests {
 
     fn report(status: TurnStatus, text: &str) -> TurnReport {
         TurnReport {
+            skipped: Vec::new(),
             last_piece: None,
             status,
             text: text.to_string(),
@@ -187,6 +211,14 @@ mod tests {
             line,
             "{\"status\":\"answered\",\"exit_code\":0,\"answer\":\"done\",\"message\":\"\",\"provider\":\"claude\",\"model\":\"claude-sonnet-5-5\",\"attempts\":1,\"elapsed_ms\":1500,\"usage\":{\"input_tokens\":10,\"cached_input_tokens\":4,\"output_tokens\":2},\"files\":[]}"
         );
+    }
+
+    #[test]
+    fn what_auto_mode_skipped_is_listed() {
+        let mut r = report(TurnStatus::Answered, "done");
+        r.skipped = vec![Skipped::request("linear", "Sign in\nplease"), Skipped::request("db", "Password").by_worker("Migrate")];
+        let line = JsonResult::of(&r, 5).line();
+        assert!(line.ends_with(r#""files":[],"skipped":[{"tool":"linear","summary":"Sign in please","reason":"needs an answer from you"},{"tool":"db","summary":"Password","reason":"needs an answer from you","worker":"Migrate"}]}"#), "{line}");
     }
 
     #[test]

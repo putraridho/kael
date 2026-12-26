@@ -34,7 +34,8 @@ pub trait Approver: Send + Sync {
     /// future is dropped, once per such question, never for one that was answered.
     fn withdrawn(&self, _req: &PermissionRequest) {}
 
-    /// Ask the person directly. Permission modes and remembered tool rules do not answer it.
+    /// Ask the person directly. Remembered tool rules do not answer it, and in auto mode, where
+    /// nobody is there, it is declined.
     fn elicit<'a>(&'a self, _req: &'a ElicitationRequest) -> Pin<Box<dyn Future<Output = ElicitationAnswer> + Send + 'a>> {
         Box::pin(std::future::ready(ElicitationAnswer::Cancel))
     }

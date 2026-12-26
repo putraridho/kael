@@ -108,6 +108,8 @@ impl Engine {
             conversation_ms: None,
             session_rev: None,
             mode: Mode::default(),
+            skips: Default::default(),
+            turn_skipped: Vec::new(),
             saves_mode: false,
             only_opened: false,
             saved_mode: None,
