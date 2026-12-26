@@ -14,6 +14,7 @@ use serde_json::json;
 mod along;
 mod brought;
 mod differs;
+mod edges;
 mod others;
 mod places;
 mod updates;

@@ -23,6 +23,8 @@ use crate::infrastructure::plugin_list::{expect, forget, is_copy, keep_only, rea
 const STILL_NAMED: &str = "it is deleted, but its name is still in";
 /// Where Grok keeps what it installed.
 const INSTALLED: &str = "installed-plugins";
+/// What a sentence calls one that nobody but the person changes.
+pub(super) const YOURS: &str = "folder of yours";
 const MEANWHILE: &str = "it got this plugin in the meantime, so Kael left it as it is";
 pub(super) const NOT_THERE: &str = "it says that it added the plugin, but it isn't there";
 const PLUGINS_OF_ANTIGRAVITY: &str = ".gemini/config/plugins";
@@ -478,11 +480,11 @@ pub fn keeps(listed: &Listed, held: &Held) -> Option<String> {
         _ if held.through_claude => Some("it uses Claude's, so it goes with that one".into()),
         _ if listed.place != Place::Everywhere && can_be_installed_here(held) => Some("this project brings it, or you installed it only here: take it out of the project's own files, or delete it in Claude Code".into()),
         _ if listed.place != Place::Everywhere => Some("this project brings it: take it out of the project's own files".into()),
-        Provider::Claude if held.id.ends_with("@skills-dir") => Some(format!("it is a folder of yours: delete {}", held.files.as_ref().map_or_else(|| "it in ~/.claude/skills".into(), |files| files.folder.display().to_string()))),
+        Provider::Claude if held.id.ends_with("@skills-dir") => Some(format!("it is a {YOURS}: delete {}", held.files.as_ref().map_or_else(|| "it in ~/.claude/skills".into(), |files| files.folder.display().to_string()))),
         provider if !FROM_MARKETPLACES.contains(&provider) && !is_a_name(&held.id) => Some("its name is not one that Kael passes on: delete it there yourself".into()),
-        Provider::Antigravity if held.files.as_ref().is_some_and(|files| files.folder.is_symlink()) => Some(format!("it is a link to a folder of yours: delete {}", held.files.as_ref().map(|files| files.folder.display().to_string()).unwrap_or_default())),
+        Provider::Antigravity if held.files.as_ref().is_some_and(|files| files.folder.is_symlink()) => Some(format!("it is a link to a {YOURS}: delete {}", held.files.as_ref().map(|files| files.folder.display().to_string()).unwrap_or_default())),
         Provider::Antigravity => is_not_clear(held),
-        Provider::Grok if held.files.as_ref().is_some_and(|files| !files.folder.components().any(|part| part.as_os_str() == INSTALLED)) => Some(format!("it is a folder of yours: delete {}", held.files.as_ref().map(|files| files.folder.display().to_string()).unwrap_or_default())),
+        Provider::Grok if held.files.as_ref().is_some_and(|files| !files.folder.components().any(|part| part.as_os_str() == INSTALLED)) => Some(format!("it is a {YOURS}: delete {}", held.files.as_ref().map(|files| files.folder.display().to_string()).unwrap_or_default())),
         Provider::Grok => came_with(held).map(|others| format!("it came with {others}, and Grok can only delete them together. To do that, run: grok plugin uninstall {}", held.id)),
         _ => None,
     }

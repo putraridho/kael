@@ -150,14 +150,13 @@ pub fn install(dir: &Path, provider: Provider, id: &str, plugin: &ToAdd, stop: &
 /// marketplace in the place of those it has (`upgrade` is only for one in a repository), and `grok plugin update` goes by a branch, not by a commit.
 /// <https://code.claude.com/docs/en/plugins/cli-reference.md>
 pub fn update(dir: &Path, provider: Provider, id: &str, stop: &Stop) -> Result<(), String> {
+    let market = id.rsplit_once('@').map_or(id, |(_, market)| market);
     match provider {
         Provider::Claude => {
-            let market = id.rsplit_once('@').map_or(id, |(_, market)| market);
             run(dir, provider, &["marketplace", "update", market], stop)?;
             run(dir, provider, &["update", id, "--scope", "user"], stop)
         }
         Provider::Codex => {
-            let market = id.rsplit_once('@').map_or(id, |(_, market)| market);
             let looked = run(dir, provider, &["marketplace", "upgrade", market], stop);
             run(dir, provider, &["add", id], stop)?;
             looked.or_else(|why| if why.contains(NOT_IN_GIT) { Ok(()) } else { Err(why) })

@@ -187,8 +187,8 @@ impl ToAdd {
     }
 }
 
-/// The time that is given to look at all of a plugin, or to compare it.
 const STOPPED: &str = "you stopped it";
+/// The time that is given to look at all of a plugin, or to compare it.
 const PATIENCE: Duration = Duration::from_secs(10);
 
 fn mark(folder: &Path) -> Option<String> {
