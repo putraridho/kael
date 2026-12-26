@@ -37,7 +37,9 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 - **A plugin that a repo turns on stays off in Claude and Codex until you say yes.** Kael names it at the start and before a turn. Its page in `/plugins` shows every command it runs, also those in its skills, `y` says yes for each AI in which it waits, and `n` takes that back. When any file of it changes later, it is off again until you've seen it. The same holds in Turnout, where you say yes in Kael itself, but not in `kael-claude`, which starts plain Claude Code.
   - `/hooks trust` no longer turns on a repo's plugins. If you relied on it, say yes to each once. Claude now keeps the servers of your own plugins and claude.ai while such a plugin waits.
-  - A repo's `.codex/config.toml` can't turn a plugin back on that you turned off. Codex wants a yes of its own for a plugin's hooks, and `y` gives it that one too.
+  - A repo's `.codex/config.toml` can't turn a plugin back on that you turned off. A Codex older than 0.151 can't leave out a single plugin, so while one waits for your yes it has none of them, in `/mcp` too. Kael says so when a turn starts, and in `/plugins`. Update Codex to keep the others.
+  - The page where you say yes names the variables of yours that a server gets, such as `GITHUB_TOKEN`. Their values stay out of it.
+  - Codex wants a yes of its own for a plugin's hooks, and `y` gives it that one too.
   - Grok uses a repo's plugins only in a folder that you trust in Grok. Antigravity runs those in `.agents/plugins` without asking, and Kael can't hold them back. It tells you when there is one.
   - A plugin that a folder added with `/permissions dir` turns on stays off, unless you have it on yourself.
   - When a repo's settings put a plugin marketplace in the place of one of yours, Claude goes without those settings, so your plugins keep coming from yours.

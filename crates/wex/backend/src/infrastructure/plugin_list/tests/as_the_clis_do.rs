@@ -262,6 +262,15 @@ fn a_very_large_file_or_no_time_does_not_say_that_files_are_missing() {
     let all = read(&world.sources());
     assert!(started.elapsed().as_secs() < 2 && all.unread.is_empty(), "{:?}", started.elapsed());
     assert_eq!(row(&all, "a", Place::Everywhere).unwrap().by(Provider::Codex).unwrap().without.last().unwrap(), "maybe more commands");
+    world.write(".codex/plugins/cache/market/c/1.0.0/agents/a.md", "x");
+    std::fs::create_dir_all(world.at(".codex/plugins/cache/market/c/1.0.0/commands")).unwrap();
+    std::fs::File::create(world.at(".codex/plugins/cache/market/c/1.0.0/commands/big.md")).unwrap().set_len(200 << 20).unwrap();
+    let config = std::fs::read_to_string(world.at(".codex/config.toml")).unwrap();
+    world.write(".codex/config.toml", &format!("{config}[plugins.\"c@market\"]\nenabled = true\n"));
+    let c = read(&world.sources());
+    let c = row(&c, "c", Place::Everywhere).unwrap();
+    assert!(!matches!(state(c, Provider::Codex), Some(State::Unused(_))), "Codex can take what Kael couldn't read: {c:?}");
+    world.write(".codex/config.toml", &config);
 
     let late = read::read_until(&world.sources(), std::time::Instant::now());
     let of = |name: &str| row(&late, name, Place::Everywhere).unwrap();

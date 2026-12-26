@@ -33,7 +33,7 @@ impl Plugins {
     /// its name to this screen.
     pub fn shelf(&self) -> Shelf {
         let sources = self.sources();
-        let mut read = plugin_list::read(&sources);
+        let mut read = plugin_hold::read_as_used(&sources);
         read.plugins.iter_mut().filter(|plugin| plugin.description == plugin_add::ADDED).for_each(|plugin| plugin.description.clear());
         let lib = Library::discover(&Places::from_env(&self.dir), &crate::render::taken_names());
         let shadowed = ["plugin", "plugins"].into_iter().filter_map(|name| lib.problem_of(name)).map(str::to_string);
@@ -209,7 +209,7 @@ fn goes_on_here(held: &Held) -> Option<String> {
 
 /// What of the plugin `name` still waits for a yes, as these AIs have it.
 pub(super) fn waits_for(name: &str, held: &[&Held]) -> Vec<String> {
-    let page = format!(": /plugins {}", visible(name));
+    let page = format!(": /plugins {}", visible(&crate::command::as_typed(name)));
     let is_held = held.iter().any(|held| held.is_held_back()).then(|| format!("Kael keeps it off until you say yes to it{page}."));
     let hooks = held.iter().find_map(|held| match &held.state {
         State::NeedsYes(why) if held.waits.as_ref().is_some_and(|waits| waits.why == Why::Hooks) => Some(format!("{why}{}.", if held.can_have_a_yes() { &page } else { "" })),
@@ -224,7 +224,7 @@ fn waits_elsewhere(shelf: &Shelf, newest: &ToUpdate, of: &[Provider]) -> Option<
     let is_it = |listed: &&Listed| listed.place == Place::Everywhere && newest.of.iter().any(|one| listed.by(one.was.provider).is_some_and(|held| held.id == one.was.id));
     let listed = shelf.plugins.iter().find(is_it)?;
     let waits: Vec<String> = listed.held.iter().filter(|held| !of.contains(&held.provider) && held.is_held_back()).map(|held| held.provider.name().to_string()).collect();
-    (!waits.is_empty()).then(|| format!("Kael keeps it off in {} until you say yes to it: /plugins {}.", in_a_row(&waits), visible(&listed.name)))
+    (!waits.is_empty()).then(|| format!("Kael keeps it off in {} until you say yes to it: /plugins {}.", in_a_row(&waits), visible(&crate::command::as_typed(&listed.name))))
 }
 
 /// Why the plugin `name` doesn't work, as these AIs have it now.
@@ -368,7 +368,7 @@ fn said(news: News, names: &[String], at: &str) -> String {
         News::Unclear => format!("Kael can't read all that the {plugins} {shown} run{}, or not in time, so {} off: {at}/plugins", if one { "s" } else { "" }, if one { "it stays" } else { "they stay" }),
         News::NoYeses => format!("Kael can't tell which plugins you said yes to, so your own ones wait too: {}. Put that file right or delete it: {at}/plugins", names.join(", ")),
         News::NoSettings => format!("Claude runs without this project's settings, because Kael can't tell which plugins they turn on: {}. Fix that and they come back", names.join(", ")),
-        News::NoAccount => format!("Codex runs without the plugins of your ChatGPT account, because {}. Fix that and they come back", names.join(", ")),
+        News::NoAccount => format!("Codex runs without {}. Fix that and they come back", names.join(", ")),
         News::Added => format!("a folder you added turns on the {plugins} {shown}. Kael leaves {them} off: if you want {them}, turn {them} on for yourself in Claude Code"),
     }
 }
@@ -513,7 +513,7 @@ mod tests {
         assert_eq!(of(&[(News::Python, "a")]), ["there is a new file in the plugin a that Python can have made, so it is off again. Say yes again: /plugins. Its page says how to keep that from happening"]);
         assert_eq!(of(&[(News::Unasked, "a"), (News::Unasked, "b")]), ["the plugins a and b came or changed without your yes, so they stay off until you say yes: /plugins"]);
         assert_eq!(of(&[(News::OnlyGrok, "a")]), ["Grok goes without the plugin a, because what it would run isn't what you said yes to: /plugins"]);
-        assert_eq!(of(&[(News::NoAccount, "x is so")]), ["Codex runs without the plugins of your ChatGPT account, because x is so. Fix that and they come back"]);
+        assert_eq!(of(&[(News::NoAccount, "your plugins, because x is so")]), ["Codex runs without your plugins, because x is so. Fix that and they come back"]);
         assert!(of(&[(News::NoSettings, "x is not valid JSON")])[0].contains("because Kael can't tell which plugins they turn on: x is not valid JSON."));
     }
 }

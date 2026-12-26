@@ -29,8 +29,8 @@ one of three kinds:
 | Updating a plugin | `claude plugin marketplace update`, `update` | `codex plugin marketplace upgrade`, `add` again | `agy plugin uninstall`, then `import` or `install` | `grok plugin update`, or `uninstall` and `install` | — |
 | Turning a plugin on or off | `claude plugin enable`, `disable` | `enabled` in `config.toml` | Not in Kael: its state can't be read | `grok plugin enable`, `disable` for its own | — |
 | A plugin's skills and commands | Text sent by Kael | Text sent by Kael | Text sent by Kael | Text sent by Kael | Text sent by Kael |
-| Plugins that only a repo turns on | `enabledPlugins` in `--settings`, off until a yes | `config.plugins`, off until a yes | Told about, can't be held back | Grok's own folder trust | — |
-| A plugin that changed since a yes | `enabledPlugins` in `--settings` | `config.plugins` | — | `disabled` in a `GROK_HOME` of its own | — |
+| Plugins that only a repo turns on | `enabledPlugins` in `--settings`, off until a yes | `config.plugins`, off until a yes (before 0.151 all plugins are off until then) | Told about, can't be held back | Grok's own folder trust | — |
+| A plugin that changed since a yes | `enabledPlugins` in `--settings` | `config.plugins` (before 0.151 all are off) | — | `disabled` in a `GROK_HOME` of its own | — |
 | User's own MCP, skills, hooks, plugins | `--setting-sources` | User config loaded | User config loaded | User config loaded | User config loaded |
 | Web search | `WebSearch` tool | `webSearch` (`query`, `action`, `result`) | CLI default | CLI default | CLI default |
 

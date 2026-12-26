@@ -31,8 +31,7 @@ impl Repl {
             Command::ProbeProviders => self.probe_providers().await,
             Command::SwitchProvider { provider, on } => self.switch_provider(provider, on),
             Command::Mcp(cmd) => {
-                self.mcp(cmd);
-                if let Some(plugin) = self.project_servers.plugin.take() {
+                if let Some(plugin) = self.mcp(cmd) {
                     self.page_of_plugin(&plugin);
                 }
             }

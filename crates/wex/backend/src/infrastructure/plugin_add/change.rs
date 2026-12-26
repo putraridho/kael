@@ -337,7 +337,7 @@ impl Differs {
 /// agent or other part.
 pub(super) fn brings_more(read: &Files, installed: &Files) -> bool {
     let all = |files: &Files| [files.parts.skills.clone(), files.parts.commands.clone(), files.parts.agents.clone()];
-    read.parts.mark() != installed.parts.mark() || installed.parts.others.iter().any(|other| !read.parts.others.contains(other)) || all(read).iter().zip(all(installed)).any(|(read, installed)| installed.iter().any(|name| !read.contains(name)))
+    read.parts.mark() != installed.parts.mark() || installed.parts.others.iter().any(|other| !read.parts.others.contains(other)) || installed.parts.texts.iter().any(|text| !read.parts.texts.contains(text)) || !installed.names_the_apps_of(read) || all(read).iter().zip(all(installed)).any(|(read, installed)| installed.iter().any(|name| !read.contains(name)))
 }
 
 /// Delete the plugin `id` that `provider` installed with something else than the person read, have what

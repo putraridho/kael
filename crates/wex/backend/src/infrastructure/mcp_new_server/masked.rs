@@ -94,7 +94,18 @@ pub fn entry_without_keys(entry: &Value) -> Value {
         let low = key.to_ascii_lowercase();
         !["helper", "_vars"].iter().any(|end| low.ends_with(end)) && (names_a_secret(key) || ["env", "header"].iter().any(|word| low.contains(word)))
     };
-    entry.iter().map(|(key, value)| (key.clone(), if holds_keys(key) { without_values(value) } else { entry_without_keys(value) })).collect::<serde_json::Map<_, _>>().into()
+    let names_variables = |key: &str| key == "env_http_headers" || key.ends_with("_env_var");
+    entry.iter().map(|(key, value)| (key.clone(), if names_variables(key) { with_variables(value) } else if holds_keys(key) { without_values(value) } else { entry_without_keys(value) })).collect::<serde_json::Map<_, _>>().into()
+}
+
+/// `value`, which is to name variables, as it is; what can't be such a name is hidden.
+fn with_variables(value: &Value) -> Value {
+    let is_a_variable = |text: &str| !text.starts_with(|c: char| c.is_ascii_digit()) && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !holds_a_key(text);
+    match value {
+        Value::Object(all) => all.iter().map(|(name, value)| (name.clone(), with_variables(value))).collect::<serde_json::Map<_, _>>().into(),
+        Value::String(text) if is_a_variable(text) => value.clone(),
+        _ => without_values(value),
+    }
 }
 
 /// `value` with all that it says hidden, besides the names of variables.

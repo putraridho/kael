@@ -35,14 +35,6 @@ const PERSISTENT_EFFORT: &str = "persistent";
 /// feature in 0.150.0, 0.160.0, 0.167.0, 0.175.0 and 0.177.1: an unknown name fails the run.
 const DISABLED_FEATURES: [&str; 1] = ["goals"];
 
-/// Whether the Codex that calls itself `agent` (`kael/0.180.0 (…`) takes a single plugin out of a thread.
-/// FOUND with codex 0.160.0, 0.167.0 and 0.180.0, and not with 0.150.0 (2026-12-26).
-pub(super) fn leaves_out_one(agent: &str) -> bool {
-    let version = agent.split_once('/').map_or("", |(_, rest)| rest);
-    let mut numbers = version.split(|c: char| !c.is_ascii_digit()).map_while(|number| number.parse::<u32>().ok());
-    numbers.next().zip(numbers.next()).is_some_and(|version| version >= (0, 160))
-}
-
 /// The thread's `features`, where the server can have started without plugins: they are on if the
 /// person uses them. VERIFIED against codex 0.180.0 (2026-12-26): they take the place of all that the
 /// server got with `--disable`, so those of [`DISABLED_FEATURES`] are here again; what the person's
@@ -110,7 +102,9 @@ impl CodexBackend {
         if starts::keeps_versions(&req.dir) {
             config.insert("features".into(), features(!project.no_plugins));
         }
-        if project.plugins.values().any(|on| !on) && !self.leaves_out_one.load(Ordering::Relaxed) {
+        let goes_without_all = project.holds_one && !self.leaves_out_one.load(Ordering::Relaxed);
+        self.misses_plugins.store(goes_without_all && !project.no_plugins, Ordering::Relaxed);
+        if goes_without_all {
             config.insert("features".into(), features(false));
         }
         if !project.plugins.is_empty() {

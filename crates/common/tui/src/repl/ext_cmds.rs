@@ -326,10 +326,11 @@ impl Repl {
         };
         let wanted: Vec<&Listed> = named.iter().filter(can).copied().collect();
         if wanted.is_empty() {
+            let typed = visible(&crate::command::as_typed(name));
             let name = visible(name);
             let why = match answer {
                 _ if named.is_empty() => format!("there is no plugin called {name}"),
-                Answer::Yes if named.iter().any(|plugin| plugin.needs_you()) => format!("Kael can't give your yes to {name}: /plugins {name} says why"),
+                Answer::Yes if named.iter().any(|plugin| plugin.needs_you()) => format!("Kael can't give your yes to {name}: /plugins {typed} says why"),
                 Answer::Yes => format!("{name} doesn't wait for your yes"),
                 Answer::TakeBack => format!("{name} has no yes of yours for this project"),
             };

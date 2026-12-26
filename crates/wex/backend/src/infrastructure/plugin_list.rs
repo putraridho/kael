@@ -28,7 +28,7 @@ pub(in crate::infrastructure) use copies::{changed_files, has_packages, is_alike
 pub use read::{read, Read};
 pub(in crate::infrastructure) use read::LATE;
 pub(in crate::infrastructure) use left_out::is_in_its_folder;
-pub(in crate::infrastructure) use read::{has_no_hooks, hooks_for_codex, is_a_name_in_grok, read_in, yes_in_codex};
+pub(in crate::infrastructure) use read::{has_no_hooks, hooks_for_codex, is_a_name_in_grok, is_in_codex, read_in, yes_in_codex};
 pub use texts::library;
 pub use unpacked::Unpacked;
 pub(in crate::infrastructure) use whole::{is_pythons, mark_of, sizes_of, take_out};

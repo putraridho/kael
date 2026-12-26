@@ -505,6 +505,15 @@ impl Reading<'_> {
     }
 }
 
+/// Whether the Codex whose settings are in `home` has files of the plugin `id`; yes where nobody can tell.
+pub(in crate::infrastructure) fn is_in_codex(home: &Path, id: &str) -> bool {
+    let (name, Some(market)) = named(id) else { return false };
+    match std::fs::read_dir(home.join("plugins/cache").join(market).join(name)) {
+        Ok(mut versions) => versions.next().is_some(),
+        Err(why) => why.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
 /// Whether the person's `config` for Codex turns all hooks off.
 pub(in crate::infrastructure) fn has_no_hooks(config: &Value) -> bool {
     ["hooks", "codex_hooks"].iter().any(|feature| config["features"][*feature] == false)

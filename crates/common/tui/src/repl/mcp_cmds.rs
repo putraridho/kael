@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use kael_backend::infrastructure::mcp_change::Stop;
 use kael_backend::infrastructure::mcp_discovery::McpScope;
-use kael_backend::infrastructure::mcp_list::{Held, Listed, Place, Provider};
+use kael_backend::infrastructure::mcp_list::{Held, Listed, Place, Provider, Read};
 use kael_backend::infrastructure::mcp_project_servers::{self, CodexRules, Owner, ProjectFile, ProjectServer, ProjectServers};
 use kael_backend::infrastructure::mcp_server::McpHealth;
 use kael_backend::infrastructure::plugin_hold::News;
@@ -29,8 +29,6 @@ use crate::repl::session::Repl;
 /// The project's servers as the person knows them, each as [`ProjectServer::version`] has it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(in crate::repl) struct ProjectServersSeen {
-    /// The plugin that the person wants to see after `/mcp`.
-    pub plugin: Option<String>,
     /// Named in a notice as waiting, or the reason given why a file stays out.
     told: BTreeSet<String>,
     /// Shown with what they run, or with what the rules say.
@@ -74,36 +72,64 @@ fn why_none(project: &ProjectServers, name: &str) -> String {
     }
 }
 
+/// `server` as the `list` names it: that of a plugin can be typed by its own name, where only one has that.
+fn whole_name<'a>(list: &'a [Listed], server: &'a str) -> &'a str {
+    let mut of_plugins = list.iter().filter(|listed| listed.brought.as_ref().is_some_and(|brought| brought.server == server)).map(|listed| listed.name.as_str());
+    let one = of_plugins.next().filter(|one| of_plugins.all(|other| other == *one));
+    one.filter(|_| !list.iter().any(|listed| listed.name == server)).unwrap_or(server)
+}
+
+/// What to say of a name that no server of the `list` has, or that those of several plugins have.
+fn no_server(list: &[Listed], server: &str) -> String {
+    let mut whole: Vec<String> = list.iter().filter(|listed| listed.brought.as_ref().is_some_and(|brought| brought.server == server)).map(|listed| format!("`{}`", visible(&as_typed(&listed.name)))).collect();
+    whole.sort();
+    whole.dedup();
+    match whole.as_slice() {
+        [_, _, ..] => format!("More than one plugin has a server called `{}`: say which, {}.", visible(server), whole.join(" or ")),
+        _ => format!("Server `{}` is not configured in any provider.", visible(server)),
+    }
+}
+
 impl Repl {
-    /// `/mcp [list | login [<server>] | add … | edit <server> | remove <server> | approve [<server>] | reload]`.
-    pub(super) fn mcp(&mut self, cmd: McpCmd) {
+    /// `/mcp [list | login [<server>] | add … | edit <server> | remove <server> | approve [<server>] | reload]`,
+    /// and the plugin that the person wants to see after it.
+    pub(super) fn mcp(&mut self, cmd: McpCmd) -> Option<String> {
         match cmd {
-            McpCmd::Browse if self.on_a_terminal() => self.mcp_session(&Start::List),
+            McpCmd::Browse if self.on_a_terminal() => return self.mcp_session(&Start::List),
+            McpCmd::Add(None) => return self.mcp_add_form(),
+            McpCmd::Edit { server, place } => return self.mcp_edit(&server, place),
+            McpCmd::Remove { server, place } => return self.mcp_remove(&server, place.as_deref()),
+            McpCmd::Reload => return self.mcp_reload(),
             McpCmd::Browse | McpCmd::List => {
                 let project = self.project_servers_now();
-                let read = self.mcp_host().read(&project);
-                let table = uifmt::mcp_text(&read.servers, self.out_style(), self.console.width(), std::io::stdout().is_terminal());
-                let notes = notes(&read, &project).into_iter().map(|note| uifmt::notice(uifmt::Notice::NeedsYou, &visible(&note), self.out_style()));
-                self.page_out(&std::iter::once(table).chain(notes).collect::<Vec<_>>().join("\n"));
+                self.mcp_table(&self.mcp_host().read(&project), &project);
             }
             McpCmd::Login { server, provider } => self.mcp_login(&server, provider.as_deref()),
             McpCmd::Add(Some(line)) => self.mcp_add_typed(&line),
-            McpCmd::Add(None) => self.mcp_add_form(),
-            McpCmd::Edit { server, place } => self.mcp_edit(&server, place),
-            McpCmd::Remove { server, place } => self.mcp_remove(&server, place.as_deref()),
             McpCmd::Approve(server) => self.mcp_approve(server.as_deref()),
-            McpCmd::Reload => self.mcp_reload(),
         }
+        None
+    }
+
+    fn mcp_table(&mut self, read: &Read, project: &ProjectServers) {
+        let table = uifmt::mcp_text(&read.servers, self.out_style(), self.console.width(), std::io::stdout().is_terminal());
+        let notes = notes(read, project).into_iter().map(|note| uifmt::notice(uifmt::Notice::NeedsYou, &visible(&note), self.out_style()));
+        self.page_out(&std::iter::once(table).chain(notes).collect::<Vec<_>>().join("\n"));
     }
 
     /// `/mcp reload`: each turn starts its provider afresh, so only the kept health answers
     /// can be stale. Drop them and show the servers as the configs now have them.
-    fn mcp_reload(&mut self) {
+    fn mcp_reload(&mut self) -> Option<String> {
         mcp_health_check::forget_checks();
-        let count = self.mcp_listed().len();
-        let servers = crate::render::text::plural(count, "server", "servers");
+        let project = self.project_servers_now();
+        let read = self.mcp_host().read(&project);
+        let servers = crate::render::text::plural(read.servers.len(), "server", "servers");
         self.say_dim(&format!("Reloaded {servers}; the next turn connects with this configuration."));
-        self.mcp(McpCmd::Browse);
+        if self.on_a_terminal() {
+            return self.mcp_session(&Start::List);
+        }
+        self.mcp_table(&read, &project);
+        None
     }
 
     /// The project's servers and what a turn goes without, as the next turn would find them.
@@ -186,31 +212,11 @@ impl Repl {
         self.project_servers_settled();
     }
 
-    /// `server` as the list names it: that of a plugin can be typed by its own name, where only one has that.
-    fn whole_name(&self, server: &str) -> String {
-        let list = self.mcp_listed();
-        let mut of_plugins = list.iter().filter(|listed| listed.brought.as_ref().is_some_and(|brought| brought.server == server)).map(|listed| &listed.name);
-        let one = of_plugins.next().filter(|one| of_plugins.all(|other| other == *one));
-        one.filter(|_| !list.iter().any(|listed| listed.name == server)).map_or(server, String::as_str).to_string()
-    }
-
-    /// What to say of a name that no server has, or that those of several plugins have.
-    fn no_server(&self, server: &str) -> String {
-        let mut whole: Vec<String> = self.mcp_listed().iter().filter(|listed| listed.brought.as_ref().is_some_and(|brought| brought.server == server)).map(|listed| format!("`{}`", visible(&as_typed(&listed.name)))).collect();
-        whole.sort();
-        whole.dedup();
-        match whole.as_slice() {
-            [_, _, ..] => format!("More than one plugin has a server called `{}`: say which, {}.", visible(server), whole.join(" or ")),
-            _ => format!("Server `{}` is not configured in any provider.", visible(server)),
-        }
-    }
-
     /// `/mcp edit <server> [place]`: the form with what it has now.
-    fn mcp_edit(&mut self, server: &str, place: Option<Place>) {
-        let server = self.whole_name(server);
-        let server = server.as_str();
-        let host = self.mcp_host();
+    fn mcp_edit(&mut self, server: &str, place: Option<Place>) -> Option<String> {
         let list = self.mcp_listed();
+        let server = whole_name(&list, server);
+        let host = self.mcp_host();
         let of_it: Vec<&Listed> = list.iter().filter(|listed| listed.name == server && place.is_none_or(|place| listed.place == place)).collect();
         let can = |listed: &&&Listed| listed.held.iter().any(|held| listed.can_remove(held, &host.dir));
         let shown = visible(server);
@@ -225,21 +231,22 @@ impl Repl {
                     (true, _) if there.is_some_and(|listed| listed.place == Place::Plugin) => format!("`{shown}` comes from a plugin: see where with /mcp"),
                     (true, Some(Place::Project)) => format!("`{shown}` is not there for this project, only for all your projects"),
                     (true, Some(_)) => format!("`{shown}` is not there for all your projects, only for this one"),
-                    _ => self.no_server(server).trim_end_matches('.').to_string(),
+                    _ => no_server(&list, server).trim_end_matches('.').to_string(),
                 }
             }
             [] => format!("Kael can't change `{shown}`: see where it comes from with /mcp"),
         };
         self.mcp_changed(&[Said { done: false, half: false, text: why }]);
+        None
     }
 
     /// `/mcp remove <server> [place]`: from the place that was named. Without one it asks first,
     /// and where nobody can be asked it only takes a server out of the one file it is in.
-    fn mcp_remove(&mut self, server: &str, place: Option<&str>) {
-        let server = self.whole_name(server);
-        let server = server.as_str();
+    fn mcp_remove(&mut self, server: &str, place: Option<&str>) -> Option<String> {
+        let all = self.mcp_listed();
+        let server = whole_name(&all, server);
         let host = self.mcp_host();
-        let list: Vec<Listed> = self.mcp_listed().into_iter().filter(|listed| listed.name == server).collect();
+        let list: Vec<&Listed> = all.iter().filter(|listed| listed.name == server).collect();
         let removable: Vec<(Place, Held)> = list.iter().flat_map(|listed| listed.held.iter().filter(|held| listed.can_remove(held, &host.dir)).map(|held| (listed.place, held.clone()))).collect();
         let is_in = |(at, held): &&(Place, Held), wanted: &str| match wanted {
             "all" => true,
@@ -251,11 +258,11 @@ impl Repl {
         let left: Vec<Held> = list.iter().flat_map(|listed| listed.held.iter().filter(|held| held.file.is_some() && !listed.can_remove(held, &host.dir)).map(|held| (listed.place, held.clone()))).filter(|held| place.is_none_or(|place| is_in(&held, place))).map(|(_, held)| held).collect();
         let found: Vec<String> = removable.iter().map(|(_, held)| host.shown_in(held)).collect();
         let why = if list.is_empty() {
-            let mut names: Vec<String> = self.mcp_listed().iter().filter(|listed| listed.held.iter().any(|held| listed.can_remove(held, &host.dir))).map(|listed| visible(&as_typed(&listed.name))).collect();
+            let mut names: Vec<String> = all.iter().filter(|listed| listed.held.iter().any(|held| listed.can_remove(held, &host.dir))).map(|listed| visible(&as_typed(&listed.name))).collect();
             names.sort();
             names.dedup();
             let known = if names.is_empty() { String::new() } else { format!(" These can be removed: {}.", names.join(", ")) };
-            format!("{}{known}", self.no_server(server))
+            format!("{}{known}", no_server(&all, server))
         } else if from.is_empty() && !left.is_empty() {
             format!("`{shown}` is in {}, which Kael can't change: take it out there by hand", in_a_row(&left.iter().map(|held| host.shown_in(held)).collect::<Vec<_>>()))
         } else if removable.is_empty() {
@@ -273,18 +280,21 @@ impl Repl {
             format!("`{shown}` is in {}: say which, as in `/mcp remove {} {}`, or `all`", in_a_row(&found), visible(&as_typed(server)), from[0].1.provider.name())
         } else {
             let and = if place == Some("all") { AndThen::TakeThatToo } else { AndThen::Tell };
-            return self.mcp_changed(&host.change(&Change::Remove { name: server.to_string(), from, left, and }, &Stop::default()));
+            self.mcp_changed(&host.change(&Change::Remove { name: server.to_string(), from, left, and }, &Stop::default()));
+            return None;
         };
         self.mcp_changed(&[Said { done: false, half: false, text: why }]);
+        None
     }
 
     /// `/mcp add` with nothing after it: the form; where nobody can fill it in, how to add one in
     /// a line.
-    fn mcp_add_form(&mut self) {
-        if !self.on_a_terminal() {
-            return self.say_dim(&format!("{} (for all your projects, or with --here for this one)", crate::command::mcp_add::USAGE));
+    fn mcp_add_form(&mut self) -> Option<String> {
+        if self.on_a_terminal() {
+            return self.mcp_session(&Start::Add);
         }
-        self.mcp_session(&Start::Add);
+        self.say_dim(&format!("{} (for all your projects, or with --here for this one)", crate::command::mcp_add::USAGE));
+        None
     }
 
     /// `/mcp add <text>`: each server it holds; none of them when one cannot be added as it is.
@@ -328,8 +338,8 @@ impl Repl {
     }
 
     /// The list, or one of its questions, with the terminal to itself. A sign-in chosen on a
-    /// server's card runs once it is closed.
-    fn mcp_session(&mut self, start: &Start) {
+    /// server's card runs once it is closed. The answer is the plugin that the person wants to see then.
+    fn mcp_session(&mut self, start: &Start) -> Option<String> {
         let (host, style) = (self.mcp_host(), self.out_style());
         let Some(left) = self.console.with_terminal(|| session::run(&host, start, style)) else {
             return self.mcp(McpCmd::List);
@@ -342,10 +352,10 @@ impl Repl {
             });
         }
         self.mcp_changed(&left.said);
-        self.project_servers.plugin = left.plugin;
         if let Some((server, place, provider)) = left.login {
             self.mcp_login_with(&self.called_in(provider, &server, place), &server, place, provider);
         }
+        left.plugin
     }
 
     /// What `provider` calls the server that it can sign in to there.
@@ -357,10 +367,9 @@ impl Repl {
 
     /// `/mcp login <server> [provider]`: with the one named, or the first that can.
     fn mcp_login(&mut self, server: &str, wanted: Option<&str>) {
-        let server = self.whole_name(server);
-        let server = server.as_str();
-        let lk = Look::new(self.out_style());
         let list = self.mcp_listed();
+        let server = whole_name(&list, server);
+        let lk = Look::new(self.out_style());
         let shown = visible(server);
         let found: Vec<&Listed> = list.iter().filter(|listed| listed.name == server).collect();
         if found.is_empty() {
@@ -368,7 +377,7 @@ impl Repl {
             names.sort();
             names.dedup();
             let known = if names.is_empty() { String::new() } else { format!(" These can be signed in to: {}.", names.join(", ")) };
-            return self.console.out(&format!("{} {}", lk.alert("✗"), lk.secondary(&format!("{}{known}", self.no_server(server)))));
+            return self.console.out(&format!("{} {}", lk.alert("✗"), lk.secondary(&format!("{}{known}", no_server(&list, server)))));
         }
         let able = found.iter().flat_map(|listed| listed.logins().into_iter().map(|provider| (*listed, provider)));
         let able: Vec<(&Listed, Provider)> = able.filter(|(_, provider)| wanted.is_none_or(|wanted| wanted == provider.name())).collect();

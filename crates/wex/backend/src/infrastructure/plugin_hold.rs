@@ -7,11 +7,12 @@ use std::path::{Path, PathBuf};
 
 use super::codex::codex_hooks;
 use super::codex::codex_plan::codex_home;
+use super::codex::leaves_out;
 use super::codex::starts::{misses_the_account, quoted};
 use super::mcp_health_check::forget_checks;
 use super::mcp_list::Provider;
 use super::mcp_project_servers::settings;
-use super::plugin_list::{has_no_hooks, hooks_for_codex, keep, keep_old_in_codex, read, settle, take_back, yes_in_codex, For, Held, Listed, Sources, State, Why};
+use super::plugin_list::{has_no_hooks, hooks_for_codex, is_in_codex, keep, keep_old_in_codex, read, settle, take_back, yes_in_codex, For, Held, Listed, Read, Sources, State, Why};
 use kael_approval::application::extensions::Places;
 use kael_shared::infrastructure::env_file;
 
@@ -26,6 +27,8 @@ pub struct Holds {
     pub claude: BTreeMap<String, bool>,
     /// For `plugins.<id>.enabled` in the config of Codex's thread.
     pub codex: BTreeMap<String, bool>,
+    /// Whether any that is off there is one that Codex has: a project can name others too.
+    pub holds_one_of_codexs: bool,
     /// The names of those that Grok would load, its own and Claude Code's.
     pub grok: Vec<String>,
     /// Why nobody can tell all that the project's Claude Code settings turn on: the turn then
@@ -98,7 +101,7 @@ pub enum News {
     Added,
     /// Claude Code goes without the project's settings, for this reason.
     NoSettings,
-    /// Codex goes without the plugins of the person's ChatGPT account, for this reason.
+    /// Codex goes without these of the person's plugins, for this reason.
     NoAccount,
     /// Nobody can tell what they said yes to, for this reason, so their own plugins wait too.
     NoYeses,
@@ -154,6 +157,27 @@ pub(super) fn sources(dir: &Path) -> Sources {
     Sources { asks_for_none: true, ..Sources::of_the_person(dir, home.as_deref()) }
 }
 
+/// The plugins as the turns in the folder of `from` have them: [`read`], and where one is held back from a Codex that
+/// can't go without only that one, none of Codex's is used.
+pub fn read_as_used(from: &Sources) -> Read {
+    let mut read = read(from);
+    let is_held = |held: &Held| held.provider == Provider::Codex && held.is_held_back() && held.files.is_some() && !matches!(held.state, State::Unused(_));
+    if !read.plugins.iter().flat_map(|listed| &listed.held).any(is_held) {
+        return read;
+    }
+    if let Some(version) = leaves_out::version_here(&from.dir).filter(|version| !leaves_out::one(version)) {
+        use_none_of_codexs(&mut read, &version);
+    }
+    read
+}
+
+fn use_none_of_codexs(read: &mut Read, version: &str) {
+    let others = read.plugins.iter_mut().flat_map(|listed| &mut listed.held).filter(|held| held.provider == Provider::Codex && !held.is_held_back());
+    for held in others.filter(|held| matches!(held.state, State::On | State::Installed | State::NeedsYes(_))) {
+        held.state = State::Unused(format!("another plugin waits for your yes, and this Codex ({version}) can't leave out only that one. Update Codex, or say yes to the other"));
+    }
+}
+
 impl Holds {
     /// Those of a turn in `dir`. `added`: the folders added to it, whose settings can turn on
     /// plugins of Claude Code too. Where [`settle`] can't write, a yes to a plugin that was off
@@ -175,7 +199,7 @@ impl Holds {
         let known = asked.each_ref().map(|(provider, _)| from.yeses.ids(*provider));
         let has_none = known.iter().chain([&from.yeses.ids(Provider::Grok)]).all(|ids| ids.is_empty()) && from.yeses.unread().is_none();
         let read = if has_none { None } else { Some(read(from)) };
-        let [claude, codex] = [0, 1].map(|at| {
+        let [claude, codex]: [BTreeMap<String, bool>; 2] = [0, 1].map(|at| {
             let ((provider, asked), known) = (&asked[at], &known[at]);
             let switch = |id: &String| {
                 let is_of_it = |held: &&Held| held.id == *id && !matches!(held.state, State::Unused(_));
@@ -193,7 +217,8 @@ impl Holds {
         });
         let held_from_grok = |listed: &&Listed| listed.by(Provider::Grok).is_some_and(|held| held.is_held_back() && !matches!(held.state, State::Unused(_)));
         let grok = read.iter().flat_map(|read| &read.plugins).filter(held_from_grok).map(|listed| listed.name.clone()).collect();
-        let mut holds = Self { claude, codex, grok, unclear: claudes.unclear };
+        let holds_one_of_codexs = codex.iter().any(|(id, on)| !on && from.codex.as_ref().is_some_and(|home| is_in_codex(home, id)));
+        let mut holds = Self { claude, codex, holds_one_of_codexs, grok, unclear: claudes.unclear };
         for (id, on) in claudes.here {
             holds.claude.entry(id).or_insert(on);
         }
@@ -209,10 +234,15 @@ impl Holds {
     }
 
     /// The same for a command of Codex's own, such as `codex mcp list`. Only the whole table counts there:
-    /// `plugins."kit@shop".enabled=false` does nothing, and those that aren't in it stay as they are.
-    /// FOUND with codex 0.180.0 (2026-12-26).
+    /// `plugins."kit@shop".enabled=false` does nothing, and those that aren't in it stay as they are. A Codex that
+    /// can't go without only one gets none of them.
+    /// FOUND with codex 0.150.0 and 0.180.0 (2026-12-26).
     pub(super) fn words_for_codex(dir: &Path) -> Vec<String> {
-        let off: Vec<String> = Self::of(dir, &[]).codex.into_iter().filter(|(_, on)| !on).map(|(id, _)| format!("{}={{enabled=false}}", quoted(&id))).collect();
+        let holds = Self::of(dir, &[]);
+        if holds.holds_one_of_codexs && !leaves_out::version_here(dir).is_some_and(|version| leaves_out::one(&version)) {
+            return ["--disable", "plugins"].map(String::from).into();
+        }
+        let off: Vec<String> = holds.codex.into_iter().filter(|(_, on)| !on).map(|(id, _)| format!("{}={{enabled=false}}", quoted(&id))).collect();
         if off.is_empty() { Vec::new() } else { vec!["-c".into(), format!("plugins={{{}}}", off.join(","))] }
     }
 
