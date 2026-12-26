@@ -14,8 +14,6 @@ struct Numbered {
     unsure: bool,
     /// The person wrote on while the model worked, so that it has no answer of its own is no failure.
     went_on: bool,
-    /// Where in [`TurnBuilder::inputs`] what belongs to it begins.
-    inputs_from: usize,
 }
 
 impl Numbered {
@@ -27,6 +25,9 @@ impl Numbered {
 /// Builds turns from a stream of user prompts, answers and tool calls. What the files say is
 /// plain text here: nothing in it can move a terminal's cursor or pose as a note of Kael's.
 pub(super) struct TurnBuilder {
+    /// All that tools got and what [`TurnBuilder::left_out`] was told, also of turns that were
+    /// taken back: Grok still gives the model some of it, and a rule that stops too much is better
+    /// than one that lets a protected file through.
     inputs: String,
     provider: ProviderId,
     done: Vec<Numbered>,
@@ -68,7 +69,7 @@ impl TurnBuilder {
     fn start(&mut self, number: usize, text: &str) {
         self.close();
         let turn = TurnRecord { prompt: plain(text), provider: self.provider, model: String::new(), reply: String::new(), tools: Vec::new(), ok: true, shown: Default::default() };
-        self.open = Some(Numbered { number, turn: turn.of_another_app(), unsure: false, went_on: false, inputs_from: self.inputs.len() });
+        self.open = Some(Numbered { number, turn: turn.of_another_app(), unsure: false, went_on: false });
     }
 
     /// A command typed in the app (`/review`, `!ls`): a turn only if something answers it.
@@ -146,15 +147,7 @@ impl TurnBuilder {
     /// The person went back in the app to before turn `number`: it and those after it don't count.
     pub(super) fn back_to(&mut self, number: usize) {
         self.close();
-        self.keep(|t| t.number < number);
-    }
-
-    /// Drops the turns that `counts` says no to, which are the last ones, and all they got.
-    fn keep(&mut self, counts: impl Fn(&Numbered) -> bool) {
-        if let Some(first) = self.done.iter().find(|t| !counts(t)) {
-            self.inputs.truncate(first.inputs_from);
-        }
-        self.done.retain(counts);
+        self.done.retain(|t| t.number < number);
     }
 
     /// The person took back the last `turns` turns in the app, each with what was typed while the
@@ -163,7 +156,7 @@ impl TurnBuilder {
         self.close();
         for _ in 0..turns {
             let Some(last) = self.last_number() else { return };
-            self.keep(|t| t.number != last);
+            self.done.retain(|t| t.number != last);
         }
     }
 
@@ -204,6 +197,8 @@ fn one_line(text: &str) -> String {
 
 /// What stands for a message that is only a picture.
 pub(super) const PICTURE: &str = "[Image]";
+/// The same for a file.
+pub(super) const FILE: &str = "[File]";
 
 /// How the apps begin what they add to a conversation as a message of the person: what they tell
 /// the model, and what a command or a shell line of the person did.
@@ -234,8 +229,8 @@ const ADDED: &[&str] = &[
     "<user_shell_command>",
 ];
 
-/// Of [`ADDED`], what comes from something the person did: a shell line, a command, a review.
-const DONE_BY_PERSON: &[&str] = &["<bash-", "<command-", "<local-command-", "<user_action>", "<user_shell_command>"];
+/// Of [`ADDED`], what comes from something the person did: a shell line, a command, a review, a goal.
+const DONE_BY_PERSON: &[&str] = &["<bash-", "<command-", "<local-command-", "<user_action>", "<user_shell_command>", "<goal_context>", "<codex_internal_context"];
 
 /// Whether an added message has what the person themselves put into the chat.
 pub(super) fn is_of_person(text: &str) -> bool {

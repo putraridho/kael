@@ -300,13 +300,20 @@ fn antigravity_chats_are_found_however_it_writes_the_time() {
     begins("mine", "hi", "\"soon\"");
     begins("theirs", "hi", "null");
     assert_eq!(ids(&[]), ["mine"], "a chat that is known takes the message of its own folder");
+    let near = |ms: u64| format!(",\"timestamp\":{ms}");
+    write(&history, &(typed("hi", &other, &near(1_798_279_200_000)) + &typed("hi", &project, &near(1_798_279_260_000)) + &typed("more", &project, ",\"conversationId\":\"mine\"")));
+    begins("mine", "hi", "\"2026-12-26T10:00:00Z\"");
+    begins("theirs", "hi", "\"2026-12-26T10:01:00Z\"");
+    assert_eq!(ids(&[]), ["mine", "theirs"], "the time says more than the folder a chat went on in");
+    write(&history, &(typed("hi", &other, &near(1_798_279_200_000)) + &typed("more", &project, ",\"conversationId\":\"mine\"")));
+    begins("theirs", "hi", "\"2026-12-26T10:00:00Z\"");
+    assert_eq!(ids(&[]), ["mine"], "the original of a copy that went on here is where it was begun");
     let (at, times) = ("1798279200", ["\"2026-12-26T11:00:03+01:00\"", "1798279203", "1798279203250.5", "{}"]);
-    for (at, created) in [format!("{at}000"), format!("\"{at}000\""), format!("{at}.25"), "-1".into(), "[]".into()].iter().flat_map(|at| times.map(|created| (at, created))) {
+    for (at, created) in [format!("{at}000"), format!("\"{at}000\""), format!("{at}000000"), format!("{at}000000000"), format!("{at}.25"), "-1".into(), "[]".into()].iter().flat_map(|at| times.map(|created| (at, created))) {
         write(&history, &typed("alone", &project, &format!(",\"timestamp\":{at}")));
         begins("one", "alone", created);
         assert_eq!(ids(&[]), ["one"], "{at} {created}");
     }
-    let near = |ms: u64| format!(",\"timestamp\":{ms}");
     write(&history, &(typed("continue", &project, &near(1_798_279_200_000)) + &typed("continue", &other, &near(1_798_279_230_000))));
     begins("a", "continue", "\"2026-12-26T10:00:20Z\"");
     begins("b", "continue", "\"2026-12-26T10:00:50Z\"");
@@ -326,14 +333,15 @@ fn a_shell_line_gives_a_codex_chat_no_title() {
 }
 
 #[test]
-fn what_was_taken_back_with_its_message_is_no_matter_for_the_privacy_rules() {
-    let shell = |file: &str| codex_user("user.shell", &format!("<user_shell_command>\\n<command>\\ncat {file}\\n</command>\\n</user_shell_command>"));
-    let path = temp("taken-back").join("chat.jsonl");
-    let back = codex_event("{\"type\":\"thread_rolled_back\",\"num_turns\":1}");
-    write(&path, &[codex_user("user.text", "one"), shell("kept"), codex_answer("ok"), codex_user("user.text", "two"), shell("secret"), codex_answer("ok"), back].concat());
-    let chat = load_all(Source::Codex, &path).unwrap();
-    assert_eq!(prompts(&chat.turns), ["one", "!cat kept"]);
-    assert!(chat.inputs.contains("kept") && !chat.inputs.contains("secret"));
+fn a_shell_line_grok_keeps_after_going_back_stays_with_the_privacy_rules() {
+    let shell = grok_update("user_message_chunk", ",\"content\":{\"type\":\"text\",\"text\":\"cat secrets/key\",\"_meta\":{\"bash_command\":\"cat secrets/key\"}},\"_meta\":{}") + &grok_update("tool_call", ",\"title\":\"Execute\",\"rawInput\":{\"command\":\"cat secrets/key\"}");
+    let ok = || grok_says("agent_message_chunk", "ok");
+    let back = |to: usize| grok_update("rewind_marker", &format!(",\"target_prompt_index\":{to}"));
+    for text in [[shell.clone(), grok_asks(0, "one"), ok(), back(0), grok_asks(0, "two"), ok()].concat(), [grok_asks(0, "one"), ok(), shell, grok_asks(1, "wrong"), ok(), back(1), grok_asks(1, "right"), ok()].concat()] {
+        let chat = temp("grok-kept-shell");
+        write(&chat.join("updates.jsonl"), &text);
+        assert!(load_all(Source::Grok, &chat).unwrap().inputs.contains("secrets/key"));
+    }
 }
 
 #[test]
@@ -365,8 +373,10 @@ fn what_no_message_shows_is_kept_for_the_privacy_rules() {
     assert!(chat.inputs.contains("secrets/key"), "Grok gives it to the model all the same");
     let with = |content: &str| grok_update("user_message_chunk", &format!(",\"content\":{content},\"_meta\":{{\"promptIndex\":0}}"));
     let files = ["{\"type\":\"resource_link\",\"name\":\"a\",\"uri\":\"file:///p/a.rs\",\"mimeType\":\"text/x-rust\"}", "{\"type\":\"resource\",\"resource\":{\"uri\":\"file:///p/b.rs\",\"text\":\"b\"}}", "{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"\",\"uri\":\"file:///p/c.png\"}"];
-    let chat = inputs(Source::Grok, "unseen-grok-2", "updates.jsonl", &(files.map(with).concat() + &grok_says("agent_message_chunk", "ok")));
+    let chat = inputs(Source::Grok, "unseen-grok-2", "updates.jsonl", &([files[2], files[0], files[1]].map(with).concat() + &grok_says("agent_message_chunk", "ok")));
     assert_eq!(prompts(&chat.turns), ["[Image]"]);
+    let file = inputs(Source::Grok, "unseen-grok-3", "updates.jsonl", &(with(files[0]) + &grok_says("agent_message_chunk", "ok")));
+    assert_eq!(prompts(&file.turns), ["[File]"]);
     assert!(["/p/a.rs", "/p/b.rs", "/p/c.png"].iter().all(|name| chat.inputs.contains(name)), "{}", chat.inputs);
     let step = "{\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"content\":\"<USER_REQUEST>\\nfix\\n</USER_REQUEST>\\n<ADDITIONAL_METADATA>\\nActive Document: secrets/open\\n</ADDITIONAL_METADATA>\"}\n";
     let brain = temp("unseen-agy");

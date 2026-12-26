@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::lines::{each_line, read_json, Part};
-use super::turns::{is_injected, is_of_person, tool_summary, TurnBuilder, PICTURE};
+use super::turns::{is_injected, is_of_person, tool_summary, TurnBuilder, FILE, PICTURE};
 use super::{has_kaels_note, About};
 use kael_backend::ProviderId;
 use crate::domain::own_chat::ChatNow;
@@ -127,8 +127,13 @@ struct Link {
 }
 
 impl Content {
-    fn is_a_picture(&self) -> bool {
-        matches!(self, Self::Attached { kind, .. } if kind.starts_with("image/"))
+    /// What stands for it in a message without words.
+    fn placeholder(&self) -> Option<&'static str> {
+        match self {
+            Self::Attached { kind, .. } if kind.starts_with("image/") => Some(PICTURE),
+            Self::Attached { .. } | Self::File { .. } | Self::Link(_) => Some(FILE),
+            Self::Text { .. } | Self::Other(_) => None,
+        }
     }
 
     /// Where what is no text is from.
@@ -191,7 +196,7 @@ struct Pieces {
     /// taken back before an answer came gives its number to the next.
     number: Option<usize>,
     at: Option<u64>,
-    has_a_picture: bool,
+    placeholder: Option<&'static str>,
     /// Where the pictures and files in it are from.
     files: Vec<String>,
     /// The person ran it in the shell; Grok does not number those.
@@ -203,8 +208,8 @@ struct Pieces {
 impl Pieces {
     fn flush(&mut self, turns: &mut TurnBuilder) {
         let mut text = std::mem::take(&mut self.text);
-        if std::mem::take(&mut self.has_a_picture) && text.trim().is_empty() {
-            text = PICTURE.into();
+        if let Some(placeholder) = self.placeholder.take().filter(|_| text.trim().is_empty()) {
+            text = placeholder.into();
         }
         if !self.of_person {
             turns.answer(&text, self.model.as_deref());
@@ -242,7 +247,7 @@ fn read(chat: &Path, part: Part, first_only: bool) -> std::io::Result<ChatNow> {
                     pieces.of_shell = matches!(&update.content, Some(Content::Text { meta: Some(AboutText { bash_command: Some(_) }), .. }));
                     pieces.of_grok = update.meta.as_ref().is_some_and(|m| m.of_grok || m.hidden);
                 }
-                pieces.has_a_picture |= update.content.as_ref().is_some_and(Content::is_a_picture);
+                pieces.placeholder = pieces.placeholder.or(update.content.as_ref().and_then(Content::placeholder));
                 pieces.files.extend(update.content.as_ref().and_then(Content::from).map(String::from));
                 if let Some(model) = update.meta.as_ref().and_then(|m| m.model.clone()) {
                     pieces.model = Some(model);

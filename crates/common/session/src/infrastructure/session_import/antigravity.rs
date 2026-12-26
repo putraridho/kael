@@ -41,7 +41,7 @@ fn time(at: &Value) -> Option<u64> {
     let number = at.as_f64().or_else(|| at.as_str()?.parse().ok()).filter(|n| *n > 0.0);
     match number {
         Some(seconds) if seconds < 1e11 => Some((seconds * 1000.0) as u64),
-        Some(ms) => Some(ms as u64),
+        Some(ms) => std::iter::successors(Some(ms), |finer| Some(finer / 1000.0)).find(|ms| *ms < 1e14).map(|ms| ms as u64),
         None => parse_utc(at.as_str()?).map(|at| at * 1000),
     }
 }
@@ -74,7 +74,7 @@ impl Firsts {
         let typed = self.typed.get_mut(text)?;
         let apart = |first: &First| first.at.zip(at).map(|(typed, begun)| (typed > begun + EARLIER, typed.abs_diff(begun)));
         let in_another = |first: &First| is_here.is_some_and(|here| here != first.is_here);
-        let nearest = typed.iter().enumerate().map(|(i, first)| (in_another(first), apart(first).unwrap_or((true, SAME_TIME)), i)).filter(|(_, (_, apart), _)| *apart <= SAME_TIME).min();
+        let nearest = typed.iter().enumerate().map(|(i, first)| (apart(first).unwrap_or((true, SAME_TIME)), in_another(first), i)).filter(|((_, apart), ..)| *apart <= SAME_TIME).min();
         let (.., i) = nearest?;
         let is_sure = apart(&typed[i]).is_some() || typed.iter().all(|first| first.is_here);
         Some(typed.swap_remove(i).is_here && is_sure)
@@ -113,8 +113,8 @@ pub(super) fn antigravity_chats(home: &Path, is_project: &dyn Fn(&Path) -> bool,
     if firsts.typed.values().flatten().any(|first| first.is_here) {
         for (id, (is_here, typed)) in known.iter().filter(|(id, _)| !kaels.contains(*id)) {
             if let Some((text, at)) = begins_with(&brain.join(id)).filter(|(text, _)| !typed.contains(text)) {
-                firsts.take(&text, at, Some(*is_here));
-                firsts.known.extend(at.map(|at| ((text, at), *is_here)));
+                let is_here = firsts.take(&text, at, Some(*is_here)).unwrap_or(*is_here);
+                firsts.known.extend(at.map(|at| ((text, at), is_here)));
             }
         }
         let mut unknown: Vec<(u64, String)> = std::fs::read_dir(&brain).into_iter().flatten().flatten().filter_map(|e| Some((e.path(), e.file_name().into_string().ok()?))).filter(|(_, id)| is_an_id(id) && !known.contains_key(id) && !kaels.contains(id)).map(|(path, id)| (modified_ms(&conversation(&path)), id)).collect();
