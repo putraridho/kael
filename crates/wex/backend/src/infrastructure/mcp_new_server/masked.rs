@@ -64,7 +64,7 @@ fn hidden(words: &[&str], is_a_line: bool) -> String {
         }
         let seen = match word.strip_prefix("-p") {
             _ if matches!(next, Next::Shell) => text_without_keys(word),
-            Some(password) if is_a_secrets_value(unquoted(password)) && takes_a_password(&shown) => {
+            Some(password) if is_a_secrets_value(unquoted(password)) && !is_a_port(password) && takes_a_password(&shown) => {
                 next = goes_on;
                 shown.push(format!("-p{HIDDEN}"));
                 continue;
@@ -81,7 +81,7 @@ fn hidden(words: &[&str], is_a_line: bool) -> String {
             _ if ["--user", "--login", "--proxy-user"].contains(word) || is_a_short_flag(word, 'u') || is_a_short_flag(word, 'U') && runs(&shown, &["curl"]) => Next::Login,
             _ if is_a_short_flag(word, 'b') && runs(&shown, &["curl"]) => Next::Cookies,
             _ if ["-c", "-lc", "-ic", "/c", "/C"].contains(word) => Next::Shell,
-            _ if *word == "-p" && takes_a_password(&shown) => Next::Secret,
+            _ if *word == "-p" && takes_a_password(&shown) && !words.get(at + 1).is_some_and(|value| is_a_port(value)) => Next::Secret,
             _ if PASSWORDS.iter().any(|(flag, programs)| flag == word && runs(&shown, programs)) || is_a_secret_setting(&shown, word) => Next::Secret,
             _ if says_a_secret_follows(word) => Next::Secret,
             _ => Next::Plain,
@@ -201,7 +201,8 @@ fn is_a_secret_setting(words: &[String], word: &str) -> bool {
         Some("set") => before.next().is_some_and(|word| ["config", "configure", "npm", "pnpm", "yarn"].contains(&word)),
         _ => false,
     };
-    is_set && !word.contains('=') && unquoted(word).rsplit(['/', ':', '.']).next().is_some_and(names_a_secret)
+    let sets = runs(words, &["git", "npm", "pnpm", "yarn", "aws", "gcloud", "pip", "pip3"]) && !last_command(words).any(|word| ["--get", "--get-all", "--unset", "--unset-all"].contains(&word));
+    is_set && sets && !word.contains('=') && !word.trim_end_matches(['"', '\'']).ends_with([')', '`', ';']) && unquoted(word).rsplit(['/', ':', '.']).next().is_some_and(names_a_secret)
 }
 
 /// Which of `words` are what a command gets as its password on a pipe, `echo … | docker login --password-stdin`,
@@ -223,8 +224,12 @@ fn piped(words: &[&str]) -> BTreeSet<usize> {
             let gets_it: Vec<&str> = std::iter::once(after).chain(words[at + 1..end].iter().copied()).filter(|word| !word.is_empty()).collect();
             let printed = Some(start_of(at)).filter(|_| takes_one(&gets_it)).and_then(|start| Some(start + 1 + words[start..at].iter().rposition(|word| ["echo", "printf"].contains(&program(word)))?));
             if let Some(first) = printed.filter(|first| !words[*first..=at].iter().any(is_printed)) {
-                found.extend((first..at).filter(|at| is_a_key(words[*at])));
-                found.extend(Some(at).filter(|_| is_a_key(before) && !before.is_empty()));
+                // Only the first thing that is printed: a new line can stand after it, and another command.
+                let first = first + words[first..at].iter().take_while(|word| !is_a_key(word)).count();
+                let mut open = None;
+                let end = (first..at).find(|at| { open = open_after(words[*at], open); open.is_none() }).map_or(at, |end| end + 1);
+                found.extend((first..end).filter(|at| is_a_key(words[*at])));
+                found.extend(Some(at).filter(|_| (first == at || open.is_some()) && is_a_key(before) && !before.is_empty()));
             }
         }
         if let Some(said) = word.strip_prefix("<<<") {
@@ -235,13 +240,21 @@ fn piped(words: &[&str]) -> BTreeSet<usize> {
     found
 }
 
+/// The programs of MongoDB that take a password: `mongodb-mcp-server` and a network `mongo-net` are none.
+const MONGO: [&str; 10] = ["mongo", "mongosh", "mongodump", "mongorestore", "mongoexport", "mongoimport", "mongofiles", "mongostat", "mongotop", "bsondump"];
+
+/// `27017:27017`, `127.0.0.1:80:80`: what `docker run -p` takes, also for a container called `mongo`.
+fn is_a_port(word: &str) -> bool {
+    word.contains(':') && word.chars().all(|c| c.is_ascii_digit() || ":.-".contains(c))
+}
+
 /// Whether `-p` is a password in the command that `words` start: for `mysql` and `mongosh`, in `docker login`, and
 /// right after `sshpass`. For most it is a port or a folder.
 fn takes_a_password(words: &[String]) -> bool {
     let ends = |word: &String| word.ends_with([';', '|', '&']);
     words.iter().rev().take_while(|word| !ends(word)).enumerate().any(|(before, word)| {
         let name = program(word);
-        name == "login" || name == "sshpass" && before == 0 || ["mysql", "mariadb", "mongo"].iter().any(|start| name.starts_with(start))
+        name == "login" || name == "sshpass" && before == 0 || ["mysql", "mariadb"].iter().any(|start| name.starts_with(start)) || MONGO.contains(&name)
     })
 }
 

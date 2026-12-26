@@ -35,7 +35,7 @@ impl Host for SystemHost {
     }
 
     fn read_text(&self, path: &Path) -> std::io::Result<String> {
-        std::fs::read_to_string(path)
+        crate::application::file_of_anybody::read_to_string(path)
     }
     fn exists(&self, path: &Path) -> bool {
         std::fs::symlink_metadata(path).is_ok()

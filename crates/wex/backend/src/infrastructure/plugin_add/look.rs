@@ -114,7 +114,7 @@ pub fn look_in(text: &str, home: Option<&Path>, dir: &Path, have: &[Listed], sto
         }
         Named::Repo(repo, folder) => match in_repo(&repo, folder.as_deref(), text, have, stop) {
             Err(why) if why.contains(NO_BRANCH) => with_longer_branches(&repo, folder.as_deref()).find_map(|(repo, folder)| match in_repo(&repo, folder.as_deref(), text, have, stop) {
-                Err(why) if why.contains(NO_BRANCH) => None,
+                Err(why) if why.contains(NO_BRANCH) || why.contains(NO_NAME) => None,
                 found => Some(found),
             }).unwrap_or(Err(why)),
             found => found,
@@ -124,6 +124,8 @@ pub fn look_in(text: &str, home: Option<&Path>, dir: &Path, have: &[Listed], sto
 
 /// What git says of a branch, a tag or a commit that isn't there.
 const NO_BRANCH: &str = "remote ref";
+/// What git says of a name that no branch can have, as one with a part that starts with a dot.
+const NO_NAME: &str = "invalid refspec";
 
 /// The other ways to read a link to a `folder` in `repo`: a branch can have slashes in its name, and the
 /// link doesn't say where that ends.
@@ -134,7 +136,7 @@ fn with_longer_branches(repo: &Repo, folder: Option<&str>) -> impl Iterator<Item
     (1..=parts.len().min(MOST)).map(move |end| {
         let rest = parts[end..].join("/");
         (Repo { at: Some(format!("{at}/{}", parts[..end].join("/"))), ..repo.clone() }, Some(rest).filter(|rest| !rest.is_empty()))
-    })
+    }).filter(|(repo, _)| repo.is_plain())
 }
 
 /// What is in `repo`, or in one `folder` of it. `text`: how the person named it.
@@ -306,7 +308,7 @@ fn empty_folders(root: &Path) -> Vec<String> {
 /// Whether something is started or unread in `these` that isn't in `others`.
 fn starts_more(these: &Parts, others: &Parts) -> bool {
     let is_the_same = |one: &Hook, other: &Hook| (&one.event, &one.matcher, &one.entry) == (&other.event, &other.matcher, &other.entry);
-    these.servers.iter().any(|server| !others.servers.contains(server))
+    these.servers.iter().any(|server| !others.servers.iter().any(|other| (&server.name, &server.entry) == (&other.name, &other.entry)))
         || these.hooks.iter().any(|hook| !others.hooks.iter().any(|other| is_the_same(hook, other)))
         || these.programs.iter().any(|program| !others.programs.contains(program))
         || !these.unread.is_empty()

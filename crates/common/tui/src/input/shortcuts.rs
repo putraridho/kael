@@ -67,7 +67,7 @@ pub fn append_note(path: &Path, note: &str) -> std::io::Result<()> {
     }
     let one_line: String = note.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
-    let needs_break = std::fs::read(path).is_ok_and(|b| !b.is_empty() && !b.ends_with(b"\n"));
+    let needs_break = kael_shared::application::file_of_anybody::read(path).is_ok_and(|b| !b.is_empty() && !b.ends_with(b"\n"));
     if needs_break {
         f.write_all(b"\n")?;
     }

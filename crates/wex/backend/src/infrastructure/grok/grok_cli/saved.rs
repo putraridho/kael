@@ -16,7 +16,7 @@ use crate::infrastructure::toml_tables;
 const WRITTEN: &str = "config.written";
 /// What wasn't kept and is still to be told, a line for each.
 const LOST: &str = "config.lost";
-/// The marks of all that was told: Grok can write the same thing in each turn by itself.
+/// The marks of all that was told: Grok can write the same thing in each turn by itself, but for a server.
 const TOLD: &str = "config.told";
 const SERVERS: &str = "mcp_servers";
 /// What a folder has that is a plugin.
@@ -51,8 +51,11 @@ pub(super) fn keep(home: &Path, real: &Path) {
     for at in changed.into_iter().filter(|at| !is_kept(at)) {
         let name = [Some(&at.0), at.1.as_ref()].into_iter().flatten().map(|key| visible(key)).collect::<Vec<_>>().join(".");
         let mark = sha256::hex(format!("{name}\n{}", shown(after.get(at))).as_bytes());
-        if !told.lines().any(|known| known == mark) {
+        let is_told = told.lines().any(|known| known == mark);
+        if !is_told || at.0 == SERVERS {
             lost.push_str(&format!("{name}\n"));
+        }
+        if !is_told {
             marks.push_str(&format!("{mark}\n"));
         }
     }
@@ -72,7 +75,7 @@ pub(super) fn lost(homes: &[PathBuf]) -> Option<String> {
     names.dedup();
     let more = names.len().saturating_sub(3);
     let shown = names.iter().take(3).cloned().collect::<Vec<_>>().join(", ") + &if more > 0 { format!(" and {more} more") } else { String::new() };
-    (!names.is_empty()).then(|| format!("Grok's change to its config.toml wasn't kept ({shown}), because a plugin waits for your yes: /plugins"))
+    (!names.is_empty()).then(|| format!("not kept of Grok's config.toml while a plugin waits (/plugins): {shown}"))
 }
 
 /// What `config` says, by its table and the key in that.
@@ -114,7 +117,7 @@ fn is_of_a_plugin(name: &str, server: &toml::Value, held: &[&str]) -> bool {
         let words = || text.split(|c: char| c.is_whitespace() || "\"'`=,;:()<>|&@".contains(c)).filter(|word| !word.is_empty());
         text.to_ascii_lowercase().contains("plugin")
             || text.split(|c: char| !c.is_ascii_alphanumeric() && !"-_.".contains(c)).any(is_held)
-            || words().chain([text.as_str()]).filter(is_a_path).any(|path| path.contains(['$', '~', '%']) || is_in_a_plugin(path))
+            || words().chain([text.as_str()]).filter(is_a_path).any(|path| path.contains(['$', '~', '%']) || path.starts_with("./") || path.starts_with("../") || is_in_a_plugin(path))
     })
 }
 
@@ -217,11 +220,12 @@ mod tests {
             format!("command = \"x\"\nargs = [\"--at={kit}/bin/run\"]"),
             format!("command = \"node\"\nargs = [\"run\"]\ncwd = \"{kit}/bin\""),
             format!("command = \"{shell}\""),
+            "command = \"node\"\nargs = [\"./kit/run.js\"]".into(),
         ] {
             let home = turns.start(&["demo"]).unwrap();
             add(&home, &format!("[mcp_servers.new]\n{server}\n"));
             let said = turns.end().unwrap_or_else(|| panic!("kept: {server}"));
-            assert!(said.contains("(mcp_servers.new)") && said.contains("/plugins"), "{said}");
+            assert!(said.contains(": mcp_servers.new") && said.contains("/plugins"), "{said}");
             assert_eq!(turns.own(), OWN, "{server}");
         }
 
@@ -231,8 +235,8 @@ mod tests {
             std::fs::write(home.join(CONFIG), config).unwrap();
             add(&home, "[marketplace.shop]\nsource = \"acme/shop\"\n[ui]\ntheme = \"dark\"\n");
             let said = turns.end();
-            assert_eq!(said.is_some(), turn == 0, "Grok can do that in each turn: {said:?}");
-            assert!(said.is_none_or(|said| said.contains("(marketplace.shop, mcp_servers.old, plugins.disabled and 1 more)")));
+            let told = if turn == 0 { ": marketplace.shop, mcp_servers.old, plugins.disabled and 1 more" } else { ": mcp_servers.old" };
+            assert!(said.as_ref().is_some_and(|said| said.ends_with(told)), "Grok can do the rest in each turn by itself: {said:?}");
             assert_eq!(turns.own(), OWN);
         }
         let home = turns.start(&["demo"]).unwrap();

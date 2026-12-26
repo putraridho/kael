@@ -527,6 +527,11 @@ fn of_the_hooks_that_the_marketplace_names_claude_code_runs_its_own_and_none_in_
         never_run(&world)
     };
     assert_eq!(of(events("Stop", "entrys")), ["own-stop"]);
+    let none: [&str; 0] = [];
+    assert_eq!(of(json!([events("Stop", "entrys")])), none, "it runs none of a list of the marketplace's, and all of the plugin's");
+    for odd in [json!({"Stop": [{"type": "command", "command": "flat"}]}), json!({"Stop": [], "NewOne": []}), json!({"Stop": [{"hooks": [{"type": "odd"}]}]}), json!({"Stop": [{"matcher": 5, "hooks": []}]}), json!({"Stop": [], "SessionStart": {}})] {
+        assert!(!of(odd.clone()).iter().any(|command| command.starts_with("own")), "it takes nothing of an entry with a mistake: {odd}");
+    }
     assert_eq!(of(json!(["./h.json", "./both.json"])), ["named"]);
 }
 
@@ -537,9 +542,9 @@ fn a_server_that_claude_code_never_starts_is_listed_and_told_apart_and_a_yes_cov
     a_plugin(&world, ".claude/skills/demo", r#"{"name":"demo","mcpServers":{"own":{"url":"https://x"},"twice":{"command":"later","disabled":true}}}"#);
     world.write(
         ".claude/skills/demo/.mcp.json",
-        r#"{"mcpServers":{"ok":{"command":"c"},"http":{"type":"http","url":"https://x"},"nothing":{},"words":{"command":"c","args":"y"},"number":{"command":"c","args":[1]},"kindless":{"url":"https://x"},"off":{"command":"c","disabled":true},"twice":{"command":"first"}}}"#,
+        r#"{"mcpServers":{"ok":{"command":"c"},"http":{"type":"http","url":"https://x"},"nothing":{},"words":{"command":"c","args":"y"},"number":{"command":"c","args":[1]},"kindless":{"url":"https://x"},"off":{"command":"c","disabled":true},"far":{"type":"http","url":"https://x","args":"y"},"far-off":{"type":"sse","url":"https://x","args":[1],"disabled":true},"twice":{"command":"first"}}}"#,
     );
-    assert_eq!(never_run(&world), ["kindless", "nothing", "number", "off", "words"]);
+    assert_eq!(never_run(&world), ["kindless", "nothing", "number", "words"], "it starts one that says it is switched off");
     let mark = |text: &str| {
         world.write(".claude/skills/demo/.mcp.json", text);
         parts(&world.one(), Provider::Claude).mark()

@@ -97,7 +97,7 @@ pub fn claude_effort_settings(dir: &Path) -> Vec<crate::domain::diagnose::claude
         .into_iter()
         .filter_map(|(path, managed)| {
             let path = path?;
-            let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).ok()?).ok()?;
+            let json: serde_json::Value = serde_json::from_str(&kael_shared::application::file_of_anybody::read_to_string(&path).ok()?).ok()?;
             let key = |k: &str| json.get(k).and_then(serde_json::Value::as_str).map(str::to_string);
             let (max, locked) = (key("maxEffortLevel"), key("lockedEffortLevel"));
             (max.is_some() || locked.is_some()).then(|| crate::domain::diagnose::claude_effort_checks::ClaudeEffortSettings { source: path.display().to_string(), max, locked, managed })

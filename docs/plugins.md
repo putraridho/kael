@@ -38,7 +38,7 @@ If a plugin needs others, its page names them, and you add those first, or turn 
 
 - Antigravity and Grok name no marketplace. Their copy is ticked too when it is the same as one that has a marketplace; otherwise the page says that it can be another plugin of the same name.
 - When you added the plugin from a folder of yours, that folder stays.
-- Where two AIs have different plugins of one name, the page says from which marketplace each is, and `/plugins delete <name>@<marketplace>` ticks only that one. After an update in one AI alone, the copies aren't the same any more: `/plugins delete <name>` then gives the line that deletes each.
+- Where two AIs have different plugins of one name, the page says from which marketplace each is, and `/plugins delete <name>@<marketplace>` ticks only that one. Where Antigravity's or Grok's copy isn't the same any more, as after an update in one AI alone, `/plugins delete <name>` gives the line that deletes each. Claude Code's and Codex's from one marketplace go together, whatever their versions.
 - Kael can't delete a plugin that a project brings, one that is a folder of yours, or one that Grok got together with others. Its page then says how to get rid of it.
 - A marketplace that Claude Code or Codex got to know through Kael stays known to it, also once you delete the plugin. `claude plugin marketplace remove <name>` takes it out, and so does the same with `codex`.
 
@@ -90,7 +90,7 @@ What the AIs' own files say. Kael starts nothing of a plugin to show it. An AI t
 | `–` | Not there |
 
 - Two AIs can have different copies, and the page then shows what each brings. What Kael can't read or look through within a second, it says.
-- A hook or MCP server that Claude Code never runs, such as one that is switched off in the plugin's file, is marked so on the page. Your yes covers it all the same. Where your settings or your organization's turn hooks off in Claude Code, the list says so.
+- A hook or MCP server that Claude Code never runs, such as a server that names neither a command nor its kind, is marked so on the page where Kael knows that for sure. Where you are asked for a yes nothing is marked, because that covers it all the same. Where your settings or your organization's turn hooks off in Claude Code, the list says so.
 - Packs that you installed with `kael ext install` are in the list too. Your own commands run by their names and are in the `/` menu, after Kael's, with those that the project brings apart. Your skills and recipes are in `/skill` and `/recipe`.
 
 ## Where new ones come from

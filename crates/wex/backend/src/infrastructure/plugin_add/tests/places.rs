@@ -282,4 +282,8 @@ fn follows_links_to_branches() {
     }
     let said = look("tree/feature/none/plugins/demo").unwrap_err();
     assert!(said.contains("couldn't download o/shop@feature: ") && said.contains("remote ref feature"), "{said}");
+    for end in ["tree/typo/.claude/plugins/demo", "tree/typo/plugins/my%20demo", "tree/typo/x.lock/y"] {
+        let said = look(end).unwrap_err();
+        assert!(said.contains("couldn't download o/shop@typo: ") && said.contains("remote ref typo"), "{end}: {said}");
+    }
 }

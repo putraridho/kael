@@ -231,6 +231,8 @@ pub(super) struct Manifest {
     own_keys: Vec<String>,
     /// The hooks that the manifest has or names, and those of its marketplace.
     hooks_of: [Value; 2],
+    /// Claude Code surely takes the entry of its marketplace.
+    has_a_sure_entry: bool,
     /// It has a key twice that Grok knows.
     has_twice: bool,
     /// The plugin isn't installed yet, and what is a link in it won't be there then.
@@ -334,12 +336,13 @@ impl Manifest {
         let adds: Vec<&str> = ["skills", "commands", "agents", "hooks", "outputStyles", "themes"].into_iter().filter(|key| !entry[*key].is_null()).collect();
         let conflicts = entry["strict"] == false && !adds.is_empty();
         let hooks_of = [&whole, entry].map(|says| says["hooks"].clone());
+        let has_a_sure_entry = is_surely_an_entry(entry);
         for key in adds {
             whole[key] = [list(whole[key].take()), list(entry[key].clone())].concat().into();
         }
         let says = |own: String, key: &str| if own.is_empty() { entry[key].as_str().unwrap_or_default().trim().to_string() } else { own };
         let starts_off = entry["defaultEnabled"].as_bool().map_or(self.starts_off, |on| !on);
-        Self { conflicts, version: says(self.version, "version"), description: says(self.description, "description"), starts_off, whole, only_named_skills, hooks_of, ..self }
+        Self { conflicts, version: says(self.version, "version"), description: says(self.description, "description"), starts_off, whole, only_named_skills, hooks_of, has_a_sure_entry, ..self }
     }
 
     /// What Codex makes a plugin's manifest of when it has none: `entry`, unless that says no more
@@ -484,6 +487,28 @@ fn claude_takes(manifest: &Value) -> bool {
         _ => false,
     };
     is_named && manifest.as_object().is_some_and(|all| !all.iter().any(is_odd))
+}
+
+/// Whether Claude Code surely takes this entry of a marketplace: one mistake in it, also in what only
+/// describes the plugin, or a hook at an event that it doesn't know, and it takes nothing of the entry. Any
+/// other key makes it unsure.
+/// FOUND with claude 2.1.358 (2026-12-26).
+fn is_surely_an_entry(entry: &Value) -> bool {
+    const EVENTS: [&str; 9] = ["PreToolUse", "PostToolUse", "UserPromptSubmit", "SessionStart", "SessionEnd", "Stop", "SubagentStop", "PreCompact", "Notification"];
+    let is_text = |value: &Value| value.as_str().is_some_and(|text| !text.is_empty());
+    let is_a_hook = |hook: &Value| hook.as_object().is_some_and(|all| all.len() == 2) && hook["type"] == "command" && is_text(&hook["command"]);
+    let is_a_group = |group: &Value| {
+        let is_known = group.as_object().is_some_and(|all| all.keys().all(|key| ["matcher", "hooks"].contains(&key.as_str())));
+        is_known && (group["matcher"].is_null() && group.get("matcher").is_none() || group["matcher"].is_string()) && group["hooks"].as_array().is_some_and(|hooks| hooks.iter().all(is_a_hook))
+    };
+    let are_groups = |(event, groups): (&String, &Value)| EVENTS.contains(&event.as_str()) && groups.as_array().is_some_and(|groups| groups.iter().all(is_a_group));
+    entry.as_object().is_some_and(|all| all.iter().all(|(key, value)| match key.as_str() {
+        "name" | "description" | "version" | "category" => is_text(value),
+        "source" => is_text(value) || value.is_object(),
+        "strict" => value.is_boolean(),
+        "hooks" => value.as_object().is_some_and(|events| events.iter().all(are_groups)),
+        _ => false,
+    }))
 }
 
 /// Whether a manifest has a key twice that Grok knows, also one of its author: Grok then takes nothing of
@@ -913,19 +938,22 @@ fn servers_in(file: &Value) -> Vec<Server> {
     within.chain(beside).map(|(name, entry)| Server { name: name.clone(), entry: entry.clone(), never_runs: false }).collect()
 }
 
-/// Whether Claude Code leaves out a server of a file: one that is switched off, or that says neither what to
-/// run nor of which kind it is, or whose arguments are no list of words. Nobody tried that with one that a
-/// manifest has itself.
-/// FOUND with claude 2.1.358 (2026-12-25).
+/// Whether Claude Code leaves out a server of a file: one that says neither what to run nor of which kind
+/// it is, or a command whose arguments are no list of words. It starts one with `"disabled": true`, and
+/// doesn't look at the arguments of an address. Nobody tried that with one that a manifest has itself.
+/// FOUND with claude 2.1.358 and 2.1.260 (2026-12-26).
 fn is_left_by_claude(entry: &Value) -> bool {
     let are_words = entry["args"].is_null() || entry["args"].as_array().is_some_and(|args| args.iter().all(Value::is_string));
-    entry["disabled"] == true || !are_words || entry["type"].is_null() && !entry["command"].is_string()
+    let is_a_command = entry["type"].is_null() || entry["type"] == "stdio";
+    is_a_command && !are_words || entry["type"].is_null() && !entry["command"].is_string()
 }
 
 /// Which hooks of a plugin Claude Code never runs: one that lies in no list below its matcher, those of
 /// `hooks/hooks.json` without the outer `hooks`, and those that a manifest has below a second one. Where the
 /// marketplace names hooks too, it runs none of a file that only that names, and of an event that both
-/// have only the marketplace's. Events that Kael doesn't know can be new ones, so they count.
+/// have only the marketplace's, but only where that has them in one object and Claude Code surely takes the
+/// entry: of one with a mistake in it, it takes nothing. Events that Kael doesn't know can be new ones, so
+/// they count.
 /// FOUND with claude 2.1.358 (2026-12-25).
 struct NeverRun<'a> {
     /// How many of the files are the manifest's own, which come first, and the events that its marketplace has.
@@ -939,7 +967,7 @@ impl<'a> NeverRun<'a> {
         let [own, of_entry] = &manifest.hooks_of;
         let named = |hooks: &'a Value| paths(hooks).map(|path| path.trim_start_matches("./")).collect::<BTreeSet<_>>();
         let its = named(own);
-        let events = objects(of_entry).filter_map(Value::as_object).flatten().filter(|(_, groups)| groups.is_array());
+        let events = of_entry.as_object().filter(|_| manifest.has_a_sure_entry).into_iter().flatten();
         Self { own: objects(own).count(), replaced: events.map(|(event, _)| event.as_str()).collect(), only_the_entrys: named(of_entry).into_iter().filter(|name| *name != HOOKS && !its.contains(name)).collect() }
     }
 

@@ -221,6 +221,7 @@ fn all_of(folder: &Path, notes_of: Option<Provider>, seen: Option<&Seen>, end: I
                     let looked = std::time::SystemTime::now();
                     let mut text = Vec::new();
                     let file = std::fs::File::open(&at).map_err(|_| cant(&name))?;
+                    let opened = file.metadata().map_err(|_| cant(&name))?;
                     file.take(left + 1).read_to_end(&mut text).map_err(|_| cant(&name))?;
                     if text.len() as u64 > left {
                         return Err(format!("more than {} MB", MOST_BYTES / 1024 / 1024));
@@ -228,7 +229,7 @@ fn all_of(folder: &Path, notes_of: Option<Provider>, seen: Option<&Seen>, end: I
                     let is_note = [Provider::Claude, Provider::Codex].into_iter().find(|provider| is_a_note(*provider, &name, &text));
                     let file = OneFile { len: text.len() as u64, mark: sha256::hex(&text), is_note };
                     if let Some(seen) = seen {
-                        seen.keep((&root, &name), &about, looked, &file);
+                        seen.keep((&root, &name), &opened, looked, &file);
                     }
                     Ok(file)
                 }, Ok)?;

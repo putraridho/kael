@@ -160,7 +160,11 @@ impl Hooks {
         }
         hooks.project_start = hooks.defs.len();
         let path = kael_paths::project_file(&places.project, "hooks.json");
-        if let Ok(bytes) = file_of_anybody::read(&path) {
+        let read = file_of_anybody::read(&path);
+        if let Some(why) = read.as_ref().err().filter(|why| file_of_anybody::is_refused(why)) {
+            hooks.problems.push(format!("{}: {why}", path.display()));
+        }
+        if let Ok(bytes) = read {
             let project_defs = parse_defs(&path, &bytes, &mut hooks.problems);
             let hash = sha256::hex(&bytes);
             let trusted = places.user.as_deref().and_then(|user| std::fs::read_to_string(trusted_file(user)).ok())

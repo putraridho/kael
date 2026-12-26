@@ -15,7 +15,7 @@ pub(super) fn is_ruled_out(words: &[String], at: usize) -> bool {
     let start = near.iter().rposition(String::is_empty).map_or(0, |end| end + 1);
     let after: Vec<&str> = words[at + 1..].iter().map(String::as_str).take(REACH).take_while(|word| !word.is_empty()).collect();
     let (before, is_far) = before_the_list(near[start..].iter().map(String::as_str).collect(), &after);
-    if is_ruled_out_after(&after) && !before.iter().any(|word| WHY.contains(word)) {
+    if is_ruled_out_after(&after) && !before.iter().any(|word| WHY.contains(word) || ["if", "when", "whether", "who", "does"].contains(word)) {
         return true;
     }
     let start = before.iter().rposition(|word| *word == ",").map_or(0, |comma| comma + 1);
@@ -25,13 +25,15 @@ pub(super) fn is_ruled_out(words: &[String], at: usize) -> bool {
 /// Whether `after`, the words that follow a name, rule it out: "linear should not be used".
 fn is_ruled_out_after(after: &[&str]) -> bool {
     let after = &after[after.iter().take_while(|word| ["mcp", "server", "plugin"].contains(word)).count()..];
-    matches!(after, ["should" | "must", "not", "be", "used", ..] | ["shouldn" | "mustn", "t", "be", "used", ..] | ["is", "off", "limits", ..])
+    // What limits it follows: "linear should not be used by guests".
+    let is_all = |rest: &[&str]| matches!(rest, [] | [",", ..] | ["here" | "now" | "at" | "anymore" | "any" | "for", "this" | "all" | "more", ..] | ["here" | "now" | "anymore"]);
+    matches!(after, ["should" | "must", "not", "be", "used", rest @ ..] | ["shouldn" | "mustn", "t", "be", "used", rest @ ..] | ["is", "off", "limits", rest @ ..] if is_all(rest))
 }
 
 /// Whether `after`, the words that follow a name, say that it is to be used, only not always: "never use linear without asking".
 fn has_a_condition(after: &[&str]) -> bool {
     match after {
-        ["until", "further", "notice", ..] | ["only", "because" | "for", ..] => false,
+        ["until", "further", "notice", ..] | ["only", "because", ..] => false,
         [",", "but", "now", ..] => true,
         ["only" | "without" | "unless" | "until" | "before" | "except", ..] | [",", "unless" | "except", ..] | ["more", "than", ..] | ["much" | "often" | "enough", ..] => true,
         _ => false,
@@ -111,6 +113,8 @@ fn is_said_to_go(before: &[&str], is_far: bool, after: &[&str]) -> bool {
     if ["in", "at", "into"].contains(&verb) {
         return false;
     }
+    // "we stopped using linear, use jira", but not "…, export all that is left".
+    let is_over_and_done = matches!(after, [] | [",", "use" | "so" | "it", ..] | ["so", ..]);
     let is_me = |who: &[&str]| matches!(who, [.., "i"] | [.., "i", "already" | "just" | "ve"] | [.., "i", "ve" | "have", "already" | "just"]);
     match *said {
         [.., "don", "t"] => is_order(2),
@@ -130,15 +134,15 @@ fn is_said_to_go(before: &[&str], is_far: bool, after: &[&str]) -> bool {
         [.., "instead", "of"] | [.., "rather" | "other", "than"] | [.., "anything" | "everything", "but"] => !is_wanted(2),
         [.., "without" | "avoid" | "skip" | "except" | "neither" | "tanpa" | "hindari" | "kecuali" | "daripada" | "ketimbang"] => !is_wanted(1),
         [.., "stop" | "quit" | "berhenti"] => is_using && !is_wanted(1),
-        [.., "we", "stopped"] => is_using && !is_wanted(1) && !is_a_case(&said[..end - 1]),
-        [.., "we", "ve" | "have", "stopped"] => is_using && !is_wanted(1),
-        [.., "under", "no", "circumstances"] => is_direct && is_order(3),
+        [.., "we", "stopped"] => is_over_and_done && is_using && !is_wanted(1) && !is_a_case(&said[..end - 1]),
+        [.., "we", "ve" | "have", "stopped"] => is_over_and_done && is_using && !is_wanted(1),
+        [.., "under", "no", "circumstances"] => is_direct && is_alone && is_order(3),
         [.., "saja" | "apapun", "selain"] => !is_wanted(1),
         [.., "stay", "away", "from"] => is_direct && !is_wanted(3),
         ["forget"] | [.., "please", "forget"] => is_direct && is_alone,
         [.., "ignore" | "disable" | "leave" | "abaikan" | "matikan"] => is_direct && is_alone && !is_wanted(1),
         [.., "turn" | "switch", "off"] => is_direct && is_alone && !is_wanted(2),
-        [.., "turn" | "switch"] => is_direct && after.iter().take(2).any(|word| *word == "off") && !is_wanted(1),
+        [.., "turn" | "switch"] => is_direct && matches!(after, ["off", ..] | ["mcp" | "server" | "plugin", "off", ..]) && !is_wanted(1),
         [.., "no"] => needs || (is_direct && verb.is_empty() && is_alone && !asks_why(1) && !said.iter().any(|word| ["there", "have", "see"].contains(word))),
         [.., no, "usah" | "perlu" | "butuh"] => NO.contains(&no) && !asks_why(2),
         [.., asks, no] if NO.contains(&no) => is_using && !MAY_I.contains(&asks) && !asks_why(1),

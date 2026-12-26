@@ -43,7 +43,7 @@ pub(super) fn settings_hash(project: &Path) -> Option<String> {
     settings_bytes(project).ok().map(|bytes| sha256::hex(&bytes))
 }
 
-/// The project's `.claude/settings.json`, empty when there is none or it can't be opened, by Claude Code neither.
+/// The project's `.claude/settings.json`, empty when there is none or it can't be opened.
 fn settings_bytes(project: &Path) -> std::io::Result<Vec<u8>> {
     let refused = |why: std::io::Error| std::io::Error::new(why.kind(), format!(".claude/settings.json can't be read: {why}"));
     file_of_anybody::read(&project.join(".claude/settings.json")).or_else(|why| if file_of_anybody::is_refused(&why) { Err(refused(why)) } else { Ok(Vec::new()) })
@@ -146,7 +146,7 @@ pub fn trust_project_full(user: &Path, project: &Path) -> std::io::Result<Truste
     let bytes = match file_of_anybody::read(&hooks_path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(error) => return Err(error),
+        Err(error) => return Err(std::io::Error::new(error.kind(), format!("{} can't be read: {error}", hooks_path.display()))),
     };
     let hash = sha256::hex(&bytes);
     let settings_bytes = settings_bytes(project)?;

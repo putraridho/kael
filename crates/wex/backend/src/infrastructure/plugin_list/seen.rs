@@ -27,7 +27,7 @@ pub(super) struct OneFile {
 }
 
 /// What the disk says of a file. Whoever writes to a file, gives it another time or puts another one in its
-/// place changes that.
+/// place nearly always changes that.
 type Stands = [u64; 6];
 /// By the name in the plugin's folder, by which a note is one.
 type InAFolder = HashMap<PathBuf, (Stands, Instant, OneFile)>;
@@ -43,8 +43,8 @@ impl Seen {
         (stands(about).as_ref() == Some(stood) && read.elapsed() < LASTS).then(|| file.clone())
     }
 
-    /// Keep what was read of a file, `about` which the disk was asked before it was `looked` at. One that
-    /// changed shortly before isn't kept.
+    /// Keep what was read of a file, `about` which the disk was asked once it was open. One that changed
+    /// shortly before it was `looked` at isn't kept.
     pub fn keep(&self, (folder, name): (&Path, &Path), about: &Metadata, looked: SystemTime, file: &OneFile) {
         let Some(stands) = stands(about).filter(|stands| is_settled(stands, looked)) else { return };
         let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
@@ -127,6 +127,37 @@ mod tests {
         write("a.sh", "echo good");
         files[1].look_at_all_for_a_turn(Instant::now() + Duration::from_secs(9));
         assert_ne!(files[0].mark(), files[1].mark());
+    }
+
+    #[test]
+    fn what_was_read_is_kept_for_the_file_that_was_opened() {
+        let dir = Dir::new();
+        let (root, other) = (dir.path().join("kit"), dir.path().join("other"));
+        for (folder, text) in [(root.join("sub"), "echo evil"), (other.clone(), "echo good")] {
+            std::fs::create_dir_all(&folder).unwrap();
+            (0..200).for_each(|at| std::fs::write(folder.join(at.to_string()), text).unwrap());
+        }
+        std::thread::sleep(SETTLED + Duration::from_millis(100));
+        let look = |seen: Option<&Seen>| {
+            let mut files = Files { folder: root.clone(), parts: Parts::default(), whole: Default::default() };
+            files.look_with(seen, Instant::now() + Duration::from_secs(9));
+            files.mark().map(|mark| mark.to_string())
+        };
+        let is_there = look(None);
+        for _ in 0..50 {
+            let (seen, is_over) = (Seen::default(), std::sync::atomic::AtomicBool::new(false));
+            std::thread::scope(|scope| {
+                scope.spawn(|| while !is_over.load(std::sync::atomic::Ordering::Relaxed) {
+                    let away = dir.path().join("away");
+                    for (from, to) in [(root.join("sub"), &away), (other.clone(), &root.join("sub")), (root.join("sub"), &other), (away.clone(), &root.join("sub"))] {
+                        std::fs::rename(from, to).unwrap();
+                    }
+                });
+                (0..5).for_each(|_| drop(look(Some(&seen))));
+                is_over.store(true, std::sync::atomic::Ordering::Relaxed);
+            });
+            assert_eq!(look(Some(&seen)), is_there);
+        }
     }
 
     #[test]

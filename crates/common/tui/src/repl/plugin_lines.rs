@@ -298,7 +298,7 @@ impl Plugins {
         let found = matching(&offers, &line.words);
         if found.is_empty() {
             let missing = if problems.is_empty() { String::new() } else { format!(". Not every marketplace could be read: {}", problems.join("; ")) };
-            let openais = without_openais.map(|why| format!(". {why}")).unwrap_or_default();
+            let openais = without_openais.map(|why| format!(". {}", why.trim_end_matches('.'))).unwrap_or_default();
             return Err(format!("no plugin matches “{}”{missing}{openais}{}", visible(&line.words), or_from_elsewhere(line)));
         }
         let mut rows: Vec<String> = found.iter().take(MOST_NAMED).map(|offer| truncate_to_width(&format!("{}  {}", offer.name, visible(&offer.description)), width)).collect();
