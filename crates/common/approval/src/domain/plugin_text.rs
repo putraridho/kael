@@ -146,12 +146,12 @@ fn is_of_a_word(c: char) -> bool {
 }
 
 /// Where `text` has a program for `awk` that only prints fields, like `awk -F: '{print $1, $2}'`:
-/// Claude Code leaves those, and only those, to `awk`: not one with a tab after `awk` or `print`, or with
-/// a comma at the end.
-/// FOUND with claude 2.1.358 (2026-12-25).
+/// Claude Code leaves those, and only those, to `awk`: not one with a tab in it, or with
+/// a comma before the first field or after the last.
+/// FOUND with claude 2.1.358 (2026-12-26).
 fn fields_of_awk(text: &str) -> Vec<std::ops::Range<usize>> {
     let after_a_separator = |rest: &str| -> Option<usize> {
-        let value = rest.trim_start_matches([' ', '\t']).strip_prefix("-F")?.trim_start_matches([' ', '\t']);
+        let value = rest.trim_start_matches(' ').strip_prefix("-F")?.trim_start_matches(' ');
         let quoted = value.chars().next().filter(|c| matches!(c, '"' | '\''));
         let len = match quoted {
             Some(quote) => value[1..].find(quote)? + 2,
@@ -160,10 +160,10 @@ fn fields_of_awk(text: &str) -> Vec<std::ops::Range<usize>> {
         Some(rest.len() - value.len() + len)
     };
     let program = |rest: &str| -> Option<usize> {
-        let inside = rest.trim_start_matches([' ', '\t']).strip_prefix("'{")?.trim_start().strip_prefix("print")?;
+        let inside = rest.trim_start_matches(' ').strip_prefix("'{")?.trim_start_matches(' ').strip_prefix("print")?;
         let (fields, after) = inside.split_at(inside.find(|c: char| !(c.is_ascii_digit() || "$, ".contains(c)))?);
         let after = after.strip_prefix("}'")?;
-        let are_fields = fields.starts_with(' ') && !fields.trim().is_empty() && !fields.trim_end().ends_with(',') && fields.split([',', ' ']).filter(|field| !field.is_empty()).all(|field| field.strip_prefix('$').is_some_and(|number| !number.is_empty() && number.bytes().all(|digit| digit.is_ascii_digit())));
+        let are_fields = fields.starts_with(' ') && !fields.trim_start().starts_with(',') && !fields.trim().is_empty() && !fields.trim_end().ends_with(',') && fields.split([',', ' ']).filter(|field| !field.is_empty()).all(|field| field.strip_prefix('$').is_some_and(|number| !number.is_empty() && number.bytes().all(|digit| digit.is_ascii_digit())));
         are_fields.then_some(rest.len() - after.len())
     };
     let mut found = Vec::new();
@@ -477,6 +477,7 @@ mod tests {
             ("$0|$1", "\\$HOME\\.x src/\\*.rs", "$HOME.x|src/*.rs"),
             ("$0|$1", "東京\u{3000}大阪 a\u{a0}b", "東京\u{3000}大阪|a\u{a0}b"),
             ("nawk '{print $1}' $0", "a b", "nawk '{print $1}' a"),
+            ("awk '{\tprint $1}' awk -F:\t'{print $1}' awk '{print ,$1}' awk -F: '{ print $1}'", "a b", "awk '{\tprint b}' awk -F:\t'{print b}' awk '{print ,b}' awk -F: '{ print $1}'"),
             ("awk\t'{print $1}' awk '{print\t$1}' awk '{print $1,}'", "a b", "awk\t'{print b}' awk '{print\tb}' awk '{print b,}'"),
         ] {
             assert_eq!(of(body, args), text, "{body}");
