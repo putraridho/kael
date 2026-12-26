@@ -21,6 +21,8 @@ pub(super) struct Along {
     is_alone: bool,
     /// That one which Kael turns off again has another version now, each in a sentence.
     moved: Vec<String>,
+    /// Those of them that the person has said no yes to as they are.
+    unread: Vec<String>,
 }
 
 fn ids(changes: &[Change], kind: Kind) -> String {
@@ -35,17 +37,23 @@ impl Along {
         }
         let needed = now.own(id).and_then(|_| now.all_needed(from, id));
         let yeses = from.with_the_yeses_of_now().yeses;
-        let has_a_yes = |change: &Change| change.kind == Kind::Came && now.own(&change.id).and_then(|held| held.files.clone()).is_some_and(|mut files| {
+        let has_a_yes = |change: &Change| now.own(&change.id).and_then(|held| held.files.clone()).is_some_and(|mut files| {
             files.look_at_all(Instant::now() + PATIENCE);
             yeses.has(For::Everywhere, Provider::Claude, &change.id, &files)
         });
-        let is_with_it = |change: &Change| change.kind != Kind::Fetched && !has_a_yes(change) && needed.as_ref().is_none_or(|needed| needed.contains(&change.id));
+        let is_with_it = |change: &Change| change.kind != Kind::Fetched && !(change.kind == Kind::Came && has_a_yes(change)) && needed.as_ref().is_none_or(|needed| needed.contains(&change.id));
         let (with_it, by_chance): (Vec<Change>, Vec<Change>) = changes.into_iter().partition(is_with_it);
         let moved = |change: &Change| {
             let [was, is] = [before, now].map(|has| has.standing.of(&change.id).version.filter(|version| !version.is_empty()));
             was.zip(is).filter(|(was, is)| change.kind == Kind::TurnedOn && was != is).map(|(was, is)| format!("{} is {is} there now, and was {was}", change.id))
         };
-        Self { moved: with_it.iter().filter_map(moved).collect(), with_it, by_chance, is_alone: now.own(id).is_none() }
+        let unread = by_chance.iter().filter(|change| !has_a_yes(change)).map(|change| change.id.clone()).collect();
+        Self { unread, moved: with_it.iter().filter_map(moved).collect(), with_it, by_chance, is_alone: now.own(id).is_none() }
+    }
+
+    /// Have those that nobody read wait for a yes, whoever added them.
+    pub(super) fn hold(&self, user: &Path) -> Result<(), String> {
+        self.unread.iter().try_for_each(|id| expect(user, Provider::Claude, id))
     }
 
     pub(super) fn is_more(&self) -> bool {
@@ -137,8 +145,9 @@ impl Along {
     pub(super) fn said_with(&self, what: &str, done: Result<(), String>) -> Result<(), String> {
         let (came, turned_on) = (ids(&self.by_chance, Kind::Came), ids(&self.by_chance, Kind::TurnedOn));
         let one = |ids: String, what: &str, did: &str| (!ids.is_empty()).then(|| format!("Claude Code {what} {ids} in the same moment. If you didn't {did} yourself, look at it: /plugins"));
+        let held = (!self.unread.is_empty()).then(|| "Kael keeps off what you haven't read until you say yes to it".to_string());
         let fetched = Some(ids(&self.by_chance, Kind::Fetched)).filter(|ids| !ids.is_empty()).map(|ids| format!("Claude Code also got {ids}, which your settings had on and which wasn't there"));
-        let more = [one(came, "got", "add that"), one(turned_on, "turned on", "do that"), fetched].into_iter().flatten().chain(self.moved.iter().cloned()).collect::<Vec<_>>().join(". ");
+        let more = [one(came, "got", "add that"), one(turned_on, "turned on", "do that"), fetched].into_iter().flatten().chain(self.moved.iter().cloned()).chain(held).collect::<Vec<_>>().join(". ");
         match done {
             done if more.is_empty() => done,
             Ok(()) => Err(format!("it is {what}, but {more}")),

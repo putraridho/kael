@@ -76,6 +76,18 @@ impl Markets {
         self.known.iter().find_map(|known| known.get(name)).is_some_and(is_a_folder)
     }
 
+    /// What the marketplace of the plugin `id` calls it now, one name after the other; empty where it is still
+    /// called so.
+    pub fn renamed(&mut self, id: &str) -> Vec<String> {
+        let (Told::Unknown, Some((name, market))) = (self.entry(id), id.rsplit_once('@')) else { return Vec::new() };
+        let Some(Ok(Market { list, .. })) = self.read.get(market) else { return Vec::new() };
+        let mut names = vec![name.to_string()];
+        while let Some(next) = list["renames"][names[names.len() - 1].as_str()].as_str().filter(|next| !names.iter().any(|name| name == next)) {
+            names.push(next.into());
+        }
+        names.iter().skip(1).map(|name| format!("{name}@{market}")).collect()
+    }
+
     /// The entry of the plugin `id`.
     pub fn entry(&mut self, id: &str) -> Told {
         let Some((name, market)) = id.rsplit_once('@') else { return Told::Unknown };

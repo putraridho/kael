@@ -160,7 +160,8 @@ fn has_own_ssh() -> bool {
 }
 
 pub(super) fn ssh_is_configured() -> bool {
-    Command::new("git").args(["config", "--get", "core.sshCommand"]).env("GIT_DIR", "/dev/null").output().is_ok_and(|said| said.status.success() && !said.stdout.is_empty())
+    let says = |whose: &str| Command::new("git").args(["config", whose, "--includes", "--get", "core.sshCommand"]).output().is_ok_and(|said| said.status.success() && !said.stdout.is_empty());
+    says("--global") || says("--system")
 }
 
 /// How many bytes the files in `folder` have.

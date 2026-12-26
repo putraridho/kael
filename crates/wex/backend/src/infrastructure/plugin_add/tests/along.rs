@@ -160,7 +160,7 @@ fn says_what_it_did() {
     home.gets(r#"get bare; echo no > "$root/cache/shop/demo/is-there""#);
     assert_eq!(add(&demo), "it says that it added the plugin, but it isn't there. Still, Claude Code turned on other plugins in the same moment, which were off (bare@shop), so Kael turned them off again. Turn those on first");
     home.gets("get bare; get needy");
-    assert_eq!(add(&demo), "it turned on other plugins along with it, which were off (bare@shop), so Kael deleted it there again and turned the others off. Turn those on first. Claude Code got needy@shop in the same moment. If you didn't add that yourself, look at it: /plugins");
+    assert_eq!(add(&demo), "it turned on other plugins along with it, which were off (bare@shop), so Kael deleted it there again and turned the others off. Turn those on first. Claude Code got needy@shop in the same moment. If you didn't add that yourself, look at it: /plugins. Kael keeps off what you haven't read until you say yes to it");
     home.gets(r#"get bare; get needy; says demo '{"name":"demo","dependencies":["bare","needy"]}'"#);
     home.claude("plugin uninstall needy@shop");
     assert_eq!(add(&demo), "it got other plugins along with it, which you haven't read (needy@shop), and it turned on others, which were off (bare@shop), so Kael deleted them all there again and turned the others off. Add those first");
@@ -253,7 +253,7 @@ fn fetches_one() {
     home.gets("get bare");
     write(&home.at(".claude/settings.json"), r#"{"enabledPlugins":{"bare@shop":true}}"#);
     let said = home.add(&home.read("~/shop", "demo"), &[Provider::Claude])[0].clone().unwrap_err();
-    assert_eq!(said, "it is added, but Claude Code also got bare@shop, which your settings had on and which wasn't there");
+    assert_eq!(said, "it is added, but Claude Code also got bare@shop, which your settings had on and which wasn't there. Kael keeps off what you haven't read until you say yes to it");
     assert_eq!(home.names(), ["bare", "demo"]);
 
     write(&home.at("shop/plugins/demo/.claude-plugin/plugin.json"), r#"{"name":"demo","version":"1.0.0","dependencies":["bare"]}"#);

@@ -1,5 +1,6 @@
 //! Reading the plugins of all four providers, and Kael's own packs, into one list.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -73,6 +74,8 @@ impl From<State> for Stands {
     }
 }
 
+const LOST: &str = "Kael can't tell what you said yes to";
+
 /// `new`: the files that are all that changed, where Kael couldn't take them out.
 fn reason(why: Why, can_say_yes: bool, new: &[PathBuf]) -> String {
     if let [first, others @ ..] = new {
@@ -140,10 +143,11 @@ impl Sources {
             Answer::Never => Why::Project,
         };
         let yes = self.yeses.to(given_for, provider, id, Some(files), is_off);
+        let is_lost = why == Why::Changed && self.yeses.unread().is_some();
         let state = match why {
             _ if is_off_unasked => State::Off,
             Why::Unclear => State::NeedsYes(unclear(&files.parts.unread, yes.is_some())),
-            why => State::NeedsYes(reason(why, yes.is_some(), &new)),
+            why => State::NeedsYes(if is_lost { format!("{LOST}, so it stays off until you say it again") } else { reason(why, yes.is_some(), &new) }),
         };
         Stands { state, waits: Some(Waits { why, yes }), given: None }
     }
@@ -187,7 +191,10 @@ pub(in crate::infrastructure) fn read_in(from: &Sources, patience: Duration) -> 
 }
 
 pub(super) fn read_until(from: &Sources, end: Instant) -> Read {
-    let markets = from.plugins_of_claude().map(|plugins| Markets::of(&plugins)).unwrap_or_default();
+    let mut markets = from.plugins_of_claude().map(|plugins| Markets::of(&plugins)).unwrap_or_default();
+    let renamed: BTreeMap<String, Vec<String>> = [Provider::Claude, Provider::Grok].iter().flat_map(|provider| from.yeses.ids(*provider)).map(|id| (id.clone(), markets.renamed(&id))).filter(|(_, names)| !names.is_empty()).collect();
+    let with_renamed = (!renamed.is_empty()).then(|| Sources { yeses: from.yeses.with_renamed(|id| renamed.get(id).cloned().unwrap_or_default()), ..from.clone() });
+    let from = with_renamed.as_ref().unwrap_or(from);
     let claudes = from.claudes(&[]);
     let mut reading = Reading { from, read: Read::default(), end, end_of_all: end + PATIENCE_FOR_ALL, markets, named_markets: claudes.named_markets.clone(), needs: Vec::new() };
     reading.claudes(&claudes);
@@ -201,6 +208,7 @@ pub(super) fn read_until(from: &Sources, end: Instant) -> Read {
         reading.groks_of_the_project(&groks);
     }
     let mut read = reading.read;
+    read.left_out.extend(from.yeses.unread().map(|why| format!("{LOST}: {why}. Put that file right or delete it")));
     for listed in &mut read.plugins {
         listed.held.sort_by_key(|held| held.provider);
         say_where_grok_gets_nothing(listed);
