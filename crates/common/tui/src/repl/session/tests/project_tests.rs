@@ -370,6 +370,12 @@ async fn a_plugin_that_the_project_brings_is_news_and_gets_no_yes_unseen() {
     assert!(r.out.text().contains("there is no plugin called other one"), "{}", r.out.text());
     run(&mut r, "/plugins approve \"kit\"").await;
     assert!(r.out.text().contains("You said yes to kit"), "a name in quotes is that name: {}", r.out.text());
+    let spaced = r.repl.engine.dir().join(".agents/plugins/spaced");
+    std::fs::create_dir_all(&spaced).unwrap();
+    std::fs::write(spaced.join("plugin.json"), r#"{"name":"for codex"}"#).unwrap();
+    r.out.clear();
+    run(&mut r, "/plugins approve \"for codex\"").await;
+    assert!(r.out.text().contains("enter the same line again: /plugins approve \"for codex\""), "{}", r.out.text());
 }
 
 #[tokio::test]

@@ -166,7 +166,7 @@ pub(super) fn sources(dir: &Path) -> Sources {
 /// can't go without only that one, none of Codex's is used.
 pub fn read_as_used(from: &Sources) -> Read {
     let mut read = read(from);
-    let is_held = |held: &Held| held.provider == Provider::Codex && held.is_held_back() && !matches!(held.state, State::Unused(_));
+    let is_held = |held: &Held| held.provider == Provider::Codex && held.is_held_back();
     let held: Vec<String> = read.plugins.iter().filter(|listed| listed.held.iter().any(is_held)).map(|listed| listed.name.clone()).collect();
     if held.is_empty() {
         return read;
