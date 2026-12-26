@@ -323,10 +323,10 @@ fn why_not(offer: &Offer, id: &str, provider: Provider, plugin: &Unpacked, folde
     if !is_in_a_market && !plugin.own_name.as_deref().is_some_and(|own| is_a_name(own) && if provider == Provider::Grok { is_a_name_in_grok(own) } else { is_a_name_in_antigravity(own) }) {
         return Some("it needs a plugin that has a name of small letters, digits and - in its manifest".into());
     }
-    if provider == Provider::Antigravity && !is_antigravitys(folder) && ["mcp_config.json", "hooks.json", "mcp.json", "sidecars", "auth.json"].into_iter().any(|part| folder.join(part).exists()) {
-        if starts_more(&Unpacked::read(folder, &Value::Null, provider).files.parts, &plugin.files.parts) {
-            return Some("it was made for Claude Code, but has other servers, hooks or programs of its own for Antigravity".into());
-        }
+    if provider == Provider::Antigravity && !is_antigravitys(folder) && ["mcp_config.json", "hooks.json", "mcp.json", "sidecars", "auth.json"].into_iter().any(|part| folder.join(part).exists())
+        && starts_more(&Unpacked::read(folder, &Value::Null, provider).files.parts, &plugin.files.parts)
+    {
+        return Some("it was made for Claude Code, but has other servers, hooks or programs of its own for Antigravity".into());
     }
     let parts = &plugin.files.parts;
     let entries = parts.servers.iter().map(|server| &server.entry).chain(parts.hooks.iter().map(|hook| &hook.entry)).chain(parts.programs.iter().map(|program| &program.entry));
