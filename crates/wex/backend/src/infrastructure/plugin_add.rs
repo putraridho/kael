@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use super::mcp_list::{Place, Provider};
-use super::plugin_list::{mark_of, Listed, Unpacked};
+use super::plugin_list::{mark_of, Held, Listed, Unpacked};
 
 mod along;
 mod change;
@@ -22,16 +22,21 @@ mod look;
 mod marketplaces;
 mod others;
 mod own_command;
+mod switch;
+mod update;
 #[cfg(test)]
 mod tests;
 
 pub use super::mcp_health_check::Stop;
-pub use change::{add, delete, is_the_same, keeps};
+pub use change::{add, can_be_another, delete, is_the_same, keeps};
+pub use change::unreadable;
 pub use download::Repo;
-pub use kaels::NAME as KAELS;
+pub use kaels::{places, NAME as KAELS};
 use download::Download;
-pub use look::{folder_there, is_a_place, look_in, needed_by, read_again, read_offer, Found};
+pub use look::{folder_there, is_a_place, is_another_link, look_in, needed_by, read_again, read_offer, Found, ADDED, WHICH_LINKS};
 pub use marketplaces::{all, Marketplaces};
+pub use switch::{is_on, stays_as_it_is, turn};
+pub use update::{is_the_one, read_newest, stays_at_its_version, update, ToUpdate, Update};
 
 /// The AIs whose plugins Kael adds and deletes, through their own commands.
 pub const ADDS_TO: [Provider; 4] = Provider::ALL;
@@ -95,11 +100,23 @@ impl Offer {
     /// would write it: a marketplace can call itself anything. `None` where only an AI knows.
     pub fn place(&self) -> Option<String> {
         match (&self.origin, &self.source) {
-            (Origin::Folder(own), Source::Repo { repo, folder }) if own.as_os_str().is_empty() => Some(folder.iter().fold(repo.shown(), |shown, folder| format!("{shown}, {folder}"))),
+            (Origin::Folder(own), Source::Repo { repo, folder }) if own.as_os_str().is_empty() => Some(shown(repo, folder.as_deref())),
             (Origin::Folder(own), Source::Folder(folder)) if own.as_os_str().is_empty() => Some(folder.display().to_string()),
+            (_, Source::Repo { repo, folder }) if self.marketplace == kaels::NAME => Some(shown(repo, folder.as_deref())),
             (origin, _) => origin.shown(),
         }
     }
+
+    /// The repository that its files come from, where its marketplace is somewhere else.
+    pub fn files_from(&self) -> Option<String> {
+        let Source::Repo { repo, folder } = &self.source else { return None };
+        let is_there = self.marketplace == kaels::NAME || matches!(&self.origin, Origin::Folder(own) if own.as_os_str().is_empty()) || matches!(&self.origin, Origin::Repo(its) if Repo { at: None, ..its.clone() }.is(&Repo { at: None, ..repo.clone() }));
+        (!is_there).then(|| shown(repo, folder.as_deref()))
+    }
+}
+
+fn shown(repo: &Repo, folder: Option<&str>) -> String {
+    folder.iter().fold(repo.shown(), |shown, folder| format!("{shown}, {folder}"))
 }
 
 /// A plugin that was read, and can be added as it is.
@@ -151,7 +168,12 @@ impl ToAdd {
 
     /// Whether one of the AIs has it already in `listed`, by what that AI calls it.
     pub fn is_in(&self, listed: &Listed) -> bool {
-        listed.place == Place::Everywhere && listed.held.iter().any(|held| held.id == self.offer.id() || !held.through_claude && held.id == self.id_in(held.provider))
+        listed.place == Place::Everywhere && listed.held.iter().any(|held| self.is_called_as(held))
+    }
+
+    /// Whether the AI of `held` calls it that.
+    pub fn is_called_as(&self, held: &Held) -> bool {
+        held.id == self.offer.id() || !held.through_claude && held.id == self.id_in(held.provider)
     }
 
     /// Whether its files are still the ones that the person read.
@@ -171,8 +193,12 @@ impl ToAdd {
     }
 }
 
-/// The time that is given to look at all of a plugin, or to compare it.
 const STOPPED: &str = "you stopped it";
+/// Why Kael changes nothing in Grok where that has the plugin through Claude Code.
+const GOES_WITH_CLAUDES: &str = "it uses Claude Code's, so it goes with that one";
+/// What is said when the files of a plugin are others now than the ones that the person read.
+pub const CHANGED_SINCE: &str = "its files changed since you read them";
+/// The time that is given to look at all of a plugin, or to compare it.
 const PATIENCE: Duration = Duration::from_secs(10);
 
 fn mark(folder: &Path) -> Option<String> {

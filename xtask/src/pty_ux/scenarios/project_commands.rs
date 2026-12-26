@@ -23,6 +23,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(plugins_lists_what_each_ai_has_and_opens_one),
     scenario!(a_plugin_that_the_repo_turns_on_stays_off_until_a_yes),
     scenario!(a_plugin_is_found_read_added_and_deleted_on_one_screen),
+    scenario!(a_plugin_is_turned_off_and_updated_and_deleted_from_the_shell),
     scenario!(a_plugin_goes_to_all_four_ais_and_out_of_them_again),
     scenario!(hooks_stay_off_until_trusted_and_then_can_refuse_a_tool),
     scenario!(removed_commands_say_what_does_their_job_and_a_custom_one_takes_the_name),
@@ -345,7 +346,7 @@ fn plugins_lists_what_each_ai_has_and_opens_one(w: &World) -> R {
     on_screen(&mut q, "2 plugins", 10, "the screen")?;
     q.send("gree\r")?;
     on_screen(&mut q, "Greets people", 10, "the page of the plugin that was looked for")?;
-    on_screen(&mut q, "uses Claude's", 5, "how Grok has it")?;
+    on_screen(&mut q, "uses Claude Code's", 5, "how Grok has it")?;
     on_screen(&mut q, "hello", 5, "its skill")?;
     q.send("\x1b")?;
     on_screen(&mut q, "2 plugins", 5, "back in the list")?;
@@ -479,6 +480,74 @@ fn a_plugin_is_found_read_added_and_deleted_on_one_screen(w: &World) -> R {
     q.send("y")?;
     on_screen(&mut q, "Deleted tidy from claude and codex", 20, "that both lost it")?;
     on_screen(&mut q, "You have no plugins yet", 5, "the empty list")
+}
+
+fn a_plugin_is_turned_off_and_updated_and_deleted_from_the_shell(w: &World) -> R {
+    let shop = plugin_shop(w)?;
+    let mut env = w.add_plugin_commands(&shop)?;
+    let mut p = Pty::start(w, &["plugins", "add", "tidy"], "plugin-shell-add", Some(env.clone()), 100, 30)?;
+    p.expect("sweep --all", 20, "the command that its server runs")?;
+    p.expect("Add it to claude and codex? [y/N]", 20, "the question")?;
+    p.send("y\r")?;
+    p.expect("Added tidy to claude and codex", 20, "that both have it")?;
+    drop(p);
+
+    std::fs::write(path_in(&shop, "plugins/tidy/.claude-plugin/plugin.json"), json!({"name": "tidy", "version": "2.0.0"}).to_string())?;
+    std::fs::write(path_in(&shop, "plugins/tidy/.mcp.json"), json!({"broom": {"command": "sweep", "args": ["--faster"]}}).to_string())?;
+    w.git(&["-C", &shop, "commit", "-qam", "two"])?;
+    env.remove("JEV_INLINE");
+    let mut q = Pty::start(w, &[&w.repo], "plugin-update", Some(env.clone()), 100, 30)?;
+    q.expect("ask anything", 15, "the input")?;
+    q.settle(CARD_GRACE)?;
+    q.send("/plugins tidy\r")?;
+    on_screen(&mut q, "o  on or off", 10, "the key to turn it off")?;
+    q.send("o")?;
+    on_screen(&mut q, "TURN ON OR OFF TIDY", 5, "the page to turn it off")?;
+    q.send("\x1b[C ")?;
+    on_screen(&mut q, "turn it off in codex", 5, "what the key does")?;
+    q.settle(1.1)?;
+    q.send("y")?;
+    on_screen(&mut q, "Turned off tidy in codex", 10, "that it is off")?;
+    q.settle(1.1)?;
+    q.send("o")?;
+    on_screen(&mut q, "TURN ON OR OFF TIDY", 5, "the page to turn it on")?;
+    q.send("\x1b[C y")?;
+    on_screen(&mut q, "Turned on tidy in codex", 10, "that it is on again")?;
+    q.send("u")?;
+    on_screen(&mut q, "+ MCP server broom: sweep --faster", 20, "the new command")?;
+    on_screen(&mut q, "− MCP server broom: sweep --all", 5, "the old command")?;
+    q.settle(1.1)?;
+    for _ in 0..3 {
+        q.send("\x1b[6~")?;
+        q.settle(0.2)?;
+    }
+    q.send("y")?;
+    on_screen(&mut q, "Updated tidy in claude and codex", 20, "that both have the new one")?;
+    drop(q);
+
+    let mut off = Pty::start(w, &["plugins", "off", "tidy", "codex"], "plugin-shell-off", Some(env.clone()), 100, 30)?;
+    off.expect("Turned off tidy in codex", 20, "that it is off")?;
+    drop(off);
+    let mut on = Pty::start(w, &["plugins", "on", "tidy"], "plugin-shell-on", Some(env.clone()), 100, 30)?;
+    on.expect("sweep --faster", 20, "what it runs")?;
+    on.expect("Turn it on in codex? [y/N]", 20, "the question")?;
+    on.send("y\r")?;
+    on.expect("Turned on tidy in codex", 20, "that it is on again")?;
+    drop(on);
+
+    let mut inside = env.clone();
+    inside.insert("KAEL_TURN".into(), "x".into());
+    for words in [vec!["plugins", "delete", "tidy", "--yes"], vec!["plugins", "off", "tidy"]] {
+        let mut n = Pty::start(w, &words, &format!("plugin-shell-turn-{}", words[1]), Some(inside.clone()), 100, 30)?;
+        n.expect("only you can say yes", 20, "that an AI at work changes nothing")?;
+    }
+    let mut r = Pty::start(w, &["plugins", "delete", "tidy", "--yes"], "plugin-shell-delete", Some(env.clone()), 100, 30)?;
+    r.expect("Deleted tidy from claude and codex", 20, "that both lost it")?;
+    drop(r);
+    std::fs::write(path_in(&w.home, ".kael.env"), "KAEL_LOCAL_ONLY=1\n")?;
+    let mut l = Pty::start(w, &["plugins", "add", "tidy", "--yes"], "plugin-shell-local", Some(env), 100, 30)?;
+    l.expect("Local-only privacy is on", 20, "that nothing is looked for")?;
+    Ok(())
 }
 
 fn hooks_stay_off_until_trusted_and_then_can_refuse_a_tool(w: &World) -> R {
