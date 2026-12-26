@@ -78,7 +78,7 @@ pub fn read_newest(from: &Sources, listed: &Listed, id: Option<&str>, have: &[Li
         (is_there(Provider::Codex) && !along.is_empty()).then(|| format!("Codex brings all that it has from {} to the newest version together, so {} too. Kael keeps off what changes in those until you say yes to it, but Codex itself can use it.", plugin.offer.marketplace, along.join(", "))),
         (is_there(Provider::Claude) && is_there(Provider::Codex) && is_kaels_copy(&plugin)).then(|| "Claude Code and Codex get it from one copy of your folder, so they get it together.".into()),
         (has(Provider::Antigravity) && !is_there(Provider::Antigravity)).then(|| "For Antigravity, Kael goes only by the version, the names of its skills and what it starts.".into()),
-        is_there(Provider::Antigravity).then(|| "In Antigravity, Kael deletes the old one and adds the new one. If you turned it off there, it can be on again.".into()),
+        is_there(Provider::Antigravity).then(|| "To update it in Antigravity, Kael deletes the old one there and adds the new one. If you turned it off there, it can be on again.".into()),
     ];
     Ok(ToUpdate { plugin, of, notes: notes.into_iter().flatten().collect() })
 }
