@@ -282,6 +282,10 @@ is right:
   conversation is. Earlier turns are not shown after the daemon restarts.
 - Build the engine with `orchestrate = false`.
 - Questions are not asked: `Ui`'s defaults refuse (F10). Do not override them yet.
+- The plan beside the chat (`Ui::plan`) is not sent yet. `no_route` and `cancelled`
+  reach the terminal as `note`; the turn's real end is `turn_ended`. A turn whose
+  runner panics ends that task's worker: its place is counted back, the daemon
+  idles out, and the next `kael party` starts fresh.
 
 **Files.**
 
