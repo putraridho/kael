@@ -1,22 +1,19 @@
-//! What a party terminal and the daemon say to each other about one task (NEXT.md, section 6).
-//! Pure: `infrastructure::party_wire` turns these into JSON lines and back.
+//! The party protocol (NEXT.md, section 6). JSON lives in `infrastructure::party_wire`.
 
-use kael_backend::{Event, Todo};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
-/// The version every line carries.
+use kael_backend::{Event, SubAgentKind, SubAgentStep, Todo};
+
 pub const VERSION: u64 = 1;
 
-/// One thing that happened in a task.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PartyEvent {
-    /// A terminal's message was accepted.
     User { text: String },
-    /// A turn begins; turns of a task count from 1.
     TurnStarted { turn: u64 },
-    Route { text: String },
-    /// One piece of answer number `answer`, as it is written.
+    Route { text: String, provider: Option<String>, model: Option<String> },
     TextDelta { answer: u64, text: String },
-    /// The whole of answer number `answer`: it replaces the pieces drawn for it.
+    /// Replaces the pieces of its answer.
     Text { answer: u64, text: String },
     Thinking { text: String },
     Tool { call: Option<String>, text: String },
@@ -24,18 +21,35 @@ pub enum PartyEvent {
     ToolResult { call: Option<String>, ok: bool, text: String, exit: Option<i32> },
     Hint { text: String },
     Note { text: String },
-    Failover { text: String, will_retry: bool },
+    /// `answer`: the first dropped answer; every answer from it on is taken back.
+    Failover {
+        text: String,
+        will_retry: bool,
+        discarded: bool,
+        answer: Option<u64>,
+        provider: Option<String>,
+        model: Option<String>,
+    },
+    /// Same rule as `Failover::answer`.
+    Moved { text: String, dropped: Option<u64> },
+    SubAgent {
+        agent_id: String,
+        nickname: Option<String>,
+        model: Option<String>,
+        prompt: Option<String>,
+        /// `spawned`, `running`, `done` or `stopped`.
+        state: String,
+        message: Option<String>,
+    },
+    BackgroundGroup { pgid: u32, command: String },
     Todos { items: Vec<Todo> },
     Steered { text: String },
-    /// The turn is over: `status` is `answered`, `no_route`, `failed` or `cancelled`.
+    /// `status`: `answered`, `no_route`, `failed` or `cancelled`.
     TurnEnded { turn: u64, status: String, text: String },
-    /// A terminal joined or left: how many are on the task now.
     Terminals { count: usize },
 }
 
 impl PartyEvent {
-    /// The events a terminal's own drawing code is given for this one; none for the kinds
-    /// that have no [`Event`] (the terminal draws those itself).
     pub fn to_events(&self) -> Vec<Event> {
         let led = |call: &Option<String>, e: Event| call.iter().cloned().map(Event::Call).chain([e]).collect();
         match self {
@@ -48,59 +62,80 @@ impl PartyEvent {
             PartyEvent::Hint { text } => vec![Event::Hint(text.clone())],
             PartyEvent::Todos { items } => vec![Event::Todos(items.clone())],
             PartyEvent::Steered { text } => vec![Event::Steered(text.clone())],
+            PartyEvent::SubAgent { agent_id, nickname, model, prompt, state, message } => {
+                let kind = match state.as_str() {
+                    "spawned" => SubAgentKind::Spawned,
+                    "running" => SubAgentKind::Running,
+                    "done" => SubAgentKind::Done { message: message.clone().unwrap_or_default() },
+                    "stopped" => SubAgentKind::Stopped { message: message.clone() },
+                    _ => return Vec::new(),
+                };
+                vec![Event::SubAgent(SubAgentStep {
+                    agent_id: agent_id.clone(),
+                    nickname: nickname.clone(),
+                    model: model.clone(),
+                    prompt: prompt.clone(),
+                    kind,
+                })]
+            }
+            PartyEvent::BackgroundGroup { pgid, command } => vec![Event::BackgroundGroup { pgid: *pgid, command: command.clone() }],
             _ => Vec::new(),
         }
     }
 }
 
-/// An event of `task` with its number, counted from 1 per task.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Numbered {
     pub task: String,
+    /// Counted from 1 per task.
     pub n: u64,
-    /// When it happened, ms since 1970.
     pub at_ms: u64,
     pub event: PartyEvent,
 }
 
-/// A line the daemon sends a terminal.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PartyLine {
-    /// The first line: the task joined, and the numbers of the events the daemon keeps.
     Joined { task: String, dir: String, mode: String, first: u64, last: u64, terminals: usize },
     Event(Numbered),
-    /// The command `id` was done; `n` is the last event number at that moment.
     Ack { id: String, n: u64 },
     Refused { id: String, why: String },
 }
 
-/// A line a terminal sends the daemon. `id` is the terminal's own; the answer carries it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PartyCommand {
     Send { id: String, text: String },
     Stop { id: String },
 }
 
-/// Turns the engine's events into a task's, remembering which call and which answer the
-/// next one is of.
+/// Engine events to party events. The answer counter is shared by the task's turns; each
+/// number is taken once and kept, so another translator counting cannot change it.
 #[derive(Debug, Default)]
 pub struct Translator {
     call: Option<String>,
-    answers: u64,
+    answers: Arc<AtomicU64>,
     open: bool,
+    current: u64,
+    attempt_first: Option<u64>,
 }
 
 impl Translator {
-    /// The number of the answer being written, opening the next one when none is.
-    fn answer(&mut self) -> u64 {
-        if !self.open {
-            self.answers += 1;
-            self.open = true;
-        }
-        self.answers
+    pub fn counting(answers: Arc<AtomicU64>) -> Self {
+        Self { answers, ..Self::default() }
     }
 
-    /// What a terminal is told for `event`; `None` for an event that is not shown.
+    fn answer(&mut self) -> u64 {
+        if !self.open {
+            self.current = self.answers.fetch_add(1, Ordering::Relaxed) + 1;
+            self.open = true;
+            self.attempt_first.get_or_insert(self.current);
+        }
+        self.current
+    }
+
+    pub fn attempt_first(&self) -> Option<u64> {
+        self.attempt_first
+    }
+
     pub fn event(&mut self, event: &Event) -> Option<PartyEvent> {
         Some(match event {
             Event::Call(id) => {
@@ -120,13 +155,42 @@ impl Translator {
             Event::Hint(text) => PartyEvent::Hint { text: text.clone() },
             Event::Todos(items) => PartyEvent::Todos { items: items.clone() },
             Event::Steered(text) => PartyEvent::Steered { text: text.clone() },
+            Event::SubAgent(step) => PartyEvent::SubAgent {
+                agent_id: step.agent_id.clone(),
+                nickname: step.nickname.clone(),
+                model: step.model.clone(),
+                prompt: step.prompt.clone(),
+                state: sub_agent_state(&step.kind).into(),
+                message: sub_agent_message(&step.kind),
+            },
+            Event::BackgroundGroup { pgid, command } => PartyEvent::BackgroundGroup { pgid: *pgid, command: command.clone() },
             _ => return None,
         })
     }
 
-    /// An attempt's text was dropped (a failover): the next piece starts a new answer.
-    pub fn close_answer(&mut self) {
+    /// After a failover or moved turn: the next piece opens a new answer, and the failed
+    /// attempt's call id is forgotten.
+    pub fn end_attempt(&mut self) {
         self.open = false;
+        self.call = None;
+        self.attempt_first = None;
+    }
+}
+
+pub fn sub_agent_state(kind: &SubAgentKind) -> &'static str {
+    match kind {
+        SubAgentKind::Spawned => "spawned",
+        SubAgentKind::Running => "running",
+        SubAgentKind::Done { .. } => "done",
+        SubAgentKind::Stopped { .. } => "stopped",
+    }
+}
+
+pub fn sub_agent_message(kind: &SubAgentKind) -> Option<String> {
+    match kind {
+        SubAgentKind::Done { message } => Some(message.clone()),
+        SubAgentKind::Stopped { message } => message.clone(),
+        _ => None,
     }
 }
 
@@ -150,6 +214,15 @@ mod tests {
     }
 
     #[test]
+    fn answers_keep_counting_across_translators_of_one_task() {
+        let answers = Arc::new(AtomicU64::new(0));
+        let mut first = Translator::counting(answers.clone());
+        assert_eq!(first.event(&Event::Text("one".into())), Some(PartyEvent::Text { answer: 1, text: "one".into() }));
+        let mut second = Translator::counting(answers);
+        assert_eq!(second.event(&Event::TextDelta("two".into())), Some(PartyEvent::TextDelta { answer: 2, text: "two".into() }));
+    }
+
+    #[test]
     fn a_call_id_goes_into_the_next_tool_event_only() {
         let mut t = Translator::default();
         assert_eq!(t.event(&Event::Call("c1".into())), None);
@@ -158,9 +231,64 @@ mod tests {
     }
 
     #[test]
+    fn a_dropped_attempt_takes_its_failed_call_with_it() {
+        let mut t = Translator::default();
+        assert_eq!(t.event(&Event::Call("c1".into())), None);
+        assert_eq!(t.attempt_first(), None);
+        t.event(&Event::TextDelta("go".into()));
+        assert_eq!(t.attempt_first(), Some(1));
+        t.end_attempt();
+        assert_eq!(t.attempt_first(), None);
+        assert_eq!(t.event(&Event::Tool("Bash ls".into())), Some(PartyEvent::Tool { call: None, text: "Bash ls".into() }));
+        assert_eq!(t.event(&Event::TextDelta("back".into())), Some(PartyEvent::TextDelta { answer: 2, text: "back".into() }));
+    }
+
+    #[test]
+    fn an_attempt_remembers_its_first_answer_across_the_answers_it_writes() {
+        let mut t = Translator::default();
+        t.event(&Event::Text("one".into()));
+        t.event(&Event::Tool("Bash ls".into()));
+        t.event(&Event::TextDelta("two".into()));
+        assert_eq!(t.attempt_first(), Some(1), "the attempt wrote answers 1 and 2");
+    }
+
+    #[test]
+    fn an_answer_number_does_not_change_when_another_translator_counts_meanwhile() {
+        let answers = Arc::new(AtomicU64::new(0));
+        let (mut a, mut b) = (Translator::counting(answers.clone()), Translator::counting(answers));
+        assert_eq!(a.event(&Event::TextDelta("a".into())), Some(PartyEvent::TextDelta { answer: 1, text: "a".into() }));
+        assert_eq!(b.event(&Event::TextDelta("b".into())), Some(PartyEvent::TextDelta { answer: 2, text: "b".into() }));
+        assert_eq!(a.event(&Event::Text("a!".into())), Some(PartyEvent::Text { answer: 1, text: "a!".into() }));
+    }
+
+    #[test]
     fn a_tool_event_goes_back_to_the_engines_events_led_by_its_call() {
         let tool = PartyEvent::Tool { call: Some("c1".into()), text: "Bash ls".into() };
         assert_eq!(tool.to_events(), [Event::Call("c1".into()), Event::Tool("Bash ls".into())]);
         assert!(PartyEvent::User { text: "hi".into() }.to_events().is_empty());
+    }
+
+    #[test]
+    fn a_sub_agent_step_and_a_background_group_come_back_as_their_engine_events() {
+        let step = PartyEvent::SubAgent {
+            agent_id: "t7".into(),
+            nickname: Some("scout".into()),
+            model: Some("codex gpt-5".into()),
+            prompt: Some("look".into()),
+            state: "done".into(),
+            message: Some("found it".into()),
+        };
+        assert_eq!(
+            step.to_events(),
+            [Event::SubAgent(SubAgentStep {
+                agent_id: "t7".into(),
+                nickname: Some("scout".into()),
+                model: Some("codex gpt-5".into()),
+                prompt: Some("look".into()),
+                kind: SubAgentKind::Done { message: "found it".into() },
+            })]
+        );
+        let group = PartyEvent::BackgroundGroup { pgid: 42, command: "npm run dev".into() };
+        assert_eq!(group.to_events(), [Event::BackgroundGroup { pgid: 42, command: "npm run dev".into() }]);
     }
 }

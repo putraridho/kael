@@ -1,17 +1,11 @@
-//! The JSON form of the party protocol (NEXT.md, section 6): one object per line, every
-//! object with `"v": 1`, lines and commands tagged by `type`, events tagged by `kind`,
-//! names in `snake_case`. Unknown fields are ignored. An unknown `type` or `kind` is
-//! skipped, never an error. The same objects must be able to travel over a WebSocket
-//! unchanged (R8), so nothing here mentions the connection.
+//! The party protocol as JSON lines (NEXT.md, section 6). Unknown fields are ignored; an
+//! unknown `type` or `kind` is skipped. Transport-free, so WebSocket can reuse it (R8).
 
 use serde_json::{json, Value};
 
 use crate::domain::party_event::{Numbered, PartyCommand, PartyEvent, PartyLine, VERSION};
 use kael_backend::{Todo, TodoState};
 
-// ---------- daemon to terminal ----------
-
-/// The JSON text of one line the daemon sends a terminal, without its newline.
 pub fn write_line(line: &PartyLine) -> String {
     let object = match line {
         PartyLine::Joined { task, dir, mode, first, last, terminals } => json!({
@@ -34,8 +28,6 @@ pub fn write_line(line: &PartyLine) -> String {
     object.to_string()
 }
 
-/// The line in one JSON text; `None` for a version that is not 1, or a `type` or `kind`
-/// this program does not know (skipped, never an error).
 pub fn parse_line(text: &str) -> Option<PartyLine> {
     let value: Value = serde_json::from_str(text).ok()?;
     if value.get("v").is_some_and(|v| v.as_u64() != Some(VERSION)) {
@@ -68,9 +60,6 @@ pub fn parse_line(text: &str) -> Option<PartyLine> {
     }
 }
 
-// ---------- terminal to daemon ----------
-
-/// The JSON text of one line a terminal sends the daemon, without its newline.
 pub fn write_command(command: &PartyCommand) -> String {
     match command {
         PartyCommand::Send { id, text } => json!({ "v": VERSION, "type": "send", "id": id, "text": text }).to_string(),
@@ -78,7 +67,6 @@ pub fn write_command(command: &PartyCommand) -> String {
     }
 }
 
-/// The command in one JSON text; `None` for a `type` this program does not know.
 pub fn parse_command(text: &str) -> Option<PartyCommand> {
     let value: Value = serde_json::from_str(text).ok()?;
     if value.get("v").is_some_and(|v| v.as_u64() != Some(VERSION)) {
@@ -91,14 +79,20 @@ pub fn parse_command(text: &str) -> Option<PartyCommand> {
     }
 }
 
-// ---------- events ----------
-
-/// The JSON object for `event`, tagged by `kind`, without `"v"` (the line adds it).
 fn event_to_json(event: &PartyEvent) -> Value {
-    let mut object = match event {
+    match event {
         PartyEvent::User { text } => json!({ "kind": "user", "text": text }),
         PartyEvent::TurnStarted { turn } => json!({ "kind": "turn_started", "turn": turn }),
-        PartyEvent::Route { text } => json!({ "kind": "route", "text": text }),
+        PartyEvent::Route { text, provider, model } => {
+            let mut object = json!({ "kind": "route", "text": text });
+            if let Some(provider) = provider {
+                object["provider"] = json!(provider);
+            }
+            if let Some(model) = model {
+                object["model"] = json!(model);
+            }
+            object
+        }
         PartyEvent::TextDelta { answer, text } => json!({ "kind": "text_delta", "answer": answer, "text": text }),
         PartyEvent::Text { answer, text } => json!({ "kind": "text", "answer": answer, "text": text }),
         PartyEvent::Thinking { text } => json!({ "kind": "thinking", "text": text }),
@@ -128,7 +122,43 @@ fn event_to_json(event: &PartyEvent) -> Value {
         }
         PartyEvent::Hint { text } => json!({ "kind": "hint", "text": text }),
         PartyEvent::Note { text } => json!({ "kind": "note", "text": text }),
-        PartyEvent::Failover { text, will_retry } => json!({ "kind": "failover", "text": text, "will_retry": will_retry }),
+        PartyEvent::Failover { text, will_retry, discarded, answer, provider, model } => {
+            let mut object = json!({ "kind": "failover", "text": text, "will_retry": will_retry, "discarded": discarded });
+            if let Some(answer) = answer {
+                object["answer"] = json!(answer);
+            }
+            if let Some(provider) = provider {
+                object["provider"] = json!(provider);
+            }
+            if let Some(model) = model {
+                object["model"] = json!(model);
+            }
+            object
+        }
+        PartyEvent::Moved { text, dropped } => {
+            let mut object = json!({ "kind": "moved", "text": text });
+            if let Some(dropped) = dropped {
+                object["dropped"] = json!(dropped);
+            }
+            object
+        }
+        PartyEvent::SubAgent { agent_id, nickname, model, prompt, state, message } => {
+            let mut object = json!({ "kind": "sub_agent", "agent_id": agent_id, "state": state });
+            if let Some(nickname) = nickname {
+                object["nickname"] = json!(nickname);
+            }
+            if let Some(model) = model {
+                object["model"] = json!(model);
+            }
+            if let Some(prompt) = prompt {
+                object["prompt"] = json!(prompt);
+            }
+            if let Some(message) = message {
+                object["message"] = json!(message);
+            }
+            object
+        }
+        PartyEvent::BackgroundGroup { pgid, command } => json!({ "kind": "background_group", "pgid": pgid, "command": command }),
         PartyEvent::Todos { items } => json!({
             "kind": "todos",
             "items": items.iter().map(|t| json!({ "text": t.text, "state": todo_state(t.state) })).collect::<Vec<_>>(),
@@ -136,21 +166,18 @@ fn event_to_json(event: &PartyEvent) -> Value {
         PartyEvent::Steered { text } => json!({ "kind": "steered", "text": text }),
         PartyEvent::TurnEnded { turn, status, text } => json!({ "kind": "turn_ended", "turn": turn, "status": status, "text": text }),
         PartyEvent::Terminals { count } => json!({ "kind": "terminals", "count": count }),
-    };
-    // The plan's protocol has no field order; keep `kind` first anyway, so a line read
-    // by a person starts with what it is.
-    let fields = object.as_object_mut().expect("events are objects");
-    let kind = fields.remove("kind").expect("every event has a kind");
-    fields.insert("kind".into(), kind);
-    object
+    }
 }
 
-/// The event of a `kind`-tagged object; `None` for an unknown kind or a missing field.
 fn event_from_json(value: &Value) -> Option<PartyEvent> {
     Some(match text_of(value, "kind")? {
         "user" => PartyEvent::User { text: text_of(value, "text")?.into() },
         "turn_started" => PartyEvent::TurnStarted { turn: number_of(value, "turn")? },
-        "route" => PartyEvent::Route { text: text_of(value, "text")?.into() },
+        "route" => PartyEvent::Route {
+            text: text_of(value, "text")?.into(),
+            provider: optional_text(value, "provider"),
+            model: optional_text(value, "model"),
+        },
         "text_delta" => PartyEvent::TextDelta { answer: number_of(value, "answer")?, text: text_of(value, "text")?.into() },
         "text" => PartyEvent::Text { answer: number_of(value, "answer")?, text: text_of(value, "text")?.into() },
         "thinking" => PartyEvent::Thinking { text: text_of(value, "text")?.into() },
@@ -172,6 +199,29 @@ fn event_from_json(value: &Value) -> Option<PartyEvent> {
         "failover" => PartyEvent::Failover {
             text: text_of(value, "text")?.into(),
             will_retry: value.get("will_retry").and_then(Value::as_bool)?,
+            discarded: value.get("discarded").and_then(Value::as_bool)?,
+            answer: number_of(value, "answer"),
+            provider: optional_text(value, "provider"),
+            model: optional_text(value, "model"),
+        },
+        "moved" => PartyEvent::Moved {
+            text: text_of(value, "text")?.into(),
+            dropped: number_of(value, "dropped"),
+        },
+        "sub_agent" => PartyEvent::SubAgent {
+            agent_id: text_of(value, "agent_id")?.into(),
+            nickname: optional_text(value, "nickname"),
+            model: optional_text(value, "model"),
+            prompt: optional_text(value, "prompt"),
+            state: match text_of(value, "state")? {
+                "spawned" | "running" | "done" | "stopped" => text_of(value, "state")?.into(),
+                _ => return None,
+            },
+            message: optional_text(value, "message"),
+        },
+        "background_group" => PartyEvent::BackgroundGroup {
+            pgid: number_of(value, "pgid")? as u32,
+            command: text_of(value, "command")?.into(),
         },
         "todos" => PartyEvent::Todos {
             items: todos_of(value)?,
@@ -238,12 +288,12 @@ mod tests {
     use super::*;
     use crate::domain::party_event::Numbered;
 
-    /// One of every kind, as the plan's table (6.3) lists them.
     fn every_event() -> Vec<PartyEvent> {
         vec![
             PartyEvent::User { text: "add dark mode".into() },
             PartyEvent::TurnStarted { turn: 1 },
-            PartyEvent::Route { text: "task: explain".into() },
+            PartyEvent::Route { text: "task: explain".into(), provider: None, model: None },
+            PartyEvent::Route { text: "task: explain".into(), provider: Some("claude".into()), model: Some("claude sonnet-5-5".into()) },
             PartyEvent::TextDelta { answer: 3, text: "Hel".into() },
             PartyEvent::Text { answer: 3, text: "Hello".into() },
             PartyEvent::Thinking { text: "why".into() },
@@ -255,7 +305,13 @@ mod tests {
             PartyEvent::ToolResult { call: Some("c3".into()), ok: false, text: "no".into(), exit: None },
             PartyEvent::Hint { text: "denied".into() },
             PartyEvent::Note { text: "[failover] next".into() },
-            PartyEvent::Failover { text: "claude is out".into(), will_retry: true },
+            PartyEvent::Failover { text: "claude is out".into(), will_retry: true, discarded: false, answer: None, provider: None, model: None },
+            PartyEvent::Failover { text: "claude is out".into(), will_retry: true, discarded: true, answer: Some(2), provider: Some("claude".into()), model: Some("claude sonnet-5-5".into()) },
+            PartyEvent::Moved { text: "the mode changed".into(), dropped: None },
+            PartyEvent::Moved { text: "the mode changed".into(), dropped: Some(4) },
+            PartyEvent::SubAgent { agent_id: "t7".into(), nickname: None, model: None, prompt: None, state: "spawned".into(), message: None },
+            PartyEvent::SubAgent { agent_id: "t7".into(), nickname: Some("scout".into()), model: Some("gpt-5".into()), prompt: Some("look".into()), state: "done".into(), message: Some("found it".into()) },
+            PartyEvent::BackgroundGroup { pgid: 42, command: "npm run dev".into() },
             PartyEvent::Todos { items: vec![Todo { text: "one".into(), state: TodoState::Open }, Todo { text: "two".into(), state: TodoState::Doing }, Todo { text: "three".into(), state: TodoState::Done }] },
             PartyEvent::Steered { text: "also this".into() },
             PartyEvent::TurnEnded { turn: 2, status: "answered".into(), text: "Done.".into() },
@@ -316,7 +372,6 @@ mod tests {
             parse_line(r#"{"v":1,"type":"event","task":"t1","n":1,"at_ms":1,"kind":"shimmer","text":"x"}"#),
             None
         );
-        // An unknown extra field changes nothing, and a call left out stays None.
         let line = PartyLine::Event(Numbered {
             task: "t1".into(),
             n: 5,

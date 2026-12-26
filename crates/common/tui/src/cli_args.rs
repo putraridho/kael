@@ -37,6 +37,8 @@ pub enum Action {
     Uninstall { yes: bool },
     /// `agents`: list every worker still open on this machine, of any project.
     Agents,
+    /// `party [--mode <mode>] [dir]`: a terminal onto the daemon's party task of the project.
+    Party { mode: Mode },
     /// `key [status | remove [--yes]]`: add, show or remove the Jev key.
     Key(crate::app::key_setup::KeyAction),
     /// `check <comments|feature-map> [args]`: run one of the project checks Kael ships.
@@ -94,7 +96,7 @@ impl std::fmt::Display for UsageError {
 impl std::error::Error for UsageError {}
 
 /// The short usage printed under a usage error.
-pub const USAGE: &str = "usage: kael [options] [dir]\n       kael doctor [dir]\n       kael ext list|install|update|remove|pack\n       kael update [--yes]\n       kael uninstall [--yes]\n       kael key [status | remove [--yes]]\n       kael agents [--no-color]\ntry `kael --help`";
+pub const USAGE: &str = "usage: kael [options] [dir]\n       kael doctor [dir]\n       kael ext list|install|update|remove|pack\n       kael update [--yes]\n       kael uninstall [--yes]\n       kael key [status | remove [--yes]]\n       kael agents [--no-color]\n       kael party [--mode <mode>] [--no-color] [dir]\ntry `kael --help`";
 
 fn err<T>(message: impl Into<String>) -> Result<T, UsageError> {
     Err(UsageError(message.into()))
@@ -159,6 +161,21 @@ where
                 out.no_color = true;
             }
             out.action = Action::Agents;
+            return Ok(out);
+        }
+        if first && arg == "party" {
+            let usage = "usage: kael party [--mode <ask|edit|plan|auto>] [--no-color] [dir]";
+            let mut mode = Mode::Ask;
+            while let Some(extra) = it.next() {
+                match extra.as_str() {
+                    "--no-color" => out.no_color = true,
+                    "--mode" => mode = it.next().and_then(|m| m.parse().ok()).ok_or_else(|| UsageError(format!("--mode needs ask, edit, plan or auto: {usage}")))?,
+                    flag if flag.starts_with('-') => return err(format!("unexpected argument `{flag}`: {usage}")),
+                    _ if out.dir.is_some() => return err(format!("unexpected argument `{extra}`: {usage}")),
+                    _ => out.dir = Some(PathBuf::from(extra)),
+                }
+            }
+            out.action = Action::Party { mode };
             return Ok(out);
         }
         if first && arg == "trial" {
@@ -284,6 +301,9 @@ USAGE:
   kael key status | remove       show whether a key is set, or remove it
   kael agents [--no-color]       list the workers still open on this machine, in any project:
                                      they keep running after their terminal closes
+  kael party [--mode <mode>] [dir]  join the project's party task: the background daemon runs
+                                     its turns, and every terminal that joins sees them live;
+                                     closing a terminal stops nothing (experimental)
 
 OPTIONS:
   -p, --print <prompt>   run one turn, print only the answer on stdout (progress goes to
@@ -422,6 +442,17 @@ mod tests {
     }
 
     #[test]
+    fn party_is_a_subcommand_with_a_mode_and_a_folder() {
+        assert_eq!(ok(&["party"]).action, Action::Party { mode: Mode::Ask });
+        let a = ok(&["party", "--mode", "auto", "--no-color", "proj"]);
+        assert_eq!((a.action, a.dir, a.no_color), (Action::Party { mode: Mode::Auto }, Some(PathBuf::from("proj")), true));
+        assert!(bad(&["party", "--mode", "loud"]).contains("--mode needs"));
+        assert!(bad(&["party", "a", "b"]).contains("usage: kael party"));
+        assert!(bad(&["party", "--fast"]).contains("usage: kael party"));
+        assert_eq!(ok(&["./party"]).dir, Some(PathBuf::from("./party")), "a folder named party is still a folder");
+    }
+
+    #[test]
     fn agents_is_a_subcommand_of_its_own() {
         assert_eq!(ok(&["agents"]).action, Action::Agents);
         assert!(bad(&["agents", "now"]).contains("usage: kael agents"));
@@ -482,7 +513,7 @@ mod tests {
     fn help_mentions_every_option_the_parser_accepts() {
         for flag in [
             "-p, --print", "-c, --continue", "-m, --model", "--mode", "--no-color", "--startup-profile", "--trace", "-h, --help", "-v, -V, --version", "doctor",
-            "--output-format", "kael ext", "--profile", "--every", "kael agents", "JEV_DELEGATE_DAEMON",
+            "--output-format", "kael ext", "--profile", "--every", "kael agents", "kael party", "JEV_DELEGATE_DAEMON",
         ] {
             assert!(HELP.contains(flag), "{flag}");
         }

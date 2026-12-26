@@ -90,6 +90,30 @@ pub(super) struct Hello {
     /// other settings or of another version, takes it over.
     #[serde(default)]
     pub(super) release: bool,
+    /// A `kael party` terminal: handed to the [`PartyDoor`], with `conversation` as the task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) party: Option<PartyHello>,
+}
+
+/// NEXT.md, 6.1.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PartyHello {
+    /// The last event number the terminal has.
+    #[serde(default)]
+    pub after: u64,
+    /// Used only when the task is new.
+    #[serde(default)]
+    pub mode: String,
+}
+
+pub type PartyRead = BufReader<tokio::net::tcp::OwnedReadHalf>;
+pub type PartyWrite = tokio::net::tcp::OwnedWriteHalf;
+
+/// Serves `kael party` terminals. This crate cannot run turns, so the program passes one in.
+pub trait PartyDoor: Send + Sync {
+    fn serve(&self, dir: PathBuf, task: Option<String>, hello: PartyHello, read: PartyRead, write: PartyWrite) -> BoxFut<'static, ()>;
+    /// Turns queued or running; they keep the daemon up.
+    fn busy(&self) -> usize;
 }
 
 impl Hello {
@@ -149,6 +173,8 @@ pub(super) struct Host {
     /// A planner given no conversation gets its own, kept only while it holds tasks.
     loose: Mutex<Vec<Arc<dyn Hosted>>>,
     connections: AtomicUsize,
+    /// `None` refuses party terminals.
+    party: Option<Arc<dyn PartyDoor>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -172,8 +198,12 @@ impl Drop for Connected<'_> {
 }
 
 impl Host {
-    pub(super) fn new(token: String, env: String, make: Make) -> Self {
-        Self { token, env, make, by_conversation: Mutex::default(), loose: Mutex::default(), connections: AtomicUsize::new(0) }
+    pub(super) fn new(token: String, env: String, make: Make, party: Option<Arc<dyn PartyDoor>>) -> Self {
+        Self { token, env, make, by_conversation: Mutex::default(), loose: Mutex::default(), connections: AtomicUsize::new(0), party }
+    }
+
+    pub(super) fn party_busy(&self) -> usize {
+        self.party.as_ref().map_or(0, |door| door.busy())
     }
 
     /// The delegator for `hello`: the conversation's own when it names one (built on first
@@ -223,6 +253,18 @@ impl Host {
             Ok(Err(e)) => return refuse(&mut write, &e).await,
             Err(_) => return refuse(&mut write, "no hello in time").await,
         };
+        if let Some(party) = hello.party.clone() {
+            if let Err(e) = self.admit(&hello) {
+                return refuse(&mut write, &e).await;
+            }
+            let Some(door) = self.party.clone() else {
+                return refuse(&mut write, "this daemon does not serve party terminals").await;
+            };
+            if send(&mut write, &Welcome { ok: true, error: None }).await.is_err() {
+                return;
+            }
+            return door.serve(hello.dir.clone(), hello.conversation.clone(), party, read, write).await;
+        }
         if hello.release {
             return match self.release(&hello).await {
                 true => drop(send(&mut write, &Welcome { ok: true, error: None }).await),
@@ -389,11 +431,16 @@ impl Drop for Listed<'_> {
     }
 }
 
+#[cfg(test)]
+pub(super) async fn run(state: &Path, env: &str, make: Make, idle: IdleRule) -> Result<()> {
+    run_with_party(state, env, make, idle, None).await
+}
+
 /// Run the daemon for `state` and environment `env` until it may exit. Workers it hosts are
 /// its own children.
 /// Two planners that find no daemon at the same moment each start one; only the first to
 /// hold this build's lock for `env` serves, and the other exits at once.
-pub(super) async fn run(state: &Path, env: &str, make: Make, idle: IdleRule) -> Result<()> {
+pub(super) async fn run_with_party(state: &Path, env: &str, make: Make, idle: IdleRule, party: Option<Arc<dyn PartyDoor>>) -> Result<()> {
     let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(state.join(lock_file(env))).context("could not open the daemon's lock")?;
     if lock.try_lock().is_err() {
         return Ok(());
@@ -404,7 +451,7 @@ pub(super) async fn run(state: &Path, env: &str, make: Make, idle: IdleRule) -> 
         kael_shared::infrastructure::private_file::write_atomic(&state.join(address_file(env)), &serde_json::to_string(me)?).context("could not write the daemon's address")
     };
     list(&me)?;
-    let host = Arc::new(Host::new(me.token.clone(), env.to_string(), make));
+    let host = Arc::new(Host::new(me.token.clone(), env.to_string(), make, party));
     let _listed = Listed { state, me: me.clone() };
     let mut busy_at = Instant::now();
     let mut look = tokio::time::interval(idle.look_every);
@@ -418,7 +465,8 @@ pub(super) async fn run(state: &Path, env: &str, make: Make, idle: IdleRule) -> 
                 }
             }
             _ = look.tick() => {
-                let (connections, counts) = (host.connections(), host.counts());
+                let (connections, mut counts) = (host.connections(), host.counts());
+                counts.running += host.party_busy();
                 if connections > 0 || counts.running > 0 {
                     busy_at = Instant::now();
                 }

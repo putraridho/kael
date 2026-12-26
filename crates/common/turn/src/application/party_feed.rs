@@ -1,6 +1,5 @@
-//! The events of one party task: numbered once, kept, and sent to every terminal on the task
-//! in the same order (NEXT.md, R3 and R4). Everything happens under one lock, so a terminal
-//! that joins gets each event exactly once: either among the kept ones or live.
+//! One party task's events: numbered, kept, and sent to every terminal (NEXT.md, R3, R4).
+//! One lock covers numbering, keeping and joining, so a joiner gets each event exactly once.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -13,17 +12,14 @@ pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
 struct Inner {
     last: u64,
+    last_at_ms: u64,
     kept: Vec<Numbered>,
     subs: Vec<UnboundedSender<Numbered>>,
 }
 
-/// What a terminal gets when it joins.
 pub struct Joined {
-    /// The kept events it has not seen, in order.
     pub missed: Vec<Numbered>,
-    /// Every later event, in order.
     pub live: UnboundedReceiver<Numbered>,
-    /// The numbers of the oldest and newest kept events; `(0, 0)` when none is kept.
     pub first: u64,
     pub last: u64,
 }
@@ -36,7 +32,7 @@ pub struct TaskFeed {
 
 impl TaskFeed {
     pub fn new(task: String, clock: Clock) -> Self {
-        Self { task, clock, inner: Mutex::new(Inner { last: 0, kept: Vec::new(), subs: Vec::new() }) }
+        Self { task, clock, inner: Mutex::new(Inner { last: 0, last_at_ms: 0, kept: Vec::new(), subs: Vec::new() }) }
     }
 
     pub fn task(&self) -> &str {
@@ -47,27 +43,32 @@ impl TaskFeed {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Numbers `event`, keeps it and sends it to every terminal. Its number.
-    /// A whole answer text takes the place of its kept pieces: a terminal that joins later
-    /// gets the text once.
+    /// A whole text replaces its kept pieces, and dropped answers leave the kept ones, so a
+    /// late joiner sees what the live terminals ended up with.
     pub fn push(&self, event: PartyEvent) -> u64 {
+        let at_ms = (self.clock)();
         let mut inner = self.inner();
-        inner.last += 1;
-        if let PartyEvent::Text { answer, .. } = &event {
-            inner.kept.retain(|k| !matches!(&k.event, PartyEvent::TextDelta { answer: a, .. } if a == answer));
+        let n = inner.last + 1;
+        let at_ms = at_ms.max(inner.last_at_ms);
+        match &event {
+            PartyEvent::Text { answer, .. } => inner.kept.retain(|k| !matches!(&k.event, PartyEvent::TextDelta { answer: x, .. } if x == answer)),
+            PartyEvent::Failover { discarded: true, answer: Some(a), .. } | PartyEvent::Moved { dropped: Some(a), .. } => {
+                inner.kept.retain(|k| !matches!(&k.event, PartyEvent::TextDelta { answer: x, .. } | PartyEvent::Text { answer: x, .. } if *x >= *a));
+            }
+            _ => {}
         }
-        let numbered = Numbered { task: self.task.clone(), n: inner.last, at_ms: (self.clock)(), event };
+        let numbered = Numbered { task: self.task.clone(), n, at_ms, event };
         inner.subs.retain(|sub| sub.send(numbered.clone()).is_ok());
         inner.kept.push(numbered);
-        inner.last
+        inner.last = n;
+        inner.last_at_ms = at_ms;
+        n
     }
 
-    /// The number of the newest event; 0 before the first.
     pub fn last(&self) -> u64 {
         self.inner().last
     }
 
-    /// The kept events numbered above `after`, and a receiver of every later one.
     pub fn join(&self, after: u64) -> Joined {
         let mut inner = self.inner();
         let (tx, live) = unbounded_channel();
@@ -76,7 +77,6 @@ impl TaskFeed {
         Joined { missed, live, first: inner.kept.first().map_or(0, |k| k.n), last: inner.last }
     }
 
-    /// How many terminals are joined now.
     pub fn terminals(&self) -> usize {
         let mut inner = self.inner();
         inner.subs.retain(|sub| !sub.is_closed());
@@ -94,6 +94,17 @@ mod tests {
 
     fn piece(answer: u64, text: &str) -> PartyEvent {
         PartyEvent::TextDelta { answer, text: text.into() }
+    }
+
+    fn failover(answer: u64) -> PartyEvent {
+        PartyEvent::Failover {
+            text: "claude is out".into(),
+            will_retry: true,
+            discarded: true,
+            answer: Some(answer),
+            provider: Some("claude".into()),
+            model: Some("claude sonnet-5-5".into()),
+        }
     }
 
     fn drain(live: &mut UnboundedReceiver<Numbered>) -> Vec<Numbered> {
@@ -114,16 +125,18 @@ mod tests {
     }
 
     #[test]
-    fn a_terminal_that_joins_halfway_gets_every_event_once_in_order() {
+    fn a_terminal_that_joins_halfway_gets_the_kept_ones_and_nothing_twice() {
         let feed = feed();
         feed.push(piece(1, "a"));
         feed.push(piece(1, "b"));
         let mut late = feed.join(1);
         feed.push(piece(1, "c"));
+        assert_eq!(late.missed.iter().map(|e| e.event.clone()).collect::<Vec<_>>(), [piece(1, "b")]);
         let mut all = late.missed.clone();
         all.extend(drain(&mut late.live));
         assert_eq!(all.iter().map(|e| e.n).collect::<Vec<_>>(), [2, 3]);
-        assert_eq!((late.first, late.last), (1, 2));
+        assert_eq!(all.last().map(|e| e.event.clone()), Some(piece(1, "c")));
+        assert_eq!((late.first, late.last), (1, 2), "first and last as they were when it joined");
     }
 
     #[test]
@@ -135,6 +148,44 @@ mod tests {
         feed.push(PartyEvent::Text { answer: 1, text: "Hello".into() });
         let events: Vec<PartyEvent> = feed.join(0).missed.into_iter().map(|e| e.event).collect();
         assert_eq!(events, [piece(2, "next"), PartyEvent::Text { answer: 1, text: "Hello".into() }]);
+    }
+
+    #[test]
+    fn a_dropped_answer_leaves_the_kept_ones_before_a_late_terminal_joins() {
+        let feed = feed();
+        feed.push(piece(1, "gone"));
+        feed.push(failover(1));
+        feed.push(piece(2, "kept"));
+        let events: Vec<PartyEvent> = feed.join(0).missed.into_iter().map(|e| e.event).collect();
+        assert_eq!(events, [failover(1), piece(2, "kept")], "the dropped piece is not kept");
+        let mut live = feed.join(3);
+        feed.push(PartyEvent::Moved { text: "mode changed".into(), dropped: Some(2) });
+        let seen: Vec<PartyEvent> = drain(&mut live.live).into_iter().map(|e| e.event).collect();
+        assert_eq!(seen, [PartyEvent::Moved { text: "mode changed".into(), dropped: Some(2) }]);
+        let kept: Vec<PartyEvent> = feed.join(0).missed.into_iter().map(|e| e.event).collect();
+        assert_eq!(kept, [failover(1), PartyEvent::Moved { text: "mode changed".into(), dropped: Some(2) }], "the dropped answer is taken out, the event that dropped it stays");
+    }
+
+    #[test]
+    fn a_dropped_attempt_takes_back_every_answer_it_wrote_not_only_its_last() {
+        let feed = feed();
+        feed.push(PartyEvent::Text { answer: 1, text: "earlier turn".into() });
+        feed.push(PartyEvent::Text { answer: 2, text: "attempt, first answer".into() });
+        feed.push(piece(3, "attempt, second answer"));
+        feed.push(failover(2));
+        let kept: Vec<PartyEvent> = feed.join(0).missed.into_iter().map(|e| e.event).collect();
+        assert_eq!(kept, [PartyEvent::Text { answer: 1, text: "earlier turn".into() }, failover(2)]);
+    }
+
+    #[test]
+    fn the_timestamp_never_goes_backwards_even_when_the_clock_does() {
+        let now = Arc::new(std::sync::atomic::AtomicU64::new(9));
+        let clock = now.clone();
+        let feed = TaskFeed::new("t".into(), Arc::new(move || clock.fetch_sub(4, std::sync::atomic::Ordering::SeqCst)));
+        feed.push(piece(1, "a"));
+        feed.push(piece(1, "b"));
+        let stamps: Vec<u64> = feed.join(0).missed.into_iter().map(|e| e.at_ms).collect();
+        assert_eq!(stamps, [9, 9], "the clock reads 9 then 5; the second is clamped to 9");
     }
 
     #[test]

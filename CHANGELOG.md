@@ -4,6 +4,8 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **`kael party`: two terminals, one live task (experimental).** Run `kael party` in as many terminals as you like in one project. The background daemon runs the turns and every terminal shows them as they're written, in the same order. Closing a terminal stops nothing, and one that joins later catches up first. For now a tool call that needs your approval is refused, so start it with `--mode plan` or `--mode auto`.
+
 ## 1.71.0
 
 What a project brings along now waits for your yes, `/agents`, `/skill` and `/mcp` are one screen each, and a plan can build itself to the end.

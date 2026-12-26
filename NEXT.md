@@ -247,6 +247,25 @@ last four are slice 2.
 
 **Goal.** The daemon runs turns, and every terminal on the task shows them live.
 
+**Built as (2026-12-26).** Done. Where the code differs from the steps below, the code
+is right:
+
+- `daemon::run` and `compose::run` keep their signatures. The door comes in through
+  `daemon::run_with_party` and `compose::run_with_party`, so no existing test changed.
+- `PartyHost` runs turns through a `TurnRunner` trait. `Engine` implements it; the host
+  tests use a scripted runner over real loopback sockets. Each task has one queue and
+  one worker, not a spawned turn per message: that is what keeps R6 exact.
+- A failover or a moved turn takes back every answer from the first one its attempt
+  wrote (`answer` / `dropped` = the first), not only the last.
+- Step 8: `kael party` has its own line-based drawer (`crates/common/tui/src/app/party.rs`),
+  not the session's console. The console's drawing is tied to the session's turn loop
+  (live previews, key reader, flush points) and does not take events from outside.
+  `/stop` stops the turn; Esc does not, since the terminal reads whole lines.
+- `kael party` skips the layered settings (`--profile`, config files) of a session: the
+  daemon it reaches must have the same settings print as the terminal.
+- A daemon of the same Kael version built before the party door refuses party
+  terminals and keeps its lock until it is idle. Only a development build meets this.
+
 **Limits of this slice.**
 
 - One open task per project folder. Two terminals in one folder share it.
