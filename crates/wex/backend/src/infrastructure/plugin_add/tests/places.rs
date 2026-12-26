@@ -205,3 +205,16 @@ fn a_part_of_a_page_that_is_no_branch_is_named() {
     assert!(said.contains("remote ref") && said.ends_with("Kael takes what is after the # for a branch: leave #installation out for the usual one"), "{said}");
     assert!(look("").is_ok());
 }
+
+/// A marketplace that can't be reached is read as the AI has it, and that is said.
+#[test]
+fn a_marketplace_as_it_was_before_is_said_to_be_that() {
+    let root = Dir::new();
+    let at = |path: &str| root.path().join(path);
+    write(&at("copy/.claude-plugin/marketplace.json"), &list("shop"));
+    let gone = format!("file://{}", at("gone").display());
+    write(&at("claude/plugins/known_marketplaces.json"), &json!({ "shop": { "source": { "source": "git", "url": gone }, "installLocation": at("copy") } }).to_string());
+    let sources = Sources { claude: Some(at("claude")), ..Sources::default() };
+    let (shop, old) = marketplaces::called(&sources, "shop", None, &Stop::default()).unwrap();
+    assert_eq!((shop.offers.len(), old.unwrap().ends_with(". This is how it was before")), (1, true));
+}

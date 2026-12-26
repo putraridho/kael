@@ -1363,6 +1363,32 @@ fn a_key_that_does_nothing_for_another_reason_is_not_called_too_soon() {
 }
 
 #[test]
+fn nobody_waits_for_a_job_that_is_dropped_unless_it_goes_on() {
+    let stops = |goes_on: bool| {
+        let (tell, said) = std::sync::mpsc::channel();
+        let job = Job::new(move |stop| {
+            let started = Instant::now();
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) && started.elapsed() < Duration::from_millis(if goes_on { 100 } else { 20_000 }) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            tell.send(stop.load(std::sync::atomic::Ordering::Relaxed)).unwrap();
+        });
+        drop(if goes_on { job.that_goes_on() } else { job });
+        said.recv().unwrap()
+    };
+    assert_eq!((stops(false), stops(true)), (true, false));
+}
+
+#[test]
+fn there_is_a_choice_only_where_a_tick_can_change() {
+    let one = |provider, is_on, why_not: Option<&str>| ticks::Tick { provider, from: None, is_on, why_not: why_not.map(str::to_string) };
+    let has = |all: Vec<ticks::Tick>| ticks::Ticks::new(all).has_a_choice();
+    assert!(!has(vec![one(Provider::Claude, true, None)]) && has(vec![one(Provider::Claude, false, None)]));
+    assert!(!has(vec![one(Provider::Claude, true, None), one(Provider::Codex, true, Some("no"))]) && !has(vec![one(Provider::Codex, false, Some("no"))]));
+    assert!(has(vec![one(Provider::Claude, true, None), one(Provider::Codex, true, None)]));
+}
+
+#[test]
 fn the_mark_of_what_the_person_has_is_only_for_all_projects_and_is_explained() {
     let shop = shop();
     for (place, is_marked) in [(Place::Everywhere, true), (Place::Project, false)] {

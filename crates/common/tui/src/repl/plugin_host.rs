@@ -318,6 +318,42 @@ mod tests {
     }
 
     #[test]
+    fn what_one_ai_did_is_said_beside_the_failure_of_another() {
+        let done = [(Provider::Claude, Ok(())), (Provider::Codex, Err("no.".to_string()))];
+        assert_eq!(told(&done, "Added", "to", "demo", "Then."), Err("codex: no. Added demo to claude. Then.".into()));
+        assert_eq!(told(&done[..1], "Added", "to", "demo", ""), Ok("Added demo to claude.".into()));
+        assert_eq!(told(&done[1..], "Added", "to", "demo", "Then."), Err("codex: no.".into()));
+    }
+
+    /// Codex keeps to a server of the person's that has the name of one of the plugin's.
+    #[cfg(unix)]
+    #[test]
+    fn a_server_that_codex_has_already_is_noted() {
+        let home = kael_testkit::temp_folder::Dir::new();
+        let mut test = std::process::Command::new(std::env::current_exe().unwrap());
+        test.args(["--ignored", "--exact", "repl::plugin_host::tests::notes_a_server_that_codex_has"]).env("HOME", home.path()).env("CODEX_HOME", home.path().join(".codex")).env("KAEL_CONFIG_DIR", home.path().join("kael")).env_remove("CLAUDE_CONFIG_DIR").env_remove("GROK_HOME").env_remove("XDG_CONFIG_HOME");
+        let done = test.output().unwrap();
+        assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stdout));
+    }
+
+    #[test]
+    #[ignore = "run by a_server_that_codex_has_already_is_noted"]
+    fn notes_a_server_that_codex_has() {
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let write = |path: &str, text: &str| {
+            std::fs::create_dir_all(home.join(path).parent().unwrap()).unwrap();
+            std::fs::write(home.join(path), text).unwrap();
+        };
+        write("demo/.claude-plugin/plugin.json", r#"{"name":"demo"}"#);
+        write("demo/.mcp.json", r#"{"mcpServers":{"mine":{"command":"x"},"other":{"command":"y"}}}"#);
+        write(".codex/config.toml", "[mcp_servers.mine]\ncommand = \"z\"\n");
+        let host = Plugins { dir: home.clone(), home: Some(home.clone()), local_only: false };
+        let Found::Plugin(demo) = plugin_add::look_in("./demo", None, &home, &[], &Stop::default()).unwrap() else { panic!("no plugin") };
+        let notes = host.with_clashes(*demo).notes(&[Provider::Codex]).join(" ");
+        assert!(notes.contains("Codex has a server called mine of yours already"), "{notes}");
+    }
+
+    #[test]
     fn what_an_ai_changed_along_with_a_plugin_is_said() {
         let of = |name: &str, provider, is_held: bool| {
             let waits = is_held.then_some(plugin_list::Waits { why: plugin_list::Why::Changed, yes: None });
