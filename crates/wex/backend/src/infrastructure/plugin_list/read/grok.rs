@@ -117,7 +117,7 @@ impl Switchboard {
 
 /// Whether Grok takes `folder` for a plugin.
 fn is_plugin(folder: &Path) -> bool {
-    ["plugin.json", ".grok-plugin/plugin.json", ".claude-plugin/plugin.json", "skills", "commands", "agents", "hooks/hooks.json", ".mcp.json", ".lsp.json"].iter().any(|part| folder.join(part).exists())
+    ["plugin.json", ".grok-plugin/plugin.json", ".claude-plugin/plugin.json", ".cursor-plugin/plugin.json", "skills", "commands", "agents", "hooks/hooks.json", ".mcp.json", ".lsp.json"].iter().any(|part| folder.join(part).exists())
 }
 
 /// A path of `[plugins] paths`, with the home folder and the variables in it.
