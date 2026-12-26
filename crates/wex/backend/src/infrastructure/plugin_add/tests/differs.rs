@@ -1643,6 +1643,33 @@ fn has_a_yes_while_off() {
     assert_eq!((has(Provider::Codex), home.yeses()), ((State::Off, false, None), 1));
 }
 
+/// Claude Code takes the branch then, and git's own rule, which Kael and Codex go by, the tag.
+#[cfg(unix)]
+#[test]
+fn a_tag_and_a_branch_of_one_name_are_said_to_be_that() {
+    in_a_home("differs::names_a_tag_and_a_branch");
+}
+
+#[test]
+#[ignore = "run by a_tag_and_a_branch_of_one_name_are_said_to_be_that"]
+fn names_a_tag_and_a_branch() {
+    let home = Home::here();
+    let shop = home.at("shop");
+    for words in [&["init", "-q"][..], &["add", "-f", "."], &["commit", "-q", "-m", "one"], &["tag", "-a", "v1", "-m", "one"], &["checkout", "-q", "-b", "v1"]] {
+        git(&shop, words);
+    }
+    let from = |url: &str| format!("\tinsteadOf = https://github.com/{url}\n");
+    write(&home.at(".gitconfig"), &format!("[url \"file://{}\"]\n{}{}", shop.display(), from("o/shop"), from("o/shop.git")));
+    write(&home.at("claude"), &PLUGIN_INSTALLER.replacen("echo", &format!("FAKE_MARKET={}\necho", shop.display()), 1));
+    let add = || home.add(&home.read("o/shop@v1", "demo"), &[Provider::Claude])[0].clone();
+    write(&shop.join("plugins/demo/run.sh"), "echo other");
+    assert_eq!(add().unwrap_err(), "it got other files than the ones you read, so Kael deleted it there again. Open it again to read the new ones", "both are one commit");
+    git(&shop, &["commit", "-qam", "two"]);
+    std::fs::remove_file(home.at(".claude/plugins/known_marketplaces.json")).unwrap();
+    assert_eq!(add().unwrap_err(), "o/shop@v1 is a branch and a tag: Claude Code takes the branch, and Kael and Codex take the tag, so Kael deleted it there again. Name another branch or tag");
+    assert!(home.have().is_empty());
+}
+
 /// Codex 0.150.0 and 0.180.0 clear that folder.
 #[test]
 fn skills_that_codex_clears_away_are_not_shown_as_its_own() {

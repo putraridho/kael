@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use kael_shared::infrastructure::jsonl_log::state_dir;
 
-use super::{is_below, Stop, STOPPED};
+use super::{is_below, Stop, PATIENCE, STOPPED};
 use crate::infrastructure::mcp_health_check::run_command;
 
 /// Claude Code gives a clone as long.
@@ -120,6 +120,16 @@ impl Repo {
         let into = Download::new()?;
         let commit = within(into.path(), MOST_BYTES, stop, |stop| self.get(into.path(), patience, paths, stop))?;
         Ok((into, commit))
+    }
+
+    /// Whether the name of its place is that of a branch and also that of a tag of another commit.
+    pub(super) fn is_named_twice(&self) -> bool {
+        let (Some(at), Ok(folder)) = (self.at.as_ref().filter(|_| self.is_plain()), Download::new()) else { return false };
+        let [branch, tag] = [format!("refs/heads/{at}"), format!("refs/tags/{at}")];
+        let its_commit = format!("{tag}^{{}}");
+        let said = run_command(Self::command(folder.path(), &["ls-remote", &self.url, &branch, &tag, &its_commit]), None, PATIENCE, &Stop::default(), |_| {}).unwrap_or_default();
+        let of = |name: &str| said.lines().filter_map(|line| line.split_once('\t')).find(|(_, its)| *its == name).map(|(commit, _)| commit);
+        of(&branch).zip(of(&its_commit).or_else(|| of(&tag))).is_some_and(|(branch, tag)| branch != tag)
     }
 
     fn get(&self, into: &Path, patience: Duration, paths: &[&str], stop: &Stop) -> Result<String, String> {
