@@ -83,6 +83,16 @@ impl Offer {
     pub fn is_for(&self, provider: Provider) -> bool {
         self.takers.contains(&provider)
     }
+
+    /// Where its marketplace is, or the plugin where Kael puts it into one of its own, as the person
+    /// would write it: a marketplace can call itself anything. `None` where only an AI knows.
+    pub fn place(&self) -> Option<String> {
+        match (&self.origin, &self.source) {
+            (Origin::Folder(own), Source::Repo { repo, folder }) if own.as_os_str().is_empty() => Some(folder.iter().fold(repo.shown(), |shown, folder| format!("{shown}, {folder}"))),
+            (Origin::Folder(own), Source::Folder(folder)) if own.as_os_str().is_empty() => Some(folder.display().to_string()),
+            (origin, _) => origin.shown(),
+        }
+    }
 }
 
 /// A plugin that was read, and can be added as it is.
@@ -91,6 +101,9 @@ pub struct ToAdd {
     pub offer: Offer,
     /// What each AI would have of it, or why it can't take it.
     pub of: Vec<(Provider, Result<Unpacked, String>)>,
+    /// What Grok would have of it, which uses what is added to Claude Code, where it would start
+    /// something else than Claude Code does.
+    pub groks: Option<Unpacked>,
     /// What else there is to know before the yes, each a sentence.
     pub notes: Vec<String>,
     folder: PathBuf,
@@ -108,15 +121,10 @@ impl ToAdd {
         self.of.iter().filter(|(_, of)| of.is_ok()).map(|(provider, _)| *provider)
     }
 
-    /// A mark of it with all its files: another one once anything in it changes.
+    /// A mark of it with all its files and what its marketplace says of it: another one once anything
+    /// of that changes.
     pub fn version(&self) -> String {
-        format!("{} {:?} {}", self.offer.id(), self.offer.source, self.mark)
-    }
-
-    /// Whether it is in a folder of this computer, so that the person can have written it, with keys
-    /// of theirs in it.
-    pub fn is_from_here(&self) -> bool {
-        matches!(self.offer.source, Source::Folder(_))
+        format!("{} {:?} {:?} {} {}", self.offer.id(), self.offer.origin, self.offer.source, self.mark, self.offer.entry)
     }
 
     /// Whether its files are still the ones that the person read.

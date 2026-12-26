@@ -4,13 +4,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use serde_json::json;
+use serde_json::{json, Value};
 
 use super::marketplaces::{called, files_of, first_files, has_a_list, in_folder, of_repo};
 use super::files::{self, has_packages};
 use super::{is_a_name, kaels, Marketplace, Offer, Origin, Repo, Source, Stop, ToAdd, ADDS_TO};
 use crate::infrastructure::mcp_list::{Place, Provider};
-use crate::infrastructure::plugin_list::{Listed, Sources, State, Unpacked};
+use crate::infrastructure::plugin_list::{Hook, Listed, Parts, Sources, State, Unpacked};
 
 /// What a place that the person named holds.
 #[derive(Debug, Clone)]
@@ -122,11 +122,24 @@ pub fn read_again(from: &Sources, id: &str, have: &[Listed], stop: &Stop) -> Res
 
 fn to_add(mut offer: Offer, folder: PathBuf, downloads: Vec<super::Download>, is_bare: bool, have: &[Listed]) -> ToAdd {
     let (id, mark) = (offer.id(), files::mark(&folder));
-    let of: Vec<(Provider, Result<Unpacked, String>)> = ADDS_TO.into_iter().map(|provider| {
+    let groks = Unpacked::read(&folder, &Value::Null, Provider::Grok);
+    let mut of: Vec<(Provider, Result<Unpacked, String>)> = ADDS_TO.into_iter().map(|provider| {
         let plugin = Unpacked::read(&folder, &offer.entry, provider);
         let why = why_not(&offer, &id, provider, &plugin, &folder, have);
         (provider, why.map_or(Ok(plugin), Err))
     }).collect();
+    let claudes = of.iter_mut().find(|(provider, _)| *provider == Provider::Claude).map(|(_, of)| of);
+    let groks = claudes.and_then(|claudes| {
+        let has = claudes.as_ref().ok()?;
+        if groks.refused.is_some() || !starts_more(&groks.files.parts, &has.files.parts) {
+            return None;
+        }
+        if !groks.files.parts.unread.is_empty() {
+            *claudes = Err(format!("Grok would use it too, and Kael can't read all that it runs there: {}", groks.files.parts.unread.join(", ")));
+            return None;
+        }
+        Some(groks)
+    });
     let first = of.iter().find_map(|(_, of)| of.as_ref().ok());
     if let Some(first) = first.filter(|_| offer.description.is_empty()) {
         offer.description = first.description.clone();
@@ -140,7 +153,16 @@ fn to_add(mut offer: Offer, folder: PathBuf, downloads: Vec<super::Download>, is
             notes.push("Claude Code also downloads the npm packages that it lists, and runs none of their install scripts.".into());
         }
     }
-    ToAdd { offer, of, notes, folder, mark, is_bare, _files: Arc::new(downloads) }
+    ToAdd { offer, of, groks, notes, folder, mark, is_bare, _files: Arc::new(downloads) }
+}
+
+/// Whether something is started or unread in `these` that isn't in `others`.
+fn starts_more(these: &Parts, others: &Parts) -> bool {
+    let is_the_same = |one: &Hook, other: &Hook| (&one.event, &one.matcher, &one.entry) == (&other.event, &other.matcher, &other.entry);
+    these.servers.iter().any(|server| !others.servers.contains(server))
+        || these.hooks.iter().any(|hook| !others.hooks.iter().any(|other| is_the_same(hook, other)))
+        || these.programs.iter().any(|program| !others.programs.contains(program))
+        || !these.unread.is_empty()
 }
 
 /// Why `provider` can't have the plugin.

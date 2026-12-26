@@ -325,7 +325,7 @@ pub(super) fn page(plugin: &ToAdd, width: usize, lk: &Look) -> Vec<String> {
     let mut rows = Vec::new();
     for (names, of) in &copies {
         rows.push(section("what it brings", &if copies.len() > 1 { names.join(", ") } else { String::new() }, width, lk));
-        rows.extend(brings(&of.files.parts, !plugin.is_from_here(), width, lk));
+        rows.extend(brings(&of.files.parts, true, width, lk));
         rows.push(String::new());
     }
     let left = plugin.of.iter().filter_map(|(provider, of)| Some((provider, of.as_ref().ok()?))).filter(|(_, of)| !of.without.is_empty());
