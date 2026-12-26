@@ -10,6 +10,7 @@ use super::mcp_discovery::McpScope;
 use super::mcp_new_server::NewServer;
 use super::mcp_project_file::{self, McpSpec};
 use super::mcp_project_servers::{self, Approval, ProjectFile, ProjectServer};
+use super::plugin_hold::Holds;
 use kael_shared::infrastructure::env_file;
 
 /// The provider CLI that manages `scope`'s servers (`$CLAUDE_BIN` / `$CODEX_BIN` or the
@@ -71,12 +72,15 @@ fn remove_command_of(scope: McpScope, project_dir: &Path, server: &str, held: Op
     Ok(cmd)
 }
 
-/// `<provider> mcp login <server>`: only Claude and Codex can sign in to a server.
-pub fn login_command(scope: McpScope, server: &str) -> Result<Command, String> {
+/// `<provider> mcp login <server>` in `dir`: only Claude and Codex can sign in to a server.
+pub fn login_command(scope: McpScope, server: &str, dir: &Path) -> Result<Command, String> {
     let bin = provider_bin(scope).ok_or_else(|| format!("{scope} has no MCP login command."))?;
     plain_name(&bin, server)?;
     let mut cmd = Command::new(&bin);
-    cmd.args(["mcp", "login", server]);
+    if scope == McpScope::Claude {
+        cmd.args(Holds::words_for_claude(dir));
+    }
+    cmd.args(["mcp", "login", server]).current_dir(dir);
     Ok(cmd)
 }
 
@@ -254,9 +258,9 @@ mod tests {
 
     #[test]
     fn only_claude_and_codex_have_commands_and_options_are_refused() {
-        assert!(login_command(McpScope::Gemini, "x").unwrap_err().contains("no MCP login"));
-        assert!(login_command(McpScope::Claude, "-rf").unwrap_err().contains("starting with `-`"));
-        let login = login_command(McpScope::Codex, "luna").unwrap();
+        assert!(login_command(McpScope::Gemini, "x", Path::new("/")).unwrap_err().contains("no MCP login"));
+        assert!(login_command(McpScope::Claude, "-rf", Path::new("/")).unwrap_err().contains("starting with `-`"));
+        let login = login_command(McpScope::Codex, "luna", Path::new("/")).unwrap();
         let args: Vec<_> = login.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         assert_eq!(args, ["mcp", "login", "luna"]);
         assert!(remove_command(McpScope::Orchestrate, Path::new("/"), "kael").unwrap_err().contains("built in"));

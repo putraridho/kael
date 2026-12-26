@@ -347,14 +347,13 @@ impl Repl {
     fn mcp_login_with(&mut self, server: &str, place: Place, provider: Provider) {
         let scope = if provider == Provider::Codex { McpScope::Codex } else { McpScope::Claude };
         let lk = Look::new(self.out_style());
-        let mut cmd = match mcp_provider_cli::login_command(scope, server) {
-            Ok(cmd) => cmd,
-            Err(why) => return self.console.out(&format!("  {}", lk.faint(&why))),
-        };
         let Some(dir) = self.login_dir(server, place) else {
             return self.console.out(&format!("  {}", lk.faint("This project has a server of the same name, and there is no folder outside it to sign in from")));
         };
-        cmd.current_dir(dir);
+        let mut cmd = match mcp_provider_cli::login_command(scope, server, &dir) {
+            Ok(cmd) => cmd,
+            Err(why) => return self.console.out(&format!("  {}", lk.faint(&why))),
+        };
         let bin = cmd.get_program().to_string_lossy().into_owned();
         self.console.out(&format!("{} {}", lk.faint("→ log in"), lk.secondary(&format!("`{}` via `{bin} mcp login`…", visible(server)))));
         let status = self.console.with_terminal(|| cmd.status());

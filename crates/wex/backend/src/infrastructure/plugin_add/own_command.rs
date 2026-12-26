@@ -17,18 +17,28 @@ use crate::infrastructure::plugin_list::Sources;
 /// Claude Code gives a clone two minutes, and an npm install one.
 const TIMEOUT: Duration = Duration::from_secs(240);
 const JSON: &str = "--json";
+/// FOUND with claude 2.1.358 (2026-12-26): with it, it asks nothing.
+const KEEPS_DATA: &str = "--keep-data";
 
 /// Run `<provider> plugin <words>`, which says what came of it as JSON. A Claude Code that is too
 /// old for that says it in words.
 fn run(dir: &Path, provider: Provider, words: &[&str], stop: &Stop) -> Result<(), String> {
     let (variable, command) = provider.command();
     let bin = env_file::lookup(variable).unwrap_or_else(|| command.into());
-    let once = |more: &[&str]| {
+    let once = |without: &[&str]| {
         let mut command = Command::new(&bin);
-        command.arg("plugin").args(words).args(more).current_dir(dir);
+        command.arg("plugin").args(words.iter().chain(&[JSON]).filter(|word| !without.contains(word))).current_dir(dir);
         run_command(command, None, TIMEOUT, stop, |_| {})
     };
-    let done = once(&[JSON]).or_else(|failure| if failure.why.contains("unknown option") && failure.why.contains(JSON) { once(&[]) } else { Err(failure) });
+    let mut unknown: Vec<&str> = Vec::new();
+    let done = loop {
+        let done = once(&unknown);
+        let new = [JSON, KEEPS_DATA].into_iter().find(|option| !unknown.contains(option) && done.as_ref().is_err_and(|failure| failure.why.contains("unknown option") && failure.why.contains(option)));
+        match new {
+            Some(option) => unknown.push(option),
+            None => break done,
+        }
+    };
     done.map(drop).map_err(|failure| {
         if stop.load(Ordering::Relaxed) {
             return STOPPED.into();
@@ -86,8 +96,10 @@ pub fn install(dir: &Path, provider: Provider, id: &str, stop: &Stop) -> Result<
     }
 }
 
-pub fn uninstall(dir: &Path, provider: Provider, id: &str, stop: &Stop) -> Result<(), String> {
+/// `keeps_data`: what the plugin saved stays, also from before.
+pub fn uninstall(dir: &Path, provider: Provider, id: &str, keeps_data: bool, stop: &Stop) -> Result<(), String> {
     match provider {
+        Provider::Claude if keeps_data => run(dir, provider, &["uninstall", id, "--scope", "user", KEEPS_DATA], stop),
         Provider::Claude => run(dir, provider, &["uninstall", id, "--scope", "user"], stop),
         _ => run(dir, provider, &["remove", id], stop),
     }

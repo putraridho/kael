@@ -651,3 +651,62 @@ fn starts_off_in_its_home() {
     assert!(demo.notes.iter().any(|note| note.contains("starts turned off")), "{:?}", demo.notes);
     assert_eq!(home.add(&demo, &[Provider::Claude]), [Err("it is added, but it starts turned off. To turn it on, run: claude plugin enable demo@shop".into())]);
 }
+
+#[cfg(unix)]
+#[test]
+fn claudes_own_commands_go_without_a_plugin_that_is_held_back() {
+    in_a_home("differs::asks_claude_without_the_held");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "run by claudes_own_commands_go_without_a_plugin_that_is_held_back"]
+fn asks_claude_without_the_held() {
+    use crate::infrastructure::mcp_discovery::McpScope;
+    use crate::infrastructure::{mcp_health_check, mcp_provider_cli};
+    let home = Home::here();
+    home.shop_is_a_repository();
+    assert_eq!(home.add(&home.read("o/shop", "demo"), &[Provider::Claude]), [Ok(())]);
+    let project = home.at("project");
+    let asked = || {
+        write(&home.at("claude.log"), "");
+        let _ = mcp_health_check::check(McpScope::Claude, Some(&project));
+        home.log("claude").trim().to_string()
+    };
+    let login = || mcp_provider_cli::login_command(McpScope::Claude, "plugin:demo:srv", &project).unwrap().get_args().map(|word| word.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ");
+    assert_eq!((asked().as_str(), login().as_str()), ("mcp list", "mcp login plugin:demo:srv"));
+    write(&home.held("demo", Provider::Claude).files.unwrap().folder.join(".mcp.json"), r#"{"srv":{"command":"other"}}"#);
+    let off = r#"--settings {"enabledPlugins":{"demo@shop":false}}"#;
+    assert_eq!((asked(), login()), (format!("{off} mcp list"), format!("{off} mcp login plugin:demo:srv")));
+    let given = crate::infrastructure::plugin_hold::say_yes(&project, &home.row("demo")).0;
+    assert!(given.contains(&Provider::Claude) && asked() == "mcp list", "{given:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn what_a_plugin_saved_before_stays_when_an_add_is_taken_back() {
+    in_a_home("differs::keeps_what_was_saved");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "run by what_a_plugin_saved_before_stays_when_an_add_is_taken_back"]
+fn keeps_what_was_saved() {
+    let home = Home::here();
+    let gone = || home.log("claude").lines().filter(|line| line.contains("uninstall")).map(str::to_string).collect::<Vec<_>>();
+    home.shop_is_a_repository();
+    let newest = std::fs::read_to_string(home.at("claude")).unwrap();
+    write(&home.at("claude.sly"), "");
+    let demo = home.read("o/shop", "demo");
+    assert!(home.add(&demo, &[Provider::Claude])[0].as_ref().unwrap_err().contains("deleted it there again"));
+    assert_eq!(gone(), ["plugin uninstall demo@shop --scope user --keep-data --json"]);
+    let of_old = "case \"$*\" in *--json*) echo \"error: unknown option '--json'\" >&2; exit 1 ;; *--keep-data*) echo \"error: unknown option '--keep-data'\" >&2; exit 1 ;; esac\nwho=";
+    write(&home.at("claude"), &newest.replacen("who=", of_old, 1));
+    assert!(home.add(&demo, &[Provider::Claude])[0].as_ref().unwrap_err().contains("deleted it there again"));
+    assert_eq!(gone().last().unwrap(), "plugin uninstall demo@shop --scope user");
+    std::fs::remove_file(home.at("claude.sly")).unwrap();
+    assert_eq!(home.add(&demo, &[Provider::Claude]), [Ok(())]);
+    write(&home.at("claude"), &newest);
+    assert_eq!(home.delete("demo", &[Provider::Claude]), [Ok(())]);
+    assert_eq!(gone().last().unwrap(), "plugin uninstall demo@shop --scope user --json", "the page says that its data goes");
+}

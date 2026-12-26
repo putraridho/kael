@@ -134,7 +134,7 @@ fn take_out_again(from: &Sources, user: &Path, provider: Provider, id: &str, dif
     let (mut left, mut are_off) = (Vec::new(), true);
     for id in std::iter::once(id.to_string()).chain(all) {
         are_off &= expect(user, provider, &id).is_ok();
-        let _ = own_command::uninstall(&from.dir, provider, &id, &Stop::default());
+        let _ = own_command::uninstall(&from.dir, provider, &id, true, &Stop::default());
         let now = Has::now(from, provider);
         if now.own(&id).is_some() || now.unread.is_some() {
             left.push(id);
@@ -211,7 +211,7 @@ pub fn delete(from: &Sources, listed: &Listed, providers: &[Provider], stop: &St
         if stop.load(Ordering::Relaxed) {
             return Err(STOPPED.into());
         }
-        let done = own_command::uninstall(&from.dir, held.provider, &held.id, stop);
+        let done = own_command::uninstall(&from.dir, held.provider, &held.id, false, stop);
         let now = Has::now(from, held.provider);
         if let Some(why) = now.unread {
             return Err(format!("Kael can't tell whether it is gone: {why}"));
