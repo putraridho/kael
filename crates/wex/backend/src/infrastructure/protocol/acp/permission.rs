@@ -7,6 +7,7 @@ use super::{Acp, Agent};
 use crate::domain::left_out::LeftOut;
 use crate::infrastructure::command_folder::name_folder;
 use crate::infrastructure::mcp_project_servers::kaels_own;
+use kael_approval::domain::{auto_skip, mode::Mode, plan_mode};
 use crate::{Decision, Event, PermissionRequest};
 
 impl Acp {
@@ -33,7 +34,9 @@ impl Acp {
         let edited = edited_file(&call);
         let of_a_server = self.attached_tool_name(&call).or_else(|| groks_tool(&call).filter(|_| self.agent == Agent::Grok).map(|tool| format!("mcp__{tool}")));
         let mut blocked_path = None;
+        let looked_at = groks_look(&call).filter(|_| self.agent == Agent::Grok);
         let (tool, input) = match (shell_command(&call), edited) {
+            _ if looked_at.is_some() => looked_at.unwrap_or_default(),
             (Some(command), _) => {
                 let mut input = json!({ "command": command });
                 blocked_path = self.name_command_folder(&mut input, raw);
@@ -63,6 +66,10 @@ impl Acp {
             Decision::Allow | Decision::AllowAlways => "allow_once",
             Decision::Deny { .. } => "reject_once",
         };
+        if ev["method"] == EXIT_PLAN_MODE {
+            let outcome = if wanted == "allow_once" { "approved" } else { "cancelled" };
+            return Some(format!("{}\n", json!({"jsonrpc":"2.0","id":ev["id"],"result":{"outcome":outcome}})));
+        }
         let option = ev["params"]["options"]
             .as_array()
             .and_then(|options| options.iter().find(|o| o["kind"] == wanted))
@@ -132,6 +139,52 @@ impl Acp {
     pub(super) fn quiet_server(&self, call: &Value) -> Option<String> {
         let name = self.attached_tool_name(call)?;
         self.quiet_tools.iter().find(|(_, tool)| *tool == name).map(|(server, _)| server.clone())
+    }
+}
+
+/// Grok's own request, beside ACP, to leave the plan mode that its model can enter by itself.
+const EXIT_PLAN_MODE: &str = "_x.ai/exit_plan_mode";
+
+impl Acp {
+    pub(super) fn asks_grok_in_auto(&self) -> bool {
+        self.agent == Agent::Grok && self.request.as_ref().is_some_and(|req| req.mode == Mode::Auto)
+    }
+
+    /// In auto mode, one of the two questions Grok asks its client beside ACP. In any other they are
+    /// refused as unknown, and then a plan that Grok's model shows ends its turn. FOUND with grok
+    /// 1.0.116 (2026-12-26): it stops with `cancelled`. So here the plan is asked about, as Claude
+    /// Code's is, and `approved` has Grok go on with it; to its own question the model is told to
+    /// pick, which Grok passes on as the tool's failure.
+    pub(super) fn groks_own_question(&mut self, method: &str, ev: &Value) -> Vec<Event> {
+        if method != EXIT_PLAN_MODE {
+            self.outbound.push(format!("{}\n", json!({"jsonrpc":"2.0","id":ev["id"],"error":{"code":-32601,"message":auto_skip::PICK_YOURSELF}})));
+            return vec![];
+        }
+        let id = ev["id"].to_string();
+        self.permissions.insert(id.clone(), ev.clone());
+        let tool = plan_mode::SHOWS_THE_PLAN;
+        let input = kael_approval::infrastructure::tool_input_wire::tool_input_from_json(&json!({"plan": ev["params"]["planContent"].as_str().unwrap_or("")}));
+        let summary = kael_approval::domain::review::describe(tool, &input);
+        vec![Event::PermissionRequest(PermissionRequest { id, tool: tool.into(), input, summary, blocked_path: None })]
+    }
+}
+
+/// What Grok reads with a tool of its own, as Claude Code's tool for the same: it asks about these
+/// when a hook has it ask (Kael's own in auto mode, see `grok_cli::asks_kael`). What Grok adds to the
+/// call says which tool it is, which the model does not write.
+fn groks_look(call: &Value) -> Option<(String, Value)> {
+    let about = &call["_meta"]["x.ai/tool"];
+    let raw = &call["rawInput"];
+    if about["namespace"] != "grok_build" {
+        return None;
+    }
+    match about["name"].as_str()? {
+        "read_file" => raw["target_file"].as_str().map(|file| ("Read".to_string(), json!({"file_path": file}))),
+        "grep" => {
+            let fields = ["pattern", "path", "glob"].iter().filter(|field| raw[**field].is_string());
+            raw["pattern"].is_string().then(|| ("Grep".to_string(), fields.map(|field| (field.to_string(), raw[*field].clone())).collect::<serde_json::Map<_, _>>().into()))
+        }
+        _ => None,
     }
 }
 

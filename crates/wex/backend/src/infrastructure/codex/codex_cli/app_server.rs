@@ -264,7 +264,12 @@ impl CodexBackend {
                 of_call(params["item"]["id"].as_str(), self.completed_events(&item))
             }
             "thread/tokenUsage/updated" => {
-                self.state().token_usage = params["tokenUsage"].clone();
+                let mut state = self.state();
+                let resumed = state.request.as_ref().is_some_and(|req| req.session_id.is_some());
+                if resumed && state.turn_id.is_none() {
+                    state.used_before = params["tokenUsage"]["total"].clone();
+                }
+                state.token_usage = params["tokenUsage"].clone();
                 vec![]
             }
             "error" if params["willRetry"] != true => {
@@ -287,11 +292,12 @@ impl CodexBackend {
         let (text, thread, usage, failure) = {
             let state = self.state();
             let failure = turn["error"]["message"].as_str().map(String::from).or_else(|| state.last_error.clone());
-            (state.answer.clone(), state.thread_id.clone(), state.token_usage.clone(), failure)
+            let usage = (state.token_usage.clone(), state.used_before.clone());
+            (state.answer.clone(), state.thread_id.clone(), usage, failure)
         };
         match turn["status"].as_str() {
             Some("completed") => {
-                let usage = self.turn_usage(&usage, thread.as_deref());
+                let usage = self.turn_usage(&usage.0, &usage.1, thread.as_deref());
                 vec![Event::Finished(Finish { text, session_id: thread, usage })]
             }
             status => {
@@ -321,14 +327,17 @@ impl CodexBackend {
     }
 
     /// The turn's consumption from the last `thread/tokenUsage/updated`, as `codex exec`
-    /// reported it: the `total`. The context size is the last request alone (`last`), and the
+    /// reported it: the `total`, without what a resumed thread brought along. FOUND with codex
+    /// 0.180.0 (2026-12-26): the total goes on from turn to turn, and `thread/resume` is followed by
+    /// one that has it as it was, before the turn has an id. The context size is the last request alone (`last`), and the
     /// window the one the server names; the thread's rollout stands in for either when missing.
-    fn turn_usage(&self, token_usage: &Value, thread: Option<&str>) -> Usage {
+    fn turn_usage(&self, token_usage: &Value, before: &Value, thread: Option<&str>) -> Usage {
         let total = &token_usage["total"];
+        let since = |key: &str| total[key].as_u64().map(|now| now.saturating_sub(before[key].as_u64().unwrap_or(0)));
         let usage = json!({
-            "input_tokens": total["inputTokens"],
-            "cached_input_tokens": total["cachedInputTokens"],
-            "output_tokens": total["outputTokens"],
+            "input_tokens": since("inputTokens"),
+            "cached_input_tokens": since("cachedInputTokens"),
+            "output_tokens": since("outputTokens"),
         });
         let (reported, reported_window) = (token_usage["last"]["inputTokens"].as_u64(), Usage::narrow(token_usage["modelContextWindow"].as_u64()));
         let facts = if reported.is_none() || reported_window.is_none() { self.last_request(thread) } else { None };

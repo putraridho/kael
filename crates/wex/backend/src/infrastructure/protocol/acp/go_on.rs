@@ -28,7 +28,11 @@ pub(super) struct Skips {
     /// Since the prompt that runs was sent.
     left_out: Vec<LeftOut>,
     /// What the last follow-up named, to name it again to an agent that says nothing even then.
+    last_told: Vec<LeftOut>,
+    /// What any follow-up named, and how many named nothing else: an agent that works and then tries
+    /// the same call again gets no further.
     told: Vec<LeftOut>,
+    nothing_new: u32,
     /// The calls that ended before the last follow-up: an agent that numbers its calls afresh in
     /// each prompt may use their ids again.
     over: HashSet<String>,
@@ -87,20 +91,28 @@ impl Acp {
     /// `stop` is why it stopped: after a `refusal` an agent forgets the prompt that led there (ACP's
     /// stop reasons), so the task goes along again.
     pub(super) fn go_on(&mut self, stop: &str) -> Option<Event> {
-        if !self.stopped_at_a_skip(stop) || self.skips.in_a_row >= IN_A_ROW || self.skips.in_all >= IN_A_TURN {
+        if !self.stopped_at_a_skip(stop) || self.skips.in_a_row.max(self.skips.nothing_new) >= IN_A_ROW || self.skips.in_all >= IN_A_TURN {
             return None;
         }
-        if !self.skips.left_out.is_empty() {
-            self.skips.told = std::mem::take(&mut self.skips.left_out);
+        let mut left_out = std::mem::take(&mut self.skips.left_out);
+        left_out.dedup();
+        if left_out.iter().any(|one| !self.skips.told.contains(one)) {
+            self.skips.nothing_new = 0;
+        } else if !self.skips.told.is_empty() {
+            self.skips.nothing_new += 1;
         }
-        let mut text = left_out::go_on(&self.skips.told);
+        if !left_out.is_empty() {
+            self.skips.told.extend_from_slice(&left_out);
+            self.skips.last_told = left_out;
+        }
+        let mut text = left_out::go_on(&self.skips.last_told);
         if let Some(req) = self.request.as_ref().filter(|_| stop == "refusal") {
             text.push_str(&format!("\n\nThe task, in case it was lost:\n\n{}", req.prompt));
         }
         self.skips.in_a_row += 1;
         self.skips.in_all += 1;
         self.skips.went_on = false;
-        if !self.text.trim().is_empty() {
+        if !self.text.trim().is_empty() && !self.text.ends_with("\n\n") {
             self.text.push_str("\n\n");
             self.piece_start = self.text.len();
         }

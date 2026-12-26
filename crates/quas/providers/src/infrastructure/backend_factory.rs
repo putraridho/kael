@@ -56,7 +56,9 @@ fn grok_backend() -> GrokBackend {
 /// approval question (`can_ask`: a session on a terminal), else [`backend_for`]. A run nobody
 /// can answer (`-p`, piped input) must not use the host prompt protocol: every question would
 /// be denied, and the model would be told "Kael asks the user" when nobody will. Plain
-/// `claude -p` decides with the allowed tools and the permission mode instead.
+/// `claude -p` decides with the allowed tools and the permission mode instead. In auto mode Kael
+/// answers by itself, so there Claude Code and Grok ask it in such a run too (see
+/// [`Backend::asks_host`]).
 pub fn run_backends(can_ask: bool) -> fn(ProviderId) -> Box<dyn Backend> {
     if can_ask {
         session_backend_for

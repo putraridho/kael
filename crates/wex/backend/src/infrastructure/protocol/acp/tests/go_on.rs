@@ -138,7 +138,7 @@ fn it_is_told_three_times_in_a_row_and_a_finished_call_starts_the_count_again() 
     for turn in 0..40 {
         call(&mut acp, &format!("a{turn}"), "cargo test", &Decision::Allow);
         ends(&mut acp, &format!("a{turn}"), "completed");
-        call(&mut acp, &format!("b{turn}"), "git push -f", &skipped());
+        call(&mut acp, &format!("b{turn}"), &format!("git push -f v{turn}"), &skipped());
         say(&mut acp, "Stopped.");
         let (events, prompt) = end(&mut acp, json!({"stopReason":"cancelled"}));
         if prompt.is_none() {
@@ -148,6 +148,18 @@ fn it_is_told_three_times_in_a_row_and_a_finished_call_starts_the_count_again() 
         prompts += 1;
     }
     assert_eq!(prompts, crate::domain::left_out::IN_A_TURN);
+}
+
+#[test]
+fn an_agent_that_only_ever_tries_the_same_call_again_is_not_told_for_ever() {
+    let mut acp = acp(Agent::Antigravity, Mode::Auto);
+    let prompts = (0..40).take_while(|turn| {
+        call(&mut acp, &format!("a{turn}"), "ls", &Decision::Allow);
+        ends(&mut acp, &format!("a{turn}"), "completed");
+        call(&mut acp, &format!("b{turn}"), "git push -f", &skipped());
+        end(&mut acp, json!({"stopReason":"cancelled"})).1.is_some()
+    });
+    assert_eq!(prompts.count(), 4, "the first, and three that had nothing new to say");
 }
 
 #[test]

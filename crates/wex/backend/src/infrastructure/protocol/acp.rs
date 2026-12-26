@@ -313,6 +313,7 @@ impl Acp {
                 "session/update" => self.update(&ev["params"]),
                 "session/request_permission" => self.permission(ev),
                 "elicitation/create" if ev.get("id").is_some() => self.elicit(ev),
+                "_x.ai/exit_plan_mode" | "_x.ai/ask_user_question" if ev.get("id").is_some() && self.asks_grok_in_auto() => self.groks_own_question(method, ev),
                 "$/cancel_request" => self.cancel_elicitation(&ev["params"]["requestId"]),
                 _ if ev.get("id").is_some() => {
                     self.outbound.push(format!(
