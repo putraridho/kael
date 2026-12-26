@@ -705,6 +705,37 @@ fn a_page_is_only_about_the_ais_that_are_there_and_says_why_a_named_one_is_not_t
 }
 
 #[test]
+fn a_page_says_where_a_plugin_stays_off_once_it_changes() {
+    let shop = shop();
+    let page = |providers: &[Provider]| {
+        shop.write("market/docs/hooks/hooks.json", &json!({ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "bye" }] }] } }).to_string());
+        shown(&page_to_add(&shop, "docs", providers, &[]).0, 120, 40).split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let covers = |providers: &[Provider], wanted: &str| assert!(page(providers).contains(&format!("Your yes covers that{wanted}")), "{}", page(providers));
+    covers(&[Provider::Antigravity], ". ");
+    covers(&[Provider::Claude, Provider::Antigravity], " as it is now: when it changes, the plugin stays off until you have seen it, but not in Antigravity.");
+    covers(&[Provider::Claude], " as it is now: when it changes, the plugin stays off until you have seen it. ");
+}
+
+#[test]
+fn one_that_grok_only_has_through_claude_says_so() {
+    let shop = shop();
+    std::fs::remove_file(shop.path().join("market/docs/.claude-plugin/plugin.json")).unwrap();
+    let page = |providers: &[Provider]| shown(&page_to_add(&shop, "docs", providers, &[]).0, 120, 40);
+    let both = page(&[Provider::Claude, Provider::Grok]);
+    assert!(both.contains("Grok uses Claude's all the same, unless its settings say otherwise"), "{both}");
+    assert!(!page(&[Provider::Grok]).contains("all the same"));
+}
+
+#[test]
+fn a_page_without_a_way_to_claude_or_codex_says_where_that_is() {
+    let of = |provider: Provider| PluginScreen::open(Shelf { providers: Provider::ALL.to_vec(), ..shelf(vec![Listed { held: vec![Held { id: "demo".into(), ..held(provider, State::On) }], ..demo() }]) }, "demo");
+    let line = "To add it to claude and codex too, look for it under + Add a plugin";
+    assert!(shown(&of(Provider::Grok), 100, 40).contains(line), "{}", shown(&of(Provider::Grok), 100, 40));
+    assert!(!shown(&of(Provider::Claude), 100, 40).contains("look for it under"));
+}
+
+#[test]
 fn every_key_of_a_page_fits_a_narrow_window_and_paging_skips_no_row() {
     let shop = shop();
     let (screen, _) = in_shop(&shop, vec![Listed { held: vec![held(Provider::Claude, State::On)], ..demo() }], true);

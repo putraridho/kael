@@ -181,6 +181,15 @@ impl Holds {
         if off.is_empty() { Vec::new() } else { vec!["--settings".into(), serde_json::json!({ "enabledPlugins": off }).to_string()] }
     }
 
+    /// The same for a command of Codex's own, such as `codex mcp list`. Only the whole table counts there:
+    /// `plugins."kit@shop".enabled=false` does nothing, and those that aren't in it stay as they are.
+    /// FOUND with codex 0.180.0 (2026-12-26).
+    pub(super) fn words_for_codex(dir: &Path) -> Vec<String> {
+        let quoted = |id: &str| id.chars().map(|c| if c.is_ascii_alphanumeric() || "@-_. ".contains(c) { c.to_string() } else { format!("\\U{:08X}", u32::from(c)) }).collect::<String>();
+        let off: Vec<String> = Self::of(dir, &[]).codex.into_iter().filter(|(_, on)| !on).map(|(id, _)| format!("\"{}\"={{enabled=false}}", quoted(&id))).collect();
+        if off.is_empty() { Vec::new() } else { vec!["-c".into(), format!("plugins={{{}}}", off.join(","))] }
+    }
+
     /// Whether Claude Code goes without some plugin that it would load by itself.
     pub fn holds_back_from_claude(&self) -> bool {
         !self.unclear.is_empty() || self.claude.values().any(|on| !on)

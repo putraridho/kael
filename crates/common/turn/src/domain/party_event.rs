@@ -47,6 +47,10 @@ pub enum PartyEvent {
     /// `status`: `answered`, `no_route`, `failed` or `cancelled`.
     TurnEnded { turn: u64, status: String, text: String },
     Terminals { count: usize },
+    Status { status: String },
+    Question { id: String, ask: String, summary: String, choices: Vec<String> },
+    Answered { id: String, choice: String, by: String },
+    QuestionWithdrawn { id: String },
 }
 
 impl PartyEvent {
@@ -93,9 +97,20 @@ pub struct Numbered {
     pub event: PartyEvent,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoardTask {
+    pub task: String,
+    pub title: String,
+    pub dir: String,
+    pub status: String,
+    pub group: String,
+    pub updated_ms: u64,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum PartyLine {
     Joined { task: String, dir: String, mode: String, first: u64, last: u64, terminals: usize },
+    Board { tasks: Vec<BoardTask> },
     Event(Numbered),
     Ack { id: String, n: u64 },
     Refused { id: String, why: String },
@@ -105,6 +120,11 @@ pub enum PartyLine {
 pub enum PartyCommand {
     Send { id: String, text: String },
     Stop { id: String },
+    Answer { id: String, question: String, choice: String },
+    NewTask { id: String, dir: String, text: String },
+    Open { id: String, task: String },
+    Resolve { id: String, task: String },
+    Reopen { id: String, task: String },
 }
 
 /// Engine events to party events. The answer counter is shared by the task's turns; each
