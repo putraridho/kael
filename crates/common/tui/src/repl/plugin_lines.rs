@@ -222,7 +222,8 @@ impl Plugins {
                 self.turn_in(plugin, &wanted, stop).line?
             }
         };
-        let stays = cannot.iter().any(|held| !on && left.is_empty() && held.provider == Provider::Antigravity && !can.is_empty()).then(|| format!(" Antigravity goes on using it, if it is on there: run agy plugin disable {name}")).unwrap_or_default();
+        let goes_on = !on && left.is_empty() && !can.is_empty() && cannot.iter().any(|held| held.provider == Provider::Antigravity);
+        let stays = if goes_on { format!(" Antigravity goes on using it, if it is on there: run agy plugin disable {name}") } else { String::new() };
         if left.is_empty() { Ok(Typed::Done(said + &stays)) } else { Err(format!("{left} {said}")) }
     }
 
