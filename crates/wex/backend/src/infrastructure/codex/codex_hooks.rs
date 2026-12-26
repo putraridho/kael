@@ -50,7 +50,7 @@ impl Server {
     fn start(bin: &str) -> Result<Self, String> {
         let cannot = |e: std::io::Error| format!("it can't be started ({e})");
         let mut command = Command::new(bin);
-        command.arg("app-server").current_dir(std::env::temp_dir()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        command.args(super::APP_SERVER).current_dir(std::env::temp_dir()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
         let mut child = command.spawn().map_err(cannot)?;
@@ -93,7 +93,7 @@ impl Server {
         let names = |list: &Value| list.as_object().into_iter().flatten().map(|(name, _)| name.clone()).collect();
         let mut plugins = off(names(&own["plugins"]));
         plugins.insert(id.into(), json!({ "enabled": true, "mcp_servers": off(files.parts.servers.iter().map(|server| server.name.clone()).collect()) }));
-        let config = json!({ "plugins": plugins, "mcp_servers": off(names(&own["mcp_servers"])) });
+        let config = json!({ "features": { "plugins": true }, "plugins": plugins, "mcp_servers": off(names(&own["mcp_servers"])) });
         let mut started = self.ask("thread/start", json!({ "cwd": std::env::temp_dir(), "ephemeral": true, "sandbox": "read-only", "approvalPolicy": "never", "config": config }))?;
         Ok(started["thread"]["id"].take())
     }

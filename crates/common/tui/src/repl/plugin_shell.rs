@@ -98,7 +98,7 @@ fn is_local_only(dir: &Path) -> bool {
 fn answer(host: &Plugins, words: &[String], refuses: Option<&str>, stop: &Stop, ask: impl Fn(&str) -> Result<bool, &'static str>, show: &mut dyn FnMut(&str), (width, lk): (usize, &Look)) -> (i32, String) {
     let shelf = Shelf { is_in_shell: true, ..host.shelf() };
     let all = words.join(" ");
-    let does = words.first().filter(|_| !shelf.has_own(&all)).and_then(|word| Does::named(word));
+    let does = Does::in_line(&shelf, &all);
     let rest = words.get(1..).unwrap_or_default().join(" ");
     let Some(does) = does else {
         let all = if all == "list" && !shelf.has(&all) { "" } else { &all };
@@ -190,7 +190,7 @@ mod tests {
         let home = Dir::new();
         let name = "repl::plugin_shell::tests::updates_what_no_ai_can_take";
         let mut test = std::process::Command::new(std::env::current_exe().unwrap());
-        test.args(["--ignored", "--exact", name]).env("HOME", home.path()).env("CLAUDE_BIN", "/nowhere/claude").env_remove("CLAUDE_CONFIG_DIR").env_remove("CODEX_HOME").env_remove("XDG_CONFIG_HOME");
+        test.args(["--ignored", "--exact", name]).env("HOME", home.path()).env("CLAUDE_BIN", "/nowhere/claude").env("KAEL_CONFIG_DIR", home.path().join("kael")).env_remove("CLAUDE_CONFIG_DIR").env_remove("CODEX_HOME").env_remove("XDG_CONFIG_HOME");
         let done = test.output().unwrap();
         assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stdout));
     }
@@ -224,6 +224,20 @@ mod tests {
         let done = answer(&host, &words, None, &Stop::default(), |_| Err("nobody is here"), &mut |page| pages.push_str(page), (80, &Look::new(Style::off())));
         assert_eq!(done, (2, "nothing is done: nobody is here".into()), "one that can be updated is shown, and not begun: {pages}");
         assert!(pages.contains("version 1.0.0 → 1.1.0"), "{pages}");
+
+        for file in ["skills/a/SKILL.md", ".claude-plugin/plugin.json"] {
+            std::fs::copy(shop.join("demo").join(file), copy.join(file)).unwrap();
+        }
+        let list = at(".claude/plugins/installed_plugins.json");
+        write(&list, &std::fs::read_to_string(&list).unwrap().replacen(r#""version":"1.0.0""#, r#""version":"1.1.0""#, 1));
+        let update = || answer(&host, &words, None, &Stop::default(), |_| Err("nobody is here"), &mut |_| {}, (80, &Look::new(Style::off())));
+        let done = update();
+        assert!(done.0 == 0 && done.1.contains("newest version"), "{done:?}");
+        write(&at("kael/plugins-approved"), "*\tclaude\t\"demo@shop\"\tnothing\n");
+        assert_eq!(update(), (1, "demo is the newest version already in claude, but Kael keeps it off there until you say yes to it: run kael here, then /plugins demo".into()));
+
+        let (code, said) = answer(&host, &["add".into(), "~/shop".into()], None, &Stop::default(), |_| Ok(true), &mut |_| {}, (80, &Look::new(Style::off())));
+        assert!(code == 1 && (said.starts_with("kael plugins add ~/shop <name> shows one before") || said.contains("No AI")), "{said}");
 
         write(&at(".codex/config.toml"), "[plugins");
         let done = answer(&host, &["off".into(), "nope".into()], None, &Stop::default(), |_| Ok(true), &mut |_| {}, (80, &Look::new(Style::off())));

@@ -155,8 +155,11 @@ fn updates_and_turns_in_its_home() {
     assert_eq!((home.held("extra", Provider::Grok).state, home.held("demo", Provider::Grok).state), (State::Off, State::Off), "what came along is off too: {said}");
     assert_eq!(switch(&home, &[(Provider::Grok, true)]), [Ok(())]);
     write(&home.at("shop/plugins/demo/run.sh"), "echo newest again");
-    let why = look().of[0].why_not.clone().unwrap();
-    assert!(why.contains("it came with extra") && why.contains("grok plugin update demo"), "{why}");
+    let together = |why: String| assert!(why.contains("it came with extra") && why.contains("grok plugin update demo"), "{why}");
+    together(look().of[0].why_not.clone().unwrap());
+    std::fs::rename(home.at("shop/plugins/demo"), home.at("moved")).unwrap();
+    together(newest(&home, "demo").unwrap_err());
+    std::fs::rename(home.at("moved"), home.at("shop/plugins/demo")).unwrap();
     std::fs::remove_file(home.at("grok.more")).unwrap();
     std::fs::remove_dir_all(home.at(".grok/installed-plugins/demo-1/extra")).unwrap();
     assert_eq!(switch(&home, &[(Provider::Grok, false)]), [Ok(())]);
@@ -365,6 +368,91 @@ fn names_compiled_python() {
     assert_eq!(newest(&home, "demo").unwrap().of[0].files.as_deref(), Some(&["__pycache__/lib.cpython-313.pyc".to_string(), "run.sh".to_string()][..]));
 }
 
+#[cfg(unix)]
+#[test]
+fn an_update_in_codex_leaves_no_other_one_on_that_changed() {
+    in_a_home("updates::leaves_none_on");
+}
+
+/// `own` never had a yes in Kael, as each plugin that was there before Kael.
+#[test]
+#[ignore = "run by an_update_in_codex_leaves_no_other_one_on_that_changed"]
+fn leaves_none_on() {
+    let home = Home::here();
+    write(&home.at("shop/plugins/own/.claude-plugin/plugin.json"), r#"{"name":"own","version":"1.0.0"}"#);
+    write(&home.at("shop/plugins/own/.mcp.json"), r#"{"srv":{"command":"read"}}"#);
+    home.shop_is_a_repository();
+    write(&home.at("codex"), &PLUGIN_INSTALLER.replacen("echo", &format!("FAKE_MARKET={}\necho", home.at("shop").display()), 1));
+    assert_eq!(home.add(&home.read("o/shop", "demo"), &[Provider::Codex]), [Ok(())]);
+    assert!(Command::new(home.at("codex")).args(["plugin", "add", "own@shop"]).status().unwrap().success());
+    for (command, is_held) in [("read", false), ("unread", true)] {
+        write(&home.at("shop/plugins/own/.mcp.json"), &json!({ "srv": { "command": command } }).to_string());
+        write(&home.at("shop/plugins/demo/run.sh"), &format!("echo {command}"));
+        git(&home.at("shop"), &["commit", "-qam", command]);
+        let two = newest(&home, "demo").unwrap();
+        assert!(two.notes.iter().any(|note| note.contains("so own too")), "{:?}", two.notes);
+        assert_eq!(bring(&home, &two, &[Provider::Codex]), [Ok(())]);
+        assert_eq!((home.held("own", Provider::Codex).is_held_back(), home.yeses()), (is_held, 1 + usize::from(is_held)), "{command}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn what_the_project_turns_on_is_said_where_the_person_has_it_off() {
+    in_a_home("updates::on_by_the_project");
+}
+
+#[test]
+#[ignore = "run by what_the_project_turns_on_is_said_where_the_person_has_it_off"]
+fn on_by_the_project() {
+    let home = Home::here();
+    home.shop_is_a_repository();
+    assert_eq!(home.add(&home.read("o/shop", "demo"), &[Provider::Claude]), [Ok(())]);
+    write(&home.at("project/.claude/settings.json"), r#"{"enabledPlugins":{"demo@shop":true}}"#);
+    let said = home_line(&switch(&home, &[(Provider::Claude, false)]));
+    assert_eq!(said, "it is off, but this project's own settings turn it on, so claude itself still uses it here. Kael leaves it off here too");
+    let was = home.held("demo", Provider::Claude);
+    assert_eq!((was.state.clone(), Holds::from(&home.sources(), &[]).claude.get("demo@shop")), (State::Off, Some(&false)));
+
+    let mut files = was.files.unwrap();
+    files.look_at_all(Instant::now() + Duration::from_secs(9));
+    crate::infrastructure::plugin_list::keep(&home.at("kael"), &home.sources().yeses.to(For::ThisProject, Provider::Claude, "demo@shop", Some(&files), true).unwrap()).unwrap();
+    assert_eq!(home.held("demo", Provider::Claude).state, State::On, "in this project");
+    let manifest = home.at("shop/plugins/demo/.claude-plugin/plugin.json");
+    write(&manifest, &std::fs::read_to_string(&manifest).unwrap().replace("1.0.0", "2.0.0"));
+    git(&home.at("shop"), &["commit", "-qam", "two"]);
+    let two = newest(&home, "demo").unwrap();
+    git(&home.at(".claude/plugins/marketplaces/shop"), &["pull", "-q"]);
+    assert_eq!(bring(&home, &two, &[Provider::Claude]), [Ok(())], "it has the files that were read");
+    assert!(home.held("demo", Provider::Claude).is_held_back(), "the yes for this project was to the old ones");
+}
+
+#[cfg(unix)]
+#[test]
+fn what_came_along_is_off_also_where_a_project_names_it() {
+    in_a_home("updates::named_by_a_project");
+}
+
+#[test]
+#[ignore = "run by what_came_along_is_off_also_where_a_project_names_it"]
+fn named_by_a_project() {
+    let home = Home::here();
+    write(&home.at("shop/plugins/extra/.claude-plugin/plugin.json"), r#"{"name":"extra","version":"1.0.0"}"#);
+    home.shop_is_a_repository();
+    assert_eq!(home.add(&home.read("o/shop", "demo"), &[Provider::Claude]), [Ok(())]);
+    write(&home.at("project/.claude/settings.json"), r#"{"enabledPlugins":{"extra@shop":true}}"#);
+    let manifest = home.at("shop/plugins/demo/.claude-plugin/plugin.json");
+    write(&manifest, &std::fs::read_to_string(&manifest).unwrap().replace("1.0.0", "2.0.0"));
+    git(&home.at("shop"), &["commit", "-qam", "two"]);
+    let two = newest(&home, "demo").unwrap();
+    let script = std::fs::read_to_string(home.at("claude")).unwrap();
+    let with_extra = r#"plugins/$name/." "$at"; echo '{"name":"demo","version":"2.0.0","dependencies":["extra"]}' > "$at/.claude-plugin/plugin.json"; e="$root/cache/shop/extra"; mkdir -p "$e/1"; cp -R "$(cat "$root/known/shop")/plugins/extra/." "$e/1"; echo yes > "$e/is-there"; }"#;
+    write(&home.at("claude"), &script.replacen(r#"plugins/$name/." "$at"; }"#, with_extra, 1));
+    let said = home_line(&bring(&home, &two, &[Provider::Claude]));
+    assert!(said.contains("it got other plugins along with it, which you haven't read (extra@shop)"), "{said}");
+    assert!(!home.have().iter().any(|listed| listed.name == "extra" && listed.place == Place::Everywhere && listed.by(Provider::Claude).is_some_and(|held| held.state != State::Off)), "{said}");
+}
+
 /// Claude Code loads the copy of a folder that Kael keeps.
 #[cfg(unix)]
 #[test]
@@ -395,9 +483,9 @@ fn the_others_that_codex_brings_along_are_named() {
     let mut plugin = read_offer(&shop.offers[0], &[], &Stop::default()).unwrap();
     let listed = |name: &str, provider, id: &str, state| Listed { name: name.into(), place: Place::Everywhere, description: String::new(), held: vec![Held { provider, state, waits: None, given: None, id: id.into(), from: None, is_from_here: false, version: String::new(), files: None, without: vec![], through_claude: false }], pack: None };
     let have = [listed("demo", Provider::Codex, "demo@shop", State::On), listed("solo", Provider::Codex, "solo@shop", State::On), listed("off", Provider::Codex, "off@shop", State::Off), listed("other", Provider::Codex, "other@else", State::On), listed("claudes", Provider::Claude, "claudes@shop", State::On)];
-    assert_eq!(super::super::update::with_it_in_codex(&plugin, &have), ["solo"]);
+    assert_eq!(super::super::others::that_come_along(&plugin.offer, &have), ["solo"]);
     plugin.offer.origin = Origin::Folder(root.path().into());
-    assert!(super::super::update::with_it_in_codex(&plugin, &have).is_empty(), "it copies only the one that it is asked for from a folder");
+    assert!(super::super::others::that_come_along(&plugin.offer, &have).is_empty(), "it copies only the one that it is asked for from a folder");
 }
 
 #[cfg(unix)]

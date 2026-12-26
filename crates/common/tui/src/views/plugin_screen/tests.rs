@@ -1365,5 +1365,6 @@ fn what_was_typed_is_chosen_already_on_the_page_that_turns_a_plugin_on_or_off() 
     assert!(!shown(&of(both(), vec![], true), 80, 28).contains("[y]"), "it is on already");
     let through = Held { through_claude: true, ..held(Provider::Grok, State::On) };
     let text = shown(&of(vec![held(Provider::Claude, State::On), through], vec![], false), 80, 28);
-    assert!(text.contains("✓ grok") && text.contains("grok: on, and it uses Claude's") && text.contains("[y] turn it off in claude\n") || text.contains("[y] turn it off in claude "), "{text}");
+    assert!(text.contains("✓ grok") && text.contains("grok: on, and it uses Claude's"), "{text}");
+    assert!(text.contains("[y] turn it off in claude") && !text.contains("[y] turn it off in claude and"), "{text}");
 }

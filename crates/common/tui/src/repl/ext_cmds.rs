@@ -226,7 +226,7 @@ impl Repl {
     pub(super) async fn plugins(&mut self, words: &str, io: &mut Io<'_>) {
         let (host, shelf) = self.shelf_of_plugins();
         let (first, name) = words.split_once(char::is_whitespace).map_or((words, ""), |(first, name)| (first, name.trim()));
-        let does = Does::named(first).filter(|_| !shelf.has_own(words));
+        let does = Does::in_line(&shelf, words);
         let answer = match first {
             _ if shelf.has_own(words) => None,
             "approve" => Some(Answer::Yes),

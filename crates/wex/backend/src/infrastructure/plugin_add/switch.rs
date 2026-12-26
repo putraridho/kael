@@ -79,7 +79,7 @@ pub fn turn(from: &Sources, listed: &Listed, wanted: &[(Provider, bool)], stop: 
         }
         let done = match (now.unread, self::is_on_now(from, held)) {
             (Some(why), _) => Err(format!("Kael can't tell whether it is on now: {why}")),
-            (None, Some(is_on)) if is_on == on => Ok(()),
+            (None, Some(is_on)) if is_on == on => still_used_here(from, held.provider, &held.id).filter(|_| !on).map_or(Ok(()), |why| Err(format!("it is off, but {why}. Kael leaves it off here too"))),
             (None, Some(_)) => Err(done.err().filter(|why| !why.contains("already ")).unwrap_or_else(|| format!("it is still {}: another settings file of yours, this project's or your organization's goes first", if on { "off" } else { "on" }))),
             (None, None) => Err("it isn't there any more".into()),
         };
@@ -96,6 +96,17 @@ pub(super) fn turn_off(from: &Sources, provider: Provider, id: &str) -> Result<(
         Some(false) if now.unread.is_none() => Ok(()),
         _ => Err(done.err().or(now.unread).unwrap_or_else(|| "it is still on".into())),
     }
+}
+
+/// Why the AI itself still uses the plugin `id` in this project after it was turned off for all of them.
+/// FOUND with claude 2.1.358 (2026-12-26): what the project's settings turn on goes before.
+pub(super) fn still_used_here(from: &Sources, provider: Provider, id: &str) -> Option<String> {
+    let is_asked = match provider {
+        Provider::Claude => from.claudes(&[]).asked.contains(id),
+        Provider::Codex => from.codexs().asked.contains(id),
+        _ => false,
+    };
+    is_asked.then(|| format!("this project's own settings turn it on, so {} itself still uses it here", provider.name()))
 }
 
 fn is_on_now(from: &Sources, held: &Held) -> Option<bool> {

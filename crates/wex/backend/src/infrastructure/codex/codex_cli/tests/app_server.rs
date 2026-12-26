@@ -64,7 +64,7 @@ fn the_turn_settings_go_in_the_config_of_a_new_and_a_resumed_thread() {
     }
     let quiet = backend().with_network(false);
     let config = &sent_call(&open_thread(&quiet, &req(None)), "thread/start")["params"]["config"];
-    assert_eq!(*config, serde_json::json!({"projects": {"/tmp/proj": {"trust_level": "trusted"}}}), "a new folder is trusted for this thread, not written down as trusted; nothing else is set");
+    assert_eq!(*config, serde_json::json!({"features": {"goals": false, "plugins": true}, "projects": {"/tmp/proj": {"trust_level": "trusted"}}}), "a new folder is trusted for this thread, not written down as trusted; nothing else is set");
 }
 
 /// What a turn sends once Codex answered `config/read` with `answer`.

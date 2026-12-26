@@ -20,6 +20,7 @@ mod download;
 mod kaels;
 mod look;
 mod marketplaces;
+mod others;
 mod own_command;
 mod switch;
 mod update;
