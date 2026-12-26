@@ -310,9 +310,7 @@ pub(super) fn sheet(shelf: &Shelf, shown: &[usize], typed: &str, width: usize, l
     let mut rows = vec![menu_top("plugins", &summary(shelf), width, lk)];
     if shown.is_empty() {
         rows.extend(nothing(shelf, &clean(typed), width, lk));
-        if shelf.plugins.is_empty() {
-            rows.push(lk.faint(&typed_there(shelf, "/plugins add <words> finds one")));
-        }
+        rows.push(lk.faint(&typed_there(shelf, "/plugins add <words> finds one")));
     } else {
         let table = Table::new(shelf, width);
         rows.extend(table.heads(lk));

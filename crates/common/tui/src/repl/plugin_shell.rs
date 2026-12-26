@@ -112,6 +112,9 @@ fn answer(host: &Plugins, words: &[String], refuses: Option<&str>, stop: &Stop, 
     let rest = words.get(1..).unwrap_or_default().join(" ");
     let Some(does) = does else {
         let all = if all == "list" && !shelf.has(&all) { "" } else { &all };
+        if all == "help" && !shelf.has_any(all) {
+            return (0, "What there is to type: kael --help".into());
+        }
         let text = shelf.text(all, width, lk);
         return if all.is_empty() || shelf.has(all) || shelf.has_any(all) { (0, text) } else { (1, format!("{text}\nWhat else there is to type: kael --help")) };
     };
@@ -182,6 +185,8 @@ mod tests {
         assert_eq!(run("delete demo", Ok(true)).1, "there is no plugin called demo");
         assert_eq!(run("update", nobody).0, 2);
         assert!(run("list", nobody).1.contains("no plugins yet"));
+        assert_eq!(run("help", nobody).1, "What there is to type: kael --help");
+        assert!(run("docs", nobody).1.contains("kael plugins add <words> finds one"));
         let (code, said, ..) = run("updat demo", nobody);
         assert!(code == 1 && said.ends_with("kael --help"), "{said}");
         assert_eq!(run("DELETE demo", nobody).1, "there is no plugin called demo");
@@ -266,11 +271,6 @@ mod tests {
         assert_eq!(yes("off demo codex"), done("Turned off demo in codex."));
         assert_eq!(yes("update demo"), done("Updated demo in claude. It works from your next message."));
         assert_eq!(yes("update demo"), done("demo is the newest version already in claude. codex: it is off there, and an update can turn it on. Turn it on first."), "a script that does this each day doesn't fail");
-        assert_eq!(yes("off demo claude"), done("Turned off demo in claude."));
-        version("9.0.0");
-        assert_eq!(yes("update demo claude"), done("Updated demo in claude. It is off there, as before."));
-        write(&at("kael/plugin-marketplace/plugins/demo/run.sh"), "another");
-        assert_eq!(yes("on demo claude"), done("Turned on demo in claude. Kael keeps it off until you say yes to it: run kael here, then /plugins demo."));
         write(&at("mine/other/.claude-plugin/plugin.json"), r#"{"name":"other","version":"1.0.0"}"#);
         write(&at("mine/other/skills/b/SKILL.md"), "B");
         assert_eq!(yes("add ~/mine/other claude").0, 0);
@@ -279,6 +279,11 @@ mod tests {
         write(&at("claude.angry"), "");
         assert_eq!(yes("off demo claude"), (1, "claude: not today.".into()));
         std::fs::remove_file(at("claude.angry")).unwrap();
+        assert_eq!(yes("off demo claude"), done("Turned off demo in claude."));
+        version("9.0.0");
+        assert_eq!(yes("update demo claude"), done("Updated demo in claude. It is off there, as before."));
+        write(&at("kael/plugin-marketplace/plugins/demo/run.sh"), "another");
+        assert_eq!(yes("on demo claude"), done("Turned on demo in claude. Kael keeps it off until you say yes to it: run kael here, then /plugins demo."));
 
         assert!(!is_local_only(&host.dir));
         write(&at("project/.kael/privacy.rules"), "local-only on\n");
@@ -415,6 +420,7 @@ mod tests {
     fn a_hint_names_what_can_be_typed_in_a_shell() {
         for (here, there) in [
             ("/plugins <name> says more of one · /plugins add <words> finds more", "kael plugins <name> says more of one · kael plugins add <words> finds more"),
+            ("Local-only privacy is on. You can turn it off with /privacy.", "Local-only privacy is on. You can turn it off: run kael here, then /privacy."),
             ("To say yes: /plugins approve x", "To say yes: run kael here, then /plugins approve x"),
             ("until you say yes to it: /plugins x", "until you say yes to it: run kael here, then /plugins x"),
             ("until you say yes to it on its page.", "until you say yes to it on its page: run kael here, then /plugins."),

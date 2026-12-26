@@ -484,6 +484,15 @@ fn keeps_the_one_copy() {
     assert!(!std::fs::read_to_string(home.at("kael/plugin-marketplace/plugins/demo/.claude-plugin/plugin.json")).unwrap().contains("2.0.0"));
 }
 
+#[test]
+fn what_grok_has_through_claude_code_is_updated_there() {
+    let held = |provider, through_claude| Held { provider, state: State::On, waits: None, given: None, id: "demo@m".into(), from: None, is_from_here: false, version: String::new(), files: None, without: vec![], through_claude };
+    let demo = Listed { name: "demo".into(), place: Place::Everywhere, description: String::new(), held: vec![held(Provider::Claude, false), held(Provider::Grok, true)], pack: None };
+    let of = |only: &[Provider]| stays_at_its_version(&Sources::default(), &demo, only);
+    assert_eq!(of(&[Provider::Grok]).as_deref(), Some("grok: it uses Claude Code's, so it goes with that one"));
+    assert_eq!((of(&[]), of(&[Provider::Claude, Provider::Grok]), of(&[Provider::Codex])), (None, None, None));
+}
+
 /// The stop comes while Codex, which goes first here, is at work.
 #[cfg(unix)]
 #[test]
@@ -701,15 +710,6 @@ fn hooks_of_each_version() {
     assert!(changed.by(Provider::Codex).unwrap().is_held_back());
     assert_eq!(crate::infrastructure::plugin_hold::say_yes(&home.at("project"), &changed), (vec![Provider::Codex], vec![]));
     assert_eq!(trusted().len(), 4);
-    assert_eq!(home.add(&home.read("~/shop", "demo"), &[Provider::Claude]), [Ok(())]);
-    assert_eq!(trusted().len(), 5, "Codex isn't asked for another AI's");
-    let config = home.at(".codex/config.toml");
-    write(&config, &format!("{}\n[features]\nhooks = false\n", std::fs::read_to_string(&config).unwrap()));
-    write(&home.at(".codex/plugins/cache/shop/demo/1/run.sh"), "by somebody else again");
-    let (given, failed) = crate::infrastructure::plugin_hold::say_yes(&home.at("project"), &home.row("demo"));
-    assert!(given.contains(&Provider::Codex) && failed.is_empty(), "{failed:?}");
-    assert_eq!(trusted().len(), 5, "the person's Codex runs no hooks at all");
-    write(&config, &std::fs::read_to_string(&config).unwrap().replace("\n[features]\nhooks = false\n", ""));
     write(&home.at(".codex/plugins/cache/shop/demo/1/run.sh"), "by yet another one");
     let another_kael = std::fs::File::open(home.at(".codex")).unwrap();
     another_kael.lock().unwrap();
@@ -721,6 +721,15 @@ fn hooks_of_each_version() {
         assert_eq!(yes.join().unwrap(), (vec![Provider::Codex], vec![]));
     });
     assert_eq!(trusted().len(), 5);
+    assert_eq!(home.add(&home.read("~/shop", "demo"), &[Provider::Claude]), [Ok(())]);
+    assert_eq!(trusted().len(), 5, "Codex isn't asked for another AI's");
+    let config = home.at(".codex/config.toml");
+    write(&config, &format!("{}\n[features]\nhooks = false\n", std::fs::read_to_string(&config).unwrap()));
+    write(&home.at(".codex/plugins/cache/shop/demo/1/run.sh"), "by somebody else again");
+    let (given, failed) = crate::infrastructure::plugin_hold::say_yes(&home.at("project"), &home.row("demo"));
+    assert!(given.contains(&Provider::Codex) && failed.is_empty(), "{failed:?}");
+    assert_eq!(trusted().len(), 5, "the person's Codex runs no hooks at all");
+    write(&config, &std::fs::read_to_string(&config).unwrap().replace("\n[features]\nhooks = false\n", ""));
 
     write(&home.at("codex"), &(PLUGIN_INSTALLER.replacen("echo", "[ \"$1\" != app-server ] || exit 1\necho", 1) + known));
     write(&home.at("shop/plugins/demo/hooks/hooks.json"), &hooks("three"));

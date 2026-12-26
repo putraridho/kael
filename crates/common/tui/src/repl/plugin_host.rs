@@ -132,7 +132,7 @@ impl Plugins {
         let is_done = lines.iter().all(Result::is_ok);
         let shelf = self.shelf();
         let on: Vec<Provider> = done.iter().filter(|(provider, done)| done.is_ok() && wanted.contains(&(*provider, true))).map(|(provider, _)| *provider).collect();
-        let line = lines.into_iter().map(|line| line.unwrap_or_else(|why| why)).chain(not_yet(&shelf, plugin, &on)).collect::<Vec<_>>().join(" ");
+        let line = lines.into_iter().map(|line| line.unwrap_or_else(|why| why)).chain(not_yet(&shelf, plugin, &on)).chain(groks_too(&shelf, plugin, &done)).collect::<Vec<_>>().join(" ");
         Said { shelf, line: if is_done { Ok(line) } else { Err(line) } }
     }
 
@@ -182,6 +182,15 @@ fn not_yet(shelf: &Shelf, plugin: &Listed, on: &[Provider]) -> Vec<String> {
     let rows = its_rows(shelf, plugin);
     let held: Vec<&Held> = on.iter().filter_map(|provider| rows.iter().find_map(|row| row.by(*provider))).collect();
     trouble(&plugin.name, &held).into_iter().chain(held.iter().filter_map(|held| unsure(held))).collect()
+}
+
+/// That Grok, which uses the `plugin` that Claude Code has, has it on or off since that was `done` there.
+fn groks_too(shelf: &Shelf, plugin: &Listed, done: &[(Provider, Result<(), String>)]) -> Option<String> {
+    done.iter().find(|(provider, done)| *provider == Provider::Claude && done.is_ok())?;
+    let was = plugin.by(Provider::Grok).filter(|held| held.through_claude)?;
+    let now = its_rows(shelf, plugin).into_iter().find_map(|row| row.by(Provider::Grok));
+    let is = now.is_some_and(plugin_add::is_on);
+    (is != plugin_add::is_on(was)).then(|| format!("Grok uses Claude Code's, so it is {} there too.", if is { "on" } else { "off" }))
 }
 
 /// What isn't well with the plugin `name` after an update: each AI's as it was, and as it is now.
@@ -236,6 +245,10 @@ impl PluginHost for Plugins {
 
     fn closed(&self) -> Option<String> {
         self.local_only.then(|| "Local-only privacy is on, so Kael doesn't look for plugins. You can turn it off with /privacy.".into())
+    }
+
+    fn why_no_update(&self, plugin: &Listed, only: &[Provider]) -> Option<String> {
+        plugin_add::stays_at_its_version(&self.sources(), plugin, only)
     }
 
     fn marketplaces(&self) -> Job<Marketplaces> {
@@ -359,6 +372,19 @@ mod tests {
         let unsure = Listed { held: vec![held(Provider::Claude, State::Installed)], ..demo };
         let shelf = Shelf { plugins: vec![unsure.clone()], ..Shelf::default() };
         assert_eq!(not_yet(&shelf, &unsure, &[Provider::Claude]), ["Kael can't see whether claude uses it: something that it needs can be missing or too old."]);
+    }
+
+    #[test]
+    fn what_a_switch_in_claude_code_does_in_grok_is_said() {
+        let held = |provider, state, through_claude| Held { provider, state, waits: None, given: None, id: "demo@m".into(), from: None, is_from_here: false, version: String::new(), files: None, without: vec![], through_claude };
+        let of = |groks: State, through_claude| Listed { name: "demo".into(), place: Place::Everywhere, description: String::new(), held: vec![held(Provider::Claude, State::On, false), held(Provider::Grok, groks, through_claude)], pack: None };
+        let said = |was: Listed, now: State, by: Provider, done| groks_too(&Shelf { plugins: vec![of(now, true)], ..Shelf::default() }, &was, &[(by, done)]);
+        assert_eq!(said(of(State::On, true), State::Off, Provider::Claude, Ok(())).as_deref(), Some("Grok uses Claude Code's, so it is off there too."));
+        assert_eq!(said(of(State::Off, true), State::On, Provider::Claude, Ok(())).as_deref(), Some("Grok uses Claude Code's, so it is on there too."));
+        assert_eq!(said(of(State::Off, true), State::Off, Provider::Claude, Ok(())), None, "Grok's own settings have it off");
+        assert_eq!(said(of(State::On, true), State::On, Provider::Claude, Err("no".into())), None);
+        assert_eq!(said(of(State::On, true), State::Off, Provider::Codex, Ok(())), None);
+        assert_eq!(said(of(State::On, false), State::Off, Provider::Claude, Ok(())), None, "that is one of its own");
     }
 
     #[test]

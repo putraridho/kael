@@ -9,7 +9,7 @@ use super::along::Along;
 use super::change::{can_be_installed_here, Done, Has, NO_FOLDER};
 use super::look::ids_needed_by;
 use super::update::is_the_one;
-use super::{is_a_name, own_command, Stop, FROM_MARKETPLACES, STOPPED};
+use super::{is_a_name, own_command, Stop, GOES_WITH_CLAUDES, FROM_MARKETPLACES, STOPPED};
 use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::plugin_list::{Held, Listed, Sources, State};
 use crate::infrastructure::toml_tables;
@@ -24,7 +24,7 @@ pub fn is_on(held: &Held) -> bool {
 pub fn stays_as_it_is(listed: &Listed, held: &Held, have: &[Listed]) -> Option<String> {
     let all: Vec<&Held> = have.iter().filter_map(|listed| listed.by(held.provider)).collect();
     match held.provider {
-        _ if held.through_claude => Some("it uses Claude Code's, so it goes with that one".into()),
+        _ if held.through_claude => Some(GOES_WITH_CLAUDES.into()),
         _ if listed.place != Place::Everywhere && can_be_installed_here(held) => Some("this project brings it, or you installed it only here: say yes to it or take that back on its page, or turn it on or off in Claude Code".into()),
         _ if listed.place != Place::Everywhere => Some("this project brings it: say yes to it or take that back on its page".into()),
         Provider::Antigravity => Some(format!("Kael can't see whether it is on there. agy plugin disable {name} turns it off, and agy plugin enable {name} on", name = held.id)),

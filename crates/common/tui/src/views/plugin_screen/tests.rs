@@ -1,4 +1,4 @@
-use kael_backend::infrastructure::plugin_list::{Files, For, Hook, Other, Pack, Parts, Program, Server, Waits, Why, Yeses};
+use kael_backend::infrastructure::plugin_list::{Files, For, Hook, Other, Pack, Parts, Program, Server, Sources, Waits, Why, Yeses};
 
 use serde_json::json;
 
@@ -237,6 +237,10 @@ impl PluginHost for Host {
         Some("no".into())
     }
 
+    fn why_no_update(&self, _: &Listed, _: &[Provider]) -> Option<String> {
+        None
+    }
+
     fn marketplaces(&self) -> Job<Marketplaces> {
         unreachable!()
     }
@@ -459,6 +463,10 @@ impl PluginHost for Shop {
 
     fn closed(&self) -> Option<String> {
         self.is_closed.then(|| "Local-only privacy is on.".into())
+    }
+
+    fn why_no_update(&self, plugin: &Listed, only: &[Provider]) -> Option<String> {
+        plugin_add::stays_at_its_version(&Sources::default(), plugin, only)
     }
 
     fn marketplaces(&self) -> Job<Marketplaces> {
@@ -1285,6 +1293,7 @@ fn after_an_update_that_failed_in_one_ai_the_page_is_for_that_one() {
     impl PluginHost for Half {
         fn answer(&self, plugin: &Listed, answer: Answer) -> Job<Said> { self.0.answer(plugin, answer) }
         fn closed(&self) -> Option<String> { None }
+        fn why_no_update(&self, plugin: &Listed, only: &[Provider]) -> Option<String> { self.0.why_no_update(plugin, only) }
         fn marketplaces(&self) -> Job<Marketplaces> { self.0.marketplaces() }
         fn look_in(&self, place: &str, have: &[Listed]) -> Job<Result<Found, String>> { self.0.look_in(place, have) }
         fn read(&self, offer: &Offer, have: &[Listed]) -> Job<Result<ToAdd, String>> { self.0.read(offer, have) }
@@ -1510,6 +1519,8 @@ fn the_page_that_deletes_says_what_stays() {
     assert_eq!(ticked(three.clone()), [Provider::Claude]);
     let older = vec![copy(Provider::Claude, "demo@shop", "y"), copy(Provider::Codex, "demo@shop", "x"), copy(Provider::Antigravity, "demo", "y")];
     assert_eq!(ticked(older), [Provider::Claude, Provider::Codex, Provider::Antigravity], "Codex has an older one, and Antigravity's is Claude Code's");
+    let typed = |from: &[Provider]| delete_text(&Shelf::default(), &row(three.clone()), from, 80, &Look::new(Style::off())).replace('\n', " ");
+    assert!(typed(&[Provider::Claude]).ends_with("Grok uses Claude Code's, so it goes there too.") && !typed(&[Provider::Antigravity]).contains("Grok"));
     let everywhere = plugin("demo", Place::Everywhere, vec![held(Provider::Claude, State::On), held(Provider::Codex, State::On)]);
     let in_a_project = |name: &str, from: &[Provider]| deleting::what_goes(&shelf(vec![everywhere.clone(), plugin(name, Place::Project, vec![held(Provider::Claude, State::On)])]), &everywhere, from, &[]).contains(" This project's own copy stays in Claude Code.");
     assert!(in_a_project("demo", &[Provider::Claude]) && !in_a_project("demo", &[Provider::Codex]) && !in_a_project("other", &[Provider::Claude]));
@@ -1686,6 +1697,12 @@ fn a_page_that_can_not_open_says_why() {
         (open(vec![of_the_project()], "demo").switching(true), "✗ claude: this project brings it"),
         (open(vec![demo()], "nope").updating(), "✗ there is no plugin called nope"),
         (open(vec![demo()], "nope").switching(true), "✗ there is no plugin called nope"),
+        (open(vec![demo()], "nope").deleting(), "✗ there is no plugin called nope"),
+        (open(vec![demo(), Listed { held: vec![copy(Provider::Codex, "demo@other", "x")], ..demo() }], "demo").deleting(), "✗ you have more than one plugin called demo"),
+        (open(vec![demo()], "").switching(false), "✗ no plugin is named. Open the one that you mean"),
+        (open(vec![demo()], "demo").only(vec![Provider::Antigravity]).deleting(), "✗ antigravity doesn't have demo"),
+        (open(vec![demo()], "demo").only(vec![Provider::Antigravity]).switching(false), "✗ antigravity doesn't have demo"),
+        (open(vec![demo()], "demo").only(vec![Provider::Grok]).updating(), "✗ grok: it uses Claude Code's, so it goes with that one"),
     ] {
         let page = shown(&screen, 90, 28);
         assert!(page.contains(why), "{why}: {page}");

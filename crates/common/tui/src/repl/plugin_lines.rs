@@ -14,7 +14,7 @@ use super::plugin_host::{Plugins, UNTOLD};
 use crate::render::look::Look;
 use crate::render::truncate_to_width;
 use crate::views::mcp_picker::in_a_row;
-use crate::views::plugin_screen::{cannot_add_to, delete_text, is_typed, matching, not_installed, offer_text, update_text, PluginHost, Shelf, NO_AI};
+use crate::views::plugin_screen::{cannot_add_to, delete_text, is_typed, matching, missing_in, not_installed, offer_text, update_text, PluginHost, Shelf, NO_AI};
 
 /// The most plugins that are named where words match more than one.
 const MOST_NAMED: usize = 20;
@@ -183,9 +183,11 @@ impl Plugins {
             return Err(why);
         }
         let plugin = the_one(shelf, line)?;
-        let missing: Vec<Provider> = line.only.iter().filter(|provider| !plugin.held.iter().any(|held| held.provider == **provider)).copied().collect();
-        if !missing.is_empty() {
-            return Err(format!("{} {} have {}", names(&missing), if missing.len() == 1 { "doesn't" } else { "don't" }, visible(&plugin.name)));
+        if let Some(why) = missing_in(plugin, &line.only) {
+            return Err(why);
+        }
+        if let Some(why) = plugin_add::stays_at_its_version(&self.sources(), plugin, &line.only) {
+            return Err(why);
         }
         let newest = self.newest_of(plugin, Some(&line.words), &shelf.plugins, stop)?;
         let (page, of) = update_text(shelf, &newest, plugin, &line.only, width, lk);
@@ -309,7 +311,7 @@ impl Plugins {
         let can: Vec<Provider> = plugin.takers().filter(|provider| shelf.providers.contains(provider)).collect();
         let to: Vec<Provider> = can.iter().copied().filter(|provider| line.only.is_empty() || line.only.contains(provider)).collect();
         let wanted: Vec<Provider> = if line.only.is_empty() { shelf.providers.clone() } else { line.only.clone() };
-        let has = |provider: &&Provider| shelf.plugins.iter().any(|listed| listed.place == Place::Everywhere && listed.by(**provider).is_some_and(|held| held.id == plugin.offer.id()));
+        let has = |provider: &&Provider| shelf.plugins.iter().any(|listed| listed.place == Place::Everywhere && listed.by(**provider).is_some_and(|held| plugin.is_called_as(held) && !plugin_add::can_be_another(listed, held)));
         let having: Vec<Provider> = wanted.iter().filter(has).copied().collect();
         if to.is_empty() && !having.is_empty() && (having == wanted || line.only.is_empty() && can.is_empty()) {
             let called = if plugin.offer.marketplace == plugin_add::KAELS { "a plugin that you added in Kael called " } else { "" };
@@ -505,6 +507,13 @@ mod tests {
         assert_eq!(has_one("./shop/docs", "docs@kael", &[Provider::Claude], Provider::Claude), Typed::Done("a plugin that you added in Kael called docs is there already in claude. To get the newest: /plugins update docs".into()), "it can be of another folder");
         assert_eq!(has_it(&[Provider::Claude], Provider::Claude), Typed::Done("docs is there already in claude. To get the newest: /plugins update docs".into()));
         assert!(matches!(has_it(&[Provider::Codex], Provider::Claude), Typed::ToRead { to, .. } if to == [Provider::Codex]));
+        let mut files = kael_backend::infrastructure::plugin_list::Files { folder: shop.path().join("docs"), ..Default::default() };
+        files.parts.skills = vec!["a".into()];
+        let of = |provider, id: &str| Held { provider, state: State::On, waits: None, given: None, id: id.into(), from: None, is_from_here: false, version: String::new(), files: Some(files.clone()), without: vec![], through_claude: false };
+        let docs = Listed { name: "docs".into(), place: Place::Everywhere, description: String::new(), held: vec![of(Provider::Claude, "docs@shop"), of(Provider::Antigravity, "docs")], pack: None };
+        let two = Shelf { plugins: vec![docs], providers: vec![Provider::Claude, Provider::Antigravity], ..Shelf::default() };
+        let said = host.typed_add(&two, &line("./shop", "docs", &[]), &BTreeSet::new(), &stop, (80, &lk));
+        assert_eq!(said, Ok(Typed::Done("docs is there already in claude and antigravity. To get the newest: /plugins update docs".into())));
         shop.write("shop/docs/skills/a/SKILL.md", "B");
         let other = page(line("./shop", "docs", &[])).1;
         assert_ne!(other, both, "another text is to be read again");
@@ -571,6 +580,8 @@ mod tests {
         let same = |held: Held| with(held, "a");
         let both = listed("both", Place::Everywhere, vec![same(held(Provider::Claude, "both@one")), same(held(Provider::Antigravity, "both"))]);
         assert_eq!(to_delete(&Shelf { plugins: vec![both], ..Shelf::default() }, &line("", "both", &[])).unwrap().1, [Provider::Claude, Provider::Antigravity], "Antigravity names no marketplace");
+        let older = listed("older", Place::Everywhere, vec![same(held(Provider::Claude, "older@one")), with(held(Provider::Codex, "older@one"), "b"), same(held(Provider::Antigravity, "older"))]);
+        assert_eq!(to_delete(&Shelf { plugins: vec![older], ..Shelf::default() }, &line("", "older", &[])).unwrap().1, [Provider::Claude, Provider::Codex, Provider::Antigravity], "Antigravity's is the same as Claude Code's, whatever Codex has");
         let notes = listed("notes", Place::Everywhere, vec![same(held(Provider::Antigravity, "notes")), with(held(Provider::Grok, "notes"), "b")]);
         assert_eq!(to_delete(&Shelf { plugins: vec![notes], ..Shelf::default() }, &line("", "notes", &[])).unwrap_err(), "you have more than one plugin called notes. Name one: notes antigravity, notes grok");
         assert_eq!(of("none", &[]).unwrap_err(), "there is no plugin called none");
@@ -580,8 +591,6 @@ mod tests {
         assert!(to_delete(&twins, &line("", "demo@TWO", &[])).unwrap_err().contains("Name one: demo@two, demo@Two"));
     }
 
-        let older = listed("older", Place::Everywhere, vec![same(held(Provider::Claude, "older@one")), with(held(Provider::Codex, "older@one"), "b"), same(held(Provider::Antigravity, "older"))]);
-        assert_eq!(to_delete(&Shelf { plugins: vec![older], ..Shelf::default() }, &line("", "older", &[])).unwrap().1, [Provider::Claude, Provider::Codex, Provider::Antigravity], "Antigravity's is the same as Claude Code's, whatever Codex has");
     #[test]
     fn what_is_turned_on_is_shown_first_and_what_stays_is_named() {
         let host = Plugins { dir: "/x".into(), home: None, local_only: false };

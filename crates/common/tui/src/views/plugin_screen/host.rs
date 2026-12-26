@@ -82,6 +82,8 @@ pub trait PluginHost: Send {
     fn answer(&self, plugin: &Listed, answer: Answer) -> Job<Said>;
     /// Why no plugin can be looked for (local-only privacy).
     fn closed(&self) -> Option<String>;
+    /// Why there is no newer version of `plugin` to look for, in `only` those AIs where some are named.
+    fn why_no_update(&self, plugin: &Listed, only: &[Provider]) -> Option<String>;
     fn marketplaces(&self) -> Job<Marketplaces>;
     /// What is in the place that the person typed. `have`: the plugins there are.
     fn look_in(&self, place: &str, have: &[Listed]) -> Job<Result<Found, String>>;
