@@ -285,6 +285,17 @@ impl Delegator {
         ended
     }
 
+    /// The grilling that worker `id`'s work was to get, when it ended without a report: said to the
+    /// person and the planner, since nobody tested or grilled it.
+    pub(super) async fn not_grilled(&self, req: &DelegateRequest, id: &str, part: &str) -> Option<GrillReport> {
+        if req.grill == GrillMode::Off {
+            return None;
+        }
+        let report = Tally::default().report(GrillEnd::NotFinished("the builder ended without a report".into()));
+        self.tell(report.news(&short_name(id), part)).await;
+        Some(report)
+    }
+
     async fn grill_rounds(&self, req: &DelegateRequest, signals: &BriefSignals, excluded: &HashSet<(ProviderId, String)>, built: &mut Built, said: &Mutex<Vec<String>>, slot: Arc<Mutex<CreateSlot>>) -> Grilled {
         let mut tally = Tally::default();
         let mut reviewer: Option<Reviewer<'_>> = None;

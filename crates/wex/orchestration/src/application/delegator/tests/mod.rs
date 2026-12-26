@@ -99,6 +99,7 @@ struct FakeWorktrees {
     unapplied: Mutex<Vec<String>>,
     pruned: Mutex<Vec<PathBuf>>,
     apply_fails: bool,
+    diff_fails: std::sync::atomic::AtomicBool,
     unapply_fails: bool,
     create_fails: bool,
     /// Every `create` and `apply` takes this long, like a big checkout would.
@@ -196,6 +197,9 @@ impl Worktrees for Arc<FakeWorktrees> {
         self.create(id)
     }
     fn diff(&self, path: &Path) -> Result<String> {
+        if self.diff_fails.load(Ordering::SeqCst) {
+            bail!("index.lock exists");
+        }
         if let Some(p) = self.patch.lock().unwrap().clone() {
             return Ok(p);
         }

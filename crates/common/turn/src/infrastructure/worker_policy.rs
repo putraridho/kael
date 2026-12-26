@@ -87,8 +87,9 @@ impl WorkerPolicy for GuardedWorkers {
 /// piece and in auto mode; otherwise it decides for itself). Allowed:
 /// what `CODE_ALLOWED_TOOLS` allows, as Claude Code workers are told with `--allowedTools`
 /// (not in plan mode, as in the planner's own turns); for an editing worker a shell command
-/// [`worker_may_run`] judges safe in its own folder, for a read-only one what plan mode lets through; for an editing worker an `Edit` of a file inside its
-/// folder (Grok has no accept-edits mode, so it asks about every edit). A read-only worker also
+/// [`worker_may_run`] judges safe in its own folder, for a read-only one what plan mode lets through; for an editing worker a file inside its
+/// folder that it reads or edits (Grok has no accept-edits mode, so it asks about every edit, and
+/// Claude Code asks about both when it was started in auto mode). A read-only worker also
 /// writes the plan Claude Code keeps for itself, and is told that nothing may be changed when it
 /// tries to. Everything else is denied as having nobody to ask, so the failure still names
 /// `CODE_ALLOWED_TOOLS`.
@@ -171,13 +172,61 @@ fn segment_invokes_git_depth(segment: &[ShellToken], depth: usize) -> bool {
     nested_shell_scripts(segment).iter().any(|sub| command_invokes_git(sub, depth + 1))
 }
 
-/// Whether `command` runs git for more than looking.
+/// Words before a command that leave it the command: the shell's own, and a function's name.
+fn opens_a_block(word: &str) -> bool {
+    matches!(word, "if" | "then" | "elif" | "else" | "while" | "until" | "do" | "{" | "(" | "!" | "time" | "function") || word.ends_with("()")
+}
+
+/// The command that `segment` runs behind a shell keyword, `xargs` or `find -exec`, if there is one.
+fn command_inside(segment: &[ShellToken]) -> Option<&[ShellToken]> {
+    let blocks = segment.iter().take_while(|token| !token.quoted && opens_a_block(&token.unescaped)).count();
+    let rest = skip_command_wrappers(&segment[blocks..]);
+    let name = rest.first()?.unescaped.rsplit('/').next()?;
+    let runs_git = |token: &ShellToken| matches!(token.unescaped.rsplit('/').next(), Some("git" | "gh"));
+    let from = match name {
+        "xargs" => rest.iter().position(runs_git)?,
+        "find" => rest.windows(2).position(|pair| matches!(pair[0].unescaped.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir") && runs_git(&pair[1]))? + 1,
+        _ => 0,
+    };
+    Some(&rest[from..]).filter(|_| blocks > 0 || from > 0 || name == "gh")
+}
+
+/// `tokens` as one command line again, each word quoted.
+fn one_command(tokens: &[ShellToken]) -> String {
+    tokens.iter().map(|token| format!("'{}'", token.unescaped.replace('\'', "'\\''"))).collect::<Vec<_>>().join(" ")
+}
+
+/// Whether `command` runs git, or a merge on GitHub, for more than looking.
 fn changes_git(command: &str, base_dir: &Path) -> bool {
-    command_invokes_git(command, 0) && reads_with_facts(command, base_dir, &SystemPathFacts) == Reads::Not
+    let changes = |command: &str| reads_with_facts(command, base_dir, &SystemPathFacts) == Reads::Not;
+    (command_invokes_git(command, 0) && changes(command))
+        || scan_shell_segments(command).iter().filter_map(|segment| command_inside(segment)).any(|tokens| {
+            let words: Vec<&str> = tokens.iter().take(3).map(|token| token.unescaped.as_str()).collect();
+            match words.first().and_then(|word| word.rsplit('/').next()) {
+                Some("git") => changes(&one_command(tokens)),
+                Some("gh") => words.get(1..3) == Some(&["pr", "merge"]),
+                _ => false,
+            }
+        })
+}
+
+/// Whether an MCP tool changes a git repository, going by its name: `mcp__git__git_push`,
+/// `mcp__github__merge_pull_request`.
+fn is_git_change(tool: &str) -> bool {
+    let words: Vec<String> = tool.split(|c: char| !c.is_ascii_alphanumeric()).filter(|word| !word.is_empty()).map(str::to_ascii_lowercase).collect();
+    words.iter().any(|word| word.contains("git"))
+        && words.iter().any(|word| matches!(word.as_str(), "push" | "commit" | "merge"))
+        && !words.iter().any(|word| matches!(word.as_str(), "get" | "list" | "search" | "show" | "read"))
 }
 
 fn leaves_through_git() -> Refusal {
     Refusal::new(Why::LeavesCopy, "runs a git command that changes the repository").instead("Leave the changes uncommitted: Kael collects them from your folder.")
+}
+
+/// What a worker is told of `refusal`: no person can allow its call later, since its copy is gone by
+/// then.
+fn told_to_worker(refusal: &Refusal) -> String {
+    refusal.told().trim_end_matches("The person can allow it later.").trim_end().to_string()
 }
 
 fn shell_word_candidates(word: &str) -> Vec<&str> {
@@ -234,14 +283,11 @@ impl WorkerApprover {
         if !self.read_only && (self.leave)() == Leave::All {
             return match self.refused_in_auto(req) {
                 None => Decision::Allow,
-                Some(refusal) => {
-                    (self.on_skip)(Skipped::of(req, &refusal));
-                    Decision::Deny { reason: refusal.told() }
-                }
+                Some(refusal) => self.skip(req, &refusal),
             };
         }
         let protected = touches_protected_path(&req.tool, &req.input, req.blocked_path.as_deref(), &self.places());
-        if !self.read_only && !protected && (self.by_setting(req) || self.safe_here(req) || self.edits_here(req)) {
+        if !self.read_only && !protected && (self.by_setting(req) || self.safe_here(req) || self.edits_here(req) || self.reads_here(req)) {
             return Decision::Allow;
         }
         let command = req.input.str_field("command");
@@ -258,9 +304,25 @@ impl WorkerApprover {
             Decision::Allow
         } else if in_plan == Some(InPlan::Refuse) || (self.read_only && req.tool == plan_mode::SHOWS_THE_PLAN) {
             Decision::Deny { reason: plan_mode::REFUSED_WORKER.to_string() }
+        } else if self.read_only && (self.leave)() == Leave::All {
+            let only_reads = || Refusal::new(Why::LeavesCopy, "is more than a worker that only reads may do").instead(format!("Look with commands that only read, in {}.", self.dir.display()));
+            self.skip(req, &auto_guard::refuses(&req.tool, &req.input, req.blocked_path.as_deref(), &self.places()).unwrap_or_else(only_reads))
         } else {
             Decision::Deny { reason: NO_ONE_TO_ASK.to_string() }
         }
+    }
+
+    fn skip(&self, req: &PermissionRequest, refusal: &Refusal) -> Decision {
+        (self.on_skip)(Skipped::of(req, refusal));
+        Decision::Deny { reason: told_to_worker(refusal) }
+    }
+
+    /// Whether it reads a file of its own copy. Claude Code asks about each read once it was
+    /// started in auto mode, also after the person left that mode.
+    fn reads_here(&self, req: &PermissionRequest) -> bool {
+        matches!(req.tool.as_str(), "Read" | "Grep" | "Glob")
+            && req.blocked_path.is_none()
+            && ["file_path", "path"].into_iter().filter_map(|key| req.input.str_field(key)).all(|place| self.is_worktree_or_inside(place))
     }
 
     /// Whether `CODE_ALLOWED_TOOLS` allows it.
@@ -277,9 +339,9 @@ impl WorkerApprover {
     fn edits_here(&self, req: &PermissionRequest) -> bool {
         let folder = ["folder", "cwd", "Cwd", "workdir"].into_iter().find_map(|k| req.input.str_field(k));
         req.blocked_path.is_none()
-            && req.tool == "Edit"
+            && matches!(req.tool.as_str(), "Edit" | "Write" | "NotebookEdit")
             && folder.is_none_or(|d| self.is_worktree_or_inside(d))
-            && req.input.str_field("file_path").is_some_and(|f| {
+            && ["file_path", "notebook_path"].into_iter().find_map(|key| req.input.str_field(key)).is_some_and(|f| {
                 if f.trim().trim_matches(['\'', '"']).starts_with(['~', '$']) {
                     return self.inside(f);
                 }
@@ -355,7 +417,7 @@ impl WorkerApprover {
             if !blocked_ok || !folder_ok || !fields_ok {
                 return Some(self.reaches_outside());
             }
-            return command.filter(|command| changes_git(command, &base_dir)).map(|_| leaves_through_git());
+            return (is_git_change(&req.tool) || command.is_some_and(|command| changes_git(command, &base_dir))).then(leaves_through_git);
         }
         if let Some(command) = command {
             let only_reads = reads_with_facts(command, &base_dir, &SystemPathFacts) != Reads::Not;
@@ -1213,6 +1275,81 @@ mod tests {
         let mut unknown = bash("");
         (unknown.tool, unknown.input) = ("codex_permissions".into(), tool_input_from_json(&serde_json::json!({ "permissions": {} })));
         assert!(told(w.decision(&unknown)).contains("Use a shell command or an edit inside /state/worktrees/w1."));
+    }
+
+    #[test]
+    fn git_behind_a_shell_word_or_another_program_is_seen_and_looking_is_not_refused() {
+        let (w, _) = auto_worker(&[]);
+        for changes in [
+            "if true; then git push; fi",
+            "while read b; do git push origin $b; done",
+            "{ git push; }",
+            "! git push",
+            "f() { git push; }; f",
+            "git branch | xargs git push",
+            "find . -name x -exec git push {} \\;",
+            "gh pr merge 5 --merge",
+            "if true; then /usr/bin/gh pr merge 5; fi",
+        ] {
+            assert!(told(w.decision(&bash(changes))).contains("Leave the changes uncommitted"), "{changes}");
+        }
+        for looks in ["if git diff --quiet; then echo same; fi", "for f in a b; do git log -1 --format='%h %s' $f; done", "git ls-files | xargs git grep -n x", "gh pr view 5", "if true; then echo 'git push'; fi", "find . -name git"] {
+            assert_eq!(w.decision(&bash(looks)), Decision::Allow, "{looks}");
+        }
+        let mcp = |tool: &str| {
+            let mut req = bash("");
+            (req.tool, req.input) = (tool.into(), tool_input_from_json(&serde_json::json!({ "repo": "a/b" })));
+            w.decision(&req)
+        };
+        for tool in ["mcp__git__git_push", "mcp__github__push_files", "mcp__github__merge_pull_request"] {
+            assert!(matches!(mcp(tool), Decision::Deny { .. }), "{tool}");
+        }
+        for tool in ["mcp__github__list_commits", "mcp__github__get_commit", "mcp__queue__push"] {
+            assert_eq!(mcp(tool), Decision::Allow, "{tool}");
+        }
+    }
+
+    #[test]
+    fn a_worker_started_in_auto_mode_still_reads_and_writes_its_copy_in_the_others() {
+        let call = |leave: Leave, tool: &str, input: serde_json::Value| {
+            let w = WorkerApprover { leave: Arc::new(move || leave), ..worker(&[], false) };
+            w.decision(&PermissionRequest { id: "1".into(), tool: tool.into(), summary: String::new(), input: tool_input_from_json(&input), blocked_path: None })
+        };
+        for leave in [Leave::All, Leave::Usual, Leave::Asks] {
+            for (tool, input) in [
+                ("Read", serde_json::json!({ "file_path": "/state/worktrees/w1/src/a.rs" })),
+                ("Grep", serde_json::json!({ "pattern": "x" })),
+                ("Write", serde_json::json!({ "file_path": "/state/worktrees/w1/src/a.rs", "content": "x" })),
+                ("NotebookEdit", serde_json::json!({ "notebook_path": "/state/worktrees/w1/a.ipynb", "new_source": "x" })),
+            ] {
+                assert_eq!(call(leave, tool, input), Decision::Allow, "{leave:?} {tool}");
+            }
+        }
+        for (tool, input) in [
+            ("Read", serde_json::json!({ "file_path": "/home/u/.ssh/id_rsa" })),
+            ("Read", serde_json::json!({ "file_path": "/etc/hosts" })),
+            ("Write", serde_json::json!({ "file_path": "/home/u/app/a.rs", "content": "x" })),
+            ("Write", serde_json::json!({ "file_path": "/state/worktrees/w1/.git/hooks/pre-commit", "content": "x" })),
+            ("NotebookEdit", serde_json::json!({ "notebook_path": "../w2/a.ipynb", "new_source": "x" })),
+        ] {
+            assert!(matches!(call(Leave::Usual, tool, input.clone()), Decision::Deny { .. }), "{tool} {input}");
+        }
+    }
+
+    #[test]
+    fn a_worker_is_not_told_of_a_yes_that_cannot_come_and_a_reading_one_is_listed_too() {
+        let (w, _) = auto_worker(&[]);
+        let reason = told(w.decision(&bash("npm publish")));
+        assert!(!reason.contains("allow it later") && reason.contains("say at the end what was left out"), "{reason}");
+        let (w, skipped) = auto_worker(&[]);
+        let reads = WorkerApprover { read_only: true, ..w };
+        for (command, why) in [("cat ~/.ssh/id_rsa", Why::Secret), ("cat ../w2/a.rs", Why::LeavesCopy)] {
+            let mut req = bash(command);
+            req.blocked_path = Some("/elsewhere".into());
+            let reason = told(reads.decision(&req));
+            assert!(!reason.contains("CODE_ALLOWED_TOOLS"), "{reason}");
+            assert_eq!(skipped.lock().unwrap().pop().map(|s| s.why), Some(why), "{command}");
+        }
     }
 
     #[tokio::test]

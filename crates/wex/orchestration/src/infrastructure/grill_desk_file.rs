@@ -9,11 +9,15 @@
 //!   after a `-` says more about the question, and is no part of the name.
 //! - `<worker>.stuck` and `<worker>.answer`: work that ran out of rounds, and what to do with it.
 //! - `<time>-<n>.news`: what one grilling came to, removed once read.
-//! - `<time>-<n>.skipped`: a worker's call that auto mode skipped, removed once read.
+//! - `<time>-<n>.skipped`: a worker's call that auto mode skipped. It stays when it is read, since
+//!   each window open on the conversation lists it.
+//! - `kael.read`: the last of those that some window has read, where a new window begins.
 
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kael_backend::auto_skip::{Skipped, Why};
@@ -29,15 +33,20 @@ const FRESH: Duration = Duration::from_secs(5);
 /// How long a conversation's folder is kept after its last file: 30 days.
 const KEPT: Duration = Duration::from_secs(30 * 24 * 3600);
 
-/// The desk of every conversation under one state directory.
+/// How many skipped calls a conversation keeps: the newest ones.
+const SKIPPED_KEPT: usize = 200;
+
+/// The desk of every conversation under one state directory, as one window of Kael sees it.
 pub struct DeskFiles {
     root: PathBuf,
+    /// By conversation: the skipped calls this window has read.
+    read: Mutex<HashMap<String, HashSet<PathBuf>>>,
 }
 
 impl DeskFiles {
     #[must_use]
     pub fn new(state_dir: &Path) -> Self {
-        Self { root: state_dir.join("workers").join("desk") }
+        Self { root: state_dir.join("workers").join("desk"), read: Mutex::default() }
     }
 
     fn dir(&self, conversation: &str) -> PathBuf {
@@ -119,22 +128,25 @@ fn encode_skipped(s: &Skipped) -> String {
     json!({ "tool": s.tool, "summary": s.summary, "why": why, "what": s.what, "worker": s.worker }).to_string()
 }
 
-/// The call itself is not kept: a worker's cannot be run from the list ([`Skipped::can_run`]).
+/// The call itself is not kept: a worker's cannot be run from the list ([`Skipped::can_run`]). A
+/// reason that only a newer Kael knows still says what the call would do.
 fn decode_skipped(text: &str) -> Option<Skipped> {
     let v: Value = serde_json::from_str(text).ok()?;
     let word = |key: &str| v.get(key).and_then(Value::as_str);
     let mut skipped = Skipped::request(word("tool")?, word("summary")?);
-    skipped.why = WHYS.iter().find(|(_, name)| Some(*name) == word("why"))?.0;
+    skipped.why = WHYS.iter().find(|(_, name)| Some(*name) == word("why")).map_or(Why::CannotUndo, |(why, _)| *why);
     skipped.what = word("what")?.to_string();
     skipped.worker = word("worker").map(String::from);
     Some(skipped)
 }
 
-/// The workers' calls that auto mode skipped in `conversation` since the last call, oldest first,
-/// for the list the person sees.
+/// The workers' calls that auto mode skipped in `conversation` and this program has not taken yet,
+/// oldest first, for the list the person sees.
 #[must_use]
 pub fn take_skipped(state_dir: &Path, conversation: &str) -> Vec<Skipped> {
-    DeskFiles::new(state_dir).take_skipped(conversation)
+    static WINDOW: Mutex<Option<HashMap<PathBuf, DeskFiles>>> = Mutex::new(None);
+    let mut desks = WINDOW.lock().unwrap_or_else(PoisonError::into_inner);
+    desks.get_or_insert_default().entry(state_dir.to_path_buf()).or_insert_with(|| DeskFiles::new(state_dir)).take_skipped(conversation)
 }
 
 /// The name an answer is kept under: one question may be put with different details.
@@ -216,10 +228,26 @@ impl GrillDesk for DeskFiles {
 
     fn skipped(&self, conversation: &str, skipped: &Skipped) {
         self.append(conversation, "skipped", &encode_skipped(skipped));
+        let there = self.list(conversation, "skipped");
+        for old in &there[..there.len().saturating_sub(SKIPPED_KEPT)] {
+            let _ = fs::remove_file(old);
+        }
     }
 
     fn take_skipped(&self, conversation: &str) -> Vec<Skipped> {
-        self.drain(conversation, "skipped").iter().filter_map(|text| decode_skipped(text)).collect()
+        let there = self.list(conversation, "skipped");
+        let mut read = self.read.lock().unwrap_or_else(PoisonError::into_inner);
+        let seen = read.entry(conversation.to_string()).or_insert_with(|| {
+            let last = self.read(conversation, "kael", "read").unwrap_or_default();
+            there.iter().filter(|path| path.file_stem().is_some_and(|name| name.to_string_lossy().as_ref() <= last.trim())).cloned().collect()
+        });
+        let new: Vec<&PathBuf> = there.iter().filter(|path| !seen.contains(*path)).collect();
+        let taken = new.iter().filter_map(|path| decode_skipped(&fs::read_to_string(path).ok()?)).collect();
+        if let Some(name) = new.last().and_then(|path| path.file_stem()) {
+            self.write(conversation, "kael", "read", &name.to_string_lossy());
+        }
+        *seen = there.into_iter().collect();
+        taken
     }
 }
 
@@ -287,6 +315,27 @@ mod tests {
         assert!(take_skipped(&state, "b").is_empty() && desk.take_news("a").is_empty());
         assert_eq!(take_skipped(&state, "a"), skipped);
         assert!(take_skipped(&state, "a").is_empty());
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn every_window_lists_a_skipped_call_and_one_opened_later_only_what_is_new() {
+        let state = unique_scratch_dir("desk", "windows");
+        let (one, two) = (DeskFiles::new(&state), DeskFiles::new(&state));
+        assert!(one.take_skipped("a").is_empty() && two.take_skipped("a").is_empty());
+        let publish = Skipped::request("Bash", "npm publish").by_worker("Release");
+        one.skipped("a", &publish);
+        assert_eq!((one.take_skipped("a").len(), two.take_skipped("a").len()), (1, 1));
+        assert!(one.take_skipped("a").is_empty() && two.take_skipped("a").is_empty(), "each once");
+        let later = DeskFiles::new(&state);
+        assert!(later.take_skipped("a").is_empty(), "the person has seen it");
+        one.append("a", "skipped", r#"{"tool":"Bash","summary":"x","why":"of a newer Kael","what":"does x","worker":"W"}"#);
+        let new = later.take_skipped("a");
+        assert_eq!(new.iter().map(|s| (s.what.as_str(), s.can_run())).collect::<Vec<_>>(), [("does x", false)]);
+        for _ in 0..SKIPPED_KEPT + 5 {
+            one.skipped("a", &publish);
+        }
+        assert_eq!(later.take_skipped("a").len(), SKIPPED_KEPT);
         let _ = fs::remove_dir_all(&state);
     }
 
