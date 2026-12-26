@@ -10,7 +10,7 @@ use kael_backend::infrastructure::mcp_list::{Place, Provider};
 use kael_backend::infrastructure::plugin_add::{self, folder_there, is_a_place, is_another_link, Found, Offer, Stop, ToAdd, ADDS_TO, WHICH_LINKS};
 use kael_backend::infrastructure::plugin_list::{Held, Listed, State};
 
-use super::plugin_host::{waits_for, Plugins, UNTOLD};
+use super::plugin_host::{waits_for, Plugins};
 use crate::render::look::Look;
 use crate::render::truncate_to_width;
 use crate::views::mcp_picker::in_a_row;
@@ -169,12 +169,13 @@ fn named<'a>(offers: &'a [Offer], line: &Line) -> Result<Option<&'a Offer>, Stri
 
 impl Plugins {
     pub fn typed(&self, does: Does, shelf: &Shelf, line: &Line, shown: &BTreeSet<String>, stop: &Stop, on: (usize, &Look)) -> Result<Typed, String> {
-        match does {
-            Does::Add => self.typed_add(shelf, line, shown, stop, on),
+        let done = match does {
+            Does::Add => return self.typed_add(shelf, line, shown, stop, on),
             Does::Delete => self.typed_delete(shelf, line, shown, stop, on),
             Does::Update => self.typed_update(shelf, line, shown, stop, on),
             Does::Turn(is_on) => self.typed_turn(shelf, line, is_on, shown, stop, on),
-        }
+        };
+        with_unread(shelf, line, done)
     }
 
     /// Update the plugin of `line`, or show first what changes.
@@ -347,9 +348,25 @@ impl Plugins {
     }
 }
 
+/// What came of `line`, with what the list couldn't read, unless the line only names AIs that are known to have
+/// the plugin: another one can have it too, and it stays as it is there.
+fn with_unread(shelf: &Shelf, line: &Line, done: Result<Typed, String>) -> Result<Typed, String> {
+    let all = shelf.called(&line.words);
+    let is_known = |provider: &Provider| all.iter().any(|plugin| plugin.by(*provider).is_some());
+    let unread: Vec<&str> = shelf.unread().collect();
+    if unread.is_empty() || !line.only.is_empty() && line.only.iter().all(is_known) || all.iter().any(|plugin| plugin.pack.is_some()) {
+        return done;
+    }
+    match done {
+        Ok(Typed::Done(said)) => Err(format!("{} {}.", said.trim_end(), unread.join(". "))),
+        Err(why) if !line.only.is_empty() && !all.is_empty() => Err(format!("{}. {}.", why.trim_end_matches('.'), unread.join(". "))),
+        done => done,
+    }
+}
+
 /// That none is called `name`, with what the list couldn't read: it can be in there.
 fn none_called(shelf: &Shelf, name: &str) -> String {
-    let unread = shelf.notes.iter().filter(|note| note.ends_with(UNTOLD)).map(|note| format!(". {note}")).collect::<String>();
+    let unread = shelf.unread().map(|note| format!(". {note}")).collect::<String>();
     format!("there is no plugin called {name}{unread}")
 }
 
@@ -547,6 +564,23 @@ mod tests {
         let (both, codexs) = (of(&[]), of(&[Provider::Codex]));
         assert!(both.0.starts_with("━━ DELETE DEMO") && both.0.contains("claude, codex") && both.0.contains("also deletes the settings") && both.0.ends_with("/plugins delete demo"), "{}", both.0);
         assert!(!codexs.0.contains("also deletes") && codexs.0.ends_with("/plugins delete demo codex") && codexs.1 != both.1, "{}", codexs.0);
+    }
+
+    #[test]
+    fn an_ai_whose_settings_cannot_be_read_is_not_left_out_silently() {
+        let host = Plugins { dir: "/x".into(), home: None, local_only: false };
+        let held = |provider, state| Held { provider, state, waits: None, given: None, id: "demo@m".into(), from: None, is_from_here: false, version: String::new(), files: None, without: vec![], through_claude: false };
+        let demo = Listed { name: "demo".into(), place: Place::Everywhere, description: String::new(), held: vec![held(Provider::Claude, State::Off)], pack: None };
+        let note = "/c/config.toml is not valid TOML, so Kael can't tell all of what is installed and on";
+        let shelf = Shelf { plugins: vec![demo], notes: vec![note.into(), "something else".into()], ..Shelf::default() };
+        let lk = Look::new(crate::render::style::Style::off());
+        let typed = |does, only: &[Provider]| host.typed(does, &shelf, &line("", "demo", only), &BTreeSet::new(), &Stop::default(), (80, &lk));
+        assert_eq!(typed(Does::Turn(false), &[]), Err(format!("demo is off already in claude. {note}.")));
+        assert_eq!(typed(Does::Turn(false), &[Provider::Claude]), Ok(Typed::Done("demo is off already in claude.".into())), "that one is known");
+        assert_eq!(typed(Does::Turn(false), &[Provider::Codex]), Err(format!("codex doesn't have demo. {note}.")));
+        assert_eq!(typed(Does::Delete, &[Provider::Codex]), Err(format!("codex doesn't have demo. {note}.")));
+        let Ok(Typed::ToRead { page, .. }) = typed(Does::Delete, &[]) else { panic!("it is shown first") };
+        assert!(page.replace('\n', " ").contains(note) && !page.contains("something else"), "{page}");
     }
 
     #[test]

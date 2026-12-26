@@ -15,10 +15,7 @@ use kael_approval::domain::visible_text::visible;
 
 use super::mcp_host::installed;
 use crate::views::mcp_picker::in_a_row;
-use crate::views::plugin_screen::{Answer, Job, PluginHost, Said, Shelf};
-
-/// The end of a note on what the list couldn't read.
-pub(super) const UNTOLD: &str = ", so Kael can't tell all of what is installed and on";
+use crate::views::plugin_screen::{Answer, Job, PluginHost, Said, Shelf, UNTOLD};
 
 #[derive(Clone)]
 pub(super) struct Plugins {

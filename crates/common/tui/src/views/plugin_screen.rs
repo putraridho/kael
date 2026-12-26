@@ -72,6 +72,9 @@ pub struct Shelf {
     pub is_in_shell: bool,
 }
 
+/// The end of a note on what the list couldn't read.
+pub const UNTOLD: &str = ", so Kael can't tell all of what is installed and on";
+
 /// `text` with the commands of `/plugins` as they are typed in a shell. What only the screen can do is
 /// done in Kael.
 pub fn in_the_shell(text: &str) -> String {
@@ -103,6 +106,11 @@ impl Shelf {
         }
         plugins.retain(|plugin| !plugin.held.is_empty() || plugin.pack.is_some());
         Self { plugins, providers, notes, ..Self::default() }
+    }
+
+    /// The notes on what the list couldn't read: an AI can have a plugin there that doesn't show.
+    pub fn unread(&self) -> impl Iterator<Item = &str> {
+        self.notes.iter().map(String::as_str).filter(|note| note.ends_with(UNTOLD))
     }
 
     /// The plugins that have every word of `text` in their name, id, description or marketplace, or
@@ -182,7 +190,7 @@ pub fn offer_text(shelf: &Shelf, plugin: &ToAdd, providers: &[Provider], width: 
 pub fn delete_text(shelf: &Shelf, plugin: &Listed, from: &[Provider], width: usize, lk: &Look) -> String {
     let its = plugin.held.iter().filter(|held| from.contains(&held.provider)).map(|held| held.provider.name()).collect::<Vec<_>>().join(", ");
     let head = [menu_top(&format!("delete {}", draw::title(shelf, plugin)), &its, width, lk)];
-    head.into_iter().chain(wrapped(&deleting::what_goes(shelf, plugin, from, &needed_by(plugin, &shelf.plugins)), width, |l| lk.ink(l))).collect::<Vec<_>>().join("\n")
+    head.into_iter().chain(wrapped(&deleting::what_goes(shelf, plugin, from, &needed_by(plugin, &shelf.plugins)), width, |l| lk.ink(l))).chain(draw::unread(shelf, width, lk)).collect::<Vec<_>>().join("\n")
 }
 
 /// The page of the newest version of `plugin`, as text, and the AIs that get it where the person named
@@ -194,7 +202,7 @@ pub fn update_text(shelf: &Shelf, newest: &ToUpdate, plugin: &Listed, only: &[Pr
     }
     let head = [menu_top(&format!("update {}", visible(&plugin.name)), &of.iter().map(|provider| provider.name()).collect::<Vec<_>>().join(", "), width, lk)];
     let left = newest.of.iter().filter_map(|one| Some(format!("{}: {}", one.was.provider.name(), one.why_not.as_ref()?))).flat_map(|why| wrapped(&visible(&draw::typed_there(shelf, &why)), width, |l| lk.decide(l)));
-    (head.into_iter().chain(left).chain(updating::text(newest, &shelf.providers, width, lk)).collect::<Vec<_>>().join("\n"), of)
+    (head.into_iter().chain(left).chain(draw::unread(shelf, width, lk)).chain(updating::text(newest, &shelf.providers, width, lk)).collect::<Vec<_>>().join("\n"), of)
 }
 
 /// How a plugin stands on the whole, in a word or two: what needs the person goes first.

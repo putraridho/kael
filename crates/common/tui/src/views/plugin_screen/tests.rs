@@ -1672,6 +1672,22 @@ fn an_update_ticks_no_other_plugin_and_shows_only_files_where_the_ai_can_not_hav
 }
 
 #[test]
+fn a_page_names_the_settings_that_could_not_be_read() {
+    let shop = shop();
+    let note = "/c/config.toml is not valid TOML, so Kael can't tell all of what is installed and on";
+    let open = || {
+        let shelf = Shelf { notes: vec![note.into()], ..shelf(vec![demo()]) };
+        PluginScreen::open(shelf, "demo").with(Box::new(Shop { root: shop.path().into(), asked: Asked::default(), works: true, is_closed: false }))
+    };
+    let mut updating = open().updating();
+    answered(&mut updating);
+    for screen in [open().deleting(), open().switching(false), updating] {
+        let page = shown(&screen, 100, 40);
+        assert!(page.contains(note), "{page}");
+    }
+}
+
+#[test]
 fn a_page_that_can_not_open_says_why() {
     let shop = shop();
     let of_the_project = || Listed { place: Place::Project, ..demo() };
