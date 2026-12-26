@@ -239,7 +239,7 @@ pub struct Settled {
 /// `whose` the file is now is asked only when that matters, and whether only a yes counts is known for
 /// sure from then on, so what waits is looked at again. What a file besides the local settings names
 /// when Kael first sees it waits also when git takes it for the person's ([`LOOKED_AT`]). `path_of` gives the path an entry
-/// means. A yes in a repository holds in its worktrees.
+/// means. A yes in a repository holds in its worktrees, and one where the file is in the folders below.
 pub fn settle(host: &dyn Host, named: Named<'_>, whose: impl FnOnce() -> Whose, path_of: impl Fn(&str) -> PathBuf) -> Settled {
     let mut settled = Settled::default();
     if named.entries.is_empty() {
@@ -290,7 +290,7 @@ pub fn settle(host: &dyn Host, named: Named<'_>, whose: impl FnOnce() -> Whose, 
         let folder = entry.folder().map(Path::to_path_buf);
         match folder {
             _ if !waits => settled.own.push(entry.entry),
-            Some(folder) if kept.gives(&folder) || main.gives(&folder) => settled.given.push(folder),
+            Some(folder) if kept.gives(&folder) || main.gives(&folder) || there.gives(&folder) => settled.given.push(folder),
             Some(folder) if is_plainly_inside(&folder, &project) => {}
             None if file == LOCAL_SETTINGS && there.may_lead_nowhere(&entry.entry) => {}
             folder => settled.waiting.push(WaitingFolder { entry: entry.entry, folder, file }),

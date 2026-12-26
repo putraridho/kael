@@ -135,7 +135,8 @@ impl Counts {
 
     /// Whether what `mark` stands for waits for a yes.
     fn waits(self, kept: &Kept, mark: &str) -> bool {
-        let brought = || kept.brought.contains(mark) || any_value(mark).is_some_and(|any| kept.brought.contains(&any));
+        let counted = || kept.known.contains(&format!("{THEIRS}{mark}"));
+        let brought = || kept.brought.contains(mark) || any_value(mark).is_some_and(|any| kept.brought.contains(&any)) && !counted();
         let counts = match self {
             Self::Theirs => !brought(),
             Self::KnownBeforeCodex => kept.known.contains(mark) && !brought(),
@@ -283,7 +284,9 @@ pub(super) fn remember(host: &dyn Host, holder: &Path) {
         if Counts::of(host, kept, holder) == Counts::Theirs {
             let theirs: Vec<String> = contents.marks().into_iter().filter(|mark| !Counts::Theirs.waits(kept, mark)).collect();
             let is_there = |known: &str| known.strip_prefix(YES).is_none_or(|mark| theirs.iter().any(|there| there == mark));
-            kept.known.retain(|known| !known.starts_with(THEIRS) && is_there(known));
+            let (known, brought) = (&mut kept.known, &kept.brought);
+            let may_come_back = |known: &str| known.strip_prefix(THEIRS).is_none_or(|mark| any_value(mark).is_some_and(|any| brought.contains(&any)));
+            known.retain(|known| may_come_back(known) && is_there(known));
             kept.known.extend(theirs.iter().map(|mark| format!("{THEIRS}{mark}")));
             let there: Vec<String> = contents.marks().iter().filter_map(|mark| any_value(mark)).collect();
             kept.brought.retain(|brought| !is_any(brought) || there.contains(brought));

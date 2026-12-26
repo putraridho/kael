@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use super::settings_document::LOCAL_SETTINGS;
 use super::visible_text::visible;
 
 /// What `/permissions` shows.
@@ -107,16 +108,17 @@ pub fn settings_notice(new: &[NewSettings], at: &str) -> Option<String> {
 /// this computer is only listed. `at` comes before the command that says yes.
 pub fn waiting_notice(waiting: &[WaitingFolder], at: &str) -> Option<String> {
     let named: Vec<String> = waiting.iter().filter(|w| w.folder.is_some()).map(WaitingFolder::shown).collect();
+    let without = if waiting.iter().any(|w| w.file == LOCAL_SETTINGS) { format!(", and Claude Code runs without {LOCAL_SETTINGS} until then") } else { String::new() };
     match named.as_slice() {
         [] => None,
         [one] => {
             let command = if one.contains(char::is_whitespace) { "<folder>" } else { one };
-            Some(format!("this project asks for one more folder that the model may read and edit: “{one}”. It is left out until you say yes: {at}/permissions dir {command}"))
+            Some(format!("this project asks for one more folder that the model may read and edit: “{one}”. It is left out until you say yes{without}: {at}/permissions dir {command}"))
         }
-        [first, second] => Some(format!("this project asks for 2 more folders that the model may read and edit: “{first}” and “{second}”. They are left out until you say yes to one: {at}/permissions dir <folder>")),
+        [first, second] => Some(format!("this project asks for 2 more folders that the model may read and edit: “{first}” and “{second}”. They are left out until you say yes to each{without}: {at}/permissions dir <folder>")),
         [first, second, rest @ ..] => {
             let more = rest.len();
-            Some(format!("this project asks for {} more folders that the model may read and edit: “{first}”, “{second}” and {more} more. They are left out until you say yes to one: {at}/permissions dir <folder>. /permissions lists them", more + 2))
+            Some(format!("this project asks for {} more folders that the model may read and edit: “{first}”, “{second}” and {more} more. They are left out until you say yes to each{without}: {at}/permissions dir <folder>. /permissions lists them", more + 2))
         }
     }
 }

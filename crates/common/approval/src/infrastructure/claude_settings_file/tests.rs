@@ -1704,3 +1704,50 @@ fn a_claude_folder_that_cannot_be_entered_is_not_one_without_a_file() {
     closed(0o755);
     assert_eq!(all_counts(&asks), (false, vec!["Bash(npm test:*)".into(), "make done".into()], false));
 }
+
+#[test]
+fn a_folder_that_waits_in_the_roots_file_is_named_below_and_a_yes_at_the_root_is_enough() {
+    let asks = Asks::new("own-git-folder-below", false);
+    run_git(&asks.project, &["init", "-q"]);
+    let below = asks.project.join("sub");
+    std::fs::create_dir(&below).unwrap();
+    let named = |project: &Path| project_folders(&SystemHost, project).1.into_iter().filter_map(|waiting| waiting.folder).collect::<Vec<_>>();
+    trust_settings(&new_settings(&SystemHost, &below)).unwrap();
+    assert!(!claude_may_read_local(&SystemHost, &below));
+    assert_eq!(named(&below), named(&asks.project));
+    asks.write(&["../first"]);
+    add_directory(&asks.project, &asks.first).unwrap();
+    assert!(claude_may_read_local(&SystemHost, &asks.project) && claude_may_read_local(&SystemHost, &below));
+}
+
+#[test]
+fn a_setting_that_counted_counts_again_after_another_one_waited() {
+    let hook = |command: &str| json!({ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": command }] }] } });
+    let asks = own("own-git-back", &[]);
+    write_settings(&asks, &hook("mine"));
+    assert!(claude_may_read_local(&SystemHost, &asks.project));
+    run_git(&asks.project, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    let tree = std::mem::ManuallyDrop::new(Asks { project: asks.project.with_file_name("tree"), first: asks.first.clone(), second: asks.second.clone() });
+    run_git(&asks.project, &["worktree", "add", "-q", tree.project.to_str().unwrap()]);
+    std::fs::create_dir(tree.project.join(".claude")).unwrap();
+    write_settings(&tree, &hook("another"));
+    assert_eq!((waits(&tree), claude_may_read_local(&SystemHost, &tree.project)), (vec!["another".to_string()], false));
+    write_settings(&tree, &hook("mine"));
+    assert!(waits(&tree).is_empty() && claude_may_read_local(&SystemHost, &tree.project));
+    write_settings(&tree, &hook("another"));
+    assert_eq!(waits(&tree), ["another"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_worktree_goes_by_the_main_checkout_that_its_pointer_names_as_written() {
+    let asks = brings_its_git("own-git-pointer", &[]);
+    std::fs::remove_dir_all(asks.project.join(".claude")).unwrap();
+    let (tree, shown) = (asks.project.with_file_name("tree"), asks.project.with_file_name("shown"));
+    run_git(&asks.project, &["worktree", "add", "-q", tree.to_str().unwrap()]);
+    std::fs::create_dir_all(shown.join(".claude")).unwrap();
+    std::os::unix::fs::symlink(asks.project.join(".git"), shown.join(".git")).unwrap();
+    std::fs::write(tree.join(".git"), "gitdir: ../shown/.git/worktrees/tree\n").unwrap();
+    std::fs::write(local_settings_path(&shown), shipped_settings(&[]).to_string()).unwrap();
+    assert_eq!((claude_may_read_local(&SystemHost, &tree), new_settings(&SystemHost, &tree).len()), (false, 1));
+}

@@ -14,7 +14,7 @@ use crate::domain::rule_policy::{rules_for, LocalSettingsOrigin};
 use kael_shared::application::host::Host;
 use crate::domain::settings_document::{local_settings_path, user_settings_path, List, SettingsError, LOCAL_SETTINGS};
 use crate::infrastructure::settings_json::Settings;
-use kael_shared::infrastructure::project_folders::{in_main_repository, main_repository, real, up_to};
+use kael_shared::infrastructure::project_folders::{in_main_repository, main_repositories, real, up_to};
 use kael_shared::infrastructure::system_host::SystemHost;
 
 mod contents;
@@ -80,10 +80,10 @@ fn first_look(host: &dyn Host, folder: &Path) -> Result<(), SettingsError> {
 fn read_in(host: &dyn Host, project: &Path) -> Vec<PathBuf> {
     let project = &real(project);
     let folders = up_to(project, &[".git"]);
-    let main = folders.last().and_then(|root| main_repository(root));
-    let is_saved_to = |folder: &&Path| Some(folder) == folders.last() || Some(*folder) == main.as_deref();
+    let main = folders.last().map(|root| main_repositories(root)).unwrap_or_default();
+    let is_saved_to = |folder: &&Path| Some(folder) == folders.last() || main.iter().any(|main| main == folder);
     let has_or_had_some = |folder: &&Path| local_settings_path(folder).symlink_metadata().is_ok() || folders::Kept::read(host, folder).only_a_yes_counts();
-    let elsewhere = folders.iter().skip(1).copied().chain(main.as_deref()).filter(|folder| is_saved_to(folder) || has_or_had_some(folder));
+    let elsewhere = folders.iter().skip(1).copied().chain(main.iter().map(PathBuf::as_path)).filter(|folder| is_saved_to(folder) || has_or_had_some(folder));
     std::iter::once(project.as_path()).chain(elsewhere).map(Path::to_path_buf).collect()
 }
 
@@ -264,7 +264,7 @@ fn origin_of(host: &dyn Host, folder: &Path, file: &str, pattern: &str) -> Local
 /// repository inside it, or that installing packages brings.
 fn is_brought_by_the_project(host: &dyn Host, folder: &Path, there: &Path) -> bool {
     let Some(root) = up_to(folder, &[".git"]).pop().filter(|root| root.join(".git").exists()) else { return false };
-    let Some(below) = std::iter::once(real(root)).chain(main_repository(root)).find_map(|root| there.strip_prefix(root).ok()) else { return false };
+    let Some(below) = std::iter::once(real(root)).chain(main_repositories(root)).find_map(|root| there.strip_prefix(root).ok()) else { return false };
     let name = there.file_name().unwrap_or_default().to_string_lossy().replace(['\\', '*', '?', '['], "?");
     below.components().any(|part| part.as_os_str().eq_ignore_ascii_case("node_modules")) || committed(host, there, &name) == LocalSettingsOrigin::Tracked
 }
@@ -541,7 +541,9 @@ pub fn before_codex_writes(host: &dyn Host, writable: &[PathBuf]) {
     }
 }
 
-/// The folders besides `project` its turns may use, and those of its local settings that wait.
+/// The folders besides `project` its turns may use, and those of its local settings that wait. Also the
+/// ones that wait in the person's settings of the repository's root or the main checkout: Claude Code
+/// runs without those files because of them.
 fn project_folders(host: &dyn Host, project: &Path) -> (Vec<PathBuf>, Vec<WaitingFolder>) {
     let settled = settled(host, project);
     let mut given: Vec<PathBuf> = settled.own.iter().map(PathBuf::from).collect();
@@ -550,7 +552,13 @@ fn project_folders(host: &dyn Host, project: &Path) -> (Vec<PathBuf>, Vec<Waitin
             given.push(folder);
         }
     }
-    (given, settled.waiting)
+    let mut waiting = settled.waiting;
+    for holder in read_in(host, project).into_iter().skip(1).filter(|holder| local_settings_of(host, holder)) {
+        let elsewhere = settled_in(host, project, &holder, || Whose::Persons).unwrap_or_default().waiting;
+        let new: Vec<WaitingFolder> = elsewhere.into_iter().filter(|w| w.folder.is_some() && !waiting.iter().any(|known| known.folder == w.folder)).collect();
+        waiting.extend(new);
+    }
+    (given, waiting)
 }
 
 /// Whether Claude Code may read the local settings in `project` as the person's
@@ -559,11 +567,11 @@ fn project_folders(host: &dyn Host, project: &Path) -> (Vec<PathBuf>, Vec<Waitin
 pub fn claude_may_read_local(host: &dyn Host, project: &Path) -> bool {
     let project = &real(project);
     let folders = up_to(project, &[".git"]);
-    let main = folders.last().and_then(|root| main_repository(root));
+    let main = folders.last().map(|root| main_repositories(root)).unwrap_or_default();
     let trusted = local_settings_trusted(host, project);
     let whose = |holder: &Path| if trusted { Whose::Persons } else { whose_settings(host, holder) };
     let waits = |holder: &Path| !settled_in(host, project, holder, || whose(holder)).is_ok_and(|settled| settled.waiting.is_empty());
-    let waiting = folders.into_iter().chain(main.as_deref()).filter(|holder| waits(holder)).count();
+    let waiting = folders.into_iter().chain(main.iter().map(PathBuf::as_path)).filter(|holder| waits(holder)).count();
     trusted && waiting == 0
 }
 
