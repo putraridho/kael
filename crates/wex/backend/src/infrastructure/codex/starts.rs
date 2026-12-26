@@ -77,7 +77,8 @@ fn starts(config: &toml::Table, others: Option<Vec<toml::Table>>, auth: &str) ->
 
 /// Whether Codex is signed in with ChatGPT; no where nobody can tell from its files.
 /// FOUND with codex 0.180.0 (2026-12-26, `account/read`): with a login in the system's keyring, or with
-/// only a key allowed, what `auth.json` says counts for nothing.
+/// only a key allowed, what `auth.json` says counts for nothing. Without a mode, a key goes before the
+/// tokens.
 fn is_with_chatgpt(config: &toml::Table, auth: &str) -> bool {
     let says = |key: &str, value: &str| config.get(key).and_then(toml::Value::as_str) == Some(value);
     if says("cli_auth_credentials_store", "keyring") || says("forced_login_method", "api") {
@@ -87,12 +88,12 @@ fn is_with_chatgpt(config: &toml::Table, auth: &str) -> bool {
     match auth["auth_mode"].as_str().map(|mode| mode.to_ascii_lowercase().replace('_', "")).as_deref() {
         Some("apikey") => false,
         Some("chatgpt") => true,
-        // FOUND with codex 0.180.0: without a mode, a key goes before the tokens.
         _ => auth["tokens"].is_object() && !auth["OPENAI_API_KEY"].is_string(),
     }
 }
 
 impl Starts {
+    /// Of what JSON writes in quotes, TOML takes all but U+007F.
     fn words(self) -> Vec<String> {
         let plain = vec![WITHOUT_PLUGINS[0].to_string()];
         match self {
@@ -100,7 +101,6 @@ impl Starts {
             Self::WithoutPlugins => WITHOUT_PLUGINS.map(str::to_string).into(),
             Self::WithFolders(names) if names.is_empty() => plain,
             Self::WithFolders(names) => {
-                // What JSON has in quotes TOML takes too, but for one character.
                 let quoted = |name: String| Value::from(name).to_string().replace('\u{7f}', "\\u007F");
                 let each: Vec<String> = names.into_iter().map(|name| format!("{}={{source_type=\"local\"}}", quoted(name))).collect();
                 let markets = format!("marketplaces={{{}}}", each.join(","));
