@@ -498,6 +498,16 @@ fn a_sidecar_counts_as_something_that_a_plugin_starts() {
 }
 
 #[test]
+fn the_marketplaces_tell_two_copies_apart_and_what_is_in_them_does_where_one_names_none() {
+    let root = Dir::new();
+    market(root.path());
+    let files = looked(&root.path().join("plugins/demo")).of(Provider::Claude).unwrap().files.clone();
+    let of = |id: &str| Held { files: Some(files.clone()), ..listed("demo", id).held[0].clone() };
+    assert!(!is_the_same(&of("demo@one"), &of("demo@two")) && is_the_same(&of("demo@one"), &of("demo@one")));
+    assert!(is_the_same(&of("demo@one"), &of("demo")));
+}
+
+#[test]
 fn a_marketplace_of_groks_is_named_as_one() {
     let root = Dir::new();
     write(&root.path().join(".grok-plugin/marketplace.json"), r#"{"name":"shop","plugins":[]}"#);
@@ -536,6 +546,7 @@ fn has_claudes_too_in_its_home() {
     let watched = script.replacen("  \"grok install\")", "  \"grok install\") cp \"$HOME/kael/plugins-approved\" \"$0.during\";", 1);
     write(&home.at("grok"), &watched);
     std::fs::remove_dir_all(home.at(".grok/installed-plugins")).unwrap();
+    std::fs::remove_file(home.at("kael/plugins-approved")).unwrap();
     write(&settings, "{}");
     let fresh = home.read("~/shop", "demo");
     assert_eq!(why(&fresh, GROK), "", "Claude Code's settings don't name that one any more, and Grok takes its own");
@@ -594,8 +605,7 @@ fn gets_another_in_its_home() {
     let yes = || home.held("helper", GROK).waits.and_then(|waits| waits.yes);
     assert!(left.contains("couldn't delete helper there again. Kael keeps that off") && Holds::from(&home.sources(), &[]).grok.contains(&"helper".to_string()) && home.held("helper", GROK).is_held_back(), "{left}");
     crate::infrastructure::plugin_list::keep(&home.at("kael"), &yes().unwrap()).unwrap();
-    std::fs::remove_dir_all(home.at(".grok/installed-plugins/helper-1")).unwrap();
-    std::fs::remove_dir_all(home.at(".grok/installed-plugins/theirs-1")).unwrap();
+    std::fs::remove_dir_all(home.at(".grok/installed-plugins")).unwrap();
     write(&home.at("grok"), &script);
     let said = home.add(&demo, &[GROK])[0].clone().unwrap_err();
     assert!(said.contains("Careful: there is more now that you haven't read (helper)") && home.held("helper", GROK).given.is_some(), "they said yes to that one before: {said}");

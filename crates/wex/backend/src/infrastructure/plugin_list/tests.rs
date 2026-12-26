@@ -209,7 +209,9 @@ fn claudes_copy_in_a_marketplace_goes_before_the_one_that_grok_installed() {
         assert_eq!(world.groks(), [(own.clone(), State::On)], "Claude Code's settings don't name it");
         world.with_two_for_grok(on);
         world.write("markets/market/plugins/demo/.claude-plugin/plugin.json", r#"{"name":"demo","version":"1","version":"2"}"#);
-        assert_eq!(world.groks(), [(own, State::On)], "a manifest that Grok doesn't take leaves the name to the next");
+        assert_eq!(world.groks(), [(own.clone(), State::On)], "a manifest that Grok doesn't take leaves the name to the next");
+        world.write("markets/market/plugins/demo/.claude-plugin/plugin.json", r#"{"name":"other","version":"1","version":"2"}"#);
+        assert_eq!(world.groks(), [(own, State::On)], "nor does it give the plugin another one");
         world.write("markets/market/plugins/demo/.claude-plugin/plugin.json", r#"{"name":"demo"}"#);
         demo(&world.at(".grok/plugins/demo"));
         assert_eq!(world.groks(), [(world.at(".grok/plugins/demo"), State::On)]);
