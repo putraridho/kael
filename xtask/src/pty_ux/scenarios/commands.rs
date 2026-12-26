@@ -686,8 +686,7 @@ fn the_permission_mode_carries_over_to_the_next_session(w: &World) -> R {
 
 fn a_reopened_conversation_goes_on_in_the_mode_it_was_left_in(w: &World) -> R {
     let mut p = start(w, &["--mode", "plan"], "left-in-plan")?;
-    p.send("hello there\r")?;
-    wait_prompt(&mut p, 25, "the prompt after a turn")?;
+    ask(&mut p, "hello there")?;
     quit_with_ctrl_d(&mut p)?;
     drop(p);
     let mut q = start(w, &[], "another")?;
