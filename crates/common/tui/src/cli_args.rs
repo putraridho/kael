@@ -200,6 +200,10 @@ where
         if first && matches!(arg.as_str(), "plugins" | "plugin") {
             let (flags, words): (Vec<String>, Vec<String>) = it.partition(|word| word.starts_with('-'));
             let is_known = |flag: &String| matches!(flag.as_str(), "--yes" | "-y" | "--no-color");
+            if flags.iter().any(|flag| flag == "--help" || flag == "-h") {
+                out.action = Action::Help;
+                return Ok(out);
+            }
             if let Some(odd) = flags.iter().find(|flag| !is_known(flag)) {
                 return err(format!("unknown option `{odd}`: kael plugins takes --yes and --no-color"));
             }
@@ -307,6 +311,8 @@ USAGE:
                                      or show one. Also `add`, `update`, `on`, `off` and
                                      `delete <name> [ai...]`: all but `off` show what they would
                                      do, and ask (`--yes`: without the question)
+  kael ext [list | update | remove]
+                                     the packs that you installed in an older Kael
   kael update [--yes]            pull the newest Kael (its checkout's upstream) and reinstall it
                                      (also `kael -u`, `--update` or `--upgrade`)
   kael uninstall [--yes]         remove the installed Kael programs and the kael-orchestrate
@@ -587,6 +593,7 @@ mod tests {
         assert_eq!(ok(&["./uninstall"]).dir, Some(PathBuf::from("./uninstall")), "a folder called uninstall is reachable");
         assert_eq!(ok(&["plugins", "add", "demo", "codex", "-y"]).action, Action::Plugins { words: vec!["add".into(), "demo".into(), "codex".into()], yes: true });
         assert_eq!(ok(&["plugins"]).action, Action::Plugins { words: vec![], yes: false });
+        assert_eq!(ok(&["plugins", "--help"]).action, Action::Help);
         assert!(ok(&["plugins", "--no-color"]).no_color && bad(&["plugins", "--all"]).contains("--all"));
         assert_eq!(ok(&["ext", "list"]).action, Action::Ext(ExtAction::List));
         assert_eq!(ok(&["ext", "remove", "kit"]).action, Action::Ext(ExtAction::Remove("kit".into())));

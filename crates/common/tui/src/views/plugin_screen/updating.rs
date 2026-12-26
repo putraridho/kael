@@ -94,13 +94,15 @@ pub(super) fn is_new(name: &str, newest: &ToUpdate) -> String {
 /// What changes in one AI: a line that goes with `−`, one that comes with `+`.
 fn changes(newest: &ToUpdate, one: &Update) -> Vec<String> {
     let new = newest.plugin.of.iter().find(|(provider, _)| *provider == one.was.provider).and_then(|(_, of)| of.as_ref().ok());
-    let (old, new) = (one.was.files.as_ref().map(|files| facts(&files.parts)).unwrap_or_default(), new.map(|new| (new.version.clone(), facts(&new.files.parts))).unwrap_or_default());
     let mut rows = Vec::new();
-    if new.0 != one.was.version && !new.0.is_empty() {
-        rows.push(if one.was.version.is_empty() { format!("version {}", new.0) } else { format!("version {} → {}", one.was.version, new.0) });
+    if let Some(new) = new {
+        let (old, now) = (one.was.files.as_ref().map(|files| facts(&files.parts)).unwrap_or_default(), facts(&new.files.parts));
+        if new.version != one.was.version && !new.version.is_empty() {
+            rows.push(if one.was.version.is_empty() { format!("version {}", new.version) } else { format!("version {} → {}", one.was.version, new.version) });
+        }
+        rows.extend(old.iter().filter(|fact| !now.contains(fact)).map(|fact| format!("− {fact}")));
+        rows.extend(now.iter().filter(|fact| !old.contains(fact)).map(|fact| format!("+ {fact}")));
     }
-    rows.extend(old.iter().filter(|fact| !new.1.contains(fact)).map(|fact| format!("− {fact}")));
-    rows.extend(new.1.iter().filter(|fact| !old.contains(fact)).map(|fact| format!("+ {fact}")));
     match &one.files {
         Some(files) if files.is_empty() => {}
         Some(files) => {

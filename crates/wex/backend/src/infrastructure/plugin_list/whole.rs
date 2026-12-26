@@ -1,12 +1,15 @@
 //! What a yes to a plugin covers: every file of its folder as it is, and what its marketplace says
 //! of it. Which of the files its commands run in the end, nobody can tell from their words.
 
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use kael_shared::domain::sha256;
 use serde_json::Value;
+
+use crate::infrastructure::mcp_list::Provider;
 
 use super::Files;
 
@@ -24,6 +27,11 @@ const GITS: &str = ".git";
 /// FOUND with claude 2.1.358 (2026-12-25).
 const USERS: &str = ".in_use";
 const LEFT_AT: &str = ".orphaned_at";
+/// Codex's note in its clone of a marketplace, which is in its copy of a plugin that is the whole
+/// repository too, and the words in it.
+/// FOUND with codex 0.180.0 (2026-12-26).
+const INSTALLED: &str = ".codex-marketplace-install.json";
+const FROM_WHERE: [&str; 5] = ["source_type", "source", "ref_name", "sparse_paths", "revision"];
 const LONGEST_NOTE: usize = 1024;
 
 /// The mark of a plugin once all of it was looked at.
@@ -31,8 +39,8 @@ const LONGEST_NOTE: usize = 1024;
 pub struct Whole {
     /// What its manifest and its marketplace say, but for the words that start nothing.
     says: String,
-    /// It lies in Claude Code's cache.
-    has_notes: bool,
+    /// The provider in whose cache it lies, which writes notes of its own into it.
+    notes_of: Option<Provider>,
     files: Option<All>,
 }
 
@@ -40,33 +48,43 @@ pub struct Whole {
 #[derive(Debug, Clone, PartialEq)]
 struct All {
     mark: String,
-    /// Those that can be what Python keeps of a script, each with its own mark.
-    kept: Vec<Kept>,
+    /// Those that are where Python keeps what it makes of scripts, by name, each with its own mark.
+    pythons: BTreeMap<PathBuf, String>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-struct Kept {
-    mark: String,
-    /// When it and its script were last changed on this computer; `None` for one that counts always.
-    times: Option<(Millis, Millis)>,
+/// What a yes is for: a mark of all of a plugin but for what is where Python keeps things, and one for
+/// each of those. Python makes them anew at any time, so a plugin with fewer of them is the same one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Mark {
+    all: String,
+    pythons: BTreeMap<String, PathBuf>,
 }
 
-/// Milliseconds since 1970. When a file was last changed is what the system says, and no installer.
-pub(super) type Millis = i64;
+impl std::fmt::Display for Mark {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let pythons = self.pythons.keys().map(|mark| format!("+{mark}")).collect::<String>();
+        write!(f, "{}{pythons}", self.all)
+    }
+}
 
-impl All {
-    /// The mark of all files, but for what Python has kept since the yes `at` that time of a script
-    /// that was there then.
-    fn mark_at(&self, at: Option<Millis>) -> String {
-        let is_new = |kept: &Kept| at.zip(kept.times).is_some_and(|(at, (own, script))| script <= at && own > at);
-        let kept = self.kept.iter().filter(|kept| !is_new(kept)).map(|kept| kept.mark.as_str());
-        std::iter::once(self.mark.as_str()).chain(kept).collect::<Vec<_>>().join("\n")
+impl Mark {
+    /// The files that this one has and the `given` one, as it was kept, hasn't; `None` when anything else
+    /// differs.
+    pub fn more_than(&self, given: &str) -> Option<Vec<&Path>> {
+        let mut given = given.split('+');
+        let is_it = given.next() == Some(&self.all);
+        let known: Vec<&str> = given.collect();
+        is_it.then(|| {
+            let mut more: Vec<&Path> = self.pythons.iter().filter(|(mark, _)| !known.contains(&mark.as_str())).map(|(_, file)| file.as_path()).collect();
+            more.sort_unstable();
+            more
+        })
     }
 }
 
 impl Whole {
-    pub(super) fn of(says: String, has_notes: bool) -> Self {
-        Self { says, has_notes, files: None }
+    pub(super) fn of(says: String, notes_of: Option<Provider>) -> Self {
+        Self { says, notes_of, files: None }
     }
 }
 
@@ -77,7 +95,7 @@ impl Files {
         if self.whole.files.is_some() || !self.parts.unread.is_empty() {
             return;
         }
-        match all_of(&self.folder, self.whole.has_notes, end) {
+        match all_of(&self.folder, self.whole.notes_of, end) {
             Ok(files) => self.whole.files = Some(files),
             Err(why) => self.parts.unread.push(why),
         }
@@ -90,30 +108,42 @@ impl Files {
 
     /// The mark that a yes is for: another one once anything of the plugin changes. `None` until
     /// all of it was looked at.
-    pub(super) fn mark(&self) -> Option<String> {
-        self.mark_at(None)
+    pub(super) fn mark(&self) -> Option<Mark> {
+        let files = self.whole.files.as_ref().filter(|_| self.parts.unread.is_empty())?;
+        let all = sha256::hex([self.parts.mark(), self.whole.says.clone(), files.mark.clone()].join("\n").as_bytes());
+        Some(Mark { all, pythons: files.pythons.iter().map(|(file, mark)| (mark.clone(), file.clone())).collect() })
     }
 
-    /// The mark that a yes given `at` that time was for, if nothing changed since.
-    pub(super) fn mark_at(&self, at: Option<Millis>) -> Option<String> {
-        let files = self.whole.files.as_ref().filter(|_| self.parts.unread.is_empty())?.mark_at(at);
-        Some(sha256::hex([self.parts.mark(), self.whole.says.clone(), files].join("\n").as_bytes()))
+    /// Take `files` of Python's out of the folder, and look at it again until `end`.
+    pub(super) fn without_pythons(&mut self, files: &[PathBuf], end: Instant) {
+        for file in files.iter().filter(|file| is_pythons(file)) {
+            take_out(&self.folder.join(file));
+        }
+        self.whole.files = None;
+        self.look_at_all(end);
     }
+}
+
+/// Take a file of Python's away, and its folder once that is empty.
+pub(super) fn take_out(file: &Path) {
+    let _ = std::fs::remove_file(file);
+    let _ = file.parent().map(std::fs::remove_dir);
 }
 
 /// A mark of every file in `folder`; `None` when they can't all be read until `end`.
 pub(in crate::infrastructure) fn mark_of(folder: &Path, end: Instant) -> Option<String> {
-    all_of(folder, false, end).ok().map(|files| files.mark_at(None))
+    let files = all_of(folder, None, end).ok()?;
+    Some(std::iter::once(files.mark).chain(files.pythons.into_values()).collect::<Vec<_>>().join("+"))
 }
 
 /// Every file in `folder` with a mark of what is in it and whether it can be run, a line for each,
-/// but for Claude Code's notes when it `has_notes`. A link has to stay in the folder.
-fn all_of(folder: &Path, has_notes: bool, end: Instant) -> Result<All, String> {
+/// but for the `notes_of` a provider. A link has to stay in the folder.
+fn all_of(folder: &Path, notes_of: Option<Provider>, end: Instant) -> Result<All, String> {
     let cant = |at: &Path| at.display().to_string();
     let root = folder.canonicalize().map_err(|_| cant(folder))?;
     let short = |at: &Path| at.strip_prefix(&root).unwrap_or(at).to_path_buf();
-    let is_gits = |at: &Path| !has_notes && at.starts_with(GITS);
-    let (mut lines, mut kept, mut left) = (Vec::new(), Vec::new(), MOST_BYTES);
+    let is_gits = |at: &Path| notes_of != Some(Provider::Claude) && at.starts_with(GITS);
+    let (mut lines, mut pythons, mut left) = (Vec::new(), BTreeMap::new(), MOST_BYTES);
     let mut folders: Vec<PathBuf> = vec![root.clone()];
     while let Some(at) = folders.pop() {
         for entry in std::fs::read_dir(&at).map_err(|_| cant(&short(&at)))? {
@@ -123,7 +153,7 @@ fn all_of(folder: &Path, has_notes: bool, end: Instant) -> Result<All, String> {
             if is_gits(&name) && !about.is_symlink() {
                 continue;
             }
-            if lines.len() + kept.len() + folders.len() >= MOST_FILES {
+            if lines.len() + pythons.len() + folders.len() >= MOST_FILES {
                 return Err(format!("more than {MOST_FILES} files"));
             }
             if Instant::now() >= end {
@@ -141,9 +171,9 @@ fn all_of(folder: &Path, has_notes: bool, end: Instant) -> Result<All, String> {
                 file.take(left + 1).read_to_end(&mut text).map_err(|_| cant(&name))?;
                 left = left.checked_sub(text.len() as u64).ok_or_else(|| format!("more than {} MB", MOST_BYTES / 1024 / 1024))?;
                 let mark = || format!("{name:?} {}{}", sha256::hex(&text), if can_run(&about) { " runs" } else { "" });
-                if is_in_pythons_folder(&at) {
-                    kept.push(Kept { mark: mark(), times: times_of_pythons(&at) });
-                } else if !(has_notes && is_a_note(&name, &text)) {
+                if is_pythons(&name) {
+                    pythons.insert(name.clone(), sha256::hex(mark().as_bytes()));
+                } else if !notes_of.is_some_and(|provider| is_a_note(provider, &name, &text)) {
                     lines.push(mark());
                 }
             } else {
@@ -152,55 +182,26 @@ fn all_of(folder: &Path, has_notes: bool, end: Instant) -> Result<All, String> {
         }
     }
     lines.sort();
-    kept.sort_by(|one, other| one.mark.cmp(&other.mark));
-    Ok(All { mark: sha256::hex(lines.join("\n").as_bytes()), kept })
+    Ok(All { mark: sha256::hex(lines.join("\n").as_bytes()), pythons })
 }
 
-/// Whether the file `at` is called as one that Python keeps of a script.
-pub(super) fn is_in_pythons_folder(at: &Path) -> bool {
-    const FOLDER: &str = "__pycache__";
-    at.parent().is_some_and(|folder| folder.ends_with(FOLDER)) && at.extension().is_some_and(|kind| kind == "pyc")
-}
-
-/// When the file `at` and its script were last changed, if it reads like what Python keeps of a
-/// script next to its folder, once a hook has run it: Python takes it only for the script as it is.
-/// The caller has to know that it came after a yes. In a repository none counts as one.
+/// Whether the file `at` is where Python keeps what it makes of a script once that is imported. It takes
+/// some of those for any script, so such a file is as good as code.
 /// <https://docs.python.org/3/reference/import.html#cached-bytecode-invalidation>
-#[cfg(unix)]
-pub(super) fn times_of_pythons(at: &Path) -> Option<(Millis, Millis)> {
-    use std::os::unix::fs::MetadataExt;
-    const JUST: i64 = 5;
-    let changed = |about: &std::fs::Metadata| about.ctime() * 1000 + about.ctime_nsec() / 1_000_000;
-    let of = || {
-        let folder = at.parent().filter(|_| is_in_pythons_folder(at))?;
-        let name = at.file_name()?.to_str()?.split('.').next()?.to_string();
-        let script = std::fs::symlink_metadata(folder.parent()?.join(name + ".py")).ok().filter(|script| script.is_file())?;
-        let mut head = [0; 16];
-        std::fs::File::open(at).ok()?.read_exact(&mut head).ok()?;
-        let word = |from: usize| Some(u32::from_le_bytes(head.get(from..from + 4)?.try_into().ok()?));
-        let is_of_it = (word(4)?, word(8)?, word(12)?) == (0, script.mtime() as u32, script.size() as u32) && (script.ctime() - script.mtime()).abs() <= JUST;
-        is_of_it.then(|| changed(&script))
-    };
-    let own = at.symlink_metadata().ok().filter(|about| about.is_file())?;
-    let is_gits = at.ancestors().any(|folder| folder.join(GITS).symlink_metadata().is_ok());
-    of().filter(|_| !is_gits).map(|script| (changed(&own), script))
+pub(super) fn is_pythons(at: &Path) -> bool {
+    at.parent().is_some_and(|folder| folder.ends_with("__pycache__")) && at.extension().is_some_and(|kind| kind == "pyc")
 }
 
-#[cfg(not(unix))]
-pub(super) fn times_of_pythons(_: &Path) -> Option<(Millis, Millis)> {
-    None
-}
-
-/// Whether the file `at` in `folder` is one of Claude Code's notes.
-pub(super) fn is_claudes_note(folder: &Path, at: &Path) -> bool {
+/// Whether the file `at` in `folder` is one of the notes of `provider`.
+pub(super) fn is_its_note(provider: Provider, folder: &Path, at: &Path) -> bool {
     let is_small = at.symlink_metadata().is_ok_and(|about| about.is_file() && about.len() <= LONGEST_NOTE as u64);
-    is_small && at.strip_prefix(folder).is_ok_and(|name| std::fs::read(at).is_ok_and(|text| is_a_note(name, &text)))
+    is_small && at.strip_prefix(folder).is_ok_and(|name| std::fs::read(at).is_ok_and(|text| is_a_note(provider, name, &text)))
 }
 
-/// Whether the file `at` with this `text` is one of Claude Code's notes, by its name and by what
-/// it says: nothing, a number, or some of them and of plain words with their names, so that it is
-/// no script under a note's name.
-fn is_a_note(at: &Path, text: &[u8]) -> bool {
+/// Whether the file `at` with this `text` is one of the notes of `provider`, by its name and by what it
+/// says, so that it is no script under a note's name. One of Claude Code's says nothing, a number, or some
+/// of them and of plain words with their names, and Codex's says where the plugin came from.
+fn is_a_note(provider: Provider, at: &Path, text: &[u8]) -> bool {
     let is_a_number = || at.file_name().is_some_and(|name| name.to_string_lossy().bytes().all(|digit| digit.is_ascii_digit()));
     let is_called_so = at == Path::new(LEFT_AT) || at.parent() == Some(Path::new(USERS)) && is_a_number();
     let is_plain = |text: &str| text.chars().all(|c| c.is_ascii_alphanumeric() || " :.,+-_/".contains(c));
@@ -210,7 +211,12 @@ fn is_a_note(at: &Path, text: &[u8]) -> bool {
         Ok(value) => value.is_number(),
         Err(_) => text.is_empty(),
     };
-    is_called_so && text.len() <= LONGEST_NOTE && says_so()
+    let says_from_where = || serde_json::from_slice::<Value>(text).is_ok_and(|said| said.as_object().is_some_and(|said| said.keys().all(|key| FROM_WHERE.contains(&key.as_str()))));
+    text.len() <= LONGEST_NOTE && match provider {
+        Provider::Claude => is_called_so && says_so(),
+        Provider::Codex => at == Path::new(INSTALLED) && says_from_where(),
+        _ => false,
+    }
 }
 
 #[cfg(unix)]

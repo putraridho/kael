@@ -1,6 +1,9 @@
 //! Updating a plugin, and turning it on and off.
 
+use std::time::Duration;
+
 use super::*;
+use crate::infrastructure::plugin_list::For;
 
 const ALL: [Provider; 4] = Provider::ALL;
 
@@ -63,7 +66,13 @@ fn updates_in_its_home() {
     assert_eq!(bring(&home, &three, &[Provider::Claude]), [Err("it found no newer version".into())]);
     assert_eq!(home.held("demo", Provider::Claude).state, State::On, "the old one is on as before");
     std::fs::remove_file(home.at("claude.stale")).unwrap();
+    let groks = || home.sources().yeses.was_given(For::Everywhere, Provider::Grok, "demo@shop");
+    let mut files = home.held("demo", Provider::Claude).files.unwrap();
+    files.look_at_all(Instant::now() + Duration::from_secs(9));
+    crate::infrastructure::plugin_list::keep(&home.at("kael"), &home.sources().yeses.to(For::Everywhere, Provider::Grok, "demo@shop", Some(&files), false).unwrap()).unwrap();
+    assert!(groks());
     assert_eq!(bring(&home, &three, &ALL), [Ok(()), Ok(()), Ok(())]);
+    assert!(!groks(), "Grok has the new one of Claude's, so a yes to the old one would keep it off");
     assert!(home.log("claude").contains("plugin marketplace update shop --json\nplugin update demo@shop --scope user --json\n"), "{}", home.log("claude"));
     for provider in [Provider::Claude, Provider::Codex, Provider::Antigravity] {
         let held = home.held("demo", provider);
@@ -230,6 +239,101 @@ fn updates_what_it_did_not_add() {
     assert!(!config.contains("demo"), "the next one of that name isn't off: {config}");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_plugin_is_turned_on_once_those_it_needs_are() {
+    in_a_home("updates::turns_on_what_needs_another");
+}
+
+#[test]
+#[ignore = "run by a_plugin_is_turned_on_once_those_it_needs_are"]
+fn turns_on_what_needs_another() {
+    let home = Home::here();
+    write(&home.at("shop/plugins/needy/.claude-plugin/plugin.json"), r#"{"name":"needy"}"#);
+    for name in ["demo", "bare", "needy"] {
+        assert_eq!(home.add(&home.read("~/shop", name), &[Provider::Claude]), [Ok(())]);
+    }
+    let needs = |name: &str, needed: &str| write(&home.at(&format!("shop/plugins/{name}/.claude-plugin/plugin.json")), &json!({ "name": name, "dependencies": [needed] }).to_string());
+    needs("needy", "bare");
+    needs("bare", "demo@shop");
+    needs("demo", "needy");
+    let turn = |name: &str, on: bool| super::turn(&home.sources(), &home.row(name), &[(Provider::Claude, on)], &Stop::default()).remove(0).1;
+    for name in ["needy", "bare", "demo"] {
+        assert_eq!(turn(name, false), Ok(()), "off is always possible");
+    }
+    let why = turn("needy", true).unwrap_err();
+    assert!(why.contains("bare@shop and demo@shop") && why.contains("Turn that on first"), "{why}");
+    assert_eq!(home.log("claude").matches("plugin enable").count(), 0);
+    let row = home.row("needy");
+    let said = |have: &[Listed]| stays_as_it_is(&row, row.by(Provider::Claude).unwrap(), have);
+    assert_eq!((said(&home.have()), said(&[])), (Some(why), None));
+    needs("demo", "gone");
+    assert_eq!(turn("demo", true), Ok(()), "one that isn't there can't be turned on");
+    assert!(turn("needy", true).unwrap_err().contains("it needs bare@shop, which"));
+    assert_eq!((turn("bare", true), turn("needy", true)), (Ok(()), Ok(())));
+
+    write(&home.at("claude"), &std::fs::read_to_string(home.at("claude")).unwrap().replacen("  enable*)", "  enable*) echo '{\"outcome\":\"failed\",\"message\":\"Plugin is already enabled at user scope\"}'; exit 1 ;;\n  enabled*)", 1));
+    assert_eq!(turn("needy", false), Ok(()));
+    let why = turn("needy", true).unwrap_err();
+    assert!(why.contains("it is still off: another settings file"), "{why}");
+}
+
+#[cfg(unix)]
+#[test]
+fn what_an_update_can_not_do_is_said_before_it() {
+    in_a_home("updates::says_why_not");
+}
+
+#[test]
+#[ignore = "run by what_an_update_can_not_do_is_said_before_it"]
+fn says_why_not() {
+    let home = Home::here();
+    let place = home.at("shop/plugins/demo").display().to_string();
+    let manifest = home.at("shop/plugins/demo/.claude-plugin/plugin.json");
+    assert_eq!(home.add(&home.read("~/shop", "demo"), &[Provider::Codex]), [Ok(())]);
+    assert_eq!(home.add(&home.read(&place, ""), &[Provider::Antigravity]), [Ok(())]);
+    write(&manifest, r#"{"name":"demo","version":"2.0.0"}"#);
+    let codexs = |new: &ToUpdate| new.of.iter().find(|one| one.was.provider == Provider::Codex).unwrap().clone();
+    let two = newest(&home, "demo").unwrap();
+    assert!(!codexs(&two).can_be_another && !two.of.iter().any(|one| one.was.provider == Provider::Antigravity && one.can_be_another), "{two:?}");
+    let made = home.held("demo", Provider::Antigravity).files.unwrap().folder;
+    std::fs::rename(made.join("skills"), home.at("aside")).unwrap();
+    write(&made.join("skills/other/SKILL.md"), "Another");
+    let two = newest(&home, "demo").unwrap();
+    assert!(two.of.iter().any(|one| one.was.provider == Provider::Antigravity && one.can_be_another), "{two:?}");
+
+    let folder = home.held("demo", Provider::Codex).files.unwrap().folder;
+    std::fs::rename(&folder, home.at("gone")).unwrap();
+    let why = codexs(&newest(&home, "demo").unwrap()).why_not.unwrap();
+    assert!(why.contains("its files are gone"), "{why}");
+    std::fs::rename(home.at("gone"), &folder).unwrap();
+
+    let grok_at = home.at("shop/plugins/bare").display().to_string();
+    write(&home.at("shop/plugins/bare/.claude-plugin/plugin.json"), r#"{"name":"bare"}"#);
+    assert_eq!(home.add(&home.read(&grok_at, ""), &[Provider::Grok]), [Ok(())]);
+    write(&home.at("shop/plugins/bare/.claude-plugin/plugin.json"), r#"{"name":"other"}"#);
+    let why = newest(&home, "bare").unwrap().of[0].why_not.clone().unwrap();
+    assert!(why.contains("it calls itself other now"), "{why}");
+    write(&home.at("shop/plugins/bare/.claude-plugin/plugin.json"), r#"{"name":"bare"}"#);
+    write(&home.at("shop/plugins/bare/skills/a/SKILL.md"), "Newer");
+    write(&home.at("grok.pinned"), "");
+    let keeps = std::fs::read_to_string(home.at("grok")).unwrap();
+    write(&home.at("grok"), &keeps.replacen("  \"grok uninstall\")", "  \"grok uninstall\") exit 0 ;;\n  \"grok uninstalls\")", 1));
+    let installs = || home.log("grok").matches("plugin install").count();
+    let before = installs();
+    let said = home_line(&bring(&home, &newest(&home, "bare").unwrap(), &[Provider::Grok]));
+    assert!(said.contains("it didn't delete the old one") && installs() == before, "{said}");
+
+    let local = home.at("project").canonicalize().unwrap();
+    let list = home.at(".claude/plugins/installed_plugins.json");
+    write(&list, &json!({ "plugins": { "mine@shop": [{ "scope": "local", "projectPath": local, "installPath": home.at("shop/plugins/needy") }] } }).to_string());
+    write(&home.at("project/.claude/settings.local.json"), r#"{"enabledPlugins":{"mine@shop":true}}"#);
+    let mine = home.have().into_iter().find(|listed| listed.by(Provider::Claude).is_some_and(|held| held.id == "mine@shop")).unwrap();
+    assert_eq!(mine.place, Place::Project);
+    let why = read_newest(&home.sources(), &mine, None, &home.have(), &Stop::default()).unwrap_err();
+    assert!(why.contains("claude plugin update mine@shop --scope local"), "{why}");
+}
+
 #[test]
 fn a_plugin_with_no_place_of_its_own_is_not_looked_for() {
     let one = |id: &str, provider: Provider, place: Place| {
@@ -253,7 +357,7 @@ fn the_real_ones_update_and_turn_off_and_on() {
     let home = Home::here();
     assert!(home.at("lab-only").is_file(), "not a HOME for this");
     for row in home.have() {
-        let own: Vec<Provider> = row.held.iter().filter(|held| stays_as_it_is(&row, held).is_none()).map(|held| held.provider).collect();
+        let own: Vec<Provider> = row.held.iter().filter(|held| stays_as_it_is(&row, held, &home.have()).is_none()).map(|held| held.provider).collect();
         for on in [false, true] {
             let wanted: Vec<(Provider, bool)> = own.iter().map(|provider| (*provider, on)).collect();
             eprintln!("{} {on}: {:?}", row.name, turn(&home.sources(), &home.row(&row.name), &wanted, &Stop::default()));

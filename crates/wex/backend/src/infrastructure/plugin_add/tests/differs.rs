@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use super::*;
-use crate::infrastructure::plugin_list::{is_copy, is_copy_in_use, Files};
+use crate::infrastructure::plugin_list::{is_alike, is_copy, is_copy_in_use, Files};
 
 const TAIL: &str = "known=; plugins=; on=; toml=";
 
@@ -265,55 +265,112 @@ fn a_hook_that_python_keeps_a_copy_of_is_no_change() {
 fn runs_python_in_its_home() {
     let home = Home::here();
     write(&home.at("shop/plugins/demo/core/config.py"), "x = 1\n");
+    write(&home.at("shop/plugins/demo/core/__pycache__/config.cpython-313.pyc"), "read");
     let demo = home.read("~/shop", "demo");
     assert_eq!(home.add(&demo, &[Provider::Codex]), [Ok(())]);
     let core = home.held("demo", Provider::Codex).files.unwrap().folder.join("core");
-    let is_on = || home.held("demo", Provider::Codex).state == State::On;
-    let script = core.join("config.py").metadata().unwrap();
-    let kept = |flags: u32, at: u32, size: u32| {
-        let head: Vec<u8> = [flags, at, size].iter().flat_map(|word| word.to_le_bytes()).collect();
-        std::fs::create_dir_all(core.join("__pycache__")).unwrap();
-        std::fs::write(core.join("__pycache__/config.cpython-314.pyc"), [&b"\x2b\x0e\x0d\x0a"[..], &head, b"code"].concat()).unwrap();
-    };
-    let (at, size) = (std::os::unix::fs::MetadataExt::mtime(&script) as u32, script.len() as u32);
-    std::thread::sleep(Duration::from_millis(20));
-    kept(0, at, size);
-    assert!(is_on(), "Python wrote it when it ran the script");
-    write(&home.at(".codex/.git"), "");
-    assert!(!is_on(), "git can have brought it");
-    std::fs::remove_file(home.at(".codex/.git")).unwrap();
-    let approve = || {
-        let files = home.held("demo", Provider::Codex).files.map(|mut files| {
-            files.look_at_all(Instant::now() + Duration::from_secs(9));
-            files
-        });
-        let yes = home.sources().yeses.to(crate::infrastructure::plugin_list::For::Everywhere, Provider::Codex, "demo@shop", files.as_ref(), false).unwrap();
-        crate::infrastructure::plugin_list::keep(&home.at("kael"), &yes).unwrap();
-    };
-    let old = std::fs::read_to_string(home.at("kael/plugins-approved")).unwrap();
-    write(&home.at("kael/plugins-approved"), "*\tcodex\t\"demo@shop\"\tnothing\n");
-    approve();
-    assert!(is_on(), "it was there at the yes");
-    write(&home.at("kael/plugins-approved"), &old);
-    for (flags, at, size, why) in [(1, at, size, "it counts for any script"), (0, at + 1, size, "it is for another one"), (0, at, size + 1, "it is for another one")] {
-        kept(flags, at, size);
-        assert!(!is_on(), "{why}");
-    }
-    let long_ago = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
-    std::fs::File::options().write(true).open(core.join("config.py")).unwrap().set_modified(long_ago).unwrap();
-    kept(0, 1_000_000_000, size);
-    assert!(!is_on(), "whoever made the plugin can know that time");
-    std::fs::remove_file(core.join("__pycache__/config.cpython-314.pyc")).unwrap();
-    assert!(is_on());
-    write(&core.join("__pycache__/other.cpython-314.pyc"), "code");
-    assert!(!is_on(), "there is no such script");
-    std::fs::remove_file(core.join("__pycache__/other.cpython-314.pyc")).unwrap();
-    std::fs::remove_file(core.join("config.py")).unwrap();
+    let state = || home.held("demo", Provider::Codex).state;
+    let kept = core.join("__pycache__/config.cpython-314.pyc");
+    write(&kept, "code");
+    assert_eq!(state(), State::On, "the plugin is as it was read");
+    assert!(!kept.exists(), "nobody can tell what Python would run from there, and it makes it again");
+    std::fs::rename(core.join("__pycache__"), home.at("aside")).unwrap();
+    assert_eq!(state(), State::On, "with fewer of them it is the same plugin");
+    write(&home.at("elsewhere/x.cpython-314.pyc"), "mine");
+    std::os::unix::fs::symlink(home.at("elsewhere"), core.join("__pycache__")).unwrap();
+    assert!(matches!(state(), State::NeedsYes(_)) && home.at("elsewhere/x.cpython-314.pyc").is_file(), "a link is something else");
+    std::fs::remove_file(core.join("__pycache__")).unwrap();
+    std::fs::rename(home.at("aside"), core.join("__pycache__")).unwrap();
+    write(&core.join("config.py"), "x = 2\n");
+    write(&kept, "code");
+    assert!(matches!(state(), State::NeedsYes(why) if why.contains("something in it changed")) && kept.is_file(), "there is more that changed");
     write(&core.join("config.py"), "x = 1\n");
-    assert!(is_on(), "the same files are the same");
-    let script = core.join("config.py").metadata().unwrap();
-    kept(0, std::os::unix::fs::MetadataExt::mtime(&script) as u32, size);
-    assert!(!is_on(), "somebody put another copy there since the yes");
+    let shipped = core.join("__pycache__/config.cpython-313.pyc");
+    assert!(state() == State::On && shipped.is_file() && !kept.exists(), "one that was read stays");
+    write(&shipped, "other code");
+    assert!(state() == State::On && !shipped.exists(), "this one was not");
+    assert_eq!(state(), State::On, "one that is gone starts nothing");
+    let note = core.with_file_name(".codex-marketplace-install.json");
+    write(&note, r#"{"source_type":"git","source":"https://github.com/o/shop.git","revision":"6843"}"#);
+    assert_eq!(state(), State::On, "Codex says there where it has the plugin from");
+    write(&note, r#"{"hooks":{}}"#);
+    assert!(matches!(state(), State::NeedsYes(_)));
+    std::fs::remove_file(&note).unwrap();
+    std::fs::rename(home.at("project/.git"), home.at(".git")).unwrap();
+    write(&kept, "code");
+    assert!(state() == State::On && !kept.exists(), "all of the home folder can be a repository");
+}
+
+#[cfg(unix)]
+#[test]
+fn in_a_folder_of_the_persons_own_nothing_is_taken_out() {
+    in_a_home("differs::runs_python_in_place");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "run by in_a_folder_of_the_persons_own_nothing_is_taken_out"]
+fn runs_python_in_place() {
+    let home = Home::here();
+    assert_eq!(home.add(&home.read("~/shop", "demo"), &[Provider::Claude]), [Ok(())]);
+    let kept = home.at("shop/plugins/demo/lib/__pycache__/x.cpython-314.pyc");
+    write(&kept, "code");
+    write(&kept.with_file_name("y.cpython-314.pyc"), "code");
+    let held = home.held("demo", Provider::Claude);
+    assert_eq!(held.state, State::NeedsYes("there is a new file in it since your yes, so it is off again: lib/__pycache__/x.cpython-314.pyc and 1 more".into()));
+    assert!(kept.is_file());
+    crate::infrastructure::plugin_list::keep(&home.at("kael"), &held.waits.unwrap().yes.unwrap()).unwrap();
+    assert_eq!(home.held("demo", Provider::Claude).state, State::On);
+}
+
+#[cfg(unix)]
+#[test]
+fn grok_goes_by_what_the_marketplace_has_now() {
+    in_a_home("differs::a_marketplace_brings_more");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "run by grok_goes_by_what_the_marketplace_has_now"]
+fn a_marketplace_brings_more() {
+    let home = Home::here();
+    write(&home.at("shop/plugins/demo/core/config.py"), "x = 1\n");
+    write(&home.at("shop/plugins/demo/core/__pycache__/config.cpython-313.pyc"), "read");
+    home.shop_is_a_repository();
+    assert_eq!(home.add(&home.read("o/shop", "demo"), &[Provider::Claude]), [Ok(())]);
+    let folder = |provider: Provider| home.held("demo", provider).files.unwrap().folder;
+    let (claudes, groks) = (folder(Provider::Claude), folder(Provider::Grok));
+    assert!(claudes != groks && Holds::from(&home.sources(), &[]).grok.is_empty());
+    for at in [&claudes, &groks] {
+        write(&at.join("core/__pycache__/config.cpython-314.pyc"), &at.display().to_string());
+    }
+    assert!(Holds::from(&home.sources(), &[]).grok.is_empty() && home.held("demo", Provider::Claude).state == State::On, "both ran it");
+    assert!(!groks.join("core/__pycache__/config.cpython-314.pyc").exists() && groks.join("core/__pycache__/config.cpython-313.pyc").exists(), "Grok gets what was read and no more");
+    write(&groks.join("core/config.py"), "x = 2\n");
+    assert_eq!(Holds::from(&home.sources(), &[]).grok, ["demo"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_marketplace_that_says_more_of_a_plugin_since_it_was_read_is_noticed() {
+    in_a_home("differs::a_marketplace_says_more");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "run by a_marketplace_that_says_more_of_a_plugin_since_it_was_read_is_noticed"]
+fn a_marketplace_says_more() {
+    let home = Home::here();
+    home.shop_is_a_repository();
+    let bare = home.read("o/shop", "bare");
+    let list = home.at(".claude/plugins/marketplaces/shop/.claude-plugin/marketplace.json");
+    let entries = std::fs::read_to_string(&list).unwrap();
+    let with = |more: &str| write(&list, &entries.replace(r#""description":"Has no manifest""#, more));
+    with(r#""description":"Has no manifest","outputStyles":"./styles""#);
+    let said = home.add(&bare, &[Provider::Claude]);
+    assert!(said[0].as_ref().unwrap_err().contains("other files than the ones you read"), "{said:?}");
+    with(r#""description":"Says the same in other words""#);
+    assert_eq!(home.add(&bare, &[Provider::Claude]), [Ok(())]);
 }
 
 #[cfg(unix)]
@@ -325,24 +382,17 @@ fn a_file_in_the_copy_that_was_not_there_to_read_makes_it_another_one() {
     for folder in [&read, &copy] {
         write(&folder.join("lib.py"), "print('good')\n");
     }
-    let script = copy.join("lib.py").metadata().unwrap();
-    let head = [0, std::os::unix::fs::MetadataExt::mtime(&script) as u32, script.len() as u32].map(u32::to_le_bytes).concat();
-    let kept = |folder: &Path, text: &[u8]| {
-        std::fs::create_dir_all(folder.join("__pycache__")).unwrap();
-        std::fs::write(folder.join("__pycache__/lib.cpython-314.pyc"), [&b"\x2b\x0e\x0d\x0a"[..], &head, text].concat()).unwrap();
-    };
-    assert!(is(is_copy) && is(is_copy_in_use));
-    kept(&copy, b"another");
-    assert!(!is(is_copy) && is(is_copy_in_use), "one that was in use has its own yes");
-    write(&copy.join("__pycache__/other.cpython-314.pyc"), "of no script");
-    assert!(!is(is_copy_in_use));
-    std::fs::remove_file(copy.join("__pycache__/other.cpython-314.pyc")).unwrap();
-    kept(&read, b"one");
-    assert!(!is(is_copy) && !is(is_copy_in_use));
-    kept(&copy, b"one");
-    assert!(is(is_copy) && is(is_copy_in_use));
+    let kept = |folder: &Path, text: &str| write(&folder.join("__pycache__/lib.cpython-314.pyc"), text);
+    let all = || (is(is_copy), is(is_copy_in_use), is(is_alike));
+    assert_eq!(all(), (true, true, true));
+    kept(&copy, "another");
+    assert_eq!(all(), (false, true, true), "one that was in use has its own yes");
+    kept(&read, "one");
+    assert_eq!(all(), (false, false, true));
+    kept(&copy, "one");
+    assert_eq!(all(), (true, true, true));
     std::fs::remove_dir_all(copy.join("__pycache__")).unwrap();
-    assert!(is(is_copy), "it can be left out");
+    assert_eq!(all(), (true, false, true), "an installer can leave it out, but nobody said yes to it then");
 }
 
 #[cfg(unix)]
@@ -428,4 +478,175 @@ fn is_too_old_in_its_home() {
     write(&home.at("codex"), "#!/bin/sh\nprintf \"error: unrecognized subcommand 'plugin'\\n\\nUsage: codex\\n\\nFor more information, try '--help'.\\n\" >&2\nexit 2\n");
     let said = home.add(&home.read("~/shop", "demo"), &[Provider::Codex]);
     assert!(said[0].as_ref().unwrap_err().starts_with("this codex is too old"), "{said:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_newer_claude_code_that_writes_down_the_marketplaces_words_is_no_change() {
+    in_a_home("differs::updates_claude_code_in_its_home");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "run by a_newer_claude_code_that_writes_down_the_marketplaces_words_is_no_change"]
+fn updates_claude_code_in_its_home() {
+    let home = Home::here();
+    let list = home.at("shop/.claude-plugin/marketplace.json");
+    let entries = std::fs::read_to_string(&list).unwrap();
+    assert!(entries.contains(r#","more":1"#));
+    write(&list, &entries.replace(r#","more":1"#, ""));
+    home.shop_is_a_repository();
+    let said = r#",\"entryDeclarations\":{\"strict\":true,\"sourceIsExternal\":true$said}"#;
+    let script = std::fs::read_to_string(home.at("claude")).unwrap();
+    assert!(script.contains(said));
+    write(&home.at("claude"), &script.replacen(said, "", 1));
+    assert_eq!(home.add(&home.read("o/shop", "bare"), &[Provider::Claude]), [Ok(())]);
+    let list = home.at(".claude/plugins/installed_plugins.json");
+    let mut now: Value = serde_json::from_str(&std::fs::read_to_string(&list).unwrap()).unwrap();
+    assert!(now["plugins"]["bare@shop"][0]["entryDeclarations"].is_null() && home.held("bare", Provider::Claude).state == State::On, "as 2.1.260 has it");
+    now["plugins"]["bare@shop"][0]["entryDeclarations"] = json!({
+        "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "say bye" }] }] },
+        "lspServers": { "go": { "command": "gopls", "transport": "stdio", "args": [] } },
+        "monitors": [{ "command": "tail", "when": "always" }],
+        "strict": true,
+        "relativeSource": "./plugins/bare",
+    });
+    write(&list, &now.to_string());
+    assert_eq!(home.held("bare", Provider::Claude).state, State::On, "2.1.358 adds this at its next start");
+    now["plugins"]["bare@shop"][0]["entryDeclarations"]["lspServers"]["go"]["transport"] = "socket".into();
+    write(&list, &now.to_string());
+    assert!(matches!(home.held("bare", Provider::Claude).state, State::NeedsYes(_)));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_yes_for_everywhere_says_nothing_of_a_copy_for_one_project() {
+    in_a_home("differs::has_one_for_the_project_too");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "run by a_yes_for_everywhere_says_nothing_of_a_copy_for_one_project"]
+fn has_one_for_the_project_too() {
+    let home = Home::here();
+    home.shop_is_a_repository();
+    assert_eq!(home.add(&home.read("o/shop", "demo"), &[Provider::Claude]), [Ok(())]);
+    let list = home.at(".claude/plugins/installed_plugins.json");
+    let mut now: Value = serde_json::from_str(&std::fs::read_to_string(&list).unwrap()).unwrap();
+    write(&home.at("old/run.sh"), "older");
+    let theirs = json!({ "scope": "local", "projectPath": home.at("project").canonicalize().unwrap(), "installPath": home.at("old") });
+    now["plugins"]["demo@shop"].as_array_mut().unwrap().insert(0, theirs);
+    write(&list, &now.to_string());
+    let its: Vec<Held> = home.have().iter().filter_map(|listed| listed.by(Provider::Claude).cloned()).collect();
+    let state = |folder: &str| its.iter().find(|held| held.files.as_ref().unwrap().folder.ends_with(folder)).unwrap().state.clone();
+    assert!(state("old") == State::On && matches!(state("1"), State::Unused(_)), "{its:?}");
+    assert!(Holds::from(&home.sources(), &[]).claude.is_empty());
+    now["plugins"]["demo@shop"].as_array_mut().unwrap().pop();
+    write(&list, &now.to_string());
+    assert!(matches!(home.held("demo", Provider::Claude).state, State::NeedsYes(_)), "without the other one that yes can only be for this one");
+    std::fs::remove_file(home.at("kael/plugins-approved")).unwrap();
+    let notes = home.read("o/shop", "demo").notes;
+    assert!(notes.iter().any(|note| note.contains("a copy of it for this project already")), "{notes:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_plugin_is_read_as_claude_code_will_get_it() {
+    in_a_home("differs::reads_what_claude_code_just_got");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "run by a_plugin_is_read_as_claude_code_will_get_it"]
+fn reads_what_claude_code_just_got() {
+    let home = Home::here();
+    home.shop_is_a_repository();
+    git(&home.at("shop"), &["config", "uploadpack.allowAnySHA1InWant", "true"]);
+    assert_eq!(home.add(&home.read("o/shop", "demo"), &[Provider::Claude]), [Ok(())]);
+    assert_eq!(home.delete("demo", &[Provider::Claude]), [Ok(())]);
+    let commit = std::fs::read_to_string(home.at("shop/.git/HEAD")).unwrap();
+    let commit = std::fs::read_to_string(home.at("shop/.git").join(commit.trim().strip_prefix("ref: ").unwrap())).unwrap();
+    write(&home.at("shop/plugins/demo/run.sh"), "newer");
+    git(&home.at("shop"), &["commit", "-q", "-am", "two"]);
+    let run = || {
+        let (shop, _) = marketplaces::called(&home.sources(), "shop", None, &Stop::default()).unwrap();
+        std::fs::read_to_string(read_offer(offer(&shop, "demo"), &[], &Stop::default()).unwrap().folder.join("run.sh")).unwrap()
+    };
+    assert_eq!(run(), "newer");
+    write(&home.at(".claude/plugins/marketplaces/shop/.gcs-sha"), &commit);
+    assert_eq!(run(), "echo hi", "it comes from there");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_was_used_before_is_added_without_what_python_kept() {
+    in_a_home("differs::adds_a_used_folder");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "run by a_folder_that_was_used_before_is_added_without_what_python_kept"]
+fn adds_a_used_folder() {
+    let home = Home::here();
+    write(&home.at("mine/lib/x.py"), "x = 1\n");
+    write(&home.at("mine/lib/__pycache__/x.cpython-314.pyc"), "code");
+    write(&home.at("mine/.claude-plugin/plugin.json"), r#"{"name":"mine"}"#);
+    assert_eq!(home.add(&home.read("~/mine", "mine"), &[Provider::Claude]), [Ok(())]);
+    assert!(home.at("mine/lib/__pycache__/x.cpython-314.pyc").is_file());
+    let folder = home.held("mine", Provider::Claude).files.unwrap().folder;
+    assert!(folder.join("lib/x.py").is_file() && !folder.join("lib/__pycache__").exists());
+    write(&home.at("mine/lib/__pycache__/x.cpython-314.pyc"), "other code");
+    assert_eq!(home.add(&home.read("~/mine", "mine"), &[Provider::Codex]), [Ok(())], "it is still the same one");
+}
+
+#[test]
+fn what_codex_notes_of_a_marketplace_is_no_difference() {
+    let world = Dir::new();
+    let [read, copy] = ["read", "copy"].map(|name| world.path().join(name));
+    for folder in [&read, &copy] {
+        write(&folder.join("skills/a/SKILL.md"), "A");
+    }
+    let by = |provider: Provider| is_copy(&read, &copy, provider, Instant::now() + Duration::from_secs(9));
+    let note = |text: &str| write(&copy.join(".codex-marketplace-install.json"), text);
+    note(r#"{"source_type":"git","source":"https://github.com/acme/shop.git","ref_name":null,"sparse_paths":[],"revision":"684394d950c2e6875410430c3bb44034ccc97222"}"#);
+    assert_eq!((by(Provider::Codex), by(Provider::Claude)), (true, false));
+    note(r#"{"source_type":"git","run":"x"}"#);
+    assert!(!by(Provider::Codex));
+    note("echo hi");
+    assert!(!by(Provider::Codex));
+}
+
+#[test]
+fn a_marketplace_is_read_as_claude_code_just_got_it() {
+    let folder = Dir::new();
+    let note = folder.path().join(".gcs-sha");
+    let got = || marketplaces::got_just_now(folder.path());
+    let commit = "684394d950c2e6875410430c3bb44034ccc97222";
+    assert_eq!(got(), None);
+    write(&note, &format!("{commit}\n"));
+    assert_eq!(got().as_deref(), Some(commit));
+    let file = std::fs::File::options().write(true).open(&note).unwrap();
+    file.set_modified(std::time::SystemTime::now() - Duration::from_secs(7200)).unwrap();
+    assert_eq!(got(), None, "by then the repository is the newer one");
+    write(&note, "--upload-pack=x");
+    assert_eq!(got(), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn one_that_starts_turned_off_says_so_first_and_how_to_turn_it_on() {
+    in_a_home("differs::starts_off_in_its_home");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "run by one_that_starts_turned_off_says_so_first_and_how_to_turn_it_on"]
+fn starts_off_in_its_home() {
+    let home = Home::here();
+    write(&home.at("shop/plugins/demo/.claude-plugin/plugin.json"), r#"{"name":"demo","defaultEnabled":false}"#);
+    let installs = r#"echo yes > "$at/is-there""#;
+    write(&home.at("claude"), &PLUGIN_INSTALLER.replacen(installs, &format!("{installs}; echo off > \"$at/is-off\""), 1));
+    let demo = home.read("~/shop", "demo");
+    assert!(demo.notes.iter().any(|note| note.contains("starts turned off")), "{:?}", demo.notes);
+    assert_eq!(home.add(&demo, &[Provider::Claude]), [Err("it is added, but it starts turned off. To turn it on: /plugins on demo claude".into())]);
 }

@@ -94,7 +94,7 @@ pub(super) fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &
         let others: Vec<String> = new().filter(|_| provider == Provider::Grok).map(|held| held.id.clone()).collect();
         return Err(done.err().unwrap_or_else(|| NOT_THERE.into()) + &also_new(&others));
     };
-    let seen = as_its_marketplace_says(from, provider, &id, &files);
+    let seen = as_its_marketplace_says(from, provider, &id, &files).unwrap_or_else(|| files.clone());
     let brings_others = provider == Provider::Claude && (!read_by.needs.is_empty() || !seen.says_as(&read_by.files));
     let is_with_it = |held: &&Held| match provider {
         Provider::Grok => held.files.as_ref().zip(repository(&files.folder)).is_some_and(|(other, root)| other.folder.starts_with(root)),
@@ -106,14 +106,18 @@ pub(super) fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &
         return out(Differs::Others(others));
     }
     keep_as_read(from, plugin, provider)?.or_else(out)?;
-    if Has::now(from, provider).own(&id).is_some_and(|held| held.state == State::Off) { Err("it is added, but turned off there".into()) } else { Ok(()) }
+    match Has::now(from, provider).own(&id) {
+        Some(held) if held.state == State::Off && read_by.starts_off => Err(format!("it is added, but it starts turned off. To turn it on: /plugins on {} {}", plugin.offer.name, provider.name())),
+        Some(held) if held.state == State::Off => Err("it is added, but turned off there".into()),
+        _ => Ok(()),
+    }
 }
 
 /// The `files` of an installed plugin with what its marketplace says of it now, to compare with what
-/// was read. See [`with_what_it_says_now`].
-pub(super) fn as_its_marketplace_says(from: &Sources, provider: Provider, id: &str, files: &Files) -> Files {
+/// was read; `None` when only the files count. See [`with_what_it_says_now`].
+pub(super) fn as_its_marketplace_says(from: &Sources, provider: Provider, id: &str, files: &Files) -> Option<Files> {
     let plugins = from.plugins_of_claude().filter(|_| provider == Provider::Claude);
-    plugins.and_then(|plugins| with_what_it_says_now(&plugins, id, &files.folder)).unwrap_or_else(|| files.clone())
+    plugins.and_then(|plugins| with_what_it_says_now(&plugins, id, &files.folder))
 }
 
 /// Keep the person's yes to what `provider` has of `plugin` now, when that is what they read. The
@@ -127,7 +131,9 @@ pub(super) fn keep_as_read(from: &Sources, plugin: &ToAdd, provider: Provider) -
     if !files.parts.unread.is_empty() {
         return Ok(Err(Differs::Unread(files.parts.unread)));
     }
-    let is_it = is_copy(&plugin.folder, &files.folder, provider, end + PATIENCE) && plugin.is_as_read() && !brings_more(&read_by.files, &as_its_marketplace_says(from, provider, &id, &files));
+    let says_now = as_its_marketplace_says(from, provider, &id, &files);
+    let says_the_same = says_now.as_ref().is_none_or(|now| now.says_as(&read_by.files));
+    let is_it = is_copy(&plugin.folder, &files.folder, provider, end + PATIENCE) && plugin.is_as_read() && says_the_same && !brings_more(&read_by.files, says_now.as_ref().unwrap_or(&files));
     match from.yeses.to(For::Everywhere, provider, &id, Some(&files), false).filter(|_| is_it) {
         Some(yes) => keep_only(user, &yes)?,
         None => return Ok(Err(Differs::Files)),

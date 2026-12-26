@@ -9,7 +9,7 @@ use kael_backend::infrastructure::plugin_list::{Files, For, Held, Listed, Parts 
 
 use serde_json::Value;
 
-use super::{stands, Answer, AtWork, Job, PluginScreen, Shelf};
+use super::{in_the_shell, stands, Answer, AtWork, Job, PluginScreen, Shelf};
 use crate::render::look::{caps, dashed, key_rows, keys, marker, menu_top, section, Look, Role};
 use crate::render::text::plural;
 use crate::render::width::pad_to_width;
@@ -300,21 +300,25 @@ fn list(screen: &PluginScreen, width: usize, height: usize, lk: &Look) -> Parts 
     Parts { head, body, foot, keys: vec![keys(&[("↑↓", "move"), ("⏎", if on_a_door { "add" } else { "open" }), ("esc", esc)], width, lk)], in_head, ..Parts::default() }
 }
 
+fn typed_there(shelf: &Shelf, text: &str) -> String {
+    if shelf.is_in_shell { in_the_shell(text) } else { text.into() }
+}
+
 /// The list as text.
 pub(super) fn sheet(shelf: &Shelf, shown: &[usize], typed: &str, width: usize, lk: &Look) -> Vec<String> {
     let mut rows = vec![menu_top("plugins", &summary(shelf), width, lk)];
     if shown.is_empty() {
         rows.extend(nothing(shelf, &clean(typed), width, lk));
         if shelf.plugins.is_empty() {
-            rows.push(lk.faint("/plugins add <words> finds one"));
+            rows.push(lk.faint(&typed_there(shelf, "/plugins add <words> finds one")));
         }
     } else {
         let table = Table::new(shelf, width);
         rows.extend(table.heads(lk));
         rows.extend(lines(shelf, shown).iter().map(|line| table.line(line, false, lk)));
-        rows.push(lk.faint("/plugins <name> says more of one · /plugins add <words> finds more"));
+        rows.push(lk.faint(&typed_there(shelf, "/plugins <name> says more of one · /plugins add <words> finds more")));
         if shown.iter().any(|at| !shelf.plugins[*at].takes_a_yes().is_empty()) {
-            rows.push(lk.faint("/plugins approve <name> says yes to one that waits"));
+            rows.push(lk.faint(&typed_there(shelf, "To say yes to one that waits: /plugins approve <name>")));
         }
     }
     rows.extend(notes(shelf, usize::MAX, width, lk));
@@ -370,7 +374,7 @@ pub(super) fn page(shelf: &Shelf, plugin: &Listed, width: usize, lk: &Look) -> V
     let (head, what) = card_head(plugin, width, lk);
     let mut rows = [vec![head], what, card(shelf, plugin, width, lk)].concat();
     let commands = [(!plugin.takes_a_yes().is_empty(), "To say yes", "approve"), (!plugin.given().is_empty(), "To take back your yes", "forget")];
-    let commands = commands.into_iter().filter(|(can, ..)| *can).map(|(_, what, word)| format!("{what}: /plugins {word} {}", visible(&plugin.name)));
+    let commands = commands.into_iter().filter(|(can, ..)| *can).map(|(_, what, word)| typed_there(shelf, &format!("{what}: /plugins {word} {}", visible(&plugin.name))));
     rows.extend(commands.flat_map(|line| wrapped(&line, width, |l| lk.decide(l))));
     rows
 }

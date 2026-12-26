@@ -136,9 +136,15 @@ pub(super) fn bare(source: Source, called: &Path, have: &[Listed], stop: &Stop) 
 /// The names of the plugins of Claude Code's that need `plugin`: they stop working without it.
 pub fn needed_by(plugin: &Listed, have: &[Listed]) -> Vec<String> {
     let Some(id) = plugin.by(Provider::Claude).map(|held| &held.id) else { return Vec::new() };
-    let is_it = |of: &str, needed: &String| needed == id || of.rsplit_once('@').is_some_and(|(_, market)| format!("{needed}@{market}") == *id);
-    let needs = |held: &Held| held.files.as_ref().is_some_and(|files| Unpacked::needs_of(&files.folder).iter().any(|needed| is_it(&held.id, needed)));
+    let needs = |held: &Held| ids_needed_by(held).contains(id);
     have.iter().filter(|other| other.by(Provider::Claude).is_some_and(|held| held.id != *id && !matches!(held.state, State::Off) && needs(held))).map(|other| other.name.clone()).collect()
+}
+
+/// The ids of what `held` of Claude Code's needs. One without a marketplace is from its own.
+pub(super) fn ids_needed_by(held: &Held) -> Vec<String> {
+    let market = held.id.rsplit_once('@').map(|(_, market)| market).unwrap_or_default();
+    let needed = held.files.as_ref().map(|files| Unpacked::needs_of(&files.folder)).unwrap_or_default();
+    needed.into_iter().map(|needed| if needed.contains('@') { needed } else { format!("{needed}@{market}") }).collect()
 }
 
 /// The plugin of an offer, downloaded and read.
@@ -207,6 +213,12 @@ pub(super) fn to_add(mut offer: Offer, folder: PathBuf, downloads: Vec<super::Do
     if let Some((_, Ok(plugin))) = of.iter().find(|(provider, _)| *provider == Provider::Claude) {
         if !plugin.asks_for.is_empty() {
             notes.push(format!("It asks for settings ({}). Once it is added, give them in Claude Code: /plugin", plugin.asks_for.join(", ")));
+        }
+        if plugin.starts_off {
+            notes.push("In Claude Code it starts turned off, so nothing of it runs until you turn it on there.".into());
+        }
+        if have.iter().any(|listed| listed.place == Place::Project && listed.by(Provider::Claude).is_some_and(|held| held.id == id && held.files.is_some())) {
+            notes.push("Claude Code has a copy of it for this project already, and goes on using that one here.".into());
         }
         if has_packages(&folder) {
             notes.push("Claude Code also downloads the npm packages that it lists, and runs none of their install scripts.".into());

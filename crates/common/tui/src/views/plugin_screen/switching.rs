@@ -16,21 +16,21 @@ pub(super) struct Switching {
 }
 
 impl Switching {
-    pub fn of(plugin: &Listed) -> Self {
-        let tick = |held: &kael_backend::infrastructure::plugin_list::Held| Tick { provider: held.provider, from: None, is_on: is_on(held), why_not: stays_as_it_is(plugin, held) };
+    pub fn of(plugin: &Listed, have: &[Listed]) -> Self {
+        let tick = |held: &kael_backend::infrastructure::plugin_list::Held| Tick { provider: held.provider, from: None, is_on: is_on(held), why_not: stays_as_it_is(plugin, held, have) };
         Self { ticks: Ticks::new(plugin.held.iter().map(tick)) }
     }
 
     /// The AIs where it is to be another way than it is, and which.
-    pub fn wanted(&self, plugin: &Listed) -> Vec<(Provider, bool)> {
+    pub fn wanted(&self, plugin: &Listed, have: &[Listed]) -> Vec<(Provider, bool)> {
         let ticked = self.ticks.ticked();
-        let can = plugin.held.iter().filter(|held| stays_as_it_is(plugin, held).is_none());
+        let can = plugin.held.iter().filter(|held| stays_as_it_is(plugin, held, have).is_none());
         can.map(|held| (held.provider, ticked.contains(&held.provider), is_on(held))).filter(|(_, wants, is)| wants != is).map(|(provider, wants, _)| (provider, wants)).collect()
     }
 
     pub fn draw(&self, (shelf, plugin): (&Shelf, &Listed), said: Vec<String>, at_work: Option<AtWork>, (width, height): (usize, usize), lk: &Look) -> Parts {
         let head = vec![menu_top(&format!("turn on or off {}", title(shelf, plugin)), "", width, lk)];
-        let wanted = self.wanted(plugin);
+        let wanted = self.wanted(plugin, &shelf.plugins);
         let yes = said_of(&wanted);
         let hints = [(!wanted.is_empty()).then_some(("y", yes.as_str())), self.ticks.has_a_choice().then_some(("←→ space", "on or off")), Some(("esc", "back"))];
         let keys = Keys::new(hints, width, lk);
