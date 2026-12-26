@@ -31,13 +31,14 @@ use kael_backend::infrastructure::plugin_list::{Listed, State};
 
 use crate::input::editor::Editor;
 use crate::render::look::{menu_top, Look, Role};
-use crate::views::page::{about, wrapped};
 use kael_approval::domain::visible_text::visible;
+use crate::views::page::wrapped;
 use crate::views::interactive::{ctrl, field_key, Drawn, Interactive, ListCursor, Step};
 
-pub use adding::matching;
+pub use adding::{cannot_add_to, matching};
 use adding::{Finding, Next, Offering};
 use deleting::Deleting;
+use host::AtWork;
 pub use host::{Answer, Job, PluginHost, Said};
 use reader::Reader;
 
@@ -104,12 +105,18 @@ impl Shelf {
     }
 }
 
-/// The page of a plugin that is to be added, as text.
-pub fn offer_text(plugin: &ToAdd, width: usize, lk: &Look) -> String {
-    let refused = plugin.of.iter().filter_map(|(provider, of)| Some(wrapped(&visible(&format!("{}: {}", provider.name(), of.as_ref().err()?)), width, |l| lk.decide(l)))).flatten();
-    let head = [menu_top(&visible(&plugin.offer.name), &format!("from {}", plugin.offer.marketplace), width, lk)];
-    let rows = head.into_iter().chain(about(&plugin.offer.description, width, lk)).chain(refused).chain([String::new()]);
-    rows.chain(adding::page(plugin, width, lk)).collect::<Vec<_>>().join("\n")
+/// The page of a plugin that is to be added to some of `providers`, as text.
+pub fn offer_text(plugin: &ToAdd, providers: &[Provider], width: usize, lk: &Look) -> String {
+    let head = [menu_top(&visible(&plugin.offer.name), "", width, lk)];
+    let rows = head.into_iter().chain(adding::what(plugin, width, lk)).chain(adding::refused(plugin, providers, width, lk)).chain([String::new()]);
+    rows.chain(adding::page(plugin, providers, width, lk)).collect::<Vec<_>>().join("\n")
+}
+
+/// What goes when `plugin` is deleted `from` these AIs, as text.
+pub fn delete_text(shelf: &Shelf, plugin: &Listed, from: &[Provider], width: usize, lk: &Look) -> String {
+    let its = plugin.held.iter().filter(|held| from.contains(&held.provider)).map(|held| held.provider.name()).collect::<Vec<_>>().join(", ");
+    let head = [menu_top(&format!("delete {}", draw::title(shelf, plugin)), &its, width, lk)];
+    head.into_iter().chain(wrapped(&deleting::what_goes(plugin.pack.is_some(), from), width, |l| lk.ink(l))).collect::<Vec<_>>().join("\n")
 }
 
 /// How a plugin stands on the whole, in a word or two: what needs the person goes first.
@@ -154,6 +161,8 @@ pub struct PluginScreen {
     deleting: Option<Deleting>,
     /// The only AIs that a page has ticked at first, when there are any.
     only: Vec<Provider>,
+    /// What an AI calls the plugin that the person asked for, when they called it that.
+    id: Option<String>,
 }
 
 impl PluginScreen {
@@ -163,11 +172,12 @@ impl PluginScreen {
         let mut named = shelf.named(words);
         let open = named.next().filter(|_| named.next().is_none());
         drop(named);
+        let id = open.filter(|at| !shelf.plugins[*at].name.eq_ignore_ascii_case(words)).map(|_| words.to_string());
         let mut filter = Editor::default();
         if open.is_none() {
             filter.set(words);
         }
-        Self { shelf, host: None, asked: None, said: None, filter, cursor: ListCursor::default(), open, reader: Reader::default(), finding: None, offering: None, deleting: None, only: Vec::new() }
+        Self { shelf, host: None, asked: None, said: None, filter, cursor: ListCursor::default(), open, reader: Reader::default(), finding: None, offering: None, deleting: None, only: Vec::new(), id }
     }
 
     /// The screen with somebody to say yes to, and to add and delete a plugin.
@@ -287,6 +297,7 @@ impl PluginScreen {
             let row = self.visible().iter().position(|at| *at == open);
             self.cursor = row.map_or(self.cursor, |row| ListCursor::at(self.doors() + row));
             self.only.clear();
+            self.id = None;
             self.reader.turned();
         } else if self.filter.is_empty() {
             return Step::Done(());
@@ -317,9 +328,14 @@ impl PluginScreen {
         }
     }
 
+    /// Whether the page that is open waits for something from elsewhere, which Ctrl+C stops too.
+    fn is_looking(&self) -> bool {
+        self.offering.as_ref().map_or_else(|| self.finding.as_ref().is_some_and(Finding::waiting), Offering::waiting)
+    }
+
     fn delete_page(&mut self) {
         if self.can_delete() {
-            self.deleting = self.opened().map(|plugin| Deleting::of(plugin, &self.only));
+            self.deleting = self.opened().map(|plugin| Deleting::of(plugin, &self.only, self.id.as_deref()));
             self.said = None;
         }
     }
@@ -329,6 +345,7 @@ impl PluginScreen {
         if let (Some((id, _)), Some(host), Some(plugin)) = (self.can_go_to(), &self.host, self.opened()) {
             self.offering = Some(Offering::asked(&plugin.name, host.read_again(&id, &self.shelf.plugins)));
             self.said = None;
+            self.only.clear();
         }
     }
 
@@ -347,6 +364,7 @@ impl PluginScreen {
         let (Some(offering), Some(host), None) = (&mut self.offering, &self.host, &self.asked) else { return };
         match k.code {
             KeyCode::Char('y') if !ctrl(k) => {
+                let is_too_soon = offering.is_too_soon() || is_too_soon;
                 if let Some(plugin) = offering.plugin.as_ref().filter(|_| !is_too_soon && offering.can_be_added() && offering.reader.is_read()) {
                     self.asked = Some(host.add(plugin, &offering.ticks.ticked()));
                     self.said = None;
@@ -397,6 +415,7 @@ impl PluginScreen {
         if let Some((name, id)) = added {
             let is_there = self.shelf.plugins.iter().any(|plugin| plugin.held.iter().any(|held| held.id == id));
             if let Some(at) = self.at(&name, Place::Everywhere, Some(&id)).filter(|_| is_there) {
+                self.only.clear();
                 (self.open, self.offering, self.finding) = (Some(at), None, None);
                 self.filter.take();
             }
@@ -416,7 +435,11 @@ impl Interactive for PluginScreen {
 
     fn key(&mut self, k: &KeyEvent) -> Step<()> {
         if k.code == KeyCode::Char('c') && ctrl(k) {
-            return if self.asked.as_ref().is_some_and(Job::stop) { Step::Stay } else { Step::Done(()) };
+            return match () {
+                () if self.asked.as_ref().is_some_and(Job::stop) => Step::Stay,
+                () if self.asked.is_none() && self.is_looking() => self.back(),
+                () => Step::Done(()),
+            };
         }
         if k.code == KeyCode::Esc {
             return self.back();

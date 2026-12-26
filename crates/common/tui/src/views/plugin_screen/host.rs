@@ -14,7 +14,15 @@ use super::Shelf;
 pub struct Job<T> {
     answer: Receiver<T>,
     stop: Stop,
-    pub(super) goes_on: bool,
+    goes_on: bool,
+}
+
+/// How far a [`Job`] is that isn't answered yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AtWork {
+    GoesOn,
+    CanStop,
+    Stopping,
 }
 
 impl<T: Send + 'static> Job<T> {
@@ -51,6 +59,14 @@ impl<T> Job<T> {
             self.stop.store(true, Ordering::Relaxed);
         }
         !self.goes_on
+    }
+
+    pub(super) fn at_work(&self) -> AtWork {
+        match () {
+            () if self.goes_on => AtWork::GoesOn,
+            () if self.stop.load(Ordering::Relaxed) => AtWork::Stopping,
+            () => AtWork::CanStop,
+        }
     }
 }
 

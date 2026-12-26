@@ -121,7 +121,7 @@ fn home(screen: &SkillScreen, width: usize, height: usize, lk: &Look) -> Parts {
         body.push(row(i + DOORS == selected, &visible(short_name(s)), name_w, &visible(&s.description), from, width, lk));
     }
     let esc = if typed.is_empty() { "close" } else { "clear" };
-    Parts { head, body, keys: keys(&[("↑↓", "move"), ("⏎", "open"), ("esc", esc)], width, lk), in_head, ..Parts::default() }
+    Parts { head, body, keys: vec![keys(&[("↑↓", "move"), ("⏎", "open"), ("esc", esc)], width, lk)], in_head, ..Parts::default() }
 }
 
 fn find(screen: &SkillScreen, width: usize, height: usize, lk: &Look) -> Parts {
@@ -129,7 +129,7 @@ fn find(screen: &SkillScreen, width: usize, height: usize, lk: &Look) -> Parts {
     let mut head = vec![menu_top("find a skill", "skills.sh", width, lk)];
     if let Some(why) = screen.host.closed() {
         head.extend(wrapped(&why, width, |l| lk.secondary(l)));
-        return Parts { head, keys: keys(&[("esc", "back")], width, lk), ..Parts::default() };
+        return Parts { head, keys: vec![keys(&[("esc", "back")], width, lk)], ..Parts::default() };
     }
     head.extend(wrapped("Skills that other people made and shared. What you type here goes to skills.sh.", width, |l| lk.secondary(l)));
     head.extend(said(screen, width, lk));
@@ -166,7 +166,7 @@ fn find(screen: &SkillScreen, width: usize, height: usize, lk: &Look) -> Parts {
     }
     let enter = if f.error.is_some() { "try again" } else { "read it" };
     let hints: &[(&str, &str)] = if f.error.is_none() && (busy || f.found.is_empty()) { &[("esc", "back")] } else { &[("↑↓", "move"), ("⏎", enter), ("esc", "back")] };
-    Parts { head, body, keys: keys(hints, width, lk), in_head, ..Parts::default() }
+    Parts { head, body, keys: vec![keys(hints, width, lk)], in_head, ..Parts::default() }
 }
 
 fn label(act: Act) -> &'static str {
@@ -276,7 +276,7 @@ fn own(screen: &SkillScreen, s: &SkillItem, width: usize, height: usize, lk: &Lo
     }
     let room = height.saturating_sub(head.len() + foot.len() + 2);
     let body = if s.broken.is_some() { Vec::new() } else { reading(screen, "what the AI gets", &if s.plugin.is_some() { without_shell_lines(&s.body).into() } else { Cow::Borrowed(s.body.as_str()) }, room, width, lk) };
-    Parts { head, body, foot, keys: page_keys(screen, width, lk), in_foot, ..Parts::default() }
+    Parts { head, body, foot, keys: vec![page_keys(screen, width, lk)], in_foot, ..Parts::default() }
 }
 
 fn offer(screen: &SkillScreen, skill: &Skill, width: usize, height: usize, lk: &Look) -> Parts {
@@ -286,7 +286,7 @@ fn offer(screen: &SkillScreen, skill: &Skill, width: usize, height: usize, lk: &
     let doc = offered.and_then(|o| o.says.as_ref().ok());
     let mode = doc.and_then(|d| d.meta.mode).map(|m| format!(" · asks for {m} mode")).unwrap_or_default();
     head.push(lk.faint(&format!("by {} · added {} times{mode}", visible(&skill.source), compact(skill.installs))));
-    let bare = |head: Vec<String>, body: Vec<String>, hints: &[(&str, &str)]| Parts { head, body, keys: keys(hints, width, lk), ..Parts::default() };
+    let bare = |head: Vec<String>, body: Vec<String>, hints: &[(&str, &str)]| Parts { head, body, keys: vec![keys(hints, width, lk)], ..Parts::default() };
     if let Some(e) = &screen.read_error {
         head.push(String::new());
         return bare(head, wrapped(&format!("✗ {}", visible(e)), width, |l| lk.alert(l)), &[("⏎", "try again"), ("esc", "back")]);
@@ -313,7 +313,7 @@ fn offer(screen: &SkillScreen, skill: &Skill, width: usize, height: usize, lk: &
     }
     let room = height.saturating_sub(head.len() + foot.len() + 2);
     let body = reading(screen, "what the AI gets", doc.map_or("", |d| &d.body), room, width, lk);
-    Parts { head, body, foot, keys: page_keys(screen, width, lk), ..Parts::default() }
+    Parts { head, body, foot, keys: vec![page_keys(screen, width, lk)], ..Parts::default() }
 }
 
 fn delete(screen: &SkillScreen, file: &std::path::Path, width: usize, lk: &Look) -> Parts {
@@ -324,7 +324,7 @@ fn delete(screen: &SkillScreen, file: &std::path::Path, width: usize, lk: &Look)
     head.push(String::new());
     head.extend(buttons(screen, true, width, lk));
     let does = enter(screen).unwrap_or_default();
-    Parts { head, keys: keys(&[("⏎", &does), ("←→", "choose"), ("esc", "back")], width, lk), ..Parts::default() }
+    Parts { head, keys: vec![keys(&[("⏎", &does), ("←→", "choose"), ("esc", "back")], width, lk)], ..Parts::default() }
 }
 
 fn write(screen: &SkillScreen, width: usize, height: usize, lk: &Look) -> Parts {
@@ -359,5 +359,5 @@ fn write(screen: &SkillScreen, width: usize, height: usize, lk: &Look) -> Parts 
     let choose: &[(&str, &str)] = if screen.field == 2 { &[("←→", "choose")] } else { &[] };
     let line: &[(&str, &str)] = if screen.field == 1 { &[("alt ⏎", "new line")] } else { &[] };
     let hints = [&[("⏎", does), ("esc", "back")], choose, line, &[("↑↓", "move")]].concat();
-    Parts { head, keys: keys(&hints, width, lk), in_head, ..Parts::default() }
+    Parts { head, keys: vec![keys(&hints, width, lk)], in_head, ..Parts::default() }
 }

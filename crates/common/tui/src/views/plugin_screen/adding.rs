@@ -9,16 +9,18 @@
 //!   mintlify      Build documentation sites
 //! ```
 
+use std::time::Instant;
+
 use crossterm::event::{KeyCode, KeyEvent};
 use kael_approval::domain::visible_text::visible;
 use kael_backend::infrastructure::mcp_list::{Place, Provider};
-use kael_backend::infrastructure::plugin_add::{is_a_place, Found, Marketplaces, Offer, ToAdd};
+use kael_backend::infrastructure::plugin_add::{is_a_place, Found, Marketplaces, Offer, ToAdd, ADDS_TO};
 use kael_backend::infrastructure::plugin_list::{Parts as PluginParts, Program, Unpacked};
 
-use super::draw::{brings, caps_first};
+use super::draw::{brings, caps_first, Keys};
 use super::reader::Reader;
-use super::ticks::Ticks;
-use super::{Job, PluginHost, Shelf};
+use super::ticks::{Tick, Ticks};
+use super::{AtWork, Job, PluginHost, Shelf, PAUSE};
 use crate::input::editor::Editor;
 use crate::render::look::{dashed, keys, marker, menu_top, section, Look};
 use crate::render::text::plural;
@@ -29,6 +31,8 @@ use crate::views::page::{about, field, in_short, wrapped, Parts};
 
 /// The widest a plugin's name is in the list.
 const NAME: usize = 28;
+/// The marketplace of the plugins that are in none.
+const KAELS: &str = "kael";
 
 /// The page that finds a plugin.
 #[derive(Default)]
@@ -45,6 +49,8 @@ pub(super) struct Finding {
     /// The place that was looked in last, and what to look for there.
     place: String,
     then: String,
+    /// The person didn't ask for that look themselves, so it opens no page.
+    is_quiet: bool,
     error: Option<String>,
     cursor: ListCursor,
 }
@@ -66,6 +72,7 @@ impl Finding {
     pub fn look(&mut self, host: &dyn PluginHost, shelf: &Shelf, then: &str) {
         self.error = None;
         self.then = then.into();
+        self.is_quiet = false;
         self.place = self.text.text().trim().into();
         self.looking = Some(host.look_in(&self.place, &shelf.plugins));
     }
@@ -79,6 +86,7 @@ impl Finding {
         self.asked = Some(host.marketplaces());
         if self.only.is_some() {
             self.then = self.text.text().into();
+            self.is_quiet = true;
             self.looking = Some(host.look_in(&self.place, &shelf.plugins));
         }
     }
@@ -144,16 +152,30 @@ impl Finding {
             self.from = found.len();
             self.all = found.into_iter().flat_map(|marketplace| marketplace.offers).collect();
         }
-        match Job::take(&mut self.looking)?.unwrap_or_else(|| Err("something went wrong. Try again".into())) {
+        let found = Job::take(&mut self.looking)?.unwrap_or_else(|| Err("something went wrong. Try again".into()));
+        match found {
+            Ok(Found::Plugin(_)) if self.is_quiet => self.at_the_place(),
             Ok(Found::Plugin(plugin)) => return Some(Next::Plugin(plugin)),
             Ok(Found::Marketplace(marketplace)) => {
                 self.text.set(&std::mem::take(&mut self.then));
                 self.cursor.reset();
                 self.only = Some((marketplace.name, marketplace.offers));
             }
-            Err(why) => self.error = Some(why),
+            Err(why) => {
+                if self.is_quiet {
+                    self.at_the_place();
+                }
+                self.error = Some(why);
+            }
         }
         None
+    }
+
+    /// The marketplace that was there is gone: have only the place typed.
+    fn at_the_place(&mut self) {
+        self.only = None;
+        self.text.set(&self.place);
+        self.cursor.reset();
     }
 
     pub fn draw(&self, shelf: &Shelf, closed: Option<String>, width: usize, height: usize, lk: &Look) -> Parts {
@@ -205,7 +227,7 @@ impl Finding {
             }
         };
         let hints: Vec<(&str, &str)> = [(!shown.is_empty() && enter != Some("look")).then_some(("↑↓", "move")), enter.map(|enter| ("⏎", enter)), Some(("esc", esc))].into_iter().flatten().collect();
-        Parts { head, body, foot, keys: keys(&hints, width, lk), in_head, ..Parts::default() }
+        Parts { head, body, foot, keys: vec![keys(&hints, width, lk)], in_head, ..Parts::default() }
     }
 
     /// The selected one: what it is for, and where it is from.
@@ -213,8 +235,26 @@ impl Finding {
         const ROWS: usize = 2;
         let mut text = in_short(&offer.description, ROWS, width, lk);
         text.resize(ROWS, String::new());
-        [vec![dashed(width, lk)], text, vec![lk.secondary(&truncate_to_width(&format!("from {}", offer.marketplace), width))]].concat()
+        [vec![dashed(width, lk)], text, vec![lk.secondary(&truncate_to_width(&from(offer), width))]].concat()
     }
+}
+
+/// Where a plugin is from. A marketplace can call itself anything, so its address stands beside it;
+/// one that Kael keeps for the person has only the plugin's.
+pub(super) fn from(offer: &Offer) -> String {
+    visible(&match offer.place() {
+        Some(place) if offer.marketplace == KAELS => format!("from {place}"),
+        Some(place) => format!("from {} · {place}", offer.marketplace),
+        None => format!("from {}", offer.marketplace),
+    })
+}
+
+/// Why nothing can be added to `only` these AIs, where that is so.
+pub fn cannot_add_to(only: &[Provider]) -> Option<String> {
+    let names = |providers: &[Provider]| in_words(&providers.iter().map(|provider| provider.name()).collect::<Vec<_>>());
+    let grok = if only.contains(&Provider::Grok) { ". Grok also has what you add to Claude" } else { "" };
+    let is_none = !only.is_empty() && !only.iter().any(|provider| ADDS_TO.contains(provider));
+    is_none.then(|| format!("Kael adds plugins to {}{grok}. For {}, use its own command", names(&ADDS_TO), names(only)))
 }
 
 /// The `offers` that have every word of `typed`: the ones whose name starts with what is typed go
@@ -238,19 +278,29 @@ pub(super) struct Offering {
     asked: Option<Job<Result<ToAdd, String>>>,
     pub plugin: Option<Box<ToAdd>>,
     error: Option<String>,
+    /// Why none of the AIs that the person named is ticked.
+    not_there: Option<String>,
     pub ticks: Ticks,
     pub reader: Reader,
+    /// When the plugin came, or a `y` that was held down since before.
+    pub at: Instant,
 }
 
 impl Offering {
     pub fn asked(name: &str, asked: Job<Result<ToAdd, String>>) -> Self {
-        Self { name: name.into(), asked: Some(asked), plugin: None, error: None, ticks: Ticks::default(), reader: Reader::default() }
+        Self { name: name.into(), asked: Some(asked), plugin: None, error: None, not_there: None, ticks: Ticks::default(), reader: Reader::default(), at: Instant::now() }
     }
 
-    /// `only`: the AIs that are ticked at first, when there are any.
+    /// `only`: the AIs that are ticked at first, where there are any.
     pub fn of(plugin: Box<ToAdd>, providers: &[Provider], only: &[Provider]) -> Self {
-        let ticks = Ticks::new(plugin.of.iter().filter(|(provider, _)| providers.contains(provider)).map(|(provider, of)| (*provider, of.as_ref().err().cloned())), only);
-        Self { name: plugin.offer.name.clone(), asked: None, plugin: Some(plugin), error: None, ticks, reader: Reader::default() }
+        let here = plugin.of.iter().filter(|(provider, _)| providers.contains(provider));
+        let ticks = Ticks::new(here.map(|(provider, of)| Tick { provider: *provider, from: None, is_on: only.is_empty() || only.contains(provider), why_not: of.as_ref().err().cloned() }));
+        Self { name: plugin.offer.name.clone(), asked: None, plugin: Some(plugin), error: None, not_there: cannot_add_to(only), ticks, reader: Reader::default(), at: Instant::now() }
+    }
+
+    /// Whether this press comes right after the page did: nobody can have read it.
+    pub fn is_too_soon(&mut self) -> bool {
+        std::mem::replace(&mut self.at, Instant::now()).elapsed() < PAUSE
     }
 
     pub fn waiting(&self) -> bool {
@@ -270,38 +320,42 @@ impl Offering {
         self.plugin.is_some() && !self.ticks.ticked().is_empty()
     }
 
-    /// `said`: what came of adding it, which `is_under_way` when it is still being added.
-    pub fn draw(&self, shelf: &Shelf, said: Vec<String>, is_under_way: bool, (width, height): (usize, usize), lk: &Look) -> Parts {
-        let from = self.plugin.as_ref().map(|plugin| format!("from {}", plugin.offer.marketplace)).unwrap_or_default();
-        let mut head = vec![menu_top(&visible(&self.name), &from, width, lk)];
+    /// `said`: what came of adding it.
+    pub fn draw(&self, shelf: &Shelf, said: Vec<String>, at_work: Option<AtWork>, (width, height): (usize, usize), lk: &Look) -> Parts {
+        let mut head = vec![menu_top(&visible(&self.name), "", width, lk)];
         let Some(plugin) = &self.plugin else {
             let body = match &self.error {
                 Some(why) => wrapped(&visible(&format!("✗ {}", caps_first(why))), width, |l| lk.alert(l)),
-                None => vec![lk.faint("Getting it, to show you what it runs. Nothing is added yet…")],
+                None => wrapped("Getting it, to show you what it runs. Nothing is added yet…", width, |l| lk.faint(l)),
             };
-            return Parts { head, body, keys: keys(&[("esc", "back")], width, lk), ..Parts::default() };
+            return Parts { head, body, keys: vec![keys(&[("esc", "back")], width, lk)], ..Parts::default() };
         };
-        head.extend(about(&plugin.offer.description, width, lk));
+        head.extend(what(plugin, width, lk));
         head.push(String::new());
         head.push(section("add it to", "", width, lk));
         if self.ticks.is_empty() {
             head.extend(wrapped("Kael adds plugins to Claude Code and Codex, and neither is installed here.", width.saturating_sub(2), |l| format!("  {}", lk.decide(l))));
         }
         head.extend(self.ticks.rows(width, lk));
+        head.extend(self.not_there.iter().flat_map(|why| wrapped(&format!("{why}."), width.saturating_sub(2), |l| format!("  {}", lk.decide(l)))));
         if self.ticks.ticked().contains(&Provider::Claude) && shelf.providers.contains(&Provider::Grok) {
             head.extend(wrapped("grok uses Claude's, so it has it too", width.saturating_sub(2), |l| format!("  {}", lk.faint(l))));
         }
         head.push(String::new());
-        let room = height.saturating_sub(head.len() + 3 + said.len());
-        let shown = self.reader.shown(|| page(plugin, width, lk), width, room, self.can_be_added().then_some("add it"), lk);
         let yes = self.ticks.yes("add it", "to", width);
-        let can = self.can_be_added() && !is_under_way;
-        let mut hints = vec![("esc", "back")];
-        hints.extend((can && self.reader.is_read()).then_some(("y", yes.as_str())));
-        hints.extend((self.ticks.has_a_choice() && !is_under_way).then_some(("←→ space", "choose")));
-        hints.extend(shown.is_cut.then_some(("↑↓", "scroll")));
-        Parts { head, body: shown.body, foot: std::iter::once(shown.under).chain(said).collect(), keys: keys(&hints, width, lk), ..Parts::default() }
+        let hints = [self.can_be_added().then_some(("y", yes.as_str())), self.ticks.has_a_choice().then_some(("←→ space", "choose")), Some(("↑↓", "scroll")), Some(("esc", "back"))];
+        let keys = Keys::new(hints, width, lk);
+        let room = height.saturating_sub(head.len() + 2 + keys.rows + said.len());
+        let shown = self.reader.shown(|| page(plugin, &shelf.providers, width, lk), width, room, self.can_be_added().then_some("add it"), lk);
+        let keys = keys.shown(at_work, self.reader.is_read(), shown.is_cut, width, lk);
+        Parts { head, body: shown.body, foot: std::iter::once(shown.under).chain(said).collect(), keys, ..Parts::default() }
     }
+}
+
+/// What a plugin that is to be added is for, and where it is from.
+pub(super) fn what(plugin: &ToAdd, width: usize, lk: &Look) -> Vec<String> {
+    let for_what = Some(&plugin.offer.description).filter(|text| !text.trim().is_empty()).map(|text| about(text, width, lk));
+    for_what.into_iter().flatten().chain(wrapped(&from(&plugin.offer), width, |l| lk.secondary(l))).collect()
 }
 
 /// `a, b and c`.
@@ -312,23 +366,38 @@ fn in_words(parts: &[&str]) -> String {
     }
 }
 
-/// All that there is to read of a plugin before it is added.
-pub(super) fn page(plugin: &ToAdd, width: usize, lk: &Look) -> Vec<String> {
+/// What one of `providers` would have of the plugin; every AI's when none of them is one that Kael
+/// adds to.
+fn here<'a>(plugin: &'a ToAdd, providers: &'a [Provider]) -> impl Iterator<Item = (Provider, &'a Result<Unpacked, String>)> {
+    let is_any = plugin.of.iter().any(|(provider, _)| providers.contains(provider));
+    plugin.of.iter().filter(move |(provider, _)| !is_any || providers.contains(provider)).map(|(provider, of)| (*provider, of))
+}
+
+/// Why some of `providers` can't take the plugin.
+pub(super) fn refused(plugin: &ToAdd, providers: &[Provider], width: usize, lk: &Look) -> Vec<String> {
+    here(plugin, providers).filter_map(|(provider, of)| Some(wrapped(&visible(&format!("{}: {}", provider.name(), of.as_ref().err()?)), width, |l| lk.decide(l)))).flatten().collect()
+}
+
+/// All that there is to read of a plugin before it is added, for those of `providers` that it can
+/// go to. Nothing is hidden, also not what looks like a key: a command can stand there.
+pub(super) fn page(plugin: &ToAdd, providers: &[Provider], width: usize, lk: &Look) -> Vec<String> {
     let mut copies: Vec<(Vec<&str>, &Unpacked)> = Vec::new();
-    for (provider, of) in &plugin.of {
+    for (provider, of) in here(plugin, providers) {
         let Ok(of) = of else { continue };
         match copies.iter_mut().find(|(_, other)| other.files.parts == of.files.parts) {
             Some((names, _)) => names.push(provider.name()),
             None => copies.push((vec![provider.name()], of)),
         }
     }
+    let has_claudes = here(plugin, providers).any(|(provider, of)| provider == Provider::Claude && of.is_ok());
+    copies.extend(plugin.groks.as_ref().filter(|_| has_claudes).map(|groks| (vec!["grok, from Claude's"], groks)));
     let mut rows = Vec::new();
     for (names, of) in &copies {
         rows.push(section("what it brings", &if copies.len() > 1 { names.join(", ") } else { String::new() }, width, lk));
         rows.extend(brings(&of.files.parts, true, width, lk));
         rows.push(String::new());
     }
-    let left = plugin.of.iter().filter_map(|(provider, of)| Some((provider, of.as_ref().ok()?))).filter(|(_, of)| !of.without.is_empty());
+    let left = here(plugin, providers).filter_map(|(provider, of)| Some((provider, of.as_ref().ok()?))).filter(|(_, of)| !of.without.is_empty());
     let left = left.map(|(provider, of)| format!("{} leaves out: {}", caps_first(provider.name()), of.without.join(", ")));
     let parts = || copies.iter().map(|(_, of)| &of.files.parts);
     let starts = |parts: &PluginParts| !parts.hooks.is_empty() || parts.programs.iter().any(|program| !program.is_leave()) || parts.servers.iter().any(|server| server.entry["command"].is_string());

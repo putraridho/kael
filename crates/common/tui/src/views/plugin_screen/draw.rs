@@ -9,8 +9,8 @@ use kael_backend::infrastructure::plugin_list::{Files, For, Held, Listed, Parts 
 
 use serde_json::Value;
 
-use super::{stands, Answer, PluginScreen, Shelf};
-use crate::render::look::{caps, dashed, keys, marker, menu_top, section, Look, Role};
+use super::{stands, Answer, AtWork, Job, PluginScreen, Shelf};
+use crate::render::look::{caps, dashed, key_rows, keys, marker, menu_top, section, Look, Role};
 use crate::render::text::plural;
 use crate::render::width::pad_to_width;
 use crate::render::{clean, display_width, truncate_to_width};
@@ -36,12 +36,12 @@ const NARROW: usize = 50;
 pub(super) fn draw(screen: &PluginScreen, width: usize, height: usize, lk: &Look) -> Drawn {
     let (width, height) = room(width, height);
     let said = || said(screen, width, lk);
-    let under_way = screen.asked.is_some();
+    let at_work = screen.asked.as_ref().map(Job::at_work);
     if let Some(offering) = &screen.offering {
-        return offering.draw(&screen.shelf, said(), under_way, (width, height), lk).drawn(width, height).0;
+        return offering.draw(&screen.shelf, said(), at_work, (width, height), lk).drawn(width, height).0;
     }
     if let Some((deleting, plugin)) = screen.deleting.as_ref().zip(screen.opened()) {
-        return deleting.draw(plugin, said(), under_way, (width, height), lk).drawn(width, height).0;
+        return deleting.draw((&screen.shelf, plugin), said(), at_work, (width, height), lk).drawn(width, height).0;
     }
     if let Some(finding) = &screen.finding {
         return finding.draw(&screen.shelf, screen.host.as_ref().and_then(|host| host.closed()), width, height, lk).drawn(width, height).0;
@@ -51,6 +51,39 @@ pub(super) fn draw(screen: &PluginScreen, width: usize, height: usize, lk: &Look
         None => list(screen, width, height, lk),
     };
     parts.drawn(width, height).0
+}
+
+/// The keys of a page that is read, in as many rows as they take when all of them do something, so
+/// that the text over them stays where it is.
+pub(super) struct Keys<'a> {
+    hints: Vec<(&'a str, &'a str)>,
+    pub rows: usize,
+}
+
+impl<'a> Keys<'a> {
+    /// The way out goes last: it always shows.
+    pub fn new(hints: impl IntoIterator<Item = Option<(&'a str, &'a str)>>, width: usize, lk: &Look) -> Self {
+        let hints: Vec<_> = hints.into_iter().flatten().collect();
+        Self { rows: key_rows(&hints, width, lk).len(), hints }
+    }
+
+    /// Those that do something now: `y` only once the page is read, and nothing but a stop while
+    /// something is `at_work`.
+    pub fn shown(self, at_work: Option<AtWork>, is_read: bool, is_cut: bool, width: usize, lk: &Look) -> Vec<String> {
+        let does = |key: &str| match key {
+            "y" => is_read,
+            "↑↓" => is_cut,
+            _ => true,
+        };
+        let hints: Vec<_> = match at_work {
+            Some(AtWork::CanStop) => vec![("ctrl-c", "stop")],
+            Some(_) => Vec::new(),
+            None => self.hints.into_iter().filter(|(key, _)| does(key)).collect(),
+        };
+        let mut rows = key_rows(&hints, width, lk);
+        rows.resize(self.rows.max(rows.len()), String::new());
+        rows
+    }
 }
 
 /// A line of the list: what a group of plugins has in common, or the plugin at this index.
@@ -153,7 +186,7 @@ impl<'a> Table<'a> {
 }
 
 /// The name of a plugin, with its marketplace where another one has the same name.
-fn title(shelf: &Shelf, plugin: &Listed) -> String {
+pub(super) fn title(shelf: &Shelf, plugin: &Listed) -> String {
     let is_one_of_two = shelf.plugins.iter().filter(|other| other.name == plugin.name && other.place == plugin.place).nth(1).is_some();
     let from = plugin.held.iter().find_map(|held| held.from.as_deref()).filter(|_| is_one_of_two);
     visible(&from.map_or_else(|| plugin.name.clone(), |market| format!("{}@{market}", plugin.name)))
@@ -241,7 +274,7 @@ fn list(screen: &PluginScreen, width: usize, height: usize, lk: &Look) -> Parts 
     let esc = if typed.is_empty() { "close" } else { "clear" };
     if shown.is_empty() {
         let hints = [on_a_door.then_some(("⏎", "add")), Some(("esc", esc))];
-        return Parts { head, body: nothing(shelf, &typed, width, lk), foot, keys: keys(&hints.into_iter().flatten().collect::<Vec<_>>(), width, lk), in_head, ..Parts::default() };
+        return Parts { head, body: nothing(shelf, &typed, width, lk), foot, keys: vec![keys(&hints.into_iter().flatten().collect::<Vec<_>>(), width, lk)], in_head, ..Parts::default() };
     }
     let table = Table::new(shelf, width);
     head.extend(table.heads(lk));
@@ -258,7 +291,7 @@ fn list(screen: &PluginScreen, width: usize, height: usize, lk: &Look) -> Parts 
     if cut {
         body.push(lk.faint(&format!("  {} of {}", row + 1, shown.len())));
     }
-    Parts { head, body, foot, keys: keys(&[("↑↓", "move"), ("⏎", if on_a_door { "add" } else { "open" }), ("esc", esc)], width, lk), in_head, ..Parts::default() }
+    Parts { head, body, foot, keys: vec![keys(&[("↑↓", "move"), ("⏎", if on_a_door { "add" } else { "open" }), ("esc", esc)], width, lk)], in_head, ..Parts::default() }
 }
 
 /// The list as text.
@@ -266,6 +299,9 @@ pub(super) fn sheet(shelf: &Shelf, shown: &[usize], typed: &str, width: usize, l
     let mut rows = vec![menu_top("plugins", &summary(shelf), width, lk)];
     if shown.is_empty() {
         rows.extend(nothing(shelf, &clean(typed), width, lk));
+        if shelf.plugins.is_empty() {
+            rows.push(lk.faint("/plugins add <words> finds one"));
+        }
     } else {
         let table = Table::new(shelf, width);
         rows.extend(table.heads(lk));
@@ -286,25 +322,35 @@ fn opened(screen: &PluginScreen, plugin: &Listed, width: usize, height: usize, l
         head.extend(what);
     }
     let said = said(screen, width, lk);
-    let room = height.saturating_sub(head.len() + 3 + said.len());
-    let shown = screen.reader.shown(|| card(&screen.shelf, plugin, width, lk), width, room, screen.takes(Answer::Yes).then_some("say yes"), lk);
     let names: Vec<&str> = plugin.takes_a_yes().iter().map(|held| held.provider.name()).collect();
-    let yes = format!("say yes: {}", names.join(", "));
+    let is_narrow = width < NARROW;
+    let yes = if is_narrow { "say yes".to_string() } else { format!("say yes: {}", names.join(", ")) };
     let others = screen.can_go_to().map(|(_, to)| format!("add to {}", to.into_iter().map(Provider::name).collect::<Vec<_>>().join(", ")));
-    let mut hints = vec![("esc", "back")];
-    hints.extend((screen.takes(Answer::Yes) && screen.reader.is_read()).then_some(("y", yes.as_str())));
-    hints.extend(screen.takes(Answer::TakeBack).then_some(("n", "take back your yes")));
-    hints.extend(others.as_ref().map(|others| ("a", others.as_str())));
-    hints.extend(screen.can_delete().then_some(("d", "delete")));
-    hints.extend(shown.is_cut.then_some(("↑↓", "scroll")));
-    Parts { head, body: shown.body, foot: std::iter::once(shown.under).chain(said).collect(), keys: keys(&hints, width, lk), ..Parts::default() }
+    let hints = [
+        screen.takes(Answer::Yes).then_some(("y", yes.as_str())),
+        screen.takes(Answer::TakeBack).then_some(("n", if is_narrow { "take it back" } else { "take back your yes" })),
+        others.as_ref().map(|others| ("a", others.as_str())),
+        screen.can_delete().then_some(("d", "delete")),
+        Some(("↑↓", "scroll")),
+        Some(("esc", "back")),
+    ];
+    let keys = Keys::new(hints, width, lk);
+    let room = height.saturating_sub(head.len() + 2 + keys.rows + said.len());
+    let shown = screen.reader.shown(|| card(&screen.shelf, plugin, width, lk), width, room, screen.takes(Answer::Yes).then_some("say yes"), lk);
+    let keys = keys.shown(screen.asked.as_ref().map(Job::at_work), screen.reader.is_read(), shown.is_cut, width, lk);
+    Parts { head, body: shown.body, foot: std::iter::once(shown.under).chain(said).collect(), keys, ..Parts::default() }
 }
 
 /// What came of the person's answer.
 fn said(screen: &PluginScreen, width: usize, lk: &Look) -> Vec<String> {
+    let what = match screen.asked.as_ref().map(Job::at_work) {
+        None => "",
+        Some(AtWork::GoesOn) => "One moment…",
+        Some(AtWork::CanStop) => "One moment, the AI's own command is at work…",
+        Some(AtWork::Stopping) => "Stopping…",
+    };
     match &screen.said {
-        _ if screen.asked.as_ref().is_some_and(|job| !job.goes_on) => vec![lk.faint("One moment, the AI's own command is at work. ctrl-c stops it…")],
-        _ if screen.asked.is_some() => vec![lk.faint("One moment…")],
+        _ if !what.is_empty() => wrapped(what, width, |l| lk.faint(l)),
         Some((Ok(line), _)) => wrapped(&visible(&format!("✓ {line}")), width, |l| lk.ink(l)),
         Some((Err(why), _)) => wrapped(&visible(&format!("✗ {why}")), width, |l| lk.alert(l)),
         None => Vec::new(),

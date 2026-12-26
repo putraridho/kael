@@ -15,6 +15,8 @@ pub(super) struct Reader {
     pub read: Cell<usize>,
     /// The rows at this width, so that a long text is wrapped once.
     rows: RefCell<Option<(usize, Vec<String>)>>,
+    /// How many rows there was room for.
+    room: Cell<usize>,
 }
 
 /// The rows that fit, what stands under them, and whether there are more.
@@ -37,13 +39,14 @@ impl Reader {
         self.rows.borrow().as_ref().is_some_and(|(_, rows)| self.read.get() >= rows.len())
     }
 
+    /// A page down shows the rows after the ones that were on the screen, and none is skipped.
     pub fn key(&self, k: &KeyEvent) {
-        let at = self.scroll.get();
+        let (at, page) = (self.scroll.get(), self.room.get().clamp(1, 10));
         self.scroll.set(match k.code {
             KeyCode::Up => at.saturating_sub(1),
             KeyCode::Down => at.saturating_add(1),
-            KeyCode::PageUp => at.saturating_sub(10),
-            KeyCode::PageDown => at.saturating_add(10),
+            KeyCode::PageUp => at.saturating_sub(page),
+            KeyCode::PageDown => at.saturating_add(page),
             KeyCode::Home => 0,
             KeyCode::End => usize::MAX,
             _ => at,
@@ -61,6 +64,7 @@ impl Reader {
         let rows = kept.as_ref().map(|(_, rows)| rows.as_slice()).unwrap_or_default();
         let from = self.scroll.get().min(rows.len().saturating_sub(room.max(1)));
         self.scroll.set(from);
+        self.room.set(room);
         let to = (from + room).min(rows.len());
         if from <= self.read.get() {
             self.read.set(self.read.get().max(to));

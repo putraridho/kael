@@ -423,6 +423,9 @@ fn a_plugin_is_found_read_added_and_deleted_on_one_screen(w: &World) -> R {
     p.expect("Added timer to codex", 20, "that it is added")?;
     wait_prompt(&mut p, 5, "the prompt")?;
     p.send("/plugins delete timer\r")?;
+    p.expect("Enter the same line again to delete it", 20, "what goes with it")?;
+    wait_prompt(&mut p, 5, "the prompt")?;
+    p.send("/plugins delete timer\r")?;
     p.expect("Deleted timer from codex", 20, "that it is deleted")?;
     wait_prompt(&mut p, 5, "the prompt")?;
     quit_with_ctrl_d(&mut p)?;
@@ -441,6 +444,7 @@ fn a_plugin_is_found_read_added_and_deleted_on_one_screen(w: &World) -> R {
     if std::path::Path::new(&path_in(&w.home, ".claude/plugins/cache")).exists() {
         fail!("nothing is installed before the yes");
     }
+    q.settle(1.1)?;
     q.send("y")?;
     on_screen(&mut q, "Added tidy to claude and codex", 20, "that both have it")?;
     on_screen(&mut q, "d  delete", 5, "the key to delete it")?;

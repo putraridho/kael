@@ -13,13 +13,13 @@ const WIDEST: usize = 96;
 const TALLEST: usize = 28;
 
 /// The rows of a page: what stands above the part that grows, that part (cut or padded to the
-/// room left), what stands below it, and the keys on the last row.
+/// room left), what stands below it, and the keys on the last rows.
 #[derive(Default)]
 pub struct Parts {
     pub head: Vec<String>,
     pub body: Vec<String>,
     pub foot: Vec<String>,
-    pub keys: String,
+    pub keys: Vec<String>,
     /// The cursor's row counted in `head`, or in `foot`.
     pub in_head: Option<(usize, usize)>,
     pub in_foot: Option<(usize, usize)>,
@@ -29,12 +29,13 @@ impl Parts {
     /// The whole page. On a screen too short for all of it, the first rows give way to the
     /// buttons and the keys; the second value is whether it all fits and the text can be read.
     pub fn drawn(mut self, width: usize, height: usize) -> (Drawn, bool) {
-        let room = height.saturating_sub(self.head.len() + self.foot.len() + 2);
+        let end = 1 + self.keys.len();
+        let room = height.saturating_sub(self.head.len() + self.foot.len() + end);
         self.body.resize(room, String::new());
-        let spare = (self.head.len() + room + self.foot.len() + 2).saturating_sub(height);
+        let spare = (self.head.len() + room + self.foot.len() + end).saturating_sub(height);
         let foot_at = self.head.len() + room;
         let cursor = self.in_head.or(self.in_foot.map(|(r, c)| (foot_at + r, c)));
-        let rows = [self.head, self.body, self.foot, vec![String::new(), self.keys]].concat();
+        let rows = [self.head, self.body, self.foot, vec![String::new()], self.keys].concat();
         let rows = rows.into_iter().skip(spare).map(|r| truncate_to_width(&r, width)).collect();
         let cursor = cursor.and_then(|(r, c)| Some((r.checked_sub(spare)?, c.min(width.saturating_sub(1)))));
         (Drawn { rows, cursor }, room >= 2 && spare == 0)

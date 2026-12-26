@@ -19,6 +19,9 @@ pub enum Found {
     Plugin(Box<ToAdd>),
 }
 
+/// What Kael's own marketplace says of a plugin that says nothing of itself.
+const ADDED: &str = "Added in Kael";
+
 /// A place as the person writes it.
 enum Named {
     Folder(PathBuf),
@@ -92,7 +95,7 @@ fn bare(source: Source, called: &Path, have: &[Listed], stop: &Stop) -> Result<F
     }
     let own = ADDS_TO.into_iter().find_map(|provider| Unpacked::read(&folder, &json!({}), provider).own_name);
     let name = own.or_else(|| Some(called.file_name()?.to_string_lossy().into_owned())).filter(|name| is_a_name(name)).ok_or("its name is not one that an AI takes: letters, digits, dots, - and _")?;
-    let entry = json!({ "name": name, "source": kaels::source(&source, &name), "description": "Added in Kael" });
+    let entry = json!({ "name": name, "source": kaels::source(&source, &name), "description": ADDED });
     let offer = Offer {
         description: String::new(),
         marketplace: kaels::NAME.into(),
@@ -142,7 +145,7 @@ fn to_add(mut offer: Offer, folder: PathBuf, downloads: Vec<super::Download>, is
     });
     let first = of.iter().find_map(|(_, of)| of.as_ref().ok());
     if let Some(first) = first.filter(|_| offer.description.is_empty()) {
-        offer.description = first.description.clone();
+        offer.description = Some(&first.description).filter(|text| *text != ADDED).cloned().unwrap_or_default();
     }
     let mut notes = Vec::new();
     if let Some((_, Ok(plugin))) = of.iter().find(|(provider, _)| *provider == Provider::Claude) {
