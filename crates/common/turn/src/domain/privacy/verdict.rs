@@ -43,6 +43,11 @@ impl Verdict {
         }
     }
 
+    /// Refuses `provider`, for `why` where there is no reason yet.
+    pub fn deny(&mut self, provider: ProviderId, why: &str) {
+        self.denials.entry(provider).or_insert_with(|| why.to_string());
+    }
+
     pub fn permits(&self, provider: ProviderId) -> bool {
         self.denial(provider).is_none()
     }

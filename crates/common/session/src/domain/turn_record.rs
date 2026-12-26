@@ -2,6 +2,8 @@
 
 use kael_shared::ProviderId;
 
+use super::files_seen::FilesSeen;
+
 /// One finished (or failed) turn, as the hand-off needs to remember it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TurnRecord {
@@ -78,6 +80,9 @@ pub struct TurnShown {
     /// What came of each tool call in [`TurnRecord::tools`], in the same order: whether it
     /// worked, a line of what it returned, and the change an edit made.
     pub steps: Vec<ShownStep>,
+    /// The files that the tools of a turn in another app had to do with, without those of the turns
+    /// before it: the privacy rules go by them, and nothing shows them.
+    pub files: FilesSeen,
 }
 
 /// One tool call as a reopened session shows it.

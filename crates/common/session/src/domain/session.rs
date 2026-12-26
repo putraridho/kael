@@ -1,9 +1,10 @@
 //! The conversation as the router saw it: the turn log, which provider has seen how much
 //! of it, and the CLI session each provider resumes.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use super::catch_up::{self, char_count, CHARS_PER_TOKEN};
+use super::files_seen::FilesSeen;
 use super::own_chat::OwnChat;
 use super::session_name::{legacy_source, NameSource, NewName, SessionName};
 use super::turn_record::{TurnRecord, TurnShown, INTERRUPTED_NOTE, ROLLBACK_NOTE, UNDO_NOTE};
@@ -29,6 +30,8 @@ pub struct Sessions {
     pub( crate) go_told: bool,
     /// Part of what this session carries on ran on an uncensored model.
     pub( crate) uncensored_before: bool,
+    /// The files that the turns this session sums up had to do with, by the provider that ran them.
+    pub( crate) files_before: BTreeMap<ProviderId, FilesSeen>,
     /// The name was changed here since the session was read or saved.
     pub( crate) renamed: bool,
     /// The provider's own chat this session shows, until that provider goes on in a copy of it.
@@ -420,7 +423,7 @@ impl Sessions {
     /// A new conversation with the logged turns before `len` and no CLI session: every
     /// provider is owed those turns (a fork).
     pub fn forked(&self, len: usize) -> Self {
-        Self { log: self.log.iter().take(len).cloned().collect(), uncensored_before: self.uncensored_before, ..Self::default() }.counted_as(self).with_security_of(self)
+        Self { log: self.log.iter().take(len).cloned().collect(), uncensored_before: self.uncensored_before, files_before: self.files_before.clone(), ..Self::default() }.counted_as(self).with_security_of(self)
     }
 
     /// Takes back the note [`Sessions::record_undo`] left, while it is still the last turn
@@ -472,7 +475,29 @@ impl Sessions {
     /// Start over with nothing but a summary of what was said (`/compact`), as part of the same
     /// `conversation`.
     pub fn compacted(&self, conversation: Option<String>) -> Self {
-        Self { carries_on: conversation, uncensored_before: self.ran_uncensored(), ..Self::default() }.with_security_of(self)
+        Self { carries_on: conversation, uncensored_before: self.ran_uncensored(), ..Self::default() }.with_security_of(self).with_files_of(self)
+    }
+
+    /// The files that the conversation had to do with, by the provider that ran the turn. Empty for
+    /// a turn that Kael ran.
+    pub fn files(&self) -> BTreeMap<ProviderId, FilesSeen> {
+        let mut all = self.files_before.clone();
+        for turn in self.log.iter().filter(|turn| !turn.shown.files.is_empty()) {
+            all.entry(turn.provider).or_default().extend(&turn.shown.files);
+        }
+        all
+    }
+
+    /// Has what `other` had to do with, which this session sums up.
+    pub fn with_files_of(mut self, other: &Self) -> Self {
+        self.files_before = other.files();
+        self
+    }
+
+    /// Whether `p` gets something of the conversation with its next prompt: turns it has not lived
+    /// through, or what the first prompt sums up.
+    pub fn is_to_be_told(&self, p: ProviderId) -> bool {
+        self.missed_turns(p) > 0 || self.session_id(p).is_none()
     }
 
     pub fn reset(&mut self) {

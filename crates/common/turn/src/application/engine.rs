@@ -326,7 +326,7 @@ impl Engine {
     pub fn summary_context(&mut self, focus: Option<&str>) -> SummaryContext<'_> {
         self.lend_mode(Mode::Plan);
         self.judge_by(&format!("{SUMMARY_WORDS} {}", focus.unwrap_or_default()));
-        let known = Sessions::default().with_security_of(&self.sessions);
+        let known = Sessions::default().with_security_of(&self.sessions).with_files_of(&self.sessions);
         SummaryContext {
             sessions: std::mem::replace(&mut self.sessions, known),
             routing: std::mem::take(&mut self.routing),

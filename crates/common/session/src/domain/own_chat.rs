@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use super::catch_up::truncate_chars;
+use super::files_seen::FilesSeen;
 use super::saved_session::SAVED_REPLY_CHARS;
 use super::turn_record::TurnRecord;
 use kael_shared::ProviderId;
@@ -24,9 +25,9 @@ pub struct OwnChat {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChatNow {
     pub turns: Vec<TurnRecord>,
-    /// Every text its tools were called with, of which a turn has one line each: a privacy rule
-    /// goes by all that a provider would get.
-    pub inputs: String,
+    /// The files its tools had to do with, also of what was taken back: a privacy rule goes by all
+    /// that a provider would get.
+    pub files: FilesSeen,
     /// The folder the app has it under, where its CLI has to be told to copy it.
     pub started_in: Option<PathBuf>,
 }
@@ -34,7 +35,7 @@ pub struct ChatNow {
 impl ChatNow {
     /// About how much text it has.
     pub fn bytes(&self) -> usize {
-        self.turns.iter().map(|t| t.prompt.len() + t.reply.len()).sum::<usize>() + self.inputs.len()
+        self.turns.iter().map(|t| t.prompt.len() + t.reply.len()).sum::<usize>() + self.files.bytes()
     }
 }
 

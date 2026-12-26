@@ -17,7 +17,7 @@ const ONE_MORE: &str = "{\"payload\":{\"type\":\"message\",\"role\":\"user\",\"c
 fn reads(r: &mut Rig, repo: &Repo, provider: ProviderId) -> PathBuf {
     let path = repo.0.join("rollout-1-theirs.jsonl");
     std::fs::write(&path, TWO_TURNS).unwrap();
-    let turns = session_import::load(Source::Codex, &path).unwrap();
+    let turns = session_import::load(Source::Codex, &path, &repo.0).unwrap();
     let chat = OwnChat { provider, thread: "theirs".into(), path: path.clone(), turns: turns.len() };
     r.engine.read_own_chat(chat, turns, None, NOW - 5);
     path
@@ -111,7 +111,7 @@ async fn a_chat_that_is_gone_or_can_not_be_copied_goes_as_text() {
     let steps = "{\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"content\":\"their request\"}\n{\"type\":\"PLANNER_RESPONSE\",\"content\":\"their answer\"}\n";
     std::fs::create_dir_all(path.join(".system_generated/logs")).unwrap();
     std::fs::write(path.join(".system_generated/logs/transcript.jsonl"), steps).unwrap();
-    let turns = session_import::load(Source::Antigravity, &path).unwrap();
+    let turns = session_import::load(Source::Antigravity, &path, &repo.0).unwrap();
     r.engine.read_own_chat(OwnChat { provider: Gemini, thread: "theirs".into(), path, turns: 1 }, turns, None, NOW);
     r.turn("go on", want(TaskType::Feature)).await;
     let sent = r.started()[0].clone();
@@ -158,7 +158,7 @@ async fn the_privacy_rules_go_by_what_the_chat_says() {
         let path = repo.0.join("rollout-1-theirs.jsonl");
         let private = |text: &str| text.replace("their first request", "read secrets/key.txt");
         std::fs::write(&path, private(TWO_TURNS)).unwrap();
-        let turns = session_import::load(Source::Codex, &path).unwrap();
+        let turns = session_import::load(Source::Codex, &path, &repo.0).unwrap();
         r.engine.read_own_chat(OwnChat { provider: Codex, thread: "theirs".into(), path: path.clone(), turns: 2 }, turns, None, NOW);
         std::fs::write(&path, private(now)).unwrap();
         r.engine.guards.privacy = Policy::parse("block secrets/** from codex", From::User).0;
@@ -244,7 +244,7 @@ async fn a_long_chat_can_be_gone_on_with() {
     let path = repo.0.join("rollout-1-theirs.jsonl");
     let turn = |n: usize| TWO_TURNS.lines().skip(1).take(2).map(|l| l.replace("their first", &format!("{n} {}", "word ".repeat(20_000))) + "\n").collect::<String>();
     std::fs::write(&path, TWO_TURNS.lines().next().unwrap().to_string() + "\n" + &(0..80).map(turn).collect::<String>()).unwrap();
-    let turns = session_import::load(Source::Codex, &path).unwrap();
+    let turns = session_import::load(Source::Codex, &path, &repo.0).unwrap();
     r.engine.read_own_chat(OwnChat { provider: Codex, thread: "theirs".into(), path, turns: 80 }, turns, None, NOW);
     for _ in 0..2 {
         assert_eq!(r.turn("go on", want(TaskType::Feature)).await.status, TurnStatus::Answered);
@@ -260,7 +260,7 @@ async fn the_privacy_rules_go_by_what_its_tools_got_too() {
     let path = repo.0.join("rollout-1-theirs.jsonl");
     let call = r#"{"payload":{"type":"function_call","name":"shell","arguments":"{\"command\":[\"bash\",\"-lc\",\"cd /p\\ncat secrets/key.txt\"]}"}}"#;
     std::fs::write(&path, format!("{TWO_TURNS}{call}\n")).unwrap();
-    let turns = session_import::load(Source::Codex, &path).unwrap();
+    let turns = session_import::load(Source::Codex, &path, &repo.0).unwrap();
     assert_eq!(turns[1].tools, ["bash cd /p"], "a row shows only the first line");
     r.engine.read_own_chat(OwnChat { provider: Codex, thread: "theirs".into(), path, turns: 2 }, turns, None, NOW);
     r.engine.guards.privacy = Policy::parse("block secrets/** from codex", From::User).0;
@@ -290,7 +290,7 @@ async fn the_model_that_ran_the_chat_last_goes_on_with_it_and_its_name_is_kept()
     for model in [models[0], models[models.len() - 1]] {
         let path = repo.0.join("rollout-1-theirs.jsonl");
         std::fs::write(&path, format!("{{\"type\":\"turn_context\",\"payload\":{{\"model\":\"{model}\"}}}}\n{TWO_TURNS}")).unwrap();
-        let turns = session_import::load(Source::Codex, &path).unwrap();
+        let turns = session_import::load(Source::Codex, &path, &repo.0).unwrap();
         r.engine.read_own_chat(OwnChat { provider: Codex, thread: "theirs".into(), path, turns: 2 }, turns, Some("Its own name"), NOW);
         assert_eq!(r.engine.routing.current.as_ref().map(|(p, m)| (*p, m.as_str())), Some((Codex, model)));
         assert_eq!(r.engine.sessions.name(), Some("Its own name"));

@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use crate::domain::catch_up::truncate_chars;
 use crate::domain::saved_session::{SavedSession, SAVED_REPLY_CHARS};
+use crate::domain::files_seen::FilesSeen;
 use crate::domain::own_chat::OwnChat;
 use crate::domain::session::Sessions;
 use crate::domain::session_name::NameSource;
@@ -21,6 +22,8 @@ use kael_shared::ProviderId;
 struct TurnWire<'a> {
     #[serde(skip_serializing_if = "is_zero")]
     asked_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    files: Option<FilesWire<'a>>,
     model: &'a str,
     ok: bool,
     prompt: &'a str,
@@ -35,6 +38,25 @@ struct TurnWire<'a> {
     #[serde(skip_serializing_if = "is_zero")]
     took_ms: u64,
     tools: &'a [String],
+}
+
+/// The files a turn had to do with, as saved.
+#[derive(Serialize)]
+struct FilesWire<'a> {
+    named: Vec<&'a str>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    untold: BTreeMap<&'a str, &'a str>,
+}
+
+fn files_wire(files: &FilesSeen) -> Option<FilesWire<'_>> {
+    (!files.is_empty()).then(|| FilesWire { named: files.named().collect(), untold: files.untold().collect() })
+}
+
+fn files_from_json(v: &Value) -> FilesSeen {
+    let mut files = FilesSeen::default();
+    v.get("named").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).for_each(|path| files.name(path));
+    v.get("untold").and_then(Value::as_object).into_iter().flatten().for_each(|(path, by)| files.cannot_tell(path, by.as_str().unwrap_or_default()));
+    files
 }
 
 /// What came of one tool call, as saved.
@@ -91,6 +113,9 @@ struct SessionsWire<'a> {
     /// The turns before this one don't count as context.
     #[serde(skip_serializing_if = "is_zero")]
     counted_from: u64,
+    /// The files that what was summed up had to do with, by the provider that ran it.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    files_before: BTreeMap<&'a str, FilesWire<'a>>,
     ids: BTreeMap<&'a str, &'a str>,
     log: Vec<TurnWire<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -146,6 +171,7 @@ fn sessions_wire(sessions: &Sessions, reply_cap: Option<usize>) -> SessionsWire<
     SessionsWire {
         carries_on: sessions.carries_on(),
         counted_from: sessions.counted_from as u64,
+        files_before: sessions.files_before.iter().filter_map(|(p, files)| Some((p.as_str(), files_wire(files)?))).collect(),
         ids: sessions.ids.iter().map(|(p, id)| (p.as_str(), id.as_str())).collect(),
         seen: sessions.seen.iter().filter(|(p, _)| sessions.own_chat_of(**p).is_none()).map(|(p, n)| (p.as_str(), *n)).collect(),
         log: sessions
@@ -153,6 +179,7 @@ fn sessions_wire(sessions: &Sessions, reply_cap: Option<usize>) -> SessionsWire<
             .iter()
             .map(|r| TurnWire {
                 asked_ms: r.shown.asked_ms,
+                files: files_wire(&r.shown.files),
                 route: &r.shown.route,
                 steps: r.shown.steps.iter().map(step_wire).collect(),
                 thinking: &r.shown.thinking,
@@ -189,6 +216,7 @@ fn sessions_from_json(v: &Value) -> Sessions {
         counted_from: v.get("counted_from").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()).unwrap_or(0),
         security: kept("security"),
         own_chat: v.get("own_chat").and_then(own_chat_from_json),
+        files_before: v.get("files_before").and_then(Value::as_object).into_iter().flatten().filter_map(|(p, files)| Some((provider(p)?, files_from_json(files)))).collect(),
         uncensored_before: v.get("uncensored_before").and_then(Value::as_bool).unwrap_or(false),
         ..Sessions::default()
     };
@@ -213,6 +241,7 @@ fn sessions_from_json(v: &Value) -> Sessions {
                     route: text("route").unwrap_or_default().to_string(),
                     thinking: text("thinking").unwrap_or_default().to_string(),
                     steps: e.get("steps").and_then(Value::as_array).map(|a| a.iter().map(step_from_json).collect()).unwrap_or_default(),
+                    files: e.get("files").map(files_from_json).unwrap_or_default(),
                 },
             });
         }

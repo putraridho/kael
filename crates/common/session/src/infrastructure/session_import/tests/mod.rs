@@ -1,6 +1,7 @@
 //! Tests for reading the chats that were started in a provider's own app.
 
 mod apps;
+mod files;
 mod kept_apart;
 mod lists;
 
@@ -38,6 +39,26 @@ const CODEX: &str = r#"{"type":"session_meta","payload":{"id":"x","cwd":"/p"}}
 {"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Here they are."}]}}
 {"type":"event_msg","payload":{"type":"token_count"}}
 "#;
+
+/// The project these chats are about.
+const PROJECT: &str = "/p";
+
+fn load(source: Source, path: &Path) -> Result<Vec<TurnRecord>, String> {
+    super::load(source, path, Path::new(PROJECT))
+}
+
+fn load_all(source: Source, path: &Path) -> Result<ChatNow, String> {
+    super::load_all(source, path, Path::new(PROJECT))
+}
+
+fn chat_now(chat: &OwnChat) -> Option<ChatNow> {
+    super::chat_now(chat, Path::new(PROJECT))
+}
+
+/// The files that the privacy rules know a chat had to do with.
+fn named(chat: &ChatNow) -> String {
+    chat.files.named().collect::<Vec<_>>().join("\n")
+}
 
 fn prompts(turns: &[TurnRecord]) -> Vec<&str> {
     turns.iter().map(|t| t.prompt.as_str()).collect()

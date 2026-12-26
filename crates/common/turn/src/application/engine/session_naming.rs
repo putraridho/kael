@@ -18,7 +18,7 @@ use kael_session::domain::session::Sessions;
 use kael_session::domain::session_name::{clean_generated_name, naming_request, provisional_name, NameSource, NewName};
 use kael_shared::{Measurement, ProviderId, Usage};
 
-use crate::application::guards::TurnFacts;
+use crate::application::guards::{CatchUps, TurnFacts};
 use crate::domain::naming_model::{naming_candidates, NAMING_REASON};
 use super::Engine;
 
@@ -208,9 +208,16 @@ impl Engine {
         let go = self.sessions.security().is_none() && self.sessions.providers_used().contains(&ProviderId::OpenCodeGo);
         let mut admitted = naming_candidates(&usable, |spec| allow.permits(spec.billing) && (go || spec.provider != ProviderId::OpenCodeGo));
         let mut refused = None;
+        let files = self.guards.verdict_on_files(&self.dir, &self.sessions.files());
+        admitted.retain(|spec| {
+            let denial = files.denial(spec.provider);
+            let keep = denial.is_none();
+            refused = refused.take().or(denial);
+            keep
+        });
         for text in self.sessions.whole_text() {
             tokio::task::yield_now().await;
-            let turn = TurnFacts { root: &self.dir, prompt: &text, catch_ups: &[], task: None, attached: &[], pinned: false, attempts: 0 };
+            let turn = TurnFacts { root: &self.dir, prompt: &text, catch_ups: &CatchUps::default(), task: None, attached: &[], pinned: false, attempts: 0 };
             let verdict = self.guards.verdict(&turn);
             admitted.retain(|spec| {
                 let denial = verdict.denial(spec.provider);

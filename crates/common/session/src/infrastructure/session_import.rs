@@ -4,11 +4,12 @@
 //! readers for exactly the fields used; a line that does not fit is skipped, so a format change
 //! loses detail, never the chat.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 mod antigravity;
+mod calls;
 mod claude;
 mod codex;
 mod grok;
@@ -212,26 +213,54 @@ pub fn discover(homes: &Homes, project: &Path, apps: &[Source], kaels: &HashSet<
         .collect()
 }
 
-fn read(source: Source, path: &Path, part: Part) -> std::io::Result<ChatNow> {
+fn read(source: Source, path: &Path, project: &Path, part: Part) -> std::io::Result<ChatNow> {
     match source {
-        Source::ClaudeCode => claude::claude_turns(path, part),
-        Source::Codex => codex::codex_turns(path, part),
-        Source::Antigravity => antigravity::antigravity_turns(path, part),
-        Source::Grok => grok::grok_turns(path, part),
+        Source::ClaudeCode => claude::claude_turns(path, project, part),
+        Source::Codex => codex::codex_turns(path, project, part),
+        Source::Antigravity => antigravity::antigravity_turns(path, project, part),
+        Source::Grok => grok::grok_turns(path, project, part),
     }
 }
 
-/// The whole conversation of a chat.
-pub fn load(source: Source, path: &Path) -> Result<Vec<TurnRecord>, String> {
-    load_all(source, path).map(|chat| chat.turns)
+/// The whole conversation of a chat about `project`.
+pub fn load(source: Source, path: &Path, project: &Path) -> Result<Vec<TurnRecord>, String> {
+    load_all(source, path, project).map(|chat| chat.turns)
 }
 
-fn load_all(source: Source, path: &Path) -> Result<ChatNow, String> {
-    let chat = read(source, path, Part::Whole).map_err(|e| e.to_string())?;
+fn load_all(source: Source, path: &Path, project: &Path) -> Result<ChatNow, String> {
+    let mut chat = read(source, path, project, Part::Whole).map_err(|e| e.to_string())?;
     if chat.turns.is_empty() {
         return Err("no conversation found in that history".to_string());
     }
+    let mut links = Links { project: std::fs::canonicalize(project).unwrap_or_else(|_| project.to_path_buf()), known: HashMap::new() };
+    chat.turns.iter_mut().map(|turn| &mut turn.shown.files).chain([&mut chat.files]).for_each(|files| files.follow_links(|path| links.end_of(path)));
     Ok(chat)
+}
+
+/// Where the links in a project lead: a rule goes by the name of a file, and a link has another.
+struct Links {
+    project: PathBuf,
+    known: HashMap<String, Option<String>>,
+}
+
+/// A longer text is no path.
+const LONGEST_PATH: usize = 1024;
+
+impl Links {
+    /// The path of the file at `path`, when it is another one.
+    fn end_of(&mut self, path: &str) -> Option<String> {
+        if path.len() > LONGEST_PATH || path.starts_with(['-', '~']) {
+            return None;
+        }
+        let project = &self.project;
+        let read = |path: &str| {
+            let written = project.join(path.trim_end_matches([',', ';', ':', ')', '.']));
+            let real = std::fs::canonicalize(&written).ok().filter(|real| *real != written)?;
+            let real = real.strip_prefix(project).unwrap_or(&real).to_string_lossy().into_owned();
+            (!real.is_empty()).then_some(real)
+        };
+        self.known.entry(path.to_string()).or_insert_with(|| read(path)).clone()
+    }
 }
 
 /// How much of the end of a conversation a preview reads.
@@ -241,18 +270,18 @@ const LONG_PREVIEW: u64 = 32 * 1024 * 1024;
 
 /// The last turns of a chat, quickly.
 pub fn last_turns(source: Source, path: &Path) -> Vec<TurnRecord> {
-    let end = |bytes| read(source, path, Part::End(bytes)).map(|chat| chat.turns).unwrap_or_default();
+    let end = |bytes| read(source, path, Path::new(""), Part::End(bytes)).map(|chat| chat.turns).unwrap_or_default();
     let turns = end(PREVIEW);
     if turns.is_empty() { end(LONG_PREVIEW) } else { turns }
 }
 
 /// What `chat` holds now; `None` when it can't be read any more.
-pub fn chat_now(chat: &OwnChat) -> Option<ChatNow> {
+pub fn chat_now(chat: &OwnChat, project: &Path) -> Option<ChatNow> {
     let path = match chat.provider {
         ProviderId::Codex => codex::newest(&chat.path, &chat.thread),
         _ => chat.path.clone(),
     };
-    let now = load_all(Source::of(chat.provider)?, &path).ok()?;
+    let now = load_all(Source::of(chat.provider)?, &path, project).ok()?;
     let started_in = (chat.provider == ProviderId::Grok).then(|| grok::started_in(&path)).flatten();
     Some(ChatNow { started_in, ..now })
 }

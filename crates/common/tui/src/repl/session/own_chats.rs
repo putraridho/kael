@@ -76,7 +76,7 @@ impl Repl {
             return;
         }
         let (style, app) = (self.out_style(), chat.source.label());
-        let turns = match session_import::load(chat.source, &chat.path) {
+        let turns = match session_import::load(chat.source, &chat.path, self.engine.dir()) {
             Ok(turns) => turns,
             Err(e) => return self.console.out(&crate::render::problem_block(&format!("That {app} chat can't be read"), &[e], &["You are still in the same chat".to_string()], style)),
         };

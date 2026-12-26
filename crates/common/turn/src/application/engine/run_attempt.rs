@@ -108,7 +108,7 @@ impl Engine {
         }
         let chat = self.sessions.own_chat_of(provider)?.clone();
         let app = chat.app();
-        let why = match self.session_store.own_chat_now(&chat) {
+        let why = match self.session_store.own_chat_now(&chat, &self.dir) {
             Some(now) if !chat.is_as_opened(self.sessions.log(), &now.turns) => format!("the chat went on in {app} since you opened it, and this one goes on from what you see here"),
             None => format!("the chat can't be read in {app} any more"),
             Some(now) if backend.copy_session(now.started_in.as_deref()) => return Some((chat.thread, now.bytes())),
