@@ -456,17 +456,17 @@ async fn a_message_sent_while_the_work_is_grilled_reaches_the_builder_and_a_stop
     assert!(prompts[2].1.contains("also handle page 0"), "{}", prompts[2].1);
     assert_eq!(prompts.len(), 4, "and the new work is grilled again");
 
-    let mut g = grilling(&[Claude, Codex], &["sleep 5; printf 'FIN:VERDICT: ACCEPT\\n'"]);
+    let mut g = grilling(&[Claude, Codex], &["sleep 30; printf 'FIN:VERDICT: ACCEPT\\n'"]);
     let pilot = Arc::new(FakePilot::default());
     g.r.d.pilot = Some(pilot.clone());
     let person = async {
         soon(|| (g.prompts().len() == 2).then_some(())).await;
         pilot.queued.lock().unwrap().push_back(PilotMessage::Stop);
+        Instant::now()
     };
-    let started = Instant::now();
-    let (res, ()) = tokio::join!(g.r.d.delegate(brief("add paging")), person);
+    let (res, stopped) = tokio::join!(g.r.d.delegate(brief("add paging")), person);
     assert!(!res.ok && res.error.as_deref().unwrap().contains("stopped worker"), "{:?}", res.error);
-    assert!(started.elapsed() < Duration::from_secs(4), "the reviewer is cut, not waited out");
+    assert!(stopped.elapsed() < Duration::from_secs(20), "the reviewer is cut, not waited out");
     soon(|| lock(&g.r.d.live).is_empty().then_some(())).await;
 }
 
