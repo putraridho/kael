@@ -13,6 +13,9 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use kael_shared::infrastructure::private_file;
 
 use super::API_KEY_ENV;
 
@@ -20,6 +23,8 @@ use super::API_KEY_ENV;
 pub const HOME_ENV: &str = "GROK_HOME";
 /// The mirror's folder name, under Kael's state folder.
 const MIRROR_DIR: &str = "grok-key-home";
+/// How long ago a file was written that nobody is at any more.
+const A_MOMENT: Duration = Duration::from_secs(60);
 
 /// Whether `name` is part of the saved login (`auth.json`, its locks and temp files).
 fn is_login_file(name: &str) -> bool {
@@ -49,28 +54,28 @@ pub fn sync_mirror(real: &Path, mirror: &Path) -> io::Result<()> {
 }
 
 /// [`sync_mirror`] with files called `own` that are the mirror's, not links. Another turn can do the
-/// same at the same time, and then what is there already, or gone already, is as it should be. A file
-/// that Grok put in the place of a link goes once the real one is newer.
-pub(super) fn sync_mirror_without(real: &Path, mirror: &Path, own: &[&str]) -> io::Result<()> {
+/// same at the same time, and then what is there already, or gone already, is as it should be. Where Grok put
+/// a file or a folder in the place of a link, [`settle`] takes it to the real home.
+pub(super) fn sync_mirror_without(real: &Path, mirror: &Path, own: &[String]) -> io::Result<()> {
     std::fs::create_dir_all(mirror)?;
     for entry in std::fs::read_dir(mirror)? {
         let entry = entry?;
         let name = entry.file_name();
         let path = entry.path();
         let Ok(is_link) = entry.file_type().map(|kind| kind.is_symlink()) else { continue };
-        let is_own = own.iter().any(|own| name == *own);
+        let is_own = own.iter().any(|own| name == own.as_str());
         let wanted = !is_login_file(&name.to_string_lossy()) && !is_own && real.join(&name).symlink_metadata().is_ok();
-        let changed = |path: &Path| path.metadata().ok().filter(|about| about.is_file())?.modified().ok();
-        let is_old = !is_link && wanted && changed(&path).zip(changed(&real.join(&name))).is_some_and(|(its, now)| its < now);
-        if is_link && !wanted || is_old {
+        if is_link && !wanted {
             unless(io::ErrorKind::NotFound, std::fs::remove_file(&path))?;
         } else if !is_link && is_login_file(&name.to_string_lossy()) {
             unless(io::ErrorKind::NotFound, remove_any(&path))?;
+        } else if !is_link && !is_own {
+            settle(&path, &real.join(&name));
         }
     }
     for entry in std::fs::read_dir(real)? {
         let name = entry?.file_name();
-        if is_login_file(&name.to_string_lossy()) || own.iter().any(|own| name == *own) {
+        if is_login_file(&name.to_string_lossy()) || own.iter().any(|own| name == own.as_str()) {
             continue;
         }
         let link = mirror.join(&name);
@@ -79,6 +84,31 @@ pub(super) fn sync_mirror_without(real: &Path, mirror: &Path, own: &[&str]) -> i
         }
     }
     Ok(())
+}
+
+/// Take what Grok made at `path` of the mirror to `real`, where it would be without the mirror. Of
+/// two files the later one counts; a folder that the person has too is put aside. What was made a
+/// moment ago stays, since a turn can be at it.
+fn settle(path: &Path, real: &Path) {
+    let changed = |path: &Path| path.metadata().ok()?.modified().ok();
+    let Some(at) = changed(path) else { return };
+    let is_settled = at.elapsed().is_ok_and(|age| age > A_MOMENT);
+    match (path.is_dir(), changed(real)) {
+        (true, None) if is_settled => drop(std::fs::rename(path, real)),
+        (true, Some(_)) if std::fs::remove_dir(path).is_err() => {
+            let aside = path.with_file_name(format!("{}.aside", path.file_name().unwrap_or_default().to_string_lossy()));
+            if is_settled && aside.symlink_metadata().is_err() {
+                let _ = std::fs::rename(path, aside);
+            }
+        }
+        (false, Some(now)) if real.is_file() => {
+            let is_there = || std::fs::read_to_string(path).is_ok_and(|text| private_file::replace(&real.canonicalize().unwrap_or(real.into()), &text).is_ok());
+            if at < now || is_settled && is_there() {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn unless(fine: io::ErrorKind, done: io::Result<()>) -> io::Result<()> {

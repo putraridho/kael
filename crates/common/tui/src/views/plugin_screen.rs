@@ -65,7 +65,7 @@ pub struct Shelf {
 impl Shelf {
     /// What the other AIs would make of a plugin is left out: they aren't there.
     pub fn new(mut plugins: Vec<Listed>, notes: Vec<String>, installed: impl Fn(Provider) -> bool) -> Self {
-        let has_own = |provider| plugins.iter().any(|plugin| plugin.by(provider).is_some_and(|held| held.waits.is_some() || held.given.is_some() || plugin.place != Place::Project && !held.through_claude));
+        let has_own = |provider| plugins.iter().any(|plugin| plugin.by(provider).is_some_and(|held| !held.through_claude && (held.waits.is_some() || held.given.is_some() || plugin.place != Place::Project)));
         let providers: Vec<Provider> = Provider::ALL.into_iter().filter(|provider| installed(*provider) || has_own(*provider)).collect();
         for plugin in &mut plugins {
             plugin.held.retain(|held| providers.contains(&held.provider));

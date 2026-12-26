@@ -204,10 +204,11 @@ impl Reading<'_> {
         let below = [read(system.as_deref(), "managed_config.toml")?, read(Some(home), "managed_config.toml")?];
         let above = [read(Some(home), "requirements.toml")?, read(system.as_deref(), "requirements.toml")?];
         let own = own?;
+        let is_signed = home.join("managed_config.sig.json").exists();
         let last = |layers: &[&Value], table: &str, word: &str| layers.iter().rev().map(|layer| &layer[table][word]).find(|value| !value.is_null()).cloned();
         let all = [&below[0], &below[1], &own, &above[0], &above[1]];
         Some(serde_json::json!({
-            "plugins": {"enabled": last(&all, "plugins", "enabled"), "disabled": last(&all, "plugins", "disabled"), "paths": last(&all, "plugins", "paths"), "is_fixed": !above[1]["plugins"]["disabled"].is_null()},
+            "plugins": {"enabled": last(&all, "plugins", "enabled"), "disabled": last(&all, "plugins", "disabled"), "paths": last(&all, "plugins", "paths"), "is_fixed": !above[1]["plugins"]["disabled"].is_null() || is_signed && !above[0]["plugins"]["disabled"].is_null()},
             "folder_trust": {"enabled": last(&[&below[0], &below[1], &own, &above[1]], "folder_trust", "enabled")},
             "claude_compat": own["claude_compat"],
         }))
