@@ -1057,13 +1057,13 @@ pub fn nested_shell_scripts(segment: &[ShellToken]) -> Vec<String> {
                     j += 1;
                     break;
                 }
-                if arg == "-o" || arg == "+o" {
+                if arg.starts_with(['-', '+']) && !arg.starts_with("--") && arg.ends_with('o') && !arg.contains('c') {
                     j += 2;
                     continue;
                 }
                 if arg == "-c" || (arg.starts_with('-') && !arg.starts_with("--") && arg[1..].contains('c')) {
                     saw_c = true;
-                    j += 1;
+                    j += if arg.ends_with('o') { 2 } else { 1 };
                     continue;
                 }
                 if !arg.starts_with('-') && !arg.starts_with('+') {
