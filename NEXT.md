@@ -496,6 +496,29 @@ Do not raise `SCHEMA`. Code in **new** file
 with `grp = suggested`. Nothing runs until the person accepts it. Accepting moves
 it to `important` and sends its text as the first message.
 
+**Built as (2026-12-26): schedules only.** The person chose schedules first (section 9).
+Pull requests (only theirs or review requested) and failed checks come later; they bring
+untrusted text, so they need a fixed prompt template, `ask` mode and redaction first.
+
+- `<config_dir>/party-schedules.json`: `id`, `dir`, `every` (interval or UTC cron, read by
+  `domain/schedule.rs`), `prompt`, optional `title`. Read by `party_schedules.rs`.
+- `sessions.db` gains `suggestions` (unique `dedup`, `state` open, accepted or dismissed)
+  and `schedule_marks`, with `CREATE TABLE IF NOT EXISTS` and no layout bump. A suggested
+  row is a `tasks` row with `grp` and `status` both `suggested`: a sixth status, only for
+  that group.
+- A new schedule starts from now. After missed slots, only the newest is suggested. One
+  open suggestion per schedule.
+- `accept` and `dismiss` commands; a board task carries `prompt` while it is suggested.
+  Accept claims the row in one transaction (one terminal wins, the other is refused
+  `already accepted`), keeps the suggestion's key, queues the text before the task is on
+  the board, and runs in the accepting terminal's mode (the person wrote the schedule).
+- `open` and `reopen` are refused on a suggested row, so no terminal can send to it;
+  `resolve` dismisses it, so an older terminal's `r` still does the right thing.
+- `PartyDoor::start` starts the watcher once per daemon; `keeps_alive` holds off the idle
+  exit while the file has a schedule, but never a newer daemon taking over.
+- The board keeps its selection on the same task when rows arrive, shows the whole text of
+  the selected suggestion, and only `a` accepts (`Enter` does not open a suggestion).
+
 ### Slice 6: other screens
 
 **Goal.** A browser shows the same tasks.
@@ -523,7 +546,7 @@ Decide it when there is a log big enough to measure.
 | Which permission mode a task has when no terminal is connected. | slice 3 |
 | How one daemon serves terminals whose settings or keys differ (F19). | slice 4 |
 | How the person is told a task needs them. | slice 4 |
-| Where suggested tasks come from first, and how GitHub reaches the machine. | slice 5 |
+| ~~Where suggested tasks come from first~~: schedules first; later pull requests only when authored by the person or their review is requested (decided 2026-12-26). How GitHub reaches the machine is still open. | slice 5 |
 
 ## 10. Rules of this repository
 
