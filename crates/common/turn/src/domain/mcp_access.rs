@@ -74,7 +74,8 @@ fn with_breaks(prompt: &str) -> Vec<String> {
         token.ends_with([',', ';', '.', '!', '?', '…']).then(|| if token.ends_with(',') { ",".to_string() } else { String::new() })
     };
     let of = |token: &str| words_of(token).filter(|_| !looks_like_location(token)).chain(end(token)).collect::<Vec<_>>();
-    prompt.split_whitespace().flat_map(of).collect()
+    let parts = |token: &'_ str| -> Vec<String> { if looks_like_location(token) { of(token) } else { token.split_inclusive(',').flat_map(of).collect() } };
+    prompt.split_whitespace().flat_map(parts).collect()
 }
 
 /// A URL, a domain or a path: `https://x`, `linear.app`, `a/b`.
@@ -245,6 +246,9 @@ mod tests {
             "if you can't use linear, tell me", "if you don't use linear you won't find it", "what happens when you don't use linear?", "say so when not using linear",
             "don't use linear before you have asked me", "don't use linear more than once", "never use linear, except for reading tickets", "don't use linear, unless you have to",
             "please don't forget linear", "please forget linear tickets of last year", "forget linear regression, use a tree", "who told you not to use linear?", "I told you not to use linear, but now do", "are you not using linear any more?", "why am I not using linear any more?", "any reason that you don't use linear?",
+            "we are not using linear yet, set it up", "we are not using linear, can you?", "I never use linear, what's in there?", "I don't use linear much, find my last issue", "apakah tidak pakai linear?", "why have we stopped using linear?", "when we stopped using linear, what happened?", "who already told you not to use linear?",
+            "why should linear not be used", "turn on linear", "don't turn off linear", "turn off linear notifications", "selain linear, pakai github juga", "don't use jira,use linear",
+            "I don't want to search linear, list my tickets", "you can't access linear, try again", "don't read linear issues that are closed", "why don't you look in linear?", "it's not in linear, is it?", "find what is not in linear", "check that it's never in linear", "don't put it in linear", "there is nothing in linear",
         ];
         let missed: Vec<&str> = with.into_iter().filter(|prompt| !named(prompt)).collect();
         assert!(missed.is_empty(), "{missed:#?}");
@@ -255,6 +259,9 @@ mod tests {
             "jangan pernah pakai linear", "try not to use linear", "make sure not to use linear", "I would prefer not to use linear", "you don't have to use linear", "you do not have to use linear", "we no longer use linear", "without calling the linear mcp", "stop calling linear", "stop asking linear", "gak butuh linear", "forget linear", "stay away from linear",
             "I don't want you to open linear", "I don't want to use linear", "find out why it fails and which part does, but don't use linear", "there's no need for linear",
             "don't use linear until further notice", "please forget linear", "I told you not to use linear", "I asked you not to use linear", "if possible don't use linear", "when you fix this, don't use linear", "let's not use linear, it's slow", "I'm not using linear any more", "we are not using linear anymore, use jira", "don't use linear, but use github",
+            "I already told you not to use linear", "I've told you not to use linear", "I've already asked you not to use linear", "I'd prefer you not use linear", "I'd rather you not use linear", "we stopped using linear", "we've stopped using linear, use jira", "under no circumstances use linear", "don't use linear only because it is there",
+            "linear should not be used", "the linear mcp must not be used here", "turn off linear", "turn off the linear server", "turn the linear mcp off", "don't use linear,jira or github", "jangan sekali-kali pakai linear", "pakai apa saja selain linear",
+            "don't search linear", "don't look at linear", "don't look into linear for this", "don't access linear", "never read linear",
         ];
         let missed: Vec<&str> = without.into_iter().filter(|prompt| named(prompt)).collect();
         assert!(missed.is_empty(), "{missed:#?}");
