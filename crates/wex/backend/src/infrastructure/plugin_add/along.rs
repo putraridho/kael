@@ -87,6 +87,15 @@ fn ids(changes: &[Change], kind: Kind) -> String {
     changes.iter().filter(|change| change.kind == kind).map(|change| change.id.as_str()).collect::<Vec<_>>().join(", ")
 }
 
+/// Whether the person said yes to one for all projects, as it is `now`.
+fn has_a_yes<'a>(from: &Sources, now: &'a Has) -> impl Fn(&Change) -> bool + 'a {
+    let yeses = from.with_the_yeses_of_now().yeses;
+    move |change| now.own(&change.id).and_then(|held| held.files.clone()).is_some_and(|mut files| {
+        files.look_at_all(Instant::now() + PATIENCE);
+        yeses.has(For::Everywhere, Provider::Claude, &change.id, &files)
+    })
+}
+
 impl Along {
     pub(super) fn with(from: &Sources, before: &Has, now: &Has, id: &str) -> Self {
         let changes = now.standing.new_since(&before.standing, id);
@@ -94,14 +103,21 @@ impl Along {
             return Self::default();
         }
         let needed = now.own(id).and_then(|_| now.all_needed(from, id));
-        let yeses = from.with_the_yeses_of_now().yeses;
-        let has_a_yes = |change: &Change| now.own(&change.id).and_then(|held| held.files.clone()).is_some_and(|mut files| {
-            files.look_at_all(Instant::now() + PATIENCE);
-            yeses.has(For::Everywhere, Provider::Claude, &change.id, &files)
-        });
+        let has_a_yes = has_a_yes(from, now);
         let (with_it, by_chance): (Vec<Change>, Vec<Change>) = changes.into_iter().partition(|change| !(change.kind == Kind::Came && has_a_yes(change)) && needed.as_ref().is_none_or(|needed| needed.contains(&change.id)));
         let unread = by_chance.iter().filter(|change| !has_a_yes(change)).map(|change| change.id.clone()).collect();
         Self { with_it, by_chance, unread }
+    }
+
+    /// All that is new, where the plugin `id` needs none of it: another one can have taken its place.
+    pub(super) fn by_chance(from: &Sources, before: &Has, now: &Has, id: &str) -> Self {
+        if before.unread.is_some() || now.unread.is_some() {
+            return Self::default();
+        }
+        let by_chance = now.standing.new_since(&before.standing, id);
+        let has_a_yes = has_a_yes(from, now);
+        let unread = by_chance.iter().filter(|change| !has_a_yes(change)).map(|change| change.id.clone()).collect();
+        Self { by_chance, unread, ..Self::default() }
     }
 
     /// Have those that nobody read wait for a yes, whoever added them.
@@ -170,15 +186,15 @@ impl Along {
         (left.into_iter().map(|change| change.id.clone()).collect(), are_off)
     }
 
-    /// `done`, with what somebody did in the same moment.
-    pub(super) fn said_with(&self, done: Result<(), String>) -> Result<(), String> {
+    /// `done`, with what else is another way now. `what`: what was done, such as "added".
+    pub(super) fn said_with(&self, what: &str, done: Result<(), String>) -> Result<(), String> {
         let (came, turned_on) = (ids(&self.by_chance, Kind::Came), ids(&self.by_chance, Kind::TurnedOn));
         let held = (!self.unread.is_empty()).then(|| "Kael keeps off what you haven't read until you say yes to it".to_string());
-        let one = |ids: String, what: &str, did: &str| (!ids.is_empty()).then(|| format!("Claude Code {what} {ids} in the same moment. If you didn't {did} yourself, look at it in /plugins"));
+        let one = |ids: String, verb: &str, did: &str| (!ids.is_empty()).then(|| format!("Claude Code {verb} {ids} in the same moment. If you didn't {did} yourself, look at it in /plugins"));
         let more = [one(came, "got", "add that"), one(turned_on, "turned on", "do that"), held].into_iter().flatten().collect::<Vec<_>>().join(". ");
         match done {
             done if more.is_empty() => done,
-            Ok(()) => Err(format!("it is added, but {more}")),
+            Ok(()) => Err(format!("it is {what}, but {more}")),
             Err(why) => Err(format!("{why}. {more}")),
         }
     }

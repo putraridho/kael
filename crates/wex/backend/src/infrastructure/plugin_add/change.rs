@@ -68,8 +68,9 @@ fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &Stop) -> Re
     let origin = if plugin.is_bare { Origin::Folder(kaels::folder(user)) } else { plugin.offer.origin.clone() };
     let others = Others::known(from, user, provider, &before, (&id, &origin))?;
     if let Err(why) = own_command::know(from, provider, &plugin.offer.marketplace, &origin, stop).and_then(|()| expect(user, provider, &id)) {
-        others.settle(user, &Has::now(from, provider))?;
-        return Err(why);
+        let now = Has::now(from, provider);
+        others.settle(user, &now)?;
+        return Along::by_chance(from, &before, &now, &id).hold(user).and(Err(why));
     }
     let done = own_command::install(&from.dir, provider, &id, stop);
     let now = Has::now(from, provider);
@@ -79,7 +80,11 @@ fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &Stop) -> Re
     }
     let along = Along::with(from, &before, &now, &id);
     let is_held = along.hold(user);
-    along.said_with(keep_as_read(from, user, plugin, provider, done, (&before, &now, &along)).and(is_held))
+    let kept = keep_as_read(from, user, plugin, provider, done, (&before, &now, &along));
+    if kept.is_err() {
+        Along::by_chance(from, &before, &Has::now(from, provider), &id).hold(user)?;
+    }
+    along.said_with("added", kept.and(is_held))
 }
 
 /// Keep the person's yes to what `provider` has of `plugin` `now`, when that is what they read, and
@@ -267,18 +272,21 @@ pub fn delete(from: &Sources, listed: &Listed, providers: &[Provider], stop: &St
         if stop.load(Ordering::Relaxed) {
             return Err(STOPPED.into());
         }
+        let before = Has::now(from, held.provider);
         let done = own_command::uninstall(&from.dir, held.provider, &held.id, false, stop);
         let now = Has::now(from, held.provider);
+        let along = Along::by_chance(from, &before, &now, &held.id);
+        along.hold(user)?;
         if let Some(why) = now.unread {
             return Err(format!("Kael can't tell whether it is gone: {why}"));
         }
         if now.own(&held.id).is_some() {
-            return Err(done.err().unwrap_or_else(|| "it says that it deleted the plugin, but it is still there".into()));
+            return along.said_with("deleted", Err(done.err().unwrap_or_else(|| "it says that it deleted the plugin, but it is still there".into())));
         }
         if held.provider == Provider::Claude {
             forget(user, Provider::Grok, &held.id)?;
         }
-        forget(user, held.provider, &held.id)
+        along.said_with("deleted", forget(user, held.provider, &held.id))
     };
     let done: Done = listed.held.iter().filter(|held| providers.contains(&held.provider)).map(|held| (held.provider, one(held))).collect();
     let is_kaels = |provider: &Provider| listed.by(*provider).is_some_and(|held| held.id == format!("{}@{}", listed.name, kaels::NAME));
