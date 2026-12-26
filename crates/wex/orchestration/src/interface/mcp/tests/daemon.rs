@@ -360,6 +360,10 @@ struct EchoDoor {
     waiting: std::sync::atomic::AtomicUsize,
     started: std::sync::atomic::AtomicUsize,
     alive: std::sync::atomic::AtomicBool,
+    closed: Arc<Mutex<Vec<&'static str>>>,
+    close_delay: Option<Duration>,
+    watcher_closed: Arc<std::sync::atomic::AtomicBool>,
+    close_gate: Option<Arc<tokio::sync::Notify>>,
 }
 
 impl daemon::PartyDoor for EchoDoor {
@@ -391,6 +395,23 @@ impl daemon::PartyDoor for EchoDoor {
 
     fn keeps_alive(&self) -> bool {
         self.alive.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn close_watchers(&self, why: &'static str) -> crate::application::ports::BoxFut<'static, ()> {
+        let closed = self.closed.clone();
+        let delay = self.close_delay;
+        let watcher_closed = self.watcher_closed.clone();
+        let gate = self.close_gate.clone();
+        Box::pin(async move {
+            closed.lock().unwrap().push(why);
+            if let Some(d) = delay {
+                tokio::time::sleep(d).await;
+            }
+            if let Some(g) = gate {
+                g.notified().await;
+            }
+            watcher_closed.store(true, std::sync::atomic::Ordering::SeqCst);
+        })
     }
 }
 
@@ -602,4 +623,39 @@ async fn a_silent_stale_port_is_skipped_and_does_not_block_reaching_a_live_party
     let mut line = String::new();
     tokio::time::timeout(Duration::from_secs(3), read.read_line(&mut line)).await.unwrap().unwrap();
     assert_eq!(serde_json::from_str::<Value>(line.trim()).unwrap()["tag"], "real");
+}
+
+#[tokio::test]
+async fn idle_exit_closes_party_watchers_before_returning() {
+    let state = kael_testkit::scratch_dir::unique_scratch_dir("daemon", "close-idle");
+    let door = Arc::new(EchoDoor { close_delay: Some(Duration::from_millis(80)), ..Default::default() });
+    let (daemon, _made) = start_with_door(&state, rule(quiet_for_a_moment), Some(door.clone())).await;
+    tokio::time::timeout(Duration::from_secs(3), daemon).await.expect("exits after closing watchers").unwrap().unwrap();
+    assert_eq!(*door.closed.lock().unwrap(), vec!["idle"]);
+    assert!(door.watcher_closed.load(std::sync::atomic::Ordering::SeqCst), "close_watchers finished before run_with_party returned");
+}
+
+#[tokio::test]
+async fn superseded_exit_closes_party_watchers_with_superseded_reason() {
+    let state = kael_testkit::scratch_dir::unique_scratch_dir("daemon", "close-superseded");
+    let door = Arc::new(EchoDoor { close_delay: Some(Duration::from_millis(60)), ..Default::default() });
+    let (daemon, _made) = start_with_door(&state, rule(never), Some(door.clone())).await;
+    let newer = Address { pid: 1, port: 9, token: "t".into(), version: VERSION.into(), env: String::new() };
+    std::fs::write(state.join(address_file("")), serde_json::to_string(&newer).unwrap()).unwrap();
+    tokio::time::timeout(Duration::from_secs(3), daemon).await.expect("exits once superseded").unwrap().unwrap();
+    assert_eq!(*door.closed.lock().unwrap(), vec!["superseded"]);
+    assert!(door.watcher_closed.load(std::sync::atomic::Ordering::SeqCst), "close_watchers finished before run_with_party returned");
+}
+
+#[tokio::test]
+async fn hung_close_watchers_times_out_and_lets_daemon_exit() {
+    let state = kael_testkit::scratch_dir::unique_scratch_dir("daemon", "close-hung");
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let door = Arc::new(EchoDoor { close_gate: Some(gate), ..Default::default() });
+    let (daemon, _made) = start_with_door(&state, rule(quiet_for_a_moment), Some(door.clone())).await;
+    let started = std::time::Instant::now();
+    tokio::time::timeout(Duration::from_secs(4), daemon).await.expect("daemon exit is bounded despite hung close_watchers").unwrap().unwrap();
+    assert!(started.elapsed() >= Duration::from_secs(1), "waited up to the 1s close timeout");
+    assert_eq!(*door.closed.lock().unwrap(), vec!["idle"]);
+    assert!(!door.watcher_closed.load(std::sync::atomic::Ordering::SeqCst));
 }

@@ -48,6 +48,8 @@ pub fn write_line(line: &PartyLine) -> String {
         }
         PartyLine::Ack { id, n } => json!({ "v": VERSION, "type": "ack", "id": id, "n": n }),
         PartyLine::Refused { id, why } => json!({ "v": VERSION, "type": "refused", "id": id, "why": why }),
+        PartyLine::WebLink { id, url, code } => json!({ "v": VERSION, "type": "web_link", "id": id, "url": url, "code": code }),
+        PartyLine::Bye { why } => json!({ "v": VERSION, "type": "bye", "why": why }),
     };
     object.to_string()
 }
@@ -82,6 +84,12 @@ pub fn parse_line(text: &str) -> Option<PartyLine> {
             id: text_of(&value, "id")?.into(),
             why: text_of(&value, "why")?.into(),
         }),
+        "web_link" => Some(PartyLine::WebLink {
+            id: text_of(&value, "id")?.into(),
+            url: text_of(&value, "url")?.into(),
+            code: text_of(&value, "code")?.into(),
+        }),
+        "bye" => Some(PartyLine::Bye { why: text_of(&value, "why")?.into() }),
         _ => None,
     }
 }
@@ -97,6 +105,7 @@ pub fn write_command(command: &PartyCommand) -> String {
         PartyCommand::Reopen { id, task } => json!({ "v": VERSION, "type": "reopen", "id": id, "task": task }).to_string(),
         PartyCommand::Accept { id, task } => json!({ "v": VERSION, "type": "accept", "id": id, "task": task }).to_string(),
         PartyCommand::Dismiss { id, task } => json!({ "v": VERSION, "type": "dismiss", "id": id, "task": task }).to_string(),
+        PartyCommand::WebLink { id } => json!({ "v": VERSION, "type": "web_link", "id": id }).to_string(),
     }
 }
 
@@ -123,11 +132,12 @@ pub fn parse_command(text: &str) -> Option<PartyCommand> {
         "reopen" => Some(PartyCommand::Reopen { id: text_of(&value, "id")?.into(), task: text_of(&value, "task")?.into() }),
         "accept" => Some(PartyCommand::Accept { id: text_of(&value, "id")?.into(), task: text_of(&value, "task")?.into() }),
         "dismiss" => Some(PartyCommand::Dismiss { id: text_of(&value, "id")?.into(), task: text_of(&value, "task")?.into() }),
+        "web_link" => Some(PartyCommand::WebLink { id: non_empty_text(&value, "id")?.into() }),
         _ => None,
     }
 }
 
-const COMMANDS: &[&str] = &["send", "stop", "answer", "new_task", "open", "resolve", "reopen", "accept", "dismiss"];
+const COMMANDS: &[&str] = &["send", "stop", "answer", "new_task", "open", "resolve", "reopen", "accept", "dismiss", "web_link"];
 
 /// The refusal for a version-1 line [`parse_command`] could not read, when it carries an `id`
 /// to answer: every command gets exactly one `ack` or `refused`. `None`: skip the line.
@@ -474,6 +484,8 @@ mod tests {
             PartyLine::Event(Numbered { task: "t1".into(), n: 1, at_ms: 7, event: PartyEvent::Terminals { count: 3 } }),
             PartyLine::Ack { id: "c7".into(), n: 43 },
             PartyLine::Refused { id: "c8".into(), why: "already answered".into() },
+            PartyLine::WebLink { id: "w1".into(), url: "http://127.0.0.1:9/approvals/a1".into(), code: "4321".into() },
+            PartyLine::Bye { why: "the daemon is shutting down".into() },
         ];
         for line in lines {
             let text = write_line(&line);
@@ -494,6 +506,7 @@ mod tests {
             PartyCommand::Reopen { id: "c13".into(), task: "t1".into() },
             PartyCommand::Accept { id: "c14".into(), task: "s1".into() },
             PartyCommand::Dismiss { id: "c15".into(), task: "s1".into() },
+            PartyCommand::WebLink { id: "c16".into() },
         ];
         for command in commands {
             let text = write_command(&command);
@@ -597,6 +610,35 @@ mod tests {
         assert_eq!(parse_line(r#"{"v":1,"type":"event","task":"t","n":1,"at_ms":0,"kind":"question","id":"","ask":"a","summary":"s","choices":[]}"#), None);
         assert_eq!(parse_line(r#"{"v":1,"type":"event","task":"t","n":1,"at_ms":0,"kind":"question","id":"q1","ask":"a","summary":"s"}"#), None);
         assert_eq!(parse_line(r#"{"v":1,"type":"event","task":"t","n":1,"at_ms":0,"kind":"answered","id":"q1","choice":"allow"}"#), None);
+    }
+
+    #[test]
+    fn slice_six_a_wire_shapes_match_the_spec() {
+        assert_eq!(
+            serde_json::from_str::<Value>(&write_line(&PartyLine::WebLink { id: "w1".into(), url: "http://127.0.0.1:9/approvals/a1".into(), code: "4321".into() })).unwrap(),
+            json!({"v":1,"type":"web_link","id":"w1","url":"http://127.0.0.1:9/approvals/a1","code":"4321"})
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&write_line(&PartyLine::Bye { why: "shutting down".into() })).unwrap(),
+            json!({"v":1,"type":"bye","why":"shutting down"})
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&write_command(&PartyCommand::WebLink { id: "c16".into() })).unwrap(),
+            json!({"v":1,"type":"web_link","id":"c16"})
+        );
+        assert_eq!(parse_line(r#"{"v":1,"type":"web_link","id":"w1","url":"http://x"}"#), None, "a web_link without its code does not parse");
+        assert_eq!(parse_command(r#"{"v":1,"type":"web_link","id":""}"#), None, "an empty id does not parse");
+        assert_eq!(command_refusal(r#"{"v":1,"type":"web_link","id":"c16"}"#), None, "a well formed web_link is not refused");
+        assert_eq!(
+            command_refusal(r#"{"v":1,"type":"web_link","id":"  "}"#).map(|(_, why)| why),
+            Some("malformed command"),
+            "a web_link with an empty id is malformed, not unknown"
+        );
+        assert_eq!(
+            command_refusal(r#"{"v":1,"type":"web_join","id":"c16"}"#).map(|(_, why)| why),
+            Some("unknown command"),
+            "a type the protocol never had is unknown"
+        );
     }
 
     #[test]
