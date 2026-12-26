@@ -64,7 +64,7 @@ impl Does {
     /// What is said while it is looked at.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Add => "reading the plugin",
+            Self::Add => "getting the plugin",
             Self::Update => "getting the newest version",
             Self::Delete | Self::Turn(_) => "looking at the plugin",
         }
@@ -338,7 +338,7 @@ fn to_delete<'a>(shelf: &'a Shelf, line: &Line) -> Result<(&'a Listed, Vec<Provi
         [] if all.is_empty() => Err(format!("there is no plugin called {name}")),
         [] => {
             let why = |plugin: &&Listed| plugin.held.iter().filter(|held| is_named(held)).find_map(|held| Some(format!("{}: {}", held.provider.name(), plugin_add::keeps(plugin, held)?)));
-            Err(all.iter().find_map(why).unwrap_or_else(|| format!("{} doesn't have {name}", names(&line.only))))
+            Err(all.iter().find_map(why).unwrap_or_else(|| format!("{} {} have {name}", names(&line.only), if line.only.len() > 1 { "don't" } else { "doesn't" })))
         }
         several => {
             let ids: Vec<String> = several.iter().flat_map(|plugin| if plugin.pack.is_some() { vec![format!("{} (Kael's own pack)", plugin.name)] } else { ids(plugin) }).collect();

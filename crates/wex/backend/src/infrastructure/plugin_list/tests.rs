@@ -336,7 +336,7 @@ fn all_that_antigravity_starts_is_on_the_page() {
     write("com.google.antigravity/mcp_config.json", r#"{"mcpServers":{"other":{"command":"p"}}}"#);
     write("sidecars/odd/sidecar.json", "{");
     write("hooks.json", r#"{"one":{"Stop":"bye"}}"#);
-    assert_eq!(its().unread, ["sidecars/odd/sidecar.json", "com.google.antigravity/mcp_config.json", "hooks.json"]);
+    assert_eq!(its().unread, ["sidecars/odd/sidecar.json", "what com.google.antigravity/mcp_config.json changes in its servers", "hooks.json"]);
     write("hooks.json", r#"{"hooks":{"Stop":[{"command":"bye"}]}}"#);
     assert_eq!(hooks(&its()), ["Stop  bye"], "as agent-plugins.org has it");
 }
