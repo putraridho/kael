@@ -178,5 +178,7 @@ fn files_of_a_project_that_never_end_are_not_read_and_not_trusted() {
     assert!(!claude_settings_trusted(&user, &project), "Claude Code can read more than Kael does");
     std::fs::remove_file(project.join(".claude/settings.json")).unwrap();
     std::os::unix::fs::symlink("/dev/zero", project.join(".kael/hooks.json")).unwrap();
-    assert!(Hooks::load(&places).is_empty() && claude_settings_trusted(&user, &project));
+    let hooks = Hooks::load(&places);
+    assert!(hooks.is_empty() && claude_settings_trusted(&user, &project));
+    assert!(hooks.problems.len() == 1 && hooks.problems[0].ends_with(".kael/hooks.json: it is not a regular file"), "{:?}", hooks.problems);
 }
