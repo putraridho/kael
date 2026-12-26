@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use kael_shared::infrastructure::jsonl_log::state_dir;
 
-use super::{is_below, Stop};
+use super::{is_below, Stop, STOPPED};
 use crate::infrastructure::mcp_health_check::run_command;
 
 /// Claude Code gives a clone as long.
@@ -28,7 +28,7 @@ pub struct Repo {
 
 impl Repo {
     pub fn on_github(name: &str) -> Self {
-        Self { url: format!("https://github.com/{name}.git"), at: None }
+        Self { url: format!("https://github.com/{}.git", name.strip_suffix(".git").unwrap_or(name)), at: None }
     }
 
     /// The repository that `text` names, as `owner/repo`, `owner/repo@branch` or an address, which
@@ -125,6 +125,9 @@ impl Repo {
     fn get(&self, into: &Path, patience: Duration, paths: &[&str], stop: &Stop) -> Result<String, String> {
         let git = |words: &[&str]| run_command(Self::command(into, words), None, patience, stop, |_| {}).map_err(|failure| failure.why);
         let fetched = |why: String| {
+            if stop.load(Ordering::Relaxed) {
+                return STOPPED.to_string();
+            }
             if why.contains("was not found") {
                 return "git is not installed, and Kael needs it to download a plugin".to_string();
             }

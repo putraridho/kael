@@ -5,7 +5,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use super::whole::{is_claudes_note, is_pythons};
+use super::whole::{is_claudes_note, is_in_pythons_folder, times_of_pythons};
 use crate::infrastructure::mcp_list::Provider;
 
 /// The packages that Claude Code puts in a copy that lists them for npm or Bun.
@@ -30,9 +30,19 @@ pub(in crate::infrastructure) fn has_packages(folder: &Path) -> bool {
 /// none besides, but for what the provider itself puts there. A link can be left out or followed.
 /// FOUND with codex 0.180.0 (2026-12-25): it copies no links.
 pub(in crate::infrastructure) fn is_copy(read: &Path, installed: &Path, provider: Provider, end: Instant) -> bool {
+    is_one(read, installed, provider, false, end)
+}
+
+/// The same for a copy that was in use, where Python can have kept something. Only for where a yes to
+/// `installed` is looked at by itself, and nothing is taken from it.
+pub(in crate::infrastructure) fn is_copy_in_use(read: &Path, installed: &Path, provider: Provider, end: Instant) -> bool {
+    is_one(read, installed, provider, true, end)
+}
+
+fn is_one(read: &Path, installed: &Path, provider: Provider, was_used: bool, end: Instant) -> bool {
     let (Ok(read), Ok(installed)) = (read.canonicalize(), installed.canonicalize()) else { return false };
     let has_packages = provider == Provider::Claude && has_packages(&read);
-    read == installed || Comparing { read: &read, installed: &installed, provider, has_packages, end }.is_in(&read, &installed, 0)
+    read == installed || Comparing { read: &read, installed: &installed, provider, has_packages, was_used, end }.is_in(&read, &installed, 0)
 }
 
 struct Comparing<'a> {
@@ -41,6 +51,7 @@ struct Comparing<'a> {
     provider: Provider,
     /// The provider gets its packages itself.
     has_packages: bool,
+    was_used: bool,
     end: Instant,
 }
 
@@ -49,7 +60,7 @@ impl Comparing<'_> {
     /// files weren't read.
     fn is_in(&self, read: &Path, installed: &Path, deep: usize) -> bool {
         let (Some(entries), true) = (entries(read), deep < DEEPEST && Instant::now() < self.end) else { return false };
-        let is_left_out = |one: &Path| one.ends_with(GITS) || self.has_packages && one == self.read.join(PACKAGES);
+        let is_left_out = |one: &Path| one.ends_with(GITS) || self.has_packages && one == self.read.join(PACKAGES) || is_in_pythons_folder(one) && one.file_name().is_some_and(|name| installed.join(name).symlink_metadata().is_err());
         let others = self::entries(installed).unwrap_or_default();
         let is_known = |other: &PathBuf| entries.iter().any(|one| one.file_name() == other.file_name());
         others.iter().all(|other| is_known(other) || self.is_the_providers(other))
@@ -77,7 +88,8 @@ impl Comparing<'_> {
     /// Whether `other`, which wasn't read, is something that the provider puts in its copy, or
     /// nothing.
     fn is_the_providers(&self, other: &Path) -> bool {
-        let is_empty = || !other.is_symlink() && other.is_dir() && entries(other).is_some_and(|all| all.is_empty());
+        let is_pythons = |one: &PathBuf| self.was_used && times_of_pythons(one).is_some();
+        let is_empty = || is_pythons(&other.to_path_buf()) || !other.is_symlink() && other.is_dir() && entries(other).is_some_and(|all| all.iter().all(is_pythons));
         if other.parent() != Some(self.installed) || other.is_symlink() {
             return is_empty();
         }
@@ -106,10 +118,9 @@ fn below(folder: &Path) -> Option<Vec<PathBuf>> {
     Some(files)
 }
 
-/// What is in a folder, but for what Python keeps there; `None` when it can't be read.
+/// What is in a folder; `None` when it can't be read.
 fn entries(folder: &Path) -> Option<Vec<PathBuf>> {
-    let found = read_dir(folder).ok()?.map(|entry| entry.map(|entry| entry.path())).collect::<Result<Vec<_>, _>>().ok()?;
-    Some(found.into_iter().filter(|at| !is_pythons(at)).collect())
+    read_dir(folder).ok()?.map(|entry| entry.map(|entry| entry.path())).collect::<Result<Vec<_>, _>>().ok()
 }
 
 fn is_the_file(one: &Path, other: &Path) -> bool {

@@ -7,6 +7,8 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
 
+use super::{Files, Unpacked};
+use crate::infrastructure::mcp_list::Provider;
 use crate::infrastructure::mcp_project_servers::{settings, settings_up_to};
 
 const LIST: &str = ".claude-plugin/marketplace.json";
@@ -104,6 +106,18 @@ impl Markets {
 /// What a marketplace says of a plugin that starts nothing and names no part of it.
 const ABOUT: [&str; 14] = ["name", "source", "version", "description", "displayName", "author", "homepage", "repository", "license", "keywords", "category", "tags", "defaultEnabled", "relevance"];
 
+/// What Claude Code itself writes among them: where the plugin came from.
+/// FOUND with claude 2.1.358 (2026-12-26).
+const ITS_OWN: &str = "sourceIsExternal";
+
+/// The plugin `id` in `folder` with what Claude Code's marketplace says of it now, to compare with the
+/// one that was read. What Claude Code keeps of that in an install has more in it than the
+/// marketplace, and less.
+pub(in crate::infrastructure) fn with_what_it_says_now(plugins: &Path, id: &str, folder: &Path) -> Option<Files> {
+    let Told::Entry(Entry { whole, .. }) = Markets::of(plugins).entry(id) else { return None };
+    Some(Unpacked::read(folder, &whole, Provider::Claude).files)
+}
+
 /// `entry` as it counts for an installed copy: the parts are those that it had then, which the
 /// `install` keeps, until the plugin itself is updated. Only a server that the marketplace has taken
 /// out since is gone, and so is an event of hooks, unless the plugin in `folder` has a manifest.
@@ -115,7 +129,7 @@ pub(super) fn as_installed(entry: Value, install: &Value, folder: Option<&Path>)
     let has = |file: &str| folder.is_some_and(|folder| folder.join(file).exists());
     let today = entry;
     now.retain(|key, _| ABOUT.contains(&key.as_str()));
-    for (key, value) in then {
+    for (key, value) in then.iter().filter(|(key, _)| *key != ITS_OWN) {
         let key = if key == "relativeSource" { "source" } else { key };
         let has_a_file = match key {
             "mcpServers" if has(".mcp.json") || has("hooks/hooks.json") => None,

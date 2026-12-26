@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent};
 use kael_backend::infrastructure::mcp_list::{Place, Provider};
-use kael_backend::infrastructure::plugin_add::{ToAdd, ADDS_TO, FROM_MARKETPLACES};
+use kael_backend::infrastructure::plugin_add::{needed_by, ToAdd, ADDS_TO, FROM_MARKETPLACES};
 use kael_backend::infrastructure::plugin_list::{Listed, State};
 
 use crate::input::editor::Editor;
@@ -116,7 +116,7 @@ pub fn offer_text(plugin: &ToAdd, providers: &[Provider], width: usize, lk: &Loo
 pub fn delete_text(shelf: &Shelf, plugin: &Listed, from: &[Provider], width: usize, lk: &Look) -> String {
     let its = plugin.held.iter().filter(|held| from.contains(&held.provider)).map(|held| held.provider.name()).collect::<Vec<_>>().join(", ");
     let head = [menu_top(&format!("delete {}", draw::title(shelf, plugin)), &its, width, lk)];
-    head.into_iter().chain(wrapped(&deleting::what_goes(plugin, from), width, |l| lk.ink(l))).collect::<Vec<_>>().join("\n")
+    head.into_iter().chain(wrapped(&deleting::what_goes(plugin, from, &needed_by(plugin, &shelf.plugins)), width, |l| lk.ink(l))).collect::<Vec<_>>().join("\n")
 }
 
 /// How a plugin stands on the whole, in a word or two: what needs the person goes first.
@@ -143,13 +143,38 @@ fn stands(plugin: &Listed) -> (&'static str, Role) {
 
 /// How long after an answer, and the keys that went on after it, the next one counts.
 const PAUSE: Duration = Duration::from_secs(1);
+/// A key that is held down comes again sooner than this, and nobody taps as fast.
+const REPEAT: Duration = Duration::from_millis(150);
+
+/// The time after something new is on the screen, in which a key is not for it: one that was held down
+/// since before, for as long as it is, or one that was pressed for what stood there.
+struct Pause {
+    since: Instant,
+    last: Option<Instant>,
+}
+
+impl Default for Pause {
+    fn default() -> Self {
+        Self { since: Instant::now(), last: None }
+    }
+}
+
+impl Pause {
+    fn is_too_soon(&mut self) -> bool {
+        let now = Instant::now();
+        if self.last.replace(now).is_some_and(|last| now - last < REPEAT) {
+            self.since = now;
+        }
+        now - self.since < PAUSE
+    }
+}
 
 pub struct PluginScreen {
     shelf: Shelf,
     host: Option<Box<dyn PluginHost>>,
     asked: Option<Job<Said>>,
     /// What came of the last answer, and when: a key that is held down is no second one.
-    said: Option<(Result<String, String>, Instant)>,
+    said: Option<(Result<String, String>, Pause)>,
     filter: Editor,
     cursor: ListCursor,
     /// The plugin whose page is open.
@@ -249,7 +274,7 @@ impl PluginScreen {
 
     /// Whether this press comes right after an answer: a key that is held down.
     fn is_too_soon(&mut self) -> bool {
-        self.said.as_mut().is_some_and(|(_, at)| std::mem::replace(at, Instant::now()).elapsed() < PAUSE)
+        self.said.as_mut().is_some_and(|(_, pause)| pause.is_too_soon())
     }
 
     fn answer(&mut self, answer: Answer) {
@@ -335,7 +360,7 @@ impl PluginScreen {
 
     fn delete_page(&mut self) {
         if self.can_delete() {
-            self.deleting = self.opened().map(|plugin| Deleting::of(plugin, &self.only, self.id.as_deref()));
+            self.deleting = self.opened().map(|plugin| Deleting::of(plugin, &self.only, self.id.as_deref(), needed_by(plugin, &self.shelf.plugins)));
             self.said = None;
         }
     }
@@ -364,7 +389,7 @@ impl PluginScreen {
         let (Some(offering), Some(host), None) = (&mut self.offering, &self.host, &self.asked) else { return };
         match k.code {
             KeyCode::Char('y') if !ctrl(k) => {
-                let is_too_soon = offering.is_too_soon() || is_too_soon;
+                let is_too_soon = offering.pause.is_too_soon() || is_too_soon;
                 if let Some(plugin) = offering.plugin.as_ref().filter(|_| !is_too_soon && offering.can_be_added() && offering.reader.is_read()) {
                     self.asked = Some(host.add(plugin, &offering.ticks.ticked()));
                     self.said = None;
@@ -402,7 +427,7 @@ impl PluginScreen {
     /// Take in what came of an answer: the plugin's own page shows it, once it has one.
     fn settle(&mut self, answer: Option<Said>) {
         let Some(Said { shelf, line }) = answer else {
-            self.said = Some((Err("Something went wrong. Try again.".into()), Instant::now()));
+            self.said = Some((Err("Something went wrong. Try again.".into()), Pause::default()));
             return;
         };
         let added = self.offering.as_ref().and_then(|offering| offering.plugin.as_ref()).cloned();
@@ -424,7 +449,7 @@ impl PluginScreen {
         if let (Err(_), Some(finding), Some(host)) = (&line, &mut self.finding, &self.host) {
             finding.again(host.as_ref(), &self.shelf);
         }
-        self.said = Some((line, Instant::now()));
+        self.said = Some((line, Pause::default()));
         if self.open.is_none() && self.finding.is_none() {
             self.home();
         }

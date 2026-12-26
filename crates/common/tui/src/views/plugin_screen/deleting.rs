@@ -18,6 +18,7 @@ pub(super) struct Deleting {
     is_kaels: bool,
     /// Kael can delete a copy of it.
     can_be: bool,
+    needed_by: Vec<String>,
 }
 
 /// Whether an AI that names no marketplace may have a plugin of its own there, which only has the
@@ -27,21 +28,28 @@ fn is_another(plugin: &Listed, held: &Held) -> bool {
 }
 
 /// What goes with a plugin.
-pub(super) fn what_goes(plugin: &Listed, from: &[Provider]) -> String {
+/// `needed_by`: the plugins that need this one in Claude Code.
+pub(super) fn what_goes(plugin: &Listed, from: &[Provider], needed_by: &[String]) -> String {
     let what = if plugin.pack.is_some() { "This deletes its folder from Kael." } else { "Its files go, and your yes to what it runs." };
     let claudes = if from.contains(&Provider::Claude) { " Claude Code also deletes the settings and the data that the plugin saved there." } else { "" };
     let again = if from.contains(&Provider::Antigravity) { "You can add it again, unless you made it yourself in Antigravity: then no copy is left." } else { "You can add it again." };
+    let needy: Vec<&str> = needed_by.iter().map(String::as_str).filter(|_| from.contains(&Provider::Claude)).collect();
+    let needy = match needy.as_slice() {
+        [] => String::new(),
+        [one] => format!(" {one} needs it there, and stops working."),
+        several => format!(" {} need it there, and stop working.", in_words(several)),
+    };
     let is_on = |provider: Provider| plugin.by(provider).is_some_and(|held| held.state == State::On);
     let still = if from.contains(&Provider::Grok) && !from.contains(&Provider::Claude) && is_on(Provider::Claude) { " Grok then uses Claude's, so it still has the plugin." } else { "" };
     let others: Vec<&str> = plugin.held.iter().filter(|held| !from.contains(&held.provider) && is_another(plugin, held)).map(|held| held.provider.name()).collect();
     let others = if others.is_empty() { String::new() } else { format!(" In {} it can be another plugin of the same name.", in_words(&others)) };
-    format!("{what}{claudes}{still}{others} {again}")
+    format!("{what}{claudes}{needy}{still}{others} {again}")
 }
 
 impl Deleting {
     /// `only`: the AIs that are ticked at first, where there are any, and `id`: what the person
     /// called it. Two AIs can have another plugin each under one name.
-    pub fn of(plugin: &Listed, only: &[Provider], id: Option<&str>) -> Self {
+    pub fn of(plugin: &Listed, only: &[Provider], id: Option<&str>, needed_by: Vec<String>) -> Self {
         let id = id.filter(|id| plugin.held.iter().any(|held| held.id.eq_ignore_ascii_case(id)));
         let is_one = plugin.held.iter().all(|held| held.id == plugin.held[0].id);
         let all: Vec<Tick> = plugin.held.iter().map(|held| Tick {
@@ -52,7 +60,7 @@ impl Deleting {
         }).collect();
         let is_kaels = plugin.pack.is_some();
         let can_be = is_kaels || all.iter().any(|one| one.why_not.is_none());
-        Self { ticks: Ticks::new(all), reader: Reader::default(), is_kaels, can_be }
+        Self { ticks: Ticks::new(all), reader: Reader::default(), is_kaels, can_be, needed_by }
     }
 
     pub fn can_go(&self) -> bool {
@@ -78,7 +86,7 @@ impl Deleting {
             rows.push(String::new());
         }
         if self.can_be {
-            rows.extend(wrapped(&what_goes(plugin, &self.ticks.ticked()), width, |l| lk.ink(l)));
+            rows.extend(wrapped(&what_goes(plugin, &self.ticks.ticked(), &self.needed_by), width, |l| lk.ink(l)));
         }
         rows
     }

@@ -13,7 +13,7 @@ use super::{is_a_name, is_antigravitys, kaels, mark, own_command, Marketplace, O
 /// The parts that a marketplace can add to a plugin of Claude Code.
 const LISTED: [&str; 4] = ["skills", "commands", "agents", "hooks"];
 use crate::infrastructure::mcp_list::{Place, Provider};
-use crate::infrastructure::plugin_list::{has_packages, is_a_name_in_grok, Hook, Listed, Parts, Sources, State, Unpacked};
+use crate::infrastructure::plugin_list::{has_packages, is_a_name_in_grok, Held, Hook, Listed, Parts, Sources, State, Unpacked};
 
 /// What a place that the person named holds.
 #[derive(Debug, Clone)]
@@ -26,14 +26,30 @@ pub enum Found {
 const ADDED: &str = "Added in Kael";
 
 /// A place as the person writes it.
-enum Named {
+#[derive(Debug)]
+pub(super) enum Named {
     Folder(PathBuf),
     /// A repository, and a folder in it.
     Repo(Repo, Option<String>),
 }
 
-fn named(text: &str, home: Option<&Path>) -> Option<Named> {
-    let text = text.trim();
+const ON_GITHUB: [&str; 6] = ["https://github.com/", "http://github.com/", "github.com/", "https://www.github.com/", "http://www.github.com/", "www.github.com/"];
+
+/// `text` without the quotes, or the `\ ` for a blank, that a terminal puts around a folder that is
+/// dropped on it.
+fn unquoted(text: &str) -> String {
+    let is_a_folder = |text: &str| ["/", "~", "./", "../"].iter().any(|start| text.starts_with(start));
+    let inner = ['\'', '"'].iter().find_map(|quote| text.strip_prefix(*quote)?.strip_suffix(*quote)).filter(|inner| is_a_folder(inner));
+    match inner {
+        Some(inner) => inner.into(),
+        None if cfg!(unix) && is_a_folder(text) => text.replace("\\ ", " "),
+        None => text.into(),
+    }
+}
+
+pub(super) fn named(text: &str, home: Option<&Path>) -> Option<Named> {
+    let plain = unquoted(text.trim());
+    let text = plain.as_str();
     let folder = match text.strip_prefix("~/") {
         Some(rest) => home.map(|home| home.join(rest)),
         None if text == "~" => home.map(Path::to_path_buf),
@@ -43,12 +59,17 @@ fn named(text: &str, home: Option<&Path>) -> Option<Named> {
         return Some(Named::Folder(folder));
     }
     let text = text.trim_end_matches('/');
-    let on_the_web = ["https://github.com/", "github.com/", "https://www.github.com/", "www.github.com/"].iter().find_map(|start| text.strip_prefix(start));
+    let is_at = |start: &&&str| text.get(..start.len()).is_some_and(|there| there.eq_ignore_ascii_case(start));
+    let on_the_web = ON_GITHUB.iter().find(is_at).map(|start| &text[start.len()..]);
     if let Some(rest) = on_the_web {
         let rest = rest.split_once('?').map_or(rest, |(rest, _)| rest).trim_end_matches("#readme").trim_end_matches('/');
         let parts: Vec<&str> = rest.splitn(5, '/').collect();
         return match parts.as_slice() {
             [owner, repo] => Repo::read(&format!("{owner}/{}", repo.strip_suffix(".git").unwrap_or(repo))).map(|repo| Named::Repo(repo, None)),
+            [owner, repo, "blob", at, file @ ..] => {
+                let folder = file.first().and_then(|file| file.rsplit_once('/')).map(|(folder, _)| folder.to_string());
+                Repo::read(&format!("{owner}/{repo}@{at}")).map(|repo| Named::Repo(repo, folder))
+            }
             [owner, repo, "tree", at, folder @ ..] => Repo::read(&format!("{owner}/{repo}@{at}")).map(|repo| Named::Repo(repo, folder.first().map(|folder| folder.to_string()))),
             _ => None,
         };
@@ -110,6 +131,14 @@ fn bare(source: Source, called: &Path, have: &[Listed], stop: &Stop) -> Result<F
         name,
     };
     Ok(Found::Plugin(Box::new(to_add(offer, folder, files, true, have))))
+}
+
+/// The names of the plugins of Claude Code's that need `plugin`: they stop working without it.
+pub fn needed_by(plugin: &Listed, have: &[Listed]) -> Vec<String> {
+    let Some(id) = plugin.by(Provider::Claude).map(|held| &held.id) else { return Vec::new() };
+    let is_it = |of: &str, needed: &String| needed == id || !needed.contains('@') && of.rsplit_once('@').is_some_and(|(_, market)| format!("{needed}@{market}") == *id);
+    let needs = |held: &Held| held.files.as_ref().is_some_and(|files| Unpacked::needs_of(&files.folder).iter().any(|needed| is_it(&held.id, needed)));
+    have.iter().filter(|other| other.by(Provider::Claude).is_some_and(|held| held.id != *id && !matches!(held.state, State::Off) && needs(held))).map(|other| other.name.clone()).collect()
 }
 
 /// The plugin of an offer, downloaded and read.
@@ -225,7 +254,8 @@ fn why_not(offer: &Offer, id: &str, provider: Provider, plugin: &Unpacked, folde
     let copies = |provider: Provider| rows().filter_map(move |listed| listed.by(provider)).filter(|held| !held.through_claude);
     let is_in_a_market = FROM_MARKETPLACES.contains(&provider);
     if let Some(held) = copies(provider).find(|held| held.id == id && is_in_a_market) {
-        return Some(if held.state == State::Off { "it has this one already, turned off".into() } else { "it has this one already".into() });
+        let this = if offer.marketplace == kaels::NAME { "one of this name that you added in Kael" } else { "this one already" };
+        return Some(format!("it has {this}{}", if held.state == State::Off { ", turned off" } else { "" }));
     }
     let its_name = plugin.own_name.as_ref().filter(|_| !is_in_a_market).unwrap_or(&offer.name);
     if copies(provider).any(|held| held.id.split('@').next() == Some(its_name)) {

@@ -290,8 +290,11 @@ fn asks(commands: usize) -> Listed {
 }
 
 fn wait_for(screen: &mut PluginScreen, time: Duration) {
-    let said = screen.said.as_mut().map(|(_, at)| at);
-    said.into_iter().chain(screen.offering.as_mut().map(|offering| &mut offering.at)).for_each(|at| *at -= time);
+    let said = screen.said.as_mut().map(|(_, pause)| pause);
+    for pause in said.into_iter().chain(screen.offering.as_mut().map(|offering| &mut offering.pause)) {
+        pause.since -= time;
+        pause.last = pause.last.map(|last| last - time);
+    }
 }
 
 #[test]
@@ -306,10 +309,10 @@ fn a_yes_is_said_and_taken_back_on_the_page_which_stays_open_with_what_came_of_i
     answered(&mut screen);
     let after = shown(&screen, 80, 28);
     assert!(!screen.waiting() && after.starts_with("━━ DEMO") && after.contains("✓ Yes") && after.contains("You said yes to it for this project") && !after.contains("say yes:"), "{after}");
-    for _ in 0..3 {
+    for _ in 0..30 {
         press(&mut screen, &[KeyCode::Char('n')]);
         assert!(!screen.waiting(), "a key that is held down is no second answer, however long");
-        wait_for(&mut screen, PAUSE * 2 / 3);
+        wait_for(&mut screen, REPEAT / 3);
     }
     wait_for(&mut screen, PAUSE);
     press(&mut screen, &[KeyCode::Char('n')]);
@@ -1095,4 +1098,71 @@ fn what_a_project_has_for_an_ai_that_is_not_there_is_left_out() {
     assert_eq!((shelf.plugins.len(), shelf.providers.as_slice()), (1, [Provider::Claude, Provider::Codex].as_slice()), "one of the person's own is shown");
     let shelf = Shelf::new(vec![asks(1)], vec![], |_| false);
     assert_eq!((shelf.plugins.len(), shelf.providers.as_slice()), (1, [Provider::Claude].as_slice()), "Kael tells of one that waits, so it is there");
+}
+
+#[test]
+fn what_isnt_read_takes_no_yes_also_after_the_pause() {
+    let shop = shop();
+    let (mut screen, asked) = page_to_add(&shop, "docs", &ADDS_TO, &[]);
+    shown(&screen, 80, 20);
+    wait_for(&mut screen, PAUSE);
+    press(&mut screen, &[KeyCode::Char('y')]);
+    assert!(asked.lock().unwrap().is_empty(), "it isn't read yet");
+}
+
+#[test]
+fn typing_stops_the_look() {
+    let shop = shop();
+    let (screen, _) = in_shop(&shop, vec![], true);
+    let mut screen = screen.adding(None, "./market/docs");
+    answered(&mut screen);
+    press(&mut screen, &[KeyCode::Enter]);
+    type_in(&mut screen, "x");
+    answered(&mut screen);
+    assert!(shown(&screen, 80, 28).contains("▸ Look in ./market/docsx"), "{}", shown(&screen, 80, 28));
+}
+
+#[test]
+fn the_page_says_that_it_connects_allows_and_asks_for_settings() {
+    let shop = shop();
+    shop.write("market/timer/.claude-plugin/plugin.json", r#"{"name":"timer","userConfig":{"key":{"type":"string","title":"K","description":"d"}}}"#);
+    shop.write("market/timer/.mcp.json", r#"{"web":{"type":"http","url":"https://x.example/mcp"}}"#);
+    shop.write("market/timer/skills/x/SKILL.md", "---\nname: x\ndescription: x\nallowed-tools: Bash(rm:*)\n---\nX");
+    let (screen, _) = page_to_add(&shop, "timer", &ADDS_TO, &[]);
+    let text = shown(&screen, 90, 90).replace('\n', " ");
+    assert!(text.contains("connect to the servers above") && text.contains("have the AI use the tools above without asking") && text.contains("It asks for settings (key)"), "{text}");
+}
+
+#[test]
+fn local_only_looks_in_no_place_that_is_typed_and_a_refused_ai_gets_no_tick() {
+    let shop = shop();
+    let host = Shop { root: shop.path().into(), asked: Asked::default(), works: true, is_closed: true };
+    let mut closed = PluginScreen::open(five(), "").with(Box::new(host)).adding(None, "./market/docs");
+    press(&mut closed, &[KeyCode::Enter]);
+    assert!(!closed.waiting() && shown(&closed, 80, 28).contains("Local-only privacy is on."));
+    let (mut screen, _) = page_to_add(&shop, "timer", &ADDS_TO, &[]);
+    press(&mut screen, &[KeyCode::Right, KeyCode::Char(' ')]);
+    assert!(shown(&screen, 80, 28).contains("○ codex"), "{}", shown(&screen, 80, 28));
+}
+
+#[test]
+fn a_yes_that_comes_too_soon_counts_when_it_is_tapped_again() {
+    let shop = shop();
+    let (mut screen, asked) = page_to_add(&shop, "timer", &ADDS_TO, &[]);
+    shown(&screen, 80, 60);
+    for _ in 0..3 {
+        assert!(asked.lock().unwrap().is_empty(), "nobody reads that fast");
+        press(&mut screen, &[KeyCode::Char('y')]);
+        wait_for(&mut screen, PAUSE / 2);
+    }
+    assert!(!asked.lock().unwrap().is_empty(), "it isn't held down");
+}
+
+#[test]
+fn the_page_that_deletes_names_what_stops_working() {
+    let demo = plugin("demo", Place::Everywhere, vec![held(Provider::Claude, State::On), held(Provider::Codex, State::On)]);
+    let goes = |from: &[Provider], by: &[&str]| deleting::what_goes(&demo, from, &by.iter().map(|name| name.to_string()).collect::<Vec<_>>());
+    assert!(goes(&[Provider::Claude], &["one"]).contains(" one needs it there, and stops working."));
+    assert!(goes(&[Provider::Claude], &["one", "two"]).contains(" one and two need it there, and stop working."));
+    assert!(!goes(&[Provider::Codex], &["one"]).contains("one needs"));
 }
