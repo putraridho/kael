@@ -1711,6 +1711,8 @@ fn what_was_typed_is_chosen_already_on_the_page_that_turns_a_plugin_on_or_off() 
     assert!(text.contains("✓ claude") && text.contains("○ codex") && text.contains("[y] turn it off in codex"), "{text}");
     assert!(shown(&of(both(), vec![], false), 80, 28).contains("[y] turn it off in claude and codex"));
     assert!(!shown(&of(both(), vec![], true), 80, 28).contains("[y]"), "it is on already");
+    let groks = |only| shown(&of(vec![held(Provider::Claude, State::On), Held { id: "demo".into(), ..held(Provider::Grok, State::On) }], only, false), 80, 28).contains("the comments in it go");
+    assert!(groks(vec![]) && !groks(vec![Provider::Claude]), "only where Grok has a copy of its own that changes");
     let through = Held { through_claude: true, ..held(Provider::Grok, State::On) };
     let text = shown(&of(vec![held(Provider::Claude, State::On), through], vec![], false), 80, 28);
     assert!(text.contains("✓ grok") && text.contains("grok: on, and it uses Claude Code's"), "{text}");

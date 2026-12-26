@@ -41,6 +41,9 @@ impl Switching {
         body.extend(unread(shelf, width, lk));
         body.push(String::new());
         body.extend(wrapped("This counts for all your projects. Off, it stays installed, and nothing of it runs.", width, |l| lk.ink(l)));
+        if wanted.iter().any(|(provider, _)| *provider == Provider::Grok) {
+            body.extend(wrapped("Grok writes its config.toml anew for that, and the comments in it go.", width, |l| lk.secondary(l)));
+        }
         body.truncate(height.saturating_sub(head.len() + 2 + keys.rows + said.len()));
         Parts { head, body, foot: said, keys: keys.shown(at_work, true, false, width, lk), ..Parts::default() }
     }
