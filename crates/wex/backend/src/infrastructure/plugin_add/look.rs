@@ -10,7 +10,7 @@ use super::marketplaces::{called, files_of, first_files, has_a_list, in_folder, 
 use super::{is_a_name, is_antigravitys, kaels, mark, own_command, Marketplace, Offer, Origin, Repo, Source, Stop, ToAdd, ADDS_TO, FROM_MARKETPLACES};
 
 /// The parts that a marketplace can add to a plugin of Claude Code.
-const LISTED: [&str; 4] = ["skills", "commands", "agents", "hooks"];
+const LISTED: [&str; 6] = ["skills", "commands", "agents", "hooks", "mcpServers", "lspServers"];
 use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::plugin_list::{has_packages, is_a_name_in_grok, Held, Hook, Listed, Parts, Sources, State, Unpacked};
 
@@ -171,9 +171,8 @@ pub(super) fn to_add(mut offer: Offer, folder: PathBuf, downloads: Vec<super::Do
             Provider::Antigravity if !is_antigravitys(&folder) => Unpacked::made_into_antigravitys(&folder),
             _ => Unpacked::read(&folder, &Value::Null, provider),
         };
-        let claudes = || Unpacked::read(&folder, &Value::Null, Provider::Claude).files.parts.servers.len();
-        if let Some(missing) = Some(plugin.files.parts.servers.len()).filter(|_| provider == Provider::Grok).and_then(|has| claudes().checked_sub(has)).filter(|missing| *missing > 0) {
-            plugin.without.push(format!("{missing} MCP server{}", if missing == 1 { "" } else { "s" }));
+        if provider == Provider::Grok {
+            plugin.without.extend(fewer(&plugin.files.parts, &Unpacked::read(&folder, &Value::Null, Provider::Claude).files.parts));
         }
         if !FROM_MARKETPLACES.contains(&provider) && !only_listed.is_empty() {
             plugin.without.push(format!("what its marketplace adds to it ({only_listed})"));
@@ -235,6 +234,13 @@ fn waits_for_values(parts: &Parts) -> bool {
     parts.servers.iter().any(|server| has(&server.entry, &["variables"])) || parts.programs.iter().any(|program| program.kind == "sidecars" && has(&program.entry, &["agent_permissions", "arguments"]))
 }
 
+/// How many of the parts in `others` aren't in `these`, each in a few words.
+fn fewer(these: &Parts, others: &Parts) -> Vec<String> {
+    let count = |parts: &Parts| [(parts.servers.len(), "MCP server"), (parts.skills.len(), "skill"), (parts.commands.len(), "command"), (parts.agents.len(), "agent")];
+    let missing = count(these).into_iter().zip(count(others)).map(|((has, kind), (all, _))| (all.saturating_sub(has), kind));
+    missing.filter(|(missing, _)| *missing > 0).map(|(missing, kind)| format!("{missing} {kind}{}", if missing == 1 { "" } else { "s" })).collect()
+}
+
 /// The empty folders in a download. Git keeps none, so each is where another repository goes, which
 /// Claude Code gets too.
 fn empty_folders(root: &Path) -> Vec<String> {
@@ -287,7 +293,7 @@ fn is_a_name_in_antigravity(name: &str) -> bool {
 pub(super) fn goes_before(have: &[Listed], name: &str) -> Option<String> {
     have.iter().filter(|listed| listed.place == Place::Everywhere).find_map(|listed| {
         let claudes = listed.by(Provider::Claude);
-        let is_a_copy = |held: &Held| claudes.is_some_and(|claudes| !claudes.is_from_here && claudes.folder() == held.folder());
+        let is_a_copy = |held: &Held| held.folder().is_some_and(|folder| folder.components().any(|part| part.as_os_str() == "cache") && claudes.and_then(Held::folder) == Some(folder));
         let held = listed.by(Provider::Grok).filter(|held| held.through_claude && held.state == State::Off && held.id.split('@').next() == Some(name) && !is_a_copy(held))?;
         Some(if claudes.is_some_and(|claudes| claudes.state == State::Off) {
             format!("Claude Code has {} turned off, and Grok takes that one before one of its own. Turn it on in Claude Code, and Grok has it too", held.id)
@@ -357,7 +363,7 @@ fn why_not(offer: &Offer, id: &str, provider: Provider, plugin: &Unpacked, folde
     if provider == Provider::Claude && matches!(offer.source, Source::Repo { .. }) && !of_others.is_empty() {
         return Some(format!("a part of it is in another repository, which Kael can't show you: {}", of_others.join(", ")));
     }
-    let has_nothing = parts.skills.is_empty() && parts.commands.is_empty() && parts.agents.is_empty() && parts.servers.is_empty() && parts.hooks.is_empty() && parts.programs.is_empty() && !parts.others.iter().any(|other| other.by.contains(&provider));
+    let has_nothing = parts.skills.is_empty() && parts.commands.is_empty() && parts.agents.is_empty() && parts.servers.is_empty() && parts.hooks.is_empty() && !parts.others.iter().any(|other| other.by.contains(&provider));
     if has_nothing && parts.unread.is_empty() && !plugin.without.is_empty() {
         return Some(format!("it would get nothing of it, because it leaves out all that is in it ({})", plugin.without.join(", ")));
     }

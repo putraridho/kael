@@ -30,7 +30,7 @@ impl Home {
         (installs.len() > here, file(".claude/settings.json")["enabledPlugins"][id] == true, here)
     }
 
-    fn claude(&self, words: &str) {
+    pub(super) fn claude(&self, words: &str) {
         assert!(Command::new(self.at("claude")).args(words.split(' ')).status().unwrap().success());
     }
 
