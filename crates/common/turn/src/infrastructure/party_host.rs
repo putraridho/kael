@@ -126,6 +126,16 @@ async fn work(task: Arc<PartyTask>, mut runner: Box<dyn TurnRunner>, mut queue: 
     let answers = Arc::new(AtomicU64::new(0));
     let mut turns = 0;
     while let Some(Queued { id, text, cancel }) = queue.recv().await {
+        /// Counts the turn back and takes it out of the pending ones however it ends,
+        /// even if the runner panics: a dead turn must not keep the daemon up for ever.
+        struct Done<'a>(&'a PartyTask, u64);
+        impl Drop for Done<'_> {
+            fn drop(&mut self) {
+                self.0.forget(self.1);
+                self.0.working.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        let done = Done(&task, id);
         if cancel.is_cancelled() {
             task.feed.push(PartyEvent::Note { text: "Stopped before it started.".into() });
         } else {
@@ -135,8 +145,7 @@ async fn work(task: Arc<PartyTask>, mut runner: Box<dyn TurnRunner>, mut queue: 
             let (status, said) = runner.run(&text, &mut ui, &cancel).await;
             task.feed.push(PartyEvent::TurnEnded { turn: turns, status: status_word(status).into(), text: said });
         }
-        task.forget(id);
-        task.working.fetch_sub(1, Ordering::SeqCst);
+        drop(done);
     }
 }
 
@@ -197,31 +206,33 @@ impl PartyHost {
         let mode = hello.mode.parse().unwrap_or(Mode::Ask);
         let task = self.task_for(dir, asked, mode).await;
         let mut joined = task.feed.join(hello.after);
-        if send(&mut write, &task.joined_line(joined.first, joined.last)).await.is_err() {
-            return;
-        }
+        // One exit path, so a terminal that leaves early is still counted out.
+        let mut ok = send(&mut write, &task.joined_line(joined.first, joined.last)).await.is_ok();
         for missed in std::mem::take(&mut joined.missed) {
-            if send(&mut write, &PartyLine::Event(missed)).await.is_err() {
-                return;
+            if !ok {
+                break;
             }
+            ok = send(&mut write, &PartyLine::Event(missed)).await.is_ok();
         }
-        task.feed.push(PartyEvent::Terminals { count: task.feed.terminals() });
-        let mut lines = read.lines();
-        loop {
-            tokio::select! {
-                event = joined.live.recv() => match event {
-                    Some(event) => if send(&mut write, &PartyLine::Event(event)).await.is_err() { break },
-                    None => break,
-                },
-                line = lines.next_line() => match line {
-                    Ok(Some(line)) => {
-                        let Some(answer) = handle(&task, &line) else { continue };
-                        if send(&mut write, &answer).await.is_err() {
-                            break;
+        if ok {
+            task.feed.push(PartyEvent::Terminals { count: task.feed.terminals() });
+            let mut lines = read.lines();
+            loop {
+                tokio::select! {
+                    event = joined.live.recv() => match event {
+                        Some(event) => if send(&mut write, &PartyLine::Event(event)).await.is_err() { break },
+                        None => break,
+                    },
+                    line = lines.next_line() => match line {
+                        Ok(Some(line)) => {
+                            let Some(answer) = handle(&task, &line) else { continue };
+                            if send(&mut write, &answer).await.is_err() {
+                                break;
+                            }
                         }
-                    }
-                    _ => break,
-                },
+                        _ => break,
+                    },
+                }
             }
         }
         drop(joined);
@@ -267,6 +278,9 @@ mod tests {
         fn run<'a>(&'a mut self, prompt: &'a str, ui: &'a mut dyn Ui, cancel: &'a Cancel) -> BoxFut<'a, (TurnStatus, String)> {
             Box::pin(async move {
                 self.runs.fetch_add(1, Ordering::SeqCst);
+                if prompt == "boom" {
+                    panic!("the provider died");
+                }
                 let answer = format!("You said: {prompt}.");
                 let pieces: Vec<String> = answer.split_inclusive(' ').map(String::from).collect();
                 for piece in pieces {
@@ -477,6 +491,33 @@ mod tests {
         loop {
             if let PartyLine::Refused { id, why } = a.next().await {
                 assert_eq!((id.as_str(), why.as_str()), ("s2", "nothing is running"));
+                break;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_panicking_turn_is_counted_back_and_does_not_wedge_the_task() {
+        let d = daemon(Duration::from_millis(5)).await;
+        let mut a = Terminal::open(d.port).await;
+        a.send(&PartyCommand::Send { id: "c1".into(), text: "boom".into() }).await;
+        loop {
+            if let PartyLine::Event(Numbered { event: PartyEvent::TurnStarted { .. }, .. }) = a.next().await {
+                break;
+            }
+        }
+        for _ in 0..100 {
+            if PartyDoor::busy(&d.host) == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(PartyDoor::busy(&d.host), 0, "the panicked turn no longer keeps the daemon up");
+        // A later stop finds nothing running, instead of acking a ghost for ever.
+        a.send(&PartyCommand::Stop { id: "s1".into() }).await;
+        loop {
+            if let PartyLine::Refused { id, why } = a.next().await {
+                assert_eq!((id.as_str(), why.as_str()), ("s1", "nothing is running"));
                 break;
             }
         }
