@@ -79,9 +79,8 @@ impl Plugins {
 
     fn take_back(&self, plugin: &Listed) -> Result<String, String> {
         let name = visible(&plugin.name);
-        let has_hooks = |held: &&Held| held.provider == Provider::Codex && held.files.as_ref().is_some_and(|files| !files.parts.hooks.is_empty());
-        let codexs = if plugin.given().iter().any(has_hooks) { " Codex keeps the one for its hooks, in case you turn it on there: /hooks in codex takes that back." } else { "" };
         let now = |waits: bool| if waits { " It is off until you say yes again.".into() } else { without_a_yes(plugin) };
+        let codexs = codexs_yes(plugin);
         plugin_hold::take_back_yes(&self.dir, plugin).map(|waits| format!("You took back your yes to {name}.{}{codexs}", now(waits))).map_err(|why| format!("Your yes to {name} is still there: {why}."))
     }
 
@@ -156,6 +155,12 @@ impl Plugins {
         }
         plugin
     }
+}
+
+/// That Codex has a yes of its own to the plugin's hooks, which stays.
+fn codexs_yes(plugin: &Listed) -> &'static str {
+    let has_hooks = |held: &&Held| held.provider == Provider::Codex && held.files.as_ref().is_some_and(|files| !files.parts.hooks.is_empty());
+    if plugin.given().iter().any(has_hooks) { " Codex keeps your yes to its hooks, in case you turn it on there: /hooks in codex takes that back." } else { "" }
 }
 
 /// How a plugin stands once its yes is taken back, and how it gets another.
@@ -446,6 +451,16 @@ mod tests {
         assert!(of(Place::Everywhere, plugin_list::For::Everywhere).ends_with(" To have Kael watch it again, delete it and add it again."));
         assert!(!of(Place::Project, plugin_list::For::Everywhere).contains("delete it"), "Kael can't delete that one");
         assert_eq!(of(Place::Project, plugin_list::For::ThisProject), "");
+        let shop = kael_testkit::temp_folder::Dir::new();
+        shop.write("demo/hooks/hooks.json", r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bye"}]}]}}"#);
+        let Ok(Found::Plugin(demo)) = plugin_add::look_in("./demo", None, shop.path(), &[], &Stop::default()) else { panic!("it is a plugin") };
+        let files = demo.of.iter().find_map(|(provider, of)| of.as_ref().ok().filter(|_| *provider == Provider::Codex)).unwrap().files.clone();
+        let codexs = |given_for: Option<plugin_list::For>| {
+            let given = given_for.map(|given_for| plugin_list::Yeses::of(None, Path::new("/x")).to(given_for, Provider::Codex, "demo@m", Some(&files), false).unwrap());
+            let held = Held { provider: Provider::Codex, state: State::On, waits: None, given, id: "demo@m".into(), from: None, is_from_here: false, version: String::new(), files: Some(files.clone()), without: vec![], through_claude: false };
+            codexs_yes(&Listed { name: "demo".into(), place: Place::Everywhere, description: String::new(), held: vec![held], pack: None })
+        };
+        assert!(codexs(Some(plugin_list::For::Everywhere)).starts_with(" Codex keeps your yes to its hooks, ") && codexs(None).is_empty(), "it stands after another sentence");
     }
 
     #[test]

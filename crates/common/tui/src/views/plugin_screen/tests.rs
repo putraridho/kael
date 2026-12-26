@@ -200,6 +200,8 @@ fn as_text_it_is_the_same_list_and_the_same_page() {
     let list = five().text("", 80, &lk);
     assert_eq!(row(&list, "demo"), ["demo", "●", "◌", "●", "needs", "your", "yes"]);
     assert!(list.ends_with("/plugins add <words> finds more") && !list.contains('▸'), "{list}");
+    let narrow = five().text("", 60, &lk);
+    assert!(narrow.replace('\n', " ").ends_with("/plugins add <words> finds more") && narrow.lines().all(|row| display_width(row) <= 60), "{narrow}");
     assert!(Shelf::default().text("", 80, &lk).ends_with("/plugins add <words> finds one"));
     assert!(five().text("demo", 80, &lk).contains("MCP servers  srv: node srv.js"));
     assert!(five().text("nothing", 80, &lk).contains("No plugin matches “nothing”."));
@@ -803,9 +805,12 @@ fn one_that_grok_only_has_through_claude_says_so() {
 #[test]
 fn a_page_without_a_way_to_claude_or_codex_says_where_that_is() {
     let of = |provider: Provider| PluginScreen::open(Shelf { providers: Provider::ALL.to_vec(), ..shelf(vec![Listed { held: vec![Held { id: "demo".into(), ..held(provider, State::On) }], ..demo() }]) }, "demo");
-    let line = "To add it to claude and codex too, look for it under + Add a plugin";
+    let line = "To add it to claude, codex and antigravity too, look for it under + Add a plugin";
     assert!(shown(&of(Provider::Grok), 100, 40).contains(line), "{}", shown(&of(Provider::Grok), 100, 40));
     assert!(!shown(&of(Provider::Claude), 100, 40).contains("look for it under"));
+    let text = |is_in_shell| Shelf { is_in_shell, ..of(Provider::Grok).shelf }.text("demo", 100, &Look::new(Style::off()));
+    assert!(text(false).contains("To add it to claude, codex and antigravity too: /plugins add demo\n"), "{}", text(false));
+    assert!(text(true).contains(" too: kael plugins add demo\n") && !text(true).contains("+ Add a plugin"), "{}", text(true));
 }
 
 #[test]
