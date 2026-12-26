@@ -352,17 +352,35 @@ fn a_shell_line_grok_keeps_after_going_back_stays_with_the_privacy_rules() {
 
 #[test]
 fn the_privacy_rules_know_every_path_that_came_beside_a_message() {
-    let is_covered = |inputs: &str| mentioned_paths(Path::new("/p"), inputs, None).iter().any(|path| glob_matches("secrets/**", path));
-    let kept = |text: &str| {
+    let is_covered = |root: &str, rule: &str, text: &str| {
         let mut turns = TurnBuilder::new(ProviderId::Codex);
         turns.left_out(text);
-        turns.finish().inputs
+        mentioned_paths(Path::new(root), &turns.finish().inputs, None).iter().any(|path| glob_matches(rule, path))
     };
-    let named = ["<image name=[Image #1] path=\"/p/secrets/x.png\">", "file:///p/secrets/x.png", "see file://localhost/p/secr%65ts/my%20key.txt#L3", "tools.view_image({path:\"/p/secrets/x.png\"})", "await run({cmd:\"cat\\\"secrets/key\\\"\"})", "--file=secrets/key", "cat<secrets/key|sort", "[Image: source: /p/secrets/x.png]"];
+    let named = [
+        r##"<image name=[Image #1] path="/p/secrets/x.png">"##,
+        "file:///p/secrets/x.png",
+        "see file://localhost/p/secr%65ts/my%20key.txt#L3",
+        r##"tools.view_image({path:"/p/secrets/x.png"})"##,
+        r##"await run({cmd:"cat\"secrets/key\""})"##,
+        r##"let a = 1;
+run({cmd:"cat a\nsecrets/key"})"##,
+        r##""cat a \u003esecrets/key""##,
+        "--file=secrets/key",
+        "cat<secrets/key|sort",
+        "[Image: source: /p/secrets/x.png]",
+    ];
     for text in named {
-        assert!(is_covered(&kept(text)), "{text}");
+        assert!(is_covered("/p", "secrets/**", text), "{text}");
     }
-    assert!(!is_covered(&kept("read({path:\"/p/src/secrets.rs\"}) file:///elsewhere/secrets/x")));
+    for text in ["<image path=\"/p/my app/secrets/x.png\">", "cat '/p/my app/secrets/key'", "file:///p/my%20app/secrets/key", "/p/my app/secrets/key"] {
+        assert!(is_covered("/p/my app", "secrets/**", text), "{text}");
+    }
+    assert!(!is_covered("/p", "secrets/**", "read({path:\"/p/src/secrets.rs\"}) file:///elsewhere/secrets/x"));
+    for code in ["+    Command::new(\"git\").env(\"GIT_DIR\", dir)", "load(\"a\").env", "ctx[\"a\"].env.b", "x = loadConfig().env;", "process.env.HOME", "Command::new('git').env('A', \"b\").spawn()"] {
+        assert!(!is_covered("/p", ".env", code), "{code}");
+    }
+    assert!(is_covered("/p", ".env", "docker run --env-file=.env x") && is_covered("/p", ".env", "dotenv(\"/p/.env\")"));
 }
 
 #[test]

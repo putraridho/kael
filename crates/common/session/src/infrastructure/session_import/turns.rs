@@ -1,5 +1,8 @@
 //! Builds turns from a stream of user prompts, answers and tool calls, whichever tool wrote them.
 
+use std::borrow::Cow;
+use std::collections::HashSet;
+
 use kael_backend::ProviderId;
 use kael_shared::domain::text::strip_ansi;
 use serde_json::Value;
@@ -29,6 +32,8 @@ pub(super) struct TurnBuilder {
     /// taken back: Grok still gives the model some of it, and a rule that stops too much is better
     /// than one that lets a protected file through.
     inputs: String,
+    /// The [`hidden_paths`] that `inputs` has already.
+    named: HashSet<String>,
     provider: ProviderId,
     done: Vec<Numbered>,
     open: Option<Numbered>,
@@ -38,7 +43,7 @@ pub(super) struct TurnBuilder {
 
 impl TurnBuilder {
     pub(super) fn new(provider: ProviderId) -> Self {
-        Self { inputs: String::new(), provider, done: Vec::new(), open: None, last_said: String::new() }
+        Self { inputs: String::new(), named: HashSet::new(), provider, done: Vec::new(), open: None, last_said: String::new() }
     }
 
     fn last_number(&self) -> Option<usize> {
@@ -124,9 +129,12 @@ impl TurnBuilder {
     pub(super) fn left_out(&mut self, text: &str) {
         self.inputs.push_str(text);
         self.inputs.push('\n');
-        for name in text.split_whitespace().filter(|word| word.contains(MARKS) || word.contains(FILE_ADDRESS)).flat_map(|word| word.split(MARKS)) {
-            self.inputs.push_str(&path_of(name));
-            self.inputs.push('\n');
+        for path in hidden_paths(text) {
+            if !self.named.contains(&path) {
+                self.inputs.push_str(&path);
+                self.inputs.push('\n');
+                self.named.insert(path);
+            }
         }
     }
 
@@ -187,16 +195,49 @@ impl TurnBuilder {
     }
 }
 
-/// What can stand right beside a path inside a word: `path="a.rs"`, `read({path:"a.rs"})`. The
-/// privacy rules know paths only as words of their own.
-const MARKS: [char; 17] = ['"', '\'', '`', '=', '(', ')', '{', '}', '[', ']', '<', '>', ',', ';', '|', '&', '\\'];
+const QUOTES: [char; 3] = ['"', '\'', '`'];
+/// What a shell line has right beside a path: `--file=a.rs`, `sort<a.rs`.
+const SHELL_MARKS: [char; 6] = ['=', '<', '>', '|', '&', ';'];
 const FILE_ADDRESS: &str = "file://";
+/// A longer text between two quotes is no path.
+const LONGEST_PATH: usize = 4096;
 
-/// The path in the address of a file, and anything else as it is.
-fn path_of(name: &str) -> String {
-    let Some((_, path)) = name.split_once(FILE_ADDRESS) else { return name.to_string() };
-    let path = path.strip_prefix("localhost").unwrap_or(path);
-    percent_decoded(path).unwrap_or_else(|| path.to_string())
+/// What may be a path in `text` without standing there as a word of its own, which is all that the
+/// privacy rules look at: what is in quotes (`read({path:"a.rs"})`), beside a mark of the shell in a
+/// single line, or in the address of a file.
+fn hidden_paths(text: &str) -> Vec<String> {
+    let text = if text.contains('\\') { Cow::Owned(format!("{text}\n{}", without_escapes(text))) } else { Cow::Borrowed(text) };
+    let is_one_line = !text.trim().contains('\n');
+    let is_mark = |c: char| QUOTES.contains(&c) || (is_one_line && SHELL_MARKS.contains(&c));
+    let of_code = |piece: &str| piece.starts_with([')', ']', '}', ',']) || piece.ends_with(['(', '[', '{']);
+    let pieces = text.lines().filter(|line| line.contains(is_mark)).flat_map(|line| line.split(is_mark)).map(|piece| piece.trim().trim_end_matches('\\'));
+    let named = pieces.filter(|piece| !piece.is_empty() && piece.len() <= LONGEST_PATH && !of_code(piece)).map(String::from);
+    let addressed = text.split(FILE_ADDRESS).skip(1).map(|rest| {
+        let path = rest.split(|c: char| c.is_whitespace() || QUOTES.contains(&c) || matches!(c, ')' | '>')).next().unwrap_or_default();
+        let path = path.strip_prefix("localhost").unwrap_or(path);
+        percent_decoded(path).unwrap_or_else(|| path.to_string())
+    });
+    named.chain(addressed).collect()
+}
+
+/// `text` as it was before a program wrote it inside quotes, on one line.
+fn without_escapes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once('\\') {
+        out.push_str(before);
+        let sign = after.strip_prefix('u').and_then(|hex| Some((char::from_u32(u32::from_str_radix(hex.get(..4)?, 16).ok()?)?, &hex[4..])));
+        rest = if let Some((sign, rest)) = sign {
+            out.push(sign);
+            rest
+        } else if let Some(rest) = after.strip_prefix(['n', 'r', 't']) {
+            out.push(' ');
+            rest
+        } else {
+            after
+        };
+    }
+    out + rest
 }
 
 pub(super) fn percent_decoded(name: &str) -> Option<String> {
