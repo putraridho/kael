@@ -12,7 +12,7 @@
 use crossterm::event::{KeyCode, KeyEvent};
 use kael_approval::domain::visible_text::visible;
 use kael_backend::infrastructure::mcp_list::{Place, Provider};
-use kael_backend::infrastructure::plugin_add::{is_a_place, Found, Marketplaces, Offer, ToAdd};
+use kael_backend::infrastructure::plugin_add::{is_a_place, Found, Marketplaces, Offer, ToAdd, KAELS};
 use kael_backend::infrastructure::plugin_list::{Parts as PluginParts, Program, Unpacked};
 
 use super::draw::{brings, caps_first, Keys};
@@ -29,8 +29,6 @@ use crate::views::page::{about, field, in_short, wrapped, Parts};
 
 /// The widest a plugin's name is in the list.
 const NAME: usize = 28;
-/// The marketplace of the plugins that are in none.
-const KAELS: &str = "kael";
 
 /// The page that finds a plugin.
 #[derive(Default)]
@@ -392,14 +390,17 @@ pub(super) fn page(plugin: &ToAdd, providers: &[Provider], once: &str, width: us
     let left = here(plugin, providers).filter_map(|(provider, of)| Some((provider, of.as_ref().ok()?))).filter(|(_, of)| !of.without.is_empty());
     let left = left.map(|(provider, of)| format!("{} leaves out: {}", caps_first(provider.name()), of.without.join(", ")));
     let parts = || copies.iter().map(|(_, of)| &of.files.parts);
-    let starts = |parts: &PluginParts| !parts.hooks.is_empty() || parts.programs.iter().any(|program| !program.is_leave()) || parts.servers.iter().any(|server| server.entry["command"].is_string());
+    let starts = |parts: &PluginParts| !parts.hooks.is_empty() || parts.programs.iter().any(|program| !program.is_leave() && !program.is_unknown()) || parts.servers.iter().any(|server| server.entry["command"].is_string());
+    let is_unknown = |parts: &PluginParts| parts.programs.iter().any(Program::is_unknown);
     let runs = parts().any(starts).then_some("run the commands above on your computer");
     let connects = parts().any(|parts| parts.servers.iter().any(|server| !server.entry["command"].is_string())).then_some("connect to the servers above");
     let allows = parts().any(|parts| parts.programs.iter().any(Program::is_leave)).then_some("have the AI use the tools above without asking you");
     let does: Vec<&str> = runs.into_iter().chain(connects).chain(allows).collect();
     let only_antigravity = !Provider::ALL.into_iter().any(|provider| provider != Provider::Antigravity && has(provider));
     let when = if only_antigravity { "." } else { " as it is now: when it changes, the plugin stays off until you have seen it." };
-    let says = if does.is_empty() { "It starts nothing by itself. Its texts tell the AI what to do, under your rules for commands.".to_string() } else { format!("{once}, it can {} by itself. Your yes covers that{when}", in_words(&does)) };
+    let says = if does.is_empty() && parts().any(is_unknown) {
+        "It starts nothing by itself that Kael knows of, but it says something that Kael doesn't know. Your yes covers that as it is now.".to_string()
+    } else if does.is_empty() { "It starts nothing by itself. Its texts tell the AI what to do, under your rules for commands.".to_string() } else { format!("{once}, it can {} by itself. Your yes covers that{when}", in_words(&does)) };
     let its_own = has(Provider::Antigravity).then(|| "Kael can't keep a plugin off in Antigravity, also not when it changes later.".to_string());
     let notes: Vec<String> = left.chain(its_own).chain(plugin.notes.iter().cloned()).chain((!copies.is_empty()).then_some(says)).collect();
     rows.extend(notes.iter().flat_map(|note| wrapped(&visible(note), width, |l| lk.secondary(l))));

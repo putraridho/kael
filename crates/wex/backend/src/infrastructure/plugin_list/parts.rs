@@ -100,6 +100,11 @@ impl Program {
     pub fn is_leave(&self) -> bool {
         self.kind == TOOLS
     }
+
+    /// It is only a word of the manifest that Kael doesn't know, or that names other plugins.
+    pub fn is_unknown(&self) -> bool {
+        self.kind == ELSE
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

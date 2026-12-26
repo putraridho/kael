@@ -29,7 +29,7 @@ pub(in crate::infrastructure) use left_out::is_in_its_folder;
 pub(in crate::infrastructure) use read::{is_a_name_in_grok, read_in};
 pub use texts::library;
 pub use unpacked::Unpacked;
-pub(in crate::infrastructure) use whole::mark_of;
+pub(in crate::infrastructure) use whole::{is_pythons, mark_of, take_out};
 pub use whole::Whole;
 pub use yes::{keep, take_back, For, Yes, Yeses};
 pub(in crate::infrastructure) use yes::{expect, forget, keep_only, settle};
@@ -65,6 +65,8 @@ pub enum Why {
     Project,
     /// Something in it changed since the person said yes.
     Changed,
+    /// All that is new since the yes are files called like those that Python makes.
+    Python,
     /// It takes a yes, and Kael can't read all that it runs.
     Unclear,
     /// Codex runs its hooks only after a yes.
@@ -122,7 +124,7 @@ impl Held {
 
     /// Whether Kael keeps it from the provider's turns.
     pub fn is_held_back(&self) -> bool {
-        self.waits.as_ref().is_some_and(|waits| matches!(waits.why, Why::Project | Why::Changed | Why::Unclear))
+        self.waits.as_ref().is_some_and(|waits| matches!(waits.why, Why::Project | Why::Changed | Why::Python | Why::Unclear))
     }
 }
 

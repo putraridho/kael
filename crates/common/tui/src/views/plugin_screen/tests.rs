@@ -1270,6 +1270,20 @@ fn the_page_that_deletes_names_what_stops_working() {
     assert!(goes(&[Provider::Grok], &[]).contains(" Grok also deletes the data that the plugin saved there."));
     assert!(goes(&[Provider::Grok, Provider::Claude], &[]).contains(" Claude Code and Grok also delete the settings and the data"));
     assert!(!goes(&[Provider::Codex, Provider::Antigravity], &[]).contains("the data"));
+    assert!(!goes(&[Provider::Codex], &[]).contains("hooks"));
+    let with_a_hook = Held { files: Some(Files { parts: Parts { hooks: vec![hook("Stop", "say hi")], ..Parts::default() }, ..Files::default() }), ..held(Provider::Codex, State::On) };
+    let hooked = plugin("demo", Place::Everywhere, vec![held(Provider::Claude, State::On), with_a_hook]);
+    let codexs = |from: &[Provider]| deleting::what_goes(&hooked, from, &[]).contains("Codex keeps its own yes to its hooks");
+    assert!(codexs(&[Provider::Codex]) && !codexs(&[Provider::Claude]));
+}
+
+#[test]
+fn a_word_that_kael_does_not_know_runs_no_commands() {
+    let shop = shop();
+    shop.write("market/timer/.claude-plugin/plugin.json", r#"{"name":"timer","mystery":{"a":1}}"#);
+    let (screen, _) = page_to_add(&shop, "timer", &[Provider::Claude], &[]);
+    let page = shown(&screen, 90, 60);
+    assert!(page.contains("mystery") && page.contains("It starts nothing by itself that Kael knows of") && !page.contains("run the commands"), "{page}");
 }
 
 #[test]

@@ -28,6 +28,7 @@ mod tests;
 pub use super::mcp_health_check::Stop;
 pub use change::{add, delete, is_the_same, keeps};
 pub use download::Repo;
+pub use kaels::NAME as KAELS;
 use download::Download;
 pub use look::{folder_there, is_a_place, look_in, needed_by, read_again, read_offer, Found};
 pub use marketplaces::{all, Marketplaces};

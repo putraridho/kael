@@ -71,6 +71,8 @@ pub enum News {
     Project,
     /// It is off again, because something in it changed since they said yes.
     Changed,
+    /// The same, but only for new files called like those that Python makes.
+    Python,
     /// Grok alone goes without it: what Claude Code's marketplace has for Grok isn't what they
     /// said yes to.
     OnlyGrok,
@@ -100,10 +102,11 @@ fn news_from(from: &Sources, added: &[PathBuf]) -> Vec<(News, String)> {
         found.extend(listed.held.iter().filter_map(|held| {
             let is_told = || listed.held.iter().any(|other| other.provider != held.provider && other.waits.is_some());
             let news = match held.waits.as_ref()?.why {
-                Why::Changed | Why::Unclear if held.through_claude && is_told() => return None,
-                Why::Changed | Why::Unclear if held.through_claude => News::OnlyGrok,
+                Why::Changed | Why::Python | Why::Unclear if held.through_claude && is_told() => return None,
+                Why::Changed | Why::Python | Why::Unclear if held.through_claude => News::OnlyGrok,
                 Why::Project => News::Project,
                 Why::Changed => News::Changed,
+                Why::Python => News::Python,
                 Why::Unclear => News::Unclear,
                 Why::Unheld => News::Unheld,
                 Why::Hooks => return None,

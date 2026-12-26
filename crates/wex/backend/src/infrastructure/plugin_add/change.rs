@@ -14,7 +14,7 @@ use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::plugin_hold::trust_in_codex;
 use crate::infrastructure::toml_tables;
 use crate::infrastructure::mcp_project_servers::settings;
-use crate::infrastructure::plugin_list::market::with_what_it_says_now;
+use crate::infrastructure::plugin_list::market::{comes_with_now, with_what_it_says_now};
 use crate::infrastructure::plugin_list::{expect, forget, is_copy, keep_only, read_in, Files, For, Held, Listed, Sources, State, Unpacked, Why, LATE};
 
 const STILL_NAMED: &str = "it is deleted, but its name is still in";
@@ -37,7 +37,7 @@ pub fn add(from: &Sources, plugin: &ToAdd, providers: &[Provider], stop: &Stop) 
         Provider::Grok if uses_claudes(from, &plugin.offer.id()) => Ok(()),
         _ => add_to(from, plugin, provider, stop),
     }))).collect();
-    if plugin.is_bare {
+    if plugin.is_bare && put.is_ok() {
         tidy(from, &plugin.offer.name);
     }
     done
@@ -94,13 +94,15 @@ pub(super) fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &
         let others: Vec<String> = new().filter(|_| provider == Provider::Grok).map(|held| held.id.clone()).collect();
         return Err(done.err().unwrap_or_else(|| NOT_THERE.into()) + &also_new(&others));
     };
-    let seen = as_its_marketplace_says(from, provider, &id, &files).unwrap_or_else(|| files.clone());
-    let brings_others = provider == Provider::Claude && (!read_by.needs.is_empty() || !seen.says_as(&read_by.files));
+    let came: Vec<&Held> = new().filter(|held| held.given.is_none()).collect();
+    let needed = if provider == Provider::Claude && !came.is_empty() { now.all_needed(from, &id) } else { Vec::new() };
     let is_with_it = |held: &&Held| match provider {
         Provider::Grok => held.files.as_ref().zip(repository(&files.folder)).is_some_and(|(other, root)| other.folder.starts_with(root)),
-        _ => brings_others,
+        _ => needed.contains(&held.id),
     };
-    let others = new().filter(is_with_it).map(|held| held.id.clone()).collect::<Vec<_>>();
+    let (others, by_chance): (Vec<&Held>, Vec<&Held>) = came.into_iter().partition(is_with_it);
+    let others: Vec<String> = others.into_iter().map(|held| held.id.clone()).collect();
+    let by_chance: Vec<String> = by_chance.into_iter().filter(|_| !needed.is_empty()).map(|held| held.id.clone()).collect();
     let out = |why: Differs| Err(take_out_again(from, user, provider, &id, was_named, why));
     if !others.is_empty() {
         return out(Differs::Others(others));
@@ -109,6 +111,7 @@ pub(super) fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &
     match Has::now(from, provider).own(&id) {
         Some(held) if held.state == State::Off && read_by.starts_off => Err(format!("it is added, but it starts turned off. To turn it on: /plugins on {} {}", plugin.offer.name, provider.name())),
         Some(held) if held.state == State::Off => Err("it is added, but turned off there".into()),
+        _ if !by_chance.is_empty() => Err(format!("it is added, but Claude Code got {} in the same moment. If you didn't add that yourself, look at it in /plugins", by_chance.join(", "))),
         _ => Ok(()),
     }
 }
@@ -355,6 +358,25 @@ impl Has {
             }
         }
         Self { all, everywhere, unread, named }
+    }
+
+    /// The plugins that Claude Code installs with `id`: those that it names, and those that these name.
+    /// One without a marketplace is of the same one.
+    fn all_needed(&self, from: &Sources, id: &str) -> Vec<String> {
+        let Some(plugins) = from.plugins_of_claude() else { return Vec::new() };
+        let (mut found, mut left) = (Vec::new(), vec![id.to_string()]);
+        while let Some(id) = left.pop() {
+            let folder = self.all.iter().find(|held| held.id == id).and_then(|held| held.files.as_ref()).map(|files| files.folder.as_path());
+            let market = id.rsplit_once('@').map_or("", |(_, market)| market);
+            for needed in folder.map(|folder| comes_with_now(&plugins, &id, folder)).unwrap_or_default() {
+                let needed = if needed.contains('@') { needed } else { format!("{needed}@{market}") };
+                if !found.contains(&needed) {
+                    left.push(needed.clone());
+                    found.push(needed);
+                }
+            }
+        }
+        found
     }
 
     /// Its copy of the plugin `id` for all projects.

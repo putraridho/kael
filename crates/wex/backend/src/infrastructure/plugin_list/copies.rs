@@ -125,10 +125,11 @@ impl Comparing<'_> {
         if one.is_dir() { self.is_in(one, other, deep + 1) } else { is_the_file(one, other) }
     }
 
-    /// Whether all in `folder` are skills that Codex made of the commands that were read.
+    /// Whether all in `folder` are skills that Codex made of the commands that were read. It writes plain
+    /// line ends, whatever the command has.
     fn are_made_of_commands(&self, folder: &Path) -> bool {
         let text = |file: &Path| file.symlink_metadata().is_ok_and(|about| about.is_file()).then(|| std::fs::read_to_string(file).ok()).flatten();
-        let commands: Vec<String> = below(&self.read.join("commands")).unwrap_or_default().iter().filter_map(|file| text(file)).collect();
+        let commands: Vec<String> = below(&self.read.join("commands")).unwrap_or_default().iter().filter_map(|file| Some(text(file)?.replace("\r\n", "\n"))).collect();
         let is_one = |file: &PathBuf| text(file).filter(|_| file.ends_with("SKILL.md")).is_some_and(|skill| skill.split_once(TEMPLATE).is_some_and(|(_, made)| commands.iter().any(|command| body(command) == made.trim())));
         self.provider == Provider::Codex && below(folder).is_some_and(|files| files.iter().all(is_one))
     }

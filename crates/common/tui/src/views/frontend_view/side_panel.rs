@@ -369,7 +369,8 @@ fn why_line(reason: &str) -> Option<String> {
 
 /// THIS TURN: the running turn, or where the last one went, why, and what it cost.
 fn this_turn(app: &App, now: Instant, pw: usize, lk: &Look) -> Vec<String> {
-    let mut rows = vec![section("this turn", "", pw, lk)];
+    let badge = grill_badge(app).unwrap_or_default();
+    let mut rows = vec![section("this turn", &badge, pw, lk)];
     if let Some(since) = app.turn_waits_since() {
         if let Some(work) = app.working.as_ref().filter(|w| w.label != "thinking") {
             rows.push(lk.ink(&who(&work.label)));
@@ -484,7 +485,11 @@ fn grill_badge(app: &App) -> Option<String> {
 }
 
 fn sub_agents_panel(app: &App, pw: usize, lk: &Look) -> Vec<String> {
-    let mut rows = vec![section("agents", &format!("{} sub-agents", app.sub_agents.len()), pw, lk)];
+    let mut header = vec![format!("{} sub-agents", app.sub_agents.len())];
+    if let Some(grill) = grill_badge(app) {
+        header.push(grill);
+    }
+    let mut rows = vec![section("agents", &header.join(" · "), pw, lk)];
     for c in app.sub_agents.iter().take(WORKER_ROWS) {
         let step = kael_backend::SubAgentStep {
             agent_id: c.agent_id.clone(),
@@ -896,5 +901,45 @@ mod tests {
             let v = plan_value(&p, 14, 0, PANEL, &lk).unwrap();
             assert!(v.contains("pay per token"), "{name}: {v:?}");
         }
+    }
+
+    #[test]
+    fn grill_badge_shows_on_this_turn_and_agents_without_workers() {
+        use std::path::PathBuf;
+        use crate::app::screen_state::SubAgentChip;
+        use crate::input::history::History;
+        use crate::render::look::Look;
+        use crate::render::Style;
+        use kael_approval::domain::mode::Mode;
+        use kael_backend::{SubAgentKind, SubAgentStep};
+        use kael_orchestration::domain::grilling::GrillMode;
+        use kael_orchestration::domain::open_tasks::OpenTasks;
+        use kael_orchestration::domain::worker::Owner;
+
+        let lk = Look::new(Style::off());
+        let mut app = App::new(PathBuf::from("/p"), History::default(), Mode::Auto, "auto".into(), Vec::new());
+        app.open_tasks = Some(OpenTasks {
+            running: 1,
+            ended: 0,
+            planner: "claude:opus".into(),
+            asked: Vec::new(),
+            grill: GrillMode::On,
+            noted_ms: 0,
+            server: Owner { pid: 1, start: None },
+            cut_off: false,
+        });
+
+        let turn_rows = this_turn(&app, Instant::now(), PANEL, &lk);
+        assert!(turn_rows[0].contains("GRILL ON"), "{turn_rows:#?}");
+
+        app.sub_agents.push(SubAgentChip::from_step(&SubAgentStep {
+            agent_id: "d4".into(),
+            nickname: Some("Griller".into()),
+            model: None,
+            prompt: Some("audit".into()),
+            kind: SubAgentKind::Running,
+        }));
+        let agent_rows = sub_agents_panel(&app, PANEL, &lk);
+        assert!(agent_rows[0].contains("1 SUB-AGENTS") && agent_rows[0].contains("GRILL ON"), "{agent_rows:#?}");
     }
 }

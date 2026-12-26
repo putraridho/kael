@@ -106,7 +106,11 @@ pub fn look_in(text: &str, home: Option<&Path>, dir: &Path, have: &[Listed], sto
             let name = repo.url.trim_end_matches('/').trim_end_matches(".git").rsplit(['/', ':']).next().unwrap_or_default().to_string();
             bare(Source::Repo { repo, folder: None }, Path::new(&name), have, stop)
         }
-        Named::Repo(repo, Some(folder)) => bare(Source::Repo { repo, folder: Some(folder.clone()) }, Path::new(&folder), have, stop),
+        Named::Repo(repo, Some(folder)) => {
+            let hint = repo.github_name().map(|name| format!(". If the branch has a slash in its name, name it as {name}@{}/…", repo.at.as_deref().unwrap_or_default())).unwrap_or_default();
+            let found = bare(Source::Repo { repo, folder: Some(folder.clone()) }, Path::new(&folder), have, stop);
+            found.map_err(|why| if why.contains("remote ref") { why + &hint } else { why })
+        }
     }
 }
 
@@ -293,7 +297,7 @@ fn why_not(offer: &Offer, id: &str, provider: Provider, plugin: &Unpacked, folde
     let is_in_a_market = FROM_MARKETPLACES.contains(&provider);
     if let Some(held) = copies(provider).find(|held| held.id == id && is_in_a_market) {
         let this = if offer.marketplace == kaels::NAME { "one of this name that you added in Kael" } else { "this one already" };
-        return Some(format!("it has {this}{}", if held.state == State::Off { ", turned off" } else { "" }));
+        return Some(format!("it has {this}{}. To get the newest: /plugins update {}", if held.state == State::Off { ", turned off" } else { "" }, offer.name));
     }
     let its_name = plugin.own_name.as_ref().filter(|_| !is_in_a_market).unwrap_or(&offer.name);
     if copies(provider).any(|held| held.id.split('@').next() == Some(its_name)) {

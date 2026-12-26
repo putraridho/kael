@@ -676,6 +676,23 @@ fn an_install_for_a_project_counts_in_its_folders_and_worktrees() {
 }
 
 #[test]
+fn of_the_main_checkouts_local_settings_only_the_root_ones_turn_a_plugin_on_in_a_worktree() {
+    let world = World::new();
+    world.in_claude(false);
+    let git = |folder: &str, words: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(world.at(folder)).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(words).output().unwrap().status.success());
+    git("project", &["init", "-q"]);
+    git("project", &["commit", "-q", "--allow-empty", "-m", "x"]);
+    git("project", &["worktree", "add", "-q", "../tree"]);
+    std::fs::create_dir_all(world.at("tree/sub")).unwrap();
+    let sources = Sources { dir: world.at("tree/sub"), local_counts: true, ..world.sources() };
+    let is_on = || state(&read(&sources).plugins[0], Provider::Claude) == Some(&State::On);
+    world.write("project/sub/.claude/settings.local.json", r#"{"enabledPlugins":{"demo@market":true}}"#);
+    assert!(!is_on(), "Claude Code does not read those here, and nobody looked at them");
+    world.write("project/.claude/settings.local.json", r#"{"enabledPlugins":{"demo@market":true}}"#);
+    assert!(is_on());
+}
+
+#[test]
 fn a_yes_can_be_taken_back_and_each_branch_keeps_its_own() {
     let world = World::new();
     world.in_claude(false);
