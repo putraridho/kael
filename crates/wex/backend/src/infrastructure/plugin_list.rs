@@ -27,13 +27,13 @@ pub use asked::Sources;
 pub(in crate::infrastructure) use copies::{changed_files, has_packages, is_alike, is_copy, is_copy_in_use};
 pub use read::{read, Read};
 pub(in crate::infrastructure) use read::LATE;
-pub(in crate::infrastructure) use read::{has_no_hooks, hooks_for_codex, is_a_name_in_grok, read_in};
+pub(in crate::infrastructure) use read::{has_no_hooks, hooks_for_codex, is_a_name_in_grok, read_in, yes_in_codex};
 pub use texts::library;
 pub use unpacked::Unpacked;
 pub(in crate::infrastructure) use whole::{is_pythons, mark_of, sizes_of, take_out};
 pub use whole::Whole;
 pub use yes::{keep, take_back, For, Yes, Yeses};
-pub(in crate::infrastructure) use yes::{expect, forget, keep_only, settle};
+pub(in crate::infrastructure) use yes::{expect, forget, keep_old_in_codex, keep_only, settle};
 
 /// How a plugin stands with a provider.
 #[derive(Debug, Clone, PartialEq, Eq)]

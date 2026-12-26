@@ -6,7 +6,7 @@ use kael_backend::infrastructure::plugin_add::{is_the_same, keeps};
 use kael_backend::infrastructure::plugin_list::{Held, Listed, State};
 
 use super::adding::in_words;
-use super::draw::{title, Keys};
+use super::draw::{title, unread, Keys};
 use super::reader::Reader;
 use super::ticks::{Tick, Ticks};
 use super::{AtWork, Shelf};
@@ -108,6 +108,7 @@ impl Deleting {
         if !self.is_kaels {
             rows.push(section("delete it from", "", width, lk));
             rows.extend(self.ticks.rows(width, lk));
+            rows.extend(unread(shelf, width, lk));
             rows.push(String::new());
         }
         if self.can_be {

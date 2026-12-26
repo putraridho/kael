@@ -177,7 +177,7 @@ pub(super) fn keep_as_read(from: &Sources, plugin: &ToAdd, provider: Provider) -
         State::Unused(why) | State::Broken(why) if !held.gives_way_here() => return Err(format!("it is added, but {why}")),
         _ => {}
     }
-    trust_in_codex(&Held { files: Some(files), ..held.clone() }).map_err(|why| format!("it is added, but your yes to its hooks didn't reach it: {why}. Until you say yes to them there, with /hooks in codex, they don't run"))?;
+    trust_in_codex(Some(user), &Held { files: Some(files), ..held.clone() }).map_err(|why| format!("it is added, but your yes to its hooks didn't reach it: {why}. Until you say yes to them there, with /hooks in codex, they don't run"))?;
     Ok(Ok(()))
 }
 

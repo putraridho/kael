@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use kael_shared::infrastructure::project_folders::in_main_repository;
 use kael_shared::infrastructure::settings_file;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::at_work::Left;
 use super::whole::MARKED_NOW;
@@ -26,6 +26,9 @@ const EVERYWHERE: &str = "*";
 const WHILE_OFF: &str = "off:";
 /// The mark of what waits for a yes, whatever is in it.
 const NOTHING: &str = "nothing";
+
+/// Stands where the AI's name does, for what [`keep_old_in_codex`] keeps.
+const OLD_IN_CODEX: &str = "codex-hooks";
 
 /// Whether the yes to a plugin is for one project, because its files turn the plugin on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,6 +86,10 @@ pub struct Yeses {
 
 fn key(at: &str, provider: Provider, id: &str) -> String {
     format!("{at}\t{}\t{}", provider.name(), Value::from(id))
+}
+
+fn key_of_old(id: &str) -> String {
+    format!("{EVERYWHERE}\t{OLD_IN_CODEX}\t{}", Value::from(id))
 }
 
 /// Those in `text`, and the lines that are none.
@@ -202,6 +209,12 @@ impl Yeses {
         self.unread.is_some() && given_for == For::Everywhere || self.given.iter().any(|(known, _)| keys.contains(known))
     }
 
+    /// Codex's own yeses that are for what its plugin `id` was before, by the hook: see [`keep_old_in_codex`].
+    pub(super) fn old_in_codex(&self, id: &str) -> Value {
+        let key = key_of_old(id);
+        self.given.iter().find(|(known, _)| *known == key).and_then(|(_, old)| serde_json::from_str(old).ok()).unwrap_or_default()
+    }
+
     /// The yes to a plugin with these files; `None` when it can't be told what it runs, or the
     /// folder's name cannot be kept.
     pub fn to(&self, given_for: For, provider: Provider, id: &str, files: Option<&Files>, is_off: bool) -> Option<Yes> {
@@ -291,6 +304,18 @@ pub(in crate::infrastructure) fn keep_only(user: &Path, yes: &Yes) -> Result<(),
     change(user, |given| {
         given.retain(|(known, _)| *known != yes.key);
         given.insert((yes.key.clone(), yes.mark.clone()));
+    })
+}
+
+/// Keep which of Codex's own yeses to the hooks of its plugin `id` are `old`, as [`super::yes_in_codex`] tells
+/// them: the person's newest one didn't reach Codex. None is once it did.
+pub(in crate::infrastructure) fn keep_old_in_codex(user: &Path, id: &str, old: &Map<String, Value>) -> Result<(), String> {
+    let key = key_of_old(id);
+    change(user, |given| {
+        given.retain(|(known, _)| *known != key);
+        if !old.is_empty() {
+            given.insert((key.clone(), Value::from(old.clone()).to_string()));
+        }
     })
 }
 

@@ -10,15 +10,12 @@ use kael_backend::infrastructure::mcp_list::{self, Place, Provider};
 use kael_backend::infrastructure::mcp_project_servers;
 use kael_backend::infrastructure::plugin_add::{self, Found, Marketplaces, Offer, Stop, ToAdd, ToUpdate};
 use kael_backend::infrastructure::plugin_hold::{self, News};
-use kael_backend::infrastructure::plugin_list::{self, Held, Listed, Sources, State};
+use kael_backend::infrastructure::plugin_list::{self, Held, Listed, Sources, State, Why};
 use kael_approval::domain::visible_text::visible;
 
 use super::mcp_host::installed;
 use crate::views::mcp_picker::in_a_row;
-use crate::views::plugin_screen::{Answer, Job, PluginHost, Said, Shelf};
-
-/// The end of a note on what the list couldn't read.
-pub(super) const UNTOLD: &str = ", so Kael can't tell all of what is installed and on";
+use crate::views::plugin_screen::{Answer, Job, PluginHost, Said, Shelf, UNTOLD};
 
 #[derive(Clone)]
 pub(super) struct Plugins {
@@ -121,7 +118,8 @@ impl Plugins {
         let looked: Vec<(&Held, &Held)> = brought.filter(|was| was.state != State::Off).filter_map(|was| Some((was, now(was)?))).collect();
         let not_yet = not_as_before(name, &looked);
         let then = if not_yet.is_empty() { then.to_string() } else { not_yet.join(" ") };
-        let line = with_those_along(told(&done, "Updated", "in", name, &then), &before, &shelf.plugins, name);
+        let line = told(&done, "Updated", "in", name, &then).map(|said| std::iter::once(said).chain(waits_elsewhere(&shelf, newest, of)).collect::<Vec<_>>().join(" "));
+        let line = with_those_along(line, &before, &shelf.plugins, name);
         Said { shelf, line }
     }
 
@@ -200,15 +198,34 @@ fn goes_on_here(held: &Held) -> Option<String> {
     held.gives_way_here().then(|| format!("In this project, {} goes on with the copy that it has here.", held.provider.name()))
 }
 
+/// What of the plugin `name` still waits for a yes, as these AIs have it.
+pub(super) fn waits_for(name: &str, held: &[&Held]) -> Vec<String> {
+    let page = format!(": /plugins {}", visible(name));
+    let is_held = held.iter().any(|held| held.is_held_back()).then(|| format!("Kael keeps it off until you say yes to it{page}."));
+    let hooks = held.iter().find_map(|held| match &held.state {
+        State::NeedsYes(why) if held.waits.as_ref().is_some_and(|waits| waits.why == Why::Hooks) => Some(format!("{why}{}.", if held.can_have_a_yes() { &page } else { "" })),
+        _ => None,
+    });
+    is_held.into_iter().chain(hooks).collect()
+}
+
+/// In which other AIs than those `of` an update Kael still keeps the plugin of `newest` off, though they have
+/// the newest version.
+fn waits_elsewhere(shelf: &Shelf, newest: &ToUpdate, of: &[Provider]) -> Option<String> {
+    let is_it = |listed: &&Listed| listed.place == Place::Everywhere && newest.of.iter().any(|one| listed.by(one.was.provider).is_some_and(|held| held.id == one.was.id));
+    let listed = shelf.plugins.iter().find(is_it)?;
+    let waits: Vec<String> = listed.held.iter().filter(|held| !of.contains(&held.provider) && held.is_held_back()).map(|held| held.provider.name().to_string()).collect();
+    (!waits.is_empty()).then(|| format!("Kael keeps it off in {} until you say yes to it: /plugins {}.", in_a_row(&waits), visible(&listed.name)))
+}
+
 /// Why the plugin `name` doesn't work, as these AIs have it now.
 fn trouble(name: &str, held: &[&Held]) -> Vec<String> {
-    let waits = held.iter().any(|held| held.is_held_back()).then(|| format!("Kael keeps it off until you say yes to it: /plugins {}.", visible(name)));
     let fails = held.iter().filter_map(|held| match &held.state {
         _ if held.gives_way_here() => goes_on_here(held),
         State::Unused(why) | State::Broken(why) => Some(format!("It doesn't work in {} yet: {}.", held.provider.name(), visible(why))),
         _ => None,
     });
-    waits.into_iter().chain(fails).collect()
+    waits_for(name, held).into_iter().chain(fails).collect()
 }
 
 /// What came of adding or deleting the plugin `name`: what is the same for several AIs is said once.
@@ -356,9 +373,31 @@ mod tests {
         let shelf = Shelf { plugins: vec![demo.clone()], ..Shelf::default() };
         assert_eq!(not_yet(&shelf, &demo, &[Provider::Claude, Provider::Codex, Provider::Grok]), ["Kael keeps it off until you say yes to it: /plugins demo.", "It doesn't work in codex yet: it lost its files."]);
         assert!(not_yet(&shelf, &demo, &[Provider::Grok]).is_empty() && not_yet(&shelf, &demo, &[]).is_empty());
+        let hooks = |yes| Held { waits: Some(plugin_list::Waits { why: Why::Hooks, yes }), ..held(Provider::Codex, State::NeedsYes("Codex runs its hooks once you say yes".into())) };
+        let empty = kael_testkit::temp_folder::Dir::new();
+        let mut files = plugin_list::Files { folder: empty.path().into(), ..Default::default() };
+        files.look_at_all(std::time::Instant::now() + std::time::Duration::from_secs(9));
+        let yes = plugin_list::Yeses::of(None, Path::new("/x")).to(plugin_list::For::Everywhere, Provider::Codex, "demo@m", Some(&files), false);
+        assert_eq!(waits_for("demo", &[&hooks(yes)]), ["Codex runs its hooks once you say yes: /plugins demo."]);
+        assert_eq!(waits_for("demo", &[&hooks(None)]), ["Codex runs its hooks once you say yes."], "Kael can't take that yes");
         let unsure = Listed { held: vec![held(Provider::Claude, State::Installed)], ..demo };
         let shelf = Shelf { plugins: vec![unsure.clone()], ..Shelf::default() };
         assert_eq!(not_yet(&shelf, &unsure, &[Provider::Claude]), ["Kael can't see whether claude uses it: something that it needs can be missing or too old."]);
+    }
+
+    #[test]
+    fn an_update_says_where_else_the_newest_version_waits() {
+        let held = |provider, waits| Held { provider, state: State::On, waits, given: None, id: "demo@m".into(), from: None, is_from_here: false, version: String::new(), files: None, without: vec![], through_claude: false };
+        let waits = || Some(plugin_list::Waits { why: Why::Unasked, yes: None });
+        let demo = Listed { name: "demo".into(), place: Place::Everywhere, description: String::new(), held: vec![held(Provider::Claude, None), held(Provider::Codex, waits())], pack: None };
+        let shelf = Shelf { plugins: vec![demo], ..Shelf::default() };
+        let shop = kael_testkit::temp_folder::Dir::new();
+        shop.write("demo/skills/a/SKILL.md", "A");
+        let Ok(Found::Plugin(plugin)) = plugin_add::look_in("./demo", None, shop.path(), &[], &Stop::default()) else { panic!("it is a plugin") };
+        let one = plugin_add::Update { was: held(Provider::Claude, None), files: None, why_not: None, can_be_another: false };
+        let newest = ToUpdate { plugin: *plugin, of: vec![one], notes: vec![] };
+        assert_eq!(waits_elsewhere(&shelf, &newest, &[Provider::Claude]).as_deref(), Some("Kael keeps it off in codex until you say yes to it: /plugins demo."));
+        assert_eq!(waits_elsewhere(&shelf, &newest, &[Provider::Claude, Provider::Codex]), None, "that is said of what was updated");
     }
 
     #[test]

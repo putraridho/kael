@@ -19,6 +19,10 @@ use crate::infrastructure::mcp_project_servers::settings;
 use crate::infrastructure::plugin_list::{changed_files, expect, forget, is_alike, keep, read_in, For, Held, Listed, Sources, State, Unpacked};
 
 const OWN_FOLDER: &str = "it is a folder of yours, so it is as new as you make it";
+/// Notes that are so only while these AIs are still to be updated.
+const CODEXS_TOO: &str = "Codex brings all that it has from ";
+const TOGETHER: &str = "Claude Code and Codex get it from one copy of your folder, so they get it together.";
+const ANEW: &str = "To update it in Antigravity, Kael deletes the old one there and adds the new one. If you turned it off there, it can be on again.";
 const KEEPS_ITS_OWN: &str = "It keeps the version that it had";
 
 /// The newest version of a plugin, and the AIs that have another one.
@@ -28,6 +32,19 @@ pub struct ToUpdate {
     pub of: Vec<Update>,
     /// What else there is to know, each a sentence.
     pub notes: Vec<String>,
+}
+
+impl ToUpdate {
+    /// Leave out those that aren't left to update, with what there was to know of them.
+    pub fn keep_those(&mut self, is_left: impl Fn(&Held) -> bool) {
+        self.of.retain(|one| is_left(&one.was));
+        let is_there = |provider: Provider| self.of.iter().any(|one| one.was.provider == provider && one.why_not.is_none());
+        self.notes.retain(|note| match note.as_str() {
+            TOGETHER => is_there(Provider::Claude) && is_there(Provider::Codex),
+            ANEW => is_there(Provider::Antigravity),
+            note => !note.starts_with(CODEXS_TOO) || is_there(Provider::Codex),
+        });
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -76,10 +93,10 @@ pub fn read_newest(from: &Sources, listed: &Listed, id: Option<&str>, have: &[Li
     let only_known = if let Origin::OnlyIn(provider) = plugin.offer.origin { Some(format!("Only {} knows where its marketplace is, so this is the newest version that it has seen.", provider.name())) } else { None };
     let notes = [
         only_known,
-        (is_there(Provider::Codex) && !along.is_empty()).then(|| format!("Codex brings all that it has from {} to the newest version together, so {} too. Kael keeps off what changes in those until you say yes to it, but Codex itself can use it.", plugin.offer.marketplace, along.join(", "))),
-        (is_there(Provider::Claude) && is_there(Provider::Codex) && is_kaels_copy(&plugin)).then(|| "Claude Code and Codex get it from one copy of your folder, so they get it together.".into()),
+        (is_there(Provider::Codex) && !along.is_empty()).then(|| format!("{CODEXS_TOO}{} to the newest version together, so {} too. Kael keeps off what changes in those until you say yes to it, but Codex itself can use it.", plugin.offer.marketplace, along.join(", "))),
+        (is_there(Provider::Claude) && is_there(Provider::Codex) && is_kaels_copy(&plugin)).then(|| TOGETHER.into()),
         (has(Provider::Antigravity) && !is_there(Provider::Antigravity)).then(|| "For Antigravity, Kael goes only by the version, the names of its skills and what it starts.".into()),
-        is_there(Provider::Antigravity).then(|| "To update it in Antigravity, Kael deletes the old one there and adds the new one. If you turned it off there, it can be on again.".into()),
+        is_there(Provider::Antigravity).then(|| ANEW.into()),
     ];
     Ok(ToUpdate { plugin, of, notes: notes.into_iter().flatten().collect() })
 }

@@ -140,6 +140,11 @@ fn notes(shelf: &Shelf, most: usize, width: usize, lk: &Look) -> Vec<String> {
     rows
 }
 
+/// The notes on what the list couldn't read, for a page that names the AIs that have a plugin.
+pub(super) fn unread(shelf: &Shelf, width: usize, lk: &Look) -> Vec<String> {
+    shelf.unread().flat_map(|note| wrapped(&visible(&format!("{note}.")), width, |l| lk.decide(l))).collect()
+}
+
 /// What stands where the list would, when it is empty.
 fn nothing(shelf: &Shelf, typed: &str, width: usize, lk: &Look) -> Vec<String> {
     let text = if shelf.plugins.is_empty() {
