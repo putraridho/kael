@@ -1526,6 +1526,18 @@ fn a_command_whose_header_ends_oddly_is_the_one_that_was_read() {
     }
 }
 
+#[test]
+fn a_part_of_another_kind_that_nobody_read_is_more() {
+    let root = Dir::new();
+    let read = |name: &str| Unpacked::read(&root.path().join(name), &Value::Null, Provider::Codex).files;
+    for name in ["one", "two"] {
+        write(&root.path().join(name).join(".codex-plugin/plugin.json"), r#"{"name":"x"}"#);
+    }
+    assert!(!super::super::change::brings_more(&read("one"), &read("two")));
+    write(&root.path().join("two/.app.json"), r#"{"apps":{"x":{"id":"y"}}}"#);
+    assert!(super::super::change::brings_more(&read("one"), &read("two")) && !super::super::change::brings_more(&read("two"), &read("one")));
+}
+
 /// Codex 0.180.0 clears away what a plugin has in the folder for the skills that it makes of commands.
 #[cfg(unix)]
 #[test]
