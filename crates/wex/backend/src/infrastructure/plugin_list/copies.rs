@@ -165,7 +165,8 @@ impl Comparing<'_> {
     }
 }
 
-fn made(plugin: &Path) -> PathBuf {
+/// The folder for the skills that Codex makes of commands in `plugin`.
+pub(super) fn made(plugin: &Path) -> PathBuf {
     plugin.join(MANIFESTS[1]).join(MADE_OF_COMMANDS)
 }
 

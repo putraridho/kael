@@ -182,6 +182,14 @@ impl Parts {
         unmarked(self) == unmarked(other)
     }
 
+    /// Take out the skills that lie in `folder`, by its path in the plugin, and say how many those are.
+    pub(super) fn without_skills_in(&mut self, folder: &Path) -> usize {
+        let had = self.skills.len();
+        self.texts.retain(|text| !text.is_skill || !text.file.starts_with(folder));
+        self.skills = names_of(&self.texts, true);
+        had - self.skills.len()
+    }
+
     pub(super) fn count(&self) -> usize {
         self.skills.len() + self.commands.len() + self.servers.len() + self.hooks.len()
     }

@@ -1642,3 +1642,21 @@ fn has_a_yes_while_off() {
     crate::infrastructure::plugin_list::take_back(&home.at("kael"), row.given()[0].given.as_ref().unwrap()).unwrap();
     assert_eq!((has(Provider::Codex), home.yeses()), ((State::Off, false, None), 1));
 }
+
+/// Codex 0.150.0 and 0.180.0 clear that folder.
+#[test]
+fn skills_that_codex_clears_away_are_not_shown_as_its_own() {
+    let root = Dir::new();
+    let at = |path: &str| root.path().join(path);
+    write(&at(".codex-plugin/plugin.json"), r#"{"name":"x","skills":"./.codex-plugin/migrated-command-skills"}"#);
+    write(&at(".codex-plugin/migrated-command-skills/hand/SKILL.md"), "Hi");
+    let read = || Unpacked::read(root.path(), &serde_json::Value::Null, Provider::Codex);
+    let codexs = read();
+    assert_eq!((codexs.files.parts.skills.len(), codexs.without), (0, vec!["1 skill".to_string()]));
+    let Ok(look::Found::Plugin(plugin)) = look_in(&root.path().display().to_string(), None, root.path(), &[], &Stop::default()) else { panic!("it is one") };
+    assert_eq!(why(&plugin, Provider::Codex), "it would get nothing of it, because it leaves out all that is in it (1 skill)");
+    write(&at(".codex-plugin/plugin.json"), r#"{"name":"x","skills":["./.codex-plugin/migrated-command-skills","./more"]}"#);
+    write(&at("more/other/SKILL.md"), "Hi");
+    let codexs = read();
+    assert_eq!((codexs.files.parts.skills, codexs.without), (vec!["other".to_string()], vec!["1 skill".to_string()]));
+}
