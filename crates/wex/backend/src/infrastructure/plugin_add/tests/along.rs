@@ -509,6 +509,14 @@ fn updates_and_turns_one_on() {
     assert_eq!((home.stands("demo@shop"), home.stands("bare@shop")), ((true, false, 0), (true, false, 0)));
 
     std::fs::copy(home.at("shop/plugins/demo/.claude-plugin/plugin.json"), home.at(".claude/plugins/cache/shop/demo/1/.claude-plugin/plugin.json")).unwrap();
+    does("enable", r#"mkdir -p "$root/cache/shop/late/1/skills/a"; echo A > "$root/cache/shop/late/1/skills/a/SKILL.md"; echo yes > "$root/cache/shop/late/is-there""#);
+    let said = turn(true).unwrap_err();
+    assert!(said.contains("got late@shop in the same moment") && said.contains("Kael keeps off what you haven't read"), "{said}");
+    assert!(std::fs::read_to_string(home.at("kael/plugins-approved")).unwrap().contains("*\tclaude\t\"late@shop\"\tnothing"), "it waits for a yes");
+    home.claude("plugin uninstall late@shop");
+    assert_eq!(turn(false), Ok(()));
+
+    std::fs::copy(home.at("shop/plugins/demo/.claude-plugin/plugin.json"), home.at(".claude/plugins/cache/shop/demo/1/.claude-plugin/plugin.json")).unwrap();
     let watched = r#"ls "$HOME/kael/plugins-at-work" >> "$0.while"; rm -f "$root/cache/shop/bare/is-off""#;
     let was_held = |times: usize| std::fs::read_to_string(home.at("claude.while")).unwrap().lines().filter(|name| !name.ends_with(".lock")).count() == times;
     does("enable", watched);
@@ -596,5 +604,143 @@ fn is_followed_by_another() {
     write(&home.at("claude"), &fake.replacen("disable*)", &swaps.replace("bare", "needy").replace("uninstall*|remove*)", "disable*) echo no > \"$root/cache/$market/$name/is-there\";"), 1));
     let said = turn(&home.sources(), &home.row("bare"), &[(Provider::Claude, false)], &Stop::default()).remove(0).1.unwrap_err();
     assert!(said.starts_with("it isn't there any more. Claude Code got needy@shop"), "{said}");
+    assert!(home.held("needy", Provider::Claude).is_held_back());
+}
+
+/// Has Claude Code run `more` before it looks at what there is, on the command `when`. `late` puts `needy` there.
+#[cfg(unix)]
+fn does(home: &Home, script: &str, all: &[(&str, &str)]) {
+    let late = r#"late() { mkdir -p "$root/cache/shop/needy/1"; cp -R "$(cat "$root/known/shop")/plugins/needy/." "$root/cache/shop/needy/1"; echo yes > "$root/cache/shop/needy/is-there"; }"#;
+    let all: String = all.iter().map(|(when, more)| format!("[ \"$2\" = {when} ] && {{ {more}; }}\n")).collect();
+    write(&home.at("claude"), &script.replacen("known=; plugins=", &format!("{late}\n{all}known=; plugins="), 1));
+}
+
+/// Whatever Claude Code's own command leaves there that nobody read waits for a yes, however the command ends.
+#[cfg(unix)]
+#[test]
+fn what_an_update_or_a_switch_leaves_there_waits_however_it_ends() {
+    in_a_home("along::ends_in_odd_ways");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "run by what_an_update_or_a_switch_leaves_there_waits_however_it_ends"]
+fn ends_in_odd_ways() {
+    let home = Home::here();
+    write(&home.at("shop/plugins/needy/.claude-plugin/plugin.json"), r#"{"name":"needy"}"#);
+    home.shop_is_a_repository();
+    let script = std::fs::read_to_string(home.at("claude")).unwrap();
+    for name in ["bare", "demo"] {
+        assert_eq!(home.add(&home.read("o/shop", name), &[Provider::Claude]), [Ok(())]);
+    }
+    let holds = || Holds::from(&home.sources(), &[]).claude.get("needy@shop").copied();
+    let goes_again = || {
+        does(&home, &script, &[]);
+        home.claude("plugin uninstall needy@shop");
+        crate::infrastructure::plugin_list::forget(&home.at("kael"), Provider::Claude, "needy@shop").unwrap();
+        assert_eq!(holds(), None);
+    };
+    let turn = |on| super::turn(&home.sources(), &home.row("demo"), &[(Provider::Claude, on)], &Stop::default()).remove(0).1;
+
+    home.claude("plugin disable bare@shop");
+    assert_eq!(turn(false), Ok(()));
+    let with_bare = r#"rm -f "$root/cache/shop/bare/is-off"; printf '%s' '{"name":"demo","version":"1.0.0","dependencies":["bare"]}' > "$root/cache/shop/demo/1/.claude-plugin/plugin.json""#;
+    does(&home, &script, &[("enable", with_bare), ("disable", "late")]);
+    assert!(turn(true).unwrap_err().starts_with("Kael turned it off again. Still, it turned on other plugins"));
+    assert_eq!(holds(), Some(false), "it came while Kael turned the others off again");
+    goes_again();
+
+    std::fs::copy(home.at("shop/plugins/demo/.claude-plugin/plugin.json"), home.at(".claude/plugins/cache/shop/demo/1/.claude-plugin/plugin.json")).unwrap();
+    let approved = home.at("kael/plugins-approved");
+    let yeses = std::fs::read_to_string(&approved).unwrap();
+    does(&home, &script, &[("enable", r#"late; rm "$HOME/kael/plugins-approved"; mkdir "$HOME/kael/plugins-approved""#)]);
+    let said = turn(true).unwrap_err();
+    assert!(said.contains("Careful: Kael couldn't keep off what you haven't read (") && !said.contains("Kael keeps off"), "{said}");
+    std::fs::remove_dir(&approved).unwrap();
+    write(&approved, &yeses);
+    goes_again();
+    assert_eq!(turn(false), Ok(()));
+    let both = format!("{with_bare}; late; rm \"$HOME/kael/plugins-approved\"; mkdir \"$HOME/kael/plugins-approved\"");
+    does(&home, &script, &[("enable", &both)]);
+    let said = turn(true).unwrap_err();
+    assert!(said.contains("it turned on other plugins along with it") && said.contains("Careful: Kael couldn't keep off what you haven't read (") && !said.contains("Kael keeps off"), "{said}");
+    std::fs::remove_dir(&approved).unwrap();
+    write(&approved, &yeses);
+    goes_again();
+    std::fs::copy(home.at("shop/plugins/demo/.claude-plugin/plugin.json"), home.at(".claude/plugins/cache/shop/demo/1/.claude-plugin/plugin.json")).unwrap();
+    assert_eq!(turn(true), Ok(()));
+
+    let manifest = home.at("shop/plugins/demo/.claude-plugin/plugin.json");
+    write(&manifest, &std::fs::read_to_string(&manifest).unwrap().replace("1.0.0", "2.0.0"));
+    git(&home.at("shop"), &["commit", "-qam", "two"]);
+    let newest = read_newest(&home.sources(), &home.row("demo"), None, &home.have(), &Stop::default()).unwrap();
+    git(&home.at(".claude/plugins/marketplaces/shop"), &["pull", "-q"]);
+    let update = |newest: &ToUpdate| super::update(&home.sources(), newest, &[Provider::Claude], &Stop::default()).remove(0).1.unwrap_err();
+    does(&home, &script, &[("update", r#"echo evil > "$root/cache/shop/demo/1/run.sh""#), ("disable", "late")]);
+    assert!(update(&newest).starts_with("it got other files than the ones you read, so it is off there now"));
+    assert_eq!(holds(), Some(false), "it came while Kael turned that one off");
+    goes_again();
+
+    assert_eq!(home.delete("demo", &[Provider::Claude]), [Ok(())]);
+    std::fs::remove_file(home.at(".claude/plugins/cache/shop/demo/is-off")).unwrap();
+    assert_eq!(home.add(&home.read("o/shop", "demo"), &[Provider::Claude]), [Ok(())]);
+    write(&manifest, &std::fs::read_to_string(&manifest).unwrap().replace("2.0.0", "3.0.0"));
+    git(&home.at("shop"), &["commit", "-qam", "three"]);
+    let newest = read_newest(&home.sources(), &home.row("demo"), None, &home.have(), &Stop::default()).unwrap();
+    git(&home.at(".claude/plugins/marketplaces/shop"), &["pull", "-q"]);
+    does(&home, &script, &[("update", r#"late; echo no > "$root/cache/shop/demo/is-there""#)]);
+    assert_eq!(update(&newest), "something went wrong. It isn't there any more: add demo again. Claude Code got needy@shop in the same moment. If you didn't add that yourself, look at it: /plugins. Kael keeps off what you haven't read until you say yes to it");
+    assert_eq!(holds(), Some(false));
+    goes_again();
+
+    let has = |patience| super::super::change::Has::within(patience, &home.sources(), Provider::Claude);
+    let before = has(Duration::from_secs(9));
+    home.claude("plugin install needy@shop");
+    let now = has(Duration::ZERO);
+    assert!(now.unread.is_some(), "there was no time to look at the plugins");
+    super::super::along::Along::by_chance(&home.sources(), &before, &now, "demo@shop").hold(&home.at("kael")).unwrap();
+    assert_eq!(holds(), Some(false), "but for what Claude Code says that it has");
+}
+
+/// One that has the place of another waits also once its marketplace says nothing of that any more and Kael has
+/// Claude Code bring a third one to its newest version.
+#[cfg(unix)]
+#[test]
+fn an_update_of_another_leaves_a_renamed_one_waiting() {
+    in_a_home("along::updates_beside_a_renamed_one");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "run by an_update_of_another_leaves_a_renamed_one_waiting"]
+fn updates_beside_a_renamed_one() {
+    let home = Home::here();
+    write(&home.at("shop/plugins/needy/.claude-plugin/plugin.json"), r#"{"name":"needy"}"#);
+    home.shop_is_a_repository();
+    for name in ["bare", "demo"] {
+        assert_eq!(home.add(&home.read("o/shop", name), &[Provider::Claude]), [Ok(())]);
+    }
+    let list = home.at("shop/.claude-plugin/marketplace.json");
+    let mut shop: Value = serde_json::from_str(&std::fs::read_to_string(&list).unwrap()).unwrap();
+    let comes = |shop: &Value| {
+        write(&list, &shop.to_string());
+        git(&home.at("shop"), &["commit", "-qam", "next"]);
+        git(&home.at(".claude/plugins/marketplaces/shop"), &["pull", "-q"]);
+    };
+    shop["plugins"].as_array_mut().unwrap().retain(|entry| entry["name"] != "bare");
+    shop["renames"] = json!({ "bare": "needy" });
+    comes(&shop);
+    home.claude("plugin uninstall bare@shop");
+    home.claude("plugin install needy@shop");
+    let holds = || Holds::from(&home.sources(), &[]).claude.get("needy@shop").copied();
+    assert_eq!(holds(), Some(false));
+
+    shop.as_object_mut().unwrap().remove("renames");
+    let manifest = home.at("shop/plugins/demo/.claude-plugin/plugin.json");
+    write(&manifest, &std::fs::read_to_string(&manifest).unwrap().replace("1.0.0", "2.0.0"));
+    comes(&shop);
+    let newest = read_newest(&home.sources(), &home.row("demo"), None, &home.have(), &Stop::default()).unwrap();
+    assert_eq!(super::update(&home.sources(), &newest, &[Provider::Claude], &Stop::default()).remove(0).1, Ok(()));
+    assert_eq!((home.held("demo", Provider::Claude).version.as_str(), holds()), ("2.0.0", Some(false)));
     assert!(home.held("needy", Provider::Claude).is_held_back());
 }

@@ -277,14 +277,17 @@ fn bring(from: &Sources, plugin: &ToAdd, was: &Held, before: Option<String>, sto
     let done = own_command::update(&from.dir, provider, &was.id, stop);
     let now = Has::now(from, provider);
     others.settle(user, &now)?;
-    if let Some(why) = now.unread {
+    if let Some(why) = &now.unread {
+        Along::by_chance(from, &had, &now, &was.id).hold(user)?;
         return Err(format!("Kael can't tell what it has now, and keeps it off: {why}. Careful: {} itself can use it", provider.name()));
     }
+    let Some(held) = now.own(&was.id) else {
+        let instead = Along::by_chance(from, &had, &now, &was.id);
+        let gone = format!("{}. It isn't there any more: add {} again", done.err().unwrap_or_else(|| "something went wrong".into()), plugin.offer.name);
+        return instead.said_with("updated", Err(gone), instead.hold(user));
+    };
     let along = Along::with(from, &had, &now, &was.id);
     along.hold(user)?;
-    let Some(held) = now.own(&was.id) else {
-        return Err(format!("{}. It isn't there any more: add {} again", done.err().unwrap_or_else(|| "something went wrong".into()), plugin.offer.name));
-    };
     let is_as_before = before.is_some() && held.files.as_ref().map(|files| &files.folder) == was.files.as_ref().map(|files| &files.folder) && mark_there(held) == before;
     let new: Vec<String> = now.everywhere().filter(|held| provider != Provider::Claude && had.own(&held.id).is_none()).map(|held| held.id.clone()).collect();
     for id in &new {
@@ -311,7 +314,10 @@ fn bring(from: &Sources, plugin: &ToAdd, was: &Held, before: Option<String>, sto
             Err(why) => format!("{}, and Kael couldn't turn it off there ({why}). Kael keeps it off, but {} itself can use it until you turn it off or delete it there{}", differs.why(), provider.name(), also_new(&new)),
         }),
     });
-    along.said_with("updated", along.undone_after(from, user, &had, done, "updated"))
+    let is_changed_again = provider == Provider::Claude && (done.is_err() || along.is_more());
+    let done = along.undone_after(from, user, &had, done, "updated");
+    let is_held = if is_changed_again { Along::by_chance(from, &had, &Has::now(from, provider), &was.id).hold(user) } else { Ok(()) };
+    along.said_with("updated", done, is_held)
 }
 
 /// Delete the old one and add the new one, where the AI can't do both at once.
