@@ -98,6 +98,19 @@ fn a_turn_without_token_usage_finishes_with_consumption_unavailable() {
     }
 
     #[test]
+    fn a_resumed_threads_total_is_counted_from_where_this_turn_began() {
+        let b = backend();
+        open_thread(&b, &req(Some("t")));
+        let total = |input: u64, output: u64| note("thread/tokenUsage/updated", json!({"tokenUsage": {"total": {"inputTokens": input, "cachedInputTokens": input / 2, "outputTokens": output}, "last": {"inputTokens": 9}}}));
+        b.parse_line(&total(1_000, 100));
+        b.parse_line(r#"{"id":3,"result":{"turn":{"id":"turn-1"}}}"#);
+        b.parse_line(&total(1_600, 130));
+        let events = b.parse_line(&note("turn/completed", json!({"turn": {"status": "completed"}})));
+        let [Event::Finished(f)] = &events[..] else { panic!("{events:?}") };
+        assert_eq!((f.usage.input_tokens, f.usage.cached_input_tokens, f.usage.output_tokens, f.usage.context_tokens), (600, 300, 30, Some(9)));
+    }
+
+    #[test]
     fn a_new_turn_does_not_inherit_the_previous_answer() {
         let b = backend();
         parse_all(&b, TURN1);

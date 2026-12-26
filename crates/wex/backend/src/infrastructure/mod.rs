@@ -1,5 +1,6 @@
 pub mod claude;
 pub mod codex;
+mod command_folder;
 pub mod deepseek;
 pub mod gemini;
 pub mod grok;

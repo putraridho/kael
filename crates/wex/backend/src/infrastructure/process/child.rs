@@ -11,17 +11,20 @@ use std::time::Duration;
 use tokio::io::BufReader;
 use tokio::task::JoinHandle;
 
-use super::output_pump::{Ended, Idle, Pump};
+use super::output_pump::{Ended, Idle, Pump, Typed};
 use super::process_group::RunningCli;
 use super::stderr_tail::{collect_stderr, last_chars, STDERR_SHOWN};
 use super::stdin_feed::StdinFeed;
 use crate::application::ports::{Approver, Backend, NoApprover, Steering};
 use crate::domain::error_kind::ErrorKind;
 use crate::domain::event::Event;
+use crate::domain::left_out::{go_on, LeftOut, WENT_ON};
 use crate::domain::outcome_judge::{empty_after_denial, judge};
 use crate::domain::turn_error::TurnError;
 use crate::domain::turn_outcome::TurnOutcome;
 use crate::domain::turn_request::TurnRequest;
+use crate::infrastructure::usage_measurement::add;
+use kael_shared::{Measurement, Usage};
 
 /// After the CLI has answered or died, how long to wait for it to be reaped.
 const REAP_WAIT: Duration = Duration::from_secs(2);
@@ -82,7 +85,58 @@ pub async fn run_turn_steered(
     steer: Option<Steering<'_>>,
 ) -> Result<TurnOutcome, TurnError> {
     let _cleanup = CleanupOnDrop(backend);
-    run_child(backend, req, idle_timeout, on_event, approver, steer).await
+    let mut steer = steer;
+    let mut run = run_child(backend, req, idle_timeout, on_event, approver, &mut steer).await;
+    let mut before = Usage { measurement: Measurement::Reported, ..Usage::default() };
+    for _ in 0..TOLD_TO_GO_ON {
+        let (Some(session), true) = (run.session.take(), run.stopped_at_a_refusal()) else { break };
+        before = add(before, run.usage());
+        on_event(&Event::Hint(WENT_ON.into()));
+        let again = TurnRequest { prompt: go_on(&run.left_out), session_id: Some(session), images: Vec::new(), ..req.clone() };
+        let left_out = std::mem::take(&mut run.left_out);
+        run = run_child(backend, &again, idle_timeout, on_event, approver, &mut steer).await;
+        run.left_out.splice(0..0, left_out);
+        match &mut run.result {
+            Ok(outcome) => outcome.usage = add(before, outcome.usage),
+            Err(error) => error.usage = error.usage.map(|usage| add(before, usage)).or(Some(before)),
+        }
+    }
+    match run.result.map_err(|e| empty_after_denial(e, &run.denied_unasked, &run.left_out)) {
+        Err(error) => Err(backend.settle_error(error).await),
+        done => done,
+    }
+}
+
+/// How often a CLI is started again in its own session when it ended with no answer after
+/// something auto mode left out. Once: these CLIs told their model why when it happened, and a
+/// model that is silent twice has nothing more to say. An ACP agent, which does not, is told to go
+/// on inside its session instead (see `protocol::acp::go_on`).
+const TOLD_TO_GO_ON: u32 = 1;
+
+/// What one run of the CLI came to.
+struct Run {
+    result: Result<TurnOutcome, TurnError>,
+    /// The session of a run that ended without a word, to go on in.
+    session: Option<String>,
+    denied_unasked: Vec<String>,
+    left_out: Vec<LeftOut>,
+}
+
+impl Run {
+    fn failed(error: TurnError) -> Self {
+        Self { result: Err(error), session: None, denied_unasked: Vec::new(), left_out: Vec::new() }
+    }
+
+    fn stopped_at_a_refusal(&self) -> bool {
+        !self.left_out.is_empty() && self.denied_unasked.is_empty() && matches!(&self.result, Err(e) if e.kind == ErrorKind::Empty)
+    }
+
+    fn usage(&self) -> Usage {
+        match &self.result {
+            Ok(outcome) => outcome.usage,
+            Err(error) => error.usage.unwrap_or_default(),
+        }
+    }
 }
 
 /// Runs [`Backend::cleanup`] when the turn ends or its future is dropped.
@@ -100,13 +154,13 @@ async fn run_child(
     idle_timeout: Duration,
     on_event: &mut (dyn FnMut(&Event) + Send),
     approver: &dyn Approver,
-    steer: Option<Steering<'_>>,
-) -> Result<TurnOutcome, TurnError> {
+    steer: &mut Option<Steering<'_>>,
+) -> Run {
     let idle_timeout = crate::longest_silence(idle_timeout, backend.persistent());
     let mut cmd = backend.command(req);
     if let Some(why) = backend.refusal() {
         crate::domain::event::hints(&why.message).iter().for_each(on_event);
-        return Err(why);
+        return Run::failed(why);
     }
     let (mark, since) = (super::left_running::new_mark(), std::time::SystemTime::now());
     cmd.env(super::left_running::MARK_VAR, &mark);
@@ -115,9 +169,11 @@ async fn run_child(
     #[cfg(unix)]
     cmd.process_group(0);
     let program = cmd.as_std().get_program().to_string_lossy().into_owned();
-    let other = |m: String| TurnError::new(ErrorKind::Other, m);
-    let mut child = cmd.spawn().map_err(|e| spawn_failure(&program, cmd.as_std().get_current_dir(), &e))?;
-    let stdout = child.stdout.take().ok_or_else(|| other(format!("`{program}` gave no stdout")))?;
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => return Run::failed(spawn_failure(&program, cmd.as_std().get_current_dir(), &e)),
+    };
+    let Some(stdout) = child.stdout.take() else { return Run::failed(TurnError::new(ErrorKind::Other, format!("`{program}` gave no stdout"))) };
     let mut feed = StdinFeed::start(child.stdin.take(), backend.stdin_payload(req), backend.asks_host(req.mode) || backend.steerable());
     let stderr = collect_stderr(child.stderr.take());
     let mut cli = RunningCli::new(child, &stdout);
@@ -143,14 +199,17 @@ async fn run_child(
         feed: &mut feed,
         finished: None,
         queue: VecDeque::new(),
-        steer: steer.filter(|_| backend.steerable()),
+        steer: steer.as_mut().filter(|_| backend.steerable()).map(Typed::of),
         sent: VecDeque::new(),
         denied_unasked: Vec::new(),
+        mode: req.mode,
+        left_out: Vec::new(),
     };
     let ended = pump.run().await;
     let not_taken = !pump.sent.is_empty();
-    let denied_unasked = std::mem::take(&mut pump.denied_unasked);
+    let (denied_unasked, left_out) = (std::mem::take(&mut pump.denied_unasked), std::mem::take(&mut pump.left_out));
     drop(pump);
+    let mut session = None;
     let classified = |message: String| TurnError::new(backend.classify_error(&message), message);
     let result = match ended {
         Err(Idle) => {
@@ -170,15 +229,13 @@ async fn run_child(
                     None => drop(cli.stop_in_background()),
                 }
             }
+            session.clone_from(&finish.session_id);
             judge(finish, plan)
         }
         Ok(Ended::Eof) => Err(classified(explain_eof(&mut cli, stderr).await)),
     };
     cli.stop().await;
-    match result.map_err(|e| empty_after_denial(e, &denied_unasked)) {
-        Err(error) => Err(backend.settle_error(error).await),
-        done => done,
-    }
+    Run { result, session, denied_unasked, left_out }
 }
 
 /// Why a CLI did not start. A working folder that no longer exists fails the spawn with the

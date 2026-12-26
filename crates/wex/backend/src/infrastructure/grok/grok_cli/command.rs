@@ -8,7 +8,7 @@ use crate::{PromptArg, TurnRequest};
 
 /// `--always-approve`: a routed turn must not get blanket tool access.
 const PERMISSION_MODE: &str = "default";
-/// Tools allowed without a prompt in Edit and Auto only. `Write` is an alias of
+/// Tools allowed without a prompt in Edit only (Auto runs over ACP). `Write` is an alias of
 /// `Edit`; Ask and Plan receive no allow rules.
 const ALLOWED_TOOLS: [&str; 2] = ["Edit", "Write"];
 
@@ -25,7 +25,7 @@ impl GrokBackend {
         if let Some(effort) = self.effort {
             cmd.args(["--reasoning-effort", effort.name()]);
         }
-        if matches!(req.mode, Mode::Edit | Mode::Auto) {
+        if req.mode == Mode::Edit {
             for tool in ALLOWED_TOOLS {
                 cmd.args(["--allow", tool]);
             }

@@ -1,6 +1,6 @@
 //! Deciding whether a finished stream is an answer or a failure.
 
-use super::{error_kind::ErrorKind, error_text::resets_tail, event::Finish, plan_usage::PlanUsage, turn_error::TurnError, turn_outcome::TurnOutcome};
+use super::{error_kind::ErrorKind, error_text::resets_tail, event::Finish, left_out::{stopped_after, LeftOut}, plan_usage::PlanUsage, turn_error::TurnError, turn_outcome::TurnOutcome};
 use kael_shared::domain::limit_notice::is_limit_message;
 
 /// An answer can still be a failure: empty, or the Claude CLI's way of saying the
@@ -22,12 +22,16 @@ pub fn judge(finish: Finish, plan: Option<PlanUsage>) -> Result<TurnOutcome, Tur
 /// An empty answer after a tool was denied because nobody could be asked is that denial, however
 /// the CLI reports it (an empty result, or its own "empty response" failure): every model would
 /// hit it, so it is not [`ErrorKind::Empty`] (which tries the next model) but
-/// [`ErrorKind::ToolDenied`], which ends the turn and says how to allow the tool.
-pub fn empty_after_denial(err: TurnError, denied_unasked: &[String]) -> TurnError {
-    if err.kind == ErrorKind::Empty && !denied_unasked.is_empty() {
-        return TurnError { kind: ErrorKind::ToolDenied, message: denied_unasked_message(denied_unasked), ..err };
-    }
-    err
+/// [`ErrorKind::ToolDenied`], which ends the turn and says how to allow the tool. So is one after
+/// something auto mode left out (`left_out`), which comes here only when the model did not go on
+/// though it was told to (see [`super::left_out`]).
+pub fn empty_after_denial(err: TurnError, denied_unasked: &[String], left_out: &[LeftOut]) -> TurnError {
+    let message = match (err.kind == ErrorKind::Empty, denied_unasked, left_out) {
+        (true, [_, ..], _) => denied_unasked_message(denied_unasked),
+        (true, [], [_, ..]) => stopped_after(left_out),
+        _ => return err,
+    };
+    TurnError { kind: ErrorKind::ToolDenied, message, ..err }
 }
 
 /// Why a turn ended empty after denials nobody could answer, and how to allow the tools.

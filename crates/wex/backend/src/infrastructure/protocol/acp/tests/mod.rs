@@ -10,6 +10,7 @@ mod deepseek;
 mod capabilities;
 mod effort;
 mod elicitation;
+mod go_on;
 mod grok;
 mod inputs;
 mod paths;

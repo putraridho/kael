@@ -8,11 +8,13 @@ use tokio::process::ChildStdout;
 use tokio::sync::mpsc;
 
 use super::stdin_feed::StdinFeed;
+use kael_approval::domain::mode::Mode;
 use kael_approval::domain::permission_request::{Decision, PermissionRequest};
 use kael_approval::domain::question::{Answer, QuestionRequest};
 use crate::application::ports::{Approver, Backend, Steering, NO_ONE_TO_ASK};
 use crate::domain::event::{Event, Finish};
 use crate::domain::elicitation::{ElicitationRequest, ElicitationAnswer};
+use crate::domain::left_out::LeftOut;
 use crate::domain::plan_usage::PlanUsage;
 
 /// Both kinds share the cancellation, queueing and process-lifetime contract.
@@ -100,13 +102,31 @@ pub struct Pump<'a, R = ChildStdout> {
     /// Questions the CLI asked while another was being decided, oldest first.
     pub(super) queue: VecDeque<Question>,
     /// Messages from the person while the turn runs, to be added to it ([`Backend::steer_line`]).
-    pub(super) steer: Option<Steering<'a>>,
+    pub(super) steer: Option<Typed<'a>>,
     /// Messages written to the CLI that it has not reported picking up yet, oldest first: what
     /// the person typed, and what was sent of it.
     pub sent: VecDeque<(String, String)>,
     /// Tools denied because nobody could be asked ([`NO_ONE_TO_ASK`]), in order: an empty
     /// answer after one is that denial, not a model failure (see [`judge`]).
     pub denied_unasked: Vec<String>,
+    /// The mode of the turn.
+    pub(super) mode: Mode,
+    /// What auto mode did not give the model, in order: calls it skipped and questions that
+    /// nobody was there to answer. An empty answer after one is not a model failure either: the
+    /// model is told to go on (see `run_turn_steered`).
+    pub left_out: Vec<LeftOut>,
+}
+
+/// A run's use of [`Steering`]: the turn may have another run after this one.
+pub(super) struct Typed<'a> {
+    pub(super) rx: &'a mut mpsc::UnboundedReceiver<String>,
+    pub(super) prepare: &'a (dyn Fn(&str) -> Option<String> + Send + Sync),
+}
+
+impl<'a> Typed<'a> {
+    pub(super) fn of(steering: &'a mut Steering<'_>) -> Self {
+        Self { rx: &mut steering.rx, prepare: steering.prepare }
+    }
 }
 
 /// The next message the person typed, waiting forever when there is no sender or it is gone.
@@ -204,7 +224,7 @@ impl<R: AsyncRead + Unpin + Send> Pump<'_, R> {
         let deadline = tokio::time::Instant::now() + wait;
         loop {
             let Self { reader, raw, dropping, steer, .. } = &mut *self;
-            let steer = steer.as_mut().map(|s| &mut s.rx);
+            let steer = steer.as_mut().map(|s| &mut *s.rx);
             let typed = tokio::select! {
                 read = tokio::time::timeout_at(deadline, read_line_capped(reader, raw, dropping, MAX_LINE_BYTES)) => match read {
                     Ok(read) => return self.take_line(read),
@@ -303,7 +323,7 @@ impl<R: AsyncRead + Unpin + Send> Pump<'_, R> {
         let mut ended: Option<Ended> = None;
         let answer = loop {
             let Self { reader, raw, dropping, steer, .. } = &mut *self;
-            let steer = steer.as_mut().map(|s| &mut s.rx);
+            let steer = steer.as_mut().map(|s| &mut *s.rx);
             let line = tokio::select! {
                 biased;
                 d = &mut decision => break Some(d),
@@ -340,10 +360,21 @@ impl<R: AsyncRead + Unpin + Send> Pump<'_, R> {
                         if matches!(&d, Decision::Deny { reason } if reason == NO_ONE_TO_ASK) {
                             self.denied_unasked.push(req.tool.clone());
                         }
+                        self.left_out.extend(LeftOut::of(req, &d));
                         self.backend.permission_response(req, &d)
                     }
-                    (Question::Elicitation(req), Reply::Elicitation(answer)) => self.backend.elicitation_response(req, &answer),
-                    (Question::Asked(req), Reply::Answers(answers)) => self.backend.question_response(req, &answers),
+                    (Question::Elicitation(req), Reply::Elicitation(answer)) => {
+                        if self.mode == Mode::Auto && !matches!(answer, ElicitationAnswer::Accept(_)) {
+                            self.left_out.push(LeftOut::question(&req.message));
+                        }
+                        self.backend.elicitation_response(req, &answer)
+                    }
+                    (Question::Asked(req), Reply::Answers(answers)) => {
+                        if answers.iter().any(|a| matches!(a, Answer::PickYourself)) {
+                            self.left_out.extend(req.questions.iter().map(|q| LeftOut::question(&q.text)));
+                        }
+                        self.backend.question_response(req, &answers)
+                    }
                     _ => unreachable!("the question determines its reply type"),
                 };
                 if let Some(line) = line {
@@ -550,6 +581,8 @@ mod tests {
                 steer: None,
                 sent: VecDeque::new(),
                 denied_unasked: Vec::new(),
+                mode: Mode::Edit,
+                left_out: Vec::new(),
             };
             let ended = pump.run().await;
             assert!(matches!(ended, Ok(Ended::Eof)));
