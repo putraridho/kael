@@ -28,6 +28,7 @@ fn untrusted(trust: &TrustInClaude) -> Option<String> {
         }
     }
 }
+
 const TAKEN: &str = "Claude Code has another plugin on with the same name, and takes that one";
 const NO_MARKET: &str = "Claude Code doesn't know the marketplace that it came from, so it loads nothing of it";
 const NO_LIST: &str = "Claude Code can't read the marketplace that it came from, so it loads nothing of it";
