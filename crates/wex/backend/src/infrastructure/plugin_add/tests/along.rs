@@ -288,3 +288,39 @@ fn holds_while_at_work() {
     drop(at_work);
     assert!(held().is_empty() && std::fs::read_dir(home.at("kael/plugins-at-work")).unwrap().next().is_none());
 }
+
+/// Claude Code can put another plugin in the place of one while it deletes that, in Grok too.
+#[cfg(unix)]
+#[test]
+fn what_takes_the_place_of_a_deleted_one_waits_for_a_yes() {
+    in_a_home("along::is_followed_by_another");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "run by what_takes_the_place_of_a_deleted_one_waits_for_a_yes"]
+fn is_followed_by_another() {
+    let home = Home::here();
+    home.shop_is_a_repository();
+    std::fs::create_dir_all(home.at(".grok")).unwrap();
+    assert_eq!(home.add(&home.read("o/shop", "demo"), &[Provider::Claude]), [Ok(())]);
+    let fake = std::fs::read_to_string(home.at("claude")).unwrap();
+    let swaps = r#"uninstall*|remove*) at="$root/cache/$market/bare"; mkdir -p "$at/1"; cp -R "$(cat "$root/known/$market")/plugins/bare/." "$at/1"; echo yes > "$at/is-there";"#;
+    write(&home.at("claude"), &fake.replacen("uninstall*|remove*)", swaps, 1));
+    let said = home.delete("demo", &[Provider::Claude])[0].clone().unwrap_err();
+    assert_eq!(said, "it is deleted, but Claude Code got bare@shop in the same moment. If you didn't add that yourself, look at it in /plugins. Kael keeps off what you haven't read until you say yes to it");
+    let names: Vec<String> = home.have().into_iter().map(|listed| listed.name).collect();
+    assert_eq!(names, ["bare"]);
+    for provider in [Provider::Claude, Provider::Grok] {
+        assert!(home.held("bare", provider).is_held_back(), "{provider:?}: {:?}", home.held("bare", provider).state);
+    }
+    let holds = Holds::from(&home.sources(), &[]);
+    assert_eq!((holds.claude.get("bare@shop"), holds.grok), (Some(&false), vec!["bare".to_string()]));
+
+    let yes = home.held("bare", Provider::Claude).waits.unwrap().yes.unwrap();
+    crate::infrastructure::plugin_list::keep(&home.at("kael"), &yes).unwrap();
+    write(&home.at("claude"), &fake.replacen("uninstall*|remove*)", &swaps.replace("bare", "needy"), 1));
+    write(&home.at("claude.keeps"), "");
+    assert!(home.delete("bare", &[Provider::Claude])[0].clone().unwrap_err().contains("still there. Claude Code got needy@shop"));
+    assert!(home.held("needy", Provider::Claude).is_held_back());
+}
