@@ -6,7 +6,7 @@ use std::ops::Range;
 use crossterm::event::{KeyCode, KeyEvent};
 
 use crate::render::look::Look;
-use crate::render::truncate_to_width;
+use crate::render::{display_width, truncate_to_width};
 
 #[derive(Default)]
 pub(super) struct Reader {
@@ -25,6 +25,11 @@ pub(super) struct Reader {
 /// `3–12`, or `3` for a single row, counted from 1.
 fn said(rows: &Range<usize>) -> String {
     if rows.len() == 1 { rows.end.to_string() } else { format!("{}–{}", rows.start + 1, rows.end) }
+}
+
+/// The first of `wordings` that fits, or as much of the last one as does.
+fn fitting<const N: usize>(width: usize, wordings: [String; N]) -> String {
+    wordings.iter().find(|text| display_width(text) <= width).cloned().unwrap_or_else(|| wordings.last().map(|text| truncate_to_width(text, width)).unwrap_or_default())
 }
 
 /// The rows that fit, what stands under them, and whether there are more.
@@ -97,12 +102,40 @@ impl Reader {
             _ if room == 0 && !rows.is_empty() => lk.decide(&truncate_to_width("Make the window higher to read this", width)),
             _ if !is_cut => String::new(),
             Some(yes) => match self.unread.borrow().first() {
-                Some(skipped) if skipped.start < from => lk.decide(&truncate_to_width(&format!("{place} · {} unread: read it all to {yes}", said(skipped)), width)),
-                Some(_) => lk.decide(&truncate_to_width(&format!("{place} · read it all to {yes}"), width)),
+                Some(skipped) if skipped.start < from => {
+                    let skipped = said(skipped);
+                    lk.decide(&fitting(width, [format!("{place} · {skipped} unread: read it all to {yes}"), format!("{}–{to} · read {skipped} first to {yes}", from + 1), format!("read {skipped} first to {yes}")]))
+                }
+                Some(_) => lk.decide(&fitting(width, [format!("{place} · read it all to {yes}"), format!("read it all to {yes}")])),
                 None => lk.faint(&place),
             },
             None => lk.faint(&place),
         };
         Shown { body: rows[from.min(to)..to].to_vec(), under, is_cut }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render::style::Style;
+
+    #[test]
+    fn a_narrow_row_says_too_which_rows_are_unread_and_what_reading_them_is_for() {
+        let reader = Reader::default();
+        let rows = |of: usize| move || vec!["row".to_string(); of];
+        let under = |of, width, yes| reader.shown(rows(of), width, 7, Some(yes), &Look::new(Style::off())).under;
+        assert_eq!(under(135, 40, "update it"), "1–7 of 135 · read it all to update it");
+        reader.scroll.set(usize::MAX);
+        assert_eq!(under(135, 40, "update it"), "129–135 · read 8–128 first to update it");
+        reader.turned();
+        assert_eq!(under(135, 60, "add it"), "1–7 of 135 · read it all to add it");
+        reader.scroll.set(usize::MAX);
+        assert_eq!(under(135, 60, "add it"), "129–135 of 135 · 8–128 unread: read it all to add it");
+        reader.turned();
+        under(12_000, 40, "delete it");
+        reader.scroll.set(usize::MAX);
+        assert_eq!(under(12_000, 40, "delete it"), "read 8–11993 first to delete it");
+        assert!(!reader.is_read());
     }
 }
