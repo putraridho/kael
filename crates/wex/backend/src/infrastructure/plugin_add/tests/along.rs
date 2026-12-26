@@ -355,6 +355,42 @@ fn same_name() {
     assert_eq!(Holds::from(&home.sources(), &[]).claude.into_keys().collect::<Vec<_>>(), ["demo@shop"]);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_record_is_for_the_claude_code_that_it_is_of() {
+    in_a_home("along::another_claude_code");
+}
+
+#[test]
+#[ignore = "run by a_record_is_for_the_claude_code_that_it_is_of"]
+fn another_claude_code() {
+    let home = Home::here();
+    home.claude(&format!("plugin marketplace add {}", home.at("shop").display()));
+    home.claude("plugin install demo@shop");
+    let record = home.at("kael/plugins-at-work/1-0");
+    let long_ago = |at: &Path| std::fs::File::options().write(true).open(at).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(700)).unwrap();
+    let of = |folder: &str| {
+        write(&record, &json!({ "files": [home.at(folder).join("settings.json"), home.at(folder).join("plugins/installed_plugins.json")], "before": {} }).to_string());
+        long_ago(&record);
+    };
+    let held = || Holds::from(&home.sources(), &[]).claude.len();
+    of(".claude-work");
+    write(&home.at(".claude-work/plugins/installed_plugins.json"), &std::fs::read_to_string(home.at(".claude/plugins/installed_plugins.json")).unwrap());
+    assert_eq!((held(), record.exists(), home.yeses()), (0, true, 0), "it is for the Kael that has that Claude Code");
+    let elsewhere = Sources { claude: Some(home.at(".claude-work")), ..home.sources() }.with_the_yeses_of_now();
+    assert_eq!((elsewhere.yeses.ids(Provider::Claude).len(), home.yeses()), (1, 1));
+    std::fs::remove_file(home.at("kael/plugins-approved")).unwrap();
+    of(".claude");
+    let elsewhere = Sources { claude: Some(home.at(".claude-other")), ..home.sources() }.with_the_yeses_of_now();
+    assert_eq!(elsewhere.yeses.ids(Provider::Claude).len(), 1, "Grok goes by that one");
+
+    let locks = ["2-0", "3-0"].map(|name| home.at(&format!("kael/plugins-at-work/{name}.lock")));
+    locks.iter().for_each(|lock| write(lock, ""));
+    long_ago(&locks[0]);
+    held();
+    assert_eq!(locks.map(|lock| lock.exists()), [false, true], "one that is left alone goes, once no Kael can be about to use it");
+}
+
 /// An update and turning one on do the same to the others as an add.
 #[cfg(unix)]
 #[test]
