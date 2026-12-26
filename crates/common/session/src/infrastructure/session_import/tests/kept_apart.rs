@@ -3,7 +3,9 @@
 
 use super::apps::{answered, claude_line, codex_answer, codex_user, grok_asks, grok_says, grok_update, said};
 use super::lists::{all, codex_thread, titles, TYPED};
+use super::turns::TurnBuilder;
 use super::*;
+use kael_shared::domain::path_text::{glob_matches, mentioned_paths};
 
 /// One line of a Codex file about something other than a message.
 fn codex_event(payload: &str) -> String {
@@ -308,8 +310,12 @@ fn antigravity_chats_are_found_however_it_writes_the_time() {
     write(&history, &(typed("hi", &other, &near(1_798_279_200_000)) + &typed("more", &project, ",\"conversationId\":\"mine\"")));
     begins("theirs", "hi", "\"2026-12-26T10:00:00Z\"");
     assert_eq!(ids(&[]), ["mine"], "the original of a copy that went on here is where it was begun");
+    write(&history, &(typed("hi", &other, &near(1_798_279_200_000)) + &["mine", "mine-2", "mine-3"].map(|id| typed("more", &project, &format!(",\"conversationId\":\"{id}\""))).concat()));
+    begins("mine-2", "hi", "\"2026-12-26T10:00:00Z\"");
+    begins("mine-3", "hi", "\"2026-12-26T10:00:00Z\"");
+    assert_eq!(ids(&[]), ["mine", "mine-2", "mine-3"], "however many copies there are");
     let (at, times) = ("1798279200", ["\"2026-12-26T11:00:03+01:00\"", "1798279203", "1798279203250.5", "{}"]);
-    for (at, created) in [format!("{at}000"), format!("\"{at}000\""), format!("{at}000000"), format!("{at}000000000"), format!("{at}.25"), "-1".into(), "[]".into()].iter().flat_map(|at| times.map(|created| (at, created))) {
+    for (at, created) in [format!("{at}000"), format!("\"{at}000\""), format!("{at}000000"), format!("{at}000000000"), format!("{at}.25"), "\"Infinity\"".into(), "-1".into(), "[]".into()].iter().flat_map(|at| times.map(|created| (at, created))) {
         write(&history, &typed("alone", &project, &format!(",\"timestamp\":{at}")));
         begins("one", "alone", created);
         assert_eq!(ids(&[]), ["one"], "{at} {created}");
@@ -342,6 +348,21 @@ fn a_shell_line_grok_keeps_after_going_back_stays_with_the_privacy_rules() {
         write(&chat.join("updates.jsonl"), &text);
         assert!(load_all(Source::Grok, &chat).unwrap().inputs.contains("secrets/key"));
     }
+}
+
+#[test]
+fn the_privacy_rules_know_every_path_that_came_beside_a_message() {
+    let is_covered = |inputs: &str| mentioned_paths(Path::new("/p"), inputs, None).iter().any(|path| glob_matches("secrets/**", path));
+    let kept = |text: &str| {
+        let mut turns = TurnBuilder::new(ProviderId::Codex);
+        turns.left_out(text);
+        turns.finish().inputs
+    };
+    let named = ["<image name=[Image #1] path=\"/p/secrets/x.png\">", "file:///p/secrets/x.png", "see file://localhost/p/secr%65ts/my%20key.txt#L3", "tools.view_image({path:\"/p/secrets/x.png\"})", "await run({cmd:\"cat\\\"secrets/key\\\"\"})", "--file=secrets/key", "cat<secrets/key|sort", "[Image: source: /p/secrets/x.png]"];
+    for text in named {
+        assert!(is_covered(&kept(text)), "{text}");
+    }
+    assert!(!is_covered(&kept("read({path:\"/p/src/secrets.rs\"}) file:///elsewhere/secrets/x")));
 }
 
 #[test]

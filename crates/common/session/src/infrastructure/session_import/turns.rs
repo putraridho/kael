@@ -124,6 +124,10 @@ impl TurnBuilder {
     pub(super) fn left_out(&mut self, text: &str) {
         self.inputs.push_str(text);
         self.inputs.push('\n');
+        for name in text.split_whitespace().filter(|word| word.contains(MARKS) || word.contains(FILE_ADDRESS)).flat_map(|word| word.split(MARKS)) {
+            self.inputs.push_str(&path_of(name));
+            self.inputs.push('\n');
+        }
     }
 
     /// Keeps every text in what a tool got, of which a summary shows one line.
@@ -181,6 +185,32 @@ impl TurnBuilder {
         self.close();
         ChatNow { turns: self.done.into_iter().map(|t| t.turn).collect(), inputs: self.inputs, started_in: None }
     }
+}
+
+/// What can stand right beside a path inside a word: `path="a.rs"`, `read({path:"a.rs"})`. The
+/// privacy rules know paths only as words of their own.
+const MARKS: [char; 17] = ['"', '\'', '`', '=', '(', ')', '{', '}', '[', ']', '<', '>', ',', ';', '|', '&', '\\'];
+const FILE_ADDRESS: &str = "file://";
+
+/// The path in the address of a file, and anything else as it is.
+fn path_of(name: &str) -> String {
+    let Some((_, path)) = name.split_once(FILE_ADDRESS) else { return name.to_string() };
+    let path = path.strip_prefix("localhost").unwrap_or(path);
+    percent_decoded(path).unwrap_or_else(|| path.to_string())
+}
+
+pub(super) fn percent_decoded(name: &str) -> Option<String> {
+    let mut out = Vec::with_capacity(name.len());
+    let mut bytes = name.bytes();
+    while let Some(b) = bytes.next() {
+        if b != b'%' {
+            out.push(b);
+            continue;
+        }
+        let hex = [bytes.next()?, bytes.next()?];
+        out.push(u8::from_str_radix(std::str::from_utf8(&hex).ok()?, 16).ok()?);
+    }
+    String::from_utf8(out).ok()
 }
 
 /// `text` without what a terminal would act on, and without the marks that turn text around

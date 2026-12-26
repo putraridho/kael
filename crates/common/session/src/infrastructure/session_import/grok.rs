@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::lines::{each_line, read_json, Part};
-use super::turns::{is_injected, is_of_person, tool_summary, TurnBuilder, FILE, PICTURE};
+use super::turns::{is_injected, is_of_person, percent_decoded, tool_summary, TurnBuilder, FILE, PICTURE};
 use super::{has_kaels_note, About};
 use kael_backend::ProviderId;
 use crate::domain::own_chat::ChatNow;
@@ -36,20 +36,6 @@ fn folder_of(group: &Path) -> Option<PathBuf> {
         return Some(PathBuf::from(named.trim_end_matches(['\n', '\r'])));
     }
     percent_decoded(group.file_name()?.to_str()?).map(PathBuf::from)
-}
-
-fn percent_decoded(name: &str) -> Option<String> {
-    let mut out = Vec::with_capacity(name.len());
-    let mut bytes = name.bytes();
-    while let Some(b) = bytes.next() {
-        if b != b'%' {
-            out.push(b);
-            continue;
-        }
-        let hex = [bytes.next()?, bytes.next()?];
-        out.push(u8::from_str_radix(std::str::from_utf8(&hex).ok()?, 16).ok()?);
-    }
-    String::from_utf8(out).ok()
 }
 
 #[derive(Deserialize)]

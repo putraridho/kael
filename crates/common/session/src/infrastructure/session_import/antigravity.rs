@@ -38,7 +38,7 @@ struct Typed {
 /// A time in ms since 1970, however it is written: Google does not say, so one that can't be read
 /// is no reason to lose a chat.
 fn time(at: &Value) -> Option<u64> {
-    let number = at.as_f64().or_else(|| at.as_str()?.parse().ok()).filter(|n| *n > 0.0);
+    let number = at.as_f64().or_else(|| at.as_str()?.parse().ok()).filter(|n| *n > 0.0 && n.is_finite());
     match number {
         Some(seconds) if seconds < 1e11 => Some((seconds * 1000.0) as u64),
         Some(ms) => std::iter::successors(Some(ms), |finer| Some(finer / 1000.0)).find(|ms| *ms < 1e14).map(|ms| ms as u64),
@@ -113,8 +113,11 @@ pub(super) fn antigravity_chats(home: &Path, is_project: &dyn Fn(&Path) -> bool,
     if firsts.typed.values().flatten().any(|first| first.is_here) {
         for (id, (is_here, typed)) in known.iter().filter(|(id, _)| !kaels.contains(*id)) {
             if let Some((text, at)) = begins_with(&brain.join(id)).filter(|(text, _)| !typed.contains(text)) {
-                let is_here = firsts.take(&text, at, Some(*is_here)).unwrap_or(*is_here);
-                firsts.known.extend(at.map(|at| ((text, at), is_here)));
+                let begun_here = firsts.take(&text, at, Some(*is_here));
+                if let Some(at) = at {
+                    let known = firsts.known.entry((text, at)).or_insert(*is_here);
+                    *known = begun_here.unwrap_or(*known);
+                }
             }
         }
         let mut unknown: Vec<(u64, String)> = std::fs::read_dir(&brain).into_iter().flatten().flatten().filter_map(|e| Some((e.path(), e.file_name().into_string().ok()?))).filter(|(_, id)| is_an_id(id) && !known.contains_key(id) && !kaels.contains(id)).map(|(path, id)| (modified_ms(&conversation(&path)), id)).collect();
