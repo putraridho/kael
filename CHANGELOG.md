@@ -29,6 +29,9 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
   - `/plugins add <name>` and `/plugins delete <name>` do the same without the full screen: they show what comes or goes, and the same line again does it. A plugin of yours called `add` or `delete` still opens by its name.
 
 - **Update plugins and turn them on or off in `/plugins`.** `u` on a plugin's page shows what the newest version changes before you say yes: each command, server, skill and hook that goes or comes. `o` turns the plugin on or off, for each AI by itself.
+  - Where an AI's settings can't be read, `/plugins` and `kael plugins` say so when you update, delete or turn a plugin on or off, and `kael plugins` then ends with exit code 1: the plugin can be there too, and stays as it is.
+  - When your yes to a new version's hooks doesn't reach Codex, or you have hooks off there, the list asks for it again once Codex would run them. `on` and `update` name what still waits for your yes.
+  - Grok writes its `config.toml` anew when a plugin of its own is turned on or off, and the comments in it go. The page says so first.
 - **`kael plugins` does all of it from the shell:** `kael plugins` lists them, and there are `add`, `update`, `on`, `off` and `delete <name>`. All but `off` show what they would do and ask first; `--yes` leaves out the question.
   - `kael ext` still installs, updates and removes the packs that you have, but `kael ext pack` is gone. Make a plugin for Claude Code instead: Kael runs its skills and commands with every AI. Recipes, themes and mods can't be in a plugin, so those stay in your own folders.
 
