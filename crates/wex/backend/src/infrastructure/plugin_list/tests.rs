@@ -774,6 +774,24 @@ fn what_plugins_say_is_read_for_every_ai_under_the_plugins_name() {
 }
 
 #[test]
+fn what_a_plugin_brings_goes_by_the_plugins_name_and_not_by_that_of_its_versions_folder() {
+    let world = World::new();
+    let at = |name: &str| format!(".claude/plugins/cache/m/{name}/69c0b1a06741");
+    let install = |name: &str| serde_json::json!([{"scope": "user", "installPath": world.at(&at(name)), "version": "69c0b1a06741"}]);
+    world.write(".claude/plugins/installed_plugins.json", &serde_json::json!({"version": 2, "plugins": {"docs@m": install("docs"), "odd@m": install("odd")}}).to_string());
+    world.write(".claude/plugins/known_marketplaces.json", &serde_json::json!({"m": {"source": {"source": "github", "repo": "a/m"}, "installLocation": world.at("m")}}).to_string());
+    world.write("m/.claude-plugin/marketplace.json", r#"{"name":"m","owner":{"name":"a"},"plugins":[{"name":"docs","source":"./","strict":false,"skills":["./skills/pdf"]},{"name":"odd","source":"./odd"}]}"#);
+    world.write(".claude/settings.json", r#"{"enabledPlugins":{"docs@m":true,"odd@m":true}}"#);
+    for skill in ["pdf", "art"] {
+        world.write(&format!("{}/skills/{skill}/SKILL.md", at("docs")), "Do it");
+    }
+    world.write(&format!("{}/.claude-plugin/plugin.json", at("odd")), r#"{"name":"odd","description":"\ud800"}"#);
+    world.write(&format!("{}/commands/go.md", at("odd")), "Go");
+    let found = texts::texts(&read(&world.sources()).plugins, &world.sources());
+    assert_eq!(found.entries.iter().map(|entry| entry.name.as_str()).collect::<Vec<_>>(), ["docs:pdf", "odd:go"]);
+}
+
+#[test]
 fn a_skill_that_only_the_second_ais_copy_has_runs_too() {
     let world = World::new();
     world.in_claude(true);

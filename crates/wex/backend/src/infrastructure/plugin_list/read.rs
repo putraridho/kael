@@ -291,7 +291,7 @@ impl Reading<'_> {
         let has_notes = |folder: &Path| found.provider == Provider::Claude && self.from.is_in_claudes_cache(folder);
         let mut files = folder.map(|folder| {
             let parts = if is_read {
-                parts::of(&folder, &manifest, found.provider)
+                Parts { prefix: manifest.name_of(&found.id, found.from.is_some(), &folder), ..parts::of(&folder, &manifest, found.provider) }
             } else {
                 Parts { unread: vec!["its files".into()], ..Parts::default() }
             };

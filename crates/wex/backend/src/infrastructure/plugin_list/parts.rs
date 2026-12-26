@@ -290,6 +290,15 @@ impl Manifest {
         self.name.clone().unwrap_or_else(|| self.name_in(folder).chars().map(plain).collect())
     }
 
+    /// The name of the plugin in `folder`, whose `id` is one with a marketplace where it is installed:
+    /// its folder there has the name of a version.
+    pub fn name_of(&self, id: &str, is_installed: bool, folder: &Path) -> String {
+        match (&self.name, id.rsplit_once('@')) {
+            (None, Some((name, _))) if is_installed => name.into(),
+            _ => self.name_in(folder),
+        }
+    }
+
     /// The name of the plugin in `folder`: that of the folder where the manifest says none.
     pub fn name_in(&self, folder: &Path) -> String {
         self.name.clone().unwrap_or_else(|| folder.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default())

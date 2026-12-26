@@ -35,8 +35,8 @@ fn is_on(held: &Held) -> bool {
 pub(super) fn texts(plugins: &[Listed], sources: &Sources) -> OfPlugins {
     let mut found = OfPlugins::default();
     for listed in plugins {
-        let is_on_in_claude = listed.by(Provider::Claude).is_none_or(is_on);
-        let counts = |held: &&Held| is_on(held) && (is_on_in_claude || !held.through_claude);
+        let is_claudes = listed.by(Provider::Claude).is_some();
+        let counts = |held: &&Held| is_on(held) && !(is_claudes && held.through_claude);
         let copies: Vec<(&Held, &Files)> = listed.held.iter().filter(counts).filter_map(|held| Some((held, held.files.as_ref()?))).collect();
         if copies.is_empty() {
             found.asleep.extend(asleep(listed));
