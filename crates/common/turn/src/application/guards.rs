@@ -95,7 +95,7 @@ impl Guards {
         let (rules, rule_errors) = kael_routing::application::rule_files::load(state_dir, project);
         let local_only = host.env("JEV_LOCAL_ONLY").is_some_and(|v| matches!(v.trim(), "1" | "on" | "true" | "yes"));
         let mut problems: Vec<String> = privacy_errors.iter().map(|(file, e)| format!("{}: {e}", file.display())).collect();
-        problems.extend(rule_errors.iter().map(|e| format!("routing.rules line {}: {}", e.line, e.message)));
+        problems.extend(rule_errors.iter().map(|e| if e.line == 0 { e.message.clone() } else { format!("routing.rules line {}: {}", e.line, e.message) }));
         Self {
             home: host.home(),
             privacy: privacy.with_local_only(local_only),
