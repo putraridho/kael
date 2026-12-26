@@ -1363,6 +1363,19 @@ fn a_key_that_does_nothing_for_another_reason_is_not_called_too_soon() {
 }
 
 #[test]
+fn the_mark_of_what_the_person_has_is_only_for_all_projects_and_is_explained() {
+    let shop = shop();
+    for (place, is_marked) in [(Place::Everywhere, true), (Place::Project, false)] {
+        let docs = Listed { held: vec![Held { id: "docs@shop".into(), ..held(Provider::Claude, State::On) }], ..plugin("docs", place, vec![]) };
+        let (screen, _) = in_shop(&shop, vec![docs], true);
+        let mut screen = screen.adding(None, "docs");
+        answered(&mut screen);
+        let text = shown(&screen, 80, 28);
+        assert_eq!((text.contains("● Looks things up"), text.contains("● you have it · from shop")), (is_marked, is_marked), "{text}");
+    }
+}
+
+#[test]
 fn the_page_that_deletes_names_what_stops_working() {
     let demo = plugin("demo", Place::Everywhere, vec![held(Provider::Claude, State::On), held(Provider::Codex, State::On)]);
     let goes = |from: &[Provider], by: &[&str]| deleting::what_goes(&Shelf::default(), &demo, from, &by.iter().map(|name| name.to_string()).collect::<Vec<_>>());

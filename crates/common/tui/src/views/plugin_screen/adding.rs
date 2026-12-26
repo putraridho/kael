@@ -209,12 +209,12 @@ impl Finding {
             }
             () => {
                 let at = self.cursor.selected.min(shown.len() - 1);
-                foot.splice(0..0, self.glance(shown[at], width, lk));
+                let has = |offer: &Offer| shelf.plugins.iter().any(|listed| listed.place == Place::Everywhere && listed.held.iter().any(|held| held.id == offer.id() || !held.through_claude && held.id == offer.name && self.all.iter().filter(|other| other.name == offer.name).count() == 1));
+                foot.splice(0..0, self.glance(shown[at], has(shown[at]), width, lk));
                 foot.extend(problems().take(2));
                 let room = height.saturating_sub(head.len() + foot.len() + 2).max(1);
                 let page = if shown.len() > room { (room - 1).max(1) } else { room };
                 let name = shown.iter().map(|offer| display_width(&offer.name)).max().unwrap_or(0).min(NAME).min(width / 2);
-                let has = |offer: &Offer| shelf.plugins.iter().any(|listed| listed.place == Place::Everywhere && listed.held.iter().any(|held| held.id == offer.id() || !held.through_claude && held.id == offer.name && self.all.iter().filter(|other| other.name == offer.name).count() == 1));
                 let mut body: Vec<String> = ListCursor::at(at).window(shown.len(), page).map(|row| {
                     let (offer, selected) = (shown[row], row == at);
                     let called = pad_to_width(&truncate_to_width(&offer.name, name), name);
@@ -232,12 +232,13 @@ impl Finding {
         Parts { head, body, foot, keys: vec![keys(&hints, width, lk)], in_head, ..Parts::default() }
     }
 
-    /// The selected one: what it is for, and where it is from.
-    fn glance(&self, offer: &Offer, width: usize, lk: &Look) -> Vec<String> {
+    /// The selected one: what it is for, and where it is from, or what its mark says when the person `has` it.
+    fn glance(&self, offer: &Offer, has: bool, width: usize, lk: &Look) -> Vec<String> {
         const ROWS: usize = 2;
         let mut text = in_short(&offer.description, ROWS, width, lk);
         text.resize(ROWS, String::new());
-        [vec![dashed(width, lk)], text, vec![lk.secondary(&truncate_to_width(&from(offer), width))]].concat()
+        let place = format!("{}{}", if has { "● you have it · " } else { "" }, from(offer));
+        [vec![dashed(width, lk)], text, vec![lk.secondary(&truncate_to_width(&place, width))]].concat()
     }
 }
 
