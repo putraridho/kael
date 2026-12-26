@@ -139,6 +139,26 @@ pub(in crate::infrastructure) fn mark_of(folder: &Path, end: Instant) -> Option<
     Some(std::iter::once(files.mark).chain(files.pythons.into_values()).collect::<Vec<_>>().join("+"))
 }
 
+/// A mark of the name and the size of every file in `folder`, however many and big they are, but for what
+/// Python makes of scripts; `None` when they can't all be looked at until `end`.
+pub(in crate::infrastructure) fn sizes_of(folder: &Path, end: Instant) -> Option<String> {
+    let (mut lines, mut folders) = (Vec::new(), vec![folder.to_path_buf()]);
+    while let Some(at) = folders.pop() {
+        for entry in std::fs::read_dir(&at).ok()? {
+            let entry = entry.ok().filter(|_| Instant::now() < end)?;
+            let (at, about) = (entry.path(), entry.metadata().ok()?);
+            let name = at.strip_prefix(folder).unwrap_or(&at);
+            if about.is_dir() && name != Path::new(GITS) {
+                folders.push(at);
+            } else if !about.is_dir() && !is_pythons(name) {
+                lines.push(format!("{name:?} {:?} {}{}", std::fs::read_link(&at).ok(), about.len(), if can_run(&about) { " runs" } else { "" }));
+            }
+        }
+    }
+    lines.sort();
+    Some(sha256::hex(lines.join("\n").as_bytes()))
+}
+
 /// Every file in `folder` with a mark of what is in it and whether it can be run, a line for each,
 /// but for the `notes_of` a provider. A link has to stay in the folder.
 fn all_of(folder: &Path, notes_of: Option<Provider>, end: Instant) -> Result<All, String> {
@@ -226,7 +246,12 @@ fn is_a_note(provider: Provider, at: &Path, text: &[u8]) -> bool {
         Ok(value) => value.is_number(),
         Err(_) => text.is_empty(),
     };
-    let says_from_where = || serde_json::from_slice::<Value>(text).is_ok_and(|said| said.as_object().is_some_and(|said| said.keys().all(|key| FROM_WHERE.contains(&key.as_str()))));
+    let is_an_address = |text: &str| text.chars().all(|c| c.is_alphanumeric() || " :.,+-_/@~%=".contains(c));
+    let is_a_place = |value: &Value| match value {
+        Value::Array(all) => all.iter().all(|one| one.as_str().is_some_and(is_an_address)),
+        value => value.is_null() || value.as_str().is_some_and(is_an_address),
+    };
+    let says_from_where = || serde_json::from_slice::<Value>(text).is_ok_and(|said| said.as_object().is_some_and(|said| said.iter().all(|(key, value)| FROM_WHERE.contains(&key.as_str()) && is_a_place(value))));
     text.len() <= LONGEST_NOTE && match provider {
         Provider::Claude => is_called_so && says_so(),
         Provider::Codex => at == Path::new(INSTALLED) && says_from_where(),

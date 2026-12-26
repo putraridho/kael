@@ -8,8 +8,8 @@ use serde_json::Value;
 
 use super::super::asked::{id_in_skills, is_plugin, Allowed, Claudes};
 use super::super::market::{as_installed, Told};
-use super::super::{Files, Listed, State, Waits};
-use super::{if_on, market, named, Entry, Fate, Found, Of, Reading, Stands, MOST};
+use super::super::{Files, Listed, State, Waits, Why};
+use super::{if_on, market, named, Entry, Fate, For, Found, Of, Reading, Stands, MOST};
 use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::mcp_project_servers::{folders_of_the_repository, real_dir};
 use kael_shared::infrastructure::project_folders::in_main_repository;
@@ -119,8 +119,14 @@ impl Reading<'_> {
                 found.is_from_here &= !claudes.asked.contains(id);
                 let is_second = seen.len() > 1;
                 let is_another = is_everywhere && install["projectPath"].is_string() && !claudes.asked.contains(id);
-                self.add(found, false, |files| match from_a_market(if is_another { stands(id, false).into() } else { in_claude(id, stands(id, false), files) }, claudes.allowed, fate) {
-                    Stands { state: State::On, .. } if is_second => State::Unused(TWICE.into()).into(),
+                let was_given = |given_for| from.yeses.was_given(given_for, Provider::Claude, id);
+                let is_the_projects = was_given(For::ThisProject) || was_given(For::Everywhere) && (claudes.turned_on.contains(id) || install["scope"] == "project");
+                self.add(found, false, |files| match from_a_market(match (is_another, stands(id, false)) {
+                    (true, State::On) if !is_second && is_the_projects => from.of_two(Provider::Claude, id, files, end),
+                    (true, on) => on.into(),
+                    (_, on) => in_claude(id, on, files),
+                }, claudes.allowed, fate) {
+                    Stands { state: State::On | State::NeedsYes(_), .. } if is_second => State::Unused(TWICE.into()).into(),
                     stands => stands,
                 });
             }
@@ -135,7 +141,15 @@ impl Reading<'_> {
             if !is_here && !is_known {
                 continue;
             }
-            self.add(found, false, |files| if is_here { from_a_market(from.stands(Provider::Claude, id, None, files, State::On, end), claudes.allowed, fate) } else { State::Broken(if let Fate::LoadsNothing(why) = fate { why } else { NOT_FETCHED }.into()).into() });
+            self.add(found, false, |files| match fate {
+                _ if is_here => from_a_market(from.stands(Provider::Claude, id, None, files, State::On, end), claudes.allowed, fate),
+                _ if from.yeses.was_given(For::Everywhere, Provider::Claude, id) => {
+                    let state = if let Fate::LoadsNothing(why) = fate { State::Broken(why.into()) } else { State::NeedsYes(format!("its files aren't here, and Claude Code would run them as soon as it has them, so it stays off. Get them first: claude plugin install {id}")) };
+                    Stands { state, waits: Some(Waits { why: Why::Unclear, yes: None, hooks: Vec::new() }), given: None }
+                }
+                Fate::LoadsNothing(why) => State::Broken(why.into()).into(),
+                _ => State::Broken(NOT_FETCHED.into()).into(),
+            });
         }
         let taken = self.on_in_claude();
         for folder in self.folders(&home.join("skills")).unwrap_or_default().into_iter().filter(|folder| is_plugin(folder)) {

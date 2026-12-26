@@ -710,10 +710,12 @@ dependencies = [
 name = "kael-shared"
 version = "1.71.0"
 dependencies = [
+ "getrandom 0.4.4",
  "libc",
  "regex",
  "serde",
  "serde_json",
+ "subtle",
 ]
 
 [[package]]

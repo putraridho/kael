@@ -1,20 +1,33 @@
 //! One party task's events: numbered, kept, and sent to every terminal (NEXT.md, R3, R4).
 //! One lock covers numbering, keeping and joining, so a joiner gets each event exactly once.
+//! Watchers (e.g. a web viewer) are a second, bounded audience that never counts as a terminal.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use tokio::sync::mpsc::{channel, unbounded_channel, Receiver, UnboundedReceiver, UnboundedSender};
 
 use crate::domain::party_event::{Numbered, PartyEvent};
 
 /// Ms since 1970.
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
+/// The bounded capacity of a watcher's channel; a watcher that falls further behind than this
+/// is dropped rather than slowing [`TaskFeed::push`].
+pub const WATCHER_CAP: usize = 1024;
+
+/// The event numbers a watcher can ask to catch up from: the first and last kept numbers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WatchRange {
+    pub first: u64,
+    pub last: u64,
+}
+
 struct Inner {
     last: u64,
     last_at_ms: u64,
     kept: Vec<Numbered>,
     subs: Vec<UnboundedSender<Numbered>>,
+    watchers: Vec<tokio::sync::mpsc::Sender<Numbered>>,
 }
 
 pub struct Joined {
@@ -32,7 +45,11 @@ pub struct TaskFeed {
 
 impl TaskFeed {
     pub fn new(task: String, clock: Clock) -> Self {
-        Self { task, clock, inner: Mutex::new(Inner { last: 0, last_at_ms: 0, kept: Vec::new(), subs: Vec::new() }) }
+        Self {
+            task,
+            clock,
+            inner: Mutex::new(Inner { last: 0, last_at_ms: 0, kept: Vec::new(), subs: Vec::new(), watchers: Vec::new() }),
+        }
     }
 
     pub fn task(&self) -> &str {
@@ -59,6 +76,7 @@ impl TaskFeed {
         }
         let numbered = Numbered { task: self.task.clone(), n, at_ms, event };
         inner.subs.retain(|sub| sub.send(numbered.clone()).is_ok());
+        inner.watchers.retain(|watcher| watcher.try_send(numbered.clone()).is_ok());
         inner.kept.push(numbered);
         inner.last = n;
         inner.last_at_ms = at_ms;
@@ -81,6 +99,30 @@ impl TaskFeed {
         let mut inner = self.inner();
         inner.subs.retain(|sub| !sub.is_closed());
         inner.subs.len()
+    }
+
+    /// The event numbers a watcher can catch up from right now.
+    pub fn watch_range(&self) -> WatchRange {
+        let inner = self.inner();
+        WatchRange { first: inner.kept.first().map_or(0, |k| k.n), last: inner.last }
+    }
+
+    /// Attach a watcher that has already seen everything up to `seen_last`: when the feed has
+    /// nothing newer, its bounded channel joins the live audience. Otherwise the missed events
+    /// (at most `cap` of them, so a long catch-up is replayed in rounds outside the lock) come
+    /// back and the caller sends them itself before asking again.
+    pub fn try_attach_watcher(&self, seen_last: u64, cap: usize) -> Result<Receiver<Numbered>, Vec<Numbered>> {
+        let mut inner = self.inner();
+        let start = inner.kept.partition_point(|k| k.n <= seen_last);
+        if start == inner.kept.len() {
+            inner.watchers.retain(|w| !w.is_closed());
+            let (tx, rx) = channel(cap);
+            inner.watchers.push(tx);
+            Ok(rx)
+        } else {
+            let end = (start + cap).min(inner.kept.len());
+            Err(inner.kept[start..end].to_vec())
+        }
     }
 }
 
@@ -196,5 +238,77 @@ mod tests {
         feed.push(piece(1, "a"));
         assert_eq!(feed.terminals(), 1);
         assert_eq!(drain(&mut stays.live).len(), 1);
+    }
+
+    #[test]
+    fn a_watcher_is_never_counted_as_a_terminal() {
+        let feed = feed();
+        let rx = feed.try_attach_watcher(0, WATCHER_CAP).expect("nothing kept yet");
+        assert_eq!(feed.watch_range(), WatchRange { first: 0, last: 0 });
+        feed.push(piece(1, "a"));
+        assert_eq!(feed.terminals(), 0);
+        let mut live = feed.join(0);
+        assert_eq!(feed.terminals(), 1);
+        feed.push(piece(1, "b"));
+        let all = live.missed.iter().chain(drain(&mut live.live).iter()).map(|e| e.n).collect::<Vec<_>>();
+        assert_eq!(all, [1, 2]);
+        drop(rx);
+    }
+
+    #[tokio::test]
+    async fn a_watcher_sees_the_live_events_and_a_slow_one_is_dropped_without_blocking() {
+        let feed = feed();
+        let mut rx = feed.try_attach_watcher(0, WATCHER_CAP).expect("nothing kept yet");
+        feed.push(piece(1, "a"));
+        assert_eq!(rx.recv().await.map(|e| e.n), Some(1));
+        feed.push(piece(1, "b"));
+        assert_eq!(rx.recv().await.map(|e| (e.n, e.event.clone())), Some((2, piece(1, "b"))));
+
+        let mut slow = feed.try_attach_watcher(2, 2).expect("caught up to 2");
+        for i in 3..=7 {
+            feed.push(piece(1, &format!("e{i}")));
+        }
+        let mut live = feed.join(2);
+        assert_eq!(live.missed.iter().map(|e| e.n).collect::<Vec<_>>(), [3, 4, 5, 6, 7], "push never blocked on the slow watcher");
+        let got: Vec<u64> = std::iter::from_fn(|| slow.try_recv().ok()).map(|e| e.n).collect();
+        assert_eq!(got, [3, 4], "the slow watcher kept only what fit its cap of 2");
+        feed.push(piece(1, "next"));
+        assert_eq!(drain(&mut live.live).iter().map(|e| e.n).collect::<Vec<_>>(), [8], "a full watcher is gone and stays out of the way");
+    }
+
+    #[tokio::test]
+    async fn catch_up_replays_every_event_in_order_across_rounds_with_new_ones_arriving() {
+        let feed = Arc::new(feed());
+        for i in 1..=2500 {
+            feed.push(piece(1, &format!("e{i}")));
+        }
+        let (tx, mut replayed) = tokio::sync::mpsc::unbounded_channel::<u64>();
+        let catching_up = {
+            let feed = feed.clone();
+            tokio::spawn(async move {
+                let mut seen = 0u64;
+                loop {
+                    match feed.try_attach_watcher(seen, WATCHER_CAP) {
+                        Ok(rx) => break rx,
+                        Err(missed) => {
+                            for e in missed {
+                                seen = seen.max(e.n);
+                                tx.send(e.n).expect("the collector is alive");
+                            }
+                        }
+                    }
+                }
+            })
+        };
+        for i in 2501..=2510 {
+            feed.push(piece(1, &format!("late{i}")));
+        }
+        let mut rx = catching_up.await.expect("the catch-up finished");
+        let mut got: Vec<u64> = Vec::new();
+        got.extend(std::iter::from_fn(|| replayed.try_recv().ok()));
+        got.extend(std::iter::from_fn(|| rx.try_recv().ok()).map(|e| e.n));
+        feed.push(piece(1, "after attach"));
+        got.push(rx.recv().await.expect("the watcher is attached").n);
+        assert_eq!(got, (1u64..=2511).collect::<Vec<u64>>(), "every event once, in order, none dropped");
     }
 }

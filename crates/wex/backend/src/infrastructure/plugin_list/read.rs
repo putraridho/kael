@@ -10,8 +10,9 @@ use super::asked::Sources;
 use super::left_out::{hook_key, without};
 use super::market::{Entry, Markets};
 use super::parts::{self, Manifest};
+use super::renamed::with_new_names;
 use super::whole::Whole;
-use super::yes::{Answer, For};
+use super::yes::{Answer, For, Instead};
 use super::{CodexHook, Files, Held, Hook, Listed, Pack, Parts, State, Waits, Why, Yes};
 use crate::infrastructure::mcp_list::{shown_file, Place, Provider};
 use crate::infrastructure::mcp_project_servers::settings;
@@ -68,6 +69,8 @@ impl From<State> for Stands {
     }
 }
 
+const LOST: &str = "Kael can't tell what you said yes to";
+
 /// `new`: the files that are all that changed, where Kael couldn't take them out.
 fn reason(why: Why, can_say_yes: bool, new: &[PathBuf]) -> String {
     if let [first, others @ ..] = new {
@@ -80,12 +83,33 @@ fn reason(why: Why, can_say_yes: bool, new: &[PathBuf]) -> String {
         Why::Unclear => "Kael can't read all of it, so it stays off",
         Why::Hooks if can_say_yes => "Codex runs its hooks once you say yes",
         Why::Hooks => "Codex runs its hooks once you say yes there: open codex, then /hooks. Kael can't read all of the plugin",
+        Why::Renamed => "it came in the place of one that you said yes to",
         Why::Unheld => "Antigravity runs it in this project without asking, and Kael can't hold it back",
     }
     .into()
 }
 
+/// Why a plugin waits that came in the place of another one.
+fn came_for(instead: &Instead) -> String {
+    match instead {
+        Instead::Of(old) => format!("its marketplace put it in the place of {}, which you said yes to. It stays off until you say yes to this one", named(old).0),
+        Instead::MaybeOf(old) => format!("{}, which you said yes to, is gone from its marketplace, and this one can be there in its place. It stays off until you say yes to it", named(old).0),
+    }
+}
+
 impl Sources {
+    /// How the project's own copy of a plugin that the person has too stands: a yes to these files for
+    /// either counts.
+    fn of_two(&self, provider: Provider, id: &str, mut files: Option<&mut Files>, end: Instant) -> Stands {
+        if self.yeses.was_given(For::Everywhere, provider, id) {
+            let stands = self.stands(provider, id, None, files.as_deref_mut(), State::On, end);
+            if stands.given.is_some() {
+                return stands;
+            }
+        }
+        self.stands(provider, id, Some(Of::NotTheirs), files, State::On, end)
+    }
+
     /// How a copy stands that is `on` once the person has said the yes that it takes, if it takes
     /// one: one that a project turns on always does, and another once there was a yes to
     /// something else.
@@ -113,15 +137,18 @@ impl Sources {
         }
         let is_off_unasked = !matches!(answer, Answer::Changed(_)) && matches!(of_project, Some(Of::TurnedOff | Of::StartsOff));
         let new = if let Answer::Changed(new) = &answer { new.clone() } else { Vec::new() };
+        let instead = if let Answer::Instead(instead) = &answer { Some(instead.clone()) } else { None };
         let why = match answer {
             Answer::Yes(yes) => return Stands { state: on, waits: None, given: Some(yes) },
             Answer::Never if of_project.is_none() => return on.into(),
             _ if !can_be_read => Why::Unclear,
             Answer::Changed(new) => if new.is_empty() { Why::Changed } else { Why::Python },
             Answer::Never => Why::Project,
+            Answer::Instead(_) => Why::Renamed,
         };
         let yes = self.yeses.to(given_for, provider, id, Some(files), is_off);
-        let state = if is_off_unasked { State::Off } else { State::NeedsYes(reason(why, yes.is_some(), &new)) };
+        let is_lost = why == Why::Changed && self.yeses.unread().is_some();
+        let state = if is_off_unasked { State::Off } else { State::NeedsYes(if let Some(instead) = instead.filter(|_| why == Why::Renamed) { came_for(&instead) } else if is_lost { format!("{LOST}, so it stays off until you say it again") } else { reason(why, yes.is_some(), &new) }) };
         Stands { state, waits: Some(Waits { why, yes, hooks: Vec::new() }), given: None }
     }
 
@@ -162,8 +189,10 @@ pub(in crate::infrastructure) fn read_in(from: &Sources, patience: Duration) -> 
 }
 
 pub(super) fn read_until(from: &Sources, end: Instant) -> Read {
-    let markets = from.plugins_of_claude().map(|plugins| Markets::of(&plugins)).unwrap_or_default();
+    let mut markets = from.plugins_of_claude().map(|plugins| Markets::of(&plugins)).unwrap_or_default();
     let claudes = from.claudes(&[]);
+    let with_new_names = with_new_names(from, &mut markets, &claudes);
+    let from = with_new_names.as_ref().unwrap_or(from);
     let mut reading = Reading { from, read: Read::default(), end, end_of_all: end + PATIENCE_FOR_ALL, markets, named_markets: claudes.named_markets.clone(), needs: Vec::new() };
     reading.claudes(&claudes);
     reading.codexs();
@@ -176,6 +205,7 @@ pub(super) fn read_until(from: &Sources, end: Instant) -> Read {
         reading.groks_of_the_project(&groks);
     }
     let mut read = reading.read;
+    read.left_out.extend(from.yeses.unread().map(|why| format!("{LOST}: {why}. Put that file right. If you delete it, your own plugins are on again whatever is in them")));
     for listed in &mut read.plugins {
         listed.held.sort_by_key(|held| held.provider);
     }

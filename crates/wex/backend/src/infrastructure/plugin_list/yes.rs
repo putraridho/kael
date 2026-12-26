@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use kael_shared::infrastructure::project_folders::in_main_repository;
 use kael_shared::infrastructure::settings_file;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::at_work::Left;
@@ -22,10 +23,12 @@ fn file(user: &Path) -> PathBuf {
 }
 
 const EVERYWHERE: &str = "*";
+/// In place of a mark: whatever the plugin has, it waits.
+const NOTHING: &str = "nothing";
+/// The same, with why it waits.
+const INSTEAD: &str = "instead:";
 /// A yes without it is none once the person has turned the plugin off.
 const WHILE_OFF: &str = "off:";
-/// The mark of what waits for a yes, whatever is in it.
-const NOTHING: &str = "nothing";
 
 /// Whether the yes to a plugin is for one project, because its files turn the plugin on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +62,23 @@ pub(super) enum Answer {
     /// It was for something else. Where only files are new that are called like those that Python
     /// keeps, these are named.
     Changed(Vec<PathBuf>),
+    /// It came in the place of another one.
+    Instead(Instead),
+}
+
+/// What a plugin that waits is there for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum Instead {
+    /// Its marketplace gave this one its name.
+    Of(String),
+    /// This one is gone, and nobody can tell what became of it.
+    MaybeOf(String),
+}
+
+impl Instead {
+    fn in_mark(mark: &str) -> Option<Self> {
+        serde_json::from_str(mark.strip_prefix(INSTEAD)?).ok()
+    }
 }
 
 /// Each yes ever given, so that two copies of a plugin, or two branches of a project, each keep
@@ -69,6 +89,8 @@ type Given = BTreeSet<(String, String)>;
 #[derive(Debug, Clone, Default)]
 pub struct Yeses {
     given: Given,
+    /// Why the file can't be read, or not all of it: then nobody can tell which plugins had a yes.
+    unread: Option<String>,
     /// The project's folder, that of its repository. A yes given in the repository holds in its
     /// worktrees too, where Kael's workers run.
     folders: Vec<String>,
@@ -81,8 +103,20 @@ fn key(at: &str, provider: Provider, id: &str) -> String {
     format!("{at}\t{}\t{}", provider.name(), Value::from(id))
 }
 
-fn read(text: &str) -> Given {
-    text.lines().filter_map(|line| line.rsplit_once('\t')).map(|(key, mark)| (key.to_string(), mark.to_string())).collect()
+/// Those in `text`, and the lines that are none.
+fn read(text: &str) -> (Given, Vec<&str>) {
+    let is_a_yes = |line: &&str| matches!(line.split('\t').collect::<Vec<_>>()[..], [at, _, id, mark] if (at == EVERYWHERE || Path::new(at).is_absolute()) && !mark.is_empty() && serde_json::from_str::<String>(id).is_ok());
+    let (yeses, others): (Vec<&str>, Vec<&str>) = text.lines().filter(|line| !line.trim().is_empty()).partition(is_a_yes);
+    (yeses.into_iter().filter_map(|line| line.rsplit_once('\t')).map(|(key, mark)| (key.to_string(), mark.to_string())).collect(), others)
+}
+
+/// The text of the file with the yeses; empty where there is none.
+fn text_of(user: &Path) -> Result<String, String> {
+    let file = file(user);
+    match std::fs::read_to_string(&file) {
+        Err(why) if why.kind() != std::io::ErrorKind::NotFound => Err(format!("{} can't be read: {why}", file.display())),
+        text => Ok(text.unwrap_or_default().trim_start_matches('\u{feff}').into()),
+    }
 }
 
 /// Whether the yes with this `key` counts for nothing: it is for a project's plugin, and from a Kael that
@@ -100,11 +134,31 @@ fn spelled(folder: Option<PathBuf>) -> Vec<String> {
 
 impl Yeses {
     pub fn of(user: Option<&Path>, dir: &Path) -> Self {
-        let given = user.and_then(|user| std::fs::read_to_string(file(user)).ok()).map(|text| read(&text)).unwrap_or_default();
+        let text = user.map_or_else(|| Ok(String::new()), text_of);
+        let (given, others) = read(text.as_deref().unwrap_or_default());
+        let has_others = user.filter(|_| !others.is_empty()).map(|user| format!("{} has lines in it that are no yes", file(user).display()));
         let mut given: Given = given.into_iter().filter(|(key, mark)| !is_of_an_older_kael(key, mark)).collect();
         let waits = user.map(|user| nobody_looked_at(user, &given)).unwrap_or_default();
         given.extend(waits);
-        Self { given, folders: spelled(folders_of_the_repository(dir).pop()), here: spelled(Some(real_dir(dir))) }
+        Self { given, unread: text.err().or(has_others), folders: spelled(folders_of_the_repository(dir).pop()), here: spelled(Some(real_dir(dir))) }
+    }
+
+    /// Why nobody can tell all that the person said yes to.
+    pub(in crate::infrastructure) fn unread(&self) -> Option<&str> {
+        self.unread.as_deref()
+    }
+
+    /// The ids of the provider's plugins with a yes for all projects, or that wait for one.
+    pub(super) fn for_all(&self, provider: Provider) -> BTreeSet<String> {
+        let start = format!("{EVERYWHERE}\t{}\t", provider.name());
+        self.given.iter().filter_map(|(known, _)| serde_json::from_str(known.strip_prefix(&start)?).ok()).collect()
+    }
+
+    /// These, with those that wait: see [`keep_waiting`].
+    pub(super) fn with_waiting(&self, waits: &[(Provider, String, Instead)]) -> Self {
+        let mut all = self.clone();
+        wait(&mut all.given, waits);
+        all
     }
 
     /// Where a yes to the plugin can be kept. One that is a folder of the project itself has no
@@ -127,7 +181,7 @@ impl Yeses {
     pub(super) fn answer(&self, given_for: For, provider: Provider, id: &str, files: Option<&Files>, is_off: bool) -> Answer {
         let keys = self.keys(given_for, provider, id);
         if !self.given.iter().any(|(known, _)| keys.contains(known)) {
-            return Answer::Never;
+            return if self.unread.is_some() && given_for == For::Everywhere { Answer::Changed(Vec::new()) } else { Answer::Never };
         }
         let is_old = is_off && !self.given.iter().any(|(known, mark)| keys.contains(known) && mark.starts_with(WHILE_OFF));
         let now = files.and_then(Files::mark);
@@ -139,6 +193,11 @@ impl Yeses {
         match near {
             Some((key, given, new)) if new.is_empty() => Answer::Yes(Yes { key: key.clone(), mark: given.clone(), given_for, counts: keys }),
             _ if is_old => Answer::Never,
+            None => {
+                let marks = || self.given.iter().filter(|(known, _)| keys.contains(known)).map(|(_, mark)| mark.as_str());
+                let instead = marks().find_map(Instead::in_mark).filter(|_| marks().all(|mark| mark == NOTHING || mark.starts_with(INSTEAD)));
+                instead.map_or_else(|| Answer::Changed(Vec::new()), Answer::Instead)
+            }
             near => Answer::Changed(near.map(|(_, _, new)| new.into_iter().map(Path::to_path_buf).collect()).unwrap_or_default()),
         }
     }
@@ -150,14 +209,15 @@ impl Yeses {
 
     /// Whether there ever was a yes to a plugin of `provider`, for whichever project.
     pub(in crate::infrastructure) fn any_was_given(user: Option<&Path>, provider: Provider) -> bool {
-        let text = user.and_then(|user| std::fs::read_to_string(file(user)).ok()).unwrap_or_default();
-        text.lines().any(|line| line.split('\t').nth(1) == Some(provider.name()))
+        let Ok(text) = user.map_or_else(|| Ok(String::new()), text_of) else { return true };
+        let (given, others) = read(&text);
+        !others.is_empty() || given.iter().any(|(key, _)| key.split('\t').nth(1) == Some(provider.name()))
     }
 
     /// Whether there ever was a yes to the plugin.
     pub(in crate::infrastructure) fn was_given(&self, given_for: For, provider: Provider, id: &str) -> bool {
         let keys = self.keys(given_for, provider, id);
-        self.given.iter().any(|(known, _)| keys.contains(known))
+        self.unread.is_some() && given_for == For::Everywhere || self.given.iter().any(|(known, _)| keys.contains(known))
     }
 
     /// The yes to a plugin with these files; `None` when it can't be told what it runs, or the
@@ -204,9 +264,9 @@ fn nobody_looked_at(user: &Path, given: &Given) -> Given {
 /// Change the yeses, also while another Kael does.
 fn change(user: &Path, edit: impl FnOnce(&mut Given)) -> Result<(), String> {
     settings_file::update(&file(user), true, |text| {
-        let mut given = read(text);
+        let (mut given, others) = read(text);
         edit(&mut given);
-        Ok(given.iter().map(|(key, mark)| format!("{key}\t{mark}\n")).collect())
+        Ok(given.iter().map(|(key, mark)| format!("{key}\t{mark}\n")).chain(others.iter().map(|line| format!("{line}\n"))).collect())
     })
 }
 
@@ -244,6 +304,20 @@ pub(in crate::infrastructure) fn forget(user: &Path, provider: Provider, id: &st
     change(user, |given| given.retain(|(known, _)| *known != key))
 }
 
+fn wait(given: &mut Given, waits: &[(Provider, String, Instead)]) {
+    for (provider, id, instead) in waits {
+        let key = key(EVERYWHERE, *provider, id);
+        if let (false, Ok(mark)) = (given.iter().any(|(known, _)| *known == key), serde_json::to_string(instead)) {
+            given.insert((key, format!("{INSTEAD}{mark}")));
+        }
+    }
+}
+
+/// Have each of those that has no yes yet wait for one, and keep why.
+pub(super) fn keep_waiting(user: &Path, waits: &[(Provider, String, Instead)]) -> Result<(), String> {
+    change(user, |given| wait(given, waits))
+}
+
 /// Keep the person's yes to a plugin that they just added, in the place of what [`expect`] kept.
 pub(in crate::infrastructure) fn keep_only(user: &Path, yes: &Yes) -> Result<(), String> {
     change(user, |given| {
@@ -256,6 +330,12 @@ pub(in crate::infrastructure) fn keep_only(user: &Path, yes: &Yes) -> Result<(),
 pub(in crate::infrastructure) fn expect(user: &Path, provider: Provider, id: &str) -> Result<(), String> {
     forget(user, provider, id)?;
     change(user, |given| given.extend([(key(EVERYWHERE, provider, id), NOTHING.to_string())]))
+}
+
+/// The same for one of which the file says nothing yet.
+pub(in crate::infrastructure) fn expect_unless_known(user: &Path, provider: Provider, id: &str) -> Result<(), String> {
+    let key = key(EVERYWHERE, provider, id);
+    change(user, |given| if !given.iter().any(|(known, _)| *known == key) { given.insert((key, NOTHING.to_string())); })
 }
 
 #[cfg(test)]
@@ -279,6 +359,20 @@ mod tests {
         assert_eq!((answer(For::ThisProject), answer(For::Everywhere)), (Answer::Never, Answer::Changed(Vec::new())), "one for all projects would be on without it");
         keep(&user, &yeses().to(For::ThisProject, Provider::Claude, "p@m", Some(&files), true).unwrap()).unwrap();
         assert!(matches!(answer(For::ThisProject), Answer::Yes(_)));
+    }
+
+    #[test]
+    fn a_plugin_that_is_expected_waits_whatever_was_said_of_it_before() {
+        let world = Dir::new();
+        let (user, main) = (world.path().join("kael"), world.path().join("main"));
+        std::fs::create_dir_all(&main).unwrap();
+        let mut files = Files { folder: main.clone(), parts: Parts::default(), whole: Default::default() };
+        files.look_at_all(std::time::Instant::now() + std::time::Duration::from_secs(9));
+        let yeses = || Yeses::of(Some(&user), &main);
+        keep(&user, &yeses().to(For::Everywhere, Provider::Codex, "p@m", Some(&files), false).unwrap()).unwrap();
+        assert!(yeses().has(For::Everywhere, Provider::Codex, "p@m", &files));
+        expect(&user, Provider::Codex, "p@m").unwrap();
+        assert!(!yeses().has(For::Everywhere, Provider::Codex, "p@m", &files) && yeses().was_given(For::Everywhere, Provider::Codex, "p@m"));
     }
 
     #[test]

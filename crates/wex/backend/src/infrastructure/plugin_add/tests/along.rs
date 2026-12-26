@@ -160,13 +160,23 @@ fn says_what_it_did() {
     home.gets(r#"get bare; echo no > "$root/cache/shop/demo/is-there""#);
     assert_eq!(add(&demo), "it says that it added the plugin, but it isn't there. Still, Claude Code turned on other plugins in the same moment, which were off (bare@shop), so Kael turned them off again. Turn those on first");
     home.gets("get bare; get needy");
-    assert_eq!(add(&demo), "it turned on other plugins along with it, which were off (bare@shop), so Kael deleted it there again and turned the others off. Turn those on first. Claude Code got needy@shop in the same moment. If you didn't add that yourself, look at it in /plugins");
+    assert_eq!(add(&demo), "it turned on other plugins along with it, which were off (bare@shop), so Kael deleted it there again and turned the others off. Turn those on first. Claude Code got needy@shop in the same moment. If you didn't add that yourself, look at it in /plugins. Kael keeps off what you haven't read until you say yes to it");
     home.gets(r#"get bare; get needy; says demo '{"name":"demo","dependencies":["bare","needy"]}'"#);
     home.claude("plugin uninstall needy@shop");
     assert_eq!(add(&demo), "it got other plugins along with it, which you haven't read (needy@shop), and it turned on others, which were off (bare@shop), so Kael deleted them all there again and turned the others off. Add those first");
     write(&home.at("claude.keeps"), "");
     assert_eq!(add(&demo), "it got other plugins along with it, which you haven't read (needy@shop), and it turned on others, which were off (bare@shop), and Kael couldn't delete or turn off demo@shop, bare@shop, needy@shop there again. Kael keeps that off, but claude itself uses it until you do that in claude");
     assert_eq!(Holds::from(&home.sources(), &[]).claude, ["bare@shop", "demo@shop", "needy@shop"].map(|id| (id.to_string(), false)).into());
+
+    std::fs::remove_file(home.at("claude.keeps")).unwrap();
+    for words in ["uninstall demo@shop", "uninstall needy@shop", "enable bare@shop"] {
+        home.claude(&format!("plugin {words}"));
+    }
+    home.gets(r#"get needy; says demo '{"name":"demo","dependencies":["bare","needy"]}'"#);
+    write(&home.at("claude.keeps"), "");
+    let said = add(&demo);
+    assert!(said.contains("couldn't delete demo@shop, needy@shop there again. Kael keeps that off"), "{said}");
+    assert!(["demo", "needy"].iter().all(|name| matches!(home.held(name, Provider::Claude).state, State::NeedsYes(_))), "it says so, so it has to be so");
 }
 
 #[cfg(unix)]
@@ -210,7 +220,7 @@ fn fetches_one() {
     home.gets("get bare");
     write(&home.at(".claude/settings.json"), r#"{"enabledPlugins":{"bare@shop":true}}"#);
     let said = home.add(&home.read("~/shop", "demo"), &[Provider::Claude])[0].clone().unwrap_err();
-    assert_eq!(said, "it is added, but Claude Code also got bare@shop, which your settings had on and which wasn't there");
+    assert_eq!(said, "it is added, but Claude Code also got bare@shop, which your settings had on and which wasn't there. Kael keeps off what you haven't read until you say yes to it");
     assert_eq!(home.names(), ["bare", "demo"]);
 }
 

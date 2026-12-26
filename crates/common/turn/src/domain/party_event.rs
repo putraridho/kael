@@ -117,6 +117,10 @@ pub enum PartyLine {
     Event(Numbered),
     Ack { id: String, n: u64 },
     Refused { id: String, why: String },
+    /// A web page to open in a browser; `code` pairs the page with the terminal that asked.
+    WebLink { id: String, url: String, code: String },
+    /// The daemon is leaving and why.
+    Bye { why: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,6 +134,8 @@ pub enum PartyCommand {
     Reopen { id: String, task: String },
     Accept { id: String, task: String },
     Dismiss { id: String, task: String },
+    /// Show the web page whose address comes back as a [`PartyLine::WebLink`].
+    WebLink { id: String },
 }
 
 /// Engine events to party events. The answer counter is shared by the task's turns; each

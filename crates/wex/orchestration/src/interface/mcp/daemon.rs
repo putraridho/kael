@@ -128,6 +128,10 @@ pub trait PartyDoor: Send + Sync {
     fn keeps_alive(&self) -> bool {
         false
     }
+    /// Closes every browser watch connection before the daemon exits (`why` is `"idle"` or `"superseded"`).
+    fn close_watchers(&self, _why: &'static str) -> BoxFut<'static, ()> {
+        Box::pin(async {})
+    }
 }
 
 impl Hello {
@@ -228,6 +232,13 @@ impl Host {
         self.party.as_ref().is_some_and(|door| door.keeps_alive())
     }
 
+    pub(super) fn close_party_watchers(&self, why: &'static str) -> BoxFut<'static, ()> {
+        match self.party.clone() {
+            Some(door) => door.close_watchers(why),
+            None => Box::pin(async {}),
+        }
+    }
+
     /// The delegator for `hello`: the conversation's own when it names one (built on first
     /// use, and given each later planner's plan; a worker's messaging tools connect here too
     /// and bring none), else a new one.
@@ -309,14 +320,14 @@ impl Host {
     /// Whether `hello` comes from a conversation whose work this daemon still holds: it may
     /// collect it though its own settings, keys or version have changed since.
     fn holds_work_of(&self, hello: &Hello) -> bool {
-        let Some(conversation) = hello.conversation.clone().filter(|_| hello.token == self.token) else { return false };
+        let Some(conversation) = hello.conversation.clone().filter(|_| kael_shared::infrastructure::secret::ct_eq(hello.token.as_bytes(), self.token.as_bytes())) else { return false };
         lock(&self.by_conversation).get(&(hello.dir.clone(), conversation)).is_some_and(|h| h.counts() != TaskCounts::default() || h.keeps_work())
     }
 
     /// Let go of `hello`'s conversation ([`Hello::release`]). `false` when a task of it is left
     /// here or a planner is connected to it.
     async fn release(&self, hello: &Hello) -> bool {
-        let Some(conversation) = hello.conversation.clone().filter(|_| hello.token == self.token) else { return false };
+        let Some(conversation) = hello.conversation.clone().filter(|_| kael_shared::infrastructure::secret::ct_eq(hello.token.as_bytes(), self.token.as_bytes())) else { return false };
         let hosted = {
             let mut all = lock(&self.by_conversation);
             let key = (hello.dir.clone(), conversation);
@@ -334,7 +345,7 @@ impl Host {
 
     /// Whether `hello` may use this daemon.
     fn admit(&self, hello: &Hello) -> Result<(), String> {
-        if hello.token != self.token {
+        if !kael_shared::infrastructure::secret::ct_eq(hello.token.as_bytes(), self.token.as_bytes()) {
             Err("wrong token".into())
         } else if hello.version != VERSION {
             Err(format!("this daemon is Kael {VERSION}, not {}", hello.version))
@@ -487,6 +498,8 @@ pub(super) async fn run_with_party(state: &Path, env: &str, make: Make, idle: Id
                     None => list(&me).is_err(),
                 };
                 if (idle.may_exit)(connections, counts, busy_at.elapsed()) || (superseded && connections == 0 && counts.running == 0) {
+                    let why = if superseded { "superseded" } else { "idle" };
+                    let _ = tokio::time::timeout(Duration::from_secs(1), host.close_party_watchers(why)).await;
                     return Ok(());
                 }
             }

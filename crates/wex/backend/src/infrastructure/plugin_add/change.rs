@@ -99,7 +99,8 @@ fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &Stop) -> Re
         return Err(format!("Kael can't tell whether it was added, and keeps it off: {why}"));
     }
     let along = Along::with(from, &before, &now, &id);
-    along.said_with(keep_as_read(from, user, plugin, provider, done, (&before, &now, &along)))
+    let is_held = along.hold(user);
+    along.said_with(keep_as_read(from, user, plugin, provider, done, (&before, &now, &along)).and(is_held))
 }
 
 /// Keep the person's yes to what `provider` has of `plugin` `now`, when that is what they read, and
@@ -296,11 +297,11 @@ fn claudes_goes_first(from: &Sources, provider: Provider, id: &str) -> Option<St
     read.plugins.iter().filter_map(|listed| listed.by(Provider::Grok)).find(|held| held.through_claude && held.id.split('@').next() == Some(id)).map(|held| held.id.clone())
 }
 
-/// Whether the installed files run something else than the person read, or have another skill, command
-/// or agent.
+/// Whether the installed files run something else than the person read, or have another skill, command,
+/// agent or other part.
 fn brings_more(read: &Files, installed: &Files) -> bool {
     let all = |files: &Files| [files.parts.skills.clone(), files.parts.commands.clone(), files.parts.agents.clone()];
-    read.parts.mark() != installed.parts.mark() || all(read).iter().zip(all(installed)).any(|(read, installed)| installed.iter().any(|name| !read.contains(name)))
+    read.parts.mark() != installed.parts.mark() || installed.parts.others.iter().any(|other| !read.parts.others.contains(other)) || all(read).iter().zip(all(installed)).any(|(read, installed)| installed.iter().any(|name| !read.contains(name)))
 }
 
 /// Delete the plugin `id` that `provider` installed with something else than the person read, have what
