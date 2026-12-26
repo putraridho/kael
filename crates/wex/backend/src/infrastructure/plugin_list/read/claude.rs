@@ -86,7 +86,7 @@ impl Reading<'_> {
         };
         let of_project = |id: &str| claudes.asked.contains(id).then(|| if claudes.turned_off.contains(id) { Of::TurnedOff } else { Of::NotTheirs });
         let in_claude = |id: &str, on: State, files: Option<&mut Files>| match (on, of_project(id)) {
-            (State::Off, None) => State::Off.into(),
+            (State::Off, None) => from.off(Provider::Claude, id, files, end),
             (_, Some(of)) => from.stands(Provider::Claude, id, Some(of), files, State::On, end),
             (on, None) => from.stands(Provider::Claude, id, None, files, on, end),
         };

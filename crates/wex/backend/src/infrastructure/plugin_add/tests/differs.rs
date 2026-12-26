@@ -1245,3 +1245,33 @@ fn deletes_beside_the_projects() {
         home.claude("plugin list");
     }
 }
+
+/// A yes to a plugin that is off is there all the same, so its page and the one that deletes it can say so.
+#[cfg(unix)]
+#[test]
+fn one_that_is_off_shows_its_yes() {
+    in_a_home("differs::has_a_yes_while_off");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "run by one_that_is_off_shows_its_yes"]
+fn has_a_yes_while_off() {
+    let home = Home::here();
+    let both = [Provider::Claude, Provider::Codex];
+    assert_eq!(home.add(&home.read("~/shop", "demo"), &both), [Ok(()), Ok(())]);
+    let before = Holds::from(&home.sources(), &[]);
+    let off = super::super::turn(&home.sources(), &home.row("demo"), &both.map(|provider| (provider, false)), &Stop::default());
+    assert!(off.iter().all(|(_, done)| done.is_ok()), "{off:?}");
+    let has = |provider: Provider| (home.held("demo", provider).state, home.held("demo", provider).given.is_some(), home.held("demo", provider).waits);
+    for provider in both {
+        assert_eq!(has(provider), (State::Off, true, None), "{provider:?}");
+    }
+    assert_eq!(Holds::from(&home.sources(), &[]), before, "that changes nothing for a turn");
+    write(&home.at("shop/plugins/demo/run.sh"), "changed");
+    assert_eq!(has(Provider::Claude), (State::Off, false, None), "it was for something else");
+    let row = home.row("demo");
+    assert_eq!(row.given().iter().map(|held| held.provider).collect::<Vec<_>>(), [Provider::Codex]);
+    crate::infrastructure::plugin_list::take_back(&home.at("kael"), row.given()[0].given.as_ref().unwrap()).unwrap();
+    assert_eq!((has(Provider::Codex), home.yeses()), ((State::Off, false, None), 1));
+}

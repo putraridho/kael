@@ -230,7 +230,7 @@ impl Reading<'_> {
                 let state = board.stands(&one, false, false);
                 let (from, end, id) = (self.from, self.end_of_all, one.found.id.clone());
                 self.add(one.found, false, |files| match state {
-                    State::Off => state.into(),
+                    State::Off => from.off(Provider::Grok, &id, files, end),
                     state => from.stands(Provider::Grok, &id, None, files, state, end).unless(is_fixed),
                 });
             }

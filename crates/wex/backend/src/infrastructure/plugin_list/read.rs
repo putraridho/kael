@@ -116,6 +116,18 @@ impl Sources {
         self.stands(provider, id, Some(Of::NotTheirs), files, State::On, end)
     }
 
+    /// How a copy stands that the person has off for all projects, with their yes where they gave one to it
+    /// as it is.
+    fn off(&self, provider: Provider, id: &str, files: Option<&mut Files>, end: Instant) -> Stands {
+        let is_asked = !self.asks_for_none && self.yeses.was_given(For::Everywhere, provider, id);
+        let answer = files.filter(|_| is_asked).map(|files| {
+            let mut files = files.clone();
+            files.look_at_all(end);
+            self.yeses.answer(For::Everywhere, provider, id, Some(&files), false)
+        });
+        Stands { given: if let Some(Answer::Yes(yes)) = answer { Some(yes) } else { None }, ..State::Off.into() }
+    }
+
     /// How a copy stands that is `on` once the person has said the yes that it takes, if it takes
     /// one: one that a project turns on always does, and another once there was a yes to
     /// something else.
@@ -441,7 +453,7 @@ impl Reading<'_> {
             let end = self.end_of_all;
             self.add(found, false, |mut files| {
                 if of_project.is_none() && codexs.own.get(id) != Some(&true) || codexs.off_here.contains(id) {
-                    return State::Off.into();
+                    return if of_project.is_none() { from.off(Provider::Codex, id, files, end) } else { State::Off.into() };
                 }
                 if config["features"]["plugins"] == false {
                     return State::Unused("your Codex settings turn off all plugins".into()).into();

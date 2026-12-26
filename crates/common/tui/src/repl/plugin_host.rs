@@ -166,9 +166,10 @@ fn codexs_yes(plugin: &Listed) -> &'static str {
 /// How a plugin stands once its yes is taken back, and how it gets another.
 fn without_a_yes(plugin: &Listed) -> String {
     let can_be_anew = plugin.given().iter().any(|held| plugin_add::keeps(plugin, held).is_none());
+    let stands = if plugin.given().iter().all(|held| held.state == State::Off) { "It stays off, and once you turn it on," } else { "It is on as before, and" };
     match plugin.is_on_by_a_yes() {
         true => String::new(),
-        false => format!(" It is on as before, and Kael won't hold it back when it changes.{}", if can_be_anew { " To have Kael watch it again, delete it and add it again." } else { "" }),
+        false => format!(" {stands} Kael won't hold it back when it changes.{}", if can_be_anew { " To have Kael watch it again, delete it and add it again." } else { "" }),
     }
 }
 
@@ -440,14 +441,17 @@ mod tests {
 
     #[test]
     fn a_yes_that_is_taken_back_says_how_there_can_be_another() {
-        let of = |place, given_for| {
+        let of_one = |place, given_for, state| {
             let empty = kael_testkit::temp_folder::Dir::new();
             let mut files = plugin_list::Files { folder: empty.path().into(), ..Default::default() };
             files.look_at_all(std::time::Instant::now() + std::time::Duration::from_secs(9));
             let given = plugin_list::Yeses::of(None, Path::new("/x")).to(given_for, Provider::Claude, "demo@m", Some(&files), false).unwrap();
-            let held = Held { provider: Provider::Claude, state: State::On, waits: None, given: Some(given), id: "demo@m".into(), from: None, is_from_here: false, version: String::new(), files: None, without: vec![], through_claude: false };
+            let held = Held { provider: Provider::Claude, state, waits: None, given: Some(given), id: "demo@m".into(), from: None, is_from_here: false, version: String::new(), files: None, without: vec![], through_claude: false };
             without_a_yes(&Listed { name: "demo".into(), place, description: String::new(), held: vec![held], pack: None })
         };
+        let of = |place, given_for| of_one(place, given_for, State::On);
+        assert!(of(Place::Everywhere, plugin_list::For::Everywhere).starts_with(" It is on as before, "));
+        assert!(of_one(Place::Everywhere, plugin_list::For::Everywhere, State::Off).starts_with(" It stays off, and once you turn it on, Kael won't hold it back when it changes. "));
         assert!(of(Place::Everywhere, plugin_list::For::Everywhere).ends_with(" To have Kael watch it again, delete it and add it again."));
         assert!(!of(Place::Project, plugin_list::For::Everywhere).contains("delete it"), "Kael can't delete that one");
         assert_eq!(of(Place::Project, plugin_list::For::ThisProject), "");
