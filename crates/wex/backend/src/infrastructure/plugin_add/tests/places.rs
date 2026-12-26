@@ -13,7 +13,7 @@ fn list(name: &str) -> String {
 fn a_marketplace_has_no_name_of_another_one() {
     let root = Dir::new();
     let at = |path: &str| root.path().join(path);
-    for (name, whose) in [("claude-plugins-official", "Anthropic's"), ("kael", "Kael's"), ("openai-curated", "OpenAI's"), ("openai-api-curated", "OpenAI's")] {
+    for (name, whose) in [("claude-plugins-official", "Anthropic's"), ("kael", "Kael's"), ("openai-curated", "OpenAI's"), ("openai-api-curated", "OpenAI's"), ("OpenAI-Curated", "OpenAI's"), ("Claude-Plugins-Official", "Anthropic's"), ("Kael", "Kael's")] {
         write(&at("shop/.claude-plugin/marketplace.json"), &list(name));
         let said = look_in("./shop", None, root.path(), &[], &Stop::default()).unwrap_err();
         assert!(said.contains(&format!("calls itself {name}, which is {whose} own name")), "{said}");

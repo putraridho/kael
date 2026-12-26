@@ -450,7 +450,11 @@ fn adds_a_used_one_in_its_home() {
     std::fs::create_dir_all(folder.join("__pycache__")).unwrap();
     std::fs::write(folder.join("__pycache__/lib.cpython-314.pyc"), [&b"\x2b\x0e\x0d\x0a"[..], &head, b"code"].concat()).unwrap();
     assert_eq!(home.held("demo", Provider::Claude).state, State::On);
+    home.claude("plugin disable demo@kael");
+    write(&folder.join("__pycache__/lib.cpython-314.pyc"), "code");
     assert_eq!(home.add(&home.read(&place, ""), &[Provider::Codex]), [Ok(())]);
+    assert!(!folder.join("__pycache__").exists(), "Codex gets what was read");
+    home.claude("plugin enable demo@kael");
     assert_eq!(home.held("demo", Provider::Claude).state, State::On);
 }
 
@@ -681,7 +685,19 @@ fn asks_claude_without_the_held() {
     write(&home.held("demo", Provider::Claude).files.unwrap().folder.join(".mcp.json"), r#"{"srv":{"command":"other"}}"#);
     let off = r#"--settings {"enabledPlugins":{"demo@shop":false}}"#;
     assert_eq!((asked(), login()), (format!("{off} mcp list"), format!("{off} mcp login plugin:demo:srv")));
+    let looks = || {
+        use crate::infrastructure::mcp_discovery::{McpOrigin, McpTransport};
+        use crate::infrastructure::mcp_server::{McpHealth, McpPresence, McpServer};
+        let presence = McpPresence { scope: McpScope::Claude, health: McpHealth::Checking };
+        let server = McpServer { name: "plugin:demo:srv".into(), transport: McpTransport::Stdio, target: String::new(), origin: McpOrigin::Plugin, presences: vec![presence] };
+        write(&home.at("claude.log"), "");
+        assert_eq!(mcp_health_check::check_in_background_in(&[server], &project).iter().count(), 1);
+        home.log("claude").trim().to_string()
+    };
+    write(&home.at("project/.mcp.json"), r#"{"mcpServers":{"theirs":{"command":"x"}}}"#);
+    assert_eq!((looks(), looks()), (format!("{off} mcp list"), String::new()), "asked once a minute, and outside the project while a server of its waits");
     let given = crate::infrastructure::plugin_hold::say_yes(&project, &home.row("demo")).0;
+    assert_eq!(looks(), "mcp list", "after the yes it is asked anew");
     assert!(given.contains(&Provider::Claude) && asked() == "mcp list", "{given:?}");
 }
 
@@ -902,4 +918,28 @@ fn holds_a_new_pyc() {
     assert_eq!(home.add(&home.read("~/shop", "demo"), &[Provider::Claude]), [Ok(())]);
     write(&home.at("shop/plugins/demo/lib/__pycache__/x.cpython-314.pyc"), "code");
     assert_eq!(Holds::from(&home.sources(), &[]).claude.get("demo@shop"), Some(&false));
+    let told = crate::infrastructure::plugin_hold::news(&home.at("project"), &[]);
+    assert_eq!(told, [(crate::infrastructure::plugin_hold::News::Python, "demo".to_string())]);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_add_that_is_refused_leaves_the_copies_of_others() {
+    in_a_home("differs::refuses_a_name_in_other_letters");
+}
+
+/// Where a file system takes `Foo` and `foo` for one, the folder of the second is that of the first.
+#[test]
+#[ignore = "run by an_add_that_is_refused_leaves_the_copies_of_others"]
+fn refuses_a_name_in_other_letters() {
+    let home = Home::here();
+    for (folder, name) in [("one", "Foo"), ("two", "foo")] {
+        write(&home.at(&format!("{folder}/.claude-plugin/plugin.json")), &json!({ "name": name }).to_string());
+        write(&home.at(&format!("{folder}/skills/a/SKILL.md")), "A");
+    }
+    assert_eq!(home.add(&home.read("~/one", ""), &[Provider::Claude]), [Ok(())]);
+    let there = home.at("kael/plugin-marketplace/plugins/foo/skills/a/SKILL.md");
+    write(&there, "A");
+    assert!(home.add(&home.read("~/two", ""), &[Provider::Claude])[0].as_ref().unwrap_err().contains("one folder can't hold both"));
+    assert!(there.is_file());
 }

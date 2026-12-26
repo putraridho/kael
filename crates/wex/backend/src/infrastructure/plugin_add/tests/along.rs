@@ -195,6 +195,38 @@ fn turns_a_chain_off() {
     let said = home.add(&home.read("o/shop", "demo"), &[Provider::Claude])[0].clone().unwrap_err();
     assert_eq!(said, "it turned on other plugins along with it, which were off (bare@shop, needy@shop), so Kael deleted it there again and turned the others off. Turn those on first. needy@shop is 2.0.0 there now, and was 1.0.0");
     assert_eq!((home.stands("bare@shop"), home.stands("needy@shop")), ((true, false, 0), (true, false, 0)));
+    assert!(home.log("claude").lines().last().unwrap().starts_with("plugin disable bare@shop --scope user"), "without it, Claude Code takes the place that it finds first: {}", home.log("claude"));
+}
+
+#[cfg(unix)]
+#[test]
+fn what_comes_along_turned_off_or_with_an_error_goes_too() {
+    in_a_home("along::comes_in_odd_ways");
+}
+
+#[test]
+#[ignore = "run by what_comes_along_turned_off_or_with_an_error_goes_too"]
+fn comes_in_odd_ways() {
+    let home = Home::here();
+    write(&home.at("shop/plugins/needy/.claude-plugin/plugin.json"), r#"{"name":"needy"}"#);
+    home.shop_is_a_repository();
+    home.gets(":");
+    let demo = home.read("o/shop", "demo");
+    let add = || home.add(&demo, &[Provider::Claude])[0].clone().unwrap_err();
+    home.gets(r#"get needy; echo off > "$root/cache/shop/needy/is-off"; says demo '{"name":"demo","dependencies":["needy"]}'"#);
+    assert_eq!(add(), "it got other plugins along with it, which you haven't read (needy@shop), so Kael deleted them all there again. Add those first");
+    assert!(!home.stands("needy@shop").0 && home.yeses() == 0);
+
+    let ends_with = |more: &str| write(&home.at("claude"), &format!("{}\n{more}\n:\n", std::fs::read_to_string(home.at("claude")).unwrap()));
+    home.gets(r#"get needy; echo no > "$root/cache/shop/demo/is-there""#);
+    ends_with(r#"[ "$2" = install ] && { echo '{"message":"not today."}'; exit 1; }"#);
+    assert_eq!(add(), "not today. Still, Claude Code got other plugins in the same moment, which you haven't read (needy@shop), so Kael deleted it there again. Add those first");
+
+    home.gets(r#"get needy; says demo '{"name":"demo","dependencies":["needy"]}'"#);
+    ends_with(r#"[ "$2" = uninstall ] && echo x >> "$claude/settings.json""#);
+    assert!(add().contains("Kael couldn't delete demo@shop, needy@shop there again. Kael keeps that off"));
+    let kept = std::fs::read_to_string(home.at("kael/plugins-approved")).unwrap();
+    assert!(["demo@shop", "needy@shop"].iter().all(|id| kept.contains(id)), "nobody can tell whether they are gone: {kept}");
 }
 
 #[cfg(unix)]

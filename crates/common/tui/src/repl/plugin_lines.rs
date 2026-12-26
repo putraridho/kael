@@ -192,7 +192,8 @@ impl Plugins {
         }
         let mark = mark_of_update(&newest.plugin.version(), &of);
         if !of.is_empty() && shown.contains(&mark) {
-            return self.bring(&newest, &of, stop).line.map(Typed::Done);
+            let left = left_behind(&newest, line, &of).unwrap_or_default();
+            return self.bring(&newest, &of, stop).line.map(|said| Typed::Done(format!("{said}{left}"))).map_err(|why| format!("{why}{left}"));
         }
         let others: Vec<&str> = newest.of.iter().filter(|one| one.why_not.is_none()).map(|one| one.was.provider.name()).collect();
         let end = if of.is_empty() && !others.is_empty() { lk.decide(&format!("To update it in {}, name the AI: /plugins update {} {}", in_a_row(&others.iter().map(ToString::to_string).collect::<Vec<_>>()), line.words, others[0])) } else if of.is_empty() { String::new() } else { lk.faint(&format!("That is what you would say yes to. If you trust it, enter the same line again to update it in {}: /plugins update {}", names(&of), line.shown())) };
@@ -325,6 +326,16 @@ fn none_called(shelf: &Shelf, name: &str) -> String {
     format!("there is no plugin called {name}{unread}")
 }
 
+/// What stays as it is after `line` updated the plugin `of` some AIs: one without a marketplace waits until it
+/// is named.
+fn left_behind(newest: &plugin_add::ToUpdate, line: &Line, of: &[Provider]) -> Option<String> {
+    let is_left = |one: &&plugin_add::Update| one.why_not.is_none() && one.can_be_another && !of.contains(&one.was.provider);
+    let left: Vec<Provider> = newest.of.iter().filter(is_left).map(|one| one.was.provider).collect();
+    let first = left.first().filter(|_| line.only.is_empty())?;
+    let (has, its) = if left.len() == 1 { ("has", "its") } else { ("have", "their") };
+    Some(format!(" {} still {has} {its} old one, which can be another plugin of the same name. To update that too: /plugins update {} {}", names(&left), visible(&line.words), first.name()))
+}
+
 /// The only plugin that `line` names: one of the person's own before one of the project.
 fn the_one<'a>(shelf: &'a Shelf, line: &Line) -> Result<&'a Listed, String> {
     let name = visible(&line.words);
@@ -420,6 +431,21 @@ mod tests {
             shop.write(&format!("shop/{name}/skills/a/SKILL.md"), "A");
         }
         shop
+    }
+
+    #[test]
+    fn what_an_update_leaves_as_it_is_is_named() {
+        let shop = shop();
+        let Ok(Found::Plugin(plugin)) = plugin_add::look_in("./shop/docs", None, shop.path(), &[], &Stop::default()) else { panic!("it is a plugin") };
+        let one = |provider, can_be_another| {
+            let was = Held { provider, state: State::On, waits: None, given: None, id: "docs".into(), from: None, is_from_here: false, version: String::new(), files: None, without: vec![], through_claude: false };
+            plugin_add::Update { was, files: None, why_not: None, can_be_another }
+        };
+        let newest = plugin_add::ToUpdate { plugin: *plugin, of: vec![one(Provider::Claude, false), one(Provider::Antigravity, true)], notes: vec![] };
+        let said = |only: &[Provider], of: &[Provider]| left_behind(&newest, &line("", "docs", only), of);
+        let left = " antigravity still has its old one, which can be another plugin of the same name. To update that too: /plugins update docs antigravity";
+        assert_eq!(said(&[], &[Provider::Claude]).as_deref(), Some(left));
+        assert_eq!((said(&[Provider::Claude], &[Provider::Claude]), said(&[], &[Provider::Claude, Provider::Antigravity])), (None, None));
     }
 
     #[test]
