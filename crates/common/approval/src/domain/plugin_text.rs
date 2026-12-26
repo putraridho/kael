@@ -159,7 +159,8 @@ fn fields_of_awk(text: &str) -> Vec<std::ops::Range<usize>> {
     };
     let program = |rest: &str| -> Option<usize> {
         let inside = rest.trim_start_matches([' ', '\t']).strip_prefix("'{")?.trim_start().strip_prefix("print")?;
-        let (fields, after) = inside.split_once("}'")?;
+        let (fields, after) = inside.split_at(inside.find(|c: char| !(c.is_ascii_digit() || "$, \t".contains(c)))?);
+        let after = after.strip_prefix("}'")?;
         let are_fields = fields.starts_with(char::is_whitespace) && !fields.trim().is_empty() && fields.split([',', ' ', '\t']).filter(|field| !field.is_empty()).all(|field| field.strip_prefix('$').is_some_and(|number| !number.is_empty() && number.bytes().all(|digit| digit.is_ascii_digit())));
         are_fields.then_some(rest.len() - after.len())
     };
@@ -170,8 +171,11 @@ fn fields_of_awk(text: &str) -> Vec<std::ops::Range<usize>> {
             continue;
         }
         let from = at + awk.len();
+        if !text[from..].starts_with([' ', '\t']) {
+            continue;
+        }
         let from = after_a_separator(&text[from..]).map_or(from, |len| from + len);
-        found.extend(program(&text[from..]).filter(|_| text[at + awk.len()..].starts_with([' ', '\t'])).map(|len| from..from + len));
+        found.extend(program(&text[from..]).map(|len| from..from + len));
     }
     found
 }
@@ -374,6 +378,16 @@ mod tests {
             (&["größe"], "$größe", "x", "x"),
         ] {
             assert_eq!(of(names, body, args), text, "{body}");
+        }
+    }
+
+    #[test]
+    fn a_long_text_is_filled_in_without_a_wait() {
+        let names = crate::domain::extension_frontmatter::parse_of_plugin(&format!("---\narguments: {}\n---\nx", "ab ".repeat(30_000))).1.arguments;
+        for body in ["awk-F,".repeat(50_000), "awk '{print ".repeat(25_000), "$a".repeat(150_000)] {
+            let started = std::time::Instant::now();
+            assert_eq!(filled_in(&body, "", &names, &Folders::default()), body);
+            assert!(started.elapsed().as_secs() < 5, "{} {:?}", &body[..12], started.elapsed());
         }
     }
 

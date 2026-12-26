@@ -104,16 +104,19 @@ impl App {
         let Command::Unknown { typed, .. } = cmd else { return None };
         use kael_approval::application::extension_library::{is_of_a_plugin, Library};
         let (name, taken) = (typed.trim_start_matches('/'), crate::render::taken_names());
-        let lib = if is_of_a_plugin(name) {
+        let with_plugins = || {
             let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
             kael_backend::infrastructure::plugin_list::library(&self.project, home.as_deref(), &taken)
+        };
+        let lib = if is_of_a_plugin(name) {
+            with_plugins()
         } else {
             Library::discover(&kael_approval::application::extensions::Places::from_env(&self.project), &taken)
         };
         match lib.problem_of(name) {
             _ if lib.find(name).is_some() => None,
             Some(why) => Some(Action::Problem(why.into())),
-            None => Some(Action::Explain(text.into())),
+            None => Some(with_plugins().is_a_plugins(name).map_or_else(|| Action::Explain(text.into()), Action::Problem)),
         }
     }
 

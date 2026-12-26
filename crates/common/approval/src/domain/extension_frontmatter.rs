@@ -93,14 +93,15 @@ pub fn parse_of_plugin(text: &str) -> (Document, OfPlugin) {
     }
 }
 
-/// The names in `[a, b]`, in a list of one a line, or in `a b`. A number is none.
+/// The names in `[a, b]`, in a list of one a line, or in `a b`. A number is none, and there are no
+/// more than anybody types: each `$` of the text is held against all of them.
 fn names_of_arguments(value: &str) -> Vec<String> {
     let names: Vec<&str> = match value.strip_prefix('[') {
         Some(list) => list.trim_end_matches(']').split(',').collect(),
         None if value.starts_with("- ") => value.split("- ").collect(),
         None => value.split_whitespace().collect(),
     };
-    names.into_iter().map(unquote).filter(|name| !name.is_empty() && !name.chars().all(|c| c.is_ascii_digit())).map(str::to_string).collect()
+    names.into_iter().map(unquote).filter(|name| !name.is_empty() && !name.chars().all(|c| c.is_ascii_digit())).take(100).map(str::to_string).collect()
 }
 
 /// Give `each` every key of the header of `text` with its value, and return the body. In one of a
@@ -145,7 +146,7 @@ fn read(text: &str, is_of_a_plugin: bool, mut each: impl FnMut(&str, String) -> 
             }
             let Some(item) = lines.next_if(|line| line.trim_start().starts_with("- ")) else { break };
             consumed += item.len();
-            items.push(item.trim().into());
+            items.push(if is_of_a_plugin && key.trim() == "arguments" { item.split(" #").next().unwrap_or_default() } else { item }.trim().into());
         }
         value = items.join(" ").trim().into();
         each(key.trim(), unquote(&value).to_string())?;
@@ -343,7 +344,7 @@ mod tests {
     /// Each of these gives claude 2.1.358 (2026-12-25) the names `repo` and `branch`.
     #[test]
     fn a_list_of_arguments_can_have_a_comment_or_an_empty_line() {
-        for list in ["  - repo\n\n  - branch", "  # where\n  - repo\n  - branch", "\n  - repo\n  - branch", "  - repo\n  # which\n  - branch"] {
+        for list in ["  - repo\n\n  - branch", "  # where\n  - repo\n  - branch", "\n  - repo\n  - branch", "  - repo\n  # which\n  - branch", "  - repo # where\n  - branch"] {
             assert_eq!(parse_of_plugin(&format!("---\narguments:\n{list}\n---\nx")).1.arguments, ["repo", "branch"], "{list}");
         }
     }

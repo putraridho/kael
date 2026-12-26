@@ -417,10 +417,7 @@ impl Repl {
             let lk = Look::new(self.out_style());
             let why = match lib.problem_of(name) {
                 Some(why) => visible(why),
-                None => {
-                    let of_a_plugin = self.library().entries.into_iter().find(|entry| entry.name.split_once(':').is_some_and(|(_, last)| last == name))?;
-                    format!("unknown command {typed}. Did you mean {}?", lk.ink(&format!("/{}", of_a_plugin.name)))
-                }
+                None => self.library().is_a_plugins(name)?,
             };
             self.console.out(&failed(&why, &lk));
             return Some(Flow::Continue);

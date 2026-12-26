@@ -382,6 +382,9 @@ async fn a_plugins_skill_runs_by_its_name_once_the_plugin_has_its_yes() {
     r.out.clear();
     run(&mut r, "/go there").await;
     assert!(r.out.text().contains("unknown command /go. Did you mean /kit:go?"), "{}", r.out.text());
+    let mut app = crate::app::screen_state::App::new(r.repl.engine.dir().to_path_buf(), crate::input::history::History::from_entries(&[]), kael_approval::domain::mode::Mode::Edit, "auto".into(), Vec::new());
+    let during_a_turn = app.while_working("/go there".into());
+    assert!(matches!(during_a_turn.as_slice(), [crate::app::screen_state::Action::Problem(why)] if why == "unknown command /go. Did you mean /kit:go?"), "{during_a_turn:?}");
     r.out.clear();
     run(&mut r, "/skill").await;
     assert!(r.out.text().contains("/kit:go") && r.out.text().contains("plugin kit"), "{}", r.out.text());
@@ -535,4 +538,22 @@ async fn a_yes_to_a_folder_from_the_codex_config_ends_the_question() {
     assert!(r.out.text().contains("removed folder") && r.repl.engine.extra_dirs().is_empty(), "{}", r.out.text());
     assert_eq!(r.repl.engine.folders_waiting().len(), 1);
     let _ = std::fs::remove_dir_all(asked);
+}
+
+/// Only where a folder tells capitals apart.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn capitals_count_where_two_commands_of_a_plugin_differ_in_them() {
+    let mut r = rig("plugin-capitals", "printf 'FIN:%s\\n' \"$(printf '%s' \"$FAKE_PROMPT\" | tr '\\n' ' ')\"");
+    let folder = r.repl.engine.dir().join(".claude/skills/kit");
+    std::fs::create_dir_all(folder.join(".claude-plugin")).unwrap();
+    std::fs::create_dir_all(folder.join("commands")).unwrap();
+    std::fs::write(folder.join(".claude-plugin/plugin.json"), r#"{"name":"kit"}"#).unwrap();
+    std::fs::write(folder.join("commands/Run.md"), "BIG").unwrap();
+    std::fs::write(folder.join("commands/run.md"), "SMALL").unwrap();
+    run(&mut r, "/plugins approve kit").await;
+    run(&mut r, "/plugins approve kit").await;
+    r.out.clear();
+    run(&mut r, "/kit:Run").await;
+    assert!(r.out.text().contains("BIG"), "{}", r.out.text());
 }

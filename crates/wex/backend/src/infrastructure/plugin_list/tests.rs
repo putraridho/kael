@@ -307,7 +307,11 @@ fn antigravitys_plugins_are_there_but_their_switch_is_unknown() {
     let maps = world.one();
     assert_eq!(state(&maps, Provider::Antigravity), Some(&State::Installed));
     assert_eq!(runs(&parts(&maps, Provider::Antigravity).servers), [("maps", "https://maps.example/mcp")]);
+    world.write(".gemini/config/plugins/maps/commands/find.md", "Find it");
+    let texts = || texts::texts(&read(&world.sources()).plugins, &world.sources()).entries.iter().map(|entry| entry.name.clone()).collect::<Vec<_>>();
+    assert_eq!(texts(), ["maps:find"], "it counts as on");
     world.write(".gemini/config/plugins/maps/plugin.json", r#"{"name":"maps","disabled":true}"#);
+    assert_eq!(texts(), Vec::<String>::new());
     assert_eq!(state(&world.one(), Provider::Antigravity), Some(&State::Off));
 }
 
@@ -727,7 +731,7 @@ fn what_plugins_say_is_read_for_every_ai_under_the_plugins_name() {
     let lib = library(&world);
     let sent = |name: &str, args: &str| lib.find(name).unwrap().invoke(args).prompts[0].1.clone();
     let folder = world.at("cache/demo/skills/hello").display().to_string();
-    assert_eq!(sent("demo:hello", ""), format!("The files that this skill names are in {folder}.\n\nSay hello, see {folder}/more.md"));
+    assert_eq!(sent("demo:hello", ""), format!("Say hello, see {folder}/more.md\n\nThe files that this skill names are in {folder}."));
     assert_eq!((lib.find("demo:greet-all"), lib.find("Demo:Greet-All"), lib.find("demo:nope")), (lib.find("demo:hello"), lib.find("demo:hello"), None), "the name in its header works too");
     assert_eq!(sent("demo:hook-development", ""), "# Hook it\nNow");
     assert_eq!(lib.find("demo:five-six").unwrap().meta.description, "Hook it", "its first line, where the header has none");

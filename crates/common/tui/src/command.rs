@@ -439,7 +439,8 @@ pub fn parse(line: &str) -> Command {
             ext::parse_command(head, rest().as_deref()).map_or(Command::Empty, |r| r.map_or_else(Command::Invalid, Command::Ext))
         }
         h if h.starts_with('/') && !h[1..].contains('/') => {
-            Command::Unknown { typed: head.to_string(), args: rest().unwrap_or_default(), suggestion: closest_command(head) }
+            let typed = line.split_whitespace().next().filter(|typed| typed.contains(':')).unwrap_or(head);
+            Command::Unknown { typed: typed.to_string(), args: rest().unwrap_or_default(), suggestion: closest_command(head) }
         }
         _ => Command::Prompt(line.to_string()),
     }

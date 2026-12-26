@@ -158,19 +158,22 @@ pub fn expand(body: &str, args: &str) -> String {
 impl Entry {
     /// What runs when it is called with `args`. A plugin's text that starts with `/` gets a line
     /// break before it: the command line of Claude Code takes `/name` for a command of its own
-    /// there, and runs that one's shell lines without the AI.
+    /// there, and runs that one's shell lines without the AI. The folder of its files comes last,
+    /// because a chat goes by its first words.
     /// FOUND with claude 2.1.358 (2026-12-25).
     pub fn invoke(&self, args: &str) -> Invocation {
         let label = if args.trim().is_empty() { format!("/{}", self.name) } else { format!("/{} {}", self.name, args.trim()) };
         let text = |body: &str| match &self.fills {
             None => expand(body, args),
             Some(Fills { names, folders, has_files, .. }) => {
-                let text = plugin_text::filled_in(body, args, names, folders);
-                match text {
-                    text if *has_files => format!("The files that this skill names are in {}.\n\n{text}", folders.skill),
-                    text if text.starts_with('/') => format!("\n{text}"),
-                    text => text,
+                let mut text = plugin_text::filled_in(body, args, names, folders);
+                if text.starts_with('/') {
+                    text.insert(0, '\n');
                 }
+                if *has_files {
+                    text.push_str(&format!("\n\nThe files that this skill names are in {}.", folders.skill));
+                }
+                text
             }
         };
         let prompts = self.steps.iter().map(|s| (s.title.clone(), text(&s.body))).collect();
@@ -556,6 +559,12 @@ impl Library {
             .or_else(|| by(&|entry| also(entry).as_deref() == Some(name)))
             .or_else(|| by(&|entry| is_almost(&entry.name)))
             .or_else(|| by(&|entry| also(entry).as_deref().is_some_and(is_almost)))
+    }
+
+    /// What to say of the `/name` that nothing has, where a plugin brings something with that name.
+    pub fn is_a_plugins(&self, name: &str) -> Option<String> {
+        let of_a_plugin = self.entries.iter().find(|entry| entry.name.split_once(':').is_some_and(|(_, last)| last == name))?;
+        Some(format!("unknown command /{name}. Did you mean /{}?", of_a_plugin.name))
     }
 
     /// Why nothing can be run by `name`, though there is a file for it. Its name can be one that
