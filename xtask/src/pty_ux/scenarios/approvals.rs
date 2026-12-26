@@ -189,8 +189,12 @@ fn always_with_a_folder(w: &World, name: &str, git_init: bool) -> R {
     p.expect("always in this project: Bash(cargo test:*)", 10, "the saved-rule line")?;
     p.expect("FAKE ALLOWED outside", 10, "the answer after approval")?;
     wait_prompt(&mut p, 10, "the next prompt")?;
+    let args = path_in(&w.pids, "args.txt");
+    std::fs::remove_file(&args)?;
     p.send(&format!("needsfolder {needed}\r"))?;
-    p.expect("FAKE ALLOWED", 15, "the second turn")?;
+    if !wait_until(&mut p, |_| exists(&args), 15)? {
+        fail!("the second turn should start:\n{}", p.tail());
+    }
     wait_prompt(&mut p, 10, "the next prompt")?;
     if after_last(&p.printed(), "FAKE ALLOWED outside").contains(QUESTION) {
         fail!("the second turn must not ask again:\n{}", p.tail());
