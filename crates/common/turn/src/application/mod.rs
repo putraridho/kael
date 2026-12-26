@@ -14,6 +14,7 @@ pub mod party_feed;
 pub mod party_ui;
 pub mod rewind;
 pub mod routing_images;
+pub mod skips;
 pub mod privacy_files;
 pub mod privacy_audit;
 pub mod team_rules;

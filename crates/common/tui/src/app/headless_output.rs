@@ -155,6 +155,7 @@ mod tests {
 
     fn report(status: TurnStatus, text: &str) -> TurnReport {
         TurnReport {
+            skipped: Vec::new(),
             last_piece: None,
             status,
             text: text.to_string(),

@@ -16,6 +16,11 @@ pub fn auto_allowed(summary: &str) -> String {
     format!("\u{2713} auto-allowed {}", one_line(summary))
 }
 
+/// The line shown when a call runs that auto mode had skipped and the person allowed since.
+pub fn allowed_from_skipped(summary: &str) -> String {
+    format!("\u{2713} allowed by you (/skipped) {}", one_line(summary))
+}
+
 /// The line shown when Edit mode accepted a rename inside the project like an edit.
 pub fn rename_allowed(summary: &str) -> String {
     format!("\u{2713} allowed (rename inside the project) {}", one_line(summary))

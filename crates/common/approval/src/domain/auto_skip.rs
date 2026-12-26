@@ -113,6 +113,21 @@ impl Skipped {
         self.can_run() && self.tool == req.tool && self.call == call_of(req)
     }
 
+    /// What the person says yes to with `/skipped`, all of it and safe to print (see
+    /// [`visible`]): the command line by line and the folder it runs in, or the file, or a tool's
+    /// whole input. For something that is no call, its summary.
+    ///
+    /// [`visible`]: crate::domain::visible_text::visible
+    pub fn shown(&self) -> Vec<String> {
+        use crate::domain::visible_text::visible;
+        let Some((call, folder)) = self.call.split_once('\u{0}') else { return vec![visible(&self.summary)] };
+        let mut lines: Vec<String> = call.split('\n').map(visible).collect();
+        if !folder.is_empty() {
+            lines.push(format!("in {}", visible(folder)));
+        }
+        lines
+    }
+
     /// The message that has the model run it, once the person allowed it.
     pub fn go_ahead(&self) -> String {
         format!("You may do this now, which auto mode skipped before. Make exactly this call once, then go on with what waited for it:\n\n{}", self.call_text())
@@ -175,6 +190,14 @@ mod tests {
         assert!(!skipped.is_call(&request("run_command", &[("CommandLine", "git push -f"), ("Cwd", "/other")])));
         assert!(!skipped.is_call(&request("run_command", &[("CommandLine", "git push -f origin main"), ("Cwd", "/p")])));
         assert!(skipped.go_ahead().ends_with("git push -f"));
+    }
+
+    #[test]
+    fn what_the_person_allows_is_shown_whole_and_cannot_hide_anything() {
+        let skipped = Skipped::of(&request("Bash", &[("command", "git push -f\nrm -rf x \u{1b}[2K\u{200b}y"), ("cwd", "/p")]), &refusal());
+        assert_eq!(skipped.shown(), ["git push -f", "rm -rf x \u{241b}[2K\u{2039}U+200B\u{203a}y", "in /p"]);
+        assert_eq!(Skipped::of(&request("Write", &[("file_path", ".git/hooks/pre-commit")]), &refusal()).shown(), ["Write .git/hooks/pre-commit"]);
+        assert_eq!(Skipped::request("linear", "Sign in").shown(), ["Sign in"]);
     }
 
     #[test]

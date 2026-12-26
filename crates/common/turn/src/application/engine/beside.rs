@@ -204,6 +204,8 @@ impl Engine {
             conversation_ms: self.conversation_ms,
             session_rev: self.session_rev,
             mode: self.persons_mode(),
+            skips: self.skips.clone(),
+            turn_skipped: Vec::new(),
             saves_mode: self.saves_mode,
             only_opened: self.only_opened,
             saved_mode: self.saved_mode,

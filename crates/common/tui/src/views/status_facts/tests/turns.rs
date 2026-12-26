@@ -11,6 +11,7 @@ fn the_summary_comes_from_the_report() {
     let mut rt = runtime();
     rt.note_plan(Claude, kael_backend::PlanUsage::single("five_hour", 0.32, None));
     let report = TurnReport {
+        skipped: Vec::new(),
         last_piece: None,
         status: TurnStatus::Answered,
         text: "x".into(),

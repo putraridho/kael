@@ -166,10 +166,12 @@ impl Engine {
         }
         self.turn_trial = self.begin_trial_turn(&judged);
         self.turn_route = None;
+        self.turn_skipped.clear();
         self.tell_check_context();
         let security = self.work.alone.is_none() && judged.is_security(&self.judged_text(prompt));
         let mut report = self.run_attempts(prompt, judged, ui, cancel, &mut before).await;
         report.route = self.turn_route.take();
+        report.skipped = std::mem::take(&mut self.turn_skipped);
         report.attempt_usage = std::mem::take(&mut self.quality.attempt_usage);
         self.end_check_context(report.attempts > 0);
         if report.attempts > 0 {

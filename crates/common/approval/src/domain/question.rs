@@ -77,6 +77,13 @@ pub enum Reply {
     PickYourself,
 }
 
+/// The line that names the question the model answers itself, because auto mode asks nobody.
+pub fn left_to_the_model(req: &QuestionRequest) -> String {
+    let first = req.questions.first().map(|q| kael_shared::domain::text::one_line(&q.text)).unwrap_or_default();
+    let more = match req.questions.len() { 0 | 1 => String::new(), n => format!(" (and {} more)", n - 1) };
+    format!("\u{2192} auto mode: the model picks its own answer to: {first}{more}")
+}
+
 /// Validate the complete request and answers without serializing a provider's wire format.
 pub fn reply(req: &QuestionRequest, answers: &[Answer]) -> Reply {
     let mut ids = std::collections::HashSet::new();

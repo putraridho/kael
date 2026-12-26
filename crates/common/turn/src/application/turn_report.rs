@@ -52,6 +52,9 @@ pub struct TurnReport {
     /// Why the last attempt went to its model and the quota it was chosen against; `None` when
     /// no model was started.
     pub route: Option<kael_shared::domain::route_note::RouteNote>,
+    /// What auto mode skipped because nobody was there to say yes, each once, whichever attempt
+    /// wanted it.
+    pub skipped: Vec<kael_approval::domain::auto_skip::Skipped>,
 }
 
 impl TurnReport {
@@ -82,6 +85,6 @@ impl TurnReport {
     }
 
     pub(super) fn ended(status: TurnStatus, message: String, attempts: u32) -> Self {
-        Self { status, text: String::new(), last_piece: None, message, provider: None, model: None, requested_model: None, usage: None, attempt_usage: Vec::new(), attempts, tool_calls: 0, changes: None, verification: None, quality: Quality::default(), route: None }
+        Self { status, text: String::new(), last_piece: None, message, provider: None, model: None, requested_model: None, usage: None, attempt_usage: Vec::new(), attempts, tool_calls: 0, changes: None, verification: None, quality: Quality::default(), route: None, skipped: Vec::new() }
     }
 }

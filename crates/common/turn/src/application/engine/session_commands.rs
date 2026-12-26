@@ -30,6 +30,7 @@ impl Engine {
     pub fn new_session(&mut self) {
         self.opened += 1;
         self.so_far.leave();
+        self.skips.leave();
         self.start_over();
     }
 
@@ -275,6 +276,7 @@ impl Engine {
         }
         self.opened += 1;
         self.so_far.leave();
+        self.skips.leave();
         self.compacted_from = None;
         self.session_rev = self.session_store.revision(&path);
         self.conversation_ms = path.file_stem().and_then(|s| s.to_str()?.split('-').next()?.parse().ok());
