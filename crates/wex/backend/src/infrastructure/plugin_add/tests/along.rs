@@ -2,6 +2,7 @@
 //! how it comes.
 
 use super::*;
+use crate::infrastructure::plugin_list::keep;
 
 /// How `bare` is before `demo` is added.
 const BEFORE: [&str; 5] = ["not there", "on", "off", "here only", "here, and off for all"];
@@ -261,12 +262,15 @@ fn fetches_one() {
     home.gets(":");
     home.claude("plugin marketplace add o/shop");
     home.claude("plugin uninstall demo@shop");
+    let bare = home.held("bare", Provider::Claude);
+    keep(&home.at("kael"), &bare.waits.unwrap().yes.unwrap()).unwrap();
     let demo = home.read("o/shop", "demo");
     assert_eq!(demo.of(Provider::Claude).err(), None, "what it needs is on");
     home.claude("plugin uninstall bare@shop");
     write(&home.at(".claude/settings.json"), r#"{"enabledPlugins":{"bare@shop":true}}"#);
     home.gets("get bare");
-    assert_eq!(home.add(&demo, &[Provider::Claude])[0].clone().unwrap_err(), said, "also where it is needed");
+    let again = home.add(&demo, &[Provider::Claude])[0].clone().unwrap_err();
+    assert_eq!(Some(again.as_str()), said.strip_suffix(". Kael keeps off what you haven't read until you say yes to it"), "also where it is needed");
     assert_eq!(home.names(), ["bare", "demo"]);
 }
 
