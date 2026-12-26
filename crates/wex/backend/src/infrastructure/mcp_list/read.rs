@@ -24,6 +24,7 @@ const BY_ANOTHER_PLUGINS: &str = "another plugin has one of the same name, which
 pub(super) const OF_ONE_THAT_IS_OFF: &str = "its plugin is off for now, as /plugins says";
 const NOT_THERE: &str = "its plugin isn't used there, as /plugins says";
 const IN_ITS_FOLDER: &str = "it starts from the plugin's own folder, which Codex doesn't fill in";
+const NEVER_RUNS: &str = "Claude never starts it: its plugin gives it no command and no kind, or arguments that are no text";
 const NOT_TRUSTED: &str = "Grok uses it only in a folder that you trust in Grok";
 const LEFT_OUT: &str = "Claude runs here without the servers of your plugins and claude.ai";
 
@@ -144,7 +145,7 @@ fn of_one(plugin: &plugin_list::Listed) -> Vec<OfPlugin> {
         servers.into_iter().map(move |server| OfPlugin {
             name: format!("plugin:{claudes}:{}", server.name),
             brought: Brought { plugin: plugin.name.clone(), server: server.name },
-            hidden: hidden.filter(|_| !is_unused || of_its_folder(&server.entry).is_none()).or_else(|| of_its_folder(&server.entry)),
+            hidden: hidden.filter(|_| !is_unused || of_its_folder(&server.entry).is_none()).or_else(|| of_its_folder(&server.entry)).or((server.never_runs && is_on).then_some(NEVER_RUNS)),
             provider,
             id: held.id.clone(),
             entry: server.entry,

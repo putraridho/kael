@@ -619,3 +619,18 @@ fn a_plugins_server_that_is_off_in_its_own_entry_is_off_only_in_antigravity() {
     let read = read_from(&Sources { plugins: vec![of(Provider::Antigravity), of(Provider::Grok)], ..Default::default() }, &ProjectServers::default(), std::path::Path::new("/nowhere"), None, false);
     assert_eq!(lines(&read), ["Plugin plugin:kit:maps: antigravity disabled, grok not checked"]);
 }
+
+/// FOUND with claude 2.1.358 (2026-12-26).
+#[test]
+fn a_plugins_server_that_claude_never_starts_is_not_used_and_one_that_says_it_is_off_is() {
+    let (home, dir) = home("never-runs", &[
+        (".claude/skills/kit/.claude-plugin/plugin.json", r#"{"name":"kit"}"#),
+        (".claude/skills/kit/.mcp.json", r#"{"mcpServers":{"kindless":{"url":"https://x"},"switched":{"command":"c","disabled":true},"words":{"command":"c","args":"y"},"ok":{"command":"c"}}}"#),
+    ]);
+    let found = plugins(&crate::infrastructure::plugin_list::Sources { dir, home: Some(home.clone()), claude: Some(home.join(".claude")), ..Default::default() });
+    let list = read_from(&Sources { plugins: found, ..Default::default() }, &ProjectServers::default(), &home, None, false).servers;
+    let _ = std::fs::remove_dir_all(&home);
+    let mut told: Vec<(&str, bool)> = list.iter().map(|one| (one.own_name(), one.held[0].hidden.is_some_and(|why| why.contains("never starts it")))).collect();
+    told.sort_unstable();
+    assert_eq!(told, [("kindless", true), ("ok", false), ("switched", false), ("words", true)]);
+}
