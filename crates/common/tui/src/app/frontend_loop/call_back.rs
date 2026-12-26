@@ -4,7 +4,9 @@
 //! between turns.
 
 use std::path::Path;
+use std::time::{Duration, Instant};
 
+use kael_approval::domain::mode::Mode;
 use kael_orchestration::domain::open_tasks::{OpenTasks, COLLECT_BY_HAND};
 use kael_orchestration::domain::worker_part::WorkerState;
 use kael_orchestration::infrastructure::worker_tasks_file::{self as tasks, Taken};
@@ -46,7 +48,7 @@ pub(super) fn left_behind(app: &mut App, state_dir: Option<&Path>, conversation:
     if app.conversation.as_deref() == conversation {
         return None;
     }
-    (app.team, app.running_said, app.held_said) = (None, 0, None);
+    (app.team, app.running_said, app.held_said, app.collect_again) = (None, 0, None, None);
     app.dismissed_workers.clear();
     let open = app.open_tasks.take()?;
     if let Some((state, left)) = state_dir.zip(app.conversation.as_deref()).filter(|_| open.running == 0) {
@@ -85,6 +87,23 @@ fn first_said(app: &mut App, what: &'static str) -> bool {
 
 const GIVEN_UP: &str = "given up";
 
+/// How long auto mode waits before it tries again to collect finished work, after the first try
+/// and after the next. In the other modes the person's next message is what it waits for.
+const TRY_AGAIN: [(Duration, &str); 2] = [(Duration::from_secs(60), "in a minute"), (Duration::from_secs(300), "in five minutes")];
+
+/// When Kael tries again to collect the pieces after `made` tries that came to nothing: by itself
+/// in auto mode, unless the person stopped the last one.
+fn try_again(app: &mut App, how: Ended, made: u32) -> &'static str {
+    let again = TRY_AGAIN.get(made.saturating_sub(1) as usize).filter(|_| app.mode == Mode::Auto && how != Ended::Stopped);
+    app.collect_again = again.map(|(wait, _)| Instant::now() + *wait);
+    again.map_or("after your next message is answered", |(_, when)| when)
+}
+
+/// The time for the next try has come. It is dropped when auto mode was left meanwhile.
+fn try_is_due(app: &mut App, now: Instant) -> bool {
+    app.collect_again.take_if(|at| *at <= now).is_some() && app.mode == Mode::Auto
+}
+
 /// Decide what to do about the open pieces, taking the call on when it is to be made. Called
 /// between turns, with nothing queued: what the person typed goes first.
 pub(super) fn next(app: &mut App, state_dir: Option<&Path>, blocked: Option<CallBackBlocked>) -> Next {
@@ -105,6 +124,9 @@ pub(super) fn next(app: &mut App, state_dir: Option<&Path>, blocked: Option<Call
     }
     if let Some(why) = blocked.filter(|_| !tasks::given_up(state, &conversation, &open)) {
         return if first_said(app, name(&why)) { Next::Held { ended: left(state, &conversation, &open), why } } else { Next::Nothing };
+    }
+    if try_is_due(app, Instant::now()) {
+        tasks::allow_again(state, &conversation);
     }
     match tasks::take_call_back(state, &conversation, &open) {
         Taken::Yes => Next::CallBack(open),
@@ -161,6 +183,7 @@ pub(super) fn failed(app: &mut App, state_dir: Option<&Path>) {
 /// when the person leaves the conversation, [`left_behind`] says.
 pub(super) fn call_ended(app: &mut App, state_dir: Option<&Path>, how: Ended, blocked: Option<CallBackBlocked>) -> Option<String> {
     let (state, conversation) = (state_dir?, app.conversation.clone()?);
+    app.collect_again = None;
     let made = tasks::call_back_ended(state, &conversation);
     let Some((ended, cut_off)) = app.open_tasks.as_ref().map(|open| (if open.ready() { open.ended } else { 0 }, open.cut_off)) else {
         let unmerged = app.workers.iter().filter(|w| w.state == WorkerState::Done && w.away.is_none()).count();
@@ -169,7 +192,8 @@ pub(super) fn call_ended(app: &mut App, state_dir: Option<&Path>, how: Ended, bl
     if ended == 0 {
         return None;
     }
-    if made? >= tasks::CALL_BACK_TRIES {
+    let made = made?;
+    if made >= tasks::CALL_BACK_TRIES {
         app.held_said = Some(GIVEN_UP);
         return Some(give_up(app, state, &conversation, ended, cut_off));
     }
@@ -186,11 +210,12 @@ pub(super) fn call_ended(app: &mut App, state_dir: Option<&Path>, how: Ended, bl
         tasks::allow_again(state, &conversation);
         return None;
     }
+    let when = try_again(app, how, made);
     if cut_off && tasks::unmerged(state, &conversation) == 0 {
-        return Some("Nothing is left to merge, but Kael has not finished checking your workers' work. It goes on after your next message is answered.".into());
+        return Some(format!("Nothing is left to merge, but Kael has not finished checking your workers' work. It goes on {when}."));
     }
     let whose = if ended == 1 { "worker's" } else { "workers'" };
-    Some(format!("The {whose} finished work is kept, but not merged yet. Kael tries again after your next message is answered."))
+    Some(format!("The {whose} finished work is kept, but not merged yet. Kael tries again {when}."))
 }
 
 fn kept(ended: usize) -> String {
@@ -420,6 +445,36 @@ mod tests {
         assert_eq!(next(&mut app, Some(&state), None), Next::Nothing, "nor forever, and that was said");
         app.held_said = None;
         assert_eq!(next(&mut app, Some(&state), None), Next::GivenUp(last.clone()), "a conversation opened again says it once");
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn auto_mode_tries_again_by_itself_and_not_forever() {
+        let (mut app, state) = at("auto-again", 0, 1, ProcLiveness.me());
+        app.mode = Mode::Auto;
+        assert_eq!(next(&mut app, Some(&state), None), call(&app, 1));
+        for when in ["in a minute", "in five minutes"] {
+            let said = call_ended(&mut app, Some(&state), Ended::Failed, None).unwrap();
+            assert!(said.ends_with(&format!("Kael tries again {when}.")), "{said}");
+            assert_eq!(next(&mut app, Some(&state), None), Next::Nothing, "not at once");
+            app.collect_again = Some(Instant::now());
+            assert_eq!(next(&mut app, Some(&state), None), call(&app, 1));
+        }
+        assert!(call_ended(&mut app, Some(&state), Ended::Failed, None).unwrap().starts_with("Kael could not collect it"));
+        assert_eq!((app.collect_again, next(&mut app, Some(&state), None)), (None, Next::Nothing));
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn a_collecting_turn_the_person_stopped_or_another_mode_waits_for_their_message() {
+        let (mut app, state) = at("not-again", 0, 1, ProcLiveness.me());
+        app.mode = Mode::Auto;
+        assert_eq!(next(&mut app, Some(&state), None), call(&app, 1));
+        assert!(call_ended(&mut app, Some(&state), Ended::Stopped, None).unwrap().ends_with("after your next message is answered."));
+        assert_eq!(app.collect_again, None);
+        app.collect_again = Some(Instant::now());
+        app.mode = Mode::Ask;
+        assert_eq!(next(&mut app, Some(&state), None), Next::Nothing, "auto mode was left");
         let _ = std::fs::remove_dir_all(&state);
     }
 

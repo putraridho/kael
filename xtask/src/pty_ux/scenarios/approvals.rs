@@ -19,7 +19,11 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(a_question_the_cli_withdraws_is_erased_and_the_keyboard_stays_with_the_box),
     scenario!(without_a_terminal_a_tool_that_needs_approval_is_left_to_claude_and_the_hint_is_not_in_the_answer),
     scenario!(a_long_command_scrolls_inside_its_card_and_a_withdrawal_takes_the_card_away),
-    scenario!(elicitation_returns_a_boolean_answer_even_in_auto_mode),
+    scenario!(an_auto_turn_skips_a_refused_command_and_skipped_runs_it),
+    scenario!(auto_mode_picked_at_a_card_settles_it),
+    scenario!(a_one_shot_auto_run_lists_what_it_skipped),
+    scenario!(in_auto_mode_questions_and_forms_do_not_wait),
+    scenario!(elicitation_returns_a_boolean_answer),
     scenario!(elicitation_decline_returns_to_the_running_turn),
     scenario!(elicitation_escape_cancels_the_question),
     scenario!(elicitation_withdrawal_removes_the_form_without_an_answer),
@@ -464,11 +468,106 @@ fn a_long_command_scrolls_inside_its_card_and_a_withdrawal_takes_the_card_away(w
     quit_with_ctrl_d(&mut p)
 }
 
-fn elicitation_returns_a_boolean_answer_even_in_auto_mode(w: &World) -> R {
-    let mut p = Pty::new(w, &["--mode", "auto", &w.repo], "elicitation-auto")?;
+/// Nobody types while the turn runs: it ends by itself, says that it left something out, and the
+/// person has it done with `/skipped 1`.
+fn an_auto_turn_skips_a_refused_command_and_skipped_runs_it(w: &World) -> R {
+    let pushed = path_in(&w.pids, "pushed.txt");
+    let mut p = Pty::new(w, &["--mode", "auto", &w.repo], "auto-skips")?;
+    prompt_ready(&mut p, 15)?;
+    p.send("push --force it quick\r")?;
+    p.expect("FAKE LEFT IT OUT", 15, "the answer, with nobody at the keys")?;
+    p.expect("1 thing skipped in auto · /skipped", 10, "the line at the end of the turn")?;
+    wait_prompt(&mut p, 10, "the next prompt")?;
+    if p.visible().contains(QUESTION) || exists(&pushed) {
+        fail!("auto mode neither asks nor pushes:\n{}", p.tail());
+    }
+    let told = host_reply(w)?["response"]["message"].to_string();
+    if !told.contains("Kael skipped this call") {
+        fail!("the model is told why: {told}");
+    }
+    p.send("/skipped\r")?;
+    p.expect("What auto mode left out", 10, "the list")?;
+    p.expect("/skipped <number>", 5, "how to run one")?;
+    wait_prompt(&mut p, 10, "the next prompt")?;
+    p.send("/skipped 1\r")?;
+    p.expect("✓ allowed by you (/skipped)", 15, "that it runs with their yes")?;
+    p.expect("FAKE PUSHED", 10, "the answer after the push")?;
+    wait_prompt(&mut p, 10, "the next prompt")?;
+    if std::fs::read_to_string(&pushed)?.trim() != "pushed" {
+        fail!("it should have run once");
+    }
+    p.send("/skipped\r")?;
+    p.expect("Nothing was skipped", 10, "the empty list, now that it ran")?;
+    p.send("push --force again quick\r")?;
+    p.expect("FAKE LEFT IT OUT", 15, "the same call, skipped again")?;
+    wait_prompt(&mut p, 10, "the next prompt")?;
+    if std::fs::read_to_string(&pushed)?.trim() != "pushed" {
+        fail!("the yes was for one call only");
+    }
+    quit_with_ctrl_d(&mut p)
+}
+
+fn auto_mode_picked_at_a_card_settles_it(w: &World) -> R {
+    let mut p = Pty::new(w, &["--mode", "ask", &w.repo], "card-to-auto")?;
+    prompt_ready(&mut p, 15)?;
+    p.send("push --force it quick\r")?;
+    p.expect(QUESTION, 15, "the approval card")?;
+    p.settle(0.3)?;
+    p.send("/mode auto\r")?;
+    p.expect("FAKE LEFT IT OUT", 15, "the turn going on without an answer")?;
+    wait_prompt(&mut p, 10, "the next prompt")?;
+    if screen_text(&p.vt).contains(CHOICES[2]) {
+        fail!("the card should be gone:\n{}", screen_text(&p.vt));
+    }
+    quit_with_ctrl_d(&mut p)
+}
+
+fn a_one_shot_auto_run_lists_what_it_skipped(w: &World) -> R {
+    let r = run_cli_with(w, &["--mode", "auto", "-p", "push --force it quick", &w.repo], None, None, 30)?;
+    if r.code != 0 || r.stdout.trim() != "FAKE LEFT IT OUT" {
+        fail!("-p should print only the answer: {} {:?} {:?}", r.code, r.stdout, r.stderr);
+    }
+    if !r.stderr.contains("1 thing skipped in auto:") || !r.stderr.contains("- Bash: git push --force") || r.stderr.contains("/skipped") {
+        fail!("nobody can type /skipped, so the list is on stderr:\n{}", r.stderr);
+    }
+    let r = run_cli_with(w, &["--mode", "auto", "-p", "approve it quick", "--output-format", "json", &w.repo], None, None, 30)?;
+    if !r.stdout.contains("FAKE ALLOWED") || r.stdout.contains("skipped") {
+        fail!("what is safe runs: {:?} {:?}", r.stdout, r.stderr);
+    }
+    let r = run_cli_with(w, &["--mode", "auto", "-p", "push --force it quick", "--output-format", "json", &w.repo], None, None, 30)?;
+    let result: serde_json::Value = serde_json::from_str(&r.stdout).map_err(|e| crate::pty_ux::Fail(format!("{e}: {:?}", r.stdout)))?;
+    if result["skipped"][0]["summary"] != "git push --force" || result["skipped"][0]["tool"] != "Bash" {
+        fail!("the JSON lists it: {}", r.stdout);
+    }
+    Ok(())
+}
+
+fn in_auto_mode_questions_and_forms_do_not_wait(w: &World) -> R {
+    let mut p = Pty::new(w, &["--mode", "auto", &w.repo], "auto-asks-nothing")?;
+    prompt_ready(&mut p, 15)?;
+    p.send("askquestion quick\r")?;
+    p.expect("Which library?", 15, "the line that names the question")?;
+    p.expect("FAKE DECLINED", 10, "the answer of a model that chose for itself")?;
+    wait_prompt(&mut p, 10, "the next prompt")?;
+    let told = host_reply(w)?["response"]["message"].to_string();
+    if !told.contains("Pick the most sensible choice yourself") {
+        fail!("the model is told to choose: {told}");
+    }
+    p.send("elicitation please quick\r")?;
+    p.expect("FAKE ELICITATION DONE", 15, "the turn after the form was declined")?;
+    p.expect("1 thing skipped in auto · /skipped", 10, "the line at the end of the turn")?;
+    if host_reply(w)?["response"] != json!({"action": "decline"}) {
+        fail!("expected decline: {}", host_reply(w)?);
+    }
+    wait_prompt(&mut p, 10, "the next prompt")?;
+    quit_with_ctrl_d(&mut p)
+}
+
+fn elicitation_returns_a_boolean_answer(w: &World) -> R {
+    let mut p = Pty::new(w, &[&w.repo], "elicitation-yes")?;
     prompt_ready(&mut p, 15)?;
     p.send("elicitation please quick\r")?;
-    p.expect("LUNAGRAPH NEEDS YOUR INPUT", 15, "the MCP question in auto mode")?;
+    p.expect("LUNAGRAPH NEEDS YOUR INPUT", 15, "the MCP question")?;
     p.expect("Run pnpm install?", 5, "the server's question")?;
     p.expect("APPROVE", 5, "the boolean field")?;
     answer_card(&mut p, "\x1b[B")?;

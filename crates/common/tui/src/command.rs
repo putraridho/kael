@@ -112,6 +112,8 @@ pub enum Command {
     Undo,
     /// `/rewind [turn]`: put the files back to before that turn (none: list the turns).
     Rewind(Option<usize>),
+    /// `/skipped [<number> | clear]`: what auto mode left out, and one of them allowed once.
+    Skipped(crate::repl::skipped_cmds::SkippedCmd),
     /// `/fork [message]`: go on in a copy that ends with the answer to that message (none: list
     /// the messages).
     Fork(Option<usize>),
@@ -341,6 +343,7 @@ pub fn parse(line: &str) -> Command {
             (Some(n), false) => n.parse::<usize>().ok().filter(|n| *n > 0).map_or_else(|| invalid("usage: /rewind [turn number]"), |n| Command::Rewind(Some(n))),
             (Some(_), true) => invalid("usage: /rewind [turn number]"),
         },
+        "/skipped" => crate::repl::skipped_cmds::SkippedCmd::parse(arg, extra).map_or_else(Command::Invalid, Command::Skipped),
         "/fork" => match (arg, extra) {
             (None, _) => Command::Fork(None),
             (Some(n), false) => n.parse::<usize>().ok().filter(|n| *n > 0).map_or_else(|| invalid("usage: /fork [message number]"), |n| Command::Fork(Some(n))),

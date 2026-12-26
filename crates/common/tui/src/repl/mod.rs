@@ -18,5 +18,6 @@ pub mod project_cmds;
 pub mod project_command;
 pub mod session;
 pub mod session_cmds;
+pub mod skipped_cmds;
 mod skill_host;
 pub mod team_cmds;

@@ -178,7 +178,7 @@ impl AcpUi {
 
     /// The editor set auto mode: say once per turn that nobody is asked.
     pub fn auto_mode(&mut self) {
-        self.say("auto mode: tool requests run without asking anyone; switch to Ask to approve them yourself");
+        self.say("auto mode: tool requests run without asking anyone, and what is too risky is skipped; switch to Ask to approve them yourself");
     }
 
     /// Context window usage hit the auto-compaction threshold before a prompt.
@@ -236,6 +236,17 @@ impl AcpUi {
         } else if report.status != TurnStatus::Cancelled && !self.told_why && !report.message.is_empty() {
             self.say(&report.message);
         }
+        self.skipped(report);
+    }
+
+    /// What auto mode left out, for the person to have done some other way: there is no
+    /// `/skipped` here.
+    fn skipped(&mut self, report: &TurnReport) {
+        if report.skipped.is_empty() {
+            return;
+        }
+        let calls: Vec<String> = report.skipped.iter().map(|s| format!("- {}: {} (it {})", s.tool, s.shown().join("\n  "), s.what)).collect();
+        self.say(&format!("skipped in auto mode; switch to Ask and ask for it again to allow it:\n{}", calls.join("\n")));
     }
 }
 
