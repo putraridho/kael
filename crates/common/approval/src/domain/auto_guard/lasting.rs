@@ -208,7 +208,6 @@ pub(super) fn git_config(args: &[String]) -> Option<Refusal> {
     if elsewhere {
         return Some(Refusal::new(Why::RunsLater, "changes git's settings for all of the person's projects").instead("Set it for this repository only, without --global."));
     }
-    // A remote's address is plain; a program on the other side is not.
     let runs = key.ends_with("pack") || key.starts_with("remote.") && key.ends_with("vcs");
     if !runs && PLAIN_SETTINGS.iter().any(|plain| if plain.ends_with('.') { key.starts_with(plain) } else { key == *plain }) {
         return None;

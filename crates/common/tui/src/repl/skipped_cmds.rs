@@ -178,10 +178,7 @@ impl Repl {
     /// Put what `skipped` says on the conversation's list, and say so: what workers could not do
     /// comes this way ([`Skipped::by_worker`]). Works on the session and on a copy of it.
     pub fn add_skipped(&self, skipped: Vec<Skipped>) {
-        if skipped.is_empty() {
-            return;
-        }
-        self.say_skipped(skipped.len());
+        self.tell(&skipped);
         for one in skipped {
             self.engine.skips().add(one);
         }
@@ -194,15 +191,19 @@ impl Repl {
     /// At the end of a turn: that auto mode skipped something. A one-shot run lists it all, for
     /// nobody can type `/skipped` there.
     pub(super) fn tell_skipped(&self, report: &TurnReport) {
-        if report.skipped.is_empty() {
+        self.tell(&report.skipped);
+    }
+
+    fn tell(&self, all: &[Skipped]) {
+        if all.is_empty() {
             return;
         }
         if !self.one_shot {
-            return self.say_skipped(report.skipped.len());
+            return self.say_skipped(all.len());
         }
         let lk = Look::new(self.console.err_style());
-        self.console.err(&format!("  {}", lk.decide(&format!("{}:", count(report.skipped.len())))));
-        for skipped in &report.skipped {
+        self.console.err(&format!("  {}", lk.decide(&format!("{}:", count(all.len())))));
+        for skipped in all {
             self.console.err(&format!("  - {}: {} \u{2014} {}", wanted_by(skipped), skipped.shown().join("\n    "), why(skipped)));
         }
     }

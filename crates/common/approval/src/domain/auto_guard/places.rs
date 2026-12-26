@@ -104,8 +104,8 @@ fn in_some_home(parts: &[String]) -> Option<&[String]> {
 }
 
 impl<'a> Ground<'a> {
+    /// With no home folder known, `~/.ssh` still means one.
     pub fn new(places: &'a Places) -> Self {
-        // A stand-in for a home folder that isn't known: `~/.ssh` still means one.
         let home = places.home.clone().unwrap_or_else(|| PathBuf::from("/home/unknown"));
         Self { places, home }
     }
@@ -131,7 +131,7 @@ impl<'a> Ground<'a> {
     }
 
     /// `path` as it is written, and where the disk says it really is: a link on the way leads
-    /// somewhere else.
+    /// somewhere else, also to what isn't there yet.
     fn really(&self, path: &Path) -> Vec<PathBuf> {
         let disk = &self.places.disk.0;
         let mut all = vec![path.to_path_buf()];
@@ -139,7 +139,6 @@ impl<'a> Ground<'a> {
             path.ancestors().skip(1).find_map(|up| Some(normalize_path(&disk.real_path(up)?.join(path.strip_prefix(up).ok()?))))
         });
         all.extend(real.filter(|real| real != path));
-        // What the disk does not have yet can still go through a link.
         all.extend(path.ancestors().skip(1).filter(|up| disk.is_symlink(up)).filter_map(|up| Some(normalize_path(&disk.real_path(up)?.join(path.strip_prefix(up).ok()?)))));
         all.dedup();
         all
@@ -170,10 +169,11 @@ impl<'a> Ground<'a> {
         kinds.iter().copied().find(|kind| *kind == Kind::Secret).or_else(|| kinds.first().copied())
     }
 
+    /// The home folder itself can be the project: its settings then stay what they are. A file named
+    /// `.git` says where the hooks and the settings of a worktree are.
     fn kind_of(&self, path: &Path) -> Option<Kind> {
         let parts = names(path);
         let (at_home, in_project) = (self.at_home(path, &parts), self.in_project(path));
-        // The home folder itself can be the project.
         let only_project = in_project && !self.is_in(&self.home, &self.places.project);
         if at_home.is_some_and(secret_at_home) {
             return Some(Kind::Secret);
@@ -195,7 +195,6 @@ impl<'a> Ground<'a> {
         }
         let later_at_home = !only_project && at_home.is_some_and(|rest| within_any(rest, RUNS_LATER_AT_HOME) && !within_any(rest, THEIR_OWN));
         let pairs = |parts: &[String]| parts.windows(2).any(|w| RUNS_LATER_PAIRS.iter().any(|(a, b)| is(&w[0], a) && is(&w[1], b)));
-        // `.git` as a file says where the hooks and the settings are.
         let later_here = named(RUNS_LATER_NAMES) || pairs(&parts) || shown_freely || parts.last().is_some_and(|name| name == ".git");
         (later_at_home || later_here).then_some(Kind::RunsLater)
     }
@@ -229,9 +228,9 @@ impl<'a> Ground<'a> {
         self.really(path).iter().find_map(|path| self.deletes_really(path, all_in_it))
     }
 
+    /// `x/*` takes what is in `x`.
     fn deletes_really(&self, path: &Path, all_in_it: bool) -> Option<Refusal> {
         let refusal = |what: String| Some(Refusal::new(Why::CannotUndo, what));
-        // `x/*` takes what is in `x`.
         let everything = path.file_name().is_some_and(|name| matches!(&*name.to_string_lossy(), "*" | ".*" | "{*,.*}"));
         let target = if everything { path.parent().unwrap_or(path) } else { path };
         if all_in_it && self.is_in(&self.places.project, target) {

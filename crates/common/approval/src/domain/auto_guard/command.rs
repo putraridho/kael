@@ -210,9 +210,10 @@ impl Walk<'_, '_> {
         vec![word.to_string()]
     }
 
+    /// One simple command with its redirections. In `2>` the number belongs to the arrow, and what
+    /// `>|` writes stands at the start of `next`.
     fn segment(&mut self, segment: &[ShellToken], next: Option<&ShellToken>, results: &[Option<String>], heredocs: &[Heredoc], before: &[String], whole: &str) -> Option<Refusal> {
         for inner in nested_shell_scripts(segment) {
-            // The marks of this script mean nothing in the inner one.
             let filled = self.words_joined(&inner, results);
             if let Some(refusal) = self.nested(&filled) {
                 return Some(refusal);
@@ -228,7 +229,6 @@ impl Walk<'_, '_> {
                 i += 1;
                 continue;
             }
-            // `2>`: the number belongs to the arrow. `>|` ends a segment, and its file starts the next.
             if tokens.last().is_some_and(|last| !last.quoted && last.unescaped.chars().all(|c| c.is_ascii_digit())) && tokens.len() > 1 {
                 tokens.pop();
             }
@@ -272,6 +272,7 @@ impl Walk<'_, '_> {
         filled
     }
 
+    /// One simple command without its redirections. A variable set in front of it is only for it.
     fn simple(&mut self, segment: &[ShellToken], results: &[Option<String>], given: &[&Heredoc], before: &[String], whole: &str) -> Option<Refusal> {
         let mut segment = segment;
         while segment.first().is_some_and(|token| !token.quoted && KEYWORDS.contains(&token.unescaped.as_str())) {
@@ -310,13 +311,14 @@ impl Walk<'_, '_> {
         if let Some(refusal) = self.runs(words, first, given, before, whole) {
             return Some(refusal);
         }
-        // What is set for one command only reaches that command.
         let program = program_of(&first.unescaped);
         let harmless = NAMES_ONLY.contains(&program.as_str()) || SHELLS.contains(&program.as_str());
         assigned.iter().filter(|(name, _)| !harmless && !LOGIN_VARIABLES.contains(&name.as_str())).flat_map(|(_, values)| values).find_map(|value| self.shows(value))
     }
 
-    /// Judge `words`, a program and its arguments.
+    /// Judge `words`, a program and its arguments. `xargs` gets what the command before it named, or
+    /// something in the folder. A program Kael doesn't know changes a file when a flag says so, and
+    /// otherwise reads it.
     fn runs(&mut self, words: Vec<String>, first: &ShellToken, given: &[&Heredoc], before: &[String], whole: &str) -> Option<Refusal> {
         let words = past_runners(words);
         let (program, args) = words.split_first()?;
@@ -337,7 +339,6 @@ impl Walk<'_, '_> {
             if words.is_empty() {
                 return None;
             }
-            // What it is given is what the command before named, or something in the folder.
             let given_paths: Vec<String> = before.iter().filter(|word| self.ground.resolve(word, &self.folder).is_some()).cloned().collect();
             words.extend(if given_paths.is_empty() { vec!["./x".to_string()] } else { given_paths });
             return self.runs(words, first, given, &[], whole);
@@ -403,7 +404,6 @@ impl Walk<'_, '_> {
             "sort" => simple.args.iter().any(|arg| arg.starts_with("-o") || arg.starts_with("--output")),
             "ssh-keygen" => !simple.letter('l') && !simple.letter('y') && !simple.letter('F'),
             _ if READERS.contains(&name) => false,
-            // A program Kael doesn't know changes a file when a flag says so.
             _ => simple.has(&["-w", "-i", "--write", "--fix", "--in-place", "--output", "-o"]),
         };
         if LOGIN_USERS.contains(&name) {
@@ -416,7 +416,6 @@ impl Walk<'_, '_> {
         if name == "ssh-add" {
             return None;
         }
-        // `source ~/.profile` and the like only read; so does a script that is run.
         self.files(&simple.args, in_place)
     }
 
@@ -425,8 +424,8 @@ impl Walk<'_, '_> {
         args.iter().flat_map(|arg| candidates(arg)).find_map(|file| if in_place { self.changes(file) } else { self.shows(file) })
     }
 
+    /// The path in `word`; `None` for a sentence, whatever it mentions.
     fn path(&self, word: &str) -> Option<PathBuf> {
-        // A sentence is no path, whatever it mentions.
         let sentence = word.contains(char::is_whitespace) && !word.split_whitespace().next().is_some_and(|start| start.starts_with(['/', '~', '.', '$']) && start.contains('/'));
         if sentence {
             return None;
@@ -444,6 +443,7 @@ impl Walk<'_, '_> {
         self.ground.kind(&path).map(|_| self.ground.changes(&path))
     }
 
+    /// `cp`, `mv` and the like: each source, and where it goes. Into a folder, a file keeps its name.
     fn copies(&self, simple: &Simple) -> Option<Refusal> {
         let mut operands = simple.operands();
         let into = simple.args.windows(2).find(|pair| pair[0] == "-t" || pair[0] == "--target-directory").map(|pair| pair[1].as_str())
@@ -475,7 +475,6 @@ impl Walk<'_, '_> {
                     return Some(refusal);
                 }
             }
-            // Into a folder, it keeps its name there.
             let name = Path::new(from).file_name().map(|name| Path::new(to).join(name).to_string_lossy().into_owned());
             if let Some(refusal) = name.filter(|_| !remote(to)).and_then(|file| self.changes(&file)) {
                 return Some(refusal);
@@ -511,11 +510,12 @@ impl Walk<'_, '_> {
         None
     }
 
+    /// `find`: what it deletes, writes or runs. A deletion takes what it finds in its folders, and the
+    /// project's own files are git's or `/undo`'s.
     fn find(&mut self, simple: &Simple, first: &ShellToken, whole: &str) -> Option<Refusal> {
         let roots: Vec<String> = simple.args.iter().take_while(|arg| !arg.starts_with(['-', '(', '!'])).cloned().collect();
         let roots = if roots.is_empty() || simple.program != "find" { vec![".".to_string()] } else { roots };
         if simple.has(&["-delete"]) {
-            // It deletes what it finds in there; the project's own files are git's or `/undo`'s.
             let found: Vec<String> = roots.iter().map(|root| format!("{root}/x")).collect();
             if let Some(refusal) = found.iter().filter_map(|file| self.path(file)).find_map(|file| self.ground.deletes(&file, false)) {
                 return Some(refusal);

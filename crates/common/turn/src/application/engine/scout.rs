@@ -164,7 +164,9 @@ impl Scout<'_> {
     }
 
     /// Edit and auto start a CLI the same way: in auto Kael answers what it asks. So Kael can also
-    /// go on in auto with one that was started to ask about everything.
+    /// go on in auto with one that was started to ask about everything. One started in edit mode asks
+    /// less than one started in auto (see `Backend::asks_host`): until the next message auto mode
+    /// judges only what it does ask, and the rest runs as it would have in edit mode.
     fn follows_mode(&self, mode: Mode) -> bool {
         let acts = |m| matches!(m, Mode::Edit | Mode::Auto);
         mode == self.mode || (acts(mode) && acts(self.mode)) || (self.mode == Mode::Ask && mode == Mode::Auto && self.asks_first)

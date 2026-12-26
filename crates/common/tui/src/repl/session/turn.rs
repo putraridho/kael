@@ -297,9 +297,11 @@ impl Repl {
     /// does, as each one ends.
     pub(in crate::repl) fn say_grillings(&mut self) {
         let place = kael_shared::infrastructure::jsonl_log::state_dir().zip(self.engine.conversation_key());
-        for news in place.map_or_else(Vec::new, |(state, conversation)| DeskFiles::new(&state).take_news(&conversation)) {
+        let Some((state, conversation)) = place else { return };
+        for news in DeskFiles::new(&state).take_news(&conversation) {
             self.console.err(&format!("  {}", self.console.err_style().dim(&crate::render::clean(&news))));
         }
+        self.add_skipped(kael_orchestration::infrastructure::grill_desk_file::take_skipped(&state, &conversation));
     }
 
     /// After a one-shot turn: name the session only when it is kept (`-c`), so a plain `-p`

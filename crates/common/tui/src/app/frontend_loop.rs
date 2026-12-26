@@ -226,6 +226,9 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
             if workers_read.is_none_or(|at| at.elapsed() >= WORKERS_IDLE_EVERY) || !app.plan_panel.is_of(app.conversation.as_deref()) {
                 workers_read = Some(Instant::now());
                 read_workers(&mut app, state_dir.as_deref(), &project, last_input);
+                if let Some((state, conversation)) = state_dir.as_deref().zip(app.conversation.as_deref()) {
+                    repl.add_skipped(kael_orchestration::infrastructure::grill_desk_file::take_skipped(state, conversation));
+                }
             }
             app.mode_picked = None;
             if app.mode != repl.engine.mode() {

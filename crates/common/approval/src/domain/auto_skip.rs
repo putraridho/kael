@@ -81,7 +81,7 @@ pub fn by_auto(reason: &str) -> bool {
 /// new branch."), without the words that every refusal has: for a message that lists several.
 pub fn why_alone(reason: &str) -> &str {
     let why = reason.strip_prefix(SKIPPED).unwrap_or(reason);
-    why.strip_suffix(GO_ON).unwrap_or(why).trim()
+    why.strip_suffix(GO_ON).or_else(|| why.strip_suffix(GO_ON_THAT_WAY)).unwrap_or(why).trim()
 }
 
 /// A call that was skipped, for the list the person sees when they are back.

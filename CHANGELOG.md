@@ -4,6 +4,19 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **Auto mode never waits for you.** A run you leave alone in `auto` goes on until the work is done. Before, it stopped at a question and stayed there, most of all with Antigravity, which asks before every command.
+  - **It judges what a call does, not what it names.** Reading `~/.claude`, `cat .mcp.json`, `git config user.name` or a search for the text `~/.ssh` just run. Before, each showed a card, and "always allow" didn't help.
+  - **What it may not do, it skips and goes on.** That is: showing a key, a password or a login; changing files that run commands later or say what an AI may do, such as `~/.zshrc`, `.git/hooks`, `.mcp.json` and the AIs' settings; and what can't be undone: force pushes, pushed version tags, releases and publishing, wiping a database, deleting something on a server, and deleting files outside the project. The AI is told why, does the rest and says what it left out.
+  - **`/skipped` shows what was skipped.** Pick one, or type `/skipped 2`, to allow exactly that call once and have it run. The end of a turn says when there is something. `kael -p` lists it, and its JSON has `skipped`. To allow such a command ahead of time, use `CODE_ALLOWED_TOOLS`; keys and settings stay skipped.
+  - **The AI answers its own questions.** It picks the most sensible choice and says which. A form from an MCP server is declined and is in `/skipped`.
+  - **Workers don't wait either.** A worker's skipped calls are in `/skipped` too, risky work goes to the planner's review instead of asking you to grill it, and if collecting the finished work fails, Kael tries again by itself.
+  - **Antigravity and Grok go on after a skipped call.** They end their turn there, so Kael tells them why and to do the rest, up to three times in a row.
+  - Picking `auto` while a question is open settles it the same way. In `ask`, `edit` and `plan` nothing changes.
+  - This stops accidents and bad advice from a text the AI read. It is no sandbox: a script the AI wrote can still do any of it unseen.
+- **Claude, Codex and Grok ask Kael about every command in auto mode,** so that it can skip one. Codex's sandbox stays on. `kael -p --mode auto` works with Grok now; before, Grok stopped at its first command that changed something.
+- **Antigravity's commands show as commands** on a card, with the folder when it isn't the project's, and your saved rules cover them.
+- **Token counts of a resumed Codex conversation are right.** Kael counted the turns before it again.
+
 - **Elicitation forms default to Send answer after filling fields, skip unused `(Other)` text fields, show compact review summaries, lock single-choice fields against stray typing, and log a settled line in chat.**
 
 - **Right side panel shows Antigravity subagents and active grill status.** Antigravity `invoke_subagent` calls now appear in the right-side `AGENTS` panel alongside Codex subagents, and the `grill` badge (`grill on`, `grill asking`, `grill stuck`) now shows on `THIS TURN` and `AGENTS` even before Kael workers spawn.

@@ -144,6 +144,11 @@ pub(crate) struct Acp {
     resuming: bool,
 }
 
+/// The mode for edit and for auto, as different versions name it. Not Antigravity's own `auto`
+/// (<https://antigravity.google/docs/cli/acp/>): that one runs some commands outside its sandbox
+/// without a question (google-antigravity/antigravity-cli issue 1964), so Kael could not skip them.
+const ACCEPTS_EDITS: &[&str] = &["accept-edits", "auto_edit", "autoEdit"];
+
 /// Told to a planner whose agent refused the delegate tool, so it does the work itself.
 const MCP_REFUSED_NOTE: &str = "the delegate tool could not be attached this turn, so there are no workers: do every part of the task yourself.";
 
@@ -379,13 +384,9 @@ impl Acp {
                     self.outbound.push(rpc(3, "session/set_model", json!({"sessionId":self.session,"modelId":req.model})));
                     return vec![];
                 }
-                // Auto is accept-edits too, not Antigravity's own `auto` (modes `default`,
-                // `accept-edits`, `auto`, `plan`: antigravity.google/docs/cli/acp): that one runs
-                // some commands outside its sandbox without a question (antigravity-cli issue
-                // 1964), so Kael could not skip them.
                 let aliases: &[&str] = match req.mode {
                     Mode::Ask => &["default", "ask"],
-                    Mode::Edit | Mode::Auto => &["accept-edits", "auto_edit", "autoEdit"],
+                    Mode::Edit | Mode::Auto => ACCEPTS_EDITS,
                     Mode::Plan => &["plan"],
                 };
                 let modes = result["modes"]["availableModes"].as_array();

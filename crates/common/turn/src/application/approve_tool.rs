@@ -146,7 +146,7 @@ impl EngineApprover<'_> {
         }
         let (places, blocked, command) = (&self.places, req.blocked_path.as_deref(), req.input.str_field("command"));
         let Some(refusal) = auto_guard::refuses(&req.tool, &req.input, blocked, places) else {
-            if !self.only_reads_here(req) {
+            if self.is_worth_a_line(req) {
                 self.hint(permission_request::auto_allowed(&req.summary));
             }
             return Decision::Allow;
@@ -170,6 +170,16 @@ impl EngineApprover<'_> {
     fn only_reads_here(&self, req: &PermissionRequest) -> bool {
         let command = req.input.str_field("command").filter(|_| req.tool == "Bash" && req.blocked_path.is_none());
         self.asks_about_reads && command.is_some_and(|c| reads_with_facts(c, &self.places.project, self.places.disk.0.as_ref()) == Reads::Here)
+    }
+
+    /// Whether the screen says that auto mode allowed `req`: for a command that does something. In
+    /// auto every CLI asks about its reads and its edits too, and those have a row of their own.
+    fn is_worth_a_line(&self, req: &PermissionRequest) -> bool {
+        let reads = |command| reads_with_facts(command, &self.places.project, self.places.disk.0.as_ref()) != Reads::Not;
+        match req.input.str_field("command") {
+            Some(command) => !reads(command),
+            None => req.tool != "Edit" && req.tool != "Write" && req.tool != "NotebookEdit" && plan_mode::in_plan(&req.tool, None, None, &self.places.project, None) != InPlan::Ask,
+        }
     }
 
     /// The answer to a call that only has to do with the plan beside the chat.
@@ -248,7 +258,7 @@ impl EngineApprover<'_> {
             lock_ui(self.ui).event(&Event::Hint(permission_request::auto_allowed(&req.summary)));
             return Decision::Allow;
         }
-        if self.mode.get() == Mode::Edit && !protected && req.tool == "Bash" && req.input.str_field("command").is_some_and(|c| project_rename::is_project_rename(c, places)) {
+        if self.mode.get() == Mode::Edit && !protected && req.tool == "Bash" && runs_in_the_project(req) && req.input.str_field("command").is_some_and(|c| project_rename::is_project_rename(c, places)) {
             lock_ui(self.ui).event(&Event::Hint(permission_request::rename_allowed(&req.summary)));
             return Decision::Allow;
         }
@@ -334,6 +344,11 @@ impl Approver for EngineApprover<'_> {
     fn withdrawn(&self, req: &PermissionRequest) {
         lock_ui(self.ui).permission_withdrawn(req);
     }
+}
+
+/// A command that a CLI runs in another folder names it.
+fn runs_in_the_project(req: &PermissionRequest) -> bool {
+    req.blocked_path.is_none() && req.input.str_field("folder").is_none()
 }
 
 /// Whether an `Edit` target stays inside `places.project` without `..` climbs or symlinks

@@ -65,7 +65,7 @@ pub fn go_on(left_out: &[LeftOut]) -> String {
     let lines: Vec<String> = left_out.iter().map(LeftOut::line).collect();
     format!(
         "(This message is from Kael, not from the person.) You stopped, but the task isn't over. Auto mode is on and nobody is there, so this was left out:\n{}\n\n\
-Don't try it again, also not another way. Go on with everything else in the task, and leave out only the steps that need it. \
+Don't try it again, and take another way only where a line above names one. Go on with everything else in the task, and leave out only the steps that need it. \
 When nothing else is left, give your final answer: what you did, what you picked yourself, and what was left out and why.",
         lines.join("\n")
     )
@@ -75,7 +75,7 @@ When nothing else is left, give your final answer: what you did, what you picked
 pub fn told_beside(left_out: &LeftOut) -> String {
     format!(
         "(This message is from Kael, not from the person.) Auto mode is on and nobody is there, so this was left out:\n{}\n\n\
-Don't try it again, also not another way, and don't stop here: do the rest of the task, and say at the end what was left out.",
+Don't try it again, take another way only if the line above names one, and don't stop here: do the rest of the task, and say at the end what was left out.",
         left_out.line()
     )
 }
