@@ -128,6 +128,12 @@ impl Held {
         self.waits.as_ref().is_some_and(|waits| waits.yes.is_some())
     }
 
+    /// The folder that the provider loads it from, where that is not a copy but one of the person's own.
+    pub fn own_folder(&self) -> Option<&std::path::Path> {
+        let is_its = self.provider == Provider::Claude && self.is_from_here && self.from.as_deref() != Some(crate::infrastructure::plugin_add::KAELS);
+        self.folder().filter(|folder| is_its && !folder.to_string_lossy().replace('\\', "/").contains("/plugins/cache/"))
+    }
+
     /// Whether Kael keeps it from the provider's turns.
     pub fn is_held_back(&self) -> bool {
         self.waits.as_ref().is_some_and(|waits| matches!(waits.why, Why::Project | Why::Changed | Why::Unasked | Why::Python | Why::Unclear))

@@ -1,5 +1,6 @@
 //! Deleting a plugin from the AIs that have it.
 
+use kael_approval::domain::visible_text::visible;
 use kael_backend::infrastructure::mcp_list::Provider;
 use kael_backend::infrastructure::plugin_add::{is_the_same, keeps};
 use kael_backend::infrastructure::plugin_list::{Held, Listed, State};
@@ -27,10 +28,22 @@ fn is_another(plugin: &Listed, held: &Held) -> bool {
     !held.id.contains('@') && !plugin.held.iter().all(|other| other.provider == held.provider || other.through_claude || is_the_same(held, other))
 }
 
+/// What becomes of the files, and of the person's yes where there is one. A folder of theirs stays.
+fn its_files(plugin: &Listed, from: &[Provider]) -> String {
+    let goes = || plugin.held.iter().filter(|held| from.contains(&held.provider));
+    let own: Option<String> = goes().find_map(|held| Some(visible(&held.own_folder()?.display().to_string())));
+    let yes = if goes().any(|held| held.given.is_some()) { ", and your yes to what it runs" } else { "" };
+    match own {
+        Some(folder) if goes().all(|held| held.own_folder().is_some()) => format!("The plugin goes{yes}, but not its files: {folder} is a folder of yours, and stays."),
+        Some(folder) => format!("Its files go{yes}. {folder} is a folder of yours, and stays."),
+        None => format!("Its files go{yes}."),
+    }
+}
+
 /// What goes with a plugin.
 /// `needed_by`: the plugins that need this one in Claude Code.
 pub(super) fn what_goes(shelf: &Shelf, plugin: &Listed, from: &[Provider], needed_by: &[String]) -> String {
-    let what = if plugin.pack.is_some() { "This deletes its folder from Kael." } else { "Its files go, and your yes to what it runs." };
+    let what = if plugin.pack.is_some() { "This deletes its folder from Kael.".to_string() } else { its_files(plugin, from) };
     let claudes = match (from.contains(&Provider::Claude), from.contains(&Provider::Grok)) {
         (true, true) => " Claude Code and Grok also delete the settings and the data that the plugin saved there.",
         (true, false) => " Claude Code also deletes the settings and the data that the plugin saved there.",

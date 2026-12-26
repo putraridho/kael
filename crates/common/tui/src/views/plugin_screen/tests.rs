@@ -1480,6 +1480,26 @@ fn the_page_that_deletes_says_what_stays() {
 }
 
 #[test]
+fn the_page_that_deletes_names_a_yes_only_where_there_is_one_and_a_folder_that_stays() {
+    let of = |held: Vec<Held>| {
+        let from: Vec<Provider> = held.iter().map(|held| held.provider).collect();
+        deleting::what_goes(&Shelf::default(), &Listed { held, ..plugin("demo", Place::Everywhere, vec![]) }, &from, &[])
+    };
+    let in_folder = |folder: &str| {
+        let mut held = Held { is_from_here: true, ..copy(Provider::Claude, "demo@shop", "x") };
+        held.files.as_mut().unwrap().folder = folder.into();
+        held
+    };
+    let yes = || asks(1).held[0].waits.clone().unwrap().yes;
+    assert!(of(vec![copy(Provider::Claude, "demo@shop", "x")]).starts_with("Its files go. "));
+    assert!(of(vec![Held { given: yes(), ..copy(Provider::Claude, "demo@shop", "x") }]).starts_with("Its files go, and your yes to what it runs. "));
+    assert!(of(vec![in_folder("/mine/demo")]).starts_with("The plugin goes, but not its files: /mine/demo is a folder of yours, and stays. "));
+    assert!(of(vec![in_folder("/mine/demo"), copy(Provider::Codex, "demo@shop", "x")]).starts_with("Its files go. /mine/demo is a folder of yours, and stays. "));
+    assert!(of(vec![in_folder("/home/.claude/plugins/cache/shop/demo/1")]).starts_with("Its files go. "), "that is a copy");
+    assert!(of(vec![Held { from: Some("kael".into()), ..in_folder("/kael/plugins/demo") }]).starts_with("Its files go. "), "Kael's own copy goes");
+}
+
+#[test]
 fn a_page_of_files_that_changed_since_takes_no_yes() {
     let shop = shop();
     let (mut screen, asked) = page_to_add(&shop, "timer", &FROM_MARKETPLACES, &[]);
