@@ -147,6 +147,72 @@ fn groks_own_copy_goes_before_claudes_and_there_is_one_row() {
     assert_eq!(state(&demo, Provider::Claude), Some(&State::Off));
 }
 
+impl World {
+    /// Claude Code has demo in its marketplace's folder and `on` or off, and Grok installed one itself.
+    fn with_two_for_grok(&self, on: bool) -> [PathBuf; 2] {
+        self.in_claude(on);
+        let folders = [self.at("markets/market/plugins/demo"), self.at(".grok/installed-plugins/demo-1")];
+        folders.iter().for_each(|folder| demo(folder));
+        self.write("markets/market/plugins/demo/.mcp.json", r#"{"mcpServers":{"srv":{"command":"newer"}}}"#);
+        self.write(".grok/installed-plugins/registry.json", &serde_json::json!({"repos": {"demo-1": {"path": folders[1], "plugins": {"demo": {"version": "1.2.0"}}}}}).to_string());
+        self.write(".grok/config.toml", "[plugins]\nenabled = [\"demo\"]\n");
+        folders
+    }
+
+    fn groks(&self) -> Vec<(PathBuf, State)> {
+        let own = |held: &Held| (held.files.as_ref().unwrap().folder.clone(), held.state.clone());
+        read(&self.sources()).plugins.iter().filter_map(|listed| listed.by(Provider::Grok)).map(own).collect()
+    }
+}
+
+/// FOUND with grok 1.0.116 (2026-12-26, `grok inspect --json`): with one of its own in
+/// `installed-plugins` and Claude Code's of a marketplace folder, it loads the latter, on or off in Claude.
+#[test]
+fn claudes_copy_in_a_marketplace_goes_before_the_one_that_grok_installed() {
+    for on in [true, false] {
+        let world = World::new();
+        let [markets, own] = world.with_two_for_grok(on);
+        let first = |world: &World| assert_eq!(world.groks(), [(markets.clone(), State::On)], "on in Claude: {on}");
+        first(&world);
+        world.write(".grok/config.toml", "[plugins]\nenabled = [\"demo\"]\n\n[claude_compat]\nimported = true\n");
+        first(&world);
+        world.write(".grok/config.toml", "[claude_compat]\nimported = true\n");
+        assert_eq!(world.groks(), [(markets.clone(), State::Off)], "it goes by none of what Claude Code has on, and still loads that one");
+        world.write(".grok/config.toml", "[plugins]\nenabled = [\"demo\"]\n");
+
+        std::fs::rename(world.at(".claude/settings.json"), world.at(".claude/settings.local.json")).unwrap();
+        first(&world);
+        std::fs::remove_file(world.at(".claude/plugins/installed_plugins.json")).unwrap();
+        first(&world);
+        std::fs::remove_file(world.at(".claude/settings.local.json")).unwrap();
+        assert_eq!(world.groks(), [(own.clone(), State::On)], "Claude Code's settings don't name it");
+        world.with_two_for_grok(on);
+        world.write("markets/market/plugins/demo/.claude-plugin/plugin.json", r#"{"name":"demo","version":"1","version":"2"}"#);
+        assert_eq!(world.groks(), [(own, State::On)], "a manifest that Grok doesn't take leaves the name to the next");
+        world.write("markets/market/plugins/demo/.claude-plugin/plugin.json", r#"{"name":"demo"}"#);
+        demo(&world.at(".grok/plugins/demo"));
+        assert_eq!(world.groks(), [(world.at(".grok/plugins/demo"), State::On)]);
+    }
+}
+
+#[test]
+fn a_yes_to_the_one_that_grok_installed_is_none_to_another_one_of_claudes() {
+    let world = World::new();
+    let [markets, own] = world.with_two_for_grok(false);
+    std::fs::remove_file(world.at(".claude/settings.json")).unwrap();
+    let sources = world.sources();
+    let one = || read(&world.sources()).plugins.into_iter().find(|listed| listed.by(Provider::Grok).is_some()).unwrap();
+    let kael = sources.kael.as_deref().unwrap();
+    expect(kael, Provider::Grok, "demo").unwrap();
+    keep(kael, &one().by(Provider::Grok).unwrap().waits.clone().unwrap().yes.unwrap()).unwrap();
+    assert!(one().by(Provider::Grok).unwrap().given.is_some());
+    world.write(".claude/settings.json", r#"{"enabledPlugins":{"demo@market":true}}"#);
+    let grok = one().by(Provider::Grok).unwrap().clone();
+    assert!(grok.files.as_ref().unwrap().folder == markets && grok.waits.is_some() && grok.state != State::On, "{grok:?}");
+    std::fs::copy(own.join(".mcp.json"), markets.join(".mcp.json")).unwrap();
+    assert_eq!(world.groks(), [(markets, State::On)], "it is what the yes was to");
+}
+
 #[test]
 fn codex_leaves_parts_out_and_its_hooks_wait_for_a_yes() {
     let world = World::new();

@@ -58,10 +58,27 @@ fn card_in(e: &Elicitation, width: usize, t: Tight, th: &Theme, lk: &Look) -> (V
     }
     if !e.editing() {
         for (field, value) in e.fields().iter().zip(&e.values) {
-            body.push(String::new());
-            body.push(label(&visible(&field.title), "", inner, lk));
-            let value: Vec<String> = wrap_to_width(&visible(value), inner.saturating_sub(2).max(1));
-            body.extend(input_rows(&value, inner, false, lk));
+            if value.is_empty() && !field.required {
+                continue;
+            }
+            let display = match &field.kind {
+                FieldKind::MultiChoice { choices, .. } => {
+                    let labels: Vec<&str> = value
+                        .split_whitespace()
+                        .filter_map(|w| w.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).and_then(|i| choices.get(i)))
+                        .map(|c| c.label.as_str())
+                        .collect();
+                    if labels.is_empty() { value.clone() } else { labels.join(", ") }
+                }
+                _ => field
+                    .options()
+                    .into_iter()
+                    .find(|(v, _)| v == value)
+                    .map(|(_, l)| l)
+                    .unwrap_or_else(|| value.clone()),
+            };
+            let summary = format!("{}: {}", visible(&field.title), visible(&display));
+            body.extend(wrap_to_width(&summary, inner).into_iter().map(|l| lk.secondary(&l)));
         }
     }
     let window = CARD_INPUT_ROWS.min(t.body).max(1);

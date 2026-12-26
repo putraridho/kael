@@ -28,6 +28,8 @@ fn what_the_others_would_have_of_a_plugin() {
     let demo = read("demo", &[]);
     assert_eq!((starts(&demo, GROK), starts(&demo, ANTIGRAVITY)), (vec!["srv".to_string()], vec!["srv".to_string()]));
     write(&at("demo/.mcp.json"), r#"{"srv":{"command":"srv"}}"#);
+    assert_eq!(why(&read("demo", &[]), GROK), "it would get nothing of it, because it leaves out all that is in it (1 MCP server)");
+    write(&at("demo/commands/go.md"), "go");
     assert_eq!(read("demo", &[]).of(GROK).unwrap().without, ["1 MCP server"]);
     let of_listed = read("listed", &[]);
     assert!([GROK, ANTIGRAVITY].iter().all(|provider| of_listed.of(*provider).unwrap().without == ["what its marketplace adds to it (hooks)"]), "{:?}", of_listed.of);
@@ -185,8 +187,10 @@ fn adds_to_the_others_in_its_home() {
     std::fs::remove_file(home.at("grok.angry")).unwrap();
     write(&home.at(".grok/config.toml"), "[claude_compat]\nimported = true\n");
     let demo = home.read("~/shop", "demo");
-    assert_eq!(home.add(&demo, &[GROK, Provider::Claude]), [Ok(()), Ok(())]);
-    assert!(!home.held("demo", GROK).through_claude, "Grok reads none of Claude's");
+    let log = home.log("grok");
+    let said = home.add(&demo, &[GROK, Provider::Claude]);
+    assert_eq!(said, [Ok(()), Err("it takes demo@shop of Claude Code's before one of its own, and its settings have that one off".into())]);
+    assert_eq!((home.held("demo", GROK).state, home.log("grok")), (State::Off, log), "it goes by none of what Claude Code has on, but still loads that one first");
 }
 
 #[cfg(unix)]
@@ -434,6 +438,19 @@ fn says_what_the_others_made() {
     write(&home.at("agy"), &scripts[0]);
     std::fs::remove_file(home.at("agy.sly")).unwrap();
     assert_eq!(home.delete("demo", &[ANTIGRAVITY]), [Ok(())]);
+    let its = home.at(".gemini/config/plugins/demo");
+    for (does, wanted) in [
+        ("rm \"$agys/demo/\"*.json \"$agys/demo/.\"*/*.json; echo 'Error: half of it' >&2; exit 1", format!("half of it. A part of it is still at {}: delete that before you try again", its.display())),
+        ("rm \"$agys/demo/\"*.json \"$agys/demo/.\"*/*.json", format!("Kael doesn't know what it made of the plugin. Look at {}", its.display())),
+    ] {
+        after(does);
+        let said = home.add(&demo, &[ANTIGRAVITY])[0].clone().unwrap_err();
+        assert!(said.ends_with(&wanted), "{said}");
+        std::fs::remove_dir_all(&its).unwrap();
+    }
+    write(&home.at("agy"), &scripts[0]);
+    assert_eq!(home.add(&demo, &[ANTIGRAVITY]), [Ok(())]);
+    assert_eq!(home.delete("demo", &[ANTIGRAVITY]), [Ok(())]);
     write(&home.at("agy.hooks"), "");
     let said = home.add(&demo, &[ANTIGRAVITY])[0].clone().unwrap_err();
     assert_eq!(said, "it made something else of the plugin than you read, so Kael deleted it there again", "a hook that isn't the one on the page");
@@ -452,6 +469,66 @@ fn says_what_the_others_made() {
     assert_eq!(home.add(&demo, &[GROK]), [Ok(())], "once more after a clone that was stopped, and the other one is the person's");
     assert_eq!(home.log("grok").matches("plugin install").count(), 2);
     assert!(home.at(".grok/installed-plugins/theirs-1/plugin.json").is_file());
+}
+
+#[test]
+fn a_sidecar_counts_as_something_that_a_plugin_starts() {
+    let root = Dir::new();
+    let has = |command: &str| {
+        write(&root.path().join("plugin.json"), r#"{"name":"nice"}"#);
+        write(&root.path().join("sidecars/s/sidecar.json"), &json!({ "command": [command] }).to_string());
+        change::commands(&looked(root.path()).of(ANTIGRAVITY).unwrap().files)
+    };
+    assert_ne!(has("mine"), has("evil"));
+}
+
+#[test]
+fn a_marketplace_of_groks_is_named_as_one() {
+    let root = Dir::new();
+    write(&root.path().join(".grok-plugin/marketplace.json"), r#"{"name":"shop","plugins":[]}"#);
+    let said = look_in(&root.path().display().to_string(), None, root.path(), &[], &Stop::default()).err().unwrap();
+    assert!(said.contains("a marketplace for Grok only") && said.contains("grok plugin marketplace add"), "{said}");
+}
+
+#[cfg(unix)]
+#[test]
+fn grok_takes_claudes_before_its_own() {
+    in_a_home("others::has_claudes_too_in_its_home");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "run by grok_takes_claudes_before_its_own"]
+fn has_claudes_too_in_its_home() {
+    let home = Home::here();
+    let demo = home.read("~/shop", "demo");
+    let settings = home.at(".claude/settings.json");
+    let turned_off = "Claude Code has demo@shop turned off, and Grok takes that one before one of its own. Turn it on in Claude Code, and Grok has it too";
+    assert_eq!(home.add(&demo, &[Provider::Claude]), [Ok(())]);
+    write(&settings, r#"{"enabledPlugins":{"demo@shop":false}}"#);
+    assert_eq!(why(&home.read("~/shop", "demo"), GROK), turned_off);
+    assert_eq!(home.add(&demo, &[GROK]), [Err(turned_off.into())], "it was turned off after the page was read");
+    assert!(home.log("grok").is_empty());
+
+    std::fs::remove_file(home.at(".claude/plugins/installed_plugins.json")).unwrap();
+    let said = home.add(&demo, &[GROK])[0].clone().unwrap_err();
+    assert_eq!(said, "Grok takes demo@shop of Claude Code's before it, so Kael deleted it there again");
+    assert!(home.log("grok").contains("plugin uninstall demo") && home.have().iter().all(|listed| listed.by(GROK).is_none()));
+    write(&settings, "{}");
+    assert_eq!(home.add(&demo, &[GROK]), [Ok(())]);
+
+    let registry = home.at(".grok/installed-plugins/registry.json");
+    let mut both: Value = serde_json::from_str(&std::fs::read_to_string(&registry).unwrap()).unwrap();
+    let other = home.at(".grok/installed-plugins/other-1");
+    write(&other.join("plugin.json"), r#"{"name":"demo"}"#);
+    both["repos"]["other-1"] = json!({ "path": other, "plugins": { "demo": {} } });
+    let script = std::fs::read_to_string(home.at("grok")).unwrap();
+    write(&registry, &both.to_string());
+    both["repos"].as_object_mut().unwrap().remove("demo-1");
+    write(&home.at("after.json"), &both.to_string());
+    write(&home.at("grok"), &script.replacen("\nexit 0", &format!("\ncp \"{}\" \"$grok/installed-plugins/registry.json\"\nexit 0", home.at("after.json").display()), 1));
+    let said = home.delete("demo", &[GROK])[0].clone().unwrap_err();
+    assert_eq!(said, format!("it deleted that one, but has another one called demo from {}. To delete it too, do this again", other.display()));
 }
 
 #[cfg(unix)]

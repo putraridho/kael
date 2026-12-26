@@ -119,7 +119,8 @@ pub(super) fn bare(source: Source, called: &Path, have: &[Listed], stop: &Stop) 
     let mut files = Vec::new();
     let folder = files_of(&source, &mut files, stop).map_err(|why| if matches!(source, Source::Folder(_)) { "it is not a folder".into() } else { why })?;
     if !Unpacked::is_in(&folder) {
-        return Err("there is no plugin and no marketplace in it".into());
+        let is_groks = folder.join(".grok-plugin/marketplace.json").is_file();
+        return Err(if is_groks { "it is a marketplace for Grok only, which Kael can't read. To add it in Grok, run: grok plugin marketplace add, with the same place after it" } else { "there is no plugin and no marketplace in it" }.into());
     }
     let own = FROM_MARKETPLACES.into_iter().find_map(|provider| Unpacked::read(&folder, &json!({}), provider).own_name);
     let name = own.or_else(|| Some(called.file_name()?.to_string_lossy().into_owned())).filter(|name| is_a_name(name)).ok_or("its name is not one that an AI takes: letters, digits, dots, - and _")?;
@@ -290,6 +291,22 @@ fn is_a_name_in_antigravity(name: &str) -> bool {
     name.split('-').all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()))
 }
 
+/// Why Grok can't have one of its own called `name` beside a plugin of Claude Code's that it has off:
+/// it takes the one in Claude Code's marketplace first, and one that Claude Code only keeps a copy
+/// of last.
+pub(super) fn goes_before(have: &[Listed], name: &str) -> Option<String> {
+    have.iter().filter(|listed| listed.place == Place::Everywhere).find_map(|listed| {
+        let claudes = listed.by(Provider::Claude);
+        let is_a_copy = |held: &Held| claudes.is_some_and(|claudes| !claudes.is_from_here && claudes.folder() == held.folder());
+        let held = listed.by(Provider::Grok).filter(|held| held.through_claude && held.state == State::Off && held.id.split('@').next() == Some(name) && !is_a_copy(held))?;
+        Some(if claudes.is_some_and(|claudes| claudes.state == State::Off) {
+            format!("Claude Code has {} turned off, and Grok takes that one before one of its own. Turn it on in Claude Code, and Grok has it too", held.id)
+        } else {
+            format!("it takes {} of Claude Code's before one of its own, and its settings have that one off", held.id)
+        })
+    })
+}
+
 /// Why `provider` can't have the plugin.
 fn why_not(offer: &Offer, id: &str, provider: Provider, plugin: &Unpacked, folder: &Path, have: &[Listed]) -> Option<String> {
     let rows = || have.iter().filter(|listed| listed.place == Place::Everywhere);
@@ -309,6 +326,9 @@ fn why_not(offer: &Offer, id: &str, provider: Provider, plugin: &Unpacked, folde
     }
     if let Some(other) = through_claude().find(|held| held.id.split('@').next() == Some(its_name)) {
         return Some(format!("it uses Claude's {}, and this one would take its place", other.id));
+    }
+    if let Some(why) = goes_before(have, its_name).filter(|_| provider == Provider::Grok) {
+        return Some(why);
     }
     if !offer.takers.contains(&provider) {
         return Some(match provider {
@@ -346,6 +366,10 @@ fn why_not(offer: &Offer, id: &str, provider: Provider, plugin: &Unpacked, folde
     let of_others = empty_folders(folder);
     if provider == Provider::Claude && matches!(offer.source, Source::Repo { .. }) && !of_others.is_empty() {
         return Some(format!("a part of it is in another repository, which Kael can't show you: {}", of_others.join(", ")));
+    }
+    let has_nothing = parts.skills.is_empty() && parts.commands.is_empty() && parts.agents.is_empty() && parts.servers.is_empty() && parts.hooks.is_empty() && parts.programs.is_empty() && !parts.others.iter().any(|other| other.by.contains(&provider));
+    if has_nothing && parts.unread.is_empty() && !plugin.without.is_empty() {
+        return Some(format!("it would get nothing of it, because it leaves out all that is in it ({})", plugin.without.join(", ")));
     }
     if !plugin.files.parts.unread.is_empty() {
         return Some(format!("Kael can't read all that it runs: {}", plugin.files.parts.unread.join(", ")));

@@ -4,9 +4,13 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **Elicitation forms default to Send answer after filling fields, skip unused `(Other)` text fields, show compact review summaries, lock single-choice fields against stray typing, and log a settled line in chat.**
+
 - **Right side panel shows Antigravity subagents and active grill status.** Antigravity `invoke_subagent` calls now appear in the right-side `AGENTS` panel alongside Codex subagents, and the `grill` badge (`grill on`, `grill asking`, `grill stuck`) now shows on `THIS TURN` and `AGENTS` even before Kael workers spawn.
 
 - **`kael party`: two terminals, one live task (experimental).** Run `kael party` in as many terminals as you like in one project. The background daemon runs the turns and every terminal shows them as they're written, in the same order. Closing a terminal stops nothing, and one that joins later catches up first. For now a tool call that needs your approval is refused, so start it with `--mode plan` or `--mode auto`.
+  - **`kael party` board:** `Ctrl-B` (or `/board` when piped) opens the task board grouped into Important, Suggested, and Resolved with live status updates. From the board you can move with `↑`/`↓` (`j`/`k`), open a task with `Enter`, start a new one with `n`, or resolve/reopen with `r`.
+  - **`kael party` questions & approvals:** tool approval prompts and questions appear in every connected terminal with numbered choices, and can be answered from any terminal by pressing `1..N` or typing `/answer <choice>`.
 
 - **`/plugins` shows the plugins of all four AIs on one screen.** Each plugin has a mark for Claude, Codex, Antigravity and Grok: on, off, waiting for your yes or not there. Typing finds one, and `Enter` opens its page with what an AI leaves out of it and the commands of its MCP servers and hooks. Grok's column has Claude's plugins too, because Grok loads them.
   - It takes the place of `/extensions`, which opens it now, and so does `/plugin`. Your own commands are in the `/` menu now, after Kael's, with those that the project brings apart. Your skills and recipes are in `/skill` and `/recipe` too. A command or recipe with a mistake in its file now says what is wrong when you type it.
@@ -16,7 +20,7 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
   - Only your own words after the name can ask for workers, not the plugin's text.
 - **Find, add and delete plugins in `/plugins`.** `+ Add a plugin` searches Claude's official marketplace and yours, or takes a GitHub repo, a link or a folder. Before anything is added you see where it is from and every command that it runs by itself. Then tick Claude, Codex, Antigravity and Grok as you like, and `y` adds it to all of them with one yes. `d` deletes one.
   - Each AI does it with its own commands, so the plugin is theirs. If Claude Code, Codex or Grok installs something else than you read, Kael deletes it there again and tells you. Antigravity makes a plugin of its own of it, so there Kael compares only the commands and addresses of its MCP servers and hooks.
-  - When a plugin of Claude's changes after your yes, Grok now goes without it too until you've seen it. Grok loads those from Claude.
+  - When a plugin of Claude's changes after your yes, Grok now goes without it too until you've seen it. Grok loads those from Claude, also before one that it installed itself, so `/plugins` shows the one that Grok really uses.
   - `/plugins add <name>` and `/plugins delete <name>` do the same without the full screen: they show what comes or goes, and the same line again does it. A plugin of yours called `add` or `delete` still opens by its name.
 
 - **Update plugins and turn them on or off in `/plugins`.** `u` on a plugin's page shows what the newest version changes before you say yes: each command, server, skill and hook that goes or comes. `o` turns the plugin on or off, for each AI by itself.

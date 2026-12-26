@@ -255,14 +255,17 @@ pub fn check(scope: McpScope, dir: Option<&Path>) -> Result<Said, String> {
     check_telling(scope, dir, &Stop::default(), |_, _| {})
 }
 
+fn folder_of(dir: Option<&Path>) -> Result<PathBuf, String> {
+    dir.map_or_else(std::env::current_dir, |dir| Ok(dir.to_path_buf())).map_err(|e| format!("there is no folder to ask in: {e}"))
+}
+
 /// [`check`], telling `each` what Claude says of a server as soon as it says it.
 fn check_telling(scope: McpScope, dir: Option<&Path>, stopped: &Stop, each: impl Fn(String, McpHealth) + Send + 'static) -> Result<Said, String> {
     match scope {
         McpScope::Claude => {
             let bin = env_file::lookup("CLAUDE_BIN").unwrap_or_else(|| "claude".into());
             let line = move |line: &str| parse_claude_list(line).into_iter().for_each(|(name, health)| each(name, health));
-            let here = dir.map_or_else(std::env::current_dir, |dir| Ok(dir.to_path_buf())).map_err(|e| format!("there is no folder to ask in: {e}"))?;
-            let words = Holds::words_for_claude(&here);
+            let words = Holds::words_for_claude(&folder_of(dir)?);
             let words: Vec<&str> = words.iter().map(String::as_str).chain(["mcp", "list"]).collect();
             match run_telling(&bin, &words, dir, CHECK_TIMEOUT, stopped, line) {
                 Ok(out) => Ok(Said::complete(parse_claude_list(&out))),
@@ -278,7 +281,9 @@ fn check_telling(scope: McpScope, dir: Option<&Path>, stopped: &Stop, each: impl
         }
         McpScope::Codex => {
             let bin = env_file::lookup("CODEX_BIN").unwrap_or_else(|| "codex".into());
-            run_telling(&bin, &["mcp", "list", "--json"], dir, CHECK_TIMEOUT, stopped, |_| {}).map(|out| Said::complete(parse_codex_json(&out))).map_err(|f| f.why)
+            let words = Holds::words_for_codex(&folder_of(dir)?);
+            let words: Vec<&str> = words.iter().map(String::as_str).chain(["mcp", "list", "--json"]).collect();
+            run_telling(&bin, &words, dir, CHECK_TIMEOUT, stopped, |_| {}).map(|out| Said::complete(parse_codex_json(&out))).map_err(|f| f.why)
         }
         McpScope::Orchestrate | McpScope::Project | McpScope::Gemini => Ok(Said::complete(Vec::new())),
     }
