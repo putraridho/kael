@@ -2,6 +2,8 @@
 
 use std::time::Instant;
 
+use serde_json::Value;
+
 use super::parts::{self, Manifest};
 use super::{Files, Hook};
 use crate::infrastructure::mcp_list::Provider;
@@ -42,6 +44,11 @@ pub(super) fn hook_key(hook: &Hook) -> Option<String> {
     Some(format!(":{}:{event}:{}:{}", hook.at.0, hook.at.1, hook.at.2))
 }
 
+/// Whether the server of this `entry` starts from the plugin's own folder.
+pub(in crate::infrastructure) fn is_in_its_folder(entry: &Value) -> bool {
+    ["command", "args"].iter().any(|words| entry[*words].to_string().contains("PLUGIN_ROOT}"))
+}
+
 /// The parts that `provider` leaves out of a plugin with these files.
 ///
 /// FOUND with codex 0.180.0 (2026-12-25): it reads no agents, makes skills of the commands that
@@ -50,7 +57,7 @@ pub(super) fn without(provider: Provider, files: &Files, manifest: &Manifest, en
     let holds = &files.parts;
     let mut left = Vec::new();
     if provider == Provider::Codex {
-        let servers = holds.servers.iter().filter(|server| [&server.entry["command"], &server.entry["args"]].iter().any(|words| words.to_string().contains("PLUGIN_ROOT}"))).count();
+        let servers = holds.servers.iter().filter(|server| is_in_its_folder(&server.entry)).count();
         let hooks = holds.hooks.iter().filter(|hook| hook_key(hook).is_none()).count();
         let (commands, is_all) = parts::filled_in(&files.folder, manifest, end);
         let counts = [(holds.agents.len(), "agent"), (commands, "command"), (servers, "MCP server"), (hooks, "hook")];

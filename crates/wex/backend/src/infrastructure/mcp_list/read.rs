@@ -2,24 +2,23 @@
 
 use std::path::{Path, PathBuf};
 
-use kael_approval::application::extension_hooks::trust::project_settings_trusted;
-use kael_approval::infrastructure::claude_settings_file::local_settings_trusted;
-use kael_shared::infrastructure::system_host::SystemHost;
 use serde_json::Value;
 
-use super::{shown_file, Held, Listed, Place, Provider};
+use super::{of_a_plugin, shown_file, Held, Listed, Place, Provider};
 use crate::infrastructure::mcp_change::files::{own_file, same_file};
-use crate::infrastructure::mcp_discovery;
 use crate::infrastructure::mcp_new_server;
 use crate::infrastructure::mcp_project_servers::{self, Approval, Owner, ProjectFile, ProjectServer, ProjectServers};
 use crate::infrastructure::mcp_server::McpHealth;
-use crate::infrastructure::plugin_hold::Holds;
+use crate::infrastructure::plugin_hold;
+use crate::infrastructure::plugin_list::{self, State};
 
 const BY_THE_PROJECTS: &str = "this project has one of the same name, which runs in its place";
 const BY_YOURS: &str = "you have one of the same name, which runs in its place";
 const YOURS_IS_OFF: &str = "you have one of the same name, which is off, so neither runs";
 const BY_KAELS: &str = "Kael has one of the same name, which runs in its place";
 const OF_ONE_THAT_IS_OFF: &str = "its plugin is off for now, as /plugins says";
+const NOT_THERE: &str = "its plugin isn't used there, as /plugins says";
+const IN_ITS_FOLDER: &str = "it starts from the plugin's own folder, which Codex doesn't fill in";
 const LEFT_OUT: &str = "Claude runs here without the servers of your plugins and claude.ai";
 
 /// What the settings hold.
@@ -38,9 +37,19 @@ pub(super) struct Sources {
     pub claude: PathBuf,
     pub codex: Option<PathBuf>,
     pub grok: Option<PathBuf>,
-    /// The servers of Claude's plugins, each with its entry, and those of the ones that Kael keeps
-    /// from Claude.
-    pub plugins: [Vec<(String, Value)>; 2],
+    pub plugins: Vec<OfPlugin>,
+}
+
+/// A server that a plugin brings to a provider.
+#[derive(Debug, Clone)]
+pub(super) struct OfPlugin {
+    /// As Claude Code lists it: `plugin:<plugin>:<server>`.
+    pub name: String,
+    pub provider: Provider,
+    pub entry: Value,
+    pub is_on: bool,
+    /// Why the provider goes without it.
+    pub hidden: Option<&'static str>,
 }
 
 /// Every server for the project in `dir`: the person's, those of `project`, and those that
@@ -60,13 +69,40 @@ impl Sources {
     }
 }
 
-fn plugins(dir: &Path) -> [Vec<(String, Value)>; 2] {
-    let [shared, local] = mcp_discovery::settings_files(dir);
-    let counts = |file: &PathBuf| file.exists() && if *file == shared { project_settings_trusted(dir) } else { local_settings_trusted(&SystemHost, dir) };
-    let settings: Vec<PathBuf> = [shared.clone(), local].into_iter().filter(counts).collect();
-    let Some(claude) = mcp_project_servers::claude_home() else { return Default::default() };
-    let holds = Holds::of(dir, &[]).claude;
-    [false, true].map(|held| mcp_discovery::claude_plugins(dir, &claude, &settings, |id| (holds.get(id) == Some(&false)) != held))
+/// Whether a plugin that is there brings a server with a name that `is_wanted`. A yes counts for
+/// nothing here, so this doesn't look at all files.
+pub fn a_plugin_brings(dir: &Path, is_wanted: impl Fn(&str) -> bool) -> bool {
+    let sources = plugin_list::Sources { yeses: plugin_list::Yeses::default(), ..plugin_hold::sources(dir) };
+    let held = plugin_list::read(&sources).plugins.into_iter().flat_map(|plugin| plugin.held);
+    held.filter_map(|held| held.files).any(|files| files.parts.servers.iter().any(|server| is_wanted(&server.name)))
+}
+
+/// Those of every plugin that `/plugins` lists and that is on somewhere.
+fn plugins(dir: &Path) -> Vec<OfPlugin> {
+    plugin_list::read(&plugin_hold::sources(dir)).plugins.iter().flat_map(of_one).collect()
+}
+
+fn of_one(plugin: &plugin_list::Listed) -> Vec<OfPlugin> {
+    if plugin.held.iter().all(|held| held.state == State::Off) {
+        return Vec::new();
+    }
+    let of = |held: &plugin_list::Held| {
+        let hidden = match held.state {
+            _ if held.is_held_back() => Some(OF_ONE_THAT_IS_OFF),
+            State::Unused(_) | State::Broken(_) => Some(NOT_THERE),
+            _ => None,
+        };
+        let servers = held.files.as_ref().map(|files| files.parts.servers.clone()).unwrap_or_default();
+        let (provider, is_on) = (held.provider, held.state != State::Off);
+        servers.into_iter().map(move |server| OfPlugin {
+            name: format!("plugin:{}:{}", plugin.name, server.name),
+            hidden: hidden.or_else(|| (provider == Provider::Codex && plugin_list::is_in_its_folder(&server.entry)).then_some(IN_ITS_FOLDER)),
+            provider,
+            entry: server.entry,
+            is_on,
+        }).collect::<Vec<_>>()
+    };
+    plugin.held.iter().flat_map(of).collect()
 }
 
 pub(super) fn read_from(sources: &Sources, project: &ProjectServers, dir: &Path, home: Option<&Path>, orchestrate: bool) -> Read {
@@ -91,6 +127,7 @@ pub(super) fn read_from(sources: &Sources, project: &ProjectServers, dir: &Path,
         }
     }
     settle_groks(&mut list, &off_in_grok);
+    of_plugins(&mut list, &sources.plugins);
     if orchestrate {
         list.push(Listed { name: "kael".into(), place: Place::Kael, held: Vec::new() });
     }
@@ -111,6 +148,23 @@ fn settle_groks(list: &mut [Listed], off: &Value) {
                 held.health = McpHealth::Disabled;
             }
         }
+    }
+}
+
+/// The servers of plugins in the providers that call them only by their own name: there one of the
+/// person's or the project's takes its place, and also when it is off.
+/// FOUND with codex 0.180.0 and grok 1.0.116 (2026-12-26).
+fn of_plugins(list: &mut Vec<Listed>, plugins: &[OfPlugin]) {
+    let theirs = |list: &[Listed], one: &OfPlugin| {
+        let name = of_a_plugin(&one.name).map(|(_, name)| name)?;
+        let held = list.iter().filter(|listed| listed.name == name && listed.place.is_a_file()).find_map(|listed| listed.by(one.provider))?;
+        Some(if held.health == McpHealth::Disabled { YOURS_IS_OFF } else { BY_YOURS })
+    };
+    for one in plugins.iter().filter(|one| one.provider != Provider::Claude) {
+        let asked = if one.provider == Provider::Codex { McpHealth::Checking } else { McpHealth::Unknown };
+        let on = if one.is_on { asked } else { McpHealth::Disabled };
+        let hidden = one.hidden.or_else(|| theirs(list, one).filter(|_| one.provider != Provider::Antigravity));
+        add(list, &one.name, Place::Plugin, Held { hidden, ..held(one.provider, None, &one.entry, on) });
     }
 }
 
@@ -150,16 +204,15 @@ fn claudes(list: &mut Vec<Listed>, dir: &Path, sources: &Sources, config: &Value
         yours.hidden = here.iter().any(|held| own(held).contains_key(&name)).then_some(BY_THE_PROJECTS);
         add(list, &name, Place::Everywhere, yours);
     }
-    let hidden = project.kept_out.get(&ProjectFile::Shared).filter(|out| out.plugins_too()).map(|_| LEFT_OUT);
+    let left_out = project.kept_out.get(&ProjectFile::Shared).filter(|out| out.plugins_too()).map(|_| LEFT_OUT);
     let connectors = config["claudeAiMcpEverConnected"].as_array().into_iter().flatten().filter_map(Value::as_str);
     for name in connectors {
-        let connector = Held { provider: Provider::Claude, file: None, values: Vec::new(), target: "claude.ai connector".into(), remote: true, health: on(name), hidden };
+        let connector = Held { provider: Provider::Claude, file: None, values: Vec::new(), target: "claude.ai connector".into(), remote: true, health: on(name), hidden: left_out };
         add(list, name, Place::ClaudeAi, connector);
     }
-    for (plugins, hidden) in sources.plugins.iter().zip([hidden, hidden.or(Some(OF_ONE_THAT_IS_OFF))]) {
-        for (name, entry) in plugins {
-            add(list, name, Place::Plugin, Held { hidden, ..held(Provider::Claude, None, entry, on(name)) });
-        }
+    for one in sources.plugins.iter().filter(|one| one.provider == Provider::Claude) {
+        let on = if one.is_on { on(&one.name) } else { McpHealth::Disabled };
+        add(list, &one.name, Place::Plugin, Held { hidden: left_out.or(one.hidden), ..held(Provider::Claude, None, &one.entry, on) });
     }
 }
 

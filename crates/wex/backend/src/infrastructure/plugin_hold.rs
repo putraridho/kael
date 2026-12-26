@@ -112,7 +112,9 @@ fn news_from(from: &Sources, added: &[PathBuf]) -> Vec<(News, String)> {
     found
 }
 
-fn sources(dir: &Path) -> Sources {
+/// The plugins of the person and the project in `dir`, without a look at all files of those that
+/// need none.
+pub(super) fn sources(dir: &Path) -> Sources {
     let home = std::env::var_os("HOME").filter(|home| !home.is_empty()).map(PathBuf::from);
     Sources { asks_for_none: true, ..Sources::of_the_person(dir, home.as_deref()) }
 }

@@ -30,7 +30,12 @@ impl Repl {
             Command::Providers { refresh } => self.providers(refresh).await,
             Command::ProbeProviders => self.probe_providers().await,
             Command::SwitchProvider { provider, on } => self.switch_provider(provider, on),
-            Command::Mcp(cmd) => self.mcp(cmd),
+            Command::Mcp(cmd) => {
+                self.mcp(cmd);
+                if let Some(plugin) = self.project_servers.plugin.take() {
+                    self.plugins(&plugin, io).await;
+                }
+            }
             Command::Doctor => {
                 self.console.out(&style.dim("  checking the setup..."));
                 let text = self.doctor_text().await;

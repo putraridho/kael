@@ -264,7 +264,7 @@ fn rig_serving(dir: PathBuf, avail: Vec<Availability>, script: &'static str) -> 
         .with_idle_timeout(Duration::from_millis(300))
         .with_turn_log(None);
     let mut engine = engine;
-    engine.mcp_discovery = Arc::new(Box::new(|_| Vec::new()));
+    engine.mcp_discovery = Arc::new(Box::new(|_, _| Vec::new()));
     Rig { engine, scripts, started, attached, factory_calls, clock, attempt_ms, efforts,
         usage, ui: Recorder::default() }
 }

@@ -510,7 +510,7 @@ pub fn mcp_text(list: &[Listed], style: Style, width: usize, on_a_screen: bool) 
     let place = |place: Place| match place {
         Place::Everywhere => "all projects",
         Place::Project => "this project",
-        Place::Plugin => "Claude plugin",
+        Place::Plugin => "a plugin",
         Place::ClaudeAi => "claude.ai",
         Place::Kael => "built in",
     };

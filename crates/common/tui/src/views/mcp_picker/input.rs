@@ -1,4 +1,4 @@
-use super::{Action, AndThen, Change, Key, McpPicker, Outcome, Screen};
+use super::{of_a_plugin, Action, AndThen, Change, Key, McpPicker, Outcome, Screen};
 use kael_backend::infrastructure::mcp_server::McpHealth;
 
 /// The most servers one page key passes.
@@ -40,6 +40,9 @@ impl McpPicker {
             }
             Key::Char('d' | 'D') if !self.finding => {
                 if let Some(&server) = shown.get(self.cursor.selected()) {
+                    if let Some(plugin) = of_a_plugin(&self.list[server]) {
+                        return Outcome::Plugin(plugin.into());
+                    }
                     self.screen = Screen::Detail { server, action: 0 };
                     self.delete(vec![server]);
                 }
@@ -60,11 +63,15 @@ impl McpPicker {
                 Some(Action::Login(provider)) => return Outcome::Login { server: self.list[server].name.clone(), place: self.list[server].place, provider: *provider },
                 Some(Action::Edit) => self.edit(server),
                 Some(Action::Delete) => self.delete(vec![server]),
+                Some(Action::Plugin) => return of_a_plugin(&self.list[server]).map_or(Outcome::Continue, |plugin| Outcome::Plugin(plugin.into())),
                 Some(Action::Back) | None => self.screen = Screen::List,
             },
             Key::Left | Key::Cancel | Key::Backspace => self.screen = Screen::List,
             Key::Char('e' | 'E') => self.edit(server),
-            Key::Char('d' | 'D') => self.delete(vec![server]),
+            Key::Char('d' | 'D') => match of_a_plugin(&self.list[server]) {
+                Some(plugin) => return Outcome::Plugin(plugin.into()),
+                None => self.delete(vec![server]),
+            },
             Key::Interrupt => return Outcome::Cancelled,
             Key::Right | Key::PageUp | Key::PageDown | Key::Char(_) => {}
         }

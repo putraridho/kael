@@ -516,6 +516,15 @@ fn a_plugin_is_turned_off_and_updated_and_deleted_from_the_shell(w: &World) -> R
     on.expect("Turned on tidy in codex", 20, "that it is on again")?;
     drop(on);
 
+    let mut m = Pty::start(w, &[&w.repo], "plugin-mcp", Some(env.clone()), 100, 30)?;
+    m.expect("ask anything", 15, "the input")?;
+    m.settle(CARD_GRACE)?;
+    m.send("/mcp\r")?;
+    on_screen(&mut m, "plugin:tidy:broom", 10, "the plugin's server")?;
+    m.send("d")?;
+    on_screen(&mut m, "o  on or off", 10, "the page of its plugin")?;
+    drop(m);
+
     let mut r = Pty::start(w, &["plugins", "delete", "tidy", "--yes"], "plugin-shell-delete", Some(env), 100, 30)?;
     r.expect("Deleted tidy from claude and codex", 20, "that both lost it")?;
     Ok(())

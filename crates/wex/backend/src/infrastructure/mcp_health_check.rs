@@ -421,12 +421,20 @@ pub fn check_listed(list: &[Listed], project_dir: &Path) -> Checks {
     check_listed_with(list, project_dir, settled)
 }
 
+/// A server that a provider is asked about, under the name that it has there.
+#[derive(Clone)]
+struct Awaited {
+    called: String,
+    name: String,
+    place: Place,
+}
+
 fn check_listed_with(list: &[Listed], project_dir: &Path, settled: impl Fn(Provider) -> bool) -> Checks {
     let (tx, answers) = std::sync::mpsc::channel();
     let stopped = Stop::default();
     for (provider, scope) in [(Provider::Claude, McpScope::Claude), (Provider::Codex, McpScope::Codex)] {
         let awaited = list.iter().filter(|listed| listed.by(provider).is_some_and(|held| held.health == McpHealth::Checking));
-        let awaited: Vec<(String, Place)> = awaited.map(|listed| (listed.name.clone(), listed.place)).collect();
+        let awaited: Vec<Awaited> = awaited.map(|listed| Awaited { called: listed.name_in(provider).into(), name: listed.name.clone(), place: listed.place }).collect();
         if awaited.is_empty() {
             continue;
         }
@@ -434,15 +442,15 @@ fn check_listed_with(list: &[Listed], project_dir: &Path, settled: impl Fn(Provi
         let dir = list_dir(project_dir, settled);
         let (tx, stopped) = (tx.clone(), stopped.clone());
         std::thread::spawn(move || {
-            let (asked, not_asked): (Vec<_>, Vec<_>) = awaited.into_iter().partition(|(_, place)| settled || *place != Place::Project);
-            let answer = move |name: &str, place, health| Told::Of { provider, name: name.into(), place, health: unless_claudes_own(health) };
-            for (name, place) in &not_asked {
-                let _ = tx.send(answer(name, *place, McpHealth::Unknown));
+            let (asked, not_asked): (Vec<_>, Vec<_>) = awaited.into_iter().partition(|one| settled || one.place != Place::Project);
+            let answer = move |one: &Awaited, health| Told::Of { provider, name: one.name.clone(), place: one.place, health: unless_claudes_own(health) };
+            for one in &not_asked {
+                let _ = tx.send(answer(one, McpHealth::Unknown));
             }
             let (early, wanted) = (tx.clone(), asked.clone());
             let tell = move |name: String, health: McpHealth| {
-                for (_, place) in wanted.iter().filter(|(asked, _)| *asked == name) {
-                    let _ = early.send(answer(&name, *place, health.clone()));
+                for one in wanted.iter().filter(|one| one.called == name) {
+                    let _ = early.send(answer(one, health.clone()));
                 }
             };
             let said = dir.and_then(|dir| if asked.is_empty() { Ok(Said::complete(Vec::new())) } else { check_reusing(scope, Some(dir), &stopped, tell) });
@@ -451,9 +459,9 @@ fn check_listed_with(list: &[Listed], project_dir: &Path, settled: impl Fn(Provi
                 Ok(said) => (said, None),
                 Err(why) => (Said::complete(Vec::new()), Some(why)),
             };
-            for (name, place) in &asked {
-                let gone = *place == Place::ClaudeAi && trouble.is_none() && !answers.answers.iter().any(|(named, _)| named == name);
-                let _ = tx.send(if gone { Told::Gone { provider, name: name.clone(), place: *place } } else { answer(name, *place, answers.of(name)) });
+            for one in &asked {
+                let gone = one.place == Place::ClaudeAi && trouble.is_none() && !answers.answers.iter().any(|(named, _)| *named == one.called);
+                let _ = tx.send(if gone { Told::Gone { provider, name: one.name.clone(), place: one.place } } else { answer(one, answers.of(&one.called)) });
             }
             if let Some(why) = trouble {
                 let _ = tx.send(Told::None { provider, why });

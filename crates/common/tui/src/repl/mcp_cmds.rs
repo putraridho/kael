@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use kael_backend::infrastructure::mcp_change::Stop;
 use kael_backend::infrastructure::mcp_discovery::McpScope;
-use kael_backend::infrastructure::mcp_list::{Held, Listed, Place, Provider};
+use kael_backend::infrastructure::mcp_list::{of_a_plugin, Held, Listed, Place, Provider};
 use kael_backend::infrastructure::mcp_project_servers::{self, CodexRules, Owner, ProjectFile, ProjectServer, ProjectServers};
 use kael_backend::infrastructure::mcp_server::McpHealth;
 use kael_backend::infrastructure::plugin_hold::News;
@@ -29,6 +29,8 @@ use crate::repl::session::Repl;
 /// The project's servers as the person knows them, each as [`ProjectServer::version`] has it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(in crate::repl) struct ProjectServersSeen {
+    /// The plugin that the person wants to see after `/mcp`.
+    pub plugin: Option<String>,
     /// Named in a notice as waiting, or the reason given why a file stays out.
     told: BTreeSet<String>,
     /// Shown with what they run, or with what the rules say.
@@ -219,7 +221,7 @@ impl Repl {
             format!("`{shown}` is in {}, which Kael can't change: take it out there by hand", in_a_row(&left.iter().map(|held| host.shown_in(held)).collect::<Vec<_>>()))
         } else if removable.is_empty() {
             match list[0].place {
-                Place::Plugin => format!("`{shown}` comes from a Claude plugin: turn the plugin off in Claude Code"),
+                Place::Plugin => format!("`{shown}` comes from a plugin, which is where you turn it off or delete it: /plugins {}", visible(of_a_plugin(server).map_or(server, |(plugin, _)| plugin))),
                 Place::ClaudeAi => format!("`{shown}` is a claude.ai connector: remove it in your connector settings on claude.ai"),
                 _ => format!("`{shown}` is built in: /agents off turns it off"),
             }
@@ -301,6 +303,7 @@ impl Repl {
             });
         }
         self.mcp_changed(&left.said);
+        self.project_servers.plugin = left.plugin;
         if let Some((server, place, provider)) = left.login {
             self.mcp_login_with(&server, place, provider);
         }
@@ -347,7 +350,8 @@ impl Repl {
     fn mcp_login_with(&mut self, server: &str, place: Place, provider: Provider) {
         let scope = if provider == Provider::Codex { McpScope::Codex } else { McpScope::Claude };
         let lk = Look::new(self.out_style());
-        let mut cmd = match mcp_provider_cli::login_command(scope, server) {
+        let there = Listed { name: server.into(), place, held: Vec::new() };
+        let mut cmd = match mcp_provider_cli::login_command(scope, there.name_in(provider)) {
             Ok(cmd) => cmd,
             Err(why) => return self.console.out(&format!("  {}", lk.faint(&why))),
         };

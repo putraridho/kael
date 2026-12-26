@@ -1,4 +1,4 @@
-use super::read::{read_from, Read, Sources};
+use super::read::{read_from, OfPlugin, Read, Sources};
 use super::*;
 use crate::infrastructure::mcp_project_servers::{Approval, KeptOut, Owner, ProjectFile, ProjectServer, ProjectServers};
 use serde_json::json;
@@ -164,11 +164,22 @@ fn groks_project_servers_are_found_from_a_folder_below_and_take_the_place_of_you
     assert_eq!(lines(&at_home), ["Everywhere both: grok not checked"]);
 }
 
+fn of_plugin(name: &str, provider: Provider, hidden: Option<&'static str>) -> OfPlugin {
+    OfPlugin { name: name.into(), provider, entry: json!({"command": "npx", "args": ["--port", 80]}), is_on: true, hidden }
+}
+
+#[test]
+fn a_plugins_server_is_called_differently_in_claude() {
+    let list = |place| Listed { name: "plugin:kit:a:b".into(), place, held: Vec::new() };
+    assert_eq!((list(Place::Plugin).name_in(Provider::Claude), list(Place::Plugin).name_in(Provider::Codex)), ("plugin:kit:a:b", "a:b"));
+    assert_eq!(list(Place::Everywhere).name_in(Provider::Codex), "plugin:kit:a:b", "somebody called theirs so");
+}
+
 #[test]
 fn what_claude_goes_without_is_not_shown_as_there() {
     let out = |without: &str| ProjectServers { kept_out: [(ProjectFile::Shared, KeptOut { without: without.into(), why: String::new(), fix: "" })].into(), ..Default::default() };
     let (home, dir) = home("left-out", &[("claude.json", r#"{"claudeAiMcpEverConnected": ["claude.ai Mail"]}"#)]);
-    let sources = || Sources { claude: home.join("claude.json"), plugins: [vec![("plugin:pw:pw".into(), json!({"command": "npx", "args": ["--port", 80]}))], Vec::new()], ..Default::default() };
+    let sources = || Sources { claude: home.join("claude.json"), plugins: vec![of_plugin("plugin:pw:pw", Provider::Claude, None)], ..Default::default() };
     let shown = |project: &ProjectServers| read_from(&sources(), project, &dir, None, false);
     let all = shown(&out("Claude runs here without the MCP servers of your plugins and claude.ai"));
     assert_eq!(lines(&all), ["Plugin plugin:pw:pw: claude checking hidden", "ClaudeAi claude.ai Mail: claude checking hidden"]);
@@ -200,7 +211,17 @@ fn all_four_providers_settings_are_read_into_one_list() {
         claude: home.join(".claude.json"),
         codex: Some(home.join("codex.toml")),
         grok: Some(home.join("grok/config.toml")),
-        plugins: [vec![("plugin:pw:pw".into(), json!({"command": "npx"}))], vec![("plugin:held:x".into(), json!({"command": "npx"}))]],
+        plugins: vec![
+            of_plugin("plugin:pw:pw", Provider::Claude, None),
+            of_plugin("plugin:held:x", Provider::Claude, Some("its plugin is off")),
+            of_plugin("plugin:pw:pw", Provider::Codex, None),
+            of_plugin("plugin:pw:pw", Provider::Antigravity, None),
+            OfPlugin { is_on: false, ..of_plugin("plugin:pw:pw", Provider::Grok, None) },
+            of_plugin("plugin:kit:files", Provider::Claude, None),
+            of_plugin("plugin:kit:files", Provider::Codex, None),
+            of_plugin("plugin:kit:files", Provider::Antigravity, None),
+            of_plugin("plugin:kit:quiet", Provider::Grok, None),
+        ],
     };
     let project = ProjectServers {
         servers: vec![
@@ -224,8 +245,10 @@ fn all_four_providers_settings_are_read_into_one_list() {
             "Project repotool: claude needs approval, codex checking",
             "Project mine: claude checking hidden",
             "Project here: grok not checked",
-            "Plugin plugin:pw:pw: claude checking",
+            "Plugin plugin:pw:pw: claude checking, codex checking, antigravity not checked, grok disabled",
             "Plugin plugin:held:x: claude checking hidden",
+            "Plugin plugin:kit:files: claude checking, codex checking hidden, antigravity not checked",
+            "Plugin plugin:kit:quiet: grok not checked hidden",
             "ClaudeAi claude.ai Mail: claude disabled",
             "Kael kael: ",
         ]
@@ -236,5 +259,7 @@ fn all_four_providers_settings_are_read_into_one_list() {
     let by_name = |name: &str| read.servers.iter().find(|s| s.name == name && s.place == Place::Project).unwrap();
     let tool = by_name("repotool");
     assert_eq!((tool.target(), tool.held[0].file.as_deref()), ("node --token ••••", Some(dir.join(".mcp.json").as_path())));
+    let why = |name: &str, provider| read.servers.iter().find(|s| s.name == name).and_then(|s| s.by(provider)?.hidden).unwrap();
+    assert!(why("plugin:kit:files", Provider::Codex).contains("runs in its place") && why("plugin:kit:quiet", Provider::Grok).contains("neither runs"));
     assert!(by_name("mine").held[0].hidden.is_some_and(|why| why.contains("neither runs")), "yours is off");
 }

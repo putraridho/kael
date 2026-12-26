@@ -25,6 +25,7 @@ pub use asked::Sources;
 pub(in crate::infrastructure) use copies::{changed_files, has_packages, is_copy, is_copy_in_use};
 pub use read::{read, Read};
 pub(in crate::infrastructure) use read::LATE;
+pub(in crate::infrastructure) use left_out::is_in_its_folder;
 pub(in crate::infrastructure) use read::{is_a_name_in_grok, read_in};
 pub use texts::library;
 pub use unpacked::Unpacked;

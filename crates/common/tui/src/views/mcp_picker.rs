@@ -39,7 +39,7 @@ use crate::render::{display_width, strip_ansi, truncate_to_width, Style};
 use kael_approval::domain::visible_text::visible;
 use kael_backend::infrastructure::mcp_change::{by_hand, Adding, Entry, Takers};
 use kael_backend::infrastructure::mcp_new_server::{is_url, read};
-use kael_backend::infrastructure::mcp_list::{shown_file, take_in, Answer, Held, Listed, Place, Provider};
+use kael_backend::infrastructure::mcp_list::{self, shown_file, take_in, Answer, Held, Listed, Place, Provider};
 use kael_backend::infrastructure::mcp_server::McpHealth;
 use crate::views::interactive::{Drawn, Step};
 use crate::views::mcp_add_form::{McpAddForm, Was};
@@ -69,6 +69,8 @@ pub enum Outcome {
     Continue,
     /// Sign in to this server with this provider's CLI.
     Login { server: String, place: Place, provider: Provider },
+    /// Show the plugin of this name, which brings the server: that is where it is changed.
+    Plugin(String),
     /// Do this, and show the list as it is then.
     Change(Change),
     Cancelled,
@@ -107,7 +109,13 @@ enum Action {
     Login(Provider),
     Edit,
     Delete,
+    Plugin,
     Back,
+}
+
+/// The plugin that brings `server`.
+fn of_a_plugin(server: &Listed) -> Option<&str> {
+    mcp_list::of_a_plugin(&server.name).filter(|_| server.place == Place::Plugin).map(|(plugin, _)| plugin)
 }
 
 /// Which screen is up.
@@ -175,7 +183,11 @@ impl McpPicker {
     }
 
     fn actions(&self, server: &Listed) -> Vec<Action> {
-        let changes: &[Action] = if self.removable(server).next().is_some() { &[Action::Edit, Action::Delete] } else { &[] };
+        let changes: &[Action] = match () {
+            () if of_a_plugin(server).is_some() => &[Action::Plugin],
+            () if self.removable(server).next().is_some() => &[Action::Edit, Action::Delete],
+            () => &[],
+        };
         server.logins().into_iter().map(Action::Login).chain(changes.iter().copied()).chain([Action::Back]).collect()
     }
 

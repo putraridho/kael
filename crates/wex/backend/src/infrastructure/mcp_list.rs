@@ -13,7 +13,7 @@ mod read;
 #[cfg(test)]
 mod tests;
 
-pub use read::{read, read_without_plugins, Read};
+pub use read::{a_plugin_brings, read, read_without_plugins, Read};
 
 /// A provider that takes MCP servers, in the order they are shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -108,9 +108,21 @@ pub struct Listed {
     pub held: Vec<Held>,
 }
 
+/// The plugin and the server that `name` is of, where it is one of a plugin: `plugin:maps:osm`.
+pub fn of_a_plugin(name: &str) -> Option<(&str, &str)> {
+    name.strip_prefix("plugin:")?.split_once(':')
+}
+
 impl Listed {
     pub fn by(&self, provider: Provider) -> Option<&Held> {
         self.held.iter().find(|held| held.provider == provider)
+    }
+
+    /// What `provider` calls it: only Claude Code puts the plugin before the name.
+    /// FOUND with codex 0.180.0 (2026-12-26).
+    pub fn name_in(&self, provider: Provider) -> &str {
+        let of_a_plugin = of_a_plugin(&self.name).filter(|_| self.place == Place::Plugin && provider != Provider::Claude);
+        of_a_plugin.map_or(&self.name, |(_, server)| server)
     }
 
     /// What most needs the person of what its providers say; off only where it is off in all.

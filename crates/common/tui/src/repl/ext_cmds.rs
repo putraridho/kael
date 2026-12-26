@@ -223,7 +223,7 @@ impl Repl {
     /// `/plugins [name or words]`, `/plugins add [words, repository or folder]` and
     /// `/plugins delete|update|on|off <name>`. Where there is no full screen to do it on, also
     /// `/plugins approve <name>` and `/plugins forget <name>`.
-    async fn plugins(&mut self, words: &str, io: &mut Io<'_>) {
+    pub(super) async fn plugins(&mut self, words: &str, io: &mut Io<'_>) {
         let local_only = self.engine.guards_and_settings().0.privacy.local_only();
         let host = Plugins { dir: self.engine.dir().to_path_buf(), home: self.home.as_deref().map(std::path::PathBuf::from), local_only };
         let shelf = host.shelf();

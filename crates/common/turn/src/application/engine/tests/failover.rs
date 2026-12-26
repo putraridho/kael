@@ -499,7 +499,7 @@ async fn mcp_access_answer_fails_over_without_cooling_the_provider() {
 }
 
 fn linear_on(providers: Vec<ProviderId>) -> crate::application::ports::McpDiscovery {
-    Box::new(move |_| vec![crate::domain::mcp_access::McpAccess { name: "linear".into(), providers: providers.clone() }])
+    Box::new(move |_, _| vec![crate::domain::mcp_access::McpAccess { name: "linear".into(), providers: providers.clone() }])
 }
 
 #[tokio::test]
