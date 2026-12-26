@@ -635,8 +635,8 @@ pub fn delete(from: &Sources, listed: &Listed, providers: &[Provider], stop: &St
             let why = if is_only_named { format!("its files are gone, and Claude Code deletes only what is installed. To be rid of it, turn it off: /plugins off {} claude", listed.name) } else { why };
             return along.said_with("deleted", Err(why), is_held);
         }
-        let with_it = Some(Provider::Grok).filter(|_| held.provider == Provider::Claude);
-        let taken_back = with_it.into_iter().chain([held.provider]).try_for_each(|provider| forget(user, provider, &held.id)).map_err(|why| format!("it is deleted, but your yes to it couldn't be taken back: {why}"));
+        let of = if is_held.is_err() { Vec::new() } else if held.provider == Provider::Claude { vec![Provider::Grok, Provider::Claude] } else { vec![held.provider] };
+        let taken_back = of.into_iter().try_for_each(|provider| forget(user, provider, &held.id)).map_err(|why| format!("it is deleted, but your yes to it couldn't be taken back: {why}"));
         along.said_with("deleted", taken_back.and(if held.provider == Provider::Grok { done } else { Ok(()) }), is_held)
     };
     let done: Done = listed.held.iter().filter(|held| providers.contains(&held.provider)).map(|held| (held.provider, one(held))).collect();
