@@ -11,7 +11,7 @@ use serde_json::Value;
 use super::change::Has;
 use super::{own_command, Stop, PATIENCE};
 use crate::infrastructure::mcp_list::Provider;
-use crate::infrastructure::plugin_list::{expect, forget, switches, For, Sources};
+use crate::infrastructure::plugin_list::{expect, forget, switches, For, Sources, Yeses};
 
 /// Where a plugin stands for all projects.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -106,7 +106,8 @@ impl Along {
 
     /// Have those that nobody read wait for a yes, whoever added them.
     pub(super) fn hold(&self, user: &Path) -> Result<(), String> {
-        self.unread.iter().try_for_each(|id| expect(user, Provider::Claude, id))
+        let has_a_line = Yeses::of(Some(user), Path::new("/"));
+        self.unread.iter().filter(|id| !has_a_line.was_given(For::Everywhere, Provider::Claude, id)).try_for_each(|id| expect(user, Provider::Claude, id))
     }
 
     pub(super) fn is_more(&self) -> bool {

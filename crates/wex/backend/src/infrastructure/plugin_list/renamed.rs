@@ -1,0 +1,68 @@
+//! The plugins that Claude Code has in the place of one that the person said yes to. It goes by what a
+//! marketplace says of a new name, takes the old one out and gets the new one, without a question. Kael
+//! keeps in mind that such a one waits for a yes of its own, also once the marketplace says nothing more.
+//! FOUND with claude 2.1.358 (2026-12-26).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use kael_shared::infrastructure::settings_file;
+use serde::{Deserialize, Serialize};
+
+use super::asked::{Claudes, Sources};
+use super::market::{Markets, Told};
+use super::yes::{keep_waiting, Instead};
+use crate::infrastructure::mcp_list::Provider;
+
+/// What was there at the last look, to tell what is new when one with a yes is gone.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+struct Seen {
+    /// The person's plugins that were on, for each marketplace of one with a yes.
+    on: BTreeMap<String, BTreeSet<String>>,
+    /// Those with a yes that neither their settings nor their marketplace had any more.
+    gone: BTreeSet<String>,
+}
+
+const FILE: &str = "plugins-seen.json";
+
+fn market(id: &str) -> Option<&str> {
+    id.rsplit_once('@').map(|(_, market)| market)
+}
+
+/// `from` with those that wait, where there are new ones.
+pub(super) fn with_new_names(from: &Sources, markets: &mut Markets, claudes: &Claudes) -> Option<Sources> {
+    let (user, own) = (from.kael.as_deref().filter(|_| from.yeses.unread().is_none())?, claudes.own.as_ref()?);
+    let given = [Provider::Claude, Provider::Grok].map(|provider| (provider, from.yeses.for_all(provider)));
+    if given.iter().all(|(_, ids)| ids.is_empty()) {
+        return None;
+    }
+    let before: Seen = std::fs::read_to_string(user.join(FILE)).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+    let on_of = |name: &str| own.iter().filter(|(id, on)| **on && market(id) == Some(name)).map(|(id, _)| id.clone()).collect::<BTreeSet<String>>();
+    let (mut now, mut new) = (Seen::default(), Vec::new());
+    for (provider, ids) in given {
+        for (id, name) in ids.iter().filter_map(|id| Some((id, market(id)?))) {
+            let on = on_of(name);
+            let names = markets.renamed(id);
+            let is_gone = names.is_empty() && !own.contains_key(id) && !claudes.on.contains_key(id) && markets.entry(id) == Told::NotListed;
+            new.extend(names.into_iter().map(|new| (provider, new, Instead::Of(id.clone()))));
+            if is_gone && !before.gone.contains(id) {
+                let known = before.on.get(name);
+                new.extend(on.iter().filter(|id| known.is_none_or(|known| !known.contains(*id))).map(|new| (provider, new.clone(), Instead::MaybeOf(id.clone()))));
+            }
+            if is_gone {
+                now.gone.insert(id.clone());
+            }
+            now.on.insert(name.into(), on);
+        }
+    }
+    let waits: Vec<(Provider, String, Instead)> = new.into_iter().filter(|(provider, id, _)| !from.yeses.for_all(*provider).contains(id)).collect();
+    let is_kept = waits.is_empty() || keep_waiting(user, &waits).is_ok();
+    if is_kept && now != before {
+        let _ = keep(user, &now);
+    }
+    (!waits.is_empty()).then(|| Sources { yeses: from.yeses.with_waiting(&waits), ..from.clone() })
+}
+
+fn keep(user: &Path, seen: &Seen) -> Result<(), String> {
+    settings_file::update(&user.join(FILE), true, |_| serde_json::to_string(seen).map_err(|why| why.to_string()))
+}

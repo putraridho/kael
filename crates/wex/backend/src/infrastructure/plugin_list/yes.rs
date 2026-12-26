@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use kael_shared::infrastructure::project_folders::in_main_repository;
 use kael_shared::infrastructure::settings_file;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::whole::MARKED_NOW;
@@ -23,6 +24,8 @@ fn file(user: &Path) -> PathBuf {
 const EVERYWHERE: &str = "*";
 /// In place of a mark: whatever the plugin has, it waits.
 const NOTHING: &str = "nothing";
+/// The same, with why it waits.
+const INSTEAD: &str = "instead:";
 /// A yes without it is none once the person has turned the plugin off.
 const WHILE_OFF: &str = "off:";
 
@@ -58,6 +61,23 @@ pub(super) enum Answer {
     /// It was for something else. Where only files are new that are called like those that Python
     /// keeps, these are named.
     Changed(Vec<PathBuf>),
+    /// It came in the place of another one.
+    Instead(Instead),
+}
+
+/// What a plugin that waits is there for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum Instead {
+    /// Its marketplace gave this one its name.
+    Of(String),
+    /// This one is gone, and nobody can tell what became of it.
+    MaybeOf(String),
+}
+
+impl Instead {
+    fn in_mark(mark: &str) -> Option<Self> {
+        serde_json::from_str(mark.strip_prefix(INSTEAD)?).ok()
+    }
 }
 
 /// Each yes ever given, so that two copies of a plugin, or two branches of a project, each keep
@@ -84,7 +104,7 @@ fn key(at: &str, provider: Provider, id: &str) -> String {
 
 /// Those in `text`, and the lines that are none.
 fn read(text: &str) -> (Given, Vec<&str>) {
-    let is_a_yes = |line: &&str| matches!(line.split('\t').collect::<Vec<_>>()[..], [_, _, id, mark] if !mark.is_empty() && serde_json::from_str::<String>(id).is_ok());
+    let is_a_yes = |line: &&str| matches!(line.split('\t').collect::<Vec<_>>()[..], [at, _, id, mark] if (at == EVERYWHERE || Path::new(at).is_absolute()) && !mark.is_empty() && serde_json::from_str::<String>(id).is_ok());
     let (yeses, others): (Vec<&str>, Vec<&str>) = text.lines().filter(|line| !line.trim().is_empty()).partition(is_a_yes);
     (yeses.into_iter().filter_map(|line| line.rsplit_once('\t')).map(|(key, mark)| (key.to_string(), mark.to_string())).collect(), others)
 }
@@ -94,7 +114,7 @@ fn text_of(user: &Path) -> Result<String, String> {
     let file = file(user);
     match std::fs::read_to_string(&file) {
         Err(why) if why.kind() != std::io::ErrorKind::NotFound => Err(format!("{} can't be read: {why}", file.display())),
-        text => Ok(text.unwrap_or_default()),
+        text => Ok(text.unwrap_or_default().trim_start_matches('\u{feff}').into()),
     }
 }
 
@@ -125,15 +145,16 @@ impl Yeses {
         self.unread.as_deref()
     }
 
-    /// These, where one to a plugin is one to what its marketplace `renamed` it to: Claude Code puts that in
-    /// its place. It waits like one that changed.
-    /// FOUND with claude 2.1.358 (2026-12-26).
-    pub(super) fn with_renamed(&self, renamed: impl Fn(&str) -> Vec<String>) -> Self {
+    /// The ids of the provider's plugins with a yes for all projects, or that wait for one.
+    pub(super) fn for_all(&self, provider: Provider) -> BTreeSet<String> {
+        let start = format!("{EVERYWHERE}\t{}\t", provider.name());
+        self.given.iter().filter_map(|(known, _)| serde_json::from_str(known.strip_prefix(&start)?).ok()).collect()
+    }
+
+    /// These, with those that wait: see [`keep_waiting`].
+    pub(super) fn with_waiting(&self, waits: &[(Provider, String, Instead)]) -> Self {
         let mut all = self.clone();
-        for provider in [Provider::Claude, Provider::Grok] {
-            let news = self.ids(provider).iter().flat_map(|id| renamed(id)).filter(|id| !self.was_given(For::Everywhere, provider, id)).collect::<Vec<_>>();
-            all.given.extend(news.iter().map(|id| (key(EVERYWHERE, provider, id), NOTHING.to_string())));
-        }
+        wait(&mut all.given, waits);
         all
     }
 
@@ -169,6 +190,11 @@ impl Yeses {
         match near {
             Some((key, given, new)) if new.is_empty() => Answer::Yes(Yes { key: key.clone(), mark: given.clone(), given_for, counts: keys }),
             _ if is_old => Answer::Never,
+            None => {
+                let marks = || self.given.iter().filter(|(known, _)| keys.contains(known)).map(|(_, mark)| mark.as_str());
+                let instead = marks().find_map(Instead::in_mark).filter(|_| marks().all(|mark| mark == NOTHING || mark.starts_with(INSTEAD)));
+                instead.map_or_else(|| Answer::Changed(Vec::new()), Answer::Instead)
+            }
             near => Answer::Changed(near.map(|(_, _, new)| new.into_iter().map(Path::to_path_buf).collect()).unwrap_or_default()),
         }
     }
@@ -258,6 +284,20 @@ pub fn take_back(user: &Path, yes: &Yes) -> Result<(), String> {
 pub(in crate::infrastructure) fn forget(user: &Path, provider: Provider, id: &str) -> Result<(), String> {
     let key = key(EVERYWHERE, provider, id);
     change(user, |given| given.retain(|(known, _)| *known != key))
+}
+
+fn wait(given: &mut Given, waits: &[(Provider, String, Instead)]) {
+    for (provider, id, instead) in waits {
+        let key = key(EVERYWHERE, *provider, id);
+        if let (false, Ok(mark)) = (given.iter().any(|(known, _)| *known == key), serde_json::to_string(instead)) {
+            given.insert((key, format!("{INSTEAD}{mark}")));
+        }
+    }
+}
+
+/// Have each of those that has no yes yet wait for one, and keep why.
+pub(super) fn keep_waiting(user: &Path, waits: &[(Provider, String, Instead)]) -> Result<(), String> {
+    change(user, |given| wait(given, waits))
 }
 
 /// Keep the person's yes to a plugin that they just added, in the place of what [`expect`] kept.

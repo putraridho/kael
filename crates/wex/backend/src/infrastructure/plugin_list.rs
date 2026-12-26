@@ -12,6 +12,7 @@ mod left_out;
 pub(in crate::infrastructure) mod market;
 mod parts;
 mod read;
+mod renamed;
 #[cfg(test)]
 mod tests;
 mod texts;
@@ -67,6 +68,8 @@ pub enum Why {
     Python,
     /// It takes a yes, and Kael can't read all that it runs.
     Unclear,
+    /// It came in the place of one that the person said yes to, or can have.
+    Renamed,
     /// Codex runs its hooks only after a yes.
     Hooks,
     /// Antigravity runs what a project brings, and nothing can hold it back.
@@ -122,7 +125,7 @@ impl Held {
 
     /// Whether Kael keeps it from the provider's turns.
     pub fn is_held_back(&self) -> bool {
-        self.waits.as_ref().is_some_and(|waits| matches!(waits.why, Why::Project | Why::Changed | Why::Python | Why::Unclear))
+        self.waits.as_ref().is_some_and(|waits| matches!(waits.why, Why::Project | Why::Changed | Why::Python | Why::Unclear | Why::Renamed))
     }
 }
 
