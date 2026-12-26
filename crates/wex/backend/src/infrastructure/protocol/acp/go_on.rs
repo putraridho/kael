@@ -4,17 +4,19 @@
 //! reason, so the agent learns only "rejected". Antigravity then ends its turn, often with no
 //! answer at all, and a run left alone would be over at its first refused command. So Kael keeps
 //! what it refused and, when the prompt ends there, sends another one in the same session that says
-//! what was refused, why, and to go on with the rest. A no of the person's or of their rules
-//! ends the turn as it always did: they are there to say what comes next.
+//! what was refused, why, and to go on with the rest. A person's no ends the turn as it always
+//! did: they are there to say what comes next. With nobody there each no is told, also one of a hook
+//! or of plan mode.
 
 use std::collections::HashSet;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use serde_json::Value;
 
-use super::tool_row::tool_row_summary;
+use super::permission::REMARKS;
 use super::{rpc, Acp};
 use crate::domain::event::of_call;
-use crate::domain::left_out::{self, LeftOut, IN_A_ROW, IN_A_TURN, WENT_ON};
+use crate::domain::left_out::{self, LeftOut, IN_A_ROW, IN_A_TURN, NOTHING_NEW, WENT_ON};
 use crate::Event;
 
 /// The request ids of the prompts after the first: above those of the setup.
@@ -34,7 +36,7 @@ pub(super) struct Skips {
     /// after nothing that was new to either: an agent that looks around and then tries the same call
     /// again gets no further, and one that did another part of the task does.
     told: Vec<LeftOut>,
-    done: HashSet<String>,
+    done: HashSet<u64>,
     did_more: bool,
     nothing_new: u32,
     /// The calls that ended before the last follow-up: an agent that numbers its calls afresh in
@@ -52,6 +54,10 @@ pub(super) struct Skips {
     /// The prompts sent since the agent last finished a call, and in this turn.
     in_a_row: u32,
     in_all: u32,
+    /// A sub-agent was refused something: only it stopped, and the agent is not told why.
+    in_a_sub_agent: bool,
+    /// The line about the last follow-up, while it is open whether anything comes of it.
+    pub(super) unsaid: Option<Event>,
 }
 
 impl Acp {
@@ -63,12 +69,18 @@ impl Acp {
         self.skips.went_on = false;
     }
 
+    /// The same for what a sub-agent wanted.
+    pub(super) fn leave_out_of_a_sub_agent(&mut self, left_out: LeftOut) {
+        self.leave_out(left_out.of_a_sub_agent(), None);
+        self.skips.in_a_sub_agent = true;
+    }
+
     /// The agent finished `call`.
     pub(super) fn finished_a_call(&mut self, call: &str) {
         if !self.skips.refused.contains(call) && !self.skips.begun.contains(call) {
             self.skips.went_on = true;
             self.skips.in_a_row = 0;
-            let did = self.calls.get(call).and_then(tool_row_summary);
+            let did = self.calls.get(call).map(what_it_did);
             self.skips.did_more |= did.is_some_and(|did| self.skips.done.insert(did));
         }
     }
@@ -84,24 +96,33 @@ impl Acp {
         }
     }
 
+    /// Whether the agent said anything after the last refusal.
+    pub(super) fn spoke_after_the_skip(&self) -> bool {
+        !self.text.get(self.skips.text_at..).unwrap_or_default().trim().is_empty()
+    }
+
     /// Whether the prompt that just ended with `stop` ended at something that was left out: no call
     /// of the agent's was finished after it, or nothing was said after it, or the agent broke off.
     /// One that was told to go on already has to say something.
     pub(super) fn stopped_at_a_skip(&self, stop: &str) -> bool {
-        let silent = self.text.get(self.skips.text_at..).unwrap_or_default().trim().is_empty();
-        let broke_off = silent || stop != "end_turn";
-        if self.skips.left_out.is_empty() { self.skips.in_all > 0 && broke_off } else { !self.skips.went_on || broke_off }
+        let broke_off = !self.spoke_after_the_skip() || stop != "end_turn";
+        if self.skips.left_out.is_empty() { self.skips.in_all > 0 && broke_off } else { !self.skips.went_on || broke_off || self.skips.in_a_sub_agent }
     }
 
     /// Send the prompt that has the agent go on, if it stopped at a skip and there is a try left.
     /// `stop` is why it stopped: after a `refusal` an agent forgets the prompt that led there (ACP's
     /// stop reasons), so the task goes along again.
     pub(super) fn go_on(&mut self, stop: &str) -> Option<Event> {
-        if !self.stopped_at_a_skip(stop) || self.skips.in_a_row.max(self.skips.nothing_new) >= IN_A_ROW || self.skips.in_all >= IN_A_TURN {
+        if !self.stopped_at_a_skip(stop) || self.skips.nothing_new >= NOTHING_NEW || self.skips.in_a_row >= IN_A_ROW || self.skips.in_all >= IN_A_TURN {
             return None;
         }
-        let mut left_out = std::mem::take(&mut self.skips.left_out);
-        left_out.dedup();
+        let mut left_out: Vec<LeftOut> = Vec::new();
+        for one in std::mem::take(&mut self.skips.left_out) {
+            if !left_out.contains(&one) {
+                left_out.push(one);
+            }
+        }
+        self.skips.in_a_sub_agent = false;
         if std::mem::take(&mut self.skips.did_more) || left_out.iter().any(|one| !self.skips.told.contains(one)) {
             self.skips.nothing_new = 0;
         } else if !self.skips.told.is_empty() {
@@ -123,7 +144,7 @@ impl Acp {
             self.piece_start = self.text.len();
         }
         self.skips.text_at = self.text.len();
-        self.skips.over = self.calls.iter().filter(|(_, call)| ended(call)).map(|(id, _)| id.clone()).collect();
+        self.skips.over = self.calls.iter().filter(|(_, call)| ended(call)).map(|(id, _)| id.clone()).chain(self.skips.refused.iter().cloned()).collect();
         self.prompt_id = FIRST_FOLLOW_UP_ID + u64::from(self.skips.in_all);
         self.active = true;
         let prompt = serde_json::json!({"sessionId": self.session, "prompt": [{"type": "text", "text": text}]});
@@ -144,6 +165,20 @@ impl Acp {
     pub(super) fn still_runs(&self, id: &str, call: &Value) -> bool {
         call["kind"] == "execute" && call["status"] == "in_progress" && !self.skips.refused.contains(id)
     }
+}
+
+/// All that tells one call from another, so that an edit of a file is not the edit before it: what
+/// it was given, without the agent's own remarks, and what it changes.
+fn what_it_did(call: &Value) -> u64 {
+    let mut hash = DefaultHasher::new();
+    let tool = if call["name"].is_string() { &call["name"] } else { &call["title"] };
+    tool.to_string().hash(&mut hash);
+    match call["rawInput"].as_object() {
+        Some(fields) => fields.iter().filter(|(field, _)| !REMARKS.contains(&field.as_str())).for_each(|(field, value)| (field, value.to_string()).hash(&mut hash)),
+        None => call["rawInput"].to_string().hash(&mut hash),
+    }
+    call["content"].as_array().into_iter().flatten().filter(|part| part["type"] == "diff").for_each(|part| part.to_string().hash(&mut hash));
+    hash.finish()
 }
 
 fn ended(call: &Value) -> bool {

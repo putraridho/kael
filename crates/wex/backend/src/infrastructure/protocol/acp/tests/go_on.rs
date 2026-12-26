@@ -102,16 +102,91 @@ fn a_call_that_ran_already_when_one_was_skipped_does_not_count_as_going_on() {
     say(&mut acp, "I can't push, so I stop here.");
     let (events, prompt) = end(&mut acp, json!({"stopReason":"end_turn"}));
     assert!(prompt.is_some());
-    assert!(matches!(&events[..], [Event::Text(said), Event::Hint(_)] if said == "I can't push, so I stop here."), "what it said is shown before: {events:?}");
+    assert!(matches!(&events[..], [Event::TextDelta(_)]), "{events:?}");
+    let events = acp.parse(&update(json!({"sessionUpdate":"tool_call","toolCallId":"c2","name":"run_command","kind":"execute","rawInput":{"CommandLine":"ls"}})));
+    assert!(matches!(&events[..], [Event::Text(said), Event::Hint(_), Event::Call(_), Event::Tool(_)] if said == "I can't push, so I stop here."), "what it said is shown before the rest: {events:?}");
+}
+
+/// The skipped call was the last step: what the agent said then is the answer, also of `kael -p`,
+/// which prints the last piece.
+#[test]
+fn an_answer_given_before_the_agent_was_told_to_go_on_stays_the_answer() {
+    let mut acp = acp(Agent::Antigravity, Mode::Auto);
+    call(&mut acp, "c1", "npm publish", &skipped());
+    say(&mut acp, "REPORT: renamed the module. Not published.");
+    assert!(end(&mut acp, json!({"stopReason":"end_turn"})).1.unwrap().contains("it stands"));
+    say(&mut acp, "Nothing else is left.");
+    let (events, prompt) = end(&mut acp, json!({"stopReason":"end_turn"}));
+    assert_eq!(prompt, None);
+    let whole = "REPORT: renamed the module. Not published.\n\nNothing else is left.";
+    assert!(matches!(&events[..], [Event::Text(piece), Event::Finished(f)] if piece == whole && f.text == whole), "{events:?}");
 }
 
 #[test]
-fn a_no_of_the_persons_ends_the_turn_as_before() {
-    for mode in [Mode::Ask, Mode::Edit, Mode::Auto] {
+fn edits_of_one_file_are_progress_and_the_same_edit_is_none() {
+    for (new_each_time, prompts) in [(true, 12), (false, 4)] {
+        let mut acp = acp(Agent::Antigravity, Mode::Auto);
+        let told = (0..12).take_while(|turn| {
+            let text = if new_each_time { turn.to_string() } else { "same".into() };
+            acp.parse(&update(json!({"sessionUpdate":"tool_call","toolCallId":format!("e{turn}"),"name":"edit","kind":"edit","status":"completed",
+                "rawInput":{"TargetFile":"/p/src.rs","CodeContent":text,"toolSummary":format!("Edit {turn}")}})));
+            call(&mut acp, &format!("b{turn}"), "git push -f", &skipped());
+            end(&mut acp, json!({"stopReason":"end_turn"})).1.is_some()
+        });
+        assert_eq!(told.count(), prompts);
+    }
+}
+
+#[test]
+fn a_refusal_in_a_sub_agent_is_told_to_the_agent_that_went_on() {
+    let mut acp = acp(Agent::Grok, Mode::Auto);
+    acp.parse(&update(json!({"sessionUpdate":"tool_call","toolCallId":"c1","name":"run_command","kind":"execute","rawInput":{"command":"git push -f"}})));
+    let mut ev = permission();
+    ev["params"]["toolCall"] = json!({"toolCallId":"c1","_meta":{"x.ai/requestingSessionId":"child"}});
+    let events = acp.parse(&ev);
+    let [Event::PermissionRequest(req)] = &events[..] else { panic!("{events:?}") };
+    acp.answer(req, &skipped()).unwrap();
+    call(&mut acp, "c2", "ls", &Decision::Allow);
+    ends(&mut acp, "c2", "completed");
+    say(&mut acp, "Done.");
+    let (_, prompt) = end(&mut acp, json!({"stopReason":"end_turn"}));
+    assert!(prompt.unwrap().contains("sub-agent of yours"));
+    say(&mut acp, "Now it is.");
+    assert_eq!(end(&mut acp, json!({"stopReason":"end_turn"})).1, None);
+}
+
+#[test]
+fn an_id_of_a_refused_call_that_never_ended_is_a_new_call_in_the_next_prompt() {
+    let mut acp = acp(Agent::Antigravity, Mode::Auto);
+    call(&mut acp, "c1", "git push -f", &skipped());
+    end(&mut acp, json!({"stopReason":"end_turn"}));
+    let events = acp.parse(&update(json!({"sessionUpdate":"tool_call","toolCallId":"c1","name":"run_command","kind":"execute","rawInput":{"CommandLine":"ls"}})));
+    assert!(matches!(&events[..], [Event::Hint(_), Event::Call(id), Event::Tool(row)] | [Event::Call(id), Event::Tool(row)] if id == "c1" && row == "Bash ls"), "{events:?}");
+}
+
+/// What the prompts before a failure consumed is known, and Grok says it in a place of its own.
+#[test]
+fn what_was_consumed_before_a_failure_is_kept() {
+    let mut acp = acp(Agent::Grok, Mode::Auto);
+    call(&mut acp, "c1", "git push -f", &skipped());
+    assert_eq!(acp.consumed(), None);
+    end(&mut acp, json!({"stopReason":"end_turn","_meta":{"usage":{"inputTokens":50,"outputTokens":25}}}));
+    acp.parse(&json!({"id": acp.prompt_id, "error": {"code": 1, "message": "boom"}}));
+    assert_eq!(acp.consumed().map(|u| (u.input_tokens, u.output_tokens)), Some((50, 25)));
+}
+
+#[test]
+fn a_no_of_the_persons_ends_the_turn_as_before_and_one_with_nobody_there_does_not() {
+    for (mode, there) in [(Mode::Ask, None), (Mode::Edit, None), (Mode::Auto, Some(false)), (Mode::Auto, None), (Mode::Plan, Some(true))] {
         for (stop, failure) in [("cancelled", "antigravity ACP stopped: cancelled"), ("end_turn", "the CLI returned an empty response")] {
             let mut acp = acp(Agent::Antigravity, mode);
-            call(&mut acp, "c1", "git push -f", &Decision::Deny { reason: "the user said no".into() });
+            acp.set_unattended(there);
+            call(&mut acp, "c1", "git push -f", &Decision::Deny { reason: "a hook refused it: use a branch".into() });
             let (events, prompt) = end(&mut acp, json!({"stopReason": stop}));
+            if there == Some(true) || (there.is_none() && mode == Mode::Auto) {
+                assert!(prompt.unwrap().contains("Why: a hook refused it: use a branch"));
+                continue;
+            }
             assert_eq!(prompt, None);
             assert!(matches!(events.last(), Some(Event::Failed { message }) if message == failure), "{mode} {stop}: {events:?}");
         }
@@ -119,19 +194,23 @@ fn a_no_of_the_persons_ends_the_turn_as_before() {
 }
 
 #[test]
-fn it_is_told_three_times_in_a_row_and_a_finished_call_starts_the_count_again() {
+fn it_is_told_again_until_nothing_new_comes_of_it() {
     let mut acp = acp(Agent::Antigravity, Mode::Auto);
     call(&mut acp, "c1", "git push -f", &skipped());
-    for told in 1..=3 {
+    for told in 1..=4 {
         let (_, prompt) = end(&mut acp, json!({"stopReason":"end_turn"}));
         assert!(prompt.unwrap().contains("git push -f"), "{told}: named again to an agent that stays silent");
-        if told == 2 {
-            call(&mut acp, "again", "git push -f origin", &skipped());
-        }
     }
     let (events, prompt) = end(&mut acp, json!({"stopReason":"end_turn"}));
     assert_eq!(prompt, None);
     assert!(matches!(events.last(), Some(Event::Failed { message }) if message.contains("empty response")), "{events:?}");
+
+    let mut acp = super::go_on::acp(Agent::Antigravity, Mode::Auto);
+    let steps = (0..40).take_while(|step| {
+        call(&mut acp, &format!("c{step}"), &format!("npm publish part{step}"), &skipped());
+        end(&mut acp, json!({"stopReason":"end_turn"})).1.is_some()
+    });
+    assert_eq!(steps.count(), 10, "each is a step of its own, but not for ever");
 
     let mut acp = super::go_on::acp(Agent::Antigravity, Mode::Auto);
     let mut prompts = 0;

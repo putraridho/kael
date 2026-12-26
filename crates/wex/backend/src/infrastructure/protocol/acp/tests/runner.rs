@@ -21,10 +21,10 @@ def send(obj): print(json.dumps(obj), flush=True)
 assert read()['method'] == 'initialize'
 send({'id':1,'result':{'protocolVersion':1}})
 assert read()['method'] == 'session/new'
-send({'id':2,'result':{'sessionId':'s','modes':{'availableModes':[{'id':'accept-edits'}]}}})
+send({'id':2,'result':{'sessionId':'s','modes':{'availableModes':[{'id':'accept-edits'},{'id':'default'}]}}})
 assert read()['params']['modelId'] == 'gemini-3.8-flash'
 send({'id':3,'result':{}})
-assert read()['params']['modeId'] == 'accept-edits'
+assert read()['params']['modeId'] == 'default'
 send({'id':4,'result':{}})
 assert read()['method'] == 'session/prompt'
 send({'id':99,'method':'session/request_permission','params':{'sessionId':'s','toolCall':{'toolCallId':'c','kind':'execute','name':'run_command','rawInput':{'command':'git status --short'}},'options':[{'kind':'allow_once','optionId':'ok'},{'kind':'reject_once','optionId':'no'}]}})
@@ -53,7 +53,7 @@ assert sys.stdin.read() == ''
             .await;
     let denied = backend::run_turn_with(
         &backend,
-        &request(Mode::Auto, None),
+        &request(Mode::Ask, None),
         Duration::from_secs(5),
         &mut |_| {},
         &backend::NoApprover,
@@ -95,9 +95,9 @@ for line in sys.stdin:
         if all(run(c) for c in commands): upd({'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'Finished.'}})
         send({'id':m['id'],'result':{'stopReason':'end_turn','usage':{'inputTokens':10,'outputTokens':1}}})
     elif k=='initialize': send({'id':m['id'],'result':{'protocolVersion':1}})
-    elif k=='session/new': send({'id':m['id'],'result':{'sessionId':'s','modes':{'availableModes':[{'id':'accept-edits'},{'id':'auto'}]}}})
+    elif k=='session/new': send({'id':m['id'],'result':{'sessionId':'s','modes':{'availableModes':[{'id':'accept-edits'},{'id':'auto'},{'id':'default'}]}}})
     else:
-        assert m['params'].get('modeId','accept-edits')=='accept-edits'
+        assert m['params'].get('modeId','default')=='default'
         send({'id':m['id'],'result':{}})
 "##).unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();

@@ -3,12 +3,17 @@
 
 use std::path::{Component, Path, PathBuf};
 
+use kael_approval::domain::grantable::strip_home_prefix;
 use serde_json::{json, Value};
 
 /// Puts `folder`, where a command runs, into its `input`, unless that is the `project` itself.
 /// Returns the folder when it is outside the project: the path the call is asked about for. A
-/// relative folder is taken from the project, where the agent's session is open.
+/// relative folder is taken from the project, where the agent's session is open, and `~` is the
+/// person's home.
 pub(super) fn name_folder(input: &mut Value, folder: &str, project: &Path) -> Option<String> {
+    let home = std::env::var_os("HOME").filter(|home| !home.is_empty()).map(PathBuf::from);
+    let at_home = strip_home_prefix(folder).and_then(|rest| Some(home?.join(rest).to_string_lossy().into_owned()));
+    let folder = at_home.as_deref().unwrap_or(folder);
     let real = |dir: &Path| std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     let place = real(&project.join(folder));
     let project = real(project);
@@ -42,5 +47,7 @@ mod tests {
             assert_eq!(named(outside, "/no/such/app"), (Some(outside.into()), Some(outside.into())), "{outside}");
         }
         assert!(named("..", "/no/such/app").1.is_some());
+        let at_home = named("~/other", "/no/such/app").1.expect("outside");
+        assert!(at_home.ends_with("/other") && !at_home.contains('~'), "{at_home}");
     }
 }

@@ -44,7 +44,7 @@ fn in_auto_mode_every_command_edit_and_read_is_asked_to_kael() {
         assert!(a.windows(2).any(|w| w == ["--permission-mode", "acceptEdits"]), "{a:?}");
         let settings = settings_in(&b, Mode::Auto).unwrap();
         assert_eq!(settings["sandbox"]["autoAllowBashIfSandboxed"], false);
-        assert_eq!(settings["permissions"], json!({"ask": ["Bash", "PowerShell", "Monitor", "Edit", "Write", "NotebookEdit", "Read"]}));
+        assert_eq!(settings["permissions"], json!({"ask": ["Bash", "PowerShell", "Monitor", "Edit", "Write", "NotebookEdit", "Read", "Grep"]}));
     }
     assert_eq!(mode_settings(Mode::Auto, false), None, "with no host to ask, each of these calls would be denied");
     assert_eq!([mode_settings(Mode::Ask, true), mode_settings(Mode::Edit, true)], [None, None]);

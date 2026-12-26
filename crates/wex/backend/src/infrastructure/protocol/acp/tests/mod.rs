@@ -58,7 +58,7 @@ pub(super) fn setup(acp: &mut Acp, mode: Mode, session: Option<&str>) {
     assert_eq!(
         sent["params"]["modeId"],
         match mode {
-            Mode::Ask => "default",
+            Mode::Ask | Mode::Auto => "default",
             Mode::Plan => "plan",
             _ => "accept-edits",
         }

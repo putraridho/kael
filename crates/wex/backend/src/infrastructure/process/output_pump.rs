@@ -355,16 +355,17 @@ impl<R: AsyncRead + Unpin + Send> Pump<'_, R> {
         };
         match answer {
             Some(d) => {
+                let nobody = self.look_who_is_there();
                 let line = match (&req, d) {
                     (Question::Permission(req), Reply::Permission(d)) => {
                         if matches!(&d, Decision::Deny { reason } if reason == NO_ONE_TO_ASK) {
                             self.denied_unasked.push(req.tool.clone());
                         }
-                        self.left_out.extend(LeftOut::of(req, &d));
+                        self.left_out.extend(LeftOut::of(req, &d, nobody));
                         self.backend.permission_response(req, &d)
                     }
                     (Question::Elicitation(req), Reply::Elicitation(answer)) => {
-                        if self.mode == Mode::Auto && !matches!(answer, ElicitationAnswer::Accept(_)) {
+                        if nobody && !matches!(answer, ElicitationAnswer::Accept(_)) {
                             self.left_out.push(LeftOut::question(&req.message));
                         }
                         self.backend.elicitation_response(req, &answer)
@@ -403,7 +404,15 @@ impl<R: AsyncRead + Unpin + Send> Pump<'_, R> {
         self.finished.take().map_or(Ended::Eof, Ended::Finished)
     }
 
+    /// Whether nobody is there to answer, which the backend is told too.
+    fn look_who_is_there(&self) -> bool {
+        let unattended = self.approver.unattended();
+        self.backend.set_unattended(unattended);
+        unattended.unwrap_or(self.mode == Mode::Auto)
+    }
+
     pub(super) async fn run(&mut self) -> Result<Ended, Idle> {
+        self.look_who_is_there();
         'read: loop {
             let events = match self.next_line().await {
                 Line::Events(events) => events,

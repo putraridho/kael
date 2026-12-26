@@ -8,9 +8,13 @@ use kael_approval::domain::auto_skip::{self, by_auto};
 use kael_approval::domain::permission_request::{Decision, PermissionRequest};
 use kael_shared::domain::text::one_line;
 
-/// How many times in a row a model is told to go on without a call of its own that worked in
-/// between: one that only ever stops is not helped by a fourth.
-pub const IN_A_ROW: u32 = 3;
+/// How many times in a row a model is told to go on after nothing new came of it: no other call
+/// that worked, and no other that was left out. One that only ever stops is not helped by more.
+pub const NOTHING_NEW: u32 = 3;
+
+/// How many times in a row without a call of its own that worked, when it wants something else each
+/// time: the steps of a task that auto mode leaves out can stand one after the other.
+pub const IN_A_ROW: u32 = 10;
 
 /// How many times it is told in one turn, whatever it did in between. A night's work meets many
 /// skips, so this only ends a run that would go on for ever.
@@ -32,10 +36,19 @@ pub enum LeftOut {
 }
 
 impl LeftOut {
-    /// `req` if auto mode refused it; `None` for a yes, and for a no of the person or their rules.
-    pub fn of(req: &PermissionRequest, decision: &Decision) -> Option<Self> {
+    /// `req` if it was refused with nobody there (`unattended`), by auto mode, a hook or a rule;
+    /// `None` for a yes, and for the no of a person, who says what comes next.
+    pub fn of(req: &PermissionRequest, decision: &Decision, unattended: bool) -> Option<Self> {
         let Decision::Deny { reason } = decision else { return None };
-        by_auto(reason).then(|| Self::Call { summary: short(&req.summary), why: auto_skip::why_alone(reason).to_string() })
+        (unattended || by_auto(reason)).then(|| Self::Call { summary: named(req), why: auto_skip::why_alone(reason).to_string() })
+    }
+
+    /// The same, wanted by a sub-agent of the model's, which stops there and tells it no reason.
+    pub fn of_a_sub_agent(self) -> Self {
+        match self {
+            Self::Call { summary, why } => Self::Call { summary, why: format!("{why} A sub-agent of yours wanted it and stopped there: do what is left of its part yourself.") },
+            question => question,
+        }
     }
 
     pub fn question(text: &str) -> Self {
@@ -52,6 +65,11 @@ impl LeftOut {
     }
 }
 
+/// The call as the model knows it: a command as it is, any other with its tool.
+fn named(req: &PermissionRequest) -> String {
+    if req.tool == "Bash" || req.summary.starts_with(&req.tool) { short(&req.summary) } else { short(&format!("{} {}", req.tool, req.summary)) }
+}
+
 fn short(text: &str) -> String {
     let line = one_line(text);
     match line.char_indices().nth(REPEATED_CHARS) {
@@ -66,7 +84,7 @@ pub fn go_on(left_out: &[LeftOut]) -> String {
     format!(
         "(This message is from Kael, not from the person.) You stopped, but the task isn't over. Auto mode is on and nobody is there, so this was left out:\n{}\n\n\
 Don't try it again, and take another way only where a line above names one. Go on with everything else in the task, and leave out only the steps that need it. \
-When nothing else is left, give your final answer: what you did, what you picked yourself, and what was left out and why.",
+If you had given your final answer already and nothing else is left, say only that: it stands. Else end with your whole final answer: what you did, what you picked yourself, and what was left out and why.",
         lines.join("\n")
     )
 }
@@ -83,7 +101,7 @@ Don't try it again, take another way only if the line above names one, and don't
 /// Why a turn ended with no answer after `left_out`, for the person.
 pub fn stopped_after(left_out: &[LeftOut]) -> String {
     let last = left_out.last().map(|last| match last {
-        LeftOut::Call { summary, .. } => format!("auto mode skipped `{summary}`"),
+        LeftOut::Call { summary, .. } => format!("`{summary}` was left out in auto mode"),
         LeftOut::Question(text) => format!("nobody was there to answer \u{201c}{text}\u{201d}"),
     });
     format!("stopped without an answer after {}: send a message to go on, or /skipped to see what was skipped and allow it", last.unwrap_or_default())
@@ -102,9 +120,9 @@ mod tests {
     fn only_a_refusal_of_auto_modes_is_left_out() {
         let req = request("git push -f");
         let refused = Decision::Deny { reason: Refusal::new(Why::CannotUndo, "force-pushes").told() };
-        assert_eq!(LeftOut::of(&req, &refused), Some(LeftOut::Call { summary: "git push -f".into(), why: "it force-pushes.".into() }));
-        assert_eq!(LeftOut::of(&req, &Decision::Allow), None);
-        assert_eq!(LeftOut::of(&req, &Decision::Deny { reason: "the user said no".into() }), None);
+        assert_eq!(LeftOut::of(&req, &refused, false), Some(LeftOut::Call { summary: "git push -f".into(), why: "it force-pushes.".into() }));
+        assert_eq!(LeftOut::of(&req, &Decision::Allow, true), None);
+        assert_eq!(LeftOut::of(&req, &Decision::Deny { reason: "the user said no".into() }, false), None);
     }
 
     #[test]
@@ -113,6 +131,15 @@ mod tests {
         assert!(said.contains("- Not run: `git push -f`. Why: it force-pushes.\n- Not answered: \u{201c}Which port?\u{201d}"), "{said}");
         assert!(said.contains("Go on with everything else") && said.contains("not from the person"), "{said}");
         assert_eq!(said.matches("nobody is there").count(), 1, "{said}");
+    }
+
+    #[test]
+    fn with_nobody_there_each_no_is_left_out_with_its_reason_and_its_tool() {
+        let hook = Decision::Deny { reason: "a hook refused it: use pnpm".into() };
+        let edit = PermissionRequest { tool: "Edit".into(), ..request(".mcp.json") };
+        assert_eq!(LeftOut::of(&request("npm install"), &hook, true), Some(LeftOut::Call { summary: "npm install".into(), why: "a hook refused it: use pnpm".into() }));
+        assert_eq!(LeftOut::of(&edit, &hook, true), Some(LeftOut::Call { summary: "Edit .mcp.json".into(), why: "a hook refused it: use pnpm".into() }));
+        assert!(go_on(&[LeftOut::of(&edit, &hook, true).unwrap().of_a_sub_agent()]).contains("sub-agent of yours"));
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 use serde_json::{json, Value};
 
-use super::tool_row::groks_call;
+use super::tool_row::{connected_tool, groks_call};
 use super::{Acp, Agent};
 use crate::domain::left_out::LeftOut;
 use crate::infrastructure::command_folder::name_folder;
@@ -13,12 +13,14 @@ use crate::{Decision, Event, PermissionRequest};
 impl Acp {
     pub(super) fn permission(&mut self, ev: &Value) -> Vec<Event> {
         let params = &ev["params"];
-        if params["sessionId"].as_str() != self.session.as_deref() {
+        let ours = params["sessionId"].as_str() == self.session.as_deref();
+        if !ours && !self.nobody_there() {
             self.outbound.push(cancelled(&ev["id"]));
             return vec![];
         }
         let mut call = params["toolCall"]["toolCallId"]
             .as_str()
+            .filter(|_| ours)
             .and_then(|id| self.calls.get(id))
             .cloned()
             .unwrap_or_else(|| json!({}));
@@ -34,7 +36,7 @@ impl Acp {
         let edited = edited_file(&call);
         let of_a_server = self.attached_tool_name(&call).or_else(|| groks_tool(&call).filter(|_| self.agent == Agent::Grok).map(|tool| format!("mcp__{tool}")));
         let mut blocked_path = None;
-        let looked_at = groks_look(&call).filter(|_| self.agent == Agent::Grok);
+        let looked_at = groks_look(&call).filter(|(tool, _)| self.agent == Agent::Grok && (tool != "monitor" || self.nobody_there()));
         let (tool, input) = match (shell_command(&call), edited) {
             _ if looked_at.is_some() => looked_at.unwrap_or_default(),
             (Some(command), _) => {
@@ -50,18 +52,18 @@ impl Acp {
                 } else if raw.as_object().is_some_and(|o| !o.is_empty()) { raw.clone() } else { json!({ "title": call["title"] }) },
             ),
         };
+        let (tool, input) = if self.nobody_there() && tool != "Bash" { said_in_full(&call, tool, input) } else { (tool, input) };
         let input = kael_approval::infrastructure::tool_input_wire::tool_input_from_json(&input);
         let summary = kael_approval::domain::review::describe(&tool, &input);
         vec![Event::PermissionRequest(PermissionRequest { id, tool, input, summary, blocked_path })]
     }
 
-    /// The answer to a permission question. ACP has no field for the reason of a no, so one of auto
-    /// mode's is kept, for the prompt that has the agent go on (see [`super::go_on`]).
+    /// The answer to a permission question. ACP has no field for the reason of a no, so with nobody
+    /// there it is kept, for the prompt that has the agent go on (see [`super::go_on`]). A yes is for
+    /// this once: an agent that only offers one for good gets a no.
     pub fn answer(&mut self, req: &PermissionRequest, decision: &Decision) -> Option<String> {
         let ev = self.permissions.remove(&req.id)?;
-        if let Some(left_out) = LeftOut::of(req, decision) {
-            self.leave_out(left_out, ev["params"]["toolCall"]["toolCallId"].as_str());
-        }
+        self.keep_the_no(&ev, LeftOut::of(req, decision, self.nobody_there()));
         let wanted = match decision {
             Decision::Allow | Decision::AllowAlways => "allow_once",
             Decision::Deny { .. } => "reject_once",
@@ -80,9 +82,81 @@ impl Acp {
                 json!({"jsonrpc":"2.0","id":ev["id"],
                 "result":{"outcome":{"outcome":"selected","optionId":option}}})
             ),
-            None => cancelled(&ev["id"]),
+            None => {
+                let only_for_good = Decision::Deny { reason: ONLY_FOR_GOOD.into() };
+                self.keep_the_no(&ev, LeftOut::of(req, &only_for_good, self.nobody_there() && wanted == "allow_once"));
+                cancelled(&ev["id"])
+            }
         })
     }
+
+    fn keep_the_no(&mut self, ev: &Value, left_out: Option<LeftOut>) {
+        let Some(left_out) = left_out else { return };
+        let session = self.session.as_deref();
+        let call = &ev["params"]["toolCall"];
+        let asks = call["_meta"]["x.ai/requestingSessionId"].as_str().or(ev["params"]["sessionId"].as_str());
+        if ev["method"] != EXIT_PLAN_MODE && asks != session {
+            self.leave_out_of_a_sub_agent(left_out);
+        } else {
+            self.leave_out(left_out, call["toolCallId"].as_str());
+        }
+    }
+}
+
+/// Why a call that was allowed did not run after all.
+const ONLY_FOR_GOOD: &str = "it can only be allowed for good, not this once.";
+
+/// A call as the agent names it in all its fields, for a judge that answers at once and shows it to
+/// nobody: a command that is a list of words, or only the title (which never makes it a `Bash` that a
+/// rule may allow), a tool of a server of the agent's
+/// own by that server, and every file of an edit, a move or a delete, wherever it is named.
+fn said_in_full(call: &Value, tool: String, mut input: Value) -> (String, Value) {
+    let (raw, kind) = (&call["rawInput"], call["kind"].as_str().unwrap_or_default());
+    let title = call["title"].as_str().unwrap_or_default();
+    if kind == "execute" {
+        let words = ["command", "CommandLine"].iter().find_map(|field| raw[*field].as_array());
+        let joined = words.and_then(|words| shlex::try_join(words.iter().filter_map(Value::as_str)).ok());
+        if raw.as_object().is_none_or(serde_json::Map::is_empty) {
+            return (tool, json!({"command": title}));
+        }
+        if let Some(command) = joined {
+            let folder = FOLDER_FIELDS.iter().find_map(|field| raw[*field].as_str());
+            return ("Bash".into(), folder.map_or_else(|| json!({"command": command}), |folder| json!({"command": command, "folder": folder})));
+        }
+    }
+    if tool == "call_mcp_tool" {
+        let named = connected_tool(raw).filter(|(server, tool)| is_mcp_tool_name(server) && is_mcp_tool_name(tool)).map(|(server, tool)| format!("{server}__{tool}"));
+        if let Some(named) = named.filter(|named| !kaels_own(named)) {
+            let given = raw.get("Arguments").or_else(|| raw.get("arguments")).cloned().unwrap_or_else(|| json!({}));
+            let given = given.as_str().and_then(|text| serde_json::from_str(text).ok()).unwrap_or(given);
+            return (format!("mcp__{named}"), if given.is_object() { given } else { raw.clone() });
+        }
+    }
+    let known = input["file_path"].as_str().map(String::from);
+    let files: Vec<String> = files_named(call).into_iter().filter(|file| Some(file) != known.as_ref()).collect();
+    if let (false, Some(fields)) = (files.is_empty(), input.as_object_mut()) {
+        fields.insert("paths".into(), json!(files));
+    }
+    let says_so = |word: &str| tool.to_ascii_lowercase().contains(word);
+    let by_kind = matches!(kind, "edit" | "delete" | "move") && !["edit", "write", "patch", "delete", "remove", "move", "rename", "create", "replace"].iter().any(|word| says_so(word));
+    (if by_kind { format!("acp_{kind}") } else { tool }, input)
+}
+
+/// The files a call names outside its plain fields: its `locations`, the diffs in its content, and
+/// the headers of a patch in its input.
+fn files_named(call: &Value) -> Vec<String> {
+    let list = |field: &str| call[field].as_array().into_iter().flatten();
+    let located = list("locations").filter_map(|place| place["path"].as_str());
+    let changed = list("content").filter(|part| part["type"] == "diff").filter_map(|part| part["path"].as_str());
+    let texts = call["rawInput"].as_object().into_iter().flat_map(|fields| fields.values()).filter_map(Value::as_str).filter(|text| text.contains("*** "));
+    let patched = texts.flat_map(str::lines).filter_map(|line| ["*** Update File: ", "*** Add File: ", "*** Delete File: ", "*** Move to: "].iter().find_map(|header| line.strip_prefix(header)));
+    let mut files: Vec<String> = Vec::new();
+    for file in located.chain(changed).chain(patched).map(str::trim).filter(|file| !file.is_empty()) {
+        if !files.iter().any(|known| known == file) {
+            files.push(file.to_string());
+        }
+    }
+    files
 }
 
 impl Acp {
@@ -179,6 +253,7 @@ fn groks_look(call: &Value) -> Option<(String, Value)> {
         return None;
     }
     match about["name"].as_str()? {
+        "monitor" => raw["command"].is_string().then(|| ("monitor".to_string(), json!({"command": raw["command"]}))),
         "read_file" => raw["target_file"].as_str().map(|file| ("Read".to_string(), json!({"file_path": file}))),
         "grep" => {
             let fields = ["pattern", "path", "glob"].iter().filter(|field| raw[**field].is_string());
@@ -231,7 +306,7 @@ fn foreign_tool_name(name: &str) -> String {
 const FOLDER_FIELDS: [&str; 3] = ["Cwd", "cwd", "workdir"];
 
 /// See [`Acp::leave_out_remarks`].
-const REMARKS: [&str; 2] = ["toolSummary", "toolAction"];
+pub(super) const REMARKS: [&str; 2] = ["toolSummary", "toolAction"];
 
 /// The command of an execute call, from the field its raw input names it by (`command`, or
 /// Antigravity's `CommandLine`, which nearly always names its folder too: see

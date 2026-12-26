@@ -85,7 +85,7 @@ fn over_acp_auto_mode_brings_the_hook_that_has_grok_ask_about_every_command_and_
     let ["agent", "--no-leader", "--plugin-dir", plugin, "stdio"] = &auto.iter().map(String::as_str).collect::<Vec<_>>()[..] else { panic!("{auto:?}") };
     let hooks: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(std::path::Path::new(plugin).join("hooks/hooks.json")).unwrap()).unwrap();
     let hook = &hooks["hooks"]["PreToolUse"][0];
-    assert_eq!(hook["matcher"], "Bash|Read|Grep");
+    assert_eq!(hook["matcher"], "Bash|Read|Grep|monitor");
     let said = hook["hooks"][0]["command"].as_str().unwrap().strip_prefix("echo '").and_then(|c| c.strip_suffix('\'')).unwrap();
     assert_eq!(serde_json::from_str::<serde_json::Value>(said).unwrap()["hookSpecificOutput"]["permissionDecision"], "ask");
 }

@@ -83,6 +83,7 @@ impl Acp {
                     self.finished_a_call(id);
                 }
                 let mut events: Vec<Event> = self.piece_so_far().into_iter().collect();
+                events.extend(self.skips.unsaid.take());
                 events.extend(self.thought_so_far());
                 if !self.announced.contains(id) {
                     let call = &self.calls[id];
