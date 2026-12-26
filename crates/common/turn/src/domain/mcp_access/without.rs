@@ -73,7 +73,7 @@ fn is_said_to_go(before: &[&str], is_far: bool, is_alone: bool) -> bool {
     let needs = less.first() == Some(&"need");
     let is_using = is_direct && USING.contains(&verb);
     let asks_why = |not: usize| said[..end - not].iter().rev().take(2).any(|word| WHY.contains(word));
-    let is_order = |not: usize| !asks_why(not) && !(is_far && is_direct && verb.is_empty());
+    let is_order = |not: usize| !(asks_why(not) || is_far && is_direct && verb.is_empty());
     let is_wanted = |not: usize| said[..end - not].iter().any(|word| WHY.contains(word) || ["t", "not", "never", "dont", "cannot", "jangan", "nothing"].contains(word));
     match *said {
         [.., "don", "t"] => is_order(2),
