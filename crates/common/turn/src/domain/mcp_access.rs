@@ -235,6 +235,26 @@ mod tests {
         assert!(missed.is_empty(), "{missed:#?}");
     }
     #[test]
+    fn in_doubt_a_server_is_named() {
+        let with = [
+            "I don't want to open linear, list my tickets", "I don't want to go to linear, list my open issues here", "I don't need to open linear, just show me ABC-1", "I never check linear, tell me what is new there", "no need to open linear, just show me ABC-1", "you can't open linear? try again", "saya tidak perlu buka linear, tampilkan saja",
+            "how come you don't use linear?", "why do you never use linear?", "why are you not using linear?", "is there a reason you don't use linear?", "any reason not to use linear?", "don't you want to use linear?", "don't you use linear?", "are you not using linear?", "you're not using linear", "you never use linear",
+            "kok gak pakai linear?", "kok kamu nggak pake linear?", "kamu gak pakai linear ya?", "decide whether or not to use linear", "you don't have linear yet", "you don't have the linear mcp yet", "there is no linear mcp here, set it up", "why is there no linear?", "don't forget linear", "you forget linear",
+            "never use linear without asking me", "don't use linear until I say so", "don't use linear only, use github too", "jangan pernah lupa pakai linear",
+        ];
+        let missed: Vec<&str> = with.into_iter().filter(|prompt| !named(prompt)).collect();
+        assert!(missed.is_empty(), "{missed:#?}");
+    }
+    #[test]
+    fn going_without_is_understood_in_its_longer_wordings() {
+        let without = [
+            "jangan pernah pakai linear", "try not to use linear", "make sure not to use linear", "I would prefer not to use linear", "you don't have to use linear", "you do not have to use linear", "we no longer use linear", "without calling the linear mcp", "stop calling linear", "stop asking linear", "gak butuh linear", "forget linear", "stay away from linear",
+            "I don't want you to open linear", "I don't want to use linear", "find out why it fails and which part does, but don't use linear", "there's no need for linear",
+        ];
+        let missed: Vec<&str> = without.into_iter().filter(|prompt| named(prompt)).collect();
+        assert!(missed.is_empty(), "{missed:#?}");
+    }
+    #[test]
     fn a_refusal_naming_the_server_counts_without_the_word_mcp() {
         let named = ["linear".to_string()];
         assert!(access_refusal_for("I don't have access to Linear in this session.", &named));
