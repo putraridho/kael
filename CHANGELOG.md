@@ -5,6 +5,7 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 ## Unreleased
 
 - **`kael party`: two terminals, one live task (experimental).** Run `kael party` in as many terminals as you like in one project. The background daemon runs the turns and every terminal shows them as they're written, in the same order. Closing a terminal stops nothing, and one that joins later catches up first. For now a tool call that needs your approval is refused, so start it with `--mode plan` or `--mode auto`.
+  - **`kael party` board:** `Ctrl-B` (or `/board` when piped) opens the task board grouped into Important, Suggested, and Resolved with live status updates. From the board you can move with `↑`/`↓` (`j`/`k`), open a task with `Enter`, start a new one with `n`, or resolve/reopen with `r`.
 
 - **`/plugins` shows the plugins of all four AIs on one screen.** Each plugin has a mark for Claude, Codex, Antigravity and Grok: on, off, waiting for your yes or not there. Typing finds one, and `Enter` opens its page with what an AI leaves out of it and the commands of its MCP servers and hooks. Grok's column has Claude's plugins too, because Grok loads them.
   - It takes the place of `/extensions`, which opens it now, and so does `/plugin`. Your own commands are in the `/` menu now, after Kael's, with those that the project brings apart. Your skills and recipes are in `/skill` and `/recipe` too. A command or recipe with a mistake in its file now says what is wrong when you type it.

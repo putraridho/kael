@@ -3,7 +3,7 @@
 
 use serde_json::{json, Value};
 
-use crate::domain::party_event::{Numbered, PartyCommand, PartyEvent, PartyLine, VERSION};
+use crate::domain::party_event::{BoardTask, Numbered, PartyCommand, PartyEvent, PartyLine, VERSION};
 use kael_backend::{Todo, TodoState};
 
 pub fn write_line(line: &PartyLine) -> String {
@@ -11,6 +11,18 @@ pub fn write_line(line: &PartyLine) -> String {
         PartyLine::Joined { task, dir, mode, first, last, terminals } => json!({
             "v": VERSION, "type": "joined", "task": task, "dir": dir, "mode": mode,
             "first": first, "last": last, "terminals": terminals,
+        }),
+        PartyLine::Board { tasks } => json!({
+            "v": VERSION,
+            "type": "board",
+            "tasks": tasks.iter().map(|t| json!({
+                "task": t.task,
+                "title": t.title,
+                "dir": t.dir,
+                "status": t.status,
+                "group": t.group,
+                "updated_ms": t.updated_ms,
+            })).collect::<Vec<_>>(),
         }),
         PartyLine::Event(Numbered { task, n, at_ms, event }) => {
             let mut object = event_to_json(event);
@@ -42,6 +54,7 @@ pub fn parse_line(text: &str) -> Option<PartyLine> {
             last: number_of(&value, "last")?,
             terminals: number_of(&value, "terminals")? as usize,
         }),
+        "board" => Some(PartyLine::Board { tasks: board_tasks_of(&value)? }),
         "event" => Some(PartyLine::Event(Numbered {
             task: text_of(&value, "task")?.into(),
             n: number_of(&value, "n")?,
@@ -64,6 +77,10 @@ pub fn write_command(command: &PartyCommand) -> String {
     match command {
         PartyCommand::Send { id, text } => json!({ "v": VERSION, "type": "send", "id": id, "text": text }).to_string(),
         PartyCommand::Stop { id } => json!({ "v": VERSION, "type": "stop", "id": id }).to_string(),
+        PartyCommand::NewTask { id, dir, text } => json!({ "v": VERSION, "type": "new_task", "id": id, "dir": dir, "text": text }).to_string(),
+        PartyCommand::Open { id, task } => json!({ "v": VERSION, "type": "open", "id": id, "task": task }).to_string(),
+        PartyCommand::Resolve { id, task } => json!({ "v": VERSION, "type": "resolve", "id": id, "task": task }).to_string(),
+        PartyCommand::Reopen { id, task } => json!({ "v": VERSION, "type": "reopen", "id": id, "task": task }).to_string(),
     }
 }
 
@@ -75,6 +92,14 @@ pub fn parse_command(text: &str) -> Option<PartyCommand> {
     match text_of(&value, "type")? {
         "send" => Some(PartyCommand::Send { id: text_of(&value, "id")?.into(), text: text_of(&value, "text")?.into() }),
         "stop" => Some(PartyCommand::Stop { id: text_of(&value, "id")?.into() }),
+        "new_task" => Some(PartyCommand::NewTask {
+            id: text_of(&value, "id")?.into(),
+            dir: text_of(&value, "dir")?.into(),
+            text: text_of(&value, "text")?.into(),
+        }),
+        "open" => Some(PartyCommand::Open { id: text_of(&value, "id")?.into(), task: text_of(&value, "task")?.into() }),
+        "resolve" => Some(PartyCommand::Resolve { id: text_of(&value, "id")?.into(), task: text_of(&value, "task")?.into() }),
+        "reopen" => Some(PartyCommand::Reopen { id: text_of(&value, "id")?.into(), task: text_of(&value, "task")?.into() }),
         _ => None,
     }
 }
@@ -166,6 +191,7 @@ fn event_to_json(event: &PartyEvent) -> Value {
         PartyEvent::Steered { text } => json!({ "kind": "steered", "text": text }),
         PartyEvent::TurnEnded { turn, status, text } => json!({ "kind": "turn_ended", "turn": turn, "status": status, "text": text }),
         PartyEvent::Terminals { count } => json!({ "kind": "terminals", "count": count }),
+        PartyEvent::Status { status } => json!({ "kind": "status", "status": status }),
     }
 }
 
@@ -233,6 +259,7 @@ fn event_from_json(value: &Value) -> Option<PartyEvent> {
             text: text_of(value, "text")?.into(),
         },
         "terminals" => PartyEvent::Terminals { count: number_of(value, "count")? as usize },
+        "status" => PartyEvent::Status { status: text_of(value, "status")?.into() },
         _ => return None,
     })
 }
@@ -283,6 +310,22 @@ fn todos_of(value: &Value) -> Option<Vec<Todo>> {
     Some(todos)
 }
 
+fn board_tasks_of(value: &Value) -> Option<Vec<BoardTask>> {
+    let items = value.get("tasks")?.as_array()?;
+    let mut tasks = Vec::with_capacity(items.len());
+    for item in items {
+        tasks.push(BoardTask {
+            task: text_of(item, "task")?.into(),
+            title: text_of(item, "title")?.into(),
+            dir: text_of(item, "dir")?.into(),
+            status: text_of(item, "status")?.into(),
+            group: text_of(item, "group")?.into(),
+            updated_ms: number_of(item, "updated_ms")?,
+        });
+    }
+    Some(tasks)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -316,6 +359,7 @@ mod tests {
             PartyEvent::Steered { text: "also this".into() },
             PartyEvent::TurnEnded { turn: 2, status: "answered".into(), text: "Done.".into() },
             PartyEvent::Terminals { count: 2 },
+            PartyEvent::Status { status: "working".into() },
         ]
     }
 
@@ -342,6 +386,16 @@ mod tests {
     fn every_line_survives_json_and_back() {
         let lines = [
             PartyLine::Joined { task: "t1".into(), dir: "/p".into(), mode: "ask".into(), first: 1, last: 41, terminals: 2 },
+            PartyLine::Board {
+                tasks: vec![BoardTask {
+                    task: "t1".into(),
+                    title: "add dark mode".into(),
+                    dir: "/p".into(),
+                    status: "working".into(),
+                    group: "important".into(),
+                    updated_ms: 0,
+                }],
+            },
             PartyLine::Event(Numbered { task: "t1".into(), n: 1, at_ms: 7, event: PartyEvent::Terminals { count: 3 } }),
             PartyLine::Ack { id: "c7".into(), n: 43 },
             PartyLine::Refused { id: "c8".into(), why: "already answered".into() },
@@ -358,11 +412,53 @@ mod tests {
         let commands = [
             PartyCommand::Send { id: "c7".into(), text: "add dark mode".into() },
             PartyCommand::Stop { id: "c8".into() },
+            PartyCommand::NewTask { id: "c10".into(), dir: "/p".into(), text: "add dark mode".into() },
+            PartyCommand::Open { id: "c11".into(), task: "t1".into() },
+            PartyCommand::Resolve { id: "c12".into(), task: "t1".into() },
+            PartyCommand::Reopen { id: "c13".into(), task: "t1".into() },
         ];
         for command in commands {
             let text = write_command(&command);
             assert_eq!(parse_command(&text), Some(command.clone()), "command did not come back: {text}");
         }
+    }
+
+    #[test]
+    fn slice_two_wire_shapes_match_the_spec() {
+        let board = PartyLine::Board {
+            tasks: vec![BoardTask {
+                task: "k1".into(),
+                title: "fix bug".into(),
+                dir: "/p".into(),
+                status: "working".into(),
+                group: "important".into(),
+                updated_ms: 0,
+            }],
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(&write_line(&board)).unwrap(),
+            json!({"v":1,"type":"board","tasks":[{"task":"k1","title":"fix bug","dir":"/p","status":"working","group":"important","updated_ms":0}]})
+        );
+        assert_eq!(
+            event_to_json(&PartyEvent::Status { status: "waiting".into() }),
+            json!({"kind":"status","status":"waiting"})
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&write_command(&PartyCommand::NewTask { id: "c10".into(), dir: "/p".into(), text: "add dark mode".into() })).unwrap(),
+            json!({"v":1,"type":"new_task","id":"c10","dir":"/p","text":"add dark mode"})
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&write_command(&PartyCommand::Open { id: "c11".into(), task: "k1".into() })).unwrap(),
+            json!({"v":1,"type":"open","id":"c11","task":"k1"})
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&write_command(&PartyCommand::Resolve { id: "c12".into(), task: "k1".into() })).unwrap(),
+            json!({"v":1,"type":"resolve","id":"c12","task":"k1"})
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&write_command(&PartyCommand::Reopen { id: "c13".into(), task: "k1".into() })).unwrap(),
+            json!({"v":1,"type":"reopen","id":"c13","task":"k1"})
+        );
     }
 
     #[test]
