@@ -17,6 +17,7 @@ use serde::Deserialize;
 
 use super::mcp_discovery::McpScope;
 use super::mcp_list::{Answer as Told, Listed, Place, Provider};
+use super::plugin_hold::Holds;
 use super::process::process_group::Registered;
 use super::mcp_new_server::{text_without_keys, without_keys};
 use super::mcp_project_servers::{self, ProjectFile};
@@ -260,7 +261,10 @@ fn check_telling(scope: McpScope, dir: Option<&Path>, stopped: &Stop, each: impl
         McpScope::Claude => {
             let bin = env_file::lookup("CLAUDE_BIN").unwrap_or_else(|| "claude".into());
             let line = move |line: &str| parse_claude_list(line).into_iter().for_each(|(name, health)| each(name, health));
-            match run_telling(&bin, &["mcp", "list"], dir, CHECK_TIMEOUT, stopped, line) {
+            let here = dir.map_or_else(std::env::current_dir, |dir| Ok(dir.to_path_buf())).map_err(|e| format!("there is no folder to ask in: {e}"))?;
+            let words = Holds::words_for_claude(&here);
+            let words: Vec<&str> = words.iter().map(String::as_str).chain(["mcp", "list"]).collect();
+            match run_telling(&bin, &words, dir, CHECK_TIMEOUT, stopped, line) {
                 Ok(out) => Ok(Said::complete(parse_claude_list(&out))),
                 Err(f) => {
                     let answers = parse_claude_list(&f.partial);
