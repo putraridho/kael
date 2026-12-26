@@ -13,6 +13,8 @@ use crate::infrastructure::mcp_list::Provider;
 
 use super::Files;
 
+/// What is unread of a plugin whose files take longer to read than a turn or a page can wait.
+pub(super) const TOO_SLOW: &str = "all of its files in time";
 /// The most files, and bytes of them, that a yes can cover.
 const MOST_FILES: usize = 20_000;
 const MOST_BYTES: u64 = 128 * 1024 * 1024;
@@ -109,12 +111,26 @@ impl Files {
         self.whole.says == other.whole.says
     }
 
+    /// Whether the file of ChatGPT apps that its manifest names, if any, is the one that `other`'s does.
+    pub(in crate::infrastructure) fn names_the_apps_of(&self, other: &Self) -> bool {
+        let [its, others] = [self, other].map(|files| serde_json::from_str::<Value>(&files.whole.says).unwrap_or_default()["apps"].take());
+        its.is_null() || its == others
+    }
+
     /// The mark that a yes is for: another one once anything of the plugin changes. `None` until
     /// all of it was looked at.
     pub(super) fn mark(&self) -> Option<Mark> {
         let files = self.whole.files.as_ref().filter(|_| self.parts.unread.is_empty())?;
         let all = sha256::hex([self.parts.mark(), self.whole.says.clone(), files.mark.clone()].join("\n").as_bytes());
         Some(Mark { all, pythons: files.pythons.iter().map(|(file, mark)| (mark.clone(), file.clone())).collect() })
+    }
+
+    /// Whether all of it is still as it was when it was looked at.
+    pub(in crate::infrastructure) fn are_the_same_now(&self, end: Instant) -> bool {
+        let mut now = self.clone();
+        now.whole.files = None;
+        now.look_at_all(end);
+        now.mark().is_some_and(|now| Some(now) == self.mark())
     }
 
     /// Take `files` of Python's out of the folder, and look at it again until `end`.
@@ -180,7 +196,7 @@ fn all_of(folder: &Path, notes_of: Option<Provider>, end: Instant) -> Result<All
                 return Err(format!("more than {MOST_FILES} files"));
             }
             if Instant::now() >= end {
-                return Err("all of its files in time".into());
+                return Err(TOO_SLOW.into());
             }
             if about.is_symlink() {
                 let to = at.canonicalize().ok().filter(|to| to.starts_with(&root)).map(|to| short(&to));

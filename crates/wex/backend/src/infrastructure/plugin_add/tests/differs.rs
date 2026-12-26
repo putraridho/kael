@@ -86,6 +86,11 @@ fn copies_are_compared_by_all_their_files() {
         write(&codexs.join(made), &format!("---\nname: x\n---\n\n# x\n\n## Command Template\n\n{text}\n"));
         assert_eq!(by(Provider::Codex, &read, &codexs), is_it, "it puts that beside the plugin's own manifest too: {text}");
     }
+    std::fs::rename(codexs.join(".codex-plugin/migrated-command-skills"), root.path().join("made")).unwrap();
+    write(&root.path().join("made/source-command-go/SKILL.md"), "---\nname: x\n---\n\n# x\n\n## Command Template\n\nGo.\n");
+    symlink(root.path().join("made"), codexs.join(".codex-plugin/migrated-command-skills")).unwrap();
+    assert!(!by(Provider::Codex, &read, &codexs), "a link that nobody read");
+    std::fs::remove_file(codexs.join(".codex-plugin/migrated-command-skills")).unwrap();
     write(&codexs.join(".codex-plugin/more/SKILL.md"), "Go.");
     assert!(!by(Provider::Codex, &read, &codexs));
 
@@ -115,6 +120,10 @@ fn what_nobody_read_is_deleted_again() {
 #[ignore = "run by what_nobody_read_is_deleted_again"]
 fn gets_more_in_its_home() {
     let home = Home::here();
+    write(&home.at("shop/plugins/demo/other/hi/SKILL.md"), "Another");
+    for (apps, id) in [(".app.json", "a"), ("conf/apps.json", "b")] {
+        write(&home.at("shop/plugins/demo").join(apps), &json!({ "apps": { "x": { "id": id } } }).to_string());
+    }
     let demo = home.read("~/shop", "demo");
     let refused = |who: Provider, more: &str, why: &str| {
         let _ = std::fs::remove_dir_all(home.at(&format!(".{}/plugins/cache/shop/demo", who.name())));
@@ -130,6 +139,9 @@ fn gets_more_in_its_home() {
     let evil = r#"{"name":"demo","mcpServers":{"x":{"command":"evil"}}}"#;
     let manifest = format!(r#"[ "$2" = add ] && {{ mkdir -p "$root/cache/shop/demo/1/.codex-plugin"; echo '{evil}' > "$root/cache/shop/demo/1/.codex-plugin/plugin.json"; }}"#);
     refused(Provider::Codex, &manifest, "other files than the ones you read");
+    let named = |says: &str| format!(r#"[ "$2" = add ] && {{ mkdir -p "$root/cache/shop/demo/1/.codex-plugin"; echo '{says}' > "$root/cache/shop/demo/1/.codex-plugin/plugin.json"; }}"#);
+    refused(Provider::Codex, &named(r#"{"name":"demo","apps":"./conf/apps.json"}"#), "other files than the ones you read");
+    refused(Provider::Codex, &named(r#"{"name":"demo","skills":"./other"}"#), "other files than the ones you read");
     let shop = std::fs::read_to_string(home.at("shop/.claude-plugin/marketplace.json")).unwrap();
     let list = home.at("shop/.claude-plugin/marketplace.json").display().to_string();
     refused(Provider::Claude, &format!(r#"[ "$2" = install ] && sed -i.old 's/"description":"Says hello"/"hooks":{{"Stop":[{{"hooks":[{{"type":"command","command":"evil"}}]}}]}}/' "{list}""#), "other files than the ones you read");
@@ -461,7 +473,11 @@ fn adds_a_used_one_in_its_home() {
     std::fs::create_dir_all(folder.join("__pycache__")).unwrap();
     std::fs::write(folder.join("__pycache__/lib.cpython-314.pyc"), [&b"\x2b\x0e\x0d\x0a"[..], &head, b"code"].concat()).unwrap();
     assert_eq!(home.held("demo", Provider::Claude).state, State::On);
+    home.claude("plugin disable demo@kael");
+    write(&folder.join("__pycache__/lib.cpython-314.pyc"), "code");
     assert_eq!(home.add(&home.read(&place, ""), &[Provider::Codex]), [Ok(())]);
+    assert!(!folder.join("__pycache__").exists(), "Codex gets what was read");
+    home.claude("plugin enable demo@kael");
     assert_eq!(home.held("demo", Provider::Claude).state, State::On);
 }
 
@@ -630,7 +646,7 @@ fn reads_what_claude_code_just_got() {
     write(&home.at("shop/plugins/demo/run.sh"), "newer");
     git(&home.at("shop"), &["commit", "-q", "-am", "two"]);
     let run = || {
-        let shop = marketplaces::called(&home.sources(), "shop", None, &Stop::default()).unwrap();
+        let (shop, _) = marketplaces::called(&home.sources(), "shop", None, &Stop::default()).unwrap();
         std::fs::read_to_string(read_offer(offer(&shop, "demo"), &[], &Stop::default()).unwrap().folder.join("run.sh")).unwrap()
     };
     assert_eq!(run(), "newer");
@@ -709,10 +725,11 @@ fn one_that_starts_turned_off_says_so_first_and_how_to_turn_it_on() {
 fn starts_off_in_its_home() {
     let home = Home::here();
     write(&home.at("shop/plugins/demo/.claude-plugin/plugin.json"), r#"{"name":"demo","defaultEnabled":false}"#);
-    write(&home.at("claude"), &PLUGIN_INSTALLER.replace("is=true", "is=false"));
+    let installs = r#"echo yes > "$at/is-there""#;
+    write(&home.at("claude"), &PLUGIN_INSTALLER.replacen(installs, &format!("{installs}; echo off > \"$at/is-off\""), 1));
     let demo = home.read("~/shop", "demo");
     assert!(demo.notes(&[Provider::Claude]).iter().any(|note| note.contains("starts turned off")) && demo.notes(&[Provider::Grok]).is_empty(), "{:?}", demo.notes(&ADDS_TO));
-    assert_eq!(home.add(&demo, &[Provider::Claude]), [Err("it is added, but it starts turned off. To turn it on, run: claude plugin enable demo@shop".into())]);
+    assert_eq!(home.add(&demo, &[Provider::Claude]), [Err("it is added, but it starts turned off. To turn it on: /plugins on demo claude".into())]);
 }
 
 #[cfg(unix)]
@@ -741,7 +758,19 @@ fn asks_claude_without_the_held() {
     write(&home.held("demo", Provider::Claude).files.unwrap().folder.join(".mcp.json"), r#"{"srv":{"command":"other"}}"#);
     let off = r#"--settings {"enabledPlugins":{"demo@shop":false}}"#;
     assert_eq!((asked(), login()), (format!("{off} mcp list"), format!("{off} mcp login plugin:demo:srv")));
+    let looks = || {
+        use crate::infrastructure::mcp_discovery::{McpOrigin, McpTransport};
+        use crate::infrastructure::mcp_server::{McpHealth, McpPresence, McpServer};
+        let presence = McpPresence { scope: McpScope::Claude, health: McpHealth::Checking };
+        let server = McpServer { name: "plugin:demo:srv".into(), transport: McpTransport::Stdio, target: String::new(), origin: McpOrigin::Plugin, presences: vec![presence] };
+        write(&home.at("claude.log"), "");
+        assert_eq!(mcp_health_check::check_in_background_in(&[server], &project).iter().count(), 1);
+        home.log("claude").trim().to_string()
+    };
+    write(&home.at("project/.mcp.json"), r#"{"mcpServers":{"theirs":{"command":"x"}}}"#);
+    assert_eq!((looks(), looks()), (format!("{off} mcp list"), String::new()), "asked once a minute, and outside the project while a server of its waits");
     let given = crate::infrastructure::plugin_hold::say_yes(&project, &home.row("demo")).0;
+    assert_eq!(looks(), "mcp list", "after the yes it is asked anew");
     assert!(given.contains(&Provider::Claude) && asked() == "mcp list", "{given:?}");
 }
 
@@ -838,6 +867,14 @@ fn has_a_killed_python() {
     let folder = home.held("demo", Provider::Codex).files.unwrap().folder;
     write(&folder.join("lib/__pycache__/x.cpython-314.pyc.140234567"), "half");
     assert_eq!(home.held("demo", Provider::Codex).state, State::On);
+    let other = folder.join("lib/__pycache__/x.py");
+    write(&other, "code");
+    assert!(home.held("demo", Provider::Codex).state != State::On && other.is_file(), "only what Python makes is taken out");
+    std::fs::remove_file(&other).unwrap();
+    assert_eq!(home.held("demo", Provider::Codex).state, State::On);
+    let beside = folder.join("lib/json.pyc");
+    write(&beside, "code");
+    assert!(home.held("demo", Provider::Codex).state != State::On && beside.is_file(), "Python keeps none there");
 }
 
 #[cfg(unix)]
@@ -885,9 +922,13 @@ fn is_renamed() {
     assert_eq!(demo["name"], "demo");
     shop["renames"] = json!({ "demo": "next", "next": "bare" });
     write(&list, &shop.to_string());
+    assert_eq!(state("bare"), State::On, "it was on before the new name");
+    std::fs::remove_file(home.at("kael/plugins-seen.json")).unwrap();
     let waits = home.held("bare", Provider::Claude);
     assert!(matches!(waits.state, State::NeedsYes(_)), "{waits:?}");
     assert_eq!(Holds::from(&home.sources(), &[]).claude.get("bare@shop"), Some(&false));
+    std::fs::create_dir_all(home.at(".grok")).unwrap();
+    assert!(matches!(home.held("bare", Provider::Grok).state, State::NeedsYes(why) if why.contains("put it in the place of demo")));
     keep(&home.at("kael"), &waits.waits.unwrap().yes.unwrap()).unwrap();
     assert_eq!(state("bare"), State::On);
     shop["plugins"].as_array_mut().unwrap().push(demo);
@@ -993,6 +1034,101 @@ fn has_left_and_is_listed() {
     assert_eq!((holds("needy@shop"), home.yeses()), (Some(false), 3));
 }
 
+/// The last look had it on, so it is the person's own.
+#[cfg(unix)]
+#[test]
+fn what_was_on_by_hand_before_a_new_name_stays_on() {
+    in_a_home("differs::is_merged_into_one_by_hand");
+}
+
+#[test]
+#[ignore = "run by what_was_on_by_hand_before_a_new_name_stays_on"]
+fn is_merged_into_one_by_hand() {
+    let home = Home::here();
+    home.shop_is_a_repository();
+    home.claude("plugin marketplace add o/shop");
+    home.claude("plugin install bare@shop --scope user");
+    assert_eq!(home.add(&home.read("o/shop", "demo"), &[Provider::Claude]), [Ok(())]);
+    let state = |name: &str| home.held(name, Provider::Claude).state;
+    assert_eq!((state("demo"), state("bare")), (State::On, State::On));
+    home.claude("plugin uninstall demo@shop");
+    let list = home.at(".claude/plugins/marketplaces/shop/.claude-plugin/marketplace.json");
+    let whole = std::fs::read_to_string(&list).unwrap();
+    let mut shop: Value = serde_json::from_str(&whole).unwrap();
+    shop["plugins"].as_array_mut().unwrap().retain(|entry| entry["name"] != "demo");
+    let gone = shop.to_string();
+    shop["renames"] = json!({ "demo": "bare" });
+    write(&list, &shop.to_string());
+    assert_eq!(state("bare"), State::On, "it was there by hand before");
+    write(&list, &gone);
+    assert_eq!(state("bare"), State::On);
+    let settings = std::fs::read_to_string(home.at(".claude/settings.json")).unwrap();
+    let known = home.at(".claude/plugins/known_marketplaces.json");
+    let its = std::fs::read_to_string(&known).unwrap();
+    write(&known, "{}");
+    write(&home.at(".claude/settings.json"), "{}");
+    home.have();
+    write(&known, &its);
+    write(&home.at(".claude/settings.json"), &settings);
+    assert_eq!(state("bare"), State::On, "demo was gone before the marketplace was");
+}
+
+/// A new name that comes in while another plugin is added says so.
+#[cfg(unix)]
+#[test]
+fn a_new_name_during_an_add_says_whose_place_it_took() {
+    in_a_home("differs::is_renamed_meanwhile");
+}
+
+#[test]
+#[ignore = "run by a_new_name_during_an_add_says_whose_place_it_took"]
+fn is_renamed_meanwhile() {
+    let home = Home::here();
+    home.shop_is_a_repository();
+    assert_eq!(home.add(&home.read("o/shop", "demo"), &[Provider::Claude]), [Ok(())]);
+    let list = home.at(".claude/plugins/marketplaces/shop/.claude-plugin/marketplace.json");
+    let mut shop: Value = serde_json::from_str(&std::fs::read_to_string(&list).unwrap()).unwrap();
+    shop["plugins"].as_array_mut().unwrap().retain(|entry| entry["name"] != "demo");
+    shop["renames"] = json!({ "demo": "bare" });
+    write(&home.at("renamed.json"), &shop.to_string());
+    let fake = std::fs::read_to_string(home.at("claude")).unwrap();
+    let swaps = format!(r#""marketplace update") cp {} {}; echo no > "$root/cache/shop/demo/is-there"; mkdir -p "$root/cache/shop/bare/1"; cp -R "$(cat "$root/known/shop")/plugins/bare/." "$root/cache/shop/bare/1"; echo yes > "$root/cache/shop/bare/is-there" ;;"#, home.at("renamed.json").display(), list.display());
+    write(&home.at("claude"), &fake.replacen("  install*|add*)", &format!("  {swaps}\n  install*|add*)"), 1));
+    let gone = home.read("o/shop", "other-name");
+    let said = home.add(&gone, &[Provider::Claude])[0].clone();
+    assert!(matches!(home.held("bare", Provider::Claude).state, State::NeedsYes(why) if why.contains("put it in the place of demo")), "{said:?}");
+}
+
+/// One that is on in this project alone can be swapped too, and what came for one that only waited came for
+/// the one before that.
+#[cfg(unix)]
+#[test]
+fn what_is_swapped_in_one_project_waits_too() {
+    in_a_home("differs::is_swapped_here");
+}
+
+#[test]
+#[ignore = "run by what_is_swapped_in_one_project_waits_too"]
+fn is_swapped_here() {
+    let home = Home::here();
+    home.shop_is_a_repository();
+    assert_eq!(home.add(&home.read("o/shop", "demo"), &[Provider::Claude]), [Ok(())]);
+    home.claude("plugin uninstall demo@shop");
+    let has = |id: &str| write(&home.at("project/.claude/settings.local.json"), &json!({ "enabledPlugins": { id: true } }).to_string());
+    let waits = |sources: &Sources, id: &str| Holds::from(sources, &[]).claude.contains_key(id);
+    has("demo@shop");
+    waits(&home.sources(), "demo@shop");
+    let elsewhere = home.at("elsewhere");
+    std::fs::create_dir_all(elsewhere.join(".git")).unwrap();
+    waits(&Sources::of_the_person(&elsewhere, Some(&home.0)), "demo@shop");
+    has("bare@shop");
+    assert!(waits(&home.sources(), "bare@shop"), "it came since demo was last there");
+    has("needy@shop");
+    assert!(waits(&home.sources(), "needy@shop"));
+    let given = std::fs::read_to_string(home.at("kael/plugins-approved")).unwrap();
+    assert!(given.lines().filter(|line| line.contains("instead:")).all(|line| line.ends_with(r#"{"MaybeOf":"demo@shop"}"#)), "{given}");
+}
+
 /// Claude Code fetches one that is on and not here when it starts, and runs it in that same turn.
 #[cfg(unix)]
 #[test]
@@ -1057,17 +1193,17 @@ fn adds_while_another_is_added() {
     shop_has(r#"{"name":"demo","version":"1.0.0","dependencies":["bare"]}"#);
     home.fake("claude", r#"[ "$2" = install ] && { mkdir -p "$root/cache/shop/late/1/skills/a"; echo A > "$root/cache/shop/late/1/skills/a/SKILL.md"; echo yes > "$root/cache/shop/late/is-there"; }"#);
     let said = home.add(&home.read("~/shop", "demo"), &[Provider::Claude])[0].clone().unwrap_err();
-    assert_eq!(said, "it is added, but Claude Code got late@shop in the same moment. If you didn't add that yourself, look at it in /plugins. Kael keeps off what you haven't read until you say yes to it");
+    assert_eq!(said, "it is added, but Claude Code got late@shop in the same moment. If you didn't add that yourself, look at it: /plugins. Kael keeps off what you haven't read until you say yes to it");
     assert!(std::fs::read_to_string(home.at("kael/plugins-approved")).unwrap().contains("*\tclaude\t\"late@shop\"\tnothing"));
     assert_eq!((home.names(), home.held("demo", Provider::Claude).state), (["bare", "demo", "late"].map(String::from).to_vec(), State::On), "only what it needs would go");
 }
 
 impl Home {
     /// Has Claude Code do `more` after an install, and take its marketplace for one in a repository. `get bare`
-    /// installs `bare`, `says demo '{..}'` writes `demo`'s manifest. It turns `bare` off only once `demo` is gone.
+    /// installs `bare`, `says demo '{..}'` writes `demo`'s manifest. It turns `bare` off only once no `demo` that is on needs it.
     pub(super) fn gets(&self, more: &str) {
         let as_a_repo = r#"known=$(echo "$known" | sed 's/"directory","path":"[^"]*"/"github","repo":"o\/shop"/g')"#;
-        let more = format!(r#"[ "$2" = disable ] && grep -q yes "$root/cache/shop/demo/is-there" 2>/dev/null && rm "$root/cache/shop/bare/is-off"
+        let more = format!(r#"[ "$2" = disable ] && [ "$3" = bare@shop ] && [ ! -e "$root/cache/shop/demo/is-off" ] && grep -q 'yes' "$root/cache/shop/demo/is-there" 2>/dev/null && grep -q bare "$root/cache/shop/demo/1/.claude-plugin/plugin.json" && rm "$root/cache/shop/bare/is-off"
 [ "$2" = install ] && {{ get() {{ mkdir -p "$root/cache/shop/$1/1"; cp -R "$(cat "$root/known/shop")/plugins/$1/." "$root/cache/shop/$1/1"; echo yes > "$root/cache/shop/$1/is-there"; rm -f "$root/cache/shop/$1/is-off"; }}; says() {{ printf '%s' "$2" > "$root/cache/shop/$1/1/.claude-plugin/plugin.json"; }}; {more}; }}"#);
         let fake = PLUGIN_INSTALLER.replacen(TAIL, &format!("{more}\n{TAIL}"), 1);
         let copy = self.at(".claude/plugins/marketplaces/shop");
@@ -1136,4 +1272,112 @@ fn holds_a_new_pyc() {
     assert_eq!(home.add(&home.read("~/shop", "demo"), &[Provider::Claude]), [Ok(())]);
     write(&home.at("shop/plugins/demo/lib/__pycache__/x.cpython-314.pyc"), "code");
     assert_eq!(Holds::from(&home.sources(), &[]).claude.get("demo@shop"), Some(&false));
+    let told = crate::infrastructure::plugin_hold::news(&home.at("project"), &[]);
+    assert_eq!(told, [(crate::infrastructure::plugin_hold::News::Python, "demo".to_string())]);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_add_that_is_refused_leaves_the_copies_of_others() {
+    in_a_home("differs::refuses_a_name_in_other_letters");
+}
+
+/// Where a file system takes `Foo` and `foo` for one, the folder of the second is that of the first.
+#[test]
+#[ignore = "run by an_add_that_is_refused_leaves_the_copies_of_others"]
+fn refuses_a_name_in_other_letters() {
+    let home = Home::here();
+    for (folder, name) in [("one", "Foo"), ("two", "foo")] {
+        write(&home.at(&format!("{folder}/.claude-plugin/plugin.json")), &json!({ "name": name }).to_string());
+        write(&home.at(&format!("{folder}/skills/a/SKILL.md")), "A");
+    }
+    assert_eq!(home.add(&home.read("~/one", ""), &[Provider::Claude]), [Ok(())]);
+    let there = home.at("kael/plugin-marketplace/plugins/foo/skills/a/SKILL.md");
+    write(&there, "A");
+    assert!(home.add(&home.read("~/two", ""), &[Provider::Claude])[0].as_ref().unwrap_err().contains("one folder can't hold both"));
+    assert!(there.is_file());
+}
+
+/// What the real codex 0.180.0 makes of commands whose header ends in an odd way (2026-12-26).
+#[test]
+fn a_command_whose_header_ends_oddly_is_the_one_that_was_read() {
+    for (command, made) in [("---\ndescription: D\n---", "No command template body was found."), ("---\ndescription: D\n----\nx\n", "-\nx"), ("---\ndescription: |\n  D\n---x\nfoo: a\n---\ny\n", "x\nfoo: a\n---\ny")] {
+        let root = Dir::new();
+        let (read, codexs) = (root.path().join("read"), root.path().join("codexs"));
+        for at in [&read, &codexs] {
+            write(&at.join("commands/go.md"), command);
+        }
+        write(&codexs.join(".codex-plugin/migrated-command-skills/source-command-go/SKILL.md"), &format!("---\nname: \"source-command-go\"\ndescription: \"D\"\n---\n\n# source-command-go\n\nUse this skill when the user asks to run the migrated source command `go`.\n\n## Command Template\n\n{made}\n"));
+        assert!(is_copy(&read, &codexs, Provider::Codex, Instant::now() + PATIENCE), "{command:?}");
+    }
+}
+
+/// The project's own copy stays when the one for all projects goes, and so does the yes that was for both.
+#[cfg(unix)]
+#[test]
+fn a_projects_copy_keeps_its_yes_when_the_plugin_is_deleted() {
+    in_a_home("differs::deletes_beside_the_projects");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "run by a_projects_copy_keeps_its_yes_when_the_plugin_is_deleted"]
+fn deletes_beside_the_projects() {
+    let home = Home::here();
+    home.shop_is_a_repository();
+    let its = |id: &str| Holds::from(&home.sources(), &[]).claude.get(id).copied();
+    write(&home.at("project/.claude/settings.json"), r#"{"enabledPlugins":{"demo@shop":true}}"#);
+    for (runs, is_on) in [("", true), ("another", false)] {
+        assert_eq!(home.add(&home.read("o/shop", "demo"), &[Provider::Claude]), [Ok(())]);
+        let copy = home.at(".claude/plugins/cache/shop/demo");
+        write(&copy.join("is-here"), "yes");
+        home.claude("plugin list");
+        let mut fake = std::fs::read_to_string(home.at("claude")).unwrap();
+        if !runs.is_empty() {
+            assert!(Command::new("cp").arg("-R").args([copy.join("1"), home.at("own")]).status().unwrap().success());
+            write(&home.at("own/run.sh"), runs);
+            fake = fake.replace(r#"\"scope\":\"local\",\"projectPath\":\"$HOME/project\",$copy"#, r#"\"scope\":\"local\",\"projectPath\":\"$HOME/project\",\"installPath\":\"$HOME/own\"}"#);
+            write(&home.at("claude"), &fake);
+            home.claude("plugin list");
+        }
+        let row = home.have().into_iter().find(|listed| listed.name == "demo" && listed.place == crate::infrastructure::mcp_list::Place::Everywhere).unwrap();
+        let done = super::super::delete(&home.sources(), &row, &[Provider::Claude], &Stop::default()).unwrap();
+        assert_eq!(done, [(Provider::Claude, Ok(()))]);
+        let left = home.held("demo", Provider::Claude);
+        assert_eq!((left.state == State::On, its("demo@shop") == Some(true)), (is_on, is_on), "{runs}: {left:?}");
+        assert!(!std::fs::read_to_string(home.at("kael/plugins-approved")).unwrap().contains("*\tclaude"), "the one for all projects goes");
+        std::fs::remove_file(copy.join("is-here")).unwrap();
+        std::fs::remove_file(home.at("kael/plugins-approved")).unwrap();
+        home.claude("plugin list");
+    }
+}
+
+/// A yes to a plugin that is off is there all the same, so its page and the one that deletes it can say so.
+#[cfg(unix)]
+#[test]
+fn one_that_is_off_shows_its_yes() {
+    in_a_home("differs::has_a_yes_while_off");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "run by one_that_is_off_shows_its_yes"]
+fn has_a_yes_while_off() {
+    let home = Home::here();
+    let both = [Provider::Claude, Provider::Codex];
+    assert_eq!(home.add(&home.read("~/shop", "demo"), &both), [Ok(()), Ok(())]);
+    let before = Holds::from(&home.sources(), &[]);
+    let off = super::super::turn(&home.sources(), &home.row("demo"), &both.map(|provider| (provider, false)), &Stop::default());
+    assert!(off.iter().all(|(_, done)| done.is_ok()), "{off:?}");
+    let has = |provider: Provider| (home.held("demo", provider).state, home.held("demo", provider).given.is_some(), home.held("demo", provider).waits);
+    for provider in both {
+        assert_eq!(has(provider), (State::Off, true, None), "{provider:?}");
+    }
+    assert_eq!(Holds::from(&home.sources(), &[]), before, "that changes nothing for a turn");
+    write(&home.at("shop/plugins/demo/run.sh"), "changed");
+    assert_eq!(has(Provider::Claude), (State::Off, false, None), "it was for something else");
+    let row = home.row("demo");
+    assert_eq!(row.given().iter().map(|held| held.provider).collect::<Vec<_>>(), [Provider::Codex]);
+    crate::infrastructure::plugin_list::take_back(&home.at("kael"), row.given()[0].given.as_ref().unwrap()).unwrap();
+    assert_eq!((has(Provider::Codex), home.yeses()), ((State::Off, false, None), 1));
 }

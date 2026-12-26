@@ -1,18 +1,21 @@
 //! Kael's own marketplace: Claude Code and Codex install a plugin only from one, so Kael makes
 //! one of the plugins that the person adds from a repository or a folder of their own.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use kael_shared::infrastructure::settings_file;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
-use super::{is_a_name, Source, ToAdd, PATIENCE};
+use super::{is_a_name, shown, Repo, Source, ToAdd, PATIENCE};
 use crate::infrastructure::mcp_list::Provider;
 use crate::infrastructure::mcp_project_servers::settings;
 use crate::infrastructure::plugin_list::{is_alike, is_pythons, take_out as take_away};
 
 pub const NAME: &str = "kael";
+/// Which folder of the person's each copy was made of, by the plugin's name.
+const FOLDERS: &str = "folders.json";
 const LIST: &str = ".claude-plugin/marketplace.json";
 const PLUGINS: &str = "plugins";
 
@@ -38,15 +41,21 @@ pub fn source(source: &Source, name: &str) -> Value {
     }
 }
 
+/// What is in `file`, whose text is `text`.
+fn table(file: &Path, text: &str) -> Result<Map<String, Value>, String> {
+    if text.trim().is_empty() { Ok(Map::new()) } else { serde_json::from_str(text).map_err(|e| format!("Kael can't read {} ({e}). Fix that file, then try again", file.display())) }
+}
+
 fn change(user: &Path, edit: impl FnOnce(&mut Vec<Value>)) -> Result<(), String> {
-    settings_file::update(&folder(user).join(LIST), true, |text| {
-        let mut list: Value = if text.trim().is_empty() { json!({}) } else { serde_json::from_str(text).map_err(|e| e.to_string())? };
-        let mut plugins = list["plugins"].as_array().cloned().unwrap_or_default();
+    let file = folder(user).join(LIST);
+    settings_file::update(&file, true, |text| {
+        let mut list = table(&file, text)?;
+        let mut plugins = list.get("plugins").and_then(Value::as_array).cloned().unwrap_or_default();
         edit(&mut plugins);
-        list["name"] = NAME.into();
-        list["owner"] = json!({ "name": "Kael" });
-        list["description"] = "Plugins that you added in Kael from a repository or a folder".into();
-        list["plugins"] = plugins.into();
+        list.insert("name".into(), NAME.into());
+        list.insert("owner".into(), json!({ "name": "Kael" }));
+        list.insert("description".into(), "Plugins that you added in Kael from a repository or a folder".into());
+        list.insert("plugins".into(), plugins.into());
         serde_json::to_string_pretty(&list).map(|text| text + "\n").map_err(|e| e.to_string())
     })
 }
@@ -84,14 +93,59 @@ pub fn put(user: &Path, plugin: &ToAdd) -> Result<(), String> {
         return Err(format!("you added another plugin called {other} in Kael, and one folder can't hold both: delete that one first"));
     }
     if matches!(plugin.offer.source, Source::Folder(_)) {
-        let to = folder(user).join(PLUGINS).join(name);
-        clear(&to)?;
-        copy(&plugin.folder, &to).map_err(|e| format!("couldn't copy it: {e}"))?;
+        let at = |name: &str| folder(user).join(PLUGINS).join(name);
+        let (to, new, old) = (at(name), at(&format!(".new-{name}")), at(&format!(".old-{name}")));
+        clear(&new)?;
+        copy(&plugin.folder, &new).map_err(|e| format!("couldn't copy it: {e}"))?;
+        clear(&old)?;
+        let has_one = std::fs::rename(&to, &old).is_ok();
+        std::fs::rename(&new, &to).map_err(|e| {
+            let _ = has_one.then(|| std::fs::rename(&old, &to));
+            format!("couldn't put its copy in {}: {e}", to.display())
+        })?;
+        let _ = clear(&old);
     }
+    remember(user, name, if let Source::Folder(folder) = &plugin.offer.source { Some(folder) } else { None })?;
     change(user, |plugins| {
         plugins.retain(|entry| entry["name"] != name.as_str());
         plugins.push(plugin.offer.entry.clone());
     })
+}
+
+fn remember(user: &Path, name: &str, made_of: Option<&PathBuf>) -> Result<(), String> {
+    let file = folder(user).join(FOLDERS);
+    if made_of.is_none() && !file.is_file() {
+        return Ok(());
+    }
+    settings_file::update(&file, true, |text| {
+        let mut all = table(&file, text)?;
+        all.remove(name);
+        all.extend(made_of.map(|folder| (name.to_string(), folder.to_string_lossy().into())));
+        serde_json::to_string_pretty(&all).map(|text| text + "\n").map_err(|e| e.to_string())
+    })
+}
+
+/// The folder that the copy of the plugin `name` was made of; `None` for one of a repository.
+pub fn made_of(user: &Path, name: &str) -> Option<PathBuf> {
+    let all = settings(&folder(user).join(FOLDERS), true).ok().flatten()?;
+    all[name].as_str().map(PathBuf::from)
+}
+
+/// Where each plugin there came from, by its name: a repository or a folder of the person's.
+pub fn places(user: &Path) -> BTreeMap<String, String> {
+    let list = settings(&folder(user).join(LIST), true).ok().flatten().unwrap_or_default();
+    let place = |entry: &Value| {
+        let (name, source) = (entry["name"].as_str()?, &entry["source"]);
+        let repo = || Some(Repo { url: source["url"].as_str()?.into(), at: source["ref"].as_str().map(str::to_string) });
+        let place = made_of(user, name).map(|folder| folder.display().to_string()).or_else(|| Some(shown(&repo()?, source["path"].as_str())))?;
+        Some((name.to_string(), place))
+    };
+    list["plugins"].as_array().into_iter().flatten().filter_map(place).collect()
+}
+
+/// Whether the plugin `name` there is a copy of a folder.
+pub fn is_copied(user: &Path, name: &str) -> bool {
+    folder(user).join(PLUGINS).join(name).is_dir()
 }
 
 /// Take the plugin called `name` out again.
@@ -100,7 +154,8 @@ pub fn take_out(user: &Path, name: &str) -> Result<(), String> {
         return Err("that is no plugin's name".into());
     }
     change(user, |plugins| plugins.retain(|entry| entry["name"] != name))?;
-    clear(&folder(user).join(PLUGINS).join(name))
+    remember(user, name, None)?;
+    ["", ".new-", ".old-"].iter().try_for_each(|before| clear(&folder(user).join(PLUGINS).join(format!("{before}{name}"))))
 }
 
 /// Take away the copy in `folder`.

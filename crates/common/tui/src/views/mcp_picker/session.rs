@@ -38,6 +38,8 @@ pub struct Left {
     pub said: Vec<Said>,
     /// Sign in to this server with this provider's CLI.
     pub login: Option<(String, Place, Provider)>,
+    /// Show this plugin.
+    pub plugin: Option<String>,
 }
 
 /// Show the servers until the person picks a sign-in or leaves; the answers of the checks redraw
@@ -59,6 +61,7 @@ pub fn run(servers: &impl Servers, start: &Start, style: Style) -> Option<Left> 
     let _pastes = Pastes::marked();
     let size = || (terminal::width(), terminal::rows());
     let (mut drawn_at, mut stale) = (size(), true);
+    let mut plugin = None;
     let login = 'keys: loop {
         while let Some(answer) = checks.as_ref().map(|checks| checks.answers.try_recv()) {
             match answer {
@@ -92,6 +95,10 @@ pub fn run(servers: &impl Servers, start: &Start, style: Style) -> Option<Left> 
             match picker.take(event) {
                 Outcome::Continue => {}
                 Outcome::Login { server, place, provider } => break 'keys Some((server, place, provider)),
+                Outcome::Plugin(name) => {
+                    plugin = Some(name);
+                    break 'keys None;
+                }
                 Outcome::Cancelled => break 'keys None,
                 Outcome::Change(change) => {
                     drop(checks.take());
@@ -118,7 +125,7 @@ pub fn run(servers: &impl Servers, start: &Start, style: Style) -> Option<Left> 
         }
     };
     block.clear();
-    Some(Left { said: picker.take_said(), login })
+    Some(Left { said: picker.take_said(), login, plugin })
 }
 
 /// Makes the change while Ctrl-C can still stop it; `show` draws it, and whether that was asked.

@@ -4,7 +4,7 @@ use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 use crate::infrastructure::mcp_new_server::without_comments;
-pub(super) use kael_shared::infrastructure::project_folders::{in_main_repository, main_repository, plain, real, up_to, upwards};
+pub(super) use kael_shared::infrastructure::project_folders::{in_main_repository, main_repository, plain, real, trusted_repository, up_to, upwards};
 
 /// The largest file that is read. The servers go to a provider on its command line, which holds
 /// little more than this for one argument.

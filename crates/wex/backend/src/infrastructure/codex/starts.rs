@@ -2,6 +2,7 @@
 //! yes to.
 
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::path::Path;
 
 use kael_approval::application::extensions::Places;
@@ -42,6 +43,12 @@ pub(super) fn keeps_versions(dir: &Path) -> bool {
     Yeses::any_was_given(Places::from_env(dir).user.as_deref(), Provider::Codex)
 }
 
+/// `name` as a key of a table in the words for Codex.
+pub(in crate::infrastructure) fn quoted(name: &str) -> String {
+    let plain = |c: char| if c.is_ascii_alphanumeric() || "@-_. ".contains(c) { c.to_string() } else { format!("\\U{:08X}", u32::from(c)) };
+    format!("\"{}\"", name.chars().map(plain).collect::<String>())
+}
+
 /// The words that start the server of a turn in `dir`.
 pub(super) fn words(dir: &Path) -> Vec<String> {
     let starts = if keeps_versions(dir) {
@@ -52,13 +59,41 @@ pub(super) fn words(dir: &Path) -> Vec<String> {
     starts.words()
 }
 
+/// The login that Codex keeps, or nothing where another one from the environment goes before it.
+/// FOUND with codex 0.180.0 (2026-12-26): OpenAI's list is fetched then, as without a login.
 fn auth() -> String {
+    that_counts(kept_login(), std::env::var_os("CODEX_ACCESS_TOKEN"))
+}
+
+fn that_counts(kept: String, token: Option<OsString>) -> String {
+    if token.is_none_or(|token| token.is_empty()) { kept } else { String::new() }
+}
+
+fn kept_login() -> String {
     codex_home().and_then(|home| std::fs::read_to_string(home.join("auth.json")).ok()).unwrap_or_default()
 }
 
 /// Whether Codex takes OpenAI's plugins from the person's ChatGPT account, so far as its files tell.
 pub(in crate::infrastructure) fn has_an_account() -> bool {
     is_with_chatgpt(&own_codex_config(), &auth())
+}
+
+/// Which of the person's plugins a turn in `dir` goes without, though Codex by itself would have them, and
+/// why.
+pub(in crate::infrastructure) fn misses_the_account(dir: &Path) -> Option<&'static str> {
+    if keeps_versions(dir) { misses(&own_codex_config(), other_codex_configs(dir), &auth()) } else { None }
+}
+
+fn misses(config: &toml::Table, others: Option<Vec<toml::Table>>, auth: &str) -> Option<&'static str> {
+    let Some(others) = others else {
+        return (!codex_feature_is_off(config, "plugins")).then_some("your plugins, because Kael can't read one of the settings files that Codex reads here");
+    };
+    let has_none = std::iter::once(config).chain(&others).any(|config| codex_feature_is_off(config, "plugins"));
+    match starts(config, Some(others), auth) {
+        Starts::WithFolders(_) if has_none => None,
+        starts @ Starts::WithFolders(_) if starts.clone().words() == WITHOUT_PLUGINS => Some("the plugins of your ChatGPT account, because the settings files that Codex reads here name too many marketplaces"),
+        _ => None,
+    }
 }
 
 /// `others`: the configs that Codex reads beside the person's. Each marketplace there counts, whatever
@@ -107,7 +142,6 @@ fn keeps_the_login(config: &toml::Table, auth: &str) -> bool {
 }
 
 impl Starts {
-    /// Of what JSON writes in quotes, TOML takes all but U+007F.
     fn words(self) -> Vec<String> {
         let plain = vec![WITHOUT_PLUGINS[0].to_string()];
         match self {
@@ -115,8 +149,7 @@ impl Starts {
             Self::WithoutPlugins => WITHOUT_PLUGINS.map(str::to_string).into(),
             Self::WithFolders(names) if names.is_empty() => plain,
             Self::WithFolders(names) => {
-                let quoted = |name: String| Value::from(name).to_string().replace('\u{7f}', "\\u007F");
-                let each: Vec<String> = names.into_iter().map(|name| format!("{}={{source_type=\"local\"}}", quoted(name))).collect();
+                let each: Vec<String> = names.into_iter().map(|name| format!("{}={{source_type=\"local\"}}", quoted(&name))).collect();
                 let markets = format!("marketplaces={{{}}}", each.join(","));
                 if markets.len() > LONGEST { Self::WithoutPlugins.words() } else { [plain, vec!["-c".into(), markets]].concat() }
             }
@@ -157,6 +190,28 @@ mod tests {
         let project: toml::Table = "[marketplaces.kael]\nsource_type = \"git\"\nsource = \"https://x.test/a/b\"\n[marketplaces.other]\nsource_type = \"git\"\n".parse().unwrap();
         assert_eq!(starts(&own, Some(vec![project]), CHATGPT), Starts::WithFolders(vec!["kael".into(), "other".into()]));
         assert_eq!(starts(&own, None, CHATGPT), Starts::WithoutPlugins, "nobody can tell what the project names");
+    }
+
+    #[test]
+    fn a_login_from_the_environment_goes_before_the_one_that_codex_keeps() {
+        let words = |token: Option<&str>| words_with("", &that_counts(CHATGPT.into(), token.map(OsString::from)));
+        assert_eq!((words(None), words(Some(""))), (vec!["app-server".into()], vec!["app-server".into()]));
+        assert_eq!(words(Some("at-x")), WITHOUT_PLUGINS);
+    }
+
+    #[test]
+    fn that_the_accounts_plugins_are_missing_is_told_where_only_kael_leaves_them_out() {
+        let table = |text: &str| text.parse::<toml::Table>().unwrap();
+        let many = table(&(0..2000).map(|n| format!("[marketplaces.m{n}]\n")).collect::<String>());
+        let of = |config: &str, others: Option<Vec<toml::Table>>, auth: &str| misses(&table(config), others, auth);
+        for auth in [CHATGPT, KEY] {
+            assert_eq!(of("", None, auth), Some("your plugins, because Kael can't read one of the settings files that Codex reads here"));
+        }
+        assert_eq!(of("", Some(vec![many.clone()]), CHATGPT), Some("the plugins of your ChatGPT account, because the settings files that Codex reads here name too many marketplaces"));
+        let no_remote = "[features]\nremote_plugin = false\n";
+        for none in [of("", Some(Vec::new()), CHATGPT), of("", Some(vec![many.clone()]), ""), of(no_remote, Some(Vec::new()), CHATGPT), of("[features]\nplugins = false\n", None, CHATGPT), of("", Some(vec![many, table(no_remote)]), CHATGPT)] {
+            assert_eq!(none, None, "Codex by itself has them in none of these, or Kael keeps them");
+        }
     }
 
     #[test]

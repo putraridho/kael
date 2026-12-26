@@ -1,11 +1,14 @@
 //! Deleting a plugin from the AIs that have it.
 
-use kael_backend::infrastructure::mcp_list::Provider;
-use kael_backend::infrastructure::plugin_add::{is_the_same, keeps};
-use kael_backend::infrastructure::plugin_list::{Held, Listed, State};
+use std::path::Path;
+
+use kael_approval::domain::visible_text::visible;
+use kael_backend::infrastructure::mcp_list::{Place, Provider};
+use kael_backend::infrastructure::plugin_add::{can_be_another, keeps, KAELS};
+use kael_backend::infrastructure::plugin_list::{Listed, State};
 
 use super::adding::in_words;
-use super::draw::{title, Keys};
+use super::draw::{title, unread, Keys};
 use super::reader::Reader;
 use super::ticks::{Tick, Ticks};
 use super::{AtWork, Shelf};
@@ -21,22 +24,36 @@ pub(super) struct Deleting {
     needed_by: Vec<String>,
 }
 
-/// Whether an AI that names no marketplace may have a plugin of its own there, which only has the
-/// same name as the others'.
-fn is_another(plugin: &Listed, held: &Held) -> bool {
-    !held.id.contains('@') && !plugin.held.iter().all(|other| other.provider == held.provider || other.through_claude || is_the_same(held, other))
+/// What becomes of the files, and of the person's yes where there is one. A folder of theirs stays.
+fn its_files(shelf: &Shelf, plugin: &Listed, from: &[Provider]) -> String {
+    let goes = || plugin.held.iter().filter(|held| from.contains(&held.provider));
+    let own: Option<String> = goes().find_map(|held| Some(visible(&held.own_folder()?.display().to_string())));
+    let yes = if goes().any(|held| held.given.is_some()) { ", and your yes to what it runs" } else { "" };
+    match own {
+        Some(folder) if goes().all(|held| held.own_folder().is_some()) => format!("The plugin goes{yes}, but not its files: {folder} is a folder of yours, and stays."),
+        Some(folder) => format!("Its files go{yes}. {folder} is a folder of yours, and stays."),
+        None => {
+            let made_of = shelf.places.get(&plugin.name).filter(|place| Path::new(place).is_absolute() && goes().any(|held| held.from.as_deref() == Some(KAELS)));
+            let stays = made_of.map(|folder| format!(" {} is a folder of yours, and stays.", visible(folder))).unwrap_or_default();
+            format!("Its files go{yes}.{stays}")
+        }
+    }
 }
 
 /// What goes with a plugin.
 /// `needed_by`: the plugins that need this one in Claude Code.
 pub(super) fn what_goes(shelf: &Shelf, plugin: &Listed, from: &[Provider], needed_by: &[String]) -> String {
-    let what = if plugin.pack.is_some() { "This deletes its folder from Kael." } else { "Its files go, and your yes to what it runs." };
+    let what = if plugin.pack.is_some() { "This deletes its folder from Kael.".to_string() } else { its_files(shelf, plugin, from) };
     let claudes = match (from.contains(&Provider::Claude), from.contains(&Provider::Grok)) {
         (true, true) => " Claude Code and Grok also delete the settings and the data that the plugin saved there.",
         (true, false) => " Claude Code also deletes the settings and the data that the plugin saved there.",
         (false, true) => " Grok also deletes the data that the plugin saved there.",
         (false, false) => "",
     };
+    let later = if from.contains(&Provider::Claude) { " Claude Code stops using its copy at once, and clears the files away later." } else { "" };
+    let its = plugin.by(Provider::Claude).filter(|_| from.contains(&Provider::Claude) && plugin.place == Place::Everywhere).map(|held| &held.id);
+    let has_its_own = |other: &Listed| other.place == Place::Project && other.by(Provider::Claude).is_some_and(|held| held.files.is_some() && Some(&held.id) == its);
+    let here = if shelf.plugins.iter().any(has_its_own) { " This project's own copy stays in Claude Code." } else { "" };
     let again = if from.contains(&Provider::Antigravity) { "You can add it again, unless you made it yourself in Antigravity: then no copy is left." } else { "You can add it again." };
     let needy: Vec<&str> = needed_by.iter().map(String::as_str).filter(|_| from.contains(&Provider::Claude)).collect();
     let needy = match needy.as_slice() {
@@ -45,13 +62,13 @@ pub(super) fn what_goes(shelf: &Shelf, plugin: &Listed, from: &[Provider], neede
         several => format!(" {} need it there, and stop working.", in_words(several)),
     };
     let is_on = |provider: Provider| plugin.by(provider).is_some_and(|held| held.state == State::On);
-    let still = if from.contains(&Provider::Grok) && !from.contains(&Provider::Claude) && is_on(Provider::Claude) { " Grok then uses Claude's, so it still has the plugin." } else { "" };
-    let others: Vec<&str> = plugin.held.iter().filter(|held| !from.contains(&held.provider) && is_another(plugin, held)).map(|held| held.provider.name()).collect();
+    let still = if from.contains(&Provider::Grok) && !from.contains(&Provider::Claude) && is_on(Provider::Claude) { " Grok then uses Claude Code's, so it still has the plugin." } else { "" };
+    let others: Vec<&str> = plugin.held.iter().filter(|held| !from.contains(&held.provider) && can_be_another(plugin, held)).map(|held| held.provider.name()).collect();
     let others = if others.is_empty() { String::new() } else { format!(" In {} it can be another plugin of the same name.", in_words(&others)) };
     let elsewhere: String = shelf.called_otherwise(plugin).into_iter().map(|(provider, name)| format!(" In {} it is called {name}, and stays there.", provider.name())).collect();
     let has_hooks = plugin.by(Provider::Codex).and_then(|held| held.files.as_ref()).is_some_and(|files| !files.parts.hooks.is_empty());
-    let codexs = if has_hooks && from.contains(&Provider::Codex) { " Codex keeps its own yes to its hooks: with the same ones it won't ask again." } else { "" };
-    format!("{what}{claudes}{codexs}{needy}{still}{others}{elsewhere} {again}")
+    let codexs = if has_hooks && from.contains(&Provider::Codex) { " Codex keeps its own yes to its hooks: for the same version it won't ask again." } else { "" };
+    format!("{what}{claudes}{later}{here}{codexs}{needy}{still}{others}{elsewhere} {again}")
 }
 
 impl Deleting {
@@ -63,7 +80,7 @@ impl Deleting {
         let all: Vec<Tick> = plugin.held.iter().map(|held| Tick {
             provider: held.provider,
             from: held.from.clone().filter(|_| !is_one),
-            is_on: (only.is_empty() && !is_another(plugin, held) || only.contains(&held.provider)) && id.is_none_or(|id| held.id.eq_ignore_ascii_case(id)),
+            is_on: (only.is_empty() && !can_be_another(plugin, held) || only.contains(&held.provider)) && id.is_none_or(|id| held.id.eq_ignore_ascii_case(id)),
             why_not: keeps(plugin, held),
         }).collect();
         let is_kaels = plugin.pack.is_some();
@@ -91,6 +108,7 @@ impl Deleting {
         if !self.is_kaels {
             rows.push(section("delete it from", "", width, lk));
             rows.extend(self.ticks.rows(width, lk));
+            rows.extend(unread(shelf, width, lk));
             rows.push(String::new());
         }
         if self.can_be {

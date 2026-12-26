@@ -11,7 +11,7 @@ pub fn title(place: Place) -> &'static str {
     match place {
         Place::Everywhere => "all my projects",
         Place::Project => "this project",
-        Place::Plugin => "from a Claude plugin",
+        Place::Plugin => "from a plugin",
         Place::ClaudeAi => "from claude.ai",
         Place::Kael => "built in",
     }
@@ -32,7 +32,7 @@ impl McpPicker {
             for provider in &self.around.providers {
                 match s.by(*provider) {
                     Some(held) => providers.extend(self.provider_rows(s, held, width, &lk)),
-                    None if s.place.is_a_file() => providers.extend(self.without_it(s, *provider, width, &lk)),
+                    None if s.place.is_a_file() || s.place == Place::Plugin => providers.extend(self.without_it(s, *provider, width, &lk)),
                     None => {}
                 }
             }
@@ -43,6 +43,7 @@ impl McpPicker {
                 Action::Login(provider) => format!("Log in with {}", provider.name()),
                 Action::Edit => "Edit, or add it to more providers".to_string(),
                 Action::Delete => "Delete".to_string(),
+                Action::Plugin => "Open its plugin, to turn it off, update it or delete it".to_string(),
                 Action::Back => "Back".to_string(),
             };
             actions.push(list_row(i == action, &text, width, &lk));
@@ -81,7 +82,7 @@ impl McpPicker {
     /// `  – grok   not added`. Grok reads Claude's settings as well as its own.
     fn without_it(&self, s: &Listed, provider: Provider, width: usize, lk: &Look) -> Vec<String> {
         let row = format!("  {} {}", lk.faint("–"), lk.faint(&format!("{}  {}", cell(provider.name(), self.provider_width()), cell("not added", STATE))));
-        let too = provider == Provider::Grok && s.by(Provider::Claude).is_some();
+        let too = s.place.is_a_file() && provider == Provider::Grok && s.by(Provider::Claude).is_some();
         self.beside(row, if too { "but it also reads Claude's" } else { "" }, width, lk)
     }
 
@@ -103,10 +104,9 @@ impl McpPicker {
     fn what_to_do(&self, s: &Listed) -> Vec<String> {
         let name = clean(&crate::command::as_typed(&s.name));
         match s.place {
-            Place::Plugin => return vec!["Turn it off with its plugin, in Claude Code: /plugin".into()],
             Place::ClaudeAi => return vec!["Change it in your connector settings on claude.ai".into()],
             Place::Kael => return vec!["It lets the lead model hand work to other providers. /agents off turns it off".into()],
-            Place::Everywhere | Place::Project => {}
+            Place::Everywhere | Place::Project | Place::Plugin => {}
         }
         let mut lines = Vec::new();
         if s.held.iter().any(|held| held.health == McpHealth::NeedsApproval && held.hidden.is_none()) {

@@ -510,7 +510,7 @@ pub fn mcp_text(list: &[Listed], style: Style, width: usize, on_a_screen: bool) 
     let place = |place: Place| match place {
         Place::Everywhere => "all projects",
         Place::Project => "this project",
-        Place::Plugin => "Claude plugin",
+        Place::Plugin => "a plugin",
         Place::ClaudeAi => "claude.ai",
         Place::Kael => "built in",
     };
@@ -746,13 +746,13 @@ mod tests {
     #[test]
     fn mcp_text_renders_empty_and_populated_tables() {
         let mcp_text = |list: &[Listed], style, width| super::mcp_text(list, style, width, true);
-        let kaels = Listed { name: "kael".into(), place: Place::Kael, held: Vec::new() };
+        let kaels = Listed { name: "kael".into(), place: Place::Kael, held: Vec::new(), brought: None };
         let empty = mcp_text(&[kaels], OFF, 80);
         assert!(empty.contains("none yet") && empty.contains("No servers yet") && empty.contains("/mcp add"), "{empty}");
         assert!(empty.lines().all(|l| display_width(l) <= 80), "{empty}");
 
         let held = |provider, health| Held { provider, file: None, values: Vec::new(), target: "https://example.com/mcp".into(), remote: true, health, hidden: None };
-        let server = Listed { name: "test-server".into(), place: Place::Project, held: vec![held(Provider::Claude, McpHealth::NeedsApproval), held(Provider::Grok, McpHealth::Unknown)] };
+        let server = Listed { name: "test-server".into(), place: Place::Project, held: vec![held(Provider::Claude, McpHealth::NeedsApproval), held(Provider::Grok, McpHealth::Unknown)], brought: None };
         let populated = mcp_text(std::slice::from_ref(&server), OFF, 100);
         assert!(populated.contains("test-server   this project   claude (needs your yes), grok   https://example.com/mcp"), "{populated}");
         assert!(populated.contains("/mcp login"), "{populated}");

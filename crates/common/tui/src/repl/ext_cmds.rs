@@ -14,8 +14,8 @@ use kael_shared::infrastructure::system_host::SystemHost;
 use crate::render::extension_view as view;
 use crate::repl::skill_host::Skills;
 use crate::repl::plugin_host::Plugins;
-use crate::repl::plugin_lines::{self, Line, Typed};
-use crate::views::plugin_screen::{Answer, PluginScreen, Shelf};
+use crate::repl::plugin_lines::{self, Does, Line, Typed};
+use crate::views::plugin_screen::{Answer, PluginHost, PluginScreen, Shelf};
 use crate::views::skill_screen::{Door, Leave, SkillScreen};
 use crate::render::look::{menu_top, Look};
 use kael_backend::infrastructure::mcp_project_servers::{self, CodexRules};
@@ -132,6 +132,18 @@ fn no_skill(lib: &Library, name: &str, style: crate::render::Style) -> String {
     failed(&format!("no skill named {name}.{hint}"), &lk)
 }
 
+/// The screen that `/plugins <words>` opens.
+pub(super) fn plugin_screen(shelf: Shelf, host: impl PluginHost + 'static, words: &str, does: Option<Does>, line: Line) -> PluginScreen {
+    let open = |words: &str| PluginScreen::open(shelf, words).with(Box::new(host));
+    match does {
+        Some(Does::Add) => open("").only(line.only).adding(line.place.as_deref(), &line.words),
+        Some(Does::Delete) => open(&line.words).only(line.only).deleting(),
+        Some(Does::Update) => open(&line.words).only(line.only).updating(),
+        Some(Does::Turn(on)) => open(&line.words).only(line.only).switching(on),
+        None => open(words),
+    }
+}
+
 impl Repl {
     /// Every provider with its switch, for the Providers rows of `/settings`.
     fn provider_switches(&self) -> Vec<ProviderSwitch> {
@@ -221,55 +233,85 @@ impl Repl {
     }
 
     /// `/plugins [name or words]`, `/plugins add [words, repository or folder]` and
-    /// `/plugins delete <name>`. Where there is no full screen to do it on, also
-    /// `/plugins approve <name>` and `/plugins forget <name>`.
+    /// `/plugins delete|update|on|off <name>`. Where there is no full screen to do it on, also
+    /// `/plugins approve <name>` and `/plugins forget <name>`. A name in quotes is only a name.
     async fn plugins(&mut self, words: &str, io: &mut Io<'_>) {
-        let local_only = self.engine.guards_and_settings().0.privacy.local_only();
-        let host = Plugins { dir: self.engine.dir().to_path_buf(), home: self.home.as_deref().map(std::path::PathBuf::from), local_only };
-        let shelf = host.shelf();
+        let (host, shelf) = self.shelf_of_plugins();
+        let name = crate::command::unquoted(words);
+        if name != words && shelf.has(name) {
+            return self.page_of_plugin(name);
+        }
         let (first, name) = words.split_once(char::is_whitespace).map_or((words, ""), |(first, name)| (first, name.trim()));
-        let does = |known: &[&str]| known.contains(&first) && !shelf.has(words);
-        let (adds, deletes) = (does(&["add", "install"]), does(&["delete", "remove", "uninstall"]));
+        let does = Does::in_line(&shelf, words);
         let answer = match first {
+            _ if shelf.has_own(words) => None,
             "approve" => Some(Answer::Yes),
             "forget" => Some(Answer::TakeBack),
             _ => None,
         };
-        let words = if answer.is_some() { name } else { words };
         let line = Line::of(name, host.home.as_deref(), &host.dir);
+        let name = crate::command::unquoted(name);
+        let words = if answer.is_some() { name } else { words };
         if self.console.full_screen() {
-            let open = |words: &str, host: Plugins| PluginScreen::open(shelf, words).with(Box::new(host));
-            self.console.view(match () {
-                () if adds => open("", host).only(line.only).adding(line.place.as_deref(), &line.words),
-                () if deletes => open(&line.words, host).only(line.only).deleting(),
-                () => open(words, host),
-            });
+            self.console.view(plugin_screen(shelf, host, words, does, line));
             return self.project_servers_settled();
         }
-        match answer.filter(|_| !name.is_empty()) {
-            Some(answer) => self.answer_plugin(&host, &shelf, name, answer),
-            None if (adds || deletes) && !name.is_empty() => self.change_plugin(host, shelf, line, adds, io).await,
-            None => {
-                let page = shelf.text(if adds || deletes { "" } else { words }, self.console.width(), &Look::new(self.out_style()));
-                self.page_out(&page);
+        match (answer.filter(|_| !name.is_empty()), does.filter(|_| !name.is_empty())) {
+            (Some(answer), _) => self.answer_plugin(&host, &shelf, name, answer),
+            (None, Some(does)) => self.change_plugin(host, shelf, line, does, io).await,
+            (None, None) => {
+                let lk = Look::new(self.out_style());
+                let page = shelf.text(if does.is_some() { "" } else { words }, self.console.width(), &lk);
+                let how = does.and_then(Does::how).filter(|_| !shelf.plugins.is_empty()).map(|how| format!("\n{}", lk.faint(how)));
+                self.page_out(&(page + &how.unwrap_or_default()));
             }
         }
     }
 
-    /// Add or delete the plugin of `line`. It is shown first, and that is done once the same line is
+    fn shelf_of_plugins(&mut self) -> (Plugins, Shelf) {
+        let local_only = self.engine.guards_and_settings().0.privacy.local_only();
+        let host = Plugins { dir: self.engine.dir().to_path_buf(), home: self.home.as_deref().map(std::path::PathBuf::from), local_only };
+        let shelf = host.shelf();
+        (host, shelf)
+    }
+
+    /// The page of the plugin of exactly this name, whatever the name says: another program wrote it, and
+    /// nobody typed it. One that was deleted since `/mcp` showed it has none, so the list says so.
+    pub(super) fn page_of_plugin(&mut self, name: &str) {
+        let (host, shelf) = self.shelf_of_plugins();
+        let is_there = shelf.has(name) || !shelf.notes.is_empty() || self.mcp_listed().iter().any(|listed| listed.brought.as_ref().is_some_and(|brought| brought.plugin == name));
+        let gone = (!is_there).then(|| format!("{name} isn't installed any more"));
+        let words = if gone.is_some() { "" } else { name };
+        if self.console.full_screen() {
+            let screen = PluginScreen::open(shelf, words).with(Box::new(host));
+            self.console.view(match gone {
+                Some(gone) => screen.saying(gone),
+                None => screen,
+            });
+            return self.project_servers_settled();
+        }
+        let lk = Look::new(self.out_style());
+        let page = shelf.text(words, self.console.width(), &lk);
+        let how = || lk.faint(&format!("To change it: /plugins update {0}, /plugins off {0} or /plugins delete {0}", visible(name)));
+        self.page_out(&match gone {
+            Some(gone) => format!("{}\n{page}", failed(&visible(&gone), &lk)),
+            None => format!("{page}\n{}", how()),
+        });
+    }
+
+    /// Do that with the plugin of `line`. It is shown first, and that is done once the same line is
     /// entered again.
-    async fn change_plugin(&mut self, host: Plugins, shelf: Shelf, line: Line, adds: bool, io: &mut Io<'_>) {
+    async fn change_plugin(&mut self, host: Plugins, shelf: Shelf, line: Line, does: Does, io: &mut Io<'_>) {
         let (shown, width, style) = (self.project_servers.shown.clone(), self.console.width(), self.out_style());
-        let label = if adds { "getting the plugin" } else { "looking at the plugin" };
-        let work = move |stop: &Arc<_>| if adds { host.typed_add(&shelf, &line, &shown, stop, (width, &Look::new(style))) } else { host.typed_delete(&shelf, &line, &shown, stop, (width, &Look::new(style))) };
-        let came = crate::repl::session::turn_race::run_job(&self.console, label, io.interrupt, work).await;
+        let work = move |stop: &Arc<_>| host.typed(does, &shelf, &line, &shown, stop, (width, &Look::new(style)));
+        let came = crate::repl::session::turn_race::run_job(&self.console, does.label(), io.interrupt, work).await;
         let lk = Look::new(style);
         plugin_lines::forget(&mut self.project_servers.shown);
         match came {
             Ok(Typed::Done(line)) => self.console.out(&done(&line, &lk)),
-            Ok(Typed::ToRead { page, mark }) => {
+            Ok(Typed::ToRead { page, end, mark, .. }) => {
                 self.project_servers.shown.extend(mark);
-                self.page_out(&page);
+                self.page_out(&if end.is_empty() { page } else { format!("{page}\n{end}") });
             }
             Err(why) => self.console.out(&failed(&visible(&why), &lk)),
         }
@@ -285,10 +327,11 @@ impl Repl {
         };
         let wanted: Vec<&Listed> = named.iter().filter(can).copied().collect();
         if wanted.is_empty() {
+            let typed = visible(&crate::command::as_typed(name));
             let name = visible(name);
             let why = match answer {
                 _ if named.is_empty() => format!("there is no plugin called {name}"),
-                Answer::Yes if named.iter().any(|plugin| plugin.needs_you()) => format!("Kael can't give your yes to {name}: /plugins {name} says why"),
+                Answer::Yes if named.iter().any(|plugin| plugin.needs_you()) => format!("Kael can't give your yes to {name}: /plugins {typed} says why"),
                 Answer::Yes => format!("{name} doesn't wait for your yes"),
                 Answer::TakeBack => format!("{name} has no yes of yours for this project"),
             };
@@ -298,7 +341,7 @@ impl Repl {
         if answer == Answer::Yes && !versions.iter().all(|version| self.project_servers.shown.contains(version)) {
             self.project_servers.shown.extend(versions);
             let page = shelf.text(name, self.console.width(), &lk);
-            let end = lk.faint(&format!("That is what you would say yes to. If you trust it, enter the same line again: /plugins approve {}", visible(name)));
+            let end = lk.faint(&format!("That is what you would say yes to. If you trust it, enter the same line again: /plugins approve {}", visible(&crate::command::as_typed(name))));
             return self.page_out(&format!("{page}\n{end}"));
         }
         for plugin in wanted {

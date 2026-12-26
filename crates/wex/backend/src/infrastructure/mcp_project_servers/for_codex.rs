@@ -24,6 +24,8 @@ pub struct ForCodex {
     pub servers: Entries,
     /// `plugins.<id>.enabled`, for this thread only: see [`Holds`].
     pub plugins: BTreeMap<String, bool>,
+    /// See [`Holds::off_in_codex`].
+    pub off: Vec<String>,
     /// Whether a config that Codex reads there, the person's, the project's or this computer's, turns off all plugins.
     pub no_plugins: bool,
 }
@@ -36,7 +38,8 @@ pub fn for_codex(dir: &Path, writes: bool) -> ForCodex {
     let read_from = files::up_to(&real, &root_markers(&person));
     folders.extend(read_from.iter().map(|f| f.to_string_lossy().into_owned()));
     let no_plugins = plugins_are_off(&person, other_configs(dir).as_deref());
-    ForCodex { plugins: Holds::of(dir, &[]).codex, no_plugins, ..for_codex_of(&super::read_by(super::user_dir(dir).as_deref(), dir), &folders, &person, writes) }
+    let holds = Holds::of(dir, &[]);
+    ForCodex { off: holds.off_in_codex, plugins: holds.codex, no_plugins, ..for_codex_of(&super::read_by(super::user_dir(dir).as_deref(), dir), &folders, &person, writes) }
 }
 
 /// The folders that Codex's configs let a thread write to besides its own.
@@ -128,6 +131,7 @@ pub(super) fn for_codex_of(project: &ProjectServers, folders: &[String], person:
         trust: folders.iter().filter_map(trust).collect(),
         servers: project.of(ProjectFile::Codex).filter_map(|s| Some((s.name.clone(), entry_for(s, person)?))).collect(),
         plugins: BTreeMap::new(),
+        off: Vec::new(),
         no_plugins: false,
     }
 }
@@ -138,15 +142,16 @@ pub(in crate::infrastructure) fn is_off(config: &toml::Table, feature: &str) -> 
 }
 
 /// Whether the configs that Codex reads turn off all plugins. `others`: see [`other_configs`]. The computer's
-/// counts where the person's says nothing, and any of the project's counts. Where Kael can't tell, it is so.
+/// counts where the person's says nothing, and any of the project's and of an administrator's counts. Where Kael can't tell, it is so.
 pub(super) fn plugins_are_off(person: &toml::Table, others: Option<&[toml::Table]>) -> bool {
     let says = |config: &toml::Table| config.get("features")?.get("plugins")?.as_bool();
-    let Some([projects @ .., computers]) = others else { return true };
-    projects.iter().any(|project| says(project) == Some(false)) || says(person).or(says(computers)) == Some(false)
+    let Some([firm @ .., computers]) = others else { return true };
+    firm.iter().any(|config| says(config) == Some(false)) || says(person).or(says(computers)) == Some(false)
 }
 
-/// The configs that Codex reads in `dir` beside the person's: this computer's and the project's. `None`
-/// when Kael can't tell what one of them says.
+/// The configs that Codex reads in `dir` beside the person's: the project's, the two that an administrator
+/// puts beside this computer's, and that one, which is the last. `None` when Kael can't tell what one of
+/// them says.
 /// <https://learn.chatgpt.com/docs/config-file/config-basic#configuration-precedence>
 pub(in crate::infrastructure) fn other_configs(dir: &Path) -> Option<Vec<toml::Table>> {
     let programs = std::env::var_os("ProgramData").filter(|_| cfg!(windows)).map(|data| Path::new(&data).join(r"OpenAI\Codex\config.toml"));
@@ -155,12 +160,14 @@ pub(in crate::infrastructure) fn other_configs(dir: &Path) -> Option<Vec<toml::T
 
 pub(super) fn other_configs_of(dir: &Path, person: &toml::Table, home: Option<&Path>, computers: &Path) -> Option<Vec<toml::Table>> {
     let read = |text: Result<Option<String>, String>| text.ok()?.unwrap_or_default().parse::<toml::Table>().ok();
+    let beside = |name: &str| read(files::settings_text(&computers.with_file_name(name), true));
+    let administrators = [beside("managed_config.toml")?, beside("requirements.toml")?];
     let computers = read(files::settings_text(computers, true))?;
     let own = home.map(files::real);
     let markers = root_markers(if person.contains_key(ROOT_MARKERS) { person } else { &computers });
     let folders = files::up_to(dir, &markers).into_iter().map(|folder| folder.join(".codex")).filter(|codex| own.as_ref() != Some(&files::real(codex)));
     let projects: Option<Vec<toml::Table>> = folders.map(|codex| read(files::text(&codex.join("config.toml")))).collect();
-    projects.map(|all| [all, vec![computers.clone()]].concat())
+    projects.map(|all| [all, administrators.into(), vec![computers.clone()]].concat())
 }
 
 /// The plugins that the project's own configs switch on and off for Codex, the nearest folder's

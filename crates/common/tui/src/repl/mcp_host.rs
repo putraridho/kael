@@ -31,7 +31,7 @@ pub(super) fn installed(provider: Provider) -> bool {
 /// What there is to say of the whole list.
 pub(super) fn notes(read: &Read, project: &ProjectServers) -> Vec<String> {
     let waiting = project_servers::notices(project, "/mcp approve");
-    waiting.into_iter().chain(read.unread.iter().map(|why| format!("{why}, so its servers are missing here"))).collect()
+    waiting.into_iter().chain(read.unread.iter().map(|why| format!("{why}, so its servers are missing here"))).chain(read.untold.iter().map(|why| visible(why))).collect()
 }
 
 impl McpHost {
@@ -106,7 +106,7 @@ impl McpHost {
 
 /// Whether Kael can take `held` out of its file.
 fn can_remove(place: Place, held: &Held, dir: &Path) -> bool {
-    Listed { name: String::new(), place, held: Vec::new() }.can_remove(held, dir)
+    Listed { name: String::new(), place, held: Vec::new(), brought: None }.can_remove(held, dir)
 }
 
 fn in_place(place: Place) -> &'static str {
@@ -178,5 +178,18 @@ impl Servers for McpHost {
         });
         let done = (!to.is_empty()).then(|| Said { done: true, half: false, text: format!("added {} for {place} · {} · to {}{trust}", add.name, add.server.spec.about(), in_a_row(&to)) });
         change.into_iter().chain(done).chain(not).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_kael_couldnt_read_is_said_with_the_list() {
+        let read = Read { unread: vec!["x is not valid JSON".into()], untold: vec!["Kael can't read all of the plugin a\u{1b}[31mb".into()], ..Read::default() };
+        let said = notes(&read, &ProjectServers::default());
+        assert_eq!(said[0], "x is not valid JSON, so its servers are missing here");
+        assert!(said.len() == 2 && said[1].starts_with("Kael can't read all of the plugin a") && !said[1].contains('\u{1b}'), "{said:?}");
     }
 }

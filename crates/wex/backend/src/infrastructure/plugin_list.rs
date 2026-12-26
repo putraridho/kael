@@ -25,16 +25,17 @@ pub use parts::{Hook, Other, Parts, Program, Server, TextFile};
 pub(in crate::infrastructure) use asked::{is_claudes_own, in_skills, is_fetched, is_one_place, surely_in_skills, switches, OF_GROKS_ORGANIZATION};
 pub(in crate::infrastructure) use at_work::{AtWork, Change, Kind, Standing};
 pub use asked::Sources;
-pub(in crate::infrastructure) use copies::{has_packages, is_alike, is_copy, is_copy_in_use};
+pub(in crate::infrastructure) use copies::{changed_files, has_packages, is_alike, is_copy, is_copy_in_use};
 pub use read::{read, Read};
 pub(in crate::infrastructure) use read::LATE;
-pub(in crate::infrastructure) use read::{is_a_name_in_grok, read_in};
+pub(in crate::infrastructure) use left_out::is_in_its_folder;
+pub(in crate::infrastructure) use read::{has_no_hooks, hooks_for_codex, is_a_name_in_grok, is_in_codex, read_in, yes_in_codex};
 pub use texts::library;
 pub use unpacked::Unpacked;
 pub(in crate::infrastructure) use whole::{is_pythons, mark_of, sizes_of, take_out};
 pub use whole::Whole;
 pub use yes::{keep, take_back, For, Yes, Yeses};
-pub(in crate::infrastructure) use yes::{expect, expect_unless_known, forget, keep_only, settle};
+pub(in crate::infrastructure) use yes::{expect, expect_unless_known, forget, keep_old_in_codex, keep_only, settle};
 
 /// How a plugin stands with a provider.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,14 +52,17 @@ pub enum State {
     Broken(String),
 }
 
+/// Why Claude Code uses another copy than the one for all projects.
+const THE_PROJECTS: &str = "this project has its own copy of it, and Claude Code takes that one here";
+/// The same, where only the project has the plugin on.
+const ONLY_THE_PROJECTS: &str = "this project has its own copy of it, and Claude Code takes that one here. In your other projects it is off";
+
 /// What waits for the person's yes in a provider's copy of a plugin.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Waits {
     pub why: Why,
     /// The yes to all that it runs now; `None` when Kael can't read all of that.
     pub yes: Option<Yes>,
-    /// The hooks that Codex wants a yes to as well.
-    pub hooks: Vec<CodexHook>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,10 +71,14 @@ pub enum Why {
     Project,
     /// Something in it changed since the person said yes.
     Changed,
+    /// It came while Kael did something with another plugin, or that changed it, and there never was a yes.
+    Unasked,
     /// All that is new since the yes are files called like those that Python makes.
     Python,
     /// It takes a yes, and Kael can't read all that it runs.
     Unclear,
+    /// It takes a yes, and its files aren't here yet.
+    Away,
     /// It came in the place of one that the person said yes to, or can have.
     Renamed,
     /// Codex runs its hooks only after a yes.
@@ -123,6 +131,16 @@ impl Held {
         self.files.as_ref().map(|files| files.folder.as_path())
     }
 
+    /// Whether it is for all projects, but this one has a copy of its own that goes before it.
+    pub fn gives_way_here(&self) -> bool {
+        matches!(&self.state, State::Unused(why) if why == THE_PROJECTS || why == ONLY_THE_PROJECTS)
+    }
+
+    /// [`Self::gives_way_here`], and it is off everywhere else.
+    pub fn is_off_elsewhere(&self) -> bool {
+        matches!(&self.state, State::Unused(why) if why == ONLY_THE_PROJECTS)
+    }
+
     fn needs_you(&self) -> bool {
         matches!(self.state, State::NeedsYes(_)) || self.waits.is_some() && !matches!(self.state, State::Off | State::Broken(_))
     }
@@ -131,9 +149,15 @@ impl Held {
         self.waits.as_ref().is_some_and(|waits| waits.yes.is_some())
     }
 
+    /// The folder that the provider loads it from, where that is not a copy but one of the person's own.
+    pub fn own_folder(&self) -> Option<&std::path::Path> {
+        let is_its = self.provider == Provider::Claude && self.is_from_here && self.from.as_deref() != Some(crate::infrastructure::plugin_add::KAELS);
+        self.folder().filter(|folder| is_its && !folder.to_string_lossy().replace('\\', "/").contains("/plugins/cache/"))
+    }
+
     /// Whether Kael keeps it from the provider's turns.
     pub fn is_held_back(&self) -> bool {
-        self.waits.as_ref().is_some_and(|waits| matches!(waits.why, Why::Project | Why::Changed | Why::Python | Why::Unclear | Why::Renamed))
+        self.waits.as_ref().is_some_and(|waits| matches!(waits.why, Why::Project | Why::Changed | Why::Unasked | Why::Python | Why::Unclear | Why::Away | Why::Renamed))
     }
 }
 

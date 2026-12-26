@@ -187,7 +187,7 @@ fn a_manifest_names_all_commands_and_agents_in_claude_and_all_parts_in_grok() {
     world.write("cache/demo/.claude-plugin/plugin.json", r#"{"name":"demo","commands":{"about":{"content":"Tell"}}}"#);
     let one = world.one();
     assert_eq!(parts(&one, Provider::Claude).commands, ["about"]);
-    assert!(why(&one, Provider::Grok).contains("can't read its manifest"));
+    assert!(why(&one, Provider::Grok).contains("can't read its plugin.json"));
 }
 
 #[test]
@@ -221,7 +221,7 @@ fn codex_asks_only_for_hooks_that_it_reads_and_that_are_on() {
     std::fs::rename(folder.join("hooks/hooks.json"), folder.join("hooks.json")).unwrap();
     assert_eq!(state(&world.one(), Provider::Codex), Some(&State::On));
     std::fs::rename(folder.join(".claude-plugin/plugin.json"), folder.join("plugin.json")).unwrap();
-    assert!(why(&world.one(), Provider::Codex).contains("finds no manifest"));
+    assert!(why(&world.one(), Provider::Codex).contains("finds no plugin.json"));
 }
 
 #[test]
@@ -262,6 +262,15 @@ fn a_very_large_file_or_no_time_does_not_say_that_files_are_missing() {
     let all = read(&world.sources());
     assert!(started.elapsed().as_secs() < 2 && all.unread.is_empty(), "{:?}", started.elapsed());
     assert_eq!(row(&all, "a", Place::Everywhere).unwrap().by(Provider::Codex).unwrap().without.last().unwrap(), "maybe more commands");
+    world.write(".codex/plugins/cache/market/c/1.0.0/agents/a.md", "x");
+    std::fs::create_dir_all(world.at(".codex/plugins/cache/market/c/1.0.0/commands")).unwrap();
+    std::fs::File::create(world.at(".codex/plugins/cache/market/c/1.0.0/commands/big.md")).unwrap().set_len(200 << 20).unwrap();
+    let config = std::fs::read_to_string(world.at(".codex/config.toml")).unwrap();
+    world.write(".codex/config.toml", &format!("{config}[plugins.\"c@market\"]\nenabled = true\n"));
+    let c = read(&world.sources());
+    let c = row(&c, "c", Place::Everywhere).unwrap();
+    assert!(!matches!(state(c, Provider::Codex), Some(State::Unused(_))), "Codex can take what Kael couldn't read: {c:?}");
+    world.write(".codex/config.toml", &config);
 
     let late = read::read_until(&world.sources(), std::time::Instant::now());
     let of = |name: &str| row(&late, name, Place::Everywhere).unwrap();
@@ -337,6 +346,17 @@ fn of_two_that_claude_has_under_one_name_nobody_can_tell_which_grok_takes() {
     world.write(".claude/settings.json", r#"{"enabledPlugins":{"demo@a":true,"demo@b":true}}"#);
     let both = read(&world.sources()).plugins;
     assert_eq!(both.iter().map(|listed| state(listed, Provider::Grok).unwrap()).collect::<Vec<_>>(), [&State::Installed, &State::Installed]);
+
+    let world = World::new();
+    world.market("market", "github", &json!([{"name": "one", "source": "./plugins/one"}, {"name": "two", "source": "./plugins/two"}]));
+    for entry in ["one", "two"] {
+        demo(&world.at(&format!("markets/market/plugins/{entry}")));
+        named(&world.at(&format!("markets/market/plugins/{entry}")), "same");
+    }
+    world.write(".claude/settings.json", r#"{"enabledPlugins":{"one@market":true,"two@market":true}}"#);
+    world.write(".grok/config.toml", "[plugins]\nenabled = [\"same\"]\n");
+    let same: Vec<State> = read(&world.sources()).plugins.iter().flat_map(|listed| &listed.held).filter(|held| held.id == "same@market").map(|held| held.state.clone()).collect();
+    assert!(!same.is_empty() && same.iter().all(|state| *state == State::Installed), "two entries that call themselves the same: {same:?}");
 }
 
 /// `nice@m` of Claude Code's, whose manifest in the marketplace calls it `calls_itself`; those that Grok
@@ -465,7 +485,7 @@ fn groks_manifests_come_in_its_own_order_and_a_folder_with_no_part_is_no_plugin(
     assert_eq!(world.one().name, "top");
     write(&folder.join("plugin.json"), "{");
     world.write(".grok/config.toml", "[plugins]\nenabled = [\"zz\"]\n");
-    assert!(why(&world.one(), Provider::Grok).contains("can't read its manifest"));
+    assert!(why(&world.one(), Provider::Grok).contains("can't read its plugin.json"));
 }
 
 /// Passes for root, who can read every folder.

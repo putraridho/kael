@@ -17,7 +17,7 @@ fn held(provider: Provider, target: &str, health: McpHealth) -> Held {
 }
 
 fn server(name: &str, place: Place, held: Vec<Held>) -> Listed {
-    Listed { name: name.into(), place, held }
+    Listed { name: name.into(), place, held, brought: name.strip_prefix("plugin:").and_then(|of| of.split_once(':')).filter(|_| place == Place::Plugin).map(|(plugin, server)| kael_backend::infrastructure::mcp_list::Brought { plugin: plugin.into(), server: server.into() }) }
 }
 
 /// luna: an address, in claude and codex; pw: a command, in claude; posthog: an address, in

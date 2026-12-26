@@ -64,6 +64,8 @@ struct Candidate {
     in_claude: Option<String>,
     /// Claude Code's settings don't have it on, and Grok can load it all the same.
     is_off_in_claude: bool,
+    /// It is in a marketplace of Claude Code's, whose settings don't name it: Grok takes it last.
+    is_unnamed: bool,
     found: Found,
 }
 
@@ -189,6 +191,9 @@ impl Reading<'_> {
                 State::On if is_one_of_two => State::Installed,
                 state => state,
             };
+            if state == State::Off && one.is_unnamed {
+                continue;
+            }
             let is_another = state != State::Off && (self.is_not_the_one_of_the_yes(one) || beside.as_ref().is_some_and(|own| self.is_not_what_grok_installed(one, own)) || (is_one_of_two && one.is_off_in_claude || one.is_called_otherwise().is_some()) && self.takes_the_name_of_another(one));
             let (from, end) = (self.from, self.end_of_all);
             self.add(one.found.clone(), true, |mut files| {
@@ -225,7 +230,7 @@ impl Reading<'_> {
                 let state = board.stands(&one, false, false);
                 let (from, end, id) = (self.from, self.end_of_all, one.found.id.clone());
                 self.add(one.found, false, |files| match state {
-                    State::Off => state.into(),
+                    State::Off => from.off(Provider::Grok, &id, files, end),
                     state => from.stands(Provider::Grok, &id, None, files, state, end).unless(is_fixed),
                 });
             }
@@ -252,12 +257,9 @@ impl Reading<'_> {
         let Some(id) = one.in_claude.as_ref().filter(|id| self.from.yeses.was_given(For::Everywhere, Provider::Claude, id)) else { return false };
         let Some(folder) = &one.found.folder else { return false };
         let claudes = self.read.plugins.iter().filter_map(|listed| listed.by(Provider::Claude)).find(|held| held.id == *id);
-        let has_a_yes = |held: &&Held| held.given.is_some() || held.state == State::Off && held.files.clone().is_some_and(|mut files| {
-            files.look_at_all(self.end_of_all);
-            self.from.yeses.has(For::Everywhere, Provider::Claude, id, &files)
-        });
         let is_that = |files: &Files| is_copy_in_use(folder, &files.folder, Provider::Claude, self.end_of_all);
-        !claudes.filter(has_a_yes).and_then(|held| held.files.as_ref()).is_some_and(|files| {
+        let has_its_yes = |held: &&Held| held.given.is_some() || held.state == State::Off && self.from.stands(Provider::Claude, &held.id, None, held.files.clone().as_mut(), State::On, self.end_of_all).given.is_some();
+        !claudes.filter(has_its_yes).and_then(|held| held.files.as_ref()).is_some_and(|files| {
             is_that(files) || self.from.is_an_ais_copy(folder) && is_alike(folder, &files.folder, Provider::Claude, self.end_of_all) && {
                 take_out_new_pythons(folder, &files.folder);
                 is_that(files)
@@ -368,7 +370,7 @@ impl Reading<'_> {
                     is_closed: false,
                     is_from_here: false,
                 };
-                own.push(Candidate { scope: "user", goes_first: false, in_claude: None, is_off_in_claude: false, found });
+                own.push(Candidate { scope: "user", goes_first: false, in_claude: None, is_off_in_claude: false, is_unnamed: false, found });
             }
         }
         own
@@ -379,7 +381,7 @@ impl Reading<'_> {
         let mut found = Vec::new();
         for folder in self.folders(at).unwrap_or_default().into_iter().filter(|folder| is_plugin(folder)) {
             let Some(manifest) = self.manifest(&folder, Provider::Grok) else { break };
-            found.push(Candidate { scope, goes_first: false, in_claude: None, is_off_in_claude: false, found: Found::at(Provider::Grok, place, manifest.name_in_grok(&folder), folder, manifest) });
+            found.push(Candidate { scope, goes_first: false, in_claude: None, is_off_in_claude: false, is_unnamed: false, found: Found::at(Provider::Grok, place, manifest.name_in_grok(&folder), folder, manifest) });
         }
         found
     }
@@ -392,7 +394,7 @@ impl Reading<'_> {
         for folder in folders.filter(|folder| is_plugin(folder)).collect::<Vec<_>>() {
             let Some(manifest) = self.manifest(&folder, Provider::Grok) else { break };
             let place = if at.is_some() { Place::Project } else { Place::Everywhere };
-            found.push(Candidate { scope: "config", goes_first: false, in_claude: None, is_off_in_claude: false, found: Found::at(Provider::Grok, place, manifest.name_in_grok(&folder), folder, manifest) });
+            found.push(Candidate { scope: "config", goes_first: false, in_claude: None, is_off_in_claude: false, is_unnamed: false, found: Found::at(Provider::Grok, place, manifest.name_in_grok(&folder), folder, manifest) });
         }
         found
     }
@@ -443,16 +445,16 @@ impl Reading<'_> {
         let mut found = Vec::new();
         for (in_claude, place, install) in known {
             let copy = || Some((install["installPath"].as_str().map(PathBuf::from).filter(|folder| folder.is_dir())?, None));
-            let as_named = |id: String, (folder, manifest): (PathBuf, Option<Manifest>), version: &str, goes_first: bool| {
-                Candidate { scope: "user", goes_first, in_claude: Some(in_claude.clone()), is_off_in_claude: ![&on, &locals].iter().any(|says| says["enabledPlugins"][in_claude.as_str()] == true), found: Found { provider: Provider::Grok, place, from: market(&id), id, folder: Some(folder), version: version.into(), manifest, is_closed: false, is_from_here: false } }
+            let as_named = |id: String, (folder, manifest): (PathBuf, Option<Manifest>), version: &str, named_there: Option<bool>| {
+                Candidate { scope: "user", goes_first: named_there == Some(true), in_claude: Some(in_claude.clone()), is_off_in_claude: ![&on, &locals].iter().any(|says| says["enabledPlugins"][in_claude.as_str()] == true), is_unnamed: named_there == Some(false) && place == Place::Everywhere, found: Found { provider: Provider::Grok, place, from: market(&id), id, folder: Some(folder), version: version.into(), manifest, is_closed: false, is_from_here: false } }
             };
             let in_market = there.get(in_claude).cloned();
             let its_name = name_there(in_claude);
             let is_renamed = its_name.is_some();
             let its_id = its_name.zip(market(in_claude)).map_or_else(|| in_claude.clone(), |(name, market)| format!("{name}@{market}"));
-            found.extend(in_market.clone().map(|there| as_named(its_id, there, "", said.contains(&in_claude))));
+            found.extend(in_market.clone().map(|there| as_named(its_id, there, "", Some(said.contains(&in_claude)))));
             if in_market.is_none() || is_renamed {
-                found.extend(copy().map(|copy| as_named(in_claude.clone(), copy, install["version"].as_str().unwrap_or_default(), false)));
+                found.extend(copy().map(|copy| as_named(in_claude.clone(), copy, install["version"].as_str().unwrap_or_default(), None)));
             }
         }
         found
@@ -471,7 +473,7 @@ impl Reading<'_> {
             let Some(manifest) = self.manifest(&folder, Provider::Grok) else { break };
             let own = manifest.name.as_ref().filter(|_| manifest.refused_by(Provider::Grok).is_none()).zip(market);
             let id = own.map_or_else(|| id.clone(), |(name, market)| format!("{name}@{market}"));
-            found.push(Candidate { scope: "project", goes_first: false, in_claude: None, is_off_in_claude: false, found: Found { id, from: market.map(str::to_string), ..Found::at(Provider::Grok, Place::Project, String::new(), folder, manifest) } });
+            found.push(Candidate { scope: "project", goes_first: false, in_claude: None, is_off_in_claude: false, is_unnamed: false, found: Found { id, from: market.map(str::to_string), ..Found::at(Provider::Grok, Place::Project, String::new(), folder, manifest) } });
         }
         found
     }

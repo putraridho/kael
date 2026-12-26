@@ -57,7 +57,7 @@ fn remove_command_of(scope: McpScope, project_dir: &Path, server: &str, held: Op
         return Err(why.to_string());
     }
     if scope == McpScope::Claude && server.starts_with("plugin:") {
-        return Err("it comes from a Claude plugin: turn the plugin off in Claude Code".to_string());
+        return Err("it comes from a plugin, which is where it is turned off or deleted: /plugins".to_string());
     }
     if scope == McpScope::Claude && server.starts_with("claude.ai ") {
         return Err("it is a claude.ai connector: remove it in your claude.ai connector settings".to_string());
@@ -264,6 +264,7 @@ mod tests {
         let login = login_command(McpScope::Codex, "luna", Path::new("/")).unwrap();
         let args: Vec<_> = login.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         assert_eq!(args, ["mcp", "login", "luna"]);
+        assert_eq!(login.get_current_dir(), Some(Path::new("/")), "a server can be one of that project");
         assert!(remove_command(McpScope::Orchestrate, Path::new("/"), "kael").unwrap_err().contains("built in"));
         assert!(remove_command(McpScope::Gemini, Path::new("/"), "g").unwrap_err().contains("gemini"));
         let rm = remove_command_of(McpScope::Claude, Path::new("/tmp"), "luna", Some(&"local")).unwrap();

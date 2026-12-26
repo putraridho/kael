@@ -1,4 +1,4 @@
-//! What else changed in Claude Code while it added a plugin. For all projects each other plugin is to be
+//! What else changed in Claude Code while it added a plugin, updated one or turned one on. For all projects each other plugin is to be
 //! as it was before, whatever the project in the folder says of it: what Claude Code gets or turns on
 //! along with the one that the person read goes again, and what somebody did in the same moment is named.
 
@@ -58,7 +58,7 @@ impl Along {
 
     /// All that is new, where the plugin `id` needs none of it: another one can have taken its place.
     pub(super) fn by_chance(from: &Sources, before: &Has, now: &Has, id: &str) -> Self {
-        if before.unread.is_some() || now.unread.is_some() {
+        if !before.has_its_files || !now.has_its_files {
             return Self::default();
         }
         let by_chance: Vec<Change> = now.standing.new_since(&before.standing).into_iter().filter(|change| change.id != id).collect();
@@ -121,7 +121,7 @@ impl Along {
         }
         let mut on: Vec<&str> = of(Kind::TurnedOn).collect();
         loop {
-            let still_on: Vec<&str> = on.iter().copied().filter(|id| own_command::turn_off(&from.dir, CLAUDE, id, &Stop::default()).is_err()).collect();
+            let still_on: Vec<&str> = on.iter().copied().filter(|id| own_command::turn(&from.dir, CLAUDE, id, false, &Stop::default()).is_err()).collect();
             if still_on.is_empty() || still_on.len() == on.len() {
                 break;
             }
@@ -140,11 +140,32 @@ impl Along {
         (left.into_iter().map(|change| change.id.clone()).collect(), are_off)
     }
 
-    /// `done`, with what else is another way now. `what`: what was done, such as "added".
-    pub(super) fn said_with(&self, what: &str, done: Result<(), String>) -> Result<(), String> {
+    /// That Kael couldn't undo what is `left`, after "and".
+    pub(super) fn not_undone(&self, left: &[String], are_off: bool, provider: Provider) -> String {
+        let off = if are_off { "Kael keeps that off, but" } else { "Careful:" };
+        format!("Kael couldn't {undo} {left} there again. {off} {name} itself uses it until you do that in {name}", undo = self.undoing(), left = left.join(", "), name = provider.name())
+    }
+
+    /// `done` with what came along with the plugin, which stays there, once that is as it was `before`.
+    pub(super) fn undone_after(&self, from: &Sources, user: &Path, before: &Has, done: Result<(), String>, what: &str) -> Result<(), String> {
+        if !self.is_more() {
+            return done;
+        }
+        let said = done.err().unwrap_or_else(|| format!("it is {what}"));
+        let (left, are_off) = self.undo(from, user, before);
+        let then = if left.is_empty() { format!("so Kael {}{}", self.undone(true), self.first()) } else { format!("and {}", self.not_undone(&left, are_off, Provider::Claude)) };
+        Err(format!("{said}. Still, {}, {then}", self.why()))
+    }
+
+    /// `done`, with what else is another way now. `what`: what was done, such as "added". `is_held`: what came
+    /// of [`Self::hold`].
+    pub(super) fn said_with(&self, what: &str, done: Result<(), String>, is_held: Result<(), String>) -> Result<(), String> {
         let (came, turned_on) = (ids(&self.by_chance, Kind::Came), ids(&self.by_chance, Kind::TurnedOn));
-        let held = (!self.unread.is_empty()).then(|| "Kael keeps off what you haven't read until you say yes to it".to_string());
-        let one = |ids: String, verb: &str, did: &str| (!ids.is_empty()).then(|| format!("Claude Code {verb} {ids} in the same moment. If you didn't {did} yourself, look at it in /plugins"));
+        let one = |ids: String, what: &str, did: &str| (!ids.is_empty()).then(|| format!("Claude Code {what} {ids} in the same moment. If you didn't {did} yourself, look at it: /plugins"));
+        let held = match is_held {
+            Err(why) => Some(format!("Careful: Kael couldn't keep off what you haven't read ({why})")),
+            Ok(()) => (!self.unread.is_empty()).then(|| "Kael keeps off what you haven't read until you say yes to it".to_string()),
+        };
         let fetched = Some(ids(&self.by_chance, Kind::Fetched)).filter(|ids| !ids.is_empty()).map(|ids| format!("Claude Code also got {ids}, which your settings had on and which wasn't there"));
         let more = [one(came, "got", "add that"), one(turned_on, "turned on", "do that"), fetched].into_iter().flatten().chain(self.moved.iter().cloned()).chain(held).collect::<Vec<_>>().join(". ");
         match done {

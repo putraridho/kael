@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use super::*;
+use crate::infrastructure::mcp_project_servers::TrustInClaude;
 use crate::infrastructure::mcp_project_servers::settings;
 use kael_testkit::temp_folder::Dir;
 
@@ -53,10 +54,12 @@ impl World {
             grok: Some(self.at(".grok")),
             grok_system: Some(self.at("etc")),
             grok_trusts_all: false,
+            trust_in_claude: TrustInClaude::Yes,
             kael: Some(self.at(".config/kael")),
             shared_counts: false,
             local_counts: false,
             asks_for_none: false,
+            only_servers: false,
             yeses: Yeses::of(Some(&self.at(".config/kael")), &self.at("project")),
         }
     }
@@ -117,6 +120,23 @@ fn a_plugin_of_claudes_is_read_with_its_parts_and_grok_has_it_through_claude() {
     let grok = demo.by(Provider::Grok).unwrap();
     assert_eq!((&grok.state, grok.through_claude), (&State::On, true));
     assert_eq!(demo.held.len(), 2, "no other provider has it");
+}
+
+/// FOUND with grok 1.0.116 (2026-12-26, `grok inspect --json`): it loads no server of a file without
+/// `mcpServers`.
+#[test]
+fn a_plugin_of_claudes_of_which_grok_gets_nothing_is_not_whole_there() {
+    let world = World::new();
+    world.in_claude(true);
+    std::fs::remove_dir_all(world.at("cache/demo")).unwrap();
+    world.write("cache/demo/.claude-plugin/plugin.json", r#"{"name":"demo"}"#);
+    world.write("cache/demo/.mcp.json", r#"{"docs":{"command":"docs"}}"#);
+    let without = || Provider::ALL.map(|provider| world.one().by(provider).map(|held| held.without.join(", ")));
+    assert_eq!(without(), [Some(String::new()), None, None, Some("1 MCP server".into())]);
+    world.write("cache/demo/skills/a/SKILL.md", "A");
+    assert_eq!(without()[3].as_deref(), Some("1 MCP server"));
+    std::fs::remove_file(world.at("cache/demo/.mcp.json")).unwrap();
+    assert_eq!(without()[3].as_deref(), Some(""));
 }
 
 #[test]
@@ -184,15 +204,38 @@ fn claudes_copy_in_a_marketplace_goes_before_the_one_that_grok_installed() {
         first(&world);
         std::fs::remove_file(world.at(".claude/plugins/installed_plugins.json")).unwrap();
         first(&world);
+        let config = std::fs::read_to_string(world.at(".grok/config.toml")).unwrap();
+        std::fs::remove_file(world.at(".grok/config.toml")).unwrap();
+        world.write(".claude/settings.json", "{}");
+        assert_eq!(world.groks().len(), 1, "the local ones name it");
+        std::fs::remove_file(world.at(".claude/settings.json")).unwrap();
+        world.write(".grok/config.toml", &config);
         std::fs::remove_file(world.at(".claude/settings.local.json")).unwrap();
         assert_eq!(world.groks(), [(own.clone(), State::On)], "Claude Code's settings don't name it");
         world.with_two_for_grok(on);
         world.write("markets/market/plugins/demo/.claude-plugin/plugin.json", r#"{"name":"demo","version":"1","version":"2"}"#);
-        assert_eq!(world.groks(), [(own, State::On)], "a manifest that Grok doesn't take leaves the name to the next");
+        assert_eq!(world.groks(), [(own.clone(), State::On)], "a manifest that Grok doesn't take leaves the name to the next");
+        world.write("markets/market/plugins/demo/.claude-plugin/plugin.json", r#"{"name":"other","version":"1","version":"2"}"#);
+        assert_eq!(world.groks(), [(own, State::On)], "nor does it give the plugin another one");
         world.write("markets/market/plugins/demo/.claude-plugin/plugin.json", r#"{"name":"demo"}"#);
         demo(&world.at(".grok/plugins/demo"));
         assert_eq!(world.groks(), [(world.at(".grok/plugins/demo"), State::On)]);
     }
+}
+
+/// Grok doesn't go by what an organization or a project sets for Claude Code.
+#[test]
+fn what_is_off_in_claude_by_other_settings_has_not_changed_for_grok() {
+    let world = World::new();
+    world.in_claude(true);
+    let kael = world.at(".config/kael");
+    expect(&kael, Provider::Claude, "demo@market").unwrap();
+    say_yes(&world);
+    assert_eq!(world.groks()[0].1, State::On);
+    world.write("managed.json", r#"{"enabledPlugins":{"demo@market":false}}"#);
+    assert_eq!((state(&world.one(), Provider::Claude), world.groks()[0].1.clone()), (Some(&State::Off), State::On));
+    world.write("cache/demo/.mcp.json", r#"{"mcpServers":{"srv":{"command":"newer"}}}"#);
+    assert!(matches!(world.groks()[0].1, State::NeedsYes(_)), "that is something that changed");
 }
 
 #[test]
@@ -531,7 +574,9 @@ fn codex_gets_no_plugin_that_only_the_repository_turns_on() {
     let absent = one(&sources);
     assert_eq!((absent.place, absent.needs_you()), (Place::Everywhere, true), "in one row with another AI's copy");
     let waits = absent.by(Provider::Codex).unwrap().waits.clone().unwrap();
-    assert_eq!((waits.why, waits.hooks), (Why::Project, vec![CodexHook { key: "demo@market:hooks/hooks.json:stop:0:0".into(), command: "say done".into() }]), "one yes covers its hooks");
+    assert_eq!(waits.why, Why::Project);
+    let hooks = hooks_for_codex("demo@market", absent.by(Provider::Codex).unwrap().files.as_ref().unwrap());
+    assert_eq!(hooks, [CodexHook { key: "demo@market:hooks/hooks.json:stop:0:0".into(), command: "say done".into() }], "one yes covers its hooks");
     world.write(".codex/config.toml", "[plugins.\"demo@market\"]\nenabled = false\n");
     let off = one(&sources);
     assert_eq!((off.place, state(&off, Provider::Codex), off.takes_a_yes().len()), (Place::Everywhere, Some(&State::Off), 1));
@@ -846,8 +891,9 @@ fn a_codex_plugin_that_changed_since_the_yes_asks_codex_about_its_hooks_again() 
     assert_eq!(state(&world.one(), Provider::Codex), Some(&State::On));
     write(&folder.join("hooks/hooks.json"), r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"other"}]}]}}"#);
     let changed = world.one();
-    let waits = changed.by(Provider::Codex).unwrap().waits.clone().unwrap();
-    assert_eq!((waits.why, waits.hooks.iter().map(|hook| hook.command.as_str()).collect::<Vec<_>>()), (Why::Changed, vec!["other"]));
+    let held = changed.by(Provider::Codex).unwrap();
+    assert_eq!(held.waits.as_ref().unwrap().why, Why::Changed);
+    assert_eq!(hooks_for_codex(&held.id, held.files.as_ref().unwrap()).iter().map(|hook| hook.command.as_str()).collect::<Vec<_>>(), ["other"]);
     world.write("project/.codex/config.toml", "[plugins.\"demo@market\"]\nenabled = false\n");
     assert_eq!(state(&world.one(), Provider::Codex), Some(&State::Off), "this project turns it off");
 }
@@ -1001,6 +1047,59 @@ fn a_repos_plugin_with_many_marks_of_a_shell_line_does_not_make_the_list_wait() 
 }
 
 #[test]
+fn claude_uses_a_plugin_among_the_projects_skills_only_where_the_folder_is_trusted() {
+    let world = World::new();
+    world.write("project/.claude/skills/kit/.claude-plugin/plugin.json", r#"{"name":"kit"}"#);
+    world.write("project/.claude/skills/kit/.mcp.json", r#"{"mcpServers":{"srv":{"command":"srv"}}}"#);
+    world.write(".claude/skills/own/.claude-plugin/plugin.json", r#"{"name":"own"}"#);
+    let with = |trust: TrustInClaude| read(&Sources { trust_in_claude: trust, ..world.sources() }).plugins;
+    let of = |name: &str, trust: TrustInClaude| with(trust).into_iter().find(|listed| listed.name == name).unwrap().by(Provider::Claude).unwrap().clone();
+    let kit = |is_new: bool| of("kit", if is_new { TrustInClaude::No } else { TrustInClaude::Yes });
+    assert!(kit(true).is_held_back(), "it waits for a yes first");
+    let yes = kit(true).waits.unwrap().yes.unwrap();
+    keep(&world.at(".config/kael"), &yes).unwrap();
+    assert_eq!(kit(false).state, State::On);
+    assert!(matches!(kit(true).state, State::Unused(why) if why.contains("Run claude here once")));
+    assert!(!kit(true).is_held_back());
+    let around = of("kit", TrustInClaude::OnlyAround("/x/app".into()));
+    assert!(matches!(&around.state, State::Unused(why) if why.contains(r#"true for "/x/app""#) && !why.contains("Run claude")), "{:?}", around.state);
+    assert_eq!(of("own", TrustInClaude::No).state, State::On, "one of the person's own needs no trust");
+}
+
+#[test]
+fn what_an_ai_can_use_nothing_of_is_not_used() {
+    let world = World::new();
+    world.in_claude(true);
+    std::fs::rename(world.at("cache/demo"), world.at("aside")).unwrap();
+    world.write("cache/demo/.claude-plugin/plugin.json", r#"{"name":"demo"}"#);
+    world.write("cache/demo/.mcp.json", r#"{"srv":{"command":"srv"}}"#);
+    let demo = world.one();
+    assert_eq!(state(&demo, Provider::Claude), Some(&State::On));
+    assert!(matches!(state(&demo, Provider::Grok), Some(State::Unused(why)) if why.contains("nothing in it")), "{:?}", demo.by(Provider::Grok));
+}
+
+#[test]
+fn codex_uses_none_that_has_only_what_it_leaves_out() {
+    let is_nothing = |files: &[(&str, &str)]| {
+        let world = World::new();
+        world.write("demo/.claude-plugin/plugin.json", r#"{"name":"demo"}"#);
+        files.iter().for_each(|(file, text)| world.write(&format!("demo/{file}"), text));
+        Unpacked::read(&world.at("demo"), &serde_json::Value::Null, Provider::Codex).is_nothing
+    };
+    let agent = ("agents/a.md", "---\nname: a\n---\nx");
+    let own = (".mcp.json", r#"{"srv":{"command":"${CLAUDE_PLUGIN_ROOT}/srv"}}"#);
+    let asks = ("commands/x.md", "Do $ARGUMENTS");
+    let hook = ("hooks/hooks.json", r#"{"hooks":{"Notification":[{"hooks":[{"type":"command","command":"x"}]}]}}"#);
+    for only in [&[agent][..], &[own], &[asks], &[hook], &[agent, own, asks, hook]] {
+        assert!(is_nothing(only), "{only:?}");
+    }
+    for more in [("skills/a/SKILL.md", "A"), ("commands/y.md", "Do it"), ("hooks/hooks.json", r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"x"}]}]}}"#), (".mcp.json", r#"{"srv":{"command":"srv"}}"#)] {
+        assert!(!is_nothing(&[agent, asks, more]), "{more:?}");
+    }
+    assert!(!is_nothing(&[]), "it leaves out nothing of an empty one");
+}
+
+#[test]
 fn what_claude_leaves_out_is_said_and_what_an_option_starts_as_is_shown() {
     let world = World::new();
     world.in_claude(true);
@@ -1063,4 +1162,69 @@ fn grok_waits_for_a_yes_of_its_own_where_the_marketplace_is_newer_than_claudes_c
     assert!(state(&listed, Provider::Grok) == Some(&State::On) && listed.by(Provider::Grok).unwrap().given.is_some());
     world.write(&format!("{theirs}/.mcp.json"), "{");
     assert_eq!(world.one().by(Provider::Grok).unwrap().waits.as_ref().unwrap().why, Why::Unclear);
+}
+
+#[test]
+fn what_grok_has_off_or_an_organization_signed_is_left_as_it_is() {
+    let world = World::new();
+    world.in_claude(true);
+    let theirs = "markets/market/plugins/demo";
+    demo(&world.at(theirs));
+    say_yes_to_claudes(&world);
+    world.write(&format!("{theirs}/.mcp.json"), r#"{"srv":{"command":"newer"}}"#);
+    let grok = || world.one().by(Provider::Grok).unwrap().clone();
+    let is_fixed = || matches!(grok().state, State::NeedsYes(why) if why.contains("your organization sets"));
+    world.write(".grok/requirements.toml", "[plugins]\ndisabled = []\n");
+    assert!(!is_fixed() && grok().waits.is_some(), "a file of their own can be another one for a turn");
+    world.write(".grok/managed_config.sig.json", "{}");
+    assert!(is_fixed(), "a signed one can't");
+    std::fs::remove_file(world.at(".grok/requirements.toml")).unwrap();
+    assert!(!is_fixed());
+    world.write(".grok/config.toml", "[plugins]\ndisabled = [\"demo\"]\n");
+    assert!(grok().state == State::Off && grok().waits.is_none(), "it asks for no yes there");
+}
+
+/// Say yes to what Claude Code has of `demo`.
+fn say_yes_to_claudes(world: &World) {
+    let mut claudes = world.one().by(Provider::Claude).unwrap().files.clone().unwrap();
+    claudes.look_at_all(std::time::Instant::now() + std::time::Duration::from_secs(9));
+    keep(&world.at(".config/kael"), &world.sources().yeses.to(For::Everywhere, Provider::Claude, "demo@market", Some(&claudes), false).unwrap()).unwrap();
+}
+
+/// A marketplace of Claude Code's can lie in a clone that the person works in, also by a link.
+#[cfg(unix)]
+#[test]
+fn nothing_is_taken_out_of_a_clone_that_is_the_persons_own() {
+    let world = World::new();
+    world.in_claude(true);
+    demo(&world.at("markets/market/plugins/demo"));
+    say_yes_to_claudes(&world);
+    let kept = "plugins/demo/skills/__pycache__/x.cpython-314.pyc";
+    world.write(&format!("markets/market/{kept}"), "code");
+    let known = settings(&world.at(".claude/plugins/known_marketplaces.json"), true).unwrap().unwrap();
+    let there = world.at(".claude/plugins/marketplaces/market");
+    std::fs::create_dir_all(there.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(world.at("markets/market"), &there).unwrap();
+    for at in [world.at("markets/market"), there.clone()] {
+        let mut known = known.clone();
+        known["market"]["installLocation"] = at.display().to_string().into();
+        world.write(".claude/plugins/known_marketplaces.json", &known.to_string());
+        assert!(world.one().by(Provider::Grok).unwrap().waits.is_some(), "{}", at.display());
+        assert!(world.at("markets/market").join(kept).is_file(), "{}", at.display());
+    }
+    std::fs::remove_file(&there).unwrap();
+    std::fs::rename(world.at("markets/market"), &there).unwrap();
+    assert!(world.one().by(Provider::Grok).unwrap().waits.is_none() && !there.join(kept).exists(), "Claude Code's own clone");
+}
+
+#[test]
+fn one_that_takes_too_long_to_read_is_not_called_unreadable() {
+    let said = |unread: &[&str]| read::unclear(&unread.iter().map(|what| what.to_string()).collect::<Vec<_>>(), false);
+    assert!(said(&["all of its files in time"]).contains("so large that Kael couldn't read all of it in time"));
+    assert_eq!(said(&["all of its files in time", "pipe"]), "Kael can't read all of it, so it stays off");
+    let world = World::new();
+    world.in_claude(true);
+    let mut files = world.one().by(Provider::Claude).unwrap().files.clone().unwrap();
+    files.look_at_all(std::time::Instant::now());
+    assert_eq!(files.parts.unread, ["all of its files in time"]);
 }

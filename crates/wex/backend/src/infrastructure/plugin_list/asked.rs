@@ -16,7 +16,7 @@ use super::yes::Yeses;
 use crate::infrastructure::mcp_change::files::{own_file, same_file};
 use crate::infrastructure::mcp_discovery::settings_files;
 use crate::infrastructure::mcp_list::Provider;
-use crate::infrastructure::mcp_project_servers::{claude_home, folders_of_the_repository, plugins_of_the_project, real_dir, settings};
+use crate::infrastructure::mcp_project_servers::{claude_home, trust_in_claude, TrustInClaude, folders_of_the_repository, plugins_of_the_project, real_dir, settings};
 
 /// Where an organization keeps what it sets for Grok on this computer.
 pub(in crate::infrastructure) const OF_GROKS_ORGANIZATION: &str = "/etc/grok";
@@ -38,6 +38,7 @@ pub struct Sources {
     pub grok_system: Option<PathBuf>,
     /// Grok asks for no trust in a folder.
     pub grok_trusts_all: bool,
+    pub(in crate::infrastructure) trust_in_claude: TrustInClaude,
     /// Kael's.
     pub kael: Option<PathBuf>,
     /// Whether the person said yes to the project's shared Claude settings, and whether the local
@@ -49,6 +50,8 @@ pub struct Sources {
     /// Nobody is asked for a yes now: a plugin that never had one is not looked at whole for it,
     /// which a turn would wait for.
     pub asks_for_none: bool,
+    /// Only the names of their servers are wanted, so nothing else of a plugin is read.
+    pub only_servers: bool,
 }
 
 /// Where a settings file of Claude Code's names marketplaces.
@@ -145,7 +148,7 @@ impl Sources {
         let folder = |provider| own_file(provider)?.parent().map(Path::to_path_buf);
         let user = Places::from_env(dir).user;
         let mut from = Self {
-            yeses: Yeses::of(user.as_deref(), dir),
+            yeses: Yeses::default(),
             dir: dir.into(),
             home: home.map(Path::to_path_buf),
             claude: claude_home(),
@@ -155,11 +158,14 @@ impl Sources {
             grok_trusts_all: variable("GROK_FOLDER_TRUST").is_some_and(|trust| matches!(trust.as_str(), "0" | "false")),
             codex: folder(Provider::Codex),
             grok: folder(Provider::Grok),
+            trust_in_claude: trust_in_claude(dir),
             kael: user,
             shared_counts: false,
             local_counts: false,
             asks_for_none: false,
+            only_servers: false,
         };
+        from.yeses = from.yeses_of_now();
         let says_something = |file: &PathBuf| settings(file, false).map_or(true, |text| text.is_some_and(|text| !switches(&text).is_empty() || !text[MARKETS].is_null()));
         let [shared, local] = from.files_of_the_project();
         if shared.iter().chain(&local).any(says_something) || from.skills_of_the_project().is_some_and(|skills| !in_skills(&skills).is_empty()) {
@@ -171,7 +177,20 @@ impl Sources {
 
     /// These with the yeses that the person has given by now.
     pub(in crate::infrastructure) fn with_the_yeses_of_now(&self) -> Self {
-        Self { yeses: Yeses::of(self.kael.as_deref(), &self.dir), ..self.clone() }
+        Self { yeses: self.yeses_of_now(), ..self.clone() }
+    }
+
+    fn yeses_of_now(&self) -> Yeses {
+        Yeses::beside(self.kael.as_deref(), &self.dir, &self.files_of_claude())
+    }
+
+    /// The files in which Claude Code keeps what it has, also those of `~/.claude`, by which Grok goes. None
+    /// where nobody knows its folder.
+    fn files_of_claude(&self) -> Vec<PathBuf> {
+        let Some(own) = &self.claude else { return Vec::new() };
+        let homes = std::iter::once(own.clone()).chain(self.home.as_ref().map(|home| home.join(".claude")));
+        let of = |home: PathBuf| [home.join("settings.json"), home.join("plugins/installed_plugins.json")];
+        homes.flat_map(of).chain(self.plugins_of_claude().map(|plugins| plugins.join("installed_plugins.json"))).collect()
     }
 
     pub(in crate::infrastructure) fn plugins_of_claude(&self) -> Option<PathBuf> {

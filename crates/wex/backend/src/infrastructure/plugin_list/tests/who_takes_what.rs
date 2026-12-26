@@ -143,7 +143,7 @@ fn codex_loads_nothing_with_a_manifest_that_it_cannot_read() {
     std::fs::remove_file(folder.join("hooks/hooks.json")).unwrap();
     assert_eq!(state(&world.one(), Provider::Codex), Some(&State::On));
     write(&folder.join(".codex-plugin/plugin.json"), "{");
-    assert!(is_broken(state(&world.one(), Provider::Codex), "can't read its manifest"), "nor does it go on to the next one");
+    assert!(is_broken(state(&world.one(), Provider::Codex), "can't read its plugin.json"), "nor does it go on to the next one");
 }
 
 #[test]
@@ -572,7 +572,7 @@ fn parts_that_only_some_know_are_named_and_said_to_be_left_out() {
     let one = world.one();
     assert_eq!(parts(&one, Provider::Claude).others.iter().map(|other| other.kind).collect::<Vec<_>>(), ["language servers", "monitors", "themes", "programs for the shell"]);
     assert_eq!(one.by(Provider::Claude).unwrap().without, Vec::<String>::new());
-    assert_eq!(one.by(Provider::Grok).unwrap().without, ["monitors", "themes", "programs for the shell"]);
+    assert_eq!(one.by(Provider::Grok).unwrap().without, ["2 MCP servers", "monitors", "themes", "programs for the shell"]);
     assert_eq!(one.by(Provider::Codex).unwrap().without, ["1 agent", "1 command", "1 MCP server", "language servers", "monitors", "themes", "programs for the shell"]);
 }
 

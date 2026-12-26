@@ -11,6 +11,9 @@
 //! changes since 0.175.0 only add optional fields, so every message jev reads or sends is the same).
 
 use kael_approval::infrastructure::claude_settings_file::before_codex_writes;
+use std::sync::atomic::Ordering;
+use std::sync::PoisonError;
+
 use kael_shared::infrastructure::system_host::SystemHost;
 use serde_json::{json, Value};
 
@@ -18,6 +21,7 @@ use super::command::approval_policy;
 use super::stream_events::{started_events, usage_of};
 use super::CodexBackend;
 use crate::domain::event::of_call;
+use crate::infrastructure::codex::leaves_out;
 use crate::{Event, Finish, TurnRequest, Usage};
 
 pub(super) mod approvals;
@@ -68,6 +72,13 @@ fn summary_for(show: bool, config_read: &Value) -> Option<(String, bool)> {
 /// What the person is told when the account may not have reasoning summaries.
 const SUMMARY_REFUSED: &str = "This OpenAI account gets no reasoning summaries. /thinking off stops asking.";
 
+/// What the person is told where Codex goes without all plugins, because it can't go without only those `held`.
+/// A screen cuts the end off, so what to do comes first.
+fn without_plugins(version: &str, held: &[String]) -> String {
+    let which = if version.is_empty() { "this one" } else { version };
+    format!("Update Codex: {which} runs no plugins here because of {}, see /plugins", leaves_out::in_a_few_words(held))
+}
+
 impl CodexBackend {
     /// Forget the previous turn and open this one.
     pub(super) fn start(&self, req: &TurnRequest) -> String {
@@ -110,6 +121,9 @@ impl CodexBackend {
         let Some(req) = state.request.clone() else { return vec![] };
         match id {
             INITIALIZE => {
+                state.version = leaves_out::version_of(result["userAgent"].as_str().unwrap_or_default()).to_string();
+                leaves_out::note(&self.bin, &state.version);
+                self.leaves_out_one.store(leaves_out::one(&state.version), Ordering::Relaxed);
                 state.outbound.push(line(json!({"method": "initialized"})));
                 state.outbound.push(if self.show_thinking.is_some() {
                     let cwd = crate::infrastructure::mcp_project_servers::real_dir(&req.dir);
@@ -131,6 +145,9 @@ impl CodexBackend {
                 state.thread_id = Some(thread.to_string());
                 let turn = turn_request(thread, &turn_input(&req), state.summary.as_deref());
                 state.outbound.push(turn);
+                let held = self.misses_plugins.lock().unwrap_or_else(PoisonError::into_inner);
+                let line = (!held.is_empty()).then(|| without_plugins(&state.version, &held));
+                return leaves_out::news(thread, line).map(Event::Hint).into_iter().collect();
             }
             _ => state.turn_id = result["turn"]["id"].as_str().map(String::from),
         }

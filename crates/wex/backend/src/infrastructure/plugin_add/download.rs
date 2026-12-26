@@ -151,12 +151,17 @@ impl Repo {
     }
 }
 
-/// Whether the person set the command that git uses for ssh: a key of theirs can be in it.
+/// Whether the person or this computer sets the command that git uses for ssh: a key can be in it. What a
+/// repository says doesn't count.
 fn has_own_ssh() -> bool {
     static HAS: OnceLock<bool> = OnceLock::new();
     let is_set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
-    let is_configured = || Command::new("git").args(["config", "--global", "--get", "core.sshCommand"]).output().is_ok_and(|said| said.status.success() && !said.stdout.is_empty());
-    *HAS.get_or_init(|| is_set("GIT_SSH_COMMAND") || is_set("GIT_SSH") || is_configured())
+    *HAS.get_or_init(|| is_set("GIT_SSH_COMMAND") || is_set("GIT_SSH") || ssh_is_configured())
+}
+
+pub(super) fn ssh_is_configured() -> bool {
+    let says = |whose: &str| Command::new("git").args(["config", whose, "--includes", "--get", "core.sshCommand"]).output().is_ok_and(|said| said.status.success() && !said.stdout.is_empty());
+    says("--global") || says("--system")
 }
 
 /// How many bytes the files in `folder` have.
