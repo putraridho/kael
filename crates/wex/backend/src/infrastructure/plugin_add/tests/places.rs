@@ -1,0 +1,194 @@
+//! Marketplaces and downloads that are not what they seem.
+
+use std::time::Duration;
+
+use super::*;
+use crate::infrastructure::plugin_list::Sources;
+
+fn list(name: &str) -> String {
+    json!({ "name": name, "owner": { "name": "me" }, "plugins": [{ "name": "demo", "source": "./demo" }] }).to_string()
+}
+
+#[test]
+fn a_marketplace_has_no_name_of_another_one() {
+    let root = Dir::new();
+    let at = |path: &str| root.path().join(path);
+    for (name, whose) in [("claude-plugins-official", "Anthropic's"), ("kael", "Kael's"), ("openai-curated", "OpenAI's"), ("openai-api-curated", "OpenAI's")] {
+        write(&at("shop/.claude-plugin/marketplace.json"), &list(name));
+        let said = look_in("./shop", None, root.path(), &[], &Stop::default()).unwrap_err();
+        assert!(said.contains(&format!("calls itself {name}, which is {whose} own name")), "{said}");
+    }
+    let named = |origin: Origin| marketplaces::no_borrowed_name(Marketplace { name: "claude-plugins-official".into(), origin, offers: Vec::new() });
+    assert!(named(Origin::Repo(Repo::on_github("Anthropics/x"))).is_ok() && named(Origin::Repo(Repo::on_github("anthropic/x"))).is_err());
+
+    write(&at("shop/.claude-plugin/marketplace.json"), &list("nice"));
+    write(&at("shop/demo/SKILL.md"), "Hi");
+    write(&at("claude/plugins/known_marketplaces.json"), &json!({ "nice": { "source": { "source": "directory", "path": at("shop") }, "installLocation": at("shop") } }).to_string());
+    let sources = Sources { claude: Some(at("claude")), ..Sources::default() };
+    let read = || read_again(&sources, "demo@nice", &[], &Stop::default());
+    assert_eq!(read().unwrap().offer.place(), Some(at("shop").display().to_string()));
+    write(&at("shop/.claude-plugin/marketplace.json"), &list("nicer"));
+    assert!(read().unwrap_err().contains("it calls itself nicer now"));
+
+    write(&at("shop/.claude-plugin/marketplace.json"), &list("openai-curated"));
+    write(&at("claude/plugins/known_marketplaces.json"), &json!({ "openai-curated": { "source": { "source": "directory", "path": at("shop") }, "installLocation": at("shop") } }).to_string());
+    let borrowed = read_again(&sources, "demo@openai-curated", &[], &Stop::default()).unwrap_err();
+    assert!(borrowed.contains("which is OpenAI's own name"), "also where an AI knows it already: {borrowed}");
+}
+
+#[cfg(unix)]
+#[test]
+fn openais_marketplace_goes_by_the_name_that_codex_has_for_it_now() {
+    in_a_home("places::openais_in_its_home");
+}
+
+#[test]
+#[ignore = "run by openais_marketplace_goes_by_the_name_that_codex_has_for_it_now"]
+fn openais_in_its_home() {
+    let home = Home::here();
+    let missing = || marketplaces::without_openais(&home.sources()).unwrap_or_default();
+    write(&home.at(".codex/auth.json"), r#"{"OPENAI_API_KEY":"sk-x"}"#);
+    assert!(missing().contains("start codex once"), "{}", missing());
+    write(&home.at(".codex/auth.json"), r#"{"tokens":{}}"#);
+    assert!(missing().contains("ChatGPT account"), "{}", missing());
+    let theirs = home.at(".codex/.tmp/plugins");
+    let entry = |name: &str| json!({ "name": name, "source": { "source": "local", "path": "./plugins/lin" } });
+    write(&theirs.join(".agents/plugins/marketplace.json"), &json!({ "name": "openai-curated", "plugins": [entry("lin"), entry("chat")] }).to_string());
+    write(&theirs.join(".agents/plugins/api_marketplace.json"), &json!({ "name": "openai-api-curated", "plugins": [entry("lin")] }).to_string());
+    write(&theirs.join("plugins/lin/.codex-plugin/plugin.json"), r#"{"name":"lin","description":"Plans work"}"#);
+    let found = |names: &[&str]| {
+        let said = json!({ "marketplaces": names.iter().map(|name| json!({ "name": name })).collect::<Vec<_>>() });
+        home.fake("codex", &format!("[ \"$2 $3\" = \"marketplace list\" ] && echo '{}'", if names.is_empty() { String::new() } else { said.to_string() }));
+        let shop = ["openai-curated", "openai-api-curated"].into_iter().filter_map(|name| marketplaces::called(&home.sources(), name, None, &Stop::default()).ok()).collect::<Vec<_>>();
+        shop.into_iter().map(|shop| (shop.name, shop.offers.len(), shop.offers[0].description.clone(), shop.offers[0].takers.clone())).collect::<Vec<_>>()
+    };
+    let one = |name: &str, plugins: usize| vec![(name.to_string(), plugins, "Plans work".to_string(), vec![Provider::Codex])];
+    assert_eq!(missing(), "");
+    assert_eq!(found(&["openai-api-curated", "shop"]), one("openai-api-curated", 1));
+    assert_eq!(found(&["openai-curated"]), one("openai-curated", 2));
+    assert_eq!(found(&[]), one("openai-curated", 2), "an old one doesn't say");
+    assert_eq!(found(&["shop"]), [], "Codex would find none of its plugins");
+}
+
+#[test]
+fn of_two_marketplaces_of_a_name_the_plugins_own_one_counts() {
+    let root = Dir::new();
+    let at = |path: &str| root.path().join(path);
+    for whose in ["claudes", "codexs"] {
+        write(&at(&format!("{whose}/.claude-plugin/marketplace.json")), &list("shop"));
+        write(&at(&format!("{whose}/demo/SKILL.md")), whose);
+    }
+    write(&at("claude/plugins/known_marketplaces.json"), &json!({ "shop": { "source": { "source": "directory", "path": at("claudes") }, "installLocation": at("claudes") } }).to_string());
+    write(&at("codex/config.toml"), &format!("[marketplaces.shop]\nsource_type = \"local\"\nsource = {:?}\n", at("codexs").display().to_string()));
+    let sources = Sources { claude: Some(at("claude")), codex: Some(at("codex")), ..Sources::default() };
+    let place = |have: &[Listed]| read_again(&sources, "demo@shop", have, &Stop::default()).unwrap().offer.place();
+    assert_eq!((place(&[listed("demo", "demo@shop")]), place(&[])), (Some(at("codexs").display().to_string()), Some(at("claudes").display().to_string())));
+}
+
+#[test]
+fn addresses_are_taken_as_people_copy_them() {
+    for (text, shown) in [
+        ("https://github.com/o/r?tab=readme-ov-file", "o/r"),
+        ("https://github.com/o/r#readme", "o/r"),
+        ("https://www.github.com/o/r/", "o/r"),
+        ("https://me@dev.azure.com/me/p/_git/r", "https://dev.azure.com/me/p/_git/r"),
+        ("work:o/r.git", "work:o/r.git"),
+    ] {
+        assert!(is_a_place(text), "{text}");
+        let repo = Repo::read(text).filter(|_| !text.contains("github"));
+        assert!(repo.is_none_or(|repo| repo.shown() == shown), "{text}");
+    }
+    assert!(["ssh://me:key@host/a/b", "https://me:key@host/a", "note:this", ":o/r.git", "-x:o/r.git"].into_iter().all(|text| !is_a_place(text)));
+}
+
+#[cfg(unix)]
+#[test]
+fn what_cant_be_shown_isnt_added() {
+    let root = Dir::new();
+    let at = |path: &str| root.path().join(path);
+    write(&at("shop/.claude-plugin/marketplace.json"), &list("shop"));
+    write(&at("shop/demo/SKILL.md"), "Hi");
+    write(&at("shop/demo/.claude-plugin/plugin.json"), r#"{"name":"demo"}"#);
+    let read = || match look_in("./shop", None, root.path(), &[], &Stop::default()).unwrap() {
+        Found::Marketplace(shop) => read_offer(&shop.offers[0], &[], &Stop::default()).unwrap(),
+        Found::Plugin(plugin) => *plugin,
+    };
+    assert!(read().is_as_read());
+    assert!(Command::new("mkfifo").arg(at("shop/demo/pipe")).status().unwrap().success());
+    let piped = read();
+    assert!(why(&piped, Provider::Claude).contains("can't read all that it runs: pipe") && !piped.is_as_read(), "{:?}", piped.of);
+    std::fs::remove_file(at("shop/demo/pipe")).unwrap();
+
+    let repo = Repo { url: "https://example.com/o/r".into(), at: None };
+    let mut offer = read().offer;
+    offer.source = Source::Repo { repo, folder: None };
+    std::fs::create_dir(at("shop/demo/vendor")).unwrap();
+    let plugin = look::to_add(offer, at("shop/demo"), Vec::new(), false, &[]);
+    assert_eq!((why(&plugin, Provider::Claude), why(&plugin, Provider::Codex)), ("a part of it is in another repository, which Kael can't show you: vendor", ""));
+}
+
+#[test]
+fn a_download_that_grows_too_large_is_stopped() {
+    let folder = Dir::new();
+    let work = |stop: &Stop| {
+        write(&folder.path().join("a/large"), &"x".repeat(2000));
+        for _ in 0..400 {
+            if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err("stopped".to_string());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(())
+    };
+    let started = Instant::now();
+    assert_eq!(download::within(folder.path(), 1000, &Stop::default(), work), Err("it is larger than 0 MB".into()));
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert_eq!(download::within(folder.path(), 1000, &Stop::default(), |_| Ok(())), Err("it is larger than 0 MB".into()));
+    assert_eq!(download::within(folder.path(), 9000, &Stop::default(), |_| Ok(1)), Ok(1));
+    let stopped = Stop::default();
+    stopped.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(download::within(folder.path(), 9000, &stopped, work), Err("stopped".into()));
+}
+
+#[cfg(unix)]
+#[test]
+fn git_uses_the_persons_own_ssh_and_says_what_it_said() {
+    in_a_home("places::downloads_with_a_key_in_its_home");
+}
+
+#[test]
+#[ignore = "run by git_uses_the_persons_own_ssh_and_says_what_it_said"]
+fn downloads_with_a_key_in_its_home() {
+    let home = Home::here();
+    write(&home.at("my-ssh"), "#!/bin/sh\necho 'me@git.invalid: Permission denied (publickey).' >&2\nexit 255\n");
+    write(&home.at(".gitconfig"), &format!("[core]\nsshCommand = sh {}\n", home.at("my-ssh").display()));
+    let all = kael_shared::infrastructure::jsonl_log::state_dir().unwrap().join("plugin-downloads");
+    ["old", "new"].iter().for_each(|name| std::fs::create_dir_all(all.join(name)).unwrap());
+    std::fs::File::open(all.join("old")).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(3 * 24 * 60 * 60)).unwrap();
+    let said = Repo::read("me@git.invalid:o/r.git").unwrap().download(&[], &Stop::default()).unwrap_err();
+    assert_eq!(said, "couldn't download me@git.invalid:o/r.git: me@git.invalid: Permission denied (publickey).");
+    assert!(!all.join("old").exists() && all.join("new").exists(), "what a crash left goes");
+}
+
+#[test]
+fn a_github_name_that_ends_in_git_is_that_repository() {
+    for text in ["o/r.git", "o/r.git#side"] {
+        assert_eq!(Repo::read(text).unwrap().url, "https://github.com/o/r.git", "{text}");
+    }
+}
+
+#[test]
+fn a_place_is_taken_as_people_copy_it() {
+    for (text, shown) in [("http://github.com/o/r", "o/r"), ("HTTPS://GitHub.com/o/r", "o/r"), ("https://github.com/o/r/blob/main/README.md", "o/r@main")] {
+        let Some(look::Named::Repo(repo, folder)) = look::named(text, None) else { panic!("{text}") };
+        assert_eq!((repo.shown().as_str(), folder), (shown, None), "{text}");
+    }
+    let Some(look::Named::Repo(_, folder)) = look::named("https://github.com/o/r/blob/v1/a/b/SKILL.md", None) else { panic!("it is a file in a folder") };
+    assert_eq!(folder.as_deref(), Some("a/b"));
+    let folder = |text: &str| if let Some(look::Named::Folder(folder)) = look::named(text, Some(Path::new("/home/me"))) { Some(folder) } else { None };
+    assert_eq!(folder("'/my shop'"), Some("/my shop".into()));
+    assert_eq!(folder("\"~/shop\""), Some("/home/me/shop".into()));
+    #[cfg(unix)]
+    assert_eq!(folder("/my\\ shop"), Some("/my shop".into()));
+    assert!(!is_a_place("'words to look for'"));
+}

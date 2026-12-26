@@ -1,0 +1,271 @@
+//! Reading one plugin before it is added: from a marketplace, or from a repository or a folder
+//! that the person names.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde_json::{json, Value};
+
+use super::marketplaces::{called, files_of, first_files, has_a_list, in_folder, no_borrowed_name, of_repo};
+use super::others::that_come_along;
+use super::{is_a_name, kaels, mark, Marketplace, Offer, Origin, Repo, Source, Stop, ToAdd, ADDS_TO};
+use crate::infrastructure::mcp_list::{Place, Provider};
+use crate::infrastructure::plugin_list::{has_packages, Held, Hook, Listed, Parts, Sources, State, Unpacked};
+
+/// What a place that the person named holds.
+#[derive(Debug, Clone)]
+pub enum Found {
+    Marketplace(Marketplace),
+    Plugin(Box<ToAdd>),
+}
+
+/// What Kael's own marketplace says of a plugin that says nothing of itself.
+const ADDED: &str = "Added in Kael";
+
+/// A place as the person writes it.
+#[derive(Debug)]
+pub(super) enum Named {
+    Folder(PathBuf),
+    /// A repository, and a folder in it.
+    Repo(Repo, Option<String>),
+}
+
+const ON_GITHUB: [&str; 6] = ["https://github.com/", "http://github.com/", "github.com/", "https://www.github.com/", "http://www.github.com/", "www.github.com/"];
+
+/// `text` without the quotes, or the `\ ` for a blank, that a terminal puts around a folder that is
+/// dropped on it.
+fn unquoted(text: &str) -> String {
+    let is_a_folder = |text: &str| ["/", "~", "./", "../"].iter().any(|start| text.starts_with(start));
+    let inner = ['\'', '"'].iter().find_map(|quote| text.strip_prefix(*quote)?.strip_suffix(*quote)).filter(|inner| is_a_folder(inner));
+    match inner {
+        Some(inner) => inner.into(),
+        None if cfg!(unix) && is_a_folder(text) => text.replace("\\ ", " "),
+        None => text.into(),
+    }
+}
+
+pub(super) fn named(text: &str, home: Option<&Path>) -> Option<Named> {
+    let plain = unquoted(text.trim());
+    let text = plain.as_str();
+    let folder = match text.strip_prefix("~/") {
+        Some(rest) => home.map(|home| home.join(rest)),
+        None if text == "~" => home.map(Path::to_path_buf),
+        None => ["/", "./", "../"].iter().any(|start| text.starts_with(start)).then(|| PathBuf::from(text)).or_else(|| Some(PathBuf::from(text)).filter(|path| path.is_absolute() || matches!(text, "." | ".."))),
+    };
+    if let Some(folder) = folder {
+        return Some(Named::Folder(folder));
+    }
+    let text = text.trim_end_matches('/');
+    let is_at = |start: &&&str| text.get(..start.len()).is_some_and(|there| there.eq_ignore_ascii_case(start));
+    let on_the_web = ON_GITHUB.iter().find(is_at).map(|start| &text[start.len()..]);
+    if let Some(rest) = on_the_web {
+        let rest = rest.split_once('?').map_or(rest, |(rest, _)| rest).trim_end_matches("#readme").trim_end_matches('/');
+        let parts: Vec<&str> = rest.splitn(5, '/').collect();
+        return match parts.as_slice() {
+            [owner, repo] => Repo::read(&format!("{owner}/{}", repo.strip_suffix(".git").unwrap_or(repo))).map(|repo| Named::Repo(repo, None)),
+            [owner, repo, "blob", at, file @ ..] => {
+                let folder = file.first().and_then(|file| file.rsplit_once('/')).map(|(folder, _)| folder.to_string());
+                Repo::read(&format!("{owner}/{repo}@{at}")).map(|repo| Named::Repo(repo, folder))
+            }
+            [owner, repo, "tree", at, folder @ ..] => Repo::read(&format!("{owner}/{repo}@{at}")).map(|repo| Named::Repo(repo, folder.first().map(|folder| folder.to_string()))),
+            _ => None,
+        };
+    }
+    Repo::read(text).map(|repo| Named::Repo(repo, None))
+}
+
+/// Whether the person typed a place rather than words to look for.
+pub fn is_a_place(text: &str) -> bool {
+    named(text, Some(Path::new("/"))).is_some()
+}
+
+/// The folder that `text` names, when it is there.
+pub fn folder_there(text: &str, home: Option<&Path>, dir: &Path) -> Option<PathBuf> {
+    let Some(Named::Folder(folder)) = named(text, home) else { return None };
+    Some(dir.join(folder)).filter(|folder| folder.is_dir())
+}
+
+/// What is in the place that the person names: a marketplace, or one plugin.
+pub fn look_in(text: &str, home: Option<&Path>, dir: &Path, have: &[Listed], stop: &Stop) -> Result<Found, String> {
+    match named(text, home).ok_or("that is no folder, no GitHub repository and no address of one")? {
+        Named::Folder(folder) => {
+            let folder = dir.join(folder);
+            let folder = folder.canonicalize().map_err(|_| format!("{} is not there", folder.display()))?;
+            if has_a_list(&folder) {
+                return in_folder(&folder, &Origin::Folder(folder.clone())).and_then(no_borrowed_name).map(Found::Marketplace);
+            }
+            bare(Source::Folder(folder.clone()), &folder, have, stop)
+        }
+        Named::Repo(repo, None) => {
+            let (files, commit) = first_files(&repo, stop)?;
+            if has_a_list(files.path()) {
+                return of_repo(&repo, &files, &commit).and_then(no_borrowed_name).map(Found::Marketplace);
+            }
+            let name = repo.url.trim_end_matches('/').trim_end_matches(".git").rsplit(['/', ':']).next().unwrap_or_default().to_string();
+            bare(Source::Repo { repo, folder: None }, Path::new(&name), have, stop)
+        }
+        Named::Repo(repo, Some(folder)) => {
+            let hint = repo.github_name().map(|name| format!(". If the branch has a slash in its name, name it as {name}@{}/…", repo.at.as_deref().unwrap_or_default())).unwrap_or_default();
+            let found = bare(Source::Repo { repo, folder: Some(folder.clone()) }, Path::new(&folder), have, stop);
+            found.map_err(|why| if why.contains("remote ref") { why + &hint } else { why })
+        }
+    }
+}
+
+/// A plugin that is in no marketplace, called as it calls itself, or else as its folder is.
+fn bare(source: Source, called: &Path, have: &[Listed], stop: &Stop) -> Result<Found, String> {
+    let mut files = Vec::new();
+    let folder = files_of(&source, &mut files, stop).map_err(|why| if matches!(source, Source::Folder(_)) { "it is not a folder".into() } else { why })?;
+    if !Unpacked::is_in(&folder) {
+        return Err("there is no plugin and no marketplace in it".into());
+    }
+    let own = ADDS_TO.into_iter().find_map(|provider| Unpacked::read(&folder, &json!({}), provider).own_name);
+    let name = own.or_else(|| Some(called.file_name()?.to_string_lossy().into_owned())).filter(|name| is_a_name(name)).ok_or("its name is not one that an AI takes: letters, digits, dots, - and _")?;
+    let entry = json!({ "name": name, "source": kaels::source(&source, &name), "description": ADDED });
+    let offer = Offer {
+        description: String::new(),
+        marketplace: kaels::NAME.into(),
+        origin: Origin::Folder(PathBuf::new()),
+        entry,
+        source,
+        takers: ADDS_TO.to_vec(),
+        name,
+    };
+    Ok(Found::Plugin(Box::new(to_add(offer, folder, files, true, have))))
+}
+
+/// The names of the plugins of Claude Code's that need `plugin`: they stop working without it.
+pub fn needed_by(plugin: &Listed, have: &[Listed]) -> Vec<String> {
+    let Some(id) = plugin.by(Provider::Claude).map(|held| &held.id) else { return Vec::new() };
+    let is_it = |of: &str, needed: &String| needed == id || of.rsplit_once('@').is_some_and(|(_, market)| format!("{needed}@{market}") == *id);
+    let needs = |held: &Held| held.files.as_ref().is_some_and(|files| Unpacked::needs_of(&files.folder).iter().any(|needed| is_it(&held.id, needed)));
+    have.iter().filter(|other| other.by(Provider::Claude).is_some_and(|held| held.id != *id && !matches!(held.state, State::Off) && needs(held))).map(|other| other.name.clone()).collect()
+}
+
+/// The plugin of an offer, downloaded and read.
+pub fn read_offer(offer: &Offer, have: &[Listed], stop: &Stop) -> Result<ToAdd, String> {
+    let mut files = Vec::new();
+    let folder = files_of(&offer.source, &mut files, stop)?;
+    Ok(to_add(offer.clone(), folder, files, false, have))
+}
+
+/// The plugin that an AI calls `id`, from the marketplace that it came from.
+pub fn read_again(from: &Sources, id: &str, have: &[Listed], stop: &Stop) -> Result<ToAdd, String> {
+    let (name, marketplace) = id.rsplit_once('@').ok_or("it came from no marketplace")?;
+    let has_it = have.iter().flat_map(|listed| &listed.held).find(|held| held.id == id && !held.through_claude).map(|held| held.provider);
+    let marketplace = called(from, marketplace, has_it, stop)?;
+    let offer = marketplace.offers.iter().find(|offer| offer.name == name).ok_or_else(|| format!("{} doesn't have it any more", marketplace.name))?;
+    read_offer(offer, have, stop)
+}
+
+pub(super) fn to_add(mut offer: Offer, folder: PathBuf, downloads: Vec<super::Download>, is_bare: bool, have: &[Listed]) -> ToAdd {
+    let (id, mark) = (offer.id(), mark(&folder));
+    let groks = Unpacked::read(&folder, &Value::Null, Provider::Grok);
+    let mut of: Vec<(Provider, Result<Unpacked, String>)> = ADDS_TO.into_iter().map(|provider| {
+        let plugin = Unpacked::read(&folder, &offer.entry, provider);
+        let why = why_not(&offer, &id, provider, &plugin, &folder, have);
+        (provider, why.map_or(Ok(plugin), Err))
+    }).collect();
+    let claudes = of.iter_mut().find(|(provider, _)| *provider == Provider::Claude).map(|(_, of)| of);
+    let groks = claudes.and_then(|claudes| {
+        let has = claudes.as_ref().ok()?;
+        if groks.refused.is_some() || !starts_more(&groks.files.parts, &has.files.parts) {
+            return None;
+        }
+        if !groks.files.parts.unread.is_empty() {
+            *claudes = Err(format!("Grok would use it too, and Kael can't read all that it runs there: {}", groks.files.parts.unread.join(", ")));
+            return None;
+        }
+        Some(groks)
+    });
+    let first = of.iter().find_map(|(_, of)| of.as_ref().ok());
+    if let Some(first) = first.filter(|_| offer.description.is_empty()) {
+        offer.description = Some(&first.description).filter(|text| *text != ADDED).cloned().unwrap_or_default();
+    }
+    let mut notes = Vec::new();
+    let along = that_come_along(&offer, have);
+    if !along.is_empty() && of.iter().any(|(provider, of)| *provider == Provider::Codex && of.is_ok()) {
+        notes.push(format!("Codex brings all that it has from {} to the newest version with it, so {} too. Kael keeps off what changes in those until you say yes to it, but Codex itself can use it.", offer.marketplace, along.join(", ")));
+    }
+    if let Some((_, Ok(plugin))) = of.iter().find(|(provider, _)| *provider == Provider::Claude) {
+        if !plugin.asks_for.is_empty() {
+            notes.push(format!("It asks for settings ({}). Once it is added, give them in Claude Code: /plugin", plugin.asks_for.join(", ")));
+        }
+        if plugin.starts_off {
+            notes.push("In Claude Code it starts turned off, so nothing of it runs until you turn it on there.".into());
+        }
+        if have.iter().any(|listed| listed.place == Place::Project && listed.by(Provider::Claude).is_some_and(|held| held.id == id && held.files.is_some())) {
+            notes.push("Claude Code has a copy of it for this project already, and goes on using that one here.".into());
+        }
+        if has_packages(&folder) {
+            notes.push("Claude Code also downloads the npm packages that it lists, and runs none of their install scripts.".into());
+        }
+    }
+    ToAdd { offer, of, groks, notes, folder, mark, is_bare, _files: Arc::new(downloads) }
+}
+
+/// The empty folders in a download. Git keeps none, so each is where another repository goes, which
+/// Claude Code gets too.
+fn empty_folders(root: &Path) -> Vec<String> {
+    let (mut left, mut found) = (vec![root.to_path_buf()], Vec::new());
+    while let Some(at) = left.pop() {
+        let all: Vec<PathBuf> = std::fs::read_dir(&at).into_iter().flatten().flatten().map(|entry| entry.path()).collect();
+        if all.is_empty() {
+            found.push(at.strip_prefix(root).unwrap_or(&at).display().to_string());
+        }
+        left.extend(all.into_iter().filter(|one| one.is_dir() && !one.is_symlink() && !one.ends_with(".git")));
+    }
+    found.sort();
+    found
+}
+
+/// Whether something is started or unread in `these` that isn't in `others`.
+fn starts_more(these: &Parts, others: &Parts) -> bool {
+    let is_the_same = |one: &Hook, other: &Hook| (&one.event, &one.matcher, &one.entry) == (&other.event, &other.matcher, &other.entry);
+    these.servers.iter().any(|server| !others.servers.contains(server))
+        || these.hooks.iter().any(|hook| !others.hooks.iter().any(|other| is_the_same(hook, other)))
+        || these.programs.iter().any(|program| !others.programs.contains(program))
+        || !these.unread.is_empty()
+}
+
+/// Why `provider` can't have the plugin.
+fn why_not(offer: &Offer, id: &str, provider: Provider, plugin: &Unpacked, folder: &Path, have: &[Listed]) -> Option<String> {
+    let copies = |provider: Provider| have.iter().filter(|listed| listed.place == Place::Everywhere).filter_map(move |listed| listed.by(provider)).filter(|held| !held.through_claude);
+    if let Some(held) = copies(provider).find(|held| held.id == id) {
+        let this = if offer.marketplace == kaels::NAME { "one of this name that you added in Kael" } else { "this one already" };
+        return Some(format!("it has {this}{}. To get the newest, delete it there and add it again", if held.state == State::Off { ", turned off" } else { "" }));
+    }
+    if copies(provider).any(|held| held.id.split('@').next() == Some(&offer.name)) {
+        return Some(format!("it has another plugin called {}", offer.name));
+    }
+    if !offer.takers.contains(&provider) {
+        return Some(match provider {
+            Provider::Claude => "it was made for Codex only".into(),
+            _ => "it can't get it from where it is".into(),
+        });
+    }
+    let made_for_codex = folder.join(".codex-plugin/plugin.json").is_file() && !folder.join(".claude-plugin/plugin.json").is_file();
+    if provider == Provider::Claude && made_for_codex {
+        return Some("it was made for Codex only".into());
+    }
+    if let Some(own) = plugin.own_name.as_ref().filter(|own| provider == Provider::Codex && **own != offer.name) {
+        return Some(format!("it takes a plugin only under its own name, which is {own}"));
+    }
+    if let Some(why) = plugin.refused {
+        return Some(why.into());
+    }
+    let of_others = empty_folders(folder);
+    if provider == Provider::Claude && matches!(offer.source, Source::Repo { .. }) && !of_others.is_empty() {
+        return Some(format!("a part of it is in another repository, which Kael can't show you: {}", of_others.join(", ")));
+    }
+    if !plugin.files.parts.unread.is_empty() {
+        return Some(format!("Kael can't read all that it runs: {}", plugin.files.parts.unread.join(", ")));
+    }
+    let is_on = |needed: &String| copies(Provider::Claude).any(|held| held.state == State::On && (held.id == *needed || held.id == format!("{needed}@{}", offer.marketplace)));
+    let is_there = |needed: &&str| copies(Provider::Claude).any(|held| held.id == *needed || held.id == format!("{needed}@{}", offer.marketplace));
+    let (there, missing): (Vec<&str>, Vec<&str>) = plugin.needs.iter().filter(|needed| provider == Provider::Claude && !is_on(needed)).map(String::as_str).partition(is_there);
+    if !missing.is_empty() {
+        return Some(format!("it needs other plugins, which Claude would add without showing you what they run. Add them first: {}", missing.join(", ")));
+    }
+    (!there.is_empty()).then(|| format!("it needs other plugins, which are there but not on. Look at them in /plugins, and turn them on first: {}", there.join(", ")))
+}

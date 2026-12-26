@@ -74,6 +74,26 @@ pub fn without(text: &str, list: &str, name: &str) -> Result<String, String> {
     checked(format!("{}{list} = {}{line_end}{}", &text[..start], inline(&names), &text[end..]), &wanted).map_err(|_| by_hand())
 }
 
+/// The text of a file with all of `config`, for a copy that nobody edits.
+pub fn whole(config: &toml::Table) -> Result<String, String> {
+    let text = |config: &toml::Table| config.iter().map(|(name, value)| format!("{} = {}\n", key(name), as_it_is(value))).collect::<String>();
+    let new = text(config);
+    if parsed(&new).is_ok_and(|now| text(&now) == new) { Ok(new) } else { Err("Kael can't copy it".into()) }
+}
+
+/// Any value, also those that JSON doesn't have.
+fn as_it_is(value: &toml::Value) -> String {
+    match value {
+        toml::Value::String(text) => quoted(text),
+        toml::Value::Integer(number) => number.to_string(),
+        toml::Value::Float(number) => format!("{number:?}").replace("NaN", "nan"),
+        toml::Value::Boolean(is) => is.to_string(),
+        toml::Value::Datetime(time) => time.to_string(),
+        toml::Value::Array(items) => format!("[{}]", items.iter().map(as_it_is).collect::<Vec<_>>().join(", ")),
+        toml::Value::Table(values) => format!("{{ {} }}", values.iter().map(|(name, value)| format!("{} = {}", key(name), as_it_is(value))).collect::<Vec<_>>().join(", ")),
+    }
+}
+
 fn parsed(text: &str) -> Result<toml::Table, String> {
     text.parse().map_err(|_| "it is not valid TOML".to_string())
 }

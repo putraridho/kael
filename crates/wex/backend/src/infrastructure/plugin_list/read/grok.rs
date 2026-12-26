@@ -9,9 +9,10 @@ use kael_shared::domain::sha256;
 use serde_json::Value;
 
 use super::super::market::{by_name, Markets};
-use super::super::State;
+use super::super::copies::take_out_new_pythons;
+use super::super::{is_alike, is_copy_in_use, Files, For, State};
 use super::super::asked::Switches;
-use super::{market, named, Found, Reading};
+use super::{market, named, Found, Reading, Stands};
 use crate::infrastructure::mcp_change::files::same_file;
 use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::mcp_project_servers::{folders_of_the_repository, real_dir, settings};
@@ -19,6 +20,7 @@ use crate::infrastructure::mcp_project_servers::{folders_of_the_repository, real
 const TRUST: &str = "Grok uses it only in a folder that you trust in Grok";
 const AWAY: &str = "Grok doesn't run a plugin outside your home folder by itself";
 const NAME: &str = "Grok takes no plugin with this name, only one with small letters, digits and - in it";
+const FIXED: &str = "something in it changed since your yes, but your organization sets which plugins are off in Grok, so Kael can't hold it back there";
 const BY_THE_PROJECTS: &str = "this project has a plugin of the same name, and Grok takes that one here";
 
 /// What Grok's settings say of all plugins.
@@ -130,8 +132,9 @@ fn expanded(path: &str, home: Option<&Path>) -> Option<PathBuf> {
 }
 
 impl Reading<'_> {
-    /// The person's own, and those that Claude Code has. Of
-    /// two that Claude Code has under one name Grok takes one, now this one and now that.
+    /// The person's own, and those that Claude Code has. Of two that Claude Code has under one name
+    /// Grok takes one, now this one and now that. One that isn't as the person said yes to it for
+    /// Claude Code waits for a yes of its own.
     pub(super) fn groks(&mut self) -> Option<Groks> {
         let home = self.from.grok.clone()?;
         let claude = self.from.home.as_ref().map(|home| home.join(".claude"));
@@ -159,7 +162,16 @@ impl Reading<'_> {
                 State::On if is_one_of_two => State::Installed,
                 state => state,
             };
-            self.add(one.found.clone(), true, |_| state.into());
+            let is_another = state != State::Off && self.is_not_the_one_of_the_yes(&one.found);
+            let (from, end) = (self.from, self.end_of_all);
+            let is_fixed = board.config.as_ref().is_some_and(|config| config["plugins"]["is_fixed"] == true);
+            self.add(one.found.clone(), true, |mut files| {
+                let stands = match from.stands(Provider::Grok, &one.found.id, None, files.as_deref_mut(), state.clone(), end) {
+                    stands if !is_another || stands.given.is_some() || stands.waits.is_some() => stands,
+                    _ => from.waits_again(Provider::Grok, &one.found.id, files, end),
+                };
+                if is_fixed && stands.waits.is_some() { Stands { state: State::NeedsYes(FIXED.into()), ..stands } } else { stands }
+            });
         }
         names.extend(claudes.iter().filter(|one| one.counts()).map(|one| one.name().to_string()));
         for one in self.in_paths(board.config.as_ref(), None) {
@@ -175,6 +187,20 @@ impl Reading<'_> {
         Some(Groks { home, claude, folders, board, configs: projects })
     }
 
+    /// Whether the person said yes to this plugin of Claude Code's in Kael, but not to what is in
+    /// this folder: the marketplace can be newer than Claude Code's own copy.
+    fn is_not_the_one_of_the_yes(&self, found: &Found) -> bool {
+        let Some(folder) = found.folder.as_ref().filter(|_| self.from.yeses.was_given(For::Everywhere, Provider::Claude, &found.id)) else { return false };
+        let claudes = self.read.plugins.iter().filter_map(|listed| listed.by(Provider::Claude)).find(|held| held.id == found.id);
+        let is_that = |files: &Files| is_copy_in_use(folder, &files.folder, Provider::Claude, self.end_of_all);
+        !claudes.filter(|held| held.given.is_some()).and_then(|held| held.files.as_ref()).is_some_and(|files| {
+            is_that(files) || self.from.is_an_ais_copy(folder) && is_alike(folder, &files.folder, Provider::Claude, self.end_of_all) && {
+                take_out_new_pythons(folder, &files.folder);
+                is_that(files)
+            }
+        })
+    }
+
     /// The person's config with what an organization sets around it: `managed_config.toml` where
     /// the config says nothing, `requirements.toml` in its place, for each word by itself. The
     /// person's own copy of the latter can't turn trust off. `None` when one can't be read.
@@ -185,10 +211,11 @@ impl Reading<'_> {
         let below = [read(system.as_deref(), "managed_config.toml")?, read(Some(home), "managed_config.toml")?];
         let above = [read(Some(home), "requirements.toml")?, read(system.as_deref(), "requirements.toml")?];
         let own = own?;
+        let is_signed = home.join("managed_config.sig.json").exists();
         let last = |layers: &[&Value], table: &str, word: &str| layers.iter().rev().map(|layer| &layer[table][word]).find(|value| !value.is_null()).cloned();
         let all = [&below[0], &below[1], &own, &above[0], &above[1]];
         Some(serde_json::json!({
-            "plugins": {"enabled": last(&all, "plugins", "enabled"), "disabled": last(&all, "plugins", "disabled"), "paths": last(&all, "plugins", "paths")},
+            "plugins": {"enabled": last(&all, "plugins", "enabled"), "disabled": last(&all, "plugins", "disabled"), "paths": last(&all, "plugins", "paths"), "is_fixed": !above[1]["plugins"]["disabled"].is_null() || is_signed && !above[0]["plugins"]["disabled"].is_null()},
             "folder_trust": {"enabled": last(&[&below[0], &below[1], &own, &above[1]], "folder_trust", "enabled")},
             "claude_compat": own["claude_compat"],
         }))

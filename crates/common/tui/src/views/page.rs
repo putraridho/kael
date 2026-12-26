@@ -13,13 +13,13 @@ const WIDEST: usize = 96;
 const TALLEST: usize = 28;
 
 /// The rows of a page: what stands above the part that grows, that part (cut or padded to the
-/// room left), what stands below it, and the keys on the last row.
+/// room left), what stands below it, and the keys on the last rows.
 #[derive(Default)]
 pub struct Parts {
     pub head: Vec<String>,
     pub body: Vec<String>,
     pub foot: Vec<String>,
-    pub keys: String,
+    pub keys: Vec<String>,
     /// The cursor's row counted in `head`, or in `foot`.
     pub in_head: Option<(usize, usize)>,
     pub in_foot: Option<(usize, usize)>,
@@ -29,12 +29,13 @@ impl Parts {
     /// The whole page. On a screen too short for all of it, the first rows give way to the
     /// buttons and the keys; the second value is whether it all fits and the text can be read.
     pub fn drawn(mut self, width: usize, height: usize) -> (Drawn, bool) {
-        let room = height.saturating_sub(self.head.len() + self.foot.len() + 2);
+        let end = 1 + self.keys.len();
+        let room = height.saturating_sub(self.head.len() + self.foot.len() + end);
         self.body.resize(room, String::new());
-        let spare = (self.head.len() + room + self.foot.len() + 2).saturating_sub(height);
+        let spare = (self.head.len() + room + self.foot.len() + end).saturating_sub(height);
         let foot_at = self.head.len() + room;
         let cursor = self.in_head.or(self.in_foot.map(|(r, c)| (foot_at + r, c)));
-        let rows = [self.head, self.body, self.foot, vec![String::new(), self.keys]].concat();
+        let rows = [self.head, self.body, self.foot, vec![String::new()], self.keys].concat();
         let rows = rows.into_iter().skip(spare).map(|r| truncate_to_width(&r, width)).collect();
         let cursor = cursor.and_then(|(r, c)| Some((r.checked_sub(spare)?, c.min(width.saturating_sub(1)))));
         (Drawn { rows, cursor }, room >= 2 && spare == 0)
@@ -73,11 +74,16 @@ pub fn wrapped(text: &str, width: usize, paint: impl Fn(&str) -> String) -> Vec<
 
 /// What a skill or a plugin is for, in a few rows at most.
 pub fn about(description: &str, width: usize, lk: &Look) -> Vec<String> {
-    const ROWS: usize = 3;
-    let mut rows = wrapped(&visible(description), width, str::to_string);
-    if rows.len() > ROWS {
-        rows.truncate(ROWS);
-        rows[ROWS - 1] = format!("{} …", truncate_to_width(&rows[ROWS - 1], width.saturating_sub(2)));
+    in_short(description, 3, width, lk)
+}
+
+/// The first `most` rows of `text`.
+pub fn in_short(text: &str, most: usize, width: usize, lk: &Look) -> Vec<String> {
+    let mut rows = wrapped(&visible(text), width, str::to_string);
+    if rows.len() > most {
+        rows.truncate(most);
+        let last = truncate_to_width(&rows[most - 1], width.saturating_sub(2));
+        rows[most - 1] = format!("{} …", last.trim_end_matches([' ', '…']));
     }
     rows.iter().map(|r| lk.ink(r)).collect()
 }

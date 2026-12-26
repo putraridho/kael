@@ -90,7 +90,7 @@ fn drop_queue(console: &Console) {
 /// Run `job` (a `!command`) on a thread of its own with the working row up, labelled `label`,
 /// as a turn runs: Esc or Ctrl-C sets the flag the job watches, and the job ends early and
 /// still reports. Keys typed meanwhile queue messages, as during a turn.
-pub async fn run_job<T: Send + 'static>(console: &Console, label: &str, interrupt: &mut dyn Interrupt, job: impl FnOnce(&AtomicBool) -> T + Send + 'static) -> T {
+pub async fn run_job<T: Send + 'static>(console: &Console, label: &str, interrupt: &mut dyn Interrupt, job: impl FnOnce(&Arc<AtomicBool>) -> T + Send + 'static) -> T {
     interrupt.drain();
     let stop = Arc::new(AtomicBool::new(false));
     console.begin_turn();

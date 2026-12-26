@@ -11,6 +11,7 @@ pub mod library_command;
 pub mod mcp_cmds;
 mod mcp_host;
 mod plugin_host;
+mod plugin_lines;
 pub mod panel_cmds;
 pub mod plan_cmds;
 pub mod project_cmds;

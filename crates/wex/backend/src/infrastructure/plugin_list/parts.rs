@@ -1,7 +1,7 @@
 //! What a plugin holds, read from its folder. The four providers share one layout: a manifest,
 //! `skills/`, `commands/`, `agents/`, a file of servers and one of hooks.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
@@ -65,6 +65,7 @@ const MOST_OF_TEXTS: usize = 16 * 1024 * 1024;
 const ELSE: &str = "also says";
 /// Where a manifest names the plugins that it needs.
 const NEEDS: &str = "dependencies";
+const WANTS: &str = "optionalDependencies";
 /// The keys of a manifest, or of a marketplace's entry, that Kael reads or that start nothing.
 /// <https://code.claude.com/docs/en/plugins/manifest-reference.md>
 const KNOWN: [&str; 46] = [
@@ -90,6 +91,18 @@ pub struct Program {
     pub kind: &'static str,
     pub name: String,
     pub entry: Value,
+}
+
+impl Program {
+    /// It is only leave for the AI: tools that it may use without asking.
+    pub fn is_leave(&self) -> bool {
+        self.kind == TOOLS
+    }
+
+    /// It is only a word of the manifest that Kael doesn't know, or that names other plugins.
+    pub fn is_unknown(&self) -> bool {
+        self.kind == ELSE
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -132,7 +145,7 @@ pub struct Parts {
 
 impl Parts {
     /// A mark of that: another one once a command, an address or anything else of an entry changes.
-    pub(super) fn mark(&self) -> String {
+    pub(in crate::infrastructure) fn mark(&self) -> String {
         let servers: Vec<Value> = self.servers.iter().map(|server| json!([server.name, server.entry])).collect();
         let hooks: Vec<Value> = self.hooks.iter().map(|hook| json!([hook.event, hook.matcher, hook.entry])).collect();
         let programs: Vec<Value> = self.programs.iter().map(|program| json!([program.kind, program.name, program.entry])).collect();
@@ -235,7 +248,7 @@ impl Manifest {
 
     /// All that the manifest and the marketplace say, but for the words that start nothing.
     pub fn says(&self) -> String {
-        const WORDS: [&str; 14] = ["version", "description", "keywords", "category", "tags", "homepage", "repository", "license", "author", "icon", "logo", "displayName", "title", "relevance"];
+        const WORDS: [&str; 15] = ["source", "version", "description", "keywords", "category", "tags", "homepage", "repository", "license", "author", "icon", "logo", "displayName", "title", "relevance"];
         let mut whole = self.whole.clone();
         if let Some(whole) = whole.as_object_mut() {
             WORDS.iter().for_each(|word| drop(whole.remove(*word)));
@@ -283,6 +296,14 @@ impl Manifest {
         Self { conflicts, version: says(self.version, "version"), description: says(self.description, "description"), starts_off, whole, only_named_skills, ..self }
     }
 
+    /// What Codex makes a plugin's manifest of when it has none: `entry`, unless that says no more
+    /// than where the plugin is. Next to a manifest it leaves the entry out.
+    /// FOUND with codex 0.180.0 (2026-12-25).
+    pub fn or_from(self, entry: &Value) -> Self {
+        let is_there = entry.as_object().is_some_and(|entry| entry.keys().any(|key| !["name", "source"].contains(&key.as_str())));
+        if self.is_there { self } else { Self { is_there, ..Self::from(entry.clone()) } }
+    }
+
     /// [`Self::name_in`] for Grok, which makes a name of its own of a folder's.
     /// FOUND with grok 1.0.116 (2026-12-25).
     pub fn name_in_grok(&self, folder: &Path) -> String {
@@ -308,6 +329,10 @@ impl Manifest {
     /// Claude Code loads it only with those on.
     /// <https://code.claude.com/docs/en/plugins/dependencies.md>
     pub fn needs(&self) -> Vec<(String, bool)> {
+        Self::named_in(&self.whole[NEEDS])
+    }
+
+    fn named_in(plugins: &Value) -> Vec<(String, bool)> {
         let one = |plugin: &Value| match (plugin.as_str(), plugin["name"].as_str(), plugin["marketplace"].as_str()) {
             (Some(id), ..) => without_version(id),
             (_, Some(name), Some(market)) => (format!("{name}@{market}"), !plugin["version"].is_null()),
@@ -315,11 +340,30 @@ impl Manifest {
             _ => (plugin.to_string(), false),
         };
         let in_a_map = |plugins: &Value| plugins.as_object().filter(|_| plugins["name"].is_null()).map(|plugins| plugins.keys().map(|id| (id.clone(), true)).collect::<Vec<_>>());
-        match &self.whole[NEEDS] {
+        match plugins {
             Value::Null => Vec::new(),
             Value::Array(list) => list.iter().flat_map(|one_of| in_a_map(one_of).unwrap_or_else(|| vec![one(one_of)])).collect(),
             other => in_a_map(other).unwrap_or_else(|| vec![one(other)]),
         }
+    }
+
+    /// The plugins that Claude Code installs with it by itself: those that it needs, also where only the
+    /// `entry` of its marketplace says so, and some that it only wants, in a key that its pages don't
+    /// name.
+    pub fn comes_with(&self, entry: &Value) -> Vec<String> {
+        let mut all: Vec<String> = [NEEDS, WANTS].iter().flat_map(|key| [&self.whole[*key], &entry[*key]]).flat_map(Self::named_in).map(|(id, _)| id).collect();
+        let mut known = BTreeSet::new();
+        all.retain(|id| known.insert(id.clone()));
+        all
+    }
+
+    pub fn is_unread(&self) -> bool {
+        self.unread.is_some()
+    }
+
+    /// The settings that it asks the person for.
+    pub fn asks_for(&self) -> Vec<String> {
+        self.whole["userConfig"].as_object().into_iter().flatten().map(|(name, _)| name.clone()).collect()
     }
 
     pub(super) fn from(whole: Value) -> Self {

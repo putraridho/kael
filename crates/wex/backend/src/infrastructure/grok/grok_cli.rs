@@ -16,15 +16,17 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use tokio::process::Command;
 
+use crate::infrastructure::plugin_hold::Holds;
 use crate::infrastructure::protocol::acp::{Acp, Agent};
 use crate::{Backend, Decision, ErrorKind, Event, PermissionRequest, PromptFiles, ProviderId, TurnRequest};
 
 mod command;
 mod errors;
 pub mod key_home;
+mod plugin_home;
 mod stream_events;
 #[cfg(test)]
-mod tests;
+pub(in crate::infrastructure) mod tests;
 
 
 /// The variable the Grok CLI reads an xAI API key from, as an alternative to `grok login`.
@@ -48,11 +50,13 @@ pub struct GrokBackend {
     /// `--reasoning-effort` for a headless turn, when the person set one; over ACP the same
     /// level is handed to [`Acp::set_effort`].
     effort: Option<crate::Effort>,
+    /// Why the turn that was asked for last must not start.
+    refused: Mutex<Option<String>>,
 }
 
 impl GrokBackend {
     pub fn new(bin: impl Into<String>) -> Self {
-        Self { bin: bin.into(), prompts: PromptFiles::default(), extra_env: Vec::new(), acp: None, effort: None }
+        Self { bin: bin.into(), prompts: PromptFiles::default(), extra_env: Vec::new(), acp: None, effort: None, refused: Mutex::default() }
     }
 
     /// Run over ACP (`grok agent stdio`) instead of headless `--single`. Headless Grok decides
@@ -73,6 +77,26 @@ impl GrokBackend {
     pub fn with_env(mut self, env: Vec<(String, String)>) -> Self {
         self.extra_env = env;
         self
+    }
+
+    /// The variables of a turn: it goes without the plugins that wait for the person's yes.
+    /// Where that can't be done, or Grok wouldn't start that way, the turn is refused.
+    fn env(&self, req: &TurnRequest) -> Vec<(String, String)> {
+        let held = Holds::of(&req.dir, &req.extra_dirs).grok;
+        let mut why = None;
+        let without = plugin_home::without(&held, &self.extra_env).unwrap_or_else(|error| {
+            why = Some(format!("Grok has to go without {}, which waits for your yes, but {error}", held.join(", ")));
+            Vec::new()
+        });
+        let has_key_home = self.extra_env.iter().any(|(name, _)| name == key_home::HOME_ENV);
+        if let Some(profile) = Some(()).filter(|()| has_key_home || !held.is_empty()).and_then(|()| plugin_home::sandbox(&self.extra_env)) {
+            why = Some(match held.is_empty() {
+                true => format!("Grok doesn't start in its sandbox ({profile}) with your XAI_API_KEY while you're signed in to Grok too: sign out with `grok logout`, or take the key out"),
+                false => format!("Grok doesn't start in its sandbox ({profile}) while Kael keeps a plugin from it. Look at {} in /plugins and say yes, or turn it off in Grok", held.join(", ")),
+            });
+        }
+        *self.refused.lock().unwrap_or_else(PoisonError::into_inner) = why;
+        [self.extra_env.clone(), without].concat()
     }
 
     /// Grok Build with the user's own login or `XAI_API_KEY`; the binary can be
@@ -105,7 +129,9 @@ impl Backend for GrokBackend {
             return self.turn_command(req);
         }
         let mut cmd = Command::new(&self.bin);
-        cmd.args(["agent", "stdio"]).current_dir(&req.dir).envs(self.extra_env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+        let env = self.env(req);
+        let is_held = env.len() > self.extra_env.len();
+        cmd.args(if is_held { &["agent", "--no-leader", "stdio"][..] } else { &["agent", "stdio"] }).current_dir(&req.dir).envs(env);
         if std::env::var_os(MCP_START_ENV).is_none() {
             cmd.env(MCP_START_ENV, "blocking");
         }
@@ -116,6 +142,11 @@ impl Backend for GrokBackend {
     /// the protocol, starting with `initialize`.
     fn stdin_payload(&self, req: &TurnRequest) -> Option<String> {
         self.acp().map(|mut acp| acp.start(req))
+    }
+
+    fn refusal(&self) -> Option<crate::TurnError> {
+        let why = self.refused.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        Some(crate::TurnError::new(ErrorKind::Other, why?))
     }
 
     fn cleanup(&self) {

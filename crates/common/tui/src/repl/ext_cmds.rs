@@ -14,6 +14,7 @@ use kael_shared::infrastructure::system_host::SystemHost;
 use crate::render::extension_view as view;
 use crate::repl::skill_host::Skills;
 use crate::repl::plugin_host::Plugins;
+use crate::repl::plugin_lines::{self, Line, Typed};
 use crate::views::plugin_screen::{Answer, PluginScreen, Shelf};
 use crate::views::skill_screen::{Door, Leave, SkillScreen};
 use crate::render::look::{menu_top, Look};
@@ -160,7 +161,7 @@ impl Repl {
         let (lk, width) = (Look::new(style), self.console.width());
         let places = self.ext_places();
         match cmd {
-            ExtCmd::Plugins(words) => self.plugins(&words),
+            ExtCmd::Plugins(words) => self.plugins(&words, io).await,
             ExtCmd::Recipes => self.page_out(&view::recipes_text(&Library::discover(&places, &crate::render::taken_names()), style, width)),
             ExtCmd::RunRecipe { name, args } => {
                 let lib = Library::discover(&places, &crate::render::taken_names());
@@ -219,32 +220,62 @@ impl Repl {
         Flow::Continue
     }
 
-    /// `/plugins [name or words]`, and `/plugins approve <name>` and `/plugins forget <name>` where
-    /// there is no full screen to do it on.
-    fn plugins(&mut self, words: &str) {
-        let host = Plugins { dir: self.engine.dir().to_path_buf(), home: self.home.as_deref().map(std::path::PathBuf::from) };
+    /// `/plugins [name or words]`, `/plugins add [words, repository or folder]` and
+    /// `/plugins delete <name>`. Where there is no full screen to do it on, also
+    /// `/plugins approve <name>` and `/plugins forget <name>`.
+    async fn plugins(&mut self, words: &str, io: &mut Io<'_>) {
+        let local_only = self.engine.guards_and_settings().0.privacy.local_only();
+        let host = Plugins { dir: self.engine.dir().to_path_buf(), home: self.home.as_deref().map(std::path::PathBuf::from), local_only };
         let shelf = host.shelf();
         let (first, name) = words.split_once(char::is_whitespace).map_or((words, ""), |(first, name)| (first, name.trim()));
+        let does = |known: &[&str]| known.contains(&first) && !shelf.has(words);
+        let (adds, deletes) = (does(&["add", "install"]), does(&["delete", "remove", "uninstall"]));
         let answer = match first {
             "approve" => Some(Answer::Yes),
             "forget" => Some(Answer::TakeBack),
             _ => None,
         };
         let words = if answer.is_some() { name } else { words };
+        let line = Line::of(name, host.home.as_deref(), &host.dir);
         if self.console.full_screen() {
-            self.console.view(PluginScreen::open(shelf, words).with(Box::new(host)));
+            let open = |words: &str, host: Plugins| PluginScreen::open(shelf, words).with(Box::new(host));
+            self.console.view(match () {
+                () if adds => open("", host).only(line.only).adding(line.place.as_deref(), &line.words),
+                () if deletes => open(&line.words, host).only(line.only).deleting(),
+                () => open(words, host),
+            });
             return self.project_servers_settled();
         }
         match answer.filter(|_| !name.is_empty()) {
             Some(answer) => self.answer_plugin(&host, &shelf, name, answer),
+            None if (adds || deletes) && !name.is_empty() => self.change_plugin(host, shelf, line, adds, io).await,
             None => {
-                let page = shelf.text(words, self.console.width(), &Look::new(self.out_style()));
+                let page = shelf.text(if adds || deletes { "" } else { words }, self.console.width(), &Look::new(self.out_style()));
                 self.page_out(&page);
             }
         }
     }
 
-    /// Nothing that was not printed as it is now gets a yes.
+    /// Add or delete the plugin of `line`. It is shown first, and that is done once the same line is
+    /// entered again.
+    async fn change_plugin(&mut self, host: Plugins, shelf: Shelf, line: Line, adds: bool, io: &mut Io<'_>) {
+        let (shown, width, style) = (self.project_servers.shown.clone(), self.console.width(), self.out_style());
+        let label = if adds { "reading the plugin" } else { "looking at the plugin" };
+        let work = move |stop: &Arc<_>| if adds { host.typed_add(&shelf, &line, &shown, stop, (width, &Look::new(style))) } else { host.typed_delete(&shelf, &line, &shown, stop, (width, &Look::new(style))) };
+        let came = crate::repl::session::turn_race::run_job(&self.console, label, io.interrupt, work).await;
+        let lk = Look::new(style);
+        plugin_lines::forget(&mut self.project_servers.shown);
+        match came {
+            Ok(Typed::Done(line)) => self.console.out(&done(&line, &lk)),
+            Ok(Typed::ToRead { page, mark }) => {
+                self.project_servers.shown.extend(mark);
+                self.page_out(&page);
+            }
+            Err(why) => self.console.out(&failed(&visible(&why), &lk)),
+        }
+        self.project_servers_settled();
+    }
+
     fn answer_plugin(&mut self, host: &Plugins, shelf: &Shelf, name: &str, answer: Answer) {
         let lk = Look::new(self.out_style());
         let named: Vec<&Listed> = shelf.plugins.iter().filter(|plugin| plugin.name.eq_ignore_ascii_case(name)).collect();

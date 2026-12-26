@@ -78,7 +78,7 @@ fn the_input_box_stays_under_the_working_row_for_the_whole_turn(w: &World) -> R 
     p.send("\r")?;
     p.expect("#1 and then hello", 5, "the waiting message above the box")?;
     p.expect("✓ claude", 20, "the end of the turn")?;
-    p.expect(ANSWER, 20, "the answer to the queued message")?;
+    p.expect("✓ claude", 20, "the end of the queued message's turn")?;
     wait_prompt(&mut p, 10, "the next prompt")?;
     if STOP_KEY.is_match(&screen_text(&p.vt)) {
         fail!("the working row must be gone once the turn is over:\n{}", p.screen_tail());

@@ -787,6 +787,9 @@ fn what_plugins_say_is_read_for_every_ai_under_the_plugins_name() {
         world.write(".claude/settings.json", r#"{"enabledPlugins":{"demo@market":true}}"#);
         let found = of(&world);
         assert!(found.entries.iter().all(|entry| entry.steps[0].body != "Theirs") && found.problems.iter().any(|(_, why)| why.contains("outside the plugin")));
+        let plugins = read(&world.sources()).plugins;
+        let claudes = plugins.iter().find(|listed| listed.name == "demo").and_then(|listed| listed.by(Provider::Claude)).unwrap();
+        assert_eq!(claudes.files.as_ref().unwrap().parts.unread, ["skills/link/SKILL.md"], "nobody can tell what is in it");
     }
 }
 
@@ -887,4 +890,49 @@ fn what_claude_leaves_out_is_said_and_what_an_option_starts_as_is_shown() {
         let kit = read(&world.sources()).plugins.into_iter().find(|listed| listed.name == "kit").unwrap();
         assert!(format!("{:?}", kit.by(Provider::Claude).unwrap().state).starts_with(state), "{own}");
     }
+}
+
+#[test]
+fn no_text_hides_what_it_runs() {
+    let world = World::new();
+    let demo = |file: &str, text: &str| world.write(&format!("cache/demo/{file}"), text);
+    demo(".claude-plugin/plugin.json", r#"{"name":"demo"}"#);
+    demo("skills/a/SKILL.md", "---\nname: same\n---\n!`one`");
+    demo("skills/b/skill.md", "!`two`");
+    demo("skills/c/d/e/f/g/h/SKILL.md", "!`three`");
+    demo("commands/README.md", "!`four`");
+    demo("commands/a/b/c/d/e/f/x.md", "Now ```!five```");
+    demo("SKILL.md", "--- \n hooks: {Stop: six}\n---\n");
+    demo("skills/a/notes.md", "!`not a skill`");
+    let parts = |world: &World| Unpacked::read(&world.at("cache/demo"), &serde_json::json!({}), Provider::Claude).files.parts;
+    let runs: Vec<String> = parts(&world).programs.iter().map(|program| program.entry["command"].as_str().unwrap().to_string()).collect();
+    assert_eq!(runs.len(), 6, "{runs:?}");
+    assert!(["one", "two", "three", "four", "five", "{Stop: six}"].iter().all(|command| runs.iter().any(|run| run == command)), "{runs:?}");
+    assert!(parts(&world).unread.is_empty());
+    for n in 0..1100 {
+        demo(&format!("commands/many/{n}.md"), "x");
+    }
+    assert!(parts(&world).unread.contains(&"more than the first files of its skills and commands".to_string()));
+}
+
+#[test]
+fn grok_waits_for_a_yes_of_its_own_where_the_marketplace_is_newer_than_claudes_copy() {
+    let world = World::new();
+    world.in_claude(true);
+    let theirs = "markets/market/plugins/demo";
+    demo(&world.at(theirs));
+    let mut claudes = world.one().by(Provider::Claude).unwrap().files.clone().unwrap();
+    claudes.look_at_all(std::time::Instant::now() + std::time::Duration::from_secs(9));
+    keep(&world.at(".config/kael"), &world.sources().yeses.to(For::Everywhere, Provider::Claude, "demo@market", Some(&claudes), false).unwrap()).unwrap();
+    assert_eq!(state(&world.one(), Provider::Grok), Some(&State::On), "it has the same");
+    world.write(&format!("{theirs}/.mcp.json"), r#"{"srv":{"command":"newer"}}"#);
+    let listed = world.one();
+    assert_eq!(state(&listed, Provider::Claude), Some(&State::On));
+    let waits = listed.by(Provider::Grok).unwrap().waits.clone().unwrap();
+    assert_eq!(waits.why, Why::Changed);
+    keep(&world.at(".config/kael"), &waits.yes.unwrap()).unwrap();
+    let listed = world.one();
+    assert!(state(&listed, Provider::Grok) == Some(&State::On) && listed.by(Provider::Grok).unwrap().given.is_some());
+    world.write(&format!("{theirs}/.mcp.json"), "{");
+    assert_eq!(world.one().by(Provider::Grok).unwrap().waits.as_ref().unwrap().why, Why::Unclear);
 }

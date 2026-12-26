@@ -9,8 +9,8 @@ use kael_backend::infrastructure::plugin_list::{Files, For, Held, Listed, Parts 
 
 use serde_json::Value;
 
-use super::{stands, Answer, PluginScreen, Shelf};
-use crate::render::look::{caps, dashed, keys, marker, menu_top, section, Look, Role};
+use super::{stands, Answer, AtWork, Job, PluginScreen, Shelf};
+use crate::render::look::{caps, dashed, key_rows, keys, marker, menu_top, section, Look, Role};
 use crate::render::text::plural;
 use crate::render::width::pad_to_width;
 use crate::render::{clean, display_width, truncate_to_width};
@@ -22,8 +22,8 @@ use crate::views::page::{about, field, room, wrapped, Parts};
 const BESIDES: usize = 20;
 /// The widest a name's column is where the AIs' columns would not fit otherwise.
 const NAME: usize = 20;
-/// Words that people know from the providers' own plugin commands.
-const CHANGES: [&str; 9] = ["install", "add", "uninstall", "remove", "update", "enable", "disable", "marketplace", "validate"];
+/// Words that people know from the providers' own plugin commands, for what Kael doesn't do.
+const CHANGES: [&str; 5] = ["update", "enable", "disable", "marketplace", "validate"];
 /// The most rows of notes that stay on the screen.
 const NOTES: usize = 4;
 /// The height from which the list has room for what a plugin is, and for the selected one.
@@ -35,11 +35,55 @@ const NARROW: usize = 50;
 
 pub(super) fn draw(screen: &PluginScreen, width: usize, height: usize, lk: &Look) -> Drawn {
     let (width, height) = room(width, height);
+    let said = || said(screen, width, lk);
+    let at_work = screen.asked.as_ref().map(Job::at_work);
+    if let Some(offering) = &screen.offering {
+        return offering.draw(&screen.shelf, said(), at_work, (width, height), lk).drawn(width, height).0;
+    }
+    if let Some((deleting, plugin)) = screen.deleting.as_ref().zip(screen.opened()) {
+        return deleting.draw((&screen.shelf, plugin), said(), at_work, (width, height), lk).drawn(width, height).0;
+    }
+    if let Some(finding) = &screen.finding {
+        return finding.draw(&screen.shelf, screen.host.as_ref().and_then(|host| host.closed()), width, height, lk).drawn(width, height).0;
+    }
     let parts = match screen.open.and_then(|at| screen.shelf.plugins.get(at)) {
         Some(plugin) => opened(screen, plugin, width, height, lk),
         None => list(screen, width, height, lk),
     };
     parts.drawn(width, height).0
+}
+
+/// The keys of a page that is read, in as many rows as they take when all of them do something, so
+/// that the text over them stays where it is.
+pub(super) struct Keys<'a> {
+    hints: Vec<(&'a str, &'a str)>,
+    pub rows: usize,
+}
+
+impl<'a> Keys<'a> {
+    /// The way out goes last: it always shows.
+    pub fn new(hints: impl IntoIterator<Item = Option<(&'a str, &'a str)>>, width: usize, lk: &Look) -> Self {
+        let hints: Vec<_> = hints.into_iter().flatten().collect();
+        Self { rows: key_rows(&hints, width, lk).len(), hints }
+    }
+
+    /// Those that do something now: `y` only once the page is read, and nothing but a stop while
+    /// something is `at_work`.
+    pub fn shown(self, at_work: Option<AtWork>, is_read: bool, is_cut: bool, width: usize, lk: &Look) -> Vec<String> {
+        let does = |key: &str| match key {
+            "y" => is_read,
+            "↑↓" => is_cut,
+            _ => true,
+        };
+        let hints: Vec<_> = match at_work {
+            Some(AtWork::CanStop) => vec![("ctrl-c", "stop")],
+            Some(_) => Vec::new(),
+            None => self.hints.into_iter().filter(|(key, _)| does(key)).collect(),
+        };
+        let mut rows = key_rows(&hints, width, lk);
+        rows.resize(self.rows.max(rows.len()), String::new());
+        rows
+    }
 }
 
 /// A line of the list: what a group of plugins has in common, or the plugin at this index.
@@ -92,9 +136,9 @@ fn notes(shelf: &Shelf, most: usize, width: usize, lk: &Look) -> Vec<String> {
 /// What stands where the list would, when it is empty.
 fn nothing(shelf: &Shelf, typed: &str, width: usize, lk: &Look) -> Vec<String> {
     let text = if shelf.plugins.is_empty() {
-        "You have no plugins yet. One that you install in Claude Code, Codex, Antigravity or Grok shows up here.".to_string()
+        "You have no plugins yet. One that you add here, or in Claude Code, Codex, Antigravity or Grok, shows up here.".to_string()
     } else if typed.split(' ').next().is_some_and(|word| CHANGES.contains(&word)) {
-        "Kael shows your plugins but doesn't change them. Install, update or remove one in the AI's own CLI.".to_string()
+        "Kael adds and deletes plugins. Update one, or turn it on or off, in the AI's own CLI.".to_string()
     } else {
         format!("No plugin matches “{typed}”.")
     };
@@ -142,7 +186,7 @@ impl<'a> Table<'a> {
 }
 
 /// The name of a plugin, with its marketplace where another one has the same name.
-fn title(shelf: &Shelf, plugin: &Listed) -> String {
+pub(super) fn title(shelf: &Shelf, plugin: &Listed) -> String {
     let is_one_of_two = shelf.plugins.iter().filter(|other| other.name == plugin.name && other.place == plugin.place).nth(1).is_some();
     let from = plugin.held.iter().find_map(|held| held.from.as_deref()).filter(|_| is_one_of_two);
     visible(&from.map_or_else(|| plugin.name.clone(), |market| format!("{}@{market}", plugin.name)))
@@ -216,27 +260,38 @@ fn list(screen: &PluginScreen, width: usize, height: usize, lk: &Look) -> Parts 
     let (line, col) = field(&screen.filter, "find a plugin", false, width, lk);
     let in_head = Some((head.len(), col));
     head.extend(line);
+    let doors = screen.doors();
+    let on_a_door = screen.cursor.selected < doors;
+    if doors > 0 {
+        let typed = clean(screen.filter.text().trim());
+        let what = if typed.is_empty() { "+ Add a plugin".to_string() } else { format!("+ Look for “{typed}” to add") };
+        let what = format!("{}{}", marker(on_a_door), truncate_to_width(&what, width.saturating_sub(2)));
+        head.push(if on_a_door { lk.strong(&what) } else { lk.ink(&what) });
+    }
     let mut foot: Vec<String> = if shelf.notes.is_empty() { Vec::new() } else { std::iter::once(String::new()).chain(notes(shelf, if height < ROOMY { 1 } else { NOTES }, width, lk)).collect() };
+    foot.extend(said(screen, width, lk));
     let typed = clean(screen.filter.text().trim());
     let esc = if typed.is_empty() { "close" } else { "clear" };
     if shown.is_empty() {
-        return Parts { head, body: nothing(shelf, &typed, width, lk), foot, keys: keys(&[("esc", esc)], width, lk), in_head, ..Parts::default() };
+        let hints = [on_a_door.then_some(("⏎", "add")), Some(("esc", esc))];
+        return Parts { head, body: nothing(shelf, &typed, width, lk), foot, keys: vec![keys(&hints.into_iter().flatten().collect::<Vec<_>>(), width, lk)], in_head, ..Parts::default() };
     }
     let table = Table::new(shelf, width);
     head.extend(table.heads(lk));
     let lines = lines(shelf, &shown);
-    let at = shown[screen.cursor.selected.min(shown.len() - 1)];
-    if height >= ROOMY {
+    let row = screen.cursor.selected.saturating_sub(doors).min(shown.len() - 1);
+    let at = shown[row];
+    if height >= ROOMY && !on_a_door {
         foot.splice(0..0, glance(&shelf.plugins[at], width, lk));
     }
     let selected = lines.iter().position(|line| *line == Line::Plugin(at)).unwrap_or(0);
     let room = height.saturating_sub(head.len() + foot.len() + 2).max(1);
     let cut = lines.len() > room;
-    let mut body: Vec<String> = ListCursor::at(selected).window(lines.len(), if cut { (room - 1).max(1) } else { room }).map(|at| table.line(&lines[at], at == selected, lk)).collect();
+    let mut body: Vec<String> = ListCursor::at(selected).window(lines.len(), if cut { (room - 1).max(1) } else { room }).map(|at| table.line(&lines[at], at == selected && !on_a_door, lk)).collect();
     if cut {
-        body.push(lk.faint(&format!("  {} of {}", screen.cursor.selected + 1, shown.len())));
+        body.push(lk.faint(&format!("  {} of {}", row + 1, shown.len())));
     }
-    Parts { head, body, foot, keys: keys(&[("↑↓", "move"), ("⏎", "open"), ("esc", esc)], width, lk), in_head, ..Parts::default() }
+    Parts { head, body, foot, keys: vec![keys(&[("↑↓", "move"), ("⏎", if on_a_door { "add" } else { "open" }), ("esc", esc)], width, lk)], in_head, ..Parts::default() }
 }
 
 /// The list as text.
@@ -244,11 +299,14 @@ pub(super) fn sheet(shelf: &Shelf, shown: &[usize], typed: &str, width: usize, l
     let mut rows = vec![menu_top("plugins", &summary(shelf), width, lk)];
     if shown.is_empty() {
         rows.extend(nothing(shelf, &clean(typed), width, lk));
+        if shelf.plugins.is_empty() {
+            rows.push(lk.faint("/plugins add <words> finds one"));
+        }
     } else {
         let table = Table::new(shelf, width);
         rows.extend(table.heads(lk));
         rows.extend(lines(shelf, shown).iter().map(|line| table.line(line, false, lk)));
-        rows.push(lk.faint("/plugins <name> says more of one"));
+        rows.push(lk.faint("/plugins <name> says more of one · /plugins add <words> finds more"));
         if shown.iter().any(|at| !shelf.plugins[*at].takes_a_yes().is_empty()) {
             rows.push(lk.faint("/plugins approve <name> says yes to one that waits"));
         }
@@ -260,44 +318,39 @@ pub(super) fn sheet(shelf: &Shelf, shown: &[usize], typed: &str, width: usize, l
 fn opened(screen: &PluginScreen, plugin: &Listed, width: usize, height: usize, lk: &Look) -> Parts {
     let (head, what) = card_head(plugin, width, lk);
     let mut head = vec![head];
-    let mut kept = screen.rows.borrow_mut();
-    if kept.as_ref().is_none_or(|(wide, _)| *wide != width) {
-        screen.read.set(0);
-        *kept = Some((width, card(&screen.shelf, plugin, width, lk)));
-    }
-    let rows = kept.as_ref().map(|(_, rows)| rows.as_slice()).unwrap_or_default();
     if height >= ROOMY {
         head.extend(what);
     }
     let said = said(screen, width, lk);
-    let room = height.saturating_sub(head.len() + 3 + said.len());
-    let from = screen.scroll.get().min(rows.len().saturating_sub(room.max(1)));
-    screen.scroll.set(from);
-    let to = (from + room).min(rows.len());
-    if from <= screen.read.get() {
-        screen.read.set(screen.read.get().max(to));
-    }
-    let is_read = screen.read.get() >= rows.len();
-    let cut = rows.len() > room;
-    let place = format!("{}–{to} of {}", from + 1, rows.len());
-    let first = match () {
-        () if !cut => String::new(),
-        () if screen.takes(Answer::Yes) && !is_read => lk.decide(&truncate_to_width(&format!("{place} · read it all to say yes"), width)),
-        () => lk.faint(&place),
-    };
     let names: Vec<&str> = plugin.takes_a_yes().iter().map(|held| held.provider.name()).collect();
-    let yes = format!("say yes: {}", names.join(", "));
-    let mut hints = vec![("esc", "back")];
-    hints.extend((screen.takes(Answer::Yes) && is_read).then_some(("y", yes.as_str())));
-    hints.extend(screen.takes(Answer::TakeBack).then_some(("n", "take back your yes")));
-    hints.extend(cut.then_some(("↑↓", "scroll")));
-    Parts { head, body: rows[from.min(to)..to].to_vec(), foot: std::iter::once(first).chain(said).collect(), keys: keys(&hints, width, lk), ..Parts::default() }
+    let is_narrow = width < NARROW;
+    let yes = if is_narrow { "say yes".to_string() } else { format!("say yes: {}", names.join(", ")) };
+    let others = screen.can_go_to().map(|(_, to)| format!("add to {}", to.into_iter().map(Provider::name).collect::<Vec<_>>().join(", ")));
+    let hints = [
+        screen.takes(Answer::Yes).then_some(("y", yes.as_str())),
+        screen.takes(Answer::TakeBack).then_some(("n", if is_narrow { "take it back" } else { "take back your yes" })),
+        others.as_ref().map(|others| ("a", others.as_str())),
+        screen.can_delete().then_some(("d", "delete")),
+        Some(("↑↓", "scroll")),
+        Some(("esc", "back")),
+    ];
+    let keys = Keys::new(hints, width, lk);
+    let room = height.saturating_sub(head.len() + 2 + keys.rows + said.len());
+    let shown = screen.reader.shown(|| card(&screen.shelf, plugin, width, lk), width, room, screen.takes(Answer::Yes).then_some("say yes"), lk);
+    let keys = keys.shown(screen.asked.as_ref().map(Job::at_work), screen.reader.is_read(), shown.is_cut, width, lk);
+    Parts { head, body: shown.body, foot: std::iter::once(shown.under).chain(said).collect(), keys, ..Parts::default() }
 }
 
 /// What came of the person's answer.
 fn said(screen: &PluginScreen, width: usize, lk: &Look) -> Vec<String> {
+    let what = match screen.asked.as_ref().map(Job::at_work) {
+        None => "",
+        Some(AtWork::GoesOn) => "One moment…",
+        Some(AtWork::CanStop) => "One moment, the AI's own command is at work…",
+        Some(AtWork::Stopping) => "Stopping…",
+    };
     match &screen.said {
-        _ if screen.asked.is_some() => vec![lk.faint("One moment…")],
+        _ if !what.is_empty() => wrapped(what, width, |l| lk.faint(l)),
         Some((Ok(line), _)) => wrapped(&visible(&format!("✓ {line}")), width, |l| lk.ink(l)),
         Some((Err(why), _)) => wrapped(&visible(&format!("✗ {why}")), width, |l| lk.alert(l)),
         None => Vec::new(),
@@ -396,7 +449,7 @@ fn stand(provider: Provider, held: Option<&Held>, width: usize, lk: &Look) -> Ve
     let (mark, role) = mark(held);
     let why = match (&held.state, held.waits.as_ref()) {
         (State::NeedsYes(why) | State::Broken(why) | State::Unused(why), _) => Some(why.as_str()),
-        (State::Off, Some(Waits { why: Why::Changed, .. })) => Some("something in it changed since your yes, so it is off again"),
+        (State::Off, Some(Waits { why: Why::Changed | Why::Python, .. })) => Some("something in it changed since your yes, so it is off again"),
         (State::Off, Some(Waits { why: Why::Unclear, .. })) => Some("Kael can't read all of it, so it stays off"),
         (State::Off, Some(_)) => Some("this project turns it on, but it is off for you. It stays off unless you say yes"),
         (_, Some(Waits { why: Why::Unheld, yes: Some(_), .. })) => Some("Antigravity runs it in this project without asking, and Kael can't hold it back. Your yes only stops Kael from telling you"),
@@ -426,7 +479,7 @@ fn stand(provider: Provider, held: Option<&Held>, width: usize, lk: &Look) -> Ve
     rows
 }
 
-fn caps_first(text: &str) -> String {
+pub(super) fn caps_first(text: &str) -> String {
     let mut letters = text.chars();
     letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
 }
@@ -473,7 +526,7 @@ fn without_its_keys(entry: &Value, lines: fn(&Value) -> Vec<(&'static str, Strin
 
 /// What a plugin holds, a kind to a row, with all that its servers and hooks run. Keys are hidden,
 /// unless it is shown `in_full`.
-fn brings(holds: &Holds, in_full: bool, width: usize, lk: &Look) -> Vec<String> {
+pub(super) fn brings(holds: &Holds, in_full: bool, width: usize, lk: &Look) -> Vec<String> {
     let lines = |entry: &Value, runs: fn(&Value) -> Vec<(&'static str, String)>| if in_full { runs(entry) } else { without_its_keys(entry, runs) };
     let mut rows = Vec::new();
     let mut put = |kind: &str, text: &str| {
