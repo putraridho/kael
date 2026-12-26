@@ -1531,6 +1531,8 @@ fn a_file_that_is_broken_at_the_first_look_waits_once_it_is_repaired() {
     let asks = brings_its_git("own-git-broken", &[]);
     std::fs::write(local_settings_path(&asks.project), "{ broken").unwrap();
     assert!(!claude_may_read_local(&SystemHost, &asks.project) && new_settings(&SystemHost, &asks.project)[0].is_broken);
+    std::fs::File::create(local_settings_path(&asks.project)).unwrap().set_len(17 << 20).unwrap();
+    assert!(!claude_may_read_local(&SystemHost, &asks.project) && new_settings(&SystemHost, &asks.project)[0].is_broken, "one that Kael doesn't read counts for nothing");
     write_settings(&asks, &shipped_settings(&["Bash(npm test:*)"]));
     assert_eq!(all_counts(&asks), (false, vec!["Bash(npm test:*)".into(), "make done".into()], false));
 }

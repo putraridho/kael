@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::{parse_defs, HookDef};
-use kael_shared::application::kael_paths;
+use kael_shared::application::{file_of_anybody, kael_paths};
 use kael_shared::domain::sha256;
 
 pub(super) fn trusted_file(user: &Path) -> PathBuf {
@@ -37,9 +37,16 @@ pub(super) fn has_hash(entries: &str, project: &Path, hash: &str) -> bool {
 
 /// Hash of the project's `.claude/settings.json` (of nothing when there is none, which no
 /// file added later can match). That file can define hooks, `env` and helper commands that
-/// Claude Code runs, so it is trusted only as it was when `/hooks trust` was run.
-pub(super) fn settings_hash(project: &Path) -> String {
-    sha256::hex(&std::fs::read(project.join(".claude/settings.json")).unwrap_or_default())
+/// Claude Code runs, so it is trusted only as it was when `/hooks trust` was run. `None` where Kael can't
+/// tell what is in it: that is never trusted.
+pub(super) fn settings_hash(project: &Path) -> Option<String> {
+    settings_bytes(project).ok().map(|bytes| sha256::hex(&bytes))
+}
+
+/// The project's `.claude/settings.json`, empty when there is none or it can't be opened, by Claude Code neither.
+fn settings_bytes(project: &Path) -> std::io::Result<Vec<u8>> {
+    let refused = |why: std::io::Error| std::io::Error::new(why.kind(), format!(".claude/settings.json can't be read: {why}"));
+    file_of_anybody::read(&project.join(".claude/settings.json")).or_else(|why| if file_of_anybody::is_refused(&why) { Err(refused(why)) } else { Ok(Vec::new()) })
 }
 
 /// What a hook of Claude Code's runs: its command, and the whole hook when something else in it has a
@@ -95,12 +102,15 @@ pub(crate) fn settings_preview(bytes: &[u8]) -> Vec<(String, String)> {
 
 /// What the project's `.claude/settings.json` holds now (see [`settings_preview`]).
 pub fn claude_settings_preview(project: &Path) -> Vec<(String, String)> {
-    settings_preview(&std::fs::read(project.join(".claude/settings.json")).unwrap_or_default())
+    match settings_bytes(project) {
+        Ok(bytes) => settings_preview(&bytes),
+        Err(why) => vec![("settings.json".into(), format!("Kael doesn't pass it on: {why}"))],
+    }
 }
 
 /// Whether the project's `.claude/settings.json` is the one that was trusted.
 pub fn claude_settings_trusted(user: &Path, project: &Path) -> bool {
-    let current = settings_hash(project);
+    let Some(current) = settings_hash(project) else { return false };
     std::fs::read_to_string(trusted_file(user)).is_ok_and(|entries| {
         entries.lines().any(|line| {
             let (path, _, saved) = columns(line);
@@ -133,13 +143,13 @@ pub fn trust_project_full(user: &Path, project: &Path) -> std::io::Result<Truste
     let path = project.to_str().filter(|path| !path.contains(['\t', '\n', '\r']))
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "project path cannot be stored"))?;
     let hooks_path = kael_paths::project_file(project, "hooks.json");
-    let bytes = match std::fs::read(&hooks_path) {
+    let bytes = match file_of_anybody::read(&hooks_path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(error) => return Err(error),
     };
     let hash = sha256::hex(&bytes);
-    let settings_bytes = std::fs::read(project.join(".claude/settings.json")).unwrap_or_default();
+    let settings_bytes = settings_bytes(project)?;
     let settings = sha256::hex(&settings_bytes);
     let preview = settings_preview(&settings_bytes);
     let defs = parse_defs(&hooks_path, &bytes, &mut Vec::new());

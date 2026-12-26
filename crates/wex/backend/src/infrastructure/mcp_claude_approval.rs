@@ -29,7 +29,7 @@ pub fn approve(project_dir: &Path, name: &str) -> Result<(), String> {
 /// Whether [`approve`] can change the file: why not, before anything else is changed.
 pub(super) fn can_approve(project_dir: &Path) -> Result<(), String> {
     let file = path(project_dir);
-    let Ok(text) = std::fs::read_to_string(&file) else { return Ok(()) };
+    let Ok(text) = kael_shared::application::file_of_anybody::read_to_string(&file) else { return Ok(()) };
     let mut root = if text.trim().is_empty() { Json::object() } else { serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| format!("{} is not valid JSON: {e}", file.display()))? };
     let root = root.as_object_mut().ok_or_else(|| format!("{} is not a JSON object", file.display()))?;
     match root.get_mut("enabledMcpjsonServers").map(Json::as_array_mut) {
@@ -41,7 +41,7 @@ pub(super) fn can_approve(project_dir: &Path) -> Result<(), String> {
 /// Take back [`approve`]: a server of this name that comes later is asked about again.
 pub fn forget(project_dir: &Path, name: &str) -> Result<(), String> {
     let file = path(project_dir);
-    if !std::fs::read_to_string(&file).is_ok_and(|text| text.contains("enabledMcpjsonServers")) {
+    if !kael_shared::application::file_of_anybody::read_to_string(&file).is_ok_and(|text| text.contains("enabledMcpjsonServers")) {
         return Ok(());
     }
     let change = || json_file::update(&file, false, |root| {

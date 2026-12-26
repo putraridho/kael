@@ -27,7 +27,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::application::extensions::Places;
-use kael_shared::application::kael_paths;
+use kael_shared::application::{file_of_anybody, kael_paths};
 use kael_shared::domain::sha256;
 
 use runner::{clip, run_command, Ran};
@@ -133,7 +133,7 @@ pub struct Hooks {
 }
 
 fn read_defs(path: &Path, problems: &mut Vec<String>) -> Vec<HookDef> {
-    let Ok(bytes) = std::fs::read(path) else { return Vec::new() };
+    let Ok(bytes) = file_of_anybody::read(path) else { return Vec::new() };
     parse_defs(path, &bytes, problems)
 }
 
@@ -160,7 +160,7 @@ impl Hooks {
         }
         hooks.project_start = hooks.defs.len();
         let path = kael_paths::project_file(&places.project, "hooks.json");
-        if let Ok(bytes) = std::fs::read(&path) {
+        if let Ok(bytes) = file_of_anybody::read(&path) {
             let project_defs = parse_defs(&path, &bytes, &mut hooks.problems);
             let hash = sha256::hex(&bytes);
             let trusted = places.user.as_deref().and_then(|user| std::fs::read_to_string(trusted_file(user)).ok())
@@ -209,7 +209,7 @@ impl Hooks {
         let mut outcome = Outcome::default();
         for (index, def) in self.defs.iter().enumerate().filter(|(_, d)| d.matches(event, tool)) {
             if index >= self.project_start && !self.project_hash.as_ref().is_some_and(|hash| {
-                std::fs::read(kael_paths::project_file(&self.dir, "hooks.json")).is_ok_and(|bytes| sha256::hex(&bytes) == *hash)
+                file_of_anybody::read(&kael_paths::project_file(&self.dir, "hooks.json")).is_ok_and(|bytes| sha256::hex(&bytes) == *hash)
             }) {
                 outcome.warnings.push("project hooks changed since you trusted them; review with /hooks and run /hooks trust again".into());
                 break;

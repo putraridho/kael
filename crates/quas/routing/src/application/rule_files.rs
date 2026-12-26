@@ -7,7 +7,7 @@ use crate::domain::user_rules::{RuleError, Rules};
 /// The user's file, then the project's; later rules apply after earlier ones. A file that
 /// is missing or unreadable adds nothing.
 pub fn load(state_dir: Option<&Path>, project: &Path) -> (Rules, Vec<RuleError>) {
-    let texts: Vec<String> = Rules::file_paths(state_dir, project, &|p| std::fs::symlink_metadata(p).is_ok()).into_iter().filter_map(|p| std::fs::read_to_string(p).ok()).collect();
+    let texts: Vec<String> = Rules::file_paths(state_dir, project, &|p| std::fs::symlink_metadata(p).is_ok()).into_iter().filter_map(|p| kael_shared::application::file_of_anybody::read_to_string(&p).ok()).collect();
     Rules::parse_files(texts.iter().map(String::as_str))
 }
 

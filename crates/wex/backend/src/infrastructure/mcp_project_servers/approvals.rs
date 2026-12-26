@@ -66,7 +66,7 @@ impl Approvals {
     pub(super) fn of_whole_file(&self, folder: &Path, servers: usize) -> bool {
         servers == 1
             && !self.whole.is_empty()
-            && std::fs::read(folder.join(ProjectFile::Shared.name())).is_ok_and(|bytes| {
+            && kael_shared::application::file_of_anybody::read(&folder.join(ProjectFile::Shared.name())).is_ok_and(|bytes| {
                 let line = format!("{}\t{}", folder.display(), sha256::hex(&bytes));
                 self.whole.contains(&line) || self.whole.contains(&format!(r"\\?\{line}"))
             })

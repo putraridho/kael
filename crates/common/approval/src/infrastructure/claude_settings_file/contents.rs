@@ -8,6 +8,7 @@
 
 use std::path::Path;
 
+use kael_shared::application::file_of_anybody;
 use kael_shared::application::host::Host;
 use kael_shared::domain::sha256;
 use serde_json::{json, Map, Value};
@@ -42,7 +43,10 @@ enum Contents {
 impl Contents {
     /// `None` without a file.
     fn read(holder: &Path) -> Option<Self> {
-        let bytes = std::fs::read(local_settings_path(holder)).ok()?;
+        let bytes = match file_of_anybody::read(&local_settings_path(holder)) {
+            Err(why) if file_of_anybody::is_refused(&why) => return Some(Self::Broken),
+            bytes => bytes.ok()?,
+        };
         let Ok(text) = std::str::from_utf8(&bytes) else { return Some(Self::Broken) };
         let settings = match text.trim_start_matches('\u{feff}') {
             text if text.trim().is_empty() => Map::new(),

@@ -447,7 +447,7 @@ fn roots(places: &Places, kind: Kind) -> Vec<Root> {
 
 /// What a definition file says, or why it cannot be run.
 fn read_steps(kind: Kind, name: &str, path: &Path) -> Result<(Meta, Vec<Step>), String> {
-    let doc = frontmatter::parse(&std::fs::read_to_string(path).map_err(|e| e.to_string())?)?;
+    let doc = frontmatter::parse(&kael_shared::application::file_of_anybody::read_to_string(path).map_err(|e| e.to_string())?)?;
     if doc.body.is_empty() {
         return Err("nothing to run, the file has no body".into());
     }

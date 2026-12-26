@@ -133,7 +133,7 @@ impl Layered {
     /// Read the three files. `profile` is the chosen profile name, if any; a profile that
     /// is not valid or not there is a problem, not an error.
     pub fn load(places: &Places, profile: Option<&str>) -> Self {
-        let read = |path: &Path| std::fs::read_to_string(path).ok();
+        let read = |path: &Path| kael_shared::application::file_of_anybody::read_to_string(path).ok();
         let user = places.user.as_deref();
         let user_text = user.and_then(|u| read(&u.join("config.env")));
         let mut notes = Vec::new();

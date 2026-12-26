@@ -46,7 +46,7 @@ pub(super) fn read_manifest(dir: &Path) -> Result<Manifest, MarketError> {
     if std::fs::symlink_metadata(&file).is_ok_and(|m| m.file_type().is_symlink()) {
         return fail(format!("{} is a symbolic link; it must be a file of the package", file.display()));
     }
-    let text = std::fs::read_to_string(&file).map_err(|e| MarketError(format!("{}: {e}", file.display())))?;
+    let text = kael_shared::application::file_of_anybody::read_to_string(&file).map_err(|e| MarketError(format!("{}: {e}", file.display())))?;
     let manifest: Manifest = serde_json::from_str(&text).map_err(|e| MarketError(format!("{}: {e}", file.display())))?;
     if !valid_name(&manifest.name) {
         return fail(format!("`{}` is not a usable extension name (lowercase letters, digits, - and _)", manifest.name));
