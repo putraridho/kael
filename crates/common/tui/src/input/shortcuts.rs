@@ -60,14 +60,18 @@ pub fn run_shell(cmd: &str, cwd: &Path) -> std::io::Result<ShellResult> {
     Ok(ShellResult { output: text, success: out.status.success() })
 }
 
-/// Append `- note` to the memory file at `path`, creating it (and its folder) when needed.
+/// Append `- note` to the memory file at `path`, creating it (and its folder) when needed. What is no
+/// regular file keeps no note.
 pub fn append_note(path: &Path, note: &str) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let one_line: String = note.split_whitespace().collect::<Vec<_>>().join(" ");
+    let needs_break = match kael_shared::application::file_of_anybody::read(path) {
+        Err(why) if why.kind() == std::io::ErrorKind::Unsupported => return Err(why),
+        there => there.is_ok_and(|b| !b.is_empty() && !b.ends_with(b"\n")),
+    };
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
-    let needs_break = std::fs::read(path).is_ok_and(|b| !b.is_empty() && !b.ends_with(b"\n"));
     if needs_break {
         f.write_all(b"\n")?;
     }
@@ -137,6 +141,11 @@ mod tests {
         std::fs::write(&f, "no newline").unwrap();
         append_note(&f, "third").unwrap();
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "no newline\n- third\n");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("/dev/null", d.join("AGENTS.md")).unwrap();
+            assert!(append_note(&d.join("AGENTS.md"), "lost").unwrap_err().to_string().contains("not a regular file"));
+        }
         let _ = std::fs::remove_dir_all(d);
     }
 }

@@ -227,6 +227,11 @@ pub trait Backend: Send + Sync {
         Box::pin(std::future::ready(error))
     }
 
+    /// What there is to tell the person of the turn once its CLI has stopped.
+    fn afterwards(&self) -> Option<String> {
+        None
+    }
+
     /// Called by [`run_turn`] once the turn is over, whatever its result: remove
     /// anything [`Backend::command`] left on disk (see [`PromptFiles`]).
     fn cleanup(&self) {}

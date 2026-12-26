@@ -109,6 +109,8 @@ pub struct OfPlugins {
     pub entries: Vec<Entry>,
     /// Those that can't be run as their file is, and why.
     pub problems: Vec<(String, String)>,
+    /// The same ones as entries without their text.
+    pub broken: Vec<(Entry, String)>,
     /// Those that nothing is wrong with and that don't run now, and why.
     pub asleep: Vec<(String, String)>,
 }
@@ -447,7 +449,7 @@ fn roots(places: &Places, kind: Kind) -> Vec<Root> {
 
 /// What a definition file says, or why it cannot be run.
 fn read_steps(kind: Kind, name: &str, path: &Path) -> Result<(Meta, Vec<Step>), String> {
-    let doc = frontmatter::parse(&std::fs::read_to_string(path).map_err(|e| e.to_string())?)?;
+    let doc = frontmatter::parse(&kael_shared::application::file_of_anybody::read_to_string(path).map_err(|e| e.to_string())?)?;
     if doc.body.is_empty() {
         return Err("nothing to run, the file has no body".into());
     }
@@ -458,7 +460,8 @@ fn read_steps(kind: Kind, name: &str, path: &Path) -> Result<(Meta, Vec<Step>), 
     Ok((doc.meta, steps))
 }
 
-/// The files of one root: `(name, path)`. Skills are folders holding `SKILL.md`.
+/// The files of one root: `(name, path)`. Skills are folders holding `SKILL.md`. One without that which is
+/// a plugin of Claude Code's is none: `/plugins` has it.
 fn candidates(root: &Root, kind: Kind) -> Vec<(String, PathBuf)> {
     let Ok(read) = std::fs::read_dir(&root.dir) else { return Vec::new() };
     let mut found: Vec<(String, PathBuf)> = read
@@ -466,7 +469,7 @@ fn candidates(root: &Root, kind: Kind) -> Vec<(String, PathBuf)> {
         .filter_map(|e| {
             let path = e.path();
             match kind {
-                Kind::Skill if path.is_dir() => {
+                Kind::Skill if path.is_dir() && (path.join("SKILL.md").exists() || !path.join(".claude-plugin/plugin.json").exists()) => {
                     let name = path.file_name()?.to_string_lossy().into_owned();
                     Some((name, path.join("SKILL.md")))
                 }
@@ -511,6 +514,7 @@ impl Library {
             }
         }
         self.set_off_aside(&disabled_skills(places));
+        self.broken.extend(found.broken);
         self.problems.extend(found.problems.iter().map(|(_, why)| why.clone()));
         let names = |entry: &Entry| entry.fills.as_ref().and_then(|fills| fills.also.clone()).into_iter().chain([entry.name.clone()]);
         let off = self.disabled.iter().filter(|entry| is_of_a_plugin(&entry.name)).flat_map(names).map(|name| (name.clone(), format!("you turned /{name} off in /skill")));
@@ -699,6 +703,8 @@ mod tests {
         write(&user.join("commands/Bad Name.md"), "x");
         write(&user.join("commands/empty.md"), "---\ndescription: none\n---\n");
         write(&user.join("skills/db/SKILL.md"), "---\ndescription: Query the db\n---\nUse psql.");
+        write(&project.join(".claude/skills/kit/.claude-plugin/plugin.json"), "{}");
+        std::fs::create_dir_all(project.join(".claude/skills/none")).unwrap();
         write(&user.join("recipes/fix-tests.md"), "---\nmode: edit\n---\n## Run\nrun tests\n## Fix\nfix them");
         let lib = Library::discover(&Places { project, user: Some(user) }, BUILTIN);
         let ship = lib.find("ship").unwrap();
@@ -714,6 +720,7 @@ mod tests {
         assert!(lib.problem_of("empty").is_some_and(|why| why.contains("no body")), "{problems}");
         assert!(lib.problem_of("bad-name").is_some_and(|why| why.contains("`Bad Name` is not a usable name")), "{problems}");
         assert_eq!(lib.problem_of("legacy"), None);
+        assert!(problems.contains("none/SKILL.md") && !problems.contains("kit/SKILL.md"), "a plugin is no skill with a mistake: {problems}");
         assert_eq!(lib.of_kind(Kind::Command).count(), 2);
     }
 
@@ -743,6 +750,7 @@ mod tests {
             entries: vec![entry("kit:go", "first", Some("kit:run")), entry("kit:go", "second", None), entry("kit:Run", "another", None), entry("own", "taken over", None)],
             problems: vec![("kit:bad".into(), "bad.md: no body".into())],
             asleep: vec![("off:go".into(), "it is off".into())],
+            broken: vec![],
         };
         let library = || Library::discover(&places, BUILTIN).with_plugins(&places, found.clone());
         let lib = library();

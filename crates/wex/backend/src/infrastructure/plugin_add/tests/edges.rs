@@ -201,6 +201,7 @@ fn loses_the_old_one() {
     assert_eq!(home.add(&home.read("~/shop", "demo"), &[Provider::Codex, Provider::Antigravity]), [Ok(()), Ok(())]);
     write(&home.at("shop/plugins/demo/.claude-plugin/plugin.json"), r#"{"name":"demo","version":"2.0.0"}"#);
     let two = newest(&home, "demo").unwrap();
+    assert!(two.notes.iter().any(|note| note.contains("Kael deletes the old one there") && note.ends_with("it can be on again.")), "{:?}", two.notes);
     home.also("agy", "named()", r#"[ "$2" = import ] && { echo "Error: not today" >&2; exit 1; }"#);
     let said = home_line(&bring(&home, &two, &[Provider::Antigravity]));
     assert!(said.contains("not today") && said.ends_with(". The old version is deleted there: add demo again"), "{said}");

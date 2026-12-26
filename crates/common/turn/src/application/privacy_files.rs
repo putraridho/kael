@@ -85,5 +85,13 @@ mod tests {
         assert!(p.local_only());
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].0, file);
+
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::create_dir(project.join(".kael")).unwrap();
+        let large = project.join(".kael/privacy.rules");
+        std::fs::File::create(&large).unwrap().set_len(17 << 20).unwrap();
+        let (p, errors) = load(&SystemHost, Some(&state), &project);
+        assert!(p.local_only() && errors.len() == 1 && errors[0].0 == large, "{errors:?}");
+        assert!(errors[0].1.to_string().contains("it is larger than"), "{errors:?}");
     }
 }

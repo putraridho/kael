@@ -30,8 +30,12 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// A text file with its line endings made `\n`.
+/// A text file with its line endings made `\n`. Anything else, such as a link to a device that never ends,
+/// is an error.
 pub fn read_text(path: &Path) -> std::io::Result<String> {
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(std::io::Error::other("it is not a regular file"));
+    }
     let bytes = std::fs::read(path)?;
     Ok(String::from_utf8_lossy(&bytes).replace("\r\n", "\n").replace('\r', "\n"))
 }

@@ -152,3 +152,33 @@ fn a_broken_file_is_reported_not_fatal() {
     let missing = Hooks::load(&Places { project: dir.clone(), user: None });
     assert!(missing.is_empty() && missing.problems.is_empty());
 }
+
+#[cfg(unix)]
+#[test]
+fn files_of_a_project_that_never_end_are_not_read_and_not_trusted() {
+    let dir = temp("endless");
+    let (project, user) = (dir.join("proj"), dir.join("cfg"));
+    for folder in [".claude/commands", ".kael/skills/db"] {
+        std::fs::create_dir_all(project.join(folder)).unwrap();
+    }
+    trust_project(&user, &project).unwrap();
+    assert!(claude_settings_trusted(&user, &project), "there are none");
+    for file in [".claude/settings.json", ".claude/commands/ship.md", ".kael/skills/db/SKILL.md"] {
+        std::os::unix::fs::symlink("/dev/zero", project.join(file)).unwrap();
+    }
+    let places = Places { project: project.clone(), user: Some(user.clone()) };
+    assert!(!claude_settings_trusted(&user, &project), "nobody can tell what is in them");
+    assert!(claude_settings_preview(&project)[0].1.contains("not a regular file"));
+    assert!(Hooks::load(&places).settings_changed);
+    assert!(trust_project(&user, &project).unwrap_err().to_string().contains(".claude/settings.json can't be read"));
+    let library = crate::application::extension_library::Library::discover(&places, &[]);
+    assert!(library.problems.len() == 2 && library.problems.iter().all(|why| why.contains("not a regular file")), "{:?}", library.problems);
+    std::fs::remove_file(project.join(".claude/settings.json")).unwrap();
+    std::fs::File::create(project.join(".claude/settings.json")).unwrap().set_len(17 << 20).unwrap();
+    assert!(!claude_settings_trusted(&user, &project), "Claude Code can read more than Kael does");
+    std::fs::remove_file(project.join(".claude/settings.json")).unwrap();
+    std::os::unix::fs::symlink("/dev/zero", project.join(".kael/hooks.json")).unwrap();
+    let hooks = Hooks::load(&places);
+    assert!(hooks.is_empty() && claude_settings_trusted(&user, &project));
+    assert!(hooks.problems.len() == 1 && hooks.problems[0].ends_with(".kael/hooks.json: it is not a regular file"), "{:?}", hooks.problems);
+}

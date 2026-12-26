@@ -154,6 +154,34 @@ async fn missing_program_is_other() {
 }
 
 #[tokio::test]
+async fn what_a_backend_has_to_tell_afterwards_is_said_once_the_cli_stopped() {
+    struct Tells(crate::testing::ScriptedCli, std::path::PathBuf);
+    impl Backend for Tells {
+        fn provider(&self) -> ProviderId {
+            self.0.provider()
+        }
+        fn command(&self, req: &TurnRequest) -> Command {
+            self.0.command(req)
+        }
+        fn parse_line(&self, line: &str) -> Vec<Event> {
+            self.0.parse_line(line)
+        }
+        fn classify_error(&self, message: &str) -> ErrorKind {
+            self.0.classify_error(message)
+        }
+        fn afterwards(&self) -> Option<String> {
+            self.1.exists().then(|| "it saved x".into())
+        }
+    }
+    let folder = kael_testkit::temp_folder::Dir::new();
+    let saved = folder.path().join("saved");
+    let backend = Tells(fake_cli(format!("echo FIN:done; touch '{}'", saved.display()).leak()), saved);
+    let mut last = None;
+    run_turn(&backend, &req(), Duration::from_secs(5), &mut |event| last = Some(event.clone())).await.unwrap();
+    assert_eq!(last, Some(Event::Hint("it saved x".into())));
+}
+
+#[tokio::test]
 async fn a_refused_turn_starts_no_program_and_says_why() {
     struct Refused(std::path::PathBuf);
     impl Backend for Refused {

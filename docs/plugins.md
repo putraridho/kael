@@ -38,7 +38,7 @@ If a plugin needs others, its page names them, and you add those first, or turn 
 
 - Antigravity and Grok name no marketplace. Their copy is ticked too when it is the same as one that has a marketplace; otherwise the page says that it can be another plugin of the same name.
 - When you added the plugin from a folder of yours, that folder stays.
-- Where two AIs have different plugins of one name, the page says from which marketplace each is, and `/plugins delete <name>@<marketplace>` ticks only that one.
+- Where two AIs have different plugins of one name, the page says from which marketplace each is, and `/plugins delete <name>@<marketplace>` ticks only that one. Where Antigravity's or Grok's copy isn't the same any more, as after an update in one AI alone, `/plugins delete <name>` gives the line that deletes each. Claude Code's and Codex's from one marketplace go together, whatever their versions.
 - Kael can't delete a plugin that a project brings, one that is a folder of yours, or one that Grok got together with others. Its page then says how to get rid of it.
 - A marketplace that Claude Code or Codex got to know through Kael stays known to it, also once you delete the plugin. `claude plugin marketplace remove <name>` takes it out, and so does the same with `codex`.
 
@@ -90,13 +90,14 @@ What the AIs' own files say. Kael starts nothing of a plugin to show it. An AI t
 | `–` | Not there |
 
 - Two AIs can have different copies, and the page then shows what each brings. What Kael can't read or look through within a second, it says.
+- A hook or MCP server that Claude Code never runs, such as a server that names neither a command nor its kind, is marked so on the page where Kael knows that for sure. Where you are asked for a yes nothing is marked, because that covers it all the same. Where your settings or your organization's turn hooks off in Claude Code, the list says so.
 - Packs that you installed with `kael ext install` are in the list too. Your own commands run by their names and are in the `/` menu, after Kael's, with those that the project brings apart. Your skills and recipes are in `/skill` and `/recipe`.
 
 ## Where new ones come from
 
 The search covers Claude's official marketplace, those you added to Claude Code or Codex, and your own list for Codex in `~/.agents/plugins/marketplace.json`. It also finds OpenAI's own plugins once Codex has got their list, for which you start `codex` once. A `●` stands before those that you have.
 
-- A link has to be an https one to a repository, or on GitHub to a folder in one.
+- A link has to be an https one to a repository, or on GitHub to a folder in one, also on a branch with a `/` in its name.
 - Kael needs `git` for this, and asks GitHub only once you open the page. Local-only privacy keeps it off.
 - The AIs do the adding, with their own commands, so the plugin is theirs and works outside Kael too. When an AI can't take a plugin, or has it under another name, the page says so.
 - Claude Code and Codex add plugins only from a marketplace, so one that is in none gets into one that Kael keeps for you, called `kael`. The plugin's page says which repo or folder it came from.
@@ -152,7 +153,7 @@ Adding or updating a plugin is a yes, for all the ticked AIs and in each of your
 ### Before your yes
 
 - **Before you add,** Kael first gets the plugin to a folder of its own. The page shows its origin, every command that it runs by itself, also one that only Grok would start of Claude's plugin, and what Codex leaves out. When its files change before your `y`, nothing is added: open it again to read it anew.
-- **Read first:** `y` counts once you have scrolled through the whole page. One that comes too soon after the page opens doesn't count, and Kael says so. In a low window, what the plugin is for and where it is from stand in the text that you scroll.
+- **Read first:** `y` counts once you have scrolled through the whole page. Where you jumped over a part of it, the row under the text names what is unread. One that comes too soon after the page opens doesn't count, and Kael says so. In a low window, what the plugin is for and where it is from stand in the text that you scroll.
 - **Keys on a page:** what could be a key is shown as `••••`, and so is every value of a server's environment and headers. Nothing is hidden before you add a plugin, or where somebody else's waits for your yes. One from a marketplace in a folder of your computer counts as yours.
 - **Your variables:** the page names those that a server gets, such as `GITHUB_TOKEN`, but not their values. Once added, what doesn't look like a variable's name there is hidden.
 

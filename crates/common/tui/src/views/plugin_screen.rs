@@ -80,8 +80,8 @@ pub struct Shelf {
 /// The end of a note on what the list couldn't read.
 pub const UNTOLD: &str = ", so Kael can't tell all of what is installed and on";
 
-/// `text` with the commands of `/plugins` as they are typed in a shell. What only the screen can do is
-/// done in Kael.
+/// `text`, which can have colors, with the commands of `/plugins` as they are typed in a shell. What only the
+/// screen can do is done in Kael.
 pub fn in_the_shell(text: &str) -> String {
     const HERE: &str = "/plugins";
     const THERE: &str = "run kael here, then /plugins";
@@ -91,7 +91,8 @@ pub fn in_the_shell(text: &str) -> String {
     let mut left = text.as_str();
     while let Some(at) = left.find(HERE) {
         let (before, rest) = (&left[..at], &left[at + HERE.len()..]);
-        let is_a_command = before.chars().last().is_none_or(|c| c.is_whitespace()) && !rest.starts_with(|c: char| c.is_alphanumeric() || c == '/');
+        let text_before = before.rsplit_once('\x1b').filter(|(_, paint)| paint.strip_suffix('m').is_some_and(|codes| !codes.contains('m'))).map_or(before, |(text, _)| text);
+        let is_a_command = text_before.chars().last().is_none_or(|c| c.is_whitespace()) && !rest.starts_with(|c: char| c.is_alphanumeric() || c == '/');
         let is_in_both = rest.strip_prefix(' ').and_then(|rest| rest.split_whitespace().next()).is_some_and(|word| IN_BOTH.contains(&word));
         said += before;
         said += if !is_a_command { HERE } else if is_in_both { "kael plugins" } else { THERE };

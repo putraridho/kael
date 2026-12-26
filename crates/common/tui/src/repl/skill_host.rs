@@ -27,14 +27,13 @@ impl Skills {
         plugin_list::library(&self.places.project, self.home.as_deref().map(Path::new), &crate::render::taken_names())
     }
 
-    /// What `lib` has for the screen: the person's own, those of them that can't run, then those of
-    /// plugins.
+    /// What `lib` has for the screen: the person's own, then those of each plugin, and at the end of each
+    /// the ones that can't run.
     fn shelf_of(&self, lib: &Library) -> Vec<SkillItem> {
         let mut skills: Vec<SkillItem> = lib.skills().map(|e| self.item(e, false)).collect();
         skills.extend(lib.disabled.iter().map(|e| self.item(e, true)));
-        skills.sort_by(|a, b| (&a.plugin, &a.name).cmp(&(&b.plugin, &b.name)));
-        let own = skills.iter().take_while(|skill| skill.plugin.is_none()).count();
-        skills.splice(own..own, lib.broken.iter().map(|(e, why)| SkillItem { broken: Some(why.clone()), description: why.clone(), ..self.item(e, false) }).collect::<Vec<_>>());
+        skills.extend(lib.broken.iter().map(|(e, why)| SkillItem { broken: Some(why.clone()), description: why.clone(), ..self.item(e, false) }));
+        skills.sort_by(|a, b| (&a.plugin, a.broken.is_some(), &a.name).cmp(&(&b.plugin, b.broken.is_some(), &b.name)));
         skills
     }
 
@@ -198,16 +197,17 @@ mod tests {
     use kael_approval::application::extension_library::Step;
 
     #[tokio::test]
-    async fn the_shelf_has_the_persons_own_then_the_broken_ones_then_those_of_plugins() {
+    async fn the_shelf_has_the_persons_own_then_those_of_each_plugin_with_the_broken_ones_last() {
         let host = Skills { places: Places { project: "/p".into(), user: None }, home: None, local_only: true, client: registry::client(), runtime: tokio::runtime::Handle::current() };
         let entry = |name: &str, kind, origin| Entry { name: name.into(), kind, origin, meta: Default::default(), steps: vec![Step { title: name.into(), body: "x".into() }], path: "/p/x".into(), fills: None };
         let lib = Library {
-            entries: vec![entry("kit:go", Kind::Command, Origin::Plugin("kit".into())), entry("tidy", Kind::Skill, Origin::User), entry("mine", Kind::Command, Origin::User)],
+            entries: vec![entry("kit:go", Kind::Command, Origin::Plugin("kit".into())), entry("a:do", Kind::Command, Origin::Plugin("a".into())), entry("tidy", Kind::Skill, Origin::User), entry("mine", Kind::Command, Origin::User)],
             disabled: vec![entry("off", Kind::Skill, Origin::User)],
-            broken: vec![(entry("empty", Kind::Skill, Origin::User), "no body".into())],
+            broken: vec![(entry("kit:bad", Kind::Command, Origin::Plugin("kit".into())), "no body".into()), (entry("a:bad", Kind::Command, Origin::Plugin("a".into())), "no body".into()), (entry("empty", Kind::Skill, Origin::User), "no body".into())],
             ..Library::default()
         };
         let shelf = host.shelf_of(&lib);
-        assert_eq!(shelf.iter().map(|skill| (skill.name.as_str(), skill.broken.is_some())).collect::<Vec<_>>(), [("off", false), ("tidy", false), ("empty", true), ("kit:go", false)]);
+        assert_eq!(shelf.iter().map(|skill| (skill.name.as_str(), skill.broken.is_some())).collect::<Vec<_>>(), [("off", false), ("tidy", false), ("empty", true), ("a:do", false), ("a:bad", true), ("kit:go", false), ("kit:bad", true)]);
+        assert!(shelf.iter().all(|skill| skill.from_extension == skill.plugin.is_some()), "one of a plugin can't be deleted here");
     }
 }

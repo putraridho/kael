@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use super::*;
-use crate::infrastructure::plugin_list::{is_alike, is_copy, is_copy_in_use, keep, Files};
+use crate::infrastructure::plugin_list::{changed_files, is_alike, is_copy, is_copy_in_use, keep, Files};
 
 const TAIL: &str = "known=; plugins=; on=; toml=";
 
@@ -393,9 +393,11 @@ fn a_marketplace_says_more() {
     let list = home.at(".claude/plugins/marketplaces/shop/.claude-plugin/marketplace.json");
     let entries = std::fs::read_to_string(&list).unwrap();
     let with = |more: &str| write(&list, &entries.replace(r#""description":"Has no manifest""#, more));
-    with(r#""description":"Has no manifest","outputStyles":"./styles""#);
-    let said = home.add(&bare, &[Provider::Claude]);
-    assert!(said[0].as_ref().unwrap_err().contains("other files than the ones you read"), "{said:?}");
+    for more in [r#""outputStyles":"./styles""#, r#""themes":"./styles""#, r#""userConfig":{"token":{"type":"string","title":"Token","description":"Yours"}}"#] {
+        with(&format!(r#""description":"Has no manifest",{more}"#));
+        let said = home.add(&bare, &[Provider::Claude]);
+        assert!(said[0].as_ref().unwrap_err().contains("other files than the ones you read"), "{more}: {said:?}");
+    }
     with(r#""description":"Says the same in other words""#);
     assert_eq!(home.add(&bare, &[Provider::Claude]), [Ok(())]);
 }
@@ -1524,6 +1526,53 @@ fn a_command_whose_header_ends_oddly_is_the_one_that_was_read() {
     }
 }
 
+#[test]
+fn a_part_of_another_kind_that_nobody_read_is_more() {
+    let root = Dir::new();
+    let read = |name: &str| Unpacked::read(&root.path().join(name), &Value::Null, Provider::Codex).files;
+    for name in ["one", "two"] {
+        write(&root.path().join(name).join(".codex-plugin/plugin.json"), r#"{"name":"x"}"#);
+    }
+    assert!(!super::super::change::brings_more(&read("one"), &read("two")));
+    write(&root.path().join("two/.app.json"), r#"{"apps":{"x":{"id":"y"}}}"#);
+    assert!(super::super::change::brings_more(&read("one"), &read("two")) && !super::super::change::brings_more(&read("two"), &read("one")));
+}
+
+/// Codex 0.180.0 clears away what a plugin has in the folder for the skills that it makes of commands.
+#[cfg(unix)]
+#[test]
+fn old_skills_that_codex_made_and_a_description_like_its_own_words_are_no_difference() {
+    let root = Dir::new();
+    let [read, codexs] = ["read", "codexs"].map(|name| root.path().join(name));
+    let made = ".codex-plugin/migrated-command-skills";
+    let skill = |description: &str, text: &str| format!("---\nname: x\ndescription: x\n---\n\n# x\n\n{description}\n\n## Command Template\n\n{text}\n");
+    for at in [&read, &codexs] {
+        write(&at.join(".codex-plugin/plugin.json"), r#"{"name":"x"}"#);
+        write(&at.join("commands/go.md"), "---\ndescription: |\n  D\n\n  ## Command Template\n\n  z\n---\nGo.\n");
+    }
+    let is_it = || is_copy(&read, &codexs, Provider::Codex, Instant::now() + PATIENCE);
+    let changed = || changed_files(&read, &codexs, Provider::Codex, Instant::now() + PATIENCE).unwrap();
+    write(&codexs.join(made).join("source-command-go/SKILL.md"), &skill("D\n\n## Command Template\n\nz", "Go."));
+    assert!(is_it() && changed().is_empty(), "a description with that line: {:?}", changed());
+    for old in ["source-command-go", "source-command-old"] {
+        write(&read.join(made).join(old).join("SKILL.md"), &skill("D", "Old."));
+        assert!(is_it() && changed().is_empty(), "{old}: {:?}", changed());
+    }
+    write(&codexs.join(made).join("source-command-go/SKILL.md"), &skill("D\n\n## Command Template\n\nz", "Stop."));
+    assert!(!is_it() && !changed().is_empty(), "nobody read that");
+    std::fs::remove_dir_all(codexs.join(made)).unwrap();
+    assert!(is_it(), "it can make none");
+    write(&root.path().join("elsewhere/source-command-go/SKILL.md"), &skill("D", "Go."));
+    std::os::unix::fs::symlink(root.path().join("elsewhere"), codexs.join(made)).unwrap();
+    assert!(!is_it());
+    std::fs::remove_file(codexs.join(made)).unwrap();
+    for old in ["source-command-go", "source-command-old"] {
+        write(&codexs.join(made).join(old).join("SKILL.md"), &skill("D", "Old."));
+    }
+    assert!(is_it(), "an older Codex leaves them as they are");
+    assert!(!is_copy(&read, &root.path().join("none"), Provider::Codex, Instant::now() + PATIENCE));
+}
+
 /// The project's own copy stays when the one for all projects goes, and so does the yes that was for both.
 #[cfg(unix)]
 #[test]
@@ -1592,4 +1641,49 @@ fn has_a_yes_while_off() {
     assert_eq!(row.given().iter().map(|held| held.provider).collect::<Vec<_>>(), [Provider::Codex]);
     crate::infrastructure::plugin_list::take_back(&home.at("kael"), row.given()[0].given.as_ref().unwrap()).unwrap();
     assert_eq!((has(Provider::Codex), home.yeses()), ((State::Off, false, None), 1));
+}
+
+/// Claude Code takes the branch then, and git's own rule, which Kael and Codex go by, the tag.
+#[cfg(unix)]
+#[test]
+fn a_tag_and_a_branch_of_one_name_are_said_to_be_that() {
+    in_a_home("differs::names_a_tag_and_a_branch");
+}
+
+#[test]
+#[ignore = "run by a_tag_and_a_branch_of_one_name_are_said_to_be_that"]
+fn names_a_tag_and_a_branch() {
+    let home = Home::here();
+    let shop = home.at("shop");
+    for words in [&["init", "-q"][..], &["add", "-f", "."], &["commit", "-q", "-m", "one"], &["tag", "-a", "v1", "-m", "one"], &["checkout", "-q", "-b", "v1"]] {
+        git(&shop, words);
+    }
+    let from = |url: &str| format!("\tinsteadOf = https://github.com/{url}\n");
+    write(&home.at(".gitconfig"), &format!("[url \"file://{}\"]\n{}{}", shop.display(), from("o/shop"), from("o/shop.git")));
+    write(&home.at("claude"), &PLUGIN_INSTALLER.replacen("echo", &format!("FAKE_MARKET={}\necho", shop.display()), 1));
+    let add = || home.add(&home.read("o/shop@v1", "demo"), &[Provider::Claude])[0].clone();
+    write(&shop.join("plugins/demo/run.sh"), "echo other");
+    assert_eq!(add().unwrap_err(), "it got other files than the ones you read, so Kael deleted it there again. Open it again to read the new ones", "both are one commit");
+    git(&shop, &["commit", "-qam", "two"]);
+    std::fs::remove_file(home.at(".claude/plugins/known_marketplaces.json")).unwrap();
+    assert_eq!(add().unwrap_err(), "o/shop@v1 is a branch and a tag: Claude Code takes the branch, and Kael takes the tag, so Kael deleted it there again. Name another branch or tag");
+    assert!(home.have().is_empty());
+}
+
+/// Codex 0.150.0 and 0.180.0 clear that folder.
+#[test]
+fn skills_that_codex_clears_away_are_not_shown_as_its_own() {
+    let root = Dir::new();
+    let at = |path: &str| root.path().join(path);
+    write(&at(".codex-plugin/plugin.json"), r#"{"name":"x","skills":"./.codex-plugin/migrated-command-skills"}"#);
+    write(&at(".codex-plugin/migrated-command-skills/hand/SKILL.md"), "Hi");
+    let read = || Unpacked::read(root.path(), &serde_json::Value::Null, Provider::Codex);
+    let codexs = read();
+    assert_eq!((codexs.files.parts.skills.len(), codexs.without), (0, vec!["1 skill".to_string()]));
+    let Ok(look::Found::Plugin(plugin)) = look_in(&root.path().display().to_string(), None, root.path(), &[], &Stop::default()) else { panic!("it is one") };
+    assert_eq!(why(&plugin, Provider::Codex), "it would get nothing of it, because it leaves out all that is in it (1 skill)");
+    write(&at(".codex-plugin/plugin.json"), r#"{"name":"x","skills":["./.codex-plugin/migrated-command-skills","./more"]}"#);
+    write(&at("more/other/SKILL.md"), "Hi");
+    let codexs = read();
+    assert_eq!((codexs.files.parts.skills, codexs.without), (vec!["other".to_string()], vec!["1 skill".to_string()]));
 }

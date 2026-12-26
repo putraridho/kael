@@ -135,10 +135,10 @@ impl Repl {
         let style = self.out_style();
         let path = self.engine.dir().join(file);
         self.console.out(&format!("  {}", style.dim(readers(file))));
-        let before = std::fs::read(&path).ok();
+        let before = kael_shared::application::file_of_anybody::read(&path).ok();
         match self.console.with_terminal(|| host::editor::edit_file(&path)) {
             Ok(()) => {
-                let now = std::fs::read(&path).ok();
+                let now = kael_shared::application::file_of_anybody::read(&path).ok();
                 match unsaved(before.as_deref(), now.as_deref()) {
                     Some(why) => self.console.out(&format!("  {}", style.dim(&format!("{file} {why}")))),
                     None => self.console.out(&format!("{} {file} {}", Notice::Done.paint(style), saved(file, project_settings_trusted(self.engine.dir())))),

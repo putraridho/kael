@@ -4,7 +4,7 @@ use super::{BEFORE, BETWEEN};
 /// What joins the parts of a list.
 const AND: [&str; 5] = ["or", "nor", "and", "atau", "dan"];
 /// What asks for the reason that something isn't used, and so wants it: "why don't you use linear".
-const WHY: [&str; 7] = ["why", "reason", "come", "kenapa", "mengapa", "knp", "kok"];
+const WHY: [&str; 8] = ["why", "reason", "come", "kenapa", "mengapa", "knp", "kok", "apakah"];
 /// How many words before a name can be about it.
 const REACH: usize = 24;
 
@@ -15,16 +15,26 @@ pub(super) fn is_ruled_out(words: &[String], at: usize) -> bool {
     let start = near.iter().rposition(String::is_empty).map_or(0, |end| end + 1);
     let after: Vec<&str> = words[at + 1..].iter().map(String::as_str).take(REACH).take_while(|word| !word.is_empty()).collect();
     let (before, is_far) = before_the_list(near[start..].iter().map(String::as_str).collect(), &after);
+    if is_ruled_out_after(&after) && !before.iter().any(|word| WHY.contains(word) || ["if", "when", "whether", "who", "does"].contains(word)) {
+        return true;
+    }
     let start = before.iter().rposition(|word| *word == ",").map_or(0, |comma| comma + 1);
     !has_a_condition(&after) && is_said_to_go(&before[start..], is_far, &after)
+}
+
+/// Whether `after`, the words that follow a name, rule it out: "linear should not be used", but not "linear should not be used by guests".
+fn is_ruled_out_after(after: &[&str]) -> bool {
+    let after = &after[after.iter().take_while(|word| ["mcp", "server", "plugin"].contains(word)).count()..];
+    let is_all = |rest: &[&str]| matches!(rest, [] | [",", ..] | ["here" | "now" | "at" | "anymore" | "any" | "for", "this" | "all" | "more", ..] | ["here" | "now" | "anymore"]);
+    matches!(after, ["should" | "must", "not", "be", "used", rest @ ..] | ["shouldn" | "mustn", "t", "be", "used", rest @ ..] | ["is", "off", "limits", rest @ ..] if is_all(rest))
 }
 
 /// Whether `after`, the words that follow a name, say that it is to be used, only not always: "never use linear without asking".
 fn has_a_condition(after: &[&str]) -> bool {
     match after {
-        ["until", "further", "notice", ..] => false,
+        ["until", "further", "notice", ..] | ["only", "because", ..] => false,
         [",", "but", "now", ..] => true,
-        ["only" | "without" | "unless" | "until" | "before" | "except", ..] | [",", "unless" | "except", ..] | ["more", "than", ..] => true,
+        ["only" | "without" | "unless" | "until" | "before" | "except", ..] | [",", "unless" | "except", ..] | ["more", "than", ..] | ["much" | "often" | "enough", ..] => true,
         _ => false,
     }
 }
@@ -78,10 +88,10 @@ fn stands_alone(after: &[&str]) -> bool {
 /// nothing is only looked for, and one that is wanted would be missing.
 fn is_said_to_go(before: &[&str], is_far: bool, after: &[&str]) -> bool {
     let (is_alone, is_over) = (stands_alone(after), matches!(after, ["anymore", ..] | ["any", "more", ..]));
-    const LOOKING: [&str; 7] = ["open", "touch", "check", "query", "buka", "cek", "sentuh"];
+    const LOOKING: [&str; 15] = ["open", "touch", "check", "query", "access", "search", "read", "browse", "look", "at", "in", "into", "buka", "cek", "sentuh"];
     /// Who says such a word of themselves, and can want what is in the server: "I don't want to open linear, list my tickets".
     const THEMSELVES: [&str; 8] = ["i", "we", "can", "saya", "aku", "gue", "kami", "kita"];
-    const LESS: [&str; 15] = ["ever", "even", "want", "need", "you", "to", "for", "me", "go", "bother", "rely", "on", "sampai", "dulu", "pernah"];
+    const LESS: [&str; 16] = ["ever", "even", "want", "need", "you", "to", "for", "me", "go", "bother", "rely", "on", "sampai", "dulu", "pernah", "sekali-kali"];
     const USING: [&str; 9] = ["using", "calling", "asking", "with", "pakai", "pake", "memakai", "gunakan", "menggunakan"];
     const NO: [&str; 11] = ["tidak", "tak", "gak", "ga", "nggak", "enggak", "ngga", "engga", "gk", "tdk", "ndak"];
     const MAY_I: [&str; 6] = ["bisa", "boleh", "mau", "perlu", "kalau", "kamu"];
@@ -99,6 +109,11 @@ fn is_said_to_go(before: &[&str], is_far: bool, after: &[&str]) -> bool {
     if less.first() == Some(&"you") || (looks && !less.contains(&"you") && (needs || said.iter().any(|word| THEMSELVES.contains(word)))) {
         return false;
     }
+    if ["in", "at", "into"].contains(&verb) {
+        return false;
+    }
+    let is_over_and_done = matches!(after, [] | [",", "use" | "so" | "it", ..] | ["so", ..]);
+    let is_me = |who: &[&str]| matches!(who, [.., "i"] | [.., "i", "already" | "just" | "ve"] | [.., "i", "ve" | "have", "already" | "just"]);
     match *said {
         [.., "don", "t"] => is_order(2),
         [.., "shouldn" | "mustn", "t"] | [.., "should" | "must" | "rather" | "better", "not"] | [.., "let", "s", "not"] => is_direct && is_order(2),
@@ -106,9 +121,10 @@ fn is_said_to_go(before: &[&str], is_far: bool, after: &[&str]) -> bool {
         [.., "don", "t", "have"] | [.., "do", "not", "have"] => *less == ["to"] && is_order(3),
         [.., "won", "t"] => needs,
         [.., "do", "not"] => is_order(2),
-        [.., "i", "told" | "asked", "you", "not"] => *less == ["to"] && !verb.is_empty() && is_order(4),
+        [ref who @ .., "told" | "asked", "you", "not"] if is_me(who) => *less == ["to"] && !verb.is_empty() && is_order(4),
+        [.., "rather" | "prefer", "you", "not"] => is_direct && !verb.is_empty() && is_order(3),
         [.., "m", "not"] | [.., "we", "re" | "are", "not"] if is_over => is_direct && is_using && !asks_why(1),
-        [.., "you" | "re" | "s" | "m", "not"] | [.., "you" | "they", "are", "not"] | [.., "or", "not"] | [.., "you", "never"] => false,
+        [.., "you" | "re" | "s" | "m", "not"] | [.., "you" | "they" | "we", "are", "not"] | [.., "or", "not"] | [.., "you" | "i", "never"] => false,
         [.., "not"] => (is_direct && (is_using || verb.is_empty()) || *less == ["to"] && !verb.is_empty()) && is_order(1),
         [.., "no", "longer"] => is_direct && !verb.is_empty() && !asks_why(2),
         [.., "you", "cannot"] => is_direct && is_order(1),
@@ -116,9 +132,15 @@ fn is_said_to_go(before: &[&str], is_far: bool, after: &[&str]) -> bool {
         [.., "instead", "of"] | [.., "rather" | "other", "than"] | [.., "anything" | "everything", "but"] => !is_wanted(2),
         [.., "without" | "avoid" | "skip" | "except" | "neither" | "tanpa" | "hindari" | "kecuali" | "daripada" | "ketimbang"] => !is_wanted(1),
         [.., "stop" | "quit" | "berhenti"] => is_using && !is_wanted(1),
+        [.., "we", "stopped"] => is_over_and_done && is_using && !is_wanted(1) && !is_a_case(&said[..end - 1]),
+        [.., "we", "ve" | "have", "stopped"] => is_over_and_done && is_using && !is_wanted(1),
+        [.., "under", "no", "circumstances"] => is_direct && is_alone && is_order(3),
+        [.., "saja" | "apapun", "selain"] => !is_wanted(1),
         [.., "stay", "away", "from"] => is_direct && !is_wanted(3),
         ["forget"] | [.., "please", "forget"] => is_direct && is_alone,
         [.., "ignore" | "disable" | "leave" | "abaikan" | "matikan"] => is_direct && is_alone && !is_wanted(1),
+        [.., "turn" | "switch", "off"] => is_direct && is_alone && !is_wanted(2),
+        [.., "turn" | "switch"] => is_direct && matches!(after, ["off", ..] | ["mcp" | "server" | "plugin", "off", ..]) && !is_wanted(1),
         [.., "no"] => needs || (is_direct && verb.is_empty() && is_alone && !asks_why(1) && !said.iter().any(|word| ["there", "have", "see"].contains(word))),
         [.., no, "usah" | "perlu" | "butuh"] => NO.contains(&no) && !asks_why(2),
         [.., asks, no] if NO.contains(&no) => is_using && !MAY_I.contains(&asks) && !asks_why(1),

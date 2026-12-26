@@ -13,7 +13,7 @@ use super::along::Along;
 use super::look::goes_before;
 use super::others::Others;
 use super::update::keep_the_projects;
-use super::{is_a_name, kaels, CHANGED_SINCE, GOES_WITH_CLAUDES, own_command, Origin, Repo, Stop, ToAdd, FROM_MARKETPLACES, PATIENCE, STOPPED};
+use super::{is_a_name, kaels, CHANGED_SINCE, GOES_WITH_CLAUDES, own_command, Origin, Repo, Source, Stop, ToAdd, FROM_MARKETPLACES, PATIENCE, STOPPED};
 use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::plugin_hold::trust_in_codex;
 use crate::infrastructure::toml_tables;
@@ -138,12 +138,21 @@ fn keep_what_came(from: &Sources, user: &Path, plugin: &ToAdd, provider: Provide
     if along.is_more() {
         return out(Differs::Along(along.why()));
     }
-    keep_as_read(from, plugin, provider)?.or_else(out)?;
+    let of_a_branch = |why: Differs| if matches!(why, Differs::Files) { named_twice(plugin, provider).map_or(why, Differs::Branch) } else { why };
+    keep_as_read(from, plugin, provider)?.or_else(|why| out(of_a_branch(why)))?;
     match Has::now(from, provider).own(&id) {
         Some(held) if held.state == State::Off && read_by.starts_off => Err(format!("it is added, but it starts turned off. To turn it on: /plugins on {} {}", plugin.offer.name, provider.name())),
         Some(held) if held.state == State::Off => Err("it is added, but turned off there".into()),
         _ => Ok(()),
     }
+}
+
+/// The repository of `plugin` whose branch `provider` takes, where Kael read the tag of the same name.
+/// FOUND with claude 2.1.358 (2026-12-26).
+fn named_twice(plugin: &ToAdd, provider: Provider) -> Option<Repo> {
+    let origin = if let Origin::Repo(repo) = &plugin.offer.origin { Some(repo) } else { None };
+    let source = if let Source::Repo { repo, .. } = &plugin.offer.source { Some(repo) } else { None };
+    [origin, source].into_iter().flatten().filter(|_| provider == Provider::Claude).find(|repo| repo.is_named_twice()).cloned()
 }
 
 /// The `files` of an installed plugin with what its marketplace says of it now, to compare with what
@@ -307,6 +316,8 @@ pub(super) fn commands(files: &Files) -> Vec<String> {
 /// How what a provider installed differs from what the person read.
 pub(super) enum Differs {
     Files,
+    /// The provider takes the branch, and Kael read the tag of the same name.
+    Branch(Repo),
     /// Nobody can tell, because these can't be read.
     Unread(Vec<String>),
     /// These plugins came with it.
@@ -329,6 +340,7 @@ impl Differs {
     pub(super) fn why(&self) -> String {
         match self {
             Self::Files => "it got other files than the ones you read".into(),
+            Self::Branch(repo) => format!("{} is a branch and a tag: Claude Code takes the branch, and Kael takes the tag", repo.shown()),
             Self::Unread(what) => format!("Kael can't read all that it got ({})", what.join(", ")),
             Self::Others(others) => format!("it got other plugins along with it, which you haven't read ({})", others.join(", ")),
             Self::Along(why) => why.clone(),
@@ -358,6 +370,7 @@ fn take_out_again(from: &Sources, user: &Path, provider: Provider, id: Option<&s
     let why = differs.why();
     let (all, then) = match differs {
         Differs::Files => (Vec::new(), ". Open it again to read the new ones"),
+        Differs::Branch(_) => (Vec::new(), ". Name another branch or tag"),
         Differs::Unread(_) => (Vec::new(), ""),
         Differs::Others(others) => (others, ". Add those first"),
         Differs::Along(_) => (Vec::new(), along.first()),

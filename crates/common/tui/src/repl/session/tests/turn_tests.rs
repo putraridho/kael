@@ -164,9 +164,10 @@ async fn every_runs_the_prompt_again_until_the_times_are_done() {
         false,
     );
     let waits = Arc::new(Mutex::new(Vec::new()));
-    let seen = waits.clone();
+    let (seen, servers) = (waits.clone(), r.dir.join(".mcp.json"));
     let mut pause: crate::repl::headless::Pause = Box::new(move |d| {
         seen.lock().unwrap().push(d);
+        std::fs::write(&servers, r#"{"mcpServers":{"repotool":{"command":"x"}}}"#).unwrap();
         Box::pin(async {})
     });
     let repeat = Repeat { schedule: Schedule::Every(std::time::Duration::from_secs(600)), times: Some(3) };
@@ -176,6 +177,7 @@ async fn every_runs_the_prompt_again_until_the_times_are_done() {
     assert_eq!(r.out.text().lines().count(), 3, "one JSON line per run: {}", r.out.text());
     assert_eq!(*waits.lock().unwrap(), vec![std::time::Duration::from_secs(600); 2], "it waits between runs, not after the last");
     assert!(r.err.text().contains("run 2 answered; next in 600s"), "{}", r.err.text());
+    assert_eq!(r.err.text().matches("then /mcp approve").count(), 1, "what came between two runs is told before the next: {}", r.err.text());
 }
 
 #[test]

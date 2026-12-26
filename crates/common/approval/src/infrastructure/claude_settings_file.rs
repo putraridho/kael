@@ -344,7 +344,7 @@ fn written_entry(state: &Path, project: &Path, bytes: &[u8]) -> (PathBuf, String
 /// Whether the project's local settings are, byte for byte, what Kael last wrote there
 /// (or there are none, so nothing is trusted by saying yes).
 fn written_by_jev(state: &Path, project: &Path) -> bool {
-    let bytes = match std::fs::read(local_settings_path(project)) {
+    let bytes = match kael_shared::application::file_of_anybody::read(&local_settings_path(project)) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
         Err(_) => return false,
@@ -422,7 +422,7 @@ pub fn save_always(project: &Path, always: &Always) -> Result<bool, SettingsErro
 /// Read a settings file: a missing file is an empty document, a file that cannot be read
 /// or parsed is an error (and is never replaced).
 pub fn load(path: &Path) -> Result<Settings, SettingsError> {
-    match std::fs::read_to_string(path) {
+    match kael_shared::application::file_of_anybody::read_to_string(path) {
         Ok(text) if text.trim().is_empty() => Ok(Settings::empty()),
         Ok(text) => Settings::parse(text.trim_start_matches('\u{feff}'), path),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Settings::empty()),

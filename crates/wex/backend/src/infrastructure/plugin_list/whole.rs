@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use crate::infrastructure::mcp_list::Provider;
 
+use super::seen::{self, OneFile, Seen};
 use super::Files;
 
 /// What is unread of a plugin whose files take longer to read than a turn or a page can wait.
@@ -97,10 +98,20 @@ impl Files {
     /// Look at all of the plugin until `end`, so that it can have a yes. What can't be looked at
     /// goes into [`super::Parts::unread`], and then it can't.
     pub fn look_at_all(&mut self, end: Instant) {
+        self.look_with(None, end);
+    }
+
+    /// [`Self::look_at_all`] for a turn, which looks at a plugin more than once: a file that was read for the
+    /// same turn, and that the disk says nobody wrote to since, isn't read again.
+    pub(super) fn look_at_all_for_a_turn(&mut self, end: Instant) {
+        self.look_with(Some(&seen::OF_THIS_TURN), end);
+    }
+
+    pub(super) fn look_with(&mut self, seen: Option<&Seen>, end: Instant) {
         if self.whole.files.is_some() || !self.parts.unread.is_empty() {
             return;
         }
-        match all_of(&self.folder, self.whole.notes_of, end) {
+        match all_of(&self.folder, self.whole.notes_of, seen, end) {
             Ok(files) => self.whole.files = Some(files),
             Err(why) => self.parts.unread.push(why),
         }
@@ -151,7 +162,7 @@ pub(in crate::infrastructure) fn take_out(file: &Path) {
 
 /// A mark of every file in `folder`; `None` when they can't all be read until `end`.
 pub(in crate::infrastructure) fn mark_of(folder: &Path, end: Instant) -> Option<String> {
-    let files = all_of(folder, None, end).ok()?;
+    let files = all_of(folder, None, None, end).ok()?;
     Some(std::iter::once(files.mark).chain(files.pythons.into_values()).collect::<Vec<_>>().join("+"))
 }
 
@@ -176,8 +187,8 @@ pub(in crate::infrastructure) fn sizes_of(folder: &Path, end: Instant) -> Option
 }
 
 /// Every file in `folder` with a mark of what is in it and whether it can be run, a line for each,
-/// but for the `notes_of` a provider. A link has to stay in the folder.
-fn all_of(folder: &Path, notes_of: Option<Provider>, end: Instant) -> Result<All, String> {
+/// but for the `notes_of` a provider. A link has to stay in the folder. What was `seen` isn't read again.
+fn all_of(folder: &Path, notes_of: Option<Provider>, seen: Option<&Seen>, end: Instant) -> Result<All, String> {
     let cant = |at: &Path| at.display().to_string();
     let root = folder.canonicalize().map_err(|_| cant(folder))?;
     let short = |at: &Path| at.strip_prefix(&root).unwrap_or(at).to_path_buf();
@@ -205,14 +216,28 @@ fn all_of(folder: &Path, notes_of: Option<Provider>, end: Instant) -> Result<All
             } else if about.is_dir() {
                 folders.push(at);
             } else if about.is_file() {
-                let mut text = Vec::new();
-                let file = std::fs::File::open(&at).map_err(|_| cant(&name))?;
-                file.take(left + 1).read_to_end(&mut text).map_err(|_| cant(&name))?;
-                left = left.checked_sub(text.len() as u64).ok_or_else(|| format!("more than {} MB", MOST_BYTES / 1024 / 1024))?;
-                let mark = || format!("{name:?} {}{}", sha256::hex(&text), if can_run(&about) { " runs" } else { "" });
+                let was_read = seen.and_then(|seen| seen.of(&root, &name, &about)).filter(|file| file.len <= left);
+                let file = was_read.map_or_else(|| {
+                    let looked = std::time::SystemTime::now();
+                    let mut text = Vec::new();
+                    let file = std::fs::File::open(&at).map_err(|_| cant(&name))?;
+                    let opened = file.metadata().map_err(|_| cant(&name))?;
+                    file.take(left + 1).read_to_end(&mut text).map_err(|_| cant(&name))?;
+                    if text.len() as u64 > left {
+                        return Err(format!("more than {} MB", MOST_BYTES / 1024 / 1024));
+                    }
+                    let is_note = [Provider::Claude, Provider::Codex].into_iter().find(|provider| is_a_note(*provider, &name, &text));
+                    let file = OneFile { len: text.len() as u64, mark: sha256::hex(&text), is_note };
+                    if let Some(seen) = seen {
+                        seen.keep((&root, &name), &opened, looked, &file);
+                    }
+                    Ok(file)
+                }, Ok)?;
+                left -= file.len;
+                let mark = || format!("{name:?} {}{}", file.mark, if can_run(&about) { " runs" } else { "" });
                 if is_pythons(&name) {
                     pythons.insert(name.clone(), sha256::hex(mark().as_bytes()));
-                } else if !notes_of.is_some_and(|provider| is_a_note(provider, &name, &text)) {
+                } else if file.is_note.is_none() || file.is_note != notes_of {
                     lines.push(mark());
                 }
             } else {

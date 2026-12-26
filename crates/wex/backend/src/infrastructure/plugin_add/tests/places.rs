@@ -255,3 +255,42 @@ fn a_marketplace_as_it_was_before_is_said_to_be_that() {
     let (shop, old) = marketplaces::called(&sources, "shop", None, &Stop::default()).unwrap();
     assert_eq!((shop.offers.len(), old.unwrap().ends_with(". This is how it was before")), (1, true));
 }
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_branch_with_a_slash_in_its_name_is_followed() {
+    in_a_home("places::follows_links_to_branches");
+}
+
+#[test]
+#[ignore = "run by a_link_to_a_branch_with_a_slash_in_its_name_is_followed"]
+fn follows_links_to_branches() {
+    let home = Home::here();
+    home.shop_is_a_repository();
+    let shop = home.at("shop");
+    git(&shop, &["checkout", "-q", "-b", "feature/new/x"]);
+    write(&shop.join("plugins/demo/run.sh"), "echo new");
+    git(&shop, &["commit", "-qam", "two"]);
+    git(&shop, &["checkout", "-q", "-"]);
+    let look = |end: &str| look_in(&format!("https://github.com/o/shop/{end}"), None, &home.at("project"), &[], &Stop::default());
+    for end in ["tree/feature/new/x/plugins/demo", "blob/feature/new/x/plugins/demo/run.sh"] {
+        let Ok(Found::Plugin(demo)) = look(end) else { panic!("{end}: {:?}", look(end)) };
+        assert_eq!((std::fs::read_to_string(demo.folder.join("run.sh")).unwrap().as_str(), demo.offer.place().unwrap().as_str()), ("echo new", "o/shop@feature/new/x, plugins/demo"), "{end}");
+    }
+    for end in ["tree/feature/new/x", "blob/feature/new/x/README.md"] {
+        assert!(matches!(look(end), Ok(Found::Marketplace(shop)) if shop.origin == Origin::Repo(Repo::read("o/shop@feature/new/x").unwrap())), "{end}");
+    }
+    let said = look("tree/feature/none/plugins/demo").unwrap_err();
+    assert!(said.contains("couldn't download o/shop@feature: ") && said.contains("remote ref feature"), "{said}");
+    for end in ["tree/typo/.claude/plugins/demo", "tree/typo/plugins/my%20demo", "tree/typo/x.lock/y"] {
+        let said = look(end).unwrap_err();
+        assert!(said.contains("couldn't download o/shop@typo: ") && said.contains("remote ref typo"), "{end}: {said}");
+    }
+    git(&shop, &["branch", "-q", "a/b/c/d/e/f", "feature/new/x"]);
+    let said = look("tree/a/b/c/d/e/f").unwrap_err();
+    assert!(said.contains("remote ref a") && said.ends_with(". If the branch has more than 4 slashes in its name, name it as o/shop@a/…"), "{said}");
+    git(&shop, &["tag", "feature"]);
+    let Ok(Found::Plugin(demo)) = look("tree/feature/new/x/plugins/demo") else { panic!("a tag has the first part of its name") };
+    assert_eq!(demo.offer.place().unwrap(), "o/shop@feature/new/x, plugins/demo");
+    assert_eq!(look("tree/feature/none/plugins/demo").unwrap_err(), "there is no folder none/plugins/demo in o/shop@feature");
+}

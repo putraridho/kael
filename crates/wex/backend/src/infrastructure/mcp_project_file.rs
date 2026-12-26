@@ -114,7 +114,7 @@ pub fn path(project_dir: &Path) -> PathBuf {
 
 /// The servers named in the project's `.mcp.json` (none when it is missing or not valid).
 pub fn names(project_dir: &Path) -> Vec<String> {
-    std::fs::read_to_string(path(project_dir))
+    kael_shared::application::file_of_anybody::read_to_string(&path(project_dir))
         .ok()
         .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
         .and_then(|v| v.get("mcpServers").and_then(|s| s.as_object()).map(|s| s.keys().cloned().collect()))

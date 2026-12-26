@@ -52,7 +52,12 @@ pub(super) fn texts(plugins: &[Listed], sources: &Sources) -> OfPlugins {
                 match entry(name.clone(), text, files, data(held, sources), &sources.dir) {
                     Ok(Some(entry)) => found.entries.push(entry),
                     Ok(None) => found.asleep.push((name.clone(), format!("/{name} is for the AI to use by itself, so you can't run it"))),
-                    Err(why) => found.problems.push((name, format!("{}: {why}", files.folder.join(&text.file).display()))),
+                    Err(why) => {
+                        let path = files.folder.join(&text.file);
+                        found.problems.push((name.clone(), format!("{}: {why}", path.display())));
+                        let (kind, origin) = (kind(text), Origin::Plugin(files.parts.prefix.clone()));
+                        found.broken.push((Entry { name, kind, origin, meta: Default::default(), steps: Vec::new(), path, fills: None }, why));
+                    }
                 }
             }
         }
@@ -92,6 +97,10 @@ fn data(held: &Held, sources: &Sources) -> String {
     plugins.map(|plugins| plugins.join("data").join(id).display().to_string()).unwrap_or_default()
 }
 
+fn kind(text: &TextFile) -> Kind {
+    if text.is_skill { Kind::Skill } else { Kind::Command }
+}
+
 /// `None` for one that only an AI is to use.
 fn entry(name: String, text: &TextFile, files: &Files, data: String, project: &Path) -> Result<Option<Entry>, String> {
     let (mut doc, more) = said(text, &files.folder)?;
@@ -117,7 +126,7 @@ fn entry(name: String, text: &TextFile, files: &Files, data: String, project: &P
     Ok(Some(Entry {
         steps: vec![Step { title: name.clone(), body: doc.body }],
         name,
-        kind: if text.is_skill { Kind::Skill } else { Kind::Command },
+        kind: kind(text),
         origin: Origin::Plugin(prefix.clone()),
         meta: doc.meta,
         fills: Some(Fills {

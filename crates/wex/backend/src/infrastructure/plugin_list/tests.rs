@@ -920,6 +920,7 @@ fn what_plugins_say_is_read_for_every_ai_under_the_plugins_name() {
     assert_eq!(names, ["demo:README", "demo:about", "demo:deep", "demo:docs:check", "demo:file", "demo:greet", "demo:plain", "demo:about", "demo:five-six", "demo:hello"]);
     assert!(found.problems.len() == 1 && found.problems[0].0 == "demo:empty" && found.problems[0].1.ends_with("empty/SKILL.md: nothing to run, the file has no body"), "{:?}", found.problems);
     let lib = library(&world);
+    assert_eq!(lib.broken.iter().map(|(entry, why)| (entry.name.as_str(), entry.path.ends_with("skills/empty/SKILL.md"), why.as_str())).collect::<Vec<_>>(), [("demo:empty", true, "nothing to run, the file has no body")]);
     let sent = |name: &str, args: &str| lib.find(name).unwrap().invoke(args).prompts[0].1.clone();
     let folder = world.at("cache/demo/skills/hello").display().to_string();
     assert_eq!(sent("demo:hello", ""), format!("Say hello, see {folder}/more.md\n\nThe files that this skill names are in {folder}."));

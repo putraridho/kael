@@ -381,6 +381,9 @@ fn source(entry: &Value, plugins: Option<&str>, below: &impl Fn(Option<&Path>) -
     }
 }
 
+/// What [`files_of`] says of a folder that isn't in its repository.
+pub(super) const NOT_THERE: &str = "its files are not where its marketplace says";
+
 /// The files of a source, kept in `files` where they had to be downloaded.
 pub(super) fn files_of(source: &Source, files: &mut Vec<Download>, stop: &Stop) -> Result<PathBuf, String> {
     let folder = match source {
@@ -397,5 +400,5 @@ pub(super) fn files_of(source: &Source, files: &mut Vec<Download>, stop: &Stop) 
             at
         }
     };
-    if folder.is_dir() { Ok(folder) } else { Err("its files are not where its marketplace says".into()) }
+    if folder.is_dir() { Ok(folder) } else { Err(NOT_THERE.into()) }
 }

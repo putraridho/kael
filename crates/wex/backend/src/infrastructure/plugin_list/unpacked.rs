@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+use super::copies::made;
 use super::left_out::without;
 use super::parts::{self, Manifest};
 use super::{Files, Whole};
@@ -34,8 +35,9 @@ pub struct Unpacked {
 }
 
 impl Unpacked {
-    /// The plugin in `folder`, with what its marketplace says of it. Codex copies no links.
-    /// FOUND with codex 0.180.0 (2026-12-25).
+    /// The plugin in `folder`, with what its marketplace says of it. Codex copies no links, and clears away
+    /// what a plugin has in the folder for the skills that it makes of commands.
+    /// FOUND with codex 0.150.0 and 0.180.0 (2026-12-26).
     pub(in crate::infrastructure) fn read(folder: &Path, entry: &Value, provider: Provider) -> Self {
         let own = Manifest::of(folder, provider);
         let own_name = own.name.clone();
@@ -45,8 +47,11 @@ impl Unpacked {
         manifest.loses_links = with_links.is_some();
         let mut files = Files { folder: folder.into(), parts: parts::of(folder, &manifest, provider), whole: Whole::of(manifest.says(), None) };
         files.look_at_all(end);
+        let has_links = with_links.is_some_and(|linked| linked.count() > files.parts.count());
+        let cleared = if provider == Provider::Codex { files.parts.without_skills_in(&made(Path::new(""))) } else { 0 };
         let mut left = without(provider, &files, &manifest, end);
-        left.parts.extend(with_links.filter(|linked| linked.count() > files.parts.count()).map(|_| "what is a link".to_string()));
+        left.parts.extend((cleared > 0).then(|| format!("{cleared} skill{}", if cleared == 1 { "" } else { "s" })));
+        left.parts.extend(has_links.then(|| "what is a link".to_string()));
         Self {
             own_name,
             without: left.parts,

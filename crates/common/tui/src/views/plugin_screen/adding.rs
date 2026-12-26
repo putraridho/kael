@@ -417,7 +417,7 @@ pub(super) fn page(plugin: &ToAdd, providers: &[Provider], once: &str, width: us
     let mut copies: Vec<(Vec<&str>, &Unpacked)> = Vec::new();
     for (provider, of) in here(plugin, providers) {
         let Ok(of) = of else { continue };
-        match copies.iter_mut().find(|(_, other)| other.files.parts == of.files.parts) {
+        match copies.iter_mut().find(|(_, other)| other.files.parts.is_but_for_marks(&of.files.parts)) {
             Some((names, _)) => names.push(provider.name()),
             None => copies.push((vec![provider.name()], of)),
         }
