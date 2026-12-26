@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
+use super::codex::leaves_out;
 use super::mcp_discovery::McpScope;
 use super::mcp_list::{Answer as Told, Listed, Place, Provider};
 use super::plugin_hold::Holds;
@@ -405,6 +406,7 @@ pub fn forget_checks() {
     let mut kept = RECENT.lock().unwrap_or_else(PoisonError::into_inner);
     FORGOTTEN.fetch_add(1, Ordering::SeqCst);
     kept.clear();
+    leaves_out::forget();
 }
 
 /// One answer of [`check_in_background_in`]: this provider's view of this server.

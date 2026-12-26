@@ -27,8 +27,8 @@ pub struct Holds {
     pub claude: BTreeMap<String, bool>,
     /// For `plugins.<id>.enabled` in the config of Codex's thread.
     pub codex: BTreeMap<String, bool>,
-    /// Whether any that is off there is one that Codex has: a project can name others too.
-    pub holds_one_of_codexs: bool,
+    /// The names of those that are off there and that Codex has: a project can name others too.
+    pub off_in_codex: Vec<String>,
     /// The names of those that Grok would load, its own and Claude Code's.
     pub grok: Vec<String>,
     /// Why nobody can tell all that the project's Claude Code settings turn on: the turn then
@@ -163,20 +163,21 @@ pub(super) fn sources(dir: &Path) -> Sources {
 /// can't go without only that one, none of Codex's is used.
 pub fn read_as_used(from: &Sources) -> Read {
     let mut read = read(from);
-    let is_held = |held: &Held| held.provider == Provider::Codex && held.is_held_back() && held.files.is_some() && !matches!(held.state, State::Unused(_));
-    if !read.plugins.iter().flat_map(|listed| &listed.held).any(is_held) {
+    let is_held = |held: &Held| held.provider == Provider::Codex && held.is_held_back() && !matches!(held.state, State::Unused(_));
+    let held: Vec<String> = read.plugins.iter().filter(|listed| listed.held.iter().any(is_held)).map(|listed| listed.name.clone()).collect();
+    if held.is_empty() {
         return read;
     }
     if let Some(version) = leaves_out::version_here(&from.dir).filter(|version| !leaves_out::one(version)) {
-        use_none_of_codexs(&mut read, &version);
+        use_none_of_codexs(&mut read, &version, &leaves_out::in_a_few_words(&held));
     }
     read
 }
 
-fn use_none_of_codexs(read: &mut Read, version: &str) {
+fn use_none_of_codexs(read: &mut Read, version: &str, held_back: &str) {
     let others = read.plugins.iter_mut().flat_map(|listed| &mut listed.held).filter(|held| held.provider == Provider::Codex && !held.is_held_back());
     for held in others.filter(|held| matches!(held.state, State::On | State::Installed | State::NeedsYes(_))) {
-        held.state = State::Unused(format!("another plugin waits for your yes, and this Codex ({version}) can't leave out only that one. Update Codex, or say yes to the other"));
+        held.state = State::Unused(format!("Kael keeps {held_back} off here, and this Codex ({version}) can't leave out only that. Update Codex, or see on the page of {held_back} what you can do"));
     }
 }
 
@@ -219,8 +220,8 @@ impl Holds {
         });
         let held_from_grok = |listed: &&Listed| listed.by(Provider::Grok).is_some_and(|held| held.is_held_back() && !matches!(held.state, State::Unused(_)));
         let grok = read.iter().flat_map(|read| &read.plugins).filter(held_from_grok).map(|listed| listed.name.clone()).collect();
-        let holds_one_of_codexs = codex.iter().any(|(id, on)| !on && from.codex.as_ref().is_some_and(|home| is_in_codex(home, id)));
-        let mut holds = Self { claude, codex, holds_one_of_codexs, grok, unclear: claudes.unclear };
+        let off_in_codex = codex.iter().filter(|(id, on)| !**on && from.codex.as_ref().is_some_and(|home| is_in_codex(home, id))).map(|(id, _)| id.rsplit_once('@').map_or(id.as_str(), |(name, _)| name).to_string()).collect();
+        let mut holds = Self { claude, codex, off_in_codex, grok, unclear: claudes.unclear };
         for (id, on) in claudes.here {
             holds.claude.entry(id).or_insert(on);
         }
@@ -241,7 +242,7 @@ impl Holds {
     /// FOUND with codex 0.150.0 and 0.180.0 (2026-12-26).
     pub(super) fn words_for_codex(dir: &Path) -> Vec<String> {
         let holds = Self::of(dir, &[]);
-        if holds.holds_one_of_codexs && !leaves_out::version_here(dir).is_some_and(|version| leaves_out::one(&version)) {
+        if !holds.off_in_codex.is_empty() && !leaves_out::version_now(dir).is_some_and(|version| leaves_out::one(&version)) {
             return ["--disable", "plugins"].map(String::from).into();
         }
         let off: Vec<String> = holds.codex.into_iter().filter(|(_, on)| !on).map(|(id, _)| format!("{}={{enabled=false}}", quoted(&id))).collect();

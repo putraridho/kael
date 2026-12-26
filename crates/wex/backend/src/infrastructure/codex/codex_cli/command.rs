@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
+use std::sync::PoisonError;
 
 use serde_json::{json, Map, Value};
 use tokio::process::Command;
@@ -102,8 +103,9 @@ impl CodexBackend {
         if starts::keeps_versions(&req.dir) {
             config.insert("features".into(), features(!project.no_plugins));
         }
-        let goes_without_all = project.holds_one && !self.leaves_out_one.load(Ordering::Relaxed);
-        self.misses_plugins.store(goes_without_all && !project.no_plugins, Ordering::Relaxed);
+        let goes_without_all = !project.off.is_empty() && !self.leaves_out_one.load(Ordering::Relaxed);
+        let because_of = if goes_without_all && !project.no_plugins { project.off } else { Vec::new() };
+        *self.misses_plugins.lock().unwrap_or_else(PoisonError::into_inner) = because_of;
         if goes_without_all {
             config.insert("features".into(), features(false));
         }

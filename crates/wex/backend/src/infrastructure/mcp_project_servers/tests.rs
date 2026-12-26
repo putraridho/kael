@@ -296,7 +296,7 @@ const MINE: &str = "[mcp_servers.mine]\ncommand = 'm'\nenv = { K = '1' }\n";
 fn codex_trusts_a_new_folder_for_the_thread_only_and_starts_no_waiting_server() {
     let w = World::new("codex");
     let trust = |level| BTreeMap::from([("/p".to_string(), level)]);
-    assert_eq!(w.codex(MINE, true), ForCodex { trust: trust("trusted"), servers: Entries::new(), plugins: BTreeMap::new(), holds_one: false, no_plugins: false }, "Codex would write its trust down otherwise");
+    assert_eq!(w.codex(MINE, true), ForCodex { trust: trust("trusted"), servers: Entries::new(), plugins: BTreeMap::new(), off: vec![], no_plugins: false }, "Codex would write its trust down otherwise");
     assert_eq!(w.codex(MINE, false), ForCodex::default(), "it trusts nothing for a thread that only reads");
     w.write("project/.codex/config.toml", "[mcp_servers.a]\ncommand = 'x'\nargs = ['1']\n[mcp_servers.b]\ncommand = 'y'\n[mcp_servers.c]\nurl = 'https://c'\n[mcp_servers.d]\nargs = []\n");
     w.approve("b");

@@ -108,8 +108,10 @@ fn codex_in_its_home() {
     assert_eq!((&config()["plugins"], config().get("features")), (&json!({ "asked@m": { "enabled": false } }), None));
     assert!(config_of("kael/0.150.0").get("features").is_none() && said_by("kael/0.150.0").is_empty(), "Codex doesn't have the one that waits, so the others stay");
     write(&home().join(".codex/plugins/cache/m/asked/1/.codex-plugin/plugin.json"), r#"{"name":"asked"}"#);
-    assert_eq!(said_by("kael/0.150.0 (Ubuntu 24.4.0; x86_64)"), [Event::Hint("This Codex (0.150.0) can't leave out one plugin, so it has none of them now. Update it, or see in /plugins what waits for your yes.".into())]);
-    assert!(matches!(said_by("kael").as_slice(), [Event::Hint(said)] if said.starts_with("This Codex can't")));
+    let of_old = || said_by("kael/0.150.0 (Ubuntu 24.4.0; x86_64)");
+    assert_eq!(of_old(), [Event::Hint("Update Codex: 0.150.0 runs no plugins here because of asked, see /plugins".into())]);
+    assert_eq!(of_old(), [], "it is said once");
+    assert!(matches!(said_by("kael").as_slice(), [Event::Hint(said)] if said.starts_with("Update Codex: this one runs no plugins")));
     assert_eq!(said_by("kael/0.151.0"), []);
     for old in ["kael/0.150.0 (Ubuntu 24.4.0; x86_64)", "kael/0.150.1", "kael", ""] {
         assert_eq!(config_of(old)["features"]["plugins"], false, "it can't leave out only one: {old}");
@@ -146,7 +148,7 @@ fn codex_in_its_home() {
     assert!(mcp_provider_cli::login_command(McpScope::Codex, "maps", &turn().dir).unwrap().status().unwrap().success());
     let off = r#"-c plugins={"a\U00000022b\U0000007F@m"={enabled=false},"asked@m"={enabled=false}} mcp"#;
     let log = std::fs::read_to_string(home().join("codex-asked.log")).unwrap();
-    assert_eq!(log.lines().collect::<Vec<_>>(), ["--version".into(), format!("{off} list --json"), format!("{off} login maps")], "both call the servers of plugins, and the version is asked for once");
+    assert_eq!(log.lines().collect::<Vec<_>>(), ["--version".into(), format!("{off} list --json"), "--version".into(), format!("{off} login maps")], "both call the servers of plugins, by the version of now");
 }
 
 #[test]
@@ -182,10 +184,31 @@ fn an_older_codex_in_its_home() {
     assert_eq!((words(), of_mine()), (vec!["--disable".into(), "plugins".into()], State::On), "nobody can tell its version");
     answers("older", "echo codex-cli 0.150.1");
     assert_eq!(words(), ["--disable", "plugins"]);
-    assert!(matches!(of_mine(), State::Unused(why) if why.contains("this Codex (0.150.1) can't leave out only that one")) && hidden(), "it runs none of them");
+    assert!(matches!(of_mine(), State::Unused(why) if why.starts_with("Kael keeps asked off here, and this Codex (0.150.1) can't leave out only that")) && hidden(), "it runs none of them");
     assert!(mcp_health_check::check(McpScope::Codex, Some(&turn().dir)).is_ok());
     let log = std::fs::read_to_string(home().join("older.log")).unwrap();
-    assert_eq!(log.lines().collect::<Vec<_>>(), ["--version", "--disable plugins mcp list --json"]);
+    assert_eq!(log.lines().collect::<Vec<_>>(), ["--version", "--version", "--disable plugins mcp list --json"]);
+    answers("older", "echo codex-cli 0.151.0");
+    assert!(matches!(of_mine(), State::Unused(_)), "the list goes by what it said last");
+    mcp_health_check::forget_checks();
+    assert_eq!(of_mine(), State::On, "it was updated");
+    let turn_says = |agent: &str| {
+        let codex = CodexBackend::new(home().join("older").to_str().unwrap(), "workspace-write");
+        codex.stdin_payload(&turn());
+        codex.parse_line(&json!({ "id": 1, "result": { "userAgent": agent } }).to_string());
+    };
+    turn_says("kael/0.150.1");
+    assert!(matches!(of_mine(), State::Unused(_)), "a turn heard another version");
+    turn_says("kael/0.151.0");
+    assert_eq!(of_mine(), State::On);
+    answers("older", "echo codex-cli 0.150.1");
+    assert_eq!((words(), matches!(of_mine(), State::Unused(_))), (vec!["--disable".into(), "plugins".into()], true), "a command of now asks, and the list knows it then");
+    let of_the_person = std::fs::read_to_string(home().join(".codex/config.toml")).unwrap();
+    write(&home().join(".codex/config.toml"), &format!("[plugins.\"asked@m\"]\nenabled = false\n{of_the_person}"));
+    let asked = super::read_as_used(&super::sources(&turn().dir)).plugins.into_iter().find(|listed| listed.name == "asked").unwrap();
+    assert!(asked.by(Provider::Codex).unwrap().state == State::Off && !asked.needs_you(), "it asks for nothing");
+    assert!(matches!(of_mine(), State::Unused(why) if why.starts_with("Kael keeps asked off")), "so it is named");
+    write(&home().join(".codex/config.toml"), &of_the_person);
     std::fs::remove_dir_all(home().join(".codex/plugins/cache/m/asked")).unwrap();
     assert_eq!((words()[0].as_str(), of_mine()), ("-c", State::On), "one that Codex doesn't have holds nothing back");
 }

@@ -24,8 +24,8 @@ pub struct ForCodex {
     pub servers: Entries,
     /// `plugins.<id>.enabled`, for this thread only: see [`Holds`].
     pub plugins: BTreeMap<String, bool>,
-    /// See [`Holds::holds_one_of_codexs`].
-    pub holds_one: bool,
+    /// See [`Holds::off_in_codex`].
+    pub off: Vec<String>,
     /// Whether a config that Codex reads there, the person's, the project's or this computer's, turns off all plugins.
     pub no_plugins: bool,
 }
@@ -39,7 +39,7 @@ pub fn for_codex(dir: &Path, writes: bool) -> ForCodex {
     folders.extend(read_from.iter().map(|f| f.to_string_lossy().into_owned()));
     let no_plugins = plugins_are_off(&person, other_configs(dir).as_deref());
     let holds = Holds::of(dir, &[]);
-    ForCodex { holds_one: holds.holds_one_of_codexs, plugins: holds.codex, no_plugins, ..for_codex_of(&super::read_by(super::user_dir(dir).as_deref(), dir), &folders, &person, writes) }
+    ForCodex { off: holds.off_in_codex, plugins: holds.codex, no_plugins, ..for_codex_of(&super::read_by(super::user_dir(dir).as_deref(), dir), &folders, &person, writes) }
 }
 
 /// The folders that Codex's configs let a thread write to besides its own.
@@ -131,7 +131,7 @@ pub(super) fn for_codex_of(project: &ProjectServers, folders: &[String], person:
         trust: folders.iter().filter_map(trust).collect(),
         servers: project.of(ProjectFile::Codex).filter_map(|s| Some((s.name.clone(), entry_for(s, person)?))).collect(),
         plugins: BTreeMap::new(),
-        holds_one: false,
+        off: Vec::new(),
         no_plugins: false,
     }
 }

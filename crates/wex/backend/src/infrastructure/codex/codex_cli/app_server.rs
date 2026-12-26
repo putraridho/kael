@@ -12,6 +12,7 @@
 
 use kael_approval::infrastructure::claude_settings_file::before_codex_writes;
 use std::sync::atomic::Ordering;
+use std::sync::PoisonError;
 
 use kael_shared::infrastructure::system_host::SystemHost;
 use serde_json::{json, Value};
@@ -71,10 +72,11 @@ fn summary_for(show: bool, config_read: &Value) -> Option<(String, bool)> {
 /// What the person is told when the account may not have reasoning summaries.
 const SUMMARY_REFUSED: &str = "This OpenAI account gets no reasoning summaries. /thinking off stops asking.";
 
-/// What the person is told where Codex goes without all plugins, because it can't go without only the held ones.
-fn without_plugins(version: &str) -> String {
-    let which = if version.is_empty() { String::new() } else { format!(" ({version})") };
-    format!("This Codex{which} can't leave out one plugin, so it has none of them now. Update it, or see in /plugins what waits for your yes.")
+/// What the person is told where Codex goes without all plugins, because it can't go without only those `held`.
+/// A screen cuts the end off, so what to do comes first.
+fn without_plugins(version: &str, held: &[String]) -> String {
+    let which = if version.is_empty() { "this one" } else { version };
+    format!("Update Codex: {which} runs no plugins here because of {}, see /plugins", leaves_out::in_a_few_words(held))
 }
 
 impl CodexBackend {
@@ -143,9 +145,9 @@ impl CodexBackend {
                 state.thread_id = Some(thread.to_string());
                 let turn = turn_request(thread, &turn_input(&req), state.summary.as_deref());
                 state.outbound.push(turn);
-                if self.misses_plugins.load(Ordering::Relaxed) {
-                    return vec![Event::Hint(without_plugins(&state.version))];
-                }
+                let held = self.misses_plugins.lock().unwrap_or_else(PoisonError::into_inner);
+                let line = (!held.is_empty()).then(|| without_plugins(&state.version, &held));
+                return leaves_out::news(thread, line).map(Event::Hint).into_iter().collect();
             }
             _ => state.turn_id = result["turn"]["id"].as_str().map(String::from),
         }
