@@ -84,7 +84,10 @@ pub fn know(from: &Sources, provider: Provider, name: &str, origin: &Origin, sto
 /// that lies in the repository of its marketplace is read at a commit, which stays out of that.
 /// FOUND with grok 1.0.116 (2026-12-26).
 pub(super) fn for_grok(offer: &Offer, read_in: &Path) -> Result<String, String> {
-    let Source::Repo { repo, folder } = &offer.source else { return Ok(read_in.display().to_string()) };
+    let Source::Repo { repo, folder } = &offer.source else {
+        let folder = read_in.display().to_string();
+        return if folder.contains('#') { Err("it can't be told of a folder with a # in its path".into()) } else { Ok(folder) };
+    };
     let repo = match &offer.origin {
         Origin::Repo(its) if its.url == repo.url && offer.entry["source"].is_string() => its,
         _ => repo,
@@ -97,6 +100,10 @@ pub(super) fn for_grok(offer: &Offer, read_in: &Path) -> Result<String, String> 
     Ok(std::iter::once(name.to_string()).chain(at).chain(folder.iter().map(|folder| format!("#{folder}"))).collect())
 }
 
+/// What Grok says where a clone was stopped before. It clears that away, and the next one works.
+/// FOUND with grok 1.0.116 (2026-12-26).
+const LEFT_OVER: &str = "already exists and is not an empty directory";
+
 /// `id`: what the provider calls the plugin. Antigravity gets the folder that was read, and makes a
 /// plugin of its own of one that is Claude Code's.
 /// <https://antigravity.google/docs/plugins>
@@ -104,15 +111,21 @@ pub fn install(dir: &Path, provider: Provider, id: &str, plugin: &ToAdd, stop: &
     match provider {
         Provider::Claude => run(dir, provider, &["install", id, "--scope", "user"], stop),
         Provider::Codex => run(dir, provider, &["add", id], stop),
-        Provider::Grok => run(dir, provider, &["install", &for_grok(&plugin.offer, &plugin.folder)?, "--trust"], stop),
+        Provider::Grok => {
+            let from = for_grok(&plugin.offer, &plugin.folder)?;
+            let go = || run(dir, provider, &["install", &from, "--trust"], stop);
+            go().or_else(|why| if why.contains(LEFT_OVER) { go() } else { Err(why) })
+        }
         Provider::Antigravity => run(dir, provider, &[if is_antigravitys(&plugin.folder) { "install" } else { "import" }, &plugin.folder.display().to_string()], stop),
     }
 }
 
-pub fn uninstall(dir: &Path, provider: Provider, id: &str, stop: &Stop) -> Result<(), String> {
+/// `keeps_data`: what the plugin saved stays. Only Grok can do that without a question.
+pub fn uninstall(dir: &Path, provider: Provider, id: &str, keeps_data: bool, stop: &Stop) -> Result<(), String> {
     match provider {
         Provider::Claude => run(dir, provider, &["uninstall", id, "--scope", "user"], stop),
         Provider::Codex => run(dir, provider, &["remove", id], stop),
+        Provider::Grok if keeps_data => run(dir, provider, &["uninstall", id, "--confirm", "--keep-data"], stop),
         Provider::Grok => run(dir, provider, &["uninstall", id, "--confirm"], stop),
         Provider::Antigravity => run(dir, provider, &["uninstall", id], stop),
     }

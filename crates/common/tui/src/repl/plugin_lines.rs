@@ -323,7 +323,7 @@ mod tests {
         let with = |held: Held, skill: &str| {
             let mut files = kael_backend::infrastructure::plugin_list::Files::default();
             files.parts.skills = vec![skill.into()];
-            files.folder = "/x/installed-plugins/notes-1".into();
+            files.folder = format!("/x/installed-plugins/{}", held.id.split('@').next().unwrap()).into();
             Held { files: Some(files), ..held }
         };
         let same = |held: Held| with(held, "a");
