@@ -19,6 +19,7 @@ use tokio::process::Command;
 use crate::infrastructure::plugin_hold::Holds;
 use crate::infrastructure::protocol::acp::{Acp, Agent};
 use crate::{Backend, Decision, ErrorKind, Event, PermissionRequest, PromptFiles, ProviderId, TurnRequest};
+use self::saved::Known;
 
 mod command;
 mod errors;
@@ -83,9 +84,10 @@ impl GrokBackend {
     /// The variables of a turn: it goes without the plugins that wait for the person's yes.
     /// Where that can't be done, or Grok wouldn't start that way, the turn is refused.
     fn env(&self, req: &TurnRequest) -> Vec<(String, String)> {
-        let held = Holds::of(&req.dir, &req.extra_dirs).grok;
+        let holds = Holds::of(&req.dir, &req.extra_dirs);
+        let held = holds.grok;
         let mut why = None;
-        let without = plugin_home::without(&held, &self.extra_env).unwrap_or_else(|error| {
+        let without = plugin_home::without(&held, &Known::of(&req.dir, &holds.servers_of_groks), &self.extra_env).unwrap_or_else(|error| {
             why = Some(format!("Grok has to go without {}, which waits for your yes, but {error}", held.join(", ")));
             Vec::new()
         });

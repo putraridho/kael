@@ -5,6 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use serde_json::Value;
+
 use super::codex::codex_hooks;
 use super::codex::codex_plan::codex_home;
 use super::codex::leaves_out;
@@ -31,6 +33,8 @@ pub struct Holds {
     pub off_in_codex: Vec<String>,
     /// The names of those that Grok would load, its own and Claude Code's.
     pub grok: Vec<String>,
+    /// The servers of those as the plugins' files have them, in the copy of any AI.
+    pub servers_of_groks: Vec<Value>,
     /// Why nobody can tell all that the project's Claude Code settings turn on: the turn then
     /// goes without those settings.
     pub unclear: Vec<String>,
@@ -227,9 +231,11 @@ impl Holds {
             all.into_iter().filter_map(|id| Some((id.clone(), switch(&id)?))).collect()
         });
         let held_from_grok = |listed: &&Listed| listed.by(Provider::Grok).is_some_and(|held| held.is_held_back() && !matches!(held.state, State::Unused(_)));
-        let grok = read.iter().flat_map(|read| &read.plugins).filter(held_from_grok).map(|listed| listed.name.clone()).collect();
+        let groks: Vec<&Listed> = read.iter().flat_map(|read| &read.plugins).filter(held_from_grok).collect();
+        let grok = groks.iter().map(|listed| listed.name.clone()).collect();
+        let servers_of_groks = groks.iter().flat_map(|listed| &listed.held).filter_map(|held| held.files.as_ref()).flat_map(|files| &files.parts.servers).map(|server| server.entry.clone()).collect();
         let off_in_codex = codex.iter().filter(|(id, on)| !**on && from.codex.as_ref().is_some_and(|home| is_in_codex(home, id))).map(|(id, _)| id.rsplit_once('@').map_or(id.as_str(), |(name, _)| name).to_string()).collect();
-        let mut holds = Self { claude, codex, off_in_codex, grok, unclear: claudes.unclear };
+        let mut holds = Self { claude, codex, off_in_codex, grok, servers_of_groks, unclear: claudes.unclear };
         for (id, on) in claudes.here {
             holds.claude.entry(id).or_insert(on);
         }
@@ -397,6 +403,7 @@ mod tests {
         world.write("cache/mine/.mcp.json", r#"{"new":{"command":"y"}}"#);
         let holds = world.holds();
         assert_eq!((of(&holds.claude), holds.codex.len(), holds.grok), (vec![("mine@m", false)], 0, vec!["mine".to_string()]));
+        assert!(holds.servers_of_groks.contains(&json!({ "command": "y" })), "{:?}", holds.servers_of_groks);
         assert!(world.holds().holds_back_from_claude());
         world.write("project/.grok/plugins/mine/plugin.json", r#"{"name":"mine"}"#);
         assert!(world.holds().grok.is_empty(), "Grok takes the project's own here, and that one would go off too");
