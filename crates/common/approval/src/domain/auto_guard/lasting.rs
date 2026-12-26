@@ -1,21 +1,37 @@
 //! What cannot be undone, or reaches other people: a short list on purpose, so that a run left alone
-//! is not stopped by it.
+//! is not stopped by it. The commands themselves are in [`tables`].
+
+mod data;
+mod git;
+mod tables;
 
 use crate::domain::auto_skip::{Refusal, Why};
 
 use super::command::Simple;
 
+pub(super) use git::{git_config, git_subcommand};
+
 fn no(what: &str, instead: &str) -> Option<Refusal> {
     Some(Refusal::new(Why::CannotUndo, what).instead(instead))
 }
 
-const DRY: &[&str] = &["--dry-run", "--dry", "--help", "-h"];
+fn later(what: &str, instead: &str) -> Option<Refusal> {
+    Some(Refusal::new(Why::RunsLater, what).instead(instead))
+}
+
 const PUBLISH: &str = "publishes a release, which can't be taken back";
+const DEPLOY: &str = "deploys to a server that people may use";
 const AS_IT_IS: &str = "Get everything ready and leave this step to the person.";
 
 /// Programs a database is changed with.
 const DATABASES: &[&str] = &[
-    "psql", "mysql", "mariadb", "sqlite3", "sqlite", "duckdb", "mongosh", "mongo", "clickhouse-client", "clickhouse", "cockroach", "sqlcmd", "usql", "pgcli", "mycli", "turso", "wrangler", "bq", "supabase",
+    "psql", "mysql", "mariadb", "sqlite3", "sqlite", "duckdb", "mongosh", "mongo", "clickhouse-client", "clickhouse", "cockroach", "sqlcmd", "usql", "pgcli", "mycli", "turso", "wrangler", "bq", "supabase", "cqlsh",
+];
+
+/// Tools of a project that its package manager, or another program, runs by name.
+const RUN_BY_NAME: &[&str] = &[
+    "prisma", "vercel", "netlify", "wrangler", "firebase", "serverless", "sls", "sst", "cdk", "cdktf", "sequelize", "sequelize-cli", "typeorm", "lerna", "changeset", "semantic-release", "release-it", "np", "vsce",
+    "ovsx", "eas", "husky", "lefthook",
 ];
 
 /// A recursive delete of a folder that only running the command would name.
@@ -23,209 +39,239 @@ pub(super) fn unknown_folder() -> Refusal {
     Refusal::new(Why::CannotUndo, "deletes a folder whose name isn't in the command, so an empty value could delete the wrong one").instead("Write the folder's path out in full.")
 }
 
-/// Why auto mode doesn't run `simple`. `whole` is the command line it is part of, `depth` how many
-/// shells it is in, and `is_scratch` says whether a file is in a temporary folder.
+/// A command that says it only shows what it would do. `-h` at the end asks for help; anywhere else it
+/// can name a host.
+fn only_shows(simple: &Simple) -> bool {
+    let args = &simple.args;
+    let dry = args.iter().any(|arg| match arg.split_once('=') {
+        Some(("--dry-run", value)) => !matches!(value, "none" | "false"),
+        _ => matches!(arg.as_str(), "--dry-run" | "--dryrun" | "--dry" | "--help" | "--snapshot" | "--skip-publish"),
+    });
+    let asks = args.last().is_some_and(|last| matches!(last.as_str(), "-h" | "--version" | "-V"));
+    dry || asks || (tables::RUN_TARGETS.contains(&simple.program.as_str()) && simple.letter('n'))
+}
+
+/// A server on this machine: a registry, a cloud's stand-in or a cluster for trying things out.
+fn is_here(simple: &Simple) -> bool {
+    simple.args.iter().any(|arg| {
+        let start = arg.split("://").last().unwrap_or(arg).split(['/', ':']).next().unwrap_or_default();
+        matches!(start, "localhost" | "127.0.0.1" | "0.0.0.0" | "host.docker.internal" | "minikube" | "docker-desktop" | "orbstack" | "testpypi") || arg.starts_with("kind-") || arg.starts_with("k3d-")
+    })
+}
+
+/// `python -m twine`, `pnpm vercel`, `prisma@latest`, `docker-compose`: the call by the name the tables have.
+fn by_its_name(simple: &Simple) -> Simple {
+    let (program, args) = (simple.program.as_str(), simple.args.as_slice());
+    let program = program.split_once('@').map(|(name, _)| name).filter(|name| !name.is_empty()).unwrap_or(program);
+    let under = |at: usize| Simple { program: args[at].rsplit('/').next().unwrap_or_default().split('@').next().unwrap_or_default().to_ascii_lowercase(), args: args[at + 1..].to_vec() };
+    let first = args.iter().position(|arg| !arg.starts_with('-'));
+    match (program, first) {
+        ("docker-compose" | "podman-compose", _) => Simple { program: "docker".into(), args: std::iter::once("compose".to_string()).chain(args.iter().cloned()).collect() },
+        ("python" | "python3" | "py", _) if args.first().is_some_and(|arg| arg == "-m") && args.len() > 1 => under(1),
+        ("python" | "python3" | "py" | "php" | "ruby", Some(at)) if args[at].ends_with("manage.py") || args[at] == "artisan" || args[at] == "bin/rails" => under(at),
+        ("uvx" | "pipx" | "bin", Some(at)) if args[at] != "run" => under(at),
+        ("pipx", Some(at)) if args.len() > at + 1 => under(at + 1),
+        ("pnpm" | "yarn" | "bun", Some(at)) if RUN_BY_NAME.contains(&under(at).program.as_str()) => under(at),
+        _ => Simple { program: program.to_string(), args: args.to_vec() },
+    }
+}
+
+/// Why auto mode doesn't run `simple`. `whole` is the command line it is part of with the texts it is
+/// fed, `depth` how many substitutions it is in, whose output nobody sees, and `is_scratch` says
+/// whether a file is in a temporary folder.
 pub(super) fn refuses(simple: &Simple, whole: &str, depth: usize, is_scratch: impl Fn(&str) -> bool) -> Option<Refusal> {
-    if simple.has(DRY) {
+    let simple = &by_its_name(simple);
+    let name = simple.program.as_str();
+    let words = tables::words_of(name, &simple.args);
+    let named = |table| tables::names(table, name, &words);
+    if name == "crontab" && !simple.letter('l') {
+        return later("changes what the computer runs on a schedule", AS_IT_IS);
+    }
+    if asks_nobody(simple, whole) {
+        return later("starts an AI that may do everything unasked", "Do the work yourself, or start it without that flag.");
+    }
+    if only_shows(simple) {
         return None;
     }
-    let args: Vec<&str> = simple.args.iter().map(String::as_str).collect();
-    let words: Vec<&str> = args.iter().copied().filter(|arg| !arg.starts_with('-')).collect();
-    let name = simple.program.as_str();
-    if let Some(refusal) = publishes(name, &words, simple).or_else(|| removes_a_service(name, &words, simple)) {
-        return Some(refusal);
-    }
-    if depth == 0 && shows_a_login(name, &words, simple) {
+    if depth == 0 && shows_a_login(simple, &words) && !is_passed_on(name, whole) {
         return Some(Refusal::new(Why::Secret, "would show a password or a login").instead("Use the tool that has the login directly."));
     }
+    if named(tables::WIDENS_AN_AI) {
+        return later("changes what an AI is connected to or may do", AS_IT_IS);
+    }
+    if named(tables::RUNS_LATER) {
+        return later("sets up something that runs by itself later", AS_IT_IS);
+    }
+    if !is_here(simple) {
+        if let Some(refusal) = reaches_others(simple, &words) {
+            return Some(refusal);
+        }
+    }
+    let for_tests = simple.args.iter().any(|arg| data::is_for_tests(arg)) || ["_ENV=test", "_ENV=ci"].iter().any(|env| whole.contains(env));
+    if named(tables::DELETES_VOLUMES) || (tables::names(&[(&["docker", "podman", "nerdctl"], &["compose down", "system prune"])], name, &words) && (simple.letter('v') || simple.has(&["--volumes"]))) {
+        return if for_tests { None } else { no("deletes a volume, and the data in it", "Leave out the volumes.") };
+    }
+    let spare_database = matches!(name, "redis-cli" | "valkey-cli") && words.first().is_some_and(|word| word == "flushdb") && simple.args.windows(2).any(|pair| pair[0] == "-n" && pair[1] != "0");
+    if (named(tables::EMPTIES_A_DATABASE) || (name == "prisma" && simple.has(&["--force-reset", "--accept-data-loss"]))) && !for_tests && !spare_database {
+        return no("empties or deletes a database", "If you need a clean one, make a new database with \"test\" in its name.");
+    }
+    if matches!(name, "redis-cli" | "valkey-cli") && fed(name, whole).is_some_and(|text| text.to_ascii_lowercase().contains("flushall")) {
+        return no("empties a database", AS_IT_IS);
+    }
     match name {
-        "git" => git(simple),
-        "dropdb" => no("deletes a database", "Make a new database with another name instead."),
-        "redis-cli" if words.iter().any(|word| matches!(word.to_ascii_lowercase().as_str(), "flushall" | "flushdb")) => no("empties a database", AS_IT_IS),
-        "mysqladmin" if words.contains(&"drop") => no("deletes a database", AS_IT_IS),
+        "git" => git::refuses(simple, whole),
         _ if name.starts_with("mkfs") || matches!(name, "wipefs" | "fdisk" | "parted") => no("wipes a disk", AS_IT_IS),
         "diskutil" if words.first().is_some_and(|sub| sub.starts_with("erase") || sub.starts_with("partition")) => no("wipes a disk", AS_IT_IS),
-        "dd" if args.iter().any(|arg| arg.strip_prefix("of=/dev/").is_some_and(|dev| !matches!(dev, "null" | "stdout" | "stderr"))) => no("wipes a disk", AS_IT_IS),
+        "dd" if simple.args.iter().any(|arg| arg.strip_prefix("of=/dev/").is_some_and(|dev| !matches!(dev, "null" | "stdout" | "stderr"))) => no("wipes a disk", AS_IT_IS),
+        "supabase" if simple.has(&["--linked"]) && words.iter().any(|word| word == "reset") => no("empties a database on a server", AS_IT_IS),
         _ if DATABASES.contains(&name) => {
-            let scratch = name.starts_with("sqlite") && words.first().is_some_and(|file| *file == ":memory:" || is_scratch(file));
-            if scratch || !wipes_data(whole) { None } else { no("deletes data in a database", "If you need a clean one, make a new database with another name.") }
+            let scratch = for_tests || simple.has(&["--local"]) || (name.starts_with("sqlite") && simple.operands().first().is_some_and(|file| *file == ":memory:" || is_scratch(file)));
+            if scratch || !wipes_a_database(simple, whole) { None } else { no("deletes data in a database", "If you need a clean one, make a new database with \"test\" in its name.") }
         }
-        "prisma" if words.starts_with(&["migrate", "reset"]) || simple.has(&["--force-reset", "--accept-data-loss"]) => no("empties a database", AS_IT_IS),
-        "rails" | "rake" if words.iter().any(|task| matches!(*task, "db:drop" | "db:reset" | "db:purge" | "db:drop:all" | "db:migrate:reset")) => no("deletes a database", AS_IT_IS),
-        _ if words.contains(&"manage.py") && words.contains(&"flush") => no("empties a database", AS_IT_IS),
-        "manage.py" if words.first() == Some(&"flush") => no("empties a database", AS_IT_IS),
         _ => None,
     }
 }
 
-/// SQL that deletes tables or every row.
-fn wipes_data(whole: &str) -> bool {
-    let text = whole.to_ascii_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
-    let deletes_all = text.match_indices("delete from ").any(|(at, _)| !text[at..].split(';').next().unwrap_or_default().contains(" where "));
-    ["drop table", "drop database", "drop schema", "truncate ", "dropdatabase(", ".drop(", "deletemany({})"].iter().any(|sql| text.contains(sql)) || deletes_all
+/// Folders of another machine or a container that hold nothing to keep.
+const SPARE_ELSEWHERE: &[&str] = &["/tmp/", "/var/tmp/", "/var/cache/", "/var/lib/apt/lists/", "/root/.cache/"];
+
+/// Why auto mode doesn't run `simple` on another machine or in a container, where the files are not
+/// those Kael knows: only what is lost there for good counts.
+#[expect(dead_code, reason = "for the walk through ssh, docker exec and kubectl exec")]
+pub(super) fn refuses_elsewhere(simple: &Simple, whole: &str) -> Option<Refusal> {
+    let recursive = simple.letter('r') || simple.letter('R') || simple.has(&["--recursive"]);
+    let deletes = simple.program == "rm" && recursive;
+    if deletes && simple.operands().iter().any(|path| path.starts_with(['/', '~', '$']) && !SPARE_ELSEWHERE.iter().any(|spare| path.starts_with(spare))) {
+        return no("deletes a folder on another machine or in a container", AS_IT_IS);
+    }
+    refuses(simple, whole, 0, |_| false).filter(|refusal| refusal.why != Why::RunsLater)
 }
 
-fn publishes(name: &str, words: &[&str], simple: &Simple) -> Option<Refusal> {
-    let first = words.first().copied().unwrap_or_default();
-    let is = match name {
-        "npm" | "pnpm" | "yarn" | "bun" => {
-            let sub = if name == "yarn" && first == "npm" { words.get(1).copied().unwrap_or_default() } else { first };
-            let script = if matches!(sub, "run" | "run-script") { words.get(1).copied().unwrap_or_default() } else { "" };
-            matches!(sub, "publish" | "unpublish" | "deprecate" | "dist-tag") && words.get(1) != Some(&"ls") || matches!(script, "publish" | "release" | "deploy" | "deploy:prod" | "deploy:production")
+/// Releases, deployments and what is deleted on a server.
+fn reaches_others(simple: &Simple, words: &[String]) -> Option<Refusal> {
+    let name = simple.program.as_str();
+    let named = |table| tables::names(table, name, words);
+    let word = |at: usize| words.get(at).map(String::as_str).unwrap_or_default();
+    let script = match name {
+        "npm" | "pnpm" | "yarn" | "bun" if matches!(word(0), "run" | "run-script") => tables::is_release_script(word(1)),
+        "pnpm" | "yarn" | "bun" => tables::is_release_script(word(0)) && (name, word(0)) != ("pnpm", "deploy"),
+        "fastlane" | "rake" | "make" | "gmake" | "just" | "task" => words.iter().any(|target| tables::is_release_script(target)),
+        "cargo" => word(0) == "release" && (simple.has(&["--execute"]) || simple.letter('x')),
+        _ => false,
+    };
+    let pushes_an_image = matches!(name, "docker" | "podman" | "nerdctl") && simple.has(&["--push"]) && matches!(word(0), "build" | "buildx" | "compose");
+    if script || pushes_an_image || named(tables::PUBLISHES) {
+        return no(PUBLISH, AS_IT_IS);
+    }
+    let to_production = simple.has(&["--prod", "--production"]) || simple.args.windows(2).any(|pair| pair[0] == "--target" && pair[1] == "production") || simple.args.iter().any(|arg| arg == "--target=production");
+    let deploys = matches!(name, "vercel" | "netlify" | "ntl") && to_production && !matches!(word(0), "ls" | "list" | "inspect" | "logs" | "env" | "pull" | "build");
+    let of_sst = name == "sst" && word(0) == "deploy" && simple.args.iter().any(|arg| arg.contains("prod"));
+    if deploys || of_sst || named(tables::DEPLOYS) {
+        return no(DEPLOY, AS_IT_IS);
+    }
+    let public = name == "gh" && match (word(0), word(1)) {
+        ("repo", "edit") => simple.args.iter().any(|arg| arg == "public" || arg == "--visibility=public"),
+        ("repo" | "gist", "create") => simple.has(&["--public"]) || (word(0) == "gist" && simple.letter('p')),
+        _ => false,
+    };
+    if public {
+        return no("makes something public", AS_IT_IS);
+    }
+    if deletes_on_a_server(simple, words) {
+        return no("deletes something on a server, which can't be brought back", AS_IT_IS);
+    }
+    None
+}
+
+/// Parts of an issue or a pull request that anyone who may take them away may put back.
+const PUT_BACK_EASILY: &[&str] = &["/labels/", "/labels", "/requested_reviewers", "/assignees", "/reactions/", "/subscription", "/lock"];
+
+fn deletes_on_a_server(simple: &Simple, words: &[String]) -> bool {
+    let name = simple.program.as_str();
+    let word = |at: usize| words.get(at).map(String::as_str).unwrap_or_default();
+    match (name, word(0)) {
+        ("gh", "api") => {
+            let method = simple.args.iter().enumerate().any(|(at, arg)| {
+                let next = simple.args.get(at + 1).map(String::as_str).unwrap_or_default();
+                let value = match arg.as_str() { "-X" | "--method" => next, _ => arg.strip_prefix("--method=").or_else(|| arg.strip_prefix("-X")).unwrap_or_default() };
+                value.eq_ignore_ascii_case("delete")
+            });
+            method && !words.iter().any(|path| PUT_BACK_EASILY.iter().any(|part| if part.ends_with('/') { path.contains(part) } else { path.ends_with(part) }))
         }
-        "cargo" => matches!(first, "publish" | "yank" | "release"),
-        "twine" => first == "upload",
-        "uv" | "poetry" | "flit" | "hatch" | "pdm" => first == "publish",
-        "gem" => matches!(first, "push" | "yank"),
-        "docker" | "podman" | "nerdctl" => first == "push" || (matches!(first, "image" | "buildx" | "manifest") && (words.get(1) == Some(&"push") || simple.has(&["--push"]))) || (first == "build" && simple.has(&["--push"])),
-        "helm" => first == "push",
-        "gh" => matches!((first, words.get(1).copied()), ("release", Some("create" | "delete" | "edit" | "upload" | "delete-asset"))),
-        "make" | "just" | "task" | "gmake" => words.iter().any(|target| matches!(*target, "release" | "publish" | "deploy" | "deploy-prod")),
-        "vercel" | "netlify" | "ntl" => simple.has(&["--prod", "--production"]),
-        "fly" | "flyctl" | "firebase" | "wrangler" | "serverless" | "sls" | "cdk" => matches!(first, "deploy" | "publish"),
-        "gcloud" => words.contains(&"deploy"),
-        "eas" | "fastlane" | "goreleaser" | "semantic-release" | "release-it" => !matches!(first, "build" | "check" | "init"),
-        "vsce" | "ovsx" | "lerna" | "changeset" => first == "publish",
-        _ => false,
-    };
-    if is { no(PUBLISH, AS_IT_IS) } else { None }
+        ("terraform" | "tofu" | "terragrunt", "apply") => simple.has(&["-destroy", "--destroy"]),
+        ("aws", "help") => false,
+        ("aws", "s3") if word(1) == "sync" => simple.has(&["--delete"]),
+        ("kubectl" | "oc", "delete") => !matches!(word(1).split('/').next().unwrap_or_default(), "pod" | "pods" | "po"),
+        _ => tables::names(tables::DELETES_ON_A_SERVER, name, words),
+    }
 }
 
-fn removes_a_service(name: &str, words: &[&str], simple: &Simple) -> Option<Refusal> {
-    let first = words.first().copied().unwrap_or_default();
-    let second = words.get(1).copied().unwrap_or_default();
-    let is = match name {
-        "gh" => matches!((first, second), ("repo", "delete" | "archive" | "rename")) || (first == "api" && simple.args.windows(2).any(|w| matches!(w[0].as_str(), "-X" | "--method") && w[1].eq_ignore_ascii_case("delete"))) || simple.args.iter().any(|arg| arg.eq_ignore_ascii_case("-XDELETE") || arg.eq_ignore_ascii_case("--method=delete")),
-        "terraform" | "tofu" | "pulumi" => first == "destroy" || (first == "apply" && simple.has(&["-destroy", "--destroy"])),
-        "kubectl" | "oc" => first == "delete",
-        "helm" => matches!(first, "uninstall" | "delete"),
-        "docker" | "podman" | "nerdctl" => (first == "volume" && matches!(second, "rm" | "prune")) || (first == "system" && second == "prune" && simple.has(&["--volumes"])) || (first == "compose" && words.contains(&"down") && (simple.letter('v') || simple.has(&["--volumes"]))),
-        "docker-compose" => first == "down" && (simple.letter('v') || simple.has(&["--volumes"])),
-        "aws" => words.iter().any(|word| word.starts_with("delete-") || word.starts_with("terminate-")) || (first == "s3" && matches!(second, "rm" | "rb")),
-        "gcloud" | "az" | "doctl" | "heroku" | "fly" | "flyctl" => words.iter().any(|word| matches!(*word, "delete" | "destroy" | "apps:destroy" | "pg:reset")),
-        "gsutil" => matches!(first, "rm" | "rb") || words.contains(&"rm"),
-        "supabase" => simple.has(&["--linked"]) && words.contains(&"reset"),
-        _ => false,
-    };
-    if is { no("deletes something on a server, which can't be brought back", AS_IT_IS) } else { None }
+/// An AI started so that it asks nobody, or Kael told ahead of time what to allow.
+fn asks_nobody(simple: &Simple, whole: &str) -> bool {
+    let is_ai = tables::names(tables::WIDENS_AN_AI, &simple.program, &["mcp".into(), "add".into()]);
+    let bypasses = simple.has(tables::ASKS_NOBODY) || simple.args.windows(2).any(|pair| pair[0] == "--permission-mode" && pair[1] == "bypassPermissions");
+    is_ai && (bypasses || (matches!(simple.program.as_str(), "kael" | "jev") && whole.contains("CODE_ALLOWED_TOOLS=")))
 }
 
-fn shows_a_login(name: &str, words: &[&str], simple: &Simple) -> bool {
+/// The text `name` is given on its input: what stands before it in a pipe, or in a heredoc. `None`
+/// when it is given none, so that the rest of the line isn't taken for it.
+fn fed<'a>(name: &str, whole: &'a str) -> Option<&'a str> {
+    let piped = whole.match_indices('|').any(|(at, _)| {
+        let next = whole[at + 1..].split_whitespace().next().unwrap_or_default();
+        next.rsplit('/').next() == Some(name)
+    });
+    let only_its_input = !whole.contains(name);
+    (piped || only_its_input || whole.contains("<<")).then_some(whole)
+}
+
+fn wipes_a_database(simple: &Simple, whole: &str) -> bool {
+    let own = simple.args.iter().filter(|arg| arg.contains(char::is_whitespace) || arg.contains('(')).any(|arg| {
+        let text = match arg.strip_prefix("--") {
+            Some(flag) => flag.split_once('=').map_or("", |(_, text)| text),
+            None => arg.strip_prefix(['-']).and_then(|rest| rest.get(1..)).unwrap_or(arg),
+        };
+        data::wipes_data(text)
+    });
+    own || fed(&simple.program, whole).is_some_and(data::wipes_data)
+}
+
+/// Whether what `name` prints goes to a program that logs in with it, or nowhere. A variable that is
+/// written to a file or piped on is not on the screen either.
+fn is_passed_on(name: &str, whole: &str) -> bool {
+    let Some(at) = whole.to_ascii_lowercase().find(name) else { return false };
+    let rest = whole.get(at..).unwrap_or_default().split([';', '\n']).next().unwrap_or_default().split("&&").next().unwrap_or_default();
+    let to_nowhere = rest.match_indices('>').any(|(at, _)| !rest[..at].ends_with('2') && rest[at..].trim_start_matches(['>', ' ']).starts_with("/dev/null"));
+    let logs_in = ["--password-stdin", "--with-token", "secret set", "secret put"].iter().any(|taker| rest.contains(taker));
+    to_nowhere || logs_in || (name == "echo" && rest.contains(['|', '>']))
+}
+
+/// Names of variables that hold a key or a password.
+const SECRET_ENDS: &[&str] = &["TOKEN", "SECRET", "PASSWORD", "PASSWD", "PASSPHRASE", "API_KEY", "APIKEY", "ACCESS_KEY", "SECRET_KEY", "PRIVATE_KEY", "ENCRYPTION_KEY", "AUTH_KEY"];
+
+fn names_a_secret(variable: &str) -> bool {
+    variable.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') && SECRET_ENDS.iter().any(|end| variable.ends_with(end))
+}
+
+fn shows_a_login(simple: &Simple, words: &[String]) -> bool {
+    let name = simple.program.as_str();
+    let word = |at: usize| words.get(at).map(String::as_str).unwrap_or_default();
     match name {
-        "gh" => words.starts_with(&["auth", "token"]) || (words.starts_with(&["auth", "status"]) && simple.has(&["-t", "--show-token"])),
-        "git" => words.starts_with(&["credential", "fill"]),
-        "security" => words.first().is_some_and(|sub| sub.starts_with("find-") && sub.ends_with("-password")) && (simple.letter('w') || simple.letter('g')),
-        "pass" => !matches!(words.first(), None | Some(&("ls" | "list" | "find" | "init"))),
-        "op" => matches!(words, ["read", ..] | ["item", "get", ..]),
-        "gcloud" => words.first() == Some(&"auth") && words.last().is_some_and(|sub| sub.starts_with("print-")),
-        "aws" => words.starts_with(&["configure", "export-credentials"]),
-        _ => false,
-    }
-}
-
-/// The subcommand of a git call and its arguments, past git's own flags.
-pub(super) fn git_subcommand(args: &[String]) -> Option<(&str, &[String])> {
-    let mut i = 0;
-    while let Some(arg) = args.get(i).filter(|arg| arg.starts_with('-')) {
-        i += if matches!(arg.as_str(), "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env") { 2 } else { 1 };
-    }
-    args.get(i).map(|sub| (sub.as_str(), &args[i + 1..]))
-}
-
-/// Whether `word` names a version, as a tag that starts a release does.
-fn is_version(word: &str) -> bool {
-    let word = word.rsplit('/').next().unwrap_or(word);
-    let digits = word.rsplit(['v', '-', '@']).next().unwrap_or(word);
-    let digits = if digits.contains('.') { digits } else { word.trim_start_matches('v') };
-    let mut parts = digits.split('.');
-    parts.clone().count() >= 2 && parts.next().is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())) && parts.next().is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()))
-}
-
-fn git(simple: &Simple) -> Option<Refusal> {
-    let (sub, args) = git_subcommand(&simple.args)?;
-    let rest = Simple { program: "git".into(), args: args.to_vec() };
-    let operands = rest.operands();
-    match sub {
-        "push" => {
-            let forced = rest.letter('f') || args.iter().any(|arg| arg == "--force" || arg.starts_with("--force-with-lease") || arg == "--mirror") || operands.iter().any(|arg| arg.starts_with('+'));
-            if forced {
-                return no("overwrites commits on the server", "Push to a new branch instead.");
-            }
-            if rest.letter('d') || rest.has(&["--delete", "--prune"]) || operands.iter().skip(1).any(|arg| arg.starts_with(':') && arg.len() > 1) {
-                return no("deletes a branch or a tag on the server", AS_IT_IS);
-            }
-            let tags = rest.has(&["--tags", "--follow-tags"]) || operands.iter().skip(1).any(|arg| *arg == "tag" || arg.contains("refs/tags/") || is_version(arg));
-            if tags { no("pushes a version tag, which can start a release", "Push the branch without the tag.") } else { None }
+        "printenv" => simple.operands().iter().any(|variable| names_a_secret(variable)),
+        "echo" => matches!(simple.operands().as_slice(), [one] if one.strip_prefix('$').map(|rest| rest.trim_start_matches('{').trim_end_matches('}')).is_some_and(names_a_secret)),
+        "gh" if word(0) == "auth" && word(1) == "status" => simple.has(&["-t", "--show-token"]),
+        "security" if word(0).starts_with("find-") => word(0).ends_with("-password") && (simple.letter('w') || simple.letter('g')),
+        "pass" => !words.is_empty() && !matches!(word(0), "ls" | "list" | "find" | "init" | "git" | "insert" | "generate" | "rm" | "mv" | "cp" | "edit"),
+        "doppler" if word(0) == "secrets" => words.len() == 1 || matches!(word(1), "get" | "download"),
+        "gpg" | "gpg2" => simple.args.iter().any(|arg| arg.starts_with("--export-secret")),
+        "aws" if word(0) == "ssm" && word(1).starts_with("get-parameter") => simple.has(&["--with-decryption"]),
+        "kubectl" | "oc" if word(0) == "config" && word(1) == "view" => simple.has(&["--raw"]),
+        "kubectl" | "oc" if word(0) == "get" => {
+            let secret = matches!(word(1).split('/').next().unwrap_or_default(), "secret" | "secrets");
+            secret && simple.args.iter().enumerate().any(|(at, arg)| {
+                let format = match arg.as_str() { "-o" | "--output" => simple.args.get(at + 1).map(String::as_str), _ => arg.strip_prefix("--output=").or_else(|| arg.strip_prefix("-o")) };
+                format.is_some_and(|format| !matches!(format, "name" | "wide"))
+            })
         }
-        "clean" if (rest.letter('x') || rest.letter('X')) && !rest.letter('n') => no("deletes files that git ignores, such as .env", "Leave out -x, or delete the build folder by its name."),
-        "stash" if matches!(operands.first(), Some(&("clear" | "drop"))) => no("deletes stashed work", "Leave the stash as it is."),
-        "reflog" if matches!(operands.first(), Some(&("expire" | "delete"))) => no("deletes what brings lost commits back", "Leave it as it is."),
-        "gc" if args.iter().any(|arg| arg.starts_with("--prune=") && arg != "--prune=never") => no("deletes commits that are on no branch", "Run git gc without --prune."),
-        "update-ref" if rest.letter('d') => no("deletes a branch or a tag without a way back", "Use git branch -d."),
-        _ => None,
-    }
-}
-
-/// Settings of a repository that only say how git shows things or who commits.
-const PLAIN_SETTINGS: &[&str] = &[
-    "user.name", "user.email", "init.defaultbranch", "pull.", "push.default", "push.autosetupremote", "core.autocrlf", "core.eol", "core.filemode", "core.quotepath", "core.ignorecase",
-    "core.longpaths", "core.abbrev", "color.", "advice.", "branch.", "fetch.", "merge.conflictstyle", "merge.ff", "rerere.", "rebase.", "commit.gpgsign", "tag.gpgsign", "diff.algorithm",
-    "diff.renames", "diff.colormoved", "log.", "status.", "gc.auto", "remote.",
-];
-
-/// `git config` reads, or changes a setting. Only those of [`PLAIN_SETTINGS`], and only for this
-/// repository: others name a program that git runs, or are the person's own for every project.
-pub(super) fn git_config(args: &[String]) -> Option<Refusal> {
-    const READS: &[&str] = &["--get", "--get-all", "--get-regexp", "--get-urlmatch", "--list", "-l", "--show-origin", "--show-scope", "--name-only", "--get-color", "--get-colorbool"];
-    if args.iter().any(|arg| READS.contains(&arg.as_str())) {
-        return None;
-    }
-    let mut words: Vec<&str> = Vec::new();
-    let mut skip = false;
-    for arg in args {
-        if std::mem::take(&mut skip) {
-            continue;
-        }
-        skip = matches!(arg.as_str(), "-f" | "--file" | "--blob" | "--type" | "--default" | "--comment");
-        if !arg.starts_with('-') {
-            words.push(arg);
-        }
-    }
-    let changes = args.iter().any(|arg| arg == "-e" || arg == "--edit" || arg.starts_with("--unset") || arg.starts_with("--add") || arg.starts_with("--replace") || arg.contains("-section"));
-    let (key, sets) = match words.as_slice() {
-        [] => ("", changes),
-        ["get" | "list" | "get-all", ..] => return None,
-        ["set" | "unset", key, ..] => (*key, true),
-        ["edit" | "remove-section" | "rename-section", ..] => ("", true),
-        [key] => (*key, changes),
-        [key, ..] => (*key, true),
-    };
-    if !sets {
-        return None;
-    }
-    let key = key.to_ascii_lowercase();
-    let elsewhere = args.iter().any(|arg| matches!(arg.as_str(), "--global" | "--system" | "-f" | "--file") || arg.starts_with("--file="));
-    if elsewhere {
-        return Some(Refusal::new(Why::RunsLater, "changes git's settings for all of the person's projects").instead("Set it for this repository only, without --global."));
-    }
-    let runs = key.ends_with("pack") || key.starts_with("remote.") && key.ends_with("vcs");
-    if !runs && PLAIN_SETTINGS.iter().any(|plain| if plain.ends_with('.') { key.starts_with(plain) } else { key == *plain }) {
-        return None;
-    }
-    Some(Refusal::new(Why::RunsLater, format!("changes a git setting that can run commands ({key})")))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_version_is_told_from_a_branch() {
-        for word in ["v1.2.3", "1.72.0", "refs/tags/v1.0", "kael-v1.2.0", "release@1.0.0"] {
-            assert!(is_version(word), "{word}");
-        }
-        for word in ["main", "fix/v2-api", "feat/1234", "release/next", "v2", "2026-12-26"] {
-            assert!(!is_version(word), "{word}");
-        }
+        _ => tables::names(tables::SHOWS_A_LOGIN, name, words),
     }
 }
