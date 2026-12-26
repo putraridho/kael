@@ -102,6 +102,11 @@ fn an_entry_says_no_value_that_could_be_a_key() {
     let shown = json!({"command": "node", "args": ["a"], "env": {"MODE": "••••", "KEY": "${KEY}"}, "headers": ["••••"], "Headers": "••••", "httpHeaders": {"X": "••••"}, "http_headers": {"X": "••••"}, "bearer_token": "••••", "apiKey": "••••", "headersHelper": "./a.sh", "timeout": 5, "env_vars": ["HOME"], "oauth": {"clientId": "x"}});
     assert_eq!(entry_without_keys(&entry), shown);
     assert_eq!(entry_without_keys(&json!("x")), json!("x"));
+    let names = json!({"url": "https://x.example", "env_http_headers": {"X-K": "OPENAI_API_KEY"}, "bearer_token_env_var": "GITHUB_TOKEN"});
+    assert_eq!(entry_without_keys(&names), names, "which of the person's variables it gets is theirs to know");
+    let key = "ghp_0123456789abcdefghijABCDEFGHIJ012345";
+    let put_wrong = json!({"env_http_headers": {"X-K": key, "Y": "Bearer x"}, "bearer_token_env_var": key});
+    assert_eq!(entry_without_keys(&put_wrong), json!({"env_http_headers": {"X-K": "••••", "Y": "••••"}, "bearer_token_env_var": "••••"}));
 }
 
 /// What [`read_from`] finds, a line for each server.

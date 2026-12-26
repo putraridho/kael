@@ -38,6 +38,7 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
   - `/hooks trust` no longer turns on a repo's plugins. If you relied on it, say yes to each once. Claude now keeps the servers of your own plugins and claude.ai while such a plugin waits.
   - A repo's `.codex/config.toml` can't turn a plugin back on that you turned off.
   - A Codex older than 0.151 can't leave out a single plugin, so while one waits for your yes it has none of them, in `/mcp` too. Kael says so when a turn starts, and in `/plugins`. Update Codex to keep the others.
+  - The page where you say yes names the variables of yours that a server gets, such as `GITHUB_TOKEN`. Their values stay out of it.
   - Codex wants a yes of its own for a plugin's hooks. `y` gives it that one too, so you don't have to open Codex.
   - Antigravity runs the plugins in a repo's `.agents/plugins` without asking, and Kael can't hold them back. It tells you when there is one.
   - A plugin that a folder added with `/permissions dir` turns on stays off, unless you have it on yourself.
