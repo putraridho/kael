@@ -118,6 +118,19 @@ fn own_config() -> Value {
     own_config_file().map(|file| json(&file)).unwrap_or_default()
 }
 
+/// Whether the person trusts `dir`, or a folder above it, in Claude Code itself.
+/// FOUND with claude 2.1.358 (2026-12-26): in any other, it leaves out the plugins among the project's
+/// skills, also with `-p`, whatever settings it is given.
+pub(in crate::infrastructure) fn claude_trusts(dir: &Path) -> bool {
+    is_trusted_in(&own_config(), dir)
+}
+
+pub(super) fn is_trusted_in(config: &Value, dir: &Path) -> bool {
+    let real = files::real(dir);
+    let above = real.ancestors().chain(dir.ancestors()).map(|folder| folder.to_string_lossy().into_owned());
+    folder_keys(dir).into_iter().chain(above).any(|folder| config["projects"][folder]["hasTrustDialogAccepted"] == true)
+}
+
 /// Where Claude Code's own config holds `server`, as its `--scope` names them, the one in force
 /// first: `local` (only for `dir`'s repository), then `user` (for every project).
 pub(in crate::infrastructure) fn scopes_of(dir: &Path, server: &str) -> Vec<&'static str> {

@@ -67,7 +67,7 @@ fn entry_table(entries: &[&Entry], width: usize, lk: &Look) -> Vec<String> {
 pub fn installed_text(listing: &[Listing], style: Style) -> String {
     let lk = Look::new(style);
     if listing.is_empty() {
-        return format!("  {} {}", lk.faint("no extensions installed:"), lk.ink("kael ext install <folder>"));
+        return format!("  {} {}", lk.faint("no packs of Kael's own. For plugins:"), lk.ink("kael plugins"));
     }
     let name_w = listing.iter().map(|l| display_width(&l.name)).max().unwrap_or(0);
     let ver_w = listing.iter().map(|l| display_width(&l.version)).max().unwrap_or(0);
@@ -407,7 +407,7 @@ mod tests {
         let bad = Listing { state: State::Changed(vec!["commands/x.md".into()]), name: "b".into(), ..ok.clone() };
         let text = installed_text(&[ok, bad], Style::off());
         assert!(text.contains("  a   1   ✓ verified") && text.contains("✗ changed: commands/x.md"), "{text}");
-        assert!(installed_text(&[], Style::off()).contains("no extensions installed"));
+        assert!(installed_text(&[], Style::off()).contains("no packs of Kael's own"));
     }
 
     #[test]

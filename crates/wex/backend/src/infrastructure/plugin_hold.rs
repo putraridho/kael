@@ -135,7 +135,7 @@ impl Holds {
     /// plugins of Claude Code too. Where [`settle`] can't write, a yes to a plugin that was off
     /// counts as before.
     pub fn of(dir: &Path, added: &[PathBuf]) -> Self {
-        let from = sources(dir);
+        let from = Sources { claude_is_new_here: false, ..sources(dir) };
         let _ = settle(&from);
         Self::from(&from, added)
     }

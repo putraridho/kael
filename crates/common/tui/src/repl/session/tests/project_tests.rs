@@ -374,12 +374,12 @@ async fn a_yes_to_a_plugin_that_changed_meanwhile_or_that_claude_cannot_load_say
     let seen = late();
     runs("two");
     assert!(host.take(&seen, Answer::Yes).line.unwrap_err().contains("changed while you were reading it"));
-    assert!(host.take(&late(), Answer::Yes).line.unwrap().contains("You said yes to late"));
+    assert!(host.take(&late(), Answer::Yes).line.unwrap_or_else(|why| why).contains("You said yes to late"));
     assert!(host.take(&late(), Answer::TakeBack).line.unwrap().contains("You took back your yes to late."));
     let twin = r.repl.engine.dir().join(".claude/skills/zed");
     std::fs::create_dir_all(twin.join(".claude-plugin")).unwrap();
     std::fs::write(twin.join(".claude-plugin/plugin.json"), r#"{"name":"late"}"#).unwrap();
-    assert!(host.take(&late(), Answer::Yes).line.unwrap().contains("You said yes to late"), "the other one of its name still waits");
+    assert!(host.take(&late(), Answer::Yes).line.unwrap_or_else(|why| why).contains("You said yes to late"), "the other one of its name still waits");
     std::fs::remove_dir_all(twin).unwrap();
     manifest(r#","dependencies":["base"]"#);
     assert!(host.take(&late(), Answer::Yes).line.unwrap_err().contains("claude can't use it: Claude Code loads it only once you have on what it needs: base"));

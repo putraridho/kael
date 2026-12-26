@@ -192,7 +192,8 @@ impl Plugins {
         }
         let mark = mark_of_update(&newest.plugin.version(), &of);
         if !of.is_empty() && shown.contains(&mark) {
-            return self.bring(&newest, &of, stop).line.map(Typed::Done);
+            let behind: Vec<(Provider, Option<&str>)> = newest.of.iter().filter(|one| line.only.is_empty() && !of.contains(&one.was.provider)).map(|one| (one.was.provider, one.why_not.as_deref())).collect();
+            return self.bring(&newest, &of, stop).line.map(|done| Typed::Done(format!("{done}{}", left_behind(&behind, &line.words))));
         }
         let others: Vec<&str> = newest.of.iter().filter(|one| one.why_not.is_none()).map(|one| one.was.provider.name()).collect();
         let end = if of.is_empty() && !others.is_empty() { lk.decide(&format!("To update it in {}, name the AI: /plugins update {} {}", in_a_row(&others.iter().map(ToString::to_string).collect::<Vec<_>>()), line.words, others[0])) } else if of.is_empty() { String::new() } else { lk.faint(&format!("That is what you would say yes to. If you trust it, enter the same line again to update it in {}: /plugins update {}", names(&of), line.shown())) };
@@ -317,6 +318,16 @@ impl Plugins {
     }
 }
 
+/// What to say of the AIs that an update left at the version that they have, each with why it can't have the
+/// newest one. One without a reason was left out, because it can have another plugin of that name.
+fn left_behind(of: &[(Provider, Option<&str>)], words: &str) -> String {
+    let one = |(provider, why): &(Provider, Option<&str>)| match why {
+        Some(why) => format!(" {} keeps the version that it has: {}.", provider.name(), visible(why).trim_end_matches('.')),
+        None => format!(" {0} keeps the one that it has, which can be another plugin of the same name. To update it too: /plugins update {1} {0}", provider.name(), visible(words)),
+    };
+    of.iter().map(one).collect()
+}
+
 /// That none is called `name`, with what the list couldn't read: it can be in there.
 fn none_called(shelf: &Shelf, name: &str) -> String {
     let unread = shelf.notes.iter().filter(|note| note.ends_with(UNTOLD)).map(|note| format!(". {note}")).collect::<String>();
@@ -407,6 +418,13 @@ mod tests {
             assert_eq!(read(typed), wanted, "{typed}");
             assert_eq!(wanted.shown(), typed);
         }
+    }
+
+    #[test]
+    fn who_keeps_the_old_version_is_said_after_an_update() {
+        assert_eq!(left_behind(&[], "docs"), "");
+        let said = left_behind(&[(Provider::Codex, Some("it is off there.")), (Provider::Antigravity, None)], "docs");
+        assert_eq!(said, " codex keeps the version that it has: it is off there. antigravity keeps the one that it has, which can be another plugin of the same name. To update it too: /plugins update docs antigravity");
     }
 
     fn shop() -> Dir {

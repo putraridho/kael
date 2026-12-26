@@ -24,7 +24,7 @@ pub(super) use approvals::forget_from;
 pub use approvals::{approve, approve_by, approve_rules, forget, forget_by};
 pub(super) use files::{own_text, settings, settings_text, settings_up_to, text_up_to};
 pub use codex_rules::CodexRules;
-pub(super) use for_claude::{claude_home, own_config_file as claude_config_file, scopes_of as claude_scopes};
+pub(super) use for_claude::{claude_home, claude_trusts, own_config_file as claude_config_file, scopes_of as claude_scopes};
 pub use for_claude::{for_claude, ForClaude};
 pub(super) use for_codex::plugins_of_the_project;
 pub use for_codex::{for_codex, writable_roots, ForCodex, WritableRoots};

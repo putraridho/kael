@@ -149,6 +149,12 @@ pub struct Parts {
 }
 
 impl Parts {
+    /// Whether `provider` would find nothing to use in it.
+    pub(in crate::infrastructure) fn are_nothing_to(&self, provider: Provider) -> bool {
+        let is_there = [self.skills.is_empty(), self.commands.is_empty(), self.agents.is_empty(), self.servers.is_empty(), self.hooks.is_empty(), self.unread.is_empty()].contains(&false);
+        !is_there && !self.others.iter().any(|other| other.by.contains(&provider))
+    }
+
     /// A mark of that: another one once a command, an address or anything else of an entry changes.
     pub(in crate::infrastructure) fn mark(&self) -> String {
         let servers: Vec<Value> = self.servers.iter().map(|server| json!([server.name, server.entry])).collect();

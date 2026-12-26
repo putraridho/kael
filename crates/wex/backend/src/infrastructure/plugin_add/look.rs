@@ -183,7 +183,9 @@ pub(super) fn to_add(mut offer: Offer, folder: PathBuf, downloads: Vec<super::Do
             _ => Unpacked::read(&folder, &Value::Null, provider),
         };
         if provider == Provider::Grok {
-            plugin.without.extend(fewer(&plugin.files.parts, &Unpacked::read(&folder, &Value::Null, Provider::Claude).files.parts));
+            let missing = fewer(&plugin.files.parts, &Unpacked::read(&folder, &Value::Null, Provider::Claude).files.parts);
+            let new: Vec<String> = missing.into_iter().filter(|part| !plugin.without.contains(part)).collect();
+            plugin.without.extend(new);
         }
         if !FROM_MARKETPLACES.contains(&provider) && !only_listed.is_empty() {
             plugin.without.push(format!("what its marketplace adds to it ({only_listed})"));
@@ -378,8 +380,7 @@ fn why_not(offer: &Offer, id: &str, provider: Provider, plugin: &Unpacked, folde
     if provider == Provider::Claude && matches!(offer.source, Source::Repo { .. }) && !of_others.is_empty() {
         return Some(format!("a part of it is in another repository, which Kael can't show you: {}", of_others.join(", ")));
     }
-    let has_nothing = parts.skills.is_empty() && parts.commands.is_empty() && parts.agents.is_empty() && parts.servers.is_empty() && parts.hooks.is_empty() && !parts.others.iter().any(|other| other.by.contains(&provider));
-    if has_nothing && parts.unread.is_empty() && !plugin.without.is_empty() {
+    if parts.are_nothing_to(provider) && !plugin.without.is_empty() {
         return Some(format!("it would get nothing of it, because it leaves out all that is in it ({})", plugin.without.join(", ")));
     }
     if !plugin.files.parts.unread.is_empty() {

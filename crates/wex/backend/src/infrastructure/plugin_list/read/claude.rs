@@ -14,6 +14,7 @@ use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::mcp_project_servers::{folders_of_the_repository, real_dir};
 use kael_shared::infrastructure::project_folders::in_main_repository;
 
+const NEW_HERE: &str = "Claude Code uses it only in a folder that you trust there. Run claude here once and say so";
 const TAKEN: &str = "Claude Code has another plugin on with the same name, and takes that one";
 const NO_MARKET: &str = "Claude Code doesn't know the marketplace that it came from, so it loads nothing of it";
 const NO_LIST: &str = "Claude Code can't read the marketplace that it came from, so it loads nothing of it";
@@ -200,6 +201,15 @@ impl Reading<'_> {
                 continue;
             }
             self.add(found, false, |files| from_a_market(from.stands(Provider::Claude, &id, Some(of), files, State::On, end), claudes.allowed, fate));
+        }
+    }
+
+    /// Claude Code leaves out those among the project's skills where the person hasn't trusted the folder.
+    pub(super) fn leave_out_where_new(&mut self) {
+        let is_new = self.from.claude_is_new_here;
+        let of_the_project = self.read.plugins.iter_mut().filter(|listed| is_new && listed.place == Place::Project).flat_map(|listed| &mut listed.held);
+        for held in of_the_project.filter(|held| held.provider == Provider::Claude && held.id.ends_with("@skills-dir") && held.state == State::On) {
+            held.state = State::Unused(NEW_HERE.into());
         }
     }
 

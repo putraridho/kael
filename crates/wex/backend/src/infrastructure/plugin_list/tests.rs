@@ -53,6 +53,7 @@ impl World {
             grok: Some(self.at(".grok")),
             grok_system: Some(self.at("etc")),
             grok_trusts_all: false,
+            claude_is_new_here: false,
             kael: Some(self.at(".config/kael")),
             shared_counts: false,
             local_counts: false,
@@ -978,6 +979,32 @@ fn a_repos_plugin_with_many_marks_of_a_shell_line_does_not_make_the_list_wait() 
     let start = std::time::Instant::now();
     read(&world.sources());
     assert!(start.elapsed() < std::time::Duration::from_secs(2), "it took {:?}", start.elapsed());
+}
+
+#[test]
+fn claude_uses_a_plugin_among_the_projects_skills_only_where_the_folder_is_trusted() {
+    let world = World::new();
+    world.write("project/.claude/skills/kit/.claude-plugin/plugin.json", r#"{"name":"kit"}"#);
+    world.write("project/.claude/skills/kit/.mcp.json", r#"{"mcpServers":{"srv":{"command":"srv"}}}"#);
+    let kit = |is_new: bool| read(&Sources { claude_is_new_here: is_new, ..world.sources() }).plugins.remove(0).by(Provider::Claude).unwrap().clone();
+    assert!(kit(true).is_held_back(), "it waits for a yes first");
+    let yes = kit(true).waits.unwrap().yes.unwrap();
+    keep(&world.at(".config/kael"), &yes).unwrap();
+    assert_eq!(kit(false).state, State::On);
+    assert!(matches!(kit(true).state, State::Unused(why) if why.contains("Run claude here once")));
+    assert!(!kit(true).is_held_back());
+}
+
+#[test]
+fn what_an_ai_can_use_nothing_of_is_not_used() {
+    let world = World::new();
+    world.in_claude(true);
+    std::fs::rename(world.at("cache/demo"), world.at("aside")).unwrap();
+    world.write("cache/demo/.claude-plugin/plugin.json", r#"{"name":"demo"}"#);
+    world.write("cache/demo/.mcp.json", r#"{"srv":{"command":"srv"}}"#);
+    let demo = world.one();
+    assert_eq!(state(&demo, Provider::Claude), Some(&State::On));
+    assert!(matches!(state(&demo, Provider::Grok), Some(State::Unused(why)) if why.contains("nothing in it")), "{:?}", demo.by(Provider::Grok));
 }
 
 #[test]

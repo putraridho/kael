@@ -20,6 +20,7 @@ mod claude;
 mod grok;
 pub(in crate::infrastructure) use grok::is_a_name as is_a_name_in_grok;
 
+const NOTHING: &str = "it finds nothing in it that it can use";
 const GONE: &str = "its files are missing: install it again";
 const NOT_HERE: &str = "this project turns it on, but you haven't installed it";
 /// How much longer all the files of the plugins that take a yes are read.
@@ -172,6 +173,7 @@ pub(super) fn read_until(from: &Sources, end: Instant) -> Read {
     reading.antigravitys();
     reading.claudes_of_the_project(&claudes);
     reading.leave_out_the_needy();
+    reading.leave_out_where_new();
     if let Some(groks) = groks {
         reading.groks_of_the_project(&groks);
     }
@@ -343,13 +345,19 @@ impl Reading<'_> {
             Stands { state: State::On | State::Installed | State::NeedsYes(_), .. } if refused.is_some() => State::Broken(refused.unwrap_or_default().into()).into(),
             stands => stands,
         };
+        let without = files.as_ref().filter(|_| !self.from.only_servers).map(|files| without(found.provider, files, &manifest, self.end)).unwrap_or_default();
+        let is_empty_handed = !without.is_empty() && files.as_ref().is_some_and(|files| files.parts.are_nothing_to(found.provider));
+        let stands = match stands {
+            Stands { state: State::On | State::Installed, .. } if is_empty_handed => Stands { state: State::Unused(NOTHING.into()), ..stands },
+            stands => stands,
+        };
         let held = Held {
             provider: found.provider,
             state: stands.state,
             waits: stands.waits,
             given: stands.given,
             version: if matches!(found.version.as_str(), "" | "unknown" | "local") { manifest.version.clone() } else { found.version },
-            without: files.as_ref().filter(|_| !self.from.only_servers).map(|files| without(found.provider, files, &manifest, self.end)).unwrap_or_default(),
+            without,
             id: found.id,
             from: found.from,
             files,

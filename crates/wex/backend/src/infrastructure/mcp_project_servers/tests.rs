@@ -1,4 +1,4 @@
-use super::for_claude::{for_claude_of, own_servers_of, scopes_in, servers_besides, ForClaude as Claude};
+use super::for_claude::{for_claude_of, is_trusted_in, own_servers_of, scopes_in, servers_besides, ForClaude as Claude};
 use super::for_codex::{for_codex_of, writable_roots_of};
 use super::*;
 use serde_json::json;
@@ -255,6 +255,16 @@ fn claude_settings_that_bring_other_servers_are_found() {
     w.write("tree/.git", &format!("gitdir: {}\n", w.project().join(".git/worktrees/one").display()));
     w.write("project/.claude/agents/a.md", "---\nmcpServers: {}\n---");
     assert!(servers_besides(&w.0.join("tree"), &BTreeMap::new()).is_some(), "Claude Code reads the repository's agents in a worktree too");
+}
+
+#[test]
+fn claude_trusts_a_folder_below_one_that_the_person_trusts() {
+    let w = World::new("claude-trust");
+    let real = files::real(&w.project());
+    let trusts = |folder: &Path, answer: bool| is_trusted_in(&json!({ "projects": { folder.to_string_lossy(): { "hasTrustDialogAccepted": answer } } }), &w.project().join("sub"));
+    std::fs::create_dir_all(w.project().join("sub")).unwrap();
+    assert!(trusts(&real, true) && trusts(real.parent().unwrap(), true));
+    assert!(!trusts(&real, false) && !trusts(&real.join("other"), true));
 }
 
 const MINE: &str = "[mcp_servers.mine]\ncommand = 'm'\nenv = { K = '1' }\n";
