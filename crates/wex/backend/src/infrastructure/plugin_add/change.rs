@@ -9,6 +9,7 @@ use kael_shared::infrastructure::system_host::SystemHost;
 use serde_json::Value;
 
 use super::along::{Along, Standing};
+use super::others::Others;
 use super::{kaels, own_command, Origin, Stop, ToAdd, ADDS_TO, PATIENCE, STOPPED};
 use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::plugin_hold::trust_in_codex;
@@ -65,10 +66,14 @@ fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &Stop) -> Re
         return Err("it got this plugin in the meantime, so Kael left it as it is".into());
     }
     let origin = if plugin.is_bare { Origin::Folder(kaels::folder(user)) } else { plugin.offer.origin.clone() };
-    own_command::know(from, provider, &plugin.offer.marketplace, &origin, stop)?;
-    expect(user, provider, &id)?;
+    let others = Others::known(from, user, provider, &before, &id)?;
+    if let Err(why) = own_command::know(from, provider, &plugin.offer.marketplace, &origin, stop).and_then(|()| expect(user, provider, &id)) {
+        others.settle(user, &Has::now(from, provider))?;
+        return Err(why);
+    }
     let done = own_command::install(&from.dir, provider, &id, stop);
     let now = Has::now(from, provider);
+    others.settle(user, &now)?;
     if let Some(why) = &now.unread {
         return Err(format!("Kael can't tell whether it was added, and keeps it off: {why}"));
     }
@@ -222,6 +227,11 @@ impl Has {
             }
         }
         Some(found)
+    }
+
+    /// Its copies for all projects.
+    pub(super) fn everywhere(&self) -> impl Iterator<Item = &Held> {
+        self.everywhere.iter().filter_map(|id| self.own(id))
     }
 
     /// Its copy of the plugin `id` for all projects.

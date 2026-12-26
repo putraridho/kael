@@ -13,6 +13,7 @@ use serde_json::json;
 
 mod along;
 mod differs;
+mod others;
 mod places;
 
 fn write(at: &Path, text: &str) {

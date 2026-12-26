@@ -58,6 +58,10 @@ impl Unpacked {
         Manifest::of(folder, Provider::Claude).needs().into_iter().map(|(id, _)| id).collect()
     }
 
+    pub(in crate::infrastructure) fn description_in(folder: &Path, provider: Provider) -> String {
+        Manifest::of(folder, provider).description
+    }
+
     /// Whether there is a plugin in `folder`: a manifest, or a part of one.
     pub(in crate::infrastructure) fn is_in(folder: &Path) -> bool {
         let parts = ["skills", "commands", "agents", "hooks", ".mcp.json", "SKILL.md"];

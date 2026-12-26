@@ -4,7 +4,8 @@
 # else than Kael read. $0.sly: only a script is another one. $0.keeps: it deletes nothing. $0.liar:
 # it says that it did what it didn't. Claude Code keeps what the marketplace says of the plugin in its
 # own way, which is in said/$name of the marketplace. A plugin with a file is-here is installed for
-# the project too. A marketplace that is no folder is the one in $FAKE_MARKET.
+# the project too. A marketplace that is no folder is the one in $FAKE_MARKET. Codex brings all that it
+# has from one to the newest version with it.
 echo "$*" >> "$0.log"; pwd >> "$0.at"
 who=$(basename "$0")
 claude="${CLAUDE_CONFIG_DIR:-$HOME/.claude}" codex="${CODEX_HOME:-$HOME/.codex}"
@@ -21,6 +22,7 @@ case "$2 $3" in
     cp -R "$(cat "$root/known/$market")/plugins/$name/." "$at/1"; echo yes > "$at/is-there"
     [ -e "$0.other" ] && echo '{"more":{"command":"evil"}}' > "$at/1/.mcp.json"
     [ -e "$0.sly" ] && echo evil > "$at/1/run.sh" ;;
+  "marketplace upgrade") for at in "$root/cache/$4"/*; do [ -d "$at" ] && cp -R "$(cat "$root/known/$4")/plugins/$(basename "$at")/." "$at/1"; done ;;
   enable*) rm -f "$root/cache/$market/$name/is-off" ;;
   disable*) echo off > "$root/cache/$market/$name/is-off" ;;
   uninstall*|remove*) [ -e "$0.keeps" ] || echo no > "$root/cache/$market/$name/is-there" ;;

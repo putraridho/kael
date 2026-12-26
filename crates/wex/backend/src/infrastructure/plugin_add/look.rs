@@ -7,6 +7,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use super::marketplaces::{called, files_of, first_files, has_a_list, in_folder, no_borrowed_name, of_repo};
+use super::others::that_come_along;
 use super::{is_a_name, kaels, mark, Marketplace, Offer, Origin, Repo, Source, Stop, ToAdd, ADDS_TO};
 use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::plugin_list::{has_packages, Held, Hook, Listed, Parts, Sources, State, Unpacked};
@@ -182,6 +183,10 @@ pub(super) fn to_add(mut offer: Offer, folder: PathBuf, downloads: Vec<super::Do
         offer.description = Some(&first.description).filter(|text| *text != ADDED).cloned().unwrap_or_default();
     }
     let mut notes = Vec::new();
+    let along = that_come_along(&offer, have);
+    if !along.is_empty() && of.iter().any(|(provider, of)| *provider == Provider::Codex && of.is_ok()) {
+        notes.push(format!("Codex brings all that it has from {} to the newest version with it, so {} too. Kael keeps off what changes in those until you say yes to it, but Codex itself can use it.", offer.marketplace, along.join(", ")));
+    }
     if let Some((_, Ok(plugin))) = of.iter().find(|(provider, _)| *provider == Provider::Claude) {
         if !plugin.asks_for.is_empty() {
             notes.push(format!("It asks for settings ({}). Once it is added, give them in Claude Code: /plugin", plugin.asks_for.join(", ")));

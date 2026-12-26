@@ -20,6 +20,7 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
   - Only your own words after the name can ask for workers, not the plugin's text.
 - **Find, add and delete plugins in `/plugins`.** `+ Add a plugin` searches Claude's official marketplace and yours, or takes a GitHub repo, a link or a folder. Before anything is added you see where it is from and every command that it runs by itself. Then tick Claude, Codex or both, and `y` adds it to all of them with one yes. `d` deletes one.
   - Claude Code and Codex do it with their own commands, so the plugin is theirs. If one of them installs something else than you read, Kael deletes it there again and tells you.
+  - In Kael's turns Codex uses the versions of its plugins that are installed, and doesn't get new ones by itself. Adding one brings Codex's others from the same marketplace to their newest version too, and Kael keeps off those that changed until you say yes.
   - When a plugin of Claude's changes after your yes, Grok now goes without it too until you've seen it. Grok loads those from Claude.
   - `/plugins add <name>` and `/plugins delete <name>` do the same without the full screen: they show what comes or goes, and the same line again does it. A plugin of yours called `add` or `delete` still opens by its name.
 

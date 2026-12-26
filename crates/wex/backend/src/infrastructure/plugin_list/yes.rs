@@ -8,6 +8,7 @@ use kael_shared::infrastructure::project_folders::in_main_repository;
 use kael_shared::infrastructure::settings_file;
 use serde_json::Value;
 
+use super::whole::MARKED_NOW;
 use super::{Files, Sources};
 use crate::infrastructure::mcp_list::Provider;
 use crate::infrastructure::mcp_project_servers::{folders_of_the_repository, real_dir};
@@ -81,6 +82,12 @@ fn read(text: &str) -> Given {
     text.lines().filter_map(|line| line.rsplit_once('\t')).map(|(key, mark)| (key.to_string(), mark.to_string())).collect()
 }
 
+/// Whether the yes with this `key` counts for nothing: it is for a project's plugin, and from a Kael that
+/// marked other things of one, so nobody can tell whether the plugin is still the same.
+fn is_of_an_older_kael(key: &str, mark: &str) -> bool {
+    !key.starts_with(&format!("{EVERYWHERE}\t")) && !mark.trim_start_matches(WHILE_OFF).starts_with(MARKED_NOW)
+}
+
 /// `folder` as the file has it, and the one in the main repository that it is a copy of.
 fn spelled(folder: Option<PathBuf>) -> Vec<String> {
     let main = folder.as_deref().and_then(in_main_repository);
@@ -91,6 +98,7 @@ fn spelled(folder: Option<PathBuf>) -> Vec<String> {
 impl Yeses {
     pub fn of(user: Option<&Path>, dir: &Path) -> Self {
         let given = user.and_then(|user| std::fs::read_to_string(file(user)).ok()).map(|text| read(&text)).unwrap_or_default();
+        let given = given.into_iter().filter(|(key, mark)| !is_of_an_older_kael(key, mark)).collect();
         Self { given, folders: spelled(folders_of_the_repository(dir).pop()), here: spelled(Some(real_dir(dir))) }
     }
 
@@ -136,7 +144,7 @@ impl Yeses {
     }
 
     /// Whether there ever was a yes to the plugin.
-    pub(super) fn was_given(&self, given_for: For, provider: Provider, id: &str) -> bool {
+    pub(in crate::infrastructure) fn was_given(&self, given_for: For, provider: Provider, id: &str) -> bool {
         let keys = self.keys(given_for, provider, id);
         self.given.iter().any(|(known, _)| keys.contains(known))
     }
@@ -229,6 +237,23 @@ mod tests {
     use super::*;
     use crate::infrastructure::plugin_list::Parts;
     use kael_testkit::temp_folder::Dir;
+
+    #[test]
+    fn a_projects_yes_from_an_older_kael_is_none() {
+        let world = Dir::new();
+        let (user, main) = (world.path().join("kael"), world.path().join("main"));
+        std::fs::create_dir_all(main.join(".git")).unwrap();
+        let mut files = Files { folder: main.clone(), parts: Parts::default(), whole: Default::default() };
+        files.look_at_all(std::time::Instant::now() + std::time::Duration::from_secs(9));
+        let yeses = || Yeses::of(Some(&user), &main);
+        let answer = |given_for: For| yeses().answer(given_for, Provider::Claude, "p@m", Some(&files), false);
+        for given_for in [For::ThisProject, For::Everywhere] {
+            keep(&user, &Yes { mark: "ab12".into(), ..yeses().to(given_for, Provider::Claude, "p@m", Some(&files), false).unwrap() }).unwrap();
+        }
+        assert_eq!((answer(For::ThisProject), answer(For::Everywhere)), (Answer::Never, Answer::Changed(Vec::new())), "one for all projects would be on without it");
+        keep(&user, &yeses().to(For::ThisProject, Provider::Claude, "p@m", Some(&files), true).unwrap()).unwrap();
+        assert!(matches!(answer(For::ThisProject), Answer::Yes(_)));
+    }
 
     #[test]
     fn a_yes_taken_back_counts_nowhere_that_it_did() {

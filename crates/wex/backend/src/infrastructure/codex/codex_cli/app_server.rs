@@ -213,10 +213,8 @@ impl CodexBackend {
             "sandbox": self.sandbox_for(req),
             "approvalPolicy": approval_policy(req.mode),
             "approvalsReviewer": "user",
+            "config": self.thread_config(req),
         });
-        if let Some(config) = self.thread_config(req) {
-            params["config"] = config;
-        }
         match &req.session_id {
             Some(thread) => {
                 params["threadId"] = json!(thread);
