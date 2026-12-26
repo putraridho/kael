@@ -29,6 +29,11 @@ fn a_marketplace_has_no_name_of_another_one() {
     assert_eq!(read().unwrap().offer.place(), Some(at("shop").display().to_string()));
     write(&at("shop/.claude-plugin/marketplace.json"), &list("nicer"));
     assert!(read().unwrap_err().contains("it calls itself nicer now"));
+
+    write(&at("shop/.claude-plugin/marketplace.json"), &list("openai-curated"));
+    write(&at("claude/plugins/known_marketplaces.json"), &json!({ "openai-curated": { "source": { "source": "directory", "path": at("shop") }, "installLocation": at("shop") } }).to_string());
+    let borrowed = read_again(&sources, "demo@openai-curated", &[], &Stop::default()).unwrap_err();
+    assert!(borrowed.contains("which is OpenAI's own name"), "also where an AI knows it already: {borrowed}");
 }
 
 #[test]
@@ -123,8 +128,12 @@ fn downloads_with_a_key_in_its_home() {
     let home = Home::here();
     write(&home.at("my-ssh"), "#!/bin/sh\necho 'me@git.invalid: Permission denied (publickey).' >&2\nexit 255\n");
     write(&home.at(".gitconfig"), &format!("[core]\nsshCommand = sh {}\n", home.at("my-ssh").display()));
+    let all = kael_shared::infrastructure::jsonl_log::state_dir().unwrap().join("plugin-downloads");
+    ["old", "new"].iter().for_each(|name| std::fs::create_dir_all(all.join(name)).unwrap());
+    std::fs::File::open(all.join("old")).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(3 * 24 * 60 * 60)).unwrap();
     let said = Repo::read("me@git.invalid:o/r.git").unwrap().download(&[], &Stop::default()).unwrap_err();
     assert_eq!(said, "couldn't download me@git.invalid:o/r.git: me@git.invalid: Permission denied (publickey).");
+    assert!(!all.join("old").exists() && all.join("new").exists(), "what a crash left goes");
 }
 
 #[test]

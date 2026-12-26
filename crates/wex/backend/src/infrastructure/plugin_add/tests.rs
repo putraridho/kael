@@ -242,7 +242,7 @@ fn adds_and_deletes_in_its_home() {
     assert_eq!(home.yeses(), 1, "none is kept where it isn't");
     std::fs::remove_file(home.at("codex.angry")).unwrap();
     let demo = home.read("~/shop", "demo");
-    assert_eq!((why(&demo, Provider::Claude), why(&demo, Provider::Codex)), ("it has this one already", ""));
+    assert_eq!((why(&demo, Provider::Claude), why(&demo, Provider::Codex)), ("it has this one already. To get the newest, delete it there and add it again", ""));
     assert_eq!(home.add(&demo, &[Provider::Codex]), [Ok(())]);
     let shop = home.at("shop").display().to_string();
     assert_eq!(home.log("claude"), format!("plugin marketplace add {shop} --json\nplugin install demo@shop --scope user --json\n"));
@@ -291,6 +291,12 @@ fn gets_something_else_in_its_home() {
     assert_eq!(home.add(&demo, &[Provider::Claude]), [Ok(())]);
     write(&home.at("shop/plugins/demo/.mcp.json"), r#"{"srv":{"command":"another"}}"#);
     assert_eq!(Holds::from(&home.sources(), &[]).grok, ["demo"]);
+    let is_the_organizations = || matches!(home.held("demo", Provider::Grok).state, State::NeedsYes(why) if why.contains("your organization"));
+    write(&home.at(".grok/requirements.toml"), "[plugins]\ndisabled = []\n");
+    assert!(!is_the_organizations());
+    write(&home.at(".grok/managed_config.sig.json"), "{}");
+    assert!(is_the_organizations(), "a signed list can't be changed");
+    ["requirements.toml", "managed_config.sig.json"].iter().for_each(|file| std::fs::remove_file(home.at(".grok").join(file)).unwrap());
     let turn = TurnRequest { dir: home.at("project"), ..req(None) };
     for backend in [GrokBackend::new("grok"), GrokBackend::new("grok").over_acp()] {
         let command = backend.command(&turn);
@@ -330,6 +336,8 @@ fn knows_marketplaces_in_its_home() {
     let gone = json!({ "shop": { "source": { "source": "git", "url": "file:///nowhere/shop.git" }, "installLocation": home.at("shop") } });
     write(&home.at(".claude/plugins/known_marketplaces.json"), &gone.to_string());
     assert_eq!(called(false), Ok("shop".into()), "as it was before");
+    let all = marketplaces::all(&home.sources(), &stop);
+    assert!(all.problems.iter().any(|why| why.starts_with("shop: ") && why.contains("couldn't download") && why.ends_with("This is how it was before")), "{:?}", all.problems);
     assert!(called(true).is_err(), "the person stopped it");
     write(&home.at(".claude/plugins/known_marketplaces.json"), r#"{"shop":{"source":{"source":"github","repo":"o/shop"},"installLocation":"/x"}}"#);
     write(&home.at("claude.liar"), "");

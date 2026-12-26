@@ -10,11 +10,10 @@ use serde_json::{json, Value};
 use super::{is_a_name, Source, ToAdd, PATIENCE};
 use crate::infrastructure::mcp_list::Provider;
 use crate::infrastructure::mcp_project_servers::settings;
-use crate::infrastructure::plugin_list::is_alike;
+use crate::infrastructure::plugin_list::{is_alike, is_pythons, take_out as take_away};
 
 pub const NAME: &str = "kael";
 const LIST: &str = ".claude-plugin/marketplace.json";
-const PYTHONS: &str = "__pycache__";
 const PLUGINS: &str = "plugins";
 
 pub fn folder(user: &Path) -> PathBuf {
@@ -67,10 +66,9 @@ pub fn clean(user: &Path, plugin: &ToAdd) {
     while let Some(at) = left.pop() {
         for entry in std::fs::read_dir(&at).into_iter().flatten().flatten() {
             let (at, kind) = (entry.path(), entry.file_type().ok());
-            let is_kept = at.ends_with(PYTHONS) && at.strip_prefix(&root).is_ok_and(|name| !plugin.folder.join(name).exists());
             match kind {
-                Some(kind) if kind.is_dir() && is_kept => drop(std::fs::remove_dir_all(&at)),
                 Some(kind) if kind.is_dir() => left.push(at),
+                _ if is_pythons(&at) => take_away(&at),
                 _ => {}
             }
         }
@@ -121,8 +119,11 @@ fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
         let entry = entry?;
         let (kind, to) = (entry.file_type()?, to.join(entry.file_name()));
         match () {
-            () if entry.file_name() == ".git" || kind.is_dir() && entry.file_name() == PYTHONS => {}
-            () if kind.is_dir() => copy(&entry.path(), &to)?,
+            () if entry.file_name() == ".git" || is_pythons(&entry.path()) => {}
+            () if kind.is_dir() => {
+                copy(&entry.path(), &to)?;
+                let _ = std::fs::remove_dir(&to);
+            }
             () if kind.is_file() => std::fs::copy(entry.path(), to).map(drop)?,
             #[cfg(unix)]
             () if kind.is_symlink() => std::os::unix::fs::symlink(std::fs::read_link(entry.path())?, to)?,

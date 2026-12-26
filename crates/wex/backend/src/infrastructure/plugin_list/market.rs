@@ -7,6 +7,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::{json, Value};
 
+use super::parts::Manifest;
 use super::{Files, Unpacked};
 use crate::infrastructure::mcp_list::Provider;
 use crate::infrastructure::mcp_project_servers::{settings, settings_up_to};
@@ -116,6 +117,16 @@ const ITS_OWN: &str = "sourceIsExternal";
 pub(in crate::infrastructure) fn with_what_it_says_now(plugins: &Path, id: &str, folder: &Path) -> Option<Files> {
     let Told::Entry(Entry { whole, .. }) = Markets::of(plugins).entry(id) else { return None };
     Some(Unpacked::read(folder, &whole, Provider::Claude).files)
+}
+
+/// The plugins that Claude Code installs with `id` in `folder`, as its manifest and its marketplace name
+/// them now.
+pub(in crate::infrastructure) fn comes_with_now(plugins: &Path, id: &str, folder: &Path) -> Vec<String> {
+    let entry = match Markets::of(plugins).entry(id) {
+        Told::Entry(entry) => entry.whole,
+        _ => Value::Null,
+    };
+    Manifest::of(folder, Provider::Claude).comes_with(&entry)
 }
 
 /// `entry` as it counts for an installed copy: the parts are those that it had then, which the

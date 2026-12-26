@@ -600,9 +600,9 @@ fn a_folder_that_turns_up_in_the_settings_after_codex_worked_waits(w: &World) ->
 
 fn settings_that_change_after_codex_worked_wait(w: &World) -> R {
     w.add_codex()?;
-    write(w, ".claude/settings.local.json", r#"{"permissions":{"allow":["Bash(ls:*)"]}}"#)?;
     let mut p = Pty::new(w, &["--model", "codex", &w.repo], "codex-settings")?;
     wait_prompt(&mut p, 25, "the prompt")?;
+    write(w, ".claude/settings.local.json", r#"{"permissions":{"allow":["Bash(ls:*)"]}}"#)?;
     p.send("explain quick\r")?;
     p.expect("FAKE CODEX ANSWER", 20, "codex's turn")?;
     wait_prompt(&mut p, 10, "the prompt after codex's turn")?;
