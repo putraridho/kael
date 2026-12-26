@@ -198,6 +198,16 @@ done
     }
 
     #[test]
+    fn a_yes_that_codex_did_not_take_is_said() {
+        let at = Dir::new();
+        let folder = at.path().join("m/1");
+        let bin = codex(at.path(), &format!("{}/run.sh", folder.display()));
+        std::fs::write(&bin, std::fs::read_to_string(&bin).unwrap().replace("trust=trusted ;;", ": ;;")).unwrap();
+        let said = trust(&bin, "demo@m", &files(&folder), &shown("k", "${PLUGIN_ROOT}/run.sh"));
+        assert_eq!(said, Err("it didn't take the yes to its hooks. You can say it there, with /hooks in codex".into()));
+    }
+
+    #[test]
     fn a_codex_that_does_not_answer_is_named() {
         let at = Dir::new();
         let trust = |bin: &str| trust(bin, "demo@m", &files(&at.path().join("x")), &shown("k", "x")).unwrap_err();
