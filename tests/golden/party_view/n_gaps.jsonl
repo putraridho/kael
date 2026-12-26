@@ -1,0 +1,14 @@
+{"v":1,"type":"event","task":"t1","n":1,"at_ms":1798250000000,"kind":"user","text":"do the thing"}
+{"v":1,"type":"event","task":"t1","n":5,"at_ms":1798250001000,"kind":"text_delta","answer":1,"text":"Hi"}
+{"v":1,"type":"event","task":"t1","n":12,"at_ms":1798250002000,"kind":"text","answer":1,"text":"Hi"}
+{"v":1,"type":"event","task":"t1","n":5,"at_ms":1798250003000,"kind":"tool","text":"Bash ls"}
+{"v":1,"type":"event","task":"t1","n":3,"at_ms":1798250004000,"kind":"tool","text":"Bash cat b.txt"}
+{"v":1,"type":"event","task":"t1","n":20,"at_ms":1798250005000,"kind":"sub_agent","agent_id":"t7","nickname":"scout","state":"spawned"}
+{"v":1,"type":"event","task":"t1","n":21,"at_ms":1798250006000,"kind":"background_group","pgid":42,"command":"npm run dev"}
+{"v":1,"type":"event","task":"t1","n":22,"at_ms":1798250007000,"kind":"steered","text":"also run the linter"}
+{"v":1,"type":"event","task":"t1","n":23,"at_ms":1798250008000,"kind":"status","status":"ready for review"}
+{"v":1,"type":"event","task":"t1","n":24,"at_ms":1798250009000,"kind":"hint","text":"permission denied"}
+{"v":1,"type":"event","task":"t1","n":25,"at_ms":1798250010000,"kind":"note","text":"[cancelled] stopped by the user"}
+{"v":1,"type":"event","task":"t1","n":26,"at_ms":1798250011000,"kind":"turn_ended","turn":1,"status":"cancelled","text":"[cancelled] stopped by the user"}
+{"v":1,"type":"event","task":"t1","n":27,"at_ms":1798250012000,"kind":"note","text":"no route to any model"}
+{"v":1,"type":"event","task":"t1","n":28,"at_ms":1798250013000,"kind":"turn_ended","turn":2,"status":"failed","text":"The provider rejected the request"}

@@ -1,0 +1,5 @@
+{"v":1,"type":"event","task":"t1","n":1,"at_ms":1798250000000,"kind":"user","text":"ship it"}
+{"v":1,"type":"event","task":"t1","n":2,"at_ms":1798250001000,"kind":"text_delta","answer":1,"text":"Working on"}
+{"v":1,"type":"event","task":"t1","n":3,"at_ms":1798250002000,"kind":"moved","text":"the mode changed","dropped":1}
+{"v":1,"type":"event","task":"t1","n":4,"at_ms":1798250003000,"kind":"text","answer":2,"text":"New approach"}
+{"v":1,"type":"event","task":"t1","n":5,"at_ms":1798250004000,"kind":"turn_ended","turn":1,"status":"answered","text":"Done."}
