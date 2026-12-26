@@ -130,7 +130,7 @@ Your organization's settings count: `managed-settings.json` and the files in `ma
 - **One plugin of a name:** a project's goes before yours. Grok goes by the name in a plugin's own `plugin.json`, so one of Claude's can take the place of another that you said yes to. Kael keeps that name off in Grok until you say yes to what is there.
 - **What can't be added:** a plugin with a command that leads out of its folder with `..`, because your yes couldn't cover that, and one that Grok would get nothing of. The page says so. A marketplace made for Grok only, Kael can't read.
 - **What only a plugin's marketplace says of it,** Grok and Antigravity don't get.
-- **Its settings:** Grok writes its `config.toml` anew when it adds a plugin, and also when one of its own is turned on or off. The comments in the file go. The page where you turn one on or off says so first.
+- **Its settings:** Grok writes its `config.toml` anew when it adds a plugin, and also when one of its own is turned on or off. The comments in the file go. The page where you turn one on or off says so first, and so do the lines without the full screen and in the shell.
 - **Updating:** where Grok's own update changes nothing, Kael deletes the plugin there and adds the new one. One that Grok got by its commit you delete there and add again. Grok updates plugins that came together only together, so that is left to you.
 - **New versions by themselves:** Grok can update its own copy by itself. When it does, Kael keeps the plugin off there until you've seen it.
 
