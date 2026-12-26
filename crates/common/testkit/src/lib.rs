@@ -12,3 +12,5 @@ pub mod temp_folder;
 
 /// A fake `claude` and `codex` for their plugin commands.
 pub const PLUGIN_INSTALLER: &str = include_str!("plugin_installer.sh");
+/// A fake `grok` and `agy` for theirs.
+pub const PLUGIN_TAKER: &str = include_str!("plugin_taker.sh");

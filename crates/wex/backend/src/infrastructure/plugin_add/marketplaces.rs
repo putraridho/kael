@@ -296,6 +296,9 @@ fn listed(root: &Path, list: &List, origin: &Origin, below: impl Fn(Option<&Path
             if let Origin::OnlyIn(provider) = origin {
                 takers.retain(|taker| taker == provider);
             }
+            if takers.contains(&Provider::Claude) {
+                takers.extend([Provider::Antigravity, Provider::Grok]);
+            }
             match offers.iter_mut().find(|offer| offer.name == plugin) {
                 Some(offer) => offer.takers.extend(takers.into_iter().filter(|_| of == Provider::Codex && offer.source == source)),
                 None if takers.is_empty() => {}

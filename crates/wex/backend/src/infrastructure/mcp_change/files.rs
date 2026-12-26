@@ -63,7 +63,7 @@ pub fn by_hand(provider: Provider, file: &Path, own: bool) -> Option<String> {
 /// one that was off before stays off: the settings with `name` on, when it is off in them.
 pub(super) fn with_it_on(own: &Path, name: &str) -> Result<Option<String>, String> {
     let text = settings_text(own, true)?.unwrap_or_default();
-    let on = toml_tables::without(&text, "disabled_mcp_servers", name).map_err(|why| format!("{}: {why}", own.display()))?;
+    let on = toml_tables::without(&text, None, "disabled_mcp_servers", name).map_err(|why| format!("{}: {why}", own.display()))?;
     Ok((on != text).then_some(on))
 }
 

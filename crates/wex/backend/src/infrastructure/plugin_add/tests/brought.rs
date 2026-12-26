@@ -75,7 +75,8 @@ fn brought_along() {
     git(&home.at("shop"), &["commit", "-qam", "two"]);
 
     let demo = home.read("o/shop", "demo");
-    let note = demo.notes.iter().find(|note| note.starts_with("Codex brings all")).unwrap();
+    let notes = demo.notes(&[Provider::Codex]);
+    let note = notes.iter().find(|note| note.starts_with("Codex brings all")).unwrap();
     assert!(note.contains("own") && note.contains("same") && note.contains("solo") && !note.contains("off,"), "{note}");
     assert_eq!(home.add(&demo, &[Provider::Codex]), [Ok(())]);
     assert_eq!(names.map(|name| home.held(name, Provider::Codex).is_held_back()), [true, false, false, true, false, false, true, true, true], "{names:?}");

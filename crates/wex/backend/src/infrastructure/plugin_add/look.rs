@@ -8,9 +8,12 @@ use serde_json::{json, Value};
 
 use super::marketplaces::{called, files_of, first_files, has_a_list, in_folder, no_borrowed_name, of_repo};
 use super::others::that_come_along;
-use super::{is_a_name, kaels, mark, Marketplace, Offer, Origin, Repo, Source, Stop, ToAdd, ADDS_TO};
+use super::{is_a_name, is_antigravitys, kaels, mark, own_command, Marketplace, Offer, Origin, Repo, Source, Stop, ToAdd, ADDS_TO, FROM_MARKETPLACES};
+
+/// The parts that a marketplace can add to a plugin of Claude Code.
+const LISTED: [&str; 6] = ["skills", "commands", "agents", "hooks", "mcpServers", "lspServers"];
 use crate::infrastructure::mcp_list::{Place, Provider};
-use crate::infrastructure::plugin_list::{has_packages, Held, Hook, Listed, Parts, Sources, State, Unpacked};
+use crate::infrastructure::plugin_list::{has_packages, is_a_name_in_grok, Held, Hook, Listed, Parts, Sources, State, Unpacked};
 
 /// What a place that the person named holds.
 #[derive(Debug, Clone)]
@@ -117,9 +120,10 @@ fn bare(source: Source, called: &Path, have: &[Listed], stop: &Stop) -> Result<F
     let mut files = Vec::new();
     let folder = files_of(&source, &mut files, stop).map_err(|why| if matches!(source, Source::Folder(_)) { "it is not a folder".into() } else { why })?;
     if !Unpacked::is_in(&folder) {
-        return Err("there is no plugin and no marketplace in it".into());
+        let is_groks = folder.join(".grok-plugin/marketplace.json").is_file();
+        return Err(if is_groks { "it is a marketplace for Grok only, which Kael can't read. To add it in Grok, run: grok plugin marketplace add, with the same place after it" } else { "there is no plugin and no marketplace in it" }.into());
     }
-    let own = ADDS_TO.into_iter().find_map(|provider| Unpacked::read(&folder, &json!({}), provider).own_name);
+    let own = FROM_MARKETPLACES.into_iter().find_map(|provider| Unpacked::read(&folder, &json!({}), provider).own_name);
     let name = own.or_else(|| Some(called.file_name()?.to_string_lossy().into_owned())).filter(|name| is_a_name(name)).ok_or("its name is not one that an AI takes: letters, digits, dots, - and _")?;
     let entry = json!({ "name": name, "source": kaels::source(&source, &name), "description": ADDED });
     let offer = Offer {
@@ -161,8 +165,19 @@ pub fn read_again(from: &Sources, id: &str, have: &[Listed], stop: &Stop) -> Res
 pub(super) fn to_add(mut offer: Offer, folder: PathBuf, downloads: Vec<super::Download>, is_bare: bool, have: &[Listed]) -> ToAdd {
     let (id, mark) = (offer.id(), mark(&folder));
     let groks = Unpacked::read(&folder, &Value::Null, Provider::Grok);
+    let only_listed = LISTED.into_iter().filter(|part| !offer.entry[*part].is_null()).collect::<Vec<_>>().join(", ");
     let mut of: Vec<(Provider, Result<Unpacked, String>)> = ADDS_TO.into_iter().map(|provider| {
-        let plugin = Unpacked::read(&folder, &offer.entry, provider);
+        let mut plugin = match provider {
+            Provider::Claude | Provider::Codex => Unpacked::read(&folder, &offer.entry, provider),
+            Provider::Antigravity if !is_antigravitys(&folder) => Unpacked::made_into_antigravitys(&folder),
+            _ => Unpacked::read(&folder, &Value::Null, provider),
+        };
+        if provider == Provider::Grok {
+            plugin.without.extend(fewer(&plugin.files.parts, &Unpacked::read(&folder, &Value::Null, Provider::Claude).files.parts));
+        }
+        if !FROM_MARKETPLACES.contains(&provider) && !only_listed.is_empty() {
+            plugin.without.push(format!("what its marketplace adds to it ({only_listed})"));
+        }
         let why = why_not(&offer, &id, provider, &plugin, &folder, have);
         (provider, why.map_or(Ok(plugin), Err))
     }).collect();
@@ -185,23 +200,44 @@ pub(super) fn to_add(mut offer: Offer, folder: PathBuf, downloads: Vec<super::Do
     let mut notes = Vec::new();
     let along = that_come_along(&offer, have);
     if !along.is_empty() && of.iter().any(|(provider, of)| *provider == Provider::Codex && of.is_ok()) {
-        notes.push(format!("Codex brings all that it has from {} to the newest version with it, so {} too. Kael keeps off what changes in those until you say yes to it, but Codex itself can use it.", offer.marketplace, along.join(", ")));
+        notes.push((Some(Provider::Codex), format!("Codex brings all that it has from {} to the newest version with it, so {} too. Kael keeps off what changes in those until you say yes to it, but Codex itself can use it.", offer.marketplace, along.join(", "))));
     }
     if let Some((_, Ok(plugin))) = of.iter().find(|(provider, _)| *provider == Provider::Claude) {
         if !plugin.asks_for.is_empty() {
-            notes.push(format!("It asks for settings ({}). Once it is added, give them in Claude Code: /plugin", plugin.asks_for.join(", ")));
+            notes.push((Some(Provider::Claude), format!("It asks for settings ({}). Once it is added, give them in Claude Code: /plugin", plugin.asks_for.join(", "))));
         }
         if plugin.starts_off {
-            notes.push("In Claude Code it starts turned off, so nothing of it runs until you turn it on there.".into());
+            notes.push((Some(Provider::Claude), "In Claude Code it starts turned off, so nothing of it runs until you turn it on there.".into()));
         }
         if have.iter().any(|listed| listed.place == Place::Project && listed.by(Provider::Claude).is_some_and(|held| held.id == id && held.files.is_some())) {
-            notes.push("Claude Code has a copy of it for this project already, and goes on using that one here.".into());
+            notes.push((Some(Provider::Claude), "Claude Code has a copy of it for this project already, and goes on using that one here.".into()));
         }
         if has_packages(&folder) {
-            notes.push("Claude Code also downloads the npm packages that it lists, and runs none of their install scripts.".into());
+            notes.push((Some(Provider::Claude), "Claude Code also downloads the npm packages that it lists, and runs none of their install scripts.".into()));
         }
     }
+    if of.iter().any(|(provider, of)| *provider == Provider::Antigravity && of.as_ref().is_ok_and(|plugin| waits_for_values(&plugin.files.parts))) {
+        notes.push((Some(Provider::Antigravity), "In Antigravity it does nothing until you give it the values or the permissions there that it asks for.".into()));
+    }
     ToAdd { offer, of, groks, notes, folder, mark, is_bare, _files: Arc::new(downloads) }
+}
+
+/// Whether Antigravity asks for something before it starts the plugin.
+/// <https://antigravity.google/docs/build-plugins.md> and `sidecars.md` beside it
+fn waits_for_values(parts: &Parts) -> bool {
+    let has = |entry: &Value, keys: &[&str]| keys.iter().any(|key| match &entry[*key] {
+        Value::Array(all) => !all.is_empty(),
+        Value::Object(all) => !all.is_empty(),
+        _ => false,
+    });
+    parts.servers.iter().any(|server| has(&server.entry, &["variables"])) || parts.programs.iter().any(|program| program.kind == "sidecars" && has(&program.entry, &["agent_permissions", "arguments"]))
+}
+
+/// How many of the parts in `others` aren't in `these`, each in a few words.
+fn fewer(these: &Parts, others: &Parts) -> Vec<String> {
+    let count = |parts: &Parts| [(parts.servers.len(), "MCP server"), (parts.skills.len(), "skill"), (parts.commands.len(), "command"), (parts.agents.len(), "agent")];
+    let missing = count(these).into_iter().zip(count(others)).map(|((has, kind), (all, _))| (all.saturating_sub(has), kind));
+    missing.filter(|(missing, _)| *missing > 0).map(|(missing, kind)| format!("{missing} {kind}{}", if missing == 1 { "" } else { "s" })).collect()
 }
 
 /// The empty folders in a download. Git keeps none, so each is where another repository goes, which
@@ -228,28 +264,96 @@ fn starts_more(these: &Parts, others: &Parts) -> bool {
         || !these.unread.is_empty()
 }
 
+/// Whether a command, its words or its environment name a file above the plugin's folder with `..`.
+fn leads_out(value: &Value) -> bool {
+    let ends = |c: char| c.is_whitespace() || ";&|(),:=<>`".contains(c);
+    let climbs = |word: &str| word.split(['/', '\\']).try_fold(0_usize, |depth, part| match part {
+        ".." => depth.checked_sub(1),
+        "" | "." => Some(depth),
+        root if root.starts_with('$') => Some(0),
+        _ => Some(depth + 1),
+    }).is_none();
+    match value {
+        Value::String(text) => text.replace(['"', '\''], "").split(ends).any(climbs),
+        Value::Array(all) => all.iter().any(leads_out),
+        Value::Object(all) => all.values().any(leads_out),
+        _ => false,
+    }
+}
+
+/// <https://antigravity.google/docs/build-plugins.md>
+fn is_a_name_in_antigravity(name: &str) -> bool {
+    name.split('-').all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()))
+}
+
+/// Why Grok can't have one of its own called `name` beside a plugin of Claude Code's that it has off:
+/// it takes the one in Claude Code's marketplace first, and one that Claude Code only keeps a copy
+/// of last.
+pub(super) fn goes_before(have: &[Listed], name: &str) -> Option<String> {
+    have.iter().filter(|listed| listed.place == Place::Everywhere).find_map(|listed| {
+        let claudes = listed.by(Provider::Claude);
+        let is_a_copy = |held: &Held| held.folder().is_some_and(|folder| folder.components().any(|part| part.as_os_str() == "cache") && claudes.and_then(Held::folder) == Some(folder));
+        let held = listed.by(Provider::Grok).filter(|held| held.through_claude && held.state == State::Off && held.id.split('@').next() == Some(name) && !is_a_copy(held))?;
+        Some(if claudes.is_some_and(|claudes| claudes.state == State::Off) {
+            format!("Claude Code has {} turned off, and Grok takes that one before one of its own. Turn it on in Claude Code, and Grok has it too", held.id)
+        } else {
+            format!("it takes {} of Claude Code's before one of its own, and its settings have that one off", held.id)
+        })
+    })
+}
+
 /// Why `provider` can't have the plugin.
 fn why_not(offer: &Offer, id: &str, provider: Provider, plugin: &Unpacked, folder: &Path, have: &[Listed]) -> Option<String> {
-    let copies = |provider: Provider| have.iter().filter(|listed| listed.place == Place::Everywhere).filter_map(move |listed| listed.by(provider)).filter(|held| !held.through_claude);
-    if let Some(held) = copies(provider).find(|held| held.id == id) {
+    let rows = || have.iter().filter(|listed| listed.place == Place::Everywhere);
+    let copies = |provider: Provider| rows().filter_map(move |listed| listed.by(provider)).filter(|held| !held.through_claude);
+    let is_in_a_market = FROM_MARKETPLACES.contains(&provider);
+    if let Some(held) = copies(provider).find(|held| held.id == id && is_in_a_market) {
         let this = if offer.marketplace == kaels::NAME { "one of this name that you added in Kael" } else { "this one already" };
         return Some(format!("it has {this}{}. To get the newest, delete it there and add it again", if held.state == State::Off { ", turned off" } else { "" }));
     }
-    if copies(provider).any(|held| held.id.split('@').next() == Some(&offer.name)) {
-        return Some(format!("it has another plugin called {}", offer.name));
+    let its_name = plugin.own_name.as_ref().filter(|_| !is_in_a_market).unwrap_or(&offer.name);
+    if copies(provider).any(|held| held.id.split('@').next() == Some(its_name)) {
+        return Some(if is_in_a_market { format!("it has another plugin called {its_name}") } else { format!("it has a plugin called {its_name} already") });
+    }
+    let through_claude = || rows().filter(|_| provider == Provider::Grok).filter_map(|listed| listed.by(provider)).filter(|held| held.through_claude && held.state != State::Off);
+    if through_claude().any(|held| held.id == id) {
+        return Some("it uses Claude's already".into());
+    }
+    if let Some(other) = through_claude().find(|held| held.id.split('@').next() == Some(its_name)) {
+        return Some(format!("it uses Claude's {}, and this one would take its place", other.id));
+    }
+    if let Some(why) = goes_before(have, its_name).filter(|_| provider == Provider::Grok) {
+        return Some(why);
     }
     if !offer.takers.contains(&provider) {
         return Some(match provider {
-            Provider::Claude => "it was made for Codex only".into(),
-            _ => "it can't get it from where it is".into(),
+            Provider::Codex => "it can't get it from where it is".into(),
+            _ => "it was made for Codex only".into(),
         });
     }
-    let made_for_codex = folder.join(".codex-plugin/plugin.json").is_file() && !folder.join(".claude-plugin/plugin.json").is_file();
-    if provider == Provider::Claude && made_for_codex {
+    let has = |file: &str| folder.join(file).is_file();
+    let made_for_codex = has(".codex-plugin/plugin.json") && !has(".claude-plugin/plugin.json");
+    if made_for_codex && (provider == Provider::Claude || provider == Provider::Antigravity && !is_antigravitys(folder) || provider == Provider::Grok && !has("plugin.json") && !has(".grok-plugin/plugin.json")) {
         return Some("it was made for Codex only".into());
     }
     if let Some(own) = plugin.own_name.as_ref().filter(|own| provider == Provider::Codex && **own != offer.name) {
         return Some(format!("it takes a plugin only under its own name, which is {own}"));
+    }
+    if !is_in_a_market && !plugin.own_name.as_deref().is_some_and(|own| is_a_name(own) && if provider == Provider::Grok { is_a_name_in_grok(own) } else { is_a_name_in_antigravity(own) }) {
+        return Some("it needs a plugin that has a name of small letters, digits and - in its manifest".into());
+    }
+    if provider == Provider::Antigravity && !is_antigravitys(folder) && ["mcp_config.json", "hooks.json", "mcp.json", "sidecars", "auth.json"].into_iter().any(|part| folder.join(part).exists())
+        && starts_more(&Unpacked::read(folder, &Value::Null, provider).files.parts, &plugin.files.parts)
+    {
+        return Some("it was made for Claude Code, but has other servers, hooks or programs of its own for Antigravity".into());
+    }
+    let parts = &plugin.files.parts;
+    let entries = parts.servers.iter().map(|server| &server.entry).chain(parts.hooks.iter().map(|hook| &hook.entry)).chain(parts.programs.iter().map(|program| &program.entry));
+    if provider == Provider::Grok && entries.flat_map(|entry| [&entry["command"], &entry["args"], &entry["env"], &entry["cwd"], &entry["headersHelper"], &entry["headers_helper"]]).any(leads_out) {
+        return Some("it starts something outside its own folder, which your yes wouldn't cover".into());
+    }
+    if let Some(why) = own_command::for_grok(offer, folder).err().filter(|_| provider == Provider::Grok) {
+        return Some(why);
     }
     if let Some(why) = plugin.refused {
         return Some(why.into());
@@ -257,6 +361,10 @@ fn why_not(offer: &Offer, id: &str, provider: Provider, plugin: &Unpacked, folde
     let of_others = empty_folders(folder);
     if provider == Provider::Claude && matches!(offer.source, Source::Repo { .. }) && !of_others.is_empty() {
         return Some(format!("a part of it is in another repository, which Kael can't show you: {}", of_others.join(", ")));
+    }
+    let has_nothing = parts.skills.is_empty() && parts.commands.is_empty() && parts.agents.is_empty() && parts.servers.is_empty() && parts.hooks.is_empty() && !parts.others.iter().any(|other| other.by.contains(&provider));
+    if has_nothing && parts.unread.is_empty() && !plugin.without.is_empty() {
+        return Some(format!("it would get nothing of it, because it leaves out all that is in it ({})", plugin.without.join(", ")));
     }
     if !plugin.files.parts.unread.is_empty() {
         return Some(format!("Kael can't read all that it runs: {}", plugin.files.parts.unread.join(", ")));

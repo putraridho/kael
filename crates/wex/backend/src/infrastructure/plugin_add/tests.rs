@@ -7,13 +7,14 @@ use crate::{Backend, TurnRequest};
 use crate::infrastructure::mcp_list::Place;
 use crate::infrastructure::plugin_hold::Holds;
 use crate::infrastructure::plugin_list::{read, Held, Listed, Sources, State};
-use kael_testkit::PLUGIN_INSTALLER;
+use kael_testkit::{PLUGIN_INSTALLER, PLUGIN_TAKER};
 use kael_testkit::temp_folder::Dir;
 use serde_json::json;
 
 mod along;
 mod brought;
 mod differs;
+mod others;
 mod places;
 
 fn write(at: &Path, text: &str) {
@@ -72,10 +73,10 @@ fn a_marketplace_in_a_folder_offers_its_plugins() {
     assert_eq!((demo.files.parts.servers.len(), demo.files.parts.hooks.len()), (1, 1));
     let programs: Vec<(&str, &str)> = demo.files.parts.programs.iter().map(|program| (program.kind, program.entry["command"].as_str().unwrap())).collect();
     assert_eq!(programs, [("shell lines", "whoami"), ("skill hooks", "  Stop: x")]);
-    assert!(plugin.notes[0].contains("(token)") && plugin.takers().eq(ADDS_TO));
+    assert!(plugin.notes(&ADDS_TO)[0].contains("(token)") && plugin.takers().eq(ADDS_TO));
     let read = |name: &str| read_offer(offer(&shop, name), &[], &Stop::default());
     let bare = read("bare").unwrap();
-    assert_eq!(ADDS_TO.map(|provider| bare.of(provider).unwrap().files.parts.hooks.len()), [1, 0], "its marketplace has the hook, not as Codex takes one");
+    assert_eq!(FROM_MARKETPLACES.map(|provider| bare.of(provider).unwrap().files.parts.hooks.len()), [1, 0], "its marketplace has the hook, not as Codex takes one");
     assert_eq!(why(&read("other-name").unwrap(), Provider::Codex), "it takes a plugin only under its own name, which is demo");
     let needy = read("needy").unwrap();
     assert!(why(&needy, Provider::Claude).ends_with("Add them first: demo, x@y") && why(&needy, Provider::Codex).is_empty());
@@ -83,7 +84,7 @@ fn a_marketplace_in_a_folder_offers_its_plugins() {
         let said = read(name).unwrap_err();
         assert!(said.contains(reason), "{name}: {said}");
     }
-    assert_eq!(offer(&shop, "far").takers, [Provider::Claude], "codex knows no such source");
+    assert_eq!(offer(&shop, "far").takers, [Provider::Claude, Provider::Antigravity, Provider::Grok], "codex knows no such source");
 }
 
 #[test]
@@ -138,8 +139,8 @@ fn in_a_home(test: &str) {
     for folder in ["project/.git", ".claude", ".codex"] {
         std::fs::create_dir_all(at(folder)).unwrap();
     }
-    for command in ["claude", "codex"] {
-        write(&at(command), PLUGIN_INSTALLER);
+    for (command, script) in [("claude", PLUGIN_INSTALLER), ("codex", PLUGIN_INSTALLER), ("grok", PLUGIN_TAKER), ("agy", PLUGIN_TAKER)] {
+        write(&at(command), script);
         std::fs::set_permissions(at(command), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     }
     market(&at("shop"));
@@ -156,6 +157,9 @@ fn in_a_home(test: &str) {
         .env("XDG_STATE_HOME", at("state"))
         .env("CLAUDE_BIN", at("claude"))
         .env("CODEX_BIN", at("codex"))
+        .env("GROK_BIN", at("grok"))
+        .env("AGY_BIN", at("agy"))
+        .current_dir(at("project"))
         .output()
         .unwrap();
     assert!(ran.status.success(), "{}{}", String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));
@@ -237,7 +241,7 @@ fn adds_and_deletes_in_its_home() {
     let home = Home::here();
     let demo = home.read("~/shop", "demo");
     write(&home.at("codex.angry"), "");
-    assert_eq!(home.add(&demo, &ADDS_TO)[0], Ok(()));
+    assert_eq!(home.add(&demo, &FROM_MARKETPLACES)[0], Ok(()));
     assert_eq!(home.yeses(), 1, "none is kept where it isn't");
     std::fs::remove_file(home.at("codex.angry")).unwrap();
     let demo = home.read("~/shop", "demo");
@@ -245,7 +249,7 @@ fn adds_and_deletes_in_its_home() {
     assert_eq!(home.add(&demo, &[Provider::Codex]), [Ok(())]);
     let shop = home.at("shop").display().to_string();
     assert_eq!(home.log("claude"), format!("plugin marketplace add {shop} --json\nplugin install demo@shop --scope user --json\n"));
-    for provider in ADDS_TO {
+    for provider in FROM_MARKETPLACES {
         let held = home.held("demo", provider);
         assert!(held.state == State::On && held.given.is_some(), "{held:?}");
     }
@@ -254,7 +258,7 @@ fn adds_and_deletes_in_its_home() {
     write(&home.at("claude.liar"), "");
     assert!(home.delete("demo", &[Provider::Claude])[0].as_ref().unwrap_err().contains("still there"));
     std::fs::remove_file(home.at("claude.liar")).unwrap();
-    assert_eq!(home.delete("demo", &ADDS_TO), [Ok(()), Ok(())]);
+    assert_eq!(home.delete("demo", &FROM_MARKETPLACES), [Ok(()), Ok(())]);
     assert!(home.have().is_empty() && home.yeses() == 0);
     for provider in ["claude", "codex"] {
         let at = std::fs::read_to_string(home.at(&format!("{provider}.at"))).unwrap();
@@ -394,7 +398,7 @@ fn odd_marketplaces_are_read_as_each_ai_does() {
     write(&at("shop/.claude-plugin/marketplace.json"), &list(json!([{ "name": "same", "source": "./a" }, { "name": "other", "source": "./a" }])));
     write(&at("shop/.agents/plugins/marketplace.json"), &list(json!([{ "name": "same", "source": { "source": "local", "path": "./a" } }, { "name": "other", "source": { "source": "local", "path": "./b" } }])));
     let shop = marketplaces::in_folder(&at("shop"), &Origin::Folder(at("shop"))).unwrap();
-    assert_eq!((&offer(&shop, "same").takers[..], &offer(&shop, "other").takers[..]), (&ADDS_TO[..], &[Provider::Claude][..]), "Codex's own is not the one that is read");
+    assert_eq!((&offer(&shop, "same").takers[..], &offer(&shop, "other").takers[..]), (&[Provider::Claude, Provider::Antigravity, Provider::Grok, Provider::Codex][..], &[Provider::Claude, Provider::Antigravity, Provider::Grok][..]), "Codex's own is not the one that is read");
 
     let sources = Sources { claude: Some(at("claude")), codex: Some(at("codex")), ..Sources::default() };
     write(&at("deep/tools/list.json"), &list(json!([{ "name": "a", "source": "./a" }])).replace("shop", "deep"));
@@ -488,6 +492,17 @@ fn adds_a_folder_in_its_home() {
 #[test]
 #[ignore = "needs the network, a real codex and a scratch CODEX_HOME"]
 fn the_real_codex_adds_from_the_official_marketplace() {
+    adds_from_the_official_marketplace(Provider::Codex);
+}
+
+/// `KAEL_PLUGINS` as above, and a scratch `HOME`.
+#[test]
+#[ignore = "needs the network, a real grok and a scratch HOME"]
+fn the_real_grok_adds_from_the_official_marketplace() {
+    adds_from_the_official_marketplace(Provider::Grok);
+}
+
+fn adds_from_the_official_marketplace(provider: Provider) {
     let home = Home::here();
     let found = all(&home.sources(), &Stop::default());
     println!("{:?} {:?}", found.found.iter().map(|shop| (&shop.name, shop.offers.len())).collect::<Vec<_>>(), found.problems);
@@ -501,13 +516,13 @@ fn the_real_codex_adds_from_the_official_marketplace() {
             }
         };
         let read = started.elapsed();
-        let runs = plugin.of(Provider::Codex).map(|of| (of.files.parts.servers.len(), of.files.parts.hooks.len(), of.files.parts.programs.len()));
-        println!("{name}: claude {:?}, codex {runs:?}, notes {:?}, read in {read:?}", why(&plugin, Provider::Claude), plugin.notes);
+        let runs = plugin.of(provider).map(|of| (of.files.parts.servers.len(), of.files.parts.hooks.len(), of.files.parts.programs.len()));
+        println!("{name}: claude {:?}, {} {runs:?}, notes {:?}, read in {read:?}", why(&plugin, Provider::Claude), provider.name(), plugin.notes(&ADDS_TO));
         if runs.is_ok() {
-            let added = home.add(&plugin, &[Provider::Codex]);
+            let added = home.add(&plugin, &[provider]);
             println!("  added: {added:?}");
             if added == [Ok(())] {
-                println!("  {:?}, deleted: {:?}", home.held(name, Provider::Codex).state, home.delete(name, &[Provider::Codex]));
+                println!("  {:?}, deleted: {:?}", home.held(name, provider).state, home.delete(name, &[provider]));
             }
         }
     }
