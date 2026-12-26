@@ -113,6 +113,70 @@ fn an_entry_says_no_value_that_could_be_a_key() {
     }
 }
 
+#[test]
+fn a_key_that_only_its_command_gives_away_is_hidden() {
+    for (line, shown) in [
+        ("redis-cli -h x -a hunter2 ping", "redis-cli -h x -a •••• ping"),
+        ("docker exec r /usr/bin/redis-cli -a 'a b' ping", "docker exec r /usr/bin/redis-cli -a •••• ping"),
+        ("curl -b 'session=abc; theme=dark' https://x.example", "curl -b •••• https://x.example"),
+        ("curl -sb session=abc https://x.example", "curl -sb •••• https://x.example"),
+        ("curl -bsession=abc https://x.example", "curl -b•••• https://x.example"),
+        ("curl -U me:abc --proxy-user me:abc https://x.example", "curl -U •••• --proxy-user •••• https://x.example"),
+        ("echo hunter2 | docker login -u me --password-stdin", "echo •••• | docker login -u me --password-stdin"),
+        ("cd x && echo -n 'a|b c' | docker login --password-stdin x.example; ls", "cd x && echo -n •••• | docker login --password-stdin x.example; ls"),
+        ("echo hunter2|docker login --password-stdin", "echo •••• login --password-stdin"),
+        ("printf '%s' hunter2 | gh auth login --with-token", "printf '%s' •••• | gh auth login --with-token"),
+        ("echo hunter2 | sudo -S ls", "echo •••• | sudo -S ls"),
+        ("docker login --password-stdin <<< hunter2", "docker login --password-stdin <<< ••••"),
+        ("docker login --password-stdin <<<hunter2", "docker login --password-stdin ••••"),
+        ("docker run -e API_TOKEN=abc -eDB_PASSWORD=abc --env=X_KEY=abc x", "docker run -e API_TOKEN=•••• -eDB_PASSWORD=•••• --env=•••• x"),
+        ("npm config set //registry.npmjs.org/:_authToken abc --global", "npm config set //registry.npmjs.org/:_authToken •••• --global"),
+        ("npm config set //registry.npmjs.org/:_authToken=abc", "npm config set ••••"),
+        ("npm set //registry.npmjs.org/:_authToken abc", "npm set //registry.npmjs.org/:_authToken ••••"),
+        ("git config --global github.token abc", "git config --global github.token ••••"),
+        ("aws configure set aws_secret_access_key abc", "aws configure set aws_secret_access_key ••••"),
+        ("mongosh -u me -p abc && ldapsearch -x -w abc && sqlcmd -P abc", "mongosh -u me -p •••• && ldapsearch -x -w •••• && sqlcmd -P ••••"),
+    ] {
+        assert_eq!(text_without_keys(line), shown);
+    }
+    assert_eq!(without_keys(&["curl", "-b", "session=abc; theme=dark", "https://x.example"]), "curl -b •••• https://x.example");
+    assert_eq!(without_keys(&["sh", "-c", "echo hunter2 | docker login --password-stdin"]), "sh -c echo •••• | docker login --password-stdin");
+    let started = std::time::Instant::now();
+    for part in ["x|sudo -S ", "curl -b -a ", "npm config set a.token "] {
+        text_without_keys(&part.repeat(8_000));
+    }
+    assert!(started.elapsed() < std::time::Duration::from_secs(5), "a long line took {:?}", started.elapsed());
+}
+
+#[test]
+fn an_ordinary_word_in_such_a_command_stays() {
+    for line in [
+        "grep -a hunter2 x; ls -a src; redis-cli -n 3 ping",
+        "redis-cli ping; docker run -a stdin x",
+        "curl -b cookies.txt -c jar.txt https://x.example",
+        "curl -b session=$SESSION https://x.example",
+        "git checkout -b fix=1; npm run x -- -b a=b",
+        "curl -u me https://x.example",
+        "echo hello | grep x",
+        "echo done; docker login --password-stdin < file",
+        "cat token.txt | docker login --password-stdin",
+        "echo $TOKEN | docker login -u me --password-stdin",
+        "echo \"$TOKEN\" | docker login -u me --password-stdin",
+        "echo $(aws ecr get-login-password) | docker login --password-stdin",
+        "echo start && make | tee log",
+        "echo one || sudo -S ls",
+        "docker run -e TEAM=abc -e MODE=dev -p 80:80 x",
+        "npm config set registry https://registry.npmjs.org/",
+        "npm config set fund false",
+        "git config --global credential.helper store",
+        "git config user.name me",
+        "git config github.token | wc -c",
+        "ssh -w 0:0 x; diff -w a b; cp -P a b",
+    ] {
+        assert_eq!(text_without_keys(line), line);
+    }
+}
+
 /// What [`read_from`] finds, a line for each server.
 fn lines(read: &Read) -> Vec<String> {
     let held = |h: &Held| format!("{} {}{}", h.provider.name(), h.health.label(), if h.hidden.is_some() { " hidden" } else { "" });

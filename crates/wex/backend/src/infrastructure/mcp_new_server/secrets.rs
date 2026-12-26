@@ -12,8 +12,8 @@ const NAMES: [&str; 26] = [
     "cookie", "sig", "signature", "pin", "pw", "otp", "seed",
 ];
 
-/// Last words of names that only sound like one: `--token-limit`, `--key-file`, `--token-env`.
-const NOT_NAMES: [&str; 8] = ["limit", "file", "path", "count", "type", "id", "env", "var"];
+/// Last words of names that only sound like one: `--token-limit`, `--key-file`, `--token-env`, `--password-stdin`.
+const NOT_NAMES: [&str; 9] = ["limit", "file", "path", "count", "type", "id", "env", "var", "stdin"];
 
 /// What a setting named like a secret holds when it is a switch: `--auth none`.
 const NOT_SECRETS: [&str; 4] = ["none", "true", "false", "null"];
