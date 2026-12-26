@@ -170,6 +170,26 @@ fn downloads_with_a_key_in_its_home() {
     assert!(!all.join("old").exists() && all.join("new").exists(), "what a crash left goes");
 }
 
+#[cfg(unix)]
+#[test]
+fn git_uses_the_ssh_that_this_computer_sets_but_not_that_of_a_project() {
+    in_a_home("places::downloads_with_the_computers_ssh_in_its_home");
+}
+
+#[test]
+#[ignore = "run by git_uses_the_ssh_that_this_computer_sets_but_not_that_of_a_project"]
+fn downloads_with_the_computers_ssh_in_its_home() {
+    let home = Home::here();
+    std::env::set_var("GIT_CONFIG_SYSTEM", home.at("system"));
+    git(&home.at("project"), &["init", "-q"]);
+    git(&home.at("project"), &["config", "core.sshCommand", "the-projects"]);
+    assert!(!download::ssh_is_configured());
+    write(&home.at("my-ssh"), "#!/bin/sh\necho 'me@git.invalid: Permission denied (publickey).' >&2\nexit 255\n");
+    write(&home.at("system"), &format!("[core]\nsshCommand = sh {}\n", home.at("my-ssh").display()));
+    let said = Repo::read("me@git.invalid:o/r.git").unwrap().download(&[], &Stop::default()).unwrap_err();
+    assert_eq!(said, "couldn't download me@git.invalid:o/r.git: me@git.invalid: Permission denied (publickey).");
+}
+
 /// The list in the home folder, which Codex has without a word in its settings.
 #[test]
 fn the_persons_own_marketplace_of_codex_is_found_too() {
