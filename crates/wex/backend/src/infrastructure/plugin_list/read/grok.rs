@@ -12,7 +12,7 @@ use serde_json::Value;
 use super::super::market::{by_name, Markets};
 use super::super::copies::take_out_new_pythons;
 use super::super::parts::Manifest;
-use super::super::{is_alike, is_copy_in_use, Files, For, Held, State};
+use super::super::{is_alike, is_copy_in_use, Files, For, Held, State, Why};
 use super::super::asked::Switches;
 use super::{market, named, Found, Reading, Stands};
 use crate::infrastructure::mcp_change::files::same_file;
@@ -195,11 +195,12 @@ impl Reading<'_> {
                 continue;
             }
             let is_another = state != State::Off && (self.is_not_the_one_of_the_yes(one) || beside.as_ref().is_some_and(|own| self.is_not_what_grok_installed(one, own)) || (is_one_of_two && one.is_off_in_claude || one.is_called_otherwise().is_some()) && self.takes_the_name_of_another(one));
+            let is_unclear = self.is_unclear_in_claude(one);
             let (from, end) = (self.from, self.end_of_all);
             self.add(one.found.clone(), true, |mut files| {
                 let stands = match from.stands(Provider::Grok, &one.found.id, None, files.as_deref_mut(), state.clone(), end) {
                     stands if !is_another || stands.given.is_some() || stands.waits.is_some() => stands,
-                    _ => from.waits_again(Provider::Grok, &one.found.id, files, end),
+                    _ => from.waits_again(Provider::Grok, &one.found.id, files, is_unclear, end),
                 };
                 let stands = match (one.in_claude.as_deref().filter(|id| one.is_called_otherwise().is_some() || is_one_of_two && !id.is_empty()), stands) {
                     (Some(id), Stands { state: State::NeedsYes(_), waits, given }) => Stands { state: State::NeedsYes(format!("Grok calls Claude Code's {id} by this name, and you haven't said yes to that one as it is now")), waits, given },
@@ -249,6 +250,12 @@ impl Reading<'_> {
     fn takes_the_name_of_another(&self, one: &Candidate) -> bool {
         let Some(own) = &one.in_claude else { return false };
         !self.from.yeses.was_given(For::Everywhere, Provider::Claude, own) && self.from.yeses.ids(Provider::Claude).iter().any(|id| named(id).0 == one.name())
+    }
+
+    /// Whether Kael can't read all of what Claude Code has of it, which says nothing of a change.
+    fn is_unclear_in_claude(&self, one: &Candidate) -> bool {
+        let claudes = self.read.plugins.iter().filter_map(|listed| listed.by(Provider::Claude)).find(|held| one.in_claude.as_ref() == Some(&held.id));
+        claudes.and_then(|held| held.waits.as_ref()).is_some_and(|waits| waits.why == Why::Unclear)
     }
 
     /// Whether the person said yes to this plugin of Claude Code's in Kael, but not to what is in

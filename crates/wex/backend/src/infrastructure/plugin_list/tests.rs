@@ -1133,6 +1133,22 @@ fn say_yes_to_claudes(world: &World) {
     keep(&world.at(".config/kael"), &world.sources().yeses.to(For::Everywhere, Provider::Claude, "demo@market", Some(&claudes), false).unwrap()).unwrap();
 }
 
+/// Its marketplace calls it by another name now: nothing in it changed, but Kael can't tell what Claude Code
+/// adds to it.
+#[test]
+fn grok_says_why_where_kael_cant_read_all_of_claudes() {
+    let world = World::new();
+    world.in_claude(true);
+    say_yes_to_claudes(&world);
+    assert_eq!(state(&world.one(), Provider::Grok), Some(&State::On));
+    world.write("markets/market/.claude-plugin/marketplace.json", r#"{"name":"market","owner":{"name":"me"},"plugins":[],"renames":{"demo":"new"}}"#);
+    let listed = world.one();
+    assert_eq!([Provider::Claude, Provider::Grok].map(|provider| listed.by(provider).unwrap().waits.as_ref().unwrap().why), [Why::Unclear; 2]);
+    assert!(matches!(state(&listed, Provider::Grok), Some(State::NeedsYes(why)) if why.starts_with("Kael can't read all of it in Claude Code, so nobody can tell")), "{listed:?}");
+    keep(&world.at(".config/kael"), &listed.by(Provider::Grok).unwrap().waits.clone().unwrap().yes.unwrap()).unwrap();
+    assert_eq!(state(&world.one(), Provider::Grok), Some(&State::On), "Grok gets nothing of what the marketplace adds");
+}
+
 /// A marketplace of Claude Code's can lie in a clone that the person works in, also by a link.
 #[cfg(unix)]
 #[test]
