@@ -1489,7 +1489,7 @@ fn the_page_that_deletes_names_what_stops_working() {
 
 /// A copy with one skill, under the id that an AI gives it.
 fn copy(provider: Provider, id: &str, skill: &str) -> Held {
-    let files = Files { folder: "/nowhere".into(), parts: Parts { skills: vec![skill.into()], ..Parts::default() }, ..Files::default() };
+    let files = Files { folder: "/nowhere/demo".into(), parts: Parts { skills: vec![skill.into()], ..Parts::default() }, ..Files::default() };
     Held { id: id.into(), from: id.contains('@').then(|| "shop".into()), files: Some(files), ..held(provider, State::On) }
 }
 
@@ -1504,7 +1504,12 @@ fn the_page_that_deletes_says_what_stays() {
     assert!(!of(three.clone(), &[Provider::Claude]).contains("another plugin"), "what Grok has of Claude's says nothing of Antigravity's");
     three[1] = copy(Provider::Antigravity, "demo", "y");
     assert!(of(three.clone(), &[Provider::Claude]).contains(" In antigravity it can be another plugin of the same name."));
-    assert!(!of(three, &[Provider::Claude, Provider::Antigravity]).contains("another plugin"), "it goes too");
+    assert!(!of(three.clone(), &[Provider::Claude, Provider::Antigravity]).contains("another plugin"), "it goes too");
+    let row = |held: Vec<Held>| Listed { held, ..plugin("demo", Place::Everywhere, vec![]) };
+    let ticked = |held: Vec<Held>| deleting::Deleting::of(&row(held), &[], None, vec![]).ticks.ticked();
+    assert_eq!(ticked(three.clone()), [Provider::Claude]);
+    let older = vec![copy(Provider::Claude, "demo@shop", "y"), copy(Provider::Codex, "demo@shop", "x"), copy(Provider::Antigravity, "demo", "y")];
+    assert_eq!(ticked(older), [Provider::Claude, Provider::Codex, Provider::Antigravity], "Codex has an older one, and Antigravity's is Claude Code's");
     let everywhere = plugin("demo", Place::Everywhere, vec![held(Provider::Claude, State::On), held(Provider::Codex, State::On)]);
     let in_a_project = |name: &str, from: &[Provider]| deleting::what_goes(&shelf(vec![everywhere.clone(), plugin(name, Place::Project, vec![held(Provider::Claude, State::On)])]), &everywhere, from, &[]).contains(" This project's own copy stays in Claude Code.");
     assert!(in_a_project("demo", &[Provider::Claude]) && !in_a_project("demo", &[Provider::Codex]) && !in_a_project("other", &[Provider::Claude]));

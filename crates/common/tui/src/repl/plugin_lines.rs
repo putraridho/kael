@@ -397,14 +397,10 @@ fn to_delete<'a>(shelf: &'a Shelf, line: &Line) -> Result<(&'a Listed, Vec<Provi
     let can = |plugin: &Listed| -> Vec<Provider> { plugin.held.iter().filter(|held| is_named(held) && plugin_add::keeps(plugin, held).is_none()).map(|held| held.provider).collect() };
     let ids = |plugin: &Listed| -> Vec<String> {
         let fit: Vec<&Held> = plugin.held.iter().filter(|held| can(plugin).contains(&held.provider)).collect();
-        if fit.iter().all(|held| plugin_add::is_the_same(fit[0], held) || fit.len() == 1) {
-            return fit.first().map(|held| held.id.clone()).into_iter().collect();
-        }
-        let is_one_of_them = |held: &Held| fit.iter().any(|other| other.id.contains('@') && plugin_add::is_the_same(held, other));
         let named = |held: &&Held| if held.id.contains('@') { held.id.clone() } else { format!("{} {}", held.id, held.provider.name()) };
-        let mut ids: Vec<String> = fit.iter().filter(|held| held.id.contains('@') || !is_one_of_them(held)).map(named).collect();
+        let mut ids: Vec<String> = fit.iter().filter(|held| held.id.contains('@') || plugin_add::can_be_another(plugin, held)).map(named).collect();
         ids.dedup();
-        ids
+        if ids.is_empty() { fit.first().map(|held| held.id.clone()).into_iter().collect() } else { ids }
     };
     let fit: Vec<&Listed> = all.iter().copied().filter(|plugin| plugin.pack.is_some() || !can(plugin).is_empty()).collect();
     match fit.as_slice() {
@@ -584,6 +580,8 @@ mod tests {
         assert!(to_delete(&twins, &line("", "demo@TWO", &[])).unwrap_err().contains("Name one: demo@two, demo@Two"));
     }
 
+        let older = listed("older", Place::Everywhere, vec![same(held(Provider::Claude, "older@one")), with(held(Provider::Codex, "older@one"), "b"), same(held(Provider::Antigravity, "older"))]);
+        assert_eq!(to_delete(&Shelf { plugins: vec![older], ..Shelf::default() }, &line("", "older", &[])).unwrap().1, [Provider::Claude, Provider::Codex, Provider::Antigravity], "Antigravity's is the same as Claude Code's, whatever Codex has");
     #[test]
     fn what_is_turned_on_is_shown_first_and_what_stays_is_named() {
         let host = Plugins { dir: "/x".into(), home: None, local_only: false };

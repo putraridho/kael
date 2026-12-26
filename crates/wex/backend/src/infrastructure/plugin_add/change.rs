@@ -533,6 +533,14 @@ pub fn is_the_same(one: &Held, other: &Held) -> bool {
     one.files.as_ref().zip(other.files.as_ref()).is_some_and(|(its, others)| is_alike(its, others) && version(one, its) == version(other, others))
 }
 
+/// Whether `held` may be another plugin that only has the name of the others in `listed`: its AI names no
+/// marketplace, and it is the same as none of those from one. Where none is, it has to be the same as all.
+pub fn can_be_another(listed: &Listed, held: &Held) -> bool {
+    let others = || listed.held.iter().filter(|other| other.provider != held.provider && !other.through_claude);
+    let mut from_a_market = others().filter(|other| other.id.contains('@')).peekable();
+    !held.id.contains('@') && !if from_a_market.peek().is_some() { from_a_market.any(|other| is_the_same(held, other)) } else { others().all(|other| is_the_same(held, other)) }
+}
+
 /// The repository in Grok's folder that has the plugin in `folder`.
 pub(super) fn repository(folder: &Path) -> Option<&Path> {
     folder.ancestors().find(|at| at.parent().is_some_and(|above| above.ends_with(INSTALLED)))
