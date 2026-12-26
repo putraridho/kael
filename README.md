@@ -48,6 +48,7 @@ kael
 
 - Run **`kael doctor`** to verify your provider CLIs.
 - Use **`/agents`** to see the workers that big tasks are split across, answer them, and switch them on or off.
+- Use **`/plugins`** to see, add, update and turn off the plugins of Claude Code, Codex, Antigravity and Grok in one place, and run their skills with any of them.
 - Use **`/model`** to pin a model, or **`kael-claude`** to route inside stock Claude Code (Haiku / Sonnet / Opus).
 
 ## New to the terminal?
