@@ -14,6 +14,7 @@ use kael_turn::infrastructure::party_wire::{parse_line, write_command};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
 use super::party_board;
+use super::party_chat::{self, ChatEntry};
 use crate::render::look::Look;
 use crate::render::width::{clean, clean_keep_tabs, terminal_width};
 use crate::render::Style;
@@ -53,6 +54,13 @@ pub struct Drawer {
     pub current_task: Option<String>,
     pub open_questions: Vec<OpenQuestion>,
     pub show_help: bool,
+    pub(super) task_dir: String,
+    pub(super) task_mode: String,
+    pub(super) task_status: String,
+    pub(super) task_terminals: usize,
+    pub(super) last_speaker: String,
+    pub(super) chat_scroll: usize,
+    pub(super) chat_entries: Vec<ChatEntry>,
 }
 
 impl Drawer {
@@ -70,6 +78,13 @@ impl Drawer {
             current_task: None,
             open_questions: Vec::new(),
             show_help: false,
+            task_dir: String::new(),
+            task_mode: String::new(),
+            task_status: String::new(),
+            task_terminals: 0,
+            last_speaker: "kael".into(),
+            chat_scroll: 0,
+            chat_entries: Vec::new(),
         }
     }
 
@@ -152,10 +167,17 @@ impl Drawer {
         self.mid_line = false;
         self.last_note = None;
         self.open_questions.clear();
+        self.task_status.clear();
+        self.chat_scroll = 0;
+        self.chat_entries.clear();
     }
 
     pub fn render_board_at(&self, width: usize, height: usize) -> String {
         party_board::render_board_at(self, width, height)
+    }
+
+    pub fn render_chat_at(&self, chat_input: &str, width: usize, height: usize) -> String {
+        party_chat::render_chat_at(self, chat_input, width, height)
     }
 
     pub fn render_board(&self) -> String {
@@ -212,13 +234,22 @@ impl Drawer {
                 if !epoch.is_empty() {
                     self.epoch = epoch.clone();
                 }
+                self.task_dir = dir.clone();
+                self.task_mode = mode.clone();
+                self.task_terminals = *terminals;
                 if task_changed || restarted || *last < self.last {
                     self.answer = None;
                     self.mid_line = false;
                     self.last_note = None;
                     self.open_questions.clear();
+                    self.chat_entries.clear();
+                    self.chat_scroll = 0;
+                    self.task_status.clear();
                     self.current_task = next_task;
                     self.last = if task_changed || restarted { 0 } else { *last };
+                    if restarted && !task_changed && !task.is_empty() {
+                        self.chat_entries.push(ChatEntry::Warn("Kael restarted: replaying task from start, then live.".into()));
+                    }
                 }
                 let others = match terminals.saturating_sub(1) {
                     0 => String::new(),
@@ -250,11 +281,14 @@ impl Drawer {
             PartyLine::Event(Numbered { n, .. }) if *n <= self.last => String::new(),
             PartyLine::Event(Numbered { n, event, .. }) => {
                 self.last = *n;
-                self.event(&cleaned(event))
+                let clean_event = cleaned(event);
+                party_chat::record_event(self, &clean_event);
+                self.event(&clean_event)
             }
             PartyLine::Ack { .. } => String::new(),
             PartyLine::WebLink { .. } | PartyLine::Bye { .. } => String::new(),
             PartyLine::Refused { why, .. } => {
+                self.chat_entries.push(ChatEntry::Error(format!("(not done: {})", clean(why))));
                 let close = self.close();
                 format!("{close}{}\n", self.style.dim(&format!("  (not done: {why})")))
             }
@@ -553,12 +587,18 @@ struct RawModeGuard;
 impl RawModeGuard {
     fn enter() -> std::io::Result<Self> {
         crossterm::terminal::enable_raw_mode()?;
+        let mut out = std::io::stdout();
+        let _ = out.write_all(b"\x1b[?1049h\x1b[?25l");
+        let _ = out.flush();
         Ok(Self)
     }
 }
 
 impl Drop for RawModeGuard {
     fn drop(&mut self) {
+        let mut out = std::io::stdout();
+        let _ = out.write_all(b"\x1b[?25h\x1b[?1049l");
+        let _ = out.flush();
         let _ = crossterm::terminal::disable_raw_mode();
     }
 }
@@ -641,9 +681,11 @@ fn draw_board_screen(out: &mut impl Write, drawer: &Drawer, dir: &Path, new_prom
     write_tty(out, &screen, true);
 }
 
-fn draw_chat_prompt(out: &mut impl Write, input: &str) {
-    let _ = write!(out, "\r\x1b[2K› {input}");
-    let _ = out.flush();
+fn draw_chat_screen(out: &mut impl Write, drawer: &Drawer, chat_input: &str) {
+    let (w, h) = board_dimensions();
+    let frame = drawer.render_chat_at(chat_input, w, h);
+    let screen = format!("\x1b[?2026h\x1b[H\x1b[J{frame}\x1b[?2026l");
+    write_tty(out, &screen, true);
 }
 
 enum KeyOutcome {
@@ -680,8 +722,8 @@ fn handle_new_prompt_key(
             if text.is_empty() {
                 draw_board_screen(out, drawer, dir, None);
             } else {
-                drawer.screen = Screen::Chat;
-                write_tty(out, "\x1b[2J\x1b[H", true);
+                drawer.leave_for_chat();
+                draw_chat_screen(out, drawer, "");
                 return KeyOutcome::Send(PartyCommand::NewTask {
                     id: next_cmd_id(next_id),
                     dir: dir.display().to_string(),
@@ -732,11 +774,7 @@ fn handle_board_key(
         }
         KeyCode::Char('b') if ctrl => {
             drawer.toggle_screen();
-            write_tty(out, "\x1b[2J\x1b[H", true);
-            for q in &drawer.open_questions {
-                write_tty(out, &format!("{}\n", drawer.render_question(q)), true);
-            }
-            draw_chat_prompt(out, chat_input);
+            draw_chat_screen(out, drawer, chat_input);
             KeyOutcome::Continue
         }
         KeyCode::Up | KeyCode::Char('k') => {
@@ -757,7 +795,7 @@ fn handle_board_key(
                 return KeyOutcome::Continue;
             };
             drawer.leave_for_chat();
-            write_tty(out, "\x1b[2J\x1b[H", true);
+            draw_chat_screen(out, drawer, "");
             KeyOutcome::Send(PartyCommand::Open { id: next_cmd_id(next_id), task })
         }
         KeyCode::Char('a') => {
@@ -765,7 +803,7 @@ fn handle_board_key(
                 return KeyOutcome::Continue;
             };
             drawer.leave_for_chat();
-            write_tty(out, "\x1b[2J\x1b[H", true);
+            draw_chat_screen(out, drawer, "");
             KeyOutcome::Send(PartyCommand::Accept { id: next_cmd_id(next_id), task })
         }
         KeyCode::Char('x') => match drawer.selected_suggestion() {
@@ -808,19 +846,33 @@ fn handle_chat_key(
                 KeyOutcome::Quit
             } else {
                 chat_input.clear();
-                draw_chat_prompt(out, chat_input);
+                draw_chat_screen(out, drawer, chat_input);
                 KeyOutcome::Continue
             }
+        }
+        KeyCode::PageUp => {
+            drawer.chat_scroll = drawer.chat_scroll.saturating_add(10);
+            draw_chat_screen(out, drawer, chat_input);
+            KeyOutcome::Continue
+        }
+        KeyCode::PageDown => {
+            drawer.chat_scroll = drawer.chat_scroll.saturating_sub(10);
+            draw_chat_screen(out, drawer, chat_input);
+            KeyOutcome::Continue
+        }
+        KeyCode::End if chat_input.is_empty() => {
+            drawer.chat_scroll = 0;
+            draw_chat_screen(out, drawer, chat_input);
+            KeyOutcome::Continue
         }
         KeyCode::Esc => KeyOutcome::Send(PartyCommand::Stop { id: next_cmd_id(next_id) }),
         KeyCode::Backspace => {
             chat_input.pop();
-            draw_chat_prompt(out, chat_input);
+            draw_chat_screen(out, drawer, chat_input);
             KeyOutcome::Continue
         }
         KeyCode::Enter => {
             let line = std::mem::take(chat_input);
-            write_tty(out, "\r\x1b[2K\n", true);
             match command_from_typed(typed(&line), drawer, dir, next_id) {
                 CommandAction::Quit => KeyOutcome::Quit,
                 CommandAction::ShowBoard => {
@@ -829,13 +881,17 @@ fn handle_chat_key(
                     KeyOutcome::Continue
                 }
                 CommandAction::LocalNote(note) => {
-                    write_tty(out, &format!("{}\n", drawer.style.dim(&format!("  {note}"))), true);
-                    draw_chat_prompt(out, chat_input);
+                    drawer.chat_entries.push(ChatEntry::Meta(note));
+                    draw_chat_screen(out, drawer, chat_input);
                     KeyOutcome::Continue
                 }
-                CommandAction::Send(cmd) => KeyOutcome::Send(cmd),
+                CommandAction::Send(cmd) => {
+                    drawer.chat_scroll = 0;
+                    draw_chat_screen(out, drawer, chat_input);
+                    KeyOutcome::Send(cmd)
+                }
                 CommandAction::Nothing => {
-                    draw_chat_prompt(out, chat_input);
+                    draw_chat_screen(out, drawer, chat_input);
                     KeyOutcome::Continue
                 }
             }
@@ -859,7 +915,7 @@ fn handle_chat_key(
         }
         KeyCode::Char(c) if !ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
             chat_input.push(c);
-            draw_chat_prompt(out, chat_input);
+            draw_chat_screen(out, drawer, chat_input);
             KeyOutcome::Continue
         }
         _ => KeyOutcome::Continue,
@@ -1012,6 +1068,9 @@ pub async fn party_command(dir: &Path, mode: &str, style: Style) -> i32 {
     let mut tty_events = is_raw.then(EventStream::new);
     let mut typed_rx = (!is_raw).then(typed_lines);
     let mut drawer = Drawer::new(style);
+    if is_raw {
+        drawer.screen = Screen::Board;
+    }
     let mut next_id = 0u64;
     let mut tries = 0;
     let mut chat_input = String::new();
@@ -1035,27 +1094,14 @@ pub async fn party_command(dir: &Path, mode: &str, style: Style) -> i32 {
                 line = lines.next_line() => match line {
                     Ok(Some(text)) => {
                         let Some(line) = parse_line(&text) else { continue };
-                        let is_board = matches!(line, PartyLine::Board { .. });
-                        let was_mid_line = drawer.mid_line;
                         let shown = drawer.draw(&line);
-                        if is_board {
-                            if drawer.screen == Screen::Board && is_raw {
-                                draw_board_screen(&mut out, &drawer, &dir, new_prompt.as_deref());
-                            } else if !shown.is_empty() {
-                                write_tty(&mut out, &shown, is_raw);
+                        if is_raw {
+                            match drawer.screen {
+                                Screen::Board => draw_board_screen(&mut out, &drawer, &dir, new_prompt.as_deref()),
+                                Screen::Chat => draw_chat_screen(&mut out, &drawer, &chat_input),
                             }
-                        } else if drawer.screen == Screen::Chat && !shown.is_empty() {
-                            if is_raw {
-                                if !was_mid_line {
-                                    write_tty(&mut out, "\r\x1b[2K", true);
-                                }
-                                write_tty(&mut out, &shown, true);
-                                if !drawer.mid_line {
-                                    draw_chat_prompt(&mut out, &chat_input);
-                                }
-                            } else {
-                                write_tty(&mut out, &shown, false);
-                            }
+                        } else if !shown.is_empty() {
+                            write_tty(&mut out, &shown, false);
                         }
                     }
                     _ => break true,
@@ -1063,8 +1109,9 @@ pub async fn party_command(dir: &Path, mode: &str, style: Style) -> i32 {
                 event = next_tty_event(&mut tty_events) => {
                     let key = match event {
                         Some(Ok(TermEvent::Resize(_, _))) => {
-                            if drawer.screen == Screen::Board {
-                                draw_board_screen(&mut out, &drawer, &dir, new_prompt.as_deref());
+                            match drawer.screen {
+                                Screen::Board => draw_board_screen(&mut out, &drawer, &dir, new_prompt.as_deref()),
+                                Screen::Chat => draw_chat_screen(&mut out, &drawer, &chat_input),
                             }
                             continue;
                         }
@@ -1115,7 +1162,15 @@ pub async fn party_command(dir: &Path, mode: &str, style: Style) -> i32 {
         if !lost {
             return 0;
         }
-        write_tty(&mut out, &format!("\n{}\n", style.dim("  (the connection to the daemon was lost; joining again)")), is_raw);
+        if is_raw {
+            drawer.chat_entries.push(ChatEntry::Warn("connection to daemon lost; reconnecting…".into()));
+            match drawer.screen {
+                Screen::Board => draw_board_screen(&mut out, &drawer, &dir, new_prompt.as_deref()),
+                Screen::Chat => draw_chat_screen(&mut out, &drawer, &chat_input),
+            }
+        } else {
+            write_tty(&mut out, &format!("\n{}\n", style.dim("  (the connection to the daemon was lost; joining again)")), false);
+        }
     }
 }
 
@@ -2066,5 +2121,66 @@ mod tests {
                 "golden mismatch for {case}: what `Drawer::new(Style::off())` draws from {case}.jsonl differs from {case}.txt"
             );
         }
+    }
+
+    #[test]
+    fn fullscreen_chat_renders_gutter_pinned_question_card_no_status_spam_and_scrolls() {
+        use crate::render::display_width;
+
+        let mut drawer = Drawer::new(Style::off());
+        drawer.draw(&PartyLine::Joined {
+            task: "t1".into(),
+            dir: "/repo".into(),
+            mode: "ask".into(),
+            first: 0,
+            last: 0,
+            terminals: 2,
+            epoch: "e1".into(),
+        });
+        drawer.draw(&PartyLine::Board { tasks: vec![board_task("t1", "Fix login", "working", "important")] });
+        drawer.draw(&event(1, PartyEvent::User { text: "check the logs".into() }));
+        drawer.draw(&event(2, PartyEvent::Route { text: "task: standard -> claude-opus-5-5".into(), provider: Some("claude".into()), model: Some("claude-opus-5-5".into()) }));
+        drawer.draw(&event(3, PartyEvent::Status { status: "working".into() }));
+        drawer.draw(&event(4, PartyEvent::TextDelta { answer: 1, text: "Checking ".into() }));
+        drawer.draw(&event(5, PartyEvent::Text { answer: 1, text: "Checking now.".into() }));
+        drawer.draw(&event(6, PartyEvent::Status { status: "waiting for you".into() }));
+        drawer.draw(&event(
+            7,
+            PartyEvent::Question {
+                id: "q1".into(),
+                ask: "Bash".into(),
+                summary: "ls -la".into(),
+                choices: vec!["allow".into(), "deny".into()],
+            },
+        ));
+
+        for (w, h) in [(120, 30), (80, 24), (60, 20)] {
+            let frame = drawer.render_chat_at("draft", w, h);
+            assert!(!frame.contains('\x1b'), "NO_COLOR frame has escapes at {w}x{h}");
+            assert!(frame.lines().all(|l| display_width(l) <= w), "overflow at {w}x{h}:\n{frame}");
+            assert!(frame.contains("Fix login") && frame.contains("● waiting"), "{frame}");
+            assert!(frame.contains("you") && frame.contains("opus") && frame.contains("Checking now."), "{frame}");
+            assert!(!frame.contains("status: working") && !frame.contains("status: waiting"), "no status spam in transcript:\n{frame}");
+            assert!(frame.contains("╭─") && frame.contains("[q1] Bash: ls -la") && frame.contains("press 1..2 or /answer <choice>"), "{frame}");
+            assert!(frame.contains("› draft"), "{frame}");
+        }
+
+        assert_eq!(
+            drawer.render_chat_at("", 36, 8),
+            "Terminal too small (need 40×10)\nResize window or press q to quit\n"
+        );
+
+        let mut colored = Drawer::new(Style::on());
+        colored.draw(&PartyLine::Joined { task: "t1".into(), dir: "/repo".into(), mode: "ask".into(), first: 0, last: 0, terminals: 1, epoch: "e1".into() });
+        colored.draw(&event(1, PartyEvent::User { text: "hi".into() }));
+        let painted = colored.render_chat_at("", 80, 24);
+        assert!(painted.contains('\x1b'));
+        assert!(painted.lines().all(|l| display_width(l) <= 80), "{painted}");
+
+        let (mut next_id, mut input, mut out) = (0u64, String::new(), Vec::new());
+        handle_chat_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE), &mut drawer, Path::new("/repo"), &mut next_id, &mut input, &mut out);
+        assert_eq!(drawer.chat_scroll, 10);
+        handle_chat_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE), &mut drawer, Path::new("/repo"), &mut next_id, &mut input, &mut out);
+        assert_eq!(drawer.chat_scroll, 0);
     }
 }

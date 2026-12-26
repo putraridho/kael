@@ -23,7 +23,7 @@ pub(super) fn status_role(status: &str) -> Role {
     }
 }
 
-fn status_label(status: &str) -> Cow<'_, str> {
+pub(super) fn status_label(status: &str) -> Cow<'_, str> {
     match status {
         "waiting for you" => Cow::Borrowed("● waiting"),
         "working" => Cow::Borrowed("◌ working"),
@@ -55,7 +55,7 @@ fn key_token(key: &str, label: &str, lk: &Look) -> String {
     }
 }
 
-fn join_footer(items: &[(&str, &str)], width: usize, lk: &Look) -> String {
+pub(super) fn join_footer(items: &[(&str, &str)], width: usize, lk: &Look) -> String {
     let sep = lk.rule_ink(" · ");
     let row = items.iter().map(|(k, l)| key_token(k, l, lk)).collect::<Vec<_>>().join(&sep);
     truncate_to_width(&row, width)
