@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Kael Party</title>
+  <link rel="stylesheet" href="/page.css">
+  <script type="module" src="/page.js"></script>
+</head>
+<body>
+  <noscript><p class="notice">Kael Party needs JavaScript.</p></noscript>
+
+  <div id="banner" class="banner" role="alert" hidden>
+    <span id="banner-text"></span>
+    <button id="banner-pair" type="button" hidden>Enter a pairing code</button>
+  </div>
+
+  <main id="pairing" class="pairing" hidden>
+    <h1>Kael Party</h1>
+    <p class="muted">Enter the pairing code shown by <code>kael party --web</code>.</p>
+    <form id="pair-form" method="post">
+      <input id="code" type="text" aria-label="Pairing code" placeholder="8-character code"
+             autocomplete="off" autocapitalize="characters" spellcheck="false" required>
+      <button id="connect" type="submit">Connect</button>
+    </form>
+    <p id="pair-error" class="error" role="alert"></p>
+  </main>
+
+  <main id="board" class="board" hidden>
+    <header>
+      <h1>Kael Party · Board</h1>
+      <span class="muted">watch only</span>
+      <span class="link muted" role="status"></span>
+    </header>
+    <div id="groups"></div>
+  </main>
+
+  <main id="task" class="task" hidden>
+    <header>
+      <button id="back" type="button">← Board</button>
+      <h1 id="task-title"></h1>
+      <span id="task-status" class="status"></span>
+      <span class="link muted" role="status"></span>
+      <div id="task-dir" class="dir muted"></div>
+    </header>
+    <section id="questions" class="callout" hidden>
+      <p id="answer-hint" class="hint"></p>
+      <div id="question-list"></div>
+    </section>
+    <pre id="output" tabindex="0" aria-label="Task output"></pre>
+  </main>
+</body>
+</html>

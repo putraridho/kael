@@ -28,7 +28,14 @@ use super::web_auth::{
 };
 use super::{lock, send, PartyHost};
 
-const PLACEHOLDER_HTML: &str = "<!doctype html><title>Kael Party</title>";
+const INDEX_HTML: &str = include_str!("../../../web/index.html");
+const PAGE_JS: &str = include_str!("../../../web/page.js");
+const PAGE_CSS: &str = include_str!("../../../web/page.css");
+const PARTY_VIEW_JS: &str = include_str!("../../../web/party_view.js");
+const HTML_TYPE: &str = "text/html; charset=utf-8";
+const JS_TYPE: &str = "application/javascript; charset=utf-8";
+const CSS_TYPE: &str = "text/css; charset=utf-8";
+const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 const UNAVAILABLE: &str = "web page unavailable";
 const MAX_WATCHERS: usize = 32;
 const WS_SEND_TIMEOUT: Duration = Duration::from_secs(5);
@@ -111,6 +118,9 @@ impl PartyHost {
 fn build_router(state: WebState) -> Router {
     Router::new()
         .route("/", get(index))
+        .route("/page.js", get(page_js))
+        .route("/page.css", get(page_css))
+        .route("/party_view.js", get(party_view_js))
         .route("/session", post(create_session).layer(DefaultBodyLimit::max(4096)))
         .route("/ws", get(ws_handler))
         .fallback(|| async { StatusCode::NOT_FOUND })
@@ -121,6 +131,7 @@ fn build_router(state: WebState) -> Router {
 async fn security_headers(req: Request<Body>, next: Next) -> Response {
     let mut resp = next.run(req).await;
     let headers = resp.headers_mut();
+    headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(CSP));
     headers.insert(HeaderName::from_static("cross-origin-resource-policy"), HeaderValue::from_static("same-origin"));
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
@@ -181,16 +192,27 @@ fn ws_protocol_header(headers: &HeaderMap) -> Option<String> {
     }
 }
 
-async fn index(State(state): State<WebState>, headers: HeaderMap) -> Response {
-    if !check_host_and_fetch_site(&headers, state.port) {
+fn static_file(headers: &HeaderMap, port: u16, content_type: &'static str, body: &'static str) -> Response {
+    if !check_host_and_fetch_site(headers, port) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    (
-        StatusCode::OK,
-        [(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"))],
-        PLACEHOLDER_HTML,
-    )
-        .into_response()
+    (StatusCode::OK, [(header::CONTENT_TYPE, HeaderValue::from_static(content_type))], body).into_response()
+}
+
+async fn index(State(state): State<WebState>, headers: HeaderMap) -> Response {
+    static_file(&headers, state.port, HTML_TYPE, INDEX_HTML)
+}
+
+async fn page_js(State(state): State<WebState>, headers: HeaderMap) -> Response {
+    static_file(&headers, state.port, JS_TYPE, PAGE_JS)
+}
+
+async fn page_css(State(state): State<WebState>, headers: HeaderMap) -> Response {
+    static_file(&headers, state.port, CSS_TYPE, PAGE_CSS)
+}
+
+async fn party_view_js(State(state): State<WebState>, headers: HeaderMap) -> Response {
+    static_file(&headers, state.port, JS_TYPE, PARTY_VIEW_JS)
 }
 
 async fn create_session(
@@ -549,6 +571,8 @@ mod tests {
         assert!(headers_lower.contains("x-content-type-options: nosniff"), "{headers_lower}");
         assert!(headers_lower.contains("referrer-policy: no-referrer"), "{headers_lower}");
         assert!(headers_lower.contains("cache-control: no-store"), "{headers_lower}");
+        let csp = format!("content-security-policy: {CSP}");
+        assert!(headers_lower.lines().any(|line| line == csp), "{headers_lower}");
     }
 
     async fn exchange_code(port: u16, code: &str) -> (u16, String, Option<String>) {
@@ -941,7 +965,7 @@ mod tests {
         let (st, head, body) = http_raw(port, &format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")).await;
         assert_eq!(st, 200);
         assert_security_headers(&head);
-        assert_eq!(body, PLACEHOLDER_HTML);
+        assert_eq!(body, INDEX_HTML);
 
         let (st, head, _) = http_raw(port, &format!("GET /missing HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")).await;
         assert_eq!(st, 404);
@@ -1076,6 +1100,44 @@ mod tests {
         let (st, _, _) = http_raw(port, &format!("GET /ws HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nSec-WebSocket-Protocol: kael, kael.{}\r\nConnection: close\r\n\r\n", tokens[0])).await;
         assert_eq!(st, 401, "evicted first session rejected");
         let _ws = connect_ws(port, "", &tokens[8]).await;
+    }
+
+    #[tokio::test]
+    async fn static_files_are_typed_guarded_and_carry_the_security_headers() {
+        let host = PartyHost::new(panicking_maker(), Arc::new(|| 1_000));
+        let (port, _) = host.ensure_web_and_code().expect("web server");
+
+        for (path, content_type, expected) in [
+            ("/", "text/html; charset=utf-8", INDEX_HTML),
+            ("/page.js", "application/javascript; charset=utf-8", PAGE_JS),
+            ("/page.css", "text/css; charset=utf-8", PAGE_CSS),
+            ("/party_view.js", "application/javascript; charset=utf-8", PARTY_VIEW_JS),
+        ] {
+            for site in ["", "Sec-Fetch-Site: same-origin\r\n", "Sec-Fetch-Site: none\r\n"] {
+                let request = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{site}Connection: close\r\n\r\n");
+                let (status, head, body) = http_raw(port, &request).await;
+                assert_eq!(status, 200, "{request}");
+                let typed = format!("content-type: {content_type}");
+                assert!(head.lines().any(|line| line == typed), "{head}");
+                assert_security_headers(&head);
+                assert_eq!(body, expected, "{path}");
+            }
+
+            for headers in [
+                "Host: evil.example\r\n".to_string(),
+                format!("Host: localhost:{port}\r\n"),
+                format!("Host: 127.0.0.1:{port}\r\nSec-Fetch-Site: cross-site\r\n"),
+                format!("Host: 127.0.0.1:{port}\r\nSec-Fetch-Site: same-site\r\n"),
+            ] {
+                let request = format!("GET {path} HTTP/1.1\r\n{headers}Connection: close\r\n\r\n");
+                let (status, head, body) = http_raw(port, &request).await;
+                assert_eq!(status, 403, "{request}");
+                assert_security_headers(&head);
+                assert!(body.is_empty(), "{body}");
+            }
+        }
+
+        host.close_web_watchers("idle").await;
     }
 
     #[tokio::test]

@@ -184,6 +184,8 @@ pub struct PartyHello {
 }
 ```
 
+A browser sends no hello. It watches over WebSocket `/ws?task=<key>&after=<u64>&epoch=<epoch>` (watch mode, read-only) and gets the same lines as 6.2.
+
 `Hello::dir` is the project. `Hello::conversation` is the task's key. `None` means
 the open task of that folder (slice 1), or the board (slice 2 on).
 
@@ -202,6 +204,15 @@ the open task of that folder (slice 1), or the board (slice 2 on).
 `epoch` is set and differs from the daemon's, `after` counts in another run, so the
 daemon sends every event from the first. The terminal then draws the task again
 from its first event, and says Kael restarted.
+`web_link` answers a terminal's `web_link` command with the browser address and pairing
+code. `bye` tells a terminal or tab the daemon is leaving; `why` is `"idle"` or
+`"superseded"` (a newer daemon took over):
+
+```json
+{"v":1,"type":"web_link","id":"c14","url":"http://127.0.0.1:<port>/","code":"<8 chars>"}
+{"v":1,"type":"bye","why":"idle"}
+```
+
 `board` is sent from slice 2: once after `joined`, and again whenever it changes.
 
 ### 6.3 Event kinds
@@ -255,13 +266,15 @@ pieces it drew for that `answer` with `text`.
 {"v":1,"type":"open","id":"c11","task":"<key>"}
 {"v":1,"type":"resolve","id":"c12","task":"<key>"}
 {"v":1,"type":"reopen","id":"c13","task":"<key>"}
+{"v":1,"type":"accept","id":"c14","task":"<key>"}
+{"v":1,"type":"dismiss","id":"c15","task":"<key>"}
+{"v":1,"type":"web_link","id":"c16"}
 ```
 
 `id` is made by the terminal. Every command gets exactly one `ack` or `refused`
 with the same `id`. A `refused` with an empty `id` answers the hello: a terminal that
 joins straight into a suggested task gets the empty `joined`, then
-`refused` `accept or dismiss the suggestion first`, then the board. Slice 1 has `send` and `stop` only. `answer` is slice 3. The
-last four are slice 2.
+`refused` `accept or dismiss the suggestion first`, then the board. Slice 1 has `send` and `stop`; slice 2 adds `new_task`, `open`, `resolve`, and `reopen`; slice 3 adds `answer`; slice 5 adds `accept` and `dismiss`; slice 6 adds `web_link`.
 
 ## 7. The slices
 
@@ -539,9 +552,23 @@ untrusted text, so they need a fixed prompt template, `ask` mode and redaction f
 **Done when.** A page connected by WebSocket to the daemon receives the lines of
 section 6 unchanged and shows the same events as a terminal on the same task (R8).
 
+**Built as (2026-12-26).** Done in two pull requests (6a, 6b). The browser is watch-only.
+
+- A loopback Axum server binds lazily, on the first `web_link` command, to a random port
+  on `127.0.0.1`. `kael party --web` asks for it, prints the URL and code, opens the browser.
+- Pairing: the one-time code is posted to `/session`, which returns a token kept in
+  `sessionStorage`; the WebSocket opens with subprotocol `kael.<token>`.
+- Every request is checked for loopback `Host`, `Origin` and `Sec-Fetch-Site`; responses
+  carry CORP and a strict CSP. The page renders with `textContent` only.
+- `party_view.js` is a pure ES module; a golden test (`party_view.test.mjs`) keeps its
+  output equal to `Drawer::draw` for the same events.
+- A tab never keeps the daemon alive; the idle exit sends `bye` to open tabs.
+- Threat model: local programs of the same user are trusted; the browser and pages are not.
+  Extensions with access to `127.0.0.1` can still read the page or token.
+
 ## 8. Not now
 
-Browser page. WebSocket. Phone app. Changes to the desktop app. Reaching the machine
+Phone app. Changes to the desktop app. Reaching the machine
 from outside. More than one person. Anything hosted. A limit on party size.
 
 **TOON on the wire.** The protocol's JSON is written only in
@@ -557,8 +584,8 @@ Decide it when there is a log big enough to measure.
 | --- | --- |
 | A message sent while the task's turn runs: queue it (slice 1 does) or add it to the running turn (`Ui::steering`)? | after slice 1 |
 | Which permission mode a task has when no terminal is connected. | slice 3 |
-| How one daemon serves terminals whose settings or keys differ (F19). | slice 4 |
-| How the person is told a task needs them. | slice 4 |
+| ~~How one daemon serves terminals whose settings or keys differ (F19).~~ Built in slice 4. | slice 4 |
+| ~~How the person is told a task needs them.~~ Desktop notification or `ntfy` (slice 4). | slice 4 |
 | ~~Where suggested tasks come from first~~: schedules first; later pull requests only when authored by the person or their review is requested (decided 2026-12-26). How GitHub reaches the machine is still open. | slice 5 |
 
 ## 10. Rules of this repository
