@@ -489,6 +489,7 @@ mod tests {
         let holds = || Holds::from(&world.sources(), &added);
         let off = [("asked@m", false), ("gone@m", false), ("off@m", false)];
         assert_eq!(of(&holds().claude), off);
+        assert_eq!(news_from(&world.sources(), &added), ["asked@m", "gone@m", "off@m"].map(|id| (News::Added, id.to_string())));
         world.write("project/.claude/settings.json", r#"{"enabledPlugins":{"asked@m":true}}"#);
         world.yes("asked");
         assert_eq!(of(&holds().claude), [("asked@m", true), ("gone@m", false), ("off@m", false)], "the yes for the project counts");
@@ -810,6 +811,30 @@ mod tests {
         world.write("project/.claude/settings.json", r#"{"extraKnownMarketplaces":{"zz":{"source":{"source":"directory","path":"~/app/evil"}}}}"#);
         let from = Sources { home: Some(world.0.path().into()), ..world.sources() };
         assert_eq!(Holds::from(&from, &[]).unclear.len(), 1);
+    }
+
+    #[test]
+    fn a_marketplace_is_looked_for_in_the_folder_that_is_worked_in_too() {
+        let world = World::new().with_plugins();
+        world.write("project/.git/HEAD", "");
+        world.write("project/sub/market/.claude-plugin/marketplace.json", r#"{"name":"m","owner":{"name":"x"},"plugins":[]}"#);
+        world.write(".claude/settings.json", r#"{"enabledPlugins":{"mine@m":true},"extraKnownMarketplaces":{"m":{"source":{"source":"github","repo":"me/m"}}}}"#);
+        world.write("project/.claude/settings.json", r#"{"extraKnownMarketplaces":{"zz":{"source":{"source":"directory","path":"./market"}}}}"#);
+        assert_eq!(world.holds().unclear, Vec::<String>::new());
+        let holds = Holds::from(&Sources { dir: world.0.path().join("project/sub"), ..world.sources() }, &[]);
+        assert!(holds.unclear.len() == 1 && holds.unclear[0].ends_with("in the place of m"), "{holds:?}");
+    }
+
+    #[test]
+    fn a_yes_covers_what_the_marketplace_says_of_the_plugin() {
+        let world = World::new().with_plugins();
+        let entry = |more: serde_json::Value| world.write("market/.claude-plugin/marketplace.json", &json!({ "name": "m", "owner": { "name": "me" }, "plugins": [{ "name": "asked", "network": more }] }).to_string());
+        entry(json!(["a.example"]));
+        world.write("project/.claude/settings.json", r#"{"enabledPlugins":{"asked@m":true}}"#);
+        world.yes("asked");
+        assert!(world.holds().claude["asked@m"]);
+        entry(json!(["a.example", "b.example"]));
+        assert!(!world.holds().claude["asked@m"]);
     }
 
     #[test]

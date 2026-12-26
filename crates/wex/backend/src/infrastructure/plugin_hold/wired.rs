@@ -87,6 +87,28 @@ fn claude_in_its_home() {
 }
 
 #[test]
+fn a_turn_notes_that_a_plugin_with_a_yes_isnt_off_any_more() {
+    in_a_home("notes_in_its_home");
+}
+
+#[test]
+#[ignore = "run by a_turn_notes_that_a_plugin_with_a_yes_isnt_off_any_more"]
+fn notes_in_its_home() {
+    write(&home().join("project/.claude/skills/kit/.claude-plugin/plugin.json"), r#"{"name":"kit"}"#);
+    let is_on_for_all = |on: bool| write(&home().join(".claude/settings.json"), &json!({ "enabledPlugins": { "kit@skills-dir": on } }).to_string());
+    is_on_for_all(false);
+    let from = Sources::of_the_person(&turn().dir, Some(&home()));
+    let kit = read(&from).plugins.into_iter().find(|listed| listed.name == "kit").unwrap();
+    keep(from.kael.as_deref().unwrap(), kit.takes_a_yes()[0].waits.as_ref().unwrap().yes.as_ref().unwrap()).unwrap();
+    let is_on = || Holds::of(&turn().dir, &[]).claude["kit@skills-dir"];
+    assert!(is_on() && is_on(), "the yes was to one that was off");
+    is_on_for_all(true);
+    Holds::of(&turn().dir, &[]);
+    is_on_for_all(false);
+    assert!(!is_on(), "the person turned it off after that");
+}
+
+#[test]
 fn a_codex_thread_goes_without_what_waits() {
     in_a_home("codex_in_its_home");
 }
