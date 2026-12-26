@@ -195,7 +195,7 @@ fn not_yet(shelf: &Shelf, plugin: &Listed, on: &[Provider]) -> Vec<String> {
 
 /// That Grok, which uses the `plugin` that Claude Code has, has it on or off since that was `done` there.
 fn groks_too(shelf: &Shelf, plugin: &Listed, done: &[(Provider, Result<(), String>)]) -> Option<String> {
-    done.iter().find(|(provider, done)| *provider == Provider::Claude && done.is_ok())?;
+    done.iter().find(|(provider, _)| *provider == Provider::Claude)?;
     let was = plugin.by(Provider::Grok).filter(|held| held.through_claude)?;
     let now = its_rows(shelf, plugin).into_iter().find_map(|row| row.by(Provider::Grok));
     let is = now.is_some_and(plugin_add::is_on);
