@@ -1,7 +1,7 @@
 //! Owns the commands that need no providers and no terminal setup: `update`, `uninstall`,
 //! `plugins`, `ext`, `check` and `agents`.
 
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
 use crate::render::Style;
 
 /// `kael update [--yes]`: the same as `/update`, from the shell. Asks on the terminal unless
@@ -133,7 +133,7 @@ pub(super) fn ext_command(action: &crate::app::extension_cli::ExtAction, no_colo
         return 1;
     };
     let outcome = crate::app::extension_cli::run(action, &user, style);
-    println!("{}", outcome.text);
+    let _ = writeln!(std::io::stdout(), "{}", outcome.text);
     outcome.code
 }
 
