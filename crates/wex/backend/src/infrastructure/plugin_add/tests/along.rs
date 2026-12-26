@@ -688,6 +688,32 @@ fn ends_in_odd_ways() {
     git(&home.at("shop"), &["commit", "-qam", "three"]);
     let newest = read_newest(&home.sources(), &home.row("demo"), None, &home.have(), &Stop::default()).unwrap();
     git(&home.at(".claude/plugins/marketplaces/shop"), &["pull", "-q"]);
+    let yeses = std::fs::read_to_string(&approved).unwrap();
+    let as_before = || {
+        does(&home, &script, &[]);
+        home.claude("plugin uninstall needy@shop");
+        if approved.is_dir() {
+            std::fs::remove_dir(&approved).unwrap();
+        }
+        write(&approved, &yeses);
+        let two = std::fs::read_to_string(&manifest).unwrap().replace("3.0.0", "2.0.0");
+        write(&home.at(".claude/plugins/cache/shop/demo/1/.claude-plugin/plugin.json"), &two);
+        assert_eq!((holds(), home.held("demo", Provider::Claude).state), (None, State::On));
+    };
+    does(&home, &script, &[("update", "late")]);
+    assert_eq!(update(&newest), "it is updated, but Claude Code got needy@shop in the same moment. If you didn't add that yourself, look at it: /plugins. Kael keeps off what you haven't read until you say yes to it");
+    assert_eq!(holds(), Some(false), "also after an update that went well");
+    as_before();
+    does(&home, &script, &[("update", r#"late; : > "$HOME/late""#)]);
+    let said = update(&newest);
+    assert!(said.contains("Kael can't tell what it has now, and keeps it off") && said.contains("Claude Code got needy@shop in the same moment"), "{said}");
+    std::fs::remove_file(home.at("late")).unwrap();
+    assert_eq!(holds(), Some(false), "also where there was no time to look at what came");
+    as_before();
+    does(&home, &script, &[("update", r#"late; rm "$HOME/kael/plugins-approved"; mkdir "$HOME/kael/plugins-approved""#)]);
+    let said = update(&newest);
+    assert!(said.starts_with("it is updated, but Kael couldn't keep your yes to it (") && said.contains("Claude Code got needy@shop in the same moment") && said.contains("Careful: Kael couldn't keep off what you haven't read ("), "{said}");
+    as_before();
     does(&home, &script, &[("update", r#"late; echo no > "$root/cache/shop/demo/is-there""#)]);
     assert_eq!(update(&newest), "something went wrong. It isn't there any more: add demo again. Claude Code got needy@shop in the same moment. If you didn't add that yourself, look at it: /plugins. Kael keeps off what you haven't read until you say yes to it");
     assert_eq!(holds(), Some(false));
@@ -806,6 +832,15 @@ fn fails_and_leaves_another() {
     let said = home.add(&home.read("o/shop", "demo"), &[Provider::Claude])[0].clone().unwrap_err();
     assert!(said.contains("so Kael deleted it there again") && home.names() == ["bare"], "{said}");
     assert!(home.held("bare", Provider::Claude).is_held_back());
+
+    write(&home.at("claude"), &fake);
+    home.claude("plugin uninstall bare@shop");
+    std::fs::remove_file(home.at("kael/plugins-approved")).unwrap();
+    let elsewhere = swaps.replace("cache/shop", "cache/mall");
+    write(&home.at("claude"), &fake.replacen("uninstall*|remove*)", &format!("uninstall*|remove*) {elsewhere}"), 1));
+    let said = home.add(&home.read("o/shop", "demo"), &[Provider::Claude])[0].clone().unwrap_err();
+    assert!(said.contains("so Kael deleted it there again") && home.names() == ["bare"], "{said}");
+    assert_eq!(Holds::from(&home.sources(), &[]).claude.get("bare@mall"), Some(&false), "one from another marketplace takes no place of this one");
 }
 
 /// Claude Code can put another one in the place of a plugin while it turns that on, or off again.

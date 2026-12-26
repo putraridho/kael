@@ -100,15 +100,13 @@ pub(super) fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &
     let now = Has::now(from, provider);
     others.settle(user, &now)?;
     if let Some(why) = &now.unread {
-        Along::by_chance(from, &before, &now, &id).hold(user)?;
-        return Err(format!("Kael can't tell whether it was added, and keeps it off: {why}"));
+        let meanwhile = Along::by_chance(from, &before, &now, &id);
+        return meanwhile.said_with("added", Err(format!("Kael can't tell whether it was added, and keeps it off: {why}")), meanwhile.hold(user));
     }
     let along = Along::with(from, &before, &now, &id);
     let is_held = along.hold(user);
     let kept = keep_what_came(from, user, plugin, provider, done, (&before, &now, &along));
-    if kept.is_err() {
-        Along::by_chance(from, &before, &Has::now(from, provider), &id).hold(user)?;
-    }
+    let is_held = if kept.is_err() { Along::by_chance(from, &before, &Has::now(from, provider), &id).hold(user).and(is_held) } else { is_held };
     along.said_with("added", kept, is_held)
 }
 
@@ -170,7 +168,7 @@ pub(super) fn keep_as_read(from: &Sources, plugin: &ToAdd, provider: Provider) -
     let says_the_same = says_now.as_ref().is_none_or(|now| now.says_as(&read_by.files));
     let is_it = is_copy(&plugin.folder, &files.folder, provider, end + PATIENCE) && plugin.is_as_read() && says_the_same && !brings_more(&read_by.files, says_now.as_ref().unwrap_or(&files));
     match from.yeses.to(For::Everywhere, provider, &id, Some(&files), false).filter(|_| is_it) {
-        Some(yes) => keep_only(user, &yes)?,
+        Some(yes) => keep_only(user, &yes).map_err(|why| format!("it is added, but Kael couldn't keep your yes to it ({why}), so it stays off here until you say yes"))?,
         None => return Ok(Err(Differs::Files)),
     }
     let now = Has::now(from, provider);
@@ -392,6 +390,13 @@ fn take_out_again(from: &Sources, user: &Path, provider: Provider, id: Option<&s
     format!("{why}, and {}", along.not_undone(&left, are_off, provider))
 }
 
+/// How long Kael looks at what a provider has. A test leaves none from the moment that it writes the file
+/// named there.
+fn patience() -> Duration {
+    let has_none = cfg!(test) && std::env::var_os("KAEL_TEST_LATE").is_some_and(|file| Path::new(&file).exists());
+    if has_none { Duration::ZERO } else { PATIENCE }
+}
+
 /// The plugins that a provider has now.
 pub(super) struct Has {
     /// Its own copies, in this project too.
@@ -425,7 +430,7 @@ impl Has {
     }
 
     pub(super) fn now(from: &Sources, provider: Provider) -> Self {
-        Self::within(PATIENCE, from, provider)
+        Self::within(patience(), from, provider)
     }
 
     pub(super) fn within(patience: Duration, from: &Sources, provider: Provider) -> Self {
@@ -617,19 +622,22 @@ pub fn delete(from: &Sources, listed: &Listed, providers: &[Provider], stop: &St
         let done = uninstall(from, held.provider, &held.id, false, stop);
         let now = Has::now(from, held.provider);
         let along = Along::by_chance(from, &before, &now, &held.id);
-        along.hold(user)?;
+        let is_held = along.hold(user);
         if let Some(why) = now.unread {
-            return Err(format!("Kael can't tell whether it is gone: {why}"));
+            return along.said_with("deleted", Err(format!("Kael can't tell whether it is gone: {why}")), is_held);
         }
         if let Some(other) = now.own(&held.id).and_then(Held::folder).filter(|other| held.provider == Provider::Grok && Some(*other) != held.folder() && held.folder().is_some_and(|gone| !gone.exists())) {
             return Err(format!("it deleted that one, but has another one called {} from {}. To delete it too, do this again", held.id, other.display()));
         }
         if now.own(&held.id).is_some() {
-            return along.said_with("deleted", Err(done.err().unwrap_or_else(|| "it says that it deleted the plugin, but it is still there".into())), Ok(()));
+            let why = done.err().unwrap_or_else(|| "it says that it deleted the plugin, but it is still there".into());
+            let is_only_named = held.provider == Provider::Claude && held.files.is_none();
+            let why = if is_only_named { format!("its files are gone, and Claude Code deletes only what is installed. To be rid of it, turn it off: /plugins off {} claude", listed.name) } else { why };
+            return along.said_with("deleted", Err(why), is_held);
         }
         let with_it = Some(Provider::Grok).filter(|_| held.provider == Provider::Claude);
-        with_it.into_iter().chain([held.provider]).try_for_each(|provider| forget(user, provider, &held.id)).map_err(|why| format!("it is deleted, but your yes to it couldn't be taken back: {why}"))?;
-        along.said_with("deleted", if held.provider == Provider::Grok { done } else { Ok(()) }, Ok(()))
+        let taken_back = with_it.into_iter().chain([held.provider]).try_for_each(|provider| forget(user, provider, &held.id)).map_err(|why| format!("it is deleted, but your yes to it couldn't be taken back: {why}"));
+        along.said_with("deleted", taken_back.and(if held.provider == Provider::Grok { done } else { Ok(()) }), is_held)
     };
     let done: Done = listed.held.iter().filter(|held| providers.contains(&held.provider)).map(|held| (held.provider, one(held))).collect();
     let is_kaels = |provider: &Provider| listed.by(*provider).is_some_and(|held| held.id == format!("{}@{}", listed.name, kaels::NAME));
