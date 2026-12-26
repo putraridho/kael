@@ -542,8 +542,17 @@ fn a_plugin_is_turned_off_and_updated_and_deleted_from_the_shell(w: &World) -> R
     on.expect("Turned on tidy in codex", 20, "that it is on again")?;
     drop(on);
 
-    let mut r = Pty::start(w, &["plugins", "delete", "tidy", "--yes"], "plugin-shell-delete", Some(env), 100, 30)?;
+    let mut inside = env.clone();
+    inside.insert("KAEL_TURN".into(), "x".into());
+    let mut n = Pty::start(w, &["plugins", "delete", "tidy", "--yes"], "plugin-shell-turn", Some(inside), 100, 30)?;
+    n.expect("only you can say yes", 20, "that an AI at work can't say yes")?;
+    drop(n);
+    let mut r = Pty::start(w, &["plugins", "delete", "tidy", "--yes"], "plugin-shell-delete", Some(env.clone()), 100, 30)?;
     r.expect("Deleted tidy from claude and codex", 20, "that both lost it")?;
+    drop(r);
+    std::fs::write(path_in(&w.home, ".kael.env"), "KAEL_LOCAL_ONLY=1\n")?;
+    let mut l = Pty::start(w, &["plugins", "add", "tidy", "--yes"], "plugin-shell-local", Some(env), 100, 30)?;
+    l.expect("Local-only privacy is on", 20, "that nothing is looked for")?;
     Ok(())
 }
 

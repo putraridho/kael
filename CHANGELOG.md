@@ -19,7 +19,7 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 - **Update plugins and turn them on or off in `/plugins`.** `u` on a plugin's page shows what the newest version changes before you say yes: each command, server, skill and hook that goes or comes. `o` turns the plugin on or off, for each AI by itself.
 - **`kael plugins` does all of it from the shell:** `kael plugins` lists them, and there are `add`, `update`, `on`, `off` and `delete <name>`. All but `off` show what they would do and ask first; `--yes` leaves out the question.
-  - `kael ext` still installs, updates and removes the packs that you have, but `kael ext pack` is gone. Make a plugin for Claude Code instead: Kael runs its skills and commands with every AI.
+  - `kael ext` still installs, updates and removes the packs that you have, but `kael ext pack` is gone. Make a plugin for Claude Code instead: Kael runs its skills and commands with every AI. Recipes, themes and mods can't be in a plugin, so those stay in your own folders.
 
 - **A plugin that a repo turns on stays off until you say yes.** Kael names it at the start and before a turn. Its page in `/plugins` shows every command it runs, also those in its skills, `y` says yes for each AI in which it waits, and `n` takes that back. When any file of the plugin changes later, it is off again until you've seen it. This is for Claude and Codex, in Turnout too, where you say yes in Kael itself, but not for `kael-claude`, which starts plain Claude Code. Grok uses a repo's plugins only in a folder that you trust in Grok.
   - `/hooks trust` no longer turns on a repo's plugins. If you relied on it, say yes to each once. Claude now keeps the servers of your own plugins and claude.ai while such a plugin waits.

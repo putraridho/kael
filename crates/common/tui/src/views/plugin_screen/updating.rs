@@ -95,6 +95,9 @@ pub(super) fn is_new(name: &str, newest: &ToUpdate) -> String {
 fn changes(newest: &ToUpdate, one: &Update) -> Vec<String> {
     let new = newest.plugin.of.iter().find(|(provider, _)| *provider == one.was.provider).and_then(|(_, of)| of.as_ref().ok());
     let mut rows = Vec::new();
+    if one.was.is_held_back() {
+        rows.push(format!("Kael keeps {} off, because you haven't said yes to it as it is. So read all of the new version, and not only what changes.", if one.was.version.is_empty() { "the one it has".to_string() } else { format!("version {}", one.was.version) }));
+    }
     if let Some(new) = new {
         let (old, now) = (one.was.files.as_ref().map(|files| facts(&files.parts)).unwrap_or_default(), facts(&new.files.parts));
         if new.version != one.was.version && !new.version.is_empty() {

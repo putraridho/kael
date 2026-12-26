@@ -1155,6 +1155,22 @@ fn an_update_shows_what_changes_before_the_yes() {
     assert_eq!(asked.lock().unwrap().len(), 1);
     assert!(shown(&screen, 80, 28).contains("✓ updated it"), "{}", shown(&screen, 80, 28));
 
+    let (screen, asked) = in_shop(&shop, vec![demo()], true);
+    let mut screen = PluginScreen { open: Some(0), ..screen }.updating();
+    answered(&mut screen);
+    shown(&screen, 80, 14);
+    wait_for(&mut screen, PAUSE);
+    press(&mut screen, &[KeyCode::Char('y')]);
+    assert!(asked.lock().unwrap().is_empty(), "it isn't read to its end yet");
+
+    let waits = Waits { why: Why::Changed, yes: None, hooks: vec![] };
+    let changed = Listed { held: vec![Held { version: "3".into(), waits: Some(waits), ..held(Provider::Claude, State::NeedsYes("it changed".into())) }], ..demo() };
+    let (screen, _) = in_shop(&shop, vec![changed], true);
+    let mut screen = PluginScreen { open: Some(0), ..screen }.updating();
+    answered(&mut screen);
+    let page = shown(&screen, 80, 40);
+    assert!(page.contains("Kael keeps version 3 off, because you haven't said yes to it"), "{page}");
+
     let new = Listed { held: vec![Held { version: "9".into(), ..held(Provider::Claude, State::On) }], ..demo() };
     let (screen, _) = in_shop(&shop, vec![new], true);
     let mut screen = PluginScreen { open: Some(0), ..screen }.updating();
@@ -1171,7 +1187,7 @@ fn a_plugin_is_turned_on_and_off_for_each_ai() {
     let mut screen = PluginScreen { open: Some(0), ..screen };
     press(&mut screen, &[KeyCode::Char('o')]);
     let page = shown(&screen, 80, 28);
-    assert!(page.contains("▸ ✓ claude   ○ codex") && page.contains("grok: it uses Claude's") && !page.contains("[y]"), "{page}");
+    assert!(page.contains("▸ ✓ claude   ○ codex") && page.contains("grok: on, and it uses Claude's") && !page.contains("[y]"), "{page}");
     press(&mut screen, &[KeyCode::Char('y')]);
     assert!(asked.lock().unwrap().is_empty(), "nothing is another way than it is");
     press(&mut screen, &[KeyCode::Char(' '), KeyCode::Right, KeyCode::Char(' ')]);
@@ -1276,4 +1292,20 @@ fn an_update_ticks_no_other_plugin_and_shows_only_files_where_the_ai_can_not_hav
     let codexs = text.split("WHAT CHANGES").skip(1).find(|part| part.lines().next().unwrap().contains("CODEX")).unwrap_or_else(|| panic!("{text}"));
     assert!(text.contains("version 1 → 2") && text.contains("+ skill new"), "{text}");
     assert!(codexs.contains("1 file changed: a.sh") && !codexs.split("\n\n").next().unwrap().contains(['−', '+', '→']), "{text}");
+}
+
+#[test]
+fn a_page_that_can_not_open_says_why() {
+    let shop = shop();
+    let of_the_project = || Listed { place: Place::Project, ..demo() };
+    let open = |plugins: Vec<Listed>, words: &str| PluginScreen::open(shelf(plugins), words).with(Box::new(Shop { root: shop.path().into(), asked: Asked::default(), works: true, is_closed: false }));
+    for (screen, why) in [
+        (open(vec![of_the_project()], "demo").updating(), "✗ this project brings it, so it changes with the project"),
+        (open(vec![of_the_project()], "demo").switching(), "✗ claude: this project brings it"),
+        (open(vec![demo()], "nope").updating(), "✗ there is no plugin called nope"),
+        (open(vec![demo()], "nope").switching(), "✗ there is no plugin called nope"),
+    ] {
+        let page = shown(&screen, 90, 28);
+        assert!(page.contains(why), "{why}: {page}");
+    }
 }
