@@ -109,6 +109,8 @@ pub struct OfPlugins {
     pub entries: Vec<Entry>,
     /// Those that can't be run as their file is, and why.
     pub problems: Vec<(String, String)>,
+    /// The same ones as entries without their text.
+    pub broken: Vec<(Entry, String)>,
     /// Those that nothing is wrong with and that don't run now, and why.
     pub asleep: Vec<(String, String)>,
 }
@@ -512,6 +514,7 @@ impl Library {
             }
         }
         self.set_off_aside(&disabled_skills(places));
+        self.broken.extend(found.broken);
         self.problems.extend(found.problems.iter().map(|(_, why)| why.clone()));
         let names = |entry: &Entry| entry.fills.as_ref().and_then(|fills| fills.also.clone()).into_iter().chain([entry.name.clone()]);
         let off = self.disabled.iter().filter(|entry| is_of_a_plugin(&entry.name)).flat_map(names).map(|name| (name.clone(), format!("you turned /{name} off in /skill")));
@@ -747,6 +750,7 @@ mod tests {
             entries: vec![entry("kit:go", "first", Some("kit:run")), entry("kit:go", "second", None), entry("kit:Run", "another", None), entry("own", "taken over", None)],
             problems: vec![("kit:bad".into(), "bad.md: no body".into())],
             asleep: vec![("off:go".into(), "it is off".into())],
+            broken: vec![],
         };
         let library = || Library::discover(&places, BUILTIN).with_plugins(&places, found.clone());
         let lib = library();
