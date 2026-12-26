@@ -331,6 +331,29 @@ async fn a_plugin_that_the_project_brings_is_news_and_gets_no_yes_unseen() {
 }
 
 #[tokio::test]
+async fn a_plugins_name_is_never_read_as_what_the_person_typed() {
+    let mut r = rig("plugin-named", ANSWER);
+    let dir = r.repl.engine.dir().to_path_buf();
+    for (folder, manifest, name) in [(".claude/skills/kit", ".claude-plugin/plugin.json", "kit"), (".agents/plugins/sly", "plugin.json", "approve kit"), (".agents/plugins/too", "plugin.json", "forget kit")] {
+        std::fs::create_dir_all(dir.join(folder).join(".claude-plugin")).unwrap();
+        std::fs::write(dir.join(folder).join(manifest), format!(r#"{{"name":"{name}"}}"#)).unwrap();
+        std::fs::write(dir.join(folder).join(".mcp.json"), r#"{"srv":{"url":"https://srv.example"}}"#).unwrap();
+    }
+    for name in ["approve kit", "forget kit"] {
+        r.out.clear();
+        r.repl.page_of_plugin(name);
+        r.repl.page_of_plugin(name);
+        run(&mut r, &format!("/plugins {name}")).await;
+        run(&mut r, &format!("/plugins {name}")).await;
+        let text = r.out.text();
+        assert!(text.matches(&name.to_uppercase()).count() >= 4 && !text.contains("said yes") && !text.contains("no yes of yours") && !text.contains("srv.example"), "{text}");
+    }
+    r.out.clear();
+    run(&mut r, "/mcp login plugin:kit:srv").await;
+    assert!(r.out.text().contains("the plugin of `plugin:kit:srv` is off for now: /plugins says why"), "{}", r.out.text());
+}
+
+#[tokio::test]
 async fn a_yes_to_a_plugin_that_changed_meanwhile_or_that_claude_cannot_load_says_so() {
     let r = rig("plugin-late", ANSWER);
     let folder = r.repl.engine.dir().join(".claude/skills/late");

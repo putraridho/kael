@@ -106,7 +106,7 @@ impl McpHost {
 
 /// Whether Kael can take `held` out of its file.
 fn can_remove(place: Place, held: &Held, dir: &Path) -> bool {
-    Listed { name: String::new(), place, held: Vec::new() }.can_remove(held, dir)
+    Listed { name: String::new(), place, held: Vec::new(), brought: None }.can_remove(held, dir)
 }
 
 fn in_place(place: Place) -> &'static str {

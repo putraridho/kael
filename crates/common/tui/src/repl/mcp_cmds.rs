@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use kael_backend::infrastructure::mcp_change::Stop;
 use kael_backend::infrastructure::mcp_discovery::McpScope;
-use kael_backend::infrastructure::mcp_list::{of_a_plugin, Held, Listed, Place, Provider};
+use kael_backend::infrastructure::mcp_list::{Held, Listed, Place, Provider};
 use kael_backend::infrastructure::mcp_project_servers::{self, CodexRules, Owner, ProjectFile, ProjectServer, ProjectServers};
 use kael_backend::infrastructure::mcp_server::McpHealth;
 use kael_backend::infrastructure::plugin_hold::News;
@@ -221,7 +221,7 @@ impl Repl {
             format!("`{shown}` is in {}, which Kael can't change: take it out there by hand", in_a_row(&left.iter().map(|held| host.shown_in(held)).collect::<Vec<_>>()))
         } else if removable.is_empty() {
             match list[0].place {
-                Place::Plugin => format!("`{shown}` comes from a plugin, which is where you turn it off or delete it: /plugins {}", visible(of_a_plugin(server).map_or(server, |(plugin, _)| plugin))),
+                Place::Plugin => format!("`{shown}` comes from a plugin, which is where you turn it off or delete it: /plugins {}", visible(list[0].brought.as_ref().map_or(server, |brought| &brought.plugin))),
                 Place::ClaudeAi => format!("`{shown}` is a claude.ai connector: remove it in your connector settings on claude.ai"),
                 _ => format!("`{shown}` is built in: /agents off turns it off"),
             }
@@ -305,8 +305,15 @@ impl Repl {
         self.mcp_changed(&left.said);
         self.project_servers.plugin = left.plugin;
         if let Some((server, place, provider)) = left.login {
-            self.mcp_login_with(&server, place, provider);
+            self.mcp_login_with(&self.called_in(provider, &server, place), &server, place, provider);
         }
+    }
+
+    /// What `provider` calls the server that it can sign in to there.
+    fn called_in(&self, provider: Provider, server: &str, place: Place) -> String {
+        let list = self.mcp_listed();
+        let is_it = |listed: &&Listed| listed.name == server && listed.place == place && listed.logins().contains(&provider);
+        list.iter().find(is_it).map_or(server, |listed| listed.name_in(provider)).to_string()
     }
 
     /// `/mcp login <server> [provider]`: with the one named, or the first that can.
@@ -322,10 +329,10 @@ impl Repl {
             let known = if names.is_empty() { String::new() } else { format!(" These can be signed in to: {}.", names.join(", ")) };
             return self.console.out(&format!("{} {}", lk.alert("✗"), lk.secondary(&format!("Server `{shown}` is not configured in any provider.{known}"))));
         }
-        let able = found.iter().flat_map(|listed| listed.logins().into_iter().map(|provider| (listed.place, provider)));
-        let able: Vec<(Place, Provider)> = able.filter(|(_, provider)| wanted.is_none_or(|wanted| wanted == provider.name())).collect();
-        if let Some(&(place, provider)) = able.iter().find(|(_, provider)| installed(*provider)).or(able.first()) {
-            return self.mcp_login_with(server, place, provider);
+        let able = found.iter().flat_map(|listed| listed.logins().into_iter().map(|provider| (*listed, provider)));
+        let able: Vec<(&Listed, Provider)> = able.filter(|(_, provider)| wanted.is_none_or(|wanted| wanted == provider.name())).collect();
+        if let Some(&(listed, provider)) = able.iter().find(|(_, provider)| installed(*provider)).or(able.first()) {
+            return self.mcp_login_with(listed.name_in(provider), server, listed.place, provider);
         }
         let waits = found.iter().flat_map(|listed| &listed.held).any(|held| held.health == McpHealth::NeedsApproval && held.hidden.is_none());
         let is_off = found.iter().flat_map(|listed| &listed.held).any(Held::is_of_a_plugin_that_is_off);
@@ -348,15 +355,14 @@ impl Repl {
         if same && place != Place::Project { mcp_project_servers::outside(dir) } else { Some(dir.to_path_buf()) }
     }
 
-    /// Run `<provider> mcp login <server>` in the terminal.
-    fn mcp_login_with(&mut self, server: &str, place: Place, provider: Provider) {
+    /// Run `<provider> mcp login <called>` in the terminal, for `server` of the list.
+    fn mcp_login_with(&mut self, called: &str, server: &str, place: Place, provider: Provider) {
         let scope = if provider == Provider::Codex { McpScope::Codex } else { McpScope::Claude };
         let lk = Look::new(self.out_style());
-        let there = Listed { name: server.into(), place, held: Vec::new() };
         let Some(dir) = self.login_dir(server, place) else {
             return self.console.out(&format!("  {}", lk.faint("This project has a server of the same name, and there is no folder outside it to sign in from")));
         };
-        let mut cmd = match mcp_provider_cli::login_command(scope, there.name_in(provider), &dir) {
+        let mut cmd = match mcp_provider_cli::login_command(scope, called, &dir) {
             Ok(cmd) => cmd,
             Err(why) => return self.console.out(&format!("  {}", lk.faint(&why))),
         };

@@ -113,11 +113,18 @@ pub struct Listed {
     pub place: Place,
     /// In the order of [`Provider::ALL`], one for each provider.
     pub held: Vec<Held>,
+    /// What brings it, where that is a plugin.
+    pub brought: Option<Brought>,
 }
 
-/// The plugin and the server that `name` is of, where it is one of a plugin: `plugin:maps:osm`.
-pub fn of_a_plugin(name: &str) -> Option<(&str, &str)> {
-    name.strip_prefix("plugin:")?.split_once(':')
+/// The plugin that brings a server. The name of the row can't be taken apart to know it: each of the two
+/// can have a `:` in it, and Claude Code can call the plugin something else than `/plugins`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Brought {
+    /// The plugin's name, as `/plugins` lists it.
+    pub plugin: String,
+    /// The server's own name in it.
+    pub server: String,
 }
 
 impl Listed {
@@ -128,8 +135,12 @@ impl Listed {
     /// What `provider` calls it: only Claude Code puts the plugin before the name.
     /// FOUND with codex 0.180.0 (2026-12-26).
     pub fn name_in(&self, provider: Provider) -> &str {
-        let of_a_plugin = of_a_plugin(&self.name).filter(|_| self.place == Place::Plugin && provider != Provider::Claude);
-        of_a_plugin.map_or(&self.name, |(_, server)| server)
+        if provider == Provider::Claude { &self.name } else { self.own_name() }
+    }
+
+    /// Its name without that of the plugin that brings it.
+    pub fn own_name(&self) -> &str {
+        self.brought.as_ref().map_or(&self.name, |brought| &brought.server)
     }
 
     /// What most needs the person of what its providers say; off only where it is off in all.
@@ -171,6 +182,7 @@ pub enum Answer {
 }
 
 const GONE: &str = "Claude doesn't list it any more. It was probably removed on claude.ai";
+const PLUGINS_GONE: &str = "Claude leaves it out, as it does with one that is the same as another, lacks a setting or isn't allowed";
 
 /// Put `answer` where it was awaited. A server that waits for a yes or is off was not asked about.
 pub fn take_in(list: &mut [Listed], answer: &Answer) {
@@ -180,11 +192,12 @@ pub fn take_in(list: &mut [Listed], answer: &Answer) {
         Answer::None { provider, .. } => (*provider, McpHealth::Unknown, None),
     };
     let about = |listed: &&mut Listed| only.is_none_or(|(name, place)| listed.name == *name && listed.place == place);
+    let is_a_plugins = matches!(answer, Answer::Gone { place: Place::Plugin, .. });
     let held = list.iter_mut().filter(about).flat_map(|listed| &mut listed.held);
     for held in held.filter(|held| held.provider == from && held.health == McpHealth::Checking) {
         held.health = health.clone();
         if matches!(answer, Answer::Gone { .. }) {
-            held.hidden = held.hidden.or(Some(GONE));
+            held.hidden = held.hidden.or(Some(if is_a_plugins { PLUGINS_GONE } else { GONE }));
         }
     }
 }

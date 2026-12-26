@@ -39,7 +39,7 @@ use crate::render::{display_width, strip_ansi, truncate_to_width, Style};
 use kael_approval::domain::visible_text::visible;
 use kael_backend::infrastructure::mcp_change::{by_hand, Adding, Entry, Takers};
 use kael_backend::infrastructure::mcp_new_server::{is_url, read};
-use kael_backend::infrastructure::mcp_list::{self, shown_file, take_in, Answer, Held, Listed, Place, Provider};
+use kael_backend::infrastructure::mcp_list::{shown_file, take_in, Answer, Held, Listed, Place, Provider};
 use kael_backend::infrastructure::mcp_server::McpHealth;
 use crate::views::interactive::{Drawn, Step};
 use crate::views::mcp_add_form::{McpAddForm, Was};
@@ -113,9 +113,9 @@ enum Action {
     Back,
 }
 
-/// The plugin that brings `server`.
+/// The plugin that brings `server`, as `/plugins` lists it.
 fn of_a_plugin(server: &Listed) -> Option<&str> {
-    mcp_list::of_a_plugin(&server.name).filter(|_| server.place == Place::Plugin).map(|(plugin, _)| plugin)
+    server.brought.as_ref().map(|brought| brought.plugin.as_str())
 }
 
 /// Which screen is up.

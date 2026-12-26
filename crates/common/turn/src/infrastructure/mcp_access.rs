@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use crate::domain::mcp_access::McpAccess;
-use kael_backend::infrastructure::mcp_list::{self, of_a_plugin, Held, Listed, Place, Provider};
+use kael_backend::infrastructure::mcp_list::{self, Held, Listed, Place, Provider};
 use kael_backend::infrastructure::mcp_project_servers;
 use kael_backend::infrastructure::mcp_server::McpHealth;
 use kael_shared::ProviderId;
@@ -18,13 +18,8 @@ pub fn discover(dir: &Path, prompt: &str) -> Vec<McpAccess> {
     let project = mcp_project_servers::read(dir, &[]);
     let is_asked_for = |name: &str| McpAccess { name: name.into(), providers: Vec::new() }.is_asked_for(prompt);
     let mut read = if mcp_list::a_plugin_brings(dir, is_asked_for) { mcp_list::read(dir, home.as_deref(), &project, false) } else { mcp_list::read_without_plugins(dir, home.as_deref(), &project) };
-    read.servers.retain(|listed| listed.place != Place::Plugin || is_asked_for(own_name(listed)));
+    read.servers.retain(|listed| listed.place != Place::Plugin || is_asked_for(listed.own_name()));
     access(&read.servers)
-}
-
-/// What the providers call it: without its plugin.
-fn own_name(listed: &Listed) -> &str {
-    of_a_plugin(&listed.name).filter(|_| listed.place == Place::Plugin).map_or(listed.name.as_str(), |(_, name)| name)
 }
 
 /// The providers that read what `provider` has in its settings.
@@ -48,7 +43,7 @@ fn access(list: &[Listed]) -> Vec<McpAccess> {
         for listed in list {
             let held = listed.held.iter().filter(works).filter(|held| unsure(listed, held) != sure);
             let providers: Vec<ProviderId> = held.flat_map(|held| readers(held.provider)).copied().collect();
-            let name = own_name(listed);
+            let name = listed.own_name();
             if listed.place == Place::Plugin && list.iter().any(|own| own.place != Place::Plugin && own.name == name && own.target() != listed.target()) {
                 continue;
             }
@@ -68,12 +63,13 @@ fn access(list: &[Listed]) -> Vec<McpAccess> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mcp_list::Brought;
 
     #[test]
     fn each_provider_counts_where_it_can_use_the_server() {
         let held = |provider, health, hidden| Held { provider, file: None, target: String::new(), remote: false, health, values: Vec::new(), hidden };
         let on = |provider| held(provider, McpHealth::Unknown, None);
-        let listed = |name: &str, place, held| Listed { name: name.into(), place, held };
+        let listed = |name: &str, place, held| Listed { name: name.into(), place, held, brought: name.strip_prefix("plugin:").and_then(|of| of.split_once(':')).filter(|_| place == Place::Plugin).map(|(plugin, server)| Brought { plugin: plugin.into(), server: server.into() }) };
         let found = access(&[
             listed("linear", Place::Everywhere, vec![on(Provider::Claude), on(Provider::Grok), held(Provider::Codex, McpHealth::Disabled, None)]),
             listed("docs", Place::Project, vec![held(Provider::Claude, McpHealth::NeedsApproval, None), on(Provider::Grok)]),
@@ -95,7 +91,7 @@ mod tests {
     #[test]
     fn a_plugins_server_of_the_same_name_is_not_the_persons() {
         let held = |provider, target: &str| Held { provider, file: None, target: target.into(), remote: false, health: McpHealth::Unknown, values: Vec::new(), hidden: None };
-        let listed = |name: &str, place, held| Listed { name: name.into(), place, held: vec![held] };
+        let listed = |name: &str, place, held| Listed { name: name.into(), place, held: vec![held], brought: name.strip_prefix("plugin:").and_then(|of| of.split_once(':')).filter(|_| place == Place::Plugin).map(|(plugin, server)| Brought { plugin: plugin.into(), server: server.into() }) };
         let found = |theirs| access(&[listed("mine", Place::Everywhere, held(Provider::Claude, "a")), listed("plugin:kit:mine", Place::Plugin, held(Provider::Grok, theirs))]);
         assert!(!found("b")[0].providers.contains(&ProviderId::Grok));
         assert!(found("a")[0].providers.contains(&ProviderId::Grok), "the same server");

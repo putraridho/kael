@@ -33,7 +33,7 @@ impl Repl {
             Command::Mcp(cmd) => {
                 self.mcp(cmd);
                 if let Some(plugin) = self.project_servers.plugin.take() {
-                    self.plugins(&plugin, io).await;
+                    self.page_of_plugin(&plugin);
                 }
             }
             Command::Doctor => {

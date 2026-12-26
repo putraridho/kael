@@ -224,12 +224,11 @@ impl Repl {
     /// `/plugins delete|update|on|off <name>`. Where there is no full screen to do it on, also
     /// `/plugins approve <name>` and `/plugins forget <name>`.
     pub(super) async fn plugins(&mut self, words: &str, io: &mut Io<'_>) {
-        let local_only = self.engine.guards_and_settings().0.privacy.local_only();
-        let host = Plugins { dir: self.engine.dir().to_path_buf(), home: self.home.as_deref().map(std::path::PathBuf::from), local_only };
-        let shelf = host.shelf();
+        let (host, shelf) = self.shelf_of_plugins();
         let (first, name) = words.split_once(char::is_whitespace).map_or((words, ""), |(first, name)| (first, name.trim()));
         let does = Does::named(first).filter(|_| !shelf.has(words));
         let answer = match first {
+            _ if shelf.has(words) => None,
             "approve" => Some(Answer::Yes),
             "forget" => Some(Answer::TakeBack),
             _ => None,
@@ -255,6 +254,25 @@ impl Repl {
                 self.page_out(&page);
             }
         }
+    }
+
+    fn shelf_of_plugins(&mut self) -> (Plugins, Shelf) {
+        let local_only = self.engine.guards_and_settings().0.privacy.local_only();
+        let host = Plugins { dir: self.engine.dir().to_path_buf(), home: self.home.as_deref().map(std::path::PathBuf::from), local_only };
+        let shelf = host.shelf();
+        (host, shelf)
+    }
+
+    /// The page of the plugin of exactly this name, whatever the name says: another program wrote it, and
+    /// nobody typed it.
+    pub(super) fn page_of_plugin(&mut self, name: &str) {
+        let (host, shelf) = self.shelf_of_plugins();
+        if self.console.full_screen() {
+            self.console.view(PluginScreen::open(shelf, name).with(Box::new(host)));
+            return self.project_servers_settled();
+        }
+        let page = shelf.text(name, self.console.width(), &Look::new(self.out_style()));
+        self.page_out(&page);
     }
 
     /// Do that with the plugin of `line`. It is shown first, and that is done once the same line is

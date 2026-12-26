@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use super::{of_a_plugin, shown_file, Held, Listed, Place, Provider};
+use super::{shown_file, Brought, Held, Listed, Place, Provider};
 use crate::infrastructure::mcp_change::files::{own_file, same_file};
 use crate::infrastructure::mcp_new_server;
 use crate::infrastructure::mcp_project_servers::{self, Approval, Owner, ProjectFile, ProjectServer, ProjectServers};
@@ -22,6 +22,7 @@ const BY_ANOTHER_PLUGINS: &str = "another plugin has one of the same name, which
 pub(super) const OF_ONE_THAT_IS_OFF: &str = "its plugin is off for now, as /plugins says";
 const NOT_THERE: &str = "its plugin isn't used there, as /plugins says";
 const IN_ITS_FOLDER: &str = "it starts from the plugin's own folder, which Codex doesn't fill in";
+const NOT_TRUSTED: &str = "Grok uses it only in a folder that you trust in Grok";
 const LEFT_OUT: &str = "Claude runs here without the servers of your plugins and claude.ai";
 
 /// What the settings hold.
@@ -48,6 +49,7 @@ pub(super) struct Sources {
 pub(super) struct OfPlugin {
     /// As Claude Code lists it: `plugin:<plugin>:<server>`.
     pub name: String,
+    pub brought: Brought,
     pub provider: Provider,
     /// The plugin's own name in the provider's settings.
     pub id: String,
@@ -110,16 +112,21 @@ fn of_one(plugin: &plugin_list::Listed) -> Vec<OfPlugin> {
     if plugin.held.iter().all(|held| held.state == State::Off) {
         return Vec::new();
     }
+    let called = |held: &plugin_list::Held| held.files.as_ref().map(|files| files.parts.prefix.clone()).filter(|name| !name.is_empty());
+    let claudes = plugin.by(Provider::Claude).and_then(called).unwrap_or_else(|| plugin.name.clone());
     let of = |held: &plugin_list::Held| {
         let hidden = match held.state {
             _ if held.is_held_back() => Some(OF_ONE_THAT_IS_OFF),
             State::Unused(_) | State::Broken(_) => Some(NOT_THERE),
+            State::NeedsYes(_) if held.provider == Provider::Grok && held.waits.is_none() => Some(NOT_TRUSTED),
             _ => None,
         };
         let servers = held.files.as_ref().map(|files| files.parts.servers.clone()).unwrap_or_default();
         let (provider, is_on) = (held.provider, held.state != State::Off);
+        let claudes = &claudes;
         servers.into_iter().map(move |server| OfPlugin {
-            name: format!("plugin:{}:{}", plugin.name, server.name),
+            name: format!("plugin:{claudes}:{}", server.name),
+            brought: Brought { plugin: plugin.name.clone(), server: server.name },
             hidden: hidden.or_else(|| (provider == Provider::Codex && plugin_list::is_in_its_folder(&server.entry)).then_some(IN_ITS_FOLDER)),
             provider,
             id: held.id.clone(),
@@ -154,7 +161,7 @@ pub(super) fn read_from(sources: &Sources, project: &ProjectServers, dir: &Path,
     settle_groks(&mut list, &off);
     of_plugins(&mut list, &sources.plugins, &off);
     if orchestrate {
-        list.push(Listed { name: "kael".into(), place: Place::Kael, held: Vec::new() });
+        list.push(Listed { name: "kael".into(), place: Place::Kael, held: Vec::new(), brought: None });
     }
     list.sort_by_key(|listed| listed.place);
     Read { servers: list, unread }
@@ -210,27 +217,28 @@ fn of_plugins(list: &mut Vec<Listed>, plugins: &[OfPlugin], off: &Off) {
             _ => BY_YOURS,
         })
     };
-    let mut taken: Vec<(Provider, &str, (&str, &str))> = Vec::new();
+    let mut taken: Vec<(Provider, &str, (&Brought, &str))> = Vec::new();
     let mut all: Vec<(usize, &OfPlugin)> = plugins.iter().enumerate().filter(|(_, one)| one.provider != Provider::Claude).collect();
     all.sort_by_key(|(_, one)| if one.provider == Provider::Codex { one.id.as_str() } else { "" });
-    let mut brought: Vec<(usize, &str, Held)> = Vec::new();
+    let mut found: Vec<(usize, &OfPlugin, Held)> = Vec::new();
     for (at, one) in all {
-        let name = of_a_plugin(&one.name).map_or(one.name.as_str(), |(_, name)| name);
+        let name = one.brought.server.as_str();
         let asked = if one.provider == Provider::Codex { McpHealth::Checking } else { McpHealth::Unknown };
         let on = if one.is_on && !off.has(one.provider, &one.id, name) { asked } else { McpHealth::Disabled };
         let mut held = Held { hidden: one.hidden, ..one.held(on) };
         if one.provider != Provider::Antigravity {
-            let is_anothers = taken.iter().any(|(provider, its, id)| *provider == one.provider && *its == name && *id != (one.name.as_str(), one.id.as_str()));
-            held.hidden = held.hidden.or_else(|| theirs(list, one.provider, name)).or(is_anothers.then_some(BY_ANOTHER_PLUGINS));
+            let is_anothers = taken.iter().any(|(provider, its, id)| *provider == one.provider && *its == name && *id != (&one.brought, one.id.as_str()));
+            let kaels = one.provider == Provider::Codex && mcp_project_servers::kaels_own(name);
+            held.hidden = held.hidden.or(kaels.then_some(BY_KAELS)).or_else(|| theirs(list, one.provider, name)).or(is_anothers.then_some(BY_ANOTHER_PLUGINS));
             if runs(&held) {
-                taken.push((one.provider, name, (&one.name, &one.id)));
+                taken.push((one.provider, name, (&one.brought, &one.id)));
             }
         }
-        brought.push((at, &one.name, held));
+        found.push((at, one, held));
     }
-    brought.sort_by_key(|(at, ..)| *at);
-    for (_, name, held) in brought {
-        add(list, name, Place::Plugin, held);
+    found.sort_by_key(|(at, ..)| *at);
+    for (_, one, held) in found {
+        add_brought(list, one, held);
     }
 }
 
@@ -239,10 +247,18 @@ fn runs(held: &Held) -> bool {
     held.hidden.is_none() && held.health != McpHealth::Disabled
 }
 
-/// Two marketplaces can each have a plugin of one name: there the one that runs counts.
+fn add_brought(list: &mut Vec<Listed>, one: &OfPlugin, held: Held) {
+    put(list, &one.name, Place::Plugin, Some(&one.brought), held);
+}
+
 fn add(list: &mut Vec<Listed>, name: &str, place: Place, held: Held) {
-    let Some(listed) = list.iter_mut().find(|listed| listed.name == name && listed.place == place) else {
-        return list.push(Listed { name: name.into(), place, held: vec![held] });
+    put(list, name, place, None, held);
+}
+
+/// Two marketplaces can each have a plugin of one name: there the one that runs counts.
+fn put(list: &mut Vec<Listed>, name: &str, place: Place, brought: Option<&Brought>, held: Held) {
+    let Some(listed) = list.iter_mut().find(|listed| listed.name == name && listed.place == place && listed.brought.as_ref() == brought) else {
+        return list.push(Listed { name: name.into(), place, held: vec![held], brought: brought.cloned() });
     };
     match listed.held.iter_mut().find(|other| other.provider == held.provider) {
         Some(other) if place == Place::Plugin && !runs(other) && runs(&held) => *other = held,
@@ -287,7 +303,7 @@ fn claudes(list: &mut Vec<Listed>, dir: &Path, sources: &Sources, config: &Value
     }
     for one in sources.plugins.iter().filter(|one| one.provider == Provider::Claude) {
         let on = if one.is_on { on(&one.name) } else { McpHealth::Disabled };
-        add(list, &one.name, Place::Plugin, Held { hidden: left_out.or(one.hidden), ..one.held(on) });
+        add_brought(list, one, Held { hidden: left_out.or(one.hidden), ..one.held(on) });
     }
 }
 

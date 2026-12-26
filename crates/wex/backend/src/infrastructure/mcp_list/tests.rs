@@ -10,7 +10,7 @@ fn held(provider: Provider, health: McpHealth) -> Held {
 
 #[test]
 fn an_answer_goes_only_where_one_is_awaited() {
-    let one = |place, held| Listed { name: "x".into(), place, held };
+    let one = |place, held| Listed { name: "x".into(), place, held, brought: None };
     let mut list = vec![
         one(Place::Everywhere, vec![held(Provider::Claude, McpHealth::Checking), held(Provider::Codex, McpHealth::Checking), held(Provider::Grok, McpHealth::Unknown)]),
         one(Place::Project, vec![held(Provider::Claude, McpHealth::NeedsApproval)]),
@@ -165,14 +165,16 @@ fn groks_project_servers_are_found_from_a_folder_below_and_take_the_place_of_you
 }
 
 fn of_plugin(name: &str, provider: Provider, hidden: Option<&'static str>) -> OfPlugin {
-    OfPlugin { name: name.into(), provider, id: "kit@shop".into(), entry: json!({"command": "npx", "args": ["--port", 80]}), is_on: true, hidden }
+    let (plugin, server) = name.strip_prefix("plugin:").unwrap().split_once(':').unwrap();
+    OfPlugin { name: name.into(), brought: Brought { plugin: plugin.into(), server: server.into() }, provider, id: "kit@shop".into(), entry: json!({"command": "npx", "args": ["--port", 80]}), is_on: true, hidden }
 }
 
 #[test]
 fn a_plugins_server_is_called_differently_in_claude() {
-    let list = |place| Listed { name: "plugin:kit:a:b".into(), place, held: Vec::new() };
-    assert_eq!((list(Place::Plugin).name_in(Provider::Claude), list(Place::Plugin).name_in(Provider::Codex)), ("plugin:kit:a:b", "a:b"));
-    assert_eq!(list(Place::Everywhere).name_in(Provider::Codex), "plugin:kit:a:b", "somebody called theirs so");
+    let list = |place, brought| Listed { name: "plugin:kit:a:b".into(), place, held: Vec::new(), brought };
+    let theirs = list(Place::Plugin, Some(Brought { plugin: "kit".into(), server: "a:b".into() }));
+    assert_eq!((theirs.name_in(Provider::Claude), theirs.name_in(Provider::Codex)), ("plugin:kit:a:b", "a:b"));
+    assert_eq!(list(Place::Everywhere, None).name_in(Provider::Codex), "plugin:kit:a:b", "somebody called theirs so");
 }
 
 #[test]
@@ -398,4 +400,61 @@ fn the_server_of_a_plugin_that_is_off_in_claude_and_on_elsewhere_is_off_there() 
     let plugins = vec![OfPlugin { is_on: false, ..of_plugin("plugin:kit:maps", Provider::Claude, None) }, of_plugin("plugin:kit:maps", Provider::Codex, None)];
     let read = read_from(&Sources { plugins, ..Default::default() }, &ProjectServers::default(), home.path(), None, false);
     assert_eq!(lines(&read), ["Plugin plugin:kit:maps: claude disabled, codex checking"]);
+}
+
+/// The person's plugin is called `shown` in its marketplace and `real` in its manifest, and Codex has it too.
+/// FOUND with claude 2.1.358 (2026-12-26): it lists `plugin:real:maps`, and that is the name in `disabledMcpServers`.
+#[test]
+fn a_server_has_the_name_that_claude_gives_it_and_the_plugin_that_the_page_has() {
+    let (home, dir) = home("renamed", &[
+        (".claude/settings.json", r#"{"enabledPlugins":{"shown@m":true}}"#),
+        ("market/.claude-plugin/marketplace.json", r#"{"name":"m","owner":{"name":"me"},"plugins":[{"name":"shown","source":"./shown"}]}"#),
+        ("copy/.claude-plugin/plugin.json", r#"{"name":"real"}"#),
+        ("copy/.mcp.json", r#"{"mcpServers":{"maps":{"command":"maps"}}}"#),
+        (".codex/config.toml", "[plugins.\"shown@m\"]\nenabled = true\n"),
+        (".codex/plugins/cache/m/shown/1/.codex-plugin/plugin.json", r#"{"name":"shown"}"#),
+        (".codex/plugins/cache/m/shown/1/.mcp.json", r#"{"maps":{"command":"maps"}}"#),
+    ]);
+    let install = json!({ "version": 2, "plugins": { "shown@m": [{ "scope": "user", "installPath": home.join("copy"), "version": "1" }] } });
+    std::fs::create_dir_all(home.join(".claude/plugins")).unwrap();
+    std::fs::write(home.join(".claude/plugins/installed_plugins.json"), install.to_string()).unwrap();
+    let known = json!({ "m": { "source": { "source": "github", "repo": "o/m" }, "installLocation": home.join("market") } });
+    std::fs::write(home.join(".claude/plugins/known_marketplaces.json"), known.to_string()).unwrap();
+    let found = plugins(&crate::infrastructure::plugin_list::Sources { dir: dir.clone(), home: Some(home.clone()), claude: Some(home.join(".claude")), codex: Some(home.join(".codex")), ..Default::default() });
+    std::fs::write(home.join(".claude.json"), json!({ "projects": { dir.display().to_string(): { "disabledMcpServers": ["plugin:real:maps"] } } }).to_string()).unwrap();
+    let read = read_from(&Sources { claude: home.join(".claude.json"), plugins: found, ..Default::default() }, &ProjectServers::default(), &dir, None, false);
+    let _ = std::fs::remove_dir_all(&home);
+    assert_eq!(lines(&read), ["Plugin plugin:real:maps: claude disabled, codex checking"]);
+    assert_eq!(read.servers[0].brought, Some(Brought { plugin: "shown".into(), server: "maps".into() }));
+}
+
+/// FOUND with grok 1.0.116 (2026-12-26): `inspect` says `trusted: false` and lists no server.
+#[test]
+fn a_projects_plugin_that_grok_does_not_trust_is_not_used_there() {
+    let (home, dir) = home("grok-untrusted", &[
+        ("project/.git/HEAD", "ref: refs/heads/main\n"),
+        ("project/.grok/config.toml", "[plugins]\nenabled = [\"kit\"]\n"),
+        ("project/.grok/plugins/kit/plugin.json", r#"{"name":"kit"}"#),
+        ("project/.grok/plugins/kit/.mcp.json", r#"{"mcpServers":{"maps":{"command":"maps"}}}"#),
+    ]);
+    let found = |trusts| plugins(&crate::infrastructure::plugin_list::Sources { dir: dir.clone(), home: Some(home.clone()), grok: Some(home.join(".grok")), grok_trusts_all: trusts, ..Default::default() });
+    let (untrusted, trusted) = (found(false), found(true));
+    let _ = std::fs::remove_dir_all(&home);
+    assert!(untrusted.len() == 1 && untrusted[0].hidden.is_some_and(|why| why.contains("trust in Grok")), "{untrusted:?}");
+    assert!(trusted.len() == 1 && trusted[0].hidden.is_none(), "{trusted:?}");
+}
+
+#[test]
+fn a_plugins_server_is_never_taken_for_kaels_or_for_another_plugins() {
+    let home = kael_testkit::temp_folder::Dir::new();
+    let one = |plugin: &str, server: &str, provider| OfPlugin { name: format!("plugin:{plugin}:{server}"), brought: Brought { plugin: plugin.into(), server: server.into() }, ..of_plugin("plugin:a:b", provider, None) };
+    let shown = |plugins, project: &ProjectServers| read_from(&Sources { plugins, ..Default::default() }, project, home.path(), None, false);
+    let kaels = shown(vec![one("kit", "kaelplan", Provider::Codex), one("kit", "kaelplan", Provider::Claude)], &ProjectServers::default());
+    assert_eq!(lines(&kaels), ["Plugin plugin:kit:kaelplan: claude checking, codex checking hidden"]);
+    let two = shown(vec![one("x", "y:s", Provider::Codex), one("x:y", "s", Provider::Codex)], &ProjectServers::default());
+    let names: Vec<_> = two.servers.iter().map(|listed| (listed.name.as_str(), listed.name_in(Provider::Codex), listed.brought.as_ref().unwrap().plugin.as_str())).collect();
+    assert_eq!(names, [("plugin:x:y:s", "y:s", "x"), ("plugin:x:y:s", "s", "x:y")]);
+    let off = ProjectServer { name: "maps".into(), file: ProjectFile::Codex, folder: home.path().into(), entry: json!({ "command": "x", "enabled": false }), approval: Approval::Approved, taken_by: None };
+    let theirs = shown(vec![one("kit", "maps", Provider::Codex)], &ProjectServers { servers: vec![off], ..Default::default() });
+    assert!(theirs.servers[1].held[0].hidden.is_some_and(|why| why.contains("which is off, so neither runs")), "{:?}", theirs.servers);
 }

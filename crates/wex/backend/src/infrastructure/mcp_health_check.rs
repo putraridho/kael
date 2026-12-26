@@ -442,7 +442,7 @@ fn check_listed_with(list: &[Listed], project_dir: &Path, settled: impl Fn(Provi
     let (tx, answers) = std::sync::mpsc::channel();
     let stopped = Stop::default();
     for (provider, scope) in [(Provider::Claude, McpScope::Claude), (Provider::Codex, McpScope::Codex)] {
-        let awaited = list.iter().filter(|listed| listed.by(provider).is_some_and(|held| held.health == McpHealth::Checking));
+        let awaited = list.iter().filter(|listed| listed.by(provider).is_some_and(|held| held.health == McpHealth::Checking && held.hidden.is_none()));
         let awaited: Vec<Awaited> = awaited.map(|listed| Awaited { called: listed.name_in(provider).into(), name: listed.name.clone(), place: listed.place }).collect();
         if awaited.is_empty() {
             continue;
@@ -469,7 +469,8 @@ fn check_listed_with(list: &[Listed], project_dir: &Path, settled: impl Fn(Provi
                 Err(why) => (Said::complete(Vec::new()), Some(why)),
             };
             for one in &asked {
-                let gone = one.place == Place::ClaudeAi && trouble.is_none() && !answers.answers.iter().any(|(named, _)| *named == one.called);
+                let is_complete = one.place == Place::ClaudeAi || one.place == Place::Plugin && provider == Provider::Claude && settled && !one.called.contains(": ");
+                let gone = is_complete && trouble.is_none() && !answers.answers.iter().any(|(named, _)| *named == one.called);
                 let _ = tx.send(if gone { Told::Gone { provider, name: one.name.clone(), place: one.place } } else { answer(one, answers.of(&one.called)) });
             }
             if let Some(why) = trouble {
@@ -483,7 +484,7 @@ fn check_listed_with(list: &[Listed], project_dir: &Path, settled: impl Fn(Provi
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::infrastructure::mcp_list::Held;
+    use crate::infrastructure::mcp_list::{Brought, Held};
 
     fn run(program: &str, args: &[&str], dir: Option<&Path>, timeout: Duration) -> Result<String, RunFailure> {
         run_telling(program, args, dir, timeout, &Stop::default(), |_| {})
@@ -626,7 +627,7 @@ echo '[{"name":"maps","enabled":true,"auth_status":"not_logged_in"}]'
         let _ = std::fs::remove_dir_all(&folder);
         assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stdout));
         let asked: Vec<bool> = asked.lines().map(|dir| dir.ends_with("/project")).collect();
-        assert_eq!(asked, [false, true], "outside the project until its servers have a yes");
+        assert_eq!(asked, [false, true, false], "outside the project until its servers have a yes");
     }
 
     #[test]
@@ -634,7 +635,7 @@ echo '[{"name":"maps","enabled":true,"auth_status":"not_logged_in"}]'
     fn asks_a_fake_claude() {
         let project = PathBuf::from(std::env::var("KAEL_TEST_PROJECT").unwrap());
         let held = || Held { provider: Provider::Claude, file: None, values: Vec::new(), target: String::new(), remote: false, health: McpHealth::Checking, hidden: None };
-        let server = |name: &str, place| Listed { name: name.into(), place, held: vec![held()] };
+        let server = |name: &str, place| Listed { name: name.into(), place, held: vec![held()], brought: None };
         let list = [server("db", Place::Everywhere), server("db", Place::Project), server("fresh", Place::Everywhere), server("slow", Place::Everywhere)];
         let ask = |settled: bool| {
             let mut now = list.to_vec();
@@ -648,8 +649,18 @@ echo '[{"name":"maps","enabled":true,"auth_status":"not_logged_in"}]'
         assert_eq!(ask(false), [Connected, Unknown, Unknown, Unknown], "the project's own db was not checked");
         assert_eq!(ask(true), [Connected, Connected, Unknown, Unknown]);
 
-        let mut plugins = [Listed { name: "plugin:kit:maps".into(), place: Place::Plugin, held: vec![Held { provider: Provider::Codex, ..held() }] }];
+        let mut plugins = [Listed { name: "plugin:kit:maps".into(), place: Place::Plugin, held: vec![Held { provider: Provider::Codex, ..held() }], brought: Some(Brought { plugin: "kit".into(), server: "maps".into() }) }];
         check_listed_with(&plugins.clone(), &project, |_| true).answers.iter().for_each(|answer| super::super::mcp_list::take_in(&mut plugins, &answer));
         assert_eq!(plugins[0].health(), &McpHealth::NeedsLogin, "Codex calls it only maps");
+
+        let of_claudes = |place| Listed { name: "plugin:kit:same".into(), place, held: vec![held()], brought: Some(Brought { plugin: "kit".into(), server: "same".into() }) };
+        for (settled, is_left_out) in [(true, true), (false, false)] {
+            let mut left_out = [of_claudes(Place::Plugin)];
+            check_listed_with(&left_out.clone(), &project, |_| settled).answers.iter().for_each(|answer| super::super::mcp_list::take_in(&mut left_out, &answer));
+            assert_eq!(left_out[0].held[0].hidden.is_some_and(|why| why.contains("leaves it out")), is_left_out, "asked elsewhere, it can't know all: {left_out:?}");
+        }
+        let mut unused = of_claudes(Place::Plugin);
+        unused.held[0].hidden = Some("its plugin is off");
+        assert_eq!(check_listed_with(&[unused], &project, |_| true).answers.iter().count(), 0, "nobody is asked about one that isn't used");
     }
 }
