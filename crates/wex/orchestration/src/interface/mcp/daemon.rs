@@ -104,6 +104,10 @@ pub struct PartyHello {
     /// Used only when the task is new.
     #[serde(default)]
     pub mode: String,
+    /// The daemon run `after` counts in, from the last `joined`. A daemon of another run
+    /// sends every event again, since its numbers start over. Empty: not known.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub epoch: String,
 }
 
 pub type PartyRead = BufReader<tokio::net::tcp::OwnedReadHalf>;

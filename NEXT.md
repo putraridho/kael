@@ -179,6 +179,8 @@ pub struct PartyHello {
     pub after: u64,
     /// "ask", "edit", "plan" or "auto". Used only when the task is new.
     pub mode: String,
+    /// The `epoch` of the last `joined`. Empty: not known (an older terminal).
+    pub epoch: String,
 }
 ```
 
@@ -188,7 +190,7 @@ the open task of that folder (slice 1), or the board (slice 2 on).
 ### 6.2 Daemon to terminal
 
 ```json
-{"v":1,"type":"joined","task":"<key>","dir":"/p","mode":"ask","first":1,"last":41,"terminals":2}
+{"v":1,"type":"joined","task":"<key>","dir":"/p","mode":"ask","first":1,"last":41,"terminals":2,"epoch":"9f2c41d07ab3e815"}
 {"v":1,"type":"event","task":"<key>","n":42,"at_ms":1798250000000,"kind":"text_delta","answer":3,"text":"Hel"}
 {"v":1,"type":"ack","id":"c7","n":43}
 {"v":1,"type":"refused","id":"c8","why":"already answered"}
@@ -196,6 +198,10 @@ the open task of that folder (slice 1), or the board (slice 2 on).
 ```
 
 `joined` comes first. Then every event with `n > after`, then live events.
+`epoch` names the daemon run; event numbers start over in each. When the hello's
+`epoch` is set and differs from the daemon's, `after` counts in another run, so the
+daemon sends every event from the first. The terminal then draws the task again
+from its first event, and says Kael restarted.
 `board` is sent from slice 2: once after `joined`, and again whenever it changes.
 
 ### 6.3 Event kinds

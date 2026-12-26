@@ -426,7 +426,7 @@ async fn start_with_door(state: &Path, idle: IdleRule, door: Option<Arc<dyn daem
 }
 
 async fn party_first_line(state: &Path, task: Option<&str>) -> Option<Value> {
-    let party = daemon::PartyHello { after: 7, mode: "auto".into() };
+    let party = daemon::PartyHello { after: 7, mode: "auto".into(), epoch: String::new() };
     let never_start = std::path::Path::new("/nonexistent/delegate_mcp");
     let (mut read, _write) = proxy::connect_party_as(state, "", Path::new("/repo"), task.map(String::from), party, never_start).await?;
     let mut line = String::new();
@@ -475,7 +475,7 @@ async fn a_party_terminal_with_different_env_is_admitted_while_a_planner_is_refu
         (address.token.as_str(), VERSION, None, false, Some("other settings or keys")),
         ("guess", VERSION, Some(daemon::PartyHello::default()), false, Some("wrong token")),
         (address.token.as_str(), "0.0.1", Some(daemon::PartyHello::default()), false, Some("not 0.0.1")),
-        (address.token.as_str(), VERSION, Some(daemon::PartyHello { after: 3, mode: "auto".into() }), true, None),
+        (address.token.as_str(), VERSION, Some(daemon::PartyHello { after: 3, mode: "auto".into(), epoch: String::new() }), true, None),
     ] {
         let stream = tokio::net::TcpStream::connect(("127.0.0.1", address.port)).await.unwrap();
         let (read, mut write) = stream.into_split();
@@ -502,7 +502,7 @@ async fn party_terminals_with_different_envs_reach_the_same_daemon() {
 
     let never_start = Path::new("/nonexistent/delegate_mcp");
     for (env, task, after) in [("env-one", "t1", 1), ("env-two", "t2", 2)] {
-        let party = daemon::PartyHello { after, mode: "auto".into() };
+        let party = daemon::PartyHello { after, mode: "auto".into(), epoch: String::new() };
         let (mut read, _write) = proxy::connect_party_as(&state, env, Path::new("/repo"), Some(task.into()), party, never_start).await.expect("reaches the shared daemon");
         let mut line = String::new();
         tokio::time::timeout(Duration::from_secs(3), read.read_line(&mut line)).await.unwrap().unwrap();
@@ -522,7 +522,7 @@ async fn two_existing_daemons_route_all_party_terminals_to_one_shared_board() {
     let never_start = Path::new("/nonexistent/delegate_mcp");
     let mut tags = Vec::new();
     for env in ["env-b", "env-a", "env-c"] {
-        let party = daemon::PartyHello { after: 0, mode: "auto".into() };
+        let party = daemon::PartyHello { after: 0, mode: "auto".into(), epoch: String::new() };
         let (mut read, _write) = proxy::connect_party_as(&state, env, Path::new("/repo"), Some("t1".into()), party, never_start).await.expect("connects");
         let mut line = String::new();
         tokio::time::timeout(Duration::from_secs(3), read.read_line(&mut line)).await.unwrap().unwrap();
@@ -543,7 +543,7 @@ async fn active_party_daemon_stays_pinned_when_another_env_daemon_starts_later()
         let state = state.clone();
         let env = env.to_string();
         async move {
-            let party = daemon::PartyHello { after: 0, mode: "auto".into() };
+            let party = daemon::PartyHello { after: 0, mode: "auto".into(), epoch: String::new() };
             let (mut read, _write) = proxy::connect_party_as(&state, &env, Path::new("/repo"), Some("t1".into()), party, never_start).await.expect("connects");
             let mut line = String::new();
             tokio::time::timeout(Duration::from_secs(3), read.read_line(&mut line)).await.unwrap().unwrap();
@@ -597,7 +597,7 @@ async fn a_silent_stale_port_is_skipped_and_does_not_block_reaching_a_live_party
     let (_d, _m) = start_with_door_as(&state, "zzz-real", rule(never), Some(door)).await;
 
     let never_start = Path::new("/nonexistent/delegate_mcp");
-    let party = daemon::PartyHello { after: 0, mode: "auto".into() };
+    let party = daemon::PartyHello { after: 0, mode: "auto".into(), epoch: String::new() };
     let (mut read, _write) = proxy::connect_party_as(&state, "any", Path::new("/repo"), Some("t1".into()), party, never_start).await.expect("reaches real daemon past silent stale port");
     let mut line = String::new();
     tokio::time::timeout(Duration::from_secs(3), read.read_line(&mut line)).await.unwrap().unwrap();

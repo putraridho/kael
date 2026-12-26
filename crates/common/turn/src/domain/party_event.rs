@@ -111,7 +111,8 @@ pub struct BoardTask {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum PartyLine {
-    Joined { task: String, dir: String, mode: String, first: u64, last: u64, terminals: usize },
+    /// `epoch` names the daemon run the event numbers count in; empty from an older daemon.
+    Joined { task: String, dir: String, mode: String, first: u64, last: u64, terminals: usize, epoch: String },
     Board { tasks: Vec<BoardTask> },
     Event(Numbered),
     Ack { id: String, n: u64 },
