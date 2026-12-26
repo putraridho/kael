@@ -182,6 +182,10 @@ fn an_older_codex_in_its_home() {
     assert_eq!((words(), of_mine(), hidden()), (vec!["-c".into(), r#"plugins={"asked@m"={enabled=false}}"#.into()], State::On, false));
     answers("silent", "exit 1");
     assert_eq!((words(), of_mine()), (vec!["--disable".into(), "plugins".into()], State::On), "nobody can tell its version");
+    assert_eq!((words(), of_mine()), (vec!["--disable".into(), "plugins".into()], State::On));
+    mcp_health_check::forget_checks();
+    of_mine();
+    assert_eq!(std::fs::read_to_string(home().join("silent.log")).unwrap(), "--version\n--version\n", "one without an answer is asked once, and again after a reload");
     answers("older", "echo codex-cli 0.150.1");
     assert_eq!(words(), ["--disable", "plugins"]);
     assert!(matches!(of_mine(), State::Unused(why) if why.starts_with("Kael keeps asked off here, and this Codex (0.150.1) can't leave out only that")) && hidden(), "it runs none of them");

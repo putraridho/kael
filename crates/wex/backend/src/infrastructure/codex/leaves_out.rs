@@ -16,10 +16,10 @@ use kael_shared::infrastructure::env_file;
 const FIRST: (u32, u32) = (0, 151);
 
 /// How long Codex is waited for to say its version.
-const TIMEOUT: Duration = Duration::from_secs(5);
+const TIMEOUT: Duration = Duration::from_secs(2);
 
-/// The version that each program said last, until [`forget`].
-static SAID: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+/// The version that each program said last, until [`forget`]; `None` for one that gave no answer.
+static SAID: Mutex<BTreeMap<String, Option<String>>> = Mutex::new(BTreeMap::new());
 
 /// Whether the Codex of this `version` can. One that nobody can tell can't.
 pub(in crate::infrastructure) fn one(version: &str) -> bool {
@@ -35,7 +35,7 @@ pub(in crate::infrastructure) fn version_of(agent: &str) -> &str {
 /// Keep the `version` that `program` said in a turn, since it can have been updated.
 pub(in crate::infrastructure) fn note(program: &str, version: &str) {
     if !version.is_empty() {
-        SAID.lock().unwrap_or_else(PoisonError::into_inner).insert(program.into(), version.into());
+        SAID.lock().unwrap_or_else(PoisonError::into_inner).insert(program.into(), Some(version.into()));
     }
 }
 
@@ -74,18 +74,28 @@ fn program() -> String {
 /// [`version_now`], or what it said last.
 pub(in crate::infrastructure) fn version_here(dir: &Path) -> Option<String> {
     let said = SAID.lock().unwrap_or_else(PoisonError::into_inner).get(&program()).cloned();
-    said.or_else(|| version_now(dir))
+    said.unwrap_or_else(|| version_now(dir))
 }
 
-/// The version of the Codex that Kael runs, from `codex --version` in `dir`: `codex-cli 0.180.0`.
+/// The version of the Codex that Kael runs, from `codex --version` in `dir`: `codex-cli 0.180.0`. One that
+/// gave no answer isn't asked again, since the full screen waits for it.
 pub(in crate::infrastructure) fn version_now(dir: &Path) -> Option<String> {
     let program = program();
+    let said = || SAID.lock().unwrap_or_else(PoisonError::into_inner);
+    if said().get(&program) == Some(&None) {
+        return None;
+    }
     let mut asked = Command::new(&program);
     asked.arg("--version").current_dir(dir);
-    let answer = run_command(asked, None, TIMEOUT, &Stop::default(), |_| {}).ok()?;
-    let version = answer.lines().find_map(|line| line.trim().strip_prefix("codex-cli ")).map(|version| version.trim().to_string())?;
-    note(&program, &version);
-    Some(version)
+    let answer = run_command(asked, None, TIMEOUT, &Stop::default(), |_| {}).unwrap_or_default();
+    let version = answer.lines().find_map(|line| line.trim().strip_prefix("codex-cli ")).map(|version| version.trim().to_string());
+    match &version {
+        Some(version) => note(&program, version),
+        None => {
+            said().entry(program).or_insert(None);
+        }
+    }
+    version
 }
 
 #[cfg(test)]
