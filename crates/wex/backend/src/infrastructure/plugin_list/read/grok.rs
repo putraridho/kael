@@ -62,6 +62,8 @@ struct Candidate {
     /// What Claude Code calls it, where it is Claude Code's: what is in a marketplace has the name of its
     /// manifest in Grok.
     in_claude: Option<String>,
+    /// Claude Code's settings don't have it on, and Grok can load it all the same.
+    is_off_in_claude: bool,
     found: Found,
 }
 
@@ -187,14 +189,14 @@ impl Reading<'_> {
                 State::On if is_one_of_two => State::Installed,
                 state => state,
             };
-            let is_another = state != State::Off && (self.is_not_the_one_of_the_yes(one) || beside.as_ref().is_some_and(|own| self.is_not_what_grok_installed(one, own)) || self.takes_the_name_of_another(one));
+            let is_another = state != State::Off && (self.is_not_the_one_of_the_yes(one) || beside.as_ref().is_some_and(|own| self.is_not_what_grok_installed(one, own)) || (is_one_of_two && one.is_off_in_claude || one.is_called_otherwise().is_some()) && self.takes_the_name_of_another(one));
             let (from, end) = (self.from, self.end_of_all);
             self.add(one.found.clone(), true, |mut files| {
                 let stands = match from.stands(Provider::Grok, &one.found.id, None, files.as_deref_mut(), state.clone(), end) {
                     stands if !is_another || stands.given.is_some() || stands.waits.is_some() => stands,
                     _ => from.waits_again(Provider::Grok, &one.found.id, files, end),
                 };
-                let stands = match (one.is_called_otherwise(), stands) {
+                let stands = match (one.in_claude.as_deref().filter(|id| one.is_called_otherwise().is_some() || is_one_of_two && !id.is_empty()), stands) {
                     (Some(id), Stands { state: State::NeedsYes(_), waits, given }) => Stands { state: State::NeedsYes(format!("Grok calls Claude Code's {id} by this name, and you haven't said yes to that one as it is now")), waits, given },
                     (_, stands) => stands,
                 };
@@ -240,7 +242,7 @@ impl Reading<'_> {
     /// Whether the person said yes to another plugin of Claude Code's that has the name that Grok gives this
     /// one, and to this one never.
     fn takes_the_name_of_another(&self, one: &Candidate) -> bool {
-        let Some(own) = one.is_called_otherwise() else { return false };
+        let Some(own) = &one.in_claude else { return false };
         !self.from.yeses.was_given(For::Everywhere, Provider::Claude, own) && self.from.yeses.ids(Provider::Claude).iter().any(|id| named(id).0 == one.name())
     }
 
@@ -363,7 +365,7 @@ impl Reading<'_> {
                     is_closed: false,
                     is_from_here: false,
                 };
-                own.push(Candidate { scope: "user", goes_first: false, in_claude: None, found });
+                own.push(Candidate { scope: "user", goes_first: false, in_claude: None, is_off_in_claude: false, found });
             }
         }
         own
@@ -374,7 +376,7 @@ impl Reading<'_> {
         let mut found = Vec::new();
         for folder in self.folders(at).unwrap_or_default().into_iter().filter(|folder| is_plugin(folder)) {
             let Some(manifest) = self.manifest(&folder, Provider::Grok) else { break };
-            found.push(Candidate { scope, goes_first: false, in_claude: None, found: Found::at(Provider::Grok, place, manifest.name_in_grok(&folder), folder, manifest) });
+            found.push(Candidate { scope, goes_first: false, in_claude: None, is_off_in_claude: false, found: Found::at(Provider::Grok, place, manifest.name_in_grok(&folder), folder, manifest) });
         }
         found
     }
@@ -387,7 +389,7 @@ impl Reading<'_> {
         for folder in folders.filter(|folder| is_plugin(folder)).collect::<Vec<_>>() {
             let Some(manifest) = self.manifest(&folder, Provider::Grok) else { break };
             let place = if at.is_some() { Place::Project } else { Place::Everywhere };
-            found.push(Candidate { scope: "config", goes_first: false, in_claude: None, found: Found::at(Provider::Grok, place, manifest.name_in_grok(&folder), folder, manifest) });
+            found.push(Candidate { scope: "config", goes_first: false, in_claude: None, is_off_in_claude: false, found: Found::at(Provider::Grok, place, manifest.name_in_grok(&folder), folder, manifest) });
         }
         found
     }
@@ -395,7 +397,7 @@ impl Reading<'_> {
     /// Those that the Claude Code of `claude` installed, for everything or for this folder, and
     /// those that it has on. What is here of the marketplace counts before Claude Code's own copy,
     /// and of two installs the first. One that only the settings name, as off, is there when Grok
-    /// `installed` one of its name itself. What is in a marketplace has the name of its manifest: where that
+    /// `installed` one of its name itself, or has another of its name from there. What is in a marketplace has the name of its manifest: where that
     /// is another one than the marketplace's, Grok has Claude Code's own copy too, under the latter.
     /// FOUND with grok 1.0.116 (2026-12-26, `grok inspect --json`).
     fn of_claude(&mut self, claude: &Path, installed: &[Candidate]) -> Vec<Candidate> {
@@ -430,7 +432,8 @@ impl Reading<'_> {
             manifest.name.clone().filter(|name| name != named(id).0)
         };
         for id in &said {
-            if known.iter().all(|(known, ..)| known != id) && there.contains_key(id) && (name_there(id).is_some() || installed.iter().any(|own| own.name() == named(id).0)) {
+            let has_its_name = |other: &String| named(other).0 == named(id).0 || name_there(other).is_some_and(|name| name == named(id).0);
+            if known.iter().all(|(known, ..)| known != id) && there.contains_key(id) && (name_there(id).is_some() || installed.iter().any(|own| own.name() == named(id).0) || known.iter().any(|(other, ..)| has_its_name(other))) {
                 known.push((id, Place::Everywhere, &Value::Null));
             }
         }
@@ -438,7 +441,7 @@ impl Reading<'_> {
         for (in_claude, place, install) in known {
             let copy = || Some((install["installPath"].as_str().map(PathBuf::from).filter(|folder| folder.is_dir())?, None));
             let as_named = |id: String, (folder, manifest): (PathBuf, Option<Manifest>), version: &str, goes_first: bool| {
-                Candidate { scope: "user", goes_first, in_claude: Some(in_claude.clone()), found: Found { provider: Provider::Grok, place, from: market(&id), id, folder: Some(folder), version: version.into(), manifest, is_closed: false, is_from_here: false } }
+                Candidate { scope: "user", goes_first, in_claude: Some(in_claude.clone()), is_off_in_claude: ![&on, &locals].iter().any(|says| says["enabledPlugins"][in_claude.as_str()] == true), found: Found { provider: Provider::Grok, place, from: market(&id), id, folder: Some(folder), version: version.into(), manifest, is_closed: false, is_from_here: false } }
             };
             let in_market = there.get(in_claude).cloned();
             let its_name = name_there(in_claude);
@@ -463,7 +466,9 @@ impl Reading<'_> {
             let path = market.and_then(|market| says["extraKnownMarketplaces"][market]["source"]["path"].as_str());
             let Some(folder) = path.map(|path| root.join(path).join("plugins").join(name)).filter(|folder| folder.is_dir()) else { continue };
             let Some(manifest) = self.manifest(&folder, Provider::Grok) else { break };
-            found.push(Candidate { scope: "project", goes_first: false, in_claude: None, found: Found { id: id.clone(), from: market.map(str::to_string), ..Found::at(Provider::Grok, Place::Project, String::new(), folder, manifest) } });
+            let own = manifest.name.as_ref().filter(|_| manifest.refused_by(Provider::Grok).is_none()).zip(market);
+            let id = own.map_or_else(|| id.clone(), |(name, market)| format!("{name}@{market}"));
+            found.push(Candidate { scope: "project", goes_first: false, in_claude: None, is_off_in_claude: false, found: Found { id, from: market.map(str::to_string), ..Found::at(Provider::Grok, Place::Project, String::new(), folder, manifest) } });
         }
         found
     }

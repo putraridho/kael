@@ -35,7 +35,7 @@ use download::Download;
 pub use look::{folder_there, is_a_place, look_in, needed_by, read_again, read_offer, Found};
 pub use marketplaces::{all, Marketplaces};
 pub use switch::{is_on, stays_as_it_is, turn};
-pub use update::{read_newest, update, ToUpdate, Update};
+pub use update::{is_the_one, read_newest, update, ToUpdate, Update};
 
 /// The AIs whose plugins Kael adds and deletes, through their own commands.
 pub const ADDS_TO: [Provider; 4] = Provider::ALL;
@@ -127,8 +127,8 @@ pub struct ToAdd {
     /// What Grok would have of it, which uses what is added to Claude Code, where it would start
     /// something else than Claude Code does.
     pub groks: Option<Unpacked>,
-    /// What else there is to know before the yes, each a sentence.
-    pub notes: Vec<String>,
+    /// What else there is to know before the yes, each a sentence, and of which AI where it is of one.
+    notes: Vec<(Option<Provider>, String)>,
     folder: PathBuf,
     /// That of its files as they were when it was read; `None` when they can't all be read.
     mark: Option<String>,
@@ -139,6 +139,21 @@ pub struct ToAdd {
 }
 
 impl ToAdd {
+    /// What else there is to know before the yes where the person has `providers`, each a sentence.
+    pub fn notes(&self, providers: &[Provider]) -> Vec<String> {
+        let other_name = |provider: Provider| self.of.iter().find(|(of, _)| *of == provider).filter(|_| providers.contains(&provider))?.1.as_ref().ok()?.own_name.clone().filter(|own| *own != self.offer.name);
+        let names = match (other_name(Provider::Antigravity), other_name(Provider::Grok)) {
+            (Some(one), Some(other)) if one == other => vec![format!("In Antigravity and Grok it is called {one}.")],
+            (one, other) => [("Antigravity", one), ("Grok", other)].into_iter().filter_map(|(name, own)| Some(format!("In {name} it is called {}.", own?))).collect(),
+        };
+        let is_there = |of: &Option<Provider>| of.is_none_or(|of| providers.contains(&of));
+        names.into_iter().chain(self.notes.iter().filter(|(of, _)| is_there(of)).map(|(_, note)| note.clone())).collect()
+    }
+
+    pub fn note(&mut self, of: Option<Provider>, note: String) {
+        self.notes.push((of, note));
+    }
+
     /// The AIs that can take it.
     pub fn takers(&self) -> impl Iterator<Item = Provider> + '_ {
         self.of.iter().filter(|(_, of)| of.is_ok()).map(|(provider, _)| *provider)

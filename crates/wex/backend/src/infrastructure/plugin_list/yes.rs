@@ -8,6 +8,7 @@ use kael_shared::infrastructure::project_folders::in_main_repository;
 use kael_shared::infrastructure::settings_file;
 use serde_json::Value;
 
+use super::at_work::Left;
 use super::whole::MARKED_NOW;
 use super::{Files, Sources};
 use crate::infrastructure::mcp_list::Provider;
@@ -23,6 +24,8 @@ fn file(user: &Path) -> PathBuf {
 const EVERYWHERE: &str = "*";
 /// A yes without it is none once the person has turned the plugin off.
 const WHILE_OFF: &str = "off:";
+/// The mark of what waits for a yes, whatever is in it.
+const NOTHING: &str = "nothing";
 
 /// Whether the yes to a plugin is for one project, because its files turn the plugin on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,7 +101,9 @@ fn spelled(folder: Option<PathBuf>) -> Vec<String> {
 impl Yeses {
     pub fn of(user: Option<&Path>, dir: &Path) -> Self {
         let given = user.and_then(|user| std::fs::read_to_string(file(user)).ok()).map(|text| read(&text)).unwrap_or_default();
-        let given = given.into_iter().filter(|(key, mark)| !is_of_an_older_kael(key, mark)).collect();
+        let mut given: Given = given.into_iter().filter(|(key, mark)| !is_of_an_older_kael(key, mark)).collect();
+        let waits = user.map(|user| nobody_looked_at(user, &given)).unwrap_or_default();
+        given.extend(waits);
         Self { given, folders: spelled(folders_of_the_repository(dir).pop()), here: spelled(Some(real_dir(dir))) }
     }
 
@@ -175,6 +180,21 @@ impl Yeses {
     }
 }
 
+/// What waits for a yes because an AI got it or turned it on and Kael hasn't looked at it, but for what is in
+/// `given`. Where that Kael is gone, this is kept, so that what the person adds later is none of it.
+fn nobody_looked_at(user: &Path, given: &Given) -> Given {
+    let mut waits = Given::new();
+    for left in Left::all(user) {
+        let new = left.new.iter().map(|(provider, id)| key(EVERYWHERE, *provider, id)).filter(|key| !given.iter().any(|(known, _)| known == key));
+        let new: Given = new.map(|key| (key, NOTHING.to_string())).collect();
+        if left.is_over && (new.is_empty() || change(user, |given| given.extend(new.clone())).is_ok()) {
+            left.done();
+        }
+        waits.extend(new);
+    }
+    waits
+}
+
 /// Change the yeses, also while another Kael does.
 fn change(user: &Path, edit: impl FnOnce(&mut Given)) -> Result<(), String> {
     settings_file::update(&file(user), true, |text| {
@@ -229,7 +249,7 @@ pub(in crate::infrastructure) fn keep_only(user: &Path, yes: &Yes) -> Result<(),
 /// Have the plugin `id`, which is not installed yet, wait for a yes once it is, whatever is in it.
 pub(in crate::infrastructure) fn expect(user: &Path, provider: Provider, id: &str) -> Result<(), String> {
     forget(user, provider, id)?;
-    change(user, |given| given.extend([(key(EVERYWHERE, provider, id), "nothing".to_string())]))
+    change(user, |given| given.extend([(key(EVERYWHERE, provider, id), NOTHING.to_string())]))
 }
 
 #[cfg(test)]

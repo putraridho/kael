@@ -14,7 +14,7 @@ impl Home {
         write(&self.at(who), &PLUGIN_INSTALLER.replacen(TAIL, &format!("{more}\n{TAIL}"), 1));
     }
 
-    fn names(&self) -> Vec<String> {
+    pub(super) fn names(&self) -> Vec<String> {
         self.have().into_iter().map(|listed| listed.name).collect()
     }
 }
@@ -549,7 +549,7 @@ fn has_one_for_the_project_too() {
     write(&list, &now.to_string());
     assert!(matches!(home.held("demo", Provider::Claude).state, State::NeedsYes(_)), "without the other one that yes can only be for this one");
     std::fs::remove_file(home.at("kael/plugins-approved")).unwrap();
-    let notes = home.read("o/shop", "demo").notes;
+    let notes = home.read("o/shop", "demo").notes(&ADDS_TO);
     assert!(notes.iter().any(|note| note.contains("a copy of it for this project already")), "{notes:?}");
 }
 
@@ -651,7 +651,7 @@ fn starts_off_in_its_home() {
     let installs = r#"echo yes > "$at/is-there""#;
     write(&home.at("claude"), &PLUGIN_INSTALLER.replacen(installs, &format!("{installs}; echo off > \"$at/is-off\""), 1));
     let demo = home.read("~/shop", "demo");
-    assert!(demo.notes.iter().any(|note| note.contains("starts turned off")), "{:?}", demo.notes);
+    assert!(demo.notes(&[Provider::Claude]).iter().any(|note| note.contains("starts turned off")) && demo.notes(&[Provider::Grok]).is_empty(), "{:?}", demo.notes(&ADDS_TO));
     assert_eq!(home.add(&demo, &[Provider::Claude]), [Err("it is added, but it starts turned off. To turn it on: /plugins on demo claude".into())]);
 }
 
@@ -816,7 +816,7 @@ fn adds_while_another_is_added() {
     shop_has(r#"{"name":"demo","version":"1.0.0","dependencies":["bare"]}"#);
     home.fake("claude", r#"[ "$2" = install ] && { mkdir -p "$root/cache/shop/late/1/skills/a"; echo A > "$root/cache/shop/late/1/skills/a/SKILL.md"; echo yes > "$root/cache/shop/late/is-there"; }"#);
     let said = home.add(&home.read("~/shop", "demo"), &[Provider::Claude])[0].clone().unwrap_err();
-    assert_eq!(said, "it is added, but Claude Code got late@shop in the same moment. If you didn't add that yourself, look at it in /plugins");
+    assert_eq!(said, "it is added, but Claude Code got late@shop in the same moment. If you didn't add that yourself, look at it: /plugins");
     assert_eq!((home.names(), home.held("demo", Provider::Claude).state), (["bare", "demo", "late"].map(String::from).to_vec(), State::On), "only what it needs would go");
 }
 

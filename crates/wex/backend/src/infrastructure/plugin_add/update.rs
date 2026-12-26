@@ -181,11 +181,12 @@ pub fn update(from: &Sources, newest: &ToUpdate, providers: &[Provider], stop: &
     let plugin = &newest.plugin;
     let is_ready = |one: &Update| {
         let now = Has::now(from, one.was.provider);
-        match &one.why_not {
-            Some(why) => Err(why.clone()),
-            None if !plugin.is_as_read() => Err("its files changed since you read them. Look for the update again".into()),
-            None if !now.own(&one.was.id).is_some_and(|now| is_the_one(now, &one.was)) => Err("it changed there since you looked. Look for the update again".into()),
-            None => Ok(()),
+        match (&one.why_not, &now.unread) {
+            (Some(why), _) => Err(why.clone()),
+            (None, Some(why)) => Err(format!("Kael can't tell what it has: {why}")),
+            _ if !plugin.is_as_read() => Err("its files changed since you read them. Look for the update again".into()),
+            _ if !now.own(&one.was.id).is_some_and(|now| is_the_one(now, &one.was)) => Err("it changed there since you looked. Look for the update again".into()),
+            _ => Ok(()),
         }
     };
     let is_wanted = |one: &&Update| providers.contains(&one.was.provider);
@@ -206,7 +207,8 @@ pub fn update(from: &Sources, newest: &ToUpdate, providers: &[Provider], stop: &
     }).collect()
 }
 
-pub(super) fn is_the_one(now: &Held, was: &Held) -> bool {
+/// Whether the AI's copy is `now` what it `was`, and as much on.
+pub fn is_the_one(now: &Held, was: &Held) -> bool {
     let has = |held: &Held| held.files.as_ref().map(|files| (files.folder.clone(), files.parts.clone()));
     now.version == was.version && has(now) == has(was) && (now.state == State::Off) == (was.state == State::Off)
 }
@@ -227,6 +229,7 @@ fn bring(from: &Sources, plugin: &ToAdd, was: &Held, before: Option<String>, sto
         expect(user, provider, &was.id)?;
     }
     let others = Others::known(from, user, provider, &had, &was.id)?;
+    let _at_work = had.while_at_work(from, user, provider)?;
     let done = own_command::update(&from.dir, provider, &was.id, stop);
     let now = Has::now(from, provider);
     others.settle(user, &now)?;
@@ -263,7 +266,7 @@ fn bring(from: &Sources, plugin: &ToAdd, was: &Held, before: Option<String>, sto
             Err(why) => format!("{}, and Kael couldn't turn it off there ({why}). Kael keeps it off, but {} itself can use it until you turn it off or delete it there{}", differs.why(), provider.name(), also_new(&new)),
         }),
     });
-    along.said_with("updated", along.undone_after(from, user, &had, &was.id, done, "updated"))
+    along.said_with("updated", along.undone_after(from, user, &had, done, "updated"))
 }
 
 /// Delete the old one and add the new one, where the AI can't do both at once.

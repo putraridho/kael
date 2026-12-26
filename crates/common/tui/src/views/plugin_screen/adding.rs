@@ -367,11 +367,11 @@ fn here<'a>(plugin: &'a ToAdd, providers: &'a [Provider]) -> impl Iterator<Item 
 
 const ITS_CLAUDES_ALL_THE_SAME: &str = "Grok uses Claude's all the same, unless its settings say otherwise";
 
-/// Why some of `providers` can't take the plugin.
-pub(super) fn refused(plugin: &ToAdd, providers: &[Provider], width: usize, lk: &Look) -> Vec<String> {
+/// Why some of `providers` can't take the plugin. `said`: what is typed, as it is typed there.
+pub(super) fn refused(plugin: &ToAdd, providers: &[Provider], said: impl Fn(&str) -> String, width: usize, lk: &Look) -> Vec<String> {
     let all_the_same = providers.contains(&Provider::Grok) && providers.contains(&Provider::Claude) && plugin.takers().any(|provider| provider == Provider::Claude) && plugin.takers().all(|provider| provider != Provider::Grok);
     let all_the_same = all_the_same.then(|| wrapped(ITS_CLAUDES_ALL_THE_SAME, width, |l| lk.faint(l)));
-    here(plugin, providers).filter_map(|(provider, of)| Some(wrapped(&visible(&format!("{}: {}", provider.name(), of.as_ref().err()?)), width, |l| lk.decide(l)))).chain(all_the_same).flatten().collect()
+    here(plugin, providers).filter_map(|(provider, of)| Some(wrapped(&visible(&said(&format!("{}: {}", provider.name(), of.as_ref().err()?))), width, |l| lk.decide(l)))).chain(all_the_same).flatten().collect()
 }
 
 /// All that there is to read of a plugin before it is added, for those of `providers` that it can
@@ -412,7 +412,8 @@ pub(super) fn page(plugin: &ToAdd, providers: &[Provider], once: &str, width: us
         "It starts nothing by itself that Kael knows of, but it says something that Kael doesn't know. Your yes covers that as it is now.".to_string()
     } else if does.is_empty() { "It starts nothing by itself. Its texts tell the AI what to do, under your rules for commands.".to_string() } else { format!("{once}, it can {} by itself. Your yes covers that{when}", in_words(&does)) };
     let its_own = has(Provider::Antigravity).then(|| "Kael can't keep a plugin off in Antigravity, also not when it changes later.".to_string());
-    let notes: Vec<String> = left.chain(its_own).chain(plugin.notes.iter().cloned()).chain((!copies.is_empty()).then_some(says)).collect();
+    let those: Vec<Provider> = here(plugin, providers).map(|(provider, _)| provider).collect();
+    let notes: Vec<String> = left.chain(its_own).chain(plugin.notes(&those)).chain((!copies.is_empty()).then_some(says)).collect();
     rows.extend(notes.iter().flat_map(|note| wrapped(&visible(note), width, |l| lk.secondary(l))));
     rows
 }

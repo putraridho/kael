@@ -301,7 +301,7 @@ fn list(screen: &PluginScreen, width: usize, height: usize, lk: &Look) -> Parts 
     Parts { head, body, foot, keys: vec![keys(&[("↑↓", "move"), ("⏎", if on_a_door { "add" } else { "open" }), ("esc", esc)], width, lk)], in_head, ..Parts::default() }
 }
 
-fn typed_there(shelf: &Shelf, text: &str) -> String {
+pub(super) fn typed_there(shelf: &Shelf, text: &str) -> String {
     if shelf.is_in_shell { in_the_shell(text) } else { text.into() }
 }
 
@@ -397,8 +397,10 @@ fn card(shelf: &Shelf, plugin: &Listed, width: usize, lk: &Look) -> Vec<String> 
             rows.extend(wrapped(&format!("If that wasn't you, take it out: kael ext remove {}", visible(&plugin.name)), width, |l| lk.secondary(l)));
         }
     } else {
+        let elsewhere = shelf.called_otherwise(plugin);
         for provider in Provider::ALL.into_iter().filter(|provider| shelf.providers.contains(provider) || plugin.by(*provider).is_some()) {
-            rows.extend(stand(provider, plugin.by(provider), width, lk));
+            let name = elsewhere.iter().find(|(there, _)| *there == provider).map(|(_, name)| *name);
+            rows.extend(stand(provider, plugin.by(provider).ok_or(name), width, lk));
         }
         rows.extend(notes(shelf, NOTES, width, lk));
         let is_own = |provider: &Provider| plugin.by(*provider).is_some_and(|held| !held.through_claude);
@@ -461,9 +463,14 @@ fn version(version: &str) -> Cow<'_, str> {
 }
 
 /// `● claude       on · 1.2.0 from official`, and under it why it waits and what is left out.
-fn stand(provider: Provider, held: Option<&Held>, width: usize, lk: &Look) -> Vec<String> {
+/// Where the AI doesn't have it under this name, `held` is the one that it has it under.
+fn stand(provider: Provider, held: Result<&Held, Option<&str>>, width: usize, lk: &Look) -> Vec<String> {
     let who = pad_to_width(provider.name(), WHO);
-    let Some(held) = held else { return vec![lk.faint(&format!("– {who}doesn't have it"))] };
+    let held = match held {
+        Ok(held) => held,
+        Err(None) => return vec![lk.faint(&format!("– {who}doesn't have it"))],
+        Err(Some(name)) => return wrapped(&format!("– {who}has it under the name {}", visible(name)), width, |l| lk.faint(l)),
+    };
     let (mark, role) = mark(held);
     let why = match (&held.state, held.waits.as_ref()) {
         (State::NeedsYes(why) | State::Broken(why) | State::Unused(why), _) => Some(why.as_str()),

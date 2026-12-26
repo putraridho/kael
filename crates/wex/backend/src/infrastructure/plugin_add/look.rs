@@ -203,37 +203,31 @@ pub(super) fn to_add(mut offer: Offer, folder: PathBuf, downloads: Vec<super::Do
         }
         Some(groks)
     });
-    let own_name = |(provider, of): &(Provider, Result<Unpacked, String>)| Some((if *provider == Provider::Grok { "Grok" } else { "Antigravity" }, of.as_ref().ok()?.own_name.clone()?));
-    let other_names: Vec<(&str, String)> = of.iter().filter(|(provider, _)| !FROM_MARKETPLACES.contains(provider)).filter_map(own_name).filter(|(_, own)| *own != offer.name).collect();
     let first = of.iter().find_map(|(_, of)| of.as_ref().ok());
     if let Some(first) = first.filter(|_| offer.description.is_empty()) {
         offer.description = Some(&first.description).filter(|text| *text != ADDED).cloned().unwrap_or_default();
     }
     let mut notes = Vec::new();
-    match other_names.as_slice() {
-        [(one, own), (other, same)] if own == same => notes.push(format!("In {one} and {other} it is called {own}.")),
-        each => notes.extend(each.iter().map(|(name, own)| format!("In {name} it is called {own}."))),
-    }
     let along = that_come_along(&offer, have);
     if !along.is_empty() && of.iter().any(|(provider, of)| *provider == Provider::Codex && of.is_ok()) {
-        notes.push(format!("Codex brings all that it has from {} to the newest version with it, so {} too. Kael keeps off what changes in those until you say yes to it, but Codex itself can use it.", offer.marketplace, along.join(", ")));
+        notes.push((Some(Provider::Codex), format!("Codex brings all that it has from {} to the newest version with it, so {} too. Kael keeps off what changes in those until you say yes to it, but Codex itself can use it.", offer.marketplace, along.join(", "))));
     }
     if let Some((_, Ok(plugin))) = of.iter().find(|(provider, _)| *provider == Provider::Claude) {
         if !plugin.asks_for.is_empty() {
-            notes.push(format!("It asks for settings ({}). Once it is added, give them in Claude Code: /plugin", plugin.asks_for.join(", ")));
+            notes.push((Some(Provider::Claude), format!("It asks for settings ({}). Once it is added, give them in Claude Code: /plugin", plugin.asks_for.join(", "))));
         }
         if plugin.starts_off {
-            notes.push("In Claude Code it starts turned off, so nothing of it runs until you turn it on there.".into());
+            notes.push((Some(Provider::Claude), "In Claude Code it starts turned off, so nothing of it runs until you turn it on there.".into()));
         }
         if have.iter().any(|listed| listed.place == Place::Project && listed.by(Provider::Claude).is_some_and(|held| held.id == id && held.files.is_some())) {
-            notes.push("Claude Code has a copy of it for this project already, and goes on using that one here.".into());
+            notes.push((Some(Provider::Claude), "Claude Code has a copy of it for this project already, and goes on using that one here.".into()));
         }
         if has_packages(&folder) {
-            notes.push("Claude Code also downloads the npm packages that it lists, and runs none of their install scripts.".into());
+            notes.push((Some(Provider::Claude), "Claude Code also downloads the npm packages that it lists, and runs none of their install scripts.".into()));
         }
     }
     if of.iter().any(|(provider, of)| *provider == Provider::Antigravity && of.as_ref().is_ok_and(|plugin| waits_for_values(&plugin.files.parts))) {
-        notes.push("In Antigravity it does nothing until you give it the values or the permissions there that it asks for.".into());
+        notes.push((Some(Provider::Antigravity), "In Antigravity it does nothing until you give it the values or the permissions there that it asks for.".into()));
     }
     ToAdd { offer, of, groks, notes, folder, mark, is_bare, _files: Arc::new(downloads) }
 }

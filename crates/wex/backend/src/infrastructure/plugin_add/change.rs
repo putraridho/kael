@@ -1,6 +1,6 @@
 //! Adding a plugin that the person read, and deleting one.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
@@ -9,7 +9,7 @@ use kael_shared::infrastructure::settings_file;
 use kael_shared::infrastructure::system_host::SystemHost;
 use serde_json::Value;
 
-use super::along::{Along, Standing};
+use super::along::Along;
 use super::look::goes_before;
 use super::others::Others;
 use super::{is_a_name, kaels, own_command, Origin, Repo, Stop, ToAdd, FROM_MARKETPLACES, PATIENCE, STOPPED};
@@ -18,7 +18,7 @@ use crate::infrastructure::plugin_hold::trust_in_codex;
 use crate::infrastructure::toml_tables;
 use crate::infrastructure::mcp_project_servers::settings;
 use crate::infrastructure::plugin_list::market::{comes_with_now, with_what_it_says_now};
-use crate::infrastructure::plugin_list::{expect, forget, is_copy, keep_only, read_in, Files, For, Held, Listed, Sources, State, Unpacked, Why, LATE};
+use crate::infrastructure::plugin_list::{expect, forget, is_copy, keep_only, read_in, AtWork, Files, For, Held, Listed, Sources, Standing, State, Unpacked, Why, LATE};
 
 const STILL_NAMED: &str = "it is deleted, but its name is still in";
 /// Where Grok keeps what it installed.
@@ -85,6 +85,7 @@ pub(super) fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &
         return Err(why);
     }
     let others = Others::known(from, user, provider, &before, &id)?;
+    let _at_work = before.while_at_work(from, user, provider)?;
     let origin = || if plugin.is_bare { Origin::Folder(kaels::folder(user)) } else { plugin.offer.origin.clone() };
     let know = || if FROM_MARKETPLACES.contains(&provider) { own_command::know(from, provider, &plugin.offer.marketplace, &origin(), stop) } else { Ok(()) };
     if let Err(why) = know().and_then(|()| expect(user, provider, &id)) {
@@ -370,7 +371,7 @@ fn take_out_again(from: &Sources, user: &Path, provider: Provider, id: Option<&s
         }
     }
     if along.is_more() {
-        let (others, others_are_off) = along.undo(from, user, before, id.unwrap_or_default());
+        let (others, others_are_off) = along.undo(from, user, before);
         left.extend(others);
         are_off &= others_are_off;
     }
@@ -396,18 +397,26 @@ pub(super) struct Has {
 }
 
 impl Has {
-    pub(super) fn now(from: &Sources, provider: Provider) -> Self {
+    /// The files that say what a provider has.
+    fn files(from: &Sources, provider: Provider) -> Vec<PathBuf> {
         let files = match provider {
             Provider::Claude => vec![from.claude.as_ref().map(|home| home.join("settings.json")), from.plugins_of_claude().map(|plugins| plugins.join("installed_plugins.json"))],
             Provider::Codex => vec![from.codex.as_ref().map(|home| home.join("config.toml"))],
             Provider::Grok => ["config.toml", "installed-plugins/registry.json"].map(|file| from.grok.as_ref().map(|home| home.join(file))).into(),
             Provider::Antigravity => Vec::new(),
         };
-        let read: Vec<Result<Value, String>> = files.into_iter().map(|file| file.map_or(Ok(None), |file| settings(&file, true)).map(Option::unwrap_or_default)).collect();
-        let standing = match (provider, read.as_slice()) {
-            (Provider::Claude, [Ok(on), Ok(installed)]) => Standing::read(on, installed),
-            _ => Standing::default(),
-        };
+        files.into_iter().flatten().collect()
+    }
+
+    /// Have what Claude Code gets or turns on from now on wait for a yes, until what this gives goes.
+    pub(super) fn while_at_work(&self, from: &Sources, user: &Path, provider: Provider) -> Result<Option<AtWork>, String> {
+        (provider == Provider::Claude).then(|| AtWork::start(user, &Self::files(from, provider), &self.standing)).transpose()
+    }
+
+    pub(super) fn now(from: &Sources, provider: Provider) -> Self {
+        let read: Vec<Result<Value, String>> = Self::files(from, provider).iter().map(|file| settings(file, true).map(Option::unwrap_or_default)).collect();
+        let whole = read.iter().filter_map(|read| read.as_ref().ok()).cloned().collect::<Vec<_>>();
+        let standing = if provider == Provider::Claude { Standing::read(&whole) } else { Standing::default() };
         let config = read.first().filter(|_| provider == Provider::Grok).and_then(|config| config.as_ref().ok());
         let named = config.and_then(|config| config["plugins"]["enabled"].as_array()).into_iter().flatten().filter_map(|name| name.as_str().map(str::to_string)).collect();
         let its_folder = from.home.as_ref().map(|home| home.join(PLUGINS_OF_ANTIGRAVITY)).filter(|folder| provider == Provider::Antigravity && folder.is_dir());
@@ -515,7 +524,7 @@ pub fn is_the_same(one: &Held, other: &Held) -> bool {
         return one.id == other.id;
     }
     let version = |held: &Held, files: &Files| Unpacked::name_and_version(&files.folder, held.provider).1;
-    one.files.as_ref().zip(other.files.as_ref()).is_some_and(|(its, others)| version(one, its) == version(other, others) && is_alike(its, others))
+    one.files.as_ref().zip(other.files.as_ref()).is_some_and(|(its, others)| is_alike(its, others) && version(one, its) == version(other, others))
 }
 
 /// The repository in Grok's folder that has the plugin in `folder`.
