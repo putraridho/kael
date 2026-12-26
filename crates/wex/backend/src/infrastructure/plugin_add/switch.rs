@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 use kael_shared::infrastructure::settings_file;
 use serde_json::json;
 
+use super::along::Along;
 use super::change::{can_be_installed_here, Done, Has};
 use super::look::ids_needed_by;
 use super::update::is_the_one;
@@ -71,12 +72,18 @@ pub fn turn(from: &Sources, listed: &Listed, wanted: &[(Provider, bool)], stop: 
         }
         let done = if held.provider == Provider::Codex { in_codex(from, &held.id, on) } else { own_command::turn(&from.dir, held.provider, &held.id, on, stop) };
         let now = Has::now(from, held.provider);
-        match (now.unread, self::is_on_now(from, held)) {
+        let along = if on { Along::with(from, &before, &now, &held.id) } else { Along::default() };
+        if let Some(user) = from.kael.as_deref().filter(|_| along.is_more()) {
+            let is_off = turn_off(from, held.provider, &held.id).map_or_else(|why| format!("it is on, and Kael couldn't turn it off again ({why})"), |()| "Kael turned it off again".into());
+            return along.said_with("on", along.undone_after(from, user, &before, &held.id, Err(is_off), "on"));
+        }
+        let done = match (now.unread, self::is_on_now(from, held)) {
             (Some(why), _) => Err(format!("Kael can't tell whether it is on now: {why}")),
             (None, Some(is_on)) if is_on == on => Ok(()),
             (None, Some(_)) => Err(done.err().filter(|why| !why.contains("already ")).unwrap_or_else(|| format!("it is still {}: another settings file of yours, this project's or your organization's goes first", if on { "off" } else { "on" }))),
             (None, None) => Err("it isn't there any more".into()),
-        }
+        };
+        along.said_with("on", done)
     };
     wanted.iter().filter_map(|(provider, on)| Some((*provider, one(listed.by(*provider)?, *on)))).collect()
 }
