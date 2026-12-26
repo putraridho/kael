@@ -14,6 +14,7 @@ use super::plugin_host::{waits_for, Plugins};
 use crate::render::look::Look;
 use crate::render::truncate_to_width;
 use crate::views::mcp_picker::in_a_row;
+use crate::views::page::wrapped;
 use crate::views::plugin_screen::{cannot_add_to, delete_text, is_typed, matching, missing_in, not_installed, offer_text, update_text, PluginHost, Shelf, NO_AI};
 
 /// The most plugins that are named where words match more than one.
@@ -297,9 +298,13 @@ impl Plugins {
 
     fn put_or_show(&self, shelf: &Shelf, plugin: ToAdd, line: &Line, shown: &BTreeSet<String>, stop: &Stop, (width, lk): (usize, &Look)) -> Result<Typed, String> {
         let plugin = self.with_clashes(plugin);
-        let can: Vec<Provider> = plugin.takers().filter(|provider| shelf.providers.contains(provider)).collect();
+        let (skipped, can): (Vec<Provider>, Vec<Provider>) = plugin.takers().filter(|provider| shelf.providers.contains(provider)).partition(|provider| shelf.unreadable.contains(provider));
         let to: Vec<Provider> = can.iter().copied().filter(|provider| line.only.is_empty() || line.only.contains(provider)).collect();
         let wanted: Vec<Provider> = if line.only.is_empty() { shelf.providers.clone() } else { line.only.clone() };
+        let skipped: Vec<Provider> = skipped.into_iter().filter(|provider| wanted.contains(provider)).collect();
+        let missing = not_installed(&line.only, &shelf.providers).map(|why| format!("{why}. ")).unwrap_or_default();
+        let left = if skipped.is_empty() { missing.clone() } else { format!("{missing}{}. Nothing is added to {}. ", shelf.unread().collect::<Vec<_>>().join(". "), names(&skipped)) };
+        let but_for = |said: String| if left.is_empty() { Ok(Typed::Done(said)) } else { Err(format!("{left}{said}")) };
         let has = |provider: &&Provider| shelf.plugins.iter().any(|listed| listed.place == Place::Everywhere && listed.by(**provider).is_some_and(|held| is_that(&plugin, listed, held)));
         let having: Vec<Provider> = wanted.iter().filter(has).copied().collect();
         if to.is_empty() && !having.is_empty() && (having == wanted || line.only.is_empty() && can.is_empty()) {
@@ -307,23 +312,25 @@ impl Plugins {
             let called = if plugin.offer.marketplace == plugin_add::KAELS && has_kaels { "a plugin that you added in Kael called " } else { "" };
             let is_off = shelf.plugins.iter().flat_map(|listed| &listed.held).any(|held| held.id == plugin.offer.id() && having.contains(&held.provider) && held.is_off_elsewhere());
             let off = if is_off { format!(", but off in your other projects. To turn it on there: /plugins on {}", visible(&plugin.offer.name)) } else { String::new() };
-            return Ok(Typed::Done(format!("{called}{name} is there already in {}{off}. To get the newest: /plugins update {name}", names(&having), name = visible(&plugin.offer.name))));
+            return but_for(format!("{called}{name} is there already in {}{off}. To get the newest: /plugins update {name}", names(&having), name = visible(&plugin.offer.name)));
         }
         let mark = format!("{SHOWN}{} to {}", plugin.version(), names(&to));
         if !to.is_empty() && shown.contains(&mark) {
-            return self.put(&plugin, &to, stop).line.map(Typed::Done);
+            return self.put(&plugin, &to, stop).line.map_err(|why| format!("{left}{why}")).and_then(but_for);
         }
         let end = match () {
             () if !to.is_empty() => lk.faint(&format!("That is what you would say yes to. If you trust it, enter the same line again to add it to {}: /plugins add {}", names(&to), line.shown())),
             () if !can.is_empty() => {
                 let here: Vec<Provider> = line.only.iter().filter(|provider| shelf.providers.contains(provider)).copied().collect();
-                let missing = not_installed(&line.only, &shelf.providers).map(|why| format!("{why}. ")).unwrap_or_default();
                 lk.decide(&format!("{missing}{} can't take it, but {} can.", names(&here), names(&can)))
             }
             () if shelf.providers.is_empty() => lk.decide(NO_AI),
-            () => lk.decide("No AI that you have can take it."),
+            () => lk.decide(&format!("{missing}No AI that you have can take it.")),
         };
-        Ok(Typed::ToRead { page: offer_text(shelf, &plugin, if line.only.is_empty() { &shelf.providers } else { &line.only }, width, lk), end, mark: (!to.is_empty()).then_some(mark), to })
+        let page = offer_text(shelf, &plugin, if line.only.is_empty() { &shelf.providers } else { &line.only }, width, lk);
+        let not_there = if to.is_empty() { Vec::new() } else { wrapped(missing.trim_end(), width, |l| lk.decide(l)) };
+        let page = std::iter::once(page).chain(not_there.into_iter().filter(|row| !row.is_empty())).collect::<Vec<_>>().join("\n");
+        Ok(Typed::ToRead { page, end, mark: (!to.is_empty()).then_some(mark), to })
     }
 
     /// Delete the plugin of `line`, by its name or by what an AI calls it, or say first what goes.
@@ -599,6 +606,29 @@ mod tests {
         let only_there = || vec![held(Provider::Antigravity, "docs")];
         assert!(matches!(add("./other/docs", "", only_there()), Typed::ToRead { mark: None, .. }));
         assert_eq!(add("./shop/docs", "", only_there()), there("docs is there already in antigravity"), "Kael can't tell who added it");
+    }
+
+    #[test]
+    fn an_ai_that_gets_nothing_of_a_plugin_is_named() {
+        let shop = shop();
+        let host = Plugins { dir: shop.path().into(), home: None, local_only: false };
+        let note = "/c/config.toml is not valid TOML, so Kael can't tell all of what is installed and on";
+        let add = |providers: &[Provider], unreadable: &[Provider], only: &[Provider]| {
+            let notes = unreadable.iter().map(|_| note.to_string()).collect();
+            let shelf = Shelf { providers: providers.into(), unreadable: unreadable.into(), notes, ..Shelf::default() };
+            match host.typed_add(&shelf, &line("./shop", "docs", only), &BTreeSet::new(), &Stop::default(), (200, &Look::new(crate::render::style::Style::off()))).unwrap() {
+                Typed::ToRead { page, end, to, .. } => (page, end, to),
+                done => panic!("{done:?}"),
+            }
+        };
+        let both = [Provider::Claude, Provider::Codex];
+        let (page, _, to) = add(&both, &[Provider::Codex], &[]);
+        assert!(to == [Provider::Claude] && page.contains("codex: Kael can't read its settings, so it adds nothing there") && page.contains(note), "{page}");
+        let (page, end, to) = add(&both, &[Provider::Codex], &[Provider::Codex]);
+        assert!(to.is_empty() && page.contains(note) && end == "codex can't take it, but claude can.", "{page}{end}");
+        let (page, _, to) = add(&[Provider::Claude], &[], &both);
+        assert!(to == [Provider::Claude] && page.ends_with("codex isn't installed here."), "{page}");
+        assert!(!add(&both, &[], &[]).0.contains("installed here"));
     }
 
     #[test]

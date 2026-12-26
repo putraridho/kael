@@ -66,6 +66,8 @@ pub struct Shelf {
     pub providers: Vec<Provider>,
     /// What could not be read, each in a sentence.
     pub notes: Vec<String>,
+    /// The AIs whose settings can't be read, so that nothing can be added there.
+    pub unreadable: Vec<Provider>,
     /// Where those that the person added in Kael came from, by their names.
     pub places: BTreeMap<String, String>,
     /// It is shown by `kael plugins`, where a command is typed otherwise.
@@ -175,6 +177,9 @@ impl Shelf {
     }
 }
 
+/// Why nothing is added to an AI in [`Shelf::unreadable`].
+const UNREADABLE: &str = "Kael can't read its settings, so it adds nothing there";
+
 /// Whether what was `typed` is `known`, a plugin's name or what an AI calls it.
 pub fn is_typed(known: &str, typed: &str) -> bool {
     known.eq_ignore_ascii_case(typed.trim())
@@ -189,7 +194,9 @@ pub fn missing_in(plugin: &Listed, only: &[Provider]) -> Option<String> {
 /// The page of a plugin that is to be added to some of `providers`, as text.
 pub fn offer_text(shelf: &Shelf, plugin: &ToAdd, providers: &[Provider], width: usize, lk: &Look) -> String {
     let head = [menu_top(&visible(&plugin.offer.name), "", width, lk)];
-    let rows = head.into_iter().chain(adding::what(plugin, width, lk)).chain(adding::refused(plugin, providers, |why| draw::typed_there(shelf, why), width, lk)).chain([String::new()]);
+    let rows = head.into_iter().chain(adding::what(plugin, width, lk)).chain(adding::refused(plugin, providers, |why| draw::typed_there(shelf, why), width, lk));
+    let unreadable = plugin.takers().filter(|provider| providers.contains(provider) && shelf.unreadable.contains(provider)).flat_map(|provider| wrapped(&format!("{}: {UNREADABLE}", provider.name()), width, |l| lk.decide(l)));
+    let rows = rows.chain(unreadable).chain(draw::unread(shelf, width, lk)).chain([String::new()]);
     rows.chain(adding::page(plugin, providers, "Once added", width, lk)).collect::<Vec<_>>().join("\n")
 }
 
@@ -635,7 +642,7 @@ impl PluginScreen {
         self.said = None;
         self.offering = Some(match next {
             Next::Offer(offer) => Offering::asked(&offer.name, host.read(&offer, &self.shelf.plugins)),
-            Next::Plugin(plugin) => Offering::of(plugin, &self.shelf.providers, &self.only),
+            Next::Plugin(plugin) => Offering::of(plugin, &self.shelf, &self.only),
         });
     }
 
@@ -733,7 +740,7 @@ impl Interactive for PluginScreen {
             self.settle(answer);
         }
         if let Some(offering) = &mut self.offering {
-            offering.poll(&self.shelf.providers, &self.only);
+            offering.poll(&self.shelf, &self.only);
         }
         if let Some(updating) = &mut self.updating {
             updating.poll(&self.only);

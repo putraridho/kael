@@ -288,6 +288,7 @@ fn goes_wrong_in_its_home() {
     assert!(late.is_some_and(|why| why.contains("takes too long")), "what nobody had the time to read isn't gone");
     write(&home.at(".grok/installed-plugins/registry.json"), "{");
     assert!(has(GROK).is_some());
+    assert_eq!(unreadable(&home.sources()), [GROK]);
     assert!(home.add(&demo, &[GROK])[0].as_ref().unwrap_err().starts_with("Kael can't tell what it has: "));
     let agys = home.at(".gemini/config/plugins");
     let mode = |mode: u32| std::fs::set_permissions(&agys, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();

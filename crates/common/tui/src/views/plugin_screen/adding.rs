@@ -17,10 +17,10 @@ use kael_backend::infrastructure::mcp_list::{Place, Provider};
 use kael_backend::infrastructure::plugin_add::{is_a_place, is_another_link, Found, Marketplaces, Offer, ToAdd, KAELS, WHICH_LINKS};
 use kael_backend::infrastructure::plugin_list::{Parts as PluginParts, Program, Unpacked};
 
-use super::draw::{brings, caps_first, Keys, ROOMY};
+use super::draw::{brings, caps_first, unread, Keys, ROOMY};
 use super::reader::Reader;
 use super::ticks::{Tick, Ticks};
-use super::{AtWork, Job, Pause, PluginHost, Shelf};
+use super::{AtWork, Job, Pause, PluginHost, Shelf, UNREADABLE};
 use crate::input::editor::Editor;
 use crate::render::look::{dashed, keys, marker, menu_top, section, Look};
 use crate::render::text::plural;
@@ -291,7 +291,7 @@ pub(super) struct Offering {
     asked: Option<Job<Result<ToAdd, String>>>,
     pub plugin: Option<Box<ToAdd>>,
     error: Option<String>,
-    /// Why none of the AIs that the person named is ticked.
+    /// Which of the AIs that the person named aren't there.
     not_there: Option<String>,
     pub ticks: Ticks,
     pub reader: Reader,
@@ -309,20 +309,21 @@ impl Offering {
     }
 
     /// `only`: the AIs that are ticked at first, where there are any.
-    pub fn of(plugin: Box<ToAdd>, providers: &[Provider], only: &[Provider]) -> Self {
-        let here = plugin.of.iter().filter(|(provider, _)| providers.contains(provider));
-        let ticks = Ticks::new(here.map(|(provider, of)| Tick { provider: *provider, from: None, is_on: only.is_empty() || only.contains(provider), why_not: of.as_ref().err().cloned() }));
-        Self { name: plugin.offer.name.clone(), asked: None, plugin: Some(plugin), error: None, not_there: cannot_add_to(only, providers), ticks, reader: Reader::default(), is_low: Cell::default(), pause: Pause::default(), is_old: false }
+    pub fn of(plugin: Box<ToAdd>, shelf: &Shelf, only: &[Provider]) -> Self {
+        let here = plugin.of.iter().filter(|(provider, _)| shelf.providers.contains(provider));
+        let unreadable = |provider: &Provider| shelf.unreadable.contains(provider).then(|| UNREADABLE.to_string());
+        let ticks = Ticks::new(here.map(|(provider, of)| Tick { provider: *provider, from: None, is_on: only.is_empty() || only.contains(provider), why_not: of.as_ref().err().cloned().or_else(|| unreadable(provider)) }));
+        Self { name: plugin.offer.name.clone(), asked: None, plugin: Some(plugin), error: None, not_there: not_installed(only, &shelf.providers), ticks, reader: Reader::default(), is_low: Cell::default(), pause: Pause::default(), is_old: false }
     }
 
     pub fn waiting(&self) -> bool {
         self.asked.is_some()
     }
 
-    pub fn poll(&mut self, providers: &[Provider], only: &[Provider]) {
+    pub fn poll(&mut self, shelf: &Shelf, only: &[Provider]) {
         match Job::take(&mut self.asked) {
             None => {}
-            Some(Some(Ok(plugin))) => *self = Self::of(Box::new(plugin), providers, only),
+            Some(Some(Ok(plugin))) => *self = Self::of(Box::new(plugin), shelf, only),
             Some(Some(Err(why))) => self.error = Some(why),
             Some(None) => self.error = Some("something went wrong. Try again".into()),
         }
@@ -369,7 +370,7 @@ impl Offering {
         let hints = [self.can_be_added().then_some(("y", yes.as_str())), (!self.is_old && self.ticks.has_a_choice()).then_some(("←→ space", "choose")), Some(("↑↓", "scroll")), Some(("esc", "back"))];
         let keys = Keys::new(hints, width, lk);
         let room = height.saturating_sub(head.len() + 2 + keys.rows + said.len());
-        let text = || page(plugin, &shelf.providers, "Once added", width, lk);
+        let text = || [unread(shelf, width, lk), page(plugin, &shelf.providers, "Once added", width, lk)].concat();
         let shown = self.reader.shown(|| if is_low { [what(plugin, width, lk), groks, vec![String::new()], text()].concat() } else { text() }, width, room, self.can_be_added().then_some("add it"), lk);
         let keys = keys.shown(at_work, self.reader.is_read(), shown.is_cut, width, lk);
         Parts { head, body: shown.body, foot: std::iter::once(shown.under).chain(said).collect(), keys, ..Parts::default() }

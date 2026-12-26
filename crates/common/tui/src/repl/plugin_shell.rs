@@ -285,6 +285,16 @@ mod tests {
         write(&at("kael/plugin-marketplace/plugins/demo/run.sh"), "another");
         assert_eq!(yes("on demo claude"), done("Turned on demo in claude. Kael keeps it off until you say yes to it: run kael here, then /plugins demo."));
 
+        write(&at("mine/third/skills/c/SKILL.md"), "C");
+        write(&at("mine/third/.claude-plugin/plugin.json"), r#"{"name":"third"}"#);
+        assert_eq!(yes("add ~/mine/third claude grok"), (1, "grok isn't installed here. Added third to claude. It works from your next message.".into()));
+        write(&at("mine/fourth/skills/d/SKILL.md"), "D");
+        write(&at("mine/fourth/.claude-plugin/plugin.json"), r#"{"name":"fourth"}"#);
+        write(&at(".codex/config.toml"), "[plugins");
+        let (code, said) = yes("add ~/mine/fourth");
+        assert!(code == 1 && said.contains(".codex/config.toml is not valid TOML") && said.ends_with(". Nothing is added to codex. Added fourth to claude. It works from your next message."), "{said}");
+        assert_eq!(std::fs::read_to_string(at(".codex/config.toml")).unwrap(), "[plugins");
+
         assert!(!is_local_only(&host.dir));
         write(&at("project/.kael/privacy.rules"), "local-only on\n");
         assert!(is_local_only(&host.dir));

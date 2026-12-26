@@ -757,6 +757,27 @@ fn a_page_is_only_about_the_ais_that_are_there_and_says_why_a_named_one_is_not_t
 }
 
 #[test]
+fn an_ai_whose_settings_cannot_be_read_gets_no_tick_and_one_that_is_not_there_is_named() {
+    let shop = shop();
+    shop.write("market/docs/hooks/hooks.json", "{}");
+    shop.write("market/docs/skills/a/SKILL.md", "A");
+    let note = "/c/config.toml is not valid TOML, so Kael can't tell all of what is installed and on";
+    let (screen, _) = in_shop(&shop, vec![], false);
+    let shelf = Shelf { providers: FROM_MARKETPLACES.into(), unreadable: vec![Provider::Codex], notes: vec![note.into()], ..Shelf::default() };
+    let mut screen = PluginScreen { shelf, ..screen }.adding(Some("./market"), "docs");
+    answered(&mut screen);
+    press(&mut screen, &[KeyCode::Enter]);
+    answered(&mut screen);
+    press(&mut screen, &[KeyCode::Right, KeyCode::Char(' ')]);
+    let page = shown(&screen, 100, 60);
+    assert!(page.contains("○ codex") && page.contains("codex: Kael can't read its settings, so it adds nothing there") && page.contains(note), "{page}");
+    assert!(page.contains("[y] add it to claude") && !page.contains("add it to claude, codex"), "{page}");
+    let (screen, _) = page_to_add(&shop, "docs", &[Provider::Claude], &FROM_MARKETPLACES);
+    let page = shown(&screen, 100, 60);
+    assert!(page.contains("✓ claude") && page.contains("codex isn't installed here."), "{page}");
+}
+
+#[test]
 fn a_page_says_where_a_plugin_stays_off_once_it_changes() {
     let shop = shop();
     let page = |providers: &[Provider]| {

@@ -39,7 +39,7 @@ impl Plugins {
         let shadowed = ["plugin", "plugins"].into_iter().filter_map(|name| lib.problem_of(name)).map(str::to_string);
         let notes = read.unread.iter().map(|why| format!("{why}{UNTOLD}")).chain(read.left_out).chain(shadowed).collect();
         let places = sources.kael.as_deref().map(plugin_add::places).unwrap_or_default();
-        Shelf { places, ..Shelf::new(read.plugins, notes, installed) }
+        Shelf { places, unreadable: plugin_add::unreadable(&sources), ..Shelf::new(read.plugins, notes, installed) }
     }
 
     /// Keep the person's answer to `plugin` as it was shown, and say what came of it.

@@ -480,6 +480,11 @@ impl Has {
     }
 }
 
+/// The AIs that have a settings file which can't be read: nobody can tell what they have, and nothing is changed there.
+pub fn unreadable(from: &Sources) -> Vec<Provider> {
+    Provider::ALL.into_iter().filter(|provider| Has::files(from, *provider).iter().any(|file| settings(file, true).is_err())).collect()
+}
+
 /// Whether the person can have installed it for this one project: Claude Code has a place for that.
 pub(super) fn can_be_installed_here(held: &Held) -> bool {
     held.provider == Provider::Claude && held.id.contains('@') && !held.id.ends_with("@skills-dir")
