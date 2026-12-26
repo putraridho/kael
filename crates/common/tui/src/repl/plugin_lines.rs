@@ -11,6 +11,7 @@ use kael_backend::infrastructure::plugin_add::{self, folder_there, is_a_place, i
 use kael_backend::infrastructure::plugin_list::{Held, Listed, State};
 
 use super::plugin_host::{waits_for, Plugins};
+use crate::command::{as_typed, unquoted};
 use crate::render::look::Look;
 use crate::render::truncate_to_width;
 use crate::views::mcp_picker::in_a_row;
@@ -129,7 +130,7 @@ impl Line {
             only.insert(0, provider);
             rest.pop();
         }
-        Self { place, words: rest.join(" "), only }
+        Self { place, words: unquoted(&rest.join(" ")).into(), only }
     }
 
     pub fn of(typed: &str, home: Option<&Path>, dir: &Path) -> Self {
@@ -139,7 +140,9 @@ impl Line {
     /// The line as it is typed, after what it does.
     fn shown(&self) -> String {
         let only = self.only.iter().map(|provider| provider.name());
-        let words = self.place.iter().map(String::as_str).chain([self.words.as_str()]).chain(only).filter(|word| !word.is_empty());
+        let ends_as_an_ai = self.words.split(' ').next_back().and_then(Provider::named).is_some();
+        let words = if ends_as_an_ai { as_typed(&self.words) } else { self.words.clone() };
+        let words = self.place.iter().map(String::as_str).chain([words.as_str()]).chain(only).filter(|word| !word.is_empty());
         visible(&words.collect::<Vec<_>>().join(" "))
     }
 }
@@ -473,6 +476,14 @@ mod tests {
         ] {
             assert_eq!(read(typed), wanted, "{typed}");
             assert_eq!(wanted.shown(), typed);
+        }
+        for (typed, wanted, shown) in [
+            ("\"my kit\"", line("", "my kit", &[]), "my kit"),
+            ("'my kit' codex", line("", "my kit", &[Provider::Codex]), "my kit codex"),
+            ("\"for codex\" claude", line("", "for codex", &[Provider::Claude]), "\"for codex\" claude"),
+            ("o/r \"codex\"", line("o/r", "codex", &[]), "o/r codex"),
+        ] {
+            assert_eq!((read(typed), wanted.shown()), (wanted, shown.to_string()), "{typed}");
         }
     }
 

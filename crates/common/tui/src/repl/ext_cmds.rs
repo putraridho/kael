@@ -249,8 +249,9 @@ impl Repl {
             "forget" => Some(Answer::TakeBack),
             _ => None,
         };
-        let words = if answer.is_some() { name } else { words };
         let line = Line::of(name, host.home.as_deref(), &host.dir);
+        let name = crate::command::unquoted(name);
+        let words = if answer.is_some() { name } else { words };
         if self.console.full_screen() {
             self.console.view(plugin_screen(shelf, host, words, does, line));
             return self.project_servers_settled();
@@ -340,7 +341,7 @@ impl Repl {
         if answer == Answer::Yes && !versions.iter().all(|version| self.project_servers.shown.contains(version)) {
             self.project_servers.shown.extend(versions);
             let page = shelf.text(name, self.console.width(), &lk);
-            let end = lk.faint(&format!("That is what you would say yes to. If you trust it, enter the same line again: /plugins approve {}", visible(name)));
+            let end = lk.faint(&format!("That is what you would say yes to. If you trust it, enter the same line again: /plugins approve {}", visible(&crate::command::as_typed(name))));
             return self.page_out(&format!("{page}\n{end}"));
         }
         for plugin in wanted {

@@ -366,6 +366,10 @@ async fn a_plugin_that_the_project_brings_is_news_and_gets_no_yes_unseen() {
     run(&mut r, "/plugins approve other").await;
     assert!(r.out.text().contains("there is no plugin called other"), "{}", r.out.text());
     assert!(r.out.text().contains("A yes is for all that is in the plugin's folder now"), "{}", r.out.text());
+    run(&mut r, "/plugins forget 'other one'").await;
+    assert!(r.out.text().contains("there is no plugin called other one"), "{}", r.out.text());
+    run(&mut r, "/plugins approve \"kit\"").await;
+    assert!(r.out.text().contains("You said yes to kit"), "a name in quotes is that name: {}", r.out.text());
 }
 
 #[tokio::test]
@@ -461,7 +465,7 @@ fn a_persons_plugins_are_signed_in_to_and_opened_by_their_own_names() {
         .output()
         .unwrap();
     assert!(ran.status.success(), "{}{}", String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));
-    assert_eq!(std::fs::read_to_string(home.path().join("codex.log")).unwrap(), "mcp login maps\n", "Codex calls it only that, and the other one isn't used");
+    assert_eq!(std::fs::read_to_string(home.path().join("codex.log")).unwrap(), "mcp login maps\nmcp list --json\nmcp list --json\n", "Codex calls it only that, and the other one isn't used");
 }
 
 #[tokio::test]
@@ -471,6 +475,14 @@ async fn signs_in_and_opens_in_a_home() {
     r.repl.home = std::env::var("HOME").ok();
     run(&mut r, "/mcp login plugin:kit:maps codex").await;
     assert!(r.out.text().contains("Signed in to `plugin:kit:maps`"), "{}", r.out.text());
+    let lists = |r: &Rig| {
+        kael_backend::infrastructure::mcp_health_check::check_listed(&r.repl.mcp_listed(), r.repl.engine.dir()).answers.iter().count();
+        let log = std::path::Path::new(&std::env::var("HOME").unwrap()).join("codex.log");
+        std::fs::read_to_string(log).unwrap().lines().filter(|line| line.ends_with("mcp list --json")).count()
+    };
+    assert_eq!([lists(&r), lists(&r)], [1, 1], "an answer is kept for a while");
+    run(&mut r, "/mcp reload").await;
+    assert_eq!(lists(&r), 2, "and asked for again after this");
     r.out.clear();
     run(&mut r, "/mcp login plugin:two:maps").await;
     assert!(r.out.text().contains("`plugin:two:maps` isn't used now, so there is nothing to sign in to: /mcp says why"), "{}", r.out.text());
