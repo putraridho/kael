@@ -691,12 +691,12 @@ impl crate::application::ports::RememberedRules for ClaudeSettingsFiles {
 
     fn folders(&self, project: &Path) -> (Vec<PathBuf>, Vec<WaitingFolder>) {
         let (given, mut waiting) = project_folders(&*self.host, project);
+        let is_given = |folder: &PathBuf| given.iter().any(|given| real(&project.join(given)) == *folder);
         for asked in (self.asked_elsewhere)(project) {
-            if asked.folder.is_none() || !waiting.iter().any(|w| w.folder == asked.folder) {
+            if asked.folder.as_ref().is_none_or(|folder| !is_given(folder) && !waiting.iter().any(|w| w.folder.as_ref() == Some(folder))) {
                 waiting.push(asked);
             }
         }
-        waiting.retain(|w| !w.folder.as_ref().is_some_and(|folder| given.iter().any(|given| real(&project.join(given)) == *folder)));
         (given, waiting)
     }
 

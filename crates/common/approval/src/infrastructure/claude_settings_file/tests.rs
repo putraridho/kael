@@ -1782,3 +1782,20 @@ fn a_yes_below_the_root_to_a_folder_that_waits_in_the_roots_file_holds_for_new_w
     let used = [below, asks.project.clone(), tree].map(|project| claude_may_read_local(&SystemHost, &project));
     assert_eq!(used, [true; 3]);
 }
+
+#[test]
+fn a_folder_that_waits_in_the_roots_file_is_named_below_also_when_the_file_there_has_it() {
+    use crate::application::ports::RememberedRules;
+    let asks = Asks::new("own-git-named-below", false);
+    run_git(&asks.project, &["init", "-q"]);
+    let below = asks.project.join("sub");
+    std::fs::create_dir_all(below.join(".claude")).unwrap();
+    asks.write(&["../first"]);
+    trust_settings(&new_settings(&SystemHost, &below)).unwrap();
+    std::fs::write(local_settings_path(&below), json!({ "permissions": { "additionalDirectories": ["../../first"] } }).to_string()).unwrap();
+    let files = ClaudeSettingsFiles { host: std::sync::Arc::new(SystemHost), asked_elsewhere: |_| Vec::new() };
+    let named = || files.folders(&below).1.into_iter().filter_map(|w| w.folder).collect::<Vec<_>>();
+    assert_eq!((claude_may_read_local(&SystemHost, &below), named()), (false, vec![asks.first.clone()]));
+    add_directory(&below, &asks.first).unwrap();
+    assert_eq!((claude_may_read_local(&SystemHost, &below), named()), (true, Vec::new()));
+}

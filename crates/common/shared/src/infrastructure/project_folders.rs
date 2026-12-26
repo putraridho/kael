@@ -90,10 +90,10 @@ fn worktree_folder(root: &Path) -> Option<PathBuf> {
 
 /// Where the `.git` file in `root` points to. Claude Code also takes one that git does not, with something
 /// blank or a byte order mark in front, and reads what is no UTF-8 as U+FFFD, which another folder can have
-/// in its name.
+/// in its name. U+0085 is a part of the name for Claude Code and git, but blank for Rust.
 fn pointer(root: &Path) -> Option<PathBuf> {
     let file = root.join(".git");
-    let blank = |c: char| c.is_whitespace() || c == '\u{feff}';
+    let blank = |c: char| c.is_whitespace() && c != '\u{85}' || c == '\u{feff}';
     let bytes = file.is_file().then(|| std::fs::read(&file).ok()).flatten()?;
     let text = String::from_utf8_lossy(&bytes);
     Some(root.join(text.trim_matches(blank).strip_prefix("gitdir:")?.trim_matches(blank)))
@@ -138,6 +138,9 @@ mod tests {
         std::fs::create_dir_all(root.join("bytes")).unwrap();
         std::fs::write(root.join("bytes/.git"), b"gitdir: ../main/.git/worktrees/\xff\n").unwrap();
         assert_eq!(main_repositories(&root.join("bytes")), [root.join("main")]);
+        std::fs::create_dir_all(root.join("main/.git/worktrees/\u{85}")).unwrap();
+        write("next-line/.git", "gitdir: ../main/.git/worktrees/\u{85}\n".into());
+        assert_eq!(main_repositories(&root.join("next-line")), [root.join("main")]);
         #[cfg(unix)]
         {
             std::fs::create_dir_all(root.join("main/pipe")).unwrap();
