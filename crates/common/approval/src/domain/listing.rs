@@ -47,6 +47,8 @@ pub enum WhyNew {
     MayHaveComeWithTheProject,
     /// They turned up after Codex worked there.
     AfterCodex,
+    /// Kael cannot remember that they wait, nor a yes to them.
+    CannotBeKept,
 }
 
 /// What is in local settings that count as the person's but that something else may have written, left
@@ -57,7 +59,7 @@ pub struct NewSettings {
     pub holder: PathBuf,
     pub file: PathBuf,
     pub reason: WhyNew,
-    /// Nobody can tell what it holds, so there is nothing to say yes to.
+    /// Nobody can tell what it holds, or keep a yes, so there is nothing to say yes to.
     pub is_broken: bool,
     pub rules: Vec<String>,
     /// What to show of it, as `(what, value)`.
@@ -83,6 +85,7 @@ impl NewSettings {
     /// [`NewSettings::why`] without the file, which goes before it.
     pub fn what(&self) -> &'static str {
         match self.reason {
+            WhyNew::CannotBeKept => "is left out, and Claude Code runs without it, because Kael can't write to its state folder",
             _ if self.is_broken => "is not valid JSON, so Claude Code runs without it until you repair it",
             WhyNew::MayHaveComeWithTheProject => "has settings that may have come with the project",
             WhyNew::AfterCodex => "has settings that Kael had not seen before Codex worked there, so it can't tell whose they are",

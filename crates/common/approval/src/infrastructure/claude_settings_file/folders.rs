@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use kael_shared::application::host::Host;
-use kael_shared::infrastructure::project_folders::{in_main_repository, real};
+use kael_shared::infrastructure::project_folders::{in_main_repository, real, up_to};
 use kael_shared::infrastructure::settings_file;
 use serde_json::{json, Value};
 
@@ -163,10 +163,9 @@ impl Kept {
         }
     }
 
-    /// See [`LOOKED_AT`]. An earlier Kael did not keep that, but what it took for the person's.
+    /// See [`LOOKED_AT`].
     pub(super) fn has_seen(&self, file: &str) -> bool {
-        let knew = |known: &String| known.starts_with(&mark(file, "")) || file == LOCAL_SETTINGS && super::contents::is_a_setting(known);
-        self.known.contains(&format!("{LOOKED_AT}{file}")) || self.known.iter().any(knew)
+        self.known.contains(&format!("{LOOKED_AT}{file}"))
     }
 
     pub(super) fn saw(&mut self, file: &str) {
@@ -244,6 +243,9 @@ pub struct Settled {
 pub fn settle(host: &dyn Host, named: Named<'_>, whose: impl FnOnce() -> Whose, path_of: impl Fn(&str) -> PathBuf) -> Settled {
     let mut settled = Settled::default();
     if named.entries.is_empty() {
+        if named.file != LOCAL_SETTINGS && up_to(&real(named.holder), &[".git"]).pop().is_some_and(|root| root.join(".git").exists()) {
+            let _ = Kept::change(host, named.holder, |kept| kept.saw(named.file));
+        }
         return settled;
     }
     let (file, entries) = (named.file, Entry::all(named.entries, path_of));
@@ -260,24 +262,25 @@ pub fn settle(host: &dyn Host, named: Named<'_>, whose: impl FnOnce() -> Whose, 
     if waits.contains(&false) {
         let whose = whose();
         (there, waits) = look();
-        let is_seen = whose == Whose::Persons;
-        let whose = if is_seen && file != LOCAL_SETTINGS && !there.has_seen(file) { Whose::Projects } else { whose };
         if whose != Whose::Persons {
             waits.fill(true);
+        } else if file != LOCAL_SETTINGS && !there.has_seen(file) {
+            let main = in_main_repository(&real(named.holder)).map(|main| Kept::read(host, &main)).unwrap_or_default();
+            waits.iter_mut().zip(&entries).for_each(|(waits, entry)| *waits |= !entry.is_known(&main, file) && !entry.is_known(&there, file));
         }
+        let waiting: Vec<String> = entries.iter().zip(&waits).filter(|(_, waits)| **waits).flat_map(|(entry, _)| entry.brought(file)).collect();
         let own: Vec<&Entry> = entries.iter().zip(&waits).filter(|(_, waits)| !**waits).map(|(entry, _)| entry).collect();
         let _ = match whose {
             Whose::Persons => Kept::change(host, named.holder, |kept| {
+                if file != LOCAL_SETTINGS && !kept.has_seen(file) {
+                    kept.brought.extend(waiting.iter().cloned());
+                    kept.saw(file);
+                }
                 if !only_known_counts(host, kept, named.holder, file) {
                     kept.knows(file, &own);
                 }
             }),
-            Whose::Projects => Kept::change(host, named.holder, |kept| {
-                kept.brought.extend(entries.iter().flat_map(|entry| entry.brought(file)));
-                if is_seen {
-                    kept.saw(file);
-                }
-            }),
+            Whose::Projects => Kept::change(host, named.holder, |kept| kept.brought.extend(entries.iter().flat_map(|entry| entry.brought(file)))),
             Whose::Unknown => (there.clone(), Ok(())),
         };
     }

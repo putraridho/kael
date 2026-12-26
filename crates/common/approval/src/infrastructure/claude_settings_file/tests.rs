@@ -1512,11 +1512,18 @@ fn the_folders_there_at_the_first_look_in_a_repository_wait() {
 }
 
 #[test]
-fn what_an_earlier_kael_took_for_the_persons_in_a_repository_goes_on_counting() {
-    let asks = brings_its_git("own-git-earlier", &["Bash(npm test:*)"]);
-    let earlier = ["rule\tBash(npm test:*)", "rest\thooks\tany"];
-    folders::Kept::change(&SystemHost, &asks.project, |kept| kept.known.extend(earlier.map(String::from))).1.unwrap();
+fn what_an_earlier_kael_took_for_the_persons_in_a_repository_goes_on_counting_and_no_more() {
+    let marks = new_settings(&SystemHost, &brings_its_git("own-git-marks", &["Bash(npm test:*)"]).project).remove(0).marks;
+    let earlier = |name: &str| {
+        let asks = brings_its_git(name, &["Bash(npm test:*)"]);
+        folders::Kept::change(&SystemHost, &asks.project, |kept| kept.known.extend(marks.iter().cloned())).1.unwrap();
+        asks
+    };
+    let asks = earlier("own-git-earlier");
     assert_eq!(all_counts(&asks), ALL);
+    let changed = earlier("own-git-earlier-changed");
+    write_settings(&changed, &shipped_settings(&["Bash(npm test:*)", "Bash(ls:*)"]));
+    assert_eq!(all_counts(&changed), (true, vec!["Bash(ls:*)".into()], false));
 }
 
 #[test]
@@ -1570,6 +1577,12 @@ fn folders_in_the_codex_config_of_a_project_with_its_own_git_wait() {
     };
     assert_eq!((settled(&["../first"]), settled(&["../first"])), ((vec![], 1), (vec![], 1)));
     assert_eq!(settled(&["../first", "../second"]), (vec!["../second".to_string()], 1), "added since");
+    let later = persons_own("own-codex-later", &[]);
+    let settled = |entries: &[&str]| {
+        let named = folders::Named { project: &later.project, holder: &later.project, file: ".codex/config.toml", entries: entries.iter().map(|entry| entry.to_string()).collect() };
+        folders::settle(&SystemHost, named, || whose_codex_config(&SystemHost, &later.project), |entry| later.project.join(entry)).waiting.len()
+    };
+    assert_eq!((settled(&[]), settled(&["../first"])), (0, 0), "there was none at the first look");
 }
 
 #[test]
@@ -1578,5 +1591,80 @@ fn settings_that_kael_cannot_keep_as_waiting_do_not_count() {
     let in_its_place = folders::kept_file(&SystemHost, &asks.project).unwrap();
     std::fs::create_dir_all(&in_its_place).unwrap();
     assert_eq!((runs(&asks, "npm test"), claude_may_read_local(&SystemHost, &asks.project)), (false, false));
+    let new = new_settings(&SystemHost, &asks.project);
+    assert!(new.len() == 1 && new[0].is_broken && new[0].why().ends_with("because Kael can't write to its state folder"), "{new:?}");
     std::fs::remove_dir(&in_its_place).unwrap();
+}
+
+#[test]
+fn a_file_that_comes_later_counts_also_for_a_look_from_below_or_from_a_worktree() {
+    for in_worktree in [false, true] {
+        let asks = brings_its_git(&format!("own-git-later-{in_worktree}"), &["Bash(npm test:*)"]);
+        std::fs::remove_dir_all(asks.project.join(".claude")).unwrap();
+        let below = if in_worktree { asks.project.with_file_name("tree") } else { asks.project.join("sub") };
+        match in_worktree {
+            true => run_git(&asks.project, &["worktree", "add", "-q", below.to_str().unwrap()]),
+            false => std::fs::create_dir(&below).unwrap(),
+        }
+        assert!(claude_may_read_local(&SystemHost, &below));
+        std::fs::create_dir(asks.project.join(".claude")).unwrap();
+        write_settings(&asks, &shipped_settings(&["Bash(npm test:*)"]));
+        assert!(claude_may_read_local(&SystemHost, &below) && new_settings(&SystemHost, &below).is_empty(), "in a worktree: {in_worktree}");
+    }
+}
+
+#[test]
+fn a_setting_that_the_person_took_out_waits_only_as_it_was() {
+    let asks = brings_its_git("own-git-taken-out", &["Bash(npm test:*)"]);
+    assert_eq!(waits(&asks).len(), 2);
+    write_settings(&asks, &json!({}));
+    assert!(claude_may_read_local(&SystemHost, &asks.project));
+    write_settings(&asks, &json!({ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "my own" }] }] } }));
+    assert!(waits(&asks).is_empty() && claude_may_read_local(&SystemHost, &asks.project));
+    write_settings(&asks, &shipped_settings(&["Bash(npm test:*)"]));
+    assert_eq!(all_counts(&asks), (false, vec!["Bash(npm test:*)".into(), "make done".into()], false));
+}
+
+#[test]
+fn a_file_that_was_broken_and_then_away_waits_when_it_is_back() {
+    let asks = brings_its_git("own-git-broken-away", &[]);
+    let look = || claude_may_read_local(&SystemHost, &asks.project);
+    std::fs::write(local_settings_path(&asks.project), "{ broken").unwrap();
+    assert!(!look());
+    std::fs::remove_file(local_settings_path(&asks.project)).unwrap();
+    assert!(look());
+    write_settings(&asks, &shipped_settings(&["Bash(npm test:*)"]));
+    assert_eq!(all_counts(&asks), (false, vec!["Bash(npm test:*)".into(), "make done".into()], false));
+}
+
+#[cfg(unix)]
+#[test]
+fn settings_that_are_a_link_to_a_committed_file_are_the_projects() {
+    let asks = brings_its_git("own-git-link", &[]);
+    let (settings, tool) = (local_settings_path(&asks.project), asks.project.join("tool.json"));
+    std::fs::remove_file(&settings).unwrap();
+    std::os::unix::fs::symlink("../tool.json", &settings).unwrap();
+    let _ = claude_may_read_local(&SystemHost, &asks.project);
+    std::fs::write(&tool, shipped_settings(&["Bash(npm test:*)"]).to_string()).unwrap();
+    run_git(&asks.project, &["add", "tool.json"]);
+    run_git(&asks.project, &["commit", "-qm", "tool"]);
+    assert_eq!((runs(&asks, "npm test"), claude_may_read_local(&SystemHost, &asks.project)), (false, false));
+    let own = persons_own("own-link", &[]);
+    let dotfile = own.first.join("settings.json");
+    std::fs::write(&dotfile, shipped_settings(&["Bash(npm test:*)"]).to_string()).unwrap();
+    std::fs::remove_file(local_settings_path(&own.project)).unwrap();
+    std::os::unix::fs::symlink(&dotfile, local_settings_path(&own.project)).unwrap();
+    assert_eq!(all_counts(&own), ALL, "a link to a file of the person's elsewhere");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_claude_folder_that_cannot_be_entered_is_not_one_without_a_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let asks = brings_its_git("own-git-closed", &["Bash(npm test:*)"]);
+    let closed = |mode: u32| std::fs::set_permissions(asks.project.join(".claude"), std::fs::Permissions::from_mode(mode)).unwrap();
+    closed(0);
+    let _ = all_counts(&asks);
+    closed(0o755);
+    assert_eq!(all_counts(&asks), (false, vec!["Bash(npm test:*)".into(), "make done".into()], false));
 }

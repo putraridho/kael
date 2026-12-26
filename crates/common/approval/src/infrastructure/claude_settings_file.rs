@@ -49,15 +49,18 @@ fn settle_as_the_persons(host: &dyn Host, folder: &Path) -> Result<(), SettingsE
     Ok(())
 }
 
-/// See [`contents::first_seen`]. A file that is not there yet is the person's when it comes.
+/// See [`contents::first_seen`]. A file that is not there yet is the person's when it comes. A `.claude`
+/// that cannot be entered may well hold one.
 fn first_look(host: &dyn Host, folder: &Path) -> Result<(), SettingsError> {
     let kept = folders::Kept::read(host, folder);
     if kept.has_seen(LOCAL_SETTINGS) || kept.only_a_yes_counts() {
         return Ok(());
     }
     folders::forget_gone(host);
-    if local_settings_path(folder).symlink_metadata().is_err() {
-        return folders::Kept::change(host, folder, |kept| kept.saw(LOCAL_SETTINGS)).1;
+    match local_settings_path(folder).symlink_metadata() {
+        Ok(_) => {}
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return folders::Kept::change(host, folder, |kept| kept.saw(LOCAL_SETTINGS)).1,
+        Err(e) => return Err(SettingsError(format!("{}: cannot look at it ({e})", local_settings_path(folder).display()))),
     }
     let main = in_main_repository(folder);
     if let Some(main) = main.as_deref().filter(|main| local_settings_of(host, main)) {
@@ -67,20 +70,32 @@ fn first_look(host: &dyn Host, folder: &Path) -> Result<(), SettingsError> {
 }
 
 /// The folders whose local settings Claude Code reads in `project`: that one, and the others that
-/// have some, or had the project's: [`whose_settings`] has to see that those are gone.
+/// have some, or had the project's: [`whose_settings`] has to see that those are gone. Also the root of
+/// the repository and, in a worktree, the main checkout when there are none: Claude Code saves what
+/// the person allows there, and that comes after Kael's first look.
 fn read_in(host: &dyn Host, project: &Path) -> Vec<PathBuf> {
     let project = &real(project);
     let folders = up_to(project, &[".git"]);
     let main = folders.last().and_then(|root| main_repository(root));
+    let is_saved_to = |folder: &&Path| Some(folder) == folders.last() || Some(*folder) == main.as_deref();
     let has_or_had_some = |folder: &&Path| local_settings_path(folder).symlink_metadata().is_ok() || folders::Kept::read(host, folder).only_a_yes_counts();
-    let elsewhere = folders.iter().skip(1).copied().chain(main.as_deref()).filter(has_or_had_some);
+    let elsewhere = folders.iter().skip(1).copied().chain(main.as_deref()).filter(|folder| is_saved_to(folder) || has_or_had_some(folder));
     std::iter::once(project.as_path()).chain(elsewhere).map(Path::to_path_buf).collect()
 }
 
 /// What is in the person's local settings that Claude Code reads in `project` but may not be theirs: it
 /// turned up after Codex worked there, or may have come with the project. It waits for their yes ([`trust_settings`]).
 pub fn new_settings(host: &dyn Host, project: &Path) -> Vec<NewSettings> {
-    read_in(host, project).into_iter().filter(|folder| local_settings_of(host, folder)).filter_map(|folder| new_with_missing(host, &folder)).collect()
+    let new = |folder: PathBuf| match whose_settings(host, &folder) {
+        Whose::Persons => new_with_missing(host, &folder),
+        Whose::Unknown if cannot_be_kept(host, &folder) => Some(contents::that_cannot_be_kept(host, &folder)),
+        _ => None,
+    };
+    read_in(host, project).into_iter().filter_map(new).collect()
+}
+
+fn cannot_be_kept(host: &dyn Host, folder: &Path) -> bool {
+    origin_of(host, folder, LOCAL_SETTINGS, SETTINGS_PATTERN) == LocalSettingsOrigin::Untracked && settle_as_the_persons(host, folder).is_err()
 }
 
 /// [`contents::new_in`], with the folders that wait but are not there: `/permissions dir` cannot add
@@ -229,7 +244,15 @@ fn origin_of(host: &dyn Host, folder: &Path, file: &str, pattern: &str) -> Local
             _ => {}
         }
     }
-    committed(host, &holder.join(name), pattern)
+    let file = holder.join(name);
+    let leads_to = file.is_symlink().then(|| file.canonicalize().ok()).flatten().map(kael_shared::infrastructure::project_folders::plain);
+    if let Some(there) = leads_to.filter(|there| repository(there.parent().unwrap_or(there)) == repository(folder)) {
+        let is_committed = git_in(host, folder, &["ls-files", "-z", "--error-unmatch", "--", &format!(":(literal){}", there.display())]).is_ok_and(|out| out.status.success());
+        if is_committed {
+            return LocalSettingsOrigin::Tracked;
+        }
+    }
+    committed(host, &file, pattern)
 }
 
 /// Whether `path` is committed to the repository its folder is in, as the entry it is: a link

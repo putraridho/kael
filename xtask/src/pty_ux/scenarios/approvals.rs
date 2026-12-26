@@ -129,11 +129,12 @@ fn always_in_a_project_with_settings(w: &World, name: &str, at_first: bool) -> R
     std::fs::create_dir_all(path_in(&w.repo, ".claude"))?;
     std::fs::write(path_in(&w.repo, ".claude/settings.local.json"), came_with.to_string())?;
     let mut p = Pty::new(w, &[&w.repo], name)?;
+    if at_first {
+        p.expect("◆ ", 15, "the notice of what waits")?;
+        p.expect("/hooks trust says yes", 5, "how to say yes")?;
+    }
     prompt_ready(&mut p, 15)?;
     p.send("approve it quick\r")?;
-    if at_first {
-        p.expect("✗ settings:", 15, "the notice of what waits")?;
-    }
     p.expect(QUESTION, 15, "the approval question")?;
     answer_card(&mut p, "2")?;
     p.expect("always in this project: Bash(cargo test:*)", 10, "the saved-rule line")?;

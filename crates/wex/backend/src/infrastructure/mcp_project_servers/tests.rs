@@ -400,8 +400,9 @@ fn a_codex_config_the_person_keeps_out_of_git_is_theirs() {
     std::fs::create_dir_all(w.project()).unwrap();
     let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(w.project()).args(args).output().unwrap().status.success(), "{args:?}");
     git(&["init", "-q"]);
-    w.write("project/.codex/config.toml", "sandbox_workspace_write.writable_roots = ['/mine', 'sub']");
     let roots = || writable_roots_of(&w.project(), &toml::Table::new(), None);
+    assert_eq!(roots(), WritableRoots::default(), "a look before there is a config");
+    w.write("project/.codex/config.toml", "sandbox_workspace_write.writable_roots = ['/mine', 'sub']");
     assert_eq!(roots(), WritableRoots { allowed: vec!["/mine".into(), w.project().join(".codex/sub")], waiting: vec![], named: false });
     git(&["add", "-A"]);
     assert_eq!((roots().allowed.len(), roots().waiting.len()), (0, 2), "committed, it is the project's");
