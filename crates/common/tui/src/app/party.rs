@@ -11,12 +11,14 @@ use kael_orchestration::interface::mcp::daemon::PartyHello;
 use kael_orchestration::interface::mcp::proxy::connect_party;
 use kael_turn::domain::party_event::{BoardTask, Numbered, PartyCommand, PartyEvent, PartyLine};
 use kael_turn::infrastructure::party_wire::{parse_line, write_command};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::render::width::{clean, clean_keep_tabs};
 use crate::render::Style;
 
 const RECONNECT_TRIES: u32 = 5;
+const WEB_LINK_ID: &str = "web1";
+const NO_WEB_PAGE: &str = "this daemon has no web page; restart it";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
@@ -281,6 +283,7 @@ impl Drawer {
                 self.event(&cleaned(event))
             }
             PartyLine::Ack { .. } => String::new(),
+            PartyLine::WebLink { .. } | PartyLine::Bye { .. } => String::new(),
             PartyLine::Refused { why, .. } => {
                 let close = self.close();
                 format!("{close}{}\n", self.style.dim(&format!("  (not done: {why})")))
@@ -874,6 +877,103 @@ fn typed_lines() -> tokio::sync::mpsc::UnboundedReceiver<String> {
         }
     });
     rx
+}
+
+fn is_loopback_party_url(url: &str) -> bool {
+    let Some(port) = url.strip_prefix("http://127.0.0.1:").and_then(|rest| rest.strip_suffix('/')) else {
+        return false;
+    };
+    !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok_and(|p| p > 0)
+}
+
+fn sanitize_single_line(text: &str) -> String {
+    clean(text).replace(['\r', '\n'], " ")
+}
+
+async fn request_web_link<R, W>(read: R, mut write: W, timeout: Duration) -> Result<(String, String), String>
+where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let payload = format!("{}\n", write_command(&PartyCommand::WebLink { id: WEB_LINK_ID.into() }));
+    let wait = async {
+        write.write_all(payload.as_bytes()).await.map_err(|_| NO_WEB_PAGE.to_string())?;
+        write.flush().await.map_err(|_| NO_WEB_PAGE.to_string())?;
+        let mut lines = read.lines();
+        while let Some(text) = lines.next_line().await.map_err(|_| NO_WEB_PAGE.to_string())? {
+            match parse_line(&text) {
+                Some(PartyLine::WebLink { id, url, code }) if id == WEB_LINK_ID => {
+                    if !is_loopback_party_url(&url) || code.is_empty() || code.chars().any(char::is_control) {
+                        return Err("daemon returned an invalid web link".into());
+                    }
+                    return Ok((url, code));
+                }
+                Some(PartyLine::Refused { id, why }) if id == WEB_LINK_ID => {
+                    return if why == "unknown command" {
+                        Err(NO_WEB_PAGE.to_string())
+                    } else {
+                        Err(why)
+                    };
+                }
+                _ => {}
+            }
+        }
+        Err(NO_WEB_PAGE.to_string())
+    };
+    tokio::time::timeout(timeout, wait).await.unwrap_or_else(|_| Err(NO_WEB_PAGE.to_string()))
+}
+
+fn browser_command_args(url: &str) -> (&'static str, Vec<String>) {
+    browser_command_args_for(std::env::consts::OS, url)
+}
+
+fn browser_command_args_for(os: &str, url: &str) -> (&'static str, Vec<String>) {
+    match os {
+        "macos" => ("open", vec![url.to_string()]),
+        "windows" => ("cmd", vec!["/C".into(), "start".into(), String::new(), url.to_string()]),
+        _ => ("xdg-open", vec![url.to_string()]),
+    }
+}
+
+fn open_browser(url: &str) {
+    if !is_loopback_party_url(url) {
+        return;
+    }
+    let (program, args) = browser_command_args(url);
+    let _ = std::process::Command::new(program)
+        .args(&args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+}
+
+pub async fn party_web_command(dir: &Path, mode: &str) -> i32 {
+    let Some(state) = kael_shared::infrastructure::jsonl_log::state_dir() else {
+        eprintln!("kael party: no state folder (HOME is not set)");
+        return 1;
+    };
+    let Some(bin) = delegate_bin() else {
+        eprintln!("kael party: the delegate_mcp program was not found beside kael (set JEV_DELEGATE_BIN to its path)");
+        return 1;
+    };
+    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let hello = PartyHello { after: 0, mode: mode.to_string(), epoch: String::new() };
+    let Some((read, write)) = connect_party(&state, &dir, None, hello, &bin).await else {
+        eprintln!("kael party: the daemon cannot be reached");
+        return 1;
+    };
+    match request_web_link(read, write, Duration::from_secs(5)).await {
+        Ok((url, code)) => {
+            println!("{}\nCode: {}", sanitize_single_line(&url), sanitize_single_line(&code));
+            open_browser(&url);
+            0
+        }
+        Err(msg) => {
+            eprintln!("kael party: {}", sanitize_single_line(&msg));
+            1
+        }
+    }
 }
 
 pub async fn party_command(dir: &Path, mode: &str, style: Style) -> i32 {
@@ -1585,5 +1685,182 @@ mod tests {
         let shown = drawer.draw(&event(1, PartyEvent::Question { id: "q1".into(), ask: format!("Run{esc}?"), summary: "s".into(), choices: vec![format!("yes{esc}")] }));
         assert!(!shown.contains('\u{1b}'), "{shown:?}");
         assert_eq!(drawer.open_questions[0].choices, [format!("yes{esc}")], "the choice is kept as sent, so answering it matches");
+    }
+
+    #[tokio::test]
+    async fn request_web_link_returns_url_and_code_past_other_lines() {
+        use kael_turn::infrastructure::party_wire::{parse_command, write_line};
+        use tokio::io::{duplex, BufReader};
+
+        let (client, server) = duplex(4096);
+        let (client_read, client_write) = tokio::io::split(client);
+        let (server_read, mut server_write) = tokio::io::split(server);
+
+        let daemon = tokio::spawn(async move {
+            let mut lines = BufReader::new(server_read).lines();
+            let req = lines.next_line().await.unwrap().unwrap();
+            assert_eq!(parse_command(&req), Some(PartyCommand::WebLink { id: "web1".into() }));
+            let reply = [
+                write_line(&PartyLine::Joined {
+                    task: String::new(),
+                    dir: "/repo".into(),
+                    mode: "ask".into(),
+                    first: 0,
+                    last: 0,
+                    terminals: 1,
+                    epoch: "run-1".into(),
+                }),
+                write_line(&PartyLine::Board { tasks: vec![] }),
+                r#"{"v":1,"type":"future_event"}"#.to_string(),
+                write_line(&PartyLine::WebLink {
+                    id: "other".into(),
+                    url: "http://127.0.0.1:9999/wrong".into(),
+                    code: "000000".into(),
+                }),
+                write_line(&PartyLine::WebLink {
+                    id: "web1".into(),
+                    url: "http://127.0.0.1:4321/".into(),
+                    code: "654321".into(),
+                }),
+                write_line(&PartyLine::Ack { id: "web1".into(), n: 0 }),
+            ];
+            for line in reply {
+                server_write.write_all(format!("{line}\n").as_bytes()).await.unwrap();
+            }
+            server_write.flush().await.unwrap();
+        });
+
+        let result = request_web_link(BufReader::new(client_read), client_write, Duration::from_secs(1)).await;
+        assert_eq!(result, Ok(("http://127.0.0.1:4321/".into(), "654321".into())));
+        daemon.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn request_web_link_times_out_when_daemon_never_answers() {
+        use tokio::io::{duplex, BufReader};
+
+        let (client, _server) = duplex(1024);
+        let (client_read, client_write) = tokio::io::split(client);
+        let result = request_web_link(BufReader::new(client_read), client_write, Duration::from_millis(40)).await;
+        assert_eq!(result, Err("this daemon has no web page; restart it".into()));
+    }
+
+    #[tokio::test]
+    async fn request_web_link_reports_old_daemon_on_unknown_command_or_eof() {
+        use kael_turn::infrastructure::party_wire::write_line;
+        use tokio::io::{duplex, BufReader};
+
+        let (client, server) = duplex(1024);
+        let (client_read, client_write) = tokio::io::split(client);
+        let (_server_read, mut server_write) = tokio::io::split(server);
+        let refused = write_line(&PartyLine::Refused { id: "web1".into(), why: "unknown command".into() });
+        server_write.write_all(format!("{refused}\n").as_bytes()).await.unwrap();
+        server_write.flush().await.unwrap();
+        let result = request_web_link(BufReader::new(client_read), client_write, Duration::from_secs(1)).await;
+        assert_eq!(result, Err("this daemon has no web page; restart it".into()));
+
+        let (client2, server2) = duplex(1024);
+        let (client2_read, client2_write) = tokio::io::split(client2);
+        drop(server2);
+        let eof_result = request_web_link(BufReader::new(client2_read), client2_write, Duration::from_secs(1)).await;
+        assert_eq!(eof_result, Err("this daemon has no web page; restart it".into()));
+    }
+
+    #[tokio::test]
+    async fn request_web_link_surfaces_other_refusal_reasons() {
+        use kael_turn::infrastructure::party_wire::write_line;
+        use tokio::io::{duplex, BufReader};
+
+        let (client, server) = duplex(1024);
+        let (client_read, client_write) = tokio::io::split(client);
+        let (_server_read, mut server_write) = tokio::io::split(server);
+        let refused = write_line(&PartyLine::Refused { id: "web1".into(), why: "web page unavailable".into() });
+        server_write.write_all(format!("{refused}\n").as_bytes()).await.unwrap();
+        server_write.flush().await.unwrap();
+        let result = request_web_link(BufReader::new(client_read), client_write, Duration::from_secs(1)).await;
+        assert_eq!(result, Err("web page unavailable".into()));
+    }
+
+    #[test]
+    fn browser_command_args_passes_only_the_url_and_no_secret() {
+        let url = "http://127.0.0.1:4321/";
+        let secret = "654321";
+        for (os, expected_prog, expected_args) in [
+            ("linux", "xdg-open", vec![url.to_string()]),
+            ("macos", "open", vec![url.to_string()]),
+            ("windows", "cmd", vec!["/C".into(), "start".into(), String::new(), url.to_string()]),
+        ] {
+            let (prog, args) = browser_command_args_for(os, url);
+            assert_eq!(prog, expected_prog);
+            assert_eq!(args, expected_args);
+            assert!(!args.iter().any(|a| a.contains(secret)));
+        }
+        let (_prog, current_args) = browser_command_args(url);
+        assert!(current_args.contains(&url.to_string()));
+        assert!(!current_args.iter().any(|a| a.contains(secret)));
+    }
+
+    #[test]
+    fn is_loopback_party_url_accepts_only_loopback_root_with_nonzero_port() {
+        assert!(is_loopback_party_url("http://127.0.0.1:4321/"));
+        assert!(is_loopback_party_url("http://127.0.0.1:1/"));
+        assert!(is_loopback_party_url("http://127.0.0.1:65535/"));
+        for bad in [
+            "http://127.0.0.1:0/",
+            "http://127.0.0.1:65536/",
+            "http://127.0.0.1:/",
+            "http://127.0.0.1:4321/party",
+            "http://127.0.0.1:4321/party/",
+            "http://127.0.0.1:4321/?a=1&calc",
+            "http://127.0.0.1:4321/%TEMP%",
+            "http://127.0.0.1:4321/#frag",
+            "https://127.0.0.1:4321/",
+            "http://evil.example:4321/",
+            "http://127.0.0.1:4321",
+            "http://127.0.0.1:+4321/",
+            "http://127.0.0.1: 4321/",
+            "http://127.0.0.1:4321/\n",
+            "http://127.0.0.1:4321\n/",
+            "",
+        ] {
+            assert!(!is_loopback_party_url(bad), "expected reject for {bad:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn request_web_link_rejects_invalid_urls_and_control_char_codes() {
+        use kael_turn::infrastructure::party_wire::write_line;
+        use tokio::io::{duplex, BufReader};
+
+        for (url, code) in [
+            ("http://evil.example:4321/", "654321"),
+            ("http://127.0.0.1:4321/?a=1&calc", "654321"),
+            ("http://127.0.0.1:4321/%TEMP%", "654321"),
+            ("http://127.0.0.1:4321/party", "654321"),
+            ("http://127.0.0.1:0/", "654321"),
+            ("http://127.0.0.1:4321/", ""),
+            ("http://127.0.0.1:4321/", "654\n321"),
+            ("http://127.0.0.1:4321/", "654\x1b[31m321"),
+        ] {
+            let (client, server) = duplex(1024);
+            let (client_read, client_write) = tokio::io::split(client);
+            let (_server_read, mut server_write) = tokio::io::split(server);
+            let reply = write_line(&PartyLine::WebLink {
+                id: "web1".into(),
+                url: url.into(),
+                code: code.into(),
+            });
+            server_write.write_all(format!("{reply}\n").as_bytes()).await.unwrap();
+            server_write.flush().await.unwrap();
+            let result = request_web_link(BufReader::new(client_read), client_write, Duration::from_secs(1)).await;
+            assert_eq!(result, Err("daemon returned an invalid web link".into()), "url={url:?} code={code:?}");
+        }
+    }
+
+    #[test]
+    fn sanitize_single_line_strips_ansi_escapes_and_newlines() {
+        let dirty = "\x1b]52;c;cHduZWQ=\x07\x1b[31mhello\r\nworld\nline3\x1b[0m\x00!";
+        assert_eq!(sanitize_single_line(dirty), "hello world line3!");
+        assert_eq!(sanitize_single_line("plain text"), "plain text");
     }
 }

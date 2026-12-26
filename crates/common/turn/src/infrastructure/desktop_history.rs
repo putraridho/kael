@@ -173,6 +173,15 @@ pub fn saved_turns(engine: &Engine) -> Vec<SavedTurn> {
         .collect()
 }
 
+/// The `(prompt, reply)` pairs of the session saved under `key` for `dir`, oldest first, the
+/// same filter as [`saved_turns`] but without an [`Engine`]. Empty when there is no such session.
+pub fn saved_turns_of(state_dir: &Path, dir: &Path, key: &str) -> Vec<(String, String)> {
+    let path = session_file::project_sessions_dir(state_dir, dir).join(format!("{key}.json"));
+    session_file::load_path(dir, &path).map_or(Vec::new(), |saved| {
+        saved.sessions.log().iter().filter(|r| !r.is_note()).map(|r| (r.prompt.clone(), r.reply.clone())).collect()
+    })
+}
+
 /// The person names the session `engine` holds (shown in every history list), or with `None`
 /// takes the name away so it is named automatically again; saved at once.
 pub fn name_session(engine: &mut Engine, name: Option<&str>) {
@@ -185,7 +194,7 @@ mod tests {
     use super::*;
     use kael_session::domain::saved_session::SavedSession;
     use kael_session::domain::session::Sessions;
-    use kael_session::domain::turn_record::TurnRecord;
+    use kael_session::domain::turn_record::{TurnRecord, UNDO_NOTE};
     use kael_session::infrastructure::session_file::{new_session_file, project_key, save as save_session};
 
     fn save(state: &Path, project: &Path, prompt: &str, saved_ms: u64) -> PathBuf {
@@ -244,5 +253,33 @@ mod tests {
         mark_chat_in(state.path(), &key, &Mark::Archive(false)).unwrap();
         mark_chat_in(state.path(), &key, &Mark::Untag("gateway".into())).unwrap();
         assert!(chat_page_in(state.path(), None, 10).chats[0].tags.is_empty());
+    }
+
+    #[test]
+    fn saved_turns_of_reads_a_session_without_an_engine_skips_notes_and_is_empty_when_missing() {
+        let state = kael_testkit::temp_folder::Dir::new();
+        let project = kael_testkit::temp_folder::Dir::new();
+        let turn = |prompt: &str, reply: &str| TurnRecord {
+            prompt: prompt.into(),
+            provider: ProviderId::Claude,
+            model: "claude-sonnet-5-5".into(),
+            reply: reply.into(),
+            tools: vec![],
+            ok: true,
+            shown: Default::default(),
+        };
+        let mut sessions = Sessions::new();
+        sessions.record(turn("fix the bug", "done"));
+        sessions.record(turn("kept for the models", UNDO_NOTE));
+        sessions.record(turn("again", "yes"));
+        let saved = SavedSession { project: project_key(project.path()), saved_ms: 1_000, sessions, current: None, mode: None };
+        let path = new_session_file(state.path(), project.path(), 1_000);
+        let key = save_session(state.path(), &path, &saved, None).unwrap().key;
+        let stem = key.file_stem().and_then(|s| s.to_str()).expect("the key has a file stem");
+        assert_eq!(
+            saved_turns_of(state.path(), project.path(), stem),
+            [("fix the bug".to_string(), "done".to_string()), ("again".to_string(), "yes".to_string())]
+        );
+        assert!(saved_turns_of(state.path(), project.path(), "nope").is_empty());
     }
 }
