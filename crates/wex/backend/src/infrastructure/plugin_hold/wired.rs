@@ -16,8 +16,8 @@ use crate::infrastructure::grok::grok_cli::GrokBackend;
 use crate::infrastructure::mcp_discovery::McpScope;
 use crate::infrastructure::mcp_list::Provider;
 use crate::infrastructure::{mcp_health_check, mcp_provider_cli};
-use crate::infrastructure::plugin_list::{expect, keep, read, CodexHook, Files, For, Sources};
-use crate::{Backend, TurnRequest};
+use crate::infrastructure::plugin_list::{expect, keep, read, CodexHook, Files, For, Sources, State};
+use crate::{Backend, Event, TurnRequest};
 
 fn write(at: &Path, text: &str) {
     std::fs::create_dir_all(at.parent().unwrap()).unwrap();
@@ -94,19 +94,27 @@ fn a_codex_thread_goes_without_what_waits() {
 #[test]
 #[ignore = "run by a_codex_thread_goes_without_what_waits"]
 fn codex_in_its_home() {
-    let config_of = |agent: &str| {
+    let opened = |agent: &str| {
         let codex = CodexBackend::new("codex", "workspace-write");
         codex.stdin_payload(&turn());
         codex.parse_line(&json!({ "id": 1, "result": { "userAgent": agent } }).to_string());
-        codex.thread_config(&turn()).unwrap()
+        let config = codex.thread_config(&turn()).unwrap();
+        (config, codex.parse_line(&json!({ "id": 2, "result": { "thread": { "id": "t" } } }).to_string()))
     };
+    let config_of = |agent: &str| opened(agent).0;
+    let said_by = |agent: &str| opened(agent).1;
     let config = || config_of("kael/0.180.0 (Ubuntu 24.4.0; x86_64) unknown (kael; 1.0.0)");
     let args = || CodexBackend::new("codex", "workspace-write").command(&turn()).as_std().get_args().map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>();
     assert_eq!((&config()["plugins"], config().get("features")), (&json!({ "asked@m": { "enabled": false } }), None));
-    for old in ["kael/0.150.0 (Ubuntu 24.4.0; x86_64)", "kael/0.159.9", "kael", ""] {
+    assert!(config_of("kael/0.150.0").get("features").is_none() && said_by("kael/0.150.0").is_empty(), "Codex doesn't have the one that waits, so the others stay");
+    write(&home().join(".codex/plugins/cache/m/asked/1/.codex-plugin/plugin.json"), r#"{"name":"asked"}"#);
+    assert_eq!(said_by("kael/0.150.0 (Ubuntu 24.4.0; x86_64)"), [Event::Hint("This Codex (0.150.0) can't leave out one plugin, so it has none of them now. Update it, or see in /plugins what waits for your yes.".into())]);
+    assert!(matches!(said_by("kael").as_slice(), [Event::Hint(said)] if said.starts_with("This Codex can't")));
+    assert_eq!(said_by("kael/0.151.0"), []);
+    for old in ["kael/0.150.0 (Ubuntu 24.4.0; x86_64)", "kael/0.150.1", "kael", ""] {
         assert_eq!(config_of(old)["features"]["plugins"], false, "it can't leave out only one: {old}");
     }
-    assert!(["kael/0.160.0", "kael/1.0.0-alpha.1 (x)"].iter().all(|new| config_of(new).get("features").is_none()));
+    assert!(["kael/0.151.0", "kael/1.0.0-alpha.1 (x)"].iter().all(|new| config_of(new).get("features").is_none()));
     assert_eq!(Holds::of(&turn().dir, &[]).codex.len(), 1);
     assert_eq!(args(), ["app-server", "--disable", "goals"], "no version to keep, so it starts as Codex does");
     expect(&home().join("kael"), Provider::Claude, "mine@m").unwrap();
@@ -127,17 +135,65 @@ fn codex_in_its_home() {
         let was = std::fs::read_to_string(&off).unwrap();
         write(&off, &format!("{was}[features]\nplugins = false\n"));
         assert_eq!(config()["features"]["plugins"], false, "{} turns them all off", off.display());
+        assert_eq!(said_by("kael/0.150.0"), [], "it isn't for its age that it has none");
         write(&off, &was);
     }
     write(&turn().dir.join(".codex/config.toml"), "[plugins.\"asked@m\"]\n[plugins.\"a\\\"b\u{7f}@m\"]\n".replace('\u{7f}', "\\u007f").as_str());
     let bin = home().join("codex-asked");
-    write(&bin, "#!/bin/sh\necho \"$@\" >> \"$0.log\"\necho '[]'\n");
+    write(&bin, "#!/bin/sh\necho \"$@\" >> \"$0.log\"\n[ \"$1\" = --version ] && echo 'codex-cli 0.151.0' || echo '[]'\n");
     std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     assert!(mcp_health_check::check(McpScope::Codex, Some(&turn().dir)).is_ok());
     assert!(mcp_provider_cli::login_command(McpScope::Codex, "maps", &turn().dir).unwrap().status().unwrap().success());
     let off = r#"-c plugins={"a\U00000022b\U0000007F@m"={enabled=false},"asked@m"={enabled=false}} mcp"#;
     let log = std::fs::read_to_string(home().join("codex-asked.log")).unwrap();
-    assert_eq!(log.lines().collect::<Vec<_>>(), [format!("{off} list --json"), format!("{off} login maps")], "both call the servers of plugins");
+    assert_eq!(log.lines().collect::<Vec<_>>(), ["--version".into(), format!("{off} list --json"), format!("{off} login maps")], "both call the servers of plugins, and the version is asked for once");
+}
+
+#[test]
+fn an_older_codex_lists_and_signs_in_without_plugins_while_one_waits() {
+    in_a_home("an_older_codex_in_its_home");
+}
+
+#[test]
+#[ignore = "run by an_older_codex_lists_and_signs_in_without_plugins_while_one_waits"]
+fn an_older_codex_in_its_home() {
+    let kit = |name: &str| {
+        let folder = home().join(format!(".codex/plugins/cache/m/{name}/1"));
+        write(&folder.join(".codex-plugin/plugin.json"), &json!({ "name": name }).to_string());
+        write(&folder.join(".mcp.json"), r#"{"maps":{"url":"https://maps.example"}}"#);
+    };
+    ["asked", "mine"].into_iter().for_each(kit);
+    let answers = |name: &str, version: &str| {
+        let bin = home().join(name);
+        write(&bin, &format!("#!/bin/sh\necho \"$@\" >> \"$0.log\"\n[ \"$1\" = --version ] && {version} || echo '[]'\n"));
+        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        std::env::set_var("CODEX_BIN", &bin);
+    };
+    let words = || login_words(&turn().dir);
+    let of_mine = || super::read_as_used(&super::sources(&turn().dir)).plugins.into_iter().find(|listed| listed.name == "mine").unwrap().by(Provider::Codex).unwrap().state.clone();
+    let hidden = || {
+        let project = crate::infrastructure::mcp_project_servers::read(&turn().dir, &[]);
+        let listed = crate::infrastructure::mcp_list::read(&turn().dir, Some(&home()), &project, false).servers;
+        listed.into_iter().find(|listed| listed.name == "plugin:mine:maps").unwrap().by(Provider::Codex).unwrap().hidden.is_some()
+    };
+    answers("newer", "echo codex-cli 0.151.0");
+    assert_eq!((words(), of_mine(), hidden()), (vec!["-c".into(), r#"plugins={"asked@m"={enabled=false}}"#.into()], State::On, false));
+    answers("silent", "exit 1");
+    assert_eq!((words(), of_mine()), (vec!["--disable".into(), "plugins".into()], State::On), "nobody can tell its version");
+    answers("older", "echo codex-cli 0.150.1");
+    assert_eq!(words(), ["--disable", "plugins"]);
+    assert!(matches!(of_mine(), State::Unused(why) if why.contains("this Codex (0.150.1) can't leave out only that one")) && hidden(), "it runs none of them");
+    assert!(mcp_health_check::check(McpScope::Codex, Some(&turn().dir)).is_ok());
+    let log = std::fs::read_to_string(home().join("older.log")).unwrap();
+    assert_eq!(log.lines().collect::<Vec<_>>(), ["--version", "--disable plugins mcp list --json"]);
+    std::fs::remove_dir_all(home().join(".codex/plugins/cache/m/asked")).unwrap();
+    assert_eq!((words()[0].as_str(), of_mine()), ("-c", State::On), "one that Codex doesn't have holds nothing back");
+}
+
+/// What stands before `mcp login` in the command that signs in to a server of Codex's.
+fn login_words(dir: &Path) -> Vec<String> {
+    let command = mcp_provider_cli::login_command(McpScope::Codex, "maps", dir).unwrap();
+    command.get_args().map(|arg| arg.to_string_lossy().into_owned()).take_while(|arg| arg != "mcp").collect()
 }
 
 #[test]

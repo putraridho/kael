@@ -16,10 +16,11 @@ use std::sync::atomic::Ordering;
 use kael_shared::infrastructure::system_host::SystemHost;
 use serde_json::{json, Value};
 
-use super::command::{approval_policy, leaves_out_one};
+use super::command::approval_policy;
 use super::stream_events::{started_events, usage_of};
 use super::CodexBackend;
 use crate::domain::event::of_call;
+use crate::infrastructure::codex::leaves_out;
 use crate::{Event, Finish, TurnRequest, Usage};
 
 pub(super) mod approvals;
@@ -70,6 +71,12 @@ fn summary_for(show: bool, config_read: &Value) -> Option<(String, bool)> {
 /// What the person is told when the account may not have reasoning summaries.
 const SUMMARY_REFUSED: &str = "This OpenAI account gets no reasoning summaries. /thinking off stops asking.";
 
+/// What the person is told where Codex goes without all plugins, because it can't go without only the held ones.
+fn without_plugins(version: &str) -> String {
+    let which = if version.is_empty() { String::new() } else { format!(" ({version})") };
+    format!("This Codex{which} can't leave out one plugin, so it has none of them now. Update it, or see in /plugins what waits for your yes.")
+}
+
 impl CodexBackend {
     /// Forget the previous turn and open this one.
     pub(super) fn start(&self, req: &TurnRequest) -> String {
@@ -112,7 +119,9 @@ impl CodexBackend {
         let Some(req) = state.request.clone() else { return vec![] };
         match id {
             INITIALIZE => {
-                self.leaves_out_one.store(leaves_out_one(result["userAgent"].as_str().unwrap_or_default()), Ordering::Relaxed);
+                state.version = leaves_out::version_of(result["userAgent"].as_str().unwrap_or_default()).to_string();
+                leaves_out::note(&self.bin, &state.version);
+                self.leaves_out_one.store(leaves_out::one(&state.version), Ordering::Relaxed);
                 state.outbound.push(line(json!({"method": "initialized"})));
                 state.outbound.push(if self.show_thinking.is_some() {
                     let cwd = crate::infrastructure::mcp_project_servers::real_dir(&req.dir);
@@ -134,6 +143,9 @@ impl CodexBackend {
                 state.thread_id = Some(thread.to_string());
                 let turn = turn_request(thread, &turn_input(&req), state.summary.as_deref());
                 state.outbound.push(turn);
+                if self.misses_plugins.load(Ordering::Relaxed) {
+                    return vec![Event::Hint(without_plugins(&state.version))];
+                }
             }
             _ => state.turn_id = result["turn"]["id"].as_str().map(String::from),
         }

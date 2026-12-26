@@ -81,7 +81,7 @@ impl OfPlugin {
 /// Every server for the project in `dir`: the person's, those of `project`, and those that
 /// something else brings. `orchestrate`: whether Kael gives its own to the providers.
 pub fn read(dir: &Path, home: Option<&Path>, project: &ProjectServers, orchestrate: bool) -> Read {
-    let listed = plugin_list::read(&plugin_hold::sources(dir));
+    let listed = plugin_hold::read_as_used(&plugin_hold::sources(dir));
     read_from(&Sources { plugins: of_all(&listed), untold: untold(&listed), ..Sources::of_the_person() }, project, dir, home, orchestrate)
 }
 

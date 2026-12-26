@@ -36,7 +36,7 @@ impl Plugins {
     /// its name to this screen.
     pub fn shelf(&self) -> Shelf {
         let sources = self.sources();
-        let mut read = plugin_list::read(&sources);
+        let mut read = plugin_hold::read_as_used(&sources);
         read.plugins.iter_mut().filter(|plugin| plugin.description == plugin_add::ADDED).for_each(|plugin| plugin.description.clear());
         let lib = Library::discover(&Places::from_env(&self.dir), &crate::render::taken_names());
         let shadowed = ["plugin", "plugins"].into_iter().filter_map(|name| lib.problem_of(name)).map(str::to_string);
