@@ -42,7 +42,7 @@ pub fn write_line(line: &PartyLine) -> String {
 
 pub fn parse_line(text: &str) -> Option<PartyLine> {
     let value: Value = serde_json::from_str(text).ok()?;
-    if value.get("v").is_some_and(|v| v.as_u64() != Some(VERSION)) {
+    if value.get("v").and_then(Value::as_u64) != Some(VERSION) {
         return None;
     }
     match text_of(&value, "type")? {
@@ -77,6 +77,7 @@ pub fn write_command(command: &PartyCommand) -> String {
     match command {
         PartyCommand::Send { id, text } => json!({ "v": VERSION, "type": "send", "id": id, "text": text }).to_string(),
         PartyCommand::Stop { id } => json!({ "v": VERSION, "type": "stop", "id": id }).to_string(),
+        PartyCommand::Answer { id, question, choice } => json!({ "v": VERSION, "type": "answer", "id": id, "question": question, "choice": choice }).to_string(),
         PartyCommand::NewTask { id, dir, text } => json!({ "v": VERSION, "type": "new_task", "id": id, "dir": dir, "text": text }).to_string(),
         PartyCommand::Open { id, task } => json!({ "v": VERSION, "type": "open", "id": id, "task": task }).to_string(),
         PartyCommand::Resolve { id, task } => json!({ "v": VERSION, "type": "resolve", "id": id, "task": task }).to_string(),
@@ -86,12 +87,17 @@ pub fn write_command(command: &PartyCommand) -> String {
 
 pub fn parse_command(text: &str) -> Option<PartyCommand> {
     let value: Value = serde_json::from_str(text).ok()?;
-    if value.get("v").is_some_and(|v| v.as_u64() != Some(VERSION)) {
+    if value.get("v").and_then(Value::as_u64) != Some(VERSION) {
         return None;
     }
     match text_of(&value, "type")? {
         "send" => Some(PartyCommand::Send { id: text_of(&value, "id")?.into(), text: text_of(&value, "text")?.into() }),
         "stop" => Some(PartyCommand::Stop { id: text_of(&value, "id")?.into() }),
+        "answer" => Some(PartyCommand::Answer {
+            id: text_of(&value, "id")?.into(),
+            question: non_empty_text(&value, "question")?.into(),
+            choice: non_empty_text(&value, "choice")?.into(),
+        }),
         "new_task" => Some(PartyCommand::NewTask {
             id: text_of(&value, "id")?.into(),
             dir: text_of(&value, "dir")?.into(),
@@ -192,6 +198,11 @@ fn event_to_json(event: &PartyEvent) -> Value {
         PartyEvent::TurnEnded { turn, status, text } => json!({ "kind": "turn_ended", "turn": turn, "status": status, "text": text }),
         PartyEvent::Terminals { count } => json!({ "kind": "terminals", "count": count }),
         PartyEvent::Status { status } => json!({ "kind": "status", "status": status }),
+        PartyEvent::Question { id, ask, summary, choices } => json!({
+            "kind": "question", "id": id, "ask": ask, "summary": summary, "choices": choices,
+        }),
+        PartyEvent::Answered { id, choice, by } => json!({ "kind": "answered", "id": id, "choice": choice, "by": by }),
+        PartyEvent::QuestionWithdrawn { id } => json!({ "kind": "question_withdrawn", "id": id }),
     }
 }
 
@@ -260,6 +271,18 @@ fn event_from_json(value: &Value) -> Option<PartyEvent> {
         },
         "terminals" => PartyEvent::Terminals { count: number_of(value, "count")? as usize },
         "status" => PartyEvent::Status { status: text_of(value, "status")?.into() },
+        "question" => PartyEvent::Question {
+            id: non_empty_text(value, "id")?.into(),
+            ask: text_of(value, "ask")?.into(),
+            summary: text_of(value, "summary")?.into(),
+            choices: strings_of(value, "choices")?,
+        },
+        "answered" => PartyEvent::Answered {
+            id: non_empty_text(value, "id")?.into(),
+            choice: text_of(value, "choice")?.into(),
+            by: text_of(value, "by")?.into(),
+        },
+        "question_withdrawn" => PartyEvent::QuestionWithdrawn { id: non_empty_text(value, "id")?.into() },
         _ => return None,
     })
 }
@@ -274,6 +297,10 @@ fn todo_state(state: TodoState) -> &'static str {
 
 fn text_of<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
     value.get(field).and_then(Value::as_str)
+}
+
+fn non_empty_text<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
+    text_of(value, field).filter(|s| !s.trim().is_empty())
 }
 
 fn optional_text(value: &Value, field: &str) -> Option<String> {
@@ -360,6 +387,10 @@ mod tests {
             PartyEvent::TurnEnded { turn: 2, status: "answered".into(), text: "Done.".into() },
             PartyEvent::Terminals { count: 2 },
             PartyEvent::Status { status: "working".into() },
+            PartyEvent::Question { id: "q1".into(), ask: "Bash".into(), summary: "rm -rf x".into(), choices: vec!["allow".into(), "always".into(), "deny".into()] },
+            PartyEvent::Question { id: "q2".into(), ask: "questions".into(), summary: "Release as 1.41.0?".into(), choices: vec!["decline".into()] },
+            PartyEvent::Answered { id: "q1".into(), choice: "allow".into(), by: "terminal".into() },
+            PartyEvent::QuestionWithdrawn { id: "q2".into() },
         ]
     }
 
@@ -412,6 +443,7 @@ mod tests {
         let commands = [
             PartyCommand::Send { id: "c7".into(), text: "add dark mode".into() },
             PartyCommand::Stop { id: "c8".into() },
+            PartyCommand::Answer { id: "c9".into(), question: "q4".into(), choice: "allow".into() },
             PartyCommand::NewTask { id: "c10".into(), dir: "/p".into(), text: "add dark mode".into() },
             PartyCommand::Open { id: "c11".into(), task: "t1".into() },
             PartyCommand::Resolve { id: "c12".into(), task: "t1".into() },
@@ -459,6 +491,33 @@ mod tests {
             serde_json::from_str::<Value>(&write_command(&PartyCommand::Reopen { id: "c13".into(), task: "k1".into() })).unwrap(),
             json!({"v":1,"type":"reopen","id":"c13","task":"k1"})
         );
+    }
+
+    #[test]
+    fn slice_three_wire_shapes_match_the_spec() {
+        assert_eq!(
+            event_to_json(&PartyEvent::Question { id: "q1".into(), ask: "Bash".into(), summary: "rm -rf x".into(), choices: vec!["allow".into(), "always".into(), "deny".into()] }),
+            json!({"kind":"question","id":"q1","ask":"Bash","summary":"rm -rf x","choices":["allow","always","deny"]})
+        );
+        assert_eq!(
+            event_to_json(&PartyEvent::Answered { id: "q1".into(), choice: "allow".into(), by: "terminal".into() }),
+            json!({"kind":"answered","id":"q1","choice":"allow","by":"terminal"})
+        );
+        assert_eq!(
+            event_to_json(&PartyEvent::QuestionWithdrawn { id: "q1".into() }),
+            json!({"kind":"question_withdrawn","id":"q1"})
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&write_command(&PartyCommand::Answer { id: "c9".into(), question: "q4".into(), choice: "allow".into() })).unwrap(),
+            json!({"v":1,"type":"answer","id":"c9","question":"q4","choice":"allow"})
+        );
+        assert_eq!(parse_line(r#"{"type":"ack","id":"c1","n":1}"#), None);
+        assert_eq!(parse_command(r#"{"type":"answer","id":"c9","question":"q1","choice":"allow"}"#), None);
+        assert_eq!(parse_command(r#"{"v":1,"type":"answer","id":"c9","question":"q1","choice":""}"#), None);
+        assert_eq!(parse_command(r#"{"v":1,"type":"answer","id":"c9","question":"","choice":"allow"}"#), None);
+        assert_eq!(parse_line(r#"{"v":1,"type":"event","task":"t","n":1,"at_ms":0,"kind":"question","id":"","ask":"a","summary":"s","choices":[]}"#), None);
+        assert_eq!(parse_line(r#"{"v":1,"type":"event","task":"t","n":1,"at_ms":0,"kind":"question","id":"q1","ask":"a","summary":"s"}"#), None);
+        assert_eq!(parse_line(r#"{"v":1,"type":"event","task":"t","n":1,"at_ms":0,"kind":"answered","id":"q1","choice":"allow"}"#), None);
     }
 
     #[test]

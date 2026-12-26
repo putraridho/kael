@@ -48,6 +48,9 @@ pub enum PartyEvent {
     TurnEnded { turn: u64, status: String, text: String },
     Terminals { count: usize },
     Status { status: String },
+    Question { id: String, ask: String, summary: String, choices: Vec<String> },
+    Answered { id: String, choice: String, by: String },
+    QuestionWithdrawn { id: String },
 }
 
 impl PartyEvent {
@@ -117,6 +120,7 @@ pub enum PartyLine {
 pub enum PartyCommand {
     Send { id: String, text: String },
     Stop { id: String },
+    Answer { id: String, question: String, choice: String },
     NewTask { id: String, dir: String, text: String },
     Open { id: String, task: String },
     Resolve { id: String, task: String },

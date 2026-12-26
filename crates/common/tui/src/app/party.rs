@@ -23,6 +23,14 @@ pub enum Screen {
     Board,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenQuestion {
+    pub id: String,
+    pub ask: String,
+    pub summary: String,
+    pub choices: Vec<String>,
+}
+
 pub struct Drawer {
     style: Style,
     /// Survives other output, so the answer's whole text is not drawn twice.
@@ -36,6 +44,7 @@ pub struct Drawer {
     pub board: Vec<BoardTask>,
     pub selected: usize,
     pub current_task: Option<String>,
+    pub open_questions: Vec<OpenQuestion>,
 }
 
 impl Drawer {
@@ -50,6 +59,7 @@ impl Drawer {
             board: Vec::new(),
             selected: 0,
             current_task: None,
+            open_questions: Vec::new(),
         }
     }
 
@@ -153,6 +163,25 @@ impl Drawer {
         out
     }
 
+    pub fn render_question(&self, q: &OpenQuestion) -> String {
+        let mut lines = vec![format!("{} {}", self.style.bold(&format!("[{}] {}:", q.id, q.ask)), q.summary)];
+        for (i, choice) in q.choices.iter().enumerate() {
+            lines.push(format!("  {}. {choice}", i + 1));
+        }
+        let hint = if self.open_questions.first().is_some_and(|first| first.id != q.id) {
+            format!("  /answer {} <choice> (1.. keys answer [{}])", q.id, self.open_questions[0].id)
+        } else {
+            match q.choices.len() {
+                0 => "  /answer <choice>".to_string(),
+                1 => "  press 1 or /answer <choice>".to_string(),
+                n @ 2..=9 => format!("  press 1..{n} or /answer <choice>"),
+                _ => "  press 1..9 or /answer <choice>".to_string(),
+            }
+        };
+        lines.push(self.style.dim(&hint));
+        lines.join("\n")
+    }
+
     fn close(&mut self) -> &'static str {
         if std::mem::take(&mut self.mid_line) {
             "\n"
@@ -170,14 +199,16 @@ impl Drawer {
 
     pub fn draw(&mut self, line: &PartyLine) -> String {
         match line {
-            PartyLine::Joined { task, dir, mode, terminals, .. } => {
+            PartyLine::Joined { task, dir, mode, last, terminals, .. } => {
                 let next_task = (!task.is_empty()).then(|| task.clone());
-                if self.current_task != next_task {
-                    self.last = 0;
+                let task_changed = self.current_task != next_task;
+                if task_changed || *last < self.last {
                     self.answer = None;
                     self.mid_line = false;
                     self.last_note = None;
+                    self.open_questions.clear();
                     self.current_task = next_task;
+                    self.last = if task_changed { 0 } else { *last };
                 }
                 let others = match terminals.saturating_sub(1) {
                     0 => String::new(),
@@ -254,6 +285,25 @@ impl Drawer {
                     PartyEvent::User { text } => format!("{} {text}", style.bold("›")),
                     PartyEvent::TurnStarted { .. } | PartyEvent::Terminals { .. } | PartyEvent::Todos { .. } => return String::new(),
                     PartyEvent::Status { status } => dim(&format!("  status: {status}")),
+                    PartyEvent::Question { id, ask, summary, choices } => {
+                        self.open_questions.retain(|q| q.id != *id);
+                        self.open_questions.push(OpenQuestion {
+                            id: id.clone(),
+                            ask: ask.clone(),
+                            summary: summary.clone(),
+                            choices: choices.clone(),
+                        });
+                        let q = self.open_questions.last().expect("question was just pushed");
+                        self.render_question(q)
+                    }
+                    PartyEvent::Answered { id, choice, by } => {
+                        self.open_questions.retain(|q| q.id != *id);
+                        dim(&format!("  answered [{id}]: {choice} ({by})"))
+                    }
+                    PartyEvent::QuestionWithdrawn { id } => {
+                        self.open_questions.retain(|q| q.id != *id);
+                        dim(&format!("  question withdrawn [{id}]"))
+                    }
                     PartyEvent::Route { text, .. } => dim(&format!("  {text}")),
                     PartyEvent::Thinking { text } => dim(&format!("  thinking: {}", text.lines().next().unwrap_or_default())),
                     PartyEvent::Tool { text, .. } => dim(&format!("  · {text}")),
@@ -297,6 +347,7 @@ pub enum Typed {
     Open(String),
     Resolve(Option<String>),
     Reopen(Option<String>),
+    Answer(String),
     Nothing,
 }
 
@@ -335,12 +386,17 @@ pub fn typed(line: &str) -> Typed {
     if let Some(arg) = split_cmd(trimmed, "/reopen") {
         return Typed::Reopen((!arg.is_empty()).then(|| arg.to_string()));
     }
+    if let Some(arg) = split_cmd(trimmed, "/answer") {
+        return if arg.is_empty() { Typed::Nothing } else { Typed::Answer(arg.to_string()) };
+    }
     Typed::Send(trimmed.to_string())
 }
 
+#[derive(Debug, PartialEq, Eq)]
 enum CommandAction {
     Send(PartyCommand),
     ShowBoard,
+    LocalNote(String),
     Quit,
     Nothing,
 }
@@ -349,6 +405,20 @@ fn next_cmd_id(next_id: &mut u64) -> String {
     let id = format!("c{next_id}");
     *next_id += 1;
     id
+}
+
+fn resolve_choice(q: &OpenQuestion, choice: &str) -> String {
+    if !q.choices.iter().any(|c| c == choice) {
+        choice
+            .parse::<usize>()
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .and_then(|i| q.choices.get(i))
+            .cloned()
+            .unwrap_or_else(|| choice.to_string())
+    } else {
+        choice.to_string()
+    }
 }
 
 fn command_from_typed(action: Typed, drawer: &Drawer, dir: &Path, next_id: &mut u64) -> CommandAction {
@@ -393,6 +463,40 @@ fn command_from_typed(action: Typed, drawer: &Drawer, dir: &Path, next_id: &mut 
                 },
             };
             CommandAction::Send(PartyCommand::Reopen { id: next_cmd_id(next_id), task })
+        }
+        Typed::Answer(arg) => {
+            if drawer.open_questions.is_empty() {
+                return CommandAction::LocalNote("no open question to answer".into());
+            }
+            let first_q = &drawer.open_questions[0];
+            match arg.split_once(char::is_whitespace) {
+                Some((first, rest)) => {
+                    let rest = rest.trim_start();
+                    if !rest.is_empty() {
+                        if let Some(q) = drawer.open_questions.iter().find(|q| q.id == first) {
+                            return CommandAction::Send(PartyCommand::Answer {
+                                id: next_cmd_id(next_id),
+                                question: q.id.clone(),
+                                choice: resolve_choice(q, rest),
+                            });
+                        }
+                    }
+                    if first_q.choices.iter().any(|c| c == &arg) || first_q.choices.is_empty() {
+                        CommandAction::Send(PartyCommand::Answer {
+                            id: next_cmd_id(next_id),
+                            question: first_q.id.clone(),
+                            choice: resolve_choice(first_q, &arg),
+                        })
+                    } else {
+                        CommandAction::LocalNote(format!("no open question [{first}]"))
+                    }
+                }
+                None => CommandAction::Send(PartyCommand::Answer {
+                    id: next_cmd_id(next_id),
+                    question: first_q.id.clone(),
+                    choice: resolve_choice(first_q, &arg),
+                }),
+            }
         }
     }
 }
@@ -491,6 +595,9 @@ fn handle_board_key(
         KeyCode::Char('b') if ctrl => {
             drawer.toggle_screen();
             write_tty(out, "\x1b[2J\x1b[H", true);
+            for q in &drawer.open_questions {
+                write_tty(out, &format!("{}\n", drawer.render_question(q)), true);
+            }
             draw_chat_prompt(out, chat_input);
             KeyOutcome::Continue
         }
@@ -514,6 +621,7 @@ fn handle_board_key(
             drawer.answer = None;
             drawer.mid_line = false;
             drawer.last_note = None;
+            drawer.open_questions.clear();
             write_tty(out, "\x1b[2J\x1b[H", true);
             KeyOutcome::Send(PartyCommand::Open { id: next_cmd_id(next_id), task })
         }
@@ -573,12 +681,34 @@ fn handle_chat_key(
                     draw_board_screen(out, drawer, None);
                     KeyOutcome::Continue
                 }
+                CommandAction::LocalNote(note) => {
+                    write_tty(out, &format!("{}\n", drawer.style.dim(&format!("  {note}"))), true);
+                    draw_chat_prompt(out, chat_input);
+                    KeyOutcome::Continue
+                }
                 CommandAction::Send(cmd) => KeyOutcome::Send(cmd),
                 CommandAction::Nothing => {
                     draw_chat_prompt(out, chat_input);
                     KeyOutcome::Continue
                 }
             }
+        }
+        KeyCode::Char(c @ '1'..='9')
+            if !ctrl
+                && !key.modifiers.contains(KeyModifiers::ALT)
+                && chat_input.is_empty()
+                && drawer
+                    .open_questions
+                    .first()
+                    .is_some_and(|q| ((c as usize) - ('1' as usize)) < q.choices.len()) =>
+        {
+            let idx = (c as usize) - ('1' as usize);
+            let q = &drawer.open_questions[0];
+            KeyOutcome::Send(PartyCommand::Answer {
+                id: next_cmd_id(next_id),
+                question: q.id.clone(),
+                choice: q.choices[idx].clone(),
+            })
         }
         KeyCode::Char(c) if !ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
             chat_input.push(c);
@@ -713,6 +843,9 @@ pub async fn party_command(dir: &Path, mode: &str, style: Style) -> i32 {
                         CommandAction::ShowBoard => {
                             drawer.screen = Screen::Board;
                             write_tty(&mut out, &drawer.render_board(), false);
+                        }
+                        CommandAction::LocalNote(note) => {
+                            write_tty(&mut out, &format!("{}\n", style.dim(&format!("  {note}"))), false);
                         }
                         CommandAction::Send(cmd) => {
                             if matches!(cmd, PartyCommand::Open { .. } | PartyCommand::NewTask { .. }) {
@@ -898,6 +1031,323 @@ mod tests {
         assert_eq!(typed("/resolve t1"), Typed::Resolve(Some("t1".into())));
         assert_eq!(typed("/reopen"), Typed::Reopen(None));
         assert_eq!(typed("/reopen 1"), Typed::Reopen(Some("1".into())));
+        assert_eq!(typed("/answer allow"), Typed::Answer("allow".into()));
+        assert_eq!(typed("/answer q1 deny"), Typed::Answer("q1 deny".into()));
+        assert_eq!(typed("/answer keep fixing"), Typed::Answer("keep fixing".into()));
+        assert_eq!(typed("/answer"), Typed::Nothing);
         assert_eq!(typed("   "), Typed::Nothing);
+    }
+
+    #[test]
+    fn question_answered_and_withdrawn_rendering_and_tracking() {
+        let mut drawer = Drawer::new(Style::off());
+        let q1 = drawer.draw(&event(
+            1,
+            PartyEvent::Question {
+                id: "q1".into(),
+                ask: "permission".into(),
+                summary: "run cargo test".into(),
+                choices: vec!["allow".into(), "always".into(), "deny".into()],
+            },
+        ));
+        assert_eq!(
+            q1,
+            "[q1] permission: run cargo test\n  1. allow\n  2. always\n  3. deny\n  press 1..3 or /answer <choice>\n"
+        );
+        assert_eq!(drawer.open_questions.len(), 1);
+
+        let q2 = drawer.draw(&event(
+            2,
+            PartyEvent::Question {
+                id: "q2".into(),
+                ask: "confirm".into(),
+                summary: "delete file".into(),
+                choices: vec!["yes".into(), "no".into()],
+            },
+        ));
+        assert!(q2.contains("[q2] confirm: delete file"));
+        assert_eq!(drawer.open_questions.len(), 2);
+
+        let ans = drawer.draw(&event(3, PartyEvent::Answered { id: "q1".into(), choice: "allow".into(), by: "alice".into() }));
+        assert_eq!(ans, "  answered [q1]: allow (alice)\n");
+        assert_eq!(drawer.open_questions.len(), 1);
+        assert_eq!(drawer.open_questions[0].id, "q2");
+
+        let withdrawn = drawer.draw(&event(4, PartyEvent::QuestionWithdrawn { id: "q2".into() }));
+        assert_eq!(withdrawn, "  question withdrawn [q2]\n");
+        assert!(drawer.open_questions.is_empty());
+    }
+
+    #[test]
+    fn switching_tasks_clears_open_questions() {
+        let mut drawer = Drawer::new(Style::off());
+        drawer.draw(&PartyLine::Joined { task: "t1".into(), dir: "/repo".into(), mode: "auto".into(), first: 0, last: 0, terminals: 1 });
+        drawer.draw(&event(1, PartyEvent::Question { id: "q1".into(), ask: "ask".into(), summary: "sum".into(), choices: vec!["yes".into()] }));
+        assert_eq!(drawer.open_questions.len(), 1);
+
+        drawer.draw(&PartyLine::Joined { task: "t2".into(), dir: "/repo".into(), mode: "auto".into(), first: 0, last: 0, terminals: 1 });
+        assert!(drawer.open_questions.is_empty());
+    }
+
+    #[test]
+    fn answer_command_and_numbered_key_selection() {
+        let mut drawer = Drawer::new(Style::off());
+        let dir = Path::new("/repo");
+        let mut next_id = 0u64;
+
+        assert_eq!(
+            command_from_typed(typed("/answer allow"), &drawer, dir, &mut next_id),
+            CommandAction::LocalNote("no open question to answer".into())
+        );
+
+        drawer.draw(&event(
+            1,
+            PartyEvent::Question {
+                id: "q1".into(),
+                ask: "permission".into(),
+                summary: "run tests".into(),
+                choices: vec!["allow".into(), "always".into(), "deny".into()],
+            },
+        ));
+        drawer.draw(&event(
+            2,
+            PartyEvent::Question {
+                id: "q2".into(),
+                ask: "confirm".into(),
+                summary: "overwrite".into(),
+                choices: vec!["yes".into(), "no".into()],
+            },
+        ));
+
+        assert_eq!(
+            command_from_typed(typed("/answer always"), &drawer, dir, &mut next_id),
+            CommandAction::Send(PartyCommand::Answer { id: "c0".into(), question: "q1".into(), choice: "always".into() })
+        );
+        assert_eq!(
+            command_from_typed(typed("/answer q2 2"), &drawer, dir, &mut next_id),
+            CommandAction::Send(PartyCommand::Answer { id: "c1".into(), question: "q2".into(), choice: "no".into() })
+        );
+        assert_eq!(
+            command_from_typed(typed("/answer q99 yes"), &drawer, dir, &mut next_id),
+            CommandAction::LocalNote("no open question [q99]".into())
+        );
+
+        let mut chat_input = String::new();
+        let mut out = Vec::new();
+        let outcome = handle_chat_key(
+            KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE),
+            &mut drawer,
+            dir,
+            &mut next_id,
+            &mut chat_input,
+            &mut out,
+        );
+        assert!(matches!(
+            outcome,
+            KeyOutcome::Send(PartyCommand::Answer { ref id, ref question, ref choice })
+                if id == "c2" && question == "q1" && choice == "always"
+        ));
+
+        chat_input.push_str("hello ");
+        let typing_outcome = handle_chat_key(
+            KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE),
+            &mut drawer,
+            dir,
+            &mut next_id,
+            &mut chat_input,
+            &mut out,
+        );
+        assert!(matches!(typing_outcome, KeyOutcome::Continue));
+        assert_eq!(chat_input, "hello 1");
+    }
+
+    #[test]
+    fn answer_command_multi_word_choices_with_and_without_question_id() {
+        let mut drawer = Drawer::new(Style::off());
+        let dir = Path::new("/repo");
+        let mut next_id = 0u64;
+
+        drawer.draw(&event(
+            1,
+            PartyEvent::Question {
+                id: "q1".into(),
+                ask: "review".into(),
+                summary: "next step".into(),
+                choices: vec!["keep fixing".into(), "ship now".into()],
+            },
+        ));
+        drawer.draw(&event(
+            2,
+            PartyEvent::Question {
+                id: "q2".into(),
+                ask: "review".into(),
+                summary: "second step".into(),
+                choices: vec!["keep fixing".into(), "abort".into()],
+            },
+        ));
+
+        assert_eq!(
+            command_from_typed(typed("/answer keep fixing"), &drawer, dir, &mut next_id),
+            CommandAction::Send(PartyCommand::Answer {
+                id: "c0".into(),
+                question: "q1".into(),
+                choice: "keep fixing".into(),
+            })
+        );
+        assert_eq!(
+            command_from_typed(typed("/answer q2 keep fixing"), &drawer, dir, &mut next_id),
+            CommandAction::Send(PartyCommand::Answer {
+                id: "c1".into(),
+                question: "q2".into(),
+                choice: "keep fixing".into(),
+            })
+        );
+        assert_eq!(
+            command_from_typed(typed("/answer q99 yes"), &drawer, dir, &mut next_id),
+            CommandAction::LocalNote("no open question [q99]".into())
+        );
+    }
+
+    #[test]
+    fn out_of_range_digit_types_into_chat_input() {
+        let mut drawer = Drawer::new(Style::off());
+        let dir = Path::new("/repo");
+        let mut next_id = 0u64;
+        drawer.draw(&event(
+            1,
+            PartyEvent::Question {
+                id: "q1".into(),
+                ask: "confirm".into(),
+                summary: "proceed".into(),
+                choices: vec!["yes".into(), "no".into()],
+            },
+        ));
+
+        let mut chat_input = String::new();
+        let mut out = Vec::new();
+        let outcome = handle_chat_key(
+            KeyEvent::new(KeyCode::Char('5'), KeyModifiers::NONE),
+            &mut drawer,
+            dir,
+            &mut next_id,
+            &mut chat_input,
+            &mut out,
+        );
+        assert!(matches!(outcome, KeyOutcome::Continue));
+        assert_eq!(chat_input, "5");
+    }
+
+    #[test]
+    fn ctrl_b_from_board_to_chat_redisplays_open_questions() {
+        let mut drawer = Drawer::new(Style::off());
+        let dir = Path::new("/repo");
+        let mut next_id = 0u64;
+        let mut new_prompt = None;
+
+        drawer.draw(&event(
+            1,
+            PartyEvent::Question {
+                id: "q1".into(),
+                ask: "permission".into(),
+                summary: "run tests".into(),
+                choices: vec!["allow".into(), "deny".into()],
+            },
+        ));
+        drawer.screen = Screen::Board;
+
+        let mut out = Vec::new();
+        let outcome = handle_board_key(
+            KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL),
+            &mut drawer,
+            dir,
+            &mut next_id,
+            &mut new_prompt,
+            "draft",
+            &mut out,
+        );
+        assert!(matches!(outcome, KeyOutcome::Continue));
+        assert_eq!(drawer.screen, Screen::Chat);
+        let rendered = String::from_utf8(out).expect("utf8 output");
+        assert!(rendered.contains("[q1] permission: run tests"), "{rendered}");
+        assert!(rendered.contains("press 1..2 or /answer <choice>"), "{rendered}");
+        assert!(rendered.contains("› draft"), "{rendered}");
+    }
+
+    #[test]
+    fn reconnect_after_daemon_restart_clears_stale_questions_and_accepts_new_events() {
+        let mut drawer = Drawer::new(Style::off());
+        drawer.draw(&PartyLine::Joined {
+            task: "t1".into(),
+            dir: "/repo".into(),
+            mode: "auto".into(),
+            first: 0,
+            last: 0,
+            terminals: 1,
+        });
+        drawer.draw(&event(
+            5,
+            PartyEvent::Question {
+                id: "q1".into(),
+                ask: "confirm".into(),
+                summary: "old question".into(),
+                choices: vec!["yes".into(), "no".into()],
+            },
+        ));
+        assert_eq!(drawer.last, 5);
+        assert_eq!(drawer.open_questions.len(), 1);
+
+        drawer.draw(&PartyLine::Joined {
+            task: "t1".into(),
+            dir: "/repo".into(),
+            mode: "auto".into(),
+            first: 0,
+            last: 0,
+            terminals: 1,
+        });
+        assert!(drawer.open_questions.is_empty());
+        assert_eq!(drawer.last, 0);
+
+        let fresh = drawer.draw(&event(1, PartyEvent::User { text: "after restart".into() }));
+        assert_eq!(fresh, "› after restart\n");
+        assert_eq!(drawer.last, 1);
+    }
+
+    #[test]
+    fn question_hints_cover_multi_question_single_choice_and_more_than_nine_choices() {
+        let mut drawer = Drawer::new(Style::off());
+        let q1 = drawer.draw(&event(
+            1,
+            PartyEvent::Question {
+                id: "q1".into(),
+                ask: "ack".into(),
+                summary: "continue".into(),
+                choices: vec!["ok".into()],
+            },
+        ));
+        assert!(q1.ends_with("  press 1 or /answer <choice>\n"), "{q1}");
+
+        let q2 = drawer.draw(&event(
+            2,
+            PartyEvent::Question {
+                id: "q2".into(),
+                ask: "confirm".into(),
+                summary: "second".into(),
+                choices: vec!["yes".into(), "no".into()],
+            },
+        ));
+        assert!(q2.ends_with("  /answer q2 <choice> (1.. keys answer [q1])\n"), "{q2}");
+
+        let mut drawer_many = Drawer::new(Style::off());
+        let many_choices: Vec<String> = (1..=11).map(|i| format!("opt{i}")).collect();
+        let q_many = drawer_many.draw(&event(
+            1,
+            PartyEvent::Question {
+                id: "q10".into(),
+                ask: "pick".into(),
+                summary: "many options".into(),
+                choices: many_choices,
+            },
+        ));
+        assert!(q_many.ends_with("  press 1..9 or /answer <choice>\n"), "{q_many}");
     }
 }
