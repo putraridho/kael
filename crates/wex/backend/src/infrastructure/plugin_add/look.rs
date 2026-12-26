@@ -323,7 +323,12 @@ fn why_not(offer: &Offer, id: &str, provider: Provider, plugin: &Unpacked, folde
     let is_in_a_market = FROM_MARKETPLACES.contains(&provider);
     if let Some(held) = copies(provider).find(|held| held.id == id && is_in_a_market) {
         let this = if offer.marketplace == kaels::NAME { "one of this name that you added in Kael" } else { "this one already" };
-        return Some(format!("it has {this}{}. To get the newest: /plugins update {}", if held.state == State::Off { ", turned off" } else { "" }, offer.name));
+        let off = match () {
+            () if held.is_off_elsewhere() => format!(", but off in your other projects. To turn it on there: /plugins on {}", offer.name),
+            () if held.state == State::Off => ", turned off".into(),
+            () => String::new(),
+        };
+        return Some(format!("it has {this}{off}. To get the newest: /plugins update {}", offer.name));
     }
     let its_name = plugin.own_name.as_ref().filter(|_| !is_in_a_market).unwrap_or(&offer.name);
     if copies(provider).any(|held| held.id.split('@').next() == Some(its_name)) {

@@ -89,8 +89,10 @@ impl Plugins {
     pub fn put(&self, plugin: &ToAdd, to: &[Provider], stop: &Stop) -> Said {
         let before = plugin_list::read(&self.sources()).plugins;
         let done = plugin_add::add(&self.sources(), plugin, to, stop);
-        let line = told(&done, "Added", "to", &plugin.offer.name, "It works from your next message.");
         let shelf = self.shelf();
+        let is_added = |held: &&Held| held.id == plugin.offer.id() && done.iter().any(|(provider, done)| *provider == held.provider && done.is_ok());
+        let here: String = shelf.plugins.iter().flat_map(|listed| &listed.held).filter(is_added).filter_map(goes_on_here).map(|said| format!(" {said}")).collect();
+        let line = told(&done, "Added", "to", &plugin.offer.name, &format!("It works from your next message.{here}"));
         let line = with_those_along(line, &before, &shelf.plugins, &plugin.offer.name);
         Said { shelf, line }
     }
@@ -190,10 +192,16 @@ fn unsure(held: &Held) -> Option<String> {
     (held.state == State::Installed).then(|| format!("Kael can't see whether {} uses it: something that it needs can be missing or too old.", held.provider.name()))
 }
 
+/// That this project keeps to a copy of its own, which goes before `held`.
+fn goes_on_here(held: &Held) -> Option<String> {
+    held.gives_way_here().then(|| format!("In this project, {} goes on with the copy that it has here.", held.provider.name()))
+}
+
 /// Why the plugin `name` doesn't work, as these AIs have it now.
 fn trouble(name: &str, held: &[&Held]) -> Vec<String> {
     let waits = held.iter().any(|held| held.is_held_back()).then(|| format!("Kael keeps it off until you say yes to it: /plugins {}.", visible(name)));
     let fails = held.iter().filter_map(|held| match &held.state {
+        _ if held.gives_way_here() => goes_on_here(held),
         State::Unused(why) | State::Broken(why) => Some(format!("It doesn't work in {} yet: {}.", held.provider.name(), visible(why))),
         _ => None,
     });

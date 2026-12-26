@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use super::super::asked::{id_in_skills, is_plugin, Allowed, Claudes};
 use super::super::market::{as_installed, Told};
-use super::super::{Files, Listed, State, Waits};
+use super::super::{ONLY_THE_PROJECTS, THE_PROJECTS, Files, Listed, State, Waits};
 use super::{if_on, market, named, Entry, Fate, For, Found, Of, Reading, Stands, MOST};
 use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::mcp_project_servers::{folders_of_the_repository, real_dir};
@@ -118,6 +118,11 @@ impl Reading<'_> {
                 }, install);
                 found.is_from_here &= !claudes.asked.contains(id);
                 let is_second = seen.len() > 1;
+                let twice = match () {
+                    () if install["projectPath"].is_string() || !seen[0].0 => TWICE,
+                    () if claudes.own.is_some() && claudes.asked.contains(id) => ONLY_THE_PROJECTS,
+                    () => THE_PROJECTS,
+                };
                 let is_another = is_everywhere && install["projectPath"].is_string() && !claudes.asked.contains(id);
                 let is_the_projects = claudes.turned_on.contains(id) || from.yeses.was_given(For::ThisProject, Provider::Claude, id);
                 self.add(found, false, |files| match from_a_market(match (is_another, stands(id, false)) {
@@ -125,7 +130,7 @@ impl Reading<'_> {
                     (true, on) => on.into(),
                     (_, on) => in_claude(id, on, files),
                 }, claudes.allowed, fate) {
-                    Stands { state: State::On, .. } if is_second => State::Unused(TWICE.into()).into(),
+                    Stands { state: State::On, .. } if is_second => State::Unused(twice.into()).into(),
                     stands => stands,
                 });
             }
