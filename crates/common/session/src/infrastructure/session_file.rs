@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use rusqlite::Connection;
 
 use crate::application::ports::{SavedAt, SessionStore};
+use crate::domain::own_chat::OwnChat;
 use crate::domain::session::Sessions;
+use crate::domain::turn_record::TurnRecord;
 use crate::domain::session_meta::MetaStore;
 use crate::domain::saved_session::{ResumeError, SavedSession, SessionEntry, SessionInfo};
 use crate::infrastructure::session_db;
@@ -139,7 +141,7 @@ pub fn list_sessions(state_dir: &Path, project_dir: &Path, _now_ms: u64, current
         .filter(|r| Some(r.key.as_path()) != current && !marks.is_archived(&r.key) && r.saved.sessions.turns() > 0)
         .map(|r| {
             let title = r.saved.sessions.title().unwrap_or_else(|| "(no message)".to_string());
-            SessionEntry { info: r.saved.info(), title, path: r.key }
+            SessionEntry { info: r.saved.info(), title, path: r.key, app: None }
         })
         .collect();
     found.sort_by_key(|e| !marks.is_pinned(&e.path));
@@ -151,6 +153,17 @@ pub fn list_sessions(state_dir: &Path, project_dir: &Path, _now_ms: u64, current
 pub fn first_listed(state_dir: &Path, project_dir: &Path, current: Option<&Path>) -> Option<(String, u64)> {
     let first = session_db::open(state_dir).and_then(|db| session_db::first_of_project(&db, &project_key(project_dir), current));
     first.ok().flatten().map(|s| (s.title, s.saved_ms))
+}
+
+/// The marks kept in `state_dir`.
+pub fn marks(state_dir: &Path) -> MetaStore {
+    super::session_meta::load(state_dir)
+}
+
+/// The ids that providers' CLIs gave to conversations Kael had in the project (see
+/// [`session_db::cli_threads`]).
+pub fn cli_threads(state_dir: &Path, project_dir: &Path) -> std::collections::HashSet<String> {
+    session_db::open(state_dir).and_then(|db| session_db::cli_threads(&db, &project_key(project_dir))).unwrap_or_default()
 }
 
 /// Load one session of the project, as chosen from [`list_sessions`]. One that is not for
@@ -269,6 +282,9 @@ impl SessionStore for DbSessions {
     fn load_moved(&self, path: &Path) -> Result<SavedSession, ResumeError> {
         load_moved(path)
     }
+    fn own_chat_now(&self, chat: &OwnChat) -> Option<Vec<TurnRecord>> {
+        super::session_import::turns_now(chat)
+    }
     fn scan_all(&self, state_dir: &Path) -> Vec<(PathBuf, SavedSession, u64)> {
         scan_all(state_dir)
     }
@@ -287,7 +303,6 @@ impl SessionStore for DbSessions {
 mod tests {
     use super::*;
     use crate::domain::session::Sessions;
-    use crate::domain::turn_record::TurnRecord;
     use crate::domain::saved_session::SAVED_REPLY_CHARS;
     use kael_shared::infrastructure::private_file::write_atomic;
     use kael_shared::ProviderId;

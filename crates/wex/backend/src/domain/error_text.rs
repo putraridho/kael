@@ -33,6 +33,10 @@ pub fn resets_tail(message: &str) -> Option<String> {
 /// that the person took back or never said yes to. Another one can be started in its place.
 pub const KEEPS_OLD_FOLDERS: &str = "the saved thread can still use a folder that has no yes now";
 
+/// Why a saved conversation of a provider's CLI is not gone on with: the CLI has it no longer, or
+/// not the one it is a copy of. Another one can be started in its place.
+pub const LOST_THREAD: &str = "the provider no longer has this conversation";
+
 /// True when `lower` contains any of `phrases`.
 pub fn has_any(lower: &str, phrases: &[&str]) -> bool {
     phrases.iter().any(|p| lower.contains(p))

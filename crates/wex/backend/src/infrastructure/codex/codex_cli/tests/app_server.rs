@@ -36,6 +36,35 @@ fn a_saved_thread_is_resumed_with_the_same_policy() {
 }
 
 #[test]
+fn a_copy_of_a_thread_is_forked_with_the_same_policy_and_never_resumed() {
+    let mut b = backend();
+    assert!(b.copy_session());
+    let sent = open_thread(&b, &req(Some("thread-1")));
+    let params = &sent_call(&sent, "thread/fork")["params"];
+    assert_eq!((params["threadId"].as_str(), params["approvalPolicy"].as_str()), (Some("thread-1"), Some("on-request")));
+    assert_eq!(params["excludeTurns"], true, "the whole history would come back on one line");
+    assert!(!sent.iter().any(|line| line.contains("thread/resume")));
+    assert_eq!(sent_call(&sent, "turn/start")["params"]["threadId"], "t", "the turn goes to the copy");
+}
+
+#[test]
+fn a_thread_that_is_gone_is_said_to_be_lost_only_when_one_was_asked_for() {
+    let gone = [
+        r#"{"id":2,"error":{"code":-32600,"message":"no rollout found for thread id 01a2"}}"#,
+        r#"{"id":2,"error":{"code":-32600,"message":"invalid paginated history lineage for thread 01a2: missing source rollout for 01a1"}}"#,
+    ];
+    for answer in gone {
+        for (session, lost) in [(Some("thread-1"), true), (None, false)] {
+            let b = backend();
+            b.stdin_payload(&req(session));
+            b.parse_line(r#"{"id":1,"result":{}}"#);
+            let events = b.parse_line(answer);
+            assert!(matches!(&events[..], [Event::Failed { message }] if (message == crate::LOST_THREAD) == lost), "{events:?}");
+        }
+    }
+}
+
+#[test]
 fn each_mode_sends_its_sandbox_and_approval_policy_and_never_less_sandbox() {
     use kael_approval::domain::mode::Mode;
     for (mode, sandbox, policy) in [
@@ -157,8 +186,8 @@ fn a_refused_request_fails_the_turn_with_the_servers_reason() {
     let b = backend();
     b.stdin_payload(&req(Some("gone")));
     b.parse_line(r#"{"id":1,"result":{}}"#);
-    let events = b.parse_line(r#"{"id":2,"error":{"code":-32600,"message":"no rollout found for thread id gone"}}"#);
-    assert_eq!(events, vec![Event::Failed { message: "codex app-server: no rollout found for thread id gone".into() }]);
+    let events = b.parse_line(r#"{"id":2,"error":{"code":-32600,"message":"thread gone is archived"}}"#);
+    assert_eq!(events, vec![Event::Failed { message: "codex app-server: thread gone is archived".into() }]);
     assert!(b.parse_line(r#"{"id":2,"result":{"thread":{}}}"#).iter().all(|e| matches!(e, Event::Failed { .. })), "no thread id is a failure");
 }
 

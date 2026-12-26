@@ -31,6 +31,14 @@ fn command_is_headless_with_scoped_permissions() {
 }
 
 #[test]
+fn a_headless_copy_is_made_of_the_session_it_resumes() {
+    let mut b = backend();
+    assert!(b.copy_session());
+    assert!(args(&b.command(&req(Some("abc")))).ends_with(&["--resume".to_string(), "abc".into(), "--fork-session".into()]));
+    assert!(!args(&b.command(&req(None))).iter().any(|x| x == "--fork-session"));
+}
+
+#[test]
 fn a_set_effort_reaches_headless_grok_and_none_passes_nothing() {
     assert!(!args(&backend().command(&req(None))).iter().any(|a| a == "--reasoning-effort"));
     for effort in crate::Effort::ALL {

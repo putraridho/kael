@@ -98,16 +98,34 @@ impl Engine {
         Some(format!("{folder}/{HANDOFF_DIR}/{name}"))
     }
 
+    /// The chat of its own app that `provider` copies to go on with this session, which was opened
+    /// from it. That copy has all the chat has, so when it went on in the app since it was opened,
+    /// or when this CLI can't copy one, the provider gets what the person sees, as text.
+    fn own_chat_to_copy(&mut self, provider: ProviderId, backend: &mut dyn kael_backend::Backend, ui: &mut dyn Ui) -> Option<String> {
+        let chat = self.sessions.own_chat_of(provider)?.clone();
+        let why = match self.session_store.own_chat_now(&chat) {
+            Some(now) if !chat.is_as_opened(self.sessions.log(), &now) => "it went on there since you opened it, and this one goes on from what you see here",
+            None => "it can't be read there any more",
+            Some(_) if backend.copy_session() => return Some(chat.thread),
+            Some(_) => "this CLI can't copy one of its chats",
+        };
+        self.sessions.start_anew(provider);
+        ui.note(&format!("[chat] {provider} gets the chat as text: {why}"));
+        None
+    }
+
     pub(super) async fn run_attempt(&mut self, chosen: Chosen, prompt: &str, asked: Asked<'_>, ui: &mut dyn Ui, cancel: &Cancel, may_escalate: bool) -> Attempt {
         self.turn_route = Some(chosen.route.clone());
         let provider = chosen.spec.provider;
         let named_mcp = self.named_mcp.clone();
+        let mut backend = (self.backend_factory)(provider);
+        let to_copy = self.own_chat_to_copy(provider, &mut *backend, ui);
+        let copies = to_copy.is_some();
         let sent = self.prompt_for(provider, chosen.spec.id, prompt);
         let mut sent = match self.open_work.as_ref().filter(|_| self.calling_back.is_none()).and_then(|read| read()) {
             Some(work) => format!("{}{}{sent}", work.note(chosen.mcp.is_some()), kael_session::domain::turn_record::NOTES_END),
             None => sent,
         };
-        let mut backend = (self.backend_factory)(provider);
         let watch = self.mount_plan(provider, &mut *backend, &mut sent);
         let mut sent = self.guards.outgoing(&sent, provider, chosen.spec.id, (self.now)()).prompt;
         if let (Some(warm), Some(est)) = (self.routing.warm.as_ref(), cache::switch_estimate(self.routing.warm.as_ref(), provider,
@@ -152,7 +170,7 @@ impl Engine {
             model: chosen.spec.id.to_string(),
             prompt: sent,
             images: self.images.clone(),
-            session_id: self.sessions.session_id(provider).map(String::from),
+            session_id: to_copy.or_else(|| self.sessions.session_id(provider).map(String::from)),
             mode: self.mode,
             trust_project_settings: hooks::trust::project_settings_trusted(&self.dir),
             extra_dirs,
@@ -347,7 +365,7 @@ impl Engine {
             background_results = background_groups - spawned;
         }
         let shown_live = stream && (!held.is_empty() || streamed_any);
-        Attempt { chosen, tools, seen, steps, tool_errors, steered, wall_ms: started.elapsed().as_millis() as u64, result, discarded, cancelled, moved, thrashing: thrashing && !said_no, tool_denied: said_no, background_results, background_noticed, saved_rule, swap, blocked, unshown, shown_live, kept_answer: None, last_piece }
+        Attempt { chosen, tools, seen, steps, tool_errors, steered, copies, wall_ms: started.elapsed().as_millis() as u64, result, discarded, cancelled, moved, thrashing: thrashing && !said_no, tool_denied: said_no, background_results, background_noticed, saved_rule, swap, blocked, unshown, shown_live, kept_answer: None, last_piece }
     }
 }
 

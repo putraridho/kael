@@ -4,7 +4,10 @@ use kael_approval::domain::mode::Mode;
 use std::path::Path;
 
 use kael_session::application::ports::SavedAt;
+use kael_session::domain::own_chat::OwnChat;
 use kael_session::domain::session::Sessions;
+use kael_session::domain::session_name::{provisional_name, NameSource};
+use kael_session::domain::turn_record::TurnRecord;
 use kael_session::domain::saved_session::{ResumeError, SavedSession, SessionEntry, SessionInfo};
 use kael_routing::domain::decide::RoutingState;
 use kael_routing::domain::sticky::Sticky;
@@ -121,14 +124,14 @@ impl Engine {
     }
 
     /// Save the session now and say why not on failure. A session with no turns is not
-    /// written. Each session has its own key (see [`kael_session::application::ports::SessionStore::new_session_file`]), so
+    /// written, nor is a chat of a provider's own app that the person only reads. Each session has its own key (see [`kael_session::application::ports::SessionStore::new_session_file`]), so
     /// saving never touches an earlier session, and none is ever deleted to make room.
     /// A session another program saved since this one read it is not overwritten: this one
     /// continues under a new key.
     /// Turns save themselves best-effort; the binary calls this once more on exit.
     pub fn save_now(&mut self) -> std::io::Result<()> {
         let Some(state) = self.persist.clone() else { return Ok(()) };
-        if self.copied || self.sessions.turns() == 0 {
+        if self.copied || self.sessions.turns() == 0 || self.sessions.is_only_read() {
             return Ok(());
         }
         let saved_ms = (self.now)();
@@ -258,6 +261,27 @@ impl Engine {
         Ok(self.adopt(path.to_path_buf(), saved))
     }
 
+    /// Open `chat`, one that was started in a provider's own app and has `turns`, to read it. It is
+    /// not Kael's: nothing is saved or copied before the first message, which goes on in a copy.
+    /// `name` is what it is called in the app. The model that ran it last goes on with it, or
+    /// another one of that provider when Kael doesn't pick that one.
+    pub fn read_own_chat(&mut self, chat: OwnChat, turns: Vec<TurnRecord>, name: Option<&str>, last_used_ms: u64) -> SessionInfo {
+        use kael_catalog::domain::model_table::{models, ModelSpec, Tier};
+        let provider = chat.provider;
+        let last = turns.iter().rev().map(|t| t.model.as_str()).find(|m| !m.is_empty()).unwrap_or_default();
+        let of_provider = |m: &&'static ModelSpec| m.provider == provider && m.routed && !m.only_when_listed;
+        let model = models().iter().filter(of_provider).find(|m| m.id == last).or_else(|| models().iter().filter(of_provider).find(|m| m.tier == Tier::Everyday));
+        let first = turns.first().map(|t| t.prompt.clone()).unwrap_or_default();
+        let mut sessions = Sessions::reading(chat, turns);
+        if let Some(name) = name {
+            sessions.offer_name(name, NameSource::Generated);
+        } else if let Some(name) = provisional_name(&first) {
+            sessions.offer_name(&name, NameSource::FirstMessage);
+        }
+        let current = model.map(|m| (m.provider, m.id.to_string()));
+        self.open(None, SavedSession { project: String::new(), saved_ms: last_used_ms, sessions, current, mode: None })
+    }
+
     /// The mode the conversation was saved in, for whoever resumed it to go back to.
     pub fn chat_mode(&self) -> Option<Mode> {
         self.saved_mode
@@ -270,16 +294,21 @@ impl Engine {
     }
 
     pub(super) fn adopt(&mut self, path: std::path::PathBuf, saved: SavedSession) -> SessionInfo {
-        if self.saves_mode && !self.only_opened && self.session_file.as_ref().is_some_and(|f| *f != path) && self.saved_mode != Some(self.persons_mode()) {
+        self.open(Some(path), saved)
+    }
+
+    /// Go on with `saved`, which is stored under `path`; `None` when it is not stored.
+    fn open(&mut self, path: Option<std::path::PathBuf>, saved: SavedSession) -> SessionInfo {
+        if self.saves_mode && !self.only_opened && self.session_file.is_some() && self.session_file != path && self.saved_mode != Some(self.persons_mode()) {
             self.save_mode();
         }
         self.opened += 1;
         self.so_far.leave();
         self.compacted_from = None;
-        self.session_rev = self.session_store.revision(&path);
-        self.conversation_ms = path.file_stem().and_then(|s| s.to_str()?.split('-').next()?.parse().ok());
-        self.so_far.saved(Some(&path));
-        self.session_file = Some(path);
+        self.session_rev = path.as_deref().and_then(|path| self.session_store.revision(path));
+        self.conversation_ms = path.as_deref().and_then(|path| path.file_stem()?.to_str()?.split('-').next()?.parse().ok());
+        self.so_far.saved(path.as_deref());
+        self.session_file = path;
         let info = saved.info();
         self.only_opened = false;
         self.saved_mode = saved.mode;

@@ -48,6 +48,7 @@ fn backend() -> ClaudeBackend {
         questions: false,
         streaming: false,
         show_thinking: false,
+        copies: false,
         effort: None,
         outbound: Default::default(),
         door: Default::default(),

@@ -19,6 +19,7 @@ mod commands;
 mod handle;
 pub use handle::sessionless;
 mod asked_name;
+pub(crate) mod own_chats;
 mod saved_session;
 mod turn;
 mod undo;

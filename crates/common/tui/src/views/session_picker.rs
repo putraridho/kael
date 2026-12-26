@@ -6,6 +6,8 @@
 //! are tested; only [`run`] touches the terminal.
 
 use kael_session::domain::saved_session::SessionEntry;
+use kael_session::infrastructure::session_import::Source;
+use kael_shared::ProviderId;
 use crate::input::list_cursor::FilteredCursor;
 use crate::render::look::{caps, input_line, keys, marker, menu_top, Look, Role};
 use crate::render::{display_width, truncate_to_width, Style};
@@ -140,7 +142,8 @@ impl Picker {
     pub fn render(&self, now_ms: u64, width: usize, style: Style) -> Vec<String> {
         let mut out = self.list_rows(now_ms, width, &Look::new(style), &|_| String::new());
         out.push(String::new());
-        out.push(keys(&[("↑↓", "move"), ("⏎", "continue"), ("esc", "close")], width.max(20), &Look::new(style)));
+        let theirs = self.selected().is_some_and(|i| self.entries()[i].app.is_some());
+        out.push(keys(&[("↑↓", "move"), ("⏎", if theirs { "read" } else { "continue" }), ("esc", "close")], width.max(20), &Look::new(style)));
         out
     }
 
@@ -171,11 +174,10 @@ impl Picker {
                 out.push(lk.faint(&caps(g)));
                 group = Some(g);
             }
-            let turns = if e.info.turns == 1 { "1 turn".to_string() } else { format!("{} turns", e.info.turns) };
             let last = e.info.current.as_ref().map_or(String::new(), |(p, m)| format!(" · {p} {m}"));
             let pin = mark(e);
             let pin = if pin.is_empty() { pin } else { format!("{pin} · ") };
-            let facts = format!("{pin}{turns}{last} · {}", human_ago(ago));
+            let facts = format!("{pin}{}{last} · {}", size_or_app(e), human_ago(ago));
             out.push(session_row(pos == self.list.selected(), &clean(&e.title), &facts, &words, width, &lk));
         }
         if shown.len() > self.page {
@@ -183,6 +185,16 @@ impl Picker {
         }
         out
     }
+}
+
+/// The app that `provider`'s own chats are started in.
+pub(super) fn app_name(provider: ProviderId) -> &'static str {
+    Source::of(provider).map_or("its own app", Source::label)
+}
+
+/// `12 turns`, or `from Codex` for a chat that was started there and is only read.
+fn size_or_app(e: &SessionEntry) -> String {
+    e.app.map_or_else(|| crate::render::text::plural(e.info.turns, "turn", "turns"), |app| format!("from {}", app_name(app)))
 }
 
 /// The date group a session last used `ago_ms` ago falls in, by whole days.
@@ -214,9 +226,12 @@ fn clean(s: &str) -> String {
 }
 
 /// Does the session match what was typed: every word of it, in any case, is somewhere in
-/// the first message or the providers and models it ran on.
+/// the first message, the providers and models it ran on or the app it was started in.
 pub fn matches(e: &SessionEntry, filter: &str) -> bool {
     let mut hay = e.title.to_lowercase();
+    if let Some(app) = e.app {
+        hay.push_str(&format!(" from {}", app_name(app)).to_lowercase());
+    }
     for p in &e.info.providers {
         hay.push(' ');
         hay.push_str(&p.to_string().to_lowercase());
@@ -269,8 +284,7 @@ pub fn numbered(entries: &[SessionEntry], now_ms: u64, width: usize, style: Styl
         .iter()
         .enumerate()
         .map(|(n, e)| {
-            let turns = if e.info.turns == 1 { "1 turn".to_string() } else { format!("{} turns", e.info.turns) };
-            let facts = format!("{turns} · {}", human_ago(now_ms.saturating_sub(e.info.last_used_ms)));
+            let facts = format!("{} · {}", size_or_app(e), human_ago(now_ms.saturating_sub(e.info.last_used_ms)));
             let head = format!("{:>3}  ", n + 1);
             let body = width.saturating_sub(display_width(&head));
             let room = body.saturating_sub(display_width(&facts) + 2);
@@ -301,6 +315,7 @@ mod tests {
                 current: Some((ProviderId::Claude, "sonnet".into())),
             },
             title: title.into(),
+            app: None,
         }
     }
 
@@ -365,6 +380,15 @@ mod tests {
         assert!(!matches(&e, "parser nope"));
         assert!(matches(&e, "claude"));
         assert!(matches(&e, ""));
+    }
+
+    #[test]
+    fn a_chat_from_an_app_names_the_app_and_is_found_by_it() {
+        let e = SessionEntry { app: Some(ProviderId::Gemini), ..entry("fix the parser", 0, 5) };
+        assert!(matches(&e, "antigravity parser") && !matches(&entry("fix the parser", 4, 5), "from antigravity"));
+        let rows = numbered(&[e.clone(), entry("add tests", 4, 5)], NOW, 80, Style::off());
+        assert!(rows[0].contains("from Antigravity · ") && !rows[0].contains("turn"), "{rows:#?}");
+        assert!(rows[1].contains("4 turns · "), "{rows:#?}");
     }
 
     #[test]

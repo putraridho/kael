@@ -166,14 +166,21 @@ impl Repl {
 
     fn replay(&mut self, n: usize) {
         let style = self.out_style();
-        let all = match self.engine.resumable() {
-            Ok(all) => all,
+        let offered = match self.offered() {
+            Ok(offered) => offered,
             Err(e) => return self.resume_failed(&e),
         };
+        let all = &offered.all;
         let Some(entry) = n.checked_sub(1).and_then(|i| all.get(i)) else {
             let text = format!("There is no session {n}; there are {}.", all.len());
             return self.console.out(&format!("  {}", style.dim(&text)));
         };
+        if let Some(chat) = offered.own(&entry.path) {
+            return match kael_session::infrastructure::session_import::load(chat.source, &chat.path).map(|turns| replay::replay_text(&entry.title, &turns)) {
+                Ok(text) => self.page_out(&text.unwrap_or_default()),
+                Err(e) => self.console.out(&format!("  {}", style.dim(&format!("That chat can't be read: {e}")))),
+            };
+        }
         match kael_session::infrastructure::session_file::load_path(self.engine.dir(), &entry.path) {
             Ok(saved) => match replay::replay_text(&entry.title, saved.sessions.records()) {
                 Some(text) => self.page_out(&text),

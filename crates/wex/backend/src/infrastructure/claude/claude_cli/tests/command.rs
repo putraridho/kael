@@ -80,6 +80,17 @@ fn command_matches_the_old_inline_invocation() {
 }
 
 #[test]
+fn a_copy_is_made_of_the_conversation_it_resumes_and_only_then() {
+    let mut b = backend();
+    assert!(b.copy_session());
+    let a = args(&b.command(&req(Some("abc"))));
+    let at = a.iter().position(|x| x == "--resume").unwrap();
+    assert_eq!(a[at..at + 3], ["--resume", "abc", "--fork-session"]);
+    assert!(!args(&b.command(&req(None))).iter().any(|x| x == "--fork-session"));
+    assert!(!args(&backend().command(&req(Some("abc")))).iter().any(|x| x == "--fork-session"));
+}
+
+#[test]
 fn every_run_follows_the_requested_mode() {
     use kael_approval::domain::mode::Mode;
     let session = backend().in_session();

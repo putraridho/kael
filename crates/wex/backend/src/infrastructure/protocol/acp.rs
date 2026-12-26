@@ -133,7 +133,12 @@ pub(crate) struct Acp {
     /// session id (e.g. a Claude UUID from before switching to `dsh`, or a deleted/moved session),
     /// we clear the id and fall back once to `session/new`.
     resuming: bool,
+    /// The turn goes on in a copy of the session it names (see [`crate::Backend::copy_session`]).
+    copies: bool,
 }
+
+/// The id of the request that has Grok copy a session; the copy is then loaded like any other.
+const GROK_FORK: u64 = 7;
 
 /// Told to a planner whose agent refused the delegate tool, so it does the work itself.
 const MCP_REFUSED_NOTE: &str = "the delegate tool could not be attached this turn, so there are no workers: do every part of the task yourself.";
@@ -220,6 +225,11 @@ impl Acp {
         Self { agent, ..Self::default() }
     }
 
+    /// Go on in a copy of the session the next turn names; kept across [`Acp::start`].
+    pub fn copy_session(&mut self) {
+        self.copies = true;
+    }
+
     /// The effort later turns ask for; kept across [`Acp::start`] like the agent.
     pub fn set_effort(&mut self, effort: crate::Effort) {
         self.effort = Some(effort);
@@ -256,6 +266,7 @@ impl Acp {
         *self = Self {
             agent: self.agent,
             effort: self.effort,
+            copies: self.copies,
             mcp_servers: self.mcp_servers.clone(),
             quiet_tools: self.quiet_tools.clone(),
             request: Some(req.clone()),
@@ -327,6 +338,9 @@ impl Acp {
                     return vec![];
                 }
             }
+            if id == GROK_FORK {
+                return vec![Event::Failed { message: crate::LOST_THREAD.into() }];
+            }
             let message = error["message"].as_str().unwrap_or("request failed");
             let detail = error["data"].as_str().filter(|d| !d.trim().is_empty()).map(|d| format!(": {d}")).unwrap_or_default();
             if id == 2 && matches!(self.agent, Agent::Antigravity | Agent::Grok) && !self.mcp_servers.is_empty() && self.mcp_refused.is_none() {
@@ -354,7 +368,16 @@ impl Acp {
                 if let Some(refused) = self.read_capabilities(&req, result) {
                     return refused;
                 }
+                if let Some(session) = req.session_id.as_ref().filter(|_| self.copies) {
+                    return self.fork(&req, session);
+                }
                 self.open_session(&req);
+            }
+            GROK_FORK => {
+                let Some(copy) = result["newSessionId"].as_str() else {
+                    return vec![Event::Failed { message: crate::LOST_THREAD.into() }];
+                };
+                self.load(&req, copy);
             }
             2 => {
                 if let Some(id) = result["sessionId"].as_str() {
@@ -399,17 +422,45 @@ impl Acp {
         vec![]
     }
 
-    /// Ask for the session: `session/load` when resuming, else `session/new`.
+    /// Ask for the session: `session/load` when resuming, else `session/new`. A copy that was made
+    /// is loaded, never the session it was made of.
     fn open_session(&mut self, req: &TurnRequest) {
+        match self.session.clone().or_else(|| req.session_id.clone()) {
+            Some(session) if !self.copies || self.session.is_some() => self.load(req, &session),
+            Some(session) => self.ask_for_fork(req, &session),
+            None => self.outbound.push(rpc(2, "session/new", self.session_params(req))),
+        }
+    }
+
+    fn load(&mut self, req: &TurnRequest, session: &str) {
         let mut params = self.session_params(req);
-        let method = if let Some(session) = &req.session_id {
-            params["sessionId"] = json!(session);
-            self.session = Some(session.clone());
-            "session/load"
-        } else {
-            "session/new"
-        };
-        self.outbound.push(rpc(2, method, params));
+        params["sessionId"] = json!(session);
+        self.session = Some(session.to_string());
+        self.outbound.push(rpc(2, "session/load", params));
+    }
+
+    /// Have the agent copy `session` and go on in the copy. Antigravity takes ACP's
+    /// `session/fork`, whose answer is that of `session/new`
+    /// (https://agentclientprotocol.com/rfds/session-fork; in `agy acp` since 1.5.23, by its
+    /// changelog). Grok has a request of its own (VERIFIED against grok 1.0.116, 2026-12-26: the
+    /// files of the original stay the same byte for byte). An agent that can do neither must not
+    /// be given the original, so the turn fails and the chat goes to it as text.
+    fn fork(&mut self, req: &TurnRequest, session: &str) -> Vec<Event> {
+        match self.agent {
+            Agent::Grok => {
+                let folder = crate::infrastructure::mcp_project_servers::real_dir(&req.dir);
+                self.outbound.push(rpc(GROK_FORK, "_x.ai/session/fork", json!({"sourceSessionId": session, "sourceCwd": folder, "newCwd": folder})));
+            }
+            Agent::Antigravity if self.forks() => self.ask_for_fork(req, session),
+            _ => return vec![Event::Failed { message: crate::LOST_THREAD.into() }],
+        }
+        vec![]
+    }
+
+    fn ask_for_fork(&mut self, req: &TurnRequest, session: &str) {
+        let mut params = self.session_params(req);
+        params["sessionId"] = json!(session);
+        self.outbound.push(rpc(2, "session/fork", params));
     }
 
     /// The DeepSeek Harness flow: after `session/new` (or `session/resume`) the model and the

@@ -7,9 +7,11 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::domain::own_chat::OwnChat;
 use crate::domain::saved_session::{ResumeError, SavedSession, SessionEntry};
 use crate::domain::session::Sessions;
 use crate::domain::session_meta::MetaStore;
+use crate::domain::turn_record::TurnRecord;
 use crate::domain::work_plan::WorkPlan;
 
 /// Where a save went: the key the session is stored under (a fresh one when someone else
@@ -53,6 +55,10 @@ pub trait SessionStore: Send + Sync {
     /// Load the session under `path` whichever project it was saved in: one whose folder is
     /// gone (its worktree was removed) and that carries on in another.
     fn load_moved(&self, path: &Path) -> Result<SavedSession, ResumeError>;
+    /// The turns that `chat`, one a provider's own app keeps, has now; `None` when it can't be read.
+    fn own_chat_now(&self, _chat: &OwnChat) -> Option<Vec<TurnRecord>> {
+        None
+    }
     /// Every saved session of every project, newest first: `(key, session, size)`.
     fn scan_all(&self, state_dir: &Path) -> Vec<(PathBuf, SavedSession, u64)>;
     /// Delete the session under `key`; true when there was one.

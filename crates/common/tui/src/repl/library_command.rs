@@ -17,16 +17,28 @@ pub enum SessionsCmd {
     Export { n: usize, file: Option<String> },
     /// A file made by `export`.
     ImportFile(String),
-    /// Histories of this folder in Claude Code or Codex; with `pick` the n-th is imported.
-    ImportHistory { source: Source, pick: Option<usize> },
+    /// The chats of this folder that were started in an app of its own; with `pick` the n-th is
+    /// opened, as `/resume` does.
+    OwnChats { source: Source, pick: Option<usize> },
     Disk,
     Clean { days: u64 },
 }
 
-pub const USAGE: &str = "/sessions [words] [provider:x tag:x file:x since:7d project:x pinned|archived|all] | pin|unpin|archive|unarchive <n> | tag|untag <n> <tag> | export <n> [file] | import <file>|claude|codex [n] | disk | clean [days]";
+pub const USAGE: &str = "/sessions [words] [provider:x tag:x file:x since:7d project:x pinned|archived|all] | pin|unpin|archive|unarchive <n> | tag|untag <n> <tag> | export <n> [file] | import <file>|claude|codex|antigravity|grok [n] | disk | clean [days]";
 
 fn number(word: Option<&str>) -> Result<usize, String> {
     word.and_then(|w| w.parse::<usize>().ok()).filter(|n| *n > 0).ok_or_else(|| format!("give the number from the list, e.g. /sessions pin 2\nusage: {USAGE}"))
+}
+
+/// The app a word names.
+fn app(word: &str) -> Option<Source> {
+    match word {
+        "claude" => Some(Source::ClaudeCode),
+        "codex" => Some(Source::Codex),
+        "antigravity" | "agy" => Some(Source::Antigravity),
+        "grok" => Some(Source::Grok),
+        _ => None,
+    }
 }
 
 /// The arguments after `/sessions`.
@@ -45,12 +57,11 @@ pub fn parse(args: &str) -> Result<SessionsCmd, String> {
         }
         Some("export") => Ok(SessionsCmd::Export { n: number(words.get(1).copied())?, file: (words.len() > 2).then(|| rest(2).join(" ")) }),
         Some("import") => match (words.get(1).copied(), words.get(2).copied()) {
-            (None, _) => Err("import what? a file made by /sessions export, or claude, or codex".into()),
-            (Some(source @ ("claude" | "codex")), pick) => Ok(SessionsCmd::ImportHistory {
-                source: if source == "claude" { Source::ClaudeCode } else { Source::Codex },
-                pick: pick.map(|p| number(Some(p))).transpose()?,
-            }),
-            (Some(_), _) => Ok(SessionsCmd::ImportFile(rest(1).join(" "))),
+            (None, _) => Err("import what? a file made by /sessions export, or claude, codex, antigravity or grok".into()),
+            (Some(word), pick) => match app(word) {
+                Some(source) => Ok(SessionsCmd::OwnChats { source, pick: pick.map(|p| number(Some(p))).transpose()? }),
+                None => Ok(SessionsCmd::ImportFile(rest(1).join(" "))),
+            },
         },
         Some("disk" | "usage") if words.len() == 1 => Ok(SessionsCmd::Disk),
         Some("clean") => {
@@ -80,8 +91,10 @@ mod tests {
         assert_eq!(parse("export 1 my notes.json").unwrap(), SessionsCmd::Export { n: 1, file: Some("my notes.json".into()) });
         assert_eq!(parse("export 1").unwrap(), SessionsCmd::Export { n: 1, file: None });
         assert_eq!(parse("import a b.json").unwrap(), SessionsCmd::ImportFile("a b.json".into()));
-        assert_eq!(parse("import codex 2").unwrap(), SessionsCmd::ImportHistory { source: Source::Codex, pick: Some(2) });
-        assert_eq!(parse("import claude").unwrap(), SessionsCmd::ImportHistory { source: Source::ClaudeCode, pick: None });
+        assert_eq!(parse("import codex 2").unwrap(), SessionsCmd::OwnChats { source: Source::Codex, pick: Some(2) });
+        assert_eq!(parse("import claude").unwrap(), SessionsCmd::OwnChats { source: Source::ClaudeCode, pick: None });
+        assert_eq!(parse("import agy").unwrap(), SessionsCmd::OwnChats { source: Source::Antigravity, pick: None });
+        assert_eq!(parse("import grok 1").unwrap(), SessionsCmd::OwnChats { source: Source::Grok, pick: Some(1) });
         assert_eq!(parse("disk").unwrap(), SessionsCmd::Disk);
         assert_eq!(parse("clean").unwrap(), SessionsCmd::Clean { days: DEFAULT_CLEAN_DAYS });
         assert_eq!(parse("clean 7").unwrap(), SessionsCmd::Clean { days: 7 });

@@ -9,6 +9,7 @@ pub(super) struct Negotiated {
     extra_dirs: bool,
     images: bool,
     resume: bool,
+    fork: bool,
 }
 
 impl Negotiated {
@@ -17,6 +18,7 @@ impl Negotiated {
         Self {
             extra_dirs: caps["sessionCapabilities"]["additionalDirectories"].is_object(),
             images: caps["promptCapabilities"]["image"] == true,
+            fork: caps["sessionCapabilities"]["fork"].is_object(),
             resume: match agent {
                 Agent::DeepSeek => caps["sessionCapabilities"]["resume"].is_object(),
                 _ => caps["loadSession"] == true,
@@ -36,6 +38,10 @@ impl Acp {
 
     pub(super) fn takes_images(&self) -> bool {
         self.negotiated.as_ref().is_some_and(|c| c.images)
+    }
+
+    pub(super) fn forks(&self) -> bool {
+        self.negotiated.as_ref().is_some_and(|c| c.fork)
     }
 
     pub(crate) fn refine_capabilities(&self, capabilities: &mut Capabilities) {

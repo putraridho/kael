@@ -48,11 +48,13 @@ pub struct GrokBackend {
     /// `--reasoning-effort` for a headless turn, when the person set one; over ACP the same
     /// level is handed to [`Acp::set_effort`].
     effort: Option<crate::Effort>,
+    /// A headless turn goes on in a copy of its session; over ACP [`Acp::copy_session`] knows.
+    copies: bool,
 }
 
 impl GrokBackend {
     pub fn new(bin: impl Into<String>) -> Self {
-        Self { bin: bin.into(), prompts: PromptFiles::default(), extra_env: Vec::new(), acp: None, effort: None }
+        Self { bin: bin.into(), prompts: PromptFiles::default(), extra_env: Vec::new(), acp: None, effort: None, copies: false }
     }
 
     /// Run over ACP (`grok agent stdio`) instead of headless `--single`. Headless Grok decides
@@ -183,6 +185,14 @@ impl Backend for GrokBackend {
 
     fn classify_error(&self, message: &str) -> ErrorKind {
         errors::classify(message)
+    }
+
+    fn copy_session(&mut self) -> bool {
+        self.copies = true;
+        if let Some(mut acp) = self.acp() {
+            acp.copy_session();
+        }
+        true
     }
 
     fn set_effort(&mut self, effort: crate::Effort) {

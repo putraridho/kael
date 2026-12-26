@@ -85,6 +85,9 @@ impl ClaudeBackend {
         }
         if let Some(id) = &req.session_id {
             cmd.args(["--resume", id]);
+            if self.copies {
+                cmd.arg("--fork-session");
+            }
         }
         let project = mcp_project_servers::for_claude(&req.dir, &req.extra_dirs, reads_settings, &plugins.claude);
         cmd.args(["--setting-sources", sources, "--permission-mode", req.mode.claude_flag()]);

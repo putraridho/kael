@@ -32,6 +32,9 @@ impl GrokBackend {
         }
         if let Some(id) = &req.session_id {
             cmd.args(["--resume", id]);
+            if self.copies {
+                cmd.arg("--fork-session");
+            }
         }
         cmd.envs(self.extra_env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
         cmd

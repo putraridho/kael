@@ -59,6 +59,12 @@ use super::*;
     }
 
     #[test]
+    fn only_antigravity_can_copy_a_conversation() {
+        assert!(agy().copy_session());
+        assert!(!gemini().copy_session(), "it would go on with the original");
+    }
+
+    #[test]
     fn a_huge_prompt_never_becomes_an_oversized_argument() {
         let prompt = "q".repeat(500_000);
         let request = TurnRequest { prompt: prompt.clone(), ..req(Some("cid")) };

@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use super::catch_up::{self, char_count, CHARS_PER_TOKEN};
+use super::own_chat::OwnChat;
 use super::session_name::{legacy_source, NameSource, NewName, SessionName};
 use super::turn_record::{TurnRecord, TurnShown, INTERRUPTED_NOTE, ROLLBACK_NOTE, UNDO_NOTE};
 use kael_shared::ProviderId;
@@ -29,7 +30,11 @@ pub struct Sessions {
     /// Part of what this session carries on ran on an uncensored model.
     pub( crate) uncensored_before: bool,
     /// The name was changed here since the session was read or saved.
-    pub( crate) renamed: bool }
+    pub( crate) renamed: bool,
+    /// The provider's own chat this session shows, until that provider goes on in a copy of it.
+    pub( crate) own_chat: Option<OwnChat>,
+    /// The person only reads that chat: nothing was sent from here yet, so nothing is saved.
+    pub( crate) only_read: bool }
 
 fn record_chars(r: &TurnRecord) -> usize {
     char_count(&r.prompt) +
@@ -49,12 +54,40 @@ impl Sessions {
         self.ids.get(&p).map(String::as_str)
     }
 
+    /// `p` has a conversation of its own for this session now. When that is the copy of the chat
+    /// this one was opened from, no other copy is owed.
     pub fn set_session_id(&mut self, p: ProviderId, id: String) {
+        self.own_chat.take_if(|chat| chat.provider == p);
         self.ids.insert(p, id);
+    }
+
+    /// The session that shows `chat`, whose turns are `log`: its provider has lived through them
+    /// all, any other one is owed them, and it is not saved while the person only reads.
+    pub fn reading(chat: OwnChat, log: Vec<TurnRecord>) -> Self {
+        let seen = HashMap::from([(chat.provider, log.len())]);
+        Self { seen, log, own_chat: Some(chat), only_read: true, ..Self::default() }
+    }
+
+    /// The chat of its own app that `p` has to copy before it goes on with this session.
+    pub fn own_chat_of(&self, p: ProviderId) -> Option<&OwnChat> {
+        self.own_chat.as_ref().filter(|chat| chat.provider == p)
+    }
+
+    /// Whether this is a provider's own chat to which nothing was sent from here.
+    pub fn is_only_read(&self) -> bool {
+        self.only_read
+    }
+
+    /// No provider goes on in a conversation of its CLI: each is owed the whole log.
+    fn forget_threads(&mut self) {
+        self.ids.clear();
+        self.seen.clear();
+        self.own_chat = None;
     }
 
     /// Go on with `p` in a new conversation of its CLI, which is owed the whole log.
     pub fn start_anew(&mut self, p: ProviderId) {
+        self.own_chat.take_if(|chat| chat.provider == p);
         self.ids.remove(&p);
         self.seen.remove(&p);
     }
@@ -64,19 +97,27 @@ impl Sessions {
     /// having caught the provider up (see [`Sessions::mark_seen`]) before running it.
     pub fn record(&mut self, rec: TurnRecord) {
         let p = rec.provider;
-        self.log.push(rec);
+        self.push(rec);
         self.mark_seen(p);
+    }
+
+    /// Every turn that was sent from here comes this way: from the first one on, the session is
+    /// Kael's to save.
+    fn push(&mut self, rec: TurnRecord) {
+        self.only_read = false;
+        self.log.push(rec);
     }
 
     /// Append a turn that got NO answer. Unlike [`Sessions::record`] this marks the
     /// provider caught up only if it already was before this turn: a provider that was
     /// still owed earlier turns when its attempt failed (login, stall, wrong folder)
     /// never read them, so it must get them next time. A provider that was current keeps
-    /// its place (its own CLI session has seen the prompt).
+    /// its place (its own CLI session has seen the prompt), unless it was to copy a chat of its
+    /// own app: the next attempt copies that again, and it does not have this turn.
     pub fn record_failed(&mut self, rec: TurnRecord) {
         let p = rec.provider;
-        let was_current = self.missed_turns(p) == 0;
-        self.log.push(rec);
+        let was_current = self.missed_turns(p) == 0 && self.own_chat_of(p).is_none();
+        self.push(rec);
         if was_current {
             self.mark_seen(p);
         }
@@ -87,7 +128,7 @@ impl Sessions {
     /// killed mid-turn and never recorded it, so its next prompt carries the note too.
     /// `shown` keeps when it was asked, how long it ran and its steps, to show it again as it was.
     pub fn record_interrupted(&mut self, prompt: &str, provider: ProviderId, model: &str, tools: Vec<String>, shown: TurnShown) {
-        self.log.push(TurnRecord {
+        self.push(TurnRecord {
             prompt: prompt.to_string(),
             provider,
             model: model.to_string(),
@@ -107,7 +148,9 @@ impl Sessions {
     /// Declare `p` caught up with the whole log. Called after [`Sessions::catch_up`]
     /// has been put in front of a prompt.
     pub fn mark_seen(&mut self, p: ProviderId) {
-        self.seen.insert(p, self.log.len());
+        if self.own_chat_of(p).is_none() {
+            self.seen.insert(p, self.log.len());
+        }
     }
 
     /// How many logged turns `p`'s own session has not lived through.
@@ -251,9 +294,9 @@ impl Sessions {
     }
 
     /// Whether the session still wants a model-written name: it has an answered turn and its
-    /// name is missing or only the provisional one.
+    /// name is missing or only the provisional one. A chat that is only read is sent to no model.
     pub fn wants_generated_name(&self) -> bool {
-        self.last_answered().is_some() && self.name.as_ref().is_none_or(|n| n.yields_to(NameSource::Generated))
+        !self.only_read && self.last_answered().is_some() && self.name.as_ref().is_none_or(|n| n.yields_to(NameSource::Generated))
     }
 
     /// What the session is called in a list: its name, else what the person first asked.
@@ -314,8 +357,7 @@ impl Sessions {
     /// given the conversation and this note.
     pub fn record_rollback(&mut self, files: &[String]) {
         let (provider, model) = self.log.last().map_or((ProviderId::Claude, String::new()), |r| (r.provider, r.model.clone()));
-        self.ids.clear();
-        self.seen.clear();
+        self.forget_threads();
         self.log.push(TurnRecord {
             prompt: "(rollback)".into(),
             provider,
@@ -332,8 +374,7 @@ impl Sessions {
     /// on any provider starts a fresh one and is given the turns that are left.
     pub fn rewind_to(&mut self, len: usize) -> Vec<TurnRecord> {
         let left = self.log.split_off(len.min(self.log.len()));
-        self.ids.clear();
-        self.seen.clear();
+        self.forget_threads();
         left
     }
 
@@ -357,8 +398,7 @@ impl Sessions {
     /// The conversation carries on in another folder: the providers' own CLI sessions belong
     /// to the old one, so they are forgotten, and every provider is owed the whole log.
     pub fn moved(&mut self) {
-        self.ids.clear();
-        self.seen.clear();
+        self.forget_threads();
     }
 
     /// The conversation this session carries on, when it is not its own (`/compact`).
@@ -524,6 +564,65 @@ mod tests {
         assert!(text.contains("the user undid the changes of the previous turn"), "{text}");
         assert!(text.contains("FAILED"));
         assert_eq!(s.last_answered(), Some(("change it", "done")), "an undo note is not an answer");
+    }
+
+    fn opened() -> Sessions {
+        let chat = OwnChat { provider: ProviderId::Codex, thread: "t-1".into(), path: "/c/t-1.jsonl".into(), turns: 2 };
+        Sessions::reading(chat, vec![rec(ProviderId::Codex, "one", "a", &[], true), rec(ProviderId::Codex, "two", "b", &[], true)])
+    }
+
+    #[test]
+    fn a_chat_that_is_only_read_owes_its_provider_a_copy_and_the_others_its_turns() {
+        let s = opened();
+        assert!(s.is_only_read());
+        assert_eq!(s.own_chat_of(ProviderId::Codex).map(|c| c.thread.as_str()), Some("t-1"));
+        assert_eq!((s.missed_turns(ProviderId::Codex), s.missed_turns(ProviderId::Claude)), (0, 2));
+        assert_eq!(s.session_id(ProviderId::Codex), None, "the original is never gone on with");
+        assert!(s.own_chat_of(ProviderId::Claude).is_none());
+    }
+
+    #[test]
+    fn the_first_answer_makes_the_session_kaels_and_the_copy_is_made_once() {
+        let mut s = opened();
+        s.set_session_id(ProviderId::Codex, "copy".into());
+        s.record(rec(ProviderId::Codex, "three", "c", &[], true));
+        assert!(!s.is_only_read() && s.own_chat_of(ProviderId::Codex).is_none());
+        assert_eq!((s.session_id(ProviderId::Codex), s.missed_turns(ProviderId::Codex)), (Some("copy"), 0));
+    }
+
+    #[test]
+    fn a_copy_stays_owed_while_other_providers_answer_or_its_own_fails() {
+        let mut s = opened();
+        s.record_failed(rec(ProviderId::Codex, "three", "", &[], false));
+        assert!(!s.is_only_read(), "a message was sent");
+        assert_eq!(s.missed_turns(ProviderId::Codex), 1, "the copy is made of the original, which has no third turn");
+        s.record(rec(ProviderId::Claude, "three", "c", &[], true));
+        assert!(s.own_chat_of(ProviderId::Codex).is_some());
+        assert_eq!((s.missed_turns(ProviderId::Codex), s.missed_turns(ProviderId::Claude)), (2, 0));
+        s.start_anew(ProviderId::Codex);
+        assert!(s.own_chat_of(ProviderId::Codex).is_none());
+        assert_eq!(s.missed_turns(ProviderId::Codex), 4, "without a copy it is owed everything");
+    }
+
+    #[test]
+    fn going_back_to_an_earlier_turn_gives_up_the_copy() {
+        let mut s = opened();
+        s.rewind_to(1);
+        assert!(s.own_chat_of(ProviderId::Codex).is_none() && s.is_only_read());
+        assert_eq!(s.missed_turns(ProviderId::Codex), 1);
+    }
+
+    #[test]
+    fn a_chat_that_went_on_in_its_app_is_not_as_it_was_opened() {
+        let s = opened();
+        let chat = s.own_chat_of(ProviderId::Codex).unwrap();
+        let mut now = s.log().to_vec();
+        assert!(chat.is_as_opened(s.log(), &now));
+        now[1].reply = "b, and more".into();
+        assert!(!chat.is_as_opened(s.log(), &now), "its last answer was still being written");
+        now[1].reply = "b".into();
+        now.push(rec(ProviderId::Codex, "three", "c", &[], true));
+        assert!(!chat.is_as_opened(s.log(), &now));
     }
 
     #[test]

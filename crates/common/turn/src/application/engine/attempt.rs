@@ -1,6 +1,6 @@
 //! The model chosen for one attempt, and one started attempt with what came of it.
 
-use kael_backend::{BlockedBy, McpAttachment, ModelSwap, TurnError, TurnOutcome};
+use kael_backend::{BlockedBy, ErrorKind, McpAttachment, ModelSwap, TurnError, TurnOutcome};
 use kael_catalog::domain::model_table::ModelSpec;
 use kael_routing::domain::decide::RoutingState;
 use crate::domain::effort::EffortFacts;
@@ -56,6 +56,8 @@ pub(super) struct Attempt {
     pub(super) tool_errors: u32,
     /// Messages the person typed during the attempt that the model took into the turn.
     pub(super) steered: Vec<String>,
+    /// It was to go on in a copy of the chat this one was opened from.
+    pub(super) copies: bool,
     pub(super) wall_ms: u64,
     pub(super) result: Result<TurnOutcome, TurnError>,
     /// The attempt failed after it had produced text, which was therefore never shown.
@@ -92,6 +94,15 @@ pub(super) struct Attempt {
 }
 
 impl Attempt {
+    /// Why it could not go on in the provider's own conversation, when another one can take its
+    /// place: nothing was done or said yet.
+    pub(super) fn lost_thread(&self) -> Option<&'static str> {
+        let err = self.result.as_ref().err().filter(|_| !self.cancelled && !self.moved)?;
+        let known = [kael_backend::KEEPS_OLD_FOLDERS, kael_backend::LOST_THREAD].into_iter().find(|why| err.message == *why);
+        let refused = self.copies && err.kind == ErrorKind::Other && self.tools.is_empty() && !self.shown_live && !self.discarded;
+        known.or_else(|| refused.then_some("it could not copy its own"))
+    }
+
     /// How it failed, for the route line of the next attempt: `codex failed (network)`.
     /// `None` when it did not fail.
     pub(super) fn failure(&self) -> Option<String> {

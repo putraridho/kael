@@ -43,6 +43,7 @@ pub struct ScriptedCli {
     steering: bool,
     asks: bool,
     effort: Option<Arc<Mutex<Vec<Effort>>>>,
+    copies: Option<Arc<Mutex<Vec<ProviderId>>>>,
 }
 
 impl ScriptedCli {
@@ -61,6 +62,7 @@ impl ScriptedCli {
             steering: false,
             asks: false,
             effort: None,
+            copies: None,
         }
     }
 
@@ -111,6 +113,12 @@ impl ScriptedCli {
     /// Behave like a CLI with an effort control, and record each level it is given.
     pub fn recording_effort(mut self, given: Arc<Mutex<Vec<Effort>>>) -> Self {
         self.effort = Some(given);
+        self
+    }
+
+    /// Behave like a CLI that can copy a conversation, and record each time it is told to.
+    pub fn copying(mut self, told: Arc<Mutex<Vec<ProviderId>>>) -> Self {
+        self.copies = Some(told);
         self
     }
 
@@ -195,6 +203,13 @@ impl Backend for ScriptedCli {
         if let Some(given) = &self.effort {
             given.lock().unwrap().push(effort);
         }
+    }
+
+    fn copy_session(&mut self) -> bool {
+        if let Some(told) = &self.copies {
+            told.lock().unwrap().push(self.provider);
+        }
+        self.copies.is_some()
     }
 
     fn supports_mcp(&self) -> bool {

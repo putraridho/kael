@@ -111,6 +111,8 @@ pub struct ClaudeBackend {
     show_thinking: bool,
     /// The effort of later turns (see [`Backend::set_effort`]).
     effort: Option<crate::Effort>,
+    /// The turn goes on in a copy of its conversation (see [`Backend::copy_session`]).
+    copies: bool,
     /// Protocol replies queued while parsing stdout (e.g. errors for unknown `control_request` subtypes).
     outbound: std::sync::Mutex<Vec<String>>,
     /// The turn's way to the service it runs for (see [`service`]), closed when the turn ends, or
@@ -137,6 +139,7 @@ impl ClaudeBackend {
             builtin_tools: builtin_tools::BuiltinTools::from_setting(kael_shared::infrastructure::env_file::lookup(builtin_tools::SETTING).as_deref()),
             mcp: Vec::new(),
             hidden: Default::default(),
+            copies: false,
             interactive: false,
             steering: false,
             questions: false,
@@ -278,6 +281,11 @@ impl Backend for ClaudeBackend {
 
     fn attach_mcp(&mut self, mcp: &McpAttachment) {
         self.mcp.push(mcp.clone());
+    }
+
+    fn copy_session(&mut self) -> bool {
+        self.copies = true;
+        true
     }
 
     /// Claude Code takes `--effort <level>` (checked against its `--help`), and so does OpenCode Go;
