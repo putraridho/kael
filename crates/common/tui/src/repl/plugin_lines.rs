@@ -10,12 +10,12 @@ use kael_backend::infrastructure::mcp_list::{Place, Provider};
 use kael_backend::infrastructure::plugin_add::{self, folder_there, is_a_place, is_another_link, Found, Offer, Stop, ToAdd, ADDS_TO, WHICH_LINKS};
 use kael_backend::infrastructure::plugin_list::{Held, Listed, State};
 
-use super::plugin_host::{waits_for, Plugins};
+use super::plugin_host::{its_rows, waits_for, Plugins};
 use crate::render::look::Look;
 use crate::render::truncate_to_width;
 use crate::views::mcp_picker::in_a_row;
 use crate::views::page::wrapped;
-use crate::views::plugin_screen::{cannot_add_to, delete_text, is_typed, matching, missing_in, not_installed, offer_text, update_text, PluginHost, Shelf, NO_AI};
+use crate::views::plugin_screen::{cannot_add_to, delete_text, is_typed, matching, missing_in, not_installed, offer_text, update_text, PluginHost, Shelf, GROKS_COMMENTS, NO_AI};
 
 /// The most plugins that are named where words match more than one.
 const MOST_NAMED: usize = 20;
@@ -225,29 +225,40 @@ impl Plugins {
             return Err(format!("you have more than one plugin called {name}. Name one: {}", visible(&ids.join(", "))));
         }
         let missing = line.only.iter().filter(|provider| !its.iter().any(|held| held.provider == **provider)).map(|provider| format!("{} doesn't have {name}.", provider.name()));
-        let left = cannot.iter().filter(|held| !line.only.is_empty() || can.is_empty() || on && plugin_add::stays_as_it_is(plugin, held, &[]).is_none()).filter_map(|held| Some(format!("{}: {}.", held.provider.name(), plugin_add::stays_as_it_is(plugin, held, &shelf.plugins)?)));
-        let left = missing.chain(left).collect::<Vec<_>>().join(" ");
+        let why = |held: &Held| Some(format!("{}: {}.", held.provider.name(), plugin_add::stays_as_it_is(plugin, held, &shelf.plugins)?));
+        let goes_along = cannot.iter().copied().find(|held| held.through_claude && line.only.contains(&held.provider) && can.iter().any(|other| other.provider == Provider::Claude));
+        let left = cannot.iter().filter(|held| goes_along.is_none_or(|along| along.provider != held.provider)).filter(|held| !line.only.is_empty() || can.is_empty() || on && plugin_add::stays_as_it_is(plugin, held, &[]).is_none()).filter_map(|held| why(held));
+        let mut left: Vec<String> = missing.chain(left).collect();
+        let mut is_along = goes_along.is_some_and(|held| plugin_add::is_on(held) == on);
         let wanted: Vec<(Provider, bool)> = can.iter().filter(|held| plugin_add::is_on(held) != on).map(|held| (held.provider, on)).collect();
         let to: Vec<Provider> = wanted.iter().map(|(provider, _)| *provider).collect();
         let said = match () {
-            () if can.is_empty() => return Err(left),
+            () if can.is_empty() => return Err(left.join(" ")),
             () if wanted.is_empty() => {
                 let waits: String = waits_for(&plugin.name, &can).iter().filter(|_| on).map(|said| format!(" {said}")).collect();
-                format!("{name} is {} already in {}.{waits}", if on { "on" } else { "off" }, names(&can.iter().map(|held| held.provider).collect::<Vec<_>>()))
+                format!("{name} is {} already in {}.{waits}", if on { "on" } else { "off" }, names(&can.iter().copied().chain(goes_along.filter(|_| is_along)).map(|held| held.provider).collect::<Vec<_>>()))
             }
             () => {
                 let versions: Vec<String> = can.iter().map(|held| format!("{:?}", (&held.id, &held.version, held.files.as_ref().map(|files| &files.parts)))).collect();
                 let mark = format!("{SHOWN}{versions:?} on in {}", names(&to));
                 if on && !shown.contains(&mark) {
                     let end = lk.faint(&format!("Enter the same line again to turn it on in {}: /plugins on {}", names(&to), line.shown()));
-                    return Ok(Typed::ToRead { page: shelf.text(&line.words, width, lk), end, to, mark: Some(mark) });
+                    let groks = wrapped(GROKS_COMMENTS, width, |l| lk.secondary(l)).into_iter().filter(|_| to.contains(&Provider::Grok) && self.groks_comments() > 0);
+                    let page = std::iter::once(shelf.text(&line.words, width, lk)).chain(groks).collect::<Vec<_>>().join("\n");
+                    return Ok(Typed::ToRead { page, end, to, mark: Some(mark) });
                 }
-                self.turn_in(plugin, &wanted, stop).line?
+                let before = self.groks_comments();
+                let came = self.turn_in(plugin, &wanted, stop);
+                let lost = if !on && self.groks_comments() < before { " Grok wrote its config.toml anew for that, and the comments in it are gone." } else { "" };
+                let now = its_rows(&came.shelf, plugin).into_iter().find_map(|row| row.by(Provider::Grok));
+                is_along = now.is_some_and(|held| plugin_add::is_on(held) == on);
+                came.line.map(|said| said + lost).map_err(|why| why + lost)?
             }
         };
+        left.extend(goes_along.filter(|_| !is_along).and_then(why));
         let goes_on = !on && left.is_empty() && !can.is_empty() && cannot.iter().any(|held| held.provider == Provider::Antigravity);
         let stays = if goes_on { format!(" Antigravity goes on using it, if it is on there: run agy plugin disable {name}") } else { String::new() };
-        if left.is_empty() { Ok(Typed::Done(said + &stays)) } else { Err(format!("{left} {said}")) }
+        if left.is_empty() { Ok(Typed::Done(said + &stays)) } else { Err(format!("{} {said}", left.join(" "))) }
     }
 
     /// Add the plugin of `line`, or show it first. `shown`: the marks of what the person has read.
@@ -702,6 +713,21 @@ mod tests {
         let twins = Shelf { plugins: vec![demo("two"), demo("Two")], ..Shelf::default() };
         assert_eq!(to_delete(&twins, &line("", "demo@Two", &[])).unwrap().0.held[0].id, "demo@Two", "to the letter it is only that one");
         assert!(to_delete(&twins, &line("", "demo@TWO", &[])).unwrap_err().contains("Name one: demo@two, demo@Two"));
+    }
+
+    #[test]
+    fn grok_that_goes_along_with_claude_code_is_no_failure() {
+        let host = Plugins { dir: "/x".into(), home: None, local_only: false };
+        let held = |provider, state, through_claude| Held { provider, state, waits: None, given: None, id: "demo@m".into(), from: None, is_from_here: false, version: String::new(), files: None, without: vec![], through_claude };
+        let off = |groks: State, only: &[Provider]| {
+            let demo = Listed { name: "demo".into(), place: Place::Everywhere, description: String::new(), held: vec![held(Provider::Claude, State::Off, false), held(Provider::Codex, State::Off, false), held(Provider::Grok, groks, true)], pack: None };
+            host.typed(Does::Turn(false), &Shelf { plugins: vec![demo], ..Shelf::default() }, &line("", "demo", only), &BTreeSet::new(), &Stop::default(), (80, &Look::new(crate::render::style::Style::off())))
+        };
+        let refusal = "grok: it uses Claude Code's, so it goes with that one.";
+        assert_eq!(off(State::Off, &[Provider::Claude, Provider::Grok]), Ok(Typed::Done("demo is off already in claude and grok.".into())));
+        assert_eq!(off(State::On, &[Provider::Claude, Provider::Grok]), Err(format!("{refusal} demo is off already in claude.")), "it didn't go along");
+        assert_eq!(off(State::Off, &[Provider::Codex, Provider::Grok]), Err(format!("{refusal} demo is off already in codex.")));
+        assert_eq!(off(State::Off, &[Provider::Grok]), Err(refusal.into()));
     }
 
     #[test]

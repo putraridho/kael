@@ -300,6 +300,55 @@ mod tests {
         assert!(is_local_only(&host.dir));
     }
 
+    #[test]
+    fn grok_is_turned_off_with_claude_code_and_the_loss_of_its_comments_is_said() {
+        let home = Dir::new();
+        let done = in_a_home("turns_groks_too", home.path());
+        assert!(done.status.success(), "{}{}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr));
+    }
+
+    #[test]
+    #[ignore = "run by grok_is_turned_off_with_claude_code_and_the_loss_of_its_comments_is_said"]
+    fn turns_groks_too() {
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let at = |path: &str| home.join(path);
+        let rewrites = "\nsed -i.old '/^#/d' \"$grok/config.toml\"\nexit 0";
+        write(&at("no/grok"), &kael_testkit::PLUGIN_TAKER.replacen("\nexit 0", rewrites, 1));
+        std::fs::set_permissions(at("no/grok"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        for folder in ["project", ".claude", ".codex"] {
+            std::fs::create_dir_all(at(folder)).unwrap();
+        }
+        write(&at("mine/demo/.claude-plugin/plugin.json"), r#"{"name":"demo","version":"1.0.0"}"#);
+        write(&at("mine/demo/skills/a/SKILL.md"), "A");
+        let host = Plugins { dir: at("project"), home: Some(home.clone()), local_only: false };
+        let run = |line: &str| {
+            let (words, mut pages): (Vec<String>, String) = (line.split_whitespace().map(str::to_string).collect(), String::new());
+            let (code, said) = answer(&host, &words, None, &Stop::default(), |_| Ok(true), &mut |page| pages.push_str(page), (200, &Look::new(Style::off())));
+            (code, said, pages)
+        };
+        assert_eq!(run("add ~/mine/demo grok").0, 0);
+        let comment = || {
+            let config = std::fs::read_to_string(at(".grok/config.toml")).unwrap();
+            assert!(!config.contains('#'), "{config}");
+            write(&at(".grok/config.toml"), &format!("# mine\n{config}"));
+        };
+        comment();
+        let (code, said, _) = run("off demo");
+        assert_eq!((code, said.as_str()), (0, "Turned off demo in grok. Grok wrote its config.toml anew for that, and the comments in it are gone."));
+        assert!(!run("on demo").2.contains("config.toml anew"), "there are none left");
+        run("off demo");
+        comment();
+        let (code, _, page) = run("on demo");
+        assert!(code == 0 && page.contains("Grok writes its config.toml anew for that, and the comments in it go."), "{page}");
+
+        assert_eq!(run("delete demo").0, 0);
+        assert_eq!(run("add ~/mine/demo claude").0, 0);
+        let (code, said, _) = run("off demo claude grok");
+        assert_eq!((code, said.as_str()), (0, "Turned off demo in claude. Grok uses Claude Code's, so it is off there too."));
+        let (code, said, _) = run("on demo claude grok");
+        assert_eq!((code, said.as_str()), (0, "Turned on demo in claude. Grok uses Claude Code's, so it is on there too."));
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn ctrl_c_ends_kael_while_it_asks_and_first_stops_an_ais_command() {

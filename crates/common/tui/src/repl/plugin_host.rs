@@ -134,6 +134,12 @@ impl Plugins {
         Said { shelf, line: if is_done { Ok(line) } else { Err(line) } }
     }
 
+    /// How many lines of Grok's settings have a comment: its own command that turns a plugin on or off takes them out.
+    pub fn groks_comments(&self) -> usize {
+        let text = self.sources().grok.and_then(|home| std::fs::read_to_string(home.join("config.toml")).ok()).unwrap_or_default();
+        text.lines().filter(|line| line.contains('#')).count()
+    }
+
     pub fn newest_of(&self, plugin: &Listed, id: Option<&str>, have: &[Listed], stop: &Stop) -> Result<ToUpdate, String> {
         let newest = plugin_add::read_newest(&self.sources(), plugin, id, have, stop)?;
         Ok(ToUpdate { plugin: self.with_clashes(newest.plugin), ..newest })
@@ -321,7 +327,7 @@ impl PluginHost for Plugins {
 }
 
 /// The rows of `plugin` on the screen as it is now: of two with one name, the one in its folder.
-fn its_rows<'a>(shelf: &'a Shelf, plugin: &Listed) -> Vec<&'a Listed> {
+pub(super) fn its_rows<'a>(shelf: &'a Shelf, plugin: &Listed) -> Vec<&'a Listed> {
     let folders = |listed: &Listed| listed.held.iter().filter_map(|held| Some(held.files.as_ref()?.folder.clone())).collect::<Vec<_>>();
     let was_in = folders(plugin);
     let rows: Vec<&Listed> = shelf.plugins.iter().filter(|now| now.name == plugin.name && now.place == plugin.place).collect();
