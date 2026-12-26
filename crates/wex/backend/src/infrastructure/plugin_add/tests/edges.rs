@@ -287,3 +287,32 @@ fn what_git_keeps_is_no_change() {
     write(&root.path().join("got/run.sh"), "other");
     assert_eq!(changed(), Some(vec!["run.sh".into()]));
 }
+
+#[cfg(unix)]
+#[test]
+fn what_went_wrong_beside_the_plugin_itself_is_said() {
+    in_a_home("edges::says_what_went_wrong");
+}
+
+#[test]
+#[ignore = "run by what_went_wrong_beside_the_plugin_itself_is_said"]
+fn says_what_went_wrong() {
+    let home = Home::here();
+    assert_eq!(home.add(&home.read("~/shop", "demo"), &FROM_MARKETPLACES), [Ok(()), Ok(())]);
+    let approved = home.at("kael/plugins-approved");
+    std::fs::remove_file(&approved).unwrap();
+    std::fs::create_dir(&approved).unwrap();
+    for said in home.delete("demo", &FROM_MARKETPLACES) {
+        let said = said.unwrap_err();
+        assert!(said.starts_with("it is deleted, but your yes to it couldn't be taken back: ") && said.contains("plugins-approved"), "{said}");
+    }
+    std::fs::remove_dir(&approved).unwrap();
+    write(&home.at("mine/tidy/.claude-plugin/plugin.json"), r#"{"name":"tidy"}"#);
+    let list = home.at("kael/plugin-marketplace/.claude-plugin/marketplace.json");
+    for broken in ["{", "[]"] {
+        write(&list, broken);
+        let said = home.add(&home.read("~/mine/tidy", "tidy"), &[Provider::Codex])[0].clone().unwrap_err();
+        assert!(said.starts_with(&format!("Kael can't read {} (", list.display())) && said.ends_with("Fix that file, then try again"), "{said}");
+        assert_eq!(std::fs::read_to_string(&list).unwrap(), broken);
+    }
+}
