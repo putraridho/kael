@@ -323,7 +323,7 @@ pub(super) fn sheet(shelf: &Shelf, shown: &[usize], typed: &str, width: usize, l
         rows.extend(table.heads(lk));
         rows.extend(lines(shelf, shown).iter().map(|line| table.line(line, false, lk)));
         rows.extend(hint("/plugins <name> says more of one · /plugins add <words> finds more"));
-        if shown.iter().any(|at| !shelf.plugins[*at].takes_a_yes().is_empty()) {
+        if shown.iter().map(|at| &shelf.plugins[*at]).any(|plugin| plugin.needs_you() && !plugin.takes_a_yes().is_empty()) {
             rows.extend(hint("To say yes to one that waits: /plugins approve <name>"));
         }
     }
