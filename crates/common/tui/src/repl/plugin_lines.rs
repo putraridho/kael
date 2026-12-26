@@ -14,7 +14,7 @@ use super::plugin_host::{Plugins, UNTOLD};
 use crate::render::look::Look;
 use crate::render::truncate_to_width;
 use crate::views::mcp_picker::in_a_row;
-use crate::views::plugin_screen::{cannot_add_to, delete_text, is_typed, matching, offer_text, update_text, PluginHost, Shelf};
+use crate::views::plugin_screen::{cannot_add_to, delete_text, is_typed, matching, not_installed, offer_text, update_text, PluginHost, Shelf, NO_AI};
 
 /// The most plugins that are named where words match more than one.
 const MOST_NAMED: usize = 20;
@@ -73,6 +73,17 @@ impl Does {
             Self::Update => "getting the newest version",
             Self::Delete | Self::Turn(_) => "looking at the plugin",
         }
+    }
+
+    /// How to go on after the list, where no plugin is named and the list doesn't say it itself.
+    pub fn how(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Add => return None,
+            Self::Delete => "/plugins delete <name> deletes one",
+            Self::Update => "/plugins update <name> updates one",
+            Self::Turn(true) => "/plugins on <name> turns one on",
+            Self::Turn(false) => "/plugins off <name> turns one off",
+        })
     }
 
     pub fn question(self) -> &'static str {
@@ -310,7 +321,12 @@ impl Plugins {
         }
         let end = match () {
             () if !to.is_empty() => lk.faint(&format!("That is what you would say yes to. If you trust it, enter the same line again to add it to {}: /plugins add {}", names(&to), line.shown())),
-            () if !can.is_empty() => lk.decide(&format!("{} can't take it, but {} can.", names(&line.only), names(&can))),
+            () if !can.is_empty() => {
+                let here: Vec<Provider> = line.only.iter().filter(|provider| shelf.providers.contains(provider)).copied().collect();
+                let missing = not_installed(&line.only, &shelf.providers).map(|why| format!("{why}. ")).unwrap_or_default();
+                lk.decide(&format!("{missing}{} can't take it, but {} can.", names(&here), names(&can)))
+            }
+            () if shelf.providers.is_empty() => lk.decide(NO_AI),
             () => lk.decide("No AI that you have can take it."),
         };
         Ok(Typed::ToRead { page: offer_text(shelf, &plugin, if line.only.is_empty() { &shelf.providers } else { &line.only }, width, lk), end, mark: (!to.is_empty()).then_some(mark), to })
@@ -474,6 +490,14 @@ mod tests {
         assert!(text.contains("DOCS") && text.contains("add it to codex: /plugins add ./shop docs codex"), "{text}");
         let (_, both) = page(line("./shop", "docs", &[]));
         assert!(codexs.is_some() && both != codexs, "the yes for one AI is none for the others");
+        let end = |providers: &[Provider], only: &[Provider]| match host.typed_add(&Shelf { providers: providers.to_vec(), ..Shelf::default() }, &line("./shop", "docs", only), &BTreeSet::new(), &stop, (80, &lk)) {
+            Ok(Typed::ToRead { end, .. }) => end,
+            other => panic!("{other:?}"),
+        };
+        shop.write("shop/docs/.claude-plugin/plugin.json", r#"{"name":"Docs_1"}"#);
+        assert_eq!(end(&[Provider::Claude, Provider::Antigravity], &[Provider::Codex, Provider::Antigravity]), "codex isn't installed here. antigravity can't take it, but claude can.");
+        assert_eq!(end(&[], &[]), NO_AI);
+        shop.write("shop/docs/.claude-plugin/plugin.json", r#"{"name":"docs"}"#);
         let has_one = |place: &str, id: &str, only: &[Provider], by: Provider| {
             let held = Held { provider: by, state: kael_backend::infrastructure::plugin_list::State::On, waits: None, given: None, id: id.into(), from: None, is_from_here: false, version: String::new(), files: None, without: vec![], through_claude: false };
             let shelf = Shelf { plugins: vec![Listed { name: "docs".into(), place: Place::Everywhere, description: String::new(), held: vec![held], pack: None }], ..shelf.clone() };

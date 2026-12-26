@@ -253,11 +253,17 @@ pub(super) fn from(offer: &Offer) -> String {
     })
 }
 
+pub const NO_AI: &str = "None of the AIs that Kael adds plugins to is installed here: Claude Code, Codex, Antigravity and Grok.";
+
+/// Which of `only` are not among `providers`, in a sentence.
+pub fn not_installed(only: &[Provider], providers: &[Provider]) -> Option<String> {
+    let names: Vec<&str> = only.iter().filter(|provider| !providers.contains(provider)).map(|provider| provider.name()).collect();
+    (!names.is_empty()).then(|| format!("{} {} installed here", in_words(&names), if names.len() == 1 { "isn't" } else { "aren't" }))
+}
+
 /// Why nothing can be added to `only` these AIs, where none of them is one of `providers`.
 pub fn cannot_add_to(only: &[Provider], providers: &[Provider]) -> Option<String> {
-    let names = only.iter().map(|provider| provider.name()).collect::<Vec<_>>();
-    let is_none = !only.is_empty() && !only.iter().any(|provider| providers.contains(provider));
-    is_none.then(|| format!("{} {} installed here", in_words(&names), if names.len() == 1 { "isn't" } else { "aren't" }))
+    not_installed(only, providers).filter(|_| !only.iter().any(|provider| providers.contains(provider)))
 }
 
 /// The `offers` that have every word of `typed`: the ones whose name starts with what is typed go
@@ -334,7 +340,7 @@ impl Offering {
         head.push(String::new());
         head.push(section("add it to", "", width, lk));
         if self.ticks.is_empty() {
-            head.extend(wrapped("None of the AIs that Kael adds plugins to is installed here: Claude Code, Codex, Antigravity and Grok.", width.saturating_sub(2), |l| format!("  {}", lk.decide(l))));
+            head.extend(wrapped(NO_AI, width.saturating_sub(2), |l| format!("  {}", lk.decide(l))));
         }
         head.extend(self.ticks.rows(width, lk));
         head.extend(self.not_there.iter().flat_map(|why| wrapped(&format!("{why}."), width.saturating_sub(2), |l| format!("  {}", lk.decide(l)))));

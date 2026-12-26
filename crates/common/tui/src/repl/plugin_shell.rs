@@ -176,7 +176,7 @@ mod tests {
         };
         let nobody = Err("nobody is here");
         let (code, said, pages, asked) = run("add ./shop demo", nobody);
-        assert_eq!((code, asked.len()), if said.contains("No AI") { (1, 0) } else { (2, 1) }, "{said}");
+        assert_eq!((code, asked.len()), if said.contains("No AI") || said.contains("None of the AIs") { (1, 0) } else { (2, 1) }, "{said}");
         assert!([&pages, &said].iter().any(|text| text.contains("srv --all")), "{pages}{said}");
         assert_eq!(run("add ./shop demo", Ok(false)).0, code);
         assert_eq!(run("delete demo", Ok(true)).1, "there is no plugin called demo");
@@ -384,7 +384,7 @@ mod tests {
         assert_eq!(update(), (1, "demo is the newest version already in claude, but Kael keeps it off there until you say yes to it: run kael here, then /plugins demo".into()));
 
         let (code, said) = answer(&host, &["add".into(), "~/shop".into()], None, &Stop::default(), |_| Ok(true), &mut |_| {}, (80, &Look::new(Style::off())));
-        assert!(code == 1 && (said.starts_with("kael plugins add ~/shop <name> shows one before") || said.contains("No AI")), "{said}");
+        assert!(code == 1 && (said.starts_with("kael plugins add ~/shop <name> shows one before") || said.contains("No AI") || said.contains("None of the AIs")), "{said}");
 
         write(&at(".codex/config.toml"), "[plugins");
         let done = answer(&host, &["off".into(), "nope".into()], None, &Stop::default(), |_| Ok(true), &mut |_| {}, (80, &Look::new(Style::off())));

@@ -37,7 +37,7 @@ use kael_approval::domain::visible_text::visible;
 use crate::views::page::wrapped;
 use crate::views::interactive::{ctrl, field_key, Drawn, Interactive, ListCursor, Step};
 
-pub use adding::{cannot_add_to, matching};
+pub use adding::{cannot_add_to, matching, not_installed, NO_AI};
 use adding::{Finding, Next, Offering};
 use deleting::Deleting;
 use host::AtWork;
