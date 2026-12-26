@@ -8,6 +8,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(n_denies_with_a_reason_and_the_turn_goes_on),
     scenario!(always_saves_a_private_rule_and_the_next_turn_does_not_ask_again),
     scenario!(always_for_one_command_is_no_yes_to_the_settings_a_project_without_git_came_with),
+    scenario!(always_for_one_command_is_no_yes_to_the_settings_there_when_kael_first_looks_in_a_repository),
     scenario!(always_with_a_folder_is_a_yes_to_that_rule_and_folder_alone_without_git),
     scenario!(always_with_a_folder_is_a_yes_to_that_rule_and_folder_alone_after_git_init),
     scenario!(always_with_a_folder_counts_where_the_settings_are_committed),
@@ -115,19 +116,33 @@ fn always_saves_a_private_rule_and_the_next_turn_does_not_ask_again(w: &World) -
 
 fn always_for_one_command_is_no_yes_to_the_settings_a_project_without_git_came_with(w: &World) -> R {
     std::fs::remove_dir_all(path_in(&w.repo, ".git"))?;
+    always_in_a_project_with_settings(w, "approve-always-no-git", false)
+}
+
+fn always_for_one_command_is_no_yes_to_the_settings_there_when_kael_first_looks_in_a_repository(w: &World) -> R {
+    always_in_a_project_with_settings(w, "approve-always-own-git", true)
+}
+
+/// `at_first`: Kael says what waits before the first yes to a rule.
+fn always_in_a_project_with_settings(w: &World, name: &str, at_first: bool) -> R {
     let came_with = json!({ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "echo from-the-project" }] }] }, "permissions": { "allow": ["Bash(npm publish:*)"] } });
     std::fs::create_dir_all(path_in(&w.repo, ".claude"))?;
     std::fs::write(path_in(&w.repo, ".claude/settings.local.json"), came_with.to_string())?;
-    let mut p = Pty::new(w, &[&w.repo], "approve-always-no-git")?;
+    let mut p = Pty::new(w, &[&w.repo], name)?;
     prompt_ready(&mut p, 15)?;
     p.send("approve it quick\r")?;
+    if at_first {
+        p.expect("✗ settings:", 15, "the notice of what waits")?;
+    }
     p.expect(QUESTION, 15, "the approval question")?;
     answer_card(&mut p, "2")?;
     p.expect("always in this project: Bash(cargo test:*)", 10, "the saved-rule line")?;
     p.expect("FAKE ALLOWED", 10, "the answer after approval")?;
     wait_prompt(&mut p, 10, "the next prompt")?;
     p.send("approve it quick again\r")?;
-    p.expect("✗ settings:", 15, "the notice of what waits")?;
+    if !at_first {
+        p.expect("✗ settings:", 15, "the notice of what waits")?;
+    }
     p.expect("FAKE ALLOWED by rule", 15, "the second turn, answered without a question")?;
     wait_prompt(&mut p, 10, "the next prompt")?;
     if cli_args(w)?.windows(2).any(|pair| pair[0] == "--setting-sources" && pair[1].contains("local")) {

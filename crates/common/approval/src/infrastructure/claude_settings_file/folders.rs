@@ -5,7 +5,7 @@
 //! answer that Kael saved in it). Codex's commands can write these files without a question, so
 //! what turns up in one after Codex began to work there is not taken for the person's either
 //! ([`remember_before_codex`]), nor is what is in local settings that may have come with the project
-//! ([`ONLY_A_YES_COUNTS`]).
+//! ([`ONLY_A_YES_COUNTS`]), nor what was in the file when Kael first saw it ([`LOOKED_AT`]).
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -47,6 +47,11 @@ pub(super) const ONLY_A_YES_COUNTS: &str = "only a yes";
 
 /// In [`Kept::known`] of a folder that Kael saw in no repository.
 pub(super) const IN_NO_REPOSITORY: &str = "in no repository";
+
+/// Before the name of a file in [`Kept::known`]: Kael has seen it in a repository that does not have it
+/// committed, or that there was none. Only what comes to it after that is the person's for sure: a
+/// download can bring its own `.git`, and git then says the same of a file that came with it.
+const LOOKED_AT: &str = "looked at\t";
 
 /// Before a [`mark`] in [`Kept::known`]: the person said yes to an entry that led to no folder. It says
 /// nothing of a folder that is there later.
@@ -158,6 +163,21 @@ impl Kept {
         }
     }
 
+    /// See [`LOOKED_AT`]. An earlier Kael did not keep that, but what it took for the person's.
+    pub(super) fn has_seen(&self, file: &str) -> bool {
+        let knew = |known: &String| known.starts_with(&mark(file, "")) || file == LOCAL_SETTINGS && super::contents::is_a_setting(known);
+        self.known.contains(&format!("{LOOKED_AT}{file}")) || self.known.iter().any(knew)
+    }
+
+    pub(super) fn saw(&mut self, file: &str) {
+        self.known.insert(format!("{LOOKED_AT}{file}"));
+    }
+
+    /// The folders that the person has in the local settings.
+    pub(super) fn places(&self) -> impl Iterator<Item = &String> {
+        self.known.iter().filter(|known| known.starts_with(&mark(LOCAL_SETTINGS, "")))
+    }
+
     /// See [`ONLY_A_YES_COUNTS`].
     pub(super) fn only_a_yes_counts(&self) -> bool {
         self.known.contains(ONLY_A_YES_COUNTS)
@@ -218,7 +238,8 @@ pub struct Settled {
 }
 
 /// `whose` the file is now is asked only when that matters, and whether only a yes counts is known for
-/// sure from then on, so what waits is looked at again. `path_of` gives the path an entry
+/// sure from then on, so what waits is looked at again. What a file besides the local settings names
+/// when Kael first sees it waits also when git takes it for the person's ([`LOOKED_AT`]). `path_of` gives the path an entry
 /// means. A yes in a repository holds in its worktrees.
 pub fn settle(host: &dyn Host, named: Named<'_>, whose: impl FnOnce() -> Whose, path_of: impl Fn(&str) -> PathBuf) -> Settled {
     let mut settled = Settled::default();
@@ -239,6 +260,8 @@ pub fn settle(host: &dyn Host, named: Named<'_>, whose: impl FnOnce() -> Whose, 
     if waits.contains(&false) {
         let whose = whose();
         (there, waits) = look();
+        let is_seen = whose == Whose::Persons;
+        let whose = if is_seen && file != LOCAL_SETTINGS && !there.has_seen(file) { Whose::Projects } else { whose };
         if whose != Whose::Persons {
             waits.fill(true);
         }
@@ -249,7 +272,12 @@ pub fn settle(host: &dyn Host, named: Named<'_>, whose: impl FnOnce() -> Whose, 
                     kept.knows(file, &own);
                 }
             }),
-            Whose::Projects => Kept::change(host, named.holder, |kept| kept.brought.extend(entries.iter().flat_map(|entry| entry.brought(file)))),
+            Whose::Projects => Kept::change(host, named.holder, |kept| {
+                kept.brought.extend(entries.iter().flat_map(|entry| entry.brought(file)));
+                if is_seen {
+                    kept.saw(file);
+                }
+            }),
             Whose::Unknown => (there.clone(), Ok(())),
         };
     }
@@ -316,7 +344,7 @@ pub(super) fn remember_before_codex(host: &dyn Host, holder: &Path, entries: Opt
 
 /// Remove the files of projects that no longer exist, such as a worker's folder, unless they have
 /// something that [`Kept::has_to_stay`].
-fn forget_gone(host: &dyn Host) {
+pub(super) fn forget_gone(host: &dyn Host) {
     let Some(files) = host.state_dir().and_then(|state| std::fs::read_dir(state.join(KEPT_DIR)).ok()) else { return };
     for file in files.flatten().map(|file| file.path()) {
         let kept: Value = host.read_text(&file).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();

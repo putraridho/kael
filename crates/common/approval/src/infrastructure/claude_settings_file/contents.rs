@@ -88,6 +88,11 @@ fn rest_mark((name, value): &(String, Value)) -> String {
     format!("{REST}{name}\t{}", sha256::hex(value.to_string().as_bytes()))
 }
 
+/// Whether `known` is of a setting that counted, not only of a yes to one.
+pub(super) fn is_a_setting(known: &str) -> bool {
+    [RULE, REST, THEIRS].iter().any(|start| known.starts_with(start))
+}
+
 /// Whether the person said yes to one of the settings.
 pub(super) fn has_a_yes(kept: &Kept) -> bool {
     kept.known.iter().any(|known| known.starts_with(YES))
@@ -190,6 +195,22 @@ pub(super) fn count_only_a_yes(host: &dyn Host, holder: &Path, outside: bool) ->
     Kept::change(host, holder, change).1
 }
 
+/// Kael sees the local settings in `holder` for the first time, in a repository that does not have them
+/// committed. What is in them waits, but for what counts in those of the repository that `holder` is
+/// a worktree of. It goes on with [`now_the_persons`].
+pub(super) fn first_seen(host: &dyn Host, holder: &Path, repository: &Kept) -> Result<(), SettingsError> {
+    let marks = marks_in(holder);
+    let counts_there: Vec<&String> = repository.known.iter().filter(|known| known.starts_with(YES) || known.starts_with(THEIRS)).chain(repository.places()).collect();
+    let change = |kept: &mut Kept| {
+        if !kept.has_seen(LOCAL_SETTINGS) && !kept.only_a_yes_counts() {
+            kept.known.extend(counts_there.iter().map(|known| known.to_string()));
+            bring(kept, &marks, true);
+            kept.known.insert(ONLY_A_YES_COUNTS.into());
+        }
+    };
+    Kept::change(host, holder, change).1
+}
+
 /// Git takes the local settings in `holder` for the person's now: what they add from here on counts,
 /// and what is in them without a yes goes on waiting, as does what Kael saw there before.
 pub(super) fn now_the_persons(host: &dyn Host, holder: &Path) {
@@ -202,6 +223,7 @@ pub(super) fn now_the_persons(host: &dyn Host, holder: &Path) {
         if kept.known.remove(ONLY_A_YES_COUNTS) {
             bring(kept, &marks, true);
         }
+        kept.saw(LOCAL_SETTINGS);
     });
 }
 

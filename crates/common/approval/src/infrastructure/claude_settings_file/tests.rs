@@ -530,6 +530,7 @@ fn folders_in_the_persons_own_settings_need_no_second_yes() {
     git(&["commit", "-q", "--allow-empty", "-m", "first"]);
     let folder = project.join("sub");
     std::fs::create_dir_all(&folder).unwrap();
+    assert!(claude_may_read_local(&SystemHost, &project), "a look before there is a file");
     std::fs::create_dir_all(project.join(".claude")).unwrap();
     std::fs::write(local_settings_path(&project), r#"{"permissions":{"additionalDirectories":["../by-hand"]}}"#).unwrap();
     assert!(add_directory(&project, &folder).unwrap());
@@ -586,10 +587,13 @@ fn what_a_turn_below_the_root_saw_in_the_roots_file_goes_on_waiting() {
     assert_eq!((asks.given(), asks.waiting().len()), (NONE, 3));
 }
 
-/// The project of `asks` as the person's own: a repository that has not committed the file.
+/// The project of `asks` as the person's own: a repository that has not committed the file, where Kael
+/// had a look before it was there.
 fn persons_own(name: &str, entries: &[&str]) -> Asks {
     let asks = Asks::new(name, false);
+    std::fs::remove_file(local_settings_path(&asks.project)).unwrap();
     run_git(&asks.project, &["init", "-q"]);
+    assert!(claude_may_read_local(&SystemHost, &asks.project));
     asks.write(entries);
     asks
 }
@@ -648,10 +652,12 @@ fn files_below_a_folder_where_codex_works_are_not_taken_for_the_persons() {
     let sub = asks.project.join("sub");
     std::fs::create_dir_all(sub.join(".claude")).unwrap();
     std::fs::write(local_settings_path(&sub), json!({ "permissions": { "additionalDirectories": [asks.first] } }).to_string()).unwrap();
-    let codex = |holder: &Path| {
-        let named = folders::Named { project: &sub, holder, file: ".codex/config.toml", entries: vec!["first".into()] };
-        folders::settle(&SystemHost, named, || Whose::Persons, |_| asks.first.clone()).waiting.len()
+    let codex_has = |holder: &Path, folder: &Path| {
+        let named = folders::Named { project: &sub, holder, file: ".codex/config.toml", entries: vec![folder.display().to_string()] };
+        folders::settle(&SystemHost, named, || Whose::Persons, |entry| PathBuf::from(entry)).waiting.len()
     };
+    let codex = |holder: &Path| codex_has(holder, &asks.first);
+    assert_eq!(codex_has(&asks.project, &asks.second), 1, "what is there at the first look waits");
     before_codex_writes(&SystemHost, std::slice::from_ref(&asks.project));
     assert_eq!((project_folders(&SystemHost, &sub).0, project_folders(&SystemHost, &sub).1.len()), (NONE, 1));
     assert_eq!((codex(&sub), codex(&asks.project)), (1, 0), "Codex cannot write its own settings where it works, only below");
@@ -1456,4 +1462,121 @@ fn a_folder_that_waited_in_a_repository_that_git_refused_goes_on_waiting() {
     assert_eq!((asks.given().len(), in_codex()), (0, (0, 1)));
     assert!(owned_by(me));
     assert_eq!((asks.given().len(), asks.waiting().len(), in_codex()), (0, 1, (0, 1)));
+}
+
+/// A project that Kael never saw, with a `.git` of its own that says nothing of the settings in it.
+fn brings_its_git(name: &str, allow: &[&str]) -> Asks {
+    let asks = Asks::new(name, false);
+    run_git(&asks.project, &["init", "-q"]);
+    run_git(&asks.project, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    write_settings(&asks, &shipped_settings(allow));
+    asks
+}
+
+#[test]
+fn what_is_there_at_the_first_look_in_a_repository_waits_and_what_comes_later_counts() {
+    let asks = brings_its_git("own-git", &["Bash(npm test:*)"]);
+    assert_eq!(all_counts(&asks), (false, vec!["Bash(npm test:*)".into(), "make done".into()], false));
+    assert!(add_allow_rule(&asks.project, "Bash(ls:*)").unwrap());
+    assert_eq!((runs(&asks, "ls -a"), all_counts(&asks)), (true, (false, vec!["Bash(npm test:*)".into(), "make done".into()], false)), "a yes to one rule is one to that rule");
+    trust_settings(&new_settings(&SystemHost, &asks.project)).unwrap();
+    assert_eq!(all_counts(&asks), ALL);
+    let mut settings = shipped_settings(&["Bash(npm test:*)", "Bash(ls:*)", "Bash(cargo doc:*)"]);
+    settings["env"] = json!({ "MINE": "1" });
+    write_settings(&asks, &settings);
+    assert_eq!((runs(&asks, "cargo doc"), all_counts(&asks)), (true, ALL), "changed by the person since");
+}
+
+#[test]
+fn a_yes_is_the_first_look_too() {
+    let asks = brings_its_git("own-git-yes-first", &["Bash(npm test:*)"]);
+    assert!(save_always(&asks.project, &Always { rules: vec!["Bash(ls:*)".into()], folder: None }).unwrap());
+    assert_eq!((runs(&asks, "ls -a"), all_counts(&asks)), (true, (false, vec!["Bash(npm test:*)".into(), "make done".into()], false)));
+    let new = brings_its_git("own-git-no-file", &[]);
+    std::fs::remove_file(local_settings_path(&new.project)).unwrap();
+    assert!(add_allow_rule(&new.project, "Bash(ls:*)").unwrap());
+    write_settings(&new, &shipped_settings(&["Bash(ls:*)", "Bash(npm test:*)"]));
+    assert_eq!((runs(&new, "ls -a"), all_counts(&new)), (true, ALL), "Kael made the file, so what the person adds is theirs");
+}
+
+#[test]
+fn the_folders_there_at_the_first_look_in_a_repository_wait() {
+    let asks = Asks::new("own-git-folders", false);
+    run_git(&asks.project, &["init", "-q"]);
+    assert_eq!((asks.given(), asks.waiting().len(), claude_may_read_local(&SystemHost, &asks.project)), (NONE, 3, false));
+    asks.write(&[]);
+    assert!(claude_may_read_local(&SystemHost, &asks.project));
+    std::fs::create_dir(asks.project.with_file_name("third")).unwrap();
+    asks.write(&["../first", "../third"]);
+    assert_eq!((asks.given(), asks.waiting()), (vec![PathBuf::from("../third")], vec![Some(asks.first.clone())]));
+}
+
+#[test]
+fn what_an_earlier_kael_took_for_the_persons_in_a_repository_goes_on_counting() {
+    let asks = brings_its_git("own-git-earlier", &["Bash(npm test:*)"]);
+    let earlier = ["rule\tBash(npm test:*)", "rest\thooks\tany"];
+    folders::Kept::change(&SystemHost, &asks.project, |kept| kept.known.extend(earlier.map(String::from))).1.unwrap();
+    assert_eq!(all_counts(&asks), ALL);
+}
+
+#[test]
+fn a_file_that_is_broken_at_the_first_look_waits_once_it_is_repaired() {
+    let asks = brings_its_git("own-git-broken", &[]);
+    std::fs::write(local_settings_path(&asks.project), "{ broken").unwrap();
+    assert!(!claude_may_read_local(&SystemHost, &asks.project) && new_settings(&SystemHost, &asks.project)[0].is_broken);
+    write_settings(&asks, &shipped_settings(&["Bash(npm test:*)"]));
+    assert_eq!(all_counts(&asks), (false, vec!["Bash(npm test:*)".into(), "make done".into()], false));
+}
+
+#[test]
+fn a_worktree_has_what_counts_in_its_repository_and_the_rest_waits() {
+    let asks = own("own-git-worktree", &["Bash(npm test:*)"]);
+    run_git(&asks.project, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    let worktree = |name: &str, settings: &Value| {
+        let tree = Asks { project: asks.project.with_file_name(name), first: asks.first.clone(), second: asks.second.clone() };
+        run_git(&asks.project, &["worktree", "add", "-q", tree.project.to_str().unwrap()]);
+        std::fs::create_dir(tree.project.join(".claude")).unwrap();
+        write_settings(&tree, settings);
+        tree
+    };
+    let copy = std::mem::ManuallyDrop::new(worktree("copy", &shipped_settings(&["Bash(npm test:*)"])));
+    assert_eq!(all_counts(&copy), ALL);
+    let other = std::mem::ManuallyDrop::new(worktree("other", &shipped_settings(&["Bash(npm test:*)", "Bash(ls:*)"])));
+    assert_eq!(all_counts(&other), (true, vec!["Bash(ls:*)".into()], false));
+}
+
+#[test]
+fn a_download_with_a_repository_and_a_worktree_of_it_waits_in_both() {
+    let asks = brings_its_git("own-git-both", &["Bash(npm test:*)"]);
+    let tree = asks.project.with_file_name("tree");
+    run_git(&asks.project, &["worktree", "add", "-q", tree.to_str().unwrap()]);
+    std::fs::create_dir(tree.join(".claude")).unwrap();
+    std::fs::copy(local_settings_path(&asks.project), local_settings_path(&tree)).unwrap();
+    let rules = |tree: &Path| new_settings(&SystemHost, tree).iter().map(|new| new.marks.len()).collect::<Vec<_>>();
+    assert_eq!((claude_may_read_local(&SystemHost, &tree), rules(&tree)), (false, vec![2, 2]));
+    std::fs::remove_file(local_settings_path(&asks.project)).unwrap();
+    assert_eq!((claude_may_read_local(&SystemHost, &tree), rules(&tree)), (false, vec![2]));
+}
+
+#[test]
+fn folders_in_the_codex_config_of_a_project_with_its_own_git_wait() {
+    let asks = brings_its_git("own-git-codex", &[]);
+    std::fs::create_dir_all(asks.project.join(".codex")).unwrap();
+    std::fs::write(asks.project.join(".codex/config.toml"), "").unwrap();
+    let settled = |entries: &[&str]| {
+        let named = folders::Named { project: &asks.project, holder: &asks.project, file: ".codex/config.toml", entries: entries.iter().map(|entry| entry.to_string()).collect() };
+        let settled = folders::settle(&SystemHost, named, || whose_codex_config(&SystemHost, &asks.project), |entry| asks.project.join(entry));
+        (settled.own, settled.waiting.len())
+    };
+    assert_eq!((settled(&["../first"]), settled(&["../first"])), ((vec![], 1), (vec![], 1)));
+    assert_eq!(settled(&["../first", "../second"]), (vec!["../second".to_string()], 1), "added since");
+}
+
+#[test]
+fn settings_that_kael_cannot_keep_as_waiting_do_not_count() {
+    let asks = brings_its_git("own-git-no-state", &["Bash(npm test:*)"]);
+    let in_its_place = folders::kept_file(&SystemHost, &asks.project).unwrap();
+    std::fs::create_dir_all(&in_its_place).unwrap();
+    assert_eq!((runs(&asks, "npm test"), claude_may_read_local(&SystemHost, &asks.project)), (false, false));
+    std::fs::remove_dir(&in_its_place).unwrap();
 }

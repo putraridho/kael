@@ -28,7 +28,8 @@ pub enum LocalSettingsOrigin {
     /// for now.
     Unsure,
     /// In a repository and not committed (or git failed for a passing reason: a locked index,
-    /// a missing folder): the person's own, since git would show a file that came with a clone.
+    /// a missing folder): the person's own, since git would show a file that came with a clone. Not
+    /// what was there before Kael's first look: a download can bring the repository too.
     Untracked,
     /// Not in a git repository (a zip or tarball, a template): nothing says who put the file
     /// there.

@@ -25,6 +25,10 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
   - What waits goes on waiting after `git init`. So does what was in the file while it was committed, once the file no longer is.
   - "Always allow" now also counts for Kael's own questions in a repo that has the file committed. Before, Kael saved the rule there and asked again.
   - `/permissions` shows which saved rules are not in use, and `/hooks` shows a hook whole when more than its command says what it runs.
+- **Kael asks once about a `.claude/settings.local.json` that is already in a project when Kael first works there.** It can't tell whether you put the file there or it came with a download, also when the project is a git repo and the file isn't committed. So its rules, hooks and other settings wait: Kael says so before the first turn, `/hooks` shows them, `/hooks trust` says yes to them, and `/permissions dir <folder>` to a folder. Until then Claude Code runs without the file.
+  - What you or Claude Code add to the file after that needs no yes in a git repo, and neither does a file that comes later. In a worktree, what counts in the main checkout counts too.
+  - Where Kael 1.71.0 already used such a file in a repo, it goes on without a question.
+  - Folders that a `.codex/config.toml` lets Codex write to wait the same way.
 - **`/init` now also edits the project's instructions, and takes the place of `/memory`.** Where there is an `AGENTS.md`, `CLAUDE.md` or `GEMINI.md`, `/init` asks first: open the file in your editor, or have the AI update them. Before, it went to the AI at once. Where there are none, the AI writes them, as before. `/init edit` and `/init update` skip the question.
   - In a subfolder of a git repository, instructions in a folder above count too. You can edit that file, or have the AI write new ones for the subfolder. The AI is told to leave the file above alone.
   - `/memory` is no longer in the menu or `/help`. Typed, it still opens the instructions in your editor: the nearest ones, so in a subfolder without its own that is the file above.

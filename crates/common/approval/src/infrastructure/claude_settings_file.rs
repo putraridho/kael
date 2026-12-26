@@ -14,7 +14,7 @@ use crate::domain::rule_policy::{rules_for, LocalSettingsOrigin};
 use kael_shared::application::host::Host;
 use crate::domain::settings_document::{local_settings_path, user_settings_path, List, SettingsError, LOCAL_SETTINGS};
 use crate::infrastructure::settings_json::Settings;
-use kael_shared::infrastructure::project_folders::{main_repository, real, up_to};
+use kael_shared::infrastructure::project_folders::{in_main_repository, main_repository, real, up_to};
 use kael_shared::infrastructure::system_host::SystemHost;
 
 mod contents;
@@ -39,11 +39,31 @@ fn are_the_persons(host: &dyn Host, project: &Path) -> bool {
 }
 
 /// To be called when git takes the local settings in `folder` for the person's. Where only a yes counted,
-/// what is in them without one goes on waiting and what comes to them counts.
-fn settle_as_the_persons(host: &dyn Host, folder: &Path) {
+/// or Kael sees them for the first time, what is in them without a yes goes on waiting and what comes to
+/// them counts. An error when Kael cannot remember what waits.
+fn settle_as_the_persons(host: &dyn Host, folder: &Path) -> Result<(), SettingsError> {
+    first_look(host, folder)?;
     if folders::Kept::read(host, folder).only_a_yes_counts() && settled_in(host, folder, folder, || Whose::Persons).is_ok() {
         contents::now_the_persons(host, folder);
     }
+    Ok(())
+}
+
+/// See [`contents::first_seen`]. A file that is not there yet is the person's when it comes.
+fn first_look(host: &dyn Host, folder: &Path) -> Result<(), SettingsError> {
+    let kept = folders::Kept::read(host, folder);
+    if kept.has_seen(LOCAL_SETTINGS) || kept.only_a_yes_counts() {
+        return Ok(());
+    }
+    folders::forget_gone(host);
+    if local_settings_path(folder).symlink_metadata().is_err() {
+        return folders::Kept::change(host, folder, |kept| kept.saw(LOCAL_SETTINGS)).1;
+    }
+    let main = in_main_repository(folder);
+    if let Some(main) = main.as_deref().filter(|main| local_settings_of(host, main)) {
+        contents::remember(host, main);
+    }
+    contents::first_seen(host, folder, &main.map(|main| folders::Kept::read(host, &main)).unwrap_or_default())
 }
 
 /// The folders whose local settings Claude Code reads in `project`: that one, and the others that
@@ -107,7 +127,8 @@ pub fn while_kael_writes<T>(project: &Path, change: impl FnOnce() -> T) -> T {
 /// git repository (or with no git program) a file shipped in a zip or tarball looks just like the
 /// person's own. There it counts only once they said yes in Kael to something in it, or an earlier
 /// Kael took it for theirs, and then only what has a yes ([`contents::count_only_a_yes`],
-/// `domain::rule_policy::local_settings_trusted`).
+/// `domain::rule_policy::local_settings_trusted`). In a repository what is there at Kael's first look
+/// waits, and the rest counts ([`contents::first_seen`]).
 fn local_settings_of(host: &dyn Host, folder: &Path) -> bool {
     whose_settings(host, folder) == Whose::Persons
 }
@@ -122,11 +143,18 @@ fn whose_settings(host: &dyn Host, folder: &Path) -> Whose {
     use crate::domain::rule_policy::local_settings_trusted;
     let is_there = local_settings_path(folder).symlink_metadata().is_ok();
     if !is_there && !folders::Kept::read(host, folder).only_a_yes_counts() {
+        if in_repository(folder) {
+            let _ = first_look(host, folder);
+        }
         return Whose::Persons;
     }
     let origin = origin_of(host, folder, LOCAL_SETTINGS, SETTINGS_PATTERN);
     match origin {
-        LocalSettingsOrigin::Untracked if is_there || in_repository(folder) => settle_as_the_persons(host, folder),
+        LocalSettingsOrigin::Untracked if is_there || in_repository(folder) => {
+            if settle_as_the_persons(host, folder).is_err() && is_there {
+                return Whose::Unknown;
+            }
+        }
         _ => drop(seen_from(host, folder, origin)),
     }
     if is_there && matches!(origin, LocalSettingsOrigin::Tracked | LocalSettingsOrigin::OthersRepository) {
@@ -156,6 +184,7 @@ fn seen_from(host: &dyn Host, folder: &Path, origin: LocalSettingsOrigin) -> Res
         LocalSettingsOrigin::NoGit if in_repository(folder) => Ok(()),
         LocalSettingsOrigin::Tracked => contents::count_only_a_yes(host, folder, false),
         LocalSettingsOrigin::NoRepository | LocalSettingsOrigin::NoGit => contents::count_only_a_yes(host, folder, true),
+        LocalSettingsOrigin::Untracked if local_settings_path(folder).symlink_metadata().is_ok() => settle_as_the_persons(host, folder),
         LocalSettingsOrigin::Untracked | LocalSettingsOrigin::OthersRepository | LocalSettingsOrigin::Unsure => Ok(()),
     }
 }
@@ -401,6 +430,8 @@ fn update(project: &Path, edit: impl FnOnce(&mut Settings) -> bool) -> Result<bo
         settings_changed(&SystemHost, folder)?;
     } else if !in_repository(folder) {
         contents::count_only_a_yes(&SystemHost, folder, true)?;
+    } else {
+        let _ = first_look(&SystemHost, folder);
     }
     settled(&SystemHost, project);
     let before = settings.clone();
@@ -458,11 +489,14 @@ pub fn before_codex_writes(host: &dyn Host, writable: &[PathBuf]) {
     let holders: Vec<PathBuf> = writable.iter().filter(|folder| folder.is_dir()).map(|folder| real(folder)).collect();
     let named = |holder: &PathBuf| load(&local_settings_path(holder)).map(|settings| settings.list(List::Directories)).ok();
     let entries: Vec<Option<Vec<String>>> = holders.iter().map(named).collect();
-    for (holder, entries) in holders.iter().zip(&entries) {
+    let mut entries = entries;
+    for (holder, entries) in holders.iter().zip(&mut entries) {
         let named = folders::Named { project: holder, holder, file: LOCAL_SETTINGS, entries: entries.clone().unwrap_or_default() };
         folders::settle(host, named, || whose_settings(host, holder), |entry| path_of(entry, holder, home.as_deref()));
-        if local_settings_of(host, holder) {
-            contents::remember(host, holder);
+        match whose_settings(host, holder) {
+            Whose::Persons => contents::remember(host, holder),
+            Whose::Unknown => *entries = None,
+            Whose::Projects => {}
         }
     }
     for (holder, entries) in holders.iter().zip(entries) {
