@@ -1,31 +1,31 @@
 # masked: the jev version, and where this machine keeps its state
 === fresh
-["app-server","--disable","plugins","--disable","goals"]
+["app-server","--disable","goals"]
 {"id":1,"method":"initialize","params":{"clientInfo":{"name":"kael","title":"Kael","version":"<version>"}}}
 {"method":"initialized"}
-{"id":2,"method":"thread/start","params":{"approvalPolicy":"on-request","approvalsReviewer":"user","config":{"features":{"goals":false,"plugins":true},"projects":{"/tmp/proj":{"trust_level":"trusted"}}},"cwd":"/tmp/proj","model":"gpt-x","sandbox":"workspace-write"}}
+{"id":2,"method":"thread/start","params":{"approvalPolicy":"on-request","approvalsReviewer":"user","config":{"projects":{"/tmp/proj":{"trust_level":"trusted"}}},"cwd":"/tmp/proj","model":"gpt-x","sandbox":"workspace-write"}}
 {"id":3,"method":"turn/start","params":{"input":[{"text":"hi","text_elements":[],"type":"text"}],"threadId":"t"}}
 === fresh_with_images
-["app-server","--disable","plugins","--disable","goals"]
+["app-server","--disable","goals"]
 {"id":1,"method":"initialize","params":{"clientInfo":{"name":"kael","title":"Kael","version":"<version>"}}}
 {"method":"initialized"}
-{"id":2,"method":"thread/start","params":{"approvalPolicy":"on-request","approvalsReviewer":"user","config":{"features":{"goals":false,"plugins":true},"projects":{"/tmp/proj":{"trust_level":"trusted"}}},"cwd":"/tmp/proj","model":"gpt-x","sandbox":"workspace-write"}}
+{"id":2,"method":"thread/start","params":{"approvalPolicy":"on-request","approvalsReviewer":"user","config":{"projects":{"/tmp/proj":{"trust_level":"trusted"}}},"cwd":"/tmp/proj","model":"gpt-x","sandbox":"workspace-write"}}
 {"id":3,"method":"turn/start","params":{"input":[{"text":"hi","text_elements":[],"type":"text"},{"path":"/tmp/proj/shot.png","type":"localImage"},{"path":"/tmp/shot 10,30.png","type":"localImage"}],"threadId":"t"}}
 === resumed
-["app-server","--disable","plugins","--disable","goals"]
+["app-server","--disable","goals"]
 {"id":1,"method":"initialize","params":{"clientInfo":{"name":"kael","title":"Kael","version":"<version>"}}}
 {"method":"initialized"}
-{"id":2,"method":"thread/resume","params":{"approvalPolicy":"on-request","approvalsReviewer":"user","config":{"features":{"goals":false,"plugins":true},"projects":{"/tmp/proj":{"trust_level":"trusted"}}},"cwd":"/tmp/proj","model":"gpt-x","sandbox":"workspace-write","threadId":"thread-1"}}
+{"id":2,"method":"thread/resume","params":{"approvalPolicy":"on-request","approvalsReviewer":"user","config":{"projects":{"/tmp/proj":{"trust_level":"trusted"}}},"cwd":"/tmp/proj","model":"gpt-x","sandbox":"workspace-write","threadId":"thread-1"}}
 {"id":3,"method":"turn/start","params":{"input":[{"text":"hi","text_elements":[],"type":"text"}],"threadId":"t"}}
 === resumed_plan
-["app-server","--disable","plugins","--disable","goals"]
+["app-server","--disable","goals"]
 {"id":1,"method":"initialize","params":{"clientInfo":{"name":"kael","title":"Kael","version":"<version>"}}}
 {"method":"initialized"}
-{"id":2,"method":"thread/resume","params":{"approvalPolicy":"never","approvalsReviewer":"user","config":{"features":{"goals":false,"plugins":true}},"cwd":"/tmp/proj","model":"gpt-x","sandbox":"read-only","threadId":"thread-1"}}
+{"id":2,"method":"thread/resume","params":{"approvalPolicy":"never","approvalsReviewer":"user","cwd":"/tmp/proj","model":"gpt-x","sandbox":"read-only","threadId":"thread-1"}}
 {"id":3,"method":"turn/start","params":{"input":[{"text":"hi","text_elements":[],"type":"text"}],"threadId":"t"}}
 === resumed_with_mcp
-["app-server","--disable","plugins","--disable","goals"]
+["app-server","--disable","goals"]
 {"id":1,"method":"initialize","params":{"clientInfo":{"name":"kael","title":"Kael","version":"<version>"}}}
 {"method":"initialized"}
-{"id":2,"method":"thread/resume","params":{"approvalPolicy":"on-request","approvalsReviewer":"user","config":{"features":{"goals":false,"plugins":true},"mcp_servers":{"kael":{"args":["--dir","/repo"],"command":"/bin/delegate_mcp","default_tools_approval_mode":"approve","tool_timeout_sec":3600}},"projects":{"/tmp/proj":{"trust_level":"trusted"}}},"cwd":"/tmp/proj","model":"gpt-x","sandbox":"workspace-write","threadId":"thread-1"}}
+{"id":2,"method":"thread/resume","params":{"approvalPolicy":"on-request","approvalsReviewer":"user","config":{"mcp_servers":{"kael":{"args":["--dir","/repo"],"command":"/bin/delegate_mcp","default_tools_approval_mode":"approve","tool_timeout_sec":3600}},"projects":{"/tmp/proj":{"trust_level":"trusted"}}},"cwd":"/tmp/proj","model":"gpt-x","sandbox":"workspace-write","threadId":"thread-1"}}
 {"id":3,"method":"turn/start","params":{"input":[{"text":"hi","text_elements":[],"type":"text"}],"threadId":"t"}}

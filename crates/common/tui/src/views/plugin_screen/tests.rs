@@ -454,7 +454,7 @@ impl PluginHost for Shop {
         Job::new(move |stop| {
             let Ok(Found::Marketplace(marketplace)) = plugin_add::look_in(root.to_str().unwrap(), None, &root, &[], stop) else { panic!("no marketplace") };
             let found = if gone { Vec::new() } else { vec![marketplace] };
-            Marketplaces { found, problems: vec!["far: couldn't be reached".into()] }
+            Marketplaces { found, problems: vec!["far: couldn't be reached".into()], without_openais: Some("Start codex once.") }
         })
     }
 
@@ -508,6 +508,9 @@ fn a_plugin_is_found_read_and_added_to_the_ticked_ais() {
     assert!(found.contains("2 plugins in 1 marketplace") && found.contains("▸ docs    Looks things up") && found.contains("from shop · /") && found.contains("far: couldn't be reached"), "{found}");
     type_in(&mut screen, "tim");
     assert!(shown(&screen, 80, 28).contains("▸ timer") && !shown(&screen, 80, 28).contains("  docs"));
+    assert!(!shown(&screen, 80, 28).contains("Start codex once."), "only for who finds nothing");
+    type_in(&mut screen, "x");
+    assert!(shown(&screen, 80, 28).contains("Start codex once."));
     press(&mut screen, &[KeyCode::Esc]);
     type_in(&mut screen, "docs");
     assert!(shown(&screen, 80, 28).contains("▸ docs"), "the one of that name goes first");

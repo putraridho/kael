@@ -66,7 +66,7 @@ fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &Stop) -> Re
         return Err("it got this plugin in the meantime, so Kael left it as it is".into());
     }
     let origin = if plugin.is_bare { Origin::Folder(kaels::folder(user)) } else { plugin.offer.origin.clone() };
-    let others = Others::known(from, user, provider, &before, &id)?;
+    let others = Others::known(from, user, provider, &before, (&id, &origin))?;
     if let Err(why) = own_command::know(from, provider, &plugin.offer.marketplace, &origin, stop).and_then(|()| expect(user, provider, &id)) {
         others.settle(user, &Has::now(from, provider))?;
         return Err(why);

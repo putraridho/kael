@@ -127,11 +127,17 @@ pub fn plan_from_rate_limits_response(line: &str) -> Option<PlanUsage> {
     })
 }
 
+/// The limits need no plugin, so where a version of one is to stay, the server has none.
+fn rate_limits_args(keeps_versions: bool) -> &'static [&'static str] {
+    let all = &super::starts::WITHOUT_PLUGINS;
+    if keeps_versions { all } else { &all[..1] }
+}
+
 /// Ask `codex app-server` for its current rate limits (no tokens spent). Used when rollout
 /// files carry no current rate-limit reading (e.g. a custom `model_provider`).
 pub async fn fetch(bin: &str) -> Option<PlanUsage> {
     let mut child = Command::new(bin)
-        .args(super::APP_SERVER)
+        .args(rate_limits_args(super::starts::keeps_versions(&std::env::temp_dir())))
         .current_dir(std::env::temp_dir())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -222,6 +228,12 @@ pub fn codex_home() -> Option<PathBuf> {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn the_limits_are_asked_without_plugins_where_versions_stay() {
+        assert_eq!(rate_limits_args(true), ["app-server", "--disable", "plugins"]);
+        assert_eq!(rate_limits_args(false), ["app-server"]);
+    }
 
     const SAMPLE: &str = r#"{"type":"event_msg","payload":{"type":"token_count","rate_limits":{"limit_id":"codex","primary":{"used_percent":15.0,"window_minutes":300,"resets_at":1795124089},"secondary":{"used_percent":21.0,"window_minutes":10080,"resets_at":1795508228}}}}"#;
 
