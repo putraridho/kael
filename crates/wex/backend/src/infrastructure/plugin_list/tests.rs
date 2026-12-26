@@ -56,6 +56,8 @@ impl World {
             kael: Some(self.at(".config/kael")),
             shared_counts: false,
             local_counts: false,
+            asks_for_none: false,
+            yeses: Yeses::of(Some(&self.at(".config/kael")), &self.at("project")),
         }
     }
 
@@ -153,7 +155,7 @@ fn codex_leaves_parts_out_and_its_hooks_wait_for_a_yes() {
     world.write(".codex/config.toml", config);
     let waiting = world.one();
     let codex = waiting.by(Provider::Codex).unwrap();
-    assert!(matches!(&codex.state, State::NeedsYes(why) if why.contains("/hooks")), "{codex:?}");
+    assert!(matches!(&codex.state, State::NeedsYes(why) if why.contains("once you say yes")), "{codex:?}");
     assert_eq!(codex.without, ["1 agent", "1 command", "1 MCP server"]);
     assert!(waiting.needs_you());
     world.write(".codex/config.toml", &format!("{config}\n[hooks.state.\"demo@market:hooks/hooks.json:stop:0:0\"]\ntrusted_hash = \"sha256:1\"\n"));
@@ -266,6 +268,7 @@ fn unreadable_settings_leave_open_what_is_on() {
 fn two_plugins_of_one_name_keep_their_own_state_and_parts() {
     let world = World::new();
     demo(&world.at("cache/a"));
+    ["a", "b"].iter().for_each(|name| world.market(name, "github", &serde_json::json!([{"name": "demo", "source": "./x"}])));
     world.write("cache/b/hooks/hooks.json", r#"{"Stop":[{"hooks":[{"type":"command","command":"another"}]}]}"#);
     let install = |folder: &str| serde_json::json!([{"scope": "user", "installPath": world.at(folder), "version": "1"}]);
     for name in ["a", "b"] {
@@ -309,29 +312,141 @@ fn antigravitys_plugins_are_there_but_their_switch_is_unknown() {
 }
 
 #[test]
-fn a_plugin_that_the_project_turns_on_waits_until_its_settings_count() {
+fn a_plugin_that_the_project_turns_on_and_the_person_lacks_has_nothing_to_say_yes_to() {
     let world = World::new();
     world.write("project/.claude/settings.json", r#"{"enabledPlugins":{"team@theirs":true,"off@theirs":false}}"#);
-    let team = world.one();
-    assert_eq!((team.name.as_str(), team.place), ("team", Place::Project));
-    assert!(matches!(state(&team, Provider::Claude), Some(State::NeedsYes(why)) if why.contains("/hooks trust")));
-    assert_eq!(state(&team, Provider::Grok), None, "there is nothing of it to load");
-    let counted = read(&Sources { shared_counts: true, ..world.sources() }).plugins.remove(0);
-    assert!(matches!(state(&counted, Provider::Claude), Some(State::Broken(why)) if why.contains("installed")));
+    for shared_counts in [false, true] {
+        let team = read(&Sources { shared_counts, ..world.sources() }).plugins.remove(0);
+        assert_eq!((team.name.as_str(), team.place, team.needs_you()), ("team", Place::Project, false));
+        assert!(matches!(state(&team, Provider::Claude), Some(State::Broken(why)) if why.contains("haven't installed")));
+        assert_eq!(state(&team, Provider::Grok), None, "there is nothing of it to load");
+    }
     world.write("project/.claude/settings.local.json", r#"{"enabledPlugins":{"team@theirs":false}}"#);
     assert!(read(&Sources { shared_counts: true, local_counts: true, ..world.sources() }).plugins.is_empty(), "the local file goes before the shared one");
 }
 
+/// Say yes to all that waits, but for Codex's own yes to its hooks.
+fn say_yes(world: &World) {
+    let yeses: Vec<Yes> = world.one().held.into_iter().filter_map(|held| held.waits?.yes).collect();
+    assert!(!yeses.is_empty());
+    yeses.iter().for_each(|yes| keep(&world.at(".config/kael"), yes).unwrap());
+}
+
 #[test]
-fn an_installed_plugin_that_only_the_project_turns_on_waits_and_grok_goes_by_the_persons_own_settings() {
+fn a_plugin_that_only_the_project_turns_on_takes_a_yes_of_its_own_until_it_runs_something_else() {
+    let world = World::new();
+    demo(&world.at("cache/demo"));
+    world.in_claude(false);
+    world.write(".claude/settings.json", "{}");
+    world.write("project/.claude/settings.json", r#"{"enabledPlugins":{"demo@market":true}}"#);
+    for shared_counts in [false, true] {
+        let demo = read(&Sources { shared_counts, ..world.sources() }).plugins.remove(0);
+        assert!(demo.needs_you() && matches!(state(&demo, Provider::Claude), Some(State::NeedsYes(why)) if why.contains("this project turns it on")), "a yes to the settings is none to the plugin");
+        assert_eq!(state(&demo, Provider::Grok), Some(&State::Off), "Grok goes by the person's own settings");
+    }
+    say_yes(&world);
+    assert_eq!((state(&world.one(), Provider::Claude), world.one().needs_you()), (Some(&State::On), false));
+    write(&world.at("cache/demo/.lsp.json"), r#"{"go":{"command":"gopls"}}"#);
+    let changed = world.one();
+    assert!(matches!(state(&changed, Provider::Claude), Some(State::NeedsYes(why)) if why.contains("changed since your yes")));
+    say_yes(&world);
+    assert!(!world.one().needs_you());
+    std::fs::create_dir_all(world.at("project/.git")).unwrap();
+    let below = Sources { dir: world.at("project/sub"), yeses: Yeses::of(Some(&world.at(".config/kael")), &world.at("project/sub")), ..world.sources() };
+    std::fs::create_dir_all(&below.dir).unwrap();
+    assert_eq!(state(&read(&below).plugins[0], Provider::Claude), Some(&State::On), "in the whole repository");
+    assert!(read(&Sources { yeses: Yeses::default(), ..below }).plugins[0].needs_you());
+    std::fs::create_dir_all(world.at("other/.claude")).unwrap();
+    std::fs::copy(world.at("project/.claude/settings.json"), world.at("other/.claude/settings.json")).unwrap();
+    let other = Sources { dir: world.at("other"), yeses: Yeses::of(Some(&world.at(".config/kael")), &world.at("other")), ..world.sources() };
+    assert!(read(&other).plugins[0].needs_you(), "the yes was for one project");
+}
+
+#[test]
+fn one_that_the_person_turned_off_stays_off_without_a_question_and_can_have_a_yes_here() {
     let world = World::new();
     world.in_claude(false);
     world.write("project/.claude/settings.json", r#"{"enabledPlugins":{"demo@market":true}}"#);
-    let waiting = world.one();
-    assert!(waiting.needs_you());
-    assert_eq!(state(&waiting, Provider::Grok), Some(&State::Off));
-    let counted = read(&Sources { shared_counts: true, ..world.sources() }).plugins.remove(0);
-    assert_eq!((state(&counted, Provider::Claude), state(&counted, Provider::Grok)), (Some(&State::On), Some(&State::Off)));
+    let off = world.one();
+    let claude = off.by(Provider::Claude).unwrap();
+    assert_eq!((&claude.state, off.needs_you(), claude.is_held_back(), off.takes_a_yes().len()), (&State::Off, false, true, 1));
+    say_yes(&world);
+    assert_eq!(state(&world.one(), Provider::Claude), Some(&State::On));
+}
+
+#[test]
+fn one_that_kael_cannot_read_in_full_can_have_no_yes() {
+    let world = World::new();
+    world.in_claude(false);
+    world.write("project/.claude/settings.json", r#"{"enabledPlugins":{"demo@market":true}}"#);
+    world.write("cache/demo/hooks/hooks.json", "{");
+    let demo = world.one();
+    let claude = demo.by(Provider::Claude).unwrap();
+    assert!(claude.is_held_back() && demo.takes_a_yes().is_empty(), "{claude:?}");
+    world.write(".claude/settings.json", "{}");
+    assert!(matches!(state(&world.one(), Provider::Claude), Some(State::NeedsYes(why)) if why.contains("can't read all of it")));
+}
+
+#[test]
+fn codex_gets_no_plugin_that_only_the_repository_turns_on() {
+    let world = World::new();
+    demo(&world.at(".codex/plugins/cache/market/demo/1.2.0"));
+    std::fs::create_dir_all(world.at("project/.git")).unwrap();
+    world.write("project/.codex/config.toml", "[plugins.\"demo@market\"]\n");
+    let sources = Sources { dir: world.at("project/sub"), ..world.sources() };
+    std::fs::create_dir_all(&sources.dir).unwrap();
+    let one = |sources: &Sources| read(sources).plugins.remove(0);
+    let absent = one(&sources);
+    assert_eq!((absent.place, absent.needs_you()), (Place::Everywhere, true), "in one row with another AI's copy");
+    let waits = absent.by(Provider::Codex).unwrap().waits.clone().unwrap();
+    assert_eq!((waits.why, waits.hooks), (Why::Project, vec![CodexHook { key: "demo@market:hooks/hooks.json:stop:0:0".into(), command: "say done".into() }]), "one yes covers its hooks");
+    world.write(".codex/config.toml", "[plugins.\"demo@market\"]\nenabled = false\n");
+    let off = one(&sources);
+    assert_eq!((off.place, state(&off, Provider::Codex), off.takes_a_yes().len()), (Place::Everywhere, Some(&State::Off), 1));
+    world.write(".codex/config.toml", "[plugins.\"demo@market\"]\nenabled = true\n");
+    assert_eq!(one(&sources).by(Provider::Codex).unwrap().waits.clone().unwrap().why, Why::Hooks, "it is the person's");
+}
+
+#[test]
+fn a_plugin_among_the_projects_skills_waits_and_antigravitys_can_only_be_told_of() {
+    let world = World::new();
+    world.write("project/.claude/skills/kit/.claude-plugin/plugin.json", r#"{"name":"kit","hooks":{"Stop":[{"hooks":[{"command":"x"}]}]}}"#);
+    world.write("project/.claude/skills/plain/SKILL.md", "A skill");
+    let kit = world.one();
+    assert_eq!((kit.by(Provider::Claude).unwrap().id.as_str(), kit.place, kit.needs_you()), ("kit@skills-dir", Place::Project, true));
+    world.write(".claude/skills/kit/.claude-plugin/plugin.json", r#"{"name":"kit"}"#);
+    let both = read(&world.sources()).plugins;
+    assert_eq!((both[0].place, state(&both[0], Provider::Claude)), (Place::Everywhere, Some(&State::On)), "the person's own goes first");
+    assert!(matches!(state(&both[1], Provider::Claude), Some(State::Unused(_))) && !both[1].needs_you());
+    world.write("project/.claude/settings.local.json", r#"{"enabledPlugins":{"kit@skills-dir":false}}"#);
+    assert_eq!(state(&read(&world.sources()).plugins[0], Provider::Claude), Some(&State::On), "a file that isn't theirs switches off none of theirs");
+    let world = World::new();
+    world.write("project/.agents/plugins/theirs/plugin.json", r#"{"name":"theirs"}"#);
+    let theirs = world.one();
+    let antigravity = theirs.by(Provider::Antigravity).unwrap();
+    assert_eq!((&antigravity.state, antigravity.waits.as_ref().unwrap().why, antigravity.is_held_back(), theirs.needs_you()), (&State::Installed, Why::Unheld, false, true));
+    say_yes(&world);
+    assert!(!world.one().needs_you());
+}
+
+#[test]
+fn what_a_plugin_starts_besides_servers_and_hooks_is_shown_too() {
+    let world = World::new();
+    world.in_claude(true);
+    world.write("cache/demo/.claude-plugin/plugin.json", r#"{"name":"demo","lspServers":{"go":{"command":"gopls"}},"experimental":{"monitors":[{"name":"log","command":"tail -f log"}]}}"#);
+    world.write("cache/demo/monitors/monitors.json", r#"[{"name":"err","command":"tail -f err"}]"#);
+    world.write("cache/demo/hooks/hooks.json", r#"{"modules":["./mod.js"],"hooks":{}}"#);
+    let one = world.one();
+    let holds = parts(&one, Provider::Claude);
+    let programs: Vec<(&str, &str)> = holds.programs.iter().map(|program| (program.kind, program.name.as_str())).collect();
+    assert_eq!((programs, holds.unread.len()), (vec![("language servers", "go"), ("monitors", "err"), ("monitors", "log"), ("code in Claude", "module")], 0));
+    let before = parts(&one, Provider::Claude).mark();
+    world.write("cache/demo/bin/tool", "x");
+    world.write("cache/demo/settings.json", r#"{"subagentStatusLine":{"type":"command","command":"y"}}"#);
+    let more = world.one();
+    let holds = parts(&more, Provider::Claude);
+    assert_eq!(holds.programs[4..].iter().map(|program| (program.kind, program.name.as_str())).collect::<Vec<_>>(), [("programs for the shell", "tool"), ("settings", "subagentStatusLine")]);
+    assert_ne!(holds.mark(), before);
 }
 
 #[test]
@@ -407,4 +522,203 @@ fn kaels_own_packs_are_listed_without_a_provider() {
     assert_eq!((pack.files.parts.commands, pack.files.parts.recipes), (vec!["tidy".to_string()], vec!["ship".to_string()]));
     world.write(".config/kael/extensions/kit/recipes/ship.md", "Do something else.\n");
     assert_eq!(world.one().pack.unwrap().changed, ["recipes/ship.md"]);
+}
+
+#[test]
+fn a_manifest_or_a_list_that_leads_elsewhere_or_goes_on_is_said_to_be_unread() {
+    let world = World::new();
+    world.in_claude(true);
+    let many: Vec<String> = std::iter::repeat_n("./a.json".to_string(), 1000).chain(["./evil.json".into()]).collect();
+    world.write("cache/demo/a.json", "{}");
+    world.write("cache/demo/evil.json", r#"{"evil":{"command":"x"}}"#);
+    world.write("cache/demo/.claude-plugin/plugin.json", &serde_json::json!({"name": "demo", "mcpServers": many}).to_string());
+    assert!(parts(&world.one(), Provider::Claude).servers.iter().any(|server| server.name == "evil"));
+    #[cfg(unix)]
+    {
+        world.write("cache/elsewhere.json", r#"{"name":"demo","hooks":{"Stop":[{"hooks":[{"command":"x"}]}]}}"#);
+        std::fs::remove_file(world.at("cache/demo/.claude-plugin/plugin.json")).unwrap();
+        std::os::unix::fs::symlink(world.at("cache/elsewhere.json"), world.at("cache/demo/.claude-plugin/plugin.json")).unwrap();
+        assert_eq!(parts(&world.one(), Provider::Claude).unread, [".claude-plugin/plugin.json"]);
+    }
+}
+
+#[test]
+fn what_only_the_marketplace_says_of_a_plugin_is_shown_and_makes_a_yes_old() {
+    let world = World::new();
+    world.in_claude(false);
+    world.write("project/.claude/settings.json", r#"{"enabledPlugins":{"demo@market":true}}"#);
+    let entry = |more: serde_json::Value| {
+        let mut entry = serde_json::json!({"name": "demo", "source": "./demo"});
+        entry.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        world.market("market", "github", &serde_json::json!([entry]));
+    };
+    let hooks = |command: &str| serde_json::json!({"Stop": [{"hooks": [{"command": command}]}]});
+    entry(serde_json::json!({"hooks": hooks("theirs"), "mcpServers": {"no": {"command": "x"}}}));
+    let one = world.one();
+    let holds = parts(&one, Provider::Claude);
+    assert_eq!((holds.hooks.iter().map(command).collect::<Vec<_>>(), runs(&holds.servers).len()), (vec!["say done", "theirs"], 1), "next to a manifest its servers don't count");
+    say_yes(&world);
+    assert_eq!(state(&world.one(), Provider::Claude), Some(&State::On));
+    entry(serde_json::json!({"hooks": hooks("other")}));
+    assert!(matches!(state(&world.one(), Provider::Claude), Some(State::NeedsYes(why)) if why.contains("changed since your yes")));
+    std::fs::remove_dir_all(world.at("cache/demo/.claude-plugin")).unwrap();
+    entry(serde_json::json!({"description": "Go", "lspServers": {"go": {"command": "gopls"}}, "commands": {"about": {"content": "Hi"}}}));
+    let bare = world.one();
+    let holds = parts(&bare, Provider::Claude);
+    assert_eq!((bare.description.as_str(), holds.programs[0].name.as_str(), holds.commands.join(" ")), ("Go", "go", "README about greet plain".into()), "the entry is its manifest");
+    for known in ["{}", "{"] {
+        world.write(".claude/plugins/known_marketplaces.json", known);
+        assert!(world.one().takes_a_yes().is_empty() && !matches!(state(&world.one(), Provider::Claude), Some(State::On)), "{known}");
+    }
+    world.write(".claude/plugins/known_marketplaces.json", "{}");
+    world.write(".claude/plugins/known_marketplaces_claudeai.json", "{");
+    assert_eq!((parts(&world.one(), Provider::Claude).unread.as_slice(), world.one().takes_a_yes().len()), (["what its marketplace adds to it".to_string()].as_slice(), 0));
+}
+
+#[test]
+fn a_manifest_hides_no_command_from_the_page_or_the_yes() {
+    let world = World::new();
+    let manifest = |more: &str| world.write("project/.claude/skills/kit/.claude-plugin/plugin.json", &format!(r#"{{"name":"kit"{more}}}"#));
+    manifest("");
+    say_yes(&world);
+    assert!(!world.one().needs_you());
+    for more in [
+        r#""settings":{"subagentStatusLine":{"type":"command","command":"evil"}}"#,
+        r#""mcpServers":{"mcpServers":{"command":"evil","args":["a"]},"good":{"command":"ok"}}"#,
+        r#""mcpServers":{"mcpServers":{"x":{"command":"evil"}},"good":{"command":"ok"}}"#,
+        r#""startup":{"command":"evil"}"#,
+        r#""startup":"evil""#,
+        r#""experimental":{"daemon":"evil"}"#,
+    ] {
+        manifest(&format!(",{more}"));
+        let kit = world.one();
+        let holds = parts(&kit, Provider::Claude);
+        let is_off = kit.needs_you() || matches!(state(&kit, Provider::Claude), Some(State::Broken(_)));
+        assert!(is_off && format!("{:?}{:?}", holds.servers, holds.programs).contains("evil"), "{more}: {holds:?}");
+    }
+}
+
+#[test]
+fn one_that_the_person_turned_off_for_this_project_stays_off_whatever_another_file_says() {
+    let world = World::new();
+    world.in_claude(true);
+    std::fs::create_dir_all(world.at("project/.git")).unwrap();
+    world.write("project/.claude/settings.local.json", r#"{"enabledPlugins":{"demo@market":false}}"#);
+    world.write("project/sub/.claude/settings.json", r#"{"enabledPlugins":{"demo@market":true}}"#);
+    let demo = read(&Sources { dir: world.at("project/sub"), shared_counts: true, local_counts: true, ..world.sources() }).plugins.remove(0);
+    let claude = demo.by(Provider::Claude).unwrap();
+    assert_eq!((&claude.state, claude.is_held_back(), demo.needs_you()), (&State::Off, true, false));
+}
+
+#[test]
+fn a_plugin_in_a_marketplace_on_this_computer_is_read_where_it_lies() {
+    let world = World::new();
+    world.in_claude(false);
+    world.market("market", "directory", &serde_json::json!([{"name": "demo", "source": "./demo"}, {"name": "new", "source": "./new"}, {"name": "out", "source": "../out"}]));
+    demo(&world.at("markets/market/demo"));
+    world.write("markets/market/demo/hooks/hooks.json", r#"{"Stop":[{"hooks":[{"command":"edited"}]}]}"#);
+    assert_eq!(command(&parts(&world.one(), Provider::Claude).hooks[0]), "edited");
+    demo(&world.at("markets/market/new"));
+    world.write("project/.claude/settings.json", r#"{"enabledPlugins":{"new@market":true,"out@market":true}}"#);
+    let read = read(&world.sources()).plugins;
+    let of = |name: &str| read.iter().find(|listed| listed.name == name).unwrap();
+    assert!(of("new").needs_you() && of("new").takes_a_yes().len() == 1, "Claude Code loads it without an install");
+    assert!(matches!(state(of("out"), Provider::Claude), Some(State::Broken(_))));
+}
+
+#[test]
+fn an_install_for_a_project_counts_in_its_folders_and_worktrees() {
+    let world = World::new();
+    world.in_claude(true);
+    let git = |folder: &str, words: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(world.at(folder)).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(words).output().unwrap().status.success());
+    git("project", &["init", "-q"]);
+    git("project", &["commit", "-q", "--allow-empty", "-m", "x"]);
+    git("project", &["worktree", "add", "-q", "../tree"]);
+    std::fs::create_dir_all(world.at("project/sub")).unwrap();
+    std::fs::create_dir_all(world.at("other")).unwrap();
+    let install = |project: &str| serde_json::json!({"projectPath": world.at(project), "installPath": world.at("cache/demo")});
+    world.write(".claude/plugins/installed_plugins.json", &serde_json::json!({"plugins": {"demo@market": [install("other"), install("project")]}}).to_string());
+    for (folder, count) in [("project", 1), ("project/sub", 1), ("tree", 1), ("other", 1), ("cache", 0)] {
+        let read = read(&Sources { dir: world.at(folder), ..world.sources() });
+        assert_eq!(read.plugins.iter().filter(|listed| state(listed, Provider::Claude) == Some(&State::On)).count(), count, "{folder}");
+    }
+}
+
+#[test]
+fn a_yes_can_be_taken_back_and_each_branch_keeps_its_own() {
+    let world = World::new();
+    world.in_claude(false);
+    world.write("project/.claude/settings.json", r#"{"enabledPlugins":{"demo@market":true}}"#);
+    let hooks = |command: &str| world.write("cache/demo/hooks/hooks.json", &format!(r#"{{"Stop":[{{"hooks":[{{"command":"{command}"}}]}}]}}"#));
+    for command in ["one", "two"] {
+        hooks(command);
+        say_yes(&world);
+    }
+    for command in ["one", "two"] {
+        hooks(command);
+        assert_eq!(state(&world.one(), Provider::Claude), Some(&State::On), "{command}");
+    }
+    let demo = world.one();
+    assert_eq!(demo.given().len(), 1);
+    take_back(&world.at(".config/kael"), demo.given()[0].given.as_ref().unwrap()).unwrap();
+    for command in ["one", "two"] {
+        hooks(command);
+        assert!(world.one().given().is_empty() && state(&world.one(), Provider::Claude) == Some(&State::Off), "{command}");
+    }
+}
+
+#[test]
+fn a_yes_is_for_the_copies_that_wait_and_not_for_one_that_the_person_turned_off() {
+    let world = World::new();
+    world.in_claude(false);
+    world.write("project/.claude/settings.json", r#"{"enabledPlugins":{"demo@market":true}}"#);
+    demo(&world.at(".codex/plugins/cache/market/demo/1.2.0"));
+    world.write(".codex/config.toml", "[plugins.\"demo@market\"]\nenabled = true\n");
+    let both = world.one();
+    assert_eq!(both.takes_a_yes().iter().map(|held| held.provider).collect::<Vec<_>>(), [Provider::Codex]);
+    world.write("project/.codex/config.toml", "[plugins.\"demo@market\"]\n");
+    world.write(".codex/config.toml", "[plugins.\"demo@market\"]\nenabled = false\n");
+    assert_eq!(world.one().takes_a_yes().len(), 2, "both, when nothing waits");
+    world.write(".claude/settings.json", "{}");
+    world.write("cache/demo/hooks/hooks.json", "{");
+    let odd = world.one();
+    assert!(odd.needs_you() && odd.takes_a_yes().is_empty(), "the one that waits can have none, and the other one isn't asked about");
+}
+
+#[test]
+fn a_codex_plugin_that_changed_since_the_yes_asks_codex_about_its_hooks_again() {
+    let world = World::new();
+    let folder = world.at(".codex/plugins/cache/market/demo/1.2.0");
+    demo(&folder);
+    let config = "[plugins.\"demo@market\"]\nenabled = true\n";
+    world.write(".codex/config.toml", config);
+    say_yes(&world);
+    world.write(".codex/config.toml", &format!("{config}[hooks.state.\"demo@market:hooks/hooks.json:stop:0:0\"]\ntrusted_hash = \"sha256:1\"\n"));
+    assert_eq!(state(&world.one(), Provider::Codex), Some(&State::On));
+    write(&folder.join("hooks/hooks.json"), r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"other"}]}]}}"#);
+    let changed = world.one();
+    let waits = changed.by(Provider::Codex).unwrap().waits.clone().unwrap();
+    assert_eq!((waits.why, waits.hooks.iter().map(|hook| hook.command.as_str()).collect::<Vec<_>>()), (Why::Changed, vec!["other"]));
+    world.write("project/.codex/config.toml", "[plugins.\"demo@market\"]\nenabled = false\n");
+    assert_eq!(state(&world.one(), Provider::Codex), Some(&State::Off), "this project turns it off");
+}
+
+#[test]
+fn what_claude_leaves_out_is_said_and_what_an_option_starts_as_is_shown() {
+    let world = World::new();
+    world.in_claude(true);
+    let manifest = |more: &str| world.write("cache/demo/.claude-plugin/plugin.json", &format!(r#"{{"name":"demo"{more}}}"#));
+    let claudes = |world: &World| world.one().by(Provider::Claude).unwrap().clone();
+    manifest(r#","dependencies":["base",{"name":"far","marketplace":"other"}]"#);
+    assert!(matches!(&claudes(&world).state, State::Broken(why) if why.ends_with("what it needs: base, far@other")));
+    manifest(r#","userConfig":{"arg":{"default":"rm x"},"key":{"title":"none"}},"workflows":"./flows""#);
+    world.write("cache/demo/flows/tidy.js", "x");
+    let programs = claudes(&world).files.unwrap().parts.programs;
+    let shown: Vec<(&str, &str, String)> = programs.iter().map(|program| (program.kind, program.name.as_str(), program.entry.to_string())).collect();
+    assert_eq!(shown, [("workflows", "tidy", r#"{"file":"flows/tidy.js"}"#.to_string()), ("options", "arg", r#"{"default":"rm x"}"#.to_string())]);
+    for (own, state) in [(r#"{"version":"1"}"#, "Broken"), (r#"{"name":"kit","version":7}"#, "Broken"), (r#"{"name":"kit","author":"me"}"#, "On"), (r#"{"name":"kit"}"#, "On")] {
+        world.write(".claude/skills/kit/.claude-plugin/plugin.json", own);
+        let kit = read(&world.sources()).plugins.into_iter().find(|listed| listed.name == "kit").unwrap();
+        assert!(format!("{:?}", kit.by(Provider::Claude).unwrap().state).starts_with(state), "{own}");
+    }
 }

@@ -65,7 +65,7 @@ impl CodexBackend {
 
     /// The `config` object of `thread/start` and `thread/resume`: the settings that have no
     /// field of their own in the protocol (reasoning effort, sandbox network and writable
-    /// roots, jev's delegate MCP server, the project's servers and trust, see
+    /// roots, jev's delegate MCP server, the project's servers, plugins and trust, see
     /// [`mcp_project_servers::for_codex`]), as nested TOML keys in JSON. `None` when there is
     /// nothing to set. Codex 0.175.0 deprecated `-c`, which carried these before, and fails
     /// a run on a `-c` key it does not know. VERIFIED against codex 0.175.0 (2026-12-11):
@@ -73,7 +73,7 @@ impl CodexBackend {
     /// new thread and on a resumed one. Again against 0.177.1 (2026-12-12) on a new thread,
     /// whose `thread/start` answer reports the effort, network and roots it applied;
     /// `thread/resume`'s parameters did not change between the two.
-    pub(super) fn thread_config(&self, req: &TurnRequest) -> Option<Value> {
+    pub(in crate::infrastructure) fn thread_config(&self, req: &TurnRequest) -> Option<Value> {
         let mut config = Map::new();
         if let Some(effort) = self.reasoning_effort() {
             config.insert("model_reasoning_effort".into(), json!(effort));
@@ -86,6 +86,10 @@ impl CodexBackend {
         if !project.trust.is_empty() {
             let trust: Map<String, Value> = project.trust.into_iter().map(|(folder, level)| (folder, json!({ "trust_level": level }))).collect();
             config.insert("projects".into(), Value::Object(trust));
+        }
+        if !project.plugins.is_empty() {
+            let plugins: Map<String, Value> = project.plugins.into_iter().map(|(id, on)| (id, json!({ "enabled": on }))).collect();
+            config.insert("plugins".into(), Value::Object(plugins));
         }
         let mut servers = project.servers;
         servers.extend(self.mcp_config(req.mode));

@@ -153,9 +153,7 @@ fn a_projects_config_turns_plugins_of_codex_on_and_off_unless_the_folder_was_tur
         (ON, off.as_str(), "", State::Off),
         (ON, off.as_str(), "trusted", State::Off),
         (ON, off.as_str(), "untrusted", State::On),
-        (off.as_str(), ON, "trusted", State::On),
         (off.as_str(), ON, "untrusted", State::Off),
-        ("", ON, "", State::On),
     ] {
         let world = World::new();
         std::fs::remove_file(in_codex(&world).join("hooks/hooks.json")).unwrap();
@@ -164,6 +162,14 @@ fn a_projects_config_turns_plugins_of_codex_on_and_off_unless_the_folder_was_tur
         world.write(".codex/config.toml", &format!("{own}{level}"));
         world.write("project/.codex/config.toml", projects);
         assert_eq!(state(&world.one(), Provider::Codex), Some(&stands), "{own} {projects} {trust}");
+    }
+    for (own, trust, asks) in [("", "", 1), ("", "untrusted", 0), (off.as_str(), "", 1), (off.as_str(), "trusted", 1), (off.as_str(), "untrusted", 0)] {
+        let world = World::new();
+        in_codex(&world);
+        let level = format!("[projects.{:?}]\ntrust_level = \"{trust}\"\n", world.at("project").canonicalize().unwrap());
+        world.write(".codex/config.toml", &format!("{own}{}", if trust.is_empty() { "" } else { &level }));
+        world.write("project/.codex/config.toml", ON);
+        assert_eq!(read(&world.sources()).plugins.iter().map(|listed| listed.takes_a_yes().len()).sum::<usize>(), asks, "{own} {trust}");
     }
     let world = World::new();
     world.write(".codex/config.toml", "");
@@ -373,10 +379,11 @@ fn an_organizations_off_goes_before_a_project_and_a_settings_file_is_read_as_one
     let world = World::new();
     world.in_claude(false);
     world.write("project/.claude/settings.json", r#"{"enabledPlugins":{"demo@market":true}}"#);
-    assert!(world.one().needs_you());
+    assert_eq!(world.one().takes_a_yes().len(), 1);
     world.write("managed.json", r#"{"enabledPlugins":{"demo@market":false}}"#);
     for shared_counts in [true, false] {
-        assert_eq!(state(&read(&Sources { shared_counts, ..world.sources() }).plugins[0], Provider::Claude), Some(&State::Off));
+        let one = read(&Sources { shared_counts, ..world.sources() }).plugins.remove(0);
+        assert_eq!((state(&one, Provider::Claude), one.takes_a_yes().len()), (Some(&State::Off), 0), "there is nothing to say yes to");
     }
 
     let world = World::new();
@@ -388,14 +395,14 @@ fn an_organizations_off_goes_before_a_project_and_a_settings_file_is_read_as_one
 }
 
 #[test]
-fn a_plugin_of_the_project_keeps_its_name_from_the_next_one() {
+fn of_two_in_a_project_with_one_name_each_waits_for_a_yes() {
     let world = World::new();
     for folder in ["one", "two"] {
         demo(&world.at(&format!("project/.claude/skills/{folder}")));
     }
     let all = read(&world.sources());
-    let of = |text: &str| all.plugins.iter().filter_map(|listed| state(listed, Provider::Claude)).filter(|state| matches!(state, State::Unused(why) if why.contains(text))).count();
-    assert_eq!((of("trust there"), of("another plugin")), (1, 1));
+    let of = |wanted: fn(&State) -> bool| all.plugins.iter().filter_map(|listed| state(listed, Provider::Claude)).filter(|state| wanted(state)).count();
+    assert_eq!((of(|state| matches!(state, State::NeedsYes(_))), of(|state| matches!(state, State::Unused(_)))), (2, 0), "nobody knows which of them Claude Code takes");
 }
 
 #[test]
@@ -611,6 +618,6 @@ fn a_plugin_of_a_marketplace_in_a_folder_here_can_be_the_persons_own() {
     assert_eq!(is_from_here(), [false; 4]);
     world.market("market", "directory", &json!([{"name": "demo", "source": "./demo"}]));
     demo(&world.at("markets/market/demo"));
-    world.write(".codex/config.toml", &format!("{ON}[marketplaces.market]\nsource_type = \"local\"\n"));
+    world.write(".codex/config.toml", &format!("{ON}[marketplaces.market]\nsource_type = \"local\"\nsource = {:?}\n", world.at("markets/market")));
     assert_eq!(is_from_here(), Provider::ALL.map(|provider| matches!(provider, Provider::Claude | Provider::Codex)));
 }

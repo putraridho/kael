@@ -8,6 +8,14 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
   - It takes the place of `/extensions`, which opens it now, and so does `/plugin`. Your own commands are in the `/` menu now, after Kael's, with those that the project brings apart. Your skills and recipes are in `/skill` and `/recipe` too. A command or recipe with a mistake in its file now says what is wrong when you type it.
   - If you have a command, recipe or skill of your own called `plugin` or `plugins`, rename it: those names open the screen now, and Kael says so.
 
+- **A plugin that a repo turns on stays off until you say yes.** Kael names it at the start and before a turn. Its page in `/plugins` shows every command it runs, also those in its skills, `y` says yes for each AI in which it waits, and `n` takes that back. When any file of the plugin changes later, it is off again until you've seen it. This is for Claude and Codex, in Turnout too, where you say yes in Kael itself, but not for `kael-claude`, which starts plain Claude Code. Grok uses a repo's plugins only in a folder that you trust in Grok.
+  - `/hooks trust` no longer turns on a repo's plugins. If you relied on it, say yes to each once. Claude now keeps the servers of your own plugins and claude.ai while such a plugin waits.
+  - A repo's `.codex/config.toml` can't turn a plugin back on that you turned off.
+  - Codex wants a yes of its own for a plugin's hooks. `y` gives it that one too, so you don't have to open Codex.
+  - Antigravity runs the plugins in a repo's `.agents/plugins` without asking, and Kael can't hold them back. It tells you when there is one.
+  - A plugin that a folder added with `/permissions dir` turns on stays off, unless you have it on yourself.
+  - When a repo's settings put a plugin marketplace in the place of one of yours, Claude goes without those settings. Your plugins would come from the repo's one from then on, in every project.
+
 - **"Always allow" says yes only to what it names.** This is about a project without git, such as an unpacked zip, that comes with its own `.claude/settings.local.json`. A yes that Kael saved there could count for more than that. Now everything else in the file waits: Kael says so on your next message, `/hooks trust` says yes to it, and `/permissions dir <folder>` to a folder. Until then Claude Code runs without the file, and Kael goes by the rules you approved.
   - Where you used "always allow" in such a folder before and it still has no git, Kael asks about the whole file once, also about rules of your own, since it can't tell them from what came with the project.
   - What waits goes on waiting after `git init`. So does what was in the file while it was committed, once the file no longer is.

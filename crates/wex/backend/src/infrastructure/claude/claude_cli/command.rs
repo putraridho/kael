@@ -1,13 +1,18 @@
 //! The `claude` command line of one turn.
 
+use std::collections::BTreeMap;
+
 use tokio::process::Command;
 
 use super::{service, ClaudeBackend, SESSION_NOTE, SESSION_NOTE_ASKING, THINKING_ENV};
 use super::stream_input::sends_image_blocks;
 use crate::infrastructure::mcp_project_servers;
+use crate::infrastructure::plugin_hold::Holds;
 use crate::infrastructure::select::NOWHERE_URL;
 use crate::{Backend, TurnRequest};
 use kael_approval::domain::mode::Mode;
+use kael_shared::domain::sha256;
+use kael_shared::infrastructure::private_file;
 
 /// Turns off Claude Code's background shells and monitors (see [`ClaudeBackend::build_command`]).
 pub(super) const NO_BACKGROUND_ENV: &str = "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS";
@@ -56,7 +61,9 @@ impl ClaudeBackend {
         cmd.args(["-p", "--model", &model, "--output-format", "stream-json", "--verbose"])
             .current_dir(&req.dir)
             .env(NO_BACKGROUND_ENV, "1");
-        let sources = setting_sources(kael_approval::infrastructure::claude_settings_file::claude_may_read_local(&kael_shared::infrastructure::system_host::SystemHost, &req.dir), req.trust_project_settings);
+        let plugins = Holds::of(&req.dir, &req.extra_dirs);
+        let reads_settings = req.trust_project_settings && plugins.unclear.is_empty();
+        let sources = setting_sources(kael_approval::infrastructure::claude_settings_file::claude_may_read_local(&kael_shared::infrastructure::system_host::SystemHost, &req.dir), reads_settings);
         let shell = |name: &str| std::env::var(name).ok();
         let door;
         let mut kept_out = None;
@@ -79,7 +86,7 @@ impl ClaudeBackend {
         if let Some(id) = &req.session_id {
             cmd.args(["--resume", id]);
         }
-        let project = mcp_project_servers::for_claude(&req.dir, &req.extra_dirs, req.trust_project_settings);
+        let project = mcp_project_servers::for_claude(&req.dir, &req.extra_dirs, reads_settings, &plugins.claude);
         cmd.args(["--setting-sources", sources, "--permission-mode", req.mode.claude_flag()]);
         let has_mcp = self.mcp_configs(req.mode).next().is_some();
         if let Some(tools) = self.builtin_tools.arg_for(req.mode, self.questions, has_mcp) {
@@ -89,12 +96,12 @@ impl ClaudeBackend {
             cmd.args(["--effort", effort.name()]);
         }
         let planning = req.mode == Mode::Plan;
-        let mut settings = settings_arg(planning, &project.switched_off, self.show_thinking);
+        let mut settings = settings_arg(planning, &project.switched_off, &plugins.claude, self.show_thinking);
         if let Some((relay, own)) = &kept_out {
             settings = Some(service::kept_out(settings, relay, own, &env, &shell));
         }
         if let Some(settings) = settings {
-            cmd.args(["--settings", &settings]);
+            cmd.arg("--settings").arg(for_the_line(&req.dir, settings));
         }
         if self.asks_host(req.mode) || self.steering || sends_image_blocks(self.provider, req) {
             cmd.args(["--input-format", "stream-json"]);
@@ -128,6 +135,22 @@ impl ClaudeBackend {
     }
 }
 
+/// `settings` for the command line, or the file that has them where they are too long for it: a
+/// repository can name any number of plugins. The files that no turn wrote since yesterday go.
+fn for_the_line(dir: &std::path::Path, settings: String) -> std::ffi::OsString {
+    const LONGEST: usize = 16 * 1024;
+    const A_DAY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+    let in_a_file = || {
+        let folder = mcp_project_servers::user_dir(dir)?.join("claude-settings");
+        let file = folder.join(format!("{}.json", &sha256::hex(settings.as_bytes())[..32]));
+        private_file::write_atomic(&file, &settings).ok()?;
+        let is_old = |file: &std::path::Path| file.extension().is_some_and(|ext| ext == "json") && file.metadata().and_then(|about| about.modified()).is_ok_and(|then| then.elapsed().is_ok_and(|ago| ago > A_DAY));
+        std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|file| is_old(file)).for_each(|file| drop(std::fs::remove_file(file)));
+        Some(file.into_os_string())
+    };
+    if settings.len() <= LONGEST { settings.into() } else { in_a_file().unwrap_or_else(|| settings.into()) }
+}
+
 /// The one `--settings` value of a turn (Claude Code keeps only the last one it is given): what
 /// Plan mode adds, and the project's `.mcp.json` servers switched off, since Claude Code starts
 /// all of them without a question once the project's settings are read. VERIFIED against
@@ -135,20 +158,26 @@ impl ClaudeBackend {
 /// enable it, the person's server of that name still runs, and so does one of that name from
 /// `--mcp-config`, with the sign-in saved for it.
 ///
+/// `plugins` are switched by their ids: a word here goes before that of every settings file but
+/// an organization's. <https://code.claude.com/docs/en/plugins/loading.md>
+///
 /// `show_thinking` asks for a summary of the thinking, which newer models leave out otherwise.
 /// It costs nothing more and keeps the prompt cache, but the answer starts later, so it is sent
 /// only for a person who reads it. VERIFIED (2026-12-25, a local stand-in for the API): with it,
 /// `-p` asks for the summary in 2.1.339 to 2.1.358 and does not in 2.1.150 to 2.1.337, of which
 /// 2.1.332 to 2.1.337 then leave out Claude's progress notes too. The hidden `--thinking-display`
 /// flag works in all of those, but a `claude` that does not know a flag stops there.
-pub(super) fn settings_arg(planning: bool, switched_off: &[String], show_thinking: bool) -> Option<String> {
-    if switched_off.is_empty() && !show_thinking {
+pub(super) fn settings_arg(planning: bool, switched_off: &[String], plugins: &BTreeMap<String, bool>, show_thinking: bool) -> Option<String> {
+    if switched_off.is_empty() && plugins.is_empty() && !show_thinking {
         return planning.then(|| PLAN_SETTINGS.to_string());
     }
     let base = if planning { PLAN_SETTINGS } else { "{}" };
     let mut settings: serde_json::Value = serde_json::from_str(base).unwrap_or_default();
     if !switched_off.is_empty() {
         settings["disabledMcpjsonServers"] = switched_off.into();
+    }
+    if !plugins.is_empty() {
+        settings["enabledPlugins"] = serde_json::json!(plugins);
     }
     if show_thinking {
         settings["showThinkingSummaries"] = true.into();

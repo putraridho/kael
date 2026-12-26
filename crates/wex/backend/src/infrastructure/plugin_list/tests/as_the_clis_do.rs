@@ -120,7 +120,7 @@ fn a_plugin_that_is_on_and_not_here_says_who_turned_it_on() {
 fn a_plugin_among_claudes_skills_waits_for_trust_when_it_is_the_projects_and_one_of_a_name_counts() {
     let world = World::new();
     demo(&world.at("project/.claude/skills/demo"));
-    assert!(why(&world.one(), Provider::Claude).contains("a folder that you trust there"));
+    assert!(why(&world.one(), Provider::Claude).contains("this project turns it on"));
     demo(&world.at(".claude/skills/mine"));
     let both = read(&world.sources());
     assert_eq!(row(&both, "demo", Place::Everywhere).and_then(|mine| state(mine, Provider::Claude)), Some(&State::On));

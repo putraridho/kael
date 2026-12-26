@@ -10,7 +10,8 @@ use serde_json::Value;
 
 use super::super::market::{by_name, Markets};
 use super::super::State;
-use super::{market, named, Found, Reading, Switches};
+use super::super::asked::Switches;
+use super::{market, named, Found, Reading};
 use crate::infrastructure::mcp_change::files::same_file;
 use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::mcp_project_servers::{folders_of_the_repository, real_dir, settings};
@@ -29,6 +30,16 @@ struct Switchboard {
     /// What Claude Code's settings of the person switch, by name: off under one marketplace is
     /// off. None of it counts once Grok has imported them, and `None` when it can't be read.
     claudes: Option<Switches>,
+}
+
+/// What is known of Grok once the person's own plugins are read.
+pub(super) struct Groks {
+    home: PathBuf,
+    claude: Option<PathBuf>,
+    folders: Vec<PathBuf>,
+    board: Switchboard,
+    /// The config of each of the project's folders that is not the person's.
+    configs: Vec<Option<Value>>,
 }
 
 /// Whether Grok takes a plugin called `name`.
@@ -119,10 +130,10 @@ fn expanded(path: &str, home: Option<&Path>) -> Option<PathBuf> {
 }
 
 impl Reading<'_> {
-    /// The person's own come first, so that a project that brings many takes no time from them. Of
+    /// The person's own, and those that Claude Code has. Of
     /// two that Claude Code has under one name Grok takes one, now this one and now that.
-    pub(super) fn groks(&mut self) {
-        let Some(home) = self.from.grok.clone() else { return };
+    pub(super) fn groks(&mut self) -> Option<Groks> {
+        let home = self.from.grok.clone()?;
         let claude = self.from.home.as_ref().map(|home| home.join(".claude"));
         let folders = folders_of_the_repository(&self.from.dir);
         let config = self.settings_of_grok(&home);
@@ -138,7 +149,7 @@ impl Reading<'_> {
         for one in own {
             if one.is_the_first(&mut names) {
                 let state = board.stands(&one, false, false);
-                self.add(one.found, false, |_| state);
+                self.add(one.found, false, |_| state.into());
             }
         }
         let claudes: Vec<Candidate> = claude.as_deref().map(|claude| self.of_claude(claude)).unwrap_or_default().into_iter().filter(|one| !names.iter().any(|name| name == one.name())).collect();
@@ -148,7 +159,7 @@ impl Reading<'_> {
                 State::On if is_one_of_two => State::Installed,
                 state => state,
             };
-            self.add(one.found.clone(), true, |_| state);
+            self.add(one.found.clone(), true, |_| state.into());
         }
         names.extend(claudes.iter().filter(|one| one.counts()).map(|one| one.name().to_string()));
         for one in self.in_paths(board.config.as_ref(), None) {
@@ -158,10 +169,10 @@ impl Reading<'_> {
                     State::On if !is_at_home => State::Unused(AWAY.into()),
                     state => state,
                 };
-                self.add(one.found, false, |_| state);
+                self.add(one.found, false, |_| state.into());
             }
         }
-        self.groks_of_the_project(&home, claude.as_deref(), &folders, &board, projects);
+        Some(Groks { home, claude, folders, board, configs: projects })
     }
 
     /// The person's config with what an organization sets around it: `managed_config.toml` where
@@ -185,12 +196,13 @@ impl Reading<'_> {
 
     /// Those that the repository brings, the nearest first. Each takes the place of the person's
     /// of its name, whether the folder is trusted or not.
-    fn groks_of_the_project(&mut self, home: &Path, claude: Option<&Path>, folders: &[PathBuf], board: &Switchboard, configs: Vec<Option<Value>>) {
+    pub(super) fn groks_of_the_project(&mut self, known: &Groks) {
+        let Groks { home, claude, folders, board, configs } = known;
         let Some(root) = folders.last() else { return };
         let trusts = self.settings(&home.join("trusted_folders.toml"), true);
         let all_trusted = self.from.grok_trusts_all || board.config.as_ref().is_some_and(|config| config["folder_trust"]["enabled"] == false);
         let is_trusted = all_trusted || self.from.home.as_deref().is_some_and(|home| same_file(home, root)) || trusts["folders"][root.display().to_string()]["trusted"] == true;
-        let persons: Vec<PathBuf> = [Some(home), claude].into_iter().flatten().map(|home| home.join("plugins")).collect();
+        let persons: Vec<PathBuf> = [Some(home), claude.as_ref()].into_iter().flatten().map(|home| home.join("plugins")).collect();
         let (mut names, mut theirs): (Vec<String>, Vec<Candidate>) = Default::default();
         for at in folders.iter().flat_map(|at| [".grok/plugins", ".claude/plugins"].map(|kind| at.join(kind))) {
             if persons.iter().any(|own| same_file(&at, own)) {
@@ -209,7 +221,7 @@ impl Reading<'_> {
                     State::On if !is_trusted => State::NeedsYes(TRUST.into()),
                     state => state,
                 };
-                self.add(one.found, false, |_| state);
+                self.add(one.found, false, |_| state.into());
             }
         }
         for listed in self.read.plugins.iter_mut().filter(|listed| names.contains(&listed.name)) {
@@ -219,11 +231,11 @@ impl Reading<'_> {
             }
         }
         if is_trusted {
-            for (at, config) in folders.iter().zip(&configs) {
+            for (at, config) in folders.iter().zip(configs) {
                 for one in self.in_paths(config.as_ref(), Some(at)) {
                     if one.is_the_first(&mut names) {
                         let state = board.stands(&one, false, true);
-                        self.add(one.found, false, |_| state);
+                        self.add(one.found, false, |_| state.into());
                     }
                 }
             }

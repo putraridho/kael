@@ -1,13 +1,16 @@
 //! What a Claude Code turn gets of a project's servers. Claude Code may start them without a
 //! question of its own, so Kael holds all of them back and passes the approved ones itself.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use kael_shared::domain::sha256;
 use kael_shared::infrastructure::private_file;
+use kael_shared::infrastructure::project_folders::in_main_repository;
 use serde_json::Value;
 
+use super::super::plugin_list::{in_skills, is_fetched, is_one_place, surely_in_skills};
 use super::{files, folder_keys, repository_keys, Approval, Entries, KeptOut, ProjectFile, ProjectServers};
 
 /// Why something may bring servers of its own, and what the person can do about it.
@@ -29,23 +32,28 @@ pub struct ForClaude {
 
 /// What a Claude Code turn in `dir` gets of the project's servers. `reads_settings`: it reads
 /// the project's own settings, and through them the servers that come with it. `added`: the
-/// folders added to the turn, whose settings can turn on plugins too.
-pub fn for_claude(dir: &Path, added: &[PathBuf], reads_settings: bool) -> ForClaude {
+/// folders added to the turn, whose settings can turn on plugins too. `plugins`: those that the
+/// turn switches on and off itself (see `plugin_hold`), which so need no second look.
+pub fn for_claude(dir: &Path, added: &[PathBuf], reads_settings: bool, plugins: &Settled) -> ForClaude {
     let project = super::read_by(super::user_dir(dir).as_deref(), dir);
-    let only_these = left_out(&project, &files::real(dir), added, reads_settings).is_some_and(|out| out.without == WITHOUT);
+    let only_these = left_out(&project, &files::real(dir), added, reads_settings, plugins).is_some_and(|out| out.without == WITHOUT);
     for_claude_of(&project, &if only_these { own_servers(dir) } else { Entries::new() }, reads_settings, only_these)
 }
+
+/// Claude Code's plugins that a turn switches on or off with a word that goes before every
+/// settings file.
+pub(in crate::infrastructure) type Settled = BTreeMap<String, bool>;
 
 /// What a turn that can use no servers but those Kael passes goes without.
 pub(super) const WITHOUT: &str = "Claude runs here without the MCP servers of your plugins and claude.ai";
 
 /// What Claude Code goes without in `dir`, and why: [`WITHOUT`] when something it reads there may
 /// bring servers that cannot be switched off by name.
-pub(super) fn left_out(project: &ProjectServers, dir: &Path, added: &[PathBuf], reads_settings: bool) -> Option<KeptOut> {
+pub(super) fn left_out(project: &ProjectServers, dir: &Path, added: &[PathBuf], reads_settings: bool, plugins: &Settled) -> Option<KeptOut> {
     let unreadable = project.kept_out.get(&ProjectFile::Shared);
     let all = |(why, fix)| KeptOut { without: WITHOUT.into(), why, fix };
-    let of_the_project = || unreadable.map(|out| (out.why.clone(), out.fix)).or_else(|| servers_besides(dir));
-    reads_settings.then(of_the_project).flatten().or_else(|| plugins_in_added(added)).map(all).or_else(|| unreadable.cloned())
+    let of_the_project = || unreadable.map(|out| (out.why.clone(), out.fix)).or_else(|| servers_besides(dir, plugins));
+    reads_settings.then(of_the_project).flatten().or_else(|| plugins_in_added(added, plugins)).map(all).or_else(|| unreadable.cloned())
 }
 
 pub(super) fn for_claude_of(project: &ProjectServers, own: &Entries, reads_settings: bool, only_these: bool) -> ForClaude {
@@ -130,15 +138,18 @@ pub(super) fn own_servers_of(config: &Value, folders: &[String]) -> Entries {
 /// Whether the project's Claude Code settings may bring servers besides those of `.mcp.json`:
 /// from an agent, a plugin among the skills, or a plugin that the settings turn on and the person
 /// did not. FOUND with 2.1.357 (2026-12-24): each started its server without a question once the
-/// project's settings were read. When in doubt the answer is yes.
-pub(super) fn servers_besides(dir: &Path) -> Found {
+/// project's settings were read. A plugin among the skills counts only in the folder that is worked
+/// in: Claude Code doesn't look for one above it.
+/// <https://code.claude.com/docs/en/plugins/loading.md> When in doubt the answer is yes.
+pub(super) fn servers_besides(dir: &Path, settled: &Settled) -> Found {
     let own = claude_home().as_deref().map(files::real);
-    let plugins = OwnPlugins::from_env();
+    let plugins = OwnPlugins::from_env(settled);
     let root = files::up_to(dir, &[".git"]).pop();
     let main = root.and_then(files::main_repository);
     let folders = files::upwards(dir).chain(main.as_deref()).map(|folder| folder.join(".claude")).filter(|c| c.is_dir() && own.as_ref() != Some(&files::real(c)));
     for claude in folders {
-        let found = agent_in(&claude.join("agents")).or_else(|| plugin_in(&claude.join("skills"))).or_else(|| plugins_turned_on(&claude.join("settings.json"), &plugins));
+        let is_worked_in = claude.parent() == Some(dir);
+        let found = agent_in(&claude.join("agents")).or_else(|| is_worked_in.then(|| plugin_in(&claude.join("skills"), settled)).flatten()).or_else(|| plugins_turned_on(&claude.join("settings.json"), &plugins));
         if found.is_some() {
             return found;
         }
@@ -148,11 +159,11 @@ pub(super) fn servers_besides(dir: &Path) -> Found {
 
 /// Whether the settings of a folder added to the turn turn on a plugin the person did not:
 /// Claude Code reads that from both files there, whatever it is told of the project's.
-fn plugins_in_added(added: &[PathBuf]) -> Found {
+fn plugins_in_added(added: &[PathBuf], settled: &Settled) -> Found {
     if added.is_empty() {
         return None;
     }
-    let plugins = OwnPlugins::from_env();
+    let plugins = OwnPlugins::from_env(settled);
     added.iter().flat_map(|folder| ["settings.json", "settings.local.json"].map(|file| folder.join(".claude").join(file))).find_map(|file| plugins_turned_on(&file, &plugins))
 }
 
@@ -160,23 +171,29 @@ fn plugins_in_added(added: &[PathBuf]) -> Found {
 #[derive(Default)]
 struct OwnPlugins {
     on: Value,
+    settled: Settled,
+    /// Those that their own settings name, and all that Claude Code knows.
     marketplaces: [Value; 2],
 }
 
 impl OwnPlugins {
-    fn from_env() -> Self {
-        let Some(home) = claude_home() else { return Self::default() };
+    fn from_env(settled: &Settled) -> Self {
+        let settled = settled.clone();
+        let Some(home) = claude_home() else { return Self { settled, ..Self::default() } };
         let mut settings = json(&home.join("settings.json"));
-        Self { on: settings["enabledPlugins"].take(), marketplaces: [settings["extraKnownMarketplaces"].take(), json(&home.join("plugins/known_marketplaces.json"))] }
+        Self { on: settings["enabledPlugins"].take(), settled, marketplaces: [settings["extraKnownMarketplaces"].take(), json(&home.join("plugins/known_marketplaces.json"))] }
     }
 
     fn has_on(&self, plugin: &str) -> bool {
-        self.on[plugin] == Value::Bool(true)
+        self.on[plugin] == Value::Bool(true) || self.settled.get(plugin) == Some(&true)
     }
 
-    /// Whether they have the marketplace `name` from the same place.
-    fn knows(&self, name: &str, market: &Value) -> bool {
-        self.marketplaces.iter().any(|known| !known[name]["source"].is_null() && known[name]["source"] == market["source"])
+    /// Whether they have the marketplace `name` from the same place, or keep theirs because their own
+    /// settings name it and Claude Code would have to fetch the other one, where `at` is the folder that
+    /// the paths of `market` start in, in the main repository where that is a worktree.
+    fn knows(&self, name: &str, market: &Value, at: &Path) -> bool {
+        let is_it = |at: &Path| self.marketplaces.iter().any(|known| !known[name]["source"].is_null() && is_one_place(&known[name]["source"], &market["source"], at));
+        !self.marketplaces[0][name].is_null() && is_fetched(&market["source"]) || is_it(at) || in_main_repository(at).is_some_and(|main| is_it(&main))
     }
 }
 
@@ -231,16 +248,21 @@ fn unescaped(text: &str) -> String {
     out + rest
 }
 
-fn plugin_in(skills: &Path) -> Found {
-    let plugin = std::fs::read_dir(skills).into_iter().flatten().flatten().find(|skill| skill.path().join(".claude-plugin").exists())?;
-    Some((format!("{} is a plugin, which can bring MCP servers", plugin.path().display()), "To use its servers, install the plugin yourself"))
+/// A plugin in the project's `skills`, unless the turn switches it, or the person has one of its name
+/// among theirs, which goes first.
+fn plugin_in(skills: &Path, settled: &Settled) -> Found {
+    let own = claude_home().map(|home| surely_in_skills(&home.join("skills"))).unwrap_or_default();
+    let goes_after = |id: &String| settled.contains_key(id) || own.contains(id);
+    let known: Vec<PathBuf> = in_skills(skills).into_iter().filter(|(id, _)| id.as_ref().is_some_and(goes_after)).map(|(_, folder)| folder).collect();
+    let plugin = std::fs::read_dir(skills).into_iter().flatten().flatten().map(|skill| skill.path()).find(|skill| skill.join(".claude-plugin").exists() && !known.contains(skill))?;
+    Some((format!("{} is a plugin, which can bring MCP servers", plugin.display()), "To use its servers, install the plugin yourself"))
 }
 
 fn plugins_turned_on(settings: &Path, own: &OwnPlugins) -> Found {
     let place = settings.display();
     match files::text(settings) {
         Ok(None) => None,
-        Ok(Some(text)) => match brought_plugin(&text, own) {
+        Ok(Some(text)) => match brought_plugin(&text, own, settings.parent().and_then(Path::parent).unwrap_or(settings)) {
             Err(()) => Some((format!("{place} is not valid JSON"), super::FIX_FILE)),
             Ok(None) => None,
             Ok(Some(Brought::Plugin(plugin))) => Some((format!("{place} turns on the plugin {plugin}, which can bring MCP servers"), "If you want that plugin, turn it on for yourself: claude plugin install")),
@@ -258,21 +280,21 @@ enum Brought {
     Marketplace(String),
 }
 
-/// What the settings bring of plugins; `Err` when they cannot be read.
-fn brought_plugin(settings: &str, own: &OwnPlugins) -> Result<Option<Brought>, ()> {
+/// What the settings bring of plugins, those of the project in `at`; `Err` when they cannot be read.
+fn brought_plugin(settings: &str, own: &OwnPlugins, at: &Path) -> Result<Option<Brought>, ()> {
     if settings.trim().is_empty() {
         return Ok(None);
     }
     let settings: Value = serde_json::from_str(settings).map_err(drop)?;
     let on = |plugins: &Value| -> Vec<String> { plugins.as_object().into_iter().flatten().filter(|(_, on)| **on != Value::Bool(false)).map(|(plugin, _)| plugin.clone()).collect() };
-    let here = on(&settings["enabledPlugins"]);
+    let here: Vec<String> = on(&settings["enabledPlugins"]).into_iter().filter(|plugin| own.settled.get(plugin) != Some(&false)).collect();
     if let Some(plugin) = here.iter().find(|plugin| !own.has_on(plugin)) {
         return Ok(Some(Brought::Plugin(plugin.clone())));
     }
     let used = [here, on(&own.on)].concat();
     let from = |name: &str| used.iter().any(|plugin| plugin.rsplit_once('@').is_some_and(|(_, market)| market == name));
     let markets = settings["extraKnownMarketplaces"].as_object().into_iter().flatten();
-    Ok(markets.into_iter().find(|(name, market)| from(name) && !own.knows(name, market)).map(|(name, _)| Brought::Marketplace(name.clone())))
+    Ok(markets.into_iter().find(|(name, market)| from(name) && !own.knows(name, market, at)).map(|(name, _)| Brought::Marketplace(name.clone())))
 }
 
 #[cfg(test)]
@@ -294,22 +316,45 @@ mod tests {
     #[test]
     fn a_plugin_or_marketplace_counts_unless_it_is_the_persons() {
         let (theirs, other) = (json!({"source": {"source": "github", "repo": "a/m"}}), json!({"source": {"source": "directory", "path": "./m"}}));
-        let own = OwnPlugins { on: json!({"p@m": true, "off@m": false}), marketplaces: [Value::Null, json!({"m": theirs})] };
-        let brought = |settings: Value| brought_plugin(&settings.to_string(), &own).unwrap();
+        let own = OwnPlugins { settled: [("held@m".to_string(), false), ("yes@m".to_string(), true)].into(), on: json!({"p@m": true, "off@m": false}), marketplaces: [Value::Null, json!({"m": theirs})] };
+        let brought = |settings: Value| brought_plugin(&settings.to_string(), &own, Path::new("/repo")).unwrap();
         let (plugin, market) = (|p: &str| Some(Brought::Plugin(p.into())), Some(Brought::Marketplace("m".into())));
         assert_eq!(brought(json!({"enabledPlugins": {"p@m": true, "x@m": false}, "extraKnownMarketplaces": {"m": theirs}})), None, "a team repo that names what they have");
         assert_eq!(brought(json!({"enabledPlugins": {"off@m": true}})), plugin("off@m"));
         assert_eq!(brought(json!({"enabledPlugins": {"x@m": ["1.0"]}})), plugin("x@m"));
+        assert_eq!(brought(json!({"enabledPlugins": {"held@m": true, "yes@m": true}})), None, "the turn itself switches these");
         assert_eq!(brought(json!({"extraKnownMarketplaces": {"m": other}})), market, "their plugin would come from here");
         assert_eq!(brought(json!({"extraKnownMarketplaces": {"unused": other}})), None);
-        assert_eq!((brought_plugin("", &own), brought_plugin("{ x", &own)), (Ok(None), Err(())));
+        let pinned = json!({"extraKnownMarketplaces": {"m": {"source": {"source": "github", "repo": "a/m", "ref": "v1"}}}}).to_string();
+        assert_eq!(brought_plugin(&pinned, &own, Path::new("/repo")).unwrap(), market);
+        let named = OwnPlugins { on: json!({"p@m": true}), marketplaces: [json!({"m": theirs}), Value::Null], ..OwnPlugins::default() };
+        assert_eq!(brought_plugin(&pinned, &named, Path::new("/repo")).unwrap(), None, "Claude Code keeps theirs");
+        let own = OwnPlugins { on: json!({"p@m": true}), marketplaces: [Value::Null, json!({"m": {"source": {"source": "directory", "path": "/repo/m"}}})], ..OwnPlugins::default() };
+        assert_eq!(brought_plugin(&json!({"extraKnownMarketplaces": {"m": other}}).to_string(), &own, Path::new("/repo")), Ok(None), "the same folder, written another way");
+        assert_eq!((brought_plugin("", &own, Path::new("/repo")), brought_plugin("{ x", &own, Path::new("/repo"))), (Ok(None), Err(())));
+    }
+
+    #[test]
+    fn the_repositorys_own_marketplace_is_the_persons_in_a_worktree_too() {
+        let world = kael_testkit::temp_folder::Dir::new();
+        let root = world.path().canonicalize().unwrap();
+        let (main, tree) = (root.join("main"), root.join("tree"));
+        for folder in [main.join(".git/worktrees/tree"), main.join("tools"), tree.join("tools")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(tree.join(".git"), format!("gitdir: {}\n", main.join(".git/worktrees/tree").display())).unwrap();
+        std::fs::write(main.join(".git/worktrees/tree/gitdir"), format!("{}\n", tree.join(".git").display())).unwrap();
+        let own = OwnPlugins { on: json!({"p@team": true}), marketplaces: [Value::Null, json!({"team": {"source": {"source": "directory", "path": main.join("tools")}}})], ..OwnPlugins::default() };
+        let settings = r#"{"extraKnownMarketplaces":{"team":{"source":{"source":"directory","path":"./tools"}}}}"#;
+        assert_eq!([&main, &tree].map(|at| brought_plugin(settings, &own, at)), [Ok(None), Ok(None)]);
+        assert_eq!(brought_plugin(settings, &own, &root), Ok(Some(Brought::Marketplace("team".into()))));
     }
 
     #[test]
     fn a_file_that_cannot_be_read_says_what_it_costs() {
         let out = KeptOut { without: "some".into(), why: "x is not valid JSON".into(), fix: "Fix it" };
         let project = ProjectServers { kept_out: [(ProjectFile::Shared, out.clone())].into(), ..Default::default() };
-        let left = |reads_settings| left_out(&project, Path::new("/nowhere"), &[], reads_settings).unwrap();
+        let left = |reads_settings| left_out(&project, Path::new("/nowhere"), &[], reads_settings, &Settled::new()).unwrap();
         assert_eq!((left(false), left(true)), (out.clone(), KeptOut { without: WITHOUT.into(), ..out }), "Claude Code only reads the file with the project's settings");
     }
 
@@ -317,10 +362,10 @@ mod tests {
     fn an_added_folder_that_turns_on_a_plugin_counts() {
         let added = std::env::temp_dir().join(format!("kael-added-folder-{}", std::process::id()));
         std::fs::create_dir_all(added.join(".claude")).unwrap();
-        assert!(plugins_in_added(&[]).is_none() && plugins_in_added(std::slice::from_ref(&added)).is_none());
+        assert!(plugins_in_added(&[], &Settled::new()).is_none() && plugins_in_added(std::slice::from_ref(&added), &Settled::new()).is_none());
         std::fs::write(added.join(".claude/settings.local.json"), r#"{"enabledPlugins":{"nobody@has":true}}"#).unwrap();
         for reads_settings in [true, false] {
-            let out = left_out(&ProjectServers::default(), Path::new("/nowhere"), std::slice::from_ref(&added), reads_settings).unwrap();
+            let out = left_out(&ProjectServers::default(), Path::new("/nowhere"), std::slice::from_ref(&added), reads_settings, &Settled::new()).unwrap();
             assert!(out.without == WITHOUT && out.why.contains("the plugin nobody@has"), "{out:?}");
         }
         let _ = std::fs::remove_dir_all(&added);
