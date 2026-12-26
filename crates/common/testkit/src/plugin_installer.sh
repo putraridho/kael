@@ -3,7 +3,8 @@
 # cache, and settings that name what is there. $0.angry: it refuses. $0.other: it installs something
 # else than Kael read. $0.sly: only a script is another one. $0.keeps: it deletes nothing. $0.liar:
 # it says that it did what it didn't. Claude Code keeps what the marketplace says of the plugin in its
-# own way, which is in said/$name of the marketplace. $0.stale: it finds no newer version. A marketplace that is no folder is the one in $FAKE_MARKET.
+# own way, which is in said/$name of the marketplace. $0.stale: it finds no newer version. A plugin with a
+# file is-here is installed for the project too. A marketplace that is no folder is the one in $FAKE_MARKET.
 echo "$*" >> "$0.log"; pwd >> "$0.at"
 who=$(basename "$0")
 claude="${CLAUDE_CONFIG_DIR:-$HOME/.claude}" codex="${CODEX_HOME:-$HOME/.codex}"
@@ -36,9 +37,13 @@ for file in "$root"/known/*; do [ -f "$file" ] || continue; m=$(basename "$file"
 source_type = \"$kind\"
 source = \"$from\""
 done
-for at in "$root"/cache/*/*; do grep -q yes "$at/is-there" 2>/dev/null || continue; id="$(basename "$at")@$(basename "$(dirname "$at")")"
+for at in "$root"/cache/*/*; do grep -q yes "$at/is-there" "$at/is-here" 2>/dev/null || continue; id="$(basename "$at")@$(basename "$(dirname "$at")")"
   said="$(cat "$(cat "$root/known/$(basename "$(dirname "$at")")")/said/$(basename "$at")" 2>/dev/null)"
-  plugins="$plugins${plugins:+,}\"$id\":[{\"scope\":\"user\",\"installPath\":\"$at/1\",\"entryDeclarations\":{\"strict\":true,\"sourceIsExternal\":true$said}}]"
+  copy="\"installPath\":\"$at/1\",\"entryDeclarations\":{\"strict\":true,\"sourceIsExternal\":true$said}}"
+  grep -q yes "$at/is-there" 2>/dev/null && its="{\"scope\":\"user\",$copy" || its=
+  [ -e "$at/is-here" ] && its="$its${its:+,}{\"scope\":\"local\",\"projectPath\":\"$HOME/project\",$copy"
+  plugins="$plugins${plugins:+,}\"$id\":[$its]"
+  grep -q yes "$at/is-there" 2>/dev/null || continue
   [ -e "$at/is-off" ] && is=false || is=true
   on="$on${on:+,}\"$id\":$is"
   toml="$toml

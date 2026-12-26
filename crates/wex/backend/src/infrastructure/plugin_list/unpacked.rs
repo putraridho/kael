@@ -59,7 +59,10 @@ impl Unpacked {
     pub(in crate::infrastructure) fn made_into_antigravitys(folder: &Path) -> Self {
         let mut claudes = Self::read(folder, &Value::Null, Provider::Claude);
         claudes.files.parts.unread.extend(parts::agents_that_bring_more(folder, &Manifest::of(folder, Provider::Claude), Provider::Claude));
-        let without = without(Provider::Antigravity, &claudes.files, &Manifest::default(), Instant::now() + PATIENCE);
+        let mut without = without(Provider::Antigravity, &claudes.files, &Manifest::default(), Instant::now() + PATIENCE);
+        let is_theme = |other: &parts::Other| other.kind == parts::THEMES;
+        without.extend(claudes.files.parts.others.iter().filter(|other| is_theme(other)).map(|other| other.kind.to_string()));
+        claudes.files.parts.others.retain(|other| !is_theme(other));
         Self { without, needs: Vec::new(), ..claudes }
     }
 

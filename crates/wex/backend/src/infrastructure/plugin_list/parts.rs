@@ -42,6 +42,7 @@ const LANGUAGE_SERVERS: &str = "language servers";
 const MONITORS: &str = "monitors";
 /// Programs that the Antigravity App starts and keeps running.
 const SIDECARS: &str = "sidecars";
+pub(super) const THEMES: &str = "themes";
 /// JavaScript that Claude Code runs in its own process.
 const MODULES: &str = "code in Claude";
 /// Commands that the AI can call by their name while the plugin is on.
@@ -168,10 +169,10 @@ pub struct Other {
 const OTHERS: [(&str, &str, Other); 9] = [
     (".lsp.json", "lspServers", Other { kind: LANGUAGE_SERVERS, by: &[Provider::Claude, Provider::Grok] }),
     ("monitors", "monitors", Other { kind: MONITORS, by: &[Provider::Claude] }),
-    ("themes", "themes", Other { kind: "themes", by: &[Provider::Claude] }),
+    ("themes", "themes", Other { kind: THEMES, by: &[Provider::Claude, Provider::Antigravity] }),
     ("output-styles", "outputStyles", Other { kind: "output styles", by: &[Provider::Claude] }),
     (WORKFLOWS, WORKFLOWS, Other { kind: WORKFLOWS, by: &[Provider::Claude] }),
-    ("bin", "bin", Other { kind: SHELL, by: &[Provider::Claude, Provider::Antigravity] }),
+    ("bin", "bin", Other { kind: SHELL, by: &[Provider::Claude] }),
     (".app.json", "apps", Other { kind: "ChatGPT apps", by: &[Provider::Codex] }),
     (SIDECARS, SIDECARS, Other { kind: SIDECARS, by: &[Provider::Antigravity] }),
     ("rules", "rules", Other { kind: "rules", by: &[Provider::Antigravity] }),
@@ -691,7 +692,8 @@ fn commands(folder: &Path, manifest: &Manifest, provider: Provider, unread: &mut
 /// The folders with a `SKILL.md`; the plugin's own when it has one there and no `skills`. Codex and
 /// Grok look below them too. Claude Code calls one whose folder is named itself, or is the plugin's,
 /// by the name in its text, unless it lies in `skills` as the others do. The folder of one of those
-/// has a `-` for each letter that isn't plain.
+/// has a `-` for each letter that isn't plain. One that is the whole plugin has the name in its text in
+/// the others too: they keep a plugin in a folder with a name of their own.
 /// FOUND with codex 0.180.0, grok 1.0.116 and claude 2.1.358 (2026-12-25).
 fn skills(folder: &Path, manifest: &Manifest, provider: Provider, unread: &mut Vec<String>) -> Vec<TextFile> {
     const FILE: &str = "SKILL.md";
@@ -721,6 +723,9 @@ fn skills(folder: &Path, manifest: &Manifest, provider: Provider, unread: &mut V
     }
     let is_plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
     let called = |at: &PathBuf| {
+        if provider != Provider::Claude && *at == *folder {
+            return said_name(&at.join(FILE)).or_else(|| Some(manifest.name_in(folder)));
+        }
         let is_named = provider == Provider::Claude && named.contains(at) && at.parent() != Some(&folder.join("skills"));
         let own = Some(at).filter(|_| is_named).and_then(|at| said_name(&at.join(FILE)));
         let name = at.file_name()?.to_string_lossy().into_owned();
@@ -935,14 +940,25 @@ pub(super) fn agents_that_bring_more(folder: &Path, manifest: &Manifest, provide
     unread.into_iter().chain(more).collect()
 }
 
-/// Whether the file of an agent says something in its header that starts something, or could.
+/// Whether the file of an agent says something in its header that starts something, or could, or names
+/// more than the page shows: a plugin or an agent, or a skill or a rule by its path. In Claude Code a skill
+/// is named by its name there, which leads nowhere in Antigravity unless there is something of that name
+/// beside the agent.
 fn can_bring_more(file: &Path) -> bool {
-    const WORDS: [&str; 3] = ["mcpServers", "hooks", "commandExecutionPolicy"];
+    const WORDS: [&str; 7] = ["mcpServers", "hooks", "commandExecutionPolicy", "plugins", "agents", "skills", "rules"];
+    let beside = file.parent().unwrap_or(Path::new(""));
+    let is_a_name = |word: &str| word.chars().all(|c| c.is_alphanumeric() || "-_:".contains(c)) && !beside.join(word).exists();
+    let names_a_path = |says: &str| !says.split(|c: char| c.is_whitespace() || ",[]\"'".contains(c)).filter(|word| !word.is_empty()).all(is_a_name);
+    let brings = |(word, says): (&str, String)| says.trim() != "[]" && (!["skills", "rules"].contains(&word) || names_a_path(&says));
     let is_text = file.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("md"));
     let Some(whole) = text_up_to(file, MOST_OF_TEXTS as u64 / 16).ok().flatten() else { return is_text || file.is_symlink() };
     let is_late = whole.trim_start_matches('\u{feff}').trim_start().starts_with("---") && !whole.trim_start_matches('\u{feff}').starts_with("---");
-    let names_one = || WORDS.iter().any(|word| whole.to_lowercase().contains(&word.to_lowercase()));
-    file.is_symlink() || is_late || !matches!(in_header(&whole, WORDS), Ok([None, None, None])) || !is_text && names_one()
+    let names_one = || {
+        let whole = whole.to_lowercase().replace(['"', '\'', ' '], "");
+        WORDS.iter().enumerate().any(|(at, word)| whole.contains(&if at < 3 { word.to_lowercase() } else { format!("{word}:") }))
+    };
+    let says_more = in_header(&whole, WORDS).map_or(true, |said| WORDS.into_iter().zip(said).filter_map(|(word, says)| Some((word, says?))).any(brings));
+    file.is_symlink() || is_late || says_more || !is_text && names_one()
 }
 
 /// What the plugin starts besides servers and hooks. `hooks` are its files of those, which name

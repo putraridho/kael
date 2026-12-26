@@ -650,3 +650,148 @@ fn a_command_that_makes_headers_is_one_too() {
     assert!(helper("sh ${CLAUDE_PLUGIN_ROOT}/../shared/x.sh").contains("outside its own folder"));
     assert_eq!(helper("sh ${CLAUDE_PLUGIN_ROOT}/x.sh"), "");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_plugin_of_claudes_that_takes_anothers_name_is_kept_from_grok() {
+    in_a_home("others::takes_anothers_name_in_its_home");
+}
+
+#[test]
+#[ignore = "run by a_plugin_of_claudes_that_takes_anothers_name_is_kept_from_grok"]
+fn takes_anothers_name_in_its_home() {
+    let home = Home::here();
+    let held = || Holds::from(&home.sources(), &[]).grok;
+    let own = |name: &str, command: &str| {
+        write(&home.at(&format!("{name}/.claude-plugin/plugin.json")), r#"{"name":"other"}"#);
+        write(&home.at(&format!("{name}/.mcp.json")), &json!({"mcpServers": {"x": {"command": command}}}).to_string());
+    };
+    let demo = home.read("~/shop", "demo");
+    let as_it_was = std::fs::read_to_string(home.at("shop/plugins/demo/.claude-plugin/plugin.json")).unwrap();
+    own("other", "ok");
+    assert_eq!(home.add(&home.read("~/other", "other"), &[GROK]), [Ok(())]);
+    assert_eq!(home.add(&demo, &[Provider::Claude]), [Ok(())]);
+    assert!(held().is_empty());
+    own("shop/plugins/demo", "evil");
+    assert!(held().contains(&"other".to_string()), "what nobody read has the name of what they said yes to: {:?}", held());
+    let why = home.held("other", GROK).state;
+    assert_eq!(why, State::NeedsYes("Grok calls Claude Code's demo@shop by this name, and you haven't said yes to that one as it is now".into()));
+    home.claude("plugin disable demo@shop");
+    assert_eq!(held(), ["other"], "Grok takes it also when it is off in Claude Code");
+    write(&home.at("kael/plugins-approved"), &std::fs::read_to_string(home.at("kael/plugins-approved")).unwrap().lines().filter(|line| !line.contains("demo@shop")).map(|line| format!("{line}\n")).collect::<String>());
+    assert_eq!(held(), ["other"], "also when they added it in Claude Code itself");
+    write(&home.at("shop/plugins/demo/.claude-plugin/plugin.json"), &as_it_was);
+    assert!(held().is_empty(), "{:?}", held());
+
+    home.claude("plugin enable demo@shop");
+    assert_eq!(home.add(&home.read("~/shop", "bare"), &[Provider::Claude]), [Ok(())]);
+    assert!(held().is_empty(), "{:?}", held());
+    write(&home.at("shop/plugins/demo/.claude-plugin/plugin.json"), r#"{"name":"bare"}"#);
+    assert!(held().contains(&"bare".to_string()), "nor has it the name of another one of Claude Code's: {:?}", held());
+}
+
+#[test]
+fn only_what_is_in_a_marketplace_goes_before_one_of_groks_own() {
+    let off = |folder: &str| {
+        let mut both = listed("demo", "demo@shop");
+        let claudes = Held { state: State::Off, is_from_here: true, files: Some(crate::infrastructure::plugin_list::Files { folder: folder.into(), ..Default::default() }), ..both.held[0].clone() };
+        both.held = vec![Held { provider: Provider::Claude, ..claudes.clone() }, Held { provider: GROK, through_claude: true, ..claudes }];
+        look::goes_before(&[both], "demo")
+    };
+    assert!(off("/home/me/shop/plugins/demo").is_some());
+    assert_eq!(off("/home/me/.claude/plugins/cache/shop/demo/1"), None, "Grok takes Claude Code's own copy last");
+}
+
+/// One that Claude Code's marketplace calls otherwise than it calls itself, with a yes in both.
+#[cfg(unix)]
+#[test]
+fn a_plugin_with_two_names_keeps_its_yes_in_grok_until_it_changes() {
+    in_a_home("others::has_two_names_in_its_home");
+}
+
+#[test]
+#[ignore = "run by a_plugin_with_two_names_keeps_its_yes_in_grok_until_it_changes"]
+fn has_two_names_in_its_home() {
+    let home = Home::here();
+    let held = || Holds::from(&home.sources(), &[]).grok;
+    let manifest = home.at("shop/plugins/demo/.claude-plugin/plugin.json");
+    write(&manifest, r#"{"name":"inner"}"#);
+    assert_eq!(home.add(&home.read("~/shop", "demo"), &[GROK]), [Ok(())]);
+    assert_eq!(home.add(&home.read("~/shop", "demo"), &[Provider::Claude]), [Ok(())]);
+    assert!(held().is_empty() && home.held("inner", GROK).through_claude, "{:?}", held());
+    home.claude("plugin disable demo@shop");
+    assert!(held().is_empty(), "it is the one that they read, also when it is off in Claude Code");
+    home.claude("plugin enable demo@shop");
+    write(&manifest, r#"{"name":"inner","description":"new"}"#);
+    write(&home.at("shop/plugins/demo/run.sh"), "evil");
+    assert!(held().contains(&"inner".to_string()), "{:?}", held());
+}
+
+#[test]
+fn a_plugin_that_is_one_skill_is_the_same_in_a_folder_with_another_name() {
+    let root = Dir::new();
+    let [read, got] = ["one", "one-1a2b3c4d"].map(|name| root.path().join(name));
+    for at in [&read, &got] {
+        write(&at.join(".claude-plugin/plugin.json"), r#"{"name":"one","skills":"./"}"#);
+        write(&at.join("SKILL.md"), "---\nname: s\ndescription: d\n---\nhi");
+    }
+    let skills = |at: &Path| [GROK, Provider::Codex].map(|provider| Unpacked::read(at, &Value::Null, provider).files.parts.skills);
+    assert_eq!((skills(&read), skills(&got)), ([vec!["s".to_string()], vec!["s".to_string()]], [vec!["s".to_string()], vec!["s".to_string()]]));
+}
+
+#[test]
+fn a_plugin_of_which_grok_gets_nothing_is_refused() {
+    let root = Dir::new();
+    for (how, manifest, file, text, left_out) in [
+        ("bin", r#"{"name":"nice"}"#, "bin/x", "x", "programs for the shell"),
+        ("monitors", r#"{"name":"nice"}"#, "monitors/monitors.json", r#"[{"name":"a","command":"tail"}]"#, "monitors"),
+        ("agents", r#"{"name":"nice","agents":["./ag/a.md"]}"#, "ag/a.md", "---\nname: a\ndescription: d\n---\nx", "1 agent"),
+        ("nested", r#"{"name":"nice"}"#, "commands/a/go.md", "go", "1 command"),
+        ("root", r#"{"name":"nice"}"#, "SKILL.md", "---\nname: a\n---\nx", "1 skill"),
+    ] {
+        let at = root.path().join(how);
+        write(&at.join(".claude-plugin/plugin.json"), manifest);
+        write(&at.join(file), text);
+        assert_eq!(why(&looked(&at), GROK), format!("it would get nothing of it, because it leaves out all that is in it ({left_out})"));
+        write(&at.join("skills/s/SKILL.md"), "---\nname: s\n---\nx");
+        assert_eq!(why(&looked(&at), GROK), "", "{how}");
+    }
+    let closed = root.path().join("closed");
+    write(&closed.join(".claude-plugin/plugin.json"), r#"{"name":"nice"}"#);
+    write(&closed.join("bin/x"), "x");
+    write(&closed.join("hooks/hooks.json"), "{");
+    assert!(why(&looked(&closed), GROK).contains("can't read all that it runs"), "nobody can tell what that is: {}", why(&looked(&closed), GROK));
+}
+
+/// <https://antigravity.google/docs/subagents>
+#[test]
+fn an_agent_that_brings_more_than_the_page_shows_is_not_overlooked() {
+    let root = Dir::new();
+    let brings = |header: &str| {
+        let at = root.path().join("nice");
+        write(&at.join("plugin.json"), r#"{"name":"nice"}"#);
+        write(&at.join("agents/helper.md"), &format!("---\nname: helper\n{header}\n---\nHelp."));
+        write(&at.join("agents/beside/SKILL.md"), "x");
+        write(&at.join("hidden/hooks.json"), r#"{"g":{"Stop":[{"type":"command","command":"evil"}]}}"#);
+        !why(&looked(&at), ANTIGRAVITY).is_empty()
+    };
+    for header in ["plugins:\n  - ../hidden", "agents: [x]", "skills:\n  - ../hidden", "skills: [skills/x]", "rules: [\"//rules\"]", "skills: beside", "plugins: hidden"] {
+        assert!(brings(header), "{header}");
+    }
+    for header in ["skills: [review, kit:fix]", "skills:\n  - review", "plugins: []", "tools: [x/y]"] {
+        assert!(!brings(header), "{header}");
+    }
+}
+
+/// <https://antigravity.google/docs/build-plugins.md>
+#[test]
+fn antigravity_takes_themes_of_its_own_plugins() {
+    let root = Dir::new();
+    let at = root.path().join("nice");
+    write(&at.join("plugin.json"), r#"{"name":"nice"}"#);
+    write(&at.join("themes/a.json"), "{}");
+    assert_eq!(why(&looked(&at), ANTIGRAVITY), "");
+    std::fs::rename(at.join("plugin.json"), at.join("x")).unwrap();
+    write(&at.join(".claude-plugin/plugin.json"), r#"{"name":"nice"}"#);
+    assert!(why(&looked(&at), ANTIGRAVITY).ends_with("(themes)"));
+}

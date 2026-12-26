@@ -130,6 +130,11 @@ impl Yeses {
         }
     }
 
+    /// Whether the person said yes to a plugin with these files.
+    pub(in crate::infrastructure) fn has(&self, given_for: For, provider: Provider, id: &str, files: &Files) -> bool {
+        matches!(self.answer(given_for, provider, id, Some(files), false), Answer::Yes(_))
+    }
+
     /// Whether there ever was a yes to the plugin.
     pub(in crate::infrastructure) fn was_given(&self, given_for: For, provider: Provider, id: &str) -> bool {
         let keys = self.keys(given_for, provider, id);

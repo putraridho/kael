@@ -57,11 +57,11 @@ pub struct Sources {
 const MARKETS: &str = "extraKnownMarketplaces";
 
 /// What a settings file switches on and off.
-pub(super) type Switches = BTreeMap<String, bool>;
+pub(in crate::infrastructure) type Switches = BTreeMap<String, bool>;
 
 /// Those of Claude Code. Only `true` turns a plugin on: one with the versions it may have is off.
 /// FOUND with claude 2.1.358 (2026-12-25).
-fn switches(settings: &Value) -> Switches {
+pub(in crate::infrastructure) fn switches(settings: &Value) -> Switches {
     switches_with(settings, |on| *on == true)
 }
 

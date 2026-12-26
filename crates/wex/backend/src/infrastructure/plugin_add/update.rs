@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use serde_json::Value;
 
+use super::along::Along;
 use super::change::{add_to, add_to_antigravity, also_new, as_its_marketplace_says, brings_more, came_with, do_the_same, is_the_same, keep_as_read, keeps, repository, uninstall, Done, Has, NO_FOLDER};
 use super::look::{bare, read_there};
 use super::switch::turn_off;
@@ -238,11 +239,13 @@ fn bring(from: &Sources, plugin: &ToAdd, was: &Held, before: Option<String>, sto
         return Err(format!("{}. It isn't there any more: add {} again", done.err().unwrap_or_else(|| "something went wrong".into()), plugin.offer.name));
     };
     let is_as_before = before.is_some() && held.files.as_ref().map(|files| &files.folder) == was.files.as_ref().map(|files| &files.folder) && mark_there(held) == before;
-    let new: Vec<String> = now.all.iter().filter(|held| !had.all.iter().any(|had| had.id == held.id)).map(|held| held.id.clone()).collect();
+    let along = Along::with(from, &had, &now, &was.id);
+    let new: Vec<String> = now.all.iter().filter(|held| provider != Provider::Claude && !had.all.iter().any(|had| had.id == held.id)).map(|held| held.id.clone()).collect();
     for id in &new {
         expect(user, provider, id)?;
     }
-    match keep_as_read(from, plugin, provider).map_err(|why| why.replacen("it is added", "it is updated", 1))? {
+    let is_kept = keep_as_read(from, plugin, provider).map_err(|why| why.replacen("it is added", "it is updated", 1));
+    let done = is_kept.and_then(|is_kept| match is_kept {
         Ok(()) => {
             if provider == Provider::Claude {
                 forget(user, Provider::Grok, &was.id)?;
@@ -261,7 +264,8 @@ fn bring(from: &Sources, plugin: &ToAdd, was: &Held, before: Option<String>, sto
             Ok(()) => format!("{}, so it is off there now, and so is what came along ({}). Read each on its page before you turn it on", differs.why(), new.join(", ")),
             Err(why) => format!("{}, and Kael couldn't turn it off there ({why}). Kael keeps it off, but {} itself can use it until you turn it off or delete it there{}", differs.why(), provider.name(), also_new(&new)),
         }),
-    }
+    });
+    along.said_with("updated", along.undone_after(from, user, &had, &was.id, done, "updated"))
 }
 
 /// Delete the old one and add the new one, where the AI can't do both at once.
