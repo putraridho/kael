@@ -411,7 +411,8 @@ pub(super) fn page(plugin: &ToAdd, providers: &[Provider], width: usize, lk: &Lo
         "It starts nothing by itself that Kael knows of, but it says something that Kael doesn't know. Your yes covers that as it is now.".to_string()
     } else if does.is_empty() { "It starts nothing by itself. Its texts tell the AI what to do, under your rules for commands.".to_string() } else { format!("Once added, it can {} by itself. Your yes covers that{when}", in_words(&does)) };
     let its_own = has(Provider::Antigravity).then(|| "Kael can't keep a plugin off in Antigravity, also not when it changes later.".to_string());
-    let notes: Vec<String> = left.chain(its_own).chain(plugin.notes.iter().cloned()).chain((!copies.is_empty()).then_some(says)).collect();
+    let those: Vec<Provider> = here(plugin, providers).map(|(provider, _)| provider).collect();
+    let notes: Vec<String> = left.chain(its_own).chain(plugin.notes(&those)).chain((!copies.is_empty()).then_some(says)).collect();
     rows.extend(notes.iter().flat_map(|note| wrapped(&visible(note), width, |l| lk.secondary(l))));
     rows
 }

@@ -14,7 +14,7 @@ impl Home {
         write(&self.at(who), &PLUGIN_INSTALLER.replacen(TAIL, &format!("{more}\n{TAIL}"), 1));
     }
 
-    fn names(&self) -> Vec<String> {
+    pub(super) fn names(&self) -> Vec<String> {
         self.have().into_iter().map(|listed| listed.name).collect()
     }
 }
@@ -549,7 +549,7 @@ fn has_one_for_the_project_too() {
     write(&list, &now.to_string());
     assert!(matches!(home.held("demo", Provider::Claude).state, State::NeedsYes(_)), "without the other one that yes can only be for this one");
     std::fs::remove_file(home.at("kael/plugins-approved")).unwrap();
-    let notes = home.read("o/shop", "demo").notes;
+    let notes = home.read("o/shop", "demo").notes(&ADDS_TO);
     assert!(notes.iter().any(|note| note.contains("a copy of it for this project already")), "{notes:?}");
 }
 
@@ -650,7 +650,7 @@ fn starts_off_in_its_home() {
     write(&home.at("shop/plugins/demo/.claude-plugin/plugin.json"), r#"{"name":"demo","defaultEnabled":false}"#);
     write(&home.at("claude"), &PLUGIN_INSTALLER.replace("is=true", "is=false"));
     let demo = home.read("~/shop", "demo");
-    assert!(demo.notes.iter().any(|note| note.contains("starts turned off")), "{:?}", demo.notes);
+    assert!(demo.notes(&[Provider::Claude]).iter().any(|note| note.contains("starts turned off")) && demo.notes(&[Provider::Grok]).is_empty(), "{:?}", demo.notes(&ADDS_TO));
     assert_eq!(home.add(&demo, &[Provider::Claude]), [Err("it is added, but it starts turned off. To turn it on, run: claude plugin enable demo@shop".into())]);
 }
 

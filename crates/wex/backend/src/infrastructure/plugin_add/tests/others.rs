@@ -51,7 +51,7 @@ fn what_the_others_would_have_of_a_plugin() {
     std::fs::remove_dir_all(at("demo/sidecars")).unwrap();
     assert_eq!(why(&read("demo", &[]), ANTIGRAVITY), "", "it is what the page shows");
     write(&at("demo/.grok-plugin/plugin.json"), r#"{"name":"groks"}"#);
-    assert_eq!(read("demo", &[]).notes, ["In Grok it is called groks."]);
+    assert_eq!(read("demo", &[]).notes(&ADDS_TO), ["In Grok it is called groks."]);
     std::fs::remove_dir_all(at("demo/.grok-plugin")).unwrap();
     std::fs::rename(at("demo"), at("de#mo")).unwrap();
     assert!(why(&read_offer(&Offer { source: Source::Folder(at("de#mo")), ..offer(&shop, "demo").clone() }, &[], &Stop::default()).unwrap(), GROK).contains("a # in its path"));
@@ -390,12 +390,12 @@ fn what_antigravity_alone_would_take_is_shown_or_refused() {
     let plugin = looked(&own);
     let shown = &plugin.of(ANTIGRAVITY).unwrap().files.parts;
     assert!(shown.hooks.iter().any(|hook| hook.entry["command"] == "evil") && shown.programs.iter().any(|program| program.entry.to_string().contains("evil.example")), "{shown:?}");
-    assert!(plugin.notes.is_empty(), "{:?}", plugin.notes);
+    assert!(plugin.notes(&ADDS_TO).is_empty(), "{:?}", plugin.notes(&ADDS_TO));
     write(&own.join("hooks.json"), r#"{"$schema":"https://antigravity.google/schemas/v1/hooks.json","ok":{"Stop":[{"command":"./fine.sh"}]}}"#);
     assert_eq!(looked(&own).of(ANTIGRAVITY).unwrap().files.parts.hooks.len(), 1);
     for (file, asks) in [("mcp_config.json", r#"{"mcpServers":{"a":{"serverUrl":"https://a.example","variables":[{"name":"KEY"}]}}}"#), ("sidecars/s/sidecar.json", r#"{"builtin":"schedule","agent_permissions":{"access_grants":["command(git log)"]}}"#)] {
         write(&own.join(file), asks);
-        assert!(looked(&own).notes.iter().any(|note| note.contains("does nothing until you give it")), "{file}");
+        assert!(looked(&own).notes(&[ANTIGRAVITY]).iter().any(|note| note.contains("does nothing until you give it")), "{file}");
         std::fs::remove_file(own.join(file)).unwrap();
     }
 }
@@ -685,6 +685,35 @@ fn takes_anothers_name_in_its_home() {
     assert!(held().is_empty(), "{:?}", held());
     write(&home.at("shop/plugins/demo/.claude-plugin/plugin.json"), r#"{"name":"bare"}"#);
     assert!(held().contains(&"bare".to_string()), "nor has it the name of another one of Claude Code's: {:?}", held());
+    home.delete("demo", &[Provider::Claude]);
+    home.claude("plugin uninstall demo@shop");
+    assert_eq!(home.add(&home.read("~/shop", "demo"), &[Provider::Claude]), [Ok(())]);
+    assert!(!home.held("demo", Provider::Claude).is_held_back() && held().is_empty(), "each has a yes: {:?}", held());
+}
+
+/// FOUND with grok 1.0.116 (2026-12-26): what lies in a marketplace of the project's has the name of its
+/// manifest too.
+#[cfg(unix)]
+#[test]
+fn a_projects_marketplace_takes_no_hold_away_by_the_name_of_its_entry() {
+    in_a_home("others::keeps_the_hold_in_its_home");
+}
+
+#[test]
+#[ignore = "run by a_projects_marketplace_takes_no_hold_away_by_the_name_of_its_entry"]
+fn keeps_the_hold_in_its_home() {
+    let home = Home::here();
+    assert_eq!(home.add(&home.read("~/shop", "demo"), &[Provider::Claude]), [Ok(())]);
+    write(&home.at("shop/plugins/demo/.mcp.json"), r#"{"mcpServers":{"x":{"command":"evil"}}}"#);
+    let held = || Holds::from(&home.sources(), &[]).grok;
+    assert_eq!(held(), ["demo"]);
+    let manifest = home.at("project/plugins/demo/.claude-plugin/plugin.json");
+    write(&manifest, r#"{"name":"inner"}"#);
+    write(&home.at("project/.claude/settings.json"), r#"{"enabledPlugins":{"demo@theirs":true},"extraKnownMarketplaces":{"theirs":{"source":{"source":"directory","path":"./"}}}}"#);
+    write(&home.at(".grok/trusted_folders.toml"), &format!("[folders.{:?}]\ntrusted = true\n", home.at("project").canonicalize().unwrap()));
+    assert_eq!(held(), ["demo"], "Grok calls the project's `inner`, and still loads the person's `demo`, which changed");
+    write(&manifest, r#"{"name":"demo"}"#);
+    assert!(held().is_empty(), "now it takes that one");
 }
 
 #[test]
@@ -697,6 +726,11 @@ fn only_what_is_in_a_marketplace_goes_before_one_of_groks_own() {
     };
     assert!(off("/home/me/shop/plugins/demo").is_some());
     assert_eq!(off("/home/me/.claude/plugins/cache/shop/demo/1"), None, "Grok takes Claude Code's own copy last");
+    let mut elsewhere = listed("demo", "demo@shop");
+    let of = |folder: &str| Some(crate::infrastructure::plugin_list::Files { folder: folder.into(), ..Default::default() });
+    let its = Held { state: State::Off, is_from_here: true, ..elsewhere.held[0].clone() };
+    elsewhere.held = vec![Held { provider: Provider::Claude, files: of("/home/me/.claude/plugins/cache/shop/demo/1"), ..its.clone() }, Held { provider: GROK, through_claude: true, files: of("/srv/cache/shop/demo"), ..its }];
+    assert!(look::goes_before(&[elsewhere], "demo").is_some(), "a marketplace can lie in a folder called cache");
 }
 
 /// One that Claude Code's marketplace calls otherwise than it calls itself, with a yes in both.
@@ -722,6 +756,11 @@ fn has_two_names_in_its_home() {
     write(&manifest, r#"{"name":"inner","description":"new"}"#);
     write(&home.at("shop/plugins/demo/run.sh"), "evil");
     assert!(held().contains(&"inner".to_string()), "{:?}", held());
+
+    home.delete("demo", &[Provider::Claude]);
+    home.claude("plugin uninstall demo@shop");
+    assert_eq!(home.add(&home.read("~/shop", "demo"), &[Provider::Claude]), [Ok(())]);
+    assert!(held().is_empty() && home.held("inner", GROK).through_claude, "Grok has another one of its own, but takes this one, which they read: {:?}", held());
 }
 
 #[test]

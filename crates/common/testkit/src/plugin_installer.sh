@@ -5,7 +5,8 @@
 # it says that it did what it didn't. Claude Code keeps what the marketplace says of the plugin in its
 # own way, which is in said/$name of the marketplace. A plugin with a file is-here is installed for
 # the project too. A marketplace that is no folder is the one in $FAKE_MARKET. Codex brings all that it
-# has from one to the newest version with it.
+# has from one to the newest version with it. What is in a file version of a plugin is the one that Claude
+# Code says it has.
 echo "$*" >> "$0.log"; pwd >> "$0.at"
 who=$(basename "$0")
 claude="${CLAUDE_CONFIG_DIR:-$HOME/.claude}" codex="${CODEX_HOME:-$HOME/.codex}"
@@ -39,7 +40,8 @@ source = \"$from\""
 done
 for at in "$root"/cache/*/*; do grep -q yes "$at/is-there" "$at/is-here" 2>/dev/null || continue; id="$(basename "$at")@$(basename "$(dirname "$at")")"
   said="$(cat "$(cat "$root/known/$(basename "$(dirname "$at")")")/said/$(basename "$at")" 2>/dev/null)"
-  copy="\"installPath\":\"$at/1\",\"entryDeclarations\":{\"strict\":true,\"sourceIsExternal\":true$said}}"
+  version=$(cat "$at/version" 2>/dev/null)
+  copy="${version:+\"version\":\"$version\",}\"installPath\":\"$at/1\",\"entryDeclarations\":{\"strict\":true,\"sourceIsExternal\":true$said}}"
   grep -q yes "$at/is-there" 2>/dev/null && its="{\"scope\":\"user\",$copy" || its=
   [ -e "$at/is-here" ] && its="$its${its:+,}{\"scope\":\"local\",\"projectPath\":\"$HOME/project\",$copy"
   plugins="$plugins${plugins:+,}\"$id\":[$its]"

@@ -29,7 +29,7 @@ fn is_another(plugin: &Listed, held: &Held) -> bool {
 
 /// What goes with a plugin.
 /// `needed_by`: the plugins that need this one in Claude Code.
-pub(super) fn what_goes(plugin: &Listed, from: &[Provider], needed_by: &[String]) -> String {
+pub(super) fn what_goes(shelf: &Shelf, plugin: &Listed, from: &[Provider], needed_by: &[String]) -> String {
     let what = if plugin.pack.is_some() { "This deletes its folder from Kael." } else { "Its files go, and your yes to what it runs." };
     let claudes = match (from.contains(&Provider::Claude), from.contains(&Provider::Grok)) {
         (true, true) => " Claude Code and Grok also delete the settings and the data that the plugin saved there.",
@@ -48,9 +48,10 @@ pub(super) fn what_goes(plugin: &Listed, from: &[Provider], needed_by: &[String]
     let still = if from.contains(&Provider::Grok) && !from.contains(&Provider::Claude) && is_on(Provider::Claude) { " Grok then uses Claude's, so it still has the plugin." } else { "" };
     let others: Vec<&str> = plugin.held.iter().filter(|held| !from.contains(&held.provider) && is_another(plugin, held)).map(|held| held.provider.name()).collect();
     let others = if others.is_empty() { String::new() } else { format!(" In {} it can be another plugin of the same name.", in_words(&others)) };
+    let elsewhere: String = shelf.called_otherwise(plugin).into_iter().map(|(provider, name)| format!(" In {} it is called {name}, and stays there.", provider.name())).collect();
     let has_hooks = plugin.by(Provider::Codex).and_then(|held| held.files.as_ref()).is_some_and(|files| !files.parts.hooks.is_empty());
     let codexs = if has_hooks && from.contains(&Provider::Codex) { " Codex keeps its own yes to its hooks: with the same ones it won't ask again." } else { "" };
-    format!("{what}{claudes}{codexs}{needy}{still}{others} {again}")
+    format!("{what}{claudes}{codexs}{needy}{still}{others}{elsewhere} {again}")
 }
 
 impl Deleting {
@@ -80,12 +81,12 @@ impl Deleting {
         let hints = [self.can_go().then_some(("y", yes.as_str())), self.ticks.has_a_choice().then_some(("←→ space", "choose")), Some(("↑↓", "scroll")), Some(("esc", if self.can_be { "keep it" } else { "back" }))];
         let keys = Keys::new(hints, width, lk);
         let room = height.saturating_sub(head.len() + 2 + keys.rows + said.len());
-        let shown = self.reader.shown(|| self.page(plugin, width, lk), width, room, self.can_go().then_some("delete it"), lk);
+        let shown = self.reader.shown(|| self.page((shelf, plugin), width, lk), width, room, self.can_go().then_some("delete it"), lk);
         let keys = keys.shown(at_work, self.reader.is_read(), shown.is_cut, width, lk);
         Parts { head, body: shown.body, foot: std::iter::once(shown.under).chain(said).collect(), keys, ..Parts::default() }
     }
 
-    fn page(&self, plugin: &Listed, width: usize, lk: &Look) -> Vec<String> {
+    fn page(&self, (shelf, plugin): (&Shelf, &Listed), width: usize, lk: &Look) -> Vec<String> {
         let mut rows = vec![String::new()];
         if !self.is_kaels {
             rows.push(section("delete it from", "", width, lk));
@@ -93,7 +94,7 @@ impl Deleting {
             rows.push(String::new());
         }
         if self.can_be {
-            rows.extend(wrapped(&what_goes(plugin, &self.ticks.ticked(), &self.needed_by), width, |l| lk.ink(l)));
+            rows.extend(wrapped(&what_goes(shelf, plugin, &self.ticks.ticked(), &self.needed_by), width, |l| lk.ink(l)));
         }
         rows
     }

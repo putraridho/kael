@@ -122,7 +122,7 @@ impl Plugins {
         let line = &read_there(line, &offers);
         if let Some(offer) = named(&offers, line)? {
             let mut plugin = plugin_add::read_offer(offer, &shelf.plugins, stop)?;
-            plugin.notes.extend(problems.into_iter().filter(|why| why.starts_with(&format!("{}: ", offer.marketplace))));
+            problems.into_iter().filter(|why| why.starts_with(&format!("{}: ", offer.marketplace))).for_each(|why| plugin.note(None, why));
             return self.put_or_show(shelf, plugin, line, shown, stop, (width, lk));
         }
         let found = matching(&offers, &line.words);
