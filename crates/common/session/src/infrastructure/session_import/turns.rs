@@ -1,6 +1,5 @@
 //! Builds turns from a stream of user prompts, answers and tool calls, whichever tool wrote them.
 
-use std::borrow::Cow;
 use std::collections::HashSet;
 
 use kael_backend::ProviderId;
@@ -196,31 +195,51 @@ impl TurnBuilder {
 }
 
 const QUOTES: [char; 3] = ['"', '\'', '`'];
-/// What a shell line has right beside a path: `--file=a.rs`, `sort<a.rs`.
-const SHELL_MARKS: [char; 6] = ['=', '<', '>', '|', '&', ';'];
+/// What a command has right beside a path: `--file=a.rs`, `sort<a.rs`, `{a.rs,b.rs}`.
+const MARKS: [char; 8] = ['=', '<', '>', '|', '&', ';', '{', ','];
 const FILE_ADDRESS: &str = "file://";
-/// A longer text between two quotes is no path.
-const LONGEST_PATH: usize = 4096;
 
-/// What may be a path in `text` without standing there as a word of its own, which is all that the
-/// privacy rules look at: what is in quotes (`read({path:"a.rs"})`), beside a mark of the shell in a
-/// single line, or in the address of a file.
+/// Where `text` may name a path that does not stand there as a word of its own, which is all that
+/// the privacy rules look at: in quotes (`read({path:"a.rs"})`), beside a mark, in the address of a
+/// file, and behind the escapes of a program that wrote it.
 fn hidden_paths(text: &str) -> Vec<String> {
-    let text = if text.contains('\\') { Cow::Owned(format!("{text}\n{}", without_escapes(text))) } else { Cow::Borrowed(text) };
-    let is_one_line = !text.trim().contains('\n');
-    let is_mark = |c: char| QUOTES.contains(&c) || (is_one_line && SHELL_MARKS.contains(&c));
-    let of_code = |piece: &str| piece.starts_with([')', ']', '}', ',']) || piece.ends_with(['(', '[', '{']);
-    let pieces = text.lines().filter(|line| line.contains(is_mark)).flat_map(|line| line.split(is_mark)).map(|piece| piece.trim().trim_end_matches('\\'));
-    let named = pieces.filter(|piece| !piece.is_empty() && piece.len() <= LONGEST_PATH && !of_code(piece)).map(String::from);
-    let addressed = text.split(FILE_ADDRESS).skip(1).map(|rest| {
+    let mut found = Vec::new();
+    add_hidden(text, &mut found);
+    if text.contains('\\') {
+        let text = without_escapes(text);
+        found.extend(text.lines().map(String::from));
+        add_hidden(&text, &mut found);
+    }
+    found
+}
+
+fn add_hidden(text: &str, found: &mut Vec<String>) {
+    for line in text.lines() {
+        for quoted in line.split(QUOTES) {
+            let is_whole = quoted.len() == line.len();
+            let named = quoted.split(MARKS).filter(|named| named.len() < quoted.len());
+            let pieces = Some(quoted).filter(|_| !is_whole).into_iter().chain(named).map(without_code);
+            found.extend(pieces.filter(|piece| !piece.is_empty()).map(String::from));
+        }
+    }
+    found.extend(text.split(FILE_ADDRESS).skip(1).map(|rest| {
         let path = rest.split(|c: char| c.is_whitespace() || QUOTES.contains(&c) || matches!(c, ')' | '>')).next().unwrap_or_default();
         let path = path.strip_prefix("localhost").unwrap_or(path);
         percent_decoded(path).unwrap_or_else(|| path.to_string())
-    });
-    named.chain(addressed).collect()
+    }));
 }
 
-/// `text` as it was before a program wrote it inside quotes, on one line.
+/// `piece` without the words of a program that were cut at its ends: `).env(` between two texts in
+/// quotes is a call and no file `.env`.
+fn without_code(piece: &str) -> &str {
+    let piece = piece.trim();
+    let first = piece.split_whitespace().next().filter(|word| word.starts_with([')', ']', '}']));
+    let piece = piece[first.map_or(0, str::len)..].trim_start();
+    let last = piece.split_whitespace().next_back().filter(|word| word.ends_with(['(', '[']));
+    piece[..piece.len() - last.map_or(0, str::len)].trim_end().trim_end_matches(['\\', '}'])
+}
+
+/// `text` as it was before a program wrote it inside quotes.
 fn without_escapes(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -231,7 +250,7 @@ fn without_escapes(text: &str) -> String {
             out.push(sign);
             rest
         } else if let Some(rest) = after.strip_prefix(['n', 'r', 't']) {
-            out.push(' ');
+            out.push('\n');
             rest
         } else {
             after

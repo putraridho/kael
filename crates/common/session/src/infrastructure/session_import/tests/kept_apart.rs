@@ -369,10 +369,18 @@ run({cmd:"cat a\nsecrets/key"})"##,
         "--file=secrets/key",
         "cat<secrets/key|sort",
         "[Image: source: /p/secrets/x.png]",
+        "cat config/{a,secrets/key}",
+        "docker run --env-file=secrets/key x sh -c \"echo \\$HOME\"",
+        r##"let r = await tools.exec_command({cmd:"docker run --env-file=secrets/key app"});
+text(r.output)"##,
+        r##"apply_patch("*** Begin Patch\n*** Update File: secrets/key\n+log(\"a\")\n+go(\"b\")\n*** End Patch")"##,
+        r##"apply_patch("*** Add File: secrets/key\n+[\n")"##,
+        "set -e\ndocker run --env-file=secrets/key x",
     ];
     for text in named {
         assert!(is_covered("/p", "secrets/**", text), "{text}");
     }
+    assert!(is_covered("/p", ".env", &format!("apply_patch(\"*** Add File: .env\\n+{}\")", "x".repeat(9000))));
     for text in ["<image path=\"/p/my app/secrets/x.png\">", "cat '/p/my app/secrets/key'", "file:///p/my%20app/secrets/key", "/p/my app/secrets/key"] {
         assert!(is_covered("/p/my app", "secrets/**", text), "{text}");
     }
