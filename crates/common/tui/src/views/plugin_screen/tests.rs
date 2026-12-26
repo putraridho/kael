@@ -367,6 +367,28 @@ fn a_long_page_takes_a_yes_only_once_every_row_was_on_the_screen() {
 }
 
 #[test]
+fn a_page_names_the_rows_that_end_jumped_over_and_takes_a_yes_once_they_were_read_too() {
+    for (up, by) in [(KeyCode::Up, 1), (KeyCode::PageUp, 10)] {
+        let mut screen = PluginScreen::open(shelf(vec![asks(30)]), "demo").with(Box::new(Host(None)));
+        let under = |screen: &PluginScreen| shown(screen, 60, 14).lines().find(|line| line.contains("read it all")).map(str::to_string);
+        let first: usize = under(&screen).unwrap().trim_start_matches("1–").split(' ').next().unwrap().parse().unwrap();
+        press(&mut screen, &[KeyCode::End]);
+        let text = shown(&screen, 60, 14);
+        let of: usize = text.split(" · ").next().unwrap().rsplit(' ').next().unwrap().parse().unwrap();
+        let mut from = of - first + 1;
+        while from > first + 1 {
+            let skipped = if from == first + 2 { format!("{}", first + 1) } else { format!("{}–{}", first + 1, from - 1) };
+            assert_eq!(under(&screen), Some(format!("{from}–{} of {of} · {skipped} unread: read it all to say yes", from + first - 1)));
+            press(&mut screen, &[KeyCode::Char('y'), up]);
+            assert!(!screen.waiting(), "{skipped}");
+            from = from.saturating_sub(by.min(first)).max(1);
+        }
+        let text = shown(&screen, 60, 14);
+        assert!(text.contains("[y] say yes") && !text.contains("unread"), "{text}");
+    }
+}
+
+#[test]
 fn what_was_read_of_one_page_counts_for_no_other() {
     let other = Listed { name: "zz".into(), ..asks(30) };
     let mut screen = PluginScreen::open(shelf(vec![asks(30), other]), "").with(Box::new(Host(None)));
@@ -407,8 +429,9 @@ fn a_screen_too_low_for_the_page_takes_no_yes() {
             screen.reader.scroll.set(from);
             let text = shown(&screen, 80, height);
             screen.reader.scroll.set(from);
-            assert!(screen.reader.read.get() <= from + height, "{height}");
-            assert!(screen.reader.read.get() == 0 || height > 4, "{height}\n{text}");
+            let read = screen.reader.unread.borrow().first().map(|rows| rows.start);
+            assert!(read.is_none_or(|read| read <= from + height), "{height}");
+            assert!(read == Some(0) || height > 4, "{height}\n{text}");
         }
     }
 }

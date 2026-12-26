@@ -152,7 +152,7 @@ Adding or updating a plugin is a yes, for all the ticked AIs and in each of your
 ### Before your yes
 
 - **Before you add,** Kael first gets the plugin to a folder of its own. The page shows its origin, every command that it runs by itself, also one that only Grok would start of Claude's plugin, and what Codex leaves out. When its files change before your `y`, nothing is added: open it again to read it anew.
-- **Read first:** `y` counts once you have scrolled through the whole page. One that comes too soon after the page opens doesn't count, and Kael says so. In a low window, what the plugin is for and where it is from stand in the text that you scroll.
+- **Read first:** `y` counts once you have scrolled through the whole page. Where you jumped over a part of it, the row under the text names what is unread. One that comes too soon after the page opens doesn't count, and Kael says so. In a low window, what the plugin is for and where it is from stand in the text that you scroll.
 - **Keys on a page:** what could be a key is shown as `••••`, and so is every value of a server's environment and headers. Nothing is hidden before you add a plugin, or where somebody else's waits for your yes. One from a marketplace in a folder of your computer counts as yours.
 - **Your variables:** the page names those that a server gets, such as `GITHUB_TOKEN`, but not their values. Once added, what doesn't look like a variable's name there is hidden.
 

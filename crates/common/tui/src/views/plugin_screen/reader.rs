@@ -1,6 +1,7 @@
 //! A text on a page that the person has to have seen in full before they can say yes to it.
 
 use std::cell::{Cell, RefCell};
+use std::ops::Range;
 
 use crossterm::event::{KeyCode, KeyEvent};
 
@@ -10,15 +11,20 @@ use crate::render::truncate_to_width;
 #[derive(Default)]
 pub(super) struct Reader {
     pub scroll: Cell<usize>,
-    /// How many of the rows were on the screen, from the first one on. The person can say yes
-    /// once all were, since what the plugin runs may stand in any of them.
-    pub read: Cell<usize>,
+    /// The rows that weren't on the screen yet. The person can say yes once there is none, since what
+    /// the plugin runs may stand in any of them.
+    pub unread: RefCell<Vec<Range<usize>>>,
     /// The rows at this width, so that a long text is wrapped once.
     rows: RefCell<Option<(usize, Vec<String>)>>,
     /// How many rows there was room for.
     room: Cell<usize>,
     /// The person scrolled since the text, or what came of an answer, is on the screen.
     pub has_moved: Cell<bool>,
+}
+
+/// `3–12`, or `3` for a single row, counted from 1.
+fn said(rows: &Range<usize>) -> String {
+    if rows.len() == 1 { rows.end.to_string() } else { format!("{}–{}", rows.start + 1, rows.end) }
 }
 
 /// The rows that fit, what stands under them, and whether there are more.
@@ -33,13 +39,19 @@ impl Reader {
     pub fn turned(&self) {
         self.scroll.set(0);
         self.rows.replace(None);
-        self.read.set(0);
         self.has_moved.set(false);
     }
 
     /// Whether every row was on the screen.
     pub fn is_read(&self) -> bool {
-        self.rows.borrow().as_ref().is_some_and(|(_, rows)| self.read.get() >= rows.len())
+        self.rows.borrow().is_some() && self.unread.borrow().is_empty()
+    }
+
+    /// The rows from `from` up to `to` are on the screen.
+    fn saw(&self, from: usize, to: usize) {
+        let left = |part: &Range<usize>| [part.start..part.end.min(from), part.start.max(to)..part.end];
+        let mut unread = self.unread.borrow_mut();
+        *unread = unread.iter().flat_map(left).filter(|part| !part.is_empty()).collect();
     }
 
     /// A page down shows the rows after the ones that were on the screen, and none is skipped. Where none
@@ -67,24 +79,29 @@ impl Reader {
     pub fn shown(&self, rows: impl FnOnce() -> Vec<String>, width: usize, room: usize, yes: Option<&str>, lk: &Look) -> Shown {
         let mut kept = self.rows.borrow_mut();
         if kept.as_ref().is_none_or(|(wide, _)| *wide != width) {
-            self.read.set(0);
-            *kept = Some((width, rows()));
+            let rows = rows();
+            self.unread.replace(std::iter::once(0..rows.len()).filter(|all| !all.is_empty()).collect());
+            *kept = Some((width, rows));
         }
         let rows = kept.as_ref().map(|(_, rows)| rows.as_slice()).unwrap_or_default();
         let from = self.scroll.get().min(rows.len().saturating_sub(room.max(1)));
         self.scroll.set(from);
         self.room.set(room);
         let to = (from + room).min(rows.len());
-        if from <= self.read.get() {
-            self.read.set(self.read.get().max(to));
+        if from < to {
+            self.saw(from, to);
         }
         let is_cut = rows.len() > room;
         let place = format!("{}–{to} of {}", from + 1, rows.len());
         let under = match yes {
             _ if room == 0 && !rows.is_empty() => lk.decide(&truncate_to_width("Make the window higher to read this", width)),
             _ if !is_cut => String::new(),
-            Some(yes) if self.read.get() < rows.len() => lk.decide(&truncate_to_width(&format!("{place} · read it all to {yes}"), width)),
-            _ => lk.faint(&place),
+            Some(yes) => match self.unread.borrow().first() {
+                Some(skipped) if skipped.start < from => lk.decide(&truncate_to_width(&format!("{place} · {} unread: read it all to {yes}", said(skipped)), width)),
+                Some(_) => lk.decide(&truncate_to_width(&format!("{place} · read it all to {yes}"), width)),
+                None => lk.faint(&place),
+            },
+            None => lk.faint(&place),
         };
         Shown { body: rows[from.min(to)..to].to_vec(), under, is_cut }
     }
