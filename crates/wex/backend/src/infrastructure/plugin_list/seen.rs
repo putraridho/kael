@@ -161,6 +161,30 @@ mod tests {
     }
 
     #[test]
+    fn only_a_turn_takes_what_was_read_and_the_next_one_reads_anew() {
+        let dir = Dir::new();
+        let root = dir.path().canonicalize().unwrap();
+        ["a.sh", "b.sh"].iter().for_each(|name| std::fs::write(root.join(name), "echo a").unwrap());
+        std::thread::sleep(SETTLED + Duration::from_millis(100));
+        let files = |look: fn(&mut Files, Instant)| {
+            let mut files = Files { folder: root.clone(), parts: Parts::default(), whole: Default::default() };
+            look(&mut files, Instant::now() + Duration::from_secs(9));
+            files
+        };
+        let was_read = |change: fn(&mut OneFile)| OF_THIS_TURN.0.lock().unwrap().get_mut(&root).unwrap().values_mut().for_each(|(_, _, file)| change(file));
+        let is = files(Files::look_at_all);
+        assert_eq!(files(Files::look_at_all_for_a_turn).mark(), is.mark());
+        was_read(|file| file.mark = "read before".into());
+        assert_ne!(files(Files::look_at_all_for_a_turn).mark(), is.mark(), "a turn doesn't read them again");
+        assert_eq!(files(Files::look_at_all).mark(), is.mark(), "a page and a yes do");
+        assert!(is.are_the_same_now(Instant::now() + Duration::from_secs(9)));
+        crate::infrastructure::plugin_hold::a_turn_starts();
+        assert_eq!(files(Files::look_at_all_for_a_turn).mark(), is.mark(), "and so does the next turn");
+        was_read(|file| file.len = 128 * 1024 * 1024);
+        assert_eq!(files(Files::look_at_all_for_a_turn).parts.unread, ["more than 128 MB"], "what was read counts for the most that a yes covers");
+    }
+
+    #[test]
     fn what_was_read_counts_for_a_moment_only() {
         let dir = Dir::new();
         let (root, name) = (dir.path(), Path::new("a"));
