@@ -2,7 +2,7 @@
 //! project turns on, and one that changed since they said yes. Each provider
 //! gets it for that turn alone, and none of its settings is changed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use super::codex::codex_hooks;
@@ -96,6 +96,8 @@ pub enum News {
     NoSettings,
     /// Codex goes without the plugins of the person's ChatGPT account, for this reason.
     NoAccount,
+    /// Nobody can tell what they said yes to, for this reason, so their own plugins wait too.
+    NoYeses,
 }
 
 /// What there is to tell of the plugins of a turn in `dir` with the folders `added`, each with
@@ -108,7 +110,8 @@ pub fn news(dir: &Path, added: &[PathBuf]) -> Vec<(News, String)> {
 
 fn news_from(from: &Sources, added: &[PathBuf]) -> Vec<(News, String)> {
     let (claudes, mine) = (from.claudes(added), from.claudes(&[]));
-    let has_yes = [Provider::Claude, Provider::Codex, Provider::Grok].iter().any(|provider| !from.yeses.ids(*provider).is_empty());
+    let lost = from.yeses.unread().map(str::to_string);
+    let has_yes = lost.is_some() || [Provider::Claude, Provider::Codex, Provider::Grok].iter().any(|provider| !from.yeses.ids(*provider).is_empty());
     let asks = has_yes || !mine.asked.is_empty() || !from.codexs().asked.is_empty() || from.dir.join(".agents/plugins").is_dir();
     let plugins = if asks { read(from).plugins } else { Vec::new() };
     let mut found: Vec<(News, String)> = Vec::new();
@@ -116,6 +119,7 @@ fn news_from(from: &Sources, added: &[PathBuf]) -> Vec<(News, String)> {
         found.extend(listed.held.iter().filter_map(|held| {
             let is_told = || listed.held.iter().any(|other| other.provider != held.provider && other.waits.is_some());
             let news = match held.waits.as_ref()?.why {
+                Why::Changed if lost.is_some() => return None,
                 Why::Changed | Why::Unasked | Why::Python | Why::Unclear if held.through_claude && is_told() => return None,
                 Why::Changed | Why::Unasked | Why::Python | Why::Unclear if held.through_claude => News::OnlyGrok,
                 Why::Project => News::Project,
@@ -133,6 +137,7 @@ fn news_from(from: &Sources, added: &[PathBuf]) -> Vec<(News, String)> {
     if from.shared_counts || !added.is_empty() {
         found.extend(claudes.unclear.into_iter().map(|why| (News::NoSettings, why)));
     }
+    found.extend(lost.clone().map(|why| (News::NoYeses, why)));
     found.sort();
     found.dedup();
     found
@@ -164,7 +169,8 @@ impl Holds {
         let claudes = from.claudes(added);
         let asked = [(Provider::Claude, claudes.asked.union(&claudes.maybe).cloned().collect()), (Provider::Codex, from.codexs().asked)];
         let known = asked.each_ref().map(|(provider, _)| from.yeses.ids(*provider));
-        let read = if known.iter().chain([&from.yeses.ids(Provider::Grok)]).all(|ids| ids.is_empty()) { None } else { Some(read(from)) };
+        let has_none = known.iter().chain([&from.yeses.ids(Provider::Grok)]).all(|ids| ids.is_empty()) && from.yeses.unread().is_none();
+        let read = if has_none { None } else { Some(read(from)) };
         let [claude, codex] = [0, 1].map(|at| {
             let ((provider, asked), known) = (&asked[at], &known[at]);
             let switch = |id: &String| {
@@ -177,7 +183,9 @@ impl Holds {
                     () => None,
                 }
             };
-            asked.union(known).filter_map(|id| Some((id.clone(), switch(id)?))).collect()
+            let waits = read.iter().flat_map(|read| &read.plugins).filter_map(|listed| listed.by(*provider)).filter(|held| held.is_held_back()).map(|held| held.id.clone());
+            let all: BTreeSet<String> = asked.union(known).cloned().chain(waits).collect();
+            all.into_iter().filter_map(|id| Some((id.clone(), switch(&id)?))).collect()
         });
         let held_from_grok = |listed: &&Listed| listed.by(Provider::Grok).is_some_and(|held| held.is_held_back() && !matches!(held.state, State::Unused(_)));
         let grok = read.iter().flat_map(|read| &read.plugins).filter(held_from_grok).map(|listed| listed.name.clone()).collect();

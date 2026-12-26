@@ -249,11 +249,12 @@ fn bring(from: &Sources, plugin: &ToAdd, was: &Held, before: Option<String>, sto
     if let Some(why) = now.unread {
         return Err(format!("Kael can't tell what it has now, and keeps it off: {why}. Careful: {} itself can use it", provider.name()));
     }
+    let along = Along::with(from, &had, &now, &was.id);
+    along.hold(user)?;
     let Some(held) = now.own(&was.id) else {
         return Err(format!("{}. It isn't there any more: add {} again", done.err().unwrap_or_else(|| "something went wrong".into()), plugin.offer.name));
     };
     let is_as_before = before.is_some() && held.files.as_ref().map(|files| &files.folder) == was.files.as_ref().map(|files| &files.folder) && mark_there(held) == before;
-    let along = Along::with(from, &had, &now, &was.id);
     let new: Vec<String> = now.everywhere().filter(|held| provider != Provider::Claude && had.own(&held.id).is_none()).map(|held| held.id.clone()).collect();
     for id in &new {
         expect(user, provider, id)?;

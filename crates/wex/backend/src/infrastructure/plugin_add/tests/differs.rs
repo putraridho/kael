@@ -645,6 +645,10 @@ fn what_codex_notes_of_a_marketplace_is_no_difference() {
     assert!(!by(Provider::Codex));
     note("echo hi");
     assert!(!by(Provider::Codex));
+    note(r#"{"source_type":"git","source":"`echo hi`"}"#);
+    assert!(!by(Provider::Codex));
+    note(r#"{"source":"a","sparse_paths":["b",{"c":"d"}]}"#);
+    assert!(!by(Provider::Codex));
 }
 
 #[test]
@@ -849,6 +853,68 @@ fn reads_a_pyc() {
     assert_eq!(home.held("demo", Provider::Claude).state, State::NeedsYes("something in it changed since your yes, so it is off again".into()), "that is no file of Python's own");
 }
 
+/// Another plugin can take the place of one that the person said yes to: its marketplace says so.
+#[cfg(unix)]
+#[test]
+fn a_plugin_under_a_new_name_waits_for_a_yes_of_its_own() {
+    in_a_home("differs::is_renamed");
+}
+
+#[test]
+#[ignore = "run by a_plugin_under_a_new_name_waits_for_a_yes_of_its_own"]
+fn is_renamed() {
+    let home = Home::here();
+    home.shop_is_a_repository();
+    assert_eq!(home.add(&home.read("o/shop", "demo"), &[Provider::Claude]), [Ok(())]);
+    home.claude("plugin marketplace add o/shop");
+    home.claude("plugin install bare@shop --scope user");
+    let state = |name: &str| home.held(name, Provider::Claude).state;
+    assert_eq!((state("bare"), state("demo")), (State::On, State::On), "Kael never asked for it");
+    let list = home.at(".claude/plugins/marketplaces/shop/.claude-plugin/marketplace.json");
+    let mut shop: Value = serde_json::from_str(&std::fs::read_to_string(&list).unwrap()).unwrap();
+    let demo = shop["plugins"].as_array_mut().unwrap().remove(0);
+    assert_eq!(demo["name"], "demo");
+    shop["renames"] = json!({ "demo": "next", "next": "bare" });
+    write(&list, &shop.to_string());
+    let waits = home.held("bare", Provider::Claude);
+    assert!(matches!(waits.state, State::NeedsYes(_)), "{waits:?}");
+    assert_eq!(Holds::from(&home.sources(), &[]).claude.get("bare@shop"), Some(&false));
+    keep(&home.at("kael"), &waits.waits.unwrap().yes.unwrap()).unwrap();
+    assert_eq!(state("bare"), State::On);
+    shop["plugins"].as_array_mut().unwrap().push(demo);
+    write(&list, &shop.to_string());
+    std::fs::write(home.at("kael/plugins-approved"), std::fs::read_to_string(home.at("kael/plugins-approved")).unwrap().lines().filter(|line| line.contains("demo@shop")).map(|line| format!("{line}\n")).collect::<String>()).unwrap();
+    assert_eq!(state("bare"), State::On, "one that is still there has no new name");
+}
+
+#[cfg(unix)]
+#[test]
+fn without_the_file_of_the_yeses_whole_all_plugins_wait() {
+    in_a_home("differs::loses_its_yeses");
+}
+
+#[test]
+#[ignore = "run by without_the_file_of_the_yeses_whole_all_plugins_wait"]
+fn loses_its_yeses() {
+    let home = Home::here();
+    assert_eq!(home.add(&home.read("~/shop", "demo"), &[Provider::Claude]), [Ok(())]);
+    let file = home.at("kael/plugins-approved");
+    let whole = std::fs::read(&file).unwrap();
+    let state = || home.held("demo", Provider::Claude).state;
+    for (text, is_on) in [(&whole[..], true), (&b"\xff\xfe\x00"[..], false), (&b"nonsense\n"[..], false), (&whole[..20], false), (&b""[..], true)] {
+        std::fs::write(&file, text).unwrap();
+        assert_eq!(state() == State::On, is_on, "{}", String::from_utf8_lossy(text));
+        let said = crate::infrastructure::plugin_list::read(&home.sources()).left_out;
+        assert_eq!(said.iter().any(|line| line.contains("what you said yes to")), !is_on, "{said:?}");
+    }
+    write(&file, "nonsense\n");
+    assert_eq!(Holds::from(&home.sources(), &[]).claude.get("demo@shop"), Some(&false));
+    let waits = home.held("demo", Provider::Claude).waits.unwrap();
+    keep(&home.at("kael"), &waits.yes.unwrap()).unwrap();
+    assert_eq!(state(), State::On);
+    assert!(std::fs::read_to_string(&file).unwrap().contains("nonsense"), "others may still have had one");
+}
+
 #[cfg(unix)]
 #[test]
 fn what_somebody_added_in_the_same_moment_stays() {
@@ -864,7 +930,8 @@ fn adds_while_another_is_added() {
     shop_has(r#"{"name":"demo","version":"1.0.0","dependencies":["bare"]}"#);
     home.fake("claude", r#"[ "$2" = install ] && { mkdir -p "$root/cache/shop/late/1/skills/a"; echo A > "$root/cache/shop/late/1/skills/a/SKILL.md"; echo yes > "$root/cache/shop/late/is-there"; }"#);
     let said = home.add(&home.read("~/shop", "demo"), &[Provider::Claude])[0].clone().unwrap_err();
-    assert_eq!(said, "it is added, but Claude Code got late@shop in the same moment. If you didn't add that yourself, look at it: /plugins");
+    assert_eq!(said, "it is added, but Claude Code got late@shop in the same moment. If you didn't add that yourself, look at it: /plugins. Kael keeps off what you haven't read until you say yes to it");
+    assert!(std::fs::read_to_string(home.at("kael/plugins-approved")).unwrap().contains("*\tclaude\t\"late@shop\"\tnothing"));
     assert_eq!((home.names(), home.held("demo", Provider::Claude).state), (["bare", "demo", "late"].map(String::from).to_vec(), State::On), "only what it needs would go");
 }
 
