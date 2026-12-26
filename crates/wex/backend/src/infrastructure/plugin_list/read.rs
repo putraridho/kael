@@ -136,6 +136,11 @@ pub fn read(from: &Sources) -> Read {
     read_until(from, Instant::now() + PATIENCE)
 }
 
+/// [`read`] with more time than a screen has.
+pub(in crate::infrastructure) fn read_in(from: &Sources, patience: Duration) -> Read {
+    read_until(from, Instant::now() + patience)
+}
+
 pub(super) fn read_until(from: &Sources, end: Instant) -> Read {
     let markets = from.plugins_of_claude().map(|plugins| Markets::of(&plugins)).unwrap_or_default();
     let claudes = from.claudes(&[]);

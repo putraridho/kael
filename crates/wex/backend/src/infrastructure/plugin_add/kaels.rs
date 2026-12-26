@@ -2,13 +2,15 @@
 //! one of the plugins that the person adds from a repository or a folder of their own.
 
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use kael_shared::infrastructure::settings_file;
 use serde_json::{json, Value};
 
-use super::files::is_same;
-use super::{is_a_name, Source, ToAdd};
+use super::{is_a_name, Source, ToAdd, PATIENCE};
+use crate::infrastructure::mcp_list::Provider;
 use crate::infrastructure::mcp_project_servers::settings;
+use crate::infrastructure::plugin_list::is_copy;
 
 pub const NAME: &str = "kael";
 const LIST: &str = ".claude-plugin/marketplace.json";
@@ -53,12 +55,17 @@ fn change(user: &Path, edit: impl FnOnce(&mut Vec<Value>)) -> Result<(), String>
 pub fn has(user: &Path, plugin: &ToAdd) -> bool {
     let list = settings(&folder(user).join(LIST), true).ok().flatten().unwrap_or_default();
     let is_listed = list["plugins"].as_array().is_some_and(|plugins| plugins.contains(&plugin.offer.entry));
-    is_listed && (!matches!(plugin.offer.source, Source::Folder(_)) || is_same(&plugin.folder, &folder(user).join(PLUGINS).join(&plugin.offer.name)))
+    is_listed && (!matches!(plugin.offer.source, Source::Folder(_)) || is_copy(&plugin.folder, &folder(user).join(PLUGINS).join(&plugin.offer.name), Provider::Codex, Instant::now() + PATIENCE))
 }
 
 /// Put `plugin` in the marketplace.
 pub fn put(user: &Path, plugin: &ToAdd) -> Result<(), String> {
     let name = &plugin.offer.name;
+    let list = settings(&folder(user).join(LIST), true).ok().flatten().unwrap_or_default();
+    let names = list["plugins"].as_array().into_iter().flatten().filter_map(|entry| entry["name"].as_str());
+    if let Some(other) = names.into_iter().find(|other| other != name && other.eq_ignore_ascii_case(name)) {
+        return Err(format!("you added another plugin called {other} in Kael, and one folder can't hold both: delete that one first"));
+    }
     if matches!(plugin.offer.source, Source::Folder(_)) {
         let to = folder(user).join(PLUGINS).join(name);
         clear(&to)?;

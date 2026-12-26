@@ -87,7 +87,7 @@ pub fn news(dir: &Path, added: &[PathBuf]) -> Vec<(News, String)> {
 
 fn news_from(from: &Sources, added: &[PathBuf]) -> Vec<(News, String)> {
     let (claudes, mine) = (from.claudes(added), from.claudes(&[]));
-    let has_yes = [Provider::Claude, Provider::Codex].iter().any(|provider| !from.yeses.ids(*provider).is_empty());
+    let has_yes = [Provider::Claude, Provider::Codex, Provider::Grok].iter().any(|provider| !from.yeses.ids(*provider).is_empty());
     let asks = has_yes || !mine.asked.is_empty() || !from.codexs().asked.is_empty() || from.dir.join(".agents/plugins").is_dir();
     let plugins = if asks { read(from).plugins } else { Vec::new() };
     let mut found: Vec<(News, String)> = Vec::new();
@@ -136,7 +136,7 @@ impl Holds {
         let claudes = from.claudes(added);
         let asked = [(Provider::Claude, claudes.asked.union(&claudes.maybe).cloned().collect()), (Provider::Codex, from.codexs().asked)];
         let known = asked.each_ref().map(|(provider, _)| from.yeses.ids(*provider));
-        let read = if known.iter().all(|ids| ids.is_empty()) { None } else { Some(read(from)) };
+        let read = if known.iter().chain([&from.yeses.ids(Provider::Grok)]).all(|ids| ids.is_empty()) { None } else { Some(read(from)) };
         let [claude, codex] = [0, 1].map(|at| {
             let ((provider, asked), known) = (&asked[at], &known[at]);
             let switch = |id: &String| {
@@ -151,7 +151,7 @@ impl Holds {
             };
             asked.union(known).filter_map(|id| Some((id.clone(), switch(id)?))).collect()
         });
-        let held_from_grok = |listed: &&Listed| listed.by(Provider::Grok).is_some_and(|held| held.through_claude && held.is_held_back());
+        let held_from_grok = |listed: &&Listed| listed.by(Provider::Grok).is_some_and(|held| held.through_claude && held.is_held_back() && !matches!(held.state, State::Unused(_)));
         let grok = read.iter().flat_map(|read| &read.plugins).filter(held_from_grok).map(|listed| listed.name.clone()).collect();
         let mut holds = Self { claude, codex, grok, unclear: claudes.unclear };
         for (id, on) in claudes.here {
@@ -301,6 +301,9 @@ mod tests {
         let holds = world.holds();
         assert_eq!((of(&holds.claude), holds.codex.len(), holds.grok), (vec![("mine@m", false)], 0, vec!["mine".to_string()]));
         assert!(world.holds().holds_back_from_claude());
+        world.write("project/.grok/plugins/mine/plugin.json", r#"{"name":"mine"}"#);
+        assert!(world.holds().grok.is_empty(), "Grok takes the project's own here, and that one would go off too");
+        std::fs::remove_dir_all(world.0.path().join("project/.grok")).unwrap();
         world.yes("mine");
         assert_eq!(world.holds(), Holds::default());
         world.write(".claude/plugins/installed_plugins.json", "{");

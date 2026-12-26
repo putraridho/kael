@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use super::mcp_list::{Place, Provider};
 
 mod asked;
+mod copies;
 mod left_out;
 pub(in crate::infrastructure) mod market;
 mod parts;
@@ -19,11 +20,14 @@ mod whole;
 mod yes;
 
 pub use parts::{Hook, Other, Parts, Program, Server, TextFile};
-pub(in crate::infrastructure) use asked::{in_skills, is_fetched, is_one_place, surely_in_skills};
+pub(in crate::infrastructure) use asked::{is_claudes_own, in_skills, is_fetched, is_one_place, surely_in_skills, OF_GROKS_ORGANIZATION};
 pub use asked::Sources;
+pub(in crate::infrastructure) use copies::{has_packages, is_copy};
 pub use read::{read, Read};
+pub(in crate::infrastructure) use read::read_in;
 pub use texts::library;
 pub use unpacked::Unpacked;
+pub(in crate::infrastructure) use whole::mark_of;
 pub use whole::Whole;
 pub use yes::{keep, take_back, For, Yes, Yeses};
 pub(in crate::infrastructure) use yes::{expect, forget, keep_only, settle};

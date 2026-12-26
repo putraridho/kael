@@ -2,19 +2,17 @@
 
 use std::path::Path;
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use kael_approval::application::extension_market::installer;
 use kael_shared::infrastructure::system_host::SystemHost;
 
-use super::files::is_same;
-use super::{kaels, own_command, Origin, Stop, ToAdd, ADDS_TO};
+use super::{kaels, own_command, Origin, Stop, ToAdd, ADDS_TO, PATIENCE};
 use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::plugin_hold::trust_in_codex;
-use crate::infrastructure::plugin_list::{expect, forget, keep_only, read, For, Files, Held, Listed, Sources, State, Why};
+use crate::infrastructure::mcp_project_servers::settings;
+use crate::infrastructure::plugin_list::{expect, forget, is_copy, keep_only, read_in, Files, For, Held, Listed, Sources, State, Why};
 
-/// The time that is given to look at all of what was installed.
-const PATIENCE: Duration = Duration::from_secs(10);
 const STOPPED: &str = "you stopped it";
 const NO_FOLDER: &str = "there is no folder to keep your yes in";
 
@@ -39,7 +37,7 @@ pub fn add(from: &Sources, plugin: &ToAdd, providers: &[Provider], stop: &Stop) 
 /// from there: that one would change with it.
 fn put(from: &Sources, plugin: &ToAdd) -> Result<(), String> {
     let user = from.kael.as_deref().ok_or(NO_FOLDER)?;
-    let has_it = |provider: &Provider| held(from, *provider, &plugin.offer.id()).is_some();
+    let has_it = |provider: &Provider| Has::now(from, *provider).own(&plugin.offer.id()).is_some();
     match ADDS_TO.iter().find(|provider| has_it(provider)) {
         Some(provider) if !kaels::has(user, plugin) => Err(format!("{} has another plugin called {} that you added in Kael: delete that one first", provider.name(), plugin.offer.name)),
         Some(_) => Ok(()),
@@ -53,32 +51,61 @@ fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &Stop) -> Re
     if stop.load(Ordering::Relaxed) {
         return Err(STOPPED.into());
     }
+    let before = Has::now(from, provider);
+    if let Some(why) = before.unread {
+        return Err(format!("Kael can't tell what it has: {why}"));
+    }
+    if before.own(&id).is_some() {
+        return Err("it got this plugin in the meantime, so Kael left it as it is".into());
+    }
     let origin = if plugin.is_bare { Origin::Folder(kaels::folder(user)) } else { plugin.offer.origin.clone() };
     own_command::know(from, provider, &plugin.offer.marketplace, &origin, stop)?;
     expect(user, provider, &id)?;
     let done = own_command::install(&from.dir, provider, &id, stop);
-    let Some(held) = held(from, provider, &id) else {
+    let now = Has::now(from, provider);
+    let Some(mut files) = now.own(&id).map(|held| held.files.clone().unwrap_or_default()) else {
+        if let Some(why) = now.unread {
+            return Err(format!("Kael can't tell whether it was added, and keeps it off: {why}"));
+        }
         forget(user, provider, &id)?;
         return Err(done.err().unwrap_or_else(|| "it says that it added the plugin, but it isn't there".into()));
     };
-    let mut files = held.files.clone().ok_or("its files are missing")?;
-    files.look_at_all(Instant::now() + PATIENCE);
-    let is_it = is_same(&plugin.folder, &files.folder) && plugin.is_as_read() && !brings_more(&read_by.files, &files);
+    let brings_others = provider == Provider::Claude && (!read_by.needs.is_empty() || !files.says_as(&read_by.files));
+    let others = now.all.iter().filter(|held| brings_others && held.id != id && !before.all.iter().any(|had| had.id == held.id)).map(|held| held.id.clone()).collect::<Vec<_>>();
+    let out = |why: Differs| Err(take_out_again(from, user, provider, &id, why));
+    let end = Instant::now() + PATIENCE;
+    files.look_at_all(end);
+    if !others.is_empty() {
+        return out(Differs::Others(others));
+    }
+    if !files.parts.unread.is_empty() {
+        return out(Differs::Unread(files.parts.unread));
+    }
+    let is_it = is_copy(&plugin.folder, &files.folder, provider, end + PATIENCE) && plugin.is_as_read() && !brings_more(&read_by.files, &files);
     match from.yeses.to(For::Everywhere, provider, &id, Some(&files), false).filter(|_| is_it) {
         Some(yes) => keep_only(user, &yes)?,
-        None => return Err(take_out_again(from, user, provider, &id)),
+        None => return out(Differs::Files),
     }
-    let held = self::held(from, provider, &id).unwrap_or(held);
-    if held.is_held_back() {
-        return Err(take_out_again(from, user, provider, &id));
-    }
-    if held.state == State::Off {
-        return Err("it is added, but turned off there".into());
+    let now = Has::now(from, provider);
+    let Some(held) = now.own(&id).filter(|held| !held.is_held_back()) else { return out(Differs::Files) };
+    match &held.state {
+        State::Off => return Err("it is added, but turned off there".into()),
+        State::Unused(why) | State::Broken(why) => return Err(format!("it is added, but {why}")),
+        _ => {}
     }
     if held.waits.as_ref().is_some_and(|waits| waits.why == Why::Hooks) {
-        trust_in_codex(&held).map_err(|why| format!("it is added, but your yes to its hooks didn't reach it: {why}"))?;
+        trust_in_codex(held).map_err(|why| format!("it is added, but your yes to its hooks didn't reach it: {why}"))?;
     }
-    done
+    Ok(())
+}
+
+/// How what a provider installed differs from what the person read.
+enum Differs {
+    Files,
+    /// Nobody can tell, because these can't be read.
+    Unread(Vec<String>),
+    /// These plugins came with it.
+    Others(Vec<String>),
 }
 
 /// Whether the installed files run something else than the person read, or have another skill, command
@@ -88,25 +115,67 @@ fn brings_more(read: &Files, installed: &Files) -> bool {
     read.parts.mark() != installed.parts.mark() || all(read).iter().zip(all(installed)).any(|(read, installed)| installed.iter().any(|name| !read.contains(name)))
 }
 
-/// Delete the plugin `id` that `provider` installed with other files than the ones that the person
-/// read, and say so. Where that fails Kael keeps it off, but the provider by itself doesn't.
-fn take_out_again(from: &Sources, user: &Path, provider: Provider, id: &str) -> String {
-    const OTHERS: &str = "it got other files than the ones you read";
-    let not_kept = expect(user, provider, id).err();
-    let _ = own_command::uninstall(&from.dir, provider, id, &Stop::default());
-    if held(from, provider, id).is_none() {
-        let _ = forget(user, provider, id);
-        return format!("{OTHERS}, so Kael deleted it there again. Open it again to read the new ones");
+/// Delete the plugin `id` that `provider` installed with something else than the person read, and
+/// say so. Where that fails Kael keeps it off, but the provider by itself doesn't.
+fn take_out_again(from: &Sources, user: &Path, provider: Provider, id: &str, differs: Differs) -> String {
+    let is_one = !matches!(differs, Differs::Others(_));
+    let (why, all, then) = match differs {
+        Differs::Files => ("it got other files than the ones you read".to_string(), Vec::new(), ". Open it again to read the new ones"),
+        Differs::Unread(what) => (format!("Kael can't read all that it got ({})", what.join(", ")), Vec::new(), ""),
+        Differs::Others(others) => (format!("it got other plugins along with it, which you haven't read ({})", others.join(", ")), others, ". Add those first"),
+    };
+    let (mut left, mut are_off) = (Vec::new(), true);
+    for id in std::iter::once(id.to_string()).chain(all) {
+        are_off &= expect(user, provider, &id).is_ok();
+        let _ = own_command::uninstall(&from.dir, provider, &id, &Stop::default());
+        let now = Has::now(from, provider);
+        if now.own(&id).is_some() || now.unread.is_some() {
+            left.push(id);
+        } else {
+            let _ = forget(user, provider, &id);
+        }
     }
-    let off = if not_kept.is_none() { "Kael keeps it off, but" } else { "Careful:" };
-    format!("{OTHERS}, and Kael couldn't delete it there again. {off} {name} itself uses it until you delete it in {name}", name = provider.name())
+    if left.is_empty() {
+        return format!("{why}, so Kael deleted {} there again{then}", if is_one { "it" } else { "them all" });
+    }
+    let off = if are_off { "Kael keeps that off, but" } else { "Careful:" };
+    format!("{why}, and Kael couldn't delete {left} there again. {off} {name} itself uses it until you delete it in {name}", left = left.join(", "), name = provider.name())
 }
 
-/// The provider's own copy of the plugin `id` for all projects, as it is now.
-fn held(from: &Sources, provider: Provider, id: &str) -> Option<Held> {
-    let now = from.with_the_yeses_of_now();
-    let own = |listed: Listed| listed.held.into_iter().find(|held| held.provider == provider && held.id == id && !held.through_claude);
-    read(&now).plugins.into_iter().filter(|listed| listed.place == Place::Everywhere).find_map(own)
+/// The plugins that a provider has now.
+struct Has {
+    /// Its own copies, in this project too.
+    all: Vec<Held>,
+    everywhere: Vec<String>,
+    /// Why nobody can tell which it has, when a settings file of its own can't be read.
+    unread: Option<String>,
+}
+
+impl Has {
+    fn now(from: &Sources, provider: Provider) -> Self {
+        let files = match provider {
+            Provider::Claude => vec![from.claude.as_ref().map(|home| home.join("settings.json")), from.plugins_of_claude().map(|plugins| plugins.join("installed_plugins.json"))],
+            _ => vec![from.codex.as_ref().map(|home| home.join("config.toml"))],
+        };
+        let unread = files.into_iter().flatten().find_map(|file| settings(&file, true).err());
+        let (mut all, mut everywhere) = (Vec::new(), Vec::new());
+        for listed in read_in(&from.with_the_yeses_of_now(), PATIENCE).plugins {
+            for held in listed.held.into_iter().filter(|held| held.provider == provider && !held.through_claude) {
+                if listed.place == Place::Everywhere {
+                    everywhere.push(held.id.clone());
+                    all.insert(0, held);
+                } else {
+                    all.push(held);
+                }
+            }
+        }
+        Self { all, everywhere, unread }
+    }
+
+    /// Its copy of the plugin `id` for all projects.
+    fn own(&self, id: &str) -> Option<&Held> {
+        self.all.iter().find(|held| held.id == id).filter(|_| self.everywhere.iter().any(|known| known == id))
+    }
 }
 
 /// Why Kael doesn't delete this copy of a plugin, in a sentence.
@@ -136,8 +205,15 @@ pub fn delete(from: &Sources, listed: &Listed, providers: &[Provider], stop: &St
             return Err(STOPPED.into());
         }
         let done = own_command::uninstall(&from.dir, held.provider, &held.id, stop);
-        if self::held(from, held.provider, &held.id).is_some() {
+        let now = Has::now(from, held.provider);
+        if let Some(why) = now.unread {
+            return Err(format!("Kael can't tell whether it is gone: {why}"));
+        }
+        if now.own(&held.id).is_some() {
             return Err(done.err().unwrap_or_else(|| "it says that it deleted the plugin, but it is still there".into()));
+        }
+        if held.provider == Provider::Claude {
+            forget(user, Provider::Grok, &held.id)?;
         }
         forget(user, held.provider, &held.id)
     };
@@ -152,7 +228,7 @@ pub fn delete(from: &Sources, listed: &Listed, providers: &[Provider], stop: &St
 /// Take the plugin called `name` out of Kael's marketplace once no AI has it.
 fn tidy(from: &Sources, name: &str) {
     let id = format!("{name}@{}", kaels::NAME);
-    if let Some(user) = from.kael.as_deref().filter(|_| ADDS_TO.into_iter().all(|provider| held(from, provider, &id).is_none())) {
+    if let Some(user) = from.kael.as_deref().filter(|_| ADDS_TO.into_iter().map(|provider| Has::now(from, provider)).all(|has| has.unread.is_none() && has.own(&id).is_none())) {
         let _ = kaels::take_out(user, name);
     }
 }

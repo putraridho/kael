@@ -2,15 +2,22 @@
 //! AIs, and those that the person added to Claude Code or Codex.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde_json::Value;
 
 use super::{is_a_name, is_below, kaels, Download, Marketplace, Offer, Origin, Repo, Source, Stop};
 use crate::infrastructure::mcp_list::Provider;
 use crate::infrastructure::mcp_project_servers::settings;
-use crate::infrastructure::plugin_list::{market, Sources};
+use crate::infrastructure::plugin_list::{is_claudes_own, market, Sources};
 
 pub const OFFICIAL: &str = "anthropics/claude-plugins-official";
+/// Whose marketplaces can have the names that Claude Code keeps for its own.
+const ANTHROPICS: &str = "anthropics/";
+/// Codex's own.
+const CURATED: &str = "openai-curated";
+/// The time for the lists of one marketplace: the page waits for all of them.
+const PATIENCE: Duration = Duration::from_secs(30);
 /// The lists of a marketplace. Codex reads its own first.
 /// FOUND with codex 0.180.0 (2026-12-25).
 const CLAUDES: &str = ".claude-plugin/marketplace.json";
@@ -97,7 +104,7 @@ fn known(from: &Sources, provider: Provider) -> Vec<Known> {
                 Known { name: name.clone(), origin, copy: Some(copy), list: None }
             };
             let theirs = home.join(".tmp/plugins");
-            let curated = theirs.join(CODEXS).is_file().then(|| Known { name: "openai-curated".into(), origin: Origin::OnlyIn(Provider::Codex), copy: Some(theirs), list: None });
+            let curated = theirs.join(CODEXS).is_file().then(|| Known { name: CURATED.into(), origin: Origin::OnlyIn(Provider::Codex), copy: Some(theirs), list: None });
             config["marketplaces"].as_object().into_iter().flatten().map(one).chain(curated).collect()
         }
         _ => Vec::new(),
@@ -145,19 +152,41 @@ pub fn all(from: &Sources, stop: &Stop) -> Marketplaces {
     found
 }
 
-/// The marketplace that an AI knows by this name.
-pub(super) fn called(from: &Sources, name: &str, stop: &Stop) -> Result<Marketplace, String> {
-    let known = [Provider::Claude, Provider::Codex].into_iter().flat_map(|provider| known(from, provider)).find(|known| known.name == name);
+/// The marketplace that an AI knows by this name, `first` before the others.
+pub(super) fn called(from: &Sources, name: &str, first: Option<Provider>, stop: &Stop) -> Result<Marketplace, String> {
+    let known = first.into_iter().chain([Provider::Claude, Provider::Codex]).flat_map(|provider| known(from, provider)).find(|known| known.name == name);
     now_or_before(&known.ok_or_else(|| format!("no AI knows the marketplace {name}"))?, stop).map(|(marketplace, _)| marketplace)
+}
+
+/// `marketplace`, unless it goes by a name that is another one's.
+pub(super) fn no_borrowed_name(marketplace: Marketplace) -> Result<Marketplace, String> {
+    let (name, origin) = (&marketplace.name, &marketplace.origin);
+    let is_anthropics = matches!(origin, Origin::OnlyIn(Provider::Claude)) || matches!(origin, Origin::Repo(repo) if repo.github_name().is_some_and(|name| name.to_lowercase().starts_with(ANTHROPICS)));
+    let whose = match () {
+        () if is_claudes_own(name) && !is_anthropics => "Anthropic's",
+        () if name == CURATED && *origin != Origin::OnlyIn(Provider::Codex) => "OpenAI's",
+        () if name == kaels::NAME => "Kael's",
+        () => return Ok(marketplace),
+    };
+    Err(format!("it calls itself {name}, which is {whose} own name, so Kael adds nothing from it"))
+}
+
+/// The marketplace that an AI knows as `known`, when it still calls itself so.
+fn under_its_name(known: &Known, marketplace: Marketplace) -> Result<Marketplace, String> {
+    match () {
+        () if marketplace.name != known.name => Err(format!("it calls itself {} now. Add it to your AI anew if you trust it", marketplace.name)),
+        () if known.name == kaels::NAME => Ok(marketplace),
+        () => no_borrowed_name(marketplace),
+    }
 }
 
 /// The marketplace as it is now, or else as the AI has it, with why.
 fn now_or_before(known: &Known, stop: &Stop) -> Result<(Marketplace, Option<String>), String> {
-    let copy = || known.copy.as_deref().map(|copy| in_copy(copy, known.list.as_deref(), &known.origin));
+    let copy = || known.copy.as_deref().map(|copy| in_copy(copy, known.list.as_deref(), &known.origin).and_then(|marketplace| under_its_name(known, marketplace)));
     let Origin::Repo(repo) = &known.origin else { return copy().ok_or("it is not there")?.map(|before| (before, None)) };
     let now = first_files(repo, stop).and_then(|(files, commit)| of_repo(repo, &files, &commit));
     match (now, copy) {
-        (Ok(now), _) => Ok((now, None)),
+        (Ok(now), _) => under_its_name(known, now).map(|now| (now, None)),
         (Err(why), copy) => match copy() {
             Some(Ok(before)) => Ok((before, Some(format!("{why}. This is how it was before")))),
             _ => Err(why),
@@ -166,7 +195,7 @@ fn now_or_before(known: &Known, stop: &Stop) -> Result<(Marketplace, Option<Stri
 }
 
 pub(super) fn first_files(repo: &Repo, stop: &Stop) -> Result<(Download, String), String> {
-    repo.download(&FIRST, stop)
+    repo.download_in(PATIENCE, &FIRST, stop)
 }
 
 /// The marketplace whose lists are in `files`. Its plugins are read at that `commit`.

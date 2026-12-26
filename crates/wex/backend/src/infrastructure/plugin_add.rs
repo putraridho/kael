@@ -7,15 +7,15 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
 use super::mcp_list::Provider;
-use super::plugin_list::Unpacked;
+use super::plugin_list::{mark_of, Unpacked};
 
 mod change;
 mod download;
-mod files;
 mod kaels;
 mod look;
 mod marketplaces;
@@ -107,8 +107,8 @@ pub struct ToAdd {
     /// What else there is to know before the yes, each a sentence.
     pub notes: Vec<String>,
     folder: PathBuf,
-    /// That of its files as they were when it was read.
-    mark: String,
+    /// That of its files as they were when it was read; `None` when they can't all be read.
+    mark: Option<String>,
     /// It is in no marketplace, so Kael puts it in one of its own.
     is_bare: bool,
     /// Keeps the files there.
@@ -124,18 +124,25 @@ impl ToAdd {
     /// A mark of it with all its files and what its marketplace says of it: another one once anything
     /// of that changes.
     pub fn version(&self) -> String {
-        format!("{} {:?} {:?} {} {}", self.offer.id(), self.offer.origin, self.offer.source, self.mark, self.offer.entry)
+        format!("{} {:?} {:?} {:?} {}", self.offer.id(), self.offer.origin, self.offer.source, self.mark, self.offer.entry)
     }
 
     /// Whether its files are still the ones that the person read.
     fn is_as_read(&self) -> bool {
-        files::mark(&self.folder) == self.mark
+        self.mark.is_some() && mark(&self.folder) == self.mark
     }
 
     fn of(&self, provider: Provider) -> Result<&Unpacked, String> {
         let (_, of) = self.of.iter().find(|(of, _)| *of == provider).ok_or("Kael can't add it there")?;
         of.as_ref().map_err(Clone::clone)
     }
+}
+
+/// The time that is given to look at all of a plugin, or to compare it.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+fn mark(folder: &Path) -> Option<String> {
+    mark_of(folder, Instant::now() + PATIENCE)
 }
 
 /// The path of a file or folder below another one, by its words alone.

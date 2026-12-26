@@ -34,13 +34,11 @@ pub struct Whole {
     /// It lies in Claude Code's cache.
     has_notes: bool,
     mark: Option<String>,
-    /// That of its files alone.
-    of_files: Option<String>,
 }
 
 impl Whole {
     pub(super) fn of(says: String, has_notes: bool) -> Self {
-        Self { says, has_notes, mark: None, of_files: None }
+        Self { says, has_notes, mark: None }
     }
 }
 
@@ -52,18 +50,14 @@ impl Files {
             return;
         }
         match all_of(&self.folder, self.whole.has_notes, end) {
-            Ok(files) => {
-                self.whole.of_files = Some(sha256::hex(files.as_bytes()));
-                self.whole.mark = Some(sha256::hex([self.parts.mark(), self.whole.says.clone(), files].join("\n").as_bytes()));
-            }
+            Ok(files) => self.whole.mark = Some(sha256::hex([self.parts.mark(), self.whole.says.clone(), files].join("\n").as_bytes())),
             Err(why) => self.parts.unread.push(why),
         }
     }
 
-    /// Whether `folder` surely has the same files.
-    pub(super) fn are_in(&self, folder: &Path, end: Instant) -> bool {
-        let is_it = |folder: &Path| folder.canonicalize().is_ok_and(|folder| self.folder.canonicalize().is_ok_and(|own| own == folder));
-        is_it(folder) || self.whole.of_files.as_ref().is_some_and(|own| all_of(folder, false, end).is_ok_and(|files| sha256::hex(files.as_bytes()) == *own))
+    /// Whether its manifest and its marketplace say the same as those of `other`.
+    pub(in crate::infrastructure) fn says_as(&self, other: &Self) -> bool {
+        self.whole.says == other.whole.says
     }
 
     /// The mark that a yes is for: another one once anything of the plugin changes. `None` until
@@ -73,8 +67,14 @@ impl Files {
     }
 }
 
+/// A mark of every file in `folder`; `None` when they can't all be read until `end`.
+pub(in crate::infrastructure) fn mark_of(folder: &Path, end: Instant) -> Option<String> {
+    all_of(folder, false, end).ok().map(|files| sha256::hex(files.as_bytes()))
+}
+
 /// Every file in `folder` with a mark of what is in it and whether it can be run, a line for each,
-/// but for Claude Code's notes when it `has_notes`. A link has to stay in the folder.
+/// but for Claude Code's notes when it `has_notes`, and what Python keeps. A link has to stay in the
+/// folder.
 fn all_of(folder: &Path, has_notes: bool, end: Instant) -> Result<String, String> {
     let cant = |at: &Path| at.display().to_string();
     let root = folder.canonicalize().map_err(|_| cant(folder))?;
@@ -103,6 +103,9 @@ fn all_of(folder: &Path, has_notes: bool, end: Instant) -> Result<String, String
             } else if about.is_dir() {
                 folders.push(at);
             } else if about.is_file() {
+                if is_pythons(&at) {
+                    continue;
+                }
                 let mut text = Vec::new();
                 let file = std::fs::File::open(&at).map_err(|_| cant(&name))?;
                 file.take(left + 1).read_to_end(&mut text).map_err(|_| cant(&name))?;
@@ -117,6 +120,38 @@ fn all_of(folder: &Path, has_notes: bool, end: Instant) -> Result<String, String
     }
     lines.sort();
     Ok(lines.join("\n"))
+}
+
+/// Whether the file `at` is what Python keeps of a script next to its folder, once a hook has run it:
+/// Python takes it only for the script as it is. One that says that it is for any script counts, and
+/// so does one for a script that has the time that somebody gave it: a plugin could bring those.
+/// <https://docs.python.org/3/reference/import.html#cached-bytecode-invalidation>
+#[cfg(unix)]
+pub(super) fn is_pythons(at: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    const FOLDER: &str = "__pycache__";
+    const JUST: i64 = 5;
+    let of = || {
+        let folder = at.parent().filter(|folder| folder.ends_with(FOLDER) && at.extension().is_some_and(|kind| kind == "pyc"))?;
+        let name = at.file_name()?.to_str()?.split('.').next()?.to_string();
+        let script = std::fs::symlink_metadata(folder.parent()?.join(name + ".py")).ok().filter(|script| script.is_file())?;
+        let mut head = [0; 16];
+        std::fs::File::open(at).ok()?.read_exact(&mut head).ok()?;
+        let word = |from: usize| Some(u32::from_le_bytes(head.get(from..from + 4)?.try_into().ok()?));
+        Some((word(4)?, word(8)?, word(12)?) == (0, script.mtime() as u32, script.size() as u32) && (script.ctime() - script.mtime()).abs() <= JUST)
+    };
+    at.symlink_metadata().is_ok_and(|about| about.is_file()) && of() == Some(true)
+}
+
+#[cfg(not(unix))]
+pub(super) fn is_pythons(_: &Path) -> bool {
+    false
+}
+
+/// Whether the file `at` in `folder` is one of Claude Code's notes.
+pub(super) fn is_claudes_note(folder: &Path, at: &Path) -> bool {
+    let is_small = at.symlink_metadata().is_ok_and(|about| about.is_file() && about.len() <= LONGEST_NOTE as u64);
+    is_small && at.strip_prefix(folder).is_ok_and(|name| std::fs::read(at).is_ok_and(|text| is_a_note(name, &text)))
 }
 
 /// Whether the file `at` with this `text` is one of Claude Code's notes, by its name and by what

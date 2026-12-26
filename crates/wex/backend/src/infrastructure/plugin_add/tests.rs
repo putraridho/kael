@@ -11,6 +11,9 @@ use kael_testkit::PLUGIN_INSTALLER;
 use kael_testkit::temp_folder::Dir;
 use serde_json::json;
 
+mod differs;
+mod places;
+
 fn write(at: &Path, text: &str) {
     std::fs::create_dir_all(at.parent().unwrap()).unwrap();
     std::fs::write(at, text).unwrap();
@@ -140,6 +143,8 @@ fn in_a_home(test: &str) {
     let ran = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", &format!("infrastructure::plugin_add::tests::{test}"), "--ignored", "--nocapture"])
         .env_remove("GROK_HOME")
+        .env_remove("GIT_SSH_COMMAND")
+        .env_remove("GIT_SSH")
         .env("HOME", at(""))
         .env("CLAUDE_CONFIG_DIR", at(".claude"))
         .env("CODEX_HOME", at(".codex"))
@@ -262,7 +267,7 @@ fn gets_something_else_in_its_home() {
     write(&home.at("codex.sly"), "");
     assert!(home.add(&demo, &[Provider::Codex])[0].as_ref().unwrap_err().contains("so Kael deleted it"), "a script that a command starts is another one");
     write(&home.at("codex.keeps"), "");
-    assert!(home.add(&demo, &[Provider::Codex])[0].as_ref().unwrap_err().contains("couldn't delete it there again. Kael keeps it off"));
+    assert!(home.add(&demo, &[Provider::Codex])[0].as_ref().unwrap_err().contains("couldn't delete demo@shop there again. Kael keeps that off"));
     assert!(matches!(home.held("demo", Provider::Codex).state, State::NeedsYes(_)) && !Holds::from(&home.sources(), &[]).codex["demo@shop"]);
 
     assert_eq!(home.add(&demo, &[Provider::Claude]), [Ok(())]);
@@ -274,6 +279,13 @@ fn gets_something_else_in_its_home() {
         let grok_home = command.as_std().get_envs().find(|(name, _)| *name == "GROK_HOME").and_then(|(_, value)| value).unwrap();
         assert!(std::fs::read_to_string(Path::new(grok_home).join("config.toml")).unwrap().contains("demo"), "Grok goes without Claude's");
     }
+    write(&home.at("key-home/with-the-key"), "");
+    write(&home.at(".grok/auth.json"), "");
+    let with_a_key = GrokBackend::new("grok").with_env(vec![("GROK_HOME".into(), home.at("key-home").display().to_string())]).command(&turn);
+    let envs: std::collections::BTreeMap<_, _> = with_a_key.as_std().get_envs().collect();
+    let grok_home = Path::new(envs[std::ffi::OsStr::new("GROK_HOME")].unwrap());
+    assert!(grok_home.join("with-the-key").exists() && std::fs::read_to_string(grok_home.join("config.toml")).unwrap().contains("demo"));
+    assert!(!envs.contains_key(std::ffi::OsStr::new("GROK_AUTH_PATH")), "the login would go before the key");
 }
 
 #[cfg(unix)]
@@ -332,44 +344,6 @@ fn a_plugins_name_is_never_a_path() {
     assert!(kaels::take_out(&root.path().join("kael"), "../../../victim").is_err() && root.path().join("victim/file").is_file());
 }
 
-#[cfg(unix)]
-#[test]
-fn copies_are_compared_by_all_their_files() {
-    use std::os::unix::fs::symlink;
-    let root = Dir::new();
-    let copy = |name: &str, script: &str| {
-        let at = root.path().join(name);
-        write(&at.join("run.sh"), script);
-        write(&at.join("lib/run.sh"), script);
-        std::fs::create_dir_all(at.join("other-repo")).unwrap();
-        at
-    };
-    let (read, same, other) = (copy("read", "hi"), copy("same", "hi"), copy("other", "ho"));
-    symlink("lib", read.join("link")).unwrap();
-    assert!(files::is_same(&read, &same), "Codex leaves out links");
-    assert!(!files::is_same(&read, &other) && files::mark(&read) != files::mark(&same) && files::mark(&same) != files::mark(&other));
-    symlink("lib", same.join("link")).unwrap();
-    assert!(files::is_same(&read, &same) && files::mark(&read) == files::mark(&same));
-    std::fs::remove_file(same.join("link")).unwrap();
-    write(&same.join("link/run.sh"), "hi");
-    assert!(files::is_same(&read, &same), "a link that was followed");
-    write(&same.join("link/run.sh"), "ho");
-    assert!(!files::is_same(&read, &same));
-    write(&same.join("link/run.sh"), "hi");
-    write(&same.join("other-repo/run.sh"), "ho");
-    assert!(!files::is_same(&read, &same), "the files of another repository weren't read");
-    write(&same.join("node_modules/a"), "ho");
-    let packed = copy("packed", "hi");
-    write(&packed.join("node_modules/a"), "hi");
-    std::fs::remove_file(same.join("other-repo/run.sh")).unwrap();
-    assert!(files::is_same(&read, &same) && !files::is_same(&packed, &same));
-    for at in [&packed, &same] {
-        write(&at.join("package.json"), "{}");
-        write(&at.join("bun.lock"), "{}");
-    }
-    assert!(files::is_same(&packed, &same), "Claude Code gets the packages itself");
-}
-
 #[test]
 fn odd_marketplaces_are_read_as_each_ai_does() {
     let root = Dir::new();
@@ -381,7 +355,7 @@ fn odd_marketplaces_are_read_as_each_ai_does() {
     assert_eq!((&offer(&shop, "same").takers[..], &offer(&shop, "other").takers[..]), (&ADDS_TO[..], &[Provider::Claude][..]), "Codex's own is not the one that is read");
 
     let sources = Sources { claude: Some(at("claude")), codex: Some(at("codex")), ..Sources::default() };
-    write(&at("deep/tools/list.json"), &list(json!([{ "name": "a", "source": "./a" }])));
+    write(&at("deep/tools/list.json"), &list(json!([{ "name": "a", "source": "./a" }])).replace("shop", "deep"));
     write(&at("deep/a/SKILL.md"), "A");
     write(&at("claude/plugins/known_marketplaces.json"), &json!({ "shop": { "source": { "source": "directory", "path": at("deep") , "nothing": 0 }, "installLocation": at("deep") }, "deep": { "source": { "source": "file", "path": "tools/list.json" }, "installLocation": at("deep") } }).to_string());
     let deep = read_again(&sources, "a@deep", &[], &Stop::default());

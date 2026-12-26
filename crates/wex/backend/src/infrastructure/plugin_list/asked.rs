@@ -18,6 +18,9 @@ use crate::infrastructure::mcp_discovery::settings_files;
 use crate::infrastructure::mcp_list::Provider;
 use crate::infrastructure::mcp_project_servers::{claude_home, folders_of_the_repository, plugins_of_the_project, real_dir, settings};
 
+/// Where an organization keeps what it sets for Grok on this computer.
+pub(in crate::infrastructure) const OF_GROKS_ORGANIZATION: &str = "/etc/grok";
+
 /// Where the plugins are looked for.
 #[derive(Debug, Clone, Default)]
 pub struct Sources {
@@ -145,7 +148,7 @@ impl Sources {
             claude: claude_home(),
             claude_managed: Some(managed_claude_settings()),
             claude_plugins: variable("CLAUDE_CODE_PLUGIN_CACHE_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from),
-            grok_system: Some("/etc/grok".into()),
+            grok_system: Some(OF_GROKS_ORGANIZATION.into()),
             grok_trusts_all: variable("GROK_FOLDER_TRUST").is_some_and(|trust| matches!(trust.as_str(), "0" | "false")),
             codex: folder(Provider::Codex),
             grok: folder(Provider::Grok),
@@ -168,7 +171,7 @@ impl Sources {
         Self { yeses: Yeses::of(self.kael.as_deref(), &self.dir), ..self.clone() }
     }
 
-    pub(super) fn plugins_of_claude(&self) -> Option<PathBuf> {
+    pub(in crate::infrastructure) fn plugins_of_claude(&self) -> Option<PathBuf> {
         self.claude_plugins.clone().or_else(|| Some(self.claude.as_ref()?.join("plugins")))
     }
 
@@ -386,6 +389,10 @@ const CLAUDES_OWN: [&str; 23] = [
     "claude-for-legal", "claude-for-financial-services", "financial-services-plugins", "first-party-plugins", "claude-tag-plugins", "claude-community", "claude-plugins-community", "healthcare",
     "anthropic-plugin-directory", "claude-plugin-directory", "inline", "builtin", "skills-dir", "synced",
 ];
+
+pub(in crate::infrastructure) fn is_claudes_own(market: &str) -> bool {
+    CLAUDES_OWN.contains(&market)
+}
 
 /// A settings file that puts another marketplace in the place of `market`, or could.
 struct Replaced {

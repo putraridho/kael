@@ -9,9 +9,9 @@ use kael_shared::domain::sha256;
 use serde_json::Value;
 
 use super::super::market::{by_name, Markets};
-use super::super::{For, State};
+use super::super::{is_copy, For, State};
 use super::super::asked::Switches;
-use super::{market, named, Found, Reading};
+use super::{market, named, Found, Reading, Stands};
 use crate::infrastructure::mcp_change::files::same_file;
 use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::mcp_project_servers::{folders_of_the_repository, real_dir, settings};
@@ -19,6 +19,7 @@ use crate::infrastructure::mcp_project_servers::{folders_of_the_repository, real
 const TRUST: &str = "Grok uses it only in a folder that you trust in Grok";
 const AWAY: &str = "Grok doesn't run a plugin outside your home folder by itself";
 const NAME: &str = "Grok takes no plugin with this name, only one with small letters, digits and - in it";
+const FIXED: &str = "something in it changed since your yes, but your organization sets which plugins are off in Grok, so Kael can't hold it back there";
 const BY_THE_PROJECTS: &str = "this project has a plugin of the same name, and Grok takes that one here";
 
 /// What Grok's settings say of all plugins.
@@ -162,9 +163,13 @@ impl Reading<'_> {
             };
             let is_another = state != State::Off && self.is_not_the_one_of_the_yes(&one.found);
             let (from, end) = (self.from, self.end_of_all);
-            self.add(one.found.clone(), true, |mut files| match from.stands(Provider::Grok, &one.found.id, None, files.as_deref_mut(), state.clone(), end) {
-                stands if !is_another || stands.given.is_some() || stands.waits.is_some() => stands,
-                _ => from.waits_again(Provider::Grok, &one.found.id, files, end),
+            let is_fixed = board.config.as_ref().is_some_and(|config| config["plugins"]["is_fixed"] == true);
+            self.add(one.found.clone(), true, |mut files| {
+                let stands = match from.stands(Provider::Grok, &one.found.id, None, files.as_deref_mut(), state.clone(), end) {
+                    stands if !is_another || stands.given.is_some() || stands.waits.is_some() => stands,
+                    _ => from.waits_again(Provider::Grok, &one.found.id, files, end),
+                };
+                if is_fixed && stands.waits.is_some() { Stands { state: State::NeedsYes(FIXED.into()), ..stands } } else { stands }
             });
         }
         names.extend(claudes.iter().filter(|one| one.counts()).map(|one| one.name().to_string()));
@@ -186,7 +191,7 @@ impl Reading<'_> {
     fn is_not_the_one_of_the_yes(&self, found: &Found) -> bool {
         let Some(folder) = found.folder.as_ref().filter(|_| self.from.yeses.was_given(For::Everywhere, Provider::Claude, &found.id)) else { return false };
         let claudes = self.read.plugins.iter().filter_map(|listed| listed.by(Provider::Claude)).find(|held| held.id == found.id);
-        !claudes.is_some_and(|held| held.given.is_some() && held.files.as_ref().is_some_and(|files| files.are_in(folder, self.end_of_all)))
+        !claudes.is_some_and(|held| held.given.is_some() && held.files.as_ref().is_some_and(|files| is_copy(folder, &files.folder, Provider::Claude, self.end_of_all)))
     }
 
     /// The person's config with what an organization sets around it: `managed_config.toml` where
@@ -202,7 +207,7 @@ impl Reading<'_> {
         let last = |layers: &[&Value], table: &str, word: &str| layers.iter().rev().map(|layer| &layer[table][word]).find(|value| !value.is_null()).cloned();
         let all = [&below[0], &below[1], &own, &above[0], &above[1]];
         Some(serde_json::json!({
-            "plugins": {"enabled": last(&all, "plugins", "enabled"), "disabled": last(&all, "plugins", "disabled"), "paths": last(&all, "plugins", "paths")},
+            "plugins": {"enabled": last(&all, "plugins", "enabled"), "disabled": last(&all, "plugins", "disabled"), "paths": last(&all, "plugins", "paths"), "is_fixed": !above[1]["plugins"]["disabled"].is_null()},
             "folder_trust": {"enabled": last(&[&below[0], &below[1], &own, &above[1]], "folder_trust", "enabled")},
             "claude_compat": own["claude_compat"],
         }))

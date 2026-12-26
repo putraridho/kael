@@ -6,11 +6,10 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use super::marketplaces::{called, files_of, first_files, has_a_list, in_folder, of_repo};
-use super::files::{self, has_packages};
-use super::{is_a_name, kaels, Marketplace, Offer, Origin, Repo, Source, Stop, ToAdd, ADDS_TO};
+use super::marketplaces::{called, files_of, first_files, has_a_list, in_folder, no_borrowed_name, of_repo};
+use super::{is_a_name, kaels, mark, Marketplace, Offer, Origin, Repo, Source, Stop, ToAdd, ADDS_TO};
 use crate::infrastructure::mcp_list::{Place, Provider};
-use crate::infrastructure::plugin_list::{Hook, Listed, Parts, Sources, State, Unpacked};
+use crate::infrastructure::plugin_list::{has_packages, Hook, Listed, Parts, Sources, State, Unpacked};
 
 /// What a place that the person named holds.
 #[derive(Debug, Clone)]
@@ -40,8 +39,9 @@ fn named(text: &str, home: Option<&Path>) -> Option<Named> {
         return Some(Named::Folder(folder));
     }
     let text = text.trim_end_matches('/');
-    let on_the_web = text.strip_prefix("https://github.com/").or_else(|| text.strip_prefix("github.com/"));
+    let on_the_web = ["https://github.com/", "github.com/", "https://www.github.com/", "www.github.com/"].iter().find_map(|start| text.strip_prefix(start));
     if let Some(rest) = on_the_web {
+        let rest = rest.split_once('?').map_or(rest, |(rest, _)| rest).trim_end_matches("#readme").trim_end_matches('/');
         let parts: Vec<&str> = rest.splitn(5, '/').collect();
         return match parts.as_slice() {
             [owner, repo] => Repo::read(&format!("{owner}/{}", repo.strip_suffix(".git").unwrap_or(repo))).map(|repo| Named::Repo(repo, None)),
@@ -70,14 +70,14 @@ pub fn look_in(text: &str, home: Option<&Path>, dir: &Path, have: &[Listed], sto
             let folder = dir.join(folder);
             let folder = folder.canonicalize().map_err(|_| format!("{} is not there", folder.display()))?;
             if has_a_list(&folder) {
-                return in_folder(&folder, &Origin::Folder(folder.clone())).map(Found::Marketplace);
+                return in_folder(&folder, &Origin::Folder(folder.clone())).and_then(no_borrowed_name).map(Found::Marketplace);
             }
             bare(Source::Folder(folder.clone()), &folder, have, stop)
         }
         Named::Repo(repo, None) => {
             let (files, commit) = first_files(&repo, stop)?;
             if has_a_list(files.path()) {
-                return of_repo(&repo, &files, &commit).map(Found::Marketplace);
+                return of_repo(&repo, &files, &commit).and_then(no_borrowed_name).map(Found::Marketplace);
             }
             let name = repo.url.trim_end_matches('/').trim_end_matches(".git").rsplit(['/', ':']).next().unwrap_or_default().to_string();
             bare(Source::Repo { repo, folder: None }, Path::new(&name), have, stop)
@@ -118,13 +118,14 @@ pub fn read_offer(offer: &Offer, have: &[Listed], stop: &Stop) -> Result<ToAdd, 
 /// The plugin that an AI calls `id`, from the marketplace that it came from.
 pub fn read_again(from: &Sources, id: &str, have: &[Listed], stop: &Stop) -> Result<ToAdd, String> {
     let (name, marketplace) = id.rsplit_once('@').ok_or("it came from no marketplace")?;
-    let marketplace = called(from, marketplace, stop)?;
+    let has_it = have.iter().flat_map(|listed| &listed.held).find(|held| held.id == id && !held.through_claude).map(|held| held.provider);
+    let marketplace = called(from, marketplace, has_it, stop)?;
     let offer = marketplace.offers.iter().find(|offer| offer.name == name).ok_or_else(|| format!("{} doesn't have it any more", marketplace.name))?;
     read_offer(offer, have, stop)
 }
 
-fn to_add(mut offer: Offer, folder: PathBuf, downloads: Vec<super::Download>, is_bare: bool, have: &[Listed]) -> ToAdd {
-    let (id, mark) = (offer.id(), files::mark(&folder));
+pub(super) fn to_add(mut offer: Offer, folder: PathBuf, downloads: Vec<super::Download>, is_bare: bool, have: &[Listed]) -> ToAdd {
+    let (id, mark) = (offer.id(), mark(&folder));
     let groks = Unpacked::read(&folder, &Value::Null, Provider::Grok);
     let mut of: Vec<(Provider, Result<Unpacked, String>)> = ADDS_TO.into_iter().map(|provider| {
         let plugin = Unpacked::read(&folder, &offer.entry, provider);
@@ -157,6 +158,21 @@ fn to_add(mut offer: Offer, folder: PathBuf, downloads: Vec<super::Download>, is
         }
     }
     ToAdd { offer, of, groks, notes, folder, mark, is_bare, _files: Arc::new(downloads) }
+}
+
+/// The empty folders in a download. Git keeps none, so each is where another repository goes, which
+/// Claude Code gets too.
+fn empty_folders(root: &Path) -> Vec<String> {
+    let (mut left, mut found) = (vec![root.to_path_buf()], Vec::new());
+    while let Some(at) = left.pop() {
+        let all: Vec<PathBuf> = std::fs::read_dir(&at).into_iter().flatten().flatten().map(|entry| entry.path()).collect();
+        if all.is_empty() {
+            found.push(at.strip_prefix(root).unwrap_or(&at).display().to_string());
+        }
+        left.extend(all.into_iter().filter(|one| one.is_dir() && !one.is_symlink() && !one.ends_with(".git")));
+    }
+    found.sort();
+    found
 }
 
 /// Whether something is started or unread in `these` that isn't in `others`.
@@ -192,6 +208,10 @@ fn why_not(offer: &Offer, id: &str, provider: Provider, plugin: &Unpacked, folde
     }
     if let Some(why) = plugin.refused {
         return Some(why.into());
+    }
+    let of_others = empty_folders(folder);
+    if provider == Provider::Claude && matches!(offer.source, Source::Repo { .. }) && !of_others.is_empty() {
+        return Some(format!("a part of it is in another repository, which Kael can't show you: {}", of_others.join(", ")));
     }
     if !plugin.files.parts.unread.is_empty() {
         return Some(format!("Kael can't read all that it runs: {}", plugin.files.parts.unread.join(", ")));

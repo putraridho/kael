@@ -45,20 +45,24 @@ pub fn needs_mirror(env: &[(String, String)], real: &Path) -> bool {
 /// (one listing of each folder), so an entry Grok added to the real home since the last
 /// turn shows up.
 pub fn sync_mirror(real: &Path, mirror: &Path) -> io::Result<()> {
-    sync_mirror_without(real, mirror, None)
+    sync_mirror_without(real, mirror, &[])
 }
 
-/// [`sync_mirror`] with a file called `own` that is the mirror's, not a link. Another turn can do the
-/// same at the same time, and then what is there already, or gone already, is as it should be.
-pub(super) fn sync_mirror_without(real: &Path, mirror: &Path, own: Option<&str>) -> io::Result<()> {
+/// [`sync_mirror`] with files called `own` that are the mirror's, not links. Another turn can do the
+/// same at the same time, and then what is there already, or gone already, is as it should be. A file
+/// that Grok put in the place of a link goes once the real one is newer.
+pub(super) fn sync_mirror_without(real: &Path, mirror: &Path, own: &[&str]) -> io::Result<()> {
     std::fs::create_dir_all(mirror)?;
     for entry in std::fs::read_dir(mirror)? {
         let entry = entry?;
         let name = entry.file_name();
         let path = entry.path();
         let Ok(is_link) = entry.file_type().map(|kind| kind.is_symlink()) else { continue };
-        let wanted = !is_login_file(&name.to_string_lossy()) && own.is_none_or(|own| name != own) && real.join(&name).symlink_metadata().is_ok();
-        if is_link && !wanted {
+        let is_own = own.iter().any(|own| name == *own);
+        let wanted = !is_login_file(&name.to_string_lossy()) && !is_own && real.join(&name).symlink_metadata().is_ok();
+        let changed = |path: &Path| path.metadata().ok().filter(|about| about.is_file())?.modified().ok();
+        let is_old = !is_link && wanted && changed(&path).zip(changed(&real.join(&name))).is_some_and(|(its, now)| its < now);
+        if is_link && !wanted || is_old {
             unless(io::ErrorKind::NotFound, std::fs::remove_file(&path))?;
         } else if !is_link && is_login_file(&name.to_string_lossy()) {
             unless(io::ErrorKind::NotFound, remove_any(&path))?;
@@ -66,7 +70,7 @@ pub(super) fn sync_mirror_without(real: &Path, mirror: &Path, own: Option<&str>)
     }
     for entry in std::fs::read_dir(real)? {
         let name = entry?.file_name();
-        if is_login_file(&name.to_string_lossy()) || own.is_some_and(|own| name == own) {
+        if is_login_file(&name.to_string_lossy()) || own.iter().any(|own| name == *own) {
             continue;
         }
         let link = mirror.join(&name);

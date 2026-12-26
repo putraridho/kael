@@ -1,0 +1,103 @@
+//! Whether a provider's copy of a plugin is the one that it was made from.
+
+use std::fs::{read_dir, read_link, File};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use super::whole::{is_claudes_note, is_pythons};
+use crate::infrastructure::mcp_list::Provider;
+
+/// The packages that Claude Code puts in a copy that lists them for npm or Bun.
+/// <https://code.claude.com/docs/en/plugins/loading.md>
+const PACKAGES: &str = "node_modules";
+const LISTS: [&str; 3] = ["bun.lock", "npm-shrinkwrap.json", "package-lock.json"];
+const GITS: &str = ".git";
+/// Where a manifest is that an installer can write for a plugin that has none. What it says is
+/// compared by itself.
+const MANIFESTS: [&str; 2] = [".claude-plugin", ".codex-plugin"];
+const DEEPEST: usize = 64;
+
+pub(in crate::infrastructure) fn has_packages(folder: &Path) -> bool {
+    folder.join("package.json").is_file() && LISTS.iter().any(|list| folder.join(list).is_file())
+}
+
+/// Whether `installed` surely is the copy that `provider` makes of `read`: each file as it was, and
+/// none besides, but for what the provider itself puts there. A link can be left out or followed.
+/// FOUND with codex 0.180.0 (2026-12-25): it copies no links.
+pub(in crate::infrastructure) fn is_copy(read: &Path, installed: &Path, provider: Provider, end: Instant) -> bool {
+    let (Ok(read), Ok(installed)) = (read.canonicalize(), installed.canonicalize()) else { return false };
+    let has_packages = provider == Provider::Claude && has_packages(&read);
+    read == installed || Comparing { read: &read, installed: &installed, provider, has_packages, end }.is_in(&read, &installed, 0)
+}
+
+struct Comparing<'a> {
+    read: &'a Path,
+    installed: &'a Path,
+    provider: Provider,
+    /// The provider gets its packages itself.
+    has_packages: bool,
+    end: Instant,
+}
+
+impl Comparing<'_> {
+    /// Git keeps no empty folders, so one in what was read is that of another repository, whose
+    /// files weren't read.
+    fn is_in(&self, read: &Path, installed: &Path, deep: usize) -> bool {
+        let (Some(entries), true) = (entries(read), deep < DEEPEST && Instant::now() < self.end) else { return false };
+        let is_left_out = |one: &Path| one.ends_with(GITS) || self.has_packages && one == self.read.join(PACKAGES);
+        let others = self::entries(installed).unwrap_or_default();
+        let is_known = |other: &PathBuf| entries.iter().any(|one| one.file_name() == other.file_name());
+        others.iter().all(|other| is_known(other) || self.is_the_providers(other))
+            && entries.iter().filter(|one| !is_left_out(one)).all(|one| one.file_name().is_some_and(|name| self.is_the_same(one, &installed.join(name), deep)))
+    }
+
+    fn is_the_same(&self, one: &Path, other: &Path, deep: usize) -> bool {
+        if one.is_symlink() {
+            let is_missing = other.symlink_metadata().is_err();
+            let is_as_it_was = read_link(one).ok().is_some_and(|to| read_link(other).ok() == Some(to));
+            let to = one.canonicalize().ok().filter(|to| to.starts_with(self.read));
+            return is_missing || is_as_it_was || to.is_some_and(|to| if to.is_dir() { self.is_in(&to, other, deep + 1) } else { is_the_file(&to, other) });
+        }
+        if one.is_dir() { self.is_in(one, other, deep + 1) } else { is_the_file(one, other) }
+    }
+
+    /// Whether `other`, which wasn't read, is something that the provider puts in its copy, or
+    /// nothing.
+    fn is_the_providers(&self, other: &Path) -> bool {
+        let is_empty = || !other.is_symlink() && other.is_dir() && entries(other).is_some_and(|all| all.is_empty());
+        if other.parent() != Some(self.installed) || other.is_symlink() {
+            return is_empty();
+        }
+        let is = |name: &str| other.ends_with(name);
+        let notes = || if other.is_dir() { entries(other).is_some_and(|all| all.iter().all(|one| is_claudes_note(self.installed, one))) } else { is_claudes_note(self.installed, other) };
+        let is_a_manifest = || MANIFESTS.into_iter().any(is) && entries(other).is_some_and(|all| all.iter().all(|one| one.ends_with("plugin.json") && one.is_file() && !one.is_symlink()));
+        is(GITS) || self.has_packages && is(PACKAGES) || self.provider == Provider::Claude && notes() || is_a_manifest() || is_empty()
+    }
+}
+
+/// What is in a folder, but for what Python keeps there; `None` when it can't be read.
+fn entries(folder: &Path) -> Option<Vec<PathBuf>> {
+    let found = read_dir(folder).ok()?.map(|entry| entry.map(|entry| entry.path())).collect::<Result<Vec<_>, _>>().ok()?;
+    Some(found.into_iter().filter(|at| !is_pythons(at)).collect())
+}
+
+fn is_the_file(one: &Path, other: &Path) -> bool {
+    let plain = |file: &Path| file.metadata().is_ok_and(|about| about.is_file()).then(|| File::open(file).ok()).flatten();
+    let (Some(mut one), Some(mut other)) = (plain(one), plain(other)) else { return false };
+    loop {
+        match (part(&mut one), part(&mut other)) {
+            (Some(one), Some(other)) if one != other => return false,
+            (Some(one), Some(_)) if one.is_empty() => return true,
+            (Some(_), Some(_)) => {}
+            _ => return false,
+        }
+    }
+}
+
+/// The next part of a file, which is empty at its end; `None` when it can't be read.
+fn part(file: &mut File) -> Option<Vec<u8>> {
+    let mut part = Vec::new();
+    file.take(1 << 16).read_to_end(&mut part).ok()?;
+    Some(part)
+}
