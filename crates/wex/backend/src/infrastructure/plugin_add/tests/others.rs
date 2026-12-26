@@ -281,6 +281,21 @@ fn goes_wrong_in_its_home() {
     std::fs::remove_file(home.at("grok.angry")).unwrap();
     write(&home.at(".grok/config.toml"), "[plugins]\nenabled = [\"demo\"] # mine\n");
     assert!(home.delete("demo", &[GROK])[0].as_ref().unwrap_err().starts_with("it is deleted, but its name is still in"));
+
+    let demo = home.read("~/shop", "demo");
+    let has = |provider: Provider| super::super::change::Has::now(&home.sources(), provider).unread;
+    let late = super::super::change::Has::within(std::time::Duration::ZERO, &home.sources(), ANTIGRAVITY).unread;
+    assert!(late.is_some_and(|why| why.contains("takes too long")), "what nobody had the time to read isn't gone");
+    write(&home.at(".grok/installed-plugins/registry.json"), "{");
+    assert!(has(GROK).is_some());
+    assert!(home.add(&demo, &[GROK])[0].as_ref().unwrap_err().starts_with("Kael can't tell what it has: "));
+    let agys = home.at(".gemini/config/plugins");
+    let mode = |mode: u32| std::fs::set_permissions(&agys, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+    mode(0o000);
+    let is_closed = std::fs::read_dir(&agys).is_err();
+    let said = is_closed.then(|| home.add(&demo, &[ANTIGRAVITY])[0].clone().unwrap_err());
+    mode(0o755);
+    assert!(said.is_none_or(|said| said.starts_with("Kael can't tell what it has: ")));
 }
 
 #[cfg(unix)]
@@ -533,7 +548,6 @@ fn has_claudes_too_in_its_home() {
     let other = home.at(".grok/installed-plugins/other-1");
     write(&other.join("plugin.json"), r#"{"name":"demo"}"#);
     both["repos"]["other-1"] = json!({ "path": other, "plugins": { "demo": {} } });
-    let script = std::fs::read_to_string(home.at("grok")).unwrap();
     write(&registry, &both.to_string());
     both["repos"].as_object_mut().unwrap().remove("demo-1");
     write(&home.at("after.json"), &both.to_string());
@@ -577,7 +591,14 @@ fn gets_another_in_its_home() {
     assert_eq!(home.have().iter().map(|listed| listed.name.as_str()).collect::<Vec<_>>(), ["theirs"], "that one came from somewhere else");
     write(&home.at("grok"), &script.replacen("  \"grok uninstall\")", "  \"grok uninstall\") exit 0 ;;\n  \"grok uninstalls\")", 1));
     let left = home.add(&demo, &[GROK])[0].clone().unwrap_err();
+    let yes = || home.held("helper", GROK).waits.and_then(|waits| waits.yes);
     assert!(left.contains("couldn't delete helper there again. Kael keeps that off") && Holds::from(&home.sources(), &[]).grok.contains(&"helper".to_string()) && home.held("helper", GROK).is_held_back(), "{left}");
+    crate::infrastructure::plugin_list::keep(&home.at("kael"), &yes().unwrap()).unwrap();
+    std::fs::remove_dir_all(home.at(".grok/installed-plugins/helper-1")).unwrap();
+    std::fs::remove_dir_all(home.at(".grok/installed-plugins/theirs-1")).unwrap();
+    write(&home.at("grok"), &script);
+    let said = home.add(&demo, &[GROK])[0].clone().unwrap_err();
+    assert!(said.contains("Careful: there is more now that you haven't read (helper)") && home.held("helper", GROK).given.is_some(), "they said yes to that one before: {said}");
 }
 
 /// FOUND with grok 1.0.116 (2026-12-26): it takes nothing of the first four, and all of the last two.
