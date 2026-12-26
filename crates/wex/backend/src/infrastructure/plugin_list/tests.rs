@@ -1082,3 +1082,15 @@ fn grok_waits_for_a_yes_of_its_own_where_the_marketplace_is_newer_than_claudes_c
     world.write(&format!("{theirs}/.mcp.json"), "{");
     assert_eq!(world.one().by(Provider::Grok).unwrap().waits.as_ref().unwrap().why, Why::Unclear);
 }
+
+#[test]
+fn one_that_takes_too_long_to_read_is_not_called_unreadable() {
+    let said = |unread: &[&str]| read::unclear(&unread.iter().map(|what| what.to_string()).collect::<Vec<_>>(), false);
+    assert!(said(&["all of its files in time"]).contains("so large that Kael couldn't read all of it in time"));
+    assert_eq!(said(&["all of its files in time", "pipe"]), "Kael can't read all of it, so it stays off");
+    let world = World::new();
+    world.in_claude(true);
+    let mut files = world.one().by(Provider::Claude).unwrap().files.clone().unwrap();
+    files.look_at_all(std::time::Instant::now());
+    assert_eq!(files.parts.unread, ["all of its files in time"]);
+}
