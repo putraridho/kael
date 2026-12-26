@@ -127,7 +127,7 @@ impl Backend for GrokBackend {
     fn parse_line(&self, line: &str) -> Vec<Event> {
         match self.acp() {
             Some(mut acp) => acp.parse_line(line),
-            None => stream_events::parse_line(line),
+            None => stream_events::parse_line(line, self.copies),
         }
     }
 
@@ -187,10 +187,10 @@ impl Backend for GrokBackend {
         errors::classify(message)
     }
 
-    fn copy_session(&mut self) -> bool {
+    fn copy_session(&mut self, started_in: Option<&std::path::Path>) -> bool {
         self.copies = true;
         if let Some(mut acp) = self.acp() {
-            acp.copy_session();
+            acp.copy_session(started_in);
         }
         true
     }

@@ -248,7 +248,7 @@ impl Backend for CodexBackend {
         self.mcp.push(mcp.clone());
     }
 
-    fn copy_session(&mut self) -> bool {
+    fn copy_session(&mut self, _started_in: Option<&std::path::Path>) -> bool {
         self.copies = true;
         true
     }

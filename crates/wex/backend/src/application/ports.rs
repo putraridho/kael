@@ -180,10 +180,11 @@ pub trait Backend: Send + Sync {
     fn attach_mcp(&mut self, _mcp: &McpAttachment) {}
 
     /// Go on in a copy of the conversation the next turn names ([`TurnRequest::session_id`]), which
-    /// the CLI makes itself and which leaves that one as it is. The turn's answer has the id of the
-    /// copy. `false`: this CLI can't, and must then not be given a conversation that is to stay
-    /// unchanged.
-    fn copy_session(&mut self) -> bool {
+    /// the CLI makes itself and which leaves that one as it is. `started_in` is the folder the CLI
+    /// knows it by, where that is not simply the turn's. [`Event::Copied`] has the id of the copy as
+    /// soon as there is one. `false`: this CLI can't, and must then not be given a conversation
+    /// that is to stay unchanged.
+    fn copy_session(&mut self, _started_in: Option<&std::path::Path>) -> bool {
         false
     }
 

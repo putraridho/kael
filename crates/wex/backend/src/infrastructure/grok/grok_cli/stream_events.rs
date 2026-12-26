@@ -82,6 +82,9 @@ fn user_events(ev: &Value) -> Vec<Event> {
         .collect()
 }
 
+/// How Grok says that it has a session no longer.
+const LOST: &str = "No session found with ID";
+
 /// Why a `result` failed: its `errors[]`, else its text, else its subtype.
 fn failure_message(ev: &Value) -> String {
     let errors: Vec<String> = ev["errors"]
@@ -91,7 +94,9 @@ fn failure_message(ev: &Value) -> String {
         .map(|e| e.as_str().map_or_else(|| e.to_string(), String::from))
         .collect();
     let text = ev["result"].as_str().unwrap_or("").trim();
-    if !errors.is_empty() {
+    if errors.iter().any(|e| e.contains(LOST)) {
+        crate::LOST_THREAD.to_string()
+    } else if !errors.is_empty() {
         errors.join("; ")
     } else if !text.is_empty() {
         text.to_string()
@@ -111,9 +116,11 @@ fn result_event(ev: &Value) -> Event {
     })
 }
 
-pub(super) fn parse_line(line: &str) -> Vec<Event> {
+/// The events of a line; `copies` when the turn goes on in a copy, whose id the first line has.
+pub(super) fn parse_line(line: &str, copies: bool) -> Vec<Event> {
     let Ok(ev) = serde_json::from_str::<Value>(line) else { return vec![] };
     match ev["type"].as_str() {
+        Some("system") if copies && ev["subtype"] == "init" => ev["session_id"].as_str().filter(|id| !id.is_empty()).map(|id| Event::Copied(id.into())).into_iter().collect(),
         Some("assistant") => assistant_events(&ev),
         Some("user") => user_events(&ev),
         Some("result") => vec![result_event(&ev)],

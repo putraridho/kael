@@ -440,7 +440,7 @@ impl Engine {
     }
 
     /// [`Engine::privacy_catch_ups`] for these providers. One that is to copy the chat of its own
-    /// app gets all of that, whether in the copy or as text.
+    /// app gets all of that, whether in the copy or as text, and in the copy also all its tools got.
     pub(super) fn privacy_catch_ups_for(&mut self, providers: impl IntoIterator<Item = ProviderId>) -> Vec<(ProviderId, String)> {
         if self.guards.privacy.rule_count() == 0 {
             return Vec::new();
@@ -448,7 +448,12 @@ impl Engine {
         let providers: Vec<ProviderId> = providers.into_iter().collect();
         let plan = self.plan_text();
         let mut catch_ups: Vec<(ProviderId, String)> = providers.iter().filter(|_| !plan.is_empty()).map(|p| (*p, plan.clone())).collect();
-        catch_ups.extend(providers.iter().filter_map(|p| Some((*p, self.sessions.own_chat_transcript(*p)?))));
+        for p in &providers {
+            if let Some(chat) = self.sessions.own_chat_of(*p) {
+                catch_ups.extend(self.session_store.own_chat_now(chat).map(|now| (*p, now.inputs)));
+            }
+            catch_ups.extend(self.sessions.own_chat_transcript(*p).map(|text| (*p, text)));
+        }
         let behind: Vec<ProviderId> = providers.into_iter().filter(|p| self.sessions.missed_turns(*p) > 0).collect();
         if behind.is_empty() {
             return catch_ups;

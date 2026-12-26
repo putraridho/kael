@@ -1,7 +1,7 @@
 //! The scripted fake backend: a "CLI" that is a shell script printing canned lines, so the
 //! runner, the turn engine, the delegator and the REPL are tested without any real CLI.
 //!
-//! Line grammar: `FIN:text` (finish), `FAIL:message`, `TOOL:summary`, `RESULT:ok` or
+//! Line grammar: `FIN:text` (finish), `COPIED:id` (the copy it was told to make), `FAIL:message`, `TOOL:summary`, `RESULT:ok` or
 //! `RESULT:failed` (what the last tool call returned), `TEXT:text`,
 //! `SWAP:served|requested` (the backend served another model than asked); any other line is
 //! ignored. What differs between tests is set on the [`ScriptedCli`] itself.
@@ -149,6 +149,7 @@ impl Backend for ScriptedCli {
 
     fn parse_line(&self, line: &str) -> Vec<Event> {
         let ev = match line.trim_end().split_once(':') {
+            Some(("COPIED", id)) => Event::Copied(id.into()),
             Some(("FIN", t)) => Event::Finished(Finish {
                 text: t.into(),
                 session_id: match &self.session_id {
@@ -205,7 +206,7 @@ impl Backend for ScriptedCli {
         }
     }
 
-    fn copy_session(&mut self) -> bool {
+    fn copy_session(&mut self, _started_in: Option<&std::path::Path>) -> bool {
         if let Some(told) = &self.copies {
             told.lock().unwrap().push(self.provider);
         }

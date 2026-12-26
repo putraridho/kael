@@ -445,6 +445,8 @@ pub struct App {
     pub context: Option<u8>,
     /// The session's name (`/rename`), or the one its first message or the title model gave it.
     pub session_name: Option<String>,
+    /// The app whose chat is on the screen, while the person only reads it.
+    pub reading: Option<&'static str>,
     /// The key this conversation's workers carry (the engine's `conversation_key`), so the
     /// worker rows show only this conversation's; `None` before its first turn.
     pub conversation: Option<String>,
@@ -748,6 +750,7 @@ impl App {
             git: None,
             context: None,
             session_name: None,
+            reading: None,
             conversation: None,
             last_session: None,
             providers: Vec::new(),

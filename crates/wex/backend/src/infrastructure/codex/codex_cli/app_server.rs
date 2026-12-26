@@ -130,8 +130,13 @@ impl CodexBackend {
                 let Some(thread) = result["thread"]["id"].as_str() else {
                     return vec![Event::Failed { message: "codex app-server returned no thread id".into() }];
                 };
+                if self.copies && req.session_id.as_deref() == Some(thread) {
+                    return vec![Event::Failed { message: crate::CANT_COPY.into() }];
+                }
+                let mut events: Vec<Event> = (self.copies && req.session_id.is_some()).then(|| Event::Copied(thread.to_string())).into_iter().collect();
                 if req.session_id.is_some() && self.has_held_back_roots(&req, &result["sandbox"]) {
-                    return vec![Event::Failed { message: crate::KEEPS_OLD_FOLDERS.into() }];
+                    events.push(Event::Failed { message: crate::KEEPS_OLD_FOLDERS.into() });
+                    return events;
                 }
                 if self.watch_settings {
                     before_codex_writes(&SystemHost, &self.writable_folders(&req, &result["sandbox"]));
@@ -139,6 +144,7 @@ impl CodexBackend {
                 state.thread_id = Some(thread.to_string());
                 let turn = turn_request(thread, &turn_input(&req), state.summary.as_deref());
                 state.outbound.push(turn);
+                return events;
             }
             _ => state.turn_id = result["turn"]["id"].as_str().map(String::from),
         }

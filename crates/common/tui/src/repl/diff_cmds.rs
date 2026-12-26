@@ -139,6 +139,9 @@ impl Repl {
         let width = self.console.width();
         let lk = Look::new(style);
         let Some(number) = turn else {
+            if let Some(app) = self.engine.sessions.reads_from().filter(|_| history.is_empty()) {
+                return self.say_dim(&format!("Kael can't take back what this chat did in {app}. /rewind is for the turns you run from here."));
+            }
             if history.is_empty() {
                 return self.page_out(&diff_args::checkpoint_list(history, width, style));
             }

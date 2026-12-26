@@ -9,9 +9,8 @@ use std::path::{Path, PathBuf};
 use rusqlite::Connection;
 
 use crate::application::ports::{SavedAt, SessionStore};
-use crate::domain::own_chat::OwnChat;
+use crate::domain::own_chat::{ChatNow, OwnChat};
 use crate::domain::session::Sessions;
-use crate::domain::turn_record::TurnRecord;
 use crate::domain::session_meta::MetaStore;
 use crate::domain::saved_session::{ResumeError, SavedSession, SessionEntry, SessionInfo};
 use crate::infrastructure::session_db;
@@ -282,8 +281,11 @@ impl SessionStore for DbSessions {
     fn load_moved(&self, path: &Path) -> Result<SavedSession, ResumeError> {
         load_moved(path)
     }
-    fn own_chat_now(&self, chat: &OwnChat) -> Option<Vec<TurnRecord>> {
-        super::session_import::turns_now(chat)
+    fn own_chat_now(&self, chat: &OwnChat) -> Option<ChatNow> {
+        super::session_import::chat_now(chat)
+    }
+    fn note_thread(&self, state_dir: &Path, id: &str) -> std::io::Result<()> {
+        session_db::note_thread(&session_db::open(state_dir)?, id)
     }
     fn scan_all(&self, state_dir: &Path) -> Vec<(PathBuf, SavedSession, u64)> {
         scan_all(state_dir)
@@ -304,6 +306,7 @@ mod tests {
     use super::*;
     use crate::domain::session::Sessions;
     use crate::domain::saved_session::SAVED_REPLY_CHARS;
+    use crate::domain::turn_record::TurnRecord;
     use kael_shared::infrastructure::private_file::write_atomic;
     use kael_shared::ProviderId;
 

@@ -308,7 +308,7 @@ mod tests {
         assert!(listed.contains("explain the build") && listed.contains("/sessions import claude <n>"), "{listed}");
         assert!(run(&mut r, "/sessions import claude 5").contains("There is no chat 5"));
         let read = run(&mut r, "/sessions import claude 1");
-        assert!(read.contains("It uses cargo.") && read.contains("reading a Claude Code chat"), "{read}");
+        assert!(read.contains("It uses cargo.") && read.contains("reading a chat from Claude Code"), "{read}");
         assert!(r.repl.engine.resumable().map_or(true, |saved| saved.is_empty()), "nothing is copied");
     }
 }

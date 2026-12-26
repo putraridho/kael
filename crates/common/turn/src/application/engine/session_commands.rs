@@ -123,6 +123,12 @@ impl Engine {
         self.session_file.as_deref()
     }
 
+    /// Whether this is what is left of a saved session after `/compact`, which has it by name until
+    /// the next message.
+    pub fn carries_on_saved(&self) -> bool {
+        self.compacted_from.is_some()
+    }
+
     /// Save the session now and say why not on failure. A session with no turns is not
     /// written, nor is a chat of a provider's own app that the person only reads. Each session has its own key (see [`kael_session::application::ports::SessionStore::new_session_file`]), so
     /// saving never touches an earlier session, and none is ever deleted to make room.

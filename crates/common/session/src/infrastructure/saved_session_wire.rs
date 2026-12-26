@@ -88,6 +88,9 @@ fn is_zero(n: &u64) -> bool {
 struct SessionsWire<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     carries_on: Option<&'a str>,
+    /// The turns before this one don't count as context.
+    #[serde(skip_serializing_if = "is_zero")]
+    counted_from: u64,
     ids: BTreeMap<&'a str, &'a str>,
     log: Vec<TurnWire<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -142,6 +145,7 @@ struct SavedWire<'a> {
 fn sessions_wire(sessions: &Sessions, reply_cap: Option<usize>) -> SessionsWire<'_> {
     SessionsWire {
         carries_on: sessions.carries_on(),
+        counted_from: sessions.counted_from as u64,
         ids: sessions.ids.iter().map(|(p, id)| (p.as_str(), id.as_str())).collect(),
         seen: sessions.seen.iter().filter(|(p, _)| sessions.own_chat_of(**p).is_none()).map(|(p, n)| (p.as_str(), *n)).collect(),
         log: sessions
@@ -182,6 +186,7 @@ fn sessions_from_json(v: &Value) -> Sessions {
     let kept = |k: &str| v.get(k).and_then(Value::as_str).map(String::from);
     let mut out = Sessions {
         carries_on: kept("carries_on"),
+        counted_from: v.get("counted_from").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()).unwrap_or(0),
         security: kept("security"),
         own_chat: v.get("own_chat").and_then(own_chat_from_json),
         uncensored_before: v.get("uncensored_before").and_then(Value::as_bool).unwrap_or(false),

@@ -56,8 +56,8 @@ pub(super) struct Attempt {
     pub(super) tool_errors: u32,
     /// Messages the person typed during the attempt that the model took into the turn.
     pub(super) steered: Vec<String>,
-    /// It was to go on in a copy of the chat this one was opened from.
-    pub(super) copies: bool,
+    /// It was to go on in a copy of the chat this one was opened from, and the CLI made none.
+    pub(super) failed_to_copy: bool,
     pub(super) wall_ms: u64,
     pub(super) result: Result<TurnOutcome, TurnError>,
     /// The attempt failed after it had produced text, which was therefore never shown.
@@ -96,11 +96,12 @@ pub(super) struct Attempt {
 impl Attempt {
     /// Why it could not go on in the provider's own conversation, when another one can take its
     /// place: nothing was done or said yet.
-    pub(super) fn lost_thread(&self) -> Option<&'static str> {
+    pub(super) fn lost_thread(&self) -> Option<String> {
         let err = self.result.as_ref().err().filter(|_| !self.cancelled && !self.moved)?;
         let known = [kael_backend::KEEPS_OLD_FOLDERS, kael_backend::LOST_THREAD, kael_backend::CANT_COPY].into_iter().find(|why| err.message == *why);
-        let refused = self.copies && err.kind == ErrorKind::Other && self.tools.is_empty() && !self.shown_live && !self.discarded;
-        known.or_else(|| refused.then_some("it could not copy its own"))
+        let would_refuse_anything = matches!(err.kind, ErrorKind::Quota { .. } | ErrorKind::ModelQuota { .. } | ErrorKind::NotEntitled | ErrorKind::Auth | ErrorKind::OutOfCredit | ErrorKind::PlanExcluded | ErrorKind::Unsupported | ErrorKind::Network | ErrorKind::FolderGone);
+        let refused = self.failed_to_copy && !would_refuse_anything && self.tools.is_empty() && !self.shown_live && !self.discarded;
+        known.map(String::from).or_else(|| refused.then(|| format!("it could not copy its own ({})", err.message.lines().next().unwrap_or_default())))
     }
 
     /// How it failed, for the route line of the next attempt: `codex failed (network)`.

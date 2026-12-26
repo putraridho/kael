@@ -53,6 +53,9 @@ fn identity(p: ProviderId, model: Option<&str>) -> String {
     }
 }
 
+/// What stands before the person's new message; a turn that says it too must not end the block.
+const NOW: &str = "Now the user says:";
+
 /// The block's header. It must not read as the whole history: the receiving model
 /// lived through its own turns and keeps them in its own memory, so it is told that
 /// only turns that ran elsewhere are listed.
@@ -131,7 +134,7 @@ fn render_turn(index: usize, total: usize, rec: &TurnRecord, is_last: bool, leve
     if omitted {
         out.push_str("[text/details truncated or omitted from this turn; canonical session log unchanged]\n");
     }
-    out
+    out.replace(NOW, "Now the user says :")
 }
 
 /// The whole catch-up block at one level of detail. Pure, so each shrink step is

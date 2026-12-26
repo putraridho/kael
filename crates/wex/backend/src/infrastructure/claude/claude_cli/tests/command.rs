@@ -82,7 +82,7 @@ fn command_matches_the_old_inline_invocation() {
 #[test]
 fn a_copy_is_made_of_the_conversation_it_resumes_and_only_then() {
     let mut b = backend();
-    assert!(b.copy_session());
+    assert!(b.copy_session(None));
     let a = args(&b.command(&req(Some("abc"))));
     let at = a.iter().position(|x| x == "--resume").unwrap();
     assert_eq!(a[at..at + 3], ["--resume", "abc", "--fork-session"]);

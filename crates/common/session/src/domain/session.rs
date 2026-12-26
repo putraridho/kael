@@ -33,8 +33,25 @@ pub struct Sessions {
     pub( crate) renamed: bool,
     /// The provider's own chat this session shows, until that provider goes on in a copy of it.
     pub( crate) own_chat: Option<OwnChat>,
+    /// The first turn that counts for how much context this session takes: those before it were
+    /// read from an app, which keeps its chat small enough itself.
+    pub( crate) counted_from: usize,
     /// The person only reads that chat: nothing was sent from here yet, so nothing is saved.
     pub( crate) only_read: bool }
+
+/// Of a chat that was read from an app, at most this many characters count as context: a long one
+/// has been compacted there, and what is copied fits the model that ran it.
+const READ_CHARS: usize = 400_000;
+
+/// The first turn of `log` that counts for its size (see [`READ_CHARS`]): the last one always does.
+fn counted_from(log: &[TurnRecord]) -> usize {
+    let mut chars = 0;
+    let fits = |r: &&TurnRecord| {
+        chars += record_chars(r);
+        chars <= READ_CHARS
+    };
+    log.len() - log.iter().rev().take_while(fits).count()
+}
 
 fn record_chars(r: &TurnRecord) -> usize {
     char_count(&r.prompt) +
@@ -65,7 +82,7 @@ impl Sessions {
     /// all, any other one is owed them, and it is not saved while the person only reads.
     pub fn reading(chat: OwnChat, log: Vec<TurnRecord>) -> Self {
         let seen = HashMap::from([(chat.provider, log.len())]);
-        Self { seen, log, own_chat: Some(chat), only_read: true, ..Self::default() }
+        Self { seen, counted_from: counted_from(&log), log, own_chat: Some(chat), only_read: true, ..Self::default() }
     }
 
     /// The chat of its own app that `p` has to copy before it goes on with this session.
@@ -76,6 +93,11 @@ impl Sessions {
     /// Whether this is a provider's own chat to which nothing was sent from here.
     pub fn is_only_read(&self) -> bool {
         self.only_read
+    }
+
+    /// The app whose chat this is while the person only reads it.
+    pub fn reads_from(&self) -> Option<&'static str> {
+        self.own_chat.as_ref().filter(|_| self.only_read).map(OwnChat::app)
     }
 
     /// No provider goes on in a conversation of its CLI: each is owed the whole log.
@@ -201,10 +223,13 @@ impl Sessions {
 
     /// Characters of the whole dialogue (prompts, replies and tool rows), for estimating its
     /// size in a provider's own tokens.
-    pub fn context_chars(&self) -> usize { self
-            .log
-            .iter()
-            .map(record_chars).sum()
+    pub fn context_chars(&self) -> usize {
+        self.log.iter().skip(self.counted_from).map(record_chars).sum()
+    }
+
+    /// Whether every turn counts in [`Sessions::context_chars`].
+    pub fn counts_all_turns(&self) -> bool {
+        self.counted_from == 0
     }
 
     /// Characters of the turns `p`'s own session has not lived through: what a catch-up
@@ -382,13 +407,14 @@ impl Sessions {
     pub fn rewind_to(&mut self, len: usize) -> Vec<TurnRecord> {
         let left = self.log.split_off(len.min(self.log.len()));
         self.forget_threads();
+        self.counted_from = self.counted_from.min(self.log.len());
         left
     }
 
     /// A new conversation with the logged turns before `len` and no CLI session: every
     /// provider is owed those turns (a fork).
     pub fn forked(&self, len: usize) -> Self {
-        Self { log: self.log.iter().take(len).cloned().collect(), uncensored_before: self.uncensored_before, ..Self::default() }.with_security_of(self)
+        Self { log: self.log.iter().take(len).cloned().collect(), counted_from: self.counted_from.min(len), uncensored_before: self.uncensored_before, ..Self::default() }.with_security_of(self)
     }
 
     /// Takes back the note [`Sessions::record_undo`] left, while it is still the last turn

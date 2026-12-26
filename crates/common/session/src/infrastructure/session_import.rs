@@ -19,8 +19,9 @@ mod turns;
 
 use kael_backend::ProviderId;
 use lines::Part;
+use turns::plain;
 
-use crate::domain::own_chat::OwnChat;
+use crate::domain::own_chat::{app_name, ChatNow, OwnChat};
 use crate::domain::turn_record::TurnRecord;
 use crate::infrastructure::session_file;
 
@@ -37,12 +38,7 @@ impl Source {
     pub const ALL: [Self; 4] = [Self::ClaudeCode, Self::Codex, Self::Antigravity, Self::Grok];
 
     pub fn label(self) -> &'static str {
-        match self {
-            Self::ClaudeCode => "Claude Code",
-            Self::Codex => "Codex",
-            Self::Antigravity => "Antigravity",
-            Self::Grok => "Grok",
-        }
+        app_name(self.provider())
     }
 
     pub fn provider(self) -> ProviderId {
@@ -102,14 +98,24 @@ pub struct Found {
 }
 
 /// Most chats listed of one app.
-pub const MAX_FOUND: usize = 300;
+pub const MAX_FOUND: usize = 1000;
 /// Most Codex files looked into (their folder is shared by every project).
 const MAX_CODEX_SCANNED: usize = 2000;
 /// Most characters of a title.
 const TITLE_CHARS: usize = 200;
-/// How Kael's own notes after a message begin: it sends them with every message, and nobody
-/// else does.
-const KAELS_NOTE: &str = "\n\n(kael: ";
+/// How Kael's own notes after a message begin, by its name and the one it had before: it sends
+/// them with every message, and nobody else does.
+const KAELS_NOTES: [&str; 2] = ["\n\n(kael: ", "\n\n(jev-code: "];
+
+fn has_kaels_note(prompt: &str) -> bool {
+    KAELS_NOTES.iter().any(|note| prompt.contains(note))
+}
+
+/// What an app may call a chat: a plain name, which stays in its folder, and which no CLI takes for
+/// one of its options.
+fn is_an_id(id: &str) -> bool {
+    !id.starts_with('-') && !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+}
 
 fn modified_ms(path: &Path) -> u64 {
     std::fs::metadata(path)
@@ -169,10 +175,10 @@ pub fn discover(homes: &Homes, project: &Path, apps: &[Source], kaels: &HashSet<
         match source {
             Source::ClaudeCode => files.extend(claude_dirs(&homes.claude, project).iter().flat_map(|dir| claude_files(dir)).map(|p| (*source, p, None))),
             Source::Codex => {
-                let mut rollouts = codex::codex_rollouts(&homes.codex.join("sessions"));
-                rollouts.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
-                let of_project = |p: PathBuf| codex::Meta::read(&p).filter(|m| m.cwd.as_deref().is_some_and(|cwd| is_project(Path::new(cwd)))).map(|m| (*source, p, Some(m)));
-                files.extend(rollouts.into_iter().take(MAX_CODEX_SCANNED).filter_map(of_project));
+                let mut rollouts: Vec<_> = codex::codex_rollouts(&homes.codex.join("sessions")).into_iter().map(|p| (modified_ms(&p), p)).collect();
+                rollouts.sort_unstable_by(|a, b| b.cmp(a));
+                let newest = rollouts.into_iter().take(MAX_CODEX_SCANNED).map(|(_, p)| p);
+                files.extend(codex::codex_threads(newest, is_project).into_iter().map(|(p, meta)| (*source, p, Some(meta))));
             }
             Source::Antigravity => files.extend(antigravity::antigravity_chats(&homes.antigravity, &is_project).into_iter().map(|p| (*source, p, None))),
             Source::Grok => files.extend(grok::grok_chats(&homes.grok.join("sessions"), &is_project).into_iter().map(|p| (*source, p, None))),
@@ -192,20 +198,20 @@ pub fn discover(homes: &Homes, project: &Path, apps: &[Source], kaels: &HashSet<
                 Source::Antigravity => antigravity::antigravity_about(&path),
                 Source::Grok => grok::grok_about(&path),
             }?;
-            if kaels.contains(&about.id) || about.first.contains(KAELS_NOTE) {
+            if kaels.contains(&about.id) || !is_an_id(&about.id) || has_kaels_note(&about.first) {
                 return None;
             }
             *left -= 1;
             let name = about.name.filter(|n| !n.trim().is_empty());
             let named = name.is_some();
             let title = name.unwrap_or(about.first);
-            let title = title.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(TITLE_CHARS).collect();
+            let title = plain(&title).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(TITLE_CHARS).collect();
             Some(Found { source, id: about.id, path, modified_ms, title, named })
         })
         .collect()
 }
 
-fn turns(source: Source, path: &Path, part: Part) -> std::io::Result<Vec<TurnRecord>> {
+fn read(source: Source, path: &Path, part: Part) -> std::io::Result<ChatNow> {
     match source {
         Source::ClaudeCode => claude::claude_turns(path, part),
         Source::Codex => codex::codex_turns(path, part),
@@ -216,22 +222,36 @@ fn turns(source: Source, path: &Path, part: Part) -> std::io::Result<Vec<TurnRec
 
 /// The whole conversation of a chat.
 pub fn load(source: Source, path: &Path) -> Result<Vec<TurnRecord>, String> {
-    let turns = turns(source, path, Part::Whole).map_err(|e| e.to_string())?;
-    if turns.is_empty() {
+    load_all(source, path).map(|chat| chat.turns)
+}
+
+fn load_all(source: Source, path: &Path) -> Result<ChatNow, String> {
+    let chat = read(source, path, Part::Whole).map_err(|e| e.to_string())?;
+    if chat.turns.is_empty() {
         return Err("no conversation found in that history".to_string());
     }
-    Ok(turns)
+    Ok(chat)
 }
 
 /// How much of the end of a conversation a preview reads.
 const PREVIEW: u64 = 1024 * 1024;
+/// The same where the last turn alone is longer.
+const LONG_PREVIEW: u64 = 32 * 1024 * 1024;
 
 /// The last turns of a chat, quickly.
 pub fn last_turns(source: Source, path: &Path) -> Vec<TurnRecord> {
-    turns(source, path, Part::End(PREVIEW)).unwrap_or_default()
+    let end = |bytes| read(source, path, Part::End(bytes)).map(|chat| chat.turns).unwrap_or_default();
+    let turns = end(PREVIEW);
+    if turns.is_empty() { end(LONG_PREVIEW) } else { turns }
 }
 
-/// The turns `chat` has now; `None` when it can't be read any more.
-pub fn turns_now(chat: &OwnChat) -> Option<Vec<TurnRecord>> {
-    load(Source::of(chat.provider)?, &chat.path).ok()
+/// What `chat` holds now; `None` when it can't be read any more.
+pub fn chat_now(chat: &OwnChat) -> Option<ChatNow> {
+    let path = match chat.provider {
+        ProviderId::Codex => codex::newest(&chat.path, &chat.thread),
+        _ => chat.path.clone(),
+    };
+    let now = load_all(Source::of(chat.provider)?, &path).ok()?;
+    let started_in = (chat.provider == ProviderId::Grok).then(|| grok::started_in(&path)).flatten();
+    Some(ChatNow { started_in, ..now })
 }

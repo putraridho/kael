@@ -84,6 +84,7 @@ pub(super) fn start(idle: &mut Option<(Repl, Stops)>, beside: &mut Beside, line:
     app.suggestion = None;
     show_sent(line, style, screen, app);
     if matches!(commands::parse(line), commands::Command::Prompt(_)) {
+        app.reading = None;
         app.session_name = repl.engine.name_from_first_message(line).map(String::from);
     }
     let cmd = command_of(line, waited);

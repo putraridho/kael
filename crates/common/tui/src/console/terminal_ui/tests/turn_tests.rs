@@ -179,6 +179,7 @@ fn a_passing_check_is_not_marked_as_a_failure() {
 #[test]
 fn plain_notes_become_warning_lines() {
     assert_eq!(note_line("[jev] unavailable (timeout); routing without its judgment", Style::off()), "  ✗ jev: unavailable (timeout); routing without its judgment");
+    assert_eq!(note_line("[chat] goes on in a copy", Style::off()), "  · goes on in a copy", "what happened is no failure");
     assert_eq!(note_line("something else", Style::off()), "  ✗ something else");
     let (mut c, _, err) = console(false, Style::off(), true);
     c.note("[orchestrate] could not write x\n\nsecond");

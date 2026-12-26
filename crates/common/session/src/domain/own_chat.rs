@@ -20,7 +20,40 @@ pub struct OwnChat {
     pub turns: usize,
 }
 
+/// What such a chat holds at some moment.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChatNow {
+    pub turns: Vec<TurnRecord>,
+    /// Every text its tools were called with, of which a turn has one line each: a privacy rule
+    /// goes by all that a provider would get.
+    pub inputs: String,
+    /// The folder the app has it under, where its CLI has to be told to copy it.
+    pub started_in: Option<PathBuf>,
+}
+
+impl ChatNow {
+    /// About how much text it has.
+    pub fn bytes(&self) -> usize {
+        self.turns.iter().map(|t| t.prompt.len() + t.reply.len()).sum::<usize>() + self.inputs.len()
+    }
+}
+
+/// The app that `provider`'s own chats are started in.
+pub fn app_name(provider: ProviderId) -> &'static str {
+    match provider {
+        ProviderId::Claude => "Claude Code",
+        ProviderId::Codex => "Codex",
+        ProviderId::Gemini => "Antigravity",
+        ProviderId::Grok => "Grok",
+        _ => "its own app",
+    }
+}
+
 impl OwnChat {
+    pub fn app(&self) -> &'static str {
+        app_name(self.provider)
+    }
+
     /// Whether `now`, the turns its file holds at this moment, are the ones `log` was opened with.
     /// Replies are compared as far as a saved session keeps them.
     pub fn is_as_opened(&self, log: &[TurnRecord], now: &[TurnRecord]) -> bool {

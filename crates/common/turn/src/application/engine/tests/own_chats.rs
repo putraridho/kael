@@ -3,7 +3,7 @@
 use super::*;
 use super::persistence::{persisting, StateDir};
 use kael_session::domain::own_chat::OwnChat;
-use kael_session::infrastructure::session_import::{self, Source};
+use kael_session::infrastructure::{session_file, session_import::{self, Source}};
 
 const TWO_TURNS: &str = r#"{"type":"session_meta","payload":{"id":"theirs"}}
 {"payload":{"type":"message","role":"user","content":[{"text":"their first request"}]}}
@@ -74,6 +74,7 @@ async fn another_provider_gets_the_chat_as_text_and_the_copy_stays_owed() {
     assert_eq!((r.started()[0].provider, r.started()[0].session.clone()), (Claude, None));
     assert!(r.started()[0].prompt.contains("their second answer"));
     assert!(copies(&r).is_empty());
+    assert_eq!(notes(&r, "claude gets the chat as text; the one in Codex stays as it is"), 1);
     let mut again = persisting(&repo, &state, &[Claude, Codex]);
     again.engine.resume().unwrap();
     again.engine.set_pin(Pin::Provider(Codex));
@@ -93,7 +94,7 @@ async fn a_chat_that_went_on_in_its_app_goes_to_the_provider_as_the_person_sees_
     let sent = r.started()[0].clone();
     assert_eq!(sent.session, None);
     assert!(sent.prompt.contains("their second answer") && !sent.prompt.contains("typed in the app since"));
-    assert_eq!((copies(&r).len(), notes(&r, "it went on there since you opened it")), (0, 1));
+    assert_eq!((copies(&r).len(), notes(&r, "went on in Codex since you opened it")), (0, 1));
     assert_eq!(r.engine.sessions.session_id(Codex), Some("sess-codex"));
 }
 
@@ -103,7 +104,7 @@ async fn a_chat_that_is_gone_or_can_not_be_copied_goes_as_text() {
     let mut r = rig_in(repo.0.clone(), &states_for(&[Codex]), OK);
     std::fs::remove_file(reads(&mut r, &repo, Codex)).unwrap();
     r.turn("go on", want(TaskType::Feature)).await;
-    assert_eq!((r.started()[0].session.clone(), notes(&r, "it can't be read there any more")), (None, 1));
+    assert_eq!((r.started()[0].session.clone(), notes(&r, "can't be read in Codex any more")), (None, 1));
 
     let mut r = rig_in(repo.0.clone(), &states_for(&[Gemini]), OK);
     let path = repo.0.join("brain/theirs");
@@ -131,7 +132,7 @@ async fn a_copy_that_fails_is_made_up_for_with_the_chat_as_text() {
     assert_eq!((report.status, tried.len()), (TurnStatus::Answered, 2), "{}", report.message);
     assert_eq!((tried[0].session.as_deref(), tried[1].session.as_deref()), (Some("theirs"), None));
     assert!(tried[1].prompt.contains("their second answer"));
-    assert_eq!(notes(&r, "goes on in a new thread, with the chat so far as text"), 1);
+    assert_eq!(notes(&r, "with the chat so far as text: it could not copy its own (No conversation found)"), 1);
 }
 
 #[tokio::test]
@@ -211,4 +212,87 @@ async fn a_conversation_the_cli_lost_goes_on_in_a_new_one() {
     let tried = r.started();
     assert_eq!((tried[1].session.as_deref(), tried[2].session.as_deref()), (Some("sess-codex"), None));
     assert!(tried[2].prompt.contains("first request"));
+}
+
+#[tokio::test]
+async fn a_copy_that_was_made_stays_whatever_becomes_of_the_message() {
+    for script in ["printf 'COPIED:copy\\nFAIL:invalid request\\n'", "printf 'COPIED:copy\\nTOOL:Read a.rs\\n'; sleep 5"] {
+        let (repo, state) = (Repo::new("own-kept", false), StateDir::new("own-kept"));
+        let mut r = persisting(&repo, &state, &[Codex]);
+        reads(&mut r, &repo, Codex);
+        r.script(Codex, script);
+        let cancel = Cancel::new();
+        r.ui.cancel_on_tool = Some(cancel.clone());
+        r.engine.run_judged_cancellable("go on", Judged::Providers(Some(want(TaskType::Feature))), &mut r.ui, &cancel).await;
+        r.ui.cancel_on_tool = None;
+        assert!(r.started().iter().skip(1).all(|s| s.session.as_deref() == Some("copy")), "never as text: {:?}", r.started());
+        assert_eq!(notes(&r, "goes on in a copy; the one in Codex stays as it is"), 1);
+        assert_eq!(r.engine.sessions.session_id(Codex), Some("copy"));
+        assert!(session_file::cli_threads(&state.0, &repo.0).contains("copy"), "never offered as a chat of the app's");
+        r.script(Codex, OK);
+        r.turn("again", want(TaskType::Feature)).await;
+        let sent = r.started().last().unwrap().clone();
+        assert_eq!((sent.session.as_deref(), copies(&r).len()), (Some("copy"), 1), "in the same copy");
+        assert!(!sent.prompt.contains("their first request"), "{}", sent.prompt);
+    }
+}
+
+#[tokio::test]
+async fn a_long_chat_can_be_gone_on_with() {
+    let repo = Repo::new("own-long", false);
+    let mut r = rig_in(repo.0.clone(), &states_for(&[Codex]), OK);
+    let path = repo.0.join("rollout-1-theirs.jsonl");
+    let turn = |n: usize| TWO_TURNS.lines().skip(1).take(2).map(|l| l.replace("their first", &format!("{n} {}", "word ".repeat(20_000))) + "\n").collect::<String>();
+    std::fs::write(&path, TWO_TURNS.lines().next().unwrap().to_string() + "\n" + &(0..80).map(turn).collect::<String>()).unwrap();
+    let turns = session_import::load(Source::Codex, &path).unwrap();
+    r.engine.read_own_chat(OwnChat { provider: Codex, thread: "theirs".into(), path, turns: 80 }, turns, None, NOW);
+    for _ in 0..2 {
+        assert_eq!(r.turn("go on", want(TaskType::Feature)).await.status, TurnStatus::Answered);
+    }
+    assert_eq!(r.started().len(), 2);
+}
+
+#[tokio::test]
+async fn the_privacy_rules_go_by_what_its_tools_got_too() {
+    use crate::domain::privacy::{Policy, Source as From};
+    let repo = Repo::new("own-inputs", false);
+    let mut r = rig_in(repo.0.clone(), &states_for(&[Claude, Codex]), OK);
+    let path = repo.0.join("rollout-1-theirs.jsonl");
+    let call = r#"{"payload":{"type":"function_call","name":"shell","arguments":"{\"command\":[\"bash\",\"-lc\",\"cd /p\\ncat secrets/key.txt\"]}"}}"#;
+    std::fs::write(&path, format!("{TWO_TURNS}{call}\n")).unwrap();
+    let turns = session_import::load(Source::Codex, &path).unwrap();
+    assert_eq!(turns[1].tools, ["bash cd /p"], "a row shows only the first line");
+    r.engine.read_own_chat(OwnChat { provider: Codex, thread: "theirs".into(), path, turns: 2 }, turns, None, NOW);
+    r.engine.guards.privacy = Policy::parse("block secrets/** from codex", From::User).0;
+    r.turn("go on", want(TaskType::Feature)).await;
+    assert_eq!(r.started().iter().map(|s| s.provider).collect::<Vec<_>>(), [Claude]);
+}
+
+#[tokio::test]
+async fn opening_a_chat_after_a_session_leaves_that_session_as_it_was() {
+    let (repo, state) = (Repo::new("own-after", false), StateDir::new("own-after"));
+    let mut r = persisting(&repo, &state, &[Codex]);
+    r.turn("a request of kaels", want(TaskType::Feature)).await;
+    let saved = r.engine.session_path().unwrap().to_path_buf();
+    reads(&mut r, &repo, Codex);
+    assert!(r.engine.session_path().is_none() && !r.engine.wants_session_name(), "a chat that is only read is sent to no model for a name");
+    r.turn("go on", want(TaskType::Feature)).await;
+    assert_ne!(r.engine.session_path(), Some(saved.as_path()));
+    let before = session_file::load_path(&repo.0, &saved).unwrap().sessions;
+    assert_eq!((before.turns(), before.first_prompt().as_deref()), (1, Some("a request of kaels")));
+}
+
+#[tokio::test]
+async fn the_model_that_ran_the_chat_last_goes_on_with_it_and_its_name_is_kept() {
+    let repo = Repo::new("own-model", false);
+    let mut r = rig_in(repo.0.clone(), &states_for(&[Codex]), OK);
+    let models: Vec<&str> = catalog::models().iter().filter(|m| m.provider == Codex && m.routed && !m.only_when_listed).map(|m| m.id).collect();
+    for model in [models[0], models[models.len() - 1]] {
+        let path = repo.0.join("rollout-1-theirs.jsonl");
+        std::fs::write(&path, format!("{{\"type\":\"turn_context\",\"payload\":{{\"model\":\"{model}\"}}}}\n{TWO_TURNS}")).unwrap();
+        let turns = session_import::load(Source::Codex, &path).unwrap();
+        r.engine.read_own_chat(OwnChat { provider: Codex, thread: "theirs".into(), path, turns: 2 }, turns, Some("Its own name"), NOW);
+        assert_eq!(r.engine.routing.current.as_ref().map(|(p, m)| (*p, m.as_str())), Some((Codex, model)));
+        assert_eq!(r.engine.sessions.name(), Some("Its own name"));
+    }
 }

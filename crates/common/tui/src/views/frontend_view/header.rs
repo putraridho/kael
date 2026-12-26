@@ -15,7 +15,8 @@ const MIN_PLACE: usize = 8;
 
 /// The header row, threaded with rules: where you are on the left,
 /// `KAEL ── ~/Playground/kael ── main ±3 ── “name” ──────`, and what the router has on the
-/// right, `auto · claude 32% · codex 71% · context 12%`.
+/// right, `auto · claude 32% · codex 71% · context 12%`. A chat of a provider's own app that is
+/// only read says so before its name: `reading · Codex`.
 ///
 /// Narrow, the router's side drops its least important facts first (orchestrate, then the
 /// subscriptions from the last), and the folder gives way from its front (`…/project`): the
@@ -24,12 +25,13 @@ pub(super) fn header_row(app: &App, w: usize, th: &Theme, panel: bool) -> String
     let lk = Look::new(th.0);
     let branch = app.git.clone().unwrap_or_default();
     let name = app.session_name.as_ref().map(|n| format!("\u{201c}{n}\u{201d}")).unwrap_or_default();
+    let reading = app.reading.map(|app| format!("reading{DOT}{app}")).unwrap_or_default();
     let part = |s: &str| if s.is_empty() { 0 } else { 4 + display_width(s) };
-    let fixed = display_width(BRAND) + part(&branch) + part(&name) + 4;
+    let fixed = display_width(BRAND) + part(&branch) + part(&reading) + part(&name) + 4;
     let right = router_text(app, &lk, w.saturating_sub(fixed + 4 + MIN_PLACE), panel);
     let room = w.saturating_sub(fixed + display_width(&right) + 4);
     let place = if room >= MIN_PLACE { keep_tail(&app.place, room) } else { String::new() };
-    let parts: Vec<&str> = [place.as_str(), &branch, &name].into_iter().filter(|p| !p.is_empty()).collect();
+    let parts: Vec<&str> = [place.as_str(), &branch, &reading, &name].into_iter().filter(|p| !p.is_empty()).collect();
     look::header(BRAND, &parts, &right, w, &lk)
 }
 

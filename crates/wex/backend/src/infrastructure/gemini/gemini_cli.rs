@@ -195,10 +195,10 @@ impl Backend for GeminiBackend {
     }
 
     /// Antigravity copies a conversation over ACP (since agy 1.5.23). Gemini CLI has no way to.
-    fn copy_session(&mut self) -> bool {
+    fn copy_session(&mut self, started_in: Option<&std::path::Path>) -> bool {
         let copies = self.flavor == Flavor::Antigravity;
         if copies {
-            self.acp.lock().unwrap_or_else(PoisonError::into_inner).copy_session();
+            self.acp.lock().unwrap_or_else(PoisonError::into_inner).copy_session(started_in);
         }
         copies
     }

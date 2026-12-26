@@ -2,16 +2,18 @@
 //! list shows in `summary.json` and the conversation in `updates.jsonl` (checked against grok
 //! 1.0.116 on 2026-12-26).
 
+use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+use serde_json::Value;
 
-use super::lines::{each_line, Part};
-use super::turns::{is_injected, tool_summary, TurnBuilder};
-use super::{About, KAELS_NOTE};
+use super::lines::{each_line, read_json, Part};
+use super::turns::{is_injected, tool_summary, TurnBuilder, PICTURE};
+use super::{has_kaels_note, About};
 use kael_backend::ProviderId;
-use crate::domain::turn_record::TurnRecord;
+use crate::domain::own_chat::ChatNow;
 
 /// The file of a chat's folder that has the conversation.
 pub(super) const CONVERSATION: &str = "updates.jsonl";
@@ -22,6 +24,11 @@ const FOLDER_FILE: &str = ".cwd";
 pub(super) fn grok_chats(sessions: &Path, is_project: &dyn Fn(&Path) -> bool) -> Vec<PathBuf> {
     let folders = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect::<Vec<_>>();
     folders(sessions).into_iter().filter(|group| folder_of(group).is_some_and(|f| is_project(&f))).flat_map(|group| folders(&group)).collect()
+}
+
+/// The folder that Grok knows `chat` by, written as Grok wrote it: a link stays one.
+pub(super) fn started_in(chat: &Path) -> Option<PathBuf> {
+    folder_of(chat.parent()?)
 }
 
 fn folder_of(group: &Path) -> Option<PathBuf> {
@@ -70,6 +77,14 @@ struct Line {
 #[derive(Deserialize)]
 struct Params {
     update: Option<Update>,
+    #[serde(rename = "_meta")]
+    meta: Option<Sent>,
+}
+
+#[derive(Deserialize)]
+struct Sent {
+    #[serde(rename = "agentTimestampMs")]
+    at: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -78,6 +93,10 @@ struct Update {
     kind: String,
     content: Option<Content>,
     title: Option<String>,
+    #[serde(rename = "toolCallId")]
+    call: Option<String>,
+    #[serde(rename = "rawInput")]
+    input: Option<Value>,
     target_prompt_index: Option<usize>,
     #[serde(rename = "_meta")]
     meta: Option<AboutUpdate>,
@@ -86,8 +105,19 @@ struct Update {
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Content {
-    Text { text: String },
+    Text {
+        text: String,
+        #[serde(rename = "_meta")]
+        meta: Option<AboutText>,
+    },
+    Picture { #[serde(rename = "mimeType")] _kind: String },
     Other(serde::de::IgnoredAny),
+}
+
+#[derive(Deserialize)]
+struct AboutText {
+    /// The person ran it themselves (`!ls`).
+    bash_command: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -97,15 +127,31 @@ struct AboutUpdate {
     /// Which message of the person it belongs to, from 0.
     #[serde(rename = "promptIndex")]
     prompt: Option<usize>,
+    /// Grok wrote it itself, to have the model go on.
+    #[serde(rename = "syntheticPrompt", default)]
+    of_grok: bool,
+    #[serde(rename = "hideFromScrollback", default)]
+    hidden: bool,
 }
 
 impl Update {
-    fn read(line: &str) -> Option<Self> {
-        serde_json::from_str::<Line>(line).ok()?.params?.update
+    fn read(line: &str) -> Option<(Self, Option<u64>)> {
+        let params = read_json::<Line>(line)?.params?;
+        Some((params.update?, params.meta.and_then(|m| m.at)))
     }
 
-    fn text(&self) -> &str {
-        if let Some(Content::Text { text }) = &self.content { text } else { "" }
+    fn text(&self) -> String {
+        match &self.content {
+            Some(Content::Text { meta: Some(AboutText { bash_command: Some(command) }), .. }) => format!("!{command}"),
+            Some(Content::Text { text, .. }) => text.clone(),
+            _ => String::new(),
+        }
+    }
+
+    fn tool_summary(&self) -> String {
+        let title = self.title.as_deref().unwrap_or("tool");
+        let arg = self.input.as_ref().and_then(|input| ["command", "path", "file_path", "target_file"].iter().find_map(|key| input.get(key)?.as_str()));
+        tool_summary(title, arg.filter(|_| !title.trim().contains(' ')))
     }
 }
 
@@ -113,55 +159,88 @@ impl Update {
 #[derive(Default)]
 struct Pieces {
     of_person: bool,
-    /// Which message of the person it is, where Grok says so.
+    of_grok: bool,
+    /// Which message of the person it is, where Grok says so, and when it was sent: one that was
+    /// taken back before an answer came gives its number to the next.
     number: Option<usize>,
+    at: Option<u64>,
+    has_a_picture: bool,
+    /// The person ran it in the shell; Grok does not number those.
+    of_shell: bool,
     text: String,
     model: Option<String>,
 }
 
 impl Pieces {
     fn flush(&mut self, turns: &mut TurnBuilder) {
-        let text = std::mem::take(&mut self.text);
+        let mut text = std::mem::take(&mut self.text);
+        if std::mem::take(&mut self.has_a_picture) && text.trim().is_empty() {
+            text = PICTURE.into();
+        }
         if !self.of_person {
             turns.answer(&text, self.model.as_deref());
-        } else if !is_injected(&text) {
+        } else if !self.of_grok && !is_injected(&text) {
             match self.number {
                 Some(number) => turns.prompt_numbered(number, &text),
+                None if self.of_shell => turns.prompt_beside(&text),
                 None => turns.prompt(&text),
             }
         }
     }
 }
 
-pub(super) fn grok_turns(chat: &Path, part: Part) -> std::io::Result<Vec<TurnRecord>> {
+pub(super) fn grok_turns(chat: &Path, part: Part) -> std::io::Result<ChatNow> {
+    read(chat, part, false)
+}
+
+/// The turns of a part of the chat, or of its beginning up to the first one.
+fn read(chat: &Path, part: Part, first_only: bool) -> std::io::Result<ChatNow> {
     let mut turns = TurnBuilder::new(ProviderId::Grok);
     let mut pieces = Pieces::default();
+    let mut calls: HashMap<String, usize> = HashMap::new();
     each_line(&chat.join(CONVERSATION), part, |line| {
-        let Some(update) = Update::read(line) else { return ControlFlow::Continue(()) };
+        let Some((update, at)) = Update::read(line) else { return ControlFlow::Continue(()) };
         match update.kind.as_str() {
             kind @ ("user_message_chunk" | "agent_message_chunk") => {
                 let of_person = kind == "user_message_chunk";
                 let number = update.meta.as_ref().and_then(|m| m.prompt);
-                if pieces.of_person != of_person || (of_person && pieces.number != number) {
+                if pieces.of_person != of_person || (of_person && (pieces.number, pieces.at) != (number, at)) {
                     pieces.flush(&mut turns);
-                    (pieces.of_person, pieces.number) = (of_person, number);
+                    (pieces.of_person, pieces.number, pieces.at) = (of_person, number, at);
+                    pieces.of_shell = matches!(&update.content, Some(Content::Text { meta: Some(AboutText { bash_command: Some(_) }), .. }));
+                    pieces.of_grok = update.meta.as_ref().is_some_and(|m| m.of_grok || m.hidden);
                 }
+                pieces.has_a_picture |= matches!(update.content, Some(Content::Picture { .. }));
                 if let Some(model) = update.meta.as_ref().and_then(|m| m.model.clone()) {
                     pieces.model = Some(model);
                 }
-                pieces.text.push_str(update.text());
+                let text = update.text();
+                if of_person && !(pieces.text.is_empty() || text.is_empty() || pieces.text.ends_with(char::is_whitespace) || text.starts_with(char::is_whitespace)) {
+                    pieces.text.push(' ');
+                }
+                pieces.text.push_str(&text);
             }
             kind @ ("tool_call" | "turn_completed" | "rewind_marker") => {
                 pieces.flush(&mut turns);
                 match kind {
-                    "tool_call" => turns.tool(tool_summary(update.title.as_deref().unwrap_or("tool"), None)),
+                    "tool_call" => {
+                        let at = turns.tool(update.tool_summary(), &update.input.clone().unwrap_or_default());
+                        if let Some(id) = update.call {
+                            calls.insert(id, at);
+                        }
+                    }
                     "rewind_marker" => turns.back_to(update.target_prompt_index.unwrap_or(usize::MAX)),
-                    _ => {}
+                    _ => calls.clear(),
+                }
+            }
+            "tool_call_update" if update.title.is_some() => {
+                if let Some((at, input)) = update.call.as_ref().and_then(|id| calls.get(id)).zip(update.input.as_ref()) {
+                    turns.rename_tool(*at, update.tool_summary(), input);
                 }
             }
             _ => {}
         }
-        ControlFlow::Continue(())
+        if first_only && turns.has_one() { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
     })?;
     pieces.flush(&mut turns);
     Ok(turns.finish())
@@ -178,10 +257,10 @@ pub(super) fn grok_about(chat: &Path) -> Option<About> {
     if copy.is_some_and(|kind| kind != "fork") || summary.is_an_unused_copy() {
         return None;
     }
-    if copy.is_some() && grok_turns(chat, Part::End(HEAD)).ok()?.iter().any(|turn| turn.prompt.contains(KAELS_NOTE)) {
+    if copy.is_some() && grok_turns(chat, Part::End(HEAD)).ok()?.turns.iter().any(|turn| has_kaels_note(&turn.prompt)) {
         return None;
     }
-    let first = grok_turns(chat, Part::Start(HEAD)).ok()?.into_iter().next()?.prompt;
+    let first = read(chat, Part::Start(HEAD), true).ok()?.turns.into_iter().next()?.prompt;
     let name = [summary.generated_title, summary.session_summary].into_iter().flatten().find(|t| !t.trim().is_empty());
     Some(About { id: chat.file_name()?.to_str()?.to_string(), first, name })
 }

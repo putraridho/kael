@@ -7,7 +7,7 @@ use std::path::Path;
 use kael_session::domain::own_chat::OwnChat;
 use kael_session::domain::saved_session::{ResumeError, SessionEntry, SessionInfo};
 use kael_session::infrastructure::session_file;
-use kael_session::infrastructure::session_import::{self, Found, Homes, Source};
+use kael_session::infrastructure::session_import::{self, Found, Homes, Source, MAX_FOUND};
 use kael_shared::infrastructure::env_file;
 
 use crate::render::look::Look;
@@ -24,6 +24,11 @@ pub(in crate::repl) struct Offered {
 }
 
 impl Offered {
+    /// Whether an app has more chats than are listed.
+    pub fn is_cut(&self) -> bool {
+        Source::ALL.iter().any(|app| self.own.iter().filter(|chat| chat.source == *app).count() >= MAX_FOUND)
+    }
+
     /// The chat of an app's own that is kept at `path`, when it is one.
     pub fn own(&self, path: &Path) -> Option<&Found> {
         self.own.iter().find(|chat| chat.path == path)
@@ -35,20 +40,25 @@ fn entry_of(chat: &Found) -> SessionEntry {
     SessionEntry { path: chat.path.clone(), info: SessionInfo { turns: 0, last_used_ms: chat.modified_ms, providers: vec![provider], current: None }, app: Some(provider), title: chat.title.clone() }
 }
 
+/// Where the apps keep their files. Of what `~/.kael.env` has, only Grok's folder reaches its CLI.
+fn homes(home: &Path) -> Homes {
+    Homes::of(home, &|name| if name == "GROK_HOME" { env_file::lookup(name) } else { std::env::var(name).ok() })
+}
+
 impl Repl {
     /// The chats of this folder that were started in `apps`, newest first.
     pub(in crate::repl) fn own_chats(&self, apps: &[Source]) -> Vec<Found> {
         let Some(home) = self.home.as_deref() else { return Vec::new() };
         let kaels = self.engine.state_dir().map(|state| session_file::cli_threads(state, self.engine.dir())).unwrap_or_default();
-        session_import::discover(&Homes::of(Path::new(home), &env_file::lookup), self.engine.dir(), apps, &kaels)
+        session_import::discover(&homes(Path::new(home)), self.engine.dir(), apps, &kaels)
     }
 
     /// Every chat `/resume` can open: the pinned sessions, then all the others, newest first. The
     /// chat that is being read is left out, as the open session is.
     pub(in crate::repl) fn offered(&self) -> Result<Offered, ResumeError> {
         let mut own = self.own_chats(&Source::ALL);
-        let reading = Source::ALL.into_iter().filter(|_| self.engine.sessions.is_only_read()).find_map(|s| self.engine.sessions.own_chat_of(s.provider()));
-        own.retain(|chat| reading.is_none_or(|open| open.path != chat.path));
+        let reading = Source::ALL.into_iter().filter(|_| self.engine.sessions.is_only_read()).find_map(|s| self.engine.sessions.own_chat_of(s.provider()).cloned());
+        own.retain(|chat| reading.as_ref().is_none_or(|open| (open.provider, &open.thread) != (chat.source.provider(), &chat.id)));
         let mut all = match self.engine.resumable() {
             Ok(saved) => saved,
             Err(ResumeError::Disabled) if !own.is_empty() => Vec::new(),
@@ -85,8 +95,8 @@ impl Repl {
 /// What is said under a chat that was just opened: whose it is, and what the next message does.
 fn reading_lines(app: &str, info: &SessionInfo, now_ms: u64, width: usize, lk: &Look) -> String {
     let turns = crate::render::text::plural(info.turns, "turn", "turns");
-    let head = format!("{} {} {}", lk.ink("✓"), lk.secondary(&format!("reading a {app} chat")), lk.faint(&format!("{turns}, {}", human_ago(now_ms.saturating_sub(info.last_used_ms)))));
-    let next = format!("Nothing is copied yet. Your first message goes on in a copy here, and the chat in {app} stays as it is.");
+    let head = format!("{} {} {}", lk.ink("✓"), lk.secondary(&format!("reading a chat from {app}")), lk.faint(&format!("{turns}, {}", human_ago(now_ms.saturating_sub(info.last_used_ms)))));
+    let next = format!("Nothing is copied yet. When you send a message, it goes on here in a copy, or as text when another AI takes it. The chat in {app} stays as it is.");
     let mut lines = vec![truncate_to_width(&head, width)];
     lines.extend(wrap_to_width(&next, width.saturating_sub(2).max(1)).iter().map(|l| format!("  {}", lk.faint(l))));
     lines.join("\n")

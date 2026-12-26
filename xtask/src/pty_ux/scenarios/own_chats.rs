@@ -46,7 +46,7 @@ fn a_claude_code_chat_opens_to_read_and_the_first_message_copies_it(w: &World) -
     prompt_ready(&mut p, 15)?;
     p.send("/resume 1\r")?;
     p.expect("It links twice.", 10, "the chat")?;
-    p.expect("reading a Claude Code chat", 5, "whose chat it is")?;
+    p.expect("reading a chat from Claude Code", 5, "whose chat it is")?;
     p.expect("Nothing is copied yet.", 5, "what a message will do")?;
     wait_prompt(&mut p, 5, "the prompt")?;
     still_only_read(w, &file)?;
@@ -83,7 +83,7 @@ fn the_resume_list_previews_a_claude_code_chat_and_reads_it(w: &World) -> R {
     on_screen(&mut p, "It links twice.", 5, "the preview of the chat")?;
     on_screen(&mut p, "⏎  read", 5, "what Enter does")?;
     p.send("\r")?;
-    on_screen(&mut p, "reading a Claude Code chat", 10, "the chat, open")?;
+    on_screen(&mut p, "reading a chat from Claude Code", 10, "the chat, open")?;
     still_only_read(w, &file)?;
     p.send("explain quick\r")?;
     turn_over(&mut p)?;

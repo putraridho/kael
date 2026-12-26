@@ -34,13 +34,15 @@ async fn resume_lists_a_chat_from_an_app_and_opening_it_only_shows_it() {
     let listed = said(&mut r, "/resume").await;
     assert!(listed.contains("why is the build slow") && listed.contains("from Claude Code"), "{listed}");
     let read = said(&mut r, "/resume 1").await;
-    assert!(read.contains("It links twice.") && read.contains("✓ reading a Claude Code chat 1 turn"), "{read}");
+    assert!(read.contains("It links twice.") && read.contains("✓ reading a chat from Claude Code 1 turn"), "{read}");
     assert!(read.contains("Nothing is copied yet."), "{read}");
     assert!(r.repl.engine.session_path().is_none());
     assert_eq!(std::fs::read_to_string(&file).unwrap(), CHAT);
     assert!(said(&mut r, "/resume").await.contains("Nothing to resume"), "the open chat is not offered again");
     assert!(said(&mut r, "/fork").await.contains("still its own app's"));
     assert!(said(&mut r, "/rename build time").await.contains("kept with your first message"));
+    assert!(said(&mut r, "/rewind").await.contains("Kael can't take back what this chat did in Claude Code"));
+    assert_eq!(r.repl.engine.sessions.reads_from(), Some("Claude Code"));
 }
 
 #[tokio::test]
@@ -95,4 +97,43 @@ async fn a_narrowed_list_keeps_the_numbers_of_the_whole_one() {
     let listed = said(&mut r, "/resume parser").await;
     assert!(listed.contains("  2  fix parser c-3") && listed.contains("  3  fix parser c-2"), "{listed}");
     assert!(said(&mut r, "/resume 3").await.contains("fix parser c-2"));
+}
+
+#[tokio::test]
+async fn a_name_given_after_compacting_a_chat_that_was_only_read_waits_for_a_message() {
+    let (mut r, _) = rig_with_a_chat("own-compact");
+    said(&mut r, "/resume 1").await;
+    r.repl.engine.continue_session();
+    assert!(said(&mut r, "/rename short").await.contains("kept with your first message"), "nothing is saved that could have it");
+}
+
+#[tokio::test]
+async fn pinned_sessions_come_first_and_everything_else_by_when_it_was_used() {
+    let (mut r, file) = rig_with_a_chat("own-order");
+    let used = |name: &str, secs: u64| {
+        let chat = file.with_file_name(format!("{name}.jsonl"));
+        std::fs::write(&chat, CHAT.replace("why is the build slow", name)).unwrap();
+        std::fs::File::options().append(true).open(chat).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs)).unwrap();
+    };
+    crate::repl::session::tests::judged_turn(&mut r, "one of kaels").await;
+    said(&mut r, "/new").await;
+    std::fs::remove_file(&file).unwrap();
+    used("older", 100);
+    used("newer", 9_000_000_000);
+    let order = |r: &Rig| r.repl.offered().unwrap().all.iter().map(|e| e.app.map_or("kaels".to_string(), |_| e.title.clone())).collect::<Vec<_>>();
+    assert_eq!(order(&r), ["newer", "kaels", "older"]);
+    said(&mut r, "/sessions").await;
+    said(&mut r, "/sessions pin 1").await;
+    assert_eq!(order(&r), ["kaels", "newer", "older"]);
+}
+
+#[tokio::test]
+async fn a_copy_is_not_offered_as_a_chat_of_the_apps() {
+    let (r, file) = rig_with_a_chat("own-copy");
+    let state = r.repl.engine.state_dir().unwrap().to_path_buf();
+    std::fs::write(file.with_file_name("copy.jsonl"), CHAT).unwrap();
+    assert_eq!(r.repl.own_chats(&Source::ALL).len(), 2);
+    use kael_session::application::ports::SessionStore;
+    session_file::DbSessions.note_thread(&state, "copy").unwrap();
+    assert_eq!(r.repl.own_chats(&Source::ALL).iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["c-1"]);
 }

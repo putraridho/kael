@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use super::super::key_home::{needs_mirror, real_home};
+use super::super::key_home::{needs_mirror, real_home, with_key_home};
 #[cfg(unix)]
 use super::super::key_home::sync_mirror;
 
@@ -38,6 +38,13 @@ fn real_home_follows_grok_home_else_dot_grok() {
     assert_eq!(real_home(&|_| None, Some(home)), Some(PathBuf::from("/h/.grok")));
     assert_eq!(real_home(&|n| (n == "GROK_HOME").then(|| "/g".into()), Some(home)), Some(PathBuf::from("/g")));
     assert_eq!(real_home(&|_| Some(" ".into()), None), None);
+}
+
+#[test]
+fn a_grok_home_that_only_kaels_own_file_names_reaches_the_cli() {
+    let named = |n: &str| (n == "GROK_HOME").then(|| "/elsewhere/grok".to_string());
+    assert_eq!(with_key_home(Vec::new(), &named), [("GROK_HOME".to_string(), "/elsewhere/grok".to_string())]);
+    assert!(with_key_home(Vec::new(), &|_| None).is_empty());
 }
 
 #[cfg(unix)]

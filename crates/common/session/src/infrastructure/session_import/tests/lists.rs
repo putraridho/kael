@@ -2,20 +2,20 @@
 
 use super::*;
 
-const TYPED: &str = "{\"type\":\"user\",\"entrypoint\":\"cli\",\"message\":{\"role\":\"user\",\"content\":\"hello  there\"}}\n";
+pub(super) const TYPED: &str = "{\"type\":\"user\",\"entrypoint\":\"cli\",\"message\":{\"role\":\"user\",\"content\":\"hello  there\"}}\n";
 
-fn all(homes: &Homes, project: &Path) -> Vec<Found> {
+pub(super) fn all(homes: &Homes, project: &Path) -> Vec<Found> {
     discover(homes, project, &Source::ALL, &HashSet::new())
 }
 
-fn titles(found: &[Found]) -> Vec<&str> {
+pub(super) fn titles(found: &[Found]) -> Vec<&str> {
     let mut titles: Vec<&str> = found.iter().map(|f| f.title.as_str()).collect();
     titles.sort_unstable();
     titles
 }
 
 /// A Codex thread of `project`; `more` is what else its first line says.
-fn codex_thread(homes: &Homes, project: &Path, id: &str, more: &str) {
+pub(super) fn codex_thread(homes: &Homes, project: &Path, id: &str, more: &str) {
     let meta = format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{id}\",\"cwd\":{}{more}}}}}\n", json(project));
     let typed = format!("{{\"payload\":{{\"type\":\"message\",\"role\":\"user\",\"content\":[{{\"text\":\"ask {id}\"}}]}}}}\n");
     write(&homes.codex.join(format!("sessions/2026/11/17/rollout-1-{id}.jsonl")), &(meta + &typed));
@@ -201,6 +201,7 @@ fn a_chat_is_read_again_as_it_is_now() {
     codex_thread(&homes, &project, "t", "");
     let path = all(&homes, &project)[0].path.clone();
     let chat = |path: &Path| OwnChat { provider: ProviderId::Codex, thread: "t".into(), path: path.to_path_buf(), turns: 1 };
-    assert_eq!(turns_now(&chat(&path)).unwrap().len(), 1);
-    assert_eq!(turns_now(&chat(&path.with_extension("gone"))), None);
+    assert_eq!(chat_now(&chat(&path)).unwrap().turns.len(), 1);
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(chat_now(&chat(&path)), None);
 }

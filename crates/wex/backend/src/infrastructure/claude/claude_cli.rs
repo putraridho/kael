@@ -68,6 +68,9 @@ pub const SESSION_NOTE_ASKING: &str = session_note!("When you need the user to c
 
 /// The environment variable that sets Claude Code's thinking budget in tokens.
 const THINKING_ENV: &str = "MAX_THINKING_TOKENS";
+/// What ran Claude Code, which it writes into each chat. Where Kael itself runs in a Claude Code
+/// session it is set for that one, and Kael's own turns would pass for the person's.
+const ENTRYPOINT_ENV: &str = "CLAUDE_CODE_ENTRYPOINT";
 
 /// Where a turn's model sends the CLI when the address depends on the model (uncensored turns'
 /// hosts): the id to pass with `--model` and the environment that points at the API.
@@ -283,7 +286,7 @@ impl Backend for ClaudeBackend {
         self.mcp.push(mcp.clone());
     }
 
-    fn copy_session(&mut self) -> bool {
+    fn copy_session(&mut self, _started_in: Option<&std::path::Path>) -> bool {
         self.copies = true;
         true
     }
@@ -322,6 +325,7 @@ impl Backend for ClaudeBackend {
                 "\u{2717} denied {} \u{2014} allow it via CODE_ALLOWED_TOOLS or your Claude Code settings",
                 ev["tool_name"].as_str().unwrap_or("tool")
             ))],
+            Some("system") if ev["subtype"] == "init" && self.copies => ev["session_id"].as_str().map(|id| Event::Copied(id.into())).into_iter().collect(),
             Some("system") if ev["subtype"] == "compact_boundary" => vec![compaction_note(&ev)],
             Some("result") => {
                 let result = result_event(&ev);

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use tokio::process::Command;
 
-use super::{service, ClaudeBackend, SESSION_NOTE, SESSION_NOTE_ASKING, THINKING_ENV};
+use super::{service, ClaudeBackend, SESSION_NOTE, SESSION_NOTE_ASKING, ENTRYPOINT_ENV, THINKING_ENV};
 use super::stream_input::sends_image_blocks;
 use crate::infrastructure::mcp_project_servers;
 use crate::infrastructure::plugin_hold::Holds;
@@ -68,7 +68,7 @@ impl ClaudeBackend {
         let door;
         let mut kept_out = None;
         if self.provider == crate::ProviderId::Claude {
-            cmd.envs(env.iter().map(|(k, v)| (k, v)));
+            cmd.env_remove(ENTRYPOINT_ENV).envs(env.iter().map(|(k, v)| (k, v)));
             door = service::claude_is_out_of_reach(&shell).map(Err);
         } else {
             let own = service::Settings::read(sources, &req.dir, &kael_shared::infrastructure::platform::managed_claude_settings());

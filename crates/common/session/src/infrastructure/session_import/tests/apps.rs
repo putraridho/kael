@@ -2,16 +2,16 @@
 
 use super::*;
 
-fn claude_line(uuid: &str, parent: &str, kind: &str, message: &str) -> String {
+pub(super) fn claude_line(uuid: &str, parent: &str, kind: &str, message: &str) -> String {
     let parent = if parent.is_empty() { "null".to_string() } else { format!("\"{parent}\"") };
     format!("{{\"type\":\"{kind}\",\"uuid\":\"{uuid}\",\"parentUuid\":{parent},\"message\":{message}}}\n")
 }
 
-fn said(text: &str) -> String {
+pub(super) fn said(text: &str) -> String {
     format!("{{\"role\":\"user\",\"content\":\"{text}\"}}")
 }
 
-fn answered(id: &str, text: &str) -> String {
+pub(super) fn answered(id: &str, text: &str) -> String {
     format!("{{\"id\":\"{id}\",\"content\":[{{\"type\":\"text\",\"text\":\"{text}\"}}]}}")
 }
 
@@ -122,11 +122,11 @@ fn only_what_the_apps_add_themselves_is_left_out() {
     }
 }
 
-fn codex_user(kind: &str, text: &str) -> String {
+pub(super) fn codex_user(kind: &str, text: &str) -> String {
     format!("{{\"type\":\"response_item\",\"payload\":{{\"type\":\"message\",\"role\":\"user\",\"content\":[{{\"type\":\"input_text\",\"text\":\"{text}\"}}],\"internal_chat_message_metadata_passthrough\":{{\"content_item_kinds\":[\"{kind}\"]}}}}}}\n")
 }
 
-fn codex_answer(text: &str) -> String {
+pub(super) fn codex_answer(text: &str) -> String {
     format!("{{\"type\":\"response_item\",\"payload\":{{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{{\"type\":\"output_text\",\"text\":\"{text}\"}}]}}}}\n")
 }
 
@@ -167,11 +167,11 @@ fn a_codex_copy_reads_with_the_part_of_the_original_it_was_made_of() {
     assert!(load(Source::Codex, &copy).unwrap_err().contains("its beginning"), "a part of a chat is not shown as all of it");
 }
 
-fn grok_update(kind: &str, rest: &str) -> String {
+pub(super) fn grok_update(kind: &str, rest: &str) -> String {
     format!("{{\"method\":\"session/update\",\"params\":{{\"sessionId\":\"s\",\"update\":{{\"sessionUpdate\":\"{kind}\"{rest}}}}}}}\n")
 }
 
-fn grok_says(kind: &str, text: &str) -> String {
+pub(super) fn grok_says(kind: &str, text: &str) -> String {
     grok_update(kind, &format!(",\"content\":{{\"type\":\"text\",\"text\":\"{text}\"}},\"_meta\":{{\"modelId\":\"grok-x\"}}"))
 }
 
@@ -193,7 +193,7 @@ fn grok_pieces_join_into_messages_and_going_back_drops_turns() {
     assert_eq!(turns[1].model, "grok-x");
 }
 
-fn grok_asks(number: usize, prompt: &str) -> String {
+pub(super) fn grok_asks(number: usize, prompt: &str) -> String {
     grok_says("user_message_chunk", prompt).replace("\"modelId\"", &format!("\"promptIndex\":{number},\"modelId\""))
 }
 

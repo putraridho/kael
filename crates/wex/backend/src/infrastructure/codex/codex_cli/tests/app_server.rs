@@ -38,13 +38,32 @@ fn a_saved_thread_is_resumed_with_the_same_policy() {
 #[test]
 fn a_copy_of_a_thread_is_forked_with_the_same_policy_and_never_resumed() {
     let mut b = backend();
-    assert!(b.copy_session());
+    assert!(b.copy_session(None));
     let sent = open_thread(&b, &req(Some("thread-1")));
     let params = &sent_call(&sent, "thread/fork")["params"];
     assert_eq!((params["threadId"].as_str(), params["approvalPolicy"].as_str()), (Some("thread-1"), Some("on-request")));
     assert_eq!(params["excludeTurns"], true, "the whole history would come back on one line");
     assert!(!sent.iter().any(|line| line.contains("thread/resume")));
     assert_eq!(sent_call(&sent, "turn/start")["params"]["threadId"], "t", "the turn goes to the copy");
+}
+
+#[test]
+fn the_copy_of_a_thread_is_named_before_the_turn_begins_and_is_never_the_original() {
+    let forked = |session: Option<&str>, copies: bool, answer: &str| {
+        let mut b = backend();
+        if copies {
+            b.copy_session(None);
+        }
+        b.stdin_payload(&req(session));
+        b.parse_line(r#"{"id":1,"result":{}}"#);
+        b.take_responses();
+        let events = b.parse_line(&format!(r#"{{"id":2,"result":{{"thread":{{"id":"{answer}"}}}}}}"#));
+        (events, b.take_responses().join("").contains("turn/start"))
+    };
+    assert_eq!(forked(Some("orig"), true, "copy"), (vec![Event::Copied("copy".into())], true));
+    assert_eq!(forked(Some("orig"), true, "orig"), (vec![Event::Failed { message: crate::CANT_COPY.into() }], false));
+    assert_eq!(forked(Some("orig"), false, "orig"), (vec![], true));
+    assert_eq!(forked(None, true, "new"), (vec![], true));
 }
 
 #[test]

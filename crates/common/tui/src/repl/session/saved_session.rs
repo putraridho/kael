@@ -4,6 +4,7 @@ use crate::render::Notice;
 use kael_session::domain::saved_session::ResumeError;
 use crate::render as uifmt;
 use crate::repl::session::own_chats::Offered;
+use kael_session::infrastructure::session_import::MAX_FOUND;
 use crate::repl::session::Repl;
 use crate::views::session_picker as picker;
 use crate::views::status_facts as views;
@@ -17,7 +18,7 @@ impl Repl {
         let Some(set) = self.engine.sessions.name().map(String::from) else {
             return self.console.out(&format!("  {}", style.dim("A name needs at least one word.")));
         };
-        let saved = (self.engine.sessions.turns() > 0 && !self.engine.sessions.is_only_read()) || self.engine.sessions.carries_on().is_some();
+        let saved = (self.engine.sessions.turns() > 0 && !self.engine.sessions.is_only_read()) || self.engine.carries_on_saved();
         let saving = self.engine.save_name();
         self.said_if_failed(saving, "the name");
         let when = if saved || self.engine.is_beside() { "" } else { " (kept with your first message)" };
@@ -53,7 +54,8 @@ impl Repl {
             Some((words, Err(_))) => {
                 let found: Vec<_> = all.iter().filter(|e| picker::matches(e, words)).cloned().collect();
                 if found.is_empty() {
-                    return self.console.out(&format!("  {}", style.dim(&format!("No chat of this folder matches \"{words}\"."))));
+                    let looked = if offered.is_cut() { format!(" Kael looks at the newest {MAX_FOUND} of each app.") } else { String::new() };
+                    return self.console.out(&format!("  {}", style.dim(&format!("No chat of this folder matches \"{words}\".{looked}"))));
                 }
                 found
             }

@@ -1,6 +1,7 @@
 //! Tests for reading the chats that were started in a provider's own app.
 
 mod apps;
+mod kept_apart;
 mod lists;
 
 use std::path::{Path, PathBuf};

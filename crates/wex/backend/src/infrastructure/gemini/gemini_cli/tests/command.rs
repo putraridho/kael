@@ -60,8 +60,18 @@ use super::*;
 
     #[test]
     fn only_antigravity_can_copy_a_conversation() {
-        assert!(agy().copy_session());
-        assert!(!gemini().copy_session(), "it would go on with the original");
+        assert!(agy().copy_session(None));
+        assert!(!gemini().copy_session(None), "it would go on with the original");
+    }
+
+    #[test]
+    fn a_copy_is_asked_of_antigravity_and_the_original_never_loaded() {
+        let mut b = agy();
+        b.copy_session(None);
+        b.stdin_payload(&req(Some("orig")));
+        b.parse_line(r#"{"id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"fork":{}}}}}"#);
+        let sent = b.take_responses().join("");
+        assert!(sent.contains("session/fork") && !sent.contains("session/load"), "{sent}");
     }
 
     #[test]

@@ -33,7 +33,7 @@ fn command_is_headless_with_scoped_permissions() {
 #[test]
 fn a_headless_copy_is_made_of_the_session_it_resumes() {
     let mut b = backend();
-    assert!(b.copy_session());
+    assert!(b.copy_session(None));
     assert!(args(&b.command(&req(Some("abc")))).ends_with(&["--resume".to_string(), "abc".into(), "--fork-session".into()]));
     assert!(!args(&b.command(&req(None))).iter().any(|x| x == "--fork-session"));
 }
@@ -80,4 +80,13 @@ fn a_huge_prompt_goes_through_prompt_file_and_no_argument_is_over_the_limit() {
     b.cleanup();
     assert!(!path.exists());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_copy_is_asked_for_over_acp_too() {
+    let mut b = GrokBackend::new("grok").over_acp();
+    assert!(b.copy_session(None));
+    b.stdin_payload(&req(Some("abc")));
+    b.parse_line(r#"{"id":1,"result":{"protocolVersion":1}}"#);
+    assert!(b.take_responses().join("").contains("_x.ai/session/fork"));
 }

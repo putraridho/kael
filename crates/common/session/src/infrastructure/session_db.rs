@@ -344,7 +344,7 @@ fn insert(conn: &Connection, key: &Path, saved: &SavedSession, rev: u64) -> std:
     .and_then(|mut stmt| stmt.execute(params![key, saved.project, to_i64(saved.saved_ms), to_i64(saved.sessions.turns() as u64), to_i64(rev), body, title, providers, mark_key]))
     .map_err(io)?;
     for id in saved.sessions.ids.values() {
-        conn.prepare_cached("INSERT OR IGNORE INTO cli_threads (id) VALUES (?1)").and_then(|mut stmt| stmt.execute(params![id])).map_err(io)?;
+        note_thread(conn, id)?;
     }
     conn.prepare_cached("INSERT OR IGNORE INTO sessions_unindexed (id) SELECT id FROM sessions WHERE key = ?1")
         .and_then(|mut stmt| stmt.execute(params![key]))
@@ -685,6 +685,12 @@ pub fn delete_many(conn: &mut Connection, keys: &[PathBuf]) -> std::io::Result<u
     }
     tx.commit().map_err(io)?;
     Ok(found)
+}
+
+/// Keeps the id a provider's CLI gave one of Kael's conversations.
+pub fn note_thread(conn: &Connection, id: &str) -> std::io::Result<()> {
+    conn.prepare_cached("INSERT OR IGNORE INTO cli_threads (id) VALUES (?1)").and_then(|mut stmt| stmt.execute(params![id])).map_err(io)?;
+    Ok(())
 }
 
 /// Every id a provider's CLI gave a conversation of `project`'s sessions, and of any session saved
