@@ -662,6 +662,7 @@ pub async fn party_command(dir: &Path, mode: &str, style: Style) -> i32 {
                     Ok(Some(text)) => {
                         let Some(line) = parse_line(&text) else { continue };
                         let is_board = matches!(line, PartyLine::Board { .. });
+                        let was_mid_line = drawer.mid_line;
                         let shown = drawer.draw(&line);
                         if is_board {
                             if drawer.screen == Screen::Board && is_raw {
@@ -671,7 +672,9 @@ pub async fn party_command(dir: &Path, mode: &str, style: Style) -> i32 {
                             }
                         } else if drawer.screen == Screen::Chat && !shown.is_empty() {
                             if is_raw {
-                                write_tty(&mut out, "\r\x1b[2K", true);
+                                if !was_mid_line {
+                                    write_tty(&mut out, "\r\x1b[2K", true);
+                                }
                                 write_tty(&mut out, &shown, true);
                                 if !drawer.mid_line {
                                     draw_chat_prompt(&mut out, &chat_input);
