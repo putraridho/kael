@@ -184,7 +184,7 @@ impl ClaudeLine {
     }
 
     /// What came into the chat with this line that no message shows: what an editor or a shell
-    /// line added, and the names of files.
+    /// line added, and the names of files and pictures.
     fn beside_the_message(&self) -> Vec<&str> {
         let texts: Vec<&str> = match self.message.as_ref().filter(|_| self.is("user")).and_then(|m| m.content.as_ref()) {
             Some(ClaudeContent::Text(text)) => vec![text],
@@ -192,7 +192,7 @@ impl ClaudeLine {
             None => Vec::new(),
         };
         let files = self.attachment.as_ref().and_then(|a| a.filename.as_deref());
-        texts.into_iter().filter(|text| is_of_person(text) || text.trim_start().starts_with("<ide_")).chain(files).collect()
+        texts.into_iter().filter(|text| is_of_person(text) || ["<ide_", "[Image: "].iter().any(|start| text.trim_start().starts_with(start))).chain(files).collect()
     }
 
     /// Whether the model said this, and not the app in its place (an error, a stopped turn).

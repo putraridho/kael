@@ -110,8 +110,35 @@ enum Content {
         #[serde(rename = "_meta")]
         meta: Option<AboutText>,
     },
-    Picture { #[serde(rename = "mimeType")] _kind: String },
+    /// A file that an editor put beside the words.
+    File { resource: Link },
+    Attached {
+        #[serde(rename = "mimeType")]
+        kind: String,
+        uri: Option<String>,
+    },
+    Link(Link),
     Other(serde::de::IgnoredAny),
+}
+
+#[derive(Deserialize)]
+struct Link {
+    uri: String,
+}
+
+impl Content {
+    fn is_a_picture(&self) -> bool {
+        matches!(self, Self::Attached { kind, .. } if kind.starts_with("image/"))
+    }
+
+    /// Where what is no text is from.
+    fn from(&self) -> Option<&str> {
+        match self {
+            Self::File { resource: link } | Self::Link(link) => Some(&link.uri),
+            Self::Attached { uri, .. } => uri.as_deref(),
+            Self::Text { .. } | Self::Other(_) => None,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -165,6 +192,8 @@ struct Pieces {
     number: Option<usize>,
     at: Option<u64>,
     has_a_picture: bool,
+    /// Where the pictures and files in it are from.
+    files: Vec<String>,
     /// The person ran it in the shell; Grok does not number those.
     of_shell: bool,
     text: String,
@@ -188,6 +217,7 @@ impl Pieces {
                 None => turns.prompt(&text),
             }
         }
+        self.files.drain(..).for_each(|file| turns.left_out(&file));
     }
 }
 
@@ -212,7 +242,8 @@ fn read(chat: &Path, part: Part, first_only: bool) -> std::io::Result<ChatNow> {
                     pieces.of_shell = matches!(&update.content, Some(Content::Text { meta: Some(AboutText { bash_command: Some(_) }), .. }));
                     pieces.of_grok = update.meta.as_ref().is_some_and(|m| m.of_grok || m.hidden);
                 }
-                pieces.has_a_picture |= matches!(update.content, Some(Content::Picture { .. }));
+                pieces.has_a_picture |= update.content.as_ref().is_some_and(Content::is_a_picture);
+                pieces.files.extend(update.content.as_ref().and_then(Content::from).map(String::from));
                 if let Some(model) = update.meta.as_ref().and_then(|m| m.model.clone()) {
                     pieces.model = Some(model);
                 }

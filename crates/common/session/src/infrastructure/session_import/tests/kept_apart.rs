@@ -282,6 +282,61 @@ fn a_message_that_began_one_antigravity_chat_begins_no_other() {
 }
 
 #[test]
+fn antigravity_chats_are_found_however_it_writes_the_time() {
+    let (homes, project) = home("agy-times");
+    let other = homes.claude.clone();
+    let typed = |text: &str, folder: &Path, rest: &str| format!("{{\"display\":\"{text}\",\"workspace\":{}{rest}}}\n", json(folder));
+    let begins = |id: &str, first: &str, created: &str| {
+        let step = format!("{{\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"created_at\":{created},\"content\":\"{first}\"}}\n");
+        write(&homes.antigravity.join(format!("brain/{id}/.system_generated/logs/transcript.jsonl")), &step);
+    };
+    let ids = |kaels: &[&str]| {
+        let mut ids: Vec<_> = discover(&homes, &project, &[Source::Antigravity], &kaels.iter().map(|id| id.to_string()).collect()).into_iter().map(|f| f.id).collect();
+        ids.sort();
+        ids
+    };
+    let history = homes.antigravity.join("history.jsonl");
+    write(&history, &(typed("hi", &other, "") + &typed("hi", &project, "") + &typed("more", &project, ",\"conversationId\":\"mine\"")));
+    begins("mine", "hi", "\"soon\"");
+    begins("theirs", "hi", "null");
+    assert_eq!(ids(&[]), ["mine"], "a chat that is known takes the message of its own folder");
+    let (at, times) = ("1798279200", ["\"2026-12-26T11:00:03+01:00\"", "1798279203", "1798279203250.5", "{}"]);
+    for (at, created) in [format!("{at}000"), format!("\"{at}000\""), format!("{at}.25"), "-1".into(), "[]".into()].iter().flat_map(|at| times.map(|created| (at, created))) {
+        write(&history, &typed("alone", &project, &format!(",\"timestamp\":{at}")));
+        begins("one", "alone", created);
+        assert_eq!(ids(&[]), ["one"], "{at} {created}");
+    }
+    let near = |ms: u64| format!(",\"timestamp\":{ms}");
+    write(&history, &(typed("continue", &project, &near(1_798_279_200_000)) + &typed("continue", &other, &near(1_798_279_230_000))));
+    begins("a", "continue", "\"2026-12-26T10:00:20Z\"");
+    begins("b", "continue", "\"2026-12-26T10:00:50Z\"");
+    assert_eq!(ids(&[]), ["a"], "a message is typed before its chat begins");
+    write(&history, &(typed("first", &project, &near(1_798_279_200_000)) + &typed("next", &project, ",\"conversationId\":\"copy\"")));
+    begins("original", "first", "\"2026-12-26T10:00:00Z\"");
+    begins("copy", "first", "\"2026-12-26T10:00:00Z\"");
+    assert_eq!((ids(&[]), ids(&["copy"])), (vec!["copy".to_string(), "original".into()], vec!["original".to_string()]), "a copy takes nothing from its original");
+}
+
+#[test]
+fn a_shell_line_gives_a_codex_chat_no_title() {
+    let (homes, project) = home("codex-shell-title");
+    let shell = codex_user("user.shell", "<user_shell_command>\\n<command>\\nls\\n</command>\\n</user_shell_command>");
+    gone_back(&homes, &project, ("t-1", ""), None, &(shell + &codex_answer("ok") + &codex_user("user.text", "fix the parser")));
+    assert_eq!(titles(&all(&homes, &project)), ["fix the parser"]);
+}
+
+#[test]
+fn what_was_taken_back_with_its_message_is_no_matter_for_the_privacy_rules() {
+    let shell = |file: &str| codex_user("user.shell", &format!("<user_shell_command>\\n<command>\\ncat {file}\\n</command>\\n</user_shell_command>"));
+    let path = temp("taken-back").join("chat.jsonl");
+    let back = codex_event("{\"type\":\"thread_rolled_back\",\"num_turns\":1}");
+    write(&path, &[codex_user("user.text", "one"), shell("kept"), codex_answer("ok"), codex_user("user.text", "two"), shell("secret"), codex_answer("ok"), back].concat());
+    let chat = load_all(Source::Codex, &path).unwrap();
+    assert_eq!(prompts(&chat.turns), ["one", "!cat kept"]);
+    assert!(chat.inputs.contains("kept") && !chat.inputs.contains("secret"));
+}
+
+#[test]
 fn what_no_message_shows_is_kept_for_the_privacy_rules() {
     let inputs = |source, name: &str, file: &str, text: &str| {
         let path = temp(name).join(file);
@@ -293,16 +348,32 @@ fn what_no_message_shows_is_kept_for_the_privacy_rules() {
     let chat = inputs(Source::Codex, "unseen-codex", "chat.jsonl", &text);
     assert_eq!(prompts(&chat.turns), ["hi", "!cat secrets/key", "fix"]);
     assert!(chat.inputs.contains("secrets/key") && chat.inputs.contains("secrets/open"));
+    let picture = codex_user("user.text", "look").replace("[{", "[{\"type\":\"input_text\",\"text\":\"<image name=[Image #1] path=\\\"/p/x.png\\\">\"},{").replace("[\"user.text\"]", "[\"user.image\",\"user.text\"]");
+    let goal = "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call_output\",\"name\":\"goal_objective\",\"output\":\"fix secrets/goal\"}}\n";
+    let chat = inputs(Source::Codex, "unseen-codex-2", "chat.jsonl", &[picture, goal.into(), codex_answer("ok")].concat());
+    assert!(chat.inputs.contains("/p/x.png") && chat.inputs.contains("secrets/goal"), "{}", chat.inputs);
     let blocks = "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"<ide_selection>secrets/open</ide_selection>\"},{\"type\":\"text\",\"text\":\"fix\"}]}";
     let shell = "<bash-input>cat secrets/key</bash-input>";
     let file = "{\"type\":\"attachment\",\"uuid\":\"c\",\"parentUuid\":\"b\",\"attachment\":{\"type\":\"selected_lines_in_ide\",\"filename\":\"secrets/lines\"}}\n".to_string();
-    let text = [claude_line("a", "", "user", blocks), claude_line("b", "a", "user", &said(shell)), file, claude_line("d", "c", "assistant", &answered("m", "ok"))].concat();
+    let picture = claude_line("d", "c", "user", &said("[Image: source: /p/x.png]")).replace("\"uuid\"", "\"isMeta\":true,\"uuid\"");
+    let text = [claude_line("a", "", "user", blocks), claude_line("b", "a", "user", &said(shell)), file, picture, claude_line("e", "d", "assistant", &answered("m", "ok"))].concat();
     let chat = inputs(Source::ClaudeCode, "unseen-claude", "chat.jsonl", &text);
-    assert!(["secrets/open", "secrets/key", "secrets/lines"].iter().all(|name| chat.inputs.contains(name)), "{}", chat.inputs);
+    assert!(["secrets/open", "secrets/key", "secrets/lines", "/p/x.png"].iter().all(|name| chat.inputs.contains(name)), "{}", chat.inputs);
     let text = [at(1, grok_asks(0, "read secrets/key")), at(2, grok_asks(0, "hi")), grok_says("agent_message_chunk", "ok")].concat();
     let chat = inputs(Source::Grok, "unseen-grok", "updates.jsonl", &text);
     assert_eq!(prompts(&chat.turns), ["hi"]);
     assert!(chat.inputs.contains("secrets/key"), "Grok gives it to the model all the same");
+    let with = |content: &str| grok_update("user_message_chunk", &format!(",\"content\":{content},\"_meta\":{{\"promptIndex\":0}}"));
+    let files = ["{\"type\":\"resource_link\",\"name\":\"a\",\"uri\":\"file:///p/a.rs\",\"mimeType\":\"text/x-rust\"}", "{\"type\":\"resource\",\"resource\":{\"uri\":\"file:///p/b.rs\",\"text\":\"b\"}}", "{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"\",\"uri\":\"file:///p/c.png\"}"];
+    let chat = inputs(Source::Grok, "unseen-grok-2", "updates.jsonl", &(files.map(with).concat() + &grok_says("agent_message_chunk", "ok")));
+    assert_eq!(prompts(&chat.turns), ["[Image]"]);
+    assert!(["/p/a.rs", "/p/b.rs", "/p/c.png"].iter().all(|name| chat.inputs.contains(name)), "{}", chat.inputs);
+    let step = "{\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"content\":\"<USER_REQUEST>\\nfix\\n</USER_REQUEST>\\n<ADDITIONAL_METADATA>\\nActive Document: secrets/open\\n</ADDITIONAL_METADATA>\"}\n";
+    let brain = temp("unseen-agy");
+    write(&brain.join(".system_generated/logs/transcript.jsonl"), step);
+    let chat = load_all(Source::Antigravity, &brain).unwrap();
+    assert_eq!(prompts(&chat.turns), ["fix"]);
+    assert!(chat.inputs.contains("secrets/open"));
 }
 
 #[test]

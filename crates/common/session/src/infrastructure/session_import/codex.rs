@@ -161,6 +161,8 @@ struct CodexPayload {
     arguments: Option<String>,
     /// What a tool that takes text got: the patch of an `apply_patch` call.
     input: Option<String>,
+    /// What a tool gave back.
+    output: Option<Value>,
     /// What a `local_shell_call` ran.
     action: Option<CodexArguments>,
     /// What a `compacted` line sums the chat up as.
@@ -277,10 +279,12 @@ impl CodexPayload {
     }
 
     /// What the person put into the chat with this line that their message does not show: a shell
-    /// line and what it said, what an editor added.
+    /// line and what it said, what an editor added, where a picture is from, a goal.
     fn beside_the_message(&self) -> impl Iterator<Item = &str> {
         let is_theirs = self.role.as_deref() == Some("user");
-        self.content.iter().flatten().filter_map(|p| p.text.as_deref()).filter(move |text| is_theirs && (is_of_person(text) || text.trim_start().starts_with(IN_AN_EDITOR)))
+        let is_beside = move |text: &&str| is_theirs && (is_of_person(text) || [IN_AN_EDITOR, "<image "].iter().any(|start| text.trim_start().starts_with(start)));
+        let goal = self.output.as_ref().filter(|_| self.name.as_deref() == Some("goal_objective")).and_then(Value::as_str);
+        self.content.iter().flatten().filter_map(|p| p.text.as_deref()).filter(is_beside).chain(goal)
     }
 
     /// The command the person ran themselves (`!ls`).
@@ -366,8 +370,12 @@ struct Chat {
 
 impl Chat {
     fn add(&mut self, payload: &CodexPayload) {
+        self.add_shown(payload);
+        payload.beside_the_message().for_each(|text| self.turns.left_out(text));
+    }
+
+    fn add_shown(&mut self, payload: &CodexPayload) {
         let turns = &mut self.turns;
-        payload.beside_the_message().for_each(|text| turns.left_out(text));
         if let Some(command) = payload.shell_line() {
             if !(self.works && self.asked) {
                 turns.prompt_beside(&format!("!{command}"));
@@ -458,7 +466,7 @@ pub(super) fn codex_about(path: &Path, meta: Meta, names: &HashMap<String, Strin
     }
     let is_small = path.metadata().is_ok_and(|m| m.len() < NEAR);
     let has_gone_back = segment_of(path, &id).is_some_and(|segment| !segment.is_empty()) || !is_a_copy;
-    if let Some(turn) = (is_small && has_gone_back && first.is_some()).then(|| turns_of(path, Part::Whole, rollouts).ok()?.turns.into_iter().next()).flatten() {
+    if let Some(turn) = (is_small && has_gone_back && first.is_some()).then(|| turns_of(path, Part::Whole, rollouts).ok()?.turns.into_iter().find(|turn| !turn.prompt.starts_with('!'))).flatten() {
         first = Some(turn.prompt);
     }
     Some(About { name: names.get(&id).cloned(), id, first: first? })

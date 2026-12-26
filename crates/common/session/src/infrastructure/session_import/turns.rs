@@ -14,6 +14,8 @@ struct Numbered {
     unsure: bool,
     /// The person wrote on while the model worked, so that it has no answer of its own is no failure.
     went_on: bool,
+    /// Where in [`TurnBuilder::inputs`] what belongs to it begins.
+    inputs_from: usize,
 }
 
 impl Numbered {
@@ -66,7 +68,7 @@ impl TurnBuilder {
     fn start(&mut self, number: usize, text: &str) {
         self.close();
         let turn = TurnRecord { prompt: plain(text), provider: self.provider, model: String::new(), reply: String::new(), tools: Vec::new(), ok: true, shown: Default::default() };
-        self.open = Some(Numbered { number, turn: turn.of_another_app(), unsure: false, went_on: false });
+        self.open = Some(Numbered { number, turn: turn.of_another_app(), unsure: false, went_on: false, inputs_from: self.inputs.len() });
     }
 
     /// A command typed in the app (`/review`, `!ls`): a turn only if something answers it.
@@ -144,7 +146,15 @@ impl TurnBuilder {
     /// The person went back in the app to before turn `number`: it and those after it don't count.
     pub(super) fn back_to(&mut self, number: usize) {
         self.close();
-        self.done.retain(|t| t.number < number);
+        self.keep(|t| t.number < number);
+    }
+
+    /// Drops the turns that `counts` says no to, which are the last ones, and all they got.
+    fn keep(&mut self, counts: impl Fn(&Numbered) -> bool) {
+        if let Some(first) = self.done.iter().find(|t| !counts(t)) {
+            self.inputs.truncate(first.inputs_from);
+        }
+        self.done.retain(counts);
     }
 
     /// The person took back the last `turns` turns in the app, each with what was typed while the
@@ -153,7 +163,7 @@ impl TurnBuilder {
         self.close();
         for _ in 0..turns {
             let Some(last) = self.last_number() else { return };
-            self.done.retain(|t| t.number != last);
+            self.keep(|t| t.number != last);
         }
     }
 
