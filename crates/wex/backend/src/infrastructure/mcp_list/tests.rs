@@ -107,6 +107,10 @@ fn an_entry_says_no_value_that_could_be_a_key() {
     let key = "ghp_0123456789abcdefghijABCDEFGHIJ012345";
     let put_wrong = json!({"env_http_headers": {"X-K": key, "Y": "Bearer x"}, "bearer_token_env_var": key});
     assert_eq!(entry_without_keys(&put_wrong), json!({"env_http_headers": {"X-K": "••••", "Y": "••••"}, "bearer_token_env_var": "••••"}));
+    let shown = |name: &str| entry_without_keys(&json!({"env_http_headers": {"X": name}, "bearer_token_env_var": name, "env_vars": [name]})).to_string().matches(name).count();
+    for (name, times) in [("GITHUB_TOKEN", 3), ("my_token", 3), ("S3_KEY", 3), ("PAT", 3), ("hunter2", 0), ("Hunter2", 0), ("hunter", 0), ("my_pass1", 0), ("2FA", 0)] {
+        assert_eq!(shown(name), times, "{name}");
+    }
 }
 
 /// What [`read_from`] finds, a line for each server.
