@@ -97,11 +97,23 @@ impl Offer {
     /// would write it: a marketplace can call itself anything. `None` where only an AI knows.
     pub fn place(&self) -> Option<String> {
         match (&self.origin, &self.source) {
-            (Origin::Folder(own), Source::Repo { repo, folder }) if own.as_os_str().is_empty() => Some(folder.iter().fold(repo.shown(), |shown, folder| format!("{shown}, {folder}"))),
+            (Origin::Folder(own), Source::Repo { repo, folder }) if own.as_os_str().is_empty() => Some(shown(repo, folder.as_deref())),
             (Origin::Folder(own), Source::Folder(folder)) if own.as_os_str().is_empty() => Some(folder.display().to_string()),
+            (_, Source::Repo { repo, folder }) if self.marketplace == kaels::NAME => Some(shown(repo, folder.as_deref())),
             (origin, _) => origin.shown(),
         }
     }
+
+    /// The repository that its files come from, where its marketplace is somewhere else.
+    pub fn files_from(&self) -> Option<String> {
+        let Source::Repo { repo, folder } = &self.source else { return None };
+        let is_there = self.marketplace == kaels::NAME || matches!(&self.origin, Origin::Folder(own) if own.as_os_str().is_empty()) || matches!(&self.origin, Origin::Repo(its) if Repo { at: None, ..its.clone() }.is(&Repo { at: None, ..repo.clone() }));
+        (!is_there).then(|| shown(repo, folder.as_deref()))
+    }
+}
+
+fn shown(repo: &Repo, folder: Option<&str>) -> String {
+    folder.iter().fold(repo.shown(), |shown, folder| format!("{shown}, {folder}"))
 }
 
 /// A plugin that was read, and can be added as it is.

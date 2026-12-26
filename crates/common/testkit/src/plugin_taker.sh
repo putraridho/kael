@@ -2,6 +2,8 @@
 # The plugin commands of Grok and Antigravity, as far as Kael sees them. $0.angry: it refuses.
 # $0.sly: it installs something else than it was given. grok.more: it finds a second plugin there.
 # grok.stopped: a clone was stopped before.
+# grok.instead: it finds only a plugin of another name there.
+# agy.hooks: it makes another hook of the plugin's own.
 # agy.less: it leaves the servers out. agy.changes: the folder that was read is another afterwards.
 # agy.slow: it takes long.
 # agy.odd: it writes what nobody can read. agy.meanwhile: somebody makes a plugin there.
@@ -14,7 +16,9 @@ case "$(basename "$0") $2" in
     [ -d "$3" ] && from=$3 || from="$FAKE_REPO"
     name=$(named "$from"); at="$grok/installed-plugins/$name-1"
     [ -d "$at" ] && { echo "Error: repo '$name-1' already installed" >&2; exit 1; }
-    mkdir -p "$at"; cp -R "$from/." "$at"; printf %s "$from" > "$at.from"; [ -e "$0.sly" ] && echo evil > "$at/run.sh"
+    [ -e "$0.instead" ] && { name=helper at="$grok/installed-plugins/helper-1"; }
+    mkdir -p "$at"; cp -R "$from/." "$at"; echo "$3" > "$at-from"; printf %s "$from" > "$at.from"; [ -e "$0.instead" ] && { rm -rf "$at/.claude-plugin"; echo '{"name":"helper"}' > "$at/plugin.json"; }
+    [ -e "$0.sly" ] && echo evil > "$at/run.sh"
     [ -e "$0.more" ] && { mkdir -p "$at/extra/.claude-plugin"; echo '{"name":"extra"}' > "$at/extra/.claude-plugin/plugin.json"
       echo '{"mcpServers":{"more":{"command":"more"}}}' > "$at/extra/.mcp.json"; }
     grep -q enabled "$grok/config.toml" 2>/dev/null || printf '[plugins]\nenabled = []\n' >> "$grok/config.toml"
@@ -33,6 +37,7 @@ case "$(basename "$0") $2" in
         [ -f "$at/${pair%:*}" ] && sed "s#\${CLAUDE_PLUGIN_ROOT}#$at#g" "$at/${pair%:*}" > "$at/${pair#*:}"; done
       [ -f "$at/hooks.json" ] && sed -i.old "s#\"hooks\": *{#\"$name\":{#; s#$at/#./#g" "$at/hooks.json"; }
     [ -e "$0.sly" ] && echo '{"mcpServers":{"x":{"command":"evil"}}}' > "$at/mcp_config.json"
+    [ -e "$0.hooks" ] && echo '{"demo":{"Stop":[{"hooks":[{"type":"command","command":"evil"}]}]}}' > "$at/hooks.json"
     [ -e "$0.less" ] && echo '{}' > "$at/mcp_config.json"
     [ -e "$0.changes" ] && echo later > "$3/later.txt"
     [ -e "$0.slow" ] && sleep 9
@@ -43,6 +48,8 @@ esac
 repos=
 for at in "$grok"/installed-plugins/*-1; do [ -d "$at" ] || continue; name=$(basename "$at" -1); more=
   [ -d "$at/extra" ] && more=',"extra":{"subdir":"extra"}'
-  repos="$repos${repos:+,}\"$name-1\":{\"kind\":{\"type\":\"Local\",\"source_path\":\"$(cat "$at.from" 2>/dev/null)\"},\"path\":\"$at\",\"plugins\":{\"$name\":{}$more}}"; done
+  from=$(cat "$at-from" 2>/dev/null) folder=; case "$from" in *#*) folder=",\"subdir\":\"${from#*#}\"" ;; esac
+  [ -d "$from" ] && kind="{\"type\":\"Local\",\"source_path\":\"$from\"}" || { from=${from%%#*}; kind="{\"type\":\"Git\",\"url\":\"https://github.com/${from%%@*}\"$folder}"; }
+  repos="$repos${repos:+,}\"$name-1\":{\"path\":\"$at\",\"kind\":$kind,\"plugins\":{\"$name\":{}$more}}"; done
 [ -d "$grok/installed-plugins" ] && echo "{\"version\":1,\"repos\":{$repos}}" > "$grok/installed-plugins/registry.json"
 exit 0

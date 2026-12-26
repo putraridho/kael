@@ -345,7 +345,8 @@ impl Offering {
 /// What a plugin that is to be added is for, and where it is from.
 pub(super) fn what(plugin: &ToAdd, width: usize, lk: &Look) -> Vec<String> {
     let for_what = Some(&plugin.offer.description).filter(|text| !text.trim().is_empty()).map(|text| about(text, width, lk));
-    for_what.into_iter().flatten().chain(wrapped(&from(&plugin.offer), width, |l| lk.secondary(l))).collect()
+    let files_from = plugin.offer.files_from().map(|place| wrapped(&visible(&format!("its files come from {place}")), width, |l| lk.decide(l)));
+    for_what.into_iter().flatten().chain(wrapped(&from(&plugin.offer), width, |l| lk.secondary(l))).chain(files_from.into_iter().flatten()).collect()
 }
 
 /// `a, b and c`.
@@ -390,7 +391,7 @@ pub(super) fn page(plugin: &ToAdd, providers: &[Provider], once: &str, width: us
     let left = here(plugin, providers).filter_map(|(provider, of)| Some((provider, of.as_ref().ok()?))).filter(|(_, of)| !of.without.is_empty());
     let left = left.map(|(provider, of)| format!("{} leaves out: {}", caps_first(provider.name()), of.without.join(", ")));
     let parts = || copies.iter().map(|(_, of)| &of.files.parts);
-    let starts = |parts: &PluginParts| !parts.hooks.is_empty() || parts.programs.iter().any(|program| !program.is_leave() && !program.is_unknown()) || parts.servers.iter().any(|server| server.entry["command"].is_string());
+    let starts = |parts: &PluginParts| !parts.hooks.is_empty() || parts.programs.iter().any(|program| !program.is_leave() && !program.is_unknown()) || parts.servers.iter().any(|server| ["command", "headersHelper", "headers_helper"].iter().any(|key| server.entry[*key].is_string()));
     let is_unknown = |parts: &PluginParts| parts.programs.iter().any(Program::is_unknown);
     let runs = parts().any(starts).then_some("run the commands above on your computer");
     let connects = parts().any(|parts| parts.servers.iter().any(|server| !server.entry["command"].is_string())).then_some("connect to the servers above");

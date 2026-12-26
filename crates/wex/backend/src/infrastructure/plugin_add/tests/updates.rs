@@ -167,6 +167,16 @@ fn updates_and_turns_in_its_home() {
     assert!(done.iter().all(Result::is_ok), "{done:?}");
     assert!(newest(&home, "demo").unwrap().of.is_empty());
 
+    let copies = home.at("kael/plugin-marketplace/plugins");
+    let there = || std::fs::read_dir(&copies).unwrap().flatten().map(|at| at.file_name()).collect::<Vec<_>>();
+    assert_eq!(there(), ["demo"]);
+    std::fs::rename(copies.join("demo"), copies.join(".old-demo")).unwrap();
+    write(&home.at("shop/plugins/demo/run.sh"), "echo after a stop");
+    let stopped = newest(&home, "demo").unwrap();
+    assert!(of(&stopped).contains(&Provider::Codex), "it was stopped halfway: {stopped:?}");
+    let done = bring(&home, &stopped, &[Provider::Codex]);
+    assert!(done.iter().any(Result::is_ok) && there() == ["demo"], "{done:?} {:?}", there());
+
     let config = home.at(".codex/config.toml");
     write(&config, &format!("# mine\n{}", std::fs::read_to_string(&config).unwrap()));
     assert_eq!(switch(&home, &[(Provider::Claude, false), (Provider::Codex, false)]), [Ok(()), Ok(())]);
@@ -210,6 +220,14 @@ fn updates_what_it_did_not_add() {
     assert!(home_line(&bring(&home, &three, &[Provider::Codex])).contains("not today"));
     assert_eq!((home.held("demo", Provider::Codex).state, home.yeses()), (State::On, 0), "as it was before");
     std::fs::remove_file(home.at("codex.angry")).unwrap();
+    let script = std::fs::read_to_string(home.at("codex")).unwrap();
+    let no_network = r#"case "$2 $3" in "marketplace upgrade") echo "Error: no network" >&2; exit 1 ;; "add "*) exit 0 ;; esac"#;
+    write(&home.at("codex"), &script.replacen('\n', &format!("\n{no_network}\n"), 1));
+    let said = home_line(&bring(&home, &three, &[Provider::Codex]));
+    assert!(said.contains("no network") && home.held("demo", Provider::Codex).state == State::On, "{said}");
+    write(&home.at("codex"), &script.replacen('\n', &format!("\n{}\n", no_network.replace("no network", "marketplace `shop` is not configured as a Git marketplace")), 1));
+    assert_eq!(bring(&home, &three, &[Provider::Codex]), [Err("it found no newer version".into())]);
+    write(&home.at("codex"), &script);
     write(&home.at("codex.sly"), "");
     assert!(home_line(&bring(&home, &three, &[Provider::Codex])).contains("Kael keeps it off"));
     assert!(home.held("demo", Provider::Codex).is_held_back());
@@ -264,6 +282,7 @@ fn turns_on_what_needs_another() {
     let why = turn("needy", true).unwrap_err();
     assert!(why.contains("bare@shop and demo@shop") && why.contains("Turn that on first"), "{why}");
     assert_eq!(home.log("claude").matches("plugin enable").count(), 0);
+    assert!(newest(&home, "needy").unwrap().of.is_empty(), "it is the newest, whether or not it could be added now");
     let row = home.row("needy");
     let said = |have: &[Listed]| stays_as_it_is(&row, row.by(Provider::Claude).unwrap(), have);
     assert_eq!((said(&home.have()), said(&[])), (Some(why), None));
@@ -276,6 +295,14 @@ fn turns_on_what_needs_another() {
     assert_eq!(turn("needy", false), Ok(()));
     let why = turn("needy", true).unwrap_err();
     assert!(why.contains("it is still off: another settings file"), "{why}");
+
+    assert_eq!((turn("bare", false), home.delete("needy", &[Provider::Claude])), (Ok(()), vec![Ok(())]));
+    let its_why = || home.read("~/shop", "needy").of(Provider::Claude).err().unwrap_or_default();
+    assert!(its_why().ends_with("which don't work there now. Turn them on first: bare"), "{}", its_why());
+    let list = home.at(".claude/settings.json");
+    let text = std::fs::read_to_string(&list).unwrap();
+    write(&list, &text.replace("\"bare@shop\":false", "\"bare@shop\":true").replace("\"bare@shop\": false", "\"bare@shop\": true"));
+    assert!(its_why().ends_with("which wait for your yes. Say yes to them first: bare"), "{}", its_why());
 }
 
 #[cfg(unix)]

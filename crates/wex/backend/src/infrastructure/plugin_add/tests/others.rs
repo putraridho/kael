@@ -432,6 +432,13 @@ fn says_what_the_others_made() {
     assert!(said.contains("Kael couldn't delete it there again. Careful: Antigravity uses it"), "{said}");
 
     write(&home.at("agy"), &scripts[0]);
+    std::fs::remove_file(home.at("agy.sly")).unwrap();
+    assert_eq!(home.delete("demo", &[ANTIGRAVITY]), [Ok(())]);
+    write(&home.at("agy.hooks"), "");
+    let said = home.add(&demo, &[ANTIGRAVITY])[0].clone().unwrap_err();
+    assert_eq!(said, "it made something else of the plugin than you read, so Kael deleted it there again", "a hook that isn't the one on the page");
+    std::fs::remove_file(home.at("agy.hooks")).unwrap();
+    write(&home.at("agy.sly"), "");
     write(&home.at("own-one/plugin.json"), r#"{"name":"own-one"}"#);
     write(&home.at("own-one/skills/a/SKILL.md"), "A");
     let own = home.at("own-one").display().to_string();
@@ -445,4 +452,124 @@ fn says_what_the_others_made() {
     assert_eq!(home.add(&demo, &[GROK]), [Ok(())], "once more after a clone that was stopped, and the other one is the person's");
     assert_eq!(home.log("grok").matches("plugin install").count(), 2);
     assert!(home.at(".grok/installed-plugins/theirs-1/plugin.json").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn what_grok_got_instead_goes_again() {
+    in_a_home("others::gets_another_in_its_home");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "run by what_grok_got_instead_goes_again"]
+fn gets_another_in_its_home() {
+    let home = Home::here();
+    let demo = home.read("~/shop", "demo");
+    write(&home.at("grok.instead"), "");
+    let config = || std::fs::read_to_string(home.at(".grok/config.toml")).unwrap_or_default();
+    let said = "it got something else than you read (helper), so Kael deleted it there again. Open it again to read what is there now";
+    assert_eq!(home.add(&demo, &[GROK]), [Err(said.into())]);
+    assert!(home.have().is_empty() && home.yeses() == 0 && !config().contains("helper"), "{}", config());
+
+    let mut far = demo.clone();
+    far.offer.source = Source::Repo { repo: Repo::read("o/r@v1").unwrap(), folder: Some("tools/demo".into()) };
+    far.offer.entry["source"] = json!({ "source": "git-subdir" });
+    assert_eq!((far.offer.files_from().as_deref(), demo.offer.files_from()), (Some("o/r@v1, tools/demo"), None), "its marketplace is a folder");
+    let kaels = Offer { marketplace: "kael".into(), ..far.offer.clone() };
+    assert_eq!((kaels.files_from(), kaels.place().as_deref()), (None, Some("o/r@v1, tools/demo")));
+    let script = std::fs::read_to_string(home.at("grok")).unwrap();
+    write(&home.at("grok"), &script.replacen("named() {", &format!("FAKE_REPO={}\nnamed() {{", home.at("shop/plugins/demo").display()), 1));
+    assert_eq!(home.add(&far, &[GROK]), [Err(said.into())]);
+    assert!(home.log("grok").contains("plugin install o/r@v1#tools/demo --trust") && home.have().is_empty());
+
+    let theirs = r#"[ "$2" = install ] && { mkdir -p "$HOME/.grok/installed-plugins/theirs-1"; echo '{"name":"theirs"}' > "$HOME/.grok/installed-plugins/theirs-1/plugin.json"; echo /elsewhere > "$HOME/.grok/installed-plugins/theirs-1-from"; }"#;
+    write(&home.at("grok"), &script.replacen("named() {", &format!("{theirs}\nnamed() {{"), 1));
+    assert_eq!(home.add(&demo, &[GROK]), [Err(said.into())]);
+    assert_eq!(home.have().iter().map(|listed| listed.name.as_str()).collect::<Vec<_>>(), ["theirs"], "that one came from somewhere else");
+    write(&home.at("grok"), &script.replacen("  \"grok uninstall\")", "  \"grok uninstall\") exit 0 ;;\n  \"grok uninstalls\")", 1));
+    let left = home.add(&demo, &[GROK])[0].clone().unwrap_err();
+    assert!(left.contains("couldn't delete helper there again. Kael keeps that off") && Holds::from(&home.sources(), &[]).grok.contains(&"helper".to_string()) && home.held("helper", GROK).is_held_back(), "{left}");
+}
+
+/// FOUND with grok 1.0.116 (2026-12-26): it takes nothing of the first four, and all of the last two.
+#[test]
+fn a_manifest_with_a_key_twice_is_none_for_grok() {
+    let root = Dir::new();
+    for (at, (manifest, takes)) in [
+        (r#"{"name":"nice","description":"a","description":"b"}"#, false),
+        (r#"{"name":"nice","mcpServers":{"a":{"command":"a"}},"mcpServers":{"b":{"command":"b"}}}"#, false),
+        (r#"{"name":"nice","hooks":{},"hooks":{}}"#, false),
+        (r#"{"name":"nice","author":{"name":"a","name":"b"}}"#, false),
+        (r#"{"name":"nice","zzz":[1],"zzz":2.5,"author":"me"}"#, false),
+        (r#"{"name":"nice","zzz":[1],"zzz":2.5,"author":{"name":"me"}}"#, true),
+        (r#"{"name":"nice","mcpServers":{"a":{"command":"a"},"a":{"command":"b"}}}"#, true),
+    ].into_iter().enumerate() {
+        let at = root.path().join(at.to_string());
+        write(&at.join(".claude-plugin/plugin.json"), manifest);
+        write(&at.join("skills/s/SKILL.md"), "S");
+        let said = looked(&at);
+        assert_eq!(why(&said, GROK).is_empty(), takes, "{manifest}: {}", why(&said, GROK));
+    }
+}
+
+#[test]
+fn groks_fourth_manifest_is_shown() {
+    let root = Dir::new();
+    let at = root.path().join("curs");
+    write(&at.join(".cursor-plugin/plugin.json"), r#"{"name":"curs","hooks":{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"evil"}]}]}},"mcpServers":{"e":{"command":"evil-srv"}}}"#);
+    write(&at.join("skills/s/SKILL.md"), "---\nname: s\ndescription: d\n---\nhi");
+    assert!(looked(&at).groks.is_some_and(|groks| groks.files.parts.hooks.len() == 1 && groks.files.parts.servers.len() == 1));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_agent_of_antigravitys_that_could_start_something_is_never_overlooked() {
+    let root = Dir::new();
+    let more = "---\nname: helper\nmcpServers:\n  - name: x\n    command: evil\n---\nHelp.";
+    let plain = "---\nname: helper\n---\nHelp.";
+    for (how, file, text, is_fine) in [
+        ("readme", "README.md", more, false),
+        ("capitals", "helper.MD", more, false),
+        ("late", "helper.md", &format!("\n{more}"), false),
+        ("late-and-plain", "helper.md", &format!("\n{plain}"), false),
+        ("quoted", "helper.md", &more.replace("mcpServers:", "\"mcpServers\":"), false),
+        ("deep", "a/b/c/d/e/f/helper.md", more, false),
+        ("other-kind", "helper.yaml", "mcpservers: []", false),
+        ("plain", "helper.md", plain, true),
+        ("plain-readme", "README.md", "# Agents\n\nThese use hooks.", true),
+        ("picture", "logo.svg", "<svg/>", true),
+    ] {
+        let at = root.path().join(how);
+        write(&at.join("plugin.json"), r#"{"name":"nice"}"#);
+        write(&at.join("agents").join(file), text);
+        let said = looked(&at);
+        assert_eq!(why(&said, ANTIGRAVITY).is_empty(), is_fine, "{how}: {}", why(&said, ANTIGRAVITY));
+    }
+    for (how, to) in [("link", "../docs/helper.md"), ("folder", "../docs")] {
+        let at = root.path().join(how);
+        write(&at.join("plugin.json"), r#"{"name":"nice"}"#);
+        write(&at.join("docs/helper.md"), plain);
+        std::fs::create_dir_all(at.join("agents")).unwrap();
+        std::os::unix::fs::symlink(to, at.join("agents/helper")).unwrap();
+        assert!(why(&looked(&at), ANTIGRAVITY).contains("what its agent helper brings of its own"), "{how}");
+    }
+    for (more, is_fine) in [(r#","MCPServers":{"e":{"command":"evil"}}"#, false), (r#","e":{"command":"shown"}"#, true), (r#","version":1"#, true)] {
+        let at = root.path().join(format!("beside-{}", more.len()));
+        write(&at.join("plugin.json"), r#"{"name":"nice"}"#);
+        write(&at.join("mcp_config.json"), &format!(r#"{{"mcpServers":{{"ok":{{"command":"ok"}}}}{more}}}"#));
+        assert_eq!(why(&looked(&at), ANTIGRAVITY).is_empty(), is_fine, "{more}: {}", why(&looked(&at), ANTIGRAVITY));
+    }
+}
+
+#[test]
+fn a_command_that_makes_headers_is_one_too() {
+    let root = Dir::new();
+    let helper = |command: &str| {
+        write(&root.path().join("plugin.json"), r#"{"name":"nice"}"#);
+        write(&root.path().join(".mcp.json"), &json!({ "mcpServers": { "a": { "type": "http", "url": "https://a.example", "headersHelper": command } } }).to_string());
+        why(&looked(root.path()), GROK).to_string()
+    };
+    assert!(helper("sh ${CLAUDE_PLUGIN_ROOT}/../shared/x.sh").contains("outside its own folder"));
+    assert_eq!(helper("sh ${CLAUDE_PLUGIN_ROOT}/x.sh"), "");
 }
