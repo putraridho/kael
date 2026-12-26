@@ -478,17 +478,17 @@ fn is_in_full(held: &Held, place: Place) -> bool {
 }
 
 /// What the copies of a plugin hold, once for all that hold the same, whose they are, and whether
-/// they are shown in full: a yes for one of them is for all of it.
+/// they are shown in full: a yes for one of them is for all of it. What Claude Code never runs isn't told
+/// there, so it makes no other copy.
 fn copies(plugin: &Listed) -> Vec<(Vec<&'static str>, &Holds, bool)> {
+    let is_full = |name: &str| plugin.held.iter().any(|held| held.provider.name() == name && is_in_full(held, plugin.place));
+    let in_full: Vec<&Holds> = files(plugin).filter(|(name, _)| is_full(name)).map(|(_, files)| &files.parts).collect();
     let mut copies: Vec<(Vec<&'static str>, &Holds, bool)> = Vec::new();
-    for (name, files) in files(plugin) {
-        let in_full = plugin.held.iter().any(|held| held.provider.name() == name && is_in_full(held, plugin.place));
-        match copies.iter_mut().find(|(_, holds, _)| **holds == files.parts) {
-            Some((names, _, full)) => {
-                names.push(name);
-                *full |= in_full;
-            }
-            None => copies.push((vec![name], &files.parts, in_full)),
+    for (name, Files { parts, .. }) in files(plugin) {
+        let full = in_full.iter().any(|holds| holds.is_but_for_marks(parts));
+        match copies.iter_mut().find(|(_, holds, _)| *holds == parts || full && holds.is_but_for_marks(parts)) {
+            Some((names, ..)) => names.push(name),
+            None => copies.push((vec![name], parts, full)),
         }
     }
     copies

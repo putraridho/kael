@@ -1926,3 +1926,17 @@ fn what_claude_code_never_runs_is_told_apart_on_a_page_but_not_where_a_yes_cover
     assert!(text.contains("off (Claude Code doesn't run this): node") && text.contains("ok: node") && text.contains("Stop (Bash) (Claude Code doesn't run this): say done"), "{text}");
     assert!(!rows(true).contains("doesn't run") && rows(true).contains("say done"));
 }
+
+#[test]
+fn a_page_before_a_yes_shows_two_copies_once_that_differ_only_in_what_claude_code_never_runs() {
+    let of = |provider, never_runs, state| {
+        let parts = Parts { servers: vec![Server { name: "far".into(), entry: json!({"url": "https://x"}), never_runs }], ..Parts::default() };
+        Held { files: Some(Files { folder: "/x".into(), parts, ..Files::default() }), from: Some("market".into()), ..held(provider, state) }
+    };
+    let waits = || State::NeedsYes("say yes".into());
+    let count = |claudes: State, codexs: State| {
+        let all = vec![of(Provider::Claude, true, claudes), of(Provider::Codex, false, codexs.clone()), of(Provider::Grok, false, codexs)];
+        shelf(vec![plugin("mine", Place::Everywhere, all)]).text("mine", 90, &Look::new(Style::off())).matches("WHAT IT BRINGS").count()
+    };
+    assert_eq!([count(waits(), waits()), count(State::On, waits()), count(waits(), State::On), count(State::On, State::On)], [1, 1, 1, 2]);
+}

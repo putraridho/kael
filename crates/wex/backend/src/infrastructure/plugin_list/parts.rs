@@ -171,6 +171,17 @@ impl Parts {
         !is_there && !self.others.iter().any(|other| other.by.contains(&provider))
     }
 
+    /// Whether both hold the same, whatever Claude Code never runs of it.
+    pub fn is_but_for_marks(&self, other: &Self) -> bool {
+        let unmarked = |parts: &Self| {
+            let mut parts = parts.clone();
+            parts.servers.iter_mut().for_each(|server| server.never_runs = false);
+            parts.hooks.iter_mut().for_each(|hook| hook.never_runs = false);
+            parts
+        };
+        unmarked(self) == unmarked(other)
+    }
+
     pub(super) fn count(&self) -> usize {
         self.skills.len() + self.commands.len() + self.servers.len() + self.hooks.len()
     }
