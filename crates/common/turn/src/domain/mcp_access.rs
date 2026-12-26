@@ -160,12 +160,15 @@ fn is_a_file(token: &str) -> bool {
     looks_like_location(token) && token.trim_end_matches('.').contains('.') && !token.contains("://") && !SITES.iter().any(|site| host.ends_with(site))
 }
 
-/// Whether `sentence` speaks of the server called `name`, or of a tool of it (`linear_search`).
+/// Whether `sentence` speaks of the server called `name`, or of a tool of it (`linear_search`). Its
+/// "configuration" is the server's own where it can't be reached, and a file where there is none.
 fn speaks_of(sentence: &str, name: &str) -> bool {
     let is_it = |word: &str| word.strip_prefix(name).is_some_and(|rest| rest.is_empty() || rest.starts_with(['_', '-']));
+    let is_out_of_reach = ["access", "connect", "available"].iter().any(|word| sentence.contains(word));
+    let is_thing = |next: &str| THINGS.contains(&next) && !(is_out_of_reach && ["configuration", "setup"].contains(&next));
     let mut words = sentence.split_whitespace().flat_map(words_of).peekable();
     while let Some(word) = words.next() {
-        if is_it(&word) && !words.peek().is_some_and(|next| THINGS.contains(&next.as_str())) {
+        if is_it(&word) && !words.peek().is_some_and(|next| is_thing(next)) {
             return true;
         }
     }
@@ -263,7 +266,7 @@ mod tests {
     #[test]
     fn an_answer_about_what_is_called_after_a_server_is_no_refusal() {
         let named = ["playwright".to_string()];
-        for answer in ["I can't find a playwright config: you do not have a playwright.config.ts yet.", "I don't see any Playwright tests here.", "I don't have a file called .mcp.json. It is not available."] {
+        for answer in ["I can't find a playwright config: you do not have a playwright.config.ts yet.", "I don't see any Playwright tests here.", "I don't have a file called .mcp.json. It is not available.", "I don't see a Playwright configuration here."] {
             assert!(!access_refusal_for(answer, &named), "{answer}");
         }
         for answer in ["I don't have a playwright_navigate tool.", "I can't use Playwright. The playwright server is not available", "Sorry, I don't have access to Playwright's tools.", "I cannot connect to the MCP server at https://mcp.example.com/mcp."] {
@@ -271,6 +274,13 @@ mod tests {
         }
         for answer in ["I don't have access to linear.app.", "Sorry, I cannot access https://linear.app/team from here"] {
             assert!(access_refusal_for(answer, &["linear".to_string()]), "{answer}");
+        }
+    }
+    #[test]
+    fn a_refusal_that_speaks_of_its_configuration_counts() {
+        let named = ["linear".to_string()];
+        for answer in ["I don't have access to a Linear configuration in this session.", "Unfortunately the Linear setup is not available in this session."] {
+            assert!(access_refusal_for(answer, &named), "{answer}");
         }
     }
     #[test]
