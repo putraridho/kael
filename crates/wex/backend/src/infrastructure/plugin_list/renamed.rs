@@ -54,11 +54,12 @@ pub(super) fn with_new_names(from: &Sources, markets: &mut Markets, claudes: &Cl
             let (told, was_gone) = (markets.entry(id), before.gone.contains(id));
             let is_gone = has_left && (names.is_none() || told == Told::NotListed || was_gone && !matches!(told, Told::Entry(_)));
             let old = from.yeses.first_of(*provider, id);
-            new.extend(names.unwrap_or_default().into_iter().filter(|id| !places.iter().any(|(place, _)| was_on(id, place))).map(|new| (*provider, new, Instead::Of(old.clone()))));
+            let names = names.unwrap_or_default();
+            new.extend(names.iter().filter(|id| !places.iter().any(|(place, _)| was_on(id, place))).cloned().map(|new| (*provider, new, Instead::Of(old.clone()))));
             for (place, on) in &places {
                 let is_noted = before.on.contains_key(place) || !before.on.contains_key(name);
-                if has_left && was_on(id, place) || is_gone && !was_gone && is_noted {
-                    new.extend(on.iter().filter(|id| !was_on(id, place)).map(|new| (*provider, new.clone(), Instead::MaybeOf(old.clone()))));
+                if was_on(id, place) && !on.contains(id) || is_gone && !was_gone && is_noted {
+                    new.extend(on.iter().filter(|id| !was_on(id, place) && !names.contains(id)).map(|new| (*provider, new.clone(), Instead::MaybeOf(old.clone()))));
                 }
             }
             if is_gone {
