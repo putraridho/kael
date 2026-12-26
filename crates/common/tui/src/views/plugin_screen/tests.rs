@@ -1602,7 +1602,15 @@ fn the_page_that_deletes_names_a_yes_only_where_there_is_one_and_a_folder_that_s
     assert!(of(vec![in_folder("/mine/demo")]).starts_with("The plugin goes, but not its files: /mine/demo is a folder of yours, and stays. "));
     assert!(of(vec![in_folder("/mine/demo"), copy(Provider::Codex, "demo@shop", "x")]).starts_with("Its files go. /mine/demo is a folder of yours, and stays. "));
     assert!(of(vec![in_folder("/home/.claude/plugins/cache/shop/demo/1")]).starts_with("Its files go. "), "that is a copy");
-    assert!(of(vec![Held { from: Some("kael".into()), ..in_folder("/kael/plugins/demo") }]).starts_with("Its files go. "), "Kael's own copy goes");
+    let kaels = || Held { from: Some("kael".into()), ..in_folder("/kael/plugins/demo") };
+    assert!(of(vec![kaels()]).starts_with("Its files go. "), "Kael's own copy goes");
+    let from = |place: &str, held: Held| {
+        let shelf = Shelf { places: [("demo".to_string(), place.to_string())].into(), ..Shelf::default() };
+        deleting::what_goes(&shelf, &Listed { held: vec![held], ..plugin("demo", Place::Everywhere, vec![]) }, &[Provider::Claude], &[])
+    };
+    let mine = std::env::temp_dir().join("tool").display().to_string();
+    assert!(from(&mine, kaels()).starts_with(&format!("Its files go. {mine} is a folder of yours, and stays. ")), "{}", from(&mine, kaels()));
+    assert!(!from("o/r, tools", kaels()).contains("folder of yours") && !from(&mine, copy(Provider::Claude, "demo@shop", "x")).contains("folder of yours"));
 }
 
 #[test]
