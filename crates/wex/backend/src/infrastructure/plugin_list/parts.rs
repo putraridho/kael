@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
 
 use kael_approval::application::extension_library::valid_name;
-use kael_approval::domain::extension_frontmatter::in_header;
+use kael_approval::domain::extension_frontmatter::{in_header, text_of};
 use kael_approval::domain::plugin_text::shell_lines;
 use kael_shared::domain::sha256;
 use serde::de::{IgnoredAny, MapAccess, SeqAccess, Visitor};
@@ -668,18 +668,14 @@ fn markdown(at: &Path, before: &str, deep: usize, deepest: usize, left: &mut usi
     }
 }
 
-/// The name that the header of a file has for it, which Claude Code calls an agent by. Only the header is
-/// read: a plugin can have a thousand agents.
-/// FOUND with claude 2.1.358 (2026-12-25), also that a comment after it is no part of it.
+/// The name that the header of a file has for it, which Claude Code calls an agent by: the last one there.
+/// Only the header is read: a plugin can have a thousand agents.
+/// FOUND with claude 2.1.358 (2026-12-26), also that a comment after it is no part of it.
 fn said_name(file: &Path) -> Option<String> {
     let mut lines = BufReader::new(std::fs::File::open(file).ok()?.take(MOST_OF_A_HEADER)).lines().map_while(Result::ok);
     lines.next().filter(|line| line.trim_start_matches('\u{feff}').starts_with("---"))?;
-    let name = lines.take_while(|line| line.trim_end() != "---").find_map(|line| line.strip_prefix("name:").map(|name| name.trim().to_string()))?;
-    let name = match name.chars().next().filter(|quote| matches!(quote, '"' | '\'')) {
-        Some(quote) => name[1..].split(quote).next(),
-        None => name.split(" #").next().filter(|name| !name.starts_with('#')),
-    };
-    name.map(|name| name.trim().to_string()).filter(|name| !name.is_empty())
+    let name_in = |line: String| ["name:", "\"name\":", "'name':"].iter().find_map(|key| line.strip_prefix(key).map(str::to_string));
+    text_of(&lines.take_while(|line| line.trim_end() != "---").filter_map(name_in).last()?)
 }
 
 /// Whether Codex goes by a path of a manifest.
@@ -761,19 +757,21 @@ fn commands_of(manifest: &Manifest) -> impl Iterator<Item = (&String, &Value)> {
 }
 
 /// What Claude Code makes of these files with commands. One called `SKILL.md`, in any capitals, is the only
-/// one of its folder and goes by the name of that, unless the plugin names the file itself: then nobody
-/// tried it. An ending that isn't `md` to the letter stays in the name.
-/// FOUND with claude 2.1.358 (2026-12-25).
+/// one of its folder and of all below, and goes by the name of that, unless the plugin names the file
+/// itself: then nobody tried it. An ending that isn't `md` to the letter stays in the name.
+/// FOUND with claude 2.1.358 (2026-12-26).
 fn as_claudes(found: Vec<Named>, named: &BTreeSet<PathBuf>) -> Vec<Named> {
     let is_a_skill = |file: &Path| !named.contains(file) && file.file_name().is_some_and(|name| name.eq_ignore_ascii_case("SKILL.md"));
     let taken: BTreeSet<PathBuf> = found.iter().filter(|(_, file)| is_a_skill(file)).filter_map(|(_, file)| Some(file.parent()?.to_path_buf())).collect();
-    let counts = |file: &PathBuf| is_a_skill(file) || named.contains(file) || !file.parent().is_some_and(|folder| taken.contains(folder));
+    let is_below_one = |name: &str, file: &Path| file.ancestors().skip(1).take(name.matches(':').count() + 1).skip(usize::from(is_a_skill(file))).any(|folder| taken.contains(folder));
+    let counts = |(name, file): &Named| named.contains(file) || !is_below_one(name, file);
     let called = |name: String, file: &Path| match (name.rsplit_once(':'), file.extension()) {
         (Some((folder, _)), _) if is_a_skill(file) => folder.to_string(),
+        (None, _) if is_a_skill(file) => file.parent().and_then(Path::file_name).map_or(name.clone(), |folder| folder.to_string_lossy().into_owned()),
         (_, Some(ending)) if ending != "md" => format!("{name}.{}", ending.to_string_lossy()),
         _ => name,
     };
-    found.into_iter().filter(|(_, file)| counts(file)).map(|(name, file)| (called(name, &file), file)).collect()
+    found.into_iter().filter(counts).map(|(name, file)| (called(name, &file), file)).collect()
 }
 
 /// The commands: those that are files, and those that a manifest of Claude Code's has by their

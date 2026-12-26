@@ -636,22 +636,31 @@ fn commands_skills_and_agents_have_the_names_that_claude_code_gives_them() {
     let write = |path: &str, text: &str| world.write(&format!(".claude/skills/demo/{path}"), text);
     write("commands/k/SKILL.md", "Go");
     write("commands/k/z.md", "Run !`z`");
-    write("commands/k/below/y.md", "Go");
+    write("commands/k/below/y.md", "Go !`y`");
     write("commands/low/skill.md", "Go");
     write("commands/UP.MD", "Go");
     write("agents/a.md", "---\nname: cm # note\n---\nx");
     write("agents/b.md", "---\nname: \"b # c\" # note\n---\nx");
     write("agents/c.md", "---\nname: # note\n---\nx");
+    write("agents/d.md", "---\nname: first\nname: last\n---\nx");
+    write("agents/e.md", "---\n\"name\": quoted\n---\nx");
+    write("agents/f.md", "---\nname: ~\n---\nx");
+    write("agents/g.md", "---\nname: 'it''s'\n---\nx");
+    write("agents/h.md", "---\nname: \"g\\\"h\"\n---\nx");
     write("SKILL.md", "---\nname: root\n---\nx");
     write("more/k/SKILL.md", "---\nname: said\n---\nx");
     let one = world.one();
     let holds = parts(&one, Provider::Claude);
-    assert_eq!(holds.commands, ["UP.MD", "c", "k", "k:below:y", "low"]);
-    assert!(holds.programs.iter().any(|program| program.entry["command"] == "z"), "a yes covers it all the same: {:?}", holds.programs);
-    assert_eq!(holds.agents, ["cm", "b # c", "c"]);
+    assert_eq!(holds.commands, ["UP.MD", "c", "k", "low"], "a `SKILL.md` is the only one of its folder and of all below");
+    for command in ["z", "y"] {
+        assert!(holds.programs.iter().any(|program| program.entry["command"] == command), "a yes covers it all the same: {:?}", holds.programs);
+    }
+    assert_eq!(holds.agents, ["cm", "b # c", "c", "last", "quoted", "f", "it's", "g\"h"]);
     assert_eq!(holds.skills, ["root", "said"], "its own `SKILL.md` counts where there is no folder `skills`");
     write("commands/skill.md", "Go");
-    assert_eq!(parts(&world.one(), Provider::Claude).commands, ["k", "k:below:y", "low", "skill"]);
+    assert_eq!(parts(&world.one(), Provider::Claude).commands, ["commands"], "one in the folder itself goes by its name too");
+    write("SKILL.md", "---\nname: null\n---\nx");
+    assert_eq!(parts(&world.one(), Provider::Claude).skills, ["demo", "said"]);
     write(".claude-plugin/plugin.json", r#"{"name":"demo","commands":["./commands/skill.md","./commands/c.md"]}"#);
     assert_eq!(parts(&world.one(), Provider::Claude).commands, ["c", "skill"], "files that are named count each by itself");
     write(".claude-plugin/plugin.json", r#"{"name":"demo","commands":{"m":{"source":"./commands/c.md"},"gone":{"source":"./nope.md"}}}"#);
