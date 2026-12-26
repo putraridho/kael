@@ -73,10 +73,11 @@ fn summary_for(show: bool, config_read: &Value) -> Option<(String, bool)> {
 const SUMMARY_REFUSED: &str = "This OpenAI account gets no reasoning summaries. /thinking off stops asking.";
 
 /// What the person is told where Codex goes without all plugins, because it can't go without only those `held`.
-/// A screen cuts the end off, so what to do comes first.
+/// A screen cuts the end off, so what to do comes first and the names last.
 fn without_plugins(version: &str, held: &[String]) -> String {
     let which = if version.is_empty() { "this one" } else { version };
-    format!("Update Codex: {which} runs no plugins here because of {}, see /plugins", leaves_out::in_a_few_words(held))
+    let are = if held.len() == 1 { "is" } else { "are" };
+    format!("Update Codex: {which} runs no plugins, see /plugins ({} {are} off)", leaves_out::in_a_few_words(held))
 }
 
 impl CodexBackend {

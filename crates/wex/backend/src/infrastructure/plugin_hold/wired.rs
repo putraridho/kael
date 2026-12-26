@@ -109,7 +109,7 @@ fn codex_in_its_home() {
     assert!(config_of("kael/0.150.0").get("features").is_none() && said_by("kael/0.150.0").is_empty(), "Codex doesn't have the one that waits, so the others stay");
     write(&home().join(".codex/plugins/cache/m/asked/1/.codex-plugin/plugin.json"), r#"{"name":"asked"}"#);
     let of_old = || said_by("kael/0.150.0 (Ubuntu 24.4.0; x86_64)");
-    assert_eq!(of_old(), [Event::Hint("Update Codex: 0.150.0 runs no plugins here because of asked, see /plugins".into())]);
+    assert_eq!(of_old(), [Event::Hint("Update Codex: 0.150.0 runs no plugins, see /plugins (asked is off)".into())]);
     assert_eq!(of_old(), [], "it is said once");
     assert!(matches!(said_by("kael").as_slice(), [Event::Hint(said)] if said.starts_with("Update Codex: this one runs no plugins")));
     assert_eq!(said_by("kael/0.151.0"), []);
