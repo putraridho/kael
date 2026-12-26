@@ -91,6 +91,11 @@ fn rest_mark((name, value): &(String, Value)) -> String {
     format!("{REST}{name}\t{}", sha256::hex(value.to_string().as_bytes()))
 }
 
+/// Whether something in the file counted as the person's.
+pub(super) fn has_theirs(kept: &Kept) -> bool {
+    kept.known.iter().any(|known| known.starts_with(THEIRS))
+}
+
 /// Whether the person said yes to one of the settings.
 pub(super) fn has_a_yes(kept: &Kept) -> bool {
     kept.known.iter().any(|known| known.starts_with(YES))
@@ -172,11 +177,31 @@ fn marks_in(holder: &Path) -> Vec<String> {
     Contents::read(holder).map(|contents| contents.marks()).unwrap_or_default()
 }
 
+fn is_unread(holder: &Path) -> bool {
+    !matches!(Contents::read(holder), Some(Contents::Settings { .. }))
+}
+
+/// See [`NOT_READ_YET`].
+pub(super) fn was_not_read(kept: &Kept) -> bool {
+    kept.known.contains(NOT_READ_YET)
+}
+
+/// Git did not say whose the local settings in `holder` are when Kael first saw them. When they are away at
+/// the next look, that is not a look at a folder without them.
+pub(super) fn saw_without_an_answer(host: &dyn Host, holder: &Path) {
+    let _ = Kept::change(host, holder, |kept| {
+        if !kept.has_seen(LOCAL_SETTINGS) && !kept.only_a_yes_counts() {
+            kept.known.insert(NOT_READ_YET.into());
+        }
+    });
+}
+
 /// From now on only what the person said yes to in the local settings in `holder` counts.
 /// `outside`: they are in no repository, so what is in them may have come with the project, unless it
 /// turned up after Codex worked there.
 pub(super) fn count_only_a_yes(host: &dyn Host, holder: &Path, outside: bool) -> Result<(), SettingsError> {
     let marks = marks_in(holder);
+    let (is_there, is_unread) = (local_settings_path(holder).symlink_metadata().is_ok(), is_unread(holder));
     let change = |kept: &mut Kept| {
         let is_first = !kept.only_a_yes_counts();
         if outside && is_first {
@@ -184,6 +209,11 @@ pub(super) fn count_only_a_yes(host: &dyn Host, holder: &Path, outside: bool) ->
         }
         if is_first || !codex_could_write(host, kept, holder, LOCAL_SETTINGS) {
             bring(kept, &marks, outside);
+            if is_there && is_unread {
+                kept.known.insert(NOT_READ_YET.into());
+            } else if is_there {
+                kept.known.remove(NOT_READ_YET);
+            }
         }
         kept.known.insert(ONLY_A_YES_COUNTS.into());
         if outside {
@@ -198,7 +228,7 @@ pub(super) fn count_only_a_yes(host: &dyn Host, holder: &Path, outside: bool) ->
 /// in those of the repository that `holder` is a worktree of. It goes on with [`now_the_persons`].
 pub(super) fn first_seen(host: &dyn Host, holder: &Path, repository: &Kept) -> Result<(), SettingsError> {
     let marks = marks_in(holder);
-    let is_unread = !matches!(Contents::read(holder), Some(Contents::Settings { .. }));
+    let is_unread = is_unread(holder);
     let counts_there: Vec<&String> = repository.known.iter().filter(|known| known.starts_with(YES) || known.starts_with(THEIRS)).chain(repository.places()).collect();
     let change = |kept: &mut Kept| {
         if !kept.has_seen(LOCAL_SETTINGS) && !kept.only_a_yes_counts() {
@@ -208,6 +238,8 @@ pub(super) fn first_seen(host: &dyn Host, holder: &Path, repository: &Kept) -> R
             kept.known.insert(ONLY_A_YES_COUNTS.into());
             if is_unread {
                 kept.known.insert(NOT_READ_YET.into());
+            } else {
+                kept.known.remove(NOT_READ_YET);
             }
         }
     };
@@ -218,7 +250,7 @@ pub(super) fn first_seen(host: &dyn Host, holder: &Path, repository: &Kept) -> R
 /// and what is in them without a yes goes on waiting, as does what Kael saw there before.
 pub(super) fn now_the_persons(host: &dyn Host, holder: &Path) {
     let contents = Contents::read(holder);
-    if matches!(contents, Some(Contents::Broken)) || contents.is_none() && Kept::read(host, holder).known.contains(NOT_READ_YET) {
+    if matches!(contents, Some(Contents::Broken)) || contents.is_none() && was_not_read(&Kept::read(host, holder)) {
         return;
     }
     let marks = contents.map(|contents| contents.marks()).unwrap_or_default();
@@ -235,15 +267,26 @@ pub(super) fn now_the_persons(host: &dyn Host, holder: &Path) {
 /// took out, while nothing else could have written there. A setting that they took out waits only when it
 /// comes back as it was.
 pub(super) fn remember(host: &dyn Host, holder: &Path) {
-    let Some(contents) = Contents::read(holder).filter(|contents| !matches!(contents, Contents::Broken)) else { return };
+    let contents = match Contents::read(holder) {
+        Some(Contents::Broken) => return,
+        None if local_settings_path(holder).symlink_metadata().is_ok() => return,
+        contents => contents,
+    };
     let _ = Kept::change(host, holder, |kept| {
+        let is_any = |brought: &String| any_value(brought).as_ref() == Some(brought);
+        let Some(contents) = &contents else {
+            if kept.has_seen(LOCAL_SETTINGS) {
+                kept.brought.retain(|brought| !is_any(brought));
+            }
+            return;
+        };
         if Counts::of(host, kept, holder) == Counts::Theirs {
             let theirs: Vec<String> = contents.marks().into_iter().filter(|mark| !Counts::Theirs.waits(kept, mark)).collect();
             let is_there = |known: &str| known.strip_prefix(YES).is_none_or(|mark| theirs.iter().any(|there| there == mark));
             kept.known.retain(|known| !known.starts_with(THEIRS) && is_there(known));
             kept.known.extend(theirs.iter().map(|mark| format!("{THEIRS}{mark}")));
             let there: Vec<String> = contents.marks().iter().filter_map(|mark| any_value(mark)).collect();
-            kept.brought.retain(|brought| any_value(brought).as_ref() != Some(brought) || there.contains(brought));
+            kept.brought.retain(|brought| !is_any(brought) || there.contains(brought));
             knows(kept, theirs);
         }
     });

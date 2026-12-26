@@ -1621,8 +1621,36 @@ fn a_setting_that_the_person_took_out_waits_only_as_it_was() {
     assert!(claude_may_read_local(&SystemHost, &asks.project));
     write_settings(&asks, &json!({ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "my own" }] }] } }));
     assert!(waits(&asks).is_empty() && claude_may_read_local(&SystemHost, &asks.project));
+    std::fs::remove_file(local_settings_path(&asks.project)).unwrap();
+    assert!(claude_may_read_local(&SystemHost, &asks.project));
+    write_settings(&asks, &json!({ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "another" }] }] } }));
+    assert!(waits(&asks).is_empty() && claude_may_read_local(&SystemHost, &asks.project));
     write_settings(&asks, &shipped_settings(&["Bash(npm test:*)"]));
     assert_eq!(all_counts(&asks), (false, vec!["Bash(npm test:*)".into(), "make done".into()], false));
+}
+
+#[test]
+fn a_file_that_git_said_nothing_of_and_that_was_then_away_waits_when_it_is_back() {
+    let asks = brings_its_git("own-git-damaged", &["Bash(npm test:*)"]);
+    let index = asks.project.join(".git/index");
+    std::fs::write(&index, "damaged").unwrap();
+    assert!(!claude_may_read_local(&SystemHost, &asks.project));
+    let (settings, aside) = (local_settings_path(&asks.project), asks.project.join("aside"));
+    std::fs::rename(&settings, &aside).unwrap();
+    std::fs::remove_file(&index).unwrap();
+    let _ = all_counts(&asks);
+    std::fs::rename(&aside, &settings).unwrap();
+    assert_eq!(all_counts(&asks), (false, vec!["Bash(npm test:*)".into(), "make done".into()], false));
+}
+
+#[test]
+fn what_counted_stays_known_while_the_disk_of_the_project_is_away() {
+    let asks = own("own-git-disk", &["Bash(npm test:*)"]);
+    let (disk, away) = (asks.project.parent().unwrap().to_path_buf(), asks.project.parent().unwrap().with_extension("away"));
+    std::fs::rename(&disk, &away).unwrap();
+    assert!(!claude_may_read_local(&SystemHost, &brings_its_git("own-git-disk-other", &[]).project));
+    std::fs::rename(&away, &disk).unwrap();
+    assert_eq!(all_counts(&asks), ALL);
 }
 
 #[test]
@@ -1649,6 +1677,14 @@ fn settings_that_are_a_link_to_a_committed_file_are_the_projects() {
     run_git(&asks.project, &["add", "tool.json"]);
     run_git(&asks.project, &["commit", "-qm", "tool"]);
     assert_eq!((runs(&asks, "npm test"), claude_may_read_local(&SystemHost, &asks.project)), (false, false));
+    let inner = asks.project.join("inner");
+    std::fs::create_dir(&inner).unwrap();
+    std::fs::rename(&tool, inner.join("tool.json")).unwrap();
+    run_git(&inner, &["init", "-q"]);
+    run_git(&inner, &["add", "tool.json"]);
+    std::fs::remove_file(&settings).unwrap();
+    std::os::unix::fs::symlink("../inner/tool.json", &settings).unwrap();
+    assert!(!claude_may_read_local(&SystemHost, &asks.project), "committed in a repository inside it");
     let own = persons_own("own-link", &[]);
     let dotfile = own.first.join("settings.json");
     std::fs::write(&dotfile, shipped_settings(&["Bash(npm test:*)"]).to_string()).unwrap();

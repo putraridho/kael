@@ -59,8 +59,12 @@ fn first_look(host: &dyn Host, folder: &Path) -> Result<(), SettingsError> {
     folders::forget_gone(host);
     match local_settings_path(folder).symlink_metadata() {
         Ok(_) => {}
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) && contents::was_not_read(&kept) => return Ok(()),
         Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return folders::Kept::change(host, folder, |kept| kept.saw(LOCAL_SETTINGS)).1,
-        Err(e) => return Err(SettingsError(format!("{}: cannot look at it ({e})", local_settings_path(folder).display()))),
+        Err(e) => {
+            contents::saw_without_an_answer(host, folder);
+            return Err(SettingsError(format!("{}: cannot look at it ({e})", local_settings_path(folder).display())));
+        }
     }
     let main = in_main_repository(folder);
     if let Some(main) = main.as_deref().filter(|main| local_settings_of(host, main)) {
@@ -172,6 +176,9 @@ fn whose_settings(host: &dyn Host, folder: &Path) -> Whose {
         }
         _ => drop(seen_from(host, folder, origin)),
     }
+    if is_there && matches!(origin, LocalSettingsOrigin::NoGit | LocalSettingsOrigin::Unsure | LocalSettingsOrigin::OthersRepository) && in_repository(folder) {
+        contents::saw_without_an_answer(host, folder);
+    }
     if is_there && matches!(origin, LocalSettingsOrigin::Tracked | LocalSettingsOrigin::OthersRepository) {
         let _ = settled_in(host, folder, folder, || Whose::Projects);
     }
@@ -246,13 +253,20 @@ fn origin_of(host: &dyn Host, folder: &Path, file: &str, pattern: &str) -> Local
     }
     let file = holder.join(name);
     let leads_to = file.is_symlink().then(|| file.canonicalize().ok()).flatten().map(kael_shared::infrastructure::project_folders::plain);
-    if let Some(there) = leads_to.filter(|there| repository(there.parent().unwrap_or(there)) == repository(folder)) {
-        let is_committed = git_in(host, folder, &["ls-files", "-z", "--error-unmatch", "--", &format!(":(literal){}", there.display())]).is_ok_and(|out| out.status.success());
-        if is_committed {
-            return LocalSettingsOrigin::Tracked;
-        }
+    if leads_to.is_some_and(|there| is_brought_by_the_project(host, folder, &there)) {
+        return LocalSettingsOrigin::Tracked;
     }
     committed(host, &file, pattern)
+}
+
+/// Whether `there`, which a link of the person's in `folder` leads to, is a file that changes with the
+/// project: one in the repository, or in the one it is a worktree of, that is committed there or in a
+/// repository inside it, or that installing packages brings.
+fn is_brought_by_the_project(host: &dyn Host, folder: &Path, there: &Path) -> bool {
+    let Some(root) = up_to(folder, &[".git"]).pop().filter(|root| root.join(".git").exists()) else { return false };
+    let Some(below) = std::iter::once(real(root)).chain(main_repository(root)).find_map(|root| there.strip_prefix(root).ok()) else { return false };
+    let name = there.file_name().unwrap_or_default().to_string_lossy().replace(['\\', '*', '?', '['], "?");
+    below.components().any(|part| part.as_os_str().eq_ignore_ascii_case("node_modules")) || committed(host, there, &name) == LocalSettingsOrigin::Tracked
 }
 
 /// Whether `path` is committed to the repository its folder is in, as the entry it is: a link
@@ -454,7 +468,7 @@ fn update(project: &Path, edit: impl FnOnce(&mut Settings) -> bool) -> Result<bo
     } else if !in_repository(folder) {
         contents::count_only_a_yes(&SystemHost, folder, true)?;
     } else {
-        let _ = first_look(&SystemHost, folder);
+        first_look(&SystemHost, folder)?;
     }
     settled(&SystemHost, project);
     let before = settings.clone();
@@ -511,8 +525,7 @@ pub fn before_codex_writes(host: &dyn Host, writable: &[PathBuf]) {
     let home = host.home().map(PathBuf::from);
     let holders: Vec<PathBuf> = writable.iter().filter(|folder| folder.is_dir()).map(|folder| real(folder)).collect();
     let named = |holder: &PathBuf| load(&local_settings_path(holder)).map(|settings| settings.list(List::Directories)).ok();
-    let entries: Vec<Option<Vec<String>>> = holders.iter().map(named).collect();
-    let mut entries = entries;
+    let mut entries: Vec<Option<Vec<String>>> = holders.iter().map(named).collect();
     for (holder, entries) in holders.iter().zip(&mut entries) {
         let named = folders::Named { project: holder, holder, file: LOCAL_SETTINGS, entries: entries.clone().unwrap_or_default() };
         folders::settle(host, named, || whose_settings(host, holder), |entry| path_of(entry, holder, home.as_deref()));

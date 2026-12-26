@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use kael_shared::application::host::Host;
-use kael_shared::infrastructure::project_folders::{in_main_repository, real, up_to};
+use kael_shared::infrastructure::project_folders::{in_main_repository, real};
 use kael_shared::infrastructure::settings_file;
 use serde_json::{json, Value};
 
@@ -243,7 +243,7 @@ pub struct Settled {
 pub fn settle(host: &dyn Host, named: Named<'_>, whose: impl FnOnce() -> Whose, path_of: impl Fn(&str) -> PathBuf) -> Settled {
     let mut settled = Settled::default();
     if named.entries.is_empty() {
-        if named.file != LOCAL_SETTINGS && up_to(&real(named.holder), &[".git"]).pop().is_some_and(|root| root.join(".git").exists()) {
+        if named.file != LOCAL_SETTINGS && super::in_repository(&real(named.holder)) {
             let _ = Kept::change(host, named.holder, |kept| kept.saw(named.file));
         }
         return settled;
@@ -346,12 +346,17 @@ pub(super) fn remember_before_codex(host: &dyn Host, holder: &Path, entries: Opt
 }
 
 /// Remove the files of projects that no longer exist, such as a worker's folder, unless they have
-/// something that [`Kept::has_to_stay`].
+/// something that [`Kept::has_to_stay`]. When the folder around one is gone too, its disk may only be
+/// away, and then what counted there stays.
 pub(super) fn forget_gone(host: &dyn Host) {
     let Some(files) = host.state_dir().and_then(|state| std::fs::read_dir(state.join(KEPT_DIR)).ok()) else { return };
     for file in files.flatten().map(|file| file.path()) {
         let kept: Value = host.read_text(&file).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
-        if !Kept::from(&kept).has_to_stay() && kept["project"].as_str().is_some_and(|project| !Path::new(project).exists()) {
+        let stays = |project: &Path| {
+            let (kept, is_away) = (Kept::from(&kept), !project.parent().is_some_and(Path::exists));
+            kept.has_to_stay() || is_away && (super::contents::has_theirs(&kept) || kept.places().next().is_some())
+        };
+        if kept["project"].as_str().map(Path::new).is_some_and(|project| !project.exists() && !stays(project)) {
             let _ = std::fs::remove_file(file);
         }
     }

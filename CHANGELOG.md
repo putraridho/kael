@@ -26,10 +26,10 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
   - "Always allow" now also counts for Kael's own questions in a repo that has the file committed. Before, Kael saved the rule there and asked again.
   - `/permissions` shows which saved rules are not in use, and `/hooks` shows a hook whole when more than its command says what it runs.
 - **Kael asks once about a `.claude/settings.local.json` that is already in a project when Kael first works there.** It can't tell whether you put the file there or it came with a download, also when the project is a git repo and the file isn't committed. So its rules, hooks and other settings wait, deny rules too: Kael says so before the first turn, `/hooks` shows them, `/hooks trust` says yes to them, and `/permissions dir <folder>` to a folder. Until then Claude Code runs without the file.
-  - What you or Claude Code add to the file after that needs no yes in a git repo, and neither does a file that comes later. In a worktree, what counts in the main checkout counts too.
+  - What you or Claude Code add to the file after that needs no yes in a git repo, and neither does a file that comes to a folder where Kael already looked. In a worktree, what counts in the main checkout counts too.
   - What Kael 1.71.0 already used from such a file in a repo goes on counting. Coming from an older version, you get the question once for each folder that has the file, also about rules that you saved in Kael.
   - Folders that a `.codex/config.toml` lets Codex write to wait the same way.
-  - Settings that are a link to a committed file count as committed.
+  - Settings that are a link to a file that is committed in the project count as committed.
   - When Kael can't write to its state folder, it leaves the file out and says so.
 - **`/init` now also edits the project's instructions, and takes the place of `/memory`.** Where there is an `AGENTS.md`, `CLAUDE.md` or `GEMINI.md`, `/init` asks first: open the file in your editor, or have the AI update them. Before, it went to the AI at once. Where there are none, the AI writes them, as before. `/init edit` and `/init update` skip the question.
   - In a subfolder of a git repository, instructions in a folder above count too. You can edit that file, or have the AI write new ones for the subfolder. The AI is told to leave the file above alone.
