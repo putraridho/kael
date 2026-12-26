@@ -112,21 +112,43 @@ pub fn look_in(text: &str, home: Option<&Path>, dir: &Path, have: &[Listed], sto
             }
             bare(Source::Folder(folder.clone()), &folder, have, stop)
         }
-        Named::Repo(repo, None) => {
-            let hint = repo.at.as_ref().filter(|_| text.contains('#')).map(|at| format!(". Kael takes what is after the # for a branch: leave #{at} out for the usual one")).unwrap_or_default();
-            let (files, commit) = first_files(&repo, stop).map_err(|why| if why.contains("remote ref") { why + &hint } else { why })?;
-            if has_a_list(files.path()) {
-                return of_repo(&repo, &files, &commit).and_then(no_borrowed_name).map(Found::Marketplace);
-            }
-            let name = repo.url.trim_end_matches('/').trim_end_matches(".git").rsplit(['/', ':']).next().unwrap_or_default().to_string();
-            bare(Source::Repo { repo, folder: None }, Path::new(&name), have, stop)
-        }
-        Named::Repo(repo, Some(folder)) => {
-            let hint = repo.github_name().map(|name| format!(". If the branch has a slash in its name, name it as {name}@{}/…", repo.at.as_deref().unwrap_or_default())).unwrap_or_default();
-            let found = bare(Source::Repo { repo, folder: Some(folder.clone()) }, Path::new(&folder), have, stop);
-            found.map_err(|why| if why.contains("remote ref") { why + &hint } else { why })
-        }
+        Named::Repo(repo, folder) => match in_repo(&repo, folder.as_deref(), text, have, stop) {
+            Err(why) if why.contains(NO_BRANCH) => with_longer_branches(&repo, folder.as_deref()).find_map(|(repo, folder)| match in_repo(&repo, folder.as_deref(), text, have, stop) {
+                Err(why) if why.contains(NO_BRANCH) => None,
+                found => Some(found),
+            }).unwrap_or(Err(why)),
+            found => found,
+        },
     }
+}
+
+/// What git says of a branch, a tag or a commit that isn't there.
+const NO_BRANCH: &str = "remote ref";
+
+/// The other ways to read a link to a `folder` in `repo`: a branch can have slashes in its name, and the
+/// link doesn't say where that ends.
+fn with_longer_branches(repo: &Repo, folder: Option<&str>) -> impl Iterator<Item = (Repo, Option<String>)> {
+    const MOST: usize = 4;
+    let parts: Vec<String> = folder.into_iter().flat_map(|folder| folder.split('/')).map(str::to_string).collect();
+    let (repo, at) = (repo.clone(), repo.at.clone().unwrap_or_default());
+    (1..=parts.len().min(MOST)).map(move |end| {
+        let rest = parts[end..].join("/");
+        (Repo { at: Some(format!("{at}/{}", parts[..end].join("/"))), ..repo.clone() }, Some(rest).filter(|rest| !rest.is_empty()))
+    })
+}
+
+/// What is in `repo`, or in one `folder` of it. `text`: how the person named it.
+fn in_repo(repo: &Repo, folder: Option<&str>, text: &str, have: &[Listed], stop: &Stop) -> Result<Found, String> {
+    if let Some(folder) = folder {
+        return bare(Source::Repo { repo: repo.clone(), folder: Some(folder.into()) }, Path::new(folder), have, stop);
+    }
+    let hint = repo.at.as_ref().filter(|_| text.contains('#')).map(|at| format!(". Kael takes what is after the # for a branch: leave #{at} out for the usual one")).unwrap_or_default();
+    let (files, commit) = first_files(repo, stop).map_err(|why| if why.contains(NO_BRANCH) { why + &hint } else { why })?;
+    if has_a_list(files.path()) {
+        return of_repo(repo, &files, &commit).and_then(no_borrowed_name).map(Found::Marketplace);
+    }
+    let name = repo.url.trim_end_matches('/').trim_end_matches(".git").rsplit(['/', ':']).next().unwrap_or_default().to_string();
+    bare(Source::Repo { repo: repo.clone(), folder: None }, Path::new(&name), have, stop)
 }
 
 /// A plugin that is in no marketplace, called as it calls itself, or else as its folder is.

@@ -96,7 +96,7 @@ What the AIs' own files say. Kael starts nothing of a plugin to show it. An AI t
 
 The search covers Claude's official marketplace, those you added to Claude Code or Codex, and your own list for Codex in `~/.agents/plugins/marketplace.json`. It also finds OpenAI's own plugins once Codex has got their list, for which you start `codex` once. A `●` stands before those that you have.
 
-- A link has to be an https one to a repository, or on GitHub to a folder in one.
+- A link has to be an https one to a repository, or on GitHub to a folder in one, also on a branch with a `/` in its name.
 - Kael needs `git` for this, and asks GitHub only once you open the page. Local-only privacy keeps it off.
 - The AIs do the adding, with their own commands, so the plugin is theirs and works outside Kael too. When an AI can't take a plugin, or has it under another name, the page says so.
 - Claude Code and Codex add plugins only from a marketplace, so one that is in none gets into one that Kael keeps for you, called `kael`. The plugin's page says which repo or folder it came from.
