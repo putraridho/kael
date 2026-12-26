@@ -12,6 +12,7 @@ use serde_json::Value;
 use super::along::Along;
 use super::look::goes_before;
 use super::others::Others;
+use super::update::keep_the_projects;
 use super::{is_a_name, kaels, CHANGED_SINCE, GOES_WITH_CLAUDES, own_command, Origin, Repo, Stop, ToAdd, FROM_MARKETPLACES, PATIENCE, STOPPED};
 use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::plugin_hold::trust_in_codex;
@@ -611,6 +612,7 @@ pub fn delete(from: &Sources, listed: &Listed, providers: &[Provider], stop: &St
         let done = uninstall(from, held.provider, &held.id, false, stop);
         let now = Has::now(from, held.provider);
         let along = Along::by_chance(from, &before, &now, &held.id);
+        keep_the_projects(from, user, held)?;
         along.hold(user)?;
         if let Some(why) = now.unread {
             return Err(format!("Kael can't tell whether it is gone: {why}"));

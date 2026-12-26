@@ -1205,3 +1205,43 @@ fn a_command_whose_header_ends_oddly_is_the_one_that_was_read() {
         assert!(is_copy(&read, &codexs, Provider::Codex, Instant::now() + PATIENCE), "{command:?}");
     }
 }
+
+/// The project's own copy stays when the one for all projects goes, and so does the yes that was for both.
+#[cfg(unix)]
+#[test]
+fn a_projects_copy_keeps_its_yes_when_the_plugin_is_deleted() {
+    in_a_home("differs::deletes_beside_the_projects");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "run by a_projects_copy_keeps_its_yes_when_the_plugin_is_deleted"]
+fn deletes_beside_the_projects() {
+    let home = Home::here();
+    home.shop_is_a_repository();
+    let its = |id: &str| Holds::from(&home.sources(), &[]).claude.get(id).copied();
+    write(&home.at("project/.claude/settings.json"), r#"{"enabledPlugins":{"demo@shop":true}}"#);
+    for (runs, is_on) in [("", true), ("another", false)] {
+        assert_eq!(home.add(&home.read("o/shop", "demo"), &[Provider::Claude]), [Ok(())]);
+        let copy = home.at(".claude/plugins/cache/shop/demo");
+        write(&copy.join("is-here"), "yes");
+        home.claude("plugin list");
+        let mut fake = std::fs::read_to_string(home.at("claude")).unwrap();
+        if !runs.is_empty() {
+            assert!(Command::new("cp").arg("-R").args([copy.join("1"), home.at("own")]).status().unwrap().success());
+            write(&home.at("own/run.sh"), runs);
+            fake = fake.replace(r#"\"scope\":\"local\",\"projectPath\":\"$HOME/project\",$copy"#, r#"\"scope\":\"local\",\"projectPath\":\"$HOME/project\",\"installPath\":\"$HOME/own\"}"#);
+            write(&home.at("claude"), &fake);
+            home.claude("plugin list");
+        }
+        let row = home.have().into_iter().find(|listed| listed.name == "demo" && listed.place == crate::infrastructure::mcp_list::Place::Everywhere).unwrap();
+        let done = super::super::delete(&home.sources(), &row, &[Provider::Claude], &Stop::default()).unwrap();
+        assert_eq!(done, [(Provider::Claude, Ok(()))]);
+        let left = home.held("demo", Provider::Claude);
+        assert_eq!((left.state == State::On, its("demo@shop") == Some(true)), (is_on, is_on), "{runs}: {left:?}");
+        assert!(!std::fs::read_to_string(home.at("kael/plugins-approved")).unwrap().contains("*\tclaude"), "the one for all projects goes");
+        std::fs::remove_file(copy.join("is-here")).unwrap();
+        std::fs::remove_file(home.at("kael/plugins-approved")).unwrap();
+        home.claude("plugin list");
+    }
+}

@@ -248,11 +248,14 @@ fn mark_there(held: &Held) -> Option<String> {
 }
 
 /// Have the person's yes to the project's own copy, which stays as it is, outlive the one for all projects.
-fn keep_the_projects(from: &Sources, user: &Path, was: &Held) -> Result<(), String> {
+pub(super) fn keep_the_projects(from: &Sources, user: &Path, was: &Held) -> Result<(), String> {
     let read = if was.provider == Provider::Claude { read_in(from, PATIENCE) } else { return Ok(()) };
     let of_the_project = read.plugins.iter().filter(|listed| listed.place == Place::Project).filter_map(|listed| listed.by(Provider::Claude)).filter(|held| held.id == was.id);
-    let covered = of_the_project.filter(|held| held.given.as_ref().is_some_and(|yes| yes.given_for == For::Everywhere));
-    covered.filter_map(|held| from.yeses.to(For::ThisProject, Provider::Claude, &was.id, held.files.as_ref(), false)).try_for_each(|yes| keep(user, &yes))
+    let covered = of_the_project.filter_map(|held| held.files.clone()).filter_map(|mut files| {
+        files.look_at_all(Instant::now() + PATIENCE);
+        from.yeses.to(For::ThisProject, Provider::Claude, &was.id, Some(&files), false).filter(|_| from.yeses.has(For::Everywhere, Provider::Claude, &was.id, &files))
+    });
+    covered.collect::<Vec<_>>().iter().try_for_each(|yes| keep(user, yes))
 }
 
 /// `before`: the mark of the files that it had.
