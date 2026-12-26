@@ -121,7 +121,8 @@ that fit. Read a file it did not show with `show_diff`, `merge` what you checked
 `kael` tells the workers of a conversation the mode you are in, also when you change it while they
 run. In auto mode an editing worker's commands are not asked about, as long as they stay in its
 worktree: naming your own folder, editing outside the worktree and git commands that change the
-repository are still refused.
+repository are still refused, and so is what auto mode skips everywhere (keys and logins, files that
+run commands later, what can't be undone). `wait` names what a worker was refused.
 
 ## Grilling
 
