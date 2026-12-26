@@ -99,7 +99,7 @@ impl Updating {
         let hints = [self.can_go().then_some(("y", yes.as_str())), (!self.is_old && self.ticks.has_a_choice()).then_some(("←→ space", "choose")), Some(("↑↓", "scroll")), Some(("esc", "back"))];
         let keys = Keys::new(hints, width, lk);
         let room = height.saturating_sub(head.len() + 2 + keys.rows + said.len());
-        let shown = self.reader.shown(|| [unread(shelf, width, lk), text(newest, &shelf.providers, width, lk)].concat(), width, room, self.can_go().then_some("update it"), lk);
+        let shown = self.reader.shown(|| [unread(shelf, width, lk), text(newest, width, lk)].concat(), width, room, self.can_go().then_some("update it"), lk);
         let keys = keys.shown(at_work, self.reader.is_read(), shown.is_cut, width, lk);
         Parts { head, body: shown.body, foot: std::iter::once(shown.under).chain(said).collect(), keys, ..Parts::default() }
     }
@@ -145,8 +145,8 @@ fn named(files: &[String], run: &[String]) -> String {
     if more > 0 { format!("{named} and {more} more") } else { named }
 }
 
-/// What changes, and then all of the new version: the yes is for that. Nothing is hidden.
-pub(super) fn text(newest: &ToUpdate, providers: &[Provider], width: usize, lk: &Look) -> Vec<String> {
+/// What changes, and then all of the new version for the AIs that can get it: the yes is for that. Nothing is hidden.
+pub(super) fn text(newest: &ToUpdate, width: usize, lk: &Look) -> Vec<String> {
     let mut all: Vec<(Vec<&str>, Vec<String>)> = Vec::new();
     for one in &newest.of {
         let changes = changes(newest, one);
@@ -173,7 +173,8 @@ pub(super) fn text(newest: &ToUpdate, providers: &[Provider], width: usize, lk: 
     rows.push(section("the new version", "", width, lk));
     rows.extend(what(&newest.plugin, width, lk));
     rows.push(String::new());
-    rows.extend(page(&newest.plugin, providers, "Once updated", width, lk));
+    let theirs: Vec<Provider> = newest.of.iter().map(|one| one.was.provider).collect();
+    rows.extend(page(&newest.plugin, &theirs, "Once updated", width, lk));
     rows
 }
 

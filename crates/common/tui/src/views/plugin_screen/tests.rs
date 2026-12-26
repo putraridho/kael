@@ -1319,7 +1319,7 @@ fn after_an_update_that_failed_in_one_ai_the_page_is_for_that_one() {
         }
         for _ in 0..8 {
             let page = shown(&screen, 80, 28);
-            assert!(!page.contains("In Antigravity") && !page.contains("CHANGES ─── ANTIGRAVITY"), "it is only for the one that is left: {page}");
+            assert!(!page.to_lowercase().contains("antigravity"), "it is only for the one that is left: {page}");
             press(&mut screen, &[KeyCode::PageDown]);
         }
         let page = shown(&screen, 80, 28);
@@ -1669,10 +1669,12 @@ fn an_update_ticks_no_other_plugin_and_shows_only_files_where_the_ai_can_not_hav
     assert_eq!(updating::first_ticked(&update, &[Provider::Antigravity]), [Provider::Antigravity], "the person names it");
     let refused = ToUpdate { of: vec![plugin_add::Update { why_not: Some("it is off there".into()), files: None, ..one(Provider::Claude, false) }], ..update.clone() };
     assert!(updating::first_ticked(&refused, &[Provider::Claude]).is_empty());
-    assert!(updating::text(&refused, &[Provider::Claude], 80, &Look::new(Style::off())).join("\n").contains("Kael can't tell which files change"));
+    assert!(updating::text(&refused, 80, &Look::new(Style::off())).join("\n").contains("Kael can't tell which files change"));
+    let speaks_of = |of: Vec<plugin_add::Update>| updating::text(&ToUpdate { of, ..update.clone() }, 80, &Look::new(Style::off())).join("\n").contains("Antigravity");
+    assert!(speaks_of(vec![one(Provider::Antigravity, false)]) && !speaks_of(vec![one(Provider::Claude, false)]), "only where it has the plugin");
     let newest = ToUpdate { of: vec![], notes: vec!["Only claude knows.".into()], ..update.clone() };
     assert_eq!(updating::is_new("demo", &newest), "Every AI that has demo has its newest version. Only claude knows.");
-    let text = updating::text(&update, &[Provider::Claude, Provider::Codex], 80, &Look::new(Style::off())).join("\n");
+    let text = updating::text(&update, 80, &Look::new(Style::off())).join("\n");
     let codexs = text.split("WHAT CHANGES").skip(1).find(|part| part.lines().next().unwrap().contains("CODEX")).unwrap_or_else(|| panic!("{text}"));
     assert!(text.contains("version 1 → 2") && text.contains("+ skill new"), "{text}");
     assert!(text.replace('\n', " ").contains("In antigravity it can be another plugin of the same name"), "{text}");

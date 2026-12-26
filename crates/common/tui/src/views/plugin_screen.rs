@@ -202,7 +202,7 @@ pub fn update_text(shelf: &Shelf, newest: &ToUpdate, plugin: &Listed, only: &[Pr
     }
     let head = [menu_top(&format!("update {}", visible(&plugin.name)), &of.iter().map(|provider| provider.name()).collect::<Vec<_>>().join(", "), width, lk)];
     let left = newest.of.iter().filter_map(|one| Some(format!("{}: {}", one.was.provider.name(), one.why_not.as_ref()?))).flat_map(|why| wrapped(&visible(&draw::typed_there(shelf, &why)), width, |l| lk.decide(l)));
-    (head.into_iter().chain(left).chain(draw::unread(shelf, width, lk)).chain(updating::text(newest, &shelf.providers, width, lk)).collect::<Vec<_>>().join("\n"), of)
+    (head.into_iter().chain(left).chain(draw::unread(shelf, width, lk)).chain(updating::text(newest, width, lk)).collect::<Vec<_>>().join("\n"), of)
 }
 
 /// How a plugin stands on the whole, in a word or two: what needs the person goes first.
