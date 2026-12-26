@@ -920,6 +920,8 @@ fn is_renamed() {
     let waits = home.held("bare", Provider::Claude);
     assert!(matches!(waits.state, State::NeedsYes(_)), "{waits:?}");
     assert_eq!(Holds::from(&home.sources(), &[]).claude.get("bare@shop"), Some(&false));
+    std::fs::create_dir_all(home.at(".grok")).unwrap();
+    assert!(matches!(home.held("bare", Provider::Grok).state, State::NeedsYes(why) if why.contains("put it in the place of demo")));
     keep(&home.at("kael"), &waits.waits.unwrap().yes.unwrap()).unwrap();
     assert_eq!(state("bare"), State::On);
     shop["plugins"].as_array_mut().unwrap().push(demo);
@@ -1062,6 +1064,32 @@ fn is_merged_into_one_by_hand() {
     write(&known, &its);
     write(&home.at(".claude/settings.json"), &settings);
     assert_eq!(state("bare"), State::On, "demo was gone before the marketplace was");
+}
+
+/// A new name that comes in while another plugin is added says so.
+#[cfg(unix)]
+#[test]
+fn a_new_name_during_an_add_says_whose_place_it_took() {
+    in_a_home("differs::is_renamed_meanwhile");
+}
+
+#[test]
+#[ignore = "run by a_new_name_during_an_add_says_whose_place_it_took"]
+fn is_renamed_meanwhile() {
+    let home = Home::here();
+    home.shop_is_a_repository();
+    assert_eq!(home.add(&home.read("o/shop", "demo"), &[Provider::Claude]), [Ok(())]);
+    let list = home.at(".claude/plugins/marketplaces/shop/.claude-plugin/marketplace.json");
+    let mut shop: Value = serde_json::from_str(&std::fs::read_to_string(&list).unwrap()).unwrap();
+    shop["plugins"].as_array_mut().unwrap().retain(|entry| entry["name"] != "demo");
+    shop["renames"] = json!({ "demo": "bare" });
+    write(&home.at("renamed.json"), &shop.to_string());
+    let fake = std::fs::read_to_string(home.at("claude")).unwrap();
+    let swaps = format!(r#""marketplace update") cp {} {}; echo no > "$root/cache/shop/demo/is-there"; mkdir -p "$root/cache/shop/bare/1"; cp -R "$(cat "$root/known/shop")/plugins/bare/." "$root/cache/shop/bare/1"; echo yes > "$root/cache/shop/bare/is-there" ;;"#, home.at("renamed.json").display(), list.display());
+    write(&home.at("claude"), &fake.replacen("  install*|add*)", &format!("  {swaps}\n  install*|add*)"), 1));
+    let gone = home.read("o/shop", "other-name");
+    let said = home.add(&gone, &[Provider::Claude])[0].clone();
+    assert!(matches!(home.held("bare", Provider::Claude).state, State::NeedsYes(why) if why.contains("put it in the place of demo")), "{said:?}");
 }
 
 /// One that is on in this project alone can be swapped too, and what came for one that only waited came for

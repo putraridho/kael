@@ -94,6 +94,9 @@ type Given = BTreeSet<(String, String)>;
 #[derive(Debug, Clone, Default)]
 pub struct Yeses {
     given: Given,
+    /// The keys of those that only wait because a command was at work when they came: the file says nothing
+    /// of them yet.
+    at_work: BTreeSet<String>,
     /// Why the file can't be read, or not all of it: then nobody can tell which plugins had a yes.
     unread: Option<String>,
     /// The project's folder, that of its repository. A yes given in the repository holds in its
@@ -158,8 +161,9 @@ impl Yeses {
         let has_others = user.filter(|_| !others.is_empty()).map(|user| format!("{} has lines in it that are no yes", file(user).display()));
         let mut given: Given = given.into_iter().filter(|(key, mark)| !is_of_an_older_kael(key, mark)).collect();
         let waits = user.map(|user| nobody_looked_at(user, files, &given)).unwrap_or_default();
+        let at_work = waits.iter().filter(|(key, _)| !given.iter().any(|(known, _)| known == key)).map(|(key, _)| key.clone()).collect();
         given.extend(waits);
-        Self { given, unread: text.err().or(has_others), folders: spelled(folders_of_the_repository(dir).pop()), here: spelled(Some(real_dir(dir))) }
+        Self { given, at_work, unread: text.err().or(has_others), folders: spelled(folders_of_the_repository(dir).pop()), here: spelled(Some(real_dir(dir))) }
     }
 
     /// Why nobody can tell all that the person said yes to.
@@ -198,6 +202,18 @@ impl Yeses {
         self.folders.first().map(String::as_str)
     }
 
+    /// Whether the file says something of the plugin for all projects.
+    pub(super) fn is_noted(&self, provider: Provider, id: &str) -> bool {
+        let key = key(EVERYWHERE, provider, id);
+        !self.at_work.contains(&key) && self.given.iter().any(|(known, _)| *known == key)
+    }
+
+    /// What a plugin that waits in all projects came for, where that is known.
+    pub(super) fn came_for(&self, provider: Provider, id: &str) -> Option<Instead> {
+        let key = key(EVERYWHERE, provider, id);
+        self.given.iter().filter(|(known, _)| *known == key).find_map(|(_, mark)| Instead::in_mark(mark)).filter(|_| self.only_waits(provider, id))
+    }
+
     /// Whether nobody said yes to a plugin that waits in all projects.
     pub(super) fn only_waits(&self, provider: Provider, id: &str) -> bool {
         self.for_all(provider).get(id) == Some(&false)
@@ -206,6 +222,7 @@ impl Yeses {
     /// These, with those that wait: see [`keep_waiting`].
     pub(super) fn with_waiting(&self, waits: &[(Provider, String, Instead)]) -> Self {
         let mut all = self.clone();
+        all.given.retain(|(known, _)| !(self.at_work.contains(known) && waits.iter().any(|(provider, id, _)| *known == key(EVERYWHERE, *provider, id))));
         wait(&mut all.given, waits);
         all
     }
@@ -304,12 +321,12 @@ impl Yeses {
     }
 }
 
-/// What waits for a yes because an AI got it or turned it on and Kael hasn't looked at it, but for what is in
-/// `given`. Where that Kael is gone, this is kept, so that what the person adds later is none of it.
+/// What waits for a yes because an AI got it or turned it on and Kael hasn't looked at it, but for what waits
+/// in `given` already. One with a yes waits again once that is taken back. Where that Kael is gone, this is kept, so that what the person adds later is none of it.
 fn nobody_looked_at(user: &Path, files: &[PathBuf], given: &Given) -> Given {
     let mut waits = Given::new();
     for left in Left::all(user, files) {
-        let new = left.new.iter().map(|(provider, id)| key(EVERYWHERE, *provider, id)).filter(|key| !given.iter().any(|(known, _)| known == key));
+        let new = left.new.iter().map(|(provider, id)| key(EVERYWHERE, *provider, id)).filter(|key| !given.iter().any(|(known, mark)| known == key && only_waits(mark)));
         let new: Given = new.map(|key| (key, NOTHING.to_string())).collect();
         if left.is_over && (new.is_empty() || change(user, |given| given.extend(new.clone())).is_ok()) {
             left.done();
@@ -358,7 +375,8 @@ pub fn take_back(user: &Path, yes: &Yes) -> Result<bool, String> {
         given.retain(|(key, mark)| !yes.counts.contains(key) || only_waits(mark));
         waits = given.iter().any(|(key, _)| yes.counts.contains(key));
     })?;
-    Ok(waits)
+    let is_at_work = || Left::all(user, &[]).iter().flat_map(|left| &left.new).any(|(provider, id)| yes.counts.contains(&key(EVERYWHERE, *provider, id)));
+    Ok(waits || is_at_work())
 }
 
 /// Take back every yes for all projects to the plugin `id` of `provider`.

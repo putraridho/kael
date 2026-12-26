@@ -183,12 +183,14 @@ impl Sources {
         }
         let yes = self.yeses.to(For::Everywhere, provider, id, files.as_deref(), false);
         let unread = files.map(|files| files.parts.unread.as_slice());
+        let instead = self.yeses.came_for(Provider::Claude, id);
         let why = match unread {
+            Some([]) if instead.is_some() => Why::Renamed,
             Some([]) if self.yeses.only_waits(Provider::Claude, id) => Why::Unasked,
             Some([]) => Why::Changed,
             _ => Why::Unclear,
         };
-        let state = State::NeedsYes(if why != Why::Unclear { reason(why, yes.is_some(), &[]) } else { unclear(unread.unwrap_or_default(), yes.is_some()) });
+        let state = State::NeedsYes(if let Some(instead) = instead.filter(|_| why == Why::Renamed) { came_for(&instead) } else if why != Why::Unclear { reason(why, yes.is_some(), &[]) } else { unclear(unread.unwrap_or_default(), yes.is_some()) });
         Stands { state, waits: Some(Waits { why, yes }), given: None }
     }
 }
