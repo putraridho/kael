@@ -650,6 +650,33 @@ fn page_to_add(shop: &kael_testkit::temp_folder::Dir, name: &str, providers: &[P
 }
 
 #[test]
+fn a_low_window_has_room_for_the_plugins_and_for_what_one_runs() {
+    let shop = shop();
+    let (screen, _) = in_shop(&shop, vec![], true);
+    let mut list = screen.adding(Some("./market"), "");
+    answered(&mut list);
+    for (height, has_more) in [(8, false), (10, false), (14, false), (20, true)] {
+        let text = shown(&list, 60, height);
+        assert!(text.contains("▸ docs") && text.contains("from shop") == has_more, "{height}\n{text}");
+    }
+    let (mut screen, _) = page_to_add(&shop, "docs", &Provider::ALL, &[]);
+    let low = shown(&screen, 60, 14);
+    assert!(low.contains("claude") && low.contains("Looks things up") && low.contains("read it all to add it") && !low.contains("[y]"), "{low}");
+    for _ in 0..40 {
+        shown(&screen, 60, 40);
+        press(&mut screen, &[KeyCode::PageDown]);
+    }
+    assert!(shown(&screen, 60, 40).contains("[y]"), "it is read in a high one");
+    let mut seen = shown(&screen, 60, 14);
+    assert!(!seen.contains("[y]"), "the text to read is another one");
+    for _ in 0..40 {
+        press(&mut screen, &[KeyCode::PageDown]);
+        seen += &shown(&screen, 60, 14);
+    }
+    assert!(seen.contains("say 0") && seen.contains("say 19") && seen.contains("[y]"), "{seen}");
+}
+
+#[test]
 fn what_only_grok_got_by_its_own_name_shows_its_page() {
     let shop = shop();
     let (screen, asked) = in_shop(&shop, vec![], true);
@@ -1452,6 +1479,7 @@ fn the_page_that_deletes_names_what_stops_working() {
     assert!(goes(&[Provider::Grok], &[]).contains(" Grok also deletes the data that the plugin saved there."));
     assert!(goes(&[Provider::Grok, Provider::Claude], &[]).contains(" Claude Code and Grok also delete the settings and the data"));
     assert!(!goes(&[Provider::Codex, Provider::Antigravity], &[]).contains("the data"));
+    assert!(goes(&[Provider::Claude], &[]).contains(" clears the files away later.") && !goes(&[Provider::Codex], &[]).contains("later"));
     assert!(!goes(&[Provider::Codex], &[]).contains("hooks"));
     let with_a_hook = Held { files: Some(Files { parts: Parts { hooks: vec![hook("Stop", "say hi")], ..Parts::default() }, ..Files::default() }), ..held(Provider::Codex, State::On) };
     let hooked = plugin("demo", Place::Everywhere, vec![held(Provider::Claude, State::On), with_a_hook]);
@@ -1477,6 +1505,9 @@ fn the_page_that_deletes_says_what_stays() {
     three[1] = copy(Provider::Antigravity, "demo", "y");
     assert!(of(three.clone(), &[Provider::Claude]).contains(" In antigravity it can be another plugin of the same name."));
     assert!(!of(three, &[Provider::Claude, Provider::Antigravity]).contains("another plugin"), "it goes too");
+    let everywhere = plugin("demo", Place::Everywhere, vec![held(Provider::Claude, State::On), held(Provider::Codex, State::On)]);
+    let in_a_project = |name: &str, from: &[Provider]| deleting::what_goes(&shelf(vec![everywhere.clone(), plugin(name, Place::Project, vec![held(Provider::Claude, State::On)])]), &everywhere, from, &[]).contains(" This project's own copy stays in Claude Code.");
+    assert!(in_a_project("demo", &[Provider::Claude]) && !in_a_project("demo", &[Provider::Codex]) && !in_a_project("other", &[Provider::Claude]));
 }
 
 #[test]

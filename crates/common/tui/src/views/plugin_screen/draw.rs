@@ -28,7 +28,7 @@ const CHANGES: [&str; 2] = ["marketplace", "validate"];
 /// The most rows of notes that stay on the screen.
 const NOTES: usize = 4;
 /// The height from which the list has room for what a plugin is, and for the selected one.
-const ROOMY: usize = 16;
+pub(super) const ROOMY: usize = 16;
 /// The column of an AI's name, or of a kind of part, on a plugin's page.
 const WHO: usize = 13;
 /// The width under which nothing stands beside that column.

@@ -466,3 +466,14 @@ fn what_claude_code_writes_down_of_an_entry_is_no_other_plugin() {
         assert!(!format!("{:?}", parts(&world.one(), Provider::Claude)).contains("sourceIsExternal"));
     }
 }
+
+#[test]
+fn a_setting_that_the_manifest_and_the_file_have_stands_there_once() {
+    let world = World::new();
+    a_plugin(&world, ".claude/skills/demo", r#"{"name":"demo","settings":{"agent":"boss","env":{"A":"1"}}}"#);
+    world.write(".claude/skills/demo/settings.json", r#"{"agent":"boss","env":{"A":"2"}}"#);
+    let one = world.one();
+    let mut names: Vec<&str> = parts(&one, Provider::Claude).programs.iter().filter(|program| program.kind == "settings").map(|program| program.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["agent", "env", "env"], "two that differ both stay");
+}

@@ -144,8 +144,22 @@ fn installed_twice() {
     write(&home.at("project/.claude/settings.json"), r#"{"enabledPlugins":{"demo@shop":true}}"#);
     let holds = || Holds::from(&home.sources(), &[]).claude;
     let before = holds();
-    assert_eq!(home_line(&bring(&home, &new, &[Provider::Claude])), "it is updated, but it is installed twice, and Claude Code takes the other copy");
+    assert_eq!(bring(&home, &new, &[Provider::Claude]), [Ok(())], "what goes before it here is no failure");
+    assert!(home.row("demo").by(Provider::Claude).is_some_and(|held| held.gives_way_here() && !held.is_off_elsewhere()));
     assert_eq!(holds(), before, "the project's copy is on or off as it was: {:?}", home.have());
+
+    assert_eq!(home.delete("demo", &[Provider::Claude]), [Ok(())]);
+    assert_eq!(home.add(&home.read("o/shop", "demo"), &[Provider::Claude]), [Ok(())], "nor is it one for an add");
+    let own = home.at(".claude/settings.json");
+    let mut settings: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&own).unwrap()).unwrap();
+    settings["enabledPlugins"] = json!({});
+    write(&own, &settings.to_string());
+    let waits = home.row("demo").by(Provider::Claude).unwrap().waits.clone().unwrap();
+    crate::infrastructure::plugin_list::keep(&home.at("kael"), &waits.yes.unwrap()).unwrap();
+    let its = home.row("demo").by(Provider::Claude).unwrap().clone();
+    assert!(its.is_off_elsewhere() && !is_on(&its), "{its:?}");
+    let refused = home.read("o/shop", "demo").of(Provider::Claude).unwrap_err();
+    assert_eq!(refused, "it has this one already, but off in your other projects. To turn it on there: /plugins on demo. To get the newest: /plugins update demo");
 }
 
 #[cfg(unix)]

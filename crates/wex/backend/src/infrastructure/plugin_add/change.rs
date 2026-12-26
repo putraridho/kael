@@ -172,8 +172,9 @@ pub(super) fn keep_as_read(from: &Sources, plugin: &ToAdd, provider: Provider) -
         from.with_the_yeses_of_now().yeses.has(For::Everywhere, provider, &id, &files)
     };
     let Some(held) = now.own(&id).filter(is_it_still) else { return Ok(Err(Differs::Files)) };
-    if let State::Unused(why) | State::Broken(why) = &held.state {
-        return Err(format!("it is added, but {why}"));
+    match &held.state {
+        State::Unused(why) | State::Broken(why) if !held.gives_way_here() => return Err(format!("it is added, but {why}")),
+        _ => {}
     }
     trust_in_codex(&Held { files: Some(files), ..held.clone() }).map_err(|why| format!("it is added, but your yes to its hooks didn't reach it: {why}. Until you say yes to them there, with /hooks in codex, they don't run"))?;
     Ok(Ok(()))

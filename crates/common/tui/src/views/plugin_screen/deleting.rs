@@ -1,7 +1,7 @@
 //! Deleting a plugin from the AIs that have it.
 
 use kael_approval::domain::visible_text::visible;
-use kael_backend::infrastructure::mcp_list::Provider;
+use kael_backend::infrastructure::mcp_list::{Place, Provider};
 use kael_backend::infrastructure::plugin_add::{is_the_same, keeps};
 use kael_backend::infrastructure::plugin_list::{Held, Listed, State};
 
@@ -50,6 +50,10 @@ pub(super) fn what_goes(shelf: &Shelf, plugin: &Listed, from: &[Provider], neede
         (false, true) => " Grok also deletes the data that the plugin saved there.",
         (false, false) => "",
     };
+    let later = if from.contains(&Provider::Claude) { " Claude Code stops using its copy at once, and clears the files away later." } else { "" };
+    let its = plugin.by(Provider::Claude).filter(|_| from.contains(&Provider::Claude) && plugin.place == Place::Everywhere).map(|held| &held.id);
+    let has_its_own = |other: &Listed| other.place == Place::Project && other.by(Provider::Claude).is_some_and(|held| held.files.is_some() && Some(&held.id) == its);
+    let here = if shelf.plugins.iter().any(has_its_own) { " This project's own copy stays in Claude Code." } else { "" };
     let again = if from.contains(&Provider::Antigravity) { "You can add it again, unless you made it yourself in Antigravity: then no copy is left." } else { "You can add it again." };
     let needy: Vec<&str> = needed_by.iter().map(String::as_str).filter(|_| from.contains(&Provider::Claude)).collect();
     let needy = match needy.as_slice() {
@@ -64,7 +68,7 @@ pub(super) fn what_goes(shelf: &Shelf, plugin: &Listed, from: &[Provider], neede
     let elsewhere: String = shelf.called_otherwise(plugin).into_iter().map(|(provider, name)| format!(" In {} it is called {name}, and stays there.", provider.name())).collect();
     let has_hooks = plugin.by(Provider::Codex).and_then(|held| held.files.as_ref()).is_some_and(|files| !files.parts.hooks.is_empty());
     let codexs = if has_hooks && from.contains(&Provider::Codex) { " Codex keeps its own yes to its hooks: for the same version it won't ask again." } else { "" };
-    format!("{what}{claudes}{codexs}{needy}{still}{others}{elsewhere} {again}")
+    format!("{what}{claudes}{later}{here}{codexs}{needy}{still}{others}{elsewhere} {again}")
 }
 
 impl Deleting {

@@ -14,9 +14,10 @@ use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::plugin_list::{Held, Listed, Sources, State};
 use crate::infrastructure::toml_tables;
 
-/// Whether the plugin is turned on there, also when something keeps it from working.
+/// Whether the plugin is turned on there, also when something keeps it from working. One
+/// that only this project has on isn't: the switch is for all projects.
 pub fn is_on(held: &Held) -> bool {
-    held.state != State::Off
+    held.state != State::Off && !held.is_off_elsewhere()
 }
 
 /// Why Kael doesn't turn this copy of a plugin on or off, in a sentence. `have`: all that there are.

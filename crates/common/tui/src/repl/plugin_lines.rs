@@ -313,7 +313,9 @@ impl Plugins {
         let having: Vec<Provider> = wanted.iter().filter(has).copied().collect();
         if to.is_empty() && !having.is_empty() && (having == wanted || line.only.is_empty() && can.is_empty()) {
             let called = if plugin.offer.marketplace == plugin_add::KAELS { "a plugin that you added in Kael called " } else { "" };
-            return Ok(Typed::Done(format!("{called}{name} is there already in {}. To get the newest: /plugins update {name}", names(&having), name = visible(&plugin.offer.name))));
+            let is_off = shelf.plugins.iter().flat_map(|listed| &listed.held).any(|held| held.id == plugin.offer.id() && having.contains(&held.provider) && held.is_off_elsewhere());
+            let off = if is_off { format!(", but off in your other projects. To turn it on there: /plugins on {}", visible(&plugin.offer.name)) } else { String::new() };
+            return Ok(Typed::Done(format!("{called}{name} is there already in {}{off}. To get the newest: /plugins update {name}", names(&having), name = visible(&plugin.offer.name))));
         }
         let mark = format!("{SHOWN}{} to {}", plugin.version(), names(&to));
         if !to.is_empty() && shown.contains(&mark) {
