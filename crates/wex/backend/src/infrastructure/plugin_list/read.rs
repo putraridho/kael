@@ -373,6 +373,7 @@ impl Reading<'_> {
         });
         let state = match state(files.as_ref().map_or(&Parts::default(), |files| &files.parts)) {
             State::On | State::Installed if files.is_none() => State::Broken(GONE.into()),
+            State::On if manifest.is_unsure => State::Installed,
             State::On | State::Installed | State::NeedsYes(_) if refused.is_some() => State::Broken(refused.unwrap_or_default().into()),
             state => state,
         };
@@ -581,10 +582,10 @@ impl Reading<'_> {
                 let Some(manifest) = self.manifest(&folder, Provider::Claude) else { break };
                 let name = manifest.name_in(&folder);
                 let id = format!("{name}@skills-dir");
-                let is_taken = taken.contains(&name);
+                let is_taken = !manifest.is_unsure && taken.contains(&name);
                 let state = match stands(&id, !manifest.starts_off) {
                     State::On if !is_taken && manifest.refused_by(Provider::Claude).is_none() => {
-                        taken.push(name);
+                        taken.extend((!manifest.is_unsure).then_some(name));
                         if place == Place::Project { State::Unused(IN_SKILLS.into()) } else { State::On }
                     }
                     State::On if is_taken => State::Unused(TAKEN.into()),

@@ -399,3 +399,51 @@ fn a_marketplace_with_an_odd_name_or_a_folder_that_leads_out_of_it_brings_nothin
     std::os::unix::fs::symlink(world.at("elsewhere"), world.at("markets/market/out")).unwrap();
     assert!(matches!(state(&world.one(), Provider::Claude), Some(State::Broken(why)) if why.contains("outside of itself")));
 }
+
+/// FOUND with claude 2.1.358 (2026-12-26): it loads each of these, and runs their hooks.
+#[cfg(unix)]
+#[test]
+fn a_manifest_that_only_kael_cant_read_is_not_said_to_load_nothing() {
+    let deep = format!(r#"{{"name":"demo","x":{}{}}}"#, "[".repeat(200), "]".repeat(200));
+    let long = format!(r#"{{"name":"demo","x":"{}"}}"#, "a".repeat(70 * 1024));
+    let mut wrong = Vec::new();
+    for (what, text) in [("long", long.as_bytes()), ("number", br#"{"name":"demo","x":1e999}"#), ("latin-1", b"{\"name\":\"demo\",\"description\":\"caf\xe9\"}"), ("surrogate", br#"{"name":"demo","description":"\ud83d"}"#), ("deep", deep.as_bytes()), ("a link", b"")] {
+        let world = World::new();
+        a_plugin(&world, ".claude/skills/demo", r#"{"name":"demo"}"#);
+        let manifest = world.at(".claude/skills/demo/.claude-plugin/plugin.json");
+        if what == "a link" {
+            std::fs::rename(&manifest, world.at("shared.json")).unwrap();
+            std::os::unix::fs::symlink(world.at("shared.json"), &manifest).unwrap();
+        } else {
+            std::fs::write(&manifest, text).unwrap();
+        }
+        if state(&world.one(), Provider::Claude) != Some(&State::Installed) || parts(&world.one(), Provider::Claude).unread != [".claude-plugin/plugin.json"] {
+            wrong.push(what);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+#[test]
+fn a_bundle_at_an_address_can_end_in_dxt() {
+    let world = World::new();
+    a_plugin(&world, ".claude/skills/demo", r#"{"name":"demo","mcpServers":"https://x/m.dxt"}"#);
+    assert_eq!(state(&world.one(), Provider::Claude), Some(&State::On));
+}
+
+/// FOUND with claude 2.1.358 (2026-12-26). Without the look in its own marketplace, or with one in any, no other test fails.
+#[test]
+fn a_plugin_of_a_marketplace_needs_one_of_the_same_marketplace_unless_it_names_another() {
+    use serde_json::json;
+    let world = World::new();
+    let manifest = |name: &str, needs: serde_json::Value| a_plugin(&world, &format!("markets/market/{name}"), &json!({"name": name, "dependencies": needs}).to_string());
+    world.market("market", "directory", &json!([{"name": "demo", "source": "./demo"}, {"name": "base", "source": "./base"}]));
+    world.write(".claude/settings.json", r#"{"enabledPlugins":{"demo@market":true,"base@market":true}}"#);
+    let stands = || state(read(&world.sources()).plugins.iter().find(|listed| listed.name == "demo").unwrap(), Provider::Claude).cloned();
+    manifest("base", json!([]));
+    manifest("demo", json!(["base"]));
+    assert_eq!(stands(), Some(State::On));
+    a_plugin(&world, ".claude/skills/mine", r#"{"name":"mine"}"#);
+    manifest("demo", json!(["mine"]));
+    assert!(matches!(stands(), Some(State::Broken(_))), "it is in no marketplace");
+}
