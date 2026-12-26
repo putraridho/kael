@@ -82,14 +82,7 @@ fn compact_summarises_and_the_next_message_starts_from_the_summary(w: &World) ->
             fail!("/compact should ask the model for a summary:\n{}", last_prompt(w)?);
         }
         ask(p, "carry on")?;
-        // The summary the fake model wrote is the same text as its answers, so `ask` can see it
-        // and return before this turn has reached the model: wait for the model to get it.
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let mut prompt = last_prompt(w)?;
-        while !prompt.contains("carry on") && Instant::now() < deadline {
-            p.settle(0.1)?;
-            prompt = last_prompt(w)?;
-        }
+        let prompt = last_prompt(w)?;
         if !prompt.contains(ANSWER) || !prompt.contains("carry on") {
             fail!("the next turn should start from the summary and the new message:\n{prompt}");
         }

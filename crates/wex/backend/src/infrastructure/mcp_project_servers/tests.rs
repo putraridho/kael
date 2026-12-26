@@ -1,5 +1,5 @@
 use super::for_claude::{for_claude_of, own_servers_of, scopes_in, servers_besides, ForClaude as Claude};
-use super::for_codex::{for_codex_of, writable_roots_of};
+use super::for_codex::{for_codex_of, other_configs_of, writable_roots_of};
 use super::*;
 use serde_json::json;
 
@@ -425,4 +425,32 @@ fn a_folder_taken_back_in_a_subfolder_is_not_given_there_by_the_yes_at_the_root(
     assert_eq!(roots().allowed, std::slice::from_ref(&beside));
     assert!(remove_directory(&sub, beside.to_str().unwrap()).unwrap());
     assert!(roots().allowed.is_empty());
+}
+
+#[test]
+fn every_config_that_codex_reads_beside_the_persons_is_found_and_none_is_passed_over() {
+    let w = World::new("codex-others");
+    let (sub, computers) = (w.project().join("a/b"), w.0.join("etc/config.toml"));
+    std::fs::create_dir_all(&sub).unwrap();
+    let named = |person: &str, home: &str| {
+        let all = other_configs_of(&sub, &person.parse().unwrap(), Some(&w.0.join(home)), &computers)?;
+        Some(all.iter().flat_map(|config| config["marketplaces"].as_table().unwrap().keys().cloned()).collect::<Vec<_>>().join(" "))
+    };
+    let market = |file: &str, name: &str| w.write(file, &format!("[marketplaces.{name}]\n"));
+    assert_eq!(other_configs_of(&sub, &toml::Table::new(), None, &computers), Some(vec![toml::Table::new(); 4]), "none is there");
+    [("project/a/b/.codex/config.toml", "near"), ("project/a/.codex/config.toml", "between"), ("project/.codex/config.toml", "root"), (".codex/config.toml", "above"), ("etc/config.toml", "computer")].iter().for_each(|(file, name)| market(file, name));
+    assert_eq!(named("", "home").unwrap(), "near between root computer");
+    assert_eq!(named("", "project/.codex").unwrap(), "near between computer", "the person's own is no project's");
+    assert_eq!(named("project_root_markers = []", "home").unwrap(), "near computer");
+    w.write("up", "");
+    w.write("etc/config.toml", "project_root_markers = ['up']\n[marketplaces.computer]\n");
+    assert_eq!(named("", "home").unwrap(), "near between root above computer");
+    assert_eq!(named("project_root_markers = ['.git']", "home").unwrap(), "near between root computer", "the person's go first");
+    for unread in ["[".to_string(), format!("[marketplaces.a]\n# {}", "x".repeat(70_000))] {
+        w.write("project/a/.codex/config.toml", &unread);
+        assert_eq!(named("", "home"), None);
+    }
+    market("project/a/.codex/config.toml", "between");
+    w.write("etc/config.toml", "[");
+    assert_eq!(named("", "home"), None);
 }

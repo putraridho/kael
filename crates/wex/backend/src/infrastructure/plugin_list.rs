@@ -30,7 +30,7 @@ pub(in crate::infrastructure) use read::LATE;
 pub(in crate::infrastructure) use read::{has_no_hooks, hooks_for_codex, is_a_name_in_grok, read_in};
 pub use texts::library;
 pub use unpacked::Unpacked;
-pub(in crate::infrastructure) use whole::{is_pythons, mark_of, take_out};
+pub(in crate::infrastructure) use whole::{is_pythons, mark_of, sizes_of, take_out};
 pub use whole::Whole;
 pub use yes::{keep, take_back, For, Yes, Yeses};
 pub(in crate::infrastructure) use yes::{expect, forget, keep_only, settle};
