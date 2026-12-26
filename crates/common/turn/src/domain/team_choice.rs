@@ -208,8 +208,13 @@ const GRILL_WHAT_IS_THERE: &str = "If the user means changes that are already in
 have a `read_only` worker look for what is wrong with them, and fix what it finds. Not every worker sees them by itself, \
 so put the diff in its brief, or where to find it when it is long.";
 
-/// What goes in front of the planner's prompt; `None` when the tool says all it needs.
-pub fn planner_note(width: Width, words: &TeamWords, pick: GrillPick) -> Option<String> {
+const RISKY_ALONE: &str = "[grill] This work looks risky, and in auto mode nobody is there to say whether another worker should grill it, so each \
+editing worker's changes come to you for review instead of merging on their own. Read each diff as somebody who wants to find what is wrong with it, \
+have what you find fixed, and only then merge it. Hand the edits out with `delegate`, one piece if it does not split, instead of making them yourself.";
+
+/// What goes in front of the planner's prompt; `None` when the tool says all it needs. `alone`: the
+/// person is in auto mode, where they are asked nothing.
+pub fn planner_note(width: Width, words: &TeamWords, pick: GrillPick, alone: bool) -> Option<String> {
     let mut notes: Vec<String> = Vec::new();
     match width {
         Width::Swarm => notes.push(format!("{} {SWARM_HOW}", if words.swarm { SWARM_ASKED } else { SWARM_PICKED })),
@@ -220,6 +225,7 @@ pub fn planner_note(width: Width, words: &TeamWords, pick: GrillPick) -> Option<
     let how = if words.agents() { GRILL_HOW_WITH_AGENTS } else { GRILL_HOW };
     match pick {
         GrillPick::Off => {}
+        GrillPick::Ask if alone => notes.push(RISKY_ALONE.into()),
         GrillPick::Ask => notes.push(format!("{GRILLED}, if the user wants that: Kael asks them, so do not. {how}")),
         GrillPick::Asked | GrillPick::Always => {
             let already = if pick == GrillPick::Asked { format!(" {GRILL_WHAT_IS_THERE}") } else { String::new() };
@@ -290,7 +296,7 @@ mod tests {
     #[test]
     fn a_team_keeps_its_own_check_beside_grilling() {
         let two = words("do it with 2 agents, a separate agent checks it");
-        let note = planner_note(Width::Parts, &two, GrillPick::Always).unwrap();
+        let note = planner_note(Width::Parts, &two, GrillPick::Always, false).unwrap();
         assert!(note.starts_with("[team]") && note.contains("[grill]") && note.contains("still runs"), "{note}");
         assert!(!note.contains("start a worker to review"), "{note}");
     }
@@ -352,13 +358,13 @@ mod tests {
     #[test]
     fn the_planner_is_told_only_what_applies() {
         let plain = words("port every handler");
-        assert_eq!(planner_note(Width::Parts, &plain, GrillPick::Off), None);
-        let swarm = planner_note(Width::Swarm, &plain, GrillPick::Off).unwrap();
+        assert_eq!(planner_note(Width::Parts, &plain, GrillPick::Off, false), None);
+        let swarm = planner_note(Width::Swarm, &plain, GrillPick::Off, false).unwrap();
         assert!(swarm.contains("[swarm]") && swarm.contains("messaging: true") && !swarm.contains("The user asked"), "{swarm}");
-        assert!(planner_note(Width::Swarm, &words("swarm this"), GrillPick::Off).unwrap().contains("The user asked for a swarm"));
-        let both = planner_note(Width::Parts, &words("orchestrate this"), GrillPick::Asked).unwrap();
+        assert!(planner_note(Width::Swarm, &words("swarm this"), GrillPick::Off, false).unwrap().contains("The user asked for a swarm"));
+        let both = planner_note(Width::Parts, &words("orchestrate this"), GrillPick::Asked, false).unwrap();
         assert!(both.contains("[orchestrate]") && both.contains("[grill]") && both.contains("already in their folder"), "{both}");
-        let asking = planner_note(Width::Parts, &plain, GrillPick::Ask).unwrap();
+        let asking = planner_note(Width::Parts, &plain, GrillPick::Ask, false).unwrap();
         assert!(asking.contains("if the user wants that") && !asking.contains("already in their folder"), "{asking}");
     }
 }

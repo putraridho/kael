@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use kael_approval::domain::mode::Mode;
 use kael_orchestration::application::ports::GrillDesk;
 use kael_orchestration::domain::grilling::StuckAnswer;
 use kael_orchestration::infrastructure::grill_desk_file::DeskFiles;
@@ -15,7 +16,9 @@ const ALWAYS: &str = "/settings grilling always";
 /// What an answer to a question that is gone gets.
 const NOT_WAITING: &str = "That work no longer waits for your answer, so nothing changed.";
 
-/// Read the desk of the conversation on screen again. Called with the workers just read.
+/// Read the desk of the conversation on screen again. Called with the workers just read. In auto
+/// mode the person is not asked: a card that is open goes, and as nobody says any more that they are
+/// there, the workers go on without their answer.
 pub(super) fn read(app: &mut App, state_dir: Option<&Path>) {
     let Some((state, conversation)) = state_dir.zip(app.conversation.clone()) else { return };
     let desk = DeskFiles::new(state);
@@ -43,12 +46,16 @@ pub(super) fn read(app: &mut App, state_dir: Option<&Path>) {
             grills[at].parts.push(part);
         }
     }
+    let auto = app.mode == Mode::Auto;
+    if auto {
+        grills.clear();
+    }
     app.desk.grills = grills;
     let asked = app.grill_keys();
-    if !asked.is_empty() || app.open_tasks.is_some() || app.working.is_some() || app.workers.iter().any(|w| w.running) {
+    if !auto && (!asked.is_empty() || app.open_tasks.is_some() || app.working.is_some() || app.workers.iter().any(|w| w.running)) {
         desk.attend(&conversation, &asked);
     }
-    app.desk.stuck = desk.waiting(&conversation).into_iter().filter(|s| app.workers.iter().any(|w| w.running && w.id == s.worker_id)).collect();
+    app.desk.stuck = desk.waiting(&conversation).into_iter().filter(|s| !auto && app.workers.iter().any(|w| w.running && w.id == s.worker_id)).collect();
     app.desk.news.extend(desk.take_news(&conversation).iter().map(|news| crate::render::clean(news).into_owned()));
 }
 
@@ -142,6 +149,34 @@ mod tests {
         read(&mut app, Some(&state));
         assert!(app.desk.grills.is_empty(), "answered, so no other model that takes the message up has it asked again");
         assert!(desk.attended("c") && !desk.asking("c", "g1"), "still there, asking nothing");
+        std::fs::remove_dir_all(&state).ok();
+    }
+
+    #[test]
+    fn in_auto_mode_nothing_is_asked_and_the_workers_are_not_kept_waiting() {
+        let (mut app, state) = at("auto");
+        let desk = DeskFiles::new(&state);
+        let stuck = Stuck { worker_id: "w2".into(), builder: "w2".into(), part: String::new(), reviewer: "w3".into(), rounds: 3, wrong: vec!["it panics".into()] };
+        app.workers = vec![worker("w1", true), worker("w2", true)];
+        desk.ask("c", "w1", "g1");
+        desk.put("c", &stuck);
+        let at_first = std::time::Instant::now();
+        read(&mut app, Some(&state));
+        app.lay_out_desk(at_first);
+        assert!(app.desk_card().is_some() && desk.asking("c", "g1"));
+        app.mode = Mode::Auto;
+        std::fs::remove_dir_all(state.join("workers/desk")).unwrap();
+        desk.ask("c", "w1", "g1");
+        desk.put("c", &stuck);
+        desk.tell("c", "news");
+        read(&mut app, Some(&state));
+        app.lay_out_desk(at_first);
+        assert!(app.desk_card().is_none() && app.desk.grills.is_empty() && app.desk.stuck.is_empty(), "the open card goes");
+        assert!(!desk.attended("c"), "nobody says the person is there to be asked");
+        assert_eq!(app.desk.news, ["news"]);
+        app.mode = Mode::Edit;
+        read(&mut app, Some(&state));
+        assert_eq!((app.desk.grills.len(), app.desk.stuck.len()), (1, 1), "what still waits is asked again out of auto mode");
         std::fs::remove_dir_all(&state).ok();
     }
 

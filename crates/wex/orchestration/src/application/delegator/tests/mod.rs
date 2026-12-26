@@ -27,7 +27,7 @@ use crate::application::ports::{AttemptLog, Created};
 use crate::infrastructure::adapters;
 use crate::infrastructure::delegation_log::{handoff_key, recent_delegations};
 use crate::infrastructure::worker_file::Store;
-use crate::application::ports::{LeaveNow, Screen, WorkerPolicy};
+use crate::application::ports::{LeaveNow, OnSkip, Screen, WorkerPolicy};
 use crate::domain::leave::Leave;
 use crate::infrastructure::git_worktrees::GitWorktrees;
 use crate::application::ports::CheckRun;
@@ -337,7 +337,7 @@ impl WorkerPolicy for OpenPolicy {
         kael_backend::TurnRequest { dir: dir.to_path_buf(), model: model.to_string(), prompt, images: vec![], session_id: None, mode, trust_project_settings: false, extra_dirs: vec![] }
     }
 
-    fn approver(&self, _dir: &Path, _read_only: bool, _repo: &Path, _leave: LeaveNow) -> Arc<dyn kael_backend::Approver> {
+    fn approver(&self, _dir: &Path, _read_only: bool, _repo: &Path, _leave: LeaveNow, _on_skip: OnSkip) -> Arc<dyn kael_backend::Approver> {
         Arc::new(kael_backend::NoApprover)
     }
 }

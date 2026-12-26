@@ -8,6 +8,7 @@ pub mod infrastructure;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
+pub use kael_approval::domain::auto_skip;
 pub use kael_approval::domain::mode::Mode;
 pub use kael_approval::domain::permission_request::{Decision, PermissionRequest};
 pub use kael_shared::{Measurement, ProviderId, Usage};

@@ -47,6 +47,17 @@ pub fn worker_prompt_with(brief: &str, files: &[String], read_only: bool, messag
     format!("{rules}\n\n{note}Task:\n{brief}{hints}")
 }
 
+/// What a worker is told in auto mode, where a question or a refused call would otherwise end its
+/// run: nobody answers it, and nobody allows a call later.
+const ALONE_NOTE: &str = "Nobody is there to answer a question or to allow a call, so don't ask and don't wait: pick the most sensible \
+     choice yourself and name it in your report. If a call is refused, do it the way the refusal says or leave that step out, \
+     finish the rest, and report what was left out.";
+
+/// `prompt` as a worker gets it in auto mode.
+pub fn in_auto_mode(prompt: &str) -> String {
+    format!("{ALONE_NOTE}\n\n{prompt}")
+}
+
 /// Whether the provider's CLI is held to plan mode by the CLI itself, so a read-only worker
 /// can run in the user's own folder. Claude Code (and DeepSeek and OpenCode Go, which run on it) has a real
 /// plan mode and Codex a read-only sandbox; Gemini and Grok only fall back to their default
