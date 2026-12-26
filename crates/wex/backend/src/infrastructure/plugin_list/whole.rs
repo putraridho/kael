@@ -13,6 +13,8 @@ use crate::infrastructure::mcp_list::Provider;
 
 use super::Files;
 
+/// What is unread of a plugin whose files take longer to read than a turn or a page can wait.
+pub(super) const TOO_SLOW: &str = "all of its files in time";
 /// The most files, and bytes of them, that a yes can cover.
 const MOST_FILES: usize = 20_000;
 const MOST_BYTES: u64 = 128 * 1024 * 1024;
@@ -188,7 +190,7 @@ fn all_of(folder: &Path, notes_of: Option<Provider>, end: Instant) -> Result<All
                 return Err(format!("more than {MOST_FILES} files"));
             }
             if Instant::now() >= end {
-                return Err("all of its files in time".into());
+                return Err(TOO_SLOW.into());
             }
             if about.is_symlink() {
                 let to = at.canonicalize().ok().filter(|to| to.starts_with(&root)).map(|to| short(&to));

@@ -777,6 +777,14 @@ fn has_a_killed_python() {
     let folder = home.held("demo", Provider::Codex).files.unwrap().folder;
     write(&folder.join("lib/__pycache__/x.cpython-314.pyc.140234567"), "half");
     assert_eq!(home.held("demo", Provider::Codex).state, State::On);
+    let other = folder.join("lib/__pycache__/x.py");
+    write(&other, "code");
+    assert!(home.held("demo", Provider::Codex).state != State::On && other.is_file(), "only what Python makes is taken out");
+    std::fs::remove_file(&other).unwrap();
+    assert_eq!(home.held("demo", Provider::Codex).state, State::On);
+    let beside = folder.join("lib/json.pyc");
+    write(&beside, "code");
+    assert!(home.held("demo", Provider::Codex).state != State::On && beside.is_file(), "Python keeps none there");
 }
 
 #[cfg(unix)]

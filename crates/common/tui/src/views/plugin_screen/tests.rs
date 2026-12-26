@@ -1343,9 +1343,62 @@ fn a_yes_that_comes_too_soon_counts_when_it_is_tapped_again() {
     for _ in 0..3 {
         assert!(asked.lock().unwrap().is_empty(), "nobody reads that fast");
         press(&mut screen, &[KeyCode::Char('y')]);
+        assert_eq!(shown(&screen, 80, 60).contains("That y came too soon"), asked.lock().unwrap().is_empty());
         wait_for(&mut screen, PAUSE / 2);
     }
     assert!(!asked.lock().unwrap().is_empty(), "it isn't held down");
+}
+
+#[test]
+fn a_key_that_does_nothing_for_another_reason_is_not_called_too_soon() {
+    let shop = shop();
+    let (mut screen, _) = page_to_add(&shop, "docs", &ADDS_TO, &[]);
+    shown(&screen, 80, 20);
+    press(&mut screen, &[KeyCode::Char('y')]);
+    assert!(!shown(&screen, 80, 20).contains("too soon"), "it isn't read yet");
+    let (mut screen, _) = page_to_add(&shop, "timer", &ADDS_TO, &[]);
+    shown(&screen, 80, 60);
+    press(&mut screen, &[KeyCode::Char('y'), KeyCode::Down]);
+    assert!(!shown(&screen, 80, 60).contains("too soon"), "another key takes it away");
+}
+
+#[test]
+fn nobody_waits_for_a_job_that_is_dropped_unless_it_goes_on() {
+    let stops = |goes_on: bool| {
+        let (tell, said) = std::sync::mpsc::channel();
+        let job = Job::new(move |stop| {
+            let started = Instant::now();
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) && started.elapsed() < Duration::from_millis(if goes_on { 100 } else { 20_000 }) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            tell.send(stop.load(std::sync::atomic::Ordering::Relaxed)).unwrap();
+        });
+        drop(if goes_on { job.that_goes_on() } else { job });
+        said.recv().unwrap()
+    };
+    assert_eq!((stops(false), stops(true)), (true, false));
+}
+
+#[test]
+fn there_is_a_choice_only_where_a_tick_can_change() {
+    let one = |provider, is_on, why_not: Option<&str>| ticks::Tick { provider, from: None, is_on, why_not: why_not.map(str::to_string) };
+    let has = |all: Vec<ticks::Tick>| ticks::Ticks::new(all).has_a_choice();
+    assert!(!has(vec![one(Provider::Claude, true, None)]) && has(vec![one(Provider::Claude, false, None)]));
+    assert!(!has(vec![one(Provider::Claude, true, None), one(Provider::Codex, true, Some("no"))]) && !has(vec![one(Provider::Codex, false, Some("no"))]));
+    assert!(has(vec![one(Provider::Claude, true, None), one(Provider::Codex, true, None)]));
+}
+
+#[test]
+fn the_mark_of_what_the_person_has_is_only_for_all_projects_and_is_explained() {
+    let shop = shop();
+    for (place, is_marked) in [(Place::Everywhere, true), (Place::Project, false)] {
+        let docs = Listed { held: vec![Held { id: "docs@shop".into(), ..held(Provider::Claude, State::On) }], ..plugin("docs", place, vec![]) };
+        let (screen, _) = in_shop(&shop, vec![docs], true);
+        let mut screen = screen.adding(None, "docs");
+        answered(&mut screen);
+        let text = shown(&screen, 80, 28);
+        assert_eq!((text.contains("● Looks things up"), text.contains("● you have it · from shop")), (is_marked, is_marked), "{text}");
+    }
 }
 
 #[test]
