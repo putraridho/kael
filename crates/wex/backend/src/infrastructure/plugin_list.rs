@@ -76,6 +76,8 @@ pub enum Why {
     Python,
     /// It takes a yes, and Kael can't read all that it runs.
     Unclear,
+    /// It takes a yes, and its files aren't here yet.
+    Away,
     /// It came in the place of one that the person said yes to, or can have.
     Renamed,
     /// Codex runs its hooks only after a yes.
@@ -154,7 +156,7 @@ impl Held {
 
     /// Whether Kael keeps it from the provider's turns.
     pub fn is_held_back(&self) -> bool {
-        self.waits.as_ref().is_some_and(|waits| matches!(waits.why, Why::Project | Why::Changed | Why::Unasked | Why::Python | Why::Unclear | Why::Renamed))
+        self.waits.as_ref().is_some_and(|waits| matches!(waits.why, Why::Project | Why::Changed | Why::Unasked | Why::Python | Why::Unclear | Why::Away | Why::Renamed))
     }
 }
 

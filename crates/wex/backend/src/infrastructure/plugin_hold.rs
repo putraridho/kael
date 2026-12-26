@@ -94,6 +94,8 @@ pub enum News {
     Renamed,
     /// It is off, because Kael can't read all that it runs.
     Unclear,
+    /// It is off, because its files aren't here yet.
+    Away,
     /// Antigravity runs it in this project, whatever they say.
     Unheld,
     /// A folder that they added to the session turns it on, and it stays off.
@@ -126,13 +128,14 @@ fn news_from(from: &Sources, added: &[PathBuf]) -> Vec<(News, String)> {
             let is_told = || listed.held.iter().any(|other| other.provider != held.provider && other.waits.is_some());
             let news = match held.waits.as_ref()?.why {
                 Why::Changed if lost.is_some() => News::NoYeses,
-                Why::Changed | Why::Unasked | Why::Python | Why::Unclear | Why::Renamed if held.through_claude && is_told() => return None,
-                Why::Changed | Why::Unasked | Why::Python | Why::Unclear | Why::Renamed if held.through_claude => News::OnlyGrok,
+                Why::Changed | Why::Unasked | Why::Python | Why::Unclear | Why::Away | Why::Renamed if held.through_claude && is_told() => return None,
+                Why::Changed | Why::Unasked | Why::Python | Why::Unclear | Why::Away | Why::Renamed if held.through_claude => News::OnlyGrok,
                 Why::Project => News::Project,
                 Why::Changed => News::Changed,
                 Why::Unasked => News::Unasked,
                 Why::Python => News::Python,
                 Why::Unclear => News::Unclear,
+                Why::Away => News::Away,
                 Why::Renamed => News::Renamed,
                 Why::Unheld => News::Unheld,
                 Why::Hooks => return None,

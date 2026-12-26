@@ -915,6 +915,8 @@ fn is_renamed() {
     assert_eq!(demo["name"], "demo");
     shop["renames"] = json!({ "demo": "next", "next": "bare" });
     write(&list, &shop.to_string());
+    assert_eq!(state("bare"), State::On, "it was on before the new name");
+    std::fs::remove_file(home.at("kael/plugins-seen.json")).unwrap();
     let waits = home.held("bare", Provider::Claude);
     assert!(matches!(waits.state, State::NeedsYes(_)), "{waits:?}");
     assert_eq!(Holds::from(&home.sources(), &[]).claude.get("bare@shop"), Some(&false));
@@ -1021,6 +1023,75 @@ fn has_left_and_is_listed() {
     home.claude("plugin uninstall demo@shop");
     home.claude("plugin install needy@shop --scope user");
     assert_eq!((holds("needy@shop"), home.yeses()), (Some(false), 3));
+}
+
+/// The last look had it on, so it is the person's own.
+#[cfg(unix)]
+#[test]
+fn what_was_on_by_hand_before_a_new_name_stays_on() {
+    in_a_home("differs::is_merged_into_one_by_hand");
+}
+
+#[test]
+#[ignore = "run by what_was_on_by_hand_before_a_new_name_stays_on"]
+fn is_merged_into_one_by_hand() {
+    let home = Home::here();
+    home.shop_is_a_repository();
+    home.claude("plugin marketplace add o/shop");
+    home.claude("plugin install bare@shop --scope user");
+    assert_eq!(home.add(&home.read("o/shop", "demo"), &[Provider::Claude]), [Ok(())]);
+    let state = |name: &str| home.held(name, Provider::Claude).state;
+    assert_eq!((state("demo"), state("bare")), (State::On, State::On));
+    home.claude("plugin uninstall demo@shop");
+    let list = home.at(".claude/plugins/marketplaces/shop/.claude-plugin/marketplace.json");
+    let whole = std::fs::read_to_string(&list).unwrap();
+    let mut shop: Value = serde_json::from_str(&whole).unwrap();
+    shop["plugins"].as_array_mut().unwrap().retain(|entry| entry["name"] != "demo");
+    let gone = shop.to_string();
+    shop["renames"] = json!({ "demo": "bare" });
+    write(&list, &shop.to_string());
+    assert_eq!(state("bare"), State::On, "it was there by hand before");
+    write(&list, &gone);
+    assert_eq!(state("bare"), State::On);
+    let settings = std::fs::read_to_string(home.at(".claude/settings.json")).unwrap();
+    let known = home.at(".claude/plugins/known_marketplaces.json");
+    let its = std::fs::read_to_string(&known).unwrap();
+    write(&known, "{}");
+    write(&home.at(".claude/settings.json"), "{}");
+    home.have();
+    write(&known, &its);
+    write(&home.at(".claude/settings.json"), &settings);
+    assert_eq!(state("bare"), State::On, "demo was gone before the marketplace was");
+}
+
+/// One that is on in this project alone can be swapped too, and what came for one that only waited came for
+/// the one before that.
+#[cfg(unix)]
+#[test]
+fn what_is_swapped_in_one_project_waits_too() {
+    in_a_home("differs::is_swapped_here");
+}
+
+#[test]
+#[ignore = "run by what_is_swapped_in_one_project_waits_too"]
+fn is_swapped_here() {
+    let home = Home::here();
+    home.shop_is_a_repository();
+    assert_eq!(home.add(&home.read("o/shop", "demo"), &[Provider::Claude]), [Ok(())]);
+    home.claude("plugin uninstall demo@shop");
+    let has = |id: &str| write(&home.at("project/.claude/settings.local.json"), &json!({ "enabledPlugins": { id: true } }).to_string());
+    let waits = |sources: &Sources, id: &str| Holds::from(sources, &[]).claude.contains_key(id);
+    has("demo@shop");
+    waits(&home.sources(), "demo@shop");
+    let elsewhere = home.at("elsewhere");
+    std::fs::create_dir_all(elsewhere.join(".git")).unwrap();
+    waits(&Sources::of_the_person(&elsewhere, Some(&home.0)), "demo@shop");
+    has("bare@shop");
+    assert!(waits(&home.sources(), "bare@shop"), "it came since demo was last there");
+    has("needy@shop");
+    assert!(waits(&home.sources(), "needy@shop"));
+    let given = std::fs::read_to_string(home.at("kael/plugins-approved")).unwrap();
+    assert!(given.lines().filter(|line| line.contains("instead:")).all(|line| line.ends_with(r#"{"MaybeOf":"demo@shop"}"#)), "{given}");
 }
 
 /// Claude Code fetches one that is on and not here when it starts, and runs it in that same turn.

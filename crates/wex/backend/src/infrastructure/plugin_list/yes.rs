@@ -178,6 +178,31 @@ impl Yeses {
         all
     }
 
+    /// The plugin with a yes for all projects that `id` came for, one after the other: `id` itself where it
+    /// has one, or where nobody noted that.
+    pub(super) fn first_of(&self, provider: Provider, id: &str) -> String {
+        let mut names = vec![id.to_string()];
+        let before = |id: &str| {
+            let key = key(EVERYWHERE, provider, id);
+            let mut marks = self.given.iter().filter(|(known, _)| *known == key).map(|(_, mark)| mark);
+            marks.clone().all(|mark| only_waits(mark)).then(|| marks.find_map(|mark| Instead::in_mark(mark)))?
+        };
+        while let Some(Instead::Of(old) | Instead::MaybeOf(old)) = before(&names[names.len() - 1]).filter(|_| names.len() < 20) {
+            names.push(old);
+        }
+        names.pop().unwrap_or_default()
+    }
+
+    /// The project's folder.
+    pub(super) fn folder(&self) -> Option<&str> {
+        self.folders.first().map(String::as_str)
+    }
+
+    /// Whether nobody said yes to a plugin that waits in all projects.
+    pub(super) fn only_waits(&self, provider: Provider, id: &str) -> bool {
+        self.for_all(provider).get(id) == Some(&false)
+    }
+
     /// These, with those that wait: see [`keep_waiting`].
     pub(super) fn with_waiting(&self, waits: &[(Provider, String, Instead)]) -> Self {
         let mut all = self.clone();

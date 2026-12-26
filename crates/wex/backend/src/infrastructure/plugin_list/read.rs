@@ -87,6 +87,7 @@ fn reason(why: Why, can_say_yes: bool, new: &[PathBuf]) -> String {
         Why::Changed | Why::Python => "something in it changed since your yes, so it is off again",
         Why::Unasked => "it came or changed without your yes, so it stays off until you say yes",
         Why::Unclear => "Kael can't read all of it, so it stays off",
+        Why::Away => "its files aren't here, so it stays off",
         Why::Hooks if can_say_yes => "Codex runs its hooks once you say yes",
         Why::Hooks => "Codex runs its hooks once you say yes there: open codex, then /hooks. Kael can't read all of the plugin",
         Why::Renamed => "it came in the place of one that you said yes to",
@@ -182,8 +183,12 @@ impl Sources {
         }
         let yes = self.yeses.to(For::Everywhere, provider, id, files.as_deref(), false);
         let unread = files.map(|files| files.parts.unread.as_slice());
-        let why = if unread.is_some_and(<[String]>::is_empty) { Why::Changed } else { Why::Unclear };
-        let state = State::NeedsYes(if why == Why::Changed { reason(why, yes.is_some(), &[]) } else { unclear(unread.unwrap_or_default(), yes.is_some()) });
+        let why = match unread {
+            Some([]) if self.yeses.only_waits(Provider::Claude, id) => Why::Unasked,
+            Some([]) => Why::Changed,
+            _ => Why::Unclear,
+        };
+        let state = State::NeedsYes(if why != Why::Unclear { reason(why, yes.is_some(), &[]) } else { unclear(unread.unwrap_or_default(), yes.is_some()) });
         Stands { state, waits: Some(Waits { why, yes }), given: None }
     }
 }

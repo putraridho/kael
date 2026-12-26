@@ -146,11 +146,12 @@ impl Reading<'_> {
             if !is_here && !is_known {
                 continue;
             }
+            let first = if self.markets.entry(id) == Told::NoMarket { "add its marketplace in Claude Code, and then: " } else { "" };
             self.add(found, false, |files| match fate {
                 _ if is_here => from_a_market(from.stands(Provider::Claude, id, None, files, State::On, end), claudes.allowed, fate),
                 _ if from.yeses.was_given(For::Everywhere, Provider::Claude, id) => {
-                    let state = if let Fate::LoadsNothing(why) = fate { State::Broken(why.into()) } else { State::NeedsYes(format!("its files aren't here, and Claude Code would run them as soon as it has them, so it stays off. Get them first: claude plugin install {id}")) };
-                    Stands { state, waits: Some(Waits { why: Why::Unclear, yes: None }), given: None }
+                    let state = if let Fate::LoadsNothing(why) = fate { State::Broken(why.into()) } else { State::NeedsYes(format!("its files aren't here, and Claude Code would run them as soon as it has them, so it stays off. To get them first, {first}claude plugin install {id}")) };
+                    Stands { state, waits: Some(Waits { why: Why::Away, yes: None }), given: None }
                 }
                 Fate::LoadsNothing(why) => State::Broken(why.into()).into(),
                 _ => State::Broken(NOT_FETCHED.into()).into(),
@@ -272,7 +273,7 @@ impl Reading<'_> {
             None => as_installed(whole, install, found.folder.as_deref()),
         });
         if let Some(folder) = found.folder.as_deref().filter(|folder| folder.is_dir()) {
-            let names = self.markets.renamed(&found.id);
+            let names = self.markets.renamed(&found.id).unwrap_or_default();
             let now = names.last().map(|id| named(id).0);
             found.manifest = self.manifest(folder, found.provider).map(|manifest| match &entry {
                 _ if matches!(fate, Fate::LoadsNothing(_)) => manifest,
