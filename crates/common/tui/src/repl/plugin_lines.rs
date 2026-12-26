@@ -14,7 +14,7 @@ use super::plugin_host::{waits_for, Plugins};
 use crate::render::look::Look;
 use crate::render::truncate_to_width;
 use crate::views::mcp_picker::in_a_row;
-use crate::views::plugin_screen::{cannot_add_to, delete_text, is_typed, matching, not_installed, offer_text, update_text, PluginHost, Shelf, NO_AI};
+use crate::views::plugin_screen::{cannot_add_to, delete_text, is_typed, matching, missing_in, not_installed, offer_text, update_text, PluginHost, Shelf, NO_AI};
 
 /// The most plugins that are named where words match more than one.
 const MOST_NAMED: usize = 20;
@@ -184,29 +184,19 @@ impl Plugins {
             return Err(why);
         }
         let plugin = the_one(shelf, line)?;
-        let missing: Vec<Provider> = line.only.iter().filter(|provider| !plugin.held.iter().any(|held| held.provider == **provider)).copied().collect();
-        if !missing.is_empty() {
-            return Err(format!("{} {} have {}", names(&missing), if missing.len() == 1 { "doesn't" } else { "don't" }, visible(&plugin.name)));
+        if let Some(why) = missing_in(plugin, &line.only) {
+            return Err(why);
+        }
+        if let Some(why) = plugin_add::stays_at_its_version(&self.sources(), plugin, &line.only) {
+            return Err(why);
         }
         let newest = self.newest_of(plugin, Some(&line.words), &shelf.plugins, stop)?;
         let (page, of) = update_text(shelf, &newest, plugin, &line.only, width, lk);
-        let is_among = |one: &plugin_add::Update| line.only.is_empty() || line.only.contains(&one.was.provider);
-        let has = |provider: &Provider| plugin.held.iter().any(|held| held.provider == *provider && !held.through_claude);
-        let waits: Vec<Provider> = plugin.held.iter().filter(|held| (line.only.is_empty() || line.only.contains(&held.provider)) && held.is_held_back()).map(|held| held.provider).collect();
-        if !waits.is_empty() && !newest.of.iter().any(is_among) {
-            return Err(format!("{name} is the newest version already in {}, but Kael keeps it off there until you say yes to it: /plugins {name}", names(&waits), name = visible(&plugin.name)));
-        }
-        if !line.only.is_empty() && line.only.iter().all(has) && !newest.of.iter().any(is_among) {
-            return Ok(Typed::Done(format!("{} is the newest version already in {}.", visible(&plugin.name), names(&line.only))));
+        if let Some(said) = is_the_newest_already(plugin, line, &newest) {
+            return said.map(Typed::Done);
         }
         if newest.of.is_empty() {
             return Ok(Typed::Done(page));
-        }
-        let is_left_off = |one: &plugin_add::Update| one.why_not.is_some() && one.was.state == State::Off;
-        let on: Vec<Provider> = plugin.held.iter().filter(|held| !held.through_claude && held.state != State::Off).map(|held| held.provider).collect();
-        if line.only.is_empty() && waits.is_empty() && !on.is_empty() && newest.of.iter().all(is_left_off) {
-            let off: Vec<String> = newest.of.iter().filter_map(|one| Some(format!("{}: {}.", one.was.provider.name(), one.why_not.as_ref()?.trim_end_matches('.')))).collect();
-            return Ok(Typed::Done(format!("{} is the newest version already in {}. {}", visible(&plugin.name), names(&on), off.join(" "))));
         }
         let mark = mark_of_update(&newest.plugin.version(), &of);
         if !of.is_empty() && shown.contains(&mark) {
@@ -310,7 +300,7 @@ impl Plugins {
         let can: Vec<Provider> = plugin.takers().filter(|provider| shelf.providers.contains(provider)).collect();
         let to: Vec<Provider> = can.iter().copied().filter(|provider| line.only.is_empty() || line.only.contains(provider)).collect();
         let wanted: Vec<Provider> = if line.only.is_empty() { shelf.providers.clone() } else { line.only.clone() };
-        let has = |provider: &&Provider| shelf.plugins.iter().any(|listed| listed.place == Place::Everywhere && listed.by(**provider).is_some_and(|held| held.id == plugin.offer.id()));
+        let has = |provider: &&Provider| shelf.plugins.iter().any(|listed| listed.place == Place::Everywhere && listed.by(**provider).is_some_and(|held| plugin.is_called_as(held) && !plugin_add::can_be_another(listed, held)));
         let having: Vec<Provider> = wanted.iter().filter(has).copied().collect();
         if to.is_empty() && !having.is_empty() && (having == wanted || line.only.is_empty() && can.is_empty()) {
             let called = if plugin.offer.marketplace == plugin_add::KAELS { "a plugin that you added in Kael called " } else { "" };
@@ -380,6 +370,27 @@ fn left_behind(newest: &plugin_add::ToUpdate, line: &Line, of: &[Provider]) -> O
     Some(format!(" {} still {has} {its} old one, which can be another plugin of the same name. To update that too: /plugins update {} {}", names(&left), visible(&line.words), first.name()))
 }
 
+/// What is said where the AIs of `line` have the newest version already: also when another one is off, and
+/// its old version stays for that.
+fn is_the_newest_already(plugin: &Listed, line: &Line, newest: &plugin_add::ToUpdate) -> Option<Result<String, String>> {
+    let name = visible(&plugin.name);
+    let is_named = |provider: &Provider| line.only.is_empty() || line.only.contains(provider);
+    let has = |provider: &Provider| plugin.by(*provider).is_some_and(|held| !held.through_claude);
+    let waits: Vec<Provider> = plugin.held.iter().filter(|held| is_named(&held.provider) && held.is_held_back()).map(|held| held.provider).collect();
+    let is_left = newest.of.iter().any(|one| is_named(&one.was.provider));
+    let is_left_off = |one: &plugin_add::Update| one.why_not.is_some() && one.was.state == State::Off;
+    let on: Vec<Provider> = plugin.held.iter().filter(|held| !held.through_claude && held.state != State::Off).map(|held| held.provider).collect();
+    match () {
+        () if !waits.is_empty() && !is_left => Some(Err(format!("{name} is the newest version already in {}, but Kael keeps it off there until you say yes to it: /plugins {name}", names(&waits)))),
+        () if !line.only.is_empty() && !is_left && line.only.iter().all(has) => Some(Ok(format!("{name} is the newest version already in {}.", names(&line.only)))),
+        () if is_left && line.only.is_empty() && waits.is_empty() && !on.is_empty() && newest.of.iter().all(is_left_off) => {
+            let off: Vec<String> = newest.of.iter().filter_map(|one| Some(format!("{}: {}.", one.was.provider.name(), one.why_not.as_ref()?.trim_end_matches('.')))).collect();
+            Some(Ok(format!("{name} is the newest version already in {}. {}", names(&on), off.join(" "))))
+        }
+        () => None,
+    }
+}
+
 /// Whether `line` has what an AI calls `plugin`, and not its name.
 fn is_by_id(plugin: &Listed, line: &Line) -> bool {
     !is_typed(&plugin.name, &line.words) && plugin.held.iter().any(|held| is_typed(&held.id, &line.words))
@@ -414,14 +425,10 @@ fn to_delete<'a>(shelf: &'a Shelf, line: &Line) -> Result<(&'a Listed, Vec<Provi
     let can = |plugin: &Listed| -> Vec<Provider> { plugin.held.iter().filter(|held| is_named(held) && plugin_add::keeps(plugin, held).is_none()).map(|held| held.provider).collect() };
     let ids = |plugin: &Listed| -> Vec<String> {
         let fit: Vec<&Held> = plugin.held.iter().filter(|held| can(plugin).contains(&held.provider)).collect();
-        if fit.iter().all(|held| plugin_add::is_the_same(fit[0], held) || fit.len() == 1) {
-            return fit.first().map(|held| held.id.clone()).into_iter().collect();
-        }
-        let is_one_of_them = |held: &Held| fit.iter().any(|other| other.id.contains('@') && plugin_add::is_the_same(held, other));
         let named = |held: &&Held| if held.id.contains('@') { held.id.clone() } else { format!("{} {}", held.id, held.provider.name()) };
-        let mut ids: Vec<String> = fit.iter().filter(|held| held.id.contains('@') || !is_one_of_them(held)).map(named).collect();
+        let mut ids: Vec<String> = fit.iter().filter(|held| held.id.contains('@') || plugin_add::can_be_another(plugin, held)).map(named).collect();
         ids.dedup();
-        ids
+        if ids.is_empty() { fit.first().map(|held| held.id.clone()).into_iter().collect() } else { ids }
     };
     let fit: Vec<&Listed> = all.iter().copied().filter(|plugin| plugin.pack.is_some() || !can(plugin).is_empty()).collect();
     match fit.as_slice() {
@@ -526,6 +533,13 @@ mod tests {
         assert_eq!(has_one("./shop/docs", "docs@kael", &[Provider::Claude], Provider::Claude), Typed::Done("a plugin that you added in Kael called docs is there already in claude. To get the newest: /plugins update docs".into()), "it can be of another folder");
         assert_eq!(has_it(&[Provider::Claude], Provider::Claude), Typed::Done("docs is there already in claude. To get the newest: /plugins update docs".into()));
         assert!(matches!(has_it(&[Provider::Codex], Provider::Claude), Typed::ToRead { to, .. } if to == [Provider::Codex]));
+        let mut files = kael_backend::infrastructure::plugin_list::Files { folder: shop.path().join("docs"), ..Default::default() };
+        files.parts.skills = vec!["a".into()];
+        let of = |provider, id: &str| Held { provider, state: State::On, waits: None, given: None, id: id.into(), from: None, is_from_here: false, version: String::new(), files: Some(files.clone()), without: vec![], through_claude: false };
+        let docs = Listed { name: "docs".into(), place: Place::Everywhere, description: String::new(), held: vec![of(Provider::Claude, "docs@shop"), of(Provider::Antigravity, "docs")], pack: None };
+        let two = Shelf { plugins: vec![docs], providers: vec![Provider::Claude, Provider::Antigravity], ..Shelf::default() };
+        let said = host.typed_add(&two, &line("./shop", "docs", &[]), &BTreeSet::new(), &stop, (80, &lk));
+        assert_eq!(said, Ok(Typed::Done("docs is there already in claude and antigravity. To get the newest: /plugins update docs".into())));
         shop.write("shop/docs/skills/a/SKILL.md", "B");
         let other = page(line("./shop", "docs", &[])).1;
         assert_ne!(other, both, "another text is to be read again");
@@ -609,6 +623,8 @@ mod tests {
         let same = |held: Held| with(held, "a");
         let both = listed("both", Place::Everywhere, vec![same(held(Provider::Claude, "both@one")), same(held(Provider::Antigravity, "both"))]);
         assert_eq!(to_delete(&Shelf { plugins: vec![both], ..Shelf::default() }, &line("", "both", &[])).unwrap().1, [Provider::Claude, Provider::Antigravity], "Antigravity names no marketplace");
+        let older = listed("older", Place::Everywhere, vec![same(held(Provider::Claude, "older@one")), with(held(Provider::Codex, "older@one"), "b"), same(held(Provider::Antigravity, "older"))]);
+        assert_eq!(to_delete(&Shelf { plugins: vec![older], ..Shelf::default() }, &line("", "older", &[])).unwrap().1, [Provider::Claude, Provider::Codex, Provider::Antigravity], "Antigravity's is the same as Claude Code's, whatever Codex has");
         let notes = listed("notes", Place::Everywhere, vec![same(held(Provider::Antigravity, "notes")), with(held(Provider::Grok, "notes"), "b")]);
         assert_eq!(to_delete(&Shelf { plugins: vec![notes], ..Shelf::default() }, &line("", "notes", &[])).unwrap_err(), "you have more than one plugin called notes. Name one: notes antigravity, notes grok");
         assert_eq!(of("none", &[]).unwrap_err(), "there is no plugin called none");

@@ -237,11 +237,14 @@ fn updates_what_it_did_not_add() {
     change("echo three");
     assert_eq!(bring(&home, &two, &[Provider::Codex]), [Err("its files changed since you read them. Look for the update again".into())]);
     let three = newest(&home, "demo").unwrap();
+    let script = std::fs::read_to_string(home.at("codex")).unwrap();
+    write(&home.at("codex"), &script.replacen('\n', &format!("\ncp '{}' \"$0.meanwhile\"\n", home.at("kael/plugins-approved").display()), 1));
     write(&home.at("codex.angry"), "");
     assert!(home_line(&bring(&home, &three, &[Provider::Codex])).contains("not today"));
+    let meanwhile = std::fs::read_to_string(home.at("codex.meanwhile")).unwrap();
+    assert!(meanwhile.contains("codex\t\"demo@shop\"\tnothing"), "it waits for a yes if Kael ends while Codex is at work: {meanwhile}");
     assert_eq!((home.held("demo", Provider::Codex).state, home.yeses()), (State::On, 0), "as it was before");
     std::fs::remove_file(home.at("codex.angry")).unwrap();
-    let script = std::fs::read_to_string(home.at("codex")).unwrap();
     let no_network = r#"case "$2 $3" in "marketplace upgrade") echo "Error: no network" >&2; exit 1 ;; "add "*) exit 0 ;; esac"#;
     write(&home.at("codex"), &script.replacen('\n', &format!("\n{no_network}\n"), 1));
     let said = home_line(&bring(&home, &three, &[Provider::Codex]));
@@ -485,6 +488,49 @@ fn keeps_the_one_copy() {
 }
 
 #[test]
+fn what_grok_has_through_claude_code_is_updated_there() {
+    let held = |provider, through_claude| Held { provider, state: State::On, waits: None, given: None, id: "demo@m".into(), from: None, is_from_here: false, version: String::new(), files: None, without: vec![], through_claude };
+    let demo = Listed { name: "demo".into(), place: Place::Everywhere, description: String::new(), held: vec![held(Provider::Claude, false), held(Provider::Grok, true)], pack: None };
+    let of = |only: &[Provider]| stays_at_its_version(&Sources::default(), &demo, only);
+    assert_eq!(of(&[Provider::Grok]).as_deref(), Some("grok: it uses Claude Code's, so it goes with that one"));
+    assert_eq!((of(&[]), of(&[Provider::Claude, Provider::Grok]), of(&[Provider::Codex])), (None, None, None));
+}
+
+/// The stop comes while Codex, which goes first here, is at work.
+#[cfg(unix)]
+#[test]
+fn claude_code_has_the_copy_that_is_new_already_also_after_a_stop() {
+    in_a_home("updates::has_it_already");
+}
+
+#[test]
+#[ignore = "run by claude_code_has_the_copy_that_is_new_already_also_after_a_stop"]
+fn has_it_already() {
+    let home = Home::here();
+    let place = home.at("shop/plugins/demo");
+    assert_eq!(home.add(&home.read(&place.display().to_string(), ""), &FROM_MARKETPLACES), [Ok(()), Ok(())]);
+    write(&place.join(".claude-plugin/plugin.json"), r#"{"name":"demo","version":"2.0.0"}"#);
+    let mut new = newest(&home, "demo").unwrap();
+    new.of.reverse();
+    assert_eq!(of(&new), [Provider::Codex, Provider::Claude]);
+    let script = std::fs::read_to_string(home.at("codex")).unwrap();
+    write(&home.at("codex"), &script.replacen("mkdir -p", "echo > \"$0.began\"; exec sleep 60\nmkdir -p", 1));
+    let stop = Stop::default();
+    let done = std::thread::scope(|all| {
+        all.spawn(|| {
+            let end = Instant::now() + Duration::from_secs(30);
+            while !home.at("codex.began").exists() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        update(&home.sources(), &new, &FROM_MARKETPLACES, &stop)
+    });
+    assert_eq!(done, [(Provider::Codex, Err("you stopped it. It keeps the version that it had".into())), (Provider::Claude, Ok(()))]);
+    assert!(home.held("demo", Provider::Claude).given.is_some_and(|_| !home.held("demo", Provider::Claude).is_held_back()));
+}
+
+#[test]
 fn the_others_that_codex_brings_along_are_named() {
     let root = Dir::new();
     write(&root.path().join("shop/.claude-plugin/marketplace.json"), r#"{"name":"shop","plugins":[{"name":"demo","source":"./demo"}]}"#);
@@ -667,21 +713,32 @@ fn hooks_of_each_version() {
     assert!(changed.by(Provider::Codex).unwrap().is_held_back());
     assert_eq!(crate::infrastructure::plugin_hold::say_yes(&home.at("project"), &changed), (vec![Provider::Codex], vec![]));
     assert_eq!(trusted().len(), 4);
+    write(&home.at(".codex/plugins/cache/shop/demo/1/run.sh"), "by yet another one");
+    let another_kael = std::fs::File::open(home.at(".codex")).unwrap();
+    another_kael.lock().unwrap();
+    std::thread::scope(|all| {
+        let yes = all.spawn(|| crate::infrastructure::plugin_hold::say_yes(&home.at("project"), &home.row("demo")));
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(trusted().len(), 4, "it waits while another Kael gives Codex a yes");
+        another_kael.unlock().unwrap();
+        assert_eq!(yes.join().unwrap(), (vec![Provider::Codex], vec![]));
+    });
+    assert_eq!(trusted().len(), 5);
     assert_eq!(home.add(&home.read("~/shop", "demo"), &[Provider::Claude]), [Ok(())]);
-    assert_eq!(trusted().len(), 4, "Codex isn't asked for another AI's");
+    assert_eq!(trusted().len(), 5, "Codex isn't asked for another AI's");
     let config = home.at(".codex/config.toml");
     write(&config, &format!("{}\n[features]\nhooks = false\n", std::fs::read_to_string(&config).unwrap()));
     write(&home.at(".codex/plugins/cache/shop/demo/1/run.sh"), "by somebody else again");
     let (given, failed) = crate::infrastructure::plugin_hold::say_yes(&home.at("project"), &home.row("demo"));
     assert!(given.contains(&Provider::Codex) && failed.is_empty(), "{failed:?}");
-    assert_eq!(trusted().len(), 4, "the person's Codex runs no hooks at all");
+    assert_eq!(trusted().len(), 5, "the person's Codex runs no hooks at all");
     let codexs = || home.row("demo").by(Provider::Codex).unwrap().clone();
     assert_eq!(codexs().state, State::On, "there is nothing to ask");
     write(&config, &std::fs::read_to_string(&config).unwrap().replace("\n[features]\nhooks = false\n", ""));
     let waits = |held: &Held| (held.waits.as_ref().map(|waits| waits.why), held.can_have_a_yes(), held.given.is_some());
     assert_eq!(waits(&codexs()), (Some(Why::Hooks), true, true), "the yes in Codex is for what it was before");
     assert_eq!(crate::infrastructure::plugin_hold::say_yes(&home.at("project"), &home.row("demo")), (vec![Provider::Codex], vec![]));
-    assert_eq!((trusted().len(), codexs().state), (5, State::On));
+    assert_eq!((trusted().len(), codexs().state), (6, State::On));
 
     write(&home.at("codex"), &(PLUGIN_INSTALLER.replacen("echo", "[ \"$1\" != app-server ] || exit 1\necho", 1) + known));
     write(&home.at("shop/plugins/demo/hooks/hooks.json"), &hooks("three"));

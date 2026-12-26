@@ -81,8 +81,9 @@ pub fn in_the_shell(text: &str) -> String {
     const HERE: &str = "/plugins";
     const THERE: &str = "run kael here, then /plugins";
     const IN_BOTH: [&str; 7] = ["<name>", "add", "delete", "update", "on", "off", "list"];
+    let text = &text.replace("turn it off with /privacy", "turn it off: run kael here, then /privacy");
     let mut said = String::new();
-    let mut left = text;
+    let mut left = text.as_str();
     while let Some(at) = left.find(HERE) {
         let (before, rest) = (&left[..at], &left[at + HERE.len()..]);
         let is_a_command = before.chars().last().is_none_or(|c| c.is_whitespace()) && !rest.starts_with(|c: char| c.is_alphanumeric() || c == '/');
@@ -179,6 +180,12 @@ pub fn is_typed(known: &str, typed: &str) -> bool {
     known.eq_ignore_ascii_case(typed.trim())
 }
 
+/// That those of `only` which don't have `plugin` don't.
+pub fn missing_in(plugin: &Listed, only: &[Provider]) -> Option<String> {
+    let missing: Vec<&str> = only.iter().filter(|provider| plugin.by(**provider).is_none()).map(|provider| provider.name()).collect();
+    (!missing.is_empty()).then(|| format!("{} {} have {}", adding::in_words(&missing), if missing.len() == 1 { "doesn't" } else { "don't" }, visible(&plugin.name)))
+}
+
 /// The page of a plugin that is to be added to some of `providers`, as text.
 pub fn offer_text(shelf: &Shelf, plugin: &ToAdd, providers: &[Provider], width: usize, lk: &Look) -> String {
     let head = [menu_top(&visible(&plugin.offer.name), "", width, lk)];
@@ -190,7 +197,8 @@ pub fn offer_text(shelf: &Shelf, plugin: &ToAdd, providers: &[Provider], width: 
 pub fn delete_text(shelf: &Shelf, plugin: &Listed, from: &[Provider], width: usize, lk: &Look) -> String {
     let its = plugin.held.iter().filter(|held| from.contains(&held.provider)).map(|held| held.provider.name()).collect::<Vec<_>>().join(", ");
     let head = [menu_top(&format!("delete {}", draw::title(shelf, plugin)), &its, width, lk)];
-    head.into_iter().chain(wrapped(&deleting::what_goes(shelf, plugin, from, &needed_by(plugin, &shelf.plugins)), width, |l| lk.ink(l))).chain(draw::unread(shelf, width, lk)).collect::<Vec<_>>().join("\n")
+    let groks = if from.contains(&Provider::Claude) && plugin.by(Provider::Grok).is_some_and(|held| held.through_claude) { " Grok uses Claude Code's, so it goes there too." } else { "" };
+    head.into_iter().chain(wrapped(&(deleting::what_goes(shelf, plugin, from, &needed_by(plugin, &shelf.plugins)) + groks), width, |l| lk.ink(l))).chain(draw::unread(shelf, width, lk)).collect::<Vec<_>>().join("\n")
 }
 
 /// The page of the newest version of `plugin`, as text, and the AIs that get it where the person named
@@ -322,37 +330,45 @@ impl PluginScreen {
 
     /// Open the page that deletes the open plugin, if there is one.
     pub fn deleting(mut self) -> Self {
-        self.delete_page();
+        if self.can_delete() && self.lacking().is_none() { self.delete_page() } else { self.say_why_not(|_, _| None) }
         self
     }
 
     /// Open the page that updates the open plugin, if there is one.
     pub fn updating(mut self) -> Self {
-        if self.can_update() { self.update_page() } else { self.say_why_not(Self::why_no_update) }
+        if self.can_update() && self.lacking().is_none() && self.opened().is_some_and(|plugin| self.why_no_update(plugin).is_none()) { self.update_page() } else { self.say_why_not(Self::why_no_update) }
         self
     }
 
     /// Open the page that turns the open plugin on or off, if there is one.
     pub fn switching(mut self, on: bool) -> Self {
-        if self.can_switch() { self.switch_page(Some(on)) } else { self.say_why_not(Self::why_no_switch) }
+        if self.can_switch() && self.lacking().is_none() { self.switch_page(Some(on)) } else { self.say_why_not(Self::why_no_switch) }
         self
     }
 
-    /// Say what `why` has against the open plugin, or that there is none.
+    /// Say what `why` has against the open plugin, or that none is open.
     fn say_why_not(&mut self, why: impl Fn(&Self, &Listed) -> Option<String>) {
+        let name = self.filter.text().trim().to_string();
         let why = match self.opened() {
-            Some(plugin) => why(self, plugin),
-            None => Some(self.filter.text().trim().to_string()).filter(|name| !name.is_empty()).map(|name| format!("there is no plugin called {name}")),
+            Some(plugin) => self.lacking().or_else(|| why(self, plugin)),
+            None if self.shelf.plugins.is_empty() && name.is_empty() => None,
+            None if name.is_empty() => Some("no plugin is named. Open the one that you mean: its page can do that".into()),
+            None if self.shelf.has(&name) => Some(format!("you have more than one plugin called {name}. Open the one that you mean")),
+            None => Some(format!("there is no plugin called {name}")),
         };
+        self.only.clear();
         self.said = why.map(|why| (Err(why), Pause::default()));
     }
 
+    /// That none of the AIs that were named has the open plugin.
+    fn lacking(&self) -> Option<String> {
+        let plugin = self.opened().filter(|plugin| !self.only.iter().any(|provider| plugin.by(*provider).is_some()))?;
+        missing_in(plugin, &self.only)
+    }
+
     fn why_no_update(&self, plugin: &Listed) -> Option<String> {
-        match () {
-            () if plugin.pack.is_some() => Some(format!("it is a pack of Kael's own. To update it, run: kael ext update {}", plugin.name)),
-            () if plugin.place != Place::Everywhere => Some("this project brings it, so it changes with the project".into()),
-            () => self.host.as_ref()?.closed(),
-        }
+        let host = self.host.as_ref()?;
+        host.why_no_update(plugin, &self.only).or_else(|| host.closed())
     }
 
     fn why_no_switch(&self, plugin: &Listed) -> Option<String> {

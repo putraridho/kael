@@ -212,3 +212,22 @@ fn a_copy_holds_the_workers_changes_and_nothing_done_in_it_reaches_the_worker() 
     let copy = w.copy("w4", &empty).unwrap().path;
     assert!(w.diff(&copy).unwrap().trim().is_empty(), "nothing changed, nothing to carry over");
 }
+
+/// Git reads the notes of all worktrees when it makes one, and fails on those of one that it is
+/// making at that moment: "failed to read .git/worktrees/<id>/commondir: Success".
+#[test]
+fn a_worktree_is_made_also_while_git_makes_another_one() {
+    let repo = temp_repo();
+    let other = repo.join(".git/worktrees/other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("gitdir"), format!("{}\n", temp_dir("other").join(".git").display())).unwrap();
+    std::fs::write(other.join("HEAD"), run_git(&repo, &["rev-parse", "HEAD"])).unwrap();
+    std::fs::write(other.join("commondir"), "").unwrap();
+    let made = std::thread::spawn({
+        let repo = repo.clone();
+        move || GitWorktrees::new(&repo, temp_dir("wt-root")).unwrap().create("w1").map(|made| made.path)
+    });
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    std::fs::write(other.join("commondir"), "../..\n").unwrap();
+    assert!(made.join().unwrap().unwrap().join("f.txt").is_file());
+}

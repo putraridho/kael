@@ -13,7 +13,7 @@ use super::look::{bare, read_there};
 use super::switch::{still_used_here, turn_off};
 use super::marketplaces::{called, known_as, AS_BEFORE, UNSEEN};
 use super::others::{that_come_along, Others, BRINGS};
-use super::{kaels, mark, CHANGED_SINCE, own_command, Found, Origin, Repo, Source, Stop, ToAdd, FROM_MARKETPLACES, PATIENCE, STOPPED};
+use super::{kaels, mark, CHANGED_SINCE, GOES_WITH_CLAUDES, own_command, Found, Origin, Repo, Source, Stop, ToAdd, FROM_MARKETPLACES, PATIENCE, STOPPED};
 use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::mcp_project_servers::settings;
 use crate::infrastructure::plugin_list::{changed_files, expect, forget, is_alike, keep, read_in, For, Held, Listed, Sources, State, Unpacked};
@@ -59,15 +59,25 @@ pub struct Update {
     pub can_be_another: bool,
 }
 
-/// The newest version of `listed`, from where it came. `id`: which one, where two AIs have another
-/// plugin each under one name.
-pub fn read_newest(from: &Sources, listed: &Listed, id: Option<&str>, have: &[Listed], stop: &Stop) -> Result<ToUpdate, String> {
+/// Why Kael looks for no newer version of `listed`, wherever that is. `only`: the AIs that were named.
+pub fn stays_at_its_version(from: &Sources, listed: &Listed, only: &[Provider]) -> Option<String> {
     if listed.pack.is_some() {
-        return Err(format!("it is a pack of Kael's own. To update it, run: kael ext update {}", listed.name));
+        return Some(format!("it is a pack of Kael's own. To update it, run: kael ext update {}", listed.name));
     }
     if listed.place != Place::Everywhere {
         let own = listed.by(Provider::Claude).filter(|held| is_only_for_this_project(from, &held.id));
-        return Err(own.map_or_else(|| "this project brings it, so it changes with the project".into(), |held| format!("you have it for this project only. To update it, run: claude plugin update {} --scope local", held.id)));
+        return Some(own.map_or_else(|| "this project brings it, so it changes with the project".into(), |held| format!("you have it for this project only. To update it, run: claude plugin update {} --scope local", held.id)));
+    }
+    let named: Vec<&Held> = only.iter().filter_map(|provider| listed.by(*provider)).collect();
+    let first = named.first().filter(|_| named.iter().all(|held| held.through_claude))?;
+    Some(format!("{}: {GOES_WITH_CLAUDES}", first.provider.name()))
+}
+
+/// The newest version of `listed`, from where it came. `id`: which one, where two AIs have another
+/// plugin each under one name.
+pub fn read_newest(from: &Sources, listed: &Listed, id: Option<&str>, have: &[Listed], stop: &Stop) -> Result<ToUpdate, String> {
+    if let Some(why) = stays_at_its_version(from, listed, &[]) {
+        return Err(why);
     }
     let own = || listed.held.iter().filter(|held| !held.through_claude);
     let in_a_market = || own().filter(|held| FROM_MARKETPLACES.contains(&held.provider));
@@ -93,6 +103,7 @@ pub fn read_newest(from: &Sources, listed: &Listed, id: Option<&str>, have: &[Li
     let only_known = if let Origin::OnlyIn(provider) = plugin.offer.origin { Some(format!("Only {} knows where its marketplace is, so this is the newest version that it has seen.", provider.name())) } else { None };
     let notes = [
         only_known,
+        (!of.is_empty() && listed.held.iter().any(|held| held.through_claude)).then(|| "Grok uses Claude Code's, so it goes with that one.".into()),
         (is_there(Provider::Codex) && !along.is_empty()).then(|| format!("{CODEXS_TOO}{} to the newest version together, so {} too. Kael keeps off what changes in those until you say yes to it, but Codex itself can use it.", plugin.offer.marketplace, along.join(", "))),
         (is_there(Provider::Claude) && is_there(Provider::Codex) && is_kaels_copy(&plugin)).then(|| TOGETHER.into()),
         (has(Provider::Antigravity) && !is_there(Provider::Antigravity)).then(|| "For Antigravity, Kael goes only by the version, the names of its skills and what it starts.".into()),

@@ -12,7 +12,7 @@ use serde_json::Value;
 use super::along::Along;
 use super::look::goes_before;
 use super::others::Others;
-use super::{is_a_name, kaels, CHANGED_SINCE, own_command, Origin, Repo, Stop, ToAdd, FROM_MARKETPLACES, PATIENCE, STOPPED};
+use super::{is_a_name, kaels, CHANGED_SINCE, GOES_WITH_CLAUDES, own_command, Origin, Repo, Stop, ToAdd, FROM_MARKETPLACES, PATIENCE, STOPPED};
 use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::plugin_hold::trust_in_codex;
 use crate::infrastructure::toml_tables;
@@ -483,7 +483,7 @@ pub(super) fn can_be_installed_here(held: &Held) -> bool {
 /// Why Kael doesn't delete this copy of a plugin, in a sentence.
 pub fn keeps(listed: &Listed, held: &Held) -> Option<String> {
     match held.provider {
-        _ if held.through_claude => Some("it uses Claude Code's, so it goes with that one".into()),
+        _ if held.through_claude => Some(GOES_WITH_CLAUDES.into()),
         _ if listed.place != Place::Everywhere && can_be_installed_here(held) => Some("this project brings it, or you installed it only here: take it out of the project's own files, or delete it in Claude Code".into()),
         _ if listed.place != Place::Everywhere => Some("this project brings it: take it out of the project's own files".into()),
         Provider::Claude if held.id.ends_with("@skills-dir") => Some(format!("it is a {YOURS}: delete {}", held.files.as_ref().map_or_else(|| "it in ~/.claude/skills".into(), |files| files.folder.display().to_string()))),
@@ -531,6 +531,14 @@ pub fn is_the_same(one: &Held, other: &Held) -> bool {
     }
     let version = |held: &Held, files: &Files| Unpacked::name_and_version(&files.folder, held.provider).1;
     one.files.as_ref().zip(other.files.as_ref()).is_some_and(|(its, others)| is_alike(its, others) && version(one, its) == version(other, others))
+}
+
+/// Whether `held` may be another plugin that only has the name of the others in `listed`: its AI names no
+/// marketplace, and it is the same as none of those from one. Where none is, it has to be the same as all.
+pub fn can_be_another(listed: &Listed, held: &Held) -> bool {
+    let others = || listed.held.iter().filter(|other| other.provider != held.provider && !other.through_claude);
+    let mut from_a_market = others().filter(|other| other.id.contains('@')).peekable();
+    !held.id.contains('@') && !if from_a_market.peek().is_some() { from_a_market.any(|other| is_the_same(held, other)) } else { others().all(|other| is_the_same(held, other)) }
 }
 
 /// The repository in Grok's folder that has the plugin in `folder`.

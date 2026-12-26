@@ -9,7 +9,7 @@ use super::along::Along;
 use super::change::{can_be_installed_here, Done, Has, NO_FOLDER};
 use super::look::ids_needed_by;
 use super::update::is_the_one;
-use super::{is_a_name, own_command, Stop, FROM_MARKETPLACES, STOPPED};
+use super::{is_a_name, own_command, Stop, GOES_WITH_CLAUDES, FROM_MARKETPLACES, STOPPED};
 use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::plugin_list::{Held, Listed, Sources, State};
 use crate::infrastructure::toml_tables;
@@ -24,7 +24,7 @@ pub fn is_on(held: &Held) -> bool {
 pub fn stays_as_it_is(listed: &Listed, held: &Held, have: &[Listed]) -> Option<String> {
     let all: Vec<&Held> = have.iter().filter_map(|listed| listed.by(held.provider)).collect();
     match held.provider {
-        _ if held.through_claude => Some("it uses Claude Code's, so it goes with that one".into()),
+        _ if held.through_claude => Some(GOES_WITH_CLAUDES.into()),
         _ if listed.place != Place::Everywhere && can_be_installed_here(held) => Some("this project brings it, or you installed it only here: say yes to it or take that back on its page, or turn it on or off in Claude Code".into()),
         _ if listed.place != Place::Everywhere => Some("this project brings it: say yes to it or take that back on its page".into()),
         Provider::Antigravity => Some(format!("Kael can't see whether it is on there. agy plugin disable {name} turns it off, and agy plugin enable {name} on", name = held.id)),
@@ -83,7 +83,8 @@ pub fn turn(from: &Sources, listed: &Listed, wanted: &[(Provider, bool)], stop: 
             let is_off = turn_off(from, held.provider, &held.id).map_or_else(|why| format!("it is on, and Kael couldn't turn it off again ({why})"), |()| "Kael turned it off again".into());
             return along.said_with("on", along.undone_after(from, user, &before, Err(is_off), "on"));
         }
-        let done = match (now.unread, self::is_on_now(from, held)) {
+        let is_on_now = now.own(&held.id).map(is_on);
+        let done = match (now.unread, is_on_now) {
             (Some(why), _) => Err(format!("Kael can't tell whether it is on now: {why}")),
             (None, Some(is_on)) if is_on == on => still_used_here(from, held.provider, &held.id).filter(|_| !on).map_or(Ok(()), |why| Err(format!("it is off, but {why}. Kael leaves it off here too"))),
             (None, Some(_)) => Err(done.err().map(|why| if why == STOPPED { stopped() } else { why }).filter(|why| !why.contains("already ")).unwrap_or_else(|| format!("it is still {}: another settings file of yours, this project's or your organization's goes first", if on { "off" } else { "on" }))),
@@ -113,10 +114,6 @@ pub(super) fn still_used_here(from: &Sources, provider: Provider, id: &str) -> O
         _ => false,
     };
     is_asked.then(|| format!("this project's own settings turn it on, so {} itself still uses it here", provider.name()))
-}
-
-fn is_on_now(from: &Sources, held: &Held) -> Option<bool> {
-    Has::now(from, held.provider).own(&held.id).map(is_on)
 }
 
 /// Codex has no command for it, only the settings that its own screen changes.

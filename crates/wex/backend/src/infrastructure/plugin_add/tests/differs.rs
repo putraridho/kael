@@ -86,6 +86,11 @@ fn copies_are_compared_by_all_their_files() {
         write(&codexs.join(made), &format!("---\nname: x\n---\n\n# x\n\n## Command Template\n\n{text}\n"));
         assert_eq!(by(Provider::Codex, &read, &codexs), is_it, "it puts that beside the plugin's own manifest too: {text}");
     }
+    std::fs::rename(codexs.join(".codex-plugin/migrated-command-skills"), root.path().join("made")).unwrap();
+    write(&root.path().join("made/source-command-go/SKILL.md"), "---\nname: x\n---\n\n# x\n\n## Command Template\n\nGo.\n");
+    symlink(root.path().join("made"), codexs.join(".codex-plugin/migrated-command-skills")).unwrap();
+    assert!(!by(Provider::Codex, &read, &codexs), "a link that nobody read");
+    std::fs::remove_file(codexs.join(".codex-plugin/migrated-command-skills")).unwrap();
     write(&codexs.join(".codex-plugin/more/SKILL.md"), "Go.");
     assert!(!by(Provider::Codex, &read, &codexs));
 
@@ -1067,4 +1072,18 @@ fn refuses_a_name_in_other_letters() {
     write(&there, "A");
     assert!(home.add(&home.read("~/two", ""), &[Provider::Claude])[0].as_ref().unwrap_err().contains("one folder can't hold both"));
     assert!(there.is_file());
+}
+
+/// What the real codex 0.180.0 makes of commands whose header ends in an odd way (2026-12-26).
+#[test]
+fn a_command_whose_header_ends_oddly_is_the_one_that_was_read() {
+    for (command, made) in [("---\ndescription: D\n---", "No command template body was found."), ("---\ndescription: D\n----\nx\n", "-\nx"), ("---\ndescription: |\n  D\n---x\nfoo: a\n---\ny\n", "x\nfoo: a\n---\ny")] {
+        let root = Dir::new();
+        let (read, codexs) = (root.path().join("read"), root.path().join("codexs"));
+        for at in [&read, &codexs] {
+            write(&at.join("commands/go.md"), command);
+        }
+        write(&codexs.join(".codex-plugin/migrated-command-skills/source-command-go/SKILL.md"), &format!("---\nname: \"source-command-go\"\ndescription: \"D\"\n---\n\n# source-command-go\n\nUse this skill when the user asks to run the migrated source command `go`.\n\n## Command Template\n\n{made}\n"));
+        assert!(is_copy(&read, &codexs, Provider::Codex, Instant::now() + PATIENCE), "{command:?}");
+    }
 }
