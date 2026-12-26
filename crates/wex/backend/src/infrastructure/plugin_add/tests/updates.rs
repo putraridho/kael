@@ -7,19 +7,19 @@ use crate::infrastructure::plugin_list::For;
 
 const ALL: [Provider; 4] = Provider::ALL;
 
-fn newest(home: &Home, name: &str) -> Result<ToUpdate, String> {
+pub(super) fn newest(home: &Home, name: &str) -> Result<ToUpdate, String> {
     read_newest(&home.sources(), &home.row(name), None, &home.have(), &Stop::default())
 }
 
-fn bring(home: &Home, newest: &ToUpdate, of: &[Provider]) -> Vec<Result<(), String>> {
+pub(super) fn bring(home: &Home, newest: &ToUpdate, of: &[Provider]) -> Vec<Result<(), String>> {
     update(&home.sources(), newest, of, &Stop::default()).into_iter().map(|(_, done)| done).collect()
 }
 
-fn of(newest: &ToUpdate) -> Vec<Provider> {
+pub(super) fn of(newest: &ToUpdate) -> Vec<Provider> {
     newest.of.iter().map(|one| one.was.provider).collect()
 }
 
-fn switch(home: &Home, wanted: &[(Provider, bool)]) -> Vec<Result<(), String>> {
+pub(super) fn switch(home: &Home, wanted: &[(Provider, bool)]) -> Vec<Result<(), String>> {
     turn(&home.sources(), &home.row("demo"), wanted, &Stop::default()).into_iter().map(|(_, done)| done).collect()
 }
 
@@ -46,6 +46,7 @@ fn updates_in_its_home() {
     assert_eq!(home.add(&demo, &[Provider::Claude, Provider::Codex]), [Ok(()), Ok(())]);
     assert_eq!(home.add(&home.read("~/shop", "demo"), &[Provider::Antigravity]), [Ok(())]);
     assert!(newest(&home, "demo").unwrap().of.is_empty(), "{:?}", of(&newest(&home, "demo").unwrap()));
+    assert!(newest(&home, "demo").unwrap().notes.iter().any(|note| note.starts_with("For Antigravity, Kael goes only by the version")));
 
     write(&shop.join("plugins/demo/.mcp.json"), r#"{"srv":{"command":"newer"}}"#);
     git(&shop, &["commit", "-qam", "two"]);
@@ -106,7 +107,7 @@ fn updates_in_its_home() {
     assert!(said.contains("Kael couldn't turn it off there (it is still on)") && said.contains("claude itself can use it until you turn it off") && home.held("demo", Provider::Claude).is_held_back(), "{said}");
 }
 
-fn home_line(done: &[Result<(), String>]) -> String {
+pub(super) fn home_line(done: &[Result<(), String>]) -> String {
     done.iter().filter_map(|done| done.clone().err()).collect()
 }
 
@@ -154,6 +155,7 @@ fn updates_and_turns_in_its_home() {
     let said = home_line(&bring(&home, &look(), &[Provider::Grok]));
     assert!(said.contains("extra"), "{said}");
     assert_eq!((home.held("extra", Provider::Grok).state, home.held("demo", Provider::Grok).state), (State::Off, State::Off), "what came along is off too: {said}");
+    assert!(std::fs::read_to_string(home.at("kael/plugins-approved")).unwrap().contains("extra"), "and waits for a yes where somebody turns it on");
     assert_eq!(switch(&home, &[(Provider::Grok, true)]), [Ok(())]);
     write(&home.at("shop/plugins/demo/run.sh"), "echo newest again");
     let together = |why: String| assert!(why.contains("it came with extra") && why.contains("grok plugin update demo"), "{why}");
@@ -186,11 +188,12 @@ fn updates_and_turns_in_its_home() {
     let there = || std::fs::read_dir(&copies).unwrap().flatten().map(|at| at.file_name()).collect::<Vec<_>>();
     assert_eq!(there(), ["demo"]);
     std::fs::rename(copies.join("demo"), copies.join(".old-demo")).unwrap();
+    write(&copies.join(".new-demo/half.txt"), "of the one that was stopped");
     write(&home.at("shop/plugins/demo/run.sh"), "echo after a stop");
     let stopped = newest(&home, "demo").unwrap();
     assert!(of(&stopped).contains(&Provider::Codex), "it was stopped halfway: {stopped:?}");
     let done = bring(&home, &stopped, &[Provider::Codex]);
-    assert!(done.iter().any(Result::is_ok) && there() == ["demo"], "{done:?} {:?}", there());
+    assert!(done.iter().any(Result::is_ok) && there() == ["demo"] && !copies.join("demo/half.txt").exists(), "{done:?} {:?}", there());
 
     let config = home.at(".codex/config.toml");
     write(&config, &format!("# mine\n{}", std::fs::read_to_string(&config).unwrap()));
@@ -266,6 +269,8 @@ fn updates_what_it_did_not_add() {
     let text = std::fs::read_to_string(&registry).unwrap();
     write(&registry, &text.replace("\"type\":\"Local\"", &format!("\"git_ref\":\"{}\"", "a".repeat(40))));
     assert!(newest(&home, "demo").unwrap_err().contains("one version of it, by its commit"));
+    write(&registry, &text.replace("\"type\":\"Local\"", &format!("\"git_ref\":\"{}\"", "a".repeat(39))));
+    assert!(newest(&home, "demo").is_ok(), "that is a branch");
     write(&registry, &text);
     assert_eq!(switch(&home, &[(Provider::Grok, false)]), [Ok(())]);
     assert_eq!(home.delete("demo", &[Provider::Grok]), [Ok(())]);
@@ -393,6 +398,7 @@ fn leaves_none_on() {
         let two = newest(&home, "demo").unwrap();
         assert!(two.notes.iter().any(|note| note.contains("so own too")), "{:?}", two.notes);
         assert_eq!(bring(&home, &two, &[Provider::Codex]), [Ok(())]);
+        assert!(home.log("codex").ends_with("plugin marketplace upgrade shop --json\nplugin add demo@shop --json\n"), "{}", home.log("codex"));
         assert_eq!((home.held("own", Provider::Codex).is_held_back(), home.yeses()), (is_held, 1 + usize::from(is_held)), "{command}");
     }
 }
@@ -558,6 +564,8 @@ fn a_plugin_with_no_place_of_its_own_is_not_looked_for() {
     let why = |one: Listed| read_newest(&from, &one, None, &[], &Stop::default()).unwrap_err();
     assert!(why(one("demo@x", Provider::Claude, Place::Project)).contains("this project brings it"));
     assert!(why(one("demo", Provider::Antigravity, Place::Everywhere)).contains("Antigravity doesn't say where"));
+    let of_claude = |id: &str| why(one(id, Provider::Claude, Place::Everywhere));
+    assert!(of_claude("demo@synced").contains("your claude.ai account") && of_claude("demo@skills-dir").contains("as new as you make it"));
 }
 
 /// With the plugins that Codex and Grok have in the `HOME` that it is given: each is turned off and on,
@@ -656,4 +664,9 @@ fn hooks_of_each_version() {
     assert!(changed.by(Provider::Codex).unwrap().is_held_back());
     assert_eq!(crate::infrastructure::plugin_hold::say_yes(&home.at("project"), &changed), (vec![Provider::Codex], vec![]));
     assert_eq!(trusted().len(), 4);
+
+    write(&home.at("codex"), &(PLUGIN_INSTALLER.replacen("echo", "[ \"$1\" != app-server ] || exit 1\necho", 1) + known));
+    write(&home.at("shop/plugins/demo/hooks/hooks.json"), &hooks("three"));
+    let said = home_line(&bring(&home, &newest(&home, "demo").unwrap(), &[Provider::Codex]));
+    assert!(said.starts_with("it is updated, but your yes to its hooks didn't reach it: "), "{said}");
 }

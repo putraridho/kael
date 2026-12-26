@@ -151,9 +151,21 @@ impl Shelf {
 
     /// Those called `name`, or `name@marketplace` as the AIs have it.
     fn named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = usize> + 'a {
-        let is_it = |known: &str| known.eq_ignore_ascii_case(name.trim());
-        self.plugins.iter().enumerate().filter(move |(_, plugin)| is_it(&plugin.name) || plugin.held.iter().any(|held| is_it(&held.id))).map(|(at, _)| at)
+        self.plugins.iter().enumerate().filter(move |(_, plugin)| is_typed(&plugin.name, name) || plugin.held.iter().any(|held| is_typed(&held.id, name))).map(|(at, _)| at)
     }
+
+    /// Those that [`Shelf::named`] finds, and of `name@marketplace` to the letter only that.
+    pub fn called(&self, name: &str) -> Vec<&Listed> {
+        let all: Vec<&Listed> = self.named(name).map(|at| &self.plugins[at]).collect();
+        let is_it = |plugin: &&&Listed| name.contains('@') && plugin.held.iter().any(|held| held.id == name);
+        let same: Vec<&Listed> = all.iter().filter(is_it).copied().collect();
+        if same.is_empty() { all } else { same }
+    }
+}
+
+/// Whether what was `typed` is `known`, a plugin's name or what an AI calls it.
+pub fn is_typed(known: &str, typed: &str) -> bool {
+    known.eq_ignore_ascii_case(typed.trim())
 }
 
 /// The page of a plugin that is to be added to some of `providers`, as text.
@@ -500,7 +512,11 @@ impl PluginScreen {
     /// `on`: what was typed already, for the AIs in `only`.
     fn switch_page(&mut self, on: Option<bool>) {
         if self.can_switch() {
-            self.switching = self.opened().map(|plugin| Switching::of(plugin, &self.shelf.plugins, on.map(|on| (on, self.only.as_slice()))));
+            self.switching = self.opened().map(|plugin| {
+                let its = |id: &String| plugin.held.iter().filter(|held| is_typed(&held.id, id)).map(|held| held.provider).collect();
+                let only: Vec<Provider> = self.id.as_ref().filter(|_| self.only.is_empty()).map_or_else(|| self.only.clone(), its);
+                Switching::of(plugin, &self.shelf.plugins, on.map(|on| (on, only.as_slice())))
+            });
             self.said = None;
         }
     }

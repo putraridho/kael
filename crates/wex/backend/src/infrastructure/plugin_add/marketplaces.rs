@@ -230,7 +230,7 @@ fn now_or_before(known: &Known, stop: &Stop) -> Result<(Marketplace, Option<Stri
         (Err(why), _) if stop.load(Ordering::Relaxed) => Err(why),
         (Ok(now), _) => under_its_name(known, now).map(|now| (now, None)),
         (Err(why), copy) => match copy() {
-            Some(Ok(before)) => Ok((before, Some(format!("{why}. This is how it was before")))),
+            Some(Ok(before)) => Ok((before, Some(format!("{why}{AS_BEFORE}")))),
             _ => Err(why),
         },
     }
@@ -320,6 +320,8 @@ fn listed(root: &Path, list: &List, origin: &Origin, below: impl Fn(Option<&Path
     Ok(Marketplace { name, origin: origin.clone(), offers })
 }
 
+/// The end of a sentence on why a marketplace couldn't be read anew.
+pub(super) const AS_BEFORE: &str = ". This is how it was before";
 pub(super) const UNSEEN: &str = "Kael can't read a plugin from npm or a zip file before it is added. Add it in Claude Code";
 
 /// What a marketplace says of a plugin, or else what the plugin says of itself where it is at hand: the

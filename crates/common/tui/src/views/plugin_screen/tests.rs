@@ -1203,6 +1203,31 @@ fn an_update_shows_what_changes_before_the_yes() {
     assert_eq!(asked.lock().unwrap().len(), 1);
     assert!(shown(&screen, 80, 28).contains("✓ updated it"), "{}", shown(&screen, 80, 28));
 
+    let (screen, asked) = in_shop(&shop, vec![Listed { held: vec![held(Provider::Claude, State::On)], ..demo() }], true);
+    let mut screen = PluginScreen { open: Some(0), ..screen }.updating();
+    std::thread::sleep(PAUSE);
+    answered(&mut screen);
+    for _ in 0..8 {
+        shown(&screen, 80, 28);
+        press(&mut screen, &[KeyCode::PageDown]);
+    }
+    press(&mut screen, &[KeyCode::Char('y')]);
+    assert!(asked.lock().unwrap().is_empty(), "the pause starts once there is something to read");
+    press(&mut screen, &[KeyCode::Char(' ')]);
+    assert!(shown(&screen, 80, 28).contains("○ claude") && !shown(&screen, 80, 28).contains("[y]"), "{}", shown(&screen, 80, 28));
+    wait_for(&mut screen, PAUSE);
+    press(&mut screen, &[KeyCode::Char('y')]);
+    assert!(asked.lock().unwrap().is_empty(), "no AI is ticked");
+
+    let both = || Listed { held: vec![held(Provider::Claude, State::On), held(Provider::Grok, State::On)], ..demo() };
+    let (screen, _) = in_shop(&shop, vec![both()], true);
+    let mut screen = PluginScreen { open: Some(0), ..screen }.only(vec![Provider::Grok]).updating();
+    assert_eq!(press_all(&mut screen, &[ctrl_c()]), None, "it stops only the look");
+    assert!(!screen.waiting() && shown(&screen, 80, 28).contains("[u] update"), "{}", shown(&screen, 80, 28));
+    let mut screen = screen.updating();
+    answered(&mut screen);
+    assert!(shown(&screen, 80, 28).contains("○ claude ▸ ✓ grok"), "{}", shown(&screen, 80, 28));
+
     let (screen, asked) = in_shop(&shop, vec![demo()], true);
     let mut screen = PluginScreen { open: Some(0), ..screen }.updating();
     answered(&mut screen);
@@ -1265,6 +1290,8 @@ fn after_an_update_that_failed_in_one_ai_the_page_is_for_that_one() {
         let page = shown(&screen, 80, 28);
         assert!(page.contains("✗ claude: no") && page.contains("UPDATE DEMO") == stays, "{page}");
         assert_eq!((page.contains("[y] update it in claude"), page.contains("antigravity  ") && stays), (stays, false), "{page}");
+        std::thread::sleep(REPEAT * 2);
+        press(&mut screen, &[KeyCode::Char('y')]);
         assert_eq!(asked.lock().unwrap().len(), 1);
     }
 }
@@ -1524,9 +1551,15 @@ fn an_update_ticks_no_other_plugin_and_shows_only_files_where_the_ai_can_not_hav
     let update = ToUpdate { plugin: *newest, of: vec![one(Provider::Claude, false), one(Provider::Codex, false), one(Provider::Antigravity, true)], notes: vec![] };
     assert_eq!(updating::first_ticked(&update, &[]), [Provider::Claude, Provider::Codex]);
     assert_eq!(updating::first_ticked(&update, &[Provider::Antigravity]), [Provider::Antigravity], "the person names it");
+    let refused = ToUpdate { of: vec![plugin_add::Update { why_not: Some("it is off there".into()), files: None, ..one(Provider::Claude, false) }], ..update.clone() };
+    assert!(updating::first_ticked(&refused, &[Provider::Claude]).is_empty());
+    assert!(updating::text(&refused, &[Provider::Claude], 80, &Look::new(Style::off())).join("\n").contains("Kael can't tell which files change"));
+    let newest = ToUpdate { of: vec![], notes: vec!["Only claude knows.".into()], ..update.clone() };
+    assert_eq!(updating::is_new("demo", &newest), "Every AI that has demo has its newest version. Only claude knows.");
     let text = updating::text(&update, &[Provider::Claude, Provider::Codex], 80, &Look::new(Style::off())).join("\n");
     let codexs = text.split("WHAT CHANGES").skip(1).find(|part| part.lines().next().unwrap().contains("CODEX")).unwrap_or_else(|| panic!("{text}"));
     assert!(text.contains("version 1 → 2") && text.contains("+ skill new"), "{text}");
+    assert!(text.replace('\n', " ").contains("In antigravity it can be another plugin of the same name"), "{text}");
     assert!(codexs.contains("1 file changed: a.sh") && !codexs.split("\n\n").next().unwrap().contains(['−', '+', '→']), "{text}");
 }
 

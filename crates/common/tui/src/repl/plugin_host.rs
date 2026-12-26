@@ -166,13 +166,19 @@ fn with_those_along(line: Result<String, String>, before: &[Listed], now: &[List
 /// Why `plugin` doesn't work yet in those AIs of `on` where it was just turned on.
 fn not_yet(shelf: &Shelf, plugin: &Listed, on: &[Provider]) -> Vec<String> {
     let rows = its_rows(shelf, plugin);
-    trouble(&plugin.name, &on.iter().filter_map(|provider| rows.iter().find_map(|row| row.by(*provider))).collect::<Vec<_>>())
+    let held: Vec<&Held> = on.iter().filter_map(|provider| rows.iter().find_map(|row| row.by(*provider))).collect();
+    trouble(&plugin.name, &held).into_iter().chain(held.iter().filter_map(|held| unsure(held))).collect()
 }
 
 /// What isn't well with the plugin `name` after an update: each AI's as it was, and as it is now.
 fn not_as_before(name: &str, looked: &[(&Held, &Held)]) -> Vec<String> {
-    let unsure = looked.iter().filter(|(was, now)| now.state == State::Installed && was.state != State::Installed).map(|(_, now)| format!("Kael can't see whether {} uses it: something that it needs can be missing or too old.", now.provider.name()));
-    trouble(name, &looked.iter().map(|(_, now)| *now).collect::<Vec<_>>()).into_iter().chain(unsure).collect()
+    let new = looked.iter().filter(|(was, _)| was.state != State::Installed).filter_map(|(_, now)| unsure(now));
+    trouble(name, &looked.iter().map(|(_, now)| *now).collect::<Vec<_>>()).into_iter().chain(new).collect()
+}
+
+/// That nobody can tell whether the AI loads it.
+fn unsure(held: &Held) -> Option<String> {
+    (held.state == State::Installed).then(|| format!("Kael can't see whether {} uses it: something that it needs can be missing or too old.", held.provider.name()))
 }
 
 /// Why the plugin `name` doesn't work, as these AIs have it now.
@@ -315,6 +321,9 @@ mod tests {
         let shelf = Shelf { plugins: vec![demo.clone()], ..Shelf::default() };
         assert_eq!(not_yet(&shelf, &demo, &[Provider::Claude, Provider::Codex, Provider::Grok]), ["Kael keeps it off until you say yes to it: /plugins demo.", "It doesn't work in codex yet: it lost its files."]);
         assert!(not_yet(&shelf, &demo, &[Provider::Grok]).is_empty() && not_yet(&shelf, &demo, &[]).is_empty());
+        let unsure = Listed { held: vec![held(Provider::Claude, State::Installed)], ..demo };
+        let shelf = Shelf { plugins: vec![unsure.clone()], ..Shelf::default() };
+        assert_eq!(not_yet(&shelf, &unsure, &[Provider::Claude]), ["Kael can't see whether claude uses it: something that it needs can be missing or too old."]);
     }
 
     #[test]
