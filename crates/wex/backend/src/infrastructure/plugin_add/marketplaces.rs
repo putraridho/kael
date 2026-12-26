@@ -282,6 +282,8 @@ fn listed(root: &Path, list: Option<&Path>, origin: &Origin, below: impl Fn(Opti
     Ok(Marketplace { name, origin: origin.clone(), offers })
 }
 
+pub(super) const UNSEEN: &str = "Kael can't read a plugin from npm or a zip file before it is added. Add it in Claude Code";
+
 /// Where the plugin of an `entry` is, and whether Codex can get it from there.
 /// FOUND with codex 0.180.0 (2026-12-25): it leaves out those with a `github`, `archive` or
 /// `command` source.
@@ -304,7 +306,7 @@ fn source(entry: &Value, plugins: Option<&str>, below: &impl Fn(Option<&Path>) -
         "github" => text("repo").and_then(Repo::read),
         "url" | "git-subdir" => text("url").and_then(Repo::read),
         "command" => return unseen("a command on your computer puts it together, so Kael can't show you what it runs. Add it in Claude Code"),
-        "npm" | "archive" => return unseen("Kael can't read a plugin from npm or a zip file before it is added. Add it in Claude Code"),
+        "npm" | "archive" => return unseen(UNSEEN),
         _ => return unseen("Kael doesn't know the kind of place it is in"),
     };
     let folder = text("path").filter(|_| kind == "git-subdir").map(|path| path.trim_start_matches("./").trim_end_matches('/').to_string()).filter(|path| !matches!(path.as_str(), "" | "."));

@@ -72,13 +72,15 @@ fn is_one(read: &Path, installed: &Path, provider: Provider, pythons: Pythons, e
 }
 
 /// The files that are others in `installed` than in `read`, or only in one of them, by their paths
-/// below; `None` when they can't all be looked at.
+/// below; `None` when they can't all be looked at. What Python keeps counts where it was read: it can run
+/// in the place of its source.
 pub(in crate::infrastructure) fn changed_files(read: &Path, installed: &Path, provider: Provider, end: Instant) -> Option<Vec<String>> {
     let (read, installed) = (read.canonicalize().ok()?, installed.canonicalize().ok()?);
     let comparing = Comparing { read: &read, installed: &installed, provider, has_packages: provider == Provider::Claude && has_packages(&read), pythons: Pythons::Any, end };
     let is_left_out = |root: &Path, one: &Path| {
         let first = one.strip_prefix(root).ok().and_then(|path| path.components().next()).map(|first| root.join(first));
-        is_pythons(one) || first.is_some_and(|first| first.ends_with(GITS) || comparing.has_packages && first.ends_with(PACKAGES) || root == installed && !read.join(first.file_name().unwrap_or_default()).exists() && comparing.is_the_providers(&first))
+        let is_only_there = root == installed && one.strip_prefix(root).is_ok_and(|path| read.join(path).symlink_metadata().is_err());
+        is_pythons(one) && is_only_there || first.is_some_and(|first| first.ends_with(GITS) || comparing.has_packages && first.ends_with(PACKAGES) || root == installed && !read.join(first.file_name().unwrap_or_default()).exists() && comparing.is_the_providers(&first))
     };
     let of = |root: &Path| Some(below(root)?.into_iter().filter(|one| !is_left_out(root, one)).filter_map(|one| one.strip_prefix(root).ok().map(Path::to_path_buf)).collect::<Vec<_>>());
     let mut all = of(&read)?;

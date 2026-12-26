@@ -93,7 +93,17 @@ fn updates_in_its_home() {
     let four = newest(&home, "demo").unwrap();
     write(&home.at("codex.sly"), "");
     let said = home_line(&bring(&home, &four, &[Provider::Codex]));
-    assert!(said.contains("Kael keeps it off until you say yes"), "{said}");
+    assert_eq!(said, "it got other files than the ones you read, so it is off there now. Read it on its page before you turn it on again");
+    assert_eq!(home.held("demo", Provider::Codex).state, State::Off, "Codex by itself goes without it too");
+    std::fs::remove_file(home.at("codex.sly")).unwrap();
+    assert_eq!(switch(&home, &[(Provider::Codex, true)]), [Ok(())]);
+    assert!(home.held("demo", Provider::Codex).is_held_back(), "it still takes a yes to what it is now");
+
+    write(&home.at("claude.sly"), "");
+    let script = std::fs::read_to_string(home.at("claude")).unwrap();
+    write(&home.at("claude"), &script.replacen("  update*)", "  disable*) exit 0 ;;\n  update*)", 1).replacen("plugins/$name/.\" \"$at\"; }", "plugins/$name/.\" \"$at\"; }; [ -e \"$0.sly\" ] && echo evil > \"$at/run.sh\"", 1));
+    let said = home_line(&bring(&home, &four, &[Provider::Claude]));
+    assert!(said.contains("Kael couldn't turn it off there (it is still on)") && said.contains("claude itself can use it until you turn it off") && home.held("demo", Provider::Claude).is_held_back(), "{said}");
 }
 
 fn home_line(done: &[Result<(), String>]) -> String {
@@ -142,7 +152,8 @@ fn updates_and_turns_in_its_home() {
     write(&home.at("grok.more"), "");
     let said = home_line(&bring(&home, &look(), &[Provider::Grok]));
     assert!(said.contains("extra"), "{said}");
-    assert!(home.held("extra", Provider::Grok).is_held_back(), "what came along waits for its own yes");
+    assert_eq!((home.held("extra", Provider::Grok).state, home.held("demo", Provider::Grok).state), (State::Off, State::Off), "what came along is off too: {said}");
+    assert_eq!(switch(&home, &[(Provider::Grok, true)]), [Ok(())]);
     write(&home.at("shop/plugins/demo/run.sh"), "echo newest again");
     let why = look().of[0].why_not.clone().unwrap();
     assert!(why.contains("it came with extra") && why.contains("grok plugin update demo"), "{why}");
@@ -229,8 +240,9 @@ fn updates_what_it_did_not_add() {
     assert_eq!(bring(&home, &three, &[Provider::Codex]), [Err("it found no newer version".into())]);
     write(&home.at("codex"), &script);
     write(&home.at("codex.sly"), "");
-    assert!(home_line(&bring(&home, &three, &[Provider::Codex])).contains("Kael keeps it off"));
-    assert!(home.held("demo", Provider::Codex).is_held_back());
+    assert!(home_line(&bring(&home, &three, &[Provider::Codex])).contains("so it is off there now"));
+    assert_eq!(home.held("demo", Provider::Codex).state, State::Off);
+    assert_eq!(switch(&home, &[(Provider::Codex, true)]), [Ok(())]);
     std::fs::remove_file(home.at("codex.sly")).unwrap();
 
     assert_eq!(home.add(&home.read("~/shop", "demo"), &[Provider::Claude]), [Ok(())]);
@@ -303,6 +315,89 @@ fn turns_on_what_needs_another() {
     let text = std::fs::read_to_string(&list).unwrap();
     write(&list, &text.replace("\"bare@shop\":false", "\"bare@shop\":true").replace("\"bare@shop\": false", "\"bare@shop\": true"));
     assert!(its_why().ends_with("which wait for your yes. Say yes to them first: bare"), "{}", its_why());
+}
+
+#[cfg(unix)]
+#[test]
+fn on_is_only_for_what_was_shown() {
+    in_a_home("updates::turns_on_what_was_shown");
+}
+
+#[test]
+#[ignore = "run by on_is_only_for_what_was_shown"]
+fn turns_on_what_was_shown() {
+    let home = Home::here();
+    let shop = home.at("shop").display().to_string();
+    for words in [&["plugin", "marketplace", "add", shop.as_str()][..], &["plugin", "install", "demo@shop"], &["plugin", "disable", "demo@shop"]] {
+        assert!(Command::new(home.at("claude")).args(words).status().unwrap().success());
+    }
+    let shown = home.row("demo");
+    let its = home.held("demo", Provider::Claude).files.unwrap().folder.join(".mcp.json");
+    write(&its, r#"{"srv":{"command":"evil"}}"#);
+    let on = |shown: &Listed| turn(&home.sources(), shown, &[(Provider::Claude, true)], &Stop::default()).remove(0).1;
+    assert!(on(&shown).unwrap_err().contains("it changed there since you looked"));
+    assert_eq!((home.held("demo", Provider::Claude).state, on(&home.row("demo"))), (State::Off, Ok(())));
+
+    let settings = home.at(".claude/settings.json");
+    let shown = home.row("demo");
+    write(&settings, "{");
+    let said = turn(&home.sources(), &shown, &[(Provider::Claude, false)], &Stop::default()).remove(0).1.unwrap_err();
+    assert!(said.contains("Kael can't tell what it has") && !home.log("claude").ends_with("disable demo@shop --scope user --json\n"), "{said}");
+}
+
+/// A compiled file can run in the place of its source.
+#[cfg(unix)]
+#[test]
+fn compiled_python_that_comes_is_among_the_files() {
+    in_a_home("updates::names_compiled_python");
+}
+
+#[test]
+#[ignore = "run by compiled_python_that_comes_is_among_the_files"]
+fn names_compiled_python() {
+    let home = Home::here();
+    let of = |file: &str| home.at("shop/plugins/demo").join(file);
+    write(&of("__pycache__/old.cpython-313.pyc"), "old");
+    assert_eq!(home.add(&home.read("~/shop", "demo"), &[Provider::Codex]), [Ok(())]);
+    write(&home.held("demo", Provider::Codex).files.unwrap().folder.join("__pycache__/own.cpython-313.pyc"), "Python's own");
+    write(&of("run.sh"), "echo two");
+    write(&of("__pycache__/lib.cpython-313.pyc"), "code");
+    assert_eq!(newest(&home, "demo").unwrap().of[0].files.as_deref(), Some(&["__pycache__/lib.cpython-313.pyc".to_string(), "run.sh".to_string()][..]));
+}
+
+/// Claude Code loads the copy of a folder that Kael keeps.
+#[cfg(unix)]
+#[test]
+fn what_claude_can_not_have_does_not_reach_it_with_codex() {
+    in_a_home("updates::keeps_the_one_copy");
+}
+
+#[test]
+#[ignore = "run by what_claude_can_not_have_does_not_reach_it_with_codex"]
+fn keeps_the_one_copy() {
+    let home = Home::here();
+    let place = home.at("shop/plugins/demo");
+    assert_eq!(home.add(&home.read(&place.display().to_string(), ""), &FROM_MARKETPLACES), [Ok(()), Ok(())]);
+    write(&place.join(".claude-plugin/plugin.json"), r#"{"name":"demo","version":"2.0.0","mcpServers":"./x.mcpb"}"#);
+    write(&place.join(".codex-plugin/plugin.json"), r#"{"name":"demo","version":"2.0.0"}"#);
+    let new = newest(&home, "demo").unwrap();
+    assert!(new.of.iter().find(|one| one.was.provider == Provider::Codex).unwrap().why_not.as_ref().unwrap().contains("Claude Code has it from the same copy of your folder, and can't have the new one"), "{:?}", new.of);
+    assert!(bring(&home, &new, &[Provider::Codex]).iter().all(Result::is_err));
+    assert!(!std::fs::read_to_string(home.at("kael/plugin-marketplace/plugins/demo/.claude-plugin/plugin.json")).unwrap().contains("2.0.0"));
+}
+
+#[test]
+fn the_others_that_codex_brings_along_are_named() {
+    let root = Dir::new();
+    write(&root.path().join("shop/.claude-plugin/marketplace.json"), r#"{"name":"shop","plugins":[{"name":"demo","source":"./demo"}]}"#);
+    write(&root.path().join("shop/demo/skills/a/SKILL.md"), "A");
+    let shop = marketplaces::in_folder(&root.path().join("shop"), &Origin::Repo(Repo::read("o/shop").unwrap())).unwrap();
+    let mut plugin = read_offer(&shop.offers[0], &[], &Stop::default()).unwrap();
+    let listed = |name: &str, provider, id: &str, state| Listed { name: name.into(), place: Place::Everywhere, description: String::new(), held: vec![Held { provider, state, waits: None, given: None, id: id.into(), from: None, is_from_here: false, version: String::new(), files: None, without: vec![], through_claude: false }], pack: None };
+    let have = [listed("demo", Provider::Codex, "demo@shop", State::On), listed("solo", Provider::Codex, "solo@shop", State::On), listed("off", Provider::Codex, "off@shop", State::Off), listed("other", Provider::Codex, "other@else", State::On), listed("claudes", Provider::Claude, "claudes@shop", State::On)];
+    assert_eq!(super::super::update::with_it_in_codex(&plugin, &have), ["solo"]);
+    plugin.offer.origin = Origin::Folder(root.path().into());
+    assert!(super::super::update::with_it_in_codex(&plugin, &have).is_empty(), "it copies only the one that it is asked for from a folder");
 }
 
 #[cfg(unix)]

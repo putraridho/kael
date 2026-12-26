@@ -228,7 +228,7 @@ impl Repl {
         let host = Plugins { dir: self.engine.dir().to_path_buf(), home: self.home.as_deref().map(std::path::PathBuf::from), local_only };
         let shelf = host.shelf();
         let (first, name) = words.split_once(char::is_whitespace).map_or((words, ""), |(first, name)| (first, name.trim()));
-        let does = Does::named(first).filter(|_| !shelf.has(words));
+        let does = Does::named(first).filter(|_| !shelf.has_own(words));
         let answer = match first {
             "approve" => Some(Answer::Yes),
             "forget" => Some(Answer::TakeBack),
@@ -242,7 +242,7 @@ impl Repl {
                 Some(Does::Add) => open("", host).only(line.only).adding(line.place.as_deref(), &line.words),
                 Some(Does::Delete) => open(&line.words, host).only(line.only).deleting(),
                 Some(Does::Update) => open(&line.words, host).only(line.only).updating(),
-                Some(Does::Turn(_)) => open(&line.words, host).switching(),
+                Some(Does::Turn(on)) => open(&line.words, host).only(line.only).switching(on),
                 None => open(words, host),
             });
             return self.project_servers_settled();

@@ -232,7 +232,8 @@ impl Reading<'_> {
         let Some(folder) = found.folder.as_ref().filter(|_| self.from.yeses.was_given(For::Everywhere, Provider::Claude, &found.id)) else { return false };
         let claudes = self.read.plugins.iter().filter_map(|listed| listed.by(Provider::Claude)).find(|held| held.id == found.id);
         let is_that = |files: &Files| is_copy_in_use(folder, &files.folder, Provider::Claude, self.end_of_all);
-        !claudes.filter(|held| held.given.is_some()).and_then(|held| held.files.as_ref()).is_some_and(|files| {
+        let has_its_yes = |held: &&super::super::Held| held.given.is_some() || held.state == State::Off && self.from.stands(Provider::Claude, &held.id, None, held.files.clone().as_mut(), State::On, self.end_of_all).given.is_some();
+        !claudes.filter(has_its_yes).and_then(|held| held.files.as_ref()).is_some_and(|files| {
             is_that(files) || self.from.is_an_ais_copy(folder) && is_alike(folder, &files.folder, Provider::Claude, self.end_of_all) && {
                 take_out_new_pythons(folder, &files.folder);
                 is_that(files)

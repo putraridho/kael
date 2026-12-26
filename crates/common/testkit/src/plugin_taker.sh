@@ -27,7 +27,7 @@ case "$(basename "$0") $2" in
     [ -e "$0.more" ] && { mkdir -p "$at/extra/.claude-plugin"; echo '{"name":"extra"}' > "$at/extra/.claude-plugin/plugin.json"
       echo '{"mcpServers":{"more":{"command":"more"}}}' > "$at/extra/.mcp.json"
       sed -i.old 's/enabled = \[/enabled = ["extra", /' "$grok/config.toml"; }; } ;;
-  "grok disable") echo "disabled = [\"$3\"]" >> "$grok/config.toml" ;;
+  "grok disable") if grep -q "^disabled = " "$grok/config.toml"; then sed -i.old "s/^disabled = \[/disabled = [\"$3\", /" "$grok/config.toml"; else echo "disabled = [\"$3\"]" >> "$grok/config.toml"; fi ;;
   "grok enable") sed -i.old "/^disabled = /d" "$grok/config.toml" ;;
   "grok uninstall") [ -d "$grok/installed-plugins/$3-1" ] || { echo "Error: Plugin \"$3\" not found." >&2; exit 1; }
     rm -r "$grok/installed-plugins/$3-1" ;;
