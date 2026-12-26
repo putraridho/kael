@@ -235,6 +235,28 @@ mod tests {
         assert_eq!(rate_limits_args(false), ["app-server"]);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_yes_to_a_plugin_keeps_plugins_out_of_the_server_for_the_limits() {
+        let home = kael_testkit::temp_folder::Dir::new();
+        let codex = home.path().join("codex");
+        fs::write(&codex, "#!/bin/sh\necho \"$*\" >> \"$0.asked\"\n").unwrap();
+        fs::set_permissions(&codex, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let test = "infrastructure::codex::codex_plan::tests::asks_for_the_limits";
+        let ran = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", test, "--ignored", "--nocapture"]).env("HOME", home.path()).env("KAEL_CONFIG_DIR", home.path().join("kael")).env("CODEX_BIN", &codex).output().unwrap();
+        assert!(ran.status.success(), "{}{}", String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));
+        assert_eq!(fs::read_to_string(home.path().join("codex.asked")).unwrap(), "app-server\napp-server --disable plugins\n");
+    }
+
+    #[tokio::test]
+    #[ignore = "run by a_yes_to_a_plugin_keeps_plugins_out_of_the_server_for_the_limits"]
+    async fn asks_for_the_limits() {
+        let (codex, kael) = (std::env::var("CODEX_BIN").unwrap(), PathBuf::from(std::env::var_os("KAEL_CONFIG_DIR").unwrap()));
+        assert_eq!(fetch(&codex).await, None);
+        crate::infrastructure::plugin_list::expect(&kael, crate::infrastructure::mcp_list::Provider::Codex, "demo@shop").unwrap();
+        assert_eq!(fetch(&codex).await, None);
+    }
+
     const SAMPLE: &str = r#"{"type":"event_msg","payload":{"type":"token_count","rate_limits":{"limit_id":"codex","primary":{"used_percent":15.0,"window_minutes":300,"resets_at":1795124089},"secondary":{"used_percent":21.0,"window_minutes":10080,"resets_at":1795508228}}}}"#;
 
     fn temp_dir() -> PathBuf {

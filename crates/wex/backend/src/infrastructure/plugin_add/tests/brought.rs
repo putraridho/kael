@@ -1,5 +1,7 @@
 //! The plugins of a marketplace that Codex brings along when one of it is added.
 
+use super::super::change::Has;
+use super::super::others::Others;
 use super::*;
 
 #[cfg(unix)]
@@ -12,6 +14,33 @@ fn what_codex_brings_along_waits_where_it_changed_and_only_there() {
 fn is_very_big(home: &Home, name: &str) {
     let folder = home.held(name, Provider::Codex).files.unwrap().folder;
     std::fs::File::create(folder.join("data.bin")).unwrap().set_len(130 << 20).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn only_what_can_come_along_has_a_yes_meanwhile() {
+    in_a_home("brought::known_meanwhile");
+}
+
+#[test]
+#[ignore = "run by only_what_can_come_along_has_a_yes_meanwhile"]
+fn known_meanwhile() {
+    let home = Home::here();
+    let plugins = [("one@shop", true), ("two@shop", true), ("off@shop", false), ("one@else", true), ("shop", true)];
+    write(&home.at(".codex/config.toml"), &plugins.map(|(id, is_on)| format!("[plugins.\"{id}\"]\nenabled = {is_on}\n")).concat());
+    for (name, market) in plugins.iter().filter_map(|(id, _)| id.split_once('@')) {
+        write(&home.at(&format!(".codex/plugins/cache/{market}/{name}/1/.codex-plugin/plugin.json")), &json!({ "name": name }).to_string());
+    }
+    let had = Has::now(&home.sources(), Provider::Codex);
+    let known = |provider: Provider, origin: &Origin| {
+        Others::known(&home.sources(), &home.at("kael"), provider, &had, ("two@shop", origin)).unwrap();
+        let kept = std::fs::read_to_string(home.at("kael/plugins-approved")).unwrap_or_default();
+        ["one@shop", "two@shop", "off@shop", "one@else"].into_iter().filter(|id| kept.contains(id)).collect::<Vec<_>>()
+    };
+    let repo = Origin::Repo(Repo::read("o/shop").unwrap());
+    assert!(known(Provider::Codex, &Origin::Folder(home.at("shop"))).is_empty(), "Codex reads a folder as it is");
+    assert!(known(Provider::Claude, &repo).is_empty());
+    assert_eq!(known(Provider::Codex, &repo), ["one@shop"], "nothing comes from another marketplace, and what is off stays off");
 }
 
 /// `solo` and `kept` have a yes; the others were there before Kael.
