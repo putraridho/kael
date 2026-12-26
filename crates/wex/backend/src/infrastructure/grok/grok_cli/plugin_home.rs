@@ -103,7 +103,7 @@ fn without_in(state: &Path, names: &[String], (real, system): (&Path, &Path), ha
     if required.is_none() && mirror.join(REQUIRED).symlink_metadata().is_ok_and(|about| about.is_file()) {
         let _ = std::fs::remove_file(mirror.join(REQUIRED));
     }
-    let left = std::fs::read_dir(&mirror).into_iter().flatten().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).filter(|name| is_a_copy(name) && ![CONFIG, REQUIRED].contains(&name.as_str()));
+    let left = std::fs::read_dir(&mirror).into_iter().flatten().flatten().filter(|entry| entry.file_type().is_ok_and(|kind| !kind.is_symlink())).map(|entry| entry.file_name().to_string_lossy().into_owned()).filter(|name| is_a_copy(name) && ![CONFIG, REQUIRED].contains(&name.as_str()));
     let own: Vec<String> = own.into_iter().chain(left).collect();
     let _ = sync_mirror_without(real, &mirror, &own);
     let mut config = read(real.join(CONFIG)).unwrap_or_default();
@@ -320,8 +320,10 @@ mod tests {
         clean(&homes, &real, None);
         assert!(!real.join("memories").exists(), "a turn can be at it");
         ["memories", "trusted.toml", "config.tmp-1-1"].iter().for_each(|name| std::fs::File::open(mine.join(name)).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(90)).unwrap());
-        clean(&homes, &folder.path().join("another"), None);
-        assert!(!folder.path().join("another").exists() && !real.join("memories").exists(), "it is of another home");
+        let another = folder.path().join("another");
+        std::fs::create_dir_all(&another).unwrap();
+        clean(&homes, &another, None);
+        assert!(std::fs::read_dir(&another).unwrap().next().is_none() && !real.join("memories").exists(), "it is of another home");
         clean(&homes, &real, None);
         assert!(real.join("memories/one").exists() && real.join("trusted.toml").exists() && mine.join("memories").is_symlink());
         assert!(mine.join(CONFIG).is_file() && !real.join(CONFIG).exists() && !real.join("config.tmp-1-1").exists(), "a key can be in it");
@@ -338,5 +340,18 @@ mod tests {
         }
         assert_eq!(std::fs::read_to_string(mine.join("skills.aside/one")).unwrap(), "first", "what is aside is never written over");
         assert_eq!(std::fs::read_to_string(mine.join("skills/one")).unwrap(), "second");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_called_almost_like_a_copy_is_there_in_each_turn() {
+        let folder = Dir::new();
+        let (real, state, etc) = (folder.path().join("grok"), folder.path().join("state"), folder.path().join("etc"));
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::write(real.join("config.json"), "{}").unwrap();
+        for turn in 0..3 {
+            let mine = PathBuf::from(&without_in(&state, &["demo".to_string()], (&real, &etc), false).unwrap()[0].1);
+            assert!(mine.join("config.json").exists(), "turn {turn}");
+        }
     }
 }

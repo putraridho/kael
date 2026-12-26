@@ -120,13 +120,11 @@ pub(in crate::infrastructure) fn with_what_it_says_now(plugins: &Path, id: &str,
 }
 
 /// The plugins that Claude Code installs with `id` in `folder`, as its manifest and its marketplace name
-/// them now.
-pub(in crate::infrastructure) fn comes_with_now(plugins: &Path, id: &str, folder: &Path) -> Vec<String> {
-    let entry = match Markets::of(plugins).entry(id) {
-        Told::Entry(entry) => entry.whole,
-        _ => Value::Null,
-    };
-    Manifest::of(folder, Provider::Claude).comes_with(&entry)
+/// them now; `None` when Kael can't read one of these, since Claude Code can read more.
+pub(in crate::infrastructure) fn comes_with_now(plugins: &Path, id: &str, folder: &Path) -> Option<Vec<String>> {
+    let Told::Entry(entry) = Markets::of(plugins).entry(id) else { return None };
+    let manifest = Manifest::of(folder, Provider::Claude);
+    (!manifest.is_unread()).then(|| manifest.comes_with(&entry.whole))
 }
 
 /// `entry` as it counts for an installed copy: the parts are those that it had then, which the

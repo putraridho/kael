@@ -13,7 +13,9 @@ use crate::infrastructure::codex::codex_cli::CodexBackend;
 use crate::infrastructure::codex::codex_hooks;
 use crate::infrastructure::mcp_project_servers::claude_may_list;
 use crate::infrastructure::grok::grok_cli::GrokBackend;
+use crate::infrastructure::mcp_discovery::McpScope;
 use crate::infrastructure::mcp_list::Provider;
+use crate::infrastructure::{mcp_health_check, mcp_provider_cli};
 use crate::infrastructure::plugin_list::{keep, read, CodexHook, Files, For, Parts, Server, Sources};
 use crate::{Backend, TurnRequest};
 
@@ -33,7 +35,7 @@ fn in_a_home(test: &str) {
     write(&at(".codex/config.toml"), "[plugins.\"mine@m\"]\n[mcp_servers.own]\ncommand = \"x\"\n");
     let ran = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", &format!("infrastructure::plugin_hold::wired::{test}"), "--ignored", "--nocapture"])
-        .envs([("HOME", at("")), ("CLAUDE_CONFIG_DIR", at(".claude")), ("CODEX_HOME", at(".codex")), ("KAEL_CONFIG_DIR", at("kael"))])
+        .envs([("HOME", at("")), ("CLAUDE_CONFIG_DIR", at(".claude")), ("CODEX_HOME", at(".codex")), ("KAEL_CONFIG_DIR", at("kael")), ("CODEX_BIN", at("codex-asked"))])
         .output()
         .unwrap();
     assert!(ran.status.success(), "{}{}", String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));
@@ -95,6 +97,15 @@ fn codex_in_its_home() {
     let config = CodexBackend::new("codex", "workspace-write").thread_config(&turn()).unwrap();
     assert_eq!(config["plugins"], json!({ "asked@m": { "enabled": false } }));
     assert_eq!(Holds::of(&turn().dir, &[]).codex.len(), 1);
+    write(&turn().dir.join(".codex/config.toml"), "[plugins.\"asked@m\"]\n[plugins.\"a\\\"b\u{7f}@m\"]\n".replace('\u{7f}', "\\u007f").as_str());
+    let bin = home().join("codex-asked");
+    write(&bin, "#!/bin/sh\necho \"$@\" >> \"$0.log\"\necho '[]'\n");
+    std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    assert!(mcp_health_check::check(McpScope::Codex, Some(&turn().dir)).is_ok());
+    assert!(mcp_provider_cli::login_command(McpScope::Codex, "maps", &turn().dir).unwrap().status().unwrap().success());
+    let off = r#"-c plugins={"a\U00000022b\U0000007F@m"={enabled=false},"asked@m"={enabled=false}} mcp"#;
+    let log = std::fs::read_to_string(home().join("codex-asked.log")).unwrap();
+    assert_eq!(log.lines().collect::<Vec<_>>(), [format!("{off} list --json"), format!("{off} login maps")], "both call the servers of plugins");
 }
 
 #[test]
@@ -123,7 +134,15 @@ fn grok_in_its_home() {
     write(&home().join(".grok/config.toml"), "[sandbox]\nprofile = \"strict\"\n");
     args();
     assert!(grok.refusal().unwrap().message.contains("sandbox (strict) while Kael keeps a plugin from it. Look at mine in /plugins"));
+    std::fs::remove_file(home().join(".grok/config.toml")).unwrap();
+    let held = grok.command(&turn());
+    let mine = held.as_std().get_envs().find_map(|(name, value)| (name == "GROK_HOME").then(|| PathBuf::from(value.unwrap()))).unwrap();
+    std::fs::create_dir_all(mine.join("memories")).unwrap();
+    std::fs::File::open(mine.join("memories")).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(90)).unwrap();
     hook("seen");
+    args();
+    assert!(home().join(".grok/memories").is_dir(), "what Grok made in the held turn is there after the yes");
+    write(&home().join(".grok/config.toml"), "[sandbox]\nprofile = \"strict\"\n");
     args();
     assert!(grok.refusal().is_none(), "Grok's own home is no home of links");
     let key = || GrokBackend::new("grok").with_env(vec![("GROK_HOME".into(), "links".into())]);

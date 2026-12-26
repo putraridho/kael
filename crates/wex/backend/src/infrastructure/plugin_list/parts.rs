@@ -366,6 +366,10 @@ impl Manifest {
         all
     }
 
+    pub fn is_unread(&self) -> bool {
+        self.unread.is_some()
+    }
+
     /// The settings that it asks the person for.
     pub fn asks_for(&self) -> Vec<String> {
         self.whole["userConfig"].as_object().into_iter().flatten().map(|(name, _)| name.clone()).collect()

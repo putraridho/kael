@@ -207,8 +207,14 @@ pub(super) fn is_its_note(provider: Provider, folder: &Path, at: &Path) -> bool 
 /// Whether the file `at` with this `text` is one of the notes of `provider`, by its name and by what it
 /// says, so that it is no script under a note's name. One of Claude Code's says nothing, a number, or some
 /// of them and of plain words with their names, and Codex's says where the plugin came from.
+/// Claude Code writes `10672.tmp.8df4d5a7` first, and then calls it `10672`.
+/// FOUND with claude 2.1.358 (2026-12-26).
 fn is_a_note(provider: Provider, at: &Path, text: &[u8]) -> bool {
-    let is_a_number = || at.file_name().is_some_and(|name| name.to_string_lossy().bytes().all(|digit| digit.is_ascii_digit()));
+    let is_a_number = || at.file_name().is_some_and(|name| {
+        let name = name.to_string_lossy();
+        let number = name.split_once(".tmp.").filter(|(_, rest)| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric())).map_or(&*name, |(number, _)| number);
+        !number.is_empty() && number.bytes().all(|digit| digit.is_ascii_digit())
+    });
     let is_called_so = at == Path::new(LEFT_AT) || at.parent() == Some(Path::new(USERS)) && is_a_number();
     let is_plain = |text: &str| text.chars().all(|c| c.is_ascii_alphanumeric() || " :.,+-_/".contains(c));
     let is_flat = |(name, value): (&String, &Value)| is_plain(name) && value.as_str().map_or(!value.is_array() && !value.is_object(), is_plain);
