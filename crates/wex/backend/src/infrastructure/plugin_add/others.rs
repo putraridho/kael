@@ -61,9 +61,11 @@ impl Others {
     }
 
     /// Drop them again where the plugin is as it was. Where Kael can't look at all of one, its folder says
-    /// that, which has the version in its name.
+    /// that, which has the version in its name. One that changed waits as one without a yes of the person's.
     pub(super) fn settle(&self, user: &Path, now: &Has) -> Result<(), String> {
-        let is_as_it_was = |(id, was): &&(String, There)| now.unread.is_none() && now.own(id).is_none_or(|held| there(held) == *was);
-        self.0.iter().filter(is_as_it_was).try_for_each(|(id, _)| forget(user, CODEX, id))
+        self.0.iter().filter(|_| now.unread.is_none()).try_for_each(|(id, was)| match now.own(id) {
+            Some(held) if held.given.is_none() && there(held) != *was => expect(user, CODEX, id),
+            _ => forget(user, CODEX, id),
+        })
     }
 }
