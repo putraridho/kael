@@ -535,7 +535,9 @@ fn has_claudes_too_in_its_home() {
     assert_eq!(home.add(&demo, &[GROK]), [Err(turned_off.into())], "it was turned off after the page was read");
     assert!(home.log("grok").is_empty());
 
-    std::fs::remove_file(home.at(".claude/plugins/installed_plugins.json")).unwrap();
+    let list = home.at(".claude/plugins/installed_plugins.json");
+    let installed = std::fs::read_to_string(&list).unwrap();
+    std::fs::remove_file(&list).unwrap();
     let said = home.add(&demo, &[GROK])[0].clone().unwrap_err();
     assert_eq!(said, "Grok takes demo@shop of Claude Code's before it, so Kael deleted it there again");
     assert!(home.log("grok").contains("plugin uninstall demo") && home.have().iter().all(|listed| listed.by(GROK).is_none()));
@@ -548,6 +550,7 @@ fn has_claudes_too_in_its_home() {
     std::fs::remove_dir_all(home.at(".grok/installed-plugins")).unwrap();
     std::fs::remove_file(home.at("kael/plugins-approved")).unwrap();
     write(&settings, "{}");
+    write(&list, &installed);
     let fresh = home.read("~/shop", "demo");
     assert_eq!(why(&fresh, GROK), "", "Claude Code's settings don't name that one any more, and Grok takes its own");
     assert_eq!(home.add(&fresh, &[GROK]), [Ok(())]);
