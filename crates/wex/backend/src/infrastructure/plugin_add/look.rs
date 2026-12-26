@@ -33,6 +33,8 @@ pub(super) enum Named {
     Repo(Repo, Option<String>),
 }
 
+/// The pages of a repository on GitHub that people copy the link of when they mean the repository.
+const PAGES: [&str; 9] = ["actions", "branches", "commits", "discussions", "issues", "pulls", "releases", "tags", "wiki"];
 const ON_GITHUB: [&str; 6] = ["https://github.com/", "http://github.com/", "github.com/", "https://www.github.com/", "http://www.github.com/", "www.github.com/"];
 
 /// `text` without the quotes, or the `\ ` for a blank, that a terminal puts around a folder that is
@@ -71,6 +73,7 @@ pub(super) fn named(text: &str, home: Option<&Path>) -> Option<Named> {
                 Repo::read(&format!("{owner}/{repo}@{at}")).map(|repo| Named::Repo(repo, folder))
             }
             [owner, repo, "tree", at, folder @ ..] => Repo::read(&format!("{owner}/{repo}@{at}")).map(|repo| Named::Repo(repo, folder.first().map(|folder| folder.to_string()))),
+            [owner, repo, page, ..] if PAGES.contains(page) => Repo::read(&format!("{owner}/{repo}")).map(|repo| Named::Repo(repo, None)),
             _ => None,
         };
     }
@@ -100,7 +103,8 @@ pub fn look_in(text: &str, home: Option<&Path>, dir: &Path, have: &[Listed], sto
             bare(Source::Folder(folder.clone()), &folder, have, stop)
         }
         Named::Repo(repo, None) => {
-            let (files, commit) = first_files(&repo, stop)?;
+            let hint = repo.at.as_ref().filter(|_| text.contains('#')).map(|at| format!(". Kael takes what is after the # for a branch: leave #{at} out for the usual one")).unwrap_or_default();
+            let (files, commit) = first_files(&repo, stop).map_err(|why| if why.contains("remote ref") { why + &hint } else { why })?;
             if has_a_list(files.path()) {
                 return of_repo(&repo, &files, &commit).and_then(no_borrowed_name).map(Found::Marketplace);
             }

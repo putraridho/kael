@@ -179,7 +179,7 @@ fn a_github_name_that_ends_in_git_is_that_repository() {
 
 #[test]
 fn a_place_is_taken_as_people_copy_it() {
-    for (text, shown) in [("http://github.com/o/r", "o/r"), ("HTTPS://GitHub.com/o/r", "o/r"), ("https://github.com/o/r/blob/main/README.md", "o/r@main")] {
+    for (text, shown) in [("http://github.com/o/r", "o/r"), ("HTTPS://GitHub.com/o/r", "o/r"), ("https://github.com/o/r/blob/main/README.md", "o/r@main"), ("https://github.com/o/r/issues", "o/r"), ("github.com/o/r/wiki/Home", "o/r")] {
         let Some(look::Named::Repo(repo, folder)) = look::named(text, None) else { panic!("{text}") };
         assert_eq!((repo.shown().as_str(), folder), (shown, None), "{text}");
     }
@@ -190,5 +190,18 @@ fn a_place_is_taken_as_people_copy_it() {
     assert_eq!(folder("\"~/shop\""), Some("/home/me/shop".into()));
     #[cfg(unix)]
     assert_eq!(folder("/my\\ shop"), Some("/my shop".into()));
-    assert!(!is_a_place("'words to look for'"));
+    assert!(!is_a_place("'words to look for'") && !is_a_place("https://github.com/o/r/settings"));
+}
+
+#[test]
+fn a_part_of_a_page_that_is_no_branch_is_named() {
+    let root = Dir::new();
+    write(&root.path().join("SKILL.md"), "Hi");
+    for words in [&["init", "-q"][..], &["add", "."], &["commit", "-q", "-m", "one"]] {
+        git(root.path(), words);
+    }
+    let look = |end: &str| look_in(&format!("file://{}{end}", root.path().display()), None, root.path(), &[], &Stop::default());
+    let said = look("#installation").unwrap_err();
+    assert!(said.contains("remote ref") && said.ends_with("Kael takes what is after the # for a branch: leave #installation out for the usual one"), "{said}");
+    assert!(look("").is_ok());
 }
