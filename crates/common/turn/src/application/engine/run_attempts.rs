@@ -131,11 +131,19 @@ impl Engine {
             let asked = Asked { judged: &judged, signals: signals.as_ref(), prompt, base: &base, excluded: &excluded, attempts: tries - 1 };
             let mut attempt = self.run_attempt(chosen, &with_steered(prompt, &allowed), asked, ui, cancel, may_escalate).await;
             self.work.typed.extend(attempt.steered.iter().cloned());
-            if self.sessions.session_id(provider).is_some() && attempt.result.as_ref().is_err_and(|e| e.message == kael_backend::KEEPS_OLD_FOLDERS) {
+            let has_thread = self.sessions.session_id(provider).is_some() || self.sessions.own_chat_of(provider).is_some();
+            if let Some(why) = attempt.lost_thread().filter(|_| has_thread) {
+                steered.extend(attempt.steered.iter().cloned());
+                self.log_attempt(&attempt, &jev, attempts, &notes);
+                if let Some(usage) = attempt.result.as_ref().err().and_then(|e| e.usage) {
+                    self.guards.record_spend(provider, attempt.chosen.spec.id, &usage);
+                    self.quality.add_spend(provider, attempt.chosen.spec.id, &usage);
+                }
                 self.sessions.start_anew(provider);
-                ui.note(&format!("[folders] {provider} goes on in a new thread: {}", kael_backend::KEEPS_OLD_FOLDERS));
+                let about = if why == kael_backend::KEEPS_OLD_FOLDERS { "folders" } else { "chat" };
+                ui.note(&format!("[{about}] {provider} goes on in a new thread, with the chat so far as text: {why}"));
                 moves += 1;
-                next = Some(attempt.chosen);
+                next = Some(attempt.chosen).filter(|_| self.may_have_the_chat(provider));
                 continue;
             }
             if let (Some(by), false) = (attempt.blocked, attempt.cancelled) {

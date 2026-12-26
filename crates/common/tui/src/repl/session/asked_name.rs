@@ -63,7 +63,8 @@ impl Repl {
         let text = match new {
             Some(NewName::Taken { was }) => {
                 let was = was.map(|was| format!(" (it was \u{201c}{}\u{201d})", clean(&was))).unwrap_or_default();
-                format!("{} {chat} is now called \u{201c}{name}\u{201d}{}", Notice::Done.paint(style), style.dim(&was))
+                let kept = if chat == "this session" && self.engine.sessions.is_only_read() { " (kept with your first message)" } else { "" };
+                format!("{} {chat} is now called \u{201c}{name}\u{201d}{}", Notice::Done.paint(style), style.dim(&format!("{was}{kept}")))
             }
             Some(NewName::Same) => format!("  {}", style.dim(&format!("\u{201c}{name}\u{201d} still fits {chat}, so the name stays."))),
             Some(NewName::NamedMeanwhile) => format!("  {}", style.dim(&format!("You named {chat} yourself meanwhile, so that name stays."))),

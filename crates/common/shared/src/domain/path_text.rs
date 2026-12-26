@@ -1,9 +1,11 @@
 //! Paths named in a prompt, and glob matching on them. Pure text work: no policy, no IO.
 
+use std::borrow::Cow;
 use std::path::Path;
 
 /// The raw and unwrapped words of a prompt, relative to `root`.
 pub fn mentioned_paths(root: &Path, prompt: &str, home: Option<&str>) -> Vec<String> {
+    let prompt = without_a_spaced_root(root, prompt);
     let wrapper = |c: char| matches!(c, '"' | '\'' | '`' | '(' | ')' | '[' | ']' | '<' | '>' | ',' | ';' | '?' | '!' | ':');
     prompt
         .split_whitespace()
@@ -21,6 +23,16 @@ pub fn mentioned_paths(root: &Path, prompt: &str, home: Option<&str>) -> Vec<Str
         .filter(|w| !w.is_empty())
         .map(|w| relative(root, w, home))
         .collect()
+}
+
+/// A `root` with a space in it would be cut into words: its paths are written from there instead.
+fn without_a_spaced_root<'a>(root: &Path, prompt: &'a str) -> Cow<'a, str> {
+    let root = root.to_string_lossy();
+    let root = root.trim_end_matches('/');
+    if !root.contains(char::is_whitespace) {
+        return Cow::Borrowed(prompt);
+    }
+    Cow::Owned(prompt.replace(&format!("{root}/"), "./").replace(&format!("{}/", root.replace(' ', "\\ ")), "./"))
 }
 
 fn strip_location_suffixes(mut path: &str) -> &str {
@@ -147,6 +159,14 @@ mod tests {
         for (pat, path) in no {
             assert!(!glob_matches(pat, path), "{pat} should not match {path}");
         }
+    }
+
+    #[test]
+    fn a_root_with_a_space_in_it_is_taken_off_too() {
+        for prompt in ["cat \"/work/my app/secrets/a key\"", "read /work/my\\ app/secrets/key now", "/work/my app/src/../secrets/key"] {
+            assert!(mentioned_paths(Path::new("/work/my app"), prompt, None).iter().any(|path| glob_matches("secrets/**", path)), "{prompt}");
+        }
+        assert!(!mentioned_paths(Path::new("/work/my app"), "/work/other app/secrets/key", None).iter().any(|path| glob_matches("secrets/**", path)));
     }
 
     #[test]

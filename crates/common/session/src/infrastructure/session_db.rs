@@ -9,6 +9,7 @@
 //! them where they are as a backup.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -83,6 +84,11 @@ CREATE VIRTUAL TABLE IF NOT EXISTS sessions_text USING fts5 (key UNINDEXED, text
 /// program ignores the table (and does not know the index may lag).
 const UNINDEXED: &str = "CREATE TABLE IF NOT EXISTS sessions_unindexed (id INTEGER PRIMARY KEY);";
 
+/// The ids that providers' CLIs gave the conversations of saved sessions, also those a session no
+/// longer goes on with: a chat of one of these is Kael's, not one started in the provider's app.
+/// Not part of the layout number, like [`UNINDEXED`].
+const CLI_THREADS: &str = "CREATE TABLE IF NOT EXISTS cli_threads (id TEXT PRIMARY KEY) WITHOUT ROWID;";
+
 /// One stored session.
 #[derive(Debug, Clone)]
 pub struct Row {
@@ -138,6 +144,7 @@ pub fn open(state_dir: &Path) -> std::io::Result<Connection> {
         )));
     }
     conn.execute_batch(UNINDEXED)
+        .and_then(|()| conn.execute_batch(CLI_THREADS))
         .and_then(|()| conn.execute_batch(plan_db::TABLE))
         .and_then(|()| conn.execute_batch(task_db::TABLE))
         .map_err(io)?;
@@ -336,6 +343,9 @@ fn insert(conn: &Connection, key: &Path, saved: &SavedSession, rev: u64) -> std:
     )
     .and_then(|mut stmt| stmt.execute(params![key, saved.project, to_i64(saved.saved_ms), to_i64(saved.sessions.turns() as u64), to_i64(rev), body, title, providers, mark_key]))
     .map_err(io)?;
+    for id in saved.sessions.ids.values() {
+        note_thread(conn, id)?;
+    }
     conn.prepare_cached("INSERT OR IGNORE INTO sessions_unindexed (id) SELECT id FROM sessions WHERE key = ?1")
         .and_then(|mut stmt| stmt.execute(params![key]))
         .map_err(io)?;
@@ -677,6 +687,21 @@ pub fn delete_many(conn: &mut Connection, keys: &[PathBuf]) -> std::io::Result<u
     Ok(found)
 }
 
+/// Keeps the id a provider's CLI gave one of Kael's conversations.
+pub fn note_thread(conn: &Connection, id: &str) -> std::io::Result<()> {
+    conn.prepare_cached("INSERT OR IGNORE INTO cli_threads (id) VALUES (?1)").and_then(|mut stmt| stmt.execute(params![id])).map_err(io)?;
+    Ok(())
+}
+
+/// Every id a provider's CLI gave a conversation of `project`'s sessions, and of any session saved
+/// since those ids are kept apart.
+pub fn cli_threads(conn: &Connection, project: &str) -> std::io::Result<HashSet<String>> {
+    let sql = "SELECT id FROM cli_threads UNION SELECT each.value FROM sessions, json_each(sessions.body, '$.sessions.ids') AS each WHERE project = ?1 AND each.type = 'text'";
+    let mut stmt = conn.prepare(sql).map_err(io)?;
+    let ids = stmt.query_map(params![project], |r| r.get(0)).map_err(io)?.filter_map(Result::ok).collect();
+    Ok(ids)
+}
+
 /// The statements of one delete. The caller holds the transaction.
 fn delete_in(conn: &Connection, key: &Path) -> std::io::Result<bool> {
     let text = key_text(key);
@@ -779,6 +804,33 @@ mod tests {
         assert!(exists(&db, &key));
         assert!(delete(&mut db, &key).unwrap());
         assert!(get(&db, &key).unwrap().is_none());
+    }
+
+    #[test]
+    fn the_conversations_kael_had_stay_known_after_their_session_is_gone() {
+        let state = temp("threads");
+        let mut db = open(&state).unwrap();
+        let key = state.join("sessions/x/1-1.json");
+        let mut one = saved("/p", "hi", "ok", 1);
+        one.sessions.set_session_id(ProviderId::Codex, "first".into());
+        let rev = save(&mut db, &key, &one, None, |_| unreachable!()).unwrap().rev;
+        one.sessions.set_session_id(ProviderId::Codex, "second".into());
+        save(&mut db, &key, &one, Some(rev), |_| unreachable!()).unwrap();
+        delete(&mut db, &key).unwrap();
+        assert_eq!(cli_threads(&db, "/p").unwrap(), HashSet::from(["first".to_string(), "second".to_string()]));
+    }
+
+    #[test]
+    fn sessions_saved_before_their_conversations_were_kept_apart_count_too() {
+        let state = temp("old-threads");
+        let mut db = open(&state).unwrap();
+        for project in ["/p", "/other"] {
+            let mut one = saved(project, "hi", "ok", 1);
+            one.sessions.set_session_id(ProviderId::Grok, format!("of {project}"));
+            save(&mut db, &state.join(format!("sessions/{}/1-1.json", &project[1..])), &one, None, |_| unreachable!()).unwrap();
+        }
+        db.execute("DELETE FROM cli_threads", []).unwrap();
+        assert_eq!(cli_threads(&db, "/p").unwrap(), HashSet::from(["of /p".to_string()]));
     }
 
     fn count(db: &Connection, table: &str) -> i64 {

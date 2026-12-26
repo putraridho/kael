@@ -31,6 +31,14 @@ fn command_is_headless_with_scoped_permissions() {
 }
 
 #[test]
+fn a_headless_copy_is_made_of_the_session_it_resumes() {
+    let mut b = backend();
+    assert!(b.copy_session(None));
+    assert!(args(&b.command(&req(Some("abc")))).ends_with(&["--resume".to_string(), "abc".into(), "--fork-session".into()]));
+    assert!(!args(&b.command(&req(None))).iter().any(|x| x == "--fork-session"));
+}
+
+#[test]
 fn a_set_effort_reaches_headless_grok_and_none_passes_nothing() {
     assert!(!args(&backend().command(&req(None))).iter().any(|a| a == "--reasoning-effort"));
     for effort in crate::Effort::ALL {
@@ -100,4 +108,13 @@ fn a_run_that_nobody_can_answer_goes_over_acp_in_auto_mode_only() {
         assert_eq!(b.stdin_payload(&r).is_some_and(|line| line.contains("initialize")), mode == Mode::Auto);
     }
     assert!(!b.interactive() && !b.supports_mcp());
+}
+
+#[test]
+fn a_copy_is_asked_for_over_acp_too() {
+    let mut b = GrokBackend::new("grok").over_acp();
+    assert!(b.copy_session(None));
+    b.stdin_payload(&req(Some("abc")));
+    b.parse_line(r#"{"id":1,"result":{"protocolVersion":1}}"#);
+    assert!(b.take_responses().join("").contains("_x.ai/session/fork"));
 }

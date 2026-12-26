@@ -11,6 +11,7 @@ use crate::permissions_command::PermissionsCmd;
 use crate::repl::extended_commands::ExtCmd as TeamCmd;
 use crate::repl::session_cmds::instructions::InitCmd;
 use crate::repl::guard_commands::GuardCmd;
+use crate::repl::library_command::SessionsCmd;
 use crate::repl::project_command::ProjectCmd;
 use kael_approval::application::extensions::ExtCmd;
 
@@ -43,9 +44,14 @@ pub fn while_working(cmd: &Command) -> WhileWorking {
     }
 }
 
+/// Whether `cmd` names the conversation it goes on in, or a new one.
+pub fn opens_a_conversation(cmd: &Command) -> bool {
+    matches!(cmd, Command::New | Command::Clear | Command::Resume(Some(_)) | Command::Fork(Some(_)) | Command::Sessions(SessionsCmd::OwnChats { pick: Some(_), .. }))
+}
+
 /// Whether `cmd` goes on in another conversation, or may: `/resume` and `/fork` let the person pick.
 pub fn leaves_conversation(cmd: &Command) -> bool {
-    matches!(cmd, Command::New | Command::Clear | Command::Resume(_) | Command::Fork(_))
+    opens_a_conversation(cmd) || matches!(cmd, Command::Resume(_) | Command::Fork(_))
 }
 
 /// Whether `cmd` changes something the session keeps, so the next command and the session itself
@@ -125,10 +131,13 @@ mod tests {
 
     #[test]
     fn what_may_open_another_conversation_is_known() {
-        for line in ["/new", "/clear", "/resume", "/resume 2", "/fork", "/fork 2"] {
-            assert!(leaves_conversation(&parse(line)), "{line}");
+        for line in ["/new", "/clear", "/resume 2", "/fork 2", "/sessions import codex 2"] {
+            assert!(leaves_conversation(&parse(line)) && opens_a_conversation(&parse(line)), "{line}");
         }
-        for line in ["/undo", "/compact", "/rename", "fix it"] {
+        for line in ["/resume", "/fork"] {
+            assert!(leaves_conversation(&parse(line)) && !opens_a_conversation(&parse(line)), "{line}");
+        }
+        for line in ["/sessions import codex", "/sessions", "/undo", "/compact", "/rename", "fix it"] {
             assert!(!leaves_conversation(&parse(line)), "{line}");
         }
     }

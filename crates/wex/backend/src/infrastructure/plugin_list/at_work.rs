@@ -13,7 +13,7 @@ use super::switches;
 use crate::infrastructure::mcp_change::files::same_file;
 use crate::infrastructure::mcp_list::Provider;
 use crate::infrastructure::mcp_project_servers::settings;
-use crate::infrastructure::utc_time;
+use kael_shared::domain::utc;
 
 const FOLDER: &str = "plugins-at-work";
 /// Beside each file of [`FOLDER`]. Locked while its Kael lives.
@@ -68,7 +68,7 @@ impl Standing {
             if let Some(install) = install {
                 let stand = all.entry(id.clone()).or_default();
                 stand.version = Some(install["version"].as_str().unwrap_or_default().into());
-                stand.since = install["installedAt"].as_str().and_then(utc_time::parse_utc);
+                stand.since = install["installedAt"].as_str().and_then(utc::parse_utc);
             }
         }
         Self(all)
