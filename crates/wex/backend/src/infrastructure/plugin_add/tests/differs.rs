@@ -986,6 +986,43 @@ fn is_renamed_and_said_no_more() {
     assert_eq!((state("late"), state("own")), (State::On, State::On));
 }
 
+/// It left and another came since the last look, whatever the marketplace says of it by now.
+#[cfg(unix)]
+#[test]
+fn one_that_left_since_the_last_look_was_swapped() {
+    in_a_home("differs::has_left_and_is_listed");
+}
+
+#[test]
+#[ignore = "run by one_that_left_since_the_last_look_was_swapped"]
+fn has_left_and_is_listed() {
+    let home = Home::here();
+    home.shop_is_a_repository();
+    assert_eq!(home.add(&home.read("o/shop", "demo"), &[Provider::Claude]), [Ok(())]);
+    let holds = |id: &str| Holds::from(&home.sources(), &[]).claude.get(id).copied();
+    assert_eq!(holds("demo@shop"), None);
+    home.claude("plugin uninstall demo@shop");
+    home.claude("plugin install bare@shop --scope user");
+    assert_eq!(holds("bare@shop"), Some(false), "demo is listed again, and gone here");
+    let yes = home.held("bare", Provider::Claude).waits.unwrap().yes.unwrap();
+    keep(&home.at("kael"), &yes).unwrap();
+    assert_eq!(holds("bare@shop"), None);
+    assert_eq!(crate::infrastructure::plugin_list::take_back(&home.at("kael"), &yes), Ok(true));
+    assert_eq!(holds("bare@shop"), Some(false), "it waited before the yes");
+
+    home.claude("plugin uninstall bare@shop");
+    home.claude("plugin install demo@shop --scope user");
+    let list = home.at(".claude/plugins/marketplaces/shop/.claude-plugin/marketplace.json");
+    let mut shop: Value = serde_json::from_str(&std::fs::read_to_string(&list).unwrap()).unwrap();
+    shop["plugins"].as_array_mut().unwrap().retain(|entry| entry["name"] != "demo");
+    shop["renames"] = (0..5000).map(|at| (if at == 0 { "demo".into() } else { format!("n{at}") }, json!(if at == 4999 { "needy".into() } else { format!("n{}", at + 1) }))).collect::<serde_json::Map<_, _>>().into();
+    write(&list, &shop.to_string());
+    assert_eq!((holds("needy@shop"), home.yeses()), (None, 2), "nobody gives one so many names");
+    home.claude("plugin uninstall demo@shop");
+    home.claude("plugin install needy@shop --scope user");
+    assert_eq!((holds("needy@shop"), home.yeses()), (Some(false), 3));
+}
+
 /// Claude Code fetches one that is on and not here when it starts, and runs it in that same turn.
 #[cfg(unix)]
 #[test]

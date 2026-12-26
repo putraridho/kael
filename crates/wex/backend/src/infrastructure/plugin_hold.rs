@@ -70,10 +70,10 @@ pub(super) fn trust_in_codex(user: Option<&Path>, held: &Held) -> Result<(), Str
     done.and(kept)
 }
 
-/// Take back the person's yeses to `plugin`.
-pub fn take_back_yes(dir: &Path, plugin: &Listed) -> Result<(), String> {
+/// Take back the person's yeses to `plugin`, and tell whether it waits for one again.
+pub fn take_back_yes(dir: &Path, plugin: &Listed) -> Result<bool, String> {
     let user = Places::from_env(dir).user.ok_or("there is no folder that has it")?;
-    plugin.given().iter().filter_map(|held| held.given.as_ref()).try_for_each(|yes| take_back(&user, yes))
+    plugin.given().iter().filter_map(|held| held.given.as_ref()).try_fold(false, |waits, yes| Ok(take_back(&user, yes)? || waits))
 }
 
 /// Something that a person is told of a plugin before they look for it.

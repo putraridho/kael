@@ -77,15 +77,19 @@ impl Markets {
     }
 
     /// What the marketplace of the plugin `id` calls it now, one name after the other; empty where it is still
-    /// called so.
-    pub fn renamed(&mut self, id: &str) -> Vec<String> {
-        let (Told::Unknown, Some((name, market))) = (self.entry(id), id.rsplit_once('@')) else { return Vec::new() };
-        let Some(Ok(Market { list, .. })) = self.read.get(market) else { return Vec::new() };
+    /// called so. `None` when there are more names than anybody would give one.
+    pub fn renamed(&mut self, id: &str) -> Option<Vec<String>> {
+        const MOST: usize = 20;
+        let (Told::Unknown, Some((name, market))) = (self.entry(id), id.rsplit_once('@')) else { return Some(Vec::new()) };
+        let Some(Ok(Market { list, .. })) = self.read.get(market) else { return Some(Vec::new()) };
         let mut names = vec![name.to_string()];
         while let Some(next) = list["renames"][names[names.len() - 1].as_str()].as_str().filter(|next| !names.iter().any(|name| name == next)) {
+            if names.len() > MOST {
+                return None;
+            }
             names.push(next.into());
         }
-        names.iter().skip(1).map(|name| format!("{name}@{market}")).collect()
+        Some(names.iter().skip(1).map(|name| format!("{name}@{market}")).collect())
     }
 
     /// The entry of the plugin `id`.

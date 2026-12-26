@@ -1,7 +1,7 @@
 //! What the person said yes to in a plugin, kept in their Kael folder with a mark of
 //! all that is in it, so that it waits again once that changes.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use kael_shared::infrastructure::project_folders::in_main_repository;
@@ -128,6 +128,11 @@ fn text_of(user: &Path) -> Result<String, String> {
     }
 }
 
+/// Whether this `mark` says only that the plugin waits.
+fn only_waits(mark: &str) -> bool {
+    mark == NOTHING || mark.starts_with(INSTEAD)
+}
+
 /// Whether the yes with this `key` counts for nothing: it is for a project's plugin, and from a Kael that
 /// marked other things of one, so nobody can tell whether the plugin is still the same.
 fn is_of_an_older_kael(key: &str, mark: &str) -> bool {
@@ -162,10 +167,15 @@ impl Yeses {
         self.unread.as_deref()
     }
 
-    /// The ids of the provider's plugins with a yes for all projects, or that wait for one.
-    pub(super) fn for_all(&self, provider: Provider) -> BTreeSet<String> {
+    /// The ids of the provider's plugins with a yes for all projects, or that wait for one, and whether
+    /// they have one.
+    pub(super) fn for_all(&self, provider: Provider) -> BTreeMap<String, bool> {
         let start = format!("{EVERYWHERE}\t{}\t", provider.name());
-        self.given.iter().filter_map(|(known, _)| serde_json::from_str(known.strip_prefix(&start)?).ok()).collect()
+        let mut all = BTreeMap::new();
+        for (id, mark) in self.given.iter().filter_map(|(known, mark)| Some((serde_json::from_str(known.strip_prefix(&start)?).ok()?, mark))) {
+            *all.entry(id).or_default() |= !only_waits(mark);
+        }
+        all
     }
 
     /// These, with those that wait: see [`keep_waiting`].
@@ -210,7 +220,7 @@ impl Yeses {
             None => {
                 let marks = || self.given.iter().filter(|(known, _)| keys.contains(known)).map(|(_, mark)| mark.as_str());
                 match marks().find_map(Instead::in_mark) {
-                    _ if !marks().all(|mark| mark == NOTHING || mark.starts_with(INSTEAD)) => Answer::Changed(Vec::new()),
+                    _ if !marks().all(only_waits) => Answer::Changed(Vec::new()),
                     Some(instead) => Answer::Instead(instead),
                     None => Answer::Unasked,
                 }
@@ -316,9 +326,14 @@ pub(in crate::infrastructure) fn settle(from: &Sources) -> Result<(), String> {
 }
 
 /// Take back every yes to the plugin of `yes` that counts where it does, also those to what it ran
-/// before.
-pub fn take_back(user: &Path, yes: &Yes) -> Result<(), String> {
-    change(user, |given| given.retain(|(key, _)| !yes.counts.contains(key)))
+/// before. One that waited before its yes does so again: whether it does.
+pub fn take_back(user: &Path, yes: &Yes) -> Result<bool, String> {
+    let mut waits = false;
+    change(user, |given| {
+        given.retain(|(key, mark)| !yes.counts.contains(key) || only_waits(mark));
+        waits = given.iter().any(|(key, _)| yes.counts.contains(key));
+    })?;
+    Ok(waits)
 }
 
 /// Take back every yes for all projects to the plugin `id` of `provider`.
