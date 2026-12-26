@@ -115,3 +115,23 @@ fn left_as_they_are() {
     assert!(home.add(&demo, &[Provider::Codex])[0].as_ref().unwrap_err().contains("another marketplace called shop"));
     assert_eq!((home.held("bare", Provider::Codex).is_held_back(), home.yeses()), (false, 0));
 }
+
+#[cfg(unix)]
+#[test]
+fn asking_for_the_limits_leaves_the_versions_as_they_are() {
+    in_a_home("brought::asks_for_the_limits");
+}
+
+#[test]
+#[ignore = "run by asking_for_the_limits_leaves_the_versions_as_they_are"]
+fn asks_for_the_limits() {
+    let home = Home::here();
+    let asked = || {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(crate::infrastructure::codex::codex_plan::fetch(&home.at("codex").display().to_string()));
+        home.log("codex").lines().last().unwrap().to_string()
+    };
+    assert_eq!(asked(), "app-server");
+    assert_eq!(home.add(&home.read("~/shop", "demo"), &[Provider::Codex]), [Ok(())]);
+    assert_eq!(asked(), "app-server --disable plugins");
+}

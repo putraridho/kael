@@ -264,6 +264,7 @@ mod tests {
         let login = login_command(McpScope::Codex, "luna", Path::new("/")).unwrap();
         let args: Vec<_> = login.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         assert_eq!(args, ["mcp", "login", "luna"]);
+        assert_eq!(login.get_current_dir(), Some(Path::new("/")), "a server can be one of that project");
         assert!(remove_command(McpScope::Orchestrate, Path::new("/"), "kael").unwrap_err().contains("built in"));
         assert!(remove_command(McpScope::Gemini, Path::new("/"), "g").unwrap_err().contains("gemini"));
         let rm = remove_command_of(McpScope::Claude, Path::new("/tmp"), "luna", Some(&"local")).unwrap();
