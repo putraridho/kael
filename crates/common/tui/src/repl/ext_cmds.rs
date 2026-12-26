@@ -7,7 +7,7 @@ use crate::repl::session::{Flow, Io, Repl};
 use kael_approval::application::extension_hooks as hooks;
 use kael_approval::application::extension_hooks::Hooks;
 use kael_approval::application::extension_library as library;
-use kael_approval::application::extension_library::{Entry, Invocation, Kind, Library};
+use kael_approval::application::extension_library::{Entry, Invocation, Library};
 use kael_approval::domain::settings_document::LOCAL_SETTINGS;
 use kael_approval::infrastructure::claude_settings_file::{local_settings_trusted, new_settings, trust_settings};
 use kael_shared::infrastructure::system_host::SystemHost;
@@ -19,7 +19,7 @@ use crate::views::skill_screen::{Door, Leave, SkillScreen};
 use crate::render::look::{menu_top, Look};
 use kael_backend::infrastructure::mcp_project_servers::{self, CodexRules};
 use kael_approval::domain::visible_text::visible;
-use kael_backend::infrastructure::plugin_list::Listed;
+use kael_backend::infrastructure::plugin_list::{self, Listed};
 use kael_backend::infrastructure::skills_registry;
 use kael_approval::application::extensions::{ExtCmd, Places};
 use crate::app::layered_settings as layers;
@@ -119,7 +119,7 @@ fn no_skill(lib: &Library, name: &str, style: crate::render::Style) -> String {
         return failed(&visible(why), &lk);
     }
     let near = lib
-        .of_kind(Kind::Skill)
+        .skills()
         .map(|e| (crate::command::typo::edit_distance(name, &e.name), e.name.as_str()))
         .filter(|(d, n)| *d <= 2 || n.starts_with(name))
         .min_by_key(|(d, _)| *d)
@@ -150,6 +150,11 @@ impl Repl {
         Places::from_env(self.engine.dir())
     }
 
+    /// The person's own commands and skills with those that the plugins bring.
+    fn library(&self) -> Library {
+        plugin_list::library(self.engine.dir(), self.home.as_deref().map(std::path::Path::new), &crate::render::taken_names())
+    }
+
     pub(super) async fn ext_command(&mut self, cmd: ExtCmd, io: &mut Io<'_>) -> Flow {
         let style = self.out_style();
         let (lk, width) = (Look::new(style), self.console.width());
@@ -165,8 +170,8 @@ impl Repl {
                 }
             }
             ExtCmd::RunSkill { name, args } => {
-                let lib = Library::discover(&places, &crate::render::taken_names());
-                match lib.find(&name).filter(|e| e.kind == Kind::Skill) {
+                let lib = self.library();
+                match lib.find(&name).filter(|e| e.is_in_skills()) {
                     Some(entry) => return self.run_invocation(entry.invoke(&args), io).await,
                     None if self.console.full_screen() => return self.skill_screen(Door::Home(name), io).await,
                     None => self.console.out(&no_skill(&lib, &name, style)),
@@ -176,10 +181,10 @@ impl Repl {
             ExtCmd::ShowSkill(name) if self.console.full_screen() => return self.skill_screen(Door::Skill(name), io).await,
             ExtCmd::AddSkill { query } if self.console.full_screen() => return self.skill_screen(Door::Find(query.unwrap_or_default()), io).await,
             ExtCmd::NewSkill { name, description } if self.console.full_screen() => return self.skill_screen(Door::Write { name, text: description }, io).await,
-            ExtCmd::Skills => self.page_out(&view::skills_text(&Library::discover(&places, &crate::render::taken_names()), style, width)),
+            ExtCmd::Skills => self.page_out(&view::skills_text(&self.library(), style, width)),
             ExtCmd::ShowSkill(name) => {
-                let lib = Library::discover(&places, &crate::render::taken_names());
-                match lib.find(&name).filter(|e| e.kind == Kind::Skill) {
+                let lib = self.library();
+                match lib.find(&name).filter(|e| e.is_in_skills()) {
                     Some(entry) => self.page_out(&view::skill_text(entry, style, width)),
                     None => self.console.out(&no_skill(&lib, &name, style)),
                 }
@@ -286,7 +291,7 @@ impl Repl {
             };
             match self.console.view(SkillScreen::open(Box::new(host), door).saying(said.take())).flatten() {
                 Some(Leave::Run { skill, more }) => {
-                    let lib = Library::discover(&self.ext_places(), &crate::render::taken_names());
+                    let lib = self.library();
                     let same = |e: &&Entry| e.path == skill.file && e.steps.first().is_some_and(|s| s.body == skill.body);
                     let Some(entry) = lib.find(&skill.name).filter(same) else {
                         said = Some(Err("it changed on disk while you read it, so it did not run".into()));
@@ -406,14 +411,30 @@ impl Repl {
 
     /// `/<name> [arguments]` for a custom command, skill or recipe. `None`: no such entry.
     pub(super) async fn custom(&mut self, typed: &str, args: &str, io: &mut Io<'_>) -> Option<Flow> {
-        let lib = Library::discover(&self.ext_places(), &crate::render::taken_names());
         let name = typed.trim_start_matches('/');
+        let lib = if library::is_of_a_plugin(name) { self.library() } else { Library::discover(&self.ext_places(), &crate::render::taken_names()) };
         let Some(entry) = lib.find(name) else {
-            let why = lib.problem_of(name)?;
-            self.console.out(&failed(why, &Look::new(self.out_style())));
+            let lk = Look::new(self.out_style());
+            let why = match lib.problem_of(name) {
+                Some(why) => visible(why),
+                None => self.library().is_a_plugins(name)?,
+            };
+            self.console.out(&failed(&why, &lk));
             return Some(Flow::Continue);
         };
         Some(self.run_invocation(entry.invoke(args), io).await)
+    }
+
+    /// The text of a plugin's skill or command that `prompt` calls, filled in, and what was typed
+    /// after its name, or why it doesn't run. `None` where `prompt` calls none.
+    pub(super) fn of_a_plugin(&self, prompt: &str) -> Option<Result<(String, String), String>> {
+        let line = prompt.trim().strip_prefix('/')?;
+        let (name, args) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+        let lib = library::is_of_a_plugin(name).then(|| self.library())?;
+        match lib.find(name) {
+            Some(entry) => Some(Ok((entry.invoke(args).prompts.into_iter().next()?.1, args.trim().to_string()))),
+            None => lib.problem_of(name).map(|why| Err(visible(why))),
+        }
     }
 
     /// Run the prompts of an invocation as turns, one after the other, under its mode (then
@@ -445,7 +466,7 @@ impl Repl {
             } else {
                 inv.label.clone()
             };
-            self.engine.read_command_prompt(prompt);
+            self.engine.read_command_prompt(inv.typed.as_deref().unwrap_or(prompt));
             let sent = self.with_carry(prompt);
             self.engine.set_waits_for_workers(i + 1 < total || self.engine.mode() != self.engine.persons_mode());
             flow = self.run_recorded(&sent, &label, io).await;

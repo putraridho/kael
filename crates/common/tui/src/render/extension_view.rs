@@ -111,7 +111,7 @@ pub fn recipes_text(lib: &Library, style: Style, width: usize) -> String {
 /// `/skill`: the skills as an aligned table, and how to use them.
 pub fn skills_text(lib: &Library, style: Style, width: usize) -> String {
     let lk = Look::new(style);
-    let skills: Vec<&Entry> = lib.of_kind(Kind::Skill).collect();
+    let skills: Vec<&Entry> = lib.skills().collect();
     let mut lines = vec![menu_top("skills", &format!("{} found", skills.len()), width, &lk)];
     if skills.is_empty() {
         lines.push(lk.faint("  no skills yet"));
@@ -336,7 +336,7 @@ mod tests {
     #[test]
     fn rows_name_the_usage_the_origin_and_the_steps() {
         let lib = Library {
-            entries: vec![Entry { name: "ship".into(), kind: Kind::Recipe, origin: Origin::User, meta: Meta { description: "Ship".into(), hint: "[tag]".into(), mode: None }, steps: vec![], path: PathBuf::new() }],
+            entries: vec![Entry { name: "ship".into(), kind: Kind::Recipe, origin: Origin::User, meta: Meta { description: "Ship".into(), hint: "[tag]".into(), mode: None }, steps: vec![], path: PathBuf::new(), fills: None }],
             problems: vec![".kael/recipes/x.md: no body".into(), "recipes/kael/commands/y.md: no body".into()],
             ..Library::default()
         };
@@ -355,6 +355,7 @@ mod tests {
             meta: Meta { description: description.into(), hint: hint.into(), mode: None },
             steps: vec![kael_approval::application::extension_library::Step { title: name.into(), body: "Do it.\n\nThen $ARGUMENTS".into() }],
             path: PathBuf::from("/p/.jev/skills/x/SKILL.md"),
+            fills: None,
         }
     }
 

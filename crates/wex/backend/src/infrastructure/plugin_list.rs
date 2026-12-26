@@ -13,13 +13,15 @@ mod parts;
 mod read;
 #[cfg(test)]
 mod tests;
+mod texts;
 mod whole;
 mod yes;
 
-pub use parts::{Hook, Other, Parts, Program, Server};
+pub use parts::{Hook, Other, Parts, Program, Server, TextFile};
 pub(in crate::infrastructure) use asked::{in_skills, is_fetched, is_one_place, surely_in_skills};
 pub use asked::Sources;
 pub use read::{read, Read};
+pub use texts::library;
 pub use whole::Whole;
 pub(in crate::infrastructure) use yes::settle;
 pub use yes::{keep, take_back, For, Yes, Yeses};

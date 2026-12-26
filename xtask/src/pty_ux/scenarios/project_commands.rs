@@ -335,6 +335,12 @@ fn plugins_lists_what_each_ai_has_and_opens_one(w: &World) -> R {
             fail!("the list should have a row matching {row:?}:\n{}", p.screen_tail());
         }
     }
+    p.send("/demo:hello you\r")?;
+    p.expect(ANSWER, 20, "the answer to a plugin's skill")?;
+    wait_prompt(&mut p, 10, "the prompt")?;
+    if !last_prompt(w)?.contains(r"Say hello.\n\nARGUMENTS: you") {
+        fail!("the skill's text should go to the AI:\n{}", last_prompt(w)?);
+    }
     quit_with_ctrl_d(&mut p)?;
     drop(p);
     let mut q = full_screen(w, "plugins-screen", 100, 30)?;
@@ -348,6 +354,12 @@ fn plugins_lists_what_each_ai_has_and_opens_one(w: &World) -> R {
     on_screen(&mut q, "hello", 5, "its skill")?;
     q.send("\x1b")?;
     on_screen(&mut q, "2 plugins", 5, "back in the list")?;
+    for _ in 0..2 {
+        q.send("\x1b")?;
+        q.settle(CARD_GRACE)?;
+    }
+    q.send("/hell")?;
+    on_screen(&mut q, "/demo:hello", 5, "the skill in the menu")?;
     Ok(())
 }
 

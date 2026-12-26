@@ -8,6 +8,10 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
   - It takes the place of `/extensions`, which opens it now, and so does `/plugin`. Your own commands are in the `/` menu now, after Kael's, with those that the project brings apart. Your skills and recipes are in `/skill` and `/recipe` too. A command or recipe with a mistake in its file now says what is wrong when you type it.
   - If you have a command, recipe or skill of your own called `plugin` or `plugins`, rename it: those names open the screen now, and Kael says so.
 
+- **A plugin's skills and commands work with every AI.** `/<plugin>:<name>` runs one, whichever AI has the turn and whichever of them the plugin is installed in: Kael reads the text and sends it itself, with your words filled in as Claude does. It works in `kael -p` too. `/skill` has them under their plugin's name, where you can read one, run it or turn it off.
+  - Where such a text has Claude run a shell line first (`` !`git status` ``), Kael asks the AI to run it, so your rules for commands apply.
+  - Only your own words after the name can ask for workers, not the plugin's text.
+
 - **A plugin that a repo turns on stays off until you say yes.** Kael names it at the start and before a turn. Its page in `/plugins` shows every command it runs, also those in its skills, `y` says yes for each AI in which it waits, and `n` takes that back. When any file of the plugin changes later, it is off again until you've seen it. This is for Claude and Codex, in Turnout too, where you say yes in Kael itself, but not for `kael-claude`, which starts plain Claude Code. Grok uses a repo's plugins only in a folder that you trust in Grok.
   - `/hooks trust` no longer turns on a repo's plugins. If you relied on it, say yes to each once. Claude now keeps the servers of your own plugins and claude.ai while such a plugin waits.
   - A repo's `.codex/config.toml` can't turn a plugin back on that you turned off.

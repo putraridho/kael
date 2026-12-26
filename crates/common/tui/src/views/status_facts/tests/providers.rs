@@ -114,7 +114,7 @@ fn what_the_person_and_the_project_added_is_offered_with_whose_it_is() {
     write("repo/.kael/skills/db/SKILL.md", "Query");
     write("mine/skills/usage/SKILL.md", "Look");
     write("mine/extensions/kit/commands/pack.md", &format!("---\ndescription: {}\n---\nPack", "long ".repeat(200)));
-    let (skills, all) = super::super::providers::added(&kael_approval::application::extensions::Places { project: root.join("repo"), user: Some(root.join("mine")) });
+    let (skills, all) = super::super::providers::added(&kael_approval::application::extension_library::Library::discover(&kael_approval::application::extensions::Places { project: root.join("repo"), user: Some(root.join("mine")) }, &crate::render::taken_names()));
     let has = |name: &str| skills.iter().any(|skill| skill.name == name);
     assert_eq!((skills.len(), has("db"), has("usage")), (2, true, true), "/skill usage runs it, and /usage something else");
     let mut rows: Vec<(&str, Whose)> = all.iter().map(|one| (one.name.as_str(), one.of)).collect();

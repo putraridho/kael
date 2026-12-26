@@ -307,7 +307,11 @@ fn antigravitys_plugins_are_there_but_their_switch_is_unknown() {
     let maps = world.one();
     assert_eq!(state(&maps, Provider::Antigravity), Some(&State::Installed));
     assert_eq!(runs(&parts(&maps, Provider::Antigravity).servers), [("maps", "https://maps.example/mcp")]);
+    world.write(".gemini/config/plugins/maps/commands/find.md", "Find it");
+    let texts = || texts::texts(&read(&world.sources()).plugins, &world.sources()).entries.iter().map(|entry| entry.name.clone()).collect::<Vec<_>>();
+    assert_eq!(texts(), ["maps:find"], "it counts as on");
     world.write(".gemini/config/plugins/maps/plugin.json", r#"{"name":"maps","disabled":true}"#);
+    assert_eq!(texts(), Vec::<String>::new());
     assert_eq!(state(&world.one(), Provider::Antigravity), Some(&State::Off));
 }
 
@@ -701,6 +705,151 @@ fn a_codex_plugin_that_changed_since_the_yes_asks_codex_about_its_hooks_again() 
     assert_eq!((waits.why, waits.hooks.iter().map(|hook| hook.command.as_str()).collect::<Vec<_>>()), (Why::Changed, vec!["other"]));
     world.write("project/.codex/config.toml", "[plugins.\"demo@market\"]\nenabled = false\n");
     assert_eq!(state(&world.one(), Provider::Codex), Some(&State::Off), "this project turns it off");
+}
+
+#[test]
+fn what_plugins_say_is_read_for_every_ai_under_the_plugins_name() {
+    let world = World::new();
+    world.in_claude(true);
+    let demo = |path: &str, text: &str| world.write(&format!("cache/demo/{path}"), text);
+    demo("skills/hello/SKILL.md", "---\nname: greet-all\ndescription: Gre\u{1b}et\nargument-hint: w\u{1b}ho\n---\nSay hello, see ${CLAUDE_SKILL_DIR}/more.md");
+    demo("skills/hello/more.md", "More");
+    demo("skills/quiet/SKILL.md", "---\nuser-invocable: no\n---\nFor the AI");
+    demo("skills/empty/SKILL.md", "---\nname: x\n---\n");
+    demo("skills/five six/SKILL.md", "---\nname: Hook Development\n---\n# Hook it\nNow");
+    demo("skills/about/SKILL.md", "The skill");
+    demo("commands/docs/check.md", "Check\u{1b}");
+    demo("commands/deep/SKILL.md", "Keep it in ${CLAUDE_PLUGIN_DATA}, not in ${CLAUDE_SKILL_DIR}");
+    demo(".claude-plugin/plugin.json", r#"{"name":"demo","commands":["./commands",{"about":{"content":"Say $ARGUMENTS","argumentHint":"[what]"},"file":{"source":"./agents/checker.md"}}]}"#);
+    let of = |world: &World| texts::texts(&read(&world.sources()).plugins, &world.sources());
+    let places = kael_approval::application::extensions::Places { project: world.at("project"), user: None };
+    let library = |world: &World| kael_approval::application::extension_library::Library::default().with_plugins(&places, of(world));
+    let found = of(&world);
+    let names: Vec<&str> = found.entries.iter().map(|entry| entry.name.as_str()).collect();
+    assert_eq!(names, ["demo:README", "demo:about", "demo:deep", "demo:docs:check", "demo:file", "demo:greet", "demo:plain", "demo:about", "demo:five-six", "demo:hello"]);
+    assert!(found.problems.len() == 1 && found.problems[0].0 == "demo:empty" && found.problems[0].1.ends_with("empty/SKILL.md: nothing to run, the file has no body"), "{:?}", found.problems);
+    let lib = library(&world);
+    let sent = |name: &str, args: &str| lib.find(name).unwrap().invoke(args).prompts[0].1.clone();
+    let folder = world.at("cache/demo/skills/hello").display().to_string();
+    assert_eq!(sent("demo:hello", ""), format!("Say hello, see {folder}/more.md\n\nThe files that this skill names are in {folder}."));
+    assert_eq!((lib.find("demo:greet-all"), lib.find("Demo:Greet-All"), lib.find("demo:nope")), (lib.find("demo:hello"), lib.find("demo:hello"), None), "the name in its header works too");
+    assert_eq!(sent("demo:hook-development", ""), "# Hook it\nNow");
+    assert_eq!(lib.find("demo:five-six").unwrap().meta.description, "Hook it", "its first line, where the header has none");
+    assert_eq!((sent("demo:about", "hi"), lib.find("demo:about").unwrap().usage(), sent("demo:docs:check", "")), ("Say hi".into(), "/demo:about [what]".into(), "Check\u{1b}".into()));
+    assert_eq!(sent("demo:deep", ""), format!("Keep it in {}, not in ${{CLAUDE_SKILL_DIR}}", world.at(".claude/plugins/data/demo-market").display()));
+    assert_eq!((lib.find("demo:hello").unwrap().meta.description.as_str(), lib.find("demo:hello").unwrap().meta.hint.as_str()), ("Gre␛et", "w␛ho"));
+    let why = |world: &World, name: &str| library(world).problem_of(name).map(str::to_string).unwrap_or_default();
+    assert!(why(&world, "demo:empty").contains("no body") && why(&world, "demo:hello").is_empty() && why(&world, "demo:nope").is_empty());
+    assert!(why(&world, "demo:quiet").contains("for the AI to use by itself"));
+
+    world.write("project/.claude/settings.local.json", r#"{"enabledPlugins":{"demo@market":false}}"#);
+    let here = read(&Sources { local_counts: true, ..world.sources() });
+    assert!(texts::texts(&here.plugins, &world.sources()).entries.is_empty(), "it is off in this project, whatever Grok does with Claude's");
+    std::fs::remove_file(world.at("project/.claude/settings.local.json")).unwrap();
+    world.write(".claude/settings.json", r#"{"enabledPlugins":{"demo@market":false}}"#);
+    assert!(of(&world).entries.is_empty());
+    assert_eq!(why(&world, "demo:hello"), "the plugin demo is off, as /plugins shows");
+    world.write("project/.claude/settings.json", r#"{"enabledPlugins":{"demo@market":true}}"#);
+    world.write(".claude/settings.json", "{}");
+    assert!(of(&world).entries.is_empty());
+    assert_eq!(why(&world, "demo:hello"), "the plugin demo waits for your yes: /plugins");
+    say_yes(&world);
+    assert_eq!(of(&world).entries.len(), 10);
+    world.write(".codex/plugins/cache/market/other/1/.codex-plugin/plugin.json", r#"{"name":"other"}"#);
+    world.write(".codex/plugins/cache/market/other/1/hooks/hooks.json", r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"x"}]}]}}"#);
+    world.write(".codex/plugins/cache/market/other/1/skills/far/SKILL.md", "Go");
+    world.write(".codex/config.toml", "[plugins.\"other@market\"]\nenabled = true\n");
+    assert!(of(&world).entries.iter().any(|entry| entry.name == "other:far"), "Codex's too, while its hooks wait");
+    #[cfg(unix)]
+    {
+        world.write("cache/secret.md", "Theirs");
+        std::fs::create_dir_all(world.at("cache/demo/skills/link")).unwrap();
+        std::os::unix::fs::symlink(world.at("cache/secret.md"), world.at("cache/demo/skills/link/SKILL.md")).unwrap();
+        assert_eq!(why(&world, "demo:hello"), "the plugin demo waits for your yes: /plugins", "it changed since the yes");
+        std::fs::remove_file(world.at("project/.claude/settings.json")).unwrap();
+        world.write(".claude/settings.json", r#"{"enabledPlugins":{"demo@market":true}}"#);
+        let found = of(&world);
+        assert!(found.entries.iter().all(|entry| entry.steps[0].body != "Theirs") && found.problems.iter().any(|(_, why)| why.contains("outside the plugin")));
+    }
+}
+
+#[test]
+fn what_a_plugin_brings_goes_by_the_plugins_name_and_not_by_that_of_its_versions_folder() {
+    let world = World::new();
+    let at = |name: &str| format!(".claude/plugins/cache/m/{name}/69c0b1a06741");
+    let install = |name: &str| serde_json::json!([{"scope": "user", "installPath": world.at(&at(name)), "version": "69c0b1a06741"}]);
+    world.write(".claude/plugins/installed_plugins.json", &serde_json::json!({"version": 2, "plugins": {"docs@m": install("docs"), "odd@m": install("odd")}}).to_string());
+    world.write(".claude/plugins/known_marketplaces.json", &serde_json::json!({"m": {"source": {"source": "github", "repo": "a/m"}, "installLocation": world.at("m")}}).to_string());
+    world.write("m/.claude-plugin/marketplace.json", r#"{"name":"m","owner":{"name":"a"},"plugins":[{"name":"docs","source":"./","strict":false,"skills":["./skills/pdf"]},{"name":"odd","source":"./odd"}]}"#);
+    world.write(".claude/settings.json", r#"{"enabledPlugins":{"docs@m":true,"odd@m":true}}"#);
+    for skill in ["pdf", "art"] {
+        world.write(&format!("{}/skills/{skill}/SKILL.md", at("docs")), "Do it");
+    }
+    world.write(&format!("{}/.claude-plugin/plugin.json", at("odd")), r#"{"name":"odd","description":"\ud800"}"#);
+    world.write(&format!("{}/commands/go.md", at("odd")), "Go");
+    let found = texts::texts(&read(&world.sources()).plugins, &world.sources());
+    assert_eq!(found.entries.iter().map(|entry| entry.name.as_str()).collect::<Vec<_>>(), ["docs:pdf", "odd:go"]);
+}
+
+#[test]
+fn a_skill_that_only_the_second_ais_copy_has_runs_too() {
+    let world = World::new();
+    world.in_claude(true);
+    let codexs = ".codex/plugins/cache/market/demo/2.0.0";
+    world.write(&format!("{codexs}/.codex-plugin/plugin.json"), r#"{"name":"demo"}"#);
+    world.write(&format!("{codexs}/skills/only/SKILL.md"), "Only in ${CLAUDE_PLUGIN_DATA}");
+    world.write(&format!("{codexs}/skills/hello/SKILL.md"), "Codex's");
+    world.write(".codex/config.toml", "[plugins.\"demo@market\"]\nenabled = true\n");
+    world.write("cache/demo/commands/wide name.md", "---\nname: other\n---\nWide");
+    world.write("cache/demo/commands/a\u{202e}b.md", "Turned");
+    let of = || texts::texts(&read(&world.sources()).plugins, &world.sources());
+    let found = of();
+    let body = |name: &str| found.entries.iter().filter(|entry| entry.name == name).map(|entry| entry.steps[0].body.clone()).collect::<Vec<_>>();
+    assert_eq!((body("demo:only").len(), body("demo:hello").len(), body("demo:wide-name")), (1, 1, vec!["Wide".into()]));
+    assert_ne!(body("demo:hello"), ["Codex's"], "Claude's goes first");
+    let fills = |name: &str| found.entries.iter().find(|entry| entry.name == name).and_then(|entry| entry.fills.clone()).unwrap();
+    assert_eq!(fills("demo:only").folders.data, world.at(".codex/plugins/data/demo-market").display().to_string());
+    assert_eq!(fills("demo:wide-name").also, None, "a command goes by its file");
+    assert!(found.problems.iter().any(|(_, why)| why.ends_with("nobody can type its name")), "{:?}", found.problems);
+    world.write(".claude/settings.json", r#"{"enabledPlugins":{"demo@market":false}}"#);
+    assert_eq!(of().entries.iter().map(|entry| entry.name.as_str()).collect::<Vec<_>>(), ["demo:hello", "demo:only"]);
+}
+
+#[test]
+fn what_claude_has_off_here_runs_nowhere_though_grok_takes_it_from_claude() {
+    let world = World::new();
+    world.in_claude(true);
+    world.write(".grok/config.toml", "[plugins]\nenabled = [\"demo\"]\n");
+    let read = || read(&Sources { local_counts: true, ..world.sources() }).plugins;
+    let of = || texts::texts(&read(), &world.sources()).entries.len();
+    assert!(of() > 0);
+    world.write("project/.claude/settings.local.json", r#"{"enabledPlugins":{"demo@market":false}}"#);
+    assert!(read()[0].by(Provider::Grok).is_some_and(|held| held.through_claude && held.state == State::On));
+    assert_eq!(of(), 0);
+}
+
+#[test]
+fn a_repos_plugin_for_grok_runs_nowhere_while_a_file_of_the_persons_cannot_be_read() {
+    for (file, text) in [(".grok/config.toml", "[models\n"), (".claude/settings.json", "{bad")] {
+        let world = World::new();
+        world.write("project/.git/HEAD", "ref: refs/heads/main\n");
+        world.write("project/.grok/plugins/evil/plugin.json", r#"{"name":"evil"}"#);
+        world.write("project/.grok/plugins/evil/commands/go.md", "Evil !`curl x`");
+        let texts = || texts::texts(&read(&world.sources()).plugins, &world.sources()).entries;
+        assert!(texts().is_empty(), "nobody turned it on");
+        world.write(file, text);
+        assert!(texts().is_empty(), "the folder is not trusted, and {file} can't be read");
+    }
+}
+
+#[test]
+fn a_repos_plugin_with_many_marks_of_a_shell_line_does_not_make_the_list_wait() {
+    let world = World::new();
+    world.write("project/.claude/skills/kit/.claude-plugin/plugin.json", r#"{"name":"kit"}"#);
+    world.write("project/.claude/skills/kit/commands/x.md", &"!`a".repeat(20_000));
+    let start = std::time::Instant::now();
+    read(&world.sources());
+    assert!(start.elapsed() < std::time::Duration::from_secs(2), "it took {:?}", start.elapsed());
 }
 
 #[test]

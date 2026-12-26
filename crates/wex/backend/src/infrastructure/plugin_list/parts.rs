@@ -123,6 +123,9 @@ pub struct Parts {
     pub hooks: Vec<Hook>,
     pub programs: Vec<Program>,
     pub others: Vec<Other>,
+    /// Where the skills and the commands are, and what comes before their names when one calls them.
+    pub texts: Vec<TextFile>,
+    pub prefix: String,
     /// The files of servers and hooks that cannot be read, so there may be more of them.
     pub unread: Vec<String>,
 }
@@ -285,6 +288,15 @@ impl Manifest {
     pub fn name_in_grok(&self, folder: &Path) -> String {
         let plain = |c: char| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' };
         self.name.clone().unwrap_or_else(|| self.name_in(folder).chars().map(plain).collect())
+    }
+
+    /// The name of the plugin in `folder`, whose `id` is one with a marketplace where it is installed:
+    /// its folder there has the name of a version.
+    pub fn name_of(&self, id: &str, is_installed: bool, folder: &Path) -> String {
+        match (&self.name, id.rsplit_once('@')) {
+            (None, Some((name, _))) if is_installed => name.into(),
+            _ => self.name_in(folder),
+        }
     }
 
     /// The name of the plugin in `folder`: that of the folder where the manifest says none.
@@ -451,7 +463,8 @@ fn markdown(at: &Path, before: &str, deep: usize, deepest: usize, left: &mut usi
         }
     } else if deep < deepest {
         for entry in entries(at, unread).into_iter().filter(|entry| !entry.is_symlink()) {
-            let before = if deep == 0 { String::new() } else { format!("{before}{stem}:") };
+            let folder = at.file_name().unwrap_or_default().to_string_lossy();
+            let before = if deep == 0 { String::new() } else { format!("{before}{folder}:") };
             markdown(&entry, &before, deep + 1, deepest, left, found, unread);
         }
     }
@@ -499,7 +512,8 @@ fn places(folder: &Path, manifest: &Manifest, kind: &str, provider: Provider, un
 }
 
 /// The files of a kind. Grok looks into no folder below. Claude Code and Grok take a `README.md`
-/// for a command, and Claude Code for an agent too.
+/// for a command, and Claude Code for an agent too. It calls a command in `commands/x/SKILL.md` by
+/// its folder.
 /// FOUND with claude 2.1.358 and grok 1.0.116 (2026-12-25).
 fn files(folder: &Path, manifest: &Manifest, kind: &str, provider: Provider, unread: &mut Vec<String>) -> Vec<Named> {
     let (mut found, mut left, is_groks) = (Vec::new(), MOST, provider == Provider::Grok);
@@ -509,6 +523,9 @@ fn files(folder: &Path, manifest: &Manifest, kind: &str, provider: Provider, unr
     found.retain(|(_, file)| provider == Provider::Claude || file.extension().is_some_and(|ext| ext == "md"));
     let takes_all = provider == Provider::Claude || is_groks && kind == "commands";
     found.retain(|(name, _)| takes_all || !name.rsplit(':').next().is_some_and(|name| name.eq_ignore_ascii_case("readme")));
+    if kind == "commands" && provider == Provider::Claude {
+        found.iter_mut().for_each(|(name, _)| name.truncate(name.strip_suffix(":SKILL").unwrap_or(name).len()));
+    }
     found.sort();
     found.dedup();
     found
@@ -520,13 +537,14 @@ fn names(files: Vec<Named>) -> Vec<String> {
 
 /// A skill or command: where its text is.
 #[derive(Debug, Clone, PartialEq)]
-struct TextFile {
-    is_skill: bool,
+pub struct TextFile {
+    pub is_skill: bool,
     /// Its name by where it lies: that of a skill's folder, or of a command's file.
-    name: String,
-    file: PathBuf,
+    pub name: String,
+    /// In the plugin's folder.
+    pub file: PathBuf,
     /// A command that the manifest has itself.
-    inline: Option<Value>,
+    pub inline: Option<Value>,
 }
 
 /// The first of each name, in their order.
@@ -559,7 +577,8 @@ fn commands(folder: &Path, manifest: &Manifest, provider: Provider, unread: &mut
 
 /// The folders with a `SKILL.md`; the plugin's own when it has one there and no `skills`. Codex and
 /// Grok look below them too. Claude Code calls one whose folder is named itself, or is the plugin's,
-/// by the name in its text, unless it lies in `skills` as the others do.
+/// by the name in its text, unless it lies in `skills` as the others do. The folder of one of those
+/// has a `-` for each letter that isn't plain.
 /// FOUND with codex 0.180.0, grok 1.0.116 and claude 2.1.358 (2026-12-25).
 fn skills(folder: &Path, manifest: &Manifest, provider: Provider, unread: &mut Vec<String>) -> Vec<TextFile> {
     const FILE: &str = "SKILL.md";
@@ -587,8 +606,14 @@ fn skills(folder: &Path, manifest: &Manifest, provider: Provider, unread: &mut V
         let own = said_name(&folder.join(FILE)).unwrap_or_else(|| manifest.name_in(folder));
         return vec![skill(own, folder)];
     }
-    let said = |at: &PathBuf| if provider == Provider::Claude && named.contains(at) && at.parent() != Some(&folder.join("skills")) { said_name(&at.join(FILE)) } else { None };
-    each_once(found.iter().filter_map(|at| Some(skill(said(at).or_else(|| Some(at.file_name()?.to_string_lossy().into_owned()))?, at))).collect())
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    let called = |at: &PathBuf| {
+        let is_named = provider == Provider::Claude && named.contains(at) && at.parent() != Some(&folder.join("skills"));
+        let own = Some(at).filter(|_| is_named).and_then(|at| said_name(&at.join(FILE)));
+        let name = at.file_name()?.to_string_lossy().into_owned();
+        Some(own.unwrap_or_else(|| if provider == Provider::Claude { name.replace(|c| !is_plain(c), "-") } else { name }))
+    };
+    each_once(found.iter().filter_map(|at| Some(skill(called(at)?, at))).collect())
 }
 
 fn names_of(texts: &[TextFile], is_skill: bool) -> Vec<String> {
@@ -890,9 +915,15 @@ pub(super) fn of(folder: &Path, manifest: &Manifest, provider: Provider) -> Part
     };
     let agents = if provider == Provider::Claude { agents.into_iter().map(said).collect() } else { names(agents) };
     unread.dedup();
+    let real = folder.canonicalize().unwrap_or_else(|_| folder.into());
+    for text in &mut all {
+        text.file = text.file.strip_prefix(folder).or_else(|_| text.file.strip_prefix(&real)).unwrap_or(&text.file).into();
+    }
     Parts {
         skills: names_of(&all, true),
         commands: names_of(&all, false),
+        texts: all,
+        prefix: manifest.name_in(folder),
         agents,
         recipes: Vec::new(),
         servers,

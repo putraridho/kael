@@ -1,8 +1,7 @@
 //! Owns the provider facts of `/providers`, `/status`, the banner rows and Tab completion, read
 //! from the runtime and the engine. Must not print or read the clock (`now_ms` is passed in).
 
-use kael_approval::application::extension_library::{Entry, Kind, Library, Origin};
-use kael_approval::application::extensions::Places;
+use kael_approval::application::extension_library::{Entry, Library, Origin};
 use kael_approval::domain::visible_text::visible;
 use kael_backend::infrastructure::mcp_list::{self, Listed};
 use kael_backend::infrastructure::mcp_project_servers;
@@ -15,6 +14,7 @@ use kael_shared::ALL_PROVIDERS;
 use kael_turn::application::engine::Engine;
 use crate::render::{truncate_to_width, AvailRow, CompleteCtx, ProviderStatus, ReadyProvider, SkillChoice, StatusFacts, SummaryFacts, Whose};
 use crate::command::Command;
+use kael_backend::infrastructure::plugin_list;
 use super::startup::display_path;
 
 fn status_of(state: State) -> ProviderStatus {
@@ -127,7 +127,8 @@ pub fn complete_ctx(engine: &Engine, now_ms: u64) -> CompleteCtx {
     }
     let servers = mcp_servers(engine);
     let names = |wanted: &dyn Fn(&Listed) -> bool| mcp_names(&servers, wanted);
-    let (skills, own_commands) = added(&Places::from_env(engine.dir()));
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let (skills, own_commands) = added(&plugin_list::library(engine.dir(), home.as_deref(), &crate::render::taken_names()));
     CompleteCtx {
         ready_providers,
         models: usable.iter().map(|(p, m)| format!("{p}:{m}")).collect(),
@@ -168,18 +169,17 @@ pub(super) fn mcp_names(servers: &[Listed], wanted: &dyn Fn(&Listed) -> bool) ->
 /// The most columns of a description that are kept: the menu shows two rows of it.
 const LONGEST: usize = 240;
 
-/// What the person and the project added, for the completion of `/skill`, and of `/` itself: there
+/// What the person, the project and the plugins added, for the completion of `/skill`, and of `/` itself: there
 /// without what another command goes before (`/usage`), which `/skill usage` still runs.
-pub(super) fn added(places: &Places) -> (Vec<SkillChoice>, Vec<SkillChoice>) {
-    let lib = Library::discover(places, &crate::render::taken_names());
+pub(super) fn added(lib: &Library) -> (Vec<SkillChoice>, Vec<SkillChoice>) {
     let of = |e: &Entry| match e.origin {
         Origin::Project => Whose::Project,
         Origin::User => Whose::Person,
-        Origin::Extension(_) => Whose::Plugin,
+        Origin::Extension(_) | Origin::Plugin(_) => Whose::Plugin,
     };
     let choice = |e: &Entry| SkillChoice { name: e.name.clone(), description: truncate_to_width(&visible(&e.meta.description), LONGEST), hint: visible(&e.meta.hint), of: of(e) };
     let runs = |e: &&Entry| matches!(crate::command::parse(&format!("/{}", e.name)), Command::Unknown { .. });
-    (lib.of_kind(Kind::Skill).map(choice).collect(), lib.entries.iter().filter(runs).map(choice).collect())
+    (lib.skills().map(choice).collect(), lib.entries.iter().filter(runs).map(choice).collect())
 }
 
 /// The facts of `/status`.
@@ -213,5 +213,22 @@ pub fn status_facts(engine: &Engine, last_turn: Option<&SummaryFacts>, home: Opt
         cooldowns,
         last_turn: last_turn.cloned(),
         turns: engine.sessions.turns_shown(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kael_approval::application::extension_library::Kind;
+    use kael_approval::domain::extension_frontmatter::Meta;
+
+    #[test]
+    fn what_was_added_is_offered_by_its_name_and_not_where_another_command_goes_before_it() {
+        let entry = |name: &str, kind, origin| Entry { name: name.into(), kind, origin, meta: Meta { description: "Do\u{1b} it".into(), ..Meta::default() }, steps: Vec::new(), path: "x".into(), fills: None };
+        let entries = vec![entry("usage", Kind::Skill, Origin::User), entry("tidy", Kind::Command, Origin::Project), entry("kit:go", Kind::Command, Origin::Plugin("kit".into()))];
+        let (skills, commands) = added(&Library { entries, ..Library::default() });
+        let names = |all: &[SkillChoice]| all.iter().map(|one| one.name.clone()).collect::<Vec<_>>();
+        assert_eq!((names(&skills), names(&commands)), (vec!["usage".to_string(), "kit:go".into()], vec!["tidy".to_string(), "kit:go".into()]));
+        assert_eq!((commands[0].of, commands[1].of, commands[1].description.as_str()), (Whose::Project, Whose::Plugin, "Do␛ it"));
     }
 }

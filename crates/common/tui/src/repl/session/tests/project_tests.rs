@@ -356,6 +356,115 @@ async fn a_yes_to_a_plugin_that_changed_meanwhile_or_that_claude_cannot_load_say
 }
 
 #[tokio::test]
+async fn a_plugins_skill_runs_by_its_name_once_the_plugin_has_its_yes() {
+    let mut r = rig("plugin-skill", "printf 'FIN:%s\\n' \"$(printf '%s' \"$FAKE_PROMPT\" | tr '\\n' ' ')\"");
+    let folder = r.repl.engine.dir().join(".claude/skills/kit");
+    std::fs::create_dir_all(folder.join(".claude-plugin")).unwrap();
+    std::fs::create_dir_all(folder.join("commands")).unwrap();
+    std::fs::write(folder.join(".claude-plugin/plugin.json"), r#"{"name":"kit"}"#).unwrap();
+    std::fs::write(folder.join("commands/reviewPR.md"), "Review it").unwrap();
+    std::fs::write(folder.join("commands/empty.md"), "---\ndescription: x\n---\n").unwrap();
+    std::fs::write(folder.join("commands/go.md"), "---\ndescription: Goes\n---\nGo to $0 from ${CLAUDE_PROJECT_DIR}, after !`git status`").unwrap();
+    run(&mut r, "/kit:go there").await;
+    assert!(r.out.text().contains("the plugin kit waits for your yes: /plugins"), "{}", r.out.text());
+    run(&mut r, "/plugins approve kit").await;
+    run(&mut r, "/plugins approve kit").await;
+    r.out.clear();
+    run(&mut r, "/kit:go there").await;
+    let out = r.out.text();
+    assert!(out.contains(&format!("Go to there from {}, after (run `git status` first", r.repl.engine.dir().display())), "{out}");
+    r.out.clear();
+    run(&mut r, "/kit:reviewPR").await;
+    assert!(r.out.text().contains("Review it"), "{}", r.out.text());
+    r.out.clear();
+    run(&mut r, "/kit:empty").await;
+    assert!(r.out.text().contains("commands/empty.md: nothing to run, the file has no body"), "{}", r.out.text());
+    r.out.clear();
+    run(&mut r, "/go there").await;
+    assert!(r.out.text().contains("unknown command /go. Did you mean /kit:go?"), "{}", r.out.text());
+    let mut app = crate::app::screen_state::App::new(r.repl.engine.dir().to_path_buf(), crate::input::history::History::from_entries(&[]), kael_approval::domain::mode::Mode::Edit, "auto".into(), Vec::new());
+    let during_a_turn = app.while_working("/go there".into());
+    assert!(matches!(during_a_turn.as_slice(), [crate::app::screen_state::Action::Problem(why)] if why == "unknown command /go. Did you mean /kit:go?"), "{during_a_turn:?}");
+    r.out.clear();
+    run(&mut r, "/skill").await;
+    assert!(r.out.text().contains("/kit:go") && r.out.text().contains("plugin kit"), "{}", r.out.text());
+    r.out.clear();
+    run(&mut r, "/skill kit:go on").await;
+    assert!(r.out.text().contains("Go to on from"), "a command of a plugin is there too: {}", r.out.text());
+}
+
+#[tokio::test]
+async fn a_plugins_text_asks_for_no_workers_and_runs_with_dash_p() {
+    let mut r = rig("plugin-words", "printf 'FIN:%s\\n' \"$(printf '%s' \"$FAKE_PROMPT\" | tr '\\n' ' ')\"");
+    let folder = r.repl.engine.dir().join(".claude/skills/kit");
+    std::fs::create_dir_all(folder.join(".claude-plugin")).unwrap();
+    std::fs::create_dir_all(folder.join("commands")).unwrap();
+    std::fs::write(folder.join(".claude-plugin/plugin.json"), r#"{"name":"kit"}"#).unwrap();
+    std::fs::write(folder.join("commands/wide.md"), "Use a swarm of workers for $0.").unwrap();
+    let mut int = Presses { pending: vec![] };
+    assert_eq!(r.repl.one_shot("/kit:wide this", &mut int).await, 1);
+    assert!(r.out.text().is_empty() && r.err.text().contains("the plugin kit waits for your yes: /plugins"), "{}{}", r.out.text(), r.err.text());
+    run(&mut r, "/plugins approve kit").await;
+    run(&mut r, "/plugins approve kit").await;
+    let mut int = Presses { pending: vec![] };
+    r.out.clear();
+    assert_eq!(r.repl.one_shot("/kit:wide this", &mut int).await, 0);
+    assert!(r.out.text().starts_with("Use a swarm of workers for this.\n"), "{}", r.out.text());
+    r.out.clear();
+    assert_eq!(r.repl.one_shot_as("/kit:wide that", crate::app::headless_output::OutputFormat::Json, &mut Presses { pending: vec![] }).await, 0);
+    assert!(r.out.text().contains("Use a swarm of workers for that."), "{}", r.out.text());
+    r.repl.engine.set_mode(kael_approval::domain::mode::Mode::Plan);
+    let asked = "No workers start in plan mode";
+    for (line, is_theirs) in [("/kit:wide this", false), ("/kit:wide this. Use a swarm of workers", true)] {
+        r.out.clear();
+        r.err.clear();
+        run(&mut r, line).await;
+        assert_eq!((r.out.text() + &r.err.text()).contains(asked), is_theirs, "{line}: {}{}", r.out.text(), r.err.text());
+        r.err.clear();
+        r.repl.one_shot(line, &mut Presses { pending: vec![] }).await;
+        assert_eq!(r.err.text().contains(asked), is_theirs, "-p {line}: {}", r.err.text());
+    }
+}
+
+#[tokio::test]
+async fn a_plugins_command_takes_a_picture_and_its_text_is_none_of_claudes_commands() {
+    let mut r = rig("plugin-shot", "printf 'FIN:%s\\n' \"at$(printf '%s' \"$FAKE_PROMPT\" | tr '\\n' '~')\"");
+    let dir = r.repl.engine.dir().to_path_buf();
+    let folder = dir.join(".claude/skills/kit");
+    std::fs::create_dir_all(folder.join(".claude-plugin")).unwrap();
+    std::fs::create_dir_all(folder.join("commands")).unwrap();
+    std::fs::write(folder.join(".claude-plugin/plugin.json"), r#"{"name":"kit"}"#).unwrap();
+    std::fs::write(folder.join("commands/alias.md"), "/kit:mk $ARGUMENTS").unwrap();
+    std::fs::write(dir.join("shot.png"), "png").unwrap();
+    run(&mut r, "/plugins approve kit").await;
+    run(&mut r, "/plugins approve kit").await;
+    r.out.clear();
+    r.err.clear();
+    assert_eq!(r.repl.one_shot(&format!("/kit:alias look at {}", dir.join("shot.png").display()), &mut Presses { pending: vec![] }).await, 0);
+    assert!(r.err.text().contains("image: shot.png"), "{}", r.err.text());
+    assert!(r.out.text().contains("at~/kit:mk look at [image: shot.png]"), "{}", r.out.text());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn why_a_plugins_command_does_not_run_is_said_without_control_characters() {
+    let mut r = rig("plugin-odd", ANSWER);
+    let folder = r.repl.engine.dir().join(".claude/skills/od\u{1b}d");
+    std::fs::create_dir_all(folder.join(".claude-plugin")).unwrap();
+    std::fs::create_dir_all(folder.join("commands")).unwrap();
+    std::fs::write(folder.join(".claude-plugin/plugin.json"), r#"{"name":"odd"}"#).unwrap();
+    std::fs::write(folder.join("commands/empty.md"), "").unwrap();
+    run(&mut r, "/plugins approve odd").await;
+    run(&mut r, "/plugins approve odd").await;
+    r.out.clear();
+    run(&mut r, "/odd:empty").await;
+    assert_eq!(r.repl.one_shot("/odd:empty", &mut Presses { pending: vec![] }).await, 1);
+    for said in [r.out.text(), r.err.text()] {
+        assert!(said.contains("od␛d/commands/empty.md: nothing to run"), "{said:?}");
+    }
+}
+
+#[tokio::test]
 async fn settings_that_change_after_codex_worked_are_told_about_once_and_used_after_a_yes() {
     let mut r = rig("new-settings", ANSWER);
     let dir = r.repl.engine.dir().canonicalize().unwrap();
@@ -429,4 +538,22 @@ async fn a_yes_to_a_folder_from_the_codex_config_ends_the_question() {
     assert!(r.out.text().contains("removed folder") && r.repl.engine.extra_dirs().is_empty(), "{}", r.out.text());
     assert_eq!(r.repl.engine.folders_waiting().len(), 1);
     let _ = std::fs::remove_dir_all(asked);
+}
+
+/// Only where a folder tells capitals apart.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn capitals_count_where_two_commands_of_a_plugin_differ_in_them() {
+    let mut r = rig("plugin-capitals", "printf 'FIN:%s\\n' \"$(printf '%s' \"$FAKE_PROMPT\" | tr '\\n' ' ')\"");
+    let folder = r.repl.engine.dir().join(".claude/skills/kit");
+    std::fs::create_dir_all(folder.join(".claude-plugin")).unwrap();
+    std::fs::create_dir_all(folder.join("commands")).unwrap();
+    std::fs::write(folder.join(".claude-plugin/plugin.json"), r#"{"name":"kit"}"#).unwrap();
+    std::fs::write(folder.join("commands/Run.md"), "BIG").unwrap();
+    std::fs::write(folder.join("commands/run.md"), "SMALL").unwrap();
+    run(&mut r, "/plugins approve kit").await;
+    run(&mut r, "/plugins approve kit").await;
+    r.out.clear();
+    run(&mut r, "/kit:Run").await;
+    assert!(r.out.text().contains("BIG"), "{}", r.out.text());
 }
