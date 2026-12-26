@@ -1040,7 +1040,7 @@ fn one_that_was_swapped_waits_whatever_else_is_said_of_the_old_one() {
 fn is_swapped_and_called_something_else() {
     let home = Home::here();
     home.shop_is_a_repository();
-    let holds = |id: &str| Holds::from(&home.sources(), &[]).claude.get(id).copied();
+    let holds = |id: &str| Holds::from(&Sources { local_counts: true, ..home.sources() }, &[]).claude.get(id).copied();
     let list = home.at(".claude/plugins/marketplaces/shop/.claude-plugin/marketplace.json");
     let mut whole = String::new();
     for (renames, here, is_named) in [(json!({ "demo": "nope" }), json!({}), false), (Value::Null, json!({ "demo@shop": false }), false), (Value::Null, json!({}), true)] {
@@ -1068,6 +1068,58 @@ fn is_swapped_and_called_something_else() {
         write(&list, &whole);
         home.claude("plugin uninstall bare@shop");
     }
+}
+
+/// Claude Code's own update of one gets what the new version needs, and turning one on turns on what it needs.
+#[cfg(unix)]
+#[test]
+fn what_one_with_a_yes_brings_along_later_waits() {
+    in_a_home("differs::brings_another_along");
+}
+
+#[test]
+#[ignore = "run by what_one_with_a_yes_brings_along_later_waits"]
+fn brings_another_along() {
+    let home = Home::here();
+    home.shop_is_a_repository();
+    let holds = |id: &str| Holds::from(&home.sources(), &[]).claude.get(id).copied();
+    let list = home.at(".claude/plugins/marketplaces/shop/.claude-plugin/marketplace.json");
+    let whole = std::fs::read_to_string(&list).unwrap();
+    for (needs, entry, waits) in [
+        ("", json!(null), None),
+        (r#","dependencies":["bare"]"#, json!(null), Some(false)),
+        (r#","dependencies":[{"name":"bare","version":"1"}]"#, json!(null), Some(false)),
+        (r#","description":"\ud800","dependencies":["bare"]"#, json!(null), Some(false)),
+        ("", json!(["bare"]), Some(false)),
+    ] {
+        let _ = std::fs::remove_file(home.at("kael/plugins-approved"));
+        assert_eq!(home.add(&home.read("o/shop", "demo"), &[Provider::Claude]), [Ok(())]);
+        assert_eq!((holds("demo@shop"), holds("bare@shop")), (None, None));
+        let mut shop: Value = serde_json::from_str(&whole).unwrap();
+        shop["plugins"].as_array_mut().unwrap().iter_mut().find(|plugin| plugin["name"] == "demo").unwrap()["dependencies"] = entry.clone();
+        write(&list, &shop.to_string());
+        let folder = home.held("demo", Provider::Claude).files.unwrap().folder;
+        write(&folder.join(".claude-plugin/plugin.json"), &format!(r#"{{"name":"demo","version":"2.0.0"{needs}}}"#));
+        home.claude("plugin install bare@shop --scope user");
+        for _ in 0..2 {
+            assert_eq!(holds("bare@shop"), waits, "{needs} {entry}");
+        }
+        assert_eq!(matches!(home.held("bare", Provider::Claude).state, State::NeedsYes(why) if why.contains("demo, which you said yes to, brought it along")), waits.is_some());
+        write(&list, &whole);
+        home.claude("plugin uninstall bare@shop");
+        home.claude("plugin uninstall demo@shop");
+    }
+
+    let _ = std::fs::remove_file(home.at("kael/plugins-approved"));
+    assert_eq!(home.add(&home.read("o/shop", "demo"), &[Provider::Claude]), [Ok(())]);
+    assert_eq!(holds("demo@shop"), None);
+    let folder = home.held("demo", Provider::Claude).files.unwrap().folder;
+    write(&folder.join(".claude-plugin/plugin.json"), r#"{"name":"demo","version":"2.0.0","dependencies":["bare@mall"]}"#);
+    let file = home.at(".claude/settings.json");
+    let mut now: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    (now["enabledPlugins"]["bare@mall"], now["enabledPlugins"]["own@mall"]) = (json!(true), json!(true));
+    write(&file, &now.to_string());
+    assert_eq!((holds("bare@mall"), holds("own@mall")), (Some(false), None), "from another marketplace too");
 }
 
 /// The last look had it on, so it is the person's own.
@@ -1147,22 +1199,33 @@ fn what_is_swapped_in_one_project_waits_too() {
 #[ignore = "run by what_is_swapped_in_one_project_waits_too"]
 fn is_swapped_here() {
     let home = Home::here();
+    let at = |dir: PathBuf| Sources { local_counts: true, ..Sources::of_the_person(&dir, Some(&home.0)) };
+    let here = || at(home.at("project"));
     home.shop_is_a_repository();
     assert_eq!(home.add(&home.read("o/shop", "demo"), &[Provider::Claude]), [Ok(())]);
     home.claude("plugin uninstall demo@shop");
     let has = |id: &str| write(&home.at("project/.claude/settings.local.json"), &json!({ "enabledPlugins": { id: true } }).to_string());
     let waits = |sources: &Sources, id: &str| Holds::from(sources, &[]).claude.contains_key(id);
     has("demo@shop");
-    waits(&home.sources(), "demo@shop");
+    waits(&here(), "demo@shop");
     let elsewhere = home.at("elsewhere");
     std::fs::create_dir_all(elsewhere.join(".git")).unwrap();
-    waits(&Sources::of_the_person(&elsewhere, Some(&home.0)), "demo@shop");
+    waits(&at(elsewhere.clone()), "demo@shop");
     has("bare@shop");
-    assert!(waits(&home.sources(), "bare@shop"), "it came since demo was last there");
+    assert!(waits(&here(), "bare@shop"), "it came since demo was last there");
     has("needy@shop");
-    assert!(waits(&home.sources(), "needy@shop"));
-    let given = std::fs::read_to_string(home.at("kael/plugins-approved")).unwrap();
-    assert!(given.lines().filter(|line| line.contains("instead:")).all(|line| line.ends_with(r#"{"MaybeOf":"demo@shop"}"#)), "{given}");
+    assert!(waits(&here(), "needy@shop"));
+    let given = || std::fs::read_to_string(home.at("kael/plugins-approved")).unwrap();
+    let for_demo = || given().lines().filter(|line| line.ends_with(r#"{"MaybeOf":"demo@shop"}"#)).count();
+    assert_eq!(for_demo(), 2, "one that isn't here waits anyway, but for no reason that stays: {}", given());
+
+    let list = home.at(".claude/plugins/marketplaces/shop/.claude-plugin/marketplace.json");
+    let mut shop: Value = serde_json::from_str(&std::fs::read_to_string(&list).unwrap()).unwrap();
+    shop["plugins"].as_array_mut().unwrap().retain(|entry| entry["name"] != "demo");
+    write(&list, &shop.to_string());
+    write(&elsewhere.join(".claude/settings.local.json"), &json!({ "enabledPlugins": { "own@shop": true } }).to_string());
+    waits(&at(elsewhere.clone()), "own@shop");
+    assert_eq!(for_demo(), 2, "nobody looked there before, so it can be the person's own: {}", given());
 }
 
 /// Claude Code fetches one that is on and not here when it starts, and runs it in that same turn.

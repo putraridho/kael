@@ -10,16 +10,21 @@ use kael_shared::infrastructure::settings_file;
 use serde::{Deserialize, Serialize};
 
 use super::asked::{Claudes, Sources, Switches};
-use super::market::{Markets, Told};
+use super::market::{Entry, Markets, Told};
+use super::parts::Manifest;
 use super::yes::{keep_waiting, Instead};
 use crate::infrastructure::mcp_list::Provider;
+use crate::infrastructure::mcp_project_servers::settings;
 
 /// What was there at the last look, to tell what is new when one with a yes is gone.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct Seen {
-    /// The person's plugins that were on, for each marketplace of one with a yes. Those that are on only in
+    /// The person's plugins that were on, for each marketplace. Those that are on only in
     /// a project have its folder and a tab before the marketplace.
     on: BTreeMap<String, BTreeSet<String>>,
+    /// Whether `on` has every marketplace, not only those of plugins with a yes.
+    #[serde(default)]
+    has_all: bool,
     /// Those with a yes that neither their settings nor their marketplace had any more.
     gone: BTreeSet<String>,
 }
@@ -28,6 +33,30 @@ const FILE: &str = "plugins-seen.json";
 
 fn market(id: &str) -> Option<&str> {
     id.rsplit_once('@').map(|(_, market)| market)
+}
+
+/// The plugins that Claude Code gets or turns on with `id`, and those that these bring; `None` when Kael can't read
+/// one of the manifests, since Claude Code can read more.
+fn brought_by(from: &Sources, markets: &mut Markets, id: &str) -> Option<BTreeSet<String>> {
+    let installed = settings(&from.plugins_of_claude()?.join("installed_plugins.json"), true).ok()?.unwrap_or_default();
+    let (mut found, mut left) = (BTreeSet::new(), vec![id.to_string()]);
+    while let Some(id) = left.pop() {
+        let (whole, in_place) = if let Told::Entry(Entry { whole, in_place }) = markets.entry(&id) { (whole, in_place) } else { Default::default() };
+        let folders = installed["plugins"][&id].as_array().into_iter().flatten().filter_map(|install| install["installPath"].as_str()).map(Into::into);
+        for folder in in_place.into_iter().chain(folders) {
+            let manifest = Manifest::of(&folder, Provider::Claude);
+            if manifest.is_unread() {
+                return None;
+            }
+            for needed in manifest.comes_with(&whole) {
+                let needed = if needed.contains('@') { needed } else { format!("{needed}@{}", market(&id)?) };
+                if found.insert(needed.clone()) {
+                    left.push(needed);
+                }
+            }
+        }
+    }
+    Some(found)
 }
 
 /// `from` with those that wait, where there are new ones.
@@ -41,8 +70,14 @@ pub(super) fn with_new_names(from: &Sources, markets: &mut Markets, claudes: &Cl
     let on_of = |all: &Switches, name: &str| all.iter().filter(|(id, on)| **on && market(id) == Some(name)).map(|(id, _)| id.clone()).collect::<BTreeSet<String>>();
     let here: Switches = claudes.on.iter().filter(|(id, _)| !own.contains_key(*id) && !claudes.turned_on.contains(*id)).map(|(id, on)| (id.clone(), *on)).collect();
     let folder = from.yeses.folder().unwrap_or_default();
-    let mut now = Seen { on: before.on.iter().filter(|(place, _)| place.contains('\t')).map(|(place, on)| (place.clone(), on.clone())).collect(), ..Seen::default() };
+    let mut now = Seen { on: before.on.iter().filter(|(place, _)| place.contains('\t')).map(|(place, on)| (place.clone(), on.clone())).collect(), has_all: true, ..Seen::default() };
     let mut new = Vec::new();
+    let all_on: BTreeSet<String> = own.iter().chain(&here).filter(|(_, on)| **on).map(|(id, _)| id.clone()).collect();
+    let is_new = |id: &str, of: &str| {
+        let was_on = |place: &str| before.on.get(place).is_some_and(|known| known.contains(id));
+        let is_noted = before.on.contains_key(of) && (before.has_all || market(id) == Some(of));
+        is_noted && market(id).is_some_and(|name| !was_on(name) && !was_on(&format!("{folder}\t{name}")))
+    };
     for (provider, ids) in &given {
         for (id, has_a_yes, name) in ids.iter().filter_map(|(id, has_a_yes)| Some((id, *has_a_yes, market(id)?))) {
             let places = [(name.to_string(), on_of(own, name)), (format!("{folder}\t{name}"), on_of(&here, name))];
@@ -62,12 +97,24 @@ pub(super) fn with_new_names(from: &Sources, markets: &mut Markets, claudes: &Cl
                     new.extend(on.iter().filter(|id| !was_on(id, place) && !names.contains(id)).map(|new| (*provider, new.clone(), Instead::MaybeOf(old.clone()))));
                 }
             }
+            let came: Vec<&String> = all_on.iter().filter(|new| *new != id && is_new(new, name) && !from.yeses.is_noted(*provider, new)).collect();
+            if is_there && !came.is_empty() {
+                let brought = brought_by(from, markets, id);
+                new.extend(came.into_iter().filter(|new| brought.as_ref().is_none_or(|brought| brought.contains(*new))).map(|new| (*provider, new.clone(), Instead::With(old.clone()))));
+            }
             if is_gone {
                 now.gone.insert(id.clone());
             }
             let [own, (place, on)] = places;
             now.on.extend([own]);
             if on.is_empty() { now.on.remove(&place) } else { now.on.insert(place, on) };
+        }
+    }
+    for name in all_on.iter().filter_map(|id| market(id)) {
+        now.on.entry(name.into()).or_insert_with(|| on_of(own, name));
+        let on = on_of(&here, name);
+        if !on.is_empty() {
+            now.on.insert(format!("{folder}\t{name}"), on);
         }
     }
     let waits: Vec<(Provider, String, Instead)> = new.into_iter().filter(|(provider, id, _)| !from.yeses.is_noted(*provider, id)).collect();

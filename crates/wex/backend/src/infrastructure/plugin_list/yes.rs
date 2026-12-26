@@ -78,6 +78,8 @@ pub(super) enum Instead {
     Of(String),
     /// This one is gone or off since the last look, and nobody can tell what became of it.
     MaybeOf(String),
+    /// This one needs it, and Claude Code got or turned on the two together.
+    With(String),
 }
 
 impl Instead {
@@ -191,7 +193,7 @@ impl Yeses {
             let mut marks = self.given.iter().filter(|(known, _)| *known == key).map(|(_, mark)| mark);
             marks.clone().all(|mark| only_waits(mark)).then(|| marks.find_map(|mark| Instead::in_mark(mark)))?
         };
-        while let Some(Instead::Of(old) | Instead::MaybeOf(old)) = before(&names[names.len() - 1]).filter(|_| names.len() < 20) {
+        while let Some(Instead::Of(old) | Instead::MaybeOf(old) | Instead::With(old)) = before(&names[names.len() - 1]).filter(|_| names.len() < 20) {
             names.push(old);
         }
         names.pop().unwrap_or_default()
