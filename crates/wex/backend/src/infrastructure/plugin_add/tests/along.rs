@@ -555,3 +555,46 @@ fn updates_to_something_else() {
     assert_eq!(said, "it got other files than the ones you read, so it is off there now. Read it on its page before you turn it on again. Still, it got other plugins along with it, which you haven't read (needy@shop), and it turned on others, which were off (bare@shop), so Kael deleted it there again and turned the others off. Add those first");
     assert_eq!(["demo@shop", "bare@shop", "needy@shop"].map(|id| home.stands(id)), [(true, false, 0), (true, false, 0), (false, false, 0)]);
 }
+
+/// Claude Code can put another plugin in the place of one while it deletes that, in Grok too.
+#[cfg(unix)]
+#[test]
+fn what_takes_the_place_of_a_deleted_one_waits_for_a_yes() {
+    in_a_home("along::is_followed_by_another");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "run by what_takes_the_place_of_a_deleted_one_waits_for_a_yes"]
+fn is_followed_by_another() {
+    let home = Home::here();
+    home.shop_is_a_repository();
+    std::fs::create_dir_all(home.at(".grok")).unwrap();
+    assert_eq!(home.add(&home.read("o/shop", "demo"), &[Provider::Claude]), [Ok(())]);
+    let fake = std::fs::read_to_string(home.at("claude")).unwrap();
+    let swaps = r#"uninstall*|remove*) at="$root/cache/$market/bare"; mkdir -p "$at/1"; cp -R "$(cat "$root/known/$market")/plugins/bare/." "$at/1"; echo yes > "$at/is-there";"#;
+    write(&home.at("claude"), &fake.replacen("uninstall*|remove*)", swaps, 1));
+    let said = home.delete("demo", &[Provider::Claude])[0].clone().unwrap_err();
+    assert_eq!(said, "it is deleted, but Claude Code got bare@shop in the same moment. If you didn't add that yourself, look at it: /plugins. Kael keeps off what you haven't read until you say yes to it");
+    let names: Vec<String> = home.have().into_iter().map(|listed| listed.name).collect();
+    assert_eq!(names, ["bare"]);
+    for provider in [Provider::Claude, Provider::Grok] {
+        assert!(home.held("bare", provider).is_held_back(), "{provider:?}: {:?}", home.held("bare", provider).state);
+    }
+    let holds = Holds::from(&home.sources(), &[]);
+    assert_eq!((holds.claude.get("bare@shop"), holds.grok), (Some(&false), vec!["bare".to_string()]));
+
+    let yes = home.held("bare", Provider::Claude).waits.unwrap().yes.unwrap();
+    crate::infrastructure::plugin_list::keep(&home.at("kael"), &yes).unwrap();
+    write(&home.at("claude"), &fake.replacen("uninstall*|remove*)", &swaps.replace("bare", "needy"), 1));
+    write(&home.at("claude.keeps"), "");
+    assert!(home.delete("bare", &[Provider::Claude])[0].clone().unwrap_err().contains("still there. Claude Code got needy@shop"));
+    assert!(home.held("needy", Provider::Claude).is_held_back());
+
+    std::fs::remove_file(home.at("claude.keeps")).unwrap();
+    home.claude("plugin uninstall needy@shop");
+    write(&home.at("claude"), &fake.replacen("disable*)", &swaps.replace("bare", "needy").replace("uninstall*|remove*)", "disable*) echo no > \"$root/cache/$market/$name/is-there\";"), 1));
+    let said = turn(&home.sources(), &home.row("bare"), &[(Provider::Claude, false)], &Stop::default()).remove(0).1.unwrap_err();
+    assert!(said.starts_with("it isn't there any more. Claude Code got needy@shop"), "{said}");
+    assert!(home.held("needy", Provider::Claude).is_held_back());
+}

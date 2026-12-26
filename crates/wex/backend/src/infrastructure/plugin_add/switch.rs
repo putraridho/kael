@@ -77,7 +77,7 @@ pub fn turn(from: &Sources, listed: &Listed, wanted: &[(Provider, bool)], stop: 
         let _at_work = if on { before.while_at_work(from, user, held.provider)? } else { None };
         let done = if held.provider == Provider::Codex { in_codex(from, &held.id, on) } else { own_command::turn(&from.dir, held.provider, &held.id, on, stop) };
         let now = Has::now(from, held.provider);
-        let along = if on { Along::with(from, &before, &now, &held.id) } else { Along::default() };
+        let along = if on { Along::with(from, &before, &now, &held.id) } else { Along::by_chance(from, &before, &now, &held.id) };
         let is_held = along.hold(user);
         if along.is_more() {
             let is_off = turn_off(from, held.provider, &held.id).map_or_else(|why| format!("it is on, and Kael couldn't turn it off again ({why})"), |()| "Kael turned it off again".into());
@@ -90,7 +90,7 @@ pub fn turn(from: &Sources, listed: &Listed, wanted: &[(Provider, bool)], stop: 
             (None, Some(_)) => Err(done.err().map(|why| if why == STOPPED { stopped() } else { why }).filter(|why| !why.contains("already ")).unwrap_or_else(|| format!("it is still {}: another settings file of yours, this project's or your organization's goes first", if on { "off" } else { "on" }))),
             (None, None) => Err("it isn't there any more".into()),
         };
-        along.said_with("on", done.and(is_held))
+        along.said_with(if on { "on" } else { "off" }, done.and(is_held))
     };
     wanted.iter().filter_map(|(provider, on)| Some((*provider, one(listed.by(*provider)?, *on)))).collect()
 }
