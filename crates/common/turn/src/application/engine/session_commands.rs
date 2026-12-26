@@ -102,6 +102,18 @@ impl Engine {
         self.conversation_key().unwrap_or_default()
     }
 
+    /// Keep `key` as this conversation's key and target session `path` when no saved session has been loaded yet.
+    pub fn adopt_conversation_key(&mut self, key: &str, path: Option<std::path::PathBuf>) {
+        if key.is_empty() || self.session_file.is_some() {
+            return;
+        }
+        self.sessions.carry_on(key.to_string());
+        if let Some(path) = path {
+            self.session_file = Some(path);
+            self.session_rev = None;
+        }
+    }
+
     /// The file this session saves to; `None` until its first save, when persistence is
     /// off, and after `/new`.
     pub fn session_path(&self) -> Option<&Path> {
@@ -131,9 +143,9 @@ impl Engine {
             current: self.routing.current.clone(),
             mode: if self.saves_mode && !self.only_opened { Some(self.persons_mode()) } else { self.saved_mode },
         };
-        let conversation = self.session_file.is_some().then(|| self.conversation_key()).flatten();
+        let conversation = self.conversation_key();
         let at = self.session_store.save_session(&state, &path, &saved, self.session_rev)?;
-        if let Some(conversation) = conversation.filter(|_| at.key != path) {
+        if let Some(conversation) = conversation.filter(|c| at.key.file_stem().and_then(|s| s.to_str()) != Some(c.as_str())) {
             self.sessions.carry_on(conversation);
         }
         self.so_far.saved(Some(&at.key));

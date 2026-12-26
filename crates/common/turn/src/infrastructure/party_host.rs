@@ -10,8 +10,10 @@ use std::time::Duration;
 
 use kael_approval::domain::mode::Mode;
 use kael_orchestration::application::ports::{BoxFut, GrillDesk};
-use kael_orchestration::domain::grilling::StuckAnswer;
+use kael_orchestration::domain::grilling::{GrillMode, StuckAnswer};
+use kael_orchestration::domain::open_tasks::{OpenTasks, COLLECT_BY_HAND, COLLECT_PROMPT, CUT_OFF};
 use kael_orchestration::infrastructure::grill_desk_file::DeskFiles;
+use kael_orchestration::infrastructure::worker_tasks_file::{self, Taken};
 use kael_orchestration::interface::mcp::daemon::{PartyDoor, PartyHello, PartyRead, PartyWrite};
 use kael_routing::domain::decide::Pin;
 use kael_session::domain::turn_status::TurnStatus;
@@ -21,7 +23,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::sync::{broadcast, mpsc};
 
 use crate::application::cancel::Cancel;
-use crate::application::engine::Engine;
+use crate::application::engine::{CallBackBlocked, Engine};
 use crate::application::party_feed::{Clock, TaskFeed};
 use crate::application::party_ui::{AnswerError, PartyQuestions, PartyUi};
 use crate::application::ports::Ui;
@@ -44,8 +46,18 @@ pub trait TurnRunner: Send {
 
     fn resume(&mut self, _state: &Path, _key: &str) {}
 
+    fn adopt_conversation_key(&mut self, _state: Option<&Path>, _key: &str) {}
+
     fn saved_turns(&self) -> Vec<(String, String)> {
         Vec::new()
+    }
+
+    fn prepare_call_back(&mut self, _planner: &str, _asked: &[String], _grill: GrillMode) {}
+
+    fn finish_call_back(&mut self) {}
+
+    fn call_back_blocked(&self, _planner: &str, _asked: &[String]) -> Option<CallBackBlocked> {
+        None
     }
 }
 
@@ -68,7 +80,14 @@ impl TurnRunner for Engine {
 
     fn resume(&mut self, state: &Path, key: &str) {
         let path = kael_session::infrastructure::session_file::project_sessions_dir(state, self.dir()).join(format!("{key}.json"));
-        let _ = self.resume_from(&path);
+        if self.resume_from(&path).is_err() {
+            Engine::adopt_conversation_key(self, key, Some(path));
+        }
+    }
+
+    fn adopt_conversation_key(&mut self, state: Option<&Path>, key: &str) {
+        let path = state.map(|s| kael_session::infrastructure::session_file::project_sessions_dir(s, self.dir()).join(format!("{key}.json")));
+        Engine::adopt_conversation_key(self, key, path);
     }
 
     fn saved_turns(&self) -> Vec<(String, String)> {
@@ -78,6 +97,18 @@ impl TurnRunner for Engine {
             .map(|t| (t.prompt, t.reply))
             .collect()
     }
+
+    fn prepare_call_back(&mut self, planner: &str, asked: &[String], grill: GrillMode) {
+        Engine::call_planner_back(self, planner, asked, grill);
+    }
+
+    fn finish_call_back(&mut self) {
+        Engine::planner_called(self);
+    }
+
+    fn call_back_blocked(&self, planner: &str, asked: &[String]) -> Option<CallBackBlocked> {
+        Engine::call_back_blocked(self).or_else(|| Engine::no_planner_for(self, planner, asked))
+    }
 }
 
 pub type MakeRunner = Arc<dyn Fn(PathBuf, Mode) -> BoxFut<'static, Box<dyn TurnRunner>> + Send + Sync>;
@@ -85,7 +116,11 @@ pub type MakeRunner = Arc<dyn Fn(PathBuf, Mode) -> BoxFut<'static, Box<dyn TurnR
 pub fn engine_runner() -> MakeRunner {
     Arc::new(|dir, mode| {
         Box::pin(async move {
-            let built = crate::infrastructure::desktop_engine::build_desktop_engine(dir, mode, false, Pin::Auto, true).await;
+            let mut built = crate::infrastructure::desktop_engine::build_desktop_engine(dir, mode, true, Pin::Auto, true).await;
+            let outlive = kael_orchestration::interface::mcp::compose::daemon_on(
+                kael_shared::infrastructure::env_file::lookup("JEV_DELEGATE_DAEMON").as_deref(),
+            );
+            built.engine.set_calls_back(outlive);
             Box::new(built.engine.with_surface(Surface::Party)) as Box<dyn TurnRunner>
         })
     })
@@ -122,12 +157,22 @@ struct PartyTask {
     feed: Arc<TaskFeed>,
     questions: Arc<PartyQuestions>,
     meta: Mutex<TaskMeta>,
+    /// Serializes `persist_row` / `Status` / `Board` side-effects so concurrent updates never land out of order.
+    status_lock: Mutex<()>,
     /// Held while the user event is pushed and queued, so feed order matches run order.
     queue: Mutex<mpsc::UnboundedSender<Queued>>,
     pending: Mutex<Vec<(u64, Cancel)>>,
     queued: AtomicU64,
     /// Turns queued or running; keeps the daemon up.
     working: AtomicUsize,
+    /// Cached by `watch_workers` and refreshed after turns so `update_meta` and `PartyDoor::busy` stay race-free.
+    workers_active: AtomicBool,
+    /// Set when ready workers cannot auto-collect yet (e.g. plan mode or no planner).
+    collect_blocked: AtomicBool,
+    /// Wakes `work()` when finished workers may be ready to collect or report given-up.
+    collect_wake: tokio::sync::Notify,
+    /// Last `noted_ms` for which a given-up note was emitted (`u64::MAX` means none).
+    given_up_noted: AtomicU64,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -154,10 +199,15 @@ impl PartyTask {
             feed,
             questions: questions.clone(),
             meta: Mutex::new(meta),
+            status_lock: Mutex::default(),
             queue: Mutex::new(tx),
             pending: Mutex::default(),
             queued: AtomicU64::new(0),
             working: AtomicUsize::new(0),
+            workers_active: AtomicBool::new(false),
+            collect_blocked: AtomicBool::new(false),
+            collect_wake: tokio::sync::Notify::new(),
+            given_up_noted: AtomicU64::new(u64::MAX),
         });
         questions.watch({
             let host = host.clone();
@@ -169,7 +219,8 @@ impl PartyTask {
             })
         });
         if let Some(state_dir) = host.inner.state_dir.clone() {
-            tokio::spawn(watch_grill_desk(Arc::downgrade(&task), state_dir));
+            tokio::spawn(watch_grill_desk(Arc::downgrade(&task), state_dir.clone()));
+            tokio::spawn(watch_workers(host.clone(), Arc::downgrade(&task), state_dir));
         }
         tokio::spawn(work(host, task.clone(), runner, rx, initial_turns));
         task
@@ -235,6 +286,7 @@ async fn watch_grill_desk(task: Weak<PartyTask>, state_dir: PathBuf) {
     let mut stuck_ids: HashMap<String, (String, u32, Arc<AtomicBool>)> = HashMap::new();
     loop {
         let Some(task) = task.upgrade() else { return };
+        let resolved = lock(&task.meta).group == "resolved";
         for news in desk.take_news(&task.key) {
             task.feed.push(PartyEvent::Note { text: news });
         }
@@ -249,29 +301,31 @@ async fn watch_grill_desk(task: Weak<PartyTask>, state_dir: PathBuf) {
             }
             false
         });
-        let mut groups: Vec<String> = current_groups.into_iter().collect();
-        groups.sort();
-        for group in groups {
-            if ask_keys.contains_key(&group) {
-                continue;
-            }
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            let choices = vec!["grill".into(), "skip".into()];
-            let qid = task.questions.open_with(tx, choices.clone(), false);
-            task.feed.push(PartyEvent::Question {
-                id: qid.clone(),
-                ask: "grill".into(),
-                summary: format!("Grill worker work before merging? ({group})"),
-                choices,
-            });
-            ask_keys.insert(group.clone(), qid);
-            let desk = Arc::clone(&desk);
-            let conv = task.key.clone();
-            tokio::spawn(async move {
-                if let Ok(choice) = rx.await {
-                    desk.decide(&conv, &group, choice == "grill");
+        if !resolved {
+            let mut groups: Vec<String> = current_groups.into_iter().collect();
+            groups.sort();
+            for group in groups {
+                if ask_keys.contains_key(&group) {
+                    continue;
                 }
-            });
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                let choices = vec!["grill".into(), "skip".into()];
+                let qid = task.questions.open_with(tx, choices.clone(), false);
+                task.feed.push(PartyEvent::Question {
+                    id: qid.clone(),
+                    ask: "grill".into(),
+                    summary: format!("Grill worker work before merging? ({group})"),
+                    choices,
+                });
+                ask_keys.insert(group.clone(), qid);
+                let desk = Arc::clone(&desk);
+                let conv = task.key.clone();
+                tokio::spawn(async move {
+                    if let Ok(choice) = rx.await {
+                        desk.decide(&conv, &group, choice == "grill");
+                    }
+                });
+            }
         }
         let waiting = desk.waiting(&task.key);
         let current_stuck: HashMap<&str, u32> = waiting.iter().map(|s| (s.worker_id.as_str(), s.rounds)).collect();
@@ -287,37 +341,39 @@ async fn watch_grill_desk(task: Weak<PartyTask>, state_dir: PathBuf) {
             }
             false
         });
-        for stuck in waiting {
-            if stuck_ids.contains_key(&stuck.worker_id) {
-                continue;
-            }
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            let choices = vec!["keep fixing".into(), "merge anyway".into(), "drop".into()];
-            let qid = task.questions.open_with(tx, choices.clone(), false);
-            let summary = format!("{} ({}) stuck after {} rounds: {}", stuck.part, stuck.worker_id, stuck.rounds, stuck.wrong.join("; "));
-            task.feed.push(PartyEvent::Question {
-                id: qid.clone(),
-                ask: "grill".into(),
-                summary,
-                choices,
-            });
-            let worker_id = stuck.worker_id.clone();
-            let done = Arc::new(AtomicBool::new(false));
-            stuck_ids.insert(worker_id.clone(), (qid, stuck.rounds, Arc::clone(&done)));
-            let desk = Arc::clone(&desk);
-            let conv = task.key.clone();
-            tokio::spawn(async move {
-                if let Ok(choice) = rx.await {
-                    let answer = match choice.as_str() {
-                        "keep fixing" => StuckAnswer::KeepFixing,
-                        "merge anyway" => StuckAnswer::MergeAnyway,
-                        "drop" => StuckAnswer::Drop,
-                        _ => StuckAnswer::AskPlanner,
-                    };
-                    desk.answer(&conv, &worker_id, answer);
+        if !resolved {
+            for stuck in waiting {
+                if stuck_ids.contains_key(&stuck.worker_id) {
+                    continue;
                 }
-                done.store(true, Ordering::SeqCst);
-            });
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                let choices = vec!["keep fixing".into(), "merge anyway".into(), "drop".into()];
+                let qid = task.questions.open_with(tx, choices.clone(), false);
+                let summary = format!("{} ({}) stuck after {} rounds: {}", stuck.part, stuck.worker_id, stuck.rounds, stuck.wrong.join("; "));
+                task.feed.push(PartyEvent::Question {
+                    id: qid.clone(),
+                    ask: "grill".into(),
+                    summary,
+                    choices,
+                });
+                let worker_id = stuck.worker_id.clone();
+                let done = Arc::new(AtomicBool::new(false));
+                stuck_ids.insert(worker_id.clone(), (qid, stuck.rounds, Arc::clone(&done)));
+                let desk = Arc::clone(&desk);
+                let conv = task.key.clone();
+                tokio::spawn(async move {
+                    if let Ok(choice) = rx.await {
+                        let answer = match choice.as_str() {
+                            "keep fixing" => StuckAnswer::KeepFixing,
+                            "merge anyway" => StuckAnswer::MergeAnyway,
+                            "drop" => StuckAnswer::Drop,
+                            _ => StuckAnswer::AskPlanner,
+                        };
+                        desk.answer(&conv, &worker_id, answer);
+                    }
+                    done.store(true, Ordering::SeqCst);
+                });
+            }
         }
         if !ask_keys.is_empty() || !stuck_ids.is_empty() || task.working.load(Ordering::SeqCst) > 0 {
             let mut keys: Vec<&str> = raw_asks.iter().map(String::as_str).collect();
@@ -329,6 +385,324 @@ async fn watch_grill_desk(task: Weak<PartyTask>, state_dir: PathBuf) {
     }
 }
 
+fn blocked_kind(why: &CallBackBlocked) -> &'static str {
+    match why {
+        CallBackBlocked::PlanMode => "plan",
+        CallBackBlocked::RoutingOff => "routing_off",
+        CallBackBlocked::Uncensored => "uncensored",
+        CallBackBlocked::NoTool => "no_tool",
+        CallBackBlocked::NoPlanner { .. } => "no_planner",
+    }
+}
+
+fn blocked_note(why: &CallBackBlocked) -> &'static str {
+    match why {
+        CallBackBlocked::PlanMode => "workers finished, but plan mode cannot merge; switch mode or send a message to collect.",
+        CallBackBlocked::RoutingOff | CallBackBlocked::Uncensored | CallBackBlocked::NoTool => {
+            "workers finished, but auto-collect is unavailable in this mode; send a message to collect."
+        }
+        CallBackBlocked::NoPlanner { .. } => "workers finished, but the planner provider is unavailable right now.",
+    }
+}
+
+fn give_up_note(state_dir: &Path, key: &str, open: &OpenTasks) -> String {
+    if open.cut_off {
+        let unmerged = worker_tasks_file::unmerged(state_dir, key);
+        worker_tasks_file::forget(state_dir, key);
+        if unmerged == 0 {
+            "Nothing of your workers' is left to merge, but Kael was stopped before it had checked it all. Look at the changes before you rely on them.".into()
+        } else {
+            format!("Finished worker work is kept ({unmerged} unmerged). Send \"{COLLECT_BY_HAND}\" to collect it.")
+        }
+    } else {
+        format!("Finished worker work is kept. Send \"{COLLECT_BY_HAND}\" to collect it.")
+    }
+}
+
+fn refresh_workers_active(host: &PartyHost, task: &PartyTask) {
+    let Some(state_dir) = &host.inner.state_dir else {
+        task.workers_active.store(false, Ordering::SeqCst);
+        return;
+    };
+    let resolved = lock(&task.meta).group == "resolved";
+    let active = !resolved
+        && !task.collect_blocked.load(Ordering::SeqCst)
+        && worker_tasks_file::open_tasks(state_dir, &task.key).is_some_and(|open| {
+            (open.running > 0 && worker_tasks_file::server_alive(&open))
+                || (open.ready() && worker_tasks_file::call_back_eligible(state_dir, &task.key, &open))
+        });
+    task.workers_active.store(active, Ordering::SeqCst);
+}
+
+async fn watch_workers(host: PartyHost, task: Weak<PartyTask>, state_dir: PathBuf) {
+    let mut was_active = false;
+    loop {
+        let Some(task) = task.upgrade() else { return };
+        let resolved = lock(&task.meta).group == "resolved";
+        let mut open = if resolved {
+            None
+        } else {
+            worker_tasks_file::note_cut_off(&state_dir, &task.key);
+            worker_tasks_file::open_tasks(&state_dir, &task.key)
+        };
+        if let Some(ref current) = open {
+            if current.running > 0 && !worker_tasks_file::server_alive(current) {
+                let stopped = current.running;
+                let kept = worker_tasks_file::server_gone(&state_dir, &task.key, current);
+                let lost = stopped.saturating_sub(kept);
+                let text = if kept > 0 {
+                    format!("Worker server stopped ({lost} lost; {kept} finished work kept).")
+                } else {
+                    format!("Worker server stopped ({stopped} running).")
+                };
+                task.feed.push(PartyEvent::Note { text });
+                open = worker_tasks_file::open_tasks(&state_dir, &task.key);
+            }
+        }
+        let mut active_now = false;
+        if let Some(open) = open {
+            if open.running > 0 {
+                task.collect_blocked.store(false, Ordering::SeqCst);
+                active_now = true;
+            } else if open.ready() {
+                if worker_tasks_file::given_up(&state_dir, &task.key, &open) {
+                    task.collect_blocked.store(false, Ordering::SeqCst);
+                    if task.given_up_noted.load(Ordering::SeqCst) != open.noted_ms && task.working.load(Ordering::SeqCst) == 0 {
+                        task.collect_wake.notify_one();
+                    }
+                } else if worker_tasks_file::call_back_eligible(&state_dir, &task.key, &open) {
+                    active_now = !task.collect_blocked.load(Ordering::SeqCst);
+                    if task.working.load(Ordering::SeqCst) == 0 {
+                        task.collect_wake.notify_one();
+                    }
+                } else {
+                    task.collect_blocked.store(false, Ordering::SeqCst);
+                }
+            } else {
+                task.collect_blocked.store(false, Ordering::SeqCst);
+            }
+        } else {
+            task.collect_blocked.store(false, Ordering::SeqCst);
+        }
+        task.workers_active.store(active_now, Ordering::SeqCst);
+        if active_now != was_active {
+            was_active = active_now;
+            host.recompute_status(&task);
+        }
+        drop(task);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Marks this daemon's turn as active in `worker_tasks_file` while a turn runs so another
+/// `kael` terminal on the same conversation cannot steal a callback mid-turn.
+struct TurnMark<'a>(Option<(&'a Path, &'a str)>);
+
+impl<'a> TurnMark<'a> {
+    fn begin(state_dir: Option<&'a Path>, key: &'a str) -> Self {
+        if let Some(state_dir) = state_dir {
+            worker_tasks_file::turn_began(state_dir, key);
+            Self(Some((state_dir, key)))
+        } else {
+            Self(None)
+        }
+    }
+}
+
+impl Drop for TurnMark<'_> {
+    fn drop(&mut self) {
+        if let Some((state_dir, key)) = self.0 {
+            worker_tasks_file::turn_ended(state_dir, key);
+        }
+    }
+}
+
+/// Counts the turn back and takes it out of the pending ones however it ends,
+/// even if the runner panics: a dead turn must not keep the daemon up for ever.
+struct Done<'a>(&'a PartyHost, &'a PartyTask, u64, bool);
+
+impl Drop for Done<'_> {
+    fn drop(&mut self) {
+        self.1.forget(self.2);
+        self.1.working.fetch_sub(1, Ordering::SeqCst);
+        if std::thread::panicking() {
+            if self.3 {
+                if let Some(state_dir) = &self.0.inner.state_dir {
+                    worker_tasks_file::call_back_failed(state_dir, &self.1.key);
+                }
+            }
+            refresh_workers_active(self.0, self.1);
+            self.0.finish_turn_status(self.1, "stopped");
+        }
+    }
+}
+
+fn try_auto_collect(
+    host: &PartyHost,
+    task: &PartyTask,
+    runner: &dyn TurnRunner,
+    last_blocked: &mut Option<(u64, &'static str)>,
+) -> Option<OpenTasks> {
+    let state_dir = host.inner.state_dir.as_deref()?;
+    if lock(&task.meta).group == "resolved" {
+        return None;
+    }
+    worker_tasks_file::note_cut_off(state_dir, &task.key);
+    let open = worker_tasks_file::open_tasks(state_dir, &task.key)?;
+    if !open.ready() {
+        return None;
+    }
+    if worker_tasks_file::given_up(state_dir, &task.key, &open) {
+        task.collect_blocked.store(false, Ordering::SeqCst);
+        if task.given_up_noted.swap(open.noted_ms, Ordering::SeqCst) != open.noted_ms {
+            let text = give_up_note(state_dir, &task.key, &open);
+            task.feed.push(PartyEvent::Note { text });
+        }
+        refresh_workers_active(host, task);
+        host.recompute_status(task);
+        return None;
+    }
+    if !worker_tasks_file::call_back_eligible(state_dir, &task.key, &open) {
+        return None;
+    }
+    if let Some(why) = runner.call_back_blocked(&open.planner, &open.asked) {
+        let key = (open.noted_ms, blocked_kind(&why));
+        task.collect_blocked.store(true, Ordering::SeqCst);
+        task.workers_active.store(false, Ordering::SeqCst);
+        if *last_blocked != Some(key) {
+            *last_blocked = Some(key);
+            task.feed.push(PartyEvent::Note { text: blocked_note(&why).into() });
+        }
+        host.recompute_status(task);
+        return None;
+    }
+    task.collect_blocked.store(false, Ordering::SeqCst);
+    *last_blocked = None;
+    match worker_tasks_file::take_call_back(state_dir, &task.key, &open) {
+        Taken::Yes => Some(open),
+        Taken::GivenUp => {
+            if task.given_up_noted.swap(open.noted_ms, Ordering::SeqCst) != open.noted_ms {
+                let text = give_up_note(state_dir, &task.key, &open);
+                task.feed.push(PartyEvent::Note { text });
+            }
+            refresh_workers_active(host, task);
+            host.recompute_status(task);
+            None
+        }
+        Taken::NotNow => {
+            refresh_workers_active(host, task);
+            host.recompute_status(task);
+            None
+        }
+    }
+}
+
+async fn run_user_turn(
+    host: &PartyHost,
+    task: &PartyTask,
+    runner: &mut dyn TurnRunner,
+    answers: &Arc<AtomicU64>,
+    turns: &mut u64,
+    queued: Queued,
+) {
+    let Queued { id, text, cancel } = queued;
+    let done = Done(host, task, id, false);
+    if cancel.is_cancelled() {
+        task.feed.push(PartyEvent::Note { text: "Stopped before it started.".into() });
+        refresh_workers_active(host, task);
+        drop(done);
+        host.recompute_status(task);
+        return;
+    }
+    *turns += 1;
+    host.recompute_status(task);
+    task.feed.push(PartyEvent::TurnStarted { turn: *turns });
+    let turn_mark = TurnMark::begin(host.inner.state_dir.as_deref(), &task.key);
+    let mut ui = host.ui_for(task, Arc::clone(answers));
+    let (status, said) = runner.run(&text, &mut *ui, &cancel).await;
+    drop(ui);
+    drop(turn_mark);
+    if status == TurnStatus::Answered {
+        if let Some(state_dir) = &host.inner.state_dir {
+            worker_tasks_file::allow_again(state_dir, &task.key);
+        }
+    }
+    task.feed.push(PartyEvent::TurnEnded { turn: *turns, status: status_word(status).into(), text: said });
+    refresh_workers_active(host, task);
+    let next_status = if status == TurnStatus::Answered { "ready for review" } else { "stopped" };
+    drop(done);
+    host.finish_turn_status(task, next_status);
+    if status == TurnStatus::Answered {
+        task.collect_wake.notify_one();
+    }
+}
+
+async fn run_collecting_turn(
+    host: &PartyHost,
+    task: &PartyTask,
+    runner: &mut dyn TurnRunner,
+    answers: &Arc<AtomicU64>,
+    turns: &mut u64,
+    open: OpenTasks,
+    last_blocked: &mut Option<(u64, &'static str)>,
+) {
+    let (id, cancel) = (task.queued.fetch_add(1, Ordering::SeqCst), Cancel::new());
+    lock(&task.pending).push((id, cancel.clone()));
+    task.working.fetch_add(1, Ordering::SeqCst);
+    let done = Done(host, task, id, true);
+
+    task.feed.push(PartyEvent::Note { text: "Collecting workers' finished work...".into() });
+    let prompt = if open.cut_off {
+        format!("{COLLECT_PROMPT}{CUT_OFF}")
+    } else {
+        COLLECT_PROMPT.to_string()
+    };
+    runner.prepare_call_back(&open.planner, &open.asked, open.grill.clone());
+    *turns += 1;
+    host.recompute_status(task);
+    task.feed.push(PartyEvent::TurnStarted { turn: *turns });
+    let turn_mark = TurnMark::begin(host.inner.state_dir.as_deref(), &task.key);
+    let mut ui = host.ui_for(task, Arc::clone(answers));
+    let (status, said) = runner.run(&prompt, &mut *ui, &cancel).await;
+    drop(ui);
+    drop(turn_mark);
+    runner.finish_call_back();
+
+    if let Some(state_dir) = &host.inner.state_dir {
+        if matches!(status, TurnStatus::Failed | TurnStatus::NoRoute) {
+            worker_tasks_file::call_back_failed(state_dir, &task.key);
+        } else {
+            worker_tasks_file::call_back_ended(state_dir, &task.key);
+        }
+        if let Some(rem) = worker_tasks_file::open_tasks(state_dir, &task.key).filter(|o| o.ready() && o.noted_ms == open.noted_ms) {
+            if worker_tasks_file::tries(state_dir, &task.key) >= worker_tasks_file::CALL_BACK_TRIES {
+                if task.given_up_noted.swap(rem.noted_ms, Ordering::SeqCst) != rem.noted_ms {
+                    let text = give_up_note(state_dir, &task.key, &rem);
+                    task.feed.push(PartyEvent::Note { text });
+                }
+            } else if let Some(why) = runner.call_back_blocked(&rem.planner, &rem.asked) {
+                worker_tasks_file::allow_again(state_dir, &task.key);
+                task.collect_blocked.store(true, Ordering::SeqCst);
+                *last_blocked = Some((rem.noted_ms, blocked_kind(&why)));
+                task.feed.push(PartyEvent::Note { text: blocked_note(&why).into() });
+            } else {
+                let text = if rem.cut_off && worker_tasks_file::unmerged(state_dir, &task.key) == 0 {
+                    "Nothing is left to merge, but Kael has not finished checking your workers' work. It goes on after your next message is answered."
+                } else {
+                    "The workers' finished work is kept, but not merged yet. Kael tries again after your next message is answered."
+                };
+                task.feed.push(PartyEvent::Note { text: text.into() });
+            }
+        }
+    }
+
+    task.feed.push(PartyEvent::TurnEnded { turn: *turns, status: status_word(status).into(), text: said });
+    refresh_workers_active(host, task);
+    let next_status = if status == TurnStatus::Answered { "ready for review" } else { "stopped" };
+    drop(done);
+    host.finish_turn_status(task, next_status);
+}
+
 async fn work(
     host: PartyHost,
     task: Arc<PartyTask>,
@@ -338,37 +712,101 @@ async fn work(
 ) {
     let answers = Arc::new(AtomicU64::new(initial_turns));
     let mut turns = initial_turns;
-    while let Some(Queued { id, text, cancel }) = queue.recv().await {
-        /// Counts the turn back and takes it out of the pending ones however it ends,
-        /// even if the runner panics: a dead turn must not keep the daemon up for ever.
-        struct Done<'a>(&'a PartyHost, &'a PartyTask, u64);
-        impl Drop for Done<'_> {
-            fn drop(&mut self) {
-                self.1.forget(self.2);
-                self.1.working.fetch_sub(1, Ordering::SeqCst);
-                if std::thread::panicking() {
-                    self.0.finish_turn_status(self.1, "stopped");
+    let mut last_blocked: Option<(u64, &'static str)> = None;
+    loop {
+        let next = match queue.try_recv() {
+            Ok(q) => Some(q),
+            Err(mpsc::error::TryRecvError::Disconnected) => break,
+            Err(mpsc::error::TryRecvError::Empty) => {
+                if let Some(open) = try_auto_collect(&host, &task, &*runner, &mut last_blocked) {
+                    run_collecting_turn(&host, &task, &mut *runner, &answers, &mut turns, open, &mut last_blocked).await;
+                    continue;
+                }
+                tokio::select! {
+                    biased;
+                    queued = queue.recv() => match queued {
+                        Some(q) => Some(q),
+                        None => break,
+                    },
+                    _ = task.collect_wake.notified() => None,
                 }
             }
-        }
-        let done = Done(&host, &task, id);
-        if cancel.is_cancelled() {
-            task.feed.push(PartyEvent::Note { text: "Stopped before it started.".into() });
-            drop(done);
-            host.recompute_status(&task);
-        } else {
-            turns += 1;
-            host.recompute_status(&task);
-            task.feed.push(PartyEvent::TurnStarted { turn: turns });
-            let mut ui = host.ui_for(&task, answers.clone());
-            let (status, said) = runner.run(&text, &mut *ui, &cancel).await;
-            drop(ui);
-            task.feed.push(PartyEvent::TurnEnded { turn: turns, status: status_word(status).into(), text: said });
-            let next_status = if status == TurnStatus::Answered { "ready for review" } else { "stopped" };
-            drop(done);
-            host.finish_turn_status(&task, next_status);
+        };
+        if let Some(queued) = next {
+            run_user_turn(&host, &task, &mut *runner, &answers, &mut turns, queued).await;
         }
     }
+}
+
+/// Callback invoked when a task transitions to `"waiting for you"` or `"ready for review"`
+/// with no terminals connected. Arguments: `(task_key, title, status)`.
+pub type Notifier = Arc<dyn Fn(&str, &str, &str) + Send + Sync>;
+
+fn noop_notifier() -> Notifier {
+    Arc::new(|_, _, _| {})
+}
+
+fn real_notifier() -> Notifier {
+    Arc::new(|task_key, title, status| {
+        let summary = format!("kael party: {status}");
+        let body = if title.is_empty() { task_key.to_string() } else { title.to_string() };
+        let ntfy_url = std::env::var("KAEL_NTFY_URL")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| std::env::var("JEV_NTFY_URL").ok().filter(|v| !v.trim().is_empty()));
+        let task_key = task_key.to_string();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                let _ = tokio::process::Command::new("notify-send")
+                    .arg(&summary)
+                    .arg(&body)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .await;
+                if let Some(url) = ntfy_url {
+                    let msg = format!("{summary}: {body}");
+                    let title_hdr = format!("kael party ({task_key})");
+                    let _ = tokio::process::Command::new("curl")
+                        .args(["-fsSL", "-m", "5", "-X", "POST", "-H"])
+                        .arg(format!("Title: {title_hdr}"))
+                        .arg("-d")
+                        .arg(&msg)
+                        .arg(&url)
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .status()
+                        .await;
+                }
+            });
+        } else {
+            std::thread::spawn(move || {
+                let _ = std::process::Command::new("notify-send")
+                    .arg(&summary)
+                    .arg(&body)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+                if let Some(url) = ntfy_url {
+                    let msg = format!("{summary}: {body}");
+                    let title_hdr = format!("kael party ({task_key})");
+                    let _ = std::process::Command::new("curl")
+                        .args(["-fsSL", "-m", "5", "-X", "POST", "-H"])
+                        .arg(format!("Title: {title_hdr}"))
+                        .arg("-d")
+                        .arg(&msg)
+                        .arg(&url)
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .status();
+                }
+            });
+        }
+    })
 }
 
 /// Clones share the tasks.
@@ -381,6 +819,7 @@ struct HostInner {
     make: MakeRunner,
     clock: Clock,
     state_dir: Option<PathBuf>,
+    notify: Notifier,
     tasks: Mutex<HashMap<String, Arc<PartyTask>>>,
     board_tx: broadcast::Sender<PartyLine>,
     next: AtomicU64,
@@ -401,6 +840,7 @@ impl PartyHost {
                 make,
                 clock,
                 state_dir,
+                notify: noop_notifier(),
                 tasks: Mutex::default(),
                 board_tx,
                 next: AtomicU64::new(1),
@@ -409,9 +849,16 @@ impl PartyHost {
         }
     }
 
+    pub fn with_notifier(self, notify: Notifier) -> Self {
+        let inner = Arc::try_unwrap(self.inner).ok().expect("with_notifier must be called before cloning PartyHost");
+        Self {
+            inner: Arc::new(HostInner { notify, ..inner }),
+        }
+    }
+
     pub fn real() -> Self {
         let clock: Clock = Arc::new(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64));
-        Self::with_state(engine_runner(), clock, kael_shared::infrastructure::jsonl_log::state_dir())
+        Self::with_state(engine_runner(), clock, kael_shared::infrastructure::jsonl_log::state_dir()).with_notifier(real_notifier())
     }
 
     fn persist_row(&self, row: &TaskRow) {
@@ -445,44 +892,55 @@ impl PartyHost {
     }
 
     fn update_meta(&self, task: &PartyTask, edit: impl FnOnce(&mut TaskMeta)) {
-        let change = {
-            let mut meta = lock(&task.meta);
-            let prev_group = meta.group.clone();
-            let prev_status = meta.status.clone();
-            edit(&mut meta);
-            let next = if meta.group == "resolved" {
-                "resolved".to_string()
-            } else if task.questions.open_count() > 0 {
-                "waiting for you".to_string()
-            } else if task.working.load(Ordering::SeqCst) > 0 {
-                "working".to_string()
-            } else {
-                meta.last_ended.clone()
-            };
-            let status_changed = next != prev_status;
-            let group_changed = meta.group != prev_group;
-            if status_changed || group_changed {
-                meta.status = next.clone();
-                meta.updated_ms = (self.inner.clock)();
-                let row = TaskRow {
-                    key: task.key.clone(),
-                    dir: task.dir.display().to_string(),
-                    title: meta.title.clone(),
-                    status: meta.status.clone(),
-                    group: meta.group.clone(),
-                    updated_ms: meta.updated_ms,
+        let notify = {
+            let _serial = lock(&task.status_lock);
+            let change = {
+                let mut meta = lock(&task.meta);
+                let prev_group = meta.group.clone();
+                let prev_status = meta.status.clone();
+                edit(&mut meta);
+                let next = if meta.group == "resolved" {
+                    "resolved".to_string()
+                } else if task.questions.open_count() > 0 {
+                    "waiting for you".to_string()
+                } else if task.working.load(Ordering::SeqCst) > 0 || task.workers_active.load(Ordering::SeqCst) {
+                    "working".to_string()
+                } else {
+                    meta.last_ended.clone()
                 };
-                Some((row, status_changed.then_some(next)))
+                let status_changed = next != prev_status;
+                let group_changed = meta.group != prev_group;
+                if status_changed || group_changed {
+                    meta.status = next.clone();
+                    meta.updated_ms = (self.inner.clock)();
+                    let row = TaskRow {
+                        key: task.key.clone(),
+                        dir: task.dir.display().to_string(),
+                        title: meta.title.clone(),
+                        status: meta.status.clone(),
+                        group: meta.group.clone(),
+                        updated_ms: meta.updated_ms,
+                    };
+                    Some((row, status_changed.then_some((next, meta.title.clone()))))
+                } else {
+                    None
+                }
+            };
+            if let Some((row, status)) = change {
+                self.persist_row(&row);
+                let notify = status.and_then(|(status, title)| {
+                    task.feed.push(PartyEvent::Status { status: status.clone() });
+                    ((status == "waiting for you" || status == "ready for review") && task.feed.terminals() == 0)
+                        .then_some((title, status))
+                });
+                self.broadcast_board();
+                notify
             } else {
                 None
             }
         };
-        if let Some((row, status)) = change {
-            self.persist_row(&row);
-            if let Some(status) = status {
-                task.feed.push(PartyEvent::Status { status });
-            }
-            self.broadcast_board();
+        if let Some((title, status)) = notify {
+            (self.inner.notify)(&task.key, &title, &status);
         }
     }
 
@@ -529,8 +987,19 @@ impl PartyHost {
     async fn create_task(&self, dir: PathBuf, mode: Mode, text: &str) -> Arc<PartyTask> {
         let mut runner = (self.inner.make)(dir.clone(), mode).await;
         let mut key = runner.start_conversation();
-        if key.is_empty() {
-            key = format!("party-{}-{}", std::process::id(), self.inner.next.fetch_add(1, Ordering::SeqCst));
+        let taken = |candidate: &str| {
+            lock(&self.inner.tasks).contains_key(candidate)
+                || self.inner.state_dir.as_deref().is_some_and(|s| task_db::get(s, candidate).ok().flatten().is_some())
+        };
+        if key.is_empty() || taken(&key) {
+            loop {
+                let candidate = format!("party-{}-{}", std::process::id(), self.inner.next.fetch_add(1, Ordering::SeqCst));
+                if !taken(&candidate) {
+                    key = candidate;
+                    break;
+                }
+            }
+            runner.adopt_conversation_key(self.inner.state_dir.as_deref(), &key);
         }
         let meta = TaskMeta {
             title: task_db::title_from(text),
@@ -602,8 +1071,21 @@ impl PartyDoor for PartyHost {
     fn busy(&self) -> usize {
         self.all()
             .iter()
-            .map(|t| t.working.load(Ordering::SeqCst).max(usize::from(t.questions.open_count() > 0)))
-            .sum()
+            .filter(|t| {
+                let meta = lock(&t.meta);
+                meta.status == "working" || t.working.load(Ordering::SeqCst) > 0 || (meta.group != "resolved" && t.workers_active.load(Ordering::SeqCst))
+            })
+            .count()
+    }
+
+    fn waiting(&self) -> usize {
+        self.all()
+            .iter()
+            .filter(|t| {
+                let meta = lock(&t.meta);
+                meta.group != "resolved" && (meta.status == "waiting for you" || t.questions.open_count() > 0)
+            })
+            .count()
     }
 }
 
@@ -1644,5 +2126,633 @@ mod tests {
         release.notify_one();
         a.until_turn_ended(2).await;
         a.until_board(|tasks| tasks.iter().any(|t| t.task == key && t.group == "important" && t.status == "ready for review")).await;
+    }
+
+    #[tokio::test]
+    async fn open_workers_keep_task_working_with_zero_terminals_and_auto_collect_when_finished() {
+        let state = kael_testkit::temp_folder::Dir::new();
+        let tasks_dir = state.path().join("workers").join("tasks");
+        std::fs::create_dir_all(&tasks_dir).unwrap();
+        let seen_prompts: Arc<Mutex<Vec<String>>> = Arc::default();
+        let prepared = Arc::new(AtomicUsize::new(0));
+        let finished = Arc::new(AtomicUsize::new(0));
+        let notifications: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+
+        struct WorkerAwareRunner {
+            key: String,
+            tasks_dir: PathBuf,
+            prompts: Arc<Mutex<Vec<String>>>,
+            prepared: Arc<AtomicUsize>,
+            finished: Arc<AtomicUsize>,
+        }
+
+        impl TurnRunner for WorkerAwareRunner {
+            fn run<'a>(&'a mut self, prompt: &'a str, ui: &'a mut dyn Ui, _cancel: &'a Cancel) -> BoxFut<'a, (TurnStatus, String)> {
+                let prompt = prompt.to_string();
+                let tasks_file = self.tasks_dir.join(format!("{}.json", self.key));
+                let prompts = Arc::clone(&self.prompts);
+                Box::pin(async move {
+                    lock(&prompts).push(prompt.clone());
+                    if prompt.starts_with(kael_session::domain::turn_record::CALL_BACK_MARK) {
+                        let _ = std::fs::remove_file(&tasks_file);
+                        let text = "Collected worker results.".to_string();
+                        ui.event(&Event::Text(text.clone()));
+                        return (TurnStatus::Answered, text);
+                    }
+                    let wire = serde_json::json!({
+                        "running": 1,
+                        "ended": 0,
+                        "planner": "claude:claude-opus-5-5",
+                        "asked": [],
+                        "grill": "off",
+                        "noted_ms": 100,
+                        "pid": std::process::id(),
+                        "start": serde_json::Value::Null,
+                        "cut_off": false,
+                    });
+                    std::fs::write(&tasks_file, wire.to_string()).unwrap();
+                    let text = "Spawned worker.".to_string();
+                    ui.event(&Event::Text(text.clone()));
+                    (TurnStatus::Answered, text)
+                })
+            }
+
+            fn start_conversation(&mut self) -> String {
+                self.key.clone()
+            }
+
+            fn prepare_call_back(&mut self, _planner: &str, _asked: &[String], _grill: GrillMode) {
+                self.prepared.fetch_add(1, Ordering::SeqCst);
+            }
+
+            fn finish_call_back(&mut self) {
+                self.finished.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let make: MakeRunner = {
+            let tasks_dir = tasks_dir.clone();
+            let prompts = Arc::clone(&seen_prompts);
+            let prepared = Arc::clone(&prepared);
+            let finished = Arc::clone(&finished);
+            Arc::new(move |_, _| {
+                let tasks_dir = tasks_dir.clone();
+                let prompts = Arc::clone(&prompts);
+                let prepared = Arc::clone(&prepared);
+                let finished = Arc::clone(&finished);
+                Box::pin(async move {
+                    Box::new(WorkerAwareRunner { key: "wconv-1".into(), tasks_dir, prompts, prepared, finished }) as Box<dyn TurnRunner>
+                })
+            })
+        };
+        let clock = Arc::new(AtomicU64::new(1_000));
+        let notify: Notifier = {
+            let notifications = Arc::clone(&notifications);
+            Arc::new(move |key, _title, status| {
+                lock(&notifications).push((key.to_string(), status.to_string()));
+            })
+        };
+        let host = PartyHost::with_state(make, Arc::new(move || clock.fetch_add(1, Ordering::SeqCst)), Some(state.path().to_path_buf()))
+            .with_notifier(notify);
+        let port = serve_host(host.clone()).await;
+
+        let mut a = Terminal::open(port).await;
+        a.send(&PartyCommand::Send { id: "c1".into(), text: "delegate work".into() }).await;
+        let key = a.wait_joined().await;
+        a.until_turn_ended(1).await;
+        assert_eq!(host.task_status(&key).as_deref(), Some("working"), "no flash to ready for review after spawning workers");
+        drop(a);
+
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(host.task_status(&key).as_deref(), Some("working"));
+        assert_eq!(PartyDoor::busy(&host), 1);
+        assert!(lock(&notifications).is_empty(), "no false notification while workers still run");
+
+        let wire = serde_json::json!({
+            "running": 0,
+            "ended": 1,
+            "planner": "claude:claude-opus-5-5",
+            "asked": [],
+            "grill": "off",
+            "noted_ms": 100,
+            "pid": std::process::id(),
+            "start": serde_json::Value::Null,
+            "cut_off": false,
+        });
+        std::fs::write(tasks_dir.join(format!("{key}.json")), wire.to_string()).unwrap();
+
+        for _ in 0..100 {
+            if host.task_status(&key).as_deref() == Some("ready for review") && PartyDoor::busy(&host) == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(host.task_status(&key).as_deref(), Some("ready for review"));
+        assert_eq!(PartyDoor::busy(&host), 0);
+        assert_eq!(prepared.load(Ordering::SeqCst), 1);
+        assert_eq!(finished.load(Ordering::SeqCst), 1);
+        assert_eq!(lock(&seen_prompts).as_slice(), ["delegate work", COLLECT_PROMPT]);
+        assert_eq!(lock(&notifications).as_slice(), [(key.clone(), "ready for review".to_string())]);
+
+        let mut b = Terminal::open(port).await;
+        b.send(&PartyCommand::Open { id: "o1".into(), task: key }).await;
+        b.wait_joined().await;
+        b.until_turn_ended(2).await;
+        let events = b.events();
+        assert!(events.iter().any(|e| matches!(&e.event, PartyEvent::Note { text } if text == "Collecting workers' finished work...")));
+        assert!(!events.iter().any(|e| matches!(&e.event, PartyEvent::User { text } if text == COLLECT_PROMPT)));
+    }
+
+    #[tokio::test]
+    async fn notifier_fires_only_when_no_terminal_is_connected() {
+        let notifications: Arc<Mutex<Vec<(String, String, String)>>> = Arc::default();
+        let notify: Notifier = {
+            let notifications = Arc::clone(&notifications);
+            Arc::new(move |key, title, status| {
+                lock(&notifications).push((key.to_string(), title.to_string(), status.to_string()));
+            })
+        };
+
+        let gate_ask = Arc::new(tokio::sync::Notify::new());
+        let gate_end = Arc::new(tokio::sync::Notify::new());
+        struct GatedAsker {
+            gate_ask: Arc<tokio::sync::Notify>,
+            gate_end: Arc<tokio::sync::Notify>,
+        }
+
+        impl TurnRunner for GatedAsker {
+            fn run<'a>(&'a mut self, prompt: &'a str, ui: &'a mut dyn Ui, _cancel: &'a Cancel) -> BoxFut<'a, (TurnStatus, String)> {
+                let prompt = prompt.to_string();
+                let gate_ask = Arc::clone(&self.gate_ask);
+                let gate_end = Arc::clone(&self.gate_end);
+                Box::pin(async move {
+                    if prompt == "gated" {
+                        gate_ask.notified().await;
+                    }
+                    let req = PermissionRequest { id: "cli-1".into(), tool: "Bash".into(), summary: "echo hi".into(), input: Default::default(), blocked_path: None };
+                    let offer: Offer = Ok(Always { rules: vec!["Bash(echo:*)".into()], folder: None });
+                    let _ = ui.ask_permission(&req, &offer).await;
+                    if prompt == "gated" {
+                        gate_end.notified().await;
+                    }
+                    ui.event(&Event::Text("done".into()));
+                    (TurnStatus::Answered, "done".into())
+                })
+            }
+        }
+
+        let make: MakeRunner = {
+            let gate_ask = Arc::clone(&gate_ask);
+            let gate_end = Arc::clone(&gate_end);
+            Arc::new(move |_, _| {
+                let gate_ask = Arc::clone(&gate_ask);
+                let gate_end = Arc::clone(&gate_end);
+                Box::pin(async move { Box::new(GatedAsker { gate_ask, gate_end }) as Box<dyn TurnRunner> })
+            })
+        };
+        let clock = Arc::new(AtomicU64::new(1_000));
+        let host = PartyHost::new(make, Arc::new(move || clock.fetch_add(1, Ordering::SeqCst))).with_notifier(notify);
+        let port = serve_host(host.clone()).await;
+
+        let mut a = Terminal::open(port).await;
+        a.send(&PartyCommand::Send { id: "c1".into(), text: "connected".into() }).await;
+        let key = a.wait_joined().await;
+        a.until_question("q1").await;
+        assert!(lock(&notifications).is_empty(), "terminal connected: no notification for waiting for you");
+        a.send(&PartyCommand::Answer { id: "a1".into(), question: "q1".into(), choice: "allow".into() }).await;
+        a.until_turn_ended(1).await;
+        assert!(lock(&notifications).is_empty(), "terminal connected: no notification for ready for review");
+
+        a.send(&PartyCommand::Send { id: "c2".into(), text: "gated".into() }).await;
+        loop {
+            if let PartyLine::Event(Numbered { event: PartyEvent::TurnStarted { turn: 2 }, .. }) = a.next().await {
+                break;
+            }
+        }
+        drop(a);
+        for _ in 0..50 {
+            if lock(&host.inner.tasks).get(&key).is_some_and(|t| t.feed.terminals() == 0) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        gate_ask.notify_one();
+        for _ in 0..50 {
+            if !lock(&notifications).is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(lock(&notifications).as_slice(), [(key.clone(), "connected".to_string(), "waiting for you".to_string())]);
+
+        let mut b = Terminal::open(port).await;
+        b.send(&PartyCommand::Open { id: "o1".into(), task: key.clone() }).await;
+        b.wait_joined().await;
+        b.until_question("q2").await;
+        b.send(&PartyCommand::Answer { id: "a2".into(), question: "q2".into(), choice: "allow".into() }).await;
+        while !matches!(b.next().await, PartyLine::Ack { id, .. } if id == "a2") {}
+        drop(b);
+        for _ in 0..50 {
+            if lock(&host.inner.tasks).get(&key).is_some_and(|t| t.feed.terminals() == 0) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        gate_end.notify_one();
+        for _ in 0..50 {
+            if lock(&notifications).len() >= 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            lock(&notifications).as_slice(),
+            [
+                (key.clone(), "connected".to_string(), "waiting for you".to_string()),
+                (key, "connected".to_string(), "ready for review".to_string()),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn blocked_callback_burns_zero_tries_notes_once_and_auto_collects_when_unblocked() {
+        let state = kael_testkit::temp_folder::Dir::new();
+        let tasks_dir = state.path().join("workers").join("tasks");
+        std::fs::create_dir_all(&tasks_dir).unwrap();
+        let blocked = Arc::new(AtomicBool::new(true));
+        let seen_prompts: Arc<Mutex<Vec<String>>> = Arc::default();
+
+        struct BlockableRunner {
+            key: String,
+            tasks_dir: PathBuf,
+            blocked: Arc<AtomicBool>,
+            prompts: Arc<Mutex<Vec<String>>>,
+        }
+
+        impl TurnRunner for BlockableRunner {
+            fn run<'a>(&'a mut self, prompt: &'a str, ui: &'a mut dyn Ui, _cancel: &'a Cancel) -> BoxFut<'a, (TurnStatus, String)> {
+                let prompt = prompt.to_string();
+                let tasks_file = self.tasks_dir.join(format!("{}.json", self.key));
+                let prompts = Arc::clone(&self.prompts);
+                Box::pin(async move {
+                    lock(&prompts).push(prompt.clone());
+                    if prompt.starts_with(kael_session::domain::turn_record::CALL_BACK_MARK) {
+                        let _ = std::fs::remove_file(&tasks_file);
+                    }
+                    ui.event(&Event::Text("ok".into()));
+                    (TurnStatus::Answered, "ok".into())
+                })
+            }
+
+            fn start_conversation(&mut self) -> String {
+                self.key.clone()
+            }
+
+            fn call_back_blocked(&self, _planner: &str, _asked: &[String]) -> Option<CallBackBlocked> {
+                self.blocked.load(Ordering::SeqCst).then_some(CallBackBlocked::PlanMode)
+            }
+        }
+
+        let make: MakeRunner = {
+            let tasks_dir = tasks_dir.clone();
+            let blocked = Arc::clone(&blocked);
+            let prompts = Arc::clone(&seen_prompts);
+            Arc::new(move |_, _| {
+                let tasks_dir = tasks_dir.clone();
+                let blocked = Arc::clone(&blocked);
+                let prompts = Arc::clone(&prompts);
+                Box::pin(async move {
+                    Box::new(BlockableRunner { key: "blk-1".into(), tasks_dir, blocked, prompts }) as Box<dyn TurnRunner>
+                })
+            })
+        };
+        let clock = Arc::new(AtomicU64::new(1_000));
+        let host = PartyHost::with_state(make, Arc::new(move || clock.fetch_add(1, Ordering::SeqCst)), Some(state.path().to_path_buf()));
+        let port = serve_host(host.clone()).await;
+
+        let mut a = Terminal::open(port).await;
+        a.send(&PartyCommand::Send { id: "c1".into(), text: "hi".into() }).await;
+        let key = a.wait_joined().await;
+        a.until_turn_ended(1).await;
+
+        let wire = serde_json::json!({
+            "running": 0, "ended": 1, "planner": "claude:claude-opus-5-5",
+            "asked": [], "grill": "off", "noted_ms": 200, "pid": std::process::id(), "start": serde_json::Value::Null, "cut_off": false,
+        });
+        std::fs::write(tasks_dir.join(format!("{key}.json")), wire.to_string()).unwrap();
+
+        loop {
+            if let PartyLine::Event(Numbered { event: PartyEvent::Note { text }, .. }) = a.next().await {
+                if text.contains("plan mode") {
+                    break;
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(160)).await;
+        assert_eq!(worker_tasks_file::tries(state.path(), &key), 0, "blocked callback burns zero tries");
+        assert_eq!(host.task_status(&key).as_deref(), Some("ready for review"));
+        assert_eq!(PartyDoor::busy(&host), 0);
+
+        blocked.store(false, Ordering::SeqCst);
+        a.until_turn_ended(2).await;
+        assert_eq!(lock(&seen_prompts).as_slice(), ["hi", COLLECT_PROMPT]);
+        let blocked_notes = a.events().into_iter().filter(|e| matches!(&e.event, PartyEvent::Note { text } if text.contains("plan mode"))).count();
+        assert_eq!(blocked_notes, 1, "blocked note emitted once");
+    }
+
+    #[tokio::test]
+    async fn uncollected_callback_retries_only_after_user_answer_and_forgets_cut_off_after_giving_up() {
+        let state = kael_testkit::temp_folder::Dir::new();
+        let tasks_dir = state.path().join("workers").join("tasks");
+        std::fs::create_dir_all(&tasks_dir).unwrap();
+        let collect_outcome = Arc::new(AtomicUsize::new(0));
+        let seen_prompts: Arc<Mutex<Vec<String>>> = Arc::default();
+
+        struct FlakyCollector {
+            key: String,
+            tasks_dir: PathBuf,
+            outcome: Arc<AtomicUsize>,
+            prompts: Arc<Mutex<Vec<String>>>,
+        }
+
+        impl TurnRunner for FlakyCollector {
+            fn run<'a>(&'a mut self, prompt: &'a str, ui: &'a mut dyn Ui, _cancel: &'a Cancel) -> BoxFut<'a, (TurnStatus, String)> {
+                let prompt = prompt.to_string();
+                let tasks_file = self.tasks_dir.join(format!("{}.json", self.key));
+                let outcome = Arc::clone(&self.outcome);
+                let prompts = Arc::clone(&self.prompts);
+                Box::pin(async move {
+                    lock(&prompts).push(prompt.clone());
+                    if prompt.starts_with(kael_session::domain::turn_record::CALL_BACK_MARK) {
+                        let attempt = outcome.fetch_add(1, Ordering::SeqCst);
+                        if attempt == 0 {
+                            return (TurnStatus::Cancelled, "Stopped.".into());
+                        }
+                        let _ = std::fs::remove_file(&tasks_file);
+                        return (TurnStatus::Failed, "limit".into());
+                    }
+                    ui.event(&Event::Text("answered".into()));
+                    (TurnStatus::Answered, "answered".into())
+                })
+            }
+
+            fn start_conversation(&mut self) -> String {
+                self.key.clone()
+            }
+        }
+
+        let make: MakeRunner = {
+            let tasks_dir = tasks_dir.clone();
+            let outcome = Arc::clone(&collect_outcome);
+            let prompts = Arc::clone(&seen_prompts);
+            Arc::new(move |_, _| {
+                let tasks_dir = tasks_dir.clone();
+                let outcome = Arc::clone(&outcome);
+                let prompts = Arc::clone(&prompts);
+                Box::pin(async move {
+                    Box::new(FlakyCollector { key: "flaky-1".into(), tasks_dir, outcome, prompts }) as Box<dyn TurnRunner>
+                })
+            })
+        };
+        let clock = Arc::new(AtomicU64::new(1_000));
+        let host = PartyHost::with_state(make, Arc::new(move || clock.fetch_add(1, Ordering::SeqCst)), Some(state.path().to_path_buf()));
+        let port = serve_host(host.clone()).await;
+
+        let mut a = Terminal::open(port).await;
+        a.send(&PartyCommand::Send { id: "c1".into(), text: "start".into() }).await;
+        let key = a.wait_joined().await;
+        a.until_turn_ended(1).await;
+
+        let wire = serde_json::json!({
+            "running": 0, "ended": 1, "planner": "claude:claude-opus-5-5",
+            "asked": [], "grill": "off", "noted_ms": 300, "pid": std::process::id(), "start": serde_json::Value::Null, "cut_off": false,
+        });
+        std::fs::write(tasks_dir.join(format!("{key}.json")), wire.to_string()).unwrap();
+
+        a.until_turn_ended(2).await;
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert_eq!(collect_outcome.load(Ordering::SeqCst), 1, "cancelled collecting turn does not loop");
+        assert!(!worker_tasks_file::open_tasks(state.path(), &key).unwrap().cut_off, "cancelled collecting turn is not marked cut_off");
+
+        a.send(&PartyCommand::Send { id: "c2".into(), text: "continue 1".into() }).await;
+        a.until_turn_ended(4).await;
+        assert_eq!(collect_outcome.load(Ordering::SeqCst), 2, "failed collecting turn ran after user answer");
+        assert!(worker_tasks_file::open_tasks(state.path(), &key).unwrap().cut_off, "failed collecting turn marks cut_off");
+
+        a.send(&PartyCommand::Send { id: "c3".into(), text: "continue 2".into() }).await;
+        a.until_turn_ended(6).await;
+        assert_eq!(collect_outcome.load(Ordering::SeqCst), 3, "third collecting turn ran with CUT_OFF");
+        assert_eq!(lock(&seen_prompts).last().map(String::as_str), Some(format!("{COLLECT_PROMPT}{CUT_OFF}").as_str()));
+        assert_eq!(worker_tasks_file::open_tasks(state.path(), &key), None, "cut_off open tasks forgotten after giving up");
+    }
+
+    #[tokio::test]
+    async fn resolved_task_suppresses_auto_collect_and_waiting_until_reopened() {
+        let state = kael_testkit::temp_folder::Dir::new();
+        let tasks_dir = state.path().join("workers").join("tasks");
+        std::fs::create_dir_all(&tasks_dir).unwrap();
+        let runs = Arc::new(AtomicUsize::new(0));
+
+        struct SimpleCollector {
+            key: String,
+            tasks_dir: PathBuf,
+            runs: Arc<AtomicUsize>,
+        }
+
+        impl TurnRunner for SimpleCollector {
+            fn run<'a>(&'a mut self, prompt: &'a str, ui: &'a mut dyn Ui, _cancel: &'a Cancel) -> BoxFut<'a, (TurnStatus, String)> {
+                let prompt = prompt.to_string();
+                let tasks_file = self.tasks_dir.join(format!("{}.json", self.key));
+                let runs = Arc::clone(&self.runs);
+                Box::pin(async move {
+                    runs.fetch_add(1, Ordering::SeqCst);
+                    if prompt.starts_with(kael_session::domain::turn_record::CALL_BACK_MARK) {
+                        let _ = std::fs::remove_file(&tasks_file);
+                    }
+                    ui.event(&Event::Text("ok".into()));
+                    (TurnStatus::Answered, "ok".into())
+                })
+            }
+
+            fn start_conversation(&mut self) -> String {
+                self.key.clone()
+            }
+        }
+
+        let make: MakeRunner = {
+            let tasks_dir = tasks_dir.clone();
+            let runs = Arc::clone(&runs);
+            Arc::new(move |_, _| {
+                let tasks_dir = tasks_dir.clone();
+                let runs = Arc::clone(&runs);
+                Box::pin(async move {
+                    Box::new(SimpleCollector { key: "res-1".into(), tasks_dir, runs }) as Box<dyn TurnRunner>
+                })
+            })
+        };
+        let clock = Arc::new(AtomicU64::new(1_000));
+        let host = PartyHost::with_state(make, Arc::new(move || clock.fetch_add(1, Ordering::SeqCst)), Some(state.path().to_path_buf()));
+        let port = serve_host(host.clone()).await;
+
+        let mut a = Terminal::open(port).await;
+        a.send(&PartyCommand::Send { id: "c1".into(), text: "hi".into() }).await;
+        let key = a.wait_joined().await;
+        a.until_turn_ended(1).await;
+
+        a.send(&PartyCommand::Resolve { id: "r1".into(), task: key.clone() }).await;
+        a.until_board(|tasks| tasks.iter().any(|t| t.task == key && t.group == "resolved")).await;
+
+        let desk = DeskFiles::new(state.path());
+        desk.ask(&key, "w1", "g1");
+        let wire = serde_json::json!({
+            "running": 0, "ended": 1, "planner": "claude:claude-opus-5-5",
+            "asked": [], "grill": "off", "noted_ms": 400, "pid": std::process::id(), "start": serde_json::Value::Null, "cut_off": false,
+        });
+        std::fs::write(tasks_dir.join(format!("{key}.json")), wire.to_string()).unwrap();
+
+        tokio::time::sleep(Duration::from_millis(160)).await;
+        assert_eq!(runs.load(Ordering::SeqCst), 1, "resolved task does not auto-collect");
+        assert_eq!(PartyDoor::waiting(&host), 0, "resolved task does not count as waiting");
+        assert_eq!(PartyDoor::busy(&host), 0, "resolved task does not count as busy");
+
+        a.send(&PartyCommand::Reopen { id: "ro1".into(), task: key.clone() }).await;
+        a.until_turn_ended(2).await;
+        assert_eq!(runs.load(Ordering::SeqCst), 2, "reopening triggers auto-collect");
+    }
+
+    #[tokio::test]
+    async fn dead_worker_server_reports_loss_collects_kept_work_and_notifier_can_query_host() {
+        let state = kael_testkit::temp_folder::Dir::new();
+        let tasks_dir = state.path().join("workers").join("tasks");
+        std::fs::create_dir_all(&tasks_dir).unwrap();
+        let host_slot: Arc<Mutex<Option<PartyHost>>> = Arc::default();
+        let queried_status: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+
+        struct CleanupCollector {
+            key: String,
+            tasks_dir: PathBuf,
+        }
+
+        impl TurnRunner for CleanupCollector {
+            fn run<'a>(&'a mut self, prompt: &'a str, ui: &'a mut dyn Ui, _cancel: &'a Cancel) -> BoxFut<'a, (TurnStatus, String)> {
+                let prompt = prompt.to_string();
+                let tasks_file = self.tasks_dir.join(format!("{}.json", self.key));
+                Box::pin(async move {
+                    if prompt.starts_with(kael_session::domain::turn_record::CALL_BACK_MARK) {
+                        let _ = std::fs::remove_file(&tasks_file);
+                    }
+                    ui.event(&Event::Text("done".into()));
+                    (TurnStatus::Answered, "done".into())
+                })
+            }
+
+            fn start_conversation(&mut self) -> String {
+                self.key.clone()
+            }
+        }
+
+        let make: MakeRunner = {
+            let tasks_dir = tasks_dir.clone();
+            Arc::new(move |_, _| {
+                let tasks_dir = tasks_dir.clone();
+                Box::pin(async move {
+                    Box::new(CleanupCollector { key: "gone-1".into(), tasks_dir }) as Box<dyn TurnRunner>
+                })
+            })
+        };
+        let clock = Arc::new(AtomicU64::new(1_000));
+        let notify: Notifier = {
+            let host_slot = Arc::clone(&host_slot);
+            let queried_status = Arc::clone(&queried_status);
+            Arc::new(move |key, _title, _status| {
+                let status = lock(&host_slot).as_ref().and_then(|h| h.task_status(key));
+                lock(&queried_status).push(status);
+            })
+        };
+        let host = PartyHost::with_state(make, Arc::new(move || clock.fetch_add(1, Ordering::SeqCst)), Some(state.path().to_path_buf()))
+            .with_notifier(notify);
+        *lock(&host_slot) = Some(host.clone());
+        let port = serve_host(host.clone()).await;
+
+        let mut a = Terminal::open(port).await;
+        a.send(&PartyCommand::Send { id: "c1".into(), text: "hi".into() }).await;
+        let key = a.wait_joined().await;
+        a.until_turn_ended(1).await;
+        drop(a);
+        for _ in 0..50 {
+            if lock(&host.inner.tasks).get(&key).is_some_and(|t| t.feed.terminals() == 0) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        let dead_wire = serde_json::json!({
+            "running": 1, "ended": 1, "planner": "claude:claude-opus-5-5",
+            "asked": [], "grill": "off", "noted_ms": 500, "pid": u32::MAX - 7, "start": 1, "cut_off": false,
+        });
+        std::fs::write(tasks_dir.join(format!("{key}.json")), dead_wire.to_string()).unwrap();
+
+        for _ in 0..100 {
+            if !lock(&queried_status).is_empty() && host.task_status(&key).as_deref() == Some("ready for review") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(lock(&queried_status).as_slice(), [Some("ready for review".to_string())], "notifier queried host without deadlock");
+        let mut b = Terminal::open(port).await;
+        b.send(&PartyCommand::Open { id: "o1".into(), task: key }).await;
+        b.wait_joined().await;
+        b.until_turn_ended(2).await;
+        assert!(b.events().iter().any(|e| matches!(&e.event, PartyEvent::Note { text } if text.contains("Worker server stopped"))));
+    }
+
+    #[tokio::test]
+    async fn same_ms_task_creation_does_not_collide_and_adopts_unique_key() {
+        let adopted: Arc<Mutex<Vec<String>>> = Arc::default();
+
+        struct CollidingRunner {
+            key: String,
+            adopted: Arc<Mutex<Vec<String>>>,
+        }
+
+        impl TurnRunner for CollidingRunner {
+            fn run<'a>(&'a mut self, _prompt: &'a str, ui: &'a mut dyn Ui, _cancel: &'a Cancel) -> BoxFut<'a, (TurnStatus, String)> {
+                Box::pin(async move {
+                    ui.event(&Event::Text("ok".into()));
+                    (TurnStatus::Answered, "ok".into())
+                })
+            }
+
+            fn start_conversation(&mut self) -> String {
+                self.key.clone()
+            }
+
+            fn adopt_conversation_key(&mut self, _state: Option<&Path>, key: &str) {
+                self.key = key.to_string();
+                lock(&self.adopted).push(key.to_string());
+            }
+        }
+
+        let make: MakeRunner = {
+            let adopted = Arc::clone(&adopted);
+            Arc::new(move |_, _| {
+                let adopted = Arc::clone(&adopted);
+                Box::pin(async move {
+                    Box::new(CollidingRunner { key: "same-ms-1".into(), adopted }) as Box<dyn TurnRunner>
+                })
+            })
+        };
+        let clock = Arc::new(AtomicU64::new(1_000));
+        let host = PartyHost::new(make, Arc::new(move || clock.fetch_add(1, Ordering::SeqCst)));
+        let port = serve_host(host).await;
+
+        let mut a = Terminal::open(port).await;
+        a.send(&PartyCommand::NewTask { id: "n1".into(), dir: "/repo".into(), text: "first".into() }).await;
+        let k1 = a.wait_joined().await;
+        a.send(&PartyCommand::NewTask { id: "n2".into(), dir: "/repo".into(), text: "second".into() }).await;
+        let k2 = a.wait_joined().await;
+        assert_eq!(k1, "same-ms-1");
+        assert_ne!(k1, k2);
+        assert_eq!(lock(&adopted).as_slice(), [k2]);
     }
 }

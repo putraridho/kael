@@ -355,13 +355,22 @@ async fn a_conversation_whose_settings_changed_still_collects_its_work_but_start
 /// Echoes what it was handed.
 #[derive(Default)]
 struct EchoDoor {
+    tag: String,
     busy: std::sync::atomic::AtomicUsize,
+    waiting: std::sync::atomic::AtomicUsize,
 }
 
 impl daemon::PartyDoor for EchoDoor {
     fn serve(&self, dir: PathBuf, task: Option<String>, hello: daemon::PartyHello, _read: daemon::PartyRead, mut write: daemon::PartyWrite) -> crate::application::ports::BoxFut<'static, ()> {
+        let tag = self.tag.clone();
         Box::pin(async move {
-            let line = json!({ "dir": dir, "task": task, "after": hello.after, "mode": hello.mode }).to_string() + "\n";
+            let line = if tag.is_empty() {
+                json!({ "dir": dir, "task": task, "after": hello.after, "mode": hello.mode })
+            } else {
+                json!({ "tag": tag, "dir": dir, "task": task, "after": hello.after, "mode": hello.mode })
+            }
+            .to_string()
+                + "\n";
             let _ = write.write_all(line.as_bytes()).await;
         })
     }
@@ -369,19 +378,28 @@ impl daemon::PartyDoor for EchoDoor {
     fn busy(&self) -> usize {
         self.busy.load(std::sync::atomic::Ordering::SeqCst)
     }
+
+    fn waiting(&self) -> usize {
+        self.waiting.load(std::sync::atomic::Ordering::SeqCst)
+    }
 }
 
-async fn start_with_door(state: &Path, idle: IdleRule, door: Option<Arc<dyn daemon::PartyDoor>>) -> (tokio::task::JoinHandle<anyhow::Result<()>>, Made) {
+async fn start_with_door_as(state: &Path, env: &str, idle: IdleRule, door: Option<Arc<dyn daemon::PartyDoor>>) -> (tokio::task::JoinHandle<anyhow::Result<()>>, Made) {
     let (make, made) = maker();
     let at = state.to_path_buf();
-    let handle = tokio::spawn(async move { daemon::run_with_party(&at, "", make, idle, door).await });
+    let env_owned = env.to_string();
+    let handle = tokio::spawn(async move { daemon::run_with_party(&at, &env_owned, make, idle, door).await });
     for _ in 0..200 {
-        if read_address(state, "").is_some() {
+        if read_address(state, env).is_some() {
             return (handle, made);
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("the daemon never wrote its address");
+}
+
+async fn start_with_door(state: &Path, idle: IdleRule, door: Option<Arc<dyn daemon::PartyDoor>>) -> (tokio::task::JoinHandle<anyhow::Result<()>>, Made) {
+    start_with_door_as(state, "", idle, door).await
 }
 
 async fn party_first_line(state: &Path, task: Option<&str>) -> Option<Value> {
@@ -422,4 +440,143 @@ async fn a_party_door_with_work_keeps_the_daemon_and_lets_it_go_once_quiet() {
     assert!(!daemon.is_finished(), "a party task that works holds the daemon with nobody connected");
     door.busy.store(0, std::sync::atomic::Ordering::SeqCst);
     tokio::time::timeout(Duration::from_secs(3), daemon).await.expect("it exits once the party is quiet").unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn a_party_terminal_with_different_env_is_admitted_while_a_planner_is_refused() {
+    let state = kael_testkit::scratch_dir::unique_scratch_dir("daemon", "party-admit-env");
+    let (_daemon, _made) = start_with_door(&state, rule(never), Some(Arc::new(EchoDoor::default()))).await;
+    let address = read_address(&state, "").unwrap();
+
+    for (token, version, party, ok, why) in [
+        (address.token.as_str(), VERSION, None, false, Some("other settings or keys")),
+        ("guess", VERSION, Some(daemon::PartyHello::default()), false, Some("wrong token")),
+        (address.token.as_str(), "0.0.1", Some(daemon::PartyHello::default()), false, Some("not 0.0.1")),
+        (address.token.as_str(), VERSION, Some(daemon::PartyHello { after: 3, mode: "auto".into() }), true, None),
+    ] {
+        let stream = tokio::net::TcpStream::connect(("127.0.0.1", address.port)).await.unwrap();
+        let (read, mut write) = stream.into_split();
+        let line = serde_json::to_string(&Hello { token: token.into(), version: version.into(), env: "other".into(), party, ..hello(Some("t1")) }).unwrap();
+        write.write_all(format!("{line}\n").as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        BufReader::new(read).read_line(&mut answer).await.unwrap();
+        let welcome: Welcome = serde_json::from_str(answer.trim()).unwrap();
+        assert_eq!(welcome.ok, ok, "{welcome:?}");
+        if let Some(expected) = why {
+            assert!(welcome.error.as_deref().is_some_and(|e| e.contains(expected)), "{welcome:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn party_terminals_with_different_envs_reach_the_same_daemon() {
+    let state = kael_testkit::scratch_dir::unique_scratch_dir("daemon", "party-shared");
+    let (_daemon, _made) = start_with_door(&state, rule(never), Some(Arc::new(EchoDoor::default()))).await;
+    let stale = Address { pid: 1, port: 9, token: "t".into(), version: "0.0.1".into(), env: "old".into() };
+    std::fs::write(state.join(address_file("old")), serde_json::to_string(&stale).unwrap()).unwrap();
+    let dead_same_ver = Address { pid: 2, port: 1, token: "dead".into(), version: VERSION.into(), env: "dead-same".into() };
+    std::fs::write(state.join(address_file("dead-same")), serde_json::to_string(&dead_same_ver).unwrap()).unwrap();
+
+    let never_start = Path::new("/nonexistent/delegate_mcp");
+    for (env, task, after) in [("env-one", "t1", 1), ("env-two", "t2", 2)] {
+        let party = daemon::PartyHello { after, mode: "auto".into() };
+        let (mut read, _write) = proxy::connect_party_as(&state, env, Path::new("/repo"), Some(task.into()), party, never_start).await.expect("reaches the shared daemon");
+        let mut line = String::new();
+        tokio::time::timeout(Duration::from_secs(3), read.read_line(&mut line)).await.unwrap().unwrap();
+        let got: Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(got, json!({ "dir": "/repo", "task": task, "after": after, "mode": "auto" }));
+    }
+}
+
+#[tokio::test]
+async fn two_existing_daemons_route_all_party_terminals_to_one_shared_board() {
+    let state = kael_testkit::scratch_dir::unique_scratch_dir("daemon", "party-no-split");
+    let door_a = Arc::new(EchoDoor { tag: "daemon-a".into(), ..Default::default() });
+    let door_b = Arc::new(EchoDoor { tag: "daemon-b".into(), ..Default::default() });
+    let (_da, _ma) = start_with_door_as(&state, "env-a", rule(never), Some(door_a)).await;
+    let (_db, _mb) = start_with_door_as(&state, "env-b", rule(never), Some(door_b)).await;
+
+    let never_start = Path::new("/nonexistent/delegate_mcp");
+    let mut tags = Vec::new();
+    for env in ["env-b", "env-a", "env-c"] {
+        let party = daemon::PartyHello { after: 0, mode: "auto".into() };
+        let (mut read, _write) = proxy::connect_party_as(&state, env, Path::new("/repo"), Some("t1".into()), party, never_start).await.expect("connects");
+        let mut line = String::new();
+        tokio::time::timeout(Duration::from_secs(3), read.read_line(&mut line)).await.unwrap().unwrap();
+        let got: Value = serde_json::from_str(line.trim()).unwrap();
+        tags.push(got["tag"].as_str().unwrap().to_string());
+    }
+    assert_eq!(tags, ["daemon-a", "daemon-a", "daemon-a"], "no split-brain even when terminal env matches daemon-b");
+}
+
+#[tokio::test]
+async fn active_party_daemon_stays_pinned_when_another_env_daemon_starts_later() {
+    let state = kael_testkit::scratch_dir::unique_scratch_dir("daemon", "party-pin");
+    let door_z = Arc::new(EchoDoor { tag: "daemon-z".into(), ..Default::default() });
+    let (_dz, _mz) = start_with_door_as(&state, "env-z", rule(never), Some(door_z)).await;
+
+    let never_start = Path::new("/nonexistent/delegate_mcp");
+    let connect_tag = |env: &str| {
+        let state = state.clone();
+        let env = env.to_string();
+        async move {
+            let party = daemon::PartyHello { after: 0, mode: "auto".into() };
+            let (mut read, _write) = proxy::connect_party_as(&state, &env, Path::new("/repo"), Some("t1".into()), party, never_start).await.expect("connects");
+            let mut line = String::new();
+            tokio::time::timeout(Duration::from_secs(3), read.read_line(&mut line)).await.unwrap().unwrap();
+            serde_json::from_str::<Value>(line.trim()).unwrap()["tag"].as_str().unwrap().to_string()
+        }
+    };
+    assert_eq!(connect_tag("env-one").await, "daemon-z");
+
+    let door_a = Arc::new(EchoDoor { tag: "daemon-a".into(), ..Default::default() });
+    let (_da, _ma) = start_with_door_as(&state, "env-a", rule(never), Some(door_a)).await;
+    assert_eq!(connect_tag("env-a").await, "daemon-z", "later daemon with smaller env does not hijack active party board");
+}
+
+#[tokio::test]
+async fn a_waiting_party_door_stays_alive_past_idle_and_refreshes_window_on_new_wait() {
+    fn short_wait(connections: usize, counts: TaskCounts, quiet: Duration) -> bool {
+        connections == 0 && counts.running == 0 && quiet >= if counts.uncollected == 0 { Duration::from_millis(120) } else { Duration::from_millis(500) }
+    }
+
+    let state = kael_testkit::scratch_dir::unique_scratch_dir("daemon", "party-waiting");
+    let door = Arc::new(EchoDoor::default());
+    door.waiting.store(1, std::sync::atomic::Ordering::SeqCst);
+    let (daemon, _made) = start_with_door(&state, rule(short_wait), Some(door.clone())).await;
+
+    tokio::time::sleep(Duration::from_millis(260)).await;
+    assert!(!daemon.is_finished(), "waiting task stays alive past idle window");
+
+    door.waiting.store(2, std::sync::atomic::Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(320)).await;
+    assert!(!daemon.is_finished(), "new waiting task refreshed the waiting window");
+
+    door.waiting.store(0, std::sync::atomic::Ordering::SeqCst);
+    tokio::time::timeout(Duration::from_secs(3), daemon).await.expect("exits once waiting clears").unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn a_silent_stale_port_is_skipped_and_does_not_block_reaching_a_live_party_daemon() {
+    let state = kael_testkit::scratch_dir::unique_scratch_dir("daemon", "party-silent-stale");
+    let silent = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let silent_port = silent.local_addr().unwrap().port();
+    let _hold = tokio::spawn(async move {
+        let mut sockets = Vec::new();
+        while let Ok((s, _)) = silent.accept().await {
+            sockets.push(s);
+        }
+    });
+    let stale = Address { pid: 999_999, port: silent_port, token: "stale".into(), version: VERSION.into(), env: "000-stale".into() };
+    std::fs::write(state.join(address_file("000-stale")), serde_json::to_string(&stale).unwrap()).unwrap();
+
+    let door = Arc::new(EchoDoor { tag: "real".into(), ..Default::default() });
+    let (_d, _m) = start_with_door_as(&state, "zzz-real", rule(never), Some(door)).await;
+
+    let never_start = Path::new("/nonexistent/delegate_mcp");
+    let party = daemon::PartyHello { after: 0, mode: "auto".into() };
+    let (mut read, _write) = proxy::connect_party_as(&state, "any", Path::new("/repo"), Some("t1".into()), party, never_start).await.expect("reaches real daemon past silent stale port");
+    let mut line = String::new();
+    tokio::time::timeout(Duration::from_secs(3), read.read_line(&mut line)).await.unwrap().unwrap();
+    assert_eq!(serde_json::from_str::<Value>(line.trim()).unwrap()["tag"], "real");
 }

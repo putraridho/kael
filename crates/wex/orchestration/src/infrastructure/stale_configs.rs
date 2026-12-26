@@ -1,7 +1,8 @@
 //! The delegate MCP config files sessions leave in the state directory:
-//! `mcp-delegate-<pid>.json` (Kael, one per process) and
-//! `mcp-delegate-claude-<key>.json` (kael-claude, one per project folder), and the address
-//! files `delegate-daemon-<print>.json` that delegate daemons leave when they are killed.
+//! `mcp-delegate-<pid>.json` or `mcp-delegate-<pid>-<conversation>.json` (Kael, per process or
+//! per daemon conversation) and `mcp-delegate-claude-<key>.json` (kael-claude, one per project
+//! folder), and the address files `delegate-daemon-<print>.json` that delegate daemons leave
+//! when they are killed.
 
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -37,7 +38,8 @@ pub fn remove_stale_delegate_configs(state_dir: &Path, is_alive: &dyn Fn(u32) ->
             let age = entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| now.duration_since(t).ok());
             age.is_some_and(|a| a > CLAUDE_CONFIG_KEEP)
         } else {
-            id.bytes().all(|b| b.is_ascii_digit()) && id.parse().is_ok_and(|pid| !is_alive(pid))
+            let pid_str = id.split_once('-').map_or(id, |(pid, _)| pid);
+            !pid_str.is_empty() && pid_str.bytes().all(|b| b.is_ascii_digit()) && pid_str.parse().is_ok_and(|pid| !is_alive(pid))
         };
         if stale {
             let _ = std::fs::remove_file(entry.path());
@@ -64,7 +66,9 @@ mod tests {
             file.set_modified(now - Duration::from_secs(age_hours * 3600)).unwrap();
         };
         write("mcp-delegate-11.json", 0);
+        write("mcp-delegate-11-conv1.json", 0);
         write("mcp-delegate-22.json", 48);
+        write("mcp-delegate-22-conv2.json", 48);
         write("mcp-delegate-claude-0123456789ab.json", 25);
         write("mcp-delegate-claude-ba9876543210.json", 23);
         write("mcp-delegate-abc.json", 48);
@@ -78,6 +82,6 @@ mod tests {
 
         let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
         left.sort();
-        assert_eq!(left, ["audit.jsonl", "delegate-daemon-aa.json", "delegate-daemon-cc.json", "mcp-delegate-+33.json", "mcp-delegate-22.json", "mcp-delegate-abc.json", "mcp-delegate-claude-ba9876543210.json"]);
+        assert_eq!(left, ["audit.jsonl", "delegate-daemon-aa.json", "delegate-daemon-cc.json", "mcp-delegate-+33.json", "mcp-delegate-22-conv2.json", "mcp-delegate-22.json", "mcp-delegate-abc.json", "mcp-delegate-claude-ba9876543210.json"]);
     }
 }
