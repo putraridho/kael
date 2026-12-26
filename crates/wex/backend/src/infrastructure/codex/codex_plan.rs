@@ -131,7 +131,7 @@ pub fn plan_from_rate_limits_response(line: &str) -> Option<PlanUsage> {
 /// files carry no current rate-limit reading (e.g. a custom `model_provider`).
 pub async fn fetch(bin: &str) -> Option<PlanUsage> {
     let mut child = Command::new(bin)
-        .args(["app-server"])
+        .args(super::APP_SERVER)
         .current_dir(std::env::temp_dir())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

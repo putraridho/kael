@@ -20,6 +20,7 @@ mod download;
 mod kaels;
 mod look;
 mod marketplaces;
+mod others;
 mod own_command;
 #[cfg(test)]
 mod tests;

@@ -84,9 +84,12 @@ impl Plugins {
 
     /// Add `plugin` with the person's yes to it.
     pub fn put(&self, plugin: &ToAdd, to: &[Provider], stop: &Stop) -> Said {
+        let before = plugin_list::read(&self.sources()).plugins;
         let done = plugin_add::add(&self.sources(), plugin, to, stop);
         let line = told(&done, "Added", "to", &plugin.offer.name, "It works from your next message.");
-        Said { shelf: self.shelf(), line }
+        let shelf = self.shelf();
+        let line = with_those_along(line, &before, &shelf.plugins, &plugin.offer.name);
+        Said { shelf, line }
     }
 
     pub fn delete_from(&self, plugin: &Listed, from: &[Provider], stop: &Stop) -> Said {
@@ -109,6 +112,20 @@ impl Plugins {
         }
         plugin
     }
+}
+
+/// `line`, with the other plugins than `name` that an AI changed along with it, and that Kael keeps off since:
+/// Codex brings all of a marketplace to the newest version together.
+fn with_those_along(line: Result<String, String>, before: &[Listed], now: &[Listed], name: &str) -> Result<String, String> {
+    let was_held = |id: &str, provider: Provider| before.iter().filter_map(|listed| listed.by(provider)).any(|held| held.id == id && held.is_held_back());
+    let others = || now.iter().filter(|listed| listed.name != name && listed.place == Place::Everywhere);
+    let along = Provider::ALL.into_iter().filter_map(|provider| {
+        let names: Vec<String> = others().filter(|listed| listed.by(provider).is_some_and(|held| held.is_held_back() && !was_held(&held.id, provider))).map(|listed| visible(&listed.name)).collect();
+        let them = if names.len() == 1 { "it" } else { "them" };
+        (!names.is_empty()).then(|| format!("{0} got another version of {1} along with it. Kael keeps {them} off until you say yes (/plugins), but {0} itself already uses {them}.", provider.name(), in_a_row(&names)))
+    });
+    let along: String = along.map(|said| format!(" {said}")).collect();
+    line.map(|said| format!("{said}{along}")).map_err(|why| format!("{why}{along}"))
 }
 
 /// What came of adding or deleting the plugin `name`, an AI at a time.
@@ -215,6 +232,20 @@ fn said(news: News, names: &[String], at: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_an_ai_changed_along_with_a_plugin_is_said() {
+        let of = |name: &str, provider, is_held: bool| {
+            let waits = is_held.then(|| plugin_list::Waits { why: plugin_list::Why::Changed, yes: None, hooks: vec![] });
+            let held = Held { provider, state: State::On, waits, given: None, id: format!("{name}@m"), from: None, is_from_here: false, version: String::new(), files: None, without: vec![], through_claude: false };
+            Listed { name: name.into(), place: Place::Everywhere, description: String::new(), held: vec![held], pack: None }
+        };
+        let before = [of("demo", Provider::Codex, false), of("solo", Provider::Codex, false), of("nover", Provider::Codex, false), of("long", Provider::Codex, true)];
+        let now = [of("demo", Provider::Codex, true), of("solo", Provider::Codex, true), of("nover", Provider::Codex, true), of("long", Provider::Codex, true)];
+        let said = with_those_along(Ok("Updated demo.".into()), &before, &now, "demo").unwrap();
+        assert_eq!(said, "Updated demo. codex got another version of solo and nover along with it. Kael keeps them off until you say yes (/plugins), but codex itself already uses them.");
+        assert_eq!(with_those_along(Err("no".into()), &before, &before, "demo"), Err("no".into()));
+    }
 
     #[test]
     fn each_kind_of_news_is_a_sentence_that_names_the_plugins() {

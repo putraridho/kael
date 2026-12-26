@@ -7,16 +7,23 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use super::own_command::marketplaces_of_codex;
 use super::{is_a_name, is_below, kaels, Download, Marketplace, Offer, Origin, Repo, Source, Stop};
 use crate::infrastructure::mcp_list::Provider;
 use crate::infrastructure::mcp_project_servers::settings;
-use crate::infrastructure::plugin_list::{is_claudes_own, market, Sources};
+use crate::infrastructure::plugin_list::{is_claudes_own, market, Sources, Unpacked};
 
 pub const OFFICIAL: &str = "anthropics/claude-plugins-official";
 /// Whose marketplaces can have the names that Claude Code keeps for its own.
 const ANTHROPICS: &str = "anthropics/";
-/// Codex's own.
+/// The names of Codex's own.
+const OPENAIS: [&str; 3] = [CURATED, FOR_ANYBODY, "openai-curated-remote"];
+/// The one with OpenAI's plugins for who is signed in with ChatGPT, and the one for everybody else, which
+/// has a list of its own in the same folder. Codex knows only one of them at a time.
+/// FOUND with codex 0.180.0 (2026-12-26).
 const CURATED: &str = "openai-curated";
+const FOR_ANYBODY: &str = "openai-api-curated";
+const LIST_FOR_ANYBODY: &str = ".agents/plugins/api_marketplace.json";
 /// The time for the lists of one marketplace: the page waits for all of them.
 const PATIENCE: Duration = Duration::from_secs(30);
 /// The lists of a marketplace. Codex reads its own first.
@@ -38,9 +45,11 @@ struct Known {
     name: String,
     origin: Origin,
     copy: Option<PathBuf>,
-    /// The list, where it isn't in its usual place in the copy.
-    list: Option<PathBuf>,
+    list: List,
 }
+
+/// A list that isn't in its usual place in the copy: that place, and where it is.
+type List = Option<(&'static str, PathBuf)>;
 
 /// The origin of a marketplace as Claude Code has it in its settings.
 /// <https://code.claude.com/docs/en/plugins/marketplace-reference.md>
@@ -91,7 +100,7 @@ fn known(from: &Sources, provider: Provider) -> Vec<Known> {
             let lists = ["known_marketplaces.json", "known_marketplaces_claudeai.json"].map(|file| settings(&home.join("plugins").join(file), true).ok().flatten().unwrap_or_default());
             let one = |(name, known): (&String, &Value)| {
                 let (list, copy) = market::place(known).unzip();
-                Known { name: name.clone(), origin: of_claude(&known["source"]), copy, list }
+                Known { name: name.clone(), origin: of_claude(&known["source"]), copy, list: list.map(|list| (CLAUDES, list)) }
             };
             lists.iter().filter_map(Value::as_object).flatten().map(one).collect()
         }
@@ -104,12 +113,23 @@ fn known(from: &Sources, provider: Provider) -> Vec<Known> {
                 let copy = if let Origin::Folder(folder) = &origin { folder.clone() } else { copy(name) };
                 Known { name: name.clone(), origin, copy: Some(copy), list: None }
             };
-            let theirs = home.join(".tmp/plugins");
-            let curated = theirs.join(CODEXS).is_file().then(|| Known { name: CURATED.into(), origin: Origin::OnlyIn(Provider::Codex), copy: Some(theirs), list: None });
+            let curated = curated(from, home.join(".tmp/plugins"));
             config["marketplaces"].as_object().into_iter().flatten().map(one).chain(curated).collect()
         }
         _ => Vec::new(),
     }
+}
+
+/// The marketplace with OpenAI's plugins, whose copy is in `folder`, as Codex knows it now. One that is
+/// too old to say it has only the first.
+fn curated(from: &Sources, folder: PathBuf) -> Option<Known> {
+    let lists = [(CURATED, CODEXS), (FOR_ANYBODY, LIST_FOR_ANYBODY)].map(|(name, list)| (name, folder.join(list)));
+    if !lists.iter().any(|(_, list)| list.is_file()) {
+        return None;
+    }
+    let names = marketplaces_of_codex(&from.dir).unwrap_or_else(|| vec![CURATED.into()]);
+    let (name, list) = lists.into_iter().find(|(name, list)| names.iter().any(|known| known == name) && list.is_file())?;
+    Some(Known { name: name.into(), origin: Origin::OnlyIn(Provider::Codex), copy: Some(folder), list: Some((CODEXS, list)) })
 }
 
 /// How `provider` has the marketplace called `name`.
@@ -165,7 +185,7 @@ pub(super) fn no_borrowed_name(marketplace: Marketplace) -> Result<Marketplace, 
     let is_anthropics = matches!(origin, Origin::OnlyIn(Provider::Claude)) || matches!(origin, Origin::Repo(repo) if repo.github_name().is_some_and(|name| name.to_lowercase().starts_with(ANTHROPICS)));
     let whose = match () {
         () if is_claudes_own(name) && !is_anthropics => "Anthropic's",
-        () if name == CURATED && *origin != Origin::OnlyIn(Provider::Codex) => "OpenAI's",
+        () if OPENAIS.contains(&name.as_str()) && *origin != Origin::OnlyIn(Provider::Codex) => "OpenAI's",
         () if name == kaels::NAME => "Kael's",
         () => return Ok(marketplace),
     };
@@ -183,7 +203,7 @@ fn under_its_name(known: &Known, marketplace: Marketplace) -> Result<Marketplace
 
 /// The marketplace as it is now, or else as the AI has it, with why.
 fn now_or_before(known: &Known, stop: &Stop) -> Result<(Marketplace, Option<String>), String> {
-    let copy = || known.copy.as_deref().map(|copy| in_copy(copy, known.list.as_deref(), &known.origin).and_then(|marketplace| under_its_name(known, marketplace)));
+    let copy = || known.copy.as_deref().map(|copy| in_copy(copy, &known.list, &known.origin).and_then(|marketplace| under_its_name(known, marketplace)));
     let Origin::Repo(repo) = &known.origin else { return copy().ok_or("it is not there")?.map(|before| (before, None)) };
     let at = known.copy.as_deref().and_then(got_just_now).map_or_else(|| repo.clone(), |commit| Repo { at: Some(commit), ..repo.clone() });
     let now = first_files(&at, stop).and_then(|(files, commit)| of_repo(repo, &files, &commit));
@@ -216,7 +236,7 @@ pub(super) fn first_files(repo: &Repo, stop: &Stop) -> Result<(Download, String)
 /// The marketplace whose lists are in `files`. Its plugins are read at that `commit`.
 pub(super) fn of_repo(repo: &Repo, files: &Download, commit: &str) -> Result<Marketplace, String> {
     let whole = Repo { url: repo.url.clone(), at: Some(commit.into()) };
-    listed(files.path(), None, &Origin::Repo(repo.clone()), |path| Source::Repo { repo: whole.clone(), folder: path.filter(|path| *path != Path::new(".")).map(with_slashes) })
+    listed(files.path(), &None, &Origin::Repo(repo.clone()), |path| Source::Repo { repo: whole.clone(), folder: path.filter(|path| *path != Path::new(".")).map(with_slashes) })
 }
 
 /// `path` as git writes it, on Windows too.
@@ -226,10 +246,10 @@ fn with_slashes(path: &Path) -> String {
 
 /// The marketplace in a folder of this computer.
 pub(super) fn in_folder(root: &Path, origin: &Origin) -> Result<Marketplace, String> {
-    in_copy(root, None, origin)
+    in_copy(root, &None, origin)
 }
 
-fn in_copy(root: &Path, list: Option<&Path>, origin: &Origin) -> Result<Marketplace, String> {
+fn in_copy(root: &Path, list: &List, origin: &Origin) -> Result<Marketplace, String> {
     listed(root, list, origin, |path| Source::Folder(path.map_or_else(|| root.to_path_buf(), |path| root.join(path))))
 }
 
@@ -237,10 +257,10 @@ pub(super) fn has_a_list(root: &Path) -> bool {
     [CLAUDES, CODEXS].iter().any(|list| root.join(list).is_file())
 }
 
-/// `list`: that of Claude Code, where it isn't in its usual place. Of a plugin that is in both lists
+/// Of a plugin that is in both lists
 /// only Claude Code's is read and shown, so Codex can have it where its own is the same.
-fn listed(root: &Path, list: Option<&Path>, origin: &Origin, below: impl Fn(Option<&Path>) -> Source) -> Result<Marketplace, String> {
-    let read = |file: &str| settings(&list.filter(|_| file == CLAUDES).map_or_else(|| root.join(file), Path::to_path_buf), true).map_err(|why| why.replacen(&format!("{}/", root.display()), "", 1));
+fn listed(root: &Path, list: &List, origin: &Origin, below: impl Fn(Option<&Path>) -> Source) -> Result<Marketplace, String> {
+    let read = |file: &str| settings(&list.iter().find(|(usual, _)| *usual == file).map_or_else(|| root.join(file), |(_, list)| list.clone()), true).map_err(|why| why.replacen(&format!("{}/", root.display()), "", 1));
     let (claudes, codexs) = (read(CLAUDES)?, read(CODEXS)?);
     let first = claudes.as_ref().or(codexs.as_ref()).ok_or("it has no list of plugins")?;
     let name = first["name"].as_str().filter(|name| is_a_name(name)).ok_or("its list has no name that an AI takes")?.to_string();
@@ -268,7 +288,7 @@ fn listed(root: &Path, list: Option<&Path>, origin: &Origin, below: impl Fn(Opti
                 None if takers.is_empty() => {}
                 None => offers.push(Offer {
                     name: plugin.into(),
-                    description: entry["description"].as_str().unwrap_or_default().trim().into(),
+                    description: described(entry, &source, of),
                     marketplace: name.clone(),
                     origin: origin.clone(),
                     entry: entry.clone(),
@@ -279,6 +299,16 @@ fn listed(root: &Path, list: Option<&Path>, origin: &Origin, below: impl Fn(Opti
         }
     }
     Ok(Marketplace { name, origin: origin.clone(), offers })
+}
+
+/// What a marketplace says of a plugin, or else what the plugin says of itself where it is at hand: the
+/// list with OpenAI's says nothing.
+fn described(entry: &Value, source: &Source, of: Provider) -> String {
+    let said = entry["description"].as_str().unwrap_or_default().trim();
+    match source {
+        Source::Folder(folder) if said.is_empty() => Unpacked::description_in(folder, of).trim().into(),
+        _ => said.into(),
+    }
 }
 
 /// Where the plugin of an `entry` is, and whether Codex can get it from there.

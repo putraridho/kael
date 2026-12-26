@@ -60,10 +60,13 @@ pub(super) struct Mark {
     pythons: BTreeMap<String, PathBuf>,
 }
 
+/// What a mark starts with: another one once Kael marks something else of a plugin.
+pub(super) const MARKED_NOW: &str = "2:";
+
 impl std::fmt::Display for Mark {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let pythons = self.pythons.keys().map(|mark| format!("+{mark}")).collect::<String>();
-        write!(f, "{}{pythons}", self.all)
+        write!(f, "{MARKED_NOW}{}{pythons}", self.all)
     }
 }
 
@@ -71,7 +74,7 @@ impl Mark {
     /// The files that this one has and the `given` one, as it was kept, hasn't; `None` when anything else
     /// differs.
     pub fn more_than(&self, given: &str) -> Option<Vec<&Path>> {
-        let mut given = given.split('+');
+        let mut given = given.strip_prefix(MARKED_NOW)?.split('+');
         let is_it = given.next() == Some(&self.all);
         let known: Vec<&str> = given.collect();
         is_it.then(|| {

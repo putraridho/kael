@@ -13,7 +13,7 @@ fn list(name: &str) -> String {
 fn a_marketplace_has_no_name_of_another_one() {
     let root = Dir::new();
     let at = |path: &str| root.path().join(path);
-    for (name, whose) in [("claude-plugins-official", "Anthropic's"), ("kael", "Kael's"), ("openai-curated", "OpenAI's")] {
+    for (name, whose) in [("claude-plugins-official", "Anthropic's"), ("kael", "Kael's"), ("openai-curated", "OpenAI's"), ("openai-api-curated", "OpenAI's")] {
         write(&at("shop/.claude-plugin/marketplace.json"), &list(name));
         let said = look_in("./shop", None, root.path(), &[], &Stop::default()).unwrap_err();
         assert!(said.contains(&format!("calls itself {name}, which is {whose} own name")), "{said}");
@@ -34,6 +34,34 @@ fn a_marketplace_has_no_name_of_another_one() {
     write(&at("claude/plugins/known_marketplaces.json"), &json!({ "openai-curated": { "source": { "source": "directory", "path": at("shop") }, "installLocation": at("shop") } }).to_string());
     let borrowed = read_again(&sources, "demo@openai-curated", &[], &Stop::default()).unwrap_err();
     assert!(borrowed.contains("which is OpenAI's own name"), "also where an AI knows it already: {borrowed}");
+}
+
+#[cfg(unix)]
+#[test]
+fn openais_marketplace_goes_by_the_name_that_codex_has_for_it_now() {
+    in_a_home("places::openais_in_its_home");
+}
+
+#[test]
+#[ignore = "run by openais_marketplace_goes_by_the_name_that_codex_has_for_it_now"]
+fn openais_in_its_home() {
+    let home = Home::here();
+    let theirs = home.at(".codex/.tmp/plugins");
+    let entry = |name: &str| json!({ "name": name, "source": { "source": "local", "path": "./plugins/lin" } });
+    write(&theirs.join(".agents/plugins/marketplace.json"), &json!({ "name": "openai-curated", "plugins": [entry("lin"), entry("chat")] }).to_string());
+    write(&theirs.join(".agents/plugins/api_marketplace.json"), &json!({ "name": "openai-api-curated", "plugins": [entry("lin")] }).to_string());
+    write(&theirs.join("plugins/lin/.codex-plugin/plugin.json"), r#"{"name":"lin","description":"Plans work"}"#);
+    let found = |names: &[&str]| {
+        let said = json!({ "marketplaces": names.iter().map(|name| json!({ "name": name })).collect::<Vec<_>>() });
+        home.fake("codex", &format!("[ \"$2 $3\" = \"marketplace list\" ] && echo '{}'", if names.is_empty() { String::new() } else { said.to_string() }));
+        let shop = ["openai-curated", "openai-api-curated"].into_iter().filter_map(|name| marketplaces::called(&home.sources(), name, None, &Stop::default()).ok()).collect::<Vec<_>>();
+        shop.into_iter().map(|shop| (shop.name, shop.offers.len(), shop.offers[0].description.clone(), shop.offers[0].takers.clone())).collect::<Vec<_>>()
+    };
+    let one = |name: &str, plugins: usize| vec![(name.to_string(), plugins, "Plans work".to_string(), vec![Provider::Codex])];
+    assert_eq!(found(&["openai-api-curated", "shop"]), one("openai-api-curated", 1));
+    assert_eq!(found(&["openai-curated"]), one("openai-curated", 2));
+    assert_eq!(found(&[]), one("openai-curated", 2), "an old one doesn't say");
+    assert_eq!(found(&["shop"]), [], "Codex would find none of its plugins");
 }
 
 #[test]
