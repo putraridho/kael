@@ -104,9 +104,14 @@ impl Program {
         self.kind == TOOLS
     }
 
-    /// It is only a word of the manifest that Kael doesn't know, or that names other plugins.
+    /// It is only a word of the manifest that Kael doesn't know.
     pub fn is_unknown(&self) -> bool {
-        self.kind == ELSE
+        self.kind == ELSE && !self.names_others()
+    }
+
+    /// It only names the other plugins that this one needs.
+    pub fn names_others(&self) -> bool {
+        self.kind == ELSE && self.name == NEEDS
     }
 }
 

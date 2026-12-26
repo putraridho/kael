@@ -1480,6 +1480,20 @@ fn the_page_that_deletes_says_what_stays() {
 }
 
 #[test]
+fn the_plugins_that_one_needs_are_no_riddle() {
+    let shop = shop();
+    let page = |more: &str| {
+        shop.write("market/docs/.claude-plugin/plugin.json", &format!(r#"{{"name":"docs",{more}}}"#));
+        std::fs::remove_dir_all(shop.path().join("market/docs/hooks")).ok();
+        shown(&page_to_add(&shop, "docs", &FROM_MARKETPLACES, &[]).0, 200, 40)
+    };
+    let needy = page(r#""dependencies":["base"]"#);
+    assert!(needy.contains("which Claude Code would add") && needy.contains("It starts nothing by itself. ") && !needy.contains("Kael doesn't know"), "{needy}");
+    let odd = page(r#""dependencies":["base"],"launchers":["x"]"#);
+    assert!(odd.contains("it says something that Kael doesn't know"), "{odd}");
+}
+
+#[test]
 fn a_link_that_kael_cannot_take_says_which_it_takes() {
     let shop = shop();
     let (screen, _) = in_shop(&shop, vec![], true);
