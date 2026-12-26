@@ -54,7 +54,7 @@ fn answer(dir: &Path, provider: Provider, words: &[&str], timeout: Duration, sto
             return format!("this {} is too old to have such commands for plugins. Update it first", provider.name());
         }
         let last = failure.partial.trim().lines().last().and_then(|line| serde_json::from_str::<Value>(line).ok());
-        last.and_then(|said| said["message"].as_str().map(str::to_string)).unwrap_or(failure.why)
+        last.and_then(|said| said["message"].as_str().map(str::to_string)).unwrap_or(failure.why).trim_end_matches('.').to_string()
     })
 }
 
