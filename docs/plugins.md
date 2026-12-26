@@ -38,7 +38,7 @@ If a plugin needs others, its page names them, and you add those first, or turn 
 
 - Antigravity and Grok name no marketplace. Their copy is ticked too when it is the same as one that has a marketplace; otherwise the page says that it can be another plugin of the same name.
 - When you added the plugin from a folder of yours, that folder stays.
-- Where two AIs have different plugins of one name, the page says from which marketplace each is, and `/plugins delete <name>@<marketplace>` ticks only that one.
+- Where two AIs have different plugins of one name, the page says from which marketplace each is, and `/plugins delete <name>@<marketplace>` ticks only that one. After an update in one AI alone, the copies aren't the same any more: `/plugins delete <name>` then gives the line that deletes each.
 - Kael can't delete a plugin that a project brings, one that is a folder of yours, or one that Grok got together with others. Its page then says how to get rid of it.
 - A marketplace that Claude Code or Codex got to know through Kael stays known to it, also once you delete the plugin. `claude plugin marketplace remove <name>` takes it out, and so does the same with `codex`.
 

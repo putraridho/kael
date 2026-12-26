@@ -468,6 +468,26 @@ fn the_one<'a>(shelf: &'a Shelf, line: &Line) -> Result<&'a Listed, String> {
     }
 }
 
+/// What the AIs in `of` call `plugin`, where they name its marketplace.
+fn from_markets<'a>(plugin: &'a Listed, of: &[Provider]) -> BTreeSet<&'a str> {
+    plugin.held.iter().filter(|held| of.contains(&held.provider)).map(|held| held.id.as_str()).filter(|id| id.contains('@')).collect()
+}
+
+/// That the copies of `plugin` in `of` aren't alike, with the lines that delete each: after an update in one AI
+/// it can still be the same plugin, but an AI that names no marketplace doesn't say so.
+fn one_at_a_time(plugin: &Listed, of: &[Provider], line: &Line) -> String {
+    let markets = from_markets(plugin, of);
+    let of_a_market = markets.iter().map(|id| {
+        let has_it = |provider: &&Provider| plugin.by(**provider).is_some_and(|held| held.id == *id);
+        Line { place: None, words: (*id).into(), only: line.only.iter().filter(has_it).copied().collect() }
+    });
+    let bare = || plugin.held.iter().filter(|held| of.contains(&held.provider) && !held.id.contains('@'));
+    let others = bare().map(|held| Line { place: None, words: held.id.clone(), only: vec![held.provider] });
+    let lines: Vec<String> = of_a_market.chain(others).map(|line| format!("/plugins delete {}", line.shown())).collect();
+    let differs = names(&bare().filter(|held| plugin_add::can_be_another(plugin, held)).map(|held| held.provider).collect::<Vec<_>>());
+    format!("{0} isn't the same everywhere: {differs} can have another version, or another plugin called {0}. To delete one: {1}", visible(&plugin.name), lines.join(" or "))
+}
+
 /// The plugin that `line` names, and the AIs to delete it from. What an AI calls it names only the
 /// copies that are called so: two AIs can have another plugin each under one name.
 fn to_delete<'a>(shelf: &'a Shelf, line: &Line) -> Result<(&'a Listed, Vec<Provider>), String> {
@@ -488,6 +508,7 @@ fn to_delete<'a>(shelf: &'a Shelf, line: &Line) -> Result<(&'a Listed, Vec<Provi
     match fit.as_slice() {
         [plugin] if plugin.pack.is_some() && !line.only.is_empty() => Err(format!("{name} is a pack of Kael's own that works with every AI, so it goes from all of them: /plugins delete {name}")),
         [plugin] if ids(plugin).len() < 2 => Ok((plugin, can(plugin))),
+        [plugin] if from_markets(plugin, &can(plugin)).len() < 2 => Err(one_at_a_time(plugin, &can(plugin), line)),
         [] if all.is_empty() => Err(none_called(shelf, &name)),
         [] => {
             let why = |plugin: &&Listed| plugin.held.iter().filter(|held| is_named(held)).find_map(|held| Some(format!("{}: {}", held.provider.name(), plugin_add::keeps(plugin, held)?)));
@@ -746,7 +767,7 @@ mod tests {
         assert_eq!(of("mix", &[]).unwrap_err(), "you have more than one plugin called mix. Name one: mix@one, mix@two");
         assert_eq!((of("mix@two", &[]).unwrap().1, of("mix", &[Provider::Claude]).unwrap().1), (vec![Provider::Codex], vec![Provider::Claude]), "never the other one");
         assert_eq!(of("mix@two", &[Provider::Claude]).unwrap_err(), "claude doesn't have mix@two");
-        assert_eq!(of("both", &[]).unwrap_err(), "you have more than one plugin called both. Name one: both@one, both antigravity");
+        assert_eq!(of("both", &[]).unwrap_err(), "both isn't the same everywhere: antigravity can have another version, or another plugin called both. To delete one: /plugins delete both@one or /plugins delete both antigravity");
         assert_eq!(of("both", &[Provider::Antigravity]).unwrap().1, [Provider::Antigravity]);
         let with = |held: Held, skill: &str| {
             let mut files = kael_backend::infrastructure::plugin_list::Files::default();
@@ -760,7 +781,13 @@ mod tests {
         let older = listed("older", Place::Everywhere, vec![same(held(Provider::Claude, "older@one")), with(held(Provider::Codex, "older@one"), "b"), same(held(Provider::Antigravity, "older"))]);
         assert_eq!(to_delete(&Shelf { plugins: vec![older], ..Shelf::default() }, &line("", "older", &[])).unwrap().1, [Provider::Claude, Provider::Codex, Provider::Antigravity], "Antigravity's is the same as Claude Code's, whatever Codex has");
         let notes = listed("notes", Place::Everywhere, vec![same(held(Provider::Antigravity, "notes")), with(held(Provider::Grok, "notes"), "b")]);
-        assert_eq!(to_delete(&Shelf { plugins: vec![notes], ..Shelf::default() }, &line("", "notes", &[])).unwrap_err(), "you have more than one plugin called notes. Name one: notes antigravity, notes grok");
+        assert_eq!(to_delete(&Shelf { plugins: vec![notes], ..Shelf::default() }, &line("", "notes", &[])).unwrap_err(), "notes isn't the same everywhere: antigravity and grok can have another version, or another plugin called notes. To delete one: /plugins delete notes antigravity or /plugins delete notes grok");
+        let three = Shelf { plugins: vec![listed("three", Place::Everywhere, vec![held(Provider::Claude, "three@one"), held(Provider::Codex, "three@one"), held(Provider::Antigravity, "three")])], ..Shelf::default() };
+        let why = to_delete(&three, &line("", "three", &[Provider::Claude, Provider::Antigravity])).unwrap_err();
+        assert!(why.ends_with("To delete one: /plugins delete three@one claude or /plugins delete three antigravity"), "Codex isn't named, and stays: {why}");
+        for (words, only, from) in [("three@one", vec![Provider::Claude], Provider::Claude), ("three", vec![Provider::Antigravity], Provider::Antigravity)] {
+            assert_eq!(to_delete(&three, &line("", words, &only)).unwrap().1, [from], "each of these lines names one");
+        }
         assert_eq!(of("none", &[]).unwrap_err(), "there is no plugin called none");
         assert_eq!(of("DEMO@Two", &[]).unwrap().0, "demo@two");
         let twins = Shelf { plugins: vec![demo("two"), demo("Two")], ..Shelf::default() };
