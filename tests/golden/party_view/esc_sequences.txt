@@ -1,0 +1,11 @@
+› fixred	thing
+  thinking: why not
+tab	here
+backspace1m
+backspace
+  · Bash ls	-x
+  · edit src/main.rs (-1 +1)
+  ✗ err31mline
+  wait for	input
+  [stopping] the turn
+  turn cancelled

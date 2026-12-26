@@ -1,0 +1,11 @@
+› do the thing
+Hi
+  · agent scout spawned
+  · left running: npm run dev
+  (added to the turn: also run the linter)
+  status: ready for review
+  permission denied
+  [cancelled] stopped by the user
+  turn cancelled
+  no route to any model
+  turn failed: The provider rejected the request

@@ -1,0 +1,9 @@
+{"v":1,"type":"event","task":"t1","n":1,"at_ms":1798250000000,"kind":"text_delta","answer":1,"text":"Hello"}
+{"v":1,"type":"event","task":"t1","n":2,"at_ms":1798250001000,"kind":"text","answer":1,"text":"Hello"}
+{"v":1,"type":"event","task":"t1","n":3,"at_ms":1798250002000,"kind":"text_delta","answer":2,"text":"Hel"}
+{"v":1,"type":"event","task":"t1","n":4,"at_ms":1798250003000,"kind":"text_delta","answer":2,"text":"lo"}
+{"v":1,"type":"event","task":"t1","n":5,"at_ms":1798250004000,"kind":"text","answer":2,"text":"Hello world"}
+{"v":1,"type":"event","task":"t1","n":6,"at_ms":1798250005000,"kind":"text_delta","answer":3,"text":"draft"}
+{"v":1,"type":"event","task":"t1","n":7,"at_ms":1798250006000,"kind":"text","answer":3,"text":"final"}
+{"v":1,"type":"event","task":"t1","n":8,"at_ms":1798250007000,"kind":"text","answer":4,"text":"All at once"}
+{"v":1,"type":"event","task":"t1","n":9,"at_ms":1798250008000,"kind":"turn_ended","turn":1,"status":"answered","text":"Done."}

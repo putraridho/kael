@@ -1863,4 +1863,62 @@ mod tests {
         assert_eq!(sanitize_single_line(dirty), "hello world line3!");
         assert_eq!(sanitize_single_line("plain text"), "plain text");
     }
+
+    /// Every raw JSON line in `tests/golden/party_view/*.jsonl` is fed through `parse_line` and
+    /// `draw` and compared with the `*.txt` beside it, so the chat view of the party protocol
+    /// cannot change without the golden files saying so. Set `KAEL_UPDATE_GOLDEN` to rewrite them.
+    #[test]
+    fn party_view_golden_files() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/golden/party_view");
+        let expected_cases = [
+            "bad_version",
+            "deltas_replaced_by_text",
+            "esc_sequences",
+            "failover_discarded",
+            "late_join",
+            "moved_dropped",
+            "n_gaps",
+            "unknown_kind",
+        ];
+        let mut found_cases: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()))
+            .filter_map(|entry| {
+                let path = entry.ok()?.path();
+                if path.extension()?.to_str()? == "jsonl" {
+                    Some(path.file_stem()?.to_str()?.to_string())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        found_cases.sort();
+        assert_eq!(found_cases, expected_cases);
+        for case in expected_cases {
+            let input = std::fs::read_to_string(dir.join(format!("{case}.jsonl")))
+                .unwrap_or_else(|e| panic!("cannot read {case}.jsonl: {e}"));
+            let mut drawer = Drawer::new(Style::off());
+            let mut actual = String::new();
+            for raw in input.lines() {
+                if raw.trim().is_empty() {
+                    continue;
+                }
+                if let Some(line) = parse_line(raw) {
+                    actual.push_str(&drawer.draw(&line));
+                }
+            }
+            let golden = dir.join(format!("{case}.txt"));
+            if std::env::var("KAEL_UPDATE_GOLDEN").is_ok_and(|v| v == "1") {
+                std::fs::write(&golden, &actual)
+                    .unwrap_or_else(|e| panic!("cannot write {}: {e}", golden.display()));
+                continue;
+            }
+            let expected = std::fs::read_to_string(&golden).unwrap_or_else(|e| {
+                panic!("cannot read {}: {e} (run with KAEL_UPDATE_GOLDEN=1 to write it)", golden.display())
+            });
+            assert_eq!(
+                actual, expected,
+                "golden mismatch for {case}: what `Drawer::new(Style::off())` draws from {case}.jsonl differs from {case}.txt"
+            );
+        }
+    }
 }
