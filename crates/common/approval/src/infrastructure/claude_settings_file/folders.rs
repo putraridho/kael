@@ -5,7 +5,7 @@
 //! answer that Kael saved in it). Codex's commands can write these files without a question, so
 //! what turns up in one after Codex began to work there is not taken for the person's either
 //! ([`remember_before_codex`]), nor is what is in local settings that may have come with the project
-//! ([`ONLY_A_YES_COUNTS`]).
+//! ([`ONLY_A_YES_COUNTS`]), nor what was in the file when Kael first saw it ([`LOOKED_AT`]).
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -47,6 +47,11 @@ pub(super) const ONLY_A_YES_COUNTS: &str = "only a yes";
 
 /// In [`Kept::known`] of a folder that Kael saw in no repository.
 pub(super) const IN_NO_REPOSITORY: &str = "in no repository";
+
+/// Before the name of a file in [`Kept::known`]: Kael has seen it in a repository that does not have it
+/// committed, or that there was none. Only what comes to it after that is the person's for sure: a
+/// download can bring its own `.git`, and git then says the same of a file that came with it.
+const LOOKED_AT: &str = "looked at\t";
 
 /// Before a [`mark`] in [`Kept::known`]: the person said yes to an entry that led to no folder. It says
 /// nothing of a folder that is there later.
@@ -158,6 +163,20 @@ impl Kept {
         }
     }
 
+    /// See [`LOOKED_AT`].
+    pub(super) fn has_seen(&self, file: &str) -> bool {
+        self.known.contains(&format!("{LOOKED_AT}{file}"))
+    }
+
+    pub(super) fn saw(&mut self, file: &str) {
+        self.known.insert(format!("{LOOKED_AT}{file}"));
+    }
+
+    /// The folders that the person has in the local settings.
+    pub(super) fn places(&self) -> impl Iterator<Item = &String> {
+        self.known.iter().filter(|known| known.starts_with(&mark(LOCAL_SETTINGS, "")))
+    }
+
     /// See [`ONLY_A_YES_COUNTS`].
     pub(super) fn only_a_yes_counts(&self) -> bool {
         self.known.contains(ONLY_A_YES_COUNTS)
@@ -185,6 +204,11 @@ impl Kept {
     /// the yes was to, and never comes here: `folder` has its links resolved.
     fn gives(&self, folder: &Path) -> bool {
         folder.to_str().is_some_and(|folder| self.given.contains(folder))
+    }
+
+    /// Whether the person took `folder` away here.
+    fn took(&self, folder: &Path) -> bool {
+        folder.to_str().is_some_and(|folder| self.taken.contains(folder))
     }
 }
 
@@ -218,11 +242,17 @@ pub struct Settled {
 }
 
 /// `whose` the file is now is asked only when that matters, and whether only a yes counts is known for
-/// sure from then on, so what waits is looked at again. `path_of` gives the path an entry
-/// means. A yes in a repository holds in its worktrees.
+/// sure from then on, so what waits is looked at again. What a file besides the local settings names
+/// when Kael first sees it waits also when git takes it for the person's ([`LOOKED_AT`]). `path_of` gives
+/// the path an entry means. A yes in a repository holds in its worktrees, and one where the file is in the
+/// folders below, unless the person took the folder away there. In the local settings, a folder inside the
+/// one that has them needs none.
 pub fn settle(host: &dyn Host, named: Named<'_>, whose: impl FnOnce() -> Whose, path_of: impl Fn(&str) -> PathBuf) -> Settled {
     let mut settled = Settled::default();
     if named.entries.is_empty() {
+        if named.file != LOCAL_SETTINGS && super::in_repository(&real(named.holder)) {
+            let _ = Kept::change(host, named.holder, |kept| kept.saw(named.file));
+        }
         return settled;
     }
     let (file, entries) = (named.file, Entry::all(named.entries, path_of));
@@ -241,10 +271,18 @@ pub fn settle(host: &dyn Host, named: Named<'_>, whose: impl FnOnce() -> Whose, 
         (there, waits) = look();
         if whose != Whose::Persons {
             waits.fill(true);
+        } else if file != LOCAL_SETTINGS && !there.has_seen(file) {
+            let main = in_main_repository(&real(named.holder)).map(|main| Kept::read(host, &main)).unwrap_or_default();
+            waits.iter_mut().zip(&entries).for_each(|(waits, entry)| *waits |= !entry.is_known(&main, file) && !entry.is_known(&there, file));
         }
+        let waiting: Vec<String> = entries.iter().zip(&waits).filter(|(_, waits)| **waits).flat_map(|(entry, _)| entry.brought(file)).collect();
         let own: Vec<&Entry> = entries.iter().zip(&waits).filter(|(_, waits)| !**waits).map(|(entry, _)| entry).collect();
         let _ = match whose {
             Whose::Persons => Kept::change(host, named.holder, |kept| {
+                if file != LOCAL_SETTINGS && !kept.has_seen(file) {
+                    kept.brought.extend(waiting.iter().cloned());
+                    kept.saw(file);
+                }
                 if !only_known_counts(host, kept, named.holder, file) {
                     kept.knows(file, &own);
                 }
@@ -253,14 +291,14 @@ pub fn settle(host: &dyn Host, named: Named<'_>, whose: impl FnOnce() -> Whose, 
             Whose::Unknown => (there.clone(), Ok(())),
         };
     }
-    let (kept, project) = (Kept::read(host, named.project), real(named.project));
+    let (kept, project, holder) = (Kept::read(host, named.project), real(named.project), real(named.holder));
     let main = in_main_repository(&project).map(|main| Kept::read(host, &main)).unwrap_or_default();
     for (entry, waits) in entries.into_iter().zip(waits) {
         let folder = entry.folder().map(Path::to_path_buf);
         match folder {
             _ if !waits => settled.own.push(entry.entry),
-            Some(folder) if kept.gives(&folder) || main.gives(&folder) => settled.given.push(folder),
-            Some(folder) if is_plainly_inside(&folder, &project) => {}
+            Some(folder) if kept.gives(&folder) || main.gives(&folder) || there.gives(&folder) && !kept.took(&folder) => settled.given.push(folder),
+            Some(folder) if is_plainly_inside(&folder, &project) || file == LOCAL_SETTINGS && is_plainly_inside(&folder, &holder) => {}
             None if file == LOCAL_SETTINGS && there.may_lead_nowhere(&entry.entry) => {}
             folder => settled.waiting.push(WaitingFolder { entry: entry.entry, folder, file }),
         }
@@ -315,12 +353,17 @@ pub(super) fn remember_before_codex(host: &dyn Host, holder: &Path, entries: Opt
 }
 
 /// Remove the files of projects that no longer exist, such as a worker's folder, unless they have
-/// something that [`Kept::has_to_stay`].
-fn forget_gone(host: &dyn Host) {
+/// something that [`Kept::has_to_stay`]. When the folder around one is gone too, its disk may only be
+/// away, and then what counted there stays.
+pub(super) fn forget_gone(host: &dyn Host) {
     let Some(files) = host.state_dir().and_then(|state| std::fs::read_dir(state.join(KEPT_DIR)).ok()) else { return };
     for file in files.flatten().map(|file| file.path()) {
         let kept: Value = host.read_text(&file).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
-        if !Kept::from(&kept).has_to_stay() && kept["project"].as_str().is_some_and(|project| !Path::new(project).exists()) {
+        let stays = |project: &Path| {
+            let (kept, is_away) = (Kept::from(&kept), !project.parent().is_some_and(Path::exists));
+            kept.has_to_stay() || is_away && (super::contents::has_theirs(&kept) || kept.places().next().is_some())
+        };
+        if kept["project"].as_str().map(Path::new).is_some_and(|project| !project.exists() && !stays(project)) {
             let _ = std::fs::remove_file(file);
         }
     }

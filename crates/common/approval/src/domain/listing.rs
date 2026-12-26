@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use super::settings_document::LOCAL_SETTINGS;
 use super::visible_text::visible;
 
 /// What `/permissions` shows.
@@ -47,6 +48,8 @@ pub enum WhyNew {
     MayHaveComeWithTheProject,
     /// They turned up after Codex worked there.
     AfterCodex,
+    /// Kael cannot remember that they wait, nor a yes to them.
+    CannotBeKept,
 }
 
 /// What is in local settings that count as the person's but that something else may have written, left
@@ -57,7 +60,7 @@ pub struct NewSettings {
     pub holder: PathBuf,
     pub file: PathBuf,
     pub reason: WhyNew,
-    /// Nobody can tell what it holds, so there is nothing to say yes to.
+    /// Nobody can tell what it holds, or keep a yes, so there is nothing to say yes to.
     pub is_broken: bool,
     pub rules: Vec<String>,
     /// What to show of it, as `(what, value)`.
@@ -83,6 +86,7 @@ impl NewSettings {
     /// [`NewSettings::why`] without the file, which goes before it.
     pub fn what(&self) -> &'static str {
         match self.reason {
+            WhyNew::CannotBeKept => "is left out, and Claude Code runs without it, because Kael can't write to its state folder",
             _ if self.is_broken => "is not valid JSON, so Claude Code runs without it until you repair it",
             WhyNew::MayHaveComeWithTheProject => "has settings that may have come with the project",
             WhyNew::AfterCodex => "has settings that Kael had not seen before Codex worked there, so it can't tell whose they are",
@@ -104,16 +108,17 @@ pub fn settings_notice(new: &[NewSettings], at: &str) -> Option<String> {
 /// this computer is only listed. `at` comes before the command that says yes.
 pub fn waiting_notice(waiting: &[WaitingFolder], at: &str) -> Option<String> {
     let named: Vec<String> = waiting.iter().filter(|w| w.folder.is_some()).map(WaitingFolder::shown).collect();
+    let without = if waiting.iter().any(|w| w.file == LOCAL_SETTINGS) { format!(", and Claude Code runs without {LOCAL_SETTINGS} while a folder in it waits") } else { String::new() };
     match named.as_slice() {
         [] => None,
         [one] => {
             let command = if one.contains(char::is_whitespace) { "<folder>" } else { one };
-            Some(format!("this project asks for one more folder that the model may read and edit: “{one}”. It is left out until you say yes: {at}/permissions dir {command}"))
+            Some(format!("this project asks for one more folder that the model may read and edit: “{one}”. It is left out until you say yes{without}: {at}/permissions dir {command}"))
         }
-        [first, second] => Some(format!("this project asks for 2 more folders that the model may read and edit: “{first}” and “{second}”. They are left out until you say yes to one: {at}/permissions dir <folder>")),
+        [first, second] => Some(format!("this project asks for 2 more folders that the model may read and edit: “{first}” and “{second}”. They are left out until you say yes to each{without}: {at}/permissions dir <folder>")),
         [first, second, rest @ ..] => {
             let more = rest.len();
-            Some(format!("this project asks for {} more folders that the model may read and edit: “{first}”, “{second}” and {more} more. They are left out until you say yes to one: {at}/permissions dir <folder>. /permissions lists them", more + 2))
+            Some(format!("this project asks for {} more folders that the model may read and edit: “{first}”, “{second}” and {more} more. They are left out until you say yes to each{without}: {at}/permissions dir <folder>. /permissions lists them", more + 2))
         }
     }
 }

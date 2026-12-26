@@ -1,7 +1,7 @@
 //! The folders around the one a turn runs in, as git and the providers see them. Must not run
 //! git or read what the project holds.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// `dir` as a provider sees the folder it runs in: links resolved, and on Windows without the
 /// `\\?\` in front.
@@ -22,19 +22,51 @@ pub fn upwards(dir: &Path) -> impl Iterator<Item = &Path> {
 }
 
 /// `dir` and the folders above it up to the nearest one with one of `markers` in it; `dir` alone
-/// when there is none.
+/// when there is none. A marker is a file or a folder: Claude Code and git go past a `.git` that is
+/// something else, such as a pipe.
 pub fn up_to<'a>(dir: &'a Path, markers: &[&str]) -> Vec<&'a Path> {
     let folders: Vec<&Path> = upwards(dir).collect();
-    let root = folders.iter().position(|d| markers.iter().any(|m| d.join(m).exists())).unwrap_or(0);
+    let root = folders.iter().position(|d| markers.iter().any(|m| is_marker(&d.join(m)))).unwrap_or(0);
     folders.into_iter().take(root + 1).collect()
+}
+
+fn is_marker(path: &Path) -> bool {
+    path.metadata().is_ok_and(|there| there.is_dir() || there.is_file())
 }
 
 /// For a worktree, whose `.git` is a file that points to `<repository>/.git/worktrees/<name>`,
 /// the repository's folder. Links and `..` in the pointer are resolved first.
 pub fn main_repository(root: &Path) -> Option<PathBuf> {
-    let worktrees = worktree_folder(root)?.parent()?.to_path_buf();
+    repository_of(&worktree_folder(root)?)
+}
+
+/// The repository that has a worktree's folder `entry`.
+fn repository_of(entry: &Path) -> Option<PathBuf> {
+    let worktrees = entry.parent()?;
     let git = worktrees.parent()?;
     (worktrees.ends_with("worktrees") && git.ends_with(".git")).then(|| git.parent().map(Path::to_path_buf)).flatten()
+}
+
+/// The folders that a provider may take for [`main_repository`]: that one, and the one that the pointer names
+/// as it is written, without looking where links in it lead, which is how Claude Code reads it.
+///
+/// VERIFIED against Claude Code 2.1.358 (2026-12-26): it reads the local settings of the folder as written,
+/// and of none that is only named so after links are resolved.
+pub fn main_repositories(root: &Path) -> Vec<PathBuf> {
+    let as_written = || {
+        let entry = pointer(root)?.components().fold(PathBuf::new(), |mut path, part| {
+            match part {
+                Component::ParentDir => drop(path.pop()),
+                Component::CurDir => {}
+                part => path.push(part),
+            }
+            path
+        });
+        repository_of(&entry)
+    };
+    let mut found: Vec<PathBuf> = main_repository(root).into_iter().collect();
+    found.extend(as_written().map(|main| real(&main)).filter(|main| !found.contains(main)));
+    found
 }
 
 /// [`main_repository`], only when the repository knows the worktree too. A `.git` file alone
@@ -46,18 +78,25 @@ pub fn known_main_repository(root: &Path) -> Option<PathBuf> {
 
 /// The folder in the main repository that `folder`, in one of its worktrees, is a copy of.
 pub fn in_main_repository(folder: &Path) -> Option<PathBuf> {
-    let root = upwards(folder).find(|d| d.join(".git").exists())?;
+    let root = upwards(folder).find(|d| is_marker(&d.join(".git")))?;
     let main = known_main_repository(root)?;
     let below = folder.strip_prefix(root).ok()?;
     Some(if below.as_os_str().is_empty() { main } else { main.join(below) })
 }
 
 fn worktree_folder(root: &Path) -> Option<PathBuf> {
-    let pointer = root.join(".git");
-    if !pointer.is_file() {
-        return None;
-    }
-    Some(plain(std::fs::canonicalize(root.join(std::fs::read_to_string(&pointer).ok()?.strip_prefix("gitdir:")?.trim())).ok()?))
+    Some(plain(std::fs::canonicalize(pointer(root)?).ok()?))
+}
+
+/// Where the `.git` file in `root` points to. Claude Code also takes one that git does not, with something
+/// blank or a byte order mark in front, and reads what is no UTF-8 as U+FFFD, which another folder can have
+/// in its name. U+0085 is a part of the name for Claude Code and git, but blank for Rust.
+fn pointer(root: &Path) -> Option<PathBuf> {
+    let file = root.join(".git");
+    let blank = |c: char| c.is_whitespace() && c != '\u{85}' || c == '\u{feff}';
+    let bytes = file.is_file().then(|| std::fs::read(&file).ok()).flatten()?;
+    let text = String::from_utf8_lossy(&bytes);
+    Some(root.join(text.trim_matches(blank).strip_prefix("gitdir:")?.trim_matches(blank)))
 }
 
 #[cfg(test)]
@@ -86,6 +125,28 @@ mod tests {
             assert_eq!(main_repository(&root.join(other)), None, "{other}");
         }
         assert_eq!(up_to(&root.join("main/a/b"), &[".git"]).len(), 3);
+        write("blank/.git", format!("\u{feff}\n gitdir:{}", root.join("main/.git/worktrees/one").display()));
+        assert_eq!(main_repositories(&root.join("blank")), [root.join("main")]);
+        #[cfg(unix)]
+        {
+            std::fs::create_dir_all(root.join("shown")).unwrap();
+            std::os::unix::fs::symlink(root.join("main/.git"), root.join("shown/.git")).unwrap();
+            write("linked/.git", "gitdir: ../shown/.git/worktrees/one\n".into());
+            assert_eq!(main_repositories(&root.join("linked")), [root.join("main"), root.join("shown")]);
+        }
+        std::fs::create_dir_all(root.join("main/.git/worktrees/\u{fffd}")).unwrap();
+        std::fs::create_dir_all(root.join("bytes")).unwrap();
+        std::fs::write(root.join("bytes/.git"), b"gitdir: ../main/.git/worktrees/\xff\n").unwrap();
+        assert_eq!(main_repositories(&root.join("bytes")), [root.join("main")]);
+        std::fs::create_dir_all(root.join("main/.git/worktrees/\u{85}")).unwrap();
+        write("next-line/.git", "gitdir: ../main/.git/worktrees/\u{85}\n".into());
+        assert_eq!(main_repositories(&root.join("next-line")), [root.join("main")]);
+        #[cfg(unix)]
+        {
+            std::fs::create_dir_all(root.join("main/pipe")).unwrap();
+            assert!(std::process::Command::new("mkfifo").arg(root.join("main/pipe/.git")).status().unwrap().success());
+            assert_eq!(up_to(&root.join("main/pipe"), &[".git"]), [root.join("main/pipe"), root.join("main")]);
+        }
         assert_eq!(up_to(&root.join("main/a/b"), &[]).len(), 1);
         let _ = std::fs::remove_dir_all(&root);
     }

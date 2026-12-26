@@ -14,7 +14,7 @@ use crate::domain::rule_policy::{rules_for, LocalSettingsOrigin};
 use kael_shared::application::host::Host;
 use crate::domain::settings_document::{local_settings_path, user_settings_path, List, SettingsError, LOCAL_SETTINGS};
 use crate::infrastructure::settings_json::Settings;
-use kael_shared::infrastructure::project_folders::{main_repository, real, up_to};
+use kael_shared::infrastructure::project_folders::{in_main_repository, main_repositories, real, up_to};
 use kael_shared::infrastructure::system_host::SystemHost;
 
 mod contents;
@@ -39,28 +39,67 @@ fn are_the_persons(host: &dyn Host, project: &Path) -> bool {
 }
 
 /// To be called when git takes the local settings in `folder` for the person's. Where only a yes counted,
-/// what is in them without one goes on waiting and what comes to them counts.
-fn settle_as_the_persons(host: &dyn Host, folder: &Path) {
+/// or Kael sees them for the first time, what is in them without a yes goes on waiting and what comes to
+/// them counts. An error when Kael cannot remember what waits.
+fn settle_as_the_persons(host: &dyn Host, folder: &Path) -> Result<(), SettingsError> {
+    first_look(host, folder)?;
     if folders::Kept::read(host, folder).only_a_yes_counts() && settled_in(host, folder, folder, || Whose::Persons).is_ok() {
         contents::now_the_persons(host, folder);
     }
+    Ok(())
+}
+
+/// See [`contents::first_seen`]. A file that is not there yet is the person's when it comes. A `.claude`
+/// that cannot be entered may well hold one.
+fn first_look(host: &dyn Host, folder: &Path) -> Result<(), SettingsError> {
+    let kept = folders::Kept::read(host, folder);
+    if kept.has_seen(LOCAL_SETTINGS) || kept.only_a_yes_counts() {
+        return Ok(());
+    }
+    folders::forget_gone(host);
+    match local_settings_path(folder).symlink_metadata() {
+        Ok(_) => {}
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) && contents::was_not_read(&kept) => return Ok(()),
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return folders::Kept::change(host, folder, |kept| kept.saw(LOCAL_SETTINGS)).1,
+        Err(e) => {
+            contents::saw_without_an_answer(host, folder);
+            return Err(SettingsError(format!("{}: cannot look at it ({e})", local_settings_path(folder).display())));
+        }
+    }
+    let main = in_main_repository(folder);
+    if let Some(main) = main.as_deref().filter(|main| local_settings_of(host, main)) {
+        contents::remember(host, main);
+    }
+    contents::first_seen(host, folder, &main.map(|main| folders::Kept::read(host, &main)).unwrap_or_default())
 }
 
 /// The folders whose local settings Claude Code reads in `project`: that one, and the others that
-/// have some, or had the project's: [`whose_settings`] has to see that those are gone.
+/// have some, or had the project's: [`whose_settings`] has to see that those are gone. Also the root of
+/// the repository and, in a worktree, the main checkout when there are none: Claude Code saves what
+/// the person allows there, and that comes after Kael's first look.
 fn read_in(host: &dyn Host, project: &Path) -> Vec<PathBuf> {
     let project = &real(project);
     let folders = up_to(project, &[".git"]);
-    let main = folders.last().and_then(|root| main_repository(root));
+    let main = folders.last().map(|root| main_repositories(root)).unwrap_or_default();
+    let is_saved_to = |folder: &&Path| Some(folder) == folders.last() || main.iter().any(|main| main == folder);
     let has_or_had_some = |folder: &&Path| local_settings_path(folder).symlink_metadata().is_ok() || folders::Kept::read(host, folder).only_a_yes_counts();
-    let elsewhere = folders.iter().skip(1).copied().chain(main.as_deref()).filter(has_or_had_some);
+    let elsewhere = folders.iter().skip(1).copied().chain(main.iter().map(PathBuf::as_path)).filter(|folder| is_saved_to(folder) || has_or_had_some(folder));
     std::iter::once(project.as_path()).chain(elsewhere).map(Path::to_path_buf).collect()
 }
 
 /// What is in the person's local settings that Claude Code reads in `project` but may not be theirs: it
 /// turned up after Codex worked there, or may have come with the project. It waits for their yes ([`trust_settings`]).
 pub fn new_settings(host: &dyn Host, project: &Path) -> Vec<NewSettings> {
-    read_in(host, project).into_iter().filter(|folder| local_settings_of(host, folder)).filter_map(|folder| new_with_missing(host, &folder)).collect()
+    let new = |folder: PathBuf| match whose_settings(host, &folder) {
+        Whose::Persons => new_with_missing(host, &folder),
+        Whose::Unknown if cannot_be_kept(host, &folder) => Some(contents::that_cannot_be_kept(host, &folder)),
+        _ => None,
+    };
+    read_in(host, project).into_iter().filter_map(new).collect()
+}
+
+fn cannot_be_kept(host: &dyn Host, folder: &Path) -> bool {
+    origin_of(host, folder, LOCAL_SETTINGS, SETTINGS_PATTERN) == LocalSettingsOrigin::Untracked && settle_as_the_persons(host, folder).is_err()
 }
 
 /// [`contents::new_in`], with the folders that wait but are not there: `/permissions dir` cannot add
@@ -107,7 +146,8 @@ pub fn while_kael_writes<T>(project: &Path, change: impl FnOnce() -> T) -> T {
 /// git repository (or with no git program) a file shipped in a zip or tarball looks just like the
 /// person's own. There it counts only once they said yes in Kael to something in it, or an earlier
 /// Kael took it for theirs, and then only what has a yes ([`contents::count_only_a_yes`],
-/// `domain::rule_policy::local_settings_trusted`).
+/// `domain::rule_policy::local_settings_trusted`). In a repository what is there at Kael's first look
+/// waits, and the rest counts ([`contents::first_seen`]).
 fn local_settings_of(host: &dyn Host, folder: &Path) -> bool {
     whose_settings(host, folder) == Whose::Persons
 }
@@ -122,12 +162,22 @@ fn whose_settings(host: &dyn Host, folder: &Path) -> Whose {
     use crate::domain::rule_policy::local_settings_trusted;
     let is_there = local_settings_path(folder).symlink_metadata().is_ok();
     if !is_there && !folders::Kept::read(host, folder).only_a_yes_counts() {
+        if in_repository(folder) {
+            let _ = first_look(host, folder);
+        }
         return Whose::Persons;
     }
     let origin = origin_of(host, folder, LOCAL_SETTINGS, SETTINGS_PATTERN);
     match origin {
-        LocalSettingsOrigin::Untracked if is_there || in_repository(folder) => settle_as_the_persons(host, folder),
+        LocalSettingsOrigin::Untracked if is_there || in_repository(folder) => {
+            if settle_as_the_persons(host, folder).is_err() && is_there {
+                return Whose::Unknown;
+            }
+        }
         _ => drop(seen_from(host, folder, origin)),
+    }
+    if is_there && matches!(origin, LocalSettingsOrigin::NoGit | LocalSettingsOrigin::Unsure | LocalSettingsOrigin::OthersRepository) && in_repository(folder) {
+        contents::saw_without_an_answer(host, folder);
     }
     if is_there && matches!(origin, LocalSettingsOrigin::Tracked | LocalSettingsOrigin::OthersRepository) {
         let _ = settled_in(host, folder, folder, || Whose::Projects);
@@ -156,6 +206,7 @@ fn seen_from(host: &dyn Host, folder: &Path, origin: LocalSettingsOrigin) -> Res
         LocalSettingsOrigin::NoGit if in_repository(folder) => Ok(()),
         LocalSettingsOrigin::Tracked => contents::count_only_a_yes(host, folder, false),
         LocalSettingsOrigin::NoRepository | LocalSettingsOrigin::NoGit => contents::count_only_a_yes(host, folder, true),
+        LocalSettingsOrigin::Untracked if local_settings_path(folder).symlink_metadata().is_ok() => settle_as_the_persons(host, folder),
         LocalSettingsOrigin::Untracked | LocalSettingsOrigin::OthersRepository | LocalSettingsOrigin::Unsure => Ok(()),
     }
 }
@@ -200,7 +251,22 @@ fn origin_of(host: &dyn Host, folder: &Path, file: &str, pattern: &str) -> Local
             _ => {}
         }
     }
-    committed(host, &holder.join(name), pattern)
+    let file = holder.join(name);
+    let leads_to = file.is_symlink().then(|| file.canonicalize().ok()).flatten().map(kael_shared::infrastructure::project_folders::plain);
+    if leads_to.is_some_and(|there| is_brought_by_the_project(host, folder, &there)) {
+        return LocalSettingsOrigin::Tracked;
+    }
+    committed(host, &file, pattern)
+}
+
+/// Whether `there`, which a link of the person's in `folder` leads to, is a file that changes with the
+/// project: one in the repository, or in the one it is a worktree of, that is committed there or in a
+/// repository inside it, or that installing packages brings.
+fn is_brought_by_the_project(host: &dyn Host, folder: &Path, there: &Path) -> bool {
+    let Some(root) = up_to(folder, &[".git"]).pop().filter(|root| root.join(".git").exists()) else { return false };
+    let Some(below) = std::iter::once(real(root)).chain(main_repositories(root)).find_map(|root| there.strip_prefix(root).ok()) else { return false };
+    let name = there.file_name().unwrap_or_default().to_string_lossy().replace(['\\', '*', '?', '['], "?");
+    below.components().any(|part| part.as_os_str().eq_ignore_ascii_case("node_modules")) || committed(host, there, &name) == LocalSettingsOrigin::Tracked
 }
 
 /// Whether `path` is committed to the repository its folder is in, as the entry it is: a link
@@ -348,7 +414,7 @@ pub fn save_always(project: &Path, always: &Always) -> Result<bool, SettingsErro
     })?;
     let saved = contents::wrote(&SystemHost, &real(project), &always.rules, true)? || saved;
     match always.folder.as_deref() {
-        Some(folder) => Ok(folders::give(&SystemHost, project, &real(folder))? || saved),
+        Some(folder) => Ok(give(project, &real(folder))? || saved),
         None => Ok(saved),
     }
 }
@@ -401,6 +467,8 @@ fn update(project: &Path, edit: impl FnOnce(&mut Settings) -> bool) -> Result<bo
         settings_changed(&SystemHost, folder)?;
     } else if !in_repository(folder) {
         contents::count_only_a_yes(&SystemHost, folder, true)?;
+    } else {
+        first_look(&SystemHost, folder)?;
     }
     settled(&SystemHost, project);
     let before = settings.clone();
@@ -457,12 +525,14 @@ pub fn before_codex_writes(host: &dyn Host, writable: &[PathBuf]) {
     let home = host.home().map(PathBuf::from);
     let holders: Vec<PathBuf> = writable.iter().filter(|folder| folder.is_dir()).map(|folder| real(folder)).collect();
     let named = |holder: &PathBuf| load(&local_settings_path(holder)).map(|settings| settings.list(List::Directories)).ok();
-    let entries: Vec<Option<Vec<String>>> = holders.iter().map(named).collect();
-    for (holder, entries) in holders.iter().zip(&entries) {
+    let mut entries: Vec<Option<Vec<String>>> = holders.iter().map(named).collect();
+    for (holder, entries) in holders.iter().zip(&mut entries) {
         let named = folders::Named { project: holder, holder, file: LOCAL_SETTINGS, entries: entries.clone().unwrap_or_default() };
         folders::settle(host, named, || whose_settings(host, holder), |entry| path_of(entry, holder, home.as_deref()));
-        if local_settings_of(host, holder) {
-            contents::remember(host, holder);
+        match whose_settings(host, holder) {
+            Whose::Persons => contents::remember(host, holder),
+            Whose::Unknown => *entries = None,
+            Whose::Projects => {}
         }
     }
     for (holder, entries) in holders.iter().zip(entries) {
@@ -471,7 +541,9 @@ pub fn before_codex_writes(host: &dyn Host, writable: &[PathBuf]) {
     }
 }
 
-/// The folders besides `project` its turns may use, and those of its local settings that wait.
+/// The folders besides `project` its turns may use, and those of its local settings that wait. Also the
+/// ones that wait in the person's settings of the repository's root or the main checkout: Claude Code
+/// runs without those files because of them.
 fn project_folders(host: &dyn Host, project: &Path) -> (Vec<PathBuf>, Vec<WaitingFolder>) {
     let settled = settled(host, project);
     let mut given: Vec<PathBuf> = settled.own.iter().map(PathBuf::from).collect();
@@ -480,7 +552,13 @@ fn project_folders(host: &dyn Host, project: &Path) -> (Vec<PathBuf>, Vec<Waitin
             given.push(folder);
         }
     }
-    (given, settled.waiting)
+    let mut waiting = settled.waiting;
+    for holder in read_in(host, project).into_iter().skip(1).filter(|holder| local_settings_of(host, holder)) {
+        let elsewhere = settled_in(host, project, &holder, || Whose::Persons).unwrap_or_default().waiting;
+        let new: Vec<WaitingFolder> = elsewhere.into_iter().filter(|w| w.folder.is_some() && !waiting.iter().any(|known| known.folder == w.folder)).collect();
+        waiting.extend(new);
+    }
+    (given, waiting)
 }
 
 /// Whether Claude Code may read the local settings in `project` as the person's
@@ -489,11 +567,11 @@ fn project_folders(host: &dyn Host, project: &Path) -> (Vec<PathBuf>, Vec<Waitin
 pub fn claude_may_read_local(host: &dyn Host, project: &Path) -> bool {
     let project = &real(project);
     let folders = up_to(project, &[".git"]);
-    let main = folders.last().and_then(|root| main_repository(root));
+    let main = folders.last().map(|root| main_repositories(root)).unwrap_or_default();
     let trusted = local_settings_trusted(host, project);
     let whose = |holder: &Path| if trusted { Whose::Persons } else { whose_settings(host, holder) };
     let waits = |holder: &Path| !settled_in(host, project, holder, || whose(holder)).is_ok_and(|settled| settled.waiting.is_empty());
-    let waiting = folders.into_iter().chain(main.as_deref()).filter(|holder| waits(holder)).count();
+    let waiting = folders.into_iter().chain(main.iter().map(PathBuf::as_path)).filter(|holder| waits(holder)).count();
     trusted && waiting == 0
 }
 
@@ -507,7 +585,20 @@ pub fn folders_held_back(host: &dyn Host, project: &Path) -> Vec<PathBuf> {
 /// already had a yes. Local settings of the person's get it too, for Claude Code by itself.
 pub fn add_directory(project: &Path, dir: &Path) -> Result<bool, SettingsError> {
     let saved = local_settings_of(&SystemHost, &real(project)) && update(project, |s| s.add(List::Directories, &dir.to_string_lossy()))?;
-    Ok(folders::give(&SystemHost, project, &real(dir))? || saved)
+    Ok(give(project, &real(dir))? || saved)
+}
+
+/// Keep the yes to `folder` for `project`, and where it waits in the person's settings of the repository's
+/// root or the main checkout: like one to the other settings there, it holds for Kael's workers too.
+fn give(project: &Path, folder: &Path) -> Result<bool, SettingsError> {
+    let given = folders::give(&SystemHost, project, folder)?;
+    for holder in read_in(&SystemHost, project).into_iter().skip(1).filter(|holder| local_settings_of(&SystemHost, holder)) {
+        let settled = settled_in(&SystemHost, &holder, &holder, || Whose::Persons).unwrap_or_default();
+        if settled.waiting.iter().any(|waiting| waiting.folder.as_deref() == Some(folder)) {
+            folders::give(&SystemHost, &holder, folder)?;
+        }
+    }
+    Ok(given)
 }
 
 /// Take an additional directory away, `dir` as the settings have it or as the folder it is. False
@@ -600,12 +691,12 @@ impl crate::application::ports::RememberedRules for ClaudeSettingsFiles {
 
     fn folders(&self, project: &Path) -> (Vec<PathBuf>, Vec<WaitingFolder>) {
         let (given, mut waiting) = project_folders(&*self.host, project);
+        let is_given = |folder: &PathBuf| given.iter().any(|given| real(&project.join(given)) == *folder);
         for asked in (self.asked_elsewhere)(project) {
-            if asked.folder.is_none() || !waiting.iter().any(|w| w.folder == asked.folder) {
+            if asked.folder.as_ref().is_none_or(|folder| !is_given(folder) && !waiting.iter().any(|w| w.folder.as_ref() == Some(folder))) {
                 waiting.push(asked);
             }
         }
-        waiting.retain(|w| !w.folder.as_ref().is_some_and(|folder| given.iter().any(|given| real(&project.join(given)) == *folder)));
         (given, waiting)
     }
 
