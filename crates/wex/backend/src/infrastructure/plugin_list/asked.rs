@@ -49,6 +49,8 @@ pub struct Sources {
     /// Nobody is asked for a yes now: a plugin that never had one is not looked at whole for it,
     /// which a turn would wait for.
     pub asks_for_none: bool,
+    /// Only the names of their servers are wanted, so nothing else of a plugin is read.
+    pub only_servers: bool,
 }
 
 /// Where a settings file of Claude Code's names marketplaces.
@@ -156,6 +158,7 @@ impl Sources {
             shared_counts: false,
             local_counts: false,
             asks_for_none: false,
+            only_servers: false,
         };
         let says_something = |file: &PathBuf| settings(file, false).map_or(true, |text| text.is_some_and(|text| !switches(&text).is_empty() || !text[MARKETS].is_null()));
         let [shared, local] = from.files_of_the_project();

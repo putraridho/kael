@@ -10,14 +10,21 @@ use kael_shared::ProviderId;
 
 /// Every server configured for `dir`, with the providers that can use it. One that is off, that
 /// another takes the place of, or that waits for the person's yes is not there for that provider.
-/// Those of plugins are read only where the `prompt` names one: to know which may count takes a look
-/// at all files of some, and into git.
+/// Those of plugins count only where the `prompt` asks for one: plugins bring many, called after what
+/// people write about. To know which may count takes a look at all files of some, and into git, so
+/// they are read only then.
 pub fn discover(dir: &Path, prompt: &str) -> Vec<McpAccess> {
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
     let project = mcp_project_servers::read(dir, &[]);
-    let is_named = |name: &str| McpAccess { name: name.into(), providers: Vec::new() }.mentioned(prompt);
-    let read = if mcp_list::a_plugin_brings(dir, is_named) { mcp_list::read(dir, home.as_deref(), &project, false) } else { mcp_list::read_without_plugins(dir, home.as_deref(), &project) };
+    let is_asked_for = |name: &str| McpAccess { name: name.into(), providers: Vec::new() }.is_asked_for(prompt);
+    let mut read = if mcp_list::a_plugin_brings(dir, is_asked_for) { mcp_list::read(dir, home.as_deref(), &project, false) } else { mcp_list::read_without_plugins(dir, home.as_deref(), &project) };
+    read.servers.retain(|listed| listed.place != Place::Plugin || is_asked_for(own_name(listed)));
     access(&read.servers)
+}
+
+/// What the providers call it: without its plugin.
+fn own_name(listed: &Listed) -> &str {
+    of_a_plugin(&listed.name).filter(|_| listed.place == Place::Plugin).map_or(listed.name.as_str(), |(_, name)| name)
 }
 
 /// The providers that read what `provider` has in its settings.
@@ -31,7 +38,8 @@ fn readers(provider: Provider) -> &'static [ProviderId] {
 }
 
 /// Grok goes without a project's own server until the folder is trusted in Grok, which Kael can't
-/// see. So it only counts where no other provider has the server.
+/// see. So it only counts where no other provider has the server. A plugin's server isn't the
+/// person's only because it has the same name.
 fn access(list: &[Listed]) -> Vec<McpAccess> {
     let works = |held: &&Held| held.hidden.is_none() && !matches!(held.health, McpHealth::Disabled | McpHealth::NeedsApproval);
     let unsure = |listed: &Listed, held: &Held| listed.place == Place::Project && held.provider == Provider::Grok;
@@ -40,7 +48,10 @@ fn access(list: &[Listed]) -> Vec<McpAccess> {
         for listed in list {
             let held = listed.held.iter().filter(works).filter(|held| unsure(listed, held) != sure);
             let providers: Vec<ProviderId> = held.flat_map(|held| readers(held.provider)).copied().collect();
-            let name = if listed.place == Place::Plugin { of_a_plugin(&listed.name).map_or(listed.name.as_str(), |(_, server)| server) } else { &listed.name };
+            let name = own_name(listed);
+            if listed.place == Place::Plugin && list.iter().any(|own| own.place != Place::Plugin && own.name == name && own.target() != listed.target()) {
+                continue;
+            }
             match servers.iter_mut().find(|server| server.name == name) {
                 Some(server) if sure => {
                     let new: Vec<ProviderId> = providers.into_iter().filter(|p| !server.providers.contains(p)).collect();
@@ -79,5 +90,50 @@ mod tests {
             ("docs", vec![ProviderId::Grok]),
         ];
         assert_eq!(found, expect.map(|(name, providers)| McpAccess { name: name.into(), providers }));
+    }
+
+    #[test]
+    fn a_plugins_server_of_the_same_name_is_not_the_persons() {
+        let held = |provider, target: &str| Held { provider, file: None, target: target.into(), remote: false, health: McpHealth::Unknown, values: Vec::new(), hidden: None };
+        let listed = |name: &str, place, held| Listed { name: name.into(), place, held: vec![held] };
+        let found = |theirs| access(&[listed("mine", Place::Everywhere, held(Provider::Claude, "a")), listed("plugin:kit:mine", Place::Plugin, held(Provider::Grok, theirs))]);
+        assert!(!found("b")[0].providers.contains(&ProviderId::Grok));
+        assert!(found("a")[0].providers.contains(&ProviderId::Grok), "the same server");
+    }
+
+    /// Set in the child run of [`a_prompt_that_asks_for_a_plugins_server_finds_who_has_it`].
+    const CHILD: &str = "JEV_TEST_MCP_ACCESS_IN";
+
+    #[test]
+    fn a_prompt_that_asks_for_a_plugins_server_finds_who_has_it() {
+        if let Some(dir) = std::env::var_os(CHILD) {
+            let found = |prompt| discover(Path::new(&dir), prompt).into_iter().map(|server| format!("{} {:?}", server.name, server.providers)).collect::<Vec<_>>();
+            assert_eq!(found("use maps to find it"), ["mine [Codex]", "maps [Codex]"]);
+            assert_eq!(found("draw the maps with care"), ["mine [Codex]"], "it only speaks of them");
+            assert_eq!(found("use waits for it"), ["mine [Codex]"], "its plugin waits for a yes");
+            return;
+        }
+        let home = kael_testkit::temp_folder::Dir::new();
+        let write = |path: &str, text: &str| {
+            let at = home.path().join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        };
+        write(".codex/config.toml", "[mcp_servers.mine]\ncommand = 'x'\n[plugins.\"kit@m\"]\nenabled = true\n");
+        write("project/.codex/config.toml", "[plugins.\"asked@m\"]\nenabled = true\n");
+        for (name, server) in [("kit", "maps"), ("asked", "waits")] {
+            write(&format!(".codex/plugins/cache/m/{name}/1/.codex-plugin/plugin.json"), &format!(r#"{{"name":"{name}"}}"#));
+            write(&format!(".codex/plugins/cache/m/{name}/1/.mcp.json"), &format!(r#"{{"{server}":{{"command":"x"}}}}"#));
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "infrastructure::mcp_access::tests::a_prompt_that_asks_for_a_plugins_server_finds_who_has_it", "--test-threads=1"])
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", home.path())
+            .env(CHILD, home.path().join("project"))
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains("1 passed"), "{said}\n{}", String::from_utf8_lossy(&out.stderr));
     }
 }

@@ -57,6 +57,7 @@ impl World {
             shared_counts: false,
             local_counts: false,
             asks_for_none: false,
+            only_servers: false,
             yeses: Yeses::of(Some(&self.at(".config/kael")), &self.at("project")),
         }
     }

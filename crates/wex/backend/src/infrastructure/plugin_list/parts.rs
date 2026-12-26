@@ -972,19 +972,14 @@ fn in_texts(folder: &Path, manifest: &Manifest, texts: &[TextFile], provider: Pr
     found
 }
 
-/// What the plugin in `folder` holds, as `provider` reads it. Codex, Grok and Claude Code read
-/// servers and hooks from the same files, and Antigravity from others. Of two servers with one name
-/// Claude Code runs the later one, that of the manifest.
-/// FOUND with claude 2.1.358 (2026-12-25).
-/// <https://antigravity.google/docs/build-plugins.md>
-pub(super) fn of(folder: &Path, manifest: &Manifest, provider: Provider) -> Parts {
-    let mut unread: Vec<String> = manifest.unread.iter().cloned().collect();
-    let (its_servers, its_hooks) = if provider == Provider::Antigravity { ("mcp_config.json", "hooks.json") } else { (".mcp.json", "hooks/hooks.json") };
-    let from = found_by(provider, folder, its_servers, manifest, "mcpServers", &mut unread);
+/// The servers of a plugin, and what an Antigravity one starts beside them.
+fn servers(folder: &Path, manifest: &Manifest, provider: Provider, unread: &mut Vec<String>) -> (Vec<Server>, Vec<Program>) {
+    let file = if provider == Provider::Antigravity { "mcp_config.json" } else { ".mcp.json" };
+    let from = found_by(provider, folder, file, manifest, "mcpServers", unread);
     let mut servers: Vec<Server> = from.iter().flat_map(|(_, file)| servers_in(file)).collect();
-    let (more, sidecars) = if provider == Provider::Antigravity { only_in_antigravity(folder, manifest, &mut unread) } else { Default::default() };
+    let (more, sidecars) = if provider == Provider::Antigravity { only_in_antigravity(folder, manifest, unread) } else { Default::default() };
     servers.extend(more);
-    let mut known = std::collections::BTreeSet::new();
+    let mut known = BTreeSet::new();
     if provider == Provider::Claude {
         servers.reverse();
         servers.retain(|server| known.insert((server.name.clone(), String::new())));
@@ -992,6 +987,25 @@ pub(super) fn of(folder: &Path, manifest: &Manifest, provider: Provider) -> Part
     } else {
         servers.retain(|server| known.insert((server.name.clone(), server.entry.to_string())));
     }
+    (servers, sidecars)
+}
+
+/// Only the servers, for a look that nobody may wait for.
+pub(super) fn only_servers(folder: &Path, manifest: &Manifest, provider: Provider) -> Parts {
+    let mut unread = Vec::new();
+    let (servers, _) = servers(folder, manifest, provider, &mut unread);
+    Parts { servers, unread, ..Parts::default() }
+}
+
+/// What the plugin in `folder` holds, as `provider` reads it. Codex, Grok and Claude Code read
+/// servers and hooks from the same files, and Antigravity from others. Of two servers with one name
+/// Claude Code runs the later one, that of the manifest.
+/// FOUND with claude 2.1.358 (2026-12-25).
+/// <https://antigravity.google/docs/build-plugins.md>
+pub(super) fn of(folder: &Path, manifest: &Manifest, provider: Provider) -> Parts {
+    let mut unread: Vec<String> = manifest.unread.iter().cloned().collect();
+    let (mut servers, sidecars) = servers(folder, manifest, provider, &mut unread);
+    let its_hooks = if provider == Provider::Antigravity { "hooks.json" } else { "hooks/hooks.json" };
     let texts = found_by(provider, folder, its_hooks, manifest, "hooks", &mut unread);
     let texts = if provider == Provider::Antigravity { texts.into_iter().flat_map(groups_in).collect() } else { texts };
     let mut all = skills(folder, manifest, provider, &mut unread);

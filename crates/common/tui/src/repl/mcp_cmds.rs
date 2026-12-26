@@ -328,7 +328,9 @@ impl Repl {
             return self.mcp_login_with(server, place, provider);
         }
         let waits = found.iter().flat_map(|listed| &listed.held).any(|held| held.health == McpHealth::NeedsApproval && held.hidden.is_none());
+        let is_off = found.iter().flat_map(|listed| &listed.held).any(Held::is_of_a_plugin_that_is_off);
         let why = match wanted {
+            _ if is_off => format!("the plugin of `{shown}` is off for now: /plugins says why"),
             _ if waits => format!("`{shown}` came with this project and is off until you say yes: /mcp approve {shown}"),
             _ if found.iter().all(|listed| listed.place == Place::ClaudeAi) => format!("`{shown}` is a claude.ai connector: sign in to it in your connector settings on claude.ai"),
             Some(wanted) => format!("{wanted} can't sign in to `{shown}`"),

@@ -99,6 +99,13 @@ pub struct Held {
     pub hidden: Option<&'static str>,
 }
 
+impl Held {
+    /// Kael keeps its plugin off, as while it waits for a yes.
+    pub fn is_of_a_plugin_that_is_off(&self) -> bool {
+        self.hidden == Some(read::OF_ONE_THAT_IS_OFF)
+    }
+}
+
 /// A server in one place.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Listed {

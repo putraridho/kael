@@ -319,7 +319,9 @@ impl Reading<'_> {
         let manifest = known.unwrap_or_default();
         let notes_of = |folder: &Path| Some(found.provider).filter(|provider| self.from.is_installed_by(*provider, folder));
         let mut files = folder.map(|folder| {
-            let parts = if is_read {
+            let parts = if is_read && self.from.only_servers {
+                parts::only_servers(&folder, &manifest, found.provider)
+            } else if is_read {
                 Parts { prefix: manifest.name_of(&found.id, found.from.is_some(), &folder), ..parts::of(&folder, &manifest, found.provider) }
             } else {
                 Parts { unread: vec!["its files".into()], ..Parts::default() }
@@ -342,7 +344,7 @@ impl Reading<'_> {
             waits: stands.waits,
             given: stands.given,
             version: if matches!(found.version.as_str(), "" | "unknown" | "local") { manifest.version.clone() } else { found.version },
-            without: files.as_ref().map(|files| without(found.provider, files, &manifest, self.end)).unwrap_or_default(),
+            without: files.as_ref().filter(|_| !self.from.only_servers).map(|files| without(found.provider, files, &manifest, self.end)).unwrap_or_default(),
             id: found.id,
             from: found.from,
             files,

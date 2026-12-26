@@ -1,4 +1,4 @@
-use super::read::{read_from, OfPlugin, Read, Sources};
+use super::read::{one_brings, plugins, read_from, OfPlugin, Read, Sources};
 use super::*;
 use crate::infrastructure::mcp_project_servers::{Approval, KeptOut, Owner, ProjectFile, ProjectServer, ProjectServers};
 use serde_json::json;
@@ -165,7 +165,7 @@ fn groks_project_servers_are_found_from_a_folder_below_and_take_the_place_of_you
 }
 
 fn of_plugin(name: &str, provider: Provider, hidden: Option<&'static str>) -> OfPlugin {
-    OfPlugin { name: name.into(), provider, entry: json!({"command": "npx", "args": ["--port", 80]}), is_on: true, hidden }
+    OfPlugin { name: name.into(), provider, id: "kit@shop".into(), entry: json!({"command": "npx", "args": ["--port", 80]}), is_on: true, hidden }
 }
 
 #[test]
@@ -279,4 +279,86 @@ fn the_real_ones_say_how_the_servers_of_plugins_do() {
     for listed in &list {
         eprintln!("{} {:?}", listed.name, listed.held.iter().map(|held| (held.provider.name(), &held.health, held.hidden)).collect::<Vec<_>>());
     }
+}
+
+/// FOUND with codex 0.180.0 and grok 1.0.116 (2026-12-26): they start only the first one's.
+#[test]
+fn of_two_plugins_with_a_server_of_one_name_codex_and_grok_take_one() {
+    let (home, dir) = home("of_two_plugins_with_a_server_of_one_name_codex_and_grok_take_one", &[]);
+    let sources = Sources { plugins: [Provider::Claude, Provider::Codex, Provider::Grok].into_iter().flat_map(|provider| [of_plugin("plugin:maps:context7", provider, None), of_plugin("plugin:two:context7", provider, None)]).collect(), ..Default::default() };
+    let read = read_from(&sources, &ProjectServers::default(), &dir, None, false);
+    let _ = std::fs::remove_dir_all(&home);
+    assert_eq!(lines(&read), ["Plugin plugin:maps:context7: claude checking, codex checking, grok not checked", "Plugin plugin:two:context7: claude checking, codex checking hidden, grok not checked hidden"]);
+}
+
+/// `grok mcp disable context7`. FOUND with grok 1.0.116 (2026-12-26): it doesn't start it then.
+#[test]
+fn a_plugins_server_that_grok_has_off_is_off() {
+    let (home, dir) = home("a_plugins_server_that_grok_has_off_is_off", &[("grok.toml", "disabled_mcp_servers = ['context7']\n")]);
+    let sources = Sources { grok: Some(home.join("grok.toml")), plugins: vec![of_plugin("plugin:maps:context7", Provider::Grok, None)], ..Default::default() };
+    let read = read_from(&sources, &ProjectServers::default(), &dir, None, false);
+    let _ = std::fs::remove_dir_all(&home);
+    assert_eq!(lines(&read), ["Plugin plugin:maps:context7: grok disabled"]);
+}
+
+/// `maps@bazaar` is off in Claude and `maps@shop` is on: Claude connects to the latter's.
+#[test]
+fn a_plugin_that_is_off_hides_none_of_its_name_from_another_marketplace() {
+    let (home, dir) = home("a_plugin_that_is_off_hides_none_of_its_name_from_another_marketplace", &[]);
+    let sources = Sources { plugins: vec![OfPlugin { is_on: false, ..of_plugin("plugin:maps:context7", Provider::Claude, None) }, of_plugin("plugin:maps:context7", Provider::Claude, None)], ..Default::default() };
+    let read = read_from(&sources, &ProjectServers::default(), &dir, None, false);
+    let _ = std::fs::remove_dir_all(&home);
+    assert_eq!(lines(&read), ["Plugin plugin:maps:context7: claude checking"]);
+}
+
+/// The project's server waits for a yes, so nothing of it runs.
+#[test]
+fn the_projects_server_that_waits_is_not_told_as_yours_that_runs() {
+    let (home, dir) = home("the_projects_server_that_waits_is_not_told_as_yours_that_runs", &[]);
+    let sources = Sources { plugins: vec![of_plugin("plugin:maps:context7", Provider::Codex, None)], ..Default::default() };
+    let read = read_from(&sources, &ProjectServers { servers: vec![ProjectServer { name: "context7".into(), file: ProjectFile::Codex, folder: dir.clone(), entry: json!({"command": "x"}), approval: Approval::Waiting, taken_by: None }], ..Default::default() }, &dir, None, false);
+    let _ = std::fs::remove_dir_all(&home);
+    let why = read.servers.iter().find(|s| s.place == Place::Plugin).unwrap().held[0].hidden.unwrap_or_default();
+    assert!(!why.contains("you have one") && !why.contains("runs in its place"), "{why}");
+}
+
+#[test]
+fn a_plugins_server_that_codex_has_off_is_off() {
+    let (home, dir) = home("codex-off", &[("codex.toml", "[plugins.\"kit@shop\".mcp_servers.maps]\nenabled = false\n")]);
+    let sources = Sources { codex: Some(home.join("codex.toml")), plugins: vec![of_plugin("plugin:kit:maps", Provider::Codex, None), of_plugin("plugin:kit:docs", Provider::Codex, None), of_plugin("plugin:other:maps", Provider::Codex, None)], ..Default::default() };
+    let mut sources = sources;
+    sources.plugins[2].id = "other@shop".into();
+    let read = read_from(&sources, &ProjectServers::default(), &dir, None, false);
+    let _ = std::fs::remove_dir_all(&home);
+    assert_eq!(lines(&read), ["Plugin plugin:kit:maps: codex disabled", "Plugin plugin:kit:docs: codex checking", "Plugin plugin:other:maps: codex checking"]);
+}
+
+/// The person has `on`, `off` and `inside` in Codex, `gone` without files, and the project turns on `asked`.
+#[test]
+fn the_servers_of_each_plugin_are_read_with_why_one_is_not_used() {
+    let (home, dir) = home("of-plugins", &[
+        (".codex/config.toml", "[plugins.\"on@m\"]\nenabled = true\n[plugins.\"off@m\"]\nenabled = false\n[plugins.\"inside@m\"]\nenabled = true\n[plugins.\"bare@m\"]\nenabled = true\n"),
+        (".codex/plugins/cache/m/on/1/.codex-plugin/plugin.json", r#"{"name":"on"}"#),
+        (".codex/plugins/cache/m/on/1/.mcp.json", r#"{"maps":{"command":"maps"}}"#),
+        (".codex/plugins/cache/m/off/1/.codex-plugin/plugin.json", r#"{"name":"off"}"#),
+        (".codex/plugins/cache/m/off/1/.mcp.json", r#"{"quiet":{"command":"quiet"}}"#),
+        (".codex/plugins/cache/m/inside/1/.codex-plugin/plugin.json", r#"{"name":"inside"}"#),
+        (".codex/plugins/cache/m/inside/1/.mcp.json", r#"{"own":{"command":"${CLAUDE_PLUGIN_ROOT}/own"}}"#),
+        (".codex/plugins/cache/m/bare/1/.mcp.json", r#"{"bare":{"command":"bare"}}"#),
+        (".codex/plugins/cache/m/asked/1/.codex-plugin/plugin.json", r#"{"name":"asked"}"#),
+        (".codex/plugins/cache/m/asked/1/.mcp.json", r#"{"waits":{"command":"waits"}}"#),
+        ("project/.codex/config.toml", "[plugins.\"asked@m\"]\nenabled = true\n"),
+    ]);
+    let sources = || crate::infrastructure::plugin_list::Sources { dir: dir.clone(), home: Some(home.clone()), codex: Some(home.join(".codex")), ..Default::default() };
+    let found = plugins(&sources());
+    let brings = ["maps", "waits", "nope"].map(|wanted| one_brings(sources(), |name| name == wanted));
+    let _ = std::fs::remove_dir_all(&home);
+    let told: Vec<String> = found.iter().map(|one| format!("{} {} {}", one.name, one.is_on, one.hidden.unwrap_or("used"))).collect();
+    assert_eq!(told, [
+        "plugin:asked:waits true its plugin is off for now, as /plugins says",
+        "plugin:bare:bare true its plugin isn't used there, as /plugins says",
+        "plugin:inside:own true it starts from the plugin's own folder, which Codex doesn't fill in",
+        "plugin:on:maps true used",
+    ], "and none of `off`, which is off everywhere");
+    assert_eq!(brings, [true, true, false]);
 }

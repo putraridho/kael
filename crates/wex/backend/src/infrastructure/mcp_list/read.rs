@@ -16,7 +16,10 @@ const BY_THE_PROJECTS: &str = "this project has one of the same name, which runs
 const BY_YOURS: &str = "you have one of the same name, which runs in its place";
 const YOURS_IS_OFF: &str = "you have one of the same name, which is off, so neither runs";
 const BY_KAELS: &str = "Kael has one of the same name, which runs in its place";
-const OF_ONE_THAT_IS_OFF: &str = "its plugin is off for now, as /plugins says";
+const PROJECTS_WAITS: &str = "this project has one of the same name, which waits for your yes, so neither runs";
+const PROJECTS_IS_OFF: &str = "this project has one of the same name, which is off, so neither runs";
+const BY_ANOTHER_PLUGINS: &str = "another plugin has one of the same name, which runs in its place";
+pub(super) const OF_ONE_THAT_IS_OFF: &str = "its plugin is off for now, as /plugins says";
 const NOT_THERE: &str = "its plugin isn't used there, as /plugins says";
 const IN_ITS_FOLDER: &str = "it starts from the plugin's own folder, which Codex doesn't fill in";
 const LEFT_OUT: &str = "Claude runs here without the servers of your plugins and claude.ai";
@@ -46,6 +49,8 @@ pub(super) struct OfPlugin {
     /// As Claude Code lists it: `plugin:<plugin>:<server>`.
     pub name: String,
     pub provider: Provider,
+    /// The plugin's own name in the provider's settings.
+    pub id: String,
     pub entry: Value,
     pub is_on: bool,
     /// Why the provider goes without it.
@@ -55,7 +60,7 @@ pub(super) struct OfPlugin {
 /// Every server for the project in `dir`: the person's, those of `project`, and those that
 /// something else brings. `orchestrate`: whether Kael gives its own to the providers.
 pub fn read(dir: &Path, home: Option<&Path>, project: &ProjectServers, orchestrate: bool) -> Read {
-    read_from(&Sources { plugins: plugins(dir), ..Sources::of_the_person() }, project, dir, home, orchestrate)
+    read_from(&Sources { plugins: plugins(&plugin_hold::sources(dir)), ..Sources::of_the_person() }, project, dir, home, orchestrate)
 }
 
 /// [`read`] without the servers of plugins: to know which may count takes a look into git.
@@ -72,14 +77,18 @@ impl Sources {
 /// Whether a plugin that is there brings a server with a name that `is_wanted`. A yes counts for
 /// nothing here, so this doesn't look at all files.
 pub fn a_plugin_brings(dir: &Path, is_wanted: impl Fn(&str) -> bool) -> bool {
-    let sources = plugin_list::Sources { yeses: plugin_list::Yeses::default(), ..plugin_hold::sources(dir) };
+    one_brings(plugin_hold::sources(dir), is_wanted)
+}
+
+pub(super) fn one_brings(sources: plugin_list::Sources, is_wanted: impl Fn(&str) -> bool) -> bool {
+    let sources = plugin_list::Sources { yeses: plugin_list::Yeses::default(), only_servers: true, ..sources };
     let held = plugin_list::read(&sources).plugins.into_iter().flat_map(|plugin| plugin.held);
     held.filter_map(|held| held.files).any(|files| files.parts.servers.iter().any(|server| is_wanted(&server.name)))
 }
 
 /// Those of every plugin that `/plugins` lists and that is on somewhere.
-fn plugins(dir: &Path) -> Vec<OfPlugin> {
-    plugin_list::read(&plugin_hold::sources(dir)).plugins.iter().flat_map(of_one).collect()
+pub(super) fn plugins(sources: &plugin_list::Sources) -> Vec<OfPlugin> {
+    plugin_list::read(sources).plugins.iter().flat_map(of_one).collect()
 }
 
 fn of_one(plugin: &plugin_list::Listed) -> Vec<OfPlugin> {
@@ -98,6 +107,7 @@ fn of_one(plugin: &plugin_list::Listed) -> Vec<OfPlugin> {
             name: format!("plugin:{}:{}", plugin.name, server.name),
             hidden: hidden.or_else(|| (provider == Provider::Codex && plugin_list::is_in_its_folder(&server.entry)).then_some(IN_ITS_FOLDER)),
             provider,
+            id: held.id.clone(),
             entry: server.entry,
             is_on,
         }).collect::<Vec<_>>()
@@ -114,8 +124,8 @@ pub(super) fn read_from(sources: &Sources, project: &ProjectServers, dir: &Path,
     let mut list = Vec::new();
     claudes(&mut list, dir, sources, &settings(&sources.claude, true), project);
     let codex = sources.codex.as_ref().map(|file| (file, settings(file, true)));
+    let mut off = Off { codexs: codex.as_ref().map(|(_, config)| config["plugins"].clone()).unwrap_or_default(), groks: Value::Null };
     codexs(&mut list, codex, project);
-    let mut off_in_grok = Value::Null;
     for (provider, place, file) in others(dir, home, sources.grok.as_deref()) {
         let grok = provider == Provider::Grok;
         let mut config = settings(&file, place == Place::Everywhere);
@@ -123,11 +133,11 @@ pub(super) fn read_from(sources: &Sources, project: &ProjectServers, dir: &Path,
             add(&mut list, name, place, held(provider, Some(file.clone()), entry, McpHealth::Unknown));
         }
         if place == Place::Everywhere && grok {
-            off_in_grok = config.get_mut("disabled_mcp_servers").map(Value::take).unwrap_or_default();
+            off.groks = config.get_mut("disabled_mcp_servers").map(Value::take).unwrap_or_default();
         }
     }
-    settle_groks(&mut list, &off_in_grok);
-    of_plugins(&mut list, &sources.plugins);
+    settle_groks(&mut list, &off);
+    of_plugins(&mut list, &sources.plugins, &off);
     if orchestrate {
         list.push(Listed { name: "kael".into(), place: Place::Kael, held: Vec::new() });
     }
@@ -135,16 +145,34 @@ pub(super) fn read_from(sources: &Sources, project: &ProjectServers, dir: &Path,
     Read { servers: list, unread }
 }
 
+/// What the person has off by its name. FOUND with codex 0.180.0 and grok 1.0.116 (2026-12-26).
+struct Off {
+    /// Codex's table of plugins: `[plugins."kit@shop".mcp_servers.maps] enabled = false`.
+    codexs: Value,
+    /// Grok's list of names, for its own servers and for those of plugins.
+    groks: Value,
+}
+
+impl Off {
+    fn has(&self, provider: Provider, id: &str, name: &str) -> bool {
+        match provider {
+            Provider::Codex => is_off(&self.codexs[id]["mcp_servers"][name]),
+            Provider::Grok => self.groks.as_array().is_some_and(|off| off.iter().any(|off| *off == name)),
+            _ => false,
+        }
+    }
+}
+
 /// Grok keeps the names of those it has off in one list, and a project's server takes the place
 /// of the person's.
-fn settle_groks(list: &mut [Listed], off: &Value) {
+fn settle_groks(list: &mut [Listed], off: &Off) {
     let groks = |listed: &&Listed| listed.place == Place::Project && listed.by(Provider::Grok).is_some();
     let of_the_project: Vec<String> = list.iter().filter(groks).map(|listed| listed.name.clone()).collect();
     for listed in list {
         let hidden = listed.place == Place::Everywhere && of_the_project.contains(&listed.name);
         for held in listed.held.iter_mut().filter(|held| held.provider == Provider::Grok) {
             held.hidden = hidden.then_some(BY_THE_PROJECTS);
-            if off.as_array().is_some_and(|off| off.iter().any(|name| *name == listed.name)) {
+            if off.has(Provider::Grok, "", &listed.name) {
                 held.health = McpHealth::Disabled;
             }
         }
@@ -152,27 +180,51 @@ fn settle_groks(list: &mut [Listed], off: &Value) {
 }
 
 /// The servers of plugins in the providers that call them only by their own name: there one of the
-/// person's or the project's takes its place, and also when it is off.
+/// person's or the project's takes its place, also when it is off, and of two plugins' the first.
 /// FOUND with codex 0.180.0 and grok 1.0.116 (2026-12-26).
-fn of_plugins(list: &mut Vec<Listed>, plugins: &[OfPlugin]) {
-    let theirs = |list: &[Listed], one: &OfPlugin| {
-        let name = of_a_plugin(&one.name).map(|(_, name)| name)?;
-        let held = list.iter().filter(|listed| listed.name == name && listed.place.is_a_file()).find_map(|listed| listed.by(one.provider))?;
-        Some(if held.health == McpHealth::Disabled { YOURS_IS_OFF } else { BY_YOURS })
+fn of_plugins(list: &mut Vec<Listed>, plugins: &[OfPlugin], off: &Off) {
+    let theirs = |list: &[Listed], provider: Provider, name: &str| {
+        let same = list.iter().filter(|listed| listed.name == name && listed.place.is_a_file()).filter_map(|listed| Some((listed.place, listed.by(provider)?)));
+        let (place, held) = same.min_by_key(|(place, held)| (held.hidden.is_some(), *place != Place::Project))?;
+        Some(match (place, &held.health) {
+            (Place::Project, McpHealth::NeedsApproval) => PROJECTS_WAITS,
+            (Place::Project, McpHealth::Disabled) => PROJECTS_IS_OFF,
+            (Place::Project, _) => BY_THE_PROJECTS,
+            (_, McpHealth::Disabled) => YOURS_IS_OFF,
+            _ => BY_YOURS,
+        })
     };
+    let mut taken: Vec<(Provider, &str, &str)> = Vec::new();
     for one in plugins.iter().filter(|one| one.provider != Provider::Claude) {
+        let name = of_a_plugin(&one.name).map_or(one.name.as_str(), |(_, name)| name);
         let asked = if one.provider == Provider::Codex { McpHealth::Checking } else { McpHealth::Unknown };
-        let on = if one.is_on { asked } else { McpHealth::Disabled };
-        let hidden = one.hidden.or_else(|| theirs(list, one).filter(|_| one.provider != Provider::Antigravity));
-        add(list, &one.name, Place::Plugin, Held { hidden, ..held(one.provider, None, &one.entry, on) });
+        let on = if one.is_on && !off.has(one.provider, &one.id, name) { asked } else { McpHealth::Disabled };
+        let mut held = Held { hidden: one.hidden, ..held(one.provider, None, &one.entry, on) };
+        if one.provider != Provider::Antigravity {
+            let is_anothers = taken.iter().any(|(provider, its, whole)| *provider == one.provider && *its == name && *whole != one.name);
+            held.hidden = held.hidden.or_else(|| theirs(list, one.provider, name)).or(is_anothers.then_some(BY_ANOTHER_PLUGINS));
+            if runs(&held) {
+                taken.push((one.provider, name, &one.name));
+            }
+        }
+        add(list, &one.name, Place::Plugin, held);
     }
 }
 
+/// Whether the provider would run it, whatever a check says of it.
+fn runs(held: &Held) -> bool {
+    held.hidden.is_none() && held.health != McpHealth::Disabled
+}
+
+/// Two marketplaces can each have a plugin of one name: there the one that runs counts.
 fn add(list: &mut Vec<Listed>, name: &str, place: Place, held: Held) {
-    match list.iter_mut().find(|listed| listed.name == name && listed.place == place) {
-        Some(listed) if listed.by(held.provider).is_none() => listed.held.push(held),
+    let Some(listed) = list.iter_mut().find(|listed| listed.name == name && listed.place == place) else {
+        return list.push(Listed { name: name.into(), place, held: vec![held] });
+    };
+    match listed.held.iter_mut().find(|other| other.provider == held.provider) {
+        Some(other) if place == Place::Plugin && !runs(other) && runs(&held) => *other = held,
         Some(_) => {}
-        None => list.push(Listed { name: name.into(), place, held: vec![held] }),
+        None => listed.held.push(held),
     }
 }
 
