@@ -342,8 +342,6 @@ struct Kept {
     scope: McpScope,
     dir: Option<PathBuf>,
     at: Instant,
-    /// The names of the servers that it was asked for.
-    asked: Vec<String>,
     said: Said,
 }
 
@@ -353,19 +351,23 @@ static RECENT: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
 /// How often the kept answers were dropped: an answer that was on its way then is not kept.
 static FORGOTTEN: AtomicUsize = AtomicUsize::new(0);
 
-/// [`check`], reusing an answer younger than [`REUSE_FOR`], unless one of `wanted` came since. Failures
-/// are not kept.
+/// [`check`], reusing an answer younger than [`REUSE_FOR`], unless it says nothing of one of `wanted`: that can be
+/// there by now. `each` is told what the old one does say while the provider is asked again. Failures are not kept.
 fn check_reusing(scope: McpScope, dir: Option<PathBuf>, wanted: &[String], stopped: &Stop, each: impl Fn(String, McpHealth) + Send + 'static) -> Result<Said, String> {
     let recent = || RECENT.lock().unwrap_or_else(PoisonError::into_inner);
     let forgotten = FORGOTTEN.load(Ordering::SeqCst);
-    if let Some(k) = recent().iter().find(|k| k.scope == scope && k.dir == dir && k.at.elapsed() < REUSE_FOR && wanted.iter().all(|name| k.asked.contains(name) || k.said.names(name))) {
-        return Ok(k.said.clone());
+    let old = recent().iter().find(|k| k.scope == scope && k.dir == dir && k.at.elapsed() < REUSE_FOR).map(|k| k.said.clone());
+    if let Some(said) = old {
+        if wanted.iter().all(|name| said.names(name)) {
+            return Ok(said);
+        }
+        said.answers.into_iter().for_each(|(name, health)| each(name, health));
     }
     let said = check_telling(scope, dir.as_deref(), stopped, each)?;
     let mut kept = recent();
     if forgotten == FORGOTTEN.load(Ordering::SeqCst) && !matches!(said.unnamed, McpHealth::Failed(_)) {
         kept.retain(|k| k.scope != scope);
-        kept.push(Kept { scope, dir, at: Instant::now(), asked: wanted.to_vec(), said: said.clone() });
+        kept.push(Kept { scope, dir, at: Instant::now(), said: said.clone() });
     }
     Ok(said)
 }
@@ -677,7 +679,7 @@ echo '[{"name":"maps","enabled":true,"auth_status":"not_logged_in"}]'
         let _ = std::fs::remove_dir_all(&folder);
         assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stdout));
         let asked: Vec<bool> = asked.lines().map(|dir| dir.ends_with("/project")).collect();
-        assert_eq!(asked, [false, true, true, false], "outside the project until its servers have a yes, and once more for a plugin that came since");
+        assert_eq!(asked, [false, true, true, true, false], "outside the project until its servers have a yes, and once more for each one that the kept answer lacks");
     }
 
     #[test]
@@ -715,7 +717,7 @@ echo '[{"name":"maps","enabled":true,"auth_status":"not_logged_in"}]'
             assert_eq!(left_out[0].held[0].hidden.is_some_and(|why| why.contains("leaves it out")), is_left_out, "asked elsewhere, it can't know all: {left_out:?}");
             let before = times();
             check_listed_with(&[of_claudes(Place::Plugin)], &project, |_| settled).answers.iter().for_each(drop);
-            assert_eq!(times(), before, "it was asked about that one, though it said nothing of it");
+            assert_eq!(times() - before, usize::from(settled), "it is asked again before that one is called unused, and nobody calls it so elsewhere");
         }
         let mut unused = of_claudes(Place::Plugin);
         unused.held[0].hidden = Some("its plugin is off");
@@ -804,6 +806,9 @@ echo '[{"name":"maps","enabled":true,"auth_status":"not_logged_in"}]'
                 assert!(ask("gone").is_some());
                 says("mine: x - ✔ Connected\nplugin:kit:maps: x - ✔ Connected\n", "0");
                 assert_eq!(ask("maps"), None, "Claude has it by now, and it wasn't there to be asked for");
+                assert!(ask("gone").is_some());
+                says("plugin:kit:gone: x - ✔ Connected\n", "0");
+                assert_eq!(ask("gone"), None, "nor is one that Claude left out a moment ago");
             }
             "names" => {
                 says("plugin:kit:evil [31mred: x - ✔ Connected\nplugin:kit:rtl abc: x - ✔ Connected\nplugin:kit:new line: x - ✔ Connected\nplugin:kit:two: words: x - ✔ Connected\n", "0");
