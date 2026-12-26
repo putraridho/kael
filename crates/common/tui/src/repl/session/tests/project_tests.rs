@@ -361,6 +361,33 @@ async fn a_plugins_name_is_never_read_as_what_the_person_typed() {
 }
 
 #[tokio::test]
+async fn a_short_name_is_never_taken_for_another_server() {
+    let mut r = rig("short", ANSWER);
+    let dir = r.repl.engine.dir().to_path_buf();
+    let kit = |name: &str| {
+        let folder = dir.join(".claude/skills").join(name);
+        std::fs::create_dir_all(folder.join(".claude-plugin")).unwrap();
+        std::fs::write(folder.join(".claude-plugin/plugin.json"), format!(r#"{{"name":"{name}"}}"#)).unwrap();
+        std::fs::write(folder.join(".mcp.json"), r#"{"srv":{"url":"https://srv.example"}}"#).unwrap();
+    };
+    kit("one");
+    kit("two");
+    for line in ["/mcp login srv", "/mcp remove srv", "/mcp edit srv"] {
+        r.out.clear();
+        run(&mut r, line).await;
+        assert!(r.out.text().contains("More than one plugin has a server called `srv`: say which, `plugin:one:srv` or `plugin:two:srv`"), "{line}: {}", r.out.text());
+    }
+    r.out.clear();
+    run(&mut r, "/mcp edit plugin:one:srv project").await;
+    assert!(r.out.text().contains("comes from a plugin"), "{}", r.out.text());
+    std::fs::remove_dir_all(dir.join(".claude/skills/two")).unwrap();
+    std::fs::write(dir.join(".mcp.json"), r#"{"mcpServers":{"srv":{"url":"https://own.example"}}}"#).unwrap();
+    r.out.clear();
+    run(&mut r, "/mcp login srv").await;
+    assert!(r.out.text().contains("`srv` came with this project"), "the one of exactly that name goes first: {}", r.out.text());
+}
+
+#[tokio::test]
 async fn a_yes_to_a_plugin_that_changed_meanwhile_or_that_claude_cannot_load_says_so() {
     let r = rig("plugin-late", ANSWER);
     let folder = r.repl.engine.dir().join(".claude/skills/late");

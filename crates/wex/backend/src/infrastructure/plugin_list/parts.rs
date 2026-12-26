@@ -149,7 +149,7 @@ pub struct Parts {
 }
 
 impl Parts {
-    /// Whether `provider` would find nothing to use in it.
+    /// Whether there is nothing of a kind that `provider` takes.
     pub(in crate::infrastructure) fn are_nothing_to(&self, provider: Provider) -> bool {
         let is_there = [self.skills.is_empty(), self.commands.is_empty(), self.agents.is_empty(), self.servers.is_empty(), self.hooks.is_empty(), self.unread.is_empty()].contains(&false);
         !is_there && !self.others.iter().any(|other| other.by.contains(&provider))

@@ -223,7 +223,7 @@ impl Repl {
     /// `/plugins [name or words]`, `/plugins add [words, repository or folder]` and
     /// `/plugins delete|update|on|off <name>`. Where there is no full screen to do it on, also
     /// `/plugins approve <name>` and `/plugins forget <name>`.
-    pub(super) async fn plugins(&mut self, words: &str, io: &mut Io<'_>) {
+    async fn plugins(&mut self, words: &str, io: &mut Io<'_>) {
         let (host, shelf) = self.shelf_of_plugins();
         let (first, name) = words.split_once(char::is_whitespace).map_or((words, ""), |(first, name)| (first, name.trim()));
         let does = Does::in_line(&shelf, words);

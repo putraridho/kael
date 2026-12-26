@@ -345,8 +345,8 @@ impl Reading<'_> {
             Stands { state: State::On | State::Installed | State::NeedsYes(_), .. } if refused.is_some() => State::Broken(refused.unwrap_or_default().into()).into(),
             stands => stands,
         };
-        let without = files.as_ref().filter(|_| !self.from.only_servers).map(|files| without(found.provider, files, &manifest, self.end)).unwrap_or_default();
-        let is_empty_handed = !without.is_empty() && files.as_ref().is_some_and(|files| files.parts.are_nothing_to(found.provider));
+        let without = files.as_ref().filter(|_| !self.from.only_servers).map(|files| without(found.provider, files, &manifest, self.end));
+        let (without, is_empty_handed) = without.map(|left| (left.parts, left.is_all)).unwrap_or_default();
         let stands = match stands {
             Stands { state: State::On | State::Installed, .. } if is_empty_handed => Stands { state: State::Unused(NOTHING.into()), ..stands },
             stands => stands,

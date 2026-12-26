@@ -18,7 +18,7 @@ use crate::infrastructure::mcp_project_servers::settings_text;
 /// sends those texts itself, so it doesn't matter whether Claude Code would use the plugin here.
 pub fn library(dir: &Path, home: Option<&Path>, builtin: &[&str]) -> Library {
     let places = Places::from_env(dir);
-    let sources = Sources { asks_for_none: true, claude_is_new_here: false, ..Sources::of_the_person(dir, home) };
+    let sources = Sources { asks_for_none: true, trust_in_claude: Default::default(), ..Sources::of_the_person(dir, home) };
     Library::discover(&places, builtin).with_plugins(&places, texts(&read(&sources).plugins, &sources))
 }
 

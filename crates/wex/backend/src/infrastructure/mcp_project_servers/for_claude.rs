@@ -11,7 +11,7 @@ use kael_shared::infrastructure::project_folders::in_main_repository;
 use serde_json::Value;
 
 use super::super::plugin_list::{in_skills, is_fetched, is_one_place, surely_in_skills};
-use super::{files, folder_keys, repository_keys, Approval, Entries, KeptOut, ProjectFile, ProjectServers};
+use super::{files, folder_keys, repository_keys, Approval, Entries, KeptOut, ProjectFile, ProjectServers, spelled};
 
 /// Why something may bring servers of its own, and what the person can do about it.
 type Found = Option<(String, &'static str)>;
@@ -118,17 +118,34 @@ fn own_config() -> Value {
     own_config_file().map(|file| json(&file)).unwrap_or_default()
 }
 
-/// Whether the person trusts `dir`, or a folder above it, in Claude Code itself.
-/// FOUND with claude 2.1.358 (2026-12-26): in any other, it leaves out the plugins among the project's
-/// skills, also with `-p`, whatever settings it is given.
-pub(in crate::infrastructure) fn claude_trusts(dir: &Path) -> bool {
-    is_trusted_in(&own_config(), dir)
+/// Whether Claude Code trusts the folder that a turn runs in, so that it loads the plugins among the
+/// project's skills.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(in crate::infrastructure) enum TrustInClaude {
+    #[default]
+    Yes,
+    No,
+    /// Only that of a folder around this one counts for its question, so it doesn't ask here.
+    OnlyAround(PathBuf),
 }
 
-pub(super) fn is_trusted_in(config: &Value, dir: &Path) -> bool {
+pub(in crate::infrastructure) fn trust_in_claude(dir: &Path) -> TrustInClaude {
+    trust_in(&own_config(), dir, set("HOME").as_deref())
+}
+
+/// FOUND with claude 2.1.358 and 2.1.260 (2026-12-26, the plugins that `-p` says it has): for these plugins
+/// it goes only by the root of the repository, for a worktree by that of the main checkout, and
+/// outside git by the folder itself, each with links resolved. The home folder needs no trust.
+pub(super) fn trust_in(config: &Value, dir: &Path, home: Option<&Path>) -> TrustInClaude {
     let real = files::real(dir);
-    let above = real.ancestors().chain(dir.ancestors()).map(|folder| folder.to_string_lossy().into_owned());
-    folder_keys(dir).into_iter().chain(above).any(|folder| config["projects"][folder]["hasTrustDialogAccepted"] == true)
+    let root = files::up_to(&real, &[".git"]).pop().unwrap_or(&real);
+    let asked = files::main_repository(root).unwrap_or_else(|| root.to_path_buf());
+    let is_trusted = |folder: &Path| spelled(folder).iter().any(|folder| config["projects"][folder]["hasTrustDialogAccepted"] == true);
+    if is_trusted(&asked) || home.is_some_and(|home| files::real(home) == real) {
+        return TrustInClaude::Yes;
+    }
+    let is_around = real.ancestors().chain(asked.ancestors()).any(is_trusted);
+    if is_around { TrustInClaude::OnlyAround(asked) } else { TrustInClaude::No }
 }
 
 /// Where Claude Code's own config holds `server`, as its `--scope` names them, the one in force

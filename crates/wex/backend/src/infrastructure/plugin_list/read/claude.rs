@@ -10,11 +10,24 @@ use super::super::asked::{id_in_skills, is_plugin, Allowed, Claudes};
 use super::super::market::{as_installed, Told};
 use super::super::{Files, Listed, State, Waits};
 use super::{if_on, market, named, Entry, Fate, Found, Of, Reading, Stands, MOST};
+use crate::infrastructure::mcp_project_servers::TrustInClaude;
 use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::mcp_project_servers::{folders_of_the_repository, real_dir};
 use kael_shared::infrastructure::project_folders::in_main_repository;
 
 const NEW_HERE: &str = "Claude Code uses it only in a folder that you trust there. Run claude here once and say so";
+
+/// Why Claude Code leaves out a plugin among the project's skills.
+fn untrusted(trust: &TrustInClaude) -> Option<String> {
+    match trust {
+        TrustInClaude::Yes => None,
+        TrustInClaude::No => Some(NEW_HERE.into()),
+        TrustInClaude::OnlyAround(asked) => {
+            let asked = Value::from(asked.to_string_lossy());
+            Some(format!("Claude Code uses it only where you trust {asked} itself, and doesn't ask that here, because you trusted a folder around it. Set \"hasTrustDialogAccepted\" to true for {asked} under \"projects\" in its .claude.json"))
+        }
+    }
+}
 const TAKEN: &str = "Claude Code has another plugin on with the same name, and takes that one";
 const NO_MARKET: &str = "Claude Code doesn't know the marketplace that it came from, so it loads nothing of it";
 const NO_LIST: &str = "Claude Code can't read the marketplace that it came from, so it loads nothing of it";
@@ -206,10 +219,10 @@ impl Reading<'_> {
 
     /// Claude Code leaves out those among the project's skills where the person hasn't trusted the folder.
     pub(super) fn leave_out_where_new(&mut self) {
-        let is_new = self.from.claude_is_new_here;
-        let of_the_project = self.read.plugins.iter_mut().filter(|listed| is_new && listed.place == Place::Project).flat_map(|listed| &mut listed.held);
+        let Some(why) = untrusted(&self.from.trust_in_claude) else { return };
+        let of_the_project = self.read.plugins.iter_mut().filter(|listed| listed.place == Place::Project).flat_map(|listed| &mut listed.held);
         for held in of_the_project.filter(|held| held.provider == Provider::Claude && held.id.ends_with("@skills-dir") && held.state == State::On) {
-            held.state = State::Unused(NEW_HERE.into());
+            held.state = State::Unused(why.clone());
         }
     }
 

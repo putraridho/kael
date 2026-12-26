@@ -183,6 +183,17 @@ impl Repl {
         one.filter(|_| !list.iter().any(|listed| listed.name == server)).map_or(server, String::as_str).to_string()
     }
 
+    /// What to say of a name that no server has, or that those of several plugins have.
+    fn no_server(&self, server: &str) -> String {
+        let mut whole: Vec<String> = self.mcp_listed().iter().filter(|listed| listed.brought.as_ref().is_some_and(|brought| brought.server == server)).map(|listed| format!("`{}`", visible(&as_typed(&listed.name)))).collect();
+        whole.sort();
+        whole.dedup();
+        match whole.as_slice() {
+            [_, _, ..] => format!("More than one plugin has a server called `{}`: say which, {}.", visible(server), whole.join(" or ")),
+            _ => format!("Server `{}` is not configured in any provider.", visible(server)),
+        }
+    }
+
     /// `/mcp edit <server> [place]`: the form with what it has now.
     fn mcp_edit(&mut self, server: &str, place: Option<Place>) {
         let server = self.whole_name(server);
@@ -198,10 +209,12 @@ impl Repl {
             [_] => format!("Changing `{shown}` needs a terminal to fill in a form"),
             [_, _, ..] => format!("`{shown}` is there for all your projects and for this one: say which, as in `/mcp edit {typed} project` or `/mcp edit {typed} all`"),
             [] if of_it.is_empty() => {
-                match (list.iter().any(|listed| listed.name == server), place) {
+                let there = list.iter().find(|listed| listed.name == server);
+                match (there.is_some(), place) {
+                    (true, _) if there.is_some_and(|listed| listed.place == Place::Plugin) => format!("`{shown}` comes from a plugin: see where with /mcp"),
                     (true, Some(Place::Project)) => format!("`{shown}` is not there for this project, only for all your projects"),
                     (true, Some(_)) => format!("`{shown}` is not there for all your projects, only for this one"),
-                    _ => format!("Server `{shown}` is not configured in any provider"),
+                    _ => self.no_server(server).trim_end_matches('.').to_string(),
                 }
             }
             [] => format!("Kael can't change `{shown}`: see where it comes from with /mcp"),
@@ -231,7 +244,7 @@ impl Repl {
             names.sort();
             names.dedup();
             let known = if names.is_empty() { String::new() } else { format!(" These can be removed: {}.", names.join(", ")) };
-            format!("Server `{shown}` is not configured in any provider.{known}")
+            format!("{}{known}", self.no_server(server))
         } else if from.is_empty() && !left.is_empty() {
             format!("`{shown}` is in {}, which Kael can't change: take it out there by hand", in_a_row(&left.iter().map(|held| host.shown_in(held)).collect::<Vec<_>>()))
         } else if removable.is_empty() {
@@ -344,7 +357,7 @@ impl Repl {
             names.sort();
             names.dedup();
             let known = if names.is_empty() { String::new() } else { format!(" These can be signed in to: {}.", names.join(", ")) };
-            return self.console.out(&format!("{} {}", lk.alert("✗"), lk.secondary(&format!("Server `{shown}` is not configured in any provider.{known}"))));
+            return self.console.out(&format!("{} {}", lk.alert("✗"), lk.secondary(&format!("{}{known}", self.no_server(server)))));
         }
         let able = found.iter().flat_map(|listed| listed.logins().into_iter().map(|provider| (*listed, provider)));
         let able: Vec<(&Listed, Provider)> = able.filter(|(_, provider)| wanted.is_none_or(|wanted| wanted == provider.name())).collect();
@@ -357,6 +370,7 @@ impl Repl {
             _ if is_off => format!("the plugin of `{shown}` is off for now: /plugins says why"),
             _ if waits => format!("`{shown}` came with this project and is off until you say yes: /mcp approve {shown}"),
             _ if found.iter().all(|listed| listed.place == Place::ClaudeAi) => format!("`{shown}` is a claude.ai connector: sign in to it in your connector settings on claude.ai"),
+            _ if found.iter().flat_map(|listed| &listed.held).any(|held| held.remote && held.hidden.is_some()) => format!("`{shown}` isn't used now, so there is nothing to sign in to: /mcp says why"),
             Some(wanted) => format!("{wanted} can't sign in to `{shown}`"),
             None => format!("`{shown}` has no login here: only a server with an address, in Claude or Codex, has one"),
         };

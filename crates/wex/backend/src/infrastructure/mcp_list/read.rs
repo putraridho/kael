@@ -124,10 +124,12 @@ fn of_one(plugin: &plugin_list::Listed) -> Vec<OfPlugin> {
         let servers = held.files.as_ref().map(|files| files.parts.servers.clone()).unwrap_or_default();
         let (provider, is_on) = (held.provider, held.state != State::Off);
         let claudes = &claudes;
+        let is_unused = matches!(held.state, State::Unused(_));
+        let of_its_folder = move |entry: &Value| (provider == Provider::Codex && plugin_list::is_in_its_folder(entry)).then_some(IN_ITS_FOLDER);
         servers.into_iter().map(move |server| OfPlugin {
             name: format!("plugin:{claudes}:{}", server.name),
             brought: Brought { plugin: plugin.name.clone(), server: server.name },
-            hidden: hidden.or_else(|| (provider == Provider::Codex && plugin_list::is_in_its_folder(&server.entry)).then_some(IN_ITS_FOLDER)),
+            hidden: hidden.filter(|_| !is_unused || of_its_folder(&server.entry).is_none()).or_else(|| of_its_folder(&server.entry)),
             provider,
             id: held.id.clone(),
             entry: server.entry,

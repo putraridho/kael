@@ -1,4 +1,4 @@
-use super::for_claude::{for_claude_of, is_trusted_in, own_servers_of, scopes_in, servers_besides, ForClaude as Claude};
+use super::for_claude::{for_claude_of,  own_servers_of, scopes_in, servers_besides, trust_in, ForClaude as Claude, TrustInClaude};
 use super::for_codex::{for_codex_of, writable_roots_of};
 use super::*;
 use serde_json::json;
@@ -258,13 +258,25 @@ fn claude_settings_that_bring_other_servers_are_found() {
 }
 
 #[test]
-fn claude_trusts_a_folder_below_one_that_the_person_trusts() {
+fn claude_loads_a_projects_plugins_only_where_the_repositorys_own_root_is_trusted() {
     let w = World::new("claude-trust");
     let real = files::real(&w.project());
-    let trusts = |folder: &Path, answer: bool| is_trusted_in(&json!({ "projects": { folder.to_string_lossy(): { "hasTrustDialogAccepted": answer } } }), &w.project().join("sub"));
-    std::fs::create_dir_all(w.project().join("sub")).unwrap();
-    assert!(trusts(&real, true) && trusts(real.parent().unwrap(), true));
-    assert!(!trusts(&real, false) && !trusts(&real.join("other"), true));
+    let sub = real.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let trust = |trusted: &Path, dir: &Path| trust_in(&json!({ "projects": { trusted.to_string_lossy(): { "hasTrustDialogAccepted": true } } }), dir, None);
+    let only_around = |folder: &Path| TrustInClaude::OnlyAround(folder.to_path_buf());
+    assert_eq!((trust(&real, &real), trust(&real, &sub)), (TrustInClaude::Yes, TrustInClaude::Yes));
+    assert_eq!((trust(real.parent().unwrap(), &real), trust(&sub, &sub)), (only_around(&real), only_around(&real)));
+    assert_eq!(trust(&real.join("other"), &real), TrustInClaude::No);
+    assert_eq!(trust_in(&json!({ "projects": { real.to_string_lossy(): { "hasTrustDialogAccepted": false } } }), &real, None), TrustInClaude::No);
+    let tree = files::real(&w.0).join("tree");
+    std::fs::create_dir_all(w.project().join(".git/worktrees/one")).unwrap();
+    w.write("tree/.git", &format!("gitdir: {}\n", real.join(".git/worktrees/one").display()));
+    assert_eq!((trust(&real, &tree), trust(&tree, &tree)), (TrustInClaude::Yes, only_around(&real)), "a worktree goes by its main checkout");
+    let plain = files::real(&w.0).join("plain/sub");
+    std::fs::create_dir_all(&plain).unwrap();
+    assert_eq!((trust(&plain, &plain), trust(plain.parent().unwrap(), &plain)), (TrustInClaude::Yes, only_around(&plain)), "outside git");
+    assert_eq!(trust_in(&Value::Null, &plain, Some(&plain)), TrustInClaude::Yes, "the home folder");
 }
 
 const MINE: &str = "[mcp_servers.mine]\ncommand = 'm'\nenv = { K = '1' }\n";

@@ -24,7 +24,7 @@ pub(super) use approvals::forget_from;
 pub use approvals::{approve, approve_by, approve_rules, forget, forget_by};
 pub(super) use files::{own_text, settings, settings_text, settings_up_to, text_up_to};
 pub use codex_rules::CodexRules;
-pub(super) use for_claude::{claude_home, claude_trusts, own_config_file as claude_config_file, scopes_of as claude_scopes};
+pub(super) use for_claude::{claude_home, trust_in_claude, TrustInClaude, own_config_file as claude_config_file, scopes_of as claude_scopes};
 pub use for_claude::{for_claude, ForClaude};
 pub(super) use for_codex::plugins_of_the_project;
 pub use for_codex::{for_codex, writable_roots, ForCodex, WritableRoots};
@@ -398,12 +398,15 @@ pub(super) fn repository_keys(dir: &Path) -> Vec<String> {
     for start in [files::real(dir), files::plain(dir.to_path_buf())] {
         let root = files::up_to(&start, &[".git"]).pop().map(Path::to_path_buf);
         let main = root.as_deref().and_then(files::main_repository);
-        keys.extend(root.into_iter().chain(main).flat_map(|folder| {
-            let folder = folder.to_string_lossy().into_owned();
-            [folder.replace('\\', if cfg!(windows) { "/" } else { "\\" }), folder]
-        }));
+        keys.extend(root.into_iter().chain(main).flat_map(|folder| spelled(&folder)));
     }
     keys
+}
+
+/// `folder` as Claude Code's config can have it.
+fn spelled(folder: &Path) -> [String; 2] {
+    let folder = folder.to_string_lossy().into_owned();
+    [folder.replace('\\', if cfg!(windows) { "/" } else { "\\" }), folder]
 }
 
 /// Every folder under which a provider keeps what the person decided about `dir`, spelled as

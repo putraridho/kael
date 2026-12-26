@@ -16,7 +16,7 @@ use super::yes::Yeses;
 use crate::infrastructure::mcp_change::files::{own_file, same_file};
 use crate::infrastructure::mcp_discovery::settings_files;
 use crate::infrastructure::mcp_list::Provider;
-use crate::infrastructure::mcp_project_servers::{claude_trusts, claude_home, folders_of_the_repository, plugins_of_the_project, real_dir, settings};
+use crate::infrastructure::mcp_project_servers::{claude_home, trust_in_claude, TrustInClaude, folders_of_the_repository, plugins_of_the_project, real_dir, settings};
 
 /// Where an organization keeps what it sets for Grok on this computer.
 pub(in crate::infrastructure) const OF_GROKS_ORGANIZATION: &str = "/etc/grok";
@@ -38,8 +38,7 @@ pub struct Sources {
     pub grok_system: Option<PathBuf>,
     /// Grok asks for no trust in a folder.
     pub grok_trusts_all: bool,
-    /// The person never trusted the folder in Claude Code itself.
-    pub claude_is_new_here: bool,
+    pub(in crate::infrastructure) trust_in_claude: TrustInClaude,
     /// Kael's.
     pub kael: Option<PathBuf>,
     /// Whether the person said yes to the project's shared Claude settings, and whether the local
@@ -156,7 +155,7 @@ impl Sources {
             grok_trusts_all: variable("GROK_FOLDER_TRUST").is_some_and(|trust| matches!(trust.as_str(), "0" | "false")),
             codex: folder(Provider::Codex),
             grok: folder(Provider::Grok),
-            claude_is_new_here: !claude_trusts(dir),
+            trust_in_claude: trust_in_claude(dir),
             kael: user,
             shared_counts: false,
             local_counts: false,

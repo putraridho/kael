@@ -23,7 +23,7 @@ impl McpAccess {
     /// Whether the prompt speaks of this server only to go without it: "don't use linear", "tanpa
     /// linear".
     fn is_ruled_out(&self, prompt: &str) -> bool {
-        let words: Vec<String> = words(prompt).collect();
+        let words = with_breaks(prompt);
         let name = self.name.to_lowercase();
         let mut all = words.iter().enumerate().filter(|(_, word)| **word == name).map(|(at, _)| at).peekable();
         all.peek().is_some() && all.all(|at| goes_without(&words[..at]))
@@ -34,7 +34,7 @@ impl McpAccess {
     pub fn is_asked_for(&self, prompt: &str) -> bool {
         const AFTER: [&str; 3] = ["mcp", "server", "plugin"];
         let name = self.name.to_lowercase();
-        let words: Vec<String> = words(prompt).collect();
+        let words = with_breaks(prompt);
         let is_asked = |at: usize| {
             let before = words[..at].iter().rev().find(|word| !BETWEEN.contains(&word.as_str()));
             before.is_some_and(|word| BEFORE.contains(&word.as_str())) || words.get(at + 1).is_some_and(|word| AFTER.contains(&word.as_str()))
@@ -48,29 +48,55 @@ const BEFORE: [&str; 16] = ["use", "uses", "using", "with", "via", "through", "a
 /// What can stand between that and the name.
 const BETWEEN: [&str; 6] = ["the", "my", "our", "your", "a", "server"];
 
-/// Whether `before`, the words up to a server's name, say to go without it.
+/// Whether `before`, the words up to a server's name, say to go without it. What stands before a break
+/// is of something else.
 fn goes_without(before: &[String]) -> bool {
-    const NOT: [&str; 8] = ["without", "never", "avoid", "dont", "jangan", "jgn", "tanpa", "bukan"];
+    const NOT: [&str; 10] = ["without", "never", "avoid", "skip", "dont", "jangan", "jgn", "tanpa", "bukan", "gausah"];
     const USING: [&str; 4] = ["using", "pakai", "memakai", "menggunakan"];
     const LESS: [&str; 7] = ["ever", "even", "want", "need", "you", "to", "me"];
-    if before.windows(2).last().is_some_and(|two| ["stop", "berhenti"].contains(&two[0].as_str()) && USING.contains(&two[1].as_str())) {
-        return true;
+    const NO: [&str; 6] = ["tidak", "tak", "gak", "ga", "nggak", "enggak"];
+    let start = before.iter().rposition(String::is_empty).map_or(0, |at| at + 1);
+    let mut before: Vec<&str> = before[start..].iter().map(String::as_str).collect();
+    loop {
+        while before.last().is_some_and(|word| BETWEEN.contains(word)) {
+            before.pop();
+        }
+        match before[..] {
+            [.., _, "or" | "nor" | "atau"] => before.truncate(before.len() - 2),
+            [.., "stop" | "quit" | "berhenti", using] if USING.contains(&using) => return true,
+            [.., "why", "not"] => return false,
+            [.., "not"] => return true,
+            [.., "anything" | "everything", "but"] => return true,
+            _ => break,
+        }
     }
-    let mut before = before.iter().rev().map(String::as_str).skip_while(|word| BETWEEN.contains(word) || BEFORE.contains(word)).skip_while(|word| LESS.contains(word));
-    match before.next() {
-        Some("of") => before.next() == Some("instead"),
-        Some("than") => before.next() == Some("rather"),
-        Some("t") => before.next() == Some("don"),
-        Some("not") => before.next() == Some("do"),
-        Some(word) => NOT.contains(&word),
-        None => false,
+    let used = before.iter().rposition(|word| !BETWEEN.contains(word) && !BEFORE.contains(word)).map_or(0, |at| at + 1);
+    let end = before[..used].iter().rposition(|word| !LESS.contains(word)).map_or(0, |at| at + 1);
+    let is_direct = end == used;
+    match before[..end] {
+        [.., "instead", "of"] | [.., "rather", "than"] | [.., "don", "t"] => true,
+        [.., "shouldn" | "mustn", "t"] | [.., "do" | "should" | "must" | "rather" | "better", "not"] | [.., "let", "s", "not"] => is_direct || before[end - 2] == "do",
+        [.., "no"] => !is_direct,
+        [.., no, "usah" | "perlu"] => NO.contains(&no),
+        [.., word] => NOT.contains(&word),
+        [] => false,
     }
 }
 
 /// The words of `prompt` in lower case, without those of an address.
 fn words(prompt: &str) -> impl Iterator<Item = String> + '_ {
-    let tokens = prompt.split_whitespace().filter(|token| !looks_like_location(token));
-    tokens.flat_map(|token| token.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')).filter(|word| !word.is_empty()).map(str::to_lowercase)
+    prompt.split_whitespace().filter(|token| !looks_like_location(token)).flat_map(words_of)
+}
+
+fn words_of(token: &str) -> impl Iterator<Item = String> + '_ {
+    token.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-').filter(|word| !word.is_empty()).map(str::to_lowercase)
+}
+
+/// [`words`], with an empty one where a sentence or a part of one ends.
+fn with_breaks(prompt: &str) -> Vec<String> {
+    let ends = |token: &str| token.trim_end_matches(|c: char| "\"')]*`”’".contains(c)).ends_with([',', ';', '.', '!', '?', '…']);
+    let of = |token: &str| words_of(token).filter(|_| !looks_like_location(token)).chain(ends(token).then(String::new)).collect::<Vec<_>>();
+    prompt.split_whitespace().flat_map(of).collect()
 }
 
 /// A URL, a domain or a path: `https://x`, `linear.app`, `a/b`.
@@ -158,10 +184,10 @@ mod tests {
     #[test]
     fn a_server_that_the_prompt_wants_to_go_without_is_not_named() {
         let named = |prompt: &str| !named_in(vec![linear()], prompt).is_empty();
-        for prompt in ["don't use linear", "don\u{2019}t use the linear server", "do not use linear for this", "do it without linear", "never call linear", "jangan pakai linear", "tanpa linear ya", "stop using linear", "instead of using linear, grep", "grep rather than linear", "I don't want you to use linear", "don't ever use linear", "you don't need to ask linear", "berhenti pakai linear"] {
+        for prompt in ["don't use linear", "don\u{2019}t use the linear server", "do not use linear for this", "do it without linear", "never call linear", "jangan pakai linear", "tanpa linear ya", "stop using linear", "instead of using linear, grep", "grep rather than linear", "I don't want you to use linear", "don't ever use linear", "you don't need to ask linear", "berhenti pakai linear", "stop using the linear server", "stop using my linear", "quit using linear", "you should not use linear", "you shouldn't use linear", "we must not use the linear mcp", "let's not use linear", "I'd rather not use linear", "no need to use linear", "don't use docs or linear", "use docs, not linear", "skip linear", "anything but linear", "tidak usah pakai linear", "ga perlu pakai linear", "gausah pakai linear", "It broke. Don't use linear."] {
             assert!(!named(prompt), "{prompt}");
         }
-        for prompt in ["why can't you use linear", "don't use jira, check linear", "without linear it fails, so use linear", "I want you to use linear", "when it stops, use linear", "use linear instead of jira"] {
+        for prompt in ["why can't you use linear", "don't use jira, check linear", "without linear it fails, so use linear", "I want you to use linear", "when it stops, use linear", "use linear instead of jira", "jangan, pakai linear saja", "bukan, pakai linear", "Don't. Use linear", "no, use linear", "no use linear", "shouldn't you use linear?", "why should you not just ask linear", "use jira or linear", "don't worry and use linear", "nothing but linear", "why not linear", "skip the tests with linear"] {
             assert!(named(prompt), "{prompt}");
         }
     }

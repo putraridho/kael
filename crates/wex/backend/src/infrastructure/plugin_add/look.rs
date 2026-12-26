@@ -374,7 +374,7 @@ fn why_not(offer: &Offer, id: &str, provider: Provider, plugin: &Unpacked, folde
     if provider == Provider::Claude && matches!(offer.source, Source::Repo { .. }) && !of_others.is_empty() {
         return Some(format!("a part of it is in another repository, which Kael can't show you: {}", of_others.join(", ")));
     }
-    if parts.are_nothing_to(provider) && !plugin.without.is_empty() {
+    if plugin.is_nothing || parts.are_nothing_to(provider) && !plugin.without.is_empty() {
         return Some(format!("it would get nothing of it, because it leaves out all that is in it ({})", plugin.without.join(", ")));
     }
     if !plugin.files.parts.unread.is_empty() {
