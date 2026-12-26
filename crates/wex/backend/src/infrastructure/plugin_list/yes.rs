@@ -262,6 +262,20 @@ mod tests {
     }
 
     #[test]
+    fn a_plugin_that_is_expected_waits_whatever_was_said_of_it_before() {
+        let world = Dir::new();
+        let (user, main) = (world.path().join("kael"), world.path().join("main"));
+        std::fs::create_dir_all(&main).unwrap();
+        let mut files = Files { folder: main.clone(), parts: Parts::default(), whole: Default::default() };
+        files.look_at_all(std::time::Instant::now() + std::time::Duration::from_secs(9));
+        let yeses = || Yeses::of(Some(&user), &main);
+        keep(&user, &yeses().to(For::Everywhere, Provider::Codex, "p@m", Some(&files), false).unwrap()).unwrap();
+        assert!(yeses().has(For::Everywhere, Provider::Codex, "p@m", &files));
+        expect(&user, Provider::Codex, "p@m").unwrap();
+        assert!(!yeses().has(For::Everywhere, Provider::Codex, "p@m", &files) && yeses().was_given(For::Everywhere, Provider::Codex, "p@m"));
+    }
+
+    #[test]
     fn a_yes_taken_back_counts_nowhere_that_it_did() {
         let world = Dir::new();
         let (user, main, tree) = (world.path().join("kael"), world.path().join("main"), world.path().join("tree"));

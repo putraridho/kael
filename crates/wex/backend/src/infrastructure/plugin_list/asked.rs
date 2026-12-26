@@ -106,6 +106,9 @@ pub(in crate::infrastructure) struct Claudes {
     /// Those that a file of the project, or a folder added to the turn, turns on while the person
     /// doesn't have them on. A yes to the project's settings is none to these.
     pub(in crate::infrastructure) asked: BTreeSet<String>,
+    /// Those that a file of the project, or a folder added to the turn, turns on, also where the person has
+    /// them on themselves.
+    pub(super) turned_on: BTreeSet<String>,
     /// What the person's own local settings switch, and what the shared ones that count switch off,
     /// where Claude Code may not see it: only another folder's file says it, or the project turns
     /// the same one on.
@@ -263,6 +266,7 @@ impl Sources {
 
         let is_theirs = |id: &String| mine.get(id) == Some(&true) || own_skills.contains(id) && mine.get(id) != Some(&false);
         let turned_on = || shared.iter().chain(&local).chain(&added).filter(|(id, on)| **on && !managed.contains_key(*id)).map(|(id, _)| id);
+        found.turned_on = turned_on().cloned().collect();
         found.asked = turned_on().filter(|id| !is_theirs(id)).cloned().collect();
         let off: Switches = shared.iter().filter(|(id, on)| self.shared_counts && !**on && !theirs.contains_key(*id) && !managed.contains_key(*id)).map(|(id, on)| (id.clone(), *on)).collect();
         let nearest = settings_files(&self.dir).map(|file| switches(&settings(&file, false).ok().flatten().unwrap_or_default()));

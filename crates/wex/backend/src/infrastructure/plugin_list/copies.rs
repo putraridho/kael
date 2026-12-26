@@ -20,6 +20,7 @@ const MANIFESTS: [&str; 2] = [".claude-plugin", ".codex-plugin"];
 /// FOUND with codex 0.180.0 (2026-12-26).
 const MADE_OF_COMMANDS: &str = "migrated-command-skills";
 const TEMPLATE: &str = "\n## Command Template\n";
+const NO_TEXT: &str = "No command template body was found.";
 const DEEPEST: usize = 64;
 /// What of the files that Python keeps can differ. An installer can leave them out, and Python makes them
 /// where a plugin is used.
@@ -107,12 +108,13 @@ impl Comparing<'_> {
         if one.is_dir() { self.is_in(one, other, deep + 1) } else { is_the_file(one, other) }
     }
 
-    /// Whether all in `folder` are skills that Codex made of the commands that were read. It writes plain
-    /// line ends, whatever the command has.
+    /// Whether all in `folder` are skills that Codex made of the commands that were read. A manifest can
+    /// name those anywhere in the plugin.
     fn are_made_of_commands(&self, folder: &Path) -> bool {
-        let text = |file: &Path| file.symlink_metadata().is_ok_and(|about| about.is_file()).then(|| std::fs::read_to_string(file).ok()).flatten();
-        let commands: Vec<String> = below(&self.read.join("commands")).unwrap_or_default().iter().filter_map(|file| Some(text(file)?.replace("\r\n", "\n"))).collect();
-        let is_one = |file: &PathBuf| text(file).filter(|_| file.ends_with("SKILL.md")).is_some_and(|skill| skill.split_once(TEMPLATE).is_some_and(|(_, made)| commands.iter().any(|command| body(command) == made.trim())));
+        let text = |file: &Path| Some(file.symlink_metadata().is_ok_and(|about| about.is_file()).then(|| std::fs::read_to_string(file).ok())??.replace("\r\n", "\n"));
+        let commands: Vec<String> = below(self.read).unwrap_or_default().iter().filter(|file| file.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("md"))).filter_map(|file| text(file)).collect();
+        let is_of = |command: &String, made: &str| body(command) == made || body(command).is_empty() && made == NO_TEXT;
+        let is_one = |file: &PathBuf| text(file).filter(|_| file.ends_with("SKILL.md")).is_some_and(|skill| skill.split_once(TEMPLATE).is_some_and(|(_, made)| commands.iter().any(|command| is_of(command, made.trim()))));
         self.provider == Provider::Codex && below(folder).is_some_and(|files| files.iter().all(is_one))
     }
 
@@ -121,6 +123,9 @@ impl Comparing<'_> {
     fn is_the_providers(&self, other: &Path) -> bool {
         let can_be = |one: &Path| self.pythons != Pythons::CanLack && is_pythons(one);
         let is_empty = || can_be(other) || !other.is_symlink() && other.is_dir() && entries(other).is_some_and(|all| all.iter().all(|one| can_be(one)));
+        if other.parent() == Some(&self.installed.join(MANIFESTS[1])) && other.ends_with(MADE_OF_COMMANDS) && !other.is_symlink() {
+            return self.are_made_of_commands(other);
+        }
         if other.parent() != Some(self.installed) || other.is_symlink() {
             return is_empty();
         }

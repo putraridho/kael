@@ -1,5 +1,5 @@
 use super::for_claude::{for_claude_of, own_servers_of, scopes_in, servers_besides, ForClaude as Claude};
-use super::for_codex::{for_codex_of, other_configs_of, writable_roots_of};
+use super::for_codex::{for_codex_of, other_configs_of, plugins_are_off, writable_roots_of};
 use super::*;
 use serde_json::json;
 
@@ -453,4 +453,13 @@ fn every_config_that_codex_reads_beside_the_persons_is_found_and_none_is_passed_
     market("project/a/.codex/config.toml", "between");
     w.write("etc/config.toml", "[");
     assert_eq!(named("", "home"), None);
+}
+
+#[test]
+fn plugins_that_any_config_of_codexs_turns_off_stay_off() {
+    let says = |on: &str| if on.is_empty() { toml::Table::new() } else { format!("[features]\nplugins = {on}\n").parse().unwrap() };
+    for (person, project, computers, off) in [("", "", "", false), ("", "", "false", true), ("true", "", "false", false), ("false", "", "true", true), ("", "false", "", true), ("true", "false", "true", true)] {
+        assert_eq!(plugins_are_off(&says(person), Some(&[says(project), says(computers)])), off, "{person} {project} {computers}");
+    }
+    assert!(plugins_are_off(&says("true"), None), "nobody can tell");
 }

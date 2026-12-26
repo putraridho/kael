@@ -24,7 +24,7 @@ pub struct ForCodex {
     pub servers: Entries,
     /// `plugins.<id>.enabled`, for this thread only: see [`Holds`].
     pub plugins: BTreeMap<String, bool>,
-    /// Whether a config that Codex reads there, the person's or the project's, turns off all plugins.
+    /// Whether a config that Codex reads there, the person's, the project's or this computer's, turns off all plugins.
     pub no_plugins: bool,
 }
 
@@ -35,7 +35,7 @@ pub fn for_codex(dir: &Path, writes: bool) -> ForCodex {
     let real = files::real(dir);
     let read_from = files::up_to(&real, &root_markers(&person));
     folders.extend(read_from.iter().map(|f| f.to_string_lossy().into_owned()));
-    let no_plugins = is_off(&person, "plugins") || read_from.iter().any(|folder| is_off(&config_in(folder), "plugins"));
+    let no_plugins = plugins_are_off(&person, other_configs(dir).as_deref());
     ForCodex { plugins: Holds::of(dir, &[]).codex, no_plugins, ..for_codex_of(&super::read_by(super::user_dir(dir).as_deref(), dir), &folders, &person, writes) }
 }
 
@@ -132,14 +132,17 @@ pub(super) fn for_codex_of(project: &ProjectServers, folders: &[String], person:
     }
 }
 
-/// The project's config for Codex in `folder`; empty when it is missing or not valid.
-fn config_in(folder: &Path) -> toml::Table {
-    files::text(&folder.join(".codex/config.toml")).ok().flatten().and_then(|text| text.parse().ok()).unwrap_or_default()
-}
-
 /// Whether `config` turns `feature` off.
 pub(in crate::infrastructure) fn is_off(config: &toml::Table, feature: &str) -> bool {
     config.get("features").and_then(|features| features.get(feature)) == Some(&toml::Value::Boolean(false))
+}
+
+/// Whether the configs that Codex reads turn off all plugins. `others`: see [`other_configs`]. The computer's
+/// counts where the person's says nothing, and any of the project's counts. Where Kael can't tell, it is so.
+pub(super) fn plugins_are_off(person: &toml::Table, others: Option<&[toml::Table]>) -> bool {
+    let says = |config: &toml::Table| config.get("features")?.get("plugins")?.as_bool();
+    let Some([projects @ .., computers]) = others else { return true };
+    projects.iter().any(|project| says(project) == Some(false)) || says(person).or(says(computers)) == Some(false)
 }
 
 /// The configs that Codex reads in `dir` beside the person's: this computer's and the project's. `None`

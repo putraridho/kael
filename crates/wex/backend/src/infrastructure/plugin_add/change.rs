@@ -132,11 +132,11 @@ enum Differs {
     NotThere(String),
 }
 
-/// Whether the installed files run something else than the person read, or have another skill, command
-/// or agent.
+/// Whether the installed files run something else than the person read, or have another skill, command,
+/// agent or other part.
 fn brings_more(read: &Files, installed: &Files) -> bool {
     let all = |files: &Files| [files.parts.skills.clone(), files.parts.commands.clone(), files.parts.agents.clone()];
-    read.parts.mark() != installed.parts.mark() || all(read).iter().zip(all(installed)).any(|(read, installed)| installed.iter().any(|name| !read.contains(name)))
+    read.parts.mark() != installed.parts.mark() || installed.parts.others.iter().any(|other| !read.parts.others.contains(other)) || all(read).iter().zip(all(installed)).any(|(read, installed)| installed.iter().any(|name| !read.contains(name)))
 }
 
 /// Delete the plugin `id` that `provider` installed with something else than the person read, have what
