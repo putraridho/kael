@@ -16,6 +16,7 @@ use crate::application::judged::Judged;
 use crate::domain::delivered_context::Outgoing;
 use crate::domain::effort::{lift_for, EffortFacts};
 use crate::domain::go_rule::{KeptFromGo, ANOTHER_WAY};
+use crate::domain::mcp_access;
 use crate::domain::plan_notes;
 use crate::domain::route_facts::RouteFacts;
 use super::attempt::Chosen;
@@ -230,7 +231,7 @@ impl Engine {
             fits_go(provider) && !self.asked.rules_out(provider, model) && self.reaches_session_dirs(provider) && self.sees_attached(provider, model)
                 && self.quality.retry_floor.is_none_or(|floor| find(provider, model).is_some_and(|m| m.tier >= floor))
         });
-        let mut named_servers = crate::domain::mcp_access::named_in((self.mcp_discovery)(&self.dir, prompt), prompt);
+        let mut named_servers = mcp_access::named_in((self.mcp_discovery)(&self.dir, prompt), prompt);
         if named_servers.iter().any(|server| server.providers.contains(&ProviderId::Grok)) && !(self.backend_factory)(ProviderId::Grok).supports_mcp() {
             named_servers.iter_mut().for_each(|server| server.providers.retain(|provider| *provider != ProviderId::Grok));
         }
@@ -285,10 +286,13 @@ impl Engine {
         let context_tokens = (self.sessions.context_tokens_estimate() as u64).max(self.last_context_tokens);
         let reserves = self.outgoing_reserves(&usable, prompt, context_tokens);
         let usable = usable.with_reserves(reserves);
-        let mcp_preferred = (!named_servers.is_empty()).then(|| {
-            usable.filter(|provider, _| named_servers.iter().all(|server| server.providers.contains(&provider)))
+        let names_of = |servers: &[mcp_access::McpAccess]| servers.iter().map(|server| server.name.clone()).collect::<Vec<_>>().join(", ");
+        let asked_for: Vec<mcp_access::McpAccess> = named_servers.iter().filter(|server| server.is_asked_for(prompt)).cloned().collect();
+        let having = [&named_servers, &asked_for].map(|servers| {
+            (names_of(servers), usable.filter(|provider, _| !servers.is_empty() && servers.iter().all(|server| server.providers.contains(&provider))))
         });
-        let preferred = mcp_preferred.as_ref().filter(|models| !models.is_empty());
+        let who_has = having.iter().find(|(_, models)| !models.is_empty());
+        let preferred = who_has.map(|(_, models)| models);
         let plan = |p: ProviderId| self.runtime.plan_utilization(p);
         let headroom = |p: ProviderId| self.runtime.expiring_headroom(p);
         let input = RouteInput {
@@ -352,12 +356,12 @@ impl Engine {
         let team = self.team_score(signals, &decision, &plan);
         let team_notice = plan.notice();
         let Applied { spec, reason, mcp, planner_note, grill } = self.apply_orchestration(plan, &decision, &conversation, without_go);
-        let mcp_note = mcp_preferred.as_ref().map(|preferred| {
-            let names = self.named_mcp.join(", ");
+        let mcp_note = (!named_servers.is_empty()).then(|| {
+            let names = who_has.map_or_else(|| names_of(&named_servers), |(names, _)| names.clone());
             if !matches!(input.pin, Pin::Auto) {
                 let kept = if user_pinned { "your pin kept" } else { "team pin kept" };
                 format!("MCP: {names} ({kept})")
-            } else if preferred.contains(spec) {
+            } else if preferred.is_some_and(|models| models.contains(spec)) {
                 format!("MCP: {names}")
             } else {
                 format!("MCP: no eligible provider is configured for {names}; routing normally")
@@ -392,7 +396,7 @@ impl Engine {
         let shaped_by: Vec<&str> = decision.shaped_by.iter().map(|s| s.as_str())
             .chain((attempts > 0).then_some("failover"))
             .chain((team_pin_reachable.is_some() || team_pin_failed).then_some("team_pin"))
-            .chain(mcp_preferred.as_ref().filter(|preferred| preferred.contains(spec)).map(|_| "mcp"))
+            .chain(preferred.filter(|models| models.contains(spec)).map(|_| "mcp"))
             .chain(mcp.is_some().then_some("orchestrated"))
             .collect();
         let route = self.route_note(decision.rule.as_str(), &shaped_by, decision.task.as_str(), super::route_note::confidence_in(decision.task, signals), now);

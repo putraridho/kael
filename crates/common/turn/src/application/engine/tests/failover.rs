@@ -525,6 +525,28 @@ async fn a_grok_that_asks_nobody_is_not_picked_for_its_mcp_server() {
     }
 }
 
+/// A server of a plugin counts only where the prompt asks for it, so the discovery has to see the prompt.
+#[tokio::test]
+async fn a_server_that_the_prompt_asks_for_picks_who_has_it() {
+    use crate::domain::mcp_access::McpAccess;
+    let has = |name: &str, provider| McpAccess { name: name.into(), providers: vec![provider] };
+    for (prompt, picked) in [
+        ("use context7 to find the docs", Codex),
+        ("pakai context7 untuk cari dokumentasi", Codex),
+        ("open a context7 issue", Claude),
+        ("don't use context7 to find the hooks", Claude),
+        ("use context7 and use docs", Claude),
+    ] {
+        let mut r = rig(&[Claude, Gemini, Codex, Grok]);
+        r.engine.mcp_discovery = Arc::new(Box::new(move |_, prompt| {
+            let plugins = Some(has("context7", Codex)).filter(|server| server.is_asked_for(prompt));
+            plugins.into_iter().chain([has("docs", Gemini)]).collect()
+        }));
+        r.engine.read_prompt_route(prompt);
+        assert_eq!(r.turn(prompt, want(TaskType::Feature)).await.provider, Some(picked), "{prompt}");
+    }
+}
+
 #[tokio::test]
 async fn a_named_mcp_server_no_available_provider_has_still_runs() {
     let mut r = rig(&[Claude, Gemini]);

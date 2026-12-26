@@ -20,11 +20,18 @@ impl McpAccess {
         words(prompt).any(|word| word == name)
     }
 
+    /// Whether the prompt speaks of this server only to go without it: "don't use linear", "tanpa
+    /// linear".
+    fn is_ruled_out(&self, prompt: &str) -> bool {
+        let words: Vec<String> = words(prompt).collect();
+        let name = self.name.to_lowercase();
+        let mut all = words.iter().enumerate().filter(|(_, word)| **word == name).map(|(at, _)| at).peekable();
+        all.peek().is_some() && all.all(|at| goes_without(&words[..at]))
+    }
+
     /// Whether the prompt asks for this server and doesn't only speak of what it is called after:
     /// "use stripe", "pakai stripe" and "the stripe MCP", but not "fix the stripe webhook".
     pub fn is_asked_for(&self, prompt: &str) -> bool {
-        const BEFORE: [&str; 14] = ["use", "uses", "using", "with", "via", "through", "ask", "call", "mcp", "pakai", "pake", "gunakan", "dengan", "lewat"];
-        const BETWEEN: [&str; 6] = ["the", "my", "our", "your", "a", "server"];
         const AFTER: [&str; 3] = ["mcp", "server", "plugin"];
         let name = self.name.to_lowercase();
         let words: Vec<String> = words(prompt).collect();
@@ -32,7 +39,24 @@ impl McpAccess {
             let before = words[..at].iter().rev().find(|word| !BETWEEN.contains(&word.as_str()));
             before.is_some_and(|word| BEFORE.contains(&word.as_str())) || words.get(at + 1).is_some_and(|word| AFTER.contains(&word.as_str()))
         };
-        !name.is_empty() && words.iter().enumerate().any(|(at, word)| *word == name && is_asked(at))
+        !name.is_empty() && words.iter().enumerate().any(|(at, word)| *word == name && is_asked(at) && !goes_without(&words[..at]))
+    }
+}
+
+/// What stands before the name of a server that is asked for.
+const BEFORE: [&str; 16] = ["use", "uses", "using", "with", "via", "through", "ask", "call", "mcp", "pakai", "pake", "memakai", "gunakan", "menggunakan", "dengan", "lewat"];
+/// What can stand between that and the name.
+const BETWEEN: [&str; 6] = ["the", "my", "our", "your", "a", "server"];
+
+/// Whether `before`, the words up to a server's name, say to go without it.
+fn goes_without(before: &[String]) -> bool {
+    const NOT: [&str; 8] = ["without", "never", "avoid", "dont", "jangan", "jgn", "tanpa", "bukan"];
+    let mut before = before.iter().rev().map(String::as_str).skip_while(|word| BETWEEN.contains(word) || BEFORE.contains(word));
+    match before.next() {
+        Some("t") => before.next() == Some("don"),
+        Some("not") => before.next() == Some("do"),
+        Some(word) => NOT.contains(&word),
+        None => false,
     }
 }
 
@@ -53,9 +77,9 @@ fn looks_like_location(token: &str) -> bool {
     }
 }
 
-/// The servers `prompt` names, out of those configured.
+/// The servers `prompt` names, out of those configured, but for one that it wants to go without.
 pub fn named_in(servers: Vec<McpAccess>, prompt: &str) -> Vec<McpAccess> {
-    servers.into_iter().filter(|s| s.mentioned(prompt)).collect()
+    servers.into_iter().filter(|s| s.mentioned(prompt) && !s.is_ruled_out(prompt)).collect()
 }
 
 /// What makes a sentence an access failure, once it is about MCP or a named server.
@@ -117,11 +141,21 @@ mod tests {
     }
     #[test]
     fn a_server_is_asked_for_and_not_only_spoken_of() {
-        for prompt in ["Use Linear to find my issues", "find it with linear", "look it up via the linear server", "ask linear", "the Linear MCP has it", "with my mcp server linear: go", "cari pakai linear"] {
+        for prompt in ["Use Linear to find my issues", "find it with linear", "look it up via the linear server", "ask linear", "the Linear MCP has it", "with my mcp server linear: go", "cari pakai linear", "cek dengan menggunakan linear", "don't use the web, use linear", "do not forget to use linear"] {
             assert!(linear().is_asked_for(prompt), "{prompt}");
         }
-        for prompt in ["fix the linear webhook with care", "push it to linear", "use https://linear.app", "linear regression", ""] {
+        for prompt in ["fix the linear webhook with care", "push it to linear", "use https://linear.app", "linear regression", "don't use linear", "do not use the linear mcp", "without using linear", "jangan pakai linear", ""] {
             assert!(!linear().is_asked_for(prompt), "{prompt}");
+        }
+    }
+    #[test]
+    fn a_server_that_the_prompt_wants_to_go_without_is_not_named() {
+        let named = |prompt: &str| !named_in(vec![linear()], prompt).is_empty();
+        for prompt in ["don't use linear", "don\u{2019}t use the linear server", "do not use linear for this", "do it without linear", "never call linear", "jangan pakai linear", "tanpa linear ya"] {
+            assert!(!named(prompt), "{prompt}");
+        }
+        for prompt in ["why can't you use linear", "don't use jira, check linear", "without linear it fails, so use linear"] {
+            assert!(named(prompt), "{prompt}");
         }
     }
     #[test]

@@ -362,3 +362,40 @@ fn the_servers_of_each_plugin_are_read_with_why_one_is_not_used() {
     ], "and none of `off`, which is off everywhere");
     assert_eq!(brings, [true, true, false]);
 }
+
+/// FOUND with codex 0.180.0 (2026-12-26): of `kit@m` and `kit-b@m` it runs that of `kit-b@m`. Grok goes by the names.
+#[test]
+fn codex_takes_the_first_of_two_plugins_by_its_whole_id() {
+    let home = kael_testkit::temp_folder::Dir::new();
+    let runs = |provider, ids: [&str; 2]| {
+        let one = |id: &str| OfPlugin { id: id.into(), ..of_plugin(&format!("plugin:{}:maps", id.split('@').next().unwrap()), provider, None) };
+        let read = read_from(&Sources { plugins: ids.map(one).into(), ..Default::default() }, &ProjectServers::default(), home.path(), None, false);
+        read.servers.iter().filter(|listed| listed.held[0].hidden.is_none()).map(|listed| listed.name.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(runs(Provider::Codex, ["kit@m", "kit-b@m"]), ["plugin:kit-b:maps"]);
+    assert_eq!(runs(Provider::Codex, ["kit@b", "kit2@a"]), ["plugin:kit2:maps"]);
+    assert_eq!(runs(Provider::Grok, ["kit", "kit-b"]), ["plugin:kit:maps"]);
+    assert_eq!(runs(Provider::Codex, ["kit@a", "kit@b"]), ["plugin:kit:maps"], "one row for both");
+}
+
+/// FOUND with the real three (2026-12-26).
+#[test]
+fn a_switch_in_a_plugins_own_entry_counts_only_for_codex() {
+    let home = kael_testkit::temp_folder::Dir::new();
+    let health = |provider, entry: serde_json::Value| {
+        let read = read_from(&Sources { plugins: vec![OfPlugin { entry, ..of_plugin("plugin:kit:maps", provider, None) }], ..Default::default() }, &ProjectServers::default(), home.path(), None, false);
+        read.servers[0].held[0].health == McpHealth::Disabled
+    };
+    for provider in [Provider::Claude, Provider::Codex, Provider::Grok] {
+        assert!(!health(provider, json!({ "command": "x", "disabled": true })), "{provider:?}");
+        assert_eq!(health(provider, json!({ "command": "x", "enabled": false })), provider == Provider::Codex, "{provider:?}");
+    }
+}
+
+#[test]
+fn the_server_of_a_plugin_that_is_off_in_claude_and_on_elsewhere_is_off_there() {
+    let home = kael_testkit::temp_folder::Dir::new();
+    let plugins = vec![OfPlugin { is_on: false, ..of_plugin("plugin:kit:maps", Provider::Claude, None) }, of_plugin("plugin:kit:maps", Provider::Codex, None)];
+    let read = read_from(&Sources { plugins, ..Default::default() }, &ProjectServers::default(), home.path(), None, false);
+    assert_eq!(lines(&read), ["Plugin plugin:kit:maps: claude disabled, codex checking"]);
+}

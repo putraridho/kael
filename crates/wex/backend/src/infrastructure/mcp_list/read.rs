@@ -57,6 +57,21 @@ pub(super) struct OfPlugin {
     pub hidden: Option<&'static str>,
 }
 
+impl OfPlugin {
+    /// Claude Code and Grok start it whatever its own entry says of a switch, and Codex goes only by
+    /// `enabled`. FOUND with claude 2.1.358, codex 0.180.0 and grok 1.0.116 (2026-12-26).
+    fn held(&self, on: McpHealth) -> Held {
+        let mut entry = self.entry.clone();
+        if let Some(entry) = entry.as_object_mut().filter(|_| self.provider != Provider::Antigravity) {
+            entry.remove("disabled");
+            if self.provider != Provider::Codex {
+                entry.remove("enabled");
+            }
+        }
+        held(self.provider, None, &entry, on)
+    }
+}
+
 /// Every server for the project in `dir`: the person's, those of `project`, and those that
 /// something else brings. `orchestrate`: whether Kael gives its own to the providers.
 pub fn read(dir: &Path, home: Option<&Path>, project: &ProjectServers, orchestrate: bool) -> Read {
@@ -180,7 +195,8 @@ fn settle_groks(list: &mut [Listed], off: &Off) {
 }
 
 /// The servers of plugins in the providers that call them only by their own name: there one of the
-/// person's or the project's takes its place, also when it is off, and of two plugins' the first.
+/// person's or the project's takes its place, also when it is off, and of two plugins' the first,
+/// in Codex by its whole id (`kit-b@shop` before `kit@shop`).
 /// FOUND with codex 0.180.0 and grok 1.0.116 (2026-12-26).
 fn of_plugins(list: &mut Vec<Listed>, plugins: &[OfPlugin], off: &Off) {
     let theirs = |list: &[Listed], provider: Provider, name: &str| {
@@ -194,20 +210,27 @@ fn of_plugins(list: &mut Vec<Listed>, plugins: &[OfPlugin], off: &Off) {
             _ => BY_YOURS,
         })
     };
-    let mut taken: Vec<(Provider, &str, &str)> = Vec::new();
-    for one in plugins.iter().filter(|one| one.provider != Provider::Claude) {
+    let mut taken: Vec<(Provider, &str, (&str, &str))> = Vec::new();
+    let mut all: Vec<(usize, &OfPlugin)> = plugins.iter().enumerate().filter(|(_, one)| one.provider != Provider::Claude).collect();
+    all.sort_by_key(|(_, one)| if one.provider == Provider::Codex { one.id.as_str() } else { "" });
+    let mut brought: Vec<(usize, &str, Held)> = Vec::new();
+    for (at, one) in all {
         let name = of_a_plugin(&one.name).map_or(one.name.as_str(), |(_, name)| name);
         let asked = if one.provider == Provider::Codex { McpHealth::Checking } else { McpHealth::Unknown };
         let on = if one.is_on && !off.has(one.provider, &one.id, name) { asked } else { McpHealth::Disabled };
-        let mut held = Held { hidden: one.hidden, ..held(one.provider, None, &one.entry, on) };
+        let mut held = Held { hidden: one.hidden, ..one.held(on) };
         if one.provider != Provider::Antigravity {
-            let is_anothers = taken.iter().any(|(provider, its, whole)| *provider == one.provider && *its == name && *whole != one.name);
+            let is_anothers = taken.iter().any(|(provider, its, id)| *provider == one.provider && *its == name && *id != (one.name.as_str(), one.id.as_str()));
             held.hidden = held.hidden.or_else(|| theirs(list, one.provider, name)).or(is_anothers.then_some(BY_ANOTHER_PLUGINS));
             if runs(&held) {
-                taken.push((one.provider, name, &one.name));
+                taken.push((one.provider, name, (&one.name, &one.id)));
             }
         }
-        add(list, &one.name, Place::Plugin, held);
+        brought.push((at, &one.name, held));
+    }
+    brought.sort_by_key(|(at, ..)| *at);
+    for (_, name, held) in brought {
+        add(list, name, Place::Plugin, held);
     }
 }
 
@@ -264,7 +287,7 @@ fn claudes(list: &mut Vec<Listed>, dir: &Path, sources: &Sources, config: &Value
     }
     for one in sources.plugins.iter().filter(|one| one.provider == Provider::Claude) {
         let on = if one.is_on { on(&one.name) } else { McpHealth::Disabled };
-        add(list, &one.name, Place::Plugin, Held { hidden: left_out.or(one.hidden), ..held(Provider::Claude, None, &one.entry, on) });
+        add(list, &one.name, Place::Plugin, Held { hidden: left_out.or(one.hidden), ..one.held(on) });
     }
 }
 
