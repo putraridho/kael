@@ -15,7 +15,7 @@ async fn an_engine_turn_reaches_two_terminals_of_a_party_task_alike() {
     r.script(Codex, TALKS_THEN_ANSWERS);
     let feed = Arc::new(TaskFeed::new("t".into(), Arc::new(|| 0)));
     let (mut a, mut b) = (feed.join(0), feed.join(0));
-    let mut ui = PartyUi::new(feed.clone(), Arc::new(AtomicU64::new(0)));
+    let mut ui = PartyUi::new(feed.clone(), Arc::new(AtomicU64::new(0)), Arc::default());
     let report = r.engine.run_judged(LONG, Judged::Providers(Some(want(TaskType::Feature))), &mut ui).await;
     assert_eq!(report.status, TurnStatus::Answered);
     let (a, b) = (events(&mut a.live), events(&mut b.live));
@@ -41,7 +41,7 @@ async fn failover_turn(streaming: bool) -> (Vec<PartyEvent>, Vec<PartyEvent>) {
     r.script(second, OK);
     let feed = Arc::new(TaskFeed::new("t".into(), Arc::new(|| 0)));
     let mut live = feed.join(0);
-    let mut ui = PartyUi::new(feed.clone(), Arc::new(AtomicU64::new(0)));
+    let mut ui = PartyUi::new(feed.clone(), Arc::new(AtomicU64::new(0)), Arc::default());
     let report = r.engine.run_judged(LONG, Judged::Providers(Some(want(TaskType::Feature))), &mut ui).await;
     assert_eq!(report.status, TurnStatus::Answered, "{}", report.message);
     let seen = events(&mut live.live);
