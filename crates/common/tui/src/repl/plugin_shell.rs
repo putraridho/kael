@@ -264,6 +264,11 @@ mod tests {
 
     /// Run the ignored `test` of these in a process of its own, with a home folder of its own.
     fn in_a_home(test: &str, home: &Path) -> std::process::Output {
+        with_vars(test, home, None)
+    }
+
+    /// The same with a variable of its own, where there is one.
+    fn with_vars(test: &str, home: &Path, more: Option<(&str, &str)>) -> std::process::Output {
         let at = |path: &str| home.join(path);
         for (name, script) in [("claude", kael_testkit::PLUGIN_INSTALLER), ("codex", kael_testkit::PLUGIN_INSTALLER)] {
             write(&at(name), script);
@@ -272,7 +277,7 @@ mod tests {
         let mut run = std::process::Command::new(std::env::current_exe().unwrap());
         run.args(["--ignored", "--exact", "--nocapture", &format!("repl::plugin_shell::tests::{test}")]).env("HOME", home);
         run.envs([("CLAUDE_BIN", "claude"), ("CODEX_BIN", "codex"), ("GROK_BIN", "no/grok"), ("AGY_BIN", "no/agy"), ("CLAUDE_CONFIG_DIR", ".claude"), ("CODEX_HOME", ".codex"), ("KAEL_CONFIG_DIR", "kael"), ("XDG_STATE_HOME", "state")].map(|(name, path)| (name, at(path))));
-        run.env_remove("XDG_CONFIG_HOME").env_remove("KAEL_LOCAL_ONLY").env_remove("JEV_LOCAL_ONLY").output().unwrap()
+        run.env_remove("XDG_CONFIG_HOME").env_remove("KAEL_LOCAL_ONLY").env_remove("JEV_LOCAL_ONLY").env_remove(kael_backend::TURN_MARK_VAR).envs(more).output().unwrap()
     }
 
     #[test]
@@ -352,8 +357,41 @@ mod tests {
         assert_eq!(std::fs::read_to_string(at(".codex/config.toml")).unwrap(), "[plugins");
 
         assert!(!is_local_only(&host.dir));
+        write(&at("mine/fifth/skills/e/SKILL.md"), "E");
+        write(&at("mine/fifth/.claude-plugin/plugin.json"), r#"{"name":"fifth"}"#);
+        let add = || super::run(&["add", "~/mine/fifth", "claude"].map(String::from), true, &host.dir, Style::off(), 80);
+        assert_eq!(add(), 0);
+        assert_eq!(yes("delete fifth").0, 1, "it is gone from claude, and codex's settings can't be read");
         write(&at("project/.kael/privacy.rules"), "local-only on\n");
         assert!(is_local_only(&host.dir));
+        assert_eq!(add(), 1);
+        assert_eq!(yes("fifth").0, 1, "it isn't added");
+    }
+
+    #[test]
+    fn nothing_is_turned_off_from_inside_a_turn() {
+        let home = Dir::new();
+        for step in ["add", "off, in a turn", "off"] {
+            let done = with_vars("adds_and_turns_off", home.path(), step.ends_with("a turn").then_some((kael_backend::TURN_MARK_VAR, "1")));
+            assert!(done.status.success(), "{step}: {}{}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr));
+        }
+    }
+
+    #[test]
+    #[ignore = "run by nothing_is_turned_off_from_inside_a_turn, in a turn and by itself"]
+    fn adds_and_turns_off() {
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let run = |words: &[&str]| run(&words.iter().map(ToString::to_string).collect::<Vec<_>>(), true, &home, Style::off(), 80);
+        let is_on = || std::fs::read_to_string(home.join(".claude/settings.json")).is_ok_and(|text| serde_json::from_str::<serde_json::Value>(&text).unwrap()["enabledPlugins"]["demo@kael"] == true);
+        if !home.join("demo").exists() {
+            write(&home.join("demo/.claude-plugin/plugin.json"), r#"{"name":"demo"}"#);
+            write(&home.join("demo/skills/a/SKILL.md"), "A");
+            assert_eq!((run(&["add", "~/demo", "claude"]), is_on()), (0, true));
+        } else if std::env::var_os(kael_backend::TURN_MARK_VAR).is_some() {
+            assert_eq!((run(&["off", "demo"]), is_on()), (2, true));
+        } else {
+            assert_eq!((run(&["off", "demo"]), is_on()), (0, false));
+        }
     }
 
     #[test]
