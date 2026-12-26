@@ -236,6 +236,9 @@ fn has_a_part_for_grok_in_its_home() {
     let demo = home.read("~/shop", "demo");
     assert_eq!(home.add(&demo, &[Provider::Claude]), [Ok(())]);
     write(&home.at("shop/plugins/demo/run.sh"), "newer");
+    let of_the_news = read(&Sources { asks_for_none: true, ..home.sources() }).plugins;
+    let waits = of_the_news.iter().find_map(|listed| listed.by(Provider::Grok)?.waits.clone()).unwrap();
+    assert_eq!(waits.why, crate::infrastructure::plugin_list::Why::Changed, "Kael looked at nothing, so it can't say that it couldn't read it");
     let grok = home.held("demo", Provider::Grok);
     crate::infrastructure::plugin_list::keep(&home.at("kael"), grok.waits.unwrap().yes.as_ref().unwrap()).unwrap();
     assert!(Holds::from(&home.sources(), &[]).grok.is_empty(), "the person said yes to that one");
