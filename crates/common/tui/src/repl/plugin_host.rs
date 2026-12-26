@@ -81,7 +81,7 @@ impl Plugins {
         let name = visible(&plugin.name);
         let has_hooks = |held: &&Held| held.provider == Provider::Codex && held.files.as_ref().is_some_and(|files| !files.parts.hooks.is_empty());
         let codexs = if plugin.given().iter().any(has_hooks) { " Codex keeps the one for its hooks, in case you turn it on there: /hooks in codex takes that back." } else { "" };
-        let now = if plugin.is_on_by_a_yes() { "" } else { " It is on as before, and Kael won't hold it back when it changes." };
+        let now = without_a_yes(plugin);
         plugin_hold::take_back_yes(&self.dir, plugin).map(|()| format!("You took back your yes to {name}.{now}{codexs}")).map_err(|why| format!("Your yes to {name} is still there: {why}."))
     }
 
@@ -146,6 +146,15 @@ impl Plugins {
             plugin.note(Some(Provider::Codex), format!("Codex has {} of yours already, and keeps to that instead of the plugin's.", if names.len() == 1 { format!("a server called {}", names[0]) } else { format!("servers called {}", in_a_row(&names)) }));
         }
         plugin
+    }
+}
+
+/// How a plugin stands once its yes is taken back, and how it gets another.
+fn without_a_yes(plugin: &Listed) -> String {
+    let can_be_anew = plugin.given().iter().any(|held| plugin_add::keeps(plugin, held).is_none());
+    match plugin.is_on_by_a_yes() {
+        true => String::new(),
+        false => format!(" It is on as before, and Kael won't hold it back when it changes.{}", if can_be_anew { " To have Kael watch it again, delete it and add it again." } else { "" }),
     }
 }
 
@@ -324,6 +333,21 @@ mod tests {
         let unsure = Listed { held: vec![held(Provider::Claude, State::Installed)], ..demo };
         let shelf = Shelf { plugins: vec![unsure.clone()], ..Shelf::default() };
         assert_eq!(not_yet(&shelf, &unsure, &[Provider::Claude]), ["Kael can't see whether claude uses it: something that it needs can be missing or too old."]);
+    }
+
+    #[test]
+    fn a_yes_that_is_taken_back_says_how_there_can_be_another() {
+        let of = |place, given_for| {
+            let empty = kael_testkit::temp_folder::Dir::new();
+            let mut files = plugin_list::Files { folder: empty.path().into(), ..Default::default() };
+            files.look_at_all(std::time::Instant::now() + std::time::Duration::from_secs(9));
+            let given = plugin_list::Yeses::of(None, Path::new("/x")).to(given_for, Provider::Claude, "demo@m", Some(&files), false).unwrap();
+            let held = Held { provider: Provider::Claude, state: State::On, waits: None, given: Some(given), id: "demo@m".into(), from: None, is_from_here: false, version: String::new(), files: None, without: vec![], through_claude: false };
+            without_a_yes(&Listed { name: "demo".into(), place, description: String::new(), held: vec![held], pack: None })
+        };
+        assert!(of(Place::Everywhere, plugin_list::For::Everywhere).ends_with(" To have Kael watch it again, delete it and add it again."));
+        assert!(!of(Place::Project, plugin_list::For::Everywhere).contains("delete it"), "Kael can't delete that one");
+        assert_eq!(of(Place::Project, plugin_list::For::ThisProject), "");
     }
 
     #[test]
