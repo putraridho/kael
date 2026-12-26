@@ -192,7 +192,7 @@ fn event_from_json(value: &Value) -> Option<PartyEvent> {
             call: optional_text(value, "call"),
             ok: value.get("ok").and_then(Value::as_bool)?,
             text: text_of(value, "text")?.into(),
-            exit: value.get("exit").and_then(Value::as_i64).map(|exit| exit as i32),
+            exit: value.get("exit").and_then(Value::as_i64).and_then(|exit| i32::try_from(exit).ok()),
         },
         "hint" => PartyEvent::Hint { text: text_of(value, "text")?.into() },
         "note" => PartyEvent::Note { text: text_of(value, "text")?.into() },
