@@ -250,7 +250,6 @@ fn piped<'a>(words: &[&'a str]) -> BTreeMap<usize, Option<&'a str>> {
             let gets_it: Vec<&str> = std::iter::once(after).chain(words[at + 1..end].iter().copied()).filter(|word| !word.is_empty()).collect();
             let printed = Some(start_of(at)).filter(|_| takes_one(&gets_it)).and_then(|start| Some(start + 1 + words[start..at].iter().rposition(|word| ["echo", "printf"].contains(&program(word)))?));
             if let Some(first) = printed.filter(|first| !words[*first..=at].iter().any(is_printed)) {
-                // Only the first thing that is printed: a new line can stand after it, and another command.
                 let first = first + words[first..at].iter().take_while(|word| !is_a_key(word)).count();
                 let mut open = None;
                 let end = (first..at).find(|at| { open = open_after(words[*at], open); open.is_none() }).map_or(at, |end| end + 1);

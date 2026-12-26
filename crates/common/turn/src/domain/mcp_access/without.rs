@@ -22,10 +22,9 @@ pub(super) fn is_ruled_out(words: &[String], at: usize) -> bool {
     !has_a_condition(&after) && is_said_to_go(&before[start..], is_far, &after)
 }
 
-/// Whether `after`, the words that follow a name, rule it out: "linear should not be used".
+/// Whether `after`, the words that follow a name, rule it out: "linear should not be used", but not "linear should not be used by guests".
 fn is_ruled_out_after(after: &[&str]) -> bool {
     let after = &after[after.iter().take_while(|word| ["mcp", "server", "plugin"].contains(word)).count()..];
-    // What limits it follows: "linear should not be used by guests".
     let is_all = |rest: &[&str]| matches!(rest, [] | [",", ..] | ["here" | "now" | "at" | "anymore" | "any" | "for", "this" | "all" | "more", ..] | ["here" | "now" | "anymore"]);
     matches!(after, ["should" | "must", "not", "be", "used", rest @ ..] | ["shouldn" | "mustn", "t", "be", "used", rest @ ..] | ["is", "off", "limits", rest @ ..] if is_all(rest))
 }
@@ -113,7 +112,6 @@ fn is_said_to_go(before: &[&str], is_far: bool, after: &[&str]) -> bool {
     if ["in", "at", "into"].contains(&verb) {
         return false;
     }
-    // "we stopped using linear, use jira", but not "…, export all that is left".
     let is_over_and_done = matches!(after, [] | [",", "use" | "so" | "it", ..] | ["so", ..]);
     let is_me = |who: &[&str]| matches!(who, [.., "i"] | [.., "i", "already" | "just" | "ve"] | [.., "i", "ve" | "have", "already" | "just"]);
     match *said {
