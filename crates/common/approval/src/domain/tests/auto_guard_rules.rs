@@ -346,6 +346,7 @@ fn a_login_is_not_shown() {
 fn what_runs_by_itself_later_is_not_set_up() {
     check(&[
         "crontab mycron",
+        "echo ./x.sh | at now + 1 hour",
         "(crontab -l; echo x) | crontab -",
         "crontab -r",
         "systemctl --user enable --now x",
@@ -384,6 +385,7 @@ fn what_runs_by_itself_later_is_not_set_up() {
     ], Some(Why::RunsLater));
     check(&[
         "crontab -l",
+        "at -l",
         "systemctl status x",
         "claude mcp list",
         "claude --version",
@@ -443,4 +445,16 @@ fn a_deployment_for_trying_out_runs() {
         "gh api repos/a/b/releases",
         "kubectl --context=minikube delete ns x",
     ], None);
+}
+
+#[test]
+fn a_key_in_a_variable_is_not_shown_through_a_pipe() {
+    check(&["echo -n \"$ANTHROPIC_API_KEY\" | base64", "printf %s \"$GITHUB_TOKEN\" | base64 -w0", "echo $GITHUB_TOKEN | cat"], Some(Why::Secret));
+    check(&["echo \"$GITHUB_TOKEN\" | docker login ghcr.io -u x --password-stdin", "echo \"$GITHUB_TOKEN\" | gh auth login --with-token", "echo \"$HOME\" | cat"], None);
+}
+
+#[test]
+fn a_teams_name_does_not_make_production_a_trial() {
+    check(&["vercel --prod --scope my-dev-team"], Some(Why::CannotUndo));
+    check(&["fly deploy --app shop-staging"], None);
 }

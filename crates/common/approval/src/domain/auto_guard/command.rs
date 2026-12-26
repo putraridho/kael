@@ -495,7 +495,7 @@ impl<'a> Walk<'a> {
         match (simple.program.as_str(), args.as_slice()) {
             ("echo" | "printf", _) => {
                 let words: Vec<String> = args.iter().skip_while(|arg| matches!(**arg, "-n" | "-e" | "-ne" | "-en" | "--")).map(|arg| arg.replace("\\n", "\n")).collect();
-                Output { text: Some(words.join(" ")), login: words.iter().any(|word| word.contains(LOGIN)), names: words }
+                Output { text: Some(words.join(" ")), login: words.iter().any(|word| word.contains(LOGIN) || names_a_login(word)), names: words }
             }
             ("mktemp", _) => path(self.ground().places.temp.join("mktemp")),
             ("pwd", _) => path(self.folder.clone()),

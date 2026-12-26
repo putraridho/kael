@@ -95,7 +95,7 @@ pub(super) fn refuses(simple: &Simple, around: &Around<'_>) -> Option<Refusal> {
     let name = simple.program.as_str();
     let words = tables::words_of(name, &simple.args);
     let named = |table| tables::names(table, name, &words);
-    if name == "crontab" && !simple.letter('l') {
+    if (name == "crontab" && !simple.letter('l')) || (name == "at" && !simple.letter('l') && !simple.args.is_empty()) {
         return later("changes what the computer runs on a schedule", AS_IT_IS);
     }
     if asks_nobody(simple, around) {
@@ -165,7 +165,8 @@ fn is_a_trial(simple: &Simple) -> bool {
     const TRIALS: &[&str] = &["dev", "development", "staging", "preview", "test", "testing", "sandbox", "qa", "uat"];
     let values = simple.args.iter().filter_map(|arg| if arg.starts_with('-') { arg.split_once('=').map(|(_, value)| value) } else { Some(arg) });
     let words: Vec<String> = values.flat_map(super::words_of).collect();
-    words.iter().any(|word| TRIALS.contains(&word.as_str())) && !words.iter().any(|word| matches!(word.as_str(), "prod" | "production" | "live"))
+    let says_production = simple.has(&["--prod", "--production"]);
+    !says_production && words.iter().any(|word| TRIALS.contains(&word.as_str())) && !words.iter().any(|word| matches!(word.as_str(), "prod" | "production" | "live"))
 }
 
 /// Releases, deployments and what is deleted on a server.
