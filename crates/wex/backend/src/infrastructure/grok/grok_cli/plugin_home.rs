@@ -75,10 +75,6 @@ pub(super) fn without(names: &[String], env: &[(String, String)]) -> Result<Vec<
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let state = kael_shared::infrastructure::jsonl_log::state_dir().unwrap_or_else(std::env::temp_dir);
     let Some(real) = real_home(&lookup, home.as_deref()) else { return Ok(Vec::new()) };
-    if names.is_empty() {
-        clean(&state.join(HOMES), &real, None);
-        return Ok(Vec::new());
-    }
     without_in(&state, names, (&real, Path::new(OF_GROKS_ORGANIZATION)), lookup(LOGIN_ENV).is_some())
 }
 
@@ -91,8 +87,12 @@ fn homes_of(real: &Path) -> String {
 /// that part. The folder of sessions is there before the first one, so that a session of this turn can go
 /// on in the next one, which can have the plugin.
 fn without_in(state: &Path, names: &[String], (real, system): (&Path, &Path), has_login: bool) -> Result<Vec<(String, String)>, String> {
-    let mark = sha256::hex(names.join("\n").as_bytes());
     let homes = state.join(HOMES);
+    if names.is_empty() {
+        clean(&homes, real, None);
+        return Ok(Vec::new());
+    }
+    let mark = sha256::hex(names.join("\n").as_bytes());
     let mirror = homes.join(format!("{}-{}", homes_of(real), &mark[..16]));
     let _ = std::fs::create_dir_all(real.join(SESSIONS));
     let put = |file: &str, text: &str| private_file::write_atomic(&mirror.join(file), text).map_err(|why| format!("Kael can't write {}: {why}", mirror.join(file).display()));
@@ -103,7 +103,7 @@ fn without_in(state: &Path, names: &[String], (real, system): (&Path, &Path), ha
     if required.is_none() && mirror.join(REQUIRED).symlink_metadata().is_ok_and(|about| about.is_file()) {
         let _ = std::fs::remove_file(mirror.join(REQUIRED));
     }
-    let left = std::fs::read_dir(&mirror).into_iter().flatten().flatten().filter(|entry| entry.file_type().is_ok_and(|kind| !kind.is_symlink())).map(|entry| entry.file_name().to_string_lossy().into_owned()).filter(|name| is_a_copy(name) && ![CONFIG, REQUIRED].contains(&name.as_str()));
+    let left = std::fs::read_dir(&mirror).into_iter().flatten().flatten().filter(|entry| entry.file_type().is_ok_and(|kind| !kind.is_symlink())).map(|entry| entry.file_name().to_string_lossy().into_owned()).filter(|name| is_running(name) || is_a_copy(name) && ![CONFIG, REQUIRED].contains(&name.as_str()));
     let own: Vec<String> = own.into_iter().chain(left).collect();
     let _ = sync_mirror_without(real, &mirror, &own);
     let mut config = read(real.join(CONFIG)).unwrap_or_default();
@@ -315,20 +315,22 @@ mod tests {
         std::fs::create_dir_all(mine.join("sessions/one")).unwrap();
         assert!(real.join("sessions/one").is_dir(), "at once, so that the next turn finds it");
         std::fs::create_dir_all(mine.join("memories")).unwrap();
-        ["memories/one", "trusted.toml", "config.tmp-1-1"].iter().for_each(|file| std::fs::write(mine.join(file), "").unwrap());
+        ["memories/one", "trusted.toml", "config.tmp-1-1", "auth.json", "leader.sock"].iter().for_each(|file| std::fs::write(mine.join(file), "").unwrap());
         let homes = state.join(HOMES);
         clean(&homes, &real, None);
         assert!(!real.join("memories").exists(), "a turn can be at it");
-        ["memories", "trusted.toml", "config.tmp-1-1"].iter().for_each(|name| std::fs::File::open(mine.join(name)).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(90)).unwrap());
+        ["memories", "trusted.toml", "config.tmp-1-1", "auth.json", "leader.sock"].iter().for_each(|name| std::fs::File::open(mine.join(name)).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(90)).unwrap());
         let another = folder.path().join("another");
         std::fs::create_dir_all(&another).unwrap();
         clean(&homes, &another, None);
         assert!(std::fs::read_dir(&another).unwrap().next().is_none() && !real.join("memories").exists(), "it is of another home");
-        clean(&homes, &real, None);
+        assert!(without_in(&state, &[], (&real, &etc), false).unwrap().is_empty(), "a turn with every plugin has the person's own");
+        let is_theirs = |name: &str| real.join(name).exists();
+        assert!(!is_theirs("auth.json") && !is_theirs("leader.sock"), "a login and the way to a running Grok stay where they are");
         assert!(real.join("memories/one").exists() && real.join("trusted.toml").exists() && mine.join("memories").is_symlink());
         assert!(mine.join(CONFIG).is_file() && !real.join(CONFIG).exists() && !real.join("config.tmp-1-1").exists(), "a key can be in it");
         held("demo");
-        assert!(!real.join("config.tmp-1-1").exists());
+        assert!(!is_theirs("config.tmp-1-1") && !is_theirs("auth.json") && !is_theirs("leader.sock"));
 
         std::fs::create_dir_all(real.join("skills")).unwrap();
         for text in ["first", "second"] {

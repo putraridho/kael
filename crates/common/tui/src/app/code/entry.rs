@@ -5,7 +5,7 @@ use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use super::oneshot::{doctor, print_mode};
 use super::session::session;
-use super::shell_commands::{agents_command, check_command, ext_command, trial_command, uninstall_command, update_command};
+use super::shell_commands::{agents_command, check_command, ext_command, plugins_command, trial_command, uninstall_command, update_command};
 use super::term::{console_for, Term};
 use crate::app::key_setup::KeyAction;
 use crate::cli_args as cli;
@@ -61,6 +61,12 @@ pub fn prepare() -> Startup {
         Action::Version => {
             println!("kael {}", env!("CARGO_PKG_VERSION"));
             return Startup::Done(0);
+        }
+        Action::Plugins { ref words, yes } => {
+            if let Ok(dir) = std::env::current_dir() {
+                apply_layered_settings(&args, &dir);
+            }
+            return Startup::Done(plugins_command(words, yes, args.no_color));
         }
         Action::Ext(action) => return Startup::Done(ext_command(&action, args.no_color)),
         Action::Update { yes } => return Startup::Done(update_command(yes)),

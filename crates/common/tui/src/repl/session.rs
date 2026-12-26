@@ -90,13 +90,15 @@ pub struct Repl {
     pub(in crate::repl) mode_before_chat: Option<kael_approval::domain::mode::Mode>,
     /// What the person was told and shown of the project's MCP servers.
     pub(in crate::repl) project_servers: mcp_cmds::ProjectServersSeen,
+    /// What of that had been shown when this copy was made ([`Repl::beside`]).
+    shown_before: std::collections::BTreeSet<String>,
     /// True when running non-interactively via `-p` (`one_shot`).
     pub(in crate::repl) one_shot: bool,
 }
 
 impl Repl {
     pub fn new(engine: Engine, console: Console, home: Option<String>, paging: bool) -> Self {
-        Self { engine, console, home, paging, last_summary: None, log: SessionLog::default(), carry: Vec::new(), state_dir: None, library: Default::default(), plan_before: Vec::new(), panel: Default::default(), before_plan: None, naming_due: false, rename_asked: false, mode_by_flag: false, mode_before_chat: None, project_servers: Default::default(), one_shot: false }
+        Self { engine, console, home, paging, last_summary: None, log: SessionLog::default(), carry: Vec::new(), state_dir: None, library: Default::default(), plan_before: Vec::new(), panel: Default::default(), before_plan: None, naming_due: false, rename_asked: false, mode_by_flag: false, mode_before_chat: None, project_servers: Default::default(), shown_before: Default::default(), one_shot: false }
     }
 
     /// A copy that runs commands while this session runs a turn ([`Engine::beside`]): it shows
@@ -120,6 +122,7 @@ impl Repl {
             mode_by_flag: self.mode_by_flag,
             mode_before_chat: self.mode_before_chat,
             project_servers: self.project_servers.clone(),
+            shown_before: self.project_servers.shown.clone(),
             one_shot: self.one_shot,
         }
     }
@@ -142,9 +145,7 @@ impl Repl {
         if copy.panel != before.panel {
             self.panel = copy.panel;
         }
-        if copy.project_servers != before.project_servers {
-            self.project_servers = copy.project_servers;
-        }
+        self.project_servers.take_in(&before.project_servers, copy.project_servers);
     }
 
     /// What is set now, for [`Repl::take_in`].
@@ -153,8 +154,11 @@ impl Repl {
     }
 
     /// Take in what a command that only shows something found out on a copy: the providers it
-    /// asked, and what goes with the next message.
+    /// asked, what goes with the next message, and what the same line again says yes to.
     pub fn take_shown(&mut self, copy: Self) {
+        let shown = &copy.project_servers.shown;
+        self.project_servers.shown.retain(|mark| shown.contains(mark) || !copy.shown_before.contains(mark));
+        self.project_servers.shown.extend(shown.difference(&copy.shown_before).cloned());
         self.engine.runtime.take_probe(&copy.engine.runtime);
         self.carry.extend(copy.carry);
     }

@@ -17,6 +17,8 @@ pub(super) struct Reader {
     rows: RefCell<Option<(usize, Vec<String>)>>,
     /// How many rows there was room for.
     room: Cell<usize>,
+    /// The person scrolled since the text, or what came of an answer, is on the screen.
+    pub has_moved: Cell<bool>,
 }
 
 /// The rows that fit, what stands under them, and whether there are more.
@@ -32,6 +34,7 @@ impl Reader {
         self.scroll.set(0);
         self.rows.replace(None);
         self.read.set(0);
+        self.has_moved.set(false);
     }
 
     /// Whether every row was on the screen.
@@ -39,18 +42,24 @@ impl Reader {
         self.rows.borrow().as_ref().is_some_and(|(_, rows)| self.read.get() >= rows.len())
     }
 
-    /// A page down shows the rows after the ones that were on the screen, and none is skipped.
+    /// A page down shows the rows after the ones that were on the screen, and none is skipped. Where none
+    /// was, the first key only makes room for them: see [`Told::beside`](super::draw::Told::beside).
     pub fn key(&self, k: &KeyEvent) {
         let (at, page) = (self.scroll.get(), self.room.get().clamp(1, 10));
-        self.scroll.set(match k.code {
+        let to = match k.code {
             KeyCode::Up => at.saturating_sub(1),
             KeyCode::Down => at.saturating_add(1),
             KeyCode::PageUp => at.saturating_sub(page),
             KeyCode::PageDown => at.saturating_add(page),
             KeyCode::Home => 0,
             KeyCode::End => usize::MAX,
-            _ => at,
-        });
+            _ => return,
+        };
+        let is_cut = self.rows.borrow().as_ref().is_some_and(|(_, rows)| rows.len() > self.room.get());
+        self.has_moved.set(self.has_moved.get() || is_cut);
+        if !is_cut || self.room.get() > 0 {
+            self.scroll.set(to);
+        }
     }
 
     /// The part of `rows` that fits in `room`. `yes`: what reading it all is for, when it is for
