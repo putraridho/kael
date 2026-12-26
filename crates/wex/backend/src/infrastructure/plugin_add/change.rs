@@ -80,7 +80,7 @@ fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &Stop) -> Re
     let needed = if came.is_empty() { Some(Vec::new()) } else { now.all_needed(from, &id) };
     let (others, by_chance): (Vec<&Held>, Vec<&Held>) = came.into_iter().partition(|held| needed.as_ref().is_none_or(|needed| needed.contains(&held.id)));
     let others: Vec<String> = others.into_iter().map(|held| held.id.clone()).collect();
-    let by_chance: Vec<String> = by_chance.into_iter().filter(|_| needed.as_ref().is_some_and(|needed| !needed.is_empty())).map(|held| held.id.clone()).collect();
+    let by_chance: Vec<String> = by_chance.into_iter().map(|held| held.id.clone()).collect();
     let out = |why: Differs| Err(take_out_again(from, user, provider, &id, why));
     let end = Instant::now() + PATIENCE;
     files.look_at_all(end);

@@ -128,8 +128,9 @@ fn gets_more_in_its_home() {
     let as_a_repo = r#"known=$(echo "$known" | sed 's/"directory","path":"[^"]*"/"github","repo":"o\/shop"/g')"#;
     let installer = |more: &str| PLUGIN_INSTALLER.replacen(TAIL, &format!("{more}\n{TAIL}"), 1).replacen("if [ \"$who\" = claude ]; then", &format!("{as_a_repo}\nif [ \"$who\" = claude ]; then"), 1);
     home.fake("claude", bare);
-    assert_eq!(home.add(&demo, &[Provider::Claude]), [Ok(())]);
-    assert_eq!(home.names(), ["bare", "demo"], "somebody else added that one");
+    let said = home.add(&demo, &[Provider::Claude])[0].clone().unwrap_err();
+    assert!(said.starts_with("it is added, but Claude Code got bare@shop in the same moment"), "{said}");
+    assert_eq!(home.names(), ["bare", "demo"], "somebody else can have added that one");
     assert_eq!(home.delete("demo", &[Provider::Claude]), [Ok(())]);
     assert_eq!(home.delete("bare", &[Provider::Claude]), [Ok(())]);
 
