@@ -40,7 +40,7 @@ pub enum Action {
     /// `agents`: list every worker still open on this machine, of any project.
     Agents,
     /// `party [--mode <mode>] [--web] [dir]`: a terminal onto the daemon's party task of the project.
-    Party { mode: Mode, web: bool },
+    Party { mode: Option<Mode>, web: bool },
     /// `key [status | remove [--yes]]`: add, show or remove the Jev key.
     Key(crate::app::key_setup::KeyAction),
     /// `check <comments|feature-map> [args]`: run one of the project checks Kael ships.
@@ -167,13 +167,13 @@ where
         }
         if first && arg == "party" {
             let usage = "usage: kael party [--mode <ask|edit|plan|auto>] [--web] [--no-color] [dir]";
-            let mut mode = Mode::Ask;
+            let mut mode = None;
             let mut web = false;
             while let Some(extra) = it.next() {
                 match extra.as_str() {
                     "--no-color" => out.no_color = true,
                     "--web" => web = true,
-                    "--mode" => mode = it.next().and_then(|m| m.parse().ok()).ok_or_else(|| UsageError(format!("--mode needs ask, edit, plan or auto: {usage}")))?,
+                    "--mode" => mode = Some(it.next().and_then(|m| m.parse().ok()).ok_or_else(|| UsageError(format!("--mode needs ask, edit, plan or auto: {usage}")))?),
                     flag if flag.starts_with('-') => return err(format!("unexpected argument `{flag}`: {usage}")),
                     _ if out.dir.is_some() => return err(format!("unexpected argument `{extra}`: {usage}")),
                     _ => out.dir = Some(PathBuf::from(extra)),
@@ -470,12 +470,12 @@ mod tests {
 
     #[test]
     fn party_is_a_subcommand_with_a_mode_and_a_folder() {
-        assert_eq!(ok(&["party"]).action, Action::Party { mode: Mode::Ask, web: false });
+        assert_eq!(ok(&["party"]).action, Action::Party { mode: None, web: false });
         let a = ok(&["party", "--mode", "auto", "--no-color", "proj"]);
-        assert_eq!((a.action, a.dir, a.no_color), (Action::Party { mode: Mode::Auto, web: false }, Some(PathBuf::from("proj")), true));
-        assert_eq!(ok(&["party", "--web"]).action, Action::Party { mode: Mode::Ask, web: true });
+        assert_eq!((a.action, a.dir, a.no_color), (Action::Party { mode: Some(Mode::Auto), web: false }, Some(PathBuf::from("proj")), true));
+        assert_eq!(ok(&["party", "--web"]).action, Action::Party { mode: None, web: true });
         let b = ok(&["party", "--web", "--mode", "auto", "proj"]);
-        assert_eq!((b.action, b.dir), (Action::Party { mode: Mode::Auto, web: true }, Some(PathBuf::from("proj"))));
+        assert_eq!((b.action, b.dir), (Action::Party { mode: Some(Mode::Auto), web: true }, Some(PathBuf::from("proj"))));
         assert!(bad(&["party", "--mode", "loud"]).contains("--mode needs"));
         assert!(bad(&["party", "a", "b"]).contains("usage: kael party"));
         assert!(bad(&["party", "--fast"]).contains("usage: kael party"));

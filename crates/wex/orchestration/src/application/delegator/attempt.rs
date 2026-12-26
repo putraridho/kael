@@ -396,18 +396,40 @@ impl Delegator {
         let log = |result: &Result<TurnOutcome, TurnError>, files: &[String], landing: Option<&'static str>| {
             self.log_attempt(&AttemptLog { spec, id: &id, part: &part.title, task, attempt, read_only: req.read_only, jev, result, wall_ms, started_ms, files, tools: &tools, landing, in_place, conversation: self.conversation.as_deref() })
         };
-        let cut_short = matches!(&result, Err(err) if err.kind == kael_backend::ErrorKind::ToolDenied) && !req.read_only && (self.in_auto() || !skips.is_empty());
+        let cut_short = match &result {
+            Err(err) if req.read_only || !matches!(err.kind, kael_backend::ErrorKind::ToolDenied | kael_backend::ErrorKind::Empty) => false,
+            Err(err) => !skips.is_empty() || (err.kind == kael_backend::ErrorKind::ToolDenied && self.in_auto()),
+            Ok(_) => false,
+        };
         if cut_short {
-            let path = path.clone();
-            let patch = self.blocking(move |w| w.diff(&path)).await.unwrap_or_default();
+            let read = self.blocking({
+                let path = path.clone();
+                move |w| w.diff(&path)
+            });
+            let patch = match read.await {
+                Ok(patch) => patch,
+                Err(e) => {
+                    self.save_report(&id, NO_REPORT).await;
+                    self.update(&id, |w| w.running = false).await;
+                    finish_pilot();
+                    log(&result, &[], None);
+                    return Err(AttemptOutcome::Stop(format!(
+                        "worker {id} ended without a report after something auto mode left out, and its changes could not be read: {e:#}. \
+                         They are kept in {}: try show_diff {id} later, then merge or discard it.",
+                        path.display()
+                    )));
+                }
+            };
             let stats: Vec<FileStat> = split_patch(&patch).iter().map(FileDiff::stat).collect();
             if !stats.is_empty() {
                 let files: Vec<String> = stats.iter().map(|s| s.path.clone()).collect();
                 let verdict = Verdict::Review(ReviewReason::NoReport);
+                self.save_report(&id, NO_REPORT).await;
                 self.update(&id, |w| w.running = false).await;
                 finish_pilot();
                 log(&result, &files, Some(verdict.tag()));
-                let result = DelegateResult { worker_id: id, provider: Some(spec.provider), model: Some(spec.id.to_string()), summary: NO_REPORT.into(), stats, ok: true, error: None, ..DelegateResult::failed(String::new(), vec![]) };
+                let grilled = self.not_grilled(req, &id, &part.title).await;
+                let result = DelegateResult { worker_id: id, provider: Some(spec.provider), model: Some(spec.id.to_string()), summary: NO_REPORT.into(), stats, ok: true, error: None, grilled, ..DelegateResult::failed(String::new(), vec![]) };
                 return Ok(Finished::Pending(Box::new(Pending { result, patch, verdict })));
             }
         }

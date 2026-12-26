@@ -295,3 +295,44 @@ async fn a_worker_that_ends_on_a_refusal_with_nothing_done_fails_and_says_what_w
     assert_eq!(rig.wt.removed.lock().unwrap().len(), 1);
     let _ = std::fs::remove_dir_all(&state);
 }
+
+#[tokio::test]
+async fn work_whose_changes_cannot_be_read_after_a_refusal_is_kept() {
+    let (rig, state) = skipping_rig(ENDS_ON_A_REFUSAL);
+    rig.wt.diff_fails.store(true, Ordering::SeqCst);
+    let result = rig.d.delegate(brief("release it")).await;
+    let error = result.error.clone().unwrap_or_default();
+    assert!(!result.ok && error.contains("could not be read") && error.contains("They are kept in"), "{error}");
+    assert!(rig.wt.removed.lock().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+#[tokio::test]
+async fn work_is_kept_when_the_recovery_pass_ends_with_no_answer_and_no_other_refusal() {
+    let (rig, state) = skipping_rig(
+        "read prompt\n\
+         case \"$prompt\" in\n\
+           *\"tool call was denied\"*) printf 'TOOL:Edit b.rs\\nFAIL:the CLI returned an empty response\\n' ;;\n\
+           *) printf 'TOOL:Edit a.rs\\nASK:Bash:npm publish\\n'; read ans; printf 'FAIL:the CLI returned an empty response\\n' ;;\n\
+         esac\n",
+    );
+    let result = rig.d.delegate(brief("release it")).await;
+    assert_eq!(result.landing, Landing::Review(ReviewReason::NoReport), "{}", result.render());
+    assert!(rig.wt.removed.lock().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+#[tokio::test]
+async fn a_grilling_that_was_asked_for_is_not_dropped_silently() {
+    use crate::application::ports::GrillDesk as _;
+    let (rig, state) = skipping_rig(ENDS_ON_A_REFUSAL);
+    rig.d.replan(String::new(), Default::default(), Vec::new(), crate::domain::grilling::GrillMode::On);
+    let result = rig.d.delegate(brief("release it")).await;
+    assert_eq!(result.landing, Landing::Review(ReviewReason::NoReport));
+    assert!(result.render().contains("grilling: not done: the builder ended without a report"), "{}", result.render());
+    let news = crate::infrastructure::grill_desk_file::DeskFiles::new(&state).take_news("c");
+    assert!(news.iter().any(|n| n.contains("was not grilled: the builder ended without a report")), "{news:?}");
+    let report = Store { dir: state.join("workers") }.read_report(&result.worker_id);
+    assert!(report.is_some_and(|r| r.contains("without an answer")));
+    let _ = std::fs::remove_dir_all(&state);
+}

@@ -24,6 +24,10 @@ CREATE TABLE IF NOT EXISTS suggestions (
     state      TEXT NOT NULL,
     created_ms INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS task_modes (
+    key  TEXT PRIMARY KEY,
+    mode TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS schedule_marks (
     id   TEXT PRIMARY KEY,
     slot INTEGER NOT NULL
@@ -122,6 +126,20 @@ pub fn get(state_dir: &Path, key: &str) -> std::io::Result<Option<TaskRow>> {
     )
     .optional()
     .map_err(std::io::Error::other)
+}
+
+/// The name of the mode that task `key` runs in, if it was saved.
+pub fn mode(state_dir: &Path, key: &str) -> std::io::Result<Option<String>> {
+    let conn = session_db::open(state_dir)?;
+    conn.query_row("SELECT mode FROM task_modes WHERE key = ?1", params![key], |r| r.get(0)).optional().map_err(std::io::Error::other)
+}
+
+/// Saves the mode of task `key`, so it is the same after the daemon starts again.
+pub fn set_mode(state_dir: &Path, key: &str, mode: &str) -> std::io::Result<()> {
+    let conn = session_db::open(state_dir)?;
+    conn.execute("INSERT INTO task_modes (key, mode) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET mode = excluded.mode", params![key, mode])
+        .map(|_| ())
+        .map_err(std::io::Error::other)
 }
 
 /// Lists all task rows ordered by `updated_ms DESC, key ASC`.
@@ -278,6 +296,15 @@ mod tests {
             group: "party".to_string(),
             updated_ms,
         }
+    }
+
+    #[test]
+    fn a_tasks_mode_is_the_one_saved_last() {
+        let dir = Dir::new();
+        assert_eq!(mode(dir.path(), "a").unwrap(), None);
+        set_mode(dir.path(), "a", "ask").unwrap();
+        set_mode(dir.path(), "a", "auto").unwrap();
+        assert_eq!((mode(dir.path(), "a").unwrap().as_deref(), mode(dir.path(), "b").unwrap()), (Some("auto"), None));
     }
 
     #[test]

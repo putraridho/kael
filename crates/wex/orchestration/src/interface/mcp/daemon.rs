@@ -101,7 +101,8 @@ pub struct PartyHello {
     /// The last event number the terminal has.
     #[serde(default)]
     pub after: u64,
-    /// Used only when the task is new.
+    /// The mode the person gave with `--mode`: new tasks begin in it and a task this terminal opens
+    /// goes on in it. Empty: none was given, so a task keeps its own and a new one asks.
     #[serde(default)]
     pub mode: String,
     /// The daemon run `after` counts in, from the last `joined`. A daemon of another run

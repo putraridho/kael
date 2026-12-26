@@ -1025,6 +1025,7 @@ fn open_browser(url: &str) {
         .spawn();
 }
 
+/// `mode`: the name of the one given with `--mode`, or empty.
 pub async fn party_web_command(dir: &Path, mode: &str) -> i32 {
     let Some(state) = kael_shared::infrastructure::jsonl_log::state_dir() else {
         eprintln!("kael party: no state folder (HOME is not set)");
@@ -1053,6 +1054,7 @@ pub async fn party_web_command(dir: &Path, mode: &str) -> i32 {
     }
 }
 
+/// `mode`: the name of the one given with `--mode`, or empty: a task then keeps its own.
 pub async fn party_command(dir: &Path, mode: &str, style: Style) -> i32 {
     let Some(state) = kael_shared::infrastructure::jsonl_log::state_dir() else {
         eprintln!("kael party: no state folder (HOME is not set)");
