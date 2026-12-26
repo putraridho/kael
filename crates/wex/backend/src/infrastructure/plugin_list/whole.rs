@@ -246,7 +246,12 @@ fn is_a_note(provider: Provider, at: &Path, text: &[u8]) -> bool {
         Ok(value) => value.is_number(),
         Err(_) => text.is_empty(),
     };
-    let says_from_where = || serde_json::from_slice::<Value>(text).is_ok_and(|said| said.as_object().is_some_and(|said| said.keys().all(|key| FROM_WHERE.contains(&key.as_str()))));
+    let is_an_address = |text: &str| text.chars().all(|c| c.is_alphanumeric() || " :.,+-_/@~%=".contains(c));
+    let is_a_place = |value: &Value| match value {
+        Value::Array(all) => all.iter().all(|one| one.as_str().is_some_and(is_an_address)),
+        value => value.is_null() || value.as_str().is_some_and(is_an_address),
+    };
+    let says_from_where = || serde_json::from_slice::<Value>(text).is_ok_and(|said| said.as_object().is_some_and(|said| said.iter().all(|(key, value)| FROM_WHERE.contains(&key.as_str()) && is_a_place(value))));
     text.len() <= LONGEST_NOTE && match provider {
         Provider::Claude => is_called_so && says_so(),
         Provider::Codex => at == Path::new(INSTALLED) && says_from_where(),

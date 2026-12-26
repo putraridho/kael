@@ -224,6 +224,7 @@ fn said(news: News, names: &[String], at: &str) -> String {
         News::OnlyGrok => format!("Grok goes without the {plugins} {shown}, because what it would run isn't what you said yes to: {at}/plugins"),
         News::Unheld => format!("Antigravity runs this project's {plugins} {shown} without asking, and Kael can't hold {them} back: {at}/plugins"),
         News::Unclear => format!("Kael can't read all that the {plugins} {shown} run{}, so {} off: {at}/plugins", if one { "s" } else { "" }, if one { "it stays" } else { "they stay" }),
+        News::NoYeses => format!("Kael can't tell which plugins you said yes to, so your own ones wait too: {}. Put that file right or delete it: {at}/plugins", names.join(", ")),
         News::NoSettings => format!("Claude runs without this project's settings, because Kael can't tell which plugins they turn on: {}. Fix that and they come back", names.join(", ")),
         News::Added => format!("a folder you added turns on the {plugins} {shown}. Kael leaves {them} off: if you want {them}, turn {them} on for yourself in Claude Code"),
     }

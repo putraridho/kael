@@ -21,6 +21,8 @@ fn file(user: &Path) -> PathBuf {
 }
 
 const EVERYWHERE: &str = "*";
+/// In place of a mark: whatever the plugin has, it waits.
+const NOTHING: &str = "nothing";
 /// A yes without it is none once the person has turned the plugin off.
 const WHILE_OFF: &str = "off:";
 
@@ -66,6 +68,8 @@ type Given = BTreeSet<(String, String)>;
 #[derive(Debug, Clone, Default)]
 pub struct Yeses {
     given: Given,
+    /// Why the file can't be read, or not all of it: then nobody can tell which plugins had a yes.
+    unread: Option<String>,
     /// The project's folder, that of its repository. A yes given in the repository holds in its
     /// worktrees too, where Kael's workers run.
     folders: Vec<String>,
@@ -78,8 +82,20 @@ fn key(at: &str, provider: Provider, id: &str) -> String {
     format!("{at}\t{}\t{}", provider.name(), Value::from(id))
 }
 
-fn read(text: &str) -> Given {
-    text.lines().filter_map(|line| line.rsplit_once('\t')).map(|(key, mark)| (key.to_string(), mark.to_string())).collect()
+/// Those in `text`, and the lines that are none.
+fn read(text: &str) -> (Given, Vec<&str>) {
+    let is_a_yes = |line: &&str| matches!(line.split('\t').collect::<Vec<_>>()[..], [_, _, id, mark] if !mark.is_empty() && serde_json::from_str::<String>(id).is_ok());
+    let (yeses, others): (Vec<&str>, Vec<&str>) = text.lines().filter(|line| !line.trim().is_empty()).partition(is_a_yes);
+    (yeses.into_iter().filter_map(|line| line.rsplit_once('\t')).map(|(key, mark)| (key.to_string(), mark.to_string())).collect(), others)
+}
+
+/// The text of the file with the yeses; empty where there is none.
+fn text_of(user: &Path) -> Result<String, String> {
+    let file = file(user);
+    match std::fs::read_to_string(&file) {
+        Err(why) if why.kind() != std::io::ErrorKind::NotFound => Err(format!("{} can't be read: {why}", file.display())),
+        text => Ok(text.unwrap_or_default()),
+    }
 }
 
 /// Whether the yes with this `key` counts for nothing: it is for a project's plugin, and from a Kael that
@@ -97,9 +113,28 @@ fn spelled(folder: Option<PathBuf>) -> Vec<String> {
 
 impl Yeses {
     pub fn of(user: Option<&Path>, dir: &Path) -> Self {
-        let given = user.and_then(|user| std::fs::read_to_string(file(user)).ok()).map(|text| read(&text)).unwrap_or_default();
+        let text = user.map_or_else(|| Ok(String::new()), text_of);
+        let (given, others) = read(text.as_deref().unwrap_or_default());
+        let has_others = user.filter(|_| !others.is_empty()).map(|user| format!("{} has lines in it that are no yes", file(user).display()));
         let given = given.into_iter().filter(|(key, mark)| !is_of_an_older_kael(key, mark)).collect();
-        Self { given, folders: spelled(folders_of_the_repository(dir).pop()), here: spelled(Some(real_dir(dir))) }
+        Self { given, unread: text.err().or(has_others), folders: spelled(folders_of_the_repository(dir).pop()), here: spelled(Some(real_dir(dir))) }
+    }
+
+    /// Why nobody can tell all that the person said yes to.
+    pub(in crate::infrastructure) fn unread(&self) -> Option<&str> {
+        self.unread.as_deref()
+    }
+
+    /// These, where one to a plugin is one to what its marketplace `renamed` it to: Claude Code puts that in
+    /// its place. It waits like one that changed.
+    /// FOUND with claude 2.1.358 (2026-12-26).
+    pub(super) fn with_renamed(&self, renamed: impl Fn(&str) -> Vec<String>) -> Self {
+        let mut all = self.clone();
+        for provider in [Provider::Claude, Provider::Grok] {
+            let news = self.ids(provider).iter().flat_map(|id| renamed(id)).filter(|id| !self.was_given(For::Everywhere, provider, id)).collect::<Vec<_>>();
+            all.given.extend(news.iter().map(|id| (key(EVERYWHERE, provider, id), NOTHING.to_string())));
+        }
+        all
     }
 
     /// Where a yes to the plugin can be kept. One that is a folder of the project itself has no
@@ -122,7 +157,7 @@ impl Yeses {
     pub(super) fn answer(&self, given_for: For, provider: Provider, id: &str, files: Option<&Files>, is_off: bool) -> Answer {
         let keys = self.keys(given_for, provider, id);
         if !self.given.iter().any(|(known, _)| keys.contains(known)) {
-            return Answer::Never;
+            return if self.unread.is_some() && given_for == For::Everywhere { Answer::Changed(Vec::new()) } else { Answer::Never };
         }
         let is_old = is_off && !self.given.iter().any(|(known, mark)| keys.contains(known) && mark.starts_with(WHILE_OFF));
         let now = files.and_then(Files::mark);
@@ -145,14 +180,15 @@ impl Yeses {
 
     /// Whether there ever was a yes to a plugin of `provider`, for whichever project.
     pub(in crate::infrastructure) fn any_was_given(user: Option<&Path>, provider: Provider) -> bool {
-        let text = user.and_then(|user| std::fs::read_to_string(file(user)).ok()).unwrap_or_default();
-        text.lines().any(|line| line.split('\t').nth(1) == Some(provider.name()))
+        let Ok(text) = user.map_or_else(|| Ok(String::new()), text_of) else { return true };
+        let (given, others) = read(&text);
+        !others.is_empty() || given.iter().any(|(key, _)| key.split('\t').nth(1) == Some(provider.name()))
     }
 
     /// Whether there ever was a yes to the plugin.
     pub(in crate::infrastructure) fn was_given(&self, given_for: For, provider: Provider, id: &str) -> bool {
         let keys = self.keys(given_for, provider, id);
-        self.given.iter().any(|(known, _)| keys.contains(known))
+        self.unread.is_some() && given_for == For::Everywhere || self.given.iter().any(|(known, _)| keys.contains(known))
     }
 
     /// The yes to a plugin with these files; `None` when it can't be told what it runs, or the
@@ -184,9 +220,9 @@ impl Yeses {
 /// Change the yeses, also while another Kael does.
 fn change(user: &Path, edit: impl FnOnce(&mut Given)) -> Result<(), String> {
     settings_file::update(&file(user), true, |text| {
-        let mut given = read(text);
+        let (mut given, others) = read(text);
         edit(&mut given);
-        Ok(given.iter().map(|(key, mark)| format!("{key}\t{mark}\n")).collect())
+        Ok(given.iter().map(|(key, mark)| format!("{key}\t{mark}\n")).chain(others.iter().map(|line| format!("{line}\n"))).collect())
     })
 }
 
@@ -235,7 +271,7 @@ pub(in crate::infrastructure) fn keep_only(user: &Path, yes: &Yes) -> Result<(),
 /// Have the plugin `id`, which is not installed yet, wait for a yes once it is, whatever is in it.
 pub(in crate::infrastructure) fn expect(user: &Path, provider: Provider, id: &str) -> Result<(), String> {
     forget(user, provider, id)?;
-    change(user, |given| given.extend([(key(EVERYWHERE, provider, id), "nothing".to_string())]))
+    change(user, |given| given.extend([(key(EVERYWHERE, provider, id), NOTHING.to_string())]))
 }
 
 #[cfg(test)]

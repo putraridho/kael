@@ -78,7 +78,8 @@ fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &Stop) -> Re
         return Err(format!("Kael can't tell whether it was added, and keeps it off: {why}"));
     }
     let along = Along::with(from, &before, &now, &id);
-    along.said_with(keep_as_read(from, user, plugin, provider, done, (&before, &now, &along)))
+    let is_held = along.hold(user);
+    along.said_with(keep_as_read(from, user, plugin, provider, done, (&before, &now, &along)).and(is_held))
 }
 
 /// Keep the person's yes to what `provider` has of `plugin` `now`, when that is what they read, and
