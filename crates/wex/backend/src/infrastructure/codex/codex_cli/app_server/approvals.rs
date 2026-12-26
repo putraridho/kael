@@ -16,7 +16,10 @@ use serde_json::{json, Value};
 
 use super::super::stream_events::shell_script;
 use super::{line, CodexBackend};
+use crate::domain::left_out::{told_beside, LeftOut};
+use crate::infrastructure::command_folder::name_folder;
 use crate::infrastructure::mcp_elicitation_wire;
+use kael_approval::domain::mode::Mode;
 use crate::{Decision, ElicitationAnswer, ElicitationRequest, Event, PermissionRequest};
 
 const COMMAND: &str = "item/commandExecution/requestApproval";
@@ -80,7 +83,10 @@ impl CodexBackend {
         }
     }
 
-    /// The reply to a permission question; `None` when it is no longer waiting.
+    /// The reply to a permission question; `None` when it is no longer waiting. A `decline` has no
+    /// room for a reason (the model reads "rejected by user"), so one of auto mode's goes with a
+    /// message into the turn. The message is written first: the turn waits for the reply, so the
+    /// model has both at its next step. VERIFIED against codex 0.180.0 (2026-12-26).
     pub(in super::super) fn permission_answer(&self, req: &PermissionRequest, decision: &Decision) -> Option<String> {
         let pending = self.state().pending.remove(&req.id)?;
         let result = match pending.method {
@@ -98,13 +104,24 @@ impl CodexBackend {
             }
             _ => json!({"action": if matches!(decision, Decision::Deny { .. }) { "decline" } else { "accept" }, "content": null}),
         };
-        Some(reply(&pending.id, result))
+        Some(self.with_reason(LeftOut::of(req, decision), reply(&pending.id, result)))
     }
 
-    /// The reply to a server's question for information; `None` when it is no longer waiting.
+    /// `reply`, after a message that tells the model of `left_out`. It is Kael's and not the
+    /// person's, so no steer waits for its answer (see [`CodexBackend::steer_response`]) and it is
+    /// never reported as theirs.
+    fn with_reason(&self, left_out: Option<LeftOut>, reply: String) -> String {
+        let told = left_out.and_then(|left_out| self.steer_quietly(&told_beside(&left_out)));
+        told.map_or_else(|| reply.clone(), |told| format!("{told}\n{reply}"))
+    }
+
+    /// The reply to a server's question for information; `None` when it is no longer waiting. In
+    /// auto mode nobody declined it, and the model is told so.
     pub(in super::super) fn elicitation_answer(&self, req: &ElicitationRequest, answer: &ElicitationAnswer) -> Option<String> {
         let pending = self.state().pending.remove(&req.id)?;
-        Some(reply(&pending.id, mcp_elicitation_wire::result(&req.kind, answer)))
+        let auto = self.state().request.as_ref().is_some_and(|r| r.mode == Mode::Auto);
+        let left_out = (auto && !matches!(answer, ElicitationAnswer::Accept(_))).then(|| LeftOut::question(&req.message));
+        Some(self.with_reason(left_out, reply(&pending.id, mcp_elicitation_wire::result(&req.kind, answer))))
     }
 
     pub(in super::super) fn question_answer(&self, req: &kael_approval::domain::question::QuestionRequest, answers: &[kael_approval::domain::question::Answer]) -> Option<String> {
@@ -131,17 +148,9 @@ impl CodexBackend {
         if params["approvalId"].as_str().is_some_and(|id| id.starts_with(SANDBOX_RETRY)) {
             input["asked again"] = json!("Codex's sandbox stopped it; a yes runs it again without the sandbox");
         }
-        let real = |dir: &std::path::Path| std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-        let project = real(&self.state().request.as_ref().map(|r| r.dir.clone()).unwrap_or_default());
-        let cwd = params["cwd"].as_str().filter(|cwd| real(std::path::Path::new(cwd)) != project);
-        if let Some(cwd) = cwd {
-            input["folder"] = json!(cwd);
-        }
-        let outside = cwd.filter(|cwd| {
-            let folder = real(std::path::Path::new(cwd));
-            !folder.starts_with(&project) || folder.components().any(|part| part == std::path::Component::ParentDir)
-        });
-        permission(id, "Bash", input, outside.map(String::from))
+        let project = self.state().request.as_ref().map(|r| r.dir.clone()).unwrap_or_default();
+        let outside = params["cwd"].as_str().and_then(|cwd| name_folder(&mut input, cwd, &project));
+        permission(id, "Bash", input, outside)
     }
 
     /// A patch: one file is an `Edit` of it, judged by the edit rules; several, or one that moves,

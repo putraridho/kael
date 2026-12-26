@@ -24,6 +24,26 @@ pub(super) const NO_BACKGROUND_ENV: &str = "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS
 /// `Monitor` run commands too.
 const PLAN_SETTINGS: &str = r#"{"useAutoModeDuringPlan":false,"sandbox":{"autoAllowBashIfSandboxed":false},"permissions":{"ask":["Bash","PowerShell","Monitor","Edit","Write","NotebookEdit","mcp__*"]}}"#;
 
+/// What Auto mode adds to them, so that Kael sees each command, edit and read before it runs and
+/// can skip the few that auto mode doesn't do. Left alone, Claude Code's accept-edits mode runs an
+/// edit, a `rm`, a read of `.env` and any command it takes for harmless in the project without
+/// asking, and so does an `allow` rule of the person's with whatever it names (`git push:*`): an `ask`
+/// rule wins over both. A tool of an MCP server is asked about anyway, unless the person allowed it.
+/// VERIFIED against 2.1.358 (2026-12-26, a local stand-in for the API): all of these reach the host,
+/// also from a sub-agent, and run after its yes; `AskUserQuestion`, files named with `@` in the prompt
+/// and a refusal's reason work as before.
+const AUTO_SETTINGS: &str = r#"{"sandbox":{"autoAllowBashIfSandboxed":false},"permissions":{"ask":["Bash","PowerShell","Monitor","Edit","Write","NotebookEdit","Read"]}}"#;
+
+/// The settings a mode adds to the person's. Only for a turn that asks a host
+/// ([`Backend::asks_host`]): in any other, each call an `ask` rule names would be denied.
+pub(super) fn mode_settings(mode: Mode, asks_host: bool) -> Option<&'static str> {
+    match mode {
+        Mode::Plan => Some(PLAN_SETTINGS),
+        Mode::Auto if asks_host => Some(AUTO_SETTINGS),
+        Mode::Ask | Mode::Edit | Mode::Auto => None,
+    }
+}
+
 impl ClaudeBackend {
     /// The user's tools plus what the attached servers may run without a question: a quiet tool
     /// always, any other server when the mode permits auto-approval.
@@ -96,7 +116,7 @@ impl ClaudeBackend {
             cmd.args(["--effort", effort.name()]);
         }
         let planning = req.mode == Mode::Plan;
-        let mut settings = settings_arg(planning, &project.switched_off, &plugins.claude, self.show_thinking);
+        let mut settings = settings_arg(mode_settings(req.mode, self.asks_host(req.mode)), &project.switched_off, &plugins.claude, self.show_thinking);
         if let Some((relay, own)) = &kept_out {
             settings = Some(service::kept_out(settings, relay, own, &env, &shell));
         }
@@ -152,7 +172,7 @@ fn for_the_line(dir: &std::path::Path, settings: String) -> std::ffi::OsString {
 }
 
 /// The one `--settings` value of a turn (Claude Code keeps only the last one it is given): what
-/// Plan mode adds, and the project's `.mcp.json` servers switched off, since Claude Code starts
+/// the mode adds ([`mode_settings`]), and the project's `.mcp.json` servers switched off, since Claude Code starts
 /// all of them without a question once the project's settings are read. VERIFIED against
 /// 2.1.357 (2026-12-24): a switched-off name stays off even when the project's own settings
 /// enable it, the person's server of that name still runs, and so does one of that name from
@@ -167,12 +187,11 @@ fn for_the_line(dir: &std::path::Path, settings: String) -> std::ffi::OsString {
 /// `-p` asks for the summary in 2.1.339 to 2.1.358 and does not in 2.1.150 to 2.1.337, of which
 /// 2.1.332 to 2.1.337 then leave out Claude's progress notes too. The hidden `--thinking-display`
 /// flag works in all of those, but a `claude` that does not know a flag stops there.
-pub(super) fn settings_arg(planning: bool, switched_off: &[String], plugins: &BTreeMap<String, bool>, show_thinking: bool) -> Option<String> {
+pub(super) fn settings_arg(for_mode: Option<&str>, switched_off: &[String], plugins: &BTreeMap<String, bool>, show_thinking: bool) -> Option<String> {
     if switched_off.is_empty() && plugins.is_empty() && !show_thinking {
-        return planning.then(|| PLAN_SETTINGS.to_string());
+        return for_mode.map(String::from);
     }
-    let base = if planning { PLAN_SETTINGS } else { "{}" };
-    let mut settings: serde_json::Value = serde_json::from_str(base).unwrap_or_default();
+    let mut settings: serde_json::Value = serde_json::from_str(for_mode.unwrap_or("{}")).unwrap_or_default();
     if !switched_off.is_empty() {
         settings["disabledMcpjsonServers"] = switched_off.into();
     }

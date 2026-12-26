@@ -4,6 +4,8 @@ use serde_json::{json, Value};
 
 use super::tool_row::groks_call;
 use super::{Acp, Agent};
+use crate::domain::left_out::LeftOut;
+use crate::infrastructure::command_folder::name_folder;
 use crate::infrastructure::mcp_project_servers::kaels_own;
 use crate::{Decision, Event, PermissionRequest};
 
@@ -26,11 +28,17 @@ impl Acp {
         }
         let id = ev["id"].to_string();
         self.permissions.insert(id.clone(), ev.clone());
+        self.leave_out_remarks(&mut call);
         let raw = &call["rawInput"];
         let edited = edited_file(&call);
         let of_a_server = self.attached_tool_name(&call).or_else(|| groks_tool(&call).filter(|_| self.agent == Agent::Grok).map(|tool| format!("mcp__{tool}")));
+        let mut blocked_path = None;
         let (tool, input) = match (shell_command(&call), edited) {
-            (Some(command), _) => ("Bash".to_string(), json!({ "command": command })),
+            (Some(command), _) => {
+                let mut input = json!({ "command": command });
+                blocked_path = self.name_command_folder(&mut input, raw);
+                ("Bash".to_string(), input)
+            }
             (None, Some(path)) => ("Edit".to_string(), json!({ "file_path": path })),
             (None, None) => (
                 of_a_server.clone().unwrap_or_else(|| foreign_tool_name(call["name"].as_str().or(call["title"].as_str()).unwrap_or("AntigravityTool"))),
@@ -41,11 +49,16 @@ impl Acp {
         };
         let input = kael_approval::infrastructure::tool_input_wire::tool_input_from_json(&input);
         let summary = kael_approval::domain::review::describe(&tool, &input);
-        vec![Event::PermissionRequest(PermissionRequest { id, tool, input, summary, blocked_path: None })]
+        vec![Event::PermissionRequest(PermissionRequest { id, tool, input, summary, blocked_path })]
     }
 
+    /// The answer to a permission question. ACP has no field for the reason of a no, so one of auto
+    /// mode's is kept, for the prompt that has the agent go on (see [`super::go_on`]).
     pub fn answer(&mut self, req: &PermissionRequest, decision: &Decision) -> Option<String> {
         let ev = self.permissions.remove(&req.id)?;
+        if let Some(left_out) = LeftOut::of(req, decision) {
+            self.leave_out(left_out, ev["params"]["toolCall"]["toolCallId"].as_str());
+        }
         let wanted = match decision {
             Decision::Allow | Decision::AllowAlways => "allow_once",
             Decision::Deny { .. } => "reject_once",
@@ -66,6 +79,30 @@ impl Acp {
 }
 
 impl Acp {
+    /// Antigravity's own remarks on a call, which it adds to the input of every tool: no part of
+    /// what the call does, and a rule that looks for paths would read them as such.
+    fn leave_out_remarks(&self, call: &mut Value) {
+        if self.agent != Agent::Antigravity {
+            return;
+        }
+        if let Some(raw) = call["rawInput"].as_object_mut() {
+            REMARKS.iter().for_each(|remark| drop(raw.remove(*remark)));
+        }
+    }
+
+    /// Names the folder a command runs in, when it is not the session's own, and returns it when
+    /// it is outside the project (see [`name_folder`]). Of two folders the one that differs counts.
+    fn name_command_folder(&self, input: &mut Value, raw: &Value) -> Option<String> {
+        let project = self.request.as_ref().map(|req| req.dir.clone()).unwrap_or_default();
+        for folder in FOLDER_FIELDS.iter().filter_map(|field| raw[*field].as_str()).map(str::trim).filter(|dir| !dir.is_empty()) {
+            let outside = name_folder(input, folder, &project);
+            if input.get("folder").is_some() {
+                return outside;
+            }
+        }
+        None
+    }
+
     /// A call to a tool of an MCP server this session mounted (the delegate or mailbox server),
     /// named `mcp__<server>__<tool>` as Claude and Codex name it, so the approver and its rules
     /// judge it the same whichever agent runs. ACP leaves an MCP tool's spelling to the agent, so
@@ -137,16 +174,23 @@ fn foreign_tool_name(name: &str) -> String {
     }
 }
 
+/// The input fields that say where a command runs: Antigravity's, Grok's and dsh's.
+const FOLDER_FIELDS: [&str; 3] = ["Cwd", "cwd", "workdir"];
+
+/// See [`Acp::leave_out_remarks`].
+const REMARKS: [&str; 2] = ["toolSummary", "toolAction"];
+
 /// The command of an execute call, from the field its raw input names it by (`command`, or
-/// Antigravity's `CommandLine`). A call that also names a directory to run in is not taken
-/// for a plain command: the rules judge the command as run in the project. Antigravity and
-/// Grok mark a shell call `kind: "execute"`; the DeepSeek Harness marks every tool
-/// `kind: "other"` and names its shell tool `tool:bash`.
+/// Antigravity's `CommandLine`, which nearly always names its folder too: see
+/// [`Acp::name_command_folder`]). One whose folder can't be read is not taken for a plain
+/// command: the rules judge a command as run in the project. Antigravity and Grok mark a shell
+/// call `kind: "execute"`; the DeepSeek Harness marks every tool `kind: "other"` and names its
+/// shell tool `tool:bash`.
 fn shell_command(call: &Value) -> Option<&str> {
     let raw = &call["rawInput"];
     let name = call["name"].as_str().or(call["title"].as_str()).unwrap_or("");
     let is_shell = call["kind"] == "execute" || name == "tool:bash";
-    if !is_shell || ["Cwd", "cwd", "workdir"].iter().any(|k| raw[k].as_str().is_some_and(|d| !d.trim().is_empty())) {
+    if !is_shell || FOLDER_FIELDS.iter().any(|k| !raw[*k].is_null() && !raw[*k].is_string()) {
         return None;
     }
     raw["command"].as_str().or(raw["CommandLine"].as_str()).filter(|c| !c.trim().is_empty())

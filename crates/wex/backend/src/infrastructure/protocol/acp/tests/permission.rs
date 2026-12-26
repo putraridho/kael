@@ -74,10 +74,50 @@ fn antigravitys_command_line_is_a_plain_command_shown_without_the_protocols_book
     assert_eq!(req.tool, "Bash");
     assert_eq!(kael_approval::infrastructure::tool_input_wire::tool_input_to_json(&req.input), json!({"command":"git status && ls -la"}));
     assert_eq!(req.summary, "git status && ls -la");
-    ev["params"]["toolCall"]["rawInput"]["Cwd"] = json!("/etc");
-    let events = acp.parse(&ev);
-    let [Event::PermissionRequest(req)] = &events[..] else { panic!("{events:?}") };
-    assert_ne!(req.tool, "Bash");
+}
+
+/// Antigravity's `run_command` nearly always names its folder.
+#[test]
+fn a_command_is_judged_as_the_projects_only_where_it_runs_there() {
+    let mut acp = Acp::default();
+    setup(&mut acp, Mode::Auto, None);
+    let places = kael_approval::domain::grantable::Places { project: "/tmp".into(), home: Some("/home/u".into()), temp: "/nowhere".into(), disk: kael_approval::domain::grantable::Disk(std::sync::Arc::new(kael_approval::infrastructure::path_facts::SystemPathFacts)) };
+    let mut asked = |folder: Value| {
+        let mut ev = permission();
+        ev["params"]["toolCall"] = json!({"toolCallId":"x","name":"run_command","kind":"execute","title":"cargo test",
+            "rawInput":{"CommandLine":"cargo test","Cwd":folder,"WaitMsBeforeAsync":5000,"toolSummary":"Runs /etc/x","toolAction":"Testing"}});
+        let events = acp.parse(&ev);
+        let [Event::PermissionRequest(req)] = &events[..] else { panic!("{events:?}") };
+        req.clone()
+    };
+    for same in ["/tmp", "/tmp/", "/tmp/x/..", ".", ""] {
+        let req = asked(json!(same));
+        assert_eq!(kael_approval::infrastructure::tool_input_wire::tool_input_to_json(&req.input), json!({"command":"cargo test"}), "{same}");
+        assert_eq!((req.tool.as_str(), &req.blocked_path), ("Bash", &None), "{same}");
+        assert!(kael_approval::domain::always_plan::always_plan(&req.tool, &req.input, None, &places).is_ok(), "{same}");
+    }
+    let inside = asked(json!("/tmp/sub"));
+    assert_eq!((inside.tool.as_str(), inside.input.str_field("folder"), &inside.blocked_path), ("Bash", Some("/tmp/sub"), &None));
+    for (outside, named) in [("/etc", "/etc"), ("/tmp/../opt", "/tmp/../opt")] {
+        let req = asked(json!(outside));
+        assert_eq!((req.tool.as_str(), req.input.str_field("folder"), req.blocked_path.as_deref()), ("Bash", Some(named), Some(named)));
+        assert!(kael_approval::domain::always_plan::always_plan(&req.tool, &req.input, req.blocked_path.as_deref(), &places).is_err(), "{outside}: no rule is saved from it");
+    }
+    assert_ne!(asked(json!(["/etc"])).tool, "Bash", "a folder that can't be read is not the project");
+}
+
+#[test]
+fn antigravitys_remarks_on_a_call_are_no_part_of_it() {
+    let mut ev = permission();
+    ev["params"]["toolCall"] = json!({"toolCallId":"y","name":"view_file","kind":"read","rawInput":{"AbsolutePath":"/p/a.rs","toolSummary":"Look at ~/.ssh/id_rsa","toolAction":"Reading"}});
+    for (agent, remarks) in [(Agent::Antigravity, false), (Agent::DeepSeek, true)] {
+        let mut acp = Acp { agent, session: Some("s".into()), active: true, ..Acp::default() };
+        let events = acp.parse(&ev);
+        let [Event::PermissionRequest(req)] = &events[..] else { panic!("{events:?}") };
+        assert_eq!(req.input.str_field("AbsolutePath"), Some("/p/a.rs"));
+        assert_eq!(req.input.get("toolSummary").is_some(), remarks, "only Antigravity's are known to be remarks");
+        assert_eq!(req.input.get("toolAction").is_some(), remarks);
+    }
 }
 
 #[test]

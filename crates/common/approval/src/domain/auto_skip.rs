@@ -72,6 +72,13 @@ pub fn by_auto(reason: &str) -> bool {
     reason.starts_with(SKIPPED)
 }
 
+/// What `reason`, a refusal of auto mode's, says of the call itself ("it force-pushes. Push to a
+/// new branch."), without the words that every refusal has: for a message that lists several.
+pub fn why_alone(reason: &str) -> &str {
+    let why = reason.strip_prefix(SKIPPED).unwrap_or(reason);
+    why.strip_suffix(GO_ON).unwrap_or(why).trim()
+}
+
 /// A call that was skipped, for the list the person sees when they are back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Skipped {
@@ -165,6 +172,8 @@ mod tests {
         assert!(told.starts_with("Kael skipped this call: it force-pushes. Push to a new branch. "), "{told}");
         assert!(told.contains("do the rest of the task"), "{told}");
         assert!(!by_auto("no one to ask") && !by_auto("the user said no"));
+        assert_eq!(why_alone(&told), "it force-pushes. Push to a new branch.");
+        assert_eq!(why_alone("no"), "no");
     }
 
     #[test]

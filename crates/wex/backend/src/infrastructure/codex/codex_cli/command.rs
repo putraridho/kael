@@ -230,19 +230,24 @@ impl CodexBackend {
 
 /// Codex's approval policy for a turn in `mode`. Codex asks jev (and jev its approver) whenever
 /// the policy calls for a person: an edit or command the sandbox would block, the network, an
-/// MCP tool that needs approval. `on-request` lets the model ask for that; in auto mode the
-/// approver then says yes without asking. In ask mode `untrusted` asks before every edit and
-/// every command, also those the sandbox would let through (VERIFIED against codex 0.180.0,
-/// 2026-12-23: `echo hi > a`, `python3 x.py`, `ls` and a patch all ask), and Kael answers for the
-/// ones that only read. Plan mode changes nothing, so nothing is asked and
+/// MCP tool that needs approval. `on-request` lets the model ask for that. In ask mode `untrusted`
+/// asks before every edit and every command, also those the sandbox would let through (VERIFIED
+/// against codex 0.180.0, 2026-12-23: `echo hi > a`, `python3 x.py`, `ls` and a patch all ask), and
+/// Kael answers for the ones that only read. In auto mode it is `untrusted` too, where Kael says
+/// yes to all but what auto mode skips: the sandbox leaves the network open, so on `on-request`
+/// `git push --force`, `npm publish` or a read of `~/.ssh/id_rsa` ran and Kael never saw it.
+/// VERIFIED against codex 0.180.0 (2026-12-26): a command allowed there runs in the same sandbox as
+/// before; when that stops it, Codex asks once more, and after that yes it runs without one, where on
+/// `on-request` the model had to ask for it. Servers with `approve` still run without a question,
+/// and a resumed thread takes the policy it is resumed with. Plan mode changes nothing, so nothing is asked and
 /// whatever needs approval is refused. VERIFIED against codex 0.175.0 (2026-12-10): `codex
 /// exec` rejects every such request (`approval is not supported in exec mode`) and cancels an
 /// MCP tool approval, which is why jev speaks `app-server` instead.
 pub(super) fn approval_policy(mode: Mode) -> &'static str {
     match mode {
         Mode::Plan => "never",
-        Mode::Ask => "untrusted",
-        Mode::Edit | Mode::Auto => "on-request",
+        Mode::Ask | Mode::Auto => "untrusted",
+        Mode::Edit => "on-request",
     }
 }
 

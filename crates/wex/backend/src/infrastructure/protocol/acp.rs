@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 mod permission;
 mod capabilities;
 mod elicitation;
+mod go_on;
 mod prompt_usage;
 mod tool_row;
 #[cfg(test)]
@@ -19,6 +20,7 @@ mod update;
 use crate::infrastructure::gemini::gemini_cli::errors::inline_quota_notice;
 use crate::infrastructure::gemini::gemini_cli::stream_events::finish_or_empty;
 use crate::infrastructure::image_file::inline_images;
+use crate::infrastructure::usage_measurement::add;
 use crate::{Event, Measurement, McpAttachment, TurnRequest, Usage};
 use kael_approval::domain::mode::Mode;
 
@@ -92,7 +94,10 @@ pub(crate) struct Acp {
     /// Where the piece being written starts in `text`: what came before it was sent as
     /// [`Event::Text`] when a tool call ended it (see [`Acp::piece_so_far`]).
     piece_start: usize,
+    /// The turn's consumption; before its last prompt ends, what is known of the context.
     usage: Usage,
+    /// What the turn's finished prompts consumed; `None` before the first ends.
+    consumed: Option<Usage>,
     outbound: Vec<String>,
     calls: HashMap<String, Value>,
     /// Calls whose tool row was sent: a call is announced once it says what it does.
@@ -106,6 +111,10 @@ pub(crate) struct Acp {
     elicitations: HashMap<String, Value>,
     mode: String,
     active: bool,
+    /// The request id of the prompt that runs: a turn has more than one when the agent stopped at
+    /// something auto mode left out (see [`go_on`]).
+    prompt_id: u64,
+    skips: go_on::Skips,
     /// Set as a session config option before the prompt. Grok: its `reasoning_effort` (`grok
     /// agent stdio` takes no `--reasoning-effort` flag and ignores the global one, checked
     /// against grok 1.0.100 on 2026-12-04). Antigravity: the option its `session/new` answer
@@ -347,6 +356,7 @@ impl Acp {
             return self.parse_deepseek(&req, id, result);
         }
         match id {
+            _ if id == self.prompt_id => return self.finish_prompt(result),
             1 => {
                 if result["protocolVersion"] != 1 {
                     return vec![Event::Failed { message: format!("{label} does not support protocol version 1") }];
@@ -368,6 +378,10 @@ impl Acp {
                     self.outbound.push(rpc(3, "session/set_model", json!({"sessionId":self.session,"modelId":req.model})));
                     return vec![];
                 }
+                // Auto is accept-edits too, not Antigravity's own `auto` (modes `default`,
+                // `accept-edits`, `auto`, `plan`: antigravity.google/docs/cli/acp): that one runs
+                // some commands outside its sandbox without a question (antigravity-cli issue
+                // 1964), so Kael could not skip them.
                 let aliases: &[&str] = match req.mode {
                     Mode::Ask => &["default", "ask"],
                     Mode::Edit | Mode::Auto => &["accept-edits", "auto_edit", "autoEdit"],
@@ -393,7 +407,6 @@ impl Acp {
                 None => self.send_prompt(&req, 5),
             },
             6 => self.send_prompt(&req, 5),
-            5 => return self.finish_prompt(result),
             _ => {}
         }
         vec![]
@@ -416,6 +429,7 @@ impl Acp {
     /// reasoning effort are `session/set_config_option` requests, and only then the prompt.
     fn parse_deepseek(&mut self, req: &TurnRequest, id: u64, result: &Value) -> Vec<Event> {
         match id {
+            _ if id == self.prompt_id => return self.finish_prompt(result),
             1 => {
                 if result["protocolVersion"] != 1 {
                     return vec![Event::Failed { message: "dsh ACP does not support protocol version 1".into() }];
@@ -456,7 +470,6 @@ impl Acp {
                 None => self.send_prompt(req, 5),
             },
             4 => self.send_prompt(req, 5),
-            5 => return self.finish_prompt(result),
             _ => {}
         }
         vec![]
@@ -468,6 +481,7 @@ impl Acp {
     fn send_prompt(&mut self, req: &TurnRequest, id: u64) {
         let prompt = self.prompt_blocks(req);
         self.active = true;
+        self.prompt_id = id;
         self.text.clear();
         self.piece_start = 0;
         self.calls.clear();
@@ -498,30 +512,46 @@ impl Acp {
         blocks
     }
 
-    /// The finished prompt: a non-`end_turn` stop is a failure; otherwise report the running
-    /// calls, the consumption, and the answer.
+    /// The finished prompt. One that ended at something auto mode left out is followed by another
+    /// (see [`go_on`]), and the turn goes on. Else a non-`end_turn` stop is a failure, unless a
+    /// skip is what stopped an agent that had something to say; otherwise report the running calls,
+    /// the consumption, and the answer.
     fn finish_prompt(&mut self, result: &Value) -> Vec<Event> {
         self.active = false;
         self.elicitations.clear();
-        if result["stopReason"] != "end_turn" {
-            return vec![Event::Failed {
-                message: format!("{} stopped: {}", self.agent.label(), result["stopReason"].as_str().unwrap_or("unknown reason")),
-            }];
+        let stop = result["stopReason"].as_str().unwrap_or("unknown reason");
+        let at_a_skip = self.stopped_at_a_skip(stop);
+        let failed = vec![Event::Failed { message: format!("{} stopped: {stop}", self.agent.label()) }];
+        if stop != "end_turn" && !at_a_skip {
+            return failed;
         }
-        let running = self.calls.values().filter(|c| c["kind"] == "execute" && c["status"] == "in_progress").count();
-        let mut out: Vec<Event> = self.thought_so_far().into_iter().collect();
-        out.extend(self.results_in_order(true));
-        out.extend(self.piece_so_far());
-        out.extend(kael_shared::domain::background::notice(running, false).filter(|_| running > 0).map(Event::Hint));
-        if let Some(usage) = prompt_usage::reported(&result["usage"], self.usage.context_tokens,
-                self.usage.window_tokens) {
-            self.usage = usage;
-        }
+        let nothing_known = Usage { measurement: Measurement::Unavailable, context_tokens: self.usage.context_tokens, window_tokens: self.usage.window_tokens, ..Usage::default() };
+        let prompt = prompt_usage::reported(&result["usage"], self.usage.context_tokens, self.usage.window_tokens).unwrap_or(nothing_known);
+        let consumed = self.consumed.map_or(prompt, |before| add(before, prompt));
+        self.consumed = Some(consumed);
         if self.agent == Agent::Antigravity {
             if let Some(notice) = inline_quota_notice(&self.text) {
                 return vec![Event::Failed { message: notice.to_string() }];
             }
         }
+        let mut out: Vec<Event> = self.thought_so_far().into_iter().collect();
+        out.extend(self.close_refused());
+        let said = self.piece_so_far();
+        if at_a_skip {
+            if let Some(went_on) = self.go_on(stop) {
+                out.extend(said);
+                out.push(went_on);
+                return out;
+            }
+            if !matches!(stop, "end_turn" | "cancelled" | "refusal") {
+                return failed;
+            }
+        }
+        out.extend(self.results_in_order(true));
+        out.extend(said);
+        let running = self.calls.iter().filter(|(id, call)| self.still_runs(id, call)).count();
+        out.extend(kael_shared::domain::background::notice(running, false).filter(|_| running > 0).map(Event::Hint));
+        self.usage = consumed;
         out.push(finish_or_empty(&self.text, self.session.clone(), self.usage, ""));
         out
     }

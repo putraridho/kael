@@ -175,13 +175,23 @@ impl CodexBackend {
     /// has an id (`turn/start` has not answered yet) or once it ended: the message then waits
     /// in the person's queue and runs as the next turn.
     pub(super) fn steer_request(&self, text: &str) -> Option<String> {
+        let (id, line) = self.steer(text)?;
+        self.state().steers.insert(id, text.to_string());
+        Some(line)
+    }
+
+    /// A message of Kael's own into the running turn, of which the person is told nothing.
+    fn steer_quietly(&self, text: &str) -> Option<String> {
+        self.steer(text).map(|(_, line)| line)
+    }
+
+    fn steer(&self, text: &str) -> Option<(u64, String)> {
         let mut state = self.state();
         let (Some(thread), Some(turn)) = (state.thread_id.clone(), state.turn_id.clone()) else { return None };
         let id = FIRST_STEER_ID + state.next_steer_id;
         state.next_steer_id += 1;
-        state.steers.insert(id, text.to_string());
         let params = json!({"threadId": thread, "input": [{"type": "text", "text": text, "text_elements": []}], "expectedTurnId": turn});
-        Some(json!({"id": id, "method": "turn/steer", "params": params}).to_string())
+        Some((id, json!({"id": id, "method": "turn/steer", "params": params}).to_string()))
     }
 
     /// The server took the message into the running turn ([`Event::Steered`]), or refused it
