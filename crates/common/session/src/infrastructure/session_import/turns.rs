@@ -51,7 +51,9 @@ impl TurnBuilder {
     /// [`TurnBuilder::prompt`], where the app says itself which one it is. One that was not
     /// answered was taken back when another one takes its number.
     pub(super) fn prompt_numbered(&mut self, number: usize, text: &str) {
-        self.open.take_if(|open| open.number == number && !open.is_answered());
+        if let Some(taken_back) = self.open.take_if(|open| open.number == number && !open.is_answered()) {
+            self.left_out(&taken_back.turn.prompt);
+        }
         self.start(number, text);
     }
 
@@ -115,13 +117,16 @@ impl TurnBuilder {
         turn.tools.len() - 1
     }
 
+    /// The model has `text` and the person's turns don't show it.
+    pub(super) fn left_out(&mut self, text: &str) {
+        self.inputs.push_str(text);
+        self.inputs.push('\n');
+    }
+
     /// Keeps every text in what a tool got, of which a summary shows one line.
     fn got(&mut self, input: &Value) {
         match input {
-            Value::String(text) => {
-                self.inputs.push_str(text);
-                self.inputs.push('\n');
-            }
+            Value::String(text) => self.left_out(text),
             Value::Array(all) => all.iter().for_each(|one| self.got(one)),
             Value::Object(all) => all.values().for_each(|one| self.got(one)),
             _ => {}
@@ -159,6 +164,8 @@ impl TurnBuilder {
         open.turn.ok = answered || open.went_on;
         if answered || !open.unsure {
             self.done.push(open);
+        } else {
+            self.left_out(&open.turn.prompt);
         }
     }
 
@@ -216,6 +223,14 @@ const ADDED: &[&str] = &[
     "<user_instructions>",
     "<user_shell_command>",
 ];
+
+/// Of [`ADDED`], what comes from something the person did: a shell line, a command, a review.
+const DONE_BY_PERSON: &[&str] = &["<bash-", "<command-", "<local-command-", "<user_action>", "<user_shell_command>"];
+
+/// Whether an added message has what the person themselves put into the chat.
+pub(super) fn is_of_person(text: &str) -> bool {
+    DONE_BY_PERSON.iter().any(|start| text.trim_start().starts_with(start))
+}
 
 /// A "user" message the person did not type: injected context and command wrappers.
 pub(super) fn is_injected(text: &str) -> bool {

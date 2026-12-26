@@ -1,5 +1,6 @@
 //! Codex rollout files: finding them, the project they belong to, and their turns.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
@@ -8,7 +9,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::lines::{each_line, read_json, Part};
-use super::turns::{is_injected, tool_summary, TurnBuilder, PICTURE};
+use super::turns::{inside, is_injected, is_of_person, tool_summary, TurnBuilder, PICTURE};
 use super::About;
 use kael_backend::ProviderId;
 use crate::domain::own_chat::ChatNow;
@@ -28,6 +29,31 @@ pub(super) fn codex_rollouts(root: &Path) -> Vec<PathBuf> {
         }
     }
     out
+}
+
+/// Every rollout of one home, looked up once.
+pub(super) struct Rollouts {
+    now: Vec<PathBuf>,
+    home: PathBuf,
+    archived: OnceCell<Vec<PathBuf>>,
+}
+
+impl Rollouts {
+    pub(super) fn of(home: &Path) -> Self {
+        Self { now: codex_rollouts(&home.join("sessions")), home: home.to_path_buf(), archived: OnceCell::new() }
+    }
+
+    pub(super) fn now(&self) -> &[PathBuf] {
+        &self.now
+    }
+
+    /// The file of the thread, or of the segment of one, that is called `id`, also when it was
+    /// archived.
+    fn file_of(&self, id: &str) -> Option<&PathBuf> {
+        let ends = [format!("-{id}.jsonl"), format!("_{id}.jsonl")];
+        let is_it = |p: &&PathBuf| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| ends.iter().any(|end| n.ends_with(end)));
+        self.now.iter().find(is_it).or_else(|| self.archived.get_or_init(|| codex_rollouts(&self.home.join("archived_sessions"))).iter().find(is_it))
+    }
 }
 
 /// The first line of a rollout: whose thread it is.
@@ -250,6 +276,18 @@ impl CodexPayload {
         Some(without_the_editors_words(text))
     }
 
+    /// What the person put into the chat with this line that their message does not show: a shell
+    /// line and what it said, what an editor added.
+    fn beside_the_message(&self) -> impl Iterator<Item = &str> {
+        let is_theirs = self.role.as_deref() == Some("user");
+        self.content.iter().flatten().filter_map(|p| p.text.as_deref()).filter(move |text| is_theirs && (is_of_person(text) || text.trim_start().starts_with(IN_AN_EDITOR)))
+    }
+
+    /// The command the person ran themselves (`!ls`).
+    fn shell_line(&self) -> Option<&str> {
+        self.beside_the_message().find(|text| text.trim_start().starts_with("<user_shell_command>")).and_then(|text| inside(text, "command"))
+    }
+
     /// What a review that the person asked for is of, where it begins.
     fn reviews(&self) -> Option<&str> {
         match (self.kind.as_deref(), &self.item) {
@@ -290,11 +328,15 @@ const MOST_COPIES: usize = 16;
 /// The turns of a rollout, after those of the thread it is a copy of; an error when that one is
 /// gone, since Codex can't go on with the copy then either.
 pub(super) fn codex_turns(path: &Path, part: Part) -> std::io::Result<ChatNow> {
+    turns_of(path, part, &OnceCell::new())
+}
+
+fn turns_of(path: &Path, part: Part, rollouts: &OnceCell<Rollouts>) -> std::io::Result<ChatNow> {
     let mut files = vec![(path.to_path_buf(), part)];
     if part == Part::Whole {
         let mut base = Meta::read(path).and_then(|m| m.history_base);
         while let Some(from) = base.take() {
-            let original = rollout_of(path, &from.thread_id).filter(|_| files.len() < MOST_COPIES);
+            let original = rollouts.get_or_init(|| Rollouts::of(home_of(path).unwrap_or(path))).file_of(&from.thread_id).filter(|_| files.len() < MOST_COPIES).cloned();
             let original = original.ok_or_else(|| std::io::Error::other("the chat it is a copy of is gone, and its beginning with it"))?;
             base = Meta::read(&original).and_then(|m| m.history_base);
             files.push((original, Part::Start(from.end_byte_offset)));
@@ -325,6 +367,14 @@ struct Chat {
 impl Chat {
     fn add(&mut self, payload: &CodexPayload) {
         let turns = &mut self.turns;
+        payload.beside_the_message().for_each(|text| turns.left_out(text));
+        if let Some(command) = payload.shell_line() {
+            if !(self.works && self.asked) {
+                turns.prompt_beside(&format!("!{command}"));
+            }
+            turns.tool(tool_summary("bash", Some(command)), &Value::Null);
+            return;
+        }
         if let Some(typed) = payload.typed() {
             if self.works && std::mem::replace(&mut self.asked, true) {
                 turns.goes_on();
@@ -355,14 +405,6 @@ impl Chat {
             _ => {}
         }
     }
-}
-
-/// The file of the thread, or of the segment of one, that is called `id`, in the same home as
-/// `path`, also when it was archived.
-fn rollout_of(path: &Path, id: &str) -> Option<PathBuf> {
-    let home = home_of(path)?;
-    let ends = [format!("-{id}.jsonl"), format!("_{id}.jsonl")];
-    ["sessions", "archived_sessions"].iter().flat_map(|folder| codex_rollouts(&home.join(folder))).find(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| ends.iter().any(|end| n.ends_with(end))))
 }
 
 /// The names given in Codex, by thread: the last one of each counts.
@@ -401,7 +443,7 @@ fn first_message(path: &Path, end: u64) -> Option<String> {
 /// What a list shows of the chat; `None` for one that a program ran, one without a message, and a
 /// copy that nothing was sent to yet. A chat that the person went back in begins in the file it
 /// went on from.
-pub(super) fn codex_about(path: &Path, meta: Meta, names: &HashMap<String, String>) -> Option<About> {
+pub(super) fn codex_about(path: &Path, meta: Meta, names: &HashMap<String, String>, rollouts: &OnceCell<Rollouts>) -> Option<About> {
     if meta.is_a_programs() {
         return None;
     }
@@ -410,13 +452,13 @@ pub(super) fn codex_about(path: &Path, meta: Meta, names: &HashMap<String, Strin
     let is_a_copy = meta.history_base.is_some();
     let mut base = meta.history_base.filter(|_| !segment_of(path, &id).is_none_or(|segment| segment.is_empty()));
     for _ in 0..MOST_COPIES {
-        let Some((before, end)) = base.take().and_then(|from| Some((rollout_of(path, &from.thread_id)?, from.end_byte_offset))) else { break };
-        first = first_message(&before, HEAD.min(end)).or(first);
-        base = Meta::read(&before)?.history_base;
+        let Some((before, end)) = base.take().and_then(|from| Some((rollouts.get()?.file_of(&from.thread_id)?, from.end_byte_offset))) else { break };
+        first = first_message(before, HEAD.min(end)).or(first);
+        base = Meta::read(before)?.history_base;
     }
     let is_small = path.metadata().is_ok_and(|m| m.len() < NEAR);
     let has_gone_back = segment_of(path, &id).is_some_and(|segment| !segment.is_empty()) || !is_a_copy;
-    if let Some(turn) = (is_small && has_gone_back && first.is_some()).then(|| codex_turns(path, Part::Whole).ok()?.turns.into_iter().next()).flatten() {
+    if let Some(turn) = (is_small && has_gone_back && first.is_some()).then(|| turns_of(path, Part::Whole, rollouts).ok()?.turns.into_iter().next()).flatten() {
         first = Some(turn.prompt);
     }
     Some(About { name: names.get(&id).cloned(), id, first: first? })

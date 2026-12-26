@@ -194,9 +194,12 @@ fn codex_calls_say_what_they_ran_and_everything_they_got_is_kept() {
     assert!(chat.inputs.contains("cat .env") && chat.inputs.contains("c.txt"), "{}", chat.inputs);
 }
 
+fn at(ms: u64, line: String) -> String {
+    line.replace("\"sessionId\"", &format!("\"_meta\":{{\"agentTimestampMs\":{ms}}},\"sessionId\""))
+}
+
 #[test]
 fn grok_gives_the_number_of_a_message_that_was_taken_back_to_the_next() {
-    let at = |ms: u64, line: String| line.replace("\"sessionId\"", &format!("\"_meta\":{{\"agentTimestampMs\":{ms}}},\"sessionId\""));
     let shell = |command: &str| grok_update("user_message_chunk", &format!(",\"content\":{{\"type\":\"text\",\"text\":\"{command}\",\"_meta\":{{\"bash_command\":\"{command}\"}}}},\"_meta\":{{}}")) + &grok_update("tool_call", ",\"title\":\"Execute\"");
     let of_grok = grok_asks(2, "a task ended").replace("\"promptIndex\"", "\"syntheticPrompt\":true,\"promptIndex\"");
     let ok = || grok_says("agent_message_chunk", "ok");
@@ -253,6 +256,53 @@ fn an_antigravity_chat_of_one_message_is_found_by_what_it_says() {
     let step = |said: &str| format!("{{\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"content\":\"{said}\"}}\n");
     write(&homes.antigravity.join("brain/kaels/.system_generated/logs/transcript.jsonl"), &(step("only here") + &step("more\\n\\n(kael: a note")));
     assert_eq!(all(&homes, &project).len(), 1, "a copy that Kael went on in is not the person's");
+}
+
+#[test]
+fn a_message_that_began_one_antigravity_chat_begins_no_other() {
+    let (homes, project) = home("agy-one-each");
+    let other = homes.claude.clone();
+    let typed = |text: &str, folder: &Path, rest: &str| format!("{{\"display\":\"{text}\",\"workspace\":{}{rest}}}\n", json(folder));
+    let at = |ms: u64| format!(",\"timestamp\":{ms}");
+    let begins = |id: &str, first: &str, created: &str| {
+        let step = format!("{{\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"created_at\":\"{created}\",\"content\":\"{first}\"}}\n");
+        write(&homes.antigravity.join(format!("brain/{id}/.system_generated/logs/transcript.jsonl")), &step);
+    };
+    let ids = || all(&homes, &project).into_iter().map(|f| f.id).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+    let history = homes.antigravity.join("history.jsonl");
+    write(&history, &(typed("continue", &project, "") + &typed("more", &project, ",\"conversationId\":\"mine-1\"")));
+    begins("mine-1", "continue", "");
+    begins("an-editors", "continue", "");
+    assert_eq!(ids(), ["mine-1"], "the only one that was typed is the first message of mine-1");
+    write(&history, &(typed("go", &project, &at(1_798_279_200_000)) + &typed("go", &other, &at(1_798_286_400_000))));
+    begins("here", "go", "2026-12-26T10:00:03Z");
+    begins("there", "go", "2026-12-26T12:00:03Z");
+    begins("much-later", "go", "2026-12-26T15:00:00Z");
+    assert_eq!(ids(), ["here"]);
+}
+
+#[test]
+fn what_no_message_shows_is_kept_for_the_privacy_rules() {
+    let inputs = |source, name: &str, file: &str, text: &str| {
+        let path = temp(name).join(file);
+        write(&path, text);
+        load_all(source, if source == Source::Grok { path.parent().unwrap() } else { &path }).unwrap()
+    };
+    let shell = "<user_shell_command>\\n<command>\\ncat secrets/key\\n</command>\\n<result>\\nExit code: 0\\n</result>\\n</user_shell_command>";
+    let text = [codex_user("user.text", "hi"), codex_answer("ok"), codex_user("user.shell", shell), codex_user("user.text", "# Context from my IDE setup:\\n## Active file: secrets/open\\n## My request for Codex:\\nfix")].concat();
+    let chat = inputs(Source::Codex, "unseen-codex", "chat.jsonl", &text);
+    assert_eq!(prompts(&chat.turns), ["hi", "!cat secrets/key", "fix"]);
+    assert!(chat.inputs.contains("secrets/key") && chat.inputs.contains("secrets/open"));
+    let blocks = "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"<ide_selection>secrets/open</ide_selection>\"},{\"type\":\"text\",\"text\":\"fix\"}]}";
+    let shell = "<bash-input>cat secrets/key</bash-input>";
+    let file = "{\"type\":\"attachment\",\"uuid\":\"c\",\"parentUuid\":\"b\",\"attachment\":{\"type\":\"selected_lines_in_ide\",\"filename\":\"secrets/lines\"}}\n".to_string();
+    let text = [claude_line("a", "", "user", blocks), claude_line("b", "a", "user", &said(shell)), file, claude_line("d", "c", "assistant", &answered("m", "ok"))].concat();
+    let chat = inputs(Source::ClaudeCode, "unseen-claude", "chat.jsonl", &text);
+    assert!(["secrets/open", "secrets/key", "secrets/lines"].iter().all(|name| chat.inputs.contains(name)), "{}", chat.inputs);
+    let text = [at(1, grok_asks(0, "read secrets/key")), at(2, grok_asks(0, "hi")), grok_says("agent_message_chunk", "ok")].concat();
+    let chat = inputs(Source::Grok, "unseen-grok", "updates.jsonl", &text);
+    assert_eq!(prompts(&chat.turns), ["hi"]);
+    assert!(chat.inputs.contains("secrets/key"), "Grok gives it to the model all the same");
 }
 
 #[test]

@@ -22,6 +22,13 @@ fn rig_with_a_chat(name: &str) -> (Rig, PathBuf) {
     (Rig { repl, out, err, dir }, file)
 }
 
+/// A REPL that shows a chat of Claude Code's.
+pub(crate) async fn rig_reading(name: &str) -> Rig {
+    let (mut r, _) = rig_with_a_chat(name);
+    said(&mut r, "/resume 1").await;
+    r
+}
+
 async fn said(r: &mut Rig, line: &str) -> String {
     r.out.clear();
     run(r, line).await;

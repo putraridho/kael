@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::lines::{each_line, read_json, Part};
-use super::turns::{is_injected, tool_summary, TurnBuilder, PICTURE};
+use super::turns::{is_injected, is_of_person, tool_summary, TurnBuilder, PICTURE};
 use super::{has_kaels_note, About};
 use kael_backend::ProviderId;
 use crate::domain::own_chat::ChatNow;
@@ -179,6 +179,8 @@ impl Pieces {
         }
         if !self.of_person {
             turns.answer(&text, self.model.as_deref());
+        } else if is_of_person(&text) {
+            turns.left_out(&text);
         } else if !self.of_grok && !is_injected(&text) {
             match self.number {
                 Some(number) => turns.prompt_numbered(number, &text),

@@ -13,8 +13,9 @@ use serde_json::Value;
 
 use super::lines::{each_line, read_json, Part};
 use super::turns::{inside, is_injected, tool_summary, TurnBuilder, PICTURE};
-use super::{has_kaels_note, is_an_id, modified_ms, About, MAX_FOUND};
+use super::{has_kaels_note, is_an_id, modified_ms, About};
 use kael_backend::ProviderId;
+use kael_shared::domain::utc::parse_utc;
 use crate::domain::own_chat::ChatNow;
 
 const LOGS: &str = ".system_generated/logs";
@@ -31,35 +32,86 @@ struct Typed {
     conversation_id: Option<String>,
     /// What was typed.
     display: Option<String>,
+    /// When, in ms since 1970.
+    timestamp: Option<u64>,
 }
 
-/// The chats of the project: the folder of each. What was typed first in a chat is written down
-/// before the chat has an id, so a chat of a single message is found by what it says, unless the
-/// same was typed in another project too.
-pub(super) fn antigravity_chats(home: &Path, is_project: &dyn Fn(&Path) -> bool) -> Vec<PathBuf> {
-    let mut known: HashMap<String, bool> = HashMap::new();
-    let (mut ids, mut elsewhere) = (HashSet::new(), HashSet::new());
-    let mut firsts: HashMap<String, bool> = HashMap::new();
+/// A message that was typed before its chat had an id.
+struct First {
+    at: Option<u64>,
+    is_here: bool,
+}
+
+/// What was typed before a chat had an id, by its text: each begins one chat.
+#[derive(Default)]
+struct Firsts(HashMap<String, Vec<First>>);
+
+/// How long after it was typed the first message of a chat can be written down there.
+const SAME_TIME: u64 = 10 * 60 * 1000;
+
+impl Firsts {
+    /// Takes out the one that began a chat whose first message is `text`, from `at`, and says
+    /// whether it was typed in this project. Without times, not when the same was typed elsewhere too.
+    fn take(&mut self, text: &str, at: Option<u64>) -> bool {
+        let Some(typed) = self.0.get_mut(text) else { return false };
+        let apart = |first: &First| first.at.zip(at).map(|(typed, begun)| typed.abs_diff(begun));
+        let nearest = typed.iter().enumerate().map(|(i, first)| (apart(first).unwrap_or(SAME_TIME), i)).filter(|(apart, _)| *apart <= SAME_TIME).min();
+        let Some((_, i)) = nearest else { return false };
+        let is_sure = apart(&typed[i]).is_some() || typed.iter().all(|first| first.is_here);
+        typed.swap_remove(i).is_here && is_sure
+    }
+}
+
+/// The chats of the project: the folder of each, without `kaels`. What was typed first in a chat is
+/// written down before the chat has an id, so a chat of a single message is found by what it says
+/// and when, once each chat that is known has its own first message.
+pub(super) fn antigravity_chats(home: &Path, is_project: &dyn Fn(&Path) -> bool, kaels: &HashSet<String>) -> Vec<PathBuf> {
+    let mut folders: HashMap<String, bool> = HashMap::new();
+    let mut known: HashMap<String, (bool, HashSet<String>)> = HashMap::new();
+    let mut firsts = Firsts::default();
     let _ = each_line(&home.join("history.jsonl"), Part::End(RECENT), |line| {
-        if let Some(Typed { workspace: Some(folder), conversation_id, display }) = read_json(line) {
-            let here = *known.entry(folder).or_insert_with_key(|folder| is_project(Path::new(folder)));
-            match (conversation_id.filter(|id| is_an_id(id)), display) {
-                (Some(id), _) if here => _ = ids.insert(id),
-                (Some(id), _) => _ = elsewhere.insert(id),
-                (None, Some(typed)) => *firsts.entry(typed.trim().to_string()).or_insert(true) &= here,
-                (None, None) => {}
+        if let Some(Typed { workspace: Some(folder), conversation_id, display, timestamp: at }) = read_json(line) {
+            let is_here = *folders.entry(folder).or_insert_with_key(|folder| is_project(Path::new(folder)));
+            let typed = display.map(|text| text.trim().to_string());
+            match conversation_id.filter(|id| is_an_id(id)) {
+                Some(id) => {
+                    let chat = known.entry(id).or_default();
+                    chat.0 |= is_here;
+                    chat.1.extend(typed);
+                }
+                None => typed.into_iter().for_each(|text| firsts.0.entry(text).or_default().push(First { at, is_here })),
             }
         }
         ControlFlow::Continue(())
     });
     let brain = home.join("brain");
-    if firsts.values().any(|here| *here) {
-        let mut unknown: Vec<(u64, String)> = std::fs::read_dir(&brain).into_iter().flatten().flatten().filter_map(|e| Some((e.path(), e.file_name().into_string().ok()?))).filter(|(_, id)| is_an_id(id) && !ids.contains(id) && !elsewhere.contains(id)).map(|(path, id)| (modified_ms(&conversation(&path)), id)).collect();
-        unknown.sort_unstable_by(|a, b| b.cmp(a));
-        let is_here = |id: &String| first_message(&brain.join(id)).is_some_and(|first| firsts.get(&first).copied().unwrap_or(false));
-        ids.extend(unknown.into_iter().map(|(_, id)| id).take(MAX_FOUND).filter(is_here));
+    if firsts.0.values().flatten().any(|first| first.is_here) {
+        for (id, (_, typed)) in &known {
+            if let Some((text, at)) = begins_with(&brain.join(id)).filter(|(text, _)| !typed.contains(text)) {
+                firsts.take(&text, at);
+            }
+        }
+        let mut unknown: Vec<(u64, String)> = std::fs::read_dir(&brain).into_iter().flatten().flatten().filter_map(|e| Some((e.path(), e.file_name().into_string().ok()?))).filter(|(_, id)| is_an_id(id) && !known.contains_key(id) && !kaels.contains(id)).map(|(path, id)| (modified_ms(&conversation(&path)), id)).collect();
+        unknown.sort_unstable();
+        for (_, id) in unknown {
+            let is_here = begins_with(&brain.join(&id)).is_some_and(|(text, at)| firsts.take(&text, at));
+            known.insert(id, (is_here, HashSet::new()));
+        }
     }
-    ids.into_iter().map(|id| brain.join(id)).collect()
+    known.into_iter().filter(|(_, (is_here, _))| *is_here).map(|(id, _)| brain.join(id)).collect()
+}
+
+/// The first message of a chat, and when it was sent, in ms since 1970.
+fn begins_with(chat: &Path) -> Option<(String, Option<u64>)> {
+    let mut first = None;
+    each_line(&conversation(chat), Part::Start(HEAD), |line| {
+        let Some(step) = read_json::<Step>(line) else { return ControlFlow::Continue(()) };
+        let Some(typed) = step.typed() else { return ControlFlow::Continue(()) };
+        first = Some((typed.trim().to_string(), step.created_at.as_deref().and_then(parse_utc).map(|at| at * 1000)));
+        ControlFlow::Break(())
+    })
+    .ok()?;
+    first
 }
 
 pub(super) fn conversation(chat: &Path) -> PathBuf {
@@ -79,8 +131,19 @@ struct Step {
     kind: Option<String>,
     content: Option<Value>,
     model: Option<String>,
+    created_at: Option<String>,
     #[serde(default)]
     tool_calls: Vec<ToolCall>,
+}
+
+impl Step {
+    /// What the person typed, when this is a message of theirs.
+    fn typed(&self) -> Option<&str> {
+        let is_theirs = self.kind.as_deref() == Some("USER_INPUT") && self.source.as_deref() == Some("USER_EXPLICIT");
+        let text = is_theirs.then(|| self.content.as_ref().and_then(Value::as_str).unwrap_or_default())?;
+        let typed = inside(text, "USER_REQUEST").unwrap_or(text);
+        (typed.is_empty() || !is_injected(typed)).then_some(if typed.is_empty() { PICTURE } else { typed })
+    }
 }
 
 #[derive(Deserialize)]
@@ -103,21 +166,13 @@ pub(super) fn antigravity_turns(chat: &Path, part: Part) -> std::io::Result<Chat
     let mut turns = TurnBuilder::new(ProviderId::Gemini);
     each_line(&conversation(chat), part, |line| {
         let Some(step) = read_json::<Step>(line) else { return ControlFlow::Continue(()) };
-        let text = step.content.as_ref().and_then(Value::as_str).unwrap_or_default();
-        match (step.kind.as_deref(), step.source.as_deref()) {
-            (Some("USER_INPUT"), Some("USER_EXPLICIT")) => {
-                let typed = inside(text, "USER_REQUEST").unwrap_or(text);
-                if typed.is_empty() || !is_injected(typed) {
-                    turns.prompt(if typed.is_empty() { PICTURE } else { typed });
-                }
+        if let Some(typed) = step.typed() {
+            turns.prompt(typed);
+        } else if step.kind.as_deref() == Some("PLANNER_RESPONSE") {
+            turns.answer(step.content.as_ref().and_then(Value::as_str).unwrap_or_default(), step.model.as_deref());
+            for call in &step.tool_calls {
+                turns.tool(call.summary(), &call.args);
             }
-            (Some("PLANNER_RESPONSE"), _) => {
-                turns.answer(text, step.model.as_deref());
-                for call in &step.tool_calls {
-                    turns.tool(call.summary(), &call.args);
-                }
-            }
-            _ => {}
         }
         ControlFlow::Continue(())
     })?;

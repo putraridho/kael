@@ -76,7 +76,9 @@ pub(super) fn refresh(app: &mut App, repl: &Repl) {
     app.git = git_line(repl.engine.dir());
     app.context = repl.context_percent();
     app.session_name = repl.engine.sessions.name().map(String::from);
-    app.reading = repl.engine.sessions.reads_from();
+    if !repl.engine.is_beside() {
+        app.reading = repl.engine.sessions.reads_from();
+    }
     app.providers = provider_chips(repl);
     app.workers_are(repl.engine.orchestrate(), std::time::Instant::now());
     app.team_rule = Some(repl.team_rule());

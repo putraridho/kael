@@ -50,7 +50,7 @@ fn counted_from(log: &[TurnRecord]) -> usize {
         chars += record_chars(r);
         chars <= READ_CHARS
     };
-    log.len() - log.iter().rev().take_while(fits).count()
+    log.len() - log.iter().rev().take_while(fits).count().max(1).min(log.len())
 }
 
 fn record_chars(r: &TurnRecord) -> usize {
@@ -225,6 +225,12 @@ impl Sessions {
     /// size in a provider's own tokens.
     pub fn context_chars(&self) -> usize {
         self.log.iter().skip(self.counted_from).map(record_chars).sum()
+    }
+
+    /// Counts its turns as `other` does, which it has the first ones of.
+    fn counted_as(mut self, other: &Self) -> Self {
+        self.counted_from = if other.counts_all_turns() { 0 } else { counted_from(&self.log) };
+        self
     }
 
     /// Whether every turn counts in [`Sessions::context_chars`].
@@ -407,14 +413,14 @@ impl Sessions {
     pub fn rewind_to(&mut self, len: usize) -> Vec<TurnRecord> {
         let left = self.log.split_off(len.min(self.log.len()));
         self.forget_threads();
-        self.counted_from = self.counted_from.min(self.log.len());
+        self.counted_from = if self.counts_all_turns() { 0 } else { counted_from(&self.log) };
         left
     }
 
     /// A new conversation with the logged turns before `len` and no CLI session: every
     /// provider is owed those turns (a fork).
     pub fn forked(&self, len: usize) -> Self {
-        Self { log: self.log.iter().take(len).cloned().collect(), counted_from: self.counted_from.min(len), uncensored_before: self.uncensored_before, ..Self::default() }.with_security_of(self)
+        Self { log: self.log.iter().take(len).cloned().collect(), uncensored_before: self.uncensored_before, ..Self::default() }.counted_as(self).with_security_of(self)
     }
 
     /// Takes back the note [`Sessions::record_undo`] left, while it is still the last turn
@@ -645,6 +651,18 @@ mod tests {
         assert_eq!(s.missed_turns(ProviderId::Codex), 1);
         s.push_unseen(rec(ProviderId::Codex, "moved on", "", &[], false));
         assert!(!s.is_only_read(), "a message that another model took over was sent too");
+    }
+
+    #[test]
+    fn a_long_chat_counts_its_last_turns_wherever_it_ends() {
+        let long = |chars: usize| rec(ProviderId::Codex, &"y".repeat(chars), "", &[], true);
+        let read = |log| Sessions::reading(OwnChat { provider: ProviderId::Codex, thread: "t-1".into(), path: "/c/t-1.jsonl".into(), turns: 2 }, log);
+        assert!(read(vec![long(10), long(READ_CHARS + 1)]).context_chars() > READ_CHARS, "the last turn always counts");
+        let mut s = read(vec![long(READ_CHARS / 4); 40]);
+        let whole = s.context_chars();
+        assert!(whole > READ_CHARS / 2 && s.forked(5).context_chars() == whole);
+        s.rewind_to(5);
+        assert_eq!(s.context_chars(), whole);
     }
 
     #[test]

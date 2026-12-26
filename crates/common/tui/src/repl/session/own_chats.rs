@@ -104,4 +104,4 @@ fn reading_lines(app: &str, info: &SessionInfo, now_ms: u64, width: usize, lk: &
 
 #[cfg(test)]
 #[path = "own_chats_tests.rs"]
-mod tests;
+pub(crate) mod tests;

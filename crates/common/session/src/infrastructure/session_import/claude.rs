@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::lines::{each_line, read_json, Part};
-use super::turns::{inside, is_injected, tool_summary, TurnBuilder, PICTURE};
+use super::turns::{inside, is_injected, is_of_person, tool_summary, TurnBuilder, PICTURE};
 use super::About;
 use kael_backend::ProviderId;
 use crate::domain::own_chat::ChatNow;
@@ -73,6 +73,8 @@ struct Attachment {
     prompt: Option<Value>,
     /// `prompt`, or what else waits in the queue (a task's end, a shell line).
     command_mode: Option<String>,
+    /// A file that the model was shown: one the person named, or what an editor had open.
+    filename: Option<String>,
 }
 
 impl Attachment {
@@ -181,6 +183,18 @@ impl ClaudeLine {
         }
     }
 
+    /// What came into the chat with this line that no message shows: what an editor or a shell
+    /// line added, and the names of files.
+    fn beside_the_message(&self) -> Vec<&str> {
+        let texts: Vec<&str> = match self.message.as_ref().filter(|_| self.is("user")).and_then(|m| m.content.as_ref()) {
+            Some(ClaudeContent::Text(text)) => vec![text],
+            Some(ClaudeContent::Blocks(blocks)) => blocks.iter().filter_map(|b| if let ClaudeBlock::Text { text } = b { Some(text.as_str()) } else { None }).collect(),
+            None => Vec::new(),
+        };
+        let files = self.attachment.as_ref().and_then(|a| a.filename.as_deref());
+        texts.into_iter().filter(|text| is_of_person(text) || text.trim_start().starts_with("<ide_")).chain(files).collect()
+    }
+
     /// Whether the model said this, and not the app in its place (an error, a stopped turn).
     fn is_an_answer(&self) -> bool {
         self.is("assistant") && !self.is_api_error_message && self.message.as_ref().is_some_and(|m| m.model.as_deref() != Some("<synthetic>"))
@@ -209,6 +223,7 @@ pub(super) fn claude_turns(path: &Path, part: Part) -> std::io::Result<ChatNow> 
     let counts = lines_that_count(&lines, part == Part::Whole);
     let mut turns = TurnBuilder::new(ProviderId::Claude);
     for (line, _) in lines.into_iter().zip(counts).filter(|(_, counts)| *counts) {
+        line.beside_the_message().into_iter().for_each(|text| turns.left_out(text));
         match line.typed() {
             Some(Typed::Message(text)) => {
                 if line.is("attachment") {

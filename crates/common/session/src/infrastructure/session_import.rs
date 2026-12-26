@@ -171,21 +171,22 @@ pub fn discover(homes: &Homes, project: &Path, apps: &[Source], kaels: &HashSet<
     let is_project = |folder: &Path| session_file::project_key(folder) == key;
     let is_elsewhere = |folder: &Path| folder.is_dir() && !Path::new(&session_file::project_key(folder)).starts_with(&key);
     let mut files: Vec<(Source, PathBuf, Option<codex::Meta>)> = Vec::new();
+    let codex_files = std::cell::OnceCell::new();
     for source in apps {
         match source {
             Source::ClaudeCode => files.extend(claude_dirs(&homes.claude, project).iter().flat_map(|dir| claude_files(dir)).map(|p| (*source, p, None))),
             Source::Codex => {
-                let mut rollouts: Vec<_> = codex::codex_rollouts(&homes.codex.join("sessions")).into_iter().map(|p| (modified_ms(&p), p)).collect();
+                let mut rollouts: Vec<_> = codex_files.get_or_init(|| codex::Rollouts::of(&homes.codex)).now().iter().map(|p| (modified_ms(p), p)).collect();
                 rollouts.sort_unstable_by(|a, b| b.cmp(a));
-                let newest = rollouts.into_iter().take(MAX_CODEX_SCANNED).map(|(_, p)| p);
+                let newest = rollouts.into_iter().take(MAX_CODEX_SCANNED).map(|(_, p)| p.clone());
                 files.extend(codex::codex_threads(newest, is_project).into_iter().map(|(p, meta)| (*source, p, Some(meta))));
             }
-            Source::Antigravity => files.extend(antigravity::antigravity_chats(&homes.antigravity, &is_project).into_iter().map(|p| (*source, p, None))),
+            Source::Antigravity => files.extend(antigravity::antigravity_chats(&homes.antigravity, &is_project, kaels).into_iter().map(|p| (*source, p, None))),
             Source::Grok => files.extend(grok::grok_chats(&homes.grok.join("sessions"), &is_project).into_iter().map(|p| (*source, p, None))),
         }
     }
     let mut files: Vec<_> = files.into_iter().map(|(source, path, meta)| (modified_ms(&conversation(source, &path)), source, path, meta)).collect();
-    files.sort_by_key(|(at, ..)| std::cmp::Reverse(*at));
+    files.sort_by(|(a, _, one, _), (b, _, other, _)| b.cmp(a).then_with(|| one.cmp(other)));
     let names = if apps.contains(&Source::Codex) { codex::codex_names(&homes.codex) } else { Default::default() };
     let mut left: Vec<(Source, usize)> = apps.iter().map(|app| (*app, MAX_FOUND)).collect();
     files
@@ -194,7 +195,7 @@ pub fn discover(homes: &Homes, project: &Path, apps: &[Source], kaels: &HashSet<
             let left = left.iter_mut().find(|(app, left)| *app == source && *left > 0).map(|(_, left)| left)?;
             let about = match source {
                 Source::ClaudeCode => claude::claude_about(&path, &is_elsewhere),
-                Source::Codex => codex::codex_about(&path, meta?, &names),
+                Source::Codex => codex::codex_about(&path, meta?, &names, &codex_files),
                 Source::Antigravity => antigravity::antigravity_about(&path),
                 Source::Grok => grok::grok_about(&path),
             }?;
