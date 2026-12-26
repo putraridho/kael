@@ -257,6 +257,11 @@ fn adds_and_deletes_in_its_home() {
     std::fs::remove_file(home.at("claude.liar")).unwrap();
     assert_eq!(home.delete("demo", &FROM_MARKETPLACES), [Ok(()), Ok(())]);
     assert!(home.have().is_empty() && home.yeses() == 0);
+    for provider in ["claude", "codex"] {
+        let at = std::fs::read_to_string(home.at(&format!("{provider}.at"))).unwrap();
+        let project = home.at("project").canonicalize().unwrap();
+        assert!(at.lines().all(|at| !Path::new(at).starts_with(&project)), "what is for all projects is done outside of this one: {at}");
+    }
 
     write(&home.at("claude.other"), "");
     let demo = home.read("~/shop", "demo");

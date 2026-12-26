@@ -12,6 +12,7 @@ use super::marketplaces::known_as;
 use super::{is_antigravitys, Offer, Origin, Repo, Source, Stop, ToAdd, FROM_MARKETPLACES, STOPPED};
 use crate::infrastructure::mcp_health_check::run_command;
 use crate::infrastructure::mcp_list::Provider;
+use crate::infrastructure::mcp_project_servers::outside;
 use crate::infrastructure::plugin_list::Sources;
 
 /// Claude Code gives a clone two minutes, and an npm install one.
@@ -21,13 +22,15 @@ const JSON: &str = "--json";
 const KEEPS_DATA: &str = "--keep-data";
 
 /// Run `<provider> plugin <words>`, which says what came of it as JSON. A Claude Code that is too
-/// old for that says it in words.
+/// old for that says it in words. It runs outside the project in `dir`, because what it does is for all of
+/// the person's projects.
 fn run(dir: &Path, provider: Provider, words: &[&str], stop: &Stop) -> Result<(), String> {
+    let dir = outside(dir).ok_or("there is no folder outside this project to run it in")?;
     let (variable, command) = provider.command();
     let bin = env_file::lookup(variable).unwrap_or_else(|| command.into());
     let once = |without: &[&str]| {
         let mut command = Command::new(&bin);
-        command.arg("plugin").args(words.iter().chain(&[JSON]).filter(|word| !without.contains(word))).current_dir(dir);
+        command.arg("plugin").args(words.iter().chain(&[JSON]).filter(|word| !without.contains(word))).current_dir(&dir);
         run_command(command, None, TIMEOUT, stop, |_| {})
     };
     let mut unknown: Vec<&str> = if FROM_MARKETPLACES.contains(&provider) { Vec::new() } else { vec![JSON] };
