@@ -316,3 +316,35 @@ fn says_what_went_wrong() {
         assert_eq!(std::fs::read_to_string(&list).unwrap(), broken);
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn what_is_a_link_is_not_read_for_codex() {
+    in_a_home("edges::reads_links");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "run by what_is_a_link_is_not_read_for_codex"]
+fn reads_links() {
+    let home = Home::here();
+    let at = |path: &str| home.at("mine/linked").join(path);
+    write(&at(".claude-plugin/plugin.json"), r#"{"name":"linked"}"#);
+    write(&at("conf/servers.json"), r#"{"mcpServers":{"srv":{"command":"srv"}}}"#);
+    write(&at("conf/hooks.json"), r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"say hi"}]}]}}"#);
+    write(&at("conf/skill/SKILL.md"), "Linked");
+    write(&at("skills/plain/SKILL.md"), "Plain");
+    write(&at("skills/a/b/c/d/e/deeper/SKILL.md"), "Deeper");
+    std::fs::create_dir_all(at("hooks")).unwrap();
+    for (to, link) in [("conf/servers.json", ".mcp.json"), ("../conf/hooks.json", "hooks/hooks.json"), ("../conf/skill", "skills/linked")] {
+        std::os::unix::fs::symlink(to, at(link)).unwrap();
+    }
+    let linked = home.read("~/mine/linked", "linked");
+    let of = |provider: Provider| linked.of(provider).unwrap();
+    let parts = |provider: Provider| (of(provider).files.parts.servers.len(), of(provider).files.parts.hooks.len(), of(provider).files.parts.skills.clone());
+    assert_eq!(parts(Provider::Codex), (0, 0, vec!["deeper".into(), "plain".into()]));
+    assert_eq!(of(Provider::Codex).without, ["what is a link"]);
+    assert_eq!(parts(Provider::Claude), (1, 1, vec!["linked".into(), "plain".into()]));
+    assert_eq!(home.add(&linked, &FROM_MARKETPLACES), [Ok(()), Ok(())]);
+    assert_eq!(home.held("linked", Provider::Codex).files.unwrap().parts.servers, []);
+}
