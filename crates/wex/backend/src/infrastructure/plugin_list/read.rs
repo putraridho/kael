@@ -413,8 +413,7 @@ impl Reading<'_> {
     fn codexs(&mut self) {
         let Some(home) = self.from.codex.clone() else { return };
         let config = self.settings(&home.join("config.toml"), true);
-        let is_settled = |state: &Value| state["trusted_hash"].is_string() || state["enabled"] == false;
-        let settled: Vec<&String> = config["hooks"]["state"].as_object().into_iter().flatten().filter(|(_, state)| is_settled(state)).map(|(hook, _)| hook).collect();
+        let is_settled = |hook: &CodexHook, old: &Value| config["hooks"]["state"][hook.key.as_str()]["enabled"] == false || yes_in_codex(&config, &hook.key).is_some_and(|yes| old[hook.key.as_str()] != yes);
         let no_hooks = has_no_hooks(&config);
         let (from, codexs) = (self.from, self.from.codexs());
         for id in codexs.own.keys().chain(codexs.asked.iter().filter(|id| !codexs.own.contains_key(*id))) {
@@ -438,11 +437,12 @@ impl Reading<'_> {
                     return State::Unused("your Codex settings turn off all plugins".into()).into();
                 }
                 let hooks = files.as_deref().filter(|_| !no_hooks).map(|files| hooks_for_codex(id, files)).unwrap_or_default();
+                let old = from.yeses.old_in_codex(id);
                 let on = if files.as_ref().is_some_and(|files| files.parts.unread.is_empty()) { State::On } else { State::Installed };
                 let stands = from.stands(Provider::Codex, id, of_project, files.as_deref_mut(), on, end);
                 match stands {
                     Stands { waits: Some(_), .. } => stands,
-                    Stands { state: State::On | State::Installed, .. } if hooks.iter().any(|hook| !settled.contains(&&hook.key)) => {
+                    Stands { state: State::On | State::Installed, .. } if hooks.iter().any(|hook| !is_settled(hook, &old)) => {
                         let given_for = if of_project.is_some() { For::ThisProject } else { For::Everywhere };
                         if let Some(files) = files.as_mut().filter(|_| !from.asks_for_none) {
                             files.look_at_all(end);
@@ -497,6 +497,12 @@ impl Reading<'_> {
 /// Whether the person's `config` for Codex turns all hooks off.
 pub(in crate::infrastructure) fn has_no_hooks(config: &Value) -> bool {
     ["hooks", "codex_hooks"].iter().any(|feature| config["features"][*feature] == false)
+}
+
+/// Codex's own yes to `hook`, as its `config` has it: another one for each version that it is for.
+pub(in crate::infrastructure) fn yes_in_codex(config: &Value, hook: &str) -> Option<Value> {
+    let state = &config["hooks"]["state"][hook];
+    state["trusted_hash"].is_string().then(|| Value::from(vec![state["trusted_hash"].clone(), state["trusted_content_hash"].clone()]))
 }
 
 /// The hooks that Codex runs of the plugin `id` with these files.

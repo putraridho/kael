@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use super::*;
-use crate::infrastructure::plugin_list::For;
+use crate::infrastructure::plugin_list::{For, Why};
 
 const ALL: [Provider; 4] = Provider::ALL;
 
@@ -672,10 +672,20 @@ fn hooks_of_each_version() {
     let (given, failed) = crate::infrastructure::plugin_hold::say_yes(&home.at("project"), &home.row("demo"));
     assert!(given.contains(&Provider::Codex) && failed.is_empty(), "{failed:?}");
     assert_eq!(trusted().len(), 4, "the person's Codex runs no hooks at all");
+    let codexs = || home.row("demo").by(Provider::Codex).unwrap().clone();
+    assert_eq!(codexs().state, State::On, "there is nothing to ask");
     write(&config, &std::fs::read_to_string(&config).unwrap().replace("\n[features]\nhooks = false\n", ""));
+    let waits = |held: &Held| (held.waits.as_ref().map(|waits| waits.why), held.can_have_a_yes(), held.given.is_some());
+    assert_eq!(waits(&codexs()), (Some(Why::Hooks), true, true), "the yes in Codex is for what it was before");
+    assert_eq!(crate::infrastructure::plugin_hold::say_yes(&home.at("project"), &home.row("demo")), (vec![Provider::Codex], vec![]));
+    assert_eq!((trusted().len(), codexs().state), (5, State::On));
 
     write(&home.at("codex"), &(PLUGIN_INSTALLER.replacen("echo", "[ \"$1\" != app-server ] || exit 1\necho", 1) + known));
     write(&home.at("shop/plugins/demo/hooks/hooks.json"), &hooks("three"));
     let said = home_line(&bring(&home, &newest(&home, "demo").unwrap(), &[Provider::Codex]));
     assert!(said.starts_with("it is updated, but your yes to its hooks didn't reach it: "), "{said}");
+    assert_eq!(waits(&codexs()), (Some(Why::Hooks), true, true));
+    let new = std::fs::read_to_string(&config).unwrap().replace("sha256:two", "sha256:three");
+    write(&config, &new);
+    assert_eq!(codexs().state, State::On, "they said it in Codex");
 }
