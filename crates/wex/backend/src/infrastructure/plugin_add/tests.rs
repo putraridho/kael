@@ -12,8 +12,8 @@ use kael_testkit::temp_folder::Dir;
 use serde_json::json;
 
 mod along;
+mod brought;
 mod differs;
-mod others;
 mod places;
 
 fn write(at: &Path, text: &str) {

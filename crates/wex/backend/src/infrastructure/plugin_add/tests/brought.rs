@@ -5,7 +5,7 @@ use super::*;
 #[cfg(unix)]
 #[test]
 fn what_codex_brings_along_waits_where_it_changed_and_only_there() {
-    in_a_home("others::brought_along");
+    in_a_home("brought::brought_along");
 }
 
 /// `own`, `same` and `off` were there before Kael; `solo` has a yes.
@@ -48,7 +48,7 @@ fn brought_along() {
 #[cfg(unix)]
 #[test]
 fn a_marketplace_that_cant_be_had_leaves_the_others_as_they_are() {
-    in_a_home("others::left_as_they_are");
+    in_a_home("brought::left_as_they_are");
 }
 
 #[test]
