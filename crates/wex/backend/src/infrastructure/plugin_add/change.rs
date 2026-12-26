@@ -340,7 +340,7 @@ impl Differs {
     pub(super) fn why(&self) -> String {
         match self {
             Self::Files => "it got other files than the ones you read".into(),
-            Self::Branch(repo) => format!("{} is a branch and a tag: Claude Code takes the branch, and Kael and Codex take the tag", repo.shown()),
+            Self::Branch(repo) => format!("{} is a branch and a tag: Claude Code takes the branch, and Kael takes the tag", repo.shown()),
             Self::Unread(what) => format!("Kael can't read all that it got ({})", what.join(", ")),
             Self::Others(others) => format!("it got other plugins along with it, which you haven't read ({})", others.join(", ")),
             Self::Along(why) => why.clone(),

@@ -744,3 +744,17 @@ fn a_need_or_a_switch_of_another_kind_stops_the_plugin_and_a_marketplace_that_se
     world.write(".claude/settings.json", r#"{"enabledPlugins":{"demo@market":true},"extraKnownMarketplaces":{"market":{"source":{"source":"github","repo":"a/b"}}}}"#);
     assert_eq!(state(&world.one(), Provider::Claude), Some(&State::Installed));
 }
+
+#[cfg(unix)]
+#[test]
+fn an_install_for_a_folder_that_is_a_link_now_leaves_the_next_one_in() {
+    let world = World::new();
+    world.in_claude(true);
+    demo(&world.at("cache/two"));
+    std::fs::create_dir_all(world.at("project/.git")).unwrap();
+    std::os::unix::fs::symlink(world.at("project"), world.at("old")).unwrap();
+    let install = |project: &str, at: &str| serde_json::json!({"projectPath": world.at(project), "installPath": world.at(at)});
+    world.write(".claude/plugins/installed_plugins.json", &serde_json::json!({"plugins": {"demo@market": [install("old", "cache/demo"), install("project", "cache/two")]}}).to_string());
+    let two = read(&world.sources()).plugins.into_iter().filter_map(|listed| listed.by(Provider::Claude).cloned()).find(|held| held.folder().unwrap() == world.at("cache/two")).unwrap();
+    assert_eq!(two.state, State::On);
+}

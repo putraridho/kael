@@ -11,7 +11,7 @@ use super::super::market::{as_installed, Told};
 use super::super::{ONLY_THE_PROJECTS, THE_PROJECTS, Files, Listed, State, Waits, Why};
 use super::{if_on, market, named, Entry, Fate, For, Found, Of, Reading, Stands, MOST};
 use crate::infrastructure::mcp_list::{Place, Provider};
-use crate::infrastructure::mcp_project_servers::{are_in_one_repository, TrustInClaude};
+use crate::infrastructure::mcp_project_servers::{are_in_one_repository, real_dir, TrustInClaude};
 
 const NEW_HERE: &str = "Claude Code uses it only in a folder that you trust there. Run claude here once and say so";
 
@@ -60,8 +60,8 @@ fn from_a_market(stands: Stands, allowed: Allowed, fate: Fate) -> Stands {
 fn counting<'a>(installs: &'a Value, dir: &Path) -> Vec<(&'a Value, bool)> {
     let mut is_found = false;
     let counts = |install: &'a Value| {
-        let Some(project) = install["projectPath"].as_str() else { return Some((install, true)) };
-        let is_sure = if is_found { None } else { are_in_one_repository(dir, Path::new(project)) }?;
+        let Some(project) = install["projectPath"].as_str().map(Path::new) else { return Some((install, true)) };
+        let is_sure = if is_found { None } else { are_in_one_repository(dir, project) }? && real_dir(project) == project;
         is_found = is_sure;
         Some((install, is_sure))
     };

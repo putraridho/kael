@@ -1940,3 +1940,21 @@ fn a_page_before_a_yes_shows_two_copies_once_that_differ_only_in_what_claude_cod
     };
     assert_eq!([count(waits(), waits()), count(State::On, waits()), count(waits(), State::On), count(State::On, State::On)], [1, 1, 1, 2]);
 }
+
+#[test]
+fn the_page_before_an_add_shows_two_copies_once_that_differ_only_in_what_claude_code_never_runs() {
+    let shop = kael_testkit::temp_folder::Dir::new();
+    let write = |path: &str, text: &str| {
+        let at = shop.path().join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    };
+    write(".claude-plugin/plugin.json", r#"{"name":"far"}"#);
+    write(".codex-plugin/plugin.json", r#"{"name":"far"}"#);
+    write(".mcp.json", r#"{"mcpServers":{"far":{"url":"https://x.invalid/mcp"}}}"#);
+    let Ok(Found::Plugin(plugin)) = plugin_add::look_in(shop.path().to_str().unwrap(), None, shop.path(), &[], &Default::default()) else { panic!("no plugin") };
+    let of = |wanted| plugin.of.iter().find(|(provider, _)| *provider == wanted).and_then(|(_, of)| of.as_ref().ok()).map(|of| of.files.parts.servers[0].never_runs);
+    assert_eq!([of(Provider::Claude), of(Provider::Codex)], [Some(true), Some(false)]);
+    let text = super::adding::page(&plugin, &[Provider::Claude, Provider::Codex], "Once added", 90, &Look::new(Style::off())).join("\n");
+    assert_eq!(text.matches("WHAT IT BRINGS").count(), 1, "{text}");
+}

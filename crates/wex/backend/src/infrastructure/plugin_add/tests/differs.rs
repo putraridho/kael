@@ -1666,7 +1666,7 @@ fn names_a_tag_and_a_branch() {
     assert_eq!(add().unwrap_err(), "it got other files than the ones you read, so Kael deleted it there again. Open it again to read the new ones", "both are one commit");
     git(&shop, &["commit", "-qam", "two"]);
     std::fs::remove_file(home.at(".claude/plugins/known_marketplaces.json")).unwrap();
-    assert_eq!(add().unwrap_err(), "o/shop@v1 is a branch and a tag: Claude Code takes the branch, and Kael and Codex take the tag, so Kael deleted it there again. Name another branch or tag");
+    assert_eq!(add().unwrap_err(), "o/shop@v1 is a branch and a tag: Claude Code takes the branch, and Kael takes the tag, so Kael deleted it there again. Name another branch or tag");
     assert!(home.have().is_empty());
 }
 
