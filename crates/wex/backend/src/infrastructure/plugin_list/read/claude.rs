@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use super::super::asked::{id_in_skills, is_plugin, Allowed, Claudes};
 use super::super::market::{as_installed, Told};
-use super::super::{ONLY_THE_PROJECTS, THE_PROJECTS, Files, Listed, State, Waits};
+use super::super::{ONLY_THE_PROJECTS, THE_PROJECTS, Files, Listed, State, Waits, Why};
 use super::{if_on, market, named, Entry, Fate, For, Found, Of, Reading, Stands, MOST};
 use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::mcp_project_servers::{folders_of_the_repository, real_dir};
@@ -146,7 +146,15 @@ impl Reading<'_> {
             if !is_here && !is_known {
                 continue;
             }
-            self.add(found, false, |files| if is_here { from_a_market(from.stands(Provider::Claude, id, None, files, State::On, end), claudes.allowed, fate) } else { State::Broken(if let Fate::LoadsNothing(why) = fate { why } else { NOT_FETCHED }.into()).into() });
+            self.add(found, false, |files| match fate {
+                _ if is_here => from_a_market(from.stands(Provider::Claude, id, None, files, State::On, end), claudes.allowed, fate),
+                _ if from.yeses.was_given(For::Everywhere, Provider::Claude, id) => {
+                    let state = if let Fate::LoadsNothing(why) = fate { State::Broken(why.into()) } else { State::NeedsYes(format!("its files aren't here, and Claude Code would run them as soon as it has them, so it stays off. Get them first: claude plugin install {id}")) };
+                    Stands { state, waits: Some(Waits { why: Why::Unclear, yes: None }), given: None }
+                }
+                Fate::LoadsNothing(why) => State::Broken(why.into()).into(),
+                _ => State::Broken(NOT_FETCHED.into()).into(),
+            });
         }
         let taken = self.on_in_claude();
         for folder in self.folders(&home.join("skills")).unwrap_or_default().into_iter().filter(|folder| is_plugin(folder)) {

@@ -90,6 +90,8 @@ pub enum News {
     /// Grok alone goes without it: what Claude Code's marketplace has for Grok isn't what they
     /// said yes to.
     OnlyGrok,
+    /// It is there in the place of one that they said yes to, or can be, and it is off.
+    Renamed,
     /// It is off, because Kael can't read all that it runs.
     Unclear,
     /// Antigravity runs it in this project, whatever they say.
@@ -123,25 +125,25 @@ fn news_from(from: &Sources, added: &[PathBuf]) -> Vec<(News, String)> {
         found.extend(listed.held.iter().filter_map(|held| {
             let is_told = || listed.held.iter().any(|other| other.provider != held.provider && other.waits.is_some());
             let news = match held.waits.as_ref()?.why {
-                Why::Changed if lost.is_some() => return None,
-                Why::Changed | Why::Unasked | Why::Python | Why::Unclear if held.through_claude && is_told() => return None,
-                Why::Changed | Why::Unasked | Why::Python | Why::Unclear if held.through_claude => News::OnlyGrok,
+                Why::Changed if lost.is_some() => News::NoYeses,
+                Why::Changed | Why::Unasked | Why::Python | Why::Unclear | Why::Renamed if held.through_claude && is_told() => return None,
+                Why::Changed | Why::Unasked | Why::Python | Why::Unclear | Why::Renamed if held.through_claude => News::OnlyGrok,
                 Why::Project => News::Project,
                 Why::Changed => News::Changed,
                 Why::Unasked => News::Unasked,
                 Why::Python => News::Python,
                 Why::Unclear => News::Unclear,
+                Why::Renamed => News::Renamed,
                 Why::Unheld => News::Unheld,
                 Why::Hooks => return None,
             };
-            Some((news, listed.name.clone()))
+            Some((news, lost.clone().filter(|_| news == News::NoYeses).unwrap_or_else(|| listed.name.clone())))
         }));
     }
     found.extend(claudes.asked.difference(&mine.asked).map(|id| (News::Added, id.clone())));
     if from.shared_counts || !added.is_empty() {
         found.extend(claudes.unclear.into_iter().map(|why| (News::NoSettings, why)));
     }
-    found.extend(lost.clone().map(|why| (News::NoYeses, why)));
     found.sort();
     found.dedup();
     found
@@ -363,6 +365,8 @@ mod tests {
         world.write(".claude/plugins/installed_plugins.json", "{");
         assert_eq!(of(&world.holds().claude), [("mine@m", false)], "nobody can tell what it runs now");
         world.write(".claude/plugins/installed_plugins.json", "{}");
+        assert_eq!(of(&world.holds().claude), [("mine@m", false)], "Claude Code would get it anew and run it, whatever is in it now");
+        world.write(".claude/settings.json", "{}");
         assert_eq!(world.holds(), Holds::default(), "it was uninstalled");
     }
 
