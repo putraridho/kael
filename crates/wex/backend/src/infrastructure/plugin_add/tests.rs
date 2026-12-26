@@ -425,6 +425,9 @@ fn adds_a_folder_in_its_home() {
     assert_eq!(home.held("tidy", Provider::Claude).id, "tidy@kael");
     let copy = home.at("kael/plugin-marketplace/plugins/tidy");
     assert!(copy.join("skills/x/SKILL.md").is_file() && !copy.join(".git").exists());
+    write(&home.at("mine/Tidy/skills/x/SKILL.md"), "Z");
+    let other = home.add(&home.read("~/mine/Tidy", "Tidy"), &[Provider::Codex])[0].clone().unwrap_err();
+    assert!(other.contains("another plugin called tidy in Kael, and one folder can't hold both"), "{other}");
     write(&home.at("mine/tidy/skills/x/SKILL.md"), "Y");
     let changed = home.read("~/mine/tidy", "tidy");
     assert!(home.add(&changed, &[Provider::Codex])[0].as_ref().unwrap_err().contains("delete that one first"), "claude's would change with it");

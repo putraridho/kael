@@ -16,6 +16,10 @@ const GITS: &str = ".git";
 /// Where a manifest is that an installer can write for a plugin that has none. What it says is
 /// compared by itself.
 const MANIFESTS: [&str; 2] = [".claude-plugin", ".codex-plugin"];
+/// Where Codex puts the skills that it makes of commands, and what stands over a command's text there.
+/// FOUND with codex 0.180.0 (2026-12-26).
+const MADE_OF_COMMANDS: &str = "migrated-command-skills";
+const TEMPLATE: &str = "\n## Command Template\n";
 const DEEPEST: usize = 64;
 
 pub(in crate::infrastructure) fn has_packages(folder: &Path) -> bool {
@@ -62,6 +66,14 @@ impl Comparing<'_> {
         if one.is_dir() { self.is_in(one, other, deep + 1) } else { is_the_file(one, other) }
     }
 
+    /// Whether all in `folder` are skills that Codex made of the commands that were read.
+    fn are_made_of_commands(&self, folder: &Path) -> bool {
+        let text = |file: &Path| file.symlink_metadata().is_ok_and(|about| about.is_file()).then(|| std::fs::read_to_string(file).ok()).flatten();
+        let commands: Vec<String> = below(&self.read.join("commands")).unwrap_or_default().iter().filter_map(|file| text(file)).collect();
+        let is_one = |file: &PathBuf| text(file).filter(|_| file.ends_with("SKILL.md")).is_some_and(|skill| skill.split_once(TEMPLATE).is_some_and(|(_, made)| commands.iter().any(|command| body(command) == made.trim())));
+        self.provider == Provider::Codex && below(folder).is_some_and(|files| files.iter().all(is_one))
+    }
+
     /// Whether `other`, which wasn't read, is something that the provider puts in its copy, or
     /// nothing.
     fn is_the_providers(&self, other: &Path) -> bool {
@@ -71,9 +83,27 @@ impl Comparing<'_> {
         }
         let is = |name: &str| other.ends_with(name);
         let notes = || if other.is_dir() { entries(other).is_some_and(|all| all.iter().all(|one| is_claudes_note(self.installed, one))) } else { is_claudes_note(self.installed, other) };
-        let is_a_manifest = || MANIFESTS.into_iter().any(is) && entries(other).is_some_and(|all| all.iter().all(|one| one.ends_with("plugin.json") && one.is_file() && !one.is_symlink()));
+        let is_a_manifest = |one: &Path| one.ends_with("plugin.json") && one.is_file() && !one.is_symlink();
+        let is_a_manifest = || MANIFESTS.into_iter().any(is) && entries(other).is_some_and(|all| all.iter().all(|one| is_a_manifest(one) || one.ends_with(MADE_OF_COMMANDS) && self.are_made_of_commands(one)));
         is(GITS) || self.has_packages && is(PACKAGES) || self.provider == Provider::Claude && notes() || is_a_manifest() || is_empty()
     }
+}
+
+/// The text of a command, without what stands over it.
+fn body(text: &str) -> &str {
+    let rest = text.strip_prefix("---\n").and_then(|rest| Some(rest.split_once("\n---")?.1.split_once('\n')?.1));
+    rest.unwrap_or(text).trim()
+}
+
+/// The files below `folder`; `None` when they can't all be found.
+fn below(folder: &Path) -> Option<Vec<PathBuf>> {
+    let (mut left, mut files) = (vec![folder.to_path_buf()], Vec::new());
+    while let Some(at) = left.pop() {
+        let (folders, others): (Vec<_>, Vec<_>) = entries(&at)?.into_iter().partition(|one| one.is_dir() && !one.is_symlink());
+        left.extend(folders);
+        files.extend(others);
+    }
+    Some(files)
 }
 
 /// What is in a folder, but for what Python keeps there; `None` when it can't be read.

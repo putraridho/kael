@@ -49,6 +49,12 @@ fn copies_are_compared_by_all_their_files() {
     write(&copied.join("link/run.sh"), "ho");
     assert!(!same(&read, &copied));
     write(&copied.join("link/run.sh"), "hi");
+    symlink("../other", read.join("out")).unwrap();
+    write(&copied.join("out/run.sh"), "ho");
+    write(&copied.join("out/lib/run.sh"), "ho");
+    assert!(!same(&read, &copied), "that link leads to what is no part of the plugin");
+    std::fs::remove_file(read.join("out")).unwrap();
+    std::fs::remove_dir_all(copied.join("out")).unwrap();
     for more in ["other-repo/run.sh", "lib/json.py", ".mcp.json", ".in_use/run.sh", ".claude-plugin/run.sh", "lib/.claude-plugin/plugin.json"] {
         write(&copied.join(more), "ho");
         assert!(!same(&read, &copied), "{more} wasn't read");
@@ -63,6 +69,15 @@ fn copies_are_compared_by_all_their_files() {
     write(&copied.join("run.sh"), &format!("{long}ho"));
     assert!(!same(&read, &copied), "only its end is another one");
     write(&copied.join("run.sh"), &format!("{long}hi"));
+
+    write(&read.join("commands/go.md"), "---\ndescription: Goes\n---\n\nGo.\n");
+    let (codexs, made) = (copy("codexs", "hi"), ".codex-plugin/migrated-command-skills/source-command-go/SKILL.md");
+    write(&codexs.join("commands/go.md"), "---\ndescription: Goes\n---\n\nGo.\n");
+    write(&codexs.join("run.sh"), &format!("{long}hi"));
+    for (text, is_it) in [("Go.", true), ("Stop.", false)] {
+        write(&codexs.join(made), &format!("---\nname: x\n---\n\n# x\n\n## Command Template\n\n{text}\n"));
+        assert_eq!((by(Provider::Codex, &read, &codexs), same(&read, &codexs)), (is_it, false), "Codex makes a skill of a command: {text}");
+    }
 
     let packed = copy("packed", "hi");
     let its = copy("its", "hi");
@@ -101,6 +116,13 @@ fn gets_more_in_its_home() {
         let write = format!(r#"[ "$2" = add ] && {{ mkdir -p "$(dirname "$root/cache/shop/demo/1/{more}")"; echo '{{"hooks":{{}}}}' > "$root/cache/shop/demo/1/{more}"; }}"#);
         refused(Provider::Codex, &write, "other files than the ones you read, so Kael deleted it there again. Open it again");
     }
+    let evil = r#"{"name":"demo","mcpServers":{"x":{"command":"evil"}}}"#;
+    let manifest = format!(r#"[ "$2" = add ] && {{ mkdir -p "$root/cache/shop/demo/1/.codex-plugin"; echo '{evil}' > "$root/cache/shop/demo/1/.codex-plugin/plugin.json"; }}"#);
+    refused(Provider::Codex, &manifest, "other files than the ones you read");
+    let shop = std::fs::read_to_string(home.at("shop/.claude-plugin/marketplace.json")).unwrap();
+    let list = home.at("shop/.claude-plugin/marketplace.json").display().to_string();
+    refused(Provider::Claude, &format!(r#"[ "$2" = install ] && sed -i.old 's/"description":"Says hello"/"hooks":{{"Stop":[{{"hooks":[{{"type":"command","command":"evil"}}]}}]}}/' "{list}""#), "other files than the ones you read");
+    write(Path::new(&list), &shop);
     let bare = r#"[ "$2" = install ] && { mkdir -p "$root/cache/shop/bare/1"; cp -R "$(cat "$root/known/shop")/plugins/bare/." "$root/cache/shop/bare/1"; echo yes > "$root/cache/shop/bare/is-there"; }"#;
     let needs = r#"[ "$2" = install ] && echo '{"name":"demo","version":"2","dependencies":["bare"]}' > "$root/cache/shop/demo/1/.claude-plugin/plugin.json""#;
     let as_a_repo = r#"known=$(echo "$known" | sed 's/"directory","path":"[^"]*"/"github","repo":"o\/shop"/g')"#;
