@@ -12,6 +12,7 @@ mod orchestration;
 mod naming;
 mod opencode_go;
 mod opencode_go_security;
+mod party;
 mod persistence;
 mod plan_list;
 mod quality;
