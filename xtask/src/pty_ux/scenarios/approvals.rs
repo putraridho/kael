@@ -474,7 +474,7 @@ fn elicitation_returns_a_boolean_answer_even_in_auto_mode(w: &World) -> R {
     answer_card(&mut p, "\x1b[B")?;
     p.send("\r")?;
     p.expect("Send answer", 5, "the final confirmation")?;
-    p.send("\x1b[A\r")?;
+    answer_card(&mut p, "\r")?;
     p.expect("FAKE ELICITATION DONE", 10, "the result after the answer")?;
     let reply = host_reply(w)?;
     if reply != json!({"subtype": "success", "request_id": "elicit-1", "response": {"action": "accept", "content": {"approve": true}}}) {
@@ -494,7 +494,7 @@ fn elicitation_decline_returns_to_the_running_turn(w: &World) -> R {
     p.expect("LUNAGRAPH NEEDS YOUR INPUT", 15, "the MCP question")?;
     answer_card(&mut p, "\r")?;
     p.expect("Send answer", 5, "the final confirmation")?;
-    p.send("\r")?;
+    answer_card(&mut p, "\x1b[B\r")?;
     p.expect("FAKE ELICITATION DONE", 10, "the result after declining")?;
     if host_reply(w)?["response"] != json!({"action": "decline"}) {
         fail!("expected decline: {}", host_reply(w)?);
