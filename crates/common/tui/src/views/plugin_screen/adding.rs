@@ -338,7 +338,7 @@ impl Offering {
         head.extend(self.ticks.rows(width, lk));
         head.extend(self.not_there.iter().flat_map(|why| wrapped(&format!("{why}."), width.saturating_sub(2), |l| format!("  {}", lk.decide(l)))));
         if self.ticks.ticked().contains(&Provider::Claude) && shelf.providers.contains(&Provider::Grok) {
-            head.extend(wrapped("grok uses Claude's, so it has it too", width.saturating_sub(2), |l| format!("  {}", lk.faint(l))));
+            head.extend(wrapped("grok uses Claude's, unless its settings say otherwise", width.saturating_sub(2), |l| format!("  {}", lk.faint(l))));
         }
         head.push(String::new());
         let yes = self.ticks.yes("add it", "to", width);
@@ -404,8 +404,10 @@ pub(super) fn page(plugin: &ToAdd, providers: &[Provider], width: usize, lk: &Lo
     let connects = parts().any(|parts| parts.servers.iter().any(|server| !server.entry["command"].is_string())).then_some("connect to the servers above");
     let allows = parts().any(|parts| parts.programs.iter().any(Program::is_leave)).then_some("have the AI use the tools above without asking you");
     let does: Vec<&str> = runs.into_iter().chain(connects).chain(allows).collect();
-    let says = if does.is_empty() { "It starts nothing by itself. Its texts tell the AI what to do, under your rules for commands.".to_string() } else { format!("Once added, it can {} by itself. Your yes covers that as it is now: when it changes, the plugin stays off until you have seen it.", in_words(&does)) };
-    let its_own = has(Provider::Antigravity).then(|| "Antigravity makes a plugin of its own of this one. When that changes later, Kael can't keep it off there.".to_string());
+    let only_antigravity = !Provider::ALL.into_iter().any(|provider| provider != Provider::Antigravity && has(provider));
+    let when = if only_antigravity { "." } else { " as it is now: when it changes, the plugin stays off until you have seen it." };
+    let says = if does.is_empty() { "It starts nothing by itself. Its texts tell the AI what to do, under your rules for commands.".to_string() } else { format!("Once added, it can {} by itself. Your yes covers that{when}", in_words(&does)) };
+    let its_own = has(Provider::Antigravity).then(|| "Kael can't keep a plugin off in Antigravity, also not when it changes later.".to_string());
     let notes: Vec<String> = left.chain(its_own).chain(plugin.notes.iter().cloned()).chain((!copies.is_empty()).then_some(says)).collect();
     rows.extend(notes.iter().flat_map(|note| wrapped(&visible(note), width, |l| lk.secondary(l))));
     rows

@@ -175,6 +175,9 @@ fn to_delete<'a>(shelf: &'a Shelf, line: &Line) -> Result<(&'a Listed, Vec<Provi
     let can = |plugin: &Listed| -> Vec<Provider> { plugin.held.iter().filter(|held| is_named(held) && plugin_add::keeps(plugin, held).is_none()).map(|held| held.provider).collect() };
     let ids = |plugin: &Listed| -> Vec<String> {
         let mut ids: Vec<String> = plugin.held.iter().filter(|held| can(plugin).contains(&held.provider)).map(|held| held.id.clone()).collect();
+        if ids.iter().any(|id| id.contains('@')) {
+            ids.retain(|id| id.contains('@'));
+        }
         ids.dedup();
         ids
     };
@@ -296,7 +299,7 @@ mod tests {
         let held = |provider, id: &str| Held { provider, state: State::On, waits: None, given: None, id: id.into(), from: None, is_from_here: false, version: String::new(), files: None, without: vec![], through_claude: false };
         let listed = |name: &str, place, held: Vec<Held>| Listed { name: name.into(), place, description: String::new(), held, pack: None };
         let demo = |market: &str| listed("demo", Place::Everywhere, vec![held(Provider::Claude, &format!("demo@{market}")), held(Provider::Codex, &format!("demo@{market}"))]);
-        let shelf = Shelf { plugins: vec![demo("one"), demo("two"), listed("solo", Place::Everywhere, vec![held(Provider::Codex, "solo@one")]), listed("maps", Place::Project, vec![held(Provider::Claude, "maps@one")]), listed("mix", Place::Everywhere, vec![held(Provider::Claude, "mix@one"), held(Provider::Codex, "mix@two")])], ..Shelf::default() };
+        let shelf = Shelf { plugins: vec![demo("one"), demo("two"), listed("solo", Place::Everywhere, vec![held(Provider::Codex, "solo@one")]), listed("maps", Place::Project, vec![held(Provider::Claude, "maps@one")]), listed("mix", Place::Everywhere, vec![held(Provider::Claude, "mix@one"), held(Provider::Codex, "mix@two")]), listed("both", Place::Everywhere, vec![held(Provider::Claude, "both@one"), held(Provider::Antigravity, "both")])], ..Shelf::default() };
         let of = |words: &str, only: &[Provider]| to_delete(&shelf, &line("", words, only)).map(|(plugin, from)| (plugin.held[0].id.clone(), from));
         assert_eq!(of("demo", &[]).unwrap_err(), "you have more than one plugin called demo. Name one: demo@one, demo@two");
         assert_eq!(of("demo@two", &[Provider::Codex]).unwrap(), ("demo@two".to_string(), vec![Provider::Codex]));
@@ -306,6 +309,7 @@ mod tests {
         assert_eq!(of("mix", &[]).unwrap_err(), "you have more than one plugin called mix. Name one: mix@one, mix@two");
         assert_eq!((of("mix@two", &[]).unwrap().1, of("mix", &[Provider::Claude]).unwrap().1), (vec![Provider::Codex], vec![Provider::Claude]), "never the other one");
         assert_eq!(of("mix@two", &[Provider::Claude]).unwrap_err(), "claude doesn't have mix@two");
+        assert_eq!(of("both", &[]).unwrap().1, [Provider::Claude, Provider::Antigravity], "Antigravity and Grok name no marketplace");
         assert_eq!(of("none", &[]).unwrap_err(), "there is no plugin called none");
     }
 }

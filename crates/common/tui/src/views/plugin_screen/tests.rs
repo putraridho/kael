@@ -641,7 +641,7 @@ fn a_page_is_only_about_the_ais_that_are_there_and_says_why_a_named_one_is_not_t
     let text = shown(&groks, 80, 28);
     assert!(text.contains("○ claude   ○ codex") && text.contains("grok isn't installed here") && !text.contains("[y]"), "{text}");
     let (all, _) = page_to_add(&shop, "docs", &Provider::ALL, &[]);
-    assert!(shown(&all, 80, 28).contains("✓ antigravity") && shown(&all, 80, 28).contains("Antigravity makes a plugin of its own of this one"));
+    assert!(shown(&all, 80, 28).contains("✓ antigravity") && shown(&all, 80, 28).contains("keep a plugin off in Antigravity"));
     wait_for(&mut groks, PAUSE);
     press(&mut groks, &[KeyCode::Char('y')]);
     assert!(asked.lock().unwrap().is_empty());
@@ -804,10 +804,10 @@ fn what_cannot_be_done_says_why() {
     press(&mut closed, &[KeyCode::Char('a')]);
     assert!(closed.offering.is_none(), "local-only privacy lets nothing look on the web");
 
-    let mut theirs = open(Listed { held: vec![held(Provider::Antigravity, State::Installed)], ..demo() }, false);
+    let mut theirs = open(Listed { held: vec![Held { id: "demo".into(), ..held(Provider::Antigravity, State::Installed) }], ..demo() }, false);
     press(&mut theirs, &[KeyCode::Char('d')]);
     let page = shown(&theirs, 80, 28);
-    assert!(page.contains("[y] delete it from antigravity") && page.contains("add it again"), "{page}");
+    assert!(page.contains("[y] delete it from antigravity") && page.contains("Antigravity deletes its folder") && page.contains("add it again"), "{page}");
 
     let mut low = open(demo(), false).deleting();
     assert!(!shown(&low, 40, 9).contains("[y]"));

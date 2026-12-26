@@ -177,6 +177,8 @@ mod tests {
         for same in ["", "off = [\"a\"]", "off = 1\n", "[t]\noff = [\"b\"]\n"] {
             assert_eq!(of(same).unwrap(), same);
         }
+        let in_table = without("off = [\"b\"]\n[a]\noff = [\"b\"]\n[t]\noff = [\"b\", \"c\"]\n", Some("t"), "off", "b");
+        assert_eq!(in_table.unwrap(), "off = [\"b\"]\n[a]\noff = [\"b\"]\n[t]\noff = [\"c\"]\n");
         for odd in ["off = [\"b\"] # why\n", "\"off\" = [\"b\"]\n"] {
             assert!(of(odd).unwrap_err().contains("by hand"), "{odd}");
         }

@@ -23,7 +23,8 @@ pub(super) struct Deleting {
 pub(super) fn what_goes(is_kaels: bool, from: &[Provider]) -> String {
     let what = if is_kaels { "This deletes its folder from Kael." } else { "Its files go, and your yes to what it runs." };
     let claudes = if from.contains(&Provider::Claude) { " Claude Code also deletes the settings and the data that the plugin saved there." } else { "" };
-    format!("{what}{claudes} You can add it again.")
+    let folder = if from.contains(&Provider::Antigravity) { " Antigravity deletes its folder, also one that you made there yourself." } else { "" };
+    format!("{what}{claudes}{folder} You can add it again.")
 }
 
 impl Deleting {

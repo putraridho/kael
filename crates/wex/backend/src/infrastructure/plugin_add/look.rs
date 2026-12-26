@@ -7,12 +7,12 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use super::marketplaces::{called, files_of, first_files, has_a_list, in_folder, no_borrowed_name, of_repo};
-use super::{is_a_name, is_antigravitys, kaels, mark, Marketplace, Offer, Origin, Repo, Source, Stop, ToAdd, ADDS_TO, FROM_MARKETPLACES};
+use super::{is_a_name, is_antigravitys, kaels, mark, own_command, Marketplace, Offer, Origin, Repo, Source, Stop, ToAdd, ADDS_TO, FROM_MARKETPLACES};
 
 /// The parts that a marketplace can add to a plugin of Claude Code.
 const LISTED: [&str; 4] = ["skills", "commands", "agents", "hooks"];
 use crate::infrastructure::mcp_list::{Place, Provider};
-use crate::infrastructure::plugin_list::{has_packages, is_a_name_in_grok, Held, Hook, Listed, Parts, Sources, State, Unpacked};
+use crate::infrastructure::plugin_list::{has_packages, is_a_name_in_grok, Hook, Listed, Parts, Sources, State, Unpacked};
 
 /// What a place that the person named holds.
 #[derive(Debug, Clone)]
@@ -159,11 +159,13 @@ pub(super) fn to_add(mut offer: Offer, folder: PathBuf, downloads: Vec<super::Do
         }
         Some(groks)
     });
+    let other_name = of.iter().filter(|(provider, _)| !FROM_MARKETPLACES.contains(provider)).find_map(|(_, of)| of.as_ref().ok()?.own_name.clone()).filter(|own| *own != offer.name);
     let first = of.iter().find_map(|(_, of)| of.as_ref().ok());
     if let Some(first) = first.filter(|_| offer.description.is_empty()) {
         offer.description = Some(&first.description).filter(|text| *text != ADDED).cloned().unwrap_or_default();
     }
     let mut notes = Vec::new();
+    notes.extend(other_name.map(|own| format!("In Grok and Antigravity it is called {own}.")));
     if let Some((_, Ok(plugin))) = of.iter().find(|(provider, _)| *provider == Provider::Claude) {
         if !plugin.asks_for.is_empty() {
             notes.push(format!("It asks for settings ({}). Once it is added, give them in Claude Code: /plugin", plugin.asks_for.join(", ")));
@@ -211,9 +213,12 @@ fn why_not(offer: &Offer, id: &str, provider: Provider, plugin: &Unpacked, folde
     if copies(provider).any(|held| held.id.split('@').next() == Some(its_name)) {
         return Some(if is_in_a_market { format!("it has another plugin called {its_name}") } else { format!("it has a plugin called {its_name} already") });
     }
-    let has_claudes = |held: &Held| held.through_claude && held.id == id && held.state != State::Off;
-    if provider == Provider::Grok && rows().filter_map(|listed| listed.by(provider)).any(has_claudes) {
+    let through_claude = || rows().filter(|_| provider == Provider::Grok).filter_map(|listed| listed.by(provider)).filter(|held| held.through_claude && held.state != State::Off);
+    if through_claude().any(|held| held.id == id) {
         return Some("it uses Claude's already".into());
+    }
+    if let Some(other) = through_claude().find(|held| held.id.split('@').next() == Some(its_name)) {
+        return Some(format!("it uses Claude's {}, and this one would take its place", other.id));
     }
     if !offer.takers.contains(&provider) {
         return Some(match provider {
@@ -230,7 +235,20 @@ fn why_not(offer: &Offer, id: &str, provider: Provider, plugin: &Unpacked, folde
         return Some(format!("it takes a plugin only under its own name, which is {own}"));
     }
     if !is_in_a_market && !plugin.own_name.as_deref().is_some_and(|own| is_a_name(own) && (provider != Provider::Grok || is_a_name_in_grok(own))) {
-        return Some(if provider == Provider::Grok { "it takes only one that names itself, with small letters, digits and -".into() } else { "it takes only one that names itself in its manifest".into() });
+        let how = if provider == Provider::Grok { " of small letters, digits and -" } else { "" };
+        return Some(format!("it needs a plugin that has a name{how} in its manifest"));
+    }
+    let of_its_own = || ["mcp_config.json", "hooks.json"].into_iter().find(|file| has(file));
+    if let Some(file) = of_its_own().filter(|_| provider == Provider::Antigravity && !is_antigravitys(folder)) {
+        return Some(format!("it was made for Claude Code, but has a {file} that Antigravity may take as its own"));
+    }
+    let leads_out = |entry: &Value| entry.to_string().split(['"', ' ', '\'', '=']).any(|word| word.split('/').any(|part| part == ".."));
+    let parts = &plugin.files.parts;
+    if provider == Provider::Grok && parts.servers.iter().map(|server| &server.entry).chain(parts.hooks.iter().map(|hook| &hook.entry)).any(leads_out) {
+        return Some("it starts something outside its own folder, which your yes wouldn't cover".into());
+    }
+    if let Some(why) = own_command::for_grok(offer, folder).err().filter(|_| provider == Provider::Grok) {
+        return Some(why);
     }
     if let Some(why) = plugin.refused {
         return Some(why.into());

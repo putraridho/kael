@@ -130,6 +130,13 @@ fn expanded(path: &str, home: Option<&Path>) -> Option<PathBuf> {
     Some(PathBuf::from(words.collect::<Option<Vec<_>>>()?.join("/")))
 }
 
+impl Stands {
+    /// With the truth of it where an organization keeps Kael from holding it back.
+    fn unless(self, is_fixed: bool) -> Self {
+        if is_fixed && self.waits.is_some() { Self { state: State::NeedsYes(FIXED.into()), ..self } } else { self }
+    }
+}
+
 impl Reading<'_> {
     /// The person's own, and those that Claude Code has. One that they added in Kael waits again once
     /// it changes: Grok can update it by itself. Of two that Claude Code has under one name
@@ -146,6 +153,7 @@ impl Reading<'_> {
         let claudes = claude.as_deref().filter(|_| !imported).map_or(Some(Switches::new()), |claude| self.claudes_by_name(claude));
         let board = Switchboard { config, projects: projects.iter().flatten().cloned().collect(), claudes };
 
+        let is_fixed = board.config.as_ref().is_some_and(|config| config["plugins"]["is_fixed"] == true);
         let mut own = self.of_the_person(&home);
         own.extend(claude.as_deref().map(|claude| self.in_folder(&claude.join("plugins"), "user", Place::Everywhere)).unwrap_or_default());
         let mut names: Vec<String> = Vec::new();
@@ -153,7 +161,10 @@ impl Reading<'_> {
             if one.is_the_first(&mut names) {
                 let state = board.stands(&one, false, false);
                 let (from, end, id) = (self.from, self.end_of_all, one.found.id.clone());
-                self.add(one.found, false, |files| if state == State::Off { state.into() } else { from.stands(Provider::Grok, &id, None, files, state, end) });
+                self.add(one.found, false, |files| match state {
+                    State::Off => state.into(),
+                    state => from.stands(Provider::Grok, &id, None, files, state, end).unless(is_fixed),
+                });
             }
         }
         let claudes: Vec<Candidate> = claude.as_deref().map(|claude| self.of_claude(claude)).unwrap_or_default().into_iter().filter(|one| !names.iter().any(|name| name == one.name())).collect();
@@ -165,13 +176,12 @@ impl Reading<'_> {
             };
             let is_another = state != State::Off && self.is_not_the_one_of_the_yes(&one.found);
             let (from, end) = (self.from, self.end_of_all);
-            let is_fixed = board.config.as_ref().is_some_and(|config| config["plugins"]["is_fixed"] == true);
             self.add(one.found.clone(), true, |mut files| {
                 let stands = match from.stands(Provider::Grok, &one.found.id, None, files.as_deref_mut(), state.clone(), end) {
                     stands if !is_another || stands.given.is_some() || stands.waits.is_some() => stands,
                     _ => from.waits_again(Provider::Grok, &one.found.id, files, end),
                 };
-                if is_fixed && stands.waits.is_some() { Stands { state: State::NeedsYes(FIXED.into()), ..stands } } else { stands }
+                stands.unless(is_fixed)
             });
         }
         names.extend(claudes.iter().filter(|one| one.counts()).map(|one| one.name().to_string()));

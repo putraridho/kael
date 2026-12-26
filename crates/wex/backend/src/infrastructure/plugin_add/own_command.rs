@@ -8,7 +8,7 @@ use kael_shared::infrastructure::env_file;
 use serde_json::Value;
 
 use super::marketplaces::known_as;
-use super::{is_antigravitys, Origin, Repo, Source, Stop, ToAdd, FROM_MARKETPLACES};
+use super::{is_antigravitys, Offer, Origin, Repo, Source, Stop, ToAdd, FROM_MARKETPLACES};
 use crate::infrastructure::mcp_health_check::run_command;
 use crate::infrastructure::mcp_list::Provider;
 use crate::infrastructure::plugin_list::Sources;
@@ -75,15 +75,18 @@ pub fn know(from: &Sources, provider: Provider, name: &str, origin: &Origin, sto
 /// What Grok is told to get, as `owner/repo@branch#folder`, so that it can update the plugin later. One
 /// that lies in the repository of its marketplace is read at a commit, which stays out of that.
 /// FOUND with grok 1.0.116 (2026-12-26).
-pub(super) fn for_grok(plugin: &ToAdd) -> String {
-    let Source::Repo { repo, folder } = &plugin.offer.source else { return plugin.folder.display().to_string() };
-    let repo = match &plugin.offer.origin {
-        Origin::Repo(its) if its.url == repo.url => its,
+pub(super) fn for_grok(offer: &Offer, read_in: &Path) -> Result<String, String> {
+    let Source::Repo { repo, folder } = &offer.source else { return Ok(read_in.display().to_string()) };
+    let repo = match &offer.origin {
+        Origin::Repo(its) if its.url == repo.url && offer.entry["source"].is_string() => its,
         _ => repo,
     };
+    if let Some(odd) = repo.at.iter().chain(folder).find(|word| word.contains(['@', '#'])) {
+        return Err(format!("it can't be told of {odd}, because of the @ or # in it"));
+    }
     let name = repo.github_name().filter(|_| repo.url.starts_with("https:")).unwrap_or(&repo.url);
     let at = repo.at.iter().map(|at| format!("@{at}"));
-    std::iter::once(name.to_string()).chain(at).chain(folder.iter().map(|folder| format!("#{folder}"))).collect()
+    Ok(std::iter::once(name.to_string()).chain(at).chain(folder.iter().map(|folder| format!("#{folder}"))).collect())
 }
 
 /// `id`: what the provider calls the plugin. Antigravity gets the folder that was read, and makes a
@@ -93,7 +96,7 @@ pub fn install(dir: &Path, provider: Provider, id: &str, plugin: &ToAdd, stop: &
     match provider {
         Provider::Claude => run(dir, provider, &["install", id, "--scope", "user"], stop),
         Provider::Codex => run(dir, provider, &["add", id], stop),
-        Provider::Grok => run(dir, provider, &["install", &for_grok(plugin), "--trust"], stop),
+        Provider::Grok => run(dir, provider, &["install", &for_grok(&plugin.offer, &plugin.folder)?, "--trust"], stop),
         Provider::Antigravity => run(dir, provider, &[if is_antigravitys(&plugin.folder) { "install" } else { "import" }, &plugin.folder.display().to_string()], stop),
     }
 }
