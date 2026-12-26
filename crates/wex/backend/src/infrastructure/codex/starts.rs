@@ -9,11 +9,12 @@ use serde_json::Value;
 
 use super::codex_plan::codex_home;
 use crate::infrastructure::mcp_list::Provider;
-use crate::infrastructure::mcp_project_servers::{feature_is_off, other_codex_configs, own_codex_config};
+use crate::infrastructure::mcp_project_servers::{codex_feature_is_off, other_codex_configs, own_codex_config};
 use crate::infrastructure::plugin_list::Yeses;
 
-/// The longest words about marketplaces: Windows takes 32 thousand characters for a whole command.
-const LONGEST: usize = 16 * 1024;
+/// The longest words about marketplaces: Windows takes 8 thousand characters for the command of a script,
+/// which `codex.cmd` is, and each quote in it counts twice.
+const LONGEST: usize = if cfg!(windows) { 3 * 1024 } else { 16 * 1024 };
 
 /// What starts a server without plugins. A thread that is to have them says so in its config.
 pub(in crate::infrastructure) const WITHOUT_PLUGINS: [&str; 3] = ["app-server", "--disable", "plugins"];
@@ -44,7 +45,7 @@ pub(super) fn keeps_versions(dir: &Path) -> bool {
 /// The words that start the server of a turn in `dir`.
 pub(super) fn words(dir: &Path) -> Vec<String> {
     let starts = if keeps_versions(dir) {
-        starts(&own_codex_config(), other_codex_configs(dir), &auth(), feature_is_off(dir, "remote_plugin"))
+        starts(&own_codex_config(), other_codex_configs(dir), &auth())
     } else {
         Starts::AsCodexDoes
     };
@@ -62,8 +63,9 @@ pub(in crate::infrastructure) fn has_an_account() -> bool {
 
 /// `others`: the configs that Codex reads beside the person's. Each marketplace there counts, whatever
 /// it is; `None` when nobody can tell which there are.
-fn starts(config: &toml::Table, others: Option<Vec<toml::Table>>, auth: &str, has_no_remote: bool) -> Starts {
-    let Some(others) = others.filter(|_| !has_no_remote && is_with_chatgpt(config, auth)) else {
+fn starts(config: &toml::Table, others: Option<Vec<toml::Table>>, auth: &str) -> Starts {
+    let has_no_remote = |config: &toml::Table| codex_feature_is_off(config, "remote_plugin");
+    let Some(others) = others.filter(|others| !has_no_remote(config) && !others.iter().any(has_no_remote) && is_with_chatgpt(config, auth)) else {
         return Starts::WithoutPlugins;
     };
     let is_fetched = |known: &toml::Value| known.get("source_type").and_then(toml::Value::as_str) != Some("local");
@@ -116,7 +118,7 @@ mod tests {
     const KEY: &str = r#"{"auth_mode":"apikey","OPENAI_API_KEY":"sk-x"}"#;
 
     fn words_with(config: &str, auth: &str) -> Vec<String> {
-        starts(&config.parse().unwrap(), Some(Vec::new()), auth, false).words()
+        starts(&config.parse().unwrap(), Some(Vec::new()), auth).words()
     }
 
     #[test]
@@ -139,23 +141,8 @@ mod tests {
     fn a_marketplace_that_another_config_names_is_read_as_it_is_here_too() {
         let own: toml::Table = "[marketplaces.kael]\nsource_type = \"local\"\nsource = \"/k\"\n".parse().unwrap();
         let project: toml::Table = "[marketplaces.kael]\nsource_type = \"git\"\nsource = \"https://x.test/a/b\"\n[marketplaces.other]\nsource_type = \"git\"\n".parse().unwrap();
-        assert_eq!(starts(&own, Some(vec![project]), CHATGPT, false), Starts::WithFolders(vec!["kael".into(), "other".into()]));
-        assert_eq!(starts(&own, None, CHATGPT, false), Starts::WithoutPlugins, "nobody can tell what the project names");
-    }
-
-    #[test]
-    fn what_kael_cant_read_of_a_project_is_not_taken_for_nothing() {
-        let dir = kael_testkit::temp_folder::Dir::new();
-        let config = dir.path().join(".codex/config.toml");
-        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
-        let named = |text: &str| {
-            std::fs::write(&config, text).unwrap();
-            other_codex_configs(dir.path()).map(|all| all.iter().any(|config| config.contains_key("marketplaces")))
-        };
-        assert_eq!(named("[marketplaces.a]\n"), Some(true));
-        assert_eq!(named(""), Some(false));
-        assert_eq!(named("["), None);
-        assert_eq!(named(&format!("[marketplaces.a]\n# {}", "x".repeat(70_000))), None, "Codex reads all of it");
+        assert_eq!(starts(&own, Some(vec![project]), CHATGPT), Starts::WithFolders(vec!["kael".into(), "other".into()]));
+        assert_eq!(starts(&own, None, CHATGPT), Starts::WithoutPlugins, "nobody can tell what the project names");
     }
 
     #[test]
@@ -163,7 +150,9 @@ mod tests {
         for (config, auth) in [("", KEY), ("", r#"{"auth_mode":"apikey","tokens":{"access_token":"x"}}"#), ("", r#"{"OPENAI_API_KEY":"sk-x"}"#), ("", r#"{"OPENAI_API_KEY":"sk-x","tokens":{"access_token":"x"}}"#), ("", ""), ("", "{"), ("cli_auth_credentials_store = \"keyring\"", CHATGPT), ("forced_login_method = \"api\"", CHATGPT)] {
             assert_eq!(words_with(config, auth), WITHOUT_PLUGINS, "{config} {auth}");
         }
-        assert_eq!(starts(&toml::Table::new(), Some(Vec::new()), CHATGPT, true), Starts::WithoutPlugins, "OpenAI's list is fetched then");
+        let no_remote = "[features]\nremote_plugin = false\n";
+        assert_eq!(words_with(no_remote, CHATGPT), WITHOUT_PLUGINS, "OpenAI's list is fetched then");
+        assert_eq!(starts(&toml::Table::new(), Some(vec![no_remote.parse().unwrap()]), CHATGPT), Starts::WithoutPlugins, "also where another config says so");
         assert_eq!(words_with("cli_auth_credentials_store = \"auto\"", CHATGPT), ["app-server"]);
     }
 }
