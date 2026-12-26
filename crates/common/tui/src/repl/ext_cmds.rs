@@ -228,7 +228,7 @@ impl Repl {
         let (first, name) = words.split_once(char::is_whitespace).map_or((words, ""), |(first, name)| (first, name.trim()));
         let does = Does::named(first).filter(|_| !shelf.has_own(words));
         let answer = match first {
-            _ if shelf.has(words) => None,
+            _ if shelf.has_own(words) => None,
             "approve" => Some(Answer::Yes),
             "forget" => Some(Answer::TakeBack),
             _ => None,

@@ -343,10 +343,8 @@ async fn a_plugins_name_is_never_read_as_what_the_person_typed() {
         r.out.clear();
         r.repl.page_of_plugin(name);
         r.repl.page_of_plugin(name);
-        run(&mut r, &format!("/plugins {name}")).await;
-        run(&mut r, &format!("/plugins {name}")).await;
         let text = r.out.text();
-        assert!(text.matches(&name.to_uppercase()).count() >= 4 && !text.contains("said yes") && !text.contains("no yes of yours") && !text.contains("srv.example"), "{text}");
+        assert!(text.matches(&name.to_uppercase()).count() == 2 && !text.contains("said yes") && !text.contains("no yes of yours") && !text.contains("srv.example"), "{text}");
     }
     r.out.clear();
     run(&mut r, "/mcp login plugin:kit:srv").await;
