@@ -3,6 +3,8 @@
 use super::super::change::Has;
 use super::super::others::Others;
 use super::*;
+use crate::infrastructure::plugin_hold::News;
+use crate::infrastructure::plugin_list::Why;
 
 #[cfg(unix)]
 #[test]
@@ -74,6 +76,9 @@ fn brought_along() {
     ["own", "off", "solo", "swapped"].iter().for_each(|name| server(name, "unread"));
     git(&home.at("shop"), &["commit", "-qam", "two"]);
 
+    let its_note = home.held("same", Provider::Codex).files.unwrap().folder.join(".codex-marketplace-install.json");
+    write(&home.at("codex"), &format!("{}\nprintf '{{\"revision\":\"2\"}}' > '{}'\n", std::fs::read_to_string(home.at("codex")).unwrap(), its_note.display()));
+
     let demo = home.read("o/shop", "demo");
     let notes = demo.notes(&[Provider::Codex]);
     let note = notes.iter().find(|note| note.starts_with("Codex brings all")).unwrap();
@@ -83,6 +88,18 @@ fn brought_along() {
     assert_eq!(home.held("off", Provider::Codex).state, State::Off);
     assert_eq!(Holds::from(&home.sources(), &[]).codex.into_iter().collect::<Vec<_>>(), ["grown@shop", "own@shop", "script@shop", "solo@shop", "swapped@shop"].map(|id| (id.to_string(), false)));
     assert_eq!(home.yeses(), 7, "same and big go on without one: demo, own, solo, kept, grown, swapped and script");
+    let why = |name: &str| home.held(name, Provider::Codex).waits.map(|waits| waits.why);
+    assert_eq!(["own", "grown", "solo"].map(why), [Some(Why::Unasked), Some(Why::Unasked), Some(Why::Changed)], "only solo had a yes of the person's");
+    let news = crate::infrastructure::plugin_hold::news(&home.at("project"), &[]);
+    assert_eq!(news, [(News::Changed, "solo"), (News::Unasked, "grown"), (News::Unasked, "own"), (News::Unclear, "script"), (News::Unclear, "swapped")].map(|(news, name)| (news, name.to_string())));
+    assert!(its_note.is_file(), "that is Codex's own note, and no change");
+
+    server("demo", "newer");
+    git(&home.at("shop"), &["add", "-A"]);
+    git(&home.at("shop"), &["commit", "-qm", "three"]);
+    let newest = read_newest(&home.sources(), &home.row("demo"), None, &home.have(), &Stop::default()).unwrap();
+    let notes = [newest.notes.clone(), newest.plugin.notes(&[Provider::Codex])].concat();
+    assert_eq!(notes.iter().filter(|note| note.starts_with("Codex brings all")).count(), 1, "{notes:?}");
 }
 
 #[cfg(unix)]

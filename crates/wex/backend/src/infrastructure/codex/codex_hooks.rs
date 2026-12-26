@@ -11,6 +11,7 @@
 //! again. It adds none for the hooks of a thread, nor where it started without plugins. 0.167.0 and
 //! 0.175.0 do the same; 0.150.0 knows no such hash and looks at the hooks alone.
 
+use std::fs::{File, TryLockError};
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -19,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
 
+use super::codex_plan::codex_home;
 use super::starts::quoted;
 use crate::infrastructure::plugin_list::{CodexHook, Files};
 use crate::infrastructure::process::process_group::Registered;
@@ -107,6 +109,7 @@ impl Server {
 /// Have Codex trust `shown`, the hooks of the plugin `id` with these files: only when it still
 /// has each with the command that the person saw, and all of the files as they saw them.
 pub fn trust(bin: &str, id: &str, files: &Files, shown: &[CodexHook]) -> Result<(), String> {
+    let _alone = codex_home().and_then(|home| alone(&home));
     let mut server = Server::start(bin, id)?;
     let now = server.hooks(id)?;
     if !files.are_the_same_now(server.until) {
@@ -122,6 +125,18 @@ pub fn trust(bin: &str, id: &str, files: &Files, shown: &[CodexHook]) -> Result<
     let after = server.hooks(id)?;
     let is_trusted = |hook: &CodexHook| after.iter().any(|known| known["key"] == hook.key.as_str() && known["trustStatus"] == "trusted");
     if shown.iter().all(is_trusted) { Ok(()) } else { Err("it didn't take the yes to its hooks. You can say it there, with /hooks in codex".into()) }
+}
+
+/// Wait until no other Kael gives Codex a yes, since each writes what it read before; not longer than
+/// one may take. `None` where a folder can't be locked.
+fn alone(home: &Path) -> Option<File> {
+    let (folder, until) = (File::open(home).ok()?, Instant::now() + DEADLINE);
+    loop {
+        match folder.try_lock() {
+            Err(TryLockError::WouldBlock) if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+            _ => return Some(folder),
+        }
+    }
 }
 
 /// Whether the `command` that Codex has of the plugin `id` is the one that was `shown`: Codex fills
@@ -195,6 +210,19 @@ done
         }
         std::fs::write(folder.join("run.sh"), "another").unwrap();
         assert!(trust(&bin, &as_shown).unwrap_err().contains("its files changed"), "the hooks are the same, and what they run isn't");
+    }
+
+    #[test]
+    fn two_kaels_give_codex_a_yes_one_after_the_other() {
+        let at = Dir::new();
+        let first = alone(at.path()).unwrap();
+        let home = at.path().to_path_buf();
+        let second = std::thread::spawn(move || alone(&home).is_some());
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!second.is_finished());
+        drop(first);
+        assert!(second.join().unwrap());
+        assert!(alone(&at.path().join("none")).is_none());
     }
 
     #[test]

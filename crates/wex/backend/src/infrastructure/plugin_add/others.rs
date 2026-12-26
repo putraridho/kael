@@ -77,13 +77,17 @@ impl Others {
         Ok(known)
     }
 
-    /// Drop them again where the plugin is as it was.
+    /// Drop them again where the plugin is as it was. One that changed waits as one without a yes of the
+    /// person's.
     pub(super) fn settle(&self, user: &Path, now: &Has) -> Result<(), String> {
-        let is_as_it_was = |(id, was): &&(String, Option<There>)| now.unread.is_none() && now.own(id).is_none_or(|held| match (was, There::of(held)) {
+        let is_as_it_was = |was: &Option<There>, held: &Held| match (was, There::of(held)) {
             (Some(was), Some(now)) => was.is_still(&now),
             (was, now) => was.is_none() && now.is_none(),
-        });
-        self.0.iter().filter(is_as_it_was).try_for_each(|(id, _)| forget(user, CODEX, id))
+        };
+        self.0.iter().filter(|_| now.unread.is_none()).try_for_each(|(id, was)| match now.own(id) {
+            Some(held) if held.given.is_none() && !is_as_it_was(was, held) => expect(user, CODEX, id),
+            _ => forget(user, CODEX, id),
+        })
     }
 }
 
