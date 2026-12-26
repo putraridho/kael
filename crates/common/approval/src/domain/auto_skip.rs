@@ -85,16 +85,19 @@ pub struct Skipped {
     pub worker: Option<String>,
     /// What makes another call the same one: see [`Skipped::is_call`].
     call: String,
+    /// It changes a file, and is known by that file alone: the model may write something else there
+    /// when it makes the call again.
+    any_content: bool,
 }
 
 impl Skipped {
     pub fn of(req: &PermissionRequest, refusal: &Refusal) -> Self {
-        Self { tool: req.tool.clone(), summary: one_line(&req.summary), why: refusal.why, what: refusal.what.clone(), worker: None, call: call_of(req) }
+        Self { tool: req.tool.clone(), summary: one_line(&req.summary), why: refusal.why, what: refusal.what.clone(), worker: None, call: call_of(req), any_content: refusal.why == Why::RunsLater && command_of(req).is_empty() }
     }
 
     /// Something a server asked the person for: there is no call to run later.
     pub fn request(server: &str, message: &str) -> Self {
-        Self { tool: server.to_string(), summary: one_line(message), why: Why::NeedsPerson, what: "needs an answer from you".into(), worker: None, call: String::new() }
+        Self { tool: server.to_string(), summary: one_line(message), why: Why::NeedsPerson, what: "needs an answer from you".into(), worker: None, call: String::new(), any_content: false }
     }
 
     pub fn by_worker(mut self, title: &str) -> Self {
@@ -125,6 +128,9 @@ impl Skipped {
         if !folder.is_empty() {
             lines.push(format!("in {}", visible(folder)));
         }
+        if self.any_content {
+            lines.push("(whatever the model writes there this time)".to_string());
+        }
         lines
     }
 
@@ -138,11 +144,19 @@ impl Skipped {
     }
 }
 
+fn first_field(req: &PermissionRequest, names: &[&str]) -> String {
+    names.iter().find_map(|name| req.input.str_field(name)).unwrap_or_default().trim().to_string()
+}
+
+fn command_of(req: &PermissionRequest) -> String {
+    first_field(req, &["command", "CommandLine"])
+}
+
 /// The call without what an agent only says about it: Antigravity sends a new `toolSummary` with
 /// the same command.
 fn call_of(req: &PermissionRequest) -> String {
-    let field = |names: &[&str]| names.iter().find_map(|name| req.input.str_field(name)).unwrap_or_default().trim().to_string();
-    let command = field(&["command", "CommandLine"]);
+    let field = |names: &[&str]| first_field(req, names);
+    let command = command_of(req);
     if !command.is_empty() {
         return format!("{command}\u{0}{}", field(&["folder", "cwd", "Cwd", "workdir"]));
     }
@@ -196,7 +210,9 @@ mod tests {
     fn what_the_person_allows_is_shown_whole_and_cannot_hide_anything() {
         let skipped = Skipped::of(&request("Bash", &[("command", "git push -f\nrm -rf x \u{1b}[2K\u{200b}y"), ("cwd", "/p")]), &refusal());
         assert_eq!(skipped.shown(), ["git push -f", "rm -rf x \u{241b}[2K\u{2039}U+200B\u{203a}y", "in /p"]);
-        assert_eq!(Skipped::of(&request("Write", &[("file_path", ".git/hooks/pre-commit")]), &refusal()).shown(), ["Write .git/hooks/pre-commit"]);
+        let hook = Skipped::of(&request("Write", &[("file_path", ".git/hooks/pre-commit"), ("content", "x")]), &Refusal::new(Why::RunsLater, "changes a git hook"));
+        assert_eq!(hook.shown(), ["Write .git/hooks/pre-commit", "(whatever the model writes there this time)"]);
+        assert_eq!(Skipped::of(&request("Read", &[("file_path", "/h/.ssh/id")]), &Refusal::new(Why::Secret, "shows a key")).shown(), ["Read /h/.ssh/id"]);
         assert_eq!(Skipped::request("linear", "Sign in").shown(), ["Sign in"]);
     }
 

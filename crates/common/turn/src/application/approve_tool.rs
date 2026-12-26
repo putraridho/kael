@@ -135,7 +135,7 @@ impl EngineApprover<'_> {
         })
     }
 
-    /// What nobody may have waited for: the call is allowed unless [`auto_guard`] refuses it.
+    /// Settle a call with nobody to ask: it is allowed unless [`auto_guard`] refuses it.
     /// The person's own rules are their yes to what cannot be undone, never to showing a secret or
     /// to changing what runs later.
     fn decide_alone(&self, req: &PermissionRequest) -> Decision {
