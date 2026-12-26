@@ -152,11 +152,12 @@ impl Plugins {
 /// `line`, with the other plugins than `name` that an AI changed along with it, and that Kael keeps off since:
 /// Codex brings all of a marketplace to the newest version together.
 fn with_those_along(line: Result<String, String>, before: &[Listed], now: &[Listed], name: &str) -> Result<String, String> {
-    let was_held = |id: &str, provider: Provider| before.iter().filter_map(|listed| listed.by(provider)).any(|held| held.id == id && held.is_held_back());
+    let was_used = |id: &str, provider: Provider| before.iter().filter_map(|listed| listed.by(provider)).any(|held| held.id == id && !held.is_held_back());
     let others = || now.iter().filter(|listed| listed.name != name && listed.place == Place::Everywhere);
     let along = Provider::ALL.into_iter().filter_map(|provider| {
-        let names: Vec<String> = others().filter(|listed| listed.by(provider).is_some_and(|held| held.is_held_back() && !was_held(&held.id, provider))).map(|listed| visible(&listed.name)).collect();
-        (!names.is_empty()).then(|| format!("{} got another version of {} along with it, so Kael keeps {} off until you say yes: /plugins.", provider.name(), in_a_row(&names), if names.len() == 1 { "that" } else { "those" }))
+        let names: Vec<String> = others().filter(|listed| listed.by(provider).is_some_and(|held| held.is_held_back() && was_used(&held.id, provider))).map(|listed| visible(&listed.name)).collect();
+        let them = if names.len() == 1 { "it" } else { "them" };
+        (!names.is_empty()).then(|| format!("{0} got another version of {1} along with it. Kael keeps {them} off until you say yes (/plugins), but {0} itself already uses {them}.", provider.name(), in_a_row(&names)))
     });
     let along: String = along.map(|said| format!(" {said}")).collect();
     line.map(|said| format!("{said}{along}")).map_err(|why| format!("{why}{along}"))
@@ -325,7 +326,7 @@ mod tests {
         let before = [of("demo", Provider::Codex, false), of("solo", Provider::Codex, false), of("nover", Provider::Codex, false), of("long", Provider::Codex, true)];
         let now = [of("demo", Provider::Codex, true), of("solo", Provider::Codex, true), of("nover", Provider::Codex, true), of("long", Provider::Codex, true)];
         let said = with_those_along(Ok("Updated demo.".into()), &before, &now, "demo").unwrap();
-        assert_eq!(said, "Updated demo. codex got another version of solo and nover along with it, so Kael keeps those off until you say yes: /plugins.");
+        assert_eq!(said, "Updated demo. codex got another version of solo and nover along with it. Kael keeps them off until you say yes (/plugins), but codex itself already uses them.");
         assert_eq!(with_those_along(Err("no".into()), &before, &before, "demo"), Err("no".into()));
     }
 

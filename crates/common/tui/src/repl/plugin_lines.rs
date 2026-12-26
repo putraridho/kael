@@ -50,6 +50,11 @@ pub(super) enum Does {
 }
 
 impl Does {
+    /// What the line `words` after `/plugins` does, when no plugin of the person's own is called so.
+    pub fn in_line(shelf: &Shelf, words: &str) -> Option<Self> {
+        Self::named(words.split_whitespace().next()?).filter(|_| !shelf.has_own(words))
+    }
+
     pub fn named(word: &str) -> Option<Self> {
         Some(match word.to_ascii_lowercase().as_str() {
             "add" | "install" => Self::Add,
@@ -273,8 +278,8 @@ impl Plugins {
         }
         rows.extend(problems.iter().map(|why| lk.decide(&visible(why))));
         let place = line.place.as_ref().map(|place| format!("{} ", visible(place))).unwrap_or_default();
-        rows.push(lk.faint(&format!("/plugins add {place}<name> shows one before it is added")));
-        Ok(Typed::ToRead { page: rows.join("\n"), end: String::new(), to: Vec::new(), mark: None })
+        let end = lk.faint(&format!("/plugins add {place}<name> shows one before it is added"));
+        Ok(Typed::ToRead { page: rows.join("\n"), end, to: Vec::new(), mark: None })
     }
 
     fn put_or_show(&self, shelf: &Shelf, plugin: ToAdd, line: &Line, shown: &BTreeSet<String>, stop: &Stop, (width, lk): (usize, &Look)) -> Result<Typed, String> {

@@ -7,6 +7,7 @@ use serde_json::{json, Map, Value};
 use tokio::process::Command;
 
 use super::CodexBackend;
+use crate::infrastructure::codex::APP_SERVER;
 use crate::infrastructure::mcp_project_servers;
 use crate::TurnRequest;
 use kael_approval::domain::mode::Mode;
@@ -33,6 +34,15 @@ const PERSISTENT_EFFORT: &str = "persistent";
 /// feature in 0.150.0, 0.160.0, 0.167.0, 0.175.0 and 0.177.1: an unknown name fails the run.
 const DISABLED_FEATURES: [&str; 1] = ["goals"];
 
+/// The thread's `features`: the plugins on if the person uses them. VERIFIED against codex 0.180.0
+/// (2026-12-26): they take the place of all that the server got with `--disable`, so those of
+/// [`DISABLED_FEATURES`] are here again; what the person's and the project's configs say of others
+/// stays, and an organization's requirements go before them.
+fn features(uses_plugins: bool) -> Value {
+    let off = DISABLED_FEATURES.iter().map(|feature| (*feature, false));
+    off.chain([("plugins", uses_plugins)]).map(|(feature, on)| (feature.to_string(), Value::Bool(on))).collect::<Map<_, _>>().into()
+}
+
 impl CodexBackend {
     /// `--disable <feature>` for each of [`DISABLED_FEATURES`].
     pub(super) fn feature_overrides(&self) -> Vec<String> {
@@ -44,11 +54,12 @@ impl CodexBackend {
         SAFE_SANDBOXES.iter().find(|s| **s == self.sandbox).copied().unwrap_or(DEFAULT_SANDBOX)
     }
 
-    /// The server for one turn: `codex app-server` with [`DISABLED_FEATURES`] off. Every
+    /// The server for one turn: `codex app-server` with [`DISABLED_FEATURES`] off, and the
+    /// plugins until the thread opens ([`APP_SERVER`]). Every
     /// other setting travels in the protocol (see `app_server`), so a new and a resumed
     /// turn get the same ones.
     pub(super) fn app_server_args(&self, cmd: &mut Command) {
-        cmd.arg("app-server").args(self.feature_overrides());
+        cmd.args(APP_SERVER).args(self.feature_overrides());
     }
 
     /// `model_reasoning_effort`: `persistent` in persistent mode, which Codex takes in place
@@ -66,14 +77,13 @@ impl CodexBackend {
     /// The `config` object of `thread/start` and `thread/resume`: the settings that have no
     /// field of their own in the protocol (reasoning effort, sandbox network and writable
     /// roots, jev's delegate MCP server, the project's servers, plugins and trust, see
-    /// [`mcp_project_servers::for_codex`]), as nested TOML keys in JSON. `None` when there is
-    /// nothing to set. Codex 0.175.0 deprecated `-c`, which carried these before, and fails
+    /// [`mcp_project_servers::for_codex`]), as nested TOML keys in JSON. Codex 0.175.0 deprecated `-c`, which carried these before, and fails
     /// a run on a `-c` key it does not know. VERIFIED against codex 0.175.0 (2026-12-11):
     /// effort, network access, writable roots and an MCP server set here all apply, on a
     /// new thread and on a resumed one. Again against 0.177.1 (2026-12-12) on a new thread,
     /// whose `thread/start` answer reports the effort, network and roots it applied;
     /// `thread/resume`'s parameters did not change between the two.
-    pub(in crate::infrastructure) fn thread_config(&self, req: &TurnRequest) -> Option<Value> {
+    pub(in crate::infrastructure) fn thread_config(&self, req: &TurnRequest) -> Value {
         let mut config = Map::new();
         if let Some(effort) = self.reasoning_effort() {
             config.insert("model_reasoning_effort".into(), json!(effort));
@@ -87,6 +97,7 @@ impl CodexBackend {
             let trust: Map<String, Value> = project.trust.into_iter().map(|(folder, level)| (folder, json!({ "trust_level": level }))).collect();
             config.insert("projects".into(), Value::Object(trust));
         }
+        config.insert("features".into(), features(!project.no_plugins));
         if !project.plugins.is_empty() {
             let plugins: Map<String, Value> = project.plugins.into_iter().map(|(id, on)| (id, json!({ "enabled": on }))).collect();
             config.insert("plugins".into(), Value::Object(plugins));
@@ -96,7 +107,7 @@ impl CodexBackend {
         if !servers.is_empty() {
             config.insert("mcp_servers".into(), Value::Object(servers));
         }
-        (!config.is_empty()).then_some(Value::Object(config))
+        Value::Object(config)
     }
 
     /// `sandbox_workspace_write`'s `network_access` and `writable_roots` for this turn; empty

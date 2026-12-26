@@ -24,6 +24,8 @@ pub struct ForCodex {
     pub servers: Entries,
     /// `plugins.<id>.enabled`, for this thread only: see [`Holds`].
     pub plugins: BTreeMap<String, bool>,
+    /// Whether a config that Codex reads there, the person's or the project's, turns off all plugins.
+    pub no_plugins: bool,
 }
 
 /// What a thread in `dir` gets of the project's servers. `writes`: it may write there.
@@ -33,7 +35,8 @@ pub fn for_codex(dir: &Path, writes: bool) -> ForCodex {
     let real = files::real(dir);
     let read_from = files::up_to(&real, &root_markers(&person));
     folders.extend(read_from.iter().map(|f| f.to_string_lossy().into_owned()));
-    ForCodex { plugins: Holds::of(dir, &[]).codex, ..for_codex_of(&super::read_by(super::user_dir(dir).as_deref(), dir), &folders, &person, writes) }
+    let no_plugins = has_no_plugins(&person) || read_from.iter().any(|folder| has_no_plugins(&config_in(folder)));
+    ForCodex { plugins: Holds::of(dir, &[]).codex, no_plugins, ..for_codex_of(&super::read_by(super::user_dir(dir).as_deref(), dir), &folders, &person, writes) }
 }
 
 /// The folders that Codex's configs let a thread write to besides its own.
@@ -125,7 +128,17 @@ pub(super) fn for_codex_of(project: &ProjectServers, folders: &[String], person:
         trust: folders.iter().filter_map(trust).collect(),
         servers: project.of(ProjectFile::Codex).filter_map(|s| Some((s.name.clone(), entry_for(s, person)?))).collect(),
         plugins: BTreeMap::new(),
+        no_plugins: false,
     }
+}
+
+/// The project's config for Codex in `folder`; empty when it is missing or not valid.
+fn config_in(folder: &Path) -> toml::Table {
+    files::text(&folder.join(".codex/config.toml")).ok().flatten().and_then(|text| text.parse().ok()).unwrap_or_default()
+}
+
+fn has_no_plugins(config: &toml::Table) -> bool {
+    config.get("features").and_then(|features| features.get("plugins")) == Some(&toml::Value::Boolean(false))
 }
 
 /// The plugins that the project's own configs switch on and off for Codex, the nearest folder's

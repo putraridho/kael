@@ -228,7 +228,7 @@ impl Repl {
         let host = Plugins { dir: self.engine.dir().to_path_buf(), home: self.home.as_deref().map(std::path::PathBuf::from), local_only };
         let shelf = host.shelf();
         let (first, name) = words.split_once(char::is_whitespace).map_or((words, ""), |(first, name)| (first, name.trim()));
-        let does = Does::named(first).filter(|_| !shelf.has_own(words));
+        let does = Does::in_line(&shelf, words);
         let answer = match first {
             "approve" => Some(Answer::Yes),
             "forget" => Some(Answer::TakeBack),

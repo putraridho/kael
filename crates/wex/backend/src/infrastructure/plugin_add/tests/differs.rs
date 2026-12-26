@@ -10,7 +10,7 @@ const TAIL: &str = "known=; plugins=; on=; toml=";
 
 impl Home {
     /// Has the fake `who` do `more` before it writes its settings, with `$root` set to its folder.
-    fn fake(&self, who: &str, more: &str) {
+    pub(super) fn fake(&self, who: &str, more: &str) {
         write(&self.at(who), &PLUGIN_INSTALLER.replacen(TAIL, &format!("{more}\n{TAIL}"), 1));
     }
 

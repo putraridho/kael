@@ -25,13 +25,17 @@ const KEEPS_DATA: &str = "--keep-data";
 /// old for that says it in words. It runs outside the project in `dir`, because what it does is for all of
 /// the person's projects.
 fn run(dir: &Path, provider: Provider, words: &[&str], stop: &Stop) -> Result<(), String> {
+    answer(dir, provider, words, TIMEOUT, stop).map(drop)
+}
+
+fn answer(dir: &Path, provider: Provider, words: &[&str], timeout: Duration, stop: &Stop) -> Result<String, String> {
     let dir = outside(dir).ok_or("there is no folder outside this project to run it in")?;
     let (variable, command) = provider.command();
     let bin = env_file::lookup(variable).unwrap_or_else(|| command.into());
     let once = |without: &[&str]| {
         let mut command = Command::new(&bin);
         command.arg("plugin").args(words.iter().chain(&[JSON]).filter(|word| !without.contains(word))).current_dir(&dir);
-        run_command(command, None, TIMEOUT, stop, |_| {})
+        run_command(command, None, timeout, stop, |_| {})
     };
     let mut unknown: Vec<&str> = if FROM_MARKETPLACES.contains(&provider) { Vec::new() } else { vec![JSON] };
     let done = loop {
@@ -42,7 +46,7 @@ fn run(dir: &Path, provider: Provider, words: &[&str], stop: &Stop) -> Result<()
             None => break done,
         }
     };
-    done.map(drop).map_err(|failure| {
+    done.map_err(|failure| {
         if stop.load(Ordering::Relaxed) {
             return STOPPED.into();
         }
@@ -90,6 +94,14 @@ pub fn know(from: &Sources, provider: Provider, name: &str, origin: &Origin, sto
     let address = address(provider, origin).ok_or_else(|| format!("it doesn't know the marketplace {name}"))?;
     let words = ["marketplace", "add"].into_iter().chain(address.iter().map(String::as_str)).collect::<Vec<_>>();
     run(&from.dir, provider, &words, stop)
+}
+
+/// The names of the marketplaces that Codex knows, OpenAI's too; `None` when it doesn't say.
+pub(super) fn marketplaces_of_codex(dir: &Path) -> Option<Vec<String>> {
+    const SOON: Duration = Duration::from_secs(5);
+    let said = answer(dir, Provider::Codex, &["marketplace", "list"], SOON, &Stop::default()).ok()?;
+    let said = serde_json::from_str::<Value>(&said).ok()?;
+    Some(said["marketplaces"].as_array()?.iter().filter_map(|known| known["name"].as_str().map(str::to_string)).collect())
 }
 
 /// What Grok is told to get, as `owner/repo@branch#folder`, so that it can update the plugin later. One

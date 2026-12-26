@@ -94,9 +94,16 @@ fn a_codex_thread_goes_without_what_waits() {
 #[test]
 #[ignore = "run by a_codex_thread_goes_without_what_waits"]
 fn codex_in_its_home() {
-    let config = CodexBackend::new("codex", "workspace-write").thread_config(&turn()).unwrap();
+    let config = CodexBackend::new("codex", "workspace-write").thread_config(&turn());
     assert_eq!(config["plugins"], json!({ "asked@m": { "enabled": false } }));
+    assert_eq!(config["features"]["plugins"], true);
     assert_eq!(Holds::of(&turn().dir, &[]).codex.len(), 1);
+    for off in [home().join(".codex/config.toml"), turn().dir.join(".codex/config.toml")] {
+        let was = std::fs::read_to_string(&off).unwrap();
+        write(&off, &format!("{was}[features]\nplugins = false\n"));
+        assert_eq!(CodexBackend::new("codex", "workspace-write").thread_config(&turn())["features"]["plugins"], false, "{} turns them all off", off.display());
+        write(&off, &was);
+    }
     write(&turn().dir.join(".codex/config.toml"), "[plugins.\"asked@m\"]\n[plugins.\"a\\\"b\u{7f}@m\"]\n".replace('\u{7f}', "\\u007f").as_str());
     let bin = home().join("codex-asked");
     write(&bin, "#!/bin/sh\necho \"$@\" >> \"$0.log\"\necho '[]'\n");
@@ -157,6 +164,7 @@ fn the_thread_that_asks_codex_about_hooks_starts_nothing() {
 }
 
 const CODEX: &str = r#"#!/bin/sh
+echo "$*" >> "$HOME/log"
 while read -r line; do
   echo "$line" >> "$HOME/log"
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
@@ -174,8 +182,10 @@ fn asks_codex_in_its_home() {
     let hook = CodexHook { key: "k".into(), command: "x".into() };
     assert!(codex_hooks::trust(bin.to_str().unwrap(), "asked@m", &Files { folder: "/x".into(), parts, whole: Default::default() }, &[hook]).is_err(), "it knows no hook");
     let said = std::fs::read_to_string(home().join("log")).unwrap();
+    assert_eq!(said.lines().next(), Some("app-server --disable plugins"));
     let started = said.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).find(|line| line["method"] == "thread/start").unwrap();
     let config = &started["params"]["config"];
+    assert_eq!(config["features"], json!({ "plugins": true }));
     assert_eq!(config["plugins"], json!({ "mine@m": { "enabled": false }, "asked@m": { "enabled": true, "mcp_servers": { "its": { "enabled": false } } } }));
     assert_eq!(config["mcp_servers"], json!({ "own": { "enabled": false } }));
 }

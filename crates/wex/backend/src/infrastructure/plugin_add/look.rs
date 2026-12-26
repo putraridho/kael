@@ -7,6 +7,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use super::marketplaces::{called, files_of, first_files, has_a_list, in_folder, no_borrowed_name, of_repo};
+use super::others::that_come_along;
 use super::{is_a_name, is_antigravitys, kaels, mark, own_command, Marketplace, Offer, Origin, Repo, Source, Stop, ToAdd, ADDS_TO, FROM_MARKETPLACES};
 
 /// The parts that a marketplace can add to a plugin of Claude Code.
@@ -212,6 +213,10 @@ pub(super) fn to_add(mut offer: Offer, folder: PathBuf, downloads: Vec<super::Do
     match other_names.as_slice() {
         [(one, own), (other, same)] if own == same => notes.push(format!("In {one} and {other} it is called {own}.")),
         each => notes.extend(each.iter().map(|(name, own)| format!("In {name} it is called {own}."))),
+    }
+    let along = that_come_along(&offer, have);
+    if !along.is_empty() && of.iter().any(|(provider, of)| *provider == Provider::Codex && of.is_ok()) {
+        notes.push(format!("Codex brings all that it has from {} to the newest version with it, so {} too. Kael keeps off what changes in those until you say yes to it, but Codex itself can use it.", offer.marketplace, along.join(", ")));
     }
     if let Some((_, Ok(plugin))) = of.iter().find(|(provider, _)| *provider == Provider::Claude) {
         if !plugin.asks_for.is_empty() {

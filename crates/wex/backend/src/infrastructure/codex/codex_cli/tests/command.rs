@@ -2,9 +2,9 @@
 
 use super::*;
 
-    /// The `config` object a turn's thread opens with, or `Null` when it sends none.
+    /// The `config` object a turn's thread opens with.
     fn config(b: &CodexBackend, request: &TurnRequest) -> serde_json::Value {
-        b.thread_config(request).unwrap_or_default()
+        b.thread_config(request)
     }
 
     #[test]
@@ -39,9 +39,16 @@ use super::*;
         b.attach_mcp(&McpAttachment { name: "kael".into(), command: "/bin/delegate_mcp".into(), args: vec![], config_path: "/x.json".into(), quiet: None });
         for session in [None, Some("thread-1")] {
             let cmd = b.command(&TurnRequest { extra_dirs: vec!["/opt/data".into()], ..req(session) });
-            assert_eq!(args(&cmd), ["app-server", "--disable", "goals"], "a resumed turn runs the same server, and nothing goes as a -c override");
+            assert_eq!(args(&cmd), ["app-server", "--disable", "plugins", "--disable", "goals"], "a resumed turn runs the same server, and nothing goes as a -c override");
             assert_eq!(cmd.as_std().get_current_dir(), Some(std::path::Path::new("/tmp/proj")));
             assert_eq!(cmd.as_std().get_program(), "codex");
+        }
+    }
+
+    #[test]
+    fn a_thread_has_the_plugins_that_its_server_starts_without_and_no_goals() {
+        for session in [None, Some("thread-1")] {
+            assert_eq!(config(&backend(), &req(session))["features"], serde_json::json!({ "goals": false, "plugins": true }));
         }
     }
 
