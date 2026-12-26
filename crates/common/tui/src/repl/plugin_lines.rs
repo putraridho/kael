@@ -10,7 +10,7 @@ use kael_backend::infrastructure::mcp_list::{Place, Provider};
 use kael_backend::infrastructure::plugin_add::{self, folder_there, is_a_place, is_another_link, Found, Offer, Stop, ToAdd, ADDS_TO, WHICH_LINKS};
 use kael_backend::infrastructure::plugin_list::{Held, Listed, State};
 
-use super::plugin_host::{Plugins, UNTOLD};
+use super::plugin_host::{waits_for, Plugins, UNTOLD};
 use crate::render::look::Look;
 use crate::render::truncate_to_width;
 use crate::views::mcp_picker::in_a_row;
@@ -240,7 +240,7 @@ impl Plugins {
         let said = match () {
             () if can.is_empty() => return Err(left),
             () if wanted.is_empty() => {
-                let waits = if on && can.iter().any(|held| held.is_held_back()) { format!(" Kael keeps it off until you say yes to it: /plugins {name}") } else { String::new() };
+                let waits: String = waits_for(&plugin.name, &can).iter().filter(|_| on).map(|said| format!(" {said}")).collect();
                 format!("{name} is {} already in {}.{waits}", if on { "on" } else { "off" }, names(&can.iter().map(|held| held.provider).collect::<Vec<_>>()))
             }
             () => {
