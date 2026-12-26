@@ -13,6 +13,7 @@ use kael_turn::domain::party_event::{BoardTask, Numbered, PartyCommand, PartyEve
 use kael_turn::infrastructure::party_wire::{parse_line, write_command};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
+use crate::render::width::{clean, clean_keep_tabs};
 use crate::render::Style;
 
 const RECONNECT_TRIES: u32 = 5;
@@ -40,6 +41,8 @@ pub struct Drawer {
     last_note: Option<String>,
     /// A reconnect asks for events after this.
     pub last: u64,
+    /// The daemon run `last` counts in; a reconnect names it, so a new run sends everything.
+    pub epoch: String,
     pub screen: Screen,
     pub board: Vec<BoardTask>,
     pub selected: usize,
@@ -55,6 +58,7 @@ impl Drawer {
             mid_line: false,
             last_note: None,
             last: 0,
+            epoch: String::new(),
             screen: Screen::Chat,
             board: Vec::new(),
             selected: 0,
@@ -127,11 +131,27 @@ impl Drawer {
         }
     }
 
+    /// The selected suggestion, if the selected row is one.
+    pub fn selected_suggestion(&self) -> Option<&BoardTask> {
+        self.selected_task().filter(|t| t.group == "suggested")
+    }
+
+    /// Clears what the chat showed, before another task's lines arrive.
+    fn leave_for_chat(&mut self) {
+        self.screen = Screen::Chat;
+        self.current_task = None;
+        self.last = 0;
+        self.answer = None;
+        self.mid_line = false;
+        self.last_note = None;
+        self.open_questions.clear();
+    }
+
     pub fn render_board(&self) -> String {
         let mut out = format!(
             "{}  {}\n",
             self.style.bold("Kael Party · Board"),
-            self.style.dim("(↑/↓ move · Enter open · r resolve/reopen · n new · Ctrl-B chat · q quit)")
+            self.style.dim("(↑/↓ move · Enter open · a accept · x dismiss · r resolve/reopen · n new · Ctrl-B chat · q quit)")
         );
         let important: Vec<&BoardTask> = self.board.iter().filter(|t| t.group == "important").collect();
         let suggested: Vec<&BoardTask> = self.board.iter().filter(|t| t.group == "suggested").collect();
@@ -156,17 +176,31 @@ impl Drawer {
                 let marker = if idx == self.selected { self.style.bold("›") } else { " ".to_string() };
                 let title = if task.title.is_empty() { task.task.as_str() } else { task.title.as_str() };
                 let status = self.style.dim(&format!("[{}]", task.status));
-                out.push_str(&format!("{marker} {}. {title}  {status}\n", idx + 1));
+                out.push_str(&format!("{marker} {}. {}  {status}\n", idx + 1, crate::render::width::clean(title)));
+                if idx == self.selected && task.group == "suggested" {
+                    out.push_str(&self.render_preview(task));
+                }
                 idx += 1;
             }
         }
         out
     }
 
+    /// What accepting sends, in full, so nothing is accepted unseen.
+    fn render_preview(&self, task: &BoardTask) -> String {
+        let mut out = format!("      {}\n", self.style.dim(&format!("in {}", task.dir)));
+        let prompt = task.prompt.as_deref().unwrap_or("");
+        for line in crate::render::width::clean(prompt).lines() {
+            out.push_str(&format!("      {}\n", self.style.dim(line)));
+        }
+        out.push_str(&format!("      {}\n", self.style.bold("a accept (sends the text above) · x dismiss")));
+        out
+    }
+
     pub fn render_question(&self, q: &OpenQuestion) -> String {
-        let mut lines = vec![format!("{} {}", self.style.bold(&format!("[{}] {}:", q.id, q.ask)), q.summary)];
+        let mut lines = vec![format!("{} {}", self.style.bold(&format!("[{}] {}:", clean(&q.id), q.ask)), q.summary)];
         for (i, choice) in q.choices.iter().enumerate() {
-            lines.push(format!("  {}. {choice}", i + 1));
+            lines.push(format!("  {}. {}", i + 1, clean(choice)));
         }
         let hint = if self.open_questions.first().is_some_and(|first| first.id != q.id) {
             format!("  /answer {} <choice> (1.. keys answer [{}])", q.id, self.open_questions[0].id)
@@ -199,16 +233,20 @@ impl Drawer {
 
     pub fn draw(&mut self, line: &PartyLine) -> String {
         match line {
-            PartyLine::Joined { task, dir, mode, last, terminals, .. } => {
+            PartyLine::Joined { task, dir, mode, last, terminals, epoch, .. } => {
                 let next_task = (!task.is_empty()).then(|| task.clone());
                 let task_changed = self.current_task != next_task;
-                if task_changed || *last < self.last {
+                let restarted = !epoch.is_empty() && !self.epoch.is_empty() && *epoch != self.epoch;
+                if !epoch.is_empty() {
+                    self.epoch = epoch.clone();
+                }
+                if task_changed || restarted || *last < self.last {
                     self.answer = None;
                     self.mid_line = false;
                     self.last_note = None;
                     self.open_questions.clear();
                     self.current_task = next_task;
-                    self.last = if task_changed { 0 } else { *last };
+                    self.last = if task_changed || restarted { 0 } else { *last };
                 }
                 let others = match terminals.saturating_sub(1) {
                     0 => String::new(),
@@ -221,11 +259,16 @@ impl Drawer {
                 } else {
                     format!("Kael Party · task {task} in {dir} · {mode} mode{others}. Type a message; /stop stops the turn, /quit leaves.")
                 };
-                format!("{close}{}\n", self.style.dim(&summary))
+                let again = if restarted && !task_changed && !task.is_empty() { format!("{}\n", self.style.dim("Kael restarted: the task so far, then what is new.")) } else { String::new() };
+                format!("{close}{}\n{again}", self.style.dim(&summary))
             }
             PartyLine::Board { tasks } => {
+                let kept = self.selected_task().map(|t| t.task.clone());
                 self.board = tasks.clone();
-                self.clamp_selection();
+                match kept.and_then(|key| self.ordered_tasks().iter().position(|t| t.task == key)) {
+                    Some(at) => self.selected = at,
+                    None => self.clamp_selection(),
+                }
                 if self.screen == Screen::Board {
                     self.render_board()
                 } else {
@@ -235,7 +278,7 @@ impl Drawer {
             PartyLine::Event(Numbered { n, .. }) if *n <= self.last => String::new(),
             PartyLine::Event(Numbered { n, event, .. }) => {
                 self.last = *n;
-                self.event(event)
+                self.event(&cleaned(event))
             }
             PartyLine::Ack { .. } => String::new(),
             PartyLine::Refused { why, .. } => {
@@ -348,6 +391,8 @@ pub enum Typed {
     Resolve(Option<String>),
     Reopen(Option<String>),
     Answer(String),
+    Accept(Option<String>),
+    Dismiss(Option<String>),
     Nothing,
 }
 
@@ -386,6 +431,12 @@ pub fn typed(line: &str) -> Typed {
     if let Some(arg) = split_cmd(trimmed, "/reopen") {
         return Typed::Reopen((!arg.is_empty()).then(|| arg.to_string()));
     }
+    if let Some(arg) = split_cmd(trimmed, "/accept") {
+        return Typed::Accept((!arg.is_empty()).then(|| arg.to_string()));
+    }
+    if let Some(arg) = split_cmd(trimmed, "/dismiss") {
+        return Typed::Dismiss((!arg.is_empty()).then(|| arg.to_string()));
+    }
     if let Some(arg) = split_cmd(trimmed, "/answer") {
         return if arg.is_empty() { Typed::Nothing } else { Typed::Answer(arg.to_string()) };
     }
@@ -418,6 +469,16 @@ fn resolve_choice(q: &OpenQuestion, choice: &str) -> String {
             .unwrap_or_else(|| choice.to_string())
     } else {
         choice.to_string()
+    }
+}
+
+const NO_SUGGESTION: &str = "no suggestion selected: /accept <number> or /dismiss <number>";
+
+/// The task a `/accept` or `/dismiss` names: a board number or key, else the selected suggestion.
+fn suggestion_target(drawer: &Drawer, target: Option<String>) -> Option<String> {
+    match target {
+        Some(key) => Some(drawer.find_task(&key).map_or(key, |t| t.task.clone())),
+        None => drawer.selected_suggestion().map(|t| t.task.clone()),
     }
 }
 
@@ -464,6 +525,14 @@ fn command_from_typed(action: Typed, drawer: &Drawer, dir: &Path, next_id: &mut 
             };
             CommandAction::Send(PartyCommand::Reopen { id: next_cmd_id(next_id), task })
         }
+        Typed::Accept(target) => match suggestion_target(drawer, target) {
+            Some(task) => CommandAction::Send(PartyCommand::Accept { id: next_cmd_id(next_id), task }),
+            None => CommandAction::LocalNote(NO_SUGGESTION.into()),
+        },
+        Typed::Dismiss(target) => match suggestion_target(drawer, target) {
+            Some(task) => CommandAction::Send(PartyCommand::Dismiss { id: next_cmd_id(next_id), task }),
+            None => CommandAction::LocalNote(NO_SUGGESTION.into()),
+        },
         Typed::Answer(arg) => {
             if drawer.open_questions.is_empty() {
                 return CommandAction::LocalNote("no open question to answer".into());
@@ -513,6 +582,51 @@ impl RawModeGuard {
 impl Drop for RawModeGuard {
     fn drop(&mut self) {
         let _ = crossterm::terminal::disable_raw_mode();
+    }
+}
+
+/// `event` with every escape sequence and control character (but newlines and tabs) taken out of the
+/// text it carries: model output, tool output and file names reach the terminal as text,
+/// never as commands to it. Question choices stay as sent, so answering still matches them.
+fn cleaned(event: &PartyEvent) -> PartyEvent {
+    let c = |s: &String| clean_keep_tabs(s).into_owned();
+    let co = |s: &Option<String>| s.as_ref().map(c);
+    match event {
+        PartyEvent::User { text } => PartyEvent::User { text: c(text) },
+        PartyEvent::Route { text, provider, model } => PartyEvent::Route { text: c(text), provider: co(provider), model: co(model) },
+        PartyEvent::TextDelta { answer, text } => PartyEvent::TextDelta { answer: *answer, text: c(text) },
+        PartyEvent::Text { answer, text } => PartyEvent::Text { answer: *answer, text: c(text) },
+        PartyEvent::Thinking { text } => PartyEvent::Thinking { text: c(text) },
+        PartyEvent::Tool { call, text } => PartyEvent::Tool { call: call.clone(), text: c(text) },
+        PartyEvent::Edit { call, path, removed, added } => PartyEvent::Edit { call: call.clone(), path: c(path), removed: removed.clone(), added: added.clone() },
+        PartyEvent::ToolResult { call, ok, text, exit } => PartyEvent::ToolResult { call: call.clone(), ok: *ok, text: c(text), exit: *exit },
+        PartyEvent::Hint { text } => PartyEvent::Hint { text: c(text) },
+        PartyEvent::Note { text } => PartyEvent::Note { text: c(text) },
+        PartyEvent::Failover { text, will_retry, discarded, answer, provider, model } => PartyEvent::Failover {
+            text: c(text),
+            will_retry: *will_retry,
+            discarded: *discarded,
+            answer: *answer,
+            provider: co(provider),
+            model: co(model),
+        },
+        PartyEvent::Moved { text, dropped } => PartyEvent::Moved { text: c(text), dropped: *dropped },
+        PartyEvent::SubAgent { agent_id, nickname, model, prompt, state, message } => PartyEvent::SubAgent {
+            agent_id: c(agent_id),
+            nickname: co(nickname),
+            model: co(model),
+            prompt: co(prompt),
+            state: c(state),
+            message: co(message),
+        },
+        PartyEvent::BackgroundGroup { pgid, command } => PartyEvent::BackgroundGroup { pgid: *pgid, command: c(command) },
+        PartyEvent::Steered { text } => PartyEvent::Steered { text: c(text) },
+        PartyEvent::TurnEnded { turn, status, text } => PartyEvent::TurnEnded { turn: *turn, status: c(status), text: c(text) },
+        PartyEvent::Status { status } => PartyEvent::Status { status: c(status) },
+        PartyEvent::Question { id, ask, summary, choices } => PartyEvent::Question { id: id.clone(), ask: c(ask), summary: c(summary), choices: choices.clone() },
+        PartyEvent::Answered { id, choice, by } => PartyEvent::Answered { id: c(id), choice: c(choice), by: c(by) },
+        PartyEvent::QuestionWithdrawn { id } => PartyEvent::QuestionWithdrawn { id: c(id) },
+        PartyEvent::TurnStarted { .. } | PartyEvent::Todos { .. } | PartyEvent::Terminals { .. } => event.clone(),
     }
 }
 
@@ -612,19 +726,28 @@ fn handle_board_key(
             KeyOutcome::Continue
         }
         KeyCode::Enter => {
+            if drawer.selected_suggestion().is_some() {
+                return KeyOutcome::Continue;
+            }
             let Some(task) = drawer.selected_task().map(|t| t.task.clone()) else {
                 return KeyOutcome::Continue;
             };
-            drawer.screen = Screen::Chat;
-            drawer.current_task = None;
-            drawer.last = 0;
-            drawer.answer = None;
-            drawer.mid_line = false;
-            drawer.last_note = None;
-            drawer.open_questions.clear();
+            drawer.leave_for_chat();
             write_tty(out, "\x1b[2J\x1b[H", true);
             KeyOutcome::Send(PartyCommand::Open { id: next_cmd_id(next_id), task })
         }
+        KeyCode::Char('a') => {
+            let Some(task) = drawer.selected_suggestion().map(|t| t.task.clone()) else {
+                return KeyOutcome::Continue;
+            };
+            drawer.leave_for_chat();
+            write_tty(out, "\x1b[2J\x1b[H", true);
+            KeyOutcome::Send(PartyCommand::Accept { id: next_cmd_id(next_id), task })
+        }
+        KeyCode::Char('x') => match drawer.selected_suggestion() {
+            Some(t) => KeyOutcome::Send(PartyCommand::Dismiss { id: next_cmd_id(next_id), task: t.task.clone() }),
+            None => KeyOutcome::Continue,
+        },
         KeyCode::Char('r') => {
             let id = next_cmd_id(next_id);
             match drawer.resolve_or_reopen_command(id, None) {
@@ -773,7 +896,7 @@ pub async fn party_command(dir: &Path, mode: &str, style: Style) -> i32 {
     let mut chat_input = String::new();
     let mut new_prompt: Option<String> = None;
     loop {
-        let hello = PartyHello { after: drawer.last, mode: mode.to_string() };
+        let hello = PartyHello { after: drawer.last, mode: mode.to_string(), epoch: drawer.epoch.clone() };
         let Some((read, mut write)) = connect_party(&state, &dir, drawer.current_task.clone(), hello, &bin).await else {
             tries += 1;
             if tries > RECONNECT_TRIES {
@@ -851,6 +974,9 @@ pub async fn party_command(dir: &Path, mode: &str, style: Style) -> i32 {
                             if matches!(cmd, PartyCommand::Open { .. } | PartyCommand::NewTask { .. }) {
                                 drawer.screen = Screen::Chat;
                             }
+                            if matches!(cmd, PartyCommand::Accept { .. }) {
+                                drawer.leave_for_chat();
+                            }
                             if write.write_all(format!("{}\n", write_command(&cmd)).as_bytes()).await.is_err() {
                                 break true;
                             }
@@ -887,7 +1013,73 @@ mod tests {
             status: status.into(),
             group: group.into(),
             updated_ms: 0,
+            prompt: (group == "suggested").then(|| format!("Prompt of {title}")),
         }
+    }
+
+    fn board_key(drawer: &mut Drawer, code: KeyCode) -> (KeyOutcome, String) {
+        let (mut next_id, mut new_prompt, mut out) = (0u64, None, Vec::new());
+        let outcome = handle_board_key(KeyEvent::new(code, KeyModifiers::NONE), drawer, Path::new("/repo"), &mut next_id, &mut new_prompt, "", &mut out);
+        (outcome, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn a_selected_suggestion_shows_its_whole_text_before_it_can_be_accepted() {
+        let mut drawer = Drawer::new(Style::off());
+        drawer.screen = Screen::Board;
+        let mut deps = board_task("s1", "Weekly deps", "suggested", "suggested");
+        deps.prompt = Some("Update the dependencies.\nThen run the tests.\x1b[8mhidden".into());
+        drawer.draw(&PartyLine::Board { tasks: vec![board_task("t1", "First", "working", "important"), deps] });
+        assert!(!drawer.render_board().contains("Update the dependencies."), "only the selected suggestion is shown");
+        drawer.move_selection(1);
+        let shown = drawer.render_board();
+        assert!(shown.contains("Update the dependencies.\n") && shown.contains("Then run the tests.") && shown.contains("a accept"), "{shown}");
+        assert!(!shown.contains('\x1b'), "escape codes in the text are removed: {shown:?}");
+    }
+
+    #[test]
+    fn keys_on_a_suggestion_accept_or_dismiss_it_and_enter_never_opens_it() {
+        let mut drawer = Drawer::new(Style::off());
+        drawer.screen = Screen::Board;
+        drawer.board = vec![board_task("s1", "Weekly deps", "suggested", "suggested"), board_task("t1", "First", "working", "resolved")];
+        assert!(matches!(board_key(&mut drawer, KeyCode::Enter).0, KeyOutcome::Continue));
+        assert_eq!(drawer.screen, Screen::Board);
+        assert!(matches!(board_key(&mut drawer, KeyCode::Char('x')).0, KeyOutcome::Send(PartyCommand::Dismiss { ref task, .. }) if task == "s1"));
+        assert!(matches!(board_key(&mut drawer, KeyCode::Char('a')).0, KeyOutcome::Send(PartyCommand::Accept { ref task, .. }) if task == "s1"));
+        assert_eq!(drawer.screen, Screen::Chat, "accepting opens the chat for the task's first turn");
+        drawer.screen = Screen::Board;
+        drawer.move_selection(1);
+        assert!(matches!(board_key(&mut drawer, KeyCode::Char('a')).0, KeyOutcome::Continue), "a does nothing on a task that is no suggestion");
+    }
+
+    #[test]
+    fn the_selection_stays_on_its_task_when_a_suggestion_arrives_above_it() {
+        let mut drawer = Drawer::new(Style::off());
+        drawer.draw(&PartyLine::Board { tasks: vec![board_task("t1", "First", "working", "important"), board_task("r1", "Old", "resolved", "resolved")] });
+        drawer.move_selection(1);
+        drawer.draw(&PartyLine::Board {
+            tasks: vec![board_task("t1", "First", "working", "important"), board_task("s1", "New", "suggested", "suggested"), board_task("r1", "Old", "resolved", "resolved")],
+        });
+        assert_eq!(drawer.selected_task().map(|t| t.task.as_str()), Some("r1"));
+    }
+
+    #[test]
+    fn accept_and_dismiss_can_be_typed_with_a_number_or_on_the_selection() {
+        assert_eq!(typed("/accept 2"), Typed::Accept(Some("2".into())));
+        assert_eq!(typed("/dismiss"), Typed::Dismiss(None));
+        let mut drawer = Drawer::new(Style::off());
+        drawer.board = vec![board_task("t1", "First", "working", "important"), board_task("s1", "Deps", "suggested", "suggested")];
+        let mut next_id = 0;
+        assert_eq!(
+            command_from_typed(typed("/accept 2"), &drawer, Path::new("/repo"), &mut next_id),
+            CommandAction::Send(PartyCommand::Accept { id: "c0".into(), task: "s1".into() })
+        );
+        assert_eq!(command_from_typed(typed("/dismiss"), &drawer, Path::new("/repo"), &mut next_id), CommandAction::LocalNote(NO_SUGGESTION.into()));
+        drawer.move_selection(1);
+        assert_eq!(
+            command_from_typed(typed("/dismiss"), &drawer, Path::new("/repo"), &mut next_id),
+            CommandAction::Send(PartyCommand::Dismiss { id: "c1".into(), task: "s1".into() })
+        );
     }
 
     #[test]
@@ -971,7 +1163,7 @@ mod tests {
 
     #[test]
     fn the_first_line_says_where_it_joined_and_how_to_use_it() {
-        let shown = drawn(&[PartyLine::Joined { task: "party-1".into(), dir: "/repo".into(), mode: "auto".into(), first: 0, last: 0, terminals: 2 }]);
+        let shown = drawn(&[PartyLine::Joined { task: "party-1".into(), dir: "/repo".into(), mode: "auto".into(), first: 0, last: 0, terminals: 2, epoch: String::new() }]);
         assert!(shown.contains("task party-1 in /repo · auto mode, 1 other terminal on it") && shown.contains("/stop"), "{shown}");
     }
 
@@ -1081,11 +1273,11 @@ mod tests {
     #[test]
     fn switching_tasks_clears_open_questions() {
         let mut drawer = Drawer::new(Style::off());
-        drawer.draw(&PartyLine::Joined { task: "t1".into(), dir: "/repo".into(), mode: "auto".into(), first: 0, last: 0, terminals: 1 });
+        drawer.draw(&PartyLine::Joined { task: "t1".into(), dir: "/repo".into(), mode: "auto".into(), first: 0, last: 0, terminals: 1, epoch: String::new() });
         drawer.draw(&event(1, PartyEvent::Question { id: "q1".into(), ask: "ask".into(), summary: "sum".into(), choices: vec!["yes".into()] }));
         assert_eq!(drawer.open_questions.len(), 1);
 
-        drawer.draw(&PartyLine::Joined { task: "t2".into(), dir: "/repo".into(), mode: "auto".into(), first: 0, last: 0, terminals: 1 });
+        drawer.draw(&PartyLine::Joined { task: "t2".into(), dir: "/repo".into(), mode: "auto".into(), first: 0, last: 0, terminals: 1, epoch: String::new() });
         assert!(drawer.open_questions.is_empty());
     }
 
@@ -1283,6 +1475,7 @@ mod tests {
             first: 0,
             last: 0,
             terminals: 1,
+            epoch: String::new(),
         });
         drawer.draw(&event(
             5,
@@ -1303,6 +1496,7 @@ mod tests {
             first: 0,
             last: 0,
             terminals: 1,
+            epoch: String::new(),
         });
         assert!(drawer.open_questions.is_empty());
         assert_eq!(drawer.last, 0);
@@ -1310,6 +1504,28 @@ mod tests {
         let fresh = drawer.draw(&event(1, PartyEvent::User { text: "after restart".into() }));
         assert_eq!(fresh, "› after restart\n");
         assert_eq!(drawer.last, 1);
+    }
+
+    #[test]
+    fn a_new_daemon_run_with_more_events_than_the_old_one_is_drawn_from_its_first_event() {
+        let joined = |last: u64, epoch: &str| PartyLine::Joined { task: "t1".into(), dir: "/repo".into(), mode: "auto".into(), first: 1, last, terminals: 1, epoch: epoch.into() };
+        let mut drawer = Drawer::new(Style::off());
+        drawer.draw(&joined(0, "run-1"));
+        drawer.draw(&event(5, PartyEvent::Question { id: "q1".into(), ask: "confirm".into(), summary: "old".into(), choices: vec!["yes".into()] }));
+        assert_eq!((drawer.last, drawer.epoch.as_str()), (5, "run-1"));
+
+        let shown = drawer.draw(&joined(9, "run-2"));
+        assert!(shown.contains("Kael restarted"), "{shown}");
+        assert_eq!((drawer.last, drawer.epoch.as_str()), (0, "run-2"));
+        assert!(drawer.open_questions.is_empty());
+        assert_eq!(drawer.draw(&event(1, PartyEvent::User { text: "said before".into() })), "› said before\n", "event 1 of the new run is not taken for one already seen");
+        assert_eq!(drawer.draw(&event(6, PartyEvent::User { text: "new".into() })), "› new\n");
+
+        let same = drawer.draw(&joined(9, "run-2"));
+        assert!(!same.contains("Kael restarted"));
+        assert_eq!(drawer.last, 6, "a reconnect to the same run keeps its place");
+        drawer.draw(&joined(9, ""));
+        assert_eq!((drawer.last, drawer.epoch.as_str()), (6, "run-2"), "an older daemon's joined changes nothing");
     }
 
     #[test]
@@ -1349,5 +1565,25 @@ mod tests {
             },
         ));
         assert!(q_many.ends_with("  press 1..9 or /answer <choice>\n"), "{q_many}");
+    }
+
+    #[test]
+    fn escape_sequences_in_task_text_never_reach_the_terminal_but_answers_still_match() {
+        let esc = "\u{1b}]52;c;cHduZWQ=\u{7}\u{1b}[2J";
+        let text = drawn(&[
+            event(1, PartyEvent::User { text: format!("hi{esc}") }),
+            event(2, PartyEvent::TextDelta { answer: 1, text: format!("Hel{esc}lo\tthere ") }),
+            event(3, PartyEvent::TextDelta { answer: 1, text: "you\tall".into() }),
+            event(4, PartyEvent::Text { answer: 1, text: format!("Hel{esc}lo\tthere you\tall") }),
+            event(5, PartyEvent::Tool { call: None, text: format!("cat {esc}x") }),
+            event(6, PartyEvent::TurnEnded { turn: 1, status: "failed".into(), text: format!("oops{esc}") }),
+        ]);
+        assert!(!text.contains('\u{1b}') && !text.contains('\u{7}'), "{text:?}");
+        assert_eq!(text.matches("Hello\tthere you\tall").count(), 1, "the final text matched the pieces once: {text:?}");
+
+        let mut drawer = Drawer::new(Style::off());
+        let shown = drawer.draw(&event(1, PartyEvent::Question { id: "q1".into(), ask: format!("Run{esc}?"), summary: "s".into(), choices: vec![format!("yes{esc}")] }));
+        assert!(!shown.contains('\u{1b}'), "{shown:?}");
+        assert_eq!(drawer.open_questions[0].choices, [format!("yes{esc}")], "the choice is kept as sent, so answering it matches");
     }
 }

@@ -38,6 +38,7 @@ pub(super) struct Finding {
     /// The marketplaces they are from.
     from: usize,
     problems: Vec<String>,
+    without_openais: Option<&'static str>,
     /// Those of the one marketplace that the person named.
     only: Option<(String, Vec<Offer>)>,
     asked: Option<Job<Marketplaces>>,
@@ -143,8 +144,9 @@ impl Finding {
 
     pub fn poll(&mut self) -> Option<Next> {
         if let Some(answer) = Job::take(&mut self.asked) {
-            let Marketplaces { found, problems } = answer.unwrap_or_default();
+            let Marketplaces { found, problems, without_openais } = answer.unwrap_or_default();
             self.problems = problems;
+            self.without_openais = without_openais;
             self.from = found.len();
             self.all = found.into_iter().flat_map(|marketplace| marketplace.offers).collect();
         }
@@ -193,14 +195,18 @@ impl Finding {
             foot.extend(wrapped(&visible(&format!("✗ {}", caps_first(why))), width, |l| lk.alert(l)));
         }
         let problems = || self.problems.iter().flat_map(|why| wrapped(&visible(why), width, |l| lk.decide(l)));
+        let openais = || self.without_openais.map(message).unwrap_or_default();
         let (body, enter) = match () {
             () if closed.is_some() => (message(&closed.unwrap_or_default()), None),
             () if self.looking.is_some() => (message(&format!("Looking in {}…", visible(&self.place))), None),
             () if self.is_a_place() => (vec![format!("{}{}", lk.ink(marker(true)), lk.strong(&truncate_to_width(&format!("Look in {typed}"), width.saturating_sub(2))))], Some("look")),
             () if shown.is_empty() && self.asked.is_some() => (message("Looking in the marketplaces…"), None),
             () if shown.is_empty() && self.all.is_empty() && self.only.is_none() => ([message("No marketplace could be read."), problems().collect()].concat(), None),
-            () if shown.is_empty() && self.only.is_none() && !self.problems.is_empty() => ([message(&format!("No plugin matches “{typed}”, but not every marketplace could be read.")), problems().collect()].concat(), None),
-            () if shown.is_empty() => (message(&format!("No plugin matches “{typed}”. You can also paste a GitHub repo, a link or a folder.")), None),
+            () if shown.is_empty() && self.only.is_none() && !self.problems.is_empty() => ([message(&format!("No plugin matches “{typed}”, but not every marketplace could be read.")), problems().collect(), openais()].concat(), None),
+            () if shown.is_empty() => {
+                let said = message(&format!("No plugin matches “{typed}”. You can also paste a GitHub repo, a link or a folder."));
+                (if self.only.is_none() { [said, openais()].concat() } else { said }, None)
+            }
             () => {
                 let at = self.cursor.selected.min(shown.len() - 1);
                 foot.splice(0..0, self.glance(shown[at], width, lk));

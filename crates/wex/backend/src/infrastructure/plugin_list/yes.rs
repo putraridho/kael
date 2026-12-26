@@ -148,6 +148,12 @@ impl Yeses {
         matches!(self.answer(given_for, provider, id, Some(files), false), Answer::Yes(_))
     }
 
+    /// Whether there ever was a yes to a plugin of `provider`, for whichever project.
+    pub(in crate::infrastructure) fn any_was_given(user: Option<&Path>, provider: Provider) -> bool {
+        let text = user.and_then(|user| std::fs::read_to_string(file(user)).ok()).unwrap_or_default();
+        text.lines().any(|line| line.split('\t').nth(1) == Some(provider.name()))
+    }
+
     /// Whether there ever was a yes to the plugin.
     pub(in crate::infrastructure) fn was_given(&self, given_for: For, provider: Provider, id: &str) -> bool {
         let keys = self.keys(given_for, provider, id);

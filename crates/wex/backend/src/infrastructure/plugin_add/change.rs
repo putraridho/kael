@@ -84,10 +84,10 @@ fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &Stop) -> Re
     if let Some(why) = Some(provider).filter(|provider| *provider == Provider::Grok).and_then(|_| goes_before(&read_in(&from.with_the_yeses_of_now(), PATIENCE).plugins, &id)) {
         return Err(why);
     }
-    let others = Others::known(from, user, provider, &before, &id)?;
+    let origin = if plugin.is_bare { Origin::Folder(kaels::folder(user)) } else { plugin.offer.origin.clone() };
+    let others = Others::known(from, user, provider, &before, (&id, &origin))?;
     let _at_work = before.while_at_work(from, user, provider)?;
-    let origin = || if plugin.is_bare { Origin::Folder(kaels::folder(user)) } else { plugin.offer.origin.clone() };
-    let know = || if FROM_MARKETPLACES.contains(&provider) { own_command::know(from, provider, &plugin.offer.marketplace, &origin(), stop) } else { Ok(()) };
+    let know = || if FROM_MARKETPLACES.contains(&provider) { own_command::know(from, provider, &plugin.offer.marketplace, &origin, stop) } else { Ok(()) };
     if let Err(why) = know().and_then(|()| expect(user, provider, &id)) {
         others.settle(user, &Has::now(from, provider))?;
         return Err(why);

@@ -104,6 +104,10 @@ pub struct PartyHello {
     /// Used only when the task is new.
     #[serde(default)]
     pub mode: String,
+    /// The daemon run `after` counts in, from the last `joined`. A daemon of another run
+    /// sends every event again, since its numbers start over. Empty: not known.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub epoch: String,
 }
 
 pub type PartyRead = BufReader<tokio::net::tcp::OwnedReadHalf>;
@@ -114,6 +118,16 @@ pub trait PartyDoor: Send + Sync {
     fn serve(&self, dir: PathBuf, task: Option<String>, hello: PartyHello, read: PartyRead, write: PartyWrite) -> BoxFut<'static, ()>;
     /// Turns queued or running; they keep the daemon up.
     fn busy(&self) -> usize;
+    /// Tasks waiting on a person (kept longer than idle exit, but yield when superseded).
+    fn waiting(&self) -> usize {
+        0
+    }
+    /// Called once, when this process becomes the daemon.
+    fn start(&self) {}
+    /// Holds off the idle exit (party schedules), but never a newer daemon taking over.
+    fn keeps_alive(&self) -> bool {
+        false
+    }
 }
 
 impl Hello {
@@ -204,6 +218,14 @@ impl Host {
 
     pub(super) fn party_busy(&self) -> usize {
         self.party.as_ref().map_or(0, |door| door.busy())
+    }
+
+    pub(super) fn party_waiting(&self) -> usize {
+        self.party.as_ref().map_or(0, |door| door.waiting())
+    }
+
+    pub(super) fn party_keeps_alive(&self) -> bool {
+        self.party.as_ref().is_some_and(|door| door.keeps_alive())
     }
 
     /// The delegator for `hello`: the conversation's own when it names one (built on first
@@ -316,7 +338,7 @@ impl Host {
             Err("wrong token".into())
         } else if hello.version != VERSION {
             Err(format!("this daemon is Kael {VERSION}, not {}", hello.version))
-        } else if hello.env != self.env {
+        } else if hello.party.is_none() && hello.env != self.env {
             Err("this daemon's workers run with other settings or keys".into())
         } else {
             Ok(())
@@ -435,9 +457,13 @@ pub(super) async fn run_with_party(state: &Path, env: &str, make: Make, idle: Id
         kael_shared::infrastructure::private_file::write_atomic(&state.join(address_file(env)), &serde_json::to_string(me)?).context("could not write the daemon's address")
     };
     list(&me)?;
+    if let Some(door) = &party {
+        door.start();
+    }
     let host = Arc::new(Host::new(me.token.clone(), env.to_string(), make, party));
     let _listed = Listed { state, me: me.clone() };
     let mut busy_at = Instant::now();
+    let mut prev_uncollected = 0usize;
     let mut look = tokio::time::interval(idle.look_every);
     loop {
         tokio::select! {
@@ -451,9 +477,11 @@ pub(super) async fn run_with_party(state: &Path, env: &str, make: Make, idle: Id
             _ = look.tick() => {
                 let (connections, mut counts) = (host.connections(), host.counts());
                 counts.running += host.party_busy();
-                if connections > 0 || counts.running > 0 {
+                counts.uncollected += host.party_waiting();
+                if connections > 0 || counts.running > 0 || counts.uncollected > prev_uncollected || host.party_keeps_alive() {
                     busy_at = Instant::now();
                 }
+                prev_uncollected = counts.uncollected;
                 let superseded = match read_address(state, env) {
                     Some(listed) => listed != me,
                     None => list(&me).is_err(),

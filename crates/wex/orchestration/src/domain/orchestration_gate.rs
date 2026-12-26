@@ -360,10 +360,12 @@ pub fn attachment(bin: &Path, project: &Path, planner: &ModelSpec, avoid: &[Stri
     if !avoid.is_empty() {
         args.extend(["--avoid".to_string(), avoid.join(",")]);
     }
+    let mut config_name = format!("mcp-delegate-{instance}.json");
     if let Some(conversation) = conversation.filter(|s| !s.is_empty()) {
         args.extend(["--conversation".to_string(), conversation.to_string()]);
+        config_name = format!("mcp-delegate-{instance}-{}.json", super::leave::conversation_file_name(conversation));
     }
-    McpAttachment { name: MCP_NAME.to_string(), command: bin.to_path_buf(), args, config_path: config_dir.join(format!("mcp-delegate-{instance}.json")), quiet: None }
+    McpAttachment { name: MCP_NAME.to_string(), command: bin.to_path_buf(), args, config_path: config_dir.join(config_name), quiet: None }
 }
 
 /// What a swarm's planner is told in front of the prompt, after who wants the swarm: to fan out
@@ -567,8 +569,13 @@ mod tests {
         let avoid = ["codex:gpt-6.2-sol".to_string(), "grok:grok-4.7".to_string()];
         let a = attachment(Path::new("/bin/delegate_mcp"), Path::new("/repo"), opus, &avoid, Some("1765500000000-4242"), Path::new("/state"), 42);
         assert_eq!(a.args[4..], ["--avoid", "codex:gpt-6.2-sol,grok:grok-4.7", "--conversation", "1765500000000-4242"]);
+        assert_eq!(a.config_path, Path::new("/state/mcp-delegate-42-1765500000000-4242.json"));
+        let b = attachment(Path::new("/bin/delegate_mcp"), Path::new("/repo"), opus, &[], Some("../escape"), Path::new("/state"), 42);
+        assert_ne!(a.config_path, b.config_path);
+        assert_eq!(b.config_path.parent(), Some(Path::new("/state")));
         let a = attachment(Path::new("/bin/delegate_mcp"), Path::new("/repo"), opus, &[], Some(""), Path::new("/state"), 42);
         assert_eq!(a.args.len(), 4, "an empty key is left off");
+        assert_eq!(a.config_path, Path::new("/state/mcp-delegate-42.json"));
         let setup = Setup { bin: None, config_dir: "/state".into(), gate: GateSettings::default(), call_back: false, grill: Default::default(), asked: Vec::new() };
         assert!(setup.attachment(Path::new("/repo"), opus, &[], None, 42).is_none());
         let setup = Setup { bin: Some("/bin/delegate_mcp".into()), call_back: true, ..setup };
