@@ -21,6 +21,12 @@ pub fn allowed_from_skipped(summary: &str) -> String {
     format!("\u{2713} allowed by you (/skipped) {}", one_line(summary))
 }
 
+/// The line shown when a CLI's sandbox stopped a command and auto mode does not run it once more
+/// without that sandbox.
+pub fn stays_in_the_sandbox(summary: &str) -> String {
+    format!("\u{2717} the sandbox stopped it, and it isn't run again outside: {}", one_line(summary))
+}
+
 /// The line shown when Edit mode accepted a rename inside the project like an edit.
 pub fn rename_allowed(summary: &str) -> String {
     format!("\u{2713} allowed (rename inside the project) {}", one_line(summary))
@@ -49,6 +55,14 @@ pub struct PermissionRequest {
     pub input: crate::domain::tool_input::ToolInput,
     /// The path outside the allowed folders that made the CLI ask, when it said.
     pub blocked_path: Option<String>,
+}
+
+impl PermissionRequest {
+    /// Whether the command ran already and a CLI's own sandbox stopped it: a yes runs it a second
+    /// time, without the sandbox.
+    pub fn is_sandbox_retry(&self) -> bool {
+        self.input.get(crate::domain::auto_skip::ASKED_AGAIN).is_some()
+    }
 }
 
 impl std::fmt::Debug for PermissionRequest {

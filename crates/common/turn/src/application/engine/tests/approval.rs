@@ -27,13 +27,17 @@ impl Backend for AskFake {
     }
     fn parse_line(&self, line: &str) -> Vec<Event> {
         match line.trim_end().split_once(':') {
-            Some(("ASK", rest)) => {
+            Some((asks @ ("ASK" | "RETRY"), rest)) => {
                 let (tool, summary) = rest.split_once(':').unwrap_or((rest, ""));
+                let mut input = json!({ "command": summary });
+                if asks == "RETRY" {
+                    input[kael_approval::domain::auto_skip::ASKED_AGAIN] = json!("the sandbox stopped it");
+                }
                 vec![Event::PermissionRequest(PermissionRequest {
                     id: "q1".into(),
                     tool: tool.into(),
                     summary: summary.into(),
-                    input: kael_approval::infrastructure::tool_input_wire::tool_input_from_json(&json!({ "command": summary })),
+                    input: kael_approval::infrastructure::tool_input_wire::tool_input_from_json(&input),
                     blocked_path: None,
                 })]
             }

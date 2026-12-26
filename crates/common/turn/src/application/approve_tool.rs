@@ -1,5 +1,6 @@
 //! Answering a running turn's tool approvals through the [`Ui`].
 
+use std::collections::HashMap;
 use std::path::{Component, Path};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -10,7 +11,7 @@ use kael_approval::application::extension_hooks::Hooks;
 use kael_approval::domain::mode::{Mode, SharedMode};
 use kael_approval::domain::always_plan;
 use kael_approval::domain::auto_guard;
-use kael_approval::domain::auto_skip::{skipped_line, Skipped, Why};
+use kael_approval::domain::auto_skip::{skipped_line, Refusal, Skipped, Why, SANDBOX_STOPPED};
 use kael_approval::domain::permission_request;
 use kael_approval::domain::read_command::{reads_with_facts, Reads};
 use kael_approval::domain::plan_mode::{self, InPlan};
@@ -18,6 +19,7 @@ use kael_approval::domain::project_rename;
 use kael_approval::domain::permission_rule;
 use kael_approval::domain::grantable::{normalize_path, touches_protected_path, Places};
 use crate::application::cancel::Cancel;
+use crate::application::kept_folder::KeptFolder;
 use crate::application::plan_watch::PlanWatch;
 use crate::application::ports::{settle, settled_decision, Ui};
 use crate::application::skips::Skips;
@@ -78,7 +80,36 @@ pub(super) struct EngineApprover<'a> {
     pub(super) skips_made: std::sync::atomic::AtomicUsize,
     /// The conversation's list of those, with the one the person allowed since (`/skipped`).
     pub(super) skips: &'a Skips,
+    /// The folder the CLI's shell is in, when it keeps it between commands and does not name it.
+    pub(super) shell: Option<KeptFolder>,
+    /// How often each call was refused with nobody there.
+    pub(super) refused: Mutex<HashMap<(String, String), u32>>,
+    /// Told once a call was refused [`TRIES_OF_ONE_CALL`] times.
+    pub(super) gets_nowhere: tokio::sync::Notify,
+    /// The questions that are on the person's screen.
+    pub(super) open: Mutex<Vec<Open>>,
 }
+
+/// A question that waits for the person.
+pub(super) enum Open {
+    Permission(PermissionRequest),
+    Questions(QuestionRequest),
+    Form(backend::ElicitationRequest),
+}
+
+impl Open {
+    fn id(&self) -> &str {
+        match self {
+            Self::Permission(req) => &req.id,
+            Self::Questions(req) => &req.id,
+            Self::Form(req) => &req.id,
+        }
+    }
+}
+
+/// How often a model may try a call that auto mode refuses before its attempt ends: one that does
+/// nothing else would spend the night on it.
+pub(super) const TRIES_OF_ONE_CALL: u32 = 20;
 
 /// Kael's own tool that puts a worker's changes in the person's files.
 pub const MERGES_WORK: &str = "mcp__kael__merge";
@@ -100,6 +131,37 @@ impl EngineApprover<'_> {
     async fn until_unattended(&self) {
         while !self.unattended() {
             tokio::time::sleep(MODE_LOOK).await;
+        }
+    }
+
+    /// Wait for the person's answer to `open`, or for them to leave the turn to itself: `None` then.
+    /// While it waits [`EngineApprover::take_down`] can take it off the screen.
+    async fn waits<T>(&self, open: Open, asking: impl std::future::Future<Output = T>) -> Option<T> {
+        let id = open.id().to_string();
+        let all = || self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        all().push(open);
+        let answer = tokio::select! {
+            answer = asking => Some(answer),
+            () = self.until_unattended() => None,
+        };
+        if answer.is_some() {
+            all().retain(|other| other.id() != id);
+        } else {
+            self.take_down();
+        }
+        answer
+    }
+
+    /// Take what is still open off the person's screen: nobody hears the answer any more.
+    pub(super) fn take_down(&self) {
+        let open = std::mem::take(&mut *self.open.lock().unwrap_or_else(PoisonError::into_inner));
+        for one in &open {
+            let mut ui = lock_ui(self.ui);
+            match one {
+                Open::Permission(req) => ui.permission_settled_by_mode(req),
+                Open::Questions(req) => ui.questions_withdrawn(req),
+                Open::Form(req) => ui.elicitation_withdrawn(req),
+            }
         }
     }
 
@@ -135,9 +197,26 @@ impl EngineApprover<'_> {
         })
     }
 
+    /// The call that was refused too often in this attempt, if one was.
+    pub(super) fn tried_too_often(&self) -> Option<String> {
+        let refused = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
+        refused.iter().find(|(_, tries)| **tries >= TRIES_OF_ONE_CALL).map(|((_, summary), _)| summary.clone())
+    }
+
+    /// Count a refusal nobody was there for.
+    fn note_refusal(&self, req: &PermissionRequest) {
+        let mut refused = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
+        let tries = refused.entry((req.tool.clone(), req.summary.clone())).or_default();
+        *tries += 1;
+        if *tries >= TRIES_OF_ONE_CALL {
+            self.gets_nowhere.notify_one();
+        }
+    }
+
     /// Settle a call with nobody to ask: it is allowed unless [`auto_guard`] refuses it.
     /// The person's own rules are their yes to what cannot be undone, never to showing a secret or
-    /// to changing what runs later.
+    /// to changing what runs later. A command that a sandbox stopped is not run again without it by
+    /// itself.
     fn decide_alone(&self, req: &PermissionRequest) -> Decision {
         if self.mode.get() == Mode::Plan && req.tool == plan_mode::SHOWS_THE_PLAN {
             self.said_no.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -146,6 +225,10 @@ impl EngineApprover<'_> {
         }
         let (places, blocked, command) = (&self.places, req.blocked_path.as_deref(), req.input.str_field("command"));
         let Some(refusal) = auto_guard::refuses(&req.tool, &req.input, blocked, places) else {
+            if req.is_sandbox_retry() {
+                self.hint(permission_request::stays_in_the_sandbox(&req.summary));
+                return Decision::Deny { reason: SANDBOX_STOPPED.to_string() };
+            }
             if self.is_worth_a_line(req) {
                 self.hint(permission_request::auto_allowed(&req.summary));
             }
@@ -161,6 +244,11 @@ impl EngineApprover<'_> {
                 return Decision::Allow;
             }
         }
+        let refusal = if self.skips.ran_already(req) {
+            Refusal { what: format!("ran once already since you allowed it, and the model stopped after that: look first what it did. It {}", refusal.what), ..refusal }
+        } else {
+            refusal
+        };
         self.skip(Skipped::of(req, &refusal));
         Decision::Deny { reason: refusal.told() }
     }
@@ -206,6 +294,8 @@ impl EngineApprover<'_> {
                 return Decision::Deny { reason };
             }
         }
+        let named = self.shell.as_ref().and_then(|shell| shell.named(req, &self.places));
+        let here = named.as_ref().unwrap_or(req);
         let places = &self.places;
         let protected = touches_protected_path(&req.tool, &req.input, req.blocked_path.as_deref(), places);
         if self.mode.get() == Mode::Plan {
@@ -215,7 +305,7 @@ impl EngineApprover<'_> {
                     if !protected
                         && (req.blocked_path.as_deref().is_none_or(|p| Path::new(p) == places.project || project_edit_target(p, places))
                             || req.tool != "Bash")
-                        && !(self.unattended() && auto_guard::refuses(&req.tool, &req.input, req.blocked_path.as_deref(), places).is_some()) =>
+                        && !(self.unattended() && auto_guard::refuses(&here.tool, &here.input, here.blocked_path.as_deref(), places).is_some()) =>
                 {
                     return Decision::Allow;
                 }
@@ -228,12 +318,12 @@ impl EngineApprover<'_> {
             }
         }
         if self.mode.get() != Mode::Plan {
-            if let Some(allowed) = self.allowed_since(req) {
+            if let Some(allowed) = self.allowed_since(here) {
                 return allowed;
             }
         }
         if self.unattended() {
-            return self.decide_alone(req);
+            return self.decide_alone(here);
         }
         if !protected && self.only_reads_here(req) {
             return Decision::Allow;
@@ -264,12 +354,8 @@ impl EngineApprover<'_> {
         }
         let offer = always_plan::always_plan(&req.tool, &req.input, req.blocked_path.as_deref(), places);
         let question = lock_ui(self.ui).ask_permission(req, &offer);
-        let asked = tokio::select! {
-            asked = question => asked,
-            () = self.until_unattended() => {
-                lock_ui(self.ui).permission_settled_by_mode(req);
-                return self.decide_alone(req);
-            }
+        let Some(asked) = self.waits(Open::Permission(req.clone()), question).await else {
+            return self.decide_alone(here);
         };
         if let Some(Decision::Deny { reason }) = &asked {
             if reason == backend::NO_ONE_TO_ASK {
@@ -299,9 +385,8 @@ impl Questioner for EngineApprover<'_> {
         Box::pin(async move {
             if !self.unattended() {
                 let asking = lock_ui(self.ui).ask_questions(req);
-                tokio::select! {
-                    answers = asking => return answers,
-                    () = self.until_unattended() => lock_ui(self.ui).questions_withdrawn(req),
+                if let Some(answers) = self.waits(Open::Questions(req.clone()), asking).await {
+                    return answers;
                 }
             }
             self.hint(question::left_to_the_model(req));
@@ -323,9 +408,8 @@ impl Approver for EngineApprover<'_> {
         Box::pin(async move {
             if !self.unattended() {
                 let asking = lock_ui(self.ui).elicit(req);
-                tokio::select! {
-                    answer = asking => return answer,
-                    () = self.until_unattended() => lock_ui(self.ui).elicitation_withdrawn(req),
+                if let Some(answer) = self.waits(Open::Form(req.clone()), asking).await {
+                    return answer;
                 }
             }
             self.skip(Skipped::request(&req.server, &req.message));
@@ -338,7 +422,15 @@ impl Approver for EngineApprover<'_> {
     }
 
     fn decide<'a>(&'a self, req: &'a PermissionRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = Decision> + Send + 'a>> {
-        Box::pin(self.answer(req))
+        Box::pin(async move {
+            let decision = self.answer(req).await;
+            match (&decision, &self.shell) {
+                (Decision::Deny { .. }, _) if self.unattended() => self.note_refusal(req),
+                (Decision::Allow | Decision::AllowAlways, Some(shell)) => shell.runs(req),
+                _ => {}
+            }
+            decision
+        })
     }
 
     fn withdrawn(&self, req: &PermissionRequest) {

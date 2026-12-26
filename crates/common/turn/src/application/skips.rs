@@ -15,7 +15,16 @@ struct List {
     last: usize,
     /// The number of the call that may run once.
     allowed: Option<usize>,
+    /// The call that did, until its turn is over.
+    ran: Option<Skipped>,
+    /// Its yes also covered a second time without the CLI's sandbox, which had stopped it.
+    retried: bool,
+    /// How many of the oldest had to make room.
+    dropped: usize,
 }
+
+/// How many calls are kept: a night of them, and not more than a person can look through.
+const KEPT: usize = 200;
 
 /// Shared by a session and the copies that answer commands while it runs a turn.
 #[derive(Debug, Clone, Default)]
@@ -39,8 +48,16 @@ impl Skips {
             if !list.rows.iter().any(|(_, there)| *there == skipped) {
                 list.last += 1;
                 list.rows.push((list.last, skipped));
+                let too_many = list.rows.len().saturating_sub(KEPT);
+                list.rows.drain(..too_many);
+                list.dropped += too_many;
             }
         });
+    }
+
+    /// How many the list has no room for any more, the oldest ones.
+    pub fn dropped(&self) -> usize {
+        self.with(|list| list.dropped)
     }
 
     /// The list, each with its number, newest last.
@@ -63,25 +80,33 @@ impl Skips {
     }
 
     /// Whether the person allowed this very call. The first time only: it is used up, and off the
-    /// list.
+    /// list. When the CLI's own sandbox stops the call then, the same yes covers one more time
+    /// without it, for that is what they allowed.
     pub(super) fn passes(&self, req: &PermissionRequest) -> bool {
         self.with(|list| {
+            if req.is_sandbox_retry() && list.ran.as_ref().is_some_and(|ran| ran.is_call(req)) {
+                return !std::mem::replace(&mut list.retried, true);
+            }
             let Some(at) = list.rows.iter().position(|(n, skipped)| list.allowed == Some(*n) && skipped.is_call(req)) else { return false };
-            list.rows.remove(at);
-            list.allowed = None;
+            (list.ran, list.retried, list.allowed) = (Some(list.rows.remove(at).1), false, None);
             true
         })
     }
 
+    /// Whether `req` is the call that ran with the person's yes in this turn.
+    pub(super) fn ran_already(&self, req: &PermissionRequest) -> bool {
+        self.with(|list| list.ran.as_ref().is_some_and(|ran| ran.is_call(req)))
+    }
+
     /// The turn that was to make the allowed call is over: a yes does not wait for some later one.
     pub fn end_pass(&self) {
-        self.with(|list| list.allowed = None);
+        self.with(|list| (list.allowed, list.ran) = (None, None));
     }
 
     /// Empty the list, and how many were on it.
     pub fn clear(&self) -> usize {
         self.with(|list| {
-            list.allowed = None;
+            (list.allowed, list.dropped) = (None, 0);
             std::mem::take(&mut list.rows).len()
         })
     }
@@ -118,6 +143,36 @@ mod tests {
         assert!(skips.passes(&call("b")));
         assert!(!skips.passes(&call("b")), "once");
         assert_eq!(numbers(&skips), [1]);
+    }
+
+    #[test]
+    fn a_yes_covers_the_one_retry_without_the_sandbox() {
+        use kael_approval::domain::auto_skip::ASKED_AGAIN;
+        let again = |command: &str| {
+            let input = ToolInput::from_fields(vec![("command".into(), InputValue::Text(command.into())), (ASKED_AGAIN.into(), InputValue::Text("the sandbox stopped it".into()))]);
+            PermissionRequest { input, ..call(command) }
+        };
+        let skips = Skips::default();
+        skips.add(skipped("a"));
+        assert!(!skips.passes(&again("a")), "nobody allowed it");
+        skips.allow(1);
+        assert!(skips.passes(&call("a")) && !skips.passes(&again("b")));
+        assert!(skips.passes(&again("a")));
+        assert!(!skips.passes(&again("a")) && !skips.passes(&call("a")), "once");
+        assert!(skips.ran_already(&call("a")) && !skips.ran_already(&call("b")));
+        skips.end_pass();
+        assert!(!skips.passes(&again("a")) && !skips.ran_already(&call("a")));
+    }
+
+    #[test]
+    fn the_list_keeps_the_newest() {
+        let skips = Skips::default();
+        for n in 0..KEPT + 5 {
+            skips.add(skipped(&n.to_string()));
+        }
+        assert_eq!((skips.rows().len(), skips.rows()[0].0, skips.dropped()), (KEPT, 6, 5));
+        skips.clear();
+        assert_eq!(skips.dropped(), 0);
     }
 
     #[test]

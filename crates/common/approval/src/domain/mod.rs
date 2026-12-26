@@ -19,6 +19,7 @@ pub mod refusal;
 pub mod review;
 pub mod rule_policy;
 pub mod settings_document;
+pub mod shell_folder;
 pub mod shell_words;
 pub mod tool_input;
 pub mod visible_text;
