@@ -232,5 +232,26 @@ fn a_delegate_call_carries_its_part_or_brief_and_never_renders_blank() {
     assert_eq!(merge, vec![Event::Tool("mcp__kael__merge w1-2".into())]);
     let subagent = without_calls(acp.parse(&update(json!({"sessionUpdate":"tool_call","toolCallId":"d4","name":"invoke_subagent",
         "rawInput":{"Role":"TUI & UX Auditor","Prompt":"audit tui","TypeName":"research"}}))));
-    assert_eq!(subagent, vec![Event::Tool("invoke_subagent TUI & UX Auditor".into())]);
+    assert_eq!(
+        subagent,
+        vec![Event::SubAgent(crate::domain::event::SubAgentStep {
+            agent_id: "d4".into(),
+            nickname: Some("TUI & UX Auditor".into()),
+            model: None,
+            prompt: Some("audit tui".into()),
+            kind: crate::domain::event::SubAgentKind::Spawned,
+        })]
+    );
+    let running = without_calls(acp.parse(&update(json!({"sessionUpdate":"tool_call_update","toolCallId":"d4","status":"completed",
+        "rawOutput":{"output":"Created the following subagent: {\"conversationId\":\"c1\"}"}}))));
+    assert_eq!(
+        running,
+        vec![Event::SubAgent(crate::domain::event::SubAgentStep {
+            agent_id: "d4".into(),
+            nickname: Some("TUI & UX Auditor".into()),
+            model: None,
+            prompt: None,
+            kind: crate::domain::event::SubAgentKind::Running,
+        })]
+    );
 }
