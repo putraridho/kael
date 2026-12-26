@@ -264,6 +264,25 @@ async fn what_was_shown_during_a_turn_counts_after_it_and_a_yes_counts_once() {
     assert_eq!(r.repl.project_servers.shown.iter().map(String::as_str).collect::<Vec<_>>(), ["before", "during", "meanwhile"]);
 }
 
+/// Without the full screen, `/plugins add x` shows x, and the same line again adds it, both during one turn.
+#[tokio::test]
+async fn what_a_line_showed_during_a_turn_is_known_to_the_next_line_of_it() {
+    let mut r = rig("shown-twice", ANSWER);
+    let before = r.repl.before();
+    let mut of_the_turn = r.repl.beside();
+    let mut first = of_the_turn.beside();
+    first.project_servers.shown.insert("plugin to change x".into());
+    of_the_turn.take_shown(first);
+    let mut second = of_the_turn.beside();
+    assert!(second.project_servers.shown.remove("plugin to change x"), "the second one does it");
+    let mut other = of_the_turn.beside();
+    other.project_servers.shown.insert("plugin to change y".into());
+    of_the_turn.take_shown(second);
+    of_the_turn.take_shown(other);
+    r.repl.take_in(&before, of_the_turn);
+    assert_eq!(r.repl.project_servers.shown.iter().map(String::as_str).collect::<Vec<_>>(), ["plugin to change y"], "a yes counts once");
+}
+
 #[tokio::test]
 async fn a_server_in_a_file_that_kael_can_t_change_is_never_said_to_be_gone() {
     let mut r = rig("mcp-by-hand", ANSWER);
