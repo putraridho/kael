@@ -71,8 +71,8 @@ pub(super) fn writable_roots_of(dir: &Path, person: &toml::Table, home: Option<&
         if own_home.as_ref() == Some(&files::real(&codex)) {
             continue;
         }
-        let config = files::text(&codex.join("config.toml")).ok().flatten().and_then(|text| text.parse::<toml::Table>().ok()).unwrap_or_default();
-        let entries = named(&config);
+        let config = files::text(&codex.join("config.toml")).ok().and_then(|text| text.unwrap_or_default().parse::<toml::Table>().ok());
+        let Some(entries) = config.as_ref().map(named) else { continue };
         let count = entries.len();
         let named = folders::Named { project: dir, holder: folder, file: ProjectFile::Codex.name(), entries };
         let settled = folders::settle(&SystemHost, named, || whose_codex_config(&SystemHost, folder), |entry| in_codex(&codex, entry));

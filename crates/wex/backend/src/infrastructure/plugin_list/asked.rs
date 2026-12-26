@@ -175,14 +175,15 @@ impl Sources {
         self.claude_plugins.clone().or_else(|| Some(self.claude.as_ref()?.join("plugins")))
     }
 
-    /// Whether `folder` is a copy of a plugin that `provider` made when it installed that.
+    /// Whether `folder` is a copy of a plugin that `provider` made when it installed that. All of the
+    /// person's home folder can be a repository, so it doesn't matter whether that has it.
     pub(super) fn is_installed_by(&self, provider: Provider, folder: &Path) -> bool {
         let cache = match provider {
             Provider::Claude => self.plugins_of_claude().map(|plugins| plugins.join("cache")),
             Provider::Codex => self.codex.as_ref().map(|home| home.join("plugins/cache")),
             _ => None,
         };
-        cache.is_some_and(|cache| is_in(folder, &cache)) && !self.is_in_the_project(folder)
+        cache.is_some_and(|cache| is_in(folder, &cache))
     }
 
     /// Whether `folder` is one that an AI or Kael made for a plugin, or for a marketplace, and not one
@@ -214,14 +215,16 @@ impl Sources {
 
     /// The project's shared settings files of Claude Code and its local ones, the nearest last.
     /// They count in every folder of the repository, and for a worktree in the repository that it
-    /// belongs to: which of them Claude Code reads is up to it.
+    /// belongs to: which of them Claude Code reads is up to it. But of that one's local ones it reads only
+    /// those at the root, and [`local_settings_trusted`] looks at no others.
     fn files_of_the_project(&self) -> [Vec<PathBuf>; 2] {
         let persons = self.claude.as_ref().map(|home| home.join("settings.json"));
         let here: Vec<PathBuf> = folders_of_the_repository(&self.dir).into_iter().rev().collect();
         let main: Vec<PathBuf> = here.iter().filter_map(|folder| in_main_repository(folder)).collect();
+        let not_read: Vec<PathBuf> = main.iter().skip(1).map(|folder| settings_files(folder)).map(|[_, local]| local).collect();
         let folders = main.into_iter().chain(here);
         let (shared, local): (Vec<PathBuf>, Vec<PathBuf>) = folders.map(|folder| settings_files(&folder)).map(|[shared, local]| (shared, local)).unzip();
-        [shared, local].map(|files| files.into_iter().filter(|file| !persons.as_ref().is_some_and(|own| same_file(file, own))).collect())
+        [shared, local].map(|files| files.into_iter().filter(|file| !not_read.contains(file)).filter(|file| !persons.as_ref().is_some_and(|own| same_file(file, own))).collect())
     }
 
     /// The plugins of Claude Code, with those of the folders `added` to a turn.

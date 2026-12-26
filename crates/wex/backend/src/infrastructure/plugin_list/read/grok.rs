@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::super::market::{by_name, Markets};
 use super::super::copies::take_out_new_pythons;
-use super::super::{is_copy_in_use, Files, For, State};
+use super::super::{is_alike, is_copy_in_use, Files, For, State};
 use super::super::asked::Switches;
 use super::{market, named, Found, Reading, Stands};
 use crate::infrastructure::mcp_change::files::same_file;
@@ -206,7 +206,7 @@ impl Reading<'_> {
         let claudes = self.read.plugins.iter().filter_map(|listed| listed.by(Provider::Claude)).find(|held| held.id == found.id);
         let is_that = |files: &Files| is_copy_in_use(folder, &files.folder, Provider::Claude, self.end_of_all);
         !claudes.filter(|held| held.given.is_some()).and_then(|held| held.files.as_ref()).is_some_and(|files| {
-            is_that(files) || self.from.is_an_ais_copy(folder) && {
+            is_that(files) || self.from.is_an_ais_copy(folder) && is_alike(folder, &files.folder, Provider::Claude, self.end_of_all) && {
                 take_out_new_pythons(folder, &files.folder);
                 is_that(files)
             }

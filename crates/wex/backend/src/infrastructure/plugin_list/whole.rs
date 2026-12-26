@@ -125,7 +125,7 @@ impl Files {
 }
 
 /// Take a file of Python's away, and its folder once that is empty.
-pub(super) fn take_out(file: &Path) {
+pub(in crate::infrastructure) fn take_out(file: &Path) {
     let _ = std::fs::remove_file(file);
     let _ = file.parent().map(std::fs::remove_dir);
 }
@@ -185,11 +185,17 @@ fn all_of(folder: &Path, notes_of: Option<Provider>, end: Instant) -> Result<All
     Ok(All { mark: sha256::hex(lines.join("\n").as_bytes()), pythons })
 }
 
+/// Where Python keeps what it makes of a script.
+const PYTHONS: &str = "__pycache__";
+
 /// Whether the file `at` is where Python keeps what it makes of a script once that is imported. It takes
 /// some of those for any script, so such a file is as good as code.
+/// It writes one as `x.pyc.140234567` first, which stays when it is stopped there.
 /// <https://docs.python.org/3/reference/import.html#cached-bytecode-invalidation>
-pub(super) fn is_pythons(at: &Path) -> bool {
-    at.parent().is_some_and(|folder| folder.ends_with("__pycache__")) && at.extension().is_some_and(|kind| kind == "pyc")
+pub(in crate::infrastructure) fn is_pythons(at: &Path) -> bool {
+    let name = at.file_name().unwrap_or_default().to_string_lossy();
+    let whole = name.rsplit_once('.').filter(|(_, number)| !number.is_empty() && number.bytes().all(|digit| digit.is_ascii_digit())).map_or(&*name, |(whole, _)| whole);
+    at.parent().is_some_and(|folder| folder.ends_with(PYTHONS)) && whole.ends_with(".pyc")
 }
 
 /// Whether the file `at` in `folder` is one of the notes of `provider`.
