@@ -54,6 +54,12 @@ pub struct Sources {
     pub only_servers: bool,
 }
 
+/// Why Claude Code runs no hooks of plugins, though they are on.
+/// FOUND with claude 2.1.358 (2026-12-25). <https://code.claude.com/docs/en/settings.md>
+const NO_HOOKS: &str = "Your settings for Claude Code have \"disableAllHooks\" on, so it runs no hooks of your plugins";
+const NO_HOOKS_BY_THEM: &str = "Your organization turned all hooks off in Claude Code, so those of your plugins don't run there";
+const ONLY_THEIR_HOOKS: &str = "Your organization lets Claude Code run only the hooks that it sets, so those of your plugins don't run there unless it turns the plugin on itself";
+
 /// Where a settings file of Claude Code's names marketplaces.
 const MARKETS: &str = "extraKnownMarketplaces";
 
@@ -127,6 +133,8 @@ pub(in crate::infrastructure) struct Claudes {
     /// The marketplaces that the settings which count name.
     pub(super) named_markets: Vec<String>,
     pub(super) allowed: Allowed,
+    /// Why Claude Code runs no hooks of plugins, in a sentence.
+    pub(super) no_hooks: Option<&'static str>,
 }
 
 /// Those that Codex's configs switch.
@@ -252,7 +260,12 @@ impl Sources {
     /// The plugins of Claude Code, with those of the folders `added` to a turn.
     pub(in crate::infrastructure) fn claudes(&self, added: &[PathBuf]) -> Claudes {
         let mut found = Claudes::default();
+        let persons = self.claude.as_ref().map(|home| home.join("settings.json"));
         let mut read = |file: &Path, own: bool| match settings(file, own) {
+            Ok(Some(text)) if persons.as_deref() == Some(file) && !matches!(text["permissions"], Value::Null | Value::Object(_)) => {
+                found.unread.push((file.into(), format!("{} has \"permissions\" that are no object, and Claude Code then reads nothing of the file", file.display())));
+                None
+            }
             Ok(text) => Some(text.unwrap_or_default()),
             Err(why) => {
                 found.unread.push((file.into(), why));
@@ -265,12 +278,17 @@ impl Sources {
         let managed: Switches = managed_texts.iter().flat_map(switches).collect();
         let allowed = managed_texts.iter().map(Allowed::of).max().unwrap_or_default();
         let mut named_markets: Vec<String> = managed_texts.iter().chain(&own).flat_map(markets_of).collect();
+        let runs_none = |text: &&Value| text["disableAllHooks"] == true;
+        let (theirs_off, managed_off) = (own.iter().any(|own| runs_none(&own)), managed_texts.iter().any(|text| runs_none(&text)));
+        let only_managed = managed_texts.iter().any(|text| text["allowManagedHooksOnly"] == true);
+        let mut has_hooks_here = false;
         let own = own.as_ref().map(switches);
         let [shared_files, local_files] = self.files_of_the_project();
         let added_files: Vec<PathBuf> = added.iter().flat_map(|folder| settings_files(folder)).collect();
         let mut all = |files: &[PathBuf], count: bool, are_theirs: bool| files.iter().fold(Switches::new(), |mut all, file| {
             let text = read(file, false).unwrap_or_default();
             named_markets.extend(markets_of(&text).filter(|_| count));
+            has_hooks_here |= text["disableAllHooks"] == false;
             all.extend(if are_theirs { switches(&text) } else { asked_by(&text) });
             all
         });
@@ -319,6 +337,12 @@ impl Sources {
             mine.extend(shared.into_iter().filter(|(id, on)| !on && !theirs.contains_key(id) && !managed.contains_key(id)));
         }
         (found.own, found.on, found.named_markets, found.allowed) = (own, mine, named_markets, allowed);
+        found.no_hooks = match () {
+            () if managed_off => Some(NO_HOOKS_BY_THEM),
+            () if only_managed => Some(ONLY_THEIR_HOOKS),
+            () if theirs_off && !has_hooks_here => Some(NO_HOOKS),
+            () => None,
+        };
         found
     }
 

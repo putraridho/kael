@@ -251,6 +251,8 @@ pub(super) fn read_until(from: &Sources, end: Instant) -> Read {
         listed.held.sort_by_key(|held| held.provider);
         say_where_grok_gets_nothing(listed);
     }
+    let has_hooks = |held: &Held| held.provider == Provider::Claude && matches!(held.state, State::On | State::Installed) && held.files.as_ref().is_some_and(|files| !files.parts.hooks.is_empty());
+    read.left_out.extend(claudes.no_hooks.filter(|_| read.plugins.iter().flat_map(|listed| &listed.held).any(has_hooks)).map(str::to_string));
     read.plugins.sort_by(|a, b| (a.place, &a.name).cmp(&(b.place, &b.name)));
     read
 }
