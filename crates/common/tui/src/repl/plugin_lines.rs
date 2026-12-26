@@ -299,7 +299,7 @@ impl Plugins {
         if found.is_empty() {
             let missing = if problems.is_empty() { String::new() } else { format!(". Not every marketplace could be read: {}", problems.join("; ")) };
             let openais = without_openais.map(|why| format!(". {why}")).unwrap_or_default();
-            return Err(format!("no plugin matches “{}”{missing}{openais}", visible(&line.words)));
+            return Err(format!("no plugin matches “{}”{missing}{openais}{}", visible(&line.words), or_from_elsewhere(line)));
         }
         let mut rows: Vec<String> = found.iter().take(MOST_NAMED).map(|offer| truncate_to_width(&format!("{}  {}", offer.name, visible(&offer.description)), width)).collect();
         if found.len() > MOST_NAMED {
@@ -368,6 +368,12 @@ impl Plugins {
         let end = lk.faint(&format!("Enter the same line again to delete it: /plugins delete {}", line.shown()));
         Ok(Typed::ToRead { page: delete_text(shelf, plugin, &from, width, lk), end, mark: Some(mark), to: from })
     }
+}
+
+/// How to add one that is in no marketplace that was searched, as a plugin's page can name one.
+fn or_from_elsewhere(line: &Line) -> String {
+    let there = Line { place: Some("owner/repo".into()), ..line.clone() };
+    if line.place.is_some() || line.words.is_empty() { String::new() } else { format!(". One from elsewhere is added by its repository or folder too, like /plugins add {}", there.shown()) }
 }
 
 /// What to say of the AIs that an update left at the version that they have, each with why it can't have the
@@ -628,7 +634,10 @@ mod tests {
         assert!(page(line("./shop", "", &[Provider::Codex])).0.contains("CODEX"), "it is the plugin's name");
         let (list, none) = page(line("./shop", "papers", &[]));
         assert!(list.contains("docs  Reads papers") && list.ends_with("/plugins add ./shop <name> shows one before it is added") && none.is_none(), "{list}");
-        assert!(add(line("./shop", "maps", &[])).unwrap_err().contains("no plugin matches “maps”"));
+        assert_eq!(add(line("./shop", "maps", &[])), Err("no plugin matches “maps”".into()));
+        assert_eq!(or_from_elsewhere(&line("", "maps", &[Provider::Codex])), ". One from elsewhere is added by its repository or folder too, like /plugins add owner/repo maps codex");
+        let stopped = Stop::new(true.into());
+        assert_eq!(host.typed_add(&shelf, &line("./shop", "docs", &[]), &BTreeSet::new(), &stopped, (80, &lk)), Err("you stopped it. Nothing is added".into()));
         assert!(page(line("./shop", "docs", &[Provider::Grok])).0.contains("add it to grok: /plugins add ./shop docs grok"));
         let only_claude = Shelf { providers: vec![Provider::Claude], ..Shelf::default() };
         let said = host.typed_add(&only_claude, &line("./shop", "docs", &[Provider::Codex]), &BTreeSet::new(), &stop, (80, &lk));
