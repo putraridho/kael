@@ -290,6 +290,44 @@ fn what_git_keeps_is_no_change() {
 
 #[cfg(unix)]
 #[test]
+fn an_add_that_was_stopped_begins_with_no_other_ai() {
+    in_a_home("edges::stops_an_add");
+}
+
+#[test]
+#[ignore = "run by an_add_that_was_stopped_begins_with_no_other_ai"]
+fn stops_an_add() {
+    let home = Home::here();
+    let done = super::super::add(&home.sources(), &home.read("~/shop", "demo"), &ADDS_TO, &Stop::new(true.into()));
+    assert_eq!(done.into_iter().map(|(_, done)| done.unwrap_err()).collect::<Vec<_>>(), ["you stopped it"; 4]);
+    assert_eq!((home.yeses(), home.at("kael/plugins-approved").exists()), (0, false), "it was not even begun");
+    assert!(["claude", "codex", "grok", "agy"].iter().all(|who| home.log(who).is_empty()));
+}
+
+#[cfg(unix)]
+#[test]
+fn kaels_copy_stays_while_nobody_can_tell_who_has_it() {
+    in_a_home("edges::keeps_a_copy");
+}
+
+#[test]
+#[ignore = "run by kaels_copy_stays_while_nobody_can_tell_who_has_it"]
+fn keeps_a_copy() {
+    let home = Home::here();
+    write(&home.at("mine/tidy/.claude-plugin/plugin.json"), r#"{"name":"tidy"}"#);
+    assert_eq!(home.add(&home.read("~/mine/tidy", "tidy"), &FROM_MARKETPLACES), [Ok(()), Ok(())]);
+    let (copy, config) = (home.at("kael/plugin-marketplace/plugins/tidy"), home.at(".codex/config.toml"));
+    let as_it_was = std::fs::read_to_string(&config).unwrap();
+    write(&config, "[");
+    assert_eq!(home.delete("tidy", &[Provider::Claude]), [Ok(())]);
+    assert!(copy.is_dir(), "Codex can still have it");
+    write(&config, &as_it_was);
+    assert_eq!(home.delete("tidy", &[Provider::Codex]), [Ok(())]);
+    assert!(!copy.exists());
+}
+
+#[cfg(unix)]
+#[test]
 fn what_went_wrong_beside_the_plugin_itself_is_said() {
     in_a_home("edges::says_what_went_wrong");
 }
