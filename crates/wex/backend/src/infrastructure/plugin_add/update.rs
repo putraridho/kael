@@ -4,19 +4,23 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-use super::change::{add_to, add_to_antigravity, brings_more, do_the_same, keep_as_read, repository, uninstall, Done, Has, NO_FOLDER, STOPPED};
+use super::change::{add_to, add_to_antigravity, also_new, brings_more, came_with, do_the_same, is_the_same, keep_as_read, keeps, repository, uninstall, Done, Has, NO_FOLDER, STOPPED};
 use super::look::{bare, read_there};
-use super::marketplaces::known_as;
-use super::{kaels, mark, own_command, Found, Repo, Source, Stop, ToAdd, FROM_MARKETPLACES, PATIENCE};
+use super::marketplaces::{called, known_as};
+use super::{kaels, mark, own_command, Found, Origin, Repo, Source, Stop, ToAdd, FROM_MARKETPLACES, PATIENCE};
 use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::mcp_project_servers::settings;
 use crate::infrastructure::plugin_list::{changed_files, expect, forget, is_copy, For, Held, Listed, Sources, State};
+
+const OWN_FOLDER: &str = "it is a folder of yours, so it is as new as you make it";
 
 /// The newest version of a plugin, and the AIs that have another one.
 #[derive(Debug, Clone)]
 pub struct ToUpdate {
     pub plugin: ToAdd,
     pub of: Vec<Update>,
+    /// What else there is to know, each a sentence.
+    pub notes: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -27,45 +31,64 @@ pub struct Update {
     pub files: Option<Vec<String>>,
     /// Why the AI can't have the newest version.
     pub why_not: Option<String>,
+    /// It names no marketplace, and can be another plugin that only has the same name.
+    pub can_be_another: bool,
 }
 
 /// The newest version of `listed`, from where it came. `id`: which one, where two AIs have another
 /// plugin each under one name.
 pub fn read_newest(from: &Sources, listed: &Listed, id: Option<&str>, have: &[Listed], stop: &Stop) -> Result<ToUpdate, String> {
     if listed.pack.is_some() {
-        return Err(format!("it is a pack of Kael's own. To update it, run: kael plugins update {}", listed.name));
+        return Err(format!("it is a pack of Kael's own. To update it, run: kael ext update {}", listed.name));
     }
     if listed.place != Place::Everywhere {
         return Err("this project brings it, so it changes with the project".into());
     }
     let own = || listed.held.iter().filter(|held| !held.through_claude);
     let in_a_market = || own().filter(|held| FROM_MARKETPLACES.contains(&held.provider));
-    let its = in_a_market().find(|held| Some(held.id.as_str()) == id).or_else(|| in_a_market().next());
+    let has_a_place = |held: &&Held| !["@skills-dir", "@synced"].iter().any(|end| held.id.ends_with(end));
+    let its = in_a_market().find(|held| Some(held.id.as_str()) == id).or_else(|| in_a_market().find(has_a_place)).or_else(|| in_a_market().next());
+    let source = its.or_else(|| own().find(|held| held.provider == Provider::Grok)).ok_or("Antigravity doesn't say where a plugin came from, so Kael can't look for a newer one. Delete it and add it again")?;
     let others: Vec<Listed> = have.iter().filter(|other| (&other.name, other.place) != (&listed.name, listed.place)).cloned().collect();
-    let plugin = match (its, own().find(|held| held.provider == Provider::Grok)) {
-        (Some(held), _) => of_a_marketplace(from, held, &others, stop)?,
-        (None, Some(held)) => of_grok(held, &others, stop)?,
-        (None, None) => return Err("Antigravity doesn't say where a plugin came from, so Kael can't look for a newer one. Delete it and add it again".into()),
-    };
-    let of = own().filter(|held| !is_the_newest(&plugin, held)).map(|held| Update {
+    let plugin = if source.provider == Provider::Grok { of_grok(source, &others, stop)? } else { of_a_marketplace(from, source, &others, stop)? };
+    let of: Vec<Update> = own().filter(|held| !is_the_newest(&plugin, held)).map(|held| Update {
         files: held.files.as_ref().filter(|_| held.provider != Provider::Antigravity).and_then(|files| changed_files(&plugin.folder, &files.folder, held.provider, Instant::now() + PATIENCE)),
-        why_not: why_not(from, &plugin, held),
+        why_not: why_not(from, &plugin, listed, (held, source)),
+        can_be_another: held.provider != source.provider && !held.id.contains('@') && !is_the_same(source, held),
         was: held.clone(),
     }).collect();
-    Ok(ToUpdate { plugin, of })
+    let is_there = |provider: Provider| of.iter().any(|one| one.was.provider == provider && one.why_not.is_none());
+    let has = |provider: Provider| own().any(|held| held.provider == provider);
+    let only_known = if let Origin::OnlyIn(provider) = plugin.offer.origin { Some(format!("Only {} knows where its marketplace is, so this is the newest version that it has seen.", provider.name())) } else { None };
+    let notes = [
+        only_known,
+        (is_there(Provider::Claude) && is_there(Provider::Codex) && is_kaels_copy(&plugin)).then(|| "Claude Code and Codex get it from one copy of your folder, so they get it together.".into()),
+        (has(Provider::Antigravity) && !is_there(Provider::Antigravity)).then(|| "For Antigravity, Kael goes only by the version, the names of its skills and what it starts.".into()),
+        is_there(Provider::Antigravity).then(|| "In Antigravity, Kael deletes the old one and adds the new one. If you turned it off there, it can be on again.".into()),
+    ];
+    Ok(ToUpdate { plugin, of, notes: notes.into_iter().flatten().collect() })
+}
+
+/// Whether Claude Code and Codex have it from the copy of a folder that Kael keeps. Claude Code loads
+/// that one as it is there.
+fn is_kaels_copy(plugin: &ToAdd) -> bool {
+    plugin.is_bare && matches!(plugin.offer.source, Source::Folder(_))
 }
 
 fn of_a_marketplace(from: &Sources, held: &Held, have: &[Listed], stop: &Stop) -> Result<ToAdd, String> {
     let (name, market) = held.id.rsplit_once('@').ok_or("it came from no marketplace")?;
     let user = from.kael.as_deref().ok_or(NO_FOLDER)?;
     match market {
-        "skills-dir" => Err("it is a folder of yours, so it is as new as you make it".into()),
+        "skills-dir" => Err(OWN_FOLDER.into()),
         "synced" => Err("it comes from your claude.ai account, which keeps it up to date".into()),
         kaels::NAME if kaels::is_copied(user, name) => {
             let folder = kaels::made_of(user, name).ok_or("Kael doesn't know which folder it was made of. Delete it and add it again")?;
             alone(bare(Source::Folder(folder.clone()), &folder, have, stop).map_err(|why| format!("{}: {why}", folder.display()))?)
         }
-        _ => read_there(from, (name, market), Some(held.provider), have, stop),
+        _ => match called(from, market, Some(held.provider), stop) {
+            Ok((marketplace, None)) => read_there(marketplace, name, have, stop),
+            Ok((_, Some(why))) | Err(why) => Err(format!("Kael couldn't look for a newer version: {}", why.trim_end_matches(". This is how it was before"))),
+        },
     }
 }
 
@@ -106,18 +129,23 @@ fn is_the_newest(plugin: &ToAdd, held: &Held) -> bool {
     }
 }
 
-fn why_not(from: &Sources, plugin: &ToAdd, held: &Held) -> Option<String> {
+fn why_not(from: &Sources, plugin: &ToAdd, listed: &Listed, (held, source): (&Held, &Held)) -> Option<String> {
     let is_from_there = |market: &str| plugin.is_bare || known_as(from, held.provider, market).is_none_or(|known| known.is(&plugin.offer.origin));
+    let own_folder = |why: String| if why.contains("folder of yours") { OWN_FOLDER.into() } else { why };
     let newest = match plugin.of(held.provider) {
         Ok(newest) => newest,
         Err(why) => return Some(why),
     };
+    let id = plugin.id_in(held.provider);
     match held.provider {
-        _ if held.id != plugin.id_in(held.provider) => Some(format!("it has another one, {id}: /plugins update {id}", id = held.id)),
+        _ if held.id != id && held.id == source.id => Some(format!("it calls itself {id} now. Delete it there and add it again")),
+        _ if held.id != id => Some(format!("it has another one, {id}: /plugins update {id}", id = held.id)),
         _ if held.id.rsplit_once('@').is_some_and(|(_, market)| !is_from_there(market)) => Some("it has another marketplace of that name, so its plugin can be another one".into()),
         _ if held.files.is_none() => Some("its files are gone. Delete it there and add it again".into()),
-        Provider::Claude if !newest.version.is_empty() && newest.version == held.version => Some(format!("something in it changed, but it still calls itself {}, and Claude Code gets only a new version", held.version)),
-        Provider::Codex if held.state == State::Off => Some("it is off there, and Codex turns on what it updates. Turn it on first".into()),
+        Provider::Claude if !is_kaels_copy(plugin) && !newest.version.is_empty() && newest.version == held.version => Some(format!("something in it changed, but it still calls itself {}, and Claude Code gets only a new version", held.version)),
+        Provider::Codex | Provider::Grok if held.state == State::Off => Some("it is off there, and an update can turn it on. Turn it on first".into()),
+        Provider::Grok if came_with(held).is_some() => Some(format!("it came with {}, and Grok updates them only together. To do that, run: grok plugin update {}", came_with(held).unwrap_or_default(), held.id)),
+        Provider::Grok | Provider::Antigravity => keeps(listed, held).map(own_folder),
         _ => None,
     }
 }
@@ -134,22 +162,27 @@ pub fn update(from: &Sources, newest: &ToUpdate, providers: &[Provider], stop: &
             None => Ok(()),
         }
     };
-    let of: Vec<(&Held, Result<(), String>)> = newest.of.iter().filter(|one| providers.contains(&one.was.provider)).map(|one| (&one.was, is_ready(one))).collect();
+    let is_wanted = |one: &&Update| providers.contains(&one.was.provider);
+    let of_a_market = |one: &Update| FROM_MARKETPLACES.contains(&one.was.provider);
+    let brings_both = is_kaels_copy(plugin) && newest.of.iter().any(|one| is_wanted(&one) && of_a_market(one));
+    let of: Vec<(&Held, Result<(), String>)> = newest.of.iter().filter(|one| is_wanted(one) || brings_both && of_a_market(one) && one.why_not.is_none()).map(|one| (&one.was, is_ready(one))).collect();
     let befores: Vec<Option<String>> = of.iter().map(|(was, _)| mark_there(was)).collect();
+    let puts = plugin.is_bare && !stop.load(Ordering::Relaxed) && of.iter().any(|(was, ready)| ready.is_ok() && FROM_MARKETPLACES.contains(&was.provider));
     let put = match from.kael.as_deref() {
-        Some(user) if plugin.is_bare && of.iter().any(|(was, ready)| ready.is_ok() && FROM_MARKETPLACES.contains(&was.provider)) => kaels::put(user, plugin),
+        Some(user) if puts => kaels::put(user, plugin),
         _ => Ok(()),
     };
     of.into_iter().zip(befores).map(|((was, ready), before)| {
         let put = if FROM_MARKETPLACES.contains(&was.provider) { put.clone() } else { Ok(()) };
-        let done = ready.and(put).and_then(|()| if stop.load(Ordering::Relaxed) { Err(STOPPED.into()) } else { bring(from, plugin, was, before, stop) });
+        let has_it_already = puts && was.provider == Provider::Claude && is_kaels_copy(plugin);
+        let done = ready.and(put).and_then(|()| if stop.load(Ordering::Relaxed) && !has_it_already { Err(STOPPED.into()) } else { bring(from, plugin, was, before, stop) });
         (was.provider, done)
     }).collect()
 }
 
 fn is_the_one(now: &Held, was: &Held) -> bool {
     let has = |held: &Held| held.files.as_ref().map(|files| (files.folder.clone(), files.parts.clone()));
-    now.version == was.version && has(now) == has(was)
+    now.version == was.version && has(now) == has(was) && (now.state == State::Off) == (was.state == State::Off)
 }
 
 fn mark_there(held: &Held) -> Option<String> {
@@ -162,29 +195,52 @@ fn bring(from: &Sources, plugin: &ToAdd, was: &Held, before: Option<String>, sto
     if provider == Provider::Antigravity {
         return anew(from, plugin, was, stop, |from| add_to_antigravity(from, plugin, stop));
     }
+    let had = Has::now(from, provider);
     let had_a_yes = from.yeses.was_given(For::Everywhere, provider, &was.id);
     if !had_a_yes {
         expect(user, provider, &was.id)?;
     }
     let done = own_command::update(&from.dir, provider, &was.id, stop);
-    let kept = keep_as_read(from, plugin, provider)?;
     let now = Has::now(from, provider);
-    let is_as_before = now.own(&was.id).is_some_and(|now| now.files.as_ref().map(|files| &files.folder) == was.files.as_ref().map(|files| &files.folder) && mark_there(now) == before);
-    match kept {
-        Ok(()) => Ok(()),
-        Err(_) if is_as_before && provider == Provider::Grok && !stop.load(Ordering::Relaxed) => anew(from, plugin, was, stop, |from| add_to(from, plugin, provider, stop)),
+    if let Some(why) = now.unread {
+        return Err(format!("Kael can't tell what it has now, and keeps it off: {why}"));
+    }
+    let Some(held) = now.own(&was.id) else {
+        return Err(format!("{}. It isn't there any more: add {} again", done.err().unwrap_or_else(|| "something went wrong".into()), plugin.offer.name));
+    };
+    let is_as_before = before.is_some() && held.files.as_ref().map(|files| &files.folder) == was.files.as_ref().map(|files| &files.folder) && mark_there(held) == before;
+    let new: Vec<String> = now.all.iter().filter(|held| !had.all.iter().any(|had| had.id == held.id)).map(|held| held.id.clone()).collect();
+    for id in &new {
+        expect(user, provider, id)?;
+    }
+    match keep_as_read(from, plugin, provider)? {
+        Ok(()) => {
+            if provider == Provider::Claude {
+                forget(user, Provider::Grok, &was.id)?;
+            }
+            if new.is_empty() { Ok(()) } else { Err(format!("it is updated{}. Kael keeps that off", also_new(&new))) }
+        }
+        Err(_) if is_as_before && provider == Provider::Grok && done.is_ok() => anew(from, plugin, was, stop, |from| add_to(from, plugin, provider, stop)),
         Err(_) if is_as_before => {
             if !had_a_yes {
                 forget(user, provider, &was.id)?;
             }
             Err(done.err().unwrap_or_else(|| "it found no newer version".into()))
         }
-        Err(differs) => Err(format!("{}, so Kael keeps it off until you say yes to it on its page", differs.why())),
+        Err(differs) => Err(format!("{}, so Kael keeps it off until you say yes to it on its page{}", differs.why(), also_new(&new))),
     }
 }
 
 /// Delete the old one and add the new one, where the AI can't do both at once.
 fn anew(from: &Sources, plugin: &ToAdd, was: &Held, stop: &Stop, add: impl FnOnce(&Sources) -> Result<(), String>) -> Result<(), String> {
-    uninstall(from, was.provider, &was.id, stop)?;
-    add(from).map_err(|why| format!("{why}. The old version is deleted there: add {} again", plugin.offer.name))
+    let is_there = || {
+        let now = Has::now(from, was.provider);
+        let is_there = now.own(&was.id).is_some();
+        now.unread.map_or(Ok(is_there), |why| Err(format!("Kael can't tell what it has now: {why}")))
+    };
+    let deleted = uninstall(from, was.provider, &was.id, stop);
+    if is_there()? {
+        return Err(deleted.err().unwrap_or_else(|| "it didn't delete the old one".into()));
+    }
+    add(from).or_else(|why| Err(if is_there()? { why } else { format!("{why}. The old version is deleted there: add {} again", plugin.offer.name) }))
 }

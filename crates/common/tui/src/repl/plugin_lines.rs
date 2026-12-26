@@ -152,7 +152,7 @@ impl Plugins {
             Does::Add => self.typed_add(shelf, line, shown, stop, on),
             Does::Delete => self.typed_delete(shelf, line, shown, stop, on),
             Does::Update => self.typed_update(shelf, line, shown, stop, on),
-            Does::Turn(on) => self.typed_turn(shelf, line, on, stop),
+            Does::Turn(is_on) => self.typed_turn(shelf, line, is_on, shown, stop, on),
         }
     }
 
@@ -164,30 +164,55 @@ impl Plugins {
         let plugin = the_one(shelf, line)?;
         let newest = self.newest_of(plugin, Some(&line.words), &shelf.plugins, stop)?;
         let (page, of) = update_text(&newest, plugin, &line.only, &shelf.providers, width, lk);
+        if newest.of.is_empty() {
+            return Ok(Typed::Done(page));
+        }
         let mark = format!("{SHOWN}{} in {} update", newest.plugin.version(), names(&of));
         if !of.is_empty() && shown.contains(&mark) {
             return self.bring(&newest, &of, stop).line.map(Typed::Done);
         }
-        let end = if of.is_empty() { String::new() } else { lk.faint(&format!("That is what you would say yes to. If you trust it, enter the same line again to update it in {}: /plugins update {}", names(&of), line.shown())) };
+        let others: Vec<&str> = newest.of.iter().filter(|one| one.why_not.is_none()).map(|one| one.was.provider.name()).collect();
+        let end = if of.is_empty() && !others.is_empty() { lk.decide(&format!("To update it there, name the AI: /plugins update {} {}", line.words, others[0])) } else if of.is_empty() { String::new() } else { lk.faint(&format!("That is what you would say yes to. If you trust it, enter the same line again to update it in {}: /plugins update {}", names(&of), line.shown())) };
         Ok(Typed::ToRead { page, end, mark: (!of.is_empty()).then_some(mark), to: of })
     }
 
-    /// Turn the plugin of `line` on or off, which the same line with the other word takes back.
-    fn typed_turn(&self, shelf: &Shelf, line: &Line, on: bool, stop: &Stop) -> Result<Typed, String> {
+    /// Turn the plugin of `line` off, or on: what it runs is shown before that.
+    fn typed_turn(&self, shelf: &Shelf, line: &Line, on: bool, shown: &BTreeSet<String>, stop: &Stop, (width, lk): (usize, &Look)) -> Result<Typed, String> {
         let plugin = the_one(shelf, line)?;
+        let name = visible(&plugin.name);
+        if plugin.pack.is_some() {
+            return Err(format!("{name} is a pack of Kael's own, which is on as long as it is there"));
+        }
         let is_an_id = plugin.name != line.words && plugin.held.iter().any(|held| held.id == line.words);
         let its: Vec<&Held> = plugin.held.iter().filter(|held| (line.only.is_empty() || line.only.contains(&held.provider)) && (!is_an_id || held.id == line.words)).collect();
-        let can: Vec<&Held> = its.iter().copied().filter(|held| plugin_add::stays_as_it_is(plugin, held).is_none()).collect();
-        let name = visible(&plugin.name);
-        if can.is_empty() {
-            let why = its.iter().find_map(|held| Some(format!("{}: {}", held.provider.name(), plugin_add::stays_as_it_is(plugin, held)?)));
-            return Err(why.unwrap_or_else(|| if plugin.pack.is_some() { format!("{name} is a pack of Kael's own, which is on as long as it is there") } else { format!("{} doesn't have {name}", names(&line.only)) }));
+        let (can, cannot): (Vec<&Held>, Vec<&Held>) = its.iter().copied().partition(|held| plugin_add::stays_as_it_is(plugin, held).is_none());
+        let mut ids: Vec<&str> = can.iter().map(|held| held.id.as_str()).filter(|id| id.contains('@')).collect();
+        ids.dedup();
+        if ids.len() > 1 {
+            return Err(format!("you have more than one plugin called {name}. Name one: {}", visible(&ids.join(", "))));
         }
+        let missing = line.only.iter().filter(|provider| !its.iter().any(|held| held.provider == **provider)).map(|provider| format!("{} doesn't have {name}.", provider.name()));
+        let left = cannot.iter().filter(|_| !line.only.is_empty() || can.is_empty()).filter_map(|held| Some(format!("{}: {}.", held.provider.name(), plugin_add::stays_as_it_is(plugin, held)?)));
+        let left = missing.chain(left).collect::<Vec<_>>().join(" ");
         let wanted: Vec<(Provider, bool)> = can.iter().filter(|held| plugin_add::is_on(held) != on).map(|held| (held.provider, on)).collect();
-        if wanted.is_empty() {
-            return Ok(Typed::Done(format!("{name} is {} already in {}.", if on { "on" } else { "off" }, names(&can.iter().map(|held| held.provider).collect::<Vec<_>>()))));
-        }
-        self.turn_in(plugin, &wanted, stop).line.map(Typed::Done)
+        let to: Vec<Provider> = wanted.iter().map(|(provider, _)| *provider).collect();
+        let said = match () {
+            () if can.is_empty() => return Err(left),
+            () if wanted.is_empty() => {
+                let waits = if on && can.iter().any(|held| held.is_held_back()) { format!(" Kael keeps it off until you say yes to it: /plugins {name}") } else { String::new() };
+                format!("{name} is {} already in {}.{waits}", if on { "on" } else { "off" }, names(&can.iter().map(|held| held.provider).collect::<Vec<_>>()))
+            }
+            () => {
+                let versions: Vec<String> = can.iter().map(|held| format!("{:?}", (&held.id, &held.version, held.files.as_ref().map(|files| &files.parts)))).collect();
+                let mark = format!("{SHOWN}{versions:?} on in {}", names(&to));
+                if on && !shown.contains(&mark) {
+                    let end = lk.faint(&format!("Enter the same line again to turn it on in {}: /plugins on {}", names(&to), line.shown()));
+                    return Ok(Typed::ToRead { page: shelf.text(&line.words, width, lk), end, to, mark: Some(mark) });
+                }
+                self.turn_in(plugin, &wanted, stop).line?
+            }
+        };
+        if left.is_empty() { Ok(Typed::Done(said)) } else { Err(format!("{left} {said}")) }
     }
 
     /// Add the plugin of `line`, or show it first. `shown`: the marks of what the person has read.
@@ -266,7 +291,8 @@ fn the_one<'a>(shelf: &'a Shelf, line: &Line) -> Result<&'a Listed, String> {
         [] => Err(format!("there is no plugin called {name}")),
         [one] => Ok(one),
         several => {
-            let mut ids: Vec<&str> = several.iter().flat_map(|plugin| &plugin.held).filter(|held| held.id.contains('@')).map(|held| held.id.as_str()).collect();
+            let packs = several.iter().filter(|plugin| plugin.pack.is_some()).map(|plugin| format!("{} (Kael's own pack: kael ext)", plugin.name));
+            let mut ids: Vec<String> = several.iter().flat_map(|plugin| &plugin.held).filter(|held| held.id.contains('@')).map(|held| held.id.clone()).chain(packs).collect();
             ids.sort_unstable();
             ids.dedup();
             Err(format!("you have more than one plugin called {name}. Name one: {}", visible(&ids.join(", "))))
@@ -436,5 +462,23 @@ mod tests {
         let notes = listed("notes", Place::Everywhere, vec![same(held(Provider::Antigravity, "notes")), with(held(Provider::Grok, "notes"), "b")]);
         assert_eq!(to_delete(&Shelf { plugins: vec![notes], ..Shelf::default() }, &line("", "notes", &[])).unwrap_err(), "you have more than one plugin called notes. Name one: notes antigravity, notes grok");
         assert_eq!(of("none", &[]).unwrap_err(), "there is no plugin called none");
+    }
+
+    #[test]
+    fn what_is_turned_on_is_shown_first_and_what_stays_is_named() {
+        let host = Plugins { dir: "/x".into(), home: None, local_only: false };
+        let held = |provider, id: &str, state| Held { provider, state, waits: None, given: None, id: id.into(), from: None, is_from_here: false, version: String::new(), files: None, without: vec![], through_claude: false };
+        let listed = |name: &str, held: Vec<Held>| Listed { name: name.into(), place: Place::Everywhere, description: String::new(), held, pack: None };
+        let demo = listed("demo", vec![held(Provider::Claude, "demo@m", State::Off), held(Provider::Codex, "demo@m", State::On), held(Provider::Antigravity, "demo", State::On)]);
+        let mix = listed("mix", vec![held(Provider::Claude, "mix@one", State::Off), held(Provider::Codex, "mix@two", State::Off)]);
+        let shelf = Shelf { plugins: vec![demo, mix], ..Shelf::default() };
+        let lk = Look::new(crate::render::style::Style::off());
+        let turn = |on: bool, words: &str, only: &[Provider]| host.typed(Does::Turn(on), &shelf, &line("", words, only), &BTreeSet::new(), &Stop::default(), (80, &lk));
+        let Ok(Typed::ToRead { page, end, to, mark }) = turn(true, "demo", &[]) else { panic!("it is shown first") };
+        assert!(page.contains("DEMO") && end.contains("turn it on in claude: /plugins on demo") && to == [Provider::Claude] && mark.is_some(), "{page}{end}");
+        let Err(why) = turn(true, "demo", &[Provider::Codex, Provider::Antigravity, Provider::Grok]) else { panic!("two of them stay") };
+        assert!(why.starts_with("grok doesn't have demo. antigravity: ") && why.ends_with("demo is on already in codex."), "{why}");
+        assert_eq!(turn(true, "mix", &[]), Err("you have more than one plugin called mix. Name one: mix@one, mix@two".into()));
+        assert!(matches!(turn(true, "mix@two", &[]), Ok(Typed::ToRead { to, .. }) if to == [Provider::Codex]));
     }
 }

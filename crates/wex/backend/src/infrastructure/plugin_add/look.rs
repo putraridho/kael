@@ -123,12 +123,11 @@ pub fn read_offer(offer: &Offer, have: &[Listed], stop: &Stop) -> Result<ToAdd, 
 pub fn read_again(from: &Sources, id: &str, have: &[Listed], stop: &Stop) -> Result<ToAdd, String> {
     let (name, marketplace) = id.rsplit_once('@').ok_or("it came from no marketplace")?;
     let has_it = have.iter().flat_map(|listed| &listed.held).find(|held| held.id == id && !held.through_claude).map(|held| held.provider);
-    read_there(from, (name, marketplace), has_it, have, stop)
+    read_there(called(from, marketplace, has_it, stop)?.0, name, have, stop)
 }
 
-/// The plugin `name` as its marketplace has it, best the one that `first` knows under that name.
-pub(super) fn read_there(from: &Sources, (name, marketplace): (&str, &str), first: Option<Provider>, have: &[Listed], stop: &Stop) -> Result<ToAdd, String> {
-    let marketplace = called(from, marketplace, first, stop)?;
+/// The plugin `name` as `marketplace` has it.
+pub(super) fn read_there(marketplace: Marketplace, name: &str, have: &[Listed], stop: &Stop) -> Result<ToAdd, String> {
     let offer = marketplace.offers.iter().find(|offer| offer.name == name).ok_or_else(|| format!("{} doesn't have it any more", marketplace.name))?;
     read_offer(offer, have, stop)
 }

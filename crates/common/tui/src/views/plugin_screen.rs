@@ -127,9 +127,9 @@ pub fn delete_text(shelf: &Shelf, plugin: &Listed, from: &[Provider], width: usi
 /// The page of the newest version of `plugin`, as text, and the AIs that get it where the person named
 /// none, or those of them that can.
 pub fn update_text(newest: &ToUpdate, plugin: &Listed, only: &[Provider], providers: &[Provider], width: usize, lk: &Look) -> (String, Vec<Provider>) {
-    let of = updating::first_ticked(newest, plugin, only);
+    let of = updating::first_ticked(newest, only);
     if newest.of.is_empty() {
-        return (updating::is_new(&plugin.name), of);
+        return (updating::is_new(&plugin.name, newest), of);
     }
     let head = [menu_top(&format!("update {}", visible(&plugin.name)), &of.iter().map(|provider| provider.name()).collect::<Vec<_>>().join(", "), width, lk)];
     let left = newest.of.iter().filter_map(|one| Some(format!("{}: {}", one.was.provider.name(), one.why_not.as_ref()?))).flat_map(|why| wrapped(&visible(&why), width, |l| lk.decide(l)));
@@ -576,7 +576,7 @@ impl Interactive for PluginScreen {
             offering.poll(&self.shelf.providers, &self.only);
         }
         if let Some(updating) = &mut self.updating {
-            updating.poll(self.open.and_then(|at| self.shelf.plugins.get(at)), &self.only);
+            updating.poll(&self.only);
         }
         if let Some(next) = self.finding.as_mut().and_then(Finding::poll) {
             self.next(next);

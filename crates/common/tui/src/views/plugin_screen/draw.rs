@@ -23,7 +23,7 @@ const BESIDES: usize = 20;
 /// The widest a name's column is where the AIs' columns would not fit otherwise.
 const NAME: usize = 20;
 /// Words that people know from the providers' own plugin commands, for what Kael doesn't do.
-const CHANGES: [&str; 5] = ["update", "enable", "disable", "marketplace", "validate"];
+const CHANGES: [&str; 2] = ["marketplace", "validate"];
 /// The most rows of notes that stay on the screen.
 const NOTES: usize = 4;
 /// The height from which the list has room for what a plugin is, and for the selected one.
@@ -144,7 +144,7 @@ fn nothing(shelf: &Shelf, typed: &str, width: usize, lk: &Look) -> Vec<String> {
     let text = if shelf.plugins.is_empty() {
         "You have no plugins yet. One that you add here, or in Claude Code, Codex, Antigravity or Grok, shows up here.".to_string()
     } else if typed.split(' ').next().is_some_and(|word| CHANGES.contains(&word)) {
-        "Kael adds and deletes plugins. Update one, or turn it on or off, in the AI's own CLI.".to_string()
+        "Kael adds, updates and deletes plugins. For their marketplaces, use the AI's own CLI.".to_string()
     } else {
         format!("No plugin matches “{typed}”.")
     };

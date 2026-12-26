@@ -152,10 +152,11 @@ pub fn all(from: &Sources, stop: &Stop) -> Marketplaces {
     found
 }
 
-/// The marketplace that an AI knows by this name, `first` before the others.
-pub(super) fn called(from: &Sources, name: &str, first: Option<Provider>, stop: &Stop) -> Result<Marketplace, String> {
+/// The marketplace that an AI knows by this name, `first` before the others, and why it is only as it
+/// was before, if it is.
+pub(super) fn called(from: &Sources, name: &str, first: Option<Provider>, stop: &Stop) -> Result<(Marketplace, Option<String>), String> {
     let known = first.into_iter().chain([Provider::Claude, Provider::Codex]).flat_map(|provider| known(from, provider)).find(|known| known.name == name);
-    now_or_before(&known.ok_or_else(|| format!("no AI knows the marketplace {name}"))?, stop).map(|(marketplace, _)| marketplace)
+    now_or_before(&known.ok_or_else(|| format!("no AI knows the marketplace {name}"))?, stop)
 }
 
 /// `marketplace`, unless it goes by a name that is another one's.

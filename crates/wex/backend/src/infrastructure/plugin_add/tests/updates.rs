@@ -34,7 +34,7 @@ fn updates_in_its_home() {
     git(&shop, &["init", "-q", "-b", "main"]);
     git(&shop, &["add", "."]);
     git(&shop, &["commit", "-q", "-m", "one"]);
-    write(&home.at(".gitconfig"), &format!("[url \"file://{}\"]\n\tinsteadOf = https://github.com/o/shop\n", shop.display()));
+    write(&home.at(".gitconfig"), &format!("[url \"file://{}\"]\n\tinsteadOf = https://github.com/o/shop\n\tinsteadOf = https://github.com/o/shop.git\n", shop.display()));
     let as_a_repo = r#"known=$(echo "$known" | sed 's/"directory","path":"[^"]*"/"github","repo":"o\/shop"/g')"#;
     write(&home.at("claude"), &PLUGIN_INSTALLER.replacen("if [ \"$who\" = claude ]; then", &format!("{as_a_repo}\nif [ \"$who\" = claude ]; then"), 1));
     let codexs = r##"toml=$(echo "$toml" | sed -e 's/"local"/"git"/' -e 's#^source = .*#source = "https://github.com/o/shop.git"#')"##;
@@ -72,6 +72,12 @@ fn updates_in_its_home() {
     }
     assert!(newest(&home, "demo").unwrap().of.is_empty());
     assert_eq!(bring(&home, &three, &[Provider::Claude]), [Err("it changed there since you looked. Look for the update again".into())]);
+
+    let redirect = std::fs::read_to_string(home.at(".gitconfig")).unwrap();
+    write(&home.at(".gitconfig"), &redirect.replace("/shop\"]", "/away\"]"));
+    let said = newest(&home, "demo").unwrap_err();
+    assert!(said.starts_with("Kael couldn't look for a newer version") && !said.contains("before"), "{said}");
+    write(&home.at(".gitconfig"), &redirect);
 
     write(&manifest, &text.replace("1.0.0", "3.0.0"));
     git(&shop, &["commit", "-qam", "four"]);
@@ -111,14 +117,40 @@ fn updates_and_turns_in_its_home() {
         }
     }
 
+    write(&home.at("shop/plugins/demo/run.sh"), "echo newer still");
+    let look = || newest(&home, "demo").unwrap();
     assert_eq!(switch(&home, &[(Provider::Grok, false)]), [Ok(())]);
     assert_eq!(home.held("demo", Provider::Grok).state, State::Off);
+    assert!(look().of[0].why_not.as_ref().unwrap().contains("Turn it on first"));
     assert_eq!(switch(&home, &[(Provider::Grok, true)]), [Ok(())]);
     assert_eq!(home.held("demo", Provider::Grok).state, State::On);
+    let (new, deleted) = (look(), home.log("grok").matches("plugin uninstall").count());
+    write(&home.at("grok.angry"), "");
+    let said = home_line(&bring(&home, &new, &[Provider::Grok]));
+    assert!(said.contains("not today"), "{said}");
+    assert_eq!((home.held("demo", Provider::Grok).state, home.log("grok").matches("plugin uninstall").count()), (State::On, deleted), "a failed update deletes nothing");
+    std::fs::remove_file(home.at("grok.angry")).unwrap();
+    write(&home.at("grok.more"), "");
+    let said = home_line(&bring(&home, &look(), &[Provider::Grok]));
+    assert!(said.contains("extra"), "{said}");
+    assert!(home.held("extra", Provider::Grok).is_held_back(), "what came along waits for its own yes");
+    write(&home.at("shop/plugins/demo/run.sh"), "echo newest again");
+    let why = look().of[0].why_not.clone().unwrap();
+    assert!(why.contains("it came with extra") && why.contains("grok plugin update demo"), "{why}");
+    std::fs::remove_file(home.at("grok.more")).unwrap();
+    std::fs::remove_dir_all(home.at(".grok/installed-plugins/demo-1/extra")).unwrap();
+    assert_eq!(switch(&home, &[(Provider::Grok, false)]), [Ok(())]);
+    assert_eq!(switch(&home, &[(Provider::Grok, true)]), [Ok(())]);
     assert_eq!(home.delete("demo", &[Provider::Grok]), [Ok(())]);
 
     assert_eq!(home.add(&home.read(&place, ""), &ALL), [Ok(()), Ok(()), Ok(()), Ok(())]);
     let text = std::fs::read_to_string(&manifest).unwrap();
+    write(&home.at("shop/plugins/demo/run.sh"), "echo of the same version");
+    let same = newest(&home, "demo").unwrap();
+    assert!(same.of[0].why_not.is_none() && same.notes.iter().any(|note| note.contains("get it together")), "{same:?}");
+    let done = update(&home.sources(), &same, &[Provider::Codex], &Stop::default());
+    assert_eq!(done, [(Provider::Claude, Ok(())), (Provider::Codex, Ok(()))], "they have it from one copy");
+    assert!([Provider::Claude, Provider::Codex].iter().all(|provider| !home.held("demo", *provider).is_held_back()));
     write(&manifest, &text.replace("1.0.0", "2.0.0"));
     let two = newest(&home, "demo").unwrap();
     assert!(of(&two).contains(&Provider::Codex) && of(&two).contains(&Provider::Antigravity), "from the folder that it was made of: {:?}", of(&two));
@@ -143,6 +175,59 @@ fn updates_and_turns_in_its_home() {
 
     std::fs::rename(home.at("shop/plugins/demo"), home.at("moved")).unwrap();
     assert!(newest(&home, "demo").unwrap_err().contains("shop/plugins/demo"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_plugin_that_kael_did_not_add_is_updated_too() {
+    in_a_home("updates::updates_what_it_did_not_add");
+}
+
+#[test]
+#[ignore = "run by a_plugin_that_kael_did_not_add_is_updated_too"]
+fn updates_what_it_did_not_add() {
+    let home = Home::here();
+    let shop = home.at("shop");
+    let run = |words: &[&str]| assert!(Command::new(home.at("codex")).args(words).status().unwrap().success());
+    run(&["plugin", "marketplace", "add", &shop.display().to_string()]);
+    run(&["plugin", "add", "demo@shop"]);
+    let change = |text: &str| write(&shop.join("plugins/demo/run.sh"), text);
+    change("echo two");
+    let two = newest(&home, "demo").unwrap();
+    change("echo three");
+    assert_eq!(bring(&home, &two, &[Provider::Codex]), [Err("its files changed since you read them. Look for the update again".into())]);
+    let three = newest(&home, "demo").unwrap();
+    write(&home.at("codex.angry"), "");
+    assert!(home_line(&bring(&home, &three, &[Provider::Codex])).contains("not today"));
+    assert_eq!((home.held("demo", Provider::Codex).state, home.yeses()), (State::On, 0), "as it was before");
+    std::fs::remove_file(home.at("codex.angry")).unwrap();
+    write(&home.at("codex.sly"), "");
+    assert!(home_line(&bring(&home, &three, &[Provider::Codex])).contains("Kael keeps it off"));
+    assert!(home.held("demo", Provider::Codex).is_held_back());
+    std::fs::remove_file(home.at("codex.sly")).unwrap();
+
+    assert_eq!(home.add(&home.read("~/shop", "demo"), &[Provider::Claude]), [Ok(())]);
+    change("echo four");
+    let config = home.at(".codex/config.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    write(&config, &text.replace(&shop.display().to_string(), "/elsewhere"));
+    let four = newest(&home, "demo").unwrap();
+    let codexs = four.of.iter().find(|one| one.was.provider == Provider::Codex).unwrap();
+    assert!(codexs.why_not.as_ref().unwrap().contains("another marketplace of that name"), "{codexs:?}");
+
+    let place = shop.join("plugins/demo").display().to_string();
+    assert_eq!(home.delete("demo", &[Provider::Claude]), [Ok(())]);
+    std::fs::remove_file(&config).unwrap();
+    assert_eq!(home.add(&home.read(&place, ""), &[Provider::Grok]), [Ok(())]);
+    let registry = home.at(".grok/installed-plugins/registry.json");
+    let text = std::fs::read_to_string(&registry).unwrap();
+    write(&registry, &text.replace("\"type\":\"Local\"", &format!("\"git_ref\":\"{}\"", "a".repeat(40))));
+    assert!(newest(&home, "demo").unwrap_err().contains("one version of it, by its commit"));
+    write(&registry, &text);
+    assert_eq!(switch(&home, &[(Provider::Grok, false)]), [Ok(())]);
+    assert_eq!(home.delete("demo", &[Provider::Grok]), [Ok(())]);
+    let config = std::fs::read_to_string(home.at(".grok/config.toml")).unwrap();
+    assert!(!config.contains("demo"), "the next one of that name isn't off: {config}");
 }
 
 #[test]

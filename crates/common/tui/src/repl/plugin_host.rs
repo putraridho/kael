@@ -101,7 +101,9 @@ impl Plugins {
     /// Bring the plugin of `newest` to that version, with the person's yes to it.
     pub fn bring(&self, newest: &ToUpdate, of: &[Provider], stop: &Stop) -> Said {
         let done = plugin_add::update(&self.sources(), newest, of, stop);
-        let line = told(&done, "Updated", "in", &newest.plugin.offer.name, "It works from your next message.");
+        let is_off = |provider: &Provider| newest.of.iter().any(|one| one.was.provider == *provider && one.was.state == State::Off);
+        let then = if done.iter().any(|(provider, done)| done.is_ok() && !is_off(provider)) { "It works from your next message." } else { "It is off there, as before." };
+        let line = told(&done, "Updated", "in", &newest.plugin.offer.name, then);
         Said { shelf: self.shelf(), line }
     }
 

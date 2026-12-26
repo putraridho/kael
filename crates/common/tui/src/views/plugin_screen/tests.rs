@@ -204,7 +204,7 @@ fn as_text_it_is_the_same_list_and_the_same_page() {
     assert!(five().text("demo", 80, &lk).contains("MCP servers  srv: node srv.js"));
     assert!(five().text("nothing", 80, &lk).contains("No plugin matches “nothing”."));
     assert!(five().text("install demo@market", 80, &lk).contains("No plugin matches"));
-    assert!(five().text("update demo", 80, &lk).contains("Kael adds and deletes plugins"));
+    assert!(five().text("marketplace add x", 80, &lk).contains("For their marketplaces"));
 }
 
 #[test]
@@ -499,8 +499,8 @@ impl PluginHost for Shop {
         let (place, plugin) = (self.root.join("market/docs").display().to_string(), plugin.clone());
         Job::new(move |stop| {
             let Found::Plugin(newest) = plugin_add::look_in(&place, None, std::path::Path::new("/"), &[], stop)? else { return Err("no plugin".into()) };
-            let of = plugin.held.iter().filter(|held| held.version != "9").map(|held| plugin_add::Update { was: held.clone(), files: Some(vec!["a.sh".into(), "b.sh".into()]), why_not: (held.provider == Provider::Codex).then(|| "it is off there".into()) });
-            Ok(ToUpdate { plugin: *newest, of: of.collect() })
+            let of = plugin.held.iter().filter(|held| held.version != "9").map(|held| plugin_add::Update { was: held.clone(), files: Some(vec!["a.sh".into(), "b.sh".into()]), why_not: (held.provider == Provider::Codex).then(|| "it is off there".into()), can_be_another: false });
+            Ok(ToUpdate { plugin: *newest, of: of.collect(), notes: vec![] })
         })
     }
 

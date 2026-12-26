@@ -506,6 +506,16 @@ fn a_plugin_is_turned_off_and_updated_and_deleted_from_the_shell(w: &World) -> R
     on_screen(&mut q, "Updated tidy in claude and codex", 20, "that both have the new one")?;
     drop(q);
 
+    let mut off = Pty::start(w, &["plugins", "off", "tidy", "codex"], "plugin-shell-off", Some(env.clone()), 100, 30)?;
+    off.expect("Turned off tidy in codex", 20, "that it is off")?;
+    drop(off);
+    let mut on = Pty::start(w, &["plugins", "on", "tidy"], "plugin-shell-on", Some(env.clone()), 100, 30)?;
+    on.expect("sweep --faster", 20, "what it runs")?;
+    on.expect("Turn it on in codex? [y/N]", 20, "the question")?;
+    on.send("y\r")?;
+    on.expect("Turned on tidy in codex", 20, "that it is on again")?;
+    drop(on);
+
     let mut r = Pty::start(w, &["plugins", "delete", "tidy", "--yes"], "plugin-shell-delete", Some(env), 100, 30)?;
     r.expect("Deleted tidy from claude and codex", 20, "that both lost it")?;
     Ok(())

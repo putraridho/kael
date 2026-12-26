@@ -116,12 +116,6 @@ pub(super) fn uninstall_command(yes: bool) -> i32 {
 pub(super) fn plugins_command(words: &[String], yes: bool, no_color: bool) -> i32 {
     let style = if no_color { Style::off() } else { Style::detect(std::io::stdout().is_terminal()) };
     let width = if std::io::stdout().is_terminal() { crate::tty::terminal_guard::width() } else { crate::render::terminal_width() };
-    if let [does, name] = words {
-        let user = kael_approval::application::extensions::config_dir(|n| std::env::var(n).ok());
-        if does == "update" && user.is_some_and(|user| kael_approval::application::extension_market::listing::list(&user).iter().any(|pack| pack.name == *name)) {
-            return ext_command(&crate::app::extension_cli::ExtAction::Update(Some(name.clone())), no_color);
-        }
-    }
     match std::env::current_dir() {
         Ok(dir) => crate::repl::plugin_shell::run(words, yes, &dir, style, width),
         Err(e) => {

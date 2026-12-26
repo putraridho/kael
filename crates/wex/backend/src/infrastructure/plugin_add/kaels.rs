@@ -69,9 +69,12 @@ pub fn put(user: &Path, plugin: &ToAdd) -> Result<(), String> {
         return Err(format!("you added another plugin called {other} in Kael, and one folder can't hold both: delete that one first"));
     }
     if matches!(plugin.offer.source, Source::Folder(_)) {
-        let to = folder(user).join(PLUGINS).join(name);
+        let at = |name: &str| folder(user).join(PLUGINS).join(name);
+        let (to, new) = (at(name), at(&format!(".new-{name}")));
+        clear(&new)?;
+        copy(&plugin.folder, &new).map_err(|e| format!("couldn't copy it: {e}"))?;
         clear(&to)?;
-        copy(&plugin.folder, &to).map_err(|e| format!("couldn't copy it: {e}"))?;
+        std::fs::rename(&new, &to).map_err(|e| format!("couldn't put its copy in {}: {e}", to.display()))?;
     }
     remember(user, name, if let Source::Folder(folder) = &plugin.offer.source { Some(folder) } else { None })?;
     change(user, |plugins| {

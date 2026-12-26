@@ -288,8 +288,8 @@ USAGE:
   kael doctor [project-dir]      check the setup and say how to fix what is missing
   kael plugins [name]            list the plugins that Claude, Codex, Antigravity and Grok have,
                                      or show one. Also `add`, `update`, `on`, `off` and
-                                     `delete <name> [ai...]`: Kael shows what it would do, and
-                                     asks (`--yes`: without the question)
+                                     `delete <name> [ai...]`: all but `off` show what they would
+                                     do, and ask (`--yes`: without the question)
   kael update [--yes]            pull the newest Kael (its checkout's upstream) and reinstall it
                                      (also `kael -u`, `--update` or `--upgrade`)
   kael uninstall [--yes]         remove the installed Kael programs and the kael-orchestrate

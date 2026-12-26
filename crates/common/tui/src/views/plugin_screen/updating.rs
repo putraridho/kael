@@ -4,8 +4,7 @@ use std::time::Instant;
 
 use kael_approval::domain::visible_text::visible;
 use kael_backend::infrastructure::mcp_list::Provider;
-use kael_backend::infrastructure::plugin_add::{is_the_same, ToUpdate, Update};
-use kael_backend::infrastructure::plugin_list::Listed;
+use kael_backend::infrastructure::plugin_add::{ToUpdate, Update};
 
 use super::adding::{in_words, page, what};
 use super::draw::{caps_first, facts, Keys};
@@ -29,11 +28,16 @@ pub(super) struct Updating {
     pub at: Instant,
 }
 
-/// Those of `newest` that `only` names, or all, but for a copy of an AI that names no marketplace and
-/// that can be another plugin of the same name.
-pub(super) fn first_ticked(newest: &ToUpdate, listed: &Listed, only: &[Provider]) -> Vec<Provider> {
-    let is_another = |one: &Update| !one.was.id.contains('@') && listed.held.iter().any(|other| other.id.contains('@') && !other.through_claude) && !listed.held.iter().any(|other| other.id.contains('@') && !other.through_claude && is_the_same(&one.was, other));
-    newest.of.iter().filter(|one| one.why_not.is_none() && (only.contains(&one.was.provider) || only.is_empty() && !is_another(one))).map(|one| one.was.provider).collect()
+/// Those of `newest` that `only` names, or all, but for one that can be another plugin.
+pub(super) fn first_ticked(newest: &ToUpdate, only: &[Provider]) -> Vec<Provider> {
+    newest.of.iter().filter(|one| one.why_not.is_none() && (only.contains(&one.was.provider) || only.is_empty() && !one.can_be_another)).map(|one| one.was.provider).collect()
+}
+
+/// What there is to know besides, for those that can be updated and where all are the newest.
+fn notes(newest: &ToUpdate) -> Vec<String> {
+    let others: Vec<&str> = newest.of.iter().filter(|one| one.can_be_another && one.why_not.is_none()).map(|one| one.was.provider.name()).collect();
+    let others = (!others.is_empty()).then(|| format!("In {} it can be another plugin of the same name, which this one would take the place of.", in_words(&others)));
+    others.into_iter().chain(newest.notes.iter().cloned()).collect()
 }
 
 impl Updating {
@@ -49,16 +53,16 @@ impl Updating {
         self.asked.is_some()
     }
 
-    pub fn poll(&mut self, listed: Option<&Listed>, only: &[Provider]) {
-        match (Job::take(&mut self.asked), listed) {
-            (None, _) => {}
-            (Some(Some(Ok(newest))), Some(listed)) => {
-                let on = first_ticked(&newest, listed, only);
+    pub fn poll(&mut self, only: &[Provider]) {
+        match Job::take(&mut self.asked) {
+            None => {}
+            Some(Some(Ok(newest))) => {
+                let on = first_ticked(&newest, only);
                 self.ticks = Ticks::new(newest.of.iter().map(|one| Tick { provider: one.was.provider, from: None, is_on: on.contains(&one.was.provider), why_not: one.why_not.clone() }));
                 (self.newest, self.at) = (Some(Box::new(newest)), Instant::now());
             }
-            (Some(Some(Err(why))), _) => self.error = Some(why),
-            (Some(_), _) => self.error = Some("something went wrong. Try again".into()),
+            Some(Some(Err(why))) => self.error = Some(why),
+            Some(None) => self.error = Some("something went wrong. Try again".into()),
         }
     }
 
@@ -71,7 +75,7 @@ impl Updating {
         let Some(newest) = self.newest.as_ref().filter(|newest| !newest.of.is_empty()) else {
             let body = match &self.error {
                 Some(why) => wrapped(&visible(&format!("✗ {}", caps_first(why))), width, |l| lk.alert(l)),
-                None if self.newest.is_some() => wrapped(&is_new(&self.name), width, |l| lk.ink(l)),
+                None if self.newest.is_some() => wrapped(&self.newest.as_ref().map(|newest| is_new(&self.name, newest)).unwrap_or_default(), width, |l| lk.ink(l)),
                 None => wrapped("Getting the newest version, to show you what changes. Nothing is updated yet…", width, |l| lk.faint(l)),
             };
             return Parts { head, body, keys: vec![keys(&[("esc", "back")], width, lk)], ..Parts::default() };
@@ -89,8 +93,8 @@ impl Updating {
     }
 }
 
-pub(super) fn is_new(name: &str) -> String {
-    format!("Every AI that has {} has its newest version.", visible(name))
+pub(super) fn is_new(name: &str, newest: &ToUpdate) -> String {
+    std::iter::once(format!("Every AI that has {} has its newest version.", visible(name))).chain(notes(newest)).collect::<Vec<_>>().join(" ")
 }
 
 /// What changes in one AI: a line that goes with `−`, one that comes with `+`.
@@ -133,6 +137,11 @@ pub(super) fn text(newest: &ToUpdate, providers: &[Provider], width: usize, lk: 
             () if change.starts_with('−') => lk.faint(l),
             () => lk.ink(l),
         })));
+        rows.push(String::new());
+    }
+    let notes = notes(newest);
+    if !notes.is_empty() {
+        rows.extend(notes.iter().flat_map(|note| wrapped(&visible(note), width, |l| lk.secondary(l))));
         rows.push(String::new());
     }
     rows.push(section("the new version", "", width, lk));

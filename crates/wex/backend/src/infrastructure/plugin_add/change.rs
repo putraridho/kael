@@ -181,7 +181,7 @@ pub(super) fn add_to_antigravity(from: &Sources, plugin: &ToAdd, stop: &Stop) ->
 }
 
 /// The end of a sentence on what came with a plugin, or in the same moment, which stays as it is.
-fn also_new(others: &[String]) -> String {
+pub(super) fn also_new(others: &[String]) -> String {
     if others.is_empty() { String::new() } else { format!(". Careful: there is more now that you haven't read ({})", others.join(", ")) }
 }
 
@@ -315,7 +315,7 @@ pub fn keeps(listed: &Listed, held: &Held) -> Option<String> {
         provider if !FROM_MARKETPLACES.contains(&provider) && !is_a_name(&held.id) => Some("its name is not one that Kael passes on: delete it there yourself".into()),
         Provider::Antigravity if held.files.as_ref().is_some_and(|files| files.folder.is_symlink()) => Some(format!("it is a link to a folder of yours: delete {}", held.files.as_ref().map(|files| files.folder.display().to_string()).unwrap_or_default())),
         Provider::Grok if held.files.as_ref().is_some_and(|files| !files.folder.components().any(|part| part.as_os_str() == INSTALLED)) => Some(format!("it is a folder of yours: delete {}", held.files.as_ref().map(|files| files.folder.display().to_string()).unwrap_or_default())),
-        Provider::Grok => goes_with(held),
+        Provider::Grok => came_with(held).map(|others| format!("it came with {others}, and Grok can only delete them together. To do that, run: grok plugin uninstall {}", held.id)),
         _ => None,
     }
 }
@@ -350,13 +350,13 @@ pub(super) fn repository(folder: &Path) -> Option<&Path> {
     folder.ancestors().find(|at| at.parent().is_some_and(|above| above.ends_with(INSTALLED)))
 }
 
-/// Why Grok can't delete only this plugin: it deletes a whole repository.
-fn goes_with(held: &Held) -> Option<String> {
+/// The plugins that Grok got together with this one, which it updates and deletes together.
+pub(super) fn came_with(held: &Held) -> Option<String> {
     let root = repository(&held.files.as_ref()?.folder)?;
     let all = settings(&root.parent()?.join("registry.json"), true).ok().flatten()?;
     let mine = all["repos"].as_object()?.values().find(|repo| repo["path"].as_str().is_some_and(|path| Path::new(path) == root))?;
     let others: Vec<&str> = mine["plugins"].as_object()?.keys().map(String::as_str).filter(|name| *name != held.id).collect();
-    (!others.is_empty()).then(|| format!("it came with {}, and Grok can only delete them together. To do that, run: grok plugin uninstall {}", others.join(", "), held.id))
+    (!others.is_empty()).then(|| others.join(", "))
 }
 
 /// Have the provider delete its plugin `id`. Grok leaves the name in its settings, which would turn on
