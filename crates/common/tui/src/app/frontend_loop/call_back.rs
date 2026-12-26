@@ -471,7 +471,7 @@ mod tests {
         assert_eq!(app.collect_again, None);
         app.collect_again = Some(Instant::now());
         app.mode = Mode::Ask;
-        assert_eq!(next(&mut app, Some(&state), None), Next::Nothing, "auto mode was left");
+        assert_eq!(next(&mut app, Some(&state), None), Next::GivenUp(WAITS_NOW.into()), "auto mode was left, and that is said");
         let _ = std::fs::remove_dir_all(&state);
     }
 
