@@ -659,6 +659,7 @@ fn a_command_that_makes_headers_is_one_too() {
         why(&looked(root.path()), GROK).to_string()
     };
     assert!(helper("sh ${CLAUDE_PLUGIN_ROOT}/../shared/x.sh").contains("outside its own folder"));
+    assert!(helper("sh -c${CLAUDE_PLUGIN_ROOT}/../x.sh").contains("outside its own folder") && helper("sh ${X:-${CLAUDE_PLUGIN_ROOT}}/../x.sh").contains("outside its own folder"));
     assert_eq!(helper("sh ${CLAUDE_PLUGIN_ROOT}/x.sh"), "");
 }
 
