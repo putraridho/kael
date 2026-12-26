@@ -19,7 +19,7 @@ use crate::domain::saved_session::SavedSession;
 use crate::domain::session::Sessions;
 use crate::domain::session_name::NameSource;
 use crate::domain::session_meta::{Meta, MetaStore};
-use crate::infrastructure::{plan_db, saved_session_wire};
+use crate::infrastructure::{plan_db, saved_session_wire, task_db};
 
 /// The database file, in the state folder.
 pub const DB_FILE: &str = "sessions.db";
@@ -137,7 +137,10 @@ pub fn open(state_dir: &Path) -> std::io::Result<Connection> {
             path.display()
         )));
     }
-    conn.execute_batch(UNINDEXED).and_then(|()| conn.execute_batch(plan_db::TABLE)).map_err(io)?;
+    conn.execute_batch(UNINDEXED)
+        .and_then(|()| conn.execute_batch(plan_db::TABLE))
+        .and_then(|()| conn.execute_batch(task_db::TABLE))
+        .map_err(io)?;
     if version < SCHEMA {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(io)?;
         let again: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(io)?;
