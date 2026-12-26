@@ -28,7 +28,7 @@ pub(in crate::infrastructure) use copies::{changed_files, has_packages, is_alike
 pub use read::{read, Read};
 pub(in crate::infrastructure) use read::LATE;
 pub(in crate::infrastructure) use left_out::is_in_its_folder;
-pub(in crate::infrastructure) use read::{is_a_name_in_grok, read_in};
+pub(in crate::infrastructure) use read::{has_no_hooks, hooks_for_codex, is_a_name_in_grok, read_in};
 pub use texts::library;
 pub use unpacked::Unpacked;
 pub(in crate::infrastructure) use whole::{is_pythons, mark_of, take_out};
@@ -57,8 +57,6 @@ pub struct Waits {
     pub why: Why,
     /// The yes to all that it runs now; `None` when Kael can't read all of that.
     pub yes: Option<Yes>,
-    /// The hooks that Codex wants a yes to as well.
-    pub hooks: Vec<CodexHook>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +65,8 @@ pub enum Why {
     Project,
     /// Something in it changed since the person said yes.
     Changed,
+    /// It came while Kael did something with another plugin, or that changed it, and there never was a yes.
+    Unasked,
     /// All that is new since the yes are files called like those that Python makes.
     Python,
     /// It takes a yes, and Kael can't read all that it runs.
@@ -131,7 +131,7 @@ impl Held {
 
     /// Whether Kael keeps it from the provider's turns.
     pub fn is_held_back(&self) -> bool {
-        self.waits.as_ref().is_some_and(|waits| matches!(waits.why, Why::Project | Why::Changed | Why::Python | Why::Unclear))
+        self.waits.as_ref().is_some_and(|waits| matches!(waits.why, Why::Project | Why::Changed | Why::Unasked | Why::Python | Why::Unclear))
     }
 }
 

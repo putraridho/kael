@@ -292,6 +292,7 @@ fn said(news: News, names: &[String], at: &str) -> String {
         News::Project => format!("this project turns on the {plugins} {shown}. {} off until you say yes: {at}/plugins", if one { "It is" } else { "They are" }),
         News::Changed if one => format!("something in the plugin {shown} changed since your yes, so it is off again: {at}/plugins"),
         News::Changed => format!("what the plugins {shown} run changed since your yes, so they are off again: {at}/plugins"),
+        News::Unasked => format!("the {plugins} {shown} came or changed without your yes, so {} off until you say yes: {at}/plugins", if one { "it stays" } else { "they stay" }),
         News::Python => format!("there is a new file in the {plugins} {shown} that Python can have made, so {} off again. Say yes again: {at}/plugins. Its page says how to keep that from happening", if one { "it is" } else { "they are" }),
         News::OnlyGrok => format!("Grok goes without the {plugins} {shown}, because what it would run isn't what you said yes to: {at}/plugins"),
         News::Unheld => format!("Antigravity runs this project's {plugins} {shown} without asking, and Kael can't hold {them} back: {at}/plugins"),
@@ -308,7 +309,7 @@ mod tests {
     #[test]
     fn a_plugin_that_was_turned_on_and_does_not_work_yet_says_why() {
         let held = |provider, state| Held { provider, state, waits: None, given: None, id: "demo@m".into(), from: None, is_from_here: false, version: String::new(), files: None, without: vec![], through_claude: false };
-        let waits = plugin_list::Waits { why: plugin_list::Why::Changed, yes: None, hooks: vec![] };
+        let waits = plugin_list::Waits { why: plugin_list::Why::Changed, yes: None };
         let changed = Held { waits: Some(waits), ..held(Provider::Claude, State::NeedsYes("it changed".into())) };
         let demo = Listed { name: "demo".into(), place: Place::Everywhere, description: String::new(), held: vec![changed, held(Provider::Codex, State::Broken("it lost its files".into())), held(Provider::Grok, State::On)], pack: None };
         let shelf = Shelf { plugins: vec![demo.clone()], ..Shelf::default() };
@@ -319,7 +320,7 @@ mod tests {
     #[test]
     fn what_an_ai_changed_along_with_a_plugin_is_said() {
         let of = |name: &str, provider, is_held: bool| {
-            let waits = is_held.then(|| plugin_list::Waits { why: plugin_list::Why::Changed, yes: None, hooks: vec![] });
+            let waits = is_held.then_some(plugin_list::Waits { why: plugin_list::Why::Changed, yes: None });
             let held = Held { provider, state: State::On, waits, given: None, id: format!("{name}@m"), from: None, is_from_here: false, version: String::new(), files: None, without: vec![], through_claude: false };
             Listed { name: name.into(), place: Place::Everywhere, description: String::new(), held: vec![held], pack: None }
         };
@@ -340,6 +341,7 @@ mod tests {
         assert!(of(&[(News::Added, "x@m")])[0].contains("leaves it off") && of(&[]).is_empty());
         assert_eq!(of(&[(News::Unclear, "a"), (News::Unclear, "b")]), ["Kael can't read all that the plugins a and b run, so they stay off: /plugins"]);
         assert_eq!(of(&[(News::Python, "a")]), ["there is a new file in the plugin a that Python can have made, so it is off again. Say yes again: /plugins. Its page says how to keep that from happening"]);
+        assert_eq!(of(&[(News::Unasked, "a"), (News::Unasked, "b")]), ["the plugins a and b came or changed without your yes, so they stay off until you say yes: /plugins"]);
         assert_eq!(of(&[(News::OnlyGrok, "a")]), ["Grok goes without the plugin a, because what it would run isn't what you said yes to: /plugins"]);
         assert!(of(&[(News::NoSettings, "x is not valid JSON")])[0].contains("because Kael can't tell which plugins they turn on: x is not valid JSON."));
     }

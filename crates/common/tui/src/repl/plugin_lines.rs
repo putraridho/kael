@@ -558,7 +558,7 @@ mod tests {
             done => panic!("{done:?}"),
         };
         assert_ne!(mark("1"), mark("2"), "another version is to be read again");
-        let waits = kael_backend::infrastructure::plugin_list::Waits { why: kael_backend::infrastructure::plugin_list::Why::Changed, yes: None, hooks: vec![] };
+        let waits = kael_backend::infrastructure::plugin_list::Waits { why: kael_backend::infrastructure::plugin_list::Why::Changed, yes: None };
         let changed = Held { waits: Some(waits), ..held(Provider::Claude, "one@m", State::NeedsYes("it changed".into())) };
         assert!(matches!(of(changed), Typed::Done(said) if said.contains("on already in claude. Kael keeps it off until you say yes to it: /plugins one")));
         assert_ne!(mark_of_update("1", &[Provider::Claude]), mark_of_update("1", &[Provider::Claude, Provider::Codex]), "the yes for one AI is none for another");

@@ -37,6 +37,12 @@ pub(super) fn keeps_versions(dir: &Path) -> bool {
     Yeses::any_was_given(Places::from_env(dir).user.as_deref(), Provider::Codex)
 }
 
+/// `name` as a key of a table in the words for Codex.
+pub(in crate::infrastructure) fn quoted(name: &str) -> String {
+    let plain = |c: char| if c.is_ascii_alphanumeric() || "@-_. ".contains(c) { c.to_string() } else { format!("\\U{:08X}", u32::from(c)) };
+    format!("\"{}\"", name.chars().map(plain).collect::<String>())
+}
+
 /// The words that start the server of a turn in `dir`.
 pub(super) fn words(dir: &Path) -> Vec<String> {
     let starts = if keeps_versions(dir) {
@@ -90,7 +96,7 @@ impl Starts {
             Self::WithoutPlugins => WITHOUT_PLUGINS.map(str::to_string).into(),
             Self::WithFolders(names) if names.is_empty() => plain,
             Self::WithFolders(names) => {
-                let each: Vec<String> = names.into_iter().map(|name| format!("{}={{source_type=\"local\"}}", Value::from(name))).collect();
+                let each: Vec<String> = names.into_iter().map(|name| format!("{}={{source_type=\"local\"}}", quoted(&name))).collect();
                 [plain, vec!["-c".into(), format!("marketplaces={{{}}}", each.join(","))]].concat()
             }
         }

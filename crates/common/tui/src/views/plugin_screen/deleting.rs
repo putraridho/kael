@@ -50,7 +50,7 @@ pub(super) fn what_goes(shelf: &Shelf, plugin: &Listed, from: &[Provider], neede
     let others = if others.is_empty() { String::new() } else { format!(" In {} it can be another plugin of the same name.", in_words(&others)) };
     let elsewhere: String = shelf.called_otherwise(plugin).into_iter().map(|(provider, name)| format!(" In {} it is called {name}, and stays there.", provider.name())).collect();
     let has_hooks = plugin.by(Provider::Codex).and_then(|held| held.files.as_ref()).is_some_and(|files| !files.parts.hooks.is_empty());
-    let codexs = if has_hooks && from.contains(&Provider::Codex) { " Codex keeps its own yes to its hooks: with the same ones it won't ask again." } else { "" };
+    let codexs = if has_hooks && from.contains(&Provider::Codex) { " Codex keeps its own yes to its hooks: for the same version it won't ask again." } else { "" };
     format!("{what}{claudes}{codexs}{needy}{still}{others}{elsewhere} {again}")
 }
 

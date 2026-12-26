@@ -311,7 +311,7 @@ USAGE:
                                      or show one. Also `add`, `update`, `on`, `off` and
                                      `delete <name> [ai...]`: all but `off` show what they would
                                      do, and ask (`--yes`: without the question)
-  kael ext [list | update | remove]
+  kael ext <list | install | update | remove>
                                      the packs that you installed in an older Kael
   kael update [--yes]            pull the newest Kael (its checkout's upstream) and reinstall it
                                      (also `kael -u`, `--update` or `--upgrade`)

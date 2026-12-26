@@ -10,6 +10,8 @@ use crate::infrastructure::mcp_list::{Place, Provider};
 use crate::infrastructure::plugin_list::{expect, forget, keep, For, Held, Listed, Sources, State};
 
 const CODEX: Provider = Provider::Codex;
+/// How the note for them starts on the page of one that is added.
+pub(super) const BRINGS: &str = "Codex brings all that it has from";
 
 /// The names of those that are on.
 /// FOUND with codex 0.180.0 (2026-12-26): a marketplace that is a folder is read as it is, and only for
