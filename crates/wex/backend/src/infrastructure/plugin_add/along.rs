@@ -76,6 +76,11 @@ impl Along {
         !self.with_it.is_empty()
     }
 
+    /// The same, where the plugin isn't there any more by now.
+    pub(super) fn without_it(self) -> Self {
+        Self { is_alone: true, ..self }
+    }
+
     /// What came with it, in a sentence without its end.
     pub(super) fn why(&self) -> String {
         let (came, turned_on) = (ids(&self.with_it, Kind::Came), ids(&self.with_it, Kind::TurnedOn));
@@ -153,7 +158,7 @@ impl Along {
         }
         let said = done.err().unwrap_or_else(|| format!("it is {what}"));
         let (left, are_off) = self.undo(from, user, before);
-        let then = if left.is_empty() { format!("so Kael {}{}", self.undone(true), self.first()) } else { format!("and {}", self.not_undone(&left, are_off, Provider::Claude)) };
+        let then = if left.is_empty() { format!("so Kael {}{}", self.undone(true), if self.is_alone { "" } else { self.first() }) } else { format!("and {}", self.not_undone(&left, are_off, Provider::Claude)) };
         Err(format!("{said}. Still, {}, {then}", self.why()))
     }
 

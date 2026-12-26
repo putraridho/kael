@@ -807,3 +807,43 @@ fn fails_and_leaves_another() {
     assert!(said.contains("so Kael deleted it there again") && home.names() == ["bare"], "{said}");
     assert!(home.held("bare", Provider::Claude).is_held_back());
 }
+
+/// Claude Code can put another one in the place of a plugin while it turns that on, or off again.
+#[cfg(unix)]
+#[test]
+fn one_that_goes_while_it_is_turned_on_is_said_to_be_gone() {
+    in_a_home("along::goes_while_it_is_turned_on");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "run by one_that_goes_while_it_is_turned_on_is_said_to_be_gone"]
+fn goes_while_it_is_turned_on() {
+    let home = Home::here();
+    write(&home.at("shop/plugins/needy/.claude-plugin/plugin.json"), r#"{"name":"needy"}"#);
+    home.shop_is_a_repository();
+    let script = std::fs::read_to_string(home.at("claude")).unwrap();
+    assert_eq!(home.add(&home.read("o/shop", "bare"), &[Provider::Claude]), [Ok(())]);
+    let goes = r#"echo no > "$root/cache/shop/demo/is-there"; late"#;
+    let turns_on = r#"rm -f "$root/cache/shop/bare/is-off"; printf '%s' '{"name":"demo","version":"1.0.0","dependencies":["bare"]}' > "$root/cache/shop/demo/1/.claude-plugin/plugin.json""#;
+    let and = "Claude Code got needy@shop in the same moment. If you didn't add that yourself, look at it: /plugins. Kael keeps off what you haven't read until you say yes to it";
+    for (does_it, says) in [
+        (&[("enable", goes)][..], format!("it isn't there any more. {and}")),
+        (&[("enable", turns_on), ("disable", goes)], format!("it isn't there any more. Still, Claude Code turned on other plugins in the same moment, which were off (bare@shop), so Kael turned them off again. {and}")),
+    ] {
+        does(&home, &script, &[]);
+        assert_eq!(home.add(&home.read("o/shop", "demo"), &[Provider::Claude]), [Ok(())]);
+        for id in ["bare@shop", "demo@shop"] {
+            home.claude(&format!("plugin disable {id}"));
+        }
+        does(&home, &script, does_it);
+        assert_eq!(turn(&home.sources(), &home.row("demo"), &[(Provider::Claude, true)], &Stop::default()).remove(0).1, Err(says));
+        assert_eq!(Holds::from(&home.sources(), &[]).claude.get("needy@shop"), Some(&false));
+        assert!(!home.names().contains(&"demo".to_string()));
+        does(&home, &script, &[]);
+        home.claude("plugin uninstall needy@shop");
+        let _ = std::fs::remove_file(home.at(".claude/plugins/cache/shop/demo/is-off"));
+        std::fs::remove_file(home.at("kael/plugins-approved")).unwrap();
+        std::fs::remove_file(home.at("kael/plugins-seen.json")).unwrap();
+    }
+}
