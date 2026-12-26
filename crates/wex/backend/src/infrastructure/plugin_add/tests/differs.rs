@@ -923,6 +923,8 @@ fn is_renamed() {
     shop["renames"] = json!({ "demo": "next", "next": "bare" });
     write(&list, &shop.to_string());
     assert_eq!(state("bare"), State::On, "it was on before the new name");
+    read(&Sources { yeses: Default::default(), only_servers: true, ..home.sources() });
+    assert_eq!(state("bare"), State::On, "a look for the names of servers forgets nothing");
     std::fs::remove_file(home.at("kael/plugins-seen.json")).unwrap();
     let waits = home.held("bare", Provider::Claude);
     assert!(matches!(waits.state, State::NeedsYes(_)), "{waits:?}");
