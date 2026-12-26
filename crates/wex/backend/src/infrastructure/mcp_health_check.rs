@@ -604,10 +604,15 @@ mine: node m.js - ○ Not checked (folder not trusted; run `claude` here)\n";
         let (project, bin) = (folder.join("project"), folder.join("claude"));
         std::fs::create_dir_all(&project).unwrap();
         std::fs::write(&bin, "#!/bin/sh\npwd >> \"$0.asked\"\necho 'db: x - ✔ Connected'\necho 'fresh: x - ⏸ Pending approval'\nsleep 3\n").unwrap();
-        assert!(Command::new("chmod").args(["+x", &bin.to_string_lossy()]).status().unwrap().success());
+        let codex = folder.join("codex");
+        std::fs::write(&codex, r#"#!/bin/sh
+echo '[{"name":"maps","enabled":true,"auth_status":"not_logged_in"}]'
+"#).unwrap();
+        assert!(Command::new("chmod").arg("+x").args([&bin, &codex]).status().unwrap().success());
         let ran = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", test, "--ignored", "--nocapture"])
             .env("CLAUDE_BIN", &bin)
+            .env("CODEX_BIN", &codex)
             .env("KAEL_CONFIG_DIR", folder.join("kael"))
             .env("KAEL_TEST_PROJECT", &project)
             .output()
@@ -637,5 +642,9 @@ mine: node m.js - ○ Not checked (folder not trusted; run `claude` here)\n";
         use McpHealth::{Connected, Unknown};
         assert_eq!(ask(false), [Connected, Unknown, Unknown, Unknown], "the project's own db was not checked");
         assert_eq!(ask(true), [Connected, Connected, Unknown, Unknown]);
+
+        let mut plugins = [Listed { name: "plugin:kit:maps".into(), place: Place::Plugin, held: vec![Held { provider: Provider::Codex, ..held() }] }];
+        check_listed_with(&plugins.clone(), &project, |_| true).answers.iter().for_each(|answer| super::super::mcp_list::take_in(&mut plugins, &answer));
+        assert_eq!(plugins[0].health(), &McpHealth::NeedsLogin, "Codex calls it only maps");
     }
 }

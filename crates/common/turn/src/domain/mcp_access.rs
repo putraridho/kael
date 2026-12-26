@@ -21,9 +21,9 @@ impl McpAccess {
     }
 
     /// Whether the prompt asks for this server and doesn't only speak of what it is called after:
-    /// "use stripe" and "the stripe MCP", but not "fix the stripe webhook".
+    /// "use stripe", "pakai stripe" and "the stripe MCP", but not "fix the stripe webhook".
     pub fn is_asked_for(&self, prompt: &str) -> bool {
-        const BEFORE: [&str; 9] = ["use", "uses", "using", "with", "via", "through", "ask", "call", "mcp"];
+        const BEFORE: [&str; 14] = ["use", "uses", "using", "with", "via", "through", "ask", "call", "mcp", "pakai", "pake", "gunakan", "dengan", "lewat"];
         const BETWEEN: [&str; 6] = ["the", "my", "our", "your", "a", "server"];
         const AFTER: [&str; 3] = ["mcp", "server", "plugin"];
         let name = self.name.to_lowercase();
@@ -117,7 +117,7 @@ mod tests {
     }
     #[test]
     fn a_server_is_asked_for_and_not_only_spoken_of() {
-        for prompt in ["Use Linear to find my issues", "find it with linear", "look it up via the linear server", "ask linear", "the Linear MCP has it", "with my mcp server linear: go"] {
+        for prompt in ["Use Linear to find my issues", "find it with linear", "look it up via the linear server", "ask linear", "the Linear MCP has it", "with my mcp server linear: go", "cari pakai linear"] {
             assert!(linear().is_asked_for(prompt), "{prompt}");
         }
         for prompt in ["fix the linear webhook with care", "push it to linear", "use https://linear.app", "linear regression", ""] {
