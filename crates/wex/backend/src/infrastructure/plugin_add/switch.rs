@@ -83,7 +83,8 @@ pub fn turn(from: &Sources, listed: &Listed, wanted: &[(Provider, bool)], stop: 
             let is_off = turn_off(from, held.provider, &held.id).map_or_else(|why| format!("it is on, and Kael couldn't turn it off again ({why})"), |()| "Kael turned it off again".into());
             return along.said_with("on", along.undone_after(from, user, &before, Err(is_off), "on"));
         }
-        let done = match (now.unread, self::is_on_now(from, held)) {
+        let is_on_now = now.own(&held.id).map(is_on);
+        let done = match (now.unread, is_on_now) {
             (Some(why), _) => Err(format!("Kael can't tell whether it is on now: {why}")),
             (None, Some(is_on)) if is_on == on => still_used_here(from, held.provider, &held.id).filter(|_| !on).map_or(Ok(()), |why| Err(format!("it is off, but {why}. Kael leaves it off here too"))),
             (None, Some(_)) => Err(done.err().map(|why| if why == STOPPED { stopped() } else { why }).filter(|why| !why.contains("already ")).unwrap_or_else(|| format!("it is still {}: another settings file of yours, this project's or your organization's goes first", if on { "off" } else { "on" }))),
@@ -113,10 +114,6 @@ pub(super) fn still_used_here(from: &Sources, provider: Provider, id: &str) -> O
         _ => false,
     };
     is_asked.then(|| format!("this project's own settings turn it on, so {} itself still uses it here", provider.name()))
-}
-
-fn is_on_now(from: &Sources, held: &Held) -> Option<bool> {
-    Has::now(from, held.provider).own(&held.id).map(is_on)
 }
 
 /// Codex has no command for it, only the settings that its own screen changes.
