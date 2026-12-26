@@ -8,6 +8,7 @@ pub mod key_setup;
 pub mod layered_settings;
 pub mod panel_mod;
 pub mod party;
+mod party_board;
 pub mod preferences;
 pub mod screen_state;
 pub mod release_update;
