@@ -99,6 +99,11 @@ pub fn install(dir: &Path, provider: Provider, id: &str, stop: &Stop) -> Result<
     }
 }
 
+/// Turn the plugin `id` of Claude Code off, for all projects.
+pub fn turn_off(dir: &Path, provider: Provider, id: &str, stop: &Stop) -> Result<(), String> {
+    run(dir, provider, &["disable", id, "--scope", "user"], stop)
+}
+
 /// `keeps_data`: what the plugin saved stays, also from before.
 pub fn uninstall(dir: &Path, provider: Provider, id: &str, keeps_data: bool, stop: &Stop) -> Result<(), String> {
     match provider {

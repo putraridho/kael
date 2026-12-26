@@ -11,6 +11,7 @@ use kael_testkit::PLUGIN_INSTALLER;
 use kael_testkit::temp_folder::Dir;
 use serde_json::json;
 
+mod along;
 mod differs;
 mod places;
 

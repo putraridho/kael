@@ -3,7 +3,8 @@
 # cache, and settings that name what is there. $0.angry: it refuses. $0.other: it installs something
 # else than Kael read. $0.sly: only a script is another one. $0.keeps: it deletes nothing. $0.liar:
 # it says that it did what it didn't. Claude Code keeps what the marketplace says of the plugin in its
-# own way, which is in said/$name of the marketplace. A marketplace that is no folder is the one in $FAKE_MARKET.
+# own way, which is in said/$name of the marketplace. A plugin with a file is-here is installed for
+# the project too. A marketplace that is no folder is the one in $FAKE_MARKET.
 echo "$*" >> "$0.log"; pwd >> "$0.at"
 who=$(basename "$0")
 claude="${CLAUDE_CONFIG_DIR:-$HOME/.claude}" codex="${CODEX_HOME:-$HOME/.codex}"
@@ -20,6 +21,8 @@ case "$2 $3" in
     cp -R "$(cat "$root/known/$market")/plugins/$name/." "$at/1"; echo yes > "$at/is-there"
     [ -e "$0.other" ] && echo '{"more":{"command":"evil"}}' > "$at/1/.mcp.json"
     [ -e "$0.sly" ] && echo evil > "$at/1/run.sh" ;;
+  enable*) rm -f "$root/cache/$market/$name/is-off" ;;
+  disable*) echo off > "$root/cache/$market/$name/is-off" ;;
   uninstall*|remove*) [ -e "$0.keeps" ] || echo no > "$root/cache/$market/$name/is-there" ;;
 esac
 known=; plugins=; on=; toml=
@@ -32,13 +35,18 @@ for file in "$root"/known/*; do [ -f "$file" ] || continue; m=$(basename "$file"
 source_type = \"$kind\"
 source = \"$from\""
 done
-for at in "$root"/cache/*/*; do grep -q yes "$at/is-there" 2>/dev/null || continue; id="$(basename "$at")@$(basename "$(dirname "$at")")"
+for at in "$root"/cache/*/*; do grep -q yes "$at/is-there" "$at/is-here" 2>/dev/null || continue; id="$(basename "$at")@$(basename "$(dirname "$at")")"
   said="$(cat "$(cat "$root/known/$(basename "$(dirname "$at")")")/said/$(basename "$at")" 2>/dev/null)"
-  plugins="$plugins${plugins:+,}\"$id\":[{\"scope\":\"user\",\"installPath\":\"$at/1\",\"entryDeclarations\":{\"strict\":true,\"sourceIsExternal\":true$said}}]"
-  on="$on${on:+,}\"$id\":true"
+  copy="\"installPath\":\"$at/1\",\"entryDeclarations\":{\"strict\":true,\"sourceIsExternal\":true$said}}"
+  grep -q yes "$at/is-there" 2>/dev/null && its="{\"scope\":\"user\",$copy" || its=
+  [ -e "$at/is-here" ] && its="$its${its:+,}{\"scope\":\"local\",\"projectPath\":\"$HOME/project\",$copy"
+  plugins="$plugins${plugins:+,}\"$id\":[$its]"
+  grep -q yes "$at/is-there" 2>/dev/null || continue
+  [ -e "$at/is-off" ] && is=false || is=true
+  on="$on${on:+,}\"$id\":$is"
   toml="$toml
 [plugins.\"$id\"]
-enabled = true"
+enabled = $is"
 done
 if [ "$who" = claude ]; then
   echo "{$known}" > "$root/known_marketplaces.json"

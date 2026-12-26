@@ -648,9 +648,7 @@ fn one_that_starts_turned_off_says_so_first_and_how_to_turn_it_on() {
 fn starts_off_in_its_home() {
     let home = Home::here();
     write(&home.at("shop/plugins/demo/.claude-plugin/plugin.json"), r#"{"name":"demo","defaultEnabled":false}"#);
-    write(&home.at("claude"), &PLUGIN_INSTALLER.replace(r#":true"
-  toml="#, r#":false"
-  toml="#));
+    write(&home.at("claude"), &PLUGIN_INSTALLER.replace("is=true", "is=false"));
     let demo = home.read("~/shop", "demo");
     assert!(demo.notes.iter().any(|note| note.contains("starts turned off")), "{:?}", demo.notes);
     assert_eq!(home.add(&demo, &[Provider::Claude]), [Err("it is added, but it starts turned off. To turn it on, run: claude plugin enable demo@shop".into())]);
@@ -821,14 +819,25 @@ fn adds_while_another_is_added() {
     assert_eq!((home.names(), home.held("demo", Provider::Claude).state), (["bare", "demo", "late"].map(String::from).to_vec(), State::On), "only what it needs would go");
 }
 
+impl Home {
+    /// Has Claude Code do `more` after an install, and take its marketplace for one in a repository. `get bare`
+    /// installs `bare`, `says demo '{..}'` writes `demo`'s manifest. It turns `bare` off only once `demo` is gone.
+    pub(super) fn gets(&self, more: &str) {
+        let as_a_repo = r#"known=$(echo "$known" | sed 's/"directory","path":"[^"]*"/"github","repo":"o\/shop"/g')"#;
+        let more = format!(r#"[ "$2" = disable ] && grep -q yes "$root/cache/shop/demo/is-there" 2>/dev/null && rm "$root/cache/shop/bare/is-off"
+[ "$2" = install ] && {{ get() {{ mkdir -p "$root/cache/shop/$1/1"; cp -R "$(cat "$root/known/shop")/plugins/$1/." "$root/cache/shop/$1/1"; echo yes > "$root/cache/shop/$1/is-there"; rm -f "$root/cache/shop/$1/is-off"; }}; says() {{ printf '%s' "$2" > "$root/cache/shop/$1/1/.claude-plugin/plugin.json"; }}; {more}; }}"#);
+        let fake = PLUGIN_INSTALLER.replacen(TAIL, &format!("{more}\n{TAIL}"), 1);
+        let copy = self.at(".claude/plugins/marketplaces/shop");
+        write(&self.at("claude"), &if copy.is_dir() { fake.replacen("echo", &format!("FAKE_MARKET={}\necho", copy.display()), 1) } else { fake.replacen("if [ \"$who\" = claude ]; then", &format!("{as_a_repo}\nif [ \"$who\" = claude ]; then"), 1) });
+    }
+}
+
 /// Claude Code got `bare` along with `demo`, as `demo`'s new manifest (or that of `needy`, which `demo`
 /// now needs) says in a file that JavaScript reads and Kael can't.
 fn gets(manifests: &str) {
     let home = Home::here();
     let demo = home.read("~/shop", "demo");
-    let as_a_repo = r#"known=$(echo "$known" | sed 's/"directory","path":"[^"]*"/"github","repo":"o\/shop"/g')"#;
-    let more = format!(r#"[ "$2" = install ] && {{ get() {{ mkdir -p "$root/cache/shop/$1/1"; cp -R "$(cat "$root/known/shop")/plugins/$1/." "$root/cache/shop/$1/1"; echo yes > "$root/cache/shop/$1/is-there"; }}; says() {{ printf '%s' "$2" > "$root/cache/shop/$1/1/.claude-plugin/plugin.json"; }}; get bare; {manifests}; }}"#);
-    write(&home.at("claude"), &PLUGIN_INSTALLER.replacen(TAIL, &format!("{more}\n{TAIL}"), 1).replacen("if [ \"$who\" = claude ]; then", &format!("{as_a_repo}\nif [ \"$who\" = claude ]; then"), 1));
+    home.gets(&format!("get bare; {manifests}"));
     let said = home.add(&demo, &[Provider::Claude])[0].clone().unwrap_err();
     let stays = home.names().contains(&"bare".to_string()).then(|| home.held("bare", Provider::Claude));
     assert!(stays.as_ref().is_none_or(|bare| bare.state != State::On) || said.contains("bare"), "bare is on, nobody read it and nobody says so: {said}");
