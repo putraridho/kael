@@ -286,4 +286,11 @@ fn follows_links_to_branches() {
         let said = look(end).unwrap_err();
         assert!(said.contains("couldn't download o/shop@typo: ") && said.contains("remote ref typo"), "{end}: {said}");
     }
+    git(&shop, &["branch", "-q", "a/b/c/d/e/f", "feature/new/x"]);
+    let said = look("tree/a/b/c/d/e/f").unwrap_err();
+    assert!(said.contains("remote ref a") && said.ends_with(". If the branch has more than 4 slashes in its name, name it as o/shop@a/…"), "{said}");
+    git(&shop, &["tag", "feature"]);
+    let Ok(Found::Plugin(demo)) = look("tree/feature/new/x/plugins/demo") else { panic!("a tag has the first part of its name") };
+    assert_eq!(demo.offer.place().unwrap(), "o/shop@feature/new/x, plugins/demo");
+    assert_eq!(look("tree/feature/none/plugins/demo").unwrap_err(), "there is no folder none/plugins/demo in o/shop@feature");
 }
