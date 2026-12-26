@@ -112,12 +112,16 @@ fn plan_of(hello: &Hello) -> Plan {
 /// `policy_for` builds what workers answer to (privacy policy, permission mode) from the
 /// state directory and the project; `steps_for` finds the plan of a conversation.
 pub async fn run(policy_for: PolicyFor, steps_for: StepsFor) -> Result<()> {
+    run_with_party(policy_for, steps_for, None).await
+}
+
+pub async fn run_with_party(policy_for: PolicyFor, steps_for: StepsFor, party: Option<Arc<dyn daemon::PartyDoor>>) -> Result<()> {
     let Args { dir, planner, avoid, asked, conversation, call_back, grill, daemon, worker } = parse_args(std::env::args().skip(1))?;
     let (policy_for, steps_for) = (Arc::new(policy_for), Arc::new(steps_for));
     let state = log::state_dir();
     if daemon {
         let state = state.context("no state directory (is HOME set?)")?;
-        return daemon::run(&state, &daemon::env_print(), make_lazy(policy_for, steps_for), IdleRule::default()).await;
+        return daemon::run_with_party(&state, &daemon::env_print(), make_lazy(policy_for, steps_for), IdleRule::default(), party).await;
     }
     let dir = match dir {
         Some(d) => d,

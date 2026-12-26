@@ -20,13 +20,15 @@ fn main() -> anyhow::Result<()> {
         .enable_all()
         .build()?
         .block_on(async {
-            let served = kael::orchestration::interface::mcp::compose::run(
+            let party: std::sync::Arc<dyn kael::orchestration::interface::mcp::daemon::PartyDoor> = std::sync::Arc::new(kael::turn::infrastructure::party_host::PartyHost::real());
+            let served = kael::orchestration::interface::mcp::compose::run_with_party(
                 Box::new(|state, dir| {
                     let mut guards = kael::turn::application::guards::Guards::load(&kael::shared::infrastructure::system_host::SystemHost, std::sync::Arc::new(kael::turn::infrastructure::privacy_audit::FilePrivacyAudit), Some(state), dir);
                     guards.set_fundings(kael::providers::infrastructure::funding_probe::detect(&kael::providers::infrastructure::funding_probe::SystemAccountFacts));
                     std::sync::Arc::new(kael::turn::infrastructure::worker_policy::GuardedWorkers::new(guards))
                 }),
                 Box::new(|state, conversation| std::sync::Arc::new(kael::turn::infrastructure::plan_steps::PlanSteps::new(state, conversation))),
+                Some(party),
             )
             .await;
             kael::backend::stops_ended().await;

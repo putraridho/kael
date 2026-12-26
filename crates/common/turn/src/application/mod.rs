@@ -10,6 +10,8 @@ pub mod judged;
 pub mod plan_watch;
 pub mod ports;
 pub mod remote_answers;
+pub mod party_feed;
+pub mod party_ui;
 pub mod rewind;
 pub mod routing_images;
 pub mod privacy_files;
