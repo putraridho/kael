@@ -80,6 +80,12 @@ fn the_list_has_a_mark_for_each_ai_and_says_what_needs_the_person() {
 }
 
 #[test]
+fn the_list_says_that_a_plugin_is_gone() {
+    let text = shown(&PluginScreen::open(five(), "").saying("good isn't installed any more".into()), 80, 28);
+    assert!(text.contains("✗ good isn't installed any more") && text.contains("demo"), "{text}");
+}
+
+#[test]
 fn typing_narrows_the_list_and_esc_clears_it_before_it_closes() {
     let mut screen = PluginScreen::open(five(), "");
     press(&mut screen, &[KeyCode::Char('m'), KeyCode::Char('a'), KeyCode::Char('p')]);
@@ -1874,4 +1880,13 @@ fn what_was_typed_is_chosen_already_on_the_page_that_turns_a_plugin_on_or_off() 
     let text = shown(&of(vec![held(Provider::Claude, State::On), through], vec![], false), 80, 28);
     assert!(text.contains("✓ grok") && text.contains("grok: on, and it uses Claude Code's"), "{text}");
     assert!(text.contains("[y] turn it off in claude") && !text.contains("[y] turn it off in claude and"), "{text}");
+}
+
+#[test]
+fn the_list_offers_a_yes_only_where_one_waits() {
+    let offers = |state: State| {
+        let theirs = plugin("theirs", Place::Project, vec![Held { state, ..asks(1).held[0].clone() }]);
+        shelf(vec![theirs]).text("", 80, &Look::new(Style::off())).contains("/plugins approve <name>")
+    };
+    assert_eq!([offers(asks(1).held[0].state.clone()), offers(State::Off)], [true, false]);
 }

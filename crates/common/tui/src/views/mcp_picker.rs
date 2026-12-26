@@ -69,6 +69,8 @@ pub enum Outcome {
     Continue,
     /// Sign in to this server with this provider's CLI.
     Login { server: String, place: Place, provider: Provider },
+    /// Show the plugin of this name, which brings the server: that is where it is changed.
+    Plugin(String),
     /// Do this, and show the list as it is then.
     Change(Change),
     Cancelled,
@@ -107,7 +109,13 @@ enum Action {
     Login(Provider),
     Edit,
     Delete,
+    Plugin,
     Back,
+}
+
+/// The plugin that brings `server`, as `/plugins` lists it.
+fn of_a_plugin(server: &Listed) -> Option<&str> {
+    server.brought.as_ref().map(|brought| brought.plugin.as_str())
 }
 
 /// Which screen is up.
@@ -175,7 +183,11 @@ impl McpPicker {
     }
 
     fn actions(&self, server: &Listed) -> Vec<Action> {
-        let changes: &[Action] = if self.removable(server).next().is_some() { &[Action::Edit, Action::Delete] } else { &[] };
+        let changes: &[Action] = match () {
+            () if of_a_plugin(server).is_some() => &[Action::Plugin],
+            () if self.removable(server).next().is_some() => &[Action::Edit, Action::Delete],
+            () => &[],
+        };
         server.logins().into_iter().map(Action::Login).chain(changes.iter().copied()).chain([Action::Back]).collect()
     }
 

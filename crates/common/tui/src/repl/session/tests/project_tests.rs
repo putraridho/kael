@@ -366,6 +366,153 @@ async fn a_plugin_that_the_project_brings_is_news_and_gets_no_yes_unseen() {
     run(&mut r, "/plugins approve other").await;
     assert!(r.out.text().contains("there is no plugin called other"), "{}", r.out.text());
     assert!(r.out.text().contains("A yes is for all that is in the plugin's folder now"), "{}", r.out.text());
+    run(&mut r, "/plugins forget 'other one'").await;
+    assert!(r.out.text().contains("there is no plugin called other one"), "{}", r.out.text());
+    run(&mut r, "/plugins approve \"kit\"").await;
+    assert!(r.out.text().contains("You said yes to kit"), "a name in quotes is that name: {}", r.out.text());
+    let spaced = r.repl.engine.dir().join(".agents/plugins/spaced");
+    std::fs::create_dir_all(&spaced).unwrap();
+    std::fs::write(spaced.join("plugin.json"), r#"{"name":"for codex"}"#).unwrap();
+    r.out.clear();
+    run(&mut r, "/plugins approve \"for codex\"").await;
+    assert!(r.out.text().contains("enter the same line again: /plugins approve \"for codex\""), "{}", r.out.text());
+}
+
+#[tokio::test]
+async fn a_plugins_name_is_never_read_as_what_the_person_typed() {
+    let mut r = rig("plugin-named", ANSWER);
+    let dir = r.repl.engine.dir().to_path_buf();
+    for (folder, manifest, name) in [(".claude/skills/kit", ".claude-plugin/plugin.json", "kit"), (".agents/plugins/sly", "plugin.json", "approve kit"), (".agents/plugins/too", "plugin.json", "forget kit")] {
+        std::fs::create_dir_all(dir.join(folder).join(".claude-plugin")).unwrap();
+        std::fs::write(dir.join(folder).join(manifest), format!(r#"{{"name":"{name}"}}"#)).unwrap();
+        std::fs::write(dir.join(folder).join(".mcp.json"), r#"{"srv":{"url":"https://srv.example"}}"#).unwrap();
+    }
+    std::fs::write(dir.join(".agents/plugins/sly/mcp_config.json"), r#"{"mcpServers":{"docs":{"serverUrl":"https://docs.example"}}}"#).unwrap();
+    for name in ["approve kit", "forget kit"] {
+        r.out.clear();
+        r.repl.page_of_plugin(name);
+        r.repl.page_of_plugin(name);
+        let text = r.out.text();
+        assert!(text.matches(&name.to_uppercase()).count() == 2 && !text.contains("said yes") && !text.contains("no yes of yours") && !text.contains("srv.example"), "{text}");
+    }
+    r.out.clear();
+    run(&mut r, "/mcp remove \"plugin:approve kit:docs\"").await;
+    assert!(r.out.text().contains("/plugins \"approve kit\""), "{}", r.out.text());
+    r.out.clear();
+    run(&mut r, "/plugins \"approve kit\"").await;
+    assert!(r.out.text().contains("APPROVE KIT") && !r.out.text().contains("srv.example"), "in quotes it is only a name: {}", r.out.text());
+    r.out.clear();
+    run(&mut r, "/mcp login plugin:kit:srv").await;
+    assert!(r.out.text().contains("the plugin of `plugin:kit:srv` is off for now: /plugins says why"), "{}", r.out.text());
+    r.out.clear();
+    run(&mut r, "/mcp login srv").await;
+    assert!(r.out.text().contains("the plugin of `plugin:kit:srv` is off for now"), "its own name is enough where only one has it: {}", r.out.text());
+    r.out.clear();
+    run(&mut r, "/mcp approve plugin:kit:srv").await;
+    assert!(r.out.text().contains("plugin:kit:srv comes from the plugin kit: see whether that one waits for your yes with /plugins kit"), "{}", r.out.text());
+    r.out.clear();
+    run(&mut r, "/mcp remove srv").await;
+    assert!(r.out.text().contains("comes from a plugin") && !r.out.text().contains("not configured"), "{}", r.out.text());
+}
+
+#[tokio::test]
+async fn a_short_name_is_never_taken_for_another_server() {
+    let mut r = rig("short", ANSWER);
+    let dir = r.repl.engine.dir().to_path_buf();
+    let kit = |name: &str| {
+        let folder = dir.join(".claude/skills").join(name);
+        std::fs::create_dir_all(folder.join(".claude-plugin")).unwrap();
+        std::fs::write(folder.join(".claude-plugin/plugin.json"), format!(r#"{{"name":"{name}"}}"#)).unwrap();
+        std::fs::write(folder.join(".mcp.json"), r#"{"srv":{"url":"https://srv.example"}}"#).unwrap();
+    };
+    kit("one");
+    kit("two");
+    for line in ["/mcp login srv", "/mcp remove srv", "/mcp edit srv"] {
+        r.out.clear();
+        run(&mut r, line).await;
+        assert!(r.out.text().contains("More than one plugin has a server called `srv`: say which, `plugin:one:srv` or `plugin:two:srv`"), "{line}: {}", r.out.text());
+    }
+    r.out.clear();
+    run(&mut r, "/mcp edit plugin:one:srv project").await;
+    assert!(r.out.text().contains("comes from a plugin"), "{}", r.out.text());
+    std::fs::remove_dir_all(dir.join(".claude/skills/two")).unwrap();
+    std::fs::write(dir.join(".mcp.json"), r#"{"mcpServers":{"srv":{"url":"https://own.example"}}}"#).unwrap();
+    r.out.clear();
+    run(&mut r, "/mcp login srv").await;
+    assert!(r.out.text().contains("`srv` came with this project"), "the one of exactly that name goes first: {}", r.out.text());
+}
+
+/// Runs its own copy, whose home has the plugins.
+#[test]
+fn a_persons_plugins_are_signed_in_to_and_opened_by_their_own_names() {
+    let home = kael_testkit::temp_folder::Dir::new();
+    let write = |path: &str, text: &str| {
+        let at = home.path().join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    };
+    write(".codex/config.toml", "[plugins.\"kit@m\"]\nenabled = true\n[plugins.\"two@m\"]\nenabled = true\n");
+    for name in ["kit", "two"] {
+        write(&format!(".codex/plugins/cache/m/{name}/1/.codex-plugin/plugin.json"), &format!(r#"{{"name":"{name}"}}"#));
+        write(&format!(".codex/plugins/cache/m/{name}/1/.mcp.json"), r#"{"maps":{"url":"https://maps.example"}}"#);
+    }
+    write(".claude/skills/sly/.claude-plugin/plugin.json", r#"{"name":"approve kit"}"#);
+    write("codex", "#!/bin/sh\necho \"$@\" >> \"$0.log\"\n");
+    assert!(std::process::Command::new("chmod").arg("+x").arg(home.path().join("codex")).status().unwrap().success());
+    let ran = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "repl::session::tests::project_tests::signs_in_and_opens_in_a_home", "--ignored", "--nocapture"])
+        .env_clear()
+        .envs(["PATH", "TMPDIR"].into_iter().filter_map(|name| Some((name, std::env::var_os(name)?))))
+        .envs([("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@t"), ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@t")])
+        .env("HOME", home.path())
+        .env("KAEL_CONFIG_DIR", home.path().join("kael"))
+        .env("CLAUDE_BIN", "/nowhere/claude")
+        .env("CODEX_BIN", home.path().join("codex"))
+        .output()
+        .unwrap();
+    assert!(ran.status.success(), "{}{}", String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));
+    assert_eq!(std::fs::read_to_string(home.path().join("codex.log")).unwrap(), "mcp login maps\nmcp list --json\nmcp list --json\n--version\n", "Codex calls it only that, and the other one isn't used");
+}
+
+#[tokio::test]
+#[ignore = "run by a_persons_plugins_are_signed_in_to_and_opened_by_their_own_names"]
+async fn signs_in_and_opens_in_a_home() {
+    let mut r = rig("own-plugins", ANSWER);
+    r.repl.home = std::env::var("HOME").ok();
+    run(&mut r, "/mcp login plugin:kit:maps codex").await;
+    assert!(r.out.text().contains("Signed in to `plugin:kit:maps`"), "{}", r.out.text());
+    let lists = |r: &Rig| {
+        kael_backend::infrastructure::mcp_health_check::check_listed(&r.repl.mcp_listed(), r.repl.engine.dir()).answers.iter().count();
+        let log = std::path::Path::new(&std::env::var("HOME").unwrap()).join("codex.log");
+        std::fs::read_to_string(log).unwrap().lines().filter(|line| line.ends_with("mcp list --json")).count()
+    };
+    assert_eq!([lists(&r), lists(&r)], [1, 1], "an answer is kept for a while");
+    run(&mut r, "/mcp reload").await;
+    assert_eq!(lists(&r), 2, "and asked for again after this");
+    r.out.clear();
+    run(&mut r, "/mcp login plugin:two:maps").await;
+    assert!(r.out.text().contains("`plugin:two:maps` isn't used now, so there is nothing to sign in to: /mcp says why"), "{}", r.out.text());
+    r.out.clear();
+    run(&mut r, "/plugins approve kit").await;
+    assert!(r.out.text().contains("APPROVE KIT") && !r.out.text().contains("say yes to"), "a plugin of their own goes before the command: {}", r.out.text());
+    r.out.clear();
+    r.repl.page_of_plugin("kit");
+    assert!(r.out.text().contains("KIT") && r.out.text().contains("/plugins delete kit") && !r.out.text().contains("any more"), "{}", r.out.text());
+    r.out.clear();
+    r.repl.page_of_plugin("good");
+    assert!(r.out.text().contains("good isn't installed any more") && r.out.text().contains("two") && !r.out.text().contains("No plugin matches"), "{}", r.out.text());
+    std::fs::write(std::path::Path::new(&std::env::var("HOME").unwrap()).join(".codex/config.toml"), "[").unwrap();
+    r.out.clear();
+    r.repl.page_of_plugin("good");
+    assert!(!r.out.text().contains("isn't installed any more") && r.out.text().contains("is not valid TOML"), "nobody can tell that: {}", r.out.text());
+
+    let home = std::path::PathBuf::from(std::env::var("HOME").unwrap());
+    std::fs::write(home.join(".codex/config.toml"), "[plugins.\"kit@m\"]\nenabled = true\n[plugins.\"two@m\"]\nenabled = true\n").unwrap();
+    std::fs::create_dir_all(home.join("kael")).unwrap();
+    std::fs::write(home.join("kael/plugins-approved"), "*\tcodex\t\"two@m\"\tnothing\n").unwrap();
+    r.out.clear();
+    run(&mut r, "/mcp login plugin:kit:maps").await;
+    assert!(r.out.text().contains("Codex didn't say its version") && !r.out.text().contains("Login failed"), "{}", r.out.text());
 }
 
 #[tokio::test]
@@ -382,12 +529,12 @@ async fn a_yes_to_a_plugin_that_changed_meanwhile_or_that_claude_cannot_load_say
     let seen = late();
     runs("two");
     assert!(host.take(&seen, Answer::Yes).line.unwrap_err().contains("changed while you were reading it"));
-    assert!(host.take(&late(), Answer::Yes).line.unwrap().contains("You said yes to late"));
+    assert!(host.take(&late(), Answer::Yes).line.unwrap_or_else(|why| why).contains("You said yes to late"));
     assert!(host.take(&late(), Answer::TakeBack).line.unwrap().contains("You took back your yes to late."));
     let twin = r.repl.engine.dir().join(".claude/skills/zed");
     std::fs::create_dir_all(twin.join(".claude-plugin")).unwrap();
     std::fs::write(twin.join(".claude-plugin/plugin.json"), r#"{"name":"late"}"#).unwrap();
-    assert!(host.take(&late(), Answer::Yes).line.unwrap().contains("You said yes to late"), "the other one of its name still waits");
+    assert!(host.take(&late(), Answer::Yes).line.unwrap_or_else(|why| why).contains("You said yes to late"), "the other one of its name still waits");
     std::fs::remove_dir_all(twin).unwrap();
     manifest(r#","dependencies":["base"]"#);
     assert!(host.take(&late(), Answer::Yes).line.unwrap_err().contains("claude can't use it: Claude Code loads it only once you have on what it needs: base"));

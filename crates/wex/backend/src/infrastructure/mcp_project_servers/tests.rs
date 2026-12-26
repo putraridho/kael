@@ -1,4 +1,4 @@
-use super::for_claude::{for_claude_of, own_servers_of, scopes_in, servers_besides, ForClaude as Claude};
+use super::for_claude::{for_claude_of, own_servers_of, scopes_in, servers_besides, trust_in, ForClaude as Claude, TrustInClaude};
 use super::for_codex::{for_codex_of, other_configs_of, plugins_are_off, writable_roots_of};
 use super::*;
 use serde_json::json;
@@ -257,13 +257,46 @@ fn claude_settings_that_bring_other_servers_are_found() {
     assert!(servers_besides(&w.0.join("tree"), &BTreeMap::new()).is_some(), "Claude Code reads the repository's agents in a worktree too");
 }
 
+#[test]
+fn claude_loads_a_projects_plugins_only_where_the_repositorys_own_root_is_trusted() {
+    let w = World::new("claude-trust");
+    let real = files::real(&w.project());
+    let sub = real.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let trust = |trusted: &Path, dir: &Path| trust_in(&json!({ "projects": { trusted.to_string_lossy(): { "hasTrustDialogAccepted": true } } }), dir, None);
+    let only_around = |folder: &Path| TrustInClaude::OnlyAround(folder.to_path_buf());
+    assert_eq!((trust(&real, &real), trust(&real, &sub)), (TrustInClaude::Yes, TrustInClaude::Yes));
+    assert_eq!((trust(real.parent().unwrap(), &real), trust(&sub, &sub)), (only_around(&real), only_around(&real)));
+    assert_eq!(trust(&real.join("other"), &real), TrustInClaude::No);
+    assert_eq!(trust_in(&json!({ "projects": { real.to_string_lossy(): { "hasTrustDialogAccepted": false } } }), &real, None), TrustInClaude::No);
+    let tree = files::real(&w.0).join("tree");
+    let knows = |git: &str, tree: &str| {
+        w.write(&format!("{git}/worktrees/one/gitdir"), &format!("{}\n", files::real(&w.0).join(tree).join(".git").display()));
+        w.write(&format!("{git}/worktrees/one/commondir"), "../..\n");
+    };
+    knows("project/.git", "tree");
+    w.write("tree/.git", &format!("gitdir: {}\n", real.join(".git/worktrees/one").display()));
+    assert_eq!((trust(&real, &tree), trust(&tree, &tree)), (TrustInClaude::Yes, only_around(&real)), "a worktree goes by its main checkout");
+    knows("bare", "of-bare");
+    let (bare, of_bare) = (files::real(&w.0.join("bare")), files::real(&w.0).join("of-bare"));
+    w.write("of-bare/.git", &format!("gitdir: {}\n", bare.join("worktrees/one").display()));
+    assert_eq!((trust(&bare, &of_bare), trust(&of_bare, &of_bare)), (TrustInClaude::Yes, only_around(&bare)), "by the bare repository");
+    std::fs::rename(&of_bare, w.0.join("moved")).unwrap();
+    let moved = files::real(&w.0.join("moved"));
+    assert_eq!((trust(&moved, &moved), trust(&bare, &moved)), (TrustInClaude::Yes, TrustInClaude::No), "git doesn't know that it is there");
+    let plain = files::real(&w.0).join("plain/sub");
+    std::fs::create_dir_all(&plain).unwrap();
+    assert_eq!((trust(&plain, &plain), trust(plain.parent().unwrap(), &plain)), (TrustInClaude::Yes, only_around(&plain)), "outside git");
+    assert_eq!(trust_in(&Value::Null, &plain, Some(&plain)), TrustInClaude::Yes, "the home folder");
+}
+
 const MINE: &str = "[mcp_servers.mine]\ncommand = 'm'\nenv = { K = '1' }\n";
 
 #[test]
 fn codex_trusts_a_new_folder_for_the_thread_only_and_starts_no_waiting_server() {
     let w = World::new("codex");
     let trust = |level| BTreeMap::from([("/p".to_string(), level)]);
-    assert_eq!(w.codex(MINE, true), ForCodex { trust: trust("trusted"), servers: Entries::new(), plugins: BTreeMap::new(), no_plugins: false }, "Codex would write its trust down otherwise");
+    assert_eq!(w.codex(MINE, true), ForCodex { trust: trust("trusted"), servers: Entries::new(), plugins: BTreeMap::new(), off: vec![], no_plugins: false }, "Codex would write its trust down otherwise");
     assert_eq!(w.codex(MINE, false), ForCodex::default(), "it trusts nothing for a thread that only reads");
     w.write("project/.codex/config.toml", "[mcp_servers.a]\ncommand = 'x'\nargs = ['1']\n[mcp_servers.b]\ncommand = 'y'\n[mcp_servers.c]\nurl = 'https://c'\n[mcp_servers.d]\nargs = []\n");
     w.approve("b");

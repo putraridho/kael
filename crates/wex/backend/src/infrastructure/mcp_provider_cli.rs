@@ -57,7 +57,7 @@ fn remove_command_of(scope: McpScope, project_dir: &Path, server: &str, held: Op
         return Err(why.to_string());
     }
     if scope == McpScope::Claude && server.starts_with("plugin:") {
-        return Err("it comes from a Claude plugin: turn the plugin off in Claude Code".to_string());
+        return Err("it comes from a plugin, which is where it is turned off or deleted: /plugins".to_string());
     }
     if scope == McpScope::Claude && server.starts_with("claude.ai ") {
         return Err("it is a claude.ai connector: remove it in your claude.ai connector settings".to_string());

@@ -89,12 +89,23 @@ fn a_file_that_kael_can_t_change_is_named() {
 
 #[test]
 fn what_is_managed_elsewhere_opens_its_card_instead() {
-    let mut p = McpPicker::new(vec![server("tools", Place::Plugin, vec![Held { file: None, ..held(Claude, "x", McpHealth::Connected) }])], around(None));
+    let mut p = McpPicker::new(vec![server("claude.ai Mail", Place::ClaudeAi, vec![Held { file: None, ..held(Claude, "x", McpHealth::Connected) }])], around(None));
     p.press(Key::Char('d'));
     let t = text(&p);
-    assert!(t.contains("━━ TOOLS ") && t.contains("Turn it off with its plugin") && !t.contains("Delete"), "{t}");
+    assert!(t.contains("━━ CLAUDE.AI MAIL ") && t.contains("on claude.ai") && !t.contains("Delete"), "{t}");
     p.press(Key::Char('d'));
-    assert!(text(&p).contains("━━ TOOLS "));
+    assert!(text(&p).contains("━━ CLAUDE.AI MAIL "));
+}
+
+#[test]
+fn a_plugins_server_is_changed_where_its_plugin_is() {
+    let list = || vec![server("plugin:kit:maps", Place::Plugin, vec![Held { file: None, ..held(Claude, "x", McpHealth::Connected) }, Held { file: None, hidden: Some("another runs"), ..held(Codex, "x", McpHealth::Checking) }])];
+    let mut p = McpPicker::new(list(), around(None));
+    assert_eq!(p.press(Key::Char('d')), Outcome::Plugin("kit".into()));
+    p.press(Key::Enter);
+    let t = text(&p);
+    assert!(t.contains("from a plugin") && t.contains("Open its plugin") && t.contains("another runs") && t.contains("– grok") && !t.contains("Delete") && !t.contains("also reads"), "{t}");
+    assert_eq!((p.press(Key::Char('d')), p.press(Key::Enter)), (Outcome::Plugin("kit".into()), Outcome::Plugin("kit".into())));
 }
 
 #[test]
@@ -139,9 +150,9 @@ fn e_opens_the_form_with_what_is_there_and_a_card_where_nothing_can_be_changed()
     p.press(Key::Char('e'));
     let _ = std::fs::remove_dir_all(&dir);
     assert!(text(&p).contains("✗ luna is not there any more"), "{}", text(&p));
-    let mut p = McpPicker::new(vec![server("tools", Place::Plugin, vec![Held { file: None, ..held(Claude, "x", McpHealth::Connected) }])], around(None));
+    let mut p = McpPicker::new(vec![server("plugin:kit:maps", Place::Plugin, vec![Held { file: None, ..held(Claude, "x", McpHealth::Connected) }])], around(None));
     p.press(Key::Char('e'));
-    assert!(text(&p).contains("Turn it off with its plugin"));
+    assert!(text(&p).contains("Open its plugin"));
 }
 
 #[test]

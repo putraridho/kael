@@ -31,7 +31,14 @@ pub(super) fn installed(provider: Provider) -> bool {
 /// What there is to say of the whole list.
 pub(super) fn notes(read: &Read, project: &ProjectServers) -> Vec<String> {
     let waiting = project_servers::notices(project, "/mcp approve");
-    waiting.into_iter().chain(read.unread.iter().map(|why| format!("{why}, so its servers are missing here"))).collect()
+    waiting.into_iter().chain(read.unread.iter().map(|why| format!("{why}, so its servers are missing here"))).chain(read.untold.iter().map(|why| visible(why))).collect()
+}
+
+/// Take the servers of Claude's plugins from Grok, which loads those too: where the person doesn't have Grok,
+/// `/plugins` doesn't show them there either.
+fn leave_to_claude(servers: &mut [Listed]) {
+    let of_claudes = servers.iter_mut().filter(|listed| listed.brought.is_some() && listed.by(Provider::Claude).is_some());
+    of_claudes.for_each(|listed| listed.held.retain(|held| held.provider != Provider::Grok));
 }
 
 impl McpHost {
@@ -41,7 +48,11 @@ impl McpHost {
 
     /// Every server of every provider.
     pub fn read(&self, project: &ProjectServers) -> Read {
-        mcp_list::read(&self.dir, self.home.as_deref(), project, self.orchestrate)
+        let mut read = mcp_list::read(&self.dir, self.home.as_deref(), project, self.orchestrate);
+        if !installed(Provider::Grok) {
+            leave_to_claude(&mut read.servers);
+        }
+        read
     }
 
     pub fn takers(&self) -> Takers {
@@ -106,7 +117,7 @@ impl McpHost {
 
 /// Whether Kael can take `held` out of its file.
 fn can_remove(place: Place, held: &Held, dir: &Path) -> bool {
-    Listed { name: String::new(), place, held: Vec::new() }.can_remove(held, dir)
+    Listed { name: String::new(), place, held: Vec::new(), brought: None }.can_remove(held, dir)
 }
 
 fn in_place(place: Place) -> &'static str {
@@ -178,5 +189,34 @@ impl Servers for McpHost {
         });
         let done = (!to.is_empty()).then(|| Said { done: true, half: false, text: format!("added {} for {place} · {} · to {}{trust}", add.name, add.server.spec.about(), in_a_row(&to)) });
         change.into_iter().chain(done).chain(not).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kael_backend::infrastructure::mcp_server::McpHealth;
+
+    #[test]
+    fn what_kael_couldnt_read_is_said_with_the_list() {
+        let read = Read { unread: vec!["x is not valid JSON".into()], untold: vec!["Kael can't read all of the plugin a\u{1b}[31mb".into()], ..Read::default() };
+        let said = notes(&read, &ProjectServers::default());
+        assert_eq!(said[0], "x is not valid JSON, so its servers are missing here");
+        assert!(said.len() == 2 && said[1].starts_with("Kael can't read all of the plugin a") && !said[1].contains('\u{1b}'), "{said:?}");
+    }
+
+    #[test]
+    fn without_grok_only_claude_has_claudes_plugins() {
+        let brought = |plugin: &str| Some(mcp_list::Brought { plugin: plugin.into(), server: "maps".into() });
+        let held = |provider| Held { provider, file: None, target: "x".into(), remote: false, health: McpHealth::Unknown, values: Vec::new(), hidden: None };
+        let listed = |brought, held: Vec<Held>| Listed { name: "maps".into(), place: Place::Plugin, held, brought };
+        let mut servers = vec![
+            listed(brought("kit"), vec![held(Provider::Claude), held(Provider::Codex), held(Provider::Grok)]),
+            listed(brought("own"), vec![held(Provider::Grok)]),
+            listed(None, vec![held(Provider::Claude), held(Provider::Grok)]),
+        ];
+        leave_to_claude(&mut servers);
+        let left: Vec<Vec<Provider>> = servers.iter().map(|listed| listed.held.iter().map(|held| held.provider).collect()).collect();
+        assert_eq!(left, [vec![Provider::Claude, Provider::Codex], vec![Provider::Grok], vec![Provider::Claude, Provider::Grok]], "what is written for Grok stays");
     }
 }

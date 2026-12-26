@@ -94,7 +94,23 @@ pub fn entry_without_keys(entry: &Value) -> Value {
         let low = key.to_ascii_lowercase();
         !["helper", "_vars"].iter().any(|end| low.ends_with(end)) && (names_a_secret(key) || ["env", "header"].iter().any(|word| low.contains(word)))
     };
-    entry.iter().map(|(key, value)| (key.clone(), if holds_keys(key) { without_values(value) } else { entry_without_keys(value) })).collect::<serde_json::Map<_, _>>().into()
+    let names_variables = |key: &str| key == "env_http_headers" || ["_env_var", "env_vars"].iter().any(|end| key.ends_with(end));
+    entry.iter().map(|(key, value)| (key.clone(), if names_variables(key) { with_variables(value) } else if holds_keys(key) { without_values(value) } else { entry_without_keys(value) })).collect::<serde_json::Map<_, _>>().into()
+}
+
+/// `value`, which is to name variables, as it is; what doesn't look like such a name is hidden, since a key
+/// can stand there by mistake: `GITHUB_TOKEN` and `my_token`, but not `hunter2` or anything with 20 letters and digits in a row.
+fn with_variables(value: &Value) -> Value {
+    let has = |text: &str, is: fn(char) -> bool| text.contains(is);
+    let is_written_as_one = |text: &str| !has(text, |c| c.is_ascii_lowercase()) || text.contains('_') && !has(text, |c| c.is_ascii_digit());
+    let has_words = |text: &str| text.split('_').all(|word| word.len() < 20);
+    let is_a_variable = |text: &str| has_words(text) && !text.starts_with(|c: char| c.is_ascii_digit()) && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && is_written_as_one(text) && !holds_a_key(text);
+    match value {
+        Value::Object(all) => all.iter().map(|(name, value)| (name.clone(), with_variables(value))).collect::<serde_json::Map<_, _>>().into(),
+        Value::Array(all) => all.iter().map(|one| if one.is_string() { with_variables(one) } else { entry_without_keys(one) }).collect::<Vec<_>>().into(),
+        Value::String(text) if is_a_variable(text) => value.clone(),
+        _ => without_values(value),
+    }
 }
 
 /// `value` with all that it says hidden, besides the names of variables.

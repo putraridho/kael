@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use super::*;
+use crate::infrastructure::mcp_project_servers::TrustInClaude;
 use crate::infrastructure::mcp_project_servers::settings;
 use kael_testkit::temp_folder::Dir;
 
@@ -53,10 +54,12 @@ impl World {
             grok: Some(self.at(".grok")),
             grok_system: Some(self.at("etc")),
             grok_trusts_all: false,
+            trust_in_claude: TrustInClaude::Yes,
             kael: Some(self.at(".config/kael")),
             shared_counts: false,
             local_counts: false,
             asks_for_none: false,
+            only_servers: false,
             yeses: Yeses::of(Some(&self.at(".config/kael")), &self.at("project")),
         }
     }
@@ -129,8 +132,10 @@ fn a_plugin_of_claudes_of_which_grok_gets_nothing_is_not_whole_there() {
     world.write("cache/demo/.claude-plugin/plugin.json", r#"{"name":"demo"}"#);
     world.write("cache/demo/.mcp.json", r#"{"docs":{"command":"docs"}}"#);
     let without = || Provider::ALL.map(|provider| world.one().by(provider).map(|held| held.without.join(", ")));
-    assert_eq!(without(), [Some(String::new()), None, None, Some("all that is in it".into())]);
+    assert_eq!(without(), [Some(String::new()), None, None, Some("1 MCP server".into())]);
     world.write("cache/demo/skills/a/SKILL.md", "A");
+    assert_eq!(without()[3].as_deref(), Some("1 MCP server"));
+    std::fs::remove_file(world.at("cache/demo/.mcp.json")).unwrap();
     assert_eq!(without()[3].as_deref(), Some(""));
 }
 
@@ -1039,6 +1044,59 @@ fn a_repos_plugin_with_many_marks_of_a_shell_line_does_not_make_the_list_wait() 
     let start = std::time::Instant::now();
     read(&world.sources());
     assert!(start.elapsed() < std::time::Duration::from_secs(2), "it took {:?}", start.elapsed());
+}
+
+#[test]
+fn claude_uses_a_plugin_among_the_projects_skills_only_where_the_folder_is_trusted() {
+    let world = World::new();
+    world.write("project/.claude/skills/kit/.claude-plugin/plugin.json", r#"{"name":"kit"}"#);
+    world.write("project/.claude/skills/kit/.mcp.json", r#"{"mcpServers":{"srv":{"command":"srv"}}}"#);
+    world.write(".claude/skills/own/.claude-plugin/plugin.json", r#"{"name":"own"}"#);
+    let with = |trust: TrustInClaude| read(&Sources { trust_in_claude: trust, ..world.sources() }).plugins;
+    let of = |name: &str, trust: TrustInClaude| with(trust).into_iter().find(|listed| listed.name == name).unwrap().by(Provider::Claude).unwrap().clone();
+    let kit = |is_new: bool| of("kit", if is_new { TrustInClaude::No } else { TrustInClaude::Yes });
+    assert!(kit(true).is_held_back(), "it waits for a yes first");
+    let yes = kit(true).waits.unwrap().yes.unwrap();
+    keep(&world.at(".config/kael"), &yes).unwrap();
+    assert_eq!(kit(false).state, State::On);
+    assert!(matches!(kit(true).state, State::Unused(why) if why.contains("Run claude here once")));
+    assert!(!kit(true).is_held_back());
+    let around = of("kit", TrustInClaude::OnlyAround("/x/app".into()));
+    assert!(matches!(&around.state, State::Unused(why) if why.contains(r#"true for "/x/app""#) && !why.contains("Run claude")), "{:?}", around.state);
+    assert_eq!(of("own", TrustInClaude::No).state, State::On, "one of the person's own needs no trust");
+}
+
+#[test]
+fn what_an_ai_can_use_nothing_of_is_not_used() {
+    let world = World::new();
+    world.in_claude(true);
+    std::fs::rename(world.at("cache/demo"), world.at("aside")).unwrap();
+    world.write("cache/demo/.claude-plugin/plugin.json", r#"{"name":"demo"}"#);
+    world.write("cache/demo/.mcp.json", r#"{"srv":{"command":"srv"}}"#);
+    let demo = world.one();
+    assert_eq!(state(&demo, Provider::Claude), Some(&State::On));
+    assert!(matches!(state(&demo, Provider::Grok), Some(State::Unused(why)) if why.contains("nothing in it")), "{:?}", demo.by(Provider::Grok));
+}
+
+#[test]
+fn codex_uses_none_that_has_only_what_it_leaves_out() {
+    let is_nothing = |files: &[(&str, &str)]| {
+        let world = World::new();
+        world.write("demo/.claude-plugin/plugin.json", r#"{"name":"demo"}"#);
+        files.iter().for_each(|(file, text)| world.write(&format!("demo/{file}"), text));
+        Unpacked::read(&world.at("demo"), &serde_json::Value::Null, Provider::Codex).is_nothing
+    };
+    let agent = ("agents/a.md", "---\nname: a\n---\nx");
+    let own = (".mcp.json", r#"{"srv":{"command":"${CLAUDE_PLUGIN_ROOT}/srv"}}"#);
+    let asks = ("commands/x.md", "Do $ARGUMENTS");
+    let hook = ("hooks/hooks.json", r#"{"hooks":{"Notification":[{"hooks":[{"type":"command","command":"x"}]}]}}"#);
+    for only in [&[agent][..], &[own], &[asks], &[hook], &[agent, own, asks, hook]] {
+        assert!(is_nothing(only), "{only:?}");
+    }
+    for more in [("skills/a/SKILL.md", "A"), ("commands/y.md", "Do it"), ("hooks/hooks.json", r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"x"}]}]}}"#), (".mcp.json", r#"{"srv":{"command":"srv"}}"#)] {
+        assert!(!is_nothing(&[agent, asks, more]), "{more:?}");
+    }
+    assert!(!is_nothing(&[]), "it leaves out nothing of an empty one");
 }
 
 #[test]

@@ -16,7 +16,7 @@ use super::yes::Yeses;
 use crate::infrastructure::mcp_change::files::{own_file, same_file};
 use crate::infrastructure::mcp_discovery::settings_files;
 use crate::infrastructure::mcp_list::Provider;
-use crate::infrastructure::mcp_project_servers::{claude_home, folders_of_the_repository, plugins_of_the_project, real_dir, settings};
+use crate::infrastructure::mcp_project_servers::{claude_home, trust_in_claude, TrustInClaude, folders_of_the_repository, plugins_of_the_project, real_dir, settings};
 
 /// Where an organization keeps what it sets for Grok on this computer.
 pub(in crate::infrastructure) const OF_GROKS_ORGANIZATION: &str = "/etc/grok";
@@ -38,6 +38,7 @@ pub struct Sources {
     pub grok_system: Option<PathBuf>,
     /// Grok asks for no trust in a folder.
     pub grok_trusts_all: bool,
+    pub(in crate::infrastructure) trust_in_claude: TrustInClaude,
     /// Kael's.
     pub kael: Option<PathBuf>,
     /// Whether the person said yes to the project's shared Claude settings, and whether the local
@@ -49,6 +50,8 @@ pub struct Sources {
     /// Nobody is asked for a yes now: a plugin that never had one is not looked at whole for it,
     /// which a turn would wait for.
     pub asks_for_none: bool,
+    /// Only the names of their servers are wanted, so nothing else of a plugin is read.
+    pub only_servers: bool,
 }
 
 /// Where a settings file of Claude Code's names marketplaces.
@@ -155,10 +158,12 @@ impl Sources {
             grok_trusts_all: variable("GROK_FOLDER_TRUST").is_some_and(|trust| matches!(trust.as_str(), "0" | "false")),
             codex: folder(Provider::Codex),
             grok: folder(Provider::Grok),
+            trust_in_claude: trust_in_claude(dir),
             kael: user,
             shared_counts: false,
             local_counts: false,
             asks_for_none: false,
+            only_servers: false,
         };
         from.yeses = from.yeses_of_now();
         let says_something = |file: &PathBuf| settings(file, false).map_or(true, |text| text.is_some_and(|text| !switches(&text).is_empty() || !text[MARKETS].is_null()));

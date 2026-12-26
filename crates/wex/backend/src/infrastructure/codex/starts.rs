@@ -78,20 +78,20 @@ pub(in crate::infrastructure) fn has_an_account() -> bool {
     is_with_chatgpt(&own_codex_config(), &auth())
 }
 
-/// Why a turn in `dir` goes without the plugins of the person's ChatGPT account, though Codex by itself
-/// would have them, in a sentence.
+/// Which of the person's plugins a turn in `dir` goes without, though Codex by itself would have them, and
+/// why.
 pub(in crate::infrastructure) fn misses_the_account(dir: &Path) -> Option<&'static str> {
     if keeps_versions(dir) { misses(&own_codex_config(), other_codex_configs(dir), &auth()) } else { None }
 }
 
 fn misses(config: &toml::Table, others: Option<Vec<toml::Table>>, auth: &str) -> Option<&'static str> {
-    let is_read = others.is_some();
-    let others = others.unwrap_or_default();
+    let Some(others) = others else {
+        return (!codex_feature_is_off(config, "plugins")).then_some("your plugins, because Kael can't read one of the settings files that Codex reads here");
+    };
     let has_none = std::iter::once(config).chain(&others).any(|config| codex_feature_is_off(config, "plugins"));
     match starts(config, Some(others), auth) {
         Starts::WithFolders(_) if has_none => None,
-        Starts::WithFolders(_) if !is_read => Some("Kael can't read one of the settings files that Codex reads here"),
-        starts @ Starts::WithFolders(_) if starts.clone().words() == WITHOUT_PLUGINS => Some("the settings files that Codex reads here name too many marketplaces"),
+        starts @ Starts::WithFolders(_) if starts.clone().words() == WITHOUT_PLUGINS => Some("the plugins of your ChatGPT account, because the settings files that Codex reads here name too many marketplaces"),
         _ => None,
     }
 }
@@ -204,10 +204,12 @@ mod tests {
         let table = |text: &str| text.parse::<toml::Table>().unwrap();
         let many = table(&(0..2000).map(|n| format!("[marketplaces.m{n}]\n")).collect::<String>());
         let of = |config: &str, others: Option<Vec<toml::Table>>, auth: &str| misses(&table(config), others, auth);
-        assert_eq!(of("", None, CHATGPT), Some("Kael can't read one of the settings files that Codex reads here"));
-        assert_eq!(of("", Some(vec![many.clone()]), CHATGPT), Some("the settings files that Codex reads here name too many marketplaces"));
+        for auth in [CHATGPT, KEY] {
+            assert_eq!(of("", None, auth), Some("your plugins, because Kael can't read one of the settings files that Codex reads here"));
+        }
+        assert_eq!(of("", Some(vec![many.clone()]), CHATGPT), Some("the plugins of your ChatGPT account, because the settings files that Codex reads here name too many marketplaces"));
         let no_remote = "[features]\nremote_plugin = false\n";
-        for none in [of("", Some(Vec::new()), CHATGPT), of("", None, KEY), of("", Some(vec![many.clone()]), ""), of(no_remote, None, CHATGPT), of("[features]\nplugins = false\n", None, CHATGPT), of("", Some(vec![many, table(no_remote)]), CHATGPT)] {
+        for none in [of("", Some(Vec::new()), CHATGPT), of("", Some(vec![many.clone()]), ""), of(no_remote, Some(Vec::new()), CHATGPT), of("[features]\nplugins = false\n", None, CHATGPT), of("", Some(vec![many, table(no_remote)]), CHATGPT)] {
             assert_eq!(none, None, "Codex by itself has them in none of these, or Kael keeps them");
         }
     }
