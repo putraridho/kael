@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use crate::domain::catch_up::truncate_chars;
 use crate::domain::saved_session::{SavedSession, SAVED_REPLY_CHARS};
+use crate::domain::own_chat::OwnChat;
 use crate::domain::session::Sessions;
 use crate::domain::session_name::NameSource;
 use crate::domain::turn_record::{ShownEdit, ShownStep, TurnRecord, TurnShown};
@@ -87,12 +88,18 @@ fn is_zero(n: &u64) -> bool {
 struct SessionsWire<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     carries_on: Option<&'a str>,
+    /// The turns before this one don't count as context.
+    #[serde(skip_serializing_if = "is_zero")]
+    counted_from: u64,
     ids: BTreeMap<&'a str, &'a str>,
     log: Vec<TurnWire<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     name: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     name_source: Option<&'static str>,
+    /// The chat of a provider's own app that it still has to copy to go on with this session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    own_chat: Option<OwnChatWire<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     security: Option<&'a str>,
     /// A turn was routed as security work only for what Kael wrote around the message.
@@ -101,6 +108,20 @@ struct SessionsWire<'a> {
     seen: BTreeMap<&'a str, usize>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     uncensored_before: bool,
+}
+
+#[derive(Serialize)]
+struct OwnChatWire<'a> {
+    path: Cow<'a, str>,
+    provider: &'a str,
+    thread: &'a str,
+    turns: usize,
+}
+
+fn own_chat_from_json(v: &Value) -> Option<OwnChat> {
+    let text = |k: &str| v.get(k).and_then(Value::as_str);
+    let turns = usize::try_from(v.get("turns")?.as_u64()?).ok()?;
+    Some(OwnChat { provider: text("provider")?.parse().ok()?, thread: text("thread")?.into(), path: text("path")?.into(), turns })
 }
 
 #[derive(Serialize)]
@@ -124,8 +145,9 @@ struct SavedWire<'a> {
 fn sessions_wire(sessions: &Sessions, reply_cap: Option<usize>) -> SessionsWire<'_> {
     SessionsWire {
         carries_on: sessions.carries_on(),
+        counted_from: sessions.counted_from as u64,
         ids: sessions.ids.iter().map(|(p, id)| (p.as_str(), id.as_str())).collect(),
-        seen: sessions.seen.iter().map(|(p, n)| (p.as_str(), *n)).collect(),
+        seen: sessions.seen.iter().filter(|(p, _)| sessions.own_chat_of(**p).is_none()).map(|(p, n)| (p.as_str(), *n)).collect(),
         log: sessions
             .log
             .iter()
@@ -145,6 +167,7 @@ fn sessions_wire(sessions: &Sessions, reply_cap: Option<usize>) -> SessionsWire<
             .collect(),
         name: sessions.name(),
         name_source: sessions.name_source().map(NameSource::as_str),
+        own_chat: sessions.own_chat.as_ref().map(|c| OwnChatWire { path: c.path.to_string_lossy(), provider: c.provider.as_str(), thread: &c.thread, turns: c.turns }),
         security: sessions.security(),
         security_by_kael: sessions.security().is_none() && sessions.log.iter().any(|turn| turn.shown.route.starts_with(ROUTED_AS_SECURITY)),
         uncensored_before: sessions.uncensored_before,
@@ -163,7 +186,9 @@ fn sessions_from_json(v: &Value) -> Sessions {
     let kept = |k: &str| v.get(k).and_then(Value::as_str).map(String::from);
     let mut out = Sessions {
         carries_on: kept("carries_on"),
+        counted_from: v.get("counted_from").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()).unwrap_or(0),
         security: kept("security"),
+        own_chat: v.get("own_chat").and_then(own_chat_from_json),
         uncensored_before: v.get("uncensored_before").and_then(Value::as_bool).unwrap_or(false),
         ..Sessions::default()
     };
@@ -191,6 +216,9 @@ fn sessions_from_json(v: &Value) -> Sessions {
                 },
             });
         }
+    }
+    if let Some(chat) = &out.own_chat {
+        out.seen.insert(chat.provider, chat.turns);
     }
     let old = v.get("security_by_kael").is_none();
     if old && out.security.is_none() && out.log.iter().any(|turn| turn.shown.route.starts_with(ROUTED_AS_SECURITY)) {
@@ -353,6 +381,21 @@ mod tests {
         assert_eq!(back.log[1].reply.chars().count(), SAVED_REPLY_CHARS + 1, "capped, with an ellipsis");
         assert_eq!(back.providers_used(), [ProviderId::Claude, ProviderId::Codex]);
         assert_eq!(back.last_answered(), Some(("one", "r1")));
+    }
+
+    #[test]
+    fn a_copy_that_is_still_owed_survives_saving() {
+        let chat = OwnChat { provider: ProviderId::Codex, thread: "t-1".into(), path: "/c/t-1.jsonl".into(), turns: 1 };
+        let mut s = Sessions::reading(chat.clone(), vec![rec(ProviderId::Codex, "one", "r1", &[], true)]);
+        s.record(rec(ProviderId::Claude, "two", "r2", &[], true));
+        let back = sessions_from_json(&sessions_to_json(&s, None));
+        assert_eq!(back.own_chat_of(ProviderId::Codex), Some(&chat));
+        assert_eq!((back.missed_turns(ProviderId::Codex), back.is_only_read()), (1, false));
+        let mut unread = sessions_to_json(&s, None);
+        unread.as_object_mut().unwrap().remove("own_chat");
+        assert_eq!(sessions_from_json(&unread).missed_turns(ProviderId::Codex), 2, "a Kael that knows of no copy sends it all as text");
+        s.set_session_id(ProviderId::Codex, "copy".into());
+        assert!(sessions_to_json(&s, None).get("own_chat").is_none(), "nothing is owed once the copy is made");
     }
 
     #[test]

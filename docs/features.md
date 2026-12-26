@@ -29,7 +29,7 @@ not-yet-asserted proof).
 | `/new` | New session | `new_starts_a_session_without_the_old_title` |
 | `/clear` | Clear the screen, new session | `clear_starts_a_new_session_without_the_old_title` |
 | `/rename` | Name it from the chat, or yourself | `rename_alone_names_the_session_from_the_whole_chat`, `rename_names_the_session_in_the_header_and_in_resume` |
-| `/resume` | Resume a session | `continue_resumes_the_saved_session` |
+| `/resume` | Resume a session | `continue_resumes_the_saved_session`, `a_claude_code_chat_opens_to_read_and_the_first_message_copies_it` |
 | `/fork` | Go on in a copy of this chat | `fork_goes_on_in_a_copy_and_resume_brings_the_first_chat_back` |
 | `/sessions` | Saved sessions of every project | `sessions_lists_the_saved_session_with_its_turns` |
 | `/project` | Project map, checks and notes | `project_reports_the_folder_it_has_no_checks_for_and_keeps_a_note` |

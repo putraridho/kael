@@ -194,6 +194,15 @@ impl Backend for GeminiBackend {
         self.acp.lock().unwrap_or_else(PoisonError::into_inner).elicitation_answer(req, answer)
     }
 
+    /// Antigravity copies a conversation over ACP (since agy 1.5.23). Gemini CLI has no way to.
+    fn copy_session(&mut self, started_in: Option<&std::path::Path>) -> bool {
+        let copies = self.flavor == Flavor::Antigravity;
+        if copies {
+            self.acp.lock().unwrap_or_else(PoisonError::into_inner).copy_session(started_in);
+        }
+        copies
+    }
+
     /// Antigravity sets it over ACP when its session advertises an effort option; Gemini CLI has
     /// no effort control, so its turns keep the CLI's default.
     fn set_effort(&mut self, effort: crate::Effort) {

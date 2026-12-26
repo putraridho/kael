@@ -84,13 +84,14 @@ pub(super) fn start(idle: &mut Option<(Repl, Stops)>, beside: &mut Beside, line:
     app.suggestion = None;
     show_sent(line, style, screen, app);
     if matches!(commands::parse(line), commands::Command::Prompt(_)) {
+        app.reading = None;
         app.session_name = repl.engine.name_from_first_message(line).map(String::from);
     }
     let cmd = command_of(line, waited);
     if may_start_a_turn(&cmd) {
         app.conversation = Some(repl.engine.start_conversation());
     }
-    if matches!(cmd, commands::Command::New | commands::Command::Clear | commands::Command::Resume(Some(_)) | commands::Command::Fork(Some(_))) {
+    if commands::while_working::opens_a_conversation(&cmd) {
         beside.leave_conversation();
     }
     if matches!(cmd, commands::Command::Rename(Some(_))) {

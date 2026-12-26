@@ -12,6 +12,7 @@ mod orchestration;
 mod naming;
 mod opencode_go;
 mod opencode_go_security;
+mod own_chats;
 mod party;
 mod persistence;
 mod plan_list;
@@ -207,6 +208,8 @@ struct Rig {
     attempt_ms: Arc<AtomicU64>,
     /// The effort each attempt was started with, when it was given one.
     efforts: Arc<Mutex<Vec<backend::Effort>>>,
+    /// Each time a fake CLI was told to go on in a copy; Gemini's can't make one.
+    copies: Arc<Mutex<Vec<ProviderId>>>,
     /// What each fake attempt reports as its usage (read when the attempt starts).
     usage: Arc<Mutex<Usage>>,
     ui: Recorder,
@@ -241,6 +244,8 @@ fn rig_serving(dir: PathBuf, avail: Vec<Availability>, script: &'static str) -> 
     );
     let efforts = Arc::new(Mutex::new(Vec::new()));
     let ef = efforts.clone();
+    let copies = Arc::new(Mutex::new(Vec::new()));
+    let cp = copies.clone();
     let (s, st, fc, ck, at, fk, am, us) = (
         scripts.clone(),
         started.clone(),
@@ -258,7 +263,8 @@ fn rig_serving(dir: PathBuf, avail: Vec<Availability>, script: &'static str) -> 
         .with_backend_factory(Box::new(move |p| {
             fc.lock().unwrap().push(p);
             let script = s.lock().unwrap()[&p];
-            Box::new(fake_cli(p, script, &st, &at, &fk, &am, *us.lock().unwrap()).recording_effort(ef.clone()))
+            let cli = fake_cli(p, script, &st, &at, &fk, &am, *us.lock().unwrap()).recording_effort(ef.clone());
+            Box::new(if p == Gemini { cli } else { cli.copying(cp.clone()) })
         }))
         .with_git_status(Box::new(|_| " M src/a.rs\n".to_string()))
         .with_clock(Box::new(move || ck.load(Ordering::SeqCst)))
@@ -266,7 +272,7 @@ fn rig_serving(dir: PathBuf, avail: Vec<Availability>, script: &'static str) -> 
         .with_turn_log(None);
     let mut engine = engine;
     engine.mcp_discovery = Arc::new(Box::new(|_| Vec::new()));
-    Rig { engine, scripts, started, attached, factory_calls, clock, attempt_ms, efforts,
+    Rig { engine, scripts, started, attached, factory_calls, clock, attempt_ms, efforts, copies,
         usage, ui: Recorder::default() }
 }
 

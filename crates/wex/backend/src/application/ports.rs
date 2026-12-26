@@ -179,6 +179,15 @@ pub trait Backend: Send + Sync {
     /// Add `mcp` to this backend's commands. Only called when [`Backend::supports_mcp`].
     fn attach_mcp(&mut self, _mcp: &McpAttachment) {}
 
+    /// Go on in a copy of the conversation the next turn names ([`TurnRequest::session_id`]), which
+    /// the CLI makes itself and which leaves that one as it is. `started_in` is the folder the CLI
+    /// knows it by, where that is not simply the turn's. [`Event::Copied`] has the id of the copy as
+    /// soon as there is one. `false`: this CLI can't, and must then not be given a conversation
+    /// that is to stay unchanged.
+    fn copy_session(&mut self, _started_in: Option<&std::path::Path>) -> bool {
+        false
+    }
+
     /// Set the reasoning effort of this backend's turns. A CLI with no such control
     /// ignores it (Gemini CLI; Antigravity when its session offers no effort option).
     fn set_effort(&mut self, _effort: Effort) {}

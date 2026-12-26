@@ -4,6 +4,12 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **`/resume` has the chats you started in Claude Code, Codex, Antigravity and Grok too.** They are in the list of their folder, marked "from Codex" and so on. Opening one shows it and changes nothing: no copy, no saved session, no model. Your first message goes on in a copy that the AI's own CLI makes, with everything the chat had, and the chat in the app stays as it was. Another AI can take the message as well; it gets the chat as text.
+  - If the chat went on in its app after you opened it, or its CLI can't copy it, the AI gets what you see in Kael as text, and Kael says so.
+  - Chats that Kael or a script had (`claude -p`, `codex exec`) are not in the list. Of Antigravity, the list has the chats of its CLI and not those of its desktop app. Its CLI can copy a chat since version 1.5.23; an older one gets the chat as text.
+  - `/sessions import claude`, `codex`, `antigravity` or `grok` lists those of one app. With a number it opens one to read, where it used to keep a copy at once: it is a session of Kael's from your first message on.
+  - When Claude Code, Codex, Grok or Antigravity no longer has the conversation of a Kael session, the chat goes on in a new one, with the chat so far as text, where it used to fail.
+
 - **Elicitation forms default to Send answer after filling fields, skip unused `(Other)` text fields, show compact review summaries, lock single-choice fields against stray typing, and log a settled line in chat.**
 
 - **Right side panel shows Antigravity subagents and active grill status.** Antigravity `invoke_subagent` calls now appear in the right-side `AGENTS` panel alongside Codex subagents, and the `grill` badge (`grill on`, `grill asking`, `grill stuck`) now shows on `THIS TURN` and `AGENTS` even before Kael workers spawn.

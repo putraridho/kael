@@ -185,6 +185,15 @@ impl Guards {
         self.sent(outgoing::prepare(&self.privacy, prompt), provider, model, now_ms)
     }
 
+    /// The audit log gets a line for the chat that `provider` copies: it goes to the model whole
+    /// (`bytes`), with the prompt that has a line of its own, and as it is: its secrets went there
+    /// before.
+    pub fn audit_copied(&self, bytes: usize, provider: ProviderId, model: &str, now_ms: u64) {
+        if let Some(log) = &self.audit {
+            log.record(&AuditRecord { prompt_bytes: bytes, ..AuditRecord::sent(now_ms, provider, model, &Outgoing { prompt: String::new(), redacted: Vec::new() }) });
+        }
+    }
+
     /// [`Guards::outgoing`] for a prompt put together from texts that were cut, whose secrets were
     /// blanked before that ([`Guards::blank_secrets`]): the audit log names those that stand in it.
     pub fn outgoing_of_blanked(&self, prompt: &str, provider: ProviderId, model: &str, now_ms: u64) -> Outgoing {

@@ -33,6 +33,10 @@ fn the_header_names_the_branch_the_folder_and_the_context_window() {
     let header = render(&a, 140, Instant::now(), OFF).rows[0].clone();
     assert!(header.starts_with("KAEL ── /nonexistent ── main ±3 ── \u{201c}parser\u{201d} ─"), "{header}");
     assert!(header.ends_with("─ auto · no provider ready · /doctor · context 30%"), "{header}");
+    a.reading = Some("Codex");
+    let reading = render(&a, 140, Instant::now(), OFF).rows[0].clone();
+    assert!(reading.starts_with("KAEL ── /nonexistent ── main ±3 ── reading · Codex ── \u{201c}parser\u{201d} ─"), "{reading}");
+    a.reading = None;
     a.context = Some(85);
     assert!(render(&a, 140, Instant::now(), OFF).rows[0].ends_with("context 85% · compacts at 90%"), "on by default, it compacts itself");
     let on = render(&a, 140, Instant::now(), ON).rows[0].clone();

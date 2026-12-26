@@ -320,6 +320,7 @@ impl Ui for AcpUi {
             Event::Finished(_)
             | Event::Plan(_)
             | Event::Quiet { .. }
+            | Event::Copied(_)
             | Event::Todos(_)
             | Event::ModelSwap(_)
             | Event::Steered(_)

@@ -68,6 +68,9 @@ pub const SESSION_NOTE_ASKING: &str = session_note!("When you need the user to c
 
 /// The environment variable that sets Claude Code's thinking budget in tokens.
 const THINKING_ENV: &str = "MAX_THINKING_TOKENS";
+/// What ran Claude Code, which it writes into each chat. Where Kael itself runs in a Claude Code
+/// session it is set for that one, and Kael's own turns would pass for the person's.
+const ENTRYPOINT_ENV: &str = "CLAUDE_CODE_ENTRYPOINT";
 
 /// Where a turn's model sends the CLI when the address depends on the model (uncensored turns'
 /// hosts): the id to pass with `--model` and the environment that points at the API.
@@ -111,6 +114,8 @@ pub struct ClaudeBackend {
     show_thinking: bool,
     /// The effort of later turns (see [`Backend::set_effort`]).
     effort: Option<crate::Effort>,
+    /// The turn goes on in a copy of its conversation (see [`Backend::copy_session`]).
+    copies: bool,
     /// Protocol replies queued while parsing stdout (e.g. errors for unknown `control_request` subtypes).
     outbound: std::sync::Mutex<Vec<String>>,
     /// The turn's way to the service it runs for (see [`service`]), closed when the turn ends, or
@@ -137,6 +142,7 @@ impl ClaudeBackend {
             builtin_tools: builtin_tools::BuiltinTools::from_setting(kael_shared::infrastructure::env_file::lookup(builtin_tools::SETTING).as_deref()),
             mcp: Vec::new(),
             hidden: Default::default(),
+            copies: false,
             interactive: false,
             steering: false,
             questions: false,
@@ -280,6 +286,11 @@ impl Backend for ClaudeBackend {
         self.mcp.push(mcp.clone());
     }
 
+    fn copy_session(&mut self, _started_in: Option<&std::path::Path>) -> bool {
+        self.copies = true;
+        true
+    }
+
     /// Claude Code takes `--effort <level>` (checked against its `--help`), and so does OpenCode Go;
     /// the other providers that borrow its CLI have no such level. All of them get
     /// `MAX_THINKING_TOKENS`: newer versions of the CLI no longer read it for a model they don't know.
@@ -314,6 +325,7 @@ impl Backend for ClaudeBackend {
                 "\u{2717} denied {} \u{2014} allow it via CODE_ALLOWED_TOOLS or your Claude Code settings",
                 ev["tool_name"].as_str().unwrap_or("tool")
             ))],
+            Some("system") if ev["subtype"] == "init" && self.copies => ev["session_id"].as_str().map(|id| Event::Copied(id.into())).into_iter().collect(),
             Some("system") if ev["subtype"] == "compact_boundary" => vec![compaction_note(&ev)],
             Some("result") => {
                 let result = result_event(&ev);

@@ -5,7 +5,7 @@
 //!
 //! One turn: `initialize`, the `initialized` notification, `config/read` when `/thinking` has a
 //! say (see [`summary_for`]), `thread/start` (or `thread/resume`
-//! with the saved thread id), then `turn/start`. The server streams `item/*` notifications and
+//! with the saved thread id, `thread/fork` to go on in a copy of it), then `turn/start`. The server streams `item/*` notifications and
 //! sends its questions as requests until `turn/completed`; stdin then closes and it exits.
 //! Protocol: `codex app-server generate-json-schema` (checked against codex 0.177.1: its
 //! changes since 0.175.0 only add optional fields, so every message jev reads or sends is the same).
@@ -35,6 +35,10 @@ pub(super) const FIRST_STEER_ID: u64 = 500;
 /// The first id a `thread/read` nickname lookup may use (see [`CodexBackend::lookup_nickname`]);
 /// every fixed id above is free for jev's own per-turn requests, which never repeat.
 pub(super) const FIRST_LOOKUP_ID: u64 = 1000;
+
+/// How the server says that a saved thread is gone, or the one it is a copy of (VERIFIED against
+/// codex 0.180.0, 2026-12-26: a copy points at the rollout of its original).
+const LOST: [&str; 2] = ["no rollout found for thread", "missing source rollout"];
 
 /// One framed message for the server's stdin.
 fn line(message: Value) -> String {
@@ -103,6 +107,10 @@ impl CodexBackend {
         }
         if let Some(error) = message.get("error") {
             let text = error["message"].as_str().filter(|m| !m.trim().is_empty()).unwrap_or("request failed");
+            let resumes = self.state().request.as_ref().is_some_and(|req| req.session_id.is_some());
+            if id == THREAD && resumes && LOST.iter().any(|lost| text.contains(lost)) {
+                return vec![Event::Failed { message: crate::LOST_THREAD.into() }];
+            }
             return vec![Event::Failed { message: format!("codex app-server: {text}") }];
         }
         let result = &message["result"];
@@ -122,8 +130,13 @@ impl CodexBackend {
                 let Some(thread) = result["thread"]["id"].as_str() else {
                     return vec![Event::Failed { message: "codex app-server returned no thread id".into() }];
                 };
+                if self.copies && req.session_id.as_deref() == Some(thread) {
+                    return vec![Event::Failed { message: crate::CANT_COPY.into() }];
+                }
+                let mut events: Vec<Event> = (self.copies && req.session_id.is_some()).then(|| Event::Copied(thread.to_string())).into_iter().collect();
                 if req.session_id.is_some() && self.has_held_back_roots(&req, &result["sandbox"]) {
-                    return vec![Event::Failed { message: crate::KEEPS_OLD_FOLDERS.into() }];
+                    events.push(Event::Failed { message: crate::KEEPS_OLD_FOLDERS.into() });
+                    return events;
                 }
                 if self.watch_settings {
                     before_codex_writes(&SystemHost, &self.writable_folders(&req, &result["sandbox"]));
@@ -131,6 +144,7 @@ impl CodexBackend {
                 state.thread_id = Some(thread.to_string());
                 let turn = turn_request(thread, &turn_input(&req), state.summary.as_deref());
                 state.outbound.push(turn);
+                return events;
             }
             _ => state.turn_id = result["turn"]["id"].as_str().map(String::from),
         }
@@ -202,7 +216,8 @@ impl CodexBackend {
         vec![]
     }
 
-    /// `thread/start` for a new conversation, `thread/resume` for a saved one. The approval
+    /// `thread/start` for a new conversation, `thread/resume` for a saved one, `thread/fork` for a
+    /// copy of one. The approval
     /// policy and the turn's settings ([`CodexBackend::thread_config`]) go with both, and
     /// approvals go to the person (`user`), never to a reviewer model the person's own config
     /// may name.
@@ -220,6 +235,10 @@ impl CodexBackend {
         match &req.session_id {
             Some(thread) => {
                 params["threadId"] = json!(thread);
+                if self.copies {
+                    params["excludeTurns"] = json!(true);
+                    return ("thread/fork", params);
+                }
                 ("thread/resume", params)
             }
             None => ("thread/start", params),

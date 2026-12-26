@@ -149,10 +149,13 @@ fn symlink(target: &Path, link: &Path) -> io::Result<()> {
 
 /// `env` plus `GROK_HOME=<mirror>` when the key has to beat a saved login. Any failure
 /// (no state folder, a folder that cannot be written) leaves `env` as it was: Grok then
-/// runs as before, on the login.
+/// runs as before, on the login. A home that only `~/.kael.env` names is passed on either way.
 pub fn with_key_home(mut env: Vec<(String, String)>, lookup: &dyn Fn(&str) -> Option<String>) -> Vec<(String, String)> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let Some(real) = real_home(lookup, home.as_deref()) else { return env };
+    if lookup(HOME_ENV).is_some_and(|v| !v.trim().is_empty()) {
+        env.push((HOME_ENV.to_string(), real.to_string_lossy().into_owned()));
+    }
     if !needs_mirror(&env, &real) {
         return env;
     }

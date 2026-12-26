@@ -35,6 +35,16 @@ impl TurnRecord {
         self.prompt.rsplit(NOTES_END).next().is_some_and(|message| message.starts_with(CALL_BACK_MARK))
     }
 
+    /// The turn as one that Kael did not run, whatever its text looks like: a message in another
+    /// app that is written like Kael's own request stays the person's.
+    pub fn of_another_app(mut self) -> Self {
+        if self.is_call_back() {
+            let at = self.prompt.rfind(CALL_BACK_MARK).unwrap_or(0);
+            self.prompt.insert(at, ' ');
+        }
+        self
+    }
+
     /// The prompt as another model reads it later: Kael's own request as what it was, for only
     /// the planner it was sent to has the tool it names. The notes in front of it stay.
     pub fn asked_of_another(&self) -> String {

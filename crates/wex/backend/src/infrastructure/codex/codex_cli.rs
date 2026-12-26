@@ -105,6 +105,8 @@ pub struct CodexBackend {
     persistent: bool,
     /// Ask for streamed `item/agentMessage/delta` previews.
     streaming: bool,
+    /// The turn goes on in a copy of its thread (see [`Backend::copy_session`]).
+    copies: bool,
     /// Whether the person reads the reasoning (`/thinking`); `None` leaves it to Codex.
     show_thinking: Option<bool>,
     /// Codex's `sessions` folder, where each thread's rollout records the size of its last
@@ -133,7 +135,7 @@ impl CodexBackend {
 
     /// Explicit binary and sandbox, for tests and callers that do not read the env.
     pub fn new(bin: impl Into<String>, sandbox: impl Into<String>) -> Self {
-        Self { bin: bin.into(), sandbox: sandbox.into(), network: false, git_write: false, state: Mutex::new(TurnState::default()), mcp: Vec::new(), effort: None, persistent: false, streaming: false, show_thinking: None, sessions_dir: None, watch_settings: false }
+        Self { bin: bin.into(), sandbox: sandbox.into(), network: false, git_write: false, state: Mutex::new(TurnState::default()), mcp: Vec::new(), effort: None, persistent: false, streaming: false, copies: false, show_thinking: None, sessions_dir: None, watch_settings: false }
     }
 
     /// Allow network access inside the `workspace-write` sandbox.
@@ -244,6 +246,11 @@ impl Backend for CodexBackend {
 
     fn attach_mcp(&mut self, mcp: &McpAttachment) {
         self.mcp.push(mcp.clone());
+    }
+
+    fn copy_session(&mut self, _started_in: Option<&std::path::Path>) -> bool {
+        self.copies = true;
+        true
     }
 
     fn set_effort(&mut self, effort: crate::Effort) {

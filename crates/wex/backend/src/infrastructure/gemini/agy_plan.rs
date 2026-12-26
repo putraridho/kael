@@ -56,7 +56,7 @@ pub fn usage_from_output(output: &str, now_s: u64) -> Option<(PlanUsage, bool)> 
     let mut windows: Vec<PlanWindow> = Vec::new();
     for (id, window, length) in WINDOWS {
         let Some(bucket) = buckets.iter().find(|b| b.id == id && (0.0..=1.0).contains(&b.remaining_fraction)) else { continue };
-        let resets_at = bucket.reset_time.as_deref().and_then(crate::infrastructure::utc_time::parse_utc).filter(|at| *at > 0);
+        let resets_at = bucket.reset_time.as_deref().and_then(kael_shared::domain::utc::parse_utc).filter(|at| *at > 0);
         let untouched = bucket.remaining_fraction >= 1.0 && resets_at.is_none_or(|at| at.abs_diff(now_s.saturating_add(length)) <= BLANK_TOLERANCE_S);
         evidence |= !untouched;
         windows.push(PlanWindow { window: window.to_owned(), utilization: 1.0 - bucket.remaining_fraction, resets_at });
