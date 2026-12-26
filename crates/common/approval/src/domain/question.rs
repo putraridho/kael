@@ -47,6 +47,8 @@ pub enum Answer {
     Declined,
     Cancelled,
     NobodyThere,
+    /// Auto mode: nobody will answer, and the model chooses for itself.
+    PickYourself,
 }
 
 impl Answer {
@@ -72,6 +74,7 @@ pub enum Reply {
     Declined(&'static str),
     Cancelled,
     Unavailable,
+    PickYourself,
 }
 
 /// Validate the complete request and answers without serializing a provider's wire format.
@@ -84,6 +87,7 @@ pub fn reply(req: &QuestionRequest, answers: &[Answer]) -> Reply {
     }) {
         return Reply::Declined(MALFORMED);
     }
+    if answers.iter().any(|a| matches!(a, Answer::PickYourself)) { return Reply::PickYourself; }
     if answers.iter().any(|a| matches!(a, Answer::NobodyThere)) { return Reply::Unavailable; }
     if answers.iter().any(|a| matches!(a, Answer::Cancelled)) { return Reply::Cancelled; }
     if req.questions.len() != answers.len() { return Reply::Declined(DECLINED); }
@@ -139,5 +143,6 @@ mod tests {
         assert_eq!(reply(&req, &[Answer::Declined]), Reply::Declined(DECLINED));
         assert_eq!(reply(&req, &[Answer::Cancelled]), Reply::Cancelled);
         assert_eq!(reply(&req, &[Answer::NobodyThere]), Reply::Unavailable);
+        assert_eq!(reply(&req, &[Answer::PickYourself]), Reply::PickYourself);
     }
 }

@@ -1,4 +1,6 @@
 pub mod always_plan;
+pub mod auto_guard;
+pub mod auto_skip;
 pub mod bash_rule;
 pub mod command_class;
 pub mod extension_frontmatter;
