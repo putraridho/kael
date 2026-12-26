@@ -1597,7 +1597,7 @@ fn an_ai_that_has_it_under_another_name_is_not_said_to_go_without() {
     let shelf = on(vec![entry.clone(), inner("x")]);
     let page = shown(&open(shelf.clone()), 80, 28);
     assert!(page.contains("– antigravity  has it under the name inner") && !page.contains("[a] add to"), "{page}");
-    assert!(delete_text(&shelf, &entry, &[Provider::Claude], 200, &look).contains("In antigravity it is called inner, and stays there."));
+    assert!(delete_text(&shelf, &entry, &[Provider::Claude], 400, &look).contains("In antigravity it is called inner, and stays there."));
     let another = shown(&open(on(vec![entry.clone(), inner("y")])), 80, 28);
     assert!(another.contains("– antigravity  doesn't have it") && another.contains("[a] add to antigravity"), "{another}");
     let its_own = Listed { held: vec![copy(Provider::Claude, "inner@shop", "x"), copy(Provider::Antigravity, "inner", "x")], ..inner("x") };
