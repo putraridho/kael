@@ -12,7 +12,7 @@ use super::codex::starts::{misses_the_account, quoted};
 use super::mcp_health_check::forget_checks;
 use super::mcp_list::Provider;
 use super::mcp_project_servers::settings;
-use super::plugin_list::{has_no_hooks, hooks_for_codex, is_in_codex, keep, keep_old_in_codex, read, settle, take_back, yes_in_codex, For, Held, Listed, Read, Sources, State, Why};
+use super::plugin_list::{forget_what_was_read, has_no_hooks, hooks_for_codex, is_in_codex, keep, keep_old_in_codex, read, settle, take_back, yes_in_codex, For, Held, Listed, Read, Sources, State, Why};
 use kael_approval::application::extensions::Places;
 use kael_shared::infrastructure::env_file;
 
@@ -109,6 +109,11 @@ pub enum News {
     NoAccount,
     /// Nobody can tell what they said yes to, for this reason, so their own plugins wait too.
     NoYeses,
+}
+
+/// Have the next look at plugins read all of their files anew, whatever was read for the turn before.
+pub fn a_turn_starts() {
+    forget_what_was_read();
 }
 
 /// What there is to tell of the plugins of a turn in `dir` with the folders `added`, each with

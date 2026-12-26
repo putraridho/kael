@@ -145,8 +145,10 @@ impl Sources {
         if of_project.is_none() && !was_given {
             return on.into();
         }
-        if was_given || !self.asks_for_none {
+        if !self.asks_for_none {
             files.look_at_all(end);
+        } else if was_given {
+            files.look_at_all_for_a_turn(end);
         }
         let can_be_read = files.parts.unread.is_empty();
         let is_off = of_project == Some(Of::TurnedOff);

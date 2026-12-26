@@ -12,7 +12,7 @@ use kael_backend::infrastructure::mcp_discovery::McpScope;
 use kael_backend::infrastructure::mcp_list::{Held, Listed, Place, Provider, Read};
 use kael_backend::infrastructure::mcp_project_servers::{self, CodexRules, Owner, ProjectFile, ProjectServer, ProjectServers};
 use kael_backend::infrastructure::mcp_server::McpHealth;
-use kael_backend::infrastructure::plugin_hold::News;
+use kael_backend::infrastructure::plugin_hold::{self, News};
 use kael_backend::infrastructure::{mcp_health_check, mcp_provider_cli};
 use kael_approval::domain::visible_text::visible;
 use crate::views::mcp_picker::in_a_row;
@@ -141,6 +141,7 @@ impl Repl {
     /// them, when that is news: at the start, and before a turn once a file changed. The same for
     /// plugins. `at` is where a command is to be typed, when that is not here.
     pub fn project_servers_news(&mut self, at: &str) -> Vec<String> {
+        plugin_hold::a_turn_starts();
         let project = self.project_servers_now();
         let mut plugins = self.plugin_news();
         let servers = worth_telling(&project, &[]);
