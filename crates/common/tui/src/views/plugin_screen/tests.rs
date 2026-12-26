@@ -1397,6 +1397,36 @@ fn a_plugin_is_turned_on_and_off_for_each_ai() {
 }
 
 #[test]
+fn a_low_window_shows_all_of_the_page_that_turns_a_plugin_on_or_off() {
+    let shop = shop();
+    let has = vec![held(Provider::Claude, State::On), Held { id: "demo".into(), ..held(Provider::Antigravity, State::Installed) }, Held { id: "demo".into(), ..held(Provider::Grok, State::On) }];
+    let host = |asked: &Asked| Shop { root: shop.path().into(), asked: asked.clone(), works: true, is_closed: false };
+    let asked = Asked::default();
+    let all = Shelf { providers: Provider::ALL.to_vec(), ..Shelf::new(vec![Listed { held: has, ..demo() }], vec![], |_| true) };
+    let mut screen = PluginScreen::open(all, "demo").with(Box::new(host(&asked))).switching(false);
+    let text = shown(&screen, 60, 14);
+    assert!(text.contains("read it all to change it") && !text.contains("[y]"), "{text}");
+    press(&mut screen, &[KeyCode::Char('y')]);
+    assert!(asked.lock().unwrap().is_empty(), "it isn't read yet");
+    let mut seen = String::new();
+    for _ in 0..12 {
+        seen += &shown(&screen, 60, 14);
+        press(&mut screen, &[KeyCode::Down]);
+    }
+    let end = shown(&screen, 60, 14);
+    assert!(seen.contains("This counts for all your projects.") && end.replace('\n', " ").contains("the comments in it go.") && end.contains("[y] turn it off in claude and grok"), "{seen}{end}");
+    press(&mut screen, &[KeyCode::Char(' ')]);
+    assert!(!shown(&screen, 60, 14).contains("[y]"), "other ticks are another page");
+    for _ in 0..12 {
+        press(&mut screen, &[KeyCode::Down]);
+        shown(&screen, 60, 14);
+    }
+    press(&mut screen, &[KeyCode::Char('y')]);
+    answered(&mut screen);
+    assert_eq!(*asked.lock().unwrap(), ["off demo grok"]);
+}
+
+#[test]
 fn what_isnt_read_takes_no_yes_also_after_the_pause() {
     let shop = shop();
     let (mut screen, asked) = page_to_add(&shop, "docs", &ADDS_TO, &[]);
@@ -1763,7 +1793,11 @@ fn what_was_typed_is_chosen_already_on_the_page_that_turns_a_plugin_on_or_off() 
     let text = shown(&of(both(), vec![Provider::Codex], false), 80, 28);
     assert!(text.contains("✓ claude") && text.contains("○ codex") && text.contains("[y] turn it off in codex"), "{text}");
     assert!(shown(&of(both(), vec![], false), 80, 28).contains("[y] turn it off in claude and codex"));
-    assert!(!shown(&of(both(), vec![], true), 80, 28).contains("[y]"), "it is on already");
+    let text = shown(&of(both(), vec![], true), 80, 28);
+    assert!(!text.contains("[y]") && text.contains("✓ demo is on already in claude and codex."), "{text}");
+    let off = || vec![held(Provider::Claude, State::Off), held(Provider::Codex, State::On)];
+    assert!(shown(&of(off(), vec![Provider::Claude], false), 80, 28).contains("✓ demo is off already in claude."));
+    assert!(!shown(&of(off(), vec![], false), 80, 28).contains("already"));
     let groks = |only| shown(&of(vec![held(Provider::Claude, State::On), Held { id: "demo".into(), ..held(Provider::Grok, State::On) }], only, false), 80, 28).contains("the comments in it go");
     assert!(groks(vec![]) && !groks(vec![Provider::Claude]), "only where Grok has a copy of its own that changes");
     let through = Held { through_claude: true, ..held(Provider::Grok, State::On) };

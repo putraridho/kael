@@ -543,15 +543,20 @@ impl PluginScreen {
         }
     }
 
-    /// `on`: what was typed already, for the AIs in `only`.
+    /// `on`: what was typed already, for the AIs in `only`. Where it is so already, the page says it.
     fn switch_page(&mut self, on: Option<bool>) {
         if self.can_switch() {
+            let mut said = None;
             self.switching = self.opened().map(|plugin| {
                 let its = |id: &String| plugin.held.iter().filter(|held| is_typed(&held.id, id)).map(|held| held.provider).collect();
                 let only: Vec<Provider> = self.id.as_ref().filter(|_| self.only.is_empty()).map_or_else(|| self.only.clone(), its);
-                Switching::of(plugin, &self.shelf.plugins, on.map(|on| (on, only.as_slice())))
+                let have = &self.shelf.plugins;
+                let switching = Switching::of(plugin, have, on.map(|on| (on, only.as_slice())));
+                let its: Vec<&str> = plugin.held.iter().filter(|held| (only.is_empty() || only.contains(&held.provider)) && stays_as_it_is(plugin, held, have).is_none()).map(|held| held.provider.name()).collect();
+                said = on.filter(|_| !its.is_empty() && switching.wanted(plugin, have).is_empty()).map(|on| format!("{} is {} already in {}.", visible(&plugin.name), if on { "on" } else { "off" }, adding::in_words(&its)));
+                switching
             });
-            self.said = None;
+            self.said = said.map(|said| (Ok(said), Pause::default()));
         }
     }
 
@@ -577,8 +582,12 @@ impl PluginScreen {
         let is_too_soon = k.code == KeyCode::Char('y') && self.is_too_soon();
         let (Some(switching), Some(host), None) = (&mut self.switching, &self.host, &self.asked) else { return };
         if k.code != KeyCode::Char('y') || ctrl(k) {
-            switching.ticks.key(k);
-        } else if let Some((plugin, wanted)) = self.open.and_then(|at| self.shelf.plugins.get(at)).map(|plugin| (plugin, switching.wanted(plugin, &self.shelf.plugins))).filter(|(_, wanted)| !wanted.is_empty()) {
+            if switching.ticks.key(k) {
+                switching.reader.turned();
+            } else {
+                switching.reader.key(k);
+            }
+        } else if let Some((plugin, wanted)) = self.open.and_then(|at| self.shelf.plugins.get(at)).map(|plugin| (plugin, switching.wanted(plugin, &self.shelf.plugins))).filter(|(_, wanted)| !wanted.is_empty() && switching.reader.is_read()) {
             self.was_too_soon = is_too_soon;
             if is_too_soon {
                 return;
