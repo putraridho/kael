@@ -574,6 +574,17 @@ async fn failover_keeps_routing_when_the_remaining_mcp_provider_is_ineligible() 
     assert_eq!(report.status, TurnStatus::Answered, "{}", report.message);
     assert_eq!(report.provider, Some(Codex));
     assert_eq!(report.attempts, 2);
+    let said = "MCP: no other provider that can take this turn has linear; routing normally";
+    assert!(r.ui.routes.last().is_some_and(|route| route.contains(said)), "claude has it and only failed: {:?}", r.ui.routes);
+}
+
+#[tokio::test]
+async fn an_answer_about_a_file_called_after_the_server_is_kept() {
+    let mut r = rig(&[Claude, Codex]);
+    r.engine.mcp_discovery = Arc::new(Box::new(|_, _| vec![crate::domain::mcp_access::McpAccess { name: "playwright".into(), providers: vec![Claude, Codex] }]));
+    r.script(Claude, "printf 'FIN:I can\\047t find a playwright config: you do not have a playwright.config.ts yet.\\n'");
+    let report = r.turn("test it with playwright", want(TaskType::Feature)).await;
+    assert_eq!((report.provider, report.attempts), (Some(Claude), 1), "{}", report.message);
 }
 
 #[tokio::test]

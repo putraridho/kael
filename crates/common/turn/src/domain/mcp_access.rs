@@ -148,13 +148,39 @@ const FAILURE_PHRASES: &[&str] = &[
     "don't have any", "do not have any", "no tool", "no tools",
 ];
 
+/// What a project has that is called after a tool: "a playwright config" is no server.
+const THINGS: [&str; 14] = ["config", "configs", "configuration", "file", "files", "test", "tests", "script", "scripts", "package", "dependency", "setup", "workflow", "workflows"];
+
+/// How the address of a site ends: "linear.app" is the server, and "playwright.config.ts" a file.
+const SITES: [&str; 8] = [".app", ".com", ".io", ".dev", ".ai", ".so", ".org", ".net"];
+
+/// Whether `token` is the name of a file: with a dot in it, and no address of a site.
+fn is_a_file(token: &str) -> bool {
+    let host = token.trim_matches(|c: char| !c.is_alphanumeric()).split('/').next().unwrap_or_default();
+    looks_like_location(token) && token.trim_end_matches('.').contains('.') && !token.contains("://") && !SITES.iter().any(|site| host.ends_with(site))
+}
+
+/// Whether `sentence` speaks of the server called `name`, or of a tool of it (`linear_search`).
+fn speaks_of(sentence: &str, name: &str) -> bool {
+    let is_it = |word: &str| word.strip_prefix(name).is_some_and(|rest| rest.is_empty() || rest.starts_with(['_', '-']));
+    let mut words = sentence.split_whitespace().flat_map(words_of).peekable();
+    while let Some(word) = words.next() {
+        if is_it(&word) && !words.peek().is_some_and(|next| THINGS.contains(&next.as_str())) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Explicit access failures only; a generic tool error is not a reason to replay a turn.
 /// A sentence counts when it is about MCP or about one of `servers` (the servers the turn
-/// named), and says it cannot reach it.
+/// named), and says it cannot reach it. The names of files say nothing of a server.
 pub fn access_failure_for(text: &str, servers: &[String]) -> bool {
     let names: Vec<String> = servers.iter().map(|s| s.to_lowercase()).filter(|s| !s.is_empty()).collect();
-    text.to_lowercase().split(['\n', '.', '!', '?']).any(|sentence| {
-        let about = sentence.contains("mcp") || names.iter().any(|n| sentence.contains(n.as_str()));
+    let text = text.to_lowercase();
+    text.split(['\n', '!', '?']).flat_map(|line| line.split(". ")).any(|sentence| {
+        let sentence = sentence.split_whitespace().filter(|token| !is_a_file(token)).collect::<Vec<_>>().join(" ");
+        let about = sentence.contains("mcp") || names.iter().any(|name| speaks_of(&sentence, name));
         about && FAILURE_PHRASES.iter().any(|phrase| sentence.contains(phrase))
     })
 }
@@ -233,6 +259,19 @@ mod tests {
         assert!(!access_refusal_for("I don't have access to Linear.", &[]), "without the name it needs MCP");
         assert!(!access_refusal_for("Here are your Linear issues: none are blocked.", &named));
         assert!(!access_failure_for("The Linear issue says the build is not available on ARM.", &[]));
+    }
+    #[test]
+    fn an_answer_about_what_is_called_after_a_server_is_no_refusal() {
+        let named = ["playwright".to_string()];
+        for answer in ["I can't find a playwright config: you do not have a playwright.config.ts yet.", "I don't see any Playwright tests here.", "I don't have a file called .mcp.json. It is not available."] {
+            assert!(!access_refusal_for(answer, &named), "{answer}");
+        }
+        for answer in ["I don't have a playwright_navigate tool.", "I can't use Playwright. The playwright server is not available", "Sorry, I don't have access to Playwright's tools.", "I cannot connect to the MCP server at https://mcp.example.com/mcp."] {
+            assert!(access_refusal_for(answer, &named), "{answer}");
+        }
+        for answer in ["I don't have access to linear.app.", "Sorry, I cannot access https://linear.app/team from here"] {
+            assert!(access_refusal_for(answer, &["linear".to_string()]), "{answer}");
+        }
     }
     #[test]
     fn a_successful_fix_description_is_not_a_refusal() {
