@@ -9,7 +9,8 @@ use kael_shared::domain::sha256;
 use serde_json::Value;
 
 use super::super::market::{by_name, Markets};
-use super::super::{is_copy_in_use, For, State};
+use super::super::copies::take_out_new_pythons;
+use super::super::{is_copy_in_use, Files, For, State};
 use super::super::asked::Switches;
 use super::{market, named, Found, Reading, Stands};
 use crate::infrastructure::mcp_change::files::same_file;
@@ -203,7 +204,13 @@ impl Reading<'_> {
     fn is_not_the_one_of_the_yes(&self, found: &Found) -> bool {
         let Some(folder) = found.folder.as_ref().filter(|_| self.from.yeses.was_given(For::Everywhere, Provider::Claude, &found.id)) else { return false };
         let claudes = self.read.plugins.iter().filter_map(|listed| listed.by(Provider::Claude)).find(|held| held.id == found.id);
-        !claudes.is_some_and(|held| held.given.is_some() && held.files.as_ref().is_some_and(|files| is_copy_in_use(folder, &files.folder, Provider::Claude, self.end_of_all)))
+        let is_that = |files: &Files| is_copy_in_use(folder, &files.folder, Provider::Claude, self.end_of_all);
+        !claudes.filter(|held| held.given.is_some()).and_then(|held| held.files.as_ref()).is_some_and(|files| {
+            is_that(files) || self.from.is_an_ais_copy(folder) && {
+                take_out_new_pythons(folder, &files.folder);
+                is_that(files)
+            }
+        })
     }
 
     /// The person's config with what an organization sets around it: `managed_config.toml` where

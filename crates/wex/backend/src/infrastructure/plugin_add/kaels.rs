@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use super::{is_a_name, Source, ToAdd, PATIENCE};
 use crate::infrastructure::mcp_list::Provider;
 use crate::infrastructure::mcp_project_servers::settings;
-use crate::infrastructure::plugin_list::is_copy_in_use;
+use crate::infrastructure::plugin_list::is_alike;
 
 pub const NAME: &str = "kael";
 const LIST: &str = ".claude-plugin/marketplace.json";
@@ -56,7 +56,7 @@ fn change(user: &Path, edit: impl FnOnce(&mut Vec<Value>)) -> Result<(), String>
 pub fn has(user: &Path, plugin: &ToAdd) -> bool {
     let list = settings(&folder(user).join(LIST), true).ok().flatten().unwrap_or_default();
     let is_listed = list["plugins"].as_array().is_some_and(|plugins| plugins.contains(&plugin.offer.entry));
-    is_listed && (!matches!(plugin.offer.source, Source::Folder(_)) || is_copy_in_use(&plugin.folder, &folder(user).join(PLUGINS).join(&plugin.offer.name), Provider::Codex, Instant::now() + PATIENCE))
+    is_listed && (!matches!(plugin.offer.source, Source::Folder(_)) || is_alike(&plugin.folder, &folder(user).join(PLUGINS).join(&plugin.offer.name), Provider::Codex, Instant::now() + PATIENCE))
 }
 
 /// Take what Python kept while the plugin ran out of the copy of `plugin` that is there, so that the
@@ -113,15 +113,15 @@ fn clear(folder: &Path) -> Result<(), String> {
     }
 }
 
-/// Copy the files of a plugin, without its history. A link stays one, and leads nowhere where it
-/// led out of the plugin.
+/// Copy the files of a plugin, without its history and what Python kept of it. A link stays one, and leads
+/// nowhere where it led out of the plugin.
 fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
         let (kind, to) = (entry.file_type()?, to.join(entry.file_name()));
         match () {
-            () if entry.file_name() == ".git" => {}
+            () if entry.file_name() == ".git" || kind.is_dir() && entry.file_name() == PYTHONS => {}
             () if kind.is_dir() => copy(&entry.path(), &to)?,
             () if kind.is_file() => std::fs::copy(entry.path(), to).map(drop)?,
             #[cfg(unix)]

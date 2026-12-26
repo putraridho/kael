@@ -97,7 +97,9 @@ impl Reading<'_> {
         let (is_known, list) = (readable.is_some(), readable.unwrap_or_default());
         for (id, installs) in list["plugins"].as_object().into_iter().flatten() {
             let mut seen: Vec<(bool, &Value)> = Vec::new();
-            for install in counting(installs, &from.dir) {
+            let counting = counting(installs, &from.dir);
+            let is_everywhere = counting.iter().any(|install| !install["projectPath"].is_string());
+            for install in counting {
                 let which = (install["projectPath"].is_string(), &install["installPath"]);
                 if seen.contains(&which) {
                     continue;
@@ -116,7 +118,8 @@ impl Reading<'_> {
                 }, install);
                 found.is_from_here &= !claudes.asked.contains(id);
                 let is_second = seen.len() > 1;
-                self.add(found, false, |files| match from_a_market(in_claude(id, stands(id, false), files), claudes.allowed, fate) {
+                let is_another = is_everywhere && install["projectPath"].is_string() && !claudes.asked.contains(id);
+                self.add(found, false, |files| match from_a_market(if is_another { stands(id, false).into() } else { in_claude(id, stands(id, false), files) }, claudes.allowed, fate) {
                     Stands { state: State::On, .. } if is_second => State::Unused(TWICE.into()).into(),
                     stands => stands,
                 });

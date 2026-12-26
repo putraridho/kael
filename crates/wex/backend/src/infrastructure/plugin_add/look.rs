@@ -204,6 +204,12 @@ pub(super) fn to_add(mut offer: Offer, folder: PathBuf, downloads: Vec<super::Do
         if !plugin.asks_for.is_empty() {
             notes.push(format!("It asks for settings ({}). Once it is added, give them in Claude Code: /plugin", plugin.asks_for.join(", ")));
         }
+        if plugin.starts_off {
+            notes.push("In Claude Code it starts turned off, so nothing of it runs until you turn it on there.".into());
+        }
+        if have.iter().any(|listed| listed.place == Place::Project && listed.by(Provider::Claude).is_some_and(|held| held.id == id && held.files.is_some())) {
+            notes.push("Claude Code has a copy of it for this project already, and goes on using that one here.".into());
+        }
         if has_packages(&folder) {
             notes.push("Claude Code also downloads the npm packages that it lists, and runs none of their install scripts.".into());
         }

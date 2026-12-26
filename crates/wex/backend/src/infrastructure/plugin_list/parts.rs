@@ -246,7 +246,7 @@ impl Manifest {
 
     /// All that the manifest and the marketplace say, but for the words that start nothing.
     pub fn says(&self) -> String {
-        const WORDS: [&str; 14] = ["version", "description", "keywords", "category", "tags", "homepage", "repository", "license", "author", "icon", "logo", "displayName", "title", "relevance"];
+        const WORDS: [&str; 15] = ["source", "version", "description", "keywords", "category", "tags", "homepage", "repository", "license", "author", "icon", "logo", "displayName", "title", "relevance"];
         let mut whole = self.whole.clone();
         if let Some(whole) = whole.as_object_mut() {
             WORDS.iter().for_each(|word| drop(whole.remove(*word)));
