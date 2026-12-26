@@ -457,14 +457,26 @@ fn a_plugins_server_is_never_taken_for_kaels_or_for_another_plugins() {
     let home = kael_testkit::temp_folder::Dir::new();
     let one = |plugin: &str, server: &str, provider| OfPlugin { name: format!("plugin:{plugin}:{server}"), brought: Brought { plugin: plugin.into(), server: server.into() }, ..of_plugin("plugin:a:b", provider, None) };
     let shown = |plugins, project: &ProjectServers| read_from(&Sources { plugins, ..Default::default() }, project, home.path(), None, false);
-    let kaels = shown(vec![one("kit", "kaelplan", Provider::Codex), one("kit", "kaelplan", Provider::Claude)], &ProjectServers::default());
-    assert_eq!(lines(&kaels), ["Plugin plugin:kit:kaelplan: claude checking, codex checking hidden"]);
+    let kaels = shown(vec![one("kit", "kaelplan", Provider::Codex), one("kit", "kaelplan", Provider::Claude), one("kit", "kaelplan", Provider::Grok)], &ProjectServers::default());
+    assert_eq!(lines(&kaels), ["Plugin plugin:kit:kaelplan: claude checking, codex checking hidden, grok not checked"]);
     let two = shown(vec![one("x", "y:s", Provider::Codex), one("x:y", "s", Provider::Codex)], &ProjectServers::default());
     let names: Vec<_> = two.servers.iter().map(|listed| (listed.name.as_str(), listed.name_in(Provider::Codex), listed.brought.as_ref().unwrap().plugin.as_str())).collect();
     assert_eq!(names, [("plugin:x:y:s", "y:s", "x"), ("plugin:x:y:s", "s", "x:y")]);
     let off = ProjectServer { name: "maps".into(), file: ProjectFile::Codex, folder: home.path().into(), entry: json!({ "command": "x", "enabled": false }), approval: Approval::Approved, taken_by: None };
     let theirs = shown(vec![one("kit", "maps", Provider::Codex)], &ProjectServers { servers: vec![off], ..Default::default() });
-    assert!(theirs.servers[1].held[0].hidden.is_some_and(|why| why.contains("which is off, so neither runs")), "{:?}", theirs.servers);
+    assert!(theirs.servers[1].held[0].hidden.is_some_and(|why| why.contains("this project has one of the same name, which is off, so neither runs")), "{:?}", theirs.servers);
+}
+
+/// The person's own goes before the project's there, so that is the one that runs.
+#[test]
+fn a_projects_server_that_is_not_used_takes_no_plugins_place() {
+    let (home, dir) = home("unused-project", &[("codex.toml", "[mcp_servers.maps]\ncommand = 'mine'\n")]);
+    let project = ProjectServer { name: "maps".into(), file: ProjectFile::Codex, folder: dir.clone(), entry: json!({ "command": "x" }), approval: Approval::Approved, taken_by: Some(crate::infrastructure::mcp_project_servers::Owner::Person) };
+    let sources = Sources { codex: Some(home.join("codex.toml")), plugins: vec![of_plugin("plugin:kit:maps", Provider::Codex, None)], ..Default::default() };
+    let read = read_from(&sources, &ProjectServers { servers: vec![project], ..Default::default() }, &dir, None, false);
+    let _ = std::fs::remove_dir_all(&home);
+    let why = read.servers.iter().find(|listed| listed.place == Place::Plugin).unwrap().held[0].hidden;
+    assert!(why.is_some_and(|why| why.contains("you have one of the same name, which runs in its place")), "{why:?}");
 }
 
 #[test]
