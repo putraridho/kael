@@ -984,7 +984,7 @@ fn is_renamed_and_said_no_more() {
     (file["gone"], file["on"]) = (json!([]), json!({ "shop": ["demo@shop", "own@shop", "bare@shop"] }));
     write(&home.at("kael/plugins-seen.json"), &file.to_string());
     assert_eq!((holds("late@shop"), holds("own@shop")), (Some(false), None), "it came since demo was last there");
-    assert!(matches!(state("late"), State::NeedsYes(why) if why.contains("demo, which you said yes to, is gone")));
+    assert!(matches!(state("late"), State::NeedsYes(why) if why.contains("demo, which you said yes to, isn't on any more")));
     let waits = home.held("late", Provider::Claude).waits.unwrap();
     keep(&home.at("kael"), &waits.yes.unwrap()).unwrap();
     assert_eq!((state("late"), state("own")), (State::On, State::On));
@@ -1025,6 +1025,49 @@ fn has_left_and_is_listed() {
     home.claude("plugin uninstall demo@shop");
     home.claude("plugin install needy@shop --scope user");
     assert_eq!((holds("needy@shop"), home.yeses()), (Some(false), 3));
+}
+
+/// What the marketplace calls it by now can be another name than the one that Claude Code went by, and this
+/// project's own settings can still name the old one.
+#[cfg(unix)]
+#[test]
+fn one_that_was_swapped_waits_whatever_else_is_said_of_the_old_one() {
+    in_a_home("differs::is_swapped_and_called_something_else");
+}
+
+#[test]
+#[ignore = "run by one_that_was_swapped_waits_whatever_else_is_said_of_the_old_one"]
+fn is_swapped_and_called_something_else() {
+    let home = Home::here();
+    home.shop_is_a_repository();
+    let holds = |id: &str| Holds::from(&home.sources(), &[]).claude.get(id).copied();
+    let list = home.at(".claude/plugins/marketplaces/shop/.claude-plugin/marketplace.json");
+    let mut whole = String::new();
+    for (renames, here, is_named) in [(json!({ "demo": "nope" }), json!({}), false), (Value::Null, json!({ "demo@shop": false }), false), (Value::Null, json!({}), true)] {
+        let _ = std::fs::remove_file(home.at("kael/plugins-approved"));
+        write(&home.at("project/.claude/settings.local.json"), "{}");
+        assert_eq!(home.add(&home.read("o/shop", "demo"), &[Provider::Claude]), [Ok(())]);
+        write(&home.at("project/.claude/settings.local.json"), &json!({ "enabledPlugins": here }).to_string());
+        assert_eq!(holds("demo@shop"), None);
+        home.claude("plugin uninstall demo@shop");
+        home.claude("plugin install bare@shop --scope user");
+        if is_named {
+            let file = home.at(".claude/settings.json");
+            let mut now: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+            now["enabledPlugins"]["demo@shop"] = json!(false);
+            write(&file, &now.to_string());
+        }
+        if whole.is_empty() {
+            whole = std::fs::read_to_string(&list).unwrap();
+        }
+        let mut shop: Value = serde_json::from_str(&whole).unwrap();
+        shop["plugins"].as_array_mut().unwrap().retain(|entry| entry["name"] != "demo");
+        shop["renames"] = renames.clone();
+        write(&list, &shop.to_string());
+        assert_eq!(holds("bare@shop"), Some(false), "{renames} {here}");
+        write(&list, &whole);
+        home.claude("plugin uninstall bare@shop");
+    }
 }
 
 /// The last look had it on, so it is the person's own.

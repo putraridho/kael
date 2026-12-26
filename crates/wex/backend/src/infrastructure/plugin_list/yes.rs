@@ -76,7 +76,7 @@ pub(super) enum Answer {
 pub(super) enum Instead {
     /// Its marketplace gave this one its name.
     Of(String),
-    /// This one is gone, and nobody can tell what became of it.
+    /// This one is gone or off since the last look, and nobody can tell what became of it.
     MaybeOf(String),
 }
 
