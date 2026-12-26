@@ -514,8 +514,19 @@ fn has_claudes_too_in_its_home() {
     let said = home.add(&demo, &[GROK])[0].clone().unwrap_err();
     assert_eq!(said, "Grok takes demo@shop of Claude Code's before it, so Kael deleted it there again");
     assert!(home.log("grok").contains("plugin uninstall demo") && home.have().iter().all(|listed| listed.by(GROK).is_none()));
+    let script = std::fs::read_to_string(home.at("grok")).unwrap();
+    write(&home.at("grok"), &script.replacen("  \"grok uninstall\")", "  \"grok uninstall\") exit 1 ;;\n  \"grok uninstalls\")", 1));
+    let said = home.add(&demo, &[GROK])[0].clone().unwrap_err();
+    assert!(said.starts_with("Grok takes demo@shop of Claude Code's before it, and Kael couldn't delete demo there again"), "{said}");
+    let watched = script.replacen("  \"grok install\")", "  \"grok install\") cp \"$HOME/kael/plugins-approved\" \"$0.during\";", 1);
+    write(&home.at("grok"), &watched);
+    std::fs::remove_dir_all(home.at(".grok/installed-plugins")).unwrap();
     write(&settings, "{}");
-    assert_eq!(home.add(&demo, &[GROK]), [Ok(())]);
+    let fresh = home.read("~/shop", "demo");
+    assert_eq!(why(&fresh, GROK), "", "Claude Code's settings don't name that one any more, and Grok takes its own");
+    assert_eq!(home.add(&fresh, &[GROK]), [Ok(())]);
+    let during = std::fs::read_to_string(home.at("grok.during")).unwrap();
+    assert!(during.contains("\tgrok\t\"demo\"\tnothing"), "it waits for a yes should Kael end before it looks: {during}");
 
     let registry = home.at(".grok/installed-plugins/registry.json");
     let mut both: Value = serde_json::from_str(&std::fs::read_to_string(&registry).unwrap()).unwrap();

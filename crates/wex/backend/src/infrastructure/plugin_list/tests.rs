@@ -199,6 +199,12 @@ fn claudes_copy_in_a_marketplace_goes_before_the_one_that_grok_installed() {
         first(&world);
         std::fs::remove_file(world.at(".claude/plugins/installed_plugins.json")).unwrap();
         first(&world);
+        let config = std::fs::read_to_string(world.at(".grok/config.toml")).unwrap();
+        std::fs::remove_file(world.at(".grok/config.toml")).unwrap();
+        world.write(".claude/settings.json", "{}");
+        assert_eq!(world.groks().len(), 1, "the local ones name it");
+        std::fs::remove_file(world.at(".claude/settings.json")).unwrap();
+        world.write(".grok/config.toml", &config);
         std::fs::remove_file(world.at(".claude/settings.local.json")).unwrap();
         assert_eq!(world.groks(), [(own.clone(), State::On)], "Claude Code's settings don't name it");
         world.with_two_for_grok(on);
