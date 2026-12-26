@@ -8,21 +8,33 @@ use kael_backend::{Todo, TodoState};
 
 pub fn write_line(line: &PartyLine) -> String {
     let object = match line {
-        PartyLine::Joined { task, dir, mode, first, last, terminals } => json!({
-            "v": VERSION, "type": "joined", "task": task, "dir": dir, "mode": mode,
-            "first": first, "last": last, "terminals": terminals,
-        }),
+        PartyLine::Joined { task, dir, mode, first, last, terminals, epoch } => {
+            let mut object = json!({
+                "v": VERSION, "type": "joined", "task": task, "dir": dir, "mode": mode,
+                "first": first, "last": last, "terminals": terminals,
+            });
+            if !epoch.is_empty() {
+                object["epoch"] = json!(epoch);
+            }
+            object
+        }
         PartyLine::Board { tasks } => json!({
             "v": VERSION,
             "type": "board",
-            "tasks": tasks.iter().map(|t| json!({
-                "task": t.task,
-                "title": t.title,
-                "dir": t.dir,
-                "status": t.status,
-                "group": t.group,
-                "updated_ms": t.updated_ms,
-            })).collect::<Vec<_>>(),
+            "tasks": tasks.iter().map(|t| {
+                let mut task = json!({
+                    "task": t.task,
+                    "title": t.title,
+                    "dir": t.dir,
+                    "status": t.status,
+                    "group": t.group,
+                    "updated_ms": t.updated_ms,
+                });
+                if let Some(prompt) = &t.prompt {
+                    task["prompt"] = json!(prompt);
+                }
+                task
+            }).collect::<Vec<_>>(),
         }),
         PartyLine::Event(Numbered { task, n, at_ms, event }) => {
             let mut object = event_to_json(event);
@@ -53,6 +65,7 @@ pub fn parse_line(text: &str) -> Option<PartyLine> {
             first: number_of(&value, "first")?,
             last: number_of(&value, "last")?,
             terminals: number_of(&value, "terminals")? as usize,
+            epoch: text_of(&value, "epoch").unwrap_or_default().into(),
         }),
         "board" => Some(PartyLine::Board { tasks: board_tasks_of(&value)? }),
         "event" => Some(PartyLine::Event(Numbered {
@@ -82,6 +95,8 @@ pub fn write_command(command: &PartyCommand) -> String {
         PartyCommand::Open { id, task } => json!({ "v": VERSION, "type": "open", "id": id, "task": task }).to_string(),
         PartyCommand::Resolve { id, task } => json!({ "v": VERSION, "type": "resolve", "id": id, "task": task }).to_string(),
         PartyCommand::Reopen { id, task } => json!({ "v": VERSION, "type": "reopen", "id": id, "task": task }).to_string(),
+        PartyCommand::Accept { id, task } => json!({ "v": VERSION, "type": "accept", "id": id, "task": task }).to_string(),
+        PartyCommand::Dismiss { id, task } => json!({ "v": VERSION, "type": "dismiss", "id": id, "task": task }).to_string(),
     }
 }
 
@@ -106,8 +121,27 @@ pub fn parse_command(text: &str) -> Option<PartyCommand> {
         "open" => Some(PartyCommand::Open { id: text_of(&value, "id")?.into(), task: text_of(&value, "task")?.into() }),
         "resolve" => Some(PartyCommand::Resolve { id: text_of(&value, "id")?.into(), task: text_of(&value, "task")?.into() }),
         "reopen" => Some(PartyCommand::Reopen { id: text_of(&value, "id")?.into(), task: text_of(&value, "task")?.into() }),
+        "accept" => Some(PartyCommand::Accept { id: text_of(&value, "id")?.into(), task: text_of(&value, "task")?.into() }),
+        "dismiss" => Some(PartyCommand::Dismiss { id: text_of(&value, "id")?.into(), task: text_of(&value, "task")?.into() }),
         _ => None,
     }
+}
+
+const COMMANDS: &[&str] = &["send", "stop", "answer", "new_task", "open", "resolve", "reopen", "accept", "dismiss"];
+
+/// The refusal for a version-1 line [`parse_command`] could not read, when it carries an `id`
+/// to answer: every command gets exactly one `ack` or `refused`. `None`: skip the line.
+pub fn command_refusal(text: &str) -> Option<(String, &'static str)> {
+    if parse_command(text).is_some() {
+        return None;
+    }
+    let value: Value = serde_json::from_str(text).ok()?;
+    if value.get("v").and_then(Value::as_u64) != Some(VERSION) {
+        return None;
+    }
+    let id = text_of(&value, "id")?.to_string();
+    let known = text_of(&value, "type").is_some_and(|kind| COMMANDS.contains(&kind));
+    Some((id, if known { "malformed command" } else { "unknown command" }))
 }
 
 fn event_to_json(event: &PartyEvent) -> Value {
@@ -348,6 +382,7 @@ fn board_tasks_of(value: &Value) -> Option<Vec<BoardTask>> {
             status: text_of(item, "status")?.into(),
             group: text_of(item, "group")?.into(),
             updated_ms: number_of(item, "updated_ms")?,
+            prompt: text_of(item, "prompt").map(String::from),
         });
     }
     Some(tasks)
@@ -416,7 +451,7 @@ mod tests {
     #[test]
     fn every_line_survives_json_and_back() {
         let lines = [
-            PartyLine::Joined { task: "t1".into(), dir: "/p".into(), mode: "ask".into(), first: 1, last: 41, terminals: 2 },
+            PartyLine::Joined { task: "t1".into(), dir: "/p".into(), mode: "ask".into(), first: 1, last: 41, terminals: 2, epoch: String::new() },
             PartyLine::Board {
                 tasks: vec![BoardTask {
                     task: "t1".into(),
@@ -425,6 +460,15 @@ mod tests {
                     status: "working".into(),
                     group: "important".into(),
                     updated_ms: 0,
+                    prompt: None,
+                }, BoardTask {
+                    task: "s1".into(),
+                    title: "weekly deps".into(),
+                    dir: "/p".into(),
+                    status: "suggested".into(),
+                    group: "suggested".into(),
+                    updated_ms: 5,
+                    prompt: Some("Update the dependencies.".into()),
                 }],
             },
             PartyLine::Event(Numbered { task: "t1".into(), n: 1, at_ms: 7, event: PartyEvent::Terminals { count: 3 } }),
@@ -448,6 +492,8 @@ mod tests {
             PartyCommand::Open { id: "c11".into(), task: "t1".into() },
             PartyCommand::Resolve { id: "c12".into(), task: "t1".into() },
             PartyCommand::Reopen { id: "c13".into(), task: "t1".into() },
+            PartyCommand::Accept { id: "c14".into(), task: "s1".into() },
+            PartyCommand::Dismiss { id: "c15".into(), task: "s1".into() },
         ];
         for command in commands {
             let text = write_command(&command);
@@ -465,6 +511,7 @@ mod tests {
                 status: "working".into(),
                 group: "important".into(),
                 updated_ms: 0,
+                prompt: None,
             }],
         };
         assert_eq!(
@@ -491,6 +538,38 @@ mod tests {
             serde_json::from_str::<Value>(&write_command(&PartyCommand::Reopen { id: "c13".into(), task: "k1".into() })).unwrap(),
             json!({"v":1,"type":"reopen","id":"c13","task":"k1"})
         );
+    }
+
+    #[test]
+    fn slice_five_wire_shapes_match_the_spec() {
+        assert_eq!(
+            serde_json::from_str::<Value>(&write_command(&PartyCommand::Accept { id: "c14".into(), task: "s1".into() })).unwrap(),
+            json!({"v":1,"type":"accept","id":"c14","task":"s1"})
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&write_command(&PartyCommand::Dismiss { id: "c15".into(), task: "s1".into() })).unwrap(),
+            json!({"v":1,"type":"dismiss","id":"c15","task":"s1"})
+        );
+        let old = r#"{"v":1,"type":"board","tasks":[{"task":"k1","title":"t","dir":"/p","status":"working","group":"important","updated_ms":0}]}"#;
+        let Some(PartyLine::Board { tasks }) = parse_line(old) else { panic!("a board without prompts still parses") };
+        assert_eq!(tasks[0].prompt, None);
+    }
+
+    #[test]
+    fn the_epoch_rides_on_joined_and_the_hello_and_is_left_out_when_unknown() {
+        let joined = |epoch: &str| PartyLine::Joined { task: "t".into(), dir: "/p".into(), mode: "ask".into(), first: 1, last: 2, terminals: 1, epoch: epoch.into() };
+        let line = write_line(&joined("00ff00ff00ff00ff"));
+        assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["epoch"], json!("00ff00ff00ff00ff"));
+        assert_eq!(parse_line(&line), Some(joined("00ff00ff00ff00ff")));
+        let old = write_line(&joined(""));
+        assert!(!old.contains("epoch"), "an empty epoch is left out: {old}");
+        assert_eq!(parse_line(&old), Some(joined("")), "a joined from an older daemon reads as no epoch");
+
+        use kael_orchestration::interface::mcp::daemon::PartyHello;
+        let hello = PartyHello { after: 3, mode: "ask".into(), epoch: String::new() };
+        assert!(!serde_json::to_string(&hello).unwrap().contains("epoch"));
+        let read: PartyHello = serde_json::from_str(r#"{"after":3,"mode":"ask"}"#).unwrap();
+        assert_eq!(read, hello, "a hello from an older terminal has no epoch");
     }
 
     #[test]

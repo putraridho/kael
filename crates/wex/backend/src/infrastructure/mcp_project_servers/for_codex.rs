@@ -35,7 +35,7 @@ pub fn for_codex(dir: &Path, writes: bool) -> ForCodex {
     let real = files::real(dir);
     let read_from = files::up_to(&real, &root_markers(&person));
     folders.extend(read_from.iter().map(|f| f.to_string_lossy().into_owned()));
-    let no_plugins = has_no_plugins(&person) || read_from.iter().any(|folder| has_no_plugins(&config_in(folder)));
+    let no_plugins = is_off(&person, "plugins") || read_from.iter().any(|folder| is_off(&config_in(folder), "plugins"));
     ForCodex { plugins: Holds::of(dir, &[]).codex, no_plugins, ..for_codex_of(&super::read_by(super::user_dir(dir).as_deref(), dir), &folders, &person, writes) }
 }
 
@@ -137,8 +137,14 @@ fn config_in(folder: &Path) -> toml::Table {
     files::text(&folder.join(".codex/config.toml")).ok().flatten().and_then(|text| text.parse().ok()).unwrap_or_default()
 }
 
-fn has_no_plugins(config: &toml::Table) -> bool {
-    config.get("features").and_then(|features| features.get("plugins")) == Some(&toml::Value::Boolean(false))
+fn is_off(config: &toml::Table, feature: &str) -> bool {
+    config.get("features").and_then(|features| features.get(feature)) == Some(&toml::Value::Boolean(false))
+}
+
+/// Whether a config that Codex reads in `dir`, the person's or the project's, turns `feature` off.
+pub(in crate::infrastructure) fn feature_is_off(dir: &Path, feature: &str) -> bool {
+    let person = own_config();
+    is_off(&person, feature) || files::up_to(&files::real(dir), &root_markers(&person)).iter().any(|folder| is_off(&config_in(folder), feature))
 }
 
 /// The plugins that the project's own configs switch on and off for Codex, the nearest folder's
@@ -179,7 +185,7 @@ pub(super) fn own_server(person: &toml::Table, name: &str) -> Option<Value> {
 }
 
 /// The person's own `config.toml` of Codex; empty when it is missing or not valid.
-pub(super) fn own_config() -> toml::Table {
+pub(in crate::infrastructure) fn own_config() -> toml::Table {
     let text = codex_home().and_then(|home| std::fs::read_to_string(home.join("config.toml")).ok());
     text.and_then(|t| t.parse().ok()).unwrap_or_default()
 }

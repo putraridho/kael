@@ -159,7 +159,9 @@ Checked on 2026-12-26. Paths are from the repository root. `mcp/` means
 ## 6. The protocol
 
 One JSON object per line. Every object has `"v": 1`. Unknown fields are ignored.
-An unknown `type` or `kind` is skipped, never an error.
+A terminal skips an unknown `type` or `kind`, never an error. The daemon answers a
+command it cannot read, if it has an `id`, with `refused`: `unknown command` for an
+unknown `type`, `malformed command` for a known one with missing or bad fields.
 
 ### 6.1 Hello
 
@@ -177,6 +179,8 @@ pub struct PartyHello {
     pub after: u64,
     /// "ask", "edit", "plan" or "auto". Used only when the task is new.
     pub mode: String,
+    /// The `epoch` of the last `joined`. Empty: not known (an older terminal).
+    pub epoch: String,
 }
 ```
 
@@ -186,7 +190,7 @@ the open task of that folder (slice 1), or the board (slice 2 on).
 ### 6.2 Daemon to terminal
 
 ```json
-{"v":1,"type":"joined","task":"<key>","dir":"/p","mode":"ask","first":1,"last":41,"terminals":2}
+{"v":1,"type":"joined","task":"<key>","dir":"/p","mode":"ask","first":1,"last":41,"terminals":2,"epoch":"9f2c41d07ab3e815"}
 {"v":1,"type":"event","task":"<key>","n":42,"at_ms":1798250000000,"kind":"text_delta","answer":3,"text":"Hel"}
 {"v":1,"type":"ack","id":"c7","n":43}
 {"v":1,"type":"refused","id":"c8","why":"already answered"}
@@ -194,6 +198,10 @@ the open task of that folder (slice 1), or the board (slice 2 on).
 ```
 
 `joined` comes first. Then every event with `n > after`, then live events.
+`epoch` names the daemon run; event numbers start over in each. When the hello's
+`epoch` is set and differs from the daemon's, `after` counts in another run, so the
+daemon sends every event from the first. The terminal then draws the task again
+from its first event, and says Kael restarted.
 `board` is sent from slice 2: once after `joined`, and again whenever it changes.
 
 ### 6.3 Event kinds
@@ -227,8 +235,11 @@ the open task of that folder (slice 1), or the board (slice 2 on).
 Optional fields (`call`, `exit`, `provider`, `model`, `answer` of a `failover`,
 `dropped`, `nickname`, `model` and `prompt` and `message` of a `sub_agent`) are
 left out when they have no value, and read back as absent. On a `failover` or
-`moved` with `discarded` or `dropped`, the answer named there is dropped: a
-terminal takes back what it drew of it, and the daemon keeps none of it.
+`moved` with `discarded` or `dropped`, the daemon keeps none of the answers from the
+one named there on, so a terminal that joins later never sees them. A terminal that
+already drew them does not erase them: it says the text above was taken back.
+A terminal draws event text as text: escape sequences and control characters (but
+newlines and tabs) are removed first.
 
 `answer` counts the answers of a task from 1. All `text_delta` of one answer and
 its closing `text` carry the same `answer`. On `text`, a terminal replaces the
@@ -247,7 +258,9 @@ pieces it drew for that `answer` with `text`.
 ```
 
 `id` is made by the terminal. Every command gets exactly one `ack` or `refused`
-with the same `id`. Slice 1 has `send` and `stop` only. `answer` is slice 3. The
+with the same `id`. A `refused` with an empty `id` answers the hello: a terminal that
+joins straight into a suggested task gets the empty `joined`, then
+`refused` `accept or dismiss the suggestion first`, then the board. Slice 1 has `send` and `stop` only. `answer` is slice 3. The
 last four are slice 2.
 
 ## 7. The slices
@@ -496,6 +509,29 @@ Do not raise `SCHEMA`. Code in **new** file
 with `grp = suggested`. Nothing runs until the person accepts it. Accepting moves
 it to `important` and sends its text as the first message.
 
+**Built as (2026-12-26): schedules only.** The person chose schedules first (section 9).
+Pull requests (only theirs or review requested) and failed checks come later; they bring
+untrusted text, so they need a fixed prompt template, `ask` mode and redaction first.
+
+- `<config_dir>/party-schedules.json`: `id`, `dir`, `every` (interval or UTC cron, read by
+  `domain/schedule.rs`), `prompt`, optional `title`. Read by `party_schedules.rs`.
+- `sessions.db` gains `suggestions` (unique `dedup`, `state` open, accepted or dismissed)
+  and `schedule_marks`, with `CREATE TABLE IF NOT EXISTS` and no layout bump. A suggested
+  row is a `tasks` row with `grp` and `status` both `suggested`: a sixth status, only for
+  that group.
+- A new schedule starts from now. After missed slots, only the newest is suggested. One
+  open suggestion per schedule.
+- `accept` and `dismiss` commands; a board task carries `prompt` while it is suggested.
+  Accept claims the row in one transaction (one terminal wins, the other is refused
+  `already accepted`), keeps the suggestion's key, queues the text before the task is on
+  the board, and runs in the accepting terminal's mode (the person wrote the schedule).
+- `open` and `reopen` are refused on a suggested row, so no terminal can send to it;
+  `resolve` dismisses it, so an older terminal's `r` still does the right thing.
+- `PartyDoor::start` starts the watcher once per daemon; `keeps_alive` holds off the idle
+  exit while the file has a schedule, but never a newer daemon taking over.
+- The board keeps its selection on the same task when rows arrive, shows the whole text of
+  the selected suggestion, and only `a` accepts (`Enter` does not open a suggestion).
+
 ### Slice 6: other screens
 
 **Goal.** A browser shows the same tasks.
@@ -523,7 +559,7 @@ Decide it when there is a log big enough to measure.
 | Which permission mode a task has when no terminal is connected. | slice 3 |
 | How one daemon serves terminals whose settings or keys differ (F19). | slice 4 |
 | How the person is told a task needs them. | slice 4 |
-| Where suggested tasks come from first, and how GitHub reaches the machine. | slice 5 |
+| ~~Where suggested tasks come from first~~: schedules first; later pull requests only when authored by the person or their review is requested (decided 2026-12-26). How GitHub reaches the machine is still open. | slice 5 |
 
 ## 10. Rules of this repository
 

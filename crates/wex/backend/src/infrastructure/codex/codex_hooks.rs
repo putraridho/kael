@@ -50,7 +50,7 @@ impl Server {
     fn start(bin: &str) -> Result<Self, String> {
         let cannot = |e: std::io::Error| format!("it can't be started ({e})");
         let mut command = Command::new(bin);
-        command.args(super::APP_SERVER).current_dir(std::env::temp_dir()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        command.args(super::starts::WITHOUT_PLUGINS).current_dir(std::env::temp_dir()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
         let mut child = command.spawn().map_err(cannot)?;

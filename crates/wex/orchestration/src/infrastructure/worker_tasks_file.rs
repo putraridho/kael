@@ -269,6 +269,25 @@ pub fn given_up(state_dir: &Path, conversation: &str, tasks: &OpenTasks) -> bool
     .unwrap_or(false)
 }
 
+/// Whether `tasks` is still eligible for an automatic callback (not given up, not actively
+/// being called by a live process, and either never tried for this batch, marked `again`,
+/// or its prior caller process is gone).
+pub fn call_back_eligible(state_dir: &Path, conversation: &str, tasks: &OpenTasks) -> bool {
+    use super::process_liveness::ProcLiveness;
+    with_claim(state_dir, conversation, |claim| {
+        let gone = claim.as_ref().is_some_and(|c| !ProcLiveness.alive(&Owner { pid: c.pid, start: c.start }));
+        if claim.as_ref().is_some_and(|c| c.calling && !gone) {
+            return (None, false);
+        }
+        let eligible = match claim {
+            Some(c) if c.noted_ms == tasks.noted_ms => c.tries < CALL_BACK_TRIES && (c.again || gone),
+            _ => true,
+        };
+        (None, eligible)
+    })
+    .unwrap_or(false)
+}
+
 /// Where this program says that a turn of `conversation` runs in it.
 fn turn_file(state_dir: &Path, conversation: &str) -> PathBuf {
     file(&state_dir.join("workers"), conversation, &format!("turn-{}", std::process::id()))
@@ -500,6 +519,37 @@ mod tests {
         assert_eq!(open_tasks(&state, "a"), Some(tasks(0, 2, 5)));
         server_gone(&state, "a", &tasks(1, 0, 5));
         assert_eq!(open_tasks(&state, "a"), None);
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn call_back_eligible_recovers_after_caller_crash_and_respects_tries_and_live_claims() {
+        let state = unique_scratch_dir("tasks", "eligible");
+        let workers = state.join("workers");
+        let two = tasks(0, 2, 5);
+        note(&workers, "a", &two);
+        assert!(call_back_eligible(&state, "a", &two));
+        assert_eq!(take_call_back(&state, "a", &two), Taken::Yes);
+        assert!(!call_back_eligible(&state, "a", &two), "active live caller holds claim");
+        assert!(!call_back_eligible(&state, "a", &tasks(0, 3, 9)), "live caller blocks even newer batch until it finishes");
+
+        assert_eq!(call_back_ended(&state, "a"), Some(1));
+        assert!(!call_back_eligible(&state, "a", &two), "live process failed once without user answer");
+        allow_again(&state, "a");
+        assert!(call_back_eligible(&state, "a", &two), "eligible again after user answer");
+
+        assert_eq!(take_call_back(&state, "a", &two), Taken::Yes);
+        note(&workers, "a", &tasks(0, 0, 9));
+        with_claim(&state, "a", |claim| (claim.map(|c| Claim { pid: u32::MAX - 7, start: Some(1), ..c }), ()));
+        note_cut_off(&state, "a");
+        let again = open_tasks(&state, "a").unwrap();
+        assert!(again.cut_off);
+        assert!(call_back_eligible(&state, "a", &again), "dead caller is eligible to recover after note_cut_off");
+        assert_eq!(take_call_back(&state, "a", &again), Taken::Yes);
+        assert_eq!(call_back_ended(&state, "a"), Some(CALL_BACK_TRIES));
+        assert!(!call_back_eligible(&state, "a", &again), "exhausted tries is not eligible");
+        with_claim(&state, "a", |claim| (claim.map(|c| Claim { pid: u32::MAX - 7, start: Some(1), ..c }), ()));
+        assert!(!call_back_eligible(&state, "a", &again), "dead caller still respects CALL_BACK_TRIES cap");
         let _ = std::fs::remove_dir_all(&state);
     }
 }

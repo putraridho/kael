@@ -2,9 +2,18 @@
 
 use super::*;
 
-    /// The `config` object a turn's thread opens with.
+    /// The `config` object a turn's thread opens with, or `Null` when it sends none.
     fn config(b: &CodexBackend, request: &TurnRequest) -> serde_json::Value {
-        b.thread_config(request)
+        b.thread_config(request).unwrap_or_default()
+    }
+
+    /// Run a test where nobody has said yes to a plugin, whatever this machine's own Kael has.
+    fn without_a_yes(test: &str) {
+        let kael = kael_testkit::temp_folder::Dir::new();
+        let test = format!("infrastructure::codex::codex_cli::tests::command::{test}");
+        let ran = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", &test, "--ignored", "--nocapture"]).env("KAEL_CONFIG_DIR", kael.path()).output().unwrap();
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(ran.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&ran.stderr));
     }
 
     #[test]
@@ -34,21 +43,20 @@ use super::*;
 
     #[test]
     fn every_turn_runs_the_app_server_in_the_project_with_goals_off_and_no_deprecated_overrides() {
+        without_a_yes("runs_the_app_server");
+    }
+
+    #[test]
+    #[ignore = "run by every_turn_runs_the_app_server_in_the_project_with_goals_off_and_no_deprecated_overrides"]
+    fn runs_the_app_server() {
         let mut b = backend().with_network(true);
         b.set_effort(crate::Effort::High);
         b.attach_mcp(&McpAttachment { name: "kael".into(), command: "/bin/delegate_mcp".into(), args: vec![], config_path: "/x.json".into(), quiet: None });
         for session in [None, Some("thread-1")] {
             let cmd = b.command(&TurnRequest { extra_dirs: vec!["/opt/data".into()], ..req(session) });
-            assert_eq!(args(&cmd), ["app-server", "--disable", "plugins", "--disable", "goals"], "a resumed turn runs the same server, and nothing goes as a -c override");
+            assert_eq!(args(&cmd), ["app-server", "--disable", "goals"], "a resumed turn runs the same server, and nothing goes as a -c override");
             assert_eq!(cmd.as_std().get_current_dir(), Some(std::path::Path::new("/tmp/proj")));
             assert_eq!(cmd.as_std().get_program(), "codex");
-        }
-    }
-
-    #[test]
-    fn a_thread_has_the_plugins_that_its_server_starts_without_and_no_goals() {
-        for session in [None, Some("thread-1")] {
-            assert_eq!(config(&backend(), &req(session))["features"], serde_json::json!({ "goals": false, "plugins": true }));
         }
     }
 
@@ -100,6 +108,12 @@ use super::*;
 
     #[test]
     fn golden_codex_args() {
+        without_a_yes("codex_args");
+    }
+
+    #[test]
+    #[ignore = "run by golden_codex_args"]
+    fn codex_args() {
         const MASKED: &str = "# masked: the jev version, and where this machine keeps its state";
         const GOLDEN: &str = golden!("backend/codex_args.txt");
         let case = |name: &str, b: &CodexBackend, r: &TurnRequest| {

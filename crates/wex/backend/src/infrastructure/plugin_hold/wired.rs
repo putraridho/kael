@@ -16,7 +16,7 @@ use crate::infrastructure::grok::grok_cli::GrokBackend;
 use crate::infrastructure::mcp_discovery::McpScope;
 use crate::infrastructure::mcp_list::Provider;
 use crate::infrastructure::{mcp_health_check, mcp_provider_cli};
-use crate::infrastructure::plugin_list::{keep, read, CodexHook, Files, For, Parts, Server, Sources};
+use crate::infrastructure::plugin_list::{expect, keep, read, CodexHook, Files, For, Parts, Server, Sources};
 use crate::{Backend, TurnRequest};
 
 fn write(at: &Path, text: &str) {
@@ -94,14 +94,28 @@ fn a_codex_thread_goes_without_what_waits() {
 #[test]
 #[ignore = "run by a_codex_thread_goes_without_what_waits"]
 fn codex_in_its_home() {
-    let config = CodexBackend::new("codex", "workspace-write").thread_config(&turn());
-    assert_eq!(config["plugins"], json!({ "asked@m": { "enabled": false } }));
-    assert_eq!(config["features"]["plugins"], true);
+    let config = || CodexBackend::new("codex", "workspace-write").thread_config(&turn()).unwrap();
+    let args = || CodexBackend::new("codex", "workspace-write").command(&turn()).as_std().get_args().map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>();
+    assert_eq!((&config()["plugins"], config().get("features")), (&json!({ "asked@m": { "enabled": false } }), None));
     assert_eq!(Holds::of(&turn().dir, &[]).codex.len(), 1);
+    assert_eq!(args(), ["app-server", "--disable", "goals"], "no version to keep, so it starts as Codex does");
+    expect(&home().join("kael"), Provider::Claude, "mine@m").unwrap();
+    assert_eq!(args().len(), 3, "a yes for Claude is none for Codex");
+    expect(&home().join("kael"), Provider::Codex, "mine@m").unwrap();
+    assert_eq!(args(), ["app-server", "--disable", "plugins", "--disable", "goals"], "no login, so it would get OpenAI's list");
+    assert_eq!(config()["features"], json!({ "goals": false, "plugins": true }));
+    write(&home().join(".codex/auth.json"), r#"{"auth_mode":"chatgpt","tokens":{}}"#);
+    let of_the_person = std::fs::read_to_string(home().join(".codex/config.toml")).unwrap();
+    write(&home().join(".codex/config.toml"), &format!("{of_the_person}[marketplaces.\"m.y\"]\nsource_type = \"git\"\n"));
+    assert_eq!(args(), ["app-server", "-c", r#"marketplaces={"m.y"={source_type="local"}}"#, "--disable", "goals"]);
+    let of_the_project = std::fs::read_to_string(turn().dir.join(".codex/config.toml")).unwrap();
+    write(&turn().dir.join(".codex/config.toml"), &format!("{of_the_project}[features]\nremote_plugin = false\n"));
+    assert_eq!(args()[2], "plugins", "Codex gets OpenAI's list then");
+    write(&turn().dir.join(".codex/config.toml"), &of_the_project);
     for off in [home().join(".codex/config.toml"), turn().dir.join(".codex/config.toml")] {
         let was = std::fs::read_to_string(&off).unwrap();
         write(&off, &format!("{was}[features]\nplugins = false\n"));
-        assert_eq!(CodexBackend::new("codex", "workspace-write").thread_config(&turn())["features"]["plugins"], false, "{} turns them all off", off.display());
+        assert_eq!(config()["features"]["plugins"], false, "{} turns them all off", off.display());
         write(&off, &was);
     }
     write(&turn().dir.join(".codex/config.toml"), "[plugins.\"asked@m\"]\n[plugins.\"a\\\"b\u{7f}@m\"]\n".replace('\u{7f}', "\\u007f").as_str());

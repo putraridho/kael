@@ -1,6 +1,7 @@
 //! `delegate_mcp` as a planner starts it: find the daemon (starting it when none answers),
 //! say hello, then pipe the planner's lines to it and its answers back.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::time::Duration;
 
@@ -9,7 +10,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::TcpStream;
 
-use super::daemon::{address_of, read_address, Address, Hello, PartyHello, PartyRead, PartyWrite, Welcome, VERSION};
+use super::daemon::{address_of, read_address, Address, Hello, PartyHello, PartyRead, PartyWrite, Welcome, ADDRESS_PREFIX, VERSION};
 use crate::infrastructure::worker_tasks_file;
 
 /// How long a started daemon may take to answer.
@@ -17,6 +18,8 @@ const START_WITHIN: Duration = Duration::from_secs(5);
 /// How long one try to reach the daemon may take.
 const TRY_WITHIN: Duration = Duration::from_secs(2);
 
+/// File recording which live daemon's `env` currently hosts the shared party board.
+const PARTY_PIN_FILE: &str = "party-daemon.env";
 /// A connection the daemon accepted.
 pub(super) struct Linked {
     read: BufReader<OwnedReadHalf>,
@@ -61,7 +64,13 @@ async fn knock(address: Address, hello: &Hello) -> Option<Linked> {
     let hello = Hello { token: address.token, version: VERSION.to_string(), ..hello.clone() };
     let mut line = serde_json::to_string(&hello).ok()?;
     line.push('\n');
-    write.write_all(line.as_bytes()).await.ok()?;
+    tokio::time::timeout(TRY_WITHIN, async {
+        write.write_all(line.as_bytes()).await?;
+        write.flush().await
+    })
+    .await
+    .ok()?
+    .ok()?;
     let mut answer = String::new();
     tokio::time::timeout(TRY_WITHIN, read.read_line(&mut answer)).await.ok()?.ok()?;
     let welcome: Welcome = serde_json::from_str(answer.trim()).ok()?;
@@ -123,16 +132,61 @@ pub async fn connect_party(state: &Path, dir: &Path, task: Option<String>, party
     connect_party_as(state, &super::daemon::env_print(), dir, task, party, delegate_bin).await
 }
 
+fn read_party_pin(state: &Path) -> Option<String> {
+    std::fs::read_to_string(state.join(PARTY_PIN_FILE)).ok().map(|s| s.trim().to_string())
+}
+
+fn write_party_pin(state: &Path, env: &str) {
+    let _ = kael_shared::infrastructure::private_file::write_atomic(&state.join(PARTY_PIN_FILE), env);
+}
+
+async fn reach_party(state: &Path, hello: &Hello, failed: &mut HashSet<(u32, u16)>) -> Option<Linked> {
+    if let Some(pinned_env) = read_party_pin(state) {
+        if let Some(address) = read_address(state, &pinned_env).filter(|a| a.version == VERSION) {
+            let key = (address.pid, address.port);
+            if !failed.contains(&key) {
+                if let Some(linked) = knock(address, hello).await {
+                    return Some(linked);
+                }
+                failed.insert(key);
+            }
+        }
+    }
+    let files = std::fs::read_dir(state).ok()?.flatten().filter(|f| f.file_name().to_str().is_some_and(|n| n.starts_with(ADDRESS_PREFIX) && n.ends_with(".json")));
+    let mut candidates: Vec<Address> = files
+        .filter_map(|entry| {
+            let raw = std::fs::read_to_string(entry.path()).ok()?;
+            let address = serde_json::from_str::<Address>(&raw).ok()?;
+            (address.version == VERSION).then_some(address)
+        })
+        .collect();
+    candidates.sort_by(|a, b| a.env.cmp(&b.env).then_with(|| a.pid.cmp(&b.pid)).then_with(|| a.port.cmp(&b.port)));
+    for address in candidates {
+        let key = (address.pid, address.port);
+        if failed.contains(&key) {
+            continue;
+        }
+        let chosen_env = address.env.clone();
+        if let Some(linked) = knock(address, hello).await {
+            write_party_pin(state, &chosen_env);
+            return Some(linked);
+        }
+        failed.insert(key);
+    }
+    None
+}
+
 pub(super) async fn connect_party_as(state: &Path, env: &str, dir: &Path, task: Option<String>, party: PartyHello, delegate_bin: &Path) -> Option<(PartyRead, PartyWrite)> {
     let hello = Hello { env: env.to_string(), dir: dir.to_path_buf(), conversation: task, party: Some(party), ..Hello::default() };
-    if let Some(Linked { read, write }) = reach(state, &hello).await {
+    let mut failed = HashSet::new();
+    if let Some(Linked { read, write }) = reach_party(state, &hello, &mut failed).await {
         return Some((read, write));
     }
     start_daemon_from(delegate_bin, state).ok()?;
     let deadline = tokio::time::Instant::now() + START_WITHIN;
     while tokio::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(100)).await;
-        if let Some(Linked { read, write }) = reach(state, &hello).await {
+        if let Some(Linked { read, write }) = reach_party(state, &hello, &mut failed).await {
             return Some((read, write));
         }
     }

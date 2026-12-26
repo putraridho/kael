@@ -29,18 +29,24 @@ fn there(held: &Held) -> There {
     held.files.as_ref().map(|files| (files.folder.clone(), mark(&files.folder)))
 }
 
-/// Codex's plugins that are on for all projects and never had a yes, so that each would be on whatever
-/// becomes of it. While Codex works, the person's yes to what each is counts for it.
+/// Codex's plugins from the marketplace that it gets anew, which are on for all projects and never
+/// had a yes, so that each would be on whatever becomes of it. While Codex works, the person's yes to
+/// what each is counts for it.
 #[derive(Default)]
 pub(super) struct Others(Vec<(String, There)>);
 
 impl Others {
-    /// Keep those yeses: all but for the plugin `id`, and what can't have a yes waits for one in any case.
-    pub(super) fn known(from: &Sources, user: &Path, provider: Provider, had: &Has, id: &str) -> Result<Self, String> {
+    /// Keep those yeses: all but for the plugin `id`, which comes from `origin`. What can't have a yes waits
+    /// for one in any case.
+    pub(super) fn known(from: &Sources, user: &Path, provider: Provider, had: &Has, (id, origin): (&str, &Origin)) -> Result<Self, String> {
         let mut known = Self::default();
+        let market = |id: &str| id.rsplit_once('@').map(|(_, market)| market.to_string());
+        if provider != CODEX || !matches!(origin, Origin::Repo(_)) {
+            return Ok(known);
+        }
         let yeses = from.with_the_yeses_of_now().yeses;
         let was_given = |held: &Held| yeses.was_given(For::Everywhere, CODEX, &held.id);
-        for held in had.everywhere().filter(|held| provider == CODEX && held.id != id && held.state != State::Off && !was_given(held)) {
+        for held in had.everywhere().filter(|held| held.id != id && market(&held.id) == market(id) && held.state != State::Off && !was_given(held)) {
             let mut files = held.files.clone().unwrap_or_default();
             files.look_at_all(Instant::now() + PATIENCE);
             match yeses.to(For::Everywhere, CODEX, &held.id, held.files.as_ref().map(|_| &files), false) {
@@ -52,9 +58,10 @@ impl Others {
         Ok(known)
     }
 
-    /// Drop them again where the plugin is as it was.
+    /// Drop them again where the plugin is as it was. Where Kael can't look at all of one, its folder says
+    /// that, which has the version in its name.
     pub(super) fn settle(&self, user: &Path, now: &Has) -> Result<(), String> {
-        let is_as_it_was = |(id, was): &&(String, There)| !matches!(was, Some((_, None))) && now.unread.is_none() && now.own(id).is_none_or(|held| there(held) == *was);
+        let is_as_it_was = |(id, was): &&(String, There)| now.unread.is_none() && now.own(id).is_none_or(|held| there(held) == *was);
         self.0.iter().filter(is_as_it_was).try_for_each(|(id, _)| forget(user, CODEX, id))
     }
 }

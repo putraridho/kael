@@ -105,11 +105,14 @@ pub struct BoardTask {
     pub status: String,
     pub group: String,
     pub updated_ms: u64,
+    /// A suggested task's first message, shown before the person accepts it.
+    pub prompt: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum PartyLine {
-    Joined { task: String, dir: String, mode: String, first: u64, last: u64, terminals: usize },
+    /// `epoch` names the daemon run the event numbers count in; empty from an older daemon.
+    Joined { task: String, dir: String, mode: String, first: u64, last: u64, terminals: usize, epoch: String },
     Board { tasks: Vec<BoardTask> },
     Event(Numbered),
     Ack { id: String, n: u64 },
@@ -125,6 +128,8 @@ pub enum PartyCommand {
     Open { id: String, task: String },
     Resolve { id: String, task: String },
     Reopen { id: String, task: String },
+    Accept { id: String, task: String },
+    Dismiss { id: String, task: String },
 }
 
 /// Engine events to party events. The answer counter is shared by the task's turns; each

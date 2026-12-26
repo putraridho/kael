@@ -228,7 +228,9 @@ fn bring(from: &Sources, plugin: &ToAdd, was: &Held, before: Option<String>, sto
     if !had_a_yes {
         expect(user, provider, &was.id)?;
     }
-    let others = Others::known(from, user, provider, &had, &was.id)?;
+    let market = was.id.rsplit_once('@').map_or("", |(_, market)| market);
+    let origin = known_as(from, provider, market).unwrap_or_else(|| plugin.offer.origin.clone());
+    let others = Others::known(from, user, provider, &had, (&was.id, &origin))?;
     let _at_work = had.while_at_work(from, user, provider)?;
     let done = own_command::update(&from.dir, provider, &was.id, stop);
     let now = Has::now(from, provider);
