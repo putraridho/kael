@@ -119,13 +119,14 @@ impl Reading<'_> {
                 found.is_from_here &= !claudes.asked.contains(id);
                 let is_second = seen.len() > 1;
                 let is_another = is_everywhere && install["projectPath"].is_string() && !claudes.asked.contains(id);
-                let is_the_projects = claudes.turned_on.contains(id) || from.yeses.was_given(For::ThisProject, Provider::Claude, id);
+                let was_given = |given_for| from.yeses.was_given(given_for, Provider::Claude, id);
+                let is_the_projects = was_given(For::ThisProject) || was_given(For::Everywhere) && (claudes.turned_on.contains(id) || install["scope"] == "project");
                 self.add(found, false, |files| match from_a_market(match (is_another, stands(id, false)) {
                     (true, State::On) if !is_second && is_the_projects => from.of_two(Provider::Claude, id, files, end),
                     (true, on) => on.into(),
                     (_, on) => in_claude(id, on, files),
                 }, claudes.allowed, fate) {
-                    Stands { state: State::On, .. } if is_second => State::Unused(TWICE.into()).into(),
+                    Stands { state: State::On | State::NeedsYes(_), .. } if is_second => State::Unused(TWICE.into()).into(),
                     stands => stands,
                 });
             }
