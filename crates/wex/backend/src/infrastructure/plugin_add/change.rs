@@ -9,6 +9,7 @@ use kael_shared::infrastructure::settings_file;
 use kael_shared::infrastructure::system_host::SystemHost;
 use serde_json::Value;
 
+use super::along::{Along, Standing};
 use super::look::goes_before;
 use super::{is_a_name, kaels, own_command, Origin, Repo, Stop, ToAdd, FROM_MARKETPLACES, PATIENCE, STOPPED};
 use crate::infrastructure::mcp_list::{Place, Provider};
@@ -67,7 +68,8 @@ fn uses_claudes(from: &Sources, id: &str) -> bool {
 
 fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &Stop) -> Result<(), String> {
     let user = from.kael.as_deref().ok_or(NO_FOLDER)?;
-    let (read_by, id) = (plugin.of(provider)?, plugin.id_in(provider));
+    plugin.of(provider)?;
+    let id = plugin.id_in(provider);
     if stop.load(Ordering::Relaxed) {
         return Err(STOPPED.into());
     }
@@ -88,12 +90,19 @@ fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &Stop) -> Re
     expect(user, provider, &id)?;
     let done = own_command::install(&from.dir, provider, &id, plugin, stop);
     let now = Has::now(from, provider);
-    let out = |id: Option<&str>, why: Differs| Err(take_out_again(from, user, provider, id, &before.named, why));
-    let new = || now.all.iter().filter(|held| held.id != id && !before.all.iter().any(|had| had.id == held.id));
+    if let Some(why) = &now.unread {
+        return Err(format!("Kael can't tell whether it was added, and keeps it off: {why}"));
+    }
+    let along = Along::with(from, &before, &now, &id);
+    along.said_with(keep_as_read(from, user, plugin, provider, done, (&before, &now, &along)))
+}
+
+/// Keep the person's yes to what `provider` has of `plugin` `now`, when that is what they read, and
+/// delete it there again when it isn't. `done`: what the provider says of its install.
+fn keep_as_read(from: &Sources, user: &Path, plugin: &ToAdd, provider: Provider, done: Result<(), String>, (before, now, along): (&Has, &Has, &Along)) -> Result<(), String> {
+    let (read_by, id) = (plugin.of(provider)?, plugin.id_in(provider));
+    let out = |id: Option<&str>, why: Differs| Err(take_out_again(from, user, provider, id, (before, along), why));
     let Some(mut files) = now.own(&id).map(|held| held.files.clone().unwrap_or_default()) else {
-        if let Some(why) = now.unread {
-            return Err(format!("Kael can't tell whether it was added, and keeps it off: {why}"));
-        }
         forget(user, provider, &id)?;
         if let Some(claudes) = claudes_goes_first(from, provider, &id).filter(|_| done.is_ok()) {
             return out(Some(&id), Differs::Hidden(claudes));
@@ -104,25 +113,22 @@ fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &Stop) -> Re
             return out(None, Differs::Instead(instead.into_iter().map(|held| held.id.clone()).collect()));
         }
         let others: Vec<String> = others.into_iter().map(|held| held.id.clone()).collect();
-        return Err(done.err().unwrap_or_else(|| NOT_THERE.into()) + &also_new(&others));
+        let why = done.err().unwrap_or_else(|| NOT_THERE.into()) + &also_new(&others);
+        return if along.is_more() { out(None, Differs::Along(Some(why))) } else { Err(why) };
     };
     let says_now = from.plugins_of_claude().filter(|_| provider == Provider::Claude).and_then(|plugins| with_what_it_says_now(&plugins, &id, &files.folder));
     let says_more = says_now.as_ref().is_some_and(|now| !now.says_as(&read_by.files));
     let seen = says_now.unwrap_or_else(|| files.clone());
-    let came: Vec<&Held> = new().filter(|held| held.given.is_none()).collect();
-    let needed = if provider == Provider::Claude && !came.is_empty() { now.all_needed(from, &id) } else { Some(Vec::new()) };
-    let is_with_it = |held: &&Held| match provider {
-        Provider::Grok => held.files.as_ref().zip(repository(&files.folder)).is_some_and(|(other, root)| other.folder.starts_with(root)),
-        _ => needed.as_ref().is_none_or(|needed| needed.contains(&held.id)),
-    };
-    let (others, by_chance): (Vec<&Held>, Vec<&Held>) = came.into_iter().partition(is_with_it);
-    let others: Vec<String> = others.into_iter().map(|held| held.id.clone()).collect();
-    let by_chance: Vec<String> = by_chance.into_iter().filter(|_| provider == Provider::Claude).map(|held| held.id.clone()).collect();
     let out = |why: Differs| out(Some(&id), why);
-    let end = Instant::now() + PATIENCE;
-    files.look_at_all(end);
+    let is_with_it = |held: &&Held| provider == Provider::Grok && held.id != id && held.given.is_none() && !before.all.iter().any(|had| had.id == held.id) && held.files.as_ref().zip(repository(&files.folder)).is_some_and(|(other, root)| other.folder.starts_with(root));
+    let others: Vec<String> = now.all.iter().filter(is_with_it).map(|held| held.id.clone()).collect();
     if !others.is_empty() {
         return out(Differs::Others(others));
+    }
+    let end = Instant::now() + PATIENCE;
+    files.look_at_all(end);
+    if along.is_more() {
+        return out(Differs::Along(None));
     }
     if !files.parts.unread.is_empty() {
         return out(Differs::Unread(files.parts.unread));
@@ -143,7 +149,7 @@ fn add_to(from: &Sources, plugin: &ToAdd, provider: Provider, stop: &Stop) -> Re
     if held.waits.as_ref().is_some_and(|waits| waits.why == Why::Hooks) {
         trust_in_codex(held).map_err(|why| format!("it is added, but your yes to its hooks didn't reach it: {why}"))?;
     }
-    if by_chance.is_empty() { Ok(()) } else { Err(format!("it is added, but Claude Code got {} in the same moment. If you didn't add that yourself, look at it in /plugins", by_chance.join(", "))) }
+    Ok(())
 }
 
 /// Antigravity makes a plugin of its own of the folder that was read, so its files are others. What it
@@ -271,6 +277,8 @@ enum Differs {
     Unread(Vec<String>),
     /// These plugins came with it.
     Others(Vec<String>),
+    /// What changed along with it in Claude Code, and why the plugin itself isn't there where it isn't.
+    Along(Option<String>),
     /// These came, and the one that the person read didn't.
     Instead(Vec<String>),
     /// Grok takes this one of Claude Code's before it.
@@ -290,9 +298,10 @@ fn brings_more(read: &Files, installed: &Files) -> bool {
     read.parts.mark() != installed.parts.mark() || all(read).iter().zip(all(installed)).any(|(read, installed)| installed.iter().any(|name| !read.contains(name)))
 }
 
-/// Delete the plugin `id` that `provider` installed with something else than the person read, and
-/// say so. Where that fails Kael keeps it off, but the provider by itself doesn't.
-fn take_out_again(from: &Sources, user: &Path, provider: Provider, id: Option<&str>, were_named: &[String], differs: Differs) -> String {
+/// Delete the plugin `id` that `provider` installed with something else than the person read, have what
+/// came along be as it was `before`, and say so. Where that fails Kael keeps it off, but the provider by
+/// itself doesn't.
+fn take_out_again(from: &Sources, user: &Path, provider: Provider, id: Option<&str>, (before, along): (&Has, &Along), differs: Differs) -> String {
     let is_one = match &differs {
         Differs::Others(_) => false,
         Differs::Instead(all) => all.len() == 1,
@@ -303,13 +312,15 @@ fn take_out_again(from: &Sources, user: &Path, provider: Provider, id: Option<&s
         Differs::Files => ("it got other files than the ones you read".to_string(), Vec::new(), ". Open it again to read the new ones"),
         Differs::Unread(what) => (format!("Kael can't read all that it got ({})", what.join(", ")), Vec::new(), ""),
         Differs::Others(others) => (format!("it got other plugins along with it, which you haven't read ({})", others.join(", ")), others, ". Add those first"),
+        Differs::Along(None) => (along.why(), Vec::new(), along.first()),
+        Differs::Along(Some(why)) => (format!("{why}. Still, {}", along.why()), Vec::new(), along.first()),
         Differs::Instead(all) => (format!("it got something else than you read ({})", all.join(", ")), all, ". Open it again to read what is there now"),
-        Differs::Hidden(ref claudes) => (format!("Grok takes {claudes} of Claude Code's before it"), Vec::new(), ""),
+        Differs::Hidden(claudes) => (format!("Grok takes {claudes} of Claude Code's before it"), Vec::new(), ""),
     };
     let (mut left, mut are_off, mut named) = (Vec::new(), true, None);
     for id in id.map(str::to_string).into_iter().chain(all) {
         are_off &= expect(user, provider, &id).is_ok();
-        let done = if were_named.contains(&id) { own_command::uninstall(&from.dir, provider, &id, true, &Stop::default()) } else { uninstall(from, provider, &id, true, &Stop::default()) };
+        let done = if before.named.contains(&id) { own_command::uninstall(&from.dir, provider, &id, true, &Stop::default()) } else { uninstall(from, provider, &id, true, &Stop::default()) };
         let failed = is_hidden && done.is_err();
         named = done.err().filter(|why| why.starts_with(STILL_NAMED)).or(named);
         let now = Has::now(from, provider);
@@ -319,38 +330,51 @@ fn take_out_again(from: &Sources, user: &Path, provider: Provider, id: Option<&s
             let _ = forget(user, provider, &id);
         }
     }
+    if along.is_more() {
+        let (others, others_are_off) = along.undo(from, user, before, id.unwrap_or_default());
+        left.extend(others);
+        are_off &= others_are_off;
+    }
     if left.is_empty() {
         let named = named.map(|named| format!(". Careful: {named}")).unwrap_or_default();
-        return format!("{why}, so Kael deleted {} there again{then}{named}", if is_one { "it" } else { "them all" });
+        let did = if along.is_more() { along.undone(id.is_none()) } else { format!("deleted {} there again", if is_one { "it" } else { "them all" }) };
+        return format!("{why}, so Kael {did}{then}{named}");
     }
     let off = if are_off { "Kael keeps that off, but" } else { "Careful:" };
-    format!("{why}, and Kael couldn't delete {left} there again. {off} {name} itself uses it until you delete it in {name}", left = left.join(", "), name = provider.name())
+    format!("{why}, and Kael couldn't {undo} {left} there again. {off} {name} itself uses it until you do that in {name}", undo = along.undoing(), left = left.join(", "), name = provider.name())
 }
 
 /// The plugins that a provider has now.
-struct Has {
+pub(super) struct Has {
     /// Its own copies, in this project too.
     all: Vec<Held>,
     everywhere: Vec<String>,
     /// Why nobody can tell which it has, when a settings file of its own can't be read.
-    unread: Option<String>,
+    pub(super) unread: Option<String>,
+    /// How those of Claude Code stand for all projects.
+    pub(super) standing: Standing,
     /// Those that Grok's settings name as on, there or not.
     named: Vec<String>,
 }
 
 impl Has {
-    fn now(from: &Sources, provider: Provider) -> Self {
+    pub(super) fn now(from: &Sources, provider: Provider) -> Self {
         let files = match provider {
             Provider::Claude => vec![from.claude.as_ref().map(|home| home.join("settings.json")), from.plugins_of_claude().map(|plugins| plugins.join("installed_plugins.json"))],
             Provider::Codex => vec![from.codex.as_ref().map(|home| home.join("config.toml"))],
             Provider::Grok => ["config.toml", "installed-plugins/registry.json"].map(|file| from.grok.as_ref().map(|home| home.join(file))).into(),
             Provider::Antigravity => Vec::new(),
         };
-        let config = files.first().cloned().flatten().filter(|_| provider == Provider::Grok).and_then(|file| settings(&file, true).ok().flatten()).unwrap_or_default();
-        let named = config["plugins"]["enabled"].as_array().into_iter().flatten().filter_map(|name| name.as_str().map(str::to_string)).collect();
+        let read: Vec<Result<Value, String>> = files.into_iter().map(|file| file.map_or(Ok(None), |file| settings(&file, true)).map(Option::unwrap_or_default)).collect();
+        let standing = match (provider, read.as_slice()) {
+            (Provider::Claude, [Ok(on), Ok(installed)]) => Standing::read(on, installed),
+            _ => Standing::default(),
+        };
+        let config = read.first().filter(|_| provider == Provider::Grok).and_then(|config| config.as_ref().ok());
+        let named = config.and_then(|config| config["plugins"]["enabled"].as_array()).into_iter().flatten().filter_map(|name| name.as_str().map(str::to_string)).collect();
         let its_folder = from.home.as_ref().map(|home| home.join(PLUGINS_OF_ANTIGRAVITY)).filter(|folder| provider == Provider::Antigravity && folder.is_dir());
         let closed = its_folder.filter(|folder| std::fs::read_dir(folder).is_err()).map(|folder| format!("{} can't be read", folder.display()));
-        let unread = files.into_iter().flatten().find_map(|file| settings(&file, true).err()).or(closed);
+        let unread = read.into_iter().find_map(Result::err).or(closed);
         let (mut all, mut everywhere) = (Vec::new(), Vec::new());
         let read = read_in(&from.with_the_yeses_of_now(), PATIENCE);
         let unread = unread.or(read.unread.into_iter().find(|why| why == LATE));
@@ -364,16 +388,16 @@ impl Has {
                 }
             }
         }
-        Self { all, everywhere, unread, named }
+        Self { all, everywhere, unread, standing, named }
     }
 
     /// The plugins that Claude Code installs with `id`: those that it names, and those that these name.
     /// One without a marketplace is of the same one. `None` when Kael can't read what one of them names.
-    fn all_needed(&self, from: &Sources, id: &str) -> Option<Vec<String>> {
+    pub(super) fn all_needed(&self, from: &Sources, id: &str) -> Option<Vec<String>> {
         let plugins = from.plugins_of_claude()?;
         let (mut found, mut left) = (Vec::new(), vec![id.to_string()]);
         while let Some(id) = left.pop() {
-            let Some(held) = self.all.iter().find(|held| held.id == id) else { continue };
+            let Some(held) = self.all.iter().find(|held| held.id == id) else { if self.standing.names(&id) { return None } else { continue } };
             let folder = &held.files.as_ref()?.folder;
             let market = id.rsplit_once('@').map_or("", |(_, market)| market);
             for needed in comes_with_now(&plugins, &id, folder)? {
@@ -388,7 +412,7 @@ impl Has {
     }
 
     /// Its copy of the plugin `id` for all projects.
-    fn own(&self, id: &str) -> Option<&Held> {
+    pub(super) fn own(&self, id: &str) -> Option<&Held> {
         self.all.iter().find(|held| held.id == id).filter(|_| self.everywhere.iter().any(|known| known == id))
     }
 }

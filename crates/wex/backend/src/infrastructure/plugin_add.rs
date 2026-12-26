@@ -14,6 +14,7 @@ use serde_json::Value;
 use super::mcp_list::{Place, Provider};
 use super::plugin_list::{mark_of, Listed, Unpacked};
 
+mod along;
 mod change;
 mod download;
 mod kaels;
