@@ -1,0 +1,9 @@
+{"v":1,"type":"event","task":"t1","n":1,"at_ms":1798250000000,"kind":"user","text":"run the deploy"}
+{"v":1,"type":"event","task":"t1","n":2,"at_ms":1798250001000,"kind":"text_delta","answer":1,"text":"First "}
+{"v":1,"type":"event","task":"t1","n":3,"at_ms":1798250002000,"kind":"text_delta","answer":1,"text":"try"}
+{"v":1,"type":"event","task":"t1","n":4,"at_ms":1798250003000,"kind":"failover","text":"claude is out","will_retry":true,"discarded":true,"answer":1,"provider":"claude","model":"claude sonnet-5-5"}
+{"v":1,"type":"event","task":"t1","n":5,"at_ms":1798250004000,"kind":"text_delta","answer":2,"text":"Second"}
+{"v":1,"type":"event","task":"t1","n":6,"at_ms":1798250005000,"kind":"text_delta","answer":2,"text":" try"}
+{"v":1,"type":"event","task":"t1","n":7,"at_ms":1798250006000,"kind":"text","answer":2,"text":"Second try"}
+{"v":1,"type":"event","task":"t1","n":8,"at_ms":1798250007000,"kind":"turn_ended","turn":1,"status":"answered","text":"Done."}
+{"v":1,"type":"event","task":"t1","n":9,"at_ms":1798250008000,"kind":"failover","text":"the route flapped","will_retry":false,"discarded":false}
