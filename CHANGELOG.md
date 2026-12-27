@@ -4,6 +4,10 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **`kael party` now names tasks automatically, like plain `kael`.** A new task takes a short provisional title from its first message right away, then asks a cheap model for a proper title after the first answer and updates the board, web view, and saved session without blocking the next turn.
+
+- **`kael party` starts in the mode you last used instead of always asking.** It now reads the same saved mode as plain `kael` (set with `/mode` or Shift-Tab), so a default of `auto` or `edit` no longer needs a prompt for every shell command. `--mode` still wins, and with nothing saved it starts in `edit`.
+
 - **Auto mode never waits for you.** A run you leave alone in `auto` goes on until the work is done. Before, it stopped at a question and stayed there, most of all with Antigravity, which asks before every command. See [Auto mode](docs/guide.md#auto-mode).
   - **It judges what a call does, not what it names.** Reading `~/.claude`, `cat .mcp.json`, `git config user.name` or a search for the text `~/.ssh` just run. Before, each showed a card, and "always allow" didn't help.
   - **What it may not do, it skips and goes on.** That is showing a key, a password or a login; changing what runs commands later or what an AI may do, such as `~/.zshrc`, `.git/hooks`, `.mcp.json` and the AIs' settings; and what can't be undone, such as force pushes, releases, production deploys, wiping a database, and deleting outside the repository. The AI is told every reason, does the rest and says what it left out.
