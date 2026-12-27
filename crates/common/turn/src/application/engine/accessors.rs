@@ -167,6 +167,11 @@ impl Engine {
         self.mode
     }
 
+    /// What auto mode skipped in this conversation, shared with the copies of this engine.
+    pub fn skips(&self) -> &crate::application::skips::Skips {
+        &self.skips
+    }
+
     /// Applies from the next turn on. A running turn hears of it through
     /// [`Engine::follow_settings`].
     pub fn set_mode(&mut self, mode: Mode) {

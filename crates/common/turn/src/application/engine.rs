@@ -220,6 +220,13 @@ pub struct Engine {
     session_rev: Option<u64>,
     /// What a turn may do without asking (`/mode`, Shift-Tab).
     mode: Mode,
+    /// What auto mode skipped in this conversation, and what the person allowed of it since.
+    skips: super::skips::Skips,
+    /// What it skipped in the turn in progress, all attempts, for the report.
+    turn_skipped: Vec<kael_approval::domain::auto_skip::Skipped>,
+    /// The providers whose own conversation still says that nobody is there: they hear once that
+    /// somebody is again.
+    told_alone: Vec<kael_shared::ProviderId>,
     /// Whether the mode is saved with the conversation, as in a session the person sits at. A
     /// one-shot run leaves the one the conversation has.
     saves_mode: bool,

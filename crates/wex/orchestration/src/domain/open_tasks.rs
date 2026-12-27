@@ -86,6 +86,10 @@ impl OpenWork {
     }
 }
 
+/// How long auto mode waits before it tries again to collect finished work, after the first try
+/// and after the next. In the other modes the person's next message is what it waits for.
+pub const TRY_AGAIN: [(std::time::Duration, &str); 2] = [(std::time::Duration::from_secs(60), "in a minute"), (std::time::Duration::from_secs(300), "in five minutes")];
+
 #[cfg(test)]
 mod tests {
     use super::*;

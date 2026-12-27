@@ -75,10 +75,7 @@ fn plan_mode_reaches_the_running_answer_and_auto_answers_its_questions(w: &World
     p.settle(0.5)?;
     p.send("/mode auto\r")?;
     p.expect("mode: auto", 5, "the setting set at once")?;
-    p.settle(1.0)?;
-    if p.printed().contains("goes on from the work so far") {
-        fail!("auto needs no other attempt:\n{}", p.screen_tail());
-    }
+    p.expect("goes on from the work so far, now in auto mode", 5, "claude started again so that it asks about each call")?;
     p.send("/mode plan\r")?;
     p.expect("mode: plan", 5, "the setting set at once")?;
     p.expect("goes on from the work so far, now in plan mode", 5, "the running answer goes on read-only")?;

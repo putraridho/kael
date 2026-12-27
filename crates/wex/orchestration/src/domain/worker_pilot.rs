@@ -5,6 +5,8 @@
 //! and the delegate server reads them while the worker runs; a question goes the other way
 //! ([`crate::infrastructure::worker_pilot_file`] keeps both in files).
 
+use kael_backend::auto_skip::Skipped;
+
 use crate::domain::worker_step::WorkerStep;
 
 /// The longest message the person can send a worker, in bytes: well inside what one look at
@@ -67,6 +69,14 @@ pub fn restart_prompt(brief_prompt: &str, steps: &[WorkerStep], message: Option<
     out
 }
 
+/// The prompt of a worker's next run when auto mode came on while it ran: its brief and what it did.
+#[must_use]
+pub fn into_auto_prompt(brief_prompt: &str, steps: &[WorkerStep]) -> String {
+    let mut out = recap_prompt(brief_prompt, steps, "were stopped part way", "before the stop");
+    out.push_str("\n\nYou were stopped only because auto mode was turned on. Go on from there.");
+    out
+}
+
 /// The prompt of a worker's next run when the person's message came as it finished, too late
 /// for the run to read: its brief, what it did, and the message to carry on with.
 #[must_use]
@@ -80,15 +90,25 @@ pub fn continue_prompt(brief_prompt: &str, steps: &[WorkerStep], message: &str) 
 /// The prompt of a worker's single follow-up pass when a denied tool call caused its CLI to end
 /// without an answer (e.g. Antigravity ending empty on `reject_once`): keeps its brief and
 /// recaps its last steps so it preserves any edits already in the worktree and finishes
-/// without retrying or working around the denied call.
+/// without retrying or working around the denied call. `refused` is what auto mode refused it in that
+/// run, with the reasons: a CLI that ends on a refusal may not have passed them on.
 #[must_use]
-pub fn tool_denied_recovery_prompt(brief_prompt: &str, steps: &[WorkerStep]) -> String {
+pub fn tool_denied_recovery_prompt(brief_prompt: &str, steps: &[WorkerStep], refused: &[Skipped]) -> String {
     let mut out = recap_prompt(brief_prompt, steps, "stopped without an answer after a tool call was denied", "before that denial");
+    if !refused.is_empty() {
+        let lines: Vec<String> = refused.iter().rev().take(RECAP_STEPS).rev().map(|s| format!("- {}: it {}", s.summary, s.what)).map(cut).collect();
+        out.push_str(&format!("\nWhat was denied, and why:\n{}", lines.join("\n")));
+    }
     out.push_str(
         "\n\nThat command or tool call is not allowed in this worker sandbox. Do not retry it or work around it with another script or command. \
          Finish the task without it, or if your edits are already done, summarize what you changed and note which checks could not run."
     );
     out
+}
+
+/// A line of a recap, kept short.
+fn cut(line: String) -> String {
+    if line.chars().count() > RECAP_STEP_CHARS { format!("{}…", line.chars().take(RECAP_STEP_CHARS).collect::<String>()) } else { line }
 }
 
 /// The brief, what happened to the run, and its last steps.
@@ -101,7 +121,7 @@ pub(super) fn recap_prompt(brief_prompt: &str, steps: &[WorkerStep], what_happen
             WorkerStep::You(t) => Some(format!("- the person wrote: {t}")),
             WorkerStep::Result { .. } | WorkerStep::Thought(_) | WorkerStep::Note(_) => None,
         })
-        .map(|l| if l.chars().count() > RECAP_STEP_CHARS { format!("{}…", l.chars().take(RECAP_STEP_CHARS).collect::<String>()) } else { l })
+        .map(cut)
         .collect();
     let start = recap.len().saturating_sub(RECAP_STEPS);
     let mut out = String::from(brief_prompt.trim_end());
@@ -148,7 +168,12 @@ mod tests {
 
     #[test]
     fn a_tool_denied_recovery_keeps_the_brief_recaps_steps_and_forbids_workarounds() {
-        let p = tool_denied_recovery_prompt("Polish the panel.", &[WorkerStep::Tool("Edit panel.tsx".into())]);
+        let p = tool_denied_recovery_prompt("Polish the panel.", &[WorkerStep::Tool("Edit panel.tsx".into())], &[]);
+        assert!(!p.contains("What was denied"), "{p}");
+        let mut push = Skipped::request("Bash", "git push --force");
+        push.what = "force-pushes".into();
+        let why = tool_denied_recovery_prompt("Polish the panel.", &[], &[push]);
+        assert!(why.contains("What was denied, and why:\n- git push --force: it force-pushes\n"), "{why}");
         assert!(p.starts_with("Polish the panel.\n\n---\n"), "{p}");
         assert!(p.contains("after a tool call was denied") && p.contains("- ran Edit panel.tsx"), "{p}");
         assert!(p.contains("Do not retry it or work around it") && p.contains("note which checks could not run"), "{p}");

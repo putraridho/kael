@@ -210,7 +210,8 @@ impl PastOutcomes {
 
 /// Settings come from the environment or `~/.kael.env`, like every other setting.
 /// `console`: whether it can put an approval question to a person ([`Console::can_ask`];
-/// otherwise the CLIs run without the host prompt protocol) and whether it can also show the
+/// otherwise, but for auto mode where Kael answers by itself, the CLIs run without the host prompt
+/// protocol) and whether it can also show the
 /// model's own questions ([`Console::can_question`]; only then is Claude's `AskUserQuestion` left on).
 /// `past`: what past turns came to, loading since [`PastOutcomes::start`]; the engine waits
 /// for it at its first routed turn.
@@ -224,6 +225,7 @@ pub(super) fn engine_for(args: &Args, runtime: Runtime, router: Router, dir: Pat
     let mut runtime = runtime;
     runtime.attach_project(&dir);
     let mode = mode::start(args.mode, saved.mode);
+    let kael_answers = can_ask || mode == kael_approval::domain::mode::Mode::Auto;
     let routing = saved.routing.unwrap_or(true);
     let orchestrate = orchestrate::start(saved.orchestrate, is_session);
     let verify = saved.verify.clone().unwrap_or_default();
@@ -231,7 +233,7 @@ pub(super) fn engine_for(args: &Args, runtime: Runtime, router: Router, dir: Pat
     let checks = std::sync::Arc::new(kael_orchestration::infrastructure::worker_check::ProjectChecks { timeout: VERIFY_TIMEOUT });
     let mut engine = Engine::new(runtime, router, dir, kael_turn::infrastructure::engine_adapters::real())
         .with_working_tree(std::sync::Arc::new(kael_changes::infrastructure::git_tree::GitWorkingTree))
-        .with_backend_factory(Box::new(kael_providers::infrastructure::backend_factory::run_backends_with_questions(can_ask, can_question)))
+        .with_backend_factory(Box::new(kael_providers::infrastructure::backend_factory::run_backends_with_questions(kael_answers, can_question)))
         .with_enabled(routing)
         .with_mode(mode)
         .with_orchestrate(orchestrate)

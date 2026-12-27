@@ -18,6 +18,7 @@ use kael_session::domain::session_log::SessionLog;
 mod commands;
 mod handle;
 pub use handle::sessionless;
+pub(crate) use handle::IN_A_TURN;
 mod asked_name;
 pub(crate) mod own_chats;
 mod saved_session;
@@ -95,11 +96,21 @@ pub struct Repl {
     shown_before: std::collections::BTreeSet<String>,
     /// True when running non-interactively via `-p` (`one_shot`).
     pub(in crate::repl) one_shot: bool,
+    /// An AI started this Kael in its own turn: what is typed is not the person's yes
+    /// ([`Command::gives_a_yes`]).
+    ///
+    /// [`Command::gives_a_yes`]: crate::command::Command::gives_a_yes
+    pub(in crate::repl) in_a_turn: bool,
 }
 
 impl Repl {
     pub fn new(engine: Engine, console: Console, home: Option<String>, paging: bool) -> Self {
-        Self { engine, console, home, paging, last_summary: None, log: SessionLog::default(), carry: Vec::new(), state_dir: None, library: Default::default(), plan_before: Vec::new(), panel: Default::default(), before_plan: None, naming_due: false, rename_asked: false, mode_by_flag: false, mode_before_chat: None, project_servers: Default::default(), shown_before: Default::default(), one_shot: false }
+        Self { engine, console, home, paging, last_summary: None, log: SessionLog::default(), carry: Vec::new(), state_dir: None, library: Default::default(), plan_before: Vec::new(), panel: Default::default(), before_plan: None, naming_due: false, rename_asked: false, mode_by_flag: false, mode_before_chat: None, project_servers: Default::default(), shown_before: Default::default(), one_shot: false, in_a_turn: false }
+    }
+
+    pub fn with_in_a_turn(mut self, in_a_turn: bool) -> Self {
+        self.in_a_turn = in_a_turn;
+        self
     }
 
     /// A copy that runs commands while this session runs a turn ([`Engine::beside`]): it shows
@@ -125,6 +136,7 @@ impl Repl {
             project_servers: self.project_servers.clone(),
             shown_before: self.project_servers.shown.clone(),
             one_shot: self.one_shot,
+            in_a_turn: self.in_a_turn,
         }
     }
 

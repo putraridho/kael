@@ -24,10 +24,13 @@ mod turn_log;
 mod bench_turn;
 mod team;
 mod trial;
+mod unattended;
 mod uncensored;
 
-/// What the user asked, without the note every non-Claude prompt ends with.
+/// What the user asked, without the notes a prompt ends with: every one in auto mode, and every
+/// non-Claude one.
 fn asked(prompt: &str) -> &str {
+    let prompt = prompt.strip_suffix(format!("\n\n(kael: {})", kael_approval::domain::auto_skip::NOTE).as_str()).unwrap_or(prompt);
     prompt.strip_suffix(kael_shared::domain::background::with_note("").as_str()).unwrap_or(prompt)
 }
 

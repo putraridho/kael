@@ -69,6 +69,9 @@ impl Acp {
             }
             Some("tool_call" | "tool_call_update") => {
                 let Some(id) = update["toolCallId"].as_str() else { return vec![] };
+                if update["sessionUpdate"] == "tool_call" {
+                    self.begins(id);
+                }
                 let call = self.calls.entry(id.into()).or_insert_with(|| json!({}));
                 if let Some(fields) = update.as_object() {
                     for (k, v) in fields {
@@ -76,7 +79,11 @@ impl Acp {
                     }
                 }
                 let ended = matches!(call["status"].as_str(), Some("completed" | "failed"));
+                if call["status"] == "completed" {
+                    self.finished_a_call(id);
+                }
                 let mut events: Vec<Event> = self.piece_so_far().into_iter().collect();
+                events.extend(self.skips.unsaid.take());
                 events.extend(self.thought_so_far());
                 if !self.announced.contains(id) {
                     let call = &self.calls[id];

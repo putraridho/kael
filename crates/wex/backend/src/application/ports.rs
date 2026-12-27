@@ -34,12 +34,20 @@ pub trait Approver: Send + Sync {
     /// future is dropped, once per such question, never for one that was answered.
     fn withdrawn(&self, _req: &PermissionRequest) {}
 
-    /// Ask the person directly. Permission modes and remembered tool rules do not answer it.
+    /// Ask the person directly. Remembered tool rules do not answer it, and in auto mode, where
+    /// nobody is there, it is declined.
     fn elicit<'a>(&'a self, _req: &'a ElicitationRequest) -> Pin<Box<dyn Future<Output = ElicitationAnswer> + Send + 'a>> {
         Box::pin(std::future::ready(ElicitationAnswer::Cancel))
     }
 
     fn elicitation_withdrawn(&self, _req: &ElicitationRequest) {}
+
+    /// Whether nobody is there to answer now, whatever mode the turn began in; `None` when that
+    /// mode says it. Each no is then auto mode's, a hook's or a rule's, so the model is told the
+    /// reason and goes on.
+    fn unattended(&self) -> Option<bool> {
+        None
+    }
 
     /// Whoever answers the model's questions. Apart from [`Approver`]'s own methods: a
     /// question is no tool approval. The default is [`NobodyToAnswer`].
@@ -123,6 +131,14 @@ pub trait Backend: Send + Sync {
     /// ask the host in Plan mode, where Kael refuses whatever would change something.
     fn asks_host(&self, _mode: crate::Mode) -> bool {
         self.interactive()
+    }
+
+    /// What [`Approver::unattended`] says, when a run begins and before each answer.
+    fn set_unattended(&self, _unattended: Option<bool>) {}
+
+    /// What the turn consumed so far, for one that fails after a part of it was reported.
+    fn consumed(&self) -> Option<crate::Usage> {
+        None
     }
 
     /// The line (without the newline) that answers `req` on the CLI's stdin. Only called

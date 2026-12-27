@@ -19,6 +19,7 @@ pub use kael_shared::ProviderId;
 pub use kael_turn::application::cancel::Cancel;
 pub use kael_turn::application::engine::Engine;
 pub use kael_turn::application::engine::Naming;
+pub use kael_turn::application::engine::Settings;
 pub use kael_turn::application::ports::{Answer, ElicitationReply, SteerFilter, Ui};
 pub use kael_turn::application::rewind::{RewindPreview, RewindRefused, RewindReport};
 pub use kael_turn::application::turn_report::TurnReport;
@@ -28,6 +29,7 @@ pub use kael_turn::infrastructure::audit::record_report_in_trial as record_trial
 pub use kael_shared::domain::trial::{Arm, TrialFacts};
 pub use kael_turn::domain::failover::{Failover, NoRouteInfo};
 pub use kael_turn::domain::route_facts::RouteFacts;
+pub use kael_turn::infrastructure::desktop_engine::workers_skipped;
 pub use kael_turn::infrastructure::desktop_engine::{
     build_desktop_engine, catalog_models, provider_readiness, DesktopEngine, ProviderReadiness,
 };

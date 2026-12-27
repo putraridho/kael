@@ -1,5 +1,6 @@
 //! xAI Grok Build backend: `grok --single=<prompt> --output-format streaming-messages-json`,
-//! or for a delegated worker `grok agent stdio` over ACP (see [`GrokBackend::over_acp`]).
+//! or in a session, for a delegated worker and in auto mode `grok agent stdio` over ACP (see
+//! [`GrokBackend::over_acp`]).
 //!
 //! Written from the official docs only, never against a recorded run (see
 //! `tests/fixtures/grok/README.md`). Two choices follow from the docs:
@@ -12,6 +13,7 @@
 //!   [`Backend::parse_line`] cannot assemble without sharing state between turns.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use tokio::process::Command;
@@ -21,6 +23,7 @@ use crate::infrastructure::protocol::acp::{Acp, Agent};
 use crate::{Backend, Decision, ErrorKind, Event, PermissionRequest, PromptFiles, ProviderId, TurnRequest};
 use self::saved::Known;
 
+mod asks_kael;
 mod command;
 mod errors;
 pub mod key_home;
@@ -46,9 +49,12 @@ pub struct GrokBackend {
     /// Variables the child needs that may live only in `~/.kael.env` (the API key),
     /// which the child process would not otherwise see.
     extra_env: Vec<(String, String)>,
-    /// `Some` when the turn runs over ACP (`grok agent stdio`, see [`GrokBackend::over_acp`]):
-    /// its tool questions then reach the host's approver instead of being decided by the CLI.
-    acp: Option<Mutex<Acp>>,
+    /// Every turn runs over ACP (`grok agent stdio`, see [`GrokBackend::over_acp`]): its tool
+    /// questions then reach the host's approver instead of being decided by the CLI.
+    over_acp: bool,
+    acp: Mutex<Acp>,
+    /// Whether the turn that [`Backend::command`] was asked for last runs over ACP.
+    turn_over_acp: AtomicBool,
     /// `--reasoning-effort` for a headless turn, when the person set one; over ACP the same
     /// level is handed to [`Acp::set_effort`].
     effort: Option<crate::Effort>,
@@ -60,21 +66,29 @@ pub struct GrokBackend {
 
 impl GrokBackend {
     pub fn new(bin: impl Into<String>) -> Self {
-        Self { bin: bin.into(), prompts: PromptFiles::default(), extra_env: Vec::new(), acp: None, effort: None, copies: false, refused: Mutex::default() }
+        Self { bin: bin.into(), prompts: PromptFiles::default(), extra_env: Vec::new(), over_acp: false, acp: Mutex::new(Acp::for_agent(Agent::Grok)), turn_over_acp: AtomicBool::new(false), effort: None, copies: false, refused: Mutex::default() }
     }
 
     /// Run over ACP (`grok agent stdio`) instead of headless `--single`. Headless Grok decides
     /// shell commands itself and denies them with nobody to ask; over ACP each question goes to
     /// the host's approver, so interactive sessions and delegated workers use ACP while
-    /// non-interactive runs (`-p`, piped input) keep headless `--single`.
+    /// non-interactive runs (`-p`, piped input) keep headless `--single`, but in auto mode, where
+    /// Kael answers without a person. VERIFIED against grok 1.0.116 (2026-12-26): headless, the
+    /// first command that does more than read ends the run with `cancelled`.
     pub fn over_acp(mut self) -> Self {
-        self.acp = Some(Mutex::new(Acp::for_agent(Agent::Grok)));
+        self.over_acp = true;
+        *self.turn_over_acp.get_mut() = true;
         self
     }
 
-    /// A poisoned lock only means an earlier parse panicked; `start` resets the state.
+    fn is_over_acp(&self, mode: crate::Mode) -> bool {
+        self.over_acp || mode == crate::Mode::Auto
+    }
+
+    /// The conversation of a turn that runs over ACP. A poisoned lock only means an earlier parse
+    /// panicked; `start` resets the state.
     fn acp(&self) -> Option<MutexGuard<'_, Acp>> {
-        self.acp.as_ref().map(|m| m.lock().unwrap_or_else(PoisonError::into_inner))
+        self.turn_over_acp.load(Ordering::SeqCst).then(|| self.acp.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// Pass these variables to the CLI (see `extra_env`).
@@ -130,13 +144,19 @@ impl Backend for GrokBackend {
     }
 
     fn command(&self, req: &TurnRequest) -> Command {
-        if self.acp.is_none() {
+        self.turn_over_acp.store(self.is_over_acp(req.mode), Ordering::SeqCst);
+        if !self.is_over_acp(req.mode) {
             return self.turn_command(req);
         }
         let mut cmd = Command::new(&self.bin);
         let env = self.env(req);
         let is_held = env.len() > self.extra_env.len();
-        cmd.args(if is_held { &["agent", "--no-leader", "stdio"][..] } else { &["agent", "stdio"] }).current_dir(&req.dir).envs(env);
+        let asks_kael = (req.mode == crate::Mode::Auto).then(|| asks_kael::plugin(&req.dir)).flatten();
+        cmd.arg("agent").args((is_held || asks_kael.is_some()).then_some("--no-leader"));
+        if let Some(plugin) = asks_kael {
+            cmd.arg("--plugin-dir").arg(plugin);
+        }
+        cmd.arg("stdio").current_dir(&req.dir).envs(env);
         if std::env::var_os(MCP_START_ENV).is_none() {
             cmd.env(MCP_START_ENV, "blocking");
         }
@@ -176,11 +196,15 @@ impl Backend for GrokBackend {
     }
 
     fn interactive(&self) -> bool {
-        self.acp.is_some()
+        self.over_acp
+    }
+
+    fn asks_host(&self, mode: crate::Mode) -> bool {
+        self.is_over_acp(mode)
     }
 
     fn supports_mcp(&self) -> bool {
-        self.acp.is_some()
+        self.over_acp
     }
 
     fn attach_mcp(&mut self, mcp: &crate::McpAttachment) {
@@ -190,7 +214,7 @@ impl Backend for GrokBackend {
     }
 
     fn refine_capabilities(&self, capabilities: &mut crate::Capabilities) {
-        if let Some(acp) = self.acp() {
+        if let Some(acp) = self.acp().filter(|_| self.over_acp) {
             acp.refine_capabilities(capabilities);
             return;
         }
@@ -213,6 +237,16 @@ impl Backend for GrokBackend {
         self.acp().map(|mut acp| acp.drain()).unwrap_or_default()
     }
 
+    fn set_unattended(&self, unattended: Option<bool>) {
+        if let Some(mut acp) = self.acp() {
+            acp.set_unattended(unattended);
+        }
+    }
+
+    fn consumed(&self) -> Option<crate::Usage> {
+        self.acp()?.consumed()
+    }
+
     fn permission_response(&self, req: &PermissionRequest, decision: &Decision) -> Option<String> {
         self.acp()?.answer(req, decision).map(|line| line.trim_end_matches('\n').to_string())
     }
@@ -227,16 +261,12 @@ impl Backend for GrokBackend {
 
     fn copy_session(&mut self, started_in: Option<&std::path::Path>) -> bool {
         self.copies = true;
-        if let Some(mut acp) = self.acp() {
-            acp.copy_session(started_in);
-        }
+        self.acp.lock().unwrap_or_else(PoisonError::into_inner).copy_session(started_in);
         true
     }
 
     fn set_effort(&mut self, effort: crate::Effort) {
         self.effort = Some(effort);
-        if let Some(mut acp) = self.acp() {
-            acp.set_effort(effort);
-        }
+        self.acp.lock().unwrap_or_else(PoisonError::into_inner).set_effort(effort);
     }
 }

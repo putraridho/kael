@@ -1,8 +1,10 @@
 //! The permission mode of a session, like Claude Code's: how much a turn may do without
 //! asking. One value is shared by the line editor (Shift-Tab cycles it), `/mode`, the
-//! engine (which passes it to every turn) and the approver (which answers in [`Mode::Auto`]).
+//! engine (which passes it to every turn) and the approver (which asks nobody in [`Mode::Auto`]).
 //!
-//! [`Mode::Auto`] approves tool requests without prompting or saving permission rules.
+//! In [`Mode::Auto`] the person has left the agent to work alone, so nothing waits for them: a tool
+//! call runs, but for what [`crate::domain::auto_guard`] refuses, which is skipped and listed for
+//! later (`/skipped`). No permission rule is saved.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -20,7 +22,8 @@ pub enum Mode {
     Edit,
     /// Read and plan only; the model proposes a plan and changes nothing (`plan`).
     Plan,
-    /// Edits and tool requests are accepted without prompting.
+    /// Nobody is asked: edits and tool requests run, what is too risky is skipped, and the model
+    /// answers its own questions.
     Auto,
 }
 
@@ -42,7 +45,7 @@ impl Mode {
             Mode::Ask => "asks before every edit and command",
             Mode::Edit => "changes files freely, asks before some commands",
             Mode::Plan => "plans only, changes nothing",
-            Mode::Auto => "accepts edits and tool requests without asking",
+            Mode::Auto => "works alone, and skips what is too risky",
         }
     }
 

@@ -19,7 +19,7 @@ use crate::views::plugin_screen::{in_the_shell, Shelf};
 /// Do what `words` say in the folder `dir`. `yes`: without a question. Exit code: 0 done or shown, 1
 /// refused or failed, 2 not confirmed.
 pub fn run(words: &[String], yes: bool, dir: &Path, style: Style, width: usize) -> i32 {
-    let who = who_answers(yes, std::io::stdin().is_terminal(), std::env::var_os(kael_backend::TURN_MARK_VAR).is_some());
+    let who = who_answers(yes, std::io::stdin().is_terminal(), kael_backend::is_in_a_turn());
     let (stop, is_asking) = (Stop::default(), Arc::new(AtomicBool::new(false)));
     stop_on_ctrl_c(stop.clone(), is_asking.clone());
     let ask = |question: &str| {
@@ -59,7 +59,7 @@ enum Who {
     InATurn,
 }
 
-const IN_A_TURN: &str = "an AI's turn runs this, and only you can say yes. Run it yourself in a terminal";
+const IN_A_TURN: &str = "an AI's turn runs this (KAEL_TURN is set), and only you can say yes. Run it yourself in a terminal";
 
 impl Who {
     /// Why nothing is changed at all, also not what comes without a question.

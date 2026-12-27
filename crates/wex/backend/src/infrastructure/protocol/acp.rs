@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 mod permission;
 mod capabilities;
 mod elicitation;
+mod go_on;
 mod prompt_usage;
 mod tool_row;
 #[cfg(test)]
@@ -19,6 +20,7 @@ mod update;
 use crate::infrastructure::gemini::gemini_cli::errors::inline_quota_notice;
 use crate::infrastructure::gemini::gemini_cli::stream_events::finish_or_empty;
 use crate::infrastructure::image_file::inline_images;
+use crate::infrastructure::usage_measurement::add;
 use crate::{Event, Measurement, McpAttachment, TurnRequest, Usage};
 use kael_approval::domain::mode::Mode;
 
@@ -92,7 +94,10 @@ pub(crate) struct Acp {
     /// Where the piece being written starts in `text`: what came before it was sent as
     /// [`Event::Text`] when a tool call ended it (see [`Acp::piece_so_far`]).
     piece_start: usize,
+    /// The turn's consumption; before its last prompt ends, what is known of the context.
     usage: Usage,
+    /// What the turn's finished prompts consumed; `None` before the first ends.
+    consumed: Option<Usage>,
     outbound: Vec<String>,
     calls: HashMap<String, Value>,
     /// Calls whose tool row was sent: a call is announced once it says what it does.
@@ -106,6 +111,13 @@ pub(crate) struct Acp {
     elicitations: HashMap<String, Value>,
     mode: String,
     active: bool,
+    /// The request id of the prompt that runs: a turn has more than one when the agent stopped at
+    /// something auto mode left out (see [`go_on`]).
+    prompt_id: u64,
+    skips: go_on::Skips,
+    /// Whether nobody is there to answer, when that isn't what the turn's mode says (see
+    /// [`crate::Backend::set_unattended`]).
+    unattended: Option<bool>,
     /// Set as a session config option before the prompt. Grok: its `reasoning_effort` (`grok
     /// agent stdio` takes no `--reasoning-effort` flag and ignores the global one, checked
     /// against grok 1.0.100 on 2026-12-04). Antigravity: the option its `session/new` answer
@@ -155,6 +167,15 @@ const RESOURCE_NOT_FOUND: i64 = -32002;
 fn is_lost(error: &Value) -> bool {
     error["code"] == RESOURCE_NOT_FOUND || matches!(error["data"]["code"].as_str(), Some("FS_NOT_FOUND" | "not_found"))
 }
+
+/// The mode for edit, as different versions name it.
+const ACCEPTS_EDITS: &[&str] = &["accept-edits", "auto_edit", "autoEdit"];
+
+/// The mode for auto: the one that asks about each edit too, so that Kael, which answers at once,
+/// can skip one of `.git/hooks` or `.mcp.json`. Not Antigravity's own `auto`
+/// (<https://antigravity.google/docs/cli/acp/>): that one runs some commands outside its sandbox
+/// without a question (google-antigravity/antigravity-cli issue 1964).
+const ASKS_ABOUT_ALL: &[&str] = &["default", "ask", "accept-edits", "auto_edit", "autoEdit"];
 
 /// Told to a planner whose agent refused the delegate tool, so it does the work itself.
 const MCP_REFUSED_NOTE: &str = "the delegate tool could not be attached this turn, so there are no workers: do every part of the task yourself.";
@@ -315,6 +336,20 @@ impl Acp {
         (!dirs_ok && !req.extra_dirs.is_empty()).then(|| vec![Event::Failed { message: format!("{} can't reach the session's other folders", self.agent.label()) }])
     }
 
+    pub fn set_unattended(&mut self, unattended: Option<bool>) {
+        self.unattended = unattended;
+    }
+
+    /// Whether nobody is there to answer.
+    fn nobody_there(&self) -> bool {
+        self.unattended.unwrap_or_else(|| self.request.as_ref().is_some_and(|req| req.mode == Mode::Auto))
+    }
+
+    /// What the prompts that ended consumed, when the agent said it.
+    pub fn consumed(&self) -> Option<Usage> {
+        self.consumed.filter(|usage| usage.measurement != Measurement::Unavailable)
+    }
+
     pub fn drain(&mut self) -> Vec<String> {
         std::mem::take(&mut self.outbound)
     }
@@ -333,6 +368,7 @@ impl Acp {
                 "session/update" => self.update(&ev["params"]),
                 "session/request_permission" => self.permission(ev),
                 "elicitation/create" if ev.get("id").is_some() => self.elicit(ev),
+                "_x.ai/exit_plan_mode" | "_x.ai/ask_user_question" if ev.get("id").is_some() && self.asks_grok_in_auto() => self.groks_own_question(method, ev),
                 "$/cancel_request" => self.cancel_elicitation(&ev["params"]["requestId"]),
                 _ if ev.get("id").is_some() => {
                     self.outbound.push(format!(
@@ -382,6 +418,7 @@ impl Acp {
             return self.parse_deepseek(&req, id, result);
         }
         match id {
+            _ if id == self.prompt_id => return self.finish_prompt(result),
             1 => {
                 if result["protocolVersion"] != 1 {
                     return vec![Event::Failed { message: format!("{label} does not support protocol version 1") }];
@@ -429,7 +466,8 @@ impl Acp {
                 }
                 let aliases: &[&str] = match req.mode {
                     Mode::Ask => &["default", "ask"],
-                    Mode::Edit | Mode::Auto => &["accept-edits", "auto_edit", "autoEdit"],
+                    Mode::Edit => ACCEPTS_EDITS,
+                    Mode::Auto => ASKS_ABOUT_ALL,
                     Mode::Plan => &["plan"],
                 };
                 let modes = result["modes"]["availableModes"].as_array();
@@ -452,7 +490,6 @@ impl Acp {
                 None => self.send_prompt(&req, 5),
             },
             6 => self.send_prompt(&req, 5),
-            5 => return self.finish_prompt(result),
             _ => {}
         }
         vec![]
@@ -510,6 +547,7 @@ impl Acp {
     /// reasoning effort are `session/set_config_option` requests, and only then the prompt.
     fn parse_deepseek(&mut self, req: &TurnRequest, id: u64, result: &Value) -> Vec<Event> {
         match id {
+            _ if id == self.prompt_id => return self.finish_prompt(result),
             1 => {
                 if result["protocolVersion"] != 1 {
                     return vec![Event::Failed { message: "dsh ACP does not support protocol version 1".into() }];
@@ -550,7 +588,6 @@ impl Acp {
                 None => self.send_prompt(req, 5),
             },
             4 => self.send_prompt(req, 5),
-            5 => return self.finish_prompt(result),
             _ => {}
         }
         vec![]
@@ -562,6 +599,7 @@ impl Acp {
     fn send_prompt(&mut self, req: &TurnRequest, id: u64) {
         let prompt = self.prompt_blocks(req);
         self.active = true;
+        self.prompt_id = id;
         self.text.clear();
         self.piece_start = 0;
         self.calls.clear();
@@ -592,30 +630,54 @@ impl Acp {
         blocks
     }
 
-    /// The finished prompt: a non-`end_turn` stop is a failure; otherwise report the running
-    /// calls, the consumption, and the answer.
+    /// The finished prompt. One that ended at something auto mode left out is followed by another
+    /// (see [`go_on`]), and the turn goes on. What the agent said last may have been its whole
+    /// answer, so that piece stays open: when nothing was left to do, the next prompt only adds to it. Else a non-`end_turn` stop is a failure, unless a
+    /// skip is what stopped an agent that had something to say; otherwise report the running calls,
+    /// the consumption, and the answer.
     fn finish_prompt(&mut self, result: &Value) -> Vec<Event> {
         self.active = false;
         self.elicitations.clear();
-        if result["stopReason"] != "end_turn" {
-            return vec![Event::Failed {
-                message: format!("{} stopped: {}", self.agent.label(), result["stopReason"].as_str().unwrap_or("unknown reason")),
-            }];
+        let stop = result["stopReason"].as_str().unwrap_or("unknown reason");
+        let at_a_skip = self.stopped_at_a_skip(stop);
+        let failed = vec![Event::Failed { message: format!("{} stopped: {stop}", self.agent.label()) }];
+        if stop != "end_turn" && !at_a_skip {
+            return failed;
         }
-        let running = self.calls.values().filter(|c| c["kind"] == "execute" && c["status"] == "in_progress").count();
-        let mut out: Vec<Event> = self.thought_so_far().into_iter().collect();
-        out.extend(self.results_in_order(true));
-        out.extend(self.piece_so_far());
-        out.extend(kael_shared::domain::background::notice(running, false).filter(|_| running > 0).map(Event::Hint));
-        if let Some(usage) = prompt_usage::reported(&result["usage"], self.usage.context_tokens,
-                self.usage.window_tokens) {
-            self.usage = usage;
-        }
+        let nothing_known = Usage { measurement: Measurement::Unavailable, context_tokens: self.usage.context_tokens, window_tokens: self.usage.window_tokens, ..Usage::default() };
+        let prompt = prompt_usage::of_the_prompt(result, self.usage.context_tokens, self.usage.window_tokens).unwrap_or(nothing_known);
+        let consumed = self.consumed.map_or(prompt, |before| add(before, prompt));
+        self.consumed = Some(consumed);
         if self.agent == Agent::Antigravity {
             if let Some(notice) = inline_quota_notice(&self.text) {
                 return vec![Event::Failed { message: notice.to_string() }];
             }
         }
+        let mut out: Vec<Event> = self.thought_so_far().into_iter().collect();
+        out.extend(self.close_refused());
+        let (piece, had_an_answer) = (self.piece_start, stop == "end_turn" && self.spoke_after_the_skip());
+        let said = self.piece_so_far();
+        if at_a_skip {
+            if let Some(went_on) = self.go_on(stop) {
+                if had_an_answer {
+                    self.piece_start = piece;
+                    self.skips.unsaid = Some(went_on);
+                    out.push(Event::TextDelta("\n\n".into()));
+                } else {
+                    out.extend(said);
+                    out.push(went_on);
+                }
+                return out;
+            }
+            if !matches!(stop, "end_turn" | "cancelled" | "refusal") {
+                return failed;
+            }
+        }
+        out.extend(self.results_in_order(true));
+        out.extend(said);
+        let running = self.calls.iter().filter(|(id, call)| self.still_runs(id, call)).count();
+        out.extend(kael_shared::domain::background::notice(running, false).filter(|_| running > 0).map(Event::Hint));
+        self.usage = consumed;
         out.push(finish_or_empty(&self.text, self.session.clone(), self.usage, ""));
         out
     }

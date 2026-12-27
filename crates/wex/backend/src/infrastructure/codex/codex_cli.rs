@@ -50,6 +50,8 @@ struct TurnState {
     outbound: Vec<String>,
     /// The last `thread/tokenUsage/updated`.
     token_usage: Value,
+    /// What a resumed thread had consumed before this turn (see [`CodexBackend::turn_usage`]).
+    used_before: Value,
     /// The last error the server will not retry, for a turn that fails without one.
     last_error: Option<String>,
     /// The files each patch changes, by item id, for its approval question.
@@ -74,6 +76,8 @@ struct TurnState {
     steers: std::collections::HashMap<u64, String>,
     /// How many `turn/steer` requests this turn has sent.
     next_steer_id: u64,
+    /// See [`Backend::set_unattended`]; `None`: as the turn's mode says.
+    unattended: Option<bool>,
 }
 
 /// `on`, `true`, `yes` or `1`, in any case.
@@ -210,6 +214,10 @@ impl Backend for CodexBackend {
 
     fn interactive(&self) -> bool {
         true
+    }
+
+    fn set_unattended(&self, unattended: Option<bool>) {
+        self.state().unattended = unattended;
     }
 
     /// `turn/steer` adds a typed message to the running turn, as Claude Code's stdin does.

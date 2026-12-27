@@ -286,7 +286,7 @@ impl Delegator {
             .collect();
         (!kept.is_empty()).then(|| {
             format!(
-                "No task is left for these workers, but they finished and their changes are kept, not merged, and may not have been tested. \
+                "No task is left for these workers, but they ended and their changes are kept, not merged, and may not be finished or tested. \
                  Read each with show_diff, then merge or discard it:\n{}",
                 kept.join("\n")
             )

@@ -94,7 +94,8 @@ pub trait Ui: Send {
     /// answer before it resolves abandons the question (the CLI withdrew it): the UI stops
     /// listening for a key at once, and [`Ui::permission_withdrawn`] follows. A UI that
     /// cannot ask keeps this default, so a run with no terminal denies at once and never
-    /// waits for an answer nobody gives.
+    /// waits for an answer nobody gives. In auto mode nothing is asked: the engine allows a call or
+    /// skips it.
     fn ask_permission(&mut self, _req: &PermissionRequest, _offer: &Offer) -> Answer {
         Box::pin(std::future::ready(Some(Decision::Deny { reason: backend::NO_ONE_TO_ASK.to_string() })))
     }
@@ -113,11 +114,13 @@ pub trait Ui: Send {
     /// once per such question, never for one that was answered.
     fn permission_withdrawn(&mut self, _req: &PermissionRequest) {}
 
-    /// The person picked auto mode while the question was open, which allows it: a hint saying so
-    /// follows.
-    fn permission_allowed_by_mode(&mut self, _req: &PermissionRequest) {}
+    /// The person picked auto mode while the question was open, which settles it: take it off the
+    /// screen. A hint follows that says whether the call was allowed or skipped.
+    fn permission_settled_by_mode(&mut self, _req: &PermissionRequest) {}
 
-    /// A server asks for information. This is never settled by tool permission policy.
+    /// A server asks for information. Rules for tools never answer it. In auto mode nobody is
+    /// there to: the engine declines without calling this, and takes back an open one with
+    /// [`Ui::elicitation_withdrawn`] when the person picks auto mode.
     fn elicit(&mut self, _req: &backend::ElicitationRequest) -> ElicitationReply {
         Box::pin(std::future::ready(backend::ElicitationAnswer::Cancel))
     }
@@ -125,7 +128,9 @@ pub trait Ui: Send {
     fn elicitation_withdrawn(&mut self, _req: &backend::ElicitationRequest) {}
 
     /// The model asks the person questions (Claude's `AskUserQuestion`), one answer per
-    /// question in order. Never settled by permission mode or rules. Like
+    /// question in order. Rules for tools never answer them. In auto mode the engine has the model
+    /// choose for itself instead of calling this, and takes open ones back with
+    /// [`Ui::questions_withdrawn`] when the person picks it. Like
     /// [`Ui::ask_permission`] it may be dropped (the CLI withdrew it), and
     /// [`Ui::questions_withdrawn`] follows. A UI that cannot ask keeps this default: the
     /// questions are refused at once, saying nobody is there to answer.

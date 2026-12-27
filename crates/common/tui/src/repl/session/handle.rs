@@ -10,10 +10,17 @@ use crate::repl::session_cmds;
 use crate::views::status_facts as views;
 use kael_routing::domain::decide::Pin as ModelPin;
 
+/// Told instead of a yes that an AI gave itself.
+pub(crate) const IN_A_TURN: &str = "an AI's turn runs this Kael (KAEL_TURN is set), and only you can say yes to that. Type it in a terminal of your own";
+
 impl Repl {
     /// Run one line's worth of input.
     pub async fn handle(&mut self, cmd: Command, io: &mut Io<'_>) -> Flow {
         let style = self.out_style();
+        if self.in_a_turn && cmd.gives_a_yes(self.console.full_screen()) {
+            self.console.out(&format!("{} {IN_A_TURN}", Notice::Failed.paint(style)));
+            return Flow::Continue;
+        }
         match cmd {
             Command::Empty => {}
             Command::Quit => return Flow::Quit,
@@ -145,6 +152,7 @@ impl Repl {
                 self.diff(args.as_deref(), running, io);
             }
             Command::Rewind(turn) => self.rewind(turn, io),
+            Command::Skipped(cmd) => return self.skipped(cmd, io).await,
             Command::Fork(message) => self.fork(message),
             Command::Undo => self.undo(io).await,
             Command::Ext(cmd) => return self.ext_command(cmd, io).await,

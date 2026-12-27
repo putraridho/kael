@@ -22,7 +22,7 @@ pub enum Startup {
     Done(i32),
     Key { action: KeyAction, no_color: bool },
     /// `kael party`: a terminal onto the daemon's party task of `dir`.
-    Party { dir: PathBuf, mode: kael_approval::domain::mode::Mode, web: bool, no_color: bool },
+    Party { dir: PathBuf, mode: Option<kael_approval::domain::mode::Mode>, web: bool, no_color: bool },
     Run(Box<RunState>),
 }
 
@@ -100,11 +100,12 @@ pub async fn run_prepared(startup: Startup) -> i32 {
         Startup::Done(code) => return code,
         Startup::Key { action, no_color } => return crate::app::key_setup::key_command(action, no_color).await,
         Startup::Party { dir, mode, web, no_color } => {
+            let mode = mode.map_or("", |mode| mode.name());
             if web {
-                return crate::app::party::party_web_command(&dir, mode.name()).await;
+                return crate::app::party::party_web_command(&dir, mode).await;
             }
             let style = if no_color { Style::off() } else { Style::detect(std::io::stdout().is_terminal()) };
-            return crate::app::party::party_command(&dir, mode.name(), style).await;
+            return crate::app::party::party_command(&dir, mode, style).await;
         }
         Startup::Run(run) => *run,
     };

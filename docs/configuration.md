@@ -165,9 +165,12 @@ and every tool of an MCP server, since Kael can't tell which of them only read. 
 earlier, `CODE_ALLOWED_TOOLS` and your Claude Code `allow` rules don't change that. To have a plan
 carried out, leave the mode first.
 
+`auto` never waits for you: a call runs or is skipped at once, and `/skipped` lists what was skipped.
+See [Auto mode](guide.md#auto-mode).
+
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `CODE_ALLOWED_TOOLS` | unset | Extra tools Claude may use without asking, for example `"Bash(cargo test) Bash(git status)"`. |
+| `CODE_ALLOWED_TOOLS` | unset | Tools that may be used without asking, for example `"Bash(cargo test) Bash(git status)"`. In `auto` it allows commands that can't be undone, but no keys and no settings. |
 | `CODE_CLAUDE_TOOLS` | a lean coding set | Claude Code's built-in tools offered to the model. Unset: Bash, Read, Edit, Write, Glob, Grep, WebFetch and WebSearch (plus AskUserQuestion and ExitPlanMode where they are needed), which sends about 8k fewer tokens with every Claude turn. `all` restores Claude Code's default set (Agent, Skill, ...), or list the tools, for example `Bash,Read,Edit,Write,Glob,Grep,Agent,Skill`. |
 | `CODEX_SANDBOX` | `workspace-write` | The Codex sandbox: `read-only` or `workspace-write`. Anything else is ignored. |
 | `CODEX_NETWORK` | `on` | Lets Codex commands use the network and open local ports (vitest, dev servers, `gh`, `git push`). The workspace-write sandbox still confines file writes. `off` closes them. |

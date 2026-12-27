@@ -89,7 +89,7 @@ fn each_mode_sends_its_sandbox_and_approval_policy_and_never_less_sandbox() {
     for (mode, sandbox, policy) in [
         (Mode::Ask, "workspace-write", "untrusted"),
         (Mode::Edit, "workspace-write", "on-request"),
-        (Mode::Auto, "workspace-write", "on-request"),
+        (Mode::Auto, "workspace-write", "untrusted"),
         (Mode::Plan, "read-only", "never"),
     ] {
         for session in [None, Some("thread-1")] {

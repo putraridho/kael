@@ -220,7 +220,8 @@ fn tool_denied_text(provider: &str, model: &str) -> KindText {
         hint: None,
         block_title: "A tool was denied",
         steps: vec![
-            "Run it in a regular Kael session, where Kael asks you before a tool runs".into(),
+            "Send a message to go on with the rest".into(),
+            "After auto mode skipped something, in Kael's own terminal: `/skipped` shows it and lets you allow it".into(),
             "Or allow the tool ahead of time (advanced: `CODE_ALLOWED_TOOLS`, e.g. \"Bash(python3 *)\")".into(),
         ],
     }

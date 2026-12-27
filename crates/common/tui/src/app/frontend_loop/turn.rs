@@ -66,7 +66,7 @@ pub(super) fn start_call_back(idle: &mut Option<(Repl, Stops)>, beside: &mut Bes
 /// conversation has to be known while it runs, also when it is the first line of one.
 fn may_start_a_turn(cmd: &commands::Command) -> bool {
     use commands::Command as C;
-    matches!(cmd, C::Prompt(_) | C::Ext(_) | C::Init(_) | C::Review(_) | C::Project(_) | C::Edit | C::Unknown { .. })
+    matches!(cmd, C::Prompt(_) | C::Ext(_) | C::Init(_) | C::Review(_) | C::Project(_) | C::Edit | C::Skipped(crate::repl::skipped_cmds::SkippedCmd::Run(_)) | C::Unknown { .. })
 }
 
 /// The command `line` types. An `/init` that `waited` opens no choice over what is typed by now.

@@ -178,7 +178,7 @@ impl AcpUi {
 
     /// The editor set auto mode: say once per turn that nobody is asked.
     pub fn auto_mode(&mut self) {
-        self.say("auto mode: tool requests run without asking anyone; switch to Ask to approve them yourself");
+        self.say("auto mode: tool requests run without asking anyone, and what is too risky is skipped; switch to Ask to approve them yourself");
     }
 
     /// Context window usage hit the auto-compaction threshold before a prompt.
@@ -236,6 +236,17 @@ impl AcpUi {
         } else if report.status != TurnStatus::Cancelled && !self.told_why && !report.message.is_empty() {
             self.say(&report.message);
         }
+        self.skipped(report);
+    }
+
+    /// What auto mode left out, for the person to have done some other way: there is no
+    /// `/skipped` here.
+    fn skipped(&mut self, report: &TurnReport) {
+        if report.skipped.is_empty() {
+            return;
+        }
+        let calls: Vec<String> = report.skipped.iter().map(|s| format!("- {}{}: {} (it {})", s.tool, s.worker.as_ref().map(|w| format!(", worker {w}")).unwrap_or_default(), s.shown().join("\n  "), s.what)).collect();
+        self.say(&format!("skipped in auto mode; switch to Ask and ask for it again to allow it:\n{}", calls.join("\n")));
     }
 }
 
@@ -402,6 +413,15 @@ impl Ui for AcpUi {
             (false, false) => ToolStatus::Failed,
         };
         self.set_status(id, status);
+    }
+
+    /// The editor's question stays open, as ACP has no way to take one back, and its answer counts no
+    /// more.
+    fn permission_settled_by_mode(&mut self, req: &PermissionRequest) {
+        if let Some(Asked { tool_call: id, .. }) = self.asked.remove(&req.id) {
+            let status = if self.open.iter().any(|t| t.id == id) { ToolStatus::InProgress } else { ToolStatus::Completed };
+            self.set_status(id, status);
+        }
     }
 
     fn permission_withdrawn(&mut self, req: &PermissionRequest) {

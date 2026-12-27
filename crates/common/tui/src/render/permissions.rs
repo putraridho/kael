@@ -68,7 +68,7 @@ pub fn approval_title(tool: &str, asker: Option<(&str, &str)>) -> String {
 
 /// `text` as rows of at most `width` columns, cut by display width and never dropped. Every
 /// character is kept, so a row break is the only change.
-fn wrap_hard(text: &str, width: usize) -> Vec<String> {
+pub(crate) fn wrap_hard(text: &str, width: usize) -> Vec<String> {
     let (mut rows, mut row, mut used) = (Vec::new(), String::new(), 0);
     for c in text.chars() {
         let w = char_width(c);
@@ -196,6 +196,7 @@ pub fn questions_answered_elsewhere(answers: &[kael_approval::domain::question::
         .map(|a| match a {
             Answer::Picked { labels, other } => labels.iter().cloned().chain(other.clone()).collect::<Vec<_>>().join(", "),
             Answer::Declined | Answer::NobodyThere | Answer::Cancelled => "skipped".to_string(),
+            Answer::PickYourself => "the AI picks".to_string(),
         })
         .collect();
     format!("{} {}", lk.added("\u{2713}"), lk.secondary(&format!("{} \u{b7} {}", one_line(&said.join("; ")), kael_turn::domain::open_ask::FROM_FLASHBOARD)))

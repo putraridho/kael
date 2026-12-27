@@ -9,7 +9,7 @@ questions and information elicitation remain separate interactions.
 | Claude Code | AskUserQuestion | MCP form and URL control requests | Existing protocol fixtures and regression tests; no live model turn in this review |
 | Codex app-server | item/tool/requestUserInput | mcpServer/elicitation/request | Installed 0.178.0 generated schemas, upstream v2 schema and adapter tests |
 | Antigravity ACP | No separate verified question extension | Standard elicitation/create | ACP v1 specification and simulated wire tests; installed agy 1.5.31 initializes successfully |
-| Grok ACP | Proposed x.ai/ask_user_question remains unverified | Standard elicitation/create; proposed x.ai/mcp/elicit remains unverified | ACP v1 specification and simulated wire tests; installed Grok wrapper reports 1.0.1 and fails ACP initialization |
+| Grok ACP | x.ai/ask_user_question, seen with Grok 1.0.116 | Standard elicitation/create; proposed x.ai/mcp/elicit remains unverified | ACP v1 specification and simulated wire tests; installed Grok wrapper reports 1.0.1 and fails ACP initialization |
 | DeepSeek Harness ACP | Native question service exists but its ACP bridge does not expose it in the inspected version | Standard elicitation/create supported by the Jev transport; installed CLI emission unverified | dsh 0.2.2-rc.5 installed source and initialization |
 
 Standard transport support does not prove that a particular agent version emits an

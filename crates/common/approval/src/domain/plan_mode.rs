@@ -28,7 +28,7 @@ const LOOKS: &[&str] = &[
     "listdirectory", "listdir", "grepsearch", "codebasesearch", "searchfilecontent", "googlewebsearch", "searchweb", "readurlcontent",
 ];
 
-fn looks(tool: &str) -> bool {
+pub(super) fn looks(tool: &str) -> bool {
     let name: String = tool.strip_prefix("acp_").unwrap_or(tool).chars().filter(|c| *c != '_').collect::<String>().to_ascii_lowercase();
     LOOKS.contains(&name.as_str())
 }
@@ -104,6 +104,10 @@ fn is_plan_file(file: &Path, plans: &Path, facts: Option<&dyn PathFacts>) -> boo
 pub const REFUSED: &str = "Kael is in plan mode, where nothing may be changed, and the user cannot allow it from here. \
 Only read: use Read, Grep and Glob, or plain read-only shell commands (ls, cat, grep, find, git log, git diff) without scripts, \
 substitutions or output files. Then answer with the plan. The user leaves plan mode with Shift+Tab or /mode to have it carried out.";
+
+/// What the model is told when it shows a plan for a yes in a turn that only reads and that nobody
+/// watches (a review, a summary, started in auto mode).
+pub const ANSWER_INSTEAD: &str = "This turn only reads, and nobody is there to approve a plan. Don't show one for approval: write what you have as your answer.";
 
 /// [`REFUSED`] for a read-only worker, which has no person to send it on.
 pub const REFUSED_WORKER: &str = "This piece of work is read-only: nothing may be changed. Only read: use Read, Grep and Glob, or plain read-only shell commands without scripts, substitutions or output files. Then reply with your report.";

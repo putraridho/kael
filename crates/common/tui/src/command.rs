@@ -112,6 +112,8 @@ pub enum Command {
     Undo,
     /// `/rewind [turn]`: put the files back to before that turn (none: list the turns).
     Rewind(Option<usize>),
+    /// `/skipped [<number> | clear]`: what auto mode left out, and one of them allowed once.
+    Skipped(crate::repl::skipped_cmds::SkippedCmd),
     /// `/fork [message]`: go on in a copy that ends with the answer to that message (none: list
     /// the messages).
     Fork(Option<usize>),
@@ -172,6 +174,23 @@ pub enum Command {
     Unknown { typed: String, args: String, suggestion: Option<&'static str> },
     /// `/plugins`, `/recipe`, `/skill`, `/hooks`.
     Ext(ExtCmd),
+}
+
+impl Command {
+    /// Whether it says yes for the person to what may run or may be done without asking, or runs
+    /// something itself. An AI that starts Kael in its own turn and types it is not the person.
+    /// On the full screen the lists of servers and plugins give one with a key.
+    pub fn gives_a_yes(&self, full_screen: bool) -> bool {
+        match self {
+            Self::Shell(_) | Self::Skipped(crate::repl::skipped_cmds::SkippedCmd::Run(_)) => true,
+            Self::Permissions(cmd) => !matches!(cmd, PermissionsCmd::List),
+            Self::Mcp(McpCmd::Browse | McpCmd::Approve(None)) => full_screen,
+            Self::Mcp(cmd) => matches!(cmd, McpCmd::Approve(_) | McpCmd::Add(_) | McpCmd::Edit { .. } | McpCmd::Remove { .. }),
+            Self::Ext(ExtCmd::TrustHooks) => true,
+            Self::Ext(ExtCmd::Plugins(words)) => full_screen || !words.is_empty(),
+            _ => false,
+        }
+    }
 }
 
 const PROVIDERS_USAGE: &str = "usage: /providers [refresh|probe], or /providers <name> on|off";
@@ -337,6 +356,7 @@ pub fn parse(line: &str) -> Command {
             (Some(n), false) => n.parse::<usize>().ok().filter(|n| *n > 0).map_or_else(|| invalid("usage: /rewind [turn number]"), |n| Command::Rewind(Some(n))),
             (Some(_), true) => invalid("usage: /rewind [turn number]"),
         },
+        "/skipped" => crate::repl::skipped_cmds::SkippedCmd::parse(arg, extra).map_or_else(Command::Invalid, Command::Skipped),
         "/fork" => match (arg, extra) {
             (None, _) => Command::Fork(None),
             (Some(n), false) => n.parse::<usize>().ok().filter(|n| *n > 0).map_or_else(|| invalid("usage: /fork [message number]"), |n| Command::Fork(Some(n))),

@@ -58,7 +58,7 @@ impl Engine {
     ) -> TeamPlan {
         let tool_ready = self.orch_setup.as_ref().is_some_and(|s| s.bin.is_some());
         let words = self.words(prompt);
-        let mut plan = TeamPlan { wish: Wish::Unsaid, width: Width::Parts, spared: false, plans_low: false, grill: GrillPick::Off, words, outcome: Outcome::Normal };
+        let mut plan = TeamPlan { wish: Wish::Unsaid, width: Width::Parts, spared: false, plans_low: false, grill: GrillPick::Off, words, alone: self.persons_mode() == Mode::Auto, outcome: Outcome::Normal };
         if let Some(planner) = &self.calling_back {
             plan.outcome = self.returning_planner(planner, normal, tool_ready, input, base);
             return plan;
@@ -179,6 +179,8 @@ pub(super) struct TeamPlan {
     plans_low: bool,
     grill: GrillPick,
     words: TeamWords,
+    /// The person is in auto mode, where they are asked nothing.
+    alone: bool,
 }
 
 impl TeamPlan {
@@ -192,7 +194,7 @@ impl TeamPlan {
     }
 
     fn planner_note(&self) -> Option<String> {
-        team_choice::planner_note(self.width, &self.words, self.grill)
+        team_choice::planner_note(self.width, &self.words, self.grill, self.alone)
     }
 
     /// What the person is told before the turn starts: what they asked for that cannot be, and

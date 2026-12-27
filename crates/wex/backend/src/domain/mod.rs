@@ -5,6 +5,7 @@ pub mod elicitation;
 pub mod error_kind;
 pub mod error_text;
 pub mod event;
+pub mod left_out;
 pub mod mcp_attachment;
 pub mod outcome_judge;
 pub mod persistent;

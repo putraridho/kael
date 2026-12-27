@@ -10,6 +10,8 @@
 //! Protocol: `codex app-server generate-json-schema` (checked against codex 0.177.1: its
 //! changes since 0.175.0 only add optional fields, so every message jev reads or sends is the same).
 
+use kael_approval::domain::auto_skip;
+use kael_approval::domain::question::{left_to_the_model, Question, QuestionRequest};
 use kael_approval::infrastructure::claude_settings_file::before_codex_writes;
 use std::sync::atomic::Ordering;
 use std::sync::PoisonError;
@@ -207,13 +209,25 @@ impl CodexBackend {
     /// has an id (`turn/start` has not answered yet) or once it ended: the message then waits
     /// in the person's queue and runs as the next turn.
     pub(super) fn steer_request(&self, text: &str) -> Option<String> {
+        let (id, line) = self.steer(text, &Value::Null)?;
+        self.state().steers.insert(id, text.to_string());
+        Some(line)
+    }
+
+    /// A message of Kael's own into the turn that `about` names (a sub-agent has its own), else the
+    /// person's, who is told nothing of it.
+    fn steer_quietly(&self, text: &str, about: &Value) -> Option<String> {
+        self.steer(text, about).map(|(_, line)| line)
+    }
+
+    fn steer(&self, text: &str, about: &Value) -> Option<(u64, String)> {
         let mut state = self.state();
-        let (Some(thread), Some(turn)) = (state.thread_id.clone(), state.turn_id.clone()) else { return None };
+        let named = about["threadId"].as_str().zip(about["turnId"].as_str()).map(|(thread, turn)| (thread.to_string(), turn.to_string()));
+        let (thread, turn) = named.or_else(|| state.thread_id.clone().zip(state.turn_id.clone()))?;
         let id = FIRST_STEER_ID + state.next_steer_id;
         state.next_steer_id += 1;
-        state.steers.insert(id, text.to_string());
         let params = json!({"threadId": thread, "input": [{"type": "text", "text": text, "text_elements": []}], "expectedTurnId": turn});
-        Some(json!({"id": id, "method": "turn/steer", "params": params}).to_string())
+        Some((id, json!({"id": id, "method": "turn/steer", "params": params}).to_string()))
     }
 
     /// The server took the message into the running turn ([`Event::Steered`]), or refused it
@@ -264,9 +278,13 @@ impl CodexBackend {
     }
 
     fn notification(&self, method: &str, params: &Value) -> Vec<Event> {
+        if matches!(method, "item/started" | "item/completed") {
+            self.remember_patch(&params["item"]);
+        }
         let ours = params["threadId"].as_str().is_none_or(|t| self.state().thread_id.as_deref() == Some(t));
+        let asked = if method == "item/completed" { self.leave_the_pick(params) } else { None };
         if !ours {
-            return vec![];
+            return asked.into_iter().collect();
         }
         match method {
             "item/started" | "item/completed" if self.quiet_server(&params["item"]).is_some() => {
@@ -288,10 +306,15 @@ impl CodexBackend {
             "item/completed" => {
                 self.remember_item(&params["item"]);
                 let item = self.exec_item(&params["item"]);
-                of_call(params["item"]["id"].as_str(), self.completed_events(&item))
+                of_call(params["item"]["id"].as_str(), self.completed_events(&item)).into_iter().chain(asked).collect()
             }
             "thread/tokenUsage/updated" => {
-                self.state().token_usage = params["tokenUsage"].clone();
+                let mut state = self.state();
+                let resumed = state.request.as_ref().is_some_and(|req| req.session_id.is_some());
+                if resumed && state.turn_id.is_none() {
+                    state.used_before = params["tokenUsage"]["total"].clone();
+                }
+                state.token_usage = params["tokenUsage"].clone();
                 vec![]
             }
             "error" if params["willRetry"] != true => {
@@ -314,11 +337,12 @@ impl CodexBackend {
         let (text, thread, usage, failure) = {
             let state = self.state();
             let failure = turn["error"]["message"].as_str().map(String::from).or_else(|| state.last_error.clone());
-            (state.answer.clone(), state.thread_id.clone(), state.token_usage.clone(), failure)
+            let usage = (state.token_usage.clone(), state.used_before.clone());
+            (state.answer.clone(), state.thread_id.clone(), usage, failure)
         };
         match turn["status"].as_str() {
             Some("completed") => {
-                let usage = self.turn_usage(&usage, thread.as_deref());
+                let usage = self.turn_usage(&usage.0, &usage.1, thread.as_deref());
                 vec![Event::Finished(Finish { text, session_id: thread, usage })]
             }
             status => {
@@ -348,14 +372,17 @@ impl CodexBackend {
     }
 
     /// The turn's consumption from the last `thread/tokenUsage/updated`, as `codex exec`
-    /// reported it: the `total`. The context size is the last request alone (`last`), and the
+    /// reported it: the `total`, without what a resumed thread brought along. FOUND with codex
+    /// 0.180.0 (2026-12-26): the total goes on from turn to turn, and `thread/resume` is followed by
+    /// one that has it as it was, before the turn has an id. The context size is the last request alone (`last`), and the
     /// window the one the server names; the thread's rollout stands in for either when missing.
-    fn turn_usage(&self, token_usage: &Value, thread: Option<&str>) -> Usage {
+    fn turn_usage(&self, token_usage: &Value, before: &Value, thread: Option<&str>) -> Usage {
         let total = &token_usage["total"];
+        let since = |key: &str| total[key].as_u64().map(|now| now.saturating_sub(before[key].as_u64().unwrap_or(0)));
         let usage = json!({
-            "input_tokens": total["inputTokens"],
-            "cached_input_tokens": total["cachedInputTokens"],
-            "output_tokens": total["outputTokens"],
+            "input_tokens": since("inputTokens"),
+            "cached_input_tokens": since("cachedInputTokens"),
+            "output_tokens": since("outputTokens"),
         });
         let (reported, reported_window) = (token_usage["last"]["inputTokens"].as_u64(), Usage::narrow(token_usage["modelContextWindow"].as_u64()));
         let facts = if reported.is_none() || reported_window.is_none() { self.last_request(thread) } else { None };
@@ -364,23 +391,35 @@ impl CodexBackend {
         usage_of(&usage, last_request, window)
     }
 
-    /// Keep what a later question or row needs and this item alone does not carry: what a
-    /// patch changes (for its approval question), and a lookup sent for a sub-agent's nickname
+    /// What a patch changes, for its approval question, which names none of it: of a sub-agent's too,
+    /// whose own steps are not shown.
+    fn remember_patch(&self, item: &Value) {
+        let Some(id) = item["id"].as_str().filter(|_| item["type"] == "fileChange") else { return };
+        let changes = item["changes"].as_array().into_iter().flatten().filter(|c| c["path"].is_string()).map(approvals::file_change).collect();
+        self.state().file_changes.insert(id.to_string(), changes);
+    }
+
+    /// A question the model asks without waiting for the answer (its `request_user_input_async`,
+    /// which arrives as a message): with nobody there it is told to pick for itself, or it might wait
+    /// for hours. FOUND with codex 0.180.0 (2026-12-26).
+    fn leave_the_pick(&self, params: &Value) -> Option<Event> {
+        let questions = params["item"]["questions"].as_array().filter(|all| !all.is_empty() && params["item"]["type"] == "agentMessage" && self.nobody_there())?;
+        let told = self.steer_quietly(auto_skip::PICK_YOURSELF, params)?;
+        self.state().outbound.push(format!("{told}\n"));
+        let text = |question: &Value| ["question", "title"].iter().find_map(|field| question[*field].as_str()).unwrap_or("its question").to_string();
+        let questions = questions.iter().map(|q| Question { id: String::new(), header: String::new(), text: text(q), options: Vec::new(), multi_select: false, allow_other: true }).collect();
+        Some(Event::Hint(left_to_the_model(&QuestionRequest { id: String::new(), questions, input: Default::default() })))
+    }
+
+    /// Keep what a later question or row needs and this item alone does not carry: a lookup sent
+    /// for a sub-agent's nickname
     /// the first time its id is seen (started or completed: `spawnAgent`'s own id appears only
     /// once it completes, while `wait`/`closeAgent` already carry it when they start).
     fn remember_item(&self, item: &Value) {
-        match item["type"].as_str() {
-            Some("fileChange") => {
-                let Some(id) = item["id"].as_str() else { return };
-                let changes = item["changes"].as_array().into_iter().flatten().filter(|c| c["path"].is_string()).map(approvals::file_change).collect();
-                self.state().file_changes.insert(id.to_string(), changes);
+        if item["type"] == "collabAgentToolCall" {
+            for agent_id in item["receiverThreadIds"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                self.lookup_nickname(agent_id);
             }
-            Some("collabAgentToolCall") => {
-                for agent_id in item["receiverThreadIds"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-                    self.lookup_nickname(agent_id);
-                }
-            }
-            _ => {}
         }
     }
 

@@ -61,7 +61,7 @@ use super::*;
     }
 
     #[test]
-    fn only_plan_mode_runs_read_only_and_never_asks_and_ask_mode_asks_about_everything() {
+    fn only_plan_mode_runs_read_only_and_never_asks_and_ask_and_auto_mode_ask_about_everything() {
         use kael_approval::domain::mode::Mode;
         let b = backend();
         let sandbox = |mode| b.sandbox_for(&TurnRequest { mode, ..req(None) }).to_string();
@@ -70,10 +70,10 @@ use super::*;
         assert_eq!(sandbox(Mode::Edit), "workspace-write");
         assert_eq!(sandbox(Mode::Auto), "workspace-write");
         assert_eq!(super::super::command::approval_policy(Mode::Plan), "never");
-        assert_eq!(super::super::command::approval_policy(Mode::Ask), "untrusted");
-        for mode in [Mode::Edit, Mode::Auto] {
-            assert_eq!(super::super::command::approval_policy(mode), "on-request", "{mode}");
+        for mode in [Mode::Ask, Mode::Auto] {
+            assert_eq!(super::super::command::approval_policy(mode), "untrusted", "{mode}: Kael sees each command");
         }
+        assert_eq!(super::super::command::approval_policy(Mode::Edit), "on-request");
     }
 
     #[test]

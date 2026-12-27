@@ -87,6 +87,16 @@ async fn risky_work_asks_once_and_the_workers_start_meanwhile() {
 }
 
 #[tokio::test]
+async fn in_auto_mode_the_planner_is_told_to_review_risky_work_itself() {
+    let mut r = session();
+    r.engine.set_mode(Mode::Auto);
+    r.turn("rewrite the login and the payments", judged(0.9, 0.1, 0.9)).await;
+    assert!(question(&r).is_some(), "the question is there should the person leave auto mode meanwhile");
+    let prompt = r.started()[0].prompt.clone();
+    assert!(prompt.contains("come to you for review") && !prompt.contains("if the user wants that"), "{prompt}");
+}
+
+#[tokio::test]
 async fn a_message_that_says_about_grilling_is_not_asked_and_neither_is_a_setting() {
     let mut r = session();
     r.turn("rewrite the login and the payments, then grill it", judged(0.9, 0.1, 0.9)).await;
