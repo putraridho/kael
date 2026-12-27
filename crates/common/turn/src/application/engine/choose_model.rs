@@ -1,12 +1,12 @@
 //! Asking routing for the one model of an attempt, or the tier's best model when routing is off.
 
-use std::collections::{ HashMap,HashSet };
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use kael_catalog::domain::model_table::LADDER_TIERS;
 use kael_backend::{ProviderId};
 use kael_catalog::domain::model_table as catalog;
 use kael_catalog::domain::model_table::{find, ModelSpec, TaskType};
-use crate::application::guards::TurnFacts;
+use crate::application::guards::{CatchUps, TurnFacts};
 use kael_judgment::domain::security::{is_security_sensitive, security_reason};
 use kael_judgment::domain::want::CodeWant;
 use kael_routing::domain::decide as routing;
@@ -276,12 +276,14 @@ impl Engine {
         };
         self.guards.set_fundings(self.runtime.fundings.clone());
         let restricted = self.guards.restrict(&usable, &turn).map_err(|why| NoRoute::Refused { why })?;
-        if let Some((p, why)) = asks_pin.as_ref().filter(|_| !routes_itself).and_then(Pin::provider).and_then(|p| restricted.blocked.iter().find(|(b, _)| *b == p)) {
+        if let Some((p, why)) = asks_pin.as_ref().or(Some(&pin).filter(|_| pin_origin == PinOrigin::User)).filter(|_| !routes_itself).and_then(Pin::provider).and_then(|p| restricted.blocked.iter().find(|(b, _)| *b == p)) {
             return Err(NoRoute::PinUnusable { what: format!("your privacy rules keep this turn from {p}: {why}") });
         }
         if attempts == 0 {
             self.guards.audit_blocked(&restricted.blocked, now);
         }
+        let kept_from_own = restricted.blocked.iter().find(|(p, _)| attempts == 0 && self.sessions.own_chat_of(*p).is_some());
+        let kept_from_own = kept_from_own.map(|(p, why)| format!("your privacy rules keep this chat from {p}: {why}"));
         let (usable, rule_notes) = (restricted.usable, restricted.notes);
         let context_tokens = (self.sessions.context_tokens_estimate() as u64).max(self.last_context_tokens);
         let reserves = self.outgoing_reserves(&usable, prompt, context_tokens);
@@ -377,7 +379,7 @@ impl Engine {
             (None, None) if self.collects_work() => self.asked.avoid_clauses(),
             (None, None) => self.asked.clauses(),
         };
-        let notes: Vec<String> = team_note.into_iter().chain(kept_note).chain(rule_notes).chain(mcp_note).collect();
+        let notes: Vec<String> = team_note.into_iter().chain(kept_note).chain(kept_from_own).chain(rule_notes).chain(mcp_note).collect();
         let reason = if notes.is_empty() { reason } else { format!("{reason}; {}", notes.join("; ")) };
         let reason = asked_first(&reason, &intent);
         let facts = RouteFacts {
@@ -437,39 +439,49 @@ impl Engine {
     /// included), for the privacy check; only worth building
     /// when a rule could match it. The git status it read is kept, so what was checked is
     /// what is sent.
-    fn privacy_catch_ups(&mut self, usable: &catalog::Usable) -> Vec<(ProviderId, String)> {
+    fn privacy_catch_ups(&mut self, usable: &catalog::Usable) -> CatchUps {
         let usable: Vec<ProviderId> = kael_shared::ALL_PROVIDERS.into_iter().filter(|p| usable.has_provider(*p)).collect();
         self.privacy_catch_ups_for(usable)
     }
 
     /// Whether the privacy rules let `provider` have what it would be caught up with now.
     pub(super) fn may_have_the_chat(&mut self, provider: ProviderId) -> bool {
-        self.privacy_catch_ups_for([provider]).iter().all(|(p, text)| self.guards.text_permitted(&self.dir, text, *p))
+        let catch_ups = self.privacy_catch_ups_for([provider]);
+        catch_ups.refused.is_empty() && catch_ups.texts.iter().all(|(p, text)| self.guards.text_permitted(&self.dir, text, *p))
     }
 
     /// [`Engine::privacy_catch_ups`] for these providers. One that is to copy the chat of its own
     /// app gets all of that, whether in the copy or as text, and in the copy also all its tools got.
-    pub(super) fn privacy_catch_ups_for(&mut self, providers: impl IntoIterator<Item = ProviderId>) -> Vec<(ProviderId, String)> {
+    /// A turn's answer can have what was in a file that the text does not name, so whoever is told
+    /// of the conversation is checked for the files of all its turns too.
+    pub(super) fn privacy_catch_ups_for(&mut self, providers: impl IntoIterator<Item = ProviderId>) -> CatchUps {
         if self.guards.privacy.rule_count() == 0 {
-            return Vec::new();
+            return CatchUps::default();
         }
         let providers: Vec<ProviderId> = providers.into_iter().collect();
         let plan = self.plan_text();
-        let mut catch_ups: Vec<(ProviderId, String)> = providers.iter().filter(|_| !plan.is_empty()).map(|p| (*p, plan.clone())).collect();
+        let mut texts: Vec<(ProviderId, String)> = providers.iter().filter(|_| !plan.is_empty()).map(|p| (*p, plan.clone())).collect();
+        let mut refused = Vec::new();
         for p in &providers {
-            if let Some(chat) = self.sessions.own_chat_of(*p) {
-                catch_ups.extend(self.session_store.own_chat_now(chat).map(|now| (*p, now.inputs)));
+            let copied = self.sessions.own_chat_of(*p).and_then(|chat| self.session_store.own_chat_now(chat, &self.dir));
+            if let Some(chat) = copied {
+                let files = BTreeMap::from([(*p, chat.files)]);
+                refused.extend(self.guards.verdict_on_files(&self.dir, &files).denial(*p).map(|why| (*p, why)));
             }
-            catch_ups.extend(self.sessions.own_chat_transcript(*p).map(|text| (*p, text)));
+            texts.extend(self.sessions.own_chat_transcript(*p).map(|text| (*p, text)));
+        }
+        let files = self.sessions.files();
+        if !files.is_empty() {
+            let verdict = self.guards.verdict_on_files(&self.dir, &files);
+            refused.extend(providers.iter().filter(|p| self.sessions.is_to_be_told(**p)).filter_map(|p| Some((*p, verdict.denial(*p)?))));
         }
         let behind: Vec<ProviderId> = providers.into_iter().filter(|p| self.sessions.missed_turns(*p) > 0).collect();
-        if behind.is_empty() {
-            return catch_ups;
+        if !behind.is_empty() {
+            let git = (self.git_status)(&self.dir);
+            texts.extend(behind.into_iter().filter_map(|p| self.sessions.catch_up(p, &git, CATCH_UP_TOKENS).map(|t| (p, t))));
+            self.git_snapshot = Some(git);
         }
-        let git = (self.git_status)(&self.dir);
-        catch_ups.extend(behind.into_iter().filter_map(|p| self.sessions.catch_up(p, &git, CATCH_UP_TOKENS).map(|t| (p, t))));
-        self.git_snapshot = Some(git);
-        catch_ups
+        CatchUps { texts, refused }
     }
 
     /// Routing off: no judged task, only the upgrade-now, downgrade-slowly tier rule over the

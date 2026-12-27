@@ -9,9 +9,11 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::lines::{each_line, read_json, Part};
-use super::turns::{inside, is_injected, is_of_person, tool_summary, TurnBuilder, PICTURE};
+use super::calls::{starts_an_agent, SCRIPT};
+use super::turns::{inside, is_injected, is_of_person, tool_summary, Call, TurnBuilder, PICTURE};
 use super::About;
 use kael_backend::ProviderId;
+use crate::domain::files_seen::{FilesSeen, ANY_PATH};
 use crate::domain::own_chat::ChatNow;
 
 /// `sessions/YYYY/MM/DD/rollout-*.jsonl`, found without knowing the date folders.
@@ -176,6 +178,9 @@ struct CodexPayload {
     #[serde(rename = "internal_chat_message_metadata_passthrough")]
     about: Option<AboutMessage>,
     model: Option<String>,
+    call_id: Option<String>,
+    /// The folder of the turns that follow.
+    cwd: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -205,6 +210,7 @@ struct CodexArguments {
     command: Option<CodexCommand>,
     cmd: Option<String>,
     input: Option<String>,
+    working_directory: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -319,10 +325,30 @@ impl CodexPayload {
         Some(args.ran().map_or_else(|| tool_summary(name, None), |command| tool_summary("bash", Some(&command))))
     }
 
-    /// Every text a call was made with; its arguments are JSON written as text.
+    /// What a call was made with; its arguments are JSON written as text.
     fn tool_input(&self) -> Value {
-        let arguments = self.arguments.as_deref().map(|a| serde_json::from_str(a).unwrap_or_else(|_| a.into()));
-        Value::Array(vec![arguments.unwrap_or_default(), self.input.clone().into(), self.action.as_ref().and_then(CodexArguments::ran).into()])
+        let mut all = serde_json::Map::new();
+        if let Some(arguments) = &self.arguments {
+            all.insert("arguments".into(), serde_json::from_str(arguments).unwrap_or_else(|_| arguments.as_str().into()));
+        }
+        if let Some(input) = &self.input {
+            all.insert(SCRIPT.into(), input.as_str().into());
+        }
+        if let Some(action) = &self.action {
+            all.insert("command".into(), action.ran().into());
+            all.insert("cwd".into(), action.working_directory.clone().into());
+        }
+        Value::Object(all)
+    }
+}
+
+/// The texts in what a tool gave back.
+fn texts_of<'a>(output: &'a Value, texts: &mut Vec<&'a str>) {
+    match output {
+        Value::String(text) => texts.push(text),
+        Value::Array(all) => all.iter().for_each(|one| texts_of(one, texts)),
+        Value::Object(all) => all.values().for_each(|one| texts_of(one, texts)),
+        _ => {}
     }
 }
 
@@ -331,11 +357,11 @@ const MOST_COPIES: usize = 16;
 
 /// The turns of a rollout, after those of the thread it is a copy of; an error when that one is
 /// gone, since Codex can't go on with the copy then either.
-pub(super) fn codex_turns(path: &Path, part: Part) -> std::io::Result<ChatNow> {
-    turns_of(path, part, &OnceCell::new())
+pub(super) fn codex_turns(path: &Path, project: &Path, part: Part) -> std::io::Result<ChatNow> {
+    turns_of(path, project, part, &OnceCell::new())
 }
 
-fn turns_of(path: &Path, part: Part, rollouts: &OnceCell<Rollouts>) -> std::io::Result<ChatNow> {
+fn turns_of(path: &Path, project: &Path, part: Part, rollouts: &OnceCell<Rollouts>) -> std::io::Result<ChatNow> {
     let mut files = vec![(path.to_path_buf(), part)];
     if part == Part::Whole {
         let mut base = Meta::read(path).and_then(|m| m.history_base);
@@ -346,7 +372,7 @@ fn turns_of(path: &Path, part: Part, rollouts: &OnceCell<Rollouts>) -> std::io::
             files.push((original, Part::Start(from.end_byte_offset)));
         }
     }
-    let mut chat = Chat { turns: TurnBuilder::new(ProviderId::Codex), model: String::new(), works: false, asked: false };
+    let mut chat = Chat { turns: TurnBuilder::new(ProviderId::Codex, project), folder: None, model: String::new(), works: false, asked: false };
     for (file, part) in files.into_iter().rev() {
         each_line(&file, part, |line| {
             if let Some(payload) = CodexPayload::read(line) {
@@ -361,6 +387,7 @@ fn turns_of(path: &Path, part: Part, rollouts: &OnceCell<Rollouts>) -> std::io::
 /// A conversation while its lines are read.
 struct Chat {
     turns: TurnBuilder,
+    folder: Option<String>,
     model: String,
     /// The model works on a task, where the version of Codex says so.
     works: bool,
@@ -380,7 +407,7 @@ impl Chat {
             if !(self.works && self.asked) {
                 turns.prompt_beside(&format!("!{command}"));
             }
-            turns.tool(tool_summary("bash", Some(command)), &Value::Null);
+            turns.tool(tool_summary("bash", Some(command)), &Call { id: None, input: &serde_json::json!({ "command": command }), folder: self.folder.as_deref() });
             return;
         }
         if let Some(typed) = payload.typed() {
@@ -396,8 +423,20 @@ impl Chat {
             (Some("message"), Some("assistant")) => turns.answer(&payload.text(), Some(&self.model)),
             (Some("function_call" | "custom_tool_call" | "local_shell_call"), _) => {
                 if let Some(summary) = payload.tool_summary() {
-                    turns.tool(summary, &payload.tool_input());
+                    let input = payload.tool_input();
+                    turns.tool(summary, &Call { id: payload.call_id.as_deref(), input: &input, folder: self.folder.as_deref() });
+                    let name = payload.name.as_deref().unwrap_or_default();
+                    if starts_an_agent(name, &input) {
+                        let mut any = FilesSeen::default();
+                        any.cannot_tell(ANY_PATH, &format!("{name} {}", payload.arguments.as_deref().unwrap_or_default()));
+                        turns.saw(&any);
+                    }
                 }
+            }
+            (Some("function_call_output" | "custom_tool_call_output" | "local_shell_call_output"), _) => {
+                let mut texts = Vec::new();
+                payload.output.iter().for_each(|output| texts_of(output, &mut texts));
+                texts.into_iter().for_each(|text| turns.result(payload.call_id.as_deref(), text));
             }
             (Some("thread_rolled_back"), _) => turns.take_back(payload.num_turns.unwrap_or(0)),
             (Some("task_started"), _) => (self.works, self.asked) = (true, false),
@@ -405,6 +444,9 @@ impl Chat {
             (None, None) => {
                 if let Some(summary) = payload.message.as_ref().and_then(Value::as_str) {
                     turns.unsay(summary);
+                }
+                if let Some(folder) = &payload.cwd {
+                    self.folder = Some(folder.clone());
                 }
                 if let Some(model) = &payload.model {
                     self.model.clone_from(model);
@@ -466,7 +508,7 @@ pub(super) fn codex_about(path: &Path, meta: Meta, names: &HashMap<String, Strin
     }
     let is_small = path.metadata().is_ok_and(|m| m.len() < NEAR);
     let has_gone_back = segment_of(path, &id).is_some_and(|segment| !segment.is_empty()) || !is_a_copy;
-    if let Some(turn) = (is_small && has_gone_back && first.is_some()).then(|| turns_of(path, Part::Whole, rollouts).ok()?.turns.into_iter().find(|turn| !turn.prompt.starts_with('!'))).flatten() {
+    if let Some(turn) = (is_small && has_gone_back && first.is_some()).then(|| turns_of(path, Path::new(""), Part::Whole, rollouts).ok()?.turns.into_iter().find(|turn| !turn.prompt.starts_with('!'))).flatten() {
         first = Some(turn.prompt);
     }
     Some(About { name: names.get(&id).cloned(), id, first: first? })

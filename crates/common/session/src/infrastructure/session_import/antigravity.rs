@@ -12,10 +12,12 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::lines::{each_line, read_json, Part};
-use super::turns::{inside, is_injected, plain, tool_summary, TurnBuilder, PICTURE};
+use super::calls::starts_an_agent;
+use super::turns::{inside, is_injected, plain, tool_summary, Call, TurnBuilder, PICTURE};
 use super::{has_kaels_note, is_an_id, modified_ms, About};
 use kael_backend::ProviderId;
 use kael_shared::domain::utc::parse_utc;
+use crate::domain::files_seen::{FilesSeen, ANY_PATH};
 use crate::domain::own_chat::ChatNow;
 
 const LOGS: &str = ".system_generated/logs";
@@ -191,8 +193,8 @@ impl ToolCall {
     }
 }
 
-pub(super) fn antigravity_turns(chat: &Path, part: Part) -> std::io::Result<ChatNow> {
-    let mut turns = TurnBuilder::new(ProviderId::Gemini);
+pub(super) fn antigravity_turns(chat: &Path, project: &Path, part: Part) -> std::io::Result<ChatNow> {
+    let mut turns = TurnBuilder::new(ProviderId::Gemini, project);
     each_line(&conversation(chat), part, |line| {
         let Some(step) = read_json::<Step>(line) else { return ControlFlow::Continue(()) };
         if let Some(typed) = step.typed() {
@@ -201,8 +203,15 @@ pub(super) fn antigravity_turns(chat: &Path, part: Part) -> std::io::Result<Chat
         } else if step.kind.as_deref() == Some("PLANNER_RESPONSE") {
             turns.answer(step.content.as_ref().and_then(Value::as_str).unwrap_or_default(), step.model.as_deref());
             for call in &step.tool_calls {
-                turns.tool(call.summary(), &call.args);
+                turns.tool(call.summary(), &Call { id: None, input: &call.args, folder: None });
+                if starts_an_agent(&call.name, &call.args) {
+                    let mut any = FilesSeen::default();
+                    any.cannot_tell(ANY_PATH, &call.summary());
+                    turns.saw(&any);
+                }
             }
+        } else if let Some(result) = step.content.as_ref().and_then(Value::as_str) {
+            turns.result(None, result);
         }
         ControlFlow::Continue(())
     })?;

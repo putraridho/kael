@@ -281,8 +281,8 @@ impl SessionStore for DbSessions {
     fn load_moved(&self, path: &Path) -> Result<SavedSession, ResumeError> {
         load_moved(path)
     }
-    fn own_chat_now(&self, chat: &OwnChat) -> Option<ChatNow> {
-        super::session_import::chat_now(chat)
+    fn own_chat_now(&self, chat: &OwnChat, project_dir: &Path) -> Option<ChatNow> {
+        super::session_import::chat_now(chat, project_dir)
     }
     fn note_thread(&self, state_dir: &Path, id: &str) -> std::io::Result<()> {
         session_db::note_thread(&session_db::open(state_dir)?, id)

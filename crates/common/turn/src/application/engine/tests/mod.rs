@@ -12,6 +12,7 @@ mod orchestration;
 mod naming;
 mod opencode_go;
 mod opencode_go_security;
+mod own_chat_files;
 mod own_chats;
 mod party;
 mod persistence;

@@ -176,7 +176,7 @@ impl Repl {
             return self.console.out(&format!("  {}", style.dim(&text)));
         };
         if let Some(chat) = offered.own(&entry.path) {
-            return match kael_session::infrastructure::session_import::load(chat.source, &chat.path).map(|turns| replay::replay_text(&entry.title, &turns)) {
+            return match kael_session::infrastructure::session_import::load(chat.source, &chat.path, self.engine.dir()).map(|turns| replay::replay_text(&entry.title, &turns)) {
                 Ok(text) => self.page_out(&text.unwrap_or_default()),
                 Err(e) => self.console.out(&format!("  {}", style.dim(&format!("That chat can't be read: {e}")))),
             };

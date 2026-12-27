@@ -2,15 +2,17 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use serde_json::Value;
 
 use super::lines::{each_line, read_json, Part};
-use super::turns::{inside, is_injected, is_of_person, tool_summary, TurnBuilder, PICTURE};
+use super::calls::starts_an_agent;
+use super::turns::{inside, is_injected, is_of_person, tool_summary, Call, TurnBuilder, PICTURE};
 use super::About;
 use kael_backend::ProviderId;
+use crate::domain::files_seen::{FilesSeen, ANY_PATH};
 use crate::domain::own_chat::ChatNow;
 
 #[derive(Deserialize)]
@@ -41,6 +43,8 @@ struct ClaudeLine {
     origin: Option<Origin>,
     /// The folder Claude Code was in.
     cwd: Option<String>,
+    /// What the app keeps of a call beside what the model got of it.
+    tool_use_result: Option<Value>,
 }
 
 /// What was kept word for word when the chat was compacted: the last line of it is where the chat
@@ -75,6 +79,7 @@ struct Attachment {
     command_mode: Option<String>,
     /// A file that the model was shown: one the person named, or what an editor had open.
     filename: Option<String>,
+    path: Option<String>,
 }
 
 impl Attachment {
@@ -104,7 +109,9 @@ enum ClaudeBlock {
     #[serde(rename = "text")]
     Text { text: String },
     #[serde(rename = "tool_use")]
-    ToolUse { name: String, #[serde(default)] input: Value },
+    ToolUse { #[serde(default)] id: String, name: String, #[serde(default)] input: Value },
+    #[serde(rename = "tool_result")]
+    ToolResult { #[serde(default)] tool_use_id: String, #[serde(default)] content: Value },
     #[serde(rename = "image")]
     Image,
     #[serde(other)]
@@ -184,15 +191,14 @@ impl ClaudeLine {
     }
 
     /// What came into the chat with this line that no message shows: what an editor or a shell
-    /// line added, and the names of files and pictures.
+    /// line added, and the names of pictures.
     fn beside_the_message(&self) -> Vec<&str> {
         let texts: Vec<&str> = match self.message.as_ref().filter(|_| self.is("user")).and_then(|m| m.content.as_ref()) {
             Some(ClaudeContent::Text(text)) => vec![text],
             Some(ClaudeContent::Blocks(blocks)) => blocks.iter().filter_map(|b| if let ClaudeBlock::Text { text } = b { Some(text.as_str()) } else { None }).collect(),
             None => Vec::new(),
         };
-        let files = self.attachment.as_ref().and_then(|a| a.filename.as_deref());
-        texts.into_iter().filter(|text| is_of_person(text) || ["<ide_", "[Image: "].iter().any(|start| text.trim_start().starts_with(start))).chain(files).collect()
+        texts.into_iter().filter(|text| is_of_person(text) || ["<ide_", "[Image: "].iter().any(|start| text.trim_start().starts_with(start))).collect()
     }
 
     /// Whether the model said this, and not the app in its place (an error, a stopped turn).
@@ -214,41 +220,120 @@ impl ClaudeLine {
 
 /// The turns of the chat as it stands. A file keeps what the person went back from too: each
 /// line names the one before it, so the lines that count are those that lead to the last one.
-pub(super) fn claude_turns(path: &Path, part: Part) -> std::io::Result<ChatNow> {
+pub(super) fn claude_turns(path: &Path, project: &Path, part: Part) -> std::io::Result<ChatNow> {
     let mut lines = Vec::new();
     each_line(path, part, |line| {
         lines.extend(ClaudeLine::read(line).filter(|l| !l.is_sidechain && (l.uuid.is_some() || l.message.is_some())));
         ControlFlow::Continue(())
     })?;
     let counts = lines_that_count(&lines, part == Part::Whole);
-    let mut turns = TurnBuilder::new(ProviderId::Claude);
+    let mut chat = Chat { turns: TurnBuilder::new(ProviderId::Claude, project), agents: HashMap::new(), agents_in: Some(path.with_extension("").join("subagents")) };
     for (line, _) in lines.into_iter().zip(counts).filter(|(_, counts)| *counts) {
-        line.beside_the_message().into_iter().for_each(|text| turns.left_out(text));
+        line.beside_the_message().into_iter().for_each(|text| chat.turns.left_out(text));
+        chat.files_of(&line);
         match line.typed() {
             Some(Typed::Message(text)) => {
                 if line.is("attachment") {
-                    turns.goes_on();
+                    chat.turns.goes_on();
                 }
-                turns.prompt(&text);
+                chat.turns.prompt(&text);
             }
-            Some(Typed::Command(text)) => turns.command(&text),
-            None if line.is_an_answer() => add_answer(&mut turns, line.message),
+            Some(Typed::Command(text)) => chat.turns.command(&text),
+            None if line.is_an_answer() => chat.add_answer(line),
             None => {}
         }
     }
-    Ok(turns.finish())
+    chat.end_agents();
+    Ok(chat.turns.finish())
 }
 
-fn add_answer(turns: &mut TurnBuilder, message: Option<ClaudeMessage>) {
-    let Some(ClaudeMessage { model, content: Some(ClaudeContent::Blocks(blocks)), .. }) = message else { return };
-    for block in blocks {
-        match block {
-            ClaudeBlock::Text { text } => turns.answer(&text, model.as_deref()),
-            ClaudeBlock::ToolUse { name, input } => {
-                turns.tool(tool_summary(&name, tool_arg(&input)), &input);
-            }
-            ClaudeBlock::Image | ClaudeBlock::Other => {}
+/// A conversation while its lines are read.
+struct Chat {
+    turns: TurnBuilder,
+    /// The calls that had another agent work and have no answer yet, with what it was told.
+    agents: HashMap<String, String>,
+    /// Where those agents' own chats are.
+    agents_in: Option<PathBuf>,
+}
+
+impl Chat {
+    /// Which files the results in `line` are of, and those that the app put beside a message.
+    fn files_of(&mut self, line: &ClaudeLine) {
+        if let Some(attached) = &line.attachment {
+            [&attached.filename, &attached.path].into_iter().flatten().for_each(|path| self.turns.showed_file(path));
         }
+        let kept = line.tool_use_result.as_ref();
+        if let Some(path) = kept.and_then(|kept| kept.pointer("/file/filePath")?.as_str()) {
+            self.turns.showed_file(path);
+        }
+        let Some(ClaudeContent::Blocks(blocks)) = line.message.as_ref().filter(|_| line.is("user")).and_then(|m| m.content.as_ref()) else { return };
+        for block in blocks {
+            let ClaudeBlock::ToolResult { tool_use_id, content } = block else { continue };
+            texts_of(content).into_iter().for_each(|text| self.turns.result(Some(tool_use_id), text));
+            if let Some(told) = self.agents.remove(tool_use_id) {
+                let agent = kept.and_then(|kept| kept.get("agentId")?.as_str()).filter(|id| super::is_an_id(id));
+                self.saw_an_agent(agent, &told);
+            }
+        }
+    }
+
+    /// Another agent worked for the chat: what it read is in the chat it had, where that is there.
+    fn saw_an_agent(&mut self, agent: Option<&str>, told: &str) {
+        let files = agent.zip(self.agents_in.as_ref()).and_then(|(id, dir)| files_of_agent(&dir.join(format!("agent-{id}.jsonl"))));
+        self.turns.saw(&files.unwrap_or_else(|| {
+            let mut any = FilesSeen::default();
+            any.cannot_tell(ANY_PATH, told);
+            any
+        }));
+    }
+
+    fn end_agents(&mut self) {
+        let left: Vec<String> = self.agents.drain().map(|(_, told)| told).collect();
+        left.iter().for_each(|told| self.saw_an_agent(None, told));
+    }
+
+    fn add_answer(&mut self, line: ClaudeLine) {
+        let folder = line.cwd;
+        let Some(ClaudeMessage { model, content: Some(ClaudeContent::Blocks(blocks)), .. }) = line.message else { return };
+        for block in blocks {
+            match block {
+                ClaudeBlock::Text { text } => self.turns.answer(&text, model.as_deref()),
+                ClaudeBlock::ToolUse { id, name, input } => {
+                    self.turns.tool(tool_summary(&name, tool_arg(&input)), &Call { id: Some(&id), input: &input, folder: folder.as_deref() });
+                    if starts_an_agent(&name, &input) {
+                        let told = ["description", "prompt"].iter().find_map(|key| input.get(key)?.as_str()).unwrap_or_default();
+                        self.agents.insert(id, format!("{name}: {told}"));
+                    }
+                }
+                ClaudeBlock::ToolResult { .. } | ClaudeBlock::Image | ClaudeBlock::Other => {}
+            }
+        }
+    }
+}
+
+/// The files that the agent whose chat is at `path` had to do with.
+fn files_of_agent(path: &Path) -> Option<FilesSeen> {
+    let mut chat = Chat { turns: TurnBuilder::new(ProviderId::Claude, Path::new("")), agents: HashMap::new(), agents_in: None };
+    each_line(path, Part::Whole, |line| {
+        if let Some(line) = ClaudeLine::read(line) {
+            chat.files_of(&line);
+            if line.is("assistant") {
+                chat.add_answer(line);
+            }
+        }
+        ControlFlow::Continue(())
+    })
+    .ok()?;
+    chat.end_agents();
+    Some(chat.turns.finish().files)
+}
+
+/// The texts of what a tool gave back.
+fn texts_of(result: &Value) -> Vec<&str> {
+    match result {
+        Value::String(text) => vec![text],
+        Value::Array(parts) => parts.iter().filter_map(|part| part.get("text")?.as_str()).collect(),
+        _ => Vec::new(),
     }
 }
 

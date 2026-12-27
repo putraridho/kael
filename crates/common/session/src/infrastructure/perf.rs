@@ -112,7 +112,7 @@ fn perf_import_20mb_claude_history() {
     let dir = temp("import");
     let path = dir.join("history.jsonl");
     std::fs::write(&path, claude_history(20)).unwrap();
-    let turns = || session_import::load(session_import::Source::ClaudeCode, &path).unwrap().len();
+    let turns = || session_import::load(session_import::Source::ClaudeCode, &path, std::path::Path::new("")).unwrap().len();
     let n = turns();
     eprintln!("PERF import 20MB claude ({n} turns): {:?}", best(5, turns));
 }

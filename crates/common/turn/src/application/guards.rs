@@ -4,9 +4,11 @@
 //! which of the usable models may take this turn ([`Guards::restrict`]) and what may leave
 //! with the prompt ([`Guards::outgoing`]).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use kael_backend::ProviderId;
+use kael_session::domain::files_seen::FilesSeen;
 use kael_shared::application::host::Host;
 use crate::domain::spend::{Meter, PriceTable};
 use kael_backend::Usage;
@@ -15,7 +17,7 @@ use kael_catalog::domain::model_table::{TaskType, Usable};
 use crate::domain::failover_policy::FailoverPolicy;
 use crate::domain::privacy::outgoing::{self, Outgoing};
 use crate::domain::privacy::verdict::Verdict;
-use crate::domain::privacy::Policy;
+use crate::domain::privacy::{locality, Locality, Policy};
 use crate::application::privacy_audit::AuditLog;
 use crate::application::ports::PrivacyAudit;
 use crate::domain::privacy::audit::AuditRecord;
@@ -24,13 +26,22 @@ use kael_routing::domain::user_rules as routing_rules;
 use kael_routing::domain::user_rules::Rules;
 use crate::domain::scoreboard::Scoreboard;
 
+/// What each provider gets of the conversation in front of the next prompt.
+#[derive(Debug, Clone, Default)]
+pub struct CatchUps {
+    pub texts: Vec<(ProviderId, String)>,
+    /// Those that may not have it for the files its turns had to do with, whatever the text says
+    /// of them, each with why.
+    pub refused: Vec<(ProviderId, String)>,
+}
+
 /// What `restrict` needs to know about the turn.
 pub struct TurnFacts<'a> {
     pub root: &'a Path,
     pub prompt: &'a str,
     /// The catch-up text each provider that is behind would get in front of the prompt: what
     /// the privacy rules cover in it holds that provider back as much as the new prompt does.
-    pub catch_ups: &'a [(ProviderId, String)],
+    pub catch_ups: &'a CatchUps,
     /// Jev's task type, when it judged the turn.
     pub task: Option<TaskType>,
     /// Attached images, which leave the machine with the prompt.
@@ -149,11 +160,19 @@ impl Guards {
     /// behind, the catch-up it would get with it.
     pub fn verdict(&self, turn: &TurnFacts) -> Verdict {
         let mut verdict = self.check(turn.root, turn.prompt, turn.attached);
-        for (provider, text) in turn.catch_ups {
+        for (provider, text) in &turn.catch_ups.texts {
             let theirs = self.check(turn.root, &format!("{text}\n{}", turn.prompt), turn.attached);
             verdict.take_denial(*provider, &theirs);
         }
+        for (provider, why) in &turn.catch_ups.refused {
+            verdict.deny(*provider, why);
+        }
         verdict
+    }
+
+    /// The privacy policy's verdict on a conversation whose turns had to do with `files`.
+    pub fn verdict_on_files(&self, root: &Path, files: &BTreeMap<ProviderId, FilesSeen>) -> Verdict {
+        self.privacy.check_files(root, files, self.home.as_deref())
     }
 
     /// The privacy policy alone, for a turn that goes to `provider` whatever routing says
@@ -174,9 +193,12 @@ impl Guards {
     /// Whether the policy lets this text leave the machine at all (some cloud provider may
     /// have it). The Jev classifier is a cloud service too, so it is not asked otherwise.
     pub fn may_leave(&self, root: &Path, text: &str, attached: &[std::path::PathBuf]) -> bool {
-        use crate::domain::privacy::{locality, Locality};
-        let verdict = self.check(root, text, attached);
-        kael_shared::ALL_PROVIDERS.into_iter().filter(|p| locality(*p) == Locality::Cloud).any(|p| verdict.permits(p))
+        may_leave_for_some(&self.check(root, text, attached))
+    }
+
+    /// [`Guards::may_leave`] for what was said in a conversation whose turns had to do with `files`.
+    pub fn may_leave_with(&self, root: &Path, files: &BTreeMap<ProviderId, FilesSeen>) -> bool {
+        self.privacy.rule_count() == 0 || may_leave_for_some(&self.verdict_on_files(root, files))
     }
 
     /// The prompt as it may leave for `provider`, after the secret scan; the audit log
@@ -248,13 +270,17 @@ impl Guards {
     }
 }
 
+fn may_leave_for_some(verdict: &Verdict) -> bool {
+    kael_shared::ALL_PROVIDERS.into_iter().filter(|p| locality(*p) == Locality::Cloud).any(|p| verdict.permits(p))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::domain::privacy::Source;
 
     fn facts<'a>(prompt: &'a str, attempts: u32) -> TurnFacts<'a> {
-        TurnFacts { root: Path::new("/w"), prompt, catch_ups: &[], task: None, attached: &[], pinned: false, attempts }
+        TurnFacts { root: Path::new("/w"), prompt, catch_ups: const { &CatchUps { texts: Vec::new(), refused: Vec::new() } }, task: None, attached: &[], pinned: false, attempts }
     }
 
     fn all() -> Usable {
@@ -326,7 +352,7 @@ mod tests {
     #[test]
     fn a_path_named_in_an_earlier_turn_still_holds_a_provider_back() {
         let g = guards("block secrets/** from codex");
-        let behind = [(ProviderId::Codex, "look at secrets/prod.yml\nit sets the key".to_string())];
+        let behind = CatchUps { texts: vec![(ProviderId::Codex, "look at secrets/prod.yml\nit sets the key".to_string())], ..CatchUps::default() };
         let later = TurnFacts { catch_ups: &behind, ..facts("continue", 0) };
         let r = g.restrict(&all(), &later).unwrap();
         assert!(!has(&r.usable, ProviderId::Codex) && has(&r.usable, ProviderId::Claude));
@@ -336,7 +362,7 @@ mod tests {
     #[test]
     fn a_catch_up_only_holds_back_the_provider_it_goes_to() {
         let g = guards("only claude for secrets/**");
-        let behind = [(ProviderId::Gemini, "git status:\n M secrets/prod.yml".to_string())];
+        let behind = CatchUps { texts: vec![(ProviderId::Gemini, "git status:\n M secrets/prod.yml".to_string())], ..CatchUps::default() };
         let r = g.restrict(&all(), &TurnFacts { catch_ups: &behind, ..facts("continue", 0) }).unwrap();
         assert!(!has(&r.usable, ProviderId::Gemini), "the catch-up names a covered path");
         assert!(has(&r.usable, ProviderId::Codex), "a provider that is current gets only the prompt");
