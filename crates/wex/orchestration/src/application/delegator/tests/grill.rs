@@ -13,8 +13,8 @@ use crate::domain::worker_pilot::PilotMessage;
 use crate::infrastructure::grill_desk_file::DeskFiles;
 
 const ACCEPT: &str = "printf 'TOOL:Bash cargo test\\nFIN:VERDICT: ACCEPT\\n'";
-const REJECT: &str = "printf 'FIN:PROBLEM: a.rs:1 - page 0 crashes\\\\nPROBLEM: a.rs:9 - drops the last row\\\\nVERDICT: REJECT\\n'";
-const STILL: &str = "printf 'FIN:STILL WRONG: a.rs:1 - page 0 crashes\\\\nVERDICT: REJECT\\n'";
+const REJECT: &str = "printf 'FIN:PROBLEM: a.rs:1 - page 0 crashes<NL>PROBLEM: a.rs:9 - drops the last row<NL>VERDICT: REJECT\\n'";
+const STILL: &str = "printf 'FIN:STILL WRONG: a.rs:1 - page 0 crashes<NL>VERDICT: REJECT\\n'";
 const SHRUG: &str = "printf 'FIN:Looks fine to me.\\n'";
 
 /// A rig whose Claude builds and whose Codex reviews with these answers in turn (the last one
@@ -73,7 +73,7 @@ impl kael_backend::Backend for Turns {
         self.provider
     }
     fn parse_line(&self, line: &str) -> Vec<kael_backend::Event> {
-        ScriptedCli::new(self.provider, OK).parse_line(&line.replace("\\n", "\n"))
+        ScriptedCli::new(self.provider, OK).parse_line(&line.replace("<NL>", "\n").replace("\\n", "\n"))
     }
     fn classify_error(&self, message: &str) -> ErrorKind {
         ScriptedCli::new(self.provider, OK).classify_error(message)
@@ -148,7 +148,7 @@ async fn an_unclear_answer_never_merges_the_work() {
 
 #[tokio::test]
 async fn a_rejection_in_its_own_words_goes_back_to_the_builder() {
-    let g = grilling(&[Claude, Codex], &["printf 'FIN:It takes any password.\\\\nVERDICT: REJECT\\n'", ACCEPT]);
+    let g = grilling(&[Claude, Codex], &["printf 'FIN:It takes any password.<NL>VERDICT: REJECT\\n'", ACCEPT]);
     let res = g.r.d.delegate(brief("add paging")).await;
     assert_eq!(res.grilled.unwrap().found, ["It takes any password."]);
     assert!(g.prompts()[2].1.contains("It takes any password."), "the builder reads it");
@@ -156,7 +156,7 @@ async fn a_rejection_in_its_own_words_goes_back_to_the_builder() {
 
 #[tokio::test]
 async fn what_an_unclear_review_said_reaches_the_next_reviewer_and_the_planner() {
-    let g = grilling(&[Claude, Codex], &["printf 'FIN:It takes any password: line 4.\\\\nVERDICT: hm\\n'", ACCEPT]);
+    let g = grilling(&[Claude, Codex], &["printf 'FIN:It takes any password: line 4.<NL>VERDICT: hm\\n'", ACCEPT]);
     let res = g.r.d.delegate(brief("add paging")).await;
     assert!(g.prompts()[2].1.contains("It takes any password: line 4."), "{}", g.prompts()[2].1);
     assert!(res.render().contains("check this yourself") && res.render().contains("It takes any password: line 4."), "{}", res.render());
@@ -262,7 +262,7 @@ impl WorkerPolicy for KeepsSecretsFrom {
 
 #[tokio::test]
 async fn a_reviewer_is_replaced_once_a_fix_touches_what_it_may_not_see() {
-    let mut g = grilling(&[Claude, Codex], &["sleep 1; printf 'FIN:PROBLEM: a.rs:1 - page 0 crashes\\\\nVERDICT: REJECT\\n'", ACCEPT]);
+    let mut g = grilling(&[Claude, Codex], &["sleep 1; printf 'FIN:PROBLEM: a.rs:1 - page 0 crashes<NL>VERDICT: REJECT\\n'", ACCEPT]);
     g.r.d.policy = Arc::new(KeepsSecretsFrom(Codex));
     let fix = async {
         soon(|| (g.prompts().len() == 2).then_some(())).await;
@@ -278,7 +278,7 @@ async fn a_reviewer_is_replaced_once_a_fix_touches_what_it_may_not_see() {
 
 #[tokio::test]
 async fn a_builder_is_not_sent_what_it_may_not_see() {
-    let mut g = grilling(&[Claude, Codex], &["printf 'FIN:PROBLEM: secrets/prod.env:3 - KEY is empty\\\\nVERDICT: REJECT\\n'"]);
+    let mut g = grilling(&[Claude, Codex], &["printf 'FIN:PROBLEM: secrets/prod.env:3 - KEY is empty<NL>VERDICT: REJECT\\n'"]);
     g.r.d.policy = Arc::new(KeepsSecretsFrom(Claude));
     let res = g.r.d.delegate(brief("add paging")).await;
     assert_eq!(g.prompts().len(), 2, "nothing more is sent");
@@ -481,8 +481,8 @@ async fn a_failed_reviewer_is_not_followed_by_one_kept_for_first_tries() {
 
 #[tokio::test]
 async fn a_problem_taken_back_twice_counts_once() {
-    const AGAIN: &str = "printf 'FIN:WITHDRAWN: a.rs:1 - page 0 crashes\\\\nSTILL WRONG: a.rs:9 - drops the last row\\\\nVERDICT: REJECT\\n'";
-    const DONE: &str = "printf 'FIN:WITHDRAWN: a.rs:1 - page 0 crashes\\\\nVERDICT: ACCEPT\\n'";
+    const AGAIN: &str = "printf 'FIN:WITHDRAWN: a.rs:1 - page 0 crashes<NL>STILL WRONG: a.rs:9 - drops the last row<NL>VERDICT: REJECT\\n'";
+    const DONE: &str = "printf 'FIN:WITHDRAWN: a.rs:1 - page 0 crashes<NL>VERDICT: ACCEPT\\n'";
     let g = grilling(&[Claude, Codex], &[REJECT, AGAIN, DONE]);
     let report = g.r.d.delegate(brief("add paging")).await.grilled.unwrap();
     assert_eq!(report.caught(), "found 2 problems: 1 fixed, 1 taken back after the builder's answer");
@@ -546,8 +546,8 @@ async fn a_message_sent_while_the_work_is_grilled_reaches_the_builder_and_a_stop
 
 #[tokio::test]
 async fn parallel_round_one_merges_findings_into_one_batched_fix_and_fresh_sign_off() {
-    const P1: &str = "printf 'FIN:PROBLEM: a.rs:1 - missing check\\\\nVERDICT: REJECT\\n'";
-    const P2: &str = "printf 'FIN:PROBLEM: a.rs:9 - off by one\\\\nVERDICT: REJECT\\n'";
+    const P1: &str = "printf 'FIN:PROBLEM: a.rs:1 - missing check<NL>VERDICT: REJECT\\n'";
+    const P2: &str = "printf 'FIN:PROBLEM: a.rs:9 - off by one<NL>VERDICT: REJECT\\n'";
     let g = grilling(&[Claude, Codex, Gemini], &[P1, P2, ACCEPT, ACCEPT]);
     g.r.d.set_grill_reviewers(Some(3));
     let res = g.r.d.delegate(brief("add paging")).await;

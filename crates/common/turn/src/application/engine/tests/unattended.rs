@@ -261,7 +261,7 @@ async fn the_cd_of_a_command_counts_for_the_next_one_of_claude_code() {
     std::fs::create_dir_all(dir.join(".git/hooks")).unwrap();
     let report = ask_turn(&mut engine, &mut Asked::default()).await;
     assert!(report.text.starts_with("ALLOW DENY:Kael skipped this call: "), "{}", report.text);
-    assert!(report.skipped[0].shown().last().unwrap().ends_with(".git/hooks"), "the list says where: {:?}", report.skipped[0].shown());
+    assert!(report.skipped[0].shown().last().unwrap().replace('\\', "/").ends_with(".git/hooks"), "the list says where: {:?}", report.skipped[0].shown());
     let _ = std::fs::remove_dir_all(&dir);
     let (report, _, _) = alone("cd-nowhere", writes_a_hook).await;
     assert_eq!(report.text, "ALLOW ALLOW", "there was no such folder to go to");

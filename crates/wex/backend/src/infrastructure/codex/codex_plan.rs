@@ -300,8 +300,8 @@ mod tests {
         fs::write(&new, format!("{SAMPLE}\n{{bad json\n{last}\ninvalid\n")).unwrap();
         let old_time = SystemTime::UNIX_EPOCH + Duration::from_secs(1000);
         let new_time = SystemTime::UNIX_EPOCH + Duration::from_secs(2000);
-        File::open(&old).unwrap().set_modified(old_time).unwrap();
-        File::open(&new).unwrap().set_modified(new_time).unwrap();
+        File::options().write(true).open(&old).unwrap().set_modified(old_time).unwrap();
+        File::options().write(true).open(&new).unwrap().set_modified(new_time).unwrap();
         let (plan, observed) = latest_plan_in(&root).unwrap();
         assert_eq!(plan.window, "five_hour");
         assert_eq!(plan.utilization, 0.3);
@@ -319,13 +319,13 @@ mod tests {
         let later = r#"{"timestamp":"2026-11-21T03:00:00.000Z","type":"response_item","payload":{"type":"message"}}"#;
         fs::write(&file, format!("{timed}\n{later}\n")).unwrap();
         let written = SystemTime::UNIX_EPOCH + Duration::from_secs(1_795_230_000);
-        File::open(&file).unwrap().set_modified(written).unwrap();
+        File::options().write(true).open(&file).unwrap().set_modified(written).unwrap();
         let (_, observed) = latest_plan_in(&root).unwrap();
         assert_eq!(observed, SystemTime::UNIX_EPOCH + Duration::from_secs(1_795_219_929), "the rate-limit line's own time");
 
         let ahead = timed.replace("2026-11-21T00:12:09.000Z", "2099-01-01T00:00:00.000Z");
         fs::write(&file, format!("{ahead}\n")).unwrap();
-        File::open(&file).unwrap().set_modified(written).unwrap();
+        File::options().write(true).open(&file).unwrap().set_modified(written).unwrap();
         assert_eq!(latest_plan_in(&root).unwrap().1, written, "a line time after the file's own is not believed");
         fs::remove_dir_all(root).unwrap();
     }

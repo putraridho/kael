@@ -9,6 +9,14 @@ pub fn scratch_dir(prefix: &str, name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("jev-{prefix}-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    #[cfg(windows)]
+    let dir = {
+        let c = std::fs::canonicalize(&dir).unwrap_or(dir);
+        match c.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+            Some(s) if !s.starts_with("UNC") => PathBuf::from(s),
+            _ => c,
+        }
+    };
     dir
 }
 

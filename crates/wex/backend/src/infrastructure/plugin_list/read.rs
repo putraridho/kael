@@ -33,7 +33,7 @@ const TRIES: usize = 4;
 const MOST: usize = 200;
 /// How long the files of plugins are read: the screen waits for them, and a repository can bring
 /// as many as it likes.
-const PATIENCE: Duration = Duration::from_secs(1);
+const PATIENCE: Duration = Duration::from_secs(if cfg!(windows) { 5 } else { 1 });
 
 /// What the settings hold.
 #[derive(Debug, Clone, Default, PartialEq)]

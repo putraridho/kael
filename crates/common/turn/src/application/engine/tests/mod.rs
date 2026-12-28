@@ -341,7 +341,7 @@ impl Repo {
         let dir = std::env::temp_dir().join(format!("jev-turn-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let dir = std::fs::canonicalize(dir).unwrap();
+        let dir = kael_shared::infrastructure::project_folders::real(&dir);
         std::fs::write(dir.join("a.txt"), "one\ntwo\n").unwrap();
         std::fs::write(dir.join("b.txt"), "bee\n").unwrap();
         std::fs::write(dir.join(".gitignore"), "*.log\n").unwrap();

@@ -88,8 +88,16 @@ fn programs_of_the_turn_can_tell_what_points_them_at_the_service() {
 #[test]
 fn a_proxy_is_not_asked_for_the_relay_and_the_persons_exceptions_stay() {
     let env = env_of(&deepseek().command(&req(None)));
+    let lookup_env = |map: &BTreeMap<String, Option<String>>, name: &str| -> Option<String> {
+        if cfg!(windows) {
+            map.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).and_then(|(_, v)| v.clone())
+        } else {
+            map.get(name).and_then(Clone::clone)
+        }
+    };
     for name in ["NO_PROXY", "no_proxy"] {
-        assert!(env[name].as_ref().unwrap().split(',').any(|host| host == "127.0.0.1"), "{env:?}");
+        let val = lookup_env(&env, name).unwrap();
+        assert!(val.split(',').any(|host| host == "127.0.0.1"), "{env:?}");
     }
     let proxy_settings = |own: Vec<Value>, shell: &'static str| {
         let lookup = move |name: &str| (name == "NO_PROXY").then(|| shell.to_string());
@@ -97,8 +105,8 @@ fn a_proxy_is_not_asked_for_the_relay_and_the_persons_exceptions_stay() {
         let mut cmd = Command::new("claude");
         point_at(&mut cmd, &deepseek().env, &settings, &lookup).unwrap();
         let (env, value) = (env_of(&cmd), json_of(&kept_out(None, "http://127.0.0.1:1", &settings, &[], &lookup)));
-        let hosts = env["NO_PROXY"].clone().unwrap();
-        assert!(env["no_proxy"].as_ref() == Some(&hosts) && value["env"]["NO_PROXY"] == hosts && value["env"]["no_proxy"] == hosts, "one value for whatever reads it: {env:?} {value}");
+        let hosts = lookup_env(&env, "NO_PROXY").unwrap();
+        assert!(lookup_env(&env, "no_proxy").as_ref() == Some(&hosts) && value["env"]["NO_PROXY"] == hosts && value["env"]["no_proxy"] == hosts, "one value for whatever reads it: {env:?} {value}");
         hosts
     };
     let own = |name: &str, hosts: &str| json!({"env": {name: hosts, "PATH": "/x"}});

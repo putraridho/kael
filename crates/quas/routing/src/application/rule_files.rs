@@ -43,7 +43,7 @@ mod tests {
         std::fs::File::create(project.join(".kael/routing.rules")).unwrap().set_len(17 << 20).unwrap();
         let (r, errors) = load(Some(&state), &project);
         assert_eq!(r.lines().collect::<Vec<_>>(), vec!["avoid grok"]);
-        assert!(errors.len() == 1 && errors[0].line == 0 && errors[0].message.contains(".kael/routing.rules is left out: it is larger"), "{errors:?}");
+        assert!(errors.len() == 1 && errors[0].line == 0 && errors[0].message.replace('\\', "/").contains(".kael/routing.rules is left out: it is larger"), "{errors:?}");
         let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -40,7 +40,7 @@ pub fn left_out(out: &KeptOut) -> String {
 
 /// A server's name and file, and under it what it runs, everything in its entry shown.
 pub fn described(server: &ProjectServer, dir: &Path, lk: &Look) -> String {
-    let place = if server.is_in(dir) { server.file.name().to_string() } else { server.folder.join(server.file.name()).display().to_string() };
+    let place = if server.is_in(dir) { server.file.name().to_string() } else { server.folder.join(server.file.name()).to_string_lossy().replace('\\', "/") };
     let changed = if server.approval == Approval::Changed { " · changed since your yes" } else { "" };
     let head = format!("{} {}", lk.ink(&visible(&server.name)), lk.faint(&format!("· {}{changed}", visible(&place))));
     let runs = runs(&server.entry).into_iter().map(|(what, text)| format!("\n    {} {}", lk.faint(&format!("{what:<11}")), lk.secondary(&visible(&text))));

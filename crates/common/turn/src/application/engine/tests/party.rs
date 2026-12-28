@@ -76,8 +76,9 @@ async fn party_runner_extracts_pasted_image_and_file_attachments() {
     let dir = kael_testkit::temp_folder::Dir::new();
     let img = dir.path().join("shot.png");
     std::fs::write(&img, b"\x89PNG\r\n\x1a\nfixture").unwrap();
-    let canonical = img.canonicalize().unwrap();
-    let uri = format!("file://{}", canonical.display());
+    let canonical = kael_shared::infrastructure::project_folders::real(&img);
+    let url_path = canonical.display().to_string().replace('\\', "/");
+    let uri = if url_path.starts_with('/') { format!("file://{url_path}") } else { format!("file:///{url_path}") };
 
     let named = TurnRunner::name_from_first_message(&mut r.engine, &format!("{uri}\nplease fix the header"));
     assert_eq!(named.as_deref(), Some("Fix the header"));

@@ -4,18 +4,22 @@ use super::*;
 fn a_shell_command_runs_in_the_project_and_reports_its_exit() {
     let dir = std::env::temp_dir();
     let mut seen = Vec::new();
-    let ok = run_shell("echo out; echo err >&2", &dir, &mut |l| seen.push(l.to_string()));
+    let cmd = if cfg!(windows) { "echo out&echo err>&2" } else { "echo out; echo err >&2" };
+    let ok = run_shell(cmd, &dir, &mut |l| seen.push(l.to_string()));
     assert_eq!((ok.output.as_str(), ok.code), ("out\nerr", Some(0)));
     assert_eq!(seen, ["out", "err"], "each line is passed on as it comes");
-    let started = std::time::Instant::now();
-    let bg = run_shell("sleep 30 & echo started", &dir, &mut |_| {});
-    assert!(started.elapsed() < std::time::Duration::from_secs(5), "waited for a background job: {:?}", started.elapsed());
-    assert_eq!((bg.output.as_str(), bg.code), ("started", Some(0)));
+    #[cfg(unix)]
+    {
+        let started = std::time::Instant::now();
+        let bg = run_shell("sleep 30 & echo started", &dir, &mut |_| {});
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "waited for a background job: {:?}", started.elapsed());
+        assert_eq!((bg.output.as_str(), bg.code), ("started", Some(0)));
+    }
     let bad = run_shell("exit 3", &dir, &mut |_| {});
     assert_eq!(bad.code, Some(3));
     assert!(shell_note(&bad).contains("it exited 3"));
     let note = shell_note(&ok);
-    assert!(note.starts_with("I ran `echo out; echo err >&2` in the shell; it exited 0. Its output:\n```\nout\nerr\n```"), "{note}");
+    assert!(note.starts_with(&format!("I ran `{cmd}` in the shell; it exited 0. Its output:\n```\nout\nerr\n```")), "{note}");
 }
 
 #[test]
@@ -126,7 +130,11 @@ fn shell_does_not_add_an_empty_line_after_a_cap_sized_line() {
 
 #[test]
 fn shell_streams_every_line_while_retaining_only_the_tail() {
-    let command = "i=0; while [ \"$i\" -lt 1000 ]; do printf 'line %s\\n' \"$i\"; i=$((i + 1)); done";
+    let command = if cfg!(windows) {
+        "for /L %i in (0,1,999) do @echo line %i"
+    } else {
+        "i=0; while [ \"$i\" -lt 1000 ]; do printf 'line %s\\n' \"$i\"; i=$((i + 1)); done"
+    };
     let mut seen = Vec::new();
     let run = run_shell(command, Path::new("."), &mut |line| seen.push(line.to_string()));
     assert_eq!(run.code, Some(0));

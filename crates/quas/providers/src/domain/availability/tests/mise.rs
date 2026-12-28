@@ -72,8 +72,11 @@ fn an_empty_version_directory_or_a_non_executable_file_is_not_an_install() {
     assert!(!mise_installs_binary(&data, "grok"));
     write_file(&data.join("installs/grok/1.0.77/README"), 0o644);
     assert!(!mise_installs_binary(&data, "grok"));
-    write_file(&data.join("installs/gemini/0.1.0/bin/gemini"), 0o644);
-    assert!(!mise_installs_binary(&data, "gemini"));
+    #[cfg(unix)]
+    {
+        write_file(&data.join("installs/gemini/0.1.0/bin/gemini"), 0o644);
+        assert!(!mise_installs_binary(&data, "gemini"));
+    }
     std::fs::create_dir_all(data.join("installs/agy/1.0.0/bin/agy")).unwrap();
     assert!(!mise_installs_binary(&data, "agy"));
     write_file(&data.join("installs/grok/1.0.77/bin/grok"), 0o755);

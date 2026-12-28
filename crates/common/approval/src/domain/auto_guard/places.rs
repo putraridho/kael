@@ -166,10 +166,10 @@ impl<'a> Ground<'a> {
         let disk = &self.places.disk.0;
         let mut all = vec![path.to_path_buf()];
         let real = disk.real_path(path).or_else(|| {
-            path.ancestors().skip(1).find_map(|up| Some(normalize_path(&disk.real_path(up)?.join(path.strip_prefix(up).ok()?))))
+            path.ancestors().skip(1).take_while(|up| up.parent().is_some()).find_map(|up| Some(normalize_path(&disk.real_path(up)?.join(path.strip_prefix(up).ok()?))))
         });
         all.extend(real.filter(|real| real != path));
-        all.extend(path.ancestors().skip(1).filter(|up| disk.is_symlink(up)).filter_map(|up| Some(normalize_path(&disk.real_path(up)?.join(path.strip_prefix(up).ok()?)))));
+        all.extend(path.ancestors().skip(1).take_while(|up| up.parent().is_some()).filter(|up| disk.is_symlink(up)).filter_map(|up| Some(normalize_path(&disk.real_path(up)?.join(path.strip_prefix(up).ok()?)))));
         all.dedup();
         all
     }
@@ -336,7 +336,7 @@ impl<'a> Ground<'a> {
 
     /// A path as the person writes it.
     fn short(&self, path: &Path) -> String {
-        let below = |folder: &Path| path.strip_prefix(folder).ok().filter(|rest| !rest.as_os_str().is_empty()).map(|rest| rest.display().to_string());
+        let below = |folder: &Path| path.strip_prefix(folder).ok().filter(|rest| !rest.as_os_str().is_empty()).map(|rest| rest.display().to_string().replace('\\', "/"));
         if path == self.home {
             return "~".into();
         }

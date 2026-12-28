@@ -8,6 +8,8 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 Cross-chat `kael party` orchestration, `/plugins` across all four AIs, non-blocking `auto` mode, and `/resume` for your other AI CLIs' chats.
 
+- **Fixed Windows runtime and test compatibility across orchestration, change tracking, pasted paths, and plugin discovery** (Win32 process liveness check, `/` path normalization for change attribution and `SKILL.md`/output display, `file:///C:/` image attachments, and Windows `cmd` check-failure handling).
+
 - **Fixed explicit `/rename` in `kael party` occasionally being overwritten by background auto-naming**, and made long-line secret masking in `/mcp` linear-time so it stays fast on very long commands.
 
 - **Added `/guard [on|off]` (default `off`, persisted across sessions) and loosened `auto_guard` to high-risk-only rules.**

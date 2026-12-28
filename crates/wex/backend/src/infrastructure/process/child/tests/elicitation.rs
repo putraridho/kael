@@ -39,8 +39,9 @@ impl Approver for Person {
 #[tokio::test]
 async fn an_elicitation_waits_past_the_idle_timeout_and_replies_once() {
     let script = format!("read p; {ASK}; read reply; echo \"FIN:$reply\"");
-    let person = Person { wait: Duration::from_millis(100), ..Person::default() };
-    let out = run_turn_with(&Eliciting(script), &req(), Duration::from_millis(50), &mut |_| {}, &person).await.unwrap();
+    let (wait, idle) = if cfg!(windows) { (Duration::from_millis(700), Duration::from_millis(500)) } else { (Duration::from_millis(100), Duration::from_millis(50)) };
+    let person = Person { wait, ..Person::default() };
+    let out = run_turn_with(&Eliciting(script), &req(), idle, &mut |_| {}, &person).await.unwrap();
     let reply: serde_json::Value = serde_json::from_str(&out.text).unwrap();
     assert_eq!(reply["response"]["request_id"], "e1");
     assert_eq!(reply["response"]["response"]["action"], "accept");

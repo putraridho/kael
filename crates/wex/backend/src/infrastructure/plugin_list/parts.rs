@@ -839,14 +839,14 @@ fn skills(folder: &Path, manifest: &Manifest, provider: Provider, unread: &mut V
     }
     let root = folder.canonicalize().unwrap_or_else(|_| folder.into());
     if provider == Provider::Claude && !folder.join("skills").exists() && !found.contains(&root) && has_one(&folder.to_path_buf()) {
-        found.push(folder.into());
+        found.push(root.clone());
     }
     let is_plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
     let called = |at: &PathBuf| {
-        if *at == *folder && !(provider == Provider::Claude && named.contains(at)) {
+        if *at == root && !(provider == Provider::Claude && named.contains(at)) {
             return said_name(&at.join(FILE)).or_else(|| Some(manifest.name_in(folder)));
         }
-        let is_named = provider == Provider::Claude && named.contains(at) && at.parent() != Some(&folder.join("skills"));
+        let is_named = provider == Provider::Claude && named.contains(at) && at.parent() != Some(&root.join("skills"));
         let own = Some(at).filter(|_| is_named).and_then(|at| said_name(&at.join(FILE)));
         let name = at.file_name()?.to_string_lossy().into_owned();
         Some(own.unwrap_or_else(|| if provider == Provider::Claude { name.replace(|c| !is_plain(c), "-") } else { name }))
@@ -1160,7 +1160,7 @@ fn programs(folder: &Path, manifest: &Manifest, hooks: &[(String, Value)], unrea
     let workflows: Vec<PathBuf> = at(WORKFLOWS).into_iter().flat_map(|at| if at.is_dir() { entries(&at, &mut Vec::new()) } else { vec![at] }).collect();
     let root = folder.canonicalize().unwrap_or_else(|_| folder.into());
     found.extend(workflows.iter().filter(|file| file.is_file()).map(|file| {
-        let shown = file.strip_prefix(&root).unwrap_or(file).display().to_string();
+        let shown = file.strip_prefix(&root).unwrap_or(file).display().to_string().replace('\\', "/");
         Program { kind: WORKFLOWS, name: file.file_stem().unwrap_or_default().to_string_lossy().into_owned(), entry: json!({ "file": shown }) }
     }));
     let options = manifest.whole["userConfig"].as_object().into_iter().flatten().filter(|(_, option)| !option["default"].is_null());
@@ -1192,7 +1192,7 @@ fn could_be_texts(folder: &Path, manifest: &Manifest, provider: Provider, unread
     left.push((root.join("SKILL.md"), false));
     let (mut seen, mut found) = (std::collections::BTreeSet::new(), Vec::new());
     while let Some((at, is_of_commands)) = left.pop() {
-        let shown = || at.strip_prefix(&root).unwrap_or(&at).display().to_string();
+        let shown = || at.strip_prefix(&root).unwrap_or(&at).display().to_string().replace('\\', "/");
         let real = at.canonicalize().ok().filter(|real| real.starts_with(&root));
         let Some(real) = real else {
             unread.extend(at.is_symlink().then(shown));
@@ -1230,7 +1230,7 @@ fn in_texts(folder: &Path, manifest: &Manifest, texts: &[TextFile], provider: Pr
         return Vec::new();
     }
     let root = folder.canonicalize().unwrap_or_else(|_| folder.into());
-    let shown = |file: &Path| file.strip_prefix(&root).unwrap_or(file).display().to_string();
+    let shown = |file: &Path| file.strip_prefix(&root).unwrap_or(file).display().to_string().replace('\\', "/");
     let mut names: BTreeMap<PathBuf, String> = could_be_texts(folder, manifest, provider, unread).into_iter().map(|file| (file.canonicalize().unwrap_or(file.clone()), shown(&file))).collect();
     names.extend(texts.iter().filter(|text| text.inline.is_none()).filter_map(|text| Some((text.file.canonicalize().ok().filter(|file| file.starts_with(&root))?, text.name.clone()))));
     let mut wholes: Vec<(String, String)> = texts.iter().filter_map(|text| Some((text.name.clone(), text.inline.as_ref()?["content"].as_str()?.to_string()))).collect();
@@ -1329,7 +1329,8 @@ pub(super) fn of(folder: &Path, manifest: &Manifest, provider: Provider) -> Part
     unread.dedup();
     let real = folder.canonicalize().unwrap_or_else(|_| folder.into());
     for text in &mut all {
-        text.file = text.file.strip_prefix(folder).or_else(|_| text.file.strip_prefix(&real)).unwrap_or(&text.file).into();
+        let rel = text.file.strip_prefix(folder).or_else(|_| text.file.strip_prefix(&real)).unwrap_or(&text.file);
+        text.file = PathBuf::from(rel.to_string_lossy().replace('\\', "/"));
     }
     Parts {
         skills: names_of(&all, true),

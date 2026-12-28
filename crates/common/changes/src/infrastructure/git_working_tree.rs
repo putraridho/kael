@@ -192,7 +192,7 @@ fn relative_to_root(root: &Path, dir: &Path, raw: &str) -> Option<String> {
     let via_parent = abs.parent().and_then(|p| std::fs::canonicalize(p).ok()).zip(abs.file_name()).map(|(p, n)| p.join(n));
     [Some(abs), via_parent].into_iter().flatten().find_map(|candidate| {
         let bases = std::iter::once(root).chain(canon_root.as_deref());
-        bases.into_iter().find_map(|b| candidate.strip_prefix(b).ok().map(|r| r.to_string_lossy().into_owned()))
+        bases.into_iter().find_map(|b| candidate.strip_prefix(b).ok().map(|r| r.to_string_lossy().replace('\\', "/")))
     })
 }
 

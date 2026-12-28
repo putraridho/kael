@@ -45,6 +45,14 @@ enum Found {
     Dir(PathBuf),
 }
 
+/// Strip the `\\?\` verbatim prefix Windows `canonicalize` adds, leaving UNC paths alone.
+fn plain(path: PathBuf) -> PathBuf {
+    match path.to_str().and_then(|p| p.strip_prefix(r"\\?\")) {
+        Some(p) if p.as_bytes().get(1) == Some(&b':') => PathBuf::from(p),
+        _ => path,
+    }
+}
+
 /// Find the pasted paths in `prompt`; relative ones are looked up in `project`.
 pub fn extract(prompt: &str, project: &Path) -> Attached {
     let mut result = Attached::default();
@@ -60,8 +68,9 @@ pub fn extract(prompt: &str, project: &Path) -> Attached {
         rest = &rest[token.original.len()..];
         match lookup(&token, project) {
             Some(Found::Image(path)) if result.images.len() < MAX_IMAGES => {
-                let shown = project.canonicalize().ok().and_then(|base| path.strip_prefix(base).ok().map(Path::to_path_buf)).unwrap_or_else(|| path.clone());
-                result.text.push_str(&format!("[image: {}]", shown.display()));
+                let shown = project.canonicalize().ok().map(plain).and_then(|base| path.strip_prefix(base).ok().map(Path::to_path_buf)).unwrap_or_else(|| path.clone());
+                let shown = if shown.is_relative() { shown.to_string_lossy().replace('\\', "/") } else { shown.display().to_string() };
+                result.text.push_str(&format!("[image: {shown}]"));
                 result.images.push(path);
             }
             Some(Found::File(path)) => {
@@ -86,11 +95,11 @@ fn shown_path(token: &Token<'_>, found: &Path) -> String {
     if !rewrite {
         return token.original.to_string();
     }
-    let text = found.to_string_lossy();
+    let text = if found.is_relative() { found.to_string_lossy().replace('\\', "/") } else { found.to_string_lossy().into_owned() };
     if text.is_empty() {
         ".".to_string()
     } else {
-        text.into_owned()
+        text
     }
 }
 
@@ -139,21 +148,26 @@ fn lookup(token: &Token<'_>, project: &Path) -> Option<Found> {
     let value = value.strip_prefix('@').unwrap_or(value);
     let text = if let Some(url) = value.strip_prefix("file://") {
         let url = url.strip_prefix("localhost").filter(|s| s.starts_with('/')).unwrap_or(url);
-        percent_decode(url)?
+        let decoded = percent_decode(url)?;
+        if cfg!(windows) && decoded.as_bytes().get(2) == Some(&b':') && decoded.starts_with('/') {
+            decoded[1..].to_string()
+        } else {
+            decoded
+        }
     } else if let Some(rest) = value.strip_prefix("~/") {
         PathBuf::from(std::env::var_os("HOME")?).join(rest).to_string_lossy().into_owned()
     } else {
         value.to_string()
     };
-    if !mentioned && !token.pasted && !value.starts_with("file://") && !text.contains('/') {
+    if !mentioned && !token.pasted && !value.starts_with("file://") && !text.contains(['/', '\\']) {
         return None;
     }
     let path = Path::new(&text);
-    let full = if path.is_absolute() { path.to_path_buf() } else { project.join(path) }.canonicalize().ok()?;
+    let full = plain(if path.is_absolute() { path.to_path_buf() } else { project.join(path) }.canonicalize().ok()?);
     if full.is_file() && is_image(&full) {
         return Some(Found::Image(full));
     }
-    let base = project.canonicalize().ok()?;
+    let base = plain(project.canonicalize().ok()?);
     let shown = full.strip_prefix(&base).map(Path::to_path_buf).unwrap_or_else(|_| full.clone());
     if full.is_file() {
         Some(Found::File(shown))
@@ -196,19 +210,21 @@ mod tests {
         std::fs::write(dir.join("a b.PNG"), b"x").unwrap();
         std::fs::write(dir.join("shot.png"), b"x").unwrap();
         std::fs::write(dir.join("src/main.rs"), b"fn main() {}").unwrap();
-        dir.canonicalize().unwrap()
+        plain(dir.canonicalize().unwrap())
     }
 
     #[test]
     fn dropped_images_in_every_pasted_form_are_taken_out_of_the_text() {
         let dir = project("forms");
         let abs = dir.join("a b.PNG");
+        let url_path = abs.display().to_string().replace('\\', "/").replace(' ', "%20");
+        let url_path = if url_path.starts_with('/') { url_path } else { format!("/{url_path}") };
         let forms = [
             format!("'{}'", abs.display()),
             format!("\"{}\"", abs.display()),
             abs.display().to_string().replace(' ', "\\ "),
-            format!("file://{}", abs.display().to_string().replace(' ', "%20")),
-            format!("file://localhost{}", abs.display().to_string().replace(' ', "%20")),
+            format!("file://{url_path}"),
+            format!("file://localhost{url_path}"),
             "@a\\ b.PNG".to_string(),
         ];
         for form in forms {

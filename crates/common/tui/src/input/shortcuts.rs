@@ -114,11 +114,13 @@ mod tests {
     #[test]
     fn shell_runs_in_the_folder_and_merges_stderr() {
         let d = scratch("shell");
-        let r = run_shell("pwd; echo oops >&2; exit 3", &d).unwrap();
+        let cmd = if cfg!(windows) { "cd&echo oops>&2&exit 3" } else { "pwd; echo oops >&2; exit 3" };
+        let r = run_shell(cmd, &d).unwrap();
         assert!(!r.success);
         assert!(r.output.contains("oops"));
-        assert!(r.output.trim_start().starts_with('/'));
-        assert!(run_shell("true", &d).unwrap().success);
+        let trimmed = r.output.trim_start();
+        assert!(if cfg!(windows) { trimmed.as_bytes().get(1) == Some(&b':') } else { trimmed.starts_with('/') }, "{trimmed}");
+        assert!(run_shell(if cfg!(windows) { "echo ok" } else { "true" }, &d).unwrap().success);
         let _ = std::fs::remove_dir_all(d);
     }
 

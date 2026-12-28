@@ -71,7 +71,8 @@ async fn a_broken_command_and_one_that_lost_its_name_say_why() {
     assert!(r.out.text().contains("/plugin is a built-in"), "{}", r.out.text());
     r.out.clear();
     run(&mut r, "/recipe").await;
-    assert!(r.out.text().contains("bad.md: nothing to run"), "{}", r.out.text());
+    let recipes = r.out.text().split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(recipes.contains("bad.md: nothing to run"), "{recipes}");
 }
 
 #[tokio::test]

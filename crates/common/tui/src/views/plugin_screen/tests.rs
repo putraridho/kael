@@ -578,7 +578,8 @@ fn a_plugin_is_found_read_and_added_to_the_ticked_ais() {
     assert!(shown(&screen, 80, 28).contains("Looking in the marketplaces"));
     answered(&mut screen);
     let found = shown(&screen, 80, 28);
-    assert!(found.contains("2 plugins in 1 marketplace") && found.contains("▸ docs    Looks things up") && found.contains("from shop · /") && found.contains("far: couldn't be reached"), "{found}");
+    let root_start = format!("from shop · {}", shop.path().to_string_lossy().chars().take(if cfg!(windows) { 3 } else { 1 }).collect::<String>());
+    assert!(found.contains("2 plugins in 1 marketplace") && found.contains("▸ docs    Looks things up") && found.contains(&root_start) && found.contains("far: couldn't be reached"), "{found}");
     type_in(&mut screen, "tim");
     assert!(shown(&screen, 80, 28).contains("▸ timer") && !shown(&screen, 80, 28).contains("  docs"));
     assert!(!shown(&screen, 80, 28).contains("Start codex once."), "only for who finds nothing");
@@ -931,7 +932,8 @@ fn a_place_is_looked_in() {
     assert!(shown(&screen, 80, 28).contains("▸ Look in ./market/docs"));
     press(&mut screen, &[KeyCode::Enter]);
     answered(&mut screen);
-    assert!(shown(&screen, 80, 28).starts_with("━━ DOCS ") && shown(&screen, 80, 28).contains("\nfrom /"), "Kael's own marketplace is not where it is from");
+    let page = shown(&screen, 80, 28);
+    assert!(page.starts_with("━━ DOCS ") && page.contains("\nfrom ") && !page.contains("\nfrom shop"), "Kael's own marketplace is not where it is from: {page}");
     assert!(!shown(&screen, 80, 28).contains("Added in Kael"), "nothing is added yet");
     press(&mut screen, &[KeyCode::Esc, KeyCode::Esc]);
     screen.paste("./none");

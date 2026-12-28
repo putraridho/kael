@@ -126,7 +126,7 @@ async fn a_copy_that_fails_is_made_up_for_with_the_chat_as_text() {
     reads(&mut r, &repo, Codex);
     let once = repo.0.join("refuses-once");
     std::fs::write(&once, "").unwrap();
-    r.script(Codex, format!("if [ -e {0} ]; then rm {0}; printf 'FAIL:No conversation found\\n'; else {OK}; fi", once.display()).leak());
+    r.script(Codex, format!("if [ -e '{0}' ]; then rm '{0}'; printf 'FAIL:No conversation found\\n'; else {OK}; fi", once.display()).leak());
     let report = r.turn("go on", want(TaskType::Feature)).await;
     let tried = r.started();
     assert_eq!((report.status, tried.len()), (TurnStatus::Answered, 2), "{}", report.message);
@@ -175,7 +175,7 @@ async fn what_was_typed_while_a_copy_failed_goes_with_the_next_try() {
     reads(&mut r, &repo, Codex);
     let once = repo.0.join("takes-once");
     std::fs::write(&once, "").unwrap();
-    r.script(Codex, format!("if [ -e {0} ]; then rm {0}; while read b; do case \"$b\" in MSG:*) break ;; esac; done; printf 'ECHO:%s\\nFAIL:segmentation fault\\n' \"${{b#MSG:}}\"; else {OK}; fi", once.display()).leak());
+    r.script(Codex, format!("if [ -e '{0}' ]; then rm '{0}'; while read b; do case \"$b\" in MSG:*) break ;; esac; done; printf 'ECHO:%s\\nFAIL:segmentation fault\\n' \"${{b#MSG:}}\"; else {OK}; fi", once.display()).leak());
     r.ui.typed = Some("and the docs");
     r.turn("go on", want(TaskType::Feature)).await;
     let tried = r.started();
@@ -207,7 +207,7 @@ async fn a_conversation_the_cli_lost_goes_on_in_a_new_one() {
     r.turn("first request", want(TaskType::Feature)).await;
     let once = repo.0.join("lost-once");
     std::fs::write(&once, "").unwrap();
-    r.script(Codex, format!("if [ -e {0} ]; then rm {0}; printf 'FAIL:{1}\\n'; else {OK}; fi", once.display(), kael_backend::LOST_THREAD).leak());
+    r.script(Codex, format!("if [ -e '{0}' ]; then rm '{0}'; printf 'FAIL:{1}\\n'; else {OK}; fi", once.display(), kael_backend::LOST_THREAD).leak());
     r.turn("second request", want(TaskType::Feature)).await;
     let tried = r.started();
     assert_eq!((tried[1].session.as_deref(), tried[2].session.as_deref()), (Some("sess-codex"), None));

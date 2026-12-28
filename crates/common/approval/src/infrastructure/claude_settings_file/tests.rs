@@ -278,7 +278,7 @@ fn a_non_git_folder_does_not_trust_a_shipped_local_settings_file() {
 
 /// A repository of its own for one test, and git in it.
 fn repository(name: &str) -> (PathBuf, impl Fn(&[&str])) {
-    let project = tmp(name).canonicalize().unwrap();
+    let project = real(&tmp(name));
     let at = project.clone();
     run_git(&project, &["init", "-q"]);
     (project, move |args: &[&str]| run_git(&at, args))

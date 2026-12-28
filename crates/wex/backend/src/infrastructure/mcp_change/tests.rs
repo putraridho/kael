@@ -27,6 +27,7 @@ fn what_a_command_says_never_repeats_a_key() {
     assert_eq!(without_values("no: -e PIN=471 -e DB_CODE=hunter2 (hunter2, 471 lines, ${REF})".into(), &server), "no: -e PIN=•••• -e DB_CODE=•••• (••••, 471 lines, ${REF})");
 }
 
+#[cfg(unix)]
 const CLAUDE: &str = r#"#!/bin/sh
 echo "$*" >> "$0.log"
 file="$CLAUDE_CONFIG_DIR/.claude.json"
@@ -42,6 +43,7 @@ esac
 "#;
 
 /// Runs `test` in a process of its own, whose settings are in a folder of the test.
+#[cfg(unix)]
 fn in_a_home(test: &str, grok_home: Option<&str>) {
     let home = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("kael-{test}-{}", std::process::id()));
     std::fs::create_dir_all(home.join("project/.git")).unwrap();
@@ -66,11 +68,13 @@ fn in_a_home(test: &str, grok_home: Option<&str>) {
     assert!(ran.status.success(), "{}{}", String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_server_is_added_and_removed_in_the_settings_of_every_provider() {
     in_a_home("changes_the_settings_in_its_home", None);
 }
 
+#[cfg(unix)]
 #[test]
 fn grok_keeps_its_settings_where_its_variable_says() {
     in_a_home("changes_groks_settings_elsewhere", Some("g"));
@@ -119,6 +123,7 @@ fn changes_groks_settings_elsewhere() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_server_is_changed_where_it_is_and_keeps_its_other_settings() {
     in_a_home("changes_a_server_in_its_home", None);

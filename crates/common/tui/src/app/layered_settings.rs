@@ -359,7 +359,7 @@ mod tests {
             std::fs::File::create(file).unwrap().set_len(17 << 20).unwrap();
         }
         let refused = Layered::load(&places, Some("quiet")).problems;
-        assert!(refused.len() == 2 && refused[0].contains("quiet.env is left out: it is larger") && refused[1].contains(".jev/config.env is left out: it is larger"), "{refused:?}");
+        assert!(refused.len() == 2 && refused[0].contains("quiet.env is left out: it is larger") && refused[1].replace('\\', "/").contains(".jev/config.env is left out: it is larger"), "{refused:?}");
     }
 
     #[test]

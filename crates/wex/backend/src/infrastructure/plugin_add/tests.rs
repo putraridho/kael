@@ -118,7 +118,12 @@ fn a_repository_is_read_at_one_commit_and_goes_afterwards() {
     git(root.path(), &["init", "-q"]);
     git(root.path(), &["add", "."]);
     git(root.path(), &["commit", "-q", "-m", "one"]);
-    let repo = Repo { url: format!("file://{}", root.path().display()), at: None };
+    let url = if cfg!(windows) {
+        format!("file:///{}", root.path().display().to_string().replace('\\', "/"))
+    } else {
+        format!("file://{}", root.path().display())
+    };
+    let repo = Repo { url, at: None };
     let (files, commit) = repo.download(&[".claude-plugin"], &Stop::default()).unwrap();
     assert!(files.path().join(".claude-plugin").is_dir() && !files.path().join("plugins").exists());
     let shop = marketplaces::of_repo(&repo, &files, &commit).unwrap();

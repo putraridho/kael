@@ -85,7 +85,7 @@ fn is_plan_file(file: &Path, plans: &Path, facts: Option<&dyn PathFacts>) -> boo
     let clean_file: PathBuf = file.components().collect();
     let clean_plans: PathBuf = plans.components().collect();
     let lexical = clean_file.parent() == Some(clean_plans.as_path())
-        && clean_file.is_absolute()
+        && (clean_file.is_absolute() || clean_file.has_root())
         && clean_file.components().all(|c| !matches!(c, Component::ParentDir))
         && clean_file.extension().is_some_and(|e| e == "md");
     if !lexical {
@@ -147,7 +147,7 @@ mod tests {
 
     #[test]
     fn plans_go_where_claude_code_puts_them() {
-        let folder = |setting: Option<&str>, config: Option<&str>| plans_folder(setting, Path::new("/home/u/app"), config.map(String::from), Some("/home/u".into())).unwrap().display().to_string();
+        let folder = |setting: Option<&str>, config: Option<&str>| plans_folder(setting, Path::new("/home/u/app"), config.map(String::from), Some("/home/u".into())).unwrap().display().to_string().replace('\\', "/");
         assert_eq!(folder(None, None), "/home/u/.claude/plans");
         assert_eq!(folder(None, Some("/c")), "/c/plans");
         assert_eq!(folder(Some("./docs/plans"), Some("/c")), "/home/u/app/docs/plans");

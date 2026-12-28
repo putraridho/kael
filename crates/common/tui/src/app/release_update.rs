@@ -857,8 +857,11 @@ mod tests {
         for (p, old) in PROGRAMS.iter().zip(OLD_PROGRAMS) {
             assert_eq!(std::fs::read_to_string(bin.join(p)).unwrap(), format!("new {p}"));
             assert!(!bin.join(staged_name(p)).exists() && !bin.join(staged_name(old)).exists());
-            assert_eq!(std::fs::read_link(bin.join(old)).unwrap(), Path::new(p), "{old} now runs {p}");
-            assert_eq!(std::fs::read_to_string(bin.join(old)).unwrap(), format!("new {p}"));
+            #[cfg(unix)]
+            {
+                assert_eq!(std::fs::read_link(bin.join(old)).unwrap(), Path::new(p), "{old} now runs {p}");
+                assert_eq!(std::fs::read_to_string(bin.join(old)).unwrap(), format!("new {p}"));
+            }
         }
         #[cfg(unix)]
         assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(bin.join("kael")).unwrap().permissions()) & 0o111, 0o111);
@@ -866,6 +869,7 @@ mod tests {
         assert!(lines.iter().any(|l| l == "installed kael"), "{lines:?}");
 
         install(&release(&sum), &bin, Some(&mods), &mut |_| {}).unwrap();
+        #[cfg(unix)]
         assert_eq!(std::fs::read_link(bin.join("jev-code")).unwrap(), Path::new("kael"), "a second update keeps the links");
 
         std::fs::remove_file(pack.join("kael-chat")).unwrap();

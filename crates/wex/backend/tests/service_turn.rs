@@ -8,7 +8,7 @@ use kael_backend::{Backend, ProviderId, TurnRequest};
 fn variable(backend: &dyn Backend, name: &str, dir: &std::path::Path) -> Option<String> {
     let turn = TurnRequest { dir: dir.into(), model: "m".into(), prompt: "hi".into(), images: vec![], session_id: None, mode: Mode::Edit, trust_project_settings: false, extra_dirs: vec![] };
     let cmd = backend.command(&turn);
-    let value = cmd.as_std().get_envs().find(|(set, _)| *set == name).and_then(|(_, value)| value);
+    let value = cmd.as_std().get_envs().find(|(set, _)| set.to_string_lossy().eq_ignore_ascii_case(name)).and_then(|(_, value)| value);
     value.map(|value| value.to_string_lossy().into_owned())
 }
 

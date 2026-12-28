@@ -19,6 +19,7 @@ mod service;
 mod stream_events;
 mod stream_input;
 mod perf;
+#[cfg(unix)]
 mod steered_run;
 
 

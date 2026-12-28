@@ -160,7 +160,7 @@ impl Keeper {
         if f.flush().is_err() || self.failed {
             return None;
         }
-        let shown = path.strip_prefix(&self.project).map_or_else(|_| path.display().to_string(), |p| p.display().to_string());
+        let shown = path.strip_prefix(&self.project).map_or_else(|_| path.display().to_string(), |p| p.to_string_lossy().replace('\\', "/"));
         Some(FullOutput { path: shown, lines: self.lines, bytes: self.bytes, capped: self.capped, notable: self.notable, notable_total: self.notable_total, head: self.head })
     }
 }

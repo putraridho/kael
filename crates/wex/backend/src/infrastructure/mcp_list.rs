@@ -206,8 +206,8 @@ pub fn take_in(list: &mut [Listed], answer: &Answer) {
 pub fn shown_file(file: &Path, dir: &Path, home: Option<&Path>) -> String {
     let inside = |folder: &Path| file.strip_prefix(folder).or_else(|_| file.strip_prefix(real_dir(folder))).map(Path::to_path_buf).ok();
     match (inside(dir), home.and_then(inside)) {
-        (Some(inside), _) => inside.display().to_string(),
-        (_, Some(inside)) => Path::new("~").join(inside).display().to_string(),
+        (Some(inside), _) => inside.display().to_string().replace('\\', "/"),
+        (_, Some(inside)) => format!("~/{}", inside.display().to_string().replace('\\', "/")),
         _ => file.display().to_string(),
     }
 }

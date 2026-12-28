@@ -28,6 +28,7 @@ async fn a_delegation_dropped_while_its_worker_runs_removes_worktree_record_and_
     assert!(records.saves.load(Ordering::SeqCst) >= 1, "the worker had been saved before the call was dropped");
     assert!(lock(&r.d.live).is_empty() && running_on(&r.d, Claude) == 0);
     eventually("record and worktree are removed", || records.saved.lock().unwrap().is_empty() && r.wt.removed.lock().unwrap().len() == 1).await;
+    #[cfg(unix)]
     assert!(!r.wt.created.lock().unwrap()[0].exists());
 }
 
