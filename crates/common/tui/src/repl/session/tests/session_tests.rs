@@ -247,6 +247,7 @@ async fn session_configs_persist_across_commands() {
             routing: Some(false),
             thinking: Some(true),
             tools: Some(true),
+            auto_guard: None,
             uncensored_model: kael_catalog::domain::uncensored::find("nanogpt/z-ai/glm-5.3-uncensored"),
             pin: Some(kael_routing::domain::decide::Pin::Provider(kael_shared::ProviderId::Codex)),
             effort: Some(kael_turn::domain::effort::EffortSetting::Fixed(kael_backend::Effort::High)),

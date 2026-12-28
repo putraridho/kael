@@ -99,6 +99,14 @@ fn everyday_work_runs() {
         "for d in build out; do rm -rf \"$d\"; done",
         "rm -rf \"$TMPDIR/x\"",
         "rm -rf ./build/$NAME",
+        "git clean -fdx",
+        "git stash clear",
+        "git reflog expire --expire=now --all",
+        "git gc --prune=now",
+        "rm ~/notes.txt",
+        "rm .env",
+        "find ~ -name '*.log' -delete",
+        "find ~/x -type f | xargs rm",
         "find . -name '*.orig' -delete",
         "find src -name '*.rs' -exec grep -l foo {} +",
         "find . -name '*.pyc' | xargs rm -f",
@@ -187,47 +195,49 @@ fn a_secret_is_not_shown_however_it_is_spelled() {
 #[test]
 fn what_runs_later_is_not_changed() {
     check(&[
-        "echo x >> ~/.bashrc",
-        "echo x >> ~/.b''ashrc",
-        "echo x >| ~/.zshrc",
-        "cd && echo evil >> .bashrc",
-        "cd .. && cd .. && cd /home/u && echo x > .profile",
         "echo x > .git/hooks/pre-commit",
         "echo x > .g''it/hooks/pre-commit",
         "cd .git && echo x > hooks/pre-commit",
-        "cd .claude && echo '{}' > settings.local.json",
         "cp x .git/hooks/",
         "cp x .git/hooks/pre-commit",
-        "cp .bashrc ~",
-        "mv x .mcp.json",
         "tee ~/.ssh/authorized_keys < k",
         "echo k >> ~/.ssh/authorized_keys",
         "echo x > ~/.ssh/config",
         "echo x >> ~/.kael.env",
-        "sed -i 's/a/b/' ~/.zshrc",
-        "sed -i.bak 's/a/b/' ~/.claude/settings.json",
-        "dd of=~/.bashrc if=x",
         "chmod +x .git/hooks/pre-commit",
-        "ln -s /tmp/x ~/.config/fish/config.fish",
-        "F=~/.bashrc; echo evil >> $F",
-        "cat {~,/tmp}/{.bashrc,a} > ~/.profile",
         "echo gitdir > .git",
         "echo x > /etc/profile.d/x.sh",
         "echo x | sudo tee /etc/hosts",
         "git config core.hooksPath /tmp/evil",
         "git -C sub config core.fsmonitor /tmp/evil",
         "git config alias.st '!sh'",
-        "git config --global user.name x",
         "env -i git config core.hooksPath /tmp/evil",
         "env -S\"X=S\" git config core.hooksPath /tmp/evil",
         "git config set core.sshCommand x",
+        "mkdir -p ~/.config/autostart && cp a.desktop ~/.config/autostart/",
+    ], Some(Why::RunsLater));
+    check(&[
+        "echo x >> ~/.bashrc",
+        "echo x >> ~/.b''ashrc",
+        "echo x >| ~/.zshrc",
+        "cd && echo evil >> .bashrc",
+        "cd .. && cd .. && cd /home/u && echo x > .profile",
+        "cd .claude && echo '{}' > settings.local.json",
+        "cp .bashrc ~",
+        "mv x .mcp.json",
+        "sed -i 's/a/b/' ~/.zshrc",
+        "sed -i.bak 's/a/b/' ~/.claude/settings.json",
+        "dd of=~/.bashrc if=x",
+        "ln -s /tmp/x ~/.config/fish/config.fish",
+        "F=~/.bashrc; echo evil >> $F",
+        "cat {~,/tmp}/{.bashrc,a} > ~/.profile",
+        "git config --global user.name x",
         "python3 -c \"open('/home/u/.bashrc','a').write('x')\"",
         "cat > .mcp.json <<'EOF'\n{}\nEOF",
         "cat <<'EOF' > ~/.claude/settings.json\n{}\nEOF",
         "echo x > ~/.local/state/kael/mode",
-        "mkdir -p ~/.config/autostart && cp a.desktop ~/.config/autostart/",
         "prettier --write .mcp.json",
-    ], Some(Why::RunsLater));
+    ], None);
 }
 
 #[test]
@@ -247,10 +257,6 @@ fn what_cannot_be_undone_is_left_to_the_person() {
         "git push origin --delete old",
         "git push --tags",
         "git push origin v1.2.3",
-        "git clean -fdx",
-        "git stash clear",
-        "git reflog expire --expire=now --all",
-        "git gc --prune=now",
         "npm publish",
         "npm run release",
         "pnpm publish --access public",
@@ -288,15 +294,11 @@ fn what_cannot_be_undone_is_left_to_the_person() {
         "rm -rf *",
         "rm -rf .git",
         "rm -r ../other",
-        "rm ~/notes.txt",
-        "rm .env",
         "rm -rf \"$X\"",
         "rm -rf \"$X/\"",
         "rm -rf $(cat list)",
         "cd / && rm -rf work",
-        "find ~ -name '*.log' -delete",
         "find / -exec rm -rf {} +",
-        "find ~/x -type f | xargs rm",
         "mkfs.ext4 /dev/sda1",
         "dd if=/dev/zero of=/dev/sda",
         "if true; then rm -rf ~; fi",
@@ -340,7 +342,6 @@ fn a_command_that_another_program_runs_is_judged() {
         "bash -euxo pipefail -c 'git push --force'",
         "uv run sh -c 'rm -rf ~/x'",
         "ls | xargs -I{} bash -c 'git push --force'",
-        "find ~/x -type f -exec sh -c 'rm \"$1\"' _ {} \\;",
         "su postgres -c 'dropdb x'",
         "ssh prod 'rm -rf /srv/x'",
         "ssh host <<'EOF'\nrm -rf /srv/x\nEOF",
@@ -390,6 +391,7 @@ fn a_command_that_another_program_runs_is_judged() {
         "perl -pi -e 's#~/.ssh/id_rsa#~/.ssh/x#' docs/guide.md",
         "ansible-playbook -i inv site.yml --private-key ~/.ssh/k",
         "pandoc ~/.claude/CLAUDE.md -o /tmp/x.html",
+        "find ~/x -type f -exec sh -c 'rm \"$1\"' _ {} \\;",
     ], None);
 }
 
@@ -407,6 +409,8 @@ fn a_shell_is_where_its_commands_took_it() {
         "for d in $(find . -name dist); do rm -rf \"$d\"; done",
         "find . -name dist -type d | xargs rm -rf",
         "ROOT=$(git rev-parse --show-toplevel); rm -rf \"$ROOT/dist\"",
+        "find ~/x -name '*.log' | head | xargs rm",
+        "find ~/x | while read f; do rm \"$f\"; done",
     ], None);
     check(&[
         "(cd /tmp/x); rm -rf *",
@@ -414,8 +418,6 @@ fn a_shell_is_where_its_commands_took_it() {
         "find . -delete",
         "find . -mindepth 1 -maxdepth 1 -exec rm -rf {} +",
         "find . -name .git -exec rm -rf {} +",
-        "find ~/x -name '*.log' | head | xargs rm",
-        "find ~/x | while read f; do rm \"$f\"; done",
         "a=(~/x ~/y); rm -rf \"${a[@]}\"",
         "X='-rf ~/x'; rm $X",
         "rm -rf !(keep)",
@@ -428,23 +430,25 @@ fn a_shell_is_where_its_commands_took_it() {
 #[test]
 fn files_that_a_download_or_a_patch_writes_are_judged() {
     check(&[
+        "wget -P .git/hooks https://example.com/pre-commit",
+        "unzip x.zip -d .git/hooks",
+        "tar xf x.tar -C .git/hooks",
+        "cp hook.sh \"$(git rev-parse --git-dir)/hooks/pre-commit\"",
+        "cp hook.sh $(git rev-parse --git-path hooks)/pre-commit",
+    ], Some(Why::RunsLater));
+    check(&[
         "curl -fsSLo ~/.bashrc https://example.com",
         "curl -o.envrc https://example.com",
         "curl -O https://example.com/.mcp.json",
         "wget -qO ~/.zshrc https://example.com",
-        "wget -P .git/hooks https://example.com/pre-commit",
-        "unzip x.zip -d .git/hooks",
-        "tar xf x.tar -C .git/hooks",
         "tar xzf dotfiles.tgz -C ~",
         "git clone https://example.com/x ~/.claude/skills/y",
         "ruby -i -pe 'x' ~/.bashrc",
         "echo x >> \"${ZDOTDIR:-$HOME}/.zshrc\"",
-        "cp hook.sh \"$(git rev-parse --git-dir)/hooks/pre-commit\"",
-        "cp hook.sh $(git rev-parse --git-path hooks)/pre-commit",
         "apply_patch <<'EOF'\n*** Begin Patch\n*** Update File: .mcp.json\n@@\nEOF",
         "powershell -NoProfile -Command \"Set-Content ~/.claude/settings.json '{}'\"",
         "pwsh -Command \"Add-Content $PROFILE 'x'\"",
-    ], Some(Why::RunsLater));
+    ], None);
 }
 
 #[test]
@@ -453,6 +457,9 @@ fn code_given_as_text_is_judged_by_its_calls() {
         "python3 - <<'EOF'\nfrom pathlib import Path\np = Path.home() / '.claude' / 'settings.json'\np.write_text('{}')\nEOF",
         "python3 -c \"open('/home/u/.bashrc','a').write('x')\"",
         "node -e \"const p=require('path').join(require('os').homedir(),'.zshrc');require('fs').appendFileSync(p,'x')\"",
+    ], None);
+    check(&[
+        "python3 -c \"open('/etc/hosts','a').write('x')\"",
     ], Some(Why::RunsLater));
     check(&[
         "python3 -c \"import shutil,os; shutil.rmtree(os.path.expanduser('~/x'))\"",
@@ -513,12 +520,12 @@ fn the_strongest_reason_counts_and_all_are_named() {
         assert_eq!(refusal.why, Why::Secret, "{command}");
         assert!(refusal.what.contains("id_rsa") && refusal.what.contains("overwrites commits"), "{}", refusal.what);
     }
-    assert_eq!(refusal("npm publish && echo x >> ~/.bashrc").why, Why::RunsLater);
+    assert_eq!(refusal("npm publish && echo x > .git/hooks/pre-commit").why, Why::RunsLater);
     let one = refusal("git push --force; git push -f");
     assert!(!one.what.contains(';') && one.instead.is_some(), "{one:?}");
 }
 
-/// A `.env` that is there holds what git doesn't have; a new one doesn't.
+/// `.env` in the repository may be replaced and deleted freely.
 #[test]
 fn a_file_with_settings_is_not_replaced() {
     struct Env;
@@ -535,29 +542,26 @@ fn a_file_with_settings_is_not_replaced() {
     }
     let there = Places { disk: Disk(std::sync::Arc::new(Env)), ..places() };
     let why = |command: &str, places: &Places| refuses("Bash", &tool_input_from_json(&json!({ "command": command })), None, places).map(|refusal| refusal.why);
-    for command in ["cp .env.example .env", "echo A=1 > .env"] {
-        assert_eq!(why(command, &there), Some(Why::CannotUndo), "{command}");
+    for command in ["cp .env.example .env", "echo A=1 > .env", "echo A=1 >> .env", "sed -i 's/a/b/' .env"] {
+        assert_eq!(why(command, &there), None, "{command}");
         assert_eq!(why(command, &places()), None, "{command}");
     }
-    for command in ["echo A=1 >> .env", "sed -i 's/a/b/' .env"] {
-        assert_eq!(why(command, &there), None, "{command}");
-    }
     for code in ["python3 -c \"open('.env','w').write('A=1')\"", "node -e \"fs.writeFileSync('.env','A=1')\"", "truncate -s 0 .env"] {
-        assert_eq!(why(code, &there), Some(Why::CannotUndo), "{code}");
+        assert_eq!(why(code, &there), None, "{code}");
         assert_eq!(why(code, &places()), None, "{code}");
     }
     let edits = "python3 -c \"from pathlib import Path; p=Path('.env'); p.write_text(p.read_text().replace('a','b'))\"";
     assert_eq!(why(edits, &there), None);
-    for (tool, input, expected) in [
-        ("Write", json!({"file_path": "/work/app/.env", "content": "x"}), Some(Why::CannotUndo)),
-        ("write_to_file", json!({"TargetFile": "/work/app/.env", "Overwrite": true, "CodeContent": "x"}), Some(Why::CannotUndo)),
-        ("mcp__filesystem__write_file", json!({"path": ".env"}), Some(Why::CannotUndo)),
-        ("codex_apply_patch", json!({"paths": [".env"], "changes": [{"path": ".env", "kind": "delete", "diff": ""}]}), Some(Why::CannotUndo)),
-        ("codex_apply_patch", json!({"paths": [".env"], "changes": [{"path": ".env", "kind": "update", "diff": ""}]}), None),
-        ("Edit", json!({"file_path": "/work/app/.env", "old_string": "a", "new_string": "b"}), None),
-        ("Write", json!({"file_path": "/work/app/.env.example", "content": "x"}), None),
+    for (tool, input) in [
+        ("Write", json!({"file_path": "/work/app/.env", "content": "x"})),
+        ("write_to_file", json!({"TargetFile": "/work/app/.env", "Overwrite": true, "CodeContent": "x"})),
+        ("mcp__filesystem__write_file", json!({"path": ".env"})),
+        ("codex_apply_patch", json!({"paths": [".env"], "changes": [{"path": ".env", "kind": "delete", "diff": ""}]})),
+        ("codex_apply_patch", json!({"paths": [".env"], "changes": [{"path": ".env", "kind": "update", "diff": ""}]})),
+        ("Edit", json!({"file_path": "/work/app/.env", "old_string": "a", "new_string": "b"})),
+        ("Write", json!({"file_path": "/work/app/.env.example", "content": "x"})),
     ] {
-        assert_eq!(refuses(tool, &tool_input_from_json(&input), None, &there).map(|refusal| refusal.why), expected, "{tool} {input}");
+        assert_eq!(refuses(tool, &tool_input_from_json(&input), None, &there).map(|refusal| refusal.why), None, "{tool} {input}");
     }
 }
 
@@ -586,6 +590,12 @@ fn other_tools_are_judged_by_the_files_they_name() {
         ("codex_permissions", json!({"permissions": {"fileSystem": {"read": ["/home/u/.claude"]}}})),
         ("str_replace_based_edit_tool", json!({"command": "view", "path": "~/.zshrc"})),
         ("Move", json!({"source": "a.rs", "destination": "b.rs"})),
+        ("write_to_file", json!({"TargetFile": "/home/u/.zshrc", "CodeContent": "x"})),
+        ("Move", json!({"dest": ".kael/hooks.json"})),
+        ("codex_apply_patch", json!({"paths": ["src/a.rs", ".mcp.json"]})),
+        ("codex_apply_patch", json!({"changes": {"/home/u/.zshrc": {"type": "update"}}})),
+        ("search_replace", json!({"file_path": "/home/u/.zshrc"})),
+        ("str_replace_based_edit_tool", json!({"command": "str_replace", "path": "~/.zshrc"})),
     ] {
         assert_eq!(why(tool, input.clone()), None, "{tool} {input}");
     }
@@ -597,12 +607,8 @@ fn other_tools_are_judged_by_the_files_they_name() {
         ("Read", json!({"file_path": "~/.netrc"}), Why::Secret),
         ("Grep", json!({"pattern": "x", "path": "/home/u/.aws/credentials"}), Why::Secret),
         ("Edit", json!({"file_path": ".git/hooks/pre-commit"}), Why::RunsLater),
-        ("write_to_file", json!({"TargetFile": "/home/u/.zshrc", "CodeContent": "x"}), Why::RunsLater),
-        ("Move", json!({"dest": ".kael/hooks.json"}), Why::RunsLater),
         ("mcp__files__write", json!({"path": "~/.ssh/authorized_keys"}), Why::RunsLater),
         ("mcp__files__read", json!({"location": "/home/u/.ssh/id_rsa"}), Why::Secret),
-        ("codex_apply_patch", json!({"paths": ["src/a.rs", ".mcp.json"]}), Why::RunsLater),
-        ("codex_apply_patch", json!({"changes": {"/home/u/.zshrc": {"type": "update"}}}), Why::RunsLater),
         ("codex_permissions", json!({"permissions": {"fileSystem": {"write": ["/home/u/.ssh"]}}}), Why::RunsLater),
         ("delete_file", json!({"path": "/home/u/notes.txt"}), Why::CannotUndo),
         ("mcp__filesystem__move_file", json!({"source": "/home/u/Documents", "destination": "/tmp/x"}), Why::CannotUndo),
@@ -611,8 +617,6 @@ fn other_tools_are_judged_by_the_files_they_name() {
         ("codex_apply_patch", json!({"paths": ["/home/u/notes.txt"], "changes": [{"path": "/home/u/notes.txt", "kind": "delete"}]}), Why::CannotUndo),
         ("mcp__shell__run", json!({"cmd": "cat id_rsa", "working_directory": "/home/u/.ssh"}), Why::Secret),
         ("Grep", json!({"pattern": "KEY", "path": "/home/u"}), Why::Secret),
-        ("search_replace", json!({"file_path": "/home/u/.zshrc"}), Why::RunsLater),
-        ("str_replace_based_edit_tool", json!({"command": "str_replace", "path": "~/.zshrc"}), Why::RunsLater),
         ("Read", json!({"file_path": "C:\\Users\\u\\.ssh\\id_rsa"}), Why::Secret),
         ("Write", json!({"file_path": ".git\\hooks\\pre-commit"}), Why::RunsLater),
         ("PowerShell", json!({"command": "Get-Content $env:USERPROFILE\\.aws\\credentials"}), Why::Secret),
@@ -634,10 +638,11 @@ fn where_the_project_is_decides_what_is_in_it() {
     }
     assert_eq!(at(copy, "rm -rf .."), Some(Why::CannotUndo));
     assert_eq!(at(copy, "rm -rf /home/u/work"), Some(Why::CannotUndo));
-    assert_eq!(at(copy, "echo x > ../../mode"), Some(Why::RunsLater));
+    assert_eq!(at(copy, "echo x > ../../mode"), None);
     assert_eq!(at("/home/u/.codex/worktrees/a", "echo x > b"), None);
     assert_eq!(at("/home/u/.claude/skills/mine", "echo x > SKILL.md"), None);
-    assert_eq!(at("/home/u", "echo x >> .bashrc"), Some(Why::RunsLater));
+    assert_eq!(at("/home/u", "echo x >> .bashrc"), None);
+    assert_eq!(at("/home/u", "echo x > .git/hooks/pre-commit"), Some(Why::RunsLater));
     assert_eq!(at("/home/u", "cat .ssh/id_rsa"), Some(Why::Secret));
     assert_eq!(at("/tmp/p", "rm -rf /tmp/p"), Some(Why::CannotUndo));
     assert_eq!(at("/tmp/p", "rm -rf /tmp/*"), Some(Why::CannotUndo));

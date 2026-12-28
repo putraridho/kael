@@ -70,6 +70,7 @@ pub fn leaves_a_mark(cmd: &Command) -> bool {
         | Command::SetTools(_)
         | Command::Effort(Some(_))
         | Command::Persistent(Some(_))
+        | Command::AutoGuard(Some(_))
         | Command::SetMode(_)
         | Command::Rename(Some(_))
         | Command::Panel(Some(_))

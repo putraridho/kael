@@ -379,7 +379,6 @@ ENVIRONMENT (each may also be a KEY=VALUE line in ~/.kael.env):
   CODE_IDLE_TIMEOUT_SECS     stop a turn when the CLI prints nothing for this long (default 900)
   JEV_CODE_LOG               turn log file (default <state dir>/code-turns.jsonl)
   CODE_ALLOWED_TOOLS         extra tools Claude Code may use, e.g. \"Bash(cargo test) Bash(git status)\"
-  KAEL_AUTO_GUARD            off disables auto mode's tool guardrail and allows sandbox retries (default on)
   CODE_CLAUDE_TOOLS          Claude Code built-in tools offered (default: a lean coding set; \"all\" for its own default)
   CLAUDE_BIN, CODEX_BIN, GROK_BIN, CODEX_SANDBOX   binary paths and the Codex sandbox
   CODEX_NETWORK              off: no network or local ports for Codex commands (default on)

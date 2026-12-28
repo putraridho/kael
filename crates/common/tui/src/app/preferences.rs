@@ -31,6 +31,8 @@ pub enum Flag {
     Thinking,
     /// `/tools minimal|detail`: fold tool calls into one row per run (minimal) or show every call.
     Tools,
+    /// `/guard on|off`: auto mode's guardrail (`off` by default).
+    AutoGuard,
 }
 
 impl Flag {
@@ -40,6 +42,7 @@ impl Flag {
             Flag::Routing => "routing",
             Flag::Thinking => "thinking",
             Flag::Tools => "tools",
+            Flag::AutoGuard => "auto-guard",
         }
     }
 }
@@ -135,6 +138,7 @@ pub struct Saved {
     pub routing: Option<bool>,
     pub thinking: Option<bool>,
     pub tools: Option<bool>,
+    pub auto_guard: Option<bool>,
     /// The model `/settings uncensored` last picked.
     pub uncensored_model: Option<&'static kael_catalog::domain::model_table::ModelSpec>,
     pub pin: Option<Pin>,
@@ -164,6 +168,7 @@ impl Saved {
             routing: load_flag(state_dir, Flag::Routing),
             thinking: load_flag(state_dir, Flag::Thinking),
             tools: load_flag(state_dir, Flag::Tools),
+            auto_guard: load_flag(state_dir, Flag::AutoGuard),
             uncensored_model: {
                 kael_providers::infrastructure::uncensored_catalog::list_kept_catalogs(state_dir);
                 load_uncensored_model(state_dir)
@@ -226,7 +231,7 @@ mod tests {
     #[test]
     fn a_kept_flag_survives_and_a_bad_file_is_no_choice() {
         let d = dir("flags");
-        for flag in [Flag::Orchestrate, Flag::Routing, Flag::Thinking, Flag::Tools] {
+        for flag in [Flag::Orchestrate, Flag::Routing, Flag::Thinking, Flag::Tools, Flag::AutoGuard] {
             assert_eq!(load_flag(&d, flag), None);
             save_flag(&d, flag, false).unwrap();
             assert_eq!(load_flag(&d, flag), Some(false));
@@ -306,6 +311,7 @@ mod tests {
                 routing: None,
                 thinking: Some(true),
                 tools: Some(true),
+                auto_guard: None,
                 uncensored_model: None,
                 pin: Some(Pin::Provider(ProviderId::Codex)),
                 effort: Some(EffortSetting::Fixed(Effort::High)),

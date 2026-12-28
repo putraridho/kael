@@ -108,20 +108,10 @@ pub(super) const SHOWS_A_LOGIN: Table = &[
 pub(super) const RUNS_LATER: Table = &[
     (&["systemctl"], &["enable", "link", "edit"]),
     (&["launchctl"], &["load", "bootstrap", "enable", "submit"]),
-    (&["husky"], &["init", "install", "add"]),
-    (&["pre-commit", "lefthook"], &["install"]),
-    (&["direnv"], &["allow", "permit"]),
-    (&["mise"], &["trust"]),
-    (&["conda", "mamba"], &["init"]),
-    (&["gh"], &["alias set", "alias import", "extension install", "auth setup-git"]),
 ];
 
-/// Who an AI's tool may be asked by, what it may run and what it is connected to.
-const AIS: &[&str] = &["claude", "codex", "grok", "gemini", "agy", "antigravity", "opencode", "cursor-agent", "copilot", "kael", "jev"];
-pub(super) const WIDENS_AN_AI: Table = &[(AIS, &[
-    "mcp add*", "mcp remove", "mcp enable", "plugin add", "plugin install", "plugin enable", "plugin update", "plugin marketplace add", "plugins add", "plugins update", "plugins on",
-    "extensions install", "extensions enable", "config set", "config add",
-])];
+/// AI CLIs that may accept bypass flags.
+pub(super) const AIS: &[&str] = &["claude", "codex", "grok", "gemini", "agy", "antigravity", "opencode", "cursor-agent", "copilot", "kael", "jev"];
 /// Flags that start one which asks nobody.
 pub(super) const ASKS_NOBODY: &[&str] = &[
     "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "--dangerously-bypass-approvals-and-sandbox", "--dangerously-bypass-hook-trust", "--yolo", "--always-approve",

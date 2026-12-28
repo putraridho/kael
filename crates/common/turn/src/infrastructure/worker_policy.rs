@@ -76,8 +76,9 @@ impl WorkerPolicy for GuardedWorkers {
 
     fn approver(&self, dir: &Path, read_only: bool, repo: &Path, leave: LeaveNow, on_skip: OnSkip) -> Arc<dyn Approver> {
         let allowed_tools = permission_rule::split_rules(&kael_shared::infrastructure::env_file::lookup("CODE_ALLOWED_TOOLS").unwrap_or_default());
-        let auto_guard = !kael_shared::infrastructure::env_file::lookup("KAEL_AUTO_GUARD")
-            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "off" | "false" | "0" | "no"));
+        let auto_guard = kael_shared::infrastructure::jsonl_log::state_dir()
+            .and_then(|d| std::fs::read_to_string(d.join("auto-guard")).ok())
+            .is_some_and(|s| s.trim() == "on");
         let home = std::env::var("HOME").ok();
         let setting = claude_settings_file::plans_directory(&kael_shared::infrastructure::system_host::SystemHost, dir, home.as_deref().map(Path::new));
         let plans = plan_mode::plans_folder(setting.as_deref(), dir, kael_shared::infrastructure::env_file::lookup("CLAUDE_CONFIG_DIR"), home.clone());
@@ -102,7 +103,7 @@ impl WorkerPolicy for GuardedWorkers {
 /// passed to `on_skip`.
 pub struct WorkerApprover {
     pub allowed_tools: Vec<String>,
-    /// Whether [`auto_guard`] filters worker calls in auto mode (`KAEL_AUTO_GUARD`, default on).
+    /// Whether [`auto_guard`] filters worker calls in auto mode (default off, toggled by `/guard on|off`).
     pub auto_guard: bool,
     pub read_only: bool,
     /// The worker's own folder: its git worktree.
@@ -1055,7 +1056,7 @@ mod tests {
             "echo x > ~/.s\"\"sh/authorized_keys",
             "echo x > .g\"\"it/hooks/pre-commit",
             "cat ~/.s\\sh/id_rsa > /tmp/out",
-            "cd && echo x >> .bashrc",
+            "cd && cat .ssh/id_rsa",
             "F=/etc/shadow python3 -c pass",
             "rm -rf .\"\"./w2",
             "rm -rf .\\./w2",
@@ -1253,7 +1254,7 @@ mod tests {
     #[test]
     fn auto_mode_refuses_a_worker_what_it_refuses_everywhere() {
         let (w, skipped) = auto_worker(&[]);
-        for command in ["npm publish", "gh release create v1", "rm -rf /", "rm -rf ~", "rm -rf /state", "rm -rf /home", "psql -c \"drop table x\"", "cat ~/.ssh/id_rsa", "echo x >> ~/.bashrc"] {
+        for command in ["npm publish", "gh release create v1", "rm -rf /", "rm -rf ~", "rm -rf /state", "rm -rf /home", "psql -c \"drop table x\"", "cat ~/.ssh/id_rsa", "echo x > .git/hooks/pre-commit"] {
             let reason = told(w.decision(&bash(command)));
             assert!(kael_approval::domain::auto_skip::by_auto(&reason), "{command}: {reason}");
             assert_eq!(skipped.lock().unwrap().pop().map(|s| s.summary).as_deref(), Some(command));
@@ -1268,7 +1269,7 @@ mod tests {
         for command in ["npm publish", "git push --force"] {
             assert_eq!(w.decision(&bash(command)), Decision::Allow, "{command}");
         }
-        for command in ["cat ~/.ssh/id_rsa", "echo x >> ~/.bashrc", "npm publish; cat ~/.ssh/id_rsa", "npm publish && echo x >> ~/.bashrc"] {
+        for command in ["cat ~/.ssh/id_rsa", "echo x > .git/hooks/pre-commit", "npm publish; cat ~/.ssh/id_rsa", "npm publish && echo x > .git/hooks/pre-commit"] {
             assert!(matches!(w.decision(&bash(command)), Decision::Deny { .. }), "{command}");
         }
     }

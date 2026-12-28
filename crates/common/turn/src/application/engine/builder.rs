@@ -34,7 +34,7 @@ impl Engine {
         guards.set_fundings(runtime.fundings.clone());
         let turn_log = host.env("JEV_CODE_LOG").or_else(|| Some(host.state_dir()?.join("code-turns.jsonl").to_string_lossy().into_owned()));
         let allowed_tools = permission_rule::split_rules(&host.env("CODE_ALLOWED_TOOLS").unwrap_or_default());
-        let auto_guard = !host.env("KAEL_AUTO_GUARD").is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "off" | "false" | "0" | "no"));
+        let auto_guard = false;
         let trial = crate::domain::trial::TrialState::from_setting(host.env(crate::domain::trial::SETTING).as_deref());
         Self {
             mcp_discovery: Arc::new(adapters.mcp_discovery),
@@ -260,7 +260,7 @@ impl Engine {
         self
     }
 
-    /// Whether `auto` mode runs [`kael_approval::domain::auto_guard`] checks (in place of `KAEL_AUTO_GUARD`).
+    /// Whether `auto` mode runs [`kael_approval::domain::auto_guard`] checks (default off, toggled by `/guard on|off`).
     pub fn with_auto_guard(mut self, on: bool) -> Self {
         self.auto_guard = on;
         self

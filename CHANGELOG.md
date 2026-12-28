@@ -4,8 +4,9 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
-- **Added `KAEL_AUTO_GUARD=off` to disable auto mode's guardrail, and loosened default auto-mode restrictions.**
-  - Setting `KAEL_AUTO_GUARD=off` (in `~/.kael.env` or the environment) disables `auto_guard` checks in `auto` mode (including workers) and allows Codex sandbox retries directly without skipping.
+- **Added `/guard [on|off]` (default `off`, persisted across sessions) and loosened `auto_guard` to high-risk-only rules.**
+  - `auto_guard` now defaults to `off`, so `auto` mode runs tool calls and Codex sandbox retries without skipping; `/guard on` enables the guardrail (persisted in `<state_dir>/auto-guard` for both the main session and workers), and `/guard off` disables it.
+  - When `/guard on` is enabled, `auto_guard` focuses on high-risk actions: secrets/credentials, irreversible remote or destructive operations (force-push, remote delete, publish, prod deploys, cloud deletes, DB/disk wipes, recursive `rm` outside the repo), and persistence/bypass targets (`.git/hooks`, `.git/config`, `/etc`, cron, daemons, bypassing AI CLIs).
   - `CODEX_GIT_WRITE` now defaults to `on` (set `CODEX_GIT_WRITE=off` to opt out) so `git add` and `git commit` work out-of-the-box on Codex instead of failing in the read-only `.git` sandbox.
   - Saved `/permissions` allow rules now cover irreversible (`CannotUndo`) commands in `auto` mode alongside `CODE_ALLOWED_TOOLS`, and `git push --force-with-lease` on feature branches (non-`main`/`master`) plus `git stash drop` are allowed by default.
 

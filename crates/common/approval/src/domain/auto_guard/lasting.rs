@@ -107,12 +107,6 @@ pub(super) fn refuses(simple: &Simple, around: &Around<'_>) -> Option<Refusal> {
     if around.seen && shows_a_login(simple, &words) {
         return Some(Refusal::new(Why::Secret, "would show a password or a login").instead("Use the tool that has the login directly."));
     }
-    if named(tables::WIDENS_AN_AI) {
-        return later("changes what an AI is connected to or may do", AS_IT_IS);
-    }
-    if matches!(name, "npm" | "pnpm") && (words.starts_with(&["set".into()]) || words.starts_with(&["config".into(), "set".into()])) {
-        return later("changes .npmrc, which says where packages come from", "Give the setting as a flag of the one command.");
-    }
     if named(tables::RUNS_LATER) {
         return later("sets up something that runs by itself later", AS_IT_IS);
     }
@@ -236,7 +230,7 @@ fn deletes_on_a_server(simple: &Simple, words: &[String]) -> bool {
 
 /// An AI started so that it asks nobody, or Kael told ahead of time what to allow.
 fn asks_nobody(simple: &Simple, around: &Around<'_>) -> bool {
-    let is_ai = tables::names(tables::WIDENS_AN_AI, &simple.program, &["mcp".into(), "add".into()]);
+    let is_ai = tables::AIS.contains(&simple.program.as_str());
     let bypasses = simple.has(tables::ASKS_NOBODY) || simple.args.windows(2).any(|pair| pair[0] == "--permission-mode" && pair[1] == "bypassPermissions");
     is_ai && (bypasses || (matches!(simple.program.as_str(), "kael" | "jev") && (around.set_to)("CODE_ALLOWED_TOOLS").is_some()))
 }
