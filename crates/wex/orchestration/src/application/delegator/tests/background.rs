@@ -13,7 +13,8 @@ const PATIENT: Duration = Duration::from_secs(30);
 
 #[tokio::test]
 async fn start_returns_at_once_and_the_work_lands_only_when_waited_for() {
-    let (r, _) = tested(rig(&[Claude], TaskType::Feature), CheckRun::Passed);
+    let (mut r, _) = tested(rig(&[Claude], TaskType::Feature), CheckRun::Passed);
+    r.d = r.d.with_idle_timeout(Duration::from_secs(10));
     r.scripts.lock().unwrap().insert(Claude, SLOW);
     let (d, wt) = (Arc::new(r.d), r.wt);
     let begun = Instant::now();
@@ -94,7 +95,8 @@ async fn a_task_that_dies_is_reported_as_failed() {
 
 #[tokio::test]
 async fn a_detached_wait_dropped_while_it_waits_takes_nothing() {
-    let (r, _) = tested(rig(&[Claude], TaskType::Feature), CheckRun::Passed);
+    let (mut r, _) = tested(rig(&[Claude], TaskType::Feature), CheckRun::Passed);
+    r.d = r.d.with_idle_timeout(Duration::from_secs(10));
     r.scripts.lock().unwrap().insert(Claude, SLOW);
     let (d, wt) = (Arc::new(r.d), r.wt);
     let id = d.start(brief("add a retry"));

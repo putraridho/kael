@@ -260,18 +260,19 @@ use super::*;
         };
         let at = |dir: &std::path::Path, session: Option<&str>| TurnRequest { dir: dir.into(), ..req(session) };
         let on = backend().with_git_write(true);
-        let main_git = canon(main.join(".git")).to_string_lossy().into_owned();
+        let norm = |s: &str| s.trim_start_matches(r"\\?\").replace('\\', "/");
+        let main_git = norm(&canon(main.join(".git")).to_string_lossy());
 
         for session in [None, Some("thread")] {
             assert_eq!(roots_of(&backend(), &at(&main, session)), None, "off by default");
             let roots = roots_of(&on, &at(&main, session)).unwrap_or_default();
-            assert_eq!(roots.iter().filter(|root| **root == main_git).count(), 1, "new and resumed turns name the repository's git folder once");
+            assert_eq!(roots.iter().filter(|root| norm(root) == main_git).count(), 1, "new and resumed turns name the repository's git folder once: {roots:?}");
             let mut plan = at(&main, session);
             plan.mode = kael_approval::domain::mode::Mode::Plan;
             assert_eq!(roots_of(&on, &plan), None, "plan mode stays read-only");
         }
         let wt = roots_of(&on, &at(&repo.root.join("wt"), None)).unwrap_or_default();
-        assert!(wt.contains(&main_git) && wt.iter().any(|r| r.ends_with("/.git/worktrees/wt")), "a worktree names its own and the shared git folder: {wt:?}");
+        assert!(wt.iter().any(|r| norm(r) == main_git) && wt.iter().any(|r| norm(r).ends_with("/.git/worktrees/wt")), "a worktree names its own and the shared git folder: {wt:?}");
         assert_eq!(roots_of(&CodexBackend::new("codex", "read-only").with_git_write(true), &at(&main, None)), None, "a read-only sandbox stays read-only");
         assert_eq!(roots_of(&on, &at(&repo.root, None)), None, "outside a repository there is nothing to open");
     }

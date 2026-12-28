@@ -7,7 +7,7 @@ use crate::domain::effort::EffortSetting;
 use kael_backend::Effort;
 
 /// Hangs the first time it runs in its folder and answers after that.
-const HANGS_ONCE: &str = "if [ -e went-on ]; then printf 'FIN:the answer\\n'; else touch went-on; printf 'TOOL:Edit a.txt\\nTEXT:half an answer\\n'; sleep 30; fi";
+const HANGS_ONCE: &str = "if [ -e went-on ]; then printf 'FIN:the answer\\n'; else touch went-on; printf 'TEXT:half an answer\\nTOOL:Edit a.txt\\n'; sleep 30; fi";
 
 fn ready_in(dir: &Path, ready: &[ProviderId]) -> Rig {
     let mut r = rig_in(dir.to_path_buf(), &states_for(ready), OK);

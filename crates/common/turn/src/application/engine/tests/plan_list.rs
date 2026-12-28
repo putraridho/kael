@@ -608,8 +608,8 @@ async fn a_plan_with_a_security_step_open_or_done_keeps_opencode_go_out_unless_i
     use ProviderId::OpenCodeGo;
     const PLAN: &str = "echo 'ADD:audit the login code for security vulnerabilities'; echo 'ADD:rename it'; echo FIN:ok";
     const DONE: &str = "echo 'ADD:audit the login code for security vulnerabilities'; echo 'ADD:rename it'; echo 'SET:1 done'; echo FIN:ok";
-    for (routing, plan) in [(true, PLAN), (true, DONE), (false, PLAN), (false, DONE)] {
-        let mut d = desk("security-step", Claude);
+    for (i, (routing, plan)) in [(true, PLAN), (true, DONE), (false, PLAN), (false, DONE)].into_iter().enumerate() {
+        let mut d = desk(&format!("security-step-{i}"), Claude);
         d.say("plan it", plan).await;
         d.engine.set_enabled(routing);
         d.engine.runtime = Runtime::for_tests(vec![availability(OpenCodeGo, State::Ready)]);

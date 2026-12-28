@@ -483,6 +483,7 @@ mod tests {
 
     /// The real thing against a throwaway upstream: check sees the new commit, apply
     /// fast-forwards and runs the (fake) install script.
+    #[cfg(unix)]
     #[test]
     fn check_and_apply_against_a_local_upstream() {
         let root = std::env::temp_dir().join(format!("jev-selfupdate-{}", std::process::id()));

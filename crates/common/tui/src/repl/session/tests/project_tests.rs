@@ -142,7 +142,7 @@ async fn a_failing_check_is_noted_and_without_fix_no_model_is_asked() {
     let mut r = rig("proj-check", "printf 'FIN:never asked\\n'");
     let mut int = Presses { pending: vec![] };
     let mut io = Io { interrupt: &mut int, confirm: None };
-    r.repl.run_check_command(Check::Test, "echo boom; exit 3", false, &mut io).await;
+    r.repl.run_check_command(Check::Test, if cfg!(windows) { "echo boom&exit 3" } else { "echo boom; exit 3" }, false, &mut io).await;
     let o = r.out.text();
     assert!(o.contains("boom") && o.contains("test failed"), "{o}");
     assert!(r.repl.carry[0].contains("it exited 3"));
@@ -443,6 +443,7 @@ async fn a_short_name_is_never_taken_for_another_server() {
 }
 
 /// Runs its own copy, whose home has the plugins.
+#[cfg(unix)]
 #[test]
 fn a_persons_plugins_are_signed_in_to_and_opened_by_their_own_names() {
     let home = kael_testkit::temp_folder::Dir::new();
@@ -474,6 +475,7 @@ fn a_persons_plugins_are_signed_in_to_and_opened_by_their_own_names() {
     assert_eq!(std::fs::read_to_string(home.path().join("codex.log")).unwrap(), "mcp login maps\nmcp login only-two\nmcp list --json\nmcp list --json\n--version\n", "Codex calls it only that, and the other one isn't used");
 }
 
+#[cfg(unix)]
 #[tokio::test]
 #[ignore = "run by a_persons_plugins_are_signed_in_to_and_opened_by_their_own_names"]
 async fn signs_in_and_opens_in_a_home() {
@@ -565,7 +567,7 @@ async fn a_plugins_skill_runs_by_its_name_once_the_plugin_has_its_yes() {
     assert!(r.out.text().contains("Review it"), "{}", r.out.text());
     r.out.clear();
     run(&mut r, "/kit:empty").await;
-    assert!(r.out.text().contains("commands/empty.md: nothing to run, the file has no body"), "{}", r.out.text());
+    assert!(r.out.text().replace('\\', "/").contains("commands/empty.md: nothing to run, the file has no body"), "{}", r.out.text());
     r.out.clear();
     run(&mut r, "/go there").await;
     assert!(r.out.text().contains("unknown command /go. Did you mean /kit:go?"), "{}", r.out.text());
@@ -654,7 +656,7 @@ async fn why_a_plugins_command_does_not_run_is_said_without_control_characters()
 #[tokio::test]
 async fn settings_that_change_after_codex_worked_are_told_about_once_and_used_after_a_yes() {
     let mut r = rig("new-settings", ANSWER);
-    let dir = r.repl.engine.dir().canonicalize().unwrap();
+    let dir = kael_shared::infrastructure::project_folders::real(r.repl.engine.dir());
     std::fs::create_dir_all(dir.join(".claude")).unwrap();
     assert!(std::process::Command::new("git").arg("-C").arg(&dir).args(["init", "-q"]).status().unwrap().success());
     let host = kael_shared::infrastructure::system_host::SystemHost;
@@ -679,7 +681,7 @@ async fn settings_that_change_after_codex_worked_are_told_about_once_and_used_af
 #[tokio::test]
 async fn a_folder_the_project_asks_for_is_told_about_once_and_given_by_a_yes() {
     let mut r = rig("asked-folder", ANSWER);
-    let dir = r.repl.engine.dir().canonicalize().unwrap();
+    let dir = kael_shared::infrastructure::project_folders::real(r.repl.engine.dir());
     let asked = dir.with_extension("asked");
     std::fs::create_dir_all(&asked).unwrap();
     std::fs::create_dir_all(dir.join(".claude")).unwrap();
@@ -709,7 +711,7 @@ async fn a_folder_the_project_asks_for_is_told_about_once_and_given_by_a_yes() {
 #[tokio::test]
 async fn a_yes_to_a_folder_from_the_codex_config_ends_the_question() {
     let mut r = rig("asked-codex-folder", ANSWER);
-    let dir = r.repl.engine.dir().canonicalize().unwrap();
+    let dir = kael_shared::infrastructure::project_folders::real(r.repl.engine.dir());
     let asked = dir.with_extension("asked");
     std::fs::create_dir_all(&asked).unwrap();
     std::fs::create_dir_all(dir.join(".codex")).unwrap();

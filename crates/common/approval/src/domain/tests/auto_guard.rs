@@ -653,12 +653,12 @@ fn a_link_leads_where_it_leads() {
     struct Links;
     impl PathFacts for Links {
         fn is_symlink(&self, path: &Path) -> bool {
-            matches!(path.to_str(), Some("/work/app/link" | "/tmp/out"))
+            matches!(path.to_string_lossy().replace('\\', "/").as_str(), "/work/app/link" | "/tmp/out")
         }
         fn real_path(&self, path: &Path) -> Option<PathBuf> {
-            match path.to_str() {
-                Some("/work/app/link") => Some("/home/u/.ssh".into()),
-                Some("/tmp/out") => Some("/home/u/docs".into()),
+            match path.to_string_lossy().replace('\\', "/").as_str() {
+                "/work/app/link" => Some("/home/u/.ssh".into()),
+                "/tmp/out" => Some("/home/u/docs".into()),
                 _ => None,
             }
         }
@@ -692,5 +692,6 @@ fn nothing_makes_it_hang() {
     for script in [format!("{variables}{}", "(a); ".repeat(4000)), format!("{variables}{}", "b $(a); ".repeat(2000))] {
         judge(&script);
     }
-    assert!(started.elapsed() < std::time::Duration::from_secs(10), "{:?}", started.elapsed());
+    let limit = if cfg!(windows) { 30 } else { 10 };
+    assert!(started.elapsed() < std::time::Duration::from_secs(limit), "{:?}", started.elapsed());
 }

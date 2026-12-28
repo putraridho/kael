@@ -11,6 +11,14 @@ impl Dir {
     pub fn new() -> Self {
         let p = std::env::temp_dir().join(format!("jev-tmp-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
         std::fs::create_dir_all(&p).unwrap();
+        #[cfg(windows)]
+        let p = {
+            let c = std::fs::canonicalize(&p).unwrap_or(p);
+            match c.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+                Some(s) if !s.starts_with("UNC") => PathBuf::from(s),
+                _ => c,
+            }
+        };
         Self(p)
     }
 

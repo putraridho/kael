@@ -41,13 +41,14 @@ mod tests {
         for same in ["/no/such/app", "/no/such/app/", "/no/such/app/.", "/no/such/app/src/..", "."] {
             assert_eq!(named(same, "/no/such/app"), (None, None), "{same}");
         }
-        assert_eq!(named("/no/such/app/src", "/no/such/app"), (Some("/no/such/app/src".into()), None));
-        assert_eq!(named("src", "/no/such/app"), (Some("/no/such/app/src".into()), None));
+        let norm = |(a, b): (Option<String>, Option<String>)| (a.map(|s| s.replace('\\', "/")), b.map(|s| s.replace('\\', "/")));
+        assert_eq!(norm(named("/no/such/app/src", "/no/such/app")), (Some("/no/such/app/src".into()), None));
+        assert_eq!(norm(named("src", "/no/such/app")), (Some("/no/such/app/src".into()), None));
         for outside in ["/etc", "/no/such/app2", "/no/such", "/no/such/app/../other"] {
-            assert_eq!(named(outside, "/no/such/app"), (Some(outside.into()), Some(outside.into())), "{outside}");
+            assert_eq!(norm(named(outside, "/no/such/app")), (Some(outside.into()), Some(outside.into())), "{outside}");
         }
         assert!(named("..", "/no/such/app").1.is_some());
-        let at_home = named("~/other", "/no/such/app").1.expect("outside");
+        let at_home = named("~/other", "/no/such/app").1.expect("outside").replace('\\', "/");
         assert!(at_home.ends_with("/other") && !at_home.contains('~'), "{at_home}");
     }
 }

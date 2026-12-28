@@ -404,7 +404,8 @@ mod tests {
     #[test]
     fn a_failed_install_is_reported_to_the_worker() {
         let d = Dir::new();
-        let why = run_install(d.path(), "echo boom >&2; exit 3").unwrap_err();
+        let cmd = if cfg!(windows) { "echo boom 1>&2& exit 3" } else { "echo boom >&2; exit 3" };
+        let why = run_install(d.path(), cmd).unwrap_err();
         assert!(why.contains("boom"), "{why}");
         let note = failed_note("pnpm install", &why);
         assert!(note.contains("pnpm install") && note.contains("cannot run") && note.contains("report"), "{note}");

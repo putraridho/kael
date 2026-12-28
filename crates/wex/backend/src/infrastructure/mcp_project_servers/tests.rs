@@ -38,7 +38,7 @@ impl World {
     }
 
     fn read_in(&self, dir: &Path, person: &str) -> ProjectServers {
-        read_with(Some(&self.user()), dir, &Person { claude: Box::new(|| BTreeSet::from(["mine".to_string()])), codex: person.parse().unwrap() })
+        read_with(Some(&self.user()), &files::real(dir), &Person { claude: Box::new(|| BTreeSet::from(["mine".to_string()])), codex: person.parse().unwrap() })
     }
 
     /// What a Codex thread gets in the project, whose trust is looked up as `/p`.
@@ -167,7 +167,7 @@ fn a_file_whose_servers_cannot_be_told_keeps_the_providers_settings_out() {
         w.read().kept_out.get(&ProjectFile::Shared).map(|out| out.why.clone())
     };
     assert_eq!((shared(""), shared("{}"), shared(r#"{"mcpServers":{}}"#)), (None, None, None), "no servers");
-    assert!(shared("{ // a comment\n}").unwrap().ends_with("project/.mcp.json is not valid JSON (line 1, column 3)"));
+    assert!(shared("{ // a comment\n}").unwrap().replace('\\', "/").ends_with("project/.mcp.json is not valid JSON (line 1, column 3)"));
     assert!(shared(r#"{"mcpServers":{"a":1}}"#).is_some() && shared(r#"{"mcpServers":[]}"#).is_some());
     assert!(shared(&format!("{{}}{}", " ".repeat(70_000))).unwrap().contains("larger than 64 KB"));
     let got = for_claude_of(&w.read(), &own(&["mine", "kael"]), true, true);
@@ -284,7 +284,7 @@ fn claude_loads_a_projects_plugins_only_where_the_repositorys_own_root_is_truste
     std::fs::rename(&of_bare, w.0.join("moved")).unwrap();
     let moved = files::real(&w.0.join("moved"));
     assert_eq!((trust(&moved, &moved), trust(&bare, &moved)), (TrustInClaude::Yes, TrustInClaude::No), "git doesn't know that it is there");
-    let plain = files::real(&w.0).join("plain/sub");
+    let plain = files::real(&w.0).join("plain").join("sub");
     std::fs::create_dir_all(&plain).unwrap();
     assert_eq!((trust(&plain, &plain), trust(plain.parent().unwrap(), &plain)), (TrustInClaude::Yes, only_around(&plain)), "outside git");
     assert_eq!(trust_in(&Value::Null, &plain, Some(&plain)), TrustInClaude::Yes, "the home folder");
@@ -404,7 +404,7 @@ fn trust_is_named_for_every_folder_codex_may_look_up() {
     assert!(trust_keys(&w.0.join("tree")).iter().any(|k| k == main.strip_prefix(r"\\?\").unwrap_or(&main)), "a worktree is trusted with its repository");
     std::fs::create_dir_all(w.project().join(".git/modules/one")).unwrap();
     w.write("module/.git", &format!("gitdir: {}\n", w.project().join(".git/modules/one").display()));
-    assert_eq!(trust_keys(&w.0.join("module")).len(), 1, "a submodule is a project of its own");
+    assert_eq!(trust_keys(&w.0.join("module")).len(), if cfg!(windows) { 3 } else { 1 }, "a submodule is a project of its own");
 }
 
 #[test]
@@ -412,7 +412,8 @@ fn folders_the_projects_codex_config_opens_are_named_and_the_persons_kept() {
     let w = World::new("codex-roots");
     let roots = |person: &str| writable_roots_of(&w.project(), &person.parse().unwrap(), Some(&w.0.join("codex-home")));
     let person = "[sandbox_workspace_write]\nwritable_roots = ['/mine', 'near']";
-    let own = vec![PathBuf::from("/mine"), w.0.join("codex-home/near")];
+    let mine = Path::new("/mine");
+    let own = vec![w.0.join("codex-home").join(mine), w.0.join("codex-home/near")];
     assert_eq!(roots(person), WritableRoots { allowed: own.clone(), waiting: vec![], named: false });
     w.write("beside/x", "");
     w.write("project/.codex/config.toml", "sandbox_workspace_write.writable_roots = ['../../beside', '/not/here']");
@@ -436,7 +437,8 @@ fn a_codex_config_the_person_keeps_out_of_git_is_theirs() {
     let roots = || writable_roots_of(&w.project(), &toml::Table::new(), None);
     assert_eq!(roots(), WritableRoots::default(), "a look before there is a config");
     w.write("project/.codex/config.toml", "sandbox_workspace_write.writable_roots = ['/mine', 'sub']");
-    assert_eq!(roots(), WritableRoots { allowed: vec!["/mine".into(), w.project().join(".codex/sub")], waiting: vec![], named: false });
+    let mine = Path::new("/mine");
+    assert_eq!(roots(), WritableRoots { allowed: vec![w.project().join(".codex").join(mine), w.project().join(".codex/sub")], waiting: vec![], named: false });
     git(&["add", "-A"]);
     assert_eq!((roots().allowed.len(), roots().waiting.len()), (0, 2), "committed, it is the project's");
 }

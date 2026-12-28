@@ -21,7 +21,30 @@ fn search(args: &[&str], dir: &Path) -> (bool, String) {
 fn run_opts(opts: &GrepOptions, strip: &Path) -> (bool, String) {
     let mut buf = Vec::new();
     let found = run_to_writer(opts, &mut buf).unwrap();
-    let out = String::from_utf8(buf).unwrap().replace(&format!("{}/", strip.display()), "");
+    let raw = String::from_utf8(buf).unwrap();
+    let prefix_native = format!("{}{}", strip.display(), std::path::MAIN_SEPARATOR);
+    let prefix_slash = format!("{}/", strip.display());
+    let mut out = String::with_capacity(raw.len());
+    for piece in raw.split_inclusive('\n') {
+        let (line, nl) = piece.strip_suffix('\n').map_or((piece, ""), |l| (l, "\n"));
+        let line = line.strip_prefix(&prefix_native).or_else(|| line.strip_prefix(&prefix_slash)).unwrap_or(line);
+        if let Some((path, rest)) = line.split_once(':') {
+            out.push_str(&path.replace('\\', "/"));
+            out.push(':');
+            out.push_str(rest);
+        } else if let Some((path, rest)) = line.split_once('-') {
+            if path.contains('\\') {
+                out.push_str(&path.replace('\\', "/"));
+                out.push('-');
+                out.push_str(rest);
+            } else {
+                out.push_str(line);
+            }
+        } else {
+            out.push_str(&line.replace('\\', "/"));
+        }
+        out.push_str(nl);
+    }
     (found, out)
 }
 
@@ -38,7 +61,7 @@ fn git(dir: &Path, args: &[&str]) {
 }
 
 fn names(root: &Path, files: Vec<PathBuf>) -> Vec<String> {
-    files.iter().map(|f| f.strip_prefix(root).unwrap().to_string_lossy().into_owned()).collect()
+    files.iter().map(|f| f.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/")).collect()
 }
 
 fn pattern_opts(pattern: &str) -> GrepOptions {

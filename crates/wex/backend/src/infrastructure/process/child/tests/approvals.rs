@@ -221,7 +221,7 @@ async fn stdin_stays_open_for_answers_and_closes_once_the_turn_has_finished() {
     std::fs::create_dir_all(&dir).unwrap();
     let marker = dir.join("exited");
     let script = format!(
-        r#"read prompt; echo "ASK:Bash:x"; read ans; echo "FIN:ok"; cat > /dev/null; touch {}"#,
+        r#"read prompt; echo "ASK:Bash:x"; read ans; echo "FIN:ok"; cat > /dev/null; touch '{}'"#,
         marker.display()
     );
     let started = std::time::Instant::now();

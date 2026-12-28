@@ -192,11 +192,12 @@ const QUIET_REFUSED_NOTE: &str = "the plan tool could not be attached this turn:
 /// was opened in: a worker's is its own worktree. Shell commands stay relative, since a worker may
 /// not run one that names an absolute path ([`kael_approval::domain::worker_command`]).
 fn absolute_paths_note(dir: &std::path::Path) -> String {
+    let example = dir.join("src/main.rs").display().to_string();
+    let example = if dir.to_string_lossy().contains('\\') { example } else { example.replace('\\', "/") };
     format!(
         "If you open or edit files: the file tools refuse relative paths, so from the first call give them full paths. You work in `{}`, \
-e.g. `{}` for `src/main.rs`. Shell commands already run in that folder: keep relative paths there.",
+e.g. `{example}` for `src/main.rs`. Shell commands already run in that folder: keep relative paths there.",
         dir.display(),
-        dir.join("src/main.rs").display()
     )
 }
 

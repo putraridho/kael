@@ -227,12 +227,6 @@ async fn the_turns_a_rewind_took_can_go_on_in_a_fork() {
     assert!(!r.engine.can_restore());
 }
 
-/// A fake turn that edits a.txt while another conversation in the same folder writes
-/// theirs.txt and writes that down in the shared record (kept inside `.git` here).
-const ALONGSIDE: &str = "echo three >> a.txt; echo theirs > theirs.txt; \
-    printf '{\"ts_ms\":99999999999999,\"conversation\":\"other\",\"files\":[\"%s/theirs.txt\"]}\\n' \"$PWD\" >> .git/jev-state/claimed-changes.jsonl; \
-    printf 'FIN:edited\\n'";
-
 #[tokio::test]
 async fn files_another_conversation_changed_during_the_turn_are_not_this_turns_and_this_turns_are_written_down() {
     let repo = Repo::new("alongside", true);
@@ -240,7 +234,9 @@ async fn files_another_conversation_changed_during_the_turn_are_not_this_turns_a
     let state = repo.0.join(".git/jev-state");
     std::fs::create_dir_all(&state).unwrap();
     r.engine.set_state_dir(Some(state.clone()));
-    r.script(Claude, ALONGSIDE);
+    let claimed = serde_json::json!({"ts_ms": 99_999_999_999_999u64, "conversation": "other", "files": [repo.0.join("theirs.txt")]}).to_string();
+    let script = format!("echo three >> a.txt; echo theirs > theirs.txt; printf '%s\\n' '{claimed}' >> .git/jev-state/claimed-changes.jsonl; printf 'FIN:edited\\n'");
+    r.script(Claude, script.leak());
     let report = r.turn("edit things", want(TaskType::Feature)).await;
     let sum = report.changes.clone().expect("a git repo");
     assert_eq!(sum.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["a.txt"], "theirs.txt is the other conversation's");

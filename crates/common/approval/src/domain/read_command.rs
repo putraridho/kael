@@ -53,7 +53,7 @@ fn reads_impl(command: &str, project: &Path, facts: Option<&dyn PathFacts>) -> R
         if command.0 == "cd" && command.1.len() == 1 && !command.1[0].glob && !command.1[0].text.starts_with('-') {
             let dir = &command.1[0].text;
             if !is_outside(dir, project, &cwd, facts) {
-                cwd = if Path::new(dir).is_absolute() { Path::new(dir).to_path_buf() } else { cwd.join(dir) };
+                cwd = if Path::new(dir).is_absolute() || Path::new(dir).has_root() { Path::new(dir).to_path_buf() } else { cwd.join(dir) };
             }
         }
     }
@@ -404,12 +404,12 @@ fn is_outside(path: &str, project: &Path, cwd: &Path, facts: Option<&dyn PathFac
     let given = Path::new(path);
     if path.starts_with('~')
         || path.split('/').any(|part| part == "..")
-        || (given.is_absolute() && (project.parent().is_none() || !given.starts_with(project)))
+        || ((given.is_absolute() || given.has_root()) && (project.parent().is_none() || !given.starts_with(project)))
     {
         return true;
     }
     let Some(facts) = facts else { return false };
-    let candidate = if given.is_absolute() { given.to_path_buf() } else { cwd.join(given) };
+    let candidate = if given.is_absolute() || given.has_root() { given.to_path_buf() } else { cwd.join(given) };
     let real_project = facts.real_path(project).unwrap_or_else(|| project.to_path_buf());
     if let Some(real) = facts.real_path(&candidate) {
         return !real.starts_with(&real_project);

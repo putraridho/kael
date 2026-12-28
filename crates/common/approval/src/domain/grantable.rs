@@ -198,7 +198,7 @@ const CONTENT_KEYS: &[&str] = &[
 /// leading `..` on relative paths.
 pub fn normalize_path(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
-    let is_abs = path.is_absolute();
+    let is_abs = path.is_absolute() || path.has_root();
     for part in path.components() {
         match part {
             Component::Prefix(p) => out.push(p.as_os_str()),
@@ -1215,7 +1215,7 @@ fn scan_command_protected_in_depth(command: &str, base_dir: &Path, places: &Plac
                             .or_else(|| cand.strip_prefix("${PWD}/"))
                             .map(|rest| rest.trim_start_matches(['/', '\\']))
                             .unwrap_or(cand);
-                        if in_unknown_home && !Path::new(resolved_cand).is_absolute() && strip_home_prefix(resolved_cand).is_none() {
+                        if in_unknown_home && !(Path::new(resolved_cand).is_absolute() || Path::new(resolved_cand).has_root()) && strip_home_prefix(resolved_cand).is_none() {
                             let first = resolved_cand.split(['/', '\\']).find(|s| !s.is_empty() && *s != ".").unwrap_or("");
                             if name_matches_any(first, PROTECTED_HOME_DOT_NAMES) {
                                 return true;

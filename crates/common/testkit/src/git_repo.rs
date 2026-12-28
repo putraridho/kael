@@ -15,6 +15,10 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
         .output()
         .expect("git runs");
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    if args.first() == Some(&"init") {
+        let cfg = Command::new("git").arg("-C").arg(dir).args(["config", "core.autocrlf", "false"]).output().expect("git config runs");
+        assert!(cfg.status.success(), "git config core.autocrlf false: {}", String::from_utf8_lossy(&cfg.stderr));
+    }
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 

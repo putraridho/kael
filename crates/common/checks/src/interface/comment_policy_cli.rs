@@ -48,7 +48,7 @@ pub fn run(args: &[String], default_root: &Path, naming: Naming<'_>) -> Outcome 
 }
 
 fn relative(path: &Path, root: &Path) -> String {
-    path.strip_prefix(root).unwrap_or(path).display().to_string()
+    path.strip_prefix(root).unwrap_or(path).display().to_string().replace('\\', "/")
 }
 
 fn check(root: &Path, mode: Mode, naming: Naming<'_>) -> std::io::Result<Outcome> {

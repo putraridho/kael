@@ -133,7 +133,11 @@ fn walk(root: &Path, rel: &Path, found: &mut Vec<PathBuf>) {
 
 /// The map of `dir`: every source file with at least one symbol, in path order.
 pub fn build(dir: &Path) -> Vec<FileMap> {
-    let mut files: Vec<PathBuf> = list_files(dir).into_iter().filter(|p| Lang::of(p).is_some()).collect();
+    let mut files: Vec<PathBuf> = list_files(dir)
+        .into_iter()
+        .filter(|p| Lang::of(p).is_some())
+        .map(|p| PathBuf::from(p.to_string_lossy().replace('\\', "/")))
+        .collect();
     files.sort();
     files
         .into_iter()

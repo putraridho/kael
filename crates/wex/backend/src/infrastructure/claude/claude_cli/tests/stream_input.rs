@@ -30,7 +30,9 @@ fn image_input_and_base64() {
     assert_eq!(MediaType::sniff(b"RIFF"), None);
     let deepseek = ClaudeBackend::with_profile(ProviderId::DeepSeek, vec![]).in_session();
     let text = deepseek.stdin_payload(&request).unwrap();
-    assert!(!text.contains("\"type\":\"image\"") && text.contains(&*path.to_string_lossy()), "{text}");
+    let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let content = parsed["message"]["content"].as_str().unwrap();
+    assert!(!text.contains("\"type\":\"image\"") && content.contains(&*path.to_string_lossy()), "{text}");
     let plain = ClaudeBackend::with_profile(ProviderId::DeepSeek, vec![]);
     let args: Vec<String> = plain.command(&request).as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
     assert!(!args.contains(&"stream-json".to_string()) || args.windows(2).all(|w| w != ["--input-format", "stream-json"]), "{args:?}");

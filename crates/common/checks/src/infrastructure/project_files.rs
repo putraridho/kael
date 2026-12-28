@@ -131,7 +131,7 @@ mod tests {
             std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
             std::fs::write(dir.join(f), "").unwrap();
         }
-        let names: Vec<String> = rust_files(&dir).iter().map(|p| p.strip_prefix(&dir).unwrap().display().to_string()).collect();
+        let names: Vec<String> = rust_files(&dir).iter().map(|p| p.strip_prefix(&dir).unwrap().display().to_string().replace('\\', "/")).collect();
         assert_eq!(names, ["crates/x.rs", "src/a/z.rs", "src/b.rs", "tests/t.rs"]);
         let _ = std::fs::remove_dir_all(&dir);
     }

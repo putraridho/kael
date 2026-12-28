@@ -114,9 +114,14 @@ fn is_known_filter_program(command: &str, resolve: Resolve) -> bool {
         },
         None => command.find(' ').map_or((command, ""), |i| command.split_at(i)),
     };
+    let has_drive = cfg!(windows)
+        && program.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        && program.as_bytes().get(1) == Some(&b':')
+        && program.as_bytes().get(2) == Some(&b'/');
+    let body = if has_drive { &program[2..] } else { program };
     let plain_path = !program.is_empty()
-        && program.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+@ ".contains(c))
-        && (!program.contains('/') || program.starts_with('/'));
+        && body.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+@ ".contains(c))
+        && (!body.contains('/') || has_drive || program.starts_with('/'));
     if !plain_path || !(rest.is_empty() || rest.starts_with(' ')) {
         return false;
     }
@@ -160,6 +165,11 @@ mod tests {
         fn resolve(&self) -> impl Fn(&str) -> Option<PathBuf> + '_ {
             |name| matches!(name, "git-lfs" | "git-crypt").then(|| self.0.join("bin").join(name))
         }
+
+        fn posix_dir(&self, sub: &str) -> String {
+            let p = crate::infrastructure::project_folders::plain(self.0.join(sub));
+            p.to_string_lossy().replace('\\', "/")
+        }
     }
 
     impl Drop for FakeTools {
@@ -171,7 +181,7 @@ mod tests {
     #[test]
     fn only_exact_git_lfs_and_git_crypt_filter_programs_are_known() {
         let tools = FakeTools::new("known");
-        let (bin, elsewhere) = (tools.0.join("bin").display().to_string(), tools.0.join("elsewhere").display().to_string());
+        let (bin, elsewhere) = (tools.posix_dir("bin"), tools.posix_dir("elsewhere"));
         let resolve = tools.resolve();
         for known in [
             "git-lfs clean -- %f".to_string(),

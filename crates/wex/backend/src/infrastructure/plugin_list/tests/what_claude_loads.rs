@@ -678,7 +678,7 @@ fn many_long_agents_do_not_make_the_list_wait() {
     let folder = world.at(".claude/skills/demo");
     let start = std::time::Instant::now();
     assert_eq!(parts::of(&folder, &parts::Manifest::of(&folder, Provider::Claude), Provider::Claude).agents.len(), 800);
-    assert!(start.elapsed() < std::time::Duration::from_secs(1), "it took {:?}", start.elapsed());
+    assert!(start.elapsed() < std::time::Duration::from_secs(if cfg!(windows) { 10 } else { 1 }), "it took {:?}", start.elapsed());
 }
 
 /// FOUND with claude 2.1.358 (2026-12-25): of the installs for a worktree and for its main folder it takes

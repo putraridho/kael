@@ -720,7 +720,8 @@ mod tests {
         assert!(lib.problem_of("empty").is_some_and(|why| why.contains("no body")), "{problems}");
         assert!(lib.problem_of("bad-name").is_some_and(|why| why.contains("`Bad Name` is not a usable name")), "{problems}");
         assert_eq!(lib.problem_of("legacy"), None);
-        assert!(problems.contains("none/SKILL.md") && !problems.contains("kit/SKILL.md"), "a plugin is no skill with a mistake: {problems}");
+        let norm = problems.replace('\\', "/");
+        assert!(norm.contains("none/SKILL.md") && !norm.contains("kit/SKILL.md"), "a plugin is no skill with a mistake: {problems}");
         assert_eq!(lib.of_kind(Kind::Command).count(), 2);
     }
 

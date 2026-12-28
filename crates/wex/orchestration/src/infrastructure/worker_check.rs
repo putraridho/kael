@@ -98,7 +98,7 @@ fn tail(file: &mut File, max: usize) -> String {
     if file.seek(SeekFrom::Start(from)).is_err() || file.read_to_end(&mut bytes).is_err() {
         return String::new();
     }
-    let text = String::from_utf8_lossy(&bytes);
+    let text = String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
     let chars: Vec<char> = text.chars().collect();
     let cut = chars.len().saturating_sub(max);
     let kept: String = chars[cut..].iter().collect();
@@ -111,11 +111,21 @@ fn tail(file: &mut File, max: usize) -> String {
 
 /// The shell's exit code for a command it could not find: the check never ran, so it says
 /// nothing about the work.
-const NOT_FOUND: i32 = 127;
+const NOT_FOUND: i32 = if cfg!(windows) { 9009 } else { 127 };
 
-/// The last non-empty line of `text`, to name what was missing.
-fn last_line(text: &str) -> &str {
-    text.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("command not found")
+/// A non-empty line of `text`, to name what was missing (Windows cmd prints `<prog> is not
+/// recognized as an internal or external command,` before a second line; Unix sh prints it last).
+fn missing_line(text: &str) -> &str {
+    if cfg!(windows) {
+        text.lines()
+            .rev()
+            .map(str::trim)
+            .find(|l| l.contains("is not recognized"))
+            .or_else(|| text.lines().rev().map(str::trim).find(|l| !l.is_empty()))
+            .unwrap_or("command not found")
+    } else {
+        text.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("command not found")
+    }
 }
 
 fn run_with_timeout(dir: &Path, command: &str, timeout: Duration, stop: &dyn Fn() -> bool) -> CheckRun {
@@ -149,7 +159,7 @@ fn run_with_timeout(dir: &Path, command: &str, timeout: Duration, stop: &dyn Fn(
             None => CheckRun::TimedOut { after: timeout },
             Some(status) if status.success() => CheckRun::Passed,
             Some(status) if status.code() == Some(NOT_FOUND) => {
-                CheckRun::CouldNotStart { error: format!("a program it needs is not installed or not on PATH ({})", last_line(&tail(&mut out, OUTPUT_TAIL_CHARS))) }
+                CheckRun::CouldNotStart { error: format!("a program it needs is not installed or not on PATH ({})", missing_line(&tail(&mut out, OUTPUT_TAIL_CHARS))) }
             }
             Some(_) => CheckRun::Failed { output: tail(&mut out, OUTPUT_TAIL_CHARS) },
         })
@@ -170,8 +180,10 @@ mod tests {
     #[test]
     fn a_passing_command_passes_and_a_failing_one_returns_its_output() {
         let d = Dir::new();
-        assert_eq!(run_with_timeout(d.path(), "true", Duration::from_secs(10), &never), CheckRun::Passed);
-        let failed = run_with_timeout(d.path(), "echo first; echo boom >&2; exit 3", Duration::from_secs(10), &never);
+        let ok = if cfg!(windows) { "exit 0" } else { "true" };
+        assert_eq!(run_with_timeout(d.path(), ok, Duration::from_secs(10), &never), CheckRun::Passed);
+        let fail = if cfg!(windows) { "echo first&echo boom>&2&exit 3" } else { "echo first; echo boom >&2; exit 3" };
+        let failed = run_with_timeout(d.path(), fail, Duration::from_secs(10), &never);
         assert_eq!(failed, CheckRun::Failed { output: "first\nboom".into() }, "stdout and stderr both, in order");
     }
 
@@ -187,7 +199,8 @@ mod tests {
     fn it_runs_in_the_given_folder_with_ci_set_and_leaves_nothing_there() {
         let d = Dir::new();
         d.write("marker", "");
-        assert_eq!(run_with_timeout(d.path(), "test -f marker && test \"$CI\" = true", Duration::from_secs(10), &never), CheckRun::Passed);
+        let cmd = if cfg!(windows) { "if exist marker (if \"%CI%\"==\"true\" (exit 0) else (exit 1)) else (exit 1)" } else { "test -f marker && test \"$CI\" = true" };
+        assert_eq!(run_with_timeout(d.path(), cmd, Duration::from_secs(10), &never), CheckRun::Passed);
         let names: Vec<_> = std::fs::read_dir(d.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(names, ["marker"], "the output file lives outside the worktree");
     }
@@ -214,7 +227,12 @@ mod tests {
     #[test]
     fn a_long_output_keeps_only_its_end() {
         let d = Dir::new();
-        let run = run_with_timeout(d.path(), "i=0; while [ $i -lt 2000 ]; do echo line$i; i=$((i+1)); done; exit 1", Duration::from_secs(20), &never);
+        let cmd = if cfg!(windows) {
+            "(for /L %i in (0,1,1999) do @echo line%i) & exit 1"
+        } else {
+            "i=0; while [ $i -lt 2000 ]; do echo line$i; i=$((i+1)); done; exit 1"
+        };
+        let run = run_with_timeout(d.path(), cmd, Duration::from_secs(20), &never);
         let CheckRun::Failed { output } = run else { panic!("{run:?}") };
         assert!(output.starts_with("[earlier output not shown]") && output.ends_with("line1999"), "{output}");
         assert!(output.chars().count() <= OUTPUT_TAIL_CHARS + 40);

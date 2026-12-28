@@ -510,7 +510,7 @@ mod tests {
         ui.event(&Event::ToolResult { ok: true, text: "done".into(), exit: None });
         let lines = drain(&mut rx);
         assert!(lines[0].contains(r#""sessionUpdate":"tool_call""#) && lines[0].contains(r#""kind":"edit""#), "{lines:?}");
-        assert!(lines[1].contains(r#""path":"/work/calc.py""#) && lines[1].contains(r#""oldText":"a - b""#), "{lines:?}");
+        assert!(lines[1].replace(r"\\", "/").contains(r#""path":"/work/calc.py""#) && lines[1].contains(r#""oldText":"a - b""#), "{lines:?}");
         assert!(lines[2].contains(r#""status":"completed""#), "{lines:?}");
     }
 

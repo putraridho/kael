@@ -126,7 +126,7 @@ async fn a_thread_that_keeps_old_folders_is_left_for_a_new_one_with_the_whole_co
     r.turn("first request", want(TaskType::Feature)).await;
     let refuses_once = std::env::temp_dir().join(format!("kael-old-folders-{}", std::process::id()));
     std::fs::write(&refuses_once, "").unwrap();
-    let script = format!("if [ -e {0} ]; then rm {0}; printf 'FAIL:{1}\\n'; else {OK}; fi", refuses_once.display(), kael_backend::KEEPS_OLD_FOLDERS);
+    let script = format!("if [ -e '{0}' ]; then rm '{0}'; printf 'FAIL:{1}\\n'; else {OK}; fi", refuses_once.display(), kael_backend::KEEPS_OLD_FOLDERS);
     r.script(Codex, script.leak());
     let report = r.turn("second request", want(TaskType::Feature)).await;
     let tried = r.started();

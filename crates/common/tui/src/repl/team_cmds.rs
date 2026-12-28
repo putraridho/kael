@@ -439,7 +439,7 @@ mod tests {
     #[tokio::test]
     async fn the_crash_marker_names_the_prompt_not_the_waiting_notes() {
         let state = state_in("marker");
-        let script = format!("cp {}/inflight-*.json seen.json; printf 'FIN:ok\\n'", state.display());
+        let script = format!("cp '{}'/inflight-*.json seen.json; printf 'FIN:ok\\n'", state.display());
         let mut r = rig("marker", &script);
         r.repl.state_dir = Some(state.clone());
         r.repl.carry.push("summary of earlier work".into());

@@ -574,7 +574,8 @@ mine: node m.js - ○ Not checked (folder not trusted; run `claude` here)\n";
         let project = Path::new("/some/project");
         assert_eq!(list_dir(project, true).as_deref(), Ok(project));
         assert!(!list_dir(project, false).unwrap().starts_with(project), "servers without a yes are never started");
-        assert!(list_dir(Path::new("/"), false).is_err(), "nowhere is outside it");
+        let root = std::env::temp_dir().ancestors().last().unwrap().to_path_buf();
+        assert!(list_dir(&root, false).is_err(), "nowhere is outside it");
     }
 
     #[test]
@@ -674,6 +675,7 @@ mine: node m.js - ○ Not checked (folder not trusted; run `claude` here)\n";
     }
 
     /// Runs its own copy, so that no other test sees the fake command.
+    #[cfg(unix)]
     #[test]
     fn servers_without_a_yes_are_neither_started_nor_vouched_for() {
         let test = "infrastructure::mcp_health_check::tests::asks_a_fake_claude";
@@ -744,6 +746,7 @@ echo '[{"name":"maps","enabled":true,"auth_status":"not_logged_in"}]'
     }
 
     /// [`asks_twice`] in a copy of its own, with a fake `claude` that prints `list` and ends with `code`.
+    #[cfg(unix)]
     fn in_a_copy(how: &str) {
         let folder = std::env::temp_dir().join(format!("kael-list-{how}-{}", std::process::id()));
         let (project, bin) = (folder.join("project"), folder.join("claude"));
@@ -764,27 +767,32 @@ echo '[{"name":"maps","enabled":true,"auth_status":"not_logged_in"}]'
         assert!(ran.status.success(), "{}{}", String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_check_that_stopped_part_way_calls_none_unused() {
         in_a_copy("partial");
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_answer_from_before_the_plugin_came_calls_it_not_unused() {
         in_a_copy("old");
     }
 
     /// Claude Code 2.1.260 prints a line break in the arguments as it is.
+    #[cfg(unix)]
     #[test]
     fn a_server_whose_arguments_have_a_line_break_is_not_unused() {
         in_a_copy("break");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_server_whose_name_claude_prints_otherwise_is_not_unused() {
         in_a_copy("names");
     }
 
+    #[cfg(unix)]
     #[test]
     fn only_a_list_says_which_servers_claude_leaves_out() {
         in_a_copy("words");
