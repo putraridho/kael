@@ -64,6 +64,9 @@ fn is_a_name(name: &str) -> bool {
 /// Whether `text` holds a long run of letters and digits mixed, or a UUID, as keys do and words
 /// do not. A commit or an image's digest is neither.
 pub(super) fn has_a_token(text: &str) -> bool {
+    if text.len() < 16 {
+        return false;
+    }
     let mixed = |run: &str| run.contains(|c: char| c.is_ascii_digit()) && run.contains(|c: char| c.is_ascii_alphabetic());
     let version = |run: &str| [40, 64].contains(&run.len()) && run.chars().all(|c| c.is_ascii_hexdigit()) && ["@", "sha256:", "#"].iter().any(|mark| text.contains(&format!("{mark}{run}")));
     let uuid = |part: &str| part.split('-').map(str::len).eq([8, 4, 4, 4, 12]) && part.chars().all(|c| c == '-' || c.is_ascii_hexdigit());
@@ -74,6 +77,9 @@ pub(super) fn has_a_token(text: &str) -> bool {
 /// Whether `text` carries a password, as `user:pass@host` and `redis://:pass@host` do.
 /// `npm:name@1.0` does not.
 fn has_a_login(text: &str) -> bool {
+    if !text.contains('@') || !text.contains(':') {
+        return false;
+    }
     text.split_whitespace().any(|word| {
         let address = word.split_once("://");
         let host = address.map_or(word, |(_, rest)| rest).split(['/', '?']).next().unwrap_or_default();
@@ -91,6 +97,11 @@ fn pieces(text: &str) -> impl Iterator<Item = &str> {
 /// Whether one of `words` names a secret and has its value after it: `--api-key abc`,
 /// `KEY=abc`, `{"key": "abc"}`, `Authorization: Bearer abc`.
 fn sets_a_secret(words: &[&str]) -> bool {
+    if let [word] = words {
+        if !word.contains(['=', ':']) && !word.contains(|c: char| c.is_whitespace() || "{}[]();,&?#".contains(c)) {
+            return false;
+        }
+    }
     let unquoted: Vec<String> = words.iter().map(|word| word.replace(['"', '\''], "").replace("${", "$")).collect();
     let pieces: Vec<&str> = unquoted.iter().flat_map(|word| pieces(word)).collect();
     pieces.iter().enumerate().any(|(at, piece)| {

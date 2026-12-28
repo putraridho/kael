@@ -447,7 +447,7 @@ impl PartyControl for PartyTaskControl {
                 return Err("failed to queue the first message on the new chat".into());
             };
             if let Some(clean_title) = custom_title {
-                self.host.rename_task(&task, clean_title);
+                self.host.rename_task_explicit(&task, clean_title);
             }
             drop(slot);
             let title_now = lock(&task.meta).title.clone();

@@ -4,6 +4,8 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **Fixed explicit `/rename` in `kael party` occasionally being overwritten by background auto-naming**, and made long-line secret masking in `/mcp` linear-time so it stays fast on very long commands.
+
 - **Added `KAEL_AUTO_GUARD=off` to disable auto mode's guardrail, and loosened default auto-mode restrictions.**
   - Setting `KAEL_AUTO_GUARD=off` (in `~/.kael.env` or the environment) disables `auto_guard` checks in `auto` mode (including workers) and allows Codex sandbox retries directly without skipping.
   - `CODEX_GIT_WRITE` now defaults to `on` (set `CODEX_GIT_WRITE=off` to opt out) so `git add` and `git commit` work out-of-the-box on Codex instead of failing in the read-only `.git` sandbox.
