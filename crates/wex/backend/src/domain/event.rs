@@ -107,6 +107,9 @@ pub enum Event {
     Hint(String),
     Finished(Finish),
     Failed { message: String },
+    /// The CLI made the copy it was told to go on in (see [`crate::Backend::copy_session`]), and
+    /// this is its id. What fails from here on is the turn and not the copy.
+    Copied(String),
     /// The provider said it served a different model than requested; see [`ModelSwap`].
     ModelSwap(ModelSwap),
     /// A step of a CLI's own native multi-agent feature; see [`SubAgentStep`].
@@ -139,6 +142,11 @@ pub enum Event {
     /// Backends report every user message they echo; [`run_turn_steered`] passes on only the
     /// ones it sent, and the person's own prompt is never one of them.
     Steered(String),
+}
+
+/// Why Kael kept a turn in, one [`Event::Hint`] for each line of `why`: the screen cuts a long one.
+pub(crate) fn hints(why: &str) -> Vec<Event> {
+    why.lines().enumerate().map(|(i, line)| Event::Hint(format!("{} {line}", if i == 0 { "\u{2717}" } else { " " }))).collect()
 }
 
 /// `events` as the screen shows them, for tests that are not about which call is which.

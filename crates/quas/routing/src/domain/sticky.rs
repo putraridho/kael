@@ -72,7 +72,7 @@ mod tests {
     use kael_judgment::domain::want::JevSignals;
 
     fn want(tier: usize, confident: bool) -> CodeWant {
-        CodeWant { tier, confident, reason: String::new(), signals: JevSignals::default() }
+        CodeWant { tier, confident, security: false, reason: String::new(), signals: JevSignals::default() }
     }
 
     #[test]

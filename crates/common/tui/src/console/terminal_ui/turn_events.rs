@@ -14,21 +14,25 @@ impl Inner {
             Event::Call(id) => self.next_call = Some(id.clone()),
             Event::Tool(summary) => {
                 self.flush_text(true);
+                let name = uifmt::roles::tool::canonical_tool_name(summary);
                 let activity = uifmt::relativize_paths(&uifmt::strip_ansi(summary), &self.cfg.project);
                 self.set_activity(&activity);
-                let name = uifmt::tool_name(summary).to_string();
-                self.tools_waiting.push_back((self.next_call.take(), name.clone()));
+                let call_id = self.next_call.take();
                 let row = uifmt::tool_row(summary, &self.cfg.project, style, width);
+                self.record_tool_log(row.clone());
                 self.fresh_turn = false;
-                if !group_tool_runs() || stands_alone(&name) {
+                let held = !self.show_tools && !stands_alone(summary);
+                self.tools_waiting.push_back((call_id.clone(), name.clone(), held));
+                if !held {
                     self.flush_run();
                     self.emit_err(&row);
                 } else {
+                    self.folded_tools += 1;
                     let folded = uifmt::folded_kind(summary);
                     if let Some(kind) = folded {
                         self.group.count(kind);
                     }
-                    self.run.push(HeldCall { tool: name, summary: summary.clone(), folded, started: Instant::now(), rows: Vec::new(), resolved: false, failed: false });
+                    self.run.push(HeldCall { call_id, tool: name, summary: summary.clone(), folded, started: Instant::now(), rows: Vec::new(), resolved: false, failed: false });
                     self.show_run();
                 }
             }
@@ -45,28 +49,48 @@ impl Inner {
                     self.thoughts += 1;
                 }
             }
-            Event::Edit { path, removed, added } if group_tool_runs() => {
-                self.discard_preview();
-                self.group.edit(path, removed.len(), added.len());
-                self.show_run();
-            }
             Event::Edit { path, removed, added } => {
                 self.discard_preview();
-                self.flush_run();
-                let start = edit_start_line(&self.cfg.project, path, removed, added);
-                let preview = uifmt::edit_preview_at(removed, added, start, style, width);
-                self.emit_err(&preview);
+                let fold_edit = !self.show_tools || self.run.iter().any(|h| !h.resolved && h.folded == Some(uifmt::ToolKind::Edit));
+                if fold_edit {
+                    if !removed.is_empty() || !added.is_empty() {
+                        let preview = uifmt::edit_preview_at(removed, added, None, style, width);
+                        self.record_tool_log(preview);
+                    }
+                    self.group.edit(path, removed.len(), added.len());
+                    self.show_run();
+                } else {
+                    self.flush_run();
+                    let start = edit_start_line(&self.cfg.project, path, removed, added);
+                    let preview = uifmt::edit_preview_at(removed, added, start, style, width);
+                    self.record_tool_log(preview.clone());
+                    self.emit_err(&preview);
+                }
             }
             Event::ToolResult { ok, text, exit } => {
                 self.discard_preview();
                 let call = self.next_call.take();
-                let at = if call.is_some() { self.tools_waiting.iter().position(|(id, _)| *id == call) } else { Some(0) };
-                let tool = at.and_then(|at| self.tools_waiting.remove(at)).unwrap_or_default().1;
+                let at = if call.is_some() {
+                    self.tools_waiting.iter().position(|(id, _, _)| *id == call)
+                } else {
+                    self.tools_waiting.iter().position(|(id, _, _)| id.is_none()).or(Some(0))
+                };
+                let (_, tool, held) = at.and_then(|at| self.tools_waiting.remove(at)).unwrap_or_default();
                 let said = text.contains(kael_approval::domain::plan_mode::REFUSED);
-                let rows: Vec<String> = [uifmt::tool_result_row(&tool, *ok, text, style, width), uifmt::tool_output_fold(&tool, *ok, text, style, width)].into_iter().flatten().filter(|_| !said).collect();
                 let ok = *ok && exit.is_none_or(|c| c == 0);
+                let rows: Vec<String> = [uifmt::tool_result_row(&tool, ok, text, style, width), uifmt::tool_output_fold(&tool, ok, text, style, width)].into_iter().flatten().filter(|_| !said).collect();
+                for row in &rows {
+                    self.record_tool_log(row.clone());
+                }
                 let project = self.cfg.project.clone();
-                match self.run.iter_mut().find(|h| !h.resolved && h.tool == tool) {
+                let idx = if !held {
+                    None
+                } else if let Some(id) = call.as_deref() {
+                    self.run.iter().position(|h| !h.resolved && h.call_id.as_deref() == Some(id))
+                } else {
+                    self.run.iter().position(|h| !h.resolved && h.call_id.is_none() && h.tool == tool)
+                };
+                match idx.and_then(|i| self.run.get_mut(i)) {
                     Some(held) => {
                         held.resolved = true;
                         held.failed = uifmt::tool_failed(&tool, ok, text);

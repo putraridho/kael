@@ -145,6 +145,7 @@ fn ready_providers(inputs: &Inputs) -> Vec<ProviderId> {
 fn routing_note(ready: &[ProviderId]) -> String {
     match ready {
         [] => "No provider is ready, so nothing can run yet. Set one up using the steps above.".to_string(),
+        [ProviderId::OpenCodeGo] => "Only opencode-go is ready, so every turn runs on it, except security work, which it never gets. Add a second provider for that.".to_string(),
         [only] => format!("Only {only} is ready, so every turn runs on {only}. Add a second provider to route by task type."),
         many => format!("Routing across {}.", many.iter().map(ProviderId::as_str).collect::<Vec<_>>().join(", ")),
     }

@@ -5,7 +5,7 @@ use std::collections::{HashSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 
@@ -13,22 +13,28 @@ use serde_json::Value;
 
 use kael_backend::{self as backend, Approver, Effort, Event, ProviderId, Steering, TurnError, TurnOutcome};
 use kael_catalog::domain::model_table::ModelSpec;
+use kael_judgment::domain::security::kept_from_worker;
 use crate::domain::brief_signals::{worker_task, BriefSignals};
 use crate::domain::delegation::{DelegateRequest, DelegateResult, Landing, ReviewReason};
 use crate::domain::grilling::GrillMode;
 use crate::domain::file_patch::{split_patch, truncate_report, FileDiff, FileStat, MAX_SUMMARY_CHARS};
-use crate::domain::worker_prompt::{plan_mode_enforced, worker_prompt_with};
+use crate::domain::leave::Leave;
+use crate::domain::worker_prompt::{in_auto_mode, plan_mode_enforced, worker_prompt_with};
 use crate::domain::worker_part::Part;
-use crate::domain::worker_pilot::{continue_prompt, restart_prompt, tool_denied_recovery_prompt, PilotMessage};
+use crate::domain::worker_pilot::{continue_prompt, into_auto_prompt, restart_prompt, tool_denied_recovery_prompt, PilotMessage};
 use crate::domain::worker_step::WorkerStep;
 
-use crate::application::ports::{AttemptLog, CheckRun, StepEnd};
+use crate::application::ports::{AttemptLog, CheckRun, LeaveNow, StepEnd};
 use super::outcome::{AttemptFailure, AttemptOutcome, Finished, Pending, Verdict};
 use super::grill::{Built, Grilled};
 use super::mailbox::MailApprover;
 use super::piloted::{Answers, PilotedApprover, LOOK_EVERY};
 use super::reservation::{create_unless_cancelled, CreateSlot, Reservation};
+use super::skips::Skips;
 use super::{lock, Delegator};
+
+/// What stands for the report of a worker that ended without one ([`ReviewReason::NoReport`]).
+const NO_REPORT: &str = "(none: it ended without an answer after something auto mode left out)";
 
 /// How one worker's run ended.
 pub(super) enum Ran {
@@ -50,6 +56,17 @@ pub(super) struct Run<'a> {
     pub(super) messaging: bool,
     /// How many tools the worker called in its runs before this one.
     pub(super) tools_before: usize,
+    /// The part it carries and where what auto mode skips of it is kept. `None` for a reviewer:
+    /// what it tries is thrown away, so nothing it was refused is missing from the work.
+    pub(super) part: Option<(&'a str, &'a Skips)>,
+}
+
+/// Which attempt at a delegation this is, for which part, and what auto mode skipped so far.
+#[derive(Clone, Copy)]
+pub(super) struct Try<'a> {
+    pub(super) attempt: u32,
+    pub(super) part: &'a Part,
+    pub(super) skips: &'a Skips,
 }
 
 /// What a run came to: how it ended, the tools it called and its last steps.
@@ -68,6 +85,22 @@ pub(super) enum Leg {
     /// It finished, but the person's message came too late for it to read: run it again
     /// to carry on with the message.
     Continue(String),
+    /// Auto mode was turned on: run it again as auto mode starts a CLI, so that it asks Kael about
+    /// each command.
+    IntoAuto,
+}
+
+/// How long auto mode has to stay on before a worker that began in another mode is started again:
+/// Shift-Tab passes it on the way to the next mode.
+const AUTO_SETTLES: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
+
+/// Resolves once auto mode stays on.
+async fn stays_in_auto(leave: &LeaveNow) {
+    let mut since: Option<Instant> = None;
+    while since.is_none_or(|since| since.elapsed() < AUTO_SETTLES) {
+        tokio::time::sleep(LOOK_EVERY).await;
+        since = (leave() == Leave::All).then(|| since.unwrap_or_else(Instant::now));
+    }
 }
 
 /// Resolves once the commands of the CLIs that were just stopped are gone.
@@ -83,8 +116,12 @@ impl Delegator {
     /// elsewhere the turn is cut and run again from the brief with the message (the
     /// worktree keeps what it changed); a restart does the same without one, and a stop ends
     /// the run.
+    ///
+    /// A run that began in auto mode is judged by auto mode's rules to its end, also after the person
+    /// left that mode: its CLI goes on asking about every command, and most of them have no rule
+    /// elsewhere. One that began in another mode is started again when auto mode comes on.
     pub(super) async fn run_worker(&self, run: Run<'_>) -> RunEnd {
-        let Run { id, spec, dir, prompt, read_only, effort, messaging, tools_before } = run;
+        let Run { id, spec, dir, prompt, read_only, effort, messaging, tools_before, part } = run;
         let mut backend = (self.backend_factory)(spec.provider);
         if let Some(level) = effort {
             backend.set_effort(level);
@@ -104,11 +141,17 @@ impl Delegator {
             }
         };
         let leave = self.leave_now();
-        let rules = self.policy.approver(dir, read_only, &self.worktrees.repo(), leave.clone());
+        let refused = Skips::default();
+        let in_auto = Arc::new(AtomicBool::new(false));
+        let leave_of_the_run: LeaveNow = {
+            let (leave, in_auto) = (leave.clone(), in_auto.clone());
+            Arc::new(move || if in_auto.load(Ordering::SeqCst) { Leave::All } else { leave() })
+        };
+        let rules = self.policy.approver(dir, read_only, &self.worktrees.repo(), leave_of_the_run, self.on_skip(id, &refused, part));
         let rules: Arc<dyn Approver> = if mail.is_some() { Arc::new(MailApprover { rules }) } else { rules };
         let answers = Answers::default();
         let approver: Arc<dyn Approver> = match &self.pilot {
-            Some(pilot) => Arc::new(PilotedApprover { rules, pilot: pilot.clone(), records: self.records.clone(), id: id.to_string(), answers: answers.clone(), asked: AtomicU64::new(0), grace: self.pilot_grace }),
+            Some(pilot) => Arc::new(PilotedApprover { rules, pilot: pilot.clone(), leave: leave.clone(), records: self.records.clone(), id: id.to_string(), answers: answers.clone(), asked: AtomicU64::new(0), grace: self.pilot_grace }),
             None => rules,
         };
         let steerable = backend.steerable();
@@ -122,7 +165,14 @@ impl Delegator {
         let unsteered: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
         let mut recovered_denial = false;
         let ran = loop {
-            let req = self.policy.request(dir, spec.id, prompt.clone(), read_only, leave());
+            let now = leave();
+            in_auto.store(now == Leave::All && !read_only, Ordering::SeqCst);
+            let into_auto = async {
+                if read_only || now == Leave::All { std::future::pending().await } else { stays_in_auto(&leave).await }
+            };
+            tokio::pin!(into_auto);
+            let told = if now == Leave::All { in_auto_mode(&prompt) } else { prompt.clone() };
+            let req = self.policy.request(dir, spec.id, told, read_only, now);
             let (tx, rx) = mpsc::unbounded_channel();
             let steering = steerable.then_some(Steering { rx, prepare: &prepare });
             let mut on_event = |e: &Event| match e {
@@ -149,7 +199,10 @@ impl Delegator {
             };
             let turn = backend::run_turn_steered(&*backend, &req, self.idle_timeout, &mut on_event, &*approver, steering);
             let leg = match &self.pilot {
-                None => Leg::Ended(turn.await),
+                None => tokio::select! {
+                    ended = turn => Leg::Ended(ended),
+                    () = &mut into_auto => Leg::IntoAuto,
+                },
                 Some(pilot) => {
                     tokio::pin!(turn);
                     let mut held: Vec<String> = Vec::new();
@@ -181,6 +234,11 @@ impl Delegator {
                                     }
                                 };
                             }
+                            () = &mut into_auto => {
+                                let mut left: Vec<String> = lock(&unsteered).drain(..).collect();
+                                left.append(&mut held);
+                                break if left.is_empty() { Leg::IntoAuto } else { Leg::Restart(Some(left.join("\n\n"))) };
+                            }
                             () = tokio::time::sleep(LOOK_EVERY) => {
                                 let before = held.len();
                                 let asked = self.steer(look().await, &repo, spec, &answers, &step, &mut held);
@@ -208,10 +266,10 @@ impl Delegator {
                     }
                 }
             };
-            if matches!(leg, Leg::Stop | Leg::Restart(_)) {
+            if matches!(leg, Leg::Stop | Leg::Restart(_) | Leg::IntoAuto) {
                 commands_ended().await;
             }
-            if let (Leg::Restart(_) | Leg::Continue(_), Some(pilot)) = (&leg, &self.pilot) {
+            if let (Leg::Restart(_) | Leg::Continue(_) | Leg::IntoAuto, Some(pilot)) = (&leg, &self.pilot) {
                 pilot.clear_question(id);
             }
             let denied = matches!(&leg, Leg::Ended(Err(err)) if err.kind == kael_backend::ErrorKind::ToolDenied && !recovered_denial);
@@ -226,7 +284,7 @@ impl Delegator {
                 Leg::Ended(_) if denied => {
                     recovered_denial = true;
                     step(WorkerStep::Note("a tool call was denied and the CLI stopped without answering; asking it to finish without that call".into()));
-                    let recap = tool_denied_recovery_prompt(&brief_prompt, &lock(&history));
+                    let recap = tool_denied_recovery_prompt(&brief_prompt, &lock(&history), &refused.list());
                     prompt = self.policy.outgoing(&recap, spec.provider, spec.id, (self.now)());
                 }
                 Leg::Ended(result) => break Ran::Turn(Box::new(result)),
@@ -237,6 +295,11 @@ impl Delegator {
                 Leg::Restart(message) => {
                     step(WorkerStep::Note(if message.is_some() { "stopped to restart with your message".into() } else { "you restarted it".into() }));
                     let recap = restart_prompt(&brief_prompt, &lock(&history), message.as_deref());
+                    prompt = self.policy.outgoing(&recap, spec.provider, spec.id, (self.now)());
+                }
+                Leg::IntoAuto => {
+                    step(WorkerStep::Note("auto mode is on now: started again from the work so far".into()));
+                    let recap = into_auto_prompt(&brief_prompt, &lock(&history));
                     prompt = self.policy.outgoing(&recap, spec.provider, spec.id, (self.now)());
                 }
                 Leg::Continue(message) => {
@@ -260,7 +323,8 @@ impl Delegator {
     /// What the person sent the worker since the last look, acted on: answers handed to the
     /// question that waits, messages screened and added to `held` (the run loop passes them
     /// into a steerable run, or restarts with them), and a stop or a restart returned. A stop
-    /// wins over a restart sent with it.
+    /// wins over a restart sent with it. A message that is held back is a note and not the
+    /// person's word, which a worker that starts over is told again.
     pub(super) fn steer(
         &self,
         sent: Vec<PilotMessage>,
@@ -277,14 +341,18 @@ impl Delegator {
                     answers.give(question, allow);
                 }
                 PilotMessage::Say(text) => {
-                    step(WorkerStep::You(text.clone()));
                     let screen = self.policy.screen(repo, &text, &text);
-                    if screen.permitted.contains(&spec.provider) {
-                        held.push(text);
-                    } else {
-                        let why = if screen.refusal.is_empty() { format!("{} may not have it", spec.provider) } else { screen.refusal };
-                        step(WorkerStep::Note(format!("not sent: {why}")));
-                    }
+                    let why = match kept_from_worker(spec.provider, &text) {
+                        Some(why) => why,
+                        None if screen.permitted.contains(&spec.provider) => {
+                            step(WorkerStep::You(text.clone()));
+                            held.push(text);
+                            continue;
+                        }
+                        None if screen.refusal.is_empty() => format!("{} may not have it", spec.provider),
+                        None => screen.refusal,
+                    };
+                    step(WorkerStep::Note(format!("not sent ({why}): {text}")));
                 }
                 PilotMessage::Stop => end = Some(Leg::Stop),
                 PilotMessage::Restart => {
@@ -312,16 +380,15 @@ impl Delegator {
         signals: &BriefSignals,
         jev: &Value,
         excluded: &HashSet<(ProviderId, String)>,
-        attempt: u32,
-        part: &Part,
+        this: Try<'_>,
     ) -> Result<Finished, AttemptOutcome> {
         let id = self.next_id();
         let spec = self
-            .reserve(signals, excluded, req.brief.len(), &id, attempt - 1, part)
+            .reserve(signals, excluded, req.brief.len(), &id, this.attempt - 1, this.part)
             .map_err(|e| AttemptOutcome::Stop(e.to_string()))?;
         self.step_given(req.step.as_deref(), &id).await;
         let reservation = Reservation::new(self, &id);
-        let out = self.run_attempt(req, signals, jev, excluded, spec, id, &reservation, (attempt, part)).await;
+        let out = self.run_attempt(req, signals, jev, excluded, spec, id, &reservation, this).await;
         reservation.disarm();
         out
     }
@@ -336,7 +403,7 @@ impl Delegator {
         spec: &'static ModelSpec,
         id: String,
         reservation: &Reservation<'_>,
-        (attempt, part): (u32, &Part),
+        Try { attempt, part, skips }: Try<'_>,
     ) -> Result<Finished, AttemptOutcome> {
         let in_place = req.read_only && plan_mode_enforced(spec.provider);
         let (path, dependency_note) = if in_place {
@@ -364,7 +431,7 @@ impl Delegator {
         let base = worker_prompt_with(&req.brief, &req.files, req.read_only, messaging);
         let base = dependency_note.map_or(base.clone(), |note| format!("{note}\n\n{base}"));
         let prompt = self.policy.outgoing(&base, spec.provider, spec.id, (self.now)());
-        let RunEnd { ran, tools, steps } = self.run_worker(Run { id: &id, spec, dir: &path, prompt, read_only: req.read_only, effort: req.effort, messaging, tools_before: 0 }).await;
+        let RunEnd { ran, tools, steps } = self.run_worker(Run { id: &id, spec, dir: &path, prompt, read_only: req.read_only, effort: req.effort, messaging, tools_before: 0, part: Some((&part.title, skips)) }).await;
         let finish_pilot = || {
             if let Some(pilot) = &self.pilot {
                 pilot.finish(&id);
@@ -393,6 +460,43 @@ impl Delegator {
         let log = |result: &Result<TurnOutcome, TurnError>, files: &[String], landing: Option<&'static str>| {
             self.log_attempt(&AttemptLog { spec, id: &id, part: &part.title, task, attempt, read_only: req.read_only, jev, result, wall_ms, started_ms, files, tools: &tools, landing, in_place, conversation: self.conversation.as_deref() })
         };
+        let cut_short = match &result {
+            Err(err) if req.read_only || !matches!(err.kind, kael_backend::ErrorKind::ToolDenied | kael_backend::ErrorKind::Empty) => false,
+            Err(err) => !skips.is_empty() || (err.kind == kael_backend::ErrorKind::ToolDenied && self.in_auto()),
+            Ok(_) => false,
+        };
+        if cut_short {
+            let read = self.blocking({
+                let path = path.clone();
+                move |w| w.diff(&path)
+            });
+            let patch = match read.await {
+                Ok(patch) => patch,
+                Err(e) => {
+                    self.save_report(&id, NO_REPORT).await;
+                    self.update(&id, |w| w.running = false).await;
+                    finish_pilot();
+                    log(&result, &[], None);
+                    return Err(AttemptOutcome::Stop(format!(
+                        "worker {id} ended without a report after something auto mode left out, and its changes could not be read: {e:#}. \
+                         They are kept in {}: try show_diff {id} later, then merge or discard it.",
+                        path.display()
+                    )));
+                }
+            };
+            let stats: Vec<FileStat> = split_patch(&patch).iter().map(FileDiff::stat).collect();
+            if !stats.is_empty() {
+                let files: Vec<String> = stats.iter().map(|s| s.path.clone()).collect();
+                let verdict = Verdict::Review(ReviewReason::NoReport);
+                self.save_report(&id, NO_REPORT).await;
+                self.update(&id, |w| w.running = false).await;
+                finish_pilot();
+                log(&result, &files, Some(verdict.tag()));
+                let grilled = self.not_grilled(req, &id, &part.title).await;
+                let result = DelegateResult { worker_id: id, provider: Some(spec.provider), model: Some(spec.id.to_string()), summary: NO_REPORT.into(), stats, ok: true, error: None, grilled, ..DelegateResult::failed(String::new(), vec![]) };
+                return Ok(Finished::Pending(Box::new(Pending { result, patch, verdict })));
+            }
+        }
         let out = match result {
             Err(err) => {
                 finish_pilot();
@@ -422,6 +526,7 @@ impl Delegator {
             retries: vec![],
             took_over: None,
             grilled: None,
+            skipped: vec![],
             landing,
         };
         if in_place {
@@ -454,7 +559,7 @@ impl Delegator {
             log(&Ok(out), &files, Some(landing.tag()));
             return Ok(Finished::done(done(landing, vec![])));
         }
-        let mut built = Built { id: id.clone(), spec, path: path.clone(), part: part.title.clone(), prompt: base, messaging, steps, tools: tools.clone(), summary: summary.clone(), patch: diff };
+        let mut built = Built { id: id.clone(), spec, path: path.clone(), part: part.title.clone(), prompt: base, messaging, steps, tools: tools.clone(), summary: summary.clone(), patch: diff, skips: skips.clone() };
         let ended = match req.grill {
             GrillMode::Off => match self.verify(&id, &path, req.review, tools.len(), reservation.slot()).await {
                 Verified::Verdict(verdict) => Grilled::Verdict { verdict, report: None },

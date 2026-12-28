@@ -15,12 +15,15 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "que
 axum = "0.8"
 serde = { version = "1", features = ["derive"] }
 # float_roundtrip: a config that Kael changes keeps its other numbers as they are.
-serde_json = { version = "1", features = ["float_roundtrip"] }
+serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
 indexmap = "2"
 shlex = "2"
 toml = { version = "1.2", default-features = false, features = ["parse", "serde"] }
 anyhow = "1"
 futures-util = { version = "0.3", default-features = false }
+getrandom = "0.4"
+subtle = "2"
+tokio-tungstenite = "0.29"
 rustyline = "19"
 unicode-width = "=0.2.3"
 unicode-segmentation = "=1.14.0"

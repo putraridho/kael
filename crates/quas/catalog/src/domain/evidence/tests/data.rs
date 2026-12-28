@@ -6,7 +6,7 @@ use super::*;
 #[test]
 fn every_figure_names_a_measured_model_and_a_listed_source() {
     for f in FIGURES {
-        assert!(FAMILIES.iter().any(|fam| fam.name == f.family), "{} names unknown model {}", f.benchmark.name(), f.family);
+        assert!(FAMILIES.iter().chain(GO_FAMILIES).any(|fam| fam.name == f.family), "{} names unknown model {}", f.benchmark.name(), f.family);
         assert!(ALL_SOURCES.iter().any(|s| std::ptr::eq(*s, f.source)), "{} {}: unlisted source", f.family, f.benchmark.name());
     }
 }
@@ -15,15 +15,23 @@ fn every_figure_names_a_measured_model_and_a_listed_source() {
 fn every_listed_source_is_cited_once_listed_and_well_formed() {
     let cited = |s: &Source| {
         FIGURES.iter().any(|f| std::ptr::eq(f.source, s))
-            || FAMILIES.iter().any(|f| {
+            || FAMILIES.iter().chain(GO_FAMILIES).any(|f| {
                 f.cost_per_task.as_ref().is_some_and(|c| std::ptr::eq(c.source, s)) || f.price.as_ref().is_some_and(|p| std::ptr::eq(p.source, s))
             })
     };
     for (i, s) in ALL_SOURCES.iter().enumerate() {
         assert!(cited(s), "{} is listed but cites nothing", s.url);
         assert!(s.url.starts_with("https://"), "{}", s.url);
-        assert!(s.date <= Day::new(2026, 12, 22) && s.date >= Day::new(2026, 1, 1), "{}", s.url);
+        assert!(s.date <= Day::new(2026, 12, 25) && s.date >= Day::new(2026, 1, 1), "{}", s.url);
         assert!(ALL_SOURCES[..i].iter().all(|o| !std::ptr::eq(*o, *s)), "{} listed twice", s.url);
+    }
+}
+
+#[test]
+fn the_go_plans_models_share_one_reading_of_the_index() {
+    for fam in GO_FAMILIES {
+        let index = FIGURES.iter().find(|f| f.family == fam.name && f.benchmark == Benchmark::IntelligenceIndex).unwrap();
+        assert!([index.source, fam.cost_per_task.as_ref().unwrap().source].iter().all(|s| std::ptr::eq(*s, &sources::AA_OPEN_MODELS)), "{}", fam.name);
     }
 }
 
@@ -41,11 +49,11 @@ fn figures_are_in_range_for_their_scale() {
 
 #[test]
 fn each_catalog_id_is_credited_to_at_most_one_measured_model_and_every_credited_id_exists() {
-    for fam in FAMILIES {
+    for fam in FAMILIES.iter().chain(GO_FAMILIES) {
         for id in fam.ids {
             let m = models().iter().find(|m| m.id == *id).unwrap_or_else(|| panic!("{} credits unknown id {id}", fam.name));
             assert!(m.routed, "{id} is superseded and should not be credited");
-            assert_eq!(FAMILIES.iter().filter(|f| f.ids.contains(id)).count(), 1, "{id}");
+            assert_eq!(FAMILIES.iter().chain(GO_FAMILIES).filter(|f| f.ids.contains(id)).count(), 1, "{id}");
         }
     }
 }

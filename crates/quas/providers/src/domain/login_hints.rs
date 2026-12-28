@@ -2,6 +2,7 @@
 //! one source of install hints, login commands and the "log in again" wording.
 
 use kael_backend::ProviderId;
+pub use kael_catalog::domain::opencode_go::KEY_SETTING as OPENCODE_KEY;
 
 /// Where keys live when `$JEV_ROUTER_ENV` does not say otherwise; shown in fixes.
 pub const DEFAULT_ENV_PATH: &str = "~/.kael.env";
@@ -16,13 +17,14 @@ pub fn install_hint(provider: ProviderId) -> &'static str {
         ProviderId::Grok => {
             "Install the Grok CLI: see the vendor's install page (if `grok` is a lazy mise wrapper, running `grok` once installs it)"
         }
+        ProviderId::OpenCodeGo => "OpenCode Go runs through the `claude` CLI: https://code.claude.com/docs/en/quickstart (no Claude login needed)",
         ProviderId::Oathbreaker | ProviderId::NanoGpt | ProviderId::Uncensored => "Uncensored hosts run the `claude` CLI: https://code.claude.com/docs/en/quickstart (no Claude login needed)",
     }
 }
 
 /// The command that logs in to `provider`: the one source of login commands, used by
-/// `doctor`, the first-run hint and every error message. `None` for DeepSeek, which has
-/// no login: it takes an API key in the env file. Only `claude auth login` and `codex
+/// `doctor`, the first-run hint and every error message. `None` for DeepSeek and
+/// OpenCode Go, which have no login: they take an API key in the env file. Only `claude auth login` and `codex
 /// login` were tried against the real CLIs ([`login_verified`]).
 pub fn login_command(provider: ProviderId) -> Option<&'static str> {
     match provider {
@@ -30,7 +32,7 @@ pub fn login_command(provider: ProviderId) -> Option<&'static str> {
         ProviderId::Codex => Some("codex login"),
         ProviderId::Gemini => Some("agy"),
         ProviderId::Grok => Some("grok"),
-        ProviderId::DeepSeek | ProviderId::Oathbreaker | ProviderId::NanoGpt | ProviderId::Uncensored => None,
+        ProviderId::DeepSeek | ProviderId::OpenCodeGo | ProviderId::Oathbreaker | ProviderId::NanoGpt | ProviderId::Uncensored => None,
     }
 }
 
@@ -49,7 +51,17 @@ pub fn login_instruction(provider: ProviderId) -> String {
             None => format!("add {} to {DEFAULT_ENV_PATH}", uncensored_keys()),
         },
         (ProviderId::Uncensored, None) => format!("add {} to {DEFAULT_ENV_PATH}", uncensored_keys()),
+        (ProviderId::OpenCodeGo, None) => format!("add `{OPENCODE_KEY}` to {DEFAULT_ENV_PATH}"),
         (_, None) => format!("add `DEEPSEEK_API_KEY` to {DEFAULT_ENV_PATH}"),
+    }
+}
+
+/// What to do after a login or a key was refused: [`login_instruction`], except for OpenCode Go,
+/// whose key is there and wrong. The shell's key wins over the file's.
+pub fn login_again(provider: ProviderId) -> String {
+    match provider {
+        ProviderId::OpenCodeGo => format!("correct `{OPENCODE_KEY}` in {DEFAULT_ENV_PATH}; if your shell sets it, correct it there and start Kael again"),
+        _ => login_instruction(provider),
     }
 }
 
@@ -78,6 +90,7 @@ pub fn login_target(provider: ProviderId) -> &'static str {
         ProviderId::Gemini => "agy",
         ProviderId::Grok => "grok",
         ProviderId::DeepSeek => "DeepSeek: check DEEPSEEK_API_KEY",
+        ProviderId::OpenCodeGo => "OpenCode Go: check OPENCODE_API_KEY",
         ProviderId::Oathbreaker => "Oathbreaker: check OATHBREAKER_API_KEY",
         ProviderId::NanoGpt => "NanoGPT: check NANOGPT_API_KEY",
         ProviderId::Uncensored => "uncensored turns: check the host's key",

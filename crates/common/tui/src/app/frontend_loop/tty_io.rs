@@ -13,22 +13,29 @@ use crate::views::frontend_view as view;
 /// Switch on the keyboard modes the screen needs: raw keys, bracketed paste, and the
 /// keyboard protocol that reports Shift-Enter apart from Enter (terminals that do not know it
 /// ignore the request).
-pub(super) fn keys_on() -> std::io::Result<()> {
+pub(in crate::app) fn keys_on() -> std::io::Result<()> {
     terminal::enable_raw_mode()?;
-    let mut out = std::io::stdout();
-    if FULLSCREEN.load(std::sync::atomic::Ordering::SeqCst) {
-        use std::io::Write;
-        out.write_all(crate::tty::frontend_screen::FULL_ON.as_bytes())?;
-        out.write_all(b"\x1b[2J")?;
-        out.flush()?;
-        crate::tty::terminal_guard::note_alt_screen(true);
+    let setup = || -> std::io::Result<()> {
+        let mut out = std::io::stdout();
+        if FULLSCREEN.load(std::sync::atomic::Ordering::SeqCst) {
+            use std::io::Write;
+            out.write_all(crate::tty::frontend_screen::FULL_ON.as_bytes())?;
+            out.write_all(b"\x1b[2J")?;
+            out.flush()?;
+            crate::tty::terminal_guard::note_alt_screen(true);
+        }
+        execute!(out, crossterm::event::EnableBracketedPaste)?;
+        if term_env().keyboard_protocol() {
+            execute!(out, PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES))?;
+            crate::tty::terminal_guard::note_keyboard_protocol(true);
+        }
+        crate::tty::terminal_guard::note_front_keys(true);
+        Ok(())
+    };
+    if let Err(err) = setup() {
+        keys_off();
+        return Err(err);
     }
-    execute!(out, crossterm::event::EnableBracketedPaste)?;
-    if term_env().keyboard_protocol() {
-        execute!(out, PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES))?;
-        crate::tty::terminal_guard::note_keyboard_protocol(true);
-    }
-    crate::tty::terminal_guard::note_front_keys(true);
     Ok(())
 }
 
@@ -37,7 +44,7 @@ pub(super) fn term_env() -> crate::tty::terminal_environment::TermEnv {
 }
 
 /// Put the keyboard back as a command or the shell expects it.
-pub(super) fn keys_off() {
+pub(in crate::app) fn keys_off() {
     let mut out = std::io::stdout();
     if FULLSCREEN.load(std::sync::atomic::Ordering::SeqCst) {
         use std::io::Write;

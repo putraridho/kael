@@ -394,6 +394,9 @@ pub const NOBODY: &str = "nobody could grill it: ";
 /// Why the planner reviews work that the person was asked about and gave no answer on.
 pub const UNANSWERED: &str = "the person was asked whether to have it grilled and gave no answer, so it did not merge on its own";
 
+/// The same in auto mode, where the person is not asked.
+pub const UNASKED: &str = "it looks risky, and in auto mode the person is not asked whether to have it grilled, so it did not merge on its own";
+
 /// How a grilling ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GrillEnd {
@@ -407,6 +410,8 @@ pub enum GrillEnd {
     Dropped(Vec<String>),
     /// Nobody answered whether to grill it.
     Unanswered,
+    /// In auto mode the person is not asked whether to.
+    Unasked,
     /// The builder took all of its changes back.
     TakenBack,
     /// It could not be finished, and why.
@@ -461,6 +466,7 @@ impl GrillReport {
             GrillEnd::MergedAnyway(wrong) => format!("{}; {person} said to merge it anyway", left(wrong)),
             GrillEnd::Dropped(wrong) => format!("{}; {person} dropped it", left(wrong)),
             GrillEnd::Unanswered => "did not start: nobody answered whether to".into(),
+            GrillEnd::Unasked => "did not start: auto mode does not ask whether to".into(),
             GrillEnd::TakenBack => format!("found {}, and the builder took its changes back", count(found, "problem")),
             GrillEnd::NotFinished(why) => format!("did not finish: {why}"),
         }
@@ -473,6 +479,9 @@ impl GrillReport {
         let part = if part.is_empty() { String::new() } else { format!(" ({part})") };
         if self.end == GrillEnd::Unanswered {
             return format!("{builder}{part} is done, but you were not here to say whether to grill it. {NEXT}");
+        }
+        if self.end == GrillEnd::Unasked {
+            return format!("{builder}{part} is done. It looks risky, and auto mode doesn't ask you whether to grill it. {NEXT}");
         }
         if self.reviewer.is_empty() {
             let why = if let GrillEnd::NotFinished(why) = &self.end { why.trim_start_matches(NOBODY) } else { "nobody could" };
@@ -492,6 +501,7 @@ impl GrillReport {
             let why = match &self.end {
                 GrillEnd::NotFinished(why) => format!("grilling: not done: {why}"),
                 GrillEnd::Unanswered => format!("grilling: not done: {UNANSWERED}"),
+                GrillEnd::Unasked => format!("grilling: not done: {UNASKED}"),
                 _ => "grilling: not done".into(),
             };
             return std::iter::once(why).chain(self.unread_lines()).collect::<Vec<_>>().join("\n");

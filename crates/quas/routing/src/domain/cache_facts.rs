@@ -20,7 +20,7 @@ use kael_shared::{ ProviderId, Usage };
 pub fn prior_ttl_ms(provider: ProviderId) -> Option<u64> {
     match provider {
         ProviderId::Claude | ProviderId::Codex | ProviderId::Grok => Some(300_000),
-        ProviderId::DeepSeek | ProviderId::Gemini | ProviderId::Oathbreaker | ProviderId::NanoGpt | ProviderId::Uncensored => None,
+        ProviderId::DeepSeek | ProviderId::Gemini | ProviderId::OpenCodeGo | ProviderId::Oathbreaker | ProviderId::NanoGpt | ProviderId::Uncensored => None,
     }
 }
 

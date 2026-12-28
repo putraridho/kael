@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::mcp_new_server::without_comments;
-use super::mcp_project_servers::own_text;
+use super::mcp_project_servers::{are_in_one_repository, own_text};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum McpScope {
@@ -197,16 +197,16 @@ fn enabled_plugins(claude_home: &Path, of: &[PathBuf]) -> BTreeMap<String, bool>
 
 /// The servers of the plugins switched on for this project, named as `claude mcp list` names
 /// them (`plugin:<plugin>:<server>`), each with its entry. `claude`: the person's own folder of
-/// Claude Code settings; `settings`: those of the project that count.
-pub(super) fn claude_plugins(project_dir: &Path, claude: &Path, settings: &[PathBuf]) -> Vec<(String, Value)> {
+/// Claude Code settings. Whether Kael keeps one of them off isn't told here: [`super::mcp_list`] does.
+fn claude_plugins(project_dir: &Path, claude: &Path) -> Vec<(String, Value)> {
     let installed = json(&claude.join("plugins/installed_plugins.json")).unwrap_or_default();
-    let enabled = enabled_plugins(claude, settings);
+    let enabled = enabled_plugins(claude, &settings_files(project_dir));
     let mut servers = Vec::new();
     for (id, installs) in installed["plugins"].as_object().into_iter().flatten() {
         if enabled.get(id) != Some(&true) {
             continue;
         }
-        let here = |i: &&Value| i["projectPath"].as_str().is_none_or(|p| Path::new(p) == project_dir);
+        let here = |i: &&Value| i["projectPath"].as_str().is_none_or(|p| are_in_one_repository(project_dir, Path::new(p)).is_some());
         let Some(dir) = installs.as_array().and_then(|a| a.iter().find(here)).and_then(|i| i["installPath"].as_str()) else { continue };
         let plugin = id.split('@').next().unwrap_or(id);
         servers.extend(plugin_servers(Path::new(dir)).into_iter().map(|(name, entry)| (format!("plugin:{plugin}:{name}"), entry)));
@@ -222,7 +222,7 @@ pub(super) fn settings_files(project_dir: &Path) -> [PathBuf; 2] {
 /// [`claude_plugins`] as rows.
 fn claude_plugin_rows(project_dir: &Path, home: &Path) -> Vec<McpRow> {
     let row = |(name, entry)| Some(McpRow { origin: McpOrigin::Plugin, ..serde_json::from_value::<McpRawEntry>(entry).ok()?.row(name, McpScope::Claude) });
-    claude_plugins(project_dir, &home.join(".claude"), &settings_files(project_dir)).into_iter().filter_map(row).collect()
+    claude_plugins(project_dir, &home.join(".claude")).into_iter().filter_map(row).collect()
 }
 
 /// The servers of an `{"mcpServers": {…}}` file as rows of `scope`; nothing when it is missing

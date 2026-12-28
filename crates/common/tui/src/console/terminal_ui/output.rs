@@ -118,8 +118,12 @@ impl Inner {
     pub(super) fn begin(&mut self) {
         self.fresh_turn = true;
         self.discard_preview();
+        self.next_call = None;
+        self.tools_waiting.clear();
         self.run.clear();
         self.thoughts = 0;
+        self.folded_tools = 0;
+        self.turn_tool_log.clear();
         self.group = uifmt::ToolGroup::default();
         if let Some(front) = &self.front {
             front.send(FrontMsg::TurnStarted);
@@ -167,6 +171,7 @@ impl Inner {
             self.flush_text(false);
             self.tools_waiting.clear();
         }
+        self.next_call = None;
         if let Some(front) = &self.front {
             front.send(FrontMsg::TurnEnded);
         }
@@ -183,7 +188,7 @@ impl Inner {
             return;
         }
         let (style, width) = (self.cfg.err_style, self.width());
-        for _ in run.iter().filter(|h| h.failed && h.folded.is_some()) {
+        for _ in run.iter().filter(|h| h.resolved && h.failed && h.folded.is_some()) {
             group.failed();
         }
         let mut rows = vec![uifmt::tool_group_row(&group, style, width)];
@@ -231,6 +236,14 @@ impl Inner {
         self.flush_text(false);
         self.pending_text = Some(writing).filter(|t| !t.trim().is_empty());
         self.flush_text(false);
+    }
+
+    /// Record a formatted tool-detail block for on-demand `/tools show` inspection.
+    pub(super) fn record_tool_log(&mut self, block: String) {
+        const MAX_LOG_BLOCKS: usize = 500;
+        if !block.is_empty() && self.turn_tool_log.len() < MAX_LOG_BLOCKS {
+            self.turn_tool_log.push(block);
+        }
     }
 
     /// Print the held assistant text: as narration (a tool call followed it) or as the answer.

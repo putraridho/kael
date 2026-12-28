@@ -14,6 +14,7 @@ pub struct Elicitation {
     pub error: Option<String>,
     pub scroll: usize,
     pub(super) shown_at: Instant,
+    review_at: Option<Instant>,
 }
 
 impl Elicitation {
@@ -29,7 +30,7 @@ impl Elicitation {
         };
         let mut editor = Editor::default();
         if let Some(first) = values.first() { editor.set(first); }
-        Self { request, reply: Some(reply), values, field: 0, editor, selected: 1, error: None, scroll: 0, shown_at: now }
+        Self { request, reply: Some(reply), values, field: 0, editor, selected: 1, error: None, scroll: 0, shown_at: now, review_at: None }
     }
 
     pub fn fields(&self) -> &[ElicitationField] {
@@ -50,7 +51,7 @@ impl Elicitation {
         if let Some(reply) = self.reply.take() { let _ = reply.send(answer); }
     }
 
-    fn advance(&mut self) {
+    fn advance(&mut self, now: Instant) {
         if self.editing() {
             if let Err(error) = self.fields()[self.field].parse(self.editor.text()) {
                 self.error = Some(error);
@@ -58,7 +59,17 @@ impl Elicitation {
             }
             self.values[self.field] = self.editor.take();
             self.field += 1;
-            if let Some(value) = self.values.get(self.field) { self.editor.set(value); }
+            let len = self.fields().len();
+            while self.field < len && is_other_companion(self.fields(), self.field) && !chose_other(&self.fields()[self.field - 1], &self.values[self.field - 1]) {
+                self.values[self.field].clear();
+                self.field += 1;
+            }
+            if let Some(value) = self.values.get(self.field) {
+                self.editor.set(value);
+            } else if self.can_accept() {
+                self.selected = 0;
+                self.review_at = Some(now);
+            }
             self.error = None;
         }
     }
@@ -67,9 +78,20 @@ impl Elicitation {
         if self.field > 0 {
             if self.editing() { self.values[self.field] = self.editor.take(); }
             self.field -= 1;
+            while self.field > 0 && is_other_companion(self.fields(), self.field) && !chose_other(&self.fields()[self.field - 1], &self.values[self.field - 1]) {
+                self.field -= 1;
+            }
             self.editor.set(&self.values[self.field]);
+            self.review_at = None;
             self.error = None;
         }
+    }
+
+    fn is_strict_choice(&self) -> bool {
+        matches!(
+            self.fields().get(self.field).map(|f| &f.kind),
+            Some(FieldKind::Choice(_) | FieldKind::LabeledChoice(_) | FieldKind::Boolean)
+        )
     }
 
     fn accept(&mut self) -> Option<ElicitationAnswer> {
@@ -128,8 +150,11 @@ impl App {
             KeyCode::PageUp => e.scroll = e.scroll.saturating_sub(5),
             KeyCode::PageDown => e.scroll = e.scroll.saturating_add(5),
             KeyCode::BackTab => e.back(),
-            KeyCode::Enter | KeyCode::Tab if e.editing() => e.advance(),
+            KeyCode::Enter | KeyCode::Tab if e.editing() => e.advance(now),
             KeyCode::Enter => {
+                if e.review_at.is_some_and(|at| now.saturating_duration_since(at) < CARD_GRACE) {
+                    return Vec::new();
+                }
                 answer = if e.can_accept() && e.selected == 0 { e.accept() }
                     else if (e.can_accept() && e.selected == 1) || (!e.can_accept() && e.selected == 0) { Some(ElicitationAnswer::Decline) }
                     else { Some(ElicitationAnswer::Cancel) };
@@ -140,9 +165,13 @@ impl App {
                 e.selected = (e.selected + if key.code == KeyCode::Up { len - 1 } else { 1 }) % len;
             }
             KeyCode::Char(c @ '1'..='9') if e.editing() && e.pick(c) => {},
-            KeyCode::Char(c) if e.editing() && !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) && !c.is_control() => { e.editor.insert_char(c); e.error = None; }
-            KeyCode::Backspace if e.editing() => e.editor.backspace(),
-            KeyCode::Delete if e.editing() => e.editor.delete(),
+            KeyCode::Char(c) if e.editing() && !e.is_strict_choice() && !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) && !c.is_control() => { e.editor.insert_char(c); e.error = None; }
+            KeyCode::Backspace | KeyCode::Delete if e.editing() && e.is_strict_choice() && !e.fields()[e.field].required => {
+                e.editor.set("");
+                e.error = None;
+            }
+            KeyCode::Backspace if e.editing() && !e.is_strict_choice() => e.editor.backspace(),
+            KeyCode::Delete if e.editing() && !e.is_strict_choice() => e.editor.delete(),
             KeyCode::Left if e.editing() => e.editor.left(),
             KeyCode::Right if e.editing() => e.editor.right(),
             KeyCode::Home if e.editing() => e.editor.home(),
@@ -155,4 +184,25 @@ impl App {
         }
         if stop { self.stop_once().into_iter().collect() } else { Vec::new() }
     }
+}
+
+fn is_other_companion(fields: &[ElicitationField], idx: usize) -> bool {
+    if idx == 0 {
+        return false;
+    }
+    let field = &fields[idx];
+    let prev = &fields[idx - 1];
+    if field.required || !matches!(field.kind, FieldKind::Text) || prev.options().is_empty() {
+        return false;
+    }
+    let title = field.title.trim_end();
+    title.ends_with("(Other)") || title.ends_with("(other)") || field.name.ends_with("_other")
+}
+
+fn chose_other(field: &ElicitationField, value: &str) -> bool {
+    let starts_other = |s: &str| s.trim().to_ascii_lowercase().starts_with("other");
+    if starts_other(value) {
+        return true;
+    }
+    field.options().iter().find(|(v, _)| v == value).is_some_and(|(_, label)| starts_other(label))
 }

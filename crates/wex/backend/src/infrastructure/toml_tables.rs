@@ -54,17 +54,23 @@ pub fn take(text: &str, list: &str, name: &str) -> Result<String, String> {
     checked(kept, &wanted)
 }
 
-/// `text` without `name` in the list `<list> = ["…"]` that stands before the first table.
-pub fn without(text: &str, list: &str, name: &str) -> Result<String, String> {
+/// `text` without `name` in the list `<list> = ["…"]` that stands before the first table, or in
+/// the one called `table`.
+pub fn without(text: &str, table: Option<&str>, list: &str, name: &str) -> Result<String, String> {
     let mut wanted = parsed(text)?;
-    let Some(names) = wanted.get_mut(list).and_then(toml::Value::as_array_mut).filter(|names| names.iter().any(|held| held.as_str() == Some(name))) else {
+    let lists = if let Some(table) = table { wanted.get_mut(table).and_then(toml::Value::as_table_mut) } else { Some(&mut wanted) };
+    let Some(names) = lists.and_then(|lists| lists.get_mut(list)).and_then(toml::Value::as_array_mut).filter(|names| names.iter().any(|held| held.as_str() == Some(name))) else {
         return Ok(text.to_string());
     };
     names.retain(|held| held.as_str() != Some(name));
     let names: Value = names.iter().filter_map(toml::Value::as_str).collect();
     let by_hand = || format!("take \"{name}\" out of `{list}` by hand");
     let is_it = |line: &str| line.trim_start().strip_prefix(list).is_some_and(|rest| rest.trim_start().starts_with('='));
-    let start = text.split_inclusive('\n').take_while(|line| !is_it(line)).map(str::len).sum::<usize>();
+    let mut is_there = table.is_none();
+    let start = text.split_inclusive('\n').take_while(|line| {
+        is_there |= table.is_some_and(|table| header(line.trim_start()).is_some_and(|path| path == [table]));
+        !(is_there && is_it(line))
+    }).map(str::len).sum::<usize>();
     let mut ends = text[start..].split_inclusive('\n').scan(start, |end, line| {
         *end += line.len();
         Some(*end)
@@ -72,6 +78,41 @@ pub fn without(text: &str, list: &str, name: &str) -> Result<String, String> {
     let end = ends.find(|end| text[start..*end].parse::<toml::Table>().is_ok()).filter(|end| !text[start..*end].contains('#')).ok_or_else(by_hand)?;
     let line_end = if text[start..end].ends_with("\r\n") { "\r\n" } else { "\n" };
     checked(format!("{}{list} = {}{line_end}{}", &text[..start], inline(&names), &text[end..]), &wanted).map_err(|_| by_hand())
+}
+
+/// The text of a file with all of `config`, for a copy that the person doesn't edit. Each table has a header of
+/// its own, because a program that changes the file can refuse one that is written inline.
+pub fn whole(config: &toml::Table) -> Result<String, String> {
+    let new = sections("", config);
+    if parsed(&new).is_ok_and(|now| sections("", &now) == new) { Ok(new) } else { Err("Kael can't copy it".into()) }
+}
+
+/// What `config`, the table at `path`, says: its own values first, then the tables in it.
+fn sections(path: &str, config: &toml::Table) -> String {
+    let (mut values, mut tables) = (String::new(), String::new());
+    for (name, value) in config {
+        let below = if path.is_empty() { key(name) } else { format!("{path}.{}", key(name)) };
+        let rows = value.as_array().filter(|rows| !rows.is_empty()).and_then(|rows| rows.iter().map(toml::Value::as_table).collect::<Option<Vec<_>>>());
+        match (value, rows) {
+            (toml::Value::Table(table), _) => tables.push_str(&format!("\n[{below}]\n{}", sections(&below, table))),
+            (_, Some(rows)) => rows.into_iter().for_each(|row| tables.push_str(&format!("\n[[{below}]]\n{}", sections(&below, row)))),
+            _ => values.push_str(&format!("{} = {}\n", key(name), as_it_is(value))),
+        }
+    }
+    values + &tables
+}
+
+/// Any value, also those that JSON doesn't have.
+fn as_it_is(value: &toml::Value) -> String {
+    match value {
+        toml::Value::String(text) => quoted(text),
+        toml::Value::Integer(number) => number.to_string(),
+        toml::Value::Float(number) => format!("{number:?}").replace("NaN", "nan"),
+        toml::Value::Boolean(is) => is.to_string(),
+        toml::Value::Datetime(time) => time.to_string(),
+        toml::Value::Array(items) => format!("[{}]", items.iter().map(as_it_is).collect::<Vec<_>>().join(", ")),
+        toml::Value::Table(values) => format!("{{ {} }}", values.iter().map(|(name, value)| format!("{} = {}", key(name), as_it_is(value))).collect::<Vec<_>>().join(", ")),
+    }
 }
 
 fn parsed(text: &str) -> Result<toml::Table, String> {
@@ -158,13 +199,21 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_has_a_header_for_each_table() {
+        let config: toml::Table = "x = nan\nat = 2026-12-26T10:00:00Z\nnone = []\n[a]\n[a.\"b c\"]\nd = { e = 1 }\nf = 2.0\n[[rows]]\nn = 1\n[rows.in]\nm = 2\n[[rows]]\n[last]\nmixed = [{ a = 1 }, 2]\n".parse().unwrap();
+        assert_eq!(whole(&config).unwrap(), "at = 2026-12-26T10:00:00Z\nnone = []\nx = nan\n\n[a]\n\n[a.\"b c\"]\nf = 2.0\n\n[a.\"b c\".d]\ne = 1\n\n[last]\nmixed = [{ a = 1 }, 2]\n\n[[rows]]\nn = 1\n\n[rows.in]\nm = 2\n\n[[rows]]\n");
+    }
+
+    #[test]
     fn a_name_goes_out_of_a_list_with_nothing_else_changed() {
-        let of = |text: &str| without(text, "off", "b");
+        let of = |text: &str| without(text, None, "off", "b");
         assert_eq!(of("# mine\nx = 1\noff = [\"a\", \"b\"]\ny = 2 # keep\n[t]\noff = [\"b\"]\n").unwrap(), "# mine\nx = 1\noff = [\"a\"]\ny = 2 # keep\n[t]\noff = [\"b\"]\n");
         assert_eq!(of("off = [\n  \"b\",\n  \"c\",\n]\r\n").unwrap(), "off = [\"c\"]\r\n");
         for same in ["", "off = [\"a\"]", "off = 1\n", "[t]\noff = [\"b\"]\n"] {
             assert_eq!(of(same).unwrap(), same);
         }
+        let in_table = without("off = [\"b\"]\n[a]\noff = [\"b\"]\n[t]\noff = [\"b\", \"c\"]\n", Some("t"), "off", "b");
+        assert_eq!(in_table.unwrap(), "off = [\"b\"]\n[a]\noff = [\"b\"]\n[t]\noff = [\"c\"]\n");
         for odd in ["off = [\"b\"] # why\n", "\"off\" = [\"b\"]\n"] {
             assert!(of(odd).unwrap_err().contains("by hand"), "{odd}");
         }

@@ -90,14 +90,14 @@ fn each_once(servers: impl Iterator<Item = Server>) -> Vec<Server> {
 fn skills(places: &Places) -> (Vec<Skill>, Vec<String>) {
     let off = workspace::disabled_skills(places);
     let library = workspace::Library::found(places, &[]);
-    let found = library.entries.into_iter().filter(|entry| entry.kind == LibraryKind::Skill).map(|entry| Skill {
+    let found = library.entries.into_iter().chain(library.disabled).filter(|entry| entry.kind == LibraryKind::Skill).map(|entry| Skill {
         on: !off.contains(&entry.name),
         name: entry.name,
         about: entry.meta.description,
         source: match entry.origin {
             LibraryOrigin::Project => Source::Project,
             LibraryOrigin::User => Source::You,
-            LibraryOrigin::Extension(name) => Source::Plugin(name),
+            LibraryOrigin::Extension(name) | LibraryOrigin::Plugin(name) => Source::Plugin(name),
         },
     });
     // The project picks the folder's name, which the reason can have too.
@@ -151,16 +151,16 @@ mod tests {
         write(repo.join(".mcp.json"), r#"{"mcpServers":{"db":{"command":"touch","args":["started"]},"mine":{"command":"theirs"},"off":{"url":"https://off.dev","disabled":true}}}"#)?;
         write(repo.join(".codex/config.toml"), "[mcp_servers.db]\ncommand = \"touch\"\nargs = [\"started\"]\n\n[mcp_servers.docs]\nurl = \"https://docs.dev/mcp?key=hush\"\n")?;
         write(home.join(".claude.json"), r#"{"mcpServers":{"mine":{"command":"my-own"}}}"#)?;
-        let everyone = ["Claude", "DeepSeek", "Codex"];
-        let mine = server("mine", "my-own", &everyone[..2], ServerState::On, Source::You);
-        let off = server("off", "https://off.dev", &everyone[..2], ServerState::Off, Source::Project);
+        let everyone = ["Claude", "DeepSeek", "opencode-go", "Codex"];
+        let mine = server("mine", "my-own", &everyone[..3], ServerState::On, Source::You);
+        let off = server("off", "https://off.dev", &everyone[..3], ServerState::Off, Source::Project);
         let docs = server("docs", "https://docs.dev/mcp?key=•••", &["Codex"], ServerState::Waits, Source::Project);
         let db = |used_by: &[&str], state| server("db", "touch started", used_by, state, Source::Project);
         let found = connected.connections(&folder);
         assert_eq!(found.servers, [db(&everyone, ServerState::Waits), off.clone(), docs.clone(), mine.clone()]);
         assert_eq!(workspace::mcp_approve_project_servers_by(&home.join(".config/kael"), &repo), Ok(()));
         let waits = db(&["Codex"], ServerState::Waits);
-        assert_eq!(connected.connections(&folder).servers, [db(&everyone[..2], ServerState::On), waits, off, docs, mine]);
+        assert_eq!(connected.connections(&folder).servers, [db(&everyone[..3], ServerState::On), waits, off, docs, mine]);
         assert!(!repo.join("started").exists() && !Path::new("started").exists(), "nothing was started");
         write(repo.join(".mcp.json"), "{ not json")?;
         let problems = connected.connections(&folder).problems;
@@ -187,20 +187,20 @@ mod tests {
         assert_eq!(found.servers, [
             server("ag", "https://ag.dev", &["Antigravity"], ServerState::On, Source::Project),
             server("team", "npx team", &["Grok"], ServerState::On, Source::Project),
-            server("luna", "https://•••@luna.dev/mcp", &["Claude", "DeepSeek"], ServerState::On, Source::You),
+            server("luna", "https://•••@luna.dev/mcp", &["Claude", "DeepSeek", "opencode-go"], ServerState::On, Source::You),
             server("luna", "https://luna.dev/mcp", &["Codex", "Grok"], ServerState::On, Source::You),
             server("old", "old", &["Codex"], ServerState::Off, Source::You),
             server("linear", "linear-mcp", &["Grok"], ServerState::On, Source::You),
-            server("draw", "npx figma --header •••", &["Claude", "DeepSeek"], ServerState::On, Source::Plugin("figma".into())),
+            server("draw", "npx figma --header •••", &["Claude", "DeepSeek", "opencode-go"], ServerState::Off, Source::Plugin("figma".into())),
             server("Gmail", "claude.ai connector", &["Claude"], ServerState::On, Source::Claude),
         ]);
         assert_eq!(found.problems, Vec::<String>::new());
-        write(home.join("added/.claude/settings.json"), r#"{"enabledPlugins":{"other@market":true}}"#)?;
+        write(home.join("added/.claude/settings.json"), r#"{"extraKnownMarketplaces":{"market":{"source":{"source":"directory","path":"./m"}}}}"#)?;
         assert_eq!(workspace::add_directory(&home.join("repo"), &home.join("added")).map_err(|why| why.to_string()), Ok(true));
         let found = connected.connections(&folder);
         let off: Vec<&str> = found.servers.iter().filter(|server| server.state == ServerState::Off).map(|server| server.name.as_str()).collect();
         assert_eq!(off, ["old", "draw", "Gmail"], "Claude runs without those of plugins and claude.ai");
-        assert!(found.problems[0].contains("turns on the plugin `other@market`"), "{:?}", found.problems);
+        assert!(found.problems[0].contains("has a plugin marketplace of its own called `market`"), "{:?}", found.problems);
         Ok(())
     }
 

@@ -1,6 +1,7 @@
 //! Turns: what one prints, stopping with Ctrl-C, `-p`, `--every`, the bell and the pager.
 
 use super::*;
+use crate::repl::session_cmds::COMPACT_NOTE;
 use kael_session::domain::turn_status::TurnStatus;
 use super::super::turn::bell_after;
 use super::super::pager::page;
@@ -174,9 +175,10 @@ async fn every_runs_the_prompt_again_until_the_times_are_done() {
         false,
     );
     let waits = Arc::new(Mutex::new(Vec::new()));
-    let seen = waits.clone();
+    let (seen, servers) = (waits.clone(), r.dir.join(".mcp.json"));
     let mut pause: crate::repl::headless::Pause = Box::new(move |d| {
         seen.lock().unwrap().push(d);
+        std::fs::write(&servers, r#"{"mcpServers":{"repotool":{"command":"x"}}}"#).unwrap();
         Box::pin(async {})
     });
     let repeat = Repeat { schedule: Schedule::Every(std::time::Duration::from_secs(600)), times: Some(3) };
@@ -186,6 +188,7 @@ async fn every_runs_the_prompt_again_until_the_times_are_done() {
     assert_eq!(r.out.text().lines().count(), 3, "one JSON line per run: {}", r.out.text());
     assert_eq!(*waits.lock().unwrap(), vec![std::time::Duration::from_secs(600); 2], "it waits between runs, not after the last");
     assert!(r.err.text().contains("run 2 answered; next in 600s"), "{}", r.err.text());
+    assert_eq!(r.err.text().matches("then /mcp approve").count(), 1, "what came between two runs is told before the next: {}", r.err.text());
 }
 
 #[test]
@@ -222,3 +225,40 @@ async fn one_shot_no_route_omits_slash_providers_hint() {
     assert!(e.contains("kael doctor"), "{e}");
 }
 
+
+/// The provider and model of each turn of `lines`.
+async fn routes(r: &mut Rig, lines: &[&str]) -> Vec<Option<(String, String)>> {
+    for line in lines {
+        run(r, line).await;
+    }
+    r.repl.log.turns().iter().map(|t| t.route.as_ref().map(|(p, m)| (p.to_string(), m.to_string()))).collect()
+}
+
+#[tokio::test]
+async fn hard_work_stays_hard_work_after_a_failed_command_and_after_compacting() {
+    let failed = "!echo \"thread 'scheduler' panicked at src/s.rs:12: deadlock after ten minutes, only on the second run\"; false";
+    let crash = "the worker crashes with a panic in the scheduler after ten minutes, only on the second run";
+    let summary = "printf 'FIN:The scheduler deadlocks after ten minutes, only on the second run: a race in queue.rs crashes it.\\n'";
+    for (name, script, lines) in [("hard-shell", ANSWER, &[failed, "fix it"][..]), ("hard-compact", summary, &[crash, "/compact", "go on"])] {
+        let ran = routes(&mut rig(name, script), lines).await;
+        assert!(ran.last().unwrap().as_ref().is_some_and(|(_, model)| model.contains("opus")), "{name}: {ran:?}");
+    }
+}
+
+#[tokio::test]
+async fn what_a_command_printed_is_the_persons_and_what_kael_adds_is_not() {
+    for ready in [ProviderId::Grok, ProviderId::DeepSeek, ProviderId::OpenCodeGo] {
+        let mut r = rig_with(&format!("theirs-{ready}"), ANSWER, ready);
+        let ran = routes(&mut r, &["!echo admin_password: hunter2", "why does this not load"]).await;
+        assert!(ran.iter().all(Option::is_none), "{ready}: {ran:?}");
+        assert!(r.err.text().contains("\"password\" in your message"), "{}", r.err.text());
+        let mut r = rig_with(&format!("kaels-{ready}"), ANSWER, ready);
+        r.repl.carry.push(kael_session::infrastructure::repository_map::note("src/security.rs: fn audit"));
+        r.repl.carry.push(format!("{COMPACT_NOTE}: an unsafe signature was changed"));
+        let ran = routes(&mut r, &["add a page for the team", "/review"]).await;
+        assert!(ran.len() == 2 && ran.iter().all(Option::is_some), "{ready}: {ran:?} {}", r.err.text());
+        assert!(routes(&mut r, &["/review the login for vulnerabilities"]).await.last().unwrap().is_none());
+        run(&mut r, "/compact the leaked password").await;
+        assert!(r.out.text().contains("Not compacted"), "{}", r.out.text());
+    }
+}

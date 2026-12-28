@@ -11,7 +11,7 @@ mod secrets;
 
 pub(super) use config::strict as without_comments;
 pub(super) use config::{as_it_is as entry_of, does_something};
-pub use masked::{text_without_keys, without_keys};
+pub use masked::{entry_without_keys, text_without_keys, without_keys};
 pub(super) use name::suggested as suggested_name;
 pub use pasted::{is_url, named_in, read, speaks_sse, typed, Named};
 

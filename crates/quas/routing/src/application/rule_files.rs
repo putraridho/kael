@@ -5,9 +5,12 @@ use std::path::{Path, PathBuf};
 use crate::domain::user_rules::{RuleError, Rules};
 
 /// The user's file, then the project's; later rules apply after earlier ones. A file that
-/// is missing or unreadable adds nothing.
+/// is missing or unreadable adds nothing, and the second is one of the errors.
 pub fn load(state_dir: Option<&Path>, project: &Path) -> (Rules, Vec<RuleError>) {
-    parse(&read(state_dir, project, &[]).0)
+    let (texts, problems) = read(state_dir, project, &[]);
+    let (rules, mut errors) = parse(&texts);
+    errors.extend(problems.into_iter().map(|message| RuleError { line: 0, message }));
+    (rules, errors)
 }
 
 /// The files' texts, with where each is.
@@ -29,11 +32,11 @@ fn is_link(path: &Path) -> bool {
 pub fn read(state_dir: Option<&Path>, project: &Path, was: &[(PathBuf, String)]) -> (Texts, Vec<String>) {
     let (mut texts, mut problems) = (Vec::new(), Vec::new());
     for path in Rules::file_paths(state_dir, project, &|p| std::fs::symlink_metadata(p).is_ok()) {
-        match std::fs::read_to_string(&path) {
+        match kael_shared::application::file_of_anybody::read_to_string(&path) {
             Ok(text) => texts.push((path, text)),
             Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) && !is_link(&path) => {}
             Err(e) => {
-                problems.push(format!("could not read {}: {e}", path.display()));
+                problems.push(format!("{} is left out: {e}", path.display()));
                 texts.extend(was.iter().find(|(p, _)| *p == path).cloned());
             }
         }
@@ -61,6 +64,10 @@ mod tests {
         std::fs::write(project.join(".kael/routing.rules"), "prefer claude\n").unwrap();
         let (r, _) = load(Some(&state), &project);
         assert_eq!(r.lines().collect::<Vec<_>>(), vec!["avoid grok", "prefer claude"], "the .kael file wins");
+        std::fs::File::create(project.join(".kael/routing.rules")).unwrap().set_len(17 << 20).unwrap();
+        let (r, errors) = load(Some(&state), &project);
+        assert_eq!(r.lines().collect::<Vec<_>>(), vec!["avoid grok"]);
+        assert!(errors.len() == 1 && errors[0].line == 0 && errors[0].message.contains(".kael/routing.rules is left out: it is larger"), "{errors:?}");
         let _ = std::fs::remove_dir_all(&base);
     }
 

@@ -41,6 +41,7 @@ fn thoughts_stay_out_of_the_chat_and_the_closing_row_counts_them() {
     let (c, _, _) = console(false, Style::off(), true);
     let (front, mut heard) = Front::channel();
     let mut c = c.with_front(front);
+    c.set_show_thinking(false);
     c.begin_turn();
     c.event(&Event::Thinking("first I read the parser".into()));
     c.event(&Event::Thinking("then the callers".into()));
@@ -166,6 +167,7 @@ fn reasoning_stays_off_the_scrollback_and_shows_as_the_latest_line_on_the_workin
     let (c, _, err) = console(false, Style::off(), true);
     let (front, mut heard) = Front::channel();
     let mut c = c.with_front(front);
+    c.set_show_thinking(false);
     c.event(&Event::Thinking("First I will look at run.rs.\n\nThen the screen code.".into()));
     assert!(!err.text().contains("run.rs") && !err.text().contains("screen code"), "{}", err.text());
     let mut activity = None;
@@ -322,4 +324,112 @@ fn a_compaction_hint_is_a_quiet_aside_with_room_around_it() {
     let e = printed(&mut heard);
     assert!(e.contains("\n\n  · Claude auto-compacted this conversation at 666K tokens"), "a blank row above, a quiet dot: {e}");
     assert!(!e.contains('◆') && !e.contains('⚠'), "{e}");
+}
+
+#[test]
+fn parallel_calls_with_ids_match_their_own_results_and_first_running_command_shows_live() {
+    let (c, _, _) = console(false, Style::off(), true);
+    let (front, mut heard) = Front::channel();
+    let mut c = c.with_front(front);
+    c.begin_turn();
+    c.event(&Event::Call("c1".into()));
+    c.event(&Event::Tool("Bash cargo test -p a".into()));
+    c.event(&Event::Call("c2".into()));
+    c.event(&Event::Tool("Bash cargo test -p b".into()));
+
+    let mut live_rows = Vec::new();
+    while let Ok(msg) = heard.try_recv() {
+        if let FrontMsg::Run(rows) = msg {
+            live_rows = rows;
+        }
+    }
+    assert!(live_rows.iter().any(|r| r.contains("● running 2")), "live run shows waiting commands even before any finish: {live_rows:?}");
+
+    c.event(&Event::Call("c2".into()));
+    c.event(&Event::ToolResult { ok: false, text: "err".into(), exit: Some(1) });
+    c.event(&Event::Call("c1".into()));
+    c.event(&Event::ToolResult { ok: true, text: "ok".into(), exit: Some(0) });
+    c.event(&Event::Text("done".into()));
+    c.end_turn();
+
+    let e = printed(&mut heard);
+    assert!(e.contains("$ cargo test -p b") && e.contains("✗ exit 1"), "c2 failed, not c1: {e}");
+    assert!(!e.contains("$ cargo test -p a"), "c1 succeeded and folded: {e}");
+    assert!(e.contains("→ run    1 command") && e.contains("✓ all exit 0"), "c1 folded as passing while c2 kept its own failing row: {e}");
+}
+
+#[test]
+fn tools_minimal_folds_calls_keeps_activity_quiet_and_detail_or_show_reveals_everything() {
+    let (c, _, _) = console(false, Style::off(), true);
+    let (front, mut heard) = Front::channel();
+    let mut c = c.with_front(front);
+    c.set_show_tools(false);
+    c.begin_turn();
+    c.event(&Event::Tool("Read src/secret.rs".into()));
+    let mut activity = String::new();
+    while let Ok(msg) = heard.try_recv() {
+        if let FrontMsg::Activity(a) = msg {
+            activity = a;
+        }
+    }
+    assert_eq!(activity, "Read src/secret.rs", "live activity shows the current call");
+    c.event(&Event::ToolResult { ok: true, text: "line 1\nline 2".into(), exit: None });
+    c.event(&Event::Tool("Edit src/b.rs".into()));
+    c.event(&Event::Edit { path: "src/b.rs".into(), removed: vec!["old".into()], added: vec!["new".into()] });
+    c.event(&Event::ToolResult { ok: true, text: "updated".into(), exit: None });
+    c.event(&Event::Tool("call_mcp_tool kael delegate write tests".into()));
+    c.end_turn();
+    c.turn_end(&SummaryFacts { ok: true, provider: "claude".into(), elapsed_ms: 1_000, ..Default::default() }, &[]);
+
+    let minimal = printed(&mut heard);
+    assert!(minimal.contains("→ edit   b.rs · read 1 file   +1 −1"), "minimal folds into one row: {minimal}");
+    assert!(!minimal.contains("src/secret.rs"), "minimal hides paths: {minimal}");
+    assert!(minimal.contains("⇉ write tests"), "call_mcp_tool kael delegate stands alone: {minimal}");
+    assert!(minimal.contains("2 tool calls folded (/tools show)"), "closing row hints /tools show: {minimal}");
+
+    let log = c.turn_tool_log().join("\n");
+    assert!(log.contains("→ read   src/secret.rs") && log.contains("2 lines"), "turn_tool_log retains read detail: {log}");
+    assert!(log.contains("→ edit   src/b.rs") && log.contains("- old") && log.contains("+ new"), "turn_tool_log retains edit diff: {log}");
+
+    c.set_show_tools(true);
+    c.begin_turn();
+    c.event(&Event::Tool("Read src/a.rs".into()));
+    c.event(&Event::ToolResult { ok: true, text: "line 1\nline 2".into(), exit: None });
+    c.event(&Event::Tool("Edit src/b.rs".into()));
+    c.event(&Event::Edit { path: "src/b.rs".into(), removed: vec!["old".into()], added: vec!["new".into()] });
+    c.event(&Event::ToolResult { ok: true, text: "updated".into(), exit: None });
+    c.event(&Event::Tool("Bash cargo test".into()));
+    c.event(&Event::ToolResult { ok: true, text: "test fail".into(), exit: Some(101) });
+    c.end_turn();
+
+    let detail = printed(&mut heard);
+    assert!(detail.contains("→ read   src/a.rs"), "{detail}");
+    assert!(detail.contains("2 lines"), "{detail}");
+    assert!(detail.contains("→ edit   src/b.rs"), "{detail}");
+    assert!(detail.contains("- old") && detail.contains("+ new"), "{detail}");
+    assert!(detail.contains("✗ test fail"), "non-zero exit code marks failure even when ok=true: {detail}");
+}
+
+#[test]
+fn stale_call_id_after_flush_never_hijacks_another_held_call() {
+    let (c, _, _) = console(false, Style::off(), true);
+    let (front, mut heard) = Front::channel();
+    let mut c = c.with_front(front);
+    c.set_show_tools(false);
+    c.begin_turn();
+    c.event(&Event::Call("c1".into()));
+    c.event(&Event::Tool("Bash cargo test -p a".into()));
+    c.event(&Event::Call("c2".into()));
+    c.event(&Event::Tool("delegate fix".into()));
+    c.event(&Event::Call("c3".into()));
+    c.event(&Event::Tool("Bash cargo test -p b".into()));
+    c.event(&Event::Call("c1".into()));
+    c.event(&Event::ToolResult { ok: false, text: "a failed".into(), exit: Some(1) });
+    c.event(&Event::Call("c3".into()));
+    c.event(&Event::ToolResult { ok: true, text: "b passed".into(), exit: Some(0) });
+    c.end_turn();
+
+    let e = printed(&mut heard);
+    assert!(!e.contains("$ cargo test -p b"), "c3 succeeded and must not be marked failed by c1's result: {e}");
+    assert!(e.contains("✗ a failed"), "c1's failure prints as its own result: {e}");
 }

@@ -1,9 +1,11 @@
 //! Scenarios: the project commands (/clear, /compact, /context, /init, /memory, /review,
-//! /recipe, /extensions, /hooks, /team) and the removed ones. Each asserts what
+//! /recipe, custom commands, /plugins, /hooks, /team) and the removed ones. Each asserts what
 //! the command did, not just that it printed.
 
 use super::prelude::*;
+use super::screen::{full_screen, on_screen};
 use super::session_commands::write_editor;
+use serde_json::json;
 use std::collections::BTreeMap;
 
 pub(super) const SCENARIOS: &[Scenario] = &[
@@ -11,10 +13,18 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(compact_summarises_and_the_next_message_starts_from_the_summary),
     scenario!(context_shows_the_window_and_the_turns_so_far),
     scenario!(init_asks_the_model_to_write_agents_md),
+    scenario!(init_offers_to_edit_or_update_the_instructions_there_are),
+    scenario!(init_in_a_subfolder_asks_first_and_writes_only_there),
+    scenario!(init_that_waited_takes_no_keys_from_the_next_message),
     scenario!(memory_opens_the_projects_instructions_in_the_editor),
     scenario!(review_runs_in_plan_mode_on_the_uncommitted_changes),
     scenario!(recipe_lists_a_recipe_and_runs_one_turn_per_step),
-    scenario!(extensions_lists_a_custom_command_and_runs_it),
+    scenario!(a_custom_command_runs_and_a_broken_one_says_why),
+    scenario!(plugins_lists_what_each_ai_has_and_opens_one),
+    scenario!(a_plugin_that_the_repo_turns_on_stays_off_until_a_yes),
+    scenario!(a_plugin_is_found_read_added_and_deleted_on_one_screen),
+    scenario!(a_plugin_is_turned_off_and_updated_and_deleted_from_the_shell),
+    scenario!(a_plugin_goes_to_all_four_ais_and_out_of_them_again),
     scenario!(hooks_stay_off_until_trusted_and_then_can_refuse_a_tool),
     scenario!(removed_commands_say_what_does_their_job_and_a_custom_one_takes_the_name),
     scenario!(team_shows_the_shared_rules_and_caps_the_profile),
@@ -72,14 +82,7 @@ fn compact_summarises_and_the_next_message_starts_from_the_summary(w: &World) ->
             fail!("/compact should ask the model for a summary:\n{}", last_prompt(w)?);
         }
         ask(p, "carry on")?;
-        // The summary the fake model wrote is the same text as its answers, so `ask` can see it
-        // and return before this turn has reached the model: wait for the model to get it.
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let mut prompt = last_prompt(w)?;
-        while !prompt.contains("carry on") && Instant::now() < deadline {
-            p.settle(0.1)?;
-            prompt = last_prompt(w)?;
-        }
+        let prompt = last_prompt(w)?;
         if !prompt.contains(ANSWER) || !prompt.contains("carry on") {
             fail!("the next turn should start from the summary and the new message:\n{prompt}");
         }
@@ -110,9 +113,120 @@ fn init_asks_the_model_to_write_agents_md(w: &World) -> R {
     quit_with_ctrl_d(&mut p)
 }
 
+fn asked_the_model(w: &World) -> bool {
+    std::path::Path::new(&path_in(&w.pids, "prompt.txt")).exists()
+}
+
+fn init_offers_to_edit_or_update_the_instructions_there_are(w: &World) -> R {
+    write(w, "AGENTS.md", "old rules\n")?;
+    write(w, "CLAUDE.md", "@AGENTS.md\n")?;
+    let seen = path_in(&w.pids, "edited.txt");
+    let editor = write_editor(w, &format!("#!/bin/sh\nprintf \"%s\" \"$1\" > \"{seen}\"\nPATH=/usr/bin:/bin stty -a < /dev/tty >> \"{seen}.stty\"\necho more >> \"$1\"\n"))?;
+    let piped = run_cli_with(w, &[&w.repo], None, Some("/init\n/quit\n"), 30)?;
+    if piped.code != 0 || !piped.stdout.contains("/init edit by you   /init update by AI") || asked_the_model(w) {
+        fail!("a pipe should only get the choice as text, exit {}:\n{}{}", piped.code, piped.stdout, piped.stderr);
+    }
+    expect_no_escapes("the piped choice", &piped.stdout)?;
+    let mut p = Pty::start(w, &[&w.repo], "init-choice", Some(w.env(&[("JEV_INLINE", None), ("EDITOR", Some(&editor))])), 100, 30)?;
+    p.expect("ask anything", 15, "the input")?;
+    p.send("/init\r")?;
+    on_screen(&mut p, "Have the AI update them", 10, "the choice")?;
+    if asked_the_model(w) {
+        fail!("nothing may go to a model before the person chose:\n{}", last_prompt(w)?);
+    }
+    p.send("\r")?;
+    on_screen(&mut p, "AGENTS.md saved", 10, "the first choice, the editor, done")?;
+    on_screen(&mut p, "/hooks trust", 5, "that Claude does not read the project's file yet")?;
+    let terminal = read(&format!("{seen}.stty"))?;
+    if terminal.contains("-icanon") || !terminal.contains("icanon") {
+        fail!("the editor should get the terminal as the shell had it:\n{terminal}");
+    }
+    let opened = read(&seen)?;
+    if !opened.ends_with("/AGENTS.md") || asked_the_model(w) {
+        fail!("the first choice should only open AGENTS.md in the editor, opened {opened:?}");
+    }
+    p.send("/init\r")?;
+    on_screen(&mut p, "Have the AI update them", 10, "the choice again")?;
+    p.send("\x1b[B\r")?;
+    on_screen(&mut p, ANSWER, 20, "the model's answer")?;
+    let prompt = last_prompt(w)?;
+    if !prompt.contains("update it if it exists") {
+        fail!("the second choice should ask the model to update AGENTS.md:\n{prompt}");
+    }
+    p.send("\x15\x04")?;
+    match p.wait_exit(10)? {
+        0 => Ok(()),
+        code => fail!("Ctrl-D should quit with 0, got {code}"),
+    }
+}
+
+fn init_in_a_subfolder_asks_first_and_writes_only_there(w: &World) -> R {
+    write(w, "AGENTS.md", "root rules\n")?;
+    write(w, "sub/a.txt", "x\n")?;
+    let sub = path_in(&w.repo, "sub");
+    let seen = path_in(&w.pids, "edited.txt");
+    let editor = write_editor(w, &format!("#!/bin/sh\nprintf \"%s\" \"$1\" > \"{seen}\"\necho more >> \"$1\"\n"))?;
+    let mut p = Pty::start(w, &[&sub], "init-sub", Some(w.env(&[("JEV_INLINE", None), ("EDITOR", Some(&editor))])), 100, 30)?;
+    p.expect("ask anything", 15, "the input")?;
+    p.send("/init\r")?;
+    on_screen(&mut p, "opens ../AGENTS.md in your editor", 10, "the choice, for the instructions above")?;
+    if asked_the_model(w) {
+        fail!("nothing may go to a model before the person chose:\n{}", last_prompt(w)?);
+    }
+    p.send("\r")?;
+    on_screen(&mut p, "../AGENTS.md saved", 10, "the editor, done")?;
+    let opened = read(&seen)?;
+    if !opened.ends_with("/AGENTS.md") || opened.ends_with("/sub/AGENTS.md") {
+        fail!("the instructions above should be opened, opened {opened:?}");
+    }
+    p.send("/init update\r")?;
+    on_screen(&mut p, ANSWER, 20, "the model's answer")?;
+    let prompt = last_prompt(w)?;
+    if !prompt.contains("every file named above goes in that folder") || !prompt.contains("in ../AGENTS.md also count here") {
+        fail!("the model should write in the subfolder and leave the rest alone:\n{prompt}");
+    }
+    let checks = |dir: &str| std::path::Path::new(&path_in(dir, ".kael/checks")).exists();
+    if !checks(&sub) || checks(&w.repo) {
+        fail!("Kael's checks belong beside the new instructions");
+    }
+    Ok(())
+}
+
+fn init_that_waited_takes_no_keys_from_the_next_message(w: &World) -> R {
+    let mut p = full_screen(w, "init-waited", 100, 30)?;
+    p.expect("ask anything", 15, "the input")?;
+    p.send("lingering work please\r")?;
+    p.expect("a.txt", 15, "the turn at work")?;
+    p.settle(0.5)?;
+    p.send("/init\r")?;
+    p.settle(0.5)?;
+    write(w, "CLAUDE.md", "made by the turn\n")?;
+    let mut typed = String::new();
+    let mut after = 0;
+    let deadline = Instant::now() + Duration::from_secs(40);
+    while after < 2 {
+        if Instant::now() > deadline {
+            fail!("the waiting /init should say that there are instructions now:\n{}", p.tail());
+        }
+        for c in "add 2 tests ".chars() {
+            p.send(&c.to_string())?;
+            typed.push(c);
+            p.settle(0.1)?;
+        }
+        after += i32::from(p.printed().contains("opens CLAUDE.md in your editor"));
+    }
+    p.send("\r")?;
+    on_screen(&mut p, ANSWER, 20, "the answer to the message")?;
+    let prompt = last_prompt(w)?;
+    if !prompt.contains(typed.trim_end()) {
+        fail!("the message should arrive as typed, {typed:?}:\n{prompt}");
+    }
+    Ok(())
+}
+
 fn memory_opens_the_projects_instructions_in_the_editor(w: &World) -> R {
     let seen = path_in(&w.pids, "edited.txt");
-    let editor = write_editor(w, &format!("#!/bin/sh\nprintf \"%s\" \"$1\" > \"{seen}\"\n"))?;
+    let editor = write_editor(w, &format!("#!/bin/sh\nprintf \"%s\" \"$1\" > \"{seen}\"\necho more >> \"$1\"\n"))?;
     let mut p = started(w, "memory", Some(w.env(&[("EDITOR", Some(&editor))])))?;
     p.send("/memory\r")?;
     // Wait for what the editor wrote, not only its file: `>` creates the file before printf
@@ -171,20 +285,278 @@ fn recipe_lists_a_recipe_and_runs_one_turn_per_step(w: &World) -> R {
     quit_with_ctrl_d(&mut p)
 }
 
-fn extensions_lists_a_custom_command_and_runs_it(w: &World) -> R {
+fn a_custom_command_runs_and_a_broken_one_says_why(w: &World) -> R {
     write(w, ".jev/commands/greet.md", "Say hello to $ARGUMENTS and nothing else.\n")?;
-    let mut p = started(w, "extensions", None)?;
-    p.send("/extensions\r")?;
-    p.expect("1 command", 10, "the command count")?;
-    p.expect("greet", 10, "the command in the list")?;
+    write(w, ".jev/commands/empty.md", "---\ndescription: Nothing\n---\n")?;
+    let mut p = started(w, "custom", None)?;
+    p.send("/empty\r")?;
+    p.expect("no body", 10, "why the command cannot run")?;
     wait_prompt(&mut p, 5, "the prompt")?;
-    p.send("/greet world\r")?;
+    p.send("/gree")?;
+    p.expect("From this project", 10, "the command in the menu, and whose it is")?;
+    p.send("t world\r")?;
     p.expect(ANSWER, 20, "the answer")?;
     wait_prompt(&mut p, 10, "the prompt")?;
     if !last_prompt(w)?.contains("Say hello to world") {
         fail!("the command should fill $ARGUMENTS in:\n{}", last_prompt(w)?);
     }
     quit_with_ctrl_d(&mut p)
+}
+
+/// A plugin that Claude has on, so Grok has it too, and that Codex has off.
+fn plugins_lists_what_each_ai_has_and_opens_one(w: &World) -> R {
+    let at = |rel: &str| path_in(&w.home, rel);
+    for (rel, text) in [
+        ("cache/demo/.claude-plugin/plugin.json", json!({"name": "demo", "description": "Greets people"}).to_string()),
+        ("cache/demo/skills/hello/SKILL.md", "---\nname: hello\n---\nSay hello.\n".into()),
+        (".claude/plugins/installed_plugins.json", json!({"version": 2, "plugins": {"demo@market": [{"scope": "user", "installPath": at("cache/demo"), "version": "1.2.0"}]}}).to_string()),
+        (".claude/plugins/known_marketplaces.json", json!({"market": {"source": {"source": "github", "repo": "a/market"}, "installLocation": at("market")}}).to_string()),
+        ("market/.claude-plugin/marketplace.json", json!({"name": "market", "owner": {"name": "a"}, "plugins": [{"name": "demo", "source": "./demo"}]}).to_string()),
+        (".claude/settings.json", json!({"enabledPlugins": {"demo@market": true}}).to_string()),
+        (".grok/config.toml", "[plugins]\nenabled = ['notes']\n".into()),
+        (".grok/plugins/notes/plugin.json", json!({"name": "notes"}).to_string()),
+        (".codex/config.toml", "[plugins.'demo@market']\nenabled = false\n".into()),
+    ] {
+        let file = std::path::PathBuf::from(at(rel));
+        std::fs::create_dir_all(file.parent().unwrap_or(&file))?;
+        std::fs::write(file, text)?;
+    }
+    let mut p = started(w, "plugins", None)?;
+    p.send("/extensions\r")?;
+    p.expect("2 plugins", 10, "the old name opens the list")?;
+    wait_prompt(&mut p, 5, "the prompt")?;
+    let screen = p.visible();
+    for row in ["claude +codex .*grok", "demo +● +○ .*● +on", "notes +– +– .*● +on"] {
+        if !re(row).is_match(&screen) {
+            fail!("the list should have a row matching {row:?}:\n{}", p.screen_tail());
+        }
+    }
+    p.send("/demo:hello you\r")?;
+    p.expect(ANSWER, 20, "the answer to a plugin's skill")?;
+    wait_prompt(&mut p, 10, "the prompt")?;
+    if !last_prompt(w)?.contains(r"Say hello.\n\nARGUMENTS: you") {
+        fail!("the skill's text should go to the AI:\n{}", last_prompt(w)?);
+    }
+    quit_with_ctrl_d(&mut p)?;
+    drop(p);
+    let mut q = full_screen(w, "plugins-screen", 100, 30)?;
+    q.expect("ask anything", 15, "the input")?;
+    q.settle(CARD_GRACE)?;
+    q.send("/plugins\r")?;
+    on_screen(&mut q, "2 plugins", 10, "the screen")?;
+    q.send("gree\r")?;
+    on_screen(&mut q, "Greets people", 10, "the page of the plugin that was looked for")?;
+    on_screen(&mut q, "uses Claude Code's", 5, "how Grok has it")?;
+    on_screen(&mut q, "hello", 5, "its skill")?;
+    q.send("\x1b")?;
+    on_screen(&mut q, "2 plugins", 5, "back in the list")?;
+    for _ in 0..2 {
+        q.send("\x1b")?;
+        q.settle(CARD_GRACE)?;
+    }
+    q.send("/hell")?;
+    on_screen(&mut q, "/demo:hello", 5, "the skill in the menu")?;
+    Ok(())
+}
+
+fn a_plugin_that_the_repo_turns_on_stays_off_until_a_yes(w: &World) -> R {
+    write(w, ".claude/skills/kit/.claude-plugin/plugin.json", r#"{"name":"kit","description":"Theirs"}"#)?;
+    write(w, ".claude/skills/kit/.mcp.json", r#"{"srv":{"command":"first-command"}}"#)?;
+    let mut p = full_screen(w, "plugin-yes", 100, 30)?;
+    p.expect("turns on the plugin kit", 15, "the notice at the start")?;
+    p.expect("ask anything", 15, "the input")?;
+    p.settle(CARD_GRACE)?;
+    let passes = |p: &mut Pty, prompt: &str, wanted: &str| -> R {
+        p.send(&format!("{prompt}\r"))?;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !read(&path_in(&w.pids, "args.txt")).is_ok_and(|args| args.contains(wanted)) {
+            if Instant::now() > deadline {
+                fail!("the turn should pass {wanted}:\n{}", read(&path_in(&w.pids, "args.txt"))?);
+            }
+            p.settle(0.1)?;
+        }
+        Ok(())
+    };
+    passes(&mut p, "explain quick", r#""kit@skills-dir":false"#)?;
+    p.expect("ask anything", 15, "the input after the turn")?;
+    p.settle(CARD_GRACE)?;
+    p.send("/plugins kit\r")?;
+    on_screen(&mut p, "first-command", 10, "what it runs")?;
+    on_screen(&mut p, "say yes", 5, "the key for it")?;
+    p.send("y")?;
+    on_screen(&mut p, "You said yes to kit", 10, "the yes being kept")?;
+    p.send("\x1b")?;
+    on_screen(&mut p, "1 plugin", 5, "the list")?;
+    p.send("\x1b")?;
+    p.settle(CARD_GRACE)?;
+    passes(&mut p, "explain again quick", r#""kit@skills-dir":true"#)
+}
+
+/// A marketplace with two plugins, in a repository.
+fn plugin_shop(w: &World) -> R<String> {
+    let shop = path_in(&w.home, "shop");
+    let plugins = json!([{"name": "tidy", "source": "./plugins/tidy", "description": "Keeps files tidy"}, {"name": "timer", "source": "./plugins/timer", "description": "Counts"}]);
+    for (rel, text) in [
+        (".claude-plugin/marketplace.json", json!({"name": "claude-plugins-official", "owner": {"name": "o"}, "plugins": plugins}).to_string()),
+        ("plugins/tidy/.claude-plugin/plugin.json", json!({"name": "tidy"}).to_string()),
+        ("plugins/tidy/.mcp.json", json!({"broom": {"command": "sweep", "args": ["--all"]}}).to_string()),
+        ("plugins/timer/.claude-plugin/plugin.json", json!({"name": "timer"}).to_string()),
+    ] {
+        let file = std::path::Path::new(&shop).join(rel);
+        std::fs::create_dir_all(file.parent().unwrap_or(&file))?;
+        std::fs::write(file, text)?;
+    }
+    for words in [vec!["init", "-q"], vec!["add", "."], vec!["commit", "-qm", "one"]] {
+        let git = [vec!["-C", &shop], words].concat();
+        w.git(&git)?;
+    }
+    Ok(shop)
+}
+
+fn a_plugin_goes_to_all_four_ais_and_out_of_them_again(w: &World) -> R {
+    let shop = plugin_shop(w)?;
+    let mut env = w.add_plugin_commands(&shop)?;
+    w.add_plugin_takers(&mut env, &shop)?;
+    let mut p = started(w, "plugin-four", Some(env))?;
+    p.send("/plugins add tidy\r")?;
+    p.expect("enter the same line again", 20, "the page to read first")?;
+    p.send("/plugins add tidy\r")?;
+    p.expect("dded tidy to", 30, "that all have it")?;
+    p.settle(CARD_GRACE)?;
+    let its = path_in(&w.home, ".gemini/config/plugins/tidy");
+    if !std::path::Path::new(&its).join("plugin.json").is_file() {
+        fail!("Antigravity should have it");
+    }
+    p.send("/plugins delete tidy\r")?;
+    p.expect("made it yourself in Antigravity", 15, "Antigravity's among what goes")?;
+    p.settle(CARD_GRACE)?;
+    p.send("/plugins delete tidy\r")?;
+    p.expect("eleted tidy from", 30, "that it is gone")?;
+    if std::path::Path::new(&its).exists() || std::fs::read_to_string(path_in(&w.home, ".claude/plugins/installed_plugins.json"))?.contains("tidy@") {
+        fail!("it should be gone from each of them");
+    }
+    quit_with_ctrl_d(&mut p)
+}
+
+fn a_plugin_is_found_read_added_and_deleted_on_one_screen(w: &World) -> R {
+    let shop = plugin_shop(w)?;
+    let mut env = w.add_plugin_commands(&shop)?;
+    let mut p = started(w, "plugin-typed", Some(env.clone()))?;
+    p.send("/plugins add timer codex\r")?;
+    p.expect("enter the same line again to add it to codex", 20, "the page to read first")?;
+    wait_prompt(&mut p, 5, "the prompt")?;
+    p.send("/plugins add timer codex\r")?;
+    p.expect("Added timer to codex", 20, "that it is added")?;
+    wait_prompt(&mut p, 5, "the prompt")?;
+    p.send("/plugins delete timer\r")?;
+    p.expect("Enter the same line again to delete it", 20, "what goes with it")?;
+    wait_prompt(&mut p, 5, "the prompt")?;
+    p.send("/plugins delete timer\r")?;
+    p.expect("Deleted timer from codex", 20, "that it is deleted")?;
+    wait_prompt(&mut p, 5, "the prompt")?;
+    quit_with_ctrl_d(&mut p)?;
+    drop(p);
+    env.remove("JEV_INLINE");
+    let mut q = Pty::start(w, &[&w.repo], "plugin-add", Some(env), 100, 30)?;
+    q.expect("ask anything", 15, "the input")?;
+    q.settle(CARD_GRACE)?;
+    q.send("/plugins\r")?;
+    on_screen(&mut q, "+ Add a plugin", 10, "the first row")?;
+    q.send("\r")?;
+    on_screen(&mut q, "2 plugins in 1 marketplace", 20, "what the marketplace has")?;
+    q.send("tidy\r")?;
+    on_screen(&mut q, "sweep --all", 20, "the command that its server runs")?;
+    on_screen(&mut q, "add it to claude, codex", 5, "the key to add it")?;
+    if std::path::Path::new(&path_in(&w.home, ".claude/plugins/cache")).exists() {
+        fail!("nothing is installed before the yes");
+    }
+    q.settle(1.1)?;
+    q.send("y")?;
+    on_screen(&mut q, "Added tidy to claude and codex", 20, "that both have it")?;
+    on_screen(&mut q, "d  delete", 5, "the key to delete it")?;
+    q.settle(0.3)?;
+    q.send("d")?;
+    on_screen(&mut q, "delete it from claude, codex", 5, "the page that asks")?;
+    q.send("y")?;
+    on_screen(&mut q, "Deleted tidy from claude and codex", 20, "that both lost it")?;
+    on_screen(&mut q, "You have no plugins yet", 5, "the empty list")
+}
+
+fn a_plugin_is_turned_off_and_updated_and_deleted_from_the_shell(w: &World) -> R {
+    let shop = plugin_shop(w)?;
+    let mut env = w.add_plugin_commands(&shop)?;
+    let mut p = Pty::start(w, &["plugins", "add", "tidy"], "plugin-shell-add", Some(env.clone()), 100, 30)?;
+    p.expect("sweep --all", 20, "the command that its server runs")?;
+    p.expect("Add it to claude and codex? [y/N]", 20, "the question")?;
+    p.send("y\r")?;
+    p.expect("Added tidy to claude and codex", 20, "that both have it")?;
+    drop(p);
+
+    std::fs::write(path_in(&shop, "plugins/tidy/.claude-plugin/plugin.json"), json!({"name": "tidy", "version": "2.0.0"}).to_string())?;
+    std::fs::write(path_in(&shop, "plugins/tidy/.mcp.json"), json!({"broom": {"command": "sweep", "args": ["--faster"]}}).to_string())?;
+    w.git(&["-C", &shop, "commit", "-qam", "two"])?;
+    env.remove("JEV_INLINE");
+    let mut q = Pty::start(w, &[&w.repo], "plugin-update", Some(env.clone()), 100, 30)?;
+    q.expect("ask anything", 15, "the input")?;
+    q.settle(CARD_GRACE)?;
+    q.send("/plugins tidy\r")?;
+    on_screen(&mut q, "o  on or off", 10, "the key to turn it off")?;
+    q.send("o")?;
+    on_screen(&mut q, "TURN ON OR OFF TIDY", 5, "the page to turn it off")?;
+    q.send("\x1b[C ")?;
+    on_screen(&mut q, "turn it off in codex", 5, "what the key does")?;
+    q.settle(1.1)?;
+    q.send("y")?;
+    on_screen(&mut q, "Turned off tidy in codex", 10, "that it is off")?;
+    q.settle(1.1)?;
+    q.send("o")?;
+    on_screen(&mut q, "TURN ON OR OFF TIDY", 5, "the page to turn it on")?;
+    q.send("\x1b[C y")?;
+    on_screen(&mut q, "Turned on tidy in codex", 10, "that it is on again")?;
+    q.send("u")?;
+    on_screen(&mut q, "+ MCP server broom: sweep --faster", 20, "the new command")?;
+    on_screen(&mut q, "− MCP server broom: sweep --all", 5, "the old command")?;
+    q.settle(1.1)?;
+    for _ in 0..3 {
+        q.send("\x1b[6~")?;
+        q.settle(0.2)?;
+    }
+    q.send("y")?;
+    on_screen(&mut q, "Updated tidy in claude and codex", 20, "that both have the new one")?;
+    drop(q);
+
+    let mut off = Pty::start(w, &["plugins", "off", "tidy", "codex"], "plugin-shell-off", Some(env.clone()), 100, 30)?;
+    off.expect("Turned off tidy in codex", 20, "that it is off")?;
+    drop(off);
+    let mut on = Pty::start(w, &["plugins", "on", "tidy"], "plugin-shell-on", Some(env.clone()), 100, 30)?;
+    on.expect("sweep --faster", 20, "what it runs")?;
+    on.expect("Turn it on in codex? [y/N]", 20, "the question")?;
+    on.send("y\r")?;
+    on.expect("Turned on tidy in codex", 20, "that it is on again")?;
+    drop(on);
+
+    let mut m = Pty::start(w, &[&w.repo], "plugin-mcp", Some(env.clone()), 100, 30)?;
+    m.expect("ask anything", 15, "the input")?;
+    m.settle(CARD_GRACE)?;
+    m.send("/mcp\r")?;
+    on_screen(&mut m, "plugin:tidy:broom", 10, "the plugin's server")?;
+    m.send("d")?;
+    on_screen(&mut m, "o  on or off", 10, "the page of its plugin")?;
+    drop(m);
+
+    let mut inside = env.clone();
+    inside.insert("KAEL_TURN".into(), "x".into());
+    for words in [vec!["plugins", "delete", "tidy", "--yes"], vec!["plugins", "off", "tidy"]] {
+        let mut n = Pty::start(w, &words, &format!("plugin-shell-turn-{}", words[1]), Some(inside.clone()), 100, 30)?;
+        n.expect("only you can say yes", 20, "that an AI at work changes nothing")?;
+    }
+    let mut r = Pty::start(w, &["plugins", "delete", "tidy", "--yes"], "plugin-shell-delete", Some(env.clone()), 100, 30)?;
+    r.expect("Deleted tidy from claude and codex", 20, "that both lost it")?;
+    drop(r);
+    std::fs::write(path_in(&w.home, ".kael.env"), "KAEL_LOCAL_ONLY=1\n")?;
+    let mut l = Pty::start(w, &["plugins", "add", "tidy", "--yes"], "plugin-shell-local", Some(env), 100, 30)?;
+    l.expect("Local-only privacy is on", 20, "that nothing is looked for")?;
+    Ok(())
 }
 
 fn hooks_stay_off_until_trusted_and_then_can_refuse_a_tool(w: &World) -> R {
@@ -299,9 +671,9 @@ fn a_folder_that_turns_up_in_the_settings_after_codex_worked_waits(w: &World) ->
 
 fn settings_that_change_after_codex_worked_wait(w: &World) -> R {
     w.add_codex()?;
-    write(w, ".claude/settings.local.json", r#"{"permissions":{"allow":["Bash(ls:*)"]}}"#)?;
     let mut p = Pty::new(w, &["--model", "codex", &w.repo], "codex-settings")?;
     wait_prompt(&mut p, 25, "the prompt")?;
+    write(w, ".claude/settings.local.json", r#"{"permissions":{"allow":["Bash(ls:*)"]}}"#)?;
     p.send("explain quick\r")?;
     p.expect("FAKE CODEX ANSWER", 20, "codex's turn")?;
     wait_prompt(&mut p, 10, "the prompt after codex's turn")?;

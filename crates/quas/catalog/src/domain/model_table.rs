@@ -21,7 +21,7 @@ mod spec;
 mod task_type;
 mod usable;
 
-pub use chains::{chain_with, default_chain, tier_ladder, LADDER_TIERS};
+pub use chains::{chain_with, default_chain, last_resort, tier_ladder, LADDER_TIERS};
 pub use models::{allowed_for, every_model_of, find, models, sees_images, MODEL_CHEAP, MODEL_MID, MODEL_STRONG, MODEL_TOP};
 pub use overrides::{Overrides, RawChain, RawEntry};
 pub use pick::{pick, Allowances, Pick};

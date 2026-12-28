@@ -33,11 +33,15 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(a_call_back_that_fails_says_the_work_is_kept_and_is_made_again),
 ];
 
-/// Hand the two pieces out; the planner's turn ends while both workers still run.
-fn hand_out(p: &mut Pty) -> R {
+/// Hand the two pieces out; the planner's turn ends while both workers still run. Where one of them
+/// doesn't, only what the planner was told says why.
+fn hand_out(p: &mut Pty, w: &World) -> R {
     p.send("swarm splitwork please\r")?;
     p.expect("FAKE HANDED OUT", 30, "the planner's answer while its workers run")?;
-    p.expect("2 workers keep working", 10, "what goes on after the planner's turn")?;
+    p.expect("2 workers keep working", 10, "what goes on after the planner's turn").map_err(|why| {
+        let told = read(&path_in(&w.pids, "planner-hand-out.jsonl")).unwrap_or_default();
+        crate::pty_ux::Fail(format!("{why}\n  the planner was told:\n{told}"))
+    })?;
     Ok(())
 }
 
@@ -49,7 +53,7 @@ fn messages_run_while_workers_work_and_their_work_is_collected_by_itself(w: &Wor
     w.add_planner()?;
     let mut p = Pty::new(w, &[&w.repo], "workers")?;
     prompt_ready(&mut p, 15)?;
-    hand_out(&mut p)?;
+    hand_out(&mut p, w)?;
     p.send("hello there\r")?;
     p.expect(ANSWER, 20, "the answer to a message sent while workers run")?;
     let sent = read(&path_in(&w.pids, "prompt.txt"))?;
@@ -87,7 +91,7 @@ fn finished_work_waits_for_plan_mode_and_survives_leaving_kael(w: &World) -> R {
     w.add_planner()?;
     let mut p = Pty::new(w, &[&w.repo], "workers-plan")?;
     prompt_ready(&mut p, 15)?;
-    hand_out(&mut p)?;
+    hand_out(&mut p, w)?;
     p.send("/mode plan\r")?;
     wait_prompt(&mut p, 10, "plan mode")?;
     w.let_worker_finish("one")?;
@@ -130,7 +134,7 @@ fn esc_twice_stops_the_workers_and_nothing_of_theirs_lands(w: &World) -> R {
     w.add_planner()?;
     let mut p = Pty::new(w, &[&w.repo], "workers-stop")?;
     prompt_ready(&mut p, 15)?;
-    hand_out(&mut p)?;
+    hand_out(&mut p, w)?;
     let worker = w.pid_file("worker-one.pid")?;
     p.settle(0.5)?;
     p.send("\x1b")?;
@@ -160,7 +164,7 @@ fn what_waits_for_the_next_message_survives_collecting_the_workers(w: &World) ->
     w.add_planner()?;
     let mut p = Pty::new(w, &[&w.repo], "workers-carry")?;
     prompt_ready(&mut p, 15)?;
-    hand_out(&mut p)?;
+    hand_out(&mut p, w)?;
     p.send("!echo SHELL$((40+2))MARK\r")?;
     p.expect("SHELL42MARK", 10, "the command's output")?;
     both_finish(&mut p, w)?;
@@ -179,7 +183,7 @@ fn a_compacted_conversation_still_collects_its_workers(w: &World) -> R {
     w.add_planner()?;
     let mut p = Pty::new(w, &[&w.repo], "workers-compact")?;
     prompt_ready(&mut p, 15)?;
-    hand_out(&mut p)?;
+    hand_out(&mut p, w)?;
     p.send("/compact\r")?;
     p.expect("compacted 1 turn", 20, "the compacted conversation")?;
     ask(&mut p, "hello there")?;
@@ -202,7 +206,7 @@ fn workers_are_collected_after_settings_changed(w: &World) -> R {
     w.add_planner()?;
     let mut p = Pty::new(w, &[&w.repo], "workers-env")?;
     prompt_ready(&mut p, 15)?;
-    hand_out(&mut p)?;
+    hand_out(&mut p, w)?;
     p.send("\x04")?;
     p.wait_exit(10)?;
     let mut p = Pty::start(w, &[&w.repo, "-c"], "workers-env-back", Some(w.env(&[("JEV_BELL", Some("off"))])), 100, 30)?;
@@ -215,7 +219,7 @@ fn finished_work_is_merged_though_the_background_process_died(w: &World) -> R {
     w.add_planner()?;
     let mut p = Pty::new(w, &[&w.repo], "workers-died")?;
     prompt_ready(&mut p, 15)?;
-    hand_out(&mut p)?;
+    hand_out(&mut p, w)?;
     w.let_worker_finish("one")?;
     p.expect("1 LIVE · 1 TO REVIEW", 20, "the first worker done")?;
     p.settle(1.0)?;
@@ -235,7 +239,7 @@ fn a_call_back_that_fails_says_the_work_is_kept_and_is_made_again(w: &World) -> 
     w.add_planner()?;
     let mut p = Pty::new(w, &[&w.repo], "workers-fail")?;
     prompt_ready(&mut p, 15)?;
-    hand_out(&mut p)?;
+    hand_out(&mut p, w)?;
     std::fs::write(path_in(&w.pids, "planner-fails"), "xx")?;
     w.let_worker_finish("one")?;
     w.let_worker_finish("two")?;
@@ -252,7 +256,7 @@ fn workers_of_a_conversation_left_with_new_are_collected_when_it_is_resumed(w: &
     w.add_planner()?;
     let mut p = Pty::new(w, &[&w.repo], "workers-new")?;
     prompt_ready(&mut p, 15)?;
-    hand_out(&mut p)?;
+    hand_out(&mut p, w)?;
     p.send("/new\r")?;
     p.expect("2 workers are still at work on the conversation you left", 10, "what becomes of the workers")?;
     w.let_worker_finish("one")?;
@@ -277,7 +281,7 @@ fn workers_that_end_right_after_compacting_are_collected_with_the_summary(w: &Wo
     w.add_planner()?;
     let mut p = Pty::new(w, &[&w.repo], "workers-summary")?;
     prompt_ready(&mut p, 15)?;
-    hand_out(&mut p)?;
+    hand_out(&mut p, w)?;
     p.send("/compact\r")?;
     p.expect("compacted 1 turn", 20, "the compacted conversation")?;
     both_finish(&mut p, w)?;
@@ -301,7 +305,7 @@ fn two_terminals_on_one_conversation_collect_the_workers_once(w: &World) -> R {
     w.add_planner()?;
     let mut a = Pty::new(w, &[&w.repo], "workers-two-a")?;
     prompt_ready(&mut a, 15)?;
-    hand_out(&mut a)?;
+    hand_out(&mut a, w)?;
     let mut b = Pty::new(w, &[&w.repo, "-c"], "workers-two-b")?;
     prompt_ready(&mut b, 15)?;
     w.let_worker_finish("one")?;
@@ -363,7 +367,7 @@ fn both_merged(p: &Pty, w: &World) -> R {
 /// Hand out, leave Kael with `leave` while it collects, and open it again with `then` set.
 fn left_while_collecting(w: &World, leave: impl Fn(&mut Pty) -> R, then: &[(&str, Option<&str>)]) -> R {
     let mut p = reviewing(w, &[], "workers-closed", &[])?;
-    hand_out(&mut p)?;
+    hand_out(&mut p, w)?;
     std::fs::write(path_in(&w.pids, "planner-slow"), "x")?;
     w.let_worker_finish("one")?;
     w.let_worker_finish("two")?;
@@ -426,7 +430,7 @@ fn work_left_by_esc_is_merged_with_the_daemon_off_and_with_a_setting_changed(w: 
             let _ = std::fs::remove_file(path_in(&w.repo, file));
         }
         let mut p = reviewing(w, &[], "workers-esc", &[])?;
-        hand_out(&mut p)?;
+        hand_out(&mut p, w)?;
         std::fs::write(path_in(&w.pids, "planner-slow"), "x")?;
         w.let_worker_finish("one")?;
         w.let_worker_finish("two")?;
@@ -447,7 +451,7 @@ fn work_left_by_esc_is_merged_with_the_daemon_off_and_with_a_setting_changed(w: 
 fn work_kael_gave_up_on_is_merged_by_the_message_it_names(w: &World) -> R {
     w.add_planner()?;
     let mut p = reviewing(w, &[], "workers-spent", &[])?;
-    hand_out(&mut p)?;
+    hand_out(&mut p, w)?;
     std::fs::write(path_in(&w.pids, "planner-fails"), "xxxx")?;
     std::fs::write(path_in(&w.pids, "planner-slow"), "x")?;
     w.let_worker_finish("one")?;
@@ -677,7 +681,7 @@ fn work_finished_before_a_long_weekend_is_there_after_it(w: &World) -> R {
     w.add_planner()?;
     let mut p = Pty::new(w, &[&w.repo], "workers-friday")?;
     prompt_ready(&mut p, 15)?;
-    hand_out(&mut p)?;
+    hand_out(&mut p, w)?;
     w.let_worker_finish("one")?;
     p.expect("1 LIVE · 1 TO REVIEW", 20, "the first worker done")?;
     p.send("\x04")?;
@@ -705,7 +709,7 @@ fn finished_work_is_collected_with_the_daemon_off_after_it_died(w: &World) -> R 
     w.add_planner()?;
     let mut p = Pty::new(w, &[&w.repo], "workers-gone-off")?;
     prompt_ready(&mut p, 15)?;
-    hand_out(&mut p)?;
+    hand_out(&mut p, w)?;
     std::fs::write(path_in(&w.pids, "planner-fails"), "xx")?;
     w.let_worker_finish("one")?;
     w.let_worker_finish("two")?;
@@ -730,7 +734,7 @@ fn workers_are_collected_after_the_daemon_was_switched_off(w: &World) -> R {
     w.add_planner()?;
     let mut p = Pty::new(w, &[&w.repo], "workers-off")?;
     prompt_ready(&mut p, 15)?;
-    hand_out(&mut p)?;
+    hand_out(&mut p, w)?;
     p.send("\x04")?;
     p.expect("2 workers are still working. Kael collects the work when you open this conversation again: kael -c", 10, "what becomes of them")?;
     p.wait_exit(10)?;

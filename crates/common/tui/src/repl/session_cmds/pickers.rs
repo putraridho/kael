@@ -211,6 +211,30 @@ pub(in crate::repl) fn thinking_sheet(on: bool, width: usize, lk: &Look) -> Stri
     thinking_picker(on, lk).printed(width, lk)
 }
 
+/// `/tools`: whether tool calls fold into a minimal summary row or print every call, diff, and result.
+pub(in crate::repl) fn tools_picker(detail: bool, lk: &Look) -> Picker {
+    Picker {
+        title: "tool calls".into(),
+        right: "/tools".into(),
+        choices: vec![
+            Choice::new("minimal", "fold tool calls into one summary row per run", !detail).runs("/tools minimal"),
+            Choice::new("detail", "show every tool call, edit diff, and result", detail).runs("/tools detail"),
+            Choice::new("show", "inspect the last turn's tool calls in full", false).runs("/tools show"),
+        ],
+        detail: vec![lk.faint("Kept for the next session.")],
+        enter: "use".into(),
+        esc: "keep".into(),
+        printed_keys: keys(&[("/tools minimal", "fold"), ("/tools detail", "show all"), ("/tools show", "last turn")]),
+        ..Picker::default()
+    }
+}
+
+/// `/tools` printed.
+#[cfg(test)]
+pub(in crate::repl) fn tools_sheet(detail: bool, width: usize, lk: &Look) -> String {
+    tools_picker(detail, lk).printed(width, lk)
+}
+
 
 impl Repl {
     /// The look for command output.
@@ -259,6 +283,11 @@ impl Repl {
     /// `/thinking` with no argument.
     pub(in crate::repl) fn show_thinking(&self) {
         self.offer(thinking_picker(self.console.show_thinking(), &self.sheet_look()));
+    }
+
+    /// `/tools` with no argument.
+    pub(in crate::repl) fn show_tools(&self) {
+        self.offer(tools_picker(self.console.show_tools(), &self.sheet_look()));
     }
 }
 
@@ -354,5 +383,15 @@ effort: auto
         assert!(text.lines().all(|l| display_width(l) <= 24), "{text}");
         assert!(text.contains("▸ off"), "{text}");
         assert!(text.starts_with("━━ THINKING ─"), "{text}");
+    }
+
+    #[test]
+    fn tools_sheet_marks_the_setting_and_fits_narrow_terminals() {
+        let minimal = tools_sheet(false, 24, &plain());
+        assert!(minimal.lines().all(|l| display_width(l) <= 24), "{minimal}");
+        assert!(minimal.contains("▸ minimal"), "{minimal}");
+        assert!(minimal.starts_with("━━ TOOL CALLS ─"), "{minimal}");
+        let detail = tools_sheet(true, 60, &plain());
+        assert!(detail.contains("▸ detail") && detail.contains("show"), "{detail}");
     }
 }

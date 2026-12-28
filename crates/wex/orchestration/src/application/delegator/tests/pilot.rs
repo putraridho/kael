@@ -92,7 +92,7 @@ fn bash(command: &str) -> PermissionRequest {
 }
 
 fn approver(pilot: &Arc<FakePilot>, answers: &Answers) -> PilotedApprover {
-    PilotedApprover { rules: Arc::new(kael_backend::NoApprover), pilot: pilot.clone(), records: None, id: "w1-1".into(), answers: answers.clone(), asked: AtomicU64::new(0), grace: Duration::from_secs(30) }
+    PilotedApprover { rules: Arc::new(kael_backend::NoApprover), pilot: pilot.clone(), leave: Arc::new(|| Leave::Usual), records: None, id: "w1-1".into(), answers: answers.clone(), asked: AtomicU64::new(0), grace: Duration::from_secs(30) }
 }
 
 /// Waits until the pilot holds `n` questions; the newest.
@@ -236,6 +236,42 @@ async fn a_late_or_repeated_answer_is_dropped_and_a_dropped_call_waits_no_more()
     assert!(!answers.give(2, true));
 }
 
+/// Rules that refuse for want of someone to ask, but in auto mode as auto mode does.
+struct ByLeave(Arc<Mutex<Leave>>);
+
+impl Approver for ByLeave {
+    fn decide<'a>(&'a self, _: &'a PermissionRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = Decision> + Send + 'a>> {
+        let auto = *self.0.lock().unwrap() == Leave::All;
+        let reason = if auto { "auto mode refused it" } else { kael_backend::NO_ONE_TO_ASK };
+        Box::pin(std::future::ready(Decision::Deny { reason: reason.into() }))
+    }
+}
+
+#[tokio::test]
+async fn in_auto_mode_the_person_watching_is_not_asked_and_an_open_question_ends() {
+    let pilot = Arc::new(FakePilot::default());
+    pilot.watched.store(true, Ordering::SeqCst);
+    let (answers, now) = (Answers::default(), Arc::new(Mutex::new(Leave::Usual)));
+    let read = now.clone();
+    let a = PilotedApprover { rules: Arc::new(ByLeave(now.clone())), leave: Arc::new(move || *read.lock().unwrap()), ..approver(&pilot, &answers) };
+    let req = bash("rm -rf target");
+    let decided = a.decide(&req);
+    let person = async {
+        asked(&pilot, 1).await;
+        *now.lock().unwrap() = Leave::All;
+        Instant::now()
+    };
+    let (decision, switched) = tokio::join!(decided, person);
+    assert!(switched.elapsed() < Duration::from_secs(2), "it does not wait out the grace");
+    assert_eq!(decision, Decision::Deny { reason: "auto mode refused it".into() }, "the rules answer again, as they do in auto mode");
+    assert!(pilot.cleared.load(Ordering::SeqCst) >= 1 && answers.awaited().is_empty(), "the card came down");
+
+    a.decide(&req).await;
+    let unasked = PilotedApprover { rules: Arc::new(kael_backend::NoApprover), leave: Arc::new(|| Leave::All), ..approver(&pilot, &answers) };
+    assert!(matches!(unasked.decide(&req).await, Decision::Deny { .. }), "whatever the rules refuse, also a read-only worker's");
+    assert_eq!(pilot.asked.lock().unwrap().len(), 1, "watching or not, nobody is asked in auto mode");
+}
+
 /// A script for a CLI that cannot take a message mid-turn: the first run hangs (until it is
 /// cut), every later run finishes at once. `marker` tells the runs apart.
 fn hangs_once(name: &str) -> (&'static str, PathBuf) {
@@ -325,8 +361,8 @@ impl WorkerPolicy for KeptSince {
         OpenPolicy.request(dir, model, prompt, read_only, leave)
     }
 
-    fn approver(&self, dir: &Path, read_only: bool, repo: &Path, leave: LeaveNow) -> Arc<dyn kael_backend::Approver> {
-        OpenPolicy.approver(dir, read_only, repo, leave)
+    fn approver(&self, dir: &Path, read_only: bool, repo: &Path, leave: LeaveNow, on_skip: OnSkip) -> Arc<dyn kael_backend::Approver> {
+        OpenPolicy.approver(dir, read_only, repo, leave, on_skip)
     }
 }
 
@@ -360,8 +396,8 @@ impl WorkerPolicy for NoSecrets {
     fn request(&self, dir: &Path, model: &str, prompt: String, read_only: bool, leave: Leave) -> kael_backend::TurnRequest {
         OpenPolicy.request(dir, model, prompt, read_only, leave)
     }
-    fn approver(&self, dir: &Path, read_only: bool, repo: &Path, leave: LeaveNow) -> Arc<dyn kael_backend::Approver> {
-        OpenPolicy.approver(dir, read_only, repo, leave)
+    fn approver(&self, dir: &Path, read_only: bool, repo: &Path, leave: LeaveNow, on_skip: OnSkip) -> Arc<dyn kael_backend::Approver> {
+        OpenPolicy.approver(dir, read_only, repo, leave, on_skip)
     }
 }
 
@@ -377,6 +413,28 @@ async fn a_message_the_privacy_screen_refuses_never_reaches_the_worker() {
     let started = r.started.lock().unwrap().clone();
     assert_eq!(started.len(), 1, "no restart carrying it");
     assert!(!started[0].3.contains("secret"));
+}
+
+/// The first message stays away from the worker, also when it starts over with the second one,
+/// and the work merges as ever.
+#[tokio::test]
+async fn a_refused_message_never_reaches_the_worker_and_does_not_hold_its_work_up() {
+    let secret = ("paste the secret token in", "use the other path");
+    for (provider, (refused, again)) in [(ProviderId::OpenCodeGo, ("press escape closes the modal", "press esc closes the modal")), (Grok, secret), (Claude, secret)] {
+        let (script, marker) = hangs_once("refused");
+        let pilot = Arc::new(FakePilot::default());
+        pilot.queued.lock().unwrap().extend([PilotMessage::Say(refused.into()), PilotMessage::Say(again.into()), PilotMessage::Restart]);
+        let mut r = piloted(tested(rig(&[provider], TaskType::Feature), CheckRun::Passed).0, &pilot);
+        r.d.policy = Arc::new(NoSecrets);
+        r.scripts.lock().unwrap().insert(provider, script);
+        let out = r.d.delegate(brief("fix the importer")).await;
+        let _ = std::fs::remove_file(&marker);
+        let started = r.started.lock().unwrap().clone();
+        assert_eq!((started.len(), started[1].3.contains(again)), (2, true), "{provider}: started over");
+        assert!(started.iter().all(|s| !s.3.contains(refused)), "{provider}: {}", started[1].3);
+        assert!(matches!(out.landing, Landing::AutoMerged { .. }), "{provider}: {:?}", out.landing);
+        assert!(!out.render().contains(refused), "the planner may not read it either: {}", out.render());
+    }
 }
 
 #[tokio::test]

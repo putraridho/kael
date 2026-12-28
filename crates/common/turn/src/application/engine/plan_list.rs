@@ -8,6 +8,7 @@ use kael_session::domain::work_plan::{PersonChange, StepState, StepStates, WorkP
 
 use crate::application::plan_watch::{PlanTool, PlanWatch};
 use crate::application::ports::{PlanNews, Ui};
+use crate::domain::go_rule;
 use crate::domain::plan_notes::{self, Hand};
 use super::Engine;
 
@@ -57,6 +58,9 @@ impl Engine {
         }
         let mut plan = self.plan();
         let own = self.lent.is_empty() && self.calling_back.is_none();
+        if let Some(how) = plan.as_ref().filter(|_| own && self.sessions.security().is_none()).and_then(go_rule::plan_shows) {
+            self.sessions.had_security(how);
+        }
         if own && plan.as_ref().is_some_and(WorkPlan::finished) {
             if let Some((plans, conversation)) = self.plans.as_ref().zip(self.conversation_key()) {
                 plan = plans.store.change(&conversation, &mut WorkPlan::end).ok();

@@ -123,3 +123,10 @@ fn detect_covers_every_provider() {
     let all = detect(&Fake::default());
     assert!(ALL_PROVIDERS.iter().all(|p| all.get(*p).is_some()));
 }
+
+#[test]
+fn the_go_plan_is_a_flat_price_not_paid_use() {
+    let go = detect(&Fake::default()).get(ProviderId::OpenCodeGo).unwrap();
+    assert!(go.is_native());
+    assert_eq!(go.label(ProviderId::OpenCodeGo), "OpenCode Go plan");
+}

@@ -19,12 +19,13 @@ mod families;
 mod figures;
 mod predictors;
 mod rank;
+mod seating;
 mod source;
 mod sources;
 mod standing;
 
 pub use benchmark::Benchmark;
-pub use families::{family_of, CostPerTask, Family, Price, FAMILIES};
+pub use families::{family_of, CostPerTask, Family, Price, FAMILIES, GO_FAMILIES};
 pub use figures::{Figure, FIGURES};
 pub use predictors::{predictors, tiers, Basis, Predictors, Situation};
 pub use rank::{counted, measured, rank, Measured, Unmeasured, VENDOR_DISCOUNT};

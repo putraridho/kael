@@ -8,6 +8,15 @@ use crate::infrastructure::codex::codex_cli::command::GO_ALONG;
         b.thread_config(request).unwrap_or_default()
     }
 
+    /// Run a test where nobody has said yes to a plugin, whatever this machine's own Kael has.
+    fn without_a_yes(test: &str) {
+        let kael = kael_testkit::temp_folder::Dir::new();
+        let test = format!("infrastructure::codex::codex_cli::tests::command::{test}");
+        let ran = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", &test, "--ignored", "--nocapture"]).env("KAEL_CONFIG_DIR", kael.path()).output().unwrap();
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(ran.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&ran.stderr));
+    }
+
     #[test]
     fn effort_goes_in_the_thread_config_on_new_and_resumed_turns_and_only_when_set() {
         let mut set = backend();
@@ -35,6 +44,12 @@ use crate::infrastructure::codex::codex_cli::command::GO_ALONG;
 
     #[test]
     fn every_turn_runs_the_app_server_in_the_project_with_goals_off_and_no_deprecated_overrides() {
+        without_a_yes("runs_the_app_server");
+    }
+
+    #[test]
+    #[ignore = "run by every_turn_runs_the_app_server_in_the_project_with_goals_off_and_no_deprecated_overrides"]
+    fn runs_the_app_server() {
         let mut b = backend().with_network(true);
         b.set_effort(crate::Effort::High);
         b.attach_mcp(&McpAttachment { name: "kael".into(), command: "/bin/delegate_mcp".into(), args: vec![], config_path: "/x.json".into(), quiet: None });
@@ -47,7 +62,7 @@ use crate::infrastructure::codex::codex_cli::command::GO_ALONG;
     }
 
     #[test]
-    fn only_plan_mode_runs_read_only_and_never_asks_and_ask_mode_asks_about_everything() {
+    fn only_plan_mode_runs_read_only_and_never_asks_and_ask_and_auto_mode_ask_about_everything() {
         use kael_approval::domain::mode::Mode;
         let b = backend();
         let sandbox = |mode| b.sandbox_for(&TurnRequest { mode, ..req(None) }).to_string();
@@ -56,10 +71,10 @@ use crate::infrastructure::codex::codex_cli::command::GO_ALONG;
         assert_eq!(sandbox(Mode::Edit), "workspace-write");
         assert_eq!(sandbox(Mode::Auto), "workspace-write");
         assert_eq!(super::super::command::approval_policy(Mode::Plan), "never");
-        assert_eq!(super::super::command::approval_policy(Mode::Ask), "untrusted");
-        for mode in [Mode::Edit, Mode::Auto] {
-            assert_eq!(super::super::command::approval_policy(mode), "on-request", "{mode}");
+        for mode in [Mode::Ask, Mode::Auto] {
+            assert_eq!(super::super::command::approval_policy(mode), "untrusted", "{mode}: Kael sees each command");
         }
+        assert_eq!(super::super::command::approval_policy(Mode::Edit), "on-request");
     }
 
     #[test]
@@ -90,10 +105,26 @@ use crate::infrastructure::codex::codex_cli::command::GO_ALONG;
                 assert_eq!(approved, matches!(mode, Mode::Edit | Mode::Auto), "{mode}: headless codex refuses MCP tools unless pre-approved, but ask mode asks: {server}");
             }
         }
+        let mut ro = CodexBackend::new("codex", "workspace-write");
+        ro.attach_mcp(&McpAttachment {
+            name: "kael".into(),
+            command: "/bin/delegate_mcp".into(),
+            args: vec!["--dir".into(), "/my repo".into(), "--party-read-only".into()],
+            config_path: "/x.json".into(),
+            quiet: None,
+        });
+        let plan_server = &config(&ro, &TurnRequest { mode: Mode::Plan, ..req(None) })["mcp_servers"]["kael"];
+        assert_eq!(plan_server["default_tools_approval_mode"], "approve", "read-only party MCP must be approved in Plan mode: {plan_server}");
     }
 
     #[test]
     fn golden_codex_args() {
+        without_a_yes("codex_args");
+    }
+
+    #[test]
+    #[ignore = "run by golden_codex_args"]
+    fn codex_args() {
         const MASKED: &str = "# masked: the jev version, and where this machine keeps its state";
         const GOLDEN: &str = golden!("backend/codex_args.txt");
         let case = |name: &str, b: &CodexBackend, r: &TurnRequest| {

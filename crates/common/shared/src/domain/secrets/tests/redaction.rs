@@ -41,3 +41,12 @@ fn findings_never_carry_the_secret() {
     assert_eq!(f.len(), 1);
     assert!(!format!("{f:?}").contains("abcdefgh"));
 }
+
+#[test]
+fn what_stands_blanked_in_a_text_is_told_by_its_marks() {
+    let kinds = ["private-key", "anthropic-key", "api-key", "github-token", "aws-access-key", "slack-token", "google-key", "jwt", "bearer-token", "named-secret"];
+    let text: String = kinds.iter().map(|k| format!("a [REDACTED:{k}] b ")).collect();
+    assert_eq!(blanked(&text).iter().map(|k| k.as_str()).collect::<Vec<_>>(), kinds);
+    let two = redact("DB_PASSWORD=hunter2hunter2 and API_TOKEN=hunter3hunter3");
+    assert_eq!((two.kinds.len(), blanked(&two.text)), (2, two.kinds));
+}

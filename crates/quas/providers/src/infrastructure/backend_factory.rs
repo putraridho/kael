@@ -20,8 +20,8 @@ pub fn backend_for(provider: ProviderId) -> Box<dyn Backend> {
     build_backend(provider, Run::Plain)
 }
 
-/// [`backend_for`] for the `kael` session: the Claude Code CLIs (Claude, DeepSeek)
-/// ask the host about tool approvals and know where they run, and Grok runs over ACP
+/// [`backend_for`] for the `kael` session: the Claude Code CLIs (Claude, DeepSeek,
+/// OpenCode Go) ask the host about tool approvals and know where they run, and Grok runs over ACP
 /// (`grok agent stdio`) so approvals, `Mode::Edit` / `Mode::Auto`, thinking, tool results,
 /// MCP, and streaming deltas reach the host. The other CLIs are the same as in [`backend_for`]:
 /// Antigravity is already ACP, and Codex's sandbox decides.
@@ -37,7 +37,7 @@ pub fn questioning_backend_for(provider: ProviderId) -> Box<dyn Backend> {
 
 /// [`backend_for`] for a delegated worker: Grok runs over ACP so its shell commands and edits
 /// reach the worker's approver (headless Grok denies every shell command on its own), and the
-/// Claude Code CLIs (Claude, DeepSeek on Claude Code) keep stdin open so a message the person
+/// Claude Code CLIs (Claude, OpenCode Go, DeepSeek on Claude Code) keep stdin open so a message the person
 /// types to the worker reaches its running turn, while `--allowedTools` still decides its tool
 /// calls. The other CLIs are the same as in [`backend_for`]: Antigravity is already ACP and
 /// Codex's app-server already takes a message mid-turn.
@@ -53,10 +53,11 @@ fn grok_backend() -> GrokBackend {
 }
 
 /// The backends of a `kael` run: [`session_backend_for`] when someone can answer an
-/// approval question (`can_ask`: a session on a terminal), else [`backend_for`]. A run nobody
-/// can answer (`-p`, piped input) must not use the host prompt protocol: every question would
-/// be denied, and the model would be told "Kael asks the user" when nobody will. Plain
-/// `claude -p` decides with the allowed tools and the permission mode instead.
+/// approval question (`can_ask`: a session on a terminal, or any run in auto mode, where Kael
+/// answers by itself), else [`backend_for`]. A run nobody can answer (`-p`, piped input) must not
+/// use the host prompt protocol: every question would be denied, and the model would be told "Kael
+/// asks the user" when nobody will. Plain `claude -p` decides with the allowed tools and the
+/// permission mode instead.
 pub fn run_backends(can_ask: bool) -> fn(ProviderId) -> Box<dyn Backend> {
     if can_ask {
         session_backend_for
@@ -115,6 +116,7 @@ fn build_backend(provider: ProviderId, run: Run) -> Box<dyn Backend> {
                 claude_code(ClaudeBackend::with_profile(ProviderId::DeepSeek, deepseek_env(&key)))
             }
         },
+        ProviderId::OpenCodeGo => claude_code(ClaudeBackend::with_route(provider, super::opencode_go::route::route).settling_errors(super::opencode_go::usage::settle)),
         ProviderId::Oathbreaker | ProviderId::NanoGpt | ProviderId::Uncensored => claude_code(ClaudeBackend::with_route(provider, super::uncensored_route::route)),
     }
 }
@@ -197,6 +199,15 @@ mod tests {
         assert!(!off(run_backends_with_questions(true, true)(Claude)), "the full-screen UI");
         assert!(!run_backends_with_questions(false, true)(Claude).interactive(), "nobody can answer: plain -p");
         assert!(!off(run_backends_with_questions(false, true)(Claude)), "plain -p never gets the host protocol, so no flag either");
+    }
+
+    #[tokio::test]
+    async fn every_kind_of_go_run_reads_its_failures() {
+        for build in [backend_for, session_backend_for, questioning_backend_for, worker_backend_for] {
+            let go = build(ProviderId::OpenCodeGo);
+            let refused = kael_backend::TurnError::new(kael_backend::ErrorKind::Denied, "403 OpenCode Go subscription required.");
+            assert_eq!(go.settle_error(refused).await.kind, kael_backend::ErrorKind::PlanExcluded);
+        }
     }
 
     #[test]

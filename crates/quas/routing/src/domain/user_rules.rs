@@ -73,7 +73,7 @@ impl Condition {
     }
 }
 
-/// A problem on one line.
+/// A problem on one line, or on line 0 with a whole file, which `message` names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuleError {
     pub line: usize,

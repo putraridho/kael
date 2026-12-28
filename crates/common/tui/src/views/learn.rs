@@ -109,7 +109,7 @@ pub fn help_search(query: &str, style: Style, width: usize) -> String {
         if let Some(now) = crate::command::retired::now_called(&old) {
             return help_search(now.trim_start_matches('/'), style, width);
         }
-        return format!("  Nothing in /help matches \"{}\". Try one word, or /help for everything.", query.trim());
+        return format!("  Nothing in /help matches \"{}\". Try one word, /help for everything, or type / for the commands that you added.", query.trim());
     }
     let entries: Vec<(String, &str)> = hits.into_iter().map(|(_, _, k, a)| (k, a)).collect();
     let mut lines = vec![style.bold(&format!("Help matching \"{}\"", query.trim()))];

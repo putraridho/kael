@@ -34,6 +34,7 @@ impl Engine {
         guards.set_fundings(runtime.fundings.clone());
         let turn_log = host.env("JEV_CODE_LOG").or_else(|| Some(host.state_dir()?.join("code-turns.jsonl").to_string_lossy().into_owned()));
         let allowed_tools = permission_rule::split_rules(&host.env("CODE_ALLOWED_TOOLS").unwrap_or_default());
+        let auto_guard = !host.env("KAEL_AUTO_GUARD").is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "off" | "false" | "0" | "no"));
         let trial = crate::domain::trial::TrialState::from_setting(host.env(crate::domain::trial::SETTING).as_deref());
         Self {
             mcp_discovery: Arc::new(adapters.mcp_discovery),
@@ -103,9 +104,14 @@ impl Engine {
             settings: None,
             git_snapshot: None,
             session_file: None,
+            compacted_from: None,
+            opened: 0,
             conversation_ms: None,
             session_rev: None,
             mode: Mode::default(),
+            skips: Default::default(),
+            turn_skipped: Vec::new(),
+            told_alone: Vec::new(),
             saves_mode: false,
             only_opened: false,
             saved_mode: None,
@@ -114,13 +120,16 @@ impl Engine {
             effort: EffortSetting::default(),
             last_effort: None,
             persistent: None,
-            show_thinking: None,
+            show_thinking: Some(true),
             allowed_tools,
+            auto_guard,
             quality: super::quality::QualityState::default(),
             trial,
             trial_coin: Arc::new(Box::new(super::trial::fresh_draw)),
             turn_trial: Default::default(),
             turn_route: None,
+            own_words: None,
+            work: Default::default(),
             surface: Default::default(),
             feed: None,
             so_far: Default::default(),
@@ -250,6 +259,12 @@ impl Engine {
     /// The rules allowed without asking, in place of `CODE_ALLOWED_TOOLS`.
     pub fn with_allowed_tools(mut self, list: &str) -> Self {
         self.allowed_tools = permission_rule::split_rules(list);
+        self
+    }
+
+    /// Whether `auto` mode runs [`kael_approval::domain::auto_guard`] checks (in place of `KAEL_AUTO_GUARD`).
+    pub fn with_auto_guard(mut self, on: bool) -> Self {
+        self.auto_guard = on;
         self
     }
 

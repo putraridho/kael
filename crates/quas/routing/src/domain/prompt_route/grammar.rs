@@ -94,7 +94,7 @@ pub(super) fn prose(message: &str) -> String {
     text.lines().filter(|l| !l.trim_start().starts_with('>')).collect::<Vec<_>>().join("\n")
 }
 
-/// The sentences of `text`.
+/// The sentences of `text`. "OpenCode Go" is one word, as the provider is called.
 pub(super) fn sentences(text: &str) -> Vec<Sentence> {
     let mut all = Vec::new();
     let mut current: Vec<String> = Vec::new();
@@ -110,6 +110,8 @@ pub(super) fn sentences(text: &str) -> Vec<Sentence> {
             let tail = &word[core.len()..];
             if ["-", "–", "—"].contains(&core) {
                 current.push(",".into());
+            } else if let Some(name) = current.last_mut().filter(|w| *w == "opencode" && (core == "go" || core.starts_with("go:"))) {
+                *name = format!("opencode-{core}");
             } else if !core.is_empty() {
                 current.push(core.to_string());
             } else if raw.starts_with('_') {

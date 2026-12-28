@@ -19,19 +19,30 @@ pub fn doing(activity: Option<&str>) -> String {
 fn doing_parts(activity: Option<&str>) -> (String, String) {
     let Some(raw) = activity.map(str::trim).filter(|a| !a.is_empty()) else { return ("Thinking".to_string(), String::new()) };
     let a = raw.strip_prefix("⎿ ").unwrap_or(raw);
-    let (tool, rest) = a.split_once(' ').unwrap_or((a, ""));
-    let verb = match tool.to_ascii_lowercase().as_str() {
-        "bash" | "shell" => "Running",
-        "read" => "Reading",
-        "edit" | "multiedit" => "Editing",
-        "write" => "Writing",
-        "grep" | "glob" | "ls" => "Searching",
-        "webfetch" | "websearch" | "web_search" => "Looking up",
+    let parsed = crate::render::roles::tool::parse_tool_call(a);
+    let rest = parsed.detail;
+    let tool_lc = parsed.tool.to_ascii_lowercase();
+    let verb = match tool_lc.as_str() {
+        "bash" | "shell" | "exec" | "run_shell_command" | "run_command" | "exec_command" => "Running",
+        "read" | "read_file" | "view" | "view_file" | "read_many_files" => "Reading",
+        "edit" | "multiedit" | "notebookedit" | "edit_file" | "replace_file_content" | "multi_replace_file_content" | "apply_patch" | "replace" => "Editing",
+        "write" | "write_file" | "write_to_file" => "Writing",
+        "grep" | "glob" | "ls" | "list" | "list_directory" | "list_dir" | "search" | "search_file_content" | "grep_search" | "find" | "find_by_name" => "Searching",
+        "webfetch" | "web_fetch" | "fetch" | "websearch" | "web_search" | "google_web_search" | "search_web" => "Looking up",
         "task" | "agent" | "delegate" | "spawn_agent" | "invoke_subagent" | "subagent" => "Delegating",
         t if t.ends_with("__delegate") => "Delegating",
+        t if t.starts_with("party_") => {
+            let label = if rest.is_empty() { parsed.tool } else { format!("{} {rest}", parsed.tool) };
+            return ("Calling".to_string(), label);
+        }
+        t if t.starts_with("mcp__") => {
+            let name = crate::render::roles::tool::display_tool(&parsed.tool);
+            let label = if rest.is_empty() { name } else { format!("{name} {rest}") };
+            return ("Calling".to_string(), label);
+        }
         _ => return (a.to_string(), String::new()),
     };
-    (verb.to_string(), rest.to_string())
+    (verb.to_string(), rest)
 }
 
 /// What the model is doing, for the side panel: `reading src/importer.rs`, the verb in
@@ -188,11 +199,11 @@ impl WorkerMark {
 fn step_words(activity: &str) -> String {
     let a = activity.trim();
     let a = a.strip_prefix("⎿ ").unwrap_or(a);
-    let (tool, rest) = a.split_once(' ').unwrap_or((a, ""));
-    match tool.to_ascii_lowercase().as_str() {
-        "bash" | "shell" if !rest.is_empty() => rest.to_string(),
-        t if rest.is_empty() => t.to_string(),
-        t => format!("{t} {rest}"),
+    let parsed = crate::render::roles::tool::parse_tool_call(a);
+    match parsed.tool.to_ascii_lowercase().as_str() {
+        "bash" | "shell" | "exec" | "run_shell_command" | "run_command" | "exec_command" if !parsed.detail.is_empty() => parsed.detail,
+        t if parsed.detail.is_empty() => t.to_string(),
+        t => format!("{t} {}", parsed.detail),
     }
 }
 
@@ -273,22 +284,27 @@ pub(super) fn workers_rows(app: &App, w: usize, now: Instant, style: Style) -> V
     rows
 }
 
-/// One line per agent a CLI's own native multi-agent feature has spawned this turn: a faint
-/// `»` (not jev's worker marks: these are not jev's tracked workers), its name, its state
-/// word, and its brief or final reply when it has one. Nothing when none has spawned.
+/// One line per live (`Spawned` or `Running`) agent a CLI's own native multi-agent feature has
+/// spawned this turn: a faint `»` (not jev's worker marks: these are not jev's tracked workers),
+/// its name, its state word, and its brief when it has one. Hidden once all finish.
 pub(super) fn sub_agents_rows(app: &App, w: usize, style: Style) -> Vec<String> {
-    if app.sub_agents.is_empty() {
+    let live: Vec<_> = app
+        .sub_agents
+        .iter()
+        .filter(|c| matches!(c.kind, kael_backend::SubAgentKind::Spawned | kael_backend::SubAgentKind::Running))
+        .collect();
+    if live.is_empty() {
         return Vec::new();
     }
     let lk = Look::new(style);
-    let title = section("agents", &format!("{} not tracked by Kael", app.sub_agents.len()), w.saturating_sub(2), &lk);
+    let title = section("agents", &format!("{} not tracked by Kael", live.len()), w.saturating_sub(2), &lk);
     let mut rows = vec![truncate_to_width(&format!("  {title}"), w)];
-    rows.extend(app.sub_agents.iter().take(WORKER_ROWS).map(|c| {
+    rows.extend(live.iter().take(WORKER_ROWS).map(|c| {
         let step = kael_backend::SubAgentStep { agent_id: c.agent_id.clone(), nickname: c.nickname.clone(), model: c.model.clone(), prompt: c.prompt.clone(), kind: c.kind.clone() };
         truncate_to_width(&format!("  {}", crate::render::sub_agent_row(&step, style, w.saturating_sub(2)).trim_start()), w)
     }));
-    if app.sub_agents.len() > WORKER_ROWS {
-        rows.push(truncate_to_width(&format!("    {}", lk.faint(&format!("… and {} more", app.sub_agents.len() - WORKER_ROWS))), w));
+    if live.len() > WORKER_ROWS {
+        rows.push(truncate_to_width(&format!("    {}", lk.faint(&format!("… and {} more", live.len() - WORKER_ROWS))), w));
     }
     rows
 }

@@ -38,11 +38,14 @@ pub(super) async fn session(args: &Args, dir: &Path, slip: Option<&str>, term: &
     if let Some(on) = saved.thinking {
         console.set_show_thinking(on);
     }
+    if let Some(on) = saved.tools {
+        console.set_show_tools(on);
+    }
     let home = std::env::var("HOME").ok();
     let mut repl = timeline.time(Phase::Engine, || {
         let engine = engine_for(args, runtime, router, dir.to_path_buf(), &console, Some(saved), past).with_persistence(state_dir.clone()).with_saved_mode().with_plans(state_dir.as_deref().and_then(kael_turn::infrastructure::plan_tool::plan_tool));
         let engine = if front_rx.is_some() { engine.with_streaming() } else { engine };
-        Repl::new(engine, console.clone(), home.clone(), term.stdout_tty).with_state_dir(state_dir.clone()).with_mode_by_flag(args.mode.is_some())
+        Repl::new(engine, console.clone(), home.clone(), term.stdout_tty).with_state_dir(state_dir.clone()).with_mode_by_flag(args.mode.is_some()).with_in_a_turn(kael_backend::is_in_a_turn())
     });
     repl.enforce_team_limit();
     timeline.time(Phase::Banner, || startup(&mut repl, args, term, &console, state_dir.as_deref(), home.as_deref()));

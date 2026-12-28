@@ -136,7 +136,7 @@ impl Team {
 
     /// The project's profile limit; none when the file does not exist or sets none.
     pub fn load_cap(project: &Path) -> Result<Option<Profile>, TeamError> {
-        match std::fs::read_to_string(path_in(project)) {
+        match kael_shared::application::file_of_anybody::read_to_string(&path_in(project)) {
             Ok(text) => Self::parse_cap(&text),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(TeamError::new(e.to_string())),
@@ -146,7 +146,7 @@ impl Team {
 
     /// The project's rules; none when the file does not exist.
     pub fn load(project: &Path) -> Result<Self, TeamError> {
-        match std::fs::read_to_string(path_in(project)) {
+        match kael_shared::application::file_of_anybody::read_to_string(&path_in(project)) {
             Ok(text) => Self::parse(&text),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Team::default()),
             Err(e) => Err(TeamError::new(e.to_string())),

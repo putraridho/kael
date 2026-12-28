@@ -99,9 +99,9 @@ impl Scout<'_> {
 
     /// Resolves when the person set something this attempt cannot follow as it runs (another
     /// model, another effort, or a mode its CLI was not started for) and another attempt can take
-    /// the answer over. A mode counts for the approvals in `mode` at once, and `say` tells why the
-    /// answer stays where it is.
-    pub(super) async fn left_behind(self, mode: &SharedMode, say: impl Fn(&str)) {
+    /// the answer over. A mode counts for the approvals at once, in `mode` and, as the one the
+    /// person is in, in `persons_mode`; `say` tells why the answer stays where it is.
+    pub(super) async fn left_behind(self, mode: &SharedMode, persons_mode: &SharedMode, say: impl Fn(&str)) {
         let Some(feed) = self.engine.feed.clone() else { return std::future::pending().await };
         let mut news = feed.news;
         let mut engine = self.engine.stand_in();
@@ -110,6 +110,7 @@ impl Scout<'_> {
             news.borrow_and_update();
             let picked = engine.take_news();
             mode.set(engine.mode);
+            persons_mode.set(engine.persons_mode());
             if self.look(&engine, picked, &mut seen, &say) {
                 return;
             }
@@ -158,13 +159,35 @@ impl Scout<'_> {
         let mut copy = engine.stand_in();
         let (tools, said) = self.so_far.attempt();
         copy.record_moved(self.asked.prompt, &self.chosen, &tools, Default::default(), &said);
+        copy.work.typed.extend(self.so_far.taken());
         copy
     }
 
-    /// Edit and auto start a CLI the same way: in auto Kael answers what it asks. So Kael can also
-    /// go on in auto with one that was started to ask about everything.
+    /// Whether the CLI goes on as it is in `mode`. Into auto and out of it most start again: in auto
+    /// a CLI asks Kael about every call, and in edit mode or by the person's own saved rules it asks
+    /// about few, so one that was started for the other would run unseen or ask about each file it
+    /// reads. Codex and Antigravity start in ask mode as they do in auto.
     fn follows_mode(&self, mode: Mode) -> bool {
-        let acts = |m| matches!(m, Mode::Edit | Mode::Auto);
-        mode == self.mode || (acts(mode) && acts(self.mode)) || (self.mode == Mode::Ask && mode == Mode::Auto && self.asks_first)
+        let starts_alike = matches!(self.spec().provider, ProviderId::Codex | ProviderId::Gemini) && self.asks_first;
+        mode == self.mode || (self.mode == Mode::Ask && mode == Mode::Auto && starts_alike)
+    }
+}
+
+impl Engine {
+    /// Keeps `mode` and `persons_mode` as the person sets them, while Kael itself asks something
+    /// between two attempts. Never ends.
+    pub(super) async fn follow_mode(&self, mode: &SharedMode, persons_mode: &SharedMode) {
+        let Some(feed) = &self.feed else { return std::future::pending().await };
+        let mut news = feed.news.clone();
+        let mut copy = self.stand_in();
+        loop {
+            news.borrow_and_update();
+            copy.take_news();
+            mode.set(copy.mode);
+            persons_mode.set(copy.persons_mode());
+            if news.changed().await.is_err() {
+                return std::future::pending().await;
+            }
+        }
     }
 }

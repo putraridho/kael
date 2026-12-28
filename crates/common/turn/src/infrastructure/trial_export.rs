@@ -58,7 +58,7 @@ pub fn row_line(r: &ExportRow) -> String {
         "day": r.day,
         "session": r.session,
         "repo": r.repo,
-        "surface": match r.surface { Surface::Tui => "terminal", Surface::Acp => "editor" },
+        "surface": match r.surface { Surface::Tui => "terminal", Surface::Acp => "editor", Surface::Party => "party" },
         "arm": match r.arm { Arm::Control => "control", Arm::Treatment => "treatment", Arm::Off => "off" },
         "judge": r.judge.map(|j| match j { Judge::Jev => "jev", Judge::Local => "local" }),
         "override": r.overridden.map(|o| match o { Override::Command => "command", Override::Message => "message" }),
@@ -114,6 +114,7 @@ pub fn row_from_line(line: &str) -> Option<ExportRow> {
         surface: match word(&v, "surface")? {
             "terminal" => Surface::Tui,
             "editor" => Surface::Acp,
+            "party" => Surface::Party,
             _ => return None,
         },
         arm,

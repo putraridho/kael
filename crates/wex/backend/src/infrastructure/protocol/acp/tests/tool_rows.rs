@@ -232,5 +232,128 @@ fn a_delegate_call_carries_its_part_or_brief_and_never_renders_blank() {
     assert_eq!(merge, vec![Event::Tool("mcp__kael__merge w1-2".into())]);
     let subagent = without_calls(acp.parse(&update(json!({"sessionUpdate":"tool_call","toolCallId":"d4","name":"invoke_subagent",
         "rawInput":{"Role":"TUI & UX Auditor","Prompt":"audit tui","TypeName":"research"}}))));
-    assert_eq!(subagent, vec![Event::Tool("invoke_subagent TUI & UX Auditor".into())]);
+    assert_eq!(
+        subagent,
+        vec![Event::SubAgent(crate::domain::event::SubAgentStep {
+            agent_id: "d4".into(),
+            nickname: Some("TUI & UX Auditor".into()),
+            model: None,
+            prompt: Some("audit tui".into()),
+            kind: crate::domain::event::SubAgentKind::Spawned,
+        })]
+    );
+    let running = without_calls(acp.parse(&update(json!({"sessionUpdate":"tool_call_update","toolCallId":"d4","status":"completed",
+        "rawOutput":{"output":"Created the following subagent: {\"conversationId\":\"c1\"}"}}))));
+    assert_eq!(
+        running,
+        vec![Event::SubAgent(crate::domain::event::SubAgentStep {
+            agent_id: "d4".into(),
+            nickname: Some("TUI & UX Auditor".into()),
+            model: None,
+            prompt: None,
+            kind: crate::domain::event::SubAgentKind::Running,
+        })]
+    );
+
+    let _ = acp.parse(&update(json!({"sessionUpdate":"tool_call","toolCallId":"m1","name":"manage_subagents","rawInput":{"Action":"list"}})));
+    let reconciled = without_calls(acp.parse(&update(json!({"sessionUpdate":"tool_call_update","toolCallId":"m1","status":"completed",
+        "rawOutput":{"output":"You have 1 active subagent(s):\n[{\"conversationId\":\"c1\",\"state\":\"idle\"}]"}}))));
+    assert!(
+        reconciled.iter().any(|e| matches!(
+            e,
+            Event::SubAgent(crate::domain::event::SubAgentStep {
+                agent_id,
+                kind: crate::domain::event::SubAgentKind::Done { .. },
+                ..
+            }) if agent_id == "d4"
+        )),
+        "manage_subagents list with idle state must mark running subagent done: {reconciled:?}"
+    );
+
+    let _ = acp.parse(&update(json!({"sessionUpdate":"tool_call","toolCallId":"d5","name":"invoke_subagent",
+        "rawInput":{"Role":"Final Auditor","Prompt":"check","TypeName":"research"}})));
+    let _ = acp.parse(&update(json!({"sessionUpdate":"tool_call_update","toolCallId":"d5","status":"completed",
+        "rawOutput":{"output":"{\"conversationId\":\"c2\"}"}})));
+    let ended = acp.results_in_order(true);
+    assert!(
+        ended.iter().any(|e| matches!(
+            e,
+            Event::SubAgent(crate::domain::event::SubAgentStep {
+                agent_id,
+                kind: crate::domain::event::SubAgentKind::Done { .. },
+                ..
+            }) if agent_id == "d5"
+        )),
+        "turn end must settle remaining running subagents to done: {ended:?}"
+    );
+}
+
+#[test]
+fn sub_agent_reconciliation_handles_malformed_braces_failed_manage_and_cancelled_turns() {
+    let mut acp = Acp::default();
+    setup(&mut acp, Mode::Auto, None);
+    let _ = acp.parse(&update(json!({"sessionUpdate":"tool_call","toolCallId":"s1","name":"invoke_subagent",
+        "rawInput":{"Role":"Brace Tester","Prompt":"p","TypeName":"research"}})));
+    let _ = acp.parse(&update(json!({"sessionUpdate":"tool_call_update","toolCallId":"s1","status":"completed",
+        "rawOutput":{"output":"} stray brace then {\"conversationId\":\"cid-1\"} and trailing {"}})));
+
+    let _ = acp.parse(&update(json!({"sessionUpdate":"tool_call","toolCallId":"m_fail","name":"manage_subagents",
+        "rawInput":{"Action":"kill_all"}})));
+    let failed_kill = without_calls(acp.parse(&update(json!({"sessionUpdate":"tool_call_update","toolCallId":"m_fail","status":"failed",
+        "rawOutput":{"output":"permission denied"}}))));
+    assert!(
+        !failed_kill.iter().any(|e| matches!(e, Event::SubAgent(_))),
+        "failed manage_subagents kill_all must not mark subagent stopped: {failed_kill:?}"
+    );
+
+    let _ = acp.parse(&update(json!({"sessionUpdate":"tool_call","toolCallId":"m_list","name":"manage_subagents",
+        "rawInput":{"action":"LIST"}})));
+    let listed = without_calls(acp.parse(&update(json!({"sessionUpdate":"tool_call_update","toolCallId":"m_list","status":"completed",
+        "rawOutput":{"output":"Active [1]: [{\"conversationId\":\"cid-1\",\"state\":\"killed\"}] ]"}}))));
+    assert!(
+        listed.iter().any(|e| matches!(
+            e,
+            Event::SubAgent(crate::domain::event::SubAgentStep {
+                agent_id,
+                kind: crate::domain::event::SubAgentKind::Stopped { .. },
+                ..
+            }) if agent_id == "s1"
+        )),
+        "list with prose brackets and killed state must emit Stopped: {listed:?}"
+    );
+
+    let _ = acp.parse(&update(json!({"sessionUpdate":"tool_call","toolCallId":"s2","name":"invoke_subagent",
+        "rawInput":{"Role":"Kill Target","Prompt":"p","TypeName":"research"}})));
+    let _ = acp.parse(&update(json!({"sessionUpdate":"tool_call_update","toolCallId":"s2","status":"completed",
+        "rawOutput":{"output":"{\"conversationId\":\"cid-2\"}"}})));
+    let _ = acp.parse(&update(json!({"sessionUpdate":"tool_call","toolCallId":"m_kill","name":"manage_subagents",
+        "rawInput":{"action":"kill","conversationIds":["cid-2"]}})));
+    let killed = without_calls(acp.parse(&update(json!({"sessionUpdate":"tool_call_update","toolCallId":"m_kill","status":"completed"}))));
+    assert!(
+        killed.iter().any(|e| matches!(
+            e,
+            Event::SubAgent(crate::domain::event::SubAgentStep {
+                agent_id,
+                kind: crate::domain::event::SubAgentKind::Stopped { .. },
+                ..
+            }) if agent_id == "s2"
+        )),
+        "lowercase conversationIds kill must emit Stopped: {killed:?}"
+    );
+
+    let _ = acp.parse(&update(json!({"sessionUpdate":"tool_call","toolCallId":"s3","name":"invoke_subagent",
+        "rawInput":{"Role":"Pending Spawn","Prompt":"p","TypeName":"research"}})));
+    let _ = acp.parse(&update(json!({"sessionUpdate":"tool_call","toolCallId":"s4","name":"invoke_subagent",
+        "rawInput":{"Role":"Running On Cancel","Prompt":"p","TypeName":"research"}})));
+    let _ = acp.parse(&update(json!({"sessionUpdate":"tool_call_update","toolCallId":"s4","status":"completed",
+        "rawOutput":{"output":"{\"conversationId\":\"cid-4\"}"}})));
+    let cancelled = acp.parse(&json!({"id":5,"result":{"stopReason":"cancelled"}}));
+    assert!(
+        cancelled.iter().any(|e| matches!(e, Event::SubAgent(s) if s.agent_id == "s3" && matches!(s.kind, crate::domain::event::SubAgentKind::Stopped { .. }))),
+        "awaiting invoke_subagent must settle to Stopped on cancelled turn: {cancelled:?}"
+    );
+    assert!(
+        cancelled.iter().any(|e| matches!(e, Event::SubAgent(s) if s.agent_id == "s4" && matches!(s.kind, crate::domain::event::SubAgentKind::Stopped { .. }))),
+        "running subagent must settle to Stopped on cancelled turn: {cancelled:?}"
+    );
 }

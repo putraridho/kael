@@ -17,6 +17,10 @@ pub enum ProviderId {
     Oathbreaker,
     /// NanoGPT (https://nano-gpt.com), reached the same way as [`Self::Oathbreaker`].
     NanoGpt,
+    /// OpenCode's Go plan (https://opencode.ai/docs/go/): a flat-price plan for open coding models,
+    /// run by the `claude` CLI pointed at its address with its key (see
+    /// `kael_catalog::domain::opencode_go`). OpenCode's pay-as-you-go credit is not this provider.
+    OpenCodeGo,
     /// The word "uncensored", not a service: it stands for whichever of the hosts above is ready
     /// (`/model uncensored`, "uncensored: ..." in a message, `/providers uncensored off`). It owns
     /// no model and is never listed as a provider; see [`Self::is_uncensored_host`].
@@ -34,6 +38,7 @@ impl ProviderId {
             Self::Grok => "grok",
             Self::Oathbreaker => "oathbreaker",
             Self::NanoGpt => "nanogpt",
+            Self::OpenCodeGo => "opencode-go",
             Self::Uncensored => "uncensored",
         }
     }
@@ -54,19 +59,20 @@ impl ProviderId {
     /// `grok agent stdio`) through `session/request_permission`, and Codex (over `app-server`)
     /// about whatever its sandbox and approval policy reserve for a person.
     pub fn asks_host_approvals(self) -> bool {
-        matches!(self, Self::Claude | Self::Gemini | Self::DeepSeek | Self::Codex | Self::Grok | Self::Oathbreaker | Self::NanoGpt | Self::Uncensored)
+        matches!(self, Self::Claude | Self::Gemini | Self::DeepSeek | Self::Codex | Self::Grok | Self::Oathbreaker | Self::NanoGpt | Self::OpenCodeGo | Self::Uncensored)
     }
 }
 
 /// Every provider, in the order `/providers` lists them. A display order only: no provider is
 /// preferred over another; routing ranks models, never providers. [`ProviderId::Uncensored`] is
 /// a word for the last two, not a provider, so it is not here.
-pub const ALL_PROVIDERS: [ProviderId; 7] = [
+pub const ALL_PROVIDERS: [ProviderId; 8] = [
     ProviderId::Claude,
     ProviderId::DeepSeek,
     ProviderId::Codex,
     ProviderId::Gemini,
     ProviderId::Grok,
+    ProviderId::OpenCodeGo,
     ProviderId::Oathbreaker,
     ProviderId::NanoGpt,
 ];
@@ -89,8 +95,9 @@ impl FromStr for ProviderId {
             "grok" => Ok(Self::Grok),
             "oathbreaker" => Ok(Self::Oathbreaker),
             "nanogpt" => Ok(Self::NanoGpt),
+            "opencode-go" => Ok(Self::OpenCodeGo),
             "uncensored" => Ok(Self::Uncensored),
-            other => Err(format!("unknown provider `{other}` (claude, deepseek, codex, antigravity, grok, oathbreaker, nanogpt)")),
+            other => Err(format!("unknown provider `{other}` (claude, deepseek, codex, antigravity, grok, opencode-go, oathbreaker, nanogpt)")),
         }
     }
 }

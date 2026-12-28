@@ -14,11 +14,10 @@ fn a_form_returns_typed_values_without_touching_the_message_box_or_queue() {
     a.editor.set("my queued draft");
     a.mode = Mode::Auto;
     let (mut rx, now) = question(&mut a, true);
-    a.on_key(key(KeyCode::Down), now); // false -> true
-    a.on_key(key(KeyCode::Enter), now); // review
+    a.on_key(key(KeyCode::Down), now);
+    a.on_key(key(KeyCode::Enter), now);
     assert!(rx.try_recv().is_err());
-    a.on_key(key(KeyCode::Up), now); // decline -> send
-    assert!(a.on_key(key(KeyCode::Enter), now).is_empty());
+    assert!(a.on_key(key(KeyCode::Enter), now + CARD_GRACE).is_empty());
     assert_eq!(rx.try_recv().unwrap(), ElicitationAnswer::Accept(vec![("approve".into(), ElicitationValue::Boolean(true))]));
     assert_eq!(a.editor.text(), "my queued draft");
     assert!(a.queue.is_empty());
@@ -85,8 +84,69 @@ fn multiple_choices_review_edit_and_submit_structured_values() {
     a.on_key(key(KeyCode::BackTab), now);
     assert_eq!(a.elicitation.as_ref().unwrap().editor.text(), "1 2");
     a.on_key(key(KeyCode::Enter), now);
-    a.on_key(key(KeyCode::Up), now);
-    a.on_key(key(KeyCode::Enter), now);
+    a.on_key(key(KeyCode::Enter), now + CARD_GRACE);
     assert_eq!(rx.try_recv().unwrap(), ElicitationAnswer::Accept(vec![("approve".into(),
         ElicitationValue::Texts(vec!["a,b".into(), "c".into()]))]));
+}
+
+#[test]
+fn other_companion_field_is_skipped_unless_other_is_chosen_and_choice_rejects_stray_typing() {
+    let mut a = app();
+    let (reply, mut rx) = oneshot::channel();
+    let fields = vec![
+        ElicitationField {
+            name: "q0".into(),
+            title: "Boundary".into(),
+            description: String::new(),
+            required: false,
+            kind: FieldKind::Choice(vec!["Toroidal".into(), "Other (type free-form answer below)".into()]),
+            default: String::new(),
+            min: None,
+            max: None,
+            min_length: None,
+            max_length: None,
+        },
+        ElicitationField {
+            name: "q0_other".into(),
+            title: "Boundary (Other)".into(),
+            description: "Optional free-form answer".into(),
+            required: false,
+            kind: FieldKind::Text,
+            default: String::new(),
+            min: None,
+            max: None,
+            min_length: None,
+            max_length: None,
+        },
+    ];
+    a.on_front(FrontMsg::Elicitation {
+        request: ElicitationRequest { id: "q".into(), server: "antigravity".into(), message: "Questions".into(), kind: ElicitationKind::Form(fields) },
+        reply,
+    });
+    let now = Instant::now() + CARD_GRACE;
+    a.on_key(key(KeyCode::Char('1')), now);
+    a.on_key(key(KeyCode::Char('x')), now);
+    assert_eq!(a.elicitation.as_ref().unwrap().editor.text(), "Toroidal");
+    a.on_key(key(KeyCode::Backspace), now);
+    assert_eq!(a.elicitation.as_ref().unwrap().editor.text(), "");
+    a.on_key(key(KeyCode::Char('1')), now);
+    a.on_key(key(KeyCode::Enter), now);
+    assert!(!a.elicitation.as_ref().unwrap().editing());
+    a.on_key(key(KeyCode::BackTab), now);
+    assert_eq!(a.elicitation.as_ref().unwrap().field, 0);
+    a.on_key(key(KeyCode::Char('2')), now + CARD_GRACE);
+    a.on_key(key(KeyCode::Enter), now + CARD_GRACE);
+    assert_eq!(a.elicitation.as_ref().unwrap().field, 1);
+    a.on_key(key(KeyCode::Char('h')), now + CARD_GRACE);
+    a.on_key(key(KeyCode::Char('i')), now + CARD_GRACE);
+    a.on_key(key(KeyCode::Enter), now + CARD_GRACE);
+    assert!(!a.elicitation.as_ref().unwrap().editing());
+    a.on_key(key(KeyCode::Enter), now + CARD_GRACE * 2);
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        ElicitationAnswer::Accept(vec![
+            ("q0".into(), ElicitationValue::Text("Other (type free-form answer below)".into())),
+            ("q0_other".into(), ElicitationValue::Text("hi".into())),
+        ])
+    );
 }

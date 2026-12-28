@@ -47,6 +47,7 @@ own command.
 | `JEV_MODEL` | `jev-1.16.0` | The Jev model routing asks for. The default is TypeSafe's long-term-support model (supported through at least 2028-12-16), pinned so routing does not change when TypeSafe moves its `jev-latest` alias. `jev-1.14.0` goes back to the model the routing thresholds were first tuned on; `cargo run --bin tune` compares them. |
 | `JEV_TYPESAFE_URL` | `https://api.typesafe.ai/v1/systemone` | Another Jev endpoint: a proxy, a test server, or `https://api.us.typesafe.ai/v1/systemone` to keep Jev's processing in the United States (billed at 1.1x the model's rate). |
 | `DEEPSEEK_API_KEY` | unset | Enables DeepSeek, paid per token with no subscription. Setting the key is your agreement to pay, so it is used only for work the router judges safe for it (never security). |
+| `OPENCODE_API_KEY` | unset | Turns on `opencode-go`: the open coding models of OpenCode's Go plan, a flat price a month. Sent only to OpenCode: to run turns, to ask whether the key has the plan (when Kael checks your providers), and, after OpenCode turned a turn down, to ask when a limit ends or whether it takes the key. The list of the plan's models is asked without it. What it is used for, and what Kael keeps from it: [OpenCode Go](guide.md#opencode-go). |
 | `OATHBREAKER_API_KEY` | unset | Lets a message ask for an uncensored model on Oathbreaker, paid per token to Oathbreaker. Sent only to Oathbreaker (to check account balance and run turns on Oathbreaker). See [uncensored turns](guide.md#uncensored-turns). |
 | `KAEL_UNCENSORED_CATALOG` | unset | `off` keeps the uncensored model pick from fetching NanoGPT's model list; the uncensored models built into Kael and any list kept from before are shown. See [uncensored turns](guide.md#uncensored-turns). |
 | `NANOGPT_API_KEY` | unset | Lets a message ask for an uncensored model on NanoGPT, paid per token to NanoGPT. Sent only to NanoGPT (to check account balance and run turns on NanoGPT). See [uncensored turns](guide.md#uncensored-turns). |
@@ -168,13 +169,17 @@ and every tool of an MCP server, since Kael can't tell which of them only read. 
 earlier, `CODE_ALLOWED_TOOLS` and your Claude Code `allow` rules don't change that. To have a plan
 carried out, leave the mode first.
 
+`auto` never waits for you: a call runs or is skipped at once, and `/skipped` lists what was skipped.
+See [Auto mode](guide.md#auto-mode).
+
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `CODE_ALLOWED_TOOLS` | unset | Extra tools Claude may use without asking, for example `"Bash(cargo test) Bash(git status)"`. |
+| `CODE_ALLOWED_TOOLS` | unset | Tools that may be used without asking, for example `"Bash(cargo test) Bash(git status)"`. In `auto` it (and saved `/permissions` rules) allow commands that can't be undone, but no keys and no settings. |
+| `KAEL_AUTO_GUARD` | `on` | `off` disables auto mode's tool guardrail (`auto_guard`) and allows Codex sandbox retries so calls run without skipping. |
 | `CODE_CLAUDE_TOOLS` | a lean coding set | Claude Code's built-in tools offered to the model. Unset: Bash, Read, Edit, Write, Glob, Grep, WebFetch and WebSearch (plus AskUserQuestion and ExitPlanMode where they are needed), which sends about 8k fewer tokens with every Claude turn. `all` restores Claude Code's default set (Agent, Skill, ...), or list the tools, for example `Bash,Read,Edit,Write,Glob,Grep,Agent,Skill`. |
 | `CODEX_SANDBOX` | `workspace-write` | The Codex sandbox: `read-only` or `workspace-write`. Anything else is ignored. |
 | `CODEX_NETWORK` | `on` | Lets Codex commands use the network and open local ports (vitest, dev servers, `gh`, `git push`). The workspace-write sandbox still confines file writes. `off` closes them. |
-| `CODEX_GIT_WRITE` | `off` | Lets Codex write the repository's git folder, so `git add` and `git commit` work. It also lets Codex change `.git/hooks` and `.git/config`, and a hook runs outside the sandbox the next time you commit. |
+| `CODEX_GIT_WRITE` | `on` | Lets Codex write the repository's git folder, so `git add` and `git commit` work without hitting sandbox retries (`off` keeps `.git` read-only). |
 | `CODEX_PERSISTENT` | `off` | Codex persistent mode: GPT-6.3 Astra keeps working on one request for hours, up to a day, in place of the `/effort` level, and Kael waits up to 24 hours for a quiet Codex turn instead of `CODE_IDLE_TIMEOUT_SECS`. A model without the mode uses its default effort. `/persistent on\|off` changes it for one session. |
 
 ## Programs and updates
@@ -184,7 +189,7 @@ carried out, leave the mode first.
 | `CLAUDE_BIN`, `CODEX_BIN`, `GROK_BIN`, `GEMINI_BIN`, `AGY_BIN`, `DSH_BIN` | found on `PATH` | Paths, only if a tool is not on your `PATH`. |
 | `KAEL_GEMINI_CLI`, `GEMINI_FLAVOR` | automatic (`agy` when installed, else `gemini` if configured) | Overrides which Gemini CLI runs: `gemini` (`gemini-cli`) or `agy` (`antigravity`). `KAEL_GEMINI_CLI` wins when both are set. |
 | `PAGER` | `less -R` | What `/diff` pipes long output through on a terminal. |
-| `VISUAL`, `EDITOR` | `vi` | The editor of `/edit` and `/memory`. `VISUAL` wins over `EDITOR`. |
+| `VISUAL`, `EDITOR` | `vi` | The editor of `/edit` and `/init`. `VISUAL` wins over `EDITOR`. |
 | `KAEL_UPDATE_CHECK` | `on` | Says at startup when a newer Kael is on main (checked at most once a day). `off` disables it. |
 | `KAEL_SOURCE_DIR` | found automatically | The checkout `/update` uses, only if it cannot locate the installed source. |
 
@@ -219,10 +224,8 @@ shell; a line in the file alone has no effect.
 | `KAEL_VIM` | `1` for vim keys in the input box (Esc enters normal mode for h j k l; i, a or o to type again; while a turn is running, Esc still stops the turn). |
 | `KAEL_INLINE` | `1` keeps the conversation in the terminal's scrollback with no side panel (easier for screen readers). |
 | `KAEL_CLASSIC_UI` | Set to anything to use the plain line-by-line interface instead of the full screen. MCP forms can't be answered there. |
-| `KAEL_SHOW_THINKING` | `1` shows the model's reasoning at start. `/thinking` changes it in a session. Claude (2.1.339 or newer) and Codex send a summary of it, and only while this is on. Your own `model_reasoning_summary` in Codex's config still decides for Codex. |
 | `KAEL_SHOW_NARRATION` | `1` prints what the model says between tool calls into the scrollback. |
 | `KAEL_CODE_GUTTER` | `1` adds the speaker column beside an answer printed outside the interactive screen (pipes, `-p`). Off so plain output stays flush left. |
-| `KAEL_TOOL_ROWS` | `all` prints every tool call as it comes, with its result and an edit's diff, instead of one row per run. |
 | `KAEL_KEYBINDINGS` | Your keybindings file. The default is `~/.config/kael/keybindings`; an older `~/.config/jev-router/keybindings` is still read when that one is missing. |
 | `KAEL_LOG_MAX_MB` | Log rotation size in MB. Default `50`; `0` disables rotation. |
 | `CODEX_HOME` | Codex's home folder, so both the CLI and its telemetry reader see it. |

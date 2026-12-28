@@ -8,6 +8,7 @@
 //! the 401 for about 35 seconds. An availability probe must therefore ask
 //! `codex login status` instead of discovering this by running a turn.
 
+use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, MutexGuard};
 
 use serde_json::Value;
@@ -32,6 +33,8 @@ mod tests;
 struct TurnState {
     /// The turn being run, set by [`Backend::stdin_payload`].
     request: Option<TurnRequest>,
+    /// The server's version, or nothing where it didn't say one.
+    version: String,
     thread_id: Option<String>,
     turn_id: Option<String>,
     /// The reasoning summary this turn asks for (see [`app_server::summary_for`]); `None` leaves
@@ -47,6 +50,8 @@ struct TurnState {
     outbound: Vec<String>,
     /// The last `thread/tokenUsage/updated`.
     token_usage: Value,
+    /// What a resumed thread had consumed before this turn (see [`CodexBackend::turn_usage`]).
+    used_before: Value,
     /// The last error the server will not retry, for a turn that fails without one.
     last_error: Option<String>,
     /// The files each patch changes, by item id, for its approval question.
@@ -71,6 +76,8 @@ struct TurnState {
     steers: std::collections::HashMap<u64, String>,
     /// How many `turn/steer` requests this turn has sent.
     next_steer_id: u64,
+    /// See [`Backend::set_unattended`]; `None`: as the turn's mode says.
+    unattended: Option<bool>,
 }
 
 /// `on`, `true`, `yes` or `1`, in any case.
@@ -87,13 +94,18 @@ pub struct CodexBackend {
     /// [`CodexBackend::workspace_write_config`].
     network: bool,
     /// Let commands in the `workspace-write` sandbox write the repository's git folder, so
-    /// `git add` and `git commit` work (`CODEX_GIT_WRITE`). Off by default: it also opens
-    /// `.git/hooks` and `.git/config`; see [`CodexBackend::workspace_write_config`].
+    /// `git add` and `git commit` work (`CODEX_GIT_WRITE`). On unless set to a value other than on;
+    /// it also opens `.git/hooks` and `.git/config`, which `auto_guard` checks in `auto` mode. See
+    /// [`CodexBackend::workspace_write_config`].
     git_write: bool,
     /// Interior mutability because [`Backend::parse_line`] takes `&self`. It is reset by
     /// every [`Backend::stdin_payload`], so use one backend per turn: two turns streaming
     /// through the same instance at once would mix their answers.
     state: Mutex<TurnState>,
+    /// The server can go without one plugin and have the others (see [`super::leaves_out`]).
+    leaves_out_one: AtomicBool,
+    /// The held plugins because of which the thread goes without all, since this Codex can't go without only them.
+    misses_plugins: Mutex<Vec<String>>,
     /// The attached servers (the planner's delegate tool, the plan), sent in the thread's
     /// `config`.
     mcp: Vec<McpAttachment>,
@@ -105,6 +117,8 @@ pub struct CodexBackend {
     persistent: bool,
     /// Ask for streamed `item/agentMessage/delta` previews.
     streaming: bool,
+    /// The turn goes on in a copy of its thread (see [`Backend::copy_session`]).
+    copies: bool,
     /// Whether the person reads the reasoning (`/thinking`); `None` leaves it to Codex.
     show_thinking: Option<bool>,
     /// Codex's `sessions` folder, where each thread's rollout records the size of its last
@@ -125,7 +139,7 @@ impl CodexBackend {
             kael_shared::infrastructure::env_file::lookup("CODEX_SANDBOX").unwrap_or_else(|| DEFAULT_SANDBOX.into()),
         )
         .with_network(kael_shared::infrastructure::env_file::lookup("CODEX_NETWORK").is_none_or(|v| is_on(&v)))
-        .with_git_write(kael_shared::infrastructure::env_file::lookup("CODEX_GIT_WRITE").is_some_and(|v| is_on(&v)))
+        .with_git_write(kael_shared::infrastructure::env_file::lookup("CODEX_GIT_WRITE").is_none_or(|v| is_on(&v)))
         .with_persistent(kael_shared::infrastructure::env_file::lookup("CODEX_PERSISTENT").is_some_and(|v| is_on(&v)))
         .with_sessions_dir(super::codex_plan::codex_home().map(|h| h.join("sessions")));
         Self { watch_settings: true, ..codex }
@@ -133,7 +147,7 @@ impl CodexBackend {
 
     /// Explicit binary and sandbox, for tests and callers that do not read the env.
     pub fn new(bin: impl Into<String>, sandbox: impl Into<String>) -> Self {
-        Self { bin: bin.into(), sandbox: sandbox.into(), network: false, git_write: false, state: Mutex::new(TurnState::default()), mcp: Vec::new(), effort: None, persistent: false, streaming: false, show_thinking: None, sessions_dir: None, watch_settings: false }
+        Self { bin: bin.into(), sandbox: sandbox.into(), network: false, git_write: false, state: Mutex::new(TurnState::default()), leaves_out_one: AtomicBool::new(false), misses_plugins: Mutex::default(), mcp: Vec::new(), effort: None, persistent: false, streaming: false, copies: false, show_thinking: None, sessions_dir: None, watch_settings: false }
     }
 
     /// Allow network access inside the `workspace-write` sandbox.
@@ -180,7 +194,7 @@ impl Backend for CodexBackend {
 
     fn command(&self, req: &TurnRequest) -> Command {
         let mut cmd = Command::new(&self.bin);
-        self.app_server_args(&mut cmd);
+        self.app_server_args(&mut cmd, &req.dir);
         cmd.current_dir(&req.dir);
         cmd
     }
@@ -201,6 +215,10 @@ impl Backend for CodexBackend {
 
     fn interactive(&self) -> bool {
         true
+    }
+
+    fn set_unattended(&self, unattended: Option<bool>) {
+        self.state().unattended = unattended;
     }
 
     /// `turn/steer` adds a typed message to the running turn, as Claude Code's stdin does.
@@ -244,6 +262,11 @@ impl Backend for CodexBackend {
 
     fn attach_mcp(&mut self, mcp: &McpAttachment) {
         self.mcp.push(mcp.clone());
+    }
+
+    fn copy_session(&mut self, _started_in: Option<&std::path::Path>) -> bool {
+        self.copies = true;
+        true
     }
 
     fn set_effort(&mut self, effort: crate::Effort) {

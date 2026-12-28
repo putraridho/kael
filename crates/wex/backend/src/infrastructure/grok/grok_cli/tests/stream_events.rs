@@ -109,3 +109,14 @@ fn junk_and_housekeeping_lines_are_ignored() {
     assert!(backend().parse_line(r#"{"type":"system","subtype":"init"}"#).is_empty());
     assert!(backend().parse_line(r#"{"type":"user","message":{"content":[]}}"#).is_empty());
 }
+
+#[test]
+fn a_headless_copy_is_named_by_the_first_line() {
+    let init = |id: &str| format!(r#"{{"type":"system","subtype":"init","session_id":"{id}"}}"#);
+    let mut b = backend();
+    b.copy_session(None);
+    assert_eq!(b.parse_line(&init("copy")), vec![Event::Copied("copy".into())]);
+    assert!(b.parse_line(&init("")).is_empty() && backend().parse_line(&init("s")).is_empty());
+    let gone = r#"{"type":"result","is_error":true,"errors":["No session found with ID: 1-2. Sessions saved elsewhere: run `grok login`"]}"#;
+    assert_eq!(b.parse_line(gone), vec![Event::Failed { message: crate::LOST_THREAD.into() }]);
+}

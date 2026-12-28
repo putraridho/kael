@@ -6,10 +6,10 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use kael_embed::{build_desktop_engine, record_trial_turn_in_audit_log, state_dir, Cancel, Engine, Mode, Pin, Surface, TrialFacts, TurnStatus, Ui};
+use kael_embed::{build_desktop_engine, record_trial_turn_in_audit_log, state_dir, workers_skipped, Cancel, Engine, Mode, Pin, Settings, Surface, TrialFacts, TurnStatus, Ui};
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
 use super::peer::Peer;
@@ -20,13 +20,14 @@ const MODES: [(Mode, &str, &str, &str); 4] = [
     (Mode::Ask, "ask", "Ask", "Ask before editing or running commands"),
     (Mode::Edit, "edit", "Edit", "Edit files without asking; ask before commands"),
     (Mode::Plan, "plan", "Plan", "Read and plan only"),
-    (Mode::Auto, "auto", "Auto", "Run without asking"),
+    (Mode::Auto, "auto", "Auto", "Work alone: ask nothing, skip what is too risky"),
 ];
 
 struct Session {
     dir: PathBuf,
     engine: tokio::sync::Mutex<Engine>,
-    mode: Mutex<Mode>,
+    /// The mode picked in the editor, which the running turn hears of too.
+    mode: watch::Sender<Mode>,
     carry: Mutex<Vec<String>>,
     running: Mutex<Vec<Cancel>>,
     /// What of the settings files doesn't count, until the conversation has said so.
@@ -162,7 +163,7 @@ fn open(id: Id, new: NewSession, peer: Peer, sessions: Sessions, work: &mut Join
         let built = build_desktop_engine(dir.clone(), Mode::Ask, false, Pin::Auto, true).await;
         let engine = built.engine.with_surface(Surface::Acp);
         let session_id = format!("kael-{}-{}", std::process::id(), sessions.next.fetch_add(1, Ordering::Relaxed));
-        let session = Session { dir, engine: tokio::sync::Mutex::new(engine), mode: Mutex::new(Mode::Ask), carry: Mutex::default(), running: Mutex::default(), problems: Mutex::new(sessions.problems.to_vec()), unsure: sessions.unsure };
+        let session = Session { dir, engine: tokio::sync::Mutex::new(engine), mode: watch::Sender::new(Mode::Ask), carry: Mutex::default(), running: Mutex::default(), problems: Mutex::new(sessions.problems.to_vec()), unsure: sessions.unsure };
         sessions.open.lock().unwrap_or_else(PoisonError::into_inner).insert(session_id.clone(), Arc::new(session));
         let available_modes = MODES.iter().map(|&(_, id, name, description)| ModeInfo { id, name, description }).collect();
         peer.reply(id, SessionStarted { session_id, modes: Modes { current_mode_id: "ask", available_modes } });
@@ -176,7 +177,7 @@ fn set_mode(id: Id, wanted: Option<SetMode>, peer: &Peer, sessions: &Sessions) {
     });
     match found {
         Some((session, mode)) => {
-            *session.mode.lock().unwrap_or_else(PoisonError::into_inner) = mode;
+            session.mode.send_replace(mode);
             peer.reply(id, Empty {});
         }
         None => peer.fail(id, INVALID_PARAMS, "unknown session or mode"),
@@ -235,8 +236,35 @@ async fn run_prompt(session: Arc<Session>, session_id: String, typed: String, wh
     if cancel.is_cancelled() {
         return StopReason::Cancelled;
     }
-    let mode = *session.mode.lock().unwrap_or_else(PoisonError::into_inner);
-    engine.set_mode(mode);
+    let picked = session.mode.subscribe();
+    engine.set_mode(*picked.borrow());
+    let before = engine.settings();
+    let (news, heard) = watch::channel(before.clone());
+    engine.follow_settings(Some(heard));
+    let stop_reason = tokio::select! {
+        stop_reason = run_followed(&session, &mut engine, session_id, typed, whole, peer, cancel) => stop_reason,
+        () = pass_on(picked, &news) => StopReason::Cancelled,
+    };
+    let mut after = before.clone();
+    after.mode = *session.mode.borrow();
+    engine.take_settings(&before, after);
+    stop_reason
+}
+
+/// Tell the turn that hears of `news` each mode that is `picked`. Never ends.
+async fn pass_on(mut picked: watch::Receiver<Mode>, news: &watch::Sender<Settings>) {
+    loop {
+        let mode = *picked.borrow_and_update();
+        news.send_if_modified(|settings| std::mem::replace(&mut settings.mode, mode) != mode);
+        if picked.changed().await.is_err() {
+            return std::future::pending().await;
+        }
+    }
+}
+
+/// The turn itself, which goes by the modes that are picked while it runs.
+async fn run_followed(session: &Session, engine: &mut Engine, session_id: String, typed: String, whole: String, peer: Peer, cancel: Cancel) -> StopReason {
+    let mode = engine.mode();
     let mut ui = AcpUi::new(peer, session_id, session.dir.clone(), mode);
     let problems = std::mem::take(&mut *session.problems.lock().unwrap_or_else(PoisonError::into_inner));
     ui.settings_problems(&problems);
@@ -249,7 +277,7 @@ async fn run_prompt(session: Arc<Session>, session_id: String, typed: String, wh
         ui.compacting(percent);
         let summary_prompt = engine.compact_prompt(None);
         let summary_report = {
-            let context = engine.summary_context();
+            let context = engine.summary_context(None);
             let mut compact_ui = CompactUi;
             context.engine.run_cancellable(&summary_prompt, &mut compact_ui, &cancel).await
         };
@@ -274,8 +302,10 @@ async fn run_prompt(session: Arc<Session>, session_id: String, typed: String, wh
         let carry = session.carry.lock().unwrap_or_else(PoisonError::into_inner);
         with_carry(&carry, &whole)
     };
+    engine.judge_by(&whole);
     let started = std::time::Instant::now();
-    let report = engine.run_cancellable(&sent, &mut ui, &cancel).await;
+    let mut report = engine.run_cancellable(&sent, &mut ui, &cancel).await;
+    report.skipped.extend(workers_skipped(engine));
     if report.status == TurnStatus::Answered {
         session.carry.lock().unwrap_or_else(PoisonError::into_inner).clear();
     }

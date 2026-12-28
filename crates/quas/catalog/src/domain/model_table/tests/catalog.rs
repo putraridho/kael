@@ -18,9 +18,9 @@ fn default_chains_put_every_measured_model_before_any_unmeasured_one() {
     use crate::domain::evidence::{measured, tiers, Basis};
     for t in TaskType::ALL {
         for vh in [false, true] {
-            let chain = default_chain(t, vh);
+            let chain: Vec<_> = default_chain(t, vh).into_iter().filter(|s| !vh || s.provider != ProviderId::OpenCodeGo).collect();
             let first_unmeasured = chain.iter().position(|s| measured(s, Basis::Task(t)).is_none()).unwrap_or(chain.len());
-            assert!(chain[first_unmeasured..].iter().all(|s| measured(s, Basis::Task(t)).is_none()), "{t} very_hard={vh}");
+            assert!(chain[first_unmeasured..].iter().all(|s| measured(s, Basis::Task(t)).is_none()), "{t} very_hard={vh}, apart from Go, which then comes last");
             assert!(chain[first_unmeasured..].windows(2).all(|w| w[0].tier >= w[1].tier), "{t}: unmeasured models go by tier");
             assert!(chain.iter().all(|s| tiers(t).contains(&s.tier) && s.routed), "{t}");
         }
@@ -87,10 +87,10 @@ fn very_hard_only_models_need_very_hard() {
 }
 
 #[test]
-fn allowed_for_blocks_security_on_deepseek_grok_and_uncensored_hosts_for_every_task() {
+fn allowed_for_blocks_security_on_deepseek_grok_go_and_uncensored_hosts_for_every_task() {
     for spec in models() {
         for t in TaskType::ALL {
-            let blocked = t == TaskType::Security && matches!(spec.provider, DeepSeek | Grok | ProviderId::Oathbreaker | ProviderId::NanoGpt);
+            let blocked = t == TaskType::Security && matches!(spec.provider, DeepSeek | Grok | ProviderId::OpenCodeGo | ProviderId::Oathbreaker | ProviderId::NanoGpt);
             assert_eq!(allowed_for(t, spec), !blocked, "{t} {}", spec.id);
         }
     }
@@ -116,6 +116,8 @@ fn every_provider_is_reachable_in_default_chains() {
         (Grok, "grok-4.7"),
         (Grok, "grok-4.6"),
         (Grok, "grok-4.5"),
+        (ProviderId::OpenCodeGo, "kimi-k3.1-pro"),
+        (ProviderId::OpenCodeGo, "glm-5.3-flash"),
     ] {
         assert!(find(p, id).is_some(), "missing {p}:{id}");
         assert!(
@@ -142,9 +144,9 @@ fn each_routing_off_rung_holds_its_tier_from_every_provider_that_has_one() {
 }
 
 #[test]
-fn only_deepseek_v4_pro_is_blind_to_attached_images() {
+fn only_deepseek_v4_pro_and_glm_5_3_are_blind_to_attached_images() {
     let blind: Vec<&str> = models().iter().filter(|m| !sees_images(m)).map(|m| m.id).collect();
-    assert_eq!(blind, ["deepseek-v4-pro"]);
+    assert_eq!(blind, ["deepseek-v4-pro", "glm-5.3"]);
 }
 
 #[test]

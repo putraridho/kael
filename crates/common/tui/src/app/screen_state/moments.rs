@@ -65,6 +65,11 @@ impl Moments {
         self.marks.get(key).map_or("", |m| m.before.as_str())
     }
 
+    /// What `key` currently shows (empty for a key never noted).
+    pub fn shows(&self, key: &str) -> &str {
+        self.marks.get(key).map_or("", |m| m.shows.as_str())
+    }
+
     /// Keep frames coming until `until`, if that is still to come at `now`.
     pub fn hold(&mut self, until: Instant, now: Instant) {
         if until <= now {

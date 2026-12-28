@@ -24,4 +24,10 @@ impl McpAttachment {
     pub fn quiet_tool(&self) -> Option<String> {
         self.quiet.as_ref().map(|tool| format!("mcp__{}__{tool}", self.name))
     }
+
+    /// Whether this server is safe to mount in Plan mode: either a quiet tool or a read-only
+    /// party inspection server (`--party-read-only`) that exposes no mutating tools.
+    pub fn allows_in_plan(&self) -> bool {
+        self.quiet.is_some() || self.args.iter().any(|a| a == "--party-read-only")
+    }
 }

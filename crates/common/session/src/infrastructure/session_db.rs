@@ -8,6 +8,8 @@
 //! The first open imports the JSON files and the marks file the store used to keep, then leaves
 //! them where they are as a backup.
 
+use std::borrow::Cow;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -16,8 +18,10 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
 use crate::domain::said::{Said, Sought};
 use crate::domain::saved_session::SavedSession;
+use crate::domain::session::Sessions;
+use crate::domain::session_name::NameSource;
 use crate::domain::session_meta::{Meta, MetaStore};
-use crate::infrastructure::{plan_db, saved_session_wire};
+use crate::infrastructure::{plan_db, saved_session_wire, task_db};
 
 /// The database file, in the state folder.
 pub const DB_FILE: &str = "sessions.db";
@@ -81,6 +85,11 @@ CREATE VIRTUAL TABLE IF NOT EXISTS sessions_text USING fts5 (key UNINDEXED, text
 /// program ignores the table (and does not know the index may lag).
 const UNINDEXED: &str = "CREATE TABLE IF NOT EXISTS sessions_unindexed (id INTEGER PRIMARY KEY);";
 
+/// The ids that providers' CLIs gave the conversations of saved sessions, also those a session no
+/// longer goes on with: a chat of one of these is Kael's, not one started in the provider's app.
+/// Not part of the layout number, like [`UNINDEXED`].
+const CLI_THREADS: &str = "CREATE TABLE IF NOT EXISTS cli_threads (id TEXT PRIMARY KEY) WITHOUT ROWID;";
+
 /// One stored session.
 #[derive(Debug, Clone)]
 pub struct Row {
@@ -135,7 +144,11 @@ pub fn open(state_dir: &Path) -> std::io::Result<Connection> {
             path.display()
         )));
     }
-    conn.execute_batch(UNINDEXED).and_then(|()| conn.execute_batch(plan_db::TABLE)).map_err(io)?;
+    conn.execute_batch(UNINDEXED)
+        .and_then(|()| conn.execute_batch(CLI_THREADS))
+        .and_then(|()| conn.execute_batch(plan_db::TABLE))
+        .and_then(|()| conn.execute_batch(task_db::TABLE))
+        .map_err(io)?;
     if version < SCHEMA {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(io)?;
         let again: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(io)?;
@@ -332,6 +345,9 @@ fn insert(conn: &Connection, key: &Path, saved: &SavedSession, rev: u64) -> std:
     )
     .and_then(|mut stmt| stmt.execute(params![key, saved.project, to_i64(saved.saved_ms), to_i64(saved.sessions.turns() as u64), to_i64(rev), body, title, providers, mark_key]))
     .map_err(io)?;
+    for id in saved.sessions.ids.values() {
+        note_thread(conn, id)?;
+    }
     conn.prepare_cached("INSERT OR IGNORE INTO sessions_unindexed (id) SELECT id FROM sessions WHERE key = ?1")
         .and_then(|mut stmt| stmt.execute(params![key]))
         .map_err(io)?;
@@ -381,23 +397,28 @@ fn to_u64(n: i64) -> u64 {
 /// session). When the stored session has moved on since (another program saved it), the
 /// save goes to `fork_key()` instead, so neither side's turns are lost. The mode the stored
 /// session was left in stays: only [`leave_in`] changes it, for a program that has the session
-/// open too may not have heard of it.
+/// open too may not have heard of it. So does its name, unless this program changed its own.
 pub fn save(conn: &mut Connection, key: &Path, saved: &SavedSession, base: Option<u64>, fork_key: impl Fn(&Connection) -> PathBuf) -> std::io::Result<Written> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(io)?;
-    let stored: Option<i64> = tx
-        .query_row("SELECT rev FROM sessions WHERE key = ?1", params![key_text(key)], |r| r.get(0))
-        .optional()
-        .map_err(io)?;
-    let kept = left_in(&tx, key)?;
-    let written = match (stored.map(to_u64), base) {
+    let left = "SELECT rev, json_extract(body, '$.mode'), json_extract(body, '$.sessions.name'), json_extract(body, '$.sessions.name_source') FROM sessions WHERE key = ?1";
+    let stored: Option<(i64, [Option<String>; 3])> =
+        tx.query_row(left, params![key_text(key)], |r| Ok((r.get(0)?, [r.get(1)?, r.get(2)?, r.get(3)?]))).optional().map_err(io)?;
+    let written = match (stored.as_ref().map(|(rev, _)| to_u64(*rev)), base) {
         (None, _) => Written { key: key.to_path_buf(), rev: 1 },
         (Some(now), Some(read)) if now == read => Written { key: key.to_path_buf(), rev: now + 1 },
         _ => Written { key: fork_key(&tx), rev: 1 },
     };
-    match kept.filter(|mode| written.key == key && saved.mode != Some(*mode)) {
-        Some(mode) => insert(&tx, &written.key, &SavedSession { mode: Some(mode), ..saved.clone() }, written.rev)?,
-        None => insert(&tx, &written.key, saved, written.rev)?,
+    let mut saved = Cow::Borrowed(saved);
+    if let Some((_, [mode, name, source])) = stored.filter(|_| written.key == key) {
+        if let Some(mode) = mode.and_then(|m| m.parse().ok()).filter(|m| saved.mode != Some(*m)) {
+            saved.to_mut().mode = Some(mode);
+        }
+        let (name, source) = (name.as_deref(), source.as_deref().and_then(NameSource::parse));
+        if !saved.sessions.renamed && (saved.sessions.name(), saved.sessions.name_source()) != (name, source) {
+            saved.to_mut().sessions.restore_name(name, source);
+        }
     }
+    insert(&tx, &written.key, &saved, written.rev)?;
     tx.commit().map_err(io)?;
     Ok(written)
 }
@@ -455,10 +476,25 @@ pub fn rename(conn: &mut Connection, key: &Path, name: &str) -> std::io::Result<
 /// Keeps `mode` as the one the session stored under `key` was left in. The revision stays, so a
 /// turn that runs in it somewhere else still saves here and not in a second session.
 pub fn leave_in(conn: &mut Connection, key: &Path, mode: Mode) -> std::io::Result<bool> {
+    amend(conn, key, |saved| saved.mode.replace(mode) != Some(mode))
+}
+
+/// Has `rename` name the session stored under `key`, with the turns it has by now. The revision
+/// stays, as in [`leave_in`].
+pub fn name_in(conn: &mut Connection, key: &Path, rename: impl FnOnce(&mut Sessions)) -> std::io::Result<bool> {
+    amend(conn, key, |saved| {
+        let was = saved.sessions.full_name().cloned();
+        rename(&mut saved.sessions);
+        saved.sessions.full_name() != was.as_ref()
+    })
+}
+
+/// Reads the session stored under `key` and writes it back as `change` leaves it (`false`: as it
+/// was), with nobody writing in between and at the revision it has. `false` when there is none.
+fn amend(conn: &mut Connection, key: &Path, change: impl FnOnce(&mut SavedSession) -> bool) -> std::io::Result<bool> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(io)?;
     let Some(mut row) = get(&tx, key)? else { return Ok(false) };
-    if row.saved.mode != Some(mode) {
-        row.saved.mode = Some(mode);
+    if change(&mut row.saved) {
         insert(&tx, key, &row.saved, row.rev)?;
     }
     tx.commit().map_err(io)?;
@@ -713,6 +749,21 @@ pub fn delete_many(conn: &mut Connection, keys: &[PathBuf]) -> std::io::Result<u
     Ok(found)
 }
 
+/// Keeps the id a provider's CLI gave one of Kael's conversations.
+pub fn note_thread(conn: &Connection, id: &str) -> std::io::Result<()> {
+    conn.prepare_cached("INSERT OR IGNORE INTO cli_threads (id) VALUES (?1)").and_then(|mut stmt| stmt.execute(params![id])).map_err(io)?;
+    Ok(())
+}
+
+/// Every id a provider's CLI gave a conversation of `project`'s sessions, and of any session saved
+/// since those ids are kept apart.
+pub fn cli_threads(conn: &Connection, project: &str) -> std::io::Result<HashSet<String>> {
+    let sql = "SELECT id FROM cli_threads UNION SELECT each.value FROM sessions, json_each(sessions.body, '$.sessions.ids') AS each WHERE project = ?1 AND each.type = 'text'";
+    let mut stmt = conn.prepare(sql).map_err(io)?;
+    let ids = stmt.query_map(params![project], |r| r.get(0)).map_err(io)?.filter_map(Result::ok).collect();
+    Ok(ids)
+}
+
 /// The statements of one delete. The caller holds the transaction.
 fn delete_in(conn: &Connection, key: &Path) -> std::io::Result<bool> {
     let text = key_text(key);
@@ -832,6 +883,33 @@ mod tests {
         assert!(get(&db, &key).unwrap().is_none());
     }
 
+    #[test]
+    fn the_conversations_kael_had_stay_known_after_their_session_is_gone() {
+        let state = temp("threads");
+        let mut db = open(&state).unwrap();
+        let key = state.join("sessions/x/1-1.json");
+        let mut one = saved("/p", "hi", "ok", 1);
+        one.sessions.set_session_id(ProviderId::Codex, "first".into());
+        let rev = save(&mut db, &key, &one, None, |_| unreachable!()).unwrap().rev;
+        one.sessions.set_session_id(ProviderId::Codex, "second".into());
+        save(&mut db, &key, &one, Some(rev), |_| unreachable!()).unwrap();
+        delete(&mut db, &key).unwrap();
+        assert_eq!(cli_threads(&db, "/p").unwrap(), HashSet::from(["first".to_string(), "second".to_string()]));
+    }
+
+    #[test]
+    fn sessions_saved_before_their_conversations_were_kept_apart_count_too() {
+        let state = temp("old-threads");
+        let mut db = open(&state).unwrap();
+        for project in ["/p", "/other"] {
+            let mut one = saved(project, "hi", "ok", 1);
+            one.sessions.set_session_id(ProviderId::Grok, format!("of {project}"));
+            save(&mut db, &state.join(format!("sessions/{}/1-1.json", &project[1..])), &one, None, |_| unreachable!()).unwrap();
+        }
+        db.execute("DELETE FROM cli_threads", []).unwrap();
+        assert_eq!(cli_threads(&db, "/p").unwrap(), HashSet::from(["of /p".to_string()]));
+    }
+
     fn count(db: &Connection, table: &str) -> i64 {
         db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0)).unwrap()
     }
@@ -892,6 +970,27 @@ mod tests {
         save(&mut db, &key, &there, Some(2), |_| unreachable!()).unwrap();
         assert_eq!(get(&db, &key).unwrap().unwrap().saved.mode, Some(Mode::Plan), "nobody picked auto since");
         assert!(!leave_in(&mut db, &dir.join("sessions/a/none.json"), Mode::Ask).unwrap());
+    }
+
+    #[test]
+    fn a_session_named_from_elsewhere_keeps_its_turns_and_a_turn_from_elsewhere_still_lands_in_it() {
+        let dir = temp("name-in");
+        let mut db = open(&dir).unwrap();
+        let key = dir.join("sessions/a/1-1.json");
+        save(&mut db, &key, &saved("/p", "fix the parser", "done", 5), None, |_| unreachable!()).unwrap();
+        let other = Connection::open(dir.join(DB_FILE)).unwrap();
+        other.busy_timeout(Duration::ZERO).unwrap();
+        let named = name_in(&mut db, &key, |s| {
+            s.set_name(Some("Parser fix"));
+            assert!(other.execute("UPDATE sessions SET rev = rev + 1", []).is_err(), "nobody saves a turn between the read and the write");
+        });
+        assert!(named.unwrap());
+        let row = get(&db, &key).unwrap().unwrap();
+        assert_eq!((row.saved.sessions.name(), row.saved.sessions.turns(), row.saved.saved_ms, row.rev), (Some("Parser fix"), 1, 5, 1));
+        assert_eq!(summary(&db, &key).unwrap().unwrap().title, "Parser fix", "what the lists show");
+        let next = save(&mut db, &key, &saved("/p", "fix the parser", "done", 9), Some(1), |_| unreachable!()).unwrap();
+        assert_eq!((next.key.as_path(), next.rev), (key.as_path(), 2));
+        assert!(!name_in(&mut db, &dir.join("sessions/a/none.json"), |s| s.set_name(Some("x"))).unwrap());
     }
 
     #[test]

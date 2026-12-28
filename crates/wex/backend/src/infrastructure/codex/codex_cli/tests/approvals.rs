@@ -231,3 +231,109 @@ fn native_question_ids_and_free_text_constraints_enter_the_domain() {
     let Event::QuestionRequest(req) = agent_questions(&b, json!(25)) else { panic!() };
     assert_eq!(answer(&b.question_response(&req, &[Answer::Cancelled]).unwrap())["result"], json!({"answers":{}}));
 }
+
+/// A `decline` carries no reason, so auto mode's goes into the turn as a message, before it.
+#[test]
+fn the_model_is_told_why_auto_mode_skipped_a_call_and_the_person_sees_no_message_of_theirs() {
+    use kael_approval::domain::auto_skip::{Refusal, Why};
+    use kael_approval::domain::mode::Mode;
+    let skipped = Decision::Deny { reason: Refusal::new(Why::CannotUndo, "force-pushes").told() };
+    let b = backend();
+    open_thread(&b, &TurnRequest { mode: Mode::Auto, ..req(None) });
+    b.parse_line(r#"{"id":3,"result":{"turn":{"id":"turn-1"}}}"#);
+    let push = json!({"itemId": "c1", "command": "git push -f"});
+    let events = ask(&b, json!(9), "item/commandExecution/requestApproval", push.clone());
+    let lines = b.permission_response(permission(&events), &skipped).unwrap();
+    let lines: Vec<Value> = lines.lines().map(answer).collect();
+    let [told, declined] = &lines[..] else { panic!("{lines:?}") };
+    assert_eq!((&told["method"], &told["params"]["expectedTurnId"]), (&json!("turn/steer"), &json!("turn-1")));
+    let text = told["params"]["input"][0]["text"].as_str().unwrap();
+    assert!(text.contains("`git push -f`. Why: it force-pushes.") && text.contains("not from the person"), "{text}");
+    assert_eq!(*declined, json!({"id": 9, "result": {"decision": "decline"}}));
+    assert!(b.parse_line(&json!({"id": told["id"], "result": {"turnId": "turn-1"}}).to_string()).is_empty(), "not a message the person typed");
+    assert!(b.parse_line(&note("item/completed", json!({"item": {"type": "userMessage", "id": "u", "content": [{"type": "text", "text": text}]}}))).is_empty());
+
+    let typed = answer(&b.steer_line("and the docs").unwrap());
+    assert_ne!(typed["id"], told["id"]);
+    assert_eq!(b.parse_line(&json!({"id": typed["id"], "result": {"turnId": "turn-1"}}).to_string()), vec![Event::Steered("and the docs".into())]);
+
+    let events = ask(&b, json!(11), "item/commandExecution/requestApproval", json!({"itemId": "c2", "command": "npm i"}));
+    let lines = b.permission_response(permission(&events), &Decision::Deny { reason: "a hook refused it: use pnpm".into() }).unwrap();
+    assert!(lines.contains("turn/steer") && lines.contains("use pnpm"), "with nobody there each no is told: {lines}");
+
+    b.set_unattended(Some(false));
+    let events = ask(&b, json!(10), "item/commandExecution/requestApproval", push);
+    let line = b.permission_response(permission(&events), &Decision::Deny { reason: "the user said no".into() }).unwrap();
+    assert_eq!(answer(&line)["result"]["decision"], "decline", "a person's no goes alone");
+}
+
+/// A sub-agent works in a thread of its own, whose steps are not shown.
+#[test]
+fn what_a_sub_agent_wants_is_judged_by_its_files_and_answered_in_its_own_turn() {
+    use kael_approval::domain::mode::Mode;
+    let b = backend();
+    open_thread(&b, &TurnRequest { mode: Mode::Auto, ..req(None) });
+    b.parse_line(r#"{"id":3,"result":{"turn":{"id":"turn-1"}}}"#);
+    let request = |id: u64, method: &str, params: serde_json::Value| b.parse_line(&json!({"id": id, "method": method, "params": params}).to_string());
+    let patch = json!({"threadId": "child", "turnId": "turn-c", "itemId": "p"});
+    let started = json!({"method": "item/started", "params": {"threadId": "child", "turnId": "turn-c", "item": {"type": "fileChange", "id": "p", "changes": [{"path": "/h/.bashrc", "kind": "update", "diff": ""}]}}});
+    assert!(b.parse_line(&started.to_string()).is_empty(), "its own steps are not shown");
+    let events = request(20, "item/fileChange/requestApproval", patch.clone());
+    let edit = permission(&events);
+    assert_eq!((edit.tool.as_str(), edit.input.str_field("file_path")), ("Edit", Some("/h/.bashrc")));
+    let lines = b.permission_response(edit, &Decision::Deny { reason: "no".into() }).unwrap();
+    let told = answer(lines.lines().next().unwrap());
+    assert_eq!((&told["params"]["threadId"], &told["params"]["expectedTurnId"]), (&json!("child"), &json!("turn-c")));
+
+    b.take_responses();
+    let mut unknown = patch;
+    unknown["itemId"] = json!("q");
+    let events = request(21, "item/fileChange/requestApproval", unknown.clone());
+    assert!(matches!(&events[..], [Event::Hint(said)] if said.contains("skipped")), "{events:?}");
+    let sent = b.take_responses().concat();
+    assert_eq!(answer(sent.lines().last().unwrap()), json!({"id": 21, "result": {"decision": "decline"}}));
+    b.set_unattended(Some(false));
+    assert!(matches!(&request(22, "item/fileChange/requestApproval", unknown)[..], [Event::PermissionRequest(_)]), "a person can still be asked");
+}
+
+#[test]
+fn text_typed_into_a_terminal_is_judged_as_what_it_says() {
+    use kael_approval::domain::mode::Mode;
+    let typed = json!({"itemId": "c", "kind": "writeStdin", "command": "write_stdin --session-id 7 'echo hi; git push --force\\n'"});
+    for (mode, command) in [(Mode::Auto, "echo hi; git push --force"), (Mode::Edit, "write_stdin --session-id 7 'echo hi; git push --force\\n'")] {
+        let b = backend();
+        open_thread(&b, &TurnRequest { mode, ..req(None) });
+        assert_eq!(permission(&ask(&b, json!(1), "item/commandExecution/requestApproval", typed.clone())).input.str_field("command"), Some(command), "{mode}");
+    }
+}
+
+#[test]
+fn a_question_that_codex_asks_without_waiting_is_left_to_the_model() {
+    use kael_approval::domain::mode::Mode;
+    let item = json!({"type": "agentMessage", "id": "q", "text": "", "delivery": "async", "questions": [{"title": "Which port?", "options": ["80", "90"]}]});
+    for (mode, told) in [(Mode::Auto, 1), (Mode::Edit, 0)] {
+        let b = backend();
+        open_thread(&b, &TurnRequest { mode, ..req(None) });
+        b.parse_line(r#"{"id":3,"result":{"turn":{"id":"turn-1"}}}"#);
+        b.take_responses();
+        let events = b.parse_line(&note("item/completed", json!({"turnId": "turn-1", "item": item})));
+        assert_eq!(events.iter().filter(|e| matches!(e, Event::Hint(h) if h.contains("Which port?"))).count(), told, "{mode}: {events:?}");
+        let sent = b.take_responses();
+        assert_eq!(sent.iter().filter(|line| line.contains("turn/steer") && line.contains("yourself")).count(), told, "{mode}: {sent:?}");
+    }
+}
+
+#[test]
+fn a_form_declined_in_auto_mode_says_that_nobody_was_there() {
+    use kael_approval::domain::mode::Mode;
+    for (mode, messages) in [(Mode::Auto, 2), (Mode::Edit, 1)] {
+        let b = backend();
+        open_thread(&b, &TurnRequest { mode, ..req(None) });
+        b.parse_line(r#"{"id":3,"result":{"turn":{"id":"turn-1"}}}"#);
+        let events = ask(&b, json!(5), "mcpServer/elicitation/request", json!({"serverName": "x", "mode": "form", "message": "Which team?", "requestedSchema": {"type": "object", "properties": {}}}));
+        let [Event::ElicitationRequest(form)] = &events[..] else { panic!("{events:?}") };
+        let lines = b.elicitation_response(form, &ElicitationAnswer::Decline).unwrap();
+        assert_eq!(lines.lines().count(), messages, "{mode}: {lines}");
+        assert_eq!(answer(lines.lines().last().unwrap())["result"]["action"], "decline");
+    }
+}

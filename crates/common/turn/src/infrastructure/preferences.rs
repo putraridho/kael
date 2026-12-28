@@ -30,6 +30,8 @@ pub enum Flag {
     Routing,
     /// `/thinking on|off`: print the model's reasoning.
     Thinking,
+    /// `/tools minimal|detail`: fold tool calls into one row per run (minimal) or show every call.
+    Tools,
 }
 
 impl Flag {
@@ -38,6 +40,7 @@ impl Flag {
             Flag::Orchestrate => "orchestrate",
             Flag::Routing => "routing",
             Flag::Thinking => "thinking",
+            Flag::Tools => "tools",
         }
     }
 }
@@ -136,6 +139,7 @@ pub struct Saved {
     pub orchestrate: Option<bool>,
     pub routing: Option<bool>,
     pub thinking: Option<bool>,
+    pub tools: Option<bool>,
     /// The model `/settings uncensored` last picked.
     pub uncensored_model: Option<&'static kael_catalog::domain::model_table::ModelSpec>,
     pub pin: Option<Pin>,
@@ -167,6 +171,7 @@ impl Saved {
             orchestrate: load_flag(state_dir, Flag::Orchestrate),
             routing: load_flag(state_dir, Flag::Routing),
             thinking: load_flag(state_dir, Flag::Thinking),
+            tools: load_flag(state_dir, Flag::Tools),
             uncensored_model: {
                 kael_providers::infrastructure::uncensored_catalog::list_kept_catalogs(state_dir);
                 load_uncensored_model(state_dir)
@@ -229,7 +234,7 @@ mod tests {
     #[test]
     fn a_kept_flag_survives_and_a_bad_file_is_no_choice() {
         let d = dir("flags");
-        for flag in [Flag::Orchestrate, Flag::Routing, Flag::Thinking] {
+        for flag in [Flag::Orchestrate, Flag::Routing, Flag::Thinking, Flag::Tools] {
             assert_eq!(load_flag(&d, flag), None);
             save_flag(&d, flag, false).unwrap();
             assert_eq!(load_flag(&d, flag), Some(false));
@@ -297,6 +302,7 @@ mod tests {
         kael_approval::application::mode_store::save(&kael_shared::infrastructure::system_host::SystemHost, &d, Mode::Plan).unwrap();
         save_flag(&d, Flag::Orchestrate, false).unwrap();
         save_flag(&d, Flag::Thinking, true).unwrap();
+        save_flag(&d, Flag::Tools, true).unwrap();
         save_pin(&d, &Pin::Provider(ProviderId::Codex)).unwrap();
         save_effort(&d, EffortSetting::Fixed(Effort::High)).unwrap();
         save_verify(&d, &VerifyMode::Auto).unwrap();
@@ -307,6 +313,7 @@ mod tests {
                 orchestrate: Some(false),
                 routing: None,
                 thinking: Some(true),
+                tools: Some(true),
                 uncensored_model: None,
                 pin: Some(Pin::Provider(ProviderId::Codex)),
                 effort: Some(EffortSetting::Fixed(Effort::High)),

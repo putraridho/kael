@@ -10,6 +10,8 @@ mod deepseek;
 mod capabilities;
 mod effort;
 mod elicitation;
+mod fork;
+mod go_on;
 mod grok;
 mod inputs;
 mod paths;
@@ -57,7 +59,7 @@ pub(super) fn setup(acp: &mut Acp, mode: Mode, session: Option<&str>) {
     assert_eq!(
         sent["params"]["modeId"],
         match mode {
-            Mode::Ask => "default",
+            Mode::Ask | Mode::Auto => "default",
             Mode::Plan => "plan",
             _ => "accept-edits",
         }

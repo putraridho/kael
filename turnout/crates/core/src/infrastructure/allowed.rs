@@ -252,11 +252,12 @@ mod tests {
         let at = folder("back", true)?;
         let file = at.join(".claude/settings.local.json");
         std::fs::write(&file, TWO)?;
+        engine::workspace::trust_project_settings(&at);
         let (files, dir) = (SettingsFiles { home: None }, at.display().to_string());
         let shown = files.always_allowed(&dir, &[]);
         assert_eq!(shown.len(), 1);
         assert_eq!(shown[0].takes_back(), Some(dir.as_str()));
-        assert_eq!(shown[0].what, [rule("Bash(ls:*)"), rule("Bash(cargo test:*)"), What::Folder("/srv/data".into())]);
+        assert_eq!(shown[0].what, [rule("Bash(ls:*)"), rule("Bash(cargo test:*)")]);
         assert_eq!(files.take_back(&dir, &rule("Bash(ls:*)")), Ok(None));
         assert_eq!(files.take_back(&dir, &rule("Bash(ls:*)")), Ok(None), "gone already");
         assert_eq!(files.allow_again(&dir, &rule("Bash(ls:*)"), None), Ok(()));
@@ -275,6 +276,7 @@ mod tests {
         std::fs::write(at.join(".claude/settings.json"), allow("Bash(make:*)"))?;
         std::fs::write(home.join(".claude/settings.json"), allow("Read"))?;
         std::fs::write(other.join(".claude/settings.local.json"), allow("Bash(ls:*)"))?;
+        engine::workspace::trust_project_settings(&other);
         let files = SettingsFiles { home: Some(home.clone()) };
         let (dir, others) = (at.display().to_string(), other.display().to_string());
         let shown = files.always_allowed(&dir, std::slice::from_ref(&others));
@@ -334,7 +336,7 @@ mod tests {
         std::fs::create_dir_all(project.join(".claude"))?;
         std::fs::create_dir_all(&other)?;
         std::process::Command::new("git").arg("-C").arg(&project).args(["init", "-q"]).status()?;
-        std::fs::write(project.join(".claude/settings.local.json"), r#"{"permissions":{"additionalDirectories":["../shared"]}}"#)?;
+        engine::workspace::add_directory(&project, &other).map_err(std::io::Error::other)?;
         let (files, dir) = (SettingsFiles { home: None }, project.display().to_string());
         let shared = What::Folder(other.canonicalize()?.display().to_string());
         assert_eq!(files.always_allowed(&dir, &[])[0].what, std::slice::from_ref(&shared));
@@ -389,7 +391,7 @@ mod tests {
         }
         let git = |args: &[&str]| std::process::Command::new("git").arg("-C").arg(&root).args(args).status();
         let asks = |folder: &Path, roots: &str| std::fs::write(folder.join(".codex/config.toml"), format!("[sandbox_workspace_write]\nwritable_roots = [{roots}]\n"));
-        std::fs::write(sub.join(".claude/settings.local.json"), r#"{"permissions":{"additionalDirectories":["~/shared"]}}"#)?;
+        engine::workspace::add_directory(&sub, &home.join("shared")).map_err(std::io::Error::other)?;
         asks(&root, r#""~/shared", "~/far""#)?;
         asks(&sub, "")?;
         git(&["init", "-q"])?;

@@ -1,12 +1,13 @@
 //! Asking routing for the one model of an attempt, or the tier's best model when routing is off.
 
-use std::collections::{ HashMap,HashSet };
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use kael_catalog::domain::model_table::LADDER_TIERS;
 use kael_backend::{ProviderId};
 use kael_catalog::domain::model_table as catalog;
 use kael_catalog::domain::model_table::{find, ModelSpec, TaskType};
-use crate::application::guards::TurnFacts;
+use crate::application::guards::{CatchUps, TurnFacts};
+use kael_judgment::domain::security::{is_security_sensitive, security_reason};
 use kael_judgment::domain::want::CodeWant;
 use kael_routing::domain::decide as routing;
 use kael_routing::domain::decide::{NoRoute, Pin, PinOrigin, RouteDecision, RouteInput, RoutingState, SignalSource, Signals};
@@ -14,6 +15,9 @@ use kael_routing::domain::prompt_route::named;
 use crate::application::judged::Judged;
 use crate::domain::delivered_context::Outgoing;
 use crate::domain::effort::{lift_for, EffortFacts};
+use crate::domain::go_rule::{KeptFromGo, ANOTHER_WAY};
+use crate::domain::mcp_access;
+use crate::domain::plan_notes;
 use crate::domain::route_facts::RouteFacts;
 use super::attempt::Chosen;
 use super::plan_orchestration::Applied;
@@ -72,7 +76,11 @@ impl Engine {
             chosen => chosen,
         };
         chosen.map_err(|e| match (e, self.asked.avoid_summary()) {
-            (NoRoute::NothingUsable { task }, Some(avoided)) => NoRoute::Asked { why: format!("{avoided}, and nothing else can take this {task} turn") },
+            (NoRoute::NothingUsable { task }, Some(avoided)) => {
+                let kept = self.kept_from_go(input.judged, input.signals, input.now).filter(|_| !self.asked.rules_out(ProviderId::OpenCodeGo, ""));
+                let go = kept.map(|kept| format!(", and opencode-go is left out ({})", kept.clause())).unwrap_or_default();
+                NoRoute::Asked { why: format!("{avoided}{go}, and nothing else can take this {task} turn") }
+            }
             (e, _) => e,
         })
     }
@@ -91,6 +99,64 @@ impl Engine {
     /// Whether `model` sees this turn's attached images; every model does when none are attached.
     fn sees_attached(&self, provider: ProviderId, model: &str) -> bool {
         self.images.is_empty() || find(provider, model).is_none_or(catalog::sees_images)
+    }
+
+    /// Whether there is a key for OpenCode's Go plan, whatever it is worth now.
+    pub(super) fn has_go_key(&self) -> bool {
+        self.runtime.avail.iter().any(|a| a.provider == ProviderId::OpenCodeGo && a.state != kael_providers::domain::availability::State::NoKey)
+    }
+
+    /// Why OpenCode's Go plan, which is ready, takes no part in this turn by itself.
+    pub(super) fn kept_from_go(&self, judged: &Judged, signals: Option<&Signals>, now: u64) -> Option<KeptFromGo> {
+        self.runtime.usable(now).has_provider(ProviderId::OpenCodeGo).then(|| self.security_here(judged, signals))?
+    }
+
+    /// Whether the person's message is security work, whatever Kael wrote around it.
+    fn asked_for_security(&self, judged: &Judged, signals: Option<&Signals>) -> bool {
+        self.work.alone.is_none() && judged.is_security_by(signals)
+    }
+
+    /// The security work in the message or in what was typed since, else what the conversation had.
+    fn security_here(&self, judged: &Judged, signals: Option<&Signals>) -> Option<KeptFromGo> {
+        let typed = || self.work.typed.iter().find(|text| is_security_sensitive(text)).map(|text| security_reason(text, "what you typed meanwhile", false));
+        let work = self.asked_for_security(judged, signals).then(|| self.reads_as_security("your message")).or_else(typed);
+        work.map(KeptFromGo::Work).or_else(|| self.sessions.security().map(|how| KeptFromGo::Before(how.to_string())))
+    }
+
+    /// What makes the message, which the person knows as `place`, security work.
+    fn reads_as_security(&self, place: &str) -> String {
+        security_reason(&self.work.text, if self.work.text.starts_with(plan_notes::CARRY_OUT) { "the plan" } else { place }, true)
+    }
+
+    /// Remember that a turn which a model started on, `asked` or told since of security work, had some.
+    pub(super) fn note_security(&mut self, asked: bool) {
+        let typed = || self.work.typed.iter().find(|text| is_security_sensitive(text)).map(|text| security_reason(text, "an earlier message", false));
+        if let Some(how) = asked.then(|| self.reads_as_security("an earlier message")).or_else(typed) {
+            self.sessions.had_security(how);
+        }
+    }
+
+    /// What the person is told, when nothing can take the turn, of a rule that keeps a provider
+    /// out of it: sentences, or nothing.
+    pub(super) fn left_out(&self, judged: &Judged, signals: Option<&Signals>, error: &NoRoute, now: u64) -> String {
+        let barred = if self.runtime.usable(now).has_provider(ProviderId::OpenCodeGo) { "deepseek, grok or opencode-go" } else { "deepseek or grok" };
+        match (error, self.kept_from_go(judged, signals, now)) {
+            (NoRoute::NothingUsable { .. }, Some(kept @ KeptFromGo::Before(_))) => kept.sentence(),
+            (NoRoute::NothingUsable { task: TaskType::Security }, _) => match self.sessions.security().filter(|_| self.work.alone.is_some()) {
+                Some(how) => format!("Security work never goes to {barred}, and this conversation had some ({how})."),
+                None => format!("Security work never goes to {barred}: {}{ANOTHER_WAY}.", self.reads_as_security("your message")),
+            },
+            (NoRoute::NothingUsable { .. }, Some(kept)) => kept.sentence(),
+            _ => String::new(),
+        }
+    }
+
+    /// Said once before `provider`, which the person pinned, is sent this turn: when it is Go, and
+    /// the conversation had security work.
+    pub(super) fn go_hears_of_security_work(&mut self, provider: ProviderId) -> Option<String> {
+        let how = self.sessions.security().filter(|_| provider == ProviderId::OpenCodeGo)?.to_string();
+        let told = format!("[opencode-go] gets what was said and done before, and that has security work in it ({how}). `/model auto` keeps it out");
+        self.sessions.go_untold().then_some(told)
     }
 
     /// The pin this turn follows: a model the message asks for, else the `/model` or team pin.
@@ -114,8 +180,18 @@ impl Engine {
     }
 
     /// One route decision. `set_aside` says why the target asked for cannot take the turn,
-    /// which then routes automatically.
+    /// which then routes automatically. When nothing can take a turn that is security work only by
+    /// what Kael wrote, the person's words decide, unless the conversation had such work: then what
+    /// Kael sends along tells of it, and only a pinned OpenCode Go gets that.
     fn choose_asked(&mut self, input: ChooseInput<'_>, set_aside: Option<String>) -> Result<Chosen, NoRoute> {
+        let found = self.choose_once(input, set_aside.clone());
+        let told = self.sessions.security().is_some() && self.effective_pin().0.provider() != Some(ProviderId::OpenCodeGo);
+        let Some(alone) = self.work.alone.clone().filter(|_| found.is_err() && !told) else { return found };
+        let signals = alone.signals(&self.work.text);
+        self.choose_once(ChooseInput { judged: &alone, signals: signals.as_ref(), ..input }, set_aside)
+    }
+
+    fn choose_once(&mut self, input: ChooseInput<'_>, set_aside: Option<String>) -> Result<Chosen, NoRoute> {
         let ChooseInput { judged, signals, prompt, base, excluded, attempts, pin_released, failed, now } = input;
         self.git_snapshot = None;
         let conversation = self.start_conversation();
@@ -123,9 +199,14 @@ impl Engine {
         let after_failure = failed.filter(|_| asks_pin.is_some() && pin_released);
         let routes_itself = pin_released || set_aside.is_some();
         let (pin, pin_origin) = if routes_itself { (Pin::Auto, PinOrigin::User) } else { self.effective_pin() };
+        let kept = self.kept_from_go(judged, signals, now);
+        let on_go = pin.provider() == Some(ProviderId::OpenCodeGo);
+        let kept = kept.filter(|kept| !on_go || pin_origin == PinOrigin::Team || matches!(kept, KeptFromGo::Work(_)));
+        let fits_go = |provider| provider != ProviderId::OpenCodeGo || kept.is_none();
         if let Judged::Legacy(want) = judged {
-            let usable = self.runtime.usable(now).filter(|provider, model| !self.asked.rules_out(provider, model) && self.reaches_session_dirs(provider) && self.sees_attached(provider, model));
-            let chosen = self.legacy_choice(want, base, &pin, pin_origin, excluded, &usable)?;
+            let usable = self.runtime.usable(now).filter(|provider, model| fits_go(provider) && !self.asked.rules_out(provider, model) && self.reaches_session_dirs(provider) && self.sees_attached(provider, model));
+            let refused = kept.as_ref().filter(|_| on_go).map(KeptFromGo::clause);
+            let chosen = self.legacy_choice(want, base, (&pin, pin_origin), refused, excluded, &usable)?;
             let provider = chosen.spec.provider;
             let catch_ups = self.privacy_catch_ups(&catalog::Usable::all_of([provider]));
             let turn = TurnFacts {
@@ -140,11 +221,19 @@ impl Engine {
             self.guards.privacy_allows(provider, &turn, now).map_err(|why| NoRoute::Refused { why })?;
             return Ok(chosen);
         }
+        let (mut pin, mut pin_origin, mut kept_note) = (pin, pin_origin, None);
+        if let Some(kept) = kept.as_ref().filter(|_| on_go) {
+            if pin_origin == PinOrigin::User {
+                return Err(NoRoute::PinUnusable { what: format!("pinned {pin} cannot be used: {}{ANOTHER_WAY}", kept.clause()) });
+            }
+            kept_note = Some(format!("{} pin to {pin} skipped: {}", self.team_file(), kept.clause()));
+            (pin, pin_origin) = (Pin::Auto, PinOrigin::User);
+        }
         let usable = self.runtime.usable(now).without(excluded).filter(|provider, model| {
-            !self.asked.rules_out(provider, model) && self.reaches_session_dirs(provider) && self.sees_attached(provider, model)
+            fits_go(provider) && !self.asked.rules_out(provider, model) && self.reaches_session_dirs(provider) && self.sees_attached(provider, model)
                 && self.quality.retry_floor.is_none_or(|floor| find(provider, model).is_some_and(|m| m.tier >= floor))
         });
-        let mut named_servers = crate::domain::mcp_access::named_in((self.mcp_discovery)(&self.dir), prompt);
+        let mut named_servers = mcp_access::named_in((self.mcp_discovery)(&self.dir, prompt), prompt);
         if named_servers.iter().any(|server| server.providers.contains(&ProviderId::Grok)) && !(self.backend_factory)(ProviderId::Grok).supports_mcp() {
             named_servers.iter_mut().for_each(|server| server.providers.retain(|provider| *provider != ProviderId::Grok));
         }
@@ -189,20 +278,25 @@ impl Engine {
         };
         self.guards.set_fundings(self.runtime.fundings.clone());
         let restricted = self.guards.restrict(&usable, &turn).map_err(|why| NoRoute::Refused { why })?;
-        if let Some((p, why)) = asks_pin.as_ref().filter(|_| !routes_itself).and_then(Pin::provider).and_then(|p| restricted.blocked.iter().find(|(b, _)| *b == p)) {
+        if let Some((p, why)) = asks_pin.as_ref().or((pin_origin == PinOrigin::User).then_some(&pin)).filter(|_| !routes_itself).and_then(Pin::provider).and_then(|p| restricted.blocked.iter().find(|(b, _)| *b == p)) {
             return Err(NoRoute::PinUnusable { what: format!("your privacy rules keep this turn from {p}: {why}") });
         }
         if attempts == 0 {
             self.guards.audit_blocked(&restricted.blocked, now);
         }
+        let kept_from_own = restricted.blocked.iter().find(|(p, _)| attempts == 0 && self.sessions.own_chat_of(*p).is_some());
+        let kept_from_own = kept_from_own.map(|(p, why)| format!("your privacy rules keep this chat from {p}: {why}"));
         let (usable, rule_notes) = (restricted.usable, restricted.notes);
         let context_tokens = (self.sessions.context_tokens_estimate() as u64).max(self.last_context_tokens);
         let reserves = self.outgoing_reserves(&usable, prompt, context_tokens);
         let usable = usable.with_reserves(reserves);
-        let mcp_preferred = (!named_servers.is_empty()).then(|| {
-            usable.filter(|provider, _| named_servers.iter().all(|server| server.providers.contains(&provider)))
+        let names_of = |servers: &[mcp_access::McpAccess]| servers.iter().map(|server| server.name.clone()).collect::<Vec<_>>().join(", ");
+        let asked_for: Vec<mcp_access::McpAccess> = named_servers.iter().filter(|server| server.is_asked_for(prompt)).cloned().collect();
+        let having = [&named_servers, &asked_for].map(|servers| {
+            (names_of(servers), usable.filter(|provider, _| !servers.is_empty() && servers.iter().all(|server| server.providers.contains(&provider))))
         });
-        let preferred = mcp_preferred.as_ref().filter(|models| !models.is_empty());
+        let who_has = having.iter().find(|(_, models)| !models.is_empty());
+        let preferred = who_has.map(|(_, models)| models);
         let plan = |p: ProviderId| self.runtime.plan_utilization(p);
         let headroom = |p: ProviderId| self.runtime.expiring_headroom(p);
         let input = RouteInput {
@@ -262,16 +356,21 @@ impl Engine {
         if self.collects_work() && matches!(plan.outcome, kael_orchestration::domain::orchestration_gate::Outcome::Unavailable(_)) {
             return Err(NoRoute::NothingUsable { task: decision.task });
         }
+        let without_go = self.has_go_key() && self.security_here(judged, signals).is_some();
         let team = self.team_score(signals, &decision, &plan);
         let team_notice = plan.notice();
-        let Applied { spec, reason, mcp, planner_note, grill } = self.apply_orchestration(plan, &decision, &conversation);
-        let mcp_note = mcp_preferred.as_ref().map(|preferred| {
-            let names = self.named_mcp.join(", ");
+        let Applied { spec, reason, mcp, planner_note, grill } = self.apply_orchestration(plan, &decision, &conversation, without_go);
+        let mcp_note = (!named_servers.is_empty()).then(|| {
+            let names = who_has.map_or_else(|| names_of(&named_servers), |(names, _)| names.clone());
             if !matches!(input.pin, Pin::Auto) {
                 let kept = if user_pinned { "your pin kept" } else { "team pin kept" };
                 format!("MCP: {names} ({kept})")
-            } else if preferred.contains(spec) {
-                format!("MCP: {names}")
+            } else if preferred.is_some_and(|models| models.contains(spec)) {
+                let without: Vec<_> = named_servers.iter().filter(|server| !server.providers.contains(&spec.provider)).cloned().collect();
+                let end = if without.is_empty() { String::new() } else { format!("; {} has no {}", spec.provider, names_of(&without)) };
+                format!("MCP: {names}{end}")
+            } else if failed.is_some() {
+                format!("MCP: no other provider that can take this turn has {names}; routing normally")
             } else {
                 format!("MCP: no eligible provider is configured for {names}; routing normally")
             }
@@ -282,7 +381,7 @@ impl Engine {
             (None, None) if self.collects_work() => self.asked.avoid_clauses(),
             (None, None) => self.asked.clauses(),
         };
-        let notes: Vec<String> = team_note.into_iter().chain(rule_notes).chain(mcp_note).collect();
+        let notes: Vec<String> = team_note.into_iter().chain(kept_note).chain(kept_from_own).chain(rule_notes).chain(mcp_note).collect();
         let reason = if notes.is_empty() { reason } else { format!("{reason}; {}", notes.join("; ")) };
         let reason = asked_first(&reason, &intent);
         let facts = RouteFacts {
@@ -305,7 +404,7 @@ impl Engine {
         let shaped_by: Vec<&str> = decision.shaped_by.iter().map(|s| s.as_str())
             .chain((attempts > 0).then_some("failover"))
             .chain((team_pin_reachable.is_some() || team_pin_failed).then_some("team_pin"))
-            .chain(mcp_preferred.as_ref().filter(|preferred| preferred.contains(spec)).map(|_| "mcp"))
+            .chain(preferred.filter(|models| models.contains(spec)).map(|_| "mcp"))
             .chain(mcp.is_some().then_some("orchestrated"))
             .collect();
         let route = self.route_note(decision.rule.as_str(), &shaped_by, decision.task.as_str(), super::route_note::confidence_in(decision.task, signals), now);
@@ -342,27 +441,49 @@ impl Engine {
     /// included), for the privacy check; only worth building
     /// when a rule could match it. The git status it read is kept, so what was checked is
     /// what is sent.
-    fn privacy_catch_ups(&mut self, usable: &catalog::Usable) -> Vec<(ProviderId, String)> {
+    fn privacy_catch_ups(&mut self, usable: &catalog::Usable) -> CatchUps {
         let usable: Vec<ProviderId> = kael_shared::ALL_PROVIDERS.into_iter().filter(|p| usable.has_provider(*p)).collect();
         self.privacy_catch_ups_for(usable)
     }
 
-    /// [`Engine::privacy_catch_ups`] for these providers.
-    pub(super) fn privacy_catch_ups_for(&mut self, providers: impl IntoIterator<Item = ProviderId>) -> Vec<(ProviderId, String)> {
+    /// Whether the privacy rules let `provider` have what it would be caught up with now.
+    pub(super) fn may_have_the_chat(&mut self, provider: ProviderId) -> bool {
+        let catch_ups = self.privacy_catch_ups_for([provider]);
+        catch_ups.refused.is_empty() && catch_ups.texts.iter().all(|(p, text)| self.guards.text_permitted(&self.dir, text, *p))
+    }
+
+    /// [`Engine::privacy_catch_ups`] for these providers. One that is to copy the chat of its own
+    /// app gets all of that, whether in the copy or as text, and in the copy also all its tools got.
+    /// A turn's answer can have what was in a file that the text does not name, so whoever is told
+    /// of the conversation is checked for the files of all its turns too.
+    pub(super) fn privacy_catch_ups_for(&mut self, providers: impl IntoIterator<Item = ProviderId>) -> CatchUps {
         if self.guards.privacy.rule_count() == 0 {
-            return Vec::new();
+            return CatchUps::default();
         }
         let providers: Vec<ProviderId> = providers.into_iter().collect();
         let plan = self.plan_text();
-        let mut catch_ups: Vec<(ProviderId, String)> = providers.iter().filter(|_| !plan.is_empty()).map(|p| (*p, plan.clone())).collect();
-        let behind: Vec<ProviderId> = providers.into_iter().filter(|p| self.sessions.missed_turns(*p) > 0).collect();
-        if behind.is_empty() {
-            return catch_ups;
+        let mut texts: Vec<(ProviderId, String)> = providers.iter().filter(|_| !plan.is_empty()).map(|p| (*p, plan.clone())).collect();
+        let mut refused = Vec::new();
+        for p in &providers {
+            let copied = self.sessions.own_chat_of(*p).and_then(|chat| self.session_store.own_chat_now(chat, &self.dir));
+            if let Some(chat) = copied {
+                let files = BTreeMap::from([(*p, chat.files)]);
+                refused.extend(self.guards.verdict_on_files(&self.dir, &files).denial(*p).map(|why| (*p, why)));
+            }
+            texts.extend(self.sessions.own_chat_transcript(*p).map(|text| (*p, text)));
         }
-        let git = (self.git_status)(&self.dir);
-        catch_ups.extend(behind.into_iter().filter_map(|p| self.sessions.catch_up(p, &git, CATCH_UP_TOKENS).map(|t| (p, t))));
-        self.git_snapshot = Some(git);
-        catch_ups
+        let files = self.sessions.files();
+        if !files.is_empty() {
+            let verdict = self.guards.verdict_on_files(&self.dir, &files);
+            refused.extend(providers.iter().filter(|p| self.sessions.is_to_be_told(**p)).filter_map(|p| Some((*p, verdict.denial(*p)?))));
+        }
+        let behind: Vec<ProviderId> = providers.into_iter().filter(|p| self.sessions.missed_turns(*p) > 0).collect();
+        if !behind.is_empty() {
+            let git = (self.git_status)(&self.dir);
+            texts.extend(behind.into_iter().filter_map(|p| self.sessions.catch_up(p, &git, CATCH_UP_TOKENS).map(|t| (p, t))));
+            self.git_snapshot = Some(git);
+        }
+        CatchUps { texts, refused }
     }
 
     /// Routing off: no judged task, only the upgrade-now, downgrade-slowly tier rule over the
@@ -371,8 +492,9 @@ impl Engine {
     /// model, or of a provider (its best model of the tier), wins while it can run. A model that
     /// failed this turn (`excluded`) gives way to the next one of the same tier, then the tiers
     /// above, then below, never the light tier unless it was chosen; with none left, nothing is
-    /// usable (with no judged task: routing off does not judge one).
-    fn legacy_choice(&mut self, want: &CodeWant, base: &RoutingState, pin: &Pin, origin: PinOrigin, excluded: &HashSet<(ProviderId, String)>, usable: &catalog::Usable) -> Result<Chosen, NoRoute> {
+    /// usable (with no judged task: routing off does not judge one). `refused` says why the pin
+    /// cannot be used, when a rule keeps the turn from it.
+    fn legacy_choice(&mut self, want: &CodeWant, base: &RoutingState, (pin, origin): (&Pin, PinOrigin), refused: Option<String>, excluded: &HashSet<(ProviderId, String)>, usable: &catalog::Usable) -> Result<Chosen, NoRoute> {
         let allow = self.runtime.allow;
         let context_tokens = (self.sessions.context_tokens_estimate() as u64).max(self.last_context_tokens);
         let open = |s: &ModelSpec| {
@@ -387,7 +509,7 @@ impl Engine {
             Pin::Auto => None,
         };
         let ignored = match (pin, pinned) {
-            (Pin::Provider(_) | Pin::Model(..), None) => format!(" (pin {pin} ignored: routing is off and it can't take this turn)"),
+            (Pin::Provider(_) | Pin::Model(..), None) => format!(" (pin {pin} ignored: {})", refused.as_deref().unwrap_or("routing is off and it can't take this turn")),
             _ => String::new(),
         };
         let (spec, why) = match pinned {
@@ -428,6 +550,7 @@ fn asked_first(reason: &str, asked: &[String]) -> String {
 /// so it holds no `; `.
 pub(super) fn plain_reason(what: &str) -> String {
     let reason = what.split_once("cannot be used: ").map_or(what, |(_, why)| why);
+    let reason = reason.strip_suffix(ANOTHER_WAY).unwrap_or(reason);
     reason.strip_prefix("pinned ").unwrap_or(reason).replace("; ", ", ")
 }
 

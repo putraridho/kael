@@ -90,12 +90,80 @@ pub(super) struct Hello {
     /// other settings or of another version, takes it over.
     #[serde(default)]
     pub(super) release: bool,
+    /// A `kael party` terminal: handed to the [`PartyDoor`], with `conversation` as the task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) party: Option<PartyHello>,
+    /// Planner connection originating from a `kael party` turn (workers + `party_*`).
+    #[serde(default)]
+    pub(super) wants_party: bool,
+    /// Expose only the `party_*` cross-chat orchestration tools for a `kael party` turn.
+    #[serde(default)]
+    pub(super) party_only: bool,
+    /// Expose only read-only `party_list`, `party_read`, and `party_wait` tools (Plan mode).
+    #[serde(default)]
+    pub(super) party_read_only: bool,
+}
+
+/// NEXT.md, 6.1.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PartyHello {
+    /// The last event number the terminal has.
+    #[serde(default)]
+    pub after: u64,
+    /// The mode the person gave with `--mode`: new tasks begin in it and a task this terminal opens
+    /// goes on in it. Empty: none was given, so a task keeps its own.
+    #[serde(default)]
+    pub mode: String,
+    /// Saved default mode for brand-new tasks when `--mode` was not given. Never overwrites the
+    /// mode of an existing task when opening it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub default_mode: String,
+    /// The daemon run `after` counts in, from the last `joined`. A daemon of another run
+    /// sends every event again, since its numbers start over. Empty: not known.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub epoch: String,
+}
+
+pub type PartyRead = BufReader<tokio::net::tcp::OwnedReadHalf>;
+pub type PartyWrite = tokio::net::tcp::OwnedWriteHalf;
+
+/// Serves `kael party` terminals. This crate cannot run turns, so the program passes one in.
+pub trait PartyDoor: Send + Sync {
+    fn serve(&self, dir: PathBuf, task: Option<String>, hello: PartyHello, read: PartyRead, write: PartyWrite) -> BoxFut<'static, ()>;
+    /// Turns queued or running; they keep the daemon up.
+    fn busy(&self) -> usize;
+    /// Tasks waiting on a person (kept longer than idle exit, but yield when superseded).
+    fn waiting(&self) -> usize {
+        0
+    }
+    /// Called once, when this process becomes the daemon.
+    fn start(&self) {}
+    /// Holds off the idle exit (party schedules), but never a newer daemon taking over.
+    fn keeps_alive(&self) -> bool {
+        false
+    }
+    /// Closes every browser watch connection before the daemon exits (`why` is `"idle"` or `"superseded"`).
+    fn close_watchers(&self, _why: &'static str) -> BoxFut<'static, ()> {
+        Box::pin(async {})
+    }
+    /// Cross-chat orchestration handle for `conversation` when it belongs to `kael party`.
+    fn control(&self, _conversation: &str, _dir: &Path) -> Option<Arc<dyn crate::application::ports::PartyControl>> {
+        None
+    }
 }
 
 impl Hello {
-    /// Who is on the other end: the planner, or the worker `--worker` named.
+    /// Who is on the other end: the planner, a party-only chat, or the worker `--worker` named.
     pub(super) fn role(&self) -> Role {
-        self.worker.clone().map_or(Role::Planner, Role::Worker)
+        if let Some(worker) = self.worker.clone() {
+            Role::Worker(worker)
+        } else if self.party_read_only {
+            Role::PartyReadOnly
+        } else if self.party_only {
+            Role::PartyOnly
+        } else {
+            Role::Planner
+        }
     }
 
     /// The models to avoid, skipping any pair that does not parse.
@@ -149,6 +217,8 @@ pub(super) struct Host {
     /// A planner given no conversation gets its own, kept only while it holds tasks.
     loose: Mutex<Vec<Arc<dyn Hosted>>>,
     connections: AtomicUsize,
+    /// `None` refuses party terminals.
+    party: Option<Arc<dyn PartyDoor>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -172,8 +242,27 @@ impl Drop for Connected<'_> {
 }
 
 impl Host {
-    pub(super) fn new(token: String, env: String, make: Make) -> Self {
-        Self { token, env, make, by_conversation: Mutex::default(), loose: Mutex::default(), connections: AtomicUsize::new(0) }
+    pub(super) fn new(token: String, env: String, make: Make, party: Option<Arc<dyn PartyDoor>>) -> Self {
+        Self { token, env, make, by_conversation: Mutex::default(), loose: Mutex::default(), connections: AtomicUsize::new(0), party }
+    }
+
+    pub(super) fn party_busy(&self) -> usize {
+        self.party.as_ref().map_or(0, |door| door.busy())
+    }
+
+    pub(super) fn party_waiting(&self) -> usize {
+        self.party.as_ref().map_or(0, |door| door.waiting())
+    }
+
+    pub(super) fn party_keeps_alive(&self) -> bool {
+        self.party.as_ref().is_some_and(|door| door.keeps_alive())
+    }
+
+    pub(super) fn close_party_watchers(&self, why: &'static str) -> BoxFut<'static, ()> {
+        match self.party.clone() {
+            Some(door) => door.close_watchers(why),
+            None => Box::pin(async {}),
+        }
     }
 
     /// The delegator for `hello`: the conversation's own when it names one (built on first
@@ -223,36 +312,65 @@ impl Host {
             Ok(Err(e)) => return refuse(&mut write, &e).await,
             Err(_) => return refuse(&mut write, "no hello in time").await,
         };
+        if let Some(party) = hello.party.clone() {
+            if let Err(e) = self.admit(&hello) {
+                return refuse(&mut write, &e).await;
+            }
+            let Some(door) = self.party.clone() else {
+                return refuse(&mut write, "this daemon does not serve party terminals").await;
+            };
+            if send(&mut write, &Welcome { ok: true, error: None }).await.is_err() {
+                return;
+            }
+            return door.serve(hello.dir.clone(), hello.conversation.clone(), party, read, write).await;
+        }
         if hello.release {
             return match self.release(&hello).await {
                 true => drop(send(&mut write, &Welcome { ok: true, error: None }).await),
                 false => refuse(&mut write, "the conversation is still open here").await,
             };
         }
+        if (hello.party_only || hello.party_read_only || hello.wants_party) && hello.worker.is_some() {
+            return refuse(&mut write, "party roles cannot be combined with a worker role").await;
+        }
+        let role = hello.role();
         let only_collects = match self.admit(&hello) {
             Ok(()) => false,
+            Err(e) if role.is_party_only() => return refuse(&mut write, &e).await,
             Err(_) if self.holds_work_of(&hello) => true,
             Err(e) => return refuse(&mut write, &e).await,
         };
+        let party = if matches!(role, Role::Planner | Role::PartyOnly | Role::PartyReadOnly) {
+            self.party_control_for(&hello)
+        } else {
+            None
+        };
+        if (role.is_party_only() || hello.wants_party) && party.is_none() {
+            return refuse(&mut write, "this daemon does not serve party cross-chat tools for that conversation").await;
+        }
         if send(&mut write, &Welcome { ok: true, error: None }).await.is_err() {
             return;
         }
-        let hosted = self.hosted(&hello);
-        let server = Server { api: hosted.clone(), mail: hosted, role: hello.role(), called_back: hello.called_back, only_collects };
+        let hosted: Arc<dyn Hosted> = if role.is_party_only() {
+            Arc::new(InertHosted)
+        } else {
+            self.hosted(&hello)
+        };
+        let server = Server { api: hosted.clone(), mail: hosted, party, role, called_back: hello.called_back, only_collects };
         serve_lines(read, write, server, Ending::DropWaits).await;
     }
 
     /// Whether `hello` comes from a conversation whose work this daemon still holds: it may
     /// collect it though its own settings, keys or version have changed since.
     fn holds_work_of(&self, hello: &Hello) -> bool {
-        let Some(conversation) = hello.conversation.clone().filter(|_| hello.token == self.token) else { return false };
+        let Some(conversation) = hello.conversation.clone().filter(|_| kael_shared::infrastructure::secret::ct_eq(hello.token.as_bytes(), self.token.as_bytes())) else { return false };
         lock(&self.by_conversation).get(&(hello.dir.clone(), conversation)).is_some_and(|h| h.counts() != TaskCounts::default() || h.keeps_work())
     }
 
     /// Let go of `hello`'s conversation ([`Hello::release`]). `false` when a task of it is left
     /// here or a planner is connected to it.
     async fn release(&self, hello: &Hello) -> bool {
-        let Some(conversation) = hello.conversation.clone().filter(|_| hello.token == self.token) else { return false };
+        let Some(conversation) = hello.conversation.clone().filter(|_| kael_shared::infrastructure::secret::ct_eq(hello.token.as_bytes(), self.token.as_bytes())) else { return false };
         let hosted = {
             let mut all = lock(&self.by_conversation);
             let key = (hello.dir.clone(), conversation);
@@ -268,17 +386,80 @@ impl Host {
         true
     }
 
+    fn party_control_for(&self, hello: &Hello) -> Option<Arc<dyn crate::application::ports::PartyControl>> {
+        hello.conversation.as_deref().and_then(|c| self.party.as_ref()?.control(c, &hello.dir))
+    }
+
     /// Whether `hello` may use this daemon.
     fn admit(&self, hello: &Hello) -> Result<(), String> {
-        if hello.token != self.token {
+        if !kael_shared::infrastructure::secret::ct_eq(hello.token.as_bytes(), self.token.as_bytes()) {
             Err("wrong token".into())
         } else if hello.version != VERSION {
             Err(format!("this daemon is Kael {VERSION}, not {}", hello.version))
-        } else if hello.env != self.env {
+        } else if hello.party.is_none()
+            && !hello.role().is_party_only()
+            && !(hello.wants_party && self.party_control_for(hello).is_some())
+            && hello.env != self.env
+        {
             Err("this daemon's workers run with other settings or keys".into())
         } else {
             Ok(())
         }
+    }
+}
+
+/// Zero-cost placeholder for [`Role::PartyOnly`] connections so they never allocate or leak a
+/// delegator in [`Host::by_conversation`].
+struct InertHosted;
+
+impl DelegateApi for InertHosted {
+    fn list_models(&self) -> BoxFut<'_, Result<String, String>> {
+        Box::pin(async { Err("not available in party-only mode".into()) })
+    }
+    fn start(&self, _req: crate::domain::delegation::DelegateRequest) -> BoxFut<'_, Result<String, String>> {
+        Box::pin(async { Err("not available in party-only mode".into()) })
+    }
+    fn wait(&self, _ids: Option<Vec<String>>, _timeout: Option<Duration>, _any: bool) -> BoxFut<'_, Result<String, String>> {
+        Box::pin(async { Err("not available in party-only mode".into()) })
+    }
+    fn collect(&self, _ids: Option<Vec<String>>) -> BoxFut<'_, Result<String, String>> {
+        Box::pin(async { Err("not available in party-only mode".into()) })
+    }
+    fn show_diff(&self, _id: String, _file: Option<String>, _offset: usize) -> BoxFut<'_, Result<String, String>> {
+        Box::pin(async { Err("not available in party-only mode".into()) })
+    }
+    fn show_report(&self, _id: String, _offset: usize) -> BoxFut<'_, Result<String, String>> {
+        Box::pin(async { Err("not available in party-only mode".into()) })
+    }
+    fn merge(&self, _id: String, _files: Option<Vec<String>>) -> BoxFut<'_, Result<String, String>> {
+        Box::pin(async { Err("not available in party-only mode".into()) })
+    }
+    fn discard(&self, _id: String) -> BoxFut<'_, Result<String, String>> {
+        Box::pin(async { Err("not available in party-only mode".into()) })
+    }
+    fn undo(&self, _id: String) -> BoxFut<'_, Result<String, String>> {
+        Box::pin(async { Err("not available in party-only mode".into()) })
+    }
+    fn stop(&self, _id: String) -> BoxFut<'_, Result<String, String>> {
+        Box::pin(async { Err("not available in party-only mode".into()) })
+    }
+}
+
+impl MailboxApi for InertHosted {
+    fn send_message(&self, _me: String, _to: String, _text: String) -> BoxFut<'_, Result<String, String>> {
+        Box::pin(async { Err("not available in party-only mode".into()) })
+    }
+    fn read_messages(&self, _me: String) -> BoxFut<'_, Result<String, String>> {
+        Box::pin(async { Err("not available in party-only mode".into()) })
+    }
+    fn peers(&self, _me: String) -> BoxFut<'_, Result<String, String>> {
+        Box::pin(async { Err("not available in party-only mode".into()) })
+    }
+}
+
+impl Hosted for InertHosted {
+    fn counts(&self) -> TaskCounts {
+        TaskCounts::default()
     }
 }
 
@@ -303,22 +484,6 @@ async fn refuse<W: tokio::io::AsyncWrite + Unpin>(write: &mut W, why: &str) {
 /// (much longer while finished work waits to be collected).
 pub fn may_exit(connections: usize, counts: TaskCounts, quiet: Duration) -> bool {
     connections == 0 && counts.running == 0 && quiet >= if counts.uncollected == 0 { IDLE_EXIT } else { UNCOLLECTED_KEEP }
-}
-
-/// A secret no other user can guess: the standard library's per-process random hash keys,
-/// mixed with the time and the pid.
-pub(super) fn new_token() -> String {
-    use std::hash::{BuildHasher, Hasher};
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    (0..2)
-        .map(|i: u64| {
-            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-            h.write_u128(nanos);
-            h.write_u32(std::process::id());
-            h.write_u64(i);
-            format!("{:016x}", h.finish())
-        })
-        .collect()
 }
 
 /// The name of the file that says where the daemon for environment `env` listens.
@@ -354,9 +519,9 @@ fn shapes_workers(name: &str) -> bool {
 }
 
 fn shapes_workers_at_all(name: &str) -> bool {
-    ["JEV_", "CODE_", "CODEX_", "ORCH_", "WORKER_", "ANTHROPIC_"].iter().any(|start| name.starts_with(start))
+    ["JEV_", "CODE_", "CODEX_", "ORCH_", "WORKER_", "ANTHROPIC_", "CLAUDE_CODE_USE_"].iter().any(|start| name.starts_with(start))
         || ["_API_KEY", "_BASE_URL", "_AUTH_TOKEN", "_BIN"].iter().any(|end| name.ends_with(end))
-        || ["CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "GEMINI_CLI_HOME"].contains(&name)
+        || ["KAEL_CLAUDE_ELSEWHERE", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "GEMINI_CLI_HOME"].contains(&name)
 }
 
 /// A short print of the variables that shape workers ([`shapes_workers`]), the same for
@@ -389,27 +554,42 @@ impl Drop for Listed<'_> {
     }
 }
 
+#[cfg(test)]
+pub(super) async fn run(state: &Path, env: &str, make: Make, idle: IdleRule) -> Result<()> {
+    run_with_party(state, env, make, idle, None).await
+}
+
 /// Run the daemon for `state` and environment `env` until it may exit. Workers it hosts are
 /// its own children.
 /// Two planners that find no daemon at the same moment each start one; only the first to
 /// hold this build's lock for `env` serves, and the other exits at once.
-pub(super) async fn run(state: &Path, env: &str, make: Make, idle: IdleRule) -> Result<()> {
+pub(super) async fn run_with_party(state: &Path, env: &str, make: Make, idle: IdleRule, party: Option<Arc<dyn PartyDoor>>) -> Result<()> {
     let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(state.join(lock_file(env))).context("could not open the daemon's lock")?;
     if lock.try_lock().is_err() {
         return Ok(());
     }
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.context("could not listen on a loopback port")?;
-    let me = Address { pid: std::process::id(), port: listener.local_addr()?.port(), token: new_token(), version: VERSION.to_string(), env: env.to_string() };
+    let me = Address { pid: std::process::id(), port: listener.local_addr()?.port(), token: kael_shared::infrastructure::secret::new_token(), version: VERSION.to_string(), env: env.to_string() };
     let list = |me: &Address| -> Result<()> {
         kael_shared::infrastructure::private_file::write_atomic(&state.join(address_file(env)), &serde_json::to_string(me)?).context("could not write the daemon's address")
     };
     list(&me)?;
-    let host = Arc::new(Host::new(me.token.clone(), env.to_string(), make));
+    if let Some(door) = &party {
+        door.start();
+    }
+    let host = Arc::new(Host::new(me.token.clone(), env.to_string(), make, party));
     let _listed = Listed { state, me: me.clone() };
     let mut busy_at = Instant::now();
+    let mut prev_uncollected = 0usize;
     let mut look = tokio::time::interval(idle.look_every);
+    let shutdown = shutdown_signal();
+    tokio::pin!(shutdown);
     loop {
         tokio::select! {
+            _ = &mut shutdown => {
+                let _ = tokio::time::timeout(Duration::from_secs(1), host.close_party_watchers("shutdown")).await;
+                return Ok(());
+            }
             accepted = listener.accept() => {
                 if let Ok((stream, peer)) = accepted {
                     if peer.ip().is_loopback() {
@@ -418,15 +598,20 @@ pub(super) async fn run(state: &Path, env: &str, make: Make, idle: IdleRule) -> 
                 }
             }
             _ = look.tick() => {
-                let (connections, counts) = (host.connections(), host.counts());
-                if connections > 0 || counts.running > 0 {
+                let (connections, mut counts) = (host.connections(), host.counts());
+                counts.running += host.party_busy();
+                counts.uncollected += host.party_waiting();
+                if connections > 0 || counts.running > 0 || counts.uncollected > prev_uncollected || host.party_keeps_alive() {
                     busy_at = Instant::now();
                 }
+                prev_uncollected = counts.uncollected;
                 let superseded = match read_address(state, env) {
                     Some(listed) => listed != me,
                     None => list(&me).is_err(),
                 };
                 if (idle.may_exit)(connections, counts, busy_at.elapsed()) || (superseded && connections == 0 && counts.running == 0) {
+                    let why = if superseded { "superseded" } else { "idle" };
+                    let _ = tokio::time::timeout(Duration::from_secs(1), host.close_party_watchers(why)).await;
                     return Ok(());
                 }
             }
@@ -444,4 +629,29 @@ impl Default for IdleRule {
     fn default() -> Self {
         Self { look_every: LOOK_EVERY, may_exit }
     }
+}
+
+#[cfg(unix)]
+async fn shutdown_signal() {
+    use tokio::signal::unix::{signal, SignalKind};
+    let mut term = signal(SignalKind::terminate()).ok();
+    let mut int = signal(SignalKind::interrupt()).ok();
+    match (&mut term, &mut int) {
+        (Some(t), Some(i)) => tokio::select! {
+            _ = t.recv() => {}
+            _ = i.recv() => {}
+        },
+        (Some(t), None) => {
+            let _ = t.recv().await;
+        }
+        (None, Some(i)) => {
+            let _ = i.recv().await;
+        }
+        (None, None) => std::future::pending::<()>().await,
+    }
+}
+
+#[cfg(not(unix))]
+async fn shutdown_signal() {
+    let _ = tokio::signal::ctrl_c().await;
 }

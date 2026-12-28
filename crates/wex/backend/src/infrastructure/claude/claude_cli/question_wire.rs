@@ -9,6 +9,7 @@
 
 use serde_json::{json, Value};
 
+use kael_approval::domain::auto_skip;
 use kael_approval::domain::question::{self, Answer, Question, QuestionOption, QuestionRequest, Reply};
 use kael_approval::infrastructure::tool_input_wire::{tool_input_from_json, tool_input_to_json};
 
@@ -70,6 +71,7 @@ pub(super) fn response(req: &QuestionRequest, answers: &[Answer]) -> String {
         }
         Reply::Declined(reason) => json!({ "behavior": "deny", "message": reason }),
         Reply::Cancelled => json!({ "behavior": "deny", "message": question::CANCELLED }),
+        Reply::PickYourself => json!({ "behavior": "deny", "message": auto_skip::PICK_YOURSELF }),
         Reply::Unavailable => json!({ "behavior": "deny", "message": question::NOBODY_THERE }),
     };
     json!({ "type": "control_response", "response": { "subtype": "success", "request_id": req.id, "response": answer } }).to_string()

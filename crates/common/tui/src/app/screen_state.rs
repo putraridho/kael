@@ -76,6 +76,8 @@ pub enum Action {
     StopChecks,
     /// Show help, a usage line or a typo's note: it needs no session.
     Explain(String),
+    /// Say why a command can't run.
+    Problem(String),
     /// Run this command at once, though the session works, on a copy of it.
     RunNow(String),
     /// End the program.
@@ -443,6 +445,8 @@ pub struct App {
     pub context: Option<u8>,
     /// The session's name (`/rename`), or the one its first message or the title model gave it.
     pub session_name: Option<String>,
+    /// The app whose chat is on the screen, while the person only reads it.
+    pub reading: Option<&'static str>,
     /// The key this conversation's workers carry (the engine's `conversation_key`), so the
     /// worker rows show only this conversation's; `None` before its first turn.
     pub conversation: Option<String>,
@@ -461,6 +465,8 @@ pub struct App {
     pub desk: desk::Desk,
     /// The person was told that finished work waits because nothing may merge now.
     pub held_said: Option<&'static str>,
+    /// In auto mode: when finished work that could not be collected is tried again.
+    pub collect_again: Option<Instant>,
     /// How many workers the person was last told keep running, so it is said once a batch.
     pub running_said: usize,
     /// Workers outlive the turn that started them: not with the delegate daemon off.
@@ -746,6 +752,7 @@ impl App {
             git: None,
             context: None,
             session_name: None,
+            reading: None,
             conversation: None,
             last_session: None,
             providers: Vec::new(),
@@ -754,6 +761,7 @@ impl App {
             open_tasks: None,
             desk: desk::Desk::default(),
             held_said: None,
+            collect_again: None,
             running_said: 0,
             workers_outlive_turns: true,
             stop_workers_asked: None,

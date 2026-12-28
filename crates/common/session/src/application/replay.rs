@@ -40,7 +40,7 @@ pub fn replay_text(title: &str, turns: &[TurnRecord]) -> Option<String> {
     if turns.is_empty() {
         return None;
     }
-    let mut lines = vec![format!("  Replay of \"{}\": {} turns (read only; /resume continues it)", shorten(&redact(title), 60), turns.len())];
+    let mut lines = vec![format!("  Replay of \"{}\": {} turns (read only; /resume opens it)", shorten(&redact(title), 60), turns.len())];
     for (i, t) in turns.iter().enumerate() {
         lines.extend(turn_lines(i + 1, turns.len(), t));
     }

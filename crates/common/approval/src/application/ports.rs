@@ -15,6 +15,11 @@ pub trait RememberedRules: Send + Sync {
     /// The rules that already allow this call, when every one of them was saved before
     /// (project or user settings); `None` when the person has to be asked.
     fn remembered(&self, tool: &str, input: &ToolInput, blocked_path: Option<&str>, places: &Places) -> Option<Vec<String>>;
+    /// Whether any trusted saved allow rule matches `tool` / `command` (checked by `auto` mode for
+    /// `CannotUndo` calls alongside `CODE_ALLOWED_TOOLS`).
+    fn allows_by_rule(&self, _tool: &str, _command: Option<&str>, _places: &Places) -> bool {
+        false
+    }
     /// Save what `always` says into the project's local settings, rule and folder in one
     /// write. False when everything was already there.
     fn save_always(&self, project: &Path, always: &Always) -> Result<bool, SettingsError>;
@@ -22,7 +27,7 @@ pub trait RememberedRules: Send + Sync {
     /// provider's turn is given, and those that files of the project ask for besides, which no
     /// turn is given.
     fn folders(&self, project: &Path) -> (Vec<std::path::PathBuf>, Vec<WaitingFolder>);
-    /// What turned up in the person's local settings after Codex worked there, and waits.
+    /// What waits in the person's local settings, since something else may have written it.
     fn new_settings(&self, project: &Path) -> Vec<NewSettings>;
     /// Claude Code's `plansDirectory` setting, from the files it reads as the person's own.
     fn plans_directory(&self, project: &Path, home: Option<&Path>) -> Option<String>;

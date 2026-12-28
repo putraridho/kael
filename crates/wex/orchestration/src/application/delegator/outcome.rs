@@ -1,5 +1,6 @@
 //! How one attempt, and one whole delegation, ended before anything lands in the main tree.
 
+use kael_backend::auto_skip::Skipped;
 use kael_backend::TurnError;
 use kael_catalog::domain::model_table::ModelSpec;
 use crate::domain::delegation::{DelegateResult, ReviewReason};
@@ -56,13 +57,23 @@ impl Finished {
 
     /// The attempts before this one, and the worker this one took the part over from.
     pub(super) fn with_retries(mut self, retries: Vec<String>, took_over: Option<crate::domain::worker_part::TakeOver>) -> Self {
-        let result = match &mut self {
-            Self::Done(result) => result,
-            Self::Pending(pending) => &mut pending.result,
-        };
+        let result = self.result_mut();
         result.retries = retries;
         result.took_over = took_over;
         self
+    }
+
+    /// The calls of all its workers that auto mode skipped.
+    pub(super) fn with_skipped(mut self, skipped: Vec<Skipped>) -> Self {
+        self.result_mut().skipped = skipped;
+        self
+    }
+
+    fn result_mut(&mut self) -> &mut DelegateResult {
+        match self {
+            Self::Done(result) => result,
+            Self::Pending(pending) => &mut pending.result,
+        }
     }
 }
 

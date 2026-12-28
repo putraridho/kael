@@ -6,7 +6,7 @@ use serde_json::json;
 
 use kael_backend::Effort;
 
-use super::{call, rig, send};
+use super::{call, rig, rig_party, send};
 use crate::domain::delegation::DelegateRequest;
 use crate::interface::mcp::tool_arguments::parse_delegate;
 
@@ -247,4 +247,63 @@ async fn show_report_passes_worker_id_and_offset_and_rejects_bad_arguments() {
         let r = send(&s, call(83, "show_report", args.clone())).await;
         assert_eq!(r["error"]["code"], -32602, "{args}");
     }
+}
+
+#[tokio::test]
+async fn party_tools_dispatch_validate_and_block_workers_and_party_only_delegation() {
+    use crate::interface::mcp::json_rpc::Role;
+
+    let (po, api, party) = rig_party(Role::PartyOnly);
+    assert_eq!(send(&po, call(90, "party_list", json!({}))).await["result"]["isError"], false);
+    assert_eq!(send(&po, call(91, "party_read", json!({ "task": "t2", "limit": 12 }))).await["result"]["isError"], false);
+    assert_eq!(send(&po, call(92, "party_start", json!({ "prompt": "audit auth", "dir": "/repo", "title": "Auth" }))).await["result"]["isError"], false);
+    assert_eq!(send(&po, call(93, "party_send", json!({ "task": "t2", "text": "also check tests" }))).await["result"]["isError"], false);
+    assert_eq!(send(&po, call(94, "party_wait", json!({ "tasks": ["t2"], "timeout_seconds": 15, "any": true }))).await["result"]["isError"], false);
+    assert_eq!(send(&po, call(95, "party_stop", json!({ "task": "t2" }))).await["result"]["isError"], false);
+    assert_eq!(send(&po, call(96, "party_resolve", json!({ "task": "t2" }))).await["result"]["isError"], false);
+
+    assert_eq!(*party.listed.lock().unwrap(), 1);
+    assert_eq!(*party.read.lock().unwrap(), [("t2".to_string(), 12)]);
+    assert_eq!(*party.started.lock().unwrap(), [("audit auth".to_string(), Some("/repo".to_string()), Some("Auth".to_string()))]);
+    assert_eq!(*party.sent.lock().unwrap(), [("t2".to_string(), "also check tests".to_string())]);
+    assert_eq!(*party.waited.lock().unwrap(), [(Some(vec!["t2".to_string()]), Some(Duration::from_secs(15)), true)]);
+    assert_eq!(*party.stopped.lock().unwrap(), ["t2".to_string()]);
+    assert_eq!(*party.resolved.lock().unwrap(), ["t2".to_string()]);
+
+    for (name, args) in [
+        ("party_start", json!({ "prompt": "   " })),
+        ("party_send", json!({ "task": "", "text": "hi" })),
+        ("party_read", json!({ "task": "t2", "limit": 0 })),
+        ("party_wait", json!({ "timeout_seconds": -5 })),
+        ("party_wait", json!({ "tasks": ["   "] })),
+    ] {
+        let r = send(&po, call(97, name, args.clone())).await;
+        assert_eq!(r["error"]["code"], -32602, "{name} {args}");
+    }
+
+    for blocked in ["delegate", "merge", "undo", "send_message"] {
+        let r = send(&po, call(98, blocked, json!({ "brief": "x", "worker_id": "w1", "to": "planner", "text": "hi" }))).await;
+        assert!(r["error"]["message"].is_string(), "PartyOnly must not run {blocked}: {r}");
+    }
+    assert!(api.delegated.lock().unwrap().is_empty());
+
+    let (worker, _, w_party) = rig_party(Role::Worker("w1".into()));
+    for tool in ["party_list", "party_start", "party_send", "party_resolve"] {
+        let r = send(&worker, call(99, tool, json!({ "prompt": "hi", "task": "t2", "text": "yo" }))).await;
+        assert!(r["error"]["message"].as_str().unwrap().contains("not available to workers"), "{tool}: {r}");
+    }
+    assert_eq!(*w_party.listed.lock().unwrap(), 0);
+    assert!(w_party.started.lock().unwrap().is_empty());
+
+    let (ro, ro_api, ro_party) = rig_party(Role::PartyReadOnly);
+    assert_eq!(send(&ro, call(100, "party_list", json!({}))).await["result"]["isError"], false);
+    assert_eq!(send(&ro, call(101, "party_read", json!({ "task": "t2" }))).await["result"]["isError"], false);
+    assert_eq!(send(&ro, call(102, "party_wait", json!({ "tasks": ["t2"] }))).await["result"]["isError"], false);
+    for blocked in ["party_start", "party_send", "party_stop", "party_resolve", "delegate", "merge"] {
+        let r = send(&ro, call(103, blocked, json!({ "prompt": "hi", "task": "t2", "text": "yo", "brief": "x", "worker_id": "w1" }))).await;
+        assert!(r["error"]["message"].is_string(), "PartyReadOnly must refuse {blocked}: {r}");
+    }
+    assert!(ro_party.started.lock().unwrap().is_empty());
+    assert!(ro_party.sent.lock().unwrap().is_empty());
+    assert!(ro_api.delegated.lock().unwrap().is_empty());
 }

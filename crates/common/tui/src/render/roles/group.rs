@@ -21,12 +21,12 @@ pub enum ToolKind {
 
 pub fn tool_kind(tool: &str) -> ToolKind {
     match display_tool(tool).to_ascii_lowercase().as_str() {
-        "edit" | "multiedit" | "write" | "notebookedit" | "apply_patch" | "replace" | "write_file" | "edit_file" => ToolKind::Edit,
-        "read" | "read_file" | "read_many_files" | "view" => ToolKind::File,
-        "grep" | "glob" | "search" | "search_file_content" | "find" | "websearch" | "web_search" | "google_web_search" => ToolKind::Search,
-        "ls" | "list_directory" | "list" => ToolKind::Directory,
+        "edit" | "multiedit" | "write" | "notebookedit" | "apply_patch" | "replace" | "write_file" | "write_to_file" | "edit_file" | "replace_file_content" | "multi_replace_file_content" => ToolKind::Edit,
+        "read" | "read_file" | "read_many_files" | "view" | "view_file" => ToolKind::File,
+        "grep" | "glob" | "search" | "search_file_content" | "grep_search" | "find" | "find_by_name" | "websearch" | "web_search" | "google_web_search" | "search_web" => ToolKind::Search,
+        "ls" | "list_directory" | "list_dir" | "list" => ToolKind::Directory,
         "webfetch" | "web_fetch" | "fetch" => ToolKind::Fetch,
-        "bash" | "shell" | "exec" | "run_shell_command" | "exec_command" => ToolKind::Command,
+        "bash" | "shell" | "exec" | "run_shell_command" | "run_command" | "exec_command" => ToolKind::Command,
         _ => ToolKind::Other,
     }
 }
@@ -157,7 +157,21 @@ pub fn tool_group_live_row(group: &ToolGroup, running: Option<(ToolKind, usize)>
 pub(crate) fn tool_group_row_in(group: &ToolGroup, running: Option<(ToolKind, usize)>, lk: &Look, width: usize) -> String {
     let phrases = group.phrases();
     let Some(((verb, _, first), rest)) = phrases.split_first() else {
-        return String::new();
+        let Some((kind, n)) = running.filter(|(_, n)| *n > 0) else {
+            return String::new();
+        };
+        let verb = match kind {
+            ToolKind::Edit => "edit",
+            ToolKind::File => "read",
+            ToolKind::Search => "search",
+            ToolKind::Directory => "list",
+            ToolKind::Fetch => "fetch",
+            ToolKind::Command => "run",
+            ToolKind::Other => "call",
+        };
+        let status = lk.faint(&format!("● {} {n}", running_word(kind)));
+        let left = step_line(&lk.faint("→"), &lk.strong(verb), usize::MAX / 2);
+        return step_line_fit(&spread_to(&left, &status, crate::render::width::clamp_width(width)), width);
     };
     let mut detail = vec![first.clone()];
     detail.extend(rest.iter().map(|(_, past, what)| format!("{past} {what}")));

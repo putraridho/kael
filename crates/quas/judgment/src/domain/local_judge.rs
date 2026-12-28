@@ -7,6 +7,8 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
+use super::security::{security_level, Security};
+use super::thresholds::CODE_EDIT_P;
 use super::word_hash::WordHash;
 
 use kael_catalog::domain::model_table::TaskType;
@@ -106,6 +108,16 @@ static MODEL: LazyLock<super::classifier::Model> = LazyLock::new(|| {
 /// Judge locally with a trained classifier, retaining conservative structural signals.
 pub fn judge(request: &str) -> LocalJudgment {
     with_model(request, &MODEL)
+}
+
+/// Whether `request` is security work by the words alone: a strong security word, or a weaker one
+/// ("login", "session") where code is to change.
+pub fn is_security_work(request: &str) -> bool {
+    match security_level(request) {
+        Security::Strong => true,
+        Security::Weak => judge(request).edit_p >= CODE_EDIT_P,
+        Security::None => false,
+    }
 }
 
 /// A network-free simple edit requires both a structural edit cue and a very confident

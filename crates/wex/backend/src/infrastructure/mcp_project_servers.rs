@@ -23,12 +23,14 @@ mod why;
 
 pub(super) use approvals::forget_from;
 pub use approvals::{approve, approve_by, approve_rules, forget, forget_by};
-pub(super) use files::{own_text, settings, settings_text};
+pub(super) use files::{own_text, settings, settings_text, settings_up_to, text_up_to};
 pub use codex_rules::CodexRules;
-pub(super) use for_claude::{claude_home, own_config_file as claude_config_file, scopes_of as claude_scopes};
+pub(super) use for_claude::{claude_home, trust_in_claude, TrustInClaude, own_config_file as claude_config_file, scopes_of as claude_scopes};
 pub use for_claude::{for_claude, ForClaude};
+pub(super) use for_codex::plugins_of_the_project;
 pub use for_codex::{for_codex, writable_roots, ForCodex, WritableRoots};
 pub use why::Why;
+pub(super) use for_codex::{is_off as codex_feature_is_off, own_config as own_codex_config, other_configs as other_codex_configs};
 
 /// The file a project server is written in, which decides who reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -128,7 +130,7 @@ fn key_of(folder: &Path, file: &str, name: &str) -> Option<String> {
 
 /// `value` as JSON with every object's keys in order, so that the same entry reads the same
 /// whatever order a file has it in and a build keeps.
-fn sorted(value: &Value) -> String {
+pub(super) fn sorted(value: &Value) -> String {
     match value {
         Value::Object(map) => {
             let keys: BTreeMap<&String, &Value> = map.iter().collect();
@@ -322,7 +324,7 @@ fn read_codex(found: &mut ProjectServers, dir: &Path, approvals: &Approvals, per
 }
 
 /// The person's Kael folder, where approvals are kept.
-pub(super) fn user_dir(dir: &Path) -> Option<PathBuf> {
+pub(in crate::infrastructure) fn user_dir(dir: &Path) -> Option<PathBuf> {
     kael_approval::application::extensions::Places::from_env(dir).user
 }
 
@@ -336,8 +338,9 @@ pub fn read(dir: &Path, added: &[PathBuf]) -> ProjectServers {
 /// The same with the person's Kael folder given.
 pub fn read_for(user: Option<&Path>, dir: &Path, added: &[PathBuf]) -> ProjectServers {
     let mut found = read_by(user, dir);
-    let reads_settings = kael_approval::application::extension_hooks::trust::project_settings_trusted(dir);
-    if let Some(out) = for_claude::left_out(&found, &files::real(dir), added, reads_settings) {
+    let plugins = super::plugin_hold::Holds::of(dir, added);
+    let reads_settings = plugins.unclear.is_empty() && kael_approval::application::extension_hooks::trust::project_settings_trusted(dir);
+    if let Some(out) = for_claude::left_out(&found, &files::real(dir), added, reads_settings, &plugins.claude) {
         found.kept_out.insert(ProjectFile::Shared, out);
     }
     found
@@ -354,6 +357,21 @@ pub(super) fn folders_of_the_repository(dir: &Path) -> Vec<PathBuf> {
     files::up_to(&files::real(dir), &[".git"]).into_iter().map(Path::to_path_buf).collect()
 }
 
+/// Whether `dir` and `other` are in one repository: its main folder, a worktree of it or any folder below
+/// those. `Some(false)` where only one of the ways in which a worktree can name its repository says so.
+pub(super) fn are_in_one_repository(dir: &Path, other: &Path) -> Option<bool> {
+    let roots = [dir, other].map(|dir| folders_of_the_repository(dir).pop().unwrap_or_else(|| real_dir(dir)));
+    let share = |more: fn(&Path) -> Vec<PathBuf>| {
+        let [one, two] = roots.each_ref().map(|root| more(root).into_iter().chain([root.clone()]).collect::<Vec<_>>());
+        one.iter().any(|root| two.contains(root))
+    };
+    match () {
+        () if share(|root| files::in_main_repository(root).into_iter().collect()) => Some(true),
+        () if share(|root| files::main_repositories(root).into_iter().chain(files::trusted_repository(root)).map(|main| real_dir(&main)).collect()) => Some(false),
+        () => None,
+    }
+}
+
 /// A folder outside the project in `dir`, where a provider's command finds nothing of the
 /// project's: Kael's own, or the one for temporary files. `None` when both are in the project.
 pub fn outside(dir: &Path) -> Option<PathBuf> {
@@ -368,7 +386,8 @@ pub fn outside(dir: &Path) -> Option<PathBuf> {
 /// kept from.
 pub fn claude_may_list(dir: &Path) -> bool {
     use kael_approval::infrastructure::claude_settings_file::local_settings_trusted;
-    read(dir, &[]).settled_for(ProjectFile::Shared) && for_claude::servers_besides(&files::real(dir)).is_none() && local_settings_trusted(&kael_shared::infrastructure::system_host::SystemHost, dir)
+    let holds = super::plugin_hold::Holds::of(dir, &[]);
+    read(dir, &[]).settled_for(ProjectFile::Shared) && !holds.holds_back_from_claude() && for_claude::servers_besides(&files::real(dir), &holds.claude).is_none() && local_settings_trusted(&kael_shared::infrastructure::system_host::SystemHost, dir)
 }
 
 /// Names a project's server never gets: Kael attaches its own servers under them, and lets some
@@ -401,12 +420,15 @@ pub(super) fn repository_keys(dir: &Path) -> Vec<String> {
     for start in [files::real(dir), files::plain(dir.to_path_buf())] {
         let root = files::up_to(&start, &[".git"]).pop().map(Path::to_path_buf);
         let main = root.as_deref().and_then(files::main_repository);
-        keys.extend(root.into_iter().chain(main).flat_map(|folder| {
-            let folder = folder.to_string_lossy().into_owned();
-            [folder.replace('\\', if cfg!(windows) { "/" } else { "\\" }), folder]
-        }));
+        keys.extend(root.into_iter().chain(main).flat_map(|folder| spelled(&folder)));
     }
     keys
+}
+
+/// `folder` as Claude Code's config can have it.
+fn spelled(folder: &Path) -> [String; 2] {
+    let folder = folder.to_string_lossy().into_owned();
+    [folder.replace('\\', if cfg!(windows) { "/" } else { "\\" }), folder]
 }
 
 /// Every folder under which a provider keeps what the person decided about `dir`, spelled as

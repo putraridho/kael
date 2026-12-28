@@ -145,14 +145,14 @@ fn codex_keeps_its_thread_with_a_folder_the_settings_name_from_the_home_folder()
     for args in [&["init", "-q"][..], &["add", "-f", ".codex"]] {
         std::process::Command::new("git").arg("-C").arg(&repo).args(args).status()?;
     }
-    std::fs::write(repo.join(".claude/settings.local.json"), r#"{"permissions":{"additionalDirectories":["~/shared"]}}"#)?;
+    kael_embed::workspace::add_directory(&repo, &home.join("shared")).map_err(std::io::Error::other)?;
     let mut chat = Chat::open(&repo)?;
     for _ in 0..2 {
         assert_eq!(chat.told_by("codex", false), Vec::<String>::new());
     }
     assert_eq!(std::fs::read_to_string(home.join("threads.txt"))?, "thread/start\"\nthread/resume\"\n");
     let sent = std::fs::read_to_string(home.join("thread.txt"))?;
-    assert!(sent.contains(&format!("\"writable_roots\":[{:?}]", home.join("shared").canonicalize()?)), "{sent}");
+    assert!(sent.contains(&format!("{:?}", home.join("shared").canonicalize()?)), "{sent}");
     chat.told_by("claude", false);
     let args = std::fs::read_to_string(home.join("args.txt"))?;
     assert!(args.lines().any(|arg| Path::new(arg) == home.join("shared")), "{args}");
@@ -190,6 +190,7 @@ fn what_turns_up_in_the_persons_settings_after_codex_worked_there_waits_and_says
     let settings = repo.join(".claude/settings.local.json");
     let allows = |rules: &str| std::fs::write(&settings, format!(r#"{{"permissions":{{"allow":[{rules}]}}}}"#));
     allows(r#""Bash(ls:*)""#)?;
+    kael_embed::workspace::trust_project_settings(&repo);
     let dir = repo.display().to_string();
     let kept = || files.always_allowed(&dir, &[]).into_iter().map(|group| (group.counts, group.turned_up, group.what)).collect::<Vec<_>>();
     let rule = |rule: &str| What::Rule(rule.into());

@@ -1,0 +1,12 @@
+{"v":1,"type":"event","task":"t1","n":1,"at_ms":1798250000000,"kind":"user","text":"fix\u001b[31mred\u001b[0m\tthing\u0007"}
+{"v":1,"type":"event","task":"t1","n":2,"at_ms":1798250001000,"kind":"thinking","text":"why\u001b]0;title\u0007 not\nsecond\u001b"}
+{"v":1,"type":"event","task":"t1","n":3,"at_ms":1798250002000,"kind":"text_delta","answer":1,"text":"tab\there\u001b[31m"}
+{"v":1,"type":"event","task":"t1","n":4,"at_ms":1798250003000,"kind":"text","answer":1,"text":"tab\there"}
+{"v":1,"type":"event","task":"t1","n":5,"at_ms":1798250004000,"kind":"text_delta","answer":2,"text":"back\u0008space\u009b1m"}
+{"v":1,"type":"event","task":"t1","n":6,"at_ms":1798250005000,"kind":"text","answer":2,"text":"backspace"}
+{"v":1,"type":"event","task":"t1","n":7,"at_ms":1798250006000,"kind":"tool","text":"Bash\u001b]0;title\u0007 ls\t-x"}
+{"v":1,"type":"event","task":"t1","n":8,"at_ms":1798250007000,"kind":"edit","path":"src/\u001b[31mmain\u0007.rs","removed":["old\u001b[2K"],"added":["new\tline"]}
+{"v":1,"type":"event","task":"t1","n":9,"at_ms":1798250008000,"kind":"tool_result","ok":false,"text":"err\u009b31mline\u0007\nsecond\u0008"}
+{"v":1,"type":"event","task":"t1","n":10,"at_ms":1798250009000,"kind":"hint","text":"wait\u0007 for\tinput"}
+{"v":1,"type":"event","task":"t1","n":11,"at_ms":1798250010000,"kind":"note","text":"[stopping]\u001b[2J the turn"}
+{"v":1,"type":"event","task":"t1","n":12,"at_ms":1798250011000,"kind":"turn_ended","turn":1,"status":"cancelled","text":"[stopping] the turn"}

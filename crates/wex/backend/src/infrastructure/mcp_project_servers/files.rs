@@ -1,11 +1,12 @@
 //! Reading the files of a project that bring MCP servers, which anybody may have written.
 
-use std::io::{ErrorKind, Read};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use super::Why;
 use crate::infrastructure::mcp_new_server::without_comments;
-pub(super) use kael_shared::infrastructure::project_folders::{in_main_repository, main_repository, plain, real, up_to, upwards};
+use kael_shared::application::file_of_anybody;
+pub(super) use kael_shared::infrastructure::project_folders::{in_main_repository, main_repositories, main_repository, plain, real, trusted_repository, up_to, upwards};
 
 /// The largest file that is read. The servers go to a provider on its command line, which holds
 /// little more than this for one argument.
@@ -27,7 +28,12 @@ pub(in crate::infrastructure) fn settings_text(path: &Path, own: bool) -> Result
 /// The settings in a TOML or JSON file, see [`settings_text`]; `Ok(None)` when it is missing or
 /// empty. Antigravity reads its file with comments and last commas.
 pub(in crate::infrastructure) fn settings(path: &Path, own: bool) -> Result<Option<serde_json::Value>, Why> {
-    let Some(text) = settings_text(path, own)?.filter(|text| !text.trim().is_empty()) else { return Ok(None) };
+    settings_up_to(path, if own { MOST_OF_THEIRS } else { MOST_BYTES })
+}
+
+/// [`settings`] of a file of `most` bytes at most.
+pub(in crate::infrastructure) fn settings_up_to(path: &Path, most: u64) -> Result<Option<serde_json::Value>, Why> {
+    let Some(text) = text_up_to(path, most)?.filter(|text| !text.trim().is_empty()) else { return Ok(None) };
     let (config, kind) = if path.extension().is_some_and(|ext| ext == "toml") {
         (text.parse::<toml::Table>().ok().and_then(|table| serde_json::to_value(table).ok()), "TOML")
     } else {
@@ -49,22 +55,17 @@ pub(super) fn text(path: &Path) -> Result<Option<String>, Why> {
 }
 
 /// [`text`] of a file of `most` bytes at most.
-fn text_up_to(path: &Path, most: u64) -> Result<Option<String>, Why> {
+pub(in crate::infrastructure) fn text_up_to(path: &Path, most: u64) -> Result<Option<String>, Why> {
     let missing = |e: &std::io::Error| matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory);
     let cannot = |e: std::io::Error| Why::of(path, format!("cannot be read ({e})"));
-    match std::fs::metadata(path) {
-        Err(e) if missing(&e) => return Ok(None),
-        Err(e) => return Err(cannot(e)),
-        Ok(m) if !m.is_file() => return Err(Why::of(path, "is not a regular file")),
-        Ok(_) => {}
+    match file_of_anybody::read_up_to(path, most).map(String::from_utf8) {
+        Ok(Ok(text)) => Ok(Some(text.trim_start_matches('\u{feff}').to_string())),
+        Ok(Err(why)) => Err(cannot(std::io::Error::new(ErrorKind::InvalidData, why))),
+        Err(e) if missing(&e) => Ok(None),
+        Err(e) if e.kind() == ErrorKind::FileTooLarge => Err(Why::of(path, format!("is larger than {} KB", most / 1024))),
+        Err(e) if matches!(e.kind(), ErrorKind::IsADirectory | ErrorKind::Unsupported) => Err(Why::of(path, "is not a regular file")),
+        Err(e) => Err(cannot(e)),
     }
-    let mut text = String::new();
-    let file = std::fs::File::open(path).map_err(cannot)?;
-    file.take(most + 1).read_to_string(&mut text).map_err(cannot)?;
-    if text.len() as u64 > most {
-        return Err(Why::of(path, format!("is larger than {} KB", most / 1024)));
-    }
-    Ok(Some(text.trim_start_matches('\u{feff}').to_string()))
 }
 
 /// Every file below `dir` whose name ends in `suffix`, links followed; none when it is missing.

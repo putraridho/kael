@@ -138,6 +138,7 @@ fn lookup(token: &Token<'_>, project: &Path) -> Option<Found> {
     let mentioned = value.starts_with('@');
     let value = value.strip_prefix('@').unwrap_or(value);
     let text = if let Some(url) = value.strip_prefix("file://") {
+        let url = url.strip_prefix("localhost").filter(|s| s.starts_with('/')).unwrap_or(url);
         percent_decode(url)?
     } else if let Some(rest) = value.strip_prefix("~/") {
         PathBuf::from(std::env::var_os("HOME")?).join(rest).to_string_lossy().into_owned()
@@ -207,6 +208,7 @@ mod tests {
             format!("\"{}\"", abs.display()),
             abs.display().to_string().replace(' ', "\\ "),
             format!("file://{}", abs.display().to_string().replace(' ', "%20")),
+            format!("file://localhost{}", abs.display().to_string().replace(' ', "%20")),
             "@a\\ b.PNG".to_string(),
         ];
         for form in forms {

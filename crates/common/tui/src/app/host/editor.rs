@@ -1,4 +1,4 @@
-//! The editor: `$VISUAL` or `$EDITOR` for `/edit` and `/memory`, and composing a message in it.
+//! The editor: `$VISUAL` or `$EDITOR` for `/edit` and `/init`, and composing a message in it.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};

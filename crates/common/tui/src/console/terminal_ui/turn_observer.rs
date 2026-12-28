@@ -105,12 +105,23 @@ impl Ui for Console {
         }
     }
 
+    fn switch_cost(&mut self, line: &str) {
+        let mut g = self.lock();
+        let style = g.cfg.err_style;
+        let clean = kael_shared::domain::text::one_line(line);
+        if !clean.trim().is_empty() {
+            let text = format!("  {}", style.dim(&format!("\u{b7} {clean}")));
+            g.emit_err(&text);
+        }
+    }
+
     fn failover(&mut self, f: &Failover) {
         let mut g = self.lock();
         g.pending_text = None;
         g.discard_preview();
         g.flush_run();
         g.tools_waiting.clear();
+        g.next_call = None;
         if f.will_retry {
             g.pending = Some(Pending {
                 provider: f.provider.to_string(),
@@ -130,6 +141,7 @@ impl Ui for Console {
         let mut g = self.lock();
         g.keep_written();
         g.tools_waiting.clear();
+        g.next_call = None;
         let line = format!("  {}", g.cfg.err_style.dim(&format!("→ {text}")));
         g.emit_err(&line);
     }
@@ -137,7 +149,7 @@ impl Ui for Console {
     fn no_route(&mut self, info: &NoRouteInfo, _text: &str) {
         let mut g = self.lock();
         match info {
-            NoRouteInfo::Nothing { task, tried } => g.no_route_task = Some(((*task).to_string(), tried.iter().map(ToString::to_string).collect())),
+            NoRouteInfo::Nothing { task, tried, why } => g.no_route_task = Some(((*task).to_string(), tried.iter().map(ToString::to_string).collect(), (*why).to_string())),
             NoRouteInfo::Refused { why } => {
                 let steps = ["See your rules and the audit trail: `/privacy`".to_string(), "See when a failover may use a paid model: `/failover`".to_string()];
                 let block = uifmt::problem_block("Your own rules left no model for this turn", &[one_sentence(why)], &steps, g.cfg.err_style);
@@ -230,7 +242,7 @@ impl Ui for Console {
         g.emit_err(&text);
     }
 
-    fn permission_allowed_by_mode(&mut self, _req: &PermissionRequest) {
+    fn permission_settled_by_mode(&mut self, _req: &PermissionRequest) {
         self.lock().close_question();
     }
 

@@ -65,3 +65,12 @@ fn listed_only_gemini_models_stay_out_of_auto_routing_but_allow_explicit_pins_wh
         assert_eq!(listed.run(&mut RoutingState::default(), Some(&sig(TaskType::Review)), NEW_TASK_WORDS).unwrap().spec.id, id);
     }
 }
+
+#[test]
+fn a_pinned_go_model_that_opencode_dropped_is_not_called_a_missing_login() {
+    let mut f = Fixture::new(&[ProviderId::OpenCodeGo]);
+    f.usable = f.usable.filter(|_, model| model != "glm-5.4");
+    f.pin = Pin::Model(ProviderId::OpenCodeGo, "glm-5.4".into());
+    let refused = f.run(&mut RoutingState::default(), Some(&sig(TaskType::Feature)), NEW_TASK_WORDS).unwrap_err().to_string();
+    assert!(refused.contains("no longer offers this model") && !refused.contains("logged in"), "{refused}");
+}

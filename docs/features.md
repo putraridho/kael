@@ -20,6 +20,7 @@ not-yet-asserted proof).
 | `/effort` | How hard the model thinks | `workers_start_on_and_the_switch_and_provider_carry_over_to_the_next_session` |
 | `/persistent` | Let Codex work for hours | `persistent_starts_off_and_turns_on_for_the_session` |
 | `/thinking` | Show the model's reasoning as it works | `thinking_shows_the_whole_reasoning_when_turned_on_and_the_choice_is_kept` |
+| `/tools` | Fold tool calls into one minimal summary row (`minimal`, default), show full details (`detail`), or inspect the last turn's calls (`show`) | `cargo xtask drive "/tools"` |
 | `/why` | Why the router picked the model | `a_sheet_opens_over_the_full_screen_and_esc_or_q_closes_it` |
 
 ## Session
@@ -28,8 +29,8 @@ not-yet-asserted proof).
 |---|---|---|
 | `/new` | New session | `new_starts_a_session_without_the_old_title` |
 | `/clear` | Clear the screen, new session | `clear_starts_a_new_session_without_the_old_title` |
-| `/rename` | Name this session | `rename_names_the_session_in_the_header_and_in_resume` |
-| `/resume` | Resume a session | `continue_resumes_the_saved_session` |
+| `/rename` | Name it from the chat, or yourself | `rename_alone_names_the_session_from_the_whole_chat`, `rename_names_the_session_in_the_header_and_in_resume` |
+| `/resume` | Resume a session | `continue_resumes_the_saved_session`, `a_claude_code_chat_opens_to_read_and_the_first_message_copies_it` |
 | `/fork` | Go on in a copy of this chat | `fork_goes_on_in_a_copy_and_resume_brings_the_first_chat_back` |
 | `/sessions` | Saved sessions of every project | `sessions_lists_the_saved_session_with_its_turns` |
 | `/project` | Project map, checks and notes | `project_reports_the_folder_it_has_no_checks_for_and_keeps_a_note` |
@@ -38,6 +39,7 @@ not-yet-asserted proof).
 | `/undo` | Undo the last turn's file changes | `diff_and_undo_review_what_a_turn_changed` |
 | `/rewind` | Go back to before an earlier turn | `rewind_asks_before_putting_files_back` |
 | `/mode` | How much the agent may do unasked | `the_permission_mode_carries_over_to_the_next_session` |
+| `/skipped` | What auto mode skipped, to run it now | `an_auto_turn_skips_a_refused_command_and_skipped_runs_it` |
 | `/plan` | The plan beside the chat: change it, start its build, or auto-build across turns | `a_plan_is_written_by_hand_built_and_still_there_after_a_restart` |
 | `/panel` | Pick the side panel: the built-in one or a program of yours | `panel_lists_picks_draws_and_sets_aside_a_panel_of_your_own` |
 | `/permissions` | Tool calls allowed without asking | `permissions_command_lists_adds_and_removes_rules` |
@@ -57,12 +59,12 @@ not-yet-asserted proof).
 
 | Command | What it does | Proves it |
 |---|---|---|
-| `/init` | Write AGENTS.md for this project | `init_asks_the_model_to_write_agents_md` |
-| `/memory` | Edit the project's instructions | `memory_opens_the_projects_instructions_in_the_editor` |
+| `/init` | Write or edit the project's instructions | `init_asks_the_model_to_write_agents_md`, `init_offers_to_edit_or_update_the_instructions_there_are`, `init_in_a_subfolder_asks_first_and_writes_only_there`, `init_that_waited_takes_no_keys_from_the_next_message`, `memory_opens_the_projects_instructions_in_the_editor` |
 | `/review` | Review uncommitted changes for bugs | `review_runs_in_plan_mode_on_the_uncommitted_changes` |
 | `/recipe` | Recipes: saved sequences of steps | `recipe_lists_a_recipe_and_runs_one_turn_per_step` |
 | `/skill` | Skills | `skill_starts_lists_shows_and_completes_a_skill`, `skill_writes_and_runs_a_skill_on_one_screen` |
-| `/extensions` | Custom commands, skills and recipes | `extensions_lists_a_custom_command_and_runs_it` |
+| `/plugins` | Plugins of all four AIs | `plugins_lists_what_each_ai_has_and_opens_one`, `a_plugin_that_the_repo_turns_on_stays_off_until_a_yes`, `a_plugin_is_found_read_added_and_deleted_on_one_screen`, `a_plugin_goes_to_all_four_ais_and_out_of_them_again`, `a_plugin_is_turned_off_and_updated_and_deleted_from_the_shell` |
+| Custom commands | Run a prompt of your own as `/<name>` | `a_custom_command_runs_and_a_broken_one_says_why` |
 | `/hooks` | Hooks that run on tool calls | `hooks_stay_off_until_trusted_and_then_can_refuse_a_tool`, `a_projects_rules_for_codex_wait_for_a_yes` |
 | `/team` | The repo's shared team rules | `team_shows_the_shared_rules_and_caps_the_profile` |
 
@@ -85,7 +87,7 @@ not-yet-asserted proof).
 | `/scoreboard` | How each provider did | `scoreboard_counts_answers_per_provider` |
 | `/config` | Effective settings | `config_shows_the_effective_settings_without_the_key_value` |
 | `/providers` | Providers and what was detected | `the_banner_is_one_line_naming_the_ready_providers` |
-| `/mcp` | MCP servers | `mcp_picker_shows_health_opens_a_card_and_logs_in`, `an_mcp_server_is_added_and_deleted_from_the_list`, `an_mcp_server_goes_to_antigravity_and_grok_too_and_is_edited`, `a_projects_mcp_server_waits_for_a_yes` |
+| `/mcp` | MCP servers | `mcp_picker_shows_health_opens_a_card_and_logs_in`, `an_mcp_server_is_added_and_deleted_from_the_list`, `an_mcp_server_goes_to_antigravity_and_grok_too_and_is_edited`, `a_projects_mcp_server_waits_for_a_yes`, `a_plugin_is_turned_off_and_updated_and_deleted_from_the_shell` |
 | `/tips` | Tips | `help_search_tips_cheat_sheet_and_whatsnew_teach_the_tool` |
 | `/keys` | Key cheat sheet | `help_lists_every_command_and_the_keys` |
 | `/whatsnew` | What changed in this version | `help_search_tips_cheat_sheet_and_whatsnew_teach_the_tool` |

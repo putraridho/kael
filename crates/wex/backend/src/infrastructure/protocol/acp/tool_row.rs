@@ -28,10 +28,10 @@ pub(super) fn tool_row_summary(call: &Value) -> Option<String> {
     }
     if let Some((server, tool)) = connected_tool(raw) {
         let args = raw.get("Arguments").or_else(|| raw.get("arguments")).unwrap_or(&Value::Null);
-        if matches!(server, "kael" | "jev") && tool == "delegate" {
+        if matches!(server, "kael" | "jev") && (tool == "delegate" || tool.starts_with("party_")) {
             return Some(match telling_arg(args) {
-                Some(t) => format!("delegate {}", short(t)),
-                None => "delegate".to_string(),
+                Some(t) => format!("{tool} {}", short(t)),
+                None => tool.to_string(),
             });
         }
         return Some(match telling_arg(args) {
@@ -71,12 +71,14 @@ fn telling_arg(raw: &Value) -> Option<&str> {
         "query",
         "part",
         "brief",
+        "title",
         "description",
         "Description",
         "task",
         "Task",
         "prompt",
         "Prompt",
+        "text",
         "Message",
         "TypeName",
         "worker_id",

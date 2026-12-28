@@ -1,5 +1,5 @@
 use super::*;
-use ProviderId::{Claude, Codex, DeepSeek, Gemini, Grok};
+use ProviderId::{Claude, Codex, DeepSeek, Gemini, Grok, OpenCodeGo};
 
 fn model(p: ProviderId, id: &str) -> Pin {
     Pin::Model(p, id.into())
@@ -69,6 +69,10 @@ fn instructions_name_the_target() {
         ("use grok-4.6", model(Grok, "grok-4.6"), Once),
         ("use grok 4.6", model(Grok, "grok-4.6"), Once),
         ("use opus 4.8", model(Claude, "claude-opus-4-8"), Once),
+        ("use opencode-go: add a retry", Pin::Provider(OpenCodeGo), Once),
+        ("use OpenCode Go: add a retry", Pin::Provider(OpenCodeGo), Once),
+        ("use opencode go:glm-5.4 for this", model(OpenCodeGo, "glm-5.4"), Once),
+        ("from now on use opencode go", Pin::Provider(OpenCodeGo), Session),
         ("use sonnet 5.5", model(Claude, "claude-sonnet-5-5"), Once),
         ("use claude opus", opus(), Once),
         ("don't touch the tests, fix it with opus", opus(), Once),
@@ -154,6 +158,8 @@ fn a_target_can_be_ruled_out() {
         ("fix it but do not use codex", codex(), Once),
         ("Don’t route this to codex.", codex(), Once),
         ("avoid codex for this", codex(), Once),
+        ("avoid opencode go for this", vec![Avoided::Provider(OpenCodeGo)], Once),
+        ("never use OpenCode Go.", vec![Avoided::Provider(OpenCodeGo)], Session),
         ("fix the bug without using codex", codex(), Once),
         ("fix the bug without codex", codex(), Once),
         ("no claude", claude(), Once),
@@ -225,6 +231,7 @@ fn mentions_are_not_instructions() {
         "add a test for the claude backend",
         "use claude's output format in the parser",
         "use codex output as the fixture",
+        "why does OpenCode go to sleep when I use the terminal",
         "the tests fail when using codex",
         "we are using claude",
         "the log says \"use codex\" and then stops",

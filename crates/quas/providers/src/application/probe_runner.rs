@@ -125,6 +125,7 @@ mod tests {
                 ProviderId::Codex => 20,
                 ProviderId::Grok => 30,
                 ProviderId::DeepSeek => 35,
+                ProviderId::OpenCodeGo => 38,
                 ProviderId::Oathbreaker => 40,
                 ProviderId::NanoGpt => 45,
                 ProviderId::Claude => 70,
@@ -144,6 +145,7 @@ mod tests {
             ProviderId::Codex,
             ProviderId::Gemini,
             ProviderId::Grok,
+            ProviderId::OpenCodeGo,
             ProviderId::Oathbreaker,
             ProviderId::NanoGpt,
         ];

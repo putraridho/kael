@@ -255,8 +255,8 @@ impl WorkerPolicy for KeepsSecretsFrom {
     fn request(&self, dir: &Path, model: &str, prompt: String, read_only: bool, leave: Leave) -> kael_backend::TurnRequest {
         OpenPolicy.request(dir, model, prompt, read_only, leave)
     }
-    fn approver(&self, dir: &Path, read_only: bool, repo: &Path, leave: LeaveNow) -> Arc<dyn kael_backend::Approver> {
-        OpenPolicy.approver(dir, read_only, repo, leave)
+    fn approver(&self, dir: &Path, read_only: bool, repo: &Path, leave: LeaveNow, on_skip: OnSkip) -> Arc<dyn kael_backend::Approver> {
+        OpenPolicy.approver(dir, read_only, repo, leave, on_skip)
     }
 }
 
@@ -361,6 +361,80 @@ async fn a_question_nobody_answers_leaves_the_merge_to_the_planner() {
     assert!(g.desk.unanswered("c").is_empty());
 }
 
+/// Keeps the mode of conversation `c` where the delegator reads it; what to write to it.
+fn with_mode(g: &mut Grilling, mode: &str) -> PathBuf {
+    let state = g._state.0.clone();
+    let file = crate::domain::leave::mode_file(&state, "c");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, mode).unwrap();
+    g.r.d.records = Some(Arc::new(Store { dir: state.join("workers") }));
+    g.r.d.pilot_grace = Duration::from_secs(60);
+    file
+}
+
+#[tokio::test]
+async fn auto_mode_asks_nobody_and_the_planner_reviews_at_once() {
+    for switched in [false, true] {
+        let mut g = grilling(&[Claude, Codex], &[ACCEPT]);
+        let file = with_mode(&mut g, if switched { "edit" } else { "auto" });
+        g.r.d.replan(String::new(), HashSet::new(), Vec::new(), GrillMode::Ask("7".into()));
+        let (d, desk) = (&g.r.d, &g.desk);
+        let person = async {
+            if switched {
+                soon(|| {
+                    desk.attend("c", &["7"]);
+                    (d.waits_for_person() == 1).then_some(())
+                })
+                .await;
+                std::fs::write(&file, "auto").unwrap();
+            }
+            Instant::now()
+        };
+        desk.attend("c", &["7"]);
+        let (res, since) = tokio::join!(d.delegate(brief("add paging")), person);
+        assert!(since.elapsed() < Duration::from_secs(10), "it does not wait out the grace");
+        assert!(matches!(&res.landing, Landing::Review(ReviewReason::Grill(why)) if why.contains("in auto mode the person is not asked")), "{:?}", res.landing);
+        assert!(g.r.wt.applied.lock().unwrap().is_empty());
+        let news = desk.take_news("c").join("\n");
+        assert!(news.contains("auto mode doesn't ask you") && !news.contains("you were not here"), "{news}");
+    }
+}
+
+#[tokio::test]
+async fn an_answer_given_before_auto_mode_still_counts() {
+    let mut g = grilling(&[Claude, Codex], &[ACCEPT]);
+    with_mode(&mut g, "auto");
+    g.r.d.replan(String::new(), HashSet::new(), Vec::new(), GrillMode::Ask("7".into()));
+    g.desk.decide("c", "7", true);
+    let res = g.r.d.delegate(brief("add paging")).await;
+    assert!(matches!(res.landing, Landing::AutoMerged { .. }) && res.grilled.is_some(), "{:?}", res.landing);
+}
+
+#[tokio::test]
+async fn work_that_stays_wrong_goes_to_the_planner_in_auto_mode() {
+    for switched in [false, true] {
+        let mut g = grilling(&[Claude, Codex], &[REJECT, STILL]);
+        let file = with_mode(&mut g, if switched { "edit" } else { "auto" });
+        let (d, desk) = (&g.r.d, &g.desk);
+        let there = async {
+            loop {
+                desk.attend("c", &[]);
+                if desk.waiting("c").pop().is_some() {
+                    assert!(switched, "nothing is put to the person in auto mode");
+                    std::fs::write(&file, "auto").unwrap();
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let res = tokio::select! {
+            res = tokio::time::timeout(Duration::from_secs(30), d.delegate(brief("add paging"))) => res.expect("it does not wait"),
+            () = there => unreachable!(),
+        };
+        assert!(matches!(&res.landing, Landing::Review(ReviewReason::Grill(why)) if why.contains("page 0 crashes")), "{:?}", res.landing);
+        assert!(desk.waiting("c").is_empty(), "the card goes with it");
+    }
+}
+
 #[tokio::test]
 async fn a_wait_answers_in_time_while_work_waits_for_the_person() {
     let mut g = grilling(&[Claude, Codex], &[ACCEPT]);
@@ -456,17 +530,17 @@ async fn a_message_sent_while_the_work_is_grilled_reaches_the_builder_and_a_stop
     assert!(prompts[2].1.contains("also handle page 0"), "{}", prompts[2].1);
     assert_eq!(prompts.len(), 4, "and the new work is grilled again");
 
-    let mut g = grilling(&[Claude, Codex], &["sleep 5; printf 'FIN:VERDICT: ACCEPT\\n'"]);
+    let mut g = grilling(&[Claude, Codex], &["sleep 30; printf 'FIN:VERDICT: ACCEPT\\n'"]);
     let pilot = Arc::new(FakePilot::default());
     g.r.d.pilot = Some(pilot.clone());
     let person = async {
         soon(|| (g.prompts().len() == 2).then_some(())).await;
         pilot.queued.lock().unwrap().push_back(PilotMessage::Stop);
+        Instant::now()
     };
-    let started = Instant::now();
-    let (res, ()) = tokio::join!(g.r.d.delegate(brief("add paging")), person);
+    let (res, stopped) = tokio::join!(g.r.d.delegate(brief("add paging")), person);
     assert!(!res.ok && res.error.as_deref().unwrap().contains("stopped worker"), "{:?}", res.error);
-    assert!(started.elapsed() < Duration::from_secs(4), "the reviewer is cut, not waited out");
+    assert!(stopped.elapsed() < Duration::from_secs(20), "the reviewer is cut, not waited out");
     soon(|| lock(&g.r.d.live).is_empty().then_some(())).await;
 }
 
@@ -496,4 +570,15 @@ async fn partial_unclear_reviewer_in_parallel_round_never_auto_merges() {
     g.r.d.set_grill_reviewers(Some(3));
     let res = g.r.d.delegate(brief("add paging")).await;
     assert!(matches!(res.landing, Landing::Review(ReviewReason::Grill(_))), "unclear reviewer must block auto-merge: {:?}", res.landing);
+}
+
+#[tokio::test]
+async fn opencode_go_never_grills_whatever_the_work_is() {
+    use ProviderId::OpenCodeGo;
+    let g = grilling(&[Claude, OpenCodeGo], &[ACCEPT]);
+    g.r.d.delegate(brief("add paging")).await;
+    assert!(g.prompts().iter().filter(|p| p.1.contains("You are grilling")).all(|p| p.0 == Claude) && g.prompts().len() > 1, "{:?}", g.prompts());
+    let alone = grilling(&[OpenCodeGo], &[ACCEPT]);
+    let res = alone.r.d.delegate(brief("add paging")).await;
+    assert!(matches!(res.landing, Landing::Review(ReviewReason::Grill(_))) && alone.prompts().len() == 1, "{:?} {:?}", res.landing, alone.prompts());
 }

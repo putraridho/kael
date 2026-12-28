@@ -22,7 +22,7 @@ use self::auto::auto_choice;
 use self::pinned::{pin_model, pin_provider};
 use self::task::{effective_task, task_label};
 use kael_catalog::domain::model_table::{
-    Allowances, MODEL_CHEAP, MODEL_MID, MODEL_STRONG, ModelSpec, Overrides, TaskType, Usable, chain_with, find, models,
+    Allowances, MODEL_CHEAP, MODEL_MID, MODEL_STRONG, ModelSpec, Overrides, TaskType, Usable, chain_with, find, last_resort, models,
 };
 use kael_judgment::domain::orchestration::Orchestration;
 use kael_judgment::domain::security::Security;
@@ -257,7 +257,7 @@ pub enum NoRoute {
     /// The privacy policy, the failover policy or a routing rule of the user's left no model.
     Refused { why: String },
     /// No usable, allowed model exists for this kind of task (Security with only
-    /// DeepSeek or Grok available lands here, by design).
+    /// DeepSeek, Grok or OpenCode Go available lands here, by design).
     NothingUsable { task: TaskType },
     /// The `/model` pin cannot be served; it is reported, never swapped for another model.
     PinUnusable { what: String },
@@ -293,6 +293,11 @@ impl Choice {
     }
 }
 
+/// Whether the turn is security work, by the rule that also picks its models.
+pub fn is_security_work(signals: &Signals) -> bool {
+    effective_task(Some(signals)).0 == TaskType::Security
+}
+
 /// Choose the model for this turn. Updates only the hold counter; call
 /// [`record_turn`] once the turn has really run, because failover may differ.
 pub fn decide(state: &mut RoutingState, input: &RouteInput) -> Result<RouteDecision, NoRoute> {
@@ -305,7 +310,10 @@ pub fn decide(state: &mut RoutingState, input: &RouteInput) -> Result<RouteDecis
             ranked.sort_by_key(|m| (m.tier, state.current.as_ref().is_none_or(|(p, _)| *p != m.provider)));
             ranked
         }
-        floor => chain_with(task, very_hard, input.overrides).into_iter().filter(|m| floor.is_none_or(|floor| m.tier >= floor)).collect(),
+        floor => {
+            let left = if input.overrides.get(task).is_none() { last_resort(task) } else { Vec::new() };
+            chain_with(task, very_hard, input.overrides).into_iter().chain(left).filter(|m| floor.is_none_or(|floor| m.tier >= floor)).collect()
+        }
     };
     let mut choice = match input.pin {
         Pin::Auto => auto_choice(state, input, task, source, &chain)?,

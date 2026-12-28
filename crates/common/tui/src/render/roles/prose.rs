@@ -21,6 +21,7 @@ pub fn speaker_name(provider: &str, model: &str) -> String {
     }
     let name = match provider.trim() {
         "antigravity" | "gemini" => "agy",
+        "opencode-go" => "go",
         p => p,
     };
     name.chars().take(GUTTER - 1).collect()

@@ -19,6 +19,9 @@ use kael_session::domain::session_log::SessionLog;
 mod commands;
 mod handle;
 pub use handle::sessionless;
+pub(crate) use handle::IN_A_TURN;
+mod asked_name;
+pub(crate) mod own_chats;
 mod saved_session;
 mod shared_session;
 mod turn;
@@ -56,7 +59,7 @@ pub struct Before {
     pub settings: kael_turn::application::engine::Settings,
     library: crate::repl::library_cmds::LibraryState,
     panel: crate::app::panel_mod::PanelPick,
-    name: Option<String>,
+    name: Option<kael_session::domain::session_name::SessionName>,
     mode_before_chat: Option<kael_approval::domain::mode::Mode>,
     project_servers: mcp_cmds::ProjectServersSeen,
 }
@@ -84,19 +87,33 @@ pub struct Repl {
     /// The mode before Plan mode, which building the plan goes back to.
     pub(super) before_plan: Option<kael_approval::domain::mode::Mode>,
     naming_due: bool,
+    /// The person asked for a new name (`/rename` alone), which a copy sees to.
+    rename_asked: bool,
     /// Whether `--mode` set the mode of this session, whatever conversation it opens.
     pub(in crate::repl) mode_by_flag: bool,
     /// The mode to go back to for the next conversation, while one was reopened in its own.
     pub(in crate::repl) mode_before_chat: Option<kael_approval::domain::mode::Mode>,
     /// What the person was told and shown of the project's MCP servers.
     pub(in crate::repl) project_servers: mcp_cmds::ProjectServersSeen,
+    /// What of that had been shown when this copy was made ([`Repl::beside`]).
+    shown_before: std::collections::BTreeSet<String>,
     /// True when running non-interactively via `-p` (`one_shot`).
     pub(in crate::repl) one_shot: bool,
+    /// An AI started this Kael in its own turn: what is typed is not the person's yes
+    /// ([`Command::gives_a_yes`]).
+    ///
+    /// [`Command::gives_a_yes`]: crate::command::Command::gives_a_yes
+    pub(in crate::repl) in_a_turn: bool,
 }
 
 impl Repl {
     pub fn new(engine: Engine, console: Console, home: Option<String>, paging: bool) -> Self {
-        Self { engine, console, home, paging, last_summary: None, log: SessionLog::default(), carry: Vec::new(), state_dir: None, library: Default::default(), plan_before: Vec::new(), panel: Default::default(), before_plan: None, naming_due: false, mode_by_flag: false, mode_before_chat: None, project_servers: Default::default(), one_shot: false }
+        Self { engine, console, home, paging, last_summary: None, log: SessionLog::default(), carry: Vec::new(), state_dir: None, library: Default::default(), plan_before: Vec::new(), panel: Default::default(), before_plan: None, naming_due: false, rename_asked: false, mode_by_flag: false, mode_before_chat: None, project_servers: Default::default(), shown_before: Default::default(), one_shot: false, in_a_turn: false }
+    }
+
+    pub fn with_in_a_turn(mut self, in_a_turn: bool) -> Self {
+        self.in_a_turn = in_a_turn;
+        self
     }
 
     /// A copy that runs commands while this session runs a turn ([`Engine::beside`]): it shows
@@ -116,10 +133,13 @@ impl Repl {
             panel: self.panel.clone(),
             before_plan: self.before_plan,
             naming_due: false,
+            rename_asked: false,
             mode_by_flag: self.mode_by_flag,
             mode_before_chat: self.mode_before_chat,
             project_servers: self.project_servers.clone(),
+            shown_before: self.project_servers.shown.clone(),
             one_shot: self.one_shot,
+            in_a_turn: self.in_a_turn,
         }
     }
 
@@ -130,10 +150,10 @@ impl Repl {
         if copy.mode_before_chat != before.mode_before_chat {
             self.mode_before_chat = copy.mode_before_chat;
         }
-        let renamed = copy.engine.sessions.name() != before.name.as_deref();
+        let renamed = copy.engine.sessions.full_name() != before.name.as_ref();
         self.engine.take_settings(&before.settings, copy.engine.settings());
         if renamed {
-            let saved = self.engine.save_now();
+            let saved = self.engine.save_name();
             self.said_if_failed(saved, "the name");
         }
         self.engine.runtime.take_probe(&copy.engine.runtime);
@@ -144,19 +164,20 @@ impl Repl {
         if copy.panel != before.panel {
             self.panel = copy.panel;
         }
-        if copy.project_servers != before.project_servers {
-            self.project_servers = copy.project_servers;
-        }
+        self.project_servers.take_in(&before.project_servers, copy.project_servers);
     }
 
     /// What is set now, for [`Repl::take_in`].
     pub fn before(&self) -> Before {
-        Before { settings: self.engine.settings(), library: self.library.clone(), panel: self.panel.clone(), name: self.engine.sessions.name().map(String::from), mode_before_chat: self.mode_before_chat, project_servers: self.project_servers.clone() }
+        Before { settings: self.engine.settings(), library: self.library.clone(), panel: self.panel.clone(), name: self.engine.sessions.full_name().cloned(), mode_before_chat: self.mode_before_chat, project_servers: self.project_servers.clone() }
     }
 
     /// Take in what a command that only shows something found out on a copy: the providers it
-    /// asked, and what goes with the next message.
+    /// asked, what goes with the next message, and what the same line again says yes to.
     pub fn take_shown(&mut self, copy: Self) {
+        let shown = &copy.project_servers.shown;
+        self.project_servers.shown.retain(|mark| shown.contains(mark) || !copy.shown_before.contains(mark));
+        self.project_servers.shown.extend(shown.difference(&copy.shown_before).cloned());
         self.engine.runtime.take_probe(&copy.engine.runtime);
         self.carry.extend(copy.carry);
     }

@@ -12,7 +12,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::json_rpc::{handle, Role, Server};
-use crate::application::ports::{BoxFut, DelegateApi, MailboxApi};
+use crate::application::ports::{BoxFut, DelegateApi, MailboxApi, PartyControl};
 use crate::domain::delegation::{DelegateRequest, DelegateResult, Landing, ReviewReason};
 use crate::domain::file_patch::FileStat;
 
@@ -69,6 +69,7 @@ fn canned_result() -> DelegateResult {
         retries: vec![],
         took_over: None,
         grilled: None,
+        skipped: vec![],
         landing: Landing::Review(ReviewReason::NoTestCommand),
     }
 }
@@ -144,13 +145,69 @@ impl DelegateApi for FakeApi {
     }
 }
 
+/// The arguments of one `party_start` call: prompt, optional dir, optional title.
+type StartCall = (String, Option<String>, Option<String>);
+
+/// Records every `party_*` cross-chat call for MCP unit tests.
+#[derive(Default)]
+pub(super) struct FakeParty {
+    pub(super) listed: Mutex<usize>,
+    pub(super) read: Mutex<Vec<(String, usize)>>,
+    pub(super) started: Mutex<Vec<StartCall>>,
+    pub(super) sent: Mutex<Vec<(String, String)>>,
+    pub(super) waited: Mutex<Vec<WaitCall>>,
+    pub(super) stopped: Mutex<Vec<String>>,
+    pub(super) resolved: Mutex<Vec<String>>,
+}
+
+impl PartyControl for FakeParty {
+    fn list(&self) -> BoxFut<'_, Result<String, String>> {
+        *self.listed.lock().unwrap() += 1;
+        Box::pin(async { Ok("Party chats (1):\n- [everything] \"Everything\"".into()) })
+    }
+    fn read(&self, task: String, limit: usize) -> BoxFut<'_, Result<String, String>> {
+        self.read.lock().unwrap().push((task.clone(), limit));
+        Box::pin(async move { Ok(format!("transcript of {task} ({limit})")) })
+    }
+    fn start(&self, prompt: String, dir: Option<String>, title: Option<String>) -> BoxFut<'_, Result<String, String>> {
+        self.started.lock().unwrap().push((prompt, dir, title));
+        Box::pin(async { Ok("started party chat [t2]".into()) })
+    }
+    fn send(&self, task: String, text: String) -> BoxFut<'_, Result<String, String>> {
+        self.sent.lock().unwrap().push((task.clone(), text));
+        Box::pin(async move { Ok(format!("sent to {task}")) })
+    }
+    fn wait(&self, tasks: Option<Vec<String>>, timeout: Option<Duration>, any: bool) -> BoxFut<'_, Result<String, String>> {
+        self.waited.lock().unwrap().push((tasks, timeout, any));
+        Box::pin(async { Ok("- [t2] ready for review".into()) })
+    }
+    fn stop(&self, task: String) -> BoxFut<'_, Result<String, String>> {
+        self.stopped.lock().unwrap().push(task.clone());
+        Box::pin(async move { Ok(format!("stopped {task}")) })
+    }
+    fn resolve(&self, task: String) -> BoxFut<'_, Result<String, String>> {
+        self.resolved.lock().unwrap().push(task.clone());
+        Box::pin(async move { Ok(format!("resolved {task}")) })
+    }
+}
+
+pub(super) fn rig_party(role: Role) -> (Server, Arc<FakeApi>, Arc<FakeParty>) {
+    let api = Arc::new(FakeApi::default());
+    let party = Arc::new(FakeParty::default());
+    (
+        Server { api: api.clone(), mail: api.clone(), party: Some(party.clone()), role, called_back: false, only_collects: false },
+        api,
+        party,
+    )
+}
+
 pub(super) fn rig() -> (Server, Arc<FakeApi>) {
     rig_as(Role::Planner)
 }
 
 pub(super) fn rig_as(role: Role) -> (Server, Arc<FakeApi>) {
     let api = Arc::new(FakeApi::default());
-    (Server { api: api.clone(), mail: api.clone(), role, called_back: false, only_collects: false }, api)
+    (Server { api: api.clone(), mail: api.clone(), party: None, role, called_back: false, only_collects: false }, api)
 }
 
 pub(super) async fn send(server: &Server, msg: Value) -> Value {

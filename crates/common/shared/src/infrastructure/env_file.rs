@@ -78,11 +78,13 @@ pub fn kael_aliases(vars: impl IntoIterator<Item = (String, String)>) -> Vec<(St
     out
 }
 
-/// Give every setting in the environment both its names ([`kael_aliases`]), so code that reads
+/// Get out of another service's turn that started this program ([`super::service_turn`]), and give
+/// every setting in the environment both its names ([`kael_aliases`]), so code that reads
 /// either name honours the other too, then move an old key file to its new name
 /// ([`move_key_file_to_kael`]). Call once at the start of a program, next to
 /// [`super::platform::ensure_home`], before any thread reads the environment.
 pub fn apply_kael_names() {
+    super::service_turn::leave();
     for (name, value) in kael_aliases(std::env::vars()) {
         std::env::set_var(name, value);
     }

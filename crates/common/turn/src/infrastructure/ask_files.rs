@@ -172,7 +172,7 @@ pub fn give(state_dir: &Path, id: &AskId, answer: &RemoteAnswer) -> bool {
                 .iter()
                 .map(|a| match a {
                     QuestionAnswer::Picked { labels, other } => WireQuestionAnswer::Picked { labels: labels.clone(), other: other.clone() },
-                    QuestionAnswer::Declined | QuestionAnswer::Cancelled | QuestionAnswer::NobodyThere => WireQuestionAnswer::Declined("declined".into()),
+                    QuestionAnswer::Declined | QuestionAnswer::Cancelled | QuestionAnswer::NobodyThere | QuestionAnswer::PickYourself => WireQuestionAnswer::Declined("declined".into()),
                 })
                 .collect(),
         },
