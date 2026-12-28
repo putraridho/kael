@@ -127,7 +127,7 @@ fn party_board_opens_everything_streams_answer_and_restores_terminal(w: &World) 
     })?;
     p.resize(40);
     wait_screen(&mut p, "board redrawn at 40 cols in tight layout", 5.0, |v| {
-        !v.contains("Too small") && v.contains("Everything") && !v.contains("All (1)")
+        !v.contains("Too small") && v.contains("Everything") && !v.contains("Active (1)")
     })?;
     if !p.still_running() {
         fail!("kael party exited unexpectedly on resize");
@@ -187,7 +187,15 @@ fn party_everything_orchestrates_parallel_chats_via_mcp(w: &World) -> R {
     }
 
     p.send("\x02")?;
-    wait_screen(&mut p, "Board showing Child One and Child Two under Resolved", 10.0, |v| {
+    wait_screen(&mut p, "Active tab hides resolved Child One and Child Two", 10.0, |v| {
+        v.contains("KAEL PARTY")
+            && v.contains("★ Everything")
+            && v.contains("Resolved (2)")
+            && !v.contains("Child One")
+            && !v.contains("Child Two")
+    })?;
+    p.send("[")?;
+    wait_screen(&mut p, "Resolved tab shows Child One and Child Two", 10.0, |v| {
         let Some((_, after_resolved)) = v.split_once("RESOLVED") else {
             return false;
         };
@@ -257,11 +265,39 @@ fn party_two_terminals_sync_new_task_rename_and_resolve(w: &World) -> R {
         v.contains("KAEL PARTY") && v.contains("Custom Sync Title") && v.contains("IMPORTANT") && v.contains("resolve")
     })?;
     a.send("r")?;
-    wait_screen(&mut a, "Terminal A board showing resolved", 10.0, |v| v.contains("Resolved") && v.contains("Custom Sync Title"))?;
-    wait_screen(&mut b, "Terminal B board showing resolved", 10.0, |v| v.contains("Resolved") && v.contains("Custom Sync Title"))?;
+    wait_screen(&mut a, "Terminal A Active tab hides resolved task", 10.0, |v| {
+        v.contains("Resolved (1)") && !v.contains("Custom Sync Title")
+    })?;
+    wait_screen(&mut b, "Terminal B Active tab hides resolved task", 10.0, |v| {
+        v.contains("Resolved (1)") && !v.contains("Custom Sync Title")
+    })?;
+
+    a.send("[")?;
+    wait_screen(&mut a, "Terminal A Resolved tab shows resolved task", 10.0, |v| {
+        v.contains("● Resolved (1)") && v.contains("Custom Sync Title")
+    })?;
+    a.send("x")?;
+    wait_screen(&mut a, "Terminal A asks to confirm delete", 5.0, |v| {
+        v.contains("Press x again to delete") && v.contains("Custom Sync Title")
+    })?;
+    a.send("x")?;
+    wait_screen(&mut a, "Terminal A shows deleted task gone", 10.0, |v| {
+        v.contains("No resolved tasks.") && !v.contains("Custom Sync Title")
+    })?;
+    wait_screen(&mut b, "Terminal B drops deleted task from board", 10.0, |v| {
+        !v.contains("Custom Sync Title") && !v.contains("Resolved (1)")
+    })?;
 
     quit_ctrl_c_and_check_restore(&mut a)?;
-    quit_ctrl_c_and_check_restore(&mut b)
+    quit_ctrl_c_and_check_restore(&mut b)?;
+
+    let mut c = start_party(w, "edit", "party-sync-c", 125, 34)?;
+    wait_board_connected(&mut c)?;
+    c.send("[")?;
+    wait_screen(&mut c, "Deleted task stays gone after reconnect", 10.0, |v| {
+        v.contains("No resolved tasks.") && !v.contains("Custom Sync Title")
+    })?;
+    quit_ctrl_c_and_check_restore(&mut c)
 }
 
 fn party_approval_card_in_chat_and_board_inline_answer(w: &World) -> R {
@@ -378,7 +414,7 @@ fn party_board_filter_inline_reply_help_and_reconnect_persistence(w: &World) -> 
     wait_screen(&mut p, "alpha renamed", 10.0, |v| v.contains("KAEL PARTY ── Alpha Task"))?;
 
     p.send("\x02")?;
-    wait_screen(&mut p, "board after alpha", 10.0, |v| v.contains("All (1)") && v.contains("Alpha Task"))?;
+    wait_screen(&mut p, "board after alpha", 10.0, |v| v.contains("Active (1)") && v.contains("Alpha Task"))?;
     p.send("n")?;
     wait_screen(&mut p, "new task 2", 5.0, |v| v.contains("New task"))?;
     p.send("beta job\r")?;
@@ -387,7 +423,7 @@ fn party_board_filter_inline_reply_help_and_reconnect_persistence(w: &World) -> 
     wait_screen(&mut p, "beta renamed", 10.0, |v| v.contains("KAEL PARTY ── Beta Task"))?;
 
     p.send("\x02")?;
-    wait_screen(&mut p, "both tasks on board", 10.0, |v| v.contains("All (2)") && v.contains("Alpha Task") && v.contains("Beta Task"))?;
+    wait_screen(&mut p, "both tasks on board", 10.0, |v| v.contains("Active (2)") && v.contains("Alpha Task") && v.contains("Beta Task"))?;
 
     p.send("/alpha")?;
     let filtered = wait_screen(&mut p, "filtered board", 5.0, |v| {
@@ -413,7 +449,7 @@ fn party_board_filter_inline_reply_help_and_reconnect_persistence(w: &World) -> 
         v.contains("you    board followup") && v.contains(ANSWER) && v.contains("✓ ready")
     })?;
     p.send("\x02")?;
-    wait_screen(&mut p, "back on board after inline reply", 10.0, |v| v.contains("All (2)") && v.contains("Alpha Task"))?;
+    wait_screen(&mut p, "back on board after inline reply", 10.0, |v| v.contains("Active (2)") && v.contains("Alpha Task"))?;
 
     quit_ctrl_c_and_check_restore(&mut p)?;
 

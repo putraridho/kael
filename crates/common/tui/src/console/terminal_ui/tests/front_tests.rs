@@ -318,7 +318,6 @@ fn parallel_calls_with_ids_match_their_own_results_and_first_running_command_sho
     }
     assert!(live_rows.iter().any(|r| r.contains("● running 2")), "live run shows waiting commands even before any finish: {live_rows:?}");
 
-    // c2 fails first while c1 is still running, then c1 succeeds.
     c.event(&Event::Call("c2".into()));
     c.event(&Event::ToolResult { ok: false, text: "err".into(), exit: Some(1) });
     c.event(&Event::Call("c1".into()));
@@ -346,7 +345,7 @@ fn tools_minimal_folds_calls_keeps_activity_quiet_and_detail_or_show_reveals_eve
             activity = a;
         }
     }
-    assert_eq!(activity, "Read", "minimal mode hides file paths from live activity");
+    assert_eq!(activity, "Read src/secret.rs", "live activity shows the current call");
     c.event(&Event::ToolResult { ok: true, text: "line 1\nline 2".into(), exit: None });
     c.event(&Event::Tool("Edit src/b.rs".into()));
     c.event(&Event::Edit { path: "src/b.rs".into(), removed: vec!["old".into()], added: vec!["new".into()] });
@@ -365,7 +364,6 @@ fn tools_minimal_folds_calls_keeps_activity_quiet_and_detail_or_show_reveals_eve
     assert!(log.contains("→ read   src/secret.rs") && log.contains("2 lines"), "turn_tool_log retains read detail: {log}");
     assert!(log.contains("→ edit   src/b.rs") && log.contains("- old") && log.contains("+ new"), "turn_tool_log retains edit diff: {log}");
 
-    // Now switch to detail mode and verify per-call rows, diffs, and non-zero exit handling.
     c.set_show_tools(true);
     c.begin_turn();
     c.event(&Event::Tool("Read src/a.rs".into()));
@@ -394,12 +392,10 @@ fn stale_call_id_after_flush_never_hijacks_another_held_call() {
     c.begin_turn();
     c.event(&Event::Call("c1".into()));
     c.event(&Event::Tool("Bash cargo test -p a".into()));
-    // Delegation flushes c1 out of self.run while tools_waiting still knows c1.
     c.event(&Event::Call("c2".into()));
     c.event(&Event::Tool("delegate fix".into()));
     c.event(&Event::Call("c3".into()));
     c.event(&Event::Tool("Bash cargo test -p b".into()));
-    // c1 fails later; must NOT hijack c3!
     c.event(&Event::Call("c1".into()));
     c.event(&Event::ToolResult { ok: false, text: "a failed".into(), exit: Some(1) });
     c.event(&Event::Call("c3".into()));

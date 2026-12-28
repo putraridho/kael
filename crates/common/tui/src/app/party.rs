@@ -50,25 +50,28 @@ pub enum Screen {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BoardTab {
     #[default]
-    All,
+    Active,
     Suggested,
     Scheduled,
+    Resolved,
 }
 
 impl BoardTab {
     pub fn next(self) -> Self {
         match self {
-            Self::All => Self::Suggested,
+            Self::Active => Self::Suggested,
             Self::Suggested => Self::Scheduled,
-            Self::Scheduled => Self::All,
+            Self::Scheduled => Self::Resolved,
+            Self::Resolved => Self::Active,
         }
     }
 
     pub fn prev(self) -> Self {
         match self {
-            Self::All => Self::Scheduled,
-            Self::Suggested => Self::All,
+            Self::Active => Self::Resolved,
+            Self::Suggested => Self::Active,
             Self::Scheduled => Self::Suggested,
+            Self::Resolved => Self::Scheduled,
         }
     }
 }
@@ -141,6 +144,8 @@ pub struct Drawer {
     pub(super) board_mode: String,
     /// Mode changes asked for and not yet answered: command, task (empty: new tasks), mode.
     pub(super) pending_modes: Vec<(String, String, Mode)>,
+    /// Delete commands asked for and not yet acked: `(cmd_id, task_key)`.
+    pub(super) pending_deletes: Vec<(String, String)>,
     pub(super) input: Editor,
     /// Highlighted item in the `/` slash-command menu.
     pub(super) slash_selected: usize,
@@ -182,7 +187,7 @@ impl Drawer {
             epoch: String::new(),
             screen: Screen::Chat,
             board: Vec::new(),
-            board_tab: BoardTab::All,
+            board_tab: BoardTab::Active,
             schedules: Vec::new(),
             selected: 0,
             selected_schedule: 0,
@@ -212,6 +217,7 @@ impl Drawer {
             state_dir: None,
             board_mode: Mode::default().name().into(),
             pending_modes: Vec::new(),
+            pending_deletes: Vec::new(),
             input: Editor::default(),
             slash_selected: 0,
             drafts: HashMap::new(),
@@ -258,9 +264,10 @@ impl Drawer {
     pub fn visible_tasks(&self) -> Vec<&BoardTask> {
         let tasks = self.ordered_tasks();
         let filtered_tab: Vec<&BoardTask> = match self.board_tab {
-            BoardTab::All => tasks,
+            BoardTab::Active => tasks.into_iter().filter(|t| t.group != "resolved").collect(),
             BoardTab::Suggested => tasks.into_iter().filter(|t| t.group == "suggested").collect(),
             BoardTab::Scheduled => return Vec::new(),
+            BoardTab::Resolved => tasks.into_iter().filter(|t| t.group == "resolved").collect(),
         };
         let needle = self.board_filter.trim().to_ascii_lowercase();
         if needle.is_empty() {
@@ -382,10 +389,43 @@ impl Drawer {
 
     /// Selects the currently open chat on the board when switching from Chat to Board.
     pub(super) fn select_current_task(&mut self) {
-        let Some(cur) = self.current_task.as_deref() else { return };
+        let Some(cur) = self.current_task.clone() else { return };
         if let Some(at) = self.visible_tasks().iter().position(|t| t.task == cur) {
             self.selected = at;
+            return;
         }
+        if let Some(bt) = self.board.iter().find(|t| t.task == cur) {
+            let target_tab = if bt.group == "resolved" { BoardTab::Resolved } else { BoardTab::Active };
+            if self.board_tab != target_tab {
+                self.set_board_tab(target_tab);
+                if let Some(at) = self.visible_tasks().iter().position(|t| t.task == cur) {
+                    self.selected = at;
+                }
+            }
+        }
+    }
+
+    pub(super) fn clear_open_task_to_board(&mut self) {
+        self.current_task = None;
+        self.open_questions.clear();
+        self.task_status.clear();
+        self.task_dir.clear();
+        self.task_todos.clear();
+        self.task_sub_agents.clear();
+        self.show_agents = false;
+        self.selected_agent = 0;
+        self.chat_entries.clear();
+        self.chat_arrived.clear();
+        self.chat_scroll = 0;
+        self.sending.clear();
+        self.answer = None;
+        self.mid_line = false;
+        self.last_note = None;
+        self.last_route = None;
+        self.live_thought = None;
+        self.last = 0;
+        self.screen = Screen::Board;
+        self.clamp_selection();
     }
 
     pub fn find_task<'a>(&'a self, key_or_index: &str) -> Option<&'a BoardTask> {
@@ -683,7 +723,18 @@ impl Drawer {
             }
             PartyLine::Board { tasks } => {
                 let kept = self.selected_task().map(|t| t.task.clone());
+                let cur_was_on_board = self
+                    .current_task
+                    .as_deref()
+                    .is_some_and(|cur| self.board.iter().any(|t| t.task == cur));
                 self.board = tasks.clone();
+                if cur_was_on_board
+                    && !self.opening
+                    && self.current_task.as_deref().is_some_and(|cur| !self.board.iter().any(|t| t.task == cur))
+                {
+                    self.clear_open_task_to_board();
+                    self.tell(Role::Secondary, "This task was deleted.");
+                }
                 if let Some(cur) = self.current_task.as_deref() {
                     if self.task_todos.is_empty() {
                         if let Some(bt) = self.board.iter().find(|t| t.task == cur) {
@@ -719,7 +770,12 @@ impl Drawer {
                 party_chat::record_event(self, &clean_event, *at_ms);
                 self.event(&clean_event)
             }
-            PartyLine::Ack { id, .. } => self.mode_taken(id),
+            PartyLine::Ack { id, .. } => {
+                if let Some(out) = self.delete_taken(id) {
+                    return out;
+                }
+                self.mode_taken(id)
+            }
             PartyLine::WebLink { url, code, .. } => {
                 let (url, code) = (sanitize_single_line(url), sanitize_single_line(code));
                 self.tell(Role::Ink, &format!("Watch at {url} · code {code} (one use, soon out of date)"));
@@ -728,6 +784,7 @@ impl Drawer {
             PartyLine::Bye { .. } => String::new(),
             PartyLine::Refused { id, why } => {
                 let about_mode = self.pending_modes.iter().position(|(of, ..)| of == id).map(|at| self.pending_modes.remove(at)).is_some();
+                self.pending_deletes.retain(|(of, _)| of != id);
                 self.opening = false;
                 self.sending.clear();
                 self.answering = None;
@@ -740,6 +797,16 @@ impl Drawer {
                 format!("{close}{}\n", self.style.dim(&format!("  (not done: {why})")))
             }
         }
+    }
+
+    fn delete_taken(&mut self, id: &str) -> Option<String> {
+        let pos = self.pending_deletes.iter().position(|(of, _)| of == id)?;
+        let (_, deleted_key) = self.pending_deletes.remove(pos);
+        if self.current_task.as_deref() == Some(deleted_key.as_str()) {
+            self.clear_open_task_to_board();
+        }
+        self.tell(Role::Secondary, "Task deleted.");
+        Some(format!("{}{}\n", self.close(), self.style.dim("  task deleted")))
     }
 
     /// The daemon took a command: if it set the mode of new tasks, that is their mode now. A
@@ -1258,6 +1325,7 @@ pub async fn party_command(dir: &Path, explicit_mode: Option<&str>, default_mode
         tries = 0;
         drawer.notice = None;
         drawer.pending_modes.clear();
+        drawer.pending_deletes.clear();
         match attend(&mut drawer, &mut shown, read, &mut write, &mut tty, &mut piped, &mut next_id).await {
             Ended::Left => {
                 drop(full.take());
@@ -1428,7 +1496,7 @@ where
                                         drawer.selection = None;
                                         if suggested {
                                             if drawer.board_tab == BoardTab::Scheduled {
-                                                drawer.set_board_tab(BoardTab::All);
+                                                drawer.set_board_tab(BoardTab::Active);
                                             }
                                             if let Some(pos) = drawer.visible_tasks().iter().position(|t| t.task == key) {
                                                 drawer.selected = pos;
@@ -1644,7 +1712,8 @@ mod tests {
     fn keys_on_a_suggestion_accept_or_dismiss_it_and_enter_never_opens_it() {
         let mut drawer = Drawer::new(Style::off());
         drawer.screen = Screen::Board;
-        drawer.board = vec![board_task("s1", "Weekly deps", "suggested", "suggested"), board_task("t1", "First", "working", "resolved")];
+        drawer.board = vec![board_task("s1", "Weekly deps", "suggested", "suggested"), board_task("t1", "First", "working", "important")];
+        drawer.move_selection(1);
         assert!(matches!(board_key(&mut drawer, KeyCode::Enter), KeyOutcome::Continue));
         assert_eq!(drawer.screen, Screen::Board);
         assert!(matches!(board_key(&mut drawer, KeyCode::Char('x')), KeyOutcome::Continue), "first x asks to confirm");
@@ -1652,19 +1721,19 @@ mod tests {
         assert!(matches!(board_key(&mut drawer, KeyCode::Char('a')), KeyOutcome::Send(PartyCommand::Accept { ref task, .. }) if task == "s1"));
         assert_eq!(drawer.screen, Screen::Chat, "accepting opens the chat for the task's first turn");
         drawer.screen = Screen::Board;
-        drawer.move_selection(1);
+        drawer.move_selection(-1);
         assert!(matches!(board_key(&mut drawer, KeyCode::Char('a')), KeyOutcome::Continue), "a does nothing on a task that is no suggestion");
     }
 
     #[test]
-    fn the_selection_stays_on_its_task_when_a_suggestion_arrives_above_it() {
+    fn the_selection_stays_on_its_task_when_an_urgent_task_arrives_above_it() {
         let mut drawer = Drawer::new(Style::off());
-        drawer.draw(&PartyLine::Board { tasks: vec![board_task("t1", "First", "working", "important"), board_task("r1", "Old", "resolved", "resolved")] });
+        drawer.draw(&PartyLine::Board { tasks: vec![board_task("t1", "First", "ready for review", "important"), board_task("t2", "Second", "ready for review", "important")] });
         drawer.move_selection(1);
         drawer.draw(&PartyLine::Board {
-            tasks: vec![board_task("t1", "First", "working", "important"), board_task("s1", "New", "suggested", "suggested"), board_task("r1", "Old", "resolved", "resolved")],
+            tasks: vec![board_task("t1", "First", "ready for review", "important"), board_task("u1", "Urgent", "waiting for you", "important"), board_task("t2", "Second", "ready for review", "important")],
         });
-        assert_eq!(drawer.selected_task().map(|t| t.task.as_str()), Some("r1"));
+        assert_eq!(drawer.selected_task().map(|t| t.task.as_str()), Some("t2"));
     }
 
     #[test]
@@ -1847,9 +1916,16 @@ mod tests {
         let plain = drawer.frame(120, 32).text();
         assert!(!plain.contains('\x1b'), "{plain:?}");
         assert!(!plain.contains("[waiting]") && !plain.contains("[working]") && !plain.contains("[ready]"), "{plain}");
-        for expected in ["● Need decision", "Needs input", "◌ Running checks", "Working", "✓ PR ready", "Ready", "✗ Build broke", "Failed", "◇ Nightly sweep", "Suggested", "· Old fix", "Resolved"] {
+        for expected in ["● Need decision", "Needs input", "◌ Running checks", "Working", "✓ PR ready", "Ready", "✗ Build broke", "Failed", "◇ Nightly sweep", "Suggested"] {
             assert!(plain.contains(expected), "missing {expected} in:\n{plain}");
         }
+        drawer.set_board_tab(BoardTab::Resolved);
+        let resolved_plain = drawer.frame(120, 32).text();
+        assert!(!resolved_plain.contains('\x1b'), "{resolved_plain:?}");
+        for expected in ["· Old fix", "Resolved"] {
+            assert!(resolved_plain.contains(expected), "missing {expected} in:\n{resolved_plain}");
+        }
+        drawer.set_board_tab(BoardTab::Active);
 
         let mut colored_drawer = Drawer::new(Style::on());
         colored_drawer.screen = Screen::Board;
@@ -1870,7 +1946,8 @@ mod tests {
         let mut t2 = board_task("t2", "Clippy cleanup", "working", "important");
         t2.summary = Some("cargo clippy".into());
         let s1 = board_task("s1", "Weekly deps", "suggested", "suggested");
-        drawer.draw(&PartyLine::Board { tasks: vec![t1, t2, s1] });
+        let r1 = board_task("r1", "Finished fix", "resolved", "resolved");
+        drawer.draw(&PartyLine::Board { tasks: vec![t1, t2, s1, r1] });
         drawer.draw(&PartyLine::Schedules {
             schedules: vec![BoardSchedule {
                 id: "deps".into(),
@@ -1881,10 +1958,11 @@ mod tests {
             }],
         });
 
-        let all_view = drawer.frame(120, 30).text();
-        assert!(all_view.contains("All (3)") && all_view.contains("Suggested (1)") && all_view.contains("Scheduled (1)"), "{all_view}");
-        assert!(all_view.contains("▸ ● Fix auth") && all_view.contains("Needs input · Run cargo test?"), "{all_view}");
-        assert!(all_view.contains("◌ Clippy cleanup") && all_view.contains("Working · cargo clippy"), "{all_view}");
+        let active_view = drawer.frame(120, 30).text();
+        assert!(active_view.contains("Active (3)") && active_view.contains("Suggested (1)") && active_view.contains("Scheduled (1)") && active_view.contains("Resolved (1)"), "{active_view}");
+        assert!(active_view.contains("▸ ● Fix auth") && active_view.contains("Needs input · Run cargo test?"), "{active_view}");
+        assert!(active_view.contains("◌ Clippy cleanup") && active_view.contains("Working · cargo clippy"), "{active_view}");
+        assert!(!active_view.contains("Finished fix"), "Active tab must hide resolved tasks:\n{active_view}");
 
         assert!(matches!(board_key(&mut drawer, KeyCode::Char(']')), KeyOutcome::Continue));
         assert_eq!(drawer.board_tab, BoardTab::Suggested);
@@ -1896,9 +1974,16 @@ mod tests {
         let sched_view = drawer.frame(120, 30).text();
         assert!(sched_view.contains("Dependency check") && sched_view.contains("0 9 * * 1") && sched_view.contains("Audit Cargo.lock"), "{sched_view}");
 
+        assert!(matches!(board_key(&mut drawer, KeyCode::Char(']')), KeyOutcome::Continue));
+        assert_eq!(drawer.board_tab, BoardTab::Resolved);
+        let res_view = drawer.frame(120, 30).text();
+        assert!(res_view.contains("Finished fix") && !res_view.contains("Fix auth"), "{res_view}");
+
+        assert!(matches!(board_key(&mut drawer, KeyCode::Char('h')), KeyOutcome::Continue));
+        assert_eq!(drawer.board_tab, BoardTab::Scheduled);
         assert!(matches!(board_key(&mut drawer, KeyCode::Char('h')), KeyOutcome::Continue));
         assert!(matches!(board_key(&mut drawer, KeyCode::Char('[')), KeyOutcome::Continue));
-        assert_eq!(drawer.board_tab, BoardTab::All);
+        assert_eq!(drawer.board_tab, BoardTab::Active);
 
         board_key(&mut drawer, KeyCode::Char('/'));
         assert!(drawer.filtering);
@@ -2020,15 +2105,70 @@ mod tests {
         assert_eq!(drawer.selected_task().map(|t| t.task.as_str()), Some("t1"));
         assert_eq!(drawer.resolve_or_reopen_command("c1".into(), None), Some(PartyCommand::Resolve { id: "c1".into(), task: "t1".into() }));
 
-        drawer.move_selection(1);
+        drawer.set_board_tab(BoardTab::Resolved);
         assert_eq!(drawer.selected_task().map(|t| t.task.as_str()), Some("t2"));
         assert_eq!(drawer.resolve_or_reopen_command("c2".into(), None), Some(PartyCommand::Reopen { id: "c2".into(), task: "t2".into() }));
 
+        drawer.set_board_tab(BoardTab::Active);
         drawer.move_selection(5);
-        assert_eq!(drawer.selected, 1);
+        assert_eq!(drawer.selected, 0);
         drawer.move_selection(-5);
         assert_eq!(drawer.selected, 0);
         assert_eq!(drawer.toggle_screen(), Screen::Chat);
+    }
+
+    #[test]
+    fn board_x_confirms_delete_on_resolved_guards_active_and_everything_and_slash_delete_returns_to_board() {
+        let mut drawer = Drawer::new(Style::off());
+        drawer.screen = Screen::Board;
+        drawer.board = vec![
+            board_task(EVERYTHING_KEY, "Everything", "ready for review", "important"),
+            board_task("t1", "Active task", "ready for review", "important"),
+            board_task("r1", "Old task", "resolved", "resolved"),
+        ];
+
+        assert!(matches!(board_key(&mut drawer, KeyCode::Char('x')), KeyOutcome::Continue));
+        assert_eq!(drawer.notice.as_ref().map(|(_, s)| s.as_str()), Some("Everything cannot be deleted."));
+
+        drawer.move_selection(1);
+        assert_eq!(drawer.selected_task().map(|t| t.task.as_str()), Some("t1"));
+        assert!(matches!(board_key(&mut drawer, KeyCode::Char('x')), KeyOutcome::Continue));
+        assert_eq!(drawer.notice.as_ref().map(|(_, s)| s.as_str()), Some("Resolve it first with r, then press x twice to delete."));
+
+        drawer.set_board_tab(BoardTab::Resolved);
+        assert_eq!(drawer.selected_task().map(|t| t.task.as_str()), Some("r1"));
+        assert!(matches!(board_key(&mut drawer, KeyCode::Char('x')), KeyOutcome::Continue));
+        assert_eq!(
+            drawer.notice.as_ref().map(|(_, s)| s.as_str()),
+            Some("Press x again to delete “Old task”. It cannot be brought back.")
+        );
+        assert_eq!(drawer.confirming.as_deref(), Some("r1"));
+        assert!(matches!(
+            board_key(&mut drawer, KeyCode::Char('x')),
+            KeyOutcome::Send(PartyCommand::Delete { ref task, .. }) if task == "r1"
+        ));
+
+        drawer.board = vec![board_task("r1", "Old task", "resolved", "resolved")];
+        assert!(!drawer.frame(120, 30).text().contains("No active tasks."));
+        drawer.set_board_tab(BoardTab::Active);
+        assert!(drawer.frame(120, 30).text().contains("No active tasks."));
+        drawer.board.clear();
+        drawer.set_board_tab(BoardTab::Resolved);
+        assert!(drawer.frame(120, 30).text().contains("No resolved tasks."));
+
+        drawer.board = vec![board_task("r1", "Old task", "resolved", "resolved")];
+        drawer.screen = Screen::Chat;
+        drawer.current_task = Some("r1".into());
+        assert_eq!(typed("/delete"), Typed::Delete(None));
+        let mut next_id = 10u64;
+        assert_eq!(
+            command_from_typed(typed("/delete"), &mut drawer, &mut next_id),
+            CommandAction::Send(PartyCommand::Delete { id: "c10".into(), task: "r1".into() })
+        );
+        let ack_out = drawer.draw(&PartyLine::Ack { id: "c10".into(), n: 0 });
+        assert_eq!(ack_out, "  task deleted\n");
+        assert_eq!(drawer.screen, Screen::Board);
+        assert_eq!(drawer.current_task, None);
     }
 
     #[test]

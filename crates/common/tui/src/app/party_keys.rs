@@ -32,6 +32,7 @@ pub enum Typed {
     Open(String),
     Resolve(Option<String>),
     Reopen(Option<String>),
+    Delete(Option<String>),
     Answer(String),
     Accept(Option<String>),
     Dismiss(Option<String>),
@@ -44,7 +45,7 @@ pub enum Typed {
 }
 
 const COMMANDS: &[&str] =
-    &["/stop", "/quit", "/exit", "/board", "/everything", "/help", "/agents", "/web", "/mode", "/new", "/open", "/resolve", "/reopen", "/accept", "/dismiss", "/answer", "/rename", "/copy", "/skipped"];
+    &["/stop", "/quit", "/exit", "/board", "/everything", "/help", "/agents", "/web", "/mode", "/new", "/open", "/resolve", "/reopen", "/delete", "/accept", "/dismiss", "/answer", "/rename", "/copy", "/skipped"];
 
 pub(super) const SLASH_HELP: &[(&str, &str)] = &[
     ("/board", "open the task board"),
@@ -57,6 +58,7 @@ pub(super) const SLASH_HELP: &[(&str, &str)] = &[
     ("/open", "open a task by number or key"),
     ("/resolve", "mark task done"),
     ("/reopen", "reopen a resolved task"),
+    ("/delete", "delete a resolved task"),
     ("/accept", "accept a suggested task"),
     ("/dismiss", "dismiss a suggested task"),
     ("/answer", "answer an open question"),
@@ -111,6 +113,7 @@ pub fn typed(line: &str) -> Typed {
         "/answer" => needs("/answer allow", Typed::Answer),
         "/resolve" => Typed::Resolve(maybe()),
         "/reopen" => Typed::Reopen(maybe()),
+        "/delete" => Typed::Delete(maybe()),
         "/accept" => Typed::Accept(maybe()),
         "/dismiss" => Typed::Dismiss(maybe()),
         "/rename" => Typed::Rename(maybe()),
@@ -247,6 +250,14 @@ pub(super) fn command_from_typed(action: Typed, drawer: &mut Drawer, next_id: &m
         },
         Typed::Reopen(target) => match task_target(drawer, target) {
             Some(task) => CommandAction::Send(PartyCommand::Reopen { id: next_cmd_id(next_id), task }),
+            None => no_task(),
+        },
+        Typed::Delete(target) => match task_target(drawer, target) {
+            Some(task) => {
+                let id = next_cmd_id(next_id);
+                drawer.pending_deletes.push((id.clone(), task.clone()));
+                CommandAction::Send(PartyCommand::Delete { id, task })
+            }
             None => no_task(),
         },
         Typed::Accept(target) => match suggestion_target(drawer, target) {
@@ -599,15 +610,18 @@ fn board_key(key: KeyEvent, drawer: &mut Drawer, confirming: Option<String>, nex
             if let Some(task) = selected {
                 return open(drawer, task.task, next_id);
             }
-            if drawer.board_tab == BoardTab::All && drawer.board_filter.is_empty() {
+            if drawer.board_tab == BoardTab::Active && drawer.board_filter.is_empty() {
                 drawer.writing_new = true;
             }
         }
+        KeyCode::Char('a') if scheduled => {}
         KeyCode::Char('a') if suggestion => {
             let task = selected.expect("a suggestion is selected").task;
             drawer.leave_for_chat();
             return KeyOutcome::Send(PartyCommand::Accept { id: next_cmd_id(next_id), task });
         }
+        KeyCode::Char('a') => drawer.tell(Role::Secondary, "a is for suggested tasks."),
+        KeyCode::Char('x') if scheduled => {}
         KeyCode::Char('x') if suggestion => {
             let task = selected.expect("a suggestion is selected");
             if again(&task.task) {
@@ -616,7 +630,22 @@ fn board_key(key: KeyEvent, drawer: &mut Drawer, confirming: Option<String>, nex
             drawer.tell(Role::Decide, &format!("Press x again to drop “{}”. It cannot be brought back.", title_of(&task)));
             drawer.confirming = Some(task.task);
         }
-        KeyCode::Char('a' | 'x') => drawer.tell(Role::Secondary, "a and x are for suggested tasks."),
+        KeyCode::Char('x') => {
+            let Some(task) = selected else { return KeyOutcome::Continue };
+            if task.task == EVERYTHING_KEY {
+                drawer.tell(Role::Secondary, "Everything cannot be deleted.");
+            } else if task.group == "resolved" {
+                if again(&task.task) {
+                    let id = next_cmd_id(next_id);
+                    drawer.pending_deletes.push((id.clone(), task.task.clone()));
+                    return KeyOutcome::Send(PartyCommand::Delete { id, task: task.task });
+                }
+                drawer.tell(Role::Decide, &format!("Press x again to delete “{}”. It cannot be brought back.", title_of(&task)));
+                drawer.confirming = Some(task.task);
+            } else {
+                drawer.tell(Role::Secondary, "Resolve it first with r, then press x twice to delete.");
+            }
+        }
         KeyCode::Char('r') if scheduled => {}
         KeyCode::Char('r') if suggestion => drawer.tell(Role::Secondary, "This one is a suggestion: a starts it, x drops it."),
         KeyCode::Char('r') => {

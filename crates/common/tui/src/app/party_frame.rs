@@ -279,7 +279,7 @@ const BOARD_KEYS: &[(&str, &str)] = &[
     ("n", "new task"),
     ("e", "Everything coordinator"),
     ("a", "accept a suggestion"),
-    ("x x", "dismiss a suggestion"),
+    ("x x", "dismiss or delete resolved"),
     ("r", "resolve or reopen"),
     ("Shift-Tab", "mode for new tasks"),
     ("w", "watch in a browser"),
@@ -306,6 +306,7 @@ const TASK_KEYS: &[(&str, &str)] = &[
     ("/new /open", "another task"),
     ("/rename", "rename this task"),
     ("/resolve", "mark it done"),
+    ("/delete", "delete a resolved task"),
     ("/quit", "leave, it keeps running"),
 ];
 
@@ -477,7 +478,7 @@ pub(super) fn agents_dialog(drawer: &Drawer, width: usize, height: usize, lk: &L
 
 /// The keys as plain lines, for `/help` without a screen.
 pub(super) fn help_text() -> String {
-    "  /board  /everything  /new <message>  /open <n>  /answer <choice>  /mode <ask|edit|plan|auto>\n  /skipped  /agents  /rename [name]  /accept <n>  /dismiss <n>  /resolve [n]  /reopen [n]  /web  /stop  /quit\n".into()
+    "  /board  /everything  /new <message>  /open <n>  /answer <choice>  /mode <ask|edit|plan|auto>\n  /skipped  /agents  /rename [name]  /accept <n>  /dismiss <n>  /resolve [n]  /reopen [n]  /delete [n]  /web  /stop  /quit\n".into()
 }
 
 #[cfg(test)]

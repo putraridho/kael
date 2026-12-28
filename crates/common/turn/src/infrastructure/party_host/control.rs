@@ -666,6 +666,9 @@ impl PartyControl for PartyTaskControl {
                 self.host.update_meta(&task, |meta| {
                     meta.group = "resolved".into();
                 });
+                if task.feed.terminals() == 0 {
+                    self.host.evict_if_idle(&task_key);
+                }
                 return Ok(format!("resolved party chat [{task_key}]."));
             }
             if let Some(state_dir) = &self.host.inner.state_dir {

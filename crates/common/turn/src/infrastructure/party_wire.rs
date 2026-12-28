@@ -153,6 +153,7 @@ pub fn write_command(command: &PartyCommand) -> String {
         PartyCommand::Open { id, task } => json!({ "v": VERSION, "type": "open", "id": id, "task": task }).to_string(),
         PartyCommand::Resolve { id, task } => json!({ "v": VERSION, "type": "resolve", "id": id, "task": task }).to_string(),
         PartyCommand::Reopen { id, task } => json!({ "v": VERSION, "type": "reopen", "id": id, "task": task }).to_string(),
+        PartyCommand::Delete { id, task } => json!({ "v": VERSION, "type": "delete", "id": id, "task": task }).to_string(),
         PartyCommand::Accept { id, task } => json!({ "v": VERSION, "type": "accept", "id": id, "task": task }).to_string(),
         PartyCommand::Dismiss { id, task } => json!({ "v": VERSION, "type": "dismiss", "id": id, "task": task }).to_string(),
         PartyCommand::WebLink { id } => json!({ "v": VERSION, "type": "web_link", "id": id }).to_string(),
@@ -199,6 +200,7 @@ pub fn parse_command(text: &str) -> Option<PartyCommand> {
         "open" => Some(PartyCommand::Open { id: text_of(&value, "id")?.into(), task: text_of(&value, "task")?.into() }),
         "resolve" => Some(PartyCommand::Resolve { id: text_of(&value, "id")?.into(), task: text_of(&value, "task")?.into() }),
         "reopen" => Some(PartyCommand::Reopen { id: text_of(&value, "id")?.into(), task: text_of(&value, "task")?.into() }),
+        "delete" => Some(PartyCommand::Delete { id: text_of(&value, "id")?.into(), task: non_empty_text(&value, "task")?.into() }),
         "accept" => Some(PartyCommand::Accept { id: text_of(&value, "id")?.into(), task: text_of(&value, "task")?.into() }),
         "dismiss" => Some(PartyCommand::Dismiss { id: text_of(&value, "id")?.into(), task: text_of(&value, "task")?.into() }),
         "web_link" => Some(PartyCommand::WebLink { id: non_empty_text(&value, "id")?.into() }),
@@ -219,7 +221,7 @@ pub fn parse_command(text: &str) -> Option<PartyCommand> {
     }
 }
 
-const COMMANDS: &[&str] = &["send", "send_task", "stop", "answer", "answer_task", "new_task", "open", "resolve", "reopen", "accept", "dismiss", "web_link", "set_mode", "rename"];
+const COMMANDS: &[&str] = &["send", "send_task", "stop", "answer", "answer_task", "new_task", "open", "resolve", "reopen", "delete", "accept", "dismiss", "web_link", "set_mode", "rename"];
 
 /// The refusal for a version-1 line [`parse_command`] could not read, when it carries an `id`
 /// to answer: every command gets exactly one `ack` or `refused`. `None`: skip the line.
@@ -686,6 +688,7 @@ mod tests {
             PartyCommand::Open { id: "c11".into(), task: "t1".into() },
             PartyCommand::Resolve { id: "c12".into(), task: "t1".into() },
             PartyCommand::Reopen { id: "c13".into(), task: "t1".into() },
+            PartyCommand::Delete { id: "c20".into(), task: "t1".into() },
             PartyCommand::Accept { id: "c14".into(), task: "s1".into() },
             PartyCommand::Dismiss { id: "c15".into(), task: "s1".into() },
             PartyCommand::WebLink { id: "c16".into() },
@@ -741,6 +744,11 @@ mod tests {
             serde_json::from_str::<Value>(&write_command(&PartyCommand::Reopen { id: "c13".into(), task: "k1".into() })).unwrap(),
             json!({"v":1,"type":"reopen","id":"c13","task":"k1"})
         );
+        assert_eq!(
+            serde_json::from_str::<Value>(&write_command(&PartyCommand::Delete { id: "c20".into(), task: "k1".into() })).unwrap(),
+            json!({"v":1,"type":"delete","id":"c20","task":"k1"})
+        );
+        assert_eq!(command_refusal(r#"{"v":1,"type":"delete","id":"c20","task":""}"#).map(|(_, why)| why), Some("malformed command"));
     }
 
     #[test]

@@ -4,12 +4,14 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **`kael party` now separates active and resolved tasks with manual delete and 14-day auto-pruning.** Resolving a task moves it off the `Active` inbox tab (and out of the chat left rail unless open) onto a dedicated `Resolved` tab, idle resolved tasks are evicted from daemon memory once no terminals remain attached, `x x` (on the board) or `/delete [n]` permanently deletes resolved tasks, and resolved tasks older than 14 days (`KAEL_PARTY_RESOLVED_DAYS`, `0` to disable) are automatically pruned.
+
 - **`/thinking` now defaults to `on`.** Model reasoning is shown by default unless turned off with `/thinking off`.
 
 - **Cache-switch cost notes no longer render as red `✗` errors.** Switching models now prints its cache-rebuild estimate as a quiet dim aside (`· switching ...`) instead of falling through to the error-marked `note_line`.
 
 - **Added `/tools [minimal|detail|show]` (and `/tools` picker) plus cleaner, provider-consistent tool call rendering.**
-  - Tool calls default to `minimal` (folding each run into one summary row and keeping the live activity line to verb-only) without losing detail: run `/tools show` (or `/tools last`) at any time to inspect the last turn's full tool calls, edit diffs, and results in a scrollable sheet, or switch persistently with `/tools detail`.
+  - Tool calls default to `minimal` (folding each run into one summary row) without losing detail: run `/tools show` (or `/tools last`) at any time to inspect the last turn's full tool calls, edit diffs, and results in a scrollable sheet, or switch persistently with `/tools detail`.
   - Provider-specific tool names (`read_file`, `view_file`, `edit_file`, `replace_file_content`, `write_file`, `run_shell_command`, `run_command`, `search_file_content`, `grep_search`, `list_directory`, `call_mcp_tool`) now normalize to concise verbs, fold into the right tool-run categories, summarize their results accurately, and unwrap `call_mcp_tool` consistently across step rows, failures, delegation, and activity labels.
   - Live tool runs now show the running indicator (`● running N`) even when a shell command is the first call in the run, respect non-zero exit codes in detail mode, and match parallel `Event::ToolResult` strictly by call ID so flushed or out-of-order calls never hijack another call.
 

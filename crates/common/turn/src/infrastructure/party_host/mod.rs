@@ -45,6 +45,25 @@ mod watch;
 mod web;
 mod web_auth;
 
+/// Default TTL for auto-pruning resolved tasks (14 days in milliseconds).
+pub const RESOLVED_TTL_MS: u64 = 14 * 24 * 60 * 60 * 1000;
+
+fn resolved_ttl_ms_from(raw: Option<&str>) -> Option<u64> {
+    match raw.map(str::trim) {
+        Some("0") => None,
+        Some(val) => match val.parse::<u64>() {
+            Ok(0) => None,
+            Ok(days) => Some(days.saturating_mul(24 * 60 * 60 * 1000)),
+            Err(_) => Some(RESOLVED_TTL_MS),
+        },
+        None => Some(RESOLVED_TTL_MS),
+    }
+}
+
+fn resolved_ttl_ms() -> Option<u64> {
+    resolved_ttl_ms_from(std::env::var("KAEL_PARTY_RESOLVED_DAYS").ok().as_deref())
+}
+
 /// Stable key of the pinned Chief-of-Staff coordinator chat (`e` / `/everything`).
 pub use crate::domain::party_event::EVERYTHING_KEY;
 
@@ -382,6 +401,8 @@ struct PartyTask {
     collect_wake: tokio::sync::Notify,
     /// Last `noted_ms` for which a given-up note was emitted (`u64::MAX` means none).
     given_up_noted: AtomicU64,
+    /// Set when the task is evicted from RAM or deleted so `work()` exits cleanly.
+    closed: AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -426,6 +447,7 @@ impl PartyTask {
             collect_blocked: AtomicBool::new(false),
             collect_wake: tokio::sync::Notify::new(),
             given_up_noted: AtomicU64::new(u64::MAX),
+            closed: AtomicBool::new(false),
         });
         feed.watch({
             let host = host.clone();
@@ -508,6 +530,15 @@ impl PartyTask {
 
     fn forget(&self, id: u64) {
         lock(&self.pending).retain(|(at, _)| *at != id);
+    }
+
+    fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        self.collect_wake.notify_one();
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
     }
 
     /// Every terminal on the task hears of it, and so does the running turn.
@@ -743,6 +774,9 @@ async fn watch_grill_desk(task: Weak<PartyTask>, state_dir: PathBuf) {
     let mut stuck_ids: HashMap<String, (String, u32, Arc<AtomicBool>)> = HashMap::new();
     loop {
         let Some(task) = task.upgrade() else { return };
+        if task.is_closed() {
+            return;
+        }
         let resolved = lock(&task.meta).group == "resolved";
         let auto = records.leave(&task.key) == Leave::All;
         for news in desk.take_news(&task.key) {
@@ -903,6 +937,9 @@ async fn watch_workers(host: PartyHost, task: Weak<PartyTask>, state_dir: PathBu
     let mut tick_count: u8 = 0;
     loop {
         let Some(task) = task.upgrade() else { return };
+        if task.is_closed() {
+            return;
+        }
         let resolved = lock(&task.meta).group == "resolved";
         let mut open = if resolved {
             None
@@ -1313,6 +1350,9 @@ async fn work(
             Ok(q) => Some(q),
             Err(mpsc::error::TryRecvError::Disconnected) => break,
             Err(mpsc::error::TryRecvError::Empty) => {
+                if task.is_closed() {
+                    break;
+                }
                 if let Some(open) = try_auto_collect(&host, &task, &*runner, &mut last_blocked) {
                     if run_collecting_turn(&host, &task, &mut *runner, &answers, &mut turns, open, &mut last_blocked).await {
                         try_naming = task.key != EVERYTHING_KEY && runner.wants_session_name();
@@ -1976,6 +2016,9 @@ impl PartyHost {
     async fn open_task(&self, key: &str, given: Option<Mode>) -> Result<Arc<PartyTask>, &'static str> {
         let there = || {
             let existing = lock(&self.inner.tasks).get(key).cloned()?;
+            if existing.is_closed() {
+                return None;
+            }
             self.follow_mode(&existing, given);
             Some(existing)
         };
@@ -2040,7 +2083,7 @@ impl PartyHost {
             Err(_) => {}
         }
         let _gate = self.gate(EVERYTHING_KEY).await;
-        if let Some(existing) = lock(&self.inner.tasks).get(EVERYTHING_KEY).cloned() {
+        if let Some(existing) = lock(&self.inner.tasks).get(EVERYTHING_KEY).cloned().filter(|t| !t.is_closed()) {
             self.follow_mode(&existing, given);
             self.update_meta(&existing, |meta| {
                 if meta.group == "resolved" {
@@ -2090,6 +2133,76 @@ impl PartyHost {
     fn all(&self) -> Vec<Arc<PartyTask>> {
         lock(&self.inner.tasks).values().cloned().collect()
     }
+
+    pub(super) fn evict_if_idle(&self, key: &str) {
+        if self.inner.state_dir.is_none() {
+            return;
+        }
+        let evicted = {
+            let mut tasks = lock(&self.inner.tasks);
+            let Some(task) = tasks.get(key) else { return };
+            if task.feed.terminals() == 0
+                && task.working.load(Ordering::SeqCst) == 0
+                && lock(&task.meta).group == "resolved"
+            {
+                tasks.remove(key)
+            } else {
+                None
+            }
+        };
+        if let Some(task) = evicted {
+            task.close();
+        }
+    }
+
+    /// Prunes resolved tasks older than the configured TTL (`KAEL_PARTY_RESOLVED_DAYS`, default
+    /// 14 days; `0` disables pruning), keeping `Everything` and tasks with open terminals.
+    pub fn prune_old_resolved(&self) -> Vec<String> {
+        self.prune_old_resolved_with_ttl(resolved_ttl_ms())
+    }
+
+    fn prune_old_resolved_with_ttl(&self, ttl_ms: Option<u64>) -> Vec<String> {
+        let Some(ttl) = ttl_ms else {
+            return Vec::new();
+        };
+        let Some(state_dir) = &self.inner.state_dir else {
+            return Vec::new();
+        };
+        let cutoff = (self.inner.clock)().saturating_sub(ttl);
+        let mut keep: Vec<String> = vec![EVERYTHING_KEY.to_string()];
+        {
+            let tasks = lock(&self.inner.tasks);
+            for (key, task) in tasks.iter() {
+                if key != EVERYTHING_KEY && (task.feed.terminals() > 0 || task.working.load(Ordering::SeqCst) > 0) {
+                    keep.push(key.clone());
+                }
+            }
+        }
+        let keep_refs: Vec<&str> = keep.iter().map(String::as_str).collect();
+        let Ok(deleted) = task_db::prune_resolved(state_dir, cutoff, &keep_refs) else {
+            return Vec::new();
+        };
+        if !deleted.is_empty() {
+            let mut removed = Vec::new();
+            {
+                let mut tasks = lock(&self.inner.tasks);
+                for key in &deleted {
+                    let remove = tasks.get(key).is_some_and(|t| t.feed.terminals() == 0);
+                    if remove {
+                        if let Some(task) = tasks.remove(key) {
+                            removed.push(task);
+                        }
+                    }
+                }
+            }
+            for task in removed {
+                task.stop();
+                task.close();
+            }
+            self.broadcast_board();
+        }
+        deleted
+    }
 }
 
 fn board_task_from_row(row: TaskRow) -> BoardTask {
@@ -2123,17 +2236,23 @@ const TASK_NOT_FOUND: &str = "task not found";
 
 impl PartyDoor for PartyHost {
     fn start(&self) {
-        if self.inner.config_dir.is_none() || self.inner.watching.swap(true, Ordering::SeqCst) {
+        if (self.inner.config_dir.is_none() && self.inner.state_dir.is_none()) || self.inner.watching.swap(true, Ordering::SeqCst) {
             return;
         }
         self.look_at_schedules();
+        self.prune_old_resolved();
         let host = self.clone();
         tokio::spawn(async move {
             let mut every = tokio::time::interval(host.inner.schedule_every);
+            let mut last_prune = tokio::time::Instant::now();
             every.tick().await;
             loop {
                 every.tick().await;
                 host.look_at_schedules();
+                if host.inner.state_dir.is_some() && last_prune.elapsed() >= Duration::from_secs(3600) {
+                    last_prune = tokio::time::Instant::now();
+                    host.prune_old_resolved();
+                }
             }
         });
     }
@@ -2187,14 +2306,22 @@ async fn recv_live(active: &mut Option<(Arc<PartyTask>, mpsc::UnboundedReceiver<
     }
 }
 
-fn detach(active: &mut Option<(Arc<PartyTask>, mpsc::UnboundedReceiver<Numbered>)>) {
-    if let Some((prev, rx)) = active.take() {
-        drop(rx);
-        prev.feed.push(PartyEvent::Terminals { count: prev.feed.terminals() });
-    }
-}
-
 impl PartyHost {
+    async fn detach(&self, active: &mut Option<(Arc<PartyTask>, mpsc::UnboundedReceiver<Numbered>)>) {
+        self.detach_except(active, None).await;
+    }
+
+    async fn detach_except(&self, active: &mut Option<(Arc<PartyTask>, mpsc::UnboundedReceiver<Numbered>)>, keep_key: Option<&str>) {
+        if let Some((prev, rx)) = active.take() {
+            drop(rx);
+            prev.feed.push(PartyEvent::Terminals { count: prev.feed.terminals() });
+            if keep_key != Some(prev.key.as_str()) {
+                let _gate = self.gate(&prev.key).await;
+                self.evict_if_idle(&prev.key);
+            }
+        }
+    }
+
     async fn attach_task(
         &self,
         task: Arc<PartyTask>,
@@ -2204,7 +2331,7 @@ impl PartyHost {
         active: &mut Option<(Arc<PartyTask>, mpsc::UnboundedReceiver<Numbered>)>,
         write: &mut PartyWrite,
     ) -> bool {
-        detach(active);
+        self.detach_except(active, Some(&task.key)).await;
         let mut joined = task.feed.join(after);
         if let Some(id) = ack_id {
             let n = ack_n.unwrap_or(joined.last);
@@ -2301,7 +2428,7 @@ impl PartyHost {
                 }
             }
         }
-        detach(&mut active);
+        self.detach(&mut active).await;
     }
 
     async fn handle_command(
@@ -2400,6 +2527,7 @@ impl PartyHost {
             }
             PartyCommand::Resolve { id, task: key } => self.update_task_group(id, &key, "resolved", true, write).await,
             PartyCommand::Reopen { id, task: key } => self.update_task_group(id, &key, "important", false, write).await,
+            PartyCommand::Delete { id, task: key } => self.delete_task(id, &key, active, write).await,
             PartyCommand::Accept { id, task: key } => match self.accept(&key, mode).await {
                 Ok((task, n)) => self.attach_task(task, 0, Some(id), Some(n), active, write).await,
                 Err(why) => send(write, &PartyLine::Refused { id, why }).await.is_ok(),
@@ -2522,7 +2650,11 @@ impl PartyHost {
             self.update_meta(&task, |meta| {
                 meta.group = next_group.into();
             });
-            return send(write, &PartyLine::Ack { id, n: task.feed.last() }).await.is_ok();
+            let n = task.feed.last();
+            if resolve && task.feed.terminals() == 0 {
+                self.evict_if_idle(key);
+            }
+            return send(write, &PartyLine::Ack { id, n }).await.is_ok();
         }
         if let Some(state_dir) = &self.inner.state_dir {
             if let Ok(Some(mut row)) = task_db::get(state_dir, key) {
@@ -2538,6 +2670,71 @@ impl PartyHost {
             }
         }
         send(write, &PartyLine::Refused { id, why: "task not found".into() }).await.is_ok()
+    }
+
+    async fn delete_task(
+        &self,
+        id: String,
+        key: &str,
+        active: &mut Option<(Arc<PartyTask>, mpsc::UnboundedReceiver<Numbered>)>,
+        write: &mut PartyWrite,
+    ) -> bool {
+        if key == EVERYTHING_KEY {
+            return send(write, &PartyLine::Refused { id, why: "cannot delete Everything".into() }).await.is_ok();
+        }
+        let _gate = self.gate(key).await;
+        if self.suggested(key) {
+            return send(write, &PartyLine::Refused { id, why: SUGGESTION_FIRST.into() }).await.is_ok();
+        }
+        let mem = lock(&self.inner.tasks).get(key).cloned();
+        let closed_task = if let Some(task) = mem {
+            if lock(&task.meta).group != "resolved" {
+                return send(write, &PartyLine::Refused { id, why: "resolve the task first before deleting it".into() }).await.is_ok();
+            }
+            Some(task)
+        } else if let Some(state_dir) = &self.inner.state_dir {
+            match task_db::get(state_dir, key) {
+                Ok(Some(row)) if row.group == task_db::SUGGESTED => {
+                    return send(write, &PartyLine::Refused { id, why: SUGGESTION_FIRST.into() }).await.is_ok();
+                }
+                Ok(Some(row)) if row.group != "resolved" => {
+                    return send(write, &PartyLine::Refused { id, why: "resolve the task first before deleting it".into() }).await.is_ok();
+                }
+                Ok(Some(_)) => None,
+                _ => {
+                    return send(write, &PartyLine::Refused { id, why: TASK_NOT_FOUND.into() }).await.is_ok();
+                }
+            }
+        } else {
+            return send(write, &PartyLine::Refused { id, why: TASK_NOT_FOUND.into() }).await.is_ok();
+        };
+        if let Some(state_dir) = &self.inner.state_dir {
+            if task_db::delete(state_dir, key).is_err() {
+                return send(write, &PartyLine::Refused { id, why: "could not read the board".into() }).await.is_ok();
+            }
+        }
+        self.stop_workers(key);
+        if let Some(task) = closed_task {
+            task.stop();
+            for qid in task.questions.abandon_all() {
+                task.feed.push(PartyEvent::QuestionWithdrawn { id: qid });
+            }
+            lock(&self.inner.tasks).remove(key);
+            if active.as_ref().is_some_and(|(t, _)| t.key == key) {
+                if let Some((prev, rx)) = active.take() {
+                    drop(rx);
+                    prev.feed.push(PartyEvent::Terminals { count: prev.feed.terminals() });
+                }
+            }
+            task.close();
+        } else if active.as_ref().is_some_and(|(t, _)| t.key == key) {
+            if let Some((prev, rx)) = active.take() {
+                drop(rx);
+                prev.feed.push(PartyEvent::Terminals { count: prev.feed.terminals() });
+            }
+        }
+        self.broadcast_board();
+        send(write, &PartyLine::Ack { id, n: 0 }).await.is_ok()
     }
 }
 
@@ -5103,5 +5300,144 @@ mod tests {
         let _ = reopened.send("check status".into());
         tokio::time::sleep(Duration::from_millis(60)).await;
         assert_eq!(lock(&reopened.meta).title, "Everything", "auto-rename must never overwrite Everything after daemon restart");
+    }
+
+    #[tokio::test]
+    async fn delete_command_deletes_resolved_tasks_and_refuses_active_suggestions_and_everything() {
+        let state = kael_testkit::temp_folder::Dir::new();
+        let repo = kael_testkit::temp_folder::Dir::new();
+        let runs = Arc::new(AtomicUsize::new(0));
+        let make = made_runner(Duration::from_millis(5), runs);
+        let clock = Arc::new(AtomicU64::new(1_000));
+        let host = PartyHost::with_state(make, Arc::new(move || clock.fetch_add(1, Ordering::SeqCst)), Some(state.path().to_path_buf()));
+        let port = serve_host(host.clone()).await;
+
+        let mut term = Terminal::open(port).await;
+        term.send(&PartyCommand::Open { id: "open-e".into(), task: EVERYTHING_KEY.into() }).await;
+        assert_eq!(term.wait_joined().await, EVERYTHING_KEY);
+        term.send(&PartyCommand::Delete { id: "del-e".into(), task: EVERYTHING_KEY.into() }).await;
+        assert_eq!(answer_to(&mut term, "del-e").await, Err("cannot delete Everything".into()));
+
+        task_db::suggest(
+            state.path(),
+            &task_db::NewSuggestion {
+                key: "sug-del".into(),
+                dedup: "sug-del".into(),
+                source: "nightly".into(),
+                dir: repo.path().display().to_string(),
+                title: "Sug".into(),
+                prompt: "do".into(),
+                now_ms: 100,
+            },
+        )
+        .unwrap();
+        term.send(&PartyCommand::Delete { id: "del-sug".into(), task: "sug-del".into() }).await;
+        assert_eq!(answer_to(&mut term, "del-sug").await, Err(SUGGESTION_FIRST.into()));
+
+        term.send(&PartyCommand::NewTask { id: "nt".into(), dir: repo.path().display().to_string(), text: "job 1".into() }).await;
+        let key = term.wait_joined().await;
+        term.until_turn_ended(1).await;
+
+        term.send(&PartyCommand::Delete { id: "del-act".into(), task: key.clone() }).await;
+        assert_eq!(answer_to(&mut term, "del-act").await, Err("resolve the task first before deleting it".into()));
+
+        term.send(&PartyCommand::Resolve { id: "res-1".into(), task: key.clone() }).await;
+        assert_eq!(answer_to(&mut term, "res-1").await, Ok(()));
+        term.until_board(|tasks| tasks.iter().any(|t| t.task == key && t.group == "resolved")).await;
+
+        term.send(&PartyCommand::Delete { id: "del-1".into(), task: key.clone() }).await;
+        assert_eq!(answer_to(&mut term, "del-1").await, Ok(()));
+        term.until_board(|tasks| !tasks.iter().any(|t| t.task == key)).await;
+        assert_eq!(task_db::get(state.path(), &key).unwrap(), None);
+        assert!(!lock(&host.inner.tasks).contains_key(&key));
+
+        term.send(&PartyCommand::Delete { id: "del-missing".into(), task: key.clone() }).await;
+        assert_eq!(answer_to(&mut term, "del-missing").await, Err(TASK_NOT_FOUND.into()));
+    }
+
+    #[tokio::test]
+    async fn resolved_tasks_are_evicted_from_memory_once_zero_terminals_are_attached() {
+        let state = kael_testkit::temp_folder::Dir::new();
+        let repo = kael_testkit::temp_folder::Dir::new();
+        let runs = Arc::new(AtomicUsize::new(0));
+        let make = made_runner(Duration::from_millis(5), runs);
+        let clock = Arc::new(AtomicU64::new(1_000));
+        let host = PartyHost::with_state(make, Arc::new(move || clock.fetch_add(1, Ordering::SeqCst)), Some(state.path().to_path_buf()));
+        let port = serve_host(host.clone()).await;
+
+        let mut term = Terminal::open(port).await;
+        term.send(&PartyCommand::NewTask { id: "nt1".into(), dir: repo.path().display().to_string(), text: "job 1".into() }).await;
+        let k1 = term.wait_joined().await;
+        term.until_turn_ended(1).await;
+
+        term.send(&PartyCommand::Resolve { id: "r1".into(), task: k1.clone() }).await;
+        assert_eq!(answer_to(&mut term, "r1").await, Ok(()));
+        assert!(lock(&host.inner.tasks).contains_key(&k1), "stays in memory while terminal is attached");
+
+        term.send(&PartyCommand::NewTask { id: "nt2".into(), dir: repo.path().display().to_string(), text: "job 2".into() }).await;
+        let k2 = term.wait_joined().await;
+        term.until_turn_ended(1).await;
+        assert!(!lock(&host.inner.tasks).contains_key(&k1), "switching away evicts idle resolved task k1 from memory");
+        assert!(task_db::get(state.path(), &k1).unwrap().is_some(), "evicted task remains persisted in task_db");
+
+        let mut watcher = Terminal::open(port).await;
+        watcher.send(&PartyCommand::Resolve { id: "r2".into(), task: k2.clone() }).await;
+        assert_eq!(answer_to(&mut watcher, "r2").await, Ok(()));
+        assert!(lock(&host.inner.tasks).contains_key(&k2), "stays in memory while first terminal is attached");
+        drop(term);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!lock(&host.inner.tasks).contains_key(&k2), "disconnecting last terminal evicts idle resolved task k2");
+
+        use kael_orchestration::application::ports::PartyControl as _;
+        let _ev = host.open_or_create_everything(repo.path(), Some(Mode::Edit), Mode::Edit).await.unwrap();
+        let ctrl = control::PartyTaskControl::new(host.clone(), EVERYTHING_KEY.into(), repo.path().to_path_buf());
+        let started = ctrl.start("headless job".into(), None, None).await.unwrap();
+        let k3 = started.split('[').nth(1).and_then(|s| s.split(']').next()).unwrap().to_string();
+        let _ = ctrl.wait(Some(vec![k3.clone()]), Some(Duration::from_secs(5)), false).await.unwrap();
+        ctrl.resolve(k3.clone()).await.unwrap();
+        assert!(!lock(&host.inner.tasks).contains_key(&k3), "resolving with 0 terminals evicts immediately");
+    }
+
+    #[tokio::test]
+    async fn prune_old_resolved_respects_ttl_everything_and_open_terminals() {
+        let state = kael_testkit::temp_folder::Dir::new();
+        let repo = kael_testkit::temp_folder::Dir::new();
+        let runs = Arc::new(AtomicUsize::new(0));
+        let make = made_runner(Duration::from_millis(5), runs);
+        let now = 30 * 24 * 60 * 60 * 1000u64;
+        let host = PartyHost::with_state(make, Arc::new(move || now), Some(state.path().to_path_buf()));
+        let port = serve_host(host.clone()).await;
+
+        assert_eq!(resolved_ttl_ms_from(None), Some(RESOLVED_TTL_MS));
+        assert_eq!(resolved_ttl_ms_from(Some("0")), None);
+        assert_eq!(resolved_ttl_ms_from(Some("7")), Some(7 * 24 * 60 * 60 * 1000));
+
+        let old_ts = now - RESOLVED_TTL_MS - 1_000;
+        let fresh_ts = now - 1_000;
+
+        let resolved_row = |key: &str, updated_ms: u64| TaskRow {
+            key: key.into(),
+            dir: repo.path().display().to_string(),
+            title: key.into(),
+            status: "resolved".into(),
+            group: "resolved".into(),
+            updated_ms,
+        };
+        task_db::upsert(state.path(), &resolved_row(EVERYTHING_KEY, old_ts)).unwrap();
+        task_db::upsert(state.path(), &resolved_row("old-idle", old_ts)).unwrap();
+        task_db::upsert(state.path(), &resolved_row("old-open", old_ts)).unwrap();
+        task_db::upsert(state.path(), &resolved_row("fresh-res", fresh_ts)).unwrap();
+
+        let mut term = Terminal::open(port).await;
+        term.send(&PartyCommand::Open { id: "o1".into(), task: "old-open".into() }).await;
+        assert_eq!(term.wait_joined().await, "old-open");
+
+        assert!(host.prune_old_resolved_with_ttl(None).is_empty(), "TTL=None disables pruning");
+        let pruned = host.prune_old_resolved_with_ttl(Some(RESOLVED_TTL_MS));
+        assert_eq!(pruned, vec!["old-idle".to_string()]);
+        assert_eq!(task_db::get(state.path(), "old-idle").unwrap(), None);
+        assert!(task_db::get(state.path(), EVERYTHING_KEY).unwrap().is_some(), "Everything must never be pruned");
+        assert!(task_db::get(state.path(), "old-open").unwrap().is_some(), "task with open terminal must not be pruned");
+        assert!(task_db::get(state.path(), "fresh-res").unwrap().is_some(), "fresh resolved task must not be pruned");
     }
 }

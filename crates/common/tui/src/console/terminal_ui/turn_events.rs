@@ -15,11 +15,7 @@ impl Inner {
             Event::Tool(summary) => {
                 self.flush_text(true);
                 let name = uifmt::roles::tool::canonical_tool_name(summary);
-                let activity = if self.show_tools {
-                    uifmt::relativize_paths(&uifmt::strip_ansi(summary), &self.cfg.project)
-                } else {
-                    name.clone()
-                };
+                let activity = uifmt::relativize_paths(&uifmt::strip_ansi(summary), &self.cfg.project);
                 self.set_activity(&activity);
                 let call_id = self.next_call.take();
                 let row = uifmt::tool_row(summary, &self.cfg.project, style, width);

@@ -181,6 +181,7 @@ pub enum PartyCommand {
     Open { id: String, task: String },
     Resolve { id: String, task: String },
     Reopen { id: String, task: String },
+    Delete { id: String, task: String },
     Accept { id: String, task: String },
     Dismiss { id: String, task: String },
     /// Show the web page whose address comes back as a [`PartyLine::WebLink`].

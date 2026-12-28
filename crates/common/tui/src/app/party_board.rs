@@ -266,9 +266,10 @@ fn task_card_rows(drawer: &Drawer, task: &BoardTask, selected: bool, ctx: RowDra
 }
 
 fn tab_rows(drawer: &Drawer, width: usize, lk: &Look) -> Vec<String> {
-    let all_n = drawer.board.len();
+    let active_n = drawer.board.iter().filter(|t| t.group != "resolved").count();
     let sug_n = drawer.board.iter().filter(|t| t.group == "suggested").count();
     let sched_n = drawer.schedules.len();
+    let res_n = drawer.board.iter().filter(|t| t.group == "resolved").count();
     let tab = |which: BoardTab, name: &str, count: usize| {
         let label = if count > 0 { format!("{name} ({count})") } else { name.to_string() };
         if drawer.board_tab == which {
@@ -277,12 +278,18 @@ fn tab_rows(drawer: &Drawer, width: usize, lk: &Look) -> Vec<String> {
             lk.faint(&label)
         }
     };
-    let bar = [
-        tab(BoardTab::All, "All", all_n),
+    let parts = [
+        tab(BoardTab::Active, "Active", active_n),
         tab(BoardTab::Suggested, "Suggested", sug_n),
         tab(BoardTab::Scheduled, "Scheduled", sched_n),
-    ]
-    .join(&lk.rule_ink(" │ "));
+        tab(BoardTab::Resolved, "Resolved", res_n),
+    ];
+    let wide_bar = parts.join(&lk.rule_ink(" │ "));
+    let bar = if display_width(&wide_bar) <= width {
+        wide_bar
+    } else {
+        parts.join(&lk.rule_ink("│"))
+    };
     let mut rows = vec![truncate_to_width(&bar, width)];
     if drawer.filtering || !drawer.board_filter.is_empty() {
         let cursor = if drawer.filtering { "▎" } else { "" };
@@ -331,10 +338,14 @@ fn list_rows(drawer: &Drawer, width: usize, airy: bool, at: Instant, lk: &Look) 
     if tasks.is_empty() {
         let msg = if !drawer.board_filter.trim().is_empty() {
             "No tasks match the filter."
-        } else if drawer.board_tab == BoardTab::Suggested {
-            "No suggested tasks waiting."
         } else {
-            "No tasks yet."
+            match drawer.board_tab {
+                BoardTab::Suggested => "No suggested tasks waiting.",
+                BoardTab::Resolved => "No resolved tasks.",
+                BoardTab::Active if drawer.board.is_empty() => "No tasks yet.",
+                BoardTab::Active => "No active tasks.",
+                BoardTab::Scheduled => "No recurring schedules configured.",
+            }
         };
         return vec![Row { text: lk.faint(&format!("  {msg}")), task: None }];
     }
@@ -409,7 +420,7 @@ fn what_next(status: &str) -> &'static str {
         "ready for review" => "Ready for review. Enter opens it, i replies.",
         "failed" => "Last turn failed. Enter opens it, i replies.",
         "stopped" => "Stopped. Enter opens it, i replies.",
-        "resolved" => "Marked done. r reopens it.",
+        "resolved" => "Marked done. r reopens it, x x deletes it.",
         _ => "Enter opens it.",
     }
 }
@@ -742,7 +753,11 @@ fn board_footer(drawer: &Drawer, width: usize, now: Instant, lk: &Look) -> Strin
                 if task.question.is_some() {
                     k.push(("1-9", "answer"));
                 }
-                k.extend([("Enter", "open"), ("i", "reply"), ("n", "new"), ("?", "keys"), ("e", "everything"), ("h/l", "tabs"), ("/", "filter"), ("r", resolve), ("Shift-Tab", "mode"), ("w", "web")]);
+                k.extend([("Enter", "open"), ("i", "reply"), ("n", "new"), ("?", "keys"), ("e", "everything"), ("h/l", "tabs"), ("/", "filter"), ("r", resolve)]);
+                if task.group == "resolved" {
+                    k.push(("x", "delete"));
+                }
+                k.extend([("Shift-Tab", "mode"), ("w", "web")]);
                 k
             }
         }
@@ -763,7 +778,7 @@ fn active_selection(drawer: &Drawer) -> usize {
 fn is_board_empty(drawer: &Drawer) -> bool {
     drawer.board.is_empty()
         && drawer.schedules.is_empty()
-        && drawer.board_tab == BoardTab::All
+        && drawer.board_tab == BoardTab::Active
         && !drawer.filtering
         && drawer.board_filter.is_empty()
 }
@@ -783,7 +798,7 @@ pub(super) fn board_task_at(drawer: &Drawer, width: usize, height: usize, row: u
     let now = Instant::now();
     let sel = active_selection(drawer);
     let (rows, list_w, most, tab_h) = if tight {
-        let th = usize::from(drawer.filtering || !drawer.board_filter.is_empty() || drawer.board_tab != BoardTab::All);
+        let th = usize::from(drawer.filtering || !drawer.board_filter.is_empty() || drawer.board_tab != BoardTab::Active);
         let list_body = body.saturating_sub(th);
         let list_h = if drawer.replying && list_body >= 3 { list_body.saturating_sub(2) } else { list_body };
         let rows: Vec<Row> = if drawer.board_tab == BoardTab::Scheduled {
@@ -882,10 +897,14 @@ fn compact(drawer: &Drawer, width: usize, height: usize, lk: &Look) -> Vec<Strin
     if visible.is_empty() {
         let msg = if !drawer.board_filter.trim().is_empty() {
             "No tasks match the filter."
-        } else if drawer.board_tab == BoardTab::Suggested {
-            "No suggested tasks waiting."
         } else {
-            "No tasks yet."
+            match drawer.board_tab {
+                BoardTab::Suggested => "No suggested tasks waiting.",
+                BoardTab::Resolved => "No resolved tasks.",
+                BoardTab::Active if drawer.board.is_empty() => "No tasks yet.",
+                BoardTab::Active => "No active tasks.",
+                BoardTab::Scheduled => "No recurring schedules configured.",
+            }
         };
         return vec![lk.faint(&truncate_to_width(&format!("  {msg}"), width))];
     }
@@ -934,11 +953,12 @@ pub(super) fn board_frame(drawer: &Drawer, width: usize, height: usize, now: Ins
             let cur = if drawer.filtering { "▎" } else { "" };
             rows.push(truncate_to_width(&format!("{} {}{cur}", lk.decide("/"), lk.ink(&clean(&drawer.board_filter))), w));
             tight_body = tight_body.saturating_sub(1);
-        } else if drawer.board_tab != BoardTab::All {
+        } else if drawer.board_tab != BoardTab::Active {
             let tab_name = match drawer.board_tab {
-                BoardTab::All => "All",
+                BoardTab::Active => "Active",
                 BoardTab::Suggested => "Suggested",
                 BoardTab::Scheduled => "Scheduled",
+                BoardTab::Resolved => "Resolved",
             };
             rows.push(lk.strong(&format!("● {tab_name}")));
             tight_body = tight_body.saturating_sub(1);

@@ -923,8 +923,22 @@ fn panel_rows(drawer: &Drawer, width: usize, height: usize, now: Instant, lk: &L
     let now_ms = super::party::now_ms();
     let mut list: Vec<(String, Option<SidebarHit>)> = Vec::new();
     let mut active_row: Option<usize> = None;
+    let current_is_resolved = drawer
+        .current_task
+        .as_deref()
+        .is_some_and(|cur| tasks.iter().any(|t| t.task == cur && t.group == "resolved"));
     for (group, label) in [("important", "Tasks"), ("suggested", "Suggested"), ("resolved", "Resolved")] {
-        let of: Vec<_> = tasks.iter().filter(|t| t.group == group).collect();
+        let of: Vec<_> = if group == "resolved" {
+            if !current_is_resolved {
+                continue;
+            }
+            tasks
+                .iter()
+                .filter(|t| t.group == "resolved" && drawer.current_task.as_deref() == Some(t.task.as_str()))
+                .collect()
+        } else {
+            tasks.iter().filter(|t| t.group == group).collect()
+        };
         if of.is_empty() {
             continue;
         }
@@ -1598,5 +1612,50 @@ mod tests {
         }
         assert!(!super::super::party_board::preview_visible(&drawer, 60, 14), "no preview pane at 60x14");
         assert!(super::super::party_board::preview_visible(&drawer, 120, 30), "preview pane visible at 120x30");
+    }
+
+    #[test]
+    fn left_rail_omits_resolved_unless_open_task_is_resolved() {
+        use kael_turn::domain::party_event::{BoardTask, PartyLine};
+
+        let mut drawer = Drawer::new(Style::off());
+        let task = |key: &str, title: &str, group: &str| BoardTask {
+            task: key.into(),
+            title: title.into(),
+            dir: "/repo".into(),
+            status: if group == "resolved" { "resolved" } else { "ready for review" }.into(),
+            group: group.into(),
+            updated_ms: 100,
+            prompt: None,
+            summary: None,
+            question: None,
+            todos: Vec::new(),
+            workers: Vec::new(),
+            grill: None,
+        };
+        drawer.draw(&PartyLine::Joined {
+            task: "a1".into(),
+            dir: "/repo".into(),
+            mode: "edit".into(),
+            first: 0,
+            last: 0,
+            terminals: 1,
+            epoch: "e1".into(),
+        });
+        drawer.draw(&PartyLine::Board {
+            tasks: vec![
+                task("a1", "Active One", "important"),
+                task("r1", "Resolved Hidden", "resolved"),
+                task("r2", "Resolved Other", "resolved"),
+            ],
+        });
+
+        let active_rail = drawer.frame(125, 30).text();
+        assert!(!active_rail.contains("RESOLVED") && !active_rail.contains("Resolved Hidden"), "{active_rail}");
+
+        drawer.current_task = Some("r1".into());
+        let resolved_rail = drawer.frame(125, 30).text();
+        assert!(resolved_rail.contains("RESOLVED") && resolved_rail.contains("Resolved Hidden"), "{resolved_rail}");
+        assert!(!resolved_rail.contains("Resolved Other"), "rail shows only the open resolved task:\n{resolved_rail}");
     }
 }

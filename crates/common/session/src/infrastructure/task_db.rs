@@ -156,6 +156,41 @@ pub fn list(state_dir: &Path) -> std::io::Result<Vec<TaskRow>> {
     Ok(rows)
 }
 
+/// Deletes `key` from `tasks` and `task_modes` inside an `Immediate` transaction,
+/// returning `true` if a row was deleted from `tasks`.
+pub fn delete(state_dir: &Path, key: &str) -> std::io::Result<bool> {
+    let mut conn = session_db::open(state_dir)?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(std::io::Error::other)?;
+    let deleted = tx.execute("DELETE FROM tasks WHERE key = ?1", params![key]).map_err(std::io::Error::other)?;
+    tx.execute("DELETE FROM task_modes WHERE key = ?1", params![key]).map_err(std::io::Error::other)?;
+    tx.commit().map_err(std::io::Error::other)?;
+    Ok(deleted > 0)
+}
+
+/// Deletes resolved rows older than `older_than_ms` (excluding `keep_keys`) from `tasks`
+/// and `task_modes` inside an `Immediate` transaction, returning the deleted keys.
+pub fn prune_resolved(state_dir: &Path, older_than_ms: u64, keep_keys: &[&str]) -> std::io::Result<Vec<String>> {
+    let mut conn = session_db::open(state_dir)?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(std::io::Error::other)?;
+    let keys: Vec<String> = {
+        let mut stmt = tx
+            .prepare("SELECT key FROM tasks WHERE grp = 'resolved' AND updated_ms < ?1 ORDER BY key ASC")
+            .map_err(std::io::Error::other)?;
+        let rows = stmt
+            .query_map(params![to_i64(older_than_ms)], |r| r.get::<_, String>(0))
+            .map_err(std::io::Error::other)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(std::io::Error::other)?;
+        rows.into_iter().filter(|k| !keep_keys.contains(&k.as_str())).collect()
+    };
+    for key in &keys {
+        tx.execute("DELETE FROM tasks WHERE key = ?1", params![key]).map_err(std::io::Error::other)?;
+        tx.execute("DELETE FROM task_modes WHERE key = ?1", params![key]).map_err(std::io::Error::other)?;
+    }
+    tx.commit().map_err(std::io::Error::other)?;
+    Ok(keys)
+}
+
 /// Adds the suggestion and its board row in one transaction. `false` when one with the same
 /// `dedup` was ever added, or `source` already has one waiting.
 pub fn suggest(state_dir: &Path, s: &NewSuggestion) -> std::io::Result<bool> {
@@ -421,5 +456,66 @@ mod tests {
         let (pinned, page) = session_file::history_page(state, None, 10).unwrap();
         assert!(pinned.is_empty());
         assert!(page.is_empty());
+    }
+
+    #[test]
+    fn delete_removes_task_and_mode_and_reports_whether_row_existed() {
+        let dir = Dir::new();
+        let state = dir.path();
+
+        assert!(!delete(state, "missing").unwrap());
+
+        upsert(state, &row("t1", 100)).unwrap();
+        set_mode(state, "t1", "auto").unwrap();
+        upsert(state, &row("t2", 200)).unwrap();
+        set_mode(state, "t2", "edit").unwrap();
+
+        assert!(delete(state, "t1").unwrap());
+        assert!(!delete(state, "t1").unwrap());
+        assert_eq!(get(state, "t1").unwrap(), None);
+        assert_eq!(mode(state, "t1").unwrap(), None);
+        assert!(get(state, "t2").unwrap().is_some());
+        assert_eq!(mode(state, "t2").unwrap().as_deref(), Some("edit"));
+    }
+
+    #[test]
+    fn prune_resolved_removes_old_resolved_tasks_and_modes_while_respecting_keep_keys() {
+        let dir = Dir::new();
+        let state = dir.path();
+
+        let resolved = |key: &str, updated_ms: u64| TaskRow {
+            key: key.to_string(),
+            dir: "/tmp/work".to_string(),
+            title: format!("Title for {key}"),
+            status: "resolved".to_string(),
+            group: "resolved".to_string(),
+            updated_ms,
+        };
+
+        upsert(state, &resolved("old-1", 100)).unwrap();
+        set_mode(state, "old-1", "auto").unwrap();
+        upsert(state, &resolved("old-2", 499)).unwrap();
+        set_mode(state, "old-2", "plan").unwrap();
+        upsert(state, &resolved("kept-old", 50)).unwrap();
+        set_mode(state, "kept-old", "edit").unwrap();
+        upsert(state, &resolved("fresh-boundary", 500)).unwrap();
+        set_mode(state, "fresh-boundary", "ask").unwrap();
+        upsert(state, &row("active-old", 10)).unwrap();
+        set_mode(state, "active-old", "auto").unwrap();
+
+        let pruned = prune_resolved(state, 500, &["kept-old"]).unwrap();
+        assert_eq!(pruned, vec!["old-1".to_string(), "old-2".to_string()]);
+
+        assert_eq!(get(state, "old-1").unwrap(), None);
+        assert_eq!(mode(state, "old-1").unwrap(), None);
+        assert_eq!(get(state, "old-2").unwrap(), None);
+        assert_eq!(mode(state, "old-2").unwrap(), None);
+
+        assert!(get(state, "kept-old").unwrap().is_some());
+        assert_eq!(mode(state, "kept-old").unwrap().as_deref(), Some("edit"));
+        assert!(get(state, "fresh-boundary").unwrap().is_some());
+        assert_eq!(mode(state, "fresh-boundary").unwrap().as_deref(), Some("ask"));
+        assert!(get(state, "active-old").unwrap().is_some());
+        assert_eq!(mode(state, "active-old").unwrap().as_deref(), Some("auto"));
     }
 }
