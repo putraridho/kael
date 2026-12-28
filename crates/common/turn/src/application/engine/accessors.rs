@@ -91,6 +91,14 @@ impl Engine {
         self.enabled
     }
 
+    pub fn auto_guard(&self) -> bool {
+        self.auto_guard
+    }
+
+    pub fn set_auto_guard(&mut self, on: bool) {
+        self.auto_guard = on;
+    }
+
     /// The person's own pin: routing rules step aside for it. Choosing a provider whose
     /// backend rerouted an earlier turn is the person's answer to that report, so the next
     /// turn runs on it again (and is reported again if the backend reroutes it again);

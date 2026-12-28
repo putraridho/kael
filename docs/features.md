@@ -40,6 +40,7 @@ not-yet-asserted proof).
 | `/rewind` | Go back to before an earlier turn | `rewind_asks_before_putting_files_back` |
 | `/mode` | How much the agent may do unasked | `the_permission_mode_carries_over_to_the_next_session` |
 | `/skipped` | What auto mode skipped, to run it now | `an_auto_turn_skips_a_refused_command_and_skipped_runs_it` |
+| `/guard` | Auto mode's guardrail (default off) | `engine_defaults_auto_guard_to_off_and_toggles_at_runtime` |
 | `/plan` | The plan beside the chat: change it, start its build, or auto-build across turns | `a_plan_is_written_by_hand_built_and_still_there_after_a_restart` |
 | `/panel` | Pick the side panel: the built-in one or a program of yours | `panel_lists_picks_draws_and_sets_aside_a_panel_of_your_own` |
 | `/permissions` | Tool calls allowed without asking | `permissions_command_lists_adds_and_removes_rules` |

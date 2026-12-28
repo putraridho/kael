@@ -38,7 +38,7 @@ pub struct Cmd {
     pub hint: &'static str,
 }
 
-pub const COMMANDS: [Cmd; 61] = [
+pub const COMMANDS: [Cmd; 62] = [
     Cmd { name: "/model", args: "[target]", group: Group::Model, about: "Pin a model or provider, or `auto` to let the router choose", short: "Pin a model or provider", example: "/model codex:gpt-6.1-sol", hint: "auto|codex|claude:..." },
     Cmd { name: "/provider", args: "auto|off", group: Group::Model, about: "Route by task (auto), or by tier only (off)", short: "Route by task or by tier only", example: "/provider off", hint: "auto|off" },
     Cmd { name: "/agents", args: "", group: Group::Model, about: "Your workers on one screen: who is working, who needs you, what each one did, and the switch that lets Kael split big tasks across them. `/agents on|off` sets it without the screen, and `/agents w1` goes to one worker", short: "Your workers, and the on/off switch", example: "", hint: "" },
@@ -61,6 +61,7 @@ pub const COMMANDS: [Cmd; 61] = [
     Cmd { name: "/rewind", args: "[turn]", group: Group::Session, about: "Put the files back to before an earlier turn (no number: list the turns)", short: "Go back to before an earlier turn", example: "/rewind 2", hint: "[turn]" },
     Cmd { name: "/mode", args: "[ask|edit|plan|auto]", group: Group::Session, about: "Set how much the agent may do without asking (Shift-Tab goes round ask, plan and auto)", short: "How much the agent may do unasked", example: "/mode auto", hint: "ask|edit|plan|auto" },
     Cmd { name: "/skipped", args: "[<number>|clear]", group: Group::Session, about: "What auto mode left out because it is too risky with nobody there; `/skipped 2` allows that one once and has the model do it now", short: "What auto mode skipped, to run it now", example: "/skipped 2", hint: "[number|clear]" },
+    Cmd { name: "/guard", args: "[on|off]", group: Group::Session, about: "Turn auto mode's guardrail on or off (off by default, so auto mode runs calls and sandbox retries without skipping); kept for the next session", short: "Auto mode's guardrail (default off)", example: "/guard on", hint: "on|off" },
     Cmd { name: "/plan", args: "[build|auto|stop|add|edit|remove|done|skip|todo|clear]", group: Group::Session, about: "Go to the plan beside the chat, change it by hand, start building it, or auto-build across turns (Ctrl-O, Ctrl-G, Alt-G)", short: "The plan beside the chat", example: "/plan add write the docs", hint: "build|auto|stop|add|edit|remove|clear" },
     Cmd { name: "/panel", args: "[name|default]", group: Group::Session, about: "List your side panels, or pick one (`default` is the built-in); kept for the next session", short: "Pick the side panel", example: "/panel team", hint: "[name|default]" },
     Cmd { name: "/permissions", args: "[allow|remove|dir <x>]", group: Group::Session, about: "Show or change which tool calls are allowed without asking", short: "Tool calls allowed without asking", example: "/permissions allow Bash(cargo test:*)", hint: "allow|remove|dir" },

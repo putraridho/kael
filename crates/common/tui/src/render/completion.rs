@@ -93,6 +93,7 @@ fn arg_choices(command: &str, ctx: &CompleteCtx) -> Vec<String> {
         "/provider" => vec!["auto", "off"],
         "/verify" => vec!["auto", "off"],
         "/thinking" => vec!["on", "off"],
+        "/guard" => vec!["on", "off"],
         "/tools" => vec!["minimal", "detail", "show"],
         "/mode" => vec!["ask", "edit", "plan", "auto"],
         "/effort" => vec!["default", "auto", "low", "medium", "high"],

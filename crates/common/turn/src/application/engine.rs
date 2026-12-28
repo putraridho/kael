@@ -249,7 +249,7 @@ pub struct Engine {
     hooks: Arc<Hooks>,
     /// `CODE_ALLOWED_TOOLS`, split into rules: what a turn may do without asking, on every CLI.
     allowed_tools: Vec<String>,
-    /// Whether [`kael_approval::domain::auto_guard`] filters tool calls in `auto` mode (`KAEL_AUTO_GUARD`, default on).
+    /// Whether [`kael_approval::domain::auto_guard`] filters tool calls in `auto` mode (default off, toggled by `/guard on|off`).
     auto_guard: bool,
     /// Checking turns, judging their work and learning from it (see [`quality`]).
     quality: quality::QualityState,

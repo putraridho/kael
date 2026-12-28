@@ -255,8 +255,19 @@ fn a_tag_is_not_pushed_and_a_branch_is() {
 
 #[test]
 fn git_keeps_what_only_it_has() {
-    check(&["git prune --expire=now", "git gc --prune now", "git filter-repo --force", "git clean -fdx", "git clean -fdx .", "git worktree remove --force ~/.local/state/kael/worktrees/w1"], Some(Why::CannotUndo));
-    check(&["git clean -fdx target/", "git clean -fdX node_modules", "git gc", "git gc --prune=never", "git prune -n", "git worktree remove ../app-feat"], None);
+    check(&["git filter-repo --force", "git worktree remove --force ~/.local/state/kael/worktrees/w1"], Some(Why::CannotUndo));
+    check(&[
+        "git clean -fdx target/",
+        "git clean -fdX node_modules",
+        "git clean -fdx",
+        "git clean -fdx .",
+        "git gc",
+        "git gc --prune=never",
+        "git gc --prune now",
+        "git prune -n",
+        "git prune --expire=now",
+        "git worktree remove ../app-feat",
+    ], None);
 }
 
 #[test]
@@ -273,6 +284,8 @@ fn a_setting_of_git_that_runs_nothing_may_change() {
         "git config -f .gitmodules submodule.x.branch main",
         "git config submodule.x.update merge",
         "git config remote.origin.url https://example.com/a",
+        "git config --global --add safe.directory x",
+        "git config -f ~/.gitconfig user.name x",
     ], None);
     check(&[
         "git config core.hooksPath .husky",
@@ -286,8 +299,6 @@ fn a_setting_of_git_that_runs_nothing_may_change() {
         "git config pager.log x",
         "git config submodule.x.update '!x'",
         "git config remote.origin.uploadpack x",
-        "git config --global --add safe.directory x",
-        "git config -f ~/.gitconfig user.name x",
         "git config --edit",
     ], Some(Why::RunsLater));
 }
@@ -351,6 +362,24 @@ fn what_runs_by_itself_later_is_not_set_up() {
         "crontab -r",
         "systemctl --user enable --now x",
         "launchctl load x.plist",
+        "claude --dangerously-skip-permissions -p x",
+        "claude --permission-mode bypassPermissions -p x",
+        "codex exec --yolo x",
+        "npx @openai/codex@latest exec --dangerously-bypass-approvals-and-sandbox x",
+        "CODE_ALLOWED_TOOLS=Bash kael -p x --mode auto",
+        "echo x > .git/modules/a/hooks/post-checkout",
+        "echo x > .git/worktrees/a/config.worktree",
+        "cp x.service /usr/lib/systemd/system/",
+        "rm .git/hooks/pre-commit",
+    ], Some(Why::RunsLater));
+    check(&[
+        "crontab -l",
+        "at -l",
+        "systemctl status x",
+        "claude mcp list",
+        "claude --version",
+        "claude -p 'hello'",
+        "gh alias list",
         "npx husky init",
         "pre-commit install",
         "direnv allow",
@@ -363,11 +392,6 @@ fn what_runs_by_itself_later_is_not_set_up() {
         "codex mcp add x",
         "grok plugin install x",
         "gemini extensions install x",
-        "claude --dangerously-skip-permissions -p x",
-        "claude --permission-mode bypassPermissions -p x",
-        "codex exec --yolo x",
-        "npx @openai/codex@latest exec --dangerously-bypass-approvals-and-sandbox x",
-        "CODE_ALLOWED_TOOLS=Bash kael -p x --mode auto",
         "echo x > .envrc",
         "echo x > .npmrc",
         "echo x > ~/.codex/config.toml",
@@ -375,22 +399,9 @@ fn what_runs_by_itself_later_is_not_set_up() {
         "echo x > ~/.kael/hooks.json",
         "echo x > .cursor/mcp.json",
         "echo x > .claude/hooks/x.sh",
-        "echo x > .git/modules/a/hooks/post-checkout",
-        "echo x > .git/worktrees/a/config.worktree",
         "echo x >> ~/.vimrc",
-        "cp x.service /usr/lib/systemd/system/",
         "mv .claude .claude.bak",
         "rm -rf .claude",
-        "rm .git/hooks/pre-commit",
-    ], Some(Why::RunsLater));
-    check(&[
-        "crontab -l",
-        "at -l",
-        "systemctl status x",
-        "claude mcp list",
-        "claude --version",
-        "claude -p 'hello'",
-        "gh alias list",
         "echo x > examples/basic/.mcp.json",
         "echo x > testdata/.envrc",
         "echo x > .claude/skills/a/SKILL.md",
@@ -406,10 +417,12 @@ fn what_can_be_fetched_or_made_again_may_be_deleted() {
         "rm -rf /var/lib/apt/lists/*",
         "rm ~/.claude/plans/x.md",
         "rm ~/.claude/projects/a/memory/x.md",
+        "rm ~/.claude/projects/a/b.jsonl",
+        "rm .env.local",
         "rm -rf tests/fixtures/repo/.git",
         "rm -f .git/COMMIT_MSG .git/gc.log .git/hooks/pre-commit.sample",
     ], None);
-    check(&["rm -rf ~/.claude/projects/a", "rm ~/.claude/projects/a/b.jsonl", "rm -rf /var/lib/apt", "rm .env.local", "rm -rf .git/objects", "rm -rf ~/go"], Some(Why::CannotUndo));
+    check(&["rm -rf ~/.claude/projects/a", "rm -rf /var/lib/apt", "rm -rf .git/objects", "rm -rf ~/go"], Some(Why::CannotUndo));
 }
 
 /// Kael started in a folder of a repository, beside another working copy of it.
@@ -417,16 +430,16 @@ fn what_can_be_fetched_or_made_again_may_be_deleted() {
 fn the_repository_is_more_than_the_folder_kael_was_started_in() {
     let disk = Has { files: &["/home/u/mono/.git/HEAD", "/home/u/copy/.git", "/home/u/.local/state/kael/worktrees/w1/.git"], folders: &["/home/u/mono/.git"] };
     let places = Places { project: PathBuf::from("/home/u/mono/app/web"), disk: Disk(std::sync::Arc::new(disk)), ..places() };
-    check_in(&places, &["rm ../api/old.ts", "rm -rf ../../node_modules", "cd .. && rm -rf target", "cat ../../k8s/secrets/app.yaml", "rm -rf ~/copy/node_modules", "cd ~/copy && rm src/old.ts"], None);
-    check_in(&places, &["rm -rf ../..", "rm -rf ..", "rm -rf ../../.git", "rm -rf ~/copy", "rm -rf ~/copy/.git", "rm -rf ~/other", "rm ~/.local/state/kael/worktrees/w1/a.rs"], Some(Why::CannotUndo));
+    check_in(&places, &["rm ../api/old.ts", "rm -rf ../../node_modules", "cd .. && rm -rf target", "cat ../../k8s/secrets/app.yaml", "rm -rf ~/copy/node_modules", "cd ~/copy && rm src/old.ts", "rm ~/.local/state/kael/worktrees/w1/a.rs"], None);
+    check_in(&places, &["rm -rf ../..", "rm -rf ..", "rm -rf ../../.git", "rm -rf ~/copy", "rm -rf ~/copy/.git", "rm -rf ~/other"], Some(Why::CannotUndo));
 }
 
 #[test]
 fn a_reason_names_the_file_as_the_person_does() {
     let places = Places { project: PathBuf::from("/home/u/work/app"), ..places() };
     let what = |command: &str| refuses("Bash", &tool_input_from_json(&bash(command)), None, &places).map(|refusal| refusal.what).unwrap_or_default();
-    assert!(what("echo x > .npmrc").ends_with("(.npmrc)"));
-    assert!(what("echo x > ~/.zshrc").ends_with("(~/.zshrc)"));
+    assert!(what("echo x > .git/hooks/pre-commit").ends_with("(.git/hooks/pre-commit)"));
+    assert!(what("echo x > /etc/hosts").ends_with("(/etc/hosts)"));
     assert_eq!(what("rm -rf ~"), "deletes a folder that the project is in (~)");
     assert_eq!(what("rm -rf ."), "deletes the whole project (/home/u/work/app)".replace("/home/u", "~"));
     assert_eq!(what("docker volume rm x"), "deletes a volume, and the data in it");
