@@ -35,7 +35,7 @@ fn a_folder_that_is_a_folder_is_allowed_as_itself_and_a_file_by_its_parent() {
     let dir = tmp("blocked-dir");
     let sub = dir.join("data");
     std::fs::create_dir_all(&sub).unwrap();
-    let places = Places { temp: std::env::temp_dir(), ..places() };
+    let places = Places { temp: dir.parent().unwrap().to_path_buf(), ..places() };
     let folder = |p: &Path| blocked_folder(p.to_str().unwrap(), &places);
     assert_eq!(folder(&sub), Ok(sub.clone()));
     assert_eq!(folder(&sub.join("new.txt")), Ok(sub.clone()));

@@ -41,7 +41,7 @@ pub type Offer = Result<Always, Refusal>;
 /// place, or when [`grantable_folder`] says no.
 pub(super) fn blocked_folder(blocked_path: &str, places: &Places) -> Result<PathBuf, Refusal> {
     let path = literal_path(blocked_path)?;
-    if !path.is_absolute() || path.components().any(|c| matches!(c, Component::CurDir)) {
+    if !(path.is_absolute() || path.has_root()) || path.components().any(|c| matches!(c, Component::CurDir)) {
         return Err(Refusal::UnsafePath);
     }
     let dir = if places.disk.0.is_dir(path) { path } else { path.parent().ok_or(Refusal::FolderTooBroad)? };

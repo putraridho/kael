@@ -42,7 +42,7 @@ fn is_broken(state: Option<&State>, words: &str) -> bool {
 }
 
 fn trust(world: &World) {
-    world.write(".grok/trusted_folders.toml", &format!("[folders.{:?}]\ntrusted = true\n", world.at("project").canonicalize().unwrap()));
+    world.write(".grok/trusted_folders.toml", &format!("[folders.{:?}]\ntrusted = true\n", kael_shared::infrastructure::project_folders::real(&world.at("project"))));
 }
 
 #[test]
@@ -157,7 +157,7 @@ fn a_projects_config_turns_plugins_of_codex_on_and_off_unless_the_folder_was_tur
     ] {
         let world = World::new();
         std::fs::remove_file(in_codex(&world).join("hooks/hooks.json")).unwrap();
-        let root = world.at("project").canonicalize().unwrap();
+        let root = kael_shared::infrastructure::project_folders::real(&world.at("project"));
         let level = if trust.is_empty() { String::new() } else { format!("[projects.{root:?}]\ntrust_level = \"{trust}\"\n") };
         world.write(".codex/config.toml", &format!("{own}{level}"));
         world.write("project/.codex/config.toml", projects);
@@ -166,7 +166,7 @@ fn a_projects_config_turns_plugins_of_codex_on_and_off_unless_the_folder_was_tur
     for (own, trust, asks) in [("", "", 1), ("", "untrusted", 0), (off.as_str(), "", 1), (off.as_str(), "trusted", 1), (off.as_str(), "untrusted", 0)] {
         let world = World::new();
         in_codex(&world);
-        let level = format!("[projects.{:?}]\ntrust_level = \"{trust}\"\n", world.at("project").canonicalize().unwrap());
+        let level = format!("[projects.{:?}]\ntrust_level = \"{trust}\"\n", kael_shared::infrastructure::project_folders::real(&world.at("project")));
         world.write(".codex/config.toml", &format!("{own}{}", if trust.is_empty() { "" } else { &level }));
         world.write("project/.codex/config.toml", ON);
         assert_eq!(read(&world.sources()).plugins.iter().map(|listed| listed.takes_a_yes().len()).sum::<usize>(), asks, "{own} {trust}");

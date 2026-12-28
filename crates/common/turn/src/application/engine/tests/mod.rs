@@ -272,7 +272,7 @@ fn rig_serving(dir: PathBuf, avail: Vec<Availability>, script: &'static str) -> 
         }))
         .with_git_status(Box::new(|_| " M src/a.rs\n".to_string()))
         .with_clock(Box::new(move || ck.load(Ordering::SeqCst)))
-        .with_idle_timeout(Duration::from_millis(300))
+        .with_idle_timeout(Duration::from_millis(if cfg!(windows) { 2500 } else { 300 }))
         .with_turn_log(None);
     let mut engine = engine;
     engine.mcp_discovery = Arc::new(Box::new(|_, _| Vec::new()));

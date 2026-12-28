@@ -161,12 +161,14 @@ fn protected_paths_are_detected_across_tools_and_symlinks() {
     struct LinkFacts;
     impl PathFacts for LinkFacts {
         fn is_symlink(&self, path: &Path) -> bool {
-            matches!(path.to_str(), Some("/work/app/link" | "/work/app/etc_link" | "/home/u/MyLink"))
+            let norm = path.to_string_lossy().replace('\\', "/");
+            matches!(norm.as_str(), "/work/app/link" | "/work/app/etc_link" | "/home/u/MyLink")
         }
         fn real_path(&self, path: &Path) -> Option<PathBuf> {
-            match path.to_str() {
-                Some("/work/app/link" | "/home/u/MyLink") => Some(PathBuf::from("/home/u/.ssh")),
-                Some("/work/app/etc_link") => Some(PathBuf::from("/private/etc")),
+            let norm = path.to_string_lossy().replace('\\', "/");
+            match norm.as_str() {
+                "/work/app/link" | "/home/u/MyLink" => Some(PathBuf::from("/home/u/.ssh")),
+                "/work/app/etc_link" => Some(PathBuf::from("/private/etc")),
                 _ => None,
             }
         }
